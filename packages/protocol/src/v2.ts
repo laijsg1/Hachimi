@@ -56,11 +56,12 @@ export const sessionConfigSchema = z.strictObject({
   model: idSchema.nullable(), thoughtLevel: idSchema.nullable(),
   modelConfig: configOptionSchema.nullable(), thoughtLevelConfig: configOptionSchema.nullable(), providerVersion: idSchema.nullable(),
 })
+export const vaultStatusSchema = z.enum(['ready', 'locked', 'unconfigured'])
 export const v2CapabilitiesSchema = z.strictObject({
   desktopEnabled: z.boolean(), attachmentsEnabled: z.boolean(), voiceBrowserHint: z.boolean(),
   modelConfig: configOptionSchema.nullable(), thoughtLevelConfig: configOptionSchema.nullable(),
   physicalWorkerSlots: z.int().positive(), routerModelCoordinationEnabled: z.boolean(), memoryEnabled: z.boolean(),
-  protocolVersions: z.tuple([z.literal(1), z.literal(2)]),
+  vaultStatus: vaultStatusSchema, protocolVersions: z.tuple([z.literal(1), z.literal(2)]),
 })
 export const primaryBootstrapSchema = z.strictObject({
   session: sessionSchema, tailMessages: z.array(messageV2Schema), syncedSeq: timestampMsSchema,

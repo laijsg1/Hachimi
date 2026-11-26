@@ -10,7 +10,7 @@
 		X-Content-Type-Options "nosniff"
 	}
 
-	@gateway path /health /api/* /ws /ws/vnc
+	@gateway path /health /api/* /ws /ws/vnc /mcp-oauth/callback
 	handle @gateway {
 		reverse_proxy 127.0.0.1:8787
 	}

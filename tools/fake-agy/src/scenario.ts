@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { appendFile, readFile, writeFile } from 'node:fs/promises'
 import { z } from 'zod'
+import { mcpCall } from './mcp.ts'
 
 const option = z.strictObject({
   optionId: z.string().min(1),
@@ -9,6 +10,7 @@ const option = z.strictObject({
 })
 
 const steps = z.array(z.discriminatedUnion('type', [
+  mcpCall,
   z.strictObject({ type: z.literal('update'), update: z.looseObject({ sessionUpdate: z.string() }) }),
   z.strictObject({
     type: z.literal('permission'),

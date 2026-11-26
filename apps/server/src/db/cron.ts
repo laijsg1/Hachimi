@@ -79,7 +79,7 @@ export function recordCronRun(db: DatabaseSync, jobId: string, scheduledAtMs: nu
     db.prepare('UPDATE cron_runs SET message_id = ? WHERE id = ?').run(message.id, runId)
     insertOutbox(db, {
       kind: 'scheduled_reminder', sessionId: job.sessionId, dedupeKey: runId, now,
-      payload: { messageId: message.id, text: message.text },
+      payload: { messageId: message.id },
     })
     return { runId, message }
   })

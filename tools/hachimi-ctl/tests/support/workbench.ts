@@ -9,7 +9,7 @@ import { createIsolation, startIsolatedServer } from '../../src/isolated-process
 
 type Instance = Awaited<ReturnType<typeof startIsolatedServer>>
 
-export async function workbenchFixture() {
+export async function workbenchFixture(apnsUrl = 'http://127.0.0.1:9') {
   const isolation = await createIsolation()
   const scenarioPath = join(isolation.root, 'scenario.json')
   const dumpPath = join(isolation.root, 'dump.json')
@@ -30,7 +30,7 @@ export async function workbenchFixture() {
     isolation, api, headers, url,
     async start(scenario?: object, options: IsolatedServerOptions = {}) {
       if (scenario) await writeFile(scenarioPath, JSON.stringify(scenario))
-      instance = await startIsolatedServer(isolation, 'http://127.0.0.1:9', { authToken, fakeAgy: { scenarioPath, dumpPath }, ...options })
+      instance = await startIsolatedServer(isolation, apnsUrl, { authToken, fakeAgy: { scenarioPath, dumpPath }, ...options })
     },
     async stop(signal?: 'SIGTERM' | 'SIGKILL') {
       for (const socket of sockets) socket.terminate()
@@ -79,22 +79,25 @@ export async function workbenchFixture() {
       })
     },
     effects: () => readFile(dumpPath + '.effects', 'utf8'),
-    async socket(version?: 1 | 2) {
+    async socket(version?: 1 | 2, state: 'active' | 'background' = 'active') {
       const { ticket } = wsTicketSchema.parse(await (await api('ws-ticket', 'POST')).json())
-      const socket = new WebSocket(url().replace(/^http:/u, 'ws:') + '/ws?appState=active&ticket=' + ticket
+      const socket = new WebSocket(url().replace(/^http:/u, 'ws:') + '/ws?appState=' + state + '&ticket=' + ticket
         + (version ? '&protocol=' + version : ''))
       sockets.add(socket)
       const schema = version === 2 ? wsFrameV2Schema : wsFrameSchema
       const frames: (typeof schema)['_output'][] = []
       const invalid: unknown[] = []
+      const rawFrames: string[] = []
       socket.on('message', (bytes) => {
-        const result = schema.safeParse(JSON.parse(bytes.toString()))
+        const raw = bytes.toString()
+        rawFrames.push(raw)
+        const result = schema.safeParse(JSON.parse(raw))
         if (result.success) frames.push(result.data)
         else invalid.push(result.error)
       })
       await once(socket, 'open')
       return {
-        frames, invalid,
+        frames, invalid, rawFrames,
         async close() {
           const closed = once(socket, 'close')
           socket.close()

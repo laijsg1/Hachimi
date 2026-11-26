@@ -1,4 +1,4 @@
-import type { ContentBlock } from '@agentclientprotocol/sdk'
+import type { ContentBlock, McpServer } from '@agentclientprotocol/sdk'
 import type { PermissionDecision, SessionConfigPatch } from '@hachimi/protocol'
 import type { ToolPermission } from './event-collapser.ts'
 import type { AcpSessionUpdate } from './session-updates.ts'
@@ -11,6 +11,8 @@ export type AgentTurn = {
   isolated?: boolean
   cwd?: string
   blocks?: ContentBlock[]
+  mcpServers?: McpServer[]
+  onDisconnected?: () => void
   config?: SessionConfigPatch
   onNegotiated?: (config: NegotiatedConfig) => void
   onDrainingUpdate?: (update: AcpSessionUpdate) => void

@@ -9,6 +9,7 @@ import { conversationActions, useConversation } from '../framework/sync/use-conv
 import { useDesktopScreen } from '../framework/sync/use-desktop-screen.ts'
 import { useVoice } from '../framework/voice/use-voice.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { AppsCenter } from './AppsCenter.tsx'
 import { ActiveTasks, taskTitle } from './ActiveTasks.tsx'
 import { CloudDesktopPane } from './CloudDesktopPane.tsx'
 import { ConnectionSettings, connectionLabels } from './ConnectionSettings.tsx'
@@ -88,9 +89,7 @@ function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
         <p className="px-5 text-sm text-muted-foreground">连接网关后可管理提醒。</p>
       </Drawer>)}
       {drawer === 'memory' && <MemoryCenter enabled={Boolean(capabilities?.memoryEnabled)} onClose={close} />}
-      {drawer === 'apps' && <Drawer title="应用" side="right" onClose={close}>
-        <p className="px-5 text-sm text-muted-foreground">远程 MCP 和 Composio 应用将在 Phase 2B 接入。</p>
-      </Drawer>}
+      {drawer === 'apps' && <AppsCenter connection={preferences} connected={connected} onClose={close} />}
       {drawer === 'vault' && <Drawer title="保险库" side="right" onClose={close}>
         <p className="px-5 text-sm text-muted-foreground">仅写入凭据保险库将在 Phase 3A 接入。</p>
       </Drawer>}

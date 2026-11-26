@@ -46,6 +46,9 @@ export type IsolatedServerOptions = {
   uploadQuotaBytes?: number
   heartbeat?: { intervalMs: number; activeHours?: string; dailyLimit?: number }
   onOutput?: (chunk: string) => void
+  serverEntry?: URL
+  serverArgs?: string[]
+  fakeToolBudget?: number
 }
 
 export async function startIsolatedServer(
@@ -53,7 +56,7 @@ export async function startIsolatedServer(
 ) {
   const localApnsUrl = validateLocalApnsUrl(apnsUrl)
   const authToken = options.authToken ?? randomBytes(32).toString('base64url')
-  const child = spawn(process.execPath, [serverEntry], {
+  const child = spawn(process.execPath, [options.serverEntry ? fileURLToPath(options.serverEntry) : serverEntry, ...options.serverArgs ?? []], {
     cwd: isolation.workspace,
     env: {
       ...isolation.environment,
@@ -71,6 +74,7 @@ export async function startIsolatedServer(
       HACHIMI_ROUTER_MODEL_COORDINATION: options.routerEnabled?.toString(),
       HACHIMI_TEST_GATE_DIR: options.gateDir,
       HACHIMI_TEST_PERMISSION_TTL_MS: options.permissionLifetimeMs?.toString(),
+      FAKE_AGY_TOOL_BUDGET: options.fakeToolBudget?.toString(),
       FAKE_AGY_SCENARIO: options.fakeAgy?.scenarioPath,
       FAKE_AGY_DUMP: options.fakeAgy?.dumpPath,
       FAKE_AGY_GATE_DIR: options.fakeAgy?.gateDir ?? isolation.gateDir,

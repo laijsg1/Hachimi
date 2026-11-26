@@ -2,7 +2,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../../.."
 
-for script in deploy/setup-vps.sh deploy/enable-tailscale.sh; do
+for script in deploy/setup-vps.sh deploy/enable-tailscale.sh deploy/setup-broker-firewall.sh deploy/rotate-vault-key.sh deploy/backup-sqlite.sh; do
     bash -n "$script"
     test -x "$script"
 done
@@ -41,7 +41,11 @@ reject_setup --tailscale --unknown
 grep -Fxq $'\tauto_https off' deploy/Caddyfile.loopback
 grep -Fxq 'http://:8080 {' deploy/Caddyfile.loopback
 grep -Fxq $'\tbind 127.0.0.1' deploy/Caddyfile.loopback
-diff -u deploy/Caddyfile <(sed '/^[[:space:]]*auto_https off$/d; /^[[:space:]]*bind 127\.0\.0\.1$/d; s|^http://:8080 {|{$HACHIMI_DOMAIN:dot.example.com} {|' deploy/Caddyfile.loopback)
+for caddyfile in deploy/Caddyfile deploy/Caddyfile.loopback; do
+    grep -Fxq $'	@gateway path /health /api/* /ws /ws/vnc /mcp-oauth/callback' "$caddyfile"
+    grep -Eq $'^		reverse_proxy 127\.0\.0\.1:8787( \{)?$' "$caddyfile"
+done
+diff -u deploy/Caddyfile <(sed '/^[[:space:]]*auto_https off$/d; /^[[:space:]]*bind 127\.0\.0\.1$/d; /^[[:space:]]*header_up X-Forwarded-Proto https$/d; /^		}$/d; s|reverse_proxy 127.0.0.1:8787 {$|reverse_proxy 127.0.0.1:8787|; s|^http://:8080 {|{$HACHIMI_DOMAIN:dot.example.com} {|' deploy/Caddyfile.loopback)
 
 dpkg-query() {
     case "${@: -1}" in
@@ -88,4 +92,38 @@ local_html='<div id="root"></div>'
 local_health='{"status":"failed"}'
 if finish_tailscale_setup serve 2>/dev/null; then exit 1; fi
 
+grep -Fxq 'Requires=hachimi-agent.socket hachimi-broker-firewall.service' deploy/systemd/hachimi-gw.service
+grep -Fxq 'Before=hachimi-gw.service' deploy/systemd/hachimi-broker-firewall.service
+grep -Fxq 'ExecStart=/opt/hachimi/deploy/setup-broker-firewall.sh' deploy/systemd/hachimi-broker-firewall.service
+grep -Fxq 'EnvironmentFile=/etc/hachimi/broker.env' deploy/systemd/hachimi-gw.service
+grep -Fq 'ip daddr 127.0.0.1 tcp dport $port meta skuid != $agent_uid reject' deploy/setup-broker-firewall.sh
+grep -Fq 'rotate-vault-key.sh --provision' deploy/setup-vps.sh
+grep -Fq 'fchownSync(fd, 0, group)' deploy/vault-key-ops.mjs
+grep -Fq 'fchmodSync(fd, 0o640)' deploy/vault-key-ops.mjs
+source deploy/rotate-vault-key.sh
+test "$(vault_kill_scope ' --kill-who=WHO ')" = '--kill-who=main'
+test "$(vault_kill_scope ' --kill-whom=WHO ')" = '--kill-whom=main'
+grep -Fq 'systemctl kill --signal=SIGUSR2 "$kill_scope" hachimi-gw.service' deploy/rotate-vault-key.sh
+grep -Fq 'syncParent(ciphertext)' deploy/vault-key-ops.mjs
+grep -Fq 'HACHIMI_BROKER_FIREWALL_STATE=/run/hachimi-broker-port' deploy/systemd/hachimi-gw.service
+grep -Fq 'backup_restore_pending = 1' deploy/backup-sqlite.sh
+if rg -q '18788|/mcp([[:space:]]|$)' deploy/Caddyfile deploy/Caddyfile.loopback; then exit 1; fi
+check_sqlite_backup() (
+    sample_dir=$(mktemp -d)
+    trap 'rm -rf -- "$sample_dir"' EXIT
+    database="$sample_dir/hachimi.sqlite"
+    sqlite3 -batch -bail "$database" 'PRAGMA journal_mode=WAL;
+        CREATE TABLE vault_state(id INTEGER PRIMARY KEY, backup_restore_pending INTEGER);
+        INSERT INTO vault_state VALUES (1, 0);
+        PRAGMA user_version=5;' >/dev/null
+    printf '%s\n' 'vault-only-ciphertext-sentinel' > "$sample_dir/vault.enc"
+    snapshot=$(bash deploy/backup-sqlite.sh "$database" "$sample_dir/backups")
+    test "$(sqlite3 -readonly -batch -bail "$snapshot" 'SELECT backup_restore_pending FROM vault_state')" = 1
+    test "$(sqlite3 -batch -bail "$database" 'SELECT backup_restore_pending FROM vault_state')" = 0
+    shopt -s dotglob nullglob
+    backup_files=("$sample_dir/backups/"*)
+    test "${#backup_files[@]}" = 1
+    if rg -a -q 'vault-only-ciphertext-sentinel' "$snapshot"; then exit 1; fi
+)
+if command -v sqlite3 >/dev/null; then check_sqlite_backup; fi
 printf '%s\n' 'VPS deployment checks passed'

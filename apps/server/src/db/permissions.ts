@@ -5,7 +5,7 @@ import { insertOutbox } from './outbox.ts'
 import { permissionFrom } from './rows.ts'
 import { touchSession } from './sessions.ts'
 
-export function createPermissionWithOutbox(db: DatabaseSync, permission: PermissionRequest) {
+export function createPermissionWithOutbox(db: DatabaseSync, permission: PermissionRequest, extend?: (id: string) => void) {
   return transaction(db, () => {
     const p = permission
     const row = db.prepare(`
@@ -17,6 +17,7 @@ export function createPermissionWithOutbox(db: DatabaseSync, permission: Permiss
     `).get(p.id, p.toolCallId, p.action, p.targetSummary, JSON.stringify(p.options), p.createdAtMs,
       p.expiresAtMs, p.turnId, p.sessionId, p.runEpoch)
     if (!row) return
+    extend?.(p.id)
     insertOutbox(db, {
       kind: 'permission', sessionId: p.sessionId, dedupeKey: p.id, payload: { permissionId: p.id }, now: p.createdAtMs,
     })
@@ -80,6 +81,15 @@ export function interruptOldPermissions(db: DatabaseSync, runEpoch: string, now:
     UPDATE permission_requests SET status = 'interrupted', resolved_at_ms = ?
     WHERE run_epoch <> ? AND status = 'pending' RETURNING *
   `).all(now, runEpoch).map(permissionFrom)
+  for (const permission of permissions) recordResolution(db, permission, now)
+  return permissions
+}
+
+export function interruptBrokerPermissions(db: DatabaseSync, now: number) {
+  const permissions = db.prepare(`
+    UPDATE permission_requests SET status = 'interrupted', resolved_at_ms = ?
+    WHERE status = 'pending' AND id IN (SELECT permission_id FROM broker_approvals) RETURNING *
+  `).all(now).map(permissionFrom)
   for (const permission of permissions) recordResolution(db, permission, now)
   return permissions
 }

@@ -7,14 +7,17 @@ import type {
   CreateReminder, DesktopMode, MemoryKey, MemoryPatchRequest, PermissionDecision,
   PrimaryMessageRequest, SessionConfigPatch, UpdateReminder,
 } from '@hachimi/protocol'
+import { appsApi } from './apps-api.ts'
 import { gatewayOrigin } from '../gateway-origin.ts'
 
 export class GatewayError extends Error {
   readonly status: number
+  readonly code?: string
 
-  constructor(status: number) {
+  constructor(status: number, code?: string) {
     super('网关请求失败')
     this.status = status
+    this.code = code
   }
 }
 
@@ -32,10 +35,10 @@ export const taskPageSize = 20
 export function createGatewayApi(serverUrl: string, bearerToken: string, signal: AbortSignal) {
   const origin = gatewayOrigin(serverUrl)
   async function transport(path: string, options: {
-    method?: string; body?: object; file?: File; signal?: AbortSignal
+    method?: string; body?: object; file?: File; signal?: AbortSignal; timeoutMs?: number
   } = {}) {
     const headers = new Headers({ Authorization: 'Bearer ' + bearerToken })
-    const signals = [signal, AbortSignal.timeout(options.file ? 120000 : 10000)]
+    const signals = [signal, AbortSignal.timeout(options.timeoutMs ?? (options.file ? 120000 : 10000))]
     if (options.signal) signals.push(options.signal)
     if (options.body) headers.set('Content-Type', 'application/json')
     if (options.file) {
@@ -51,7 +54,11 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
       cache: 'no-store',
       signal: AbortSignal.any(signals),
     })
-    if (!response.ok) throw new GatewayError(response.status)
+    if (!response.ok) {
+      const body: unknown = path.startsWith('apps/') ? await response.json().catch(() => undefined) : undefined
+      const code = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string' ? body.error : undefined
+      throw new GatewayError(response.status, code)
+    }
     return response
   }
 
@@ -61,6 +68,7 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
   }
 
   return {
+    apps: appsApi(request),
     async capabilities() {
       return v2CapabilitiesSchema.parse(await request('v2/capabilities'))
     },

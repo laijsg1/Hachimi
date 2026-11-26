@@ -34,7 +34,7 @@ export function recordHeartbeatNotice(db: DatabaseSync, sessionId: string, text:
     })
     insertOutbox(db, {
       kind: 'heartbeat', sessionId, dedupeKey: message.id, now,
-      payload: { messageId: message.id, ...(state.paused && { text }) },
+      payload: { messageId: message.id },
     })
     return message
   })

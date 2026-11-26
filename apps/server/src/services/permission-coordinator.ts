@@ -49,14 +49,14 @@ export function createPermissionCoordinator(
 
   return {
     async request(turn: Turn, toolCallId: string, presentation: Pick<PermissionRequest, 'action' | 'targetSummary' | 'options'>,
-      signal: AbortSignal, progress: TurnProgress, options?: { lifetimeMs?: number; beforeAllow?: () => boolean },
+      signal: AbortSignal, progress: TurnProgress, options?: { lifetimeMs?: number; beforeAllow?: () => boolean; extend?: (id: string) => void },
     ): Promise<PermissionDecision> {
       if (signal.aborted || !toolCallId) return cancelled
       const now = Date.now()
       const permission = createPermissionWithOutbox(db, {
         id: randomUUID(), sessionId: turn.sessionId, turnId: turn.id, toolCallId,
         ...presentation, status: 'pending', createdAtMs: now, expiresAtMs: now + (options?.lifetimeMs ?? lifetimeMs), runEpoch,
-      })
+      }, options?.extend)
       if (!permission) return cancelled
       wakeOutbox()
       const result = Promise.withResolvers<PermissionDecision>()

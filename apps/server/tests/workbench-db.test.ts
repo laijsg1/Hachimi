@@ -7,7 +7,9 @@ import { openDatabase } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { bootstrapPrimary, readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
-import { getSession, listMessages } from '../src/db/sessions.ts'
+import { createSession, getSession, listMessages } from '../src/db/sessions.ts'
+import { beginTurnWithUserMessage } from '../src/db/turns.ts'
+import { createPermissionWithOutbox, getPermission } from '../src/db/permissions.ts'
 import { initializeMemory, initializePrimary, updateMemory } from '../src/db/workbench-state.ts'
 
 async function withDatabase(run: (path: string) => Promise<void>) {
@@ -40,7 +42,7 @@ it.each([1, 2])('upgrades schema v%s without losing circular turn references, cr
       `)
     }
     using db = openDatabase(path)
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(3)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(5)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     expect(initializePrimary(db, 40)).toBe('active')
     expect(db.prepare('SELECT session_id FROM cron_jobs WHERE id = ?').get('old-job')?.session_id).toBe('active')
@@ -119,3 +121,25 @@ it('returns bounded tail pages at consistent cursors with 100,000 persisted reco
   expect(listMessages(db, session, { beforeSeq: snapshot.oldestLoadedSeq, limit: 50 }).at(-1)?.seq).toBe(99950)
   expect(listMessages(db, session, { afterSeq: snapshot.syncedSeq, limit: 50 })).toEqual([])
 })
+
+it('adds broker storage to a v3 database without modifying existing turns or approvals', () => withDatabase(async (path) => {
+  let oldPermissionId: string
+  {
+    using db = openDatabase(path)
+    db.exec('DROP TABLE oauth_transactions; DROP TABLE app_connectors; DROP TABLE broker_approvals; DROP TABLE broker_accounts; DROP TABLE vault_state; PRAGMA user_version = 3')
+    const session = createSession(db, 'v3 session', 10)
+    const { turn } = beginTurnWithUserMessage(db, { sessionId: session.id, localId: 'old', text: 'saved v3 turn', runEpoch: 'old', now: 11 })
+    if (!turn) throw new Error('missing turn')
+    oldPermissionId = 'v3-approval'
+    createPermissionWithOutbox(db, {
+      id: oldPermissionId, turnId: turn.id, toolCallId: 'v3-tool', sessionId: session.id, runEpoch: turn.runEpoch,
+      action: 'read', targetSummary: null, options: [], status: 'pending', createdAtMs: 12, expiresAtMs: 99,
+    })
+  }
+  using db = openDatabase(path)
+  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(5)
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  expect(db.prepare('SELECT epoch FROM vault_state').get()?.epoch).toBe(1)
+  expect(getPermission(db, oldPermissionId)?.status).toBe('pending')
+  expect(db.prepare('SELECT text FROM messages').get()?.text).toBe('saved v3 turn')
+}))

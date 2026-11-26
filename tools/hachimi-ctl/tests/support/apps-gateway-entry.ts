@@ -1,0 +1,16 @@
+import { join } from 'node:path'
+import { serveGateway } from '../../../../apps/server/src/http/gateway-server.ts'
+import { createOutboundHttp } from '../../../../apps/server/src/security/outbound-http.ts'
+import { createGateway, gatewayOptions } from '../../../../apps/server/src/services/gateway.ts'
+import { redirectUri } from './apps-upstream.ts'
+import { tlsFixture } from '../../../../apps/server/tests/support/tls.ts'
+
+const options = gatewayOptions(process.env)
+const [keys, provider] = process.argv.slice(2)
+const gateway = await createGateway({
+  ...options, vaultKeysPath: keys, oauthRedirectUri: redirectUri, composioTestBase: provider,
+  launch: { ...options.launch, stderrLogPath: join(options.path, '..', 'agy-stderr.log'),
+    fakeAgy: options.launch.fakeAgy && { ...options.launch.fakeAgy, wireLog: join(options.path, '..', 'agy-acp-wire.jsonl') } },
+  outbound: createOutboundHttp({ resolve: async () => ['127.0.0.1'], testLoopback: { hostname: 'mcp.test', ca: tlsFixture.cert } }),
+})
+await serveGateway(gateway, Number(process.env.HACHIMI_PORT ?? 0))

@@ -10,6 +10,7 @@ SupplementaryGroups=hachimi-workspace
 WorkingDirectory=/var/lib/hachimi/workspace
 Environment=PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/lib/hachimi/agent LANG=C.UTF-8
 EnvironmentFile=/etc/hachimi/agent.env
+EnvironmentFile=-/etc/hachimi/broker.env
 ExecStart=/usr/bin/env node /opt/hachimi/apps/server/src/acp/executor-main.ts
 Restart=on-failure
 TimeoutStopSec=15s

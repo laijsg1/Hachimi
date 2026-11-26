@@ -21,6 +21,8 @@ import type { RouterModel } from './router-channel.ts'
 import { createSteerCoordinator } from './steer-coordinator.ts'
 import type { CancellationResult } from './steer-coordinator.ts'
 import { createWatchdog } from './watchdog.ts'
+import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
+import { BrokerError } from './broker-http.ts'
 import { WorkbenchError } from './workbench-error.ts'
 
 type Context = {
@@ -41,6 +43,8 @@ type Context = {
   workerEnabled: boolean
   fake: boolean
   wakeOutbox: () => void
+  broker?: McpBroker
+  workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
 }
 
 export function createPrimaryOrchestrator(ctx: Context) {
@@ -109,7 +113,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const worker = createPrimaryWorker({ ...ctx, config, negotiated })
 
   function finish(task: TurnV2, status: 'completed' | 'failed' | 'cancelled' | 'interrupted_unknown',
-    drained: boolean, reply?: NonNullable<Parameters<typeof completeTask>[5]>) {
+    drained: boolean, reply?: NonNullable<Parameters<typeof completeTask>[5]>, failureReason?: string) {
     if (shutdown.aborted) return
     const current = findTask(db, task.id)
     if (!current) return
@@ -119,7 +123,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     }
     if (hasUnknownOperation(db, task)) status = 'interrupted_unknown'
     const reason = status === 'interrupted_unknown' ? '执行中断，外部结果待核对'
-      : status === 'failed' ? (task.source === 'worker' && !ctx.workerEnabled ? 'Worker 执行器隔离能力尚未启用' : '任务未能完成') : null
+      : status === 'failed' ? failureReason ?? (task.source === 'worker' && !ctx.workerEnabled ? 'Worker 执行器隔离能力尚未启用' : '任务未能完成') : null
     const result = completeTask(db, task, status, Date.now(), reason, status === 'completed' ? reply : undefined)
     if (result) settled(result)
   }
@@ -171,8 +175,10 @@ export function createPrimaryOrchestrator(ctx: Context) {
           const { status, reply } = await worker.execute(task, signal, state)
           finish(task, status, state.drained, reply)
         }
-      } catch {
-        finish(task, signal.aborted ? 'cancelled' : 'failed', state.drained)
+      } catch (error) {
+        const reason = error instanceof BrokerError
+          ? error.code + (error.details ? ' ' + JSON.stringify(error.details) : '') : undefined
+        finish(task, signal.aborted ? 'cancelled' : 'failed', state.drained, undefined, reason)
       } finally {
         steering.release(task)
         await state.quiescence?.catch(() => undefined)

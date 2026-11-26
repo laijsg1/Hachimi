@@ -92,7 +92,7 @@ pnpm --version
 command -v systemctl >/dev/null
 
 source_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
-base_packages=(apparmor ca-certificates caddy logrotate openssl rsync sqlite3)
+base_packages=(apparmor ca-certificates caddy logrotate nftables openssl rsync sqlite3 util-linux)
 if [[ "$tailscale_mode" ]]; then
     install_missing_packages "${base_packages[@]}" curl
     install_tailscale
@@ -101,7 +101,7 @@ else
     apt-get install -y "${base_packages[@]}"
 fi
 if [[ "$desktop" ]]; then
-    apt-get install -y tigervnc-standalone-server openbox xauth x11-utils nftables
+    apt-get install -y tigervnc-standalone-server openbox xauth x11-utils
     if command -v google-chrome-stable >/dev/null; then
         chrome=$(command -v google-chrome-stable)
     elif apt-cache show chromium 2>/dev/null | grep '^Package: chromium$' >/dev/null; then
@@ -152,6 +152,7 @@ if [[ ! -e /etc/hachimi/gateway/gateway.env ]]; then
             cat <<'ENV'
 HACHIMI_PORT=8787
 HACHIMI_DATABASE=/var/lib/hachimi/gateway/hachimi.sqlite
+HACHIMI_VAULT_KEYS_PATH=/etc/hachimi/gateway/vault.keys.json
 HACHIMI_WORKSPACE=/var/lib/hachimi/workspace
 HACHIMI_EXECUTOR_SOCKET=/run/hachimi-acp/worker.sock
 HACHIMI_WORKBENCH_EXECUTOR_SOCKET=/run/hachimi-acp/workbench.sock
@@ -160,9 +161,16 @@ HACHIMI_ROUTER_MODEL_COORDINATION=false
 HACHIMI_DESKTOP_ENABLED=false
 HACHIMI_HEARTBEAT_ENABLED=false
 ENV
+            if [[ -n "$domain" && -z "$tailscale_mode" ]]; then
+                printf 'HACHIMI_OAUTH_REDIRECT_URI=https://%s/mcp-oauth/callback\n' "$domain"
+            fi
         } > /etc/hachimi/gateway/gateway.env
     )
 fi
+if [[ ! -e /etc/hachimi/broker.env ]]; then
+    printf 'HACHIMI_BROKER_PORT=18788\n' > /etc/hachimi/broker.env
+fi
+/opt/hachimi/deploy/rotate-vault-key.sh --provision
 if [[ ! -e /etc/hachimi/agent.env ]]; then
     cat > /etc/hachimi/agent.env <<'ENV'
 HACHIMI_AGY=/usr/local/bin/agy
@@ -174,7 +182,7 @@ bash /opt/hachimi/deploy/setup-agy-sandbox.sh
 install -m 0644 /opt/hachimi/deploy/agy.logrotate /etc/logrotate.d/hachimi-agy
 install -m 0644 /opt/hachimi/deploy/agy.tmpfiles /etc/tmpfiles.d/hachimi-agy.conf
 
-for unit in hachimi-gw.service hachimi-agent.socket hachimi-agent.service hachimi-smoke.service; do
+for unit in hachimi-gw.service hachimi-broker-firewall.service hachimi-agent.socket hachimi-agent.service hachimi-smoke.service; do
     install -m 0644 "/opt/hachimi/deploy/systemd/$unit" /etc/systemd/system/
 done
 if [[ "$desktop" ]]; then
@@ -217,6 +225,7 @@ else
     systemctl reload caddy
 fi
 systemctl daemon-reload
+systemctl restart hachimi-broker-firewall.service
 systemctl enable --now hachimi-agent.socket hachimi-gw.service
 systemctl restart hachimi-gw.service
 swap_kib=$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)

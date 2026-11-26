@@ -5,13 +5,30 @@ import { isRecord } from './session-updates.ts'
 
 export const scopedWorkerArgs = ['acp', '--sandbox', '--agent', 'hachimi-workbench'] as const
 
-async function prepareSession(workspace: string, line: Buffer) {
+function brokerServers(servers: unknown[], brokerPort: number | undefined) {
+  if (!servers.length) return true
+  if (!Number.isInteger(brokerPort) || servers.length > 32) return false
+  const names = new Set<string>()
+  for (const server of servers) {
+    if (!isRecord(server) || server.type !== 'http' || typeof server.name !== 'string'
+      || !/^hachimi(?:_[1-9]\d*)?$/u.test(server.name) || names.has(server.name)
+      || server.url !== 'http://127.0.0.1:' + brokerPort + '/mcp'
+      || !Array.isArray(server.headers) || server.headers.length !== 1) return false
+    const [header] = server.headers as unknown[]
+    if (!isRecord(header) || header.name !== 'Authorization' || typeof header.value !== 'string'
+      || !/^Bearer [A-Za-z0-9_-]{43}$/u.test(header.value)) return false
+    names.add(server.name)
+  }
+  return true
+}
+
+async function prepareSession(workspace: string, line: Buffer, brokerPort: number | undefined) {
   const frame: unknown = JSON.parse(line.toString('utf8'))
   if (!isRecord(frame) || frame.method !== 'session/new') return
   const params = frame.params
   const root = join(workspace, 'reports')
   if (!isRecord(params) || typeof params.cwd !== 'string' || !Array.isArray(params.mcpServers)
-    || params.mcpServers.length || dirname(params.cwd) !== root
+    || !brokerServers(params.mcpServers, brokerPort) || dirname(params.cwd) !== root
     || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(basename(params.cwd))) {
     throw new Error('Worker 会话目录或工具配置无效')
   }
@@ -24,7 +41,7 @@ async function prepareSession(workspace: string, line: Buffer) {
   if (!created || await realpath(params.cwd) !== join(canonicalRoot, basename(params.cwd))) throw new Error('Worker 会话目录已经存在或无效')
 }
 
-export function scopedWorkerInput(workspace: string) {
+export function scopedWorkerInput(workspace: string, brokerPort?: number) {
   const root = resolve(workspace)
   let pending: Buffer[] = []
   let pendingBytes = 0
@@ -39,7 +56,7 @@ export function scopedWorkerInput(workspace: string) {
           const line = pendingBytes ? Buffer.concat([...pending, tail], size) : tail
           pending = []
           pendingBytes = 0
-          await prepareSession(root, line)
+          await prepareSession(root, line, brokerPort)
           this.push(line)
           start = end + 1
         }

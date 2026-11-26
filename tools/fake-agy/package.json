@@ -6,6 +6,7 @@
     "fake-agy": "./src/main.ts"
   },
   "dependencies": {
+    "@hachimi/protocol": "workspace:*",
     "zod": "4.6.7"
   }
 }

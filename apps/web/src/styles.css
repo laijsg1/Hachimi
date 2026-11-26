@@ -1,5 +1,6 @@
 @import "tailwindcss" source(none);
 @import "./workbench.css";
+@import "./apps.css";
 @source "./";
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 

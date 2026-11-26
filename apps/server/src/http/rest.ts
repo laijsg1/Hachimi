@@ -3,10 +3,12 @@ import { permissionDecisionSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import type { Gateway } from '../services/gateway.ts'
 import { serverHealth } from '../services/health.ts'
+import { appsRoute, oauthCallback, oauthCallbackPath } from './apps.ts'
 import { desktopRoute } from './desktop.ts'
 import { WorkbenchError } from '../services/workbench-error.ts'
 import { isWorkbenchPath, workbenchRoute } from './workbench.ts'
 import { integer, readJson, RequestError, sendJson } from './json.ts'
+import { isVaultOps, vaultRoute } from './vault.ts'
 import { reminderRoute } from './reminders.ts'
 
 const newSession = z.strictObject({ title: z.string().trim().min(1).max(160).default('新会话') })
@@ -82,6 +84,9 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   const { pathname } = url
   const { method } = request
   const rawPath = request.url?.split('?', 1)[0]
+  if (method === 'GET' && rawPath === oauthCallbackPath && pathname === oauthCallbackPath) {
+    return oauthCallback(request, response, gateway.apps)
+  }
   const isApi = (path: string | undefined) => path === '/api' || path?.startsWith('/api/')
   if (rawPath === pathname && isApi(pathname) && request.headers.origin) {
     response.setHeader('access-control-allow-origin', '*')
@@ -91,7 +96,9 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
       return sendJson(response, 204)
     }
   }
-  if ((isApi(rawPath) || isApi(pathname)) && !gateway.auth.authenticate(request.headers.authorization)) {
+  const authorized = isVaultOps(pathname, method) ? gateway.authorizeVaultOps(request.headers.authorization)
+    : gateway.auth.authenticate(request.headers.authorization)
+  if ((isApi(rawPath) || isApi(pathname)) && !authorized) {
     if (request.headers.expect) response.setHeader('connection', 'close')
     return authRequired(response)
   }
@@ -100,6 +107,8 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (!isApi(pathname)) return missing(response)
   if (request.headers.expect === '100-continue' && !(method === 'POST' && pathname === '/api/attachments')) response.writeContinue()
 
+  if (pathname.startsWith('/api/apps/')) return appsRoute(request, response, pathname, gateway.apps)
+  if (pathname.startsWith('/api/vault/')) return vaultRoute(request, response, gateway, pathname)
   if (isWorkbenchPath(pathname)) return workbenchRoute(request, response, url, gateway)
   if (method === 'GET' && pathname === '/api/capabilities') return sendJson(response, 200, { desktopEnabled: Boolean(gateway.desktop) })
   if (method === 'POST' && gateway.desktop) {

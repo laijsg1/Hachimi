@@ -1,4 +1,5 @@
 import { dirname, resolve } from 'node:path'
+import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { projectMessageV1 } from '@hachimi/protocol'
 import type { PermissionDecision } from '@hachimi/protocol'
@@ -35,6 +36,14 @@ import { memoryContext, migrateWorkspaceMemory } from './memory-migration.ts'
 import type { RouterModel } from './router-channel.ts'
 import { socketRouterModel } from './router-model-socket.ts'
 import { fakeRouterModel } from './router-channel.ts'
+import { createVaultStore } from '../security/vault-store.ts'
+import { createOutboundHttp } from '../security/outbound-http.ts'
+import type { OutboundHttp } from '../security/outbound-http.ts'
+import { createApps } from './apps.ts'
+import { vaultOperations } from './vault-operations.ts'
+import { createMcpBroker } from './mcp-broker.ts'
+import type { WorkerBrokerAccess } from './mcp-broker.ts'
+import type { TurnV2 } from '@hachimi/protocol'
 import { createMemoryBudget } from './memory-budget.ts'
 import type { MemorySample } from './memory-budget.ts'
 
@@ -61,6 +70,14 @@ type GatewayOptions = {
   routerModel?: RouterModel
   memoryProbe?: () => MemorySample
   uploadQuota?: number
+  vaultKeysPath?: string
+  vaultOpsToken?: string
+  brokerPort?: number
+  brokerToolBudget?: number
+  outbound?: OutboundHttp
+  oauthRedirectUri?: string
+  composioTestBase?: string
+  workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
 }
 
 function isProcessRunning(pid: number) {
@@ -75,6 +92,8 @@ function isProcessRunning(pid: number) {
 
 export async function createGateway(options: GatewayOptions) {
   const auth = createAuth(options.token)
+  const vaultOpsAuth = options.vaultOpsToken ? createAuth(options.vaultOpsToken) : undefined
+  if (options.vaultOpsToken === options.token) throw new Error('vault_ops_token_must_be_distinct')
   const desktop = options.desktop && createDesktopLease(options.desktop)
   const db = openDatabase(options.path)
   let releaseGateway: (() => void) | undefined
@@ -131,18 +150,29 @@ export async function createGateway(options: GatewayOptions) {
   let permissionChanged: ((id: string) => void) | undefined
   const permissions = createPermissionCoordinator(db, runEpoch, events, gate, shutdown.signal,
     options.permissionLifetimeMs ?? 3_600_000, outbox.wake, (permission) => permissionChanged?.(permission.turnId))
+  const vault = createVaultStore(resolve(options.dataDir ?? dirname(options.path)), options.vaultKeysPath)
+  const outbound = options.outbound ?? createOutboundHttp()
+  const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault, port: options.brokerPort, toolBudget: options.brokerToolBudget,
+    permissionLifetimeMs: options.permissionLifetimeMs, outbound,
+  }).catch((error: unknown) => {
+    shutdown.abort()
+    releaseGateway?.()
+    db.close()
+    throw error
+  })
+  const apps = createApps({ db, vault, broker, outbound }, options.oauthRedirectUri, options.composioTestBase)
   const turns = createTurnOrchestrator({
     db, executor, desktop, events, gate, permissions, budget, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
   })
   const primary = createPrimaryOrchestrator({
     db, sessionId: primarySessionId, epoch: runEpoch, events, permissions, shutdown: shutdown.signal, desktop, workspace,
     attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled: fake || Boolean(scopedExecutor),
-    budget, fake, desktopExecutor, permissionLifetimeMs: options.permissionLifetimeMs, wakeOutbox: outbox.wake,
+    budget, fake, desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, permissionLifetimeMs: options.permissionLifetimeMs, wakeOutbox: outbox.wake,
   })
   permissionChanged = primary.permissionChanged
   const workbench = createWorkbench({
     db, sessionId: primarySessionId, epoch: runEpoch, events, attachments, primary,
-    attachmentsEnabled: fake || Boolean(scopedExecutor && options.attachmentsVerified), desktopEnabled: Boolean(desktop),
+    vaultStatus: () => broker.vaultStatus().status, attachmentsEnabled: fake || Boolean(scopedExecutor && options.attachmentsVerified), desktopEnabled: Boolean(desktop),
   })
   let proactive: ReturnType<typeof gatewayProactivity>
   try {
@@ -150,13 +180,16 @@ export async function createGateway(options: GatewayOptions) {
       options.remindersEnabled ?? true, options.heartbeat, options.resetHeartbeat ?? false, primarySessionId)
     outbox.wake()
   } catch (error) {
+    shutdown.abort()
+    await broker.close()
     releaseGateway()
     db.close()
     throw error
   }
 
   return {
-    auth, desktop, workbench,
+    auth, desktop, workbench, broker, apps, vault: vaultOperations(broker),
+    authorizeVaultOps: (authorization: string | undefined) => vaultOpsAuth?.authenticate(authorization) === true,
     interactiveEnabled: options.interactiveEnabled ?? true,
     reminders: proactive.reminders,
     async report(name: string) {
@@ -194,7 +227,7 @@ export async function createGateway(options: GatewayOptions) {
       shutdown.abort()
       permissions.close()
       try {
-        const results = await Promise.allSettled([proactive.close(), outbox.close(), executor.close(), routingExecutor?.close(), scopedExecutor?.close(), desktopExecutor?.close(), primary.close()])
+        const results = await Promise.allSettled([proactive.close(), outbox.close(), executor.close(), routingExecutor?.close(), scopedExecutor?.close(), desktopExecutor?.close(), primary.close(), broker.close()])
         const failure = results.find((result) => result.status === 'rejected')
         if (failure) throw failure.reason
       } finally {
@@ -210,7 +243,7 @@ export type Gateway = Awaited<ReturnType<typeof createGateway>>
 
 export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   const fakeAgy = env.FAKE_AGY_SCENARIO && env.FAKE_AGY_DUMP && env.FAKE_AGY_GATE_DIR
-    ? { scenarioPath: env.FAKE_AGY_SCENARIO, dumpPath: env.FAKE_AGY_DUMP, gateDir: env.FAKE_AGY_GATE_DIR }
+    ? { scenarioPath: env.FAKE_AGY_SCENARIO, dumpPath: env.FAKE_AGY_DUMP, gateDir: env.FAKE_AGY_GATE_DIR, toolBudget: env.FAKE_AGY_TOOL_BUDGET }
     : undefined
   const isolated = env.HACHIMI_ISOLATED === '1' || fakeAgy !== undefined
   const workspace = env.HACHIMI_WORKSPACE ?? process.cwd()
@@ -228,8 +261,15 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   const workerVerified = enabled(env.HACHIMI_WORKBENCH_WORKER_VERIFIED ?? 'false')
   const routerEnabled = enabled(env.HACHIMI_ROUTER_MODEL_COORDINATION ?? 'false')
   const multislotVerified = enabled(env.HACHIMI_WORKBENCH_MULTISLOT_VERIFIED ?? 'false')
+  const outbound = createOutboundHttp()
+  const brokerPort = env.HACHIMI_BROKER_PORT === undefined ? undefined : Number(env.HACHIMI_BROKER_PORT)
+  if (env.HACHIMI_BROKER_FIREWALL_STATE) {
+    const applied = readFileSync(env.HACHIMI_BROKER_FIREWALL_STATE, 'utf8').trim()
+    if (!brokerPort || String(brokerPort) !== applied) throw new Error('broker_firewall_port_mismatch')
+  }
   return {
-    apns: apnsFromEnvironment(env, isolated),
+    oauthRedirectUri: env.HACHIMI_OAUTH_REDIRECT_URI,
+    outbound, apns: apnsFromEnvironment(env, isolated, outbound),
     heartbeat: heartbeatFromEnvironment(env, workspace, isolated),
     resetHeartbeat: env.HACHIMI_HEARTBEAT_ENABLED === 'false',
     desktop: enabled(env.HACHIMI_DESKTOP_ENABLED ?? 'false') ? desktopTarget(env.HACHIMI_VNC_TARGET ?? '127.0.0.1:5901') : undefined,
@@ -241,6 +281,10 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     }),
     uploadQuota: isolated && env.HACHIMI_TEST_UPLOAD_QUOTA_BYTES ? Number(env.HACHIMI_TEST_UPLOAD_QUOTA_BYTES) : undefined,
     dataDir: env.HACHIMI_DATA_DIR,
+    vaultKeysPath: env.HACHIMI_VAULT_KEYS_PATH,
+    vaultOpsToken: env.HACHIMI_VAULT_OPS_TOKEN,
+    brokerPort,
+    brokerToolBudget: env.HACHIMI_BROKER_TOOL_BUDGET === undefined ? undefined : Number(env.HACHIMI_BROKER_TOOL_BUDGET),
     workerSlots: isolated || multislotVerified ? slots : 1,
     attachmentsVerified: enabled(env.HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED ?? 'false'),
     routerEnabled,

@@ -2,23 +2,12 @@ import { createHash } from 'node:crypto'
 import type { openDatabase } from '../db/database.ts'
 import { deleteStalePushToken, listPushTokens, pushPermissionExpiry } from '../db/outbox.ts'
 import type { ClaimedDelivery, PushOutcome } from '../db/outbox.ts'
-import type { ApnsClient, PushNotification } from './apns.ts'
+import type { ApnsClient } from './apns.ts'
 
-const titles = { permission: '需要操作确认', scheduled_reminder: '定时提醒', done: '任务已完成', heartbeat: '巡检通知' }
 const deadReasons = new Set(['BadDeviceToken', 'Unregistered', 'ExpiredToken', 'DeviceTokenNotForTopic'])
 const permanentReasons = new Set(['PayloadTooLarge', 'Forbidden'])
 
 type DispatchResult = { outcome: PushOutcome; retry?: boolean }
-
-function notification(delivery: ClaimedDelivery, expiresAtMs?: number): PushNotification {
-  const kind = delivery.kind
-  const payload: unknown = JSON.parse(delivery.payload)
-  const supplied = typeof payload === 'object' && payload && 'text' in payload && typeof payload.text === 'string'
-    ? Array.from(payload.text).slice(0, 480).join('') : ''
-  const text = kind === 'permission' ? '打开 Dot 查看待确认操作'
-    : kind === 'done' ? '打开 Dot 查看任务结果' : supplied || '打开 Dot 查看详情'
-  return { id: delivery.id, kind, sessionId: delivery.session_id, eventId: delivery.dedupe_key, title: titles[kind], text, expiresAtMs }
-}
 
 function active(hasActiveApp: () => boolean) {
   try {
@@ -44,7 +33,7 @@ export async function dispatchPush(db: ReturnType<typeof openDatabase>, client: 
   })).filter(({ fingerprint }) => !receipts.has(fingerprint))
   if (!client && tokens.length) return { outcome: { result: 'failed', reason: 'apns-not-configured' }, retry: true }
 
-  const alert = notification(delivery, expiresAtMs)
+  const alert = { id: delivery.id, kind, sessionId: delivery.session_id, eventId, expiresAtMs }
   const signal = AbortSignal.timeout(8000)
   const transientErrors = client ? await Promise.all(tokens.map(async ({ token, fingerprint }) => {
     try {

@@ -1,0 +1,214 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, expect, it } from 'vitest'
+import { openDatabase } from '../src/db/database.ts'
+import { findOauth } from '../src/db/oauth-transactions.ts'
+import { createOutboundHttp } from '../src/security/outbound-http.ts'
+import { createVaultStore } from '../src/security/vault-store.ts'
+import { createApps } from '../src/services/apps.ts'
+import { createAppsOauth } from '../src/services/apps-oauth.ts'
+import { trialRead } from '../src/services/composio-client.ts'
+import { createGatewayEvents } from '../src/services/gateway-events.ts'
+import { createMcpBroker } from '../src/services/mcp-broker.ts'
+import { parseMcpDraft } from '../src/services/mcp-draft-parser.ts'
+import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
+import { appsUpstream, canary, redirectUri, sampleKey } from '../../../tools/hachimi-ctl/tests/support/apps-upstream.ts'
+import { tlsFixture } from './support/tls.ts'
+
+const cleanups: (() => void | Promise<void>)[] = []
+afterEach(async () => {
+  for (const clean of cleanups.splice(0).reverse()) await clean()
+})
+
+function storage() {
+  const directory = mkdtempSync(join(tmpdir(), 'hachimi-apps-'))
+  cleanups.push(() => rmSync(directory, { recursive: true, force: true }))
+  const keys = join(directory, 'keys.json')
+  writeFileSync(keys, JSON.stringify({ currentKeyId: 'fixture', keys: { fixture: randomBytes(32).toString('base64') } }), { mode: 0o600 })
+  const db = openDatabase(join(directory, 'hachimi.sqlite'))
+  cleanups.push(() => db.close())
+  return { db, vault: createVaultStore(directory, keys), directory }
+}
+
+async function fixture() {
+  const { db, vault, directory } = storage()
+  const upstream = await appsUpstream()
+  cleanups.push(upstream.close)
+  const outbound = createOutboundHttp({ resolve: async () => ['127.0.0.1'], testLoopback: { hostname: 'mcp.test', ca: tlsFixture.cert } })
+  const events = createGatewayEvents()
+  const lifetime = new AbortController()
+  const runEpoch = randomUUID()
+  const permissions = createPermissionCoordinator(db, runEpoch, events, async () => {}, lifetime.signal, 60_000, () => {})
+  const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault, outbound })
+  cleanups.push(() => { lifetime.abort(); return broker.close() })
+  return { ...createApps({ db, vault, broker, outbound }, redirectUri, upstream.url), db, upstream, broker, directory }
+}
+
+it.each([
+  '{"mcpServers":{"git":{"command":"npx","args":["mcp"]}}}',
+  '{"command":"uvx"}', 'npx @mcp/tool', 'uvx mcp', '{"type":"stdio","url":"https://mcp.test"}', 'stdio://mcp',
+  'http://mcp.test/mcp', 'https://login:secret@mcp.test/mcp',
+  '{"url":"https://mcp.test/mcp","headers":{"Authorization":"Bearer ${ENV}"}}',
+  '{"url":"https://mcp.test/mcp","headers":{"Authorization":"Bearer \\u0024{ENV}"}}',
+])('rejects an unsupported MCP draft %s', (text) => {
+  expect(() => parseMcpDraft(text)).toThrow(/apps_mcp_/u)
+})
+
+it('stores a disabled, write-only draft and resets grants and credential binding on endpoint change', async () => {
+  const { mcp, broker, upstream, directory } = await fixture()
+  const draft = { text: JSON.stringify({ mcpServers: { Fixture: { url: upstream.endpoint, headers: { Authorization: 'Bearer ' + canary } } } }) }
+  expect(mcp.parse(draft.text)).toEqual({ endpoint: upstream.endpoint, label: 'Fixture', enabled: false, credentialHeader: 'authorization' })
+  const account = mcp.create(draft)
+  expect(account).toMatchObject({ enabled: false, hasCredential: true, status: 'draft', tools: [] })
+  expect(broker.connectorAccess()).toEqual([])
+  expect(JSON.stringify(mcp.list())).not.toContain(canary)
+  expect(readFileSync(join(directory, 'vault.enc')).includes(canary)).toBe(false)
+  expect((await mcp.test(account.id)).tools.map(({ name, access, granted }) => [name, access, granted])).toEqual([
+    ['read_record', 'read', false], ['write_record', 'write', false], ['error_record', 'read', false], ['redirect_record', 'read', false],
+  ])
+  expect(upstream.requests.map(({ authorization }) => authorization)).toEqual(Array(3).fill('Bearer ' + canary))
+  expect(upstream.requests.map(({ session }) => session)).toEqual([undefined, 'fixture-session', 'fixture-session'])
+  mcp.patch(account.id, { enabled: true })
+  mcp.grant(account.id, { tools: [{ name: 'read_record', granted: true }] })
+  expect(broker.connectorAccess()).toEqual([{ accountId: account.id, grantedTools: ['read_record'] }])
+  expect(() => mcp.grant(account.id, { tools: [{ name: 'write_record', granted: true, access: 'read' }] }))
+    .toThrow('apps_tool_write_approval_required')
+  const reset = mcp.patch(account.id, { endpoint: upstream.url + '/new' })
+  expect(reset).toMatchObject({ enabled: false, hasCredential: false, status: 'draft', tools: [] })
+  expect(broker.connectorAccess()).toEqual([])
+  expect(JSON.parse(readFileSync(join(directory, 'vault.enc'), 'utf8')).records).toEqual([])
+})
+
+it('disables changed schemas and enforces the 48,000-byte cumulative definition budget before saving', async () => {
+  const { mcp, upstream, broker } = await fixture()
+  const account = mcp.create({ text: upstream.endpoint })
+  await mcp.test(account.id)
+  mcp.patch(account.id, { enabled: true })
+  mcp.grant(account.id, { tools: [{ name: 'read_record', granted: true }] })
+  expect(mcp.list().budget.bytes).toBeGreaterThan(0)
+  upstream.policy.large = true
+  upstream.policy.schema++
+  const changed = await mcp.test(account.id)
+  expect(changed.tools[0]).toMatchObject({ granted: false, schemaChanged: true })
+  expect(broker.connectorAccess()).toEqual([])
+  expect(() => mcp.grant(account.id, { tools: [{ name: 'read_record', granted: true }] }))
+    .toThrow('broker_tool_budget_exceeded')
+  expect(mcp.list().budget).toEqual({ bytes: 0, limit: 48_000 })
+  expect(mcp.list().servers[0]?.tools[0]).toMatchObject({ granted: false, schemaChanged: true })
+})
+
+it('stores the S256 verifier only in Vault and validates exact state, issuer, resource, redirect and a five-minute atomic expiry', async () => {
+  const { db, vault, directory } = storage()
+  let now = 100
+  const oauth = createAppsOauth(db, vault, redirectUri, () => now)
+  const id = randomUUID()
+  const issuer = 'https://issuer.test'
+  const resource = 'https://mcp.test/mcp'
+  const start = () => {
+    const draft = oauth.start({ kind: 'mcp', targetId: id, issuer, resource })
+    draft.save({})
+    const callback = new URL(redirectUri)
+    callback.search = new URLSearchParams({ state: draft.state, code: 'code', iss: issuer, resource, redirect_uri: redirectUri }).toString()
+    return { draft, callback }
+  }
+  const { draft, callback } = start()
+  const pending = Promise.withResolvers<void>()
+  let verifier = ''
+  let calls = 0
+  const redeem = async (_entry: unknown, _callback: unknown, secret: string) => {
+    calls++
+    verifier = secret
+    expect(createHash('sha256').update(secret).digest('base64url')).toBe(draft.challenge)
+    await pending.promise
+  }
+  const finish = (url: URL) => oauth.complete(url.href, { mcp: (entry, query) => (secret) => redeem(entry, query, secret),
+    composio: (entry, query) => (secret) => redeem(entry, query, secret) })
+  expect(draft.expiresAtMs).toBe(300100)
+  for (const field of ['state', 'iss', 'resource', 'redirect_uri']) {
+    const wrong = new URL(callback)
+    wrong.searchParams.set(field, 'https://other.test')
+    await expect(finish(wrong)).rejects.toThrow('apps_oauth_callback_invalid')
+  }
+  await expect(finish(new URL(callback.href.replace('dot.test', 'other.test')))).rejects.toThrow('apps_oauth_callback_invalid')
+  expect(calls).toBe(0)
+  now = 300099
+  const completion = finish(callback)
+  await expect(finish(callback)).rejects.toThrow('apps_oauth_callback_invalid')
+  expect(calls).toBe(1)
+  expect(findOauth(db, draft.state)?.consumed_at_ms).toBe(300099)
+  expect(readFileSync(join(directory, 'hachimi.sqlite-wal')).includes(verifier)).toBe(false)
+  pending.resolve()
+  await expect(completion).resolves.toEqual({ kind: 'mcp', targetId: id })
+  const expired = start()
+  now = expired.draft.expiresAtMs
+  await expect(finish(expired.callback)).rejects.toThrow('apps_oauth_callback_invalid')
+  expect(calls).toBe(1)
+})
+
+it('exchanges pinned MCP OAuth metadata and discards provider secrets from the API response', async () => {
+  const { mcp, upstream, complete } = await fixture()
+  const { id } = mcp.create({ text: upstream.endpoint })
+  const start = await mcp.startOauth(id)
+  const auth = new URL(start.authorizeUrl)
+  expect(Object.fromEntries(auth.searchParams)).toMatchObject({
+    client_id: 'fixture-client', code_challenge_method: 'S256', redirect_uri: redirectUri, resource: upstream.endpoint, state: start.state,
+  })
+  const callback = upstream.mcpCallback(start.authorizeUrl)
+  expect(await complete(callback.href)).toEqual({ kind: 'mcp', targetId: id })
+  expect(upstream.tokenRequests).toHaveLength(1)
+  expect(mcp.list().servers[0]).toMatchObject({ hasCredential: true, enabled: false, status: 'draft' })
+  expect(JSON.stringify(mcp.list())).not.toContain(canary)
+})
+
+it('validates the Composio project key and pins the provider account identity through disconnect', async () => {
+  const { composio, upstream, complete, broker } = await fixture()
+  expect(() => composio.setKey('ck_invalid')).toThrow('apps_composio_key_invalid')
+  composio.setKey(sampleKey)
+  expect(composio.list()).toMatchObject({ configured: true, keyLast4Hint: '89AB', catalogUnlocked: false })
+  expect(JSON.stringify(composio.list())).not.toContain(sampleKey)
+  expect(() => composio.create({ label: 'Other toolkit', toolkit: 'gmail' })).toThrow('apps_composio_trial_required')
+  const account = composio.create({ label: '工作 GitHub', toolkit: 'github' })
+  await composio.connect(account.id)
+  const callback = upstream.composioCallback()
+  callback.searchParams.set('connected_account_id', 'ca_fake')
+  await expect(complete(callback.href)).rejects.toThrow('apps_oauth_callback_invalid')
+  await complete(upstream.composioCallback().href)
+  expect(composio.list().accounts[0]).toMatchObject({ label: '工作 GitHub', connectedAccountId: 'ca_fixture_1', status: 'ready' })
+  const synced = await composio.sync(account.id)
+  expect(synced.tools).toHaveLength(2)
+  expect(synced.tools.every(({ granted }) => !granted)).toBe(true)
+  composio.grant(account.id, { tools: [{ name: trialRead, granted: true }] })
+  expect(broker.connectorAccess()).toEqual([{ accountId: account.id, grantedTools: [trialRead] }])
+  await composio.disconnect(account.id)
+  expect(broker.connectorAccess()).toEqual([])
+  expect(upstream.closed).toEqual(['ca_fixture_1'])
+  composio.deleteKey()
+  expect(composio.list()).toMatchObject({ configured: false, catalogUnlocked: false })
+})
+
+it('handshakes with legacy HTTPS SSE and refuses a cross-origin message endpoint before sending credentials', async () => {
+  const { mcp, upstream } = await fixture()
+  upstream.policy.legacy = true
+  const account = mcp.create({ label: 'legacy', endpoint: upstream.endpoint, credential: { header: 'X-Api-Key', value: canary } })
+  const tested = await mcp.test(account.id)
+  expect(tested.tools).toMatchObject([{ name: 'legacy_read', access: 'read', granted: false }])
+  expect(upstream.requests.map(({ path }) => path)).toEqual([
+    '/mcp', '/mcp', '/legacy-rpc?session=fixture', '/legacy-rpc?session=fixture', '/legacy-rpc?session=fixture',
+  ])
+  expect(upstream.requests.every(({ key }) => key === canary)).toBe(true)
+  upstream.policy.foreignSseEndpoint = true
+  const before = upstream.requests.length
+  await expect(mcp.test(account.id)).rejects.toThrow('apps_mcp_upstream_failed')
+  expect(upstream.requests.slice(before).map(({ path }) => path)).toEqual(['/mcp', '/mcp'])
+})
+
+it('migrates v4 to v5 while preserving existing Vault state', () => {
+  const { db, directory } = storage()
+  db.exec('DROP TABLE oauth_transactions; DROP TABLE app_connectors; UPDATE vault_state SET epoch = 7; PRAGMA user_version = 4;')
+  using migrated = openDatabase(join(directory, 'hachimi.sqlite'))
+  expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(5)
+  expect(migrated.prepare('SELECT epoch FROM vault_state').get()?.epoch).toBe(7)
+  expect(migrated.prepare('SELECT COUNT(*) AS count FROM oauth_transactions').get()?.count).toBe(0)
+})

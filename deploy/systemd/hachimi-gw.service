@@ -1,8 +1,9 @@
 [Unit]
 Description=Hachimi Gateway
-Requires=hachimi-agent.socket
-After=hachimi-agent.socket network-online.target
+Requires=hachimi-agent.socket hachimi-broker-firewall.service
+After=hachimi-agent.socket hachimi-broker-firewall.service network-online.target
 Wants=network-online.target
+PartOf=hachimi-broker-firewall.service
 
 [Service]
 User=hachimi-gw
@@ -11,6 +12,8 @@ SupplementaryGroups=hachimi-workspace
 WorkingDirectory=/var/lib/hachimi/gateway
 Environment=PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/lib/hachimi/gateway LANG=C.UTF-8
 EnvironmentFile=/etc/hachimi/gateway/gateway.env
+EnvironmentFile=/etc/hachimi/broker.env
+Environment=HACHIMI_BROKER_FIREWALL_STATE=/run/hachimi-broker-port
 ExecStart=/usr/bin/env node --disable-warning=ExperimentalWarning /opt/hachimi/apps/server/src/http/main.ts
 Restart=on-failure
 TimeoutStopSec=20s

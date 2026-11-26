@@ -5,7 +5,8 @@ import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { dumpPrompt, parsePrompt, readScenario, recordEffect } from './scenario.ts'
 import { waitAtGate, waitForCancellation } from './gate.ts'
-import { incoming, send, sendError } from './wire.ts'
+import { incoming, resultStderr, send, sendError } from './wire.ts'
+import { mountMcp, promptMcp } from './mcp.ts'
 import type { RpcId } from './wire.ts'
 
 const initializeParams = z.object({ protocolVersion: z.literal(1) })
@@ -41,7 +42,7 @@ try {
 }
 
 const scenario = await readScenario(process.env.FAKE_AGY_SCENARIO)
-type Session = { mode: typeof modeIds[number]; model: typeof modelIds[number]; thoughtLevel: typeof thoughtLevels[number]; cwd: string }
+type Session = { mode: typeof modeIds[number]; model: typeof modelIds[number]; thoughtLevel: typeof thoughtLevels[number]; cwd: string; mcp: Awaited<ReturnType<typeof mountMcp>> }
 const sessions = new Map<string, Session>()
 const active = new Map<string, { controller: AbortController; stuckCancel: boolean }>()
 const pending = new Map<RpcId, (result: unknown) => void>()
@@ -97,7 +98,8 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
     active.set(sessionId, { controller, stuckCancel: execution.stuckCancel })
     await dumpPrompt(process.env.FAKE_AGY_DUMP, blocks, sessionId, session.cwd)
     if (scenario.usage) update({ sessionUpdate: 'usage_update', used: 12, size: 1000, usage: { inputTokens: 10, outputTokens: 2 } })
-    for (const step of execution.steps) {
+    const directive = channel === 'worker' ? promptMcp(text) : undefined
+    for (const step of directive ? [...execution.steps, directive] : execution.steps) {
       phase = step.type
       signal.throwIfAborted()
       if (step.type === 'update') update(step.update)
@@ -123,6 +125,19 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
       }
       if (step.type === 'antigravity_amp_glitch') {
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '&_a_m_p_;_ ' + step.text } })
+      }
+      if (step.type === 'mcp_call') {
+        const result = await session.mcp.call(step, signal)
+        if (step.capture) {
+          const name = step.name + '.txt'
+          resultStderr(result)
+          await writeFile(join(session.cwd, name), result)
+          update({ sessionUpdate: 'agent_message_chunk', content: {
+            type: 'text', text: '\n[报告](reports/' + basename(session.cwd) + '/' + name + ')\n',
+          } })
+        }
+        if (result !== step.expect) throw new Error('Unexpected MCP tool result')
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: result } })
       }
       if (step.type === 'effect') await recordEffect(process.env.FAKE_AGY_DUMP, step.name)
       if (step.type === 'gate') await waitAtGate(process.env.FAKE_AGY_GATE_DIR, step.name, signal)
@@ -202,12 +217,18 @@ for await (const message of incoming()) {
       continue
     }
     const sessionId = 'fake-session-' + (sessions.size + 1)
-    const session: Session = { mode: 'default', model: 'gemini-4-hydrogen', thoughtLevel: 'medium', cwd: parsed.data.cwd }
+    const mcp = await mountMcp(parsed.data.mcpServers, sessionId).catch(() => undefined)
+    if (!mcp) {
+      sendError(id, -32000, 'MCP session setup failed')
+      continue
+    }
+    const session: Session = { mode: 'default', model: 'gemini-4-hydrogen', thoughtLevel: 'medium', cwd: parsed.data.cwd, mcp }
     sessions.set(sessionId, session)
     send({ id, result: {
       sessionId,
       modes: { currentModeId: 'default', availableModes: modeIds.map((mode) => ({ id: mode, name: mode })) },
       configOptions: configOptions(session),
+      ...(parsed.data.mcpServers.length ? { _meta: { 'hachimi/mcp': mcp.report } } : {}),
     } })
     continue
   }

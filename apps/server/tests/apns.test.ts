@@ -47,7 +47,7 @@ describe('embedded APNs', () => {
     const client = createApnsClient({ mode: 'isolated', url: apns.url, topic: 'test.topic', credentials }, () => time)
     try {
       const notification = {
-        id: randomUUID(), kind: 'permission', eventId: 'permit-1', sessionId: 'session-1', title: '操作确认', text: '请打开应用',
+        id: randomUUID(), kind: 'permission' as const, eventId: 'permit-1', sessionId: 'session-1',
       }
       const signal = AbortSignal.timeout(4000)
       expect(await client.send('device', notification, signal)).toMatchObject({ status: 200 })

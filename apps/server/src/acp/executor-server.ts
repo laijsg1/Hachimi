@@ -5,7 +5,7 @@ import type { LaunchOptions } from './process-launcher.ts'
 import { scopedWorkerInput } from './scoped-executor.ts'
 import { launchAcpProcess } from './process-launcher.ts'
 
-export function createExecutorServer(options: LaunchOptions, scoped = false) {
+export function createExecutorServer(options: LaunchOptions, scoped = false, brokerPort?: number) {
   const sockets = new Set<Socket>()
   let tail = Promise.resolve()
 
@@ -18,7 +18,7 @@ export function createExecutorServer(options: LaunchOptions, scoped = false) {
     if (await Promise.race([disconnected.promise, once(socket, 'readable').then(() => false)])) return
     if (socket.destroyed || socket.readableEnded) return
     const worker = launchAcpProcess(options, true)
-    const input = scoped ? scopedWorkerInput(options.cwd) : undefined
+    const input = scoped ? scopedWorkerInput(options.cwd, brokerPort) : undefined
     worker.stdin.on('error', () => socket.destroy())
     input?.on('error', () => socket.destroy())
     try {

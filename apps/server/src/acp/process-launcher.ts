@@ -16,7 +16,7 @@ export type LaunchOptions = {
   args: readonly string[]
   cwd: string
   environment?: Partial<Record<typeof baseEnvKeys[number], string>>
-  fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir: string }
+  fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir: string; toolBudget?: string; wireLog?: string }
   stderrLogPath?: string
   executorSocket?: string
 }
@@ -32,6 +32,8 @@ function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
     env.FAKE_AGY_SCENARIO = options.fakeAgy.scenarioPath
     env.FAKE_AGY_DUMP = options.fakeAgy.dumpPath
     env.FAKE_AGY_GATE_DIR = options.fakeAgy.gateDir
+    if (options.fakeAgy.wireLog) env.FAKE_AGY_WIRE_LOG = options.fakeAgy.wireLog
+    if (options.fakeAgy.toolBudget !== undefined) env.FAKE_AGY_TOOL_BUDGET = options.fakeAgy.toolBudget
   }
   return env
 }

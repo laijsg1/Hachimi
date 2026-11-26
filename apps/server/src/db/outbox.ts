@@ -5,8 +5,8 @@ import { z } from 'zod'
 type OutboxContent =
   | { kind: 'permission'; payload: { permissionId: string } }
   | { kind: 'done'; payload: { messageId: string } }
-  | { kind: 'heartbeat'; payload: { messageId: string; text?: string } }
-  | { kind: 'scheduled_reminder'; payload: { messageId: string; text: string } }
+  | { kind: 'heartbeat'; payload: { messageId: string } }
+  | { kind: 'scheduled_reminder'; payload: { messageId: string } }
 
 type OutboxItem = OutboxContent & { sessionId: string; dedupeKey: string; now: number }
 

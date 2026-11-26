@@ -2,11 +2,12 @@ import { createPrivateKey, sign } from 'node:crypto'
 import type { KeyObject } from 'node:crypto'
 import { connect } from 'node:http2'
 import type { ClientHttp2Session } from 'node:http2'
+import { createOutboundHttp } from '../security/outbound-http.ts'
+import type { OutboundHttp } from '../security/outbound-http.ts'
+import { pushPayload } from './payload.ts'
+import type { PushNotification } from './payload.ts'
 
 export type ApnsCredentials = { keyId: string; teamId: string; privateKey: string }
-export type PushNotification = {
-  id: string; kind: string; sessionId: string; eventId: string; title: string; text: string; expiresAtMs?: number
-}
 export type ApnsResult = { status: number; reason: string }
 
 const refreshMs = 50 * 60_000
@@ -47,7 +48,7 @@ type ApnsOptions = { topic: string; credentials?: ApnsCredentials } & (
   { mode: 'isolated'; url: string } | { mode: 'production' | 'sandbox'; credentials: ApnsCredentials }
 )
 
-export function createApnsClient(options: ApnsOptions, clock = Date.now) {
+export function createApnsClient(options: ApnsOptions, clock = Date.now, outbound: OutboundHttp = createOutboundHttp()) {
   const host = options.mode === 'isolated' ? validateLocalApnsUrl(options.url)
     : options.mode === 'sandbox' ? sandbox : production
   const jwt = options.credentials && createApnsJwt(options.credentials)
@@ -64,21 +65,22 @@ export function createApnsClient(options: ApnsOptions, clock = Date.now) {
   }
 
   async function send(token: string, notification: PushNotification, signal: AbortSignal) {
-    const { id, kind, sessionId, eventId, title, text, expiresAtMs } = notification
-    const routingId = kind === 'permission' ? { permissionId: eventId }
-      : kind === 'scheduled_reminder' ? { runId: eventId } : {}
-    const body = JSON.stringify({
-      aps: { alert: { title, body: text }, sound: 'default', 'thread-id': sessionId },
-      body: { kind, sessionId, ...routingId },
-    })
-    if (Buffer.byteLength(body) > 4096) return { status: 413, reason: 'PayloadTooLarge' }
-    const request = (authorization?: string) => sendRequest(connection(), {
-      ':method': 'POST', ':path': '/3/device/' + encodeURIComponent(token),
-      'apns-topic': options.topic, 'apns-push-type': 'alert', 'apns-priority': '10',
-      'apns-id': id, 'content-type': 'application/json',
-      ...(expiresAtMs !== undefined && { 'apns-expiration': String(Math.floor(expiresAtMs / 1000)) }),
-      ...(authorization && { authorization: 'bearer ' + authorization }),
-    }, body, signal)
+    const { id, expiresAtMs } = notification
+    const payload = pushPayload(notification)
+    if (!payload) return { status: 413, reason: 'PayloadTooLarge' }
+    const body: string = payload
+    async function request(authorization?: string) {
+      const path = '/3/device/' + encodeURIComponent(token)
+      const headers = {
+        'apns-topic': options.topic, 'apns-push-type': 'alert', 'apns-priority': '10',
+        'apns-id': id, 'content-type': 'application/json',
+        ...(expiresAtMs !== undefined && { 'apns-expiration': String(Math.floor(expiresAtMs / 1000)) }),
+        ...(authorization && { authorization: 'bearer ' + authorization }),
+      }
+      if (options.mode === 'isolated') return sendRequest(connection(), { ...headers, ':method': 'POST', ':path': path }, body, signal)
+      const response = await outbound(new URL(path, host).href, { http2: true, method: 'POST', headers, body, signal })
+      return { status: response.status, reason: readReason(response.body.toString('utf8', 0, 1024)) }
+    }
     signal.throwIfAborted()
     const authorization = jwt?.get(clock())
     const result = await request(authorization)

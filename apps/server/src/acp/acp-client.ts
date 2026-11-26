@@ -17,7 +17,7 @@ type AcpHandlers = {
   onPermission: (request: acp.RequestPermissionRequest, signal: AbortSignal) => Promise<acp.RequestPermissionOutcome>
 }
 
-type AcpSessionOptions = { mcpServers?: acp.McpServer[]; model?: string; thoughtLevel?: string; requireMode?: boolean; signal?: AbortSignal }
+type AcpSessionOptions = { mcpServers?: readonly acp.McpServer[]; model?: string; thoughtLevel?: string; requireMode?: boolean; signal?: AbortSignal }
 
 function acpInput(stdout: Readable) {
   const iterator = stdout[Symbol.asyncIterator]()
@@ -103,7 +103,7 @@ export function connectAcpClient(process: Pick<Awaited<ReturnType<typeof launchM
     },
     async newSession(cwd: string, { mcpServers = [], model, thoughtLevel, requireMode, signal }: AcpSessionOptions = {}) {
       const boundary = signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000)
-      const response = await connection.agent.request(acp.methods.agent.session.new, { cwd, mcpServers }, { cancellationSignal: boundary, stopWaitingOnCancel: true })
+      const response = await connection.agent.request(acp.methods.agent.session.new, { cwd, mcpServers: [...mcpServers] }, { cancellationSignal: boundary, stopWaitingOnCancel: true })
       const { sessionId, modes } = response
       let { configOptions } = response
       let modeId = modes?.currentModeId ?? configOption(configOptions, 'mode')?.currentValue

@@ -1,0 +1,237 @@
+import { readFile } from 'node:fs/promises'
+import { request } from 'node:http'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { appOauthStartSchema, composioAccountSchema, composioAppsSchema, mcpAppSchema } from '@hachimi/protocol'
+import { openDatabase } from '../../../apps/server/src/db/database.ts'
+import { trialRead, trialWrite } from '../../../apps/server/src/services/composio-client.ts'
+import { appsUpstream, canary, projectedRead, projectedWrite, redirectUri, sampleKey } from './support/apps-upstream.ts'
+import { answerApns, localApns } from './support/apns.ts'
+import { appsGateway } from './support/apps-gateway.ts'
+import { gate, workbenchFixture } from './support/workbench.ts'
+
+const wait = { timeout: 10_000 }
+type Fixture = Awaited<ReturnType<typeof workbenchFixture>>
+let fixture: Fixture
+let upstream: Awaited<ReturnType<typeof appsUpstream>>
+let apns: Awaited<ReturnType<typeof localApns>>
+let output: string
+const allow = { outcome: 'selected', optionId: 'allow_once' }
+
+beforeEach(async () => {
+  output = ''
+  apns = await localApns((_request, stream) => answerApns(stream, 200))
+  upstream = await appsUpstream()
+  fixture = await workbenchFixture(apns.url)
+})
+
+afterEach(async () => {
+  await fixture.close()
+  await upstream.close()
+  await apns.close()
+})
+
+async function start(scenario: object) {
+  const options = await appsGateway(fixture.isolation.root, upstream.url)
+  await fixture.start(scenario, { ...options, onOutput: (chunk) => { output += chunk } })
+}
+
+function call(name: string, expectText: string, args?: object, capture = false) {
+  return { type: 'mcp_call', server: 'hachimi', name, expect: expectText, arguments: args, capture }
+}
+
+async function json(path: string, method: string, body?: object, status = 200) {
+  const response = await fixture.api(path, method, body)
+  expect(response.status).toBe(status)
+  return response.json()
+}
+
+async function remote(credential = false) {
+  const body = { label: 'Remote fixture', endpoint: upstream.endpoint,
+    ...(credential && { credential: { header: 'Authorization', value: 'Bearer ' + canary } }) }
+  const draft = mcpAppSchema.parse(await json('apps/mcp', 'POST', body, 201))
+  expect(draft.enabled).toBe(false)
+  const path = 'apps/mcp/' + draft.id
+  const tested = mcpAppSchema.parse(await json(path + '/test', 'POST'))
+  expect(tested.tools.every(({ granted }) => !granted)).toBe(true)
+  await json(path, 'PATCH', { enabled: true })
+  return path
+}
+
+function executed() {
+  return upstream.requests.filter(({ path, body }) => path.startsWith('/api/v3.1/tools/execute/')
+    || (path === '/mcp' && body.includes('"method":"tools/call"')))
+}
+
+async function pending() {
+  const get = async () => (await fixture.bootstrap()).pendingPermissions[0]
+  await expect.poll(get, wait).toBeDefined()
+  return (await get())!
+}
+
+async function completed(router: string) {
+  await expect.poll(async () => (await fixture.workerFor(router)).executionStatus, wait).toBe('completed')
+}
+
+function browserCallback(url: URL) {
+  return new Promise<Response>((resolve, reject) => {
+    request(fixture.url() + url.pathname + url.search, { headers: { host: url.host, 'x-forwarded-proto': 'https' } }, (response) => {
+      const chunks: Buffer[] = []
+      response.on('data', (part: Buffer) => chunks.push(part))
+      response.on('error', reject)
+      response.on('end', () => resolve(new Response(Buffer.concat(chunks), {
+        status: response.statusCode, headers: Object.fromEntries(Object.entries(response.headers)
+          .filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+      })))
+    }).on('error', reject).end()
+  })
+}
+
+it('executes projected MCP reads and approved writes exactly once, with zero canary leaks across seven artifact surfaces', async () => {
+  await start({ steps: [], variants: [
+    { channel: 'worker', startsWith: 'exercise', steps: [
+      call('read_record', projectedRead, {}, true),
+      call('error_record', 'broker_upstream_failed', {}, true),
+      call('redirect_record', 'broker_upstream_failed', {}, true),
+      call('write_record', projectedWrite, { name: 'approved' }, true),
+    ] },
+    { channel: 'worker', startsWith: 'revoke', steps: [gate('mounted'), call('read_record', 'HTTP 401')] },
+    { channel: 'worker', startsWith: 'disconnected', steps: [call('read_record', 'mcp_tool_unavailable')] },
+  ] })
+  const parse = await json('apps/mcp/parse-draft', 'POST', { text: upstream.endpoint })
+  expect(parse).toMatchObject({ endpoint: upstream.endpoint, enabled: false })
+  const path = await remote(true)
+  await json(path + '/tools', 'PATCH', { tools: ['read_record', 'write_record', 'error_record', 'redirect_record'].map((name) => ({ name, granted: true })) })
+  const v1 = await fixture.socket(1, 'background')
+  const v2 = await fixture.socket(2, 'background')
+  expect((await fixture.api('push-tokens', 'POST', { token: 'test-device' })).status).toBe(204)
+  const { turn } = await fixture.send('exercise', 'exercise connector')
+  const permission = await pending()
+  expect(permission.targetSummary).toContain('Remote fixture')
+  expect(executed()).toHaveLength(3)
+  const approvalPath = 'permissions/' + permission.id + '/resolve'
+  expect((await Promise.all([fixture.api(approvalPath, 'POST', allow), fixture.api(approvalPath, 'POST', allow)]))
+    .map(({ status }) => status).sort()).toEqual([200, 409])
+  await completed(turn.id)
+  expect(executed()).toHaveLength(4)
+  expect(executed().every(({ authorization }) => authorization === 'Bearer ' + canary)).toBe(true)
+  await expect.poll(() => JSON.stringify(apns.requests), wait).toContain('"kind":"done"')
+  expect(JSON.stringify(apns.requests)).toContain('"kind":"permission"')
+  expect(upstream.requests.some(({ path }) => path.startsWith('/never'))).toBe(false)
+
+  const { turn: revoked } = await fixture.send('revoke', 'revoke connector')
+  await expect.poll(() => fixture.reached('mounted'), wait).toBe(true)
+  await json(path + '/tools', 'PATCH', { tools: [{ name: 'read_record', granted: false }] })
+  const beforeRelease = upstream.requests.length
+  await fixture.release('mounted')
+  await completed(revoked.id)
+  expect(upstream.requests).toHaveLength(beforeRelease)
+  expect((await fixture.api(path + '/disconnect', 'POST')).status).toBe(204)
+  const { turn: disconnected } = await fixture.send('disconnected', 'disconnected connector')
+  await completed(disconnected.id)
+  expect(upstream.requests).toHaveLength(beforeRelease)
+
+  const messages = (await fixture.bootstrap()).tailMessages
+  const reports = messages.flatMap(({ attachments }) => attachments).filter(({ name }) => /^(read_record|error_record|write_record|redirect_record)\.txt$/u.test(name))
+  expect(reports).toHaveLength(4)
+  const read = (path: string) => readFile(path)
+  const root = fixture.isolation.root
+  const database = fixture.isolation.database
+  using db = openDatabase(database)
+  const backup = join(root, 'backup.sqlite')
+  db.prepare('VACUUM INTO ?').run(backup)
+  const reportBodies = await Promise.all(reports.map(async ({ url }) => {
+    const response = await fetch(fixture.url() + url, { headers: fixture.headers })
+    expect(response.status).toBe(200)
+    return response.text()
+  }))
+  expect(reportBodies).toEqual(expect.arrayContaining([projectedRead, projectedWrite, 'broker_upstream_failed']))
+  const wire = await read(join(root, 'agy-acp-wire.jsonl'))
+  const rawStderr = await read(join(root, 'agy-acp-wire.jsonl.stderr'))
+  const wal = await read(database + '-wal')
+  expect(wire.toString()).toContain('agent_message_chunk')
+  expect(wire.toString()).toContain('broker_upstream_failed')
+  await fixture.stop()
+  const stderr = await read(join(root, 'agy-stderr.log'))
+  expect(rawStderr.toString()).toContain(projectedRead)
+  expect(stderr.toString()).toMatch(/"stderrBytes":[1-9]/u)
+  expect(wal.length).toBeGreaterThan(0)
+  expect(v1.frames.some((event) => event.type === 'message.created' && event.message.text.includes('broker_upstream_failed'))).toBe(true)
+  expect(v2.frames.some((event) => event.type === 'message.created' && event.message.text.includes('broker_upstream_failed'))).toBe(true)
+  const surfaces = {
+    acp: [wire], database: [await read(database), wal], ws: [JSON.stringify([v1.rawFrames, v2.rawFrames])],
+    apns: [JSON.stringify(apns.requests)], reports: reportBodies, backup: [await read(backup)], stderr: [rawStderr, stderr, output],
+  }
+  for (const [surface, artifacts] of Object.entries(surfaces)) {
+    for (const artifact of artifacts) expect(Buffer.from(artifact).includes(canary), surface).toBe(false)
+  }
+}, 30_000)
+
+it('unlocks the first Composio toolkit only after a direct read and one approved write, pinning and independently revoking accounts', async () => {
+  await start({ steps: [], variants: [
+    { channel: 'worker', startsWith: 'trial', steps: [call(trialRead, projectedRead), call(trialWrite, projectedWrite, { repository: 'test' })] },
+    { channel: 'worker', startsWith: 'after disconnect', steps: [call(trialRead, 'mcp_tool_unavailable')] },
+    { channel: 'worker', startsWith: 'different account', steps: [call(trialRead, projectedRead)] },
+  ] })
+  expect((await fixture.api('apps/composio/key', 'POST', { key: sampleKey })).status).toBe(204)
+
+  async function connect(label: string) {
+    const account = composioAccountSchema.parse(await json('apps/composio/accounts', 'POST', { label, toolkit: 'github' }, 201))
+    const path = 'apps/composio/accounts/' + account.id
+    await json(path + '/connect', 'POST')
+    await json('apps/oauth/complete', 'POST', { callbackUrl: upstream.composioCallback().href })
+    const synced = composioAccountSchema.parse(await json(path + '/sync-tools', 'POST'))
+    expect(synced.tools.every(({ granted }) => !granted)).toBe(true)
+    return { path, id: account.id }
+  }
+
+  const first = await connect('工作 GitHub')
+  await json(first.path + '/tools', 'PATCH', { tools: [trialRead, trialWrite].map((name) => ({ name, granted: true })) })
+  const { turn } = await fixture.send('trial', 'trial toolkit')
+  const permission = await pending()
+  expect(permission.targetSummary).toContain('工作 GitHub')
+  expect(executed()).toHaveLength(1)
+  expect(composioAppsSchema.parse(await json('apps/composio', 'GET')).catalogUnlocked).toBe(false)
+  expect((await fixture.api('permissions/' + permission.id + '/resolve', 'POST', allow)).status).toBe(200)
+  await completed(turn.id)
+  expect(executed().map(({ body }) => JSON.parse(body).connected_account_id)).toEqual(['ca_fixture_1', 'ca_fixture_1'])
+  const status = composioAppsSchema.parse(await json('apps/composio', 'GET'))
+  expect(status.catalogUnlocked).toBe(true)
+  expect(JSON.stringify(status)).not.toContain(sampleKey)
+  const second = await connect('个人 GitHub')
+  await json(first.path + '/disconnect', 'POST')
+  const net = upstream.requests.length
+  const { turn: disabled } = await fixture.send('disabled', 'after disconnect')
+  await completed(disabled.id)
+  expect(upstream.requests).toHaveLength(net)
+  await json(second.path + '/tools', 'PATCH', { tools: [{ name: trialRead, granted: true }] })
+  const { turn: sibling } = await fixture.send('sibling', 'different account')
+  await completed(sibling.id)
+  expect(executed().map(({ body }) => JSON.parse(body).connected_account_id)).toEqual(['ca_fixture_1', 'ca_fixture_1', 'ca_fixture_2'])
+  expect(upstream.closed).toEqual(['ca_fixture_1'])
+}, 30_000)
+
+it('routes only exact unauthenticated GET OAuth callbacks and arbitrates GET and POST replay together', async () => {
+  await start({ steps: [] })
+  const path = await remote()
+  const next = async () => {
+    const start = appOauthStartSchema.parse(await json(path + '/oauth/start', 'POST'))
+    return upstream.mcpCallback(start.authorizeUrl)
+  }
+  const callback = await next()
+  expect(callback.origin + callback.pathname).toBe(redirectUri)
+  const sameHeaders = { host: callback.host, 'x-forwarded-proto': 'https' }
+  expect((await fetch(fixture.url() + callback.pathname + '/', { headers: sameHeaders })).status).toBe(404)
+  expect((await fetch(fixture.url() + callback.pathname, { headers: sameHeaders, method: 'POST' })).status).toBe(404)
+  const first = await browserCallback(callback)
+  expect(first.status).toBe(200)
+  expect(first.headers.get('cache-control')).toBe('no-store')
+  expect(first.headers.get('referrer-policy')).toBe('no-referrer')
+  expect(await first.text()).toContain('应用授权已完成')
+  expect((await browserCallback(callback)).status).toBe(400)
+  expect((await fixture.api('apps/oauth/complete', 'POST', { callbackUrl: callback.href })).status).toBe(400)
+  const nextCallback = await next()
+  const both = await Promise.all([browserCallback(nextCallback), fixture.api('apps/oauth/complete', 'POST', { callbackUrl: nextCallback.href })])
+  expect(both.map(({ status }) => status).sort()).toEqual([200, 400])
+  expect(upstream.tokenRequests).toHaveLength(2)
+}, 25_000)

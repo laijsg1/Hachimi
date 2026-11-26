@@ -1,5 +1,6 @@
 import { Bell, Copy, Download, Volume2, VolumeX } from 'lucide-react'
 import { memo, useState } from 'react'
+import { withoutMarkdownImages } from '@hachimi/protocol'
 import type { Attachment, MessageV2 } from '@hachimi/protocol'
 import { copyText } from '../framework/components/clipboard.ts'
 import { useAttachmentPreview } from '../framework/sync/use-attachments.ts'
@@ -62,7 +63,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
                   : <a href={href}>{children}</a>
               },
             }}>
-            {text}
+            {withoutMarkdownImages(text)}
           </MessageContent>
         )}
         {attachments.length > 0 && (

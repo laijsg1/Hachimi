@@ -1,3 +1,4 @@
+import { appendFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { z } from 'zod'
 
@@ -10,8 +11,22 @@ const wireSchema = z.union([
 
 export type RpcId = z.infer<typeof id>
 
+function capture(direction: string, line: string) {
+  const log = process.env.FAKE_AGY_WIRE_LOG
+  if (log) appendFileSync(log, JSON.stringify({ direction, line }) + '\n', { mode: 0o600 })
+}
+
+export function resultStderr(text: string) {
+  const line = text + '\n'
+  const log = process.env.FAKE_AGY_WIRE_LOG
+  if (log) appendFileSync(log + '.stderr', line, { mode: 0o600 })
+  process.stderr.write(line)
+}
+
 export function send(message: Record<string, unknown>) {
-  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
+  const line = JSON.stringify({ jsonrpc: '2.0', ...message })
+  capture('out', line)
+  process.stdout.write(line + '\n')
 }
 
 export function sendError(id: RpcId | null, code: number, message: string, data?: unknown) {
@@ -22,6 +37,7 @@ export async function* incoming() {
   const reader = createInterface({ input: process.stdin, crlfDelay: Infinity })
   for await (const line of reader) {
     if (!line.trim()) continue
+    capture('in', line)
     let json: unknown
     try {
       json = JSON.parse(line)

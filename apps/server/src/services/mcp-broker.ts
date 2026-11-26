@@ -1,0 +1,316 @@
+import { randomUUID } from 'node:crypto'
+import type { McpServer } from '@agentclientprotocol/sdk'
+import { projectTurnV1 } from '@hachimi/protocol'
+import type { TurnV2 } from '@hachimi/protocol'
+import { z } from 'zod'
+import {
+  brokerTurnIsLive, consumeBrokerApproval, createBrokerApproval, disconnectBrokerAccount, getBrokerAccount, hasBrokerApproval,
+  invalidateBrokerState, saveBrokerAccount, vaultState,
+} from '../db/broker.ts'
+import type { BrokerApproval } from '../db/broker.ts'
+import type { openDatabase } from '../db/database.ts'
+import { recordOperation } from '../db/steering.ts'
+import { createOutboundHttp, outboundUrl } from '../security/outbound-http.ts'
+import type { OutboundHttp } from '../security/outbound-http.ts'
+import { vaultIdentifier } from '../security/vault-keys.ts'
+import { VaultError } from '../security/vault-store.ts'
+import type { VaultStore } from '../security/vault-store.ts'
+import { createBrokerGrants } from './broker-grants.ts'
+import type { BrokerGrant } from './broker-grants.ts'
+import { BrokerError, listenBroker } from './broker-http.ts'
+import type { BrokerRpc } from './broker-http.ts'
+import { brokerToolSchema, canonicalJson, defaultBrokerToolBudget, enforceToolBudget, freezeCall, hash, projectResult, toolDefinition } from './broker-tools.ts'
+import type { BrokerTool, RegisteredTool } from './broker-tools.ts'
+import { projectFields } from './broker-projection.ts'
+import { withRedactor } from './connector-redaction.ts'
+import type { ConnectorRuntime, ConnectorTool } from './connector-runtime.ts'
+import type { GatewayEvents } from './gateway-events.ts'
+import type { PermissionCoordinator } from './permission-coordinator.ts'
+import type { TurnProgress } from './turn-progress.ts'
+
+type BrokerOptions = {
+  db: ReturnType<typeof openDatabase>; runEpoch: string; events: GatewayEvents; permissions: PermissionCoordinator; vault: VaultStore
+  port?: number; toolBudget?: number; idleMs?: number; permissionLifetimeMs?: number; outbound?: OutboundHttp
+}
+
+export type WorkerBrokerAccess = readonly { accountId: string; grantedTools: readonly string[] }[]
+
+const accountInput = z.strictObject({
+  id: vaultIdentifier, connectionId: vaultIdentifier, label: z.string().min(1).max(160).regex(/^[^\u0000-\u001f\u007f]+$/u),
+  endpoint: z.string().max(2048),
+})
+const options = [
+  { optionId: 'allow_once', kind: 'allow_once' },
+  { optionId: 'reject_once', kind: 'reject_once' },
+] as const
+const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26']
+const result = (text: string) => ({ content: [{ type: 'text', text }], isError: text !== 'broker_succeeded' })
+
+export async function createMcpBroker(ctx: BrokerOptions) {
+  const { db, events, permissions, vault } = ctx
+  const outbound = ctx.outbound ?? createOutboundHttp()
+  const toolBudget = ctx.toolBudget ?? defaultBrokerToolBudget
+  if (!Number.isSafeInteger(toolBudget) || toolBudget <= 0 || toolBudget >= 60_000) throw new Error('broker_tool_budget_invalid')
+  const connectors = new Map<string, ConnectorRuntime>()
+  const catalog = new Map<string, Map<string, RegisteredTool>>()
+  const grants = createBrokerGrants((binding, task) => {
+    if (task.runEpoch !== ctx.runEpoch || binding.turnId !== task.id || binding.runEpoch !== task.runEpoch || binding.executionGeneration !== task.generation
+      || !brokerTurnIsLive(db, task)) return false
+    const account = getBrokerAccount(db, binding.connectedAccountId)
+    return account?.status === 'connected' && account.connection_id === binding.connectionId
+      && account.credential_version === binding.credentialVersion
+  }, ctx.idleMs)
+
+  function mustBeLive(grant: BrokerGrant) {
+    if (!grants.valid(grant)) throw new BrokerError(401, 'broker_grant_invalid')
+    const account = getBrokerAccount(db, grant.binding.connectedAccountId)
+    if (!account) throw new BrokerError(401, 'broker_grant_invalid')
+    return account
+  }
+
+  function requireVault() {
+    try {
+      vault.assertReady()
+    } catch (error) {
+      if (error instanceof VaultError) throw new BrokerError(error.status, error.code)
+      throw error
+    }
+  }
+
+  const calls = new WeakMap<BrokerGrant, number>()
+  async function invoke(grant: BrokerGrant, params: unknown) {
+    const account = mustBeLive(grant)
+    requireVault()
+    const call = freezeCall(params)
+    const { binding, task, signal } = grant
+    const tool = binding.grantedTools.includes(call.name) && catalog.get(account.id)?.get(call.name)
+    if (!tool) throw new BrokerError(403, 'broker_tool_denied')
+    if (call.keys.some((key) => !Object.hasOwn(tool.inputSchema.properties ?? {}, key))) {
+      throw new BrokerError(400, 'broker_params_invalid')
+    }
+    const active = calls.get(grant) ?? 0
+    if (active >= 8) throw new BrokerError(429, 'broker_call_limit')
+    calls.set(grant, active + 1)
+    try {
+      return await runTool(grant, account, tool, call, task, signal)
+    } finally {
+      calls.set(grant, (calls.get(grant) ?? 1) - 1)
+    }
+  }
+
+  async function runTool(grant: BrokerGrant, account: NonNullable<ReturnType<typeof getBrokerAccount>>, tool: RegisteredTool,
+    call: ReturnType<typeof freezeCall>, task: TurnV2, signal: AbortSignal) {
+    const toolCallId = randomUUID()
+    const { host } = new URL(account.endpoint)
+    const connector = connectors.get(account.id)
+    const target = `${account.label} [${connector?.targetAccountId ?? account.id}] · ${host} · v${account.credential_version} · ${tool.action}`
+    const entry = {
+      turnId: task.id, generation: task.generation, accountId: account.id, tool: tool.name, paramsHash: hash(call.canonical),
+      credentialVersion: account.credential_version, grantId: grant.id,
+    } satisfies BrokerApproval
+    const write = tool.access !== 'read'
+    if (write) {
+      if (hasBrokerApproval(db, entry)) throw new BrokerError(409, 'broker_operation_already_requested')
+      const decision = await permissions.request(projectTurnV1(task), toolCallId, {
+        action: tool.action, targetSummary: target + ' · 字段 ' + (call.keys.sort().join(', ') || '无'),
+        options: [...options],
+      }, signal, grant.progress, {
+        lifetimeMs: ctx.permissionLifetimeMs ?? 15 * 60_000,
+        extend: (id) => createBrokerApproval(db, id, entry),
+      })
+      mustBeLive(grant)
+      if (decision.outcome !== 'selected' || decision.optionId !== 'allow_once') throw new BrokerError(403, 'broker_approval_denied')
+    }
+
+    const parameters: unknown = JSON.parse(call.canonical)
+    let dispatched = false
+    let blocked: BrokerError | undefined
+    function beforeSend(isToolCall: boolean) {
+      try {
+        mustBeLive(grant)
+        if (hash(canonicalJson(parameters)) !== entry.paramsHash) throw new BrokerError(409, 'broker_params_changed')
+        const headers = connector ? connector.credentials?.() : vault.use({
+          recordId: account.record_id, kind: 'broker_credential', bindingHash: account.binding_hash,
+        }, account.record_version, (secret) => {
+          const token = secret.toString('utf8')
+          if (!/^[\x21-\x7e]{1,8192}$/u.test(token)) throw new BrokerError(503, 'broker_credential_invalid')
+          return { authorization: 'Bearer ' + token }
+        })
+        if (write && isToolCall) {
+          const receipt = consumeBrokerApproval(db, entry, task, toolCallId, target)
+          if (!receipt) throw new BrokerError(409, 'broker_approval_conflict')
+          dispatched = true
+          events.persistent({ type: 'receipt.updated', receipt })
+        }
+        return headers
+      } catch (error) {
+        blocked = error instanceof BrokerError ? error
+          : error instanceof VaultError ? new BrokerError(error.status, error.code) : new BrokerError(500, 'broker_dispatch_failed')
+        throw blocked
+      }
+    }
+    try {
+      const fields = connector?.tools.find(({ name }) => name === tool.name)?.outputFields
+      const execution: { ok: boolean; data?: unknown } = connector ? await connector.execute(tool.name, parameters, signal, beforeSend) : {
+        ok: await runLegacy(account.endpoint, tool, toolCallId, parameters, call.canonical, signal, beforeSend),
+      }
+      const outcome = execution.ok ? 'broker_succeeded' : 'broker_upstream_failed'
+      if (dispatched && signal.aborted) return result('interrupted_unknown')
+      if (dispatched) {
+        const receipt = recordOperation(db, task, toolCallId, target, outcome === 'broker_succeeded' ? 'succeeded' : 'failed', Date.now())
+        if (receipt) events.persistent({ type: 'receipt.updated', receipt })
+      }
+      mustBeLive(grant)
+      if (!execution.ok || !connector || !fields) return result(outcome)
+      const projected = withRedactor(vault, (redact) => projectFields(fields, execution.data, redact))
+      connector.verified?.(tool as ConnectorTool)
+      return { content: [{ type: 'text', text: JSON.stringify(projected) }], structuredContent: projected, isError: false }
+    } catch {
+      if (dispatched) return result('interrupted_unknown')
+      if (blocked) throw blocked
+      mustBeLive(grant)
+      if (connector) return result('broker_upstream_failed')
+      throw new BrokerError(502, 'broker_upstream_unavailable')
+    }
+  }
+
+  async function runLegacy(endpoint: string, tool: RegisteredTool, id: string, parameters: unknown,
+    canonical: string, signal: AbortSignal, beforeSend: (call: boolean) => Readonly<Record<string, string>> | undefined) {
+    const body = tool.transport === 'json' ? canonical : JSON.stringify({
+      jsonrpc: '2.0', id, method: 'tools/call', params: { name: tool.name, arguments: parameters },
+    })
+    const response = await outbound(endpoint, { method: 'POST', signal, body,
+      headers: { 'content-type': 'application/json', accept: 'application/json' }, beforeSend: () => beforeSend(true),
+    })
+    return projectResult(tool.transport, response.status, response.body) === 'broker_succeeded'
+  }
+
+  async function dispatch(grant: BrokerGrant, message: BrokerRpc) {
+    mustBeLive(grant)
+    const { method, id, params } = message
+    if (method === 'initialize' && id !== undefined && grant.phase === 'issued') {
+      const requested = z.object({ protocolVersion: z.string().min(1) }).safeParse(params)
+      if (!requested.success) throw new BrokerError(400, 'broker_invalid_initialize')
+      grant.phase = 'initialized'
+      return { protocolVersion: protocolVersions.includes(requested.data.protocolVersion) ? requested.data.protocolVersion
+        : protocolVersions[0], capabilities: { tools: {} }, serverInfo: { name: 'hachimi-broker', version: '1' } }
+    }
+    if (method === 'notifications/initialized' && id === undefined && grant.phase === 'initialized') {
+      grant.phase = 'ready'
+      return
+    }
+    if (grant.phase !== 'ready' || id === undefined) throw new BrokerError(400, 'broker_session_not_ready')
+    if (method === 'tools/list') {
+      const tools = catalog.get(grant.binding.connectedAccountId)
+      return { tools: grant.binding.grantedTools.map((name) => toolDefinition(tools!.get(name)!)) }
+    }
+    if (method === 'tools/call') return invoke(grant, params)
+    throw new BrokerError(400, 'broker_method_unknown')
+  }
+
+  function invalidate(cause: Parameters<typeof invalidateBrokerState>[1]) {
+    const updated = invalidateBrokerState(db, cause)
+    grants.revokeAll()
+    connectors.clear()
+    for (const permission of updated.permissions) permissions.publish(permission)
+    return updated.epoch
+  }
+
+  if (vaultState(db).backupRestorePending) invalidate('backup_restore')
+  const listener = await listenBroker(ctx.port ?? 0, grants.authenticate, dispatch)
+
+  function toolCatalog(tools: BrokerTool[]) {
+    const checked = tools.map((tool) => brokerToolSchema.parse(JSON.parse(canonicalJson(tool))))
+    const byName = new Map(checked.map((tool) => [tool.name, tool]))
+    if (byName.size !== tools.length) throw new BrokerError(400, 'broker_duplicate_tools')
+    return byName
+  }
+
+  return {
+    url: listener.url,
+    validateConnectorBudget(tools: RegisteredTool[]) { return enforceToolBudget(tools, toolBudget) },
+    publishConnector(connector: ConnectorRuntime) {
+      const { id, label, connectionId, endpoint, tools } = connector
+      const byName = toolCatalog(tools.map(({ outputFields: _, ...definition }) => definition))
+      grants.revokeAll(id)
+      saveBrokerAccount(db, { id, label, connectionId, endpoint, bindingHash: hash(connectionId), recordId: id, recordVersion: 0 })
+      connectors.set(id, connector)
+      catalog.set(id, byName)
+    },
+    connectorAccess(): WorkerBrokerAccess {
+      if (connectors.size && vault.status().status !== 'ready') return []
+      return [...connectors.values()].flatMap(({ id, tools }) =>
+        tools.length ? [{ accountId: id, grantedTools: tools.map(({ name }) => name) }] : [])
+    },
+    connectAccount(input: z.infer<typeof accountInput>, tools: BrokerTool[], secret: Uint8Array) {
+      const account = accountInput.parse(input)
+      const endpoint = outboundUrl(account.endpoint)
+      if (endpoint.search) throw new BrokerError(400, 'broker_account_endpoint')
+      const byName = toolCatalog(tools)
+      const bindingHash = hash(canonicalJson([account.id, account.connectionId, endpoint.href]))
+      if (!/^[\x21-\x7e]{1,8192}$/u.test(Buffer.from(secret).toString('utf8'))) throw new BrokerError(400, 'broker_credential_invalid')
+      const record = vault.write({ recordId: 'broker_' + hash(account.id), kind: 'broker_credential', bindingHash }, secret)
+      grants.revokeAll(account.id)
+      const { credential_version: credentialVersion } = saveBrokerAccount(db, {
+        ...account, endpoint: endpoint.href, bindingHash, recordId: record.recordId, recordVersion: record.version,
+      })
+      catalog.set(account.id, byName)
+      return { connectedAccountId: account.id, credentialVersion, record }
+    },
+    registerTools(id: string, tools: BrokerTool[]) {
+      if (getBrokerAccount(db, id)?.status !== 'connected') throw new BrokerError(403, 'broker_account_unavailable')
+      const byName = toolCatalog(tools)
+      grants.revokeAll(id)
+      catalog.set(id, byName)
+    },
+    disconnectAccount(id: string) {
+      disconnectBrokerAccount(db, id)
+      grants.revokeAll(id)
+      catalog.delete(id)
+      connectors.delete(id)
+    },
+    mount(task: TurnV2, requested: WorkerBrokerAccess, progress: TurnProgress, parent: AbortSignal) {
+      if (requested.length > 32 || new Set(requested.map(({ accountId }) => accountId)).size !== requested.length) {
+        throw new BrokerError(400, 'broker_invalid_accounts')
+      }
+      if (requested.length) requireVault()
+      const accounts = requested.map(({ accountId, grantedTools }) => {
+        const account = getBrokerAccount(db, accountId)
+        const tools = catalog.get(accountId)
+        if (!account || account.status !== 'connected' || !tools || !grantedTools.length
+          || new Set(grantedTools).size !== grantedTools.length || grantedTools.some((name) => !tools.has(name))) {
+          throw new BrokerError(403, 'broker_account_unavailable')
+        }
+        return { account, grantedTools, tools: grantedTools.map((name) => tools.get(name)!) }
+      })
+      const budget = enforceToolBudget(accounts.flatMap(({ tools }) => tools), toolBudget)
+      const lifetime = new AbortController()
+      const signal = AbortSignal.any([parent, lifetime.signal])
+      const servers: McpServer[] = []
+      try {
+        for (const [index, { account, grantedTools }] of accounts.entries()) {
+          const { token } = grants.issue({
+            runEpoch: task.runEpoch, turnId: task.id, executionGeneration: task.generation, connectionId: account.connection_id,
+            connectedAccountId: account.id, credentialVersion: account.credential_version, grantedTools,
+          }, task, progress, signal)
+          servers.push({ type: 'http', name: index === 0 ? 'hachimi' : 'hachimi_' + index, url: listener.url,
+            headers: [{ name: 'Authorization', value: 'Bearer ' + token }] })
+        }
+      } catch (error) {
+        lifetime.abort()
+        throw error
+      }
+      return { servers, budget, revoke: () => lifetime.abort() }
+    },
+    vaultStatus() { return { ...vault.status(), epoch: vaultState(db).epoch } },
+    rotateVault() { return vault.rotate() },
+    resetLockedStore() { return vault.resetLockedStore(() => invalidate('key_loss')) },
+    onBackupRestored() { return invalidate('backup_restore') },
+    async close() {
+      grants.revokeAll()
+      await listener.close()
+    },
+  }
+}
+
+export type McpBroker = Awaited<ReturnType<typeof createMcpBroker>>

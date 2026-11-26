@@ -12,7 +12,7 @@
 | 审批与任务通知 | iPhone App 注册 APNs Token 后接收网关通知 | 审批和提醒不受 Mac 前台影响。任务完成和 Heartbeat 在明确存在前台 UI 时抑制推送。打开通知进入主对话，Token 轮换先注册新 Token，再注销旧 Token | [原生桥单测](../apps/web/tests/capacitor-bridge.test.ts)、[隔离推送](../tools/hachimi-ctl/tests/proactive-push.test.ts)、[锁屏签收指南](./ACCEPTANCE_GUIDE.md) |
 | 记忆中心 | 在「记忆」编辑并保存 SOUL.md、USER.md 或 MEMORY.md | 新版本通过 WS 更新。过期草稿收到 409 时仍可查看，点「重新加载」同步最新版本后再编辑 | [双视口实时更新与冲突恢复](../apps/web/tests/settings.spec.ts)、[记忆隔离 API](../tools/hachimi-ctl/tests/workbench-api.test.ts) |
 | 模型与思考档位 | 从输入框下方选择模型和思考档位 | 协商后才显示网关实际提供的选项，保存后刷新仍生效 | [双视口配置协商](../apps/web/tests/settings.spec.ts)、[配置隔离 API](../tools/hachimi-ctl/tests/workbench-api.test.ts) |
-| 导航与外观 | 桌面展开 56px 导航栏至 180px，手机打开导航抽屉。打开「设置 → 外观主题」选择浅色、深色或跟随系统 | 主题跨刷新保留，跟随系统即时响应变化。应用和保险库分别注明 Phase 2B 与 Phase 3A 的入口用途 | [双视口主题持久化与 4.5:1 对比度](../apps/web/tests/settings.spec.ts) |
+| 导航与外观 | 桌面展开 56px 导航栏至 180px，手机打开导航抽屉。打开「设置 → 外观主题」选择浅色、深色或跟随系统 | 主题跨刷新保留，跟随系统即时响应变化。应用打开连接器管理，保险库注明 Phase 3A 的入口用途 | [双视口主题持久化与 4.5:1 对比度](../apps/web/tests/settings.spec.ts) |
 | Heartbeat 巡检 | 在工作区 `HEARTBEAT.md` 的 `## Active Tasks` 写入任务，按需开启网关开关 | 默认关闭。活动时段内、任务有效且存在会话时才调用执行器，通知要求 evaluator 明确给出布尔值 true。触发限流、认证失效或连续失败时暂停并生成告警 | [门控和熔断单测](../apps/server/tests/heartbeat.test.ts)及[隔离场景](../tools/hachimi-ctl/tests/proactive-push.test.ts) |
 | Mac 和 iPhone 原生壳 | 从 Xcode 安装 iOS App 或执行 Tauri 启动，在「连接网关」填写地址和 Bearer | 共用 Hachimi 工作台。iPhone 回前台或联网恢复立即重连，输入框响应原生键盘高度。Mac 窗口初始 `1280×800` | [验收指南](./ACCEPTANCE_GUIDE.md)、[iOS 权限说明](../apps/web/ios/App/App/Info.plist) |
 | 云电脑查看与接管 | 启用能力后从顶部打开「云电脑」，在桌面并排查看、在手机全高抽屉查看 | 默认折叠与只读。第二位控制者收到 409，交还或主动关窗立即释放控制。断线保护 60 秒 | [双视口 RFB 分栏与接管](../apps/web/tests/screen.spec.ts)、[真实 WS/TCP 场景](../tools/hachimi-ctl/tests/desktop.test.ts) |
@@ -46,3 +46,31 @@ Task 2B 从 [prompt-kit 源码](../references/prompt-kit/components/prompt-kit/)
 正式环境的工作台 Worker 使用独立的 `workbench.sock` 和 `hachimi-workbench` 工具白名单。目标 VPS 签收包括 `agy 1.5.18` 的模式与配置回包、工具禁用及报告目录写入边界、图片与嵌入文本消费、usage 更新、正式套接字上多槽重叠和隔离取消。验证后分别启用 `HACHIMI_WORKBENCH_WORKER_VERIFIED`、`HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED`、`HACHIMI_WORKBENCH_MULTISLOT_VERIFIED`。默认 `HACHIMI_MAX_WORKER_SLOTS=1`。浏览器 DOM、Safari、iPhone 语音和 Phase 2 的业务 MCP Broker 由对应阶段签收。 [Antigravity ACP flags](https://antigravity.google/docs/ide/extensions/acp) · [Custom agent tool allowlists](https://antigravity.google/docs/build-plugins/)
 
 模型协调默认关闭。启用时 `HACHIMI_ROUTER_MODEL_SOCKET` 指向可信的纯模型服务，网关用换行分隔的 JSON 发送 `prompt`，接收 `text`、`tool`、`done`，并将 `tool_result` 回传。连接只传当前用户输入、该消息的附件 ID 和四个协调工具名。用户可以用 `/stop <turnId> <generation>` 或 `/steer <turnId> <generation> <instruction>` 明确授权，也可通过定向 REST 操作。接入生产桌面 Worker 时需配置独立的 `HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET`，并签收该通道后启用 `HACHIMI_WORKBENCH_DESKTOP_VERIFIED`。正文以 `/desktop` 明确请求该能力。
+
+## 工作台 Phase 2A 凭据与 Gateway MCP Broker
+
+| 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
+| --- | --- | --- | --- |
+| 保险库状态与轮换 | `GET /api/v2/capabilities` 看 `vaultStatus`，`GET /api/vault/status` 看密文库元数据。VPS 上执行 `sudo /opt/hachimi/deploy/rotate-vault-key.sh` | AES-256-GCM 密文独立存储于 `vault.enc`，文件权限 0600。轮换先持久化新旧双钥，再验签、同步并原子替换密文。部署脚本用新钥独立读取全库并同步父目录后才退役旧钥。中途退出可重跑 | [保险库单测](../apps/server/tests/vault-store.test.ts)、[隔离运维 API](../tools/hachimi-ctl/tests/mcp-broker.test.ts)、[轮换脚本](../deploy/rotate-vault-key.sh) |
+| 密钥丢失与恢复 SQLite | 密钥缺失、错误或验签失败后检查状态。确认丢失时带独立运维 Bearer 提交 `POST /api/vault/reset-locked` 和 `{"confirm":"reset_locked_vault"}`。恢复前停止网关，再替换数据库并启动 | 锁定返回 `503 vault_locked`，保留原密文。显式重置增加 epoch，作废授权与待批卡，外部账号要求重连。SQLite 备份不包含保险库密文，恢复已标记快照会作废在途授权和待批卡并要求重新核验外部账号 | [锁定、审批及恢复](../apps/server/tests/mcp-broker.test.ts)、[隔离恢复](../tools/hachimi-ctl/tests/mcp-broker.test.ts)、[SQLite 备份](../deploy/backup-sqlite.sh) |
+| 统一 HTTPS 出站 | Broker 的上游请求与生产 APNs 通过统一客户端。以受控 DNS 和 TLS 模拟公共地址、私有地址及混合 A/AAAA 应答 | 固定连接到已验证的地址并以原主机名校验证书。私网与 Tailnet、映射 IPv6、元数据、混合 DNS、明文 HTTP、URL 用户信息和重定向目标收到零请求、零凭据。限制连接和总时长、解压后字节和并发 | [出站 HTTPS 与 HTTP/2 单测](../apps/server/tests/outbound-http.test.ts) |
+| Worker 单代授权 | 为授权 Worker 代次配置 HTTP MCP。运行只读工具，再取消任务或插话，在旧 ACP 会话发起迟到调用 | Broker 使用单独的 `127.0.0.1` 监听，拒绝浏览器 Origin 和错误 Host。Linux 只允许执行器 UID 连接。取消、切代、闲置、断开、编辑凭据和重启使旧授权失效，旧调用触发零上游请求 | [Broker 鉴权单测](../apps/server/tests/mcp-broker.test.ts)、[真实 ACP 与环回 Broker 场景](../tools/hachimi-ctl/tests/mcp-broker.test.ts)、[部署检查](../tools/guards/tests/vps-deploy.sh) |
+| Broker 写审批与未知结果 | 在两个 Dot 页面批准同一写操作，或让网关在上游收到操作后、回包前退出 | Dot 卡和 APNs 引导用户检查真实账号、目的主机、动作和涉及字段。冻结参数和凭据版本，SQLite 原子消费并先写回执。双端只有一个批准成功。回包丢失保留 `dispatched_unknown`，任务进入 `interrupted_unknown`，重启或插话不重放 | [篡改与并发单测](../apps/server/tests/mcp-broker.test.ts)、[双端审批与 SIGKILL 恢复](../tools/hachimi-ctl/tests/mcp-broker.test.ts) |
+| ACP 工具定义预算 | Worker 挂载多个授权工具，或在隔离实例设置 `FAKE_AGY_TOOL_BUDGET` 再调用超限工具 | Gateway 按 agy 的定义序列化字节聚合，默认最多 48000 字节，超限任务报告实测字节和阈值。fake-agy 默认 60000 字节，按实测 #1530 行为从最大工具开始隐藏并记录可见和隐藏工具 | [ACP 字节预算场景](../tools/hachimi-ctl/tests/mcp-broker.test.ts) |
+
+生产部署由 `/etc/hachimi/broker.env` 为 Gateway、防火墙和 ACP 执行器配置同一个 `HACHIMI_BROKER_PORT`（默认 18788）。部署脚本为根只写的钥匙文件配置 `0640 root:hachimi-gw`，安装隔离规则，并在 `/etc/hachimi/gateway/gateway.env` 配置独立的 `HACHIMI_VAULT_OPS_TOKEN`。`POST /api/vault/rotate` 触发网关重写，钥匙的持久分阶段操作由部署脚本完成。普通 SQLite 备份由 `deploy/backup-sqlite.sh` 标记供网关启动时核验。若自行制作或还原未标记的 v4 快照，停机恢复后在启动前设置 `vault_state.backup_restore_pending = 1`。保险库密文和匹配的钥匙由运维单独保管。
+
+Phase 2A 的上游工具回包仅投影执行状态。连接器接入和字段投影遵循 Phase 2B 的放行条件。真实 agy/VPS 与 Linux UID 防火墙需在目标机器签收。
+
+## 工作台 Phase 2B 应用与输出边界
+
+| 功能 | 用户入口与验证步骤 | 验收结果 | 证据 |
+| --- | --- | --- | --- |
+| 远程 HTTPS MCP | 「应用 → 远程 MCP（HTTPS）」粘贴地址或单服务器 JSON，解析并保存草稿，测试握手，再启用和勾选工具 | 草稿停用。拒绝 stdio、命令、环境变量、HTTP 和 URL 凭据。支持 Streamable HTTP 的 JSON 与 SSE 回包，以及同源 HTTPS SSE 端点，新工具与变更 schema 的工具均需显式授权。换端点或凭据、停用和断开即撤销旧 Broker 授权 | [解析与工具预算](../apps/server/tests/apps-mcp-composio.test.ts)、[受控 TLS 与 ACP](../tools/hachimi-ctl/tests/apps-connectors.test.ts)、[双视口](../apps/web/tests/apps.spec.ts) |
+| 工具预算和写审批 | 对两个来源分别授权工具，在 Worker 发起只读和写入调用 | 两类连接器统一计入 #1530 的 48,000 字节预算。超限变更不保存。写入由 Dot 审批一次，上游只收到一次调用。撤权后旧代次票据收到拒绝，上游请求数为零 | [单测](../apps/server/tests/apps-mcp-composio.test.ts)、[受控 TLS 与 ACP](../tools/hachimi-ctl/tests/apps-connectors.test.ts) |
+| OAuth 与粘贴回调 | 启动 OAuth，在浏览器授权，或粘贴完整回调 URL。为网关设置 `HACHIMI_OAUTH_REDIRECT_URI=https://<网关域名>/mcp-oauth/callback` | 两份 Caddy 配置都将精确路径转发至 Gateway。GET 无需 Bearer，API 粘贴走相同校验。五分钟 TTL，校验 issuer、resource、redirect URI 和 S256 绑定后原子消费，GET 与 POST 并发仅一次成功。MCP 使用提供方公开客户端动态注册。Composio 托管第三方 OAuth，Gateway 用本地 S256 绑定及服务端查询核对返回账号 | [部署断言](../tools/guards/tests/vps-deploy.sh)、[OAuth 单测](../apps/server/tests/apps-mcp-composio.test.ts)、[回调竞争场景](../tools/hachimi-ctl/tests/apps-connectors.test.ts) |
+| Composio 首发与多账号 | 「应用 → Composio 应用」保存项目密钥，连接带标签的 GitHub 账号，手动同步并授权读取仓库和创建议题 | 密钥仅写入 Vault，界面只显示尾号。完成一次读取和一次经审批的写入后可接入其他工具包或账号。执行固定使用服务端核验过的 connectedAccountId，断开一个账号不影响其他账号 | [账号单测](../apps/server/tests/apps-mcp-composio.test.ts)、[首发及独立断开](../tools/hachimi-ctl/tests/apps-connectors.test.ts)、[双视口](../apps/web/tests/apps.spec.ts) |
+| 工具输出和锁屏元数据 | 用 TLS 替身在成功结果和错误响应中返回同一个合成哨兵，执行读、写和错误路径并检查各输出边界 | 仅发已声明的允许标量字段。丢弃自由文本、响应头、跳转地址和错误体，脱敏注册凭据和 Bearer token。审批、完成、提醒及巡检锁屏推送使用固定标题和动作文字。ACP 线报文、SQLite/WAL、v1/v2 WS、APNs、封存报告、SQLite 快照和 agy stderr 日志均无哨兵 | [输出边界单测](../apps/server/tests/exfil-canary.test.ts)、[七类证据扫描](../tools/hachimi-ctl/tests/apps-connectors.test.ts) |
+| 助手图片与 Vault 锁定 | 让助手返回 Markdown、引用式和原始 HTML 图片，或锁定 Vault 后打开应用面板 | v1 投影与 Web 助手正文取消图片自动加载。Mac/iPhone 双视口均无外链图片元素且零外链请求。显式附件仍从 Bearer 鉴权后的 blob URL 渲染。Vault 锁定时面板显示 `vault_locked` | [v1 与 APNs](../apps/server/tests/exfil-canary.test.ts)、[双视口应用验收](../apps/web/tests/apps.spec.ts)、[附件回归](../apps/web/tests/attachments.spec.ts) |
+
+已有域名部署和 Tailscale 部署可在 `/etc/hachimi/gateway/gateway.env` 中加入实际对外 HTTPS 回调地址，然后重启网关。Composio GitHub 的读取和审批写入有受控 TLS 验收，真实提供商及生产 agy/VPS 仍需实机签收。

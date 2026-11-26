@@ -19,6 +19,7 @@ export function createWorkbench(ctx: {
   attachments: AttachmentStore
   attachmentsEnabled: boolean
   desktopEnabled: boolean
+  vaultStatus: () => 'ready' | 'locked' | 'unconfigured'
   events: GatewayEvents
   primary: ReturnType<typeof createPrimaryOrchestrator>
 }) {
@@ -29,7 +30,7 @@ export function createWorkbench(ctx: {
     capabilities() {
       const { modelConfig, thoughtLevelConfig } = readSessionConfig(db)
       return v2CapabilitiesSchema.parse({
-        desktopEnabled: ctx.desktopEnabled, attachmentsEnabled: ctx.attachmentsEnabled, voiceBrowserHint: true,
+        desktopEnabled: ctx.desktopEnabled, attachmentsEnabled: ctx.attachmentsEnabled, voiceBrowserHint: true, vaultStatus: ctx.vaultStatus(),
         modelConfig, thoughtLevelConfig, physicalWorkerSlots: primary.workerSlots,
         routerModelCoordinationEnabled: primary.routerEnabled, memoryEnabled: true, protocolVersions: [1, 2],
       })

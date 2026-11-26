@@ -12,6 +12,7 @@ import { recordOperation } from '../db/steering.ts'
 import type { AttachmentStore } from './attachments.ts'
 import type { DesktopLease } from './desktop-lease.ts'
 import type { GatewayEvents } from './gateway-events.ts'
+import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
 import { workerPrompt } from './primary-context.ts'
 import { stripOpening } from './receipt-text.ts'
@@ -23,6 +24,8 @@ type WorkerContext = {
   executor: AgentExecutor
   desktopExecutor?: AgentExecutor
   permissionLifetimeMs?: number
+  broker?: McpBroker
+  workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
   desktop?: DesktopLease
   events: GatewayEvents
   permissions: PermissionCoordinator
@@ -83,7 +86,10 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     }
 
     async function work() {
-      const status = await executor.execute({
+      const requestedAccess = ctx.workerBrokerAccess?.(task) ?? ctx.broker?.connectorAccess()
+      const mount = requestedAccess?.length ? ctx.broker?.mount(task, requestedAccess, progress, signal) : undefined
+      return executor.execute({
+        mcpServers: mount?.servers, onDisconnected: mount?.revoke,
         sessionId: task.sessionId, text: input.instruction, blocks, signal, isolated: true, cwd: directory,
         config: { model: model ?? undefined, thoughtLevel: thoughtLevel ?? undefined },
         onNegotiated(value) {
@@ -123,8 +129,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           return ctx.permissions.request(projectTurnV1(task), toolCallId, permission,
             AbortSignal.any([signal, requestSignal]), progress, { lifetimeMs: permissionLifetimeMs, beforeAllow })
         },
-      })
-      return status
+      }).finally(() => mount?.revoke())
     }
 
     try {

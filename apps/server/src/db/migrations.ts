@@ -1,13 +1,17 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { appsSchema } from './migration-apps.ts'
+import { brokerSchema } from './migration-broker.ts'
 import { workbenchSchema } from './migration-workbench.ts'
 
 export function migrate(db: DatabaseSync) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
-  if (version === 3) return
-  if (version !== 0 && version !== 1 && version !== 2) throw new Error('不支持的数据库版本')
+  if (version === 5) return
+  if (typeof version !== 'number' || version < 0 || version > 5) throw new Error('不支持的数据库版本')
   if (version === 0) initialSchema(db)
-  if (version !== 2) proactiveDelivery(db)
-  workbenchSchema(db)
+  if (version === 0 || version === 1) proactiveDelivery(db)
+  if (version <= 2) workbenchSchema(db)
+  if (version <= 3) brokerSchema(db)
+  appsSchema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

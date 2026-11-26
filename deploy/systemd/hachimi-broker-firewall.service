@@ -1,0 +1,13 @@
+[Unit]
+Description=Restrict the Hachimi Broker listener to the agent UID
+Before=hachimi-gw.service
+After=nftables.service
+PartOf=nftables.service
+
+[Service]
+Type=oneshot
+UMask=0022
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=-/etc/hachimi/broker.env
+ExecStart=/opt/hachimi/deploy/setup-broker-firewall.sh
+RemainAfterExit=yes

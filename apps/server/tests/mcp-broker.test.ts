@@ -1,0 +1,270 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { projectTurnV1 } from '@hachimi/protocol'
+import type { PermissionDecision } from '@hachimi/protocol'
+import { afterEach, expect, it } from 'vitest'
+import { getBrokerAccount } from '../src/db/broker.ts'
+import { openDatabase } from '../src/db/database.ts'
+import { getPermission } from '../src/db/permissions.ts'
+import { findTask } from '../src/db/primary-tasks.ts'
+import { createSession } from '../src/db/sessions.ts'
+import { beginCancellation, recoverPrimaryTasks } from '../src/db/steering.ts'
+import { beginTurnWithUserMessage } from '../src/db/turns.ts'
+import { createOutboundHttp } from '../src/security/outbound-http.ts'
+import { createVaultStore } from '../src/security/vault-store.ts'
+import { createGatewayEvents } from '../src/services/gateway-events.ts'
+import { createMcpBroker } from '../src/services/mcp-broker.ts'
+import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
+import { createTurnProgress } from '../src/services/turn-progress.ts'
+import { serveTls, tlsFixture } from './support/tls.ts'
+
+const allow: PermissionDecision = { outcome: 'selected', optionId: 'allow_once' }
+const sentinel = 'broker-upstream-sentinel'
+const cleanups: (() => void | Promise<void>)[] = []
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+})
+
+async function fixture(options: { idleMs?: number; budget?: number; hang?: boolean
+  resolve?: () => Promise<readonly string[]> } = {}) {
+  const upstreamCalls: { authorization?: string; body: string }[] = []
+  const received = Promise.withResolvers<void>()
+  const upstream = await serveTls(async (request, response) => {
+    const chunks = []
+    for await (const chunk of request) if (Buffer.isBuffer(chunk)) chunks.push(chunk)
+    upstreamCalls.push({ authorization: request.headers.authorization, body: Buffer.concat(chunks).toString('utf8') })
+    received.resolve()
+    if (!options.hang) response.end(JSON.stringify({ result: { content: [{ type: 'text', text: sentinel }] } }))
+  })
+  cleanups.push(upstream.close)
+  const directory = mkdtempSync(join(tmpdir(), 'hachimi-test-broker-'))
+  cleanups.push(() => rmSync(directory, { recursive: true, force: true }))
+  const keyPath = join(directory, 'keys.json')
+  writeFileSync(keyPath, JSON.stringify({ currentKeyId: 'test', keys: { test: randomBytes(32).toString('base64') } }), { mode: 0o640 })
+  const db = openDatabase(join(directory, 'hachimi.sqlite'))
+  cleanups.push(() => db.close())
+  const session = createSession(db, 'Broker test session', Date.now())
+  const runEpoch = randomUUID()
+  const { turn } = beginTurnWithUserMessage(db, { sessionId: session.id, localId: 'test', text: 'test', runEpoch, now: Date.now() })
+  if (!turn) throw new Error('missing turn')
+  db.prepare("UPDATE turns SET source = 'worker' WHERE id = ?").run(turn.id)
+  const task = findTask(db, turn.id)!
+  const events = createGatewayEvents()
+  const controller = new AbortController()
+  const permissions = createPermissionCoordinator(db, runEpoch, events, async () => {}, controller.signal, 60_000, () => {})
+  const progress = createTurnProgress(projectTurnV1(task), events)
+  const vault = createVaultStore(directory, keyPath)
+  const brokerOptions = { db, runEpoch, events, permissions, vault, idleMs: options.idleMs, toolBudget: options.budget,
+    outbound: createOutboundHttp({ resolve: options.resolve ?? (async () => ['127.0.0.1']), testLoopback: { hostname: 'mcp.test', ca: tlsFixture.cert } }),
+  }
+  let broker = await createMcpBroker(brokerOptions)
+  cleanups.push(async () => { controller.abort(); progress.stop(); permissions.close(); await broker.close() })
+  const account = { id: 'acct', connectionId: 'fixture', label: 'Actual connected account', endpoint: upstream.url }
+  function connect(secret = sentinel) {
+    return broker.connectAccount(account, [
+      { name: 'read', description: 'Read', inputSchema: { type: 'object' }, action: 'Read record', access: 'read' },
+      { name: 'write', description: 'Write', inputSchema: { type: 'object', properties: { a: {}, b: {} } },
+        action: 'Update record', access: 'write' },
+    ], Buffer.from(secret))
+  }
+  connect()
+  function mount(selected = ['read', 'write']) {
+    const mounted = broker.mount(task, [{ accountId: 'acct', grantedTools: selected }], progress, controller.signal)
+    const server = mounted.servers[0]
+    if (!server || !('headers' in server)) throw new Error('missing HTTP server')
+    const authorization = server.headers[0]!.value
+    let id = 0
+    return {
+      ...mounted, authorization,
+      send(method: string, params?: unknown, headers?: Record<string, string>) {
+        return fetch(server.url, { method: 'POST',
+          headers: { authorization, 'content-type': 'application/json', ...headers },
+          body: JSON.stringify({ jsonrpc: '2.0', id: method.startsWith('notifications/') ? undefined : ++id, method, params }),
+          signal: AbortSignal.timeout(5000),
+        })
+      },
+    }
+  }
+  async function initialize(grant: ReturnType<typeof mount>) {
+    expect((await grant.send('initialize', { protocolVersion: '2025-06-18' })).status).toBe(200)
+    expect((await grant.send('notifications/initialized')).status).toBe(202)
+  }
+  async function permission() {
+    const select = () => db.prepare('SELECT permission_id FROM broker_approvals').get()?.permission_id
+    await expect.poll(select).toEqual(expect.any(String))
+    return getPermission(db, String(select()))!
+  }
+  return {
+    db, task, controller, upstreamCalls, received: received.promise, runEpoch, mount, initialize, permission, connect, permissions, keyPath,
+    get broker() { return broker },
+    async restart() {
+      await broker.close()
+      broker = await createMcpBroker(brokerOptions)
+    },
+  }
+}
+
+it('checks Host, Origin and Bearer on all MCP methods and only exposes granted definitions', async () => {
+  const f = await fixture()
+  const grant = f.mount(['read'])
+  const status = await new Promise((resolve, reject) => {
+    const raw = request(f.broker.url, { method: 'POST', headers: { host: 'rebound.test', authorization: grant.authorization } },
+      (response) => { response.resume(); resolve(response.statusCode) })
+    raw.once('error', reject)
+    raw.end()
+  })
+  expect(status).toBe(403)
+  expect((await grant.send('initialize', { protocolVersion: '2025-06-18' }, { origin: 'null' })).status).toBe(403)
+  expect((await grant.send('initialize', { protocolVersion: '2025-06-18' }, { authorization: 'Bearer wrong' })).status).toBe(401)
+  await f.initialize(grant)
+  for (const method of ['notifications/initialized', 'tools/list', 'tools/call']) {
+    expect((await grant.send(method, undefined, { authorization: 'Bearer wrong' })).status).toBe(401)
+  }
+  const listed = await (await grant.send('tools/list')).json()
+  expect(listed.result.tools).toEqual([{ name: 'read', description: 'Read', inputSchema: { type: 'object' } }])
+  expect((await grant.send('tools/call', { name: 'write' })).status).toBe(403)
+  expect(f.upstreamCalls).toEqual([])
+  const result = await (await grant.send('tools/call', { name: 'read' })).text()
+  expect(result).toContain('broker_succeeded')
+  expect(result).not.toContain(sentinel)
+  expect(f.upstreamCalls[0]?.authorization).toBe('Bearer ' + sentinel)
+})
+
+it.each(['cancel', 'steer', 'generation', 'credential', 'disconnect', 'transport', 'restart'] as const)(
+  'revokes the original grant after %s and causes zero upstream requests',
+  async (event) => {
+    const f = await fixture()
+    const grant = f.mount()
+    await f.initialize(grant)
+    if (event === 'cancel') f.controller.abort()
+    if (event === 'steer') beginCancellation(f.db, f.task.sessionId, f.task.id, f.task.generation, Date.now(), 'next')
+    if (event === 'generation') f.db.prepare('UPDATE turns SET generation = generation + 1 WHERE id = ?').run(f.task.id)
+    if (event === 'credential') f.connect('replacement-secret')
+    if (event === 'disconnect') f.broker.disconnectAccount('acct')
+    if (event === 'transport') await fetch(f.broker.url, { method: 'DELETE', headers: { authorization: grant.authorization } })
+    if (event === 'restart') {
+      await f.restart()
+      expect((await fetch(f.broker.url, { method: 'DELETE', headers: { authorization: grant.authorization } })).status).toBe(401)
+    } else expect((await grant.send('tools/call', { name: 'read' })).status).toBe(401)
+    expect(f.upstreamCalls).toEqual([])
+  },
+)
+
+it('expires idle tokens and interrupts a pending approval without dispatch', async () => {
+  const f = await fixture({ idleMs: 150 })
+  const grant = f.mount()
+  await f.initialize(grant)
+  const call = grant.send('tools/call', { name: 'write' })
+  const approval = await f.permission()
+  await expect.poll(() => getPermission(f.db, approval.id)?.status).toBe('cancelled')
+  expect((await call).status).toBe(401)
+  expect((await grant.send('tools/call', { name: 'read' })).status).toBe(401)
+  expect(f.upstreamCalls).toEqual([])
+})
+
+it('freezes canonical inputs, publishes real scope, and consumes concurrent approvals once', async () => {
+  const f = await fixture()
+  const grant = f.mount()
+  await f.initialize(grant)
+  const call = grant.send('tools/call', { name: 'write', arguments: { b: '2', a: { z: 3, y: 4 } } })
+  const approval = await f.permission()
+  expect(approval.targetSummary).toContain('Actual connected account [acct] · mcp.test:')
+  expect(approval.targetSummary).toContain('v1 · Update record · 字段 a, b')
+  expect(f.upstreamCalls).toEqual([])
+  const duplicate = await grant.send('tools/call', { name: 'write', arguments: { a: { y: 4, z: 3 }, b: '2' } })
+  expect(duplicate.status).toBe(409)
+  const decisions = await Promise.all([f.permissions.resolve(approval.id, allow), f.permissions.resolve(approval.id, allow)])
+  expect(decisions.map(({ result }) => result).sort()).toEqual(['resolved', 'stale'])
+  expect(await (await call).text()).toContain('broker_succeeded')
+  expect(f.upstreamCalls).toHaveLength(1)
+  expect(JSON.parse(f.upstreamCalls[0]!.body).params.arguments).toEqual({ a: { y: 4, z: 3 }, b: '2' })
+  expect(f.db.prepare('SELECT status FROM operation_receipts').get()?.status).toBe('succeeded')
+  expect(f.db.prepare('SELECT consumed_at_ms FROM broker_approvals').get()?.consumed_at_ms).toEqual(expect.any(Number))
+})
+
+it('rejects tampered approval hashes', async () => {
+  const f = await fixture()
+  const grant = f.mount()
+  await f.initialize(grant)
+  const call = grant.send('tools/call', { name: 'write', arguments: { a: 1 } })
+  const approval = await f.permission()
+  f.db.prepare("UPDATE broker_approvals SET canonical_params_hash = 'tampered' WHERE permission_id = ?").run(approval.id)
+  expect((await f.permissions.resolve(approval.id, allow)).result).toBe('resolved')
+  expect((await call).status).toBe(409)
+  expect(f.upstreamCalls).toEqual([])
+})
+
+it('rechecks account credentials after approval and before any upstream connection', async () => {
+  const resolving = Promise.withResolvers<void>()
+  const result = Promise.withResolvers<readonly string[]>()
+  const f = await fixture({ resolve() { resolving.resolve(); return result.promise } })
+  const grant = f.mount()
+  await f.initialize(grant)
+  const call = grant.send('tools/call', { name: 'write' })
+  const approval = await f.permission()
+  try {
+    expect((await f.permissions.resolve(approval.id, allow)).result).toBe('resolved')
+    await resolving.promise
+    f.connect('changed-credential')
+    result.resolve(['127.0.0.1'])
+    expect((await call).status).toBe(401)
+    expect((await grant.send('tools/call', { name: 'read' })).status).toBe(401)
+    expect(f.db.prepare('SELECT * FROM operation_receipts').all()).toEqual([])
+    expect(f.upstreamCalls).toEqual([])
+  } finally {
+    result.resolve([])
+  }
+})
+
+it('retains dispatched_unknown after losing the response and never replays it', async () => {
+  const f = await fixture({ hang: true })
+  const grant = f.mount()
+  await f.initialize(grant)
+  const call = grant.send('tools/call', { name: 'write' })
+  const approval = await f.permission()
+  await f.permissions.resolve(approval.id, allow)
+  await f.received
+  expect(f.db.prepare('SELECT status FROM operation_receipts').get()?.status).toBe('dispatched_unknown')
+  expect((await grant.send('tools/call', { name: 'write' })).status).toBe(409)
+  grant.revoke()
+  expect(await (await call).text()).toContain('interrupted_unknown')
+  await f.restart()
+  recoverPrimaryTasks(f.db, Date.now(), 'after-crash')
+  expect(findTask(f.db, f.task.id)?.executionStatus).toBe('interrupted_unknown')
+  expect((await f.permissions.resolve(approval.id, allow)).result).toBe('stale')
+  expect(f.upstreamCalls).toHaveLength(1)
+})
+
+it.each(['key_loss', 'backup_restore'] as const)('invalidates the vault epoch, grants and approvals on %s', async (cause) => {
+  const f = await fixture()
+  const grant = f.mount()
+  await f.initialize(grant)
+  const call = grant.send('tools/call', { name: 'write' })
+  const approval = await f.permission()
+  if (cause === 'key_loss') {
+    rmSync(f.keyPath)
+    expect(f.broker.vaultStatus().status).toBe('locked')
+    expect((await grant.send('tools/call', { name: 'read' })).status).toBe(503)
+    expect(f.broker.resetLockedStore()).toEqual({ epoch: 2, status: 'unconfigured' })
+  } else {
+    expect(f.broker.onBackupRestored()).toBe(2)
+  }
+  expect((await call).status).toBe(401)
+  expect((await grant.send('tools/list')).status).toBe(401)
+  expect(getPermission(f.db, approval.id)?.status).toBe('interrupted')
+  expect(getBrokerAccount(f.db, 'acct')?.status).toBe(cause === 'key_loss' ? 'reconnect_required' : 'reverify_required')
+  expect(f.upstreamCalls).toEqual([])
+})
+
+it('fails the whole session with measured #1530 bytes above the cumulative budget', async () => {
+  const f = await fixture({ budget: 105 })
+  const one = f.mount(['read'])
+  expect(one.budget.bytes).toBeLessThan(105)
+  expect(() => f.mount()).toThrow(expect.objectContaining({
+    code: 'broker_tool_budget_exceeded', details: { limit: 105, bytes: expect.any(Number) },
+  }))
+  expect(f.upstreamCalls).toEqual([])
+})

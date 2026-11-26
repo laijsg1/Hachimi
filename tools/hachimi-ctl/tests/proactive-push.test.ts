@@ -261,7 +261,7 @@ describe('Task 3 on an isolated gateway', () => {
     await observe(() => readHeartbeatState(db)).toMatchObject({ lastCheck: 'paused', paused: true, calls: 1 })
     await observe(() => apns?.requests).toMatchObject([{
       token: 'iphone', payload: {
-        aps: { alert: { body: 'Heartbeat 巡检已暂停 · 执行器限流' } },
+        aps: { alert: { body: '打开 Dot 查看巡检' } },
         body: { kind: 'heartbeat', sessionId: session.id },
       },
     }])

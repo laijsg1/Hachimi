@@ -65,14 +65,14 @@ export class AgyAcpExecutor implements AgentExecutor {
       turn.signal.throwIfAborted()
       worker.users.add(turn)
       const { client, sessions, active } = worker
-      const dedicated = turn.transient || turn.isolated
+      const dedicated = turn.transient || turn.isolated || Boolean(turn.mcpServers?.length)
       remoteId = dedicated ? undefined : sessions.get(turn.sessionId)
       const first = !remoteId
       const context = first && !dedicated ? await this.bootstrap?.() : undefined
       turn.signal.throwIfAborted()
       if (!remoteId) {
         const negotiated = await client.newSession(turn.cwd ?? this.options.cwd, {
-          ...turn.config, signal: turn.signal, requireMode: !this.options.fakeAgy,
+          ...turn.config, mcpServers: turn.mcpServers, signal: turn.signal, requireMode: !this.options.fakeAgy,
         })
         remoteId = negotiated.sessionId
         turn.onNegotiated?.({
@@ -128,6 +128,7 @@ export class AgyAcpExecutor implements AgentExecutor {
       if (invalidMode.signal.aborted) return 'interrupted_unknown'
       return turn.signal.aborted ? 'cancelled' : 'failed'
     } finally {
+      turn.onDisconnected?.()
       worker?.users.delete(turn)
       if (remoteId) worker?.active.delete(remoteId)
       cancellation?.[Symbol.dispose]()
@@ -152,7 +153,10 @@ export class AgyAcpExecutor implements AgentExecutor {
       const active: Worker['active'] = new Map()
       const client = connectAcpClient(process, {
         onMode(sessionId, mode) {
-          if (mode !== 'accept-edits') active.get(sessionId)?.invalidMode.abort()
+          if (mode === 'accept-edits') return
+          const state = active.get(sessionId)
+          state?.turn.onDisconnected?.()
+          state?.invalidMode.abort()
         },
         filterUpdate(sessionId, update) {
           const state = active.get(sessionId)
@@ -173,6 +177,7 @@ export class AgyAcpExecutor implements AgentExecutor {
       this.worker = worker
       const onClose = () => {
         worker.exited = true
+        for (const turn of worker.users) turn.onDisconnected?.()
         client.close()
         if (this.worker === worker) {
           this.worker = undefined
