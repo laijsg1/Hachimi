@@ -9,6 +9,7 @@ import { WorkbenchError } from '../services/workbench-error.ts'
 import { isWorkbenchPath, workbenchRoute } from './workbench.ts'
 import { integer, readJson, RequestError, sendJson } from './json.ts'
 import { isVaultOps, vaultRoute } from './vault.ts'
+import { automationRoute, isAutomationPath } from './automation.ts'
 import { reminderRoute } from './reminders.ts'
 
 const newSession = z.strictObject({ title: z.string().trim().min(1).max(160).default('新会话') })
@@ -116,6 +117,7 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
     if (pathname === '/api/desktop/release') return desktopRoute(request, response, gateway.desktop, 'release')
   }
   if (method === 'POST' && pathname === '/api/ws-ticket') return sendJson(response, 200, gateway.auth.issueTicket())
+  if (isAutomationPath(pathname)) return automationRoute(request, response, pathname, gateway)
   if (pathname === '/api/reminders') return reminderRoute(request, response, gateway.reminders)
   const reminder = /^\/api\/reminders\/([^/]+)$/u.exec(pathname)
   if (reminder?.[1]) return reminderRoute(request, response, gateway.reminders, pathPart(reminder[1]))

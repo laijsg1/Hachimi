@@ -1,20 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import type { CreateReminder, UpdateReminder } from '@hachimi/protocol'
-import { CronExpressionParser } from 'cron-parser'
 import {
   deleteCronJob, dueCronJobs, findCronJob, listCronJobs, nextCronAt, recordCronRun, saveCronJob, setCronNextRun,
 } from '../db/cron.ts'
 import type { openDatabase } from '../db/database.ts'
 import { getSession } from '../db/sessions.ts'
 
-const maxSleepMs = 300_000
+import { nextCronRun } from './cron-schedule.ts'
 
-export function nextCronRun(expression: string, timeZone: string, now: number) {
-  const fields = expression.trim().split(/\s+/u)
-  if (![5, 6].includes(fields.length) || /\bH\b/iu.test(expression) || /^[+-]/u.test(timeZone)) throw new Error('Cron 配置无效')
-  new Intl.DateTimeFormat('en', { timeZone })
-  return CronExpressionParser.parse(expression, { currentDate: new Date(now), tz: timeZone }).next().getTime()
-}
+export { nextCronRun } from './cron-schedule.ts'
+
+const maxSleepMs = 300_000
 
 function scheduledNext(job: { expression: string; timeZone: string }, now: number) {
   try {

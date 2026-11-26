@@ -58,7 +58,7 @@ function TaskCapsule({ task, connected, dots, titles, onAction, now }: Interacti
           <Button type="button" variant="ghost" size="sm" disabled={disabled}
             onClick={() => void act()}><Square aria-hidden="true" />停止</Button>
           <Button type="button" variant="ghost" size="sm" aria-expanded={steering}
-            disabled={disabled || task.source !== 'worker'}
+            disabled={disabled || !['worker', 'routine'].includes(task.source)}
             onClick={() => setSteering(!steering)}><CornerDownLeft aria-hidden="true" />插话</Button>
         </div>
       </div>

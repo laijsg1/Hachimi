@@ -9,6 +9,7 @@ import type { NegotiatedConfig } from '../acp/session-config.ts'
 import type { openDatabase } from '../db/database.ts'
 import { readOpening, readTurnInput, recordTaskConfig, saveTaskUsage, taskActivity } from '../db/primary-tasks.ts'
 import { recordOperation } from '../db/steering.ts'
+import { routinePermissionLifetime } from './background-approval.ts'
 import type { AttachmentStore } from './attachments.ts'
 import type { DesktopLease } from './desktop-lease.ts'
 import type { GatewayEvents } from './gateway-events.ts'
@@ -24,6 +25,7 @@ type WorkerContext = {
   executor: AgentExecutor
   desktopExecutor?: AgentExecutor
   permissionLifetimeMs?: number
+  routinePermissionLifetimeMs?: number
   broker?: McpBroker
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
   desktop?: DesktopLease
@@ -62,7 +64,8 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const reportedOperations = new Set<string>()
     const requested = ctx.config()
     const { model, thoughtLevel } = requested
-    const permissionLifetimeMs = ctx.permissionLifetimeMs ?? 15 * 60 * 1000
+    const permissionLifetimeMs = task.source === 'routine'
+      ? routinePermissionLifetime(ctx.routinePermissionLifetimeMs) : ctx.permissionLifetimeMs ?? 15 * 60_000
     const executor = input.desktop ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
 
     function operation(id: string, target: string | null, status: 'dispatched_unknown' | 'succeeded' | 'failed') {

@@ -7,6 +7,7 @@ export type HeartbeatOptions = { workspace: string; intervalMs: number; activeHo
 
 type Dependencies = {
   readState: () => HeartbeatState | undefined
+  userEnabled?: () => boolean
   saveState: (state: HeartbeatState) => void
   target: () => string | undefined
   defer: (sessionId: string, run: (target: string) => Promise<void>) => Promise<void>
@@ -29,10 +30,12 @@ export function createHeartbeat(options: HeartbeatOptions, deps: Dependencies, c
       : { day, calls: 0, errors: 0, paused: false, lastCheckAtMs: now, lastCheck: 'silent' }
   }
 
+  const userEnabled = () => deps.userEnabled?.() ?? true
+
   async function check() {
     const now = clock()
     const state = stateAt(now)
-    if (state.paused) return
+    if (state.paused || !userEnabled()) return
     function save(lastCheck: HeartbeatState['lastCheck']) {
       deps.saveState({ ...state, lastCheck })
     }
@@ -46,6 +49,7 @@ export function createHeartbeat(options: HeartbeatOptions, deps: Dependencies, c
       if (stopped.signal.aborted) return
       const admittedAt = clock()
       Object.assign(state, stateAt(admittedAt))
+      if (state.paused || !userEnabled()) return
       if (!duringActiveHours(admittedAt, options.activeHours)) return save('quiet_hours')
       if (state.calls + 2 > options.dailyLimit) return save('daily_limit')
       const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(90_000)])
@@ -68,6 +72,7 @@ export function createHeartbeat(options: HeartbeatOptions, deps: Dependencies, c
       const result = await run('执行以下后台巡检，只做只读检查，返回简短发现。\n\n' + tasks)
       if (stopped.signal.aborted) return
       if (!('text' in result)) return failure(result.status)
+      if (!userEnabled()) return save('silent')
       if (!result.text.trim()) {
         state.errors = 0
         return save('silent')
@@ -75,6 +80,7 @@ export function createHeartbeat(options: HeartbeatOptions, deps: Dependencies, c
       const evaluation = await run(evaluatorPrompt + JSON.stringify({ tasks, result: result.text.slice(0, 8192) }))
       if (stopped.signal.aborted) return
       if (!('text' in evaluation)) return failure(evaluation.status)
+      if (!userEnabled()) return save('silent')
       state.errors = 0
       if (!shouldNotify(evaluation.text)) return save('silent')
       deps.publish(target, result.text.slice(0, 8192), { ...state, lastCheck: 'notified' })
@@ -85,7 +91,7 @@ export function createHeartbeat(options: HeartbeatOptions, deps: Dependencies, c
         if (!limited && state.errors < options.errorLimit) return save('error')
         const reason = status === 429 ? '执行器限流'
           : status === 401 || status === 403 ? '执行器认证失效' : '执行器连续失败'
-        deps.publish(target, 'Heartbeat 巡检已暂停 · ' + reason, { ...state, paused: true, lastCheck: 'paused' })
+        deps.publish(target, 'Heartbeat 巡检已暂停 · ' + reason, { ...state, paused: true, pauseReason: reason, lastCheck: 'paused' })
       }
     })
   }
@@ -94,12 +100,12 @@ export function createHeartbeat(options: HeartbeatOptions, deps: Dependencies, c
     if (stopped.signal.aborted) return
     timer = setTimeout(() => {
       running = check().catch(() => { process.stderr.write('Heartbeat 巡检处理失败\n') })
-        .finally(() => { arm(options.intervalMs) })
+        .finally(() => { running = undefined; arm(options.intervalMs) })
     }, delay).unref()
   }
 
   return {
-    start() { arm(0) },
+    start() { if (!running) { clearTimeout(timer); arm(0) } },
     async close() {
       stopped.abort()
       clearTimeout(timer)

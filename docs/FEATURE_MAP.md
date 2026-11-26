@@ -8,7 +8,7 @@
 | 后台任务与定向控制 | 在顶部任务条观察状态与经过时间，通过胶囊「停止」「插话」或「查看全部 N 项」 | 无任务时零占位，有任务时首屏最多 5 个胶囊。每次操作给网关发送目标任务和代次，停止一个任务时兄弟任务保持运行 | [并发、停止与插话](../apps/web/tests/conversation.spec.ts) |
 | 工具审批与恢复 | 在两个标签页打开同一工作台，处理带任务上下文的「操作确认」卡片 | 精确的单次允许、拒绝与取消选项实时同步。重启后过期审批消失，时间线保留需核对的外部结果 | [双页审批与重启](../apps/web/tests/conversation.spec.ts)、[审批剧本](../tools/hachimi-ctl/fixtures/dot-approval.json) |
 | 研究结果与附件 | 选择、粘贴或拖放最多三个图片或文本文件、预览并发送。通过消息里的链接下载 | Bearer 鉴权读取预览与下载。支持封存附件和旧工作区文件。助手 Markdown 使用正文或附件链接呈现外部图片引用 | [上传、预览、纯附件投递与下载](../apps/web/tests/attachments.spec.ts)、[旧工作区报告](../tools/hachimi-ctl/tests/proactive-push.test.ts) |
-| 自动化与定时提醒 | 在导航打开「自动化」，设置提醒内容、Cron、IANA 时区，或暂停、启用、删除 | 提醒自动归属主会话，每次触发写入时间线并推送。例程与 Heartbeat 管理留给 Phase 3B | [双视口提醒](../apps/web/tests/reminders.spec.ts)、[调度与推送](../tools/hachimi-ctl/tests/proactive-push.test.ts) |
+| 自动化与定时提醒 | 在导航打开「自动化」，设置提醒内容、Cron、IANA 时区，或暂停、启用、删除 | 提醒自动归属主会话，每次触发写入时间线并推送 | [双视口提醒](../apps/web/tests/reminders.spec.ts)、[调度与推送](../tools/hachimi-ctl/tests/proactive-push.test.ts) |
 | 审批与任务通知 | iPhone App 注册 APNs Token 后接收网关通知 | 审批和提醒不受 Mac 前台影响。任务完成和 Heartbeat 在明确存在前台 UI 时抑制推送。打开通知进入主对话，Token 轮换先注册新 Token，再注销旧 Token | [原生桥单测](../apps/web/tests/capacitor-bridge.test.ts)、[隔离推送](../tools/hachimi-ctl/tests/proactive-push.test.ts)、[锁屏签收指南](./ACCEPTANCE_GUIDE.md) |
 | 记忆中心 | 在「记忆」编辑并保存 SOUL.md、USER.md 或 MEMORY.md | 新版本通过 WS 更新。过期草稿收到 409 时仍可查看，点「重新加载」同步最新版本后再编辑 | [双视口实时更新与冲突恢复](../apps/web/tests/settings.spec.ts)、[记忆隔离 API](../tools/hachimi-ctl/tests/workbench-api.test.ts) |
 | 模型与思考档位 | 从输入框下方选择模型和思考档位 | 协商后才显示网关实际提供的选项，保存后刷新仍生效 | [双视口配置协商](../apps/web/tests/settings.spec.ts)、[配置隔离 API](../tools/hachimi-ctl/tests/workbench-api.test.ts) |
@@ -77,3 +77,12 @@ Phase 2A 的上游工具回包仅投影执行状态。连接器接入和字段�
 | 助手图片与 Vault 锁定 | 让助手返回 Markdown、引用式和原始 HTML 图片，或锁定 Vault 后打开应用面板 | v1 投影与 Web 助手正文取消图片自动加载。Mac/iPhone 双视口均无外链图片元素且零外链请求。显式附件仍从 Bearer 鉴权后的 blob URL 渲染。Vault 锁定时面板显示 `vault_locked` | [v1 与 APNs](../apps/server/tests/exfil-canary.test.ts)、[双视口应用验收](../apps/web/tests/apps.spec.ts)、[附件回归](../apps/web/tests/attachments.spec.ts) |
 
 已有域名部署和 Tailscale 部署可在 `/etc/hachimi/gateway/gateway.env` 中加入实际对外 HTTPS 回调地址，然后重启网关。Composio GitHub 的读取和审批写入有受控 TLS 验收，真实提供商及生产 agy/VPS 仍需实机签收。
+
+## 工作台 Phase 3B 自动化例程与 Heartbeat
+
+| 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
+| --- | --- | --- | --- |
+| 共享 Cron 调度与预览 | 在「自动化 → 自动化例程」新建或编辑例程，输入 5/6 段 Cron 和 IANA 时区。对照「未来 3 次预览」和实际运行记录 | 提醒和例程使用同一个计算器。跳过春季不存在的时间，秋季重复时间只在第一次出现时触发。无效 Cron、随机 `H` 和纯数字时差返回 400。预览同时返回毫秒时间戳和 ISO 时间 | [假时钟与双调度一致性](../apps/server/tests/routines-heartbeat.test.ts)、[Mac / iPhone 视口](../apps/web/tests/automation.spec.ts)、[原有提醒回归](../apps/web/tests/reminders.spec.ts) |
+| 运行记录与重启 | 暂停、恢复或删除例程。让网关错过一个计划时间后重启。重复同一槽位或使用同一个试跑幂等键 | SQLite v7 保留旧库数据。暂停清空下次运行，恢复从未来开始。停机错过的槽位不补跑。同例程忙时记录跳过。运行记录、任务、来源消息和下一槽位同事务提交。重复试跑返回同一条记录 | [迁移、幂等和事务回滚](../apps/server/tests/routines-heartbeat.test.ts)、[网关与 fake-agy](../tools/hachimi-ctl/tests/routines-automation.test.ts) |
+| 任务优先级、审批和止停 | 占住 Worker 槽位，依次提交例程和新的用户任务。用试跑触发审批超时，或按精确代次停止与插话 | 共享 Worker 预算内，待运行用户任务优先于例程，例程优先于巡检。例程审批至多 15 分钟，超时后释放任务槽位。外部回执未知时显示「需核对」，原操作不重放 | [优先级和代次状态](../apps/server/tests/routines-heartbeat.test.ts)、[真实网关与 fake-agy](../tools/hachimi-ctl/tests/routines-automation.test.ts) |
+| Heartbeat 巡检 | 打开「自动化 → Heartbeat 巡检」，查看活动时段、今日调用、最近巡检和任务标题。切换巡检开关，或模拟执行器限流 | 展示运维禁用、用户关闭、熔断暂停、运行中。用户设置持久化。巡检没有工具授权，审批一律取消。启用请求无法解除熔断，运维禁用重启后按恢复流程启用 | [状态单测](../apps/server/tests/routines-heartbeat.test.ts)、[限流与协议兼容](../tools/hachimi-ctl/tests/routines-automation.test.ts)、[Mac / iPhone 视口](../apps/web/tests/automation.spec.ts) |

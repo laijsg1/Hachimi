@@ -1,10 +1,11 @@
-import type { MessageV2, PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
+import type { MessageV2, PermissionRequest, PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import type { NegotiatedConfig } from '../acp/session-config.ts'
 import type { openDatabase } from '../db/database.ts'
 import { transaction } from '../db/database.ts'
 import { admissionReceipt, admitPrimaryMessage, dispatchWorker, routerReceipt } from '../db/primary-admission.ts'
-import { appendOpening, claimTask, completeTask, findTask, readOpening, hasQueuedTask, readTurnInput } from '../db/primary-tasks.ts'
+import { appendOpening, claimTask, completeTask, findTask, queuedTaskLane, readOpening, readTurnInput } from '../db/primary-tasks.ts'
+import { routineIdForTurn } from '../db/routines.ts'
 import { getSession, getSnapshot } from '../db/sessions.ts'
 import { hasUnknownOperation, stalledTasks } from '../db/steering.ts'
 import { readSessionConfig, saveSessionConfig } from '../db/workbench-state.ts'
@@ -38,6 +39,7 @@ type Context = {
   executor: AgentExecutor
   desktopExecutor?: AgentExecutor
   permissionLifetimeMs?: number
+  routinePermissionLifetimeMs?: number
   routerModel?: RouterModel
   budget: MemoryBudget
   workerEnabled: boolean
@@ -52,6 +54,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const jobs = new Set<Promise<void>>()
   const { budget } = ctx
   let scheduled = false
+  let heartbeat: { run: () => Promise<void>; settle: () => void } | undefined
   let lastLegacyTurn = ''
   let lastSessionUpdate = -1
 
@@ -85,6 +88,10 @@ export function createPrimaryOrchestrator(ctx: Context) {
 
   function publish(task: TurnV2) {
     events.persistent({ type: 'task.updated', task })
+    if (task.source === 'routine') {
+      const routineId = routineIdForTurn(db, task.id)
+      if (routineId) events.persistent({ type: 'routine.updated', routineId })
+    }
     project()
     wake()
   }
@@ -123,7 +130,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     }
     if (hasUnknownOperation(db, task)) status = 'interrupted_unknown'
     const reason = status === 'interrupted_unknown' ? '执行中断，外部结果待核对'
-      : status === 'failed' ? failureReason ?? (task.source === 'worker' && !ctx.workerEnabled ? 'Worker 执行器隔离能力尚未启用' : '任务未能完成') : null
+      : status === 'failed' ? failureReason ?? (task.source !== 'router' && !ctx.workerEnabled ? 'Worker 执行器隔离能力尚未启用' : '任务未能完成') : null
     const result = completeTask(db, task, status, Date.now(), reason, status === 'completed' ? reply : undefined)
     if (result) settled(result)
   }
@@ -191,14 +198,38 @@ export function createPrimaryOrchestrator(ctx: Context) {
     jobs.add(promise)
   }
 
-  function drain(source: 'worker' | 'router') {
-    while (hasQueuedTask(db, sessionId, source)) {
-      const release = source === 'worker' ? budget.reserveWorker() : budget.reserveRouter()
-      if (!release) return
-      const task = claimTask(db, sessionId, source, epoch, Date.now())
+  function drain() {
+    const blocked = { worker: false, router: false }
+    for (;;) {
+      const lane = queuedTaskLane(db, sessionId, blocked)
+      if (!lane) return
+      const channel = lane === 'router' ? 'router' : 'worker'
+      const release = channel === 'router' ? budget.reserveRouter() : budget.reserveWorker()
+      if (!release) {
+        blocked[channel] = true
+        continue
+      }
+      const task = claimTask(db, sessionId, lane, epoch, Date.now())
       if (task) launch(task, release)
       else { release(); return }
     }
+  }
+
+  function drainHeartbeat() {
+    if (!heartbeat || queuedTaskLane(db, sessionId)) return
+    const release = budget.reserveWorker()
+    if (!release) return
+    const { run, settle } = heartbeat
+    heartbeat = undefined
+    const job = Promise.resolve().then(() => ctx.desktop ? ctx.desktop.runAgent(shutdown, run) : run())
+      .catch(() => { if (!shutdown.aborted) process.stderr.write('Heartbeat 巡检处理失败\n') })
+      .finally(() => {
+        jobs.delete(job)
+        release()
+        settle()
+        wake()
+      })
+    jobs.add(job)
   }
 
   function wake() {
@@ -208,8 +239,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
       scheduled = false
       if (shutdown.aborted) return
       try {
-        drain('router')
-        drain('worker')
+        drain()
+        drainHeartbeat()
       } catch {
         process.stderr.write('后台任务调度失败\n')
       }
@@ -230,9 +261,23 @@ export function createPrimaryOrchestrator(ctx: Context) {
     routerEnabled: router.enabled,
     workerSlots: budget.maxPhysicalWorkerSlots,
     config,
-    permissionChanged(turnId: string) {
-      const task = findTask(db, turnId)
-      if (task && task.sessionId === sessionId && task.source !== 'user') publish(task)
+    permissionChanged(permission: PermissionRequest) {
+      const task = findTask(db, permission.turnId)
+      if (!task || task.sessionId !== sessionId || task.source === 'user') return
+      if (permission.status === 'expired' && task.source === 'routine' && task.executionStatus === 'running') {
+        steering.stop(task.id, task.generation, undefined, '后台审批超时')
+      } else publish(task)
+    },
+    publishRoutine({ turn, message }: { turn: TurnV2; message: MessageV2 }) {
+      timeline(message)
+      publish(turn)
+    },
+    async deferHeartbeat(target: string, run: (target: string) => Promise<void>) {
+      if (shutdown.aborted) return
+      const done = Promise.withResolvers<void>()
+      heartbeat = { run: () => run(target), settle: done.resolve }
+      wake()
+      await done.promise
     },
     post(request: PrimaryMessageRequest) {
       shutdown.throwIfAborted()
@@ -257,6 +302,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
       return task
     },
     async close() {
+      heartbeat?.settle()
+      heartbeat = undefined
       await stopWatchdog()
       await Promise.allSettled(jobs)
     },

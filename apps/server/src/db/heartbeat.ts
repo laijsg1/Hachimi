@@ -7,11 +7,13 @@ import { readState, saveState } from './runtime-state.ts'
 import { insertMessage } from './sessions.ts'
 
 const key = 'heartbeat.state'
+const preferenceKey = 'heartbeat.user_enabled'
 const stateSchema = z.strictObject({
   day: z.string(),
   calls: z.int().nonnegative(),
   errors: z.int().nonnegative(),
   paused: z.boolean(),
+  pauseReason: z.string().optional(),
   lastCheckAtMs: z.int().nonnegative(),
   lastCheck: z.enum(['quiet_hours', 'no_tasks', 'no_session', 'daily_limit', 'running', 'silent', 'notified', 'error', 'paused']),
 })
@@ -38,4 +40,12 @@ export function recordHeartbeatNotice(db: DatabaseSync, sessionId: string, text:
     })
     return message
   })
+}
+
+export function readHeartbeatPreference(db: DatabaseSync) {
+  return readState(db, preferenceKey) !== 'false'
+}
+
+export function saveHeartbeatPreference(db: DatabaseSync, enabled: boolean) {
+  saveState(db, preferenceKey, String(enabled))
 }

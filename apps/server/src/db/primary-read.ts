@@ -38,7 +38,7 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
         SELECT t.parent_turn_id, a.depth + 1 FROM turns t JOIN ancestors a ON a.id = t.id WHERE a.depth < 8
       )
       SELECT substr(i.instruction, 1, 4096) AS text FROM ancestors a JOIN turn_inputs i ON i.turn_id = a.id
-      JOIN turns t ON t.id = a.id WHERE t.source = 'worker' ORDER BY a.depth DESC
+      JOIN turns t ON t.id = a.id WHERE t.source IN ('worker','routine') ORDER BY a.depth DESC
     `).all(task.id)
     const parentInput = [origin?.text, ...parents.map(({ text }) => text)].filter((value) => typeof value === 'string' && value)
       .join('\n\n')

@@ -10,8 +10,7 @@ function integer(value: string | undefined, fallback: number, min: number, max: 
 }
 
 export function heartbeatFromEnvironment(env: NodeJS.ProcessEnv, workspace: string, isolated: boolean): HeartbeatOptions | undefined {
-  if ((env.HACHIMI_HEARTBEAT_ENABLED ?? 'false') === 'false') return
-  if (env.HACHIMI_HEARTBEAT_ENABLED !== 'true') throw new Error('Heartbeat 开关必须为 true 或 false')
+  if (env.HACHIMI_HEARTBEAT_ENABLED !== 'true') return
   const window = env.HACHIMI_HEARTBEAT_ACTIVE_HOURS ?? '08:00-22:00'
   const hours = /^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/u.exec(window)
   const timeZone = env.HACHIMI_HEARTBEAT_TIME_ZONE ?? 'UTC'

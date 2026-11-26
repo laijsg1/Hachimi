@@ -44,7 +44,7 @@ import { createApps } from './apps.ts'
 import { vaultOperations } from './vault-operations.ts'
 import { createMcpBroker } from './mcp-broker.ts'
 import type { WorkerBrokerAccess } from './mcp-broker.ts'
-import type { TurnV2 } from '@hachimi/protocol'
+import type { PermissionRequest, TurnV2 } from '@hachimi/protocol'
 import { createMemoryBudget } from './memory-budget.ts'
 import type { MemorySample } from './memory-budget.ts'
 
@@ -54,6 +54,7 @@ type GatewayOptions = {
   launch: LaunchOptions
   gateDir?: string
   permissionLifetimeMs?: number
+  routinePermissionLifetimeMs?: number
   apns?: ApnsClient
   heartbeat?: HeartbeatOptions
   resetHeartbeat?: boolean
@@ -156,13 +157,13 @@ export async function createGateway(options: GatewayOptions) {
   const budget = createMemoryBudget({ maxPhysicalWorkerSlots: options.workerSlots,
     probe: options.memoryProbe ?? (options.isolated || fake ? () => testMemory : undefined),
   })
-  let permissionChanged: ((id: string) => void) | undefined
+  let permissionChanged: ((permission: PermissionRequest) => void) | undefined
   const permissions = createPermissionCoordinator(db, runEpoch, events, gate, shutdown.signal,
-    options.permissionLifetimeMs ?? 3_600_000, outbox.wake, (permission) => permissionChanged?.(permission.turnId))
+    options.permissionLifetimeMs ?? 3_600_000, outbox.wake, (permission) => permissionChanged?.(permission))
   const vault = createVaultStore(directory, options.vaultKeysPath)
   const outbound = options.outbound ?? createOutboundHttp()
   const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault, port: options.brokerPort, toolBudget: options.brokerToolBudget,
-    permissionLifetimeMs: options.permissionLifetimeMs, outbound, restoredBackup,
+    permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, outbound, restoredBackup,
   }).catch((error: unknown) => {
     shutdown.abort()
     releaseGateway()
@@ -187,7 +188,8 @@ export async function createGateway(options: GatewayOptions) {
   const primary = createPrimaryOrchestrator({
     db, sessionId: primarySessionId, epoch: runEpoch, events, permissions, shutdown: shutdown.signal, desktop, workspace,
     attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled: fake || Boolean(scopedExecutor),
-    budget, fake, desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, permissionLifetimeMs: options.permissionLifetimeMs, wakeOutbox: outbox.wake,
+    budget, fake, desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
+    permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs,
   })
   permissionChanged = primary.permissionChanged
   const workbench = createWorkbench({
@@ -196,8 +198,10 @@ export async function createGateway(options: GatewayOptions) {
   })
   let proactive: ReturnType<typeof gatewayProactivity>
   try {
-    proactive = gatewayProactivity(db, events, executor, turns.defer, outbox.wake, shutdown.signal,
-      options.remindersEnabled ?? true, options.heartbeat, options.resetHeartbeat ?? false, primarySessionId)
+    proactive = gatewayProactivity({
+      db, events, executor, primary, workspace, sessionId: primarySessionId, runEpoch, wake: outbox.wake, shutdown: shutdown.signal,
+      remindersEnabled: options.remindersEnabled ?? true, heartbeatOptions: options.heartbeat, resetHeartbeat: options.resetHeartbeat ?? false,
+    })
     outbox.wake()
   } catch (error) {
     shutdown.abort()
@@ -211,7 +215,7 @@ export async function createGateway(options: GatewayOptions) {
     auth, desktop, workbench, broker, apps, vault: vaultOps,
     authorizeVaultOps: (authorization: string | undefined) => vaultOpsAuth?.authenticate(authorization) === true,
     interactiveEnabled: options.interactiveEnabled ?? true,
-    reminders: proactive.reminders,
+    reminders: proactive.reminders, routines: proactive.routines, heartbeat: proactive.heartbeat,
     async report(name: string) {
       const sealed = /^sealed-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/u.exec(name)?.[1]
       if (!sealed) return readReport(workspace, name)
@@ -272,6 +276,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     return value === 'true'
   }
   const lifetime = Number(env.HACHIMI_TEST_PERMISSION_TTL_MS)
+  const routineLifetime = Number(env.HACHIMI_TEST_ROUTINE_PERMISSION_TTL_MS)
   const slots = Number(env.HACHIMI_MAX_WORKER_SLOTS ?? 1)
   if (!Number.isSafeInteger(slots) || slots < 1) throw new Error('Worker 槽位数无效')
   const desktopWorkerSocket = enabled(env.HACHIMI_WORKBENCH_DESKTOP_VERIFIED ?? 'false')
@@ -316,6 +321,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     path: env.HACHIMI_DATABASE ?? 'hachimi.sqlite',
     token: env.HACHIMI_AUTH_TOKEN ?? '',
     gateDir: env.HACHIMI_TEST_GATE_DIR,
+    routinePermissionLifetimeMs: isolated && Number.isSafeInteger(routineLifetime) && routineLifetime > 0 ? routineLifetime : undefined,
     permissionLifetimeMs: fakeAgy && Number.isSafeInteger(lifetime) && lifetime > 0 && lifetime <= 3600000 ? lifetime : undefined,
     launch: {
       executable: env.HACHIMI_AGY ?? 'agy',

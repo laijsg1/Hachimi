@@ -15,6 +15,7 @@ import type { OutboundHttp } from '../security/outbound-http.ts'
 import { vaultIdentifier } from '../security/vault-keys.ts'
 import { VaultError } from '../security/vault-store.ts'
 import type { VaultStore } from '../security/vault-store.ts'
+import { routinePermissionLifetime } from './background-approval.ts'
 import { createBrokerGrants } from './broker-grants.ts'
 import type { BrokerGrant } from './broker-grants.ts'
 import { BrokerError, listenBroker } from './broker-http.ts'
@@ -30,7 +31,7 @@ import type { TurnProgress } from './turn-progress.ts'
 
 type BrokerOptions = {
   db: ReturnType<typeof openDatabase>; runEpoch: string; events: GatewayEvents; permissions: PermissionCoordinator; vault: VaultStore
-  port?: number; toolBudget?: number; idleMs?: number; permissionLifetimeMs?: number; outbound?: OutboundHttp; restoredBackup?: string
+  port?: number; toolBudget?: number; idleMs?: number; permissionLifetimeMs?: number; routinePermissionLifetimeMs?: number; outbound?: OutboundHttp; restoredBackup?: string
 }
 
 export type WorkerBrokerAccess = readonly { accountId: string; grantedTools: readonly string[] }[]
@@ -120,7 +121,8 @@ export async function createMcpBroker(ctx: BrokerOptions) {
         action: tool.action, targetSummary: prepared ? target : target + ' · 字段 ' + fieldNames,
         options: [...options],
       }, signal, grant.progress, {
-        lifetimeMs: ctx.permissionLifetimeMs ?? 15 * 60_000,
+        lifetimeMs: task.source === 'routine'
+          ? routinePermissionLifetime(ctx.routinePermissionLifetimeMs) : ctx.permissionLifetimeMs ?? 15 * 60_000,
         extend: (id) => createBrokerApproval(db, id, entry),
       })
       mustBeLive(grant)

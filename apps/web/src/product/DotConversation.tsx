@@ -19,7 +19,7 @@ import { MemoryCenter } from './MemoryCenter.tsx'
 import { NavigationRail } from './NavigationRail.tsx'
 import type { Destination } from './NavigationRail.tsx'
 import { PermissionCard } from './PermissionCard.tsx'
-import { RemindersDrawer } from './RemindersDrawer.tsx'
+import { AutomationCenter } from './AutomationCenter.tsx'
 import { WorkbenchComposer } from './WorkbenchComposer.tsx'
 
 export function DotConversation() {
@@ -32,7 +32,7 @@ function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
   const { desktop, height } = useAppViewport()
   const {
     preferences, status, capabilities, session, activeTasks, activeTasksTotal, dots, receipts, permissions,
-    messages, oldestLoadedSeq, viewingHistory, paging, gatewayVersion, primaryRoute, config, error, submitting,
+    routinesRevision, heartbeatRevision, messages, oldestLoadedSeq, viewingHistory, paging, gatewayVersion, primaryRoute, config, error, submitting,
   } = view
   const connected = status === 'connected'
   const desktopEnabled = Boolean(capabilities?.desktopEnabled)
@@ -84,11 +84,10 @@ function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
         </Drawer>
       )}
       {drawer === 'settings' && <ConnectionSettings onClose={close} />}
-      {drawer === 'automation' && (connected ? (
-        <RemindersDrawer connection={preferences} sessionId={session?.id ?? null} onClose={close} />
-      ) : <Drawer title="自动化" side="right" onClose={close}>
-        <p className="px-5 text-sm text-muted-foreground">连接网关后可管理提醒。</p>
-      </Drawer>)}
+      {drawer === 'automation' && (
+        <AutomationCenter connection={preferences} connected={connected} sessionId={session?.id ?? null}
+          routinesRevision={routinesRevision} heartbeatRevision={heartbeatRevision} onClose={close} />
+      )}
       {drawer === 'memory' && <MemoryCenter enabled={Boolean(capabilities?.memoryEnabled)} onClose={close} />}
       {drawer === 'apps' && <AppsCenter connection={preferences} connected={connected} onClose={close} />}
       {drawer === 'vault' && <VaultCenter connection={preferences} connected={connected} onClose={close} />}

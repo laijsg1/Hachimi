@@ -39,7 +39,7 @@ export function disconnectBrokerAccount(db: DatabaseSync, id: string) {
 
 export function brokerTurnIsLive(db: DatabaseSync, task: TurnV2) {
   return Boolean(db.prepare(`
-    SELECT 1 FROM turns WHERE id = ? AND generation = ? AND run_epoch = ? AND source = 'worker' AND execution_status = 'running'
+    SELECT 1 FROM turns WHERE id = ? AND generation = ? AND run_epoch = ? AND source IN ('worker','routine') AND execution_status = 'running'
   `).get(task.id, task.generation, task.runEpoch))
 }
 

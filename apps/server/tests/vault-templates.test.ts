@@ -1,3 +1,4 @@
+import { removeRoutineSchema } from './support/schema.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -223,6 +224,7 @@ it('blocks startup during an incomplete paired swap and migrates existing v5 met
   const database = join(directory, 'hachimi.sqlite')
   {
     using db = openDatabase(database)
+    removeRoutineSchema(db)
     db.exec(`
       DROP TABLE vault_operation_templates;
       DROP TABLE vault_entries;
@@ -245,7 +247,7 @@ it('blocks startup during an incomplete paired swap and migrates existing v5 met
   expect(readFileSync(database)).toEqual(original)
   rmSync(pending)
   using db = openDatabase(database)
-  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(6)
+  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(7)
   expect(db.prepare("SELECT data FROM app_connectors WHERE id = 'stored-mcp'").get()).toEqual({ data: '{}' })
   expect(db.prepare("SELECT value FROM kv_state WHERE key = 'sample'").get()).toEqual({ value: 'v5-sentinel' })
   expect(db.prepare('SELECT COUNT(*) AS count FROM vault_entries').get()).toEqual({ count: 0 })

@@ -5,6 +5,7 @@ import type { TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
 import { cancelPendingForTurn } from './permissions.ts'
 import { findTask, insertTask, readTurnInput, storeTurnInput, terminalTask } from './primary-tasks.ts'
+import { continueRoutineRun } from './routines.ts'
 import { turnV2From } from './rows.ts'
 import { memoryRevision } from './workbench-state.ts'
 
@@ -12,8 +13,8 @@ export function beginCancellation(db: DatabaseSync, sessionId: string, id: strin
   return transaction(db, () => {
     const old = findTask(db, id)
     if (!old || old.sessionId !== sessionId || !isActiveTurn(old.executionStatus)
-      || old.executionStatus === 'cancelling' || old.generation !== generation || !['worker', 'router'].includes(old.source)) return
-    if (instruction && old.source !== 'worker') return
+      || old.executionStatus === 'cancelling' || old.generation !== generation || !['worker', 'router', 'routine'].includes(old.source)) return
+    if (instruction && old.source === 'router') return
     if (instruction) db.prepare(`
       INSERT INTO steer_queue(id, target_turn_id, expected_generation, instruction, status, created_at_ms, updated_at_ms)
       VALUES (?, ?, ?, ?, 'pending', ?, ?)
@@ -57,7 +58,7 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
   const { desktop, attachmentIds } = readTurnInput(db, task.id)
   const successor = insertTask(db, {
     sessionId: task.sessionId, userMessageId: task.userMessageId, parentTurnId: task.id, generation: task.generation + 1,
-    source: 'worker', title: task.title, inputWatermarkSeq: task.inputWatermarkSeq,
+    source: task.source, title: task.title, inputWatermarkSeq: task.inputWatermarkSeq,
     memoryRevision: memoryRevision(db), runEpoch: epoch, now,
   })
   const receipts = db.prepare(`
@@ -68,6 +69,7 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
   storeTurnInput(db, successor, summary ? summary + '\n\n用户新指令：' + row.instruction : row.instruction, attachmentIds, desktop)
   db.prepare("UPDATE steer_queue SET status = 'consumed', successor_turn_id = ?, updated_at_ms = ? WHERE id = ?")
     .run(successor.id, now, row.id ?? null)
+  if (task.source === 'routine') continueRoutineRun(db, task.id, successor.id)
   return successor
 }
 
@@ -93,7 +95,7 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
   transaction(db, () => {
     db.prepare("UPDATE steer_queue SET status = 'needs_review', updated_at_ms = ? WHERE status = 'dispatching'").run(now)
     const stale = db.prepare(`
-      SELECT t.* FROM turns t WHERE t.run_epoch <> ? AND t.source IN ('worker','router')
+      SELECT t.* FROM turns t WHERE t.run_epoch <> ? AND t.source IN ('worker','router','routine')
         AND t.execution_status IN ('running','cancelling') ORDER BY t.rowid
     `).all(epoch)
     for (const row of stale) {
@@ -128,7 +130,7 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
 
 export function stalledTasks(db: DatabaseSync, sessionId: string, now: number, cutoff: number) {
   return db.prepare(`
-    SELECT t.* FROM turns t WHERE t.session_id = ? AND t.source = 'worker' AND t.execution_status = 'running'
+    SELECT t.* FROM turns t WHERE t.session_id = ? AND t.source IN ('worker','routine') AND t.execution_status = 'running'
       AND (t.heartbeat_at_ms <= ? OR EXISTS (
         SELECT 1 FROM permission_requests p WHERE p.turn_id = t.id
         AND p.status IN ('pending','expired') AND p.expires_at_ms <= ?

@@ -1,0 +1,21 @@
+{
+  "steps": [
+    { "type": "gate", "name": "routine-executing" },
+    {
+      "type": "update",
+      "update": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": "例程试跑输出 · 已核对公开报告" }
+      }
+    }
+  ],
+  "variants": [
+    {
+      "startsWith": "执行以下后台巡检",
+      "steps": [
+        { "type": "gate", "name": "heartbeat-circuit" },
+        { "type": "fault", "mode": "rate_limit" }
+      ]
+    }
+  ]
+}

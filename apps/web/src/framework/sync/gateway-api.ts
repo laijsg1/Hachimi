@@ -7,6 +7,7 @@ import type {
   CreateReminder, DesktopMode, MemoryKey, MemoryPatchRequest, PermissionDecision,
   PrimaryMessageRequest, SessionConfigPatch, UpdateReminder,
 } from '@hachimi/protocol'
+import { automationApi } from './automation-api.ts'
 import { appsApi } from './apps-api.ts'
 import { vaultApi } from './vault-api.ts'
 import { gatewayOrigin } from '../gateway-origin.ts'
@@ -56,7 +57,7 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
       signal: AbortSignal.any(signals),
     })
     if (!response.ok) {
-      const body: unknown = /^(?:apps|vault)\//u.test(path) ? await response.json().catch(() => undefined) : undefined
+      const body: unknown = /^(?:(?:apps|vault)\/|routines(?:\/|$)|heartbeat$)/u.test(path) ? await response.json().catch(() => undefined) : undefined
       const code = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string' ? body.error : undefined
       throw new GatewayError(response.status, code)
     }
@@ -70,6 +71,7 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
 
   return {
     apps: appsApi(request),
+    automation: automationApi(request),
     vault: vaultApi(request),
     async capabilities() {
       return v2CapabilitiesSchema.parse(await request('v2/capabilities'))

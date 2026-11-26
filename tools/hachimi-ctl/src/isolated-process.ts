@@ -40,11 +40,12 @@ export type IsolatedServerOptions = {
   gateDir?: string
   fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir?: string }
   permissionLifetimeMs?: number
+  routinePermissionLifetimeMs?: number
   workerSlots?: number
   workerMemoryBytes?: number
   routerEnabled?: boolean
   uploadQuotaBytes?: number
-  heartbeat?: { intervalMs: number; activeHours?: string; dailyLimit?: number }
+  heartbeat?: false | { intervalMs: number; activeHours?: string; dailyLimit?: number }
   onOutput?: (chunk: string) => void
   serverEntry?: URL
   serverArgs?: string[]
@@ -56,6 +57,7 @@ export async function startIsolatedServer(
 ) {
   const localApnsUrl = validateLocalApnsUrl(apnsUrl)
   const authToken = options.authToken ?? randomBytes(32).toString('base64url')
+  const heartbeat = options.heartbeat || undefined
   const child = spawn(process.execPath, [options.serverEntry ? fileURLToPath(options.serverEntry) : serverEntry, ...options.serverArgs ?? []], {
     cwd: isolation.workspace,
     env: {
@@ -74,15 +76,16 @@ export async function startIsolatedServer(
       HACHIMI_ROUTER_MODEL_COORDINATION: options.routerEnabled?.toString(),
       HACHIMI_TEST_GATE_DIR: options.gateDir,
       HACHIMI_TEST_PERMISSION_TTL_MS: options.permissionLifetimeMs?.toString(),
+      HACHIMI_TEST_ROUTINE_PERMISSION_TTL_MS: options.routinePermissionLifetimeMs?.toString(),
       FAKE_AGY_TOOL_BUDGET: options.fakeToolBudget?.toString(),
       FAKE_AGY_SCENARIO: options.fakeAgy?.scenarioPath,
       FAKE_AGY_DUMP: options.fakeAgy?.dumpPath,
       FAKE_AGY_GATE_DIR: options.fakeAgy?.gateDir ?? isolation.gateDir,
       HACHIMI_APNS_URL: localApnsUrl,
-      HACHIMI_HEARTBEAT_ENABLED: options.heartbeat ? 'true' : undefined,
-      HACHIMI_HEARTBEAT_ACTIVE_HOURS: options.heartbeat?.activeHours ?? '00:00-00:00',
-      HACHIMI_HEARTBEAT_DAILY_LIMIT: options.heartbeat?.dailyLimit?.toString(),
-      HACHIMI_TEST_HEARTBEAT_INTERVAL_MS: options.heartbeat?.intervalMs.toString(),
+      HACHIMI_HEARTBEAT_ENABLED: options.heartbeat === false ? 'false' : heartbeat ? 'true' : undefined,
+      HACHIMI_HEARTBEAT_ACTIVE_HOURS: heartbeat?.activeHours ?? '00:00-00:00',
+      HACHIMI_HEARTBEAT_DAILY_LIMIT: heartbeat?.dailyLimit?.toString(),
+      HACHIMI_TEST_HEARTBEAT_INTERVAL_MS: heartbeat?.intervalMs.toString(),
     },
     stdio: ['ignore', 'pipe', options.onOutput ? 'pipe' : 'inherit'],
   })

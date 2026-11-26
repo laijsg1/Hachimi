@@ -118,9 +118,6 @@ export function createTurnOrchestrator(ctx: Context) {
   }
 
   return {
-    defer(sessionId: string, run: (sessionId: string) => Promise<void>) {
-      return enqueue(sessionId, 'deferred', () => runAgent(shutdown, () => run(sessionId)))
-    },
     async post(sessionId: string, localId: string, text: string) {
       shutdown.throwIfAborted()
       if (!getSession(db, sessionId)) return

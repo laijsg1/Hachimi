@@ -23,6 +23,8 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
   let activeTasks: TurnV2[] = []
   let activeTasksTotal = 0
   let taskRevision = 0
+  let routinesRevision = 0
+  let heartbeatRevision = 0
   let permissions: PermissionRequest[] = []
   let memoryRevision = 0
   let memory: MemoryState | null = null
@@ -159,6 +161,8 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
         configRevision++
         config = frame.config
         break
+      case 'routine.updated': routinesRevision++; break
+      case 'heartbeat.updated': heartbeatRevision++; break
       case 'receipt.updated':
         receipts = [frame.receipt, ...receipts.filter(({ id }) => id !== frame.receipt.id)].slice(0, taskPageSize)
         break
@@ -213,7 +217,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
     close: () => life.abort(),
     snapshot: () => ({
       status, capabilities, session, activeTasks, activeTasksTotal, permissions, memory, memoryRevision,
-      config, dots, receipts, paging, taskRevision, messages: cursor.messages,
+      config, dots, receipts, paging, taskRevision, routinesRevision, heartbeatRevision, messages: cursor.messages,
       oldestLoadedSeq: cursor.oldestLoadedSeq, viewingHistory: cursor.viewingHistory,
     }),
     browse,

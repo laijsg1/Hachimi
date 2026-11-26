@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test as base } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import type { IsolatedServerOptions } from '../../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { createIsolation, startIsolatedServer } from '../../../../tools/hachimi-ctl/src/isolated-process.ts'
 
 import { startRfbScreen } from './rfb-screen.ts'
@@ -13,19 +14,22 @@ export const test = base.extend<{
   scenario: string
   desktopEnabled: boolean
   workerSlots: number
+  heartbeat: IsolatedServerOptions['heartbeat']
   gateway: {
     readonly url: string
     restart: () => Promise<void>
-    waitForGate: (name: string) => Promise<void>
+    waitForGate: (name: string, timeout?: number) => Promise<void>
     release: (name: string) => Promise<void>
     effects: () => Promise<string>
+    setHeartbeatTasks: (text: string) => Promise<void>
     request: (path: string, options?: { method: string; body: object }) => Promise<Response>
   }
 }>({
   scenario: ['dot-composer', { option: true }],
   desktopEnabled: [false, { option: true }],
   workerSlots: [1, { option: true }],
-  gateway: async ({ scenario, desktopEnabled, workerSlots }, use, info) => {
+  heartbeat: [undefined, { option: true }],
+  gateway: async ({ scenario, desktopEnabled, workerSlots, heartbeat }, use, info) => {
     const isolation = await createIsolation()
     const scenarioPath = fileURLToPath(new URL(
       '../../../../tools/hachimi-ctl/fixtures/' + scenario + '.json', import.meta.url,
@@ -36,7 +40,7 @@ export const test = base.extend<{
     const authToken = 'playwright-isolated-dot-token'
     const screen = desktopEnabled ? await startRfbScreen() : undefined
     const start = (port?: number) => startIsolatedServer(isolation, 'http://127.0.0.1:9000', {
-      authToken, port, vncPort: screen?.port, workerSlots,
+      authToken, port, vncPort: screen?.port, workerSlots, heartbeat,
       fakeAgy: { scenarioPath, dumpPath },
       onOutput: (chunk) => { output.push(chunk) },
     })
@@ -52,9 +56,9 @@ export const test = base.extend<{
           await previous.stop('SIGKILL')
           server = await start(previous.port)
         },
-        async waitForGate(name) {
+        async waitForGate(name, timeout) {
           const path = join(isolation.gateDir, name + '.reached')
-          await expect.poll(() => access(path).then(() => true, () => false)).toBe(true)
+          await expect.poll(() => access(path).then(() => true, () => false), { timeout }).toBe(true)
         },
         release: (name) => writeFile(join(isolation.gateDir, name + '.release'), ''),
         request: (path, options) => fetch(url + '/api/' + path, {
@@ -64,6 +68,7 @@ export const test = base.extend<{
           signal: AbortSignal.timeout(5000),
         }),
         effects: () => readFile(dumpPath + '.effects', 'utf8'),
+        setHeartbeatTasks: (text) => writeFile(join(isolation.workspace, 'HEARTBEAT.md'), text),
       })
     } finally {
       await server?.stop()

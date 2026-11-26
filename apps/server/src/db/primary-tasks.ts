@@ -57,19 +57,34 @@ export function listTasks(db: DatabaseSync, sessionId: string, limit: number, of
   return { tasks, total: count }
 }
 
-export function claimTask(db: DatabaseSync, sessionId: string, source: 'router' | 'worker', epoch: string, now: number) {
+type QueueLane = 'router' | 'worker' | 'foreground'
+const queueOrder = "CASE source WHEN 'routine' THEN 1 WHEN 'heartbeat' THEN 2 ELSE 0 END, queued_at_ms, rowid"
+
+function queueFilter(lane: QueueLane) {
+  if (lane === 'router') return "source = 'router'"
+  if (lane === 'foreground') return "source IN ('user', 'worker')"
+  return "source <> 'router'"
+}
+
+export function claimTask(db: DatabaseSync, sessionId: string, lane: QueueLane, epoch: string, now: number) {
   const row = db.prepare(`
     UPDATE turns SET execution_status = 'running', run_epoch = ?, started_at_ms = max(queued_at_ms, ?),
       heartbeat_at_ms = ?
-    WHERE id = (SELECT id FROM turns WHERE session_id = ? AND source = ? AND execution_status = 'queued'
-      ORDER BY queued_at_ms, rowid LIMIT 1) RETURNING *
-  `).get(epoch, now, now, sessionId, source)
+    WHERE id = (SELECT id FROM turns WHERE session_id = ? AND ${queueFilter(lane)} AND execution_status = 'queued'
+      ORDER BY ${queueOrder} LIMIT 1) RETURNING *
+  `).get(epoch, now, now, sessionId)
   return row && turnV2From(row)
 }
 
-export function hasQueuedTask(db: DatabaseSync, sessionId: string, source: 'router' | 'worker') {
-  return Boolean(db.prepare("SELECT 1 FROM turns WHERE session_id = ? AND source = ? AND execution_status = 'queued' LIMIT 1")
-    .get(sessionId, source))
+export function queuedTaskLane(db: DatabaseSync, sessionId: string, blocked = { worker: false, router: false }): QueueLane | undefined {
+  if (blocked.worker && blocked.router) return
+  const sources = blocked.worker ? queueFilter('router') : blocked.router ? queueFilter('foreground') : '1'
+  const row = db.prepare(`
+    SELECT source FROM turns WHERE session_id = ? AND execution_status = 'queued' AND ${sources}
+    ORDER BY ${queueOrder} LIMIT 1
+  `).get(sessionId)
+  if (!row) return
+  return row.source === 'router' ? 'router' : blocked.router ? 'foreground' : 'worker'
 }
 
 export function taskActivity(db: DatabaseSync, task: TurnV2, now: number) {
@@ -94,7 +109,7 @@ export function readTurnInput(db: DatabaseSync, turnId: string) {
 }
 
 export function storeTurnInput(db: DatabaseSync, task: TurnV2, instruction: string, attachmentIds: string[], desktop = false) {
-  const context = task.source === 'worker' ? JSON.stringify(freezeHistory(db, task)) : null
+  const context = ['worker', 'routine'].includes(task.source) ? JSON.stringify(freezeHistory(db, task)) : null
   db.prepare('INSERT INTO turn_inputs VALUES (?, ?, ?, ?, ?)').run(task.id, instruction, JSON.stringify(attachmentIds), Number(desktop), context)
 }
 
@@ -129,7 +144,7 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
   const permissions = cancelPendingForTurn(db, task.id, now)
   const message = reply ? insertTimelineMessage(db, {
     id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'assistant',
-    ...(task.source === 'worker' && { kind: 'worker_result' }), localId: null, createdAtMs: now, ...reply,
+    ...(['worker', 'routine'].includes(task.source) && { kind: 'worker_result' }), localId: null, createdAtMs: now, ...reply,
   }) : reason && (status === 'failed' || status === 'interrupted_unknown') ? insertTimelineMessage(db, {
     id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'system', kind: 'system_notice',
     localId: null, createdAtMs: now, attachments: [], text: task.title + '：' + reason,
