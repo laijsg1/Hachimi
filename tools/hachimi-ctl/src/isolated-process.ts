@@ -35,6 +35,7 @@ export async function createIsolation() {
 
 export type IsolatedServerOptions = {
   authToken?: string
+  vncPort?: number
   port?: number
   gateDir?: string
   fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir?: string }
@@ -54,6 +55,8 @@ export async function startIsolatedServer(
       ...isolation.environment,
       HACHIMI_ISOLATED: '1',
       HACHIMI_WORKSPACE: isolation.workspace,
+      HACHIMI_DESKTOP_ENABLED: options.vncPort === undefined ? undefined : 'true',
+      HACHIMI_VNC_TARGET: options.vncPort === undefined ? undefined : '127.0.0.1:' + options.vncPort,
       HACHIMI_PORT: String(options.port ?? 0),
       HACHIMI_DATABASE: isolation.database,
       HACHIMI_AGY: isolation.executable,

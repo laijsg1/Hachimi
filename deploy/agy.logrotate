@@ -1,0 +1,11 @@
+/var/lib/hachimi/agent/.gemini/antigravity-cli/log/acp-*.log {
+    su hachimi-agent hachimi-agent
+    daily
+    rotate 7
+    maxage 7
+    maxsize 16M
+    missingok
+    notifempty
+    compress
+    copytruncate
+}

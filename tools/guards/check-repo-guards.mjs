@@ -5,7 +5,9 @@ import tseslint from 'typescript-eslint'
 import { classifyDirective, noCommentMessage } from './policy.mjs'
 
 const code = /\.(?:[cm]?[jt]s|[jt]sx)$/u
-const markup = /\.(?:css|html|svg)$/u
+const markup = /\.(?:css|html|svg|storyboard)$/u
+const native = /\.(?:swift|rs|sh)$/u
+const generatedNative = /^(?:apps\/web\/ios\/(?:App\/App\/public(?:\/|$)|App\/CapApp-SPM\/Package\.swift$|capacitor-cordova-ios-plugins(?:\/|$))|apps\/desktop\/src-tauri\/target(?:\/|$))/u
 const excludedDirs = new Set([
   '.git', '.agents', '.codex', '.aws', 'node_modules', 'dist', 'coverage', 'playwright-report',
   'test-results', 'generated', '__generated__',
@@ -24,13 +26,23 @@ function hasMarkupComment(source, filename) {
   return [...source.matchAll(tokens)].some(([token]) => token === '/*')
 }
 
+function hasNativeComment(source, filename) {
+  if (filename.endsWith('.sh')) {
+    const script = source.replace(/^#![^\r\n]*/u, '')
+    const tokens = /(?:^|[ \t])#|"(?:\\[\s\S]|[^"\\])*"|'[^']*'/gmu
+    return [...script.matchAll(tokens)].some(([token]) => token.endsWith('#'))
+  }
+  const tokens = /\/\/|\/\*|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\r\n])'/gu
+  return [...source.matchAll(tokens)].some(([token]) => token === '//' || token === '/*')
+}
+
 export function inspectSource(source, filename) {
   const violations = []
   if (!nonProduction.test(filename) && countLines(source) > 400) {
     violations.push(filename + ' 有 ' + countLines(source) + ' 行，自研生产源码上限为 400 行。')
   }
 
-  if (markup.test(filename) && hasMarkupComment(source, filename)) {
+  if ((markup.test(filename) && hasMarkupComment(source, filename)) || (native.test(filename) && hasNativeComment(source, filename))) {
     violations.push(filename + ' ' + noCommentMessage)
   }
 
@@ -49,11 +61,11 @@ async function* sourcePaths(root, directory = root) {
   for (const entry of entries) {
     const file = join(directory, entry.name)
     const filename = relative(root, file)
-    if (filename === 'references' || /(?:^|\/)framework\/vendor(?:\/|$)/u.test(filename)) continue
+    if (filename === 'references' || generatedNative.test(filename) || /(?:^|\/)framework\/vendor(?:\/|$)/u.test(filename)) continue
     if (entry.isDirectory() && !excludedDirs.has(entry.name)) {
       yield* sourcePaths(root, file)
     }
-    if (entry.isFile() && !/\.generated\./u.test(filename) && (code.test(filename) || markup.test(filename))) {
+    if (entry.isFile() && !/\.generated\./u.test(filename) && (code.test(filename) || markup.test(filename) || native.test(filename))) {
       yield { file, filename }
     }
   }

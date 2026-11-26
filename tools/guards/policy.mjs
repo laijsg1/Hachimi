@@ -1,6 +1,7 @@
 export const rootIgnores = [
   'references/**', '**/node_modules/**', '**/dist/**', '**/coverage/**',
   '**/playwright-report/**', '**/test-results/**', '**/generated/**', '**/__generated__/**',
+  'apps/web/ios/App/App/public/**', 'apps/web/ios/capacitor-cordova-ios-plugins/**', 'apps/desktop/src-tauri/target/**',
   '**/*.generated.*', '**/framework/vendor/**',
 ]
 

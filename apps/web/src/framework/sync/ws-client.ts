@@ -1,5 +1,6 @@
 import { protocolVersion, wsFrameSchema } from '@hachimi/protocol'
 import type { WsEphemeralFrame, WsFrame } from '@hachimi/protocol'
+import { nativeAppState, subscribeNativeConnection } from '../native/app-lifecycle.ts'
 import { GatewayError } from './gateway-api.ts'
 import type { GatewayApi } from './gateway-api.ts'
 
@@ -20,7 +21,7 @@ type Options = {
 }
 
 function appState() {
-  return document.visibilityState === 'visible' ? 'active' : 'background'
+  return (nativeAppState() ?? (document.visibilityState === 'visible')) ? 'active' : 'background'
 }
 
 function socketUrl(origin: string, ticket: string) {
@@ -136,6 +137,16 @@ export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpe
       void connect()
     }
   }
+
+  subscribeNativeConnection((reconnectNow) => {
+    send({ type: 'app.state', state: appState() })
+    if (!reconnectNow || signal.aborted || refused || connecting) return
+    retire()
+    clearTimeout(reconnect)
+    reconnect = undefined
+    onStatus('reconnecting')
+    void connect()
+  }, signal)
 
   document.addEventListener('visibilitychange', wake, { signal })
   window.addEventListener('online', wake, { signal })

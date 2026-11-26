@@ -5,6 +5,7 @@ import { appendFile, mkdtemp, rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { launchSocketExecutor } from './executor-socket.ts'
 import { openWorkerLifetime } from './worker-lifetime.ts'
 
 const baseEnvKeys = ['PATH', 'HOME', 'LANG'] as const
@@ -16,6 +17,7 @@ export type LaunchOptions = {
   environment?: Partial<Record<typeof baseEnvKeys[number], string>>
   fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir: string }
   stderrLogPath?: string
+  executorSocket?: string
 }
 
 function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
@@ -33,14 +35,28 @@ function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
   return env
 }
 
-export function launchAcpProcess(options: LaunchOptions) {
+function stopProcessGroup(pid: number | undefined) {
+  if (!pid) return
+  try {
+    process.kill(-pid, 'SIGKILL')
+  } catch (error) {
+    if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH') throw error
+  }
+}
+
+export function launchAcpProcess(options: LaunchOptions, processGroup = false) {
   const child = spawn(options.executable, options.args, {
     cwd: options.cwd,
     env: childEnvironment(options),
     shell: false,
+    detached: processGroup,
     stdio: ['pipe', 'pipe', 'pipe'],
   })
-  return captureProcess(child, options.stderrLogPath, () => { child.kill('SIGKILL') })
+  if (processGroup) child.once('exit', () => stopProcessGroup(child.pid))
+  return captureProcess(child, options.stderrLogPath, () => {
+    if (processGroup) stopProcessGroup(child.pid)
+    else child.kill('SIGKILL')
+  })
 }
 
 function captureProcess(
@@ -81,6 +97,7 @@ function captureProcess(
 export async function launchManagedAcpProcess(
   options: LaunchOptions, register: (path: string) => void, unregister: (path: string) => void,
 ) {
+  if (options.executorSocket) return launchSocketExecutor(options.executorSocket)
   const directory = await mkdtemp(join(tmpdir(), 'hachimi-worker-'))
   const path = join(directory, 'worker.sock')
   const supervisor = spawn(process.execPath, [fileURLToPath(import.meta.url), path], {
@@ -140,14 +157,7 @@ async function superviseWorker(path: string) {
       stdio: ['inherit', 'inherit', 'inherit'],
     })
     const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
-    function stopGroup() {
-      if (!child.pid) return
-      try {
-        process.kill(-child.pid, 'SIGKILL')
-      } catch (error) {
-        if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH') throw error
-      }
-    }
+    const stopGroup = () => stopProcessGroup(child.pid)
     stopWorker = stopGroup
     child.once('error', () => { process.exitCode = 1 })
     child.once('exit', (code) => {

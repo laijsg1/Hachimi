@@ -6,6 +6,8 @@ import type { RawData } from 'ws'
 import type { AppState } from '../services/gateway-events.ts'
 import type { Gateway } from '../services/gateway.ts'
 
+import { createVncProxy } from './vnc-proxy.ts'
+
 function isAppState(value: string | null): value is AppState {
   return value === 'active' || value === 'inactive' || value === 'background'
 }
@@ -21,6 +23,7 @@ function parseFrame(data: RawData) {
 }
 
 export function attachWebSocket(server: Server, gateway: Gateway) {
+  const vnc = createVncProxy(gateway.desktop)
   const websocket = new WebSocketServer({ noServer: true, maxPayload: 4096 })
   const awaitingPong = new Set<WebSocket>()
   const heartbeat = setInterval(() => {
@@ -59,7 +62,9 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
 
   server.on('upgrade', (request, socket, head) => {
     socket.on('error', () => socket.destroy())
-    if (request.url?.split('?', 1)[0] !== '/ws') {
+    const path = request.url?.split('?', 1)[0]
+    if (path === '/ws/vnc') return vnc.upgrade(request, socket, head)
+    if (path !== '/ws') {
       return socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
     }
     const url = new URL('http://localhost' + request.url)
@@ -77,5 +82,6 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     clearInterval(heartbeat)
     for (const socket of websocket.clients) socket.terminate()
     websocket.close()
+    vnc.close()
   }
 }

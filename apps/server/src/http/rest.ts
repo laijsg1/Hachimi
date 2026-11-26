@@ -3,6 +3,7 @@ import { permissionDecisionSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import type { Gateway } from '../services/gateway.ts'
 import { serverHealth } from '../services/health.ts'
+import { desktopRoute } from './desktop.ts'
 import { readJson, RequestError, sendJson } from './json.ts'
 import { reminderRoute } from './reminders.ts'
 
@@ -105,6 +106,11 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (method === 'GET' && pathname === '/health') return sendJson(response, 200, serverHealth())
   if (!isApi(pathname)) return missing(response)
 
+  if (method === 'GET' && pathname === '/api/capabilities') return sendJson(response, 200, { desktopEnabled: Boolean(gateway.desktop) })
+  if (method === 'POST' && gateway.desktop) {
+    if (pathname === '/api/desktop/ticket') return desktopRoute(request, response, gateway.desktop, 'ticket')
+    if (pathname === '/api/desktop/release') return desktopRoute(request, response, gateway.desktop, 'release')
+  }
   if (method === 'POST' && pathname === '/api/ws-ticket') return sendJson(response, 200, gateway.auth.issueTicket())
   if (pathname === '/api/reminders') return reminderRoute(request, response, gateway.reminders)
   const reminder = /^\/api\/reminders\/([^/]+)$/u.exec(pathname)

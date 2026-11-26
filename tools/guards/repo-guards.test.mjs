@@ -36,6 +36,9 @@ describe('repository guard', () => {
 
   it('excludes vendored files, generated code and fixtures from the size limit', async () => {
     await fixture({
+      'apps/web/ios/App/App/public/assets/distribution.js': long + redLine,
+      'apps/web/ios/App/CapApp-SPM/Package.swift': long + redLine,
+      'apps/desktop/src-tauri/target/generated.ts': long + redLine,
       'apps/web/src/framework/vendor/upstream.ts': long + redLine,
       'apps/server/src/output.generated.ts': long + redLine,
       'tools/hachimi-ctl/fixtures/example.ts': long,
@@ -45,6 +48,14 @@ describe('repository guard', () => {
       const { violations } = await checkRepoGuards(root)
       expect(violations).toEqual([expect.stringContaining('apps/server/src/oversize.ts')])
     })
+  })
+
+  it('checks authored native code and leaves literal URLs intact', () => {
+    expect(inspectSource(long, 'apps/desktop/src-tauri/src/large.rs')).toHaveLength(1)
+    expect(inspectSource('/' + '/ hidden', 'apps/web/ios/App/App/SceneDelegate.swift')).toHaveLength(1)
+    expect(inspectSource('let url = "https://example.com/"', 'apps/desktop/src-tauri/src/main.rs')).toEqual([])
+    expect(inspectSource('#!/usr/bin/env bash\n' + '# hidden', 'deploy/setup.sh')).toHaveLength(1)
+    expect(inspectSource('#!/usr/bin/env bash\n' + 'home="$HOME"; count=$#', 'deploy/setup.sh')).toEqual([])
   })
 
   it('rejects HTML and CSS comments while permitting CSS string literals', () => {

@@ -1,10 +1,11 @@
 import { useState } from 'react'
-import { Bell, PanelLeft, Settings2 } from 'lucide-react'
+import { Bell, Monitor, PanelLeft, Settings2 } from 'lucide-react'
 import { DotComposerInput } from '../framework/components/DotComposerInput.tsx'
 import { Drawer } from '../framework/components/Drawer.tsx'
 import { useAppViewport } from '../framework/components/viewport.ts'
 import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { CloudDesktopDrawer } from './CloudDesktopDrawer.tsx'
 import { ConnectionSettings, connectionLabels } from './ConnectionSettings.tsx'
 import { DotSidebar } from './DotSidebar.tsx'
 import { DotThread, DotWelcome } from './DotThread.tsx'
@@ -13,11 +14,13 @@ import { RemindersDrawer } from './RemindersDrawer.tsx'
 import { downloadReport } from '../framework/sync/download-report.ts'
 
 export function DotConversation() {
-  const { preferences, status, sessions, current, error, submitting } = useConversation()
+  const { preferences, status, sessions, current, error, submitting, desktopEnabled } = useConversation()
   const { desktop, height } = useAppViewport()
   const { activeSessionId, sidebarCollapsed } = preferences
-  const [drawer, setDrawer] = useState<'sessions' | 'settings' | 'reminders' | null>(null)
-  const [draft, setDraft] = useState('')
+  const [drawer, setDrawer] = useState<'sessions' | 'settings' | 'reminders' | 'desktop' | null>(null)
+  const [draftState, setDraftState] = useState({ sessionId: activeSessionId, text: '' })
+  const draft = draftState.sessionId === activeSessionId ? draftState.text : ''
+  const setDraft = (text: string) => setDraftState({ sessionId: activeSessionId, text })
   const connected = status === 'connected'
   const active = sessions.find(({ id }) => id === activeSessionId)
   const messages = current?.messages ?? []
@@ -67,6 +70,9 @@ export function DotConversation() {
         <RemindersDrawer connection={preferences} sessions={sessions} activeSessionId={activeSessionId}
           onClose={() => setDrawer(null)} />
       )}
+      {drawer === 'desktop' && desktopEnabled && (
+        <CloudDesktopDrawer connection={preferences} onClose={() => setDrawer(null)} />
+      )}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="dot-header flex min-h-15 shrink-0 items-center justify-between gap-3 px-3 md:px-5">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -80,6 +86,12 @@ export function DotConversation() {
             <span className="truncate text-sm font-semibold">{active?.title ?? 'Dot'}</span>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {desktopEnabled && (
+              <Button type="button" variant="ghost" size="icon" className="size-11 rounded-full text-muted-foreground"
+                aria-label="云电脑" disabled={!connected} onClick={() => setDrawer('desktop')}>
+                <Monitor className="size-5" aria-hidden="true" />
+              </Button>
+            )}
             <Button type="button" variant="ghost" size="icon" className="size-11 rounded-full text-muted-foreground"
               aria-label="定时提醒" disabled={!connected} onClick={() => setDrawer('reminders')}>
               <Bell className="size-5" aria-hidden="true" />
@@ -119,7 +131,8 @@ export function DotConversation() {
               value={draft} onChange={setDraft} disabled={!connected || running || submitting}
               onSend={async (text) => {
                 const sent = await conversationActions.send(text)
-                if (sent) setDraft((currentDraft) => currentDraft.trim() === text ? '' : currentDraft)
+                if (sent) setDraftState((currentDraft) => currentDraft.sessionId === activeSessionId && currentDraft.text.trim() === text
+                  ? { ...currentDraft, text: '' } : currentDraft)
               }}
             />
           </div>

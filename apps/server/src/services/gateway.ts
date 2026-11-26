@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { PermissionDecision } from '@hachimi/protocol'
+import { waitForExecutor } from '../acp/executor-socket.ts'
 import { AgyAcpExecutor } from '../acp/agy-acp-executor.ts'
 import type { LaunchOptions } from '../acp/process-launcher.ts'
 import { waitForWorkerExit } from '../acp/worker-lifetime.ts'
@@ -16,6 +17,7 @@ import { apnsFromEnvironment } from '../push/apns-config.ts'
 import type { ApnsClient } from '../push/apns.ts'
 import { createOutboxWorker } from '../push/outbox-worker.ts'
 import { readReport } from '../workspace/reports.ts'
+import { createDesktopLease, desktopTarget } from './desktop-lease.ts'
 import { createAuth } from './auth.ts'
 import { createGatewayEvents } from './gateway-events.ts'
 import { gatewayProactivity } from './gateway-proactivity.ts'
@@ -34,6 +36,7 @@ type GatewayOptions = {
   resetHeartbeat?: boolean
   remindersEnabled?: boolean
   interactiveEnabled?: boolean
+  desktop?: ReturnType<typeof desktopTarget>
 }
 
 function isProcessRunning(pid: number) {
@@ -48,6 +51,7 @@ function isProcessRunning(pid: number) {
 
 export async function createGateway(options: GatewayOptions) {
   const auth = createAuth(options.token)
+  const desktop = options.desktop && createDesktopLease(options.desktop)
   const db = openDatabase(options.path)
   let releaseGateway: (() => void) | undefined
   const runEpoch = randomUUID()
@@ -57,6 +61,7 @@ export async function createGateway(options: GatewayOptions) {
       await waitForWorkerExit(path)
       unregisterWorker(db, path)
     }))
+    if (options.launch.executorSocket) await waitForExecutor(options.launch.executorSocket)
     sweepStaleEpoch(db, runEpoch, Date.now())
     sweepSendingDeliveries(db)
   } catch (error) {
@@ -78,7 +83,7 @@ export async function createGateway(options: GatewayOptions) {
   const permissions = createPermissionCoordinator(db, runEpoch, events, gate, shutdown.signal,
     options.permissionLifetimeMs ?? 3_600_000, outbox.wake)
   const turns = createTurnOrchestrator({
-    db, executor, events, gate, permissions, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
+    db, executor, desktop, events, gate, permissions, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
   })
   let proactive: ReturnType<typeof gatewayProactivity>
   try {
@@ -92,7 +97,7 @@ export async function createGateway(options: GatewayOptions) {
   }
 
   return {
-    auth,
+    auth, desktop,
     interactiveEnabled: options.interactiveEnabled ?? true,
     reminders: proactive.reminders,
     report(name: string) { return readReport(workspace, name) },
@@ -142,7 +147,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   const isolated = env.HACHIMI_ISOLATED === '1' || fakeAgy !== undefined
   const workspace = env.HACHIMI_WORKSPACE ?? process.cwd()
   const enabled = (value = 'true') => {
-    if (value !== 'true' && value !== 'false') throw new Error('主动性开关必须为 true 或 false')
+    if (value !== 'true' && value !== 'false') throw new Error('功能开关必须为 true 或 false')
     return value === 'true'
   }
   const lifetime = Number(env.HACHIMI_TEST_PERMISSION_TTL_MS)
@@ -150,6 +155,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     apns: apnsFromEnvironment(env, isolated),
     heartbeat: heartbeatFromEnvironment(env, workspace, isolated),
     resetHeartbeat: env.HACHIMI_HEARTBEAT_ENABLED === 'false',
+    desktop: enabled(env.HACHIMI_DESKTOP_ENABLED ?? 'false') ? desktopTarget(env.HACHIMI_VNC_TARGET ?? '127.0.0.1:5901') : undefined,
     remindersEnabled: enabled(env.HACHIMI_REMINDERS_ENABLED),
     interactiveEnabled: enabled(env.HACHIMI_INTERACTIVE_ENABLED),
     path: env.HACHIMI_DATABASE ?? 'hachimi.sqlite',
@@ -162,6 +168,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
       cwd: workspace,
       fakeAgy,
       stderrLogPath: env.HACHIMI_ACP_STDERR_LOG,
+      executorSocket: isolated ? undefined : env.HACHIMI_EXECUTOR_SOCKET,
     },
   }
 }

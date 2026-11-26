@@ -1,0 +1,88 @@
+import { expect, it, vi } from 'vitest'
+import { startCapacitorBridge } from '../src/framework/native/capacitor-bridge.ts'
+
+type Bindings = Parameters<typeof startCapacitorBridge>[0]
+type Tap = Parameters<Parameters<Bindings['notification']>[0]>[0]
+
+function setup(isNativePlatform = true) {
+  const listeners = {
+    token: (_token: string) => {},
+    notification: (_action: Tap) => {},
+    appState: (_active: boolean) => {},
+    network: (_connected: boolean) => {},
+    keyboard: (_height: number) => {},
+  }
+  const writes: string[] = []
+  let saved = 'original'
+  const register = vi.fn(async () => undefined)
+  const plugin = {
+    isNativePlatform: () => isNativePlatform,
+    token: vi.fn(async (listener: typeof listeners.token) => { listeners.token = listener }),
+    notification: vi.fn(async (listener: typeof listeners.notification) => { listeners.notification = listener }),
+    appState: vi.fn(async (listener: typeof listeners.appState) => { listeners.appState = listener }),
+    network: vi.fn(async (listener: typeof listeners.network) => { listeners.network = listener }),
+    keyboard: vi.fn(async (listener: typeof listeners.keyboard) => { listeners.keyboard = listener }),
+    register,
+    loadToken: async () => saved,
+    async saveToken(_origin: string, token: string) { saved = token; writes.push('save:' + token) },
+  }
+  const actions = { appState: vi.fn(), wake: vi.fn(), keyboard: vi.fn(), route: vi.fn() }
+  const gateway = {
+    origin: 'https://dot.example.com',
+    registerPushToken: vi.fn(async (token: string) => { writes.push('post:' + token) }),
+    deletePushToken: vi.fn(async (token: string) => { writes.push('delete:' + token) }),
+  }
+  return { bridge: startCapacitorBridge(plugin, actions), gateway, actions, listeners, plugin, writes }
+}
+
+it('leaves all native plugins untouched on the web', () => {
+  const { bridge, plugin } = setup(false)
+  expect(bridge).toBeUndefined()
+  for (const listener of [plugin.token, plugin.notification, plugin.appState, plugin.network, plugin.keyboard, plugin.register]) {
+    expect(listener).not.toHaveBeenCalled()
+  }
+})
+
+it('serializes rotations and preserves the previous token when POST fails', async () => {
+  const { bridge, gateway, listeners, plugin, writes } = setup()
+  await bridge?.ready
+  await bridge?.setGateway(gateway)
+  expect(plugin.register).toHaveBeenCalledOnce()
+  gateway.registerPushToken.mockRejectedValueOnce(new Error('offline'))
+  listeners.token('rotated')
+  await bridge?.settled()
+  expect(writes).toEqual([])
+  listeners.network(true)
+  listeners.token('later')
+  await bridge?.settled()
+  expect(writes).toEqual(['post:rotated', 'save:rotated', 'delete:original', 'post:later', 'save:later', 'delete:rotated'])
+})
+
+it('queues a cold tap before configuration and routes it once when the warm listener also delivers it', async () => {
+  const { bridge, gateway, listeners, actions } = setup()
+  await bridge?.ready
+  const cold = { actionId: 'tap', notification: { id: 'request1', data: { body: { sessionId: 'session-1', permissionId: 'p1' } } } }
+  listeners.notification(cold)
+  expect(actions.route).not.toHaveBeenCalled()
+  await bridge?.setGateway(gateway)
+  listeners.notification(cold)
+  listeners.notification({ ...cold, notification: { ...cold.notification, id: 'other-request' } })
+  listeners.notification({ actionId: 'dismiss', notification: { id: 'ignored', data: { sessionId: 'session-2' } } })
+  listeners.notification({ actionId: 'tap', notification: { id: 'request2', data: '{"url":"/session/session-3"}' } })
+  expect(actions.route.mock.calls).toEqual([['session-1'], ['session-3']])
+})
+
+it('wakes immediately on foreground and network restoration and reports keyboard height', async () => {
+  const { bridge, listeners, actions } = setup()
+  await bridge?.ready
+  listeners.appState(false)
+  listeners.network(false)
+  expect(actions.wake).not.toHaveBeenCalled()
+  listeners.appState(true)
+  listeners.network(true)
+  listeners.keyboard(291)
+  listeners.keyboard(0)
+  expect(actions.appState.mock.calls).toEqual([[false], [true]])
+  expect(actions.wake).toHaveBeenCalledTimes(2)
+  expect(actions.keyboard.mock.calls).toEqual([[291], [0]])
+})

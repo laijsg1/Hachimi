@@ -3,9 +3,10 @@ import type { ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { Button } from '../vendor/ui/button.tsx'
 
-export function Drawer({ title, side, onClose, children }: {
+export function Drawer({ title, side, wide, onClose, children }: {
   title: string
   side: 'left' | 'right'
+  wide?: boolean
   onClose: () => void
   children: ReactNode
 }) {
@@ -23,6 +24,7 @@ export function Drawer({ title, side, onClose, children }: {
       className="dot-drawer"
       ref={dialog}
       data-side={side}
+      data-wide={wide || undefined}
       aria-labelledby={heading}
       onCancel={(event) => { event.preventDefault(); onClose() }}
       onClick={(event) => { if (event.target === event.currentTarget) onClose() }}

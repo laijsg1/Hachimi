@@ -1,0 +1,23 @@
+{
+	log {
+		exclude http.log.access http.log.error http.handlers.reverse_proxy
+	}
+}
+
+{$HACHIMI_DOMAIN:dot.example.com} {
+	header {
+		Referrer-Policy "no-referrer"
+		X-Content-Type-Options "nosniff"
+	}
+
+	@gateway path /health /api/* /ws /ws/vnc
+	handle @gateway {
+		reverse_proxy 127.0.0.1:8787
+	}
+
+	handle {
+		root * /opt/hachimi/apps/web/dist
+		try_files {path} /index.html
+		file_server
+	}
+}

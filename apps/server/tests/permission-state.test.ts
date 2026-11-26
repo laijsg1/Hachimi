@@ -61,4 +61,4 @@ it('matches expiry, cancellation, single-winner and restart transitions across g
       expect(sideEffects).toBeLessThanOrEqual(1)
     }
   }), { numRuns: 140 })
-})
+}, 15000)

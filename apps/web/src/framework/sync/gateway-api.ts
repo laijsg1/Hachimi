@@ -1,5 +1,5 @@
-import { cronJobSchema, messageSchema, permissionRequestSchema, sessionSchema, sessionSnapshotSchema, wsTicketSchema } from '@hachimi/protocol'
-import type { CreateReminder, PermissionDecision, UpdateReminder } from '@hachimi/protocol'
+import { capabilitiesSchema, cronJobSchema, messageSchema, permissionRequestSchema, sessionSchema, sessionSnapshotSchema, wsTicketSchema } from '@hachimi/protocol'
+import type { CreateReminder, DesktopMode, PermissionDecision, UpdateReminder } from '@hachimi/protocol'
 
 export class GatewayError extends Error {
   readonly status: number
@@ -44,6 +44,21 @@ export function createGatewayApi(origin: string, bearerToken: string, signal: Ab
   const sessionPath = (id: string) => 'sessions/' + encodeURIComponent(id)
 
   return {
+    async capabilities() {
+      return capabilitiesSchema.parse(await request('capabilities', { timeout: true }))
+    },
+    async desktopTicket(mode: DesktopMode, deviceId: string) {
+      return wsTicketSchema.parse(await request('desktop/ticket', { method: 'POST', body: { mode, deviceId }, timeout: true }))
+    },
+    async releaseDesktop(deviceId: string) {
+      await request('desktop/release', { method: 'POST', body: { deviceId }, timeout: true })
+    },
+    async registerPushToken(token: string) {
+      await request('push-tokens', { method: 'POST', body: { token }, timeout: true })
+    },
+    async deletePushToken(token: string) {
+      await request('push-tokens/' + encodeURIComponent(token), { method: 'DELETE', timeout: true })
+    },
     async reminders() {
       return readList(await request('reminders', { timeout: true }), 'reminders', cronJobSchema)
     },

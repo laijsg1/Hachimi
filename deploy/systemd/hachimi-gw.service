@@ -1,0 +1,32 @@
+[Unit]
+Description=Hachimi Gateway
+Requires=hachimi-agent.socket
+After=hachimi-agent.socket network-online.target
+Wants=network-online.target
+
+[Service]
+User=hachimi-gw
+Group=hachimi-gw
+SupplementaryGroups=hachimi-workspace
+WorkingDirectory=/var/lib/hachimi/gateway
+Environment=PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/lib/hachimi/gateway LANG=C.UTF-8
+EnvironmentFile=/etc/hachimi/gateway/gateway.env
+ExecStart=/usr/bin/env node --disable-warning=ExperimentalWarning /opt/hachimi/apps/server/src/http/main.ts
+Restart=on-failure
+TimeoutStopSec=20s
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/hachimi/gateway
+
+[Install]
+WantedBy=multi-user.target

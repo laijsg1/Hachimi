@@ -14,16 +14,21 @@ export const connectionLabels = {
 export function ConnectionSettings({ connection, status, onSave, onClose }: {
   connection: Connection
   status: ConnectionStatus
-  onSave: (connection: Connection) => string | null
+  onSave: (connection: Connection) => Promise<string | null>
   onClose: () => void
 }) {
   const [serverUrl, setServerUrl] = useState(connection.serverUrl)
   const [bearerToken, setBearerToken] = useState(connection.bearerToken)
   const [error, setError] = useState<string | null>(null)
 
-  function save(event: FormEvent<HTMLFormElement>) {
+  const [saving, setSaving] = useState(false)
+
+  async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const failure = onSave({ serverUrl, bearerToken })
+    if (saving) return
+    setSaving(true)
+    const failure = await onSave({ serverUrl, bearerToken })
+    setSaving(false)
     setError(failure)
     if (!failure) onClose()
   }
@@ -48,7 +53,7 @@ export function ConnectionSettings({ connection, status, onSave, onClose }: {
           />
         </label>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        <Button type="submit" className="h-11 self-start rounded-full">保存并连接</Button>
+        <Button type="submit" disabled={saving} className="h-11 self-start rounded-full">保存并连接</Button>
       </form>
     </Drawer>
   )

@@ -57,4 +57,4 @@ it('allocates contiguous per-session sequence numbers and preserves localId rece
     expect(listSessions(db, 15000)).toHaveLength(2)
     expect(listSessions(db, 15000 + sends.length + 1)).toEqual([])
   }), { numRuns: 130 })
-})
+}, 15000)

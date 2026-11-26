@@ -1,0 +1,127 @@
+import { createHash, randomBytes } from 'node:crypto'
+import { addAbortListener } from 'node:events'
+import type { DesktopMode } from '@hachimi/protocol'
+
+type DeviceLease = { deviceId: string; expiresAt: number; disconnect?: () => void }
+type Ticket = { mode: DesktopMode; expiresAtMs: number; lease?: DeviceLease }
+
+const lifetimeMs = 60_000
+
+function digest(ticket: string) {
+  return createHash('sha256').update(ticket).digest('hex')
+}
+
+export function desktopTarget(value: string) {
+  const port = /^127\.0\.0\.1:([1-9]\d{0,4})$/u.exec(value)?.[1]
+  if (!port || Number(port) > 65535) throw new Error('VNC 目标必须为 127.0.0.1:<port>')
+  return { host: '127.0.0.1', port: Number(port) }
+}
+
+export function createDesktopLease(target: ReturnType<typeof desktopTarget>, now = Date.now) {
+  const tickets = new Map<string, Ticket>()
+  const waiters = new Set<() => void>()
+  let device: DeviceLease | undefined
+  let agent = false
+  let expiry: ReturnType<typeof setTimeout> | undefined
+
+  function notify() {
+    for (const wake of waiters) wake()
+  }
+
+  function clearDevice() {
+    const disconnect = device?.disconnect
+    device = undefined
+    clearTimeout(expiry)
+    disconnect?.()
+    notify()
+  }
+
+  function expire() {
+    if (device && !device.disconnect && device.expiresAt <= now()) clearDevice()
+  }
+
+  function protect(lease: DeviceLease) {
+    lease.expiresAt = now() + lifetimeMs
+    clearTimeout(expiry)
+    expiry = setTimeout(expire, lifetimeMs).unref()
+  }
+
+  return {
+    target,
+    issue(deviceId: string, mode: DesktopMode) {
+      expire()
+      const issuedAt = now()
+      for (const [key, value] of tickets) {
+        if (value.expiresAtMs > issuedAt) break
+        tickets.delete(key)
+      }
+      if (mode === 'takeover' && (agent || (device && device.deviceId !== deviceId))) return
+      const ticket = randomBytes(32).toString('base64url')
+      const expiresAtMs = issuedAt + lifetimeMs
+      let lease: DeviceLease | undefined
+      if (mode === 'takeover') {
+        device ??= { deviceId, expiresAt: expiresAtMs }
+        lease = device
+        if (!lease.disconnect) protect(lease)
+      }
+      tickets.set(digest(ticket), { mode, expiresAtMs, lease })
+      return { ticket, expiresAtMs }
+    },
+    consume(ticket: string) {
+      expire()
+      const key = digest(ticket)
+      const value = tickets.get(key)
+      tickets.delete(key)
+      if (!value || value.expiresAtMs <= now()) return
+      if (value.mode === 'view') return { mode: value.mode }
+      const lease = value.lease
+      if (!lease || lease !== device || lease.disconnect) return
+      return {
+        mode: value.mode,
+        connect(disconnect: () => void) {
+          if (device !== lease || lease.disconnect) return
+          clearTimeout(expiry)
+          lease.disconnect = disconnect
+          return () => {
+            if (device === lease && lease.disconnect === disconnect) {
+              lease.disconnect = undefined
+              protect(lease)
+            }
+          }
+        },
+      }
+    },
+    release(deviceId: string) {
+      expire()
+      if (!device) return true
+      if (device.deviceId !== deviceId) return false
+      clearDevice()
+      return true
+    },
+    async runAgent<Result>(signal: AbortSignal, work: () => Promise<Result>) {
+      expire()
+      while (device || agent) {
+        signal.throwIfAborted()
+        const waiter = Promise.withResolvers<void>()
+        const abort = addAbortListener(signal, () => waiter.reject(signal.reason))
+        waiters.add(waiter.resolve)
+        try {
+          await waiter.promise
+        } finally {
+          waiters.delete(waiter.resolve)
+          abort[Symbol.dispose]()
+        }
+      }
+      signal.throwIfAborted()
+      agent = true
+      try {
+        return await work()
+      } finally {
+        agent = false
+        notify()
+      }
+    },
+  }
+}
+
+export type DesktopLease = ReturnType<typeof createDesktopLease>

@@ -4,6 +4,7 @@ import { EventCollapser } from '../acp/event-collapser.ts'
 import type { openDatabase } from '../db/database.ts'
 import { findLocalMessage, getSession } from '../db/sessions.ts'
 import { beginTurnWithUserMessage, completeTurnTransaction } from '../db/turns.ts'
+import type { DesktopLease } from './desktop-lease.ts'
 import { AcpSemaphore } from './acp-semaphore.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { GatewayGate } from './gateway-gates.ts'
@@ -15,6 +16,7 @@ import { reportAttachments } from '../workspace/reports.ts'
 type Context = {
   db: ReturnType<typeof openDatabase>
   executor: AgentExecutor
+  desktop?: DesktopLease
   events: GatewayEvents
   gate: GatewayGate
   permissions: PermissionCoordinator
@@ -33,6 +35,10 @@ export function createTurnOrchestrator(ctx: Context) {
   const inboxes = new Map<string, SessionInbox>()
   const admissions = new Map<string, Promise<Message>>()
 
+  function runAgent<Result>(signal: AbortSignal, run: () => Promise<Result>) {
+    return semaphore.run(signal, () => ctx.desktop ? ctx.desktop.runAgent(signal, run) : run())
+  }
+
   function publishSession(sessionId: string) {
     const session = getSession(db, sessionId)
     if (session) events.persistent({ type: 'session.updated', session })
@@ -46,7 +52,7 @@ export function createTurnOrchestrator(ctx: Context) {
     const chunks: string[] = []
     let status: 'completed' | 'cancelled' | 'failed'
     try {
-      status = await semaphore.run(signal, () => executor.execute({
+      status = await runAgent(signal, () => executor.execute({
         sessionId: turn.sessionId, text, signal,
         onUpdate(update) {
           const event = collapser.consumeUpdate(update)
@@ -103,7 +109,7 @@ export function createTurnOrchestrator(ctx: Context) {
 
   return {
     defer(sessionId: string, run: (sessionId: string) => Promise<void>) {
-      return enqueue(sessionId, 'deferred', () => semaphore.run(shutdown, () => run(sessionId)))
+      return enqueue(sessionId, 'deferred', () => runAgent(shutdown, () => run(sessionId)))
     },
     async post(sessionId: string, localId: string, text: string) {
       shutdown.throwIfAborted()

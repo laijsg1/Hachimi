@@ -32,7 +32,7 @@ module.exports = {
       {}, { couldNotResolve: true }),
   ],
   options: {
-    exclude: { path: '(^|/)(?:dist|coverage|playwright-report|test-results|\\.git)(?:/|$)' },
+    exclude: { path: '(^|/)(?:dist|coverage|playwright-report|test-results|\\.git)(?:/|$)|^apps/web/ios/(?:App/App/public|capacitor-cordova-ios-plugins)/|^apps/desktop/src-tauri/target/' },
     doNotFollow: { path: '(^|/)node_modules/|^references/' },
     tsConfig: { fileName: path.join(__dirname, 'tsconfig.json') },
     tsPreCompilationDeps: true,

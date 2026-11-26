@@ -1,0 +1,30 @@
+[Unit]
+Description=Hachimi Optional Desktop
+Requires=hachimi-desktop-network.service
+After=hachimi-desktop-network.service network-online.target
+
+[Service]
+User=hachimi-desk
+Group=hachimi-desk
+WorkingDirectory=/var/lib/hachimi/desktop
+Environment=HOME=/var/lib/hachimi/desktop PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8
+EnvironmentFile=-/etc/hachimi/desktop.env
+ExecStart=/opt/hachimi/deploy/start-desktop.sh
+RuntimeDirectory=hachimi-desktop
+RuntimeDirectoryMode=0700
+Restart=on-failure
+TimeoutStopSec=15s
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/hachimi/desktop
+
+[Install]
+WantedBy=multi-user.target

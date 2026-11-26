@@ -1,12 +1,15 @@
+import { nativeCredentials } from './native/credentials.ts'
+
 export type Connection = { serverUrl: string; bearerToken: string }
 export type Preferences = Connection & { activeSessionId: string | null; sidebarCollapsed: boolean }
 
 const storageKey = 'hachimi.preferences'
+export const credentialStore = nativeCredentials()
 
 function defaultConnection(): Connection {
   return {
     serverUrl: String(import.meta.env.VITE_HACHIMI_SERVER_URL ?? ''),
-    bearerToken: String(import.meta.env.VITE_HACHIMI_BEARER_TOKEN ?? ''),
+    bearerToken: credentialStore ? '' : String(import.meta.env.VITE_HACHIMI_BEARER_TOKEN ?? ''),
   }
 }
 
@@ -17,7 +20,8 @@ export function loadPreferences(): Preferences {
     if (!stored || typeof stored !== 'object') return defaults
     return {
       serverUrl: 'serverUrl' in stored && typeof stored.serverUrl === 'string' ? stored.serverUrl : defaults.serverUrl,
-      bearerToken: 'bearerToken' in stored && typeof stored.bearerToken === 'string' ? stored.bearerToken : defaults.bearerToken,
+      bearerToken: !credentialStore && 'bearerToken' in stored && typeof stored.bearerToken === 'string'
+        ? stored.bearerToken : defaults.bearerToken,
       activeSessionId: 'activeSessionId' in stored && typeof stored.activeSessionId === 'string' ? stored.activeSessionId : null,
       sidebarCollapsed: 'sidebarCollapsed' in stored && stored.sidebarCollapsed === true,
     }
@@ -28,7 +32,7 @@ export function loadPreferences(): Preferences {
 
 export function savePreferences(preferences: Preferences) {
   try {
-    localStorage.setItem(storageKey, JSON.stringify(preferences))
+    localStorage.setItem(storageKey, JSON.stringify(credentialStore ? { ...preferences, bearerToken: undefined } : preferences))
   } catch {
     return false
   }

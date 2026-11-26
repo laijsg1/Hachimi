@@ -1,5 +1,5 @@
 import type { PermissionDecision, Session, WsFrame } from '@hachimi/protocol'
-import { gatewayOrigin, loadPreferences, savePreferences } from '../storage.ts'
+import { credentialStore, gatewayOrigin, loadPreferences, savePreferences } from '../storage.ts'
 import type { Connection } from '../storage.ts'
 import { createGatewayApi, GatewayError } from './gateway-api.ts'
 import { InvalidateSync } from './invalidate-sync.ts'
@@ -29,6 +29,7 @@ function createConnectionRuntime(
   const sends = new Map<string, { text: string; localId: string }>()
   let status: ConnectionStatus = 'reconnecting'
   let changedSince = 0
+  let desktopEnabled = false
 
   function mergeSession(session: Session) {
     if ((sessions.get(session.id)?.updatedAtMs ?? 0) <= session.updatedAtMs) sessions.set(session.id, session)
@@ -74,6 +75,11 @@ function createConnectionRuntime(
     },
     onOpen() {
       list.invalidate()
+      void api.capabilities().then((capabilities) => {
+        if (signal.aborted) return
+        desktopEnabled = capabilities.desktopEnabled
+        onChange()
+      }).catch(() => undefined)
       const id = activeSession()
       if (id) replica(id).invalidate()
     },
@@ -90,6 +96,7 @@ function createConnectionRuntime(
 
   return {
     status: () => status,
+    desktopEnabled: () => desktopEnabled,
     sessions: () => [...sessions.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs || a.id.localeCompare(b.id)),
     current: (id: string | null) => id && replicas.get(id)?.snapshot() || null,
     select: (id: string) => replica(id).invalidate(),
@@ -148,6 +155,7 @@ function createConversationStore() {
   function read() {
     return {
       preferences, error, submitting,
+      desktopEnabled: runtime?.desktopEnabled() ?? false,
       status: runtime?.status() ?? 'unconfigured',
       sessions: runtime?.sessions() ?? [],
       current: runtime?.current(preferences.activeSessionId) ?? null,
@@ -235,13 +243,23 @@ function createConversationStore() {
       return () => { listeners.delete(listener) }
     },
     snapshot: () => view,
+    async restoreCredentials() {
+      if (!credentialStore) return
+      try {
+        preferences = { ...preferences, bearerToken: (await credentialStore.readBearer()) ?? '' }
+        if (preferences.bearerToken) connect(gatewayOrigin(preferences.serverUrl))
+      } catch {
+        error = '无法恢复本机连接，请检查网关设置和系统钥匙串'
+        publish()
+      }
+    },
     select,
     toggleSidebar() {
       preferences = { ...preferences, sidebarCollapsed: !preferences.sidebarCollapsed }
       persist()
       publish()
     },
-    configure(input: Connection) {
+    async configure(input: Connection) {
       const serverUrl = input.serverUrl.trim()
       const bearerToken = input.bearerToken.trim()
       let origin: string
@@ -250,6 +268,13 @@ function createConversationStore() {
         if (bearerToken) new Headers({ Authorization: 'Bearer ' + bearerToken })
       } catch {
         return '请检查网关地址与 Bearer Token 格式'
+      }
+      if (credentialStore) {
+        try {
+          await credentialStore.writeBearer(bearerToken)
+        } catch {
+          return '无法保存到系统钥匙串'
+        }
       }
       const changed = serverUrl !== preferences.serverUrl || bearerToken !== preferences.bearerToken
       preferences = { ...preferences, serverUrl, bearerToken, activeSessionId: changed ? null : preferences.activeSessionId }

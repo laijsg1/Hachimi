@@ -1,0 +1,27 @@
+[Unit]
+Description=One-shot real agy ACP diagnostic
+
+[Service]
+Type=oneshot
+User=hachimi-agent
+Group=hachimi-agent
+SupplementaryGroups=hachimi-workspace
+WorkingDirectory=/var/lib/hachimi/workspace
+Environment=HOME=/var/lib/hachimi/agent PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8
+EnvironmentFile=/etc/hachimi/agent.env
+ExecStart=/usr/bin/env node /opt/hachimi/tools/hachimi-ctl/src/smoke-real-agy.ts
+TimeoutStartSec=270s
+TimeoutStopSec=15s
+KillMode=control-group
+UMask=0027
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+InaccessiblePaths=/var/lib/hachimi/gateway /etc/hachimi/gateway
+ReadWritePaths=/var/lib/hachimi/agent /var/lib/hachimi/workspace

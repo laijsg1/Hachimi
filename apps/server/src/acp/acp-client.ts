@@ -1,11 +1,12 @@
 import { Writable } from 'node:stream'
 import type { Readable } from 'node:stream'
 import * as acp from '@agentclientprotocol/sdk'
-import type { launchAcpProcess } from './process-launcher.ts'
+import type { launchManagedAcpProcess } from './process-launcher.ts'
 import { createSessionUpdateQueue, decodeSessionUpdate } from './session-updates.ts'
 import type { AcpSessionUpdate } from './session-updates.ts'
 
 type AcpHandlers = {
+  onMode?: (sessionId: string, mode: string) => void
   onUpdate: (update: AcpSessionUpdate) => void | Promise<void>
   onPermission: (request: acp.RequestPermissionRequest, signal: AbortSignal) => Promise<acp.RequestPermissionOutcome>
 }
@@ -25,18 +26,29 @@ function acpInput(stdout: Readable) {
   })
 }
 
-function ignoreUnsupportedUpdates(stream: acp.Stream): acp.Stream {
+function observeMode(params: unknown, onMode: NonNullable<AcpHandlers['onMode']>) {
+  if (typeof params !== 'object' || params === null || !('sessionId' in params) || typeof params.sessionId !== 'string'
+    || !('update' in params) || typeof params.update !== 'object' || params.update === null) return
+  const { update, sessionId } = params
+  if ('sessionUpdate' in update && update.sessionUpdate === 'current_mode_update'
+    && 'currentModeId' in update && typeof update.currentModeId === 'string') onMode(sessionId, update.currentModeId)
+}
+
+function ignoreUnsupportedUpdates(stream: acp.Stream, onMode?: AcpHandlers['onMode']): acp.Stream {
   const filter = new TransformStream<acp.AnyMessage, acp.AnyMessage>({
     transform(message, controller) {
       if ('method' in message && !('id' in message) && message.method === acp.methods.client.session.update
-        && !decodeSessionUpdate(message.params)) return
+        && !decodeSessionUpdate(message.params)) {
+        if (onMode) observeMode(message.params, onMode)
+        return
+      }
       controller.enqueue(message)
     },
   })
   return { writable: stream.writable, readable: stream.readable.pipeThrough(filter) }
 }
 
-export function connectAcpClient(process: ReturnType<typeof launchAcpProcess>, handlers: AcpHandlers) {
+export function connectAcpClient(process: Pick<Awaited<ReturnType<typeof launchManagedAcpProcess>>, 'stdin' | 'stdout'>, handlers: AcpHandlers) {
   const queue = createSessionUpdateQueue()
   const connection = acp.client()
     .onRequest(acp.methods.client.session.requestPermission, async ({ params, signal }) => {
@@ -52,7 +64,7 @@ export function connectAcpClient(process: ReturnType<typeof launchAcpProcess>, h
     .onNotification(acp.methods.client.session.update, (value: unknown) => decodeSessionUpdate(value), ({ params }) => {
       if (params) return queue.append(params.sessionId, () => handlers.onUpdate(params))
     })
-    .connect(ignoreUnsupportedUpdates(acp.ndJsonStream(Writable.toWeb(process.stdin), acpInput(process.stdout))))
+    .connect(ignoreUnsupportedUpdates(acp.ndJsonStream(Writable.toWeb(process.stdin), acpInput(process.stdout)), handlers.onMode))
 
   return {
     async initialize() {

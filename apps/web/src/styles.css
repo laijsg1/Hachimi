@@ -237,6 +237,10 @@ button:not(:disabled) {
   padding-right: env(safe-area-inset-right);
 }
 
+.dot-drawer[data-wide] {
+  width: min(96vw, 64rem);
+}
+
 .dot-drawer::backdrop {
   background: oklch(0.16 0.01 65 / 26%);
 }
