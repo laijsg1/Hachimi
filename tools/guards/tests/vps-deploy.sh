@@ -2,7 +2,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../../.."
 
-for script in deploy/setup-vps.sh deploy/enable-tailscale.sh deploy/setup-broker-firewall.sh deploy/rotate-vault-key.sh deploy/backup-sqlite.sh; do
+for script in deploy/setup-vps.sh deploy/enable-tailscale.sh deploy/setup-broker-firewall.sh deploy/rotate-vault-key.sh deploy/backup-sqlite.sh deploy/backup-vault.sh deploy/restore-paired-backup.sh; do
     bash -n "$script"
     test -x "$script"
 done
@@ -125,5 +125,73 @@ check_sqlite_backup() (
     test "${#backup_files[@]}" = 1
     if rg -a -q 'vault-only-ciphertext-sentinel' "$snapshot"; then exit 1; fi
 )
-if command -v sqlite3 >/dev/null; then check_sqlite_backup; fi
+check_paired_backup() (
+    sample_dir=$(mktemp -d)
+    trap 'rm -rf -- "$sample_dir"' EXIT
+    live="$sample_dir/live"
+    mkdir -m 0700 "$live"
+    database="$live/hachimi.sqlite"
+    sqlite="$sample_dir/sqlite"
+    vaults="$sample_dir/vaults"
+    sqlite3 -batch -bail "$database" 'PRAGMA journal_mode=WAL;
+        CREATE TABLE vault_state(id INTEGER PRIMARY KEY, backup_restore_pending INTEGER);
+        INSERT INTO vault_state VALUES (1, 0);
+        CREATE TABLE kv_state(key TEXT PRIMARY KEY, value TEXT);
+        INSERT INTO kv_state VALUES ("data", "before");
+        PRAGMA user_version=6;' >/dev/null
+    node --input-type=module - "$live" <<'JS'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createVaultStore } from './apps/server/src/security/vault-store.ts'
+const directory = process.argv[2]
+const keys = join(directory, 'vault.keys.json')
+writeFileSync(keys, JSON.stringify({ currentKeyId: 'fixture', keys: { fixture: Buffer.alloc(32, 7).toString('base64') } }), { mode: 0o600 })
+createVaultStore(directory, keys).write({ recordId: 'fixture', kind: 'api_credential', bindingHash: 'f'.repeat(64) }, Buffer.from('synthetic-vault-canary'))
+JS
+    cp "$live/vault.enc" "$sample_dir/original"
+    cp "$live/vault.keys.json" "$sample_dir/keyring-original"
+    if bash deploy/backup-vault.sh "$database" "$sqlite" "$vaults" "$live/vault.keys.json" 2>/dev/null; then exit 1; fi
+    chmod 0644 "$live/vault.enc"
+    if bash deploy/backup-vault.sh "$database" "$sqlite" "$vaults" 2>/dev/null; then exit 1; fi
+    chmod 0600 "$live/vault.enc"
+    manifest=$(bash deploy/backup-vault.sh "$database" "$sqlite" "$vaults")
+    snapshot=$(node deploy/vault-backup-files.mjs snapshot "$manifest" "$sqlite")
+    encrypted="${manifest%.manifest.json}"
+    cmp "$encrypted" "$sample_dir/original"
+    test "$(stat -c '%a' "$encrypted" 2>/dev/null || stat -f '%Lp' "$encrypted")" = 600
+    test "$(find "$sqlite" "$vaults" -name '*keys*' | wc -l | tr -d ' ')" = 0
+    test "$(find "$sqlite" -name '*.enc' | wc -l | tr -d ' ')" = 0
+    if rg -a -q 'synthetic-vault-canary|currentKeyId' "$snapshot"; then exit 1; fi
+    if bash deploy/backup-vault.sh "$database" "$sqlite" "$sqlite" 2>/dev/null; then exit 1; fi
+
+    sqlite3 -batch -bail "$database" "UPDATE kv_state SET value = 'after' WHERE key = 'data';
+        INSERT INTO kv_state VALUES ('gateway.pid', '$$');"
+    printf '%s' 'new-encrypted-content' > "$live/vault.enc"
+    if bash deploy/restore-paired-backup.sh "$manifest" "$sqlite" "$database" 2>/dev/null; then exit 1; fi
+    sqlite3 -batch -bail "$database" "DELETE FROM kv_state WHERE key = 'gateway.pid';"
+    cp "$encrypted" "$sample_dir/ciphertext-copy"
+    printf '%s' tampered >> "$encrypted"
+    if bash deploy/restore-paired-backup.sh "$manifest" "$sqlite" "$database" 2>/dev/null; then exit 1; fi
+    cat "$sample_dir/ciphertext-copy" > "$encrypted"
+    cp "$snapshot" "$sample_dir/database-copy"
+    printf '%s' tampered >> "$snapshot"
+    if bash deploy/restore-paired-backup.sh "$manifest" "$sqlite" "$database" 2>/dev/null; then exit 1; fi
+    cat "$sample_dir/database-copy" > "$snapshot"
+    test "$(cat "$live/vault.enc")" = 'new-encrypted-content'
+    test "$(sqlite3 -readonly "$database" "SELECT value FROM kv_state WHERE key = 'data'")" = after
+    test ! -e "$live/vault-restore.complete"
+    node --input-type=module -e 'import { createHash } from "node:crypto"; import { readFileSync } from "node:fs"; process.stdout.write(createHash("sha256").update(readFileSync(process.argv[1])).digest("hex"))' "$manifest" > "$live/vault-restore.pending"
+    chmod 0600 "$live/vault-restore.pending"
+    bash deploy/restore-paired-backup.sh "$manifest" "$sqlite" "$database" >/dev/null
+    test "$(sqlite3 -readonly "$database" "SELECT value FROM kv_state WHERE key = 'data'")" = before
+    test "$(sqlite3 -readonly "$database" "SELECT backup_restore_pending FROM vault_state")" = 1
+    cmp "$live/vault.enc" "$sample_dir/original"
+    cmp "$live/vault.keys.json" "$sample_dir/keyring-original"
+    test -f "$live/vault-restore.complete"
+    test ! -e "$live/vault-restore.pending"
+)
+if command -v sqlite3 >/dev/null; then
+    check_sqlite_backup
+    check_paired_backup
+fi
 printf '%s\n' 'VPS deployment checks passed'

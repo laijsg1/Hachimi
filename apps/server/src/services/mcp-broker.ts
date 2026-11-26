@@ -21,7 +21,7 @@ import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import { brokerToolSchema, canonicalJson, defaultBrokerToolBudget, enforceToolBudget, freezeCall, hash, projectResult, toolDefinition } from './broker-tools.ts'
 import type { BrokerTool, RegisteredTool } from './broker-tools.ts'
-import { projectFields } from './broker-projection.ts'
+import { projectDottedFields, projectFields } from './broker-projection.ts'
 import { withRedactor } from './connector-redaction.ts'
 import type { ConnectorRuntime, ConnectorTool } from './connector-runtime.ts'
 import type { GatewayEvents } from './gateway-events.ts'
@@ -30,7 +30,7 @@ import type { TurnProgress } from './turn-progress.ts'
 
 type BrokerOptions = {
   db: ReturnType<typeof openDatabase>; runEpoch: string; events: GatewayEvents; permissions: PermissionCoordinator; vault: VaultStore
-  port?: number; toolBudget?: number; idleMs?: number; permissionLifetimeMs?: number; outbound?: OutboundHttp
+  port?: number; toolBudget?: number; idleMs?: number; permissionLifetimeMs?: number; outbound?: OutboundHttp; restoredBackup?: string
 }
 
 export type WorkerBrokerAccess = readonly { accountId: string; grantedTools: readonly string[] }[]
@@ -50,7 +50,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
   const { db, events, permissions, vault } = ctx
   const outbound = ctx.outbound ?? createOutboundHttp()
   const toolBudget = ctx.toolBudget ?? defaultBrokerToolBudget
-  if (!Number.isSafeInteger(toolBudget) || toolBudget <= 0 || toolBudget >= 60_000) throw new Error('broker_tool_budget_invalid')
+  if (!Number.isSafeInteger(toolBudget) || toolBudget <= 0 || toolBudget > defaultBrokerToolBudget) throw new Error('broker_tool_budget_invalid')
   const connectors = new Map<string, ConnectorRuntime>()
   const catalog = new Map<string, Map<string, RegisteredTool>>()
   const grants = createBrokerGrants((binding, task) => {
@@ -101,18 +101,23 @@ export async function createMcpBroker(ctx: BrokerOptions) {
   async function runTool(grant: BrokerGrant, account: NonNullable<ReturnType<typeof getBrokerAccount>>, tool: RegisteredTool,
     call: ReturnType<typeof freezeCall>, task: TurnV2, signal: AbortSignal) {
     const toolCallId = randomUUID()
+    const parameters: unknown = JSON.parse(call.canonical)
     const { host } = new URL(account.endpoint)
     const connector = connectors.get(account.id)
-    const target = `${account.label} [${connector?.targetAccountId ?? account.id}] · ${host} · v${account.credential_version} · ${tool.action}`
+    const prepared = connector?.prepare?.(tool.name, parameters)
+    const paramsHash = hash(call.canonical)
+    const fieldNames = call.keys.sort().join(', ') || '无'
+    const target = prepared ? withRedactor(vault, (redact) => redact(
+      `${account.label} · ${prepared.destination} · ${prepared.request} · 参数 SHA-256 ${paramsHash} · 字段 ${fieldNames} · 凭据 v${prepared.credentialVersion}`)) : `${account.label} [${connector?.targetAccountId ?? account.id}] · ${host} · v${account.credential_version} · ${tool.action}`
     const entry = {
-      turnId: task.id, generation: task.generation, accountId: account.id, tool: tool.name, paramsHash: hash(call.canonical),
+      turnId: task.id, generation: task.generation, accountId: account.id, tool: tool.name, paramsHash,
       credentialVersion: account.credential_version, grantId: grant.id,
     } satisfies BrokerApproval
     const write = tool.access !== 'read'
     if (write) {
       if (hasBrokerApproval(db, entry)) throw new BrokerError(409, 'broker_operation_already_requested')
       const decision = await permissions.request(projectTurnV1(task), toolCallId, {
-        action: tool.action, targetSummary: target + ' · 字段 ' + (call.keys.sort().join(', ') || '无'),
+        action: tool.action, targetSummary: prepared ? target : target + ' · 字段 ' + fieldNames,
         options: [...options],
       }, signal, grant.progress, {
         lifetimeMs: ctx.permissionLifetimeMs ?? 15 * 60_000,
@@ -122,14 +127,13 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       if (decision.outcome !== 'selected' || decision.optionId !== 'allow_once') throw new BrokerError(403, 'broker_approval_denied')
     }
 
-    const parameters: unknown = JSON.parse(call.canonical)
     let dispatched = false
     let blocked: BrokerError | undefined
     function beforeSend(isToolCall: boolean) {
       try {
         mustBeLive(grant)
         if (hash(canonicalJson(parameters)) !== entry.paramsHash) throw new BrokerError(409, 'broker_params_changed')
-        const headers = connector ? connector.credentials?.() : vault.use({
+        const headers = prepared ? prepared.credentials() : connector?.execute ? connector.credentials?.() : vault.use({
           recordId: account.record_id, kind: 'broker_credential', bindingHash: account.binding_hash,
         }, account.record_version, (secret) => {
           const token = secret.toString('utf8')
@@ -151,9 +155,10 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     }
     try {
       const fields = connector?.tools.find(({ name }) => name === tool.name)?.outputFields
-      const execution: { ok: boolean; data?: unknown } = connector ? await connector.execute(tool.name, parameters, signal, beforeSend) : {
-        ok: await runLegacy(account.endpoint, tool, toolCallId, parameters, call.canonical, signal, beforeSend),
-      }
+      const execution: { ok: boolean; data?: unknown } = prepared ? await prepared.execute(signal, beforeSend)
+        : connector?.execute ? await connector.execute(tool.name, parameters, signal, beforeSend) : {
+          ok: await runLegacy(account.endpoint, tool, toolCallId, parameters, call.canonical, signal, beforeSend),
+        }
       const outcome = execution.ok ? 'broker_succeeded' : 'broker_upstream_failed'
       if (dispatched && signal.aborted) return result('interrupted_unknown')
       if (dispatched) {
@@ -161,9 +166,10 @@ export async function createMcpBroker(ctx: BrokerOptions) {
         if (receipt) events.persistent({ type: 'receipt.updated', receipt })
       }
       mustBeLive(grant)
-      if (!execution.ok || !connector || !fields) return result(outcome)
-      const projected = withRedactor(vault, (redact) => projectFields(fields, execution.data, redact))
-      connector.verified?.(tool as ConnectorTool)
+      if (!execution.ok || !connector) return result(outcome)
+      const projected = withRedactor(vault, (redact) => prepared ? projectDottedFields(prepared.outputFields, execution.data, redact)
+        : projectFields(fields ?? {}, execution.data, redact))
+      if (connector.execute) connector.verified?.(tool as ConnectorTool)
       return { content: [{ type: 'text', text: JSON.stringify(projected) }], structuredContent: projected, isError: false }
     } catch {
       if (dispatched) return result('interrupted_unknown')
@@ -208,15 +214,19 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     throw new BrokerError(400, 'broker_method_unknown')
   }
 
-  function invalidate(cause: Parameters<typeof invalidateBrokerState>[1]) {
-    const updated = invalidateBrokerState(db, cause)
+  function invalidate(cause: Parameters<typeof invalidateBrokerState>[1], restoreIdentity?: string) {
+    const updated = invalidateBrokerState(db, cause, Date.now(), restoreIdentity)
     grants.revokeAll()
     connectors.clear()
     for (const permission of updated.permissions) permissions.publish(permission)
     return updated.epoch
   }
 
-  if (vaultState(db).backupRestorePending) invalidate('backup_restore')
+  function onBackupRestored(identity?: string) {
+    return invalidate('backup_restore', identity)
+  }
+
+  if (ctx.restoredBackup !== undefined || vaultState(db).backupRestorePending) onBackupRestored(ctx.restoredBackup)
   const listener = await listenBroker(ctx.port ?? 0, grants.authenticate, dispatch)
 
   function toolCatalog(tools: BrokerTool[]) {
@@ -305,7 +315,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     vaultStatus() { return { ...vault.status(), epoch: vaultState(db).epoch } },
     rotateVault() { return vault.rotate() },
     resetLockedStore() { return vault.resetLockedStore(() => invalidate('key_loss')) },
-    onBackupRestored() { return invalidate('backup_restore') },
+    onBackupRestored,
     async close() {
       grants.revokeAll()
       await listener.close()

@@ -125,3 +125,19 @@ export async function startIsolatedServer(
     lines.close()
   }
 }
+
+export async function runIsolatedCommand(command: string, args: string[]) {
+  const child = spawn(command, args, {
+    env: { PATH: process.env.PATH, LANG: 'C' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let output = ''
+  let errors = ''
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => { output += chunk })
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => { errors += chunk })
+  const exitCode = await new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject)
+    child.once('close', resolve)
+  })
+  return { exitCode, output: output.trim(), errors: errors.trim() }
+}

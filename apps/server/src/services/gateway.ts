@@ -36,6 +36,7 @@ import { memoryContext, migrateWorkspaceMemory } from './memory-migration.ts'
 import type { RouterModel } from './router-channel.ts'
 import { socketRouterModel } from './router-model-socket.ts'
 import { fakeRouterModel } from './router-channel.ts'
+import { finishVaultRestore, readCompletedVaultRestore, vaultStartup } from '../security/vault-maintenance.ts'
 import { createVaultStore } from '../security/vault-store.ts'
 import { createOutboundHttp } from '../security/outbound-http.ts'
 import type { OutboundHttp } from '../security/outbound-http.ts'
@@ -95,13 +96,21 @@ export async function createGateway(options: GatewayOptions) {
   const vaultOpsAuth = options.vaultOpsToken ? createAuth(options.vaultOpsToken) : undefined
   if (options.vaultOpsToken === options.token) throw new Error('vault_ops_token_must_be_distinct')
   const desktop = options.desktop && createDesktopLease(options.desktop)
-  const db = openDatabase(options.path)
-  let releaseGateway: (() => void) | undefined
+  const directory = resolve(options.dataDir ?? dirname(options.path))
+  const { db, releaseGateway, restoredBackup } = vaultStartup(directory, () => {
+    const restoredBackup = readCompletedVaultRestore(directory)
+    const db = openDatabase(options.path)
+    try {
+      return { db, restoredBackup, releaseGateway: claimGateway(db, process.pid, isProcessRunning) }
+    } catch (error) {
+      db.close()
+      throw error
+    }
+  })
   const runEpoch = randomUUID()
   const workspace = resolve(options.launch.cwd)
   let primarySessionId: string
   try {
-    releaseGateway = claimGateway(db, process.pid, isProcessRunning)
     await Promise.all(getWorkerPaths(db).map(async (path) => {
       await waitForWorkerExit(path)
       unregisterWorker(db, path)
@@ -114,7 +123,7 @@ export async function createGateway(options: GatewayOptions) {
     recoverPrimaryTasks(db, Date.now(), runEpoch)
     sweepSendingDeliveries(db)
   } catch (error) {
-    releaseGateway?.()
+    releaseGateway()
     db.close()
     throw error
   }
@@ -150,17 +159,28 @@ export async function createGateway(options: GatewayOptions) {
   let permissionChanged: ((id: string) => void) | undefined
   const permissions = createPermissionCoordinator(db, runEpoch, events, gate, shutdown.signal,
     options.permissionLifetimeMs ?? 3_600_000, outbox.wake, (permission) => permissionChanged?.(permission.turnId))
-  const vault = createVaultStore(resolve(options.dataDir ?? dirname(options.path)), options.vaultKeysPath)
+  const vault = createVaultStore(directory, options.vaultKeysPath)
   const outbound = options.outbound ?? createOutboundHttp()
   const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault, port: options.brokerPort, toolBudget: options.brokerToolBudget,
-    permissionLifetimeMs: options.permissionLifetimeMs, outbound,
+    permissionLifetimeMs: options.permissionLifetimeMs, outbound, restoredBackup,
   }).catch((error: unknown) => {
     shutdown.abort()
-    releaseGateway?.()
+    releaseGateway()
     db.close()
     throw error
   })
-  const apps = createApps({ db, vault, broker, outbound }, options.oauthRedirectUri, options.composioTestBase)
+  const { apps, vaultOps } = await Promise.resolve().then(() => {
+    const apps = createApps({ db, vault, broker, outbound }, options.oauthRedirectUri, options.composioTestBase)
+    const vaultOps = vaultOperations(db, vault, broker, outbound, apps.registry)
+    finishVaultRestore(directory)
+    return { apps, vaultOps }
+  }).catch(async (error: unknown) => {
+    shutdown.abort()
+    await broker.close()
+    releaseGateway()
+    db.close()
+    throw error
+  })
   const turns = createTurnOrchestrator({
     db, executor, desktop, events, gate, permissions, budget, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
   })
@@ -188,7 +208,7 @@ export async function createGateway(options: GatewayOptions) {
   }
 
   return {
-    auth, desktop, workbench, broker, apps, vault: vaultOperations(broker),
+    auth, desktop, workbench, broker, apps, vault: vaultOps,
     authorizeVaultOps: (authorization: string | undefined) => vaultOpsAuth?.authenticate(authorization) === true,
     interactiveEnabled: options.interactiveEnabled ?? true,
     reminders: proactive.reminders,
@@ -232,7 +252,7 @@ export async function createGateway(options: GatewayOptions) {
         if (failure) throw failure.reason
       } finally {
         await turns.idle()
-        releaseGateway?.()
+        releaseGateway()
         db.close()
       }
     },

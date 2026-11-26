@@ -1,7 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { vaultEntryCreateSchema, vaultEntryPatchSchema, vaultGrantSchema, vaultTemplateCreateSchema, vaultTemplatePatchSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import type { Gateway } from '../services/gateway.ts'
-import { VaultOperationError } from '../services/vault-operations.ts'
+import { vaultOperationError } from '../services/vault-operations.ts'
 import { readJson, sendJson } from './json.ts'
 
 const resetConfirmation = z.strictObject({ confirm: z.literal('reset_locked_vault') })
@@ -11,14 +12,55 @@ export function isVaultOps(path: string, method: string | undefined) {
 }
 
 export async function vaultRoute(request: IncomingMessage, response: ServerResponse, gateway: Gateway, path: string) {
-  if (request.method === 'GET' && path === '/api/vault/status') return sendJson(response, 200, gateway.vault.status())
-  if (!isVaultOps(path, request.method)) return sendJson(response, 404, { error: '资源不存在' })
+  const { vault } = gateway
   try {
-    if (path === '/api/vault/rotate') return sendJson(response, 200, gateway.vault.rotate())
-    await readJson(request, resetConfirmation)
-    return sendJson(response, 200, gateway.vault.resetLockedStore())
+    if (isVaultOps(path, request.method)) {
+      if (path === '/api/vault/rotate') return sendJson(response, 200, vault.rotate())
+      await readJson(request, resetConfirmation)
+      return sendJson(response, 200, vault.resetLockedStore())
+    }
+    if (request.method === 'GET' && path === '/api/vault/status') return sendJson(response, 200, vault.status())
+    const entryId = /^\/api\/vault\/entries\/([a-f0-9-]{36})$/u.exec(path)?.[1]
+    const template = /^\/api\/vault\/templates\/([a-f0-9-]{36})(\/grant)?$/u.exec(path)
+    if (path === '/api/vault/entries' || entryId) return await entriesRoute(request, response, vault.entries, entryId)
+    if (path === '/api/vault/templates' || template?.[1]) {
+      return await templatesRoute(request, response, vault.templates, template?.[1], Boolean(template?.[2]))
+    }
+    return missing(response)
   } catch (error) {
-    if (error instanceof VaultOperationError) return sendJson(response, error.status, { error: error.message })
+    const failure = vaultOperationError(error)
+    if (failure) return sendJson(response, failure.status, { error: failure.code })
     throw error
   }
+}
+
+function missing(response: ServerResponse) {
+  return sendJson(response, 404, { error: '资源不存在' })
+}
+
+async function entriesRoute(request: IncomingMessage, response: ServerResponse, entries: Gateway['vault']['entries'], id?: string) {
+  if (!id && request.method === 'GET') return sendJson(response, 200, entries.list())
+  if (!id && request.method === 'POST') return sendJson(response, 201, entries.create(await readJson(request, vaultEntryCreateSchema)))
+  if (id && request.method === 'PATCH') return sendJson(response, 200, entries.patch(id, await readJson(request, vaultEntryPatchSchema)))
+  if (id && request.method === 'DELETE') {
+    entries.delete(id)
+    return sendJson(response, 204)
+  }
+  return missing(response)
+}
+
+async function templatesRoute(request: IncomingMessage, response: ServerResponse, templates: Gateway['vault']['templates'], id?: string, grant = false) {
+  if (grant && id && request.method === 'PATCH') {
+    const { granted } = await readJson(request, vaultGrantSchema)
+    return sendJson(response, 200, templates.grant(id, granted))
+  }
+  if (grant) return missing(response)
+  if (!id && request.method === 'GET') return sendJson(response, 200, templates.list())
+  if (!id && request.method === 'POST') return sendJson(response, 201, templates.create(await readJson(request, vaultTemplateCreateSchema)))
+  if (id && request.method === 'PATCH') return sendJson(response, 200, templates.patch(id, await readJson(request, vaultTemplatePatchSchema)))
+  if (id && request.method === 'DELETE') {
+    templates.delete(id)
+    return sendJson(response, 204)
+  }
+  return missing(response)
 }

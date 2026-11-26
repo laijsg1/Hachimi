@@ -11,11 +11,11 @@ const metadata = recordBinding.extend({
 const encrypted = metadata.extend({
   iv: z.string().length(16), tag: z.string().length(24), ciphertext: z.string().max(350000),
 })
-const vaultFile = z.strictObject({ version: z.literal(1), records: z.array(encrypted).max(2048), manifest: encrypted })
+export const vaultEnvelopeSchema = z.strictObject({ version: z.literal(1), records: z.array(encrypted).max(2048), manifest: encrypted })
 export type RecordBinding = z.infer<typeof recordBinding>
 export type RecordMetadata = z.infer<typeof metadata>
 type Encrypted = z.infer<typeof encrypted>
-export type VaultFile = z.infer<typeof vaultFile>
+export type VaultFile = z.infer<typeof vaultEnvelopeSchema>
 export const vaultFileLimit = 16 * 1024 * 1024
 
 function aad(record: RecordMetadata) {
@@ -62,7 +62,7 @@ export function sealVault(records: Encrypted[], keys: VaultKeys): VaultFile {
 }
 
 export function verifyVault(path: string, keys: VaultKeys) {
-  const parsed = vaultFile.safeParse(JSON.parse(readPrivateFile(path, vaultFileLimit, 0o600)))
+  const parsed = vaultEnvelopeSchema.safeParse(JSON.parse(readPrivateFile(path, vaultFileLimit, 0o600)))
   if (!parsed.success) throw new Error('vault_invalid')
   const { manifest, records } = parsed.data
   const expected = manifestBinding(records)

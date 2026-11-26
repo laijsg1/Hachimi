@@ -10,6 +10,7 @@ import { useDesktopScreen } from '../framework/sync/use-desktop-screen.ts'
 import { useVoice } from '../framework/voice/use-voice.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AppsCenter } from './AppsCenter.tsx'
+import { VaultCenter } from './VaultCenter.tsx'
 import { ActiveTasks, taskTitle } from './ActiveTasks.tsx'
 import { CloudDesktopPane } from './CloudDesktopPane.tsx'
 import { ConnectionSettings, connectionLabels } from './ConnectionSettings.tsx'
@@ -90,9 +91,7 @@ function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
       </Drawer>)}
       {drawer === 'memory' && <MemoryCenter enabled={Boolean(capabilities?.memoryEnabled)} onClose={close} />}
       {drawer === 'apps' && <AppsCenter connection={preferences} connected={connected} onClose={close} />}
-      {drawer === 'vault' && <Drawer title="保险库" side="right" onClose={close}>
-        <p className="px-5 text-sm text-muted-foreground">仅写入凭据保险库将在 Phase 3A 接入。</p>
-      </Drawer>}
+      {drawer === 'vault' && <VaultCenter connection={preferences} connected={connected} onClose={close} />}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="dot-header flex min-h-15 shrink-0 items-center justify-between gap-2 px-3 md:px-5">
           <div className="flex min-w-0 items-center gap-2">

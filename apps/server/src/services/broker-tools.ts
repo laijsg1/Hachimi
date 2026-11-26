@@ -5,7 +5,8 @@ import { BrokerError } from './broker-http.ts'
 
 export const defaultBrokerToolBudget = 48_000
 const toolName = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u)
-const canonicalSchema = z.strictObject({ name: toolName, arguments: z.record(z.string(), z.unknown()).optional() })
+const parameters = z.custom<Record<string, unknown>>((value) => value !== null && typeof value === 'object' && !Array.isArray(value))
+const canonicalSchema = z.strictObject({ name: toolName, arguments: parameters.optional() })
 export const brokerToolSchema = z.strictObject({
   name: toolName,
   description: z.string().min(1),

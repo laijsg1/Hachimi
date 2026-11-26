@@ -19,6 +19,9 @@ sqlite3 -batch -bail "$snapshot" 'PRAGMA journal_mode=DELETE;' >/dev/null
 if [[ "$(sqlite3 -readonly -batch -bail "$snapshot" 'PRAGMA user_version')" -ge 4 ]]; then
     sqlite3 -batch -bail "$snapshot" 'UPDATE vault_state SET backup_restore_pending = 1 WHERE id = 1;' >/dev/null
 fi
+if [[ "$(sqlite3 -readonly -batch -bail "$snapshot" "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'kv_state'")" == 'kv_state' ]]; then
+    sqlite3 -batch -bail "$snapshot" "DELETE FROM kv_state WHERE key = 'gateway.pid';"
+fi
 [[ "$(sqlite3 -readonly -batch -bail "$snapshot" 'PRAGMA quick_check')" == 'ok' ]]
 output="$directory/hachimi-$(date -u +%Y%m%dT%H%M%SZ)-${snapshot##*.}.sqlite"
 mv -- "$snapshot" "$output"

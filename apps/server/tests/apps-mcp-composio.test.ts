@@ -204,11 +204,11 @@ it('handshakes with legacy HTTPS SSE and refuses a cross-origin message endpoint
   expect(upstream.requests.slice(before).map(({ path }) => path)).toEqual(['/mcp', '/mcp'])
 })
 
-it('migrates v4 to v5 while preserving existing Vault state', () => {
+it('migrates v4 to v6 while preserving existing Vault state', () => {
   const { db, directory } = storage()
-  db.exec('DROP TABLE oauth_transactions; DROP TABLE app_connectors; UPDATE vault_state SET epoch = 7; PRAGMA user_version = 4;')
+  db.exec('DROP TABLE vault_operation_templates; DROP TABLE vault_entries; DROP TABLE oauth_transactions; DROP TABLE app_connectors; UPDATE vault_state SET epoch = 7; PRAGMA user_version = 4;')
   using migrated = openDatabase(join(directory, 'hachimi.sqlite'))
-  expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(5)
+  expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(6)
   expect(migrated.prepare('SELECT epoch FROM vault_state').get()?.epoch).toBe(7)
   expect(migrated.prepare('SELECT COUNT(*) AS count FROM oauth_transactions').get()?.count).toBe(0)
 })

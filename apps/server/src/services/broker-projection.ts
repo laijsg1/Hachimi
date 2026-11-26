@@ -34,3 +34,20 @@ export function projectFields(fields: OutputFields, input: unknown, redact: (tex
   }
   return result
 }
+
+export function projectDottedFields(fields: readonly string[], input: unknown, redact: (text: string) => string): ProjectedFields {
+  const projected: ProjectedFields = Object.create(null)
+  for (const field of fields) {
+    if (redact(field) !== field) continue
+    let value = input
+    for (const part of field.split('.')) {
+      value = value && typeof value === 'object' && !Array.isArray(value) && Object.hasOwn(value, part)
+        ? Reflect.get(value, part) : undefined
+    }
+    if (typeof value === 'string') projected[field] = redact(value).slice(0, 1024)
+    if (typeof value === 'boolean' || value === null || (typeof value === 'number' && Number.isFinite(value))) {
+      if (redact(String(value)) === String(value)) projected[field] = value
+    }
+  }
+  return projected
+}

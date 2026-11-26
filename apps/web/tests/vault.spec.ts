@@ -1,0 +1,127 @@
+import { unlink } from 'node:fs/promises'
+import { join } from 'node:path'
+import { expect, test as base } from '@playwright/test'
+import type { Locator } from '@playwright/test'
+import { appsGateway } from '../../../tools/hachimi-ctl/tests/support/apps-gateway.ts'
+import { createIsolation, startIsolatedServer } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
+import { navigate, openDot } from './fixtures/isolated-gateway.ts'
+
+const password = 'playwright-login-custody-canary'
+const seed = 'JBSWY3DPEHPK3PXP'
+const apiSecret = 'playwright-api-custody-canary'
+const nextSecret = 'playwright-api-rotated-canary'
+const test = base.extend<{ vault: { url: string; lock: () => Promise<void> } }>({
+  vault: async ({}, use) => {
+    const isolation = await createIsolation()
+    const options = await appsGateway(isolation.root, 'https://mcp.test')
+    const server = await startIsolatedServer(isolation, 'http://127.0.0.1:9', {
+      ...options, authToken: 'playwright-isolated-dot-token',
+    })
+    try {
+      await use({ url: server.url, lock: () => unlink(join(isolation.root, 'vault.keys.json')) })
+    } finally {
+      await server.stop()
+      await isolation.cleanup()
+    }
+  },
+})
+
+test.use({ trace: 'off' })
+
+async function remove(card: Locator, kind: '凭据' | '模板') {
+  await card.getByRole('button', { name: '删除' + kind, exact: true }).click()
+  await card.getByRole('button', { name: '确认删除' + kind, exact: true }).click()
+  await expect(card).toHaveCount(0)
+}
+
+test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显示锁定恢复状态', async ({ page, vault }, info) => {
+  const received: Promise<string>[] = []
+  page.on('response', (response) => {
+    if (response.url().startsWith(vault.url + '/api/vault/')) received.push(response.text())
+  })
+  await openDot(page, vault.url)
+  await navigate(page, '保险库')
+  const panel = page.getByRole('dialog', { name: '保险库' })
+  await expect(panel.getByRole('status')).toContainText('就绪')
+  await expect(panel.getByRole('status')).toContainText('密钥标识 fixture')
+  await expect(panel.getByText('只写保管 · 不提供明文/验证码读取')).toBeVisible()
+  const login = panel.getByRole('region', { name: '登录凭据', exact: true })
+  await login.getByLabel('凭据标签').fill('合成工作登录')
+  await login.getByLabel('站点地址（可选）').fill('https://example.com/login')
+  await login.getByLabel('用户名').fill('browser-fixture')
+  await login.getByLabel('登录密码', { exact: true }).fill(password)
+  await login.getByLabel('TOTP 种子（可选）').fill(seed)
+  await login.getByRole('button', { name: '保存登录凭据' }).click()
+  const loginCard = login.getByRole('region', { name: '合成工作登录' })
+  await expect(loginCard.getByText('browser-fixture · https://example.com · 已保存 TOTP 种子')).toBeVisible()
+  await expect(login.getByLabel('登录密码', { exact: true })).toHaveValue('')
+  await expect(login.getByLabel('TOTP 种子（可选）')).toHaveValue('')
+  await expect(loginCard.locator('input')).toHaveCount(0)
+  await loginCard.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: info.outputPath('vault-login-metadata.png') })
+
+  await panel.getByRole('button', { name: 'API 凭据与操作模板' }).click()
+  const api = panel.getByRole('region', { name: 'API 凭据', exact: true })
+  await api.getByLabel('凭据标签').fill('合成 API')
+  await api.getByLabel('API 密钥', { exact: true }).fill(apiSecret)
+  await api.getByRole('button', { name: '保存 API 凭据' }).click()
+  await expect(api.getByLabel('API 密钥', { exact: true })).toHaveValue('')
+  const card = api.getByRole('region', { name: '合成 API' })
+  await expect(card.getByText(/凭据 v1/u)).toBeVisible()
+
+  const templates = panel.getByRole('region', { name: '固定操作模板', exact: true })
+  await templates.getByLabel('模板标签').fill('查询账单')
+  await templates.getByLabel('工具名称').fill('read_invoice')
+  await templates.getByLabel('目标 HTTPS origin').fill('https://api.example.com:8443')
+  await templates.getByLabel('路径模板').fill('/invoices/{invoice}')
+  await templates.getByLabel('工具说明').fill('读取一条账单')
+  await templates.getByLabel('认证方式').selectOption('custom_header')
+  await templates.getByLabel('认证请求头').fill('X-Api-Key')
+  await templates.getByRole('button', { name: '添加参数' }).click()
+  const param = templates.getByRole('group', { name: '参数 1' })
+  await param.getByLabel('参数名').fill('invoice')
+  await param.getByLabel('位置').selectOption('path')
+  await param.getByLabel('最大长度（可选）').fill('24')
+  await templates.getByLabel('输出字段白名单（每行一个）').fill('data.id\ndata.total')
+  await templates.getByRole('button', { name: '创建未授权模板' }).click()
+  const template = templates.getByRole('region', { name: '查询账单' })
+  await expect(template.getByText('未授权', { exact: true })).toBeVisible()
+  await template.getByRole('button', { name: '授权给 Broker' }).click()
+  await expect(template.getByText('已授权', { exact: true })).toBeVisible()
+  await expect(panel.locator('meter')).toHaveJSProperty('max', 48000)
+  await expect.poll(() => panel.locator('meter').evaluate((meter: HTMLMeterElement) => meter.value)).toBeGreaterThan(0)
+  await page.screenshot({ path: info.outputPath('vault-granted-operation.png') })
+
+  await template.getByRole('button', { name: '撤销 Broker 授权' }).click()
+  await expect(template.getByText('未授权', { exact: true })).toBeVisible()
+  await expect(panel.locator('meter')).toHaveJSProperty('value', 0)
+  await template.getByRole('button', { name: '授权给 Broker' }).click()
+  await expect(template.getByText('已授权', { exact: true })).toBeVisible()
+  await template.getByRole('button', { name: '编辑模板' }).click()
+  await template.getByLabel('目标 HTTPS origin').fill('https://api.example.com:9443')
+  await template.getByRole('button', { name: '保存模板变更' }).click()
+  await expect(template.getByText('未授权', { exact: true })).toBeVisible()
+  await expect(template.getByText('GET https://api.example.com:9443/invoices/{invoice}')).toBeVisible()
+  await card.getByRole('button', { name: '编辑 / 轮换' }).click()
+  await card.getByLabel('新 API 密钥（可选）').fill(nextSecret)
+  await card.getByRole('button', { name: '保存凭据变更' }).click()
+  await expect(card.getByText(/凭据 v2/u)).toBeVisible()
+  await remove(template, '模板')
+  await remove(card, '凭据')
+  await panel.getByRole('button', { name: '登录凭据（只写保管）' }).click()
+  await remove(loginCard, '凭据')
+  await expect(panel.getByLabel('登录密码', { exact: true })).toHaveValue('')
+  await expect(page.locator('body')).not.toContainText(/playwright-(login|api)-/u)
+
+  await vault.lock()
+  await panel.getByRole('button', { name: '刷新保险库' }).click()
+  await expect(panel.getByRole('status')).toContainText('已锁定')
+  await expect(panel.getByRole('alert')).toContainText('vault_locked')
+  await page.screenshot({ path: info.outputPath('vault-locked-recovery.png') })
+  const json = (await Promise.all(received)).join('\n')
+  expect(json).toContain('合成工作登录')
+  for (const secret of [password, seed, apiSecret, nextSecret]) {
+    expect(json).not.toContain(secret)
+    expect(await panel.innerHTML()).not.toContain(secret)
+  }
+})

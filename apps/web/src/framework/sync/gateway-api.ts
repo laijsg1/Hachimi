@@ -8,6 +8,7 @@ import type {
   PrimaryMessageRequest, SessionConfigPatch, UpdateReminder,
 } from '@hachimi/protocol'
 import { appsApi } from './apps-api.ts'
+import { vaultApi } from './vault-api.ts'
 import { gatewayOrigin } from '../gateway-origin.ts'
 
 export class GatewayError extends Error {
@@ -55,7 +56,7 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
       signal: AbortSignal.any(signals),
     })
     if (!response.ok) {
-      const body: unknown = path.startsWith('apps/') ? await response.json().catch(() => undefined) : undefined
+      const body: unknown = /^(?:apps|vault)\//u.test(path) ? await response.json().catch(() => undefined) : undefined
       const code = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string' ? body.error : undefined
       throw new GatewayError(response.status, code)
     }
@@ -69,6 +70,7 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
 
   return {
     apps: appsApi(request),
+    vault: vaultApi(request),
     async capabilities() {
       return v2CapabilitiesSchema.parse(await request('v2/capabilities'))
     },

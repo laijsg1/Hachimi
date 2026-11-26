@@ -2,7 +2,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
 import { transaction } from './database.ts'
+import { readState, saveState } from './runtime-state.ts'
 import { interruptBrokerPermissions } from './permissions.ts'
+import { invalidateVaultEntries } from './vault-templates.ts'
 import { recordOperation } from './steering.ts'
 
 const account = z.object({
@@ -84,12 +86,17 @@ export function vaultState(db: DatabaseSync) {
   return { epoch: Number(row?.epoch), backupRestorePending: row?.backup_restore_pending === 1 }
 }
 
-export function invalidateBrokerState(db: DatabaseSync, cause: 'key_loss' | 'backup_restore', now = Date.now()) {
+export function invalidateBrokerState(db: DatabaseSync, cause: 'key_loss' | 'backup_restore', now = Date.now(), restoreIdentity?: string) {
   return transaction(db, () => {
+    if (restoreIdentity !== undefined && !vaultState(db).backupRestorePending && readState(db, 'vault.restore_identity') === restoreIdentity) {
+      return { epoch: vaultState(db).epoch, permissions: [] }
+    }
+    if (restoreIdentity !== undefined) saveState(db, 'vault.restore_identity', restoreIdentity)
     db.prepare('UPDATE vault_state SET epoch = epoch + 1, backup_restore_pending = 0 WHERE id = 1').run()
     db.prepare(`
       UPDATE broker_accounts SET status = CASE WHEN status = 'reconnect_required' THEN status ELSE ? END, credential_version = credential_version + 1 WHERE status <> 'disconnected'
     `).run(cause === 'key_loss' ? 'reconnect_required' : 'reverify_required')
+    invalidateVaultEntries(db, cause, now)
     return { epoch: vaultState(db).epoch, permissions: interruptBrokerPermissions(db, now) }
   })
 }

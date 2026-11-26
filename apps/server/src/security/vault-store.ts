@@ -1,6 +1,7 @@
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { isMissing, removeFile, replaceFile, syncParent } from './durable-file.ts'
+import { loginSecrets } from './vault-login-record.ts'
 import { defaultVaultKeysPath, readVaultKeys } from './vault-keys.ts'
 import { decrypt, encrypt, recordBinding, recordMetadata, sealVault, vaultFileLimit, verifyVault } from './vault-records.ts'
 import type { RecordBinding } from './vault-records.ts'
@@ -54,6 +55,19 @@ export function createVaultStore(directory: string, keysPath = defaultVaultKeysP
     }
   }
 
+  function write(binding: RecordBinding, secret: Uint8Array, now: number, revision?: number) {
+    const { keys, file } = ready()
+    const parsed = recordBinding.safeParse(binding)
+    if (!parsed.success || secret.byteLength > 256 * 1024 || !Number.isSafeInteger(now) || now < 0) {
+      throw new VaultError('vault_write_failed', 400)
+    }
+    const current = file?.records.find(({ recordId }) => recordId === binding.recordId)
+    if (revision !== undefined && (current || !Number.isSafeInteger(revision) || revision < 1)) throw new VaultError('vault_write_failed')
+    const record = encrypt({ ...parsed.data, version: revision ?? (current?.version ?? 0) + 1, updatedAtMs: now }, secret, keys)
+    persist(keys, [...(file?.records.filter(({ recordId }) => recordId !== binding.recordId) ?? []), record])
+    return recordMetadata(record)
+  }
+
   return {
     assertReady() { ready() },
     status() {
@@ -64,15 +78,21 @@ export function createVaultStore(directory: string, keysPath = defaultVaultKeysP
       } : { status: state.status, records: [] }
     },
     write(binding: RecordBinding, secret: Uint8Array, now = Date.now()) {
+      return write(binding, secret, now)
+    },
+    writeRevision(binding: RecordBinding, secret: Uint8Array, revision: number, now: number) {
+      return write(binding, secret, now, revision)
+    },
+    collectEntries(removed: readonly (RecordBinding & { recordVersion: number })[]) {
       const { keys, file } = ready()
-      const parsed = recordBinding.safeParse(binding)
-      if (!parsed.success || secret.byteLength > 256 * 1024 || !Number.isSafeInteger(now) || now < 0) {
-        throw new VaultError('vault_write_failed', 400)
-      }
-      const current = file?.records.find(({ recordId }) => recordId === binding.recordId)
-      const record = encrypt({ ...parsed.data, version: (current?.version ?? 0) + 1, updatedAtMs: now }, secret, keys)
-      persist(keys, [...(file?.records.filter(({ recordId }) => recordId !== binding.recordId) ?? []), record])
-      return recordMetadata(record)
+      if (!file || !removed.length) return
+      const pending = new Map(removed.map((record) => [record.recordId, record]))
+      const records = file.records.filter(({ kind, recordId, bindingHash, version }) => {
+        const ref = pending.get(recordId)
+        return (kind !== 'login' && kind !== 'api_credential') || ref?.kind !== kind || ref.bindingHash !== bindingHash
+          || ref.recordVersion !== version
+      })
+      if (records.length !== file.records.length) persist(keys, records)
     },
     use<T>(binding: RecordBinding, version: number, consume: (value: Buffer) => T): T {
       const { keys, file } = ready()
@@ -97,7 +117,10 @@ export function createVaultStore(directory: string, keysPath = defaultVaultKeysP
       const { keys, file } = ready()
       const buffers = (file?.records ?? []).map((record) => decrypt(record, keys))
       try {
-        return scrub(buffers.map((value) => value.toString('utf8')))
+        return scrub(buffers.flatMap((value, index) => {
+          const text = value.toString('utf8')
+          return file?.records[index]?.kind === 'login' ? loginSecrets(text) : [text]
+        }))
       } finally {
         for (const buffer of buffers) buffer.fill(0)
       }
