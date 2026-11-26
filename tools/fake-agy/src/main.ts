@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { z } from 'zod'
-import { dumpPrompt, readScenario } from './scenario.ts'
+import { dumpPrompt, readScenario, recordEffect } from './scenario.ts'
 import { waitAtGate, waitForCancellation } from './gate.ts'
 import { incoming, send, sendError } from './wire.ts'
 import type { RpcId } from './wire.ts'
@@ -62,6 +62,7 @@ async function prompt(id: RpcId, sessionId: string, blocks: unknown[]) {
       phase = step.type
       signal.throwIfAborted()
       if (step.type === 'update') send({ method: 'session/update', params: { sessionId, update: step.update } })
+      if (step.type === 'effect') await recordEffect(process.env.FAKE_AGY_DUMP, step.name)
       if (step.type === 'gate') await waitAtGate(process.env.FAKE_AGY_GATE_DIR, step.name, signal)
       if (step.type === 'permission') {
         const { outcome } = await requestPermission({

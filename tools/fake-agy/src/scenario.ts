@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises'
+import { appendFile, readFile, writeFile } from 'node:fs/promises'
 import { z } from 'zod'
 
 const option = z.strictObject({
@@ -20,6 +20,7 @@ export const scenarioSchema = z.strictObject({
       ]),
     }),
     z.strictObject({ type: z.literal('gate'), name: z.string().regex(/^[a-z0-9_-]+$/iu) }),
+    z.strictObject({ type: z.literal('effect'), name: z.string().regex(/^[a-z0-9_-]+$/iu) }),
     z.strictObject({ type: z.literal('fault'), mode: z.enum(['hang', 'exit', 'invalid_json', 'rate_limit']) }),
   ])),
   stopReason: z.enum(['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled']).default('end_turn'),
@@ -43,5 +44,11 @@ export async function dumpPrompt(path: string | undefined, prompt: unknown[]) {
     textCharacters += block.text.length
   }
   const dump = { envKeys: Object.keys(process.env).sort(), promptSummary: { textBlocks, textCharacters } }
+  await appendFile(path + '.prompts', JSON.stringify({ pid: process.pid, ...dump.promptSummary }) + '\n', { mode: 0o600 })
   await writeFile(path, JSON.stringify(dump) + '\n', { mode: 0o600 })
+}
+
+export async function recordEffect(path: string | undefined, name: string) {
+  if (!path) throw new Error('未配置副作用记录路径')
+  await appendFile(path + '.effects', name + '\n', { mode: 0o600 })
 }

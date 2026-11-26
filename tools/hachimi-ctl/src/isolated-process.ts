@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -37,8 +38,19 @@ export function validateLocalApnsUrl(value: string) {
   return value
 }
 
-export async function startIsolatedServer(isolation: Awaited<ReturnType<typeof createIsolation>>, apnsUrl: string) {
+export type IsolatedServerOptions = {
+  authToken?: string
+  gateDir?: string
+  fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir?: string }
+  permissionLifetimeMs?: number
+  onOutput?: (chunk: string) => void
+}
+
+export async function startIsolatedServer(
+  isolation: Awaited<ReturnType<typeof createIsolation>>, apnsUrl: string, options: IsolatedServerOptions = {},
+) {
   const localApnsUrl = validateLocalApnsUrl(apnsUrl)
+  const authToken = options.authToken ?? randomBytes(32).toString('base64url')
   const child = spawn(process.execPath, [serverEntry], {
     cwd: isolation.workspace,
     env: {
@@ -46,14 +58,27 @@ export async function startIsolatedServer(isolation: Awaited<ReturnType<typeof c
       HACHIMI_PORT: '0',
       HACHIMI_DATABASE: isolation.database,
       HACHIMI_AGY: isolation.executable,
+      HACHIMI_AUTH_TOKEN: authToken,
+      HACHIMI_TEST_GATE_DIR: options.gateDir,
+      HACHIMI_TEST_PERMISSION_TTL_MS: options.permissionLifetimeMs?.toString(),
+      FAKE_AGY_SCENARIO: options.fakeAgy?.scenarioPath,
+      FAKE_AGY_DUMP: options.fakeAgy?.dumpPath,
+      FAKE_AGY_GATE_DIR: options.fakeAgy?.gateDir ?? isolation.gateDir,
       HACHIMI_APNS_URL: localApnsUrl,
     },
-    stdio: ['ignore', 'pipe', 'inherit'],
+    stdio: ['ignore', 'pipe', options.onOutput ? 'pipe' : 'inherit'],
   })
 
+  if (!child.stdout) throw new Error('隔离服务 stdout 不可用')
+  const onOutput = options.onOutput
+  if (onOutput) {
+    child.stdout.on('data', (chunk: Buffer) => onOutput(chunk.toString('utf8')))
+    child.stderr?.on('data', (chunk: Buffer) => onOutput(chunk.toString('utf8')))
+  }
+
   const exited = new Promise<void>((resolve) => { child.once('close', () => resolve()) })
-  const stop = async () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
+  const stop = async (signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM') => {
+    if (child.exitCode === null && child.signalCode === null) child.kill(signal)
     await exited
   }
 
@@ -74,7 +99,7 @@ export async function startIsolatedServer(isolation: Awaited<ReturnType<typeof c
         }
       })
     })
-    return { url: 'http://127.0.0.1:' + port, exited, stop }
+    return { url: 'http://127.0.0.1:' + port, authToken, exited, stop }
   } catch (error) {
     await stop()
     throw error

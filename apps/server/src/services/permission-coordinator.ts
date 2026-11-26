@@ -1,0 +1,112 @@
+import { randomUUID } from 'node:crypto'
+import { addAbortListener } from 'node:events'
+import type { PermissionDecision, PermissionRequest, Turn } from '@hachimi/protocol'
+import {
+  createPermissionWithOutbox, expireOverduePermissions, getPermission, resolvePermissionAtomic,
+} from '../db/permissions.ts'
+import type { openDatabase } from '../db/database.ts'
+import type { GatewayEvents } from './gateway-events.ts'
+import type { GatewayGate } from './gateway-gates.ts'
+import type { TurnProgress } from './turn-progress.ts'
+
+type Db = ReturnType<typeof openDatabase>
+type Pending = {
+  permission: PermissionRequest
+  settle: (decision: PermissionDecision) => void
+  signal: AbortSignal
+}
+
+const cancelled = { outcome: 'cancelled' } as const
+
+export function createPermissionCoordinator(
+  db: Db, runEpoch: string, events: GatewayEvents, gate: GatewayGate, shutdown: AbortSignal, lifetimeMs: number,
+) {
+  const waiting = new Map<string, Pending>()
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  function scheduleExpiry() {
+    clearTimeout(timer)
+    let next = Infinity
+    for (const { permission } of waiting.values()) {
+      if (permission.status === 'pending') next = Math.min(next, permission.expiresAtMs)
+    }
+    if (Number.isFinite(next)) timer = setTimeout(expire, Math.max(0, next - Date.now())).unref()
+  }
+
+  function publish(permission: PermissionRequest) {
+    events.persistent({ type: 'permission.updated', permission })
+  }
+
+  function expire() {
+    for (const permission of expireOverduePermissions(db, Date.now(), runEpoch)) {
+      waiting.get(permission.id)?.settle(cancelled)
+      publish(permission)
+    }
+    scheduleExpiry()
+  }
+
+  return {
+    async request(turn: Turn, toolCallId: string, presentation: Pick<PermissionRequest, 'action' | 'targetSummary' | 'options'>,
+      signal: AbortSignal, progress: TurnProgress,
+    ): Promise<PermissionDecision> {
+      if (signal.aborted || !toolCallId) return cancelled
+      const now = Date.now()
+      const permission = createPermissionWithOutbox(db, {
+        id: randomUUID(), sessionId: turn.sessionId, turnId: turn.id, toolCallId,
+        ...presentation, status: 'pending', createdAtMs: now, expiresAtMs: now + lifetimeMs, runEpoch,
+      })
+      if (!permission) return cancelled
+      const result = Promise.withResolvers<PermissionDecision>()
+      const pending = { permission, settle: result.resolve, signal }
+      const abort = addAbortListener(signal, () => {
+        if (pending.permission.status === 'pending' && !shutdown.aborted) {
+          const resolution = resolvePermissionAtomic(db, permission.id, cancelled, Date.now(), runEpoch)
+          if (resolution.result === 'resolved') publish(resolution.permission)
+          if (resolution.result === 'expired') expire()
+        }
+        result.resolve(cancelled)
+      })
+      waiting.set(permission.id, pending)
+      scheduleExpiry()
+      publish(permission)
+      progress.awaitPermission(permission.id)
+      try {
+        return await result.promise
+      } finally {
+        abort[Symbol.dispose]()
+        waiting.delete(permission.id)
+        scheduleExpiry()
+        progress.settlePermission(permission.id)
+      }
+    },
+    async resolve(id: string, decision: PermissionDecision) {
+      const pending = waiting.get(id)
+      if (!pending || pending.signal.aborted) {
+        const row = getPermission(db, id)
+        if (row?.status === 'expired') return { result: 'expired' } as const
+        return { result: row ? 'stale' : 'missing' } as const
+      }
+      await gate('decision_before_db', shutdown)
+      if (pending.signal.aborted || waiting.get(id) !== pending) {
+        const row = getPermission(db, id)
+        return { result: row?.status === 'expired' ? 'expired' : 'stale' } as const
+      }
+      const resolution = resolvePermissionAtomic(db, id, decision, Date.now(), runEpoch)
+      if (resolution.result === 'expired') expire()
+      if (resolution.result !== 'resolved') return resolution
+      pending.permission = resolution.permission
+      scheduleExpiry()
+      publish(resolution.permission)
+      await gate('decision_before_acp', shutdown)
+      if (!pending.signal.aborted) pending.settle(decision)
+      return resolution
+    },
+    publish,
+    close() {
+      clearTimeout(timer)
+      for (const pending of waiting.values()) pending.settle(cancelled)
+    },
+  }
+}
+
+export type PermissionCoordinator = ReturnType<typeof createPermissionCoordinator>

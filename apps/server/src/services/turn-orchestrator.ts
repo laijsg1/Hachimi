@@ -1,0 +1,138 @@
+import type { Message, Turn } from '@hachimi/protocol'
+import type { AgentExecutor } from '../acp/agent-executor.ts'
+import { EventCollapser } from '../acp/event-collapser.ts'
+import type { openDatabase } from '../db/database.ts'
+import { findLocalMessage, getSession } from '../db/sessions.ts'
+import { beginTurnWithUserMessage, completeTurnTransaction } from '../db/turns.ts'
+import { AcpSemaphore } from './acp-semaphore.ts'
+import type { GatewayEvents } from './gateway-events.ts'
+import type { GatewayGate } from './gateway-gates.ts'
+import type { PermissionCoordinator } from './permission-coordinator.ts'
+import { SessionInbox } from './session-inbox.ts'
+import { createTurnProgress } from './turn-progress.ts'
+
+type Context = {
+  db: ReturnType<typeof openDatabase>
+  executor: AgentExecutor
+  events: GatewayEvents
+  gate: GatewayGate
+  permissions: PermissionCoordinator
+  shutdown: AbortSignal
+  runEpoch: string
+}
+
+type ActiveTurn = { turn: Turn; cancel: AbortController; committed: boolean }
+
+export function createTurnOrchestrator(ctx: Context) {
+  const { db, executor, events, gate, permissions, shutdown, runEpoch } = ctx
+  const semaphore = new AcpSemaphore()
+  const active = new Map<string, ActiveTurn>()
+  const inboxes = new Map<string, SessionInbox>()
+  const admissions = new Map<string, Promise<Message>>()
+
+  function publishSession(sessionId: string) {
+    const session = getSession(db, sessionId)
+    if (session) events.persistent({ type: 'session.updated', session })
+  }
+
+  async function execute(state: ActiveTurn, text: string) {
+    const { turn, cancel } = state
+    const signal = AbortSignal.any([cancel.signal, shutdown])
+    const collapser = new EventCollapser()
+    const progress = createTurnProgress(turn, events)
+    const chunks: string[] = []
+    let status: 'completed' | 'cancelled' | 'failed'
+    try {
+      status = await semaphore.run(signal, () => executor.execute({
+        sessionId: turn.sessionId, text, signal,
+        onUpdate(update) {
+          const event = collapser.consumeUpdate(update)
+          if (event.type === 'text') chunks.push(event.text)
+          else progress.observe(event.label)
+        },
+        onPermission(request, requestSignal) {
+          return permissions.request(turn, request.toolCall.toolCallId, collapser.permission(request),
+            AbortSignal.any([signal, requestSignal]), progress)
+        },
+      }))
+    } catch {
+      status = signal.aborted ? 'cancelled' : 'failed'
+    } finally {
+      progress.stop()
+    }
+
+    await gate('turn_before_commit', shutdown)
+    shutdown.throwIfAborted()
+    if (cancel.signal.aborted) status = 'cancelled'
+    const reason = status === 'failed' ? '任务未能完成' : null
+    const result = completeTurnTransaction(db, {
+      turn, status, now: Date.now(), reason,
+      ...(status === 'completed' && { reply: { text: chunks.join(''), attachments: [] } }),
+      notify: !events.hasActiveApp(),
+    })
+    state.committed = true
+    if (!result) return
+    await gate('turn_before_broadcast', shutdown)
+    shutdown.throwIfAborted()
+    for (const permission of result.permissions) permissions.publish(permission)
+    if (result.message) events.persistent({ type: 'message.created', message: result.message })
+    events.persistent({ type: 'turn.updated', turn: result.turn })
+    publishSession(turn.sessionId)
+    if (reason) events.dot(turn.sessionId, { status: 'failed', turnId: turn.id, reason })
+    else if (status !== 'failed') events.dot(turn.sessionId, { status, turnId: turn.id })
+  }
+
+  return {
+    async post(sessionId: string, localId: string, text: string, lane: 'live' | 'deferred' = 'live') {
+      shutdown.throwIfAborted()
+      if (!getSession(db, sessionId)) return
+      const existing = findLocalMessage(db, sessionId, localId)
+      if (existing) return existing
+      const key = JSON.stringify([sessionId, localId])
+      const pending = admissions.get(key)
+      if (pending) return pending
+      const inbox = inboxes.get(sessionId) ?? new SessionInbox()
+      inboxes.set(sessionId, inbox)
+      const admission = Promise.withResolvers<Message>()
+      admissions.set(key, admission.promise)
+
+      void inbox.enqueue(lane, async () => {
+        shutdown.throwIfAborted()
+        const { message, turn } = beginTurnWithUserMessage(db, {
+          sessionId, localId, text, runEpoch, now: Date.now(),
+        })
+        admission.resolve(message)
+        admissions.delete(key)
+        if (!turn) return
+        const state = { turn, cancel: new AbortController(), committed: false }
+        active.set(sessionId, state)
+        try {
+          events.persistent({ type: 'message.created', message })
+          events.persistent({ type: 'turn.updated', turn })
+          publishSession(sessionId)
+          await execute(state, text)
+        } finally {
+          active.delete(sessionId)
+        }
+      }).catch((error: unknown) => {
+        if (!shutdown.aborted) process.stderr.write('任务编排失败\n')
+        admission.reject(error)
+        admissions.delete(key)
+      }).finally(async () => {
+        await inbox.idle()
+        if (inbox.isIdle() && inboxes.get(sessionId) === inbox) inboxes.delete(sessionId)
+      })
+
+      return admission.promise
+    },
+    cancel(sessionId: string) {
+      const state = active.get(sessionId)
+      if (!state || state.committed || state.cancel.signal.aborted) return
+      state.cancel.abort()
+      return state.turn.id
+    },
+    async idle() {
+      await Promise.all([...inboxes.values()].map((inbox) => inbox.idle()))
+    },
+  }
+}

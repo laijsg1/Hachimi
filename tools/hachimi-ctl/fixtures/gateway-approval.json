@@ -1,0 +1,19 @@
+{
+  "steps": [
+    { "type": "update", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "web-reader", "title": null, "kind": "fetch", "status": "in_progress" } },
+    { "type": "update", "update": { "sessionUpdate": "tool_call", "toolCallId": "web-reader", "title": "private-tool-json-9c56", "rawInput": { "cookie": "private-tool-json-9c56" } } },
+    { "type": "update", "update": { "sessionUpdate": "future_update", "value": "private-tool-json-9c56" } },
+    {
+      "type": "permission",
+      "toolCall": { "toolCallId": "web-reader", "title": null, "rawInput": { "url": "https://user:secret@example.test/?cookie=private-tool-json-9c56" } },
+      "options": [
+        { "name": "Allow always", "kind": "allow_always", "optionId": "opaque-always-0" },
+        { "name": "Allow once", "kind": "allow_once", "optionId": "opaque-once-92" },
+        { "name": "Reject once", "kind": "reject_once", "optionId": "opaque-reject-31" }
+      ],
+      "expect": { "outcome": "selected", "optionId": "opaque-once-92" }
+    },
+    { "type": "effect", "name": "submit-once" },
+    { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "研究完成" } } }
+  ]
+}

@@ -1,0 +1,39 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { ZodType } from 'zod'
+
+export class RequestError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+export function sendJson(response: ServerResponse, status: number, value?: unknown) {
+  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+  response.end(value === undefined ? undefined : JSON.stringify(value))
+}
+
+export async function readJson<Value>(request: IncomingMessage, schema: ZodType<Value>) {
+  if (!/^application\/json(?:\s*;|$)/iu.test(request.headers['content-type'] ?? '')) {
+    throw new RequestError(415, '请求内容必须为 JSON')
+  }
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    if (!Buffer.isBuffer(chunk)) throw new RequestError(400, '请求体无效')
+    size += chunk.length
+    if (size > 65536) throw new RequestError(413, '请求体过大')
+    chunks.push(chunk)
+  }
+  let value: unknown
+  try {
+    value = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } catch {
+    throw new RequestError(400, 'JSON 无效')
+  }
+  const parsed = schema.safeParse(value)
+  if (!parsed.success) throw new RequestError(400, '请求字段无效')
+  return parsed.data
+}

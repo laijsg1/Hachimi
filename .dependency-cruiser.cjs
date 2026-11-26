@@ -21,7 +21,7 @@ module.exports = {
     forbid('product-use-framework', '业务组件禁止直连 WebSocket/Capacitor/Tauri/noVNC，请使用 framework/。',
       { path: web + 'src/product/' }, { path: transport }),
     forbid('http-use-services', 'HTTP/WS 接入层必须经由 services/ 调用 SQLite 或 ACP。',
-      { path: server + 'src/http/' }, { path: server + 'src/(?:db|acp)/' }),
+      { path: server + 'src/http/' }, { path: server + 'src/(?!http/|services/)' }),
     forbid('acp-no-http-or-push', 'ACP 引擎层只产出领域事件，禁止耦合网络或推送。',
       { path: server + 'src/acp/' }, { path: server + 'src/(?:http|push)/' }),
     forbid('spawn-only-through-launchers', '生产启动走 acp/process-launcher.ts，隔离测试启动走 tools/hachimi-ctl。',

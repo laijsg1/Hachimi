@@ -117,7 +117,7 @@ describe('ACP v1 over isolated stdio', () => {
     expect(decisions).toEqual(['opaque-once-92', 'cancelled'])
     expect(updates).toEqual([
       { sessionId, type: 'agent_thought_chunk' },
-      { sessionId, type: 'tool_call', toolCallId: 'web-reader', title: 'Read page', status: 'pending' },
+      { sessionId, type: 'tool_call', toolCallId: 'web-reader', kind: 'fetch', title: 'Read page', status: 'pending' },
       { sessionId, type: 'tool_call_update', toolCallId: 'web-reader', title: null, status: 'in_progress' },
       { sessionId, type: 'agent_message_chunk', text: '研究完成' },
     ])

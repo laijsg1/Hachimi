@@ -1,7 +1,14 @@
+export const toolKinds = ['read', 'search', 'fetch', 'edit', 'delete', 'move', 'execute', 'think', 'switch_mode', 'other'] as const
+export type ToolKind = typeof toolKinds[number]
+
+function isToolKind(kind: unknown): kind is ToolKind {
+  return toolKinds.some((supported) => supported === kind)
+}
+
 export type AcpSessionUpdate = { sessionId: string } & (
   | { type: 'agent_thought_chunk' }
   | { type: 'agent_message_chunk'; text: string }
-  | { type: 'tool_call' | 'tool_call_update'; toolCallId: string; status?: string; title?: string | null }
+  | { type: 'tool_call' | 'tool_call_update'; toolCallId: string; kind?: ToolKind; status?: string; title?: string | null }
 )
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -26,6 +33,7 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefine
         sessionId,
         type: update.sessionUpdate,
         toolCallId: update.toolCallId,
+        ...(isToolKind(update.kind) && { kind: update.kind }),
         ...(typeof update.status === 'string' && { status: update.status }),
         ...((typeof update.title === 'string' || update.title === null) && { title: update.title }),
       }

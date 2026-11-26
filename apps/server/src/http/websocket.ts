@@ -1,0 +1,81 @@
+import type { Server } from 'node:http'
+import { protocolVersion, wsEphemeralFrameSchema } from '@hachimi/protocol'
+import type { WsFrame } from '@hachimi/protocol'
+import { WebSocket, WebSocketServer } from 'ws'
+import type { RawData } from 'ws'
+import type { AppState } from '../services/gateway-events.ts'
+import type { Gateway } from '../services/gateway.ts'
+
+function isAppState(value: string | null): value is AppState {
+  return value === 'active' || value === 'inactive' || value === 'background'
+}
+
+function parseFrame(data: RawData) {
+  try {
+    const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data instanceof ArrayBuffer ? new Uint8Array(data) : data)
+    const raw: unknown = JSON.parse(bytes.toString('utf8'))
+    return wsEphemeralFrameSchema.safeParse(raw).data
+  } catch {
+    return undefined
+  }
+}
+
+export function attachWebSocket(server: Server, gateway: Gateway) {
+  const websocket = new WebSocketServer({ noServer: true, maxPayload: 4096 })
+  const awaitingPong = new Set<WebSocket>()
+  const heartbeat = setInterval(() => {
+    for (const socket of websocket.clients) {
+      if (awaitingPong.has(socket)) socket.terminate()
+      else if (socket.readyState === WebSocket.OPEN) {
+        awaitingPong.add(socket)
+        socket.ping()
+      }
+    }
+  }, 15000).unref()
+
+  function connect(socket: WebSocket, state: AppState) {
+    function send(frame: WsFrame) {
+      if (socket.readyState !== WebSocket.OPEN) return
+      if (socket.bufferedAmount > 1024 * 1024) socket.terminate()
+      else socket.send(JSON.stringify(frame))
+    }
+
+    const presence = gateway.subscribe(send, state)
+    socket.on('pong', () => awaitingPong.delete(socket))
+    socket.on('message', (bytes, binary) => {
+      if (binary) return socket.close(1003)
+      const frame = parseFrame(bytes)
+      if (frame?.type === 'app.state') presence.update(frame.state)
+      else if (frame?.type === 'ping') {
+        send({ version: protocolVersion, kind: 'ephemeral', type: 'pong', sentAtMs: frame.sentAtMs })
+      }
+    })
+    socket.on('error', () => socket.terminate())
+    socket.once('close', () => {
+      presence.close()
+      awaitingPong.delete(socket)
+    })
+  }
+
+  server.on('upgrade', (request, socket, head) => {
+    socket.on('error', () => socket.destroy())
+    if (request.url?.split('?', 1)[0] !== '/ws') {
+      return socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
+    }
+    const url = new URL('http://localhost' + request.url)
+    const tickets = url.searchParams.getAll('ticket')
+    const states = url.searchParams.getAll('appState')
+    const [ticket] = tickets
+    const [state = null] = states
+    if (tickets.length !== 1 || !ticket || states.length !== 1 || !isAppState(state) || !gateway.auth.consumeTicket(ticket)) {
+      return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+    }
+    websocket.handleUpgrade(request, socket, head, (connection) => connect(connection, state))
+  })
+
+  return () => {
+    clearInterval(heartbeat)
+    for (const socket of websocket.clients) socket.terminate()
+    websocket.close()
+  }
+}

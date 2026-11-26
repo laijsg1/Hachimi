@@ -1,5 +1,11 @@
 import { spawn } from 'node:child_process'
-import { appendFile } from 'node:fs/promises'
+import type { ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
+import { appendFile, mkdtemp, rmdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { openWorkerLifetime } from './worker-lifetime.ts'
 
 const baseEnvKeys = ['PATH', 'HOME', 'LANG'] as const
 
@@ -34,17 +40,25 @@ export function launchAcpProcess(options: LaunchOptions) {
     shell: false,
     stdio: ['pipe', 'pipe', 'pipe'],
   })
+  return captureProcess(child, options.stderrLogPath, () => { child.kill('SIGKILL') })
+}
+
+function captureProcess(
+  child: ChildProcess, stderrLogPath: string | undefined, terminate: () => void,
+) {
+  const { stdin, stdout, stderr } = child
+  if (!stdin || !stdout || !stderr) throw new Error('执行器 stdio 不可用')
   let stderrBytes = 0
   let spawnError: Error | undefined
 
-  child.stderr.on('data', (chunk: Buffer) => { stderrBytes += chunk.length })
+  stderr.on('data', (chunk: Buffer) => { stderrBytes += chunk.length })
   child.on('error', (error) => { spawnError = error })
 
   const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((resolve, reject) => {
     child.once('close', async (code, signal) => {
       try {
-        if (options.stderrLogPath && stderrBytes) {
-          await appendFile(options.stderrLogPath, JSON.stringify({ stderrBytes }) + '\n', { mode: 0o600 })
+        if (stderrLogPath && stderrBytes) {
+          await appendFile(stderrLogPath, JSON.stringify({ stderrBytes }) + '\n', { mode: 0o600 })
         }
         resolve({ code, signal, error: spawnError })
       } catch (error) {
@@ -54,12 +68,100 @@ export function launchAcpProcess(options: LaunchOptions) {
   })
 
   return {
-    stdin: child.stdin,
-    stdout: child.stdout,
+    stdin,
+    stdout,
     closed,
     async stop() {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      if (child.exitCode === null && child.signalCode === null) terminate()
       await closed
     },
   }
+}
+
+export async function launchManagedAcpProcess(
+  options: LaunchOptions, register: (path: string) => void, unregister: (path: string) => void,
+) {
+  const directory = await mkdtemp(join(tmpdir(), 'hachimi-worker-'))
+  const path = join(directory, 'worker.sock')
+  const supervisor = spawn(process.execPath, [fileURLToPath(import.meta.url), path], {
+    cwd: options.cwd,
+    env: childEnvironment(options),
+    stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+  })
+  const launched = captureProcess(supervisor, options.stderrLogPath, () => { if (supervisor.connected) supervisor.disconnect() })
+  let registered = false
+  void launched.closed.finally(async () => {
+    if (registered) unregister(path)
+    await rmdir(directory).catch((error: unknown) => {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error
+    })
+  }).catch(() => undefined)
+
+  try {
+    const ready = once(supervisor, 'message')
+    await Promise.race([
+      ready,
+      launched.closed.then(() => { throw new Error('执行器监督进程启动失败') }),
+    ])
+    register(path)
+    registered = true
+    await new Promise<void>((resolve, reject) => {
+      supervisor.send({ executable: options.executable, args: [...options.args] }, (error) => {
+        if (error) reject(error)
+        else resolve()
+      })
+    })
+    return launched
+  } catch (error) {
+    await launched.stop()
+    throw error
+  }
+}
+
+function workerCommand(message: unknown): message is Pick<LaunchOptions, 'executable' | 'args'> {
+  return typeof message === 'object' && message !== null && 'executable' in message && typeof message.executable === 'string'
+    && 'args' in message && Array.isArray(message.args) && message.args.every((arg: unknown) => typeof arg === 'string')
+}
+
+async function superviseWorker(path: string) {
+  const command = Promise.withResolvers<unknown>()
+  let stopWorker = () => command.resolve(undefined)
+  process.once('disconnect', () => stopWorker())
+  process.once('message', command.resolve)
+  const closeLifetime = await openWorkerLifetime(path)
+  try {
+    if (!process.connected) return
+    process.send?.('ready', (error) => { if (error) stopWorker() })
+    const config = await command.promise
+    if (!process.connected || !workerCommand(config)) return
+    const child = spawn(config.executable, config.args, {
+      env: process.env,
+      detached: true,
+      stdio: ['inherit', 'inherit', 'inherit'],
+    })
+    const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
+    function stopGroup() {
+      if (!child.pid) return
+      try {
+        process.kill(-child.pid, 'SIGKILL')
+      } catch (error) {
+        if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH') throw error
+      }
+    }
+    stopWorker = stopGroup
+    child.once('error', () => { process.exitCode = 1 })
+    child.once('exit', (code) => {
+      process.exitCode = code ?? 1
+      stopGroup()
+    })
+    await closed
+  } finally {
+    if (process.connected) process.disconnect()
+    await closeLifetime()
+    await rmdir(dirname(path))
+  }
+}
+
+if (process.send && process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2]) {
+  await superviseWorker(process.argv[2])
 }

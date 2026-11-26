@@ -1,20 +1,26 @@
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { serverHealth } from '../services/health.ts'
+import { createGateway, gatewayOptions } from '../services/gateway.ts'
+import { createRestHandler } from './rest.ts'
+import { attachWebSocket } from './websocket.ts'
 
 const host = '127.0.0.1'
 const port = Number(process.env.HACHIMI_PORT ?? 8787)
-const server = createServer((request, response) => {
-  if (request.method === 'GET' && request.url === '/health') {
-    response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
-    response.end(JSON.stringify(serverHealth()))
-    return
-  }
+const gateway = await createGateway(gatewayOptions(process.env))
+const server = createServer(createRestHandler(gateway))
+const closeWebSockets = attachWebSocket(server, gateway)
+let stopping = false
 
-  response.writeHead(404)
-  response.end()
-})
+function stop() {
+  if (stopping) return
+  stopping = true
+  server.close()
+  closeWebSockets()
+  void gateway.close().catch(() => { process.exitCode = 1 })
+}
 
+process.once('SIGINT', stop)
+process.once('SIGTERM', stop)
 server.listen(port, host)
 await once(server, 'listening')
 const address = server.address()

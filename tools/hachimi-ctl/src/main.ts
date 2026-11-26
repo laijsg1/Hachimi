@@ -5,7 +5,14 @@ if (!url || process.argv.length !== 3) throw new Error('用法：pnpm --filter @
 const apns = validateLocalApnsUrl(url)
 const isolation = await createIsolation()
 try {
-  const server = await startIsolatedServer(isolation, apns)
+  const { HACHIMI_AUTH_TOKEN, HACHIMI_TEST_GATE_DIR, FAKE_AGY_SCENARIO, FAKE_AGY_DUMP, FAKE_AGY_GATE_DIR } = process.env
+  const server = await startIsolatedServer(isolation, apns, {
+    authToken: HACHIMI_AUTH_TOKEN,
+    gateDir: HACHIMI_TEST_GATE_DIR,
+    fakeAgy: FAKE_AGY_SCENARIO && FAKE_AGY_DUMP
+      ? { scenarioPath: FAKE_AGY_SCENARIO, dumpPath: FAKE_AGY_DUMP, gateDir: FAKE_AGY_GATE_DIR }
+      : undefined,
+  })
   const stop = () => { void server.stop() }
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)

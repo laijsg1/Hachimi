@@ -1,0 +1,136 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { permissionDecisionSchema } from '@hachimi/protocol'
+import { z } from 'zod'
+import type { Gateway } from '../services/gateway.ts'
+import { serverHealth } from '../services/health.ts'
+import { readJson, RequestError, sendJson } from './json.ts'
+
+const newSession = z.strictObject({ title: z.string().trim().min(1).max(160).default('新会话') })
+const newMessage = z.strictObject({ localId: z.string().min(1).max(160), text: z.string().min(1).max(32768) })
+const pushToken = z.strictObject({ token: z.string().min(1).max(512) })
+
+function integer(params: URLSearchParams, name: string, lower = 0, upper = Number.MAX_SAFE_INTEGER) {
+  const values = params.getAll(name)
+  if (!values.length) return
+  const value = values[0] ?? ''
+  const number = Number(value)
+  if (values.length !== 1 || !/^\d+$/u.test(value) || !Number.isSafeInteger(number) || number < lower || number > upper) {
+    throw new RequestError(400, '查询参数无效')
+  }
+  return number
+}
+
+function authRequired(response: ServerResponse) {
+  response.setHeader('www-authenticate', 'Bearer')
+  sendJson(response, 401, { error: '需要有效的 Bearer Token' })
+}
+
+function missing(response: ServerResponse) {
+  sendJson(response, 404, { error: '资源不存在' })
+}
+
+async function sessionRoute(
+  request: IncomingMessage, response: ServerResponse, gateway: Gateway, url: URL, id: string, action: string,
+) {
+  if (request.method === 'GET' && action === 'snapshot') {
+    const snapshot = gateway.snapshot(id)
+    return snapshot ? sendJson(response, 200, snapshot) : missing(response)
+  }
+  if (request.method === 'GET' && action === 'messages') {
+    const afterSeq = integer(url.searchParams, 'after_seq')
+    const beforeSeq = integer(url.searchParams, 'before_seq', 1)
+    if (afterSeq !== undefined && beforeSeq !== undefined) throw new RequestError(400, '分页方向只能选择一个')
+    const limit = integer(url.searchParams, 'limit', 1, 100) ?? 100
+    const messages = gateway.messages(id, { afterSeq, beforeSeq, limit })
+    return messages ? sendJson(response, 200, { messages }) : missing(response)
+  }
+  if (request.method === 'POST' && action === 'messages') {
+    const { localId, text } = await readJson(request, newMessage)
+    const message = await gateway.postMessage(id, localId, text)
+    return message ? sendJson(response, 200, message) : missing(response)
+  }
+  if (request.method === 'POST' && action === 'cancel') {
+    const outcome = gateway.cancel(id)
+    if (outcome.result === 'missing') return missing(response)
+    if (outcome.result === 'idle') return sendJson(response, 409, { error: '没有执行中的任务' })
+    return sendJson(response, 202, { turnId: outcome.turnId })
+  }
+  return missing(response)
+}
+
+function pathPart(value: string) {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    throw new RequestError(400, '路径无效')
+  }
+}
+
+function requestUrl(value: string | undefined) {
+  if (!value?.startsWith('/') || value.startsWith('//')) throw new RequestError(400, '路径无效')
+  return new URL('http://localhost' + value)
+}
+
+export function createRestHandler(gateway: Gateway) {
+  return (request: IncomingMessage, response: ServerResponse) => {
+    void route(request, response, gateway).catch((error: unknown) => {
+      if (response.destroyed) return
+      request.resume()
+      if (error instanceof RequestError) sendJson(response, error.status, { error: error.message })
+      else sendJson(response, 500, { error: '请求处理失败' })
+    })
+  }
+}
+
+async function route(request: IncomingMessage, response: ServerResponse, gateway: Gateway) {
+  const url = requestUrl(request.url)
+  const { pathname } = url
+  const { method } = request
+  const rawPath = request.url?.split('?', 1)[0]
+  const isApi = (path: string | undefined) => path === '/api' || path?.startsWith('/api/')
+  if ((isApi(rawPath) || isApi(pathname)) && !gateway.auth.authenticate(request.headers.authorization)) {
+    return authRequired(response)
+  }
+  if (rawPath !== pathname) throw new RequestError(400, '路径无效')
+  if (method === 'GET' && pathname === '/health') return sendJson(response, 200, serverHealth())
+  if (!isApi(pathname)) return missing(response)
+
+  if (method === 'POST' && pathname === '/api/ws-ticket') return sendJson(response, 200, gateway.auth.issueTicket())
+  if (pathname === '/api/sessions') {
+    if (method === 'GET') {
+      const changedSince = integer(url.searchParams, 'changed_since') ?? 0
+      return sendJson(response, 200, { sessions: gateway.listSessions(changedSince) })
+    }
+    if (method === 'POST') {
+      const { title } = await readJson(request, newSession)
+      return sendJson(response, 201, gateway.createSession(title))
+    }
+  }
+  const session = /^\/api\/sessions\/([^/]+)\/(snapshot|messages|cancel)$/u.exec(pathname)
+  if (session?.[1] && session[2]) return sessionRoute(request, response, gateway, url, pathPart(session[1]), session[2])
+
+  const permission = /^\/api\/permissions\/([^/]+)\/resolve$/u.exec(pathname)
+  if (method === 'POST' && permission?.[1]) {
+    const decision = await readJson(request, permissionDecisionSchema)
+    const resolution = await gateway.resolvePermission(pathPart(permission[1]), decision)
+    switch (resolution.result) {
+      case 'missing': return missing(response)
+      case 'expired': return sendJson(response, 410, { error: '审批已过期' })
+      case 'stale': return sendJson(response, 409, { error: '审批已失效或已经处理' })
+      case 'invalid_option': return sendJson(response, 400, { error: '审批选项无效' })
+      case 'resolved': return sendJson(response, 200, resolution.permission)
+    }
+  }
+
+  if (method === 'POST' && pathname === '/api/push-tokens') {
+    const { token } = await readJson(request, pushToken)
+    gateway.registerPushToken(token)
+    return sendJson(response, 204)
+  }
+  const token = /^\/api\/push-tokens\/([^/]+)$/u.exec(pathname)
+  if (method === 'DELETE' && token?.[1]) {
+    gateway.deletePushToken(pathPart(token[1]))
+    return sendJson(response, 204)
+  }
+  return missing(response)
+}

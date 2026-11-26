@@ -2,6 +2,13 @@
   "name": "@hachimi/ctl",
   "private": true,
   "type": "module",
-  "scripts": { "start": "node src/main.ts" },
-  "devDependencies": { "@hachimi/server": "workspace:*" }
+  "scripts": {
+    "start": "node src/main.ts"
+  },
+  "devDependencies": {
+    "@hachimi/protocol": "workspace:*",
+    "@hachimi/server": "workspace:*",
+    "@types/ws": "8.18.2",
+    "ws": "8.23.0"
+  }
 }
