@@ -9,14 +9,14 @@ const mediaTypes = new Map([
   ['.png', 'image/png'],
 ])
 
-function reportType(name: string) {
+export function reportType(name: string) {
   if (isSafeFileName(name)) return mediaTypes.get(extname(name).toLowerCase())
 }
 
-export async function readReport(workspace: string, name: string) {
+export async function readReport(workspace: string, name: string, turnId?: string) {
   const mediaType = reportType(name)
   if (!mediaType) return
-  const bytes = await readWorkspaceFile(workspace, 'reports', name, 8 * 1024 * 1024)
+  const bytes = await readWorkspaceFile(workspace, 'reports', name, 8 * 1024 * 1024, turnId)
   if (bytes) return { bytes, mediaType }
 }
 

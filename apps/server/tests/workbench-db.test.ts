@@ -1,0 +1,121 @@
+import { readFile, mkdtemp, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { primaryBootstrapSchema } from '@hachimi/protocol'
+import { expect, it, vi } from 'vitest'
+import { openDatabase } from '../src/db/database.ts'
+import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
+import { bootstrapPrimary, readTaskContext } from '../src/db/primary-read.ts'
+import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
+import { getSession, listMessages } from '../src/db/sessions.ts'
+import { initializeMemory, initializePrimary, updateMemory } from '../src/db/workbench-state.ts'
+
+async function withDatabase(run: (path: string) => Promise<void>) {
+  const directory = await mkdtemp(join(tmpdir(), 'hachimi-workbench-db-'))
+  try { await run(join(directory, 'db.sqlite')) } finally { await rm(directory, { recursive: true, force: true }) }
+}
+
+it.each([1, 2])('upgrades schema v%s without losing circular turn references, cron history or permissions', (version) =>
+  withDatabase(async (path) => {
+    const fixture = await readFile(new URL('./fixtures/workbench-v2.sql', import.meta.url), 'utf8')
+    {
+      using db = openDatabase(path)
+      db.exec('PRAGMA foreign_keys=OFF')
+      for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all()) {
+        if (typeof name === 'string' && /^[a-z_]+$/u.test(name)) db.exec('DROP TABLE ' + name)
+      }
+      db.exec(version === 1 ? fixture.split('ALTER TABLE messages')[0] ?? '' : fixture)
+      db.exec(`
+        INSERT INTO sessions VALUES ('older', 'Older', 1, 10), ('active', 'Active', 1, 20), ('empty', 'Empty', 1, 30);
+        INSERT INTO turns VALUES ('old-turn','active','old-message','completed','old-epoch',1,2,NULL);
+        INSERT INTO messages(id,session_id,turn_id,seq,local_id,role,text,created_at_ms)
+          VALUES ('old-message','active','old-turn',1,'local','user','saved',2),
+                 ('older-message','older',NULL,1,NULL,'assistant','legacy read',3);
+        INSERT INTO cron_jobs (id,session_id,expression,time_zone,message,enabled,created_at_ms,updated_at_ms)
+          VALUES ('old-job','older','* * * * *','UTC','reminder',1,1,1);
+        INSERT INTO cron_runs (id,job_id,scheduled_at_ms,message_id,created_at_ms)
+          VALUES ('old-run','old-job',3,'older-message',3);
+        INSERT INTO permission_requests (id,session_id,turn_id,tool_call_id,options,status,created_at_ms,expires_at_ms,run_epoch)
+          VALUES ('old-perm','active','old-turn','old-tool','[]','approved',1,2,'old-epoch');
+      `)
+    }
+    using db = openDatabase(path)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(3)
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    expect(initializePrimary(db, 40)).toBe('active')
+    expect(db.prepare('SELECT session_id FROM cron_jobs WHERE id = ?').get('old-job')?.session_id).toBe('active')
+    expect(db.prepare('SELECT message_id FROM cron_runs').get()?.message_id).toBe('older-message')
+    expect(db.prepare('SELECT turn_id FROM permission_requests').get()?.turn_id).toBe('old-turn')
+    expect(listMessages(db, 'older', { limit: 5 })[0]?.text).toBe('legacy read')
+    expect(getSession(db, 'empty')?.title).toBe('Empty')
+    db.exec("UPDATE sessions SET updated_at_ms = 200 WHERE id = 'older'")
+    expect(initializePrimary(db, 300)).toBe('active')
+  }))
+
+it('holds one bootstrap snapshot through a WAL commit between the first session and message reads', () => withDatabase(async (path) => {
+  using reader = openDatabase(path)
+  using writer = openDatabase(path)
+  const session = initializePrimary(reader, 5)
+  initializeMemory(reader, { soul: 'original' }, 5)
+  const prepare = reader.prepare.bind(reader)
+  const spy = vi.spyOn(reader, 'prepare')
+  spy.mockImplementation((sql) => {
+    if (sql.startsWith('SELECT * FROM messages WHERE session_id')) {
+      spy.mockRestore()
+      admitPrimaryMessage(writer, session, { localId: 'new', text: 'write during read' }, {
+        now: 10, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 12 * 1024 ** 2,
+      })
+      updateMemory(writer, 'soul', { expectedRevision: 1, content: 'updated' }, 10)
+    }
+    return prepare(sql)
+  })
+  const first = primaryBootstrapSchema.parse(bootstrapPrimary(reader, session, 'epoch', 50, 20, 10))
+  expect(first).toMatchObject({ tailMessages: [], syncedSeq: 0, activeTasksTotal: 0, memoryRevision: 1 })
+  const next = bootstrapPrimary(reader, session, 'epoch', 1, 1, 10)
+  expect(next).toMatchObject({ syncedSeq: 2, oldestLoadedSeq: 2, activeTasksTotal: 1, memoryRevision: 2 })
+  expect(next.activeTasks[0]?.inputWatermarkSeq).toBe(1)
+}))
+
+it('loads frozen memory, parent input, a bounded checkpoint and only earlier committed messages', () => {
+  using db = openDatabase(':memory:')
+  const session = initializePrimary(db, 1)
+  initializeMemory(db, { soul: 'before' }, 1)
+  const send = (localId: string, now: number) => admitPrimaryMessage(db, session, { localId, text: localId }, {
+    now, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 12 * 1024 ** 2,
+  })
+  send('older', 2)
+  const older = claimTask(db, session, 'worker', 'epoch', 2)
+  if (!older) throw new Error('worker expected')
+  completeTask(db, older, 'completed', 3, null, { text: 'committed result', attachments: [] })
+  send('still-running', 4)
+  const newer = claimTask(db, session, 'worker', 'epoch', 4)
+  if (!newer) throw new Error('worker expected')
+  db.prepare('INSERT INTO context_checkpoints VALUES (?, ?, ?, ?)').run(session, 2, 'checkpoint', 4)
+  send('target', 4)
+  const target = claimTask(db, session, 'worker', 'epoch', 4)
+  if (!target) throw new Error('worker expected')
+  completeTask(db, newer, 'completed', 4, null, { text: 'late sibling result', attachments: [] })
+  updateMemory(db, 'soul', { expectedRevision: 1, content: 'after' }, 5)
+  const context = readTaskContext(db, target)
+  expect(context).toMatchObject({ checkpoint: 'checkpoint', parentInput: 'target', memory: expect.arrayContaining([{ key: 'soul', content: 'before' }]) })
+  const texts = context.history.map(({ text }) => text)
+  expect(texts).toContain('committed result')
+  expect(texts).not.toContain('late sibling result')
+  expect(texts).not.toContain('still-running')
+  expect(texts).not.toContain('已收到，任务已入队。')
+})
+
+it('returns bounded tail pages at consistent cursors with 100,000 persisted records', () => {
+  using db = openDatabase(':memory:')
+  const session = initializePrimary(db, 1)
+  db.prepare(`
+    WITH RECURSIVE seq(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM seq WHERE value < 100000)
+    INSERT INTO messages (id, session_id, seq, role, text, created_at_ms)
+    SELECT 'message-' || value, ?, value, 'system', 'synthetic history', value FROM seq
+  `).run(session)
+  const snapshot = bootstrapPrimary(db, session, 'epoch', 50, 20, 100010)
+  expect(snapshot.tailMessages).toHaveLength(50)
+  expect(snapshot).toMatchObject({ syncedSeq: 100000, oldestLoadedSeq: 99951, activeTasksTotal: 0 })
+  expect(listMessages(db, session, { beforeSeq: snapshot.oldestLoadedSeq, limit: 50 }).at(-1)?.seq).toBe(99950)
+  expect(listMessages(db, session, { afterSeq: snapshot.syncedSeq, limit: 50 })).toEqual([])
+})

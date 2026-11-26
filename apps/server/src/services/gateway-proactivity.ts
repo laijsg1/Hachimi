@@ -2,7 +2,7 @@ import type { AgentExecutor } from '../acp/agent-executor.ts'
 import { EventCollapser } from '../acp/event-collapser.ts'
 import type { openDatabase } from '../db/database.ts'
 import { readHeartbeatState, recordHeartbeatNotice, saveHeartbeatState } from '../db/heartbeat.ts'
-import { getSession, latestSessionId } from '../db/sessions.ts'
+import { getSession } from '../db/sessions.ts'
 import { createCronService } from '../proactive/cron-service.ts'
 import { createHeartbeat } from '../proactive/heartbeat.ts'
 import type { HeartbeatOptions } from '../proactive/heartbeat.ts'
@@ -11,7 +11,7 @@ import type { createTurnOrchestrator } from './turn-orchestrator.ts'
 
 export function gatewayProactivity(db: ReturnType<typeof openDatabase>, events: GatewayEvents, executor: AgentExecutor,
   defer: ReturnType<typeof createTurnOrchestrator>['defer'], wake: () => void, shutdown: AbortSignal,
-  remindersEnabled: boolean, heartbeatOptions: HeartbeatOptions | undefined, resetHeartbeat: boolean,
+  remindersEnabled: boolean, heartbeatOptions: HeartbeatOptions | undefined, resetHeartbeat: boolean, primarySessionId: string,
 ) {
   function updateSession(sessionId: string) {
     const session = getSession(db, sessionId)
@@ -31,7 +31,7 @@ export function gatewayProactivity(db: ReturnType<typeof openDatabase>, events: 
   const heartbeat = heartbeatOptions && createHeartbeat(heartbeatOptions, {
     readState: () => readHeartbeatState(db),
     saveState: (state) => saveHeartbeatState(db, state),
-    target: () => latestSessionId(db),
+    target: () => primarySessionId,
     defer,
     async execute(sessionId, prompt, signal) {
       let providerStatus: number | undefined

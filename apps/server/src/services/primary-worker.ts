@@ -1,0 +1,151 @@
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { projectTurnV1 } from '@hachimi/protocol'
+import type { TurnV2, SessionConfig } from '@hachimi/protocol'
+import type { AgentExecutor } from '../acp/agent-executor.ts'
+import { EventCollapser } from '../acp/event-collapser.ts'
+import type { ToolKind } from '../acp/session-updates.ts'
+import type { NegotiatedConfig } from '../acp/session-config.ts'
+import type { openDatabase } from '../db/database.ts'
+import { readOpening, readTurnInput, recordTaskConfig, saveTaskUsage, taskActivity } from '../db/primary-tasks.ts'
+import { recordOperation } from '../db/steering.ts'
+import type { AttachmentStore } from './attachments.ts'
+import type { DesktopLease } from './desktop-lease.ts'
+import type { GatewayEvents } from './gateway-events.ts'
+import type { PermissionCoordinator } from './permission-coordinator.ts'
+import { workerPrompt } from './primary-context.ts'
+import { stripOpening } from './receipt-text.ts'
+import { sealWorkerReports } from './report-sealing.ts'
+import { createTurnProgress } from './turn-progress.ts'
+
+type WorkerContext = {
+  db: ReturnType<typeof openDatabase>
+  executor: AgentExecutor
+  desktopExecutor?: AgentExecutor
+  permissionLifetimeMs?: number
+  desktop?: DesktopLease
+  events: GatewayEvents
+  permissions: PermissionCoordinator
+  workspace: string
+  attachments: AttachmentStore
+  fake: boolean
+  config: () => SessionConfig
+  negotiated: (config: NegotiatedConfig) => void
+}
+
+type WorkerState = {
+  quiescence?: Promise<unknown>
+  drained: boolean
+}
+
+const writeKinds = new Set<ToolKind>(['execute', 'edit', 'delete', 'move', 'other'])
+const maxResultBytes = 1024 * 1024
+
+export function createPrimaryWorker(ctx: WorkerContext) {
+  const { db, workspace, attachments, desktop } = ctx
+
+  async function execute(task: TurnV2, signal: AbortSignal, state: WorkerState) {
+    const input = readTurnInput(db, task.id)
+    const directory = join(workspace, 'reports', task.id)
+    const blocks = await workerPrompt(db, workspace, attachments, task, input)
+    if (ctx.fake) await mkdir(directory, { recursive: true, mode: 0o750 })
+    signal.throwIfAborted()
+    const collapser = new EventCollapser()
+    const progress = createTurnProgress(projectTurnV1(task), ctx.events, 2)
+    const chunks: string[] = []
+    let resultBytes = 0
+    let lastActivity = 0
+    const kinds = new Map<string, ToolKind>()
+    const reportedOperations = new Set<string>()
+    const requested = ctx.config()
+    const { model, thoughtLevel } = requested
+    const permissionLifetimeMs = ctx.permissionLifetimeMs ?? 15 * 60 * 1000
+    const executor = input.desktop ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
+
+    function operation(id: string, target: string | null, status: 'dispatched_unknown' | 'succeeded' | 'failed') {
+      const receipt = recordOperation(db, task, id, target, status, Date.now())
+      if (receipt) ctx.events.persistent({ type: 'receipt.updated', receipt })
+      return Boolean(receipt)
+    }
+
+    function observeOperation(update: Parameters<Parameters<AgentExecutor['execute']>[0]['onUpdate']>[0]) {
+      if (!('toolCallId' in update)) return
+      const { toolCallId: id, kind, status } = update
+      if (kind) kinds.set(id, kind)
+      if (!writeKinds.has(kinds.get(id) ?? 'other')) return
+      if (status === 'in_progress' || status === 'completed' || status === 'failed') {
+        if (!reportedOperations.has(id)) {
+          reportedOperations.add(id)
+          operation(id, null, 'dispatched_unknown')
+        }
+        if (status === 'completed' || status === 'failed') operation(id, null, status === 'completed' ? 'succeeded' : status)
+      }
+    }
+
+    async function work() {
+      const status = await executor.execute({
+        sessionId: task.sessionId, text: input.instruction, blocks, signal, isolated: true, cwd: directory,
+        config: { model: model ?? undefined, thoughtLevel: thoughtLevel ?? undefined },
+        onNegotiated(value) {
+          recordTaskConfig(db, task, { ...requested, ...value })
+          ctx.negotiated(value)
+        },
+        onIsolated(quiescence) {
+          state.drained = false
+          state.quiescence = quiescence
+        },
+        onDrainingUpdate: observeOperation,
+        onUpdate(update) {
+          const now = Date.now()
+          if (now - lastActivity >= 1000) {
+            lastActivity = now
+            taskActivity(db, task, now)
+          }
+          if (update.type === 'usage_update') saveTaskUsage(db, task, update.usage)
+          observeOperation(update)
+          const event = collapser.consumeUpdate(update)
+          if (event.type === 'text') {
+            if (resultBytes < maxResultBytes) {
+              chunks.push(event.text.slice(0, maxResultBytes - resultBytes))
+              resultBytes += Buffer.byteLength(event.text)
+            }
+          } else progress.observe(event.label)
+        },
+        onPermission(request, requestSignal) {
+          const { toolCallId, kind } = request.toolCall
+          const actualKind = kind ?? kinds.get(toolCallId) ?? 'other'
+          if (!ctx.fake && writeKinds.has(actualKind)) return Promise.resolve({ outcome: 'cancelled' })
+          const permission = collapser.permission(request)
+          const beforeAllow = writeKinds.has(actualKind) ? () => {
+            reportedOperations.add(toolCallId)
+            return operation(toolCallId, permission.targetSummary, 'dispatched_unknown')
+          } : undefined
+          return ctx.permissions.request(projectTurnV1(task), toolCallId, permission,
+            AbortSignal.any([signal, requestSignal]), progress, { lifetimeMs: permissionLifetimeMs, beforeAllow })
+        },
+      })
+      return status
+    }
+
+    try {
+      let status: Awaited<ReturnType<typeof work>>
+      if (input.desktop && desktop) {
+        const outcome = Promise.withResolvers<Awaited<ReturnType<typeof work>>>()
+        const lease = desktop.runAgent(signal, async () => {
+          outcome.resolve(await work())
+          await state.quiescence
+        }, { turnId: task.id, generation: task.generation })
+        void lease.catch(outcome.reject)
+        status = await outcome.promise
+        if (state.quiescence) state.quiescence = lease
+      } else status = await work()
+      const reply = status === 'completed' && !signal.aborted
+        ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), readOpening(db, task, true))) : undefined
+      return { status, reply }
+    } finally {
+      progress.stop()
+    }
+  }
+
+  return { execute }
+}

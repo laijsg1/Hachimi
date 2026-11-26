@@ -1,0 +1,258 @@
+import type { MessageV2, PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
+import type { AgentExecutor } from '../acp/agent-executor.ts'
+import type { NegotiatedConfig } from '../acp/session-config.ts'
+import type { openDatabase } from '../db/database.ts'
+import { transaction } from '../db/database.ts'
+import { admissionReceipt, admitPrimaryMessage, dispatchWorker, routerReceipt } from '../db/primary-admission.ts'
+import { appendOpening, claimTask, completeTask, findTask, readOpening, hasQueuedTask, readTurnInput } from '../db/primary-tasks.ts'
+import { getSession, getSnapshot } from '../db/sessions.ts'
+import { hasUnknownOperation, stalledTasks } from '../db/steering.ts'
+import { readSessionConfig, saveSessionConfig } from '../db/workbench-state.ts'
+import type { AttachmentStore } from './attachments.ts'
+import { maxPromptBytes } from './attachments.ts'
+import type { DesktopLease } from './desktop-lease.ts'
+import type { GatewayEvents } from './gateway-events.ts'
+import type { MemoryBudget } from './memory-budget.ts'
+import type { PermissionCoordinator } from './permission-coordinator.ts'
+import { stripOpening } from './receipt-text.ts'
+import { createPrimaryWorker } from './primary-worker.ts'
+import { createRouterChannel } from './router-channel.ts'
+import type { RouterModel } from './router-channel.ts'
+import { createSteerCoordinator } from './steer-coordinator.ts'
+import type { CancellationResult } from './steer-coordinator.ts'
+import { createWatchdog } from './watchdog.ts'
+import { WorkbenchError } from './workbench-error.ts'
+
+type Context = {
+  db: ReturnType<typeof openDatabase>
+  sessionId: string
+  epoch: string
+  events: GatewayEvents
+  permissions: PermissionCoordinator
+  shutdown: AbortSignal
+  desktop?: DesktopLease
+  workspace: string
+  attachments: AttachmentStore
+  executor: AgentExecutor
+  desktopExecutor?: AgentExecutor
+  permissionLifetimeMs?: number
+  routerModel?: RouterModel
+  budget: MemoryBudget
+  workerEnabled: boolean
+  fake: boolean
+  wakeOutbox: () => void
+}
+
+export function createPrimaryOrchestrator(ctx: Context) {
+  const { db, sessionId, epoch, events, shutdown } = ctx
+  const jobs = new Set<Promise<void>>()
+  const { budget } = ctx
+  let scheduled = false
+  let lastLegacyTurn = ''
+  let lastSessionUpdate = -1
+
+  function timeline(message: MessageV2) {
+    events.persistent({ type: 'message.created', message })
+    const session = getSession(db, sessionId)
+    if (session && session.updatedAtMs !== lastSessionUpdate) {
+      lastSessionUpdate = session.updatedAtMs
+      events.persistent({ type: 'session.updated', session })
+    }
+  }
+
+  function project() {
+    const snapshot = getSnapshot(db, sessionId, Date.now(), epoch)
+    const turn = snapshot?.turn
+    const approval = snapshot?.pendingPermissions[0]
+    if (turn) {
+      const key = JSON.stringify([turn.id, turn.executionStatus, approval?.id])
+      if (key === lastLegacyTurn) return
+      lastLegacyTurn = key
+      events.persistent({ type: 'turn.updated', turn }, 1)
+      if (approval) events.dot(sessionId, { status: 'awaiting_permission', turnId: approval.turnId, permissionId: approval.id }, 1)
+      else if (turn.executionStatus === 'running') {
+        events.dot(sessionId, { status: 'working', label: '正在后台处理中…', turnId: turn.id,
+          elapsedMs: Math.max(0, Date.now() - turn.startedAtMs) }, 1)
+      } else if (turn.executionStatus === 'failed') {
+        events.dot(sessionId, { status: 'failed', turnId: turn.id, reason: turn.reason ?? '任务未能完成' }, 1)
+      } else events.dot(sessionId, { status: turn.executionStatus, turnId: turn.id }, 1)
+    }
+  }
+
+  function publish(task: TurnV2) {
+    events.persistent({ type: 'task.updated', task })
+    project()
+    wake()
+  }
+
+  function settled(result: CancellationResult) {
+    for (const permission of result.permissions) ctx.permissions.publish(permission)
+    if (result.message) timeline(result.message)
+    publish(result.task)
+    if ('successor' in result && result.successor) publish(result.successor)
+    ctx.wakeOutbox()
+  }
+
+  const steering = createSteerCoordinator({ db, sessionId, epoch, permissions: ctx.permissions, publish, settled })
+  const router = createRouterChannel(db, ctx.routerModel, { publish, cancel: steering.stop })
+
+  function config() { return readSessionConfig(db) }
+
+  function negotiated(value: NegotiatedConfig) {
+    const previous = config()
+    const next = { ...previous, ...value }
+    if (JSON.stringify(previous) === JSON.stringify(next)) return
+    saveSessionConfig(db, next)
+    events.persistent({ type: 'config.updated', config: next })
+  }
+
+  const worker = createPrimaryWorker({ ...ctx, config, negotiated })
+
+  function finish(task: TurnV2, status: 'completed' | 'failed' | 'cancelled' | 'interrupted_unknown',
+    drained: boolean, reply?: NonNullable<Parameters<typeof completeTask>[5]>) {
+    if (shutdown.aborted) return
+    const current = findTask(db, task.id)
+    if (!current) return
+    if (current.executionStatus === 'cancelling') {
+      steering.finish(task, drained && status !== 'interrupted_unknown')
+      return
+    }
+    if (hasUnknownOperation(db, task)) status = 'interrupted_unknown'
+    const reason = status === 'interrupted_unknown' ? '执行中断，外部结果待核对'
+      : status === 'failed' ? (task.source === 'worker' && !ctx.workerEnabled ? 'Worker 执行器隔离能力尚未启用' : '任务未能完成') : null
+    const result = completeTask(db, task, status, Date.now(), reason, status === 'completed' ? reply : undefined)
+    if (result) settled(result)
+  }
+
+  async function runRouter(task: TurnV2, signal: AbortSignal) {
+    const input = readTurnInput(db, task.id)
+    let text = ''
+    function opening(fallback?: string) {
+      if (signal.aborted) return
+      const value = text.trim() || fallback
+      if (value) {
+        const message = transaction(db, () => appendOpening(db, task, value, Date.now()))
+        if (message) timeline(message)
+        text = ''
+      }
+    }
+    if (!router.enabled) {
+      const result = dispatchWorker(db, task.id, task.userMessageId, 'direct', {
+        dispatchKey: 'direct', title: '后台任务', instruction: input.instruction, attachmentIds: input.attachmentIds,
+      }, Date.now(), input.desktop)
+      if (result) {
+        opening(admissionReceipt)
+        if (result.created) publish(result.task)
+      }
+      finish(task, result ? 'completed' : 'failed', true)
+      return
+    }
+    const timer = setTimeout(() => opening(routerReceipt), 1500).unref()
+    try {
+      const status = await router.execute(task, input, signal, (delta) => { text = (text + delta).slice(0, 65536) }, () => opening(routerReceipt))
+      text = stripOpening(text, readOpening(db, task))
+      finish(task, status, true, text.trim() ? { text, attachments: [] } : undefined)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  function launch(task: TurnV2, release: () => void) {
+    const controller = new AbortController()
+    const signal = AbortSignal.any([shutdown, controller.signal])
+    steering.track(task, controller)
+    publish(task)
+    const state: { drained: boolean; quiescence?: Promise<unknown> } = { drained: true }
+    const run = async () => {
+      try {
+        if (task.source === 'router') await runRouter(task, signal)
+        else if (!ctx.workerEnabled) finish(task, 'failed', true)
+        else {
+          const { status, reply } = await worker.execute(task, signal, state)
+          finish(task, status, state.drained, reply)
+        }
+      } catch {
+        finish(task, signal.aborted ? 'cancelled' : 'failed', state.drained)
+      } finally {
+        steering.release(task)
+        await state.quiescence?.catch(() => undefined)
+        release()
+        wake()
+      }
+    }
+    const promise = run().catch(() => { if (!shutdown.aborted) process.stderr.write('后台任务处理失败\n') })
+      .finally(() => jobs.delete(promise))
+    jobs.add(promise)
+  }
+
+  function drain(source: 'worker' | 'router') {
+    while (hasQueuedTask(db, sessionId, source)) {
+      const release = source === 'worker' ? budget.reserveWorker() : budget.reserveRouter()
+      if (!release) return
+      const task = claimTask(db, sessionId, source, epoch, Date.now())
+      if (task) launch(task, release)
+      else { release(); return }
+    }
+  }
+
+  function wake() {
+    if (scheduled || shutdown.aborted) return
+    scheduled = true
+    queueMicrotask(() => {
+      scheduled = false
+      if (shutdown.aborted) return
+      try {
+        drain('router')
+        drain('worker')
+      } catch {
+        process.stderr.write('后台任务调度失败\n')
+      }
+    })
+  }
+
+  const stopWatchdog = createWatchdog({
+    check(now) {
+      for (const task of stalledTasks(db, sessionId, now, now - 15 * 60 * 1000)) steering.stop(task.id, task.generation, undefined, '后台任务或审批超时')
+      wake()
+    },
+    sweep: ctx.attachments.sweep,
+    onError: () => process.stderr.write('后台巡检失败\n'),
+  })
+  wake()
+
+  return {
+    routerEnabled: router.enabled,
+    workerSlots: budget.maxPhysicalWorkerSlots,
+    config,
+    permissionChanged(turnId: string) {
+      const task = findTask(db, turnId)
+      if (task && task.sessionId === sessionId && task.source !== 'user') publish(task)
+    },
+    post(request: PrimaryMessageRequest) {
+      shutdown.throwIfAborted()
+      const result = admitPrimaryMessage(db, sessionId, request, {
+        runEpoch: epoch, now: Date.now(), deterministic: !router.enabled,
+        desktop: Boolean((ctx.fake || ctx.desktopExecutor) && ctx.desktop && /^\/desktop(?:\s|$)/u.test(request.text ?? '')), maxPromptBytes,
+      })
+      if (result.result === 'conflict') throw new WorkbenchError(409, 'localId 已用于不同的消息')
+      if (result.result === 'invalid_attachment') throw new WorkbenchError(409, '附件不可用或已经绑定')
+      if (result.result === 'prompt_too_large') throw new WorkbenchError(413, '执行输入过大')
+      if (result.result === 'created') {
+        timeline(result.message)
+        if ('receipt' in result && result.receipt) timeline(result.receipt)
+        publish(result.turn)
+        if ('worker' in result && result.worker) publish(result.worker)
+      }
+      return { message: result.message, turn: result.turn }
+    },
+    stop(turnId: string, generation: number, instruction?: string) {
+      const task = steering.stop(turnId, generation, instruction)
+      if (!task) throw new WorkbenchError(409, '任务已结束或代次已变更')
+      return task
+    },
+    async close() {
+      await stopWatchdog()
+      await Promise.allSettled(jobs)
+    },
+  }
+}

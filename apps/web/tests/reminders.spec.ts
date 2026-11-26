@@ -1,24 +1,21 @@
 import { expect } from '@playwright/test'
-import { wsFrameSchema } from '@hachimi/protocol'
-import type { WsFrame } from '@hachimi/protocol'
-import { openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
+import { wsFrameV2Schema } from '@hachimi/protocol'
+import type { WsFrameV2 } from '@hachimi/protocol'
+import { navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 test('在定时提醒抽屉创建提醒并立即在对话接收 WS 通知', async ({ page, gateway }, info) => {
-  const frames: WsFrame[] = []
+  const frames: WsFrameV2[] = []
   page.on('websocket', (socket) => {
     if (new URL(socket.url()).pathname !== '/ws') return
     socket.on('framereceived', ({ payload }) => {
       if (typeof payload !== 'string' || !payload.startsWith('{')) return
-      const parsed = wsFrameSchema.safeParse(JSON.parse(payload))
+      const parsed = wsFrameV2Schema.safeParse(JSON.parse(payload))
       if (parsed.success) frames.push(parsed.data)
     })
   })
   await openDot(page, gateway.url)
-  if (info.project.use.isMobile) await page.getByRole('button', { name: '打开会话列表' }).click()
-  await page.getByRole('button', { name: '新建会话' }).click()
-  await expect(page.locator('main header').getByText('新会话', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '定时提醒', exact: true }).click()
-  const drawer = page.getByRole('dialog', { name: '定时提醒' })
+  await navigate(page, '自动化')
+  const drawer = page.getByRole('dialog', { name: '自动化' })
   await expect(drawer.getByText('还没有定时提醒')).toBeVisible()
   await page.screenshot({ path: info.outputPath('reminders-empty.png') })
   await drawer.getByRole('button', { name: '新建提醒' }).click()
@@ -48,7 +45,7 @@ test('在定时提醒抽屉创建提醒并立即在对话接收 WS 通知', asyn
   await expect(reminder).toHaveCount(1)
   await expect(reminder).toContainText(text)
 
-  await page.getByRole('button', { name: '定时提醒', exact: true }).click()
+  await navigate(page, '自动化')
   await list.getByRole('button', { name: '暂停', exact: true }).click()
   await expect(list.getByText('已暂停', { exact: false })).toBeVisible()
   await list.getByRole('button', { name: '启用', exact: true }).click()

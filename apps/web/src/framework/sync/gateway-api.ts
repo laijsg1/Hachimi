@@ -1,5 +1,13 @@
-import { capabilitiesSchema, cronJobSchema, messageSchema, permissionRequestSchema, sessionSchema, sessionSnapshotSchema, wsTicketSchema } from '@hachimi/protocol'
-import type { CreateReminder, DesktopMode, PermissionDecision, UpdateReminder } from '@hachimi/protocol'
+import {
+  cronJobSchema, memoryStateSchema, messageV2Schema, permissionRequestSchema, primaryBootstrapSchema,
+  primaryMessageResponseSchema, primaryTasksResponseSchema, sessionConfigSchema, uploadedAttachmentSchema,
+  v2CapabilitiesSchema, wsTicketSchema,
+} from '@hachimi/protocol'
+import type {
+  CreateReminder, DesktopMode, MemoryKey, MemoryPatchRequest, PermissionDecision,
+  PrimaryMessageRequest, SessionConfigPatch, UpdateReminder,
+} from '@hachimi/protocol'
+import { gatewayOrigin } from '../gateway-origin.ts'
 
 export class GatewayError extends Error {
   readonly status: number
@@ -18,19 +26,30 @@ function readList<T>(response: unknown, key: string, schema: { parse: (input: un
 }
 
 export const messagePageSize = 100
+export const historyPageSize = 50
+export const taskPageSize = 20
 
-export function createGatewayApi(origin: string, bearerToken: string, signal: AbortSignal) {
-  async function transport(path: string, options: { method?: string; body?: object; timeout?: boolean } = {}) {
+export function createGatewayApi(serverUrl: string, bearerToken: string, signal: AbortSignal) {
+  const origin = gatewayOrigin(serverUrl)
+  async function transport(path: string, options: {
+    method?: string; body?: object; file?: File; signal?: AbortSignal
+  } = {}) {
     const headers = new Headers({ Authorization: 'Bearer ' + bearerToken })
+    const signals = [signal, AbortSignal.timeout(options.file ? 120000 : 10000)]
+    if (options.signal) signals.push(options.signal)
     if (options.body) headers.set('Content-Type', 'application/json')
+    if (options.file) {
+      headers.set('Content-Type', options.file.type || 'application/octet-stream')
+      headers.set('X-File-Name', encodeURIComponent(options.file.name))
+    }
     const response = await fetch(new URL('/api/' + path, origin), {
       method: options.method ?? 'GET',
       headers,
-      body: options.body && JSON.stringify(options.body),
+      body: options.file ?? (options.body && JSON.stringify(options.body)),
       credentials: 'omit',
       redirect: 'error',
       cache: 'no-store',
-      signal: options.timeout ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : signal,
+      signal: AbortSignal.any(signals),
     })
     if (!response.ok) throw new GatewayError(response.status)
     return response
@@ -41,68 +60,84 @@ export function createGatewayApi(origin: string, bearerToken: string, signal: Ab
     if (response.status !== 204) return response.json()
   }
 
-  const sessionPath = (id: string) => 'sessions/' + encodeURIComponent(id)
-
   return {
     async capabilities() {
-      return capabilitiesSchema.parse(await request('capabilities', { timeout: true }))
+      return v2CapabilitiesSchema.parse(await request('v2/capabilities'))
     },
     async desktopTicket(mode: DesktopMode, deviceId: string) {
-      return wsTicketSchema.parse(await request('desktop/ticket', { method: 'POST', body: { mode, deviceId }, timeout: true }))
+      return wsTicketSchema.parse(await request('desktop/ticket', { method: 'POST', body: { mode, deviceId } }))
     },
     async releaseDesktop(deviceId: string) {
-      await request('desktop/release', { method: 'POST', body: { deviceId }, timeout: true })
+      await request('desktop/release', { method: 'POST', body: { deviceId } })
     },
     async registerPushToken(token: string) {
-      await request('push-tokens', { method: 'POST', body: { token }, timeout: true })
+      await request('push-tokens', { method: 'POST', body: { token } })
     },
     async deletePushToken(token: string) {
-      await request('push-tokens/' + encodeURIComponent(token), { method: 'DELETE', timeout: true })
+      await request('push-tokens/' + encodeURIComponent(token), { method: 'DELETE' })
     },
     async reminders() {
-      return readList(await request('reminders', { timeout: true }), 'reminders', cronJobSchema)
+      return readList(await request('reminders'), 'reminders', cronJobSchema)
     },
     async createReminder(input: CreateReminder) {
-      return cronJobSchema.parse(await request('reminders', { method: 'POST', body: input, timeout: true }))
+      return cronJobSchema.parse(await request('reminders', { method: 'POST', body: input }))
     },
     async updateReminder(id: string, input: UpdateReminder) {
       return cronJobSchema.parse(await request('reminders/' + encodeURIComponent(id),
-        { method: 'PATCH', body: input, timeout: true }))
+        { method: 'PATCH', body: input }))
     },
     async deleteReminder(id: string) {
-      await request('reminders/' + encodeURIComponent(id), { method: 'DELETE', timeout: true })
+      await request('reminders/' + encodeURIComponent(id), { method: 'DELETE' })
     },
-    async report(name: string) {
-      const response = await transport('workspace/files/' + encodeURIComponent(name), { timeout: true })
+    async attachment(path: string, signal?: AbortSignal) {
+      const prefix = ['/api/attachments/', '/api/workspace/files/'].find((prefix) => path.startsWith(prefix))
+      const name = prefix && decodeURIComponent(path.slice(prefix.length))
+      if (!prefix || !name || name === '.' || name === '..' || /[/\\]/u.test(name)) throw new Error('附件地址无效')
+      const response = await transport(prefix.slice(5) + encodeURIComponent(name), { signal })
       return response.blob()
     },
+    async upload(file: File, signal: AbortSignal) {
+      const response = await transport('attachments', { method: 'POST', file, signal })
+      return uploadedAttachmentSchema.parse(await response.json())
+    },
     async ticket() {
-      return wsTicketSchema.parse(await request('ws-ticket', { method: 'POST', body: {}, timeout: true }))
+      return wsTicketSchema.parse(await request('ws-ticket', { method: 'POST', body: {} }))
     },
-    async sessions(changedSince: number) {
-      const response = await request('sessions?changed_since=' + changedSince, { timeout: true })
-      return readList(response, 'sessions', sessionSchema)
+    async bootstrap() {
+      return primaryBootstrapSchema.parse(await request(
+        'primary/bootstrap?limit=' + historyPageSize + '&taskLimit=' + taskPageSize))
     },
-    async createSession(title: string) {
-      return sessionSchema.parse(await request('sessions', { method: 'POST', body: { title } }))
+    async messages(direction: 'after' | 'before', seq: number, limit: number) {
+      const response = await request('primary/messages?' + direction + '_seq=' + seq + '&limit=' + limit)
+      return readList(response, 'messages', messageV2Schema)
     },
-    async snapshot(id: string) {
-      return sessionSnapshotSchema.parse(await request(sessionPath(id) + '/snapshot', { timeout: true }))
+    async tasks(offset: number, signal?: AbortSignal) {
+      return primaryTasksResponseSchema.parse(await request('primary/tasks?limit=' + taskPageSize + '&offset=' + offset, { signal }))
     },
-    async messages(id: string, afterSeq: number) {
-      const response = await request(sessionPath(id) + '/messages?after_seq=' + afterSeq + '&limit=' + messagePageSize,
-        { timeout: true })
-      return readList(response, 'messages', messageSchema)
+    async send(body: PrimaryMessageRequest) {
+      return primaryMessageResponseSchema.parse(await request('primary/messages', { method: 'POST', body }))
     },
-    async send(id: string, localId: string, text: string) {
-      return messageSchema.parse(await request(sessionPath(id) + '/messages', { method: 'POST', body: { localId, text } }))
+    async taskAction(id: string, expectedGeneration: number, instruction?: string) {
+      const action = instruction === undefined ? 'cancel' : 'steer'
+      await request('primary/turns/' + encodeURIComponent(id) + '/' + action, {
+        method: 'POST', body: { expectedGeneration, instruction },
+      })
     },
-    async cancel(id: string) {
-      await request(sessionPath(id) + '/cancel', { method: 'POST', body: {}, timeout: true })
+    async config() {
+      return sessionConfigSchema.parse(await request('primary/config'))
+    },
+    async patchConfig(body: SessionConfigPatch) {
+      return sessionConfigSchema.parse(await request('primary/config', { method: 'PATCH', body }))
+    },
+    async memory(signal?: AbortSignal) {
+      return memoryStateSchema.parse(await request('memory', { signal }))
+    },
+    async patchMemory(key: MemoryKey, body: MemoryPatchRequest, signal: AbortSignal) {
+      return memoryStateSchema.parse(await request('memory/' + key, { method: 'PATCH', body, signal }))
     },
     async resolve(id: string, decision: PermissionDecision) {
       return permissionRequestSchema.parse(await request('permissions/' + encodeURIComponent(id) + '/resolve',
-        { method: 'POST', body: decision, timeout: true }))
+        { method: 'POST', body: decision }))
     },
   }
 }

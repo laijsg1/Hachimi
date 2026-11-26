@@ -2,7 +2,7 @@ import type { Turn } from '@hachimi/protocol'
 import { workingLabel } from '../acp/event-collapser.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 
-export function createTurnProgress(turn: Turn, events: GatewayEvents) {
+export function createTurnProgress(turn: Turn, events: GatewayEvents, audience?: 1 | 2) {
   let label = workingLabel
   let lastPublication = 0
   const waiting = new Set<string>()
@@ -12,7 +12,7 @@ export function createTurnProgress(turn: Turn, events: GatewayEvents) {
     events.dot(turn.sessionId, {
       status: 'working', turnId: turn.id, elapsedMs,
       label: heartbeat ? '仍在后台处理中 · ' + Math.floor(elapsedMs / 1000) + 's' : label,
-    })
+    }, audience)
   }
 
   let heartbeat: ReturnType<typeof setInterval> | undefined
@@ -33,12 +33,12 @@ export function createTurnProgress(turn: Turn, events: GatewayEvents) {
     },
     awaitPermission(permissionId: string) {
       waiting.add(permissionId)
-      events.dot(turn.sessionId, { status: 'awaiting_permission', turnId: turn.id, permissionId })
+      events.dot(turn.sessionId, { status: 'awaiting_permission', turnId: turn.id, permissionId }, audience)
     },
     settlePermission(permissionId: string) {
       if (!waiting.delete(permissionId)) return
       const remaining = waiting.values().next().value
-      if (remaining) events.dot(turn.sessionId, { status: 'awaiting_permission', turnId: turn.id, permissionId: remaining })
+      if (remaining) events.dot(turn.sessionId, { status: 'awaiting_permission', turnId: turn.id, permissionId: remaining }, audience)
       else working()
     },
     stop() {

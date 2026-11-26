@@ -22,6 +22,10 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>使用麦克风将你的语音转为对话草稿。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>识别你的语音并填入 Hachimi 对话输入框。</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

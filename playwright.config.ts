@@ -7,7 +7,7 @@ export default defineConfig({
   testMatch: '**/*.spec.ts',
   reporter: 'list',
   retries: 0,
-  use: { baseURL: url, browserName: 'chromium' },
+  use: { baseURL: url, browserName: 'chromium', trace: 'on' },
   projects: [
     { name: 'Mac 1280×800', use: { viewport: { width: 1280, height: 800 } } },
     {

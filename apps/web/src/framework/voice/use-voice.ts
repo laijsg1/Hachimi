@@ -1,0 +1,76 @@
+import { useEffect, useRef, useState } from 'react'
+import { nativeAppState, subscribeNativeConnection } from '../native/app-lifecycle.ts'
+import { createVoiceController } from './voice-controller.ts'
+import type { VoiceBackend, VoiceState } from './voice-controller.ts'
+
+type RecognitionResult = { isFinal: boolean; 0: { transcript: string } }
+type Recognition = {
+  lang: string
+  continuous: boolean
+  interimResults: boolean
+  start: () => void
+  abort: () => void
+  onerror: ((event: { error: string }) => void) | null
+  onend: (() => void) | null
+  onresult: ((event: { resultIndex: number; results: ArrayLike<RecognitionResult> }) => void) | null
+}
+
+function browserVoice(): VoiceBackend {
+  const host = window as Window & {
+    SpeechRecognition?: new () => Recognition
+    webkitSpeechRecognition?: new () => Recognition
+  }
+  const Recognition = host.SpeechRecognition ?? host.webkitSpeechRecognition
+  const synthesis = host.speechSynthesis
+  return {
+    capture: Recognition && ((callbacks) => {
+      const recognition = new Recognition()
+      recognition.lang = navigator.language || 'zh-CN'
+      recognition.continuous = false
+      recognition.interimResults = false
+      recognition.onerror = ({ error }) => callbacks.error(error)
+      recognition.onend = callbacks.end
+      recognition.onresult = ({ results, resultIndex }) => {
+        const text = Array.from(results).slice(resultIndex).filter(({ isFinal }) => isFinal)
+          .map((result) => result[0].transcript).join(' ')
+        callbacks.result(text)
+      }
+      return {
+        start: () => recognition.start(),
+        abort: () => {
+          recognition.onerror = recognition.onend = recognition.onresult = null
+          try { recognition.abort() } catch { return }
+        },
+      }
+    }),
+    speak: synthesis && typeof SpeechSynthesisUtterance === 'function'
+      ? (text) => synthesis.speak(new SpeechSynthesisUtterance(text)) : undefined,
+    stopSpeaking: synthesis ? () => synthesis.cancel() : undefined,
+  }
+}
+
+export function useVoice(onTranscript: (text: string) => void) {
+  const transcript = useRef(onTranscript)
+  transcript.current = onTranscript
+  const [state, setState] = useState<VoiceState>({ listening: false, error: null })
+  const [controller] = useState(() => createVoiceController(browserVoice(), setState, (text) => transcript.current(text)))
+
+  useEffect(() => {
+    const life = new AbortController()
+    const { signal } = life
+    function hide() {
+      if (document.visibilityState === 'hidden') controller.cancel()
+    }
+    document.addEventListener('visibilitychange', hide, { signal })
+    window.addEventListener('pagehide', controller.cancel, { signal })
+    subscribeNativeConnection(() => {
+      if (nativeAppState() === false) controller.cancel()
+    }, signal)
+    return () => {
+      life.abort()
+      controller.cancel()
+    }
+  }, [controller])
+
+  return { ...controller, ...state }
+}

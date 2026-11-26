@@ -1,5 +1,5 @@
-import { protocolVersion, wsFrameSchema } from '@hachimi/protocol'
-import type { WsEphemeralFrame, WsFrame } from '@hachimi/protocol'
+import { wsFrameV2Schema } from '@hachimi/protocol'
+import type { WsFrameV2 } from '@hachimi/protocol'
 import { nativeAppState, subscribeNativeConnection } from '../native/app-lifecycle.ts'
 import { GatewayError } from './gateway-api.ts'
 import type { GatewayApi } from './gateway-api.ts'
@@ -7,16 +7,16 @@ import type { GatewayApi } from './gateway-api.ts'
 export type ConnectionStatus = 'connected' | 'reconnecting' | 'unconfigured'
 
 type ClientFrame =
-  | Pick<Extract<WsEphemeralFrame, { type: 'ping' }>, 'type' | 'sentAtMs'>
-  | Pick<Extract<WsEphemeralFrame, { type: 'pong' }>, 'type' | 'sentAtMs'>
-  | Pick<Extract<WsEphemeralFrame, { type: 'app.state' }>, 'type' | 'state'>
+  | Pick<Extract<WsFrameV2, { type: 'ping' }>, 'type' | 'sentAtMs'>
+  | Pick<Extract<WsFrameV2, { type: 'pong' }>, 'type' | 'sentAtMs'>
+  | Pick<Extract<WsFrameV2, { type: 'app.state' }>, 'type' | 'state'>
 
 type Options = {
   origin: string
   ticket: GatewayApi['ticket']
   signal: AbortSignal
   onStatus: (status: ConnectionStatus) => void
-  onFrame: (frame: WsFrame) => void
+  onFrame: (frame: WsFrameV2) => void
   onOpen: () => void
 }
 
@@ -27,7 +27,7 @@ function appState() {
 function socketUrl(origin: string, ticket: string) {
   const url = new URL('/ws', origin)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-  url.search = new URLSearchParams({ ticket, appState: appState() }).toString()
+  url.search = new URLSearchParams({ ticket, appState: appState(), protocol: '2' }).toString()
   return url
 }
 
@@ -35,7 +35,7 @@ function decodeFrame(data: unknown) {
   if (typeof data !== 'string') return
   try {
     const payload: unknown = JSON.parse(data)
-    return wsFrameSchema.safeParse(payload).data
+    return wsFrameV2Schema.safeParse(payload).data
   } catch {
     return undefined
   }
@@ -53,7 +53,7 @@ export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpe
 
   function send(frame: ClientFrame) {
     if (socket?.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ ...frame, version: protocolVersion, kind: 'ephemeral' }))
+      socket.send(JSON.stringify({ ...frame, version: 2, kind: 'ephemeral' }))
     }
   }
 

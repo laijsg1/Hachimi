@@ -28,7 +28,7 @@ function viewportHeight() {
 }
 
 function desktopQuery() {
-  return window.matchMedia('(min-width: 768px)')
+  return window.matchMedia('(min-width: 960px)')
 }
 
 function subscribeDesktop(listener: () => void) {

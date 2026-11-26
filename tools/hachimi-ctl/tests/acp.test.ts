@@ -223,6 +223,36 @@ describe('ACP v1 over isolated stdio', () => {
     expect(updates.get(first.sessionId)).toEqual(['first', 'second'])
   })
 
+  it('drains pending ACP updates on an error reply while a sibling receives its own reply', async () => {
+    const observed = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const { acp } = start(await writeScenario([
+      { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'before error' } } },
+      { type: 'fault', mode: 'rate_limit' },
+    ]), {
+      ...noopHandlers,
+      async onUpdate(update) {
+        if (update.sessionId === 'fake-session-1') {
+          observed.resolve()
+          await release.promise
+        }
+      },
+    })
+    await acp.initialize()
+    const first = await acp.newSession(isolation.workspace)
+    const sibling = await acp.newSession(isolation.workspace)
+    let settled = false
+    const pending = acp.prompt(first.sessionId, input).catch((error: unknown) => error).finally(() => { settled = true })
+    try {
+      await observed.promise
+      await expect(acp.prompt(sibling.sessionId, input)).rejects.toMatchObject({ code: -32000 })
+      expect(settled).toBe(false)
+    } finally {
+      release.resolve()
+    }
+    expect(await pending).toMatchObject({ code: -32000 })
+  })
+
   it('cancels a hanging prompt and keeps the child available', async () => {
     const { acp } = start(await writeScenario([
       { type: 'gate', name: 'hanging' }, { type: 'fault', mode: 'hang' },

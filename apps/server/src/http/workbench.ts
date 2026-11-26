@@ -1,0 +1,123 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { cancelTurnRequestSchema, memoryKeySchema, memoryPatchRequestSchema, primaryMessageRequestSchema,
+  sessionConfigPatchSchema, steerRequestSchema } from '@hachimi/protocol'
+import { z } from 'zod'
+import { maxUploadBytes } from '../services/attachments.ts'
+import type { Gateway } from '../services/gateway.ts'
+import { integer, readJson, RequestError, sendJson } from './json.ts'
+
+const cancelBody = cancelTurnRequestSchema.omit({ expectedTurnId: true })
+const steerBody = steerRequestSchema.omit({ expectedTurnId: true })
+const configBody = sessionConfigPatchSchema.refine((value) => Boolean(value.model || value.thoughtLevel))
+const attachmentId = z.uuid()
+
+function page(params: URLSearchParams) {
+  const beforeSeq = integer(params, 'before_seq', 1)
+  const afterSeq = integer(params, 'after_seq')
+  if (beforeSeq !== undefined && afterSeq !== undefined) throw new RequestError(400, '分页方向只能选择一个')
+  return { beforeSeq, afterSeq, limit: integer(params, 'limit', 1, 100) ?? 50 }
+}
+
+export function isWorkbenchPath(path: string) {
+  return path === '/api/v2/capabilities' || ['/api/primary/', '/api/memory', '/api/attachments']
+    .some((prefix) => path === prefix || path.startsWith(prefix.endsWith('/') ? prefix : prefix + '/'))
+}
+
+function checkUploadLength(request: IncomingMessage) {
+  const length = request.headers['content-length']
+  if (length !== undefined && (!/^\d+$/u.test(length) || Number(length) > maxUploadBytes)) throw new RequestError(413, '上传请求过大')
+}
+
+async function readUpload(request: IncomingMessage) {
+  const type = request.headers['content-type'] ?? ''
+  const capacity = Number(request.headers['content-length'] ?? maxUploadBytes)
+  const buffer = Buffer.allocUnsafe(capacity)
+  let size = 0
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    if (!Buffer.isBuffer(chunk)) throw new RequestError(400, '上传请求无效')
+    if (size + chunk.length > capacity) throw new RequestError(413, '上传请求过大')
+    size += chunk.copy(buffer, size)
+  }
+  const bytes = buffer.subarray(0, size)
+  if (!/^multipart\/form-data(?:\s*;|$)/iu.test(type)) {
+    const name = request.headers['x-file-name']
+    if (typeof name !== 'string') throw new RequestError(400, '缺少文件名')
+    let decoded: string
+    try { decoded = decodeURIComponent(name) } catch { throw new RequestError(400, '文件名无效') }
+    return { name: decoded, bytes, type }
+  }
+  try {
+    const form = await new Response(bytes, { headers: { 'content-type': type } }).formData()
+    const fields = [...form.values()]
+    const file = fields[0]
+    if (fields.length !== 1 || !(file instanceof File)) throw new Error('expected one file')
+    return { name: file.name, bytes: Buffer.from(await file.arrayBuffer()), type: file.type }
+  } catch {
+    throw new RequestError(400, '表单必须包含一个文件')
+  }
+}
+
+async function upload(request: IncomingMessage, response: ServerResponse, gateway: Gateway) {
+  checkUploadLength(request)
+  const { attachments } = gateway.workbench
+  const release = attachments.reserveUpload()
+  const controller = new AbortController()
+  const close = () => { controller.abort(); release() }
+  response.once('close', close)
+  try {
+    if (request.headers.expect === '100-continue') response.writeContinue()
+    const { name, bytes, type } = await readUpload(request)
+    const result = await attachments.upload(name, bytes, type, controller.signal)
+    sendJson(response, 200, result)
+  } finally {
+    response.removeListener('close', close)
+    release()
+  }
+}
+
+export async function workbenchRoute(request: IncomingMessage, response: ServerResponse, url: URL, gateway: Gateway) {
+  const { pathname: path, searchParams } = url
+  const { method } = request
+  const workbench = gateway.workbench
+  if (method === 'GET') {
+    if (path === '/api/v2/capabilities') return sendJson(response, 200, workbench.capabilities())
+    if (path === '/api/primary/bootstrap') return sendJson(response, 200, workbench.bootstrap(
+      integer(searchParams, 'limit', 1, 100) ?? 50, integer(searchParams, 'taskLimit', 1, 100) ?? 20,
+    ))
+    if (path === '/api/primary/messages') return sendJson(response, 200, { messages: workbench.messages(page(searchParams)) })
+    if (path === '/api/primary/tasks') return sendJson(response, 200, workbench.tasks(
+      integer(searchParams, 'limit', 1, 100) ?? 20, integer(searchParams, 'offset') ?? 0,
+    ))
+    if (path === '/api/primary/config') return sendJson(response, 200, workbench.config())
+    if (path === '/api/memory') return sendJson(response, 200, workbench.memory())
+    const id = attachmentId.safeParse(path.match(/^\/api\/attachments\/([^/]+)$/u)?.[1])
+    const result = id.success ? await workbench.attachments.read(id.data) : undefined
+    if (result) {
+      const { file, bytes } = result
+      response.writeHead(200, {
+        'content-type': file.mediaType, 'content-length': bytes.length, 'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff', 'content-disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(file.name),
+      })
+      return response.end(bytes)
+    }
+  }
+  if (method === 'POST') {
+    if (path === '/api/attachments') return upload(request, response, gateway)
+    if (path === '/api/primary/messages') {
+      if (!gateway.interactiveEnabled) throw new RequestError(503, '交互任务已停用')
+      return sendJson(response, 200, workbench.post(await readJson(request, primaryMessageRequestSchema)))
+    }
+    const action = /^\/api\/primary\/turns\/([^/]+)\/(cancel|steer)$/u.exec(path)
+    if (action?.[1]) {
+      const body = action[2] === 'steer' ? await readJson(request, steerBody) : await readJson(request, cancelBody)
+      const instruction = 'instruction' in body && typeof body.instruction === 'string' ? body.instruction : undefined
+      return sendJson(response, 202, workbench.stop(action[1], body.expectedGeneration, instruction))
+    }
+  }
+  if (method === 'PATCH') {
+    if (path === '/api/primary/config') return sendJson(response, 200, workbench.patchConfig(await readJson(request, configBody)))
+    const key = memoryKeySchema.safeParse(path.match(/^\/api\/memory\/([^/]+)$/u)?.[1])
+    if (key.success) return sendJson(response, 200, workbench.patchMemory(key.data, await readJson(request, memoryPatchRequestSchema)))
+  }
+  return sendJson(response, 404, { error: '资源不存在' })
+}

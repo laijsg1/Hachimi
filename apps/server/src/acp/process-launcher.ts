@@ -75,29 +75,49 @@ function captureProcess(
   })
   child.on('error', (error) => { spawnError = error })
 
-  const closed = new Promise<{
-    code: number | null; signal: NodeJS.Signals | null; error?: Error; invalidModeFlag: boolean
-  }>((resolve, reject) => {
-    child.once('close', async (code, signal) => {
-      try {
-        if (stderrLogPath && stderrBytes) {
-          await appendFile(stderrLogPath, JSON.stringify({ stderrBytes }) + '\n', { mode: 0o600 })
-        }
-        const invalidModeFlag = /flags? provided but not defined: -mode\b/u.test(stderrPrefix)
-        resolve({ code, signal, error: spawnError, invalidModeFlag })
-      } catch (error) {
-        reject(error)
+  type Exit = { code: number | null; signal: NodeJS.Signals | null }
+  const closed = Promise.withResolvers<Exit & { error?: Error; invalidModeFlag: boolean }>()
+  let exit: Exit | undefined
+  let stopping = false
+  let reported = false
+
+  async function reportExit({ code, signal }: Exit) {
+    if (reported) return
+    reported = true
+    try {
+      if (stderrLogPath && stderrBytes) {
+        await appendFile(stderrLogPath, JSON.stringify({ stderrBytes }) + '\n', { mode: 0o600 })
       }
-    })
+      const invalidModeFlag = /flags? provided but not defined: -mode\b/u.test(stderrPrefix)
+      closed.resolve({ code, signal, error: spawnError, invalidModeFlag })
+    } catch (error) {
+      closed.reject(error)
+    }
+  }
+
+  const finishStop = (exit: Exit) => {
+    stdin.destroy()
+    stdout.destroy()
+    void reportExit(exit)
+  }
+
+  child.once('exit', (code, signal) => {
+    exit = { code, signal }
+    if (stopping) finishStop(exit)
   })
+  child.once('close', (code, signal) => { void reportExit({ code, signal }) })
 
   return {
     stdin,
     stdout,
-    closed,
+    closed: closed.promise,
     async stop() {
-      if (child.exitCode === null && child.signalCode === null) terminate()
-      await closed
+      if (!stopping && !reported) {
+        stopping = true
+        if (exit) finishStop(exit)
+        else terminate()
+      }
+      await closed.promise
     },
   }
 }

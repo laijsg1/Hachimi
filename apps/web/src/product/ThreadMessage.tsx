@@ -1,0 +1,96 @@
+import { Bell, Copy, Download, Volume2, VolumeX } from 'lucide-react'
+import { memo, useState } from 'react'
+import type { Attachment, MessageV2 } from '@hachimi/protocol'
+import { copyText } from '../framework/components/clipboard.ts'
+import { useAttachmentPreview } from '../framework/sync/use-attachments.ts'
+import { useDownload } from '../framework/sync/use-download.ts'
+import { MessageContent } from '../framework/vendor/prompt-kit/message.tsx'
+import { Button } from '../framework/vendor/ui/button.tsx'
+
+function AttachmentTile({ attachment, version, onDownload }: {
+  attachment: Attachment
+  version: number
+  onDownload: (attachment: Attachment) => Promise<void>
+}) {
+  const { host, url } = useAttachmentPreview(version, attachment)
+  return (
+    <div ref={host} className="thread-file">
+      {url && <img src={url} alt={attachment.name} className="thread-thumbnail" />}
+      <Button type="button" variant="ghost" className="max-w-full justify-start" onClick={() => void onDownload(attachment)}
+        aria-label={'下载 ' + attachment.name}>
+        <Download aria-hidden="true" /><span className="truncate">{attachment.name}</span>
+      </Button>
+    </div>
+  )
+}
+
+export const ThreadMessage = memo(function ThreadMessage({ message, version, speak, stopSpeaking }: {
+  message: MessageV2
+  version: number
+  speak?: (text: string) => void
+  stopSpeaking?: () => void
+}) {
+  const download = useDownload(version)
+  const [copy, setCopy] = useState('')
+  const { text, attachments, role, kind } = message
+  const user = role === 'user'
+
+  function linkedFile(href?: string) {
+    return attachments.find(({ url, name }) => href === url || href === 'reports/' + name || href === 'reports/' + encodeURIComponent(name))
+  }
+
+  return (
+    <article className={'thread-message ' + (user ? 'thread-user' : '')} dir="auto">
+      <div className="min-w-0">
+        {kind === 'scheduled_reminder' ? (
+          <section aria-label="定时提醒" className="rounded-2xl bg-secondary px-4 py-3">
+            <div className="flex items-center gap-2 text-sm font-medium"><Bell size={16} aria-hidden="true" />定时提醒</div>
+            <p className="mt-1 whitespace-pre-wrap">{text}</p>
+          </section>
+        ) : role === 'system' || kind === 'receipt' ? (
+          <p className="dot-notice px-4 py-2 text-sm">{text}</p>
+        ) : user ? (
+          text && <p className="whitespace-pre-wrap">{text}</p>
+        ) : (
+          <MessageContent markdown className="dot-markdown min-w-0 rounded-none bg-transparent p-0"
+            components={{
+              img: ({ alt, src }) => <span>{alt || src || '图片'}</span>,
+              a: ({ href, children }) => {
+                const attachment = linkedFile(href)
+                return attachment
+                  ? <button type="button" className="text-primary underline" onClick={() => void download.download(attachment)}>{children}</button>
+                  : <a href={href}>{children}</a>
+              },
+            }}>
+            {text}
+          </MessageContent>
+        )}
+        {attachments.length > 0 && (
+          <div className="thread-files">
+            {attachments.map((attachment) => (
+              <AttachmentTile key={attachment.id} attachment={attachment} version={version} onDownload={download.download} />
+            ))}
+          </div>
+        )}
+        {download.error && <p role="alert" className="text-sm text-destructive">{download.error}</p>}
+      </div>
+      {text && (
+        <div className="message-actions">
+          <Button type="button" variant="ghost" size="icon" title="复制" aria-label="复制" onClick={async () => {
+            try { await copyText(text); setCopy('已复制') }
+            catch { setCopy('复制失败') }
+          }}><Copy aria-hidden="true" /></Button>
+          {!user && role === 'assistant' && kind !== 'receipt' && speak && <>
+            <Button type="button" variant="ghost" size="icon" title="朗读" aria-label="朗读" onClick={() => speak(text)}>
+              <Volume2 aria-hidden="true" />
+            </Button>
+            <Button type="button" variant="ghost" size="icon" title="停止朗读" aria-label="停止朗读" onClick={stopSpeaking}>
+              <VolumeX aria-hidden="true" />
+            </Button>
+          </>}
+          {copy && <span role="status" className="self-center text-xs text-muted-foreground">{copy}</span>}
+        </div>
+      )}
+    </article>
+  )
+})

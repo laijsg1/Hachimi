@@ -37,3 +37,14 @@ export async function readJson<Value>(request: IncomingMessage, schema: ZodType<
   if (!parsed.success) throw new RequestError(400, '请求字段无效')
   return parsed.data
 }
+
+export function integer(params: URLSearchParams, name: string, lower = 0, upper = Number.MAX_SAFE_INTEGER) {
+  const values = params.getAll(name)
+  if (!values.length) return
+  const value = values[0] ?? ''
+  const number = Number(value)
+  if (values.length !== 1 || !/^\d+$/u.test(value) || !Number.isSafeInteger(number) || number < lower || number > upper) {
+    throw new RequestError(400, '查询参数无效')
+  }
+  return number
+}

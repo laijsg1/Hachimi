@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { addAbortListener } from 'node:events'
 import type { DesktopMode } from '@hachimi/protocol'
 
+export type AgentLease = { turnId: string; generation: number }
 type DeviceLease = { deviceId: string; expiresAt: number; disconnect?: () => void }
 type Ticket = { mode: DesktopMode; expiresAtMs: number; lease?: DeviceLease }
 
@@ -21,7 +22,7 @@ export function createDesktopLease(target: ReturnType<typeof desktopTarget>, now
   const tickets = new Map<string, Ticket>()
   const waiters = new Set<() => void>()
   let device: DeviceLease | undefined
-  let agent = false
+  let agent: AgentLease | symbol | undefined
   let expiry: ReturnType<typeof setTimeout> | undefined
 
   function notify() {
@@ -98,7 +99,7 @@ export function createDesktopLease(target: ReturnType<typeof desktopTarget>, now
       clearDevice()
       return true
     },
-    async runAgent<Result>(signal: AbortSignal, work: () => Promise<Result>) {
+    async runAgent<Result>(signal: AbortSignal, work: () => Promise<Result>, owner: AgentLease | symbol = Symbol()) {
       expire()
       while (device || agent) {
         signal.throwIfAborted()
@@ -113,11 +114,11 @@ export function createDesktopLease(target: ReturnType<typeof desktopTarget>, now
         }
       }
       signal.throwIfAborted()
-      agent = true
+      agent = owner
       try {
         return await work()
       } finally {
-        agent = false
+        if (agent === owner) agent = undefined
         notify()
       }
     },

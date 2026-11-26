@@ -1,0 +1,57 @@
+import { expect } from '@playwright/test'
+import { openDot, test } from './fixtures/isolated-gateway.ts'
+
+test.use({ desktopEnabled: true })
+
+test('云电脑默认折叠和只读，可接管、处理冲突并立即交还', async ({ page, gateway }, info) => {
+  const browserErrors: string[] = []
+  page.on('console', (message) => { if (message.type() === 'error') browserErrors.push(message.text()) })
+  await openDot(page, gateway.url)
+  const toggle = page.getByRole('button', { name: '云电脑', exact: true })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  const pane = page.getByRole('dialog', { name: '云电脑' })
+  await expect(pane).toHaveCount(0)
+
+  const viewRequest = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/desktop/ticket')
+  await toggle.click()
+  expect((await viewRequest).request().postDataJSON()).toMatchObject({ mode: 'view' })
+  await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(pane.locator('canvas')).toBeVisible()
+  await expect(pane.getByText('正在连接云电脑…')).toHaveCount(0)
+  await expect.poll(() => pane.locator('canvas').evaluate((canvas: HTMLCanvasElement) =>
+    Array.from(canvas.getContext('2d')?.getImageData(0, 0, 1, 1).data ?? []),
+  )).toEqual([132, 104, 82, 255])
+  if (info.project.use.isMobile) {
+    await expect(pane).not.toHaveAttribute('data-inline', 'true')
+    const bounds = await pane.boundingBox()
+    expect(bounds?.width).toBe(390)
+    expect(bounds?.height).toBe(844)
+  } else {
+    await expect(pane).toHaveAttribute('data-inline', 'true')
+    const bounds = await pane.boundingBox()
+    const thread = await page.getByRole('main').boundingBox()
+    expect(bounds?.x).toBeCloseTo((thread?.x ?? 0) + (thread?.width ?? 0), 0)
+    await expect(page.getByRole('textbox', { name: '任务' })).toBeEditable()
+  }
+  await page.screenshot({ path: info.outputPath('live-screen.png') })
+
+  const other = 'other-playwright-device'
+  const ticket = { method: 'POST', body: { mode: 'takeover', deviceId: other } }
+  expect((await gateway.request('desktop/ticket', ticket)).ok).toBe(true)
+  const takeover = pane.getByRole('button', { name: '接管操作' })
+  await takeover.click()
+  await expect(pane.getByRole('alert')).toContainText('云电脑正由其他设备或任务控制')
+  await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
+  expect((await gateway.request('desktop/release', { method: 'POST', body: { deviceId: other } })).status).toBe(204)
+  await takeover.click()
+  await expect(takeover).toHaveAttribute('aria-pressed', 'true')
+  await expect(pane.locator('canvas')).toBeVisible()
+  expect((await gateway.request('desktop/ticket', ticket)).status).toBe(409)
+  await pane.getByRole('button', { name: '交还控制' }).click()
+  await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
+  expect((await gateway.request('desktop/ticket', ticket)).ok).toBe(true)
+  await pane.getByRole('button', { name: '关闭' }).click()
+  await expect(pane).toHaveCount(0)
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  expect(browserErrors.filter((message) => message.includes('disconnected RFB object'))).toEqual([])
+})

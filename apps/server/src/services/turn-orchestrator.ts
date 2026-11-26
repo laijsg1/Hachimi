@@ -4,6 +4,7 @@ import { EventCollapser } from '../acp/event-collapser.ts'
 import type { openDatabase } from '../db/database.ts'
 import { findLocalMessage, getSession } from '../db/sessions.ts'
 import { beginTurnWithUserMessage, completeTurnTransaction } from '../db/turns.ts'
+import type { MemoryBudget } from './memory-budget.ts'
 import type { DesktopLease } from './desktop-lease.ts'
 import { AcpSemaphore } from './acp-semaphore.ts'
 import type { GatewayEvents } from './gateway-events.ts'
@@ -17,6 +18,7 @@ type Context = {
   db: ReturnType<typeof openDatabase>
   executor: AgentExecutor
   desktop?: DesktopLease
+  budget?: MemoryBudget
   events: GatewayEvents
   gate: GatewayGate
   permissions: PermissionCoordinator
@@ -36,7 +38,14 @@ export function createTurnOrchestrator(ctx: Context) {
   const admissions = new Map<string, Promise<Message>>()
 
   function runAgent<Result>(signal: AbortSignal, run: () => Promise<Result>) {
-    return semaphore.run(signal, () => ctx.desktop ? ctx.desktop.runAgent(signal, run) : run())
+    return semaphore.run(signal, async () => {
+      const release = await ctx.budget?.acquireWorker(signal)
+      try {
+        return await (ctx.desktop ? ctx.desktop.runAgent(signal, run) : run())
+      } finally {
+        release?.()
+      }
+    })
   }
 
   function publishSession(sessionId: string) {
@@ -52,7 +61,7 @@ export function createTurnOrchestrator(ctx: Context) {
     const chunks: string[] = []
     let status: 'completed' | 'cancelled' | 'failed'
     try {
-      status = await runAgent(signal, () => executor.execute({
+      const outcome = await runAgent(signal, () => executor.execute({
         sessionId: turn.sessionId, text, signal,
         onUpdate(update) {
           const event = collapser.consumeUpdate(update)
@@ -64,6 +73,7 @@ export function createTurnOrchestrator(ctx: Context) {
             AbortSignal.any([signal, requestSignal]), progress)
         },
       }))
+      status = outcome === 'interrupted_unknown' ? 'failed' : outcome
     } catch {
       status = signal.aborted ? 'cancelled' : 'failed'
     } finally {

@@ -1,0 +1,96 @@
+import { z } from 'zod'
+import { attachmentSchema, idSchema, messageSchema, permissionRequestSchema, sessionSchema, timestampMsSchema, turnSchema } from './entities.ts'
+
+export const turnStatusV2Schema = z.enum([
+  'queued', 'running', 'cancelling', 'completed', 'cancelled', 'failed', 'interrupted', 'interrupted_unknown',
+])
+export const turnSourceSchema = z.enum(['user', 'router', 'worker', 'routine', 'heartbeat'])
+
+export const turnV2Schema = z.strictObject({
+  ...turnSchema.shape,
+  parentTurnId: idSchema.nullable(),
+  dispatchKey: idSchema.nullable(),
+  source: turnSourceSchema,
+  title: z.string().min(1).max(160),
+  executionStatus: turnStatusV2Schema,
+  generation: z.int().positive(),
+  inputWatermarkSeq: timestampMsSchema,
+  memoryRevision: z.int().positive(),
+  hasPendingApproval: z.boolean(),
+}).refine((turn) => isActiveTurn(turn.executionStatus) ? turn.endedAtMs === null
+  : turn.endedAtMs !== null && turn.endedAtMs >= turn.startedAtMs)
+
+export const messageV2Schema = messageSchema.extend({
+  kind: z.enum(['scheduled_reminder', 'receipt', 'worker_result', 'system_notice']).optional(),
+})
+export const memoryKeySchema = z.enum(['soul', 'user', 'memory'])
+export const memoryDocSchema = z.strictObject({
+  key: memoryKeySchema, content: z.string(), revision: z.int().positive(), updatedAtMs: timestampMsSchema,
+})
+export const memoryStateSchema = z.strictObject({ revision: z.int().positive(), docs: z.array(memoryDocSchema) })
+export const memoryPatchRequestSchema = z.strictObject({
+  content: z.string().max(32768), expectedRevision: z.int().positive(),
+})
+
+export const uploadedAttachmentSchema = attachmentSchema.extend({
+  origin: z.enum(['upload', 'report']),
+  byteSize: z.int().nonnegative(),
+  width: z.int().positive().nullable(),
+  height: z.int().positive().nullable(),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  createdAtMs: timestampMsSchema,
+})
+export const attachmentIdsSchema = z.array(idSchema.max(160)).max(3)
+  .refine((ids) => new Set(ids).size === ids.length)
+export const primaryMessageRequestSchema = z.strictObject({
+  localId: idSchema.max(160), text: z.string().max(32768).optional(), attachmentIds: attachmentIdsSchema.optional(),
+}).refine(({ text, attachmentIds }) => Boolean(text?.trim() || attachmentIds?.length))
+export const cancelTurnRequestSchema = z.strictObject({ expectedTurnId: idSchema, expectedGeneration: z.int().positive() })
+export const steerRequestSchema = cancelTurnRequestSchema.extend({ instruction: z.string().trim().min(1).max(32768) })
+export const sessionConfigPatchSchema = z.strictObject({ model: idSchema.optional(), thoughtLevel: idSchema.optional() })
+export const configOptionSchema = z.strictObject({
+  configId: idSchema, currentValue: idSchema,
+  options: z.array(z.strictObject({ value: idSchema, name: idSchema })),
+})
+export const sessionConfigSchema = z.strictObject({
+  model: idSchema.nullable(), thoughtLevel: idSchema.nullable(),
+  modelConfig: configOptionSchema.nullable(), thoughtLevelConfig: configOptionSchema.nullable(), providerVersion: idSchema.nullable(),
+})
+export const v2CapabilitiesSchema = z.strictObject({
+  desktopEnabled: z.boolean(), attachmentsEnabled: z.boolean(), voiceBrowserHint: z.boolean(),
+  modelConfig: configOptionSchema.nullable(), thoughtLevelConfig: configOptionSchema.nullable(),
+  physicalWorkerSlots: z.int().positive(), routerModelCoordinationEnabled: z.boolean(), memoryEnabled: z.boolean(),
+  protocolVersions: z.tuple([z.literal(1), z.literal(2)]),
+})
+export const primaryBootstrapSchema = z.strictObject({
+  session: sessionSchema, tailMessages: z.array(messageV2Schema), syncedSeq: timestampMsSchema,
+  oldestLoadedSeq: timestampMsSchema, activeTasks: z.array(turnV2Schema), activeTasksTotal: z.int().nonnegative(),
+  pendingPermissions: z.array(permissionRequestSchema), memoryRevision: z.int().positive(), config: sessionConfigSchema,
+})
+export const operationReceiptSchema = z.strictObject({
+  id: idSchema, turnId: idSchema, generation: z.int().positive(), toolCallId: idSchema,
+  targetSummary: z.string().nullable(), status: z.enum(['dispatched_unknown', 'succeeded', 'failed']),
+  createdAtMs: timestampMsSchema, updatedAtMs: timestampMsSchema,
+})
+
+export type TurnV2 = z.infer<typeof turnV2Schema>
+export type TurnStatusV2 = z.infer<typeof turnStatusV2Schema>
+export type MessageV2 = z.infer<typeof messageV2Schema>
+export type MemoryKey = z.infer<typeof memoryKeySchema>
+export type MemoryDoc = z.infer<typeof memoryDocSchema>
+export type MemoryState = z.infer<typeof memoryStateSchema>
+export type UploadedAttachment = z.infer<typeof uploadedAttachmentSchema>
+export type SessionConfig = z.infer<typeof sessionConfigSchema>
+export type SessionConfigPatch = z.infer<typeof sessionConfigPatchSchema>
+export type PrimaryMessageRequest = z.infer<typeof primaryMessageRequestSchema>
+export type PrimaryBootstrap = z.infer<typeof primaryBootstrapSchema>
+export type OperationReceipt = z.infer<typeof operationReceiptSchema>
+
+export function isActiveTurn(status: TurnStatusV2) {
+  return status === 'queued' || status === 'running' || status === 'cancelling'
+}
+export type MemoryPatchRequest = z.infer<typeof memoryPatchRequestSchema>
+export type TurnSource = z.infer<typeof turnSourceSchema>
+
+export const primaryMessageResponseSchema = z.strictObject({ message: messageV2Schema, turn: turnV2Schema.nullable() })
+export const primaryTasksResponseSchema = z.strictObject({ tasks: z.array(turnV2Schema), total: z.int().nonnegative() })

@@ -1,6 +1,6 @@
 import type { Server } from 'node:http'
-import { protocolVersion, wsEphemeralFrameSchema } from '@hachimi/protocol'
-import type { WsFrame } from '@hachimi/protocol'
+import { wsEphemeralFrameSchema, wsEphemeralFrameV2Schema } from '@hachimi/protocol'
+import type { WsFrame, WsFrameV2 } from '@hachimi/protocol'
 import { WebSocket, WebSocketServer } from 'ws'
 import type { RawData } from 'ws'
 import type { AppState } from '../services/gateway-events.ts'
@@ -12,11 +12,11 @@ function isAppState(value: string | null): value is AppState {
   return value === 'active' || value === 'inactive' || value === 'background'
 }
 
-function parseFrame(data: RawData) {
+function parseFrame(data: RawData, version: 1 | 2) {
   try {
     const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data instanceof ArrayBuffer ? new Uint8Array(data) : data)
     const raw: unknown = JSON.parse(bytes.toString('utf8'))
-    return wsEphemeralFrameSchema.safeParse(raw).data
+    return (version === 1 ? wsEphemeralFrameSchema : wsEphemeralFrameV2Schema).safeParse(raw).data
   } catch {
     return undefined
   }
@@ -36,21 +36,21 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     }
   }, 15000).unref()
 
-  function connect(socket: WebSocket, state: AppState) {
-    function send(frame: WsFrame) {
+  function connect(socket: WebSocket, state: AppState, version: 1 | 2) {
+    function send(frame: WsFrame | WsFrameV2) {
       if (socket.readyState !== WebSocket.OPEN) return
       if (socket.bufferedAmount > 1024 * 1024) socket.terminate()
       else socket.send(JSON.stringify(frame))
     }
 
-    const presence = gateway.subscribe(send, state, () => socket.readyState === WebSocket.OPEN && !awaitingPong.has(socket))
+    const presence = gateway.subscribe(send, state, () => socket.readyState === WebSocket.OPEN && !awaitingPong.has(socket), version)
     socket.on('pong', () => awaitingPong.delete(socket))
     socket.on('message', (bytes, binary) => {
       if (binary) return socket.close(1003)
-      const frame = parseFrame(bytes)
+      const frame = parseFrame(bytes, version)
       if (frame?.type === 'app.state') presence.update(frame.state)
       else if (frame?.type === 'ping') {
-        send({ version: protocolVersion, kind: 'ephemeral', type: 'pong', sentAtMs: frame.sentAtMs })
+        send({ version, kind: 'ephemeral', type: 'pong', sentAtMs: frame.sentAtMs })
       }
     })
     socket.on('error', () => socket.terminate())
@@ -70,12 +70,17 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     const url = new URL('http://localhost' + request.url)
     const tickets = url.searchParams.getAll('ticket')
     const states = url.searchParams.getAll('appState')
+    const protocols = url.searchParams.getAll('protocol')
+    const [protocol = '1'] = protocols
+    if (protocols.length > 1 || (protocol !== '1' && protocol !== '2')) {
+      return socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
+    }
     const [ticket] = tickets
     const [state = null] = states
     if (tickets.length !== 1 || !ticket || states.length !== 1 || !isAppState(state) || !gateway.auth.consumeTicket(ticket)) {
       return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
     }
-    websocket.handleUpgrade(request, socket, head, (connection) => connect(connection, state))
+    websocket.handleUpgrade(request, socket, head, (connection) => connect(connection, state, protocol === '2' ? 2 : 1))
   })
 
   return () => {

@@ -11,14 +11,21 @@ const sources = [
 const normalized = (content: string) => content.replace(/\r\n/gu, '\n').trim()
 const template = (name: string) => readFile(new URL('./templates/' + name, import.meta.url), 'utf8')
 
-export async function assembleContext(workspace: string) {
-  const sections = await Promise.all(sources.map(async ({ label, name, directory, templates }) => {
+export async function readCustomContext(workspace: string, scope: 'all' | 'memory' | 'agents' = 'all') {
+  const selected = sources.filter(({ label }) => scope === 'all' || (scope === 'agents') === (label === 'AGENTS.md'))
+  const sections = await Promise.all(selected.map(async ({ label, name, directory, templates }) => {
     const bytes = await readWorkspaceFile(workspace, directory, name, 32_768)
     const content = bytes && normalized(bytes.toString('utf8'))
     if (!content) return
     const defaults = await Promise.all(templates.map(template))
     if (defaults.some((value) => normalized(value) === content)) return
-    return { name: label, text: '## ' + label + '\n\n' + content }
+    return { name: label, content: bytes.toString('utf8') }
   }))
   return sections.filter((section) => section !== undefined)
+}
+
+export async function assembleContext(workspace: string) {
+  return (await readCustomContext(workspace)).map(({ name, content }) => ({
+    name, text: '## ' + name + '\n\n' + normalized(content),
+  }))
 }

@@ -4,23 +4,14 @@ import { z } from 'zod'
 import type { Gateway } from '../services/gateway.ts'
 import { serverHealth } from '../services/health.ts'
 import { desktopRoute } from './desktop.ts'
-import { readJson, RequestError, sendJson } from './json.ts'
+import { WorkbenchError } from '../services/workbench-error.ts'
+import { isWorkbenchPath, workbenchRoute } from './workbench.ts'
+import { integer, readJson, RequestError, sendJson } from './json.ts'
 import { reminderRoute } from './reminders.ts'
 
 const newSession = z.strictObject({ title: z.string().trim().min(1).max(160).default('新会话') })
 const newMessage = z.strictObject({ localId: z.string().min(1).max(160), text: z.string().min(1).max(32768) })
 const pushToken = z.strictObject({ token: z.string().min(1).max(512) })
-
-function integer(params: URLSearchParams, name: string, lower = 0, upper = Number.MAX_SAFE_INTEGER) {
-  const values = params.getAll(name)
-  if (!values.length) return
-  const value = values[0] ?? ''
-  const number = Number(value)
-  if (values.length !== 1 || !/^\d+$/u.test(value) || !Number.isSafeInteger(number) || number < lower || number > upper) {
-    throw new RequestError(400, '查询参数无效')
-  }
-  return number
-}
 
 function authRequired(response: ServerResponse) {
   response.setHeader('www-authenticate', 'Bearer')
@@ -55,6 +46,7 @@ async function sessionRoute(
   if (request.method === 'POST' && action === 'cancel') {
     const outcome = gateway.cancel(id)
     if (outcome.result === 'missing') return missing(response)
+    if (outcome.result === 'primary') return sendJson(response, 409, { error: '请升级客户端并指定要停止的任务' })
     if (outcome.result === 'idle') return sendJson(response, 409, { error: '没有执行中的任务' })
     return sendJson(response, 202, { turnId: outcome.turnId })
   }
@@ -79,7 +71,7 @@ export function createRestHandler(gateway: Gateway) {
     void route(request, response, gateway).catch((error: unknown) => {
       if (response.destroyed) return
       request.resume()
-      if (error instanceof RequestError) sendJson(response, error.status, { error: error.message })
+      if (error instanceof RequestError || error instanceof WorkbenchError) sendJson(response, error.status, { error: error.message })
       else sendJson(response, 500, { error: '请求处理失败' })
     })
   }
@@ -95,17 +87,20 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
     response.setHeader('access-control-allow-origin', '*')
     if (method === 'OPTIONS' && request.headers['access-control-request-method']) {
       response.setHeader('access-control-allow-methods', 'GET, POST, PATCH, DELETE')
-      response.setHeader('access-control-allow-headers', 'authorization, content-type')
+      response.setHeader('access-control-allow-headers', 'authorization, content-type, x-file-name')
       return sendJson(response, 204)
     }
   }
   if ((isApi(rawPath) || isApi(pathname)) && !gateway.auth.authenticate(request.headers.authorization)) {
+    if (request.headers.expect) response.setHeader('connection', 'close')
     return authRequired(response)
   }
   if (rawPath !== pathname) throw new RequestError(400, '路径无效')
   if (method === 'GET' && pathname === '/health') return sendJson(response, 200, serverHealth())
   if (!isApi(pathname)) return missing(response)
+  if (request.headers.expect === '100-continue' && !(method === 'POST' && pathname === '/api/attachments')) response.writeContinue()
 
+  if (isWorkbenchPath(pathname)) return workbenchRoute(request, response, url, gateway)
   if (method === 'GET' && pathname === '/api/capabilities') return sendJson(response, 200, { desktopEnabled: Boolean(gateway.desktop) })
   if (method === 'POST' && gateway.desktop) {
     if (pathname === '/api/desktop/ticket') return desktopRoute(request, response, gateway.desktop, 'ticket')
@@ -123,7 +118,7 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
     if (!report) return missing(response)
     response.writeHead(200, {
       'content-type': report.mediaType, 'content-length': report.bytes.length, 'cache-control': 'no-store',
-      'x-content-type-options': 'nosniff', 'content-disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(name),
+      'x-content-type-options': 'nosniff', 'content-disposition': "attachment; filename*=UTF-8''" + encodeURIComponent('fileName' in report ? String(report.fileName) : name),
     })
     response.end(report.bytes)
     return

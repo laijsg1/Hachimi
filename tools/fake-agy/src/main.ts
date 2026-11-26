@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import { writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
-import { dumpPrompt, readScenario, recordEffect } from './scenario.ts'
+import { dumpPrompt, parsePrompt, readScenario, recordEffect } from './scenario.ts'
 import { waitAtGate, waitForCancellation } from './gate.ts'
 import { incoming, send, sendError } from './wire.ts'
 import type { RpcId } from './wire.ts'
@@ -12,7 +14,11 @@ const sessionParams = z.object({ sessionId: z.string() })
 const modeIds = ['default', 'accept-edits', 'plan'] as const
 const modeParams = sessionParams.extend({ modeId: z.enum(modeIds) })
 const modelIds = ['gemini-4-hydrogen', 'gemini-3.8-flash'] as const
-const modelParams = sessionParams.extend({ configId: z.literal('model'), value: z.enum(modelIds) })
+const thoughtLevels = ['low', 'medium', 'high'] as const
+const modelParams = z.discriminatedUnion('configId', [
+  sessionParams.extend({ configId: z.literal('model'), value: z.enum(modelIds) }),
+  sessionParams.extend({ configId: z.literal('thinking-mode'), value: z.enum(thoughtLevels) }),
+])
 const promptParams = sessionParams.extend({ prompt: z.array(z.unknown()) })
 const outcomeSchema = z.object({
   outcome: z.discriminatedUnion('outcome', [
@@ -35,9 +41,9 @@ try {
 }
 
 const scenario = await readScenario(process.env.FAKE_AGY_SCENARIO)
-type Session = { mode: typeof modeIds[number]; model: typeof modelIds[number] }
+type Session = { mode: typeof modeIds[number]; model: typeof modelIds[number]; thoughtLevel: typeof thoughtLevels[number]; cwd: string }
 const sessions = new Map<string, Session>()
-const active = new Map<string, AbortController>()
+const active = new Map<string, { controller: AbortController; stuckCancel: boolean }>()
 const pending = new Map<RpcId, (result: unknown) => void>()
 let initialized = false
 let nextPermission = 0
@@ -46,6 +52,8 @@ function configOptions(session: Session) {
   return [
     { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: session.model,
       options: modelIds.map((value) => ({ value, name: value })) },
+    { id: 'thinking-mode', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: session.thoughtLevel,
+      options: thoughtLevels.map((value) => ({ value, name: value })) },
     { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: session.mode,
       options: modeIds.map((value) => ({ value, name: value })) },
   ]
@@ -72,7 +80,7 @@ function requestPermission(params: unknown, signal: AbortSignal) {
   })
 }
 
-async function prompt(id: RpcId, sessionId: string, blocks: unknown[]) {
+async function prompt(id: RpcId, sessionId: string, content: unknown[], session: Session) {
   if (active.has(sessionId)) {
     sendError(id, -32000, 'Session already processing a prompt')
     return
@@ -80,14 +88,42 @@ async function prompt(id: RpcId, sessionId: string, blocks: unknown[]) {
 
   const controller = new AbortController()
   const { signal } = controller
-  active.set(sessionId, controller)
-  let phase = 'dump'
+  const update = (value: object) => send({ method: 'session/update', params: { sessionId, update: value } })
+  let phase: string = 'dump'
   try {
-    await dumpPrompt(process.env.FAKE_AGY_DUMP, blocks)
-    for (const step of scenario.steps) {
+    const { blocks, text, channel } = parsePrompt(content)
+    const execution = scenario.variants.find((variant) => (!variant.channel || variant.channel === channel)
+      && (!variant.startsWith || text.startsWith(variant.startsWith))) ?? scenario
+    active.set(sessionId, { controller, stuckCancel: execution.stuckCancel })
+    await dumpPrompt(process.env.FAKE_AGY_DUMP, blocks, sessionId, session.cwd)
+    if (scenario.usage) update({ sessionUpdate: 'usage_update', used: 12, size: 1000, usage: { inputTokens: 10, outputTokens: 2 } })
+    for (const step of execution.steps) {
       phase = step.type
       signal.throwIfAborted()
-      if (step.type === 'update') send({ method: 'session/update', params: { sessionId, update: step.update } })
+      if (step.type === 'update') update(step.update)
+      if (step.type === 'router_tool') update({ sessionUpdate: 'hachimi_router_tool', name: step.name, callId: step.callId, input: step.input })
+      if (step.type === 'intent_tool') {
+        const match = /^\/(stop|steer)\s+(\S+)\s+(\d+)(?:\s+([\s\S]+))?$/u.exec(text)
+        if (match) update({
+          sessionUpdate: 'hachimi_router_tool', name: match[1] + '_worker', callId: step.callId,
+          input: { expectedTurnId: match[2], expectedGeneration: Number(match[3]), ...(match[4] && { instruction: match[4] }) },
+        })
+      }
+      if (step.type === 'assert_blocks') {
+        const images = blocks.filter(({ type }) => type === 'image')
+        const texts = blocks.filter((block) => block.type === 'text'
+          && String(block._meta?.['hachimi/context']).startsWith('attachment:'))
+        if (images.length !== step.image || texts.length !== step.embeddedText) throw new Error('unexpected prompt blocks')
+      }
+      if (step.type === 'report') {
+        await writeFile(join(session.cwd, step.name), step.content)
+        update({ sessionUpdate: 'agent_message_chunk', content: {
+          type: 'text', text: '[报告](reports/' + basename(session.cwd) + '/' + step.name + ')',
+        } })
+      }
+      if (step.type === 'antigravity_amp_glitch') {
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '&_a_m_p_;_ ' + step.text } })
+      }
       if (step.type === 'effect') await recordEffect(process.env.FAKE_AGY_DUMP, step.name)
       if (step.type === 'gate') await waitAtGate(process.env.FAKE_AGY_GATE_DIR, step.name, signal)
       if (step.type === 'permission') {
@@ -110,7 +146,7 @@ async function prompt(id: RpcId, sessionId: string, blocks: unknown[]) {
         }
       }
     }
-    send({ id, result: { stopReason: scenario.stopReason } })
+    send({ id, result: { stopReason: execution.stopReason } })
   } catch (error) {
     if (signal.aborted) {
       send({ id, result: { stopReason: 'cancelled' } })
@@ -135,7 +171,8 @@ for await (const message of incoming()) {
   const { id, method, params } = message
   if (method === 'session/cancel' && id === undefined) {
     const session = sessionParams.safeParse(params)
-    if (session.success) active.get(session.data.sessionId)?.abort()
+    const running = session.success ? active.get(session.data.sessionId) : undefined
+    if (running && !running.stuckCancel) running.controller.abort()
     continue
   }
   if (id === undefined) continue
@@ -159,12 +196,13 @@ for await (const message of incoming()) {
   }
 
   if (method === 'session/new') {
-    if (!newSessionParams.safeParse(params).success) {
+    const parsed = newSessionParams.safeParse(params)
+    if (!parsed.success) {
       sendError(id, -32602, 'Invalid session parameters')
       continue
     }
     const sessionId = 'fake-session-' + (sessions.size + 1)
-    const session = { mode: 'default', model: 'gemini-4-hydrogen' } satisfies Session
+    const session: Session = { mode: 'default', model: 'gemini-4-hydrogen', thoughtLevel: 'medium', cwd: parsed.data.cwd }
     sessions.set(sessionId, session)
     send({ id, result: {
       sessionId,
@@ -185,7 +223,7 @@ for await (const message of incoming()) {
     const changed = session.mode !== modeId
     session.mode = modeId
     send({ id, result: {} })
-    if (changed) send({ method: 'session/update', params: {
+    if (changed && scenario.modeConfirmation) send({ method: 'session/update', params: {
       sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId: modeId },
     } })
     continue
@@ -198,22 +236,26 @@ for await (const message of incoming()) {
       sendError(id, -32602, 'Unknown session or model')
       continue
     }
-    session.model = parsed.data.value
+    if (scenario.acceptConfigOption) {
+      if (parsed.data.configId === 'model') session.model = parsed.data.value
+      else session.thoughtLevel = parsed.data.value
+    }
     send({ id, result: { configOptions: configOptions(session) } })
     continue
   }
 
   if (method === 'session/prompt') {
     const parsed = promptParams.safeParse(params)
-    if (!parsed.success || !sessions.has(parsed.data.sessionId)) {
+    const session = parsed.success ? sessions.get(parsed.data.sessionId) : undefined
+    if (!parsed.success || !session) {
       sendError(id, -32602, 'Unknown session or invalid prompt')
       continue
     }
-    void prompt(id, parsed.data.sessionId, parsed.data.prompt)
+    void prompt(id, parsed.data.sessionId, parsed.data.prompt, session)
     continue
   }
 
   sendError(id, -32601, 'Method not found')
 }
 
-for (const controller of active.values()) controller.abort()
+for (const { controller } of active.values()) controller.abort()

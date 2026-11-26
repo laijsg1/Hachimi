@@ -7,6 +7,8 @@ function isToolKind(kind: unknown): kind is ToolKind {
 
 export type AcpSessionUpdate = { sessionId: string } & (
   | { type: 'agent_thought_chunk' }
+  | { type: 'usage_update'; usage: Record<string, number> }
+  | { type: 'hachimi_router_tool'; name: string; callId: string; input: unknown }
   | { type: 'agent_message_chunk'; text: string }
   | { type: 'tool_call' | 'tool_call_update'; toolCallId: string; kind?: ToolKind; status?: string; title?: string | null }
 )
@@ -24,6 +26,20 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefine
     case 'agent_message_chunk':
       if (isRecord(update.content) && update.content.type === 'text' && typeof update.content.text === 'string') {
         return { sessionId, type: update.sessionUpdate, text: update.content.text }
+      }
+      return
+    case 'usage_update': {
+      const source = isRecord(update.usage) ? { ...update, ...update.usage } : update
+      const usage = Object.fromEntries(['size', 'used', 'inputTokens', 'outputTokens', 'totalTokens',
+        'cachedInputTokens', 'thoughtTokens'].flatMap((key) => {
+        const value = source[key]
+        return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? [[key, value]] : []
+      }))
+      return { sessionId, type: update.sessionUpdate, usage }
+    }
+    case 'hachimi_router_tool':
+      if (typeof update.name === 'string' && typeof update.callId === 'string') {
+        return { sessionId, type: update.sessionUpdate, name: update.name, callId: update.callId, input: update.input }
       }
       return
     case 'tool_call':

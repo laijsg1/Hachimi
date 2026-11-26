@@ -1,6 +1,7 @@
 @import "tailwindcss" source(none);
-@import "./framework/vendor/prompt-kit/loaders.css";
+@import "./workbench.css";
 @source "./";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 @theme inline {
   --color-background: var(--background);
@@ -21,7 +22,9 @@
 }
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
+  --overlay: oklch(0.16 0.01 65 / 32%);
+  --screen-background: oklch(0.17 0.008 65);
   --background: oklch(0.985 0.008 80);
   --foreground: oklch(0.28 0.018 69);
   --card: oklch(0.995 0.005 80);
@@ -42,24 +45,24 @@
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: oklch(0.19 0.006 60);
-    --foreground: oklch(0.91 0.016 77);
-    --card: oklch(0.232 0.010 66);
-    --primary: oklch(0.78 0.073 65);
-    --primary-foreground: oklch(0.23 0.034 59);
-    --secondary: oklch(0.258 0.013 65);
-    --accent: oklch(0.306 0.019 65);
-    --muted-foreground: oklch(0.72 0.021 71);
-    --destructive: oklch(0.75 0.105 39);
-    --border: oklch(0.310 0.014 65);
-    --input: oklch(0.375 0.020 66);
-    --dot-sidebar: oklch(0.217 0.008 65);
-    --dot-user: oklch(0.312 0.030 66);
-    --dot-glow: oklch(0.74 0.088 63);
-    --dot-connected: oklch(0.7 0.09 143);
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --overlay: oklch(0.12 0.008 65 / 63%);
+  --background: oklch(0.19 0.006 60);
+  --foreground: oklch(0.91 0.016 77);
+  --card: oklch(0.232 0.010 66);
+  --primary: oklch(0.78 0.073 65);
+  --primary-foreground: oklch(0.23 0.034 59);
+  --secondary: oklch(0.258 0.013 65);
+  --accent: oklch(0.306 0.019 65);
+  --muted-foreground: oklch(0.72 0.021 71);
+  --destructive: oklch(0.75 0.105 39);
+  --border: oklch(0.310 0.014 65);
+  --input: oklch(0.375 0.020 66);
+  --dot-sidebar: oklch(0.217 0.008 65);
+  --dot-user: oklch(0.312 0.030 66);
+  --dot-glow: oklch(0.74 0.088 63);
+  --dot-connected: oklch(0.7 0.09 143);
 }
 
 body {
@@ -77,11 +80,6 @@ button:not(:disabled) {
   padding-bottom: max(0.85rem, env(safe-area-inset-bottom));
   padding-left: env(safe-area-inset-left);
   padding-right: env(safe-area-inset-right);
-}
-
-.dot-sidebar {
-  background: var(--dot-sidebar);
-  box-shadow: 0 calc(-1 * env(safe-area-inset-top)) var(--dot-sidebar), 0 2rem var(--dot-sidebar);
 }
 
 .dot-header {
@@ -133,6 +131,7 @@ button:not(:disabled) {
 
 .dot-scroll {
   overscroll-behavior: contain;
+  overflow-anchor: none;
 }
 
 .dot-column {
@@ -242,7 +241,7 @@ button:not(:disabled) {
 }
 
 .dot-drawer::backdrop {
-  background: oklch(0.16 0.01 65 / 26%);
+  background: var(--overlay);
 }
 
 .dot-field {
@@ -267,8 +266,4 @@ button:not(:disabled) {
     animation: none;
   }
 
-  .dot-shell .dot-shimmer {
-    background-image: none !important;
-    color: var(--muted-foreground);
-  }
 }

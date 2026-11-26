@@ -1,7 +1,10 @@
 import { nativeCredentials } from './native/credentials.ts'
 
 export type Connection = { serverUrl: string; bearerToken: string }
-export type Preferences = Connection & { activeSessionId: string | null; sidebarCollapsed: boolean }
+export { gatewayOrigin } from './gateway-origin.ts'
+
+export type Theme = 'light' | 'dark' | 'system'
+export type Preferences = Connection & { railExpanded: boolean; theme: Theme }
 
 const storageKey = 'hachimi.preferences'
 export const credentialStore = nativeCredentials()
@@ -14,7 +17,7 @@ function defaultConnection(): Connection {
 }
 
 export function loadPreferences(): Preferences {
-  const defaults = { ...defaultConnection(), activeSessionId: null, sidebarCollapsed: false }
+  const defaults: Preferences = { ...defaultConnection(), railExpanded: false, theme: 'system' }
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(storageKey) ?? 'null')
     if (!stored || typeof stored !== 'object') return defaults
@@ -22,8 +25,8 @@ export function loadPreferences(): Preferences {
       serverUrl: 'serverUrl' in stored && typeof stored.serverUrl === 'string' ? stored.serverUrl : defaults.serverUrl,
       bearerToken: !credentialStore && 'bearerToken' in stored && typeof stored.bearerToken === 'string'
         ? stored.bearerToken : defaults.bearerToken,
-      activeSessionId: 'activeSessionId' in stored && typeof stored.activeSessionId === 'string' ? stored.activeSessionId : null,
-      sidebarCollapsed: 'sidebarCollapsed' in stored && stored.sidebarCollapsed === true,
+      railExpanded: 'railExpanded' in stored && stored.railExpanded === true,
+      theme: 'theme' in stored && (stored.theme === 'light' || stored.theme === 'dark') ? stored.theme : 'system',
     }
   } catch {
     return defaults
@@ -37,11 +40,4 @@ export function savePreferences(preferences: Preferences) {
     return false
   }
   return true
-}
-
-export function gatewayOrigin(serverUrl: string) {
-  const url = new URL(serverUrl.trim() || location.origin)
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password
-    || url.pathname !== '/' || url.search || url.hash) throw new Error('请输入网关的 HTTP 或 HTTPS 地址')
-  return url.origin
 }

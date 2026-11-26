@@ -1,18 +1,27 @@
-import type { PermissionDecision } from '@hachimi/protocol'
+import type { ContentBlock } from '@agentclientprotocol/sdk'
+import type { PermissionDecision, SessionConfigPatch } from '@hachimi/protocol'
 import type { ToolPermission } from './event-collapser.ts'
 import type { AcpSessionUpdate } from './session-updates.ts'
+import type { NegotiatedConfig } from './session-config.ts'
 
 export type AgentTurn = {
   sessionId: string
   text: string
   transient?: boolean
+  isolated?: boolean
+  cwd?: string
+  blocks?: ContentBlock[]
+  config?: SessionConfigPatch
+  onNegotiated?: (config: NegotiatedConfig) => void
+  onDrainingUpdate?: (update: AcpSessionUpdate) => void
+  onIsolated?: (quiescence: Promise<unknown>) => void
+  onUpdate: (update: AcpSessionUpdate) => void | Promise<void>
   onProviderError?: (status: number) => void
   signal: AbortSignal
-  onUpdate: (update: AcpSessionUpdate) => void
   onPermission: (request: ToolPermission, signal: AbortSignal) => Promise<PermissionDecision>
 }
 
 export interface AgentExecutor {
-  execute(turn: AgentTurn): Promise<'completed' | 'cancelled' | 'failed'>
+  execute(turn: AgentTurn): Promise<'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'>
   close(): Promise<void>
 }

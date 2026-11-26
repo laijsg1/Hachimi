@@ -1,0 +1,75 @@
+CREATE TABLE sessions (
+      id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX sessions_changed ON sessions(updated_at_ms DESC, id);
+    CREATE TABLE turns (
+      id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
+      user_message_id TEXT NOT NULL REFERENCES messages(id) DEFERRABLE INITIALLY DEFERRED,
+      execution_status TEXT NOT NULL CHECK (execution_status IN ('running','completed','cancelled','failed','interrupted')),
+      run_epoch TEXT NOT NULL, started_at_ms INTEGER NOT NULL, ended_at_ms INTEGER, reason TEXT,
+      CHECK ((execution_status = 'running' AND ended_at_ms IS NULL) OR
+             (execution_status <> 'running' AND ended_at_ms IS NOT NULL AND ended_at_ms >= started_at_ms))
+    ) STRICT;
+    CREATE INDEX turns_session ON turns(session_id);
+    CREATE UNIQUE INDEX turns_running ON turns(session_id) WHERE execution_status = 'running';
+    CREATE TABLE messages (
+      id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
+      turn_id TEXT REFERENCES turns(id), seq INTEGER NOT NULL CHECK (seq > 0), local_id TEXT,
+      role TEXT NOT NULL CHECK (role IN ('user','assistant','system')), text TEXT NOT NULL,
+      attachments TEXT NOT NULL DEFAULT '[]', created_at_ms INTEGER NOT NULL,
+      UNIQUE(session_id, seq), UNIQUE(session_id, local_id)
+    ) STRICT;
+    CREATE TABLE permission_requests (
+      id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), turn_id TEXT NOT NULL REFERENCES turns(id),
+      tool_call_id TEXT NOT NULL, action TEXT, target_summary TEXT, options TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('pending','approved','rejected','cancelled','expired','interrupted')),
+      created_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > created_at_ms),
+      run_epoch TEXT NOT NULL, resolved_at_ms INTEGER, selected_option_id TEXT
+    ) STRICT;
+    CREATE INDEX permission_pending ON permission_requests(session_id, expires_at_ms) WHERE status = 'pending';
+    CREATE INDEX permission_turn ON permission_requests(turn_id) WHERE status = 'pending';
+    CREATE TABLE cron_jobs (
+      id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), expression TEXT NOT NULL,
+      time_zone TEXT NOT NULL, message TEXT NOT NULL, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+      created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, next_run_at_ms INTEGER
+    ) STRICT;
+    CREATE TABLE cron_runs (
+      id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES cron_jobs(id), scheduled_at_ms INTEGER NOT NULL,
+      message_id TEXT REFERENCES messages(id), created_at_ms INTEGER NOT NULL, UNIQUE(job_id, scheduled_at_ms)
+    ) STRICT;
+    CREATE TABLE push_tokens (
+      token TEXT PRIMARY KEY, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE delivery_outbox (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('permission','scheduled_reminder','done','heartbeat')),
+      session_id TEXT NOT NULL REFERENCES sessions(id), dedupe_key TEXT NOT NULL, payload TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','delivered','skipped','failed')),
+      attempts INTEGER NOT NULL DEFAULT 0, created_at_ms INTEGER NOT NULL, delivered_at_ms INTEGER,
+      UNIQUE(kind, dedupe_key)
+    ) STRICT;
+    CREATE TABLE kv_state (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+    PRAGMA user_version = 1;
+  
+
+    ALTER TABLE messages ADD COLUMN kind TEXT CHECK (kind IN ('scheduled_reminder'));
+    UPDATE messages SET kind = 'scheduled_reminder'
+      WHERE role = 'assistant' AND id IN (SELECT message_id FROM cron_runs WHERE message_id IS NOT NULL);
+    ALTER TABLE cron_jobs ADD COLUMN deleted_at_ms INTEGER;
+    CREATE INDEX cron_jobs_due ON cron_jobs(next_run_at_ms) WHERE enabled = 1 AND deleted_at_ms IS NULL;
+
+    ALTER TABLE delivery_outbox RENAME TO delivery_outbox_v1;
+    CREATE TABLE delivery_outbox (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('permission','scheduled_reminder','done','heartbeat')),
+      session_id TEXT NOT NULL REFERENCES sessions(id), dedupe_key TEXT NOT NULL, payload TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sending','delivered','skipped','failed','unknown')),
+      attempts INTEGER NOT NULL DEFAULT 0, created_at_ms INTEGER NOT NULL, delivered_at_ms INTEGER,
+      next_attempt_at_ms INTEGER NOT NULL, outcome TEXT, token_receipts TEXT NOT NULL DEFAULT '{}',
+      UNIQUE(kind, dedupe_key)
+    ) STRICT;
+    INSERT INTO delivery_outbox(id, kind, session_id, dedupe_key, payload, status, attempts, created_at_ms,
+      delivered_at_ms, next_attempt_at_ms)
+    SELECT id, kind, session_id, dedupe_key, payload, status, attempts, created_at_ms, delivered_at_ms, created_at_ms
+    FROM delivery_outbox_v1;
+    DROP TABLE delivery_outbox_v1;
+    CREATE INDEX delivery_outbox_ready ON delivery_outbox(next_attempt_at_ms) WHERE status = 'pending';
+    PRAGMA user_version = 2;

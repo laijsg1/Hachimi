@@ -1,0 +1,111 @@
+import { useEffect, useRef, useState } from 'react'
+import type { Attachment } from '@hachimi/protocol'
+import { GatewayError } from './gateway-api.ts'
+import { conversationActions } from './use-conversation.ts'
+
+type Slot = { id: string; file: File; attachment?: Attachment; error?: string }
+const maxAttachments = 3
+const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+
+function uploadError(error: unknown) {
+  if (error instanceof GatewayError) {
+    if (error.status === 413) return '文件大小或图片尺寸超限'
+    if (error.status === 415) return '请选择受支持的图片或 UTF-8 文本'
+    if (error.status === 429 || error.status === 507) return '附件上传额度已满，请稍后重试'
+  }
+  return '上传失败，请移除此文件后重试'
+}
+
+export function useAttachmentDraft(version: number) {
+  const [slots, setSlots] = useState<Slot[]>([])
+  const current = useRef(new Map<string, { slot: Slot; request: AbortController }>())
+  const [error, setError] = useState('')
+  const refresh = () => setSlots([...current.current.values()].map(({ slot }) => slot))
+
+  useEffect(() => {
+    const items = current.current
+    return () => {
+      for (const { request } of items.values()) request.abort()
+      items.clear()
+    }
+  }, [version])
+
+  function remove(id: string) {
+    current.current.get(id)?.request.abort()
+    current.current.delete(id)
+    setError('')
+    refresh()
+  }
+
+  function add(files: readonly File[]) {
+    if (!files.length) return
+    const remaining = maxAttachments - current.current.size
+    setError(files.length > remaining ? '每条消息最多添加 3 个附件' : '')
+    for (const file of files.slice(0, remaining)) {
+      const id = crypto.randomUUID()
+      const request = new AbortController()
+      const item: { slot: Slot; request: AbortController } = { slot: { id, file }, request }
+      current.current.set(id, item)
+      if (file.size > (imageTypes.has(file.type) ? 3 * 1024 * 1024 : 256 * 1024)) {
+        item.slot = { id, file, error: '文件大小超限' }
+        continue
+      }
+      void Promise.resolve().then(() => conversationActions.upload(version, file, request.signal)).then((attachment) => {
+        if (request.signal.aborted) return
+        item.slot = { id, file, attachment }
+        refresh()
+      }).catch((failure: unknown) => {
+        if (request.signal.aborted) return
+        item.slot = { id, file, error: uploadError(failure) }
+        refresh()
+      })
+    }
+    refresh()
+  }
+
+  return { slots, add, remove, error }
+}
+
+export function useLocalPreview(file: File) {
+  const [url, setUrl] = useState('')
+  useEffect(() => {
+    if (!imageTypes.has(file.type)) return
+    const value = URL.createObjectURL(file)
+    setUrl(value)
+    return () => URL.revokeObjectURL(value)
+  }, [file])
+  return url
+}
+
+export function useAttachmentPreview(version: number, attachment: Attachment) {
+  const host = useRef<HTMLDivElement>(null)
+  const [visible, setVisible] = useState(false)
+  const [preview, setPreview] = useState<{ url: string; path: string; version: number } | null>(null)
+  const { mediaType, url: path } = attachment
+
+  useEffect(() => {
+    if (!host.current || !imageTypes.has(mediaType)) return
+    const observer = new IntersectionObserver(([entry]) => setVisible(Boolean(entry?.isIntersecting)), { rootMargin: '160px' })
+    observer.observe(host.current)
+    return () => observer.disconnect()
+  }, [mediaType])
+
+  useEffect(() => {
+    if (!visible) return
+    const controller = new AbortController()
+    let url: string | undefined
+    void Promise.resolve().then(() => conversationActions.attachment(version, path, controller.signal)).then((blob) => {
+      if (controller.signal.aborted) return
+      if (!imageTypes.has(blob.type)) return
+      url = URL.createObjectURL(blob)
+      setPreview({ url, path, version })
+    }).catch(() => undefined)
+    return () => {
+      controller.abort()
+      if (url) URL.revokeObjectURL(url)
+      setPreview(null)
+    }
+  }, [visible, version, path])
+
+  return { host, url: visible && preview?.path === path && preview.version === version ? preview.url : '' }
+}

@@ -1,4 +1,6 @@
+import { dirname, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { projectMessageV1 } from '@hachimi/protocol'
 import type { PermissionDecision } from '@hachimi/protocol'
 import { waitForExecutor } from '../acp/executor-socket.ts'
 import { AgyAcpExecutor } from '../acp/agy-acp-executor.ts'
@@ -11,7 +13,8 @@ import { claimGateway, getWorkerPaths, registerWorker, unregisterWorker } from '
 import { createSession, getSession, getSnapshot, listMessages, listSessions } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
 import { sweepStaleEpoch } from '../db/turns.ts'
-import { assembleContext } from '../proactive/context-assembler.ts'
+import { recoverPrimaryTasks } from '../db/steering.ts'
+import { initializePrimary, memoryRevision } from '../db/workbench-state.ts'
 import { heartbeatFromEnvironment } from '../proactive/heartbeat-config.ts'
 import type { HeartbeatOptions } from '../proactive/heartbeat.ts'
 import { apnsFromEnvironment } from '../push/apns-config.ts'
@@ -25,6 +28,15 @@ import { gatewayProactivity } from './gateway-proactivity.ts'
 import { createGatewayGates } from './gateway-gates.ts'
 import { createPermissionCoordinator } from './permission-coordinator.ts'
 import { createTurnOrchestrator } from './turn-orchestrator.ts'
+import { createPrimaryOrchestrator } from './primary-orchestrator.ts'
+import { createWorkbench } from './workbench.ts'
+import { createAttachmentStore } from './attachments.ts'
+import { memoryContext, migrateWorkspaceMemory } from './memory-migration.ts'
+import type { RouterModel } from './router-channel.ts'
+import { socketRouterModel } from './router-model-socket.ts'
+import { fakeRouterModel } from './router-channel.ts'
+import { createMemoryBudget } from './memory-budget.ts'
+import type { MemorySample } from './memory-budget.ts'
 
 type GatewayOptions = {
   path: string
@@ -38,6 +50,17 @@ type GatewayOptions = {
   remindersEnabled?: boolean
   interactiveEnabled?: boolean
   desktop?: ReturnType<typeof desktopTarget>
+  dataDir?: string
+  attachmentsVerified?: boolean
+  workerSocket?: string
+  desktopWorkerSocket?: string
+  routerSocket?: string
+  workerSlots?: number
+  isolated?: boolean
+  routerEnabled?: boolean
+  routerModel?: RouterModel
+  memoryProbe?: () => MemorySample
+  uploadQuota?: number
 }
 
 function isProcessRunning(pid: number) {
@@ -56,14 +79,20 @@ export async function createGateway(options: GatewayOptions) {
   const db = openDatabase(options.path)
   let releaseGateway: (() => void) | undefined
   const runEpoch = randomUUID()
+  const workspace = resolve(options.launch.cwd)
+  let primarySessionId: string
   try {
     releaseGateway = claimGateway(db, process.pid, isProcessRunning)
     await Promise.all(getWorkerPaths(db).map(async (path) => {
       await waitForWorkerExit(path)
       unregisterWorker(db, path)
     }))
-    if (options.launch.executorSocket) await waitForExecutor(options.launch.executorSocket)
+    await Promise.all([options.launch.executorSocket, options.workerSocket, options.desktopWorkerSocket]
+      .flatMap((path) => path ? [waitForExecutor(path)] : []))
+    primarySessionId = initializePrimary(db, Date.now())
+    await migrateWorkspaceMemory(db, workspace)
     sweepStaleEpoch(db, runEpoch, Date.now())
+    recoverPrimaryTasks(db, Date.now(), runEpoch)
     sweepSendingDeliveries(db)
   } catch (error) {
     releaseGateway?.()
@@ -74,22 +103,51 @@ export async function createGateway(options: GatewayOptions) {
   const shutdown = new AbortController()
   const events = createGatewayEvents()
   const gate = createGatewayGates(options.gateDir)
-  const workspace = options.launch.cwd
   const outbox = createOutboxWorker(db, options.apns, events.hasActiveApp)
   const executor = new AgyAcpExecutor(options.launch, (path) => registerWorker(db, path), (path) => unregisterWorker(db, path),
     async () => [
-      ...await assembleContext(workspace),
+      ...await memoryContext(db, workspace, memoryRevision(db)),
       { name: 'reports', text: '若任务产出报告，请保存到工作区 reports/ 下的单层文件（.md、.txt、.json、.png），并在答复中使用 [报告](reports/文件名.md) 引用。路径中的空格请编码为 %20。' },
     ])
+  const register = (path: string) => registerWorker(db, path)
+  const unregister = (path: string) => unregisterWorker(db, path)
+  const fake = Boolean(options.launch.fakeAgy)
+  const routingExecutor = options.routerEnabled && fake ? new AgyAcpExecutor({
+    ...options.launch, executorSocket: undefined,
+  }, register, unregister) : undefined
+  const scopedExecutor = options.workerSocket ? new AgyAcpExecutor({
+    ...options.launch, executorSocket: options.workerSocket,
+  }, register, unregister) : undefined
+  const desktopExecutor = options.desktopWorkerSocket ? new AgyAcpExecutor({
+    ...options.launch, executorSocket: options.desktopWorkerSocket,
+  }, register, unregister) : undefined
+  const routerModel = options.routerModel ?? (routingExecutor && fakeRouterModel(routingExecutor))
+    ?? (options.routerSocket ? socketRouterModel(options.routerSocket) : undefined)
+  const attachments = createAttachmentStore(db, resolve(options.dataDir ?? dirname(options.path)), options.uploadQuota)
+  const testMemory: MemorySample = { hostMemAvailable: 16 * 1024 ** 3, cgroupAvailable: Infinity }
+  const budget = createMemoryBudget({ maxPhysicalWorkerSlots: options.workerSlots,
+    probe: options.memoryProbe ?? (options.isolated || fake ? () => testMemory : undefined),
+  })
+  let permissionChanged: ((id: string) => void) | undefined
   const permissions = createPermissionCoordinator(db, runEpoch, events, gate, shutdown.signal,
-    options.permissionLifetimeMs ?? 3_600_000, outbox.wake)
+    options.permissionLifetimeMs ?? 3_600_000, outbox.wake, (permission) => permissionChanged?.(permission.turnId))
   const turns = createTurnOrchestrator({
-    db, executor, desktop, events, gate, permissions, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
+    db, executor, desktop, events, gate, permissions, budget, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
+  })
+  const primary = createPrimaryOrchestrator({
+    db, sessionId: primarySessionId, epoch: runEpoch, events, permissions, shutdown: shutdown.signal, desktop, workspace,
+    attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled: fake || Boolean(scopedExecutor),
+    budget, fake, desktopExecutor, permissionLifetimeMs: options.permissionLifetimeMs, wakeOutbox: outbox.wake,
+  })
+  permissionChanged = primary.permissionChanged
+  const workbench = createWorkbench({
+    db, sessionId: primarySessionId, epoch: runEpoch, events, attachments, primary,
+    attachmentsEnabled: fake || Boolean(scopedExecutor && options.attachmentsVerified), desktopEnabled: Boolean(desktop),
   })
   let proactive: ReturnType<typeof gatewayProactivity>
   try {
     proactive = gatewayProactivity(db, events, executor, turns.defer, outbox.wake, shutdown.signal,
-      options.remindersEnabled ?? true, options.heartbeat, options.resetHeartbeat ?? false)
+      options.remindersEnabled ?? true, options.heartbeat, options.resetHeartbeat ?? false, primarySessionId)
     outbox.wake()
   } catch (error) {
     releaseGateway()
@@ -98,10 +156,15 @@ export async function createGateway(options: GatewayOptions) {
   }
 
   return {
-    auth, desktop,
+    auth, desktop, workbench,
     interactiveEnabled: options.interactiveEnabled ?? true,
     reminders: proactive.reminders,
-    report(name: string) { return readReport(workspace, name) },
+    async report(name: string) {
+      const sealed = /^sealed-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/u.exec(name)?.[1]
+      if (!sealed) return readReport(workspace, name)
+      const stored = await attachments.read(sealed)
+      if (stored?.file.origin === 'report') return { bytes: stored.bytes, mediaType: stored.file.mediaType, fileName: stored.file.name }
+    },
     subscribe: events.subscribe,
     listSessions(changedSince: number) { return listSessions(db, changedSince) },
     createSession(title: string) {
@@ -113,8 +176,12 @@ export async function createGateway(options: GatewayOptions) {
     messages(sessionId: string, page: MessagePage) {
       if (getSession(db, sessionId)) return listMessages(db, sessionId, page)
     },
-    postMessage: turns.post,
+    async postMessage(sessionId: string, localId: string, text: string) {
+      return sessionId === primarySessionId && (fake || scopedExecutor) ? projectMessageV1(workbench.post({ localId, text }).message)
+        : turns.post(sessionId, localId, text)
+    },
     cancel(sessionId: string) {
+      if (sessionId === primarySessionId) return { result: 'primary' } as const
       if (!getSession(db, sessionId)) return { result: 'missing' } as const
       const turnId = turns.cancel(sessionId)
       return turnId ? { result: 'cancelled', turnId } as const : { result: 'idle' } as const
@@ -127,7 +194,7 @@ export async function createGateway(options: GatewayOptions) {
       shutdown.abort()
       permissions.close()
       try {
-        const results = await Promise.allSettled([proactive.close(), outbox.close(), executor.close()])
+        const results = await Promise.allSettled([proactive.close(), outbox.close(), executor.close(), routingExecutor?.close(), scopedExecutor?.close(), desktopExecutor?.close(), primary.close()])
         const failure = results.find((result) => result.status === 'rejected')
         if (failure) throw failure.reason
       } finally {
@@ -152,6 +219,15 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     return value === 'true'
   }
   const lifetime = Number(env.HACHIMI_TEST_PERMISSION_TTL_MS)
+  const slots = Number(env.HACHIMI_MAX_WORKER_SLOTS ?? 1)
+  if (!Number.isSafeInteger(slots) || slots < 1) throw new Error('Worker 槽位数无效')
+  const desktopWorkerSocket = enabled(env.HACHIMI_WORKBENCH_DESKTOP_VERIFIED ?? 'false')
+    && env.HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET !== env.HACHIMI_EXECUTOR_SOCKET
+    && env.HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET !== env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET
+    ? env.HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET : undefined
+  const workerVerified = enabled(env.HACHIMI_WORKBENCH_WORKER_VERIFIED ?? 'false')
+  const routerEnabled = enabled(env.HACHIMI_ROUTER_MODEL_COORDINATION ?? 'false')
+  const multislotVerified = enabled(env.HACHIMI_WORKBENCH_MULTISLOT_VERIFIED ?? 'false')
   return {
     apns: apnsFromEnvironment(env, isolated),
     heartbeat: heartbeatFromEnvironment(env, workspace, isolated),
@@ -159,6 +235,20 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     desktop: enabled(env.HACHIMI_DESKTOP_ENABLED ?? 'false') ? desktopTarget(env.HACHIMI_VNC_TARGET ?? '127.0.0.1:5901') : undefined,
     remindersEnabled: enabled(env.HACHIMI_REMINDERS_ENABLED),
     interactiveEnabled: enabled(env.HACHIMI_INTERACTIVE_ENABLED),
+    isolated,
+    ...(isolated && env.HACHIMI_TEST_WORKER_MEMORY_BYTES && {
+      memoryProbe: () => ({ hostMemAvailable: Number(env.HACHIMI_TEST_WORKER_MEMORY_BYTES), cgroupAvailable: Infinity }),
+    }),
+    uploadQuota: isolated && env.HACHIMI_TEST_UPLOAD_QUOTA_BYTES ? Number(env.HACHIMI_TEST_UPLOAD_QUOTA_BYTES) : undefined,
+    dataDir: env.HACHIMI_DATA_DIR,
+    workerSlots: isolated || multislotVerified ? slots : 1,
+    attachmentsVerified: enabled(env.HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED ?? 'false'),
+    routerEnabled,
+    desktopWorkerSocket,
+    workerSocket: workerVerified && env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET !== env.HACHIMI_EXECUTOR_SOCKET
+      ? env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET : undefined,
+    routerSocket: routerEnabled && env.HACHIMI_ROUTER_MODEL_SOCKET !== env.HACHIMI_EXECUTOR_SOCKET
+      && env.HACHIMI_ROUTER_MODEL_SOCKET !== env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET ? env.HACHIMI_ROUTER_MODEL_SOCKET : undefined,
     path: env.HACHIMI_DATABASE ?? 'hachimi.sqlite',
     token: env.HACHIMI_AUTH_TOKEN ?? '',
     gateDir: env.HACHIMI_TEST_GATE_DIR,

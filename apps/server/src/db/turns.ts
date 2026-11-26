@@ -19,7 +19,7 @@ export function beginTurnWithUserMessage(db: DatabaseSync, input: BeginTurn) {
     const turnId = randomUUID()
     const messageId = randomUUID()
     const row = db.prepare(`
-      INSERT INTO turns VALUES (?, ?, ?, 'running', ?, ?, NULL, NULL) RETURNING *
+      INSERT INTO turns (id, session_id, user_message_id, execution_status, run_epoch, started_at_ms, ended_at_ms, reason) VALUES (?, ?, ?, 'running', ?, ?, NULL, NULL) RETURNING *
     `).get(turnId, sessionId, messageId, runEpoch, now)
     if (!row) throw new Error('任务写入失败')
     const message = insertMessage(db, {
@@ -68,7 +68,7 @@ export function sweepStaleEpoch(db: DatabaseSync, runEpoch: string, now: number)
     const permissions = interruptOldPermissions(db, runEpoch, now)
     const turns = db.prepare(`
       UPDATE turns SET execution_status = 'interrupted', ended_at_ms = max(started_at_ms, ?), reason = ?
-      WHERE run_epoch <> ? AND execution_status = 'running' RETURNING *
+      WHERE run_epoch <> ? AND execution_status = 'running' AND source = 'user' RETURNING *
     `).all(now, interruptedReason, runEpoch).map(turnFrom)
     for (const turn of turns) touchSession(db, turn.sessionId, now)
     return { turns, permissions }

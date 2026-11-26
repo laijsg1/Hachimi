@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import fc from 'fast-check'
-import { SyncCursor } from '../src/framework/sync/sync-cursor.ts'
+import { residentMessageLimit, SyncCursor } from '../src/framework/sync/sync-cursor.ts'
+import { gatewayOrigin } from '../src/framework/gateway-origin.ts'
+import { createGatewayApi } from '../src/framework/sync/gateway-api.ts'
 
 const operation = fc.oneof(
   fc.record({ type: fc.constant('post'), index: fc.nat(100) }),
@@ -64,5 +66,71 @@ describe('session sync cursor', () => {
       expect(cursor.receive('delta', response)).toEqual({ advanced: true, gap: true })
       expect(cursor.syncedSeq).toBe(prefix + 1)
     }))
+  })
+})
+
+describe('workbench cursor', () => {
+  const page = (first: number, last: number) => Array.from({ length: last - first + 1 }, (_, index) => ({ seq: first + index }))
+
+  it('keeps pagination and forward synchronization independent while dropping distant messages', () => {
+    const cursor = new SyncCursor<{ seq: number }>()
+    cursor.bootstrap(page(951, 1000), 1000, 951)
+    cursor.prepend(page(901, 950))
+    expect([cursor.oldestLoadedSeq, cursor.syncedSeq]).toEqual([901, 1000])
+    expect(cursor.receive('post', [{ seq: 1002 }]).advanced).toBe(false)
+    expect(cursor.receive('push', [{ seq: 1002 }]).gap).toBe(true)
+    cursor.prepend(page(751, 900))
+    expect(cursor.messages).toEqual(page(751, 950))
+    expect(cursor.viewingHistory).toBe(true)
+    cursor.receive('delta', page(1001, 1030))
+    expect([cursor.oldestLoadedSeq, cursor.syncedSeq]).toEqual([751, 1030])
+    expect(cursor.messages).toHaveLength(residentMessageLimit)
+    cursor.showLatest(page(981, 1030))
+    expect([cursor.oldestLoadedSeq, cursor.syncedSeq]).toEqual([981, 1030])
+    expect(cursor.viewingHistory).toBe(false)
+  })
+
+  it('opens 100,000 messages with a single tail request and caps all subsequent paging and forward appends', () => {
+    const cursor = new SyncCursor<{ seq: number }>()
+    const tail = vi.fn(() => page(99951, 100000))
+    const before = vi.fn((seq: number) => page(seq - 50, seq - 1))
+    const after = vi.fn((seq: number) => page(seq + 1, seq + 100))
+    cursor.bootstrap(tail(), 100000, 99951)
+    expect(tail).toHaveBeenCalledOnce()
+    expect(before).not.toHaveBeenCalled()
+    expect(after).not.toHaveBeenCalled()
+    for (let request = 0; request < 8; request++) {
+      cursor.prepend(before(cursor.oldestLoadedSeq))
+      expect(cursor.messages.length).toBeLessThanOrEqual(residentMessageLimit)
+    }
+    expect(before).toHaveBeenCalledTimes(8)
+    expect(cursor.syncedSeq).toBe(100000)
+    cursor.receive('delta', after(cursor.syncedSeq))
+    expect(cursor.syncedSeq).toBe(100100)
+    expect(cursor.oldestLoadedSeq).toBe(99551)
+    cursor.showLatest(before(cursor.syncedSeq + 1))
+    for (let request = 0; request < 1000; request++) {
+      cursor.receive('delta', after(cursor.syncedSeq))
+      expect(cursor.messages.length).toBeLessThanOrEqual(residentMessageLimit)
+    }
+    expect(after).toHaveBeenCalledTimes(1001)
+    expect(cursor.messages).toEqual(page(199901, 200100))
+  })
+
+  it('rejects remote plain HTTP before a Bearer request can be made', () => {
+    const transport = vi.spyOn(globalThis, 'fetch')
+    const signal = new AbortController().signal
+    try {
+      for (const origin of ['http://example.test', 'http://192.168.1.5', 'http://localhost.example.test', 'http://[fd00::1]']) {
+        expect(() => createGatewayApi(origin, 'synthetic-token', signal)).toThrow('远程网关必须使用 HTTPS')
+      }
+      expect(transport).not.toHaveBeenCalled()
+    } finally { transport.mockRestore() }
+
+    expect(gatewayOrigin('', 'https://gateway.example.test')).toBe('https://gateway.example.test')
+    expect(() => gatewayOrigin('', 'http://gateway.example.test')).toThrow('远程网关必须使用 HTTPS')
+    for (const origin of ['http://127.0.0.1:8787', 'http://localhost:8787', 'http://[::1]:8787', 'https://example.test']) {
+      expect(gatewayOrigin(origin)).toBe(origin)
+    }
   })
 })

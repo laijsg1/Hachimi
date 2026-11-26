@@ -40,6 +40,10 @@ export type IsolatedServerOptions = {
   gateDir?: string
   fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir?: string }
   permissionLifetimeMs?: number
+  workerSlots?: number
+  workerMemoryBytes?: number
+  routerEnabled?: boolean
+  uploadQuotaBytes?: number
   heartbeat?: { intervalMs: number; activeHours?: string; dailyLimit?: number }
   onOutput?: (chunk: string) => void
 }
@@ -61,6 +65,10 @@ export async function startIsolatedServer(
       HACHIMI_DATABASE: isolation.database,
       HACHIMI_AGY: isolation.executable,
       HACHIMI_AUTH_TOKEN: authToken,
+      HACHIMI_MAX_WORKER_SLOTS: options.workerSlots?.toString(),
+      HACHIMI_TEST_WORKER_MEMORY_BYTES: options.workerMemoryBytes?.toString(),
+      HACHIMI_TEST_UPLOAD_QUOTA_BYTES: options.uploadQuotaBytes?.toString(),
+      HACHIMI_ROUTER_MODEL_COORDINATION: options.routerEnabled?.toString(),
       HACHIMI_TEST_GATE_DIR: options.gateDir,
       HACHIMI_TEST_PERMISSION_TTL_MS: options.permissionLifetimeMs?.toString(),
       FAKE_AGY_SCENARIO: options.fakeAgy?.scenarioPath,

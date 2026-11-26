@@ -13,14 +13,17 @@ const directoryFlags = fileFlags | constants.O_DIRECTORY
 const sameFile = (left: Stats, right: Stats) => left.dev === right.dev && left.ino === right.ino
 const descriptorPath = (fd: number, fallback: string) => process.platform === 'linux' ? '/proc/self/fd/' + fd : fallback
 
-export async function readWorkspaceFile(workspace: string, directory: 'memory' | 'reports' | null, name: string, limit: number) {
-  if (!isSafeFileName(name)) return
+export async function readWorkspaceFile(workspace: string, directory: 'memory' | 'reports' | null, name: string, limit: number, turnId?: string) {
+  if (!isSafeFileName(name) || (turnId && !isSafeFileName(turnId))) return
   try {
     const rootPath = await realpath(workspace)
     await using root = await open(rootPath, directoryFlags)
-    const parentPath = directory ? join(rootPath, directory) : rootPath
+    const directoryPath = directory ? join(rootPath, directory) : rootPath
     await using nested = directory ? await open(join(descriptorPath(root.fd, rootPath), directory), directoryFlags) : undefined
-    const parent = nested ?? root
+    const base = nested ?? root
+    const parentPath = turnId ? join(directoryPath, turnId) : directoryPath
+    await using turn = turnId ? await open(join(descriptorPath(base.fd, directoryPath), turnId), directoryFlags) : undefined
+    const parent = turn ?? base
     const parentIdentity = await parent.stat()
     const filePath = join(descriptorPath(parent.fd, parentPath), name)
     const canonicalPath = join(parentPath, name)

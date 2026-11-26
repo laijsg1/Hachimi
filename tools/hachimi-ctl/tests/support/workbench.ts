@@ -1,0 +1,112 @@
+import { access, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { WebSocket } from 'ws'
+import { once } from 'node:events'
+import { primaryBootstrapSchema, primaryMessageResponseSchema, primaryTasksResponseSchema, wsFrameSchema, wsFrameV2Schema, wsTicketSchema } from '@hachimi/protocol'
+import { expect } from 'vitest'
+import type { IsolatedServerOptions } from '../../src/isolated-process.ts'
+import { createIsolation, startIsolatedServer } from '../../src/isolated-process.ts'
+
+type Instance = Awaited<ReturnType<typeof startIsolatedServer>>
+
+export async function workbenchFixture() {
+  const isolation = await createIsolation()
+  const scenarioPath = join(isolation.root, 'scenario.json')
+  const dumpPath = join(isolation.root, 'dump.json')
+  const authToken = 'isolated-workbench-token'
+  let instance: Instance | undefined
+  const headers = { authorization: 'Bearer ' + authToken }
+  function url() {
+    if (!instance) throw new Error('fixture not started')
+    return instance.url
+  }
+  const api = (path: string, method = 'GET', body?: unknown) => fetch(url() + '/api/' + path, {
+    method, headers: { ...headers, ...(body !== undefined && { 'content-type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const tasks = async () => primaryTasksResponseSchema.parse(await (await api('primary/tasks?limit=100')).json()).tasks
+  const sockets = new Set<WebSocket>()
+  return {
+    isolation, api, headers, url,
+    async start(scenario?: object, options: IsolatedServerOptions = {}) {
+      if (scenario) await writeFile(scenarioPath, JSON.stringify(scenario))
+      instance = await startIsolatedServer(isolation, 'http://127.0.0.1:9', { authToken, fakeAgy: { scenarioPath, dumpPath }, ...options })
+    },
+    async stop(signal?: 'SIGTERM' | 'SIGKILL') {
+      for (const socket of sockets) socket.terminate()
+      sockets.clear()
+      await instance?.stop(signal)
+      instance = undefined
+    },
+    async close() {
+      await this.stop()
+      await isolation.cleanup()
+    },
+    async bootstrap(query = '') {
+      const response = await api('primary/bootstrap' + query)
+      return primaryBootstrapSchema.parse(await response.json())
+    },
+    async send(localId: string, text?: string, attachmentIds?: string[]) {
+      const response = await api('primary/messages', 'POST', { localId, text, attachmentIds })
+      expect(response.status).toBe(200)
+      const parsed = primaryMessageResponseSchema.parse(await response.json())
+      if (!parsed.turn) throw new Error('router turn missing')
+      return { ...parsed, turn: parsed.turn }
+    },
+    tasks,
+    async workerFor(router: string) {
+      const matches = (await tasks()).filter((task) => task.parentTurnId === router && task.source === 'worker')
+      expect(matches).toHaveLength(1)
+      const [worker] = matches
+      if (!worker) throw new Error('worker missing')
+      return worker
+    },
+    reached(name: string) {
+      return access(join(isolation.gateDir, name + '.reached')).then(() => true, () => false)
+    },
+    release(name: string) {
+      return writeFile(join(isolation.gateDir, name + '.release'), '')
+    },
+    async prompts() {
+      const value = await readFile(dumpPath + '.prompts', 'utf8').catch((error: unknown) => {
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return ''
+        throw error
+      })
+      return value.trim().split('\n').filter(Boolean).map((line) => {
+        const result: { pid: number; sessionId: string; cwd: string } = JSON.parse(line)
+        expect(result).toMatchObject({ pid: expect.any(Number), sessionId: expect.any(String), cwd: expect.any(String) })
+        return result
+      })
+    },
+    effects: () => readFile(dumpPath + '.effects', 'utf8'),
+    async socket(version?: 1 | 2) {
+      const { ticket } = wsTicketSchema.parse(await (await api('ws-ticket', 'POST')).json())
+      const socket = new WebSocket(url().replace(/^http:/u, 'ws:') + '/ws?appState=active&ticket=' + ticket
+        + (version ? '&protocol=' + version : ''))
+      sockets.add(socket)
+      const schema = version === 2 ? wsFrameV2Schema : wsFrameSchema
+      const frames: (typeof schema)['_output'][] = []
+      const invalid: unknown[] = []
+      socket.on('message', (bytes) => {
+        const result = schema.safeParse(JSON.parse(bytes.toString()))
+        if (result.success) frames.push(result.data)
+        else invalid.push(result.error)
+      })
+      await once(socket, 'open')
+      return {
+        frames, invalid,
+        async close() {
+          const closed = once(socket, 'close')
+          socket.close()
+          await closed
+          sockets.delete(socket)
+        },
+      }
+    },
+  }
+}
+
+export const chunk = (text: string) => ({ type: 'update', update: {
+  sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
+} })
+export const gate = (name: string) => ({ type: 'gate', name })

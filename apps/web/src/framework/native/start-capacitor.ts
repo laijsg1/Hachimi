@@ -14,7 +14,7 @@ import { startCapacitorBridge } from './capacitor-bridge.ts'
 export function connectCapacitor(store: {
   subscribe: (listener: () => void) => () => void
   snapshot: () => { preferences: Connection }
-  select: (id: string) => void
+  openPrimary: () => void
 }) {
   if (!Capacitor.isNativePlatform()) return
   const launch = registerPlugin<{ takeLaunchNotification: () => Promise<unknown> }>('HachimiKeychain')
@@ -58,7 +58,7 @@ export function connectCapacitor(store: {
     appState: setNativeAppState,
     wake: wakeNativeConnection,
     keyboard: setNativeKeyboardHeight,
-    route: store.select,
+    route: store.openPrimary,
   })
   let previous: string | undefined
   function update() {

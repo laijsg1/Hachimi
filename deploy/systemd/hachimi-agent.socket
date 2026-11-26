@@ -3,6 +3,7 @@ Description=Hachimi ACP socket
 
 [Socket]
 ListenStream=/run/hachimi-acp/worker.sock
+ListenStream=/run/hachimi-acp/workbench.sock
 SocketUser=hachimi-gw
 SocketGroup=hachimi-gw
 SocketMode=0600

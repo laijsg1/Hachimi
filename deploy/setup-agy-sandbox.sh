@@ -8,11 +8,19 @@ install -m 0644 "$directory/hachimi-agy.apparmor" /etc/apparmor.d/hachimi-agy
 systemctl enable --now apparmor.service
 apparmor_parser --replace /etc/apparmor.d/hachimi-agy
 
+install -d -o root -g hachimi-agent -m 0750 /etc/hachimi/agent/profiles
+install -m 0644 "$directory/hachimi-workbench.md" /etc/hachimi/agent/profiles/hachimi-workbench.md
+
 runuser -u hachimi-agent -- /usr/bin/env HOME=/var/lib/hachimi/agent node --input-type=module <<'JS'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+const profiles = join(process.env.HOME, '.gemini', 'config', 'agents')
+await mkdir(profiles, { recursive: true, mode: 0o700 })
+const profile = join(profiles, 'hachimi-workbench.md')
+await rm(profile, { force: true })
+await symlink('/etc/hachimi/agent/profiles/hachimi-workbench.md', profile)
 const directory = join(process.env.HOME, '.gemini', 'antigravity-cli')
 const path = join(directory, 'settings.json')
 await mkdir(directory, { recursive: true, mode: 0o700 })

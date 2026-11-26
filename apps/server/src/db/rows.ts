@@ -1,4 +1,4 @@
-import { messageSchema, permissionRequestSchema, sessionSchema, turnSchema } from '@hachimi/protocol'
+import { messageV2Schema, permissionRequestSchema, projectMessageV1, projectTurnV1, sessionSchema, turnV2Schema } from '@hachimi/protocol'
 import type { SQLOutputValue } from 'node:sqlite'
 
 type Row = Record<string, SQLOutputValue>
@@ -13,15 +13,26 @@ export function sessionFrom(row: Row) {
 }
 
 export function messageFrom(row: Row) {
-  return messageSchema.parse({
+  return projectMessageV1(messageV2From(row))
+}
+
+export function messageV2From(row: Row) {
+  return messageV2Schema.parse({
     id: row.id, sessionId: row.session_id, turnId: row.turn_id, seq: row.seq, localId: row.local_id,
     role: row.role, ...(row.kind != null && { kind: row.kind }), text: row.text, attachments: json(row.attachments), createdAtMs: row.created_at_ms,
   })
 }
 
 export function turnFrom(row: Row) {
-  return turnSchema.parse({
+  return projectTurnV1(turnV2From(row))
+}
+
+export function turnV2From(row: Row) {
+  return turnV2Schema.parse({
     id: row.id, sessionId: row.session_id, userMessageId: row.user_message_id, executionStatus: row.execution_status,
+    parentTurnId: row.parent_turn_id, dispatchKey: row.dispatch_key, source: row.source, title: row.title,
+    generation: row.generation, inputWatermarkSeq: row.input_watermark_seq, memoryRevision: row.memory_revision,
+    hasPendingApproval: row.has_pending_approval === 1,
     runEpoch: row.run_epoch, startedAtMs: row.started_at_ms, endedAtMs: row.ended_at_ms, reason: row.reason,
   })
 }

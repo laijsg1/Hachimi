@@ -14,12 +14,13 @@ type Pending = {
   permission: PermissionRequest
   settle: (decision: PermissionDecision) => void
   signal: AbortSignal
+  beforeAllow?: () => boolean
 }
 
 const cancelled = { outcome: 'cancelled' } as const
 
 export function createPermissionCoordinator(
-  db: Db, runEpoch: string, events: GatewayEvents, gate: GatewayGate, shutdown: AbortSignal, lifetimeMs: number, wakeOutbox: () => void,
+  db: Db, runEpoch: string, events: GatewayEvents, gate: GatewayGate, shutdown: AbortSignal, lifetimeMs: number, wakeOutbox: () => void, onPublish?: (permission: PermissionRequest) => void,
 ) {
   const waiting = new Map<string, Pending>()
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -35,6 +36,7 @@ export function createPermissionCoordinator(
 
   function publish(permission: PermissionRequest) {
     events.persistent({ type: 'permission.updated', permission })
+    onPublish?.(permission)
   }
 
   function expire() {
@@ -47,18 +49,18 @@ export function createPermissionCoordinator(
 
   return {
     async request(turn: Turn, toolCallId: string, presentation: Pick<PermissionRequest, 'action' | 'targetSummary' | 'options'>,
-      signal: AbortSignal, progress: TurnProgress,
+      signal: AbortSignal, progress: TurnProgress, options?: { lifetimeMs?: number; beforeAllow?: () => boolean },
     ): Promise<PermissionDecision> {
       if (signal.aborted || !toolCallId) return cancelled
       const now = Date.now()
       const permission = createPermissionWithOutbox(db, {
         id: randomUUID(), sessionId: turn.sessionId, turnId: turn.id, toolCallId,
-        ...presentation, status: 'pending', createdAtMs: now, expiresAtMs: now + lifetimeMs, runEpoch,
+        ...presentation, status: 'pending', createdAtMs: now, expiresAtMs: now + (options?.lifetimeMs ?? lifetimeMs), runEpoch,
       })
       if (!permission) return cancelled
       wakeOutbox()
       const result = Promise.withResolvers<PermissionDecision>()
-      const pending = { permission, settle: result.resolve, signal }
+      const pending = { permission, settle: result.resolve, signal, beforeAllow: options?.beforeAllow }
       const abort = addAbortListener(signal, () => {
         if (pending.permission.status === 'pending' && !shutdown.aborted) {
           const resolution = resolvePermissionAtomic(db, permission.id, cancelled, Date.now(), runEpoch)
@@ -99,7 +101,10 @@ export function createPermissionCoordinator(
       scheduleExpiry()
       publish(resolution.permission)
       await gate('decision_before_acp', shutdown)
-      if (!pending.signal.aborted) pending.settle(decision)
+      if (!pending.signal.aborted) {
+        const allowed = resolution.permission.status !== 'approved' || (pending.beforeAllow?.() ?? true)
+        pending.settle(allowed ? decision : cancelled)
+      }
       return resolution
     },
     publish,

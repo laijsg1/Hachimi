@@ -2,9 +2,10 @@ import { once } from 'node:events'
 import { createServer } from 'node:net'
 import type { Socket } from 'node:net'
 import type { LaunchOptions } from './process-launcher.ts'
+import { scopedWorkerInput } from './scoped-executor.ts'
 import { launchAcpProcess } from './process-launcher.ts'
 
-export function createExecutorServer(options: LaunchOptions) {
+export function createExecutorServer(options: LaunchOptions, scoped = false) {
   const sockets = new Set<Socket>()
   let tail = Promise.resolve()
 
@@ -17,13 +18,17 @@ export function createExecutorServer(options: LaunchOptions) {
     if (await Promise.race([disconnected.promise, once(socket, 'readable').then(() => false)])) return
     if (socket.destroyed || socket.readableEnded) return
     const worker = launchAcpProcess(options, true)
+    const input = scoped ? scopedWorkerInput(options.cwd) : undefined
     worker.stdin.on('error', () => socket.destroy())
+    input?.on('error', () => socket.destroy())
     try {
-      socket.pipe(worker.stdin)
+      if (input) socket.pipe(input).pipe(worker.stdin)
+      else socket.pipe(worker.stdin)
       worker.stdout.pipe(socket, { end: false })
       await Promise.race([disconnected.promise, worker.closed])
     } finally {
-      socket.unpipe(worker.stdin)
+      socket.unpipe(input ?? worker.stdin)
+      input?.destroy()
       worker.stdin.destroy()
       worker.stdout.unpipe(socket)
       worker.stdout.resume()

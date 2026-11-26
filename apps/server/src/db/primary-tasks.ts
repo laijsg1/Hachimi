@@ -1,0 +1,151 @@
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import { attachmentIdsSchema } from '@hachimi/protocol'
+import type { Attachment, SessionConfig, TurnSource, TurnV2 } from '@hachimi/protocol'
+import { bindAttachments } from './attachments.ts'
+import { advanceCheckpoint, freezeHistory } from './context-history.ts'
+import { transaction } from './database.ts'
+import { insertOutbox } from './outbox.ts'
+import { cancelPendingForTurn } from './permissions.ts'
+import { turnV2From } from './rows.ts'
+import { insertTimelineMessage, touchSession } from './sessions.ts'
+
+const taskFields = `t.*, EXISTS (
+  SELECT 1 FROM permission_requests p WHERE p.turn_id = t.id AND p.status = 'pending'
+    AND p.run_epoch = t.run_epoch AND p.expires_at_ms > ? AND t.execution_status = 'running'
+) AS has_pending_approval`
+const active = "t.execution_status IN ('queued','running','cancelling')"
+
+export type NewTask = {
+  id?: string
+  sessionId: string
+  userMessageId: string
+  parentTurnId?: string
+  dispatchKey?: string
+  source: TurnSource
+  title: string
+  generation?: number
+  inputWatermarkSeq: number
+  memoryRevision: number
+  runEpoch: string
+  now: number
+}
+
+export function insertTask(db: DatabaseSync, input: NewTask) {
+  const row = db.prepare(`
+    INSERT INTO turns(id, session_id, user_message_id, parent_turn_id, dispatch_key, source, title, execution_status,
+      generation, input_watermark_seq, memory_revision, run_epoch, queued_at_ms, started_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?) RETURNING *
+  `).get(input.id ?? randomUUID(), input.sessionId, input.userMessageId, input.parentTurnId ?? null, input.dispatchKey ?? null,
+    input.source, input.title, input.generation ?? 1, input.inputWatermarkSeq, input.memoryRevision, input.runEpoch, input.now, input.now)
+  if (!row) throw new Error('无法创建任务')
+  return turnV2From(row)
+}
+
+export function findTask(db: DatabaseSync, turnId: string) {
+  const row = db.prepare('SELECT ' + taskFields + ' FROM turns t WHERE id = ?').get(Date.now(), turnId)
+  return row ? turnV2From(row) : undefined
+}
+
+export function listTasks(db: DatabaseSync, sessionId: string, limit: number, offset: number, includeRecent = false, onlyWorkers = false, now = Date.now()) {
+  const sources = onlyWorkers ? "t.source = 'worker'" : "t.source IN ('worker','router','routine','heartbeat')"
+  const filter = 't.session_id = ? AND ' + sources + (includeRecent ? '' : ' AND ' + active)
+  const count = Number(db.prepare('SELECT count(*) AS total FROM turns t WHERE ' + filter).get(sessionId)?.total)
+  const tasks = db.prepare('SELECT ' + taskFields + ' FROM turns t WHERE ' + filter
+    + ' ORDER BY (' + active + ') DESC, queued_at_ms DESC, t.rowid DESC LIMIT ? OFFSET ?')
+    .all(now, sessionId, limit, offset).map(turnV2From)
+  return { tasks, total: count }
+}
+
+export function claimTask(db: DatabaseSync, sessionId: string, source: 'router' | 'worker', epoch: string, now: number) {
+  const row = db.prepare(`
+    UPDATE turns SET execution_status = 'running', run_epoch = ?, started_at_ms = max(queued_at_ms, ?),
+      heartbeat_at_ms = ?
+    WHERE id = (SELECT id FROM turns WHERE session_id = ? AND source = ? AND execution_status = 'queued'
+      ORDER BY queued_at_ms, rowid LIMIT 1) RETURNING *
+  `).get(epoch, now, now, sessionId, source)
+  return row && turnV2From(row)
+}
+
+export function hasQueuedTask(db: DatabaseSync, sessionId: string, source: 'router' | 'worker') {
+  return Boolean(db.prepare("SELECT 1 FROM turns WHERE session_id = ? AND source = ? AND execution_status = 'queued' LIMIT 1")
+    .get(sessionId, source))
+}
+
+export function taskActivity(db: DatabaseSync, task: TurnV2, now: number) {
+  db.prepare("UPDATE turns SET heartbeat_at_ms = ? WHERE id = ? AND generation = ? AND execution_status = 'running'")
+    .run(now, task.id, task.generation)
+}
+
+export function saveTaskUsage(db: DatabaseSync, task: TurnV2, usage: Record<string, number>) {
+  db.prepare("UPDATE turns SET usage = ? WHERE id = ? AND generation = ? AND execution_status = 'running'")
+    .run(JSON.stringify(usage), task.id, task.generation)
+}
+
+export function recordTaskConfig(db: DatabaseSync, task: TurnV2, config: SessionConfig) {
+  db.prepare("UPDATE turns SET provider_config = ? WHERE id = ? AND generation = ? AND execution_status = 'running'")
+    .run(JSON.stringify(config), task.id, task.generation)
+}
+
+export function readTurnInput(db: DatabaseSync, turnId: string) {
+  const row = db.prepare('SELECT * FROM turn_inputs WHERE turn_id = ?').get(turnId)
+  if (typeof row?.instruction !== 'string' || typeof row.attachment_ids !== 'string') throw new Error('任务缺少输入')
+  return { instruction: row.instruction, attachmentIds: attachmentIdsSchema.parse(JSON.parse(row.attachment_ids)), desktop: row.desktop === 1 }
+}
+
+export function storeTurnInput(db: DatabaseSync, task: TurnV2, instruction: string, attachmentIds: string[], desktop = false) {
+  const context = task.source === 'worker' ? JSON.stringify(freezeHistory(db, task)) : null
+  db.prepare('INSERT INTO turn_inputs VALUES (?, ?, ?, ?, ?)').run(task.id, instruction, JSON.stringify(attachmentIds), Number(desktop), context)
+}
+
+export function appendOpening(db: DatabaseSync, turn: TurnV2, text: string, now: number, segment = 0) {
+  if (!text.trim() || db.prepare('SELECT 1 FROM opening_receipts WHERE turn_id = ? AND generation = ? AND segment_no = ?')
+    .get(turn.id, turn.generation, segment)) return
+  const message = insertTimelineMessage(db, {
+    id: randomUUID(), sessionId: turn.sessionId, turnId: turn.id, role: 'assistant', kind: 'receipt', text,
+    localId: null, createdAtMs: now, attachments: [],
+  })
+  db.prepare('INSERT INTO opening_receipts VALUES (?, ?, ?, ?)').run(turn.id, turn.generation, segment, message.id)
+  return message
+}
+
+export function readOpening(db: DatabaseSync, turn: TurnV2, parent = false) {
+  const row = db.prepare(`
+    SELECT m.text FROM opening_receipts r JOIN messages m ON m.id = r.message_id
+    WHERE r.turn_id = ? AND r.segment_no = 0 ORDER BY generation DESC LIMIT 1
+  `).get(parent ? turn.parentTurnId : turn.id)
+  return typeof row?.text === 'string' ? row.text : undefined
+}
+
+export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown',
+  now: number, reason: string | null, reply?: { text: string; attachments: Attachment[] }) {
+  const row = db.prepare(`
+    UPDATE turns SET execution_status = ?, reason = ?, ended_at_ms = max(started_at_ms, ?)
+    WHERE id = ? AND generation = ? AND run_epoch = ?
+      AND (execution_status = 'running' OR (execution_status = 'cancelling' AND ? <> 'completed'))
+    RETURNING *
+  `).get(status, reason, now, task.id, task.generation, task.runEpoch, status)
+  if (!row) return
+  const permissions = cancelPendingForTurn(db, task.id, now)
+  const message = reply ? insertTimelineMessage(db, {
+    id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'assistant',
+    ...(task.source === 'worker' && { kind: 'worker_result' }), localId: null, createdAtMs: now, ...reply,
+  }) : reason && (status === 'failed' || status === 'interrupted_unknown') ? insertTimelineMessage(db, {
+    id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'system', kind: 'system_notice',
+    localId: null, createdAtMs: now, attachments: [], text: task.title + '：' + reason,
+  }) : undefined
+  if (message && reply) {
+    bindAttachments(db, reply.attachments.map(({ id }) => id), task.sessionId, message.id, task.id, now)
+    const dispatched = task.source === 'router' && db.prepare('SELECT 1 FROM worker_dispatches WHERE router_turn_id = ?').get(task.id)
+    if (task.source === 'worker') advanceCheckpoint(db, task.sessionId, message.seq, now)
+    if (!dispatched) insertOutbox(db, {
+      kind: 'done', sessionId: task.sessionId, dedupeKey: task.id, payload: { messageId: message.id }, now,
+    })
+  }
+  touchSession(db, task.sessionId, now)
+  return { task: turnV2From(row), message, permissions }
+}
+
+export function completeTask(db: DatabaseSync, ...args: Parameters<typeof terminalTask> extends [DatabaseSync, ...infer Args] ? Args : never) {
+  return transaction(db, () => terminalTask(db, ...args))
+}

@@ -208,6 +208,8 @@ describe('Task 3 on an isolated gateway', () => {
     const sample = await scenario([{ type: 'update', update: {
       sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '整理完毕，[查看报告](reports/' + reportName + ')' },
     } }])
+    await writeFile(join(workspace, 'SOUL.md'), '讲清证据')
+    await writeFile(join(workspace, 'memory', 'MEMORY.md'), '上次确认两个来源')
     await start(sample, { intervalMs: 150 })
     const session = await createSession()
     using db = openDatabase(isolation.database)
@@ -215,8 +217,6 @@ describe('Task 3 on an isolated gateway', () => {
     const checked = readHeartbeatState(db)?.lastCheckAtMs ?? 0
     await observe(() => readHeartbeatState(db)?.lastCheckAtMs).toBeGreaterThan(checked)
     await expect(access(dumpPath + '.prompts')).rejects.toMatchObject({ code: 'ENOENT' })
-    await writeFile(join(workspace, 'SOUL.md'), '讲清证据')
-    await writeFile(join(workspace, 'memory', 'MEMORY.md'), '上次确认两个来源')
     await submit(session.id)
     await observe(() => db.prepare("SELECT attachments FROM messages WHERE role = 'assistant'").get()).toMatchObject({
       attachments: JSON.stringify([{ id: reportName, name: reportName, mediaType: 'text/markdown; charset=utf-8',
@@ -251,11 +251,13 @@ describe('Task 3 on an isolated gateway', () => {
     const sample = await scenario([{ type: 'fault', mode: 'rate_limit' }])
     const heartbeat = { intervalMs: 150 }
     await writeFile(join(isolation.workspace, 'HEARTBEAT.md'), '## Active Tasks\n- 核对公开网页')
-    await start(sample, heartbeat)
+    await start(sample)
     using db = openDatabase(isolation.database)
-    await observe(() => readHeartbeatState(db)).toMatchObject({ lastCheck: 'no_session', calls: 0 })
     expect((await api('push-tokens', 'POST', { token: 'iphone' })).status).toBe(204)
-    const session = await createSession()
+    const { session } = await (await api('primary/bootstrap')).json()
+    await createSession()
+    await instance.stop()
+    await start(sample, heartbeat)
     await observe(() => readHeartbeatState(db)).toMatchObject({ lastCheck: 'paused', paused: true, calls: 1 })
     await observe(() => apns?.requests).toMatchObject([{
       token: 'iphone', payload: {

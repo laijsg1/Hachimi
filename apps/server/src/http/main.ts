@@ -7,7 +7,9 @@ import { attachWebSocket } from './websocket.ts'
 const host = '127.0.0.1'
 const port = Number(process.env.HACHIMI_PORT ?? 8787)
 const gateway = await createGateway(gatewayOptions(process.env))
-const server = createServer(createRestHandler(gateway))
+const rest = createRestHandler(gateway)
+const server = createServer(rest)
+server.on('checkContinue', rest)
 const closeWebSockets = attachWebSocket(server, gateway)
 let stopping = false
 

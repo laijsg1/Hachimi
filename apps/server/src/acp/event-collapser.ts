@@ -37,7 +37,7 @@ export class EventCollapser {
 
   consumeUpdate(update: AcpSessionUpdate) {
     if (update.type === 'agent_message_chunk') return { type: 'text', text: update.text } as const
-    if (update.type === 'agent_thought_chunk') return { type: 'progress', label: workingLabel } as const
+    if (!('toolCallId' in update)) return { type: 'progress', label: workingLabel } as const
     const tool = this.merge(update)
     return { type: 'progress', label: toolPresentation[tool.kind ?? 'other'].label } as const
   }

@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { Bell, Plus } from 'lucide-react'
-import type { Session } from '@hachimi/protocol'
 import { Drawer } from '../framework/components/Drawer.tsx'
 import type { Connection } from '../framework/storage.ts'
 import { useReminders } from '../framework/sync/use-reminders.ts'
@@ -8,20 +7,21 @@ import { Button } from '../framework/vendor/ui/button.tsx'
 
 const field = 'h-11 w-full rounded-xl border border-border bg-background px-3 text-base'
 
-export function RemindersDrawer({ connection, sessions, activeSessionId, onClose }: {
+export function RemindersDrawer({ connection, sessionId, onClose }: {
   connection: Connection
-  sessions: readonly Session[]
-  activeSessionId: string | null
+  sessionId: string | null
   onClose: () => void
 }) {
   const reminders = useReminders(connection)
   const [creating, setCreating] = useState(false)
   const [removing, setRemoving] = useState<string | null>(null)
-  const defaultSessionId = sessions.some(({ id }) => id === activeSessionId) ? activeSessionId ?? undefined : sessions[0]?.id
+
 
   return (
-    <Drawer title="定时提醒" side="right" onClose={onClose}>
+    <Drawer title="自动化" side="right" onClose={onClose}>
       <div className="space-y-5 px-5 pb-6">
+        <h3 className="font-medium">定时提醒</h3>
+        <p className="text-sm text-muted-foreground">例程与心跳管理属于后续阶段。</p>
         {reminders.error && <p role="alert" className="text-sm text-destructive">{reminders.error}</p>}
         {!reminders.jobs && (reminders.error
           ? <Button type="button" variant="outline" onClick={reminders.retry}>重试</Button>
@@ -59,19 +59,19 @@ export function RemindersDrawer({ connection, sessions, activeSessionId, onClose
           </ul>
         )}
         {reminders.jobs && !creating && (
-          <Button type="button" variant="outline" className="h-11 rounded-xl" disabled={!defaultSessionId}
+          <Button type="button" variant="outline" className="h-11 rounded-xl" disabled={!sessionId}
             onClick={() => setCreating(true)}>
             <Plus className="size-4" aria-hidden="true" /> 新建提醒
           </Button>
         )}
-        {reminders.jobs && !defaultSessionId && <p className="text-sm text-muted-foreground">先新建会话，再设置提醒。</p>}
-        {creating && defaultSessionId && (
+        {reminders.jobs && !sessionId && <p className="text-sm text-muted-foreground">连接网关后可创建定时提醒。</p>}
+        {creating && sessionId && (
           <form className="space-y-3 rounded-2xl border border-border p-4" aria-label="新建提醒"
             onSubmit={async (event) => {
               event.preventDefault()
               const data = new FormData(event.currentTarget)
               const saved = await reminders.create({
-                sessionId: String(data.get('sessionId')), message: String(data.get('message')),
+                sessionId, message: String(data.get('message')),
                 expression: String(data.get('expression')), timeZone: String(data.get('timeZone')),
               })
               if (saved) setCreating(false)
@@ -79,12 +79,6 @@ export function RemindersDrawer({ connection, sessions, activeSessionId, onClose
             <label className="block space-y-1.5 text-sm">
               <span>提醒内容</span>
               <input name="message" className={field} required maxLength={1000} />
-            </label>
-            <label className="block space-y-1.5 text-sm">
-              <span>发送到会话</span>
-              <select name="sessionId" className={field} defaultValue={defaultSessionId}>
-                {sessions.map((session) => <option key={session.id} value={session.id}>{session.title}</option>)}
-              </select>
             </label>
             <label className="block space-y-1.5 text-sm">
               <span>Cron 表达式</span>

@@ -1,5 +1,6 @@
 import { addAbortListener } from 'node:events'
 import { RequestError } from '@agentclientprotocol/sdk'
+import { antigravityUpdateFilter } from './antigravity-filter.ts'
 import { connectAcpClient } from './acp-client.ts'
 import type { AgentExecutor, AgentTurn } from './agent-executor.ts'
 import { launchManagedAcpProcess } from './process-launcher.ts'
@@ -20,7 +21,14 @@ type Worker = {
   client: ReturnType<typeof connectAcpClient>
   process: Awaited<ReturnType<typeof launchManagedAcpProcess>>
   sessions: Map<string, string>
-  active: Map<string, AgentTurn>
+  active: Map<string, {
+    turn: AgentTurn; filter: ReturnType<typeof antigravityUpdateFilter>; signal: AbortSignal; invalidMode: AbortController
+  }>
+  version: string | null
+  exited: boolean
+  retiring: Set<string>
+  users: Set<AgentTurn>
+  stopping?: Promise<void>
 }
 
 export class AgyAcpExecutor implements AgentExecutor {
@@ -45,36 +53,89 @@ export class AgyAcpExecutor implements AgentExecutor {
     let timeout: ReturnType<typeof setTimeout> | undefined
     let worker: Worker | undefined
     let remoteId: string | undefined
+    let prompted = false
+    const invalidMode = new AbortController()
+    const signal = AbortSignal.any([turn.signal, invalidMode.signal])
     try {
       worker = await (this.starting ??= this.start())
+      if (worker.stopping) {
+        await worker.stopping
+        worker = await (this.starting ??= this.start())
+      }
       turn.signal.throwIfAborted()
+      worker.users.add(turn)
       const { client, sessions, active } = worker
-      cancellation = addAbortListener(turn.signal, () => {
-        if (remoteId) void client.cancel(remoteId).catch(() => undefined)
-        timeout = setTimeout(() => { void worker?.process.stop().catch(() => undefined) }, 2000).unref()
-      })
-
-      remoteId = turn.transient ? undefined : sessions.get(turn.sessionId)
+      const dedicated = turn.transient || turn.isolated
+      remoteId = dedicated ? undefined : sessions.get(turn.sessionId)
       const first = !remoteId
-      const context = first && !turn.transient ? await this.bootstrap?.() : undefined
+      const context = first && !dedicated ? await this.bootstrap?.() : undefined
       turn.signal.throwIfAborted()
-      remoteId ??= (await client.newSession(this.options.cwd)).sessionId
+      if (!remoteId) {
+        const negotiated = await client.newSession(turn.cwd ?? this.options.cwd, {
+          ...turn.config, signal: turn.signal, requireMode: !this.options.fakeAgy,
+        })
+        remoteId = negotiated.sessionId
+        turn.onNegotiated?.({
+          modelConfig: negotiated.modelConfig, thoughtLevelConfig: negotiated.thoughtLevelConfig, providerVersion: worker.version,
+        })
+      }
       turn.signal.throwIfAborted()
-      active.set(remoteId, turn)
+      active.set(remoteId, { turn, filter: antigravityUpdateFilter(), signal, invalidMode })
       const prompt = (context ?? []).map(({ name, text }) =>
         ({ type: 'text' as const, text, _meta: { 'hachimi/context': name } }))
-      const { stopReason } = await client.prompt(remoteId, [...prompt, { type: 'text', text: turn.text }])
-      if (first && !turn.transient) sessions.set(turn.sessionId, remoteId)
-      if (turn.signal.aborted || stopReason === 'cancelled') return 'cancelled'
-      return stopReason === 'end_turn' ? 'completed' : 'failed'
+      const id = remoteId
+      const runningWorker = worker
+      prompted = true
+      const run = client.prompt(id, [...prompt, ...(turn.blocks ?? [{ type: 'text', text: turn.text }])])
+      const quiescence = run.then(() => undefined, async (error: unknown) => {
+        if (!(error instanceof RequestError)) await runningWorker.process.closed
+      })
+      const retired = Promise.withResolvers<'cancelled' | 'interrupted_unknown'>()
+      cancellation = addAbortListener(signal, () => {
+        void client.cancel(id).catch(() => undefined)
+        timeout = setTimeout(() => {
+          active.delete(id)
+          sessions.delete(turn.sessionId)
+          if (runningWorker.users.size > 1) {
+            runningWorker.retiring.add(id)
+            void quiescence.finally(() => runningWorker.retiring.delete(id)).catch(() => undefined)
+            turn.onIsolated?.(quiescence)
+            retired.resolve('cancelled')
+          } else {
+            runningWorker.stopping ??= runningWorker.process.stop()
+            void runningWorker.stopping.then(() => retired.resolve('cancelled'), () => retired.resolve('interrupted_unknown'))
+          }
+        }, 2000).unref()
+      })
+      const response = await Promise.race([run, retired.promise])
+      if (invalidMode.signal.aborted) return 'interrupted_unknown'
+      if (typeof response === 'string') return response
+      if (first && !dedicated && !turn.signal.aborted) sessions.set(turn.sessionId, id)
+      if (turn.signal.aborted || response.stopReason === 'cancelled') return 'cancelled'
+      return response.stopReason === 'end_turn' ? 'completed' : 'failed'
     } catch (error) {
       const status = providerStatus(error)
       if (status !== undefined) turn.onProviderError?.(status)
+      if (prompted && worker && (worker.stopping || worker.exited || !(error instanceof RequestError))) {
+        if (worker.stopping && turn.signal.aborted) {
+          const drained = await worker.stopping.then(() => true, () => false)
+          if (drained) return 'cancelled'
+        }
+        if (!worker.exited) void worker.process.stop().catch(() => undefined)
+        turn.onIsolated?.(worker.process.closed)
+        return 'interrupted_unknown'
+      }
+      if (invalidMode.signal.aborted) return 'interrupted_unknown'
       return turn.signal.aborted ? 'cancelled' : 'failed'
     } finally {
+      worker?.users.delete(turn)
       if (remoteId) worker?.active.delete(remoteId)
       cancellation?.[Symbol.dispose]()
       clearTimeout(timeout)
+      if (worker && !worker.users.size && worker.retiring.size && !worker.stopping && !worker.exited) {
+        worker.stopping = worker.process.stop()
+        void worker.stopping.catch(() => undefined)
+      }
     }
   }
 
@@ -88,21 +149,30 @@ export class AgyAcpExecutor implements AgentExecutor {
   private async start() {
     try {
       const process = await launchManagedAcpProcess(this.options, this.register, this.unregister)
-      const active = new Map<string, AgentTurn>()
+      const active: Worker['active'] = new Map()
       const client = connectAcpClient(process, {
+        onMode(sessionId, mode) {
+          if (mode !== 'accept-edits') active.get(sessionId)?.invalidMode.abort()
+        },
+        filterUpdate(sessionId, update) {
+          const state = active.get(sessionId)
+          return state && !state.signal.aborted ? state.filter(update) : update
+        },
         onUpdate(update) {
-          const turn = active.get(update.sessionId)
-          if (!turn?.signal.aborted) turn?.onUpdate(update)
+          const state = active.get(update.sessionId)
+          if (state?.signal.aborted) return state.turn.onDrainingUpdate?.(update)
+          return state?.turn.onUpdate(update)
         },
         async onPermission(request, signal) {
-          const turn = active.get(request.sessionId)
-          if (!turn || turn.signal.aborted) return { outcome: 'cancelled' }
-          return turn.onPermission(request, signal)
+          const state = active.get(request.sessionId)
+          if (!state || state.signal.aborted) return { outcome: 'cancelled' }
+          return state.turn.onPermission(request, AbortSignal.any([signal, state.signal]))
         },
       })
-      const worker = { client, process, active, sessions: new Map<string, string>() }
+      const worker: Worker = { client, process, active, sessions: new Map(), exited: false, version: null, retiring: new Set(), users: new Set() }
       this.worker = worker
       const onClose = () => {
+        worker.exited = true
         client.close()
         if (this.worker === worker) {
           this.worker = undefined
@@ -115,7 +185,8 @@ export class AgyAcpExecutor implements AgentExecutor {
         const deadline = AbortSignal.timeout(10000)
         const abort = addAbortListener(deadline, () => { void process.stop().catch(() => undefined) })
         try {
-          await client.initialize()
+          const result = await client.initialize()
+          worker.version = result.agentInfo?.version ?? null
         } finally {
           abort[Symbol.dispose]()
         }

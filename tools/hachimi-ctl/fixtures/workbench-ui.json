@@ -1,0 +1,10 @@
+{
+  "steps": [],
+  "variants": [
+    { "startsWith": "任务甲", "steps": [{ "type": "gate", "name": "workbench_a" }] },
+    { "startsWith": "任务乙", "steps": [{ "type": "gate", "name": "workbench_b" }] },
+    { "startsWith": "仅保留摘要", "steps": [
+      { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "改向后的摘要" } } }
+    ] }
+  ]
+}

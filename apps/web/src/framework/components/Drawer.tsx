@@ -3,10 +3,12 @@ import type { ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { Button } from '../vendor/ui/button.tsx'
 
-export function Drawer({ title, side, wide, onClose, children }: {
+export function Drawer({ title, side, wide, full, inline, onClose, children }: {
   title: string
-  side: 'left' | 'right'
+  side: 'left' | 'right' | 'center'
   wide?: boolean
+  full?: boolean
+  inline?: boolean
   onClose: () => void
   children: ReactNode
 }) {
@@ -15,9 +17,10 @@ export function Drawer({ title, side, wide, onClose, children }: {
 
   useEffect(() => {
     const element = dialog.current
-    element?.showModal()
+    if (inline) element?.show()
+    else element?.showModal()
     return () => element?.close()
-  }, [])
+  }, [inline])
 
   return (
     <dialog
@@ -25,6 +28,8 @@ export function Drawer({ title, side, wide, onClose, children }: {
       ref={dialog}
       data-side={side}
       data-wide={wide || undefined}
+      data-full={full || undefined}
+      data-inline={inline || undefined}
       aria-labelledby={heading}
       onCancel={(event) => { event.preventDefault(); onClose() }}
       onClick={(event) => { if (event.target === event.currentTarget) onClose() }}

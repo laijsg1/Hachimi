@@ -8,23 +8,34 @@ const option = z.strictObject({
   name: z.string().min(1),
 })
 
-export const scenarioSchema = z.strictObject({
-  steps: z.array(z.discriminatedUnion('type', [
-    z.strictObject({ type: z.literal('update'), update: z.looseObject({ sessionUpdate: z.string() }) }),
-    z.strictObject({
-      type: z.literal('permission'),
-      toolCall: z.looseObject({ toolCallId: z.string(), title: z.string().nullable().optional() }),
-      options: z.array(option),
-      expect: z.union([
-        z.strictObject({ outcome: z.literal('selected'), optionId: z.string() }),
-        z.strictObject({ outcome: z.literal('cancelled') }),
-      ]),
-    }),
-    z.strictObject({ type: z.literal('gate'), name: z.string().regex(/^[a-z0-9_-]+$/iu) }),
-    z.strictObject({ type: z.literal('effect'), name: z.string().regex(/^[a-z0-9_-]+$/iu) }),
-    z.strictObject({ type: z.literal('fault'), mode: z.enum(['hang', 'exit', 'invalid_json', 'rate_limit']) }),
-  ])),
-  stopReason: z.enum(['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled']).default('end_turn'),
+const steps = z.array(z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('update'), update: z.looseObject({ sessionUpdate: z.string() }) }),
+  z.strictObject({
+    type: z.literal('permission'),
+    toolCall: z.looseObject({ toolCallId: z.string(), title: z.string().nullable().optional() }),
+    options: z.array(option),
+    expect: z.union([
+      z.strictObject({ outcome: z.literal('selected'), optionId: z.string() }),
+      z.strictObject({ outcome: z.literal('cancelled') }),
+    ]),
+  }),
+  z.strictObject({ type: z.literal('gate'), name: z.string().regex(/^[a-z0-9_-]+$/iu) }),
+  z.strictObject({ type: z.literal('effect'), name: z.string().regex(/^[a-z0-9_-]+$/iu) }),
+  z.strictObject({ type: z.literal('fault'), mode: z.enum(['hang', 'exit', 'invalid_json', 'rate_limit']) }),
+  z.strictObject({ type: z.literal('report'), name: z.string().regex(/^[a-z0-9_-]+\.(?:md|json|txt)$/iu), content: z.string() }),
+  z.strictObject({ type: z.literal('router_tool'), name: z.string(), callId: z.string(), input: z.unknown() }),
+  z.strictObject({ type: z.literal('intent_tool'), callId: z.string() }),
+  z.strictObject({ type: z.literal('antigravity_amp_glitch'), text: z.string() }),
+  z.strictObject({ type: z.literal('assert_blocks'), image: z.number().int().nonnegative(), embeddedText: z.number().int().nonnegative() }),
+]))
+
+const stopReason = z.enum(['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled']).default('end_turn')
+const execution = z.strictObject({ steps, stopReason, stuckCancel: z.boolean().default(false) })
+export const scenarioSchema = execution.extend({
+  variants: z.array(execution.extend({ startsWith: z.string().optional(), channel: z.enum(['router', 'worker']).optional() })).default([]),
+  modeConfirmation: z.boolean().default(true),
+  acceptConfigOption: z.boolean().default(true),
+  usage: z.boolean().default(false),
 })
 
 export type Scenario = z.output<typeof scenarioSchema>
@@ -34,7 +45,22 @@ export async function readScenario(path: string | undefined) {
   return scenarioSchema.parse(JSON.parse(await readFile(path, 'utf8')))
 }
 
-export async function dumpPrompt(path: string | undefined, prompt: unknown[]) {
+const textBlock = z.looseObject({ type: z.literal('text'), text: z.string(), _meta: z.record(z.string(), z.unknown()).optional() })
+const imageBlock = z.looseObject({
+  type: z.literal('image'), mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']), data: z.base64(),
+})
+const promptSchema = z.array(z.discriminatedUnion('type', [textBlock, imageBlock]))
+export type PromptBlocks = z.infer<typeof promptSchema>
+
+export function parsePrompt(prompt: unknown) {
+  const blocks = promptSchema.parse(prompt)
+  const text = blocks.findLast((block) => block.type === 'text')?.text ?? ''
+  const channel = blocks.some((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'router')
+    ? 'router' : 'worker'
+  return { blocks, text, channel }
+}
+
+export async function dumpPrompt(path: string | undefined, prompt: PromptBlocks, sessionId?: string, cwd?: string) {
   if (!path) return
   let textBlocks = 0
   let textCharacters = 0
@@ -52,7 +78,7 @@ export async function dumpPrompt(path: string | undefined, prompt: unknown[]) {
     textCharacters += block.text.length
   }
   const dump = { envKeys: Object.keys(process.env).sort(), promptSummary: { textBlocks, textCharacters }, context }
-  await appendFile(path + '.prompts', JSON.stringify({ pid: process.pid, ...dump.promptSummary, context }) + '\n', { mode: 0o600 })
+  await appendFile(path + '.prompts', JSON.stringify({ pid: process.pid, sessionId, cwd, ...dump.promptSummary, context }) + '\n', { mode: 0o600 })
   await writeFile(path, JSON.stringify(dump) + '\n', { mode: 0o600 })
 }
 

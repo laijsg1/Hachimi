@@ -1,35 +1,40 @@
-import { protocolVersion } from '@hachimi/protocol'
-import type { DotState, WsFrame, WsPersistentFrame } from '@hachimi/protocol'
+import { projectFrameV1 } from '@hachimi/protocol'
+import type { DotState, WsFrame, WsFrameV2, WsPersistentFrameV2 } from '@hachimi/protocol'
 
-type PersistentEvent<Frame extends WsPersistentFrame = WsPersistentFrame> =
-  Frame extends WsPersistentFrame ? Omit<Frame, 'version' | 'kind'> : never
+type PersistentEvent<Frame extends WsPersistentFrameV2 = WsPersistentFrameV2> =
+  Frame extends WsPersistentFrameV2 ? Omit<Frame, 'version' | 'kind'> : never
 
 export type AppState = Extract<WsFrame, { type: 'app.state' }>['state']
 
 export function createGatewayEvents() {
-  const subscribers = new Map<(frame: WsFrame) => void, { state: AppState; isOpen: () => boolean }>()
-  function publish(frame: WsFrame) {
-    for (const subscriber of subscribers.keys()) subscriber(frame)
+  const subscribers = new Set<{ send: (frame: WsFrame | WsFrameV2) => void; state: AppState; isOpen: () => boolean; version: 1 | 2 }>()
+  function publish(frame: WsFrameV2, audience?: 1 | 2) {
+    const versionOne = projectFrameV1(frame)
+    for (const subscriber of subscribers) {
+      if (audience && subscriber.version !== audience) continue
+      const outgoing = subscriber.version === 2 ? frame : versionOne
+      if (outgoing) subscriber.send(outgoing)
+    }
   }
   return {
-    subscribe(send: (frame: WsFrame) => void, state: AppState, isOpen: () => boolean) {
-      const presence = { state, isOpen }
-      subscribers.set(send, presence)
+    subscribe(send: (frame: WsFrame | WsFrameV2) => void, state: AppState, isOpen: () => boolean, version: 1 | 2 = 1) {
+      const presence = { send, state, isOpen, version }
+      subscribers.add(presence)
       return {
         update(state: AppState) {
           presence.state = state
         },
-        close() { subscribers.delete(send) },
+        close() { subscribers.delete(presence) },
       }
     },
     hasActiveApp() {
-      return [...subscribers.values()].some(({ state, isOpen }) => state === 'active' && isOpen())
+      return [...subscribers].some(({ state, isOpen }) => state === 'active' && isOpen())
     },
-    persistent(event: PersistentEvent) {
-      publish({ version: protocolVersion, kind: 'persistent', ...event })
+    persistent(event: PersistentEvent, audience?: 1 | 2) {
+      publish({ version: 2, kind: 'persistent', ...event }, audience)
     },
-    dot(sessionId: string, state: DotState) {
-      publish({ version: protocolVersion, kind: 'ephemeral', type: 'dot.state', sessionId, state })
+    dot(sessionId: string, state: DotState, audience?: 1 | 2) {
+      publish({ version: 2, kind: 'ephemeral', type: 'dot.state', sessionId, state }, audience)
     },
   }
 }
