@@ -1,0 +1,29 @@
+{
+  "name": "hachimi",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.2",
+  "engines": {
+    "node": "^24.11.0"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "node tools/guards/check-repo-guards.mjs && eslint . --max-warnings 0",
+    "arch:check": "depcruise apps packages tools eslint.config.mjs .dependency-cruiser.cjs playwright.config.ts --config .dependency-cruiser.cjs --output-type err-long && node tools/guards/check-repo-guards.mjs",
+    "test:unit": "vitest run --globals packages/protocol/tests tools/guards",
+    "test:scenarios": "vitest run tools/hachimi-ctl/tests",
+    "test:e2e": "PLAYWRIGHT_BROWSERS_PATH=0 playwright install chromium --only-shell && env -u NO_COLOR PLAYWRIGHT_BROWSERS_PATH=0 playwright test",
+    "verify": "pnpm typecheck && pnpm lint && pnpm arch:check && pnpm test:unit && pnpm test:scenarios && pnpm test:e2e"
+  },
+  "devDependencies": {
+    "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
+    "@playwright/test": "1.65.1",
+    "@types/node": "24.13.2",
+    "dependency-cruiser": "18.9.0",
+    "eslint": "10.15.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0",
+    "vite": "8.3.8",
+    "vitest": "5.1.2"
+  }
+}

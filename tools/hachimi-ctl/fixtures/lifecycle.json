@@ -1,0 +1,29 @@
+{
+  "steps": [
+    { "type": "update", "update": { "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "internal thinking" } } },
+    { "type": "update", "update": { "sessionUpdate": "tool_call", "toolCallId": "web-reader", "title": "Read page", "kind": "fetch", "status": "pending", "rawInput": { "internal": "hidden" } } },
+    { "type": "update", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "web-reader", "title": null, "status": "in_progress" } },
+    { "type": "update", "update": { "sessionUpdate": "future_update", "futureField": "ignored" } },
+    { "type": "gate", "name": "before-approval" },
+    {
+      "type": "permission",
+      "toolCall": { "toolCallId": "web-reader", "title": null },
+      "options": [
+        { "name": "Always", "kind": "allow_always", "optionId": "opaque-always-0" },
+        { "name": "Allow once", "kind": "allow_once", "optionId": "opaque-once-92" },
+        { "name": "Reject once", "kind": "reject_once", "optionId": "opaque-reject-31" }
+      ],
+      "expect": { "outcome": "selected", "optionId": "opaque-once-92" }
+    },
+    {
+      "type": "permission",
+      "toolCall": { "toolCallId": "unknown-tool" },
+      "options": [
+        { "name": "Always", "kind": "allow_always", "optionId": "opaque-permanent-1" }
+      ],
+      "expect": { "outcome": "cancelled" }
+    },
+    { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "研究完成" } } }
+  ],
+  "stopReason": "end_turn"
+}

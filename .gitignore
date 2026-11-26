@@ -1,0 +1,8 @@
+/references/
+node_modules/
+dist/
+*.sqlite*
+.env*
+coverage/
+playwright-report/
+test-results/

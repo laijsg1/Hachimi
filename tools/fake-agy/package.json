@@ -1,0 +1,11 @@
+{
+  "name": "@hachimi/fake-agy",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "fake-agy": "./src/main.ts"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  }
+}

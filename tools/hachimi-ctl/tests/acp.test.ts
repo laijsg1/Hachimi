@@ -1,0 +1,266 @@
+import { access, readFile, readdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createInterface } from 'node:readline'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { connectAcpClient } from '@hachimi/server/acp/client'
+import { launchAcpProcess } from '@hachimi/server/acp/process-launcher'
+import { createIsolation, startIsolatedServer, validateLocalApnsUrl } from '../src/isolated-process.ts'
+
+const lifecycle = fileURLToPath(new URL('../fixtures/lifecycle.json', import.meta.url))
+let isolation: Awaited<ReturnType<typeof createIsolation>>
+let child: ReturnType<typeof launchAcpProcess> | undefined
+let client: ReturnType<typeof connectAcpClient> | undefined
+
+beforeEach(async () => {
+  isolation = await createIsolation()
+})
+
+afterEach(async () => {
+  client?.close()
+  try {
+    await child?.stop()
+  } finally {
+    child = undefined
+    client = undefined
+    vi.unstubAllEnvs()
+    await isolation.cleanup()
+  }
+})
+
+function launch(scenarioPath: string, useParentEnvironment = false) {
+  const dumpPath = join(isolation.root, 'dump.json')
+  child = launchAcpProcess({
+    executable: isolation.executable,
+    args: ['acp', '--mode', 'auto'],
+    cwd: isolation.workspace,
+    environment: useParentEnvironment ? undefined : isolation.environment,
+    fakeAgy: { scenarioPath, dumpPath, gateDir: isolation.gateDir },
+  })
+  return { child, dumpPath }
+}
+
+function start(scenarioPath: string, handlers: Parameters<typeof connectAcpClient>[1], useParentEnvironment = false) {
+  const launched = launch(scenarioPath, useParentEnvironment)
+  client = connectAcpClient(launched.child, handlers)
+  return { ...launched, acp: client }
+}
+
+async function gateReached(name: string) {
+  await expect.poll(async () => {
+    return (await readdir(isolation.gateDir)).includes(name + '.reached')
+  }).toBe(true)
+}
+
+async function writeScenario(steps: unknown[]) {
+  const path = join(isolation.root, 'scenario.json')
+  await writeFile(path, JSON.stringify({ steps }))
+  return path
+}
+
+const noopHandlers = {
+  onUpdate() {},
+  async onPermission() { return { outcome: 'cancelled' } as const },
+}
+const input = [{ type: 'text' as const, text: '整理网页资料' }]
+
+describe('ACP v1 over isolated stdio', () => {
+  it('negotiates v1, orders updates, responds with the exact option ID, and excludes the parent secret', async () => {
+    vi.stubEnv('HACHIMI_TEST_SECRET_MARKER', 'super-secret')
+    for (const [name, value] of Object.entries(isolation.environment)) vi.stubEnv(name, value)
+    expect(process.env.HACHIMI_TEST_SECRET_MARKER).toBe('super-secret')
+    const updates: Parameters<Parameters<typeof connectAcpClient>[1]['onUpdate']>[0][] = []
+    const releaseUpdates = Promise.withResolvers<void>()
+    const firstUpdate = Promise.withResolvers<void>()
+    const decisions: string[] = []
+    const { acp, dumpPath } = start(lifecycle, {
+      async onUpdate(update) {
+        if (update.type === 'agent_thought_chunk') {
+          firstUpdate.resolve()
+          await releaseUpdates.promise
+        }
+        updates.push(update)
+      },
+      async onPermission({ toolCall, options }) {
+        expect(updates.map(({ type }) => type)).toEqual(['agent_thought_chunk', 'tool_call', 'tool_call_update'])
+        if (toolCall.toolCallId === 'unknown-tool') {
+          expect(toolCall.title).toBeUndefined()
+          expect(options.map(({ kind }) => kind)).toEqual(['allow_always'])
+          decisions.push('cancelled')
+          return { outcome: 'cancelled' }
+        }
+        expect(toolCall.title).toBeNull()
+        const option = options.find(({ kind }) => kind === 'allow_once')
+        expect(option?.optionId).toBe('opaque-once-92')
+        if (!option) throw new Error('缺少允许一次选项')
+        decisions.push(option.optionId)
+        return { outcome: 'selected', optionId: option.optionId }
+      },
+    }, true)
+
+    expect(await acp.initialize()).toMatchObject({ protocolVersion: 1, agentInfo: { name: 'fake-agy' } })
+    const { sessionId } = await acp.newSession(isolation.workspace)
+    expect(sessionId).toBe('fake-session-1')
+    const promptText = '整理网页资料 super-secret'
+    const pending = acp.prompt(sessionId, [{ type: 'text', text: promptText }])
+    void pending.catch(() => undefined)
+    try {
+      await firstUpdate.promise
+      await gateReached('before-approval')
+      expect(updates).toEqual([])
+      await writeFile(join(isolation.gateDir, 'before-approval.release'), '')
+    } finally {
+      releaseUpdates.resolve()
+    }
+
+    expect(await pending).toEqual({ stopReason: 'end_turn' })
+    expect(decisions).toEqual(['opaque-once-92', 'cancelled'])
+    expect(updates).toEqual([
+      { sessionId, type: 'agent_thought_chunk' },
+      { sessionId, type: 'tool_call', toolCallId: 'web-reader', title: 'Read page', status: 'pending' },
+      { sessionId, type: 'tool_call_update', toolCallId: 'web-reader', title: null, status: 'in_progress' },
+      { sessionId, type: 'agent_message_chunk', text: '研究完成' },
+    ])
+    const dump = await readFile(dumpPath, 'utf8')
+    expect(dump).not.toContain('HACHIMI_TEST_SECRET_MARKER')
+    expect(dump).not.toContain('super-secret')
+    expect(dump).not.toContain('整理网页资料')
+    const dumped: { envKeys: string[]; promptSummary: unknown } = JSON.parse(dump)
+    const platformKey = process.platform === 'darwin' ? '__CF_USER_TEXT_ENCODING' : undefined
+    expect(dumped.envKeys.filter((key) => key !== platformKey)).toEqual([
+      'FAKE_AGY_DUMP', 'FAKE_AGY_GATE_DIR', 'FAKE_AGY_SCENARIO', 'HOME', 'LANG', 'PATH',
+    ])
+    expect(dumped.promptSummary).toEqual({ textBlocks: 1, textCharacters: promptText.length })
+  })
+
+  it('allows another session to progress while one session consumes its updates serially', async () => {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const blocked = Promise.withResolvers<void>()
+    const updates = new Map<string, string[]>()
+    const { acp } = start(await writeScenario(['first', 'second'].map((text) => ({
+      type: 'update',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+    }))), {
+      ...noopHandlers,
+      async onUpdate(update) {
+        if (update.type !== 'agent_message_chunk') throw new Error('意外的通知类型')
+        if (update.sessionId === 'fake-session-1' && update.text === 'first') {
+          blocked.resolve()
+          await promise
+        }
+        updates.set(update.sessionId, [...(updates.get(update.sessionId) ?? []), update.text])
+      },
+    })
+    await acp.initialize()
+    const first = await acp.newSession(isolation.workspace)
+    const second = await acp.newSession(isolation.workspace)
+    const pending = acp.prompt(first.sessionId, input)
+    void pending.catch(() => undefined)
+    try {
+      await blocked.promise
+      expect(await acp.prompt(second.sessionId, input)).toEqual({ stopReason: 'end_turn' })
+      expect(updates.get(second.sessionId)).toEqual(['first', 'second'])
+      expect(updates.has(first.sessionId)).toBe(false)
+    } finally {
+      resolve()
+    }
+    expect(await pending).toEqual({ stopReason: 'end_turn' })
+    expect(updates.get(first.sessionId)).toEqual(['first', 'second'])
+  })
+
+  it('cancels a hanging prompt and keeps the child available', async () => {
+    const { acp } = start(await writeScenario([
+      { type: 'gate', name: 'hanging' }, { type: 'fault', mode: 'hang' },
+    ]), noopHandlers)
+    await acp.initialize()
+    const { sessionId } = await acp.newSession(isolation.workspace)
+    const prompt = acp.prompt(sessionId, input)
+    void prompt.catch(() => undefined)
+    await gateReached('hanging')
+    await writeFile(join(isolation.gateDir, 'hanging.release'), '')
+    await acp.cancel(sessionId)
+    expect(await prompt).toEqual({ stopReason: 'cancelled' })
+    expect(await acp.newSession(isolation.workspace)).toEqual({ sessionId: 'fake-session-2' })
+  })
+
+  it('preserves a rate-limit error and reports premature process exit', async () => {
+    const rateLimit = start(await writeScenario([{ type: 'fault', mode: 'rate_limit' }]), noopHandlers)
+    await rateLimit.acp.initialize()
+    const limited = await rateLimit.acp.newSession(isolation.workspace)
+    await expect(rateLimit.acp.prompt(limited.sessionId, input)).rejects.toMatchObject({
+      code: -32000, data: { status: 429 },
+    })
+    rateLimit.acp.close()
+    await rateLimit.child.stop()
+
+    const failing = start(await writeScenario([{ type: 'fault', mode: 'exit' }]), noopHandlers)
+    await failing.acp.initialize()
+    const exiting = await failing.acp.newSession(isolation.workspace)
+    await expect(failing.acp.prompt(exiting.sessionId, input)).rejects.toBeInstanceOf(Error)
+    await expect(failing.child.closed).resolves.toMatchObject({ code: 23, signal: null })
+  })
+
+  it('injects an invalid NDJSON line at the stdio boundary', async () => {
+    const { child } = launch(await writeScenario([{ type: 'fault', mode: 'invalid_json' }]))
+    const reader = createInterface({ input: child.stdout })
+    const lines = reader[Symbol.asyncIterator]()
+    const nextLine = async () => {
+      const result = await lines.next()
+      if (result.done) throw new Error('ACP 进程提前关闭 stdout')
+      return result.value
+    }
+    const request = (id: number, method: string, params: unknown) => {
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+    }
+    try {
+      request(1, 'initialize', { protocolVersion: 1 })
+      expect(JSON.parse(await nextLine())).toMatchObject({ id: 1, result: { protocolVersion: 1 } })
+      request(2, 'session/new', { cwd: isolation.workspace, mcpServers: [] })
+      expect(JSON.parse(await nextLine())).toMatchObject({ id: 2, result: { sessionId: 'fake-session-1' } })
+      request(3, 'session/prompt', { sessionId: 'fake-session-1', prompt: input })
+      expect(await nextLine()).toBe('fake-invalid-json')
+      expect(JSON.parse(await nextLine())).toEqual({
+        jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' },
+      })
+    } finally {
+      reader.close()
+    }
+  })
+
+  it('converts unsupported permission selections to cancellation', async () => {
+    const { acp } = start(await writeScenario([{
+      type: 'permission',
+      toolCall: { toolCallId: 'tool-1', title: null },
+      options: [{ name: 'Always', kind: 'allow_always', optionId: 'opaque-always' }],
+      expect: { outcome: 'cancelled' },
+    }]), {
+      ...noopHandlers,
+      async onPermission() { return { outcome: 'selected', optionId: 'opaque-always' } },
+    })
+    await acp.initialize()
+    const { sessionId } = await acp.newSession(isolation.workspace)
+    expect(await acp.prompt(sessionId, input)).toEqual({ stopReason: 'end_turn' })
+  })
+})
+
+describe('isolated server entry', () => {
+  it('binds an available loopback port and exposes the health endpoint', async () => {
+    const instance = await startIsolatedServer(isolation, 'http://127.0.0.1:9000')
+    try {
+      const response = await fetch(instance.url + '/health')
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ status: 'ok' })
+      await expect(access(isolation.environment.HOME)).resolves.toBeUndefined()
+      expect(await readdir(isolation.environment.PATH)).toEqual(['fake-agy'])
+    } finally {
+      await instance.stop()
+    }
+  })
+
+  it.each([
+    'https://127.0.0.1:9000', 'http://localhost:9000', 'http://127.0.0.1:65536',
+    'http://127.0.0.1:9000@127.0.0.2', 'http://127.0.0.1:9000/path', 'http://127.0.0.1',
+  ])('rejects unsupported APNs targets %s', (url) => {
+    expect(() => validateLocalApnsUrl(url)).toThrow()
+  })
+})

@@ -1,0 +1,11 @@
+{
+  "name": "@hachimi/server",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./acp/client": "./src/acp/acp-client.ts",
+    "./acp/process-launcher": "./src/acp/process-launcher.ts"
+  },
+  "scripts": { "start": "node src/http/main.ts" },
+  "dependencies": { "@agentclientprotocol/sdk": "2.12.0" }
+}

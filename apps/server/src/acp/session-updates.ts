@@ -1,0 +1,54 @@
+export type AcpSessionUpdate = { sessionId: string } & (
+  | { type: 'agent_thought_chunk' }
+  | { type: 'agent_message_chunk'; text: string }
+  | { type: 'tool_call' | 'tool_call_update'; toolCallId: string; status?: string; title?: string | null }
+)
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefined {
+  if (!isRecord(value) || typeof value.sessionId !== 'string' || !isRecord(value.update)) return
+  const { sessionId, update } = value
+  switch (update.sessionUpdate) {
+    case 'agent_thought_chunk':
+      return { sessionId, type: update.sessionUpdate }
+    case 'agent_message_chunk':
+      if (isRecord(update.content) && update.content.type === 'text' && typeof update.content.text === 'string') {
+        return { sessionId, type: update.sessionUpdate, text: update.content.text }
+      }
+      return
+    case 'tool_call':
+    case 'tool_call_update':
+      if (typeof update.toolCallId !== 'string') return
+      return {
+        sessionId,
+        type: update.sessionUpdate,
+        toolCallId: update.toolCallId,
+        ...(typeof update.status === 'string' && { status: update.status }),
+        ...((typeof update.title === 'string' || update.title === null) && { title: update.title }),
+      }
+    default:
+      return
+  }
+}
+
+export function createSessionUpdateQueue() {
+  const pending = new Map<string, Promise<void>>()
+
+  return {
+    append(sessionId: string, operation: () => void | Promise<void>) {
+      const result = (pending.get(sessionId) ?? Promise.resolve()).then(operation)
+      const tail = result.catch(() => undefined)
+      pending.set(sessionId, tail)
+      void tail.then(() => {
+        if (pending.get(sessionId) === tail) pending.delete(sessionId)
+      })
+      return result
+    },
+    async drain(sessionId: string) {
+      await pending.get(sessionId)
+    },
+  }
+}
