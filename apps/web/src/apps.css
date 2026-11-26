@@ -84,3 +84,30 @@
 .apps-budget-meter::-moz-meter-bar {
   background: var(--primary);
 }
+
+.vault-field {
+  display: grid;
+  gap: 0.25rem;
+  width: 100%;
+  min-width: 0;
+  font-size: 0.875rem;
+}
+
+.vault-field > :is(input, select, textarea) {
+  width: 100%;
+  min-width: 0;
+}
+
+.vault-form-grid,
+.vault-param {
+  display: grid;
+  gap: 0.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  width: 100%;
+}
+
+.vault-param {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.625rem;
+}

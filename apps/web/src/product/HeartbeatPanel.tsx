@@ -35,17 +35,14 @@ export function HeartbeatPanel({ connection, revision }: { connection: Connectio
       {heartbeat.mutationError && <p role="alert" className="text-sm text-destructive">{heartbeat.mutationError}</p>}
       {!state && !heartbeat.loadError && <p role="status" className="text-sm text-muted-foreground">正在读取巡检状态…</p>}
       {state && copy && (
-        <section aria-label="巡检状态" className="space-y-4 rounded-2xl border border-border p-4">
+        <section aria-label="巡检状态" className="settings-group space-y-4 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className={'rounded-full px-3 py-1 text-sm font-medium ' + (broken ? 'bg-destructive/10 text-destructive'
               : active ? 'bg-primary/10 text-primary' : 'bg-secondary text-secondary-foreground')}>{copy.label}</span>
             <Button type="button" variant="ghost" role="switch" aria-checked={active} className="h-11 gap-2 px-2"
               disabled={heartbeat.pending || state.status === 'disabled_by_ops' || broken}
               onClick={() => void heartbeat.toggle(!state.userEnabled)}>
-              <span aria-hidden="true" className={'relative h-6 w-10 rounded-full border border-border ' + (active ? 'bg-primary' : 'bg-muted')}>
-                <span className={'absolute start-0.5 top-0.5 size-4 rounded-full transition-transform '
-                  + (active ? 'translate-x-4 bg-primary-foreground' : 'bg-muted-foreground')} />
-              </span>
+              <span aria-hidden="true" className="settings-switch"><span /></span>
               启用巡检
             </Button>
           </div>

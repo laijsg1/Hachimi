@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import type { Connection } from '../framework/storage.ts'
-import { Drawer } from '../framework/components/Drawer.tsx'
 import { useVault } from '../framework/sync/use-vault.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { VaultEntriesPanel } from './VaultEntriesPanel.tsx'
@@ -8,15 +7,15 @@ import { VaultTemplatesPanel } from './VaultTemplatesPanel.tsx'
 
 const states = { ready: '就绪', locked: '已锁定', unconfigured: '未配置' } as const
 
-export function VaultCenter({ connection, connected, onClose }: { connection: Connection; connected: boolean; onClose: () => void }) {
+export function VaultCenter({ connection, connected }: { connection: Connection; connected: boolean }) {
   const model = useVault(connection, connected)
   const [tab, setTab] = useState<'login' | 'api_credential'>('login')
   const data = model.data
   const status = data?.status
   const credentials = data?.entries?.filter(({ kind }) => kind === tab) ?? []
 
-  return <Drawer title="保险库" side="right" wide onClose={onClose}>
-    <div className="apps-panel px-5 pb-6">
+  return (
+    <div className="apps-panel">
       {!connected ? <p className="text-sm text-muted-foreground">连接网关后可管理保险库。</p> : <>
         <div className="apps-card vault-status">
           <div role="status" className="grid min-w-0 gap-1 text-sm">
@@ -39,7 +38,7 @@ export function VaultCenter({ connection, connected, onClose }: { connection: Co
           <VaultEntriesPanel key={tab} kind={tab} entries={credentials} model={model} />
           {tab === 'api_credential' && data?.templates && data.budget && <>
             <label className="grid gap-1 text-xs text-muted-foreground">
-              #1530 工具定义预算 {data.budget.bytes.toLocaleString()} / {data.budget.limit.toLocaleString()} 字节
+              工具定义预算 {data.budget.bytes.toLocaleString()} / {data.budget.limit.toLocaleString()} 字节
               <meter className="apps-budget-meter" max={data.budget.limit} value={data.budget.bytes} />
             </label>
             <VaultTemplatesPanel entries={credentials} templates={data.templates} model={model} />
@@ -47,5 +46,5 @@ export function VaultCenter({ connection, connected, onClose }: { connection: Co
         </>}
       </>}
     </div>
-  </Drawer>
+  )
 }

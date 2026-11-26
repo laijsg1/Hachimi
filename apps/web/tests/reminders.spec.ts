@@ -3,7 +3,7 @@ import { wsFrameV2Schema } from '@hachimi/protocol'
 import type { WsFrameV2 } from '@hachimi/protocol'
 import { navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
-test('在定时提醒抽屉创建提醒并立即在对话接收 WS 通知', async ({ page, gateway }, info) => {
+test('在自动化中创建提醒并立即在对话接收 WS 通知', async ({ page, gateway }, info) => {
   const frames: WsFrameV2[] = []
   page.on('websocket', (socket) => {
     if (new URL(socket.url()).pathname !== '/ws') return
@@ -15,28 +15,30 @@ test('在定时提醒抽屉创建提醒并立即在对话接收 WS 通知', asyn
   })
   await openDot(page, gateway.url)
   await navigate(page, '自动化')
-  const drawer = page.getByRole('dialog', { name: '自动化' })
-  await expect(drawer.getByText('还没有定时提醒')).toBeVisible()
+  const dialog = page.getByRole('dialog', { name: '自动化' })
+  await expect(dialog.getByText('还没有定时提醒')).toBeVisible()
   await page.screenshot({ path: info.outputPath('reminders-empty.png') })
-  await drawer.getByRole('button', { name: '新建提醒' }).click()
+  await dialog.getByRole('button', { name: '新建提醒' }).click()
   const text = '核对今天的研究报告'
-  await drawer.getByLabel('提醒内容').fill(text)
-  await drawer.getByLabel('时区').fill('UTC')
+  await dialog.getByLabel('提醒内容').fill(text)
+  await dialog.getByLabel('时区').fill('UTC')
   const next = new Date(Date.now() + 7000)
   const expression = [next.getUTCSeconds(), next.getUTCMinutes(), next.getUTCHours(), '*', '*', '*'].join(' ')
-  await drawer.getByLabel('Cron 表达式').fill(expression)
+  await dialog.getByLabel('Cron 表达式').fill(expression)
   const createResponse = page.waitForResponse((response) =>
     new URL(response.url()).pathname === '/api/reminders' && response.request().method() === 'POST')
-  await drawer.getByRole('button', { name: '创建提醒' }).click()
+  await dialog.getByRole('button', { name: '创建提醒' }).click()
   expect((await createResponse).status()).toBe(201)
-  const list = drawer.getByRole('list', { name: '提醒列表' })
+  const list = dialog.getByRole('list', { name: '提醒列表' })
   await expect(list.getByText(text, { exact: true })).toBeVisible()
   await expect(list.getByText('已启用', { exact: false })).toBeVisible()
   await page.screenshot({ path: info.outputPath('reminder-created.png') })
-  await drawer.getByRole('button', { name: '关闭' }).click()
+  await dialog.getByRole('button', { name: '关闭' }).click()
 
   const reminder = page.getByRole('region', { name: '定时提醒' })
   await expect(reminder.getByText(text, { exact: true })).toBeVisible({ timeout: 15_000 })
+  const reminderMessage = page.getByRole('article').filter({ has: reminder })
+  await expect(reminderMessage.getByRole('button', { name: '复制' })).toHaveCount(1)
   const pushed = frames.filter((frame) => frame.type === 'scheduled_reminder')
   expect(pushed).toMatchObject([{ message: { text, kind: 'scheduled_reminder' } }])
   await page.screenshot({ path: info.outputPath('reminder-received.png') })
@@ -52,5 +54,5 @@ test('在定时提醒抽屉创建提醒并立即在对话接收 WS 通知', asyn
   await expect(list.getByText('已启用', { exact: false })).toBeVisible()
   await list.getByRole('button', { name: '删除', exact: true }).click()
   await list.getByRole('button', { name: '确认删除' }).click()
-  await expect(drawer.getByText('还没有定时提醒')).toBeVisible()
+  await expect(dialog.getByText('还没有定时提醒')).toBeVisible()
 })

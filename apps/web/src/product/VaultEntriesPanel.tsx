@@ -3,6 +3,8 @@ import type { VaultEntry, VaultEntryCreate, VaultEntryPatch } from '@hachimi/pro
 import type { VaultModel } from '../framework/sync/use-vault.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 
+const vaultTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', hour12: false })
+
 function formText(data: FormData, name: string) {
   return String(data.get(name) ?? '')
 }
@@ -27,7 +29,7 @@ function EntryCard({ entry, model }: { entry: VaultEntry; model: VaultModel }) {
     {entry.kind === 'login' && <p className="break-all text-xs text-muted-foreground">
       {[entry.username, entry.siteOrigin, entry.hasTotp ? '已保存 TOTP 种子' : '未设置 TOTP'].filter(Boolean).join(' · ')}
     </p>}
-    <p className="text-xs text-muted-foreground">凭据 v{entry.version} · {new Date(entry.updatedAtMs).toLocaleString()}</p>
+    <p className="text-xs text-muted-foreground">凭据 v{entry.version} · {vaultTime.format(entry.updatedAtMs)}</p>
     <div className="apps-actions">
       <Button type="button" variant="outline" size="sm" aria-expanded={editing} disabled={model.busy}
         onClick={() => { setEditing(!editing); setConfirming(false) }}>编辑 / 轮换</Button>

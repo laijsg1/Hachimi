@@ -88,7 +88,7 @@ test('语音只追加草稿，并在页面隐藏、发送、取消和切换网�
   await expect(start).toBeVisible()
   await start.click()
   await page.getByRole('button', { name: '连接设置，已连接' }).click()
-  const settings = page.getByRole('dialog', { name: '设置', exact: true })
+  const settings = page.getByRole('dialog', { name: '通用', exact: true })
   const alternate = new URL(gateway.url)
   alternate.hostname = 'localhost'
   await settings.getByLabel('网关地址').fill(alternate.origin)

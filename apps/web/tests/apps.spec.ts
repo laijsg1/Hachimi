@@ -77,6 +77,8 @@ test('应用面板创建禁用草稿、握手、授权，并管理 Composio 账�
   await expect(server.getByText('已启用 · 无凭据')).toBeVisible()
   await grant.click()
   await expect(grant).toBeChecked()
+  await expect(panel).not.toContainText('#1530')
+  expect(await panel.locator('.drawer-content').evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
   await expect(panel.locator('meter')).toHaveJSProperty('max', 48000)
   await expect.poll(() => panel.locator('meter').evaluate((meter: HTMLMeterElement) => meter.value)).toBeGreaterThan(0)
   await page.screenshot({ path: info.outputPath('mcp-handshake-and-grant.png') })

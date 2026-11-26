@@ -14,7 +14,7 @@ async function readVault(api: VaultApi) {
 }
 
 const messages: Readonly<Record<string, string>> = {
-  broker_tool_budget_exceeded: '已超过 #1530 工具定义字节预算。请先取消部分授权。',
+  broker_tool_budget_exceeded: '已超过 工具定义字节预算。请先取消部分授权。',
   apps_too_many_granted_connections: '已达到 Worker 的授权连接上限。请先取消部分授权。',
   vault_template_name_taken: '工具名称已使用。',
   vault_template_invalid: '模板字段不匹配，请检查参数、路径与凭据请求头。',

@@ -34,22 +34,24 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
   const download = useDownload(version)
   const [copy, setCopy] = useState('')
   const { text, attachments, role, kind } = message
-  const user = role === 'user'
+  const notice = role === 'system' || kind === 'receipt' || kind === 'system_notice'
+  const user = !notice && role === 'user'
+  const variant = kind === 'scheduled_reminder' ? 'reminder' : notice ? 'notice' : user ? 'user' : 'assistant'
 
   function linkedFile(href?: string) {
     return attachments.find(({ url, name }) => href === url || href === 'reports/' + name || href === 'reports/' + encodeURIComponent(name))
   }
 
   return (
-    <article className={'thread-message ' + (user ? 'thread-user' : '')} dir="auto">
-      <div className="min-w-0">
+    <article className="thread-message" data-variant={variant}>
+      <div className="thread-bubble" dir="auto">
         {kind === 'scheduled_reminder' ? (
-          <section aria-label="定时提醒" className="rounded-2xl bg-secondary px-4 py-3">
+          <section aria-label="定时提醒">
             <div className="flex items-center gap-2 text-sm font-medium"><Bell size={16} aria-hidden="true" />定时提醒</div>
             <p className="mt-1 whitespace-pre-wrap">{text}</p>
           </section>
-        ) : role === 'system' || kind === 'receipt' ? (
-          <p className="dot-notice px-4 py-2 text-sm">{text}</p>
+        ) : notice ? (
+          <p className="whitespace-pre-wrap">{text}</p>
         ) : user ? (
           text && <p className="whitespace-pre-wrap">{text}</p>
         ) : (
@@ -73,15 +75,15 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
             ))}
           </div>
         )}
-        {download.error && <p role="alert" className="text-sm text-destructive">{download.error}</p>}
+        {download.error && <p role="alert" className="thread-download-error">{download.error}</p>}
       </div>
-      {text && (
+      {text && !notice && (
         <div className="message-actions">
           <Button type="button" variant="ghost" size="icon" title="复制" aria-label="复制" onClick={async () => {
             try { await copyText(text); setCopy('已复制') }
             catch { setCopy('复制失败') }
           }}><Copy aria-hidden="true" /></Button>
-          {!user && role === 'assistant' && kind !== 'receipt' && speak && <>
+          {role === 'assistant' && speak && <>
             <Button type="button" variant="ghost" size="icon" title="朗读" aria-label="朗读" onClick={() => speak(text)}>
               <Volume2 aria-hidden="true" />
             </Button>
@@ -89,7 +91,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
               <VolumeX aria-hidden="true" />
             </Button>
           </>}
-          {copy && <span role="status" className="self-center text-xs text-muted-foreground">{copy}</span>}
+          <span role="status" className="message-action-status">{copy}</span>
         </div>
       )}
     </article>

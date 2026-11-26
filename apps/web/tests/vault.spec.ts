@@ -35,9 +35,11 @@ async function remove(card: Locator, kind: '凭据' | '模板') {
 }
 
 test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显示锁定恢复状态', async ({ page, vault }, info) => {
-  const received: Promise<string>[] = []
-  page.on('response', (response) => {
-    if (response.url().startsWith(vault.url + '/api/vault/')) received.push(response.text())
+  const received: string[] = []
+  await page.route(vault.url + '/api/vault/**', async (route) => {
+    const response = await route.fetch()
+    received.push(await response.text())
+    await route.fulfill({ response })
   })
   await openDot(page, vault.url)
   await navigate(page, '保险库')
@@ -67,7 +69,7 @@ test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显
   await api.getByRole('button', { name: '保存 API 凭据' }).click()
   await expect(api.getByLabel('API 密钥', { exact: true })).toHaveValue('')
   const card = api.getByRole('region', { name: '合成 API' })
-  await expect(card.getByText(/凭据 v1/u)).toBeVisible()
+  await expect(card.getByText(/凭据 v1 · \d{4}年\d{1,2}月\d{1,2}日.*\d{2}:\d{2}:\d{2}/u)).toBeVisible()
 
   const templates = panel.getByRole('region', { name: '固定操作模板', exact: true })
   await templates.getByLabel('模板标签').fill('查询账单')
@@ -88,6 +90,8 @@ test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显
   await expect(template.getByText('未授权', { exact: true })).toBeVisible()
   await template.getByRole('button', { name: '授权给 Broker' }).click()
   await expect(template.getByText('已授权', { exact: true })).toBeVisible()
+  await expect(panel).not.toContainText('#1530')
+  expect(await panel.locator('.drawer-content').evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
   await expect(panel.locator('meter')).toHaveJSProperty('max', 48000)
   await expect.poll(() => panel.locator('meter').evaluate((meter: HTMLMeterElement) => meter.value)).toBeGreaterThan(0)
   await page.screenshot({ path: info.outputPath('vault-granted-operation.png') })
@@ -118,7 +122,7 @@ test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显
   await expect(panel.getByRole('status')).toContainText('已锁定')
   await expect(panel.getByRole('alert')).toContainText('vault_locked')
   await page.screenshot({ path: info.outputPath('vault-locked-recovery.png') })
-  const json = (await Promise.all(received)).join('\n')
+  const json = received.join('\n')
   expect(json).toContain('合成工作登录')
   for (const secret of [password, seed, apiSecret, nextSecret]) {
     expect(json).not.toContain(secret)

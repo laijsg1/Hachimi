@@ -1,6 +1,5 @@
 import { useId, useState } from 'react'
 import type { AppGrants, AppOauthStart, AppTool } from '@hachimi/protocol'
-import type { AppsApi } from '../framework/sync/apps-api.ts'
 import type { AppsModel } from '../framework/sync/use-apps.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 
@@ -31,14 +30,14 @@ export function ToolGrants({ tools, disabled, onChange }: { tools: AppTool[]; di
   )
 }
 
-export function AppOAuth({ model, start }: { model: AppsModel; start: (api: AppsApi) => Promise<AppOauthStart> }) {
+export function AppOAuth({ model, start }: { model: AppsModel; start: () => Promise<{ value: AppOauthStart } | undefined> }) {
   const field = useId()
   const [authorization, setAuthorization] = useState<AppOauthStart>()
   return (
     <div className="apps-actions">
       <Button type="button" variant="outline" size="sm" disabled={model.busy}
         onClick={async () => {
-          const response = await model.run(start, false)
+          const response = await start()
           if (response) setAuthorization(response.value)
         }}>启动 OAuth</Button>
       {authorization && <div className="grid basis-full gap-2">

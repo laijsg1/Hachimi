@@ -23,9 +23,8 @@ test('云电脑默认折叠和只读，可接管、处理冲突并立即交还',
   )).toEqual([132, 104, 82, 255])
   if (info.project.use.isMobile) {
     await expect(pane).not.toHaveAttribute('data-inline', 'true')
-    const bounds = await pane.boundingBox()
-    expect(bounds?.width).toBe(390)
-    expect(bounds?.height).toBe(844)
+    await expect(pane).toHaveJSProperty('clientWidth', 390)
+    await expect(pane).toHaveJSProperty('clientHeight', 844)
   } else {
     await expect(pane).toHaveAttribute('data-inline', 'true')
     const bounds = await pane.boundingBox()

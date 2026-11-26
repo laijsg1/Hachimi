@@ -1,0 +1,225 @@
+.dot-footer {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  padding-block: 4px 12px;
+}
+
+.dot-composer {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 26px;
+  background: var(--card);
+  box-shadow: var(--shadow-soft);
+}
+
+.dot-composer:focus-within {
+  border-color: var(--dot-glow);
+}
+
+.composer-line {
+  display: flex;
+  align-items: end;
+  gap: 5px;
+}
+
+.composer-input {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.composer-input textarea,
+.composer-input::after {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  max-height: 144px;
+  max-height: min(144px, 24dvh);
+  padding: 7px 4px;
+}
+
+.composer-input textarea {
+  resize: none;
+  outline: none;
+  background: transparent;
+  field-sizing: content;
+}
+
+@supports not (field-sizing: content) {
+  .composer-input::after {
+    visibility: hidden;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    content: attr(data-draft) " ";
+  }
+
+  .composer-input textarea {
+    position: absolute;
+    inset: 0;
+    height: 100%;
+  }
+}
+
+.composer-icon,
+.composer-send {
+  flex: none;
+  border-radius: 50%;
+}
+
+.composer-icon {
+  align-self: end;
+  width: 34px;
+  height: 34px;
+  margin-block-end: 1px;
+}
+
+.composer-send {
+  width: 36px;
+  height: 36px;
+}
+
+.composer-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 4px 5px;
+}
+
+.voice-listening {
+  padding: 0 10px 4px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.attachment-drafts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 4px 6px;
+}
+
+.attachment-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 4px;
+  border-radius: 9px;
+  background: var(--secondary);
+  font-size: 13px;
+}
+
+.draft-thumbnail {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  object-fit: contain;
+}
+
+.composer-icon:hover,
+.composer-icon[aria-pressed="true"] {
+  background: var(--accent);
+}
+
+.config-picker {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.config-pill {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 20px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.config-pill:disabled {
+  opacity: 0.5;
+}
+
+.config-pill:not(:disabled):hover {
+  background: var(--accent);
+}
+
+.config-value {
+  overflow: hidden;
+  max-width: 9rem;
+  color: var(--foreground);
+  text-overflow: ellipsis;
+}
+
+.config-options {
+  position: absolute;
+  z-index: 2;
+  inset-block-end: calc(100% + 6px);
+  inset-inline-start: 0;
+  width: max-content;
+  max-width: min(15rem, 75vw);
+  max-height: 40dvh;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--shadow-raised);
+}
+
+.config-options button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 34px;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.config-options button > span {
+  min-width: 0;
+}
+
+.config-options button:is(:hover, :focus-visible, [aria-selected="true"]) {
+  background: var(--accent);
+}
+
+@media (max-width: 959px) {
+  .composer-input {
+    font-size: 16px;
+  }
+
+  .composer-options {
+    position: relative;
+  }
+
+  .config-picker {
+    position: static;
+  }
+
+  .config-options {
+    inset-inline-start: 4px;
+  }
+
+  .config-value {
+    max-width: 6rem;
+  }
+
+  .config-options button {
+    min-height: 40px;
+  }
+}

@@ -1,24 +1,19 @@
 import { useState } from 'react'
 import type { MemoryKey } from '@hachimi/protocol'
-import { Drawer } from '../framework/components/Drawer.tsx'
 import { useMemory } from '../framework/sync/use-memory.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 
 const files = { soul: 'SOUL.md', user: 'USER.md', memory: 'MEMORY.md' } satisfies Record<MemoryKey, string>
 
-export function MemoryCenter({ enabled, onClose }: { enabled: boolean; onClose: () => void }) {
-  return (
-    <Drawer title="记忆中心" side="right" wide onClose={onClose}>
-      {enabled ? <MemoryEditor /> : <p className="px-5 text-sm text-muted-foreground">连接支持记忆的网关后可编辑。</p>}
-    </Drawer>
-  )
+export function MemoryCenter({ enabled }: { enabled: boolean }) {
+  return enabled ? <MemoryEditor /> : <p className="text-sm text-muted-foreground">连接支持记忆的网关后可编辑。</p>
 }
 
 function MemoryEditor() {
   const [key, setKey] = useState<MemoryKey>('soul')
   const editor = useMemory(key)
   return (
-    <div className="space-y-4 px-5 pb-6">
+    <div className="flex min-h-full flex-col gap-4">
       <div className="flex flex-wrap gap-1" role="group" aria-label="记忆文件">
         {(['soul', 'user', 'memory'] as const).map((item) => (
           <Button type="button" variant="ghost" aria-pressed={item === key} key={item} onClick={() => setKey(item)}>
@@ -35,15 +30,18 @@ function MemoryEditor() {
         </div>
       )}
       {editor.doc ? (
-        <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void editor.save() }}>
-          <label className="grid gap-2 text-sm font-medium">
+        <form className="flex flex-1 flex-col gap-3" onSubmit={(event) => { event.preventDefault(); void editor.save() }}>
+          <label className="flex flex-1 flex-col gap-2 text-sm font-medium">
             {files[key]} 内容
-            <textarea className="dot-field min-h-64 resize-y py-3" dir="auto" value={editor.content} maxLength={32768}
+            <textarea className="dot-field min-h-80 w-full flex-1 resize-y py-3 font-mono text-sm" dir="auto" value={editor.content} maxLength={32768}
               readOnly={editor.busy} onChange={(event) => editor.edit(event.currentTarget.value)} />
           </label>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-muted-foreground">版本 {editor.doc.revision}</span>
-            <Button type="submit" className="rounded-full" disabled={editor.busy || !editor.connected || !editor.dirty}>保存记忆</Button>
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span>版本 {editor.doc.revision}</span>
+              <span role="status">{editor.saved ? '已保存' : ''}</span>
+            </div>
+            <Button type="submit" disabled={editor.busy || !editor.connected || !editor.dirty}>保存记忆</Button>
           </div>
         </form>
       ) : editor.error ? (

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Menu, Monitor } from 'lucide-react'
+import { Monitor, PanelLeft } from 'lucide-react'
 import type { TurnV2 } from '@hachimi/protocol'
 import { Drawer } from '../framework/components/Drawer.tsx'
 import { useTheme } from '../framework/components/use-theme.ts'
@@ -9,18 +9,16 @@ import { conversationActions, useConversation } from '../framework/sync/use-conv
 import { useDesktopScreen } from '../framework/sync/use-desktop-screen.ts'
 import { useVoice } from '../framework/voice/use-voice.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
-import { AppsCenter } from './AppsCenter.tsx'
-import { VaultCenter } from './VaultCenter.tsx'
 import { ActiveTasks, taskTitle } from './ActiveTasks.tsx'
 import { CloudDesktopPane } from './CloudDesktopPane.tsx'
-import { ConnectionSettings, connectionLabels } from './ConnectionSettings.tsx'
+import { connectionLabels } from './ConnectionSettings.tsx'
 import { DotThread, DotWelcome } from './DotThread.tsx'
-import { MemoryCenter } from './MemoryCenter.tsx'
+import { HachimiMark } from './HachimiMark.tsx'
 import { NavigationRail } from './NavigationRail.tsx'
 import type { Destination } from './NavigationRail.tsx'
 import { PermissionCard } from './PermissionCard.tsx'
-import { AutomationCenter } from './AutomationCenter.tsx'
 import { WorkbenchComposer } from './WorkbenchComposer.tsx'
+import { WorkbenchSettings } from './WorkbenchSettings.tsx'
 
 export function DotConversation() {
   const view = useConversation()
@@ -31,8 +29,8 @@ export function DotConversation() {
 function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
   const { desktop, height } = useAppViewport()
   const {
-    preferences, status, capabilities, session, activeTasks, activeTasksTotal, dots, receipts, permissions,
-    routinesRevision, heartbeatRevision, messages, oldestLoadedSeq, viewingHistory, paging, gatewayVersion, primaryRoute, config, error, submitting,
+    preferences, status, capabilities, activeTasks, activeTasksTotal, dots, receipts, permissions,
+    messages, oldestLoadedSeq, viewingHistory, paging, gatewayVersion, primaryRoute, config, error, submitting,
   } = view
   const connected = status === 'connected'
   const desktopEnabled = Boolean(capabilities?.desktopEnabled)
@@ -75,42 +73,34 @@ function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
 
   return (
     <div className="dot-shell flex overflow-hidden" style={{ height }}>
-      {desktop && (
-        <NavigationRail expanded={preferences.railExpanded} onExpand={conversationActions.toggleRail} onSelect={navigate} />
-      )}
+      {desktop && <NavigationRail active={drawer && drawer !== 'menu' ? drawer : 'conversation'}
+        expanded={preferences.railExpanded} status={status} onSelect={navigate} />}
       {!desktop && drawer === 'menu' && (
         <Drawer title="Hachimi" side="left" onClose={close}>
-          <NavigationRail expanded onSelect={navigate} />
+          <NavigationRail active="conversation" expanded status={status} onSelect={navigate} />
         </Drawer>
       )}
-      {drawer === 'settings' && <ConnectionSettings onClose={close} />}
-      {drawer === 'automation' && (
-        <AutomationCenter connection={preferences} connected={connected} sessionId={session?.id ?? null}
-          routinesRevision={routinesRevision} heartbeatRevision={heartbeatRevision} onClose={close} />
-      )}
-      {drawer === 'memory' && <MemoryCenter enabled={Boolean(capabilities?.memoryEnabled)} onClose={close} />}
-      {drawer === 'apps' && <AppsCenter connection={preferences} connected={connected} onClose={close} />}
-      {drawer === 'vault' && <VaultCenter connection={preferences} connected={connected} onClose={close} />}
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="dot-header flex min-h-15 shrink-0 items-center justify-between gap-2 px-3 md:px-5">
-          <div className="flex min-w-0 items-center gap-2">
-            {!desktop && (
-              <Button type="button" variant="ghost" size="icon" className="workbench-icon"
-                aria-label="打开导航" onClick={() => setDrawer('menu')}><Menu aria-hidden="true" /></Button>
-            )}
-            <span className="text-base font-semibold">Hachimi</span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <Button type="button" variant="ghost" className="workbench-icon gap-2 rounded-full px-3 text-muted-foreground"
-              aria-label={'连接设置，' + connectionLabels[status]} title={connectionLabels[status]}
-              onClick={() => setDrawer('settings')}>
-              <span className="dot-connection size-2 rounded-full" data-status={status} aria-hidden="true" />
-              {desktop && <span>{connectionLabels[status]}</span>}
-            </Button>
+      {drawer && drawer !== 'menu' && <WorkbenchSettings section={drawer} onSelect={setDrawer} onClose={close} />}
+      <main className="dot-main flex min-h-0 min-w-0 flex-1 flex-col">
+        <header className="dot-header">
+          <Button type="button" variant="ghost" size="icon" className="header-toggle"
+            aria-label={desktop ? (preferences.railExpanded ? '收起导航' : '展开导航') : '打开导航'}
+            aria-expanded={desktop ? preferences.railExpanded : drawer === 'menu'}
+            onClick={desktop ? conversationActions.toggleRail : () => setDrawer('menu')}>
+            <PanelLeft aria-hidden="true" />
+          </Button>
+          <Button type="button" variant="ghost" className="header-identity" title={'连接设置 · ' + connectionLabels[status]}
+            aria-label={'连接设置，' + connectionLabels[status]} onClick={() => setDrawer('settings')}>
+            <HachimiMark className="size-6" />
+            <span>Hachimi</span>
+            <span className="dot-connection size-1.5 rounded-full" data-status={status} aria-hidden="true" />
+          </Button>
+          <div className="header-tools">
+            {desktop && <span className="header-status">{connectionLabels[status]}</span>}
             {desktopEnabled && (
-              <Button type="button" variant="ghost" size="icon" className="workbench-icon" title="云电脑"
+              <Button type="button" variant="ghost" className="header-desktop" title="云电脑"
                 aria-label="云电脑" aria-expanded={screen.opened} disabled={screen.busy} onClick={screen.toggle}>
-                <Monitor aria-hidden="true" />
+                <Monitor aria-hidden="true" /><span>云电脑</span>
               </Button>
             )}
           </div>
@@ -137,7 +127,7 @@ function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
             )}
           </DotThread>
         ) : <DotWelcome onSuggestion={setDraft} />}
-        <footer className="mx-auto w-full max-w-3xl shrink-0 px-3 md:px-7">
+        <footer className="dot-footer dot-column">
           {error && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
           <WorkbenchComposer draft={draft} setDraft={setDraft} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
             voice={voice} voiceEnabled={Boolean(capabilities?.voiceBrowserHint)} config={config}

@@ -11,6 +11,7 @@ export function useMemory(key: MemoryKey) {
   const doc = memory?.docs.find((doc) => doc.key === key)
   const [drafts, setDrafts] = useState<Partial<Record<MemoryKey, Draft>>>({})
   const [conflicts, setConflicts] = useState<Partial<Record<MemoryKey, boolean>>>({})
+  const [savedRevisions, setSavedRevisions] = useState<Partial<Record<MemoryKey, number>>>({})
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -45,8 +46,12 @@ export function useMemory(key: MemoryKey) {
     setBusy(true)
     setError('')
     try {
-      await conversationActions.saveMemory(gatewayVersion, key, draft, signal)
-      if (!signal.aborted) clearEdits()
+      const saved = await conversationActions.saveMemory(gatewayVersion, key, draft, signal)
+      if (!signal.aborted) {
+        const revision = saved.docs.find((doc) => doc.key === key)?.revision
+        setSavedRevisions((previous) => ({ ...previous, [key]: revision }))
+        clearEdits()
+      }
     } catch (failure) {
       if (signal.aborted) return
       if (failure instanceof GatewayError && failure.status === 409) {
@@ -74,10 +79,12 @@ export function useMemory(key: MemoryKey) {
 
   return {
     doc, stale, busy, connected, error,
+    saved: Boolean(doc && !draft && savedRevisions[key] === doc.revision),
     content: draft?.content ?? doc?.content ?? '',
     dirty: Boolean(draft && (stale || draft.content !== doc?.content)),
     edit(content: string) {
       if (!doc) return
+      setSavedRevisions((previous) => ({ ...previous, [key]: undefined }))
       setDrafts((previous) => ({
         ...previous, [key]: { content, expectedRevision: previous[key]?.expectedRevision ?? doc.revision },
       }))

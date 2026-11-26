@@ -1,9 +1,10 @@
-import { ArrowUp, BookOpen, ListChecks, Search } from 'lucide-react'
+import { ArrowDown, ArrowUp, BookOpen, ListChecks, Search } from 'lucide-react'
 import type { MessageV2 } from '@hachimi/protocol'
 import type { ReactNode } from 'react'
 import { useThreadScroll } from '../framework/components/use-thread-scroll.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { HachimiMark } from './HachimiMark.tsx'
 import { ThreadMessage } from './ThreadMessage.tsx'
 
 const suggestions = [
@@ -15,7 +16,7 @@ const suggestions = [
 export function DotWelcome({ onSuggestion }: { onSuggestion: (draft: string) => void }) {
   return (
     <section className="dot-welcome flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-5 text-center">
-      <span className="dot-mark size-12" aria-hidden="true"><span /></span>
+      <HachimiMark className="size-14" />
       <h1 className="mt-5 text-2xl font-medium tracking-tight sm:text-4xl">今天想做什么？</h1>
       <div className="mt-6 flex max-w-full flex-wrap justify-center gap-2">
         {suggestions.map(({ icon: Icon, label, draft }) => (
@@ -28,6 +29,14 @@ export function DotWelcome({ onSuggestion }: { onSuggestion: (draft: string) => 
       <ol aria-label="消息" />
     </section>
   )
+}
+
+const dayFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' })
+const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+
+function messageTime(instant: Date, today: string) {
+  const date = dayFormat.format(instant)
+  return (date === today ? '今天' : date) + ' ' + timeFormat.format(instant)
 }
 
 export function DotThread({ messages, version, children, oldest, pending, route, viewingHistory, paging, connected, speak, stopSpeaking }: {
@@ -44,8 +53,9 @@ export function DotThread({ messages, version, children, oldest, pending, route,
   stopSpeaking?: () => void
 }) {
   const scroll = useThreadScroll(oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory)
+  const today = dayFormat.format(Date.now())
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="dot-thread flex min-h-0 flex-1 flex-col">
       {viewingHistory && (
         <div className="history-boundary">
           <span>正在查看较早消息</span>
@@ -54,7 +64,7 @@ export function DotThread({ messages, version, children, oldest, pending, route,
         </div>
       )}
       <div className="dot-scroll min-h-0 flex-1 overflow-y-auto" ref={scroll.host} onScroll={scroll.onScroll}>
-        <div className="dot-column mx-auto w-full max-w-3xl px-4 py-6 md:px-7">
+        <div className="dot-column thread-column" ref={scroll.content}>
           {oldest > 1 && (
             <div className="mb-5 text-center">
               <Button type="button" variant="ghost" disabled={!connected || paging} onClick={() => {
@@ -63,16 +73,33 @@ export function DotThread({ messages, version, children, oldest, pending, route,
               }}><ArrowUp aria-hidden="true" />{paging ? '正在加载…' : '加载更早消息'}</Button>
             </div>
           )}
-          <ol aria-label="消息" className="flex min-w-0 flex-col gap-5">
-            {messages.map((message) => (
-              <li key={message.id} data-message-seq={message.seq}>
-                <ThreadMessage message={message} version={version} speak={speak} stopSpeaking={stopSpeaking} />
-              </li>
-            ))}
+          <ol aria-label="消息" className="thread-list">
+            {messages.map((message, index) => {
+              const previous = messages[index - 1]
+              const gap = previous && message.createdAtMs - previous.createdAtMs > 10 * 60_000
+              const instant = gap ? new Date(message.createdAtMs) : undefined
+              const divider = instant && Number.isFinite(instant.getTime()) ? instant : undefined
+              const grouped = !divider && previous?.role === message.role && previous.turnId === message.turnId
+                && previous.kind !== 'receipt' && message.kind !== 'receipt'
+              return (
+                <li key={message.id} data-message-seq={message.seq} data-grouped={grouped || undefined}>
+                  {divider && <time className="thread-time" dateTime={divider.toISOString()}>
+                    {messageTime(divider, today)}
+                  </time>}
+                  <ThreadMessage message={message} version={version} speak={speak} stopSpeaking={stopSpeaking} />
+                </li>
+              )
+            })}
           </ol>
           {children}
         </div>
       </div>
+      {!viewingHistory && !scroll.atBottom && (
+        <Button type="button" variant="outline" size="icon" className="thread-scroll-bottom"
+          aria-label="滚动到底部" onClick={scroll.scrollToBottom}>
+          <ArrowDown aria-hidden="true" />
+        </Button>
+      )}
     </div>
   )
 }

@@ -82,7 +82,7 @@ export const test = base.extend<{
 export async function openDot(page: Page, gatewayUrl: string) {
   await page.goto('/')
   await page.getByRole('button', { name: '连接设置，未配置' }).click()
-  const settings = page.getByRole('dialog', { name: '设置', exact: true })
+  const settings = page.getByRole('dialog', { name: '通用', exact: true })
   await settings.getByLabel('网关地址').fill(gatewayUrl)
   await settings.getByLabel('Bearer Token').fill('playwright-isolated-dot-token')
   await settings.getByRole('button', { name: '保存并连接' }).click()

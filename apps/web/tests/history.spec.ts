@@ -17,7 +17,7 @@ test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DO
       const seq = first + index
       return {
         id: 'message-' + seq, seq, sessionId: session.id, turnId: null, localId: null,
-        role: 'user', text: '历史消息 ' + seq, attachments: [], createdAtMs: seq,
+        role: 'user', text: '历史消息 ' + seq, attachments: [], createdAtMs: seq + (seq >= size - 9 ? 600_001 : 0),
       }
     })
   }
@@ -43,7 +43,15 @@ test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DO
   await expect(items.last()).toContainText('历史消息 100000')
   expect(calls.map(({ pathname, search }) => pathname + search)).toEqual(['/api/primary/bootstrap?limit=50&taskLimit=20'])
   expect(startup.sort()).toEqual(['GET /api/primary/bootstrap', 'GET /api/v2/capabilities', 'POST /api/ws-ticket'])
+  const divider = items.filter({ hasText: '历史消息 99991' }).locator('time')
+  await expect(divider).toHaveAttribute('datetime', new Date(99991 + 600_001).toISOString())
+  await expect(page.getByRole('list', { name: '消息' }).locator('time')).toHaveCount(1)
   const earlier = page.getByRole('button', { name: '加载更早消息' })
+  await earlier.scrollIntoViewIfNeeded()
+  const bottom = page.getByRole('button', { name: '滚动到底部' })
+  await expect(bottom).toBeVisible()
+  await bottom.click()
+  await expect(bottom).toHaveCount(0)
   for (let pageIndex = 1; pageIndex <= 6; pageIndex++) {
     await earlier.click()
     await expect(items.first()).toHaveAttribute('data-message-seq', String(size - 49 - pageIndex * 50))

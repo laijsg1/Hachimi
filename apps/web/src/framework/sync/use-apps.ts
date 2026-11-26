@@ -17,7 +17,7 @@ const messages: Readonly<Record<string, string>> = {
   apps_composio_upstream_failed: 'Composio 请求失败，请检查项目密钥、账号与工具包。',
   apps_composio_trial_required: '请先完成首个 GitHub 工具包的读取和审批写入。',
   apps_connection_changed: '连接已变化，请刷新后重试。',
-  broker_tool_budget_exceeded: '已超过 #1530 工具定义字节预算。请先取消部分授权。',
+  broker_tool_budget_exceeded: '已超过 工具定义字节预算。请先取消部分授权。',
   vault_unconfigured: '网关尚未配置保险库密钥。',
 }
 
@@ -101,4 +101,5 @@ export function useApps({ serverUrl, bearerToken }: Connection, connected: boole
   return { data, error, busy, locked, run, reload: () => run(read) }
 }
 
+export type McpDraft = Awaited<ReturnType<AppsApi['parseDraft']>>
 export type AppsModel = ReturnType<typeof useApps>

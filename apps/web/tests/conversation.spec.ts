@@ -20,6 +20,9 @@ test.describe('审批与恢复', () => {
   test('两页审批实时收敛，显示任务上下文和最终 Markdown', async ({ page, context, gateway }, info) => {
     await openDot(page, gateway.url)
     await sendTask(page, '请整理公开网页资料')
+    const receipt = messages(page).getByRole('article').filter({ hasText: '已收到，任务已入队。' })
+    await expect(receipt).toBeVisible()
+    await expect(receipt.getByRole('button', { name: '复制' })).toHaveCount(0)
     await gateway.waitForGate('before_dot_permission')
     await expect(tasks(page).getByText('正在查阅网页与资料…')).toBeVisible()
     await expect(tasks(page).getByText(/[1-9]\d* 秒/u)).toBeVisible()
@@ -83,6 +86,8 @@ test.describe('审批与恢复', () => {
     await expect(page.getByText(/执行已隔离，外部结果需要人工核对/u)).toBeVisible()
     await expect(approvals(page)).toHaveCount(0)
     await expect(tasks(page)).toHaveCount(0)
+    const notice = messages(page).getByRole('article').filter({ hasText: /执行已隔离，外部结果需要人工核对/u })
+    await expect(notice.getByRole('button', { name: '复制' })).toHaveCount(0)
     await page.screenshot({ path: info.outputPath('interrupted.png') })
     await page.reload()
     await waitForConnected(page)

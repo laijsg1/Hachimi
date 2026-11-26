@@ -16,13 +16,15 @@ test('记忆支持实时更新，以及保留草稿的 409 恢复', async ({ pag
   })
   await openDot(page, gateway.url)
   await navigate(page, '记忆')
-  const dialog = page.getByRole('dialog', { name: '记忆中心' })
+  const dialog = page.getByRole('dialog', { name: '记忆', exact: true })
   const soul = dialog.getByRole('textbox', { name: 'SOUL.md 内容' })
   const save = dialog.getByRole('button', { name: '保存记忆' })
   await expect(soul).toBeVisible()
+  await expect.poll(() => soul.evaluate((editor) => editor.getBoundingClientRect().height)).toBeGreaterThanOrEqual(240)
   await soul.fill('记住资料出处。')
   await save.click()
   await expect(save).toBeDisabled()
+  await expect(dialog.getByRole('status')).toHaveText('已保存')
 
   const peer = await context.newPage()
   await peer.goto('/')
@@ -54,6 +56,8 @@ test('记忆支持实时更新，以及保留草稿的 409 恢复', async ({ pag
   await soul.fill('合并后的记忆。')
   await save.click()
   await expect(save).toBeDisabled()
+  await expect(dialog.getByRole('status')).toHaveText('已保存')
+  await page.screenshot({ path: info.outputPath('memory-saved.png') })
   await dialog.getByRole('button', { name: 'USER.md', exact: true }).click()
   await expect(dialog.getByRole('textbox', { name: 'USER.md 内容' })).toBeEditable()
   await dialog.getByRole('button', { name: 'MEMORY.md', exact: true }).click()
@@ -71,8 +75,51 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
   await expect(page.getByRole('button', { name: '云电脑', exact: true })).toHaveCount(0)
   const html = page.locator('html')
   await expect(html).toHaveAttribute('data-theme', 'dark')
-  await navigate(page, '设置')
-  await page.getByRole('button', { name: '外观主题' }).click()
+  const rail = page.getByRole('navigation', { name: '工作台导航' })
+  const menu = page.getByRole('button', { name: '打开导航' })
+  const mobile = await menu.isVisible()
+  if (mobile) await menu.click()
+  else {
+    await expect(rail).toHaveCSS('width', '64px')
+    const expand = page.getByRole('button', { name: '展开导航' })
+    await expand.click()
+    await expect(rail).toHaveCSS('width', '180px')
+    await page.getByRole('button', { name: '收起导航' }).click()
+    expect(await rail.evaluate((element) => element.getBoundingClientRect().bottom)).toBe(800)
+  }
+  await expect(rail.getByRole('button', { name: '对话', exact: true })).toHaveAttribute('aria-current', 'page')
+  await rail.getByRole('button', { name: '设置', exact: true }).click()
+
+  const dialog = page.getByRole('dialog')
+  const sections = dialog.getByRole('navigation', { name: '管理分类' })
+  const general = sections.getByRole('button', { name: '通用' })
+  await expect(general).toHaveAttribute('aria-current', 'page')
+  await expect(dialog.getByRole('region', { name: '外观主题' })).toBeVisible()
+  const darkAlpha = await dialog.evaluate((element) => {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 1
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('Canvas unavailable')
+    context.fillStyle = getComputedStyle(element).backgroundColor
+    context.fillRect(0, 0, 1, 1)
+    return (context.getImageData(0, 0, 1, 1).data[3] ?? 0) / 255
+  })
+  expect(darkAlpha).toBe(1)
+
+  const originalDialog = await dialog.elementHandle()
+  for (const section of ['自动化', '应用', '保险库', '记忆', '通用']) {
+    const entry = sections.getByRole('button', { name: section, exact: true })
+    await entry.click()
+    await expect(entry).toHaveAttribute('aria-current', 'page')
+    await expect(dialog).toHaveAccessibleName(section)
+    expect(await originalDialog.evaluate((element) => element === document.querySelector('dialog[open]'))).toBe(true)
+    if (!mobile) {
+      const label = section === '通用' ? '设置' : section
+      await expect(page.locator('.workbench-nav [aria-current="page"]')).toHaveAttribute('aria-label', label)
+    }
+    expect(await dialog.locator('.drawer-content').evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
+    expect(await html.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
+  }
 
   async function verifyContrast() {
     const ratios = await html.evaluate((element) => {
@@ -83,6 +130,7 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
       const style = getComputedStyle(element)
       function luminance(token: string) {
         if (!context) throw new Error('Canvas unavailable')
+        context.clearRect(0, 0, 1, 1)
         context.fillStyle = style.getPropertyValue(token).trim()
         context.fillRect(0, 0, 1, 1)
         const px = context.getImageData(0, 0, 1, 1).data
@@ -92,9 +140,10 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
         })
         return linear.reduce((sum, channel, index) => sum + channel * ([0.2126, 0.7152, 0.0722][index] ?? 0), 0)
       }
-      const surfaces = ['--background', '--card', '--secondary', '--accent', '--dot-sidebar', '--dot-user']
+      const surfaces = ['--background', '--card', '--secondary', '--accent', '--dot-sidebar']
       const pairs = surfaces.flatMap((surface) => ['--foreground', '--muted-foreground'].map((text) => [text, surface] as const))
-      pairs.push(['--primary', '--primary-foreground'], ['--destructive', '--background'], ['--primary', '--background'])
+      pairs.push(['--primary', '--primary-foreground'], ['--destructive', '--background'], ['--primary', '--background'],
+        ['--dot-user-foreground', '--dot-user'], ['--destructive', '--secondary'], ['--destructive', '--card'])
       return pairs.map(([text, surface]) => {
         const values = [luminance(text), luminance(surface)]
         return { text, surface, ratio: (Math.max(...values) + 0.05) / (Math.min(...values) + 0.05) }
@@ -114,7 +163,7 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
   await waitForConnected(page)
   await expect(html).toHaveAttribute('data-theme', 'dark')
   await navigate(page, '设置')
-  await page.getByRole('button', { name: '外观主题' }).click()
+  await expect(dialog.getByRole('region', { name: '外观主题' })).toBeVisible()
   await page.getByRole('button', { name: '跟随系统' }).click()
   await expect(html).toHaveAttribute('data-theme', 'light')
   await page.emulateMedia({ colorScheme: 'dark' })

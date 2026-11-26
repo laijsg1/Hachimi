@@ -1,12 +1,11 @@
 import { useRef, useState } from 'react'
 import type { McpApp, McpPatch } from '@hachimi/protocol'
-import type { AppsApi } from '../framework/sync/apps-api.ts'
-import type { AppsModel } from '../framework/sync/use-apps.ts'
+import type { AppsModel, McpDraft } from '../framework/sync/use-apps.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AppOAuth, AppStatus, ToolGrants } from './AppConnectorControls.tsx'
 
 export function McpAppsPanel({ model }: { model: AppsModel }) {
-  const [draft, setDraft] = useState<Awaited<ReturnType<AppsApi['parseDraft']>>>()
+  const [draft, setDraft] = useState<McpDraft>()
   const text = useRef<HTMLTextAreaElement>(null)
   return (
     <>
@@ -70,7 +69,7 @@ function McpServerCard({ server, model }: { server: McpApp; model: AppsModel }) 
         <label className="flex gap-2 text-sm"><input type="checkbox" name="clear" />移除现有凭据</label>
         <Button type="submit" size="sm" disabled={blocked}>保存连接</Button>
       </form>}
-      <AppOAuth model={model} start={(api) => api.mcpOauth(id)} />
+      <AppOAuth model={model} start={() => model.run((api) => api.mcpOauth(id), false)} />
       {tools.length > 0 && <ToolGrants tools={tools} disabled={blocked || status !== 'ready'}
         onChange={(changes) => void model.run((api) => api.mcpGrants(id, changes))} />}
       <div className="apps-actions">

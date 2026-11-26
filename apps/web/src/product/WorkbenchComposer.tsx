@@ -45,15 +45,18 @@ function ConfigPills({ config, disabled }: { config: SessionConfig; disabled: bo
     ['思考档位', 'thoughtLevel', config.thoughtLevelConfig],
   ] as const
 
-  return choices.map(([label, key, option]) => option && (
-    <PillSelect key={key} label={label} disabled={disabled || busy}
-      value={config[key] ?? option.currentValue} options={option.options}
-      onChange={async (value) => {
-        setBusy(true)
-        try { await conversationActions.patchConfig({ [key]: value }) }
-        finally { setBusy(false) }
-      }} />
-  ))
+  if (!config.modelConfig && !config.thoughtLevelConfig) return null
+  return <div className="composer-options">
+    {choices.map(([label, key, option]) => option && (
+      <PillSelect key={key} label={label} disabled={disabled || busy}
+        value={config[key] ?? option.currentValue} options={option.options}
+        onChange={async (value) => {
+          setBusy(true)
+          try { await conversationActions.patchConfig({ [key]: value }) }
+          finally { setBusy(false) }
+        }} />
+    ))}
+  </div>
 }
 
 export function WorkbenchComposer({ draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, onSend }: {
@@ -74,6 +77,7 @@ export function WorkbenchComposer({ draft, setDraft, attachments, attachmentsEna
           {attachments.error || (voice.error && voiceMessages[voice.error])}
         </p>
       )}
+      {voice.listening && <p role="status" className="voice-listening">正在听…</p>}
       <DotComposerInput value={draft} onChange={setDraft} onSend={onSend} disabled={disabled}
         allowEmpty={attachmentsEnabled && attachments.slots.some(({ attachment }) => Boolean(attachment))}
         uploading={attachmentsEnabled && attachments.slots.some(({ attachment, error }) => !attachment && !error)}
@@ -83,17 +87,14 @@ export function WorkbenchComposer({ draft, setDraft, attachments, attachmentsEna
             {attachments.slots.map((slot) => <DraftChip key={slot.id} slot={slot} remove={() => attachments.remove(slot.id)} />)}
           </ul>
         )}
-        controls={<>
-          {voiceEnabled && voice.supported && (
-            <Button type="button" variant="ghost" size="icon" className="workbench-icon" disabled={disabled}
-              aria-label={voice.listening ? '取消语音输入' : '语音输入'} aria-pressed={voice.listening}
-              onClick={voice.listening ? voice.cancel : voice.start}>
-              {voice.listening ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
-            </Button>
-          )}
-          {voice.listening && <span role="status" className="text-xs text-muted-foreground">正在听…</span>}
-          {config && <ConfigPills config={config} disabled={disabled} />}
-        </>}
+        options={config && <ConfigPills config={config} disabled={disabled} />}
+        controls={voiceEnabled && voice.supported && (
+          <Button type="button" variant="secondary" size="icon" className="composer-icon" disabled={disabled}
+            aria-label={voice.listening ? '取消语音输入' : '语音输入'} aria-pressed={voice.listening}
+            onClick={voice.listening ? voice.cancel : voice.start}>
+            {voice.listening ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
+          </Button>
+        )}
       />
     </>
   )

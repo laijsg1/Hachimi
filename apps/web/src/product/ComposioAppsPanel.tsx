@@ -58,7 +58,7 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
               onChange={(changes) => void model.run((api) => api.accountGrants(id, changes))} />}
             <Button type="button" variant="ghost" size="sm" disabled={model.busy}
               onClick={() => void model.run((api) => api.disconnectAccount(id))}>断开此账号</Button>
-          </> : <AppOAuth model={model} start={(api) => api.connectAccount(id)} />}
+          </> : <AppOAuth model={model} start={() => model.run((api) => api.connectAccount(id), false)} />}
         </section>)}
       </>}
     </>
