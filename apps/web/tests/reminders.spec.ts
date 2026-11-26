@@ -37,6 +37,7 @@ test('在自动化中创建提醒并立即在对话接收 WS 通知', async ({ p
 
   const reminder = page.getByRole('region', { name: '定时提醒' })
   await expect(reminder.getByText(text, { exact: true })).toBeVisible({ timeout: 15_000 })
+  await expect(reminder.locator('[data-pixel="reminder"]')).toBeVisible()
   const reminderMessage = page.getByRole('article').filter({ has: reminder })
   await expect(reminderMessage.getByRole('button', { name: '复制' })).toHaveCount(1)
   const pushed = frames.filter((frame) => frame.type === 'scheduled_reminder')

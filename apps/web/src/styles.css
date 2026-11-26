@@ -4,6 +4,7 @@
 @import "./composer.css";
 @import "./settings.css";
 @import "./apps.css";
+@import "./product/pixel-art/pixels.css";
 @source "./";
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
@@ -28,6 +29,14 @@
 
 :root {
   color-scheme: light;
+  --pixel-ink: #152031;
+  --pixel-edge: #152031;
+  --pixel-fur: #fffaf0;
+  --pixel-shade: #c5daf5;
+  --pixel-accent: #1D6CF5;
+  --pixel-night: #254878;
+  --pixel-slate: #7797c1;
+  --pixel-rim: 0;
   --background: #fcfcfd;
   --card: #fff;
   --dot-sidebar: #f9f9fa;
@@ -51,7 +60,6 @@
   --switch-track: #dedee3;
   --switch-knob: #fff;
   --emblem: #171719;
-  --emblem-ink: #fff;
   --glass: rgba(255, 255, 255, 0.92);
   --overlay: rgba(20, 20, 22, 0.46);
   --screen-background: #111113;
@@ -68,6 +76,14 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --pixel-ink: #162236;
+  --pixel-edge: #94a8c5;
+  --pixel-fur: #fff6e5;
+  --pixel-shade: #a9c8ee;
+  --pixel-accent: #73aaff;
+  --pixel-night: #254776;
+  --pixel-slate: #7799c5;
+  --pixel-rim: 2;
   --background: #111113;
   --card: #1b1b1e;
   --dot-sidebar: #161619;
@@ -103,30 +119,6 @@ button:not(:disabled) {
 .dot-shell {
   height: 100dvh;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-}
-
-.dot-mark {
-  position: relative;
-  display: grid;
-  place-items: center;
-  flex: none;
-  border-radius: 32%;
-  background: var(--emblem);
-  color: var(--emblem-ink);
-}
-
-.dot-mark svg {
-  width: 60%;
-  height: 60%;
-  stroke-width: 1.6;
-}
-
-.dot-mark > span {
-  position: absolute;
-  width: 16%;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: currentColor;
 }
 
 .dot-connection {

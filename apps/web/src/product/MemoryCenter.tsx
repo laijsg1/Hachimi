@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { MemoryKey } from '@hachimi/protocol'
 import { useMemory } from '../framework/sync/use-memory.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { PixelArt } from './pixel-art/PixelArt.tsx'
 
 const files = { soul: 'SOUL.md', user: 'USER.md', memory: 'MEMORY.md' } satisfies Record<MemoryKey, string>
 
@@ -14,12 +15,15 @@ function MemoryEditor() {
   const editor = useMemory(key)
   return (
     <div className="flex min-h-full flex-col gap-4">
-      <div className="panel-segments" role="group" aria-label="记忆文件">
-        {(['soul', 'user', 'memory'] as const).map((item) => (
-          <Button type="button" variant="ghost" aria-pressed={item === key} key={item} onClick={() => setKey(item)}>
-            {files[item]}
-          </Button>
-        ))}
+      <div className="flex items-center justify-between gap-2">
+        <div className="panel-segments" role="group" aria-label="记忆文件">
+          {(['soul', 'user', 'memory'] as const).map((item) => (
+            <Button type="button" variant="ghost" aria-pressed={item === key} key={item} onClick={() => setKey(item)}>
+              {files[item]}
+            </Button>
+          ))}
+        </div>
+        <PixelArt name="reading" />
       </div>
       {editor.error && <p role="alert" className="text-sm text-destructive">{editor.error}</p>}
       {editor.stale && (

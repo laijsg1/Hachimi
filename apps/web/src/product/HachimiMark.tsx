@@ -1,10 +1,5 @@
-import { Hexagon } from 'lucide-react'
+import { PixelArt } from './pixel-art/PixelArt.tsx'
 
-export function HachimiMark({ className = '' }: { className?: string }) {
-  return (
-    <span className={'dot-mark ' + className} aria-hidden="true">
-      <Hexagon />
-      <span />
-    </span>
-  )
+export function HachimiMark() {
+  return <PixelArt name="moon" />
 }

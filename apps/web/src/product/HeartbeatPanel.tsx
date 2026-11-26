@@ -3,6 +3,7 @@ import type { Connection } from '../framework/storage.ts'
 import { useHeartbeat } from '../framework/sync/use-automation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { automationTime } from './RoutineForm.tsx'
+import { PixelArt } from './pixel-art/PixelArt.tsx'
 
 const states: Record<HeartbeatStatusResponse['status'], { label: string; detail: string }> = {
   disabled_by_ops: { label: '运维禁用', detail: '此网关的 Heartbeat 由运维禁用。' },
@@ -27,6 +28,9 @@ export function HeartbeatPanel({ connection, revision }: { connection: Connectio
   const active = state?.status === 'active'
   const broken = state?.status === 'circuit_broken'
 
+  const idle = !state?.activeTasksSummary.length || ['quiet_hours', 'no_tasks', 'paused'].includes(state.lastCheck ?? '')
+  const resting = !active || (state.lastCheck !== 'running' && idle)
+
   return (
     <div className="space-y-4">
       {heartbeat.loadError && <p role="alert" className="text-sm text-destructive">
@@ -37,8 +41,11 @@ export function HeartbeatPanel({ connection, revision }: { connection: Connectio
       {state && copy && (
         <section aria-label="巡检状态" className="settings-group space-y-4 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className={'rounded-full px-3 py-1 text-sm font-medium ' + (broken ? 'bg-destructive/10 text-destructive'
-              : active ? 'bg-primary/10 text-primary' : 'bg-secondary text-secondary-foreground')}>{copy.label}</span>
+            <div className="flex items-center gap-3">
+              <PixelArt name={resting ? 'sleep' : 'focus'} scale={2} />
+              <span className={'rounded-full px-3 py-1 text-sm font-medium ' + (broken ? 'bg-destructive/10 text-destructive'
+                : active ? 'bg-primary/10 text-primary' : 'bg-secondary text-secondary-foreground')}>{copy.label}</span>
+            </div>
             <Button type="button" variant="ghost" role="switch" aria-checked={active} className="h-11 gap-2 px-2"
               disabled={heartbeat.pending || state.status === 'disabled_by_ops' || broken}
               onClick={() => void heartbeat.toggle(!state.userEnabled)}>

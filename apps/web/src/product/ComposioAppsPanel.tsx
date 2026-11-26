@@ -1,6 +1,7 @@
 import type { AppsModel } from '../framework/sync/use-apps.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AppOAuth, AppStatus, ToolGrants } from './AppConnectorControls.tsx'
+import { PixelEmpty } from './pixel-art/PixelArt.tsx'
 
 export function ComposioAppsPanel({ model }: { model: AppsModel }) {
   const data = model.data?.composio
@@ -26,6 +27,7 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
             onClick={() => void model.run((api) => api.deleteKey())}>移除密钥</Button>}
         </div>
       </form>
+      {accounts.length === 0 && <PixelEmpty name="box">还没有连接的 Composio 账号</PixelEmpty>}
       {configured && <>
         {!catalogUnlocked && <p className="text-sm text-muted-foreground">在 GitHub 完成一次读取仓库和一次经审批的新建议题，即可解锁工具目录。</p>}
         {(catalogUnlocked || !accounts.some(({ status }) => status !== 'reconnect_required')) &&

@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { useThreadScroll } from '../framework/components/use-thread-scroll.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
-import { HachimiMark } from './HachimiMark.tsx'
+import { PixelArt } from './pixel-art/PixelArt.tsx'
 import { ThreadMessage } from './ThreadMessage.tsx'
 
 const suggestions = [
@@ -16,7 +16,7 @@ const suggestions = [
 export function DotWelcome({ onSuggestion }: { onSuggestion: (draft: string) => void }) {
   return (
     <section className="dot-welcome flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-5 text-center">
-      <HachimiMark className="size-14" />
+      <PixelArt name="window" scale={3} />
       <h1 className="mt-5 text-2xl font-medium tracking-tight sm:text-4xl">今天想做什么？</h1>
       <div className="mt-6 flex max-w-full flex-wrap justify-center gap-2">
         {suggestions.map(({ icon: Icon, label, draft }) => (

@@ -5,6 +5,7 @@ import { Drawer } from '../framework/components/Drawer.tsx'
 import { useElapsed } from '../framework/components/use-elapsed.ts'
 import { useTaskPage } from '../framework/sync/use-task-page.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { PixelArt } from './pixel-art/PixelArt.tsx'
 
 type Interactions = {
   connected: boolean
@@ -52,7 +53,7 @@ function TaskCapsule({ task, connected, dots, titles, onAction, now }: Interacti
     <section className="task-capsule" aria-label={title} data-task-id={task.id} data-generation={task.generation}>
       <div className="task-capsule-summary">
         <span className="truncate font-medium" title={title}>{title}</span>
-        <span className="task-status">{taskStatus(task, dot)}</span>
+        <span className="task-status">{task.executionStatus === 'queued' && <PixelArt name="loading" />}{taskStatus(task, dot)}</span>
         <span className="task-elapsed"><Clock3 aria-hidden="true" size={13} />{time}</span>
         <div className="task-actions">
           <Button type="button" variant="ghost" size="sm" disabled={disabled}
@@ -90,7 +91,7 @@ function TaskDrawer({ onClose, interaction, messages }: {
       <div className="space-y-3 px-4 pb-4">
         {page.error && <p role="alert">无法读取后台任务 <Button variant="outline" onClick={page.retry}>重试</Button></p>}
         {page.tasks?.length === 0 && <p className="text-sm text-muted-foreground">当前没有后台任务</p>}
-        {page.tasks === null && !page.error && <p role="status" className="text-sm text-muted-foreground">正在读取后台任务…</p>}
+        {page.tasks === null && !page.error && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><PixelArt name="loading" />正在读取后台任务…</p>}
         {page.tasks?.map((task) => (
           <TaskCapsule key={task.id} task={task} {...interaction} titles={titles} now={now} />
         ))}
@@ -117,7 +118,10 @@ export function ActiveTasks({ tasks, total, messages, ...interaction }: Interact
     <section aria-label="后台进行中" className="task-bar">
       <div className="task-bar-inner">
         <div className="flex items-center justify-between px-1">
-          <h2 className="text-xs font-semibold text-muted-foreground">后台进行中</h2>
+          <h2 className="flex items-center gap-2 text-xs font-semibold text-muted-foreground">
+            {tasks.some((task) => task.executionStatus === 'running') && <PixelArt name="working" />}
+            后台进行中
+          </h2>
           <Button type="button" variant="ghost" size="sm" aria-expanded={open} onClick={() => setOpen(!open)}>
             查看全部 {total} 项 <ChevronRight aria-hidden="true" />
           </Button>

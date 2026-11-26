@@ -3,6 +3,7 @@ import type { McpApp, McpPatch } from '@hachimi/protocol'
 import type { AppsModel, McpDraft } from '../framework/sync/use-apps.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AppOAuth, AppStatus, ToolGrants } from './AppConnectorControls.tsx'
+import { PixelEmpty } from './pixel-art/PixelArt.tsx'
 
 export function McpAppsPanel({ model }: { model: AppsModel }) {
   const [draft, setDraft] = useState<McpDraft>()
@@ -28,6 +29,7 @@ export function McpAppsPanel({ model }: { model: AppsModel }) {
         {draft && <p role="status" className="break-all text-sm">草稿预览 · {draft.label} · 默认停用</p>}
         <Button type="submit" size="sm" disabled={model.busy}>{draft ? '保存禁用草稿' : '解析草稿'}</Button>
       </form>
+      {model.data?.mcp.servers.length === 0 && <PixelEmpty name="box">还没有 MCP 服务器</PixelEmpty>}
       {model.data?.mcp.servers.map((server) => <McpServerCard key={server.id} server={server} model={model} />)}
     </>
   )

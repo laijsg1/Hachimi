@@ -1,0 +1,61 @@
+{
+  "steps": [],
+  "variants": [
+    {
+      "startsWith": "帮我安排",
+      "steps": [
+        {
+          "type": "gate",
+          "name": "walk"
+        },
+        {
+          "type": "update",
+          "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {
+              "type": "text",
+              "text": "下午三点从河边出发，沿步道走到旧桥。傍晚回程时，正好能看见水面上的倒影。"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "startsWith": "找一家",
+      "steps": [
+        {
+          "type": "gate",
+          "name": "books"
+        },
+        {
+          "type": "update",
+          "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {
+              "type": "text",
+              "text": "桥边有一家书店，可以留半小时读书。靠窗的位置能看到河面。"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "startsWith": "把路线",
+      "steps": [
+        {
+          "type": "gate",
+          "name": "checklist"
+        }
+      ]
+    },
+    {
+      "startsWith": "看看",
+      "steps": [
+        {
+          "type": "gate",
+          "name": "coffee"
+        }
+      ]
+    }
+  ]
+}

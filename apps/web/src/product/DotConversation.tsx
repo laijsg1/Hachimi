@@ -16,6 +16,7 @@ import { HachimiMark } from './HachimiMark.tsx'
 import { PermissionCard } from './PermissionCard.tsx'
 import { WorkbenchComposer } from './WorkbenchComposer.tsx'
 import { WorkbenchSettings, type WorkbenchSection } from './WorkbenchSettings.tsx'
+import { PixelArt } from './pixel-art/PixelArt.tsx'
 
 export function DotConversation() {
   const view = useConversation()
@@ -68,9 +69,10 @@ function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
         <header className="dot-header">
           <Button type="button" variant="ghost" className="header-identity" title={'设置与管理 · ' + connectionLabels[status]}
             aria-haspopup="dialog" aria-expanded={Boolean(drawer)} aria-label={'Hachimi，设置与管理，' + connectionLabels[status]} onClick={() => setDrawer('settings')}>
-            <HachimiMark className="size-[22px]" />
+            <HachimiMark />
             <span>Hachimi</span>
-            <span className="dot-connection size-1.5 rounded-full" data-status={status} aria-hidden="true" />
+            {status === 'reconnecting' ? <PixelArt name="sync" />
+              : <span className="dot-connection size-1.5 rounded-full" data-status={status} aria-hidden="true" />}
           </Button>
           <div className="header-tools">
             {!connected && !desktopEnabled && <button type="button" className="header-connect" onClick={() => setDrawer('settings')}>

@@ -1,4 +1,4 @@
-import { Bell, Copy, Download, Volume2, VolumeX } from 'lucide-react'
+import { Copy, Download, Volume2, VolumeX } from 'lucide-react'
 import { memo, useState } from 'react'
 import { withoutMarkdownImages } from '@hachimi/protocol'
 import type { Attachment, MessageV2 } from '@hachimi/protocol'
@@ -7,6 +7,7 @@ import { useAttachmentPreview } from '../framework/sync/use-attachments.ts'
 import { useDownload } from '../framework/sync/use-download.ts'
 import { MessageContent } from '../framework/vendor/prompt-kit/message.tsx'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { PixelArt } from './pixel-art/PixelArt.tsx'
 
 function AttachmentTile({ attachment, version, onDownload }: {
   attachment: Attachment
@@ -48,7 +49,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
       <div className="thread-bubble" dir="auto" tabIndex={text && !notice ? 0 : undefined}>
         {kind === 'scheduled_reminder' ? (
           <section aria-label="定时提醒">
-            <div className="flex items-center gap-2 text-sm font-medium"><Bell size={16} aria-hidden="true" />定时提醒</div>
+            <div className="flex items-center gap-2 text-sm font-medium"><PixelArt name="reminder" />定时提醒</div>
             <p className="mt-1 whitespace-pre-wrap">{text}</p>
           </section>
         ) : notice ? (

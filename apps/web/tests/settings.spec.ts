@@ -20,8 +20,9 @@ test('记忆支持实时更新，以及保留草稿的 409 恢复', async ({ pag
   const dialog = page.getByRole('dialog', { name: '记忆', exact: true })
   const soul = dialog.getByRole('textbox', { name: 'SOUL.md 内容' })
   const save = dialog.getByRole('button', { name: '保存记忆' })
+  await expect(dialog.locator('[data-pixel="reading"]')).toBeVisible()
   await expect(soul).toBeVisible()
-  await expect.poll(() => soul.evaluate((editor) => editor.getBoundingClientRect().height)).toBeGreaterThanOrEqual(240)
+  await expect.poll(() => soul.evaluate((editor) => editor.getBoundingClientRect().height)).toBeGreaterThanOrEqual(320)
   await soul.fill('记住资料出处。')
   await save.click()
   await expect(save).toBeDisabled()
@@ -88,6 +89,7 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
   const dialog = page.getByRole('dialog')
   const sections = dialog.getByRole('navigation', { name: '管理分类' })
   const general = sections.getByRole('button', { name: '通用' })
+  await expect(dialog.locator('[data-pixel="launcher"]')).toBeVisible()
   await expect(general).toHaveAttribute('aria-current', 'page')
   await expect(dialog.getByRole('region', { name: '外观' })).toBeVisible()
   await expect.poll(() => dialog.boundingBox()).toMatchObject(mobile
@@ -133,6 +135,7 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
       const pairs = surfaces.flatMap((surface) => ['--foreground', '--muted-foreground'].map((text) => [text, surface] as const))
       pairs.push(['--primary', '--primary-foreground'], ['--destructive', '--background'], ['--primary', '--background'],
         ['--timestamp', '--background'], ['--dot-user-foreground', '--dot-user'], ['--destructive', '--secondary'], ['--destructive', '--card'])
+      pairs.push(['--pixel-edge', '--background'], ['--pixel-edge', '--card'], ['--pixel-ink', '--pixel-fur'])
       return pairs.map(([text, surface]) => {
         const values = [luminance(text), luminance(surface)]
         return { text, surface, ratio: (Math.max(...values) + 0.05) / (Math.min(...values) + 0.05) }

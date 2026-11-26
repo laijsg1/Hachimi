@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { ChevronDown, Network } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
 import type { FormEvent } from 'react'
 import type { Connection, Theme } from '../framework/storage.ts'
 import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { PixelArt } from './pixel-art/PixelArt.tsx'
 
 type ConnectionState = ReturnType<typeof useConversation>['status']
 
@@ -38,7 +39,7 @@ function ConnectionForm({ connection, status, onSave, onClose }: {
   return (
     <form onSubmit={save} className="settings-group">
       <div className="settings-row gateway-summary">
-        <span className="gateway-icon"><Network size={19} strokeWidth={1.65} aria-hidden="true" /></span>
+        <span className="gateway-icon"><PixelArt name="launcher" /></span>
         <div className="gateway-detail">
           <span>{connection.serverUrl || '当前站点'}</span>
           <span className="settings-status">

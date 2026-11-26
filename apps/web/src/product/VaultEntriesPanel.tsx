@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { VaultEntry, VaultEntryCreate, VaultEntryPatch } from '@hachimi/protocol'
 import type { VaultModel } from '../framework/sync/use-vault.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { PixelEmpty } from './pixel-art/PixelArt.tsx'
 
 const vaultTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', hour12: false })
 
@@ -17,6 +18,7 @@ export function VaultEntriesPanel({ kind, entries, model }: { kind: VaultEntry['
   return <section className="grid gap-3" aria-label={kind === 'login' ? '登录凭据' : 'API 凭据'}>
     <p className="justify-self-start apps-badge">只写保管 · 不提供明文/验证码读取</p>
     <EntryForm kind={kind} model={model} />
+    {kind === 'login' && entries.length === 0 && <PixelEmpty name="focus">还没有登录凭据</PixelEmpty>}
     {entries.map((entry) => <EntryCard key={entry.id} entry={entry} model={model} />)}
   </section>
 }

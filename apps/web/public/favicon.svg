@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" shape-rendering="crispEdges">
+  <style>
+    :root { --pixel-ink: #152031; --pixel-edge: #152031; --pixel-fur: #fffaf0; --pixel-shade: #c5daf5; --pixel-accent: #1D6CF5; --pixel-night: #254878; --pixel-rim: 0; }
+    @media (prefers-color-scheme: dark) { :root { --pixel-ink: #162236; --pixel-edge: #94a8c5; --pixel-fur: #fff6e5; --pixel-shade: #a9c8ee; --pixel-accent: #73aaff; --pixel-night: #254776; --pixel-rim: 2; } }
+  </style>
+  <defs>
+  <g id="moon-sky">
+    <path fill="var(--pixel-ink)" stroke="var(--pixel-edge)" stroke-width="var(--pixel-rim)" paint-order="stroke fill" d="M1 10H2V8H3V6H4V5H5V4H6V3H7V2H9V1H16V2H17V3H19V4H20V5H21V6H22V17H21V19H20V20H21V22H3V20H4V18H3V16H2V15H1Z"/>
+    <path fill="var(--pixel-night)" d="M19 17H20V16H21V17H20V18H19Z"/>
+    <path fill="var(--pixel-shade)" d="M2 10H3V11H4V13H5V14H6V15H7V16H8V17H6V18H4V16H3V14H2Z M4 21H5V20H10V21H9V22H4Z M7 7H8V6H9V5H10V4H11V5H10V6H9V7H8V14H7Z M8 14H9V15H8Z M12 3H13V4H12Z M14 21H16V20H20V22H14Z M15 2H16V3H15Z"/>
+    <path fill="var(--pixel-fur)" d="M2 14H3V15H2Z M3 8H4V6H5V5H6V4H7V3H9V2H15V3H12V4H10V5H9V6H8V7H7V14H8V15H9V16H7V15H6V14H5V13H4V11H3Z M4 20H5V21H4Z M6 18H8V19H10V18H9V17H10V15H15V17H16V19H15V20H14V21H10V20H6Z M10 10H11V11H13V10H14V12H15V13H14V14H10Z M10 19V20H13V19Z M13 7H14V8H13Z M16 19H19V20H16Z M17 14H18V15H17Z M20 11H21V12H20Z"/>
+    <path fill="var(--pixel-accent)" d="M10 14H14V15H10Z"/>
+  </g>
+  <g id="moon">
+    <use href="#moon-sky"/>
+    <path fill="var(--pixel-accent)" d="M18 5h1v1h1v1h1v1h-1v1h-1v1h-1V9h-1V8h-1V7h1V6h1Z"/>
+    <path fill="var(--pixel-fur)" d="M18 6h1v1h1v1h-1v1h-1V8h-1V7h1Z"/>
+  </g>
+  <g id="moon-glint">
+    <use href="#moon-sky"/>
+    <path fill="var(--pixel-accent)" d="M18 5h1v1h1v1h1v1h-1v1h-1v1h-1V9h-1V8h-1V7h1V6h1Z"/>
+    <path fill="var(--pixel-fur)" d="M18 5h1v2h2v1h-2v2h-1V8h-2V7h2Z"/>
+  </g>
+  </defs>
+  <use href="#moon"/>
+</svg>

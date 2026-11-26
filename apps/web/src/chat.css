@@ -46,10 +46,6 @@
   box-shadow: var(--shadow-raised);
 }
 
-.header-identity .dot-mark {
-  border-radius: 50%;
-}
-
 .dot-header button:hover {
   background: var(--card);
   box-shadow: var(--shadow-raised);

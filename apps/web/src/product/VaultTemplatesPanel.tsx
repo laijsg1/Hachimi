@@ -4,11 +4,13 @@ import type { VaultEntry, VaultTemplate } from '@hachimi/protocol'
 import type { VaultModel } from '../framework/sync/use-vault.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { VaultParamEditor } from './VaultParamEditor.tsx'
+import { PixelEmpty } from './pixel-art/PixelArt.tsx'
 
 export function VaultTemplatesPanel({ entries, templates, model }: { entries: VaultEntry[]; templates: VaultTemplate[]; model: VaultModel }) {
   return <section className="grid gap-3" aria-label="固定操作模板">
     <h3 className="text-sm font-semibold">固定操作模板</h3>
     {entries.length ? <TemplateForm model={model} entries={entries} /> : <p className="text-sm text-muted-foreground">添加 API 凭据后可创建模板。</p>}
+    {templates.length === 0 && <PixelEmpty name="focus">还没有固定操作模板</PixelEmpty>}
     {templates.map((template) => <TemplateCard key={template.id} template={template} model={model} entries={entries} />)}
   </section>
 }

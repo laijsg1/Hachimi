@@ -1,0 +1,22 @@
+.pixel-art {
+  display: block;
+  flex: none;
+  overflow: hidden;
+}
+
+.pixel-empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding-block: 12px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pixel-strip {
+    animation: pixel-frames var(--pixel-duration) steps(var(--pixel-frames), end) infinite;
+  }
+}
+
+@keyframes pixel-frames {
+  to { transform: translateX(var(--pixel-travel)); }
+}

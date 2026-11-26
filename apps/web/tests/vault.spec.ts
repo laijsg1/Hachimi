@@ -48,6 +48,7 @@ test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显
   await expect(panel.getByRole('status')).toContainText('密钥标识 fixture')
   await expect(panel.getByText('只写保管 · 不提供明文/验证码读取')).toBeVisible()
   const login = panel.getByRole('region', { name: '登录凭据', exact: true })
+  await expect(login.locator('[data-pixel="focus"]')).toBeVisible()
   await login.getByLabel('凭据标签').fill('合成工作登录')
   await login.getByLabel('站点地址（可选）').fill('https://example.com/login')
   await login.getByLabel('用户名').fill('browser-fixture')
@@ -72,6 +73,7 @@ test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显
   await expect(card.getByText(/凭据 v1 · \d{4}年\d{1,2}月\d{1,2}日.*\d{2}:\d{2}:\d{2}/u)).toBeVisible()
 
   const templates = panel.getByRole('region', { name: '固定操作模板', exact: true })
+  await expect(templates.locator('[data-pixel="focus"]')).toBeVisible()
   await templates.getByLabel('模板标签').fill('查询账单')
   await templates.getByLabel('工具名称').fill('read_invoice')
   await templates.getByLabel('目标 HTTPS origin').fill('https://api.example.com:8443')
