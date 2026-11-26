@@ -24,8 +24,10 @@ function TemplateCard({ template, model, entries }: { template: VaultTemplate; m
     <p className="break-all text-xs text-muted-foreground">{template.method} {template.origin}{template.pathTemplate}</p>
     <p className="break-all text-xs text-muted-foreground">vault_op_{template.name} · {entries.find(({ id }) => id === template.credentialId)?.label}</p>
     <div className="apps-actions">
-      <Button type="button" size="sm" variant="outline" disabled={model.busy} aria-pressed={template.granted}
-        onClick={() => void model.run((api) => api.grant(template.id, !template.granted))}>{template.granted ? '撤销 Broker 授权' : '授权给 Broker'}</Button>
+      <Button type="button" size="sm" variant="outline" disabled={model.busy} role="switch" aria-checked={template.granted}
+        onClick={() => void model.run((api) => api.grant(template.id, !template.granted))}>{template.granted ? '撤销 Broker 授权' : '授权给 Broker'}
+        <span className="settings-switch" aria-hidden="true"><span /></span>
+      </Button>
       <Button type="button" size="sm" variant="outline" disabled={model.busy} aria-expanded={editing}
         onClick={() => { setEditing(!editing); setConfirming(false) }}>编辑模板</Button>
       <Button type="button" size="sm" variant="ghost" className="text-destructive" disabled={model.busy} aria-expanded={confirming}

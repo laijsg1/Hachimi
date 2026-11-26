@@ -1,38 +1,49 @@
 .dot-drawer[data-sidebar] {
   inset: 0;
-  width: min(94vw, 900px);
-  height: min(88vh, 680px);
-  height: min(88dvh, 680px);
+  width: min(92vw, 840px);
+  height: min(80dvh, 620px);
   margin: auto;
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: 20px;
   background: var(--card);
   box-shadow: var(--shadow-dialog);
-  animation: none;
+  animation: settings-arrive 160ms ease-out;
+}
+
+@keyframes settings-arrive {
+  from { transform: translateY(4px) scale(0.995); }
+  to { transform: none; }
 }
 
 .dot-drawer[data-sidebar] .drawer-layout {
   display: grid;
-  grid-template: "nav header" auto "nav content" minmax(0, 1fr) / 210px minmax(0, 1fr);
+  grid-template: "nav header" auto "nav content" minmax(0, 1fr) / 208px minmax(0, 1fr);
 }
 
 .dot-drawer[data-sidebar] .drawer-header {
   grid-area: header;
   min-width: 0;
-  padding: 10px 22px 10px 28px;
-  border-bottom: 1px solid var(--border);
+  padding: 24px 28px 18px;
 }
 
 .dot-drawer[data-sidebar] .drawer-header h2 {
-  font-size: 1.125rem;
-  letter-spacing: -0.02em;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+
+.drawer-header button {
+  width: 30px;
+  height: 30px;
+  color: var(--muted-foreground);
 }
 
 .dot-drawer[data-sidebar] .drawer-content {
   grid-area: content;
-  padding: 20px 28px 28px;
+  padding: 0 28px 24px;
+  background: var(--card);
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
 }
@@ -41,76 +52,66 @@
   grid-area: nav;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
   padding: 16px 12px;
-  overflow: auto;
+  overflow-y: auto;
   background: var(--dot-sidebar);
-  border-inline-end: 1px solid var(--border);
+  border-inline-end: 1px solid var(--divider);
 }
 
 .settings-link {
-  position: relative;
   display: flex;
   align-items: center;
-  gap: 9px;
-  min-height: 40px;
-  flex: none;
-  padding: 6px 12px;
+  gap: 10px;
+  height: 36px;
+  padding: 0 12px;
   border-radius: 10px;
-  color: var(--muted-foreground);
+  color: var(--foreground);
   font-size: 14px;
+  font-weight: 450;
   white-space: nowrap;
+  transition: background 120ms;
 }
 
-.settings-link:hover {
-  background: var(--secondary);
-}
-
-.settings-link:focus-visible {
-  outline-offset: -2px;
-}
+.settings-link:hover { background: var(--secondary); }
+.settings-link:focus-visible { outline-offset: -2px; }
 
 .settings-link[aria-current="page"] {
   background: var(--accent);
-  color: var(--foreground);
-  font-weight: 600;
+  font-weight: 500;
 }
 
-.settings-link[aria-current="page"]::before {
-  position: absolute;
-  inset-block: 11px;
-  inset-inline-start: 0;
-  width: 3px;
-  border-radius: 4px;
-  background: var(--dot-glow);
-  content: "";
-}
-
-.settings-group {
+.settings-group, .apps-card {
   border: 1px solid var(--border);
   border-radius: 16px;
   background: var(--card);
 }
 
 .settings-group-label {
-  margin: 0 0 7px 2px;
+  margin: 0 0 8px 12px;
   color: var(--muted-foreground);
-  font-size: 13px;
-  font-weight: 550;
+  font-size: 12.5px;
+  font-weight: 450;
 }
 
 .settings-row {
+  position: relative;
   display: flex;
-  min-height: 52px;
+  min-height: 50px;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 14px;
+  padding: 10px 16px;
+  font-size: 14px;
 }
 
-.settings-row + .settings-row {
-  border-top: 1px solid var(--border);
+.settings-row + .settings-row::before {
+  content: "";
+  position: absolute;
+  inset: 0 16px auto;
+  height: 1px;
+  background: var(--divider);
 }
 
 .settings-form-actions {
@@ -119,72 +120,151 @@
 
 .settings-row > .dot-field {
   width: min(65%, 21rem);
+}
+
+.gateway-summary {
+  min-height: 78px;
+}
+
+.gateway-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
   background: var(--secondary);
-}
-
-.settings-row dd,
-.settings-status {
   color: var(--muted-foreground);
-  text-align: end;
 }
 
-.settings-status,
-.settings-segments {
+.gateway-detail {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 3px;
+}
+
+.gateway-detail > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-row dd, .settings-status {
+  color: var(--muted-foreground);
+}
+
+.settings-status {
   display: flex;
   align-items: center;
   gap: 5px;
+  font-size: 12px;
 }
 
-.settings-segments {
+.theme-picker {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+}
+
+.theme-picker select {
+  appearance: none;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  background: var(--card);
+  padding: 4px 26px 4px 12px;
+  font-size: 13px;
+}
+
+.theme-picker svg {
+  position: absolute;
+  right: 9px;
+  pointer-events: none;
+  color: var(--muted-foreground);
+}
+
+.drawer-content [data-slot="button"] {
+  min-width: 0;
+  height: auto;
+  min-height: 30px;
+  padding: 5px 12px;
+  border-radius: 9999px;
+  font-size: 13px;
+  box-shadow: none;
+}
+
+.dot-drawer .lucide {
+  stroke-width: 1.65;
+}
+
+.drawer-content :is(.bg-secondary, .bg-primary):where([data-slot="button"]),
+.gateway-summary button {
+  border: 1px solid var(--border);
+}
+
+.drawer-content .panel-segments {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-self: start;
+  justify-self: start;
+  width: fit-content;
+  max-width: 100%;
   gap: 2px;
   padding: 3px;
-  border-radius: 24px;
+  border-radius: 17px;
   background: var(--secondary);
 }
 
-.settings-segments [aria-pressed="true"] {
+.panel-segments [data-slot="button"] {
+  padding-inline: 10px;
+  border: 0;
+  background: var(--clear);
+  color: var(--muted-foreground);
+}
+
+.panel-segments [data-slot="button"]:is([aria-selected="true"], [aria-pressed="true"]) {
   background: var(--card);
   color: var(--foreground);
-  box-shadow: inset 0 0 0 1px var(--border), var(--shadow-soft);
+  box-shadow: var(--shadow-soft);
 }
 
-.drawer-content :where([role="group"]:not(.settings-segments)) > button[aria-pressed="true"],
-.drawer-content [role="tab"][aria-selected="true"] {
-  background: var(--accent);
-  color: var(--foreground);
-}
-
-.settings-switch {
-  display: flex;
-  width: 36px;
+.settings-switch, .grant-switch {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 33px;
+  height: 20px;
   padding: 2px;
-  border: 1px solid var(--input);
   border-radius: 20px;
-  background: var(--accent);
+  background: var(--switch-track);
+  box-shadow: inset 0 0 0 1px var(--border);
+  transition: background 140ms;
 }
 
-.settings-switch > span {
-  width: 15px;
-  aspect-ratio: 1;
+.settings-switch > span, .grant-switch::before {
+  content: "";
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
-  background: var(--muted-foreground);
+  background: var(--switch-knob);
+  box-shadow: var(--shadow-soft);
+  transition: transform 140ms;
 }
 
-[aria-checked="true"] .settings-switch {
-  justify-content: end;
-  border-color: var(--dot-glow);
+[aria-checked="true"] .settings-switch, .grant-switch:checked {
   background: var(--dot-glow);
 }
 
-[aria-checked="true"] .settings-switch > span {
-  background: var(--switch-knob);
+[aria-checked="true"] .settings-switch > span, .grant-switch:checked::before {
+  transform: translateX(13px);
 }
 
-@media (max-width: 959px) {
+@media (max-width: 640px) {
   .dot-drawer[data-sidebar] {
     width: 100%;
     height: 100dvh;
-    border: 0;
     border-radius: 0;
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
@@ -194,35 +274,37 @@
   }
 
   .dot-drawer[data-sidebar] .drawer-header {
-    padding: 4px 10px 4px 16px;
+    padding: 16px 16px 12px 20px;
   }
 
   .dot-drawer[data-sidebar] .drawer-content {
-    padding: 16px 14px 22px;
+    padding: 8px 16px 24px;
   }
 
   .settings-nav {
     flex-direction: row;
-    gap: 3px;
-    padding: 6px 8px;
-    border-inline-end: 0;
-    border-bottom: 1px solid var(--border);
-    scrollbar-width: thin;
+    margin: 0 16px 12px;
+    padding: 3px;
+    border: 0;
+    border-radius: 9999px;
+    background: var(--secondary);
   }
 
   .settings-link {
-    gap: 5px;
-    padding-inline: 7px;
+    flex: 1;
+    height: 34px;
+    justify-content: center;
+    padding: 0 3px;
+    border-radius: 9999px;
     font-size: 13px;
   }
 
-  .settings-link[aria-current="page"]::before {
-    inset: auto 12px 0;
-    width: auto;
-    height: 2px;
+  .settings-link svg { display: none; }
+
+  .settings-link[aria-current="page"] {
+    background: var(--card);
+    box-shadow: var(--shadow-soft);
   }
 
-  .settings-row {
-    padding-inline: 10px;
-  }
+  .dot-drawer :is(textarea, input:not([type="checkbox"])) { font-size: 16px; }
 }

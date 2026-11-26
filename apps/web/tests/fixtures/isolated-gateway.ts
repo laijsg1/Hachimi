@@ -81,7 +81,7 @@ export const test = base.extend<{
 
 export async function openDot(page: Page, gatewayUrl: string) {
   await page.goto('/')
-  await page.getByRole('button', { name: '连接设置，未配置' }).click()
+  await page.getByRole('button', { name: 'Hachimi，设置与管理，未配置' }).click()
   const settings = page.getByRole('dialog', { name: '通用', exact: true })
   await settings.getByLabel('网关地址').fill(gatewayUrl)
   await settings.getByLabel('Bearer Token').fill('playwright-isolated-dot-token')
@@ -90,11 +90,10 @@ export async function openDot(page: Page, gatewayUrl: string) {
 }
 
 export function waitForConnected(page: Page) {
-  return expect(page.getByRole('button', { name: '连接设置，已连接' })).toBeVisible()
+  return expect(page.getByRole('button', { name: 'Hachimi，设置与管理，已连接' })).toBeVisible()
 }
 
 export async function navigate(page: Page, label: string) {
-  const menu = page.getByRole('button', { name: '打开导航' })
-  if (await menu.isVisible()) await menu.click()
-  await page.getByRole('navigation', { name: '工作台导航' }).getByRole('button', { name: label, exact: true }).click()
+  await page.getByRole('button', { name: /^Hachimi，设置与管理/ }).click()
+  if (label !== '通用') await page.getByRole('navigation', { name: '管理分类' }).getByRole('button', { name: label, exact: true }).click()
 }

@@ -15,13 +15,14 @@ type Recognition = {
   onresult: ((event: { resultIndex: number; results: ArrayLike<RecognitionResult> }) => void) | null
 }
 
-function browserVoice(): VoiceBackend {
+function browserVoice(onSpeechEnd: () => void): VoiceBackend {
   const host = window as Window & {
     SpeechRecognition?: new () => Recognition
     webkitSpeechRecognition?: new () => Recognition
   }
   const Recognition = host.SpeechRecognition ?? host.webkitSpeechRecognition
   const synthesis = host.speechSynthesis
+  let utterance: SpeechSynthesisUtterance | undefined
   return {
     capture: Recognition && ((callbacks) => {
       const recognition = new Recognition()
@@ -44,8 +45,22 @@ function browserVoice(): VoiceBackend {
       }
     }),
     speak: synthesis && typeof SpeechSynthesisUtterance === 'function'
-      ? (text) => synthesis.speak(new SpeechSynthesisUtterance(text)) : undefined,
-    stopSpeaking: synthesis ? () => synthesis.cancel() : undefined,
+      ? (text) => {
+        const current = new SpeechSynthesisUtterance(text)
+        utterance = current
+        current.onend = current.onerror = () => {
+          if (utterance === current) {
+            utterance = undefined
+            onSpeechEnd()
+          }
+        }
+        synthesis.speak(current)
+      } : undefined,
+    stopSpeaking: synthesis ? () => {
+      utterance = undefined
+      synthesis.cancel()
+      onSpeechEnd()
+    } : undefined,
   }
 }
 
@@ -53,7 +68,8 @@ export function useVoice(onTranscript: (text: string) => void) {
   const transcript = useRef(onTranscript)
   transcript.current = onTranscript
   const [state, setState] = useState<VoiceState>({ listening: false, error: null })
-  const [controller] = useState(() => createVoiceController(browserVoice(), setState, (text) => transcript.current(text)))
+  const [speakingId, setSpeakingId] = useState<string | null>(null)
+  const [controller] = useState(() => createVoiceController(browserVoice(() => setSpeakingId(null)), setState, (text) => transcript.current(text)))
 
   useEffect(() => {
     const life = new AbortController()
@@ -72,5 +88,10 @@ export function useVoice(onTranscript: (text: string) => void) {
     }
   }, [controller])
 
-  return { ...controller, ...state }
+  function speak(id: string, text: string) {
+    controller.speak?.(text)
+    setSpeakingId(id)
+  }
+
+  return { ...controller, ...state, speakingId, speak: controller.speak ? speak : undefined }
 }

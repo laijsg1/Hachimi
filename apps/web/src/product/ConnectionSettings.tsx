@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { ChevronDown, Network } from 'lucide-react'
 import type { FormEvent } from 'react'
 import type { Connection, Theme } from '../framework/storage.ts'
 import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
@@ -22,6 +23,7 @@ function ConnectionForm({ connection, status, onSave, onClose }: {
   const [bearerToken, setBearerToken] = useState(connection.bearerToken)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [editing, setEditing] = useState(status !== 'connected')
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -35,27 +37,33 @@ function ConnectionForm({ connection, status, onSave, onClose }: {
 
   return (
     <form onSubmit={save} className="settings-group">
-      <div className="settings-row text-sm">
-        <span>连接状态</span>
-        <span className="settings-status">
-          <span className="dot-connection size-2 rounded-full" data-status={status} aria-hidden="true" />
-          {connectionLabels[status]}
-        </span>
+      <div className="settings-row gateway-summary">
+        <span className="gateway-icon"><Network size={19} strokeWidth={1.65} aria-hidden="true" /></span>
+        <div className="gateway-detail">
+          <span>{connection.serverUrl || '当前站点'}</span>
+          <span className="settings-status">
+            <span className="dot-connection size-1.5 rounded-full" data-status={status} aria-hidden="true" />
+            {connectionLabels[status]}
+          </span>
+        </div>
+        {!editing && <Button type="button" variant="secondary" onClick={() => setEditing(true)}>编辑连接</Button>}
       </div>
-      <label className="settings-row text-sm">
-        网关地址
-        <input value={serverUrl} onChange={(event) => setServerUrl(event.currentTarget.value)}
-          inputMode="url" autoCapitalize="none" spellCheck={false} placeholder="留空使用当前站点" className="dot-field" />
-      </label>
-      <label className="settings-row text-sm">
-        Bearer Token
-        <input type="password" value={bearerToken} onChange={(event) => setBearerToken(event.currentTarget.value)}
-          autoComplete="off" spellCheck={false} className="dot-field" />
-      </label>
-      <div className="settings-row settings-form-actions flex-wrap">
-        {error && <p role="alert" className="flex-1 text-sm text-destructive">{error}</p>}
-        <Button type="submit" disabled={saving} className="rounded-full">保存并连接</Button>
-      </div>
+      {editing && <>
+        <label className="settings-row text-sm">
+          网关地址
+          <input value={serverUrl} onChange={(event) => setServerUrl(event.currentTarget.value)}
+            inputMode="url" autoCapitalize="none" spellCheck={false} placeholder="留空使用当前站点" className="dot-field" />
+        </label>
+        <label className="settings-row text-sm">
+          Bearer Token
+          <input type="password" value={bearerToken} onChange={(event) => setBearerToken(event.currentTarget.value)}
+            autoComplete="off" spellCheck={false} className="dot-field" />
+        </label>
+        <div className="settings-row settings-form-actions flex-wrap">
+          {error && <p role="alert" className="flex-1 text-sm text-destructive">{error}</p>}
+          <Button type="submit" disabled={saving} className="rounded-full">保存并连接</Button>
+        </div>
+      </>}
     </form>
   )
 }
@@ -72,19 +80,18 @@ export function ConnectionSettings({ onClose }: { onClose: () => void }) {
         <ConnectionForm connection={preferences} status={status} onSave={conversationActions.configure} onClose={onClose} />
       </section>
       <section aria-labelledby="settings-appearance">
-        <h3 id="settings-appearance" className="settings-group-label">外观主题</h3>
+        <h3 id="settings-appearance" className="settings-group-label">外观</h3>
         <div className="settings-group">
-          <div className="settings-row flex-wrap text-sm">
-            <span>主题</span>
-            <div className="settings-segments" role="group" aria-label="主题">
-              {(['light', 'dark', 'system'] as const).map((theme) => (
-                <Button key={theme} type="button" variant="ghost" size="sm" className="rounded-full px-2.5"
-                  aria-pressed={preferences.theme === theme} onClick={() => conversationActions.setTheme(theme)}>
-                  {themes[theme]}
-                </Button>
-              ))}
-            </div>
-          </div>
+          <label className="settings-row text-sm">
+            主题
+            <span className="theme-picker">
+              <select aria-label="主题" value={preferences.theme}
+                onChange={(event) => conversationActions.setTheme(event.currentTarget.value as Theme)}>
+                {(['system', 'light', 'dark'] as const).map((theme) => <option key={theme} value={theme}>{themes[theme]}</option>)}
+              </select>
+              <ChevronDown size={13} strokeWidth={1.65} aria-hidden="true" />
+            </span>
+          </label>
         </div>
       </section>
       <section aria-labelledby="settings-capabilities">

@@ -9,6 +9,8 @@ test('输入框保护中文 IME 并支持 Enter 与点击发送', async ({ page,
   await expect(composer).toHaveCSS('font-size', page.viewportSize()?.width === 390 ? '16px' : '15px')
   await expect(composer).toHaveAttribute('placeholder', '给 Hachimi 发消息')
   expect(await page.locator('main').evaluate((element) => element.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()?.width ?? 0)
+  const line = page.locator('.composer-line')
+  expect((await line.boundingBox())?.height).toBe(46)
   await expect(composer).not.toBeFocused()
   await expect(send).toBeDisabled()
   await expect(messages.getByRole('listitem')).toHaveCount(0)

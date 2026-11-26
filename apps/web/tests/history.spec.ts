@@ -45,7 +45,7 @@ test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DO
   expect(startup.sort()).toEqual(['GET /api/primary/bootstrap', 'GET /api/v2/capabilities', 'POST /api/ws-ticket'])
   const divider = items.filter({ hasText: '历史消息 99991' }).locator('time')
   await expect(divider).toHaveAttribute('datetime', new Date(99991 + 600_001).toISOString())
-  await expect(page.getByRole('list', { name: '消息' }).locator('time')).toHaveCount(1)
+  await expect(page.getByRole('list', { name: '消息' }).locator('time')).toHaveCount(2)
   const earlier = page.getByRole('button', { name: '加载更早消息' })
   await earlier.scrollIntoViewIfNeeded()
   const bottom = page.getByRole('button', { name: '滚动到底部' })

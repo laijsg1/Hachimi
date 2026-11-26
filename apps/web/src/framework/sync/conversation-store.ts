@@ -105,11 +105,6 @@ function createConversationStore() {
       if (view.viewingHistory) void act((connection) => connection.browse(true))
       else publish()
     },
-    toggleRail() {
-      preferences = { ...preferences, railExpanded: !preferences.railExpanded }
-      persist()
-      publish()
-    },
     setTheme(theme: Theme) {
       preferences = { ...preferences, theme }
       persist()

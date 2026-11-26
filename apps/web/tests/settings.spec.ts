@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises'
 import { expect } from '@playwright/test'
 import { memoryStateSchema, wsFrameV2Schema } from '@hachimi/protocol'
 import { navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
@@ -75,36 +76,26 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
   await expect(page.getByRole('button', { name: '云电脑', exact: true })).toHaveCount(0)
   const html = page.locator('html')
   await expect(html).toHaveAttribute('data-theme', 'dark')
-  const rail = page.getByRole('navigation', { name: '工作台导航' })
-  const menu = page.getByRole('button', { name: '打开导航' })
-  const mobile = await menu.isVisible()
-  if (mobile) await menu.click()
-  else {
-    await expect(rail).toHaveCSS('width', '64px')
-    const expand = page.getByRole('button', { name: '展开导航' })
-    await expand.click()
-    await expect(rail).toHaveCSS('width', '180px')
-    await page.getByRole('button', { name: '收起导航' }).click()
-    expect(await rail.evaluate((element) => element.getBoundingClientRect().bottom)).toBe(800)
-  }
-  await expect(rail.getByRole('button', { name: '对话', exact: true })).toHaveAttribute('aria-current', 'page')
-  await rail.getByRole('button', { name: '设置', exact: true }).click()
+  const mobile = Boolean(info.project.use.isMobile)
+  await expect(page.getByRole('navigation')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /打开导航|展开导航|收起导航/ })).toHaveCount(0)
+  const pill = page.getByRole('button', { name: /^Hachimi，设置与管理/ })
+  const pillBox = await pill.boundingBox()
+  expect(pillBox?.height).toBe(36)
+  expect((pillBox?.x ?? 0) + (pillBox?.width ?? 0) / 2).toBeCloseTo((page.viewportSize()?.width ?? 0) / 2, 0)
+  await pill.click()
 
   const dialog = page.getByRole('dialog')
   const sections = dialog.getByRole('navigation', { name: '管理分类' })
   const general = sections.getByRole('button', { name: '通用' })
   await expect(general).toHaveAttribute('aria-current', 'page')
-  await expect(dialog.getByRole('region', { name: '外观主题' })).toBeVisible()
-  const darkAlpha = await dialog.evaluate((element) => {
-    const canvas = document.createElement('canvas')
-    canvas.width = canvas.height = 1
-    const context = canvas.getContext('2d')
-    if (!context) throw new Error('Canvas unavailable')
-    context.fillStyle = getComputedStyle(element).backgroundColor
-    context.fillRect(0, 0, 1, 1)
-    return (context.getImageData(0, 0, 1, 1).data[3] ?? 0) / 255
-  })
-  expect(darkAlpha).toBe(1)
+  await expect(dialog.getByRole('region', { name: '外观' })).toBeVisible()
+  await expect.poll(() => dialog.boundingBox()).toMatchObject(mobile
+    ? { x: 0, y: 0, width: 390, height: 844 }
+    : { x: 220, y: 90, width: 840, height: 620 })
+  await expect(dialog).toHaveCSS('background-color', 'rgb(27, 27, 30)')
+  await expect(dialog.locator('.settings-group').first()).toHaveCSS('background-color', 'rgb(27, 27, 30)')
+  await expect(sections).toHaveCSS('background-color', mobile ? 'rgb(34, 34, 38)' : 'rgb(22, 22, 25)')
 
   const originalDialog = await dialog.elementHandle()
   for (const section of ['自动化', '应用', '保险库', '记忆', '通用']) {
@@ -113,10 +104,8 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
     await expect(entry).toHaveAttribute('aria-current', 'page')
     await expect(dialog).toHaveAccessibleName(section)
     expect(await originalDialog.evaluate((element) => element === document.querySelector('dialog[open]'))).toBe(true)
-    if (!mobile) {
-      const label = section === '通用' ? '设置' : section
-      await expect(page.locator('.workbench-nav [aria-current="page"]')).toHaveAttribute('aria-label', label)
-    }
+    await expect(dialog).not.toContainText('#1530')
+    expect(await sections.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
     expect(await dialog.locator('.drawer-content').evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
     expect(await html.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
   }
@@ -143,28 +132,30 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
       const surfaces = ['--background', '--card', '--secondary', '--accent', '--dot-sidebar']
       const pairs = surfaces.flatMap((surface) => ['--foreground', '--muted-foreground'].map((text) => [text, surface] as const))
       pairs.push(['--primary', '--primary-foreground'], ['--destructive', '--background'], ['--primary', '--background'],
-        ['--dot-user-foreground', '--dot-user'], ['--destructive', '--secondary'], ['--destructive', '--card'])
+        ['--timestamp', '--background'], ['--dot-user-foreground', '--dot-user'], ['--destructive', '--secondary'], ['--destructive', '--card'])
       return pairs.map(([text, surface]) => {
         const values = [luminance(text), luminance(surface)]
         return { text, surface, ratio: (Math.max(...values) + 0.05) / (Math.min(...values) + 0.05) }
       })
     })
     expect(ratios.filter(({ ratio }) => ratio < 4.5)).toEqual([])
+    return ratios
   }
 
-  for (const [label, theme] of [['浅色', 'light'], ['深色', 'dark']] as const) {
-    await page.getByRole('button', { name: label, exact: true }).click()
+  for (const theme of ['light', 'dark'] as const) {
+    await dialog.getByRole('combobox', { name: '主题' }).selectOption(theme)
     await expect(html).toHaveAttribute('data-theme', theme)
-    await verifyContrast()
+    const ratios = await verifyContrast()
+    await writeFile(info.outputPath(theme + '-contrast.json'), JSON.stringify(ratios, null, 2))
     await page.screenshot({ path: info.outputPath(theme + '.png') })
   }
   await page.emulateMedia({ colorScheme: 'light' })
   await page.reload()
   await waitForConnected(page)
   await expect(html).toHaveAttribute('data-theme', 'dark')
-  await navigate(page, '设置')
-  await expect(dialog.getByRole('region', { name: '外观主题' })).toBeVisible()
-  await page.getByRole('button', { name: '跟随系统' }).click()
+  await navigate(page, '通用')
+  await expect(dialog.getByRole('region', { name: '外观' })).toBeVisible()
+  await dialog.getByRole('combobox', { name: '主题' }).selectOption('system')
   await expect(html).toHaveAttribute('data-theme', 'light')
   await page.emulateMedia({ colorScheme: 'dark' })
   await expect(html).toHaveAttribute('data-theme', 'dark')

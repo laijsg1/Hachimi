@@ -1,12 +1,21 @@
+import { AlarmClock, Brain, Grid2X2, LockKeyhole, Settings2 } from 'lucide-react'
 import { Drawer } from '../framework/components/Drawer.tsx'
 import { useConversation } from '../framework/sync/use-conversation.ts'
 import { AppsCenter } from './AppsCenter.tsx'
 import { AutomationCenter } from './AutomationCenter.tsx'
 import { ConnectionSettings } from './ConnectionSettings.tsx'
 import { MemoryCenter } from './MemoryCenter.tsx'
-import { workbenchSections } from './NavigationRail.tsx'
-import type { WorkbenchSection } from './NavigationRail.tsx'
 import { VaultCenter } from './VaultCenter.tsx'
+
+const workbenchSections = [
+  { id: 'settings', title: '通用', Icon: Settings2 },
+  { id: 'automation', title: '自动化', Icon: AlarmClock },
+  { id: 'apps', title: '应用', Icon: Grid2X2 },
+  { id: 'vault', title: '保险库', Icon: LockKeyhole },
+  { id: 'memory', title: '记忆', Icon: Brain },
+] as const
+
+export type WorkbenchSection = (typeof workbenchSections)[number]['id']
 
 export function WorkbenchSettings({ section, onSelect, onClose }: {
   section: WorkbenchSection
@@ -21,7 +30,7 @@ export function WorkbenchSettings({ section, onSelect, onClose }: {
       {workbenchSections.map(({ id, title, Icon }) => (
         <button type="button" key={id} className="settings-link"
           aria-current={id === section ? 'page' : undefined} onClick={() => onSelect(id)}>
-          <Icon size={17} aria-hidden="true" />{title}
+          <Icon size={17} strokeWidth={1.65} aria-hidden="true" />{title}
         </button>
       ))}
     </nav>

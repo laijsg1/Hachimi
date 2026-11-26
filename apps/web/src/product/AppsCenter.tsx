@@ -13,7 +13,7 @@ export function AppsCenter({ connection, connected }: { connection: Connection; 
   return (
     <div className="apps-panel">
       {!connected ? <p className="text-sm text-muted-foreground">连接网关后可管理应用。</p> : <>
-        <div className="flex flex-wrap gap-1" role="group" aria-label="应用类型">
+        <div className="panel-segments" role="group" aria-label="应用类型">
           <Button type="button" variant={tab === 'mcp' ? 'secondary' : 'ghost'} aria-pressed={tab === 'mcp'}
             onClick={() => setTab('mcp')}>远程 MCP（HTTPS）</Button>
           <Button type="button" variant={tab === 'composio' ? 'secondary' : 'ghost'} aria-pressed={tab === 'composio'}
@@ -22,12 +22,14 @@ export function AppsCenter({ connection, connected }: { connection: Connection; 
         {model.locked && <p className="apps-alert" role="alert">保险库已锁定（vault_locked）。恢复网关密钥后刷新页面。</p>}
         {model.error && <p className="apps-alert" role="alert">{model.error}</p>}
         {!model.data && model.busy && <p role="status" className="text-sm text-muted-foreground">正在读取应用…</p>}
-        <Button type="button" variant="outline" size="sm" disabled={model.busy} onClick={() => void model.reload()}>刷新应用</Button>
-        {budget && !model.locked && <>
-          <label className="grid gap-1 text-xs text-muted-foreground">
+        <div className="settings-group settings-row">
+          {budget && !model.locked && <label className="grid flex-1 gap-1.5 text-xs text-muted-foreground">
             工具定义预算 {budget.bytes.toLocaleString()} / {budget.limit.toLocaleString()} 字节
             <meter className="apps-budget-meter" max={budget.limit} value={budget.bytes} />
-          </label>
+          </label>}
+          <Button type="button" variant="outline" size="sm" disabled={model.busy} onClick={() => void model.reload()}>刷新应用</Button>
+        </div>
+        {budget && !model.locked && <>
           {tab === 'mcp' ? <McpAppsPanel model={model} /> : <ComposioAppsPanel model={model} />}
         </>}
       </>}

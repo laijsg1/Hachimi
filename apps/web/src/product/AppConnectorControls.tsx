@@ -15,15 +15,13 @@ export function ToolGrants({ tools, disabled, onChange }: { tools: AppTool[]; di
       {tools.map((tool) => (
         <li key={tool.name} className="apps-tool">
           <div className="min-w-0">
-            <label className="flex items-start gap-2 text-sm font-medium">
-              <input type="checkbox" checked={tool.granted} disabled={disabled}
-                onChange={(event) => onChange({ tools: [{ name: tool.name, granted: event.currentTarget.checked }] })} />
-              <span className="break-all">{tool.name}</span>
-            </label>
+            <span className="break-all text-sm font-medium">{tool.name}</span>
             <p className="mt-1 break-words text-xs text-muted-foreground">{tool.description}</p>
             {tool.schemaChanged && <p role="status" className="mt-1 text-xs text-destructive">架构已变更，需重新授权</p>}
           </div>
           <span className="apps-badge">{tool.access === 'read' ? '读取' : '写入 · 需审批'}</span>
+          <input type="checkbox" role="switch" className="grant-switch" aria-label={tool.name} checked={tool.granted}
+            disabled={disabled} onChange={(event) => onChange({ tools: [{ name: tool.name, granted: event.currentTarget.checked }] })} />
         </li>
       ))}
     </ul>

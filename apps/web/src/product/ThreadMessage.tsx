@@ -25,10 +25,11 @@ function AttachmentTile({ attachment, version, onDownload }: {
   )
 }
 
-export const ThreadMessage = memo(function ThreadMessage({ message, version, speak, stopSpeaking }: {
+export const ThreadMessage = memo(function ThreadMessage({ message, version, speaking, speak, stopSpeaking }: {
   message: MessageV2
   version: number
-  speak?: (text: string) => void
+  speaking: boolean
+  speak?: (id: string, text: string) => void
   stopSpeaking?: () => void
 }) {
   const download = useDownload(version)
@@ -44,7 +45,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
 
   return (
     <article className="thread-message" data-variant={variant}>
-      <div className="thread-bubble" dir="auto">
+      <div className="thread-bubble" dir="auto" tabIndex={text && !notice ? 0 : undefined}>
         {kind === 'scheduled_reminder' ? (
           <section aria-label="定时提醒">
             <div className="flex items-center gap-2 text-sm font-medium"><Bell size={16} aria-hidden="true" />定时提醒</div>
@@ -82,15 +83,13 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
           <Button type="button" variant="ghost" size="icon" title="复制" aria-label="复制" onClick={async () => {
             try { await copyText(text); setCopy('已复制') }
             catch { setCopy('复制失败') }
-          }}><Copy aria-hidden="true" /></Button>
-          {role === 'assistant' && speak && <>
-            <Button type="button" variant="ghost" size="icon" title="朗读" aria-label="朗读" onClick={() => speak(text)}>
-              <Volume2 aria-hidden="true" />
+          }}><Copy strokeWidth={1.65} aria-hidden="true" /></Button>
+          {role === 'assistant' && speak && (
+            <Button type="button" variant="ghost" size="icon" title={speaking ? '停止朗读' : '朗读'}
+              aria-label={speaking ? '停止朗读' : '朗读'} onClick={speaking ? stopSpeaking : () => speak(message.id, text)}>
+              {speaking ? <VolumeX strokeWidth={1.65} aria-hidden="true" /> : <Volume2 strokeWidth={1.65} aria-hidden="true" />}
             </Button>
-            <Button type="button" variant="ghost" size="icon" title="停止朗读" aria-label="停止朗读" onClick={stopSpeaking}>
-              <VolumeX aria-hidden="true" />
-            </Button>
-          </>}
+          )}
           <span role="status" className="message-action-status">{copy}</span>
         </div>
       )}

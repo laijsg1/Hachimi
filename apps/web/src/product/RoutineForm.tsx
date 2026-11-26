@@ -4,7 +4,7 @@ import type { Connection } from '../framework/storage.ts'
 import { useRoutinePreview } from '../framework/sync/use-automation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 
-const field = 'h-11 w-full min-w-0 rounded-xl border border-border bg-background px-3 text-base'
+const field = 'dot-field w-full'
 const label = 'block space-y-1.5 text-sm'
 
 export function automationTime(instant: number, timeZone?: string) {

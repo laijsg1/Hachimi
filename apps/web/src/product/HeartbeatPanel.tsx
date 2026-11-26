@@ -42,8 +42,8 @@ export function HeartbeatPanel({ connection, revision }: { connection: Connectio
             <Button type="button" variant="ghost" role="switch" aria-checked={active} className="h-11 gap-2 px-2"
               disabled={heartbeat.pending || state.status === 'disabled_by_ops' || broken}
               onClick={() => void heartbeat.toggle(!state.userEnabled)}>
-              <span aria-hidden="true" className="settings-switch"><span /></span>
               启用巡检
+              <span aria-hidden="true" className="settings-switch"><span /></span>
             </Button>
           </div>
           <p className="text-sm text-muted-foreground">{copy.detail}</p>

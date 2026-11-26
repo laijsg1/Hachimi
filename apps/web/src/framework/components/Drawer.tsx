@@ -1,11 +1,11 @@
-import { useEffect, useId, useRef } from 'react'
+import { useLayoutEffect, useId, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { Button } from '../vendor/ui/button.tsx'
 
 export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose, children }: {
   title: string
-  side: 'left' | 'right' | 'center'
+  side: 'right' | 'center'
   full?: boolean
   inline?: boolean
   sidebar?: ReactNode
@@ -16,11 +16,15 @@ export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose
   const dialog = useRef<HTMLDialogElement>(null)
   const heading = useId()
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = dialog.current
+    const opener = document.activeElement
     if (inline) element?.show()
     else element?.showModal()
-    return () => element?.close()
+    return () => {
+      element?.close()
+      if (!inline && opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
+    }
   }, [inline])
 
   return (
@@ -40,7 +44,7 @@ export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose
         <header className="drawer-header flex items-center justify-between gap-4 px-5 py-3">
           <h2 id={heading} className="text-base font-semibold">{title}</h2>
           <Button type="button" variant="ghost" size="icon" className="size-11 rounded-full" aria-label="关闭" onClick={onClose}>
-            <X size={19} aria-hidden="true" />
+            <X size={16} strokeWidth={1.65} aria-hidden="true" />
           </Button>
         </header>
         <div key={contentKey} className="drawer-content min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</div>

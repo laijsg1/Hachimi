@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react'
-import { Monitor, PanelLeft } from 'lucide-react'
+import { Monitor } from 'lucide-react'
 import type { TurnV2 } from '@hachimi/protocol'
-import { Drawer } from '../framework/components/Drawer.tsx'
 import { useTheme } from '../framework/components/use-theme.ts'
 import { useAppViewport } from '../framework/components/viewport.ts'
 import { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
@@ -14,11 +13,9 @@ import { CloudDesktopPane } from './CloudDesktopPane.tsx'
 import { connectionLabels } from './ConnectionSettings.tsx'
 import { DotThread, DotWelcome } from './DotThread.tsx'
 import { HachimiMark } from './HachimiMark.tsx'
-import { NavigationRail } from './NavigationRail.tsx'
-import type { Destination } from './NavigationRail.tsx'
 import { PermissionCard } from './PermissionCard.tsx'
 import { WorkbenchComposer } from './WorkbenchComposer.tsx'
-import { WorkbenchSettings } from './WorkbenchSettings.tsx'
+import { WorkbenchSettings, type WorkbenchSection } from './WorkbenchSettings.tsx'
 
 export function DotConversation() {
   const view = useConversation()
@@ -36,7 +33,7 @@ function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
   const desktopEnabled = Boolean(capabilities?.desktopEnabled)
   const attachmentsEnabled = Boolean(capabilities?.attachmentsEnabled)
   const screen = useDesktopScreen(preferences, desktopEnabled)
-  type Overlay = Exclude<Destination, 'conversation'> | 'menu' | null
+  type Overlay = WorkbenchSection | null
   const [overlay, setOverlay] = useState<{ drawer: Overlay; route: number }>({ drawer: null, route: primaryRoute })
   const drawer = overlay.route === primaryRoute ? overlay.drawer : null
   const setDrawer = (drawer: Overlay) => setOverlay({ drawer, route: primaryRoute })
@@ -64,39 +61,21 @@ function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
     return conversationActions.stop(task, instruction)
   }
 
-  function navigate(destination: Destination) {
-    if (destination === 'conversation') {
-      conversationActions.openPrimary()
-      close()
-    } else setDrawer(destination)
-  }
-
   return (
     <div className="dot-shell flex overflow-hidden" style={{ height }}>
-      {desktop && <NavigationRail active={drawer && drawer !== 'menu' ? drawer : 'conversation'}
-        expanded={preferences.railExpanded} status={status} onSelect={navigate} />}
-      {!desktop && drawer === 'menu' && (
-        <Drawer title="Hachimi" side="left" onClose={close}>
-          <NavigationRail active="conversation" expanded status={status} onSelect={navigate} />
-        </Drawer>
-      )}
-      {drawer && drawer !== 'menu' && <WorkbenchSettings section={drawer} onSelect={setDrawer} onClose={close} />}
+      {drawer && <WorkbenchSettings section={drawer} onSelect={setDrawer} onClose={close} />}
       <main className="dot-main flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="dot-header">
-          <Button type="button" variant="ghost" size="icon" className="header-toggle"
-            aria-label={desktop ? (preferences.railExpanded ? '收起导航' : '展开导航') : '打开导航'}
-            aria-expanded={desktop ? preferences.railExpanded : drawer === 'menu'}
-            onClick={desktop ? conversationActions.toggleRail : () => setDrawer('menu')}>
-            <PanelLeft aria-hidden="true" />
-          </Button>
-          <Button type="button" variant="ghost" className="header-identity" title={'连接设置 · ' + connectionLabels[status]}
-            aria-label={'连接设置，' + connectionLabels[status]} onClick={() => setDrawer('settings')}>
-            <HachimiMark className="size-6" />
+          <Button type="button" variant="ghost" className="header-identity" title={'设置与管理 · ' + connectionLabels[status]}
+            aria-haspopup="dialog" aria-expanded={Boolean(drawer)} aria-label={'Hachimi，设置与管理，' + connectionLabels[status]} onClick={() => setDrawer('settings')}>
+            <HachimiMark className="size-[22px]" />
             <span>Hachimi</span>
             <span className="dot-connection size-1.5 rounded-full" data-status={status} aria-hidden="true" />
           </Button>
           <div className="header-tools">
-            {desktop && <span className="header-status">{connectionLabels[status]}</span>}
+            {!connected && !desktopEnabled && <button type="button" className="header-connect" onClick={() => setDrawer('settings')}>
+              {status === 'unconfigured' ? '连接网关' : connectionLabels[status]}
+            </button>}
             {desktopEnabled && (
               <Button type="button" variant="ghost" className="header-desktop" title="云电脑"
                 aria-label="云电脑" aria-expanded={screen.opened} disabled={screen.busy} onClick={screen.toggle}>
@@ -110,7 +89,7 @@ function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
             messages={messageIndex} onAction={taskAction} />}
         {messages.length || permissions.length || receipts.length ? (
           <DotThread messages={messages} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
-            viewingHistory={viewingHistory} paging={paging} speak={voice.speak} stopSpeaking={voice.stopSpeaking}>
+            viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking}>
             {(permissions.length > 0 || receipts.some(({ status }) => status === 'dispatched_unknown')) && (
               <div className="mt-5 space-y-3">
                 {permissions.map((permission) => (

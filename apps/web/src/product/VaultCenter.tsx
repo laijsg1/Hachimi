@@ -29,7 +29,7 @@ export function VaultCenter({ connection, connected }: { connection: Connection;
         {status?.status === 'unconfigured' && <p className="text-sm text-muted-foreground">请由运维配置网关保险库密钥。</p>}
         {model.error && <p role="alert" className="apps-alert">{model.error}</p>}
         {status?.status === 'ready' && <>
-          <div className="flex flex-wrap gap-1" role="group" aria-label="保险库类型">
+          <div className="panel-segments" role="group" aria-label="保险库类型">
             <Button type="button" size="sm" variant={tab === 'login' ? 'secondary' : 'ghost'} aria-pressed={tab === 'login'}
               onClick={() => setTab('login')}>登录凭据（只写保管）</Button>
             <Button type="button" size="sm" variant={tab === 'api_credential' ? 'secondary' : 'ghost'} aria-pressed={tab === 'api_credential'}

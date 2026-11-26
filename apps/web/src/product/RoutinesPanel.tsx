@@ -80,14 +80,16 @@ export function RoutinesPanel({ connection, revision }: { connection: Connection
       </p>}
       {actions.mutationError && <p role="alert" className="text-sm text-destructive">{actions.mutationError}</p>}
       {!actions.data && !actions.loadError && <p role="status" className="text-sm text-muted-foreground">正在读取例程…</p>}
-      {actions.data?.length === 0 && editing !== 'new' && <p className="text-sm text-muted-foreground">还没有自动化例程</p>}
       {editing === 'new' || routine ? (
         <RoutineForm key={editing} connection={connection} routine={routine} pending={actions.pending}
           onSave={routine ? (input) => actions.update(routine.id, input) : actions.create} onClose={() => setEditing(null)} />
       ) : actions.data && (
-        <Button type="button" variant="outline" className="h-11 rounded-xl" onClick={() => setEditing('new')}>
-          <Plus aria-hidden="true" />新建例程
-        </Button>
+        <div className="settings-group settings-row">
+          <span className="text-muted-foreground">{actions.data.length ? actions.data.length + ' 个例程' : '还没有自动化例程'}</span>
+          <Button type="button" variant="outline" onClick={() => setEditing('new')}>
+            <Plus aria-hidden="true" />新建例程
+          </Button>
+        </div>
       )}
       {Boolean(actions.data?.length) && (
         <ul aria-label="例程列表" className="space-y-3">

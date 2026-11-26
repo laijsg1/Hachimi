@@ -14,7 +14,7 @@ function MemoryEditor() {
   const editor = useMemory(key)
   return (
     <div className="flex min-h-full flex-col gap-4">
-      <div className="flex flex-wrap gap-1" role="group" aria-label="记忆文件">
+      <div className="panel-segments" role="group" aria-label="记忆文件">
         {(['soul', 'user', 'memory'] as const).map((item) => (
           <Button type="button" variant="ghost" aria-pressed={item === key} key={item} onClick={() => setKey(item)}>
             {files[item]}
@@ -30,7 +30,7 @@ function MemoryEditor() {
         </div>
       )}
       {editor.doc ? (
-        <form className="flex flex-1 flex-col gap-3" onSubmit={(event) => { event.preventDefault(); void editor.save() }}>
+        <form className="settings-group flex flex-1 flex-col gap-3 p-4" onSubmit={(event) => { event.preventDefault(); void editor.save() }}>
           <label className="flex flex-1 flex-col gap-2 text-sm font-medium">
             {files[key]} 内容
             <textarea className="dot-field min-h-80 w-full flex-1 resize-y py-3 font-mono text-sm" dir="auto" value={editor.content} maxLength={32768}

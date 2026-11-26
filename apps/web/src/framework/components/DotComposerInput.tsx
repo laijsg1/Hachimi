@@ -12,12 +12,11 @@ type Props = {
   uploading: boolean
   disabled: boolean
   previews?: ReactNode
-  options?: ReactNode
   controls?: ReactNode
 }
 
 export function DotComposerInput({
-  value, onChange, onSend, onFiles, allowEmpty, uploading, disabled, previews, options, controls,
+  value, onChange, onSend, onFiles, allowEmpty, uploading, disabled, previews, controls,
 }: Props) {
   const composing = useRef(false)
   const picker = useRef<HTMLInputElement>(null)
@@ -47,7 +46,6 @@ export function DotComposerInput({
         if (!disabled) onFiles(Array.from(event.dataTransfer.files))
       }}>
       {previews}
-      {options}
       <div className="composer-line">
         {onFiles && <>
           <input ref={picker} type="file" multiple hidden accept=".png,.jpg,.jpeg,.gif,.webp,.txt,.md,.json"

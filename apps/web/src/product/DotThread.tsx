@@ -39,7 +39,7 @@ function messageTime(instant: Date, today: string) {
   return (date === today ? '今天' : date) + ' ' + timeFormat.format(instant)
 }
 
-export function DotThread({ messages, version, children, oldest, pending, route, viewingHistory, paging, connected, speak, stopSpeaking }: {
+export function DotThread({ messages, version, children, oldest, pending, route, viewingHistory, paging, connected, speakingId, speak, stopSpeaking }: {
   messages: readonly MessageV2[]
   version: number
   children: ReactNode
@@ -49,7 +49,8 @@ export function DotThread({ messages, version, children, oldest, pending, route,
   viewingHistory: boolean
   paging: boolean
   connected: boolean
-  speak?: (text: string) => void
+  speakingId: string | null
+  speak?: (id: string, text: string) => void
   stopSpeaking?: () => void
 }) {
   const scroll = useThreadScroll(oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory)
@@ -76,17 +77,17 @@ export function DotThread({ messages, version, children, oldest, pending, route,
           <ol aria-label="消息" className="thread-list">
             {messages.map((message, index) => {
               const previous = messages[index - 1]
-              const gap = previous && message.createdAtMs - previous.createdAtMs > 10 * 60_000
+              const gap = !previous || message.createdAtMs - previous.createdAtMs > 10 * 60_000
               const instant = gap ? new Date(message.createdAtMs) : undefined
               const divider = instant && Number.isFinite(instant.getTime()) ? instant : undefined
-              const grouped = !divider && previous?.role === message.role && previous.turnId === message.turnId
-                && previous.kind !== 'receipt' && message.kind !== 'receipt'
+              const grouped = !divider && previous?.role === message.role && previous.kind === message.kind
+                && message.kind !== 'receipt'
               return (
                 <li key={message.id} data-message-seq={message.seq} data-grouped={grouped || undefined}>
                   {divider && <time className="thread-time" dateTime={divider.toISOString()}>
                     {messageTime(divider, today)}
                   </time>}
-                  <ThreadMessage message={message} version={version} speak={speak} stopSpeaking={stopSpeaking} />
+                  <ThreadMessage message={message} version={version} speaking={speakingId === message.id} speak={speak} stopSpeaking={stopSpeaking} />
                 </li>
               )
             })}

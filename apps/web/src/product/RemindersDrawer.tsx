@@ -4,7 +4,7 @@ import type { Connection } from '../framework/storage.ts'
 import { useReminders } from '../framework/sync/use-reminders.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 
-const field = 'h-11 w-full rounded-xl border border-border bg-background px-3 text-base'
+const field = 'dot-field w-full'
 
 export function RemindersDrawer({ connection, sessionId }: {
   connection: Connection
@@ -20,9 +20,8 @@ export function RemindersDrawer({ connection, sessionId }: {
       {!reminders.jobs && (reminders.error
         ? <Button type="button" variant="outline" onClick={reminders.retry}>重试</Button>
         : <p role="status" className="text-sm text-muted-foreground">正在读取提醒…</p>)}
-      {reminders.jobs?.length === 0 && <p className="text-sm text-muted-foreground">还没有定时提醒</p>}
       {!!reminders.jobs?.length && (
-        <ul aria-label="提醒列表" className="divide-y divide-border">
+        <ul aria-label="提醒列表" className="settings-group divide-y divide-border px-4">
           {reminders.jobs.map((job) => (
             <li key={job.id} className="space-y-2 py-3">
               <div className="flex items-start gap-2">
@@ -53,10 +52,12 @@ export function RemindersDrawer({ connection, sessionId }: {
         </ul>
       )}
       {reminders.jobs && !creating && (
-        <Button type="button" variant="outline" className="h-11 rounded-xl" disabled={!sessionId}
-          onClick={() => setCreating(true)}>
-          <Plus className="size-4" aria-hidden="true" /> 新建提醒
-        </Button>
+        <div className="settings-group settings-row">
+          <span className="text-muted-foreground">{reminders.jobs.length ? reminders.jobs.length + ' 个定时提醒' : '还没有定时提醒'}</span>
+          <Button type="button" variant="outline" disabled={!sessionId} onClick={() => setCreating(true)}>
+            <Plus className="size-4" aria-hidden="true" />新建提醒
+          </Button>
+        </div>
       )}
       {reminders.jobs && !sessionId && <p className="text-sm text-muted-foreground">连接网关后可创建定时提醒。</p>}
       {creating && sessionId && (
@@ -91,5 +92,5 @@ export function RemindersDrawer({ connection, sessionId }: {
         </form>
       )}
     </div>
-)
+  )
 }

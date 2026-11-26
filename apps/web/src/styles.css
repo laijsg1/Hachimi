@@ -28,56 +28,67 @@
 
 :root {
   color-scheme: light;
-  --background: oklch(1 0 0);
-  --card: oklch(1 0 0);
-  --dot-sidebar: oklch(0.975 0.002 260);
-  --secondary: oklch(0.955 0.003 260);
+  --background: #fcfcfd;
+  --card: #fff;
+  --dot-sidebar: #f9f9fa;
+  --secondary: #f3f3f5;
   --muted: var(--secondary);
-  --accent: oklch(0.925 0.004 260);
-  --foreground: oklch(0.18 0.004 260);
-  --muted-foreground: oklch(0.50 0.006 260);
-  --primary: oklch(0.17 0.004 260);
-  --primary-foreground: oklch(1 0 0);
-  --dot-user: oklch(0.17 0.004 260);
-  --dot-user-foreground: oklch(1 0 0);
-  --border: oklch(0.91 0.003 260);
-  --input: oklch(0.87 0.004 260);
-  --destructive: oklch(0.53 0.20 25);
-  --dot-connected: oklch(0.62 0.16 145);
-  --dot-reconnecting: oklch(0.73 0.15 72);
-  --dot-glow: oklch(0.58 0.19 255);
-  --switch-knob: oklch(1 0 0);
-  --overlay: oklch(0.14 0.004 260 / 34%);
-  --screen-background: oklch(0.145 0.004 260);
-  --shadow-soft: 0 2px 12px color-mix(in oklch, var(--foreground) 6%, transparent);
-  --shadow-raised: 0 6px 20px color-mix(in oklch, var(--foreground) 12%, transparent);
-  --shadow-dialog: 0 24px 80px oklch(0.06 0.004 260 / 24%);
+  --accent: #eaeaef;
+  --foreground: #202023;
+  --muted-foreground: #626268;
+  --timestamp: #707076;
+  --primary: #1c1c1e;
+  --primary-foreground: #fff;
+  --dot-user: var(--primary);
+  --dot-user-foreground: var(--primary-foreground);
+  --border: rgba(0, 0, 0, 0.065);
+  --divider: rgba(0, 0, 0, 0.05);
+  --input: var(--border);
+  --destructive: #ac3039;
+  --dot-connected: #369645;
+  --dot-reconnecting: #bb821e;
+  --dot-glow: #007aff;
+  --switch-track: #dedee3;
+  --switch-knob: #fff;
+  --emblem: #171719;
+  --emblem-ink: #fff;
+  --glass: rgba(255, 255, 255, 0.92);
+  --overlay: rgba(20, 20, 22, 0.46);
+  --screen-background: #111113;
+  --clear: transparent;
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.04), 0 3px 10px rgba(0, 0, 0, 0.04);
+  --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.06);
+  --shadow-dialog: 0 24px 72px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
   background: var(--background);
   color: var(--foreground);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --background: oklch(0.145 0.004 260);
-  --card: oklch(0.185 0.005 260);
-  --dot-sidebar: oklch(0.165 0.004 260);
-  --secondary: oklch(0.225 0.005 260);
-  --accent: oklch(0.275 0.006 260);
-  --foreground: oklch(0.95 0.003 260);
-  --muted-foreground: oklch(0.69 0.006 260);
-  --primary: oklch(0.94 0.003 260);
-  --primary-foreground: oklch(0.15 0.004 260);
-  --dot-user: oklch(0.93 0.004 260);
-  --dot-user-foreground: oklch(0.15 0.004 260);
-  --border: oklch(0.28 0.006 260);
-  --input: oklch(0.34 0.007 260);
-  --destructive: oklch(0.75 0.155 25);
-  --dot-connected: oklch(0.72 0.15 145);
-  --dot-reconnecting: oklch(0.78 0.14 78);
-  --dot-glow: oklch(0.66 0.17 255);
-  --overlay: oklch(0.06 0.004 260 / 68%);
-  --shadow-dialog: 0 24px 80px oklch(0.02 0 0 / 55%);
+  --background: #111113;
+  --card: #1b1b1e;
+  --dot-sidebar: #161619;
+  --secondary: #222226;
+  --accent: #28282e;
+  --foreground: #f4f4f5;
+  --muted-foreground: #ababb2;
+  --timestamp: #99999f;
+  --primary: #f4f4f5;
+  --primary-foreground: #141416;
+  --border: rgba(255, 255, 255, 0.08);
+  --divider: rgba(255, 255, 255, 0.06);
+  --destructive: #ff999e;
+  --dot-connected: #65bd72;
+  --dot-reconnecting: #e0af58;
+  --switch-track: #444448;
+  --glass: var(--card);
+  --overlay: rgba(0, 0, 0, 0.6);
+  --shadow-soft: 0 1px 3px rgba(0, 0, 0, 0.26);
+  --shadow-raised: 0 2px 4px rgba(0, 0, 0, 0.22), 0 8px 24px rgba(0, 0, 0, 0.36);
+  --shadow-dialog: 0 24px 72px rgba(0, 0, 0, 0.58), 0 0 0 0.5px var(--border);
 }
 
 body {
@@ -100,8 +111,8 @@ button:not(:disabled) {
   place-items: center;
   flex: none;
   border-radius: 32%;
-  background: var(--primary);
-  color: var(--primary-foreground);
+  background: var(--emblem);
+  color: var(--emblem-ink);
 }
 
 .dot-mark svg {
@@ -132,7 +143,7 @@ button:not(:disabled) {
 }
 
 .dot-markdown {
-  line-height: 1.55;
+  line-height: inherit;
 }
 
 .dot-markdown > * + *,
@@ -206,14 +217,7 @@ button:not(:disabled) {
   padding-top: env(safe-area-inset-top);
   padding-bottom: env(safe-area-inset-bottom);
   animation: dot-drawer-in 180ms ease-out;
-  box-shadow: 0 0 2rem color-mix(in oklch, var(--foreground) 14%, transparent);
-}
-
-.dot-drawer[data-side="left"] {
-  --drawer-entry: -100%;
-  inset-inline: 0 auto;
-  padding-left: env(safe-area-inset-left);
-  background: var(--dot-sidebar);
+  box-shadow: var(--shadow-raised);
 }
 
 .dot-drawer[data-side="right"] {
@@ -228,13 +232,13 @@ button:not(:disabled) {
 
 @layer components {
   .dot-field {
-    min-height: 2.75rem;
+    min-height: 36px;
     min-width: 0;
     border: 1px solid var(--input);
     border-radius: 0.65rem;
     background: var(--card);
     padding-inline: 0.75rem;
-    font-size: 1rem;
+    font-size: 14px;
     font-weight: 400;
   }
 }
@@ -256,7 +260,10 @@ button:not(:disabled) {
 
 @media (prefers-reduced-motion: reduce) {
   .dot-shell :where([class*="animate-"]),
-  .dot-drawer {
-    animation: none;
+  .dot-drawer,
+  .dot-shell *,
+  .dot-drawer * {
+    transition-duration: 0s;
+    animation-duration: 0s;
   }
 }

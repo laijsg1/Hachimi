@@ -78,6 +78,7 @@ export function WorkbenchComposer({ draft, setDraft, attachments, attachmentsEna
         </p>
       )}
       {voice.listening && <p role="status" className="voice-listening">正在听…</p>}
+      {config && <ConfigPills config={config} disabled={disabled} />}
       <DotComposerInput value={draft} onChange={setDraft} onSend={onSend} disabled={disabled}
         allowEmpty={attachmentsEnabled && attachments.slots.some(({ attachment }) => Boolean(attachment))}
         uploading={attachmentsEnabled && attachments.slots.some(({ attachment, error }) => !attachment && !error)}
@@ -87,7 +88,6 @@ export function WorkbenchComposer({ draft, setDraft, attachments, attachmentsEna
             {attachments.slots.map((slot) => <DraftChip key={slot.id} slot={slot} remove={() => attachments.remove(slot.id)} />)}
           </ul>
         )}
-        options={config && <ConfigPills config={config} disabled={disabled} />}
         controls={voiceEnabled && voice.supported && (
           <Button type="button" variant="secondary" size="icon" className="composer-icon" disabled={disabled}
             aria-label={voice.listening ? '取消语音输入' : '语音输入'} aria-pressed={voice.listening}

@@ -19,7 +19,7 @@ export function AutomationCenter({ connection, connected, sessionId, routinesRev
   const panel = id + '-panel'
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-3 gap-1 rounded-xl bg-muted p-1" role="tablist" aria-label="自动化功能"
+      <div className="panel-segments" role="tablist" aria-label="自动化功能"
         onKeyDown={(event) => {
           const next = event.key === 'ArrowRight' ? (selected + 1) % tabs.length
             : event.key === 'ArrowLeft' ? (selected + tabs.length - 1) % tabs.length

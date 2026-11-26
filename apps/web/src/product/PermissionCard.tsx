@@ -18,25 +18,25 @@ export function PermissionCard({ permission, title, connected, onResolve }: {
   }
 
   return (
-    <section role="group" aria-label="操作确认" className="dot-notice px-4 py-3 text-sm" aria-busy={busy}>
+    <section role="group" aria-label="操作确认" className="approval-card settings-group w-fit max-w-full px-4 py-3 text-sm" aria-busy={busy}>
       <p className="mb-1 text-xs text-muted-foreground">{title}</p>
       <p className="font-semibold">{permission.action || '有一项操作需要确认'}</p>
       {permission.targetSummary && <p className="mt-1 break-all text-muted-foreground">{permission.targetSummary}</p>}
       <div className="mt-3 flex flex-wrap gap-1.5">
         {allow && (
           <Button
-            type="button" className="h-11 rounded-full" disabled={busy || !connected}
+            type="button" className="h-8 rounded-full" disabled={busy || !connected}
             onClick={() => void resolve({ outcome: 'selected', optionId: allow.optionId })}
           >允许一次</Button>
         )}
         {reject && (
           <Button
-            type="button" variant="ghost" className="h-11 rounded-full" disabled={busy || !connected}
+            type="button" variant="ghost" className="h-8 rounded-full" disabled={busy || !connected}
             onClick={() => void resolve({ outcome: 'selected', optionId: reject.optionId })}
           >拒绝</Button>
         )}
         <Button
-          type="button" variant="ghost" className="h-11 rounded-full" disabled={busy || !connected}
+          type="button" variant="ghost" className="h-8 rounded-full" disabled={busy || !connected}
           onClick={() => void resolve({ outcome: 'cancelled' })}
         >取消</Button>
       </div>

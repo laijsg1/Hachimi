@@ -1,0 +1,96 @@
+import { expect } from '@playwright/test'
+import { primaryBootstrapSchema } from '@hachimi/protocol'
+import type { MessageV2 } from '@hachimi/protocol'
+import { navigate, openDot, test } from './fixtures/isolated-gateway.ts'
+
+const conversation: Pick<MessageV2, 'role' | 'text' | 'kind'>[] = [
+  { role: 'user', text: '周末想带相机出门走走，帮我安排一个轻松的下午。' },
+  { role: 'system', kind: 'receipt', text: '已收到，任务已入队。' },
+  { role: 'assistant', text: '可以从河边开始。下午三点左右，沿步道慢慢走，把第一段时间留给看光线和选取景点。' },
+  { role: 'assistant', text: '等太阳低一些，再走到桥的另一侧。这个角度能同时收进桥身和水面的倒影，坐着等一会儿也值得。' },
+  { role: 'user', text: '如果下雨呢？我还想找个安静的地方读书。' },
+  { role: 'assistant', text: '那就把书店放在前面。找一个靠窗的位置，带上正在读的那本书。雨小了再去河边，湿路面和窗上的雨滴都很适合拍照。' },
+  { role: 'assistant', text: '包里装书、相机和一把小伞就够了。' },
+]
+
+test('长期时间线保持气泡分组、行内操作和独立的单行输入栏', async ({ page, gateway }, info) => {
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.route('**/api/primary/bootstrap?*', async (route) => {
+    const response = await route.fetch()
+    const state = primaryBootstrapSchema.parse(await response.json())
+    const start = Date.now() - 15 * 60_000
+    const tailMessages = conversation.map((entry, index) => ({
+      ...entry, id: 'layout-' + index, localId: null, sessionId: state.session.id, turnId: null, seq: index + 1,
+      attachments: [], createdAtMs: start + index * 1000 + (index >= 4 ? 12 * 60_000 : 0),
+    }))
+    const option = (configId: string, value: string) => ({
+      configId, currentValue: value, options: [{ value, name: value }],
+    })
+    await route.fulfill({ response, json: {
+      ...state, tailMessages, oldestLoadedSeq: 1, syncedSeq: tailMessages.length,
+      config: { ...state.config, modelConfig: option('model', 'gemini-4-hydrogen'), thoughtLevelConfig: option('thoughtLevel', 'medium') },
+    } })
+  })
+  await openDot(page, gateway.url)
+  const rows = page.getByRole('list', { name: '消息' }).locator(':scope > li')
+  await expect(rows).toHaveCount(conversation.length)
+  await expect(rows.last()).toContainText(conversation.at(-1)!.text)
+  await expect(rows.locator('time')).toHaveCount(2)
+  const assistant = rows.nth(2).locator('.thread-bubble')
+  await expect(assistant).toHaveCSS('border-bottom-left-radius', '7px')
+  await expect(rows.nth(3).locator('.thread-bubble')).toHaveCSS('border-top-left-radius', '7px')
+  await expect(rows.nth(1).getByRole('button')).toHaveCount(0)
+  const column = await rows.first().boundingBox()
+  const receipt = await rows.nth(1).locator('.thread-bubble').boundingBox()
+  expect(receipt?.x).toBe(column?.x)
+  const line = await page.locator('.composer-line').boundingBox()
+  const model = await page.getByRole('button', { name: '模型', exact: true }).boundingBox()
+  expect(line?.height).toBe(46)
+  expect((model?.y ?? 0) + (model?.height ?? 0)).toBeLessThan(line!.y)
+  expect(line!.y + line!.height).toBe(page.viewportSize()!.height - 16)
+  expect(line!.width).toBeLessThanOrEqual(780)
+  expect(await page.locator('main').evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
+  if (info.project.use.isMobile) {
+    const actions = rows.nth(2).locator('.message-actions')
+    await expect(actions).toHaveCSS('opacity', '0')
+    await assistant.tap()
+    await expect(actions).toHaveCSS('opacity', '1')
+    await rows.nth(4).locator('time').tap()
+    await expect(actions).toHaveCSS('opacity', '0')
+  } else {
+    await assistant.hover()
+    const actions = rows.nth(2).locator('.message-actions')
+    await expect(actions).toHaveCSS('opacity', '1')
+    const bubbleBox = await assistant.boundingBox()
+    const actionsBox = await actions.boundingBox()
+    expect(actionsBox!.x).toBeGreaterThanOrEqual(bubbleBox!.x + bubbleBox!.width)
+    expect(actionsBox!.y + actionsBox!.height / 2).toBeCloseTo(bubbleBox!.y + bubbleBox!.height / 2, 0)
+  }
+  await page.screenshot({ path: info.outputPath('chat-light.png') })
+  await navigate(page, '通用')
+  const dialog = page.getByRole('dialog', { name: '通用' })
+  await expect(dialog.getByRole('button', { name: '编辑连接' })).toBeVisible()
+  await page.screenshot({ path: info.outputPath('management-light.png'), animations: 'disabled' })
+  await dialog.getByRole('combobox', { name: '主题' }).selectOption('dark')
+  await expect(dialog).toHaveCSS('background-color', 'rgb(27, 27, 30)')
+  await page.screenshot({ path: info.outputPath('management-dark.png'), animations: 'disabled' })
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: /^Hachimi，设置与管理/ })).toBeFocused()
+  await page.evaluate(() => {
+    speechSynthesis.speak = (utterance) => {
+      document.addEventListener('finish-test-speech', () => utterance.dispatchEvent(new Event('end')), { once: true })
+    }
+  })
+  const reply = rows.nth(2)
+  const play = reply.getByRole('button', { name: '朗读', exact: true })
+  const stop = reply.getByRole('button', { name: '停止朗读', exact: true })
+  await assistant.focus()
+  await play.click()
+  await expect(stop).toBeVisible()
+  await stop.click()
+  await expect(play).toBeVisible()
+  await play.click()
+  await page.evaluate(() => document.dispatchEvent(new Event('finish-test-speech')))
+  await expect(play).toBeVisible()
+
+})
