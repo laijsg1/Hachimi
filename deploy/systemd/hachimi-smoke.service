@@ -1,5 +1,7 @@
 [Unit]
 Description=One-shot real agy ACP diagnostic
+Requires=apparmor.service
+After=apparmor.service
 
 [Service]
 Type=oneshot
@@ -10,7 +12,7 @@ WorkingDirectory=/var/lib/hachimi/workspace
 Environment=HOME=/var/lib/hachimi/agent PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8
 EnvironmentFile=/etc/hachimi/agent.env
 ExecStart=/usr/bin/env node /opt/hachimi/tools/hachimi-ctl/src/smoke-real-agy.ts
-TimeoutStartSec=270s
+TimeoutStartSec=390s
 TimeoutStopSec=15s
 KillMode=control-group
 UMask=0027
@@ -18,7 +20,8 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ProtectKernelTunables=true
+AppArmorProfile=hachimi-executor
+ReadOnlyPaths=/sys
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true

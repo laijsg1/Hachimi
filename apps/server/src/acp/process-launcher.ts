@@ -9,6 +9,7 @@ import { launchSocketExecutor } from './executor-socket.ts'
 import { openWorkerLifetime } from './worker-lifetime.ts'
 
 const baseEnvKeys = ['PATH', 'HOME', 'LANG'] as const
+export const agyAcpArgs = ['acp', '--sandbox'] as const
 
 export type LaunchOptions = {
   executable: string
@@ -65,18 +66,25 @@ function captureProcess(
   const { stdin, stdout, stderr } = child
   if (!stdin || !stdout || !stderr) throw new Error('执行器 stdio 不可用')
   let stderrBytes = 0
+  let stderrPrefix = ''
   let spawnError: Error | undefined
 
-  stderr.on('data', (chunk: Buffer) => { stderrBytes += chunk.length })
+  stderr.on('data', (chunk: Buffer) => {
+    stderrBytes += chunk.length
+    if (stderrPrefix.length < 4096) stderrPrefix += chunk.toString('utf8', 0, 4096 - stderrPrefix.length)
+  })
   child.on('error', (error) => { spawnError = error })
 
-  const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((resolve, reject) => {
+  const closed = new Promise<{
+    code: number | null; signal: NodeJS.Signals | null; error?: Error; invalidModeFlag: boolean
+  }>((resolve, reject) => {
     child.once('close', async (code, signal) => {
       try {
         if (stderrLogPath && stderrBytes) {
           await appendFile(stderrLogPath, JSON.stringify({ stderrBytes }) + '\n', { mode: 0o600 })
         }
-        resolve({ code, signal, error: spawnError })
+        const invalidModeFlag = /flags? provided but not defined: -mode\b/u.test(stderrPrefix)
+        resolve({ code, signal, error: spawnError, invalidModeFlag })
       } catch (error) {
         reject(error)
       }

@@ -1,7 +1,7 @@
 [Unit]
 Description=Hachimi ACP Executor
-Requires=hachimi-agent.socket
-After=hachimi-agent.socket
+Requires=apparmor.service hachimi-agent.socket
+After=apparmor.service hachimi-agent.socket
 
 [Service]
 User=hachimi-agent
@@ -19,7 +19,8 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ProtectKernelTunables=true
+AppArmorProfile=hachimi-executor
+ReadOnlyPaths=/sys
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true

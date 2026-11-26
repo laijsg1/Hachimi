@@ -19,7 +19,7 @@ apps/server/src/push/      # 嵌入式 APNs HTTP/2 发送层（仅通过本机�
 apps/server/src/proactive/ # 主动性三开关（Cron / 定时提醒 / Heartbeat）
 apps/server/src/services/  # 领域编排层（SessionInbox、审批裁决、宕机清扫、租约锁）
 apps/server/src/http/      # HTTP REST + Native WS 接入层
-tools/fake-agy/            # 协议兼容假进程（冒充 agy acp --mode auto，用于零成本确定性验证）
+tools/fake-agy/            # 协议兼容假进程（模拟 agy acp --sandbox 与会话模式协商）
 tools/hachimi-ctl/         # 唯一验证控制 CLI（启动隔离实例、发消息、等待状态、落盘检查）
 ```
 

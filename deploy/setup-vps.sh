@@ -15,7 +15,7 @@ command -v systemctl >/dev/null
 
 source_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
 apt-get update
-apt-get install -y ca-certificates caddy logrotate openssl rsync sqlite3
+apt-get install -y apparmor ca-certificates caddy logrotate openssl rsync sqlite3
 if [[ "$desktop" ]]; then
     apt-get install -y tigervnc-standalone-server openbox xauth x11-utils nftables
     if command -v google-chrome-stable >/dev/null; then
@@ -83,6 +83,7 @@ HACHIMI_WORKSPACE=/var/lib/hachimi/workspace
 ENV
 fi
 
+bash /opt/hachimi/deploy/setup-agy-sandbox.sh
 install -m 0644 /opt/hachimi/deploy/agy.logrotate /etc/logrotate.d/hachimi-agy
 install -m 0644 /opt/hachimi/deploy/agy.tmpfiles /etc/tmpfiles.d/hachimi-agy.conf
 

@@ -17,9 +17,9 @@ pnpm --filter @hachimi/ctl start http://127.0.0.1:9000
 
 在第二个终端运行 `pnpm --filter @hachimi/web dev --host 127.0.0.1 --port 4173 --strictPort`。打开 `http://127.0.0.1:4173`，在「连接设置」输入第一个终端输出的网关 URL 和 `local-playground-token`。创建会话、发送任务，再在 `$scratch` 下创建 `before_dot_permission.release`。审批卡出现后选「允许一次」，再创建 `before_dot_reply.release`，复核会话结束和 Markdown 回复。再打开另一标签页，检查两端同步。首次跑浏览器回归用 `pnpm setup:browsers`，然后运行 `pnpm verify`。
 
-## 裸机 VPS 安装与 5 分钟冒烟
+## 裸机 VPS 安装与真实 ACP 冒烟
 
-1. 准备 Debian 或 Ubuntu 裸机、指向该主机的 DNS、入站 TCP 80/443 和系统级 Node、pnpm。建议预留 4 GB Swap。按官方指引安装 Antigravity CLI，将可信的系统级 `agy` 放在 `/usr/local/bin/agy`，或在 `/etc/hachimi/agent.env` 指定绝对路径。 [Antigravity CLI 安装与登录](https://antigravity.google/docs/getting-started?tab=cli)
+1. 准备启用 AppArmor 的 Linux 裸机、指向该主机的 DNS、入站 TCP 80/443 和系统级 Node、pnpm。执行器配置已在 Ubuntu 26.04 LTS 和 `agy 1.5.18` 实测。建议预留 4 GB Swap。按官方指引将可信的系统级 `agy` 放在 `/usr/local/bin/agy`。使用自定义二进制时，在 `/etc/hachimi/agent.env` 指定绝对路径，并在 `/etc/apparmor.d/local/hachimi-agy` 追加 `@{HACHIMI_AGY} += /该二进制的真实路径`。 [Antigravity CLI 安装与登录](https://antigravity.google/docs/getting-started?tab=cli)
 2. 运行 `sudo deploy/setup-vps.sh dot.example.com`。安装包将代码放在 `/opt/hachimi`，启动 Gateway、执行器 socket 与 Caddy。已有自定义 Caddy 配置时，按脚本输出合并待应用配置后执行 `sudo caddy validate --config /etc/caddy/Caddyfile` 和 `sudo systemctl reload caddy`。读取 `/etc/hachimi/gateway/gateway.env` 中的随机 Bearer，在浏览器连接设置输入。 `curl -fsS https://dot.example.com/health` 应返回 `{"status":"ok"}`。
 3. 以执行器用户完成一次登录和工作区信任确认。随后运行 systemd 冒烟单元，等待脱敏 JSON。可在主机冷启动后重复执行，确认无需保持 SSH 登录会话。
 
@@ -30,7 +30,15 @@ pnpm --filter @hachimi/ctl start http://127.0.0.1:9000
    sudo journalctl -u hachimi-smoke.service -n 25 --no-pager
    ```
 
-   Mac 上也可先登录 CLI，再执行 `pnpm smoke:agy`。脚本用 `agy acp --mode auto` 启动 ACP v1，读取会话报告的活跃模式，验证工作区随机标记可写、外部合成标记在终端沙箱中不可读，验证单次公开网页调研与本地 Markdown 产物。通过时退出码为 0，摘要含 `passed=true`、`acpMode=auto`、`sandbox=canary_blocked`、`webToolCompleted=true`、`reportValidated=true`。 `permissionRequests` 记录实际弹卡次数。脚本对请求执行拒绝或取消。模式未报告、沙箱标记可读、网页工具未完成都会退出 1。排查个人账户、地区、登录缓存和系统沙箱，VPS 不通过时按架构方案验证常开 Mac。 [ACP 登录和模式](https://antigravity.google/docs/ide/extensions/acp/) · [终端沙箱](https://antigravity.google/docs/cli-sandbox)
+   服务通过 `agy acp --sandbox` 启动 ACP v1，会话声明支持时用 `session/set_mode` 选择 `accept-edits`。部署脚本为执行器账号合并 `toolPermission: "proceed-in-sandbox"`。工作区编辑和沙箱内终端操作自动运行，未获许可的沙箱外操作仍走 `session/request_permission`。
+
+   Linux 沙箱由 `agy` 创建 user、mount、PID、network 等命名空间。AppArmor 仅为受信任的 `agy` 可执行文件授予所需的命名空间权限，启动的工具进程受附加权限限制。执行器和冒烟单元通过 AppArmor 保护 `/proc` 内核参数，通过 systemd 将 `/sys` 挂载为只读。这样 Linux 可以为沙箱挂载新的 `/proc`。保留 Ubuntu 的全局 AppArmor 用户命名空间限制。 [终端沙箱](https://antigravity.google/docs/sandbox?tab=cli) · [Linux procfs 挂载规则](https://github.com/torvalds/linux/blob/master/Documentation/filesystems/proc.rst)
+
+   冒烟用真实终端工具读取工作区随机标记，并尝试读取一个宿主侧可读的 CLI 私有配置目录合成文件。`canary_blocked` 表明这个受保护的文件无法读取。实测 1.5.18 Linux ACP 终端将工作区挂载为只读。网页冒烟通过 ACP 注册只访问 `https://example.com/` 的 MCP 工具，核对实际 HTTPS 响应和 ACP 工具完成事件，再验证 `agy` 的 `write_file` 事件及其写入工作区的报告，记录 `workspaceWriteMethod: "write_file"`。`permissionRequests` 统计真实请求。冒烟只允许该固定网址工具的一次性请求，其余请求拒绝或取消。 [上游只读挂载问题](https://github.com/google-antigravity/antigravity-cli/issues/1305)
+
+   通过时退出码为 0，摘要含 `passed: true`、`acpMode: "accept-edits"`、`sandbox: "canary_blocked"`、`workspaceWrite: true`、`webToolCompleted: true`、`reportValidated: true` 和 `stopReason: "end_turn"`。失败时退出 1，并输出 `stage`、`errorCode` 和固定文本 `detail`。Mac 上可登录 CLI 后运行 `pnpm smoke:agy`，并在专用执行器账号中配置相同的工具权限。
+
+   默认模型遇到容量不足时，可通过冒烟单元的 systemd drop-in 设置 `Environment=HACHIMI_SMOKE_MODEL=gpt-oss-120b-medium` 或其他会话声明支持的模型。冒烟通过 `session/set_config_option` 确认选择并输出 `modelId`。该配置只作用于该次诊断会话。
 4. 核对权限域。以下命令都应返回 0。另由网关账号确认报告可读。执行器工作区的报告应沿用组读权限，否则网关无法附加文件。
 
    ```sh

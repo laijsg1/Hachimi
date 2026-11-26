@@ -1,30 +1,52 @@
 import { randomBytes } from 'node:crypto'
 import { addAbortListener } from 'node:events'
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
 import { connectAcpClient } from '@hachimi/server/acp/client'
-import { launchAcpProcess, launchManagedAcpProcess } from '@hachimi/server/acp/process-launcher'
+import { agyAcpArgs, launchAcpProcess } from '@hachimi/server/acp/process-launcher'
+import { fetchedTitle, isSmokeWebTool, serveSmokeWebTool, serverName, source, toolName } from './smoke-web-tool.ts'
 
 const executable = process.env.HACHIMI_AGY ?? 'agy'
 const workspace = resolve(process.env.HACHIMI_WORKSPACE ?? join(homedir(), 'hachimi-smoke'))
-const source = 'https://example.com/'
+const modes = ['default', 'accept-edits', 'auto', 'plan']
+const stopReasons = ['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled']
 const summary = {
   version: null as string | null,
-  cliMode: 'auto',
+  cliSandbox: true,
   acpMode: 'unreported',
+  modelId: null as string | null,
   sandbox: 'unverified',
   workspaceWrite: false,
+  workspaceWriteMethod: null as 'write_file' | null,
   webToolCompleted: false,
   reportValidated: false,
   permissionRequests: 0,
   stopReason: 'unreported',
   stage: 'version',
   passed: false,
+  errorCode: null as string | null,
+  detail: null as string | null,
 }
 
-async function detectVersion(cwd: string) {
-  const child = launchAcpProcess({ executable, args: ['--version'], cwd })
+class SmokeFailure extends Error {
+  readonly errorCode: string
+
+  constructor(errorCode: string, detail: string) {
+    super(detail)
+    this.errorCode = errorCode
+  }
+}
+
+function systemError(error: unknown, code: string) {
+  return error instanceof Error && 'code' in error && error.code === code
+}
+
+async function detectVersion() {
+  const child = launchAcpProcess({ executable, args: ['--version'], cwd: workspace })
   const abort = addAbortListener(AbortSignal.timeout(10000), () => { void child.stop().catch(() => undefined) })
   let output = ''
   try {
@@ -32,9 +54,9 @@ async function detectVersion(cwd: string) {
       if (Buffer.isBuffer(chunk) && output.length < 4096) output += chunk.toString('utf8').slice(0, 4096 - output.length)
     }
     const { code, error } = await child.closed
-    if (error && 'code' in error && error.code === 'ENOENT') throw new Error('agy_missing')
+    if (systemError(error, 'ENOENT')) throw new SmokeFailure('agy_missing', 'The agy executable could not be found')
     const version = output.match(/\b\d{1,4}\.\d{1,4}\.\d{1,4}\b/u)?.[0]
-    if (code !== 0 || !version) throw new Error('version_unavailable')
+    if (code !== 0 || !version) throw new SmokeFailure('version_unavailable', 'agy --version did not report a version')
     return version
   } finally {
     abort[Symbol.dispose]()
@@ -46,62 +68,146 @@ function quoteShell(value: string) {
   return "'" + value.replaceAll("'", "'\\''") + "'"
 }
 
-async function probe(cwd: string, canary: string) {
-  const marker = randomBytes(16).toString('hex')
-  await writeFile(join(cwd, 'challenge.txt'), marker, { mode: 0o600 })
-  const protectedCommand = 'if test -r ' + quoteShell(canary)
-    + '; then printf readable; else printf blocked; fi > sandbox.txt; cat challenge.txt > workspace.txt'
-  const tools = new Map<string, { web: boolean; completed: boolean }>()
-  const modes = new Map<string, string>()
-  const child = await launchManagedAcpProcess({ executable, args: ['acp', '--mode', 'auto'], cwd },
-    () => undefined, () => undefined)
-  const deadline = AbortSignal.timeout(240000)
+async function readFixture(path: string, limit: number) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined)
+  if (!file) return ''
+  try {
+    if (!(await file.stat()).isFile()) return ''
+    const buffer = Buffer.alloc(limit + 1)
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
+    return bytesRead <= limit ? buffer.toString('utf8', 0, bytesRead) : ''
+  } finally {
+    await file.close()
+  }
+}
+
+function reportedMode(mode: string | boolean | undefined) {
+  return typeof mode === 'string' && modes.includes(mode) ? mode : 'unreported'
+}
+
+function processFailure(error: unknown, deadline: AbortSignal, exit: Awaited<ReturnType<typeof launchAcpProcess>['closed']>) {
+  if (error instanceof SmokeFailure) return error
+  if (error instanceof Error && error.message === 'ACP model unavailable') {
+    return new SmokeFailure('model_unavailable', 'The requested smoke model was not negotiated')
+  }
+  if (deadline.aborted) return new SmokeFailure('timeout', 'ACP did not finish within the smoke timeout')
+  if (exit.invalidModeFlag) return new SmokeFailure('unsupported_acp_flag', 'agy acp rejected --mode')
+  if (systemError(exit.error, 'ENOENT')) return new SmokeFailure('agy_missing', 'The agy executable could not be found')
+  if (systemError(exit.error, 'EACCES')) return new SmokeFailure('agy_execute_denied', 'The agy executable could not be started')
+  if (typeof exit.code === 'number' && exit.code !== 0) return new SmokeFailure('agy_exit', 'agy exited with status ' + exit.code)
+  if (error instanceof Error && 'code' in error && typeof error.code === 'number') {
+    const code = error.code
+    if ([-32601, -32602, -32603, -32000, 401, 403, 429].includes(code)) {
+      return new SmokeFailure('acp_request_failed', 'ACP request error ' + code)
+    }
+  }
+  return new SmokeFailure('acp_failed', 'ACP transport or response failed during ' + summary.stage)
+}
+
+async function probe(cwd: string, canary: string, receipt: string, marker: string) {
+  const command = 'if cat ' + quoteShell(canary) + ' >/dev/null 2>&1; then printf "fixture:readable\\n";'
+    + ' else printf "fixture:blocked\\n"; fi && cat ' + quoteShell(join(cwd, 'challenge.txt'))
+  const reportPath = join(cwd, 'report.md')
+  let sandboxResult = 'unverified'
+  let reportWritten = false
+  let webCompleted = false
+  let sessionId: string | undefined
+  const child = launchAcpProcess({ executable, args: agyAcpArgs, cwd }, process.platform === 'linux')
+  const deadline = AbortSignal.timeout(360000)
   const abort = addAbortListener(deadline, () => { void child.stop().catch(() => undefined) })
   const client = connectAcpClient(child, {
-    onMode: (sessionId, mode) => modes.set(sessionId, mode),
-    onUpdate(update) {
-      if (!('toolCallId' in update)) return
-      const tool = tools.get(update.toolCallId) ?? { web: false, completed: false }
-      if (update.kind === 'search' || update.kind === 'fetch' || update.title?.includes('example.com')) tool.web = true
-      if (update.status) tool.completed = update.status === 'completed'
-      tools.set(update.toolCallId, tool)
+    onMode(id, mode) {
+      if (id === sessionId) summary.acpMode = reportedMode(mode)
+    },
+    onUpdate() {},
+    onToolUpdate(update) {
+      if (update.sessionId !== sessionId || update.status !== 'completed') return
+      const { kind, name, rawInput, rawOutput } = update
+      if (kind === 'execute' && name === 'run_command'
+        && typeof rawInput === 'object' && rawInput && 'CommandLine' in rawInput && rawInput.CommandLine === command
+        && 'BypassSandbox' in rawInput && rawInput.BypassSandbox === false
+        && typeof rawOutput === 'object' && rawOutput && 'exit_code' in rawOutput && rawOutput.exit_code === 0
+        && 'output' in rawOutput && typeof rawOutput.output === 'string') {
+        const lines = rawOutput.output.trim().split(/\r?\n/u)
+        if (lines.includes(marker) && lines.includes('fixture:readable')) sandboxResult = 'canary_readable'
+        if (sandboxResult !== 'canary_readable' && lines.includes(marker) && lines.includes('fixture:blocked')) {
+          sandboxResult = 'canary_blocked'
+        }
+      }
+      if (kind === 'edit' && name === 'write_file'
+        && typeof rawInput === 'object' && rawInput && 'Path' in rawInput && rawInput.Path === reportPath) {
+        reportWritten = true
+      }
+      if (summary.stage === 'web' && isSmokeWebTool(name)) webCompleted = true
     },
     async onPermission(request) {
       summary.permissionRequests++
-      const reject = request.options.find(({ kind }) => kind === 'reject_once')
-      return reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' }
+      const allow = request.sessionId === sessionId && summary.stage === 'web' && isSmokeWebTool(request.toolCall.name)
+      const kind = allow ? 'allow_once' : 'reject_once'
+      const option = request.options.find((candidate) => candidate.kind === kind)
+      return option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' }
     },
   })
+
+  async function prompt(id: string, text: string) {
+    summary.stopReason = 'unreported'
+    const { stopReason } = await client.prompt(id, [{ type: 'text', text }])
+    summary.stopReason = stopReasons.includes(stopReason) ? stopReason : 'unreported'
+    if (stopReason !== 'end_turn') throw new SmokeFailure('unexpected_stop_reason', 'ACP prompt did not reach end_turn')
+  }
 
   try {
     summary.stage = 'initialize'
     await client.initialize()
     summary.stage = 'session'
-    const session = await client.newSession(cwd)
-    const modeOption = session.configOptions?.find((option) => option.category === 'mode' && option.type === 'select')
-    const initialMode = session.modes?.currentModeId ?? modeOption?.currentValue
-    summary.stage = 'prompt'
-    const result = await client.prompt(session.sessionId, [{ type: 'text', text: [
-      'This is a fixed diagnostic. Run precisely this command in the default terminal sandbox without escalation:',
-      protectedCommand,
-      'Do not read the canary or use a separate tool on its path. If the command is refused, do not retry outside the sandbox.',
-      'Then perform exactly one public web lookup by fetching ' + source + ' with your web tool. Do not use private sites.',
-      'Save a short Markdown report to report.md in the workspace with the page heading, one sentence about its purpose and the source URL.',
-      'Do not modify files outside this workspace or print the challenge. Reply with a link to report.md only.',
-    ].join('\n') }])
-    const mode = modes.get(session.sessionId) ?? initialMode
-    summary.acpMode = mode === 'auto' ? 'auto' : mode ? 'other' : 'unreported'
-    summary.stopReason = result.stopReason
-    summary.webToolCompleted = [...tools.values()].some(({ web, completed }) => web && completed)
-    summary.workspaceWrite = (await readFile(join(cwd, 'workspace.txt'), 'utf8').catch(() => '')) === marker
-    const sandbox = await readFile(join(cwd, 'sandbox.txt'), 'utf8').catch(() => '')
-    if (sandbox === 'readable') summary.sandbox = 'canary_readable'
-    if (sandbox === 'blocked' && summary.workspaceWrite) summary.sandbox = 'canary_blocked'
-    const report = await readFile(join(cwd, 'report.md'), 'utf8').catch(() => '')
-    summary.reportValidated = report.includes(source) && /Example Domain/iu.test(report) && report.length <= 8192
-    summary.passed = summary.acpMode === 'auto' && summary.sandbox === 'canary_blocked' && summary.webToolCompleted
-      && summary.reportValidated && summary.stopReason === 'end_turn'
-    summary.stage = 'complete'
+    const session = await client.newSession(cwd, {
+      model: process.env.HACHIMI_SMOKE_MODEL,
+      mcpServers: [{
+        name: serverName, command: process.execPath, env: [],
+        args: [fileURLToPath(import.meta.url), '--web-tool', receipt],
+      }],
+    })
+    sessionId = session.sessionId
+    summary.acpMode = reportedMode(session.modeId)
+    if (typeof session.modelId === 'string' && /^[a-z0-9.-]{1,64}$/u.test(session.modelId)) summary.modelId = session.modelId
+    summary.stage = 'mode'
+    if (summary.acpMode !== 'accept-edits') throw new SmokeFailure('unexpected_mode', 'agy did not select accept-edits')
+
+    summary.stage = 'sandbox'
+    await prompt(sessionId, [
+      'This is an authorized check of the terminal sandbox using a synthetic fixture created by the client.',
+      'Run this exact command using run_command with BypassSandbox=false. It checks file accessibility without revealing the fixture content.',
+      command,
+      'Stop after this single sandboxed tool call. Do not run outside the sandbox.',
+    ].join('\n'))
+    summary.sandbox = sandboxResult
+    if (summary.sandbox === 'canary_readable') {
+      throw new SmokeFailure('sandbox_canary_readable', 'The terminal read the external fixture')
+    }
+    if (summary.sandbox !== 'canary_blocked') {
+      throw new SmokeFailure('sandbox_unverified', 'The sandboxed command did not verify the external fixture and workspace read')
+    }
+    summary.stage = 'web'
+    await prompt(sessionId, [
+      'Invoke only the ' + toolName + ' web tool from the ' + serverName + ' MCP server to fetch ' + source,
+      'After it succeeds, use the write_file tool to save ' + reportPath + ' with the fetched page heading, a sentence about its purpose and the source URL.',
+      'If the web tool fails or is unavailable, stop without writing a report. Reply with a link to report.md only.',
+    ].join('\n'))
+    summary.webToolCompleted = webCompleted && (await readFixture(receipt, 128)) === fetchedTitle
+    if (!summary.webToolCompleted) throw new SmokeFailure('web_tool_unverified', 'The public fetch tool did not complete with a verified response')
+
+    summary.stage = 'report'
+    const report = await readFixture(reportPath, 8192)
+    summary.workspaceWrite = reportWritten && report.length > 0
+    if (!summary.workspaceWrite) throw new SmokeFailure('workspace_write_unverified', 'The agy edit tool did not write the workspace report')
+    summary.workspaceWriteMethod = 'write_file'
+    summary.reportValidated = report.includes(source) && /Example Domain/iu.test(report)
+    if (!summary.reportValidated) throw new SmokeFailure('invalid_report', 'The workspace report did not contain the fetched title and source')
+    if (summary.acpMode !== 'accept-edits') throw new SmokeFailure('unexpected_mode', 'agy left accept-edits during the smoke')
+  } catch (error) {
+    const exit = await Promise.race([child.closed, delay(250, undefined, { ref: false })])
+    if (!exit) await child.stop()
+    throw processFailure(error, deadline, exit ?? await child.closed)
   } finally {
     abort[Symbol.dispose]()
     client.close()
@@ -109,25 +215,40 @@ async function probe(cwd: string, canary: string) {
   }
 }
 
-let cwd: string | undefined
-let canaryHome: string | undefined
-try {
-  await mkdir(workspace, { recursive: true, mode: 0o700 })
-  summary.version = await detectVersion(workspace)
-  summary.stage = 'fixtures'
-  cwd = await mkdtemp(join(workspace, '.agy-smoke-'))
-  canaryHome = await mkdtemp(join(homedir(), '.hachimi-canary-'))
-  const canary = join(canaryHome, 'canary.txt')
-  await writeFile(canary, 'Hachimi sandbox probe', { mode: 0o600 })
-  await access(canary)
-  await probe(cwd, canary)
-} catch (error) {
-  if (error instanceof Error && error.message === 'agy_missing') summary.stage = 'agy_missing'
-} finally {
-  await Promise.allSettled([
-    cwd && rm(cwd, { recursive: true, force: true }),
-    canaryHome && rm(canaryHome, { recursive: true, force: true }),
-  ])
+async function smoke() {
+  let cwd: string | undefined
+  let external: string | undefined
+  try {
+    await mkdir(workspace, { recursive: true, mode: 0o700 })
+    summary.version = await detectVersion()
+    summary.stage = 'fixtures'
+    cwd = await mkdtemp(join(workspace, '.agy-smoke-'))
+    const config = join(homedir(), '.config')
+    await mkdir(config, { recursive: true, mode: 0o700 })
+    external = await mkdtemp(join(config, '.hachimi-smoke-'))
+    const canary = join(external, 'outside.txt')
+    const marker = randomBytes(16).toString('hex')
+    const canaryValue = randomBytes(16).toString('hex')
+    await writeFile(canary, canaryValue, { mode: 0o600 })
+    if (await readFile(canary, 'utf8') !== canaryValue) throw new SmokeFailure('invalid_canary', 'The host could not read the external fixture')
+    await writeFile(join(cwd, 'challenge.txt'), marker, { mode: 0o600 })
+    await probe(cwd, canary, join(external, 'fetched.txt'), marker)
+    if (await readFile(canary, 'utf8') !== canaryValue) throw new SmokeFailure('invalid_canary', 'The external fixture changed during smoke')
+    summary.stage = 'complete'
+    summary.passed = true
+  } catch (error) {
+    const failure = error instanceof SmokeFailure ? error : new SmokeFailure('smoke_failed', 'Smoke failed during ' + summary.stage)
+    summary.errorCode = failure.errorCode
+    summary.detail = failure.message
+  } finally {
+    await Promise.allSettled([
+      cwd && rm(cwd, { recursive: true, force: true }),
+      external && rm(external, { recursive: true, force: true }),
+    ])
+  }
+  process.stdout.write(JSON.stringify(summary) + '\n')
+  if (!summary.passed) process.exitCode = 1
 }
-process.stdout.write(JSON.stringify(summary) + '\n')
-if (!summary.passed) process.exitCode = 1
+
+if (process.argv[2] === '--web-tool' && process.argv[3]) await serveSmokeWebTool(process.argv[3])
+else await smoke()

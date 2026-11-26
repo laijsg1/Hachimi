@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { PermissionDecision } from '@hachimi/protocol'
 import { waitForExecutor } from '../acp/executor-socket.ts'
 import { AgyAcpExecutor } from '../acp/agy-acp-executor.ts'
+import { agyAcpArgs } from '../acp/process-launcher.ts'
 import type { LaunchOptions } from '../acp/process-launcher.ts'
 import { waitForWorkerExit } from '../acp/worker-lifetime.ts'
 import { openDatabase } from '../db/database.ts'
@@ -164,7 +165,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     permissionLifetimeMs: fakeAgy && Number.isSafeInteger(lifetime) && lifetime > 0 && lifetime <= 3600000 ? lifetime : undefined,
     launch: {
       executable: env.HACHIMI_AGY ?? 'agy',
-      args: ['acp', '--mode', 'auto'],
+      args: agyAcpArgs,
       cwd: workspace,
       fakeAgy,
       stderrLogPath: env.HACHIMI_ACP_STDERR_LOG,

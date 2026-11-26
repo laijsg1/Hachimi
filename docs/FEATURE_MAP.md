@@ -15,7 +15,7 @@
 | Heartbeat 巡检 | 在工作区 `HEARTBEAT.md` 的 `## Active Tasks` 写入任务，按需开启网关开关 | 默认关闭。活动时段内、任务有效且存在会话时才调用执行器，通知要求 evaluator 明确给出布尔值 true。触发限流、认证失效或连续失败时暂停并生成告警 | [门控和熔断单测](../apps/server/tests/heartbeat.test.ts)及[隔离场景](../tools/hachimi-ctl/tests/proactive-push.test.ts) |
 | Mac 和 iPhone 原生壳 | 从 Xcode 安装 iOS App 或执行 Tauri 启动，在连接设置填写地址和 Bearer | 共用 Dot 界面。iPhone 回前台或联网恢复立即重连，键盘高度驱动输入框。Mac 窗口初始 `1280×800` | [验收指南](./ACCEPTANCE_GUIDE.md) |
 | 云桌面查看与接管 | 网关启用后从顶部「云电脑」打开抽屉并选择模式 | 只读画面可共享。第二位控制者收到 409，断线保护 60 秒，交还立即关闭原控制连接 | [租约单测](../apps/server/tests/desktop-lease.test.ts)与[真实 WS/TCP 场景](../tools/hachimi-ctl/tests/desktop.test.ts) |
-| 裸机部署与真实 agy 诊断 | 运行部署脚本，启动 systemd 冒烟单元或 `pnpm smoke:agy` | Caddy 提供 HTTPS/WSS，独立执行器域完成 ACP 案例并输出脱敏摘要。SQLite 可在线备份 | [部署和签收步骤](./ACCEPTANCE_GUIDE.md)及[执行器 socket 场景](../tools/hachimi-ctl/tests/executor-socket.test.ts) |
+| 裸机部署与真实 agy 诊断 | 运行部署脚本，再运行 `sudo systemctl start hachimi-smoke.service`，或在已配置的执行器账号中运行 `pnpm smoke:agy` | `agy acp --sandbox` 协商 `accept-edits`。冒烟验证终端阻止读取外部合成标记、工作区可写、完成公开网页抓取及 Markdown 报告。脱敏 JSON 输出 `passed`，失败时附 `stage`、`errorCode` 和 `detail` | [部署和签收步骤](./ACCEPTANCE_GUIDE.md)及[执行器 socket 场景](../tools/hachimi-ctl/tests/executor-socket.test.ts) |
 
 开发时，Vite 将同源的 `/api` 和 `/ws` 默认代理到 `http://127.0.0.1:8787`。设置 `HACHIMI_GATEWAY_URL` 可覆盖代理目标。前端可从 `VITE_HACHIMI_SERVER_URL` 读取构建默认地址。真实 Bearer 通过连接设置输入。
 

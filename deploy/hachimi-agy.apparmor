@@ -1,0 +1,34 @@
+abi <abi/5.0>,
+include <tunables/global>
+
+@{HACHIMI_AGY} = /usr/local/bin/agy
+include if exists <local/hachimi-agy>
+
+profile hachimi-executor flags=(attach_disconnected) {
+    allow all,
+    deny /proc/{acpi,bus,fs,irq,mtrr,scsi,sys}{,/**} w,
+    deny /proc/{latency_stats,sysrq-trigger,timer_stats} w,
+    deny /proc/{kallsyms,kcore} r,
+    deny /sys{,/**} w,
+}
+
+profile hachimi-agy @{HACHIMI_AGY} flags=(attach_disconnected) {
+    allow all,
+    userns,
+    deny /proc/{acpi,bus,fs,irq,mtrr,scsi,sys}{,/**} w,
+    deny /proc/{latency_stats,sysrq-trigger,timer_stats} w,
+    deny /proc/{kallsyms,kcore} r,
+    deny /sys{,/**} w,
+    deny /etc/hachimi/gateway{,/**} rwklmx,
+    deny /var/lib/hachimi/gateway{,/**} rwklmx,
+    deny /run/hachimi-acp/worker.sock w,
+
+    priority=10 @{HACHIMI_AGY} ix,
+    /** px -> hachimi-agy//&hachimi-agy-tool,
+}
+
+profile hachimi-agy-tool flags=(attach_disconnected) {
+    allow all,
+    deny capability,
+    deny userns,
+}

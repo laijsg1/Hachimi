@@ -2,13 +2,23 @@ import { Writable } from 'node:stream'
 import type { Readable } from 'node:stream'
 import * as acp from '@agentclientprotocol/sdk'
 import type { launchManagedAcpProcess } from './process-launcher.ts'
-import { createSessionUpdateQueue, decodeSessionUpdate } from './session-updates.ts'
+import { createSessionUpdateQueue, decodeSessionUpdate, isRecord } from './session-updates.ts'
 import type { AcpSessionUpdate } from './session-updates.ts'
 
 type AcpHandlers = {
   onMode?: (sessionId: string, mode: string) => void
+  onToolUpdate?: (update: Extract<AcpSessionUpdate, { toolCallId: string }> & {
+    name: unknown; rawInput: unknown; rawOutput: unknown
+  }) => void
   onUpdate: (update: AcpSessionUpdate) => void | Promise<void>
   onPermission: (request: acp.RequestPermissionRequest, signal: AbortSignal) => Promise<acp.RequestPermissionOutcome>
+}
+
+type AcpSessionOptions = { mcpServers?: acp.McpServer[]; model?: string }
+
+function selectOption(options: acp.SessionConfigOption[] | null | undefined, category: 'mode' | 'model') {
+  const option = options?.find((candidate) => candidate.category === category && candidate.type === 'select')
+  return option?.type === 'select' ? option : undefined
 }
 
 function acpInput(stdout: Readable) {
@@ -27,20 +37,26 @@ function acpInput(stdout: Readable) {
 }
 
 function observeMode(params: unknown, onMode: NonNullable<AcpHandlers['onMode']>) {
-  if (typeof params !== 'object' || params === null || !('sessionId' in params) || typeof params.sessionId !== 'string'
-    || !('update' in params) || typeof params.update !== 'object' || params.update === null) return
+  if (!isRecord(params) || typeof params.sessionId !== 'string' || !isRecord(params.update)) return
   const { update, sessionId } = params
   if ('sessionUpdate' in update && update.sessionUpdate === 'current_mode_update'
     && 'currentModeId' in update && typeof update.currentModeId === 'string') onMode(sessionId, update.currentModeId)
 }
 
-function ignoreUnsupportedUpdates(stream: acp.Stream, onMode?: AcpHandlers['onMode']): acp.Stream {
+function observeUpdates(stream: acp.Stream, { onMode, onToolUpdate }: AcpHandlers): acp.Stream {
   const filter = new TransformStream<acp.AnyMessage, acp.AnyMessage>({
     transform(message, controller) {
-      if ('method' in message && !('id' in message) && message.method === acp.methods.client.session.update
-        && !decodeSessionUpdate(message.params)) {
-        if (onMode) observeMode(message.params, onMode)
-        return
+      if ('method' in message && !('id' in message) && message.method === acp.methods.client.session.update) {
+        const update = decodeSessionUpdate(message.params)
+        if (!update) {
+          if (onMode) observeMode(message.params, onMode)
+          return
+        }
+        const params = message.params
+        if (onToolUpdate && 'toolCallId' in update && isRecord(params) && isRecord(params.update)) {
+          const { name, rawInput, rawOutput } = params.update
+          onToolUpdate({ ...update, name, rawInput, rawOutput })
+        }
       }
       controller.enqueue(message)
     },
@@ -64,7 +80,7 @@ export function connectAcpClient(process: Pick<Awaited<ReturnType<typeof launchM
     .onNotification(acp.methods.client.session.update, (value: unknown) => decodeSessionUpdate(value), ({ params }) => {
       if (params) return queue.append(params.sessionId, () => handlers.onUpdate(params))
     })
-    .connect(ignoreUnsupportedUpdates(acp.ndJsonStream(Writable.toWeb(process.stdin), acpInput(process.stdout)), handlers.onMode))
+    .connect(observeUpdates(acp.ndJsonStream(Writable.toWeb(process.stdin), acpInput(process.stdout)), handlers))
 
   return {
     async initialize() {
@@ -75,8 +91,27 @@ export function connectAcpClient(process: Pick<Awaited<ReturnType<typeof launchM
       if (result.protocolVersion !== acp.PROTOCOL_VERSION) throw new Error('执行器未协商 ACP v1')
       return result
     },
-    newSession(cwd: string) {
-      return connection.agent.request(acp.methods.agent.session.new, { cwd, mcpServers: [] })
+    async newSession(cwd: string, { mcpServers = [], model }: AcpSessionOptions = {}) {
+      const { sessionId, modes, configOptions } = await connection.agent.request(acp.methods.agent.session.new, { cwd, mcpServers })
+      const modeOption = selectOption(configOptions, 'mode')
+      let modeId = modes?.currentModeId ?? modeOption?.currentValue
+      if (modeId !== 'accept-edits' && modes?.availableModes.some(({ id }) => id === 'accept-edits')) {
+        await connection.agent.request(acp.methods.agent.session.setMode, { sessionId, modeId: 'accept-edits' })
+        modeId = 'accept-edits'
+      }
+      const modelOption = selectOption(configOptions, 'model')
+      let modelId = modelOption?.currentValue
+      if (model && model !== modelId) {
+        if (!modelOption || !modelOption.options.some((option) =>
+          'value' in option ? option.value === model : option.options.some(({ value }) => value === model)
+        )) throw new Error('ACP model unavailable')
+        const update = await connection.agent.request(acp.methods.agent.session.setConfigOption, {
+          sessionId, configId: modelOption.id, value: model,
+        })
+        modelId = selectOption(update.configOptions, 'model')?.currentValue
+        if (modelId !== model) throw new Error('ACP model unavailable')
+      }
+      return { sessionId, modeId, modelId }
     },
     async prompt(sessionId: string, prompt: acp.ContentBlock[]) {
       const response = await connection.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt })

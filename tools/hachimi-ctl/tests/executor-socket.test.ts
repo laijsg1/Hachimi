@@ -23,7 +23,7 @@ it('drains the previous OS process when the gateway socket is lost before admitt
   const path = join(isolation.root, 'acp.sock')
   const dumpPath = join(isolation.root, 'dump.json')
   const { server, close } = createExecutorServer({
-    executable: isolation.executable, args: ['acp', '--mode', 'auto'], cwd: isolation.workspace,
+    executable: isolation.executable, args: ['acp', '--sandbox'], cwd: isolation.workspace,
     environment: isolation.environment,
     fakeAgy: {
       scenarioPath: fileURLToPath(new URL('../fixtures/dot-stop.json', import.meta.url)),
@@ -41,7 +41,8 @@ it('drains the previous OS process when the gateway socket is lost before admitt
     })
     try {
       await client.initialize()
-      const { sessionId } = await client.newSession(isolation.workspace)
+      const { sessionId, modeId } = await client.newSession(isolation.workspace)
+      expect(modeId).toBe('accept-edits')
       const prompt = client.prompt(sessionId, [{ type: 'text', text: '模拟执行期间网关失联' }]).catch(() => undefined)
       await expect.poll(() => access(join(isolation.gateDir, 'dot_hang.reached')).then(() => true, () => false), { timeout: 6000 }).toBe(true)
       const record: { pid: number } = JSON.parse((await readFile(dumpPath + '.prompts', 'utf8')).trim())

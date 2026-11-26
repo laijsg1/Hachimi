@@ -8,6 +8,7 @@ import { launchAcpProcess } from '@hachimi/server/acp/process-launcher'
 import { createIsolation, startIsolatedServer, validateLocalApnsUrl } from '../src/isolated-process.ts'
 
 const lifecycle = fileURLToPath(new URL('../fixtures/lifecycle.json', import.meta.url))
+const smokeEntry = fileURLToPath(new URL('../src/smoke-real-agy.ts', import.meta.url))
 let isolation: Awaited<ReturnType<typeof createIsolation>>
 let child: ReturnType<typeof launchAcpProcess> | undefined
 let client: ReturnType<typeof connectAcpClient> | undefined
@@ -28,11 +29,11 @@ afterEach(async () => {
   }
 })
 
-function launch(scenarioPath: string, useParentEnvironment = false) {
+function launch(scenarioPath: string, useParentEnvironment = false, args = ['acp', '--sandbox']) {
   const dumpPath = join(isolation.root, 'dump.json')
   child = launchAcpProcess({
     executable: isolation.executable,
-    args: ['acp', '--mode', 'auto'],
+    args,
     cwd: isolation.workspace,
     environment: useParentEnvironment ? undefined : isolation.environment,
     fakeAgy: { scenarioPath, dumpPath, gateDir: isolation.gateDir },
@@ -65,6 +66,60 @@ const noopHandlers = {
 const input = [{ type: 'text' as const, text: '整理网页资料' }]
 
 describe('ACP v1 over isolated stdio', () => {
+  it('rejects top-level --mode on the ACP subcommand', async () => {
+    const { child } = launch(lifecycle, false, ['acp', '--mode', 'auto'])
+    child.stdin.end()
+    child.stdout.resume()
+    await expect(child.closed).resolves.toMatchObject({ code: 1, signal: null, invalidModeFlag: true })
+  })
+
+  it('reports an initialize failure without copying private stderr into the smoke summary', async () => {
+    await writeFile(join(isolation.environment.PATH, 'agy'), [
+      '#!' + process.execPath,
+      'if (process.argv[2] === "--version") process.stdout.write("1.5.18\\n")',
+      'else {',
+      '  process.stderr.write("Error: flags provided but not defined: -mode\\n/private/path Bearer secret-value\\n")',
+      '  process.exitCode = 1',
+      '}',
+    ].join('\n'), { mode: 0o700 })
+    child = launchAcpProcess({
+      executable: process.execPath, args: [smokeEntry], cwd: isolation.workspace, environment: isolation.environment,
+    })
+    let output = ''
+    for await (const chunk of child.stdout) output += String(chunk)
+    expect(await child.closed).toMatchObject({ code: 1, signal: null })
+    expect(JSON.parse(output)).toMatchObject({
+      stage: 'initialize', passed: false, errorCode: 'unsupported_acp_flag', detail: 'agy acp rejected --mode',
+    })
+    expect(output).not.toMatch(/private\/path|Bearer|secret-value/u)
+  })
+
+  it('selects accept-edits per session when auto is unavailable', async () => {
+    const modes = new Map<string, string>()
+    const { acp } = start(await writeScenario([]), {
+      ...noopHandlers,
+      onMode: (sessionId, mode) => modes.set(sessionId, mode),
+    })
+    await acp.initialize()
+    const first = await acp.newSession(isolation.workspace)
+    const second = await acp.newSession(isolation.workspace)
+    expect(first).toMatchObject({ modeId: 'accept-edits' })
+    expect(second).toMatchObject({ modeId: 'accept-edits' })
+    await acp.prompt(first.sessionId, input)
+    await acp.prompt(second.sessionId, input)
+    expect(modes).toEqual(new Map([[first.sessionId, 'accept-edits'], [second.sessionId, 'accept-edits']]))
+  })
+
+  it('sets an advertised diagnostic model for one session and leaves the next session on its default', async () => {
+    const { acp } = start(await writeScenario([]), noopHandlers)
+    await acp.initialize()
+    await expect(acp.newSession(isolation.workspace, { model: 'gemini-3.8-flash' })).resolves.toMatchObject({
+      modelId: 'gemini-3.8-flash', modeId: 'accept-edits',
+    })
+    await expect(acp.newSession(isolation.workspace)).resolves.toMatchObject({ modelId: 'gemini-4-hydrogen' })
+    await expect(acp.newSession(isolation.workspace, { model: 'not-advertised' })).rejects.toThrow('ACP model unavailable')
+  })
+
   it('negotiates v1, orders updates, responds with the exact option ID, and excludes the parent secret', async () => {
     vi.stubEnv('HACHIMI_TEST_SECRET_MARKER', 'super-secret')
     for (const [name, value] of Object.entries(isolation.environment)) vi.stubEnv(name, value)
@@ -180,7 +235,7 @@ describe('ACP v1 over isolated stdio', () => {
     await writeFile(join(isolation.gateDir, 'hanging.release'), '')
     await acp.cancel(sessionId)
     expect(await prompt).toEqual({ stopReason: 'cancelled' })
-    expect(await acp.newSession(isolation.workspace)).toEqual({ sessionId: 'fake-session-2' })
+    expect(await acp.newSession(isolation.workspace)).toMatchObject({ sessionId: 'fake-session-2', modeId: 'accept-edits' })
   })
 
   it('preserves a rate-limit error and reports premature process exit', async () => {
@@ -216,11 +271,18 @@ describe('ACP v1 over isolated stdio', () => {
       request(1, 'initialize', { protocolVersion: 1 })
       expect(JSON.parse(await nextLine())).toMatchObject({ id: 1, result: { protocolVersion: 1 } })
       request(2, 'session/new', { cwd: isolation.workspace, mcpServers: [] })
-      expect(JSON.parse(await nextLine())).toMatchObject({ id: 2, result: { sessionId: 'fake-session-1' } })
-      request(3, 'session/prompt', { sessionId: 'fake-session-1', prompt: input })
+      expect(JSON.parse(await nextLine())).toMatchObject({
+        id: 2, result: {
+          sessionId: 'fake-session-1',
+          modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'accept-edits' }, { id: 'plan' }] },
+        },
+      })
+      request(3, 'session/set_mode', { sessionId: 'fake-session-1', modeId: 'auto' })
+      expect(JSON.parse(await nextLine())).toMatchObject({ id: 3, error: { code: -32602 } })
+      request(4, 'session/prompt', { sessionId: 'fake-session-1', prompt: input })
       expect(await nextLine()).toBe('fake-invalid-json')
       expect(JSON.parse(await nextLine())).toEqual({
-        jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' },
+        jsonrpc: '2.0', id: 4, result: { stopReason: 'end_turn' },
       })
     } finally {
       reader.close()
