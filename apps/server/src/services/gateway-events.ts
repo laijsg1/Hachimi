@@ -7,22 +7,23 @@ type PersistentEvent<Frame extends WsPersistentFrame = WsPersistentFrame> =
 export type AppState = Extract<WsFrame, { type: 'app.state' }>['state']
 
 export function createGatewayEvents() {
-  const subscribers = new Map<(frame: WsFrame) => void, AppState>()
+  const subscribers = new Map<(frame: WsFrame) => void, { state: AppState; isOpen: () => boolean }>()
   function publish(frame: WsFrame) {
     for (const subscriber of subscribers.keys()) subscriber(frame)
   }
   return {
-    subscribe(send: (frame: WsFrame) => void, state: AppState) {
-      subscribers.set(send, state)
+    subscribe(send: (frame: WsFrame) => void, state: AppState, isOpen: () => boolean) {
+      const presence = { state, isOpen }
+      subscribers.set(send, presence)
       return {
         update(state: AppState) {
-          if (subscribers.has(send)) subscribers.set(send, state)
+          presence.state = state
         },
         close() { subscribers.delete(send) },
       }
     },
     hasActiveApp() {
-      return [...subscribers.values()].includes('active')
+      return [...subscribers.values()].some(({ state, isOpen }) => state === 'active' && isOpen())
     },
     persistent(event: PersistentEvent) {
       publish({ version: protocolVersion, kind: 'persistent', ...event })

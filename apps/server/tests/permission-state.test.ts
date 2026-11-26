@@ -37,7 +37,7 @@ it('matches expiry, cancellation, single-winner and restart transitions across g
         if (status === 'pending') status = 'interrupted'
         if (executionStatus === 'running') executionStatus = 'interrupted'
       } else if (action === 'stop') {
-        completeTurnTransaction(db, { turn, status: 'cancelled', now, reason: null, notify: true })
+        completeTurnTransaction(db, { turn, status: 'cancelled', now, reason: null })
         if (status === 'pending') status = now >= 102 ? 'expired' : 'cancelled'
         if (executionStatus === 'running') executionStatus = 'cancelled'
       } else {

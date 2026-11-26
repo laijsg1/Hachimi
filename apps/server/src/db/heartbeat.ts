@@ -1,0 +1,41 @@
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import { z } from 'zod'
+import { transaction } from './database.ts'
+import { insertOutbox } from './outbox.ts'
+import { readState, saveState } from './runtime-state.ts'
+import { insertMessage } from './sessions.ts'
+
+const key = 'heartbeat.state'
+const stateSchema = z.strictObject({
+  day: z.string(),
+  calls: z.int().nonnegative(),
+  errors: z.int().nonnegative(),
+  paused: z.boolean(),
+  lastCheckAtMs: z.int().nonnegative(),
+  lastCheck: z.enum(['quiet_hours', 'no_tasks', 'no_session', 'daily_limit', 'running', 'silent', 'notified', 'error', 'paused']),
+})
+export type HeartbeatState = z.infer<typeof stateSchema>
+
+export function readHeartbeatState(db: DatabaseSync) {
+  const value = readState(db, key)
+  if (typeof value === 'string') return stateSchema.parse(JSON.parse(value))
+}
+
+export function saveHeartbeatState(db: DatabaseSync, state: HeartbeatState) {
+  saveState(db, key, JSON.stringify(state))
+}
+
+export function recordHeartbeatNotice(db: DatabaseSync, sessionId: string, text: string, now: number, state: HeartbeatState) {
+  return transaction(db, () => {
+    saveHeartbeatState(db, state)
+    const message = insertMessage(db, {
+      id: randomUUID(), sessionId, turnId: null, localId: null, role: 'assistant', text, attachments: [], createdAtMs: now,
+    })
+    insertOutbox(db, {
+      kind: 'heartbeat', sessionId, dedupeKey: message.id, now,
+      payload: { messageId: message.id, ...(state.paused && { text }) },
+    })
+    return message
+  })
+}

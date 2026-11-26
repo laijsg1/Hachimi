@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { PanelLeft, Settings2 } from 'lucide-react'
+import { Bell, PanelLeft, Settings2 } from 'lucide-react'
 import { DotComposerInput } from '../framework/components/DotComposerInput.tsx'
 import { Drawer } from '../framework/components/Drawer.tsx'
 import { useAppViewport } from '../framework/components/viewport.ts'
@@ -9,12 +9,14 @@ import { ConnectionSettings, connectionLabels } from './ConnectionSettings.tsx'
 import { DotSidebar } from './DotSidebar.tsx'
 import { DotThread, DotWelcome } from './DotThread.tsx'
 import { DotTurn } from './DotTurn.tsx'
+import { RemindersDrawer } from './RemindersDrawer.tsx'
+import { downloadReport } from '../framework/sync/download-report.ts'
 
 export function DotConversation() {
   const { preferences, status, sessions, current, error, submitting } = useConversation()
   const { desktop, height } = useAppViewport()
   const { activeSessionId, sidebarCollapsed } = preferences
-  const [drawer, setDrawer] = useState<'sessions' | 'settings' | null>(null)
+  const [drawer, setDrawer] = useState<'sessions' | 'settings' | 'reminders' | null>(null)
   const [draft, setDraft] = useState('')
   const connected = status === 'connected'
   const active = sessions.find(({ id }) => id === activeSessionId)
@@ -61,6 +63,10 @@ export function DotConversation() {
           onSave={conversationActions.configure} onClose={() => setDrawer(null)}
         />
       )}
+      {drawer === 'reminders' && (
+        <RemindersDrawer connection={preferences} sessions={sessions} activeSessionId={activeSessionId}
+          onClose={() => setDrawer(null)} />
+      )}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="dot-header flex min-h-15 shrink-0 items-center justify-between gap-3 px-3 md:px-5">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -73,17 +79,23 @@ export function DotConversation() {
             </Button>
             <span className="truncate text-sm font-semibold">{active?.title ?? 'Dot'}</span>
           </div>
-          <Button
-            type="button" variant="ghost" className="h-11 shrink-0 gap-2 rounded-full px-3 text-muted-foreground"
-            aria-label={'连接设置，' + connectionLabels[status]} onClick={() => setDrawer('settings')}
-          >
-            <span className="dot-connection size-1.5 rounded-full" data-status={status} aria-hidden="true" />
-            <span role="status">{connectionLabels[status]}</span>
-            <Settings2 className="size-4" aria-hidden="true" />
-          </Button>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button type="button" variant="ghost" size="icon" className="size-11 rounded-full text-muted-foreground"
+              aria-label="定时提醒" disabled={!connected} onClick={() => setDrawer('reminders')}>
+              <Bell className="size-5" aria-hidden="true" />
+            </Button>
+            <Button
+              type="button" variant="ghost" className="h-11 shrink-0 gap-2 rounded-full px-3 text-muted-foreground"
+              aria-label={'连接设置，' + connectionLabels[status]} onClick={() => setDrawer('settings')}
+            >
+              <span className="dot-connection size-1.5 rounded-full" data-status={status} aria-hidden="true" />
+              <span role="status">{connectionLabels[status]}</span>
+              <Settings2 className="size-4" aria-hidden="true" />
+            </Button>
+          </div>
         </header>
         {hasThread ? (
-          <DotThread key={activeSessionId} messages={messages}>
+          <DotThread key={activeSessionId} messages={messages} onReport={(name) => downloadReport(preferences, name)}>
             {activeSessionId && (
               <DotTurn
                 key={current?.turn?.id}

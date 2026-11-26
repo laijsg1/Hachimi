@@ -1,8 +1,20 @@
 import { addAbortListener } from 'node:events'
+import { RequestError } from '@agentclientprotocol/sdk'
 import { connectAcpClient } from './acp-client.ts'
 import type { AgentExecutor, AgentTurn } from './agent-executor.ts'
 import { launchManagedAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
+
+type Bootstrap = () => Promise<readonly { name: string; text: string }[]>
+
+function providerStatus(error: unknown) {
+  if (!(error instanceof RequestError)) return
+  const { data, code } = error
+  if (code === -32000 && typeof data === 'object' && data && 'status' in data && typeof data.status === 'number') return data.status
+  if (code === -32000 && /^rate limit/iu.test(error.message)) return 429
+  if (code === -32000 && /^(?:authentication required|unauthorized)/iu.test(error.message)) return 401
+  if (code === -32000 || code === 401 || code === 403 || code === 429) return code
+}
 
 type Worker = {
   client: ReturnType<typeof connectAcpClient>
@@ -18,11 +30,13 @@ export class AgyAcpExecutor implements AgentExecutor {
   private starting?: Promise<Worker>
   private worker?: Worker
   private closing = false
+  private readonly bootstrap?: Bootstrap
 
-  constructor(options: LaunchOptions, register: (path: string) => void, unregister: (path: string) => void) {
+  constructor(options: LaunchOptions, register: (path: string) => void, unregister: (path: string) => void, bootstrap?: Bootstrap) {
     this.options = options
     this.register = register
     this.unregister = unregister
+    this.bootstrap = bootstrap
   }
 
   async execute(turn: AgentTurn) {
@@ -40,17 +54,22 @@ export class AgyAcpExecutor implements AgentExecutor {
         timeout = setTimeout(() => { void worker?.process.stop().catch(() => undefined) }, 2000).unref()
       })
 
-      remoteId = sessions.get(turn.sessionId)
-      if (!remoteId) {
-        remoteId = (await client.newSession(this.options.cwd)).sessionId
-        sessions.set(turn.sessionId, remoteId)
-      }
+      remoteId = turn.transient ? undefined : sessions.get(turn.sessionId)
+      const first = !remoteId
+      const context = first && !turn.transient ? await this.bootstrap?.() : undefined
+      turn.signal.throwIfAborted()
+      remoteId ??= (await client.newSession(this.options.cwd)).sessionId
       turn.signal.throwIfAborted()
       active.set(remoteId, turn)
-      const { stopReason } = await client.prompt(remoteId, [{ type: 'text', text: turn.text }])
+      const prompt = (context ?? []).map(({ name, text }) =>
+        ({ type: 'text' as const, text, _meta: { 'hachimi/context': name } }))
+      const { stopReason } = await client.prompt(remoteId, [...prompt, { type: 'text', text: turn.text }])
+      if (first && !turn.transient) sessions.set(turn.sessionId, remoteId)
       if (turn.signal.aborted || stopReason === 'cancelled') return 'cancelled'
       return stopReason === 'end_turn' ? 'completed' : 'failed'
-    } catch {
+    } catch (error) {
+      const status = providerStatus(error)
+      if (status !== undefined) turn.onProviderError?.(status)
       return turn.signal.aborted ? 'cancelled' : 'failed'
     } finally {
       if (remoteId) worker?.active.delete(remoteId)

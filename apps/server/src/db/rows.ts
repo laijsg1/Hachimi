@@ -15,7 +15,7 @@ export function sessionFrom(row: Row) {
 export function messageFrom(row: Row) {
   return messageSchema.parse({
     id: row.id, sessionId: row.session_id, turnId: row.turn_id, seq: row.seq, localId: row.local_id,
-    role: row.role, text: row.text, attachments: json(row.attachments), createdAtMs: row.created_at_ms,
+    role: row.role, ...(row.kind != null && { kind: row.kind }), text: row.text, attachments: json(row.attachments), createdAtMs: row.created_at_ms,
   })
 }
 

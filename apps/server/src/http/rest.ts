@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { Gateway } from '../services/gateway.ts'
 import { serverHealth } from '../services/health.ts'
 import { readJson, RequestError, sendJson } from './json.ts'
+import { reminderRoute } from './reminders.ts'
 
 const newSession = z.strictObject({ title: z.string().trim().min(1).max(160).default('新会话') })
 const newMessage = z.strictObject({ localId: z.string().min(1).max(160), text: z.string().min(1).max(32768) })
@@ -45,6 +46,7 @@ async function sessionRoute(
     return messages ? sendJson(response, 200, { messages }) : missing(response)
   }
   if (request.method === 'POST' && action === 'messages') {
+    if (!gateway.interactiveEnabled) return sendJson(response, 503, { error: '交互任务已停用' })
     const { localId, text } = await readJson(request, newMessage)
     const message = await gateway.postMessage(id, localId, text)
     return message ? sendJson(response, 200, message) : missing(response)
@@ -91,7 +93,7 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (rawPath === pathname && isApi(pathname) && request.headers.origin) {
     response.setHeader('access-control-allow-origin', '*')
     if (method === 'OPTIONS' && request.headers['access-control-request-method']) {
-      response.setHeader('access-control-allow-methods', 'GET, POST, DELETE')
+      response.setHeader('access-control-allow-methods', 'GET, POST, PATCH, DELETE')
       response.setHeader('access-control-allow-headers', 'authorization, content-type')
       return sendJson(response, 204)
     }
@@ -104,6 +106,23 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (!isApi(pathname)) return missing(response)
 
   if (method === 'POST' && pathname === '/api/ws-ticket') return sendJson(response, 200, gateway.auth.issueTicket())
+  if (pathname === '/api/reminders') return reminderRoute(request, response, gateway.reminders)
+  const reminder = /^\/api\/reminders\/([^/]+)$/u.exec(pathname)
+  if (reminder?.[1]) return reminderRoute(request, response, gateway.reminders, pathPart(reminder[1]))
+
+  const file = /^\/api\/workspace\/files\/([^/]+)$/u.exec(pathname)
+  if (method === 'GET' && file?.[1]) {
+    const name = pathPart(file[1])
+    const report = await gateway.report(name)
+    if (!report) return missing(response)
+    response.writeHead(200, {
+      'content-type': report.mediaType, 'content-length': report.bytes.length, 'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff', 'content-disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(name),
+    })
+    response.end(report.bytes)
+    return
+  }
+
   if (pathname === '/api/sessions') {
     if (method === 'GET') {
       const changedSince = integer(url.searchParams, 'changed_since') ?? 0

@@ -5,6 +5,8 @@ import type { AcpSessionUpdate } from './session-updates.ts'
 export type AgentTurn = {
   sessionId: string
   text: string
+  transient?: boolean
+  onProviderError?: (status: number) => void
   signal: AbortSignal
   onUpdate: (update: AcpSessionUpdate) => void
   onPermission: (request: ToolPermission, signal: AbortSignal) => Promise<PermissionDecision>

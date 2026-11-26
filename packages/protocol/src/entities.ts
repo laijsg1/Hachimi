@@ -43,6 +43,7 @@ export const messageSchema = z.strictObject({
   seq: sequenceSchema,
   localId: idSchema.nullable(),
   role: z.enum(['user', 'assistant', 'system']),
+  kind: z.literal('scheduled_reminder').optional(),
   text: z.string(),
   attachments: z.array(attachmentSchema),
   createdAtMs: timestampMsSchema,

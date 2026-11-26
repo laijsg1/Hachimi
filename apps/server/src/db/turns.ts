@@ -5,7 +5,7 @@ import { transaction } from './database.ts'
 import { insertOutbox } from './outbox.ts'
 import { cancelPendingForTurn, interruptOldPermissions } from './permissions.ts'
 import { turnFrom } from './rows.ts'
-import { findLocalMessage, insertTurnMessage, touchSession } from './sessions.ts'
+import { findLocalMessage, insertMessage, touchSession } from './sessions.ts'
 
 export const interruptedReason = '执行中断，外部结果待核对'
 
@@ -22,7 +22,7 @@ export function beginTurnWithUserMessage(db: DatabaseSync, input: BeginTurn) {
       INSERT INTO turns VALUES (?, ?, ?, 'running', ?, ?, NULL, NULL) RETURNING *
     `).get(turnId, sessionId, messageId, runEpoch, now)
     if (!row) throw new Error('任务写入失败')
-    const message = insertTurnMessage(db, {
+    const message = insertMessage(db, {
       id: messageId, sessionId, turnId, localId, role: 'user', text, attachments: [], createdAtMs: now,
     })
     return { message, turn: turnFrom(row) }
@@ -35,12 +35,11 @@ type FinishTurn = {
   now: number
   reason: string | null
   reply?: { text: string; attachments: Attachment[] }
-  notify: boolean
 }
 
 export function completeTurnTransaction(db: DatabaseSync, input: FinishTurn) {
   return transaction(db, () => {
-    const { turn, status, now, reason, reply, notify } = input
+    const { turn, status, now, reason, reply } = input
     const endedAtMs = Math.max(now, turn.startedAtMs)
     const row = db.prepare(`
       UPDATE turns SET execution_status = ?, ended_at_ms = ?, reason = ?
@@ -50,13 +49,13 @@ export function completeTurnTransaction(db: DatabaseSync, input: FinishTurn) {
     const permissions = cancelPendingForTurn(db, turn.id, endedAtMs)
     let message: Message | undefined
     if (status === 'completed' && reply) {
-      message = insertTurnMessage(db, {
+      message = insertMessage(db, {
         id: randomUUID(), sessionId: turn.sessionId, turnId: turn.id, localId: null, role: 'assistant',
         ...reply, createdAtMs: endedAtMs,
       })
       insertOutbox(db, {
         kind: 'done', sessionId: turn.sessionId, dedupeKey: turn.id, payload: { messageId: message.id },
-        now: endedAtMs, status: notify ? 'pending' : 'skipped',
+        now: endedAtMs,
       })
     }
     touchSession(db, turn.sessionId, endedAtMs)

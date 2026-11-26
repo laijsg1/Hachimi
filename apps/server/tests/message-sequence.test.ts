@@ -30,7 +30,7 @@ it('allocates contiguous per-session sequence numbers and preserves localId rece
       expected.push(message)
       if (!turn) throw new Error('未创建任务')
       const finish = {
-        turn, now, reason: null, reply: { text: '完成', attachments: [] }, notify: true,
+        turn, now, reason: null, reply: { text: '完成', attachments: [] },
         status: send.complete ? 'completed' : 'cancelled',
       } satisfies Parameters<typeof completeTurnTransaction>[1]
       const result = completeTurnTransaction(db, finish)

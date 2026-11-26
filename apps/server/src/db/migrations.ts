@@ -2,8 +2,13 @@ import type { DatabaseSync } from 'node:sqlite'
 
 export function migrate(db: DatabaseSync) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
-  if (version === 1) return
-  if (version !== 0) throw new Error('不支持的数据库版本')
+  if (version === 2) return
+  if (version !== 0 && version !== 1) throw new Error('不支持的数据库版本')
+  if (version === 0) initialSchema(db)
+  proactiveDelivery(db)
+}
+
+function initialSchema(db: DatabaseSync) {
   db.exec(`
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL
@@ -56,5 +61,32 @@ export function migrate(db: DatabaseSync) {
     ) STRICT;
     CREATE TABLE kv_state (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
     PRAGMA user_version = 1;
+  `)
+}
+
+function proactiveDelivery(db: DatabaseSync) {
+  db.exec(`
+    ALTER TABLE messages ADD COLUMN kind TEXT CHECK (kind IN ('scheduled_reminder'));
+    UPDATE messages SET kind = 'scheduled_reminder'
+      WHERE role = 'assistant' AND id IN (SELECT message_id FROM cron_runs WHERE message_id IS NOT NULL);
+    ALTER TABLE cron_jobs ADD COLUMN deleted_at_ms INTEGER;
+    CREATE INDEX cron_jobs_due ON cron_jobs(next_run_at_ms) WHERE enabled = 1 AND deleted_at_ms IS NULL;
+
+    ALTER TABLE delivery_outbox RENAME TO delivery_outbox_v1;
+    CREATE TABLE delivery_outbox (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('permission','scheduled_reminder','done','heartbeat')),
+      session_id TEXT NOT NULL REFERENCES sessions(id), dedupe_key TEXT NOT NULL, payload TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sending','delivered','skipped','failed','unknown')),
+      attempts INTEGER NOT NULL DEFAULT 0, created_at_ms INTEGER NOT NULL, delivered_at_ms INTEGER,
+      next_attempt_at_ms INTEGER NOT NULL, outcome TEXT, token_receipts TEXT NOT NULL DEFAULT '{}',
+      UNIQUE(kind, dedupe_key)
+    ) STRICT;
+    INSERT INTO delivery_outbox(id, kind, session_id, dedupe_key, payload, status, attempts, created_at_ms,
+      delivered_at_ms, next_attempt_at_ms)
+    SELECT id, kind, session_id, dedupe_key, payload, status, attempts, created_at_ms, delivered_at_ms, created_at_ms
+    FROM delivery_outbox_v1;
+    DROP TABLE delivery_outbox_v1;
+    CREATE INDEX delivery_outbox_ready ON delivery_outbox(next_attempt_at_ms) WHERE status = 'pending';
+    PRAGMA user_version = 2;
   `)
 }

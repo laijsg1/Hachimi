@@ -1,31 +1,107 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import { z } from 'zod'
 
-type OutboxItem = {
-  kind: 'done' | 'permission'
-  sessionId: string
-  dedupeKey: string
-  payload: { messageId: string } | { permissionId: string }
-  now: number
-  status?: 'pending' | 'skipped'
-}
+type OutboxContent =
+  | { kind: 'permission'; payload: { permissionId: string } }
+  | { kind: 'done'; payload: { messageId: string } }
+  | { kind: 'heartbeat'; payload: { messageId: string; text?: string } }
+  | { kind: 'scheduled_reminder'; payload: { messageId: string; text: string } }
+
+type OutboxItem = OutboxContent & { sessionId: string; dedupeKey: string; now: number }
+
+export type PushOutcome =
+  | { result: 'sent'; tokens: number }
+  | { result: 'partial'; tokens: number; delivered: number; reason: string }
+  | { result: 'suppressed'; reason: string }
+  | { result: 'no_tokens' }
+  | { result: 'failed'; reason: string }
 
 export function insertOutbox(db: DatabaseSync, item: OutboxItem) {
   db.prepare(`
-    INSERT INTO delivery_outbox(id, kind, session_id, dedupe_key, payload, created_at_ms, status)
+    INSERT INTO delivery_outbox(id, kind, session_id, dedupe_key, payload, created_at_ms, next_attempt_at_ms)
     VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(randomUUID(), item.kind, item.sessionId, item.dedupeKey, JSON.stringify(item.payload), item.now, item.status ?? 'pending')
+  `).run(randomUUID(), item.kind, item.sessionId, item.dedupeKey, JSON.stringify(item.payload), item.now, item.now)
 }
 
 export function registerPushToken(db: DatabaseSync, token: string, now: number) {
   db.prepare(`
     INSERT INTO push_tokens (token, created_at_ms, updated_at_ms) VALUES (?, ?, ?)
-    ON CONFLICT(token) DO UPDATE SET updated_at_ms = max(updated_at_ms, excluded.updated_at_ms)
+    ON CONFLICT(token) DO UPDATE SET updated_at_ms = max(updated_at_ms + 1, excluded.updated_at_ms)
   `).run(token, now, now)
 }
 
 export function deletePushToken(db: DatabaseSync, token: string) {
   db.prepare('DELETE FROM push_tokens WHERE token = ?').run(token)
+}
+
+export function listPushTokens(db: DatabaseSync) {
+  const schema = z.object({ token: z.string(), updated_at_ms: z.int() })
+  return db.prepare('SELECT token, updated_at_ms FROM push_tokens ORDER BY rowid').all().map((row) => schema.parse(row))
+}
+
+export function deleteStalePushToken(db: DatabaseSync, token: ReturnType<typeof listPushTokens>[number]) {
+  db.prepare('DELETE FROM push_tokens WHERE token = ? AND updated_at_ms = ?').run(token.token, token.updated_at_ms)
+}
+
+const receiptSchema = z.discriminatedUnion('result', [
+  z.strictObject({ result: z.literal('accepted') }),
+  z.strictObject({ result: z.literal('rejected'), reason: z.string() }),
+])
+type TokenReceipt = z.infer<typeof receiptSchema>
+const storedReceipts = z.record(z.string(), receiptSchema)
+
+const storedDelivery = z.object({
+  id: z.string(), kind: z.enum(['permission', 'scheduled_reminder', 'done', 'heartbeat']),
+  session_id: z.string(), dedupe_key: z.string(), payload: z.string(), token_receipts: z.string(), attempts: z.int(),
+})
+
+export function nextDeliveryAt(db: DatabaseSync) {
+  const row = db.prepare(`
+    SELECT next_attempt_at_ms FROM delivery_outbox WHERE status = 'pending' ORDER BY next_attempt_at_ms LIMIT 1
+  `).get()
+  return typeof row?.next_attempt_at_ms === 'number' ? row.next_attempt_at_ms : undefined
+}
+
+export function claimDelivery(db: DatabaseSync, now: number) {
+  const row = db.prepare(`
+    UPDATE delivery_outbox SET status = 'sending', attempts = attempts + 1
+    WHERE id = (SELECT id FROM delivery_outbox WHERE status = 'pending' AND next_attempt_at_ms <= ?
+      ORDER BY next_attempt_at_ms, rowid LIMIT 1) AND status = 'pending'
+    RETURNING *
+  `).get(now)
+  if (row) {
+    const { token_receipts, ...delivery } = storedDelivery.parse(row)
+    return { ...delivery, receipts: new Map<string, TokenReceipt>(Object.entries(storedReceipts.parse(JSON.parse(token_receipts)))) }
+  }
+}
+
+export type ClaimedDelivery = NonNullable<ReturnType<typeof claimDelivery>>
+
+export function pushPermissionExpiry(db: DatabaseSync, id: string, now: number) {
+  const row = db.prepare(`
+    SELECT expires_at_ms FROM permission_requests WHERE id = ? AND status = 'pending' AND expires_at_ms > ?
+  `).get(id, now)
+  if (typeof row?.expires_at_ms === 'number') return row.expires_at_ms
+}
+
+export function finishDelivery(db: DatabaseSync, delivery: ClaimedDelivery, outcome: PushOutcome, now: number,
+  retryAt?: number,
+) {
+  const status = retryAt !== undefined ? 'pending' : {
+    sent: 'delivered', partial: 'delivered', failed: 'failed', suppressed: 'skipped', no_tokens: 'skipped',
+  }[outcome.result]
+  db.prepare(`
+    UPDATE delivery_outbox SET status = ?, outcome = ?, delivered_at_ms = ?, next_attempt_at_ms = ?, token_receipts = ?
+    WHERE id = ? AND status = 'sending'
+  `).run(status, JSON.stringify(outcome), status === 'delivered' ? now : null, retryAt ?? now,
+    JSON.stringify(Object.fromEntries(delivery.receipts)), delivery.id)
+}
+
+export function sweepSendingDeliveries(db: DatabaseSync) {
+  db.prepare(`
+    UPDATE delivery_outbox SET status = 'unknown', outcome = ? WHERE status = 'sending'
+  `).run(JSON.stringify({ result: 'failed', reason: 'interrupted_send' }))
 }
 
 export function getDelivery(db: DatabaseSync, kind: OutboxItem['kind'], dedupeKey: string) {

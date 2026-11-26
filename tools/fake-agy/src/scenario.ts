@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { appendFile, readFile, writeFile } from 'node:fs/promises'
 import { z } from 'zod'
 
@@ -37,14 +38,21 @@ export async function dumpPrompt(path: string | undefined, prompt: unknown[]) {
   if (!path) return
   let textBlocks = 0
   let textCharacters = 0
+  const context: { name: string; sha256: string }[] = []
+  const contextNames = new Set(['AGENTS.md', 'SOUL.md', 'USER.md', 'memory/MEMORY.md', 'reports'])
   for (const block of prompt) {
     if (typeof block !== 'object' || block === null || !('type' in block) || block.type !== 'text'
       || !('text' in block) || typeof block.text !== 'string') continue
+    const meta = '_meta' in block ? block._meta : undefined
+    const name = typeof meta === 'object' && meta !== null && 'hachimi/context' in meta ? meta['hachimi/context'] : undefined
+    if (typeof name === 'string' && contextNames.has(name)) {
+      context.push({ name, sha256: createHash('sha256').update(block.text).digest('hex') })
+    }
     textBlocks += 1
     textCharacters += block.text.length
   }
-  const dump = { envKeys: Object.keys(process.env).sort(), promptSummary: { textBlocks, textCharacters } }
-  await appendFile(path + '.prompts', JSON.stringify({ pid: process.pid, ...dump.promptSummary }) + '\n', { mode: 0o600 })
+  const dump = { envKeys: Object.keys(process.env).sort(), promptSummary: { textBlocks, textCharacters }, context }
+  await appendFile(path + '.prompts', JSON.stringify({ pid: process.pid, ...dump.promptSummary, context }) + '\n', { mode: 0o600 })
   await writeFile(path, JSON.stringify(dump) + '\n', { mode: 0o600 })
 }
 

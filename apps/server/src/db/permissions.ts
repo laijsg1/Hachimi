@@ -86,8 +86,8 @@ export function interruptOldPermissions(db: DatabaseSync, runEpoch: string, now:
 
 function recordResolution(db: DatabaseSync, permission: PermissionRequest, now: number) {
   db.prepare(`
-    UPDATE delivery_outbox SET status = 'skipped'
+    UPDATE delivery_outbox SET status = 'skipped', outcome = ?
     WHERE kind = 'permission' AND dedupe_key = ? AND status = 'pending'
-  `).run(permission.id)
+  `).run(JSON.stringify({ result: 'suppressed', reason: 'permission-inactive' }), permission.id)
   touchSession(db, permission.sessionId, now)
 }

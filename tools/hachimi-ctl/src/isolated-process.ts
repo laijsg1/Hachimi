@@ -5,6 +5,9 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
+import { validateLocalApnsUrl } from '../../../apps/server/src/push/apns.ts'
+
+export { validateLocalApnsUrl }
 
 const fakeEntry = new URL('../../fake-agy/src/main.ts', import.meta.url)
 const serverEntry = fileURLToPath(new URL('../../../apps/server/src/http/main.ts', import.meta.url))
@@ -30,20 +33,13 @@ export async function createIsolation() {
   }
 }
 
-export function validateLocalApnsUrl(value: string) {
-  const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/?$/u.exec(value)
-  if (!match || Number(match[1]) > 65535) {
-    throw new Error('隔离模式仅接受 http://127.0.0.1:<port> APNs 替身')
-  }
-  return value
-}
-
 export type IsolatedServerOptions = {
   authToken?: string
   port?: number
   gateDir?: string
   fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir?: string }
   permissionLifetimeMs?: number
+  heartbeat?: { intervalMs: number; activeHours?: string; dailyLimit?: number }
   onOutput?: (chunk: string) => void
 }
 
@@ -56,6 +52,8 @@ export async function startIsolatedServer(
     cwd: isolation.workspace,
     env: {
       ...isolation.environment,
+      HACHIMI_ISOLATED: '1',
+      HACHIMI_WORKSPACE: isolation.workspace,
       HACHIMI_PORT: String(options.port ?? 0),
       HACHIMI_DATABASE: isolation.database,
       HACHIMI_AGY: isolation.executable,
@@ -66,6 +64,10 @@ export async function startIsolatedServer(
       FAKE_AGY_DUMP: options.fakeAgy?.dumpPath,
       FAKE_AGY_GATE_DIR: options.fakeAgy?.gateDir ?? isolation.gateDir,
       HACHIMI_APNS_URL: localApnsUrl,
+      HACHIMI_HEARTBEAT_ENABLED: options.heartbeat ? 'true' : undefined,
+      HACHIMI_HEARTBEAT_ACTIVE_HOURS: options.heartbeat?.activeHours ?? '00:00-00:00',
+      HACHIMI_HEARTBEAT_DAILY_LIMIT: options.heartbeat?.dailyLimit?.toString(),
+      HACHIMI_TEST_HEARTBEAT_INTERVAL_MS: options.heartbeat?.intervalMs.toString(),
     },
     stdio: ['ignore', 'pipe', options.onOutput ? 'pipe' : 'inherit'],
   })

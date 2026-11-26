@@ -4,13 +4,21 @@ import { AgyAcpExecutor } from '../acp/agy-acp-executor.ts'
 import type { LaunchOptions } from '../acp/process-launcher.ts'
 import { waitForWorkerExit } from '../acp/worker-lifetime.ts'
 import { openDatabase } from '../db/database.ts'
-import { deletePushToken, registerPushToken } from '../db/outbox.ts'
+import { deletePushToken, registerPushToken, sweepSendingDeliveries } from '../db/outbox.ts'
 import { claimGateway, getWorkerPaths, registerWorker, unregisterWorker } from '../db/runtime-state.ts'
 import { createSession, getSession, getSnapshot, listMessages, listSessions } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
 import { sweepStaleEpoch } from '../db/turns.ts'
+import { assembleContext } from '../proactive/context-assembler.ts'
+import { heartbeatFromEnvironment } from '../proactive/heartbeat-config.ts'
+import type { HeartbeatOptions } from '../proactive/heartbeat.ts'
+import { apnsFromEnvironment } from '../push/apns-config.ts'
+import type { ApnsClient } from '../push/apns.ts'
+import { createOutboxWorker } from '../push/outbox-worker.ts'
+import { readReport } from '../workspace/reports.ts'
 import { createAuth } from './auth.ts'
 import { createGatewayEvents } from './gateway-events.ts'
+import { gatewayProactivity } from './gateway-proactivity.ts'
 import { createGatewayGates } from './gateway-gates.ts'
 import { createPermissionCoordinator } from './permission-coordinator.ts'
 import { createTurnOrchestrator } from './turn-orchestrator.ts'
@@ -21,6 +29,11 @@ type GatewayOptions = {
   launch: LaunchOptions
   gateDir?: string
   permissionLifetimeMs?: number
+  apns?: ApnsClient
+  heartbeat?: HeartbeatOptions
+  resetHeartbeat?: boolean
+  remindersEnabled?: boolean
+  interactiveEnabled?: boolean
 }
 
 function isProcessRunning(pid: number) {
@@ -45,6 +58,7 @@ export async function createGateway(options: GatewayOptions) {
       unregisterWorker(db, path)
     }))
     sweepStaleEpoch(db, runEpoch, Date.now())
+    sweepSendingDeliveries(db)
   } catch (error) {
     releaseGateway?.()
     db.close()
@@ -54,12 +68,34 @@ export async function createGateway(options: GatewayOptions) {
   const shutdown = new AbortController()
   const events = createGatewayEvents()
   const gate = createGatewayGates(options.gateDir)
-  const executor = new AgyAcpExecutor(options.launch, (path) => registerWorker(db, path), (path) => unregisterWorker(db, path))
-  const permissions = createPermissionCoordinator(db, runEpoch, events, gate, shutdown.signal, options.permissionLifetimeMs ?? 3600000)
-  const turns = createTurnOrchestrator({ db, executor, events, gate, permissions, shutdown: shutdown.signal, runEpoch })
+  const workspace = options.launch.cwd
+  const outbox = createOutboxWorker(db, options.apns, events.hasActiveApp)
+  const executor = new AgyAcpExecutor(options.launch, (path) => registerWorker(db, path), (path) => unregisterWorker(db, path),
+    async () => [
+      ...await assembleContext(workspace),
+      { name: 'reports', text: '若任务产出报告，请保存到工作区 reports/ 下的单层文件（.md、.txt、.json、.png），并在答复中使用 [报告](reports/文件名.md) 引用。路径中的空格请编码为 %20。' },
+    ])
+  const permissions = createPermissionCoordinator(db, runEpoch, events, gate, shutdown.signal,
+    options.permissionLifetimeMs ?? 3_600_000, outbox.wake)
+  const turns = createTurnOrchestrator({
+    db, executor, events, gate, permissions, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
+  })
+  let proactive: ReturnType<typeof gatewayProactivity>
+  try {
+    proactive = gatewayProactivity(db, events, executor, turns.defer, outbox.wake, shutdown.signal,
+      options.remindersEnabled ?? true, options.heartbeat, options.resetHeartbeat ?? false)
+    outbox.wake()
+  } catch (error) {
+    releaseGateway()
+    db.close()
+    throw error
+  }
 
   return {
     auth,
+    interactiveEnabled: options.interactiveEnabled ?? true,
+    reminders: proactive.reminders,
+    report(name: string) { return readReport(workspace, name) },
     subscribe: events.subscribe,
     listSessions(changedSince: number) { return listSessions(db, changedSince) },
     createSession(title: string) {
@@ -85,7 +121,9 @@ export async function createGateway(options: GatewayOptions) {
       shutdown.abort()
       permissions.close()
       try {
-        await executor.close()
+        const results = await Promise.allSettled([proactive.close(), outbox.close(), executor.close()])
+        const failure = results.find((result) => result.status === 'rejected')
+        if (failure) throw failure.reason
       } finally {
         await turns.idle()
         releaseGateway?.()
@@ -101,8 +139,19 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   const fakeAgy = env.FAKE_AGY_SCENARIO && env.FAKE_AGY_DUMP && env.FAKE_AGY_GATE_DIR
     ? { scenarioPath: env.FAKE_AGY_SCENARIO, dumpPath: env.FAKE_AGY_DUMP, gateDir: env.FAKE_AGY_GATE_DIR }
     : undefined
+  const isolated = env.HACHIMI_ISOLATED === '1' || fakeAgy !== undefined
+  const workspace = env.HACHIMI_WORKSPACE ?? process.cwd()
+  const enabled = (value = 'true') => {
+    if (value !== 'true' && value !== 'false') throw new Error('主动性开关必须为 true 或 false')
+    return value === 'true'
+  }
   const lifetime = Number(env.HACHIMI_TEST_PERMISSION_TTL_MS)
   return {
+    apns: apnsFromEnvironment(env, isolated),
+    heartbeat: heartbeatFromEnvironment(env, workspace, isolated),
+    resetHeartbeat: env.HACHIMI_HEARTBEAT_ENABLED === 'false',
+    remindersEnabled: enabled(env.HACHIMI_REMINDERS_ENABLED),
+    interactiveEnabled: enabled(env.HACHIMI_INTERACTIVE_ENABLED),
     path: env.HACHIMI_DATABASE ?? 'hachimi.sqlite',
     token: env.HACHIMI_AUTH_TOKEN ?? '',
     gateDir: env.HACHIMI_TEST_GATE_DIR,
@@ -110,7 +159,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     launch: {
       executable: env.HACHIMI_AGY ?? 'agy',
       args: ['acp', '--mode', 'auto'],
-      cwd: env.HACHIMI_WORKSPACE ?? process.cwd(),
+      cwd: workspace,
       fakeAgy,
       stderrLogPath: env.HACHIMI_ACP_STDERR_LOG,
     },

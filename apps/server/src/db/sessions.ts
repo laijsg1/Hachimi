@@ -19,6 +19,11 @@ export function listSessions(db: DatabaseSync, changedSince: number) {
     .all(Math.max(0, changedSince - 5000)).map(sessionFrom)
 }
 
+export function latestSessionId(db: DatabaseSync) {
+  const row = db.prepare('SELECT id FROM sessions ORDER BY updated_at_ms DESC, rowid DESC LIMIT 1').get()
+  return typeof row?.id === 'string' ? row.id : undefined
+}
+
 export function getSnapshot(db: DatabaseSync, sessionId: string, now: number, runEpoch: string): SessionSnapshot | undefined {
   if (!getSession(db, sessionId)) return
   const row = db.prepare('SELECT * FROM turns WHERE session_id = ? ORDER BY rowid DESC LIMIT 1').get(sessionId)
@@ -46,13 +51,13 @@ export function findLocalMessage(db: DatabaseSync, sessionId: string, localId: s
   return row && messageFrom(row)
 }
 
-export function insertTurnMessage(db: DatabaseSync, message: Omit<Message, 'seq'>) {
+export function insertMessage(db: DatabaseSync, message: Omit<Message, 'seq'>) {
   const row = db.prepare(`
-    INSERT INTO messages(id, session_id, turn_id, seq, local_id, role, text, attachments, created_at_ms)
-    VALUES (?, ?, ?, (SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE session_id = ?), ?, ?, ?, ?, ?)
+    INSERT INTO messages(id, session_id, turn_id, seq, local_id, role, text, attachments, created_at_ms, kind)
+    VALUES (?, ?, ?, (SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE session_id = ?), ?, ?, ?, ?, ?, ?)
     RETURNING *
   `).get(message.id, message.sessionId, message.turnId, message.sessionId, message.localId, message.role,
-    message.text, JSON.stringify(message.attachments), message.createdAtMs)
+    message.text, JSON.stringify(message.attachments), message.createdAtMs, message.kind ?? null)
   if (!row) throw new Error('消息写入失败')
   touchSession(db, message.sessionId, message.createdAtMs)
   return messageFrom(row)

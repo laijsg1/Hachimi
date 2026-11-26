@@ -1,5 +1,5 @@
-import { messageSchema, permissionRequestSchema, sessionSchema, sessionSnapshotSchema, wsTicketSchema } from '@hachimi/protocol'
-import type { PermissionDecision } from '@hachimi/protocol'
+import { cronJobSchema, messageSchema, permissionRequestSchema, sessionSchema, sessionSnapshotSchema, wsTicketSchema } from '@hachimi/protocol'
+import type { CreateReminder, PermissionDecision, UpdateReminder } from '@hachimi/protocol'
 
 export class GatewayError extends Error {
   readonly status: number
@@ -20,34 +20,56 @@ function readList<T>(response: unknown, key: string, schema: { parse: (input: un
 export const messagePageSize = 100
 
 export function createGatewayApi(origin: string, bearerToken: string, signal: AbortSignal) {
-  async function request(path: string, options: { post?: object; timeout?: boolean } = {}): Promise<unknown> {
+  async function transport(path: string, options: { method?: string; body?: object; timeout?: boolean } = {}) {
     const headers = new Headers({ Authorization: 'Bearer ' + bearerToken })
-    if (options.post) headers.set('Content-Type', 'application/json')
+    if (options.body) headers.set('Content-Type', 'application/json')
     const response = await fetch(new URL('/api/' + path, origin), {
-      method: options.post ? 'POST' : 'GET',
+      method: options.method ?? 'GET',
       headers,
-      body: options.post && JSON.stringify(options.post),
+      body: options.body && JSON.stringify(options.body),
       credentials: 'omit',
       redirect: 'error',
       cache: 'no-store',
       signal: options.timeout ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : signal,
     })
     if (!response.ok) throw new GatewayError(response.status)
-    return response.json()
+    return response
+  }
+
+  async function request(path: string, options?: Parameters<typeof transport>[1]): Promise<unknown> {
+    const response = await transport(path, options)
+    if (response.status !== 204) return response.json()
   }
 
   const sessionPath = (id: string) => 'sessions/' + encodeURIComponent(id)
 
   return {
+    async reminders() {
+      return readList(await request('reminders', { timeout: true }), 'reminders', cronJobSchema)
+    },
+    async createReminder(input: CreateReminder) {
+      return cronJobSchema.parse(await request('reminders', { method: 'POST', body: input, timeout: true }))
+    },
+    async updateReminder(id: string, input: UpdateReminder) {
+      return cronJobSchema.parse(await request('reminders/' + encodeURIComponent(id),
+        { method: 'PATCH', body: input, timeout: true }))
+    },
+    async deleteReminder(id: string) {
+      await request('reminders/' + encodeURIComponent(id), { method: 'DELETE', timeout: true })
+    },
+    async report(name: string) {
+      const response = await transport('workspace/files/' + encodeURIComponent(name), { timeout: true })
+      return response.blob()
+    },
     async ticket() {
-      return wsTicketSchema.parse(await request('ws-ticket', { post: {}, timeout: true }))
+      return wsTicketSchema.parse(await request('ws-ticket', { method: 'POST', body: {}, timeout: true }))
     },
     async sessions(changedSince: number) {
       const response = await request('sessions?changed_since=' + changedSince, { timeout: true })
       return readList(response, 'sessions', sessionSchema)
     },
     async createSession(title: string) {
-      return sessionSchema.parse(await request('sessions', { post: { title } }))
+      return sessionSchema.parse(await request('sessions', { method: 'POST', body: { title } }))
     },
     async snapshot(id: string) {
       return sessionSnapshotSchema.parse(await request(sessionPath(id) + '/snapshot', { timeout: true }))
@@ -58,14 +80,14 @@ export function createGatewayApi(origin: string, bearerToken: string, signal: Ab
       return readList(response, 'messages', messageSchema)
     },
     async send(id: string, localId: string, text: string) {
-      return messageSchema.parse(await request(sessionPath(id) + '/messages', { post: { localId, text } }))
+      return messageSchema.parse(await request(sessionPath(id) + '/messages', { method: 'POST', body: { localId, text } }))
     },
     async cancel(id: string) {
-      await request(sessionPath(id) + '/cancel', { post: {}, timeout: true })
+      await request(sessionPath(id) + '/cancel', { method: 'POST', body: {}, timeout: true })
     },
     async resolve(id: string, decision: PermissionDecision) {
       return permissionRequestSchema.parse(await request('permissions/' + encodeURIComponent(id) + '/resolve',
-        { post: decision, timeout: true }))
+        { method: 'POST', body: decision, timeout: true }))
     },
   }
 }

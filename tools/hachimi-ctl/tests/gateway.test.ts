@@ -246,7 +246,8 @@ describe('real gateway over REST, Native WS and ACP stdio', () => {
     first.socket.send(JSON.stringify({ version: 1, kind: 'ephemeral', type: 'ping', sentAtMs: 42 }))
     await expect.poll(() => first.frames.some((frame) => frame.type === 'pong' && frame.sentAtMs === 42)).toBe(true)
     using db = openDatabase(isolation.database)
-    expect(getDelivery(db, 'permission', permission.id)).toEqual({ status: 'pending', payload: { permissionId: permission.id } })
+    await expect.poll(() => getDelivery(db, 'permission', permission.id))
+      .toEqual({ status: 'skipped', payload: { permissionId: permission.id } })
     expect(first.frames).toContainEqual(expect.objectContaining({
       kind: 'ephemeral', type: 'dot.state', state: expect.objectContaining({ label: '正在查阅网页与资料…' }),
     }))
@@ -263,7 +264,7 @@ describe('real gateway over REST, Native WS and ACP stdio', () => {
     expect(await snapshot(id)).toMatchObject({ turn: { executionStatus: 'completed' }, pendingPermissions: [] })
     const reply = await messages(id, 'after_seq=1')
     expect(reply).toMatchObject([{ seq: 2, role: 'assistant', text: '研究完成' }])
-    expect(getDelivery(db, 'done', permission.turnId)).toEqual({ status: 'skipped', payload: { messageId: reply[0]?.id } })
+    await expect.poll(() => getDelivery(db, 'done', permission.turnId)).toEqual({ status: 'skipped', payload: { messageId: reply[0]?.id } })
     expect(await messages(id, 'before_seq=2&limit=1')).toEqual([original])
     expect(await readEffects()).toBe('submit-once')
     expect(await promptRecords()).toHaveLength(1)
@@ -413,8 +414,8 @@ describe('SIGKILL recovery on the same SQLite WAL', () => {
     const replies = await messages(id, 'after_seq=1')
     expect(replies).toMatchObject(committed ? [{ seq: 2 }] : [])
     using db = openDatabase(isolation.database)
-    expect(getDelivery(db, 'done', permission.turnId)).toEqual(committed
-      ? { status: 'pending', payload: { messageId: replies[0]?.id } } : undefined)
+    await expect.poll(() => getDelivery(db, 'done', permission.turnId)).toEqual(committed
+      ? { status: 'skipped', payload: { messageId: replies[0]?.id } } : undefined)
     expect(getDelivery(db, 'permission', permission.id)).toMatchObject({ status: 'skipped' })
     expect(getPermission(db, permission.id)?.status).toBe(checkpoint === 'decision_before_db' ? 'interrupted' : 'approved')
     expect(getWorkerPaths(db)).toEqual([])

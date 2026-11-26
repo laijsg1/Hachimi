@@ -27,11 +27,11 @@ export function unregisterWorker(db: DatabaseSync, path: string) {
   db.prepare('DELETE FROM kv_state WHERE key = ?').run('worker:' + path)
 }
 
-function readState(db: DatabaseSync, key: string) {
+export function readState(db: DatabaseSync, key: string) {
   return db.prepare('SELECT value FROM kv_state WHERE key = ?').get(key)?.value
 }
 
-function saveState(db: DatabaseSync, key: string, value: string) {
+export function saveState(db: DatabaseSync, key: string, value: string) {
   db.prepare(`
     INSERT INTO kv_state(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value
   `).run(key, value)

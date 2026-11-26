@@ -40,7 +40,7 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
       else socket.send(JSON.stringify(frame))
     }
 
-    const presence = gateway.subscribe(send, state)
+    const presence = gateway.subscribe(send, state, () => socket.readyState === WebSocket.OPEN && !awaitingPong.has(socket))
     socket.on('pong', () => awaitingPong.delete(socket))
     socket.on('message', (bytes, binary) => {
       if (binary) return socket.close(1003)

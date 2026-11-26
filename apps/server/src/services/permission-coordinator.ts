@@ -19,7 +19,7 @@ type Pending = {
 const cancelled = { outcome: 'cancelled' } as const
 
 export function createPermissionCoordinator(
-  db: Db, runEpoch: string, events: GatewayEvents, gate: GatewayGate, shutdown: AbortSignal, lifetimeMs: number,
+  db: Db, runEpoch: string, events: GatewayEvents, gate: GatewayGate, shutdown: AbortSignal, lifetimeMs: number, wakeOutbox: () => void,
 ) {
   const waiting = new Map<string, Pending>()
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -56,6 +56,7 @@ export function createPermissionCoordinator(
         ...presentation, status: 'pending', createdAtMs: now, expiresAtMs: now + lifetimeMs, runEpoch,
       })
       if (!permission) return cancelled
+      wakeOutbox()
       const result = Promise.withResolvers<PermissionDecision>()
       const pending = { permission, settle: result.resolve, signal }
       const abort = addAbortListener(signal, () => {
