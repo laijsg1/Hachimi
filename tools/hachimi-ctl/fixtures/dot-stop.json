@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "type": "update", "update": { "sessionUpdate": "tool_call", "title": "内部参数", "toolCallId": "internal-stop-tool", "kind": "fetch", "status": "in_progress" } },
+    { "type": "gate", "name": "dot_hang" },
+    { "type": "fault", "mode": "hang" }
+  ]
+}

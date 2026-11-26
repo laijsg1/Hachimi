@@ -1,7 +1,8 @@
-import { expect, test } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { openDot, test } from './fixtures/isolated-gateway.ts'
 
-test('Dot composer guards IME Enter and sends via plain Enter or the send button', async ({ page }, testInfo) => {
-  await page.goto('/')
+test('Dot composer guards IME Enter and sends via plain Enter or the send button', async ({ page, gateway }, testInfo) => {
+  await openDot(page, gateway.url)
   const composer = page.getByRole('textbox', { name: '任务' })
   const messages = page.getByRole('list', { name: '消息' }).getByRole('listitem')
   const send = page.getByRole('button', { name: '发送' })
@@ -28,6 +29,7 @@ test('Dot composer guards IME Enter and sends via plain Enter or the send button
   await expect(composer).toHaveValue('')
   await page.screenshot({ path: testInfo.outputPath('sent.png') })
 
+  await expect(page.getByText('任务已停止', { exact: true })).toBeVisible()
   await composer.fill('保存报告')
   await send.click()
   await expect(messages).toHaveText(['整理网页资料', '保存报告'])

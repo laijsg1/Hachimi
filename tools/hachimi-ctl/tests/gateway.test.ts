@@ -162,6 +162,32 @@ async function customScenario(steps: unknown[]) {
 }
 
 describe('real gateway over REST, Native WS and ACP stdio', () => {
+  it('allows a browser gateway origin to make Bearer requests without granting credentials', async () => {
+    await start()
+    if (!instance) throw new Error('网关未启动')
+    const origin = 'http://127.0.0.1:4173'
+    const response = await fetch(instance.url + '/api/sessions', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: origin,
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'authorization',
+      },
+    })
+    expect(response.status).toBe(204)
+    expect(response.headers.get('access-control-allow-origin')).toBe('*')
+    expect(response.headers.get('access-control-allow-headers')).toContain('authorization')
+    expect(response.headers.get('access-control-allow-credentials')).toBeNull()
+    const unauthenticated = await fetch(instance.url + '/api/sessions', { headers: { Origin: origin } })
+    expect(unauthenticated.status).toBe(401)
+    expect(unauthenticated.headers.get('access-control-allow-origin')).toBe('*')
+    const authenticated = await fetch(instance.url + '/api/sessions', {
+      headers: { Origin: origin, Authorization: 'Bearer ' + instance.authToken },
+    })
+    expect(authenticated.status).toBe(200)
+    expect(authenticated.headers.get('access-control-allow-origin')).toBe('*')
+  })
+
   it('requires Bearer, atomically redeems short tickets, folds tools and accepts one exact approval', async () => {
     const logs: string[] = []
     await start(approvalScript, { onOutput: (chunk) => logs.push(chunk) })

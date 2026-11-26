@@ -88,6 +88,14 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   const { method } = request
   const rawPath = request.url?.split('?', 1)[0]
   const isApi = (path: string | undefined) => path === '/api' || path?.startsWith('/api/')
+  if (rawPath === pathname && isApi(pathname) && request.headers.origin) {
+    response.setHeader('access-control-allow-origin', '*')
+    if (method === 'OPTIONS' && request.headers['access-control-request-method']) {
+      response.setHeader('access-control-allow-methods', 'GET, POST, DELETE')
+      response.setHeader('access-control-allow-headers', 'authorization, content-type')
+      return sendJson(response, 204)
+    }
+  }
   if ((isApi(rawPath) || isApi(pathname)) && !gateway.auth.authenticate(request.headers.authorization)) {
     return authRequired(response)
   }

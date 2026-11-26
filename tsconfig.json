@@ -17,7 +17,8 @@
   "compilerOptions": {
     "types": [
       "node",
-      "vitest/globals"
+      "vitest/globals",
+      "vite/client"
     ]
   }
 }

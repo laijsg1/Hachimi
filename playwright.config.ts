@@ -4,6 +4,7 @@ const url = 'http://127.0.0.1:4173'
 
 export default defineConfig({
   testDir: './apps/web/tests',
+  testMatch: '**/*.spec.ts',
   reporter: 'list',
   retries: 0,
   use: { baseURL: url, browserName: 'chromium' },

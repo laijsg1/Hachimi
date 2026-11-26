@@ -40,6 +40,7 @@ export function validateLocalApnsUrl(value: string) {
 
 export type IsolatedServerOptions = {
   authToken?: string
+  port?: number
   gateDir?: string
   fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir?: string }
   permissionLifetimeMs?: number
@@ -55,7 +56,7 @@ export async function startIsolatedServer(
     cwd: isolation.workspace,
     env: {
       ...isolation.environment,
-      HACHIMI_PORT: '0',
+      HACHIMI_PORT: String(options.port ?? 0),
       HACHIMI_DATABASE: isolation.database,
       HACHIMI_AGY: isolation.executable,
       HACHIMI_AUTH_TOKEN: authToken,
@@ -99,7 +100,7 @@ export async function startIsolatedServer(
         }
       })
     })
-    return { url: 'http://127.0.0.1:' + port, authToken, exited, stop }
+    return { url: 'http://127.0.0.1:' + port, port, authToken, exited, stop }
   } catch (error) {
     await stop()
     throw error

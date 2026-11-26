@@ -1,16 +1,23 @@
-import { useRef, useState } from 'react'
+import { useRef } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
+import { ArrowUp } from 'lucide-react'
+import { Button } from '../vendor/ui/button.tsx'
 
-export function DotComposerInput({ onSend }: { onSend: (text: string) => void }) {
-  const [draft, setDraft] = useState('')
+type Props = {
+  value: string
+  onChange: (value: string) => void
+  onSend: (text: string) => void
+  disabled: boolean
+}
+
+export function DotComposerInput({ value, onChange, onSend, disabled }: Props) {
   const composing = useRef(false)
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const text = draft.trim()
-    if (composing.current || !text) return
+    const text = value.trim()
+    if (disabled || composing.current || !text) return
     onSend(text)
-    setDraft('')
   }
 
   function handleEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -21,25 +28,28 @@ export function DotComposerInput({ onSend }: { onSend: (text: string) => void })
   }
 
   return (
-    <form className="flex items-end gap-3 rounded-3xl border border-(--line) bg-(--surface) p-3" onSubmit={submit}>
+    <form className="dot-composer flex items-end gap-2 rounded-[1.75rem] border border-input bg-card p-2" onSubmit={submit}>
       <textarea
         aria-label="任务"
-        className="min-h-12 min-w-0 flex-1 resize-y rounded-xl px-2 py-2 text-base leading-6"
+        className="max-h-36 min-h-11 min-w-0 flex-1 resize-none rounded-2xl bg-transparent px-3 py-2.5 text-base leading-6 outline-none placeholder:text-muted-foreground"
         rows={2}
+        maxLength={32768}
         placeholder="告诉 Dot 你想做什么"
-        value={draft}
-        onChange={(event) => setDraft(event.currentTarget.value)}
+        value={value}
+        onChange={(event) => onChange(event.currentTarget.value)}
         onCompositionStart={() => { composing.current = true }}
         onCompositionEnd={() => { composing.current = false }}
         onKeyDown={handleEnter}
       />
-      <button
+      <Button
         type="submit"
-        disabled={draft.trim() === ''}
-        className="min-h-11 rounded-xl bg-(--accent) px-4 text-sm font-semibold text-(--on-accent) disabled:opacity-50"
+        aria-label="发送"
+        disabled={disabled || value.trim() === ''}
+        size="icon"
+        className="size-11 shrink-0 rounded-full"
       >
-        发送
-      </button>
+        <ArrowUp className="size-5" aria-hidden="true" />
+      </Button>
     </form>
   )
 }
