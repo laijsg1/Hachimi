@@ -1,21 +1,105 @@
 #!/usr/bin/env bash
+
+setup_usage() {
+    printf '%s\n' '用法：sudo deploy/setup-vps.sh dot.example.com [--desktop]' \
+        '      sudo deploy/setup-vps.sh --tailscale [--funnel] [--desktop]' >&2
+}
+
+parse_setup_args() {
+    domain=
+    tailscale_mode=
+    desktop=
+    case "${1:-}" in
+        --tailscale) tailscale_mode=serve ;;
+        *) domain=${1:-}
+           [[ "$domain" =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]([a-zA-Z0-9-]*[a-zA-Z0-9])?$ ]] || return 2 ;;
+    esac
+    shift
+    for option in "$@"; do
+        case "$option" in
+            --desktop) [[ ! "$desktop" ]] || return 2
+                       desktop=$option ;;
+            --funnel) [[ "$tailscale_mode" == serve ]] || return 2
+                      tailscale_mode=funnel ;;
+            *) return 2 ;;
+        esac
+    done
+}
+
+install_missing_packages() {
+    local package
+    local -a missing=()
+    for package in "$@"; do
+        if [[ "$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null)" != 'install ok installed' ]]; then
+            missing+=("$package")
+        fi
+    done
+    if [[ ${missing[0]-} ]]; then
+        apt-get update
+        apt-get install -y "${missing[@]}"
+    fi
+}
+
+install_tailscale() {
+    if ! command -v tailscale >/dev/null; then
+        . /etc/os-release
+        local distribution=${ID:-} codename=${VERSION_CODENAME:-}
+        if [[ ! "$distribution" =~ ^(debian|ubuntu)$ || ! "$codename" =~ ^[a-z]+$ ]]; then
+            printf '%s\n' '请先安装适用于当前系统的官方 Tailscale 软件包。' >&2
+            return 1
+        fi
+        local repo="https://pkgs.tailscale.com/stable/$distribution/$codename"
+        curl -fsSL "$repo.noarmor.gpg" -o /usr/share/keyrings/tailscale-archive-keyring.gpg
+        local source_list=/etc/apt/sources.list.d/tailscale.list
+        curl -fsSL "$repo.tailscale-keyring.list" -o "$source_list"
+        apt-get update -o "Dir::Etc::sourcelist=$source_list" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=false
+        apt-get install -y tailscale
+    fi
+    systemctl enable --now tailscaled.service
+}
+
+finish_tailscale_setup() {
+    local mode=$1 local_url=http://127.0.0.1:8080 health html status state
+    local -a probe=(curl -fsS --noproxy '*' --max-time 4 --retry 8 --retry-connrefused --retry-max-time 15)
+    if ! health=$("${probe[@]}" "$local_url/health") || [[ "$health" != '{"status":"ok"}' ]] \
+        || ! html=$("${probe[@]}" "$local_url/") || [[ "$html" != *'<div id="root">'* ]]; then
+        printf '%s\n' 'Caddy 环回验收失败。请检查 127.0.0.1:8080 的 /health 和 SPA 首页。' >&2
+        return 1
+    fi
+    status=$(timeout 10s tailscale status --json) || [[ -n "$status" ]] || return 1
+    state=$(node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).BackendState' <<< "$status")
+    case "$state" in
+        Running) /opt/hachimi/deploy/enable-tailscale.sh "$mode" ;;
+        NeedsLogin|Stopped|NeedsMachineAuth|Starting|NoState)
+            printf 'Tailscale 状态 %s。登录或批准此设备后运行：\n' "$state"
+            printf 'sudo tailscale up\nsudo /opt/hachimi/deploy/enable-tailscale.sh %s\n' "$mode"
+            ;;
+        *) printf '无法识别 Tailscale 状态 %s。请检查 tailscale status。\n' "$state" >&2
+           return 1 ;;
+    esac
+}
+
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 set -euo pipefail
 
-if [[ $EUID != 0 || $# -lt 1 || $# -gt 2 || ( $# == 2 && $2 != --desktop ) ]]; then
-    printf '%s\n' '用法：sudo deploy/setup-vps.sh dot.example.com [--desktop]' >&2
+if [[ $EUID != 0 ]] || ! parse_setup_args "$@"; then
+    setup_usage
     exit 2
 fi
-domain=$1
-[[ "$domain" =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]([a-zA-Z0-9-]*[a-zA-Z0-9])?$ ]]
-desktop=${2:-}
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 node -e 'if (!/^v24\./.test(process.version)) process.exit(1)'
 pnpm --version
 command -v systemctl >/dev/null
 
 source_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
-apt-get update
-apt-get install -y apparmor ca-certificates caddy logrotate openssl rsync sqlite3
+base_packages=(apparmor ca-certificates caddy logrotate openssl rsync sqlite3)
+if [[ "$tailscale_mode" ]]; then
+    install_missing_packages "${base_packages[@]}" curl
+    install_tailscale
+else
+    apt-get update
+    apt-get install -y "${base_packages[@]}"
+fi
 if [[ "$desktop" ]]; then
     apt-get install -y tigervnc-standalone-server openbox xauth x11-utils nftables
     if command -v google-chrome-stable >/dev/null; then
@@ -111,7 +195,11 @@ fi
 
 candidate=$(mktemp)
 trap 'rm -f -- "$candidate"' EXIT
-sed "s/{\$HACHIMI_DOMAIN:dot.example.com}/$domain/" /opt/hachimi/deploy/Caddyfile > "$candidate"
+if [[ "$tailscale_mode" ]]; then
+    cat /opt/hachimi/deploy/Caddyfile.loopback > "$candidate"
+else
+    sed "s/{\$HACHIMI_DOMAIN:dot.example.com}/$domain/" /opt/hachimi/deploy/Caddyfile > "$candidate"
+fi
 caddy validate --config "$candidate" --adapter caddyfile
 caddy_file=/etc/caddy/Caddyfile
 package_hash=$(dpkg-query -W -f='${Conffiles}' caddy | awk '$1 == "/etc/caddy/Caddyfile" {print $2}')
@@ -132,4 +220,9 @@ swap_kib=$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)
 if (( swap_kib < 4194304 )); then
     printf '%s\n' '建议预留 4 GB Swap，启用前请核对磁盘空间。'
 fi
-printf '网关地址 https://%s，Bearer 文件 /etc/hachimi/gateway/gateway.env\n' "$domain"
+if [[ "$tailscale_mode" ]]; then
+    printf '%s\n' 'Bearer 文件 /etc/hachimi/gateway/gateway.env'
+    finish_tailscale_setup "$tailscale_mode"
+else
+    printf '网关地址 https://%s，Bearer 文件 /etc/hachimi/gateway/gateway.env\n' "$domain"
+fi

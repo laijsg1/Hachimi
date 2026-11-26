@@ -10,7 +10,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "lint": "node tools/guards/check-repo-guards.mjs && eslint . --max-warnings 0",
     "arch:check": "depcruise apps packages tools eslint.config.mjs .dependency-cruiser.cjs playwright.config.ts --config .dependency-cruiser.cjs --output-type err-long && node tools/guards/check-repo-guards.mjs",
-    "test:unit": "vitest run --globals packages/protocol/tests tools/guards apps/server/tests apps/web/tests/sync-cursor.test.ts apps/web/tests/capacitor-bridge.test.ts",
+    "test:unit": "bash tools/guards/tests/vps-deploy.sh && vitest run --globals packages/protocol/tests tools/guards apps/server/tests apps/web/tests/sync-cursor.test.ts apps/web/tests/capacitor-bridge.test.ts",
     "test:scenarios": "vitest run --maxWorkers=2 tools/hachimi-ctl/tests",
     "test:e2e": "env -u NO_COLOR PLAYWRIGHT_BROWSERS_PATH=0 playwright test",
     "verify": "pnpm typecheck && pnpm lint && pnpm arch:check && pnpm test:unit && pnpm test:scenarios && pnpm test:e2e",

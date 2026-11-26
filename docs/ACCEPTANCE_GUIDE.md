@@ -2,6 +2,27 @@
 
 准备 Node 24 和 pnpm 10.33.2，在仓库根目录执行 `pnpm install --frozen-lockfile`。验证记录可使用域名占位符、任务 ID、时间和脱敏后的状态。Bearer、APNs 私钥、APNs Token 和 WS 票据留在各自的配置或运行时。
 
+## VPS HTTPS 入口
+
+| 访问方式 | 安装命令 | 客户端 |
+| --- | --- | --- |
+| Tailscale Serve | `sudo deploy/setup-vps.sh --tailscale` | 使用设备的 `https://<node>.<tailnet>.ts.net`，客户端需连接同一 tailnet |
+| Tailscale Funnel | `sudo deploy/setup-vps.sh --tailscale --funnel` | 使用同一个 `*.ts.net` 地址，iPhone 可直接在公网访问，仍需 Hachimi Bearer |
+| 自有域名 | `sudo deploy/setup-vps.sh dot.example.com` | 预先配置 DNS 和入站 TCP 80/443 |
+
+Tailscale 模式用 Serve 或 Funnel 在 HTTPS 443 终止 TLS，再转发至 Caddy 的 `127.0.0.1:8080`。Caddy 将 API 和 WebSocket 请求转发至 `127.0.0.1:8787`，并提供 SPA。此模式无需为 Caddy 开放公网 80/443。先核对 `curl -fsS http://127.0.0.1:8080/health` 返回 `{"status":"ok"}`，再用 `curl -fsS http://127.0.0.1:8080/` 核对 HTML 含 `<div id="root">`。
+
+首次安装需要打开 `tailscale up` 输出的链接，将 VPS 加入你的 tailnet。
+
+```sh
+sudo tailscale up
+sudo /opt/hachimi/deploy/enable-tailscale.sh serve
+```
+
+需要公网访问时，把第二条命令的 `serve` 改成 `funnel`。切换和重跑会重设该节点的 Serve/Funnel 转发配置。脚本打印可长期使用的 HTTPS 地址，设备或 tailnet 改名时需更新地址。若需授权，在 Tailscale DNS 页面启用 MagicDNS 和 HTTPS Certificates，Funnel 还需要在 Access controls 的 Funnel 区域选择 Add Funnel to policy 并授权此设备。若私有 Serve 地址在 VPS 上无法解析，用已连接同一 tailnet 的设备复验。 [Tailscale DNS 管理](https://login.tailscale.com/admin/dns) · [Tailscale 访问控制](https://login.tailscale.com/admin/acls)
+
+打开 HTTPS 首页，浏览器「连接设置」可留空网关地址以使用同源，原生 App 填写完整 HTTPS URL。两端都输入 `/etc/hachimi/gateway/gateway.env` 中的 Bearer。核对 `/health`、连接状态及两端会话同步。
+
 ## 本机浏览器试玩
 
 在第一个终端启动隔离网关。复制 scratch 路径供第二个终端操作闸门。示例使用仓库内的审批剧本，`9000` 是隔离模式的本机 APNs 目标。浏览器审批流程可以单独试验，推送投递使用场景测试中的本机替身。
@@ -19,8 +40,8 @@ pnpm --filter @hachimi/ctl start http://127.0.0.1:9000
 
 ## 裸机 VPS 安装与真实 ACP 冒烟
 
-1. 准备启用 AppArmor 的 Linux 裸机、指向该主机的 DNS、入站 TCP 80/443 和系统级 Node、pnpm。执行器配置已在 Ubuntu 26.04 LTS 和 `agy 1.5.18` 实测。建议预留 4 GB Swap。按官方指引将可信的系统级 `agy` 放在 `/usr/local/bin/agy`。使用自定义二进制时，在 `/etc/hachimi/agent.env` 指定绝对路径，并在 `/etc/apparmor.d/local/hachimi-agy` 追加 `@{HACHIMI_AGY} += /该二进制的真实路径`。 [Antigravity CLI 安装与登录](https://antigravity.google/docs/getting-started?tab=cli)
-2. 运行 `sudo deploy/setup-vps.sh dot.example.com`。安装包将代码放在 `/opt/hachimi`，启动 Gateway、执行器 socket 与 Caddy。已有自定义 Caddy 配置时，按脚本输出合并待应用配置后执行 `sudo caddy validate --config /etc/caddy/Caddyfile` 和 `sudo systemctl reload caddy`。读取 `/etc/hachimi/gateway/gateway.env` 中的随机 Bearer，在浏览器连接设置输入。 `curl -fsS https://dot.example.com/health` 应返回 `{"status":"ok"}`。
+1. 准备启用 AppArmor 的 Linux 裸机和系统级 Node、pnpm。执行器配置已在 Ubuntu 26.04 LTS 和 `agy 1.5.18` 实测。建议预留 4 GB Swap。按官方指引将可信的系统级 `agy` 放在 `/usr/local/bin/agy`。使用自定义二进制时，在 `/etc/hachimi/agent.env` 指定绝对路径，并在 `/etc/apparmor.d/local/hachimi-agy` 追加 `@{HACHIMI_AGY} += /该二进制的真实路径`。 [Antigravity CLI 安装与登录](https://antigravity.google/docs/getting-started?tab=cli)
+2. 按「VPS HTTPS 入口」选择安装命令。安装包将代码放在 `/opt/hachimi`，启动 Gateway、执行器 socket 与 Caddy。已有自定义 Caddy 配置时，按脚本输出合并 `/etc/hachimi/Caddyfile.pending` 后执行 `sudo caddy validate --config /etc/caddy/Caddyfile` 和 `sudo systemctl reload caddy`。自有域名模式用 `curl -fsS https://dot.example.com/health` 核对 `{"status":"ok"}`。
 3. 以执行器用户完成一次登录和工作区信任确认。随后运行 systemd 冒烟单元，等待脱敏 JSON。可在主机冷启动后重复执行，确认无需保持 SSH 登录会话。
 
    ```sh
@@ -75,7 +96,7 @@ pnpm --filter @hachimi/ctl start http://127.0.0.1:9000
 
 ## 可选云电脑
 
-1. 安装 `sudo deploy/setup-vps.sh dot.example.com --desktop`。在 Ubuntu 可先安装系统级 Google Chrome。启动 `sudo systemctl enable --now hachimi-desktop.service`，确认 Chrome、openbox、TigerVNC 都在 `hachimi-desk` 域，端口 `5901` 和 `9222` 只绑定环回。nftables 将 VNC 限给网关、CDP 限给桌面用户。确认以 `hachimi-agent` 身份连接两个端口均失败，且无法使用 Xauthority。
+1. 在所选 VPS 安装命令末尾追加 `--desktop`。在 Ubuntu 可先安装系统级 Google Chrome。启动 `sudo systemctl enable --now hachimi-desktop.service`，确认 Chrome、openbox、TigerVNC 都在 `hachimi-desk` 域，端口 `5901` 和 `9222` 只绑定环回。nftables 将 VNC 限给网关、CDP 限给桌面用户。确认以 `hachimi-agent` 身份连接两个端口均失败，且无法使用 Xauthority。
 2. 在网关环境文件设置 `HACHIMI_DESKTOP_ENABLED=true`，重启网关。连接设置完成后顶栏出现「云电脑」。发布前确认默认关闭时入口隐藏。
 3. 使用独立浏览器配置或两台设备。A 选择「接管操作」，B 的同操作收到 HTTP 409，B 选择「只读围观」仍可看到 A 操作后的画面。云桌面提供固定的 RFB 3.8 + None 协商，网关在服务端拒绝只读连接的输入类消息。
 4. 断开 A 后，立即验证 B 仍收到 409。A 可重连后主动交还，或等待 60 秒保护期回收。显式「交还控制」应立即关闭原控制连接。Agent 工作期间拒绝设备接管，设备租约期间 Agent 排队。在 iPhone 上另验触控、网络切换、页面重开和交还。
