@@ -2,7 +2,7 @@ import { expect } from '@playwright/test'
 import { openDot, test } from './fixtures/isolated-gateway.ts'
 
 test('输入框保护中文 IME 并支持 Enter 与点击发送', async ({ page, gateway }, info) => {
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
   const composer = page.getByRole('textbox', { name: '任务' })
   const messages = page.getByRole('list', { name: '消息' })
   const send = page.getByRole('button', { name: '发送' })
@@ -45,7 +45,7 @@ test('输入框保护中文 IME 并支持 Enter 与点击发送', async ({ page,
 })
 
 test('点击欢迎建议，保留可编辑的草稿并发送一次', async ({ page, gateway }, info) => {
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
   const suggestion = page.getByRole('button', { name: '整理网页资料', exact: true })
   const composer = page.getByRole('textbox', { name: '任务' })
   const draft = '帮我查阅并整理关于这个主题的公开资料：'

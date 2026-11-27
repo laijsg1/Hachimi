@@ -9,6 +9,7 @@ import { waitAtGate, waitForCancellation } from './gate.ts'
 import { incoming, resultStderr, send, sendError } from './wire.ts'
 import { mountMcp, promptMcp } from './mcp.ts'
 import { authSimulation, fakeAuthenticate, fakeAuthMethods, isSignedIn, runFakeLogin, setAuthState } from './auth.ts'
+import { fakeTier, runFakeUsage } from './usage.ts'
 import type { RpcId } from './wire.ts'
 
 const initializeParams = z.object({ protocolVersion: z.literal(1) })
@@ -50,6 +51,7 @@ async function requireWorkbenchProfile() {
 
 let login = false
 try {
+  if (['-p', '--print'].includes(process.argv[2] ?? '')) process.exit(await runFakeUsage(process.argv.slice(2)))
   if (process.argv[2] !== 'acp') throw new Error('Expected acp subcommand')
   if (process.argv.slice(3).some((arg) => /^--?mode(?:=|$)/u.test(arg))) {
     throw new Error('Error: flags provided but not defined: -mode')
@@ -282,7 +284,7 @@ for await (const message of incoming()) {
       sessionId,
       modes: { currentModeId: 'default', availableModes: modeIds.map((mode) => ({ id: mode, name: mode })) },
       configOptions: configOptions(session),
-      ...(parsed.data.mcpServers.length ? { _meta: { 'hachimi/mcp': mcp.report } } : {}),
+      _meta: { antigravity: { tier: fakeTier }, ...(parsed.data.mcpServers.length && { 'hachimi/mcp': mcp.report }) },
     } })
     continue
   }

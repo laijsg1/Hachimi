@@ -1,13 +1,13 @@
 import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
-import type { FormEvent } from 'react'
-import type { Connection, Theme } from '../framework/storage.ts'
+import type { Theme } from '../framework/storage.ts'
 import { pairingDeviceName } from '../framework/native/platform.ts'
 import { parsePairingInput } from '../framework/sync/pairing-api.ts'
 import type { useAgyAuth } from '../framework/sync/use-agy-auth.ts'
 import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AgyAuthSection } from './AgyAuthSection.tsx'
+import { AgyUsageSection } from './AgyUsageSection.tsx'
 import { PairingDevicesSection } from './PairingDevicesSection.tsx'
 import { PixelArt } from './pixel-art/PixelArt.tsx'
 
@@ -26,57 +26,6 @@ function ConnectionStatus({ status }: { status: ConnectionState }) {
       <span className="dot-connection size-1.5 shrink-0 rounded-full" data-status={status} aria-hidden="true" />
       {connectionLabels[status]}
     </span>
-  )
-}
-
-function ConnectionForm({ connection, status, onSave, onClose }: {
-  connection: Connection
-  status: ConnectionState
-  onSave: (connection: Connection) => Promise<string | null>
-  onClose: () => void
-}) {
-  const [serverUrl, setServerUrl] = useState(connection.serverUrl)
-  const [bearerToken, setBearerToken] = useState(connection.bearerToken)
-  const [error, setError] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [editing, setEditing] = useState(status !== 'connected')
-
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (saving) return
-    setSaving(true)
-    const failure = await onSave({ serverUrl, bearerToken })
-    setSaving(false)
-    setError(failure)
-    if (!failure) onClose()
-  }
-
-  return (
-    <form onSubmit={save} className="settings-group">
-      <div className="settings-row gateway-summary">
-        <div className="gateway-detail">
-          <span>{connection.serverUrl || '当前站点'}</span>
-          <ConnectionStatus status={status} />
-        </div>
-        {!editing && <Button type="button" variant="secondary" className="rounded-full" onClick={() => setEditing(true)}>编辑连接</Button>}
-      </div>
-      {editing && <>
-        <label className="settings-row text-sm">
-          网关地址
-          <input value={serverUrl} onChange={(event) => setServerUrl(event.currentTarget.value)}
-            inputMode="url" autoCapitalize="none" spellCheck={false} placeholder="留空使用当前站点" className="dot-field" />
-        </label>
-        <label className="settings-row text-sm">
-          Bearer Token
-          <input type="password" value={bearerToken} onChange={(event) => setBearerToken(event.currentTarget.value)}
-            autoComplete="off" spellCheck={false} className="dot-field" />
-        </label>
-        <div className="settings-row settings-form-actions flex-wrap">
-          {error && <p role="alert" className="flex-1 text-sm text-destructive">{error}</p>}
-          <Button type="submit" disabled={saving} className="rounded-full">保存并连接</Button>
-        </div>
-      </>}
-    </form>
   )
 }
 
@@ -116,6 +65,7 @@ function RemotePairing({ view }: { view: View }) {
             <Button type="button" variant="secondary" className="rounded-full" disabled={pending}
               onClick={() => void changePairing(conversationActions.unpairRemote)}>取消配对</Button>
           </div>
+          <p className="settings-row text-muted-foreground">此设备已长期配对，直到你取消配对或设备授权被撤销。</p>
         </div>
       ) : (
         <form className="settings-group" onSubmit={(event) => {
@@ -124,6 +74,7 @@ function RemotePairing({ view }: { view: View }) {
         }}>
           {authRevoked && <p role="alert" className="settings-row text-destructive">设备授权已失效，请重新配对</p>}
           <div className="settings-row flex-col items-stretch!">
+            <p className="text-muted-foreground">一次配对，长期使用。配对码仅可兑换一次，用于绑定此设备。</p>
             <label className="grid min-w-0 gap-2">
               配对码
               <input className="dot-field w-full" value={bundle} maxLength={2048} required spellCheck={false}
@@ -152,9 +103,9 @@ function RemotePairing({ view }: { view: View }) {
 const themes = { light: '浅色', dark: '深色', system: '跟随系统' } satisfies Record<Theme, string>
 const modes = { local: '本机模式', remote: '远程 VPS' } as const
 
-export function ConnectionSettings({ onClose, agyAuth }: { onClose: () => void; agyAuth: ReturnType<typeof useAgyAuth> }) {
+export function ConnectionSettings({ agyAuth }: { agyAuth: ReturnType<typeof useAgyAuth> }) {
   const view = useConversation()
-  const { status, preferences, manualConnection, capabilities, connection, isDesktop, runtimeMode, localGateway, remoteProfile } = view
+  const { status, preferences, capabilities, connection, isDesktop, runtimeMode, localGateway } = view
   const localMode = isDesktop && runtimeMode === 'local'
 
   return (
@@ -188,21 +139,9 @@ export function ConnectionSettings({ onClose, agyAuth }: { onClose: () => void; 
       {status === 'connected' && (
         <>
           <AgyAuthSection agyAuth={agyAuth} />
+          {agyAuth.status?.state === 'signed_in' && <AgyUsageSection connection={connection} />}
           <PairingDevicesSection connection={connection} localGateway={localGateway} localMode={localMode} />
         </>
-      )}
-      {!localMode && (
-        <details className="settings-group settings-disclosure">
-          <summary>
-            <span className="gateway-icon"><PixelArt name="launcher" /></span>
-            <span className="min-w-0 flex-1">高级：手动输入地址与密钥</span>
-            <ChevronDown size={15} strokeWidth={1.65} aria-hidden="true" />
-          </summary>
-          <div className="p-2 pt-0">
-            <ConnectionForm connection={manualConnection} status={remoteProfile ? 'unconfigured' : status}
-              onSave={conversationActions.configure} onClose={onClose} />
-          </div>
-        </details>
       )}
       <section aria-labelledby="settings-appearance">
         <h3 id="settings-appearance" className="settings-group-label">外观</h3>

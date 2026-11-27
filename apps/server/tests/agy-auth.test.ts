@@ -200,7 +200,7 @@ test('auth.sock closes oversized, multiple-frame, and non-strict requests withou
   const request = JSON.stringify({ v: 1, id: 'a', method: 'start_login', params: { principalId: 'owner', mode: 'browser' } })
   try {
     expect(await readUntilClose(path, request + '\n' + request + '\n')).toBe('')
-    expect(await readUntilClose(path, 'x'.repeat(16 * 1024) + '\n')).toBe('')
+    expect(await readUntilClose(path, 'x'.repeat(64 * 1024) + '\n')).toBe('')
     expect(await readUntilClose(path, request.replace('"v":1', '"v":1,"extra":true') + '\n')).toBe('')
     expect((await executor.status('owner', false)).attempt).toBeUndefined()
   } finally {

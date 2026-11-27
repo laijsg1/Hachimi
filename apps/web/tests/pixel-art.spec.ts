@@ -39,7 +39,7 @@ test('品牌、欢迎插画和巡检按主题绘制，减弱动态效果保留�
     ws.connectToServer()
   })
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' })
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
   const hero = page.locator('[data-pixel="window"]')
   const moon = page.locator('.header-identity [data-pixel="moon"]')
   const strip = moon.locator('g')
@@ -82,7 +82,7 @@ test.describe('像素任务状态', () => {
 
   test('两个运行任务共用工作猫，排队显示点环，回复保持分组', async ({ page, gateway }, info) => {
     await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' })
-    await openDot(page, gateway.url)
+    await openDot(page, gateway)
     const bar = page.getByRole('region', { name: '后台进行中' })
     const thread = page.getByRole('list', { name: '消息' })
     for (const prompt of ['帮我安排周末的散步路线', '找一家沿途的书店', '把路线整理成清单', '看看附近的咖啡馆']) {

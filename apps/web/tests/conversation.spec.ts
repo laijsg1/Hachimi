@@ -18,7 +18,7 @@ test.describe('审批与恢复', () => {
   test.use({ scenario: 'dot-approval' })
 
   test('两页审批实时收敛，显示任务上下文和最终 Markdown', async ({ page, context, gateway }, info) => {
-    await openDot(page, gateway.url)
+    await openDot(page, gateway)
     await sendTask(page, '请整理公开网页资料')
     const receipt = messages(page).getByRole('article').filter({ hasText: '已收到，任务已入队。' })
     await expect(receipt).toBeVisible()
@@ -68,7 +68,7 @@ test.describe('审批与恢复', () => {
   })
 
   test('会话级审批派发后，待核对目标在网关重启和页面刷新后仍显示一次', async ({ page, gateway }, info) => {
-    await openDot(page, gateway.url)
+    await openDot(page, gateway)
     await sendTask(page, '本会话审批测试')
     const card = approvals(page)
     await expect(card.getByRole('button', { name: '允许一次' })).toBeVisible()
@@ -93,7 +93,7 @@ test.describe('审批与恢复', () => {
 
   test('重连从旧同步游标补拉，保留主对话并收起过期审批', async ({ page, gateway }, info) => {
     const ws = page.waitForEvent('websocket', (socket) => new URL(socket.url()).pathname === '/ws')
-    await openDot(page, gateway.url)
+    await openDot(page, gateway)
     expect(new URL((await ws).url()).searchParams.get('protocol')).toBe('2')
     await expect(page.getByRole('button', { name: '新建会话' })).toHaveCount(0)
     await expect(tasks(page)).toHaveCount(0)
@@ -129,7 +129,7 @@ test.describe('并发任务', () => {
   test.use({ scenario: 'workbench-ui', workerSlots: 2 })
 
   test('后台任务并行时继续输入，按任务代次停止与插话', async ({ page, gateway }, info) => {
-    await openDot(page, gateway.url)
+    await openDot(page, gateway)
     await expect(tasks(page)).toHaveCount(0)
     await sendTask(page, '任务甲')
     await gateway.waitForGate('workbench_a')
@@ -180,7 +180,7 @@ test.describe('审批结果与任务回包', () => {
   test.use({ scenario: 'browser-timeline' })
 
   test('分别拒绝和取消 Dot 审批，执行器收到对应结果且不产生外部回执', async ({ page, gateway }, info) => {
-    await openDot(page, gateway.url)
+    await openDot(page, gateway)
     for (const [button, decision, result] of [
       ['拒绝', { outcome: 'selected', optionId: 'opaque-reject' }, '已拒绝，未执行操作。'],
       ['取消', { outcome: 'cancelled' }, '已取消，未执行操作。'],
@@ -202,7 +202,7 @@ test.describe('审批结果与任务回包', () => {
   })
 
   test('助手逐段显示执行器输出，完成后收敛为一条消息，失败后显示系统通知', async ({ page, gateway }, info) => {
-    await openDot(page, gateway.url)
+    await openDot(page, gateway)
     const first = '第一段调研摘要'
     const final = first + '，第二段结论。'
     const live = page.getByRole('status', { name: '助手正在回复' })

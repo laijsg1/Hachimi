@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { createConnection, createServer } from 'node:net'
 import type { Socket } from 'node:net'
-import { agyAuthAccountStateSchema, agyAuthAttemptSchema, agyAuthCompleteRequestSchema, agyAuthModeSchema } from '@hachimi/protocol'
+import { agyAuthAccountStateSchema, agyAuthAttemptSchema, agyAuthCompleteRequestSchema, agyAuthModeSchema, agyUsageResponseSchema, agyUsageTierSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import { AuthExecutorError } from './auth-executor.ts'
 import type { AuthExecutor } from './auth-executor.ts'
 
-const maxFrame = 16 * 1024
+const maxFrame = 64 * 1024
 const frameMs = 2000
 const rpcMs = 18_000
 const maxConnections = 8
@@ -15,6 +15,7 @@ const principal = { principalId: id }
 const envelope = { v: z.literal(1), id }
 const requestSchema = z.discriminatedUnion('method', [
   z.strictObject({ ...envelope, method: z.literal('status'), params: z.strictObject({ principalId: id.optional(), probeAccount: z.boolean().optional() }) }),
+  z.strictObject({ ...envelope, method: z.literal('usage'), params: z.strictObject({ forceRefresh: z.boolean().optional() }) }),
   z.strictObject({ ...envelope, method: z.literal('start_login'), params: z.strictObject({ ...principal, mode: agyAuthModeSchema }) }),
   z.strictObject({ ...envelope, method: z.literal('complete_login'), params: agyAuthCompleteRequestSchema.extend(principal) }),
   z.strictObject({ ...envelope, method: z.literal('cancel_login'), params: z.strictObject({ ...principal, attemptId: id }) }),
@@ -26,7 +27,7 @@ const responseSchema = z.union([
 ])
 const statusSchema = z.strictObject({
   state: agyAuthAccountStateSchema, canLogout: z.boolean(), version: z.string().max(512).optional(),
-  revision: id.optional(), busy: z.boolean().optional(), attempt: agyAuthAttemptSchema.optional(),
+  tier: agyUsageTierSchema.optional(), revision: id.optional(), busy: z.boolean().optional(), attempt: agyAuthAttemptSchema.optional(),
 })
 type Request = z.infer<typeof requestSchema>
 type Call = Request extends infer Entry ? Entry extends Request ? Omit<Entry, 'v' | 'id'> : never : never
@@ -79,6 +80,7 @@ function encode(value: unknown) {
 async function dispatch(executor: AuthExecutor, request: Request) {
   switch (request.method) {
     case 'status': return executor.status(request.params.principalId, request.params.probeAccount)
+    case 'usage': return executor.usage(request.params.forceRefresh)
     case 'start_login': return executor.start(request.params.mode, request.params.principalId)
     case 'complete_login': return executor.complete(request.params.attemptId, request.params.code, request.params.principalId)
     case 'cancel_login': await executor.cancel(request.params.attemptId, request.params.principalId); return null
@@ -130,7 +132,11 @@ export function connectAuthSocket(path: string): AuthExecutor {
     const frame = encode({ v: 1, id, ...call })
     const socket = createConnection({ path })
     sockets.add(socket)
-    socket.on('error', () => socket.destroy())
+    let unavailable = false
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      unavailable = ['ENOENT', 'ECONNREFUSED', 'EACCES'].includes(error.code ?? '')
+      socket.destroy()
+    })
     try {
       const pending = readFrame(socket, frameMs, rpcMs)
       socket.end(frame)
@@ -138,6 +144,9 @@ export function connectAuthSocket(path: string): AuthExecutor {
       if (reply.id !== id) throw new AuthExecutorError(502, 'invalid_auth_frame')
       if ('error' in reply) throw new AuthExecutorError(reply.error.code, reply.error.message)
       return reply.result
+    } catch (error) {
+      if (unavailable) throw new AuthExecutorError(503, 'executor_unavailable')
+      throw error
     } finally {
       sockets.delete(socket)
       socket.destroy()
@@ -146,6 +155,7 @@ export function connectAuthSocket(path: string): AuthExecutor {
 
   return {
     async status(principalId, probeAccount) { return statusSchema.parse(await rpc({ method: 'status', params: { principalId, probeAccount } })) },
+    async usage(forceRefresh) { return agyUsageResponseSchema.parse(await rpc({ method: 'usage', params: { forceRefresh } })) },
     async start(mode, principalId) { return agyAuthAttemptSchema.parse(await rpc({ method: 'start_login', params: { mode, principalId } })) },
     async complete(attemptId, code, principalId) {
       return agyAuthAttemptSchema.parse(await rpc({ method: 'complete_login', params: { attemptId, code, principalId } }))

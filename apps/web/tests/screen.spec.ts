@@ -7,7 +7,7 @@ test.use({ desktopEnabled: true })
 test('云电脑默认折叠和只读，可接管、处理冲突并立即交还', async ({ page, gateway }, info) => {
   const browserErrors: string[] = []
   page.on('console', (message) => { if (message.type() === 'error') browserErrors.push(message.text()) })
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
   const toggle = page.getByRole('button', { name: '云电脑', exact: true })
   await expect(toggle).toHaveAttribute('aria-expanded', 'false')
   const pane = page.getByRole('dialog', { name: '云电脑' })
@@ -81,7 +81,7 @@ test.describe('Agent 浏览器操作', () => {
   test.use({ desktopBrowser: true, scenario: 'desktop-browser' })
 
   test('选择云电脑后多步操作网页，实时更新画面并释放接管', async ({ page, gateway }, info) => {
-    await openDot(page, gateway.url)
+    await openDot(page, gateway)
     const pill = page.getByRole('button', { name: '使用云电脑' })
     await expect(pill).toHaveAttribute('aria-pressed', 'false')
     await pill.click()

@@ -2,7 +2,7 @@ import { devices, expect } from '@playwright/test'
 import type { BrowserContext, Locator, Page, TestInfo } from '@playwright/test'
 import { decodePairingBundle, deviceListResponseSchema, encodePairingBundle } from '@hachimi/protocol'
 import type { LocalGatewayInfo, RemoteProfileSecret } from '../src/framework/native/desktop-runtime.ts'
-import { navigate, test, waitForConnected, withIsolatedGateway } from './fixtures/isolated-gateway.ts'
+import { expectPairingOnly, navigate, test, waitForConnected, withIsolatedGateway } from './fixtures/isolated-gateway.ts'
 import type { Gateway } from './fixtures/isolated-gateway.ts'
 
 const settings = (page: Page) => page.getByRole('dialog', { name: '通用', exact: true })
@@ -12,9 +12,8 @@ const revokedNotice = '设备授权已失效，请重新配对'
 
 async function pair(page: Page, bundle: string, expectedName: string, label?: string) {
   const dialog = settings(page)
-  await expect(dialog.locator('details')).not.toHaveAttribute('open')
-  await expect(dialog.getByLabel('网关地址')).toBeHidden()
-  await expect(dialog.getByLabel('Bearer Token')).toBeHidden()
+  await expectPairingOnly(dialog)
+  await expect(dialog.getByText('一次配对，长期使用。配对码仅可兑换一次，用于绑定此设备。')).toBeVisible()
   const deviceName = dialog.getByRole('textbox', { name: '设备名称' })
   await expect(deviceName).toHaveValue(expectedName)
   if (label) await deviceName.fill(label)
@@ -23,7 +22,8 @@ async function pair(page: Page, bundle: string, expectedName: string, label?: st
   await dialog.getByRole('button', { name: '确认配对' }).click()
   await waitForConnected(page)
   await expect(dialog.getByRole('button', { name: '取消配对' })).toBeVisible()
-  await expect(dialog.locator('details')).not.toHaveAttribute('open')
+  await expectPairingOnly(dialog)
+  await expect(dialog.getByText('此设备已长期配对，直到你取消配对或设备授权被撤销。')).toBeVisible()
 }
 
 async function checkSettingsAppearance(dialog: Locator, info: TestInfo, stage: string) {
@@ -52,7 +52,7 @@ async function checkSettingsAppearance(dialog: Locator, info: TestInfo, stage: s
       const overflow = boxes.filter((box) => box.scrollWidth > box.clientWidth)
         .map((box) => ({ className: box.className, width: box.scrollWidth - box.clientWidth }))
       const text = '.settings-group-label, .settings-mode-switch button, .settings-badge, .settings-badge span, '
-        + '.settings-row :is(button, input, p, time, label, span, dt, dd), .settings-row[role="alert"], .settings-disclosure summary span'
+        + '.settings-row :is(button, input, p, time, label, span, dt, dd), .settings-row[role="alert"]'
       const ratios = Array.from(element.querySelectorAll(text)).filter((item) => item.checkVisibility()
         && !item.matches(':disabled, [type="checkbox"], [aria-hidden="true"]') && !item.closest('[aria-hidden="true"]')
         && (item instanceof HTMLInputElement || Array.from(item.childNodes).some((node) => node.nodeType === 3 && node.textContent?.trim())))
@@ -86,7 +86,7 @@ async function checkSettingsAppearance(dialog: Locator, info: TestInfo, stage: s
 }
 
 test.describe('远程配对与授权码登录', () => {
-  test.use({ opsPort: 0, agyAuthState: 'signed_out', agyAuthModes: 'code', scenario: 'workbench-ui', reducedMotion: 'reduce' })
+  test.use({ agyAuthState: 'signed_out', agyAuthModes: 'code', scenario: 'workbench-ui', reducedMotion: 'reduce' })
 
   test('只用 VPS 配对码连接，完成 Google 授权码登录、对话和退出', async ({ page, context, gateway }, info) => {
     const invitation = await gateway.createPairing({ label: '远程 Hachimi', role: 'owner' })
@@ -155,6 +155,7 @@ test.describe('远程配对与授权码登录', () => {
     await auth(page).getByRole('button', { name: '退出登录' }).click()
     await auth(page).getByRole('button', { name: '确认退出' }).click()
     await expect(auth(page).getByText('未登录', { exact: true })).toBeVisible()
+    await expect(settings(page).getByRole('region', { name: '套餐用量' })).toHaveCount(0)
     await page.screenshot({ path: info.outputPath('signed-out.png') })
     await settings(page).getByRole('button', { name: '取消配对' }).click()
     await expect(settings(page).getByRole('textbox', { name: '配对码', exact: true })).toHaveValue('')
@@ -164,7 +165,7 @@ test.describe('远程配对与授权码登录', () => {
 })
 
 const localTest = test.extend<{ remoteGateway: Gateway }>({
-  remoteGateway: async ({}, use, info) => { await withIsolatedGateway({ opsPort: 0 }, use, info) },
+  remoteGateway: async ({}, use, info) => { await withIsolatedGateway({}, use, info) },
 })
 
 async function attachDesktop(page: Page, gateway: Gateway) {
@@ -203,6 +204,7 @@ async function connectIPhone(peer: BrowserContext, bundle: string) {
   await pair(phone, bundle, 'iPhone')
   await expect(auth(phone).getByText('当前为普通配对设备，由主设备管理 Antigravity 登录。')).toBeVisible()
   await expect(auth(phone).getByRole('button', { name: '退出登录' })).toHaveCount(0)
+  await expect(settings(phone).getByRole('region', { name: '套餐用量' }).getByText('Google AI Pro')).toBeVisible()
 }
 
 localTest.describe('本机登录、局域网配对与撤销', () => {
@@ -217,14 +219,14 @@ localTest.describe('本机登录、局域网配对与撤销', () => {
     const dialog = settings(page)
     await expect(dialog.getByRole('button', { name: '本机模式' })).toHaveAttribute('aria-pressed', 'true')
     await expect(dialog.getByText('本机 Mac', { exact: true })).toBeVisible()
-    await expect(dialog.getByLabel('网关地址')).toHaveCount(0)
-    await expect(dialog.getByLabel('Bearer Token')).toHaveCount(0)
+    await expectPairingOnly(dialog)
     await expect(auth(page).getByRole('button', { name: '改用授权码登录' })).toBeVisible()
     const login = page.waitForRequest((request) => request.url().endsWith('/agy/auth/login/start'))
     await auth(page).getByRole('button', { name: loginButton }).click()
     expect((await login).postDataJSON()).toEqual({ mode: 'browser' })
     await expect(auth(page).getByText('请在浏览器中完成 Google 登录…')).toBeVisible()
     await expect(auth(page).getByText('已登录', { exact: false })).toBeVisible()
+    await expect(dialog.getByRole('region', { name: '套餐用量' }).getByText('Google AI Pro')).toBeVisible()
     await dialog.getByRole('switch', { name: '允许同 Wi‑Fi 下的 iPhone 连接' }).check()
     await waitForConnected(page)
     await expect(dialog.getByRole('switch', { name: '允许同 Wi‑Fi 下的 iPhone 连接' })).toBeChecked()

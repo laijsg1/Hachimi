@@ -7,6 +7,7 @@ import { openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 const size = 100000
 
 test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DOM 有界', async ({ page, gateway }, info) => {
+  await openDot(page, gateway)
   const calls: URL[] = []
   const startup: string[] = []
   page.on('request', (request) => {
@@ -39,7 +40,8 @@ test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DO
     }
   })
 
-  await openDot(page, gateway.url)
+  await page.reload()
+  await waitForConnected(page)
   const items = page.getByRole('list', { name: '消息' }).getByRole('listitem')
   await expect(items).toHaveCount(50)
   await expect(items.last()).toContainText('历史消息 100000')
@@ -82,7 +84,7 @@ test.describe('SQLite 历史与实时消息', () => {
     seedHistory(gateway.database, initial.session.id, total)
     const socket = page.waitForEvent('websocket', (ws) => new URL(ws.url()).pathname === '/ws')
     const bootstrap = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/primary/bootstrap')
-    await openDot(page, gateway.url)
+    await openDot(page, gateway)
     const items = page.getByRole('list', { name: '消息' }).getByRole('listitem')
     const sequences = (first: number, last: number) => Array.from({ length: last - first + 1 }, (_, index) => first + index)
     const domSequences = () => items.evaluateAll((rows) => rows.map((row) => Number(row.getAttribute('data-message-seq'))))

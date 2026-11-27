@@ -286,25 +286,6 @@ button:not(:disabled) {
     background: var(--secondary);
     font-family: ui-monospace, monospace;
   }
-
-  .settings-disclosure > summary {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    border-radius: inherit;
-    padding: 10px 16px;
-    list-style: none;
-    cursor: pointer;
-    font-size: 14px;
-  }
-
-  .settings-disclosure > summary::-webkit-details-marker {
-    display: none;
-  }
-
-  .settings-disclosure[open] > summary > svg {
-    rotate: 180deg;
-  }
 }
 
 :where(button, input, select, textarea, a, summary):focus-visible {

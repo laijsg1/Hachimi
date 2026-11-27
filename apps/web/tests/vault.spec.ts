@@ -7,7 +7,7 @@ import { appsGateway } from '../../../tools/hachimi-ctl/tests/support/apps-gatew
 import { createIsolation, startIsolatedServer } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { vaultUpstream } from '../../../tools/hachimi-ctl/tests/support/vault-upstream.ts'
 import { assistantBubble, brokerCall, resolveBrokerApproval, sendChat } from './fixtures/broker-chat.ts'
-import { navigate, openDot } from './fixtures/isolated-gateway.ts'
+import { freePort, issuePairing, navigate, openDot, pairingOps } from './fixtures/isolated-gateway.ts'
 
 const password = 'playwright-login-custody-canary'
 const seed = 'JBSWY3DPEHPK3PXP'
@@ -17,9 +17,11 @@ const projected = '{"data.id":"invoice-closed-loop","data.total":175}'
 const invoice = { invoice: 'r7' }
 const task = '通过保险库查询账单'
 const test = base.extend<{ vault: {
-  url: string; provider: Awaited<ReturnType<typeof vaultUpstream>>; lock: () => Promise<void>
+  url: string; createPairing: (body: Parameters<typeof issuePairing>[1]) => ReturnType<typeof issuePairing>;
+  provider: Awaited<ReturnType<typeof vaultUpstream>>; lock: () => Promise<void>
 } }>({
   vault: async ({}, use) => {
+    const port = await freePort()
     const isolation = await createIsolation()
     const provider = await vaultUpstream(apiSecret)
     const options = await appsGateway(isolation.root, provider.url)
@@ -27,12 +29,13 @@ const test = base.extend<{ vault: {
     await writeFile(scenarioPath, JSON.stringify({ steps: [], variants: [{
       channel: 'worker', startsWith: task, steps: [brokerCall('vault_op_read_invoice', projected, invoice)],
     }] }))
+    const ops = await pairingOps(port)
     const server = await startIsolatedServer(isolation, 'http://127.0.0.1:9', {
-      ...options, authToken: 'playwright-isolated-dot-token',
+      ...options, port, ops,
       fakeAgy: { scenarioPath, dumpPath: join(isolation.root, 'dump.json') },
     })
     try {
-      await use({ url: server.url, provider, lock: () => unlink(join(isolation.root, 'vault.keys.json')) })
+      await use({ url: server.url, createPairing: (body) => issuePairing(ops, body), provider, lock: () => unlink(join(isolation.root, 'vault.keys.json')) })
     } finally {
       await server.stop()
       await provider.close()
@@ -58,7 +61,7 @@ test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显
     received.push(await response.text())
     await route.fulfill({ response })
   })
-  await openDot(page, vault.url)
+  await openDot(page, vault)
   await navigate(page, '保险库')
   const panel = page.getByRole('dialog', { name: '保险库' })
   await expect(panel.getByRole('status')).toContainText('就绪')

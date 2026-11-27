@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
-import { openDot, openManualConnection, test, waitForConnected } from './fixtures/isolated-gateway.ts'
+import { expectPairingOnly, openDot, pairInSettings, test, withIsolatedGateway } from './fixtures/isolated-gateway.ts'
 
 type VoiceStub = {
   calls: string[]
@@ -37,7 +37,7 @@ test('语音能力缺失时隐藏按钮，不影响草稿输入', async ({ page,
     Object.defineProperty(window, 'SpeechRecognition', { value: undefined })
     Object.defineProperty(window, 'webkitSpeechRecognition', { value: undefined })
   })
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
   await expect(page.getByRole('button', { name: '语音输入', exact: true })).toHaveCount(0)
   await expect(page.getByRole('textbox', { name: '任务' })).toBeEditable()
 })
@@ -46,7 +46,7 @@ test('语音只追加草稿，并在页面隐藏、发送、取消和切换网�
   await installVoiceStub(page)
   const requests: string[] = []
   page.on('request', (request) => { if (request.method() === 'POST') requests.push(new URL(request.url()).pathname) })
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
   const input = page.getByRole('textbox', { name: '任务' })
   const start = page.getByRole('button', { name: '语音输入', exact: true })
   const cancel = page.getByRole('button', { name: '取消语音输入' })
@@ -89,16 +89,19 @@ test('语音只追加草稿，并在页面隐藏、发送、取消和切换网�
   await start.click()
   await page.getByRole('button', { name: 'Hachimi，设置与管理，已连接' }).click()
   const settings = page.getByRole('dialog', { name: '通用', exact: true })
-  const alternate = new URL(gateway.url)
-  alternate.hostname = 'localhost'
-  await openManualConnection(settings)
-  await settings.getByRole('button', { name: '编辑连接' }).click()
-  await settings.getByLabel('网关地址').fill(alternate.origin)
-  await settings.getByRole('button', { name: '保存并连接' }).click()
-  await waitForConnected(page)
-  await expect(start).toBeVisible()
-  const log = await calls()
-  expect(log.filter((call) => call === 'abort')).toHaveLength(6)
-  expect(log.filter((call) => call === 'stop-speaking').length).toBeGreaterThanOrEqual(10)
-  expect(requests.sort()).toEqual(['/api/primary/messages', '/api/ws-ticket', '/api/ws-ticket'])
+  await expectPairingOnly(settings)
+  await withIsolatedGateway({}, async (alternate) => {
+    await settings.getByRole('button', { name: '取消配对' }).click()
+    const { pairing } = await alternate.createPairing({ label: '另一个网关' })
+    await pairInSettings(page, pairing)
+    await expect(settings.getByText(alternate.url, { exact: true })).toBeVisible()
+    await settings.getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(start).toBeVisible()
+    const log = await calls()
+    expect(log.filter((call) => call === 'abort')).toHaveLength(6)
+    expect(log.filter((call) => call === 'stop-speaking').length).toBeGreaterThanOrEqual(10)
+    expect(requests.sort()).toEqual([
+      '/api/pairing/redeem', '/api/pairing/redeem', '/api/primary/messages', '/api/ws-ticket', '/api/ws-ticket',
+    ])
+  }, info)
 })

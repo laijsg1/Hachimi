@@ -106,6 +106,14 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
       const canManage = principal.role === 'owner' && state !== 'unavailable'
       return { state, modes, canManage, canLogout: canManage && canLogout, version, busy, attempt }
     },
+    async usage(principal: AuthPrincipal, forceRefresh: boolean) {
+      if (principal.kind !== 'device' && !localMode) throw new WorkbenchError(403, 'forbidden')
+      requireActive(principal.id)
+      const transport = backend()
+      const result = await handle(() => transport.usage(forceRefresh))
+      requireActive(principal.id)
+      return result
+    },
     async start(mode: AgyAuthMode, principal: AuthPrincipal) {
       requireOwner(principal)
       requireActive(principal.id)

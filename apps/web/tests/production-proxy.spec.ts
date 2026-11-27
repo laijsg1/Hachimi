@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { expect } from '@playwright/test'
 import type { Locator } from '@playwright/test'
 import { wsFrameV2Schema } from '@hachimi/protocol'
-import { navigate, openManualConnection, test, waitForConnected } from './fixtures/isolated-gateway.ts'
+import { expectPairingOnly, navigate, pairInSettings, test } from './fixtures/isolated-gateway.ts'
 import { startProductionProxy } from './fixtures/production-proxy.ts'
 
 test.use({ desktopEnabled: true, scenario: 'browser-timeline' })
@@ -71,10 +71,9 @@ test('生产 Web 深色按钮对比度与 VPS 配对提示换行', async ({ page
     await page.screenshot({ path: info.outputPath('dark-pairing.png') })
     expect.soft(pathLines).toBe(1)
 
-    await openManualConnection(settings)
-    await settings.getByLabel('Bearer Token').fill(gateway.authToken)
-    await settings.getByRole('button', { name: '保存并连接' }).click()
-    await waitForConnected(page)
+    const { pairing } = await gateway.createPairing({ label: '生产工作台', role: 'owner', url: proxy.url })
+    await pairInSettings(page, pairing)
+    await settings.getByRole('button', { name: '关闭', exact: true }).click()
     await page.mouse.move(0, 0)
     const header = page.locator('.header-identity')
     const composer = page.locator('.composer-icon[aria-label="添加附件"]')
@@ -162,15 +161,12 @@ test('生产 Web 经同源反代连接、收发消息、传输附件并渲染云
     expect([...assets]).toContainEqual([expect.stringMatching(/^\/assets\/index-[\w-]+\.js$/u), 200])
     await page.getByRole('button', { name: 'Hachimi，设置与管理，未配置' }).click()
     const settings = page.getByRole('dialog', { name: '通用', exact: true })
-    await openManualConnection(settings)
-    const launcher = settings.locator('svg[data-pixel="launcher"] use')
-    await expect.poll(() => launcher.evaluate((sprite: SVGGraphicsElement) => sprite.getBBox().width)).toBeGreaterThan(0)
-    await expect(settings.getByLabel('网关地址')).toHaveValue('')
-    await settings.getByLabel('Bearer Token').fill(gateway.authToken)
+    await expectPairingOnly(settings)
+    const { pairing } = await gateway.createPairing({ label: '生产工作台', role: 'owner', url: proxy.url })
     const workbenchSocket = page.waitForEvent('websocket', (socket) => new URL(socket.url()).pathname === '/ws')
     await page.screenshot({ path: info.outputPath('same-origin-settings.png') })
-    await settings.getByRole('button', { name: '保存并连接' }).click()
-    await waitForConnected(page)
+    const { bearerToken } = await pairInSettings(page, pairing)
+    await settings.getByRole('button', { name: '关闭', exact: true }).click()
     expect(new URL((await workbenchSocket).url()).host).toBe(new URL(proxy.url).host)
 
     const bytes = Buffer.from('生产反代附件验证')
@@ -194,7 +190,7 @@ test('生产 Web 经同源反代连接、收发消息、传输附件并渲染云
     await page.getByRole('button', { name: '下载 proxy.txt' }).click()
     const response = await fileRequest
     expect(response.status()).toBe(200)
-    expect(await response.request().headerValue('authorization')).toBe('Bearer ' + gateway.authToken)
+    expect(await response.request().headerValue('authorization')).toBe('Bearer ' + bearerToken)
     const file = await download
     expect(file.suggestedFilename()).toBe('proxy.txt')
     expect(await readFile(await file.path())).toEqual(bytes)

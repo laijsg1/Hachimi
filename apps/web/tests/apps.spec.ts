@@ -5,13 +5,14 @@ import { appsUpstream, canary, projectedRead, projectedWrite, sampleKey } from '
 import { createIsolation, startIsolatedServer } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { appsGateway } from '../../../tools/hachimi-ctl/tests/support/apps-gateway.ts'
 import { assistantBubble, brokerCall, resolveBrokerApproval, sendChat } from './fixtures/broker-chat.ts'
-import { freePort, navigate, openDot } from './fixtures/isolated-gateway.ts'
+import { freePort, issuePairing, navigate, openDot, pairingOps } from './fixtures/isolated-gateway.ts'
 
 const assistantMarkdown = '![tracker](https://evil.example/pixel.png) ![other](//evil.example/raw.png) '
   + '![data](data:image/png;base64,AAAA) <IMG SRC="https://evil.example/html.png">\n\n'
   + '![ref][tracker-ref]\n\n[tracker-ref]: https://evil.example/reference.png'
 const test = base.extend<{ apps: {
-  url: string; provider: Awaited<ReturnType<typeof appsUpstream>>; lock: () => Promise<void>
+  url: string; createPairing: (body: Parameters<typeof issuePairing>[1]) => ReturnType<typeof issuePairing>;
+  provider: Awaited<ReturnType<typeof appsUpstream>>; lock: () => Promise<void>
 } }>({
   apps: async ({}, use, info) => {
     const port = await freePort()
@@ -31,12 +32,13 @@ const test = base.extend<{ apps: {
     ]
     await writeFile(scenarioPath, JSON.stringify({ steps: [], variants: variants.map((variant) => ({ channel: 'worker', ...variant })) }))
     const output: string[] = []
+    const ops = await pairingOps(port)
     const server = await startIsolatedServer(isolation, 'http://127.0.0.1:9', {
-      ...options, port, authToken: 'playwright-isolated-dot-token', onOutput: (chunk) => output.push(chunk),
+      ...options, port, ops, onOutput: (chunk) => output.push(chunk),
       fakeAgy: { scenarioPath, dumpPath: join(isolation.root, 'dump.json') },
     })
     try {
-      await use({ url: server.url, provider, lock: () => unlink(join(isolation.root, 'vault.keys.json')) })
+      await use({ url: server.url, createPairing: (body) => issuePairing(ops, body), provider, lock: () => unlink(join(isolation.root, 'vault.keys.json')) })
     } finally {
       await server.stop()
       await provider.close()
@@ -54,7 +56,7 @@ test('助手 Markdown 降级图片，两个视口均无图片元素及外链请�
     if (new URL(request.url()).hostname === 'evil.example') requested.push(request.url())
   })
   await page.route('https://evil.example/**', (route) => route.abort())
-  await openDot(page, apps.url)
+  await openDot(page, apps)
   await page.getByRole('textbox', { name: '任务' }).fill('track assistant image handling')
   await page.getByRole('button', { name: '发送' }).click()
   const thread = page.getByRole('list', { name: '消息' })
@@ -66,7 +68,7 @@ test('助手 Markdown 降级图片，两个视口均无图片元素及外链请�
 })
 
 test('配置远程 MCP 和 Composio，通过聊天执行读写、浏览器回调并解锁工具目录', async ({ page, context, apps }, info) => {
-  await openDot(page, apps.url)
+  await openDot(page, apps)
   await navigate(page, '应用')
   const panel = page.getByRole('dialog', { name: '应用' })
   const empty = panel.locator('[data-pixel="box"]')

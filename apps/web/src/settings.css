@@ -114,16 +114,8 @@
   background: var(--divider);
 }
 
-.settings-form-actions {
-  justify-content: end;
-}
-
 .settings-row > .dot-field {
   width: min(65%, 21rem);
-}
-
-.gateway-summary {
-  min-height: 78px;
 }
 
 .gateway-icon {
@@ -135,19 +127,6 @@
   border-radius: 50%;
   background: var(--secondary);
   color: var(--muted-foreground);
-}
-
-.gateway-detail {
-  display: grid;
-  flex: 1;
-  min-width: 0;
-  gap: 3px;
-}
-
-.gateway-detail > span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .settings-row dd, .settings-status {
@@ -198,8 +177,7 @@
   stroke-width: 1.65;
 }
 
-.drawer-content :is(.bg-secondary, .bg-primary):where([data-slot="button"]),
-.gateway-summary button {
+.drawer-content :is(.bg-secondary, .bg-primary):where([data-slot="button"]) {
   border: 1px solid var(--border);
 }
 
@@ -307,4 +285,39 @@
   }
 
   .dot-drawer :is(textarea, input:not([type="checkbox"])) { font-size: 16px; }
+}
+
+.agy-usage-bucket {
+  display: grid;
+  gap: 4px;
+  --agy-usage-fill: var(--dot-connected);
+}
+
+.agy-usage-bucket[data-level="low"] {
+  --agy-usage-fill: var(--dot-reconnecting);
+}
+
+.agy-usage-bucket[data-level="empty"] {
+  --agy-usage-fill: var(--destructive);
+}
+
+.agy-usage-bucket[data-level="empty"] .agy-usage-percent {
+  color: var(--destructive);
+}
+
+.agy-usage-track {
+  overflow: hidden;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--switch-track);
+}
+
+.agy-usage-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--agy-usage-fill);
+}
+
+.agy-usage-bucket[data-level="empty"] .agy-usage-fill {
+  min-width: 2px;
 }

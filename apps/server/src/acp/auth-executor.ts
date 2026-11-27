@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { RequestError } from '@agentclientprotocol/sdk'
-import type { agyAuthAccountStateSchema, AgyAuthAttempt, AgyAuthMode } from '@hachimi/protocol'
-import type { z } from 'zod'
+import { agyUsageBucketSchema, agyUsageGroupSchema, agyUsageResponseSchema, agyUsageTierSchema } from '@hachimi/protocol'
+import type { agyAuthAccountStateSchema, AgyAuthAttempt, AgyAuthMode, AgyUsageResponse, AgyUsageTier } from '@hachimi/protocol'
+import { z } from 'zod'
 import { connectAcpClient } from './acp-client.ts'
 import { scanAuthorizationUrl, validLoginCode } from './auth-code.ts'
 import { launchAcpProcess } from './process-launcher.ts'
@@ -16,10 +17,11 @@ export class AuthExecutorError extends Error {
   }
 }
 
-type Status = { state: z.infer<typeof agyAuthAccountStateSchema>; canLogout: boolean; version?: string }
+type Status = { state: z.infer<typeof agyAuthAccountStateSchema>; canLogout: boolean; version?: string; tier?: AgyUsageTier }
 export type AuthExecutorStatus = Status & { revision?: string; busy?: boolean; attempt?: AgyAuthAttempt }
 export type AuthExecutor = {
   status(principalId?: string, probeAccount?: boolean): Promise<AuthExecutorStatus>
+  usage(forceRefresh?: boolean): Promise<AgyUsageResponse>
   start(mode: AgyAuthMode, principalId: string): Promise<AgyAuthAttempt>
   complete(id: string, code: string, principalId: string): Promise<AgyAuthAttempt>
   cancel(id: string, principalId: string): Promise<void>
@@ -38,6 +40,27 @@ type Attempt = {
   draining?: Promise<void>
 }
 
+const usageTtlMs = 60_000
+const usageOutputLimit = 40 * 1024
+const usageBucket = z.object({
+  ...agyUsageBucketSchema.omit({ remainingFraction: true, resetTime: true }).shape,
+  remaining_fraction: agyUsageBucketSchema.shape.remainingFraction,
+  reset_time: agyUsageBucketSchema.shape.resetTime,
+}).transform(({ remaining_fraction, reset_time, ...bucket }) => ({
+  ...bucket, remainingFraction: remaining_fraction, resetTime: reset_time,
+}))
+const usageOutput = z.object({
+  status: z.literal('SUCCESS'),
+  command: z.object({
+    name: z.literal('usage'),
+    data: z.object({
+      ...agyUsageResponseSchema.pick({ description: true }).shape,
+      groups: z.array(z.object({ ...agyUsageGroupSchema.shape, buckets: z.array(usageBucket) })),
+    }),
+  }),
+})
+const sessionTier = z.object({ antigravity: z.object({ tier: agyUsageTierSchema.strip() }) })
+
 const oauthMethod = 'oauth-personal'
 const terminal = new Set(['succeeded', 'failed', 'cancelled', 'expired'])
 const unavailable: Status = { state: 'unavailable', canLogout: false }
@@ -53,13 +76,16 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
   let account: Status = { state: 'unknown', canLogout: false }
   let revision: string | undefined
   let probing: Promise<Status> | undefined
+  let authGeneration = 0
+  let cachedUsage: AgyUsageResponse | undefined
+  let pendingUsage: { controller: AbortController; result: Promise<AgyUsageResponse> } | undefined
   let loggingOut = false
   let closed = false
   const children = new Set<Child>()
 
-  function spawn(codeLogin = false) {
+  function spawn(args: readonly string[] = ['acp']) {
     if (closed) throw new AuthExecutorError(503, 'executor_unavailable')
-    const child = launchAcpProcess({ ...options, args: codeLogin ? ['acp', '--login'] : ['acp'], stderrLogPath: undefined }, true)
+    const child = launchAcpProcess({ ...options, args, stderrLogPath: undefined }, true)
     children.add(child)
     child.stdin.on('error', () => { void stop(child) })
     void child.closed.then(() => children.delete(child), () => children.delete(child))
@@ -72,6 +98,16 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
 
   function busy() {
     return Boolean(loggingOut || (attempt && (!terminal.has(attempt.value.phase) || attempt.draining)))
+  }
+
+  function invalidateUsage() {
+    authGeneration++
+    probing = undefined
+    cachedUsage = undefined
+    pendingUsage?.controller.abort(closed
+      ? new AuthExecutorError(503, 'executor_unavailable')
+      : new AuthExecutorError(409, 'auth_busy'))
+    pendingUsage = undefined
   }
 
   function snapshot(principalId?: string): AuthExecutorStatus {
@@ -88,7 +124,7 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
     entry.draining = stop(entry.child).then(() => {
       entry.value = { id: entry.value.id, mode: entry.value.mode, expiresAtMs: entry.value.expiresAtMs, phase, error }
       if (phase === 'succeeded') {
-        account = { ...account, state: 'signed_in' }
+        account = { ...account, state: 'signed_in', tier: undefined }
         revision = randomUUID()
       }
       terminalOwners.set(entry.value.id, entry.principalId)
@@ -132,7 +168,8 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
         const init = await client.initialize()
         result = { ...result, canLogout: Boolean(init.agentCapabilities?.auth?.logout), version: init.agentInfo?.version?.slice(0, 512) }
         try {
-          await client.probeSession(options.cwd)
+          const session = await client.probeSession(options.cwd)
+          result.tier = sessionTier.safeParse(session._meta).data?.antigravity.tier
           result.state = 'signed_in'
         } catch (error) {
           if (error instanceof RequestError && error.code === -32000 && /auth(?:entication)? required/iu.test(error.message)) result.state = 'signed_out'
@@ -142,6 +179,62 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
       if (error instanceof AuthExecutorError && error.code === 503) return unavailable
     }
     return result
+  }
+
+  async function probeAccount() {
+    const current = authGeneration
+    const pending: Promise<Status> = probing ??= probe().finally(() => {
+      if (probing === pending) probing = undefined
+    })
+    const result = await pending
+    if (!closed && !busy() && current === authGeneration) {
+      account = result
+      if (result.state !== 'signed_in' || result.tier?.id !== cachedUsage?.tier?.id) cachedUsage = undefined
+    }
+    return result
+  }
+
+  async function readUsage(signal: AbortSignal) {
+    const child = spawn(['-p', '/usage', '--output-format', 'json'])
+    const chunks: Buffer[] = []
+    let size = 0
+    const interrupted = Promise.withResolvers<never>()
+    const abort = () => interrupted.reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    const timer = setTimeout(() => interrupted.reject(new AuthExecutorError(504, 'usage_timeout')), operationMs).unref()
+    child.stdout.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > usageOutputLimit) interrupted.reject(new AuthExecutorError(502, 'invalid_agy_usage'))
+      else chunks.push(chunk)
+    })
+    child.stdin.end()
+    try {
+      const exit = await Promise.race([child.closed, interrupted.promise])
+      if (exit.error) throw new AuthExecutorError(503, 'executor_unavailable')
+      if (exit.code !== 0) throw new AuthExecutorError(502, 'agy_usage_failed')
+      try {
+        const output = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size))
+        return usageOutput.parse(JSON.parse(output)).command.data
+      } catch {
+        throw new AuthExecutorError(502, 'invalid_agy_usage')
+      }
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', abort)
+      await stop(child)
+    }
+  }
+
+  async function fetchUsage(signal: AbortSignal) {
+    const [status, usage] = await Promise.all([probeAccount(), readUsage(signal).then(
+      (value) => ({ value, error: undefined }),
+      (error: unknown) => ({ error, value: undefined }),
+    )])
+    signal.throwIfAborted()
+    if (closed || status.state === 'unavailable') throw new AuthExecutorError(503, 'executor_unavailable')
+    if (status.state === 'signed_out') throw new AuthExecutorError(409, 'agy_signed_out')
+    if (!usage.value) throw usage.error
+    return agyUsageResponseSchema.parse({ ...usage.value, tier: status.tier, fetchedAtMs: Date.now() })
   }
 
   async function browser(entry: Attempt) {
@@ -181,19 +274,30 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
   }
 
   return {
-    async status(principalId, probeAccount = true) {
+    async status(principalId, refreshAccount = true) {
       if (closed) return unavailable
-      if (probeAccount && !busy()) {
-        const current = revision
-        const pending = probing ??= probe().finally(() => { probing = undefined })
-        const result = await pending
-        if (!busy() && current === revision) account = result
-      }
+      if (refreshAccount && !busy()) await probeAccount()
       return snapshot(principalId)
+    },
+    async usage(forceRefresh = false) {
+      if (closed) throw new AuthExecutorError(503, 'executor_unavailable')
+      if (busy()) throw new AuthExecutorError(409, 'auth_busy')
+      if (pendingUsage) return pendingUsage.result
+      if (!forceRefresh && cachedUsage && Date.now() - cachedUsage.fetchedAtMs < usageTtlMs) return cachedUsage
+      const controller = new AbortController()
+      const result = fetchUsage(controller.signal).then((usage) => {
+        controller.signal.throwIfAborted()
+        return cachedUsage = usage
+      }).finally(() => {
+        if (pendingUsage?.controller === controller) pendingUsage = undefined
+      })
+      pendingUsage = { controller, result }
+      return result
     },
     async start(mode, principalId) {
       if (busy()) throw new AuthExecutorError(409, 'auth_busy')
-      const child = spawn(mode === 'code')
+      const child = spawn(mode === 'code' ? ['acp', '--login'] : ['acp'])
+      invalidateUsage()
       const entry: Attempt = {
         value: { id: randomUUID(), mode, phase: 'starting', expiresAtMs: Date.now() + loginMs },
         principalId, child, ready: Promise.withResolvers<void>(),
@@ -224,6 +328,7 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
     async logout() {
       if (busy()) throw new AuthExecutorError(409, 'auth_busy')
       loggingOut = true
+      invalidateUsage()
       try {
         await withAcp(async (client) => {
           const init = await client.initialize()
@@ -242,6 +347,7 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
     },
     async close() {
       closed = true
+      invalidateUsage()
       if (attempt) await finish(attempt, 'cancelled')
       await Promise.all([...children].map(stop))
     },

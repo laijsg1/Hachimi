@@ -117,6 +117,9 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (rawPath !== pathname) throw new RequestError(400, '路径无效')
   if (method === 'GET' && pathname === '/health') return sendJson(response, 200, serverHealth())
   if (!isApi(pathname)) return missing(response)
+  if (principal && method === 'GET' && pathname === '/api/agy/usage') {
+    return sendJson(response, 200, await gateway.agyAuth.usage(principal, url.searchParams.get('refresh') === '1'))
+  }
   if (principal && pathname.startsWith('/api/agy/auth/')) return agyAuthRoute(request, response, pathname, gateway.agyAuth, principal)
   if (principal && method === 'GET' && pathname === '/api/devices') return sendJson(response, 200, gateway.pairing.list(principal))
   const device = /^\/api\/devices\/([^/]+)$/u.exec(pathname)

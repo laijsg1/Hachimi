@@ -7,7 +7,7 @@ import { openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/5E8AAAAASUVORK5CYII=', 'base64')
 
 test('上传图片与文本，预览和移除，纯附件发送后鉴权下载', async ({ page, gateway }, info) => {
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
   const attach = page.getByRole('button', { name: '添加附件' })
   const pickerEvent = page.waitForEvent('filechooser')
   await attach.click()
@@ -70,7 +70,7 @@ test.describe('助手生成的报告', () => {
   test.use({ scenario: 'browser-timeline' })
 
   test('点击助手正文中的封存链接，以 Bearer 鉴权下载真实报告字节', async ({ page, gateway }, info) => {
-    await openDot(page, gateway.url)
+    await openDot(page, gateway)
     const expected = Buffer.from('# 调研报告\n\n- 已核对两份资料。\n')
     const thread = page.getByRole('list', { name: '消息' })
     await page.getByRole('textbox', { name: '任务' }).fill('生成调研报告')
@@ -110,7 +110,7 @@ test.describe('助手生成的报告', () => {
 })
 
 test('拒绝非法文件与超限附件，保留原有草稿和有效附件', async ({ page, gateway }, info) => {
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
   const composer = page.getByRole('textbox', { name: '任务' })
   const draft = '保留这条草稿'
   await composer.fill(draft)

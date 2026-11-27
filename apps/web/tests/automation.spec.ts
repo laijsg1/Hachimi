@@ -6,7 +6,7 @@ test.use({ scenario: 'automation-workbench' })
 test.describe.configure({ timeout: 60_000 })
 
 test('创建、编辑、试跑、暂停、恢复与删除例程，并显示运维禁用的巡检', async ({ page, gateway }, info) => {
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
   await navigate(page, '自动化')
   const drawer = page.getByRole('dialog', { name: '自动化' })
   await drawer.getByRole('tab', { name: '自动化例程' }).click()
@@ -104,7 +104,7 @@ test.describe('运维启用 Heartbeat', () => {
   test.use({ heartbeat: { intervalMs: 150 } })
 
   test('显示运行、用户关闭和熔断，熔断后禁止从 UI 恢复', async ({ page, gateway }, info) => {
-    await openDot(page, gateway.url)
+    await openDot(page, gateway)
     await navigate(page, '自动化')
     const drawer = page.getByRole('dialog', { name: '自动化' })
     await drawer.getByRole('tab', { name: 'Heartbeat 巡检' }).click()

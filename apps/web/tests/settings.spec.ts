@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises'
 import { expect } from '@playwright/test'
 import { memoryStateSchema, wsFrameV2Schema } from '@hachimi/protocol'
-import { navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
+import { expectPairingOnly, navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 test('记忆支持实时更新，以及保留草稿的 409 恢复', async ({ page, context, gateway }, info) => {
   let holdMemory = false
@@ -15,7 +15,7 @@ test('记忆支持实时更新，以及保留草稿的 409 恢复', async ({ pag
       socket.send(message)
     })
   })
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
   await navigate(page, '记忆')
   const dialog = page.getByRole('dialog', { name: '记忆', exact: true })
   const soul = dialog.getByRole('textbox', { name: 'SOUL.md 内容' })
@@ -73,7 +73,7 @@ test('记忆支持实时更新，以及保留草稿的 409 恢复', async ({ pag
 
 test('浅色、深色和跟随系统生效、持久化并达到文本对比度', async ({ page, gateway }, info) => {
   await page.emulateMedia({ colorScheme: 'dark' })
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
   await expect(page.getByRole('button', { name: '云电脑', exact: true })).toHaveCount(0)
   const html = page.locator('html')
   await expect(html).toHaveAttribute('data-theme', 'dark')
@@ -89,7 +89,8 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
   const dialog = page.getByRole('dialog')
   const sections = dialog.getByRole('navigation', { name: '管理分类' })
   const general = sections.getByRole('button', { name: '通用' })
-  await expect(dialog.locator('[data-pixel="launcher"]')).toBeVisible()
+  await expectPairingOnly(dialog)
+  await expect(dialog.getByRole('region', { name: '远程配对' }).getByRole('button', { name: '取消配对' })).toBeVisible()
   await expect(general).toHaveAttribute('aria-current', 'page')
   await expect(dialog.getByRole('region', { name: '外观' })).toBeVisible()
   await expect.poll(() => dialog.boundingBox()).toMatchObject(mobile
@@ -165,7 +166,7 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
 })
 
 test('模型与思考档位只在协商后显示，且更新由网关持久化', async ({ page, gateway }) => {
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
   const model = page.getByRole('button', { name: '模型', exact: true })
   const thought = page.getByRole('button', { name: '思考档位', exact: true })
   await expect(model).toHaveCount(0)

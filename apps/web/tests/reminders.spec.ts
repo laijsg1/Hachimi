@@ -13,7 +13,7 @@ test('在自动化中创建提醒并立即在对话接收 WS 通知', async ({ p
       if (parsed.success) frames.push(parsed.data)
     })
   })
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
   await navigate(page, '自动化')
   const dialog = page.getByRole('dialog', { name: '自动化' })
   await expect(dialog.getByText('还没有定时提醒')).toBeVisible()

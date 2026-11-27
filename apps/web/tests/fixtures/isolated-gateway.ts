@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test as base } from '@playwright/test'
 import type { Locator, Page, TestInfo } from '@playwright/test'
-import { pairingCreateResponseSchema, pairingOriginSchema } from '@hachimi/protocol'
+import { pairingCreateResponseSchema, pairingOriginSchema, pairingRedeemResponseSchema } from '@hachimi/protocol'
 import type { LocalGatewayInfo } from '../../src/framework/native/desktop-runtime.ts'
 import type { IsolatedServerOptions } from '../../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { createIsolation, startIsolatedServer } from '../../../../tools/hachimi-ctl/src/isolated-process.ts'
@@ -20,7 +20,6 @@ type GatewayOptions = {
   desktopBrowser: boolean
   workerSlots: number
   heartbeat?: IsolatedServerOptions['heartbeat']
-  opsPort?: number
   localMode: boolean
   allowLan: boolean
   agyAuthState?: NonNullable<IsolatedServerOptions['auth']>['state']
@@ -28,7 +27,8 @@ type GatewayOptions = {
   agyAuthDir?: string
 }
 
-const legacyToken = 'playwright-isolated-dot-token'
+type Ops = NonNullable<IsolatedServerOptions['ops']>
+type PairingInput = { label: string; role?: 'owner' | 'device'; url?: string }
 
 export async function freePort() {
   const listener = createServer().listen(0, '127.0.0.1')
@@ -39,6 +39,23 @@ export async function freePort() {
   await closed
   if (!address || typeof address === 'string') throw new Error('测试端口不可用')
   return address.port
+}
+
+export async function pairingOps(gatewayPort: number): Promise<Ops> {
+  return {
+    port: await freePort(),
+    token: 'playwright-isolated-ops-token',
+    publicOrigin: 'http://127.0.0.1:' + gatewayPort,
+  }
+}
+
+export async function issuePairing(ops: Ops, body: PairingInput) {
+  const response = await fetch('http://127.0.0.1:' + ops.port + '/api/pairing/create', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + ops.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
+  })
+  expect(response.status).toBe(201)
+  return pairingCreateResponseSchema.parse(await response.json())
 }
 
 function lanOrigin(port: number) {
@@ -53,7 +70,6 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
     '../../../../tools/hachimi-ctl/fixtures/' + options.scenario + '.json', import.meta.url,
   ))
   const dumpPath = join(isolation.root, 'fake-agy.json')
-  const opsToken = 'playwright-isolated-ops-token'
   let server: Server | undefined
   let screen: Awaited<ReturnType<typeof startRfbScreen>> | undefined
   let browserMcp: Awaited<ReturnType<typeof startPlaywrightMcpFixture>> | undefined
@@ -68,7 +84,7 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
   function start(port?: number) {
     const { localMode, workerSlots, heartbeat, agyAuthState, agyAuthModes, agyAuthDir } = options
     return startIsolatedServer(isolation, 'http://127.0.0.1:9000', {
-      authToken: localMode ? undefined : legacyToken, port, vncPort: screen?.port, desktopMcpUrl: browserMcp?.url, workerSlots, heartbeat,
+      port, vncPort: screen?.port, desktopMcpUrl: browserMcp?.url, workerSlots, heartbeat,
       fakeAgy: { scenarioPath, dumpPath }, localMode, allowLan, ops,
       auth: agyAuthState || agyAuthModes || agyAuthDir ? {
         directory: agyAuthDir ?? join(isolation.root, 'agy-auth'), state: agyAuthState, modes: agyAuthModes,
@@ -99,9 +115,9 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
         onCall({ name }) { if (name === 'browser_click') screen?.paint(submittedPixel) },
       })
       let port: number | undefined
-      if (options.opsPort !== undefined) {
+      if (!options.localMode) {
         port = await freePort()
-        ops = { port: options.opsPort || await freePort(), token: opsToken, publicOrigin: 'http://127.0.0.1:' + port }
+        ops = await pairingOps(port)
       }
       server = await start(port)
     },
@@ -138,11 +154,9 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
       }
     },
     stopLocalGateway: stop,
-    async createPairing(body: { label: string; role?: 'owner' | 'device' }) {
+    async createPairing(body: PairingInput) {
       if (!ops) throw new Error('测试网关未配置运维监听器')
-      const response = await request('http://127.0.0.1:' + ops.port, opsToken, 'pairing/create', { method: 'POST', body })
-      expect(response.status).toBe(201)
-      return pairingCreateResponseSchema.parse(await response.json())
+      return issuePairing(ops, body)
     },
     async waitForGate(name: string, timeout?: number) {
       const path = join(isolation.gateDir, name + '.reached')
@@ -180,30 +194,40 @@ export const test = base.extend<GatewayOptions & { gateway: Gateway }>({
   desktopBrowser: [false, { option: true }],
   workerSlots: [1, { option: true }],
   heartbeat: [undefined, { option: true }],
-  opsPort: [undefined, { option: true }],
   localMode: [false, { option: true }],
   allowLan: [false, { option: true }],
   agyAuthState: [undefined, { option: true }],
   agyAuthModes: [undefined, { option: true }],
   agyAuthDir: [undefined, { option: true }],
-  gateway: async ({ scenario, desktopEnabled, desktopBrowser, workerSlots, heartbeat, opsPort, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info) => {
-    await withIsolatedGateway({ scenario, desktopEnabled, desktopBrowser, workerSlots, heartbeat, opsPort, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info)
+  gateway: async ({ scenario, desktopEnabled, desktopBrowser, workerSlots, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info) => {
+    await withIsolatedGateway({ scenario, desktopEnabled, desktopBrowser, workerSlots, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info)
   },
 })
 
-export async function openManualConnection(settings: Locator) {
-  await settings.getByText('高级：手动输入地址与密钥', { exact: true }).click()
+export async function expectPairingOnly(settings: Locator) {
+  await expect(settings.getByText('高级：手动输入地址与密钥', { exact: true })).toHaveCount(0)
+  await expect(settings.getByLabel('网关地址', { exact: true })).toHaveCount(0)
+  await expect(settings.getByLabel('Bearer Token', { exact: true })).toHaveCount(0)
 }
 
-export async function openDot(page: Page, gatewayUrl: string) {
-  await page.goto('/')
-  await page.getByRole('button', { name: 'Hachimi，设置与管理，未配置' }).click()
+export async function pairInSettings(page: Page, pairing: string) {
   const settings = page.getByRole('dialog', { name: '通用', exact: true })
-  await openManualConnection(settings)
-  await settings.getByLabel('网关地址').fill(gatewayUrl)
-  await settings.getByLabel('Bearer Token').fill(legacyToken)
-  await settings.getByRole('button', { name: '保存并连接' }).click()
+  await expectPairingOnly(settings)
+  await settings.getByRole('textbox', { name: '配对码', exact: true }).fill(pairing)
+  const redeem = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/pairing/redeem' && response.request().method() === 'POST')
+  await settings.getByRole('button', { name: '确认配对' }).click()
+  const credentials = pairingRedeemResponseSchema.parse(await (await redeem).json())
   await waitForConnected(page)
+  return credentials
+}
+
+export async function openDot(page: Page, gateway: Pick<Gateway, 'createPairing'>) {
+  const { pairing } = await gateway.createPairing({ label: 'Hachimi', role: 'owner' })
+  await page.goto('/')
+  await page.getByRole('button', { name: '配对连接', exact: true }).click()
+  await pairInSettings(page, pairing)
+  await page.getByRole('dialog', { name: '通用', exact: true }).getByRole('button', { name: '关闭', exact: true }).click()
 }
 
 export function waitForConnected(page: Page) {

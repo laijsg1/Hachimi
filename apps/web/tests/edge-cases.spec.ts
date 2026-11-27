@@ -10,7 +10,7 @@ import { assistantBubble, sendChat } from './fixtures/broker-chat.ts'
 import { navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 import type { Gateway } from './fixtures/isolated-gateway.ts'
 
-test.use({ scenario: 'edge-cases', workerSlots: 2, opsPort: 0, reducedMotion: 'reduce' })
+test.use({ scenario: 'edge-cases', workerSlots: 2, reducedMotion: 'reduce' })
 test.describe.configure({ mode: 'parallel' })
 
 const thread = (page: Page) => page.getByRole('list', { name: '消息' })
@@ -50,7 +50,7 @@ async function openUserMemory(page: Page) {
 }
 
 test('01 / 02 / 06：双槽停止与插话隔离，排队任务冻结记忆版本', async ({ page, context, gateway }, info) => {
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
 
   await test.step('01 停止甲，乙与丙各完成一次', async () => {
     await sendChat(page, '任务甲')
@@ -307,7 +307,7 @@ test('03 / 08：离线幂等补拉，普通设备在线撤销与重新配对', a
 })
 
 test('04 / 05：三份纯附件鉴权下载，同名周报跨回合封存', async ({ page, gateway }, info) => {
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
 
   await test.step('04 附件上限、空正文发送与重载下载', async () => {
     const files = [
@@ -385,7 +385,7 @@ test('07：关闭最后一个客户端后照常触发，暂停错过下个槽位
     }
   })
   const socket = page.waitForEvent('websocket', socketPath)
-  await openDot(page, gateway.url)
+  await openDot(page, gateway)
   await navigate(page, '自动化')
   const automation = dialog(page, '自动化')
   await automation.getByRole('tab', { name: '自动化例程' }).click()
