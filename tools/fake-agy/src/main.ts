@@ -39,6 +39,9 @@ async function requireWorkbenchProfile() {
   if (!/^name: hachimi-workbench\r?$/mu.test(metadata) || !/^commandExecutionPolicy: "sandbox"\r?$/mu.test(metadata)) {
     throw new Error('Expected the sandboxed hachimi-workbench profile')
   }
+  const tools = /^tools:[^\r\n]*(?:\r?\n(?:[ \t]+|- )[^\r\n]*)*/mu.exec(metadata)?.[0] ?? ''
+  const invalidTool = /\b(list_directory|view_file|write_to_file|replace_file_content)\b/u.exec(tools)?.[0]
+  if (invalidTool) throw new Error('Unsupported hachimi-workbench tool: ' + invalidTool)
   const settings = z.object({ toolPermission: z.literal('proceed-in-sandbox') })
   if (!settings.safeParse(JSON.parse(await readFile(join(home, '.gemini/antigravity-cli/settings.json'), 'utf8'))).success) {
     throw new Error('Expected proceed-in-sandbox tool permission')

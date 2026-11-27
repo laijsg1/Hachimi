@@ -8,14 +8,11 @@ inheritMcp: false
 inheritCustomizations: false
 commandExecutionPolicy: "sandbox"
 tools:
-  - view_file
   - read_file
-  - list_directory
+  - list_dir
   - grep_search
   - find_by_name
-  - write_to_file
   - write_file
-  - replace_file_content
   - edit_file
   - run_command
   - search_web

@@ -74,19 +74,25 @@ describe('ACP v1 over isolated stdio', () => {
   })
 
   it.each([
-    { profile: undefined, policy: 'proceed-in-sandbox', code: 1 },
-    { profile: 'off', policy: 'proceed-in-sandbox', code: 1 },
-    { profile: 'sandbox', policy: undefined, code: 1 },
-    { profile: 'sandbox', policy: 'ask', code: 1 },
-    { profile: 'sandbox', policy: 'proceed-in-sandbox', code: 0 },
-  ])('checks the on-disk profile ($profile) and tool policy ($policy) when required', async ({ profile, policy, code }) => {
+    { profile: undefined, policy: 'proceed-in-sandbox', tools: [], code: 1 },
+    { profile: 'off', policy: 'proceed-in-sandbox', tools: [], code: 1 },
+    { profile: 'sandbox', policy: undefined, tools: [], code: 1 },
+    { profile: 'sandbox', policy: 'ask', tools: [], code: 1 },
+    { profile: 'sandbox', policy: 'proceed-in-sandbox', tools: ['list_dir'], code: 0 },
+    { profile: 'sandbox', policy: 'proceed-in-sandbox', tools: ['list_directory'], code: 1 },
+    { profile: 'sandbox', policy: 'proceed-in-sandbox', tools: ['read_file', 'view_file'], code: 1 },
+    { profile: 'sandbox', policy: 'proceed-in-sandbox', tools: ['write_file', 'write_to_file'], code: 1 },
+    { profile: 'sandbox', policy: 'proceed-in-sandbox', tools: ['edit_file', 'replace_file_content'], code: 1 },
+  ])('checks the on-disk profile ($profile), policy ($policy) and tools ($tools) when required', async ({ profile, policy, tools, code }) => {
     const home = isolation.environment.HOME
     const agents = join(home, '.gemini/config/agents')
     const cli = join(home, '.gemini/antigravity-cli')
     await mkdir(agents, { recursive: true })
     await mkdir(cli, { recursive: true })
-    if (profile) await writeFile(join(agents, 'hachimi-workbench.md'),
-      '---\nname: hachimi-workbench\ncommandExecutionPolicy: "' + profile + '"\n---\n')
+    if (profile) await writeFile(join(agents, 'hachimi-workbench.md'), [
+      '---', 'name: hachimi-workbench', 'commandExecutionPolicy: "' + profile + '"',
+      'tools:', ...tools.map((tool) => '  - ' + tool), '---', '',
+    ].join('\n'))
     if (policy) await writeFile(join(cli, 'settings.json'), JSON.stringify({ toolPermission: policy }))
     child = launchAcpProcess({
       executable: isolation.executable, args: ['acp', '--sandbox', '--agent', 'hachimi-workbench'],

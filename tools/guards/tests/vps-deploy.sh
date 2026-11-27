@@ -77,8 +77,8 @@ grep -Fxq 'commandExecutionPolicy: "sandbox"' deploy/hachimi-workbench.md
 grep -Fxq 'excludeDefaultComponents: true' deploy/hachimi-workbench.md
 grep -Fxq 'inheritMcp: false' deploy/hachimi-workbench.md
 grep -Fxq 'inheritCustomizations: false' deploy/hachimi-workbench.md
-diff -u <(printf '  - %s\n' view_file read_file list_directory grep_search find_by_name write_to_file write_file replace_file_content edit_file run_command search_web read_url_content) \
-    <(sed -n '/^tools:$/,/^---$/{ /^  - /p; }' deploy/hachimi-workbench.md)
+diff -u <(printf '%s\n' tools:; printf '  - %s\n' read_file list_dir grep_search find_by_name write_file edit_file run_command search_web read_url_content) \
+    <(sed -n '/^tools:/,/^---$/{ /^---$/d; p; }' deploy/hachimi-workbench.md)
 grep -Fxq 'install -m 0644 "$directory/hachimi-workbench.md" /etc/hachimi/agent/profiles/hachimi-workbench.md' deploy/setup-agy-sandbox.sh
 grep -Fxq "await symlink('/etc/hachimi/agent/profiles/hachimi-workbench.md', profile)" deploy/setup-agy-sandbox.sh
 grep -Fxq 'bash /opt/hachimi/deploy/setup-agy-sandbox.sh' deploy/setup-vps.sh
