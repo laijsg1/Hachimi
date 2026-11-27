@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { launchSocketExecutor } from './executor-socket.ts'
+import { scopedWorkerInput } from './scoped-executor.ts'
 import { openWorkerLifetime } from './worker-lifetime.ts'
 
-const baseEnvKeys = ['PATH', 'HOME', 'LANG'] as const
+const baseEnvKeys = ['PATH', 'HOME', 'LANG', 'FAKE_AGY_AUTH_DIR', 'FAKE_AGY_AUTH_STATE', 'FAKE_AGY_AUTH_DELAY_MS', 'FAKE_AGY_LOGIN_FRAGMENTED'] as const
 export const agyAcpArgs = ['acp', '--sandbox'] as const
 
 export type LaunchOptions = {
@@ -19,6 +20,7 @@ export type LaunchOptions = {
   fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir: string; toolBudget?: string; wireLog?: string }
   stderrLogPath?: string
   executorSocket?: string
+  localScope?: { brokerPort?: number }
 }
 
 function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
@@ -112,6 +114,7 @@ function captureProcess(
   return {
     stdin,
     stdout,
+    stderr,
     closed: closed.promise,
     async stop() {
       if (!stopping && !reported) {
@@ -158,7 +161,12 @@ export async function launchManagedAcpProcess(
         else resolve()
       })
     })
-    return launched
+    const input = scopedWorkerInput(options.localScope ? options.cwd : undefined, options.localScope?.brokerPort)
+    input.on('error', () => { void launched.stop().catch(() => undefined) })
+    launched.stdin.on('error', () => input.destroy())
+    input.pipe(launched.stdin)
+    void launched.closed.then(() => input.destroy(), () => input.destroy())
+    return { ...launched, stdin: input }
   } catch (error) {
     await launched.stop()
     throw error

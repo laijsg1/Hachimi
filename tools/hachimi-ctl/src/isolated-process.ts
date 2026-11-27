@@ -50,6 +50,10 @@ export type IsolatedServerOptions = {
   serverEntry?: URL
   serverArgs?: string[]
   fakeToolBudget?: number
+  localMode?: boolean
+  allowLan?: boolean
+  ops?: { port: number; token: string; publicOrigin: string }
+  auth?: { directory: string; state?: 'signed_in' | 'signed_out'; socket?: string; modes?: string; workerSocket?: string; delayMs?: number }
 }
 
 export async function startIsolatedServer(
@@ -69,6 +73,20 @@ export async function startIsolatedServer(
       HACHIMI_PORT: String(options.port ?? 0),
       HACHIMI_DATABASE: isolation.database,
       HACHIMI_AGY: isolation.executable,
+      HACHIMI_LOCAL_MODE: options.localMode ? '1' : undefined,
+      HACHIMI_BIND_HOST: options.localMode && options.allowLan ? '0.0.0.0' : undefined,
+      HACHIMI_ALLOW_LAN: options.localMode && options.allowLan ? '1' : undefined,
+      HACHIMI_OPS_PORT: options.ops?.port.toString(),
+      HACHIMI_VAULT_OPS_TOKEN: options.ops?.token,
+      HACHIMI_PUBLIC_ORIGIN: options.ops?.publicOrigin,
+      HACHIMI_AUTH_EXECUTOR_SOCKET: options.auth?.socket,
+      HACHIMI_AGY_AUTH_MODES: options.auth?.modes,
+      HACHIMI_WORKBENCH_EXECUTOR_SOCKET: options.auth?.workerSocket,
+      HACHIMI_WORKBENCH_WORKER_VERIFIED: options.auth?.workerSocket ? 'true' : undefined,
+      FAKE_AGY_AUTH_DIR: options.auth?.directory,
+      FAKE_AGY_AUTH_STATE: options.auth ? options.auth.state ?? 'signed_out' : undefined,
+      FAKE_AGY_AUTH_DELAY_MS: options.auth?.delayMs?.toString(),
+      FAKE_AGY_LOGIN_FRAGMENTED: options.auth ? '1' : undefined,
       HACHIMI_AUTH_TOKEN: authToken,
       HACHIMI_MAX_WORKER_SLOTS: options.workerSlots?.toString(),
       HACHIMI_TEST_WORKER_MEMORY_BYTES: options.workerMemoryBytes?.toString(),
@@ -98,9 +116,12 @@ export async function startIsolatedServer(
   }
 
   const exited = new Promise<void>((resolve) => { child.once('close', () => resolve()) })
-  const stop = async (signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM') => {
-    if (child.exitCode === null && child.signalCode === null) child.kill(signal)
-    await exited
+  const stop = async (signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM', graceMs?: number) => {
+    if (child.exitCode !== null || child.signalCode !== null) return exited
+    child.kill(signal)
+    const deadline = graceMs === undefined ? undefined : setTimeout(() => child.kill('SIGKILL'), graceMs).unref()
+    try { await exited }
+    finally { clearTimeout(deadline) }
   }
 
   const lines = createInterface({ input: child.stdout })

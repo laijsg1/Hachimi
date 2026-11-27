@@ -15,7 +15,7 @@ export function sendJson(response: ServerResponse, status: number, value?: unkno
   response.end(value === undefined ? undefined : JSON.stringify(value))
 }
 
-export async function readJson<Value>(request: IncomingMessage, schema: ZodType<Value>) {
+export async function readJson<Value>(request: IncomingMessage, schema: ZodType<Value>, limit = 65536) {
   if (!/^application\/json(?:\s*;|$)/iu.test(request.headers['content-type'] ?? '')) {
     throw new RequestError(415, '请求内容必须为 JSON')
   }
@@ -24,7 +24,7 @@ export async function readJson<Value>(request: IncomingMessage, schema: ZodType<
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     if (!Buffer.isBuffer(chunk)) throw new RequestError(400, '请求体无效')
     size += chunk.length
-    if (size > 65536) throw new RequestError(413, '请求体过大')
+    if (size > limit) throw new RequestError(413, '请求体过大')
     chunks.push(chunk)
   }
   let value: unknown

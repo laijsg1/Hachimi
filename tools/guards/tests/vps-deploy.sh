@@ -2,7 +2,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../../.."
 
-for script in deploy/setup-vps.sh deploy/enable-tailscale.sh deploy/setup-broker-firewall.sh deploy/rotate-vault-key.sh deploy/backup-sqlite.sh deploy/backup-vault.sh deploy/restore-paired-backup.sh; do
+for script in deploy/pair-vps.sh deploy/setup-vps.sh deploy/enable-tailscale.sh deploy/setup-broker-firewall.sh deploy/rotate-vault-key.sh deploy/backup-sqlite.sh deploy/backup-vault.sh deploy/restore-paired-backup.sh; do
     bash -n "$script"
     test -x "$script"
 done
@@ -20,6 +20,12 @@ reject_setup() {
     local status=0
     parse_setup_args "$@" || status=$?
     test "$status" = 2
+}
+
+reject_match() {
+    local status=0
+    grep "$@" || status=$?
+    test "$status" = 1
 }
 
 expect_setup 'dot.example.com//' dot.example.com
@@ -107,7 +113,65 @@ grep -Fq 'systemctl kill --signal=SIGUSR2 "$kill_scope" hachimi-gw.service' depl
 grep -Fq 'syncParent(ciphertext)' deploy/vault-key-ops.mjs
 grep -Fq 'HACHIMI_BROKER_FIREWALL_STATE=/run/hachimi-broker-port' deploy/systemd/hachimi-gw.service
 grep -Fq 'backup_restore_pending = 1' deploy/backup-sqlite.sh
-if rg -q '18788|/mcp([[:space:]]|$)' deploy/Caddyfile deploy/Caddyfile.loopback; then exit 1; fi
+reject_match -Eq '18788|/mcp([[:space:]]|$)' deploy/Caddyfile deploy/Caddyfile.loopback
+grep -Fxq 'ListenStream=/run/hachimi-acp/auth.sock' deploy/systemd/hachimi-agent.socket
+grep -Fq 'deny /run/hachimi-acp/{worker,workbench,auth}.sock w,' deploy/hachimi-agy.apparmor
+grep -Fq -- '--exclude=ios/App/App/public' deploy/setup-vps.sh
+reject_match -Eq -- '--exclude=public([[:space:]]|$)' deploy/setup-vps.sh
+grep -Fq -- 'HACHIMI_AUTH_EXECUTOR_SOCKET /run/hachimi-acp/auth.sock' deploy/setup-vps.sh
+grep -Fq -- 'HACHIMI_OPS_PORT 18789' deploy/setup-vps.sh
+grep -Fxq 'systemctl stop hachimi-gw.service hachimi-agent.service hachimi-agent.socket' deploy/setup-vps.sh
+grep -Fxq 'systemctl restart hachimi-agent.socket' deploy/setup-vps.sh
+grep -Fxq 'systemctl restart hachimi-agent.service' deploy/setup-vps.sh
+reject_match -Eq '18789' deploy/Caddyfile deploy/Caddyfile.loopback
+
+check_pair_vps() (
+    source deploy/pair-vps.sh
+    sample_dir=$(mktemp -d)
+    trap 'rm -rf -- "$sample_dir"' EXIT
+    sample_env=$sample_dir/gateway.env
+    printf '%s' 'HACHIMI_OAUTH_REDIRECT_URI=https://paired.example.com/mcp-oauth/callback
+HACHIMI_VAULT_OPS_TOKEN="synthetic-ops-token"
+HACHIMI_AUTH_TOKEN=$(exit 99)' > "$sample_env"
+    backfill_gateway_setting "$sample_env" HACHIMI_OPS_PORT 18789
+    backfill_gateway_setting "$sample_env" HACHIMI_OPS_PORT 18789
+    test "$(grep -c '^HACHIMI_OPS_PORT=18789$' "$sample_env")" = 1
+    curl() {
+        test "$1 $2 $3" = '-q -K -' || return 1
+        [[ " $* " == *" --noproxy * --max-redirs 0 "* ]] || return 1
+        [[ "$*" != *synthetic-ops-token* ]] || return 1
+        test "${@: -1}" = 'http://127.0.0.1:18789/api/pairing/create' || return 1
+        test "$(cat)" = 'header = "Authorization: Bearer synthetic-ops-token"' || return 1
+        [[ "$*" == *"$expected_body"* ]] || return 1
+        printf '%s' '{"pairing":"hachimi-pair-v1:ZmFrZQ","expiresAtMs":1893456000000}'
+    }
+    qrencode() {
+        test "$*" = '-t ASCII' || return 1
+        test "$(cat)" = 'hachimi-pair-v1:ZmFrZQ' || return 1
+        printf '%s\n' 'synthetic QR'
+    }
+    expected_body='{"url":"https://paired.example.com","role":"device"}'
+    output=$(pair_vps "$sample_env")
+    [[ "$output" == $'hachimi-pair-v1:ZmFrZQ\nExpires (UTC): 2030-01-01T00:00:00.000Z'* ]]
+    [[ "$output" == *'synthetic QR' ]]
+    expected_body='{"url":"https://explicit.example.com","role":"owner"}'
+    pair_vps "$sample_env" --owner https://explicit.example.com >/dev/null
+    if pair_vps "$sample_env" http://example.com >/dev/null; then exit 1; fi
+    printf '%s\n' 'HACHIMI_VAULT_OPS_TOKEN=synthetic-ops-token' 'HACHIMI_DOMAIN=domain.example.com' > "$sample_env"
+    tailscale() { return 1; }
+    timeout() {
+        test "$*" = '5s tailscale status --json'
+        printf '{"Self":{"DNSName":"%s"}}\n' "$pair_dns"
+    }
+    pair_dns='host.tailnet.ts.net.'
+    expected_body='{"url":"https://host.tailnet.ts.net","role":"device"}'
+    pair_vps "$sample_env" >/dev/null
+    pair_dns=
+    expected_body='{"url":"https://domain.example.com","role":"device"}'
+    pair_vps "$sample_env" >/dev/null
+)
+check_pair_vps
+
 check_sqlite_backup() (
     sample_dir=$(mktemp -d)
     trap 'rm -rf -- "$sample_dir"' EXIT
@@ -123,7 +187,7 @@ check_sqlite_backup() (
     shopt -s dotglob nullglob
     backup_files=("$sample_dir/backups/"*)
     test "${#backup_files[@]}" = 1
-    if rg -a -q 'vault-only-ciphertext-sentinel' "$snapshot"; then exit 1; fi
+    reject_match -aEq 'vault-only-ciphertext-sentinel' "$snapshot"
 )
 check_paired_backup() (
     sample_dir=$(mktemp -d)
@@ -161,7 +225,7 @@ JS
     test "$(stat -c '%a' "$encrypted" 2>/dev/null || stat -f '%Lp' "$encrypted")" = 600
     test "$(find "$sqlite" "$vaults" -name '*keys*' | wc -l | tr -d ' ')" = 0
     test "$(find "$sqlite" -name '*.enc' | wc -l | tr -d ' ')" = 0
-    if rg -a -q 'synthetic-vault-canary|currentKeyId' "$snapshot"; then exit 1; fi
+    reject_match -aEq 'synthetic-vault-canary|currentKeyId' "$snapshot"
     if bash deploy/backup-vault.sh "$database" "$sqlite" "$sqlite" 2>/dev/null; then exit 1; fi
 
     sqlite3 -batch -bail "$database" "UPDATE kv_state SET value = 'after' WHERE key = 'data';

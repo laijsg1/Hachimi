@@ -3,8 +3,8 @@ import { addAbortListener } from 'node:events'
 import type { DesktopMode } from '@hachimi/protocol'
 
 export type AgentLease = { turnId: string; generation: number }
-type DeviceLease = { deviceId: string; expiresAt: number; disconnect?: () => void }
-type Ticket = { mode: DesktopMode; expiresAtMs: number; lease?: DeviceLease }
+type DeviceLease = { deviceId: string; principalId: string; expiresAt: number; disconnect?: () => void }
+type Ticket = { mode: DesktopMode; principalId: string; expiresAtMs: number; lease?: DeviceLease }
 
 const lifetimeMs = 60_000
 
@@ -49,23 +49,23 @@ export function createDesktopLease(target: ReturnType<typeof desktopTarget>, now
 
   return {
     target,
-    issue(deviceId: string, mode: DesktopMode) {
+    issue(deviceId: string, mode: DesktopMode, principalId = 'legacy') {
       expire()
       const issuedAt = now()
       for (const [key, value] of tickets) {
         if (value.expiresAtMs > issuedAt) break
         tickets.delete(key)
       }
-      if (mode === 'takeover' && (agent || (device && device.deviceId !== deviceId))) return
+      if (mode === 'takeover' && (agent || (device && (device.deviceId !== deviceId || device.principalId !== principalId)))) return
       const ticket = randomBytes(32).toString('base64url')
       const expiresAtMs = issuedAt + lifetimeMs
       let lease: DeviceLease | undefined
       if (mode === 'takeover') {
-        device ??= { deviceId, expiresAt: expiresAtMs }
+        device ??= { deviceId, principalId, expiresAt: expiresAtMs }
         lease = device
         if (!lease.disconnect) protect(lease)
       }
-      tickets.set(digest(ticket), { mode, expiresAtMs, lease })
+      tickets.set(digest(ticket), { mode, expiresAtMs, lease, principalId })
       return { ticket, expiresAtMs }
     },
     consume(ticket: string) {
@@ -74,11 +74,11 @@ export function createDesktopLease(target: ReturnType<typeof desktopTarget>, now
       const value = tickets.get(key)
       tickets.delete(key)
       if (!value || value.expiresAtMs <= now()) return
-      if (value.mode === 'view') return { mode: value.mode }
+      if (value.mode === 'view') return { mode: value.mode, principalId: value.principalId }
       const lease = value.lease
       if (!lease || lease !== device || lease.disconnect) return
       return {
-        mode: value.mode,
+        mode: value.mode, principalId: value.principalId,
         connect(disconnect: () => void) {
           if (device !== lease || lease.disconnect) return
           clearTimeout(expiry)
@@ -92,10 +92,14 @@ export function createDesktopLease(target: ReturnType<typeof desktopTarget>, now
         },
       }
     },
-    release(deviceId: string) {
+    revoke(principalId: string) {
+      for (const [key, ticket] of tickets) if (ticket.principalId === principalId) tickets.delete(key)
+      if (device?.principalId === principalId) clearDevice()
+    },
+    release(deviceId: string, principalId = 'legacy') {
       expire()
       if (!device) return true
-      if (device.deviceId !== deviceId) return false
+      if (device.deviceId !== deviceId || device.principalId !== principalId) return false
       clearDevice()
       return true
     },

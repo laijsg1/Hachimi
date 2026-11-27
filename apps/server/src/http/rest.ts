@@ -11,6 +11,8 @@ import { integer, readJson, RequestError, sendJson } from './json.ts'
 import { isVaultOps, vaultRoute } from './vault.ts'
 import { automationRoute, isAutomationPath } from './automation.ts'
 import { reminderRoute } from './reminders.ts'
+import { createPairingPath, localPairingRoute, redeemPairingRoute, redeemPath } from './pairing.ts'
+import { agyAuthRoute } from './agy-auth.ts'
 
 const newSession = z.strictObject({ title: z.string().trim().min(1).max(160).default('新会话') })
 const newMessage = z.strictObject({ localId: z.string().min(1).max(160), text: z.string().min(1).max(32768) })
@@ -85,6 +87,14 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   const { pathname } = url
   const { method } = request
   const rawPath = request.url?.split('?', 1)[0]
+  if (pathname === redeemPath || rawPath === redeemPath) {
+    if (pathname !== rawPath) return missing(response)
+    return redeemPairingRoute(request, response, gateway)
+  }
+  if (pathname === createPairingPath || rawPath === createPairingPath) {
+    if (pathname !== rawPath) return missing(response)
+    return localPairingRoute(request, response, gateway)
+  }
   if (method === 'GET' && rawPath === oauthCallbackPath && pathname === oauthCallbackPath) {
     return oauthCallback(request, response, gateway.apps)
   }
@@ -97,8 +107,9 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
       return sendJson(response, 204)
     }
   }
-  const authorized = isVaultOps(pathname, method) ? gateway.authorizeVaultOps(request.headers.authorization)
-    : gateway.auth.authenticate(request.headers.authorization)
+  const vaultOps = isVaultOps(pathname, method)
+  const principal = vaultOps ? null : gateway.auth.authenticate(request.headers.authorization)
+  const authorized = vaultOps ? gateway.authorizeVaultOps(request.headers.authorization) : principal
   if ((isApi(rawPath) || isApi(pathname)) && !authorized) {
     if (request.headers.expect) response.setHeader('connection', 'close')
     return authRequired(response)
@@ -106,17 +117,24 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (rawPath !== pathname) throw new RequestError(400, '路径无效')
   if (method === 'GET' && pathname === '/health') return sendJson(response, 200, serverHealth())
   if (!isApi(pathname)) return missing(response)
+  if (principal && pathname.startsWith('/api/agy/auth/')) return agyAuthRoute(request, response, pathname, gateway.agyAuth, principal)
+  if (principal && method === 'GET' && pathname === '/api/devices') return sendJson(response, 200, gateway.pairing.list(principal))
+  const device = /^\/api\/devices\/([^/]+)$/u.exec(pathname)
+  if (principal && method === 'DELETE' && device?.[1]) {
+    await gateway.pairing.revoke(principal, pathPart(device[1]))
+    return sendJson(response, 204)
+  }
   if (request.headers.expect === '100-continue' && !(method === 'POST' && pathname === '/api/attachments')) response.writeContinue()
 
   if (pathname.startsWith('/api/apps/')) return appsRoute(request, response, pathname, gateway.apps)
   if (pathname.startsWith('/api/vault/')) return vaultRoute(request, response, gateway, pathname)
   if (isWorkbenchPath(pathname)) return workbenchRoute(request, response, url, gateway)
   if (method === 'GET' && pathname === '/api/capabilities') return sendJson(response, 200, { desktopEnabled: Boolean(gateway.desktop) })
-  if (method === 'POST' && gateway.desktop) {
-    if (pathname === '/api/desktop/ticket') return desktopRoute(request, response, gateway.desktop, 'ticket')
-    if (pathname === '/api/desktop/release') return desktopRoute(request, response, gateway.desktop, 'release')
+  if (principal && method === 'POST' && gateway.desktop) {
+    if (pathname === '/api/desktop/ticket') return desktopRoute(request, response, gateway.desktop, 'ticket', principal, gateway.auth)
+    if (pathname === '/api/desktop/release') return desktopRoute(request, response, gateway.desktop, 'release', principal, gateway.auth)
   }
-  if (method === 'POST' && pathname === '/api/ws-ticket') return sendJson(response, 200, gateway.auth.issueTicket())
+  if (principal && method === 'POST' && pathname === '/api/ws-ticket') return sendJson(response, 200, gateway.auth.issueTicket(Date.now(), principal))
   if (isAutomationPath(pathname)) return automationRoute(request, response, pathname, gateway)
   if (pathname === '/api/reminders') return reminderRoute(request, response, gateway.reminders)
   const reminder = /^\/api\/reminders\/([^/]+)$/u.exec(pathname)
@@ -161,14 +179,14 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
     }
   }
 
-  if (method === 'POST' && pathname === '/api/push-tokens') {
+  if (principal && method === 'POST' && pathname === '/api/push-tokens') {
     const { token } = await readJson(request, pushToken)
-    gateway.registerPushToken(token)
+    if (!gateway.registerPushToken(token, principal)) return authRequired(response)
     return sendJson(response, 204)
   }
   const token = /^\/api\/push-tokens\/([^/]+)$/u.exec(pathname)
-  if (method === 'DELETE' && token?.[1]) {
-    gateway.deletePushToken(pathPart(token[1]))
+  if (principal && method === 'DELETE' && token?.[1]) {
+    gateway.deletePushToken(pathPart(token[1]), principal)
     return sendJson(response, 204)
   }
   return missing(response)

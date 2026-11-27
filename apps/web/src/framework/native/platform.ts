@@ -12,3 +12,8 @@ export function inCapacitor() {
 export function inTauri() {
   return platform.isTauri === true
 }
+
+export function pairingDeviceName(isDesktop: boolean) {
+  if (isDesktop) return 'Mac 桌面端'
+  return inCapacitor() || /\biPhone\b/u.test(globalThis.navigator?.userAgent ?? '') ? 'iPhone' : '浏览器'
+}

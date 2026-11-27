@@ -1,5 +1,6 @@
 import { AlarmClock, Brain, Grid2X2, LockKeyhole, Settings2 } from 'lucide-react'
 import { Drawer } from '../framework/components/Drawer.tsx'
+import type { useAgyAuth } from '../framework/sync/use-agy-auth.ts'
 import { useConversation } from '../framework/sync/use-conversation.ts'
 import { AppsCenter } from './AppsCenter.tsx'
 import { AutomationCenter } from './AutomationCenter.tsx'
@@ -17,8 +18,9 @@ const workbenchSections = [
 
 export type WorkbenchSection = (typeof workbenchSections)[number]['id']
 
-export function WorkbenchSettings({ section, onSelect, onClose }: {
+export function WorkbenchSettings({ section, agyAuth, onSelect, onClose }: {
   section: WorkbenchSection
+  agyAuth: ReturnType<typeof useAgyAuth>
   onSelect: (section: WorkbenchSection) => void
   onClose: () => void
 }) {
@@ -38,7 +40,7 @@ export function WorkbenchSettings({ section, onSelect, onClose }: {
 
   return (
     <Drawer title={title ?? '通用'} side="center" sidebar={navigation} contentKey={section} onClose={onClose}>
-      {section === 'settings' && <ConnectionSettings onClose={onClose} />}
+      {section === 'settings' && <ConnectionSettings onClose={onClose} agyAuth={agyAuth} />}
       {section === 'automation' && <AutomationCenter connection={preferences} connected={connected} sessionId={session?.id ?? null}
         routinesRevision={routinesRevision} heartbeatRevision={heartbeatRevision} />}
       {section === 'apps' && <AppsCenter connection={preferences} connected={connected} />}

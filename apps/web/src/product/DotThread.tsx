@@ -13,7 +13,14 @@ const suggestions = [
   { icon: BookOpen, label: '起草一份报告', draft: '帮我起草一份简明报告，主题是：' },
 ]
 
-export function DotWelcome({ onSuggestion }: { onSuggestion: (draft: string) => void }) {
+export function DotWelcome({ onSuggestion, authRevoked, agyLoginNeeded, agyUnavailable, onLogin, onPair }: {
+  onSuggestion: (draft: string) => void
+  authRevoked: boolean
+  agyLoginNeeded: boolean
+  agyUnavailable: boolean
+  onLogin: () => void
+  onPair: () => void
+}) {
   return (
     <section className="dot-welcome flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-5 text-center">
       <PixelArt name="window" scale={3} />
@@ -26,6 +33,17 @@ export function DotWelcome({ onSuggestion }: { onSuggestion: (draft: string) => 
           </Button>
         ))}
       </div>
+      {(authRevoked || agyLoginNeeded || agyUnavailable) && (
+        <div className="welcome-auth-card settings-group">
+          {authRevoked ? <>
+            <p className="text-muted-foreground">设备授权已失效，请重新配对</p>
+            <Button type="button" className="rounded-full" onClick={onPair}>重新配对</Button>
+          </> : agyLoginNeeded ? <>
+            <p className="text-muted-foreground">登录 Antigravity 后即可运行对话任务。</p>
+            <Button type="button" className="rounded-full" onClick={onLogin}>使用 Google 登录 Antigravity</Button>
+          </> : <p className="text-muted-foreground">当前设备未检测到 agy CLI，请在设置中查看状态。</p>}
+        </div>
+      )}
       <ol aria-label="消息" />
     </section>
   )

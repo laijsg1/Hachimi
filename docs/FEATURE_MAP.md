@@ -2,7 +2,11 @@
 
 | 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
 | --- | --- | --- | --- |
-| 连接网关 | 点击顶部中央的 Hachimi 胶囊，在「通用 → 连接网关」保存地址和 Bearer Token，已连接时点「编辑连接」 | 空地址使用当前站点。远程地址需要 HTTPS。本机原生壳的 Bearer 存在系统钥匙串 | [游标与 HTTPS 单测](../apps/web/tests/sync-cursor.test.ts)、[双视口隔离网关夹具](../apps/web/tests/fixtures/isolated-gateway.ts) |
+| Mac 本机模式与远程 VPS | 新安装的 Mac 客户端自动启动本机网关。在「通用 → 运行模式」切换「本机模式」或「远程 VPS」。本机卡片可查看 agy 路径、连接状态并重启服务。Web 和 iPhone 从「配对连接」进入远程配对 | 两个模式各用自己的网关和凭据。切回远程时恢复已保存的配对。本机连接随 Mac 客户端管理 | [双视口配对与登录](../apps/web/tests/pairing-auth.spec.ts)、[桌面运行时单测](../apps/web/tests/pairing-runtime.test.ts) |
+| 一次性配对与设备撤销 | 在 VPS 执行 `sudo /opt/hachimi/deploy/pair-vps.sh`，在「通用 → 远程配对」粘贴配对码，核对目标主机并确认。在「已配对设备」查看角色、当前设备和最近在线时间，按需撤销设备 | 配对码 5 分钟内可兑换一次。使用 `--owner` 签发主设备配对码后可管理登录和设备，普通设备可撤销自身。服务端撤销会断开该设备，客户端提示重新配对。「取消配对」从当前客户端移除保存的配对凭据 | [双视口配对与撤销恢复](../apps/web/tests/pairing-auth.spec.ts)、[隔离运维监听器与 WS 撤销](../tools/hachimi-ctl/tests/pairing-auth.test.ts)、[VPS 配对脚本](../deploy/pair-vps.sh) |
+| Mac 配对 iPhone 与移动设备 | 在 Mac「本机模式 → 配对 iPhone / 移动设备」打开「允许同 Wi‑Fi 下的 iPhone 连接」，或先配置代理到本机网关的 Tailscale HTTPS 服务。生成并复制配对码，在 iPhone 的「远程配对」粘贴 | 优先采用检测到的 Tailscale HTTPS 地址，否则采用已开启的局域网地址。iPhone 兑换后以普通设备身份连接 Mac 网关 | [双视口 Mac 生成和 iPhone 兑换](../apps/web/tests/pairing-auth.spec.ts)、[Tailscale 地址检测](../apps/desktop/src-tauri/src/network.rs) |
+| Antigravity 登录 | 在「通用 → Antigravity 登录」使用 Google 登录，或从欢迎页启动登录。支持浏览器时优先走浏览器。授权码模式可打开或复制授权链接，粘贴授权码或回调链接后完成登录 | 本机模式与远程 VPS 共用账号状态和操作。主设备可以登录、取消及二次确认退出，普通设备查看状态。执行槽忙时网关保护正在运行的任务 | [双视口登录、对话和退出](../apps/web/tests/pairing-auth.spec.ts)、[隔离认证与 Worker 生命周期](../tools/hachimi-ctl/tests/pairing-auth.test.ts) |
+| 手动连接网关 | 在远程设置展开「高级：手动输入地址与密钥」，保存网关地址和 Bearer Token。已用手动方式连接时可点「编辑连接」 | 空地址使用当前站点。公网地址需 HTTPS，配对支持受信的局域网 HTTP 地址。原生壳使用系统凭据存储 | [游标与地址单测](../apps/web/tests/sync-cursor.test.ts)、[双视口隔离网关夹具](../apps/web/tests/fixtures/isolated-gateway.ts) |
 | 单窗口长期对话 | 打开工作台即进入同一条对话，向上滚动后点「加载更早消息」，或在历史窗口点「返回最新」 | 刷新恢复同一条时间线。首屏一次读取 50 条，常驻消息和 DOM 最多 200 条。向上分页与断线补拉各自使用独立水位 | [双视口 10 万条历史](../apps/web/tests/history.spec.ts)、[游标单测](../apps/web/tests/sync-cursor.test.ts)、[重启恢复](../apps/web/tests/conversation.spec.ts) |
 | 提交对话与语音 | 点击建议、输入任务、从附件发送纯附件，或用「语音输入」追加草稿 | IME 候选确认保留草稿，Shift+Enter 换行。后台执行时可继续提交。语音不可用时隐藏按钮，离开前台、发送、取消或切换网关时停止语音 | [输入框](../apps/web/tests/composer.spec.ts)、[语音浏览器回归](../apps/web/tests/voice.spec.ts)、[语音控制器](../apps/web/tests/voice-controller.test.ts) |
 | 后台任务与定向控制 | 在顶部任务条观察状态与经过时间，通过胶囊「停止」「插话」或「查看全部 N 项」 | 无任务时零占位，有任务时首屏最多 5 个胶囊。每次操作给网关发送目标任务和代次，停止一个任务时兄弟任务保持运行 | [并发、停止与插话](../apps/web/tests/conversation.spec.ts) |
@@ -14,11 +18,11 @@
 | 模型与思考档位 | 从输入框上方选择模型和思考档位 | 协商后才显示网关实际提供的选项，保存后刷新仍生效 | [双视口配置协商](../apps/web/tests/settings.spec.ts)、[配置隔离 API](../tools/hachimi-ctl/tests/workbench-api.test.ts) |
 | 导航与外观 | 点击顶部中央的 Hachimi 胶囊打开管理面板。在「通用 → 外观」选择浅色、深色或跟随系统，桌面在弹窗左侧切换五个分类，手机在全高面板顶部分段切换 | 主题跨刷新保留，跟随系统即时响应变化。应用打开连接器管理，保险库打开登录凭据与固定 API 操作模板 | [双视口主题持久化与 4.5:1 对比度](../apps/web/tests/settings.spec.ts)、[聊天布局与管理面板截图](../apps/web/tests/chat-layout.spec.ts) |
 | Heartbeat 巡检 | 在工作区 `HEARTBEAT.md` 的 `## Active Tasks` 写入任务，按需开启网关开关 | 默认关闭。活动时段内、任务有效且存在会话时才调用执行器，通知要求 evaluator 明确给出布尔值 true。触发限流、认证失效或连续失败时暂停并生成告警 | [门控和熔断单测](../apps/server/tests/heartbeat.test.ts)及[隔离场景](../tools/hachimi-ctl/tests/proactive-push.test.ts) |
-| Mac 和 iPhone 原生壳 | 从 Xcode 安装 iOS App 或执行 Tauri 启动，在「连接网关」填写地址和 Bearer | 共用 Hachimi 工作台。iPhone 回前台或联网恢复立即重连，输入框响应原生键盘高度。Mac 窗口初始 `1280×800` | [验收指南](./ACCEPTANCE_GUIDE.md)、[iOS 权限说明](../apps/web/ios/App/App/Info.plist) |
+| Mac 和 iPhone 原生壳 | 从 Xcode 安装 iOS App 或执行 Tauri 启动，使用本机模式或远程配对入口 | 共用 Hachimi 工作台。iPhone 回前台或联网恢复立即重连，输入框响应原生键盘高度。Mac 窗口初始 `1280×800` | [验收指南](./ACCEPTANCE_GUIDE.md)、[iOS 权限说明](../apps/web/ios/App/App/Info.plist) |
 | 云电脑查看与接管 | 启用能力后从顶部打开「云电脑」，在桌面并排查看、在手机全高抽屉查看 | 默认折叠与只读。第二位控制者收到 409，交还或主动关窗立即释放控制。断线保护 60 秒 | [双视口 RFB 分栏与接管](../apps/web/tests/screen.spec.ts)、[真实 WS/TCP 场景](../tools/hachimi-ctl/tests/desktop.test.ts) |
 | 裸机部署与真实 agy 诊断 | 运行部署脚本，再运行 `sudo systemctl start hachimi-smoke.service`，或在已配置的执行器账号中运行 `pnpm smoke:agy` | `agy acp --sandbox` 协商 `accept-edits`。冒烟验证终端阻止读取外部合成标记、工作区可写、完成公开网页抓取及 Markdown 报告。脱敏 JSON 输出 `passed`，失败时附 `stage`、`errorCode` 和 `detail` | [部署和签收步骤](./ACCEPTANCE_GUIDE.md)及[执行器 socket 场景](../tools/hachimi-ctl/tests/executor-socket.test.ts) |
 
-开发时，Vite 将同源的 `/api` 和 `/ws` 默认代理到 `http://127.0.0.1:8787`。设置 `HACHIMI_GATEWAY_URL` 可覆盖代理目标。前端可从 `VITE_HACHIMI_SERVER_URL` 读取构建默认地址。真实 Bearer 通过连接设置输入。
+开发时，Vite 将同源的 `/api` 和 `/ws` 默认代理到 `http://127.0.0.1:8787`。设置 `HACHIMI_GATEWAY_URL` 可覆盖代理目标。前端可从 `VITE_HACHIMI_SERVER_URL` 读取构建默认地址。手动连接的 Bearer 通过高级设置输入。Playwright 默认使用端口 4173，可通过 `HACHIMI_E2E_PORT` 改用其他端口。
 
 Mac `1280×800` 和 iPhone `390×844` 回归共用 [隔离网关夹具](../apps/web/tests/fixtures/isolated-gateway.ts)。每个用例通过 `hachimi-ctl` 启动真实网关和 fake-agy，使用独立 SQLite 与闸门目录。首次运行先用 `pnpm setup:browsers` 准备 Chromium，再运行 `pnpm verify`。关键状态截图和可回放 trace 落在 Playwright 的 `test-results/`。历史压力回归用分页生成的合成数据，只生成请求涉及的消息；聊天布局用例向隔离网关的 bootstrap 响应注入固定对话和模型选项，核对气泡分组、悬停操作与输入栏尺寸。模型协商、消息投递和操作回执由对应的隔离网关用例覆盖。两个视口使用 Chromium，Safari 与安装版 iPhone 语音需要在对应设备单独签收。
 

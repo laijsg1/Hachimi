@@ -1,0 +1,242 @@
+import { devices, expect } from '@playwright/test'
+import type { BrowserContext, Locator, Page, TestInfo } from '@playwright/test'
+import { decodePairingBundle, deviceListResponseSchema } from '@hachimi/protocol'
+import type { LocalGatewayInfo, RemoteProfileSecret } from '../src/framework/native/desktop-runtime.ts'
+import { navigate, test, waitForConnected, withIsolatedGateway } from './fixtures/isolated-gateway.ts'
+import type { Gateway } from './fixtures/isolated-gateway.ts'
+
+const settings = (page: Page) => page.getByRole('dialog', { name: '通用', exact: true })
+const auth = (page: Page) => settings(page).getByRole('region', { name: 'Antigravity 登录' })
+const loginButton = '使用 Google 登录 Antigravity'
+const revokedNotice = '设备授权已失效，请重新配对'
+
+async function pair(page: Page, bundle: string, expectedName: string, label?: string) {
+  const dialog = settings(page)
+  await expect(dialog.locator('details')).not.toHaveAttribute('open')
+  await expect(dialog.getByLabel('网关地址')).toBeHidden()
+  await expect(dialog.getByLabel('Bearer Token')).toBeHidden()
+  const deviceName = dialog.getByRole('textbox', { name: '设备名称' })
+  await expect(deviceName).toHaveValue(expectedName)
+  if (label) await deviceName.fill(label)
+  await dialog.getByRole('textbox', { name: '配对码', exact: true }).fill(bundle)
+  await expect(dialog.getByText('目标主机：' + new URL(decodePairingBundle(bundle).url).host)).toBeVisible()
+  await dialog.getByRole('button', { name: '确认配对' }).click()
+  await waitForConnected(page)
+  await expect(dialog.getByRole('button', { name: '取消配对' })).toBeVisible()
+  await expect(dialog.locator('details')).not.toHaveAttribute('open')
+}
+
+async function checkSettingsAppearance(dialog: Locator, info: TestInfo, stage: string) {
+  for (const theme of ['light', 'dark'] as const) {
+    await dialog.getByRole('combobox', { name: '主题' }).selectOption(theme)
+    await expect(dialog.page().locator('html')).toHaveAttribute('data-theme', theme)
+    const results = await dialog.evaluate((element) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 1
+      const context = canvas.getContext('2d', { willReadFrequently: true })
+      if (!context) throw new Error('Canvas unavailable')
+
+      function luminance() {
+        if (!context) throw new Error('Canvas unavailable')
+        const pixels = context.getImageData(0, 0, 1, 1).data
+        const weights = [0.2126, 0.7152, 0.0722]
+        return Array.from(pixels.slice(0, 3)).reduce((sum, value, index) => {
+          const channel = value / 255
+          const linear = channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+          return sum + linear * weights[index]!
+        }, 0)
+      }
+
+      const boxes = [document.documentElement, element,
+        ...element.querySelectorAll('.drawer-content, .settings-group, .settings-row, .settings-mode-switch')]
+      const overflow = boxes.filter((box) => box.scrollWidth > box.clientWidth)
+        .map((box) => ({ className: box.className, width: box.scrollWidth - box.clientWidth }))
+      const text = '.settings-group-label, .settings-mode-switch button, .settings-badge, .settings-badge span, '
+        + '.settings-row :is(button, input, p, time, label, span, dt, dd), .settings-row[role="alert"], .settings-disclosure summary span'
+      const ratios = Array.from(element.querySelectorAll(text)).filter((item) => item.checkVisibility()
+        && !item.matches(':disabled, [type="checkbox"], [aria-hidden="true"]') && !item.closest('[aria-hidden="true"]')
+        && (item instanceof HTMLInputElement || Array.from(item.childNodes).some((node) => node.nodeType === 3 && node.textContent?.trim())))
+        .map((item) => {
+          const backgrounds: string[] = []
+          for (let node: Element | null = item; node; node = node.parentElement) {
+            backgrounds.unshift(getComputedStyle(node).backgroundColor)
+          }
+          context.clearRect(0, 0, 1, 1)
+          for (const color of backgrounds) {
+            context.fillStyle = color
+            context.fillRect(0, 0, 1, 1)
+          }
+          const background = luminance()
+          const placeholder = item instanceof HTMLInputElement && !item.value && item.placeholder
+          context.fillStyle = getComputedStyle(item, placeholder ? '::placeholder' : null).color
+          context.fillRect(0, 0, 1, 1)
+          const foreground = luminance()
+          return {
+            text: item.getAttribute('placeholder') ?? item.textContent?.trim() ?? '',
+            ratio: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05),
+          }
+        })
+      return { overflow, ratios }
+    })
+    await info.attach(stage + '-' + theme + '-contrast', { body: JSON.stringify(results, null, 2), contentType: 'application/json' })
+    expect(results.overflow).toEqual([])
+    expect(results.ratios.length).toBeGreaterThan(5)
+    expect(results.ratios.filter(({ ratio }) => ratio < 4.5)).toEqual([])
+  }
+}
+
+test.describe('远程配对与授权码登录', () => {
+  test.use({ opsPort: 0, agyAuthState: 'signed_out', agyAuthModes: 'code', scenario: 'workbench-ui', reducedMotion: 'reduce' })
+
+  test('只用 VPS 配对码连接，完成 Google 授权码登录、对话和退出', async ({ page, context, gateway }, info) => {
+    const invitation = await gateway.createPairing({ label: '远程 Hachimi', role: 'owner' })
+    const name = info.project.use.isMobile ? 'iPhone' : '浏览器'
+    await context.route('https://accounts.google.com/**', (route) => route.fulfill({ body: '测试 Google 授权页' }))
+    await page.goto('/')
+    await page.getByRole('button', { name: '配对连接', exact: true }).click()
+    await checkSettingsAppearance(settings(page), info, 'remote-pairing')
+    await pair(page, invitation.pairing, name)
+    await expect(settings(page).getByText('远程 Hachimi', { exact: true })).toBeVisible()
+    await settings(page).getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(page.getByRole('button', { name: '登录 Antigravity', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: loginButton, exact: true }).click()
+    await expect(auth(page).getByText('登录中', { exact: true })).toBeVisible()
+    const popup = context.waitForEvent('page')
+    await auth(page).getByRole('button', { name: '打开 Google 授权页' }).click()
+    const google = await popup
+    await expect(google).toHaveURL(/^https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?/u)
+    await google.close()
+    await expect(auth(page).getByRole('button', { name: '复制授权链接' })).toBeVisible()
+    await checkSettingsAppearance(settings(page), info, 'code-login')
+    await page.screenshot({ path: info.outputPath('code-login.png') })
+    await auth(page).getByRole('textbox', { name: '授权码或回调链接' }).fill('valid-code')
+    await auth(page).getByRole('button', { name: '完成登录' }).click()
+    await expect(auth(page).getByText('已登录', { exact: false })).toBeVisible()
+    await expect(auth(page).getByText('1.0.0', { exact: true })).toBeVisible()
+    const current = settings(page).getByRole('region', { name: '已配对设备' }).getByRole('listitem')
+    await expect(current).toContainText(name)
+    await expect(current).toContainText('当前设备')
+    await expect(current).toContainText('主设备')
+    await expect(current.locator('time')).toHaveAttribute('datetime', /T/u)
+    await settings(page).getByRole('button', { name: '关闭', exact: true }).click()
+    await page.getByRole('textbox', { name: '任务' }).fill('仅保留摘要')
+    await page.getByRole('button', { name: '发送', exact: true }).click()
+    await expect(page.getByRole('list', { name: '消息' }).getByText('改向后的摘要', { exact: true })).toBeVisible()
+    await navigate(page, '通用')
+    await auth(page).getByRole('button', { name: '退出登录' }).click()
+    await auth(page).getByRole('button', { name: '取消', exact: true }).click()
+    await expect(auth(page).getByText('已登录', { exact: false })).toBeVisible()
+    await auth(page).getByRole('button', { name: '退出登录' }).click()
+    await auth(page).getByRole('button', { name: '确认退出' }).click()
+    await expect(auth(page).getByText('未登录', { exact: true })).toBeVisible()
+    await page.screenshot({ path: info.outputPath('signed-out.png') })
+    await settings(page).getByRole('button', { name: '取消配对' }).click()
+    await expect(settings(page).getByRole('textbox', { name: '配对码', exact: true })).toHaveValue('')
+    await settings(page).getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(page.getByRole('button', { name: '配对连接', exact: true })).toBeVisible()
+  })
+})
+
+const localTest = test.extend<{ remoteGateway: Gateway }>({
+  remoteGateway: async ({}, use, info) => { await withIsolatedGateway({ opsPort: 0 }, use, info) },
+})
+
+async function attachDesktop(page: Page, gateway: Gateway) {
+  await page.exposeFunction('startTestLocalGateway', gateway.startLocalGateway)
+  await page.exposeFunction('stopTestLocalGateway', gateway.stopLocalGateway)
+  await page.addInitScript(() => {
+    const bridge = window as typeof window & {
+      startTestLocalGateway: (allowLan: boolean) => Promise<LocalGatewayInfo>
+      stopTestLocalGateway: () => Promise<void>
+    }
+    let local: LocalGatewayInfo | null = null
+    let profile: RemoteProfileSecret | null = null
+    window.__HACHIMI_DESKTOP_RUNTIME__ = {
+      isDesktop: true,
+      async startLocalGateway(allowLan) {
+        local = await bridge.startTestLocalGateway(allowLan)
+        return local
+      },
+      async stopLocalGateway() {
+        await bridge.stopTestLocalGateway()
+        local = null
+      },
+      async getLocalGatewayStatus() { return local },
+      async readRemoteProfile() { return profile },
+      async writeRemoteProfile(value) { profile = value },
+      async deleteRemoteProfile() { profile = null },
+      async openExternalUrl() {},
+    }
+  })
+}
+
+async function connectIPhone(peer: BrowserContext, bundle: string) {
+  const phone = await peer.newPage()
+  await phone.goto('/')
+  await phone.getByRole('button', { name: '配对连接', exact: true }).click()
+  await pair(phone, bundle, 'iPhone')
+  await expect(auth(phone).getByText('当前为普通配对设备，由主设备管理 Antigravity 登录。')).toBeVisible()
+  await expect(auth(phone).getByRole('button', { name: '退出登录' })).toHaveCount(0)
+}
+
+localTest.describe('本机登录、局域网配对与撤销', () => {
+  localTest.use({ localMode: true, allowLan: false, agyAuthState: 'signed_out', agyAuthModes: 'browser,code', reducedMotion: 'reduce' })
+
+  localTest('Mac 自动启动本机模式，为 iPhone 配对，并恢复被撤销的远程授权', async ({ page, browser, gateway, remoteGateway }, info) => {
+    await attachDesktop(page, gateway)
+    const invitation = await remoteGateway.createPairing({ label: '远程 Hachimi' })
+    await page.goto('/')
+    await waitForConnected(page)
+    await page.getByRole('button', { name: '登录 Antigravity', exact: true }).click()
+    const dialog = settings(page)
+    await expect(dialog.getByRole('button', { name: '本机模式' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(dialog.getByText('本机 Mac', { exact: true })).toBeVisible()
+    await expect(dialog.getByLabel('网关地址')).toHaveCount(0)
+    await expect(dialog.getByLabel('Bearer Token')).toHaveCount(0)
+    await expect(auth(page).getByRole('button', { name: '改用授权码登录' })).toBeVisible()
+    const login = page.waitForRequest((request) => request.url().endsWith('/agy/auth/login/start'))
+    await auth(page).getByRole('button', { name: loginButton }).click()
+    expect((await login).postDataJSON()).toEqual({ mode: 'browser' })
+    await expect(auth(page).getByText('请在浏览器中完成 Google 登录…')).toBeVisible()
+    await expect(auth(page).getByText('已登录', { exact: false })).toBeVisible()
+    await dialog.getByRole('switch', { name: '允许同 Wi‑Fi 下的 iPhone 连接' }).check()
+    await waitForConnected(page)
+    await expect(dialog.getByRole('switch', { name: '允许同 Wi‑Fi 下的 iPhone 连接' })).toBeChecked()
+    await dialog.getByRole('button', { name: '生成配对码' }).click()
+    const code = dialog.getByRole('textbox', { name: '移动设备配对码' })
+    await expect(code).toHaveValue(/^hachimi-pair-v1:/u)
+    const bundle = await code.inputValue()
+    await expect(dialog.getByText(decodePairingBundle(bundle).url, { exact: false })).toBeVisible()
+    await checkSettingsAppearance(dialog, info, 'local-pairing')
+    await page.screenshot({ path: info.outputPath('local-pairing.png') })
+
+    const peer = await browser.newContext({
+      baseURL: info.project.use.baseURL, viewport: { width: 390, height: 844 },
+      isMobile: true, hasTouch: true, userAgent: devices['iPhone 13'].userAgent,
+    })
+    try { await connectIPhone(peer, bundle) }
+    finally { await peer.close() }
+    await dialog.getByRole('button', { name: '关闭配对码' }).click()
+    await expect(code).toHaveCount(0)
+    const localDevice = dialog.getByRole('region', { name: '已配对设备' }).getByRole('listitem')
+    await expect(localDevice).toContainText('iPhone')
+    await expect(localDevice).toContainText('普通设备')
+    await localDevice.getByRole('button', { name: '撤销 iPhone' }).click()
+    await expect(localDevice).toHaveCount(0)
+    await dialog.getByRole('button', { name: '远程 VPS' }).click()
+    await expect(dialog.getByRole('button', { name: '远程 VPS' })).toHaveAttribute('aria-pressed', 'true')
+    await pair(page, invitation.pairing, 'Mac 桌面端', '书房 Mac')
+    const { devices: paired } = deviceListResponseSchema.parse(await (await remoteGateway.request('devices')).json())
+    const device = paired.find(({ name }) => name === '书房 Mac')
+    expect(device?.id).toBeTruthy()
+    expect((await remoteGateway.request('devices/' + device!.id, { method: 'DELETE' })).status).toBe(204)
+    await expect(dialog.getByRole('alert')).toHaveText(revokedNotice)
+    await checkSettingsAppearance(dialog, info, 'revoked-pairing')
+    await page.screenshot({ path: info.outputPath('revoked-pairing.png') })
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+    await page.locator('header').getByRole('button', { name: '重新配对', exact: true }).click()
+    const replacement = await remoteGateway.createPairing({ label: '远程 Hachimi' })
+    await pair(page, replacement.pairing, 'Mac 桌面端')
+    await expect(dialog.getByText(revokedNotice)).toHaveCount(0)
+  })
+})

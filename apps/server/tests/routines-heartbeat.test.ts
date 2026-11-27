@@ -98,11 +98,11 @@ it('migrates v6 data to v7 and preserves existing sessions and foreign key integ
       using db = openDatabase(path)
       const id = initializePrimary(db, at)
       removeRoutineSchema(db)
-      db.exec('PRAGMA user_version = 6')
+      db.exec('DROP INDEX push_tokens_device; ALTER TABLE push_tokens DROP COLUMN device_id; DROP TABLE pairing_codes; DROP TABLE device_tokens; PRAGMA user_version = 6')
       return id
     })()
     using db = openDatabase(path)
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(7)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(8)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     expect(initializePrimary(db, at + minute)).toBe(sessionId)
     expect(db.prepare('SELECT count(*) AS count FROM routines').get()?.count).toBe(0)

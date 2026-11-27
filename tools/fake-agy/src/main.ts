@@ -7,6 +7,7 @@ import { dumpPrompt, parsePrompt, readScenario, recordEffect } from './scenario.
 import { waitAtGate, waitForCancellation } from './gate.ts'
 import { incoming, resultStderr, send, sendError } from './wire.ts'
 import { mountMcp, promptMcp } from './mcp.ts'
+import { authSimulation, fakeAuthenticate, fakeAuthMethods, isSignedIn, runFakeLogin, setAuthState } from './auth.ts'
 import type { RpcId } from './wire.ts'
 
 const initializeParams = z.object({ protocolVersion: z.literal(1) })
@@ -30,15 +31,26 @@ const outcomeSchema = z.object({
 
 type PermissionResponse = z.infer<typeof outcomeSchema>
 
+let login = false
 try {
   if (process.argv[2] !== 'acp') throw new Error('Expected acp subcommand')
   if (process.argv.slice(3).some((arg) => /^--?mode(?:=|$)/u.test(arg))) {
     throw new Error('Error: flags provided but not defined: -mode')
   }
-  parseArgs({ args: process.argv.slice(3), options: { sandbox: { type: 'boolean' }, stdio: { type: 'boolean' } } })
+  const { values } = parseArgs({ args: process.argv.slice(3), options: {
+    sandbox: { type: 'boolean' }, stdio: { type: 'boolean' }, agent: { type: 'string' }, login: { type: 'boolean' },
+  } })
+  login = authSimulation && values.login === true
+  if (values.login && !login) throw new Error('Auth simulation disabled')
+  if (values.agent && values.agent !== 'hachimi-workbench') throw new Error('Unsupported agent')
 } catch (error) {
   process.stderr.write((error instanceof Error ? error.message : 'Invalid ACP command') + '\n')
   process.exit(1)
+}
+
+if (login) {
+  await isSignedIn()
+  process.exit(await runFakeLogin())
 }
 
 const scenario = await readScenario(process.env.FAKE_AGY_SCENARIO)
@@ -199,7 +211,8 @@ for await (const message of incoming()) {
     }
     initialized = true
     send({ id, result: {
-      protocolVersion: 1, agentCapabilities: {}, authMethods: [],
+      protocolVersion: 1, agentCapabilities: authSimulation ? { auth: { logout: {} } } : {},
+      authMethods: authSimulation ? fakeAuthMethods : [],
       agentInfo: { name: 'fake-agy', version: '1.0.0' },
     } })
     continue
@@ -210,7 +223,24 @@ for await (const message of incoming()) {
     continue
   }
 
+  if (authSimulation && method === 'authenticate') {
+    if (!z.strictObject({ methodId: z.literal('oauth-personal') }).safeParse(params).success) sendError(id, -32602, 'Invalid method')
+    else {
+      await fakeAuthenticate()
+      send({ id, result: {} })
+    }
+    continue
+  }
+  if (authSimulation && method === 'logout') {
+    await setAuthState('signed_out')
+    send({ id, result: {} })
+    continue
+  }
   if (method === 'session/new') {
+    if (authSimulation && !await isSignedIn()) {
+      sendError(id, -32000, 'Authentication required')
+      continue
+    }
     const parsed = newSessionParams.safeParse(params)
     if (!parsed.success) {
       sendError(id, -32602, 'Invalid session parameters')

@@ -1,0 +1,176 @@
+import { agyAuthModeSchema } from '@hachimi/protocol'
+import type { AgyAuthAttempt, AgyAuthMode } from '@hachimi/protocol'
+import { AuthExecutorError, createAuthExecutor } from '../acp/auth-executor.ts'
+import type { AuthExecutorStatus } from '../acp/auth-executor.ts'
+import { connectAuthSocket } from '../acp/auth-socket.ts'
+import type { LaunchOptions } from '../acp/process-launcher.ts'
+import type { AuthPrincipal } from './auth.ts'
+import type { MemoryBudget } from './memory-budget.ts'
+import { WorkbenchError } from './workbench-error.ts'
+
+export type AgyAuthOptions = { socket?: string; direct?: boolean; modes?: AgyAuthMode[] }
+
+export function agyAuthOptions(env: NodeJS.ProcessEnv): AgyAuthOptions {
+  const socket = env.HACHIMI_AUTH_EXECUTOR_SOCKET
+  const direct = Boolean(env.HACHIMI_AGY)
+  const modes = env.HACHIMI_AGY_AUTH_MODES === undefined
+    ? undefined
+    : [...new Set(env.HACHIMI_AGY_AUTH_MODES.split(',').map((mode) => mode.trim()).filter(Boolean).map((mode) => agyAuthModeSchema.parse(mode)))]
+  return { socket, direct, modes }
+}
+
+function requireOwner(principal: AuthPrincipal) {
+  if (principal.role !== 'owner') throw new WorkbenchError(403, 'forbidden')
+}
+
+function startResponse({ id, mode, phase, expiresAtMs, authorizationUrl }: AgyAuthAttempt) {
+  return { attemptId: id, mode, phase, expiresAtMs, authorizationUrl }
+}
+
+export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, localMode: boolean, dependencies: {
+  budget: MemoryBudget; active: (id: string) => boolean; reset: () => Promise<void>; wake: () => void
+}) {
+  const executor = options.socket ? connectAuthSocket(options.socket) : options.direct ? createAuthExecutor(launch) : undefined
+  const modes: AgyAuthMode[] = executor ? options.modes ?? (localMode || !options.socket ? ['browser', 'code'] : ['code']) : []
+  const unavailable: AuthExecutorStatus = { state: 'unavailable', canLogout: false }
+  const starts = new Map<string, Set<Promise<AgyAuthAttempt>>>()
+  let revision: string | undefined
+  let refresh = Promise.resolve()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let watching = false
+  let closed = false
+  let watchUntil = 0
+
+  function requireActive(id: string) {
+    if (!dependencies.active(id)) throw new WorkbenchError(401, 'unauthorized')
+  }
+
+  function backend() {
+    if (!executor) throw new WorkbenchError(503, 'executor_unavailable')
+    return executor
+  }
+
+  async function handle<Result>(run: () => Promise<Result>) {
+    try {
+      return await run()
+    } catch (error) {
+      if (error instanceof WorkbenchError) throw error
+      if (error instanceof AuthExecutorError && [400, 404, 409, 502, 503, 504].includes(error.code)) {
+        throw new WorkbenchError(error.code, error.message)
+      }
+      throw new WorkbenchError(502, 'auth_executor_failed')
+    }
+  }
+
+  function observe(status: AuthExecutorStatus) {
+    if (status.revision && status.revision !== revision) {
+      revision = status.revision
+      refresh = dependencies.reset().catch((error: unknown) => {
+        if (revision === status.revision) revision = undefined
+        throw error
+      })
+    }
+    return refresh
+  }
+
+  function watch(expiresAtMs = 0) {
+    watchUntil = Math.max(watchUntil, expiresAtMs + 5000)
+    if (closed || watching || Date.now() > watchUntil) return
+    watching = true
+    timer = setTimeout(async () => {
+      let retry = true
+      try {
+        const status = await backend().status(undefined, false)
+        await observe(status)
+        retry = Boolean(status.busy || starts.size)
+      } catch {
+        retry = !closed
+      } finally {
+        watching = false
+        if (retry) watch()
+      }
+    }, 250).unref()
+  }
+
+  async function cancelIfPresent(id: string) {
+    const status = await backend().status(id, false)
+    if (status.attempt && status.busy) await backend().cancel(status.attempt.id, id)
+  }
+
+  return {
+    async status(principal: AuthPrincipal) {
+      const current = executor ? await executor.status(principal.id).catch(() => unavailable) : unavailable
+      await observe(current)
+      requireActive(principal.id)
+      const { state, canLogout, version, busy, attempt } = current
+      const canManage = principal.role === 'owner' && state !== 'unavailable'
+      return { state, modes, canManage, canLogout: canManage && canLogout, version, busy, attempt }
+    },
+    async start(mode: AgyAuthMode, principal: AuthPrincipal) {
+      requireOwner(principal)
+      requireActive(principal.id)
+      const transport = backend()
+      if (!modes.includes(mode)) throw new WorkbenchError(400, 'auth_mode_unavailable')
+      const pending = handle(() => transport.start(mode, principal.id))
+      const owned = starts.get(principal.id) ?? new Set()
+      owned.add(pending)
+      starts.set(principal.id, owned)
+      try {
+        const attempt = await pending
+        if (!dependencies.active(principal.id)) {
+          await transport.cancel(attempt.id, principal.id).catch(() => undefined)
+          requireActive(principal.id)
+        }
+        watch(attempt.expiresAtMs)
+        return startResponse(attempt)
+      } finally {
+        owned.delete(pending)
+        if (!owned.size) starts.delete(principal.id)
+      }
+    },
+    async complete(id: string, code: string, principal: AuthPrincipal) {
+      requireOwner(principal)
+      requireActive(principal.id)
+      const attempt = await handle(() => backend().complete(id, code, principal.id))
+      watch(attempt.expiresAtMs)
+      requireActive(principal.id)
+      return startResponse(attempt)
+    },
+    async cancel(id: string, principal: AuthPrincipal) {
+      requireOwner(principal)
+      requireActive(principal.id)
+      await handle(() => backend().cancel(id, principal.id))
+    },
+    async logout(principal: AuthPrincipal) {
+      requireOwner(principal)
+      requireActive(principal.id)
+      const transport = backend()
+      const release = dependencies.budget.reserveExclusive()
+      if (!release) throw new WorkbenchError(409, 'worker_busy')
+      try {
+        await handle(() => transport.logout())
+        const status = await transport.status(undefined, false).catch(() => unavailable)
+        if (!status.revision) await dependencies.reset()
+        else await observe(status)
+      } finally {
+        release()
+        dependencies.wake()
+      }
+    },
+    async revoked(id: string) {
+      if (!executor) return
+      await cancelIfPresent(id).catch(() => undefined)
+      const pending = starts.get(id)
+      if (pending?.size) {
+        await Promise.allSettled([...pending])
+        await cancelIfPresent(id).catch(() => undefined)
+      }
+    },
+    async close() {
+      closed = true
+      clearTimeout(timer)
+      await executor?.close()
+      await refresh.catch(() => undefined)
+    },
+  }
+}

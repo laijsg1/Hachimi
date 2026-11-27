@@ -23,7 +23,7 @@ function parseFrame(data: RawData, version: 1 | 2) {
 }
 
 export function attachWebSocket(server: Server, gateway: Gateway) {
-  const vnc = createVncProxy(gateway.desktop)
+  const vnc = createVncProxy(gateway.desktop, gateway.auth)
   const websocket = new WebSocketServer({ noServer: true, maxPayload: 4096 })
   const awaitingPong = new Set<WebSocket>()
   const heartbeat = setInterval(() => {
@@ -36,7 +36,8 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     }
   }, 15000).unref()
 
-  function connect(socket: WebSocket, state: AppState, version: 1 | 2) {
+  function connect(socket: WebSocket, state: AppState, version: 1 | 2, principalId: string) {
+    const untrack = gateway.auth.track(principalId, () => socket.terminate())
     function send(frame: WsFrame | WsFrameV2) {
       if (socket.readyState !== WebSocket.OPEN) return
       if (socket.bufferedAmount > 1024 * 1024) socket.terminate()
@@ -55,6 +56,7 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     })
     socket.on('error', () => socket.terminate())
     socket.once('close', () => {
+      untrack()
       presence.close()
       awaitingPong.delete(socket)
     })
@@ -77,10 +79,11 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     }
     const [ticket] = tickets
     const [state = null] = states
-    if (tickets.length !== 1 || !ticket || states.length !== 1 || !isAppState(state) || !gateway.auth.consumeTicket(ticket)) {
+    const principal = tickets.length === 1 && ticket && states.length === 1 && isAppState(state) && gateway.auth.consumePrincipalTicket(ticket)
+    if (!principal || !isAppState(state)) {
       return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
     }
-    websocket.handleUpgrade(request, socket, head, (connection) => connect(connection, state, protocol === '2' ? 2 : 1))
+    websocket.handleUpgrade(request, socket, head, (connection) => connect(connection, state, protocol === '2' ? 2 : 1, principal.id))
   })
 
   return () => {

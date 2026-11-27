@@ -22,9 +22,11 @@ function brokerServers(servers: unknown[], brokerPort: number | undefined) {
   return true
 }
 
-async function prepareSession(workspace: string, line: Buffer, brokerPort: number | undefined) {
+async function prepareSession(workspace: string | undefined, line: Buffer, brokerPort: number | undefined) {
   const frame: unknown = JSON.parse(line.toString('utf8'))
-  if (!isRecord(frame) || frame.method !== 'session/new') return
+  if (!isRecord(frame)) throw new Error('Worker 请求无效')
+  if (['authenticate', 'logout', 'auth/login', 'auth/logout'].includes(String(frame.method))) throw new Error('Worker 禁止账户操作')
+  if (!workspace || frame.method !== 'session/new') return
   const params = frame.params
   const root = join(workspace, 'reports')
   if (!isRecord(params) || typeof params.cwd !== 'string' || !Array.isArray(params.mcpServers)
@@ -41,8 +43,8 @@ async function prepareSession(workspace: string, line: Buffer, brokerPort: numbe
   if (!created || await realpath(params.cwd) !== join(canonicalRoot, basename(params.cwd))) throw new Error('Worker 会话目录已经存在或无效')
 }
 
-export function scopedWorkerInput(workspace: string, brokerPort?: number) {
-  const root = resolve(workspace)
+export function scopedWorkerInput(workspace?: string, brokerPort?: number) {
+  const root = workspace && resolve(workspace)
   let pending: Buffer[] = []
   let pendingBytes = 0
   return new Transform({

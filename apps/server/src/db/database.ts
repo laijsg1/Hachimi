@@ -5,7 +5,7 @@ export function openDatabase(path: string) {
   const db = new DatabaseSync(path)
   try {
     db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;')
-    if (db.prepare('PRAGMA user_version').get()?.user_version !== 7) {
+    if (db.prepare('PRAGMA user_version').get()?.user_version !== 8) {
       db.exec('PRAGMA foreign_keys = OFF')
       transaction(db, () => {
         migrate(db)

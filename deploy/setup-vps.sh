@@ -79,6 +79,13 @@ finish_tailscale_setup() {
     esac
 }
 
+backfill_gateway_setting() {
+    local file=$1 key=$2 value=$3
+    if ! grep -Eq "^[[:space:]]*$key[[:space:]]*=" "$file"; then
+        printf '\n%s=%s\n' "$key" "$value" >> "$file"
+    fi
+}
+
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 set -euo pipefail
 
@@ -92,9 +99,9 @@ pnpm --version
 command -v systemctl >/dev/null
 
 source_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
-base_packages=(apparmor ca-certificates caddy logrotate nftables openssl rsync sqlite3 util-linux)
+base_packages=(apparmor ca-certificates caddy curl logrotate nftables openssl rsync sqlite3 util-linux)
 if [[ "$tailscale_mode" ]]; then
-    install_missing_packages "${base_packages[@]}" curl
+    install_missing_packages "${base_packages[@]}"
     install_tailscale
 else
     apt-get update
@@ -134,7 +141,7 @@ fi
 
 umask 022
 if [[ "$source_dir" != /opt/hachimi ]]; then
-    rsync -a --chown=root:root --exclude=node_modules --exclude=dist --exclude=target --exclude=public \
+    rsync -a --chown=root:root --exclude=node_modules --exclude=dist --exclude=target --exclude=ios/App/App/public \
         --exclude='.env*' --exclude=xcuserdata \
         "$source_dir"/{apps,packages,tools,deploy,docs,package.json,pnpm-lock.yaml,pnpm-workspace.yaml,tsconfig.json,tsconfig.base.json} /opt/hachimi/
 fi
@@ -144,7 +151,8 @@ fi
     pnpm --filter @hachimi/web build
 )
 
-if [[ ! -e /etc/hachimi/gateway/gateway.env ]]; then
+gateway_env=/etc/hachimi/gateway/gateway.env
+if [[ ! -e "$gateway_env" ]]; then
     (
         umask 077
         {
@@ -164,8 +172,13 @@ ENV
             if [[ -n "$domain" && -z "$tailscale_mode" ]]; then
                 printf 'HACHIMI_OAUTH_REDIRECT_URI=https://%s/mcp-oauth/callback\n' "$domain"
             fi
-        } > /etc/hachimi/gateway/gateway.env
+        } > "$gateway_env"
     )
+fi
+backfill_gateway_setting "$gateway_env" HACHIMI_AUTH_EXECUTOR_SOCKET /run/hachimi-acp/auth.sock
+backfill_gateway_setting "$gateway_env" HACHIMI_OPS_PORT 18789
+if [[ -n "$domain" ]]; then
+    backfill_gateway_setting "$gateway_env" HACHIMI_DOMAIN "$domain"
 fi
 if [[ ! -e /etc/hachimi/broker.env ]]; then
     printf 'HACHIMI_BROKER_PORT=18788\n' > /etc/hachimi/broker.env
@@ -225,8 +238,11 @@ else
     systemctl reload caddy
 fi
 systemctl daemon-reload
+systemctl stop hachimi-gw.service hachimi-agent.service hachimi-agent.socket
 systemctl restart hachimi-broker-firewall.service
-systemctl enable --now hachimi-agent.socket hachimi-gw.service
+systemctl enable hachimi-agent.socket hachimi-gw.service
+systemctl restart hachimi-agent.socket
+systemctl restart hachimi-agent.service
 systemctl restart hachimi-gw.service
 swap_kib=$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)
 if (( swap_kib < 4194304 )); then

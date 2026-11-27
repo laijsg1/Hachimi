@@ -3,6 +3,7 @@ import { Monitor } from 'lucide-react'
 import type { TurnV2 } from '@hachimi/protocol'
 import { useTheme } from '../framework/components/use-theme.ts'
 import { useAppViewport } from '../framework/components/viewport.ts'
+import { useAgyAuth } from '../framework/sync/use-agy-auth.ts'
 import { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
 import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
 import { useDesktopScreen } from '../framework/sync/use-desktop-screen.ts'
@@ -21,23 +22,31 @@ import { PixelArt } from './pixel-art/PixelArt.tsx'
 export function DotConversation() {
   const view = useConversation()
   useTheme(view.preferences.theme)
-  return <Workbench key={view.gatewayVersion} view={view} />
+  const [overlay, setOverlay] = useState<{ drawer: WorkbenchSection | null; route: number; gateway: number }>()
+  const drawer = overlay?.route === view.primaryRoute && (overlay.drawer === 'settings' || overlay.gateway === view.gatewayVersion)
+    ? overlay.drawer : null
+  return <Workbench key={view.gatewayVersion} view={view} drawer={drawer}
+    setDrawer={(drawer) => setOverlay({ drawer, route: view.primaryRoute, gateway: view.gatewayVersion })} />
 }
 
-function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
+function Workbench({ view, drawer, setDrawer }: {
+  view: ReturnType<typeof useConversation>
+  drawer: WorkbenchSection | null
+  setDrawer: (drawer: WorkbenchSection | null) => void
+}) {
   const { desktop, height } = useAppViewport()
   const {
     preferences, status, capabilities, activeTasks, activeTasksTotal, dots, receipts, permissions,
     messages, oldestLoadedSeq, viewingHistory, paging, gatewayVersion, primaryRoute, config, error, submitting,
+    authRevoked, isDesktop, runtimeMode,
   } = view
   const connected = status === 'connected'
+  const agyAuth = useAgyAuth(view.connection, connected)
+  const agyStatus = agyAuth.status
+  const agyLoginNeeded = connected && agyStatus?.state === 'signed_out' && agyStatus.canManage
   const desktopEnabled = Boolean(capabilities?.desktopEnabled)
   const attachmentsEnabled = Boolean(capabilities?.attachmentsEnabled)
   const screen = useDesktopScreen(preferences, desktopEnabled)
-  type Overlay = WorkbenchSection | null
-  const [overlay, setOverlay] = useState<{ drawer: Overlay; route: number }>({ drawer: null, route: primaryRoute })
-  const drawer = overlay.route === primaryRoute ? overlay.drawer : null
-  const setDrawer = (drawer: Overlay) => setOverlay({ drawer, route: primaryRoute })
   const [draft, setDraft] = useState('')
   const attachments = useAttachmentDraft(gatewayVersion)
   const voice = useVoice((text) => setDraft((current) =>
@@ -45,6 +54,16 @@ function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
   const messageIndex = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages])
   const titles = new Map(activeTasks.map((task) => [task.id, taskTitle(task, messageIndex)]))
   const close = () => setDrawer(null)
+  const openSettings = () => setDrawer('settings')
+  const connectionCta = authRevoked ? '重新配对' : !connected && !desktopEnabled
+    ? isDesktop && runtimeMode === 'local' ? '启动本机服务' : status === 'unconfigured' ? '配对连接' : connectionLabels[status]
+    : agyLoginNeeded && !desktopEnabled ? '登录 Antigravity' : null
+
+  function openLogin() {
+    openSettings()
+    if (!agyStatus?.modes.length || agyStatus.busy) return
+    void agyAuth.startLogin(agyStatus.modes.includes('browser') ? 'browser' : 'code')
+  }
 
   async function send(text: string) {
     voice.cancel()
@@ -64,7 +83,7 @@ function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
 
   return (
     <div className="dot-shell flex overflow-hidden" style={{ height }}>
-      {drawer && <WorkbenchSettings section={drawer} onSelect={setDrawer} onClose={close} />}
+      {drawer && <WorkbenchSettings section={drawer} agyAuth={agyAuth} onSelect={setDrawer} onClose={close} />}
       <main className="dot-main flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="dot-header">
           <Button type="button" variant="ghost" className="header-identity" title={'设置与管理 · ' + connectionLabels[status]}
@@ -75,13 +94,11 @@ function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
               : <span className="dot-connection size-1.5 rounded-full" data-status={status} aria-hidden="true" />}
           </Button>
           <div className="header-tools">
-            {!connected && !desktopEnabled && <button type="button" className="header-connect" onClick={() => setDrawer('settings')}>
-              {status === 'unconfigured' ? '连接网关' : connectionLabels[status]}
-            </button>}
+            {connectionCta && <button type="button" className="header-connect" onClick={openSettings}>{connectionCta}</button>}
             {desktopEnabled && (
               <Button type="button" variant="ghost" className="header-desktop" title="云电脑"
                 aria-label="云电脑" aria-expanded={screen.opened} disabled={screen.busy} onClick={screen.toggle}>
-                <Monitor aria-hidden="true" /><span>云电脑</span>
+                <Monitor strokeWidth={1.65} aria-hidden="true" /><span>云电脑</span>
               </Button>
             )}
           </div>
@@ -107,9 +124,10 @@ function Workbench({ view }: { view: ReturnType<typeof useConversation> }) {
               </div>
             )}
           </DotThread>
-        ) : <DotWelcome onSuggestion={setDraft} />}
+        ) : <DotWelcome onSuggestion={setDraft} authRevoked={authRevoked} agyLoginNeeded={agyLoginNeeded}
+          agyUnavailable={connected && agyStatus?.state === 'unavailable'} onLogin={openLogin} onPair={openSettings} />}
         <footer className="dot-footer dot-column">
-          {error && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
+          {error && !authRevoked && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
           <WorkbenchComposer draft={draft} setDraft={setDraft} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
             voice={voice} voiceEnabled={Boolean(capabilities?.voiceBrowserHint)} config={config}
             disabled={!connected || submitting} onSend={(text) => void send(text)} />

@@ -18,17 +18,16 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
     if (await Promise.race([disconnected.promise, once(socket, 'readable').then(() => false)])) return
     if (socket.destroyed || socket.readableEnded) return
     const worker = launchAcpProcess(options, true)
-    const input = scoped ? scopedWorkerInput(options.cwd, brokerPort) : undefined
+    const input = scopedWorkerInput(scoped ? options.cwd : undefined, brokerPort)
     worker.stdin.on('error', () => socket.destroy())
-    input?.on('error', () => socket.destroy())
+    input.on('error', () => socket.destroy())
     try {
-      if (input) socket.pipe(input).pipe(worker.stdin)
-      else socket.pipe(worker.stdin)
+      socket.pipe(input).pipe(worker.stdin)
       worker.stdout.pipe(socket, { end: false })
       await Promise.race([disconnected.promise, worker.closed])
     } finally {
-      socket.unpipe(input ?? worker.stdin)
-      input?.destroy()
+      socket.unpipe(input)
+      input.destroy()
       worker.stdin.destroy()
       worker.stdout.unpipe(socket)
       worker.stdout.resume()

@@ -24,15 +24,15 @@ export function insertOutbox(db: DatabaseSync, item: OutboxItem) {
   `).run(randomUUID(), item.kind, item.sessionId, item.dedupeKey, JSON.stringify(item.payload), item.now, item.now)
 }
 
-export function registerPushToken(db: DatabaseSync, token: string, now: number) {
+export function registerPushToken(db: DatabaseSync, token: string, now: number, deviceId: string | null = null) {
   db.prepare(`
-    INSERT INTO push_tokens (token, created_at_ms, updated_at_ms) VALUES (?, ?, ?)
-    ON CONFLICT(token) DO UPDATE SET updated_at_ms = max(updated_at_ms + 1, excluded.updated_at_ms)
-  `).run(token, now, now)
+    INSERT INTO push_tokens (token, created_at_ms, updated_at_ms, device_id) VALUES (?, ?, ?, ?)
+    ON CONFLICT(token) DO UPDATE SET updated_at_ms = max(updated_at_ms + 1, excluded.updated_at_ms), device_id = excluded.device_id
+  `).run(token, now, now, deviceId)
 }
 
-export function deletePushToken(db: DatabaseSync, token: string) {
-  db.prepare('DELETE FROM push_tokens WHERE token = ?').run(token)
+export function deletePushToken(db: DatabaseSync, token: string, deviceId?: string) {
+  db.prepare('DELETE FROM push_tokens WHERE token = ? AND (? IS NULL OR device_id = ?)').run(token, deviceId ?? null, deviceId ?? null)
 }
 
 export function listPushTokens(db: DatabaseSync) {

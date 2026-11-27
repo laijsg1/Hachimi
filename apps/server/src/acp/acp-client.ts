@@ -2,7 +2,6 @@ import { addAbortListener } from 'node:events'
 import { Writable } from 'node:stream'
 import type { Readable } from 'node:stream'
 import * as acp from '@agentclientprotocol/sdk'
-import type { launchManagedAcpProcess } from './process-launcher.ts'
 import { createSessionUpdateQueue, decodeSessionUpdate, isRecord } from './session-updates.ts'
 import type { AcpSessionUpdate } from './session-updates.ts'
 import { configOption } from './session-config.ts'
@@ -70,7 +69,7 @@ function observeUpdates(stream: acp.Stream, queue: ReturnType<typeof createSessi
   return { writable: stream.writable, readable: stream.readable.pipeThrough(filter) }
 }
 
-export function connectAcpClient(process: Pick<Awaited<ReturnType<typeof launchManagedAcpProcess>>, 'stdin' | 'stdout'>, handlers: AcpHandlers) {
+export function connectAcpClient(process: { stdin: Writable; stdout: Readable }, handlers: AcpHandlers) {
   const queue = createSessionUpdateQueue()
   const modeWaiters = new Map<string, (mode: string) => void>()
   const connection = acp.client()
@@ -100,6 +99,15 @@ export function connectAcpClient(process: Pick<Awaited<ReturnType<typeof launchM
       })
       if (result.protocolVersion !== acp.PROTOCOL_VERSION) throw new Error('执行器未协商 ACP v1')
       return result
+    },
+    probeSession(cwd: string) {
+      return connection.agent.request(acp.methods.agent.session.new, { cwd, mcpServers: [] })
+    },
+    authenticate(methodId: string) {
+      return connection.agent.request(acp.methods.agent.authenticate, { methodId })
+    },
+    logout() {
+      return connection.agent.request(acp.methods.agent.logout, {})
     },
     async newSession(cwd: string, { mcpServers = [], model, thoughtLevel, requireMode, signal }: AcpSessionOptions = {}) {
       const boundary = signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000)

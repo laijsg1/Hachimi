@@ -10,18 +10,9 @@ import type {
 import { automationApi } from './automation-api.ts'
 import { appsApi } from './apps-api.ts'
 import { vaultApi } from './vault-api.ts'
-import { gatewayOrigin } from '../gateway-origin.ts'
+import { createGatewayTransport } from './gateway-transport.ts'
 
-export class GatewayError extends Error {
-  readonly status: number
-  readonly code?: string
-
-  constructor(status: number, code?: string) {
-    super('网关请求失败')
-    this.status = status
-    this.code = code
-  }
-}
+export { GatewayError } from './gateway-transport.ts'
 
 function readList<T>(response: unknown, key: string, schema: { parse: (input: unknown) => T }) {
   if (typeof response !== 'object' || response === null) throw new Error('网关响应无效')
@@ -34,40 +25,8 @@ export const messagePageSize = 100
 export const historyPageSize = 50
 export const taskPageSize = 20
 
-export function createGatewayApi(serverUrl: string, bearerToken: string, signal: AbortSignal) {
-  const origin = gatewayOrigin(serverUrl)
-  async function transport(path: string, options: {
-    method?: string; body?: object; file?: File; signal?: AbortSignal; timeoutMs?: number
-  } = {}) {
-    const headers = new Headers({ Authorization: 'Bearer ' + bearerToken })
-    const signals = [signal, AbortSignal.timeout(options.timeoutMs ?? (options.file ? 120000 : 10000))]
-    if (options.signal) signals.push(options.signal)
-    if (options.body) headers.set('Content-Type', 'application/json')
-    if (options.file) {
-      headers.set('Content-Type', options.file.type || 'application/octet-stream')
-      headers.set('X-File-Name', encodeURIComponent(options.file.name))
-    }
-    const response = await fetch(new URL('/api/' + path, origin), {
-      method: options.method ?? 'GET',
-      headers,
-      body: options.file ?? (options.body && JSON.stringify(options.body)),
-      credentials: 'omit',
-      redirect: 'error',
-      cache: 'no-store',
-      signal: AbortSignal.any(signals),
-    })
-    if (!response.ok) {
-      const body: unknown = /^(?:(?:apps|vault)\/|routines(?:\/|$)|heartbeat$)/u.test(path) ? await response.json().catch(() => undefined) : undefined
-      const code = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string' ? body.error : undefined
-      throw new GatewayError(response.status, code)
-    }
-    return response
-  }
-
-  async function request(path: string, options?: Parameters<typeof transport>[1]): Promise<unknown> {
-    const response = await transport(path, options)
-    if (response.status !== 204) return response.json()
-  }
+export function createGatewayApi(serverUrl: string, bearerToken: string, signal: AbortSignal, onUnauthorized?: () => void) {
+  const { request, transport } = createGatewayTransport(serverUrl, bearerToken, signal, onUnauthorized)
 
   return {
     apps: appsApi(request),
@@ -105,12 +64,11 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
       const prefix = ['/api/attachments/', '/api/workspace/files/'].find((prefix) => path.startsWith(prefix))
       const name = prefix && decodeURIComponent(path.slice(prefix.length))
       if (!prefix || !name || name === '.' || name === '..' || /[/\\]/u.test(name)) throw new Error('附件地址无效')
-      const response = await transport(prefix.slice(5) + encodeURIComponent(name), { signal })
-      return response.blob()
+      return transport(prefix.slice(5) + encodeURIComponent(name), { signal }, (response) => response.blob())
     },
     async upload(file: File, signal: AbortSignal) {
-      const response = await transport('attachments', { method: 'POST', file, signal })
-      return uploadedAttachmentSchema.parse(await response.json())
+      return transport('attachments', { method: 'POST', file, signal },
+        async (response) => uploadedAttachmentSchema.parse(await response.json()))
     },
     async ticket() {
       return wsTicketSchema.parse(await request('ws-ticket', { method: 'POST', body: {} }))

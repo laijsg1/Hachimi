@@ -1,6 +1,7 @@
-import { defineConfig } from '@playwright/test'
+import { defineConfig, devices } from '@playwright/test'
 
-const url = 'http://127.0.0.1:4173'
+const port = Number(process.env.HACHIMI_E2E_PORT ?? 4173)
+const url = 'http://127.0.0.1:' + port
 
 export default defineConfig({
   testDir: './apps/web/tests',
@@ -12,11 +13,14 @@ export default defineConfig({
     { name: 'Mac 1280×800', use: { viewport: { width: 1280, height: 800 } } },
     {
       name: 'iPhone 390×844',
-      use: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 },
+      use: {
+        viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3,
+        userAgent: devices['iPhone 13'].userAgent,
+      },
     },
   ],
   webServer: {
-    command: 'pnpm --filter @hachimi/web dev --host 127.0.0.1 --port 4173 --strictPort',
+    command: 'pnpm --filter @hachimi/web dev --host 127.0.0.1 --port ' + port + ' --strictPort',
     url,
   },
 })

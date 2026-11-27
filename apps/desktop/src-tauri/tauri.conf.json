@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "identifier": "local.hachimi",
   "build": {
-    "beforeDevCommand": "pnpm --filter @hachimi/web dev --host 127.0.0.1 --port 4173 --strictPort",
+    "beforeDevCommand": "pnpm --filter @hachimi/desktop bundle:gateway && pnpm --filter @hachimi/web dev --host 127.0.0.1 --port 4173 --strictPort",
     "devUrl": "http://127.0.0.1:4173",
-    "beforeBuildCommand": "pnpm --filter @hachimi/web build",
+    "beforeBuildCommand": "pnpm --filter @hachimi/desktop bundle:gateway && pnpm --filter @hachimi/web build",
     "frontendDist": "../../web/dist"
   },
   "app": {
@@ -13,8 +13,8 @@
       { "label": "main", "title": "Hachimi", "width": 1280, "height": 800, "minWidth": 420, "minHeight": 640 }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' https: wss: http://127.0.0.1:* ws://127.0.0.1:* ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:"
+      "csp": "default-src 'self'; connect-src 'self' https: wss: http: ws: ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:"
     }
   },
-  "bundle": { "active": true, "targets": ["app"], "icon": ["icons/icon.png", "icons/icon.icns"] }
+  "bundle": { "active": true, "targets": ["app"], "resources": { "../dist/gateway/": "gateway/" }, "icon": ["icons/icon.png", "icons/icon.icns"] }
 }

@@ -1,0 +1,29 @@
+import { cp } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { build } from 'vite'
+
+const root = fileURLToPath(new URL('../..', import.meta.url))
+const output = fileURLToPath(new URL('./dist/gateway/', import.meta.url))
+
+await build({
+  root,
+  configFile: false,
+  ssr: { noExternal: true },
+  build: {
+    ssr: true,
+    outDir: output,
+    emptyOutDir: true,
+    target: 'node24',
+    minify: false,
+    rolldownOptions: {
+      input: ['apps/server/src/http/main.ts'],
+      external: ['bufferutil', 'utf-8-validate'],
+      output: {
+        preserveModules: true,
+        entryFileNames: ({ name }) => name.replaceAll('node_modules/', 'dependencies/').replaceAll('.pnpm/', '') + '.mjs',
+      },
+    },
+  },
+})
+await cp(new URL('../server/src/proactive/templates/', import.meta.url),
+  new URL('./dist/gateway/apps/server/src/proactive/templates/', import.meta.url), { recursive: true })

@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
-import { openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
+import { openDot, openManualConnection, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 type VoiceStub = {
   calls: string[]
@@ -91,6 +91,7 @@ test('语音只追加草稿，并在页面隐藏、发送、取消和切换网�
   const settings = page.getByRole('dialog', { name: '通用', exact: true })
   const alternate = new URL(gateway.url)
   alternate.hostname = 'localhost'
+  await openManualConnection(settings)
   await settings.getByRole('button', { name: '编辑连接' }).click()
   await settings.getByLabel('网关地址').fill(alternate.origin)
   await settings.getByRole('button', { name: '保存并连接' }).click()

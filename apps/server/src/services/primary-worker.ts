@@ -34,6 +34,7 @@ type WorkerContext = {
   workspace: string
   attachments: AttachmentStore
   fake: boolean
+  scopedReports?: boolean
   config: () => SessionConfig
   negotiated: (config: NegotiatedConfig) => void
 }
@@ -53,7 +54,8 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const input = readTurnInput(db, task.id)
     const directory = join(workspace, 'reports', task.id)
     const blocks = await workerPrompt(db, workspace, attachments, task, input)
-    if (ctx.fake) await mkdir(directory, { recursive: true, mode: 0o750 })
+    const executor = input.desktop ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
+    if (ctx.fake && (!ctx.scopedReports || executor !== ctx.executor)) await mkdir(directory, { recursive: true, mode: 0o750 })
     signal.throwIfAborted()
     const collapser = new EventCollapser()
     const progress = createTurnProgress(projectTurnV1(task), ctx.events, 2)
@@ -66,7 +68,6 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const { model, thoughtLevel } = requested
     const permissionLifetimeMs = task.source === 'routine'
       ? routinePermissionLifetime(ctx.routinePermissionLifetimeMs) : ctx.permissionLifetimeMs ?? 15 * 60_000
-    const executor = input.desktop ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
 
     function operation(id: string, target: string | null, status: 'dispatched_unknown' | 'succeeded' | 'failed') {
       const receipt = recordOperation(db, task, id, target, status, Date.now())

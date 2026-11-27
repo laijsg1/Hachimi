@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test'
 import { primaryBootstrapSchema } from '@hachimi/protocol'
 import type { MessageV2 } from '@hachimi/protocol'
-import { navigate, openDot, test } from './fixtures/isolated-gateway.ts'
+import { navigate, openDot, openManualConnection, test } from './fixtures/isolated-gateway.ts'
 
 const conversation: Pick<MessageV2, 'role' | 'text' | 'kind'>[] = [
   { role: 'user', text: '周末想带相机出门走走，帮我安排一个轻松的下午。' },
@@ -69,6 +69,7 @@ test('长期时间线保持气泡分组、行内操作和独立的单行输入�
   await page.screenshot({ path: info.outputPath('chat-light.png') })
   await navigate(page, '通用')
   const dialog = page.getByRole('dialog', { name: '通用' })
+  await openManualConnection(dialog)
   await expect(dialog.getByRole('button', { name: '编辑连接' })).toBeVisible()
   await page.screenshot({ path: info.outputPath('management-light.png'), animations: 'disabled' })
   await dialog.getByRole('combobox', { name: '主题' }).selectOption('dark')

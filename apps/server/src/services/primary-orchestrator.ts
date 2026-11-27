@@ -43,6 +43,7 @@ type Context = {
   routerModel?: RouterModel
   budget: MemoryBudget
   workerEnabled: boolean
+  scopedReports?: boolean
   fake: boolean
   wakeOutbox: () => void
   broker?: McpBroker
@@ -259,6 +260,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
 
   return {
     routerEnabled: router.enabled,
+    wake,
     workerSlots: budget.maxPhysicalWorkerSlots,
     config,
     permissionChanged(permission: PermissionRequest) {

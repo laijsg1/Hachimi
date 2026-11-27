@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set +x
+set -euo pipefail
+
+gateway_setting() {
+    node --input-type=module -e '
+      import { readFileSync } from "node:fs"
+      import { parseEnv } from "node:util"
+      const [, file, key] = process.argv
+      process.stdout.write(parseEnv(readFileSync(file, "utf8"))[key] ?? "")
+    ' "$1" "$2"
+}
+
+https_origin() {
+    printf '%s' "$1" | node --input-type=module -e '
+      import { readFileSync } from "node:fs"
+      const uri = URL.parse(readFileSync(0, "utf8"))
+      if (uri?.protocol !== "https:" || uri.username || uri.password) process.exit(1)
+      if (process.argv[1] === "origin" && (uri.pathname !== "/" || uri.href !== uri.origin + "/")) process.exit(1)
+      process.stdout.write(uri.origin)
+    ' "$2"
+}
+
+pair_vps() {
+    local env_file=$1
+    shift
+    local url= role=device token redirect dns domain body result bundle
+    if [[ ${1:-} == --owner ]]; then
+        role=owner
+        shift
+    fi
+    if [[ $# -gt 1 || ${1:-} == -* ]]; then
+        printf '%s\n' '用法：sudo deploy/pair-vps.sh [--owner] [HTTPS_ORIGIN]' >&2
+        return 2
+    fi
+    if [[ $# == 1 ]]; then
+        url=$(https_origin "$1" origin) || return 2
+    else
+        redirect=$(gateway_setting "$env_file" HACHIMI_OAUTH_REDIRECT_URI)
+        url=$(https_origin "$redirect" redirect) || url=
+        if [[ -z "$url" ]] && command -v tailscale >/dev/null; then
+            dns=$(timeout 5s tailscale status --json 2>/dev/null | node -pe '
+              JSON.parse(require("node:fs").readFileSync(0, "utf8")).Self?.DNSName?.replace(/\.$/, "") ?? ""
+            ' 2>/dev/null) || dns=
+            if [[ "$dns" =~ ^[a-zA-Z0-9-]+\.[a-zA-Z0-9-]+\.ts\.net$ ]]; then
+                url=$(https_origin "https://$dns" origin) || url=
+            fi
+        fi
+        if [[ -z "$url" ]]; then
+            domain=${HACHIMI_DOMAIN:-$(gateway_setting "$env_file" HACHIMI_DOMAIN)}
+            url=$(https_origin "https://$domain" origin) || url=
+        fi
+    fi
+    if [[ -z "$url" ]]; then
+        printf '%s\n' '请指定网关的 HTTPS origin。' >&2
+        return 2
+    fi
+
+    token=$(gateway_setting "$env_file" HACHIMI_VAULT_OPS_TOKEN)
+    if [[ ! "$token" =~ ^[a-zA-Z0-9._~-]+$ ]]; then
+        printf '%s\n' '运维 Bearer Token 缺失或格式无效。' >&2
+        return 1
+    fi
+    body=$(node -pe 'JSON.stringify({ url: process.argv[1], role: process.argv[2] })' "$url" "$role")
+    result=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+        curl -q -K - --noproxy '*' --max-redirs 0 --fail --silent --show-error --max-time 10 \
+            --header 'Content-Type: application/json' --data-binary "$body" http://127.0.0.1:18789/api/pairing/create) || return 1
+    unset token
+    bundle=$(node -pe '
+      const value = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+      if (!/^hachimi-pair-v1:[A-Za-z0-9_-]+$/.test(value.pairing) || value.pairing.length > 2048) process.exit(1)
+      value.pairing
+    ' <<< "$result")
+    printf '%s\n' "$bundle"
+    node -pe '
+      const value = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+      "Expires (UTC): " + new Date(value.expiresAtMs).toISOString()
+    ' <<< "$result"
+    if command -v qrencode >/dev/null; then
+        printf '%s' "$bundle" | qrencode -t ASCII
+    fi
+}
+
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+pair_vps /etc/hachimi/gateway/gateway.env "$@"

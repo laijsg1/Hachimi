@@ -4,17 +4,19 @@ import type {
   Session, SessionConfig, TurnV2, WsFrameV2,
 } from '@hachimi/protocol'
 import { createGatewayApi, historyPageSize, messagePageSize, taskPageSize } from './gateway-api.ts'
+import { throwIfAborted } from './gateway-transport.ts'
 import { InvalidateSync } from './invalidate-sync.ts'
 import { SyncCursor } from './sync-cursor.ts'
 import { startWsClient } from './ws-client.ts'
 import type { ConnectionStatus } from './ws-client.ts'
 
-export function createWorkbenchReplica(origin: string, token: string, publish: () => void) {
+export function createWorkbenchReplica(origin: string, token: string, publish: () => void, onUnauthorized?: () => void) {
   const life = new AbortController()
   const { signal } = life
-  const api = createGatewayApi(origin, token, signal)
+  const api = createGatewayApi(origin, token, signal, onUnauthorized)
   const cursor = new SyncCursor<MessageV2>()
   let capabilitiesGeneration = -1
+  let capabilitiesRevision = 0
   let capabilities: Awaited<ReturnType<typeof api.capabilities>> | null = null
   let status: ConnectionStatus = 'reconnecting'
   let wireOpen = false
@@ -85,6 +87,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
     if (!wireOpen) return
     const generation = connectionGeneration
     const revision = metadataRevision
+    const offeredRevision = capabilitiesRevision
     const [data, offered] = await Promise.all([
       api.bootstrap(), capabilitiesGeneration === generation && capabilities ? Promise.resolve(capabilities) : api.capabilities(),
     ])
@@ -92,7 +95,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
     if (metadataRevision === revision || !session) applyBootstrap(data)
     if (metadataRevision !== revision) refresh.invalidate()
     capabilities = offered
-    capabilitiesGeneration = generation
+    if (capabilitiesRevision === offeredRevision) capabilitiesGeneration = generation
     status = 'connected'
     if (highestSeenSeq > cursor.syncedSeq || data.syncedSeq > cursor.syncedSeq) needsCatchup = true
     catchup.invalidate()
@@ -201,7 +204,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
     try {
       const seq = latest ? cursor.syncedSeq + 1 : cursor.oldestLoadedSeq
       const page = await api.messages('before', seq, historyPageSize)
-      signal.throwIfAborted()
+      throwIfAborted(signal)
       if (latest) cursor.showLatest(page)
       else cursor.prepend(page)
     } finally {
@@ -222,12 +225,17 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
     }),
     browse,
     updateMemory,
+    refreshCapabilities() {
+      capabilitiesRevision++
+      capabilitiesGeneration = -1
+      refresh.invalidate()
+    },
     async send(input: Omit<PrimaryMessageRequest, 'localId'>) {
       const payload = JSON.stringify(input)
       const localId = pendingSend?.payload === payload ? pendingSend.localId : crypto.randomUUID()
       pendingSend = { payload, localId }
       const { message } = await api.send({ ...input, localId })
-      signal.throwIfAborted()
+      throwIfAborted(signal)
       pendingSend = undefined
       cursor.receive('post', [message])
       if (message.seq > cursor.syncedSeq) {

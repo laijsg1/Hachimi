@@ -45,20 +45,30 @@ class HachimiKeychain: CAPPlugin, CAPBridgedPlugin {
     let pluginMethods = [
         CAPPluginMethod(name: "readBearer", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "writeBearer", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "readRemoteProfile", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "writeRemoteProfile", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "takeLaunchNotification", returnType: CAPPluginReturnPromise)
     ]
     var launchResponse: UNNotificationResponse?
 
-    private var item: [String: Any] {
+    private func item(_ account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Bundle.main.bundleIdentifier ?? "local.hachimi",
-            kSecAttrAccount as String: "gateway"
+            kSecAttrAccount as String: account
         ]
     }
 
     @objc func readBearer(_ call: CAPPluginCall) {
-        var query = item
+        read(call, account: "gateway")
+    }
+
+    @objc func readRemoteProfile(_ call: CAPPluginCall) {
+        read(call, account: "remote_profile")
+    }
+
+    private func read(_ call: CAPPluginCall, account: String) {
+        var query = item(account)
         query[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
@@ -73,8 +83,16 @@ class HachimiKeychain: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func writeBearer(_ call: CAPPluginCall) {
+        write(call, account: "gateway")
+    }
+
+    @objc func writeRemoteProfile(_ call: CAPPluginCall) {
+        write(call, account: "remote_profile")
+    }
+
+    private func write(_ call: CAPPluginCall, account: String) {
         guard let value = call.getString("value") else { return call.reject("凭据字段无效") }
-        let query = item
+        let query = item(account)
         var status: OSStatus
         if value.isEmpty {
             status = SecItemDelete(query as CFDictionary)

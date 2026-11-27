@@ -121,7 +121,9 @@ describe('workbench cursor', () => {
     const transport = vi.spyOn(globalThis, 'fetch')
     const signal = new AbortController().signal
     try {
-      for (const origin of ['http://example.test', 'http://192.168.1.5', 'http://localhost.example.test', 'http://[fd00::1]']) {
+      for (const origin of ['http://example.com', 'http://localhost.example.test', 'http://[fd00::1]', 'http://172.32.0.1',
+        'https://user:pass@example.test', 'https://@example.test', 'https://example.test/path',
+        'https://example.test/a/..', 'https://example.test/?', 'https://example.test/#']) {
         expect(() => createGatewayApi(origin, 'synthetic-token', signal)).toThrow('远程网关必须使用 HTTPS')
       }
       expect(transport).not.toHaveBeenCalled()
@@ -129,7 +131,10 @@ describe('workbench cursor', () => {
 
     expect(gatewayOrigin('', 'https://gateway.example.test')).toBe('https://gateway.example.test')
     expect(() => gatewayOrigin('', 'http://gateway.example.test')).toThrow('远程网关必须使用 HTTPS')
-    for (const origin of ['http://127.0.0.1:8787', 'http://localhost:8787', 'http://[::1]:8787', 'https://example.test']) {
+    for (const origin of [
+      'http://127.0.0.1:8787', 'http://localhost:8787', 'http://[::1]:8787', 'https://example.test',
+      'http://192.168.1.5:8787', 'http://10.23.4.5', 'http://172.16.0.1', 'http://172.31.255.254', 'http://169.254.10.11',
+    ]) {
       expect(gatewayOrigin(origin)).toBe(origin)
     }
   })

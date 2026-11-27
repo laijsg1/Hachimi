@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "tauri dev",
+    "bundle:gateway": "node bundle-gateway.mjs",
     "build": "tauri build"
   },
   "devDependencies": {

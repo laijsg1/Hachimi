@@ -1,0 +1,243 @@
+use crate::keychain::{ensure_vault_keys, gateway_token};
+use crate::network::{detect_lan_ipv4, detect_tailscale_https_origin, find_tool, nvm_nodes};
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::fs::{self, DirBuilder};
+use std::io::{self, BufRead, BufReader, Read};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager, State};
+
+const SIGTERM: i32 = 15;
+const SIGKILL: i32 = 9;
+const ESRCH: i32 = 3;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalGatewayInfo {
+    origin: String,
+    bearer_token: String,
+    port: u16,
+    allow_lan: bool,
+    agy_path: Option<String>,
+    lan_origin: Option<String>,
+    tailscale_origin: Option<String>,
+    workspace_dir: String,
+}
+
+struct ManagedGateway {
+    child: Child,
+    info: LocalGatewayInfo,
+}
+
+#[derive(Clone, Default)]
+pub struct LocalGatewayState {
+    gateway: Arc<Mutex<Option<ManagedGateway>>>,
+    exiting: Arc<AtomicBool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ready {
+    host: String,
+    port: u16,
+}
+
+extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+fn signal_group(child: &Child, signal: i32) -> io::Result<()> {
+    let pid = i32::try_from(child.id()).map_err(io::Error::other)?;
+    if unsafe { kill(-pid, signal) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ESRCH) { Ok(()) } else { Err(error) }
+}
+
+fn terminate(child: &mut Child) -> io::Result<()> {
+    signal_group(child, SIGTERM)?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && child.try_wait()?.is_none() {
+        thread::sleep(Duration::from_millis(25));
+    }
+    signal_group(child, SIGKILL)?;
+    child.wait()?;
+    Ok(())
+}
+
+fn stop(gateway: &mut Option<ManagedGateway>) -> Result<(), String> {
+    if let Some(current) = gateway {
+        terminate(&mut current.child).map_err(|_| "无法停止本地网关")?;
+        *gateway = None;
+    }
+    Ok(())
+}
+
+fn status(gateway: &mut Option<ManagedGateway>) -> Result<Option<LocalGatewayInfo>, String> {
+    if let Some(current) = gateway {
+        if current.child.try_wait().map_err(|_| "无法检查本地网关状态")?.is_none() {
+            return Ok(Some(current.info.clone()));
+        }
+        signal_group(&current.child, SIGKILL).map_err(|_| "无法清理本地网关进程")?;
+        *gateway = None;
+    }
+    Ok(None)
+}
+
+fn private_dir(path: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Err(io::Error::other("invalid private directory"));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+fn gateway_entry(app: &AppHandle) -> Option<PathBuf> {
+    let cwd = env::current_dir().ok();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    env::var_os("HACHIMI_GATEWAY_ENTRY").map(PathBuf::from).into_iter()
+        .chain(app.path().resource_dir().ok().map(|dir| dir.join("gateway/apps/server/src/http/main.mjs")))
+        .chain(cwd.as_deref().into_iter().flat_map(Path::ancestors).chain(source.ancestors())
+            .map(|dir| dir.join("apps/server/src/http/main.ts")))
+        .find_map(|path| path.canonicalize().ok().filter(|file| file.is_file()))
+}
+
+fn readiness(child: &mut Child, host: &str) -> Result<u16, &'static str> {
+    let stdout = child.stdout.take().ok_or("本地网关未提供启动状态")?;
+    let (send, receive) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = Vec::new();
+        let ready = reader.by_ref().take(1024).read_until(b'\n', &mut line).ok()
+            .filter(|_| line.ends_with(b"\n"))
+            .and_then(|_| serde_json::from_slice::<Ready>(&line).ok());
+        let _ = send.send(ready);
+        let _ = io::copy(&mut reader, &mut io::sink());
+    });
+    receive.recv_timeout(Duration::from_secs(15)).map_err(|_| "等待本地网关启动超时")?
+        .filter(|ready| ready.port != 0 && ready.host == host)
+        .map(|ready| ready.port).ok_or("本地网关启动状态无效")
+}
+
+fn update_endpoints(info: &mut LocalGatewayInfo) {
+    let port = info.port;
+    info.lan_origin = info.allow_lan.then(detect_lan_ipv4).flatten().map(|ip| format!("http://{ip}:{port}"));
+    info.tailscale_origin = detect_tailscale_https_origin(port);
+}
+
+fn launch(app: &AppHandle, allow_lan: bool) -> Result<ManagedGateway, String> {
+    let home = app.path().home_dir().map_err(|_| "无法定位用户目录")?;
+    let root = home.join("Library/Application Support/Hachimi");
+    let data = root.join("data");
+    let workspace = root.join("workspace");
+    for dir in [&root, &data, &workspace] {
+        private_dir(dir).map_err(|_| "无法准备本地网关目录")?;
+    }
+    let keys = data.join("vault.keys.json");
+    ensure_vault_keys(&keys).map_err(|_| "无法准备本地保险库钥匙")?;
+    let token = || gateway_token().map_err(|_| "无法生成本地网关凭据");
+    let bearer_token = token()?;
+    let mut ops_token = token()?;
+    while ops_token == bearer_token {
+        ops_token = token()?;
+    }
+    let node = find_tool("HACHIMI_NODE", "node", nvm_nodes(&home)).ok_or("找不到 Node.js")?;
+    let agy = find_tool("HACHIMI_AGY", "agy", [home.join(".local/bin/agy")]);
+    let entry = gateway_entry(app).ok_or("找不到本地网关入口")?;
+    let host = if allow_lan { "0.0.0.0" } else { "127.0.0.1" };
+    let inherited_path = env::var_os("PATH").unwrap_or_default();
+    let path = env::join_paths(node.parent().map(Path::to_path_buf).into_iter()
+        .chain(env::split_paths(&inherited_path))
+        .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from)))
+        .unwrap_or(inherited_path);
+    let mut command = Command::new(node);
+    for (key, _) in env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("HACHIMI_")) {
+        command.env_remove(key);
+    }
+    command.arg(entry).current_dir(&workspace).env_remove("NODE_OPTIONS")
+        .env("HOME", &home).env("PATH", path)
+        .env("HACHIMI_LOCAL_MODE", "1").env("HACHIMI_PORT", "0").env("HACHIMI_BIND_HOST", host)
+        .env("HACHIMI_ALLOW_LAN", if allow_lan { "1" } else { "0" })
+        .env("HACHIMI_DATABASE", data.join("hachimi.sqlite")).env("HACHIMI_DATA_DIR", &data)
+        .env("HACHIMI_VAULT_KEYS_PATH", keys).env("HACHIMI_WORKSPACE", &workspace)
+        .env("HACHIMI_AUTH_TOKEN", &bearer_token).env("HACHIMI_VAULT_OPS_TOKEN", ops_token)
+        .env("HACHIMI_MAX_WORKER_SLOTS", "2").stdin(Stdio::null()).stdout(Stdio::piped()).process_group(0);
+    if let Some(path) = &agy {
+        command.env("HACHIMI_AGY", path);
+    }
+    let mut child = command.spawn().map_err(|_| "无法启动本地网关")?;
+    let port = match readiness(&mut child, host) {
+        Ok(port) => port,
+        Err(error) => {
+            terminate(&mut child).map_err(|_| "无法清理本地网关进程")?;
+            return Err(error.into());
+        }
+    };
+    let mut info = LocalGatewayInfo {
+        origin: format!("http://127.0.0.1:{port}"), bearer_token, port, allow_lan,
+        agy_path: agy.map(|path| path.to_string_lossy().into_owned()),
+        lan_origin: None, tailscale_origin: None,
+        workspace_dir: workspace.to_string_lossy().into_owned(),
+    };
+    update_endpoints(&mut info);
+    Ok(ManagedGateway { child, info })
+}
+
+impl LocalGatewayState {
+    fn with_gateway<T>(&self, work: impl FnOnce(&mut Option<ManagedGateway>) -> Result<T, String>) -> Result<T, String> {
+        let mut gateway = self.gateway.lock().map_err(|_| "本地网关状态不可用")?;
+        work(&mut gateway)
+    }
+
+    pub fn shutdown(&self) {
+        self.exiting.store(true, Ordering::Release);
+        let _ = self.with_gateway(stop);
+    }
+}
+
+#[tauri::command]
+pub async fn start_local_gateway(app: AppHandle, allow_lan: bool) -> Result<LocalGatewayInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<LocalGatewayState>();
+        state.with_gateway(|gateway| {
+            if state.exiting.load(Ordering::Acquire) {
+                return Err("Hachimi 正在退出".into());
+            }
+            if let Some(info) = status(gateway)?.filter(|info| info.allow_lan == allow_lan) {
+                return Ok(info);
+            }
+            stop(gateway)?;
+            let started = launch(&app, allow_lan)?;
+            let info = started.info.clone();
+            *gateway = Some(started);
+            Ok(info)
+        })
+    }).await.map_err(|_| String::from("本地网关启动任务失败"))?
+}
+
+#[tauri::command]
+pub async fn stop_local_gateway(state: State<'_, LocalGatewayState>) -> Result<(), String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.with_gateway(stop))
+        .await.map_err(|_| String::from("本地网关停止任务失败"))?
+}
+
+#[tauri::command]
+pub async fn get_local_gateway_status(state: State<'_, LocalGatewayState>) -> Result<Option<LocalGatewayInfo>, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut current = state.with_gateway(status)?;
+        if let Some(info) = &mut current {
+            update_endpoints(info);
+        }
+        Ok(current)
+    }).await.map_err(|_| String::from("无法检查本地网关状态"))?
+}

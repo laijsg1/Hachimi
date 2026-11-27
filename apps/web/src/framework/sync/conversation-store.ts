@@ -1,7 +1,10 @@
 import type { MemoryKey, MemoryPatchRequest, PermissionDecision, PrimaryMessageRequest, SessionConfigPatch, TurnV2 } from '@hachimi/protocol'
-import { credentialStore, gatewayOrigin, loadPreferences, savePreferences } from '../storage.ts'
-import type { Connection, Theme } from '../storage.ts'
+import { desktopRuntime, openExternalUrl } from '../native/desktop-runtime.ts'
+import type { LocalGatewayInfo, RemoteProfileSecret } from '../native/desktop-runtime.ts'
+import { credentialStore, gatewayOrigin, loadPreferences, remoteProfileStorage, savePreferences } from '../storage.ts'
+import type { Connection, RuntimeMode, ScopedConnection, Theme } from '../storage.ts'
 import { GatewayError } from './gateway-api.ts'
+import { parsePairingInput, redeemPairingCode } from './pairing-api.ts'
 import { createWorkbenchReplica } from './workbench-replica.ts'
 
 const empty = {
@@ -20,17 +23,45 @@ function errorMessage(error: unknown) {
   return '网关暂时无法完成请求'
 }
 
-function createConversationStore() {
-  let preferences = loadPreferences()
+const revokedMessage = '设备授权已失效，请重新配对'
+const noConnection: ScopedConnection = { serverUrl: '', bearerToken: '' }
+const localError = '无法管理本地网关，请检查 Node.js 和网关安装'
+
+export function createConversationStore(desktop = desktopRuntime()) {
+  const profiles = remoteProfileStorage(desktop)
+  let saved = loadPreferences(desktop.isDesktop)
+  let profile: RemoteProfileSecret | null | undefined
+  let gateway: LocalGatewayInfo | null = null
+  let localGatewayError: string | null = null
+  let localTimer: ReturnType<typeof setTimeout> | undefined
+  let revokedProfile: string | undefined
+  let connection = noConnection
   let runtime: ReturnType<typeof createWorkbenchReplica> | undefined
+  let connectionGeneration = 0
   let gatewayVersion = 0
   let primaryRoute = 0
   let error: string | null = null
   let submitting = false
+  let intent = new AbortController()
+  let queue = Promise.resolve()
   const listeners = new Set<() => void>()
 
   function read() {
-    return { preferences, error, submitting, gatewayVersion, primaryRoute, ...(runtime?.snapshot() ?? empty) }
+    const remoteProfile = profile && saved.usePairedRemote
+      ? { serverUrl: profile.origin, deviceId: profile.deviceId, label: profile.label, role: profile.role } : null
+    const authRevoked = saved.runtimeMode === 'remote' && remoteProfile !== null && remoteProfile.deviceId === revokedProfile
+    const localGateway = {
+      running: gateway !== null, allowLan: gateway?.allowLan ?? saved.allowLan, agyPath: gateway?.agyPath ?? null,
+      lanOrigin: gateway?.lanOrigin ?? null, tailscaleOrigin: gateway?.tailscaleOrigin ?? null, error: localGatewayError,
+    }
+    const { serverUrl, bearerToken } = connection
+    return {
+      preferences: { serverUrl, bearerToken, theme: saved.theme }, connection,
+      manualConnection: { serverUrl: saved.serverUrl, bearerToken: saved.bearerToken },
+      isDesktop: desktop.isDesktop, runtimeMode: saved.runtimeMode, remoteProfile, localGateway,
+      authRevoked, connectionGeneration, error: authRevoked ? revokedMessage : error, submitting, gatewayVersion, primaryRoute,
+      ...(runtime?.snapshot() ?? empty),
+    }
   }
 
   let view = read()
@@ -41,22 +72,112 @@ function createConversationStore() {
   }
 
   function persist() {
-    if (!savePreferences(preferences)) error = '无法保存本机设置'
+    if (!savePreferences(saved)) error = '无法保存本机设置'
   }
 
-  function connect(origin: string) {
+  function disconnect() {
+    clearTimeout(localTimer)
     runtime?.close()
-    runtime = preferences.bearerToken ? createWorkbenchReplica(origin, preferences.bearerToken, publish) : undefined
+    runtime = undefined
+    connection = noConnection
     gatewayVersion++
     submitting = false
+  }
+
+  function watchLocal(signal: AbortSignal) {
+    localTimer = setTimeout(async () => {
+      try {
+        const status = await desktop.getLocalGatewayStatus()
+        if (signal.aborted) return
+        if (!status || status.bearerToken !== gateway?.bearerToken) {
+          disconnect()
+          gateway = status
+          localGatewayError = '本地网关已退出，请重新启动'
+          publish()
+          return
+        }
+        if (status.lanOrigin !== gateway?.lanOrigin || status.tailscaleOrigin !== gateway?.tailscaleOrigin) {
+          gateway = status
+          publish()
+        }
+      } catch {
+        if (signal.aborted) return
+      }
+      watchLocal(signal)
+    }, 3000)
+  }
+
+  function connect(next: Connection, paired?: RemoteProfileSecret) {
+    const origin = gatewayOrigin(next.serverUrl)
+    disconnect()
+    connection = next
+    if (next.bearerToken) {
+      const onUnauthorized = paired && (() => {
+        if (connection.onUnauthorized !== onUnauthorized) return
+        revokedProfile = paired.deviceId
+        disconnect()
+        publish()
+      })
+      runtime = createWorkbenchReplica(origin, next.bearerToken, publish, onUnauthorized)
+      connection = { ...next, signal: runtime.signal, onUnauthorized }
+      if (saved.runtimeMode === 'local') watchLocal(runtime.signal)
+    }
     publish()
   }
 
-  try {
-    connect(gatewayOrigin(preferences.serverUrl))
-  } catch {
-    error = '远程网关必须使用 HTTPS'
-    publish()
+  function serialize(work: (signal: AbortSignal) => Promise<string | null>, supersede = false) {
+    if (supersede) {
+      intent.abort()
+      intent = new AbortController()
+    }
+    const { signal } = intent
+    connectionGeneration++
+    const pending = queue.then(() => signal.aborted ? null : work(signal))
+    queue = pending.then(() => undefined, () => undefined)
+    return pending
+  }
+
+  async function stopLocal() {
+    if (!gateway) return
+    await desktop.stopLocalGateway()
+    gateway = null
+    localGatewayError = null
+  }
+
+  async function activateRemote(signal: AbortSignal) {
+    await stopLocal()
+    if (saved.usePairedRemote && profile === undefined) profile = await profiles.read()
+    if (signal.aborted) return
+    if (saved.usePairedRemote && profile) {
+      connect({ serverUrl: profile.origin, bearerToken: profile.deviceId === revokedProfile ? '' : profile.bearer }, profile)
+    } else connect({ serverUrl: saved.serverUrl, bearerToken: saved.bearerToken })
+  }
+
+  async function activateLocal(signal: AbortSignal) {
+    if (gateway && gateway.allowLan !== saved.allowLan) await stopLocal()
+    if (signal.aborted) return
+    gateway = await desktop.startLocalGateway(saved.allowLan)
+    if (signal.aborted) return
+    localGatewayError = null
+    connect({ serverUrl: gateway.origin, bearerToken: gateway.bearerToken })
+  }
+
+  async function activate(signal: AbortSignal) {
+    try {
+      if (saved.runtimeMode === 'local') await activateLocal(signal)
+      else await activateRemote(signal)
+      return null
+    } catch {
+      if (signal.aborted) return null
+      if (saved.runtimeMode === 'local' || gateway) {
+        localGatewayError = localError
+        publish()
+        return localError
+      }
+      error = '无法恢复连接，请检查网关设置和系统钥匙串'
+      publish()
+      return error
+    }
   }
 
   async function act(work: (connection: NonNullable<typeof runtime>) => Promise<void>, send = false) {
@@ -90,15 +211,23 @@ function createConversationStore() {
       return () => { listeners.delete(listener) }
     },
     snapshot: () => view,
-    async restoreCredentials() {
-      if (!credentialStore) return
-      try {
-        preferences = { ...preferences, bearerToken: (await credentialStore.readBearer()) ?? '' }
-        if (preferences.bearerToken) connect(gatewayOrigin(preferences.serverUrl))
-      } catch {
-        error = '无法恢复本机连接，请检查网关设置和系统钥匙串'
-        publish()
-      }
+    restoreCredentials() {
+      return serialize(async (signal) => {
+        const [local, legacy, remote] = await Promise.allSettled([
+          desktop.isDesktop ? desktop.getLocalGatewayStatus() : null,
+          credentialStore?.readBearer(),
+          saved.usePairedRemote ? profiles.read() : undefined,
+        ])
+        if (local.status === 'fulfilled') gateway = local.value
+        if (legacy.status === 'fulfilled' && credentialStore) saved = { ...saved, bearerToken: legacy.value ?? '' }
+        if (remote.status === 'fulfilled') profile = remote.value
+        if (signal.aborted) return null
+        if (!desktop.isDesktop && saved.runtimeMode === 'local') saved = { ...saved, runtimeMode: 'remote' }
+        if (local.status === 'rejected' || legacy.status === 'rejected' || remote.status === 'rejected') {
+          error = '无法恢复本机连接，请检查网关设置和系统钥匙串'
+        }
+        return activate(signal)
+      })
     },
     openPrimary() {
       primaryRoute++
@@ -106,28 +235,98 @@ function createConversationStore() {
       else publish()
     },
     setTheme(theme: Theme) {
-      preferences = { ...preferences, theme }
+      saved = { ...saved, theme }
       persist()
       publish()
     },
     async configure(input: Connection) {
       const serverUrl = input.serverUrl.trim()
       const bearerToken = input.bearerToken.trim()
-      let origin: string
-      try { origin = gatewayOrigin(serverUrl) }
+      try { gatewayOrigin(serverUrl) }
       catch { return '请输入有效网关地址。远程网关必须使用 HTTPS。' }
-      try {
-        if (bearerToken) new Headers({ Authorization: 'Bearer ' + bearerToken })
-        await credentialStore?.writeBearer(bearerToken)
-      } catch {
-        return '无法保存 Bearer Token，请检查格式或系统钥匙串'
-      }
-      preferences = { ...preferences, serverUrl, bearerToken }
+      return serialize(async (signal) => {
+        try {
+          if (bearerToken) new Headers({ Authorization: 'Bearer ' + bearerToken })
+          await credentialStore?.writeBearer(bearerToken)
+        } catch {
+          return '无法保存 Bearer Token，请检查格式或系统钥匙串'
+        }
+        saved = { ...saved, serverUrl, bearerToken, usePairedRemote: false, runtimeMode: signal.aborted ? saved.runtimeMode : 'remote' }
+        error = null
+        persist()
+        if (signal.aborted) return null
+        disconnect()
+        publish()
+        return activate(signal)
+      })
+    },
+    async switchMode(mode: RuntimeMode) {
+      if (mode === 'local' && !desktop.isDesktop) return '本地模式需要 Mac 客户端'
+      const pending = serialize(activate, true)
+      saved = { ...saved, runtimeMode: mode }
       error = null
       persist()
-      connect(origin)
-      return null
+      disconnect()
+      publish()
+      return pending
     },
+    setLocalAllowLan(allowLan: boolean) {
+      if (saved.allowLan === allowLan) return Promise.resolve(null)
+      saved = { ...saved, allowLan }
+      persist()
+      if (saved.runtimeMode !== 'local') {
+        publish()
+        return Promise.resolve(null)
+      }
+      const pending = serialize(activate, true)
+      disconnect()
+      publish()
+      return pending
+    },
+    async pairRemote(rawBundle: string, deviceName: string) {
+      let bundle: ReturnType<typeof parsePairingInput>
+      try { bundle = parsePairingInput(rawBundle) }
+      catch (failure) { return failure instanceof Error ? failure.message : '配对信息无效' }
+      return serialize(async (signal) => {
+        let redeemed: Awaited<ReturnType<typeof redeemPairingCode>>
+        try { redeemed = await redeemPairingCode(bundle.url, bundle.code, deviceName, signal) }
+        catch (failure) { return signal.aborted ? null : failure instanceof Error ? failure.message : '配对失败' }
+        if (signal.aborted) return null
+        const next = {
+          origin: bundle.url, label: bundle.label, deviceId: redeemed.deviceId, role: redeemed.role, bearer: redeemed.bearerToken,
+        }
+        try { await profiles.write(next) }
+        catch { return '无法保存设备配对凭据' }
+        profile = next
+        revokedProfile = undefined
+        saved = { ...saved, usePairedRemote: true, runtimeMode: signal.aborted ? saved.runtimeMode : 'remote' }
+        error = null
+        persist()
+        if (signal.aborted) return null
+        disconnect()
+        publish()
+        return activate(signal)
+      })
+    },
+    unpairRemote() {
+      return serialize(async (signal) => {
+        try { await profiles.delete() }
+        catch { return '无法移除设备配对凭据' }
+        profile = null
+        revokedProfile = undefined
+        if (signal.aborted) return null
+        if (saved.runtimeMode === 'local') {
+          publish()
+          return null
+        }
+        disconnect()
+        error = null
+        publish()
+        return activate(signal)
+      })
+    },
+    openExternalUrl: (url: string) => openExternalUrl(url, desktop),
+    refreshAfterAgyAuth: () => runtime?.refreshCapabilities(),
     browse: (latest = false) => act((connection) => connection.browse(latest)),
     send: (input: Omit<PrimaryMessageRequest, 'localId'>) => act((connection) => connection.send(input), true),
     stop: (task: TurnV2, instruction?: string) => act((connection) => connection.taskAction(task, instruction)),

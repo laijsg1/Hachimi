@@ -53,6 +53,7 @@ export function createMemoryBudget(options: {
   let reserved = 0
   let slots = 0
   let routerActive = false
+  let exclusive = false
   const workerBytes = startupPeakBytes + steadyBytes
   const waiters = new Set<() => void>()
 
@@ -62,7 +63,7 @@ export function createMemoryBudget(options: {
   }
 
   function reserveWorker() {
-    if (slots >= maxPhysicalWorkerSlots || reserved + workerBytes > availableBytes() - routerBytes) return
+    if (exclusive || slots >= maxPhysicalWorkerSlots || reserved + workerBytes > availableBytes() - routerBytes) return
     slots += 1
     reserved += workerBytes
     let released = false
@@ -95,8 +96,16 @@ export function createMemoryBudget(options: {
       }
       throw signal.reason
     },
+    reserveExclusive() {
+      if (exclusive || slots || routerActive) return
+      exclusive = true
+      return () => {
+        exclusive = false
+        for (const wake of waiters) wake()
+      }
+    },
     reserveRouter() {
-      if (routerActive) return
+      if (exclusive || routerActive) return
       routerActive = true
       return () => { routerActive = false }
     },

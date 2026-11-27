@@ -228,6 +228,7 @@ it('blocks startup during an incomplete paired swap and migrates existing v5 met
     db.exec(`
       DROP TABLE vault_operation_templates;
       DROP TABLE vault_entries;
+      DROP INDEX push_tokens_device; ALTER TABLE push_tokens DROP COLUMN device_id; DROP TABLE pairing_codes; DROP TABLE device_tokens;
       PRAGMA user_version = 5;
       INSERT INTO app_connectors VALUES ('stored-mcp', 'mcp', '{}');
       INSERT INTO kv_state VALUES ('sample', 'v5-sentinel');
@@ -247,7 +248,7 @@ it('blocks startup during an incomplete paired swap and migrates existing v5 met
   expect(readFileSync(database)).toEqual(original)
   rmSync(pending)
   using db = openDatabase(database)
-  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(7)
+  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(8)
   expect(db.prepare("SELECT data FROM app_connectors WHERE id = 'stored-mcp'").get()).toEqual({ data: '{}' })
   expect(db.prepare("SELECT value FROM kv_state WHERE key = 'sample'").get()).toEqual({ value: 'v5-sentinel' })
   expect(db.prepare('SELECT COUNT(*) AS count FROM vault_entries').get()).toEqual({ count: 0 })

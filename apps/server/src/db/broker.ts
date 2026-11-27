@@ -1,3 +1,4 @@
+import { invalidateDeviceCredentials } from './pairing.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
@@ -96,6 +97,7 @@ export function invalidateBrokerState(db: DatabaseSync, cause: 'key_loss' | 'bac
     db.prepare(`
       UPDATE broker_accounts SET status = CASE WHEN status = 'reconnect_required' THEN status ELSE ? END, credential_version = credential_version + 1 WHERE status <> 'disconnected'
     `).run(cause === 'key_loss' ? 'reconnect_required' : 'reverify_required')
+    if (cause === 'backup_restore') invalidateDeviceCredentials(db, now)
     invalidateVaultEntries(db, cause, now)
     return { epoch: vaultState(db).epoch, permissions: interruptBrokerPermissions(db, now) }
   })

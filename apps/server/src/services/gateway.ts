@@ -1,5 +1,6 @@
-import { dirname, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { projectMessageV1 } from '@hachimi/protocol'
 import type { PermissionDecision } from '@hachimi/protocol'
@@ -7,6 +8,7 @@ import { waitForExecutor } from '../acp/executor-socket.ts'
 import { AgyAcpExecutor } from '../acp/agy-acp-executor.ts'
 import { agyAcpArgs } from '../acp/process-launcher.ts'
 import type { LaunchOptions } from '../acp/process-launcher.ts'
+import { scopedWorkerArgs } from '../acp/scoped-executor.ts'
 import { waitForWorkerExit } from '../acp/worker-lifetime.ts'
 import { openDatabase } from '../db/database.ts'
 import { deletePushToken, registerPushToken, sweepSendingDeliveries } from '../db/outbox.ts'
@@ -24,6 +26,10 @@ import { createOutboxWorker } from '../push/outbox-worker.ts'
 import { readReport } from '../workspace/reports.ts'
 import { createDesktopLease, desktopTarget } from './desktop-lease.ts'
 import { createAuth } from './auth.ts'
+import type { AuthPrincipal } from './auth.ts'
+import { createPairingService } from './pairing.ts'
+import { agyAuthOptions, createAgyAuth } from './agy-auth.ts'
+import type { AgyAuthOptions } from './agy-auth.ts'
 import { createGatewayEvents } from './gateway-events.ts'
 import { gatewayProactivity } from './gateway-proactivity.ts'
 import { createGatewayGates } from './gateway-gates.ts'
@@ -80,6 +86,12 @@ type GatewayOptions = {
   oauthRedirectUri?: string
   composioTestBase?: string
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
+  localMode?: boolean
+  localWorker?: boolean
+  publicOrigin?: string
+  bindHost?: string
+  opsPort?: number
+  agyAuth?: AgyAuthOptions
 }
 
 function isProcessRunning(pid: number) {
@@ -93,7 +105,7 @@ function isProcessRunning(pid: number) {
 }
 
 export async function createGateway(options: GatewayOptions) {
-  const auth = createAuth(options.token)
+  if (!options.token || /\s/u.test(options.token)) throw new Error('HACHIMI_AUTH_TOKEN 无效')
   const vaultOpsAuth = options.vaultOpsToken ? createAuth(options.vaultOpsToken) : undefined
   if (options.vaultOpsToken === options.token) throw new Error('vault_ops_token_must_be_distinct')
   const desktop = options.desktop && createDesktopLease(options.desktop)
@@ -108,6 +120,7 @@ export async function createGateway(options: GatewayOptions) {
       throw error
     }
   })
+  const auth = createAuth(options.token, db)
   const runEpoch = randomUUID()
   const workspace = resolve(options.launch.cwd)
   let primarySessionId: string
@@ -118,6 +131,7 @@ export async function createGateway(options: GatewayOptions) {
     }))
     await Promise.all([options.launch.executorSocket, options.workerSocket, options.desktopWorkerSocket]
       .flatMap((path) => path ? [waitForExecutor(path)] : []))
+    if (options.localWorker) await mkdir(join(workspace, 'reports'), { recursive: true, mode: 0o750 })
     primarySessionId = initializePrimary(db, Date.now())
     await migrateWorkspaceMemory(db, workspace)
     sweepStaleEpoch(db, runEpoch, Date.now())
@@ -143,9 +157,6 @@ export async function createGateway(options: GatewayOptions) {
   const fake = Boolean(options.launch.fakeAgy)
   const routingExecutor = options.routerEnabled && fake ? new AgyAcpExecutor({
     ...options.launch, executorSocket: undefined,
-  }, register, unregister) : undefined
-  const scopedExecutor = options.workerSocket ? new AgyAcpExecutor({
-    ...options.launch, executorSocket: options.workerSocket,
   }, register, unregister) : undefined
   const desktopExecutor = options.desktopWorkerSocket ? new AgyAcpExecutor({
     ...options.launch, executorSocket: options.desktopWorkerSocket,
@@ -182,13 +193,17 @@ export async function createGateway(options: GatewayOptions) {
     db.close()
     throw error
   })
+  const scopedExecutor = options.workerSocket || options.localWorker ? new AgyAcpExecutor({
+    ...options.launch, executorSocket: options.workerSocket,
+    ...(options.localWorker && !options.workerSocket && { args: scopedWorkerArgs, localScope: { brokerPort: Number(new URL(broker.url).port) } }),
+  }, register, unregister) : undefined
   const turns = createTurnOrchestrator({
     db, executor, desktop, events, gate, permissions, budget, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
   })
   const primary = createPrimaryOrchestrator({
     db, sessionId: primarySessionId, epoch: runEpoch, events, permissions, shutdown: shutdown.signal, desktop, workspace,
     attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled: fake || Boolean(scopedExecutor),
-    budget, fake, desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
+    budget, fake, scopedReports: Boolean(scopedExecutor), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs,
   })
   permissionChanged = primary.permissionChanged
@@ -211,9 +226,21 @@ export async function createGateway(options: GatewayOptions) {
     throw error
   }
 
+  const agyAuth = createAgyAuth(options.agyAuth ?? {}, options.launch, options.localMode === true, {
+    budget, wake: primary.wake, active: auth.active,
+    async reset() {
+      await Promise.all([executor.retire(), routingExecutor?.retire(), scopedExecutor?.retire(), desktopExecutor?.retire()])
+    },
+  })
+  const pairing = createPairingService(db, options, async (id) => {
+    auth.disconnect(id)
+    desktop?.revoke(id)
+    await agyAuth.revoked(id)
+  })
   return {
-    auth, desktop, workbench, broker, apps, vault: vaultOps,
-    authorizeVaultOps: (authorization: string | undefined) => vaultOpsAuth?.authenticate(authorization) === true,
+    auth, agyAuth, pairing, desktop, workbench, broker, apps, vault: vaultOps,
+    bindHost: options.bindHost ?? '127.0.0.1', opsPort: options.opsPort,
+    authorizeVaultOps: (authorization: string | undefined) => vaultOpsAuth?.isAuthorized(authorization) ?? false,
     interactiveEnabled: options.interactiveEnabled ?? true,
     reminders: proactive.reminders, routines: proactive.routines, heartbeat: proactive.heartbeat,
     async report(name: string) {
@@ -244,14 +271,20 @@ export async function createGateway(options: GatewayOptions) {
       return turnId ? { result: 'cancelled', turnId } as const : { result: 'idle' } as const
     },
     resolvePermission(id: string, decision: PermissionDecision) { return permissions.resolve(id, decision) },
-    registerPushToken(token: string) { registerPushToken(db, token, Date.now()) },
-    deletePushToken(token: string) { deletePushToken(db, token) },
+    registerPushToken(token: string, principal: AuthPrincipal) {
+      if (!auth.active(principal.id)) return false
+      registerPushToken(db, token, Date.now(), principal.kind === 'device' ? principal.id : null)
+      return true
+    },
+    deletePushToken(token: string, principal: AuthPrincipal) {
+      deletePushToken(db, token, principal.role === 'owner' ? undefined : principal.id)
+    },
     async close() {
       if (shutdown.signal.aborted) return
       shutdown.abort()
       permissions.close()
       try {
-        const results = await Promise.allSettled([proactive.close(), outbox.close(), executor.close(), routingExecutor?.close(), scopedExecutor?.close(), desktopExecutor?.close(), primary.close(), broker.close()])
+        const results = await Promise.allSettled([agyAuth.close(), proactive.close(), outbox.close(), executor.close(), routingExecutor?.close(), scopedExecutor?.close(), desktopExecutor?.close(), primary.close(), broker.close()])
         const failure = results.find((result) => result.status === 'rejected')
         if (failure) throw failure.reason
       } finally {
@@ -271,6 +304,13 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     : undefined
   const isolated = env.HACHIMI_ISOLATED === '1' || fakeAgy !== undefined
   const workspace = env.HACHIMI_WORKSPACE ?? process.cwd()
+  const localMode = env.HACHIMI_LOCAL_MODE === '1'
+  const bindHost = env.HACHIMI_BIND_HOST ?? '127.0.0.1'
+  if (bindHost !== '127.0.0.1' && !(bindHost === '0.0.0.0' && localMode && env.HACHIMI_ALLOW_LAN === '1')) {
+    throw new Error('HACHIMI_BIND_HOST 无效')
+  }
+  const opsPort = env.HACHIMI_OPS_PORT === undefined ? undefined : Number(env.HACHIMI_OPS_PORT)
+  if (opsPort !== undefined && (!Number.isInteger(opsPort) || opsPort < 1 || opsPort > 65535)) throw new Error('HACHIMI_OPS_PORT 无效')
   const enabled = (value = 'true') => {
     if (value !== 'true' && value !== 'false') throw new Error('功能开关必须为 true 或 false')
     return value === 'true'
@@ -293,6 +333,9 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     if (!brokerPort || String(brokerPort) !== applied) throw new Error('broker_firewall_port_mismatch')
   }
   return {
+    localMode, bindHost, opsPort, agyAuth: agyAuthOptions(env),
+    localWorker: localMode && Boolean(env.HACHIMI_AGY) && !env.HACHIMI_EXECUTOR_SOCKET && !env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET,
+    publicOrigin: env.HACHIMI_PUBLIC_ORIGIN,
     oauthRedirectUri: env.HACHIMI_OAUTH_REDIRECT_URI,
     outbound, apns: apnsFromEnvironment(env, isolated, outbound),
     heartbeat: heartbeatFromEnvironment(env, workspace, isolated),
