@@ -42,11 +42,13 @@ export function createPairingService(
       if (earliest) return Math.ceil((earliest.time + minuteMs - time) / 1000)
       attempts.push({ ip, time })
     },
-    create(request: z.infer<typeof pairingCreateRequestSchema>, requestOrigin?: string) {
+    create(request: z.infer<typeof pairingCreateRequestSchema>, requestOrigin?: string, ownerDevice = false) {
       const url = pairingOriginSchema.safeParse(request.url ?? origins.find((origin) => pairingOriginSchema.safeParse(origin).success) ?? requestOrigin)
-      if (!url.success) throw new WorkbenchError(400, 'invalid_pairing_origin')
+      if (!url.success || (ownerDevice && !options.localMode && (
+        !origins.includes(url.data) && !(url.data === requestOrigin && url.data.startsWith('https://'))
+      ))) throw new WorkbenchError(400, 'invalid_pairing_origin')
       const label = request.label ?? 'Hachimi'
-      const role = request.role ?? 'device'
+      const role = ownerDevice && !options.localMode ? 'device' : request.role ?? 'device'
       const code = randomBytes(32).toString('base64url')
       let pairing: string
       try {

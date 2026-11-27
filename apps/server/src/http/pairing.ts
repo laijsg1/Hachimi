@@ -11,7 +11,7 @@ export const createPairingPath = '/api/pairing/create'
 function requestOrigin(request: IncomingMessage) {
   const { host, 'x-forwarded-proto': forwarded } = request.headersDistinct
   if (host?.length !== 1 || !host[0] || !/^(?:[\w.-]+|\[[a-f\d:]+\])(?::\d+)?$/iu.test(host[0])) return
-  const loopback = request.socket.remoteAddress === '127.0.0.1'
+  const loopback = request.socket.remoteAddress === '127.0.0.1' || request.socket.remoteAddress === '::1'
   const scheme = loopback && forwarded?.length === 1 && forwarded[0] === 'https' ? 'https://' : 'http://'
   return URL.parse(scheme + host[0])?.origin
 }
@@ -55,15 +55,15 @@ export async function redeemPairingRoute(request: IncomingMessage, response: Ser
 async function createPairing(request: IncomingMessage, response: ServerResponse, gateway: Gateway, principal?: AuthPrincipal) {
   const input = await boundedPairingBody(request, response, () => readJson(request, pairingCreateRequestSchema, 2048))
   if (principal && !gateway.auth.active(principal.id)) return sendJson(response, 401, { error: 'unauthorized' })
-  return sendJson(response, 201, gateway.pairing.create(input, principal ? requestOrigin(request) : undefined))
+  return sendJson(response, 201, gateway.pairing.create(input, principal ? requestOrigin(request) : undefined, principal !== undefined))
 }
 
-export function localPairingRoute(request: IncomingMessage, response: ServerResponse, gateway: Gateway) {
+export function ownerPairingRoute(request: IncomingMessage, response: ServerResponse, gateway: Gateway) {
   if (request.headers.expect) response.setHeader('connection', 'close')
-  if (!gateway.pairing.localMode || request.url !== createPairingPath) return sendJson(response, 404, { error: '资源不存在' })
+  if (request.url !== createPairingPath) return sendJson(response, 404, { error: '资源不存在' })
   if (request.method !== 'POST' && request.method !== 'OPTIONS') return sendJson(response, 404, { error: '资源不存在' })
   const principal = request.method === 'POST' ? gateway.auth.authenticate(request.headers.authorization) : null
-  if (request.method === 'POST' && principal?.role !== 'owner') return sendJson(response, 404, { error: '资源不存在' })
+  if (request.method === 'POST' && (principal?.role !== 'owner' || (!gateway.pairing.localMode && principal.kind !== 'device'))) return sendJson(response, 404, { error: '资源不存在' })
   const origin = request.headers.origin
   response.setHeader('vary', 'Origin')
   if (origin !== undefined) {

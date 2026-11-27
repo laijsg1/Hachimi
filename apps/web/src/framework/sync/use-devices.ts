@@ -3,7 +3,7 @@ import type { ScopedConnection } from '../storage.ts'
 import { createPairingCode, fetchDevices, revokeDevice } from './pairing-api.ts'
 import type { DeviceInfo, PairingCode, PairingInput } from './pairing-api.ts'
 
-type PairingTarget = { lanOrigin: string | null; tailscaleOrigin: string | null }
+type PairingTarget = { lanOrigin: string | null; tailscaleOrigin: string | null; remoteOrigin?: string | null }
 const initial = {
   devices: [] as DeviceInfo[], loading: false, error: null as string | null, revokingId: null as string | null,
   pairingCode: null as PairingCode | null, creatingPairing: false,
@@ -67,12 +67,12 @@ function createDevicesState(connection: ScopedConnection, target: PairingTarget)
         if (!signal.aborted) update({ revokingId: null })
       }
     },
-    async createLocalPairing(input: PairingInput = {}) {
+    async createPairing(input: PairingInput = {}) {
       const signal = life?.signal
       if (!signal || signal.aborted || state.creatingPairing) return
-      const url = input.url ?? target.tailscaleOrigin ?? target.lanOrigin
-      if (!url || (url !== target.lanOrigin && url !== target.tailscaleOrigin)) {
-        update({ error: '请先启用局域网连接或配置 Tailscale HTTPS 服务' })
+      const url = input.url ?? target.tailscaleOrigin ?? target.lanOrigin ?? target.remoteOrigin
+      if (!url || (url !== target.lanOrigin && url !== target.tailscaleOrigin && url !== target.remoteOrigin)) {
+        update({ error: '请先启用局域网连接或 Tailscale 远程连接' })
         return
       }
       const revision = ++pairingRevision
@@ -98,16 +98,16 @@ function createDevicesState(connection: ScopedConnection, target: PairingTarget)
 export function useDevices(
   { serverUrl, bearerToken, signal, onUnauthorized }: ScopedConnection,
   connected: boolean,
-  { lanOrigin, tailscaleOrigin }: PairingTarget = { lanOrigin: null, tailscaleOrigin: null },
+  { lanOrigin, tailscaleOrigin, remoteOrigin }: PairingTarget = { lanOrigin: null, tailscaleOrigin: null },
 ) {
   const bridge = useMemo(
-    () => createDevicesState({ serverUrl, bearerToken, signal, onUnauthorized }, { lanOrigin, tailscaleOrigin }),
-    [serverUrl, bearerToken, signal, onUnauthorized, lanOrigin, tailscaleOrigin, connected],
+    () => createDevicesState({ serverUrl, bearerToken, signal, onUnauthorized }, { lanOrigin, tailscaleOrigin, remoteOrigin }),
+    [serverUrl, bearerToken, signal, onUnauthorized, lanOrigin, tailscaleOrigin, remoteOrigin, connected],
   )
   useEffect(() => connected ? bridge.activate() : undefined, [bridge, connected])
   return {
     ...useSyncExternalStore(bridge.subscribe, bridge.snapshot, bridge.snapshot),
-    refresh: bridge.refresh, revoke: bridge.revoke, createLocalPairing: bridge.createLocalPairing,
+    refresh: bridge.refresh, revoke: bridge.revoke, createPairing: bridge.createPairing,
     clearPairingCode: bridge.clearPairingCode,
   }
 }

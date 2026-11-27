@@ -7,6 +7,12 @@ export default defineConfig(({ mode }) => {
     plugins: [tailwindcss()],
     server: {
       proxy: {
+        '/api/local/vps-provision': {
+          target: HACHIMI_GATEWAY_URL,
+          bypass(request) {
+            if (request.socket.remoteAddress !== '127.0.0.1' && request.socket.remoteAddress !== '::1') return false
+          },
+        },
         '/api': { target: HACHIMI_GATEWAY_URL },
         '/ws': { target: HACHIMI_GATEWAY_URL, ws: true },
       },

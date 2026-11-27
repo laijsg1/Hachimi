@@ -11,8 +11,9 @@ import { integer, readJson, RequestError, sendJson } from './json.ts'
 import { isVaultOps, vaultRoute } from './vault.ts'
 import { automationRoute, isAutomationPath } from './automation.ts'
 import { reminderRoute } from './reminders.ts'
-import { createPairingPath, localPairingRoute, redeemPairingRoute, redeemPath } from './pairing.ts'
+import { createPairingPath, ownerPairingRoute, redeemPairingRoute, redeemPath } from './pairing.ts'
 import { agyAuthRoute } from './agy-auth.ts'
+import { vpsProvisionPath, vpsProvisionRoute } from './vps-provision.ts'
 
 const newSession = z.strictObject({ title: z.string().trim().min(1).max(160).default('新会话') })
 const newMessage = z.strictObject({ localId: z.string().min(1).max(160), text: z.string().min(1).max(32768) })
@@ -91,9 +92,13 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
     if (pathname !== rawPath) return missing(response)
     return redeemPairingRoute(request, response, gateway)
   }
+  if (pathname === vpsProvisionPath || rawPath === vpsProvisionPath) {
+    if (pathname !== rawPath) return missing(response)
+    return vpsProvisionRoute(request, response, gateway.vpsProvision)
+  }
   if (pathname === createPairingPath || rawPath === createPairingPath) {
     if (pathname !== rawPath) return missing(response)
-    return localPairingRoute(request, response, gateway)
+    return ownerPairingRoute(request, response, gateway)
   }
   if (method === 'GET' && rawPath === oauthCallbackPath && pathname === oauthCallbackPath) {
     return oauthCallback(request, response, gateway.apps)

@@ -1,5 +1,7 @@
 use crate::keychain::{ensure_vault_keys, gateway_token};
-use crate::network::{detect_lan_ipv4, detect_tailscale_https_origin, find_tool, nvm_nodes};
+use crate::agy_install::find_agy;
+use crate::network::{detect_lan_ipv4, find_tool, nvm_nodes};
+use crate::tailscale::{TailscaleState, TailscaleStatus};
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs::{self, DirBuilder};
@@ -12,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
@@ -23,12 +25,20 @@ const ESRCH: i32 = 3;
 pub struct LocalGatewayInfo {
     origin: String,
     bearer_token: String,
-    port: u16,
+    pub port: u16,
     allow_lan: bool,
     agy_path: Option<String>,
     lan_origin: Option<String>,
     tailscale_origin: Option<String>,
+    tailscale: Option<TailscaleStatus>,
     workspace_dir: String,
+}
+
+impl LocalGatewayInfo {
+    pub fn set_tailscale(&mut self, status: TailscaleStatus) {
+        self.tailscale_origin = status.https_origin.clone();
+        self.tailscale = Some(status);
+    }
 }
 
 struct ManagedGateway {
@@ -62,7 +72,7 @@ fn signal_group(child: &Child, signal: i32) -> io::Result<()> {
     if error.raw_os_error() == Some(ESRCH) { Ok(()) } else { Err(error) }
 }
 
-fn terminate(child: &mut Child) -> io::Result<()> {
+pub(crate) fn terminate(child: &mut Child) -> io::Result<()> {
     signal_group(child, SIGTERM)?;
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline && child.try_wait()?.is_none() {
@@ -92,7 +102,7 @@ fn status(gateway: &mut Option<ManagedGateway>) -> Result<Option<LocalGatewayInf
     Ok(None)
 }
 
-fn private_dir(path: &Path) -> io::Result<()> {
+pub fn private_dir(path: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     if !fs::symlink_metadata(path)?.is_dir() {
         return Err(io::Error::other("invalid private directory"));
@@ -139,7 +149,6 @@ fn readiness(child: &mut Child, host: &str) -> Result<u16, &'static str> {
 fn update_endpoints(info: &mut LocalGatewayInfo) {
     let port = info.port;
     info.lan_origin = info.allow_lan.then(detect_lan_ipv4).flatten().map(|ip| format!("http://{ip}:{port}"));
-    info.tailscale_origin = detect_tailscale_https_origin(port);
 }
 
 fn launch(app: &AppHandle, allow_lan: bool) -> Result<ManagedGateway, String> {
@@ -159,7 +168,7 @@ fn launch(app: &AppHandle, allow_lan: bool) -> Result<ManagedGateway, String> {
         ops_token = token()?;
     }
     let node = find_tool("HACHIMI_NODE", "node", nvm_nodes(&home)).ok_or("找不到 Node.js")?;
-    let agy = find_tool("HACHIMI_AGY", "agy", [home.join(".local/bin/agy")]);
+    let agy = find_agy(&home);
     let entry = gateway_entry(app).ok_or("找不到本地网关入口")?;
     let host = if allow_lan { "0.0.0.0" } else { "127.0.0.1" };
     let inherited_path = env::var_os("PATH").unwrap_or_default();
@@ -194,7 +203,7 @@ fn launch(app: &AppHandle, allow_lan: bool) -> Result<ManagedGateway, String> {
     let mut info = LocalGatewayInfo {
         origin: format!("http://127.0.0.1:{port}"), bearer_token, port, allow_lan,
         agy_path: agy.map(|path| path.to_string_lossy().into_owned()),
-        lan_origin: None, tailscale_origin: None,
+        lan_origin: None, tailscale_origin: None, tailscale: None,
         workspace_dir: workspace.to_string_lossy().into_owned(),
     };
     update_endpoints(&mut info);
@@ -205,6 +214,27 @@ impl LocalGatewayState {
     fn with_gateway<T>(&self, work: impl FnOnce(&mut Option<ManagedGateway>) -> Result<T, String>) -> Result<T, String> {
         let mut gateway = self.gateway.lock().map_err(|_| "本地网关状态不可用")?;
         work(&mut gateway)
+    }
+
+    pub fn current(&self) -> Result<Option<LocalGatewayInfo>, String> {
+        self.with_gateway(status)
+    }
+
+    pub fn restart_with_agy(&self, app: &AppHandle) -> Result<LocalGatewayInfo, String> {
+        self.with_gateway(|gateway| {
+            if self.exiting.load(Ordering::Acquire) {
+                return Err("Hachimi 正在退出".into());
+            }
+            let current = status(gateway)?.ok_or("本地网关已停止，请重新启动")?;
+            if current.agy_path.is_some() {
+                return Ok(current);
+            }
+            stop(gateway)?;
+            let restarted = launch(app, current.allow_lan)?;
+            let info = restarted.info.clone();
+            *gateway = Some(restarted);
+            Ok(info)
+        })
     }
 
     pub fn shutdown(&self) {
@@ -234,19 +264,22 @@ pub async fn start_local_gateway(app: AppHandle, allow_lan: bool) -> Result<Loca
 }
 
 #[tauri::command]
-pub async fn stop_local_gateway(state: State<'_, LocalGatewayState>) -> Result<(), String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.with_gateway(stop))
-        .await.map_err(|_| String::from("本地网关停止任务失败"))?
+pub async fn stop_local_gateway(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<LocalGatewayState>().with_gateway(stop)?;
+        app.state::<TailscaleState>().stop();
+        Ok(())
+    }).await.map_err(|_| String::from("本地网关停止任务失败"))?
 }
 
 #[tauri::command]
-pub async fn get_local_gateway_status(state: State<'_, LocalGatewayState>) -> Result<Option<LocalGatewayInfo>, String> {
-    let state = state.inner().clone();
+pub async fn get_local_gateway_status(app: AppHandle) -> Result<Option<LocalGatewayInfo>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut current = state.with_gateway(status)?;
+        let mut current = app.state::<LocalGatewayState>().current()?;
         if let Some(info) = &mut current {
             update_endpoints(info);
+            let home = app.path().home_dir().map_err(|_| "无法定位用户目录")?;
+            info.set_tailscale(app.state::<TailscaleState>().status(&home, info.port));
         }
         Ok(current)
     }).await.map_err(|_| String::from("无法检查本地网关状态"))?

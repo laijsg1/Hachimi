@@ -60,6 +60,8 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>使用相机扫描 Hachimi 设备配对二维码。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接同一局域网内运行的 Mac Hachimi 本地服务。</string>
 	<key>NSMicrophoneUsageDescription</key>

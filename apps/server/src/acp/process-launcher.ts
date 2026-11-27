@@ -217,3 +217,7 @@ async function superviseWorker(path: string) {
 if (process.send && process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2]) {
   await superviseWorker(process.argv[2])
 }
+
+export function launchProvisionProcess(program: string, args: readonly string[], signal: AbortSignal) {
+  return spawn(program, args, { signal, shell: false, stdio: ['pipe', 'pipe', 'ignore'] })
+}

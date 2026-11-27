@@ -1,13 +1,21 @@
+mod agy_install;
+mod command_output;
 mod keychain;
 mod local_gateway;
 mod network;
+mod tailscale;
+mod tailscale_install;
+mod tailscale_status;
+mod vps_setup;
 
 use local_gateway::LocalGatewayState;
+use tailscale::TailscaleState;
 use tauri::{Manager, RunEvent};
 
 pub fn run() {
     tauri::Builder::default()
         .manage(LocalGatewayState::default())
+        .manage(TailscaleState::default())
         .invoke_handler(tauri::generate_handler![
             keychain::read_bearer,
             keychain::write_bearer,
@@ -18,12 +26,17 @@ pub fn run() {
             local_gateway::stop_local_gateway,
             local_gateway::get_local_gateway_status,
             network::open_external_url,
+            agy_install::install_agy,
+            tailscale::setup_tailscale,
+            vps_setup::provision_vps,
+            vps_setup::pick_ssh_key,
         ])
         .build(tauri::generate_context!())
         .expect("Hachimi 无法启动")
         .run(|app, event| {
             if matches!(event, RunEvent::Exit) {
                 app.state::<LocalGatewayState>().shutdown();
+                app.state::<TailscaleState>().shutdown();
             }
         });
 }

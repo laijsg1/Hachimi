@@ -54,6 +54,7 @@ export type IsolatedServerOptions = {
   composioBrokerUrl?: string
   fakeToolBudget?: number
   localMode?: boolean
+  vpsPairingFile?: string
   isolated?: boolean
   localAgyHome?: string
   requireAgyProfile?: boolean
@@ -81,6 +82,7 @@ export async function startIsolatedServer(
       HACHIMI_PORT: String(options.port ?? 0),
       HACHIMI_DATABASE: isolation.database,
       HACHIMI_AGY: isolation.executable,
+      HACHIMI_TEST_VPS_PAIRING_FILE: options.vpsPairingFile,
       HACHIMI_LOCAL_MODE: options.localMode ? '1' : undefined,
       HACHIMI_AGY_HOME: options.localAgyHome,
       FAKE_AGY_REQUIRE_PROFILE: options.requireAgyProfile ? '1' : undefined,

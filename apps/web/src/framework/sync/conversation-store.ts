@@ -52,7 +52,8 @@ export function createConversationStore(desktop = desktopRuntime()) {
     const authRevoked = saved.runtimeMode === 'remote' && remoteProfile !== null && remoteProfile.deviceId === revokedProfile
     const localGateway = {
       running: gateway !== null, allowLan: gateway?.allowLan ?? saved.allowLan, agyPath: gateway?.agyPath ?? null,
-      lanOrigin: gateway?.lanOrigin ?? null, tailscaleOrigin: gateway?.tailscaleOrigin ?? null, error: localGatewayError,
+      lanOrigin: gateway?.lanOrigin ?? null, tailscaleOrigin: gateway?.tailscaleOrigin ?? null,
+      tailscale: gateway?.tailscale ?? null, error: localGatewayError,
     }
     const { serverUrl, bearerToken } = connection
     return {
@@ -96,7 +97,8 @@ export function createConversationStore(desktop = desktopRuntime()) {
           publish()
           return
         }
-        if (status.lanOrigin !== gateway?.lanOrigin || status.tailscaleOrigin !== gateway?.tailscaleOrigin) {
+        if (status.lanOrigin !== gateway?.lanOrigin || status.tailscaleOrigin !== gateway?.tailscaleOrigin
+          || JSON.stringify(status.tailscale) !== JSON.stringify(gateway?.tailscale)) {
           gateway = status
           publish()
         }
@@ -282,6 +284,40 @@ export function createConversationStore(desktop = desktopRuntime()) {
       disconnect()
       publish()
       return pending
+    },
+    installAgy(onProgress: (message: string) => void) {
+      return serialize(async (signal) => {
+        if (!desktop.installAgy || saved.runtimeMode !== 'local') return '请先启动 Mac 本机网关'
+        try {
+          const info = await desktop.installAgy(onProgress)
+          if (signal.aborted) return null
+          gateway = info
+          localGatewayError = null
+          connect({ serverUrl: info.origin, bearerToken: info.bearerToken })
+          return null
+        } catch (failure) {
+          if (!signal.aborted && gateway) {
+            const current = await desktop.getLocalGatewayStatus().catch(() => gateway)
+            if (!signal.aborted && !current) {
+              disconnect()
+              gateway = null
+              localGatewayError = localError
+              publish()
+            }
+          }
+          return signal.aborted ? null : typeof failure === 'string' ? failure : '无法安装 agy'
+        }
+      })
+    },
+    async setupTailscale() {
+      if (!desktop.setupTailscale || !gateway || saved.runtimeMode !== 'local') throw new Error('请先启动 Mac 本机网关')
+      const previous = gateway.bearerToken
+      const result = await desktop.setupTailscale()
+      if (gateway?.bearerToken !== previous || saved.runtimeMode !== 'local') return
+      gateway = result
+      publish()
+      if (result.tailscale?.status === 'error') throw result.tailscale.message ?? '无法启用 Tailscale'
+      if (result.tailscale?.authUrl) await openExternalUrl(result.tailscale.authUrl, desktop)
     },
     async pairRemote(rawBundle: string, deviceName: string) {
       let bundle: ReturnType<typeof parsePairingInput>

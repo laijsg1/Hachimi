@@ -1,5 +1,5 @@
 type NativeWindow = typeof globalThis & {
-  Capacitor?: { isNativePlatform?: () => boolean }
+  Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string }
   isTauri?: boolean
 }
 
@@ -13,7 +13,17 @@ export function inTauri() {
   return platform.isTauri === true
 }
 
+export function isIos() {
+  const navigator = globalThis.navigator
+  return platform.Capacitor?.getPlatform?.() === 'ios' || /\b(?:iPhone|iPad|iPod)\b/u.test(navigator?.userAgent ?? '')
+    || (navigator?.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+}
+
+export function isMobilePairing() {
+  return isIos() || globalThis.matchMedia?.('(max-width: 600px)').matches === true
+}
+
 export function pairingDeviceName(isDesktop: boolean) {
   if (isDesktop) return 'Mac 桌面端'
-  return inCapacitor() || /\biPhone\b/u.test(globalThis.navigator?.userAgent ?? '') ? 'iPhone' : '浏览器'
+  return isIos() ? 'iPhone' : '当前设备'
 }

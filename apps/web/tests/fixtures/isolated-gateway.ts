@@ -215,6 +215,8 @@ export async function expectPairingOnly(settings: Locator) {
 export async function pairInSettings(page: Page, pairing: string) {
   const settings = page.getByRole('dialog', { name: '通用', exact: true })
   await expectPairingOnly(settings)
+  const fallback = settings.getByRole('button', { name: '使用配对码' })
+  if (await fallback.isVisible()) await fallback.click()
   await settings.getByRole('textbox', { name: '配对码', exact: true }).fill(pairing)
   const redeem = page.waitForResponse((response) =>
     new URL(response.url()).pathname === '/api/pairing/redeem' && response.request().method() === 'POST')

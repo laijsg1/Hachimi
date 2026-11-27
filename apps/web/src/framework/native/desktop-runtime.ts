@@ -1,3 +1,4 @@
+import type { VpsProvisionRequest, VpsProvisionStage } from '@hachimi/protocol'
 import { inTauri } from './platform.ts'
 
 export type RemoteProfileSecret = {
@@ -8,6 +9,13 @@ export type RemoteProfileSecret = {
   role: 'owner' | 'device'
 }
 
+export type TailscaleStatus = {
+  status: 'not_installed' | 'needs_login' | 'configuring' | 'ready' | 'error'
+  authUrl?: string | null
+  httpsOrigin?: string | null
+  message?: string | null
+}
+
 export type LocalGatewayInfo = {
   origin: string
   bearerToken: string
@@ -16,12 +24,17 @@ export type LocalGatewayInfo = {
   agyPath: string | null
   lanOrigin: string | null
   tailscaleOrigin: string | null
+  tailscale?: TailscaleStatus | null
   workspaceDir: string
 }
 
 export interface DesktopRuntime {
   isDesktop: boolean
   startLocalGateway(allowLan: boolean): Promise<LocalGatewayInfo>
+  installAgy?(onProgress: (message: string) => void): Promise<LocalGatewayInfo>
+  setupTailscale?(): Promise<LocalGatewayInfo>
+  provisionVps?(request: VpsProvisionRequest, onProgress: (stage: VpsProvisionStage) => void): Promise<string>
+  pickSshKey?(): Promise<string | null>
   stopLocalGateway(): Promise<void>
   getLocalGatewayStatus(): Promise<LocalGatewayInfo | null>
   readRemoteProfile(): Promise<RemoteProfileSecret | null>
@@ -39,10 +52,23 @@ async function invoke<T>(command: string, args?: Record<string, unknown>): Promi
   return (await import('@tauri-apps/api/core')).invoke<T>(command, args)
 }
 
+async function invokeWithProgress<Result, Progress>(
+  command: string, onProgress: (message: Progress) => void, args: Record<string, unknown> = {},
+): Promise<Result> {
+  const { Channel } = await import('@tauri-apps/api/core')
+  const progress = new Channel<Progress>(onProgress)
+  try { return await invoke<Result>(command, { ...args, progress }) }
+  finally { progress.onmessage = () => undefined }
+}
+
 export function desktopRuntime(): DesktopRuntime {
   return globalThis.__HACHIMI_DESKTOP_RUNTIME__ ?? {
     isDesktop: inTauri(),
     startLocalGateway: (allowLan) => invoke('start_local_gateway', { allowLan }),
+    installAgy: (onProgress) => invokeWithProgress('install_agy', onProgress),
+    setupTailscale: () => invoke('setup_tailscale'),
+    provisionVps: (request, onProgress) => invokeWithProgress('provision_vps', onProgress, { request }),
+    pickSshKey: () => invoke('pick_ssh_key'),
     stopLocalGateway: () => invoke('stop_local_gateway'),
     getLocalGatewayStatus: () => invoke('get_local_gateway_status'),
     readRemoteProfile: () => invoke('read_remote_profile'),

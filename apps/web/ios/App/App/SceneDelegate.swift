@@ -1,4 +1,5 @@
 import UIKit
+import AVFoundation
 import Capacitor
 import Security
 import UserNotifications
@@ -35,6 +36,7 @@ class HachimiViewController: CAPBridgeViewController {
         plugin.launchResponse = launchResponse
         launchResponse = nil
         bridge?.registerPluginInstance(plugin)
+        bridge?.registerPluginInstance(HachimiPairingScanner())
     }
 }
 
@@ -119,5 +121,99 @@ class HachimiKeychain: CAPPlugin, CAPBridgedPlugin {
         let request = response.notification.request
         let data = JSTypes.coerceDictionaryToJSObject(request.content.userInfo) ?? [:]
         call.resolve(["actionId": "tap", "notification": ["id": request.identifier, "data": data]])
+    }
+}
+
+@objc(HachimiPairingScanner)
+class HachimiPairingScanner: CAPPlugin, CAPBridgedPlugin {
+    let identifier = "HachimiPairingScanner"
+    let jsName = "HachimiPairingScanner"
+    let pluginMethods = [CAPPluginMethod(name: "scanPairingCode", returnType: CAPPluginReturnPromise)]
+
+    @objc func scanPairingCode(_ call: CAPPluginCall) {
+        AVCaptureDevice.requestAccess(for: .video) { granted in
+            DispatchQueue.main.async {
+                guard granted else { return call.reject("无法使用相机") }
+                guard let host = self.bridge?.viewController, host.presentedViewController == nil,
+                      let scanner = HachimiScannerController() else {
+                    return call.reject("无法打开扫码相机")
+                }
+                scanner.modalPresentationStyle = .fullScreen
+                scanner.complete = { value in
+                    if let value { call.resolve(["value": value]) }
+                    else { call.resolve(["value": NSNull()]) }
+                }
+                host.present(scanner, animated: true)
+            }
+        }
+    }
+}
+
+class HachimiScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+    private let capture = AVCaptureSession()
+    private let queue = DispatchQueue(label: "local.hachimi.scanner")
+    private var preview: AVCaptureVideoPreviewLayer?
+    var complete: ((String?) -> Void)?
+
+    init?() {
+        super.init(nibName: nil, bundle: nil)
+        guard let camera = AVCaptureDevice.default(for: .video),
+              let input = try? AVCaptureDeviceInput(device: camera), capture.canAddInput(input) else { return nil }
+        capture.addInput(input)
+        let output = AVCaptureMetadataOutput()
+        guard capture.canAddOutput(output) else { return nil }
+        capture.addOutput(output)
+        guard output.availableMetadataObjectTypes.contains(.qr) else { return nil }
+        output.setMetadataObjectsDelegate(self, queue: .main)
+        output.metadataObjectTypes = [.qr]
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        let layer = AVCaptureVideoPreviewLayer(session: capture)
+        layer.videoGravity = .resizeAspectFill
+        view.layer.addSublayer(layer)
+        preview = layer
+        let close = UIButton(type: .system)
+        close.setTitle("取消", for: .normal)
+        close.backgroundColor = .systemBackground
+        close.layer.cornerRadius = 12
+        close.translatesAutoresizingMaskIntoConstraints = false
+        close.addTarget(self, action: #selector(cancel), for: .touchUpInside)
+        view.addSubview(close)
+        NSLayoutConstraint.activate([
+            close.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+            close.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            close.widthAnchor.constraint(equalToConstant: 80),
+            close.heightAnchor.constraint(equalToConstant: 44)
+        ])
+        queue.async { [capture] in capture.startRunning() }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        preview?.frame = view.bounds
+    }
+
+    func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject],
+                        from connection: AVCaptureConnection) {
+        for case let code as AVMetadataMachineReadableCodeObject in metadataObjects {
+            if let value = code.stringValue, value.hasPrefix("hachimi-pair-v1:") {
+                finish(value)
+                return
+            }
+        }
+    }
+
+    @objc private func cancel() { finish(nil) }
+
+    private func finish(_ value: String?) {
+        guard let callback = complete else { return }
+        complete = nil
+        queue.async { [capture] in capture.stopRunning() }
+        dismiss(animated: true) { callback(value) }
     }
 }

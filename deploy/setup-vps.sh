@@ -2,15 +2,26 @@
 
 setup_usage() {
     printf '%s\n' '用法：sudo deploy/setup-vps.sh dot.example.com [--desktop]' \
-        '      sudo deploy/setup-vps.sh --tailscale [--funnel] [--desktop]' >&2
+        '      sudo deploy/setup-vps.sh --tailscale [--funnel] [--desktop]' \
+        '      sudo deploy/setup-vps.sh --public-ip IP [--desktop]' >&2
 }
 
 parse_setup_args() {
     domain=
+    public_ip=
     tailscale_mode=
     desktop=
     case "${1:-}" in
         --tailscale) tailscale_mode=serve ;;
+        --public-ip) shift
+                     domain=$(node --input-type=module -e '
+                       import { isIP } from "node:net"
+                       const value = process.argv[1]
+                       const version = isIP(value)
+                       if (!version) process.exit(2)
+                       process.stdout.write(new URL("https://" + (version === 6 ? "[" + value + "]" : value)).hostname)
+                     ' "${1:-}") || return 2
+                     public_ip=1 ;;
         *) domain=${1:-}
            [[ "$domain" =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]([a-zA-Z0-9-]*[a-zA-Z0-9])?$ ]] || return 2 ;;
     esac
@@ -147,6 +158,22 @@ configure_composio_env() {
     [[ ! -f "$broker_env" ]] || backfill_gateway_setting "$gateway_env" HACHIMI_COMPOSIO_BROKER_URL http://127.0.0.1:18790
 }
 
+gateway_caddy_config() {
+    local domain=$1 tailscale_mode=$2 public_ip=$3 directory=$4
+    if [[ "$tailscale_mode" ]]; then
+        cat "$directory/Caddyfile.loopback"
+        return
+    fi
+    awk -v host="$domain" -v ip="$public_ip" '
+        /^\{\$HACHIMI_DOMAIN:dot\.example\.com\} \{$/ {
+            print host " {"
+            if (ip) print "\ttls {\n\t\tissuer acme {\n\t\t\tdir https://acme-v02.api.letsencrypt.org/directory\n\t\t\tprofile shortlived\n\t\t}\n\t}"
+            next
+        }
+        { print }
+    ' "$directory/Caddyfile"
+}
+
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 set -euo pipefail
 
@@ -261,11 +288,7 @@ fi
 
 candidate=$(mktemp)
 trap 'rm -f -- "$candidate"' EXIT
-if [[ "$tailscale_mode" ]]; then
-    cat /opt/hachimi/deploy/Caddyfile.loopback > "$candidate"
-else
-    sed "s/{\$HACHIMI_DOMAIN:dot.example.com}/$domain/" /opt/hachimi/deploy/Caddyfile > "$candidate"
-fi
+gateway_caddy_config "$domain" "$tailscale_mode" "$public_ip" /opt/hachimi/deploy > "$candidate"
 caddy validate --config "$candidate" --adapter caddyfile
 caddy_file=/etc/caddy/Caddyfile
 package_hash=$(dpkg-query -W -f='${Conffiles}' caddy | awk '$1 == "/etc/caddy/Caddyfile" {print $2}')

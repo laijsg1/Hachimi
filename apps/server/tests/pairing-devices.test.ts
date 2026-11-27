@@ -96,7 +96,7 @@ test('the per-IP and global limits slide across the same 60-second window', () =
   expect(pairing.limit('10.0.0.13')).toBeUndefined()
 })
 
-async function fixture() {
+async function fixture(localMode = true) {
   const base = await mkdtemp(join(tmpdir(), 'hch-pair-http-'))
   const tcp = createTcpServer((socket) => socket.on('error', () => socket.destroy()))
   tcp.listen(0, '127.0.0.1')
@@ -105,7 +105,7 @@ async function fixture() {
   if (!target || typeof target === 'string') throw new Error('Missing test TCP listener')
   const dbPath = join(base, 'gateway.sqlite')
   const gateway = await createGateway({
-    path: dbPath, token: 'legacy-token', localMode: true, publicOrigin: origin,
+    path: dbPath, token: 'legacy-token', localMode, publicOrigin: origin,
     launch: { executable: 'unused', args: [], cwd: base }, desktop: { host: '127.0.0.1', port: target.port },
   })
   const rest = createRestHandler(gateway)
@@ -128,7 +128,7 @@ async function fixture() {
       new Promise<void>((resolve) => tcp.close(() => resolve())), gateway.close()])
     await rm(base, { recursive: true, force: true })
   }
-  return { url, request, close, dbPath, auth: 'legacy-token' }
+  return { url, request, close, dbPath, pairing: gateway.pairing, auth: 'legacy-token' }
 }
 
 test('exact redeem dispatch enforces origin, sizes, socket IP and no 100-continue on a limited request', async () => {
@@ -267,4 +267,34 @@ test('LAN binding requires explicit opt in and local mode', () => {
   expect(() => gatewayOptions({ HACHIMI_BIND_HOST: '0.0.0.0', HACHIMI_ALLOW_LAN: '1' })).toThrow()
   expect(() => gatewayOptions({ HACHIMI_BIND_HOST: '0.0.0.0', HACHIMI_LOCAL_MODE: '1' })).toThrow()
   expect(gatewayOptions({ HACHIMI_BIND_HOST: '0.0.0.0', HACHIMI_LOCAL_MODE: '1', HACHIMI_ALLOW_LAN: '1' }).bindHost).toBe('0.0.0.0')
+})
+
+test('a paired VPS owner can issue a phone invitation for its gateway only', async () => {
+  const f = await fixture(false)
+  try {
+    const onboarding = f.pairing.create({ role: 'owner' })
+    const owner = f.pairing.redeem({ code: onboarding.code, deviceName: 'Mac' })!
+    const options = await f.request(createPath, 'OPTIONS', undefined, undefined, { origin: 'tauri://localhost' })
+    expect(options.status).toBe(204)
+    expect(options.headers.get('access-control-allow-headers')).toContain('authorization')
+    expect((await f.request(createPath, 'POST', {}, f.auth)).status).toBe(404)
+    expect((await f.request(createPath, 'POST', {}, owner.bearerToken, { origin: 'https://stranger.example' })).status).toBe(403)
+    expect((await f.request(createPath, 'POST', { url: 'https://stranger.example' }, owner.bearerToken)).status).toBe(400)
+    const created = await f.request(createPath, 'POST', { role: 'owner', url: origin }, owner.bearerToken, { origin: 'tauri://localhost' })
+    expect(created.status).toBe(201)
+    const invitation = pairingCreateResponseSchema.parse(await created.json())
+    expect(invitation.role).toBe('device')
+    const bundle = decodePairingBundle(invitation.pairing)
+    expect(bundle).toMatchObject({ url: origin, code: invitation.code })
+    const redeemed = await f.request(redeemPath, 'POST', { code: bundle.code, deviceName: 'iPhone' }, undefined, { origin: 'capacitor://localhost' })
+    expect(redeemed.status).toBe(201)
+    const phone = pairingRedeemResponseSchema.parse(await redeemed.json())
+    expect(phone.role).toBe('device')
+    expect((await f.request(createPath, 'POST', {}, phone.bearerToken)).status).toBe(404)
+    expect((await f.request(redeemPath, 'POST', { code: bundle.code, deviceName: 'Replay' })).status).toBe(400)
+    expect((await f.request('/api/devices/' + owner.deviceId, 'DELETE', undefined, f.auth)).status).toBe(204)
+    expect((await f.request(createPath, 'POST', {}, owner.bearerToken)).status).toBe(404)
+  } finally {
+    await f.close()
+  }
 })

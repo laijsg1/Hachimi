@@ -7,6 +7,8 @@ for script in deploy/pair-vps.sh deploy/setup-vps.sh deploy/start-desktop.sh dep
     test -x "$script"
 done
 bash -n deploy/setup-agy-sandbox.sh
+bash -n deploy/provision-vps-remote.sh
+bash -n deploy/package-vps-source.sh
 
 source deploy/setup-vps.sh
 
@@ -36,6 +38,17 @@ expect_setup '/serve/--desktop' --tailscale --desktop
 expect_setup '/funnel/' --tailscale --funnel
 expect_setup '/funnel/--desktop' --tailscale --funnel --desktop
 expect_setup '/funnel/--desktop' --tailscale --desktop --funnel
+expect_setup '203.0.113.5//--desktop' --public-ip 203.0.113.5 --desktop
+expect_setup '[2001:db8::1]//--desktop' --public-ip 2001:0db8::1 --desktop
+reject_setup --public-ip example.com --desktop
+reject_setup --public-ip '203.0.113.5;id'
+ipv4_caddy=$(gateway_caddy_config 203.0.113.5 '' 1 deploy)
+grep -Fq '203.0.113.5 {' <<< "$ipv4_caddy"
+grep -Fq 'profile shortlived' <<< "$ipv4_caddy"
+grep -Fq 'dir https://acme-v02.api.letsencrypt.org/directory' <<< "$ipv4_caddy"
+grep -Fq '[2001:db8::1] {' <<< "$(gateway_caddy_config '[2001:db8::1]' '' 1 deploy)"
+reject_match -F 'profile shortlived' <<< "$(gateway_caddy_config dot.example.com '' '' deploy)"
+test "$(gateway_caddy_config '' serve '' deploy)" = "$(cat deploy/Caddyfile.loopback)"
 reject_setup
 reject_setup https://dot.example.com
 reject_setup dot.example.com --funnel

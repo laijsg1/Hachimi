@@ -14,6 +14,8 @@ const revokedNotice = '设备授权已失效，请重新配对'
 async function pair(page: Page, bundle: string, expectedName: string, label?: string) {
   const dialog = settings(page)
   await expectPairingOnly(dialog)
+  const fallback = dialog.getByRole('button', { name: '使用配对码' })
+  if (await fallback.isVisible()) await fallback.click()
   await expect(dialog.getByText('一次配对，长期使用。配对码仅可兑换一次，用于绑定此设备。')).toBeVisible()
   const deviceName = dialog.getByRole('textbox', { name: '设备名称' })
   await expect(deviceName).toHaveValue(expectedName)
@@ -91,7 +93,7 @@ test.describe('远程配对与授权码登录', () => {
 
   test('只用 VPS 配对码连接，完成 Google 授权码登录、对话和退出', async ({ page, context, gateway }, info) => {
     const invitation = await gateway.createPairing({ label: '远程 Hachimi', role: 'owner' })
-    const name = info.project.use.isMobile ? 'iPhone' : '浏览器'
+    const name = info.project.use.isMobile ? 'iPhone' : '当前设备'
     await context.route('https://accounts.google.com/**', (route) => route.fulfill({ body: '测试 Google 授权页' }))
     await page.goto('/')
     await page.getByRole('button', { name: '配对连接', exact: true }).click()
@@ -238,6 +240,7 @@ localTest.describe('本机登录、局域网配对与撤销', () => {
     await dialog.getByRole('button', { name: '生成配对码' }).click()
     const code = dialog.getByRole('textbox', { name: '移动设备配对码' })
     await expect(code).toHaveValue(/^hachimi-pair-v1:/u)
+    await expect(dialog.locator('svg[role="img"][aria-label="移动设备配对二维码"]')).toBeVisible()
     const bundle = await code.inputValue()
     await expect(dialog.getByText(decodePairingBundle(bundle).url, { exact: false })).toBeVisible()
     await checkSettingsAppearance(dialog, info, 'local-pairing')

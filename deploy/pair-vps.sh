@@ -37,7 +37,8 @@ pair_vps() {
         url=$(https_origin "$1" origin) || return 2
     else
         redirect=$(gateway_setting "$env_file" HACHIMI_OAUTH_REDIRECT_URI)
-        url=$(https_origin "$redirect" redirect) || url=
+        url=$(https_origin "$(gateway_setting "$env_file" HACHIMI_PUBLIC_ORIGIN)" origin) \
+            || url=$(https_origin "$redirect" redirect) || url=
         if [[ -z "$url" ]] && command -v tailscale >/dev/null; then
             dns=$(timeout 5s tailscale status --json 2>/dev/null | node -pe '
               JSON.parse(require("node:fs").readFileSync(0, "utf8")).Self?.DNSName?.replace(/\.$/, "") ?? ""
