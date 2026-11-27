@@ -10,7 +10,7 @@ export type AcpSessionUpdate = { sessionId: string } & (
   | { type: 'usage_update'; usage: Record<string, number> }
   | { type: 'hachimi_router_tool'; name: string; callId: string; input: unknown }
   | { type: 'agent_message_chunk'; text: string }
-  | { type: 'tool_call' | 'tool_call_update'; toolCallId: string; kind?: ToolKind; status?: string; title?: string | null }
+  | { type: 'tool_call' | 'tool_call_update'; toolCallId: string; kind?: ToolKind; status?: string; title?: string | null; name?: string }
 )
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -50,6 +50,7 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefine
         type: update.sessionUpdate,
         toolCallId: update.toolCallId,
         ...(update.kind != null && { kind: isToolKind(update.kind) ? update.kind : 'other' }),
+        ...(typeof update.name === 'string' && { name: update.name }),
         ...(typeof update.status === 'string' && { status: update.status }),
         ...((typeof update.title === 'string' || update.title === null) && { title: update.title }),
       }

@@ -24,6 +24,13 @@ it.each([false, true])('installs the scoped profile and merges CLI settings with
     const deployed = await readFile(new URL('../../../deploy/hachimi-workbench.md', import.meta.url), 'utf8')
     expect(await readFile(profile, 'utf8')).toBe(deployed)
     expect(deployed).toMatch(/^commandExecutionPolicy: "sandbox"$/mu)
+    expect(deployed).toMatch(/^excludeDefaultComponents: false$/mu)
+    expect(deployed).toMatch(/^inheritMcp: true$/mu)
+    expect(deployed).toMatch(/^inheritCustomizations: false$/mu)
+    expect(deployed.match(/^tools:\n((?:  - [^\n]+\n)+)---$/mu)?.[1]?.trimEnd().split('\n')).toEqual([
+      '  - read_file', '  - list_dir', '  - grep_search', '  - find_by_name', '  - write_file',
+      '  - edit_file', '  - run_command', '  - search_web', '  - read_url_content',
+    ])
     expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual({ ...previous, toolPermission: 'proceed-in-sandbox' })
     expect((await stat(agents)).mode & 0o777).toBe(0o700)
     expect((await stat(profile)).mode & 0o777).toBe(0o600)
@@ -31,6 +38,9 @@ it.each([false, true])('installs the scoped profile and merges CLI settings with
     const override = join(home, 'profile-source.md')
     await writeFile(override, deployed + '\n')
     await ensureLocalAgyProfile(home, override)
+    expect(await readFile(profile, 'utf8')).toBe(deployed + '\n')
+    await writeFile(override, deployed.replace('excludeDefaultComponents: false', 'excludeDefaultComponents: true'))
+    await expect(ensureLocalAgyProfile(home, override)).rejects.toThrow('excludeDefaultComponents')
     expect(await readFile(profile, 'utf8')).toBe(deployed + '\n')
     expect(await readdir(agents)).toEqual(['hachimi-workbench.md'])
     expect(await readdir(cli)).toEqual(['settings.json'])

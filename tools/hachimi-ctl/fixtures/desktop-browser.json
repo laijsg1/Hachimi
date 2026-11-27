@@ -1,0 +1,52 @@
+{
+  "steps": [
+    { "type": "mcp_call", "server": "hachimi", "name": "browser_click", "expect": "mcp_tool_unavailable" },
+    { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "普通任务完成" } } }
+  ],
+  "variants": [
+    {
+      "startsWith": "浏览网页",
+      "channel": "worker",
+      "steps": [
+        {
+          "type": "permission",
+          "toolCall": { "toolCallId": "navigate", "name": "mcp_hachimi_browser_navigate", "kind": "other" },
+          "options": [
+            { "optionId": "browser-once", "kind": "allow_once", "name": "允许一次" },
+            { "optionId": "browser-deny", "kind": "reject_once", "name": "拒绝" }
+          ],
+          "expect": { "outcome": "selected", "optionId": "browser-once" }
+        },
+        { "type": "mcp_call", "server": "hachimi", "name": "browser_navigate", "arguments": { "url": "http://example.test/form" }, "expect": "已打开测试网页" },
+        { "type": "mcp_call", "server": "hachimi", "name": "browser_snapshot", "expect": "button 提交 [ref=e3]" },
+        { "type": "gate", "name": "desktop-browser-continue" },
+        {
+          "type": "permission",
+          "toolCall": { "toolCallId": "click", "title": "browser_click", "kind": "execute" },
+          "options": [
+            { "optionId": "browser-once", "kind": "allow_once", "name": "允许一次" },
+            { "optionId": "browser-deny", "kind": "reject_once", "name": "拒绝" }
+          ],
+          "expect": { "outcome": "selected", "optionId": "browser-once" }
+        },
+        { "type": "mcp_call", "server": "hachimi", "name": "browser_click", "arguments": { "target": "e3" }, "expect": "网页操作完成" }
+      ]
+    },
+    {
+      "startsWith": "/desktop",
+      "channel": "worker",
+      "steps": [
+        {
+          "type": "permission",
+          "toolCall": { "toolCallId": "shell", "name": "run_command", "title": "browser_click", "kind": "execute" },
+          "options": [
+            { "optionId": "shell-once", "kind": "allow_once", "name": "允许一次" },
+            { "optionId": "shell-deny", "kind": "reject_once", "name": "拒绝" }
+          ],
+          "expect": { "outcome": "selected", "optionId": "shell-deny" }
+        },
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "命令已拒绝" } } }
+      ]
+    }
+  ]
+}

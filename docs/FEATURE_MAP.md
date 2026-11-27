@@ -19,7 +19,7 @@
 | 导航与外观 | 点击顶部中央的 Hachimi 胶囊打开管理面板。在「通用 → 外观」选择浅色、深色或跟随系统，桌面在弹窗左侧切换五个分类，手机在全高面板顶部分段切换 | 主题跨刷新保留，跟随系统即时响应变化。应用打开连接器管理，保险库打开登录凭据与固定 API 操作模板 | [双视口主题持久化与 4.5:1 对比度](../apps/web/tests/settings.spec.ts)、[聊天布局与管理面板截图](../apps/web/tests/chat-layout.spec.ts) |
 | Heartbeat 巡检 | 在工作区 `HEARTBEAT.md` 的 `## Active Tasks` 写入任务，按需开启网关开关 | 默认关闭。活动时段内、任务有效且存在会话时才调用执行器，通知要求 evaluator 明确给出布尔值 true。触发限流、认证失效或连续失败时暂停并生成告警 | [门控和熔断单测](../apps/server/tests/heartbeat.test.ts)及[隔离场景](../tools/hachimi-ctl/tests/proactive-push.test.ts) |
 | Mac 和 iPhone 原生壳 | 从 Xcode 安装 iOS App 或执行 Tauri 启动，使用本机模式或远程配对入口 | 共用 Hachimi 工作台。iPhone 回前台或联网恢复立即重连，输入框响应原生键盘高度。Mac 窗口初始 `1280×800` | [验收指南](./ACCEPTANCE_GUIDE.md)、[iOS 权限说明](../apps/web/ios/App/App/Info.plist) |
-| 云电脑查看与接管 | 启用能力后从顶部打开「云电脑」，在桌面并排查看、在手机全高抽屉查看 | 默认折叠与只读。第二位控制者收到 409，交还或主动关窗立即释放控制。断线保护 60 秒 | [双视口 RFB 分栏与接管](../apps/web/tests/screen.spec.ts)、[真实 WS/TCP 场景](../tools/hachimi-ctl/tests/desktop.test.ts) |
+| 云电脑浏览器、查看与接管 | 在输入区点「使用云电脑」发送本轮任务，或以 `/desktop` 开头。点顶栏「云电脑」，桌面并排查看，手机全高查看 | Agent 通过 `mcp-broker` 中继到 `@playwright/mcp`，在同一 Chrome 上多步操作。默认只读，任务释放租约后可「接管操作」，验证或登录后点「交还控制」再发送继续任务。并发接管返回 409，断线保护 60 秒 | [双视口浏览器操作与接管](../apps/web/tests/screen.spec.ts)、[隔离浏览器与 RFB 场景](../tools/hachimi-ctl/tests/desktop-browser.test.ts)、[VNC 协议场景](../tools/hachimi-ctl/tests/desktop.test.ts) |
 | 裸机部署与真实 agy 诊断 | 运行部署脚本，再运行 `sudo systemctl start hachimi-smoke.service`，或在已配置的执行器账号中运行 `pnpm smoke:agy` | `agy acp --sandbox` 协商 `accept-edits`。验证沙箱外合成标记不可读、网页工具和报告。通过本机网关提交 PNG 与 `报价 北京.txt`，验证 Worker 读取内容、调用 Broker、按两版 USER.md 写出同名报告并鉴权下载。JSON 保留 `passed`、`gatewayWorkbenchCompleted` 和原有诊断字段 | [部署和签收步骤](./ACCEPTANCE_GUIDE.md)、[双阶段自动化场景](../tools/hachimi-ctl/tests/smoke-real-agy.test.ts) |
 
 开发时，Vite 将同源的 `/api` 和 `/ws` 默认代理到 `http://127.0.0.1:8787`。设置 `HACHIMI_GATEWAY_URL` 可覆盖代理目标。前端可从 `VITE_HACHIMI_SERVER_URL` 读取构建默认地址。手动连接的 Bearer 通过高级设置输入。Playwright 默认使用端口 4173，可通过 `HACHIMI_E2E_PORT` 改用其他端口。
@@ -72,7 +72,9 @@ Task 2B 从 [prompt-kit 源码](../references/prompt-kit/components/prompt-kit/)
 
 VPS 工作台 Worker 使用独立的 `workbench.sock` 和 `hachimi-workbench` 工具白名单。全新安装在沙箱配置成功后默认启用 Worker、附件和两槽。Mac 本机模式在启动时安装同一份工具白名单并写入 CLI 沙箱权限设置。目标 VPS 签收包括 `agy 1.5.18` 的模式与配置回包、工具禁用及报告目录写入边界、图片与嵌入文本消费、usage 更新、正式套接字上多槽重叠和隔离取消。浏览器 DOM、Safari、iPhone 语音和 Phase 2 的业务 MCP Broker 由对应阶段签收。 [Antigravity ACP flags](https://antigravity.google/docs/ide/extensions/acp) · [Custom agent tool allowlists](https://antigravity.google/docs/build-plugins/)
 
-模型协调默认关闭。启用时 `HACHIMI_ROUTER_MODEL_SOCKET` 指向可信的纯模型服务，网关用换行分隔的 JSON 发送 `prompt`，接收 `text`、`tool`、`done`，并将 `tool_result` 回传。连接只传当前用户输入、该消息的附件 ID 和四个协调工具名。用户可以用 `/stop <turnId> <generation>` 或 `/steer <turnId> <generation> <instruction>` 明确授权，也可通过定向 REST 操作。接入生产桌面 Worker 时需配置独立的 `HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET`，并签收该通道后启用 `HACHIMI_WORKBENCH_DESKTOP_VERIFIED`。正文以 `/desktop` 明确请求该能力。
+模型协调默认关闭。启用时 `HACHIMI_ROUTER_MODEL_SOCKET` 指向可信的纯模型服务，网关用换行分隔的 JSON 发送 `prompt`，接收 `text`、`tool`、`done`，并将 `tool_result` 回传。连接只传当前用户输入、该消息的附件 ID 和四个协调工具名。用户可以用 `/stop <turnId> <generation>` 或 `/steer <turnId> <generation> <instruction>` 明确授权，也可通过定向 REST 操作。
+
+VPS 部署传入 `--desktop` 启用浏览器操作。启用 `HACHIMI_WORKBENCH_DESKTOP_VERIFIED` 后，桌面回合从工作区运行独立的 `agy acp --sandbox` 进程。VPS 默认连接 `worker.sock`，Mac 本机模式直接启动 ACP，也可配置 `HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET` 指定执行器套接字。浏览器 MCP 经过回合令牌和桌面租约检查，上游默认位于 `http://127.0.0.1:9223/mcp`，以 CDP 连接用户可见的 Chrome。回合结束时关闭 ACP 进程和 MCP 会话。Chrome 标签页和登录状态跨回合保留。 [桌面执行器与模型协商回归](../apps/server/tests/desktop-executor.test.ts)
 
 ## 工作台 Phase 2A 凭据与 Gateway MCP Broker
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../../.."
 
-for script in deploy/pair-vps.sh deploy/setup-vps.sh deploy/enable-tailscale.sh deploy/setup-broker-firewall.sh deploy/rotate-vault-key.sh deploy/backup-sqlite.sh deploy/backup-vault.sh deploy/restore-paired-backup.sh; do
+for script in deploy/pair-vps.sh deploy/setup-vps.sh deploy/start-desktop.sh deploy/enable-tailscale.sh deploy/setup-broker-firewall.sh deploy/rotate-vault-key.sh deploy/backup-sqlite.sh deploy/backup-vault.sh deploy/restore-paired-backup.sh; do
     bash -n "$script"
     test -x "$script"
 done
@@ -64,6 +64,38 @@ check_workbench_defaults() (
     test "$(grep -c '^HACHIMI_MAX_WORKER_SLOTS=2$' "$sample_env")" = 1
 )
 check_workbench_defaults
+
+check_desktop_defaults() (
+    sample_dir=$(mktemp -d)
+    trap 'rm -rf -- "$sample_dir"' EXIT
+    sample_env=$sample_dir/gateway.env
+    configure_gateway_env "$sample_env" '' serve
+    grep -Fxq 'HACHIMI_DESKTOP_ENABLED=false' "$sample_env"
+    reject_match -Eq '^HACHIMI_(WORKBENCH_DESKTOP_VERIFIED|DESKTOP_MCP_URL)=' "$sample_env"
+    printf '%s\n' 'HACHIMI_AUTH_TOKEN="synthetic-token"' 'HACHIMI_VAULT_OPS_TOKEN=$(exit 99)' \
+        'UNRELATED="value with spaces"' 'HACHIMI_WORKBENCH_DESKTOP_VERIFIED=false' >> "$sample_env"
+    configure_gateway_env "$sample_env" '' serve --desktop
+    cp "$sample_env" "$sample_dir/first"
+    configure_gateway_env "$sample_env" '' serve --desktop
+    cmp "$sample_env" "$sample_dir/first"
+    grep -Fxq 'HACHIMI_DESKTOP_ENABLED=true' "$sample_env"
+    grep -Fxq 'HACHIMI_WORKBENCH_DESKTOP_VERIFIED=true' "$sample_env"
+    grep -Fxq 'HACHIMI_DESKTOP_MCP_URL=http://127.0.0.1:9223/mcp' "$sample_env"
+    grep -Fxq 'HACHIMI_AUTH_TOKEN="synthetic-token"' "$sample_env"
+    grep -Fxq 'HACHIMI_VAULT_OPS_TOKEN=$(exit 99)' "$sample_env"
+    grep -Fxq 'UNRELATED="value with spaces"' "$sample_env"
+    test "$(find "$sample_env" -perm 0600)" = "$sample_env"
+    configure_gateway_env "$sample_env" '' serve
+    cmp "$sample_env" "$sample_dir/first"
+)
+check_desktop_defaults
+grep -Fq 'oifname "lo" tcp dport { 5901, 9223 } meta skuid != $(id -u hachimi-gw) reject with tcp reset' deploy/setup-vps.sh
+grep -Fq 'oifname "lo" tcp dport 9222 meta skuid != $(id -u hachimi-desk) reject with tcp reset' deploy/setup-vps.sh
+grep -Fq 'http://127.0.0.1:9222/json/version' deploy/start-desktop.sh
+grep -Fq '"${HACHIMI_PLAYWRIGHT_MCP:-playwright-mcp}" --host 127.0.0.1 --port "${HACHIMI_PLAYWRIGHT_MCP_PORT:-9223}"' deploy/start-desktop.sh
+grep -Fq -- '--cdp-endpoint http://127.0.0.1:9222' deploy/start-desktop.sh
+grep -Fxq 'wait -n "$vnc_pid" "$wm_pid" "$chrome_pid" "$mcp_pid" || true' deploy/start-desktop.sh
+reject_match -Fq -- '--no-sandbox' deploy/start-desktop.sh
 grep -Fxq 'RestrictSUIDSGID=true' deploy/systemd/hachimi-agent.service
 node --input-type=module - apps/server/src/acp/scoped-executor.ts <<'JS'
 import { readFileSync } from 'node:fs'
@@ -74,8 +106,8 @@ if (/\bmkdir\s*\([^,]+,\s*\{[^}]*\bmode\s*:\s*0[oO]0*[2367][0-7]{3}\b/u.test(sou
 }
 JS
 grep -Fxq 'commandExecutionPolicy: "sandbox"' deploy/hachimi-workbench.md
-grep -Fxq 'excludeDefaultComponents: true' deploy/hachimi-workbench.md
-grep -Fxq 'inheritMcp: false' deploy/hachimi-workbench.md
+grep -Fxq 'excludeDefaultComponents: false' deploy/hachimi-workbench.md
+grep -Fxq 'inheritMcp: true' deploy/hachimi-workbench.md
 grep -Fxq 'inheritCustomizations: false' deploy/hachimi-workbench.md
 diff -u <(printf '%s\n' tools:; printf '  - %s\n' read_file list_dir grep_search find_by_name write_file edit_file run_command search_web read_url_content) \
     <(sed -n '/^tools:/,/^---$/{ /^---$/d; p; }' deploy/hachimi-workbench.md)

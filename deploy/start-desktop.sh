@@ -28,7 +28,11 @@ openbox &
 wm_pid=$!
 "${HACHIMI_CHROME:-google-chrome-stable}" --user-data-dir="$HOME/chrome" \
     --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
-    --no-first-run --no-default-browser-check about:blank &
+    --window-size=1280,800 --window-position=0,0 --no-first-run --no-default-browser-check about:blank &
 chrome_pid=$!
-wait -n "$vnc_pid" "$wm_pid" "$chrome_pid" || true
+timeout 20s bash -c 'until curl -q -fsS --noproxy "*" --max-time 1 http://127.0.0.1:9222/json/version >/dev/null 2>&1; do sleep 0.2; done'
+"${HACHIMI_PLAYWRIGHT_MCP:-playwright-mcp}" --host 127.0.0.1 --port "${HACHIMI_PLAYWRIGHT_MCP_PORT:-9223}" \
+    --cdp-endpoint http://127.0.0.1:9222 &
+mcp_pid=$!
+wait -n "$vnc_pid" "$wm_pid" "$chrome_pid" "$mcp_pid" || true
 exit 1

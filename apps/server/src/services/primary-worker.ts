@@ -11,7 +11,8 @@ import { readOpening, readTurnInput, recordTaskConfig, saveTaskUsage, taskActivi
 import { recordOperation } from '../db/steering.ts'
 import { routinePermissionLifetime } from './background-approval.ts'
 import type { AttachmentStore } from './attachments.ts'
-import type { DesktopLease } from './desktop-lease.ts'
+import type { AgentLease, DesktopLease } from './desktop-lease.ts'
+import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
@@ -29,6 +30,7 @@ type WorkerContext = {
   broker?: McpBroker
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
   desktop?: DesktopLease
+  desktopBridge?: DesktopMcpBridge
   events: GatewayEvents
   permissions: PermissionCoordinator
   workspace: string
@@ -46,6 +48,12 @@ type WorkerState = {
 
 const writeKinds = new Set<ToolKind>(['execute', 'edit', 'delete', 'move', 'other'])
 const maxResultBytes = 1024 * 1024
+const browserTool = /^browser_[a-z0-9_]+$/u
+
+function desktopTool(name: string, server: string) {
+  const qualified = /^(?:mcp_)?(hachimi(?:_[1-9]\d*)?)(?:_[a-f0-9]{8})?[_./:](browser_[a-z0-9_]+)$/u.exec(name)
+  return qualified ? qualified[1] === server : browserTool.test(name)
+}
 
 export function createPrimaryWorker(ctx: WorkerContext) {
   const { db, workspace, attachments, desktop } = ctx
@@ -53,8 +61,9 @@ export function createPrimaryWorker(ctx: WorkerContext) {
   async function execute(task: TurnV2, signal: AbortSignal, state: WorkerState) {
     const input = readTurnInput(db, task.id)
     const directory = join(workspace, 'reports', task.id)
-    const blocks = await workerPrompt(db, workspace, attachments, task, input)
     const executor = input.desktop ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
+    const cwd = executor === ctx.desktopExecutor && !ctx.fake ? workspace : directory
+    const blocks = await workerPrompt(db, workspace, attachments, task, input, cwd === directory)
     if (ctx.fake && (!ctx.scopedReports || executor !== ctx.executor)) await mkdir(directory, { recursive: true, mode: 0o750 })
     signal.throwIfAborted()
     const collapser = new EventCollapser()
@@ -106,73 +115,98 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       }
     }
 
-    async function work() {
+    async function work(owner?: AgentLease) {
       const requestedAccess = ctx.workerBrokerAccess?.(task) ?? ctx.broker?.connectorAccess()
       const mount = requestedAccess?.length ? ctx.broker?.mount(task, requestedAccess, progress, signal) : undefined
-      return executor.execute({
-        mcpServers: mount?.servers, onDisconnected: mount?.revoke,
-        sessionId: task.sessionId, text: input.instruction, blocks, signal, isolated: true, cwd: directory,
-        config: { model: model ?? undefined, thoughtLevel: thoughtLevel ?? undefined },
-        onNegotiated(value) {
-          recordTaskConfig(db, task, { ...requested, ...value })
-          ctx.negotiated(value)
-        },
-        onIsolated(quiescence) {
-          state.drained = false
-          state.quiescence = quiescence
-        },
-        onDrainingUpdate(update) {
-          collapser.consumeUpdate(update)
-          observeOperation(update)
-        },
-        onUpdate(update) {
-          const now = Date.now()
-          if (now - lastActivity >= 1000) {
-            lastActivity = now
-            taskActivity(db, task, now)
-          }
-          if (update.type === 'usage_update') saveTaskUsage(db, task, update.usage)
-          const event = collapser.consumeUpdate(update)
-          observeOperation(update)
-          if (event.type === 'text') {
-            if (resultBytes < maxResultBytes) {
-              const chunk = event.text.slice(0, maxResultBytes - resultBytes)
-              chunks.push(chunk)
-              previewChunk(chunk)
-              resultBytes += Buffer.byteLength(event.text)
+      let browser: ReturnType<McpBroker['mountDesktop']> | undefined
+      try {
+        const connectorServers = mount?.servers ?? []
+        if (owner && ctx.desktopBridge && desktop) {
+          browser = ctx.broker?.mountDesktop(task, ctx.desktopBridge, () => desktop.ownsAgent(owner), progress, signal, connectorServers.length)
+        }
+        const mcpServers = browser ? [...connectorServers, browser.server] : mount?.servers
+        return await executor.execute({
+          mcpServers, onDisconnected() { mount?.revoke(); void browser?.revoke() },
+          sessionId: task.sessionId, text: input.instruction, blocks, signal, isolated: true, cwd,
+          config: { model: model ?? undefined, thoughtLevel: thoughtLevel ?? undefined },
+          onNegotiated(value) {
+            recordTaskConfig(db, task, { ...requested, ...value })
+            ctx.negotiated(value)
+          },
+          onIsolated(quiescence) {
+            state.drained = false
+            state.quiescence = quiescence
+          },
+          onDrainingUpdate(update) {
+            collapser.consumeUpdate(update)
+            observeOperation(update)
+          },
+          onUpdate(update) {
+            const now = Date.now()
+            if (now - lastActivity >= 1000) {
+              lastActivity = now
+              taskActivity(db, task, now)
             }
-          } else progress.observe(event.label)
-        },
-        onPermission(request, requestSignal) {
-          const permissionSignal = AbortSignal.any([signal, requestSignal])
-          if (permissionSignal.aborted) return Promise.resolve({ outcome: 'cancelled' })
-          const { toolCallId } = request.toolCall
-          const { kind: actualKind, presentation: permission } = collapser.classifyPermission(request)
-          if (actualKind === 'read' || actualKind === 'search') {
-            const allow = permission.options.find(({ kind }) => kind === 'allow_once')
-            if (allow) return Promise.resolve({ outcome: 'selected', optionId: allow.optionId })
-          }
-          const beforeAllow = writeKinds.has(actualKind) ? () => {
-            reportedOperations.add(toolCallId)
-            return operation(toolCallId, permission.targetSummary, 'dispatched_unknown')
-          } : undefined
-          return ctx.permissions.request(projectTurnV1(task), toolCallId, permission,
-            permissionSignal, progress, { lifetimeMs: permissionLifetimeMs, beforeAllow })
-        },
-      }).finally(() => mount?.revoke())
+            if (update.type === 'usage_update') saveTaskUsage(db, task, update.usage)
+            const event = collapser.consumeUpdate(update)
+            observeOperation(update)
+            if (event.type === 'text') {
+              if (resultBytes < maxResultBytes) {
+                const chunk = event.text.slice(0, maxResultBytes - resultBytes)
+                chunks.push(chunk)
+                previewChunk(chunk)
+                resultBytes += Buffer.byteLength(event.text)
+              }
+            } else progress.observe(event.label)
+          },
+          onPermission(request, requestSignal) {
+            const permissionSignal = AbortSignal.any([signal, requestSignal])
+            if (permissionSignal.aborted) return Promise.resolve({ outcome: 'cancelled' })
+            const { toolCallId, name, title } = request.toolCall
+            const identity = collapser.toolIdentity(request.sessionId, toolCallId)
+            const tool = name ?? identity?.name ?? title ?? identity?.title
+            if (input.desktop && owner && desktop?.ownsAgent(owner) && browser && tool && desktopTool(tool, browser.server.name)) {
+              const allow = request.options.find(({ kind }) => kind === 'allow_once')
+              if (allow?.optionId && request.options.filter(({ optionId }) => optionId === allow.optionId).length === 1) {
+                return Promise.resolve({ outcome: 'selected', optionId: allow.optionId })
+              }
+            }
+            const { kind: actualKind, presentation: permission } = collapser.classifyPermission(request)
+            if (actualKind === 'read' || actualKind === 'search') {
+              const allow = permission.options.find(({ kind }) => kind === 'allow_once')
+              if (allow) return Promise.resolve({ outcome: 'selected', optionId: allow.optionId })
+            }
+            const beforeAllow = writeKinds.has(actualKind) ? () => {
+              reportedOperations.add(toolCallId)
+              return operation(toolCallId, permission.targetSummary, 'dispatched_unknown')
+            } : undefined
+            return ctx.permissions.request(projectTurnV1(task), toolCallId, permission,
+              permissionSignal, progress, { lifetimeMs: permissionLifetimeMs, beforeAllow })
+          },
+        })
+      } finally {
+        mount?.revoke()
+        await browser?.revoke()
+      }
     }
 
     try {
       let status: Awaited<ReturnType<typeof work>>
       if (input.desktop && desktop) {
         const outcome = Promise.withResolvers<Awaited<ReturnType<typeof work>>>()
+        const owner = { turnId: task.id, generation: task.generation }
         const lease = desktop.runAgent(signal, async () => {
-          outcome.resolve(await work())
-          await state.quiescence
-        }, { turnId: task.id, generation: task.generation })
+          try {
+            outcome.resolve(await work(owner))
+          } catch (error) {
+            outcome.reject(error)
+          } finally {
+            await state.quiescence
+          }
+        }, owner)
         void lease.catch(outcome.reject)
-        status = await outcome.promise
-        if (state.quiescence) state.quiescence = lease
+        try { status = await outcome.promise }
+        finally { state.quiescence = lease }
       } else status = await work()
       const reply = status === 'completed' && !signal.aborted
         ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), readOpening(db, task, true))) : undefined

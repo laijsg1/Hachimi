@@ -18,6 +18,9 @@ export function CloudDesktopPane({ desktop, screen }: {
           <Button type="button" variant="ghost" disabled={screen.busy || screen.screen?.mode !== 'takeover'}
             onClick={screen.release}>交还控制</Button>
         </div>
+        {screen.screen && <p className="px-4 pb-2 text-xs text-muted-foreground" role="status">
+          {screen.screen.mode === 'takeover' ? '你正在控制云电脑：完成后点击「交还控制」' : '只读查看：可实时观看 Agent 操作网页'}
+        </p>}
         {screen.error && <p role="alert" className="px-4 pb-2 text-sm text-destructive">{screen.error}</p>}
         {screen.screen && <VncCanvas key={screen.screen.url} url={screen.screen.url}
           viewOnly={screen.screen.mode === 'view'} />}

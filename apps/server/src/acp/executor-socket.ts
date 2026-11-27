@@ -1,11 +1,11 @@
 import { once } from 'node:events'
 import { createConnection } from 'node:net'
 
-async function connectExecutor(path: string) {
+async function connectExecutor(path: string, signal = AbortSignal.timeout(10000)) {
   const socket = createConnection(path)
   socket.on('error', () => socket.destroy())
   try {
-    await once(socket, 'readable', { signal: AbortSignal.timeout(10000) })
+    await once(socket, 'readable', { signal })
     const version: unknown = socket.read(1)
     if (!Buffer.isBuffer(version) || version[0] !== 1) throw new Error('执行器未就绪')
     return socket
@@ -16,8 +16,16 @@ async function connectExecutor(path: string) {
 }
 
 export async function waitForExecutor(path: string) {
-  const executor = await launchSocketExecutor(path)
-  await executor.stop()
+  const signal = AbortSignal.timeout(10000)
+  const socket = await connectExecutor(path, signal)
+  try {
+    const closed = once(socket, 'close', { signal })
+    socket.end()
+    socket.resume()
+    await closed
+  } finally {
+    socket.destroy()
+  }
 }
 
 export async function launchSocketExecutor(path: string) {

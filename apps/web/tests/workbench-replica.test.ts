@@ -28,7 +28,7 @@ it('restores pending receipts and keeps live updates ahead of a stale bootstrap'
       case '/api/primary/bootstrap': return snapshots()
       case '/api/primary/messages': return Promise.resolve(Response.json({ messages: [] }))
       case '/api/v2/capabilities': return Promise.resolve(Response.json({
-        desktopEnabled: false, attachmentsEnabled: true, voiceBrowserHint: true, physicalWorkerSlots: 2,
+        desktopEnabled: false, desktopAutomationEnabled: false, attachmentsEnabled: true, voiceBrowserHint: true, physicalWorkerSlots: 2,
         modelConfig: null, thoughtLevelConfig: null, routerModelCoordinationEnabled: false, memoryEnabled: true,
         vaultStatus: 'unconfigured', protocolVersions: [1, 2],
       }))

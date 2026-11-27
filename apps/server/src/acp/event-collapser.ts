@@ -3,12 +3,12 @@ import type { AcpSessionUpdate, ToolKind } from './session-updates.ts'
 import { decodeSessionUpdate } from './session-updates.ts'
 
 type ToolUpdate = Extract<AcpSessionUpdate, { toolCallId: string }>
-type ToolEntry = { initial?: ToolKind; patch?: ToolKind }
+type ToolEntry = { initial?: ToolKind; patch?: ToolKind; name?: string; title?: string }
 type PermissionPresentation = { action: string | null; targetSummary: string | null; options: PermissionOption[] }
 
 export type ToolPermission = {
   sessionId: string
-  toolCall: { toolCallId: string; kind?: ToolKind | null; title?: string | null; status?: string | null }
+  toolCall: { toolCallId: string; kind?: ToolKind | null; name?: string | null; title?: string | null; status?: string | null }
   options: ReadonlyArray<{ optionId: string; kind: string }>
 }
 
@@ -67,12 +67,18 @@ export class EventCollapser {
     return entry?.patch ?? entry?.initial ?? 'other'
   }
 
-  private merge({ sessionId, toolCallId, type, kind }: ToolUpdate): ToolKind {
-    if (kind) {
+  toolIdentity(sessionId: string, toolCallId: string) {
+    return this.tools.get(sessionId)?.get(toolCallId)
+  }
+
+  private merge({ sessionId, toolCallId, type, kind, name, title }: ToolUpdate): ToolKind {
+    if (kind || name || title) {
       const tools = this.tools.get(sessionId) ?? new Map<string, ToolEntry>()
       this.tools.set(sessionId, tools)
       const entry = tools.get(toolCallId) ?? {}
-      entry[type === 'tool_call' ? 'initial' : 'patch'] = kind
+      if (kind) entry[type === 'tool_call' ? 'initial' : 'patch'] = kind
+      if (name) entry.name = name
+      if (title) entry.title = title
       tools.set(toolCallId, entry)
     }
     return this.toolKind(sessionId, toolCallId)

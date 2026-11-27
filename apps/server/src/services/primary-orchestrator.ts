@@ -12,6 +12,7 @@ import { readSessionConfig, saveSessionConfig } from '../db/workbench-state.ts'
 import type { AttachmentStore } from './attachments.ts'
 import { maxPromptBytes } from './attachments.ts'
 import type { DesktopLease } from './desktop-lease.ts'
+import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { MemoryBudget } from './memory-budget.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
@@ -34,6 +35,8 @@ type Context = {
   permissions: PermissionCoordinator
   shutdown: AbortSignal
   desktop?: DesktopLease
+  desktopBridge?: DesktopMcpBridge
+  desktopAutomationEnabled: boolean
   workspace: string
   attachments: AttachmentStore
   executor: AgentExecutor
@@ -178,7 +181,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     const run = async () => {
       try {
         if (task.source === 'router') await runRouter(task, signal)
-        else if (!ctx.workerEnabled) finish(task, 'failed', true)
+        else if (!ctx.workerEnabled && !(ctx.desktopExecutor && readTurnInput(db, task.id).desktop)) finish(task, 'failed', true)
         else {
           const { status, reply } = await worker.execute(task, signal, state)
           finish(task, status, state.drained, reply)
@@ -281,11 +284,14 @@ export function createPrimaryOrchestrator(ctx: Context) {
       wake()
       await done.promise
     },
-    post(request: PrimaryMessageRequest) {
+    post(request: PrimaryMessageRequest, attachmentsEnabled: boolean) {
       shutdown.throwIfAborted()
+      const desktopRequested = request.desktop === true || /^\/desktop(?:\s|$)/u.test(request.text ?? '')
+      if (desktopRequested && !ctx.desktopAutomationEnabled) throw new WorkbenchError(409, '云电脑浏览器操作尚未启用')
+      if (request.attachmentIds?.length && !attachmentsEnabled) throw new WorkbenchError(503, '执行器附件能力尚未启用')
       const result = admitPrimaryMessage(db, sessionId, request, {
-        runEpoch: epoch, now: Date.now(), deterministic: !router.enabled,
-        desktop: Boolean((ctx.fake || ctx.desktopExecutor) && ctx.desktop && /^\/desktop(?:\s|$)/u.test(request.text ?? '')), maxPromptBytes,
+        runEpoch: epoch, now: Date.now(), deterministic: desktopRequested || !router.enabled,
+        desktop: desktopRequested, maxPromptBytes,
       })
       if (result.result === 'conflict') throw new WorkbenchError(409, 'localId 已用于不同的消息')
       if (result.result === 'invalid_attachment') throw new WorkbenchError(409, '附件不可用或已经绑定')

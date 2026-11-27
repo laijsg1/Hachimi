@@ -37,6 +37,7 @@ export class AgyAcpExecutor implements AgentExecutor {
   private readonly register: (path: string) => void
   private readonly unregister: (path: string) => void
   private starting?: Promise<Worker>
+  private readonly pendingStarts = new Set<Promise<Worker>>()
   private readonly workers = new Set<Worker>()
   private closing = false
   private readonly bootstrap?: Bootstrap
@@ -55,19 +56,22 @@ export class AgyAcpExecutor implements AgentExecutor {
     let worker: Worker | undefined
     let remoteId: string | undefined
     let prompted = false
+    const fresh = Boolean(turn.mcpServers?.length)
     const invalidMode = new AbortController()
     const signal = AbortSignal.any([turn.signal, invalidMode.signal])
     try {
       for (;;) {
         if (this.closing) return 'cancelled'
-        worker = await this.getWorker()
+        worker = await (fresh ? this.launch() : this.getWorker())
+        if (fresh) break
         if (worker.stopping) await worker.stopping
         else if (!worker.detached && !worker.exited) break
       }
+      if (this.closing) return 'cancelled'
       turn.signal.throwIfAborted()
       worker.users.add(turn)
       const { client, sessions, active } = worker
-      const dedicated = turn.transient || turn.isolated || Boolean(turn.mcpServers?.length)
+      const dedicated = turn.transient || turn.isolated || fresh
       remoteId = dedicated ? undefined : sessions.get(turn.sessionId)
       const first = !remoteId
       const context = first && !dedicated ? await this.bootstrap?.() : undefined
@@ -124,21 +128,28 @@ export class AgyAcpExecutor implements AgentExecutor {
           const drained = await worker.stopping.then(() => true, () => false)
           if (drained) return 'cancelled'
         }
-        if (!worker.exited) void worker.process.stop().catch(() => undefined)
+        if (!worker.exited) {
+          worker.stopping ??= worker.process.stop()
+          void worker.stopping.catch(() => undefined)
+        }
         turn.onIsolated?.(worker.process.closed)
         return 'interrupted_unknown'
       }
       if (invalidMode.signal.aborted) return 'interrupted_unknown'
       return turn.signal.aborted ? 'cancelled' : 'failed'
     } finally {
-      turn.onDisconnected?.()
       worker?.users.delete(turn)
       if (remoteId) worker?.active.delete(remoteId)
       cancellation?.[Symbol.dispose]()
       clearTimeout(timeout)
-      if (worker && !worker.users.size && (worker.detached || worker.retiring.size) && !worker.stopping && !worker.exited) {
-        worker.stopping = worker.process.stop()
-        void worker.stopping.catch(() => undefined)
+      try {
+        turn.onDisconnected?.()
+      } finally {
+        if (fresh && worker && !worker.exited) await (worker.stopping ??= worker.process.stop())
+        else if (worker && !worker.users.size && (worker.detached || worker.retiring.size) && !worker.stopping && !worker.exited) {
+          worker.stopping = worker.process.stop()
+          void worker.stopping.catch(() => undefined)
+        }
       }
     }
   }
@@ -154,20 +165,30 @@ export class AgyAcpExecutor implements AgentExecutor {
 
   async close() {
     this.closing = true
-    await Promise.all([this.starting?.catch(() => undefined), ...[...this.workers].map((worker) => worker.process.stop())])
-    await Promise.all([...this.workers].map((worker) => worker.process.stop()))
+    await Promise.all([
+      ...[...this.pendingStarts].map((pending) => pending.catch(() => undefined)),
+      ...[...this.workers].map((worker) => worker.stopping ??= worker.process.stop()),
+    ])
   }
 
   private getWorker() {
     if (this.starting) return this.starting
-    const pending = this.start(() => {
+    const pending = this.launch(() => {
       if (this.starting === pending) this.starting = undefined
     })
     this.starting = pending
     return pending
   }
 
-  private async start(clear: () => void) {
+  private launch(clear?: () => void) {
+    const pending = this.start(clear)
+    this.pendingStarts.add(pending)
+    const remove = () => this.pendingStarts.delete(pending)
+    void pending.then(remove, remove)
+    return pending
+  }
+
+  private async start(clear?: () => void) {
     try {
       const process = await launchManagedAcpProcess(this.options, this.register, this.unregister)
       const active: Worker['active'] = new Map()
@@ -200,7 +221,7 @@ export class AgyAcpExecutor implements AgentExecutor {
         for (const turn of worker.users) turn.onDisconnected?.()
         client.close()
         this.workers.delete(worker)
-        clear()
+        clear?.()
       }
       void process.closed.then(onClose, onClose)
       try {
@@ -219,7 +240,7 @@ export class AgyAcpExecutor implements AgentExecutor {
         throw error
       }
     } catch (error) {
-      clear()
+      clear?.()
       throw error
     }
   }

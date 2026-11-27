@@ -43,7 +43,7 @@ export const uploadedAttachmentSchema = attachmentSchema.extend({
 export const attachmentIdsSchema = z.array(idSchema.max(160)).max(3)
   .refine((ids) => new Set(ids).size === ids.length)
 export const primaryMessageRequestSchema = z.strictObject({
-  localId: idSchema.max(160), text: z.string().max(32768).optional(), attachmentIds: attachmentIdsSchema.optional(),
+  localId: idSchema.max(160), text: z.string().max(32768).optional(), attachmentIds: attachmentIdsSchema.optional(), desktop: z.boolean().optional(),
 }).refine(({ text, attachmentIds }) => Boolean(text?.trim() || attachmentIds?.length))
 export const cancelTurnRequestSchema = z.strictObject({ expectedTurnId: idSchema, expectedGeneration: z.int().positive() })
 export const steerRequestSchema = cancelTurnRequestSchema.extend({ instruction: z.string().trim().min(1).max(32768) })
@@ -58,7 +58,7 @@ export const sessionConfigSchema = z.strictObject({
 })
 export const vaultStatusSchema = z.enum(['ready', 'locked', 'unconfigured'])
 export const v2CapabilitiesSchema = z.strictObject({
-  desktopEnabled: z.boolean(), attachmentsEnabled: z.boolean(), voiceBrowserHint: z.boolean(),
+  desktopEnabled: z.boolean(), desktopAutomationEnabled: z.boolean(), attachmentsEnabled: z.boolean(), voiceBrowserHint: z.boolean(),
   modelConfig: configOptionSchema.nullable(), thoughtLevelConfig: configOptionSchema.nullable(),
   physicalWorkerSlots: z.int().positive(), routerModelCoordinationEnabled: z.boolean(), memoryEnabled: z.boolean(),
   vaultStatus: vaultStatusSchema, protocolVersions: z.tuple([z.literal(1), z.literal(2)]),

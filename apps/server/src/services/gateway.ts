@@ -26,7 +26,10 @@ import { apnsFromEnvironment } from '../push/apns-config.ts'
 import type { ApnsClient } from '../push/apns.ts'
 import { createOutboxWorker } from '../push/outbox-worker.ts'
 import { readReport } from '../workspace/reports.ts'
-import { createDesktopLease, desktopTarget } from './desktop-lease.ts'
+import { createDesktopLease } from './desktop-lease.ts'
+import { createDesktopMcpBridge, defaultDesktopMcpUrl } from './desktop-mcp-bridge.ts'
+import { desktopOptions } from './gateway-desktop-options.ts'
+import type { GatewayDesktopOptions } from './gateway-desktop-options.ts'
 import { createAuth } from './auth.ts'
 import type { AuthPrincipal } from './auth.ts'
 import { createPairingService } from './pairing.ts'
@@ -56,7 +59,7 @@ import type { PermissionRequest, TurnV2 } from '@hachimi/protocol'
 import { createMemoryBudget } from './memory-budget.ts'
 import type { MemorySample } from './memory-budget.ts'
 
-type GatewayOptions = {
+type GatewayOptions = GatewayDesktopOptions & {
   path: string
   token: string
   launch: LaunchOptions
@@ -68,11 +71,9 @@ type GatewayOptions = {
   resetHeartbeat?: boolean
   remindersEnabled?: boolean
   interactiveEnabled?: boolean
-  desktop?: ReturnType<typeof desktopTarget>
   dataDir?: string
   attachmentsVerified?: boolean
   workerSocket?: string
-  desktopWorkerSocket?: string
   routerSocket?: string
   workerSlots?: number
   isolated?: boolean
@@ -112,6 +113,8 @@ export async function createGateway(options: GatewayOptions) {
   const vaultOpsAuth = options.vaultOpsToken ? createAuth(options.vaultOpsToken) : undefined
   if (options.vaultOpsToken === options.token) throw new Error('vault_ops_token_must_be_distinct')
   const desktop = options.desktop && createDesktopLease(options.desktop)
+  const desktopBridge = options.desktop && options.desktopVerified
+    ? createDesktopMcpBridge(options.desktopMcpUrl ?? defaultDesktopMcpUrl) : undefined
   const directory = resolve(options.dataDir ?? dirname(options.path))
   const { db, releaseGateway, restoredBackup } = vaultStartup(directory, () => {
     const restoredBackup = readCompletedVaultRestore(directory)
@@ -162,12 +165,14 @@ export async function createGateway(options: GatewayOptions) {
   const register = (path: string) => registerWorker(db, path)
   const unregister = (path: string) => unregisterWorker(db, path)
   const fake = Boolean(options.launch.fakeAgy)
+  const desktopAutomationEnabled = Boolean(desktop && (fake || desktopBridge))
   const routingExecutor = options.routerEnabled && fake ? new AgyAcpExecutor({
     ...options.launch, executorSocket: undefined,
   }, register, unregister) : undefined
-  const desktopExecutor = options.desktopWorkerSocket ? new AgyAcpExecutor({
-    ...options.launch, executorSocket: options.desktopWorkerSocket,
-  }, register, unregister) : undefined
+  const desktopExecutor = options.desktopWorkerSocket || desktopBridge ? new AgyAcpExecutor(
+    options.desktopWorkerSocket ? { ...options.launch, executorSocket: options.desktopWorkerSocket } : options.launch,
+    register, unregister,
+  ) : undefined
   const routerModel = options.routerModel ?? (routingExecutor && fakeRouterModel(routingExecutor))
     ?? (options.routerSocket ? socketRouterModel(options.routerSocket) : undefined)
   const attachments = createAttachmentStore(db, resolve(options.dataDir ?? dirname(options.path)), options.uploadQuota)
@@ -210,7 +215,7 @@ export async function createGateway(options: GatewayOptions) {
     db, executor, desktop, events, gate, permissions, budget, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
   })
   const primary = createPrimaryOrchestrator({
-    db, sessionId: primarySessionId, epoch: runEpoch, events, permissions, shutdown: shutdown.signal, desktop, workspace,
+    db, sessionId: primarySessionId, epoch: runEpoch, events, permissions, shutdown: shutdown.signal, desktop, desktopBridge, desktopAutomationEnabled, workspace,
     attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled: fake || Boolean(scopedExecutor),
     budget, fake, scopedReports: Boolean(scopedExecutor), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs,
@@ -218,7 +223,7 @@ export async function createGateway(options: GatewayOptions) {
   permissionChanged = primary.permissionChanged
   const workbench = createWorkbench({
     db, sessionId: primarySessionId, epoch: runEpoch, events, attachments, primary,
-    vaultStatus: () => broker.vaultStatus().status, desktopEnabled: Boolean(desktop),
+    vaultStatus: () => broker.vaultStatus().status, desktopEnabled: Boolean(desktop), desktopAutomationEnabled,
     attachmentsEnabled: Boolean(scopedExecutor && (options.attachmentsVerified ?? options.localWorker)) || (fake && !options.localWorker),
   })
   let proactive: ReturnType<typeof gatewayProactivity>
@@ -330,10 +335,6 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   const routineLifetime = Number(env.HACHIMI_TEST_ROUTINE_PERMISSION_TTL_MS)
   const slots = Number(env.HACHIMI_MAX_WORKER_SLOTS ?? (localWorker ? 2 : 1))
   if (!Number.isSafeInteger(slots) || slots < 1) throw new Error('Worker 槽位数无效')
-  const desktopWorkerSocket = enabled(env.HACHIMI_WORKBENCH_DESKTOP_VERIFIED ?? 'false')
-    && env.HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET !== env.HACHIMI_EXECUTOR_SOCKET
-    && env.HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET !== env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET
-    ? env.HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET : undefined
   const workerVerified = enabled(env.HACHIMI_WORKBENCH_WORKER_VERIFIED ?? 'false')
   const routerEnabled = enabled(env.HACHIMI_ROUTER_MODEL_COORDINATION ?? 'false')
   const multislotVerified = enabled(env.HACHIMI_WORKBENCH_MULTISLOT_VERIFIED ?? String(localWorker))
@@ -351,7 +352,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     outbound, apns: apnsFromEnvironment(env, isolated, outbound),
     heartbeat: heartbeatFromEnvironment(env, workspace, isolated),
     resetHeartbeat: env.HACHIMI_HEARTBEAT_ENABLED === 'false',
-    desktop: enabled(env.HACHIMI_DESKTOP_ENABLED ?? 'false') ? desktopTarget(env.HACHIMI_VNC_TARGET ?? '127.0.0.1:5901') : undefined,
+    ...desktopOptions(env, enabled),
     remindersEnabled: enabled(env.HACHIMI_REMINDERS_ENABLED),
     interactiveEnabled: enabled(env.HACHIMI_INTERACTIVE_ENABLED),
     isolated,
@@ -367,7 +368,6 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     workerSlots: multislotVerified || (isolated && !localWorker) ? slots : 1,
     attachmentsVerified: enabled(env.HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED ?? String(localWorker)),
     routerEnabled,
-    desktopWorkerSocket,
     workerSocket: workerVerified && env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET !== env.HACHIMI_EXECUTOR_SOCKET
       ? env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET : undefined,
     routerSocket: routerEnabled && env.HACHIMI_ROUTER_MODEL_SOCKET !== env.HACHIMI_EXECUTOR_SOCKET

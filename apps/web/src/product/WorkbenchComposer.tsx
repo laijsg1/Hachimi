@@ -1,4 +1,4 @@
-import { Mic, MicOff, X } from 'lucide-react'
+import { Mic, MicOff, Monitor, X } from 'lucide-react'
 import type { SessionConfig } from '@hachimi/protocol'
 import { PillSelect } from '../framework/components/PillSelect.tsx'
 import { DotComposerInput } from '../framework/components/DotComposerInput.tsx'
@@ -45,21 +45,20 @@ function ConfigPills({ config, disabled }: { config: SessionConfig; disabled: bo
     ['思考档位', 'thoughtLevel', config.thoughtLevelConfig],
   ] as const
 
-  if (!config.modelConfig && !config.thoughtLevelConfig) return null
-  return <div className="composer-options">
-    {choices.map(([label, key, option]) => option && (
-      <PillSelect key={key} label={label} disabled={disabled || busy}
-        value={config[key] ?? option.currentValue} options={option.options}
-        onChange={async (value) => {
-          setBusy(true)
-          try { await conversationActions.patchConfig({ [key]: value }) }
-          finally { setBusy(false) }
-        }} />
-    ))}
-  </div>
+  return choices.map(([label, key, option]) => option && (
+    <PillSelect key={key} label={label} disabled={disabled || busy}
+      value={config[key] ?? option.currentValue} options={option.options}
+      onChange={async (value) => {
+        setBusy(true)
+        try { await conversationActions.patchConfig({ [key]: value }) }
+        finally { setBusy(false) }
+      }} />
+  ))
 }
 
-export function WorkbenchComposer({ draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, onSend }: {
+export function WorkbenchComposer({
+  draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, desktopMode, toggleDesktop, disabled, onSend,
+}: {
   draft: string
   setDraft: (draft: string) => void
   attachments: Draft
@@ -67,6 +66,8 @@ export function WorkbenchComposer({ draft, setDraft, attachments, attachmentsEna
   voice: Voice
   voiceEnabled: boolean
   config: SessionConfig | null
+  desktopMode: boolean
+  toggleDesktop?: () => void
   disabled: boolean
   onSend: (text: string) => void
 }) {
@@ -78,7 +79,16 @@ export function WorkbenchComposer({ draft, setDraft, attachments, attachmentsEna
         </p>
       )}
       {voice.listening && <p role="status" className="voice-listening">正在听…</p>}
-      {config && <ConfigPills config={config} disabled={disabled} />}
+      {(toggleDesktop || config?.modelConfig || config?.thoughtLevelConfig) && (
+        <div className="composer-options">
+          {config && <ConfigPills config={config} disabled={disabled} />}
+          {toggleDesktop && (
+            <button type="button" className="config-pill desktop-mode-pill" aria-pressed={desktopMode} disabled={disabled} onClick={toggleDesktop}>
+              <Monitor size={14} aria-hidden="true" />使用云电脑
+            </button>
+          )}
+        </div>
+      )}
       <DotComposerInput value={draft} onChange={setDraft} onSend={onSend} disabled={disabled}
         allowEmpty={attachmentsEnabled && attachments.slots.some(({ attachment }) => Boolean(attachment))}
         uploading={attachmentsEnabled && attachments.slots.some(({ attachment, error }) => !attachment && !error)}

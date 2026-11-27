@@ -17,6 +17,9 @@ import { VaultError } from '../security/vault-store.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import { routinePermissionLifetime } from './background-approval.ts'
 import { createBrokerGrants } from './broker-grants.ts'
+import { dispatchDesktop, mountDesktop } from './broker-desktop.ts'
+import { DesktopMcpRpcError } from './desktop-mcp-bridge.ts'
+import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { BrokerGrant } from './broker-grants.ts'
 import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
@@ -57,16 +60,17 @@ export async function createMcpBroker(ctx: BrokerOptions) {
   const grants = createBrokerGrants((binding, task) => {
     if (task.runEpoch !== ctx.runEpoch || binding.turnId !== task.id || binding.runEpoch !== task.runEpoch || binding.executionGeneration !== task.generation
       || !brokerTurnIsLive(db, task)) return false
+    if ('leaseCheck' in binding) return task.source === 'worker' && binding.leaseCheck()
     const account = getBrokerAccount(db, binding.connectedAccountId)
     return account?.status === 'connected' && account.connection_id === binding.connectionId
       && account.credential_version === binding.credentialVersion
   }, ctx.idleMs)
 
   function mustBeLive(grant: BrokerGrant) {
-    if (!grants.valid(grant)) throw new BrokerError(401, 'broker_grant_invalid')
+    if (!grants.valid(grant) || !('connectedAccountId' in grant.binding)) throw new BrokerError(401, 'broker_grant_invalid')
     const account = getBrokerAccount(db, grant.binding.connectedAccountId)
     if (!account) throw new BrokerError(401, 'broker_grant_invalid')
-    return account
+    return { account, binding: grant.binding }
   }
 
   function requireVault() {
@@ -80,10 +84,10 @@ export async function createMcpBroker(ctx: BrokerOptions) {
 
   const calls = new WeakMap<BrokerGrant, number>()
   async function invoke(grant: BrokerGrant, params: unknown) {
-    const account = mustBeLive(grant)
+    const { account, binding } = mustBeLive(grant)
     requireVault()
     const call = freezeCall(params)
-    const { binding, task, signal } = grant
+    const { task, signal } = grant
     const tool = binding.grantedTools.includes(call.name) && catalog.get(account.id)?.get(call.name)
     if (!tool) throw new BrokerError(403, 'broker_tool_denied')
     if (call.keys.some((key) => !Object.hasOwn(tool.inputSchema.properties ?? {}, key))) {
@@ -194,8 +198,9 @@ export async function createMcpBroker(ctx: BrokerOptions) {
   }
 
   async function dispatch(grant: BrokerGrant, message: BrokerRpc) {
-    mustBeLive(grant)
+    if (!grants.valid(grant)) throw new BrokerError(401, 'broker_grant_invalid')
     const { method, id, params } = message
+    if (method === 'server/discover' && id !== undefined) throw new DesktopMcpRpcError({ code: -32601, message: 'Method not found' })
     if (method === 'initialize' && id !== undefined && grant.phase === 'issued') {
       const requested = z.object({ protocolVersion: z.string().min(1) }).safeParse(params)
       if (!requested.success) throw new BrokerError(400, 'broker_invalid_initialize')
@@ -207,7 +212,9 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       grant.phase = 'ready'
       return
     }
+    if (grant.phase === 'ready' && id === undefined && method.startsWith('notifications/')) return
     if (grant.phase !== 'ready' || id === undefined) throw new BrokerError(400, 'broker_session_not_ready')
+    if ('leaseCheck' in grant.binding) return dispatchDesktop(grant, grant.binding, message, grants.valid)
     if (method === 'tools/list') {
       const tools = catalog.get(grant.binding.connectedAccountId)
       return { tools: grant.binding.grantedTools.map((name) => toolDefinition(tools!.get(name)!)) }
@@ -313,6 +320,9 @@ export async function createMcpBroker(ctx: BrokerOptions) {
         throw error
       }
       return { servers, budget, revoke: () => lifetime.abort() }
+    },
+    mountDesktop(task: TurnV2, bridge: DesktopMcpBridge, leaseCheck: () => boolean, progress: TurnProgress, parent: AbortSignal, existingCount = 0) {
+      return mountDesktop(grants, listener.url, task, bridge, leaseCheck, progress, parent, existingCount)
     },
     vaultStatus() { return { ...vault.status(), epoch: vaultState(db).epoch } },
     rotateVault() { return vault.rotate() },

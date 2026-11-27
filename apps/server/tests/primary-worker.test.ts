@@ -8,6 +8,7 @@ import { bootstrapPrimary } from '../src/db/primary-read.ts'
 import { claimTask } from '../src/db/primary-tasks.ts'
 import { initializePrimary, readSessionConfig } from '../src/db/workbench-state.ts'
 import { createAttachmentStore } from '../src/services/attachments.ts'
+import { createDesktopLease, desktopTarget } from '../src/services/desktop-lease.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
 import { createGatewayGates } from '../src/services/gateway-gates.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
@@ -83,4 +84,44 @@ it.each([...toolKinds, undefined])('handles %s permissions through the non-fake 
   } finally {
     permissions.close()
   }
+})
+
+it('holds the desktop lease until a throwing worker becomes quiescent', async () => {
+  using db = openDatabase(':memory:')
+  const sessionId = initializePrimary(db, 1)
+  admitPrimaryMessage(db, sessionId, { localId: 'input', text: 'browse', desktop: true }, {
+    now: 2, runEpoch: 'epoch', deterministic: true, desktop: true, maxPromptBytes: 100_000,
+  })
+  const task = claimTask(db, sessionId, 'worker', 'epoch', 2)
+  if (!task) throw new Error('worker expected')
+  const events = createGatewayEvents()
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 100_000, () => {})
+  const workspace = fileURLToPath(new URL('./fixtures/', import.meta.url))
+  const desktop = createDesktopLease(desktopTarget('127.0.0.1:5901'))
+  const quiescence = Promise.withResolvers<void>()
+  const worker = createPrimaryWorker({
+    db, events, permissions, desktop, workspace, fake: false, attachments: createAttachmentStore(db, workspace),
+    config: () => readSessionConfig(db), negotiated() {},
+    executor: {
+      execute(turn) {
+        turn.onIsolated?.(quiescence.promise)
+        throw new Error('worker failed while draining')
+      },
+      async close() {},
+    },
+  })
+  const state: { drained: boolean; quiescence?: Promise<unknown> } = { drained: true }
+  try {
+    await expect(worker.execute(task, signal, state)).rejects.toThrow('worker failed while draining')
+    expect(state.drained).toBe(false)
+    expect(desktop.ownsAgent({ turnId: task.id, generation: task.generation })).toBe(true)
+    expect(desktop.issue('human', 'takeover')).toBeUndefined()
+  } finally {
+    quiescence.resolve()
+    await state.quiescence
+    permissions.close()
+  }
+  expect(desktop.issue('human', 'takeover')).toBeDefined()
+  desktop.release('human')
 })

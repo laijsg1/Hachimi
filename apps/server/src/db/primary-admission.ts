@@ -60,12 +60,19 @@ export function admitPrimaryMessage(db: DatabaseSync, sessionId: string, request
 }) {
   const { now, runEpoch, deterministic } = options
   const { localId, text = '', attachmentIds = [] } = request
-  const payloadHash = createHash('sha256').update(JSON.stringify([text, attachmentIds])).digest('hex')
+  const hash = (payload: unknown[]) => createHash('sha256').update(JSON.stringify(payload)).digest('hex')
+  const legacyHash = hash([text, attachmentIds])
+  const desktopByCommand = /^\/desktop(?:\s|$)/u.test(text)
+  const desktopHash = options.desktop || request.desktop === true ? hash([text, attachmentIds, true]) : legacyHash
+  const payloadHash = request.desktop === true ? desktopHash : legacyHash
   return transaction(db, () => {
     const old = db.prepare('SELECT * FROM messages WHERE session_id = ? AND local_id = ?').get(sessionId, localId)
     if (old) {
       const message = messageV2From(old)
-      const same = old.payload_hash === null ? message.text === text && !attachmentIds.length : old.payload_hash === payloadHash
+      const same = old.payload_hash === null
+        ? message.text === text && !attachmentIds.length && (!options.desktop || desktopByCommand)
+        : old.payload_hash === payloadHash
+          || (desktopByCommand && (old.payload_hash === legacyHash || old.payload_hash === desktopHash))
       if (!same) return { result: 'conflict' } as const
       const turn = message.turnId ? findTask(db, message.turnId) : undefined
       return { result: 'existing', message, turn: turn ?? null } as const

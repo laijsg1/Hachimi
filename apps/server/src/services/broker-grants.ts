@@ -1,16 +1,27 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { TurnV2 } from '@hachimi/protocol'
+import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { TurnProgress } from './turn-progress.ts'
 
-export type BrokerBinding = Readonly<{
+type TurnBinding = Readonly<{
   runEpoch: string
   turnId: string
   executionGeneration: number
+}>
+
+type ConnectorBinding = TurnBinding & Readonly<{
   connectionId: string
   connectedAccountId: string
   credentialVersion: number
   grantedTools: readonly string[]
 }>
+
+export type DesktopBinding = TurnBinding & Readonly<{
+  leaseCheck: () => boolean
+  session: (signal: AbortSignal) => ReturnType<DesktopMcpBridge['openSession']>
+}>
+
+export type BrokerBinding = ConnectorBinding | DesktopBinding
 
 function digest(value: string) {
   return createHash('sha256').update(value).digest('hex')
@@ -49,10 +60,11 @@ export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) 
       parent.addEventListener('abort', revoke, { once: true })
       grants.set(key, {
         id: randomUUID(),
-        binding: Object.freeze({ ...binding, grantedTools: Object.freeze([...binding.grantedTools]) }),
+        binding: Object.freeze('grantedTools' in binding
+          ? { ...binding, grantedTools: Object.freeze([...binding.grantedTools]) } : { ...binding }),
         task: Object.freeze({ ...task }), signal: controller.signal, progress, revoke, touch, phase: 'issued',
       })
-      return { token, revoke }
+      return { token, revoke, signal: controller.signal }
     },
     authenticate(authorization: string | undefined) {
       const token = /^Bearer ([A-Za-z0-9_-]{43})$/iu.exec(authorization ?? '')?.[1]
@@ -63,7 +75,7 @@ export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) 
     },
     valid,
     revokeAll(accountId?: string) {
-      for (const grant of grants.values()) if (!accountId || grant.binding.connectedAccountId === accountId) grant.revoke()
+      for (const grant of grants.values()) if (!accountId || ('connectedAccountId' in grant.binding && grant.binding.connectedAccountId === accountId)) grant.revoke()
     },
   }
 }

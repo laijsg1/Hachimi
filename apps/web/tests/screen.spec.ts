@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test'
+import type { Response } from '@playwright/test'
 import { openDot, test } from './fixtures/isolated-gateway.ts'
 
 test.use({ desktopEnabled: true })
@@ -74,4 +75,80 @@ test('云电脑默认折叠和只读，可接管、处理冲突并立即交还',
   await expect(pane).toHaveCount(0)
   await expect(toggle).toHaveAttribute('aria-expanded', 'false')
   expect(browserErrors.filter((message) => message.includes('disconnected RFB object'))).toEqual([])
+})
+
+test.describe('Agent 浏览器操作', () => {
+  test.use({ desktopBrowser: true, scenario: 'desktop-browser' })
+
+  test('选择云电脑后多步操作网页，实时更新画面并释放接管', async ({ page, gateway }, info) => {
+    await openDot(page, gateway.url)
+    const pill = page.getByRole('button', { name: '使用云电脑' })
+    await expect(pill).toHaveAttribute('aria-pressed', 'false')
+    await pill.click()
+    await expect(pill).toHaveAttribute('aria-pressed', 'true')
+    await expect(pill).toHaveCSS('background-color', 'rgb(28, 28, 30)')
+    await expect(pill).toHaveCSS('color', 'rgb(255, 255, 255)')
+    await page.screenshot({ path: info.outputPath('desktop-mode-selected.png') })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await expect(pill).toHaveCSS('background-color', 'rgb(244, 244, 245)')
+    await expect(pill).toHaveCSS('color', 'rgb(20, 20, 22)')
+    await page.screenshot({ path: info.outputPath('desktop-mode-selected-dark.png') })
+    await page.emulateMedia({ colorScheme: 'light' })
+
+    const send = page.getByRole('button', { name: '发送', exact: true })
+    const input = page.getByRole('textbox', { name: '任务' })
+    const approval = page.getByRole('group', { name: '操作确认' })
+    expect(await (await gateway.request('primary/bootstrap')).json()).toMatchObject({ pendingPermissions: [] })
+    await input.fill('浏览网页并提交表单')
+    const post = (response: Response) => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/primary/messages'
+    await page.route('**/api/primary/messages', (route) => route.fulfill({
+      status: 409, json: { error: '测试发送失败' },
+    }), { times: 1 })
+    await send.click()
+    await expect(page.getByRole('alert')).toContainText('当前状态已更新，请查看后重试')
+    await expect(pill).toHaveAttribute('aria-pressed', 'true')
+    await expect(input).toHaveValue('浏览网页并提交表单')
+    const [response] = await Promise.all([page.waitForResponse(post), send.click()])
+    expect(response.status()).toBe(200)
+    expect(response.request().postDataJSON()).toMatchObject({ text: '浏览网页并提交表单', desktop: true })
+    await expect(pill).toHaveAttribute('aria-pressed', 'false')
+    await gateway.waitForGate('desktop-browser-continue')
+
+    const toggle = page.getByRole('button', { name: '云电脑', exact: true })
+    await toggle.click()
+    const pane = page.getByRole('dialog', { name: '云电脑' })
+    const canvas = pane.locator('canvas')
+    const pixel = () => canvas.evaluate((element: HTMLCanvasElement) =>
+      [...element.getContext('2d')!.getImageData(0, 0, 1, 1).data])
+    await expect(pane.getByText('只读查看：可实时观看 Agent 操作网页', { exact: true })).toBeVisible()
+    await expect.poll(pixel).toEqual([132, 104, 82, 255])
+    expect(gateway.browserMcp.calls()).toMatchObject([
+      { name: 'browser_navigate', arguments: { url: 'http://example.test/form' } },
+      { name: 'browser_snapshot' },
+    ])
+    await expect(approval).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath('desktop-agent-before-click.png') })
+
+    const takeover = pane.getByRole('button', { name: '接管操作' })
+    await takeover.click()
+    await expect(pane.getByRole('alert')).toContainText('云电脑正由其他设备或任务控制')
+    await gateway.release('desktop-browser-continue')
+    await expect.poll(pixel).toEqual([26, 174, 117, 255])
+    await expect.poll(() => gateway.browserMcp.requests.at(-1)?.method).toBe('DELETE')
+    expect(gateway.browserMcp.calls().at(-1)).toEqual({ name: 'browser_click', arguments: { target: 'e3' } })
+    await expect(approval).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath('desktop-agent-after-click.png') })
+
+    await takeover.click()
+    await expect(pane.getByText('你正在控制云电脑：完成后点击「交还控制」', { exact: true })).toBeVisible()
+    await expect(takeover).toHaveAttribute('aria-pressed', 'true')
+    await page.screenshot({ path: info.outputPath('desktop-human-takeover.png') })
+    await pane.getByRole('button', { name: '交还控制' }).click()
+    await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(pixel).toEqual([26, 174, 117, 255])
+    await pane.getByRole('button', { name: '关闭' }).click()
+    await expect(page.getByText('网页操作完成', { exact: false })).toBeVisible()
+    await info.attach('browser-mcp-calls', { body: JSON.stringify(gateway.browserMcp.calls()), contentType: 'application/json' })
+  })
 })

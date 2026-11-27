@@ -1,6 +1,6 @@
 import {
   cronJobSchema, dotStateSchema, messageSchema, permissionDecisionSchema, permissionRequestSchema,
-  sessionSchema, sessionSnapshotSchema, turnSchema, wsFrameSchema, wsTicketSchema,
+  primaryMessageRequestSchema, sessionSchema, sessionSnapshotSchema, turnSchema, wsFrameSchema, wsTicketSchema,
 } from '../src/index.ts'
 
 const session = { id: 'session-1', title: '调研', createdAtMs: 10, updatedAtMs: 20 }
@@ -77,4 +77,13 @@ describe('shared v1 protocol', () => {
     expect(wsFrameSchema.safeParse({ ...ephemeral, state: { ...state, rawInput: 'secret' } }).success).toBe(false)
     expect(wsFrameSchema.safeParse({ ...persistent, version: 2 }).success).toBe(false)
   })
+})
+
+it('accepts optional boolean desktop intent on primary messages', () => {
+  const request = { localId: 'desktop', text: '浏览网页' }
+  expect(primaryMessageRequestSchema.parse(request)).toEqual(request)
+  for (const desktop of [false, true]) {
+    expect(primaryMessageRequestSchema.parse({ ...request, desktop })).toEqual({ ...request, desktop })
+  }
+  expect(primaryMessageRequestSchema.safeParse({ ...request, desktop: 'true' }).success).toBe(false)
 })

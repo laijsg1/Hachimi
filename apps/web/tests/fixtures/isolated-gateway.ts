@@ -10,12 +10,14 @@ import { pairingCreateResponseSchema, pairingOriginSchema } from '@hachimi/proto
 import type { LocalGatewayInfo } from '../../src/framework/native/desktop-runtime.ts'
 import type { IsolatedServerOptions } from '../../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { createIsolation, startIsolatedServer } from '../../../../tools/hachimi-ctl/src/isolated-process.ts'
-import { startRfbScreen } from './rfb-screen.ts'
+import { startPlaywrightMcpFixture, submittedPixel } from '../../../../tools/hachimi-ctl/tests/support/playwright-mcp.ts'
+import { startRfbScreen } from '../../../../tools/hachimi-ctl/tests/support/rfb-screen.ts'
 
 type Server = Awaited<ReturnType<typeof startIsolatedServer>>
 type GatewayOptions = {
   scenario: string
   desktopEnabled: boolean
+  desktopBrowser: boolean
   workerSlots: number
   heartbeat?: IsolatedServerOptions['heartbeat']
   opsPort?: number
@@ -54,6 +56,7 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
   const opsToken = 'playwright-isolated-ops-token'
   let server: Server | undefined
   let screen: Awaited<ReturnType<typeof startRfbScreen>> | undefined
+  let browserMcp: Awaited<ReturnType<typeof startPlaywrightMcpFixture>> | undefined
   let ops: IsolatedServerOptions['ops']
   let allowLan = options.allowLan
 
@@ -65,7 +68,7 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
   function start(port?: number) {
     const { localMode, workerSlots, heartbeat, agyAuthState, agyAuthModes, agyAuthDir } = options
     return startIsolatedServer(isolation, 'http://127.0.0.1:9000', {
-      authToken: localMode ? undefined : legacyToken, port, vncPort: screen?.port, workerSlots, heartbeat,
+      authToken: localMode ? undefined : legacyToken, port, vncPort: screen?.port, desktopMcpUrl: browserMcp?.url, workerSlots, heartbeat,
       fakeAgy: { scenarioPath, dumpPath }, localMode, allowLan, ops,
       auth: agyAuthState || agyAuthModes || agyAuthDir ? {
         directory: agyAuthDir ?? join(isolation.root, 'agy-auth'), state: agyAuthState, modes: agyAuthModes,
@@ -92,6 +95,9 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
   return {
     async launch() {
       if (options.desktopEnabled) screen = await startRfbScreen()
+      if (options.desktopBrowser) browserMcp = await startPlaywrightMcpFixture({
+        onCall({ name }) { if (name === 'browser_click') screen?.paint(submittedPixel) },
+      })
       let port: number | undefined
       if (options.opsPort !== undefined) {
         port = await freePort()
@@ -101,12 +107,16 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
     },
     async dispose() {
       try { await stop() }
-      finally { await screen?.close() }
+      finally { await Promise.all([screen?.close(), browserMcp?.close()]) }
     },
     get url() { return current().url },
     get authToken() { return current().authToken },
     get database() { return isolation.database },
     get workspace() { return isolation.workspace },
+    get browserMcp() {
+      if (!browserMcp) throw new Error('测试网关未配置浏览器 MCP')
+      return browserMcp
+    },
     get screen() {
       if (!screen) throw new Error('测试网关未配置云电脑')
       return screen
@@ -149,7 +159,7 @@ export type Gateway = Omit<ReturnType<typeof setupGateway>, 'launch' | 'dispose'
 
 export async function withIsolatedGateway(overrides: Partial<GatewayOptions>, use: (gateway: Gateway) => Promise<void>, info: TestInfo) {
   const isolation = await createIsolation()
-  const options = { scenario: 'dot-composer', desktopEnabled: false, workerSlots: 1, localMode: false, allowLan: false, ...overrides }
+  const options = { scenario: 'dot-composer', desktopEnabled: false, desktopBrowser: false, workerSlots: 1, localMode: false, allowLan: false, ...overrides }
   const output: string[] = []
   const gateway = setupGateway(isolation, options, output)
   try {
@@ -167,6 +177,7 @@ export async function withIsolatedGateway(overrides: Partial<GatewayOptions>, us
 export const test = base.extend<GatewayOptions & { gateway: Gateway }>({
   scenario: ['dot-composer', { option: true }],
   desktopEnabled: [false, { option: true }],
+  desktopBrowser: [false, { option: true }],
   workerSlots: [1, { option: true }],
   heartbeat: [undefined, { option: true }],
   opsPort: [undefined, { option: true }],
@@ -175,8 +186,8 @@ export const test = base.extend<GatewayOptions & { gateway: Gateway }>({
   agyAuthState: [undefined, { option: true }],
   agyAuthModes: [undefined, { option: true }],
   agyAuthDir: [undefined, { option: true }],
-  gateway: async ({ scenario, desktopEnabled, workerSlots, heartbeat, opsPort, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info) => {
-    await withIsolatedGateway({ scenario, desktopEnabled, workerSlots, heartbeat, opsPort, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info)
+  gateway: async ({ scenario, desktopEnabled, desktopBrowser, workerSlots, heartbeat, opsPort, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info) => {
+    await withIsolatedGateway({ scenario, desktopEnabled, desktopBrowser, workerSlots, heartbeat, opsPort, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info)
   },
 })
 

@@ -57,8 +57,8 @@ function observeUpdates(stream: acp.Stream, queue: ReturnType<typeof createSessi
           return
         }
         if (onToolUpdate && 'toolCallId' in update && isRecord(params) && isRecord(params.update)) {
-          const { name, rawInput, rawOutput } = params.update
-          onToolUpdate({ ...update, name, rawInput, rawOutput })
+          const { rawInput, rawOutput } = params.update
+          onToolUpdate({ ...update, name: update.name, rawInput, rawOutput })
         }
         void queue.append(update.sessionId, () => onUpdate(update)).catch(() => undefined)
         return
@@ -132,7 +132,10 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
       for (const [category, value] of [['model', model], ['thought_level', thoughtLevel]] as const) {
         const option = configOption(configOptions, category)
         if (!value || value === option?.currentValue) continue
-        if (!option?.options.some((entry) => entry.value === value)) throw new Error('ACP ' + category + ' unavailable')
+        if (!option?.options.some((entry) => entry.value === value)) {
+          if (category === 'thought_level') continue
+          throw new Error('ACP ' + category + ' unavailable')
+        }
         const update = await connection.agent.request(acp.methods.agent.session.setConfigOption, {
           sessionId, configId: option.configId, value,
         }, { cancellationSignal: boundary, stopWaitingOnCancel: true })

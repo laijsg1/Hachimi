@@ -6,17 +6,23 @@ import { scopedWorkerInput } from './scoped-executor.ts'
 import { launchAcpProcess } from './process-launcher.ts'
 
 export function createExecutorServer(options: LaunchOptions, scoped = false, brokerPort?: number) {
-  const sockets = new Set<Socket>()
-  let tail = Promise.resolve()
+  const sockets = new Map<Socket, Promise<void>>()
 
-  async function serve(socket: Socket) {
+  async function serve(socket: Socket, previous: Promise<void>[]) {
     if (socket.destroyed) return
-    const disconnected = Promise.withResolvers<boolean>()
-    socket.once('end', () => disconnected.resolve(true))
-    socket.once('close', () => disconnected.resolve(true))
+    const disconnected = Promise.withResolvers<void>()
+    const closed = new Promise<void>((resolve) => socket.once('close', () => {
+      disconnected.resolve()
+      resolve()
+    }))
+    socket.once('end', disconnected.resolve)
     socket.write(Buffer.from([1]))
-    if (await Promise.race([disconnected.promise, once(socket, 'readable').then(() => false)])) return
-    if (socket.destroyed || socket.readableEnded) return
+    await Promise.race([disconnected.promise, once(socket, 'readable')])
+    if (socket.destroyed) return
+    if (socket.readableLength === 0) {
+      await Promise.race([closed, Promise.all(previous)])
+      return
+    }
     const worker = launchAcpProcess(options, true)
     const input = scopedWorkerInput(scoped ? options.cwd : undefined, brokerPort)
     worker.stdin.on('error', () => socket.destroy())
@@ -39,17 +45,19 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
   }
 
   const server = createServer({ allowHalfOpen: true }, (socket) => {
-    sockets.add(socket)
     socket.on('error', () => socket.destroy())
-    socket.once('close', () => sockets.delete(socket))
-    tail = tail.then(() => serve(socket)).catch(() => {
+    const serving = serve(socket, [...sockets.values()]).catch(() => {
       process.stderr.write('执行器连接失败\n')
-    }).finally(() => socket.destroy())
+    }).finally(() => {
+      sockets.delete(socket)
+      socket.destroy()
+    })
+    sockets.set(socket, serving)
   })
 
   function close() {
     server.close()
-    for (const socket of sockets) socket.destroy()
+    for (const socket of sockets.keys()) socket.destroy()
   }
 
   return { server, close }

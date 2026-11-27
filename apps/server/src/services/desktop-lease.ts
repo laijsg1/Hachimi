@@ -103,6 +103,9 @@ export function createDesktopLease(target: ReturnType<typeof desktopTarget>, now
       clearDevice()
       return true
     },
+    ownsAgent(owner: AgentLease) {
+      return !device && typeof agent === 'object' && agent.turnId === owner.turnId && agent.generation === owner.generation
+    },
     async runAgent<Result>(signal: AbortSignal, work: () => Promise<Result>, owner: AgentLease | symbol = Symbol()) {
       expire()
       while (device || agent) {

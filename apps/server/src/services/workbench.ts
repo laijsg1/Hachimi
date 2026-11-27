@@ -19,6 +19,7 @@ export function createWorkbench(ctx: {
   attachments: AttachmentStore
   attachmentsEnabled: boolean
   desktopEnabled: boolean
+  desktopAutomationEnabled: boolean
   vaultStatus: () => 'ready' | 'locked' | 'unconfigured'
   events: GatewayEvents
   primary: ReturnType<typeof createPrimaryOrchestrator>
@@ -30,7 +31,8 @@ export function createWorkbench(ctx: {
     capabilities() {
       const { modelConfig, thoughtLevelConfig } = readSessionConfig(db)
       return v2CapabilitiesSchema.parse({
-        desktopEnabled: ctx.desktopEnabled, attachmentsEnabled: ctx.attachmentsEnabled, voiceBrowserHint: true, vaultStatus: ctx.vaultStatus(),
+        desktopEnabled: ctx.desktopEnabled, desktopAutomationEnabled: ctx.desktopAutomationEnabled,
+        attachmentsEnabled: ctx.attachmentsEnabled, voiceBrowserHint: true, vaultStatus: ctx.vaultStatus(),
         modelConfig, thoughtLevelConfig, physicalWorkerSlots: primary.workerSlots,
         routerModelCoordinationEnabled: primary.routerEnabled, memoryEnabled: true, protocolVersions: [1, 2],
       })
@@ -39,8 +41,7 @@ export function createWorkbench(ctx: {
     messages(page: MessagePage) { return listMessagesV2(db, sessionId, page) },
     tasks(limit: number, offset: number) { return readTransaction(db, () => listTasks(db, sessionId, limit, offset, true)) },
     post(request: PrimaryMessageRequest) {
-      if (request.attachmentIds?.length && !ctx.attachmentsEnabled) throw new WorkbenchError(503, '执行器附件能力尚未启用')
-      return primary.post(request)
+      return primary.post(request, ctx.attachmentsEnabled)
     },
     stop: primary.stop,
     memory() { return readTransaction(db, () => readMemory(db)) },

@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { z } from 'zod'
 import type { BrokerGrant } from './broker-grants.ts'
+import { DesktopMcpRpcError } from './desktop-mcp-bridge.ts'
 
 const rpc = z.object({
   jsonrpc: z.literal('2.0'), id: z.union([z.string().max(128), z.number().int().safe(), z.null()]).optional(),
@@ -81,6 +82,7 @@ export async function listenBroker(port: number, authenticate: (value: string | 
     request.resume()
     if (response.destroyed) return
     if (!request.complete) response.setHeader('connection', 'close')
+    if (error instanceof DesktopMcpRpcError) return send(response, 200, { jsonrpc: '2.0', id: id ?? null, error: error.rpc })
     const known = error instanceof BrokerError ? error : new BrokerError(500, 'broker_failed')
     if (known.status === 401) response.setHeader('www-authenticate', 'Bearer')
     send(response, known.status, { jsonrpc: '2.0', id: id ?? null,
@@ -92,7 +94,7 @@ export async function listenBroker(port: number, authenticate: (value: string | 
     active.add(task)
   }
 
-  const server = createServer({ maxHeaderSize: 8192, headersTimeout: 5000, requestTimeout: 10_000 }, receive)
+  const server = createServer({ maxHeaderSize: 8192, headersTimeout: 5000, requestTimeout: 60_000 }, receive)
   server.on('checkContinue', receive)
   server.listen(port, '127.0.0.1')
   await once(server, 'listening')

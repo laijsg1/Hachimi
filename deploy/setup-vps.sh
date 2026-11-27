@@ -86,8 +86,25 @@ backfill_gateway_setting() {
     fi
 }
 
+configure_desktop_env() {
+    local file=$1 desktop=$2 candidate
+    if [[ -z "$desktop" ]]; then
+        backfill_gateway_setting "$file" HACHIMI_DESKTOP_ENABLED false
+        return
+    fi
+    candidate=$(mktemp "$file.XXXXXX")
+    if awk '!/^[[:space:]]*(HACHIMI_DESKTOP_ENABLED|HACHIMI_WORKBENCH_DESKTOP_VERIFIED|HACHIMI_DESKTOP_MCP_URL)[[:space:]]*=/' "$file" > "$candidate" \
+        && printf '%s\n' HACHIMI_DESKTOP_ENABLED=true HACHIMI_WORKBENCH_DESKTOP_VERIFIED=true \
+            HACHIMI_DESKTOP_MCP_URL=http://127.0.0.1:9223/mcp >> "$candidate" \
+        && mv -f -- "$candidate" "$file"; then
+        return
+    fi
+    rm -f -- "$candidate"
+    return 1
+}
+
 configure_gateway_env() {
-    local gateway_env=$1 domain=$2 tailscale_mode=$3
+    local gateway_env=$1 domain=$2 tailscale_mode=$3 desktop=${4:-}
     if [[ ! -e "$gateway_env" ]]; then
         (
             umask 077
@@ -105,7 +122,6 @@ HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED=true
 HACHIMI_WORKBENCH_MULTISLOT_VERIFIED=true
 HACHIMI_MAX_WORKER_SLOTS=2
 HACHIMI_ROUTER_MODEL_COORDINATION=false
-HACHIMI_DESKTOP_ENABLED=false
 HACHIMI_HEARTBEAT_ENABLED=false
 ENV
                 if [[ -n "$domain" && -z "$tailscale_mode" ]]; then
@@ -123,6 +139,7 @@ ENV
     if [[ -n "$domain" ]]; then
         backfill_gateway_setting "$gateway_env" HACHIMI_DOMAIN "$domain"
     fi
+    configure_desktop_env "$gateway_env" "$desktop"
 }
 
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
@@ -148,6 +165,10 @@ else
 fi
 if [[ "$desktop" ]]; then
     apt-get install -y tigervnc-standalone-server openbox xauth x11-utils
+    if ! command -v playwright-mcp >/dev/null; then
+        npm install -g @playwright/mcp
+    fi
+    playwright_mcp=$(command -v playwright-mcp)
     if command -v google-chrome-stable >/dev/null; then
         chrome=$(command -v google-chrome-stable)
     elif apt-cache show chromium 2>/dev/null | grep '^Package: chromium$' >/dev/null; then
@@ -190,7 +211,7 @@ fi
     pnpm --filter @hachimi/web build
 )
 
-configure_gateway_env /etc/hachimi/gateway/gateway.env "$domain" "$tailscale_mode"
+configure_gateway_env /etc/hachimi/gateway/gateway.env "$domain" "$tailscale_mode" "$desktop"
 if [[ ! -e /etc/hachimi/broker.env ]]; then
     printf 'HACHIMI_BROKER_PORT=18788\n' > /etc/hachimi/broker.env
 fi
@@ -210,14 +231,16 @@ for unit in hachimi-gw.service hachimi-broker-firewall.service hachimi-agent.soc
     install -m 0644 "/opt/hachimi/deploy/systemd/$unit" /etc/systemd/system/
 done
 if [[ "$desktop" ]]; then
-    printf 'HACHIMI_CHROME=%s\n' "$chrome" > /etc/hachimi/desktop.env
+    touch /etc/hachimi/desktop.env
+    sed -i -e '/^[[:space:]]*HACHIMI_CHROME[[:space:]]*=/d' -e '/^[[:space:]]*HACHIMI_PLAYWRIGHT_MCP[[:space:]]*=/d' /etc/hachimi/desktop.env
+    printf '\nHACHIMI_CHROME=%s\nHACHIMI_PLAYWRIGHT_MCP=%s\n' "$chrome" "$playwright_mcp" >> /etc/hachimi/desktop.env
     cat > /etc/hachimi/desktop.nft <<NFT
 add table inet hachimi_desktop
 flush table inet hachimi_desktop
 table inet hachimi_desktop {
     chain loopback {
         type filter hook output priority filter; policy accept;
-        oifname "lo" tcp dport 5901 meta skuid != $(id -u hachimi-gw) reject with tcp reset
+        oifname "lo" tcp dport { 5901, 9223 } meta skuid != $(id -u hachimi-gw) reject with tcp reset
         oifname "lo" tcp dport 9222 meta skuid != $(id -u hachimi-desk) reject with tcp reset
     }
 }
@@ -249,6 +272,11 @@ else
     systemctl reload caddy
 fi
 systemctl daemon-reload
+if [[ "$desktop" ]]; then
+    systemctl restart hachimi-desktop-network.service
+    systemctl enable hachimi-desktop.service
+    systemctl restart hachimi-desktop.service
+fi
 systemctl stop hachimi-gw.service hachimi-agent.service hachimi-agent.socket
 systemctl restart hachimi-broker-firewall.service
 systemctl enable hachimi-agent.socket hachimi-gw.service

@@ -16,7 +16,7 @@ const newSessionParams = z.object({ cwd: z.string().min(1), mcpServers: z.array(
 const sessionParams = z.object({ sessionId: z.string() })
 const modeIds = ['default', 'accept-edits', 'plan'] as const
 const modeParams = sessionParams.extend({ modeId: z.enum(modeIds) })
-const modelIds = ['gemini-4-hydrogen', 'gemini-3.8-flash'] as const
+const modelIds = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'claude-sonnet-4-6'] as const
 const thoughtLevels = ['low', 'medium', 'high'] as const
 const modelParams = z.discriminatedUnion('configId', [
   sessionParams.extend({ configId: z.literal('model'), value: z.enum(modelIds) }),
@@ -83,8 +83,10 @@ function configOptions(session: Session) {
   return [
     { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: session.model,
       options: modelIds.map((value) => ({ value, name: value })) },
-    { id: 'thinking-mode', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: session.thoughtLevel,
-      options: thoughtLevels.map((value) => ({ value, name: value })) },
+    ...(session.model === 'claude-sonnet-4-6' ? [] : [{
+      id: 'thinking-mode', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: session.thoughtLevel,
+      options: thoughtLevels.map((value) => ({ value, name: value })),
+    }]),
     { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: session.mode,
       options: modeIds.map((value) => ({ value, name: value })) },
   ]
@@ -307,6 +309,10 @@ for await (const message of incoming()) {
     const session = parsed.success ? sessions.get(parsed.data.sessionId) : undefined
     if (!parsed.success || !session) {
       sendError(id, -32602, 'Unknown session or model')
+      continue
+    }
+    if (parsed.data.configId === 'thinking-mode' && session.model === 'claude-sonnet-4-6') {
+      sendError(id, -32602, 'Thought level unavailable')
       continue
     }
     if (scenario.acceptConfigOption) {

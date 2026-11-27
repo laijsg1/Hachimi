@@ -45,9 +45,11 @@ function Workbench({ view, drawer, setDrawer }: {
   const agyStatus = agyAuth.status
   const agyLoginNeeded = connected && agyStatus?.state === 'signed_out' && agyStatus.canManage
   const desktopEnabled = Boolean(capabilities?.desktopEnabled)
+  const desktopAutomationEnabled = desktopEnabled && Boolean(capabilities?.desktopAutomationEnabled)
   const attachmentsEnabled = Boolean(capabilities?.attachmentsEnabled)
   const screen = useDesktopScreen(preferences, desktopEnabled)
   const [draft, setDraft] = useState('')
+  const [desktopMode, setDesktopMode] = useState(false)
   const attachments = useAttachmentDraft(gatewayVersion)
   const voice = useVoice((text) => setDraft((current) =>
     (current + (current && !/\s$/u.test(current) ? ' ' : '') + text).slice(0, 32768)))
@@ -69,8 +71,11 @@ function Workbench({ view, drawer, setDrawer }: {
     voice.cancel()
     const sentSlots = attachmentsEnabled ? attachments.slots.filter(({ attachment }) => Boolean(attachment)) : []
     const attachmentIds = sentSlots.flatMap(({ attachment }) => attachment ? [attachment.id] : [])
-    const sent = await conversationActions.send({ text: text || undefined, attachmentIds })
+    const sent = await conversationActions.send({
+      text: text || undefined, attachmentIds, ...(desktopAutomationEnabled && desktopMode && { desktop: true }),
+    })
     if (sent) {
+      setDesktopMode(false)
       setDraft((current) => current.trim() === text ? '' : current)
       sentSlots.forEach(({ id }) => attachments.remove(id))
     }
@@ -130,6 +135,7 @@ function Workbench({ view, drawer, setDrawer }: {
           {error && !authRevoked && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
           <WorkbenchComposer draft={draft} setDraft={setDraft} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
             voice={voice} voiceEnabled={Boolean(capabilities?.voiceBrowserHint)} config={config}
+            desktopMode={desktopMode} toggleDesktop={desktopAutomationEnabled ? () => setDesktopMode((current) => !current) : undefined}
             disabled={!connected || submitting} onSend={(text) => void send(text)} />
         </footer>
       </main>

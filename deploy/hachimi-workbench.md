@@ -3,8 +3,8 @@ name: hachimi-workbench
 description: Execute Hachimi workbench tasks within a dedicated report workspace.
 mainAgent: true
 subagent: false
-excludeDefaultComponents: true
-inheritMcp: false
+excludeDefaultComponents: false
+inheritMcp: true
 inheritCustomizations: false
 commandExecutionPolicy: "sandbox"
 tools:

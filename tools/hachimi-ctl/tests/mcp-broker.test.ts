@@ -121,7 +121,7 @@ it('drives real HTTP MCP read and approval-gated write from ACP, delivers Dot an
   expect(second.invalid).toEqual([])
 }, 15000)
 
-it('steers to a fresh ACP session and rejects the previous generation before any upstream request', async () => {
+it('steers to a fresh ACP process and rejects the previous generation before any upstream request', async () => {
   await start({ steps: [gate('new')], variants: [{ startsWith: 'old input', steps: [gate('old')] }] })
   const { turn } = await fixture.send('first', 'old input')
   await expect.poll(() => fixture.reached('old'), wait).toBe(true)
@@ -132,7 +132,9 @@ it('steers to a fresh ACP session and rejects the previous generation before any
   const after = await currentGrant()
   expect(after.task).not.toBe(before.task)
   expect(after.server.headers).not.toEqual(before.server.headers)
-  expect((await fixture.prompts()).map(({ sessionId }) => sessionId)).toEqual(['fake-session-1', 'fake-session-2'])
+  const prompts = await fixture.prompts()
+  expect(prompts.map(({ sessionId }) => sessionId)).toEqual(['fake-session-1', 'fake-session-1'])
+  expect(new Set(prompts.map(({ pid }) => pid)).size).toBe(2)
   expect((await useGrant(before)).status).toBe(401)
   expect(calls).toEqual([])
   expect((await useGrant(after)).status).toBe(200)

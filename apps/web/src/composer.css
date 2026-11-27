@@ -168,6 +168,16 @@
   background: var(--accent);
 }
 
+.desktop-mode-pill {
+  color: var(--foreground);
+}
+
+.desktop-mode-pill[aria-pressed="true"],
+.desktop-mode-pill[aria-pressed="true"]:not(:disabled):hover {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
 .config-value {
   overflow: hidden;
   max-width: 9rem;
