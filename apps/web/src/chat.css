@@ -13,6 +13,11 @@
   pointer-events: none;
 }
 
+.dot-header[data-tauri-drag-region] {
+  padding-inline-start: 76px;
+  pointer-events: auto;
+}
+
 .dot-header::before {
   content: "";
   position: absolute;

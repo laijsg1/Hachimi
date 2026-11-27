@@ -248,14 +248,22 @@ test.describe('后台进度时间线', () => {
     await openDot(page, gateway)
     const timeline = () => messages(page).getByRole('article')
     await sendTask(page, '请查一下早间资讯')
-    await gateway.waitForGate('long-progress')
     await expect(timeline().nth(1)).toHaveText('好的，我先帮你查一下。')
-    await expect(timeline()).toHaveCount(5, { timeout: 12_000 })
-    await expect(timeline().nth(4)).toHaveText('还需要一点时间，有结果我就发在这里。')
-    const progress = (await timeline().allTextContents()).slice(2)
-    expect(new Set(progress).size).toBe(3)
-    await page.screenshot({ path: info.outputPath('timeline-three-progress-updates.png') })
-    await gateway.release('long-progress')
+    const steps = [
+      ['progress-search', '正在检索网页资料。'],
+      ['progress-read', '正在读取工作区文件整理内容。'],
+      ['progress-write', '正在整理并写入报告文件。'],
+    ] as const
+    for (const [index, [gate, summary]] of steps.entries()) {
+      await gateway.waitForGate(gate)
+      await expect(timeline().nth(index + 2)).toHaveText(summary)
+      if (index === 2) await page.screenshot({ path: info.outputPath('timeline-three-progress-updates.png') })
+      await gateway.release(gate)
+    }
+    await gateway.waitForGate('progress-end')
+    await expect(timeline()).toHaveCount(5)
+    await expect(messages(page)).not.toContainText(/private-(?:path|query|report)/u)
+    await gateway.release('progress-end')
     await expect(timeline().last()).toContainText('资讯整理完成')
     await expect(timeline()).toHaveCount(6)
     await sendTask(page, '请翻译早上好')

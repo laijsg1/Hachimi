@@ -1,14 +1,26 @@
 {
-  "steps": [{
-    "type": "update",
-    "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Good morning" } }
-  }],
-  "variants": [{
-    "channel": "worker",
-    "startsWith": "请查一下早间资讯",
-    "steps": [
-      { "type": "gate", "name": "long-progress" },
-      { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "资讯整理完成" } } }
-    ]
-  }]
+  "steps": [
+    { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Good morning" } } }
+  ],
+  "variants": [
+    {
+      "channel": "worker",
+      "startsWith": "请查一下早间资讯",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "tool_call", "toolCallId": "search", "kind": "search", "status": "in_progress", "rawInput": { "query": "private-query-try-9c56" } } },
+        { "type": "gate", "name": "progress-search" },
+        { "type": "update", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "search", "status": "in_progress" } },
+        { "type": "update", "update": { "sessionUpdate": "plan", "entries": [
+          { "content": "读取工作区资料 private-path-9c56", "priority": "high", "status": "in_progress" }
+        ] } },
+        { "type": "gate", "name": "progress-read" },
+        { "type": "update", "update": { "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "我先写入报告 private-report-9c56" } } },
+        { "type": "gate", "name": "progress-write" },
+        { "type": "update", "update": { "sessionUpdate": "tool_call", "toolCallId": "extra", "kind": "execute", "status": "in_progress" } },
+        { "type": "update", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "extra", "status": "completed" } },
+        { "type": "gate", "name": "progress-end" },
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "资讯整理完成" } } }
+      ]
+    }
+  ]
 }

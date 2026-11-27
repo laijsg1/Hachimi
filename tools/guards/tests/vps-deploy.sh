@@ -65,6 +65,27 @@ check_workbench_defaults() (
 )
 check_workbench_defaults
 
+check_composio_defaults() (
+    sample_dir=$(mktemp -d)
+    trap 'rm -rf -- "$sample_dir"' EXIT
+    gateway_env=$sample_dir/gateway.env
+    broker_env=$sample_dir/composio-broker.env
+    touch "$gateway_env"
+    configure_composio_env "$gateway_env" "$broker_env"
+    test ! -s "$gateway_env"
+    touch "$broker_env"
+    configure_composio_env "$gateway_env" "$broker_env"
+    configure_composio_env "$gateway_env" "$broker_env"
+    test "$(grep -c '^HACHIMI_COMPOSIO_BROKER_URL=http://127.0.0.1:18790$' "$gateway_env")" = 1
+    printf '%s\n' 'HACHIMI_COMPOSIO_BROKER_URL=https://composio.example.com' > "$gateway_env"
+    configure_composio_env "$gateway_env" "$broker_env"
+    test "$(cat "$gateway_env")" = 'HACHIMI_COMPOSIO_BROKER_URL=https://composio.example.com'
+)
+check_composio_defaults
+grep -Fxq 'EnvironmentFile=/etc/hachimi/composio-broker.env' deploy/composio-broker.service
+grep -Fq 'install -m 0644 /opt/hachimi/deploy/composio-broker.service /etc/systemd/system/' deploy/setup-vps.sh
+grep -Fxq '    systemctl restart composio-broker.service' deploy/setup-vps.sh
+
 check_desktop_defaults() (
     sample_dir=$(mktemp -d)
     trap 'rm -rf -- "$sample_dir"' EXIT

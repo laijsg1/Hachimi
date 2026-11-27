@@ -34,6 +34,8 @@ describe('ESLint trust rules', () => {
     ['apps/server/src/http/probe.ts', 'import { DatabaseSync } from "node:sqlite"', 'hachimi/no-sqlite'],
     ['apps/server/src/http/probe.ts', 'import db from "better-sqlite3"', 'hachimi/no-sqlite'],
     ['apps/server/src/http/probe.ts', 'import db from "bun:sqlite"', 'hachimi/no-sqlite'],
+    ['apps/composio-broker/src/probe.ts', 'import { DatabaseSync } from "node:sqlite"', 'hachimi/no-sqlite'],
+    ['apps/composio-broker/src/db/probe.ts', 'import db from "better-sqlite3"', 'no-restricted-imports'],
     [product, 'export let value: any', '@typescript-eslint/no-explicit-any'],
     [product, '/' + '/ @ts-ignore\nexport const value = 1', 'hachimi/no-redline-directives'],
     [product, '/' + '/ @ts-nocheck\nexport const value = 1', 'hachimi/no-redline-directives'],
@@ -56,6 +58,7 @@ describe('ESLint trust rules', () => {
     ['apps/server/src/acp/process-launcher.ts', 'import { spawn } from "' + child + '"'],
     ['tools/hachimi-ctl/src/isolated-process.ts', 'import { spawn } from "' + child + '"'],
     ['apps/server/src/db/probe.ts', 'import { DatabaseSync } from "node:sqlite"'],
+    ['apps/composio-broker/src/db/probe.ts', 'import { DatabaseSync } from "node:sqlite"'],
   ])('accepts allowed source for %s', async (filename, source) => {
     expect(await lint(filename, source)).toEqual([])
   })

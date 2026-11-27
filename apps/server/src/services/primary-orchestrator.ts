@@ -1,6 +1,5 @@
-import type { MessageV2, PermissionRequest, PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
+import type { MessageV2, SessionConfig, PermissionRequest, PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
-import type { NegotiatedConfig } from '../acp/session-config.ts'
 import type { openDatabase } from '../db/database.ts'
 import { admitPrimaryMessage, dispatchWorker } from '../db/primary-admission.ts'
 import { claimTask, completeTask, findTask, queuedTaskLane, readOpening, readTurnInput } from '../db/primary-tasks.ts'
@@ -45,6 +44,7 @@ type Context = {
   progressIntervalMs?: number
   routerModel?: RouterModel
   budget: MemoryBudget
+  defaultModel?: string
   workerEnabled: boolean
   scopedReports?: boolean
   fake: boolean
@@ -113,7 +113,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
 
   function config() { return readSessionConfig(db) }
 
-  function negotiated(value: NegotiatedConfig) {
+  function updateConfig(value: Partial<SessionConfig>) {
     const previous = config()
     const next = { ...previous, ...value }
     if (JSON.stringify(previous) === JSON.stringify(next)) return
@@ -121,7 +121,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     events.persistent({ type: 'config.updated', config: next })
   }
 
-  const worker = createPrimaryWorker({ ...ctx, config, negotiated, timeline })
+  const worker = createPrimaryWorker({ ...ctx, config, negotiated: updateConfig, timeline })
 
   function finish(task: TurnV2, status: 'completed' | 'failed' | 'cancelled' | 'interrupted_unknown',
     drained: boolean, reply?: NonNullable<Parameters<typeof completeTask>[5]>, failureReason?: string) {
@@ -165,7 +165,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     const run = async () => {
       try {
         if (task.source === 'router') await runRouter(task, signal)
-        else if (!ctx.workerEnabled && !(ctx.desktopExecutor && readTurnInput(db, task.id).desktop)) finish(task, 'failed', true)
+        else if (!ctx.workerEnabled && !(task.source === 'worker' && ctx.desktopExecutor && ctx.desktopAutomationEnabled)) finish(task, 'failed', true)
         else {
           const { status, reply } = await worker.execute(task, signal, state)
           finish(task, status, state.drained, reply)
@@ -250,6 +250,17 @@ export function createPrimaryOrchestrator(ctx: Context) {
     wake,
     workerSlots: budget.maxPhysicalWorkerSlots,
     config,
+    seedConfig(probe: SessionConfig) {
+      const current = config()
+      const compatible = !current.modelConfig || current.modelConfig.currentValue === probe.model
+      updateConfig({
+        model: current.model ?? ctx.defaultModel ?? probe.model,
+        thoughtLevel: current.thoughtLevel ?? (compatible ? probe.thoughtLevel : null),
+        modelConfig: current.modelConfig ?? probe.modelConfig,
+        thoughtLevelConfig: current.thoughtLevelConfig ?? (compatible ? probe.thoughtLevelConfig : null),
+        providerVersion: current.providerVersion ?? probe.providerVersion,
+      })
+    },
     permissionChanged(permission: PermissionRequest) {
       const task = findTask(db, permission.turnId)
       if (!task || task.sessionId !== sessionId || task.source === 'user') return

@@ -80,20 +80,9 @@ test('云电脑默认折叠和只读，可接管、处理冲突并立即交还',
 test.describe('Agent 浏览器操作', () => {
   test.use({ desktopBrowser: true, scenario: 'desktop-browser' })
 
-  test('选择云电脑后多步操作网页，实时更新画面并释放接管', async ({ page, gateway }, info) => {
+  test('Agent 自动多步操作网页，实时更新画面并释放接管', async ({ page, gateway }, info) => {
     await openDot(page, gateway)
-    const pill = page.getByRole('button', { name: '使用云电脑' })
-    await expect(pill).toHaveAttribute('aria-pressed', 'false')
-    await pill.click()
-    await expect(pill).toHaveAttribute('aria-pressed', 'true')
-    await expect(pill).toHaveCSS('background-color', 'rgb(28, 28, 30)')
-    await expect(pill).toHaveCSS('color', 'rgb(255, 255, 255)')
-    await page.screenshot({ path: info.outputPath('desktop-mode-selected.png') })
-    await page.emulateMedia({ colorScheme: 'dark' })
-    await expect(pill).toHaveCSS('background-color', 'rgb(244, 244, 245)')
-    await expect(pill).toHaveCSS('color', 'rgb(20, 20, 22)')
-    await page.screenshot({ path: info.outputPath('desktop-mode-selected-dark.png') })
-    await page.emulateMedia({ colorScheme: 'light' })
+    await expect(page.getByRole('button', { name: '使用云电脑' })).toHaveCount(0)
 
     const send = page.getByRole('button', { name: '发送', exact: true })
     const input = page.getByRole('textbox', { name: '任务' })
@@ -107,12 +96,14 @@ test.describe('Agent 浏览器操作', () => {
     }), { times: 1 })
     await send.click()
     await expect(page.getByRole('alert')).toContainText('当前状态已更新，请查看后重试')
-    await expect(pill).toHaveAttribute('aria-pressed', 'true')
     await expect(input).toHaveValue('浏览网页并提交表单')
     const [response] = await Promise.all([page.waitForResponse(post), send.click()])
     expect(response.status()).toBe(200)
-    expect(response.request().postDataJSON()).toMatchObject({ text: '浏览网页并提交表单', desktop: true })
-    await expect(pill).toHaveAttribute('aria-pressed', 'false')
+    expect(response.request().postDataJSON()).toMatchObject({ text: '浏览网页并提交表单' })
+    expect(response.request().postDataJSON()).not.toHaveProperty('desktop')
+    await gateway.waitForGate('desktop-browser-before-call')
+    expect(gateway.browserMcp.calls()).toEqual([])
+    await gateway.release('desktop-browser-before-call')
     await gateway.waitForGate('desktop-browser-continue')
 
     const toggle = page.getByRole('button', { name: '云电脑', exact: true })

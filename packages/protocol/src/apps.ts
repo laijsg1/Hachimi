@@ -45,9 +45,15 @@ export const composioAccountSchema = composioAccountCreateSchema.extend({
   id: appIdSchema, connectedAccountId: z.string().max(128).optional(),
   status: z.enum(['draft', 'ready', 'reconnect_required']), tools: z.array(appToolSchema),
 })
+export const composioToolkitSchema = z.strictObject({
+  slug: appToolkitSchema, name: label, description: z.string().max(4096).optional(),
+  logo: appHttpsUrlSchema.optional(), managedAuth: z.boolean().optional(),
+})
+export const composioToolkitQuerySchema = z.string().trim().max(200)
+export const composioCatalogSchema = z.strictObject({ toolkits: z.array(composioToolkitSchema).max(100) })
 export const composioAppsSchema = z.strictObject({
   configured: z.boolean(), keyLast4Hint: z.string().length(4).optional(), catalogUnlocked: z.boolean(),
-  firstToolkit: appToolkitSchema, accounts: z.array(composioAccountSchema), budget: appBudgetSchema,
+  managedBroker: z.boolean().default(false), firstToolkit: appToolkitSchema, accounts: z.array(composioAccountSchema), budget: appBudgetSchema,
 })
 export type AppAccess = z.infer<typeof appAccessSchema>
 export type AppGrants = z.infer<typeof appGrantsSchema>
@@ -58,3 +64,4 @@ export type McpPatch = z.infer<typeof mcpPatchSchema>
 export type McpApp = z.infer<typeof mcpAppSchema>
 export type ComposioAccount = z.infer<typeof composioAccountSchema>
 export type ComposioAccountCreate = z.infer<typeof composioAccountCreateSchema>
+export type ComposioToolkit = z.infer<typeof composioToolkitSchema>

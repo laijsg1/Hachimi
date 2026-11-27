@@ -159,6 +159,17 @@ test('real auth.sock supports browser and code login, blocks logout on active sl
     gateway = running
     expect((await startLogin(running, 'browser')).phase).toBe('awaiting_browser')
     await expect.poll(async () => (await authStatus(running)).attempt?.phase, { timeout: 5000 }).toBe('succeeded')
+    const capabilities = await request(running.url, '/api/workbench/capabilities', 'GET', running.authToken)
+    expect(await capabilities.json()).toMatchObject({
+      modelConfig: { currentValue: 'gemini-4-hydrogen' }, thoughtLevelConfig: { currentValue: 'medium' },
+    })
+    const config = () => request(running.url, '/api/primary/config', 'GET', running.authToken).then((response) => response.json())
+    expect(await config()).toMatchObject({ model: 'gemini-4-hydrogen', thoughtLevel: 'medium', providerVersion: '1.0.0' })
+    expect((await request(running.url, '/api/primary/config', 'PATCH', running.authToken, {
+      model: 'gemini-3.8-flash', thoughtLevel: 'high',
+    })).status).toBe(200)
+    expect((await authStatus(running)).state).toBe('signed_in')
+    expect(await config()).toMatchObject({ model: 'gemini-3.8-flash', thoughtLevel: 'high' })
     const first = await sendTask(running, 'after-browser')
     const reached = join(isolation.gateDir, 'in-workbench.reached')
     await expect.poll(() => access(reached).then(() => true, () => false), { timeout: 5000 }).toBe(true)

@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
-  appGrantsSchema, appIdSchema, appOauthCompleteSchema, composioAccountCreateSchema, composioKeySchema,
+  appGrantsSchema, appIdSchema, appOauthCompleteSchema, composioAccountCreateSchema, composioKeySchema, composioToolkitQuerySchema,
   mcpDraftCreateSchema, mcpDraftRequestSchema, mcpPatchSchema,
 } from '@hachimi/protocol'
 import { appsError } from '../services/apps.ts'
@@ -34,9 +34,9 @@ export async function oauthCallback(request: IncomingMessage, response: ServerRe
 
 export { oauthCallbackPath }
 
-export async function appsRoute(request: IncomingMessage, response: ServerResponse, path: string, apps: Apps) {
+export async function appsRoute(request: IncomingMessage, response: ServerResponse, url: URL, apps: Apps) {
   try {
-    return await route(request, response, path, apps)
+    return await route(request, response, url, apps)
   } catch (error) {
     const known = appsError(error)
     if (known) return sendJson(response, known.status, { error: known.code, ...known.details })
@@ -44,7 +44,7 @@ export async function appsRoute(request: IncomingMessage, response: ServerRespon
   }
 }
 
-async function route(request: IncomingMessage, response: ServerResponse, path: string, { mcp, composio, complete }: Apps) {
+async function route(request: IncomingMessage, response: ServerResponse, { pathname: path, searchParams }: URL, { mcp, composio, complete }: Apps) {
   const { method } = request
   if (method === 'POST' && path === '/api/apps/oauth/complete') {
     const body = await readJson(request, appOauthCompleteSchema)
@@ -71,7 +71,12 @@ async function route(request: IncomingMessage, response: ServerResponse, path: s
       return sendJson(response, 204)
     }
   }
-  if (path === '/api/apps/composio' && method === 'GET') return sendJson(response, 200, composio.list())
+  if (path === '/api/apps/composio' && method === 'GET') return sendJson(response, 200, await composio.refresh())
+  if (path === '/api/apps/composio/toolkits' && method === 'GET') {
+    const query = composioToolkitQuerySchema.safeParse(searchParams.get('q') ?? '')
+    if (!query.success) return sendJson(response, 400, { error: 'apps_composio_toolkit_query_invalid' })
+    return sendJson(response, 200, await composio.catalog(query.data))
+  }
   if (path === '/api/apps/composio/key') {
     if (method === 'POST') {
       composio.setKey((await readJson(request, composioKeySchema)).key)

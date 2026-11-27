@@ -33,7 +33,7 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     automation: automationApi(request),
     vault: vaultApi(request),
     async capabilities() {
-      return v2CapabilitiesSchema.parse(await request('v2/capabilities'))
+      return v2CapabilitiesSchema.parse(await request('v2/capabilities', { timeoutMs: 20_000 }))
     },
     async desktopTicket(mode: DesktopMode, deviceId: string) {
       return wsTicketSchema.parse(await request('desktop/ticket', { method: 'POST', body: { mode, deviceId } }))

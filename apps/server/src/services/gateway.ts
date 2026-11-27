@@ -47,12 +47,12 @@ import { memoryContext, migrateWorkspaceMemory } from './memory-migration.ts'
 import type { RouterModel } from './router-channel.ts'
 import { socketRouterModel } from './router-model-socket.ts'
 import { fakeRouterModel } from './router-channel.ts'
-import { finishVaultRestore, readCompletedVaultRestore, vaultStartup } from '../security/vault-maintenance.ts'
+import { readCompletedVaultRestore, vaultStartup } from '../security/vault-maintenance.ts'
 import { createVaultStore } from '../security/vault-store.ts'
 import { createOutboundHttp } from '../security/outbound-http.ts'
 import type { OutboundHttp } from '../security/outbound-http.ts'
-import { createApps } from './apps.ts'
-import { vaultOperations } from './vault-operations.ts'
+import { gatewayApps, gatewayAppsOptions } from './gateway-apps.ts'
+import type { GatewayAppsOptions } from './gateway-apps.ts'
 import { createWorkbenchTools } from './workbench-tools.ts'
 import { createMcpBroker } from './mcp-broker.ts'
 import type { WorkerBrokerAccess } from './mcp-broker.ts'
@@ -60,7 +60,7 @@ import type { PermissionRequest, TurnV2 } from '@hachimi/protocol'
 import { createMemoryBudget } from './memory-budget.ts'
 import type { MemorySample } from './memory-budget.ts'
 
-type GatewayOptions = GatewayDesktopOptions & {
+type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   path: string
   token: string
   launch: LaunchOptions
@@ -87,8 +87,6 @@ type GatewayOptions = GatewayDesktopOptions & {
   brokerPort?: number
   brokerToolBudget?: number
   outbound?: OutboundHttp
-  oauthRedirectUri?: string
-  composioTestBase?: string
   progressIntervalMs?: number
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
   localMode?: boolean
@@ -195,12 +193,8 @@ export async function createGateway(options: GatewayOptions) {
     db.close()
     throw error
   })
-  const { apps, vaultOps } = await Promise.resolve().then(() => {
-    const apps = createApps({ db, vault, broker, outbound, events }, options.oauthRedirectUri, options.composioTestBase)
-    const vaultOps = vaultOperations(db, vault, broker, outbound, apps.registry)
-    finishVaultRestore(directory)
-    return { apps, vaultOps }
-  }).catch(async (error: unknown) => {
+  const { apps, vaultOps } = await Promise.resolve().then(() =>
+    gatewayApps({ db, vault, broker, outbound, events }, directory, options)).catch(async (error: unknown) => {
     shutdown.abort()
     await broker.close()
     releaseGateway()
@@ -217,7 +211,7 @@ export async function createGateway(options: GatewayOptions) {
     db, executor, desktop, events, gate, permissions, budget, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
   })
   const primary = createPrimaryOrchestrator({
-    db, sessionId: primarySessionId, epoch: runEpoch, events, permissions, shutdown: shutdown.signal, desktop, desktopBridge, desktopAutomationEnabled, workspace,
+    db, sessionId: primarySessionId, epoch: runEpoch, events, permissions, shutdown: shutdown.signal, desktop, desktopBridge, desktopAutomationEnabled, workspace, defaultModel: options.launch.defaultModel,
     attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled: fake || Boolean(scopedExecutor),
     budget, fake, scopedReports: Boolean(scopedExecutor), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, progressIntervalMs: options.progressIntervalMs,
@@ -245,11 +239,16 @@ export async function createGateway(options: GatewayOptions) {
   }
 
   const agyAuth = createAgyAuth(options.agyAuth ?? {}, options.launch, options.localMode === true, {
-    budget, wake: primary.wake, active: auth.active,
+    budget, wake: primary.wake, active: auth.active, onConfig: primary.seedConfig,
     async reset() {
       await Promise.all([executor.retire(), routingExecutor?.retire(), scopedExecutor?.retire(), desktopExecutor?.retire()])
     },
   })
+  function ensureConfig() {
+    const { modelConfig, thoughtLevelConfig } = primary.config()
+    if (!modelConfig || !thoughtLevelConfig) return agyAuth.probeConfig()
+  }
+  void ensureConfig()
   const pairing = createPairingService(db, options, async (id) => {
     auth.disconnect(id)
     desktop?.revoke(id)
@@ -257,6 +256,7 @@ export async function createGateway(options: GatewayOptions) {
   })
   return {
     auth, agyAuth, pairing, desktop, workbench, broker, apps, vault: vaultOps,
+    async workbenchCapabilities() { await ensureConfig(); return workbench.capabilities() },
     bindHost: options.bindHost ?? '127.0.0.1', opsPort: options.opsPort,
     authorizeVaultOps: (authorization: string | undefined) => vaultOpsAuth?.isAuthorized(authorization) ?? false,
     interactiveEnabled: options.interactiveEnabled ?? true,
@@ -351,7 +351,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     localMode, bindHost, opsPort, agyAuth: agyAuthOptions(env),
     localWorker, localAgyHome: env.HACHIMI_AGY_HOME,
     publicOrigin: env.HACHIMI_PUBLIC_ORIGIN,
-    oauthRedirectUri: env.HACHIMI_OAUTH_REDIRECT_URI,
+    ...gatewayAppsOptions(env),
     outbound, apns: apnsFromEnvironment(env, isolated, outbound),
     heartbeat: heartbeatFromEnvironment(env, workspace, isolated),
     resetHeartbeat: env.HACHIMI_HEARTBEAT_ENABLED === 'false',

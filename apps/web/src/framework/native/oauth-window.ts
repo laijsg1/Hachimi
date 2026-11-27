@@ -1,0 +1,23 @@
+import { desktopRuntime, openExternalUrl } from './desktop-runtime.ts'
+
+export function prepareOAuthWindow() {
+  const desktop = desktopRuntime()
+  if (desktop.isDesktop) return {
+    async open(url: string) { await openExternalUrl(url, desktop); return true },
+    close() {},
+  }
+  const popup = globalThis.open('about:blank', '_blank')
+  if (popup) popup.opener = null
+  return {
+    async open(url: string) {
+      if (!popup || popup.closed) return false
+      const link = popup.document.createElement('a')
+      link.href = url
+      link.rel = 'noreferrer'
+      popup.document.body.append(link)
+      link.click()
+      return true
+    },
+    close() { popup?.close() },
+  }
+}

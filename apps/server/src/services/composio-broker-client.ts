@@ -1,0 +1,91 @@
+import { appHttpsUrlSchema, appToolkitSchema, appToolNameSchema } from '@hachimi/protocol'
+import { z } from 'zod'
+import { composioBrokerTransport } from '../security/composio-broker-transport.ts'
+import type { OutboundRequest } from '../security/outbound-http.ts'
+import { BrokerError } from './broker-http.ts'
+import { isComposioRead } from './composio-client.ts'
+import type { BeforeConnectorSend } from './mcp-remote.ts'
+
+const installation = z.object({ installationId: z.uuid(), token: z.string().regex(/^[a-f0-9]{64}$/u) })
+const link = z.object({ accountId: appToolNameSchema.optional(), redirectUrl: appHttpsUrlSchema })
+const toolkits = z.object({ toolkits: z.array(z.object({
+  slug: appToolkitSchema, name: z.string(), description: z.string().optional(),
+  logo: z.string().nullish(), managedAuth: z.boolean().optional(),
+})).max(100) })
+const accounts = z.object({ accounts: z.array(z.object({
+  id: appToolNameSchema, toolkit: appToolkitSchema, status: z.string(), isDisabled: z.boolean(), alias: z.string().nullish(),
+})) })
+const tools = z.object({ tools: z.array(z.object({
+  slug: appToolNameSchema, description: z.string(), inputSchema: z.record(z.string(), z.unknown()),
+  outputSchema: z.unknown(), version: z.string().max(128),
+})) })
+const execution = z.object({ successful: z.literal(true), data: z.unknown() })
+
+function failed() { return new BrokerError(502, 'apps_composio_broker_failed') }
+
+export function createComposioBrokerClient(base: string) {
+  const { issuer, send } = composioBrokerTransport(base)
+
+  async function request(path: string, options: OutboundRequest) {
+    try {
+      return await send('/v1/' + path, {
+        ...options, headers: { accept: 'application/json', ...(options.body && { 'content-type': 'application/json' }) },
+      })
+    } catch {
+      throw failed()
+    }
+  }
+
+  async function json<T>(schema: z.ZodType<T>, path: string, options: OutboundRequest = {}) {
+    const result = await request(path, options)
+    if (result.status === 401 && options.beforeSend) throw new BrokerError(502, 'apps_composio_installation_rejected')
+    if (result.status < 200 || result.status >= 300) throw failed()
+    try {
+      return schema.parse(JSON.parse(result.body.toString('utf8')))
+    } catch {
+      throw failed()
+    }
+  }
+
+  return {
+    issuer,
+    register: () => json(installation, 'installations', { method: 'POST' }),
+    async catalog(q: string, beforeSend: OutboundRequest['beforeSend']) {
+      const { toolkits: items } = await json(toolkits, 'toolkits?' + new URLSearchParams({ q, limit: '100' }), { beforeSend })
+      return items
+    },
+    async accounts(beforeSend: OutboundRequest['beforeSend']) {
+      return (await json(accounts, 'accounts', { beforeSend })).accounts
+    },
+    async connect(toolkit: string, callbackUrl: string, alias: string, beforeSend: OutboundRequest['beforeSend']) {
+      const result = await json(link, 'accounts/connect', { method: 'POST', beforeSend, body: JSON.stringify({ toolkit, callbackUrl, alias }) })
+      const url = new URL(result.redirectUrl)
+      if (url.username || url.password || url.port || !(url.hostname === 'composio.dev' || url.hostname.endsWith('.composio.dev'))) throw failed()
+      return { authorizeUrl: url.href, connectedAccountId: result.accountId, authConfigId: undefined }
+    },
+    async disconnect(id: string, beforeSend: OutboundRequest['beforeSend']) {
+      const response = await request('accounts/' + id, { method: 'DELETE', beforeSend })
+      if (response.status === 401) throw new BrokerError(502, 'apps_composio_installation_rejected')
+      if (response.status !== 204 && response.status !== 404) throw failed()
+    },
+    async tools(id: string, beforeSend: OutboundRequest['beforeSend']) {
+      const { tools: items } = await json(tools, 'accounts/' + id + '/tools', { beforeSend })
+      return items.map(({ slug, ...tool }) => ({ ...tool, name: slug, annotations: { readOnlyHint: isComposioRead(slug) } }))
+    },
+    async execute(name: string, id: string, version: string, args: unknown, signal: AbortSignal, beforeSend: BeforeConnectorSend) {
+      const response = await request('tools/execute', {
+        method: 'POST', signal, beforeSend: () => beforeSend(true),
+        body: JSON.stringify({ connectedAccountId: id, toolSlug: name, version, arguments: args }),
+      })
+      if (response.status < 200 || response.status >= 300) return { ok: false }
+      try {
+        const result = execution.parse(JSON.parse(response.body.toString('utf8')))
+        return { ok: true, data: result.data }
+      } catch {
+        return { ok: false }
+      }
+    },
+  }
+}
+
+export type ComposioBrokerClient = ReturnType<typeof createComposioBrokerClient>

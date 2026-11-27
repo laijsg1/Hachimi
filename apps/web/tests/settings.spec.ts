@@ -165,16 +165,13 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
   await expect(html).toHaveAttribute('data-theme', 'dark')
 })
 
-test('模型与思考档位只在协商后显示，且更新由网关持久化', async ({ page, gateway }) => {
+test('首条消息发送前即可选择模型和思考档位，且更新由网关持久化', async ({ page, gateway }, info) => {
   await openDot(page, gateway)
   const model = page.getByRole('button', { name: '模型', exact: true })
   const thought = page.getByRole('button', { name: '思考档位', exact: true })
-  await expect(model).toHaveCount(0)
-  await expect(thought).toHaveCount(0)
-  await page.getByRole('textbox', { name: '任务' }).fill('获取协商配置')
-  await page.getByRole('button', { name: '发送' }).click()
-  await expect(model).toBeVisible()
-  await expect(thought).toBeVisible()
+  await expect(model).toHaveAccessibleDescription('gemini-4-hydrogen')
+  await expect(thought).toHaveAccessibleDescription('medium')
+  await page.screenshot({ path: info.outputPath('composer-before-first-turn.png') })
   for (const [selector, key, value] of [
     [model, 'model', 'gemini-3.8-flash'], [thought, 'thoughtLevel', 'high'],
   ] as const) {
@@ -191,4 +188,43 @@ test('模型与思考档位只在协商后显示，且更新由网关持久化',
   await waitForConnected(page)
   await expect(model).toHaveAccessibleDescription('gemini-3.8-flash')
   await expect(thought).toHaveAccessibleDescription('high')
+  expect(await (await gateway.request('primary/bootstrap')).json()).toMatchObject({ tailMessages: [], activeTasks: [] })
+  await page.screenshot({ path: info.outputPath('composer-settings-persisted.png') })
+})
+
+test('Mac 应用的设置遮罩覆盖顶边，标题栏留出交通灯和拖动空间', async ({ page, browserName }, info) => {
+  test.skip(info.project.name.startsWith('iPhone') || browserName !== 'chromium', 'Mac 客户端布局')
+  await page.addInitScript(() => {
+    localStorage.setItem('hachimi.preferences', JSON.stringify({ runtimeMode: 'remote' }))
+    window.__HACHIMI_DESKTOP_RUNTIME__ = {
+      isDesktop: true,
+      async startLocalGateway() { throw new Error('测试只检查窗口布局') },
+      async stopLocalGateway() {},
+      async getLocalGatewayStatus() { return null },
+      async readRemoteProfile() { return null },
+      async writeRemoteProfile() {},
+      async deleteRemoteProfile() {},
+      async openExternalUrl() {},
+    }
+  })
+  await page.goto('/')
+  const header = page.locator('.dot-header')
+  await expect(header).toHaveAttribute('data-tauri-drag-region', 'deep')
+  await expect(header).toHaveCSS('padding-inline-start', '76px')
+  await expect(header).toHaveCSS('pointer-events', 'auto')
+  for (const width of [1280, 420]) {
+    await page.setViewportSize({ width, height: 800 })
+    await navigate(page, '通用')
+    const dialog = page.getByRole('dialog', { name: '通用', exact: true })
+    await expect(dialog).toBeVisible()
+    const backdrop = await dialog.evaluate((element) => {
+      const style = getComputedStyle(element, '::backdrop')
+      return { position: style.position, inset: style.inset, color: style.backgroundColor }
+    })
+    expect(backdrop).toMatchObject({ position: 'fixed', inset: '0px' })
+    expect(backdrop.color).not.toBe('rgba(0, 0, 0, 0)')
+    if (width === 420) await expect(dialog.locator('.drawer-header')).toHaveCSS('padding-inline-start', '76px')
+    await page.screenshot({ path: info.outputPath('mac-settings-overlay-' + width + '.png'), animations: 'disabled' })
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  }
 })

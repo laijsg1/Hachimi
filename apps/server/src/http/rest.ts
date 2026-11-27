@@ -129,7 +129,7 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   }
   if (request.headers.expect === '100-continue' && !(method === 'POST' && pathname === '/api/attachments')) response.writeContinue()
 
-  if (pathname.startsWith('/api/apps/')) return appsRoute(request, response, pathname, gateway.apps)
+  if (pathname.startsWith('/api/apps/')) return appsRoute(request, response, url, gateway.apps)
   if (pathname.startsWith('/api/vault/')) return vaultRoute(request, response, gateway, pathname)
   if (isWorkbenchPath(pathname)) return workbenchRoute(request, response, url, gateway)
   if (method === 'GET' && pathname === '/api/capabilities') return sendJson(response, 200, { desktopEnabled: Boolean(gateway.desktop) })

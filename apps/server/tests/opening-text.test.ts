@@ -2,6 +2,9 @@ import { expect, it } from 'vitest'
 import { openingText } from '../src/db/opening-text.ts'
 
 it.each([
+  ['请打开 https://vps.host/private?token=secret#cookie', [], false, '好的，我先去看看 vps.host 页面。'],
+  ['帮我看看 vps.host 页面', [], false, '好的，我先去看看 vps.host 页面。'],
+  ['请打开 https://user:secret@vps.host/private', [], false, '好的，我先帮你处理一下。'],
   ['请打开页面', [], true, '好的，我先在云电脑里帮你打开看看。'],
   ['', ['image'], false, '好的，我先看看你发过来的内容。'],
   ['请看看', ['file'], false, '好的，我先看看你发过来的内容。'],

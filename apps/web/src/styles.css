@@ -220,6 +220,8 @@ button:not(:disabled) {
 }
 
 .dot-drawer::backdrop {
+  position: fixed;
+  inset: 0;
   background: var(--overlay);
 }
 

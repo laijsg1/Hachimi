@@ -8,6 +8,7 @@ export const firstToolkit = 'github'
 export const trialRead = 'GITHUB_GET_A_REPOSITORY'
 export const trialWrite = 'GITHUB_CREATE_AN_ISSUE'
 const readActions = new Set([trialRead, 'GITHUB_GET_AN_ISSUE', 'GMAIL_FETCH_EMAILS'])
+export const isComposioRead = (name: string) => readActions.has(name)
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u)
 const toolkitName = z.object({ slug: z.string() })
 const authDetails = z.object({ id: identifier, auth_scheme: z.string() })
@@ -95,7 +96,7 @@ export function createComposioClient(outbound: OutboundHttp, base = 'https://bac
           const tool = parsed.data
           if (tool.toolkit.slug !== toolkit) continue
           tools.push({ name: tool.slug, description: tool.description ?? tool.slug, inputSchema: toolSchema(tool.input_parameters),
-            outputSchema: toolSchema(tool.output_parameters ?? {}), annotations: { readOnlyHint: readActions.has(tool.slug) },
+            outputSchema: toolSchema(tool.output_parameters ?? {}), annotations: { readOnlyHint: isComposioRead(tool.slug) },
             version: tool.version ?? 'latest' })
         }
         if (!result.next_cursor) break

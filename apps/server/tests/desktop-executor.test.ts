@@ -20,7 +20,7 @@ async function configureAgy(isolation: Awaited<ReturnType<typeof createIsolation
   const { executable, workspace: cwd, environment, gateDir } = isolation
   await writeFile(scenarioPath, JSON.stringify(scenario))
   await writeFile(executable, '#!' + process.execPath + '\n'
-    + 'if (JSON.stringify(process.argv.slice(2)) !== ' + JSON.stringify(JSON.stringify(args)) + ') process.exit(2)\n'
+    + 'if (!' + JSON.stringify([JSON.stringify(args), JSON.stringify(['acp'])]) + '.includes(JSON.stringify(process.argv.slice(2)))) process.exit(2)\n'
     + 'Object.assign(process.env, ' + JSON.stringify({
       FAKE_AGY_SCENARIO: scenarioPath, FAKE_AGY_DUMP: dumpPath, FAKE_AGY_GATE_DIR: gateDir, FAKE_AGY_WIRE_LOG: wireLog,
     }) + ')\n'
@@ -92,7 +92,7 @@ it.each(['direct', 'unix socket'] as const)('runs two %s desktop turns from the 
     await mkdir(join(isolation.workspace, 'reports'), { recursive: true })
     await writeFile(join(isolation.workspace, 'reports', 'browser.md'), 'Browser report')
     for (const localId of ['missing', 'browser']) {
-      const task = await runWorker(gateway, localId, 'Browse ' + localId, true)
+      const task = await runWorker(gateway, localId, 'Browse ' + localId, !socketPath)
       await expect(stat(join(isolation.workspace, 'reports', task.id))).rejects.toMatchObject({ code: 'ENOENT' })
       const prompt = (await agy.prompts()).at(-1)!
       expect(prompt.cwd).toBe(isolation.workspace)
@@ -139,8 +139,11 @@ it('switches from Gemini low to Claude using the model reply before applying tho
     const agy = await configureAgy(isolation, { steps: [chunk('Model reply')] })
     gateway = await createGateway({
       path: isolation.database, token: 'test-token',
-      launch: { ...agy.launch, fakeAgy: agy.fakeAgy, defaultModel: 'gemini-3.8-flash' }, isolated: true,
+      launch: { ...agy.launch, fakeAgy: agy.fakeAgy, defaultModel: 'gemini-3.8-flash' }, isolated: true, agyAuth: { direct: true },
     })
+    expect((await gateway.workbenchCapabilities()).thoughtLevelConfig?.currentValue).toBe('medium')
+    expect(gateway.workbench.config().model).toBe('gemini-3.8-flash')
+    expect(gateway.workbench.bootstrap(20, 10).tailMessages).toEqual([])
     await runWorker(gateway, 'initial', 'Set baseline')
     gateway.workbench.patchConfig({ thoughtLevel: 'low' })
     await runWorker(gateway, 'gemini', 'Run Gemini')

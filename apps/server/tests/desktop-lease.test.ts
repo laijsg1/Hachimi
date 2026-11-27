@@ -65,27 +65,21 @@ it('holds control after a disconnect, reclaims it after 60 seconds, and serializ
   lease.release('b')
 })
 
-it('matches only the exact Agent turn and generation while holding the desktop', async () => {
+it('distinguishes manual and agent contention and ignores a stale release', () => {
   const lease = createDesktopLease(desktopTarget('127.0.0.1:5901'))
-  const owner = { turnId: 'turn', generation: 2 }
-  expect(lease.ownsAgent(owner)).toBe(false)
   expect(lease.issue('human', 'takeover')).toBeDefined()
-  const acquired = Promise.withResolvers<void>()
-  const finished = Promise.withResolvers<void>()
-  const run = lease.runAgent(new AbortController().signal, async () => {
-    acquired.resolve()
-    await finished.promise
-  }, owner)
-  expect(lease.ownsAgent(owner)).toBe(false)
+  expect(lease.acquireAgent('first').status).toBe('manual')
   expect(lease.release('human')).toBe(true)
-  await acquired.promise
-  expect(lease.ownsAgent({ ...owner })).toBe(true)
-  expect(lease.ownsAgent({ ...owner, generation: 1 })).toBe(false)
-  expect(lease.ownsAgent({ ...owner, turnId: 'other' })).toBe(false)
+  const first = lease.acquireAgent('first')
+  if (first.status !== 'acquired') throw new Error('未获得租约')
+  expect(lease.acquireAgent('second').status).toBe('busy')
   expect(lease.issue('human', 'takeover')).toBeUndefined()
-  finished.resolve()
-  await run
-  expect(lease.ownsAgent(owner)).toBe(false)
+  first.release()
+  const second = lease.acquireAgent('second')
+  if (second.status !== 'acquired') throw new Error('未获得租约')
+  first.release()
+  expect(lease.issue('human', 'takeover')).toBeUndefined()
+  second.release()
   expect(lease.issue('human', 'takeover')).toBeDefined()
   lease.release('human')
 })

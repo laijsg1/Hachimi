@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createConnection, createServer } from 'node:net'
 import type { Socket } from 'node:net'
-import { agyAuthAccountStateSchema, agyAuthAttemptSchema, agyAuthCompleteRequestSchema, agyAuthModeSchema, agyUsageResponseSchema, agyUsageTierSchema } from '@hachimi/protocol'
+import { agyAuthAccountStateSchema, agyAuthAttemptSchema, agyAuthCompleteRequestSchema, agyAuthModeSchema, agyUsageResponseSchema, agyUsageTierSchema, sessionConfigSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import { AuthExecutorError } from './auth-executor.ts'
 import type { AuthExecutor } from './auth-executor.ts'
@@ -27,7 +27,7 @@ const responseSchema = z.union([
 ])
 const statusSchema = z.strictObject({
   state: agyAuthAccountStateSchema, canLogout: z.boolean(), version: z.string().max(512).optional(),
-  tier: agyUsageTierSchema.optional(), revision: id.optional(), busy: z.boolean().optional(), attempt: agyAuthAttemptSchema.optional(),
+  tier: agyUsageTierSchema.optional(), config: sessionConfigSchema.optional(), revision: id.optional(), busy: z.boolean().optional(), attempt: agyAuthAttemptSchema.optional(),
 })
 type Request = z.infer<typeof requestSchema>
 type Call = Request extends infer Entry ? Entry extends Request ? Omit<Entry, 'v' | 'id'> : never : never

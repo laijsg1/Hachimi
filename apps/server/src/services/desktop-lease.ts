@@ -2,7 +2,6 @@ import { createHash, randomBytes } from 'node:crypto'
 import { addAbortListener } from 'node:events'
 import type { DesktopMode } from '@hachimi/protocol'
 
-export type AgentLease = { turnId: string; generation: number }
 type DeviceLease = { deviceId: string; principalId: string; expiresAt: number; disconnect?: () => void }
 type Ticket = { mode: DesktopMode; principalId: string; expiresAtMs: number; lease?: DeviceLease }
 
@@ -22,7 +21,7 @@ export function createDesktopLease(target: ReturnType<typeof desktopTarget>, now
   const tickets = new Map<string, Ticket>()
   const waiters = new Set<() => void>()
   let device: DeviceLease | undefined
-  let agent: AgentLease | symbol | undefined
+  let agent: symbol | undefined
   let expiry: ReturnType<typeof setTimeout> | undefined
 
   function notify() {
@@ -45,6 +44,22 @@ export function createDesktopLease(target: ReturnType<typeof desktopTarget>, now
     lease.expiresAt = now() + lifetimeMs
     clearTimeout(expiry)
     expiry = setTimeout(expire, lifetimeMs).unref()
+  }
+
+  function acquireAgent(turnId: string) {
+    expire()
+    if (device) return { status: 'manual' } as const
+    if (agent) return { status: 'busy' } as const
+    const owner = Symbol(turnId)
+    agent = owner
+    return {
+      status: 'acquired',
+      release() {
+        if (agent !== owner) return
+        agent = undefined
+        notify()
+      },
+    } as const
   }
 
   return {
@@ -103,13 +118,15 @@ export function createDesktopLease(target: ReturnType<typeof desktopTarget>, now
       clearDevice()
       return true
     },
-    ownsAgent(owner: AgentLease) {
-      return !device && typeof agent === 'object' && agent.turnId === owner.turnId && agent.generation === owner.generation
-    },
-    async runAgent<Result>(signal: AbortSignal, work: () => Promise<Result>, owner: AgentLease | symbol = Symbol()) {
-      expire()
-      while (device || agent) {
+    acquireAgent,
+    async runAgent<Result>(signal: AbortSignal, work: () => Promise<Result>) {
+      for (;;) {
         signal.throwIfAborted()
+        const lease = acquireAgent('legacy')
+        if (lease.status === 'acquired') {
+          try { return await work() }
+          finally { lease.release() }
+        }
         const waiter = Promise.withResolvers<void>()
         const abort = addAbortListener(signal, () => waiter.reject(signal.reason))
         waiters.add(waiter.resolve)
@@ -119,14 +136,6 @@ export function createDesktopLease(target: ReturnType<typeof desktopTarget>, now
           waiters.delete(waiter.resolve)
           abort[Symbol.dispose]()
         }
-      }
-      signal.throwIfAborted()
-      agent = owner
-      try {
-        return await work()
-      } finally {
-        if (agent === owner) agent = undefined
-        notify()
       }
     },
   }

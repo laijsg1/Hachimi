@@ -8,7 +8,7 @@ export const rootIgnores = [
 export const sourceFiles = '**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}'
 export const launcher = 'apps/server/src/acp/process-launcher.ts'
 export const testLauncher = 'tools/hachimi-ctl/src/isolated-process.ts'
-export const sqliteDirectory = 'apps/server/src/db'
+export const sqliteDirectories = ['apps/server/src/db', 'apps/composio-broker/src/db']
 
 export const childProcess = '^(?:node:)?child_process(?:/|$)'
 export const sqlite = '^(?:better-sqlite3(?:/|$)|(?:node|bun):sqlite$)'

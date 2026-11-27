@@ -58,7 +58,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
     }))
   }
 
-  function applyBootstrap(data: PrimaryBootstrap) {
+  function applyBootstrap(data: PrimaryBootstrap, requestedConfigRevision: number) {
     if (!session || session.id !== data.session.id) {
       cursor.bootstrap(data.tailMessages, data.syncedSeq, data.oldestLoadedSeq)
       if (session) {
@@ -74,8 +74,10 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
     activeTasksTotal = data.activeTasksTotal
     permissions = data.pendingPermissions
     memoryRevision = Math.max(memoryRevision, data.memoryRevision)
-    config = data.config
-    configRevision++
+    if (configRevision === requestedConfigRevision) {
+      config = data.config
+      configRevision++
+    }
     taskRevision++
   }
 
@@ -104,11 +106,12 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
     const revision = metadataRevision
     const receiptRevision = receiptsRevision
     const offeredRevision = capabilitiesRevision
+    const requestedConfigRevision = configRevision
     const [data, offered] = await Promise.all([
       api.bootstrap(), capabilitiesGeneration === generation && capabilities ? Promise.resolve(capabilities) : api.capabilities(),
     ])
     if (signal.aborted || !wireOpen || connectionGeneration !== generation) return
-    if (metadataRevision === revision || !session) applyBootstrap(data)
+    if (metadataRevision === revision || !session) applyBootstrap(data, requestedConfigRevision)
     if (receiptsRevision === receiptRevision) receipts = data.pendingReceipts
     if (metadataRevision !== revision || receiptsRevision !== receiptRevision) refresh.invalidate()
     capabilities = offered

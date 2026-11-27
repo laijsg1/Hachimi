@@ -15,7 +15,7 @@ function section(text: string, name: string): ContentBlock {
 }
 
 export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspace: string, attachments: AttachmentStore, task: TurnV2,
-  input: ReturnType<typeof readTurnInput>, scopedReport: boolean, managementAllowed = false) {
+  input: ReturnType<typeof readTurnInput>, scopedReport: boolean, managementAllowed = false, browserEnabled = false) {
   const { checkpoint, history, memory, parentInput } = readTaskContext(db, task)
   const files = await Promise.all(input.attachmentIds.map((id) => attachments.read(id)))
   const agents = await readCustomContext(workspace, 'agents')
@@ -32,8 +32,9 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
     + '先读取现有配置以定位更新目标。变更需要用户在工作台确认，工具成功后才告知用户已完成。'
     + '请勿要求用户在聊天中粘贴密钥或 Authorization 请求头。', 'workbench',
   ))
-  if (input.desktop) blocks.push(section(
-    '本轮已授权使用用户可见的云电脑 Chrome。通过 Playwright MCP 完成用户请求的网页操作。'
+  if (browserEnabled) blocks.push(section(
+    '用户要求打开网站、登录、点击、填写表单、查看视觉内容或 JavaScript 渲染页面、截图时，主动使用云电脑 Chrome 的 Playwright MCP browser_* 工具。'
+    + '普通问答、写代码或处理本地文件时，无需打开浏览器。'
     + '优先用 browser_navigate 打开网页，用 browser_snapshot 查看页面结构，再根据工具定义传入快照中的 ref（如 target 参数）来操作元素。'
     + '可用 browser_click、browser_type、browser_fill_form、browser_press_key、browser_select_option、browser_hover、'
     + 'browser_drag、browser_tabs、browser_handle_dialog、browser_wait_for、browser_take_screenshot 等工具连续完成多个步骤。'

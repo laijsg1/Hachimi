@@ -142,6 +142,11 @@ ENV
     configure_desktop_env "$gateway_env" "$desktop"
 }
 
+configure_composio_env() {
+    local gateway_env=$1 broker_env=$2
+    [[ ! -f "$broker_env" ]] || backfill_gateway_setting "$gateway_env" HACHIMI_COMPOSIO_BROKER_URL http://127.0.0.1:18790
+}
+
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 set -euo pipefail
 
@@ -212,6 +217,9 @@ fi
 )
 
 configure_gateway_env /etc/hachimi/gateway/gateway.env "$domain" "$tailscale_mode" "$desktop"
+composio_broker_env=/etc/hachimi/composio-broker.env
+configure_composio_env /etc/hachimi/gateway/gateway.env "$composio_broker_env"
+install -m 0644 /opt/hachimi/deploy/composio-broker.service /etc/systemd/system/
 if [[ ! -e /etc/hachimi/broker.env ]]; then
     printf 'HACHIMI_BROKER_PORT=18788\n' > /etc/hachimi/broker.env
 fi
@@ -272,6 +280,10 @@ else
     systemctl reload caddy
 fi
 systemctl daemon-reload
+if [[ -f "$composio_broker_env" ]]; then
+    systemctl enable composio-broker.service
+    systemctl restart composio-broker.service
+fi
 if [[ "$desktop" ]]; then
     systemctl restart hachimi-desktop-network.service
     systemctl enable hachimi-desktop.service

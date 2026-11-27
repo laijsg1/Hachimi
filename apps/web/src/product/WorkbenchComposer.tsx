@@ -1,4 +1,4 @@
-import { Mic, MicOff, Monitor, X } from 'lucide-react'
+import { Mic, MicOff, X } from 'lucide-react'
 import type { SessionConfig } from '@hachimi/protocol'
 import { PillSelect } from '../framework/components/PillSelect.tsx'
 import { DotComposerInput } from '../framework/components/DotComposerInput.tsx'
@@ -57,7 +57,7 @@ function ConfigPills({ config, disabled }: { config: SessionConfig; disabled: bo
 }
 
 export function WorkbenchComposer({
-  draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, desktopMode, toggleDesktop, disabled, onSend,
+  draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, onSend,
 }: {
   draft: string
   setDraft: (draft: string) => void
@@ -66,8 +66,6 @@ export function WorkbenchComposer({
   voice: Voice
   voiceEnabled: boolean
   config: SessionConfig | null
-  desktopMode: boolean
-  toggleDesktop?: () => void
   disabled: boolean
   onSend: (text: string) => void
 }) {
@@ -79,14 +77,9 @@ export function WorkbenchComposer({
         </p>
       )}
       {voice.listening && <p role="status" className="voice-listening">正在听…</p>}
-      {(toggleDesktop || config?.modelConfig || config?.thoughtLevelConfig) && (
+      {(config?.modelConfig || config?.thoughtLevelConfig) && (
         <div className="composer-options">
-          {config && <ConfigPills config={config} disabled={disabled} />}
-          {toggleDesktop && (
-            <button type="button" className="config-pill desktop-mode-pill" aria-pressed={desktopMode} disabled={disabled} onClick={toggleDesktop}>
-              <Monitor size={14} aria-hidden="true" />使用云电脑
-            </button>
-          )}
+          <ConfigPills config={config} disabled={disabled} />
         </div>
       )}
       <DotComposerInput value={draft} onChange={setDraft} onSend={onSend} disabled={disabled}

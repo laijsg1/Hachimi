@@ -33,7 +33,7 @@ it.each([...toolKinds, undefined])('handles %s permissions through the non-fake 
   const readOnly = kind === 'read' || kind === 'search'
   const unknown = !kind || kind === 'think' || kind === 'other'
   const worker = createPrimaryWorker({
-    db, events, permissions, workspace, fake: false, attachments: createAttachmentStore(db, workspace),
+    db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
     config: () => readSessionConfig(db), negotiated() {},
     executor: {
       async execute(turn) {
@@ -86,7 +86,7 @@ it.each([...toolKinds, undefined])('handles %s permissions through the non-fake 
   }
 })
 
-it('holds the desktop lease until a throwing worker becomes quiescent', async () => {
+it('keeps takeover available when a legacy desktop request fails before any browser call', async () => {
   using db = openDatabase(':memory:')
   const sessionId = initializePrimary(db, 1)
   admitPrimaryMessage(db, sessionId, { localId: 'input', text: 'browse', desktop: true }, {
@@ -101,7 +101,7 @@ it('holds the desktop lease until a throwing worker becomes quiescent', async ()
   const desktop = createDesktopLease(desktopTarget('127.0.0.1:5901'))
   const quiescence = Promise.withResolvers<void>()
   const worker = createPrimaryWorker({
-    db, events, permissions, desktop, workspace, fake: false, attachments: createAttachmentStore(db, workspace),
+    db, events, permissions, desktop, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
     config: () => readSessionConfig(db), negotiated() {},
     executor: {
       execute(turn) {
@@ -115,19 +115,18 @@ it('holds the desktop lease until a throwing worker becomes quiescent', async ()
   try {
     await expect(worker.execute(task, signal, state)).rejects.toThrow('worker failed while draining')
     expect(state.drained).toBe(false)
-    expect(desktop.ownsAgent({ turnId: task.id, generation: task.generation })).toBe(true)
-    expect(desktop.issue('human', 'takeover')).toBeUndefined()
+    expect(state.quiescence).toBe(quiescence.promise)
+    expect(desktop.issue('human', 'takeover')).toBeDefined()
   } finally {
     quiescence.resolve()
     await state.quiescence
     permissions.close()
   }
-  expect(desktop.issue('human', 'takeover')).toBeDefined()
-  desktop.release('human')
+  expect(desktop.release('human')).toBe(true)
 })
 
-it.each(['short', 'long', 'cancelled'] as const)('bounds persistent assistant updates for a %s worker', async (mode) => {
-  vi.useFakeTimers({ now: 100_000, toFake: ['Date', 'setInterval', 'clearInterval'] })
+it.each(['short', 'long', 'quiet', 'cancelled'] as const)('bounds persistent assistant updates for a %s worker', async (mode) => {
+  vi.useFakeTimers({ now: 100_000, toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   try {
     using db = openDatabase(':memory:')
     const sessionId = initializePrimary(db, Date.now())
@@ -142,16 +141,16 @@ it.each(['short', 'long', 'cancelled'] as const)('bounds persistent assistant up
     const { signal } = controller
     const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 100_000, () => {})
     const workspace = fileURLToPath(new URL('./fixtures/', import.meta.url))
-    const entered = Promise.withResolvers<void>()
+    const entered = Promise.withResolvers<Parameters<Parameters<typeof createPrimaryWorker>[0]['executor']['execute']>[0]>()
     const done = Promise.withResolvers<void>()
     const pushed: string[] = []
     events.subscribe((frame) => { if (frame.type === 'message.created') pushed.push(frame.message.text) }, 'active', () => true, 2)
     const worker = createPrimaryWorker({
-      db, events, permissions, workspace, fake: false, attachments: createAttachmentStore(db, workspace),
+      db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
       config: () => readSessionConfig(db), negotiated() {}, progressIntervalMs: 100,
       executor: {
         async execute(turn) {
-          entered.resolve()
+          entered.resolve(turn)
           await done.promise
           if (signal.aborted) return 'cancelled'
           await turn.onUpdate({ type: 'agent_message_chunk', sessionId, text: '完整结果' })
@@ -163,16 +162,33 @@ it.each(['short', 'long', 'cancelled'] as const)('bounds persistent assistant up
     const run = worker.execute(task, signal, { drained: true })
     const timeline = () => bootstrapPrimary(db, sessionId, 'epoch', 50, 20, Date.now()).tailMessages
       .filter(({ role }) => role === 'assistant')
-    await entered.promise
+    const turn = await entered.promise
+    const observe = (kind: 'search' | 'fetch' | 'read' | 'edit', toolCallId = kind as string) => turn.onUpdate({
+      type: 'tool_call', sessionId, toolCallId, kind, status: 'in_progress',
+    })
+    if (mode !== 'quiet') await observe('search')
     vi.advanceTimersByTime(99)
     expect(timeline().map(({ text }) => text)).toEqual(['好的，我先帮你查一下。'])
     if (mode === 'long') {
-      for (const expected of [1, 2, 3]) {
-        vi.advanceTimersByTime(expected === 1 ? 1 : 100)
-        expect(pushed).toHaveLength(expected)
-      }
+      vi.advanceTimersByTime(1)
+      expect(pushed).toEqual(['正在检索网页资料。'])
+      await observe('search', 'duplicate')
+      vi.advanceTimersByTime(150)
+      expect(pushed).toHaveLength(1)
+      await observe('fetch')
+      await observe('read')
+      vi.advanceTimersByTime(49)
+      expect(pushed).toHaveLength(2)
+      vi.advanceTimersByTime(1)
+      expect(pushed).toHaveLength(2)
+      vi.advanceTimersByTime(50)
+      await observe('edit')
+      vi.advanceTimersByTime(100)
+      expect(pushed).toEqual(['正在检索网页资料。', '正在读取网页内容。', '正在读取工作区文件整理内容。'])
+    }
+    if (mode === 'quiet') {
       vi.advanceTimersByTime(3000)
-      expect(pushed).toHaveLength(3)
+      expect(pushed).toEqual([])
     }
     if (mode === 'cancelled') {
       controller.abort()
@@ -185,10 +201,10 @@ it.each(['short', 'long', 'cancelled'] as const)('bounds persistent assistant up
     completeTask(db, task, status === 'completed' ? 'completed' : 'cancelled', Date.now(), null, reply)
     vi.advanceTimersByTime(3000)
     const messages = timeline()
-    expect(messages).toHaveLength(mode === 'long' ? 5 : mode === 'short' ? 2 : 1)
+    expect(messages).toHaveLength(mode === 'long' ? 5 : mode === 'cancelled' ? 1 : 2)
     expect(new Set(messages.map(({ text }) => text)).size).toBe(messages.length)
     expect(messages.slice(1, 1 + pushed.length).map(({ text }) => text)).toEqual(pushed)
-    if (mode === 'long') expect(messages.slice(0, 4).map(({ createdAtMs }) => createdAtMs)).toEqual([100_000, 100_100, 100_200, 100_300])
+    if (mode === 'long') expect(messages.slice(0, 4).map(({ createdAtMs }) => createdAtMs)).toEqual([100_000, 100_100, 100_250, 100_350])
     if (mode !== 'cancelled') expect(messages.at(-1)).toMatchObject({ text: '完整结果', kind: 'worker_result' })
     permissions.close()
   } finally {

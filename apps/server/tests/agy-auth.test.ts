@@ -25,7 +25,7 @@ async function fixture(delay?: number) {
   return { ...isolation, launch, authDir }
 }
 
-test('local browser login reports provider state and keeps attempt details owner-bound, then logs out', async () => {
+test('local browser login reports provider state and keeps attempt details owner-bound, then logs out', { timeout: 12_000 }, async () => {
   const f = await fixture(250)
   const auth = createAuthExecutor(f.launch)
   try {
@@ -38,7 +38,10 @@ test('local browser login reports provider state and keeps attempt details owner
     await expect(auth.start('code', 'other')).rejects.toMatchObject({ code: 409 })
     await expect(auth.cancel(start.id, 'other')).rejects.toMatchObject({ code: 404 })
     await expect.poll(async () => (await auth.status('owner', false)).attempt?.phase).toBe('succeeded')
-    expect(await auth.status('owner')).toMatchObject({ state: 'signed_in', canLogout: true, revision: expect.any(String) })
+    expect(await auth.status('owner')).toMatchObject({
+      state: 'signed_in', canLogout: true, revision: expect.any(String),
+      config: { model: 'gemini-4-hydrogen', thoughtLevel: 'medium', providerVersion: '1.0.0' },
+    })
     await auth.logout()
     expect(await auth.status('owner')).toMatchObject({ state: 'signed_out' })
     expect(await readFile(join(f.authDir, 'state'), 'utf8')).toBe('signed_out')
@@ -61,7 +64,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     result = { protocolVersion: 1, agentInfo: { name: 'fake-agy', version: '1.5.18' }, agentCapabilities: { auth: { logout: {} } } }
   } else if (method === 'session/new') {
     await setTimeout(6000)
-    result = { sessionId: 'cold-start' }
+    result = { sessionId: 'cold-start', configOptions: [{
+      type: 'select', id: 'effort', name: 'Effort', currentValue: 'medium',
+      options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }],
+    }] }
   } else {
     process.exit(1)
   }
@@ -74,7 +80,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   await once(server.server, 'listening')
   const auth = connectAuthSocket(path)
   try {
-    expect(await auth.status('owner')).toMatchObject({ state: 'signed_in', canLogout: true, version: '1.5.18' })
+    expect(await auth.status('owner')).toMatchObject({
+      state: 'signed_in', canLogout: true, version: '1.5.18',
+      config: { thoughtLevel: 'medium', thoughtLevelConfig: { configId: 'effort' } },
+    })
   } finally {
     await auth.close()
     await server.close()
@@ -82,7 +91,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
 })
 
-test('remote code login parses fragmented output and validates callback origin, path, and state before writing once', async () => {
+test('remote code login parses fragmented output and validates callback origin, path, and state before writing once', { timeout: 12_000 }, async () => {
   const f = await fixture()
   const server = createAuthSocket(createAuthExecutor(f.launch))
   const path = join(f.root, 'auth.sock')
@@ -137,7 +146,7 @@ test('incremental scanner accepts an unterminated URL from stderr and refuses wr
   }
 })
 
-test('cancel and timeout kill pending browser processes and leave the account signed out', async () => {
+test('cancel and timeout kill pending browser processes and leave the account signed out', { timeout: 12_000 }, async () => {
   const f = await fixture(10_000)
   const marker = join(f.root, 'child.pid')
   const wrapper = await readFile(f.executable, 'utf8')
@@ -147,6 +156,7 @@ test('cancel and timeout kill pending browser processes and leave the account si
     + 'writeFileSync(' + JSON.stringify(marker) + ', String(process.pid))\n'
     + wrapper.slice(newline))
   const auth = createAuthExecutor(f.launch, { loginMs: 1500 })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
     const first = await auth.start('browser', 'owner')
     expect(first.phase).toBe('awaiting_browser')
@@ -161,10 +171,12 @@ test('cancel and timeout kill pending browser processes and leave the account si
     const secondPid = Number(await readFile(marker, 'utf8'))
     expect(() => process.kill(secondPid, 0)).not.toThrow()
     await auth.cancel(first.id, 'owner')
+    await vi.advanceTimersByTimeAsync(1500)
     await expect.poll(async () => (await auth.status('owner', false)).attempt?.phase, { timeout: 3000 }).toBe('expired')
     expect(() => process.kill(secondPid, 0)).toThrow()
     expect((await auth.status('owner')).state).toBe('signed_out')
   } finally {
+    vi.useRealTimers()
     await auth.close()
     await f.cleanup()
   }

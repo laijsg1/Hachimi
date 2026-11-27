@@ -104,6 +104,8 @@ it('keeps a single dispatch and execution when the gateway restarts before the r
           input: { dispatchKey: 'client-key', title: 'Counted task', instruction: 'effect' } },
         { type: 'router_tool', name: 'dispatch_worker', callId: 'retry-with-new-rpc-id',
           input: { dispatchKey: 'client-key', title: 'Counted task', instruction: 'effect' } },
+        { type: 'router_tool', name: 'dispatch_worker', callId: 'second-job',
+          input: { dispatchKey: 'second-key', title: 'Unexpected task', instruction: 'extra effect' } },
         gate('router-reply'),
       ] },
       { channel: 'worker', steps: [{ type: 'effect', name: 'once' }, chunk('complete')] },
@@ -121,7 +123,7 @@ it('keeps a single dispatch and execution when the gateway restarts before the r
   expect((await fixture.tasks()).filter(({ source }) => source === 'worker')).toHaveLength(1)
 }, 15000)
 
-it('isolates a stuck cancellation while a sibling keeps its approval, desktop lease and immutable sealed report', async () => {
+it('isolates a stuck cancellation while a sibling keeps its approval and immutable sealed report without reserving the desktop', async () => {
   await fixture.start({
     steps: [], usage: true,
     variants: [
@@ -153,7 +155,7 @@ it('isolates a stuck cancellation while a sibling keeps its approval, desktop le
   await expect.poll(() => fixture.effects().catch(() => ''), poll).toBe('late-a-emitted\n')
   const awaiting = (await fixture.bootstrap()).pendingPermissions[0]
   expect(awaiting?.turnId).toBe(b.id)
-  expect((await fixture.api('desktop/ticket', 'POST', { deviceId: 'other', mode: 'takeover' })).status).toBe(409)
+  expect((await fixture.api('desktop/ticket', 'POST', { deviceId: 'other', mode: 'takeover' })).status).toBe(200)
   expect((await fixture.api('permissions/' + awaiting?.id + '/resolve', 'POST', { outcome: 'selected', optionId: 'allow-b' })).status).toBe(200)
   await expect.poll(async () => (await fixture.tasks()).find(({ id }) => id === b.id)?.executionStatus, poll).toBe('completed')
   const immutable = (await fixture.bootstrap()).tailMessages.find(({ turnId, kind }) => turnId === b.id && kind === 'worker_result')

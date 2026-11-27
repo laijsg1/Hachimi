@@ -1,13 +1,20 @@
 {
   "steps": [
-    { "type": "mcp_call", "server": "hachimi", "name": "browser_click", "expect": "mcp_tool_unavailable" },
     { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "普通任务完成" } } }
   ],
   "variants": [
     {
+      "startsWith": "测试手动接管时打开网站",
+      "channel": "worker",
+      "steps": [
+        { "type": "mcp_call", "server": "hachimi", "name": "browser_navigate", "arguments": { "url": "https://example.test/" }, "expect": "用户正在手动控制云电脑。请等待用户交还控制后再使用浏览器。" }
+      ]
+    },
+    {
       "startsWith": "浏览网页",
       "channel": "worker",
       "steps": [
+        { "type": "gate", "name": "desktop-browser-before-call" },
         {
           "type": "permission",
           "toolCall": { "toolCallId": "navigate", "name": "mcp_hachimi_browser_navigate", "kind": "other" },

@@ -18,8 +18,12 @@ function page(params: URLSearchParams) {
   return { beforeSeq, afterSeq, limit: integer(params, 'limit', 1, 100) ?? 50 }
 }
 
+function capabilitiesPath(path: string) {
+  return path === '/api/v2/capabilities' || path === '/api/workbench/capabilities'
+}
+
 export function isWorkbenchPath(path: string) {
-  return path === '/api/v2/capabilities' || ['/api/primary/', '/api/memory', '/api/attachments']
+  return capabilitiesPath(path) || ['/api/primary/', '/api/memory', '/api/attachments']
     .some((prefix) => path === prefix || path.startsWith(prefix.endsWith('/') ? prefix : prefix + '/'))
 }
 
@@ -80,7 +84,7 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
   const { method } = request
   const workbench = gateway.workbench
   if (method === 'GET') {
-    if (path === '/api/v2/capabilities') return sendJson(response, 200, workbench.capabilities())
+    if (capabilitiesPath(path)) return sendJson(response, 200, await gateway.workbenchCapabilities())
     if (path === '/api/primary/bootstrap') return sendJson(response, 200, workbench.bootstrap(
       integer(searchParams, 'limit', 1, 100) ?? 50, integer(searchParams, 'taskLimit', 1, 100) ?? 20,
     ))

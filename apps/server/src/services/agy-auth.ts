@@ -1,5 +1,5 @@
 import { agyAuthModeSchema } from '@hachimi/protocol'
-import type { AgyAuthAttempt, AgyAuthMode } from '@hachimi/protocol'
+import type { AgyAuthAttempt, AgyAuthMode, SessionConfig } from '@hachimi/protocol'
 import { AuthExecutorError, createAuthExecutor } from '../acp/auth-executor.ts'
 import type { AuthExecutorStatus } from '../acp/auth-executor.ts'
 import { connectAuthSocket } from '../acp/auth-socket.ts'
@@ -28,7 +28,7 @@ function startResponse({ id, mode, phase, expiresAtMs, authorizationUrl }: AgyAu
 }
 
 export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, localMode: boolean, dependencies: {
-  budget: MemoryBudget; active: (id: string) => boolean; reset: () => Promise<void>; wake: () => void
+  budget: MemoryBudget; active: (id: string) => boolean; reset: () => Promise<void>; wake: () => void; onConfig: (config: SessionConfig) => void
 }) {
   const executor = options.socket ? connectAuthSocket(options.socket) : options.direct ? createAuthExecutor(launch) : undefined
   const modes: AgyAuthMode[] = executor ? options.modes ?? (localMode || !options.socket ? ['browser', 'code'] : ['code']) : []
@@ -36,6 +36,7 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
   const starts = new Map<string, Set<Promise<AgyAuthAttempt>>>()
   let revision: string | undefined
   let refresh = Promise.resolve()
+  let configProbe: Promise<void> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let watching = false
   let closed = false
@@ -62,7 +63,8 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
     }
   }
 
-  function observe(status: AuthExecutorStatus) {
+  async function observe(status: AuthExecutorStatus) {
+    if (closed) return
     if (status.revision && status.revision !== revision) {
       revision = status.revision
       refresh = dependencies.reset().catch((error: unknown) => {
@@ -70,7 +72,14 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
         throw error
       })
     }
-    return refresh
+    await refresh
+    if (!closed && status.state === 'signed_in' && status.config) dependencies.onConfig(status.config)
+  }
+
+  function probeConfig() {
+    if (!executor || closed) return Promise.resolve()
+    configProbe ??= executor.status().then(observe).catch(() => undefined).finally(() => { configProbe = undefined })
+    return configProbe
   }
 
   function watch(expiresAtMs = 0) {
@@ -82,6 +91,7 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
       try {
         const status = await backend().status(undefined, false)
         await observe(status)
+        if (!status.busy && status.state === 'signed_in' && !status.config) await probeConfig()
         retry = Boolean(status.busy || starts.size)
       } catch {
         retry = !closed
@@ -98,6 +108,7 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
   }
 
   return {
+    probeConfig,
     async status(principal: AuthPrincipal) {
       const current = executor ? await executor.status(principal.id).catch(() => unavailable) : unavailable
       await observe(current)
@@ -178,7 +189,7 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
       closed = true
       clearTimeout(timer)
       await executor?.close()
-      await refresh.catch(() => undefined)
+      await Promise.all([configProbe, refresh.catch(() => undefined)])
     },
   }
 }

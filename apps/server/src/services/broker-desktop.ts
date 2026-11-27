@@ -5,21 +5,32 @@ import type { BrokerGrant, DesktopBinding, createBrokerGrants } from './broker-g
 import { BrokerError } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import { DesktopMcpRpcError } from './desktop-mcp-bridge.ts'
+import type { DesktopLease } from './desktop-lease.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { TurnProgress } from './turn-progress.ts'
+
+export const browserTool = /^browser_[a-z0-9_]+$/u
 
 const toolCall = z.object({ name: z.string().min(1), arguments: z.record(z.string(), z.unknown()).optional() })
 
 export function mountDesktop(grants: ReturnType<typeof createBrokerGrants>, url: string, task: TurnV2, bridge: DesktopMcpBridge,
-  leaseCheck: () => boolean, progress: TurnProgress, parent: AbortSignal, existingCount: number) {
+  desktop: DesktopLease, progress: TurnProgress, parent: AbortSignal, existingCount: number) {
   let session: ReturnType<DesktopMcpBridge['openSession']> | undefined
+  let release: (() => void) | undefined
   let closing: Promise<void> | undefined
   function close() {
-    closing ??= session?.then((opened) => opened.close(), () => undefined) ?? Promise.resolve()
+    closing ??= (session?.then((opened) => opened.close(), () => undefined) ?? Promise.resolve())
+      .finally(() => release?.())
     return closing
   }
   const grant = grants.issue({
-    turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, leaseCheck,
+    turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation,
+    acquire() {
+      if (release) return 'acquired'
+      const lease = desktop.acquireAgent(task.id)
+      if (lease.status === 'acquired') release = lease.release
+      return lease.status
+    },
     session(signal) {
       signal.throwIfAborted()
       if (!session) {
@@ -48,6 +59,15 @@ export async function dispatchDesktop(grant: BrokerGrant, binding: DesktopBindin
     if (!valid(grant)) throw new BrokerError(401, 'broker_grant_invalid')
   }
   check()
+  if (call) {
+    if (!browserTool.test(call.data.name)) throw new BrokerError(403, 'broker_tool_denied')
+    const lease = binding.acquire()
+    if (lease !== 'acquired') {
+      const text = lease === 'manual' ? '用户正在手动控制云电脑。请等待用户交还控制后再使用浏览器。'
+        : '另一项任务正在使用云电脑。请稍后再使用浏览器。'
+      return { content: [{ type: 'text', text }], isError: true }
+    }
+  }
   try {
     const session = await binding.session(grant.signal)
     check()

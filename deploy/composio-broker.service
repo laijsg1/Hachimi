@@ -1,0 +1,33 @@
+[Unit]
+Description=Hachimi Composio Broker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+User=hachimi-composio-broker
+StateDirectory=hachimi-composio-broker
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/hachimi-composio-broker
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=BROKER_HOST=127.0.0.1 BROKER_PORT=18790 BROKER_DB_PATH=/var/lib/hachimi-composio-broker/composio-broker.sqlite
+EnvironmentFile=/etc/hachimi/composio-broker.env
+ExecStart=/usr/bin/env node --disable-warning=ExperimentalWarning /opt/hachimi/apps/composio-broker/src/main.ts
+Restart=on-failure
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

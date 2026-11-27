@@ -51,6 +51,7 @@ export type IsolatedServerOptions = {
   onOutput?: (chunk: string) => void
   serverEntry?: URL
   serverArgs?: string[]
+  composioBrokerUrl?: string
   fakeToolBudget?: number
   localMode?: boolean
   isolated?: boolean
@@ -109,6 +110,7 @@ export async function startIsolatedServer(
       FAKE_AGY_SCENARIO: options.fakeAgy?.scenarioPath,
       FAKE_AGY_DUMP: options.fakeAgy?.dumpPath,
       FAKE_AGY_GATE_DIR: options.fakeAgy?.gateDir ?? isolation.gateDir,
+      HACHIMI_COMPOSIO_BROKER_URL: options.composioBrokerUrl,
       HACHIMI_APNS_URL: options.isolated === false ? undefined : localApnsUrl,
       HACHIMI_HEARTBEAT_ENABLED: options.heartbeat === false ? 'false' : heartbeat ? 'true' : undefined,
       HACHIMI_HEARTBEAT_ACTIVE_HOURS: heartbeat?.activeHours ?? '00:00-00:00',

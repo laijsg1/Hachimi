@@ -1,7 +1,7 @@
 import eslintComments from '@eslint-community/eslint-plugin-eslint-comments'
 import tseslint from 'typescript-eslint'
 import hachimi from './tools/guards/eslint-plugin.mjs'
-import { launcher, rootIgnores, sourceFiles, sqliteDirectory, testLauncher } from './tools/guards/policy.mjs'
+import { launcher, rootIgnores, sourceFiles, sqliteDirectories, testLauncher } from './tools/guards/policy.mjs'
 
 const types = '**/*.{ts,tsx,mts,cts}'
 const web = 'apps/web'
@@ -43,7 +43,11 @@ export default [
     },
   },
   { files: [sourceFiles], ignores: [launcher, testLauncher], rules: { 'hachimi/no-spawn': 'error' } },
-  { files: [sourceFiles], ignores: [sqliteDirectory + '/**'], rules: { 'hachimi/no-sqlite': 'error' } },
+  { files: [sourceFiles], ignores: sqliteDirectories.map((directory) => directory + '/**'), rules: { 'hachimi/no-sqlite': 'error' } },
+  {
+    files: ['apps/composio-broker/src/db/**/*.ts'],
+    rules: { 'no-restricted-imports': ['error', { patterns: ['better-sqlite3', 'better-sqlite3/*', 'bun:sqlite'] }] },
+  },
   {
     files: [web + '/' + sourceFiles],
     rules: { 'hachimi/no-web-server': 'error', 'hachimi/no-web-platform': 'error' },

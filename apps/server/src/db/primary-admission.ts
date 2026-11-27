@@ -29,6 +29,7 @@ function dispatch(db: DatabaseSync, router: TurnV2, originUserMessageId: string,
     return { task, created: false } as const
   }
   if (!['queued', 'running'].includes(router.executionStatus)) return
+  if (db.prepare('SELECT 1 FROM worker_dispatches WHERE router_turn_id = ?').get(router.id)) return
   const attachmentIds = input.attachmentIds ?? []
   const allowed = new Set(attachmentIdsForMessage(db, originUserMessageId))
   if (!attachmentIds.every((id) => allowed.has(id))) return

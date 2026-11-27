@@ -41,7 +41,7 @@ export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose
     >
       <section className="drawer-layout flex h-full flex-col">
         {sidebar}
-        <header className="drawer-header flex items-center justify-between gap-4 px-5 py-3">
+        <header className="drawer-header flex items-center justify-between gap-4 px-5 py-3" data-tauri-drag-region="deep">
           <h2 id={heading} className="text-base font-semibold">{title}</h2>
           <Button type="button" variant="ghost" size="icon" className="size-11 rounded-full" aria-label="关闭" onClick={onClose}>
             <X size={16} strokeWidth={1.65} aria-hidden="true" />

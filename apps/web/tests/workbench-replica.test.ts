@@ -63,3 +63,56 @@ it('restores pending receipts and keeps live updates ahead of a stale bootstrap'
     vi.unstubAllGlobals()
   }
 })
+
+it('keeps live probe options when the first bootstrap returns older config', async () => {
+  const modelConfig = {
+    configId: 'model', currentValue: 'gemini-4-hydrogen',
+    options: [{ value: 'gemini-4-hydrogen', name: 'Gemini' }],
+  }
+  const thoughtLevelConfig = { configId: 'effort', currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }] }
+  const config = { model: 'gemini-4-hydrogen', thoughtLevel: 'medium', modelConfig, thoughtLevelConfig, providerVersion: '1.0.0' }
+  const bootstrap: PrimaryBootstrap = {
+    session: { id: 'session', title: 'Primary', createdAtMs: 1, updatedAtMs: 1 },
+    tailMessages: [], syncedSeq: 0, oldestLoadedSeq: 0, activeTasks: [], activeTasksTotal: 0, pendingPermissions: [],
+    pendingReceipts: [], memoryRevision: 1,
+    config: { model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null },
+  }
+  const arrived = Promise.withResolvers<void>()
+  const first = Promise.withResolvers<Response>()
+  let count = 0
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    switch (new URL(input).pathname) {
+      case '/api/primary/bootstrap':
+        if (count++ > 0) return Promise.resolve(Response.json({ ...bootstrap, config }))
+        arrived.resolve()
+        return first.promise
+      case '/api/primary/messages': return Promise.resolve(Response.json({ messages: [] }))
+      case '/api/v2/capabilities': return Promise.resolve(Response.json({
+        desktopEnabled: false, desktopAutomationEnabled: false, attachmentsEnabled: true, voiceBrowserHint: true, physicalWorkerSlots: 2,
+        modelConfig, thoughtLevelConfig, routerModelCoordinationEnabled: false, memoryEnabled: true,
+        vaultStatus: 'unconfigured', protocolVersions: [1, 2],
+      }))
+      default: throw new Error('Unexpected request')
+    }
+  }))
+  const connected = Promise.withResolvers<void>()
+  const replica = createWorkbenchReplica('http://127.0.0.1:8787', 'token', () => {
+    if (replica.snapshot().status === 'connected') {
+      expect(replica.snapshot().config).toEqual(config)
+      connected.resolve()
+    }
+  })
+  try {
+    const wire = vi.mocked(startWsClient).mock.lastCall?.[0]
+    if (!wire) throw new Error('websocket options expected')
+    wire.onStatus('connected')
+    wire.onOpen()
+    await arrived.promise
+    wire.onFrame({ version: 2, kind: 'persistent', type: 'config.updated', config })
+    first.resolve(Response.json(bootstrap))
+    await connected.promise
+  } finally {
+    replica.close()
+    vi.unstubAllGlobals()
+  }
+})

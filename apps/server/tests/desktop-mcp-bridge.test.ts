@@ -101,8 +101,8 @@ it('aborts a pending tool call without replaying the browser action', async () =
   expect(mcp.calls()).toEqual([{ name: 'browser_click', arguments: { ref: 'e3' } }])
 })
 
-async function brokerFixture(initialize = true) {
-  const mcp = await upstream()
+async function brokerFixture(initialize = true, options?: Parameters<typeof upstream>[0]) {
+  const mcp = await upstream(options)
   const directory = await mkdtemp(join(tmpdir(), 'hachimi-desktop-broker-'))
   const db = openDatabase(':memory:')
   cleanups.push(() => db.close(), () => rm(directory, { recursive: true, force: true }))
@@ -121,15 +121,8 @@ async function brokerFixture(initialize = true) {
   const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault: createVaultStore(directory) })
   cleanups.push(async () => { progress.stop(); permissions.close(); await broker.close() })
   const lease = createDesktopLease(desktopTarget('127.0.0.1:5901'))
-  const owner = { turnId: task.id, generation: task.generation }
-  const done = Promise.withResolvers<void>()
-  const mount = Promise.withResolvers<ReturnType<typeof broker.mountDesktop>>()
-  const run = lease.runAgent(signal, async () => {
-    mount.resolve(broker.mountDesktop(task, mcp.bridge, () => lease.ownsAgent(owner), progress, signal, 2))
-    await done.promise
-  }, owner)
-  const mounted = await mount.promise
-  cleanups.push(async () => { await mounted.revoke(); done.resolve(); await run })
+  const mounted = broker.mountDesktop(task, mcp.bridge, lease, progress, signal, 2)
+  cleanups.push(mounted.revoke)
   const { server } = mounted
   let nextId = 0
   function send(method: string, params?: unknown, authorization = server.headers[0]!.value,
@@ -143,7 +136,7 @@ async function brokerFixture(initialize = true) {
     expect((await send('initialize', { protocolVersion: '2025-03-26' })).status).toBe(200)
     expect((await send('notifications/initialized')).status).toBe(202)
   }
-  return { broker, db, mcp, send, lease, observe, done, run, mounted, task }
+  return { broker, db, mcp, send, lease, observe, mounted, task }
 }
 
 it('accepts the agy 1.5.18 handshake and browser tool call on one grant', async () => {
@@ -222,21 +215,59 @@ it('mounts lazily on the existing broker without a vault, preserves tool content
   expect((await f.send('tools/call', { name: 'browser_click' })).status).toBe(401)
 })
 
-it.each(['handback', 'turn'] as const)('revokes an initialized grant after losing %s liveness', async (reason) => {
+it('lists tools under manual control and makes zero browser calls until the user hands back', async () => {
+  const f = await brokerFixture()
+  expect(f.lease.issue('human', 'takeover')).toBeDefined()
+  expect((await f.send('tools/list')).status).toBe(200)
+  expect((await f.send('tools/call', { name: 'unrelated' })).status).toBe(403)
+  const call = () => f.send('tools/call', { name: 'browser_click' })
+  expect(await (await call()).json()).toMatchObject({
+    result: { isError: true, content: [{ text: '用户正在手动控制云电脑。请等待用户交还控制后再使用浏览器。' }] },
+  })
+  expect(f.mcp.calls()).toEqual([])
+  expect(f.lease.release('human')).toBe(true)
+  expect(f.lease.issue('human', 'takeover')).toBeDefined()
+  expect(f.lease.release('human')).toBe(true)
+  expect(await (await call()).json()).toMatchObject({ result: browserResults.browser_click })
+  expect(f.lease.issue('human', 'takeover')).toBeUndefined()
+  await f.mounted.revoke()
+  expect(f.lease.issue('human', 'takeover')).toBeDefined()
+  expect(f.lease.release('human')).toBe(true)
+})
+
+it('revokes an initialized grant after losing turn liveness', async () => {
   const f = await brokerFixture()
   expect((await f.send('tools/list')).status).toBe(200)
+  expect((await f.send('tools/call', { name: 'browser_snapshot' })).status).toBe(200)
   expect(f.lease.issue('viewer', 'takeover')).toBeUndefined()
-  if (reason === 'handback') {
-    f.done.resolve()
-    await f.run
-    expect(f.lease.issue('viewer', 'takeover')).toBeDefined()
-  } else {
-    completeTask(f.db, f.task, 'completed', Date.now(), null)
-  }
+  completeTask(f.db, f.task, 'completed', Date.now(), null)
   expect((await f.send('tools/list')).status).toBe(401)
   expect((await f.send('tools/call', { name: 'browser_click' })).status).toBe(401)
-  expect(f.mcp.calls()).toHaveLength(0)
+  expect(f.mcp.calls().map(({ name }) => name)).toEqual(['browser_snapshot'])
   await f.mounted.revoke()
   expect(f.mcp.requests.at(-1)?.method).toBe('DELETE')
+  expect(f.lease.issue('viewer', 'takeover')).toBeDefined()
   f.lease.release('viewer')
+})
+
+it('releases the desktop when an in-flight MCP client disconnects', async () => {
+  const arrived = Promise.withResolvers<void>()
+  const wait = Promise.withResolvers<void>()
+  const f = await brokerFixture(true, { onCall() { arrived.resolve(); return wait.promise } })
+  cleanups.push(wait.resolve)
+  const controller = new AbortController()
+  const { url, headers } = f.mounted.server
+  const pending = fetch(url, {
+    method: 'POST', signal: controller.signal,
+    headers: { authorization: headers[0]!.value, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'browser_snapshot' } }),
+  })
+  await arrived.promise
+  expect(f.lease.issue('viewer', 'takeover')).toBeUndefined()
+  controller.abort()
+  await expect(pending).rejects.toHaveProperty('name', 'AbortError')
+  await expect.poll(() => f.lease.issue('viewer', 'takeover')).toBeDefined()
+  expect(f.mcp.requests.at(-1)?.method).toBe('DELETE')
+  expect(f.mcp.calls()).toHaveLength(1)
+  expect((await f.send('tools/list')).status).toBe(401)
 })

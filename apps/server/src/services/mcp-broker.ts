@@ -19,6 +19,7 @@ import { routinePermissionLifetime } from './background-approval.ts'
 import { createBrokerGrants } from './broker-grants.ts'
 import { dispatchDesktop, mountDesktop } from './broker-desktop.ts'
 import { DesktopMcpRpcError } from './desktop-mcp-bridge.ts'
+import type { DesktopLease } from './desktop-lease.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { BrokerGrant } from './broker-grants.ts'
 import { dispatchWorkbench } from './broker-workbench.ts'
@@ -64,7 +65,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     if (task.runEpoch !== ctx.runEpoch || binding.turnId !== task.id || binding.runEpoch !== task.runEpoch || binding.executionGeneration !== task.generation
       || !brokerTurnIsLive(db, task)) return false
     if ('tools' in binding) return task.source === 'worker'
-    if ('leaseCheck' in binding) return task.source === 'worker' && binding.leaseCheck()
+    if ('acquire' in binding) return task.source === 'worker'
     const account = getBrokerAccount(db, binding.connectedAccountId)
     return account?.status === 'connected' && account.connection_id === binding.connectionId
       && account.credential_version === binding.credentialVersion
@@ -218,7 +219,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     if (grant.phase === 'ready' && id === undefined && method.startsWith('notifications/')) return
     if (grant.phase !== 'ready' || id === undefined) throw new BrokerError(400, 'broker_session_not_ready')
     if ('tools' in grant.binding) return dispatchWorkbench(grant, grant.binding, message, grants.valid, permissions)
-    if ('leaseCheck' in grant.binding) return dispatchDesktop(grant, grant.binding, message, grants.valid)
+    if ('acquire' in grant.binding) return dispatchDesktop(grant, grant.binding, message, grants.valid)
     if (method === 'tools/list') {
       const tools = catalog.get(grant.binding.connectedAccountId)
       return { tools: grant.binding.grantedTools.map((name) => toolDefinition(tools!.get(name)!)) }
@@ -336,8 +337,8 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       }
       return { servers, budget, revoke: () => lifetime.abort() }
     },
-    mountDesktop(task: TurnV2, bridge: DesktopMcpBridge, leaseCheck: () => boolean, progress: TurnProgress, parent: AbortSignal, existingCount = 0) {
-      return mountDesktop(grants, listener.url, task, bridge, leaseCheck, progress, parent, existingCount)
+    mountDesktop(task: TurnV2, bridge: DesktopMcpBridge, desktop: DesktopLease, progress: TurnProgress, parent: AbortSignal, existingCount = 0) {
+      return mountDesktop(grants, listener.url, task, bridge, desktop, progress, parent, existingCount)
     },
     vaultStatus() { return { ...vault.status(), epoch: vaultState(db).epoch } },
     rotateVault() { return vault.rotate() },

@@ -4,6 +4,9 @@ import { appOauthStartSchema, mcpAppsSchema } from '@hachimi/protocol'
 import { expect, test as base } from '@playwright/test'
 import { appsUpstream, canary, projectedRead, projectedWrite, sampleKey } from '../../../tools/hachimi-ctl/tests/support/apps-upstream.ts'
 import { createIsolation, startIsolatedServer } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
+import {
+  composioBrokerFixture, managedRead, managedReadResult, managedWrite, managedWriteResult,
+} from '../../../tools/hachimi-ctl/tests/support/composio-broker.ts'
 import { appsGateway } from '../../../tools/hachimi-ctl/tests/support/apps-gateway.ts'
 import { assistantBubble, brokerCall, resolveBrokerApproval, sendChat } from './fixtures/broker-chat.ts'
 import { freePort, issuePairing, navigate, openDot, pairingOps } from './fixtures/isolated-gateway.ts'
@@ -11,17 +14,24 @@ import { freePort, issuePairing, navigate, openDot, pairingOps } from './fixture
 const assistantMarkdown = '![tracker](https://evil.example/pixel.png) ![other](//evil.example/raw.png) '
   + '![data](data:image/png;base64,AAAA) <IMG SRC="https://evil.example/html.png">\n\n'
   + '![ref][tracker-ref]\n\n[tracker-ref]: https://evil.example/reference.png'
-const test = base.extend<{ apps: {
+const test = base.extend<{
+  useManagedBroker: boolean; managedBroker?: Awaited<ReturnType<typeof composioBrokerFixture>>; apps: {
   url: string; createPairing: (body: Parameters<typeof issuePairing>[1]) => ReturnType<typeof issuePairing>;
   provider: Awaited<ReturnType<typeof appsUpstream>>; request: (path: string, method?: string, body?: object) => Promise<Response>; lock: () => Promise<void>
 } }>({
-  apps: async ({}, use, info) => {
+  useManagedBroker: [false, { option: true }],
+  managedBroker: async ({ useManagedBroker }, use) => {
+    const broker = useManagedBroker ? await composioBrokerFixture() : undefined
+    try { await use(broker) } finally { await broker?.close() }
+  },
+  apps: async ({ managedBroker }, use, info) => {
     const port = await freePort()
     const callback = 'http://127.0.0.1:' + port + '/mcp-oauth/callback'
     const provider = await appsUpstream(callback)
     const isolation = await createIsolation()
     const scenarioPath = join(isolation.root, 'scenario.json')
     const options = await appsGateway(isolation.root, provider.url, callback)
+    const composioServer = managedBroker ? 'hachimi' : 'hachimi_1'
     const variants = [
       { startsWith: '接入自定义 MCP', steps: [{
         ...brokerCall('add_mcp_server', '', { text: provider.endpoint }, 'workbench'),
@@ -32,14 +42,14 @@ const test = base.extend<{ apps: {
       { startsWith: '读取远程记录', steps: [brokerCall('read_record', projectedRead)] },
       { startsWith: '拒绝写入远程记录', steps: [brokerCall('write_record', 'HTTP 403', { name: 'rejected' })] },
       { startsWith: '批准写入远程记录', steps: [brokerCall('write_record', projectedWrite, { name: 'approved' })] },
-      { startsWith: '读取 GitHub 仓库', steps: [brokerCall('GITHUB_GET_A_REPOSITORY', projectedRead, { repository: 'fixture' }, 'hachimi_1')] },
-      { startsWith: '创建 GitHub 议题', steps: [brokerCall('GITHUB_CREATE_AN_ISSUE', projectedWrite, { repository: 'fixture' }, 'hachimi_1')] },
+      { startsWith: '读取 GitHub 仓库', steps: [brokerCall(managedRead, managedBroker ? managedReadResult : projectedRead, { repository: 'fixture' }, composioServer)] },
+      { startsWith: '创建 GitHub 议题', steps: [brokerCall(managedWrite, managedBroker ? managedWriteResult : projectedWrite, { repository: 'fixture' }, composioServer)] },
     ]
     await writeFile(scenarioPath, JSON.stringify({ steps: [], variants: variants.map((variant) => ({ channel: 'worker', ...variant })) }))
     const output: string[] = []
     const ops = await pairingOps(port)
     const server = await startIsolatedServer(isolation, 'http://127.0.0.1:9', {
-      ...options, port, ops, onOutput: (chunk) => output.push(chunk),
+      ...options, composioBrokerUrl: managedBroker?.url, port, ops, onOutput: (chunk) => output.push(chunk),
       fakeAgy: { scenarioPath, dumpPath: join(isolation.root, 'dump.json') },
     })
     try {
@@ -211,4 +221,83 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
   await panel.getByRole('button', { name: '刷新应用' }).click()
   await expect(panel.getByRole('alert')).toContainText('vault_locked')
   await page.screenshot({ path: info.outputPath('apps-vault-locked.png') })
+})
+
+test.describe('Composio 托管模式', () => {
+  test.use({ useManagedBroker: true })
+
+  test('打开应用即搜索实时目录，一键 OAuth 后从聊天执行工具', async ({ page, context, apps, managedBroker }, info) => {
+    const broker = managedBroker!
+    const writes: string[] = []
+    page.on('request', (request) => {
+      if (/\/api\/apps\/composio\/key$/u.test(new URL(request.url()).pathname)) writes.push(request.method())
+    })
+    await context.route('https://connect.composio.dev/link/**', async (route) => {
+      const callback = broker.callback(route.request().url())
+      await route.fulfill({ status: 302, headers: { location: callback.href } })
+    })
+
+    await openDot(page, apps)
+    await navigate(page, '应用')
+    const panel = page.getByRole('dialog', { name: '应用' })
+    const catalog = panel.getByRole('list', { name: '应用目录' })
+    await expect(catalog.getByRole('heading')).toHaveText(['Gmail', 'Google Calendar', 'GitHub', 'Notion', 'Slack', 'Linear', 'Asana'])
+    await expect(panel.getByLabel('Composio 项目密钥')).toBeHidden()
+    await expect(catalog.getByRole('button', { name: '连接', exact: true })).toHaveCount(7)
+    await page.screenshot({ path: info.outputPath('managed-catalog.png') })
+
+    const search = panel.getByRole('searchbox', { name: '搜索应用' })
+    await search.fill('Custom')
+    await expect(panel.getByText('没有找到应用。')).toBeVisible()
+    await search.fill('Asana')
+    await expect(catalog.getByRole('heading')).toHaveText(['Asana'])
+    await search.fill('GitHub')
+    const github = catalog.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'GitHub' }) })
+    await expect(catalog.getByRole('heading')).toHaveText(['GitHub'])
+    const [oauth] = await Promise.all([
+      context.waitForEvent('page'),
+      github.getByRole('button', { name: '连接', exact: true }).click(),
+    ])
+    await expect(oauth.getByRole('heading', { name: '应用授权已完成' })).toBeVisible()
+    expect(new URL(oauth.url()).pathname).toBe('/mcp-oauth/callback')
+    await oauth.screenshot({ path: info.outputPath('managed-oauth-completed.png') })
+    await oauth.close()
+
+    const account = panel.getByRole('region', { name: '应用账号', exact: true })
+      .getByRole('region', { name: 'GitHub', exact: true })
+    await expect(account.getByText('已就绪')).toBeVisible()
+    await account.getByRole('button', { name: '同步工具' }).click()
+    for (const name of [managedRead, managedWrite]) {
+      const grant = account.getByRole('switch', { name })
+      await expect(grant).not.toBeChecked()
+      await grant.click()
+      await expect(grant).toBeChecked()
+    }
+    await expect(account.getByText('写入 · 需审批')).toBeVisible()
+    await page.screenshot({ path: info.outputPath('managed-grants.png') })
+    await panel.getByRole('button', { name: '关闭', exact: true }).click()
+
+    const assistant = assistantBubble(page)
+    const approval = page.getByRole('group', { name: '操作确认' })
+    await sendChat(page, '读取 GitHub 仓库')
+    await expect(assistant.last()).toHaveText(managedReadResult)
+    await expect(approval).toHaveCount(0)
+    expect(broker.executions).toHaveLength(1)
+    await sendChat(page, '创建 GitHub 议题')
+    await expect(approval).toContainText(managedWrite)
+    await page.screenshot({ path: info.outputPath('managed-write-approval.png') })
+    expect(broker.executions).toHaveLength(1)
+    await resolveBrokerApproval(page, '允许一次')
+    await expect(assistant.last()).toHaveText(managedWriteResult)
+    expect(broker.executions).toMatchObject([{ slug: managedRead }, { slug: managedWrite }])
+
+    await navigate(page, '应用')
+    await account.getByRole('button', { name: '断开此账号' }).click()
+    await expect(account.getByText('需重连')).toBeVisible()
+    await expect(account.getByRole('switch')).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath('managed-disconnected.png') })
+    expect(broker.accounts.size).toBe(0)
+    expect(broker.calls.filter(({ path }) => path === '/v1/installations')).toHaveLength(1)
+    expect(writes).toEqual([])
+  })
 })

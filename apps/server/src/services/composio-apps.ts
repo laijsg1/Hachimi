@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { composioAccountSchema, composioKeySchema } from '@hachimi/protocol'
+import { appHttpsUrlSchema, appToolNameSchema, composioAccountSchema, composioKeySchema, composioToolkitSchema } from '@hachimi/protocol'
 import type { AppGrants, ComposioAccountCreate } from '@hachimi/protocol'
 import { z } from 'zod'
 import { vaultState } from '../db/broker.ts'
@@ -7,6 +7,9 @@ import { getAppSetting, listAppRecords, saveAppRecord, saveAppSetting } from '..
 import type { OauthTransaction } from '../db/oauth-transactions.ts'
 import type { ConnectorContext } from './apps-context.ts'
 import { BrokerError } from './broker-http.ts'
+import { createComposioBrokerClient } from './composio-broker-client.ts'
+import { createComposioInstallation } from './composio-installation.ts'
+import type { ComposioInstallation } from './composio-installation.ts'
 import { createComposioClient, firstToolkit } from './composio-client.ts'
 import { connectorCredentialSchema } from './connector-credentials.ts'
 import { withRedactor } from './connector-redaction.ts'
@@ -17,18 +20,29 @@ const keySchema = z.strictObject({
   credential: connectorCredentialSchema, last4: z.string().length(4), unlocked: z.boolean(), epoch: z.number(),
 })
 const accountSchema = composioAccountSchema.extend({
-  tools: z.array(storedToolSchema), keyRecordId: z.string().optional(), revision: z.number(), verification: z.array(z.enum(['read', 'write'])),
+  provider: z.literal('managed').optional(), tools: z.array(storedToolSchema), keyRecordId: z.string().optional(), revision: z.number(), verification: z.array(z.enum(['read', 'write'])),
 })
 const bindingSchema = z.object({
-  challenge: z.string(), connectedAccountId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
-  authConfigId: z.string(), revision: z.number(), keyId: z.string(),
+  challenge: z.string(), connectedAccountId: appToolNameSchema.optional(), accountAlias: z.string().optional(),
+  authConfigId: z.string().optional(), revision: z.number(), keyId: z.string(),
 })
 type Account = z.infer<typeof accountSchema>
 type Project = z.infer<typeof keySchema>
+type Connection = Project | ComposioInstallation
 
-export function createComposioApps(ctx: ConnectorContext, base?: string) {
+function managedConnection(connection: Connection): connection is ComposioInstallation {
+  return 'installationId' in connection
+}
+
+function installationRejected(error: unknown) {
+  return error instanceof BrokerError && error.code === 'apps_composio_installation_rejected'
+}
+
+export function createComposioApps(ctx: ConnectorContext, base?: string, brokerUrl?: string) {
   const { db, vault, broker, outbound, oauth, credentials, registry } = ctx
   const client = createComposioClient(outbound, base)
+  const managed = brokerUrl ? createComposioBrokerClient(brokerUrl) : undefined
+  const installation = managed && createComposioInstallation(ctx, managed, retireInstallation)
   const accounts = new Map(listAppRecords(db, 'composio').map((value) => {
     const account = accountSchema.parse(value)
     return [account.id, account] as const
@@ -39,20 +53,37 @@ export function createComposioApps(ctx: ConnectorContext, base?: string) {
     return project?.epoch === vaultState(db).epoch ? project : undefined
   }
 
-  function ready(account: Account, current: Project | undefined) {
-    return Boolean(current && account.status === 'ready' && account.keyRecordId === current.credential.recordId)
+  function accountConnection(account: Account) {
+    return account.provider === 'managed' ? installation?.current() : activeProject()
   }
 
-  function requireProject() {
+  function ready(account: Account, connection = accountConnection(account)) {
+    return Boolean(connection && account.status === 'ready' && account.connectedAccountId
+      && account.keyRecordId === connection.credential.recordId)
+  }
+
+  function requireSetup() {
     vault.assertReady()
-    const current = activeProject()
-    if (!current) throw new BrokerError(409, 'apps_composio_key_required')
-    return current
+    if (!activeProject() && !installation) throw new BrokerError(409, 'apps_composio_key_required')
   }
 
-  function headers(current: Project) {
-    if (activeProject()?.credential.recordId !== current.credential.recordId) throw new BrokerError(409, 'apps_connection_changed')
-    return credentials.use(current.credential, keySetting, client.issuer, (value) => ({ 'x-api-key': value }))
+  function requireConnected(account: Account) {
+    requireSetup()
+    const connection = accountConnection(account)
+    if (!connection || !account.connectedAccountId || !ready(account, connection)) {
+      throw new BrokerError(409, 'apps_composio_connect_required')
+    }
+    return { connection, connectedId: account.connectedAccountId }
+  }
+
+  function issuer(connection: Connection) {
+    return managedConnection(connection) ? connection.issuer : client.issuer
+  }
+
+  function headers(connection: Connection) {
+    if (managedConnection(connection)) return installation!.headers(connection)
+    if (activeProject() !== connection) throw new BrokerError(409, 'apps_connection_changed')
+    return credentials.use(connection.credential, keySetting, client.issuer, (value) => ({ 'x-api-key': value }))
   }
 
   function get(id: string) {
@@ -61,9 +92,15 @@ export function createComposioApps(ctx: ConnectorContext, base?: string) {
     return account
   }
 
-  function check(account: Account, key: Project) {
-    if (get(account.id) !== account || activeProject()?.credential.recordId !== key.credential.recordId) {
-      throw new BrokerError(409, 'apps_connection_changed')
+  function check(account: Account, connection: Connection, connecting = false) {
+    const current = connecting ? activeProject() ?? installation?.current() : accountConnection(account)
+    if (get(account.id) !== account || current !== connection) throw new BrokerError(409, 'apps_connection_changed')
+  }
+
+  function beforeSend(account: Account, connection: Connection, connecting = false) {
+    return () => {
+      check(account, connection, connecting)
+      return headers(connection)
     }
   }
 
@@ -72,32 +109,34 @@ export function createComposioApps(ctx: ConnectorContext, base?: string) {
     accounts.set(account.id, account)
   }
 
-  function view(account: Account, current: Project | undefined) {
+  function view(account: Account) {
     const { id, label, toolkit, status, connectedAccountId, tools } = account
-    const connected = ready(account, current)
+    const connected = ready(account)
     return { id, label, toolkit, connectedAccountId: connected ? connectedAccountId : undefined,
       status: connected || status === 'draft' ? status : 'reconnect_required' as const,
       tools: tools.map((tool) => toolView(connected ? tool : { ...tool, granted: false })) }
   }
 
   function publish(account: Account) {
-    const key = activeProject()
+    const key = accountConnection(account)
     const { connectedAccountId, id, label, tools } = account
     if (!key || !connectedAccountId || !ready(account, key)) return broker.disconnectAccount(id)
     const granted = tools.filter(({ granted }) => granted)
     const versions = new Map(granted.map(({ name, version }) => [name, version ?? 'latest']))
     broker.publishConnector({
-      id, connectionId: connectedAccountId, targetAccountId: connectedAccountId, label, endpoint: client.issuer,
+      id, connectionId: connectedAccountId, targetAccountId: connectedAccountId, label, endpoint: issuer(key),
       credentials: () => headers(key),
       tools: granted.map((tool) => ({ ...brokerDefinition(tool), outputFields: tool.outputFields })),
-      execute: (name, args, signal, beforeSend) => client.execute(name, connectedAccountId, id, versions.get(name)!, args, signal, beforeSend),
+      execute: (name, args, signal, beforeSend) => managedConnection(key)
+        ? managed!.execute(name, connectedAccountId, versions.get(name)!, args, signal, beforeSend)
+        : client.execute(name, connectedAccountId, id, versions.get(name)!, args, signal, beforeSend),
     })
   }
 
   function save(account: Account) {
     store(account)
     publish(account)
-    return view(account, activeProject())
+    return view(account)
   }
 
   function invalidate(account: Account) {
@@ -105,23 +144,83 @@ export function createComposioApps(ctx: ConnectorContext, base?: string) {
     oauth.cancel('composio', account.id)
   }
 
-  function resetAccounts() {
+  function reset(account: Account) {
+    invalidate(account)
+    return save({ ...account, status: 'reconnect_required', revision: account.revision + 1,
+      connectedAccountId: undefined, keyRecordId: undefined, tools: [], verification: [] })
+  }
+
+  function resetCustomAccounts() {
     for (const account of accounts.values()) {
-      invalidate(account)
-      save({ ...account, status: 'reconnect_required', revision: account.revision + 1,
-        connectedAccountId: undefined, keyRecordId: undefined, tools: [], verification: [] })
+      if (account.provider !== 'managed') reset(account)
     }
   }
 
-  registry.register('composio', () => [...accounts.values()].filter((account) => ready(account, activeProject())))
-  if (vault.status().status === 'ready') for (const account of accounts.values()) publish(account)
+  function retireInstallation(entry: ComposioInstallation) {
+    for (const account of accounts.values()) {
+      if (account.provider === 'managed' && account.keyRecordId === entry.credential.recordId) reset(account)
+    }
+  }
+
+  async function useInstallation<T>(operation: (entry: ComposioInstallation) => Promise<T>): Promise<T> {
+    const current = await installation!.ensure()
+    try {
+      return await operation(current)
+    } catch (error) {
+      if (!installationRejected(error)) throw error
+      installation!.forget(current)
+      return operation(await installation!.ensure())
+    }
+  }
+
+  registry.register('composio', () => [...accounts.values()].filter((account) => ready(account)))
+  if (vault.status().status === 'ready') {
+    installation?.existing()
+    for (const account of accounts.values()) publish(account)
+  }
+
+  function list() {
+    vault.assertReady()
+    const current = activeProject()
+    return { configured: Boolean(current || installation), keyLast4Hint: current?.last4, catalogUnlocked: Boolean(current || installation),
+      managedBroker: Boolean(installation && !current), firstToolkit, accounts: [...accounts.values()].map(view), budget: registry.budget() }
+  }
 
   return {
-    list() {
+    list,
+    async refresh() {
       vault.assertReady()
-      const current = activeProject()
-      return { configured: Boolean(current), keyLast4Hint: current?.last4, catalogUnlocked: Boolean(current),
-        firstToolkit, accounts: [...accounts.values()].map((account) => view(account, current)), budget: registry.budget() }
+      const current = installation?.existing()
+      const linked = [...accounts.values()].filter((account) => account.provider === 'managed' && ready(account))
+      if (current && linked.length) {
+        const remote = await managed!.accounts(() => headers(current)).catch((error: unknown) => {
+          if (installationRejected(error)) installation!.forget(current)
+          return undefined
+        })
+        if (remote && installation?.current() === current) {
+          for (const account of linked) {
+            if (accounts.get(account.id) === account && !remote.some((item) => item.id === account.connectedAccountId
+                && item.toolkit === account.toolkit && item.status === 'ACTIVE' && !item.isDisabled)) reset(account)
+          }
+        }
+      }
+      return list()
+    },
+    async catalog(query: string) {
+      vault.assertReady()
+      if (!managed || activeProject()) return { toolkits: [] }
+      const items = await useInstallation((entry) => managed.catalog(query, () => headers(entry)))
+      return withRedactor(vault, (redact) => ({
+        toolkits: items.flatMap(({ slug, name, description, logo, managedAuth }) => {
+          if (redact(slug) !== slug) return []
+          const safeLogo = appHttpsUrlSchema.safeParse(logo && redact(logo))
+          const toolkit = composioToolkitSchema.safeParse({
+            slug, name: redact(name).replace(/[\u0000-\u001f\u007f]/gu, ' ').trim().slice(0, 160) || slug,
+            description: description && redact(description).slice(0, 4096), logo: safeLogo.data, managedAuth,
+          })
+          return toolkit.success ? [toolkit.data] : []
+        }),
+      }))
     },
     setKey(key: string) {
       vault.assertReady()
@@ -131,7 +230,7 @@ export function createComposioApps(ctx: ConnectorContext, base?: string) {
       const current = { credential, last4: key.slice(-4), unlocked: true, epoch: vaultState(db).epoch }
       saveAppSetting(db, keySetting, current)
       project = current
-      resetAccounts()
+      resetCustomAccounts()
       credentials.remove(prior?.credential)
     },
     deleteKey() {
@@ -139,93 +238,110 @@ export function createComposioApps(ctx: ConnectorContext, base?: string) {
       if (!prior) return
       saveAppSetting(db, keySetting, undefined)
       project = undefined
-      resetAccounts()
+      resetCustomAccounts()
       if (vault.status().status === 'ready') credentials.remove(prior.credential)
     },
     create(input: ComposioAccountCreate) {
-      requireProject()
+      requireSetup()
       if (accounts.size >= 64) throw new BrokerError(422, 'apps_composio_accounts_limit')
       const label = withRedactor(vault, (redact) => redact(input.label).slice(0, 160))
       if (withRedactor(vault, (redact) => redact(input.toolkit)) !== input.toolkit) throw new BrokerError(400, 'apps_composio_toolkit_invalid')
-      return save({ ...input, label, id: randomUUID(), status: 'draft', tools: [], revision: 1, verification: [] })
+      return save({ ...input, label, provider: installation && !activeProject() ? 'managed' : undefined, id: randomUUID(), status: 'draft', tools: [], revision: 1, verification: [] })
     },
     async connect(id: string) {
-      const key = requireProject()
+      requireSetup()
       const account = get(id)
-      if (ready(account, key)) throw new BrokerError(409, 'apps_composio_already_connected')
-      const pending = oauth.start({ kind: 'composio', targetId: id, issuer: client.issuer, resource: account.toolkit })
-      const callback = new URL(pending.redirectUri)
-      callback.searchParams.set('state', pending.state)
-      callback.searchParams.set('binding', pending.challenge)
-      callback.searchParams.set('iss', client.issuer)
-      callback.searchParams.set('resource', account.toolkit)
-      const link = await client.connect(account.toolkit, id, callback.href, () => {
-        check(account, key)
-        return headers(key)
-      })
-      check(account, key)
-      const safe = withRedactor(vault, (redact) =>
-        [link.connectedAccountId, link.authConfigId, link.authorizeUrl].every((value) => redact(value) === value))
-      if (!safe) throw new BrokerError(502, 'apps_composio_upstream_failed')
-      pending.save({ connectedAccountId: link.connectedAccountId, authConfigId: link.authConfigId,
-        revision: account.revision, keyId: key.credential.recordId })
-      return { authorizeUrl: link.authorizeUrl, state: pending.state, expiresAtMs: pending.expiresAtMs }
+      if (ready(account)) throw new BrokerError(409, 'apps_composio_already_connected')
+
+      async function start(connection: Connection) {
+        check(account, connection, true)
+        const origin = issuer(connection)
+        const pending = oauth.start({ kind: 'composio', targetId: id, issuer: origin, resource: account.toolkit })
+        const callback = new URL(pending.redirectUri)
+        callback.searchParams.set('state', pending.state)
+        callback.searchParams.set('binding', pending.challenge)
+        callback.searchParams.set('iss', origin)
+        callback.searchParams.set('resource', account.toolkit)
+        const authorize = beforeSend(account, connection, true)
+        const accountAlias = managedConnection(connection) ? 'hachimi_' + pending.state : undefined
+        const link = accountAlias
+          ? await managed!.connect(account.toolkit, callback.href, accountAlias, authorize)
+          : await client.connect(account.toolkit, id, callback.href, authorize)
+        check(account, connection, true)
+        const safe = withRedactor(vault, (redact) =>
+          [link.connectedAccountId ?? '', link.authConfigId ?? '', link.authorizeUrl].every((value) => redact(value) === value))
+        if (!safe) throw new BrokerError(502, 'apps_composio_upstream_failed')
+        pending.save({ connectedAccountId: link.connectedAccountId, authConfigId: link.authConfigId, accountAlias,
+          revision: account.revision, keyId: connection.credential.recordId })
+        return { authorizeUrl: link.authorizeUrl, state: pending.state, expiresAtMs: pending.expiresAtMs }
+      }
+
+      const custom = activeProject()
+      return custom ? start(custom) : useInstallation(start)
     },
     prepareRedeem(entry: OauthTransaction, callback: URLSearchParams) {
-      const current = requireProject()
+      requireSetup()
+      const current = activeProject() ?? installation?.current()
       const account = get(entry.target_id)
       const binding = bindingSchema.parse(JSON.parse(entry.metadata))
-      const returned = callback.get('connected_account_id') ?? callback.get('connectedAccountId')
-      if (entry.issuer !== client.issuer || entry.resource !== account.toolkit || binding.revision !== account.revision
+      const returned = appToolNameSchema.safeParse(callback.get('connected_account_id') ?? callback.get('connectedAccountId'))
+      const boundAccount = binding.connectedAccountId ? returned.data === binding.connectedAccountId
+        : Boolean(current && managedConnection(current) && binding.accountAlias)
+      if (!current || entry.issuer !== issuer(current) || entry.resource !== account.toolkit || binding.revision !== account.revision
         || binding.keyId !== current.credential.recordId || callback.get('binding') !== binding.challenge
-        || callback.get('iss') !== client.issuer || callback.get('resource') !== account.toolkit
-        || returned !== binding.connectedAccountId || callback.get('status') !== 'success' || callback.has('error') || ready(account, current)) {
+        || callback.get('iss') !== entry.issuer || callback.get('resource') !== account.toolkit
+        || !returned.success || !boundAccount || callback.get('status') !== 'success' || callback.has('error') || ready(account)) {
         throw new BrokerError(400, 'apps_oauth_callback_invalid')
       }
       return async () => {
-        const result = await client.confirm(binding.connectedAccountId, () => {
-          check(account, current)
-          return headers(current)
-        })
-        check(account, current)
-        if (result.id !== binding.connectedAccountId || result.user_id !== account.id || result.toolkit.slug !== account.toolkit
-          || result.auth_config.id !== binding.authConfigId
-          || [...accounts.values()].some((value) => value.connectedAccountId === result.id)) {
+        const authorize = beforeSend(account, current, true)
+        const managedAccount = managedConnection(current)
+        const connectedId = returned.data
+        const verified = managedAccount
+          ? (await managed!.accounts(authorize)).some((item) => item.id === connectedId && item.toolkit === account.toolkit
+            && item.status === 'ACTIVE' && !item.isDisabled && (binding.connectedAccountId || item.alias === binding.accountAlias))
+          : await client.confirm(connectedId, authorize).then((result) => result.id === connectedId && result.user_id === account.id
+            && result.toolkit.slug === account.toolkit && result.auth_config.id === binding.authConfigId)
+        check(account, current, true)
+        if (!verified || [...accounts.values()].some((value) => value.connectedAccountId === connectedId
+            && value.keyRecordId === current.credential.recordId)) {
           throw new BrokerError(400, 'apps_oauth_callback_invalid')
         }
-        save({ ...account, connectedAccountId: result.id, keyRecordId: current.credential.recordId, status: 'ready', revision: account.revision + 1 })
+        save({ ...account, provider: managedAccount ? 'managed' : undefined, connectedAccountId: connectedId,
+          keyRecordId: current.credential.recordId, status: 'ready', revision: account.revision + 1 })
       }
     },
     async sync(id: string) {
-      const key = requireProject()
       const account = get(id)
-      if (!ready(account, key)) throw new BrokerError(409, 'apps_composio_connect_required')
-      const values = await client.tools(account.toolkit, () => {
-        check(account, key)
-        return headers(key)
-      })
-      check(account, key)
+      const { connection, connectedId } = requireConnected(account)
+      const authorize = beforeSend(account, connection)
+      const values = managedConnection(connection)
+        ? await managed!.tools(connectedId, authorize)
+        : await client.tools(account.toolkit, authorize)
+      check(account, connection)
       const tools = withRedactor(vault, (redact) => syncConnectorTools(values, account.tools, redact))
       registry.budget({ id, tools })
       return save({ ...account, tools, revision: account.revision + 1 })
     },
     grant(id: string, input: AppGrants) {
-      const key = requireProject()
       const account = get(id)
-      if (!ready(account, key)) throw new BrokerError(409, 'apps_composio_connect_required')
+      requireConnected(account)
       const tools = changeGrants(account.tools, input)
       registry.budget({ id, tools })
       return save({ ...account, tools, revision: account.revision + 1 })
     },
     async disconnect(id: string) {
       const account = get(id)
-      const current = activeProject()
-      invalidate(account)
-      const result = save({ ...account, status: 'reconnect_required', revision: account.revision + 1,
-        connectedAccountId: undefined, keyRecordId: undefined, tools: [], verification: [] })
-      if (current && ready(account, current) && account.connectedAccountId && vault.status().status === 'ready') {
-        await client.disconnect(account.connectedAccountId, () => headers(current))
+      const connection = accountConnection(account)
+      const connectedId = account.connectedAccountId
+      if (!connection || !connectedId || !ready(account, connection) || vault.status().status !== 'ready') return reset(account)
+      if (managedConnection(connection)) {
+        await managed!.disconnect(connectedId, beforeSend(account, connection))
+        const latest = get(id)
+        return latest.connectedAccountId === connectedId && latest.keyRecordId === account.keyRecordId ? reset(latest) : view(latest)
       }
+      const result = reset(account)
+      await client.disconnect(connectedId, () => headers(connection))
       return result
     },
   }

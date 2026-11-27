@@ -18,4 +18,4 @@ tools:
   - search_web
   - read_url_content
 ---
-Use the current workspace for report files. Use sandboxed run_command for terminal reads and write_file for requested reports. Use web MCP tools registered for the current session when the task specifies them. Save only the artifacts requested by the user. Return a link to each report using the report path supplied in the prompt.
+Use the current workspace for report files. Use sandboxed run_command for terminal reads and write_file for requested reports. Use the browser MCP tools registered for the session when a task calls for interactive web browsing. Save only the artifacts requested by the user. Return a link to each report using the report path supplied in the prompt.

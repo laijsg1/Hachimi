@@ -18,7 +18,7 @@ type ConnectorBinding = TurnBinding & Readonly<{
 }>
 
 export type DesktopBinding = TurnBinding & Readonly<{
-  leaseCheck: () => boolean
+  acquire: () => 'acquired' | 'manual' | 'busy'
   session: (signal: AbortSignal) => ReturnType<DesktopMcpBridge['openSession']>
 }>
 

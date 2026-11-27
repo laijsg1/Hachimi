@@ -11,7 +11,7 @@ import { workbenchFixture } from './support/workbench.ts'
 const options = { timeout: 8000 }
 const browserScenario = fileURLToPath(new URL('../fixtures/desktop-browser.json', import.meta.url))
 
-it('enforces the desktop lease while the real broker drives an isolated RFB screen and a sibling runs without browser tools', async () => {
+it('enforces the desktop lease while the real broker drives an isolated RFB screen and a sibling runs without using the browser', async () => {
   const fixture = await workbenchFixture()
   const screen = await startRfbScreen()
   const mcp = await startPlaywrightMcpFixture({
@@ -48,16 +48,24 @@ it('enforces the desktop lease while the real broker drives an isolated RFB scre
     await expect.poll(pixel).toEqual([132, 104, 82])
 
     expect((await ticket('takeover')).status).toBe(200)
-    const input = { localId: 'desktop', text: '浏览网页并提交表单', desktop: true }
+    const manual = await fixture.send('manual', '测试手动接管时打开网站')
+    await expect.poll(async () => (await fixture.workerFor(manual.turn.id)).executionStatus, options).toBe('completed')
+    expect((await fixture.bootstrap()).tailMessages.map(({ text }) => text)).toContain('用户正在手动控制云电脑。请等待用户交还控制后再使用浏览器。')
+    expect(mcp.calls()).toEqual([])
+    expect((await handback()).status).toBe(204)
+    const input = { localId: 'desktop', text: '浏览网页并提交表单' }
     const post = (body: object) => fixture.api('primary/messages', 'POST', body)
     const response = await post(input)
     expect(response.status).toBe(200)
     const desktop = primaryMessageResponseSchema.parse(await response.json())
     expect((await post(input)).status).toBe(200)
-    expect((await post({ ...input, desktop: false })).status).toBe(409)
+    expect((await post({ ...input, desktop: true })).status).toBe(409)
+    await expect.poll(() => fixture.reached('desktop-browser-before-call'), options).toBe(true)
     expect((await fixture.workerFor(desktop.turn!.id)).executionStatus).toBe('running')
-    expect(mcp.requests).toEqual([])
+    expect(mcp.calls()).toEqual([])
+    expect((await ticket('takeover')).status).toBe(200)
     expect((await handback()).status).toBe(204)
+    await fixture.release('desktop-browser-before-call')
     await expect.poll(() => fixture.reached('desktop-browser-continue'), options).toBe(true)
     expect((await ticket('takeover')).status).toBe(409)
     expect((await fixture.bootstrap()).pendingPermissions).toEqual([])
@@ -65,7 +73,7 @@ it('enforces the desktop lease while the real broker drives an isolated RFB scre
     expect((await post({ localId: 'sibling', text: '普通请求', desktop: false })).status).toBe(200)
     expect((await post({ localId: 'sibling', text: '普通请求', desktop: true })).status).toBe(409)
     await expect.poll(async () => (await fixture.workerFor(sibling.turn.id)).executionStatus, options).toBe('completed')
-    expect((await fixture.bootstrap()).tailMessages.map(({ text }) => text).join('')).toContain('mcp_tool_unavailable')
+    expect((await fixture.bootstrap()).tailMessages.map(({ text }) => text).join('')).toContain('普通任务完成')
     expect(mcp.calls().map(({ name }) => name)).toEqual(['browser_navigate', 'browser_snapshot'])
 
     ws.send(Buffer.from([3, 1, ...refresh.subarray(2)]))
@@ -77,7 +85,7 @@ it('enforces the desktop lease while the real broker drives an isolated RFB scre
       { name: 'browser_snapshot', arguments: {} },
       { name: 'browser_click', arguments: { target: 'e3' } },
     ])
-    expect(mcp.requests.filter(({ method }) => method === 'initialize')).toHaveLength(1)
+    expect(mcp.requests.filter(({ method }) => method === 'initialize')).toHaveLength(3)
     expect(mcp.requests.at(-1)?.method).toBe('DELETE')
     expect(screen.connections[0]?.inputs).toEqual([])
     expect((await fixture.bootstrap()).pendingPermissions).toEqual([])

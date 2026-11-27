@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react'
+import type { ComposioToolkit } from '@hachimi/protocol'
 import { CalendarDays, Github, LayoutList, Mail, MessageSquare, NotebookText } from 'lucide-react'
+import { prepareOAuthWindow } from '../framework/native/oauth-window.ts'
 import type { AppsModel } from '../framework/sync/use-apps.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AppOAuth, AppStatus, ToolGrants } from './AppConnectorControls.tsx'
@@ -13,16 +15,102 @@ const popular = [
   { name: 'Linear', toolkit: 'linear', Icon: LayoutList },
 ] as const
 
+const popularity = new Map<string, number>(popular.map(({ toolkit }, index) => [toolkit, index]))
+
+function ManagedCatalog({ model, connect }: { model: AppsModel; connect: (toolkit: ComposioToolkit) => void }) {
+  const { query, setQuery, toolkits, pending, failed } = model.catalog
+  const ordered = toolkits.filter(({ managedAuth }) => managedAuth !== false).sort((a, b) => (popularity.get(a.slug) ?? popular.length) - (popularity.get(b.slug) ?? popular.length))
+  return <section className="space-y-3" aria-label="Composio 应用">
+    <label className="grid gap-1 text-sm">搜索应用
+      <input className="dot-field" type="search" value={query} maxLength={200}
+        onChange={(event) => setQuery(event.currentTarget.value)} />
+    </label>
+    {pending && <p role="status" className="text-sm text-muted-foreground">正在读取应用目录…</p>}
+    {failed && <p role="alert" className="apps-alert">应用目录暂不可用，请刷新应用。</p>}
+    {!pending && !failed && !ordered.length && <p className="text-sm text-muted-foreground">没有找到应用。</p>}
+    <ul aria-label="应用目录" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      {ordered.map((toolkit) => {
+        const Icon = popular.find((item) => item.toolkit === toolkit.slug)?.Icon
+        return <li className="apps-card min-w-0" key={toolkit.slug}>
+          <h3 className="flex items-center gap-2 break-words text-sm font-semibold">
+            {Icon && <Icon size={16} aria-hidden="true" />}{toolkit.name}
+          </h3>
+          {toolkit.description && <p className="line-clamp-2 break-words text-xs text-muted-foreground">{toolkit.description}</p>}
+          <Button type="button" variant="outline" size="sm" disabled={model.busy} onClick={() => connect(toolkit)}>连接</Button>
+        </li>
+      })}
+    </ul>
+  </section>
+}
+
 export function ComposioAppsPanel({ model, available }: { model: AppsModel; available: boolean }) {
   const data = available ? model.data : undefined
-  const configured = Boolean(data?.configured)
+  const managed = data?.managedBroker === true
+  const configured = Boolean(data?.keyLast4Hint)
   const [selection, setSelection] = useState<{ name: string; toolkit: string }>()
+  const [manualLink, setManualLink] = useState<string>()
   const keyInput = useRef<HTMLInputElement>(null)
   const toolkitInput = useRef<HTMLInputElement>(null)
 
+  async function connect(toolkit: string, label: string, accountId?: string) {
+    setManualLink(undefined)
+    const target = prepareOAuthWindow()
+    const result = await model.run(async (api) => {
+      const account = data?.accounts.find((entry) => entry.toolkit === toolkit && entry.status !== 'ready')
+      const id = accountId ?? account?.id ?? (await api.createAccount({ toolkit, label })).id
+      const { authorizeUrl } = await api.connectAccount(id)
+      if (!await target.open(authorizeUrl).catch(() => false)) {
+        target.close()
+        setManualLink(authorizeUrl)
+      }
+    })
+    if (!result) target.close()
+  }
+
+  const keyForm = data && <form className="apps-card" autoComplete="off" onSubmit={async (event) => {
+    event.preventDefault()
+    const form = event.currentTarget
+    const key = String(new FormData(form).get('key') ?? '').trim()
+    if (await model.run((api) => api.setKey(key))) form.reset()
+  }}>
+    {configured && <p role="status" className="text-sm">项目密钥已保存 · 尾号 {data.keyLast4Hint}</p>}
+    <label className="grid gap-2 text-sm font-medium">
+      Composio 项目密钥
+      <input ref={keyInput} className="dot-field" type="password" name="key" placeholder="ak_…" autoComplete="new-password"
+        pattern="ak_[A-Za-z0-9_\-]{8,256}" required />
+    </label>
+    <div className="apps-actions">
+      <Button type="submit" size="sm" disabled={model.busy}>{configured ? '更新密钥' : '保存密钥'}</Button>
+      {configured && <Button type="button" variant="ghost" size="sm" disabled={model.busy}
+        onClick={() => void model.run((api) => api.deleteKey())}>移除密钥</Button>}
+    </div>
+  </form>
+
+  const accounts = data?.accounts.map(({ id, label, toolkit, status, tools }) => <section key={id} className="apps-card" aria-label={label}>
+    <header className="apps-card-heading">
+      <h3 className="min-w-0 break-words text-sm font-semibold">{label}</h3>
+      <AppStatus status={status} />
+    </header>
+    <p className="text-xs text-muted-foreground">{toolkit}</p>
+    {status === 'ready' ? <>
+      <Button type="button" variant="outline" size="sm" disabled={model.busy}
+        onClick={() => void model.run((api) => api.syncTools(id))}>同步工具</Button>
+      {tools.length > 0 && <ToolGrants tools={tools} disabled={model.busy}
+        onChange={(changes) => void model.run((api) => api.accountGrants(id, changes))} />}
+      <Button type="button" variant="ghost" size="sm" disabled={model.busy}
+        onClick={() => void model.run((api) => api.disconnectAccount(id))}>断开此账号</Button>
+    </> : managed ? <Button type="button" variant="outline" size="sm" disabled={model.busy}
+      onClick={() => void connect(toolkit, label, id)}>连接</Button>
+      : configured && <AppOAuth model={model} start={() => model.run((api) => api.connectAccount(id), false)} />}
+  </section>)
+
   return (
     <>
-      <section className="space-y-3" aria-label="Composio 应用">
+      {managed && accounts?.length ? <section className="space-y-2" aria-label="应用账号">
+        <h3 className="text-sm font-semibold">应用账号</h3>
+        {accounts}
+      </section> : null}
+      {managed ? <ManagedCatalog model={model} connect={({ slug, name }) => void connect(slug, name)} /> : <section className="space-y-3" aria-label="Composio 应用">
         <h3 className="text-sm font-semibold">Composio 应用</h3>
         <p className="text-sm text-muted-foreground">Hachimi 由你自己托管。首次连接应用时，保存一次自己的 Composio 项目密钥（ak_…），之后可用同一密钥连接多个应用。</p>
         <ul aria-label="常用应用" className="grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -35,63 +123,35 @@ export function ComposioAppsPanel({ model, available }: { model: AppsModel; avai
               }}><Icon aria-hidden="true" />{name}</Button>
           </li>)}
         </ul>
-      </section>
-      {data && <form className="apps-card" autoComplete="off" onSubmit={async (event) => {
+      </section>}
+      {managed && manualLink && <a className="text-sm text-primary underline" href={manualLink}
+        target="_blank" rel="noopener noreferrer">在浏览器授权</a>}
+      {managed ? <details className="text-sm">
+        <summary className="cursor-pointer text-muted-foreground">高级：使用自定义 Composio 密钥</summary>
+        {keyForm}
+      </details> : keyForm}
+      {configured && <form className="apps-card" onSubmit={async (event) => {
         event.preventDefault()
         const form = event.currentTarget
-        const key = String(new FormData(form).get('key') ?? '').trim()
-        if (await model.run((api) => api.setKey(key))) form.reset()
+        const input = new FormData(form)
+        const label = String(input.get('label') ?? '').trim()
+        const toolkit = String(input.get('toolkit') ?? '').trim().toLowerCase()
+        if (await model.run((api) => api.createAccount({ label, toolkit }))) {
+          setSelection(undefined)
+          form.reset()
+        }
       }}>
-        {configured && <p role="status" className="text-sm">项目密钥已保存 · 尾号 {data.keyLast4Hint}</p>}
-        <label className="grid gap-2 text-sm font-medium">
-          Composio 项目密钥
-          <input ref={keyInput} className="dot-field" type="password" name="key" placeholder="ak_…" autoComplete="new-password"
-            pattern="ak_[A-Za-z0-9_\-]{8,256}" required />
+        <label className="grid gap-1 text-sm">工具包标识
+          <input ref={toolkitInput} className="dot-field" name="toolkit" required maxLength={64} placeholder="例如 gmail"
+            value={selection?.toolkit ?? ''} onChange={(event) => setSelection({ toolkit: event.currentTarget.value, name: selection?.name ?? '' })} />
         </label>
-        <div className="apps-actions">
-          <Button type="submit" size="sm" disabled={model.busy}>{configured ? '更新密钥' : '保存密钥'}</Button>
-          {configured && <Button type="button" variant="ghost" size="sm" disabled={model.busy}
-            onClick={() => void model.run((api) => api.deleteKey())}>移除密钥</Button>}
-        </div>
+        <label className="grid gap-1 text-sm">账号标签
+          <input className="dot-field" name="label" required maxLength={160} placeholder="例如工作账号"
+            value={selection?.name ?? ''} onChange={(event) => setSelection({ name: event.currentTarget.value, toolkit: selection?.toolkit ?? '' })} />
+        </label>
+        <Button type="submit" size="sm" disabled={model.busy}>添加账号</Button>
       </form>}
-      {configured && data && <>
-        <form className="apps-card" onSubmit={async (event) => {
-          event.preventDefault()
-          const form = event.currentTarget
-          const input = new FormData(form)
-          const label = String(input.get('label') ?? '').trim()
-          const toolkit = String(input.get('toolkit') ?? '').trim().toLowerCase()
-          if (await model.run((api) => api.createAccount({ label, toolkit }))) {
-            setSelection(undefined)
-            form.reset()
-          }
-        }}>
-          <label className="grid gap-1 text-sm">工具包标识
-            <input ref={toolkitInput} className="dot-field" name="toolkit" required maxLength={64} placeholder="例如 gmail"
-              value={selection?.toolkit ?? ''} onChange={(event) => setSelection({ toolkit: event.currentTarget.value, name: selection?.name ?? '' })} />
-          </label>
-          <label className="grid gap-1 text-sm">账号标签
-            <input className="dot-field" name="label" required maxLength={160} placeholder="例如工作账号"
-              value={selection?.name ?? ''} onChange={(event) => setSelection({ name: event.currentTarget.value, toolkit: selection?.toolkit ?? '' })} />
-          </label>
-          <Button type="submit" size="sm" disabled={model.busy}>添加账号</Button>
-        </form>
-        {data.accounts.map(({ id, label, toolkit, status, tools }) => <section key={id} className="apps-card" aria-label={label}>
-          <header className="apps-card-heading">
-            <h3 className="min-w-0 break-words text-sm font-semibold">{label}</h3>
-            <AppStatus status={status} />
-          </header>
-          <p className="text-xs text-muted-foreground">{toolkit}</p>
-          {status === 'ready' ? <>
-            <Button type="button" variant="outline" size="sm" disabled={model.busy}
-              onClick={() => void model.run((api) => api.syncTools(id))}>同步工具</Button>
-            {tools.length > 0 && <ToolGrants tools={tools} disabled={model.busy}
-              onChange={(changes) => void model.run((api) => api.accountGrants(id, changes))} />}
-            <Button type="button" variant="ghost" size="sm" disabled={model.busy}
-              onClick={() => void model.run((api) => api.disconnectAccount(id))}>断开此账号</Button>
-          </> : <AppOAuth model={model} start={() => model.run((api) => api.connectAccount(id), false)} />}
-        </section>)}
-      </>}
+      {!managed && accounts}
     </>
   )
 }

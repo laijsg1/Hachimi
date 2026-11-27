@@ -1,3 +1,6 @@
+import { displayHost } from '../security/display-host.ts'
+import { actionSummary } from './progress-summary.ts'
+
 export const toolKinds = ['read', 'search', 'fetch', 'edit', 'delete', 'move', 'execute', 'think', 'switch_mode', 'other'] as const
 export type ToolKind = typeof toolKinds[number]
 
@@ -6,11 +9,11 @@ function isToolKind(kind: unknown): kind is ToolKind {
 }
 
 export type AcpSessionUpdate = { sessionId: string } & (
-  | { type: 'agent_thought_chunk' }
+  | { type: 'agent_thought_chunk' | 'plan'; summary?: string }
   | { type: 'usage_update'; usage: Record<string, number> }
   | { type: 'hachimi_router_tool'; name: string; callId: string; input: unknown }
   | { type: 'agent_message_chunk'; text: string }
-  | { type: 'tool_call' | 'tool_call_update'; toolCallId: string; kind?: ToolKind; status?: string; title?: string | null; name?: string }
+  | { type: 'tool_call' | 'tool_call_update'; toolCallId: string; kind?: ToolKind; status?: string; title?: string | null; name?: string; host?: string }
 )
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -21,8 +24,14 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefine
   if (!isRecord(value) || typeof value.sessionId !== 'string' || !isRecord(value.update)) return
   const { sessionId, update } = value
   switch (update.sessionUpdate) {
-    case 'agent_thought_chunk':
-      return { sessionId, type: update.sessionUpdate }
+    case 'agent_thought_chunk': {
+      const summary = isRecord(update.content) ? actionSummary(update.content.text) : undefined
+      return { sessionId, type: update.sessionUpdate, ...(summary && { summary }) }
+    }
+    case 'plan': {
+      const entry = Array.isArray(update.entries) && update.entries.find((entry) => isRecord(entry) && entry.status === 'in_progress')
+      return { sessionId, type: update.sessionUpdate, summary: isRecord(entry) ? actionSummary(entry.content) : undefined }
+    }
     case 'agent_message_chunk':
       if (isRecord(update.content) && update.content.type === 'text' && typeof update.content.text === 'string') {
         return { sessionId, type: update.sessionUpdate, text: update.content.text }
@@ -43,17 +52,20 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefine
       }
       return
     case 'tool_call':
-    case 'tool_call_update':
+    case 'tool_call_update': {
       if (typeof update.toolCallId !== 'string') return
+      const host = isRecord(update.rawInput) ? displayHost(update.rawInput.url) : undefined
       return {
         sessionId,
         type: update.sessionUpdate,
+        ...(host && { host }),
         toolCallId: update.toolCallId,
         ...(update.kind != null && { kind: isToolKind(update.kind) ? update.kind : 'other' }),
         ...(typeof update.name === 'string' && { name: update.name }),
         ...(typeof update.status === 'string' && { status: update.status }),
         ...((typeof update.title === 'string' || update.title === null) && { title: update.title }),
       }
+    }
     default:
       return
   }

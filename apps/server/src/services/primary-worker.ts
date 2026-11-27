@@ -11,7 +11,8 @@ import { readOpening, readTurnInput, recordTaskConfig, saveTaskUsage, taskActivi
 import { recordOperation } from '../db/steering.ts'
 import { routinePermissionLifetime } from './background-approval.ts'
 import type { AttachmentStore } from './attachments.ts'
-import type { AgentLease, DesktopLease } from './desktop-lease.ts'
+import { browserTool } from './broker-desktop.ts'
+import type { DesktopLease } from './desktop-lease.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
@@ -33,6 +34,7 @@ type WorkerContext = {
   timeline?: (message: MessageV2) => void
   broker?: McpBroker
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
+  desktopAutomationEnabled: boolean
   desktop?: DesktopLease
   desktopBridge?: DesktopMcpBridge
   events: GatewayEvents
@@ -52,7 +54,6 @@ type WorkerState = {
 
 const writeKinds = new Set<ToolKind>(['execute', 'edit', 'delete', 'move', 'other'])
 const maxResultBytes = 1024 * 1024
-const browserTool = /^browser_[a-z0-9_]+$/u
 
 function desktopTool(name: string, server: string) {
   const qualified = /^(?:mcp_)?(hachimi(?:_[1-9]\d*)?)(?:_[a-f0-9]{8})?[_./:](browser_[a-z0-9_]+)$/u.exec(name)
@@ -65,10 +66,12 @@ export function createPrimaryWorker(ctx: WorkerContext) {
   async function execute(task: TurnV2, signal: AbortSignal, state: WorkerState) {
     const input = readTurnInput(db, task.id)
     const directory = join(workspace, 'reports', task.id)
-    const executor = input.desktop ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
+    const desktopBridge = task.source === 'worker' && ctx.desktopAutomationEnabled ? ctx.desktopBridge : undefined
+    const browserEnabled = Boolean(desktopBridge && desktop && ctx.broker)
+    const executor = (input.desktop || (browserEnabled && !ctx.scopedReports)) ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
     const cwd = executor === ctx.desktopExecutor && !ctx.fake ? workspace : directory
     const managementAllowed = task.source === 'worker' && !ctx.workerBrokerAccess && isWorkbenchManagementRequest(input.instruction)
-    const blocks = await workerPrompt(db, workspace, attachments, task, input, cwd === directory, managementAllowed)
+    const blocks = await workerPrompt(db, workspace, attachments, task, input, cwd === directory, managementAllowed, browserEnabled)
     if (ctx.fake && (!ctx.scopedReports || executor !== ctx.executor)) await mkdir(directory, { recursive: true, mode: 0o750 })
     signal.throwIfAborted()
     const collapser = new EventCollapser()
@@ -120,16 +123,20 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       }
     }
 
-    async function work(owner?: AgentLease) {
-      const requestedAccess = ctx.workerBrokerAccess?.(task) ?? ctx.broker?.connectorAccess()
-      const mount = requestedAccess?.length ? ctx.broker?.mount(task, requestedAccess, progress, signal) : undefined
+    const timeline = startWorkerTimelineProgress(db, task, signal,
+      ctx.timeline ?? ((message) => ctx.events.persistent({ type: 'message.created', message })), ctx.progressIntervalMs)
+
+    async function work() {
+      let mount: ReturnType<McpBroker['mount']> | undefined
       let management: ReturnType<McpBroker['mountWorkbench']>
       let browser: ReturnType<McpBroker['mountDesktop']> | undefined
       try {
+        const requestedAccess = ctx.workerBrokerAccess?.(task) ?? ctx.broker?.connectorAccess()
+        if (requestedAccess?.length) mount = ctx.broker?.mount(task, requestedAccess, progress, signal)
         if (managementAllowed) management = ctx.broker?.mountWorkbench(task, progress, signal)
         const connectorServers = mount?.servers ?? []
-        if (owner && ctx.desktopBridge && desktop) {
-          browser = ctx.broker?.mountDesktop(task, ctx.desktopBridge, () => desktop.ownsAgent(owner), progress, signal, connectorServers.length)
+        if (desktopBridge && desktop) {
+          browser = ctx.broker?.mountDesktop(task, desktopBridge, desktop, progress, signal, connectorServers.length)
         }
         const mcpServers = [...(management ? [management.server] : []), ...connectorServers, ...(browser ? [browser.server] : [])]
         return await executor.execute({
@@ -164,7 +171,10 @@ export function createPrimaryWorker(ctx: WorkerContext) {
                 previewChunk(chunk)
                 resultBytes += Buffer.byteLength(event.text)
               }
-            } else progress.observe(event.label)
+            } else {
+              progress.observe(event.label)
+              if (event.summary) timeline.observe(event.summary)
+            }
           },
           onPermission(request, requestSignal) {
             const permissionSignal = AbortSignal.any([signal, requestSignal])
@@ -172,7 +182,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             const { toolCallId, name, title } = request.toolCall
             const identity = collapser.toolIdentity(request.sessionId, toolCallId)
             const tool = name ?? identity?.name ?? title ?? identity?.title
-            if (input.desktop && owner && desktop?.ownsAgent(owner) && browser && tool && desktopTool(tool, browser.server.name)) {
+            if (browser && tool && desktopTool(tool, browser.server.name)) {
               const allow = request.options.find(({ kind }) => kind === 'allow_once')
               if (allow?.optionId && request.options.filter(({ optionId }) => optionId === allow.optionId).length === 1) {
                 return Promise.resolve({ outcome: 'selected', optionId: allow.optionId })
@@ -192,37 +202,19 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           },
         })
       } finally {
+        timeline.stop()
         management?.revoke()
         mount?.revoke()
         await browser?.revoke()
       }
     }
 
-    const stopTimelineProgress = startWorkerTimelineProgress(db, task, signal,
-      ctx.timeline ?? ((message) => ctx.events.persistent({ type: 'message.created', message })), ctx.progressIntervalMs)
     try {
-      let status: Awaited<ReturnType<typeof work>>
-      if (input.desktop && desktop) {
-        const outcome = Promise.withResolvers<Awaited<ReturnType<typeof work>>>()
-        const owner = { turnId: task.id, generation: task.generation }
-        const lease = desktop.runAgent(signal, async () => {
-          try {
-            outcome.resolve(await work(owner))
-          } catch (error) {
-            outcome.reject(error)
-          } finally {
-            await state.quiescence
-          }
-        }, owner)
-        void lease.catch(outcome.reject)
-        try { status = await outcome.promise }
-        finally { state.quiescence = lease }
-      } else status = await work()
+      const status = await work()
       const reply = status === 'completed' && !signal.aborted
         ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), readOpening(db, task, true))) : undefined
       return { status, reply }
     } finally {
-      stopTimelineProgress()
       clearTimeout(previewTimer)
       progress.stop()
     }

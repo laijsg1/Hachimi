@@ -1,4 +1,4 @@
-import { appOauthResultSchema, appOauthStartSchema, composioAccountSchema, composioAppsSchema } from '@hachimi/protocol'
+import { appOauthResultSchema, appOauthStartSchema, composioAccountSchema, composioAppsSchema, composioCatalogSchema } from '@hachimi/protocol'
 import type { AppGrants, ComposioAccountCreate } from '@hachimi/protocol'
 
 export function appsApi(request: (path: string, options?: { method?: string; body?: object; timeoutMs?: number }) => Promise<unknown>) {
@@ -6,6 +6,7 @@ export function appsApi(request: (path: string, options?: { method?: string; bod
   const account = (id: string) => 'composio/accounts/' + encodeURIComponent(id)
   return {
     composio: async () => composioAppsSchema.parse(await send('composio')),
+    toolkits: async (q: string) => composioCatalogSchema.parse(await send('composio/toolkits?' + new URLSearchParams({ q }))),
     setKey: (key: string) => send('composio/key', 'POST', { key }),
     deleteKey: () => send('composio/key', 'DELETE'),
     createAccount: async (body: ComposioAccountCreate) => composioAccountSchema.parse(await send('composio/accounts', 'POST', body)),

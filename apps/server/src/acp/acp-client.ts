@@ -2,9 +2,13 @@ import { addAbortListener } from 'node:events'
 import { Writable } from 'node:stream'
 import type { Readable } from 'node:stream'
 import * as acp from '@agentclientprotocol/sdk'
+import { agyUsageTierSchema } from '@hachimi/protocol'
+import { z } from 'zod'
 import { createSessionUpdateQueue, decodeSessionUpdate, isRecord } from './session-updates.ts'
 import type { AcpSessionUpdate } from './session-updates.ts'
-import { configOption } from './session-config.ts'
+import { configOption, extractSessionConfig } from './session-config.ts'
+
+const sessionTier = z.object({ antigravity: z.object({ tier: agyUsageTierSchema.strip() }) })
 
 type AcpHandlers = {
   filterUpdate?: (sessionId: string, update: Record<string, unknown>) => Record<string, unknown> | null
@@ -100,8 +104,12 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
       if (result.protocolVersion !== acp.PROTOCOL_VERSION) throw new Error('执行器未协商 ACP v1')
       return result
     },
-    probeSession(cwd: string) {
-      return connection.agent.request(acp.methods.agent.session.new, { cwd, mcpServers: [] })
+    async probeSession(cwd: string) {
+      const result = await connection.agent.request(acp.methods.agent.session.new, { cwd, mcpServers: [] })
+      return {
+        tier: sessionTier.safeParse(result._meta).data?.antigravity.tier,
+        negotiatedConfig: extractSessionConfig(result.configOptions),
+      }
     },
     authenticate(methodId: string) {
       return connection.agent.request(acp.methods.agent.authenticate, { methodId })
@@ -142,8 +150,8 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
         configOptions = update.configOptions
         if (configOption(configOptions, category)?.currentValue !== value) throw new Error('ACP ' + category + ' unavailable')
       }
-      const modelConfig = configOption(configOptions, 'model')
-      return { sessionId, modeId, modelId: modelConfig?.currentValue, modelConfig, thoughtLevelConfig: configOption(configOptions, 'thought_level') }
+      const { model: modelId, modelConfig, thoughtLevelConfig } = extractSessionConfig(configOptions)
+      return { sessionId, modeId, modelId: modelId ?? undefined, modelConfig, thoughtLevelConfig }
     },
     async prompt(sessionId: string, prompt: acp.ContentBlock[]) {
       try {

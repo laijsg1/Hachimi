@@ -255,6 +255,10 @@
     padding: 16px 16px 12px 20px;
   }
 
+  [data-desktop] .dot-drawer[data-sidebar] .drawer-header {
+    padding-inline-start: 76px;
+  }
+
   .dot-drawer[data-sidebar] .drawer-content {
     padding: 8px 16px 24px;
   }

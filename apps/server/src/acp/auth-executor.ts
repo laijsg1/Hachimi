@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { RequestError } from '@agentclientprotocol/sdk'
-import { agyUsageBucketSchema, agyUsageGroupSchema, agyUsageResponseSchema, agyUsageTierSchema } from '@hachimi/protocol'
-import type { agyAuthAccountStateSchema, AgyAuthAttempt, AgyAuthMode, AgyUsageResponse, AgyUsageTier } from '@hachimi/protocol'
+import { agyUsageBucketSchema, agyUsageGroupSchema, agyUsageResponseSchema, agyUsageTierSchema, sessionConfigSchema } from '@hachimi/protocol'
+import type { agyAuthAccountStateSchema, AgyAuthAttempt, AgyAuthMode, AgyUsageResponse, AgyUsageTier, SessionConfig } from '@hachimi/protocol'
 import { z } from 'zod'
 import { connectAcpClient } from './acp-client.ts'
 import { scanAuthorizationUrl, validLoginCode } from './auth-code.ts'
@@ -17,7 +17,7 @@ export class AuthExecutorError extends Error {
   }
 }
 
-type Status = { state: z.infer<typeof agyAuthAccountStateSchema>; canLogout: boolean; version?: string; tier?: AgyUsageTier }
+type Status = { state: z.infer<typeof agyAuthAccountStateSchema>; canLogout: boolean; version?: string; tier?: AgyUsageTier; config?: SessionConfig }
 export type AuthExecutorStatus = Status & { revision?: string; busy?: boolean; attempt?: AgyAuthAttempt }
 export type AuthExecutor = {
   status(principalId?: string, probeAccount?: boolean): Promise<AuthExecutorStatus>
@@ -59,7 +59,6 @@ const usageOutput = z.object({
     }),
   }),
 })
-const sessionTier = z.object({ antigravity: z.object({ tier: agyUsageTierSchema.strip() }) })
 
 const oauthMethod = 'oauth-personal'
 const terminal = new Set(['succeeded', 'failed', 'cancelled', 'expired'])
@@ -124,7 +123,7 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
     entry.draining = stop(entry.child).then(() => {
       entry.value = { id: entry.value.id, mode: entry.value.mode, expiresAtMs: entry.value.expiresAtMs, phase, error }
       if (phase === 'succeeded') {
-        account = { ...account, state: 'signed_in', tier: undefined }
+        account = { ...account, state: 'signed_in', tier: undefined, config: undefined }
         revision = randomUUID()
       }
       terminalOwners.set(entry.value.id, entry.principalId)
@@ -169,8 +168,9 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
         result = { ...result, canLogout: Boolean(init.agentCapabilities?.auth?.logout), version: init.agentInfo?.version?.slice(0, 512) }
         try {
           const session = await client.probeSession(options.cwd)
-          result.tier = sessionTier.safeParse(session._meta).data?.antigravity.tier
+          result.tier = session.tier
           result.state = 'signed_in'
+          result.config = sessionConfigSchema.safeParse({ ...session.negotiatedConfig, providerVersion: result.version || null }).data
         } catch (error) {
           if (error instanceof RequestError && error.code === -32000 && /auth(?:entication)? required/iu.test(error.message)) result.state = 'signed_out'
         }

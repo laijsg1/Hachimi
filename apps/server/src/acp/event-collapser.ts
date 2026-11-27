@@ -1,9 +1,10 @@
 import type { PermissionOption } from '@hachimi/protocol'
 import type { AcpSessionUpdate, ToolKind } from './session-updates.ts'
+import { toolSummary } from './progress-summary.ts'
 import { decodeSessionUpdate } from './session-updates.ts'
 
 type ToolUpdate = Extract<AcpSessionUpdate, { toolCallId: string }>
-type ToolEntry = { initial?: ToolKind; patch?: ToolKind; name?: string; title?: string }
+type ToolEntry = { initial?: ToolKind; patch?: ToolKind; name?: string; title?: string; host?: string; status?: string }
 type PermissionPresentation = { action: string | null; targetSummary: string | null; options: PermissionOption[] }
 
 export type ToolPermission = {
@@ -37,8 +38,15 @@ export class EventCollapser {
 
   consumeUpdate(update: AcpSessionUpdate) {
     if (update.type === 'agent_message_chunk') return { type: 'text', text: update.text } as const
-    if (!('toolCallId' in update)) return { type: 'progress', label: workingLabel } as const
-    return { type: 'progress', label: toolPresentation[this.merge(update)].label } as const
+    if (!('toolCallId' in update)) {
+      const summary = 'summary' in update ? update.summary : undefined
+      return { type: 'progress', label: summary ?? workingLabel, ...(summary && { summary }) } as const
+    }
+    const kind = this.merge(update)
+    const entry = this.toolIdentity(update.sessionId, update.toolCallId)
+    const active = !entry?.status || entry.status === 'in_progress'
+    const summary = active ? toolSummary(kind, entry?.name, entry?.title, entry?.host) : undefined
+    return { type: 'progress', label: toolPresentation[kind].label, ...(summary && { summary }) } as const
   }
 
   permission(request: ToolPermission) {
@@ -71,14 +79,16 @@ export class EventCollapser {
     return this.tools.get(sessionId)?.get(toolCallId)
   }
 
-  private merge({ sessionId, toolCallId, type, kind, name, title }: ToolUpdate): ToolKind {
-    if (kind || name || title) {
+  private merge({ sessionId, toolCallId, type, kind, name, title, host, status }: ToolUpdate): ToolKind {
+    if (kind || name || title || host || status) {
       const tools = this.tools.get(sessionId) ?? new Map<string, ToolEntry>()
       this.tools.set(sessionId, tools)
       const entry = tools.get(toolCallId) ?? {}
       if (kind) entry[type === 'tool_call' ? 'initial' : 'patch'] = kind
       if (name) entry.name = name
       if (title) entry.title = title
+      if (host) entry.host = host
+      if (status) entry.status = status
       tools.set(toolCallId, entry)
     }
     return this.toolKind(sessionId, toolCallId)
