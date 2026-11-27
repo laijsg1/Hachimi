@@ -4,8 +4,8 @@ import {
   v2CapabilitiesSchema, wsTicketSchema,
 } from '@hachimi/protocol'
 import type {
-  CreateReminder, DesktopMode, MemoryKey, MemoryPatchRequest, PermissionDecision,
-  PrimaryMessageRequest, SessionConfigPatch, UpdateReminder,
+  DesktopMode, MemoryKey, MemoryPatchRequest, PermissionDecision,
+  PrimaryMessageRequest, SessionConfigPatch,
 } from '@hachimi/protocol'
 import { automationApi } from './automation-api.ts'
 import { appsApi } from './apps-api.ts'
@@ -49,16 +49,6 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     },
     async reminders() {
       return readList(await request('reminders'), 'reminders', cronJobSchema)
-    },
-    async createReminder(input: CreateReminder) {
-      return cronJobSchema.parse(await request('reminders', { method: 'POST', body: input }))
-    },
-    async updateReminder(id: string, input: UpdateReminder) {
-      return cronJobSchema.parse(await request('reminders/' + encodeURIComponent(id),
-        { method: 'PATCH', body: input }))
-    },
-    async deleteReminder(id: string) {
-      await request('reminders/' + encodeURIComponent(id), { method: 'DELETE' })
     },
     async attachment(path: string, signal?: AbortSignal) {
       const prefix = ['/api/attachments/', '/api/workspace/files/'].find((prefix) => path.startsWith(prefix))

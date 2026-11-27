@@ -21,6 +21,7 @@ export const wsPersistentFrameV2Schema = z.discriminatedUnion('type', [
   z.strictObject({ ...persistent, type: z.literal('memory.updated'), memory: memoryStateSchema }),
   z.strictObject({ ...persistent, type: z.literal('config.updated'), config: sessionConfigSchema }),
   z.strictObject({ ...persistent, type: z.literal('receipt.updated'), receipt: operationReceiptSchema }),
+  z.strictObject({ ...persistent, type: z.literal('reminder.updated') }),
   z.strictObject({ ...persistent, type: z.literal('routine.updated'), routineId: idSchema }),
   z.strictObject({ ...persistent, type: z.literal('heartbeat.updated') }),
   z.strictObject({ ...persistent, type: z.literal('apps.updated') }),
@@ -70,6 +71,7 @@ export function projectFrameV1(frame: WsFrameV2): WsFrame | undefined {
     case 'memory.updated':
     case 'config.updated':
     case 'receipt.updated':
+    case 'reminder.updated':
     case 'routine.updated':
     case 'heartbeat.updated':
     case 'apps.updated':

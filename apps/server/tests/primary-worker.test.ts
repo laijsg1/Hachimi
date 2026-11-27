@@ -5,7 +5,7 @@ import { toolKinds } from '../src/acp/session-updates.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { bootstrapPrimary } from '../src/db/primary-read.ts'
-import { claimTask } from '../src/db/primary-tasks.ts'
+import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
 import { initializePrimary, readSessionConfig } from '../src/db/workbench-state.ts'
 import { createAttachmentStore } from '../src/services/attachments.ts'
 import { createDesktopLease, desktopTarget } from '../src/services/desktop-lease.ts'
@@ -124,4 +124,74 @@ it('holds the desktop lease until a throwing worker becomes quiescent', async ()
   }
   expect(desktop.issue('human', 'takeover')).toBeDefined()
   desktop.release('human')
+})
+
+it.each(['short', 'long', 'cancelled'] as const)('bounds persistent assistant updates for a %s worker', async (mode) => {
+  vi.useFakeTimers({ now: 100_000, toFake: ['Date', 'setInterval', 'clearInterval'] })
+  try {
+    using db = openDatabase(':memory:')
+    const sessionId = initializePrimary(db, Date.now())
+    const input = { localId: 'once', text: '请搜索公开资料' }
+    const options = { now: Date.now(), runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 100_000 }
+    expect(admitPrimaryMessage(db, sessionId, input, options).result).toBe('created')
+    expect(admitPrimaryMessage(db, sessionId, input, options).result).toBe('existing')
+    const task = claimTask(db, sessionId, 'worker', 'epoch', Date.now())
+    if (!task) throw new Error('worker expected')
+    const events = createGatewayEvents()
+    const controller = new AbortController()
+    const { signal } = controller
+    const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 100_000, () => {})
+    const workspace = fileURLToPath(new URL('./fixtures/', import.meta.url))
+    const entered = Promise.withResolvers<void>()
+    const done = Promise.withResolvers<void>()
+    const pushed: string[] = []
+    events.subscribe((frame) => { if (frame.type === 'message.created') pushed.push(frame.message.text) }, 'active', () => true, 2)
+    const worker = createPrimaryWorker({
+      db, events, permissions, workspace, fake: false, attachments: createAttachmentStore(db, workspace),
+      config: () => readSessionConfig(db), negotiated() {}, progressIntervalMs: 100,
+      executor: {
+        async execute(turn) {
+          entered.resolve()
+          await done.promise
+          if (signal.aborted) return 'cancelled'
+          await turn.onUpdate({ type: 'agent_message_chunk', sessionId, text: '完整结果' })
+          return 'completed'
+        },
+        async close() {},
+      },
+    })
+    const run = worker.execute(task, signal, { drained: true })
+    const timeline = () => bootstrapPrimary(db, sessionId, 'epoch', 50, 20, Date.now()).tailMessages
+      .filter(({ role }) => role === 'assistant')
+    await entered.promise
+    vi.advanceTimersByTime(99)
+    expect(timeline().map(({ text }) => text)).toEqual(['好的，我先帮你查一下。'])
+    if (mode === 'long') {
+      for (const expected of [1, 2, 3]) {
+        vi.advanceTimersByTime(expected === 1 ? 1 : 100)
+        expect(pushed).toHaveLength(expected)
+      }
+      vi.advanceTimersByTime(3000)
+      expect(pushed).toHaveLength(3)
+    }
+    if (mode === 'cancelled') {
+      controller.abort()
+      vi.advanceTimersByTime(3000)
+      expect(pushed).toEqual([])
+    }
+    done.resolve()
+    const { status, reply } = await run
+    expect(status).toBe(mode === 'cancelled' ? 'cancelled' : 'completed')
+    completeTask(db, task, status === 'completed' ? 'completed' : 'cancelled', Date.now(), null, reply)
+    vi.advanceTimersByTime(3000)
+    const messages = timeline()
+    expect(messages).toHaveLength(mode === 'long' ? 5 : mode === 'short' ? 2 : 1)
+    expect(new Set(messages.map(({ text }) => text)).size).toBe(messages.length)
+    expect(messages.slice(1, 1 + pushed.length).map(({ text }) => text)).toEqual(pushed)
+    if (mode === 'long') expect(messages.slice(0, 4).map(({ createdAtMs }) => createdAtMs)).toEqual([100_000, 100_100, 100_200, 100_300])
+    if (mode !== 'cancelled') expect(messages.at(-1)).toMatchObject({ text: '完整结果', kind: 'worker_result' })
+    permissions.close()
+  } finally {
+    vi.useRealTimers()
+  }
 })

@@ -63,7 +63,6 @@ test('品牌、欢迎插画和巡检按主题绘制，减弱动态效果保留�
   }
   await page.emulateMedia({ colorScheme: 'light' })
   await navigate(page, '自动化')
-  await page.getByRole('tab', { name: 'Heartbeat 巡检' }).click()
   const sleep = page.locator('[data-pixel="sleep"]')
   await expectSprite(sleep, 56, 46)
   await expect(sleep.locator('g')).toHaveCSS('animation-name', 'none')

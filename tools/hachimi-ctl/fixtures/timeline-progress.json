@@ -1,0 +1,14 @@
+{
+  "steps": [{
+    "type": "update",
+    "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Good morning" } }
+  }],
+  "variants": [{
+    "channel": "worker",
+    "startsWith": "请查一下早间资讯",
+    "steps": [
+      { "type": "gate", "name": "long-progress" },
+      { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "资讯整理完成" } } }
+    ]
+  }]
+}

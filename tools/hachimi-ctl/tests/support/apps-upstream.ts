@@ -23,7 +23,7 @@ export async function appsUpstream(callbackUri = redirectUri) {
   const tokenRequests: URLSearchParams[] = []
   const registrations: unknown[] = []
   const closed: string[] = []
-  const configs = new Set<string>()
+  const configs = new Map<string, string>()
   let legacyStream: ServerResponse | undefined
   const policy = { legacy: false, foreignSseEndpoint: false, schema: 1, large: false, issuer: '', endpoint: '', challenge: '', sse: true }
   const service = await serveTls(async (request: IncomingMessage, response: ServerResponse) => {
@@ -125,14 +125,15 @@ export async function appsUpstream(callbackUri = redirectUri) {
     }
     if (url.pathname.startsWith('/api/') && request.headers['x-api-key'] !== sampleKey) return json(response, {}, 401)
     if (url.pathname === '/api/v3/auth_configs') {
-      const auth = { id: 'ac_fixture', auth_scheme: 'OAUTH2' }
       if (request.method === 'POST') {
         const { toolkit }: { toolkit: { slug: string } } = JSON.parse(body)
-        configs.add(toolkit.slug)
-        return json(response, { toolkit, auth_config: auth }, 201)
+        const id = toolkit.slug === 'github' ? 'ac_fixture' : 'ac_' + toolkit.slug
+        configs.set(toolkit.slug, id)
+        return json(response, { toolkit, auth_config: { id, auth_scheme: 'OAUTH2' } }, 201)
       }
       const slug = url.searchParams.get('toolkit_slug') ?? ''
-      return json(response, { items: configs.has(slug) ? [{ ...auth, toolkit: { slug }, status: 'ENABLED' }] : [] })
+      const id = configs.get(slug)
+      return json(response, { items: id ? [{ id, auth_scheme: 'OAUTH2', toolkit: { slug }, status: 'ENABLED' }] : [] })
     }
     if (url.pathname === '/api/v3/connected_accounts/link') {
       const input: { callback_url: string; user_id: string; auth_config_id: string } = JSON.parse(body)
@@ -150,11 +151,13 @@ export async function appsUpstream(callbackUri = redirectUri) {
         return json(response, {})
       }
       return json(response, { id: accountId, status: 'ACTIVE', user_id: account.userId,
-        toolkit: { slug: 'github' }, auth_config: { id: account.authConfigId } })
+        toolkit: { slug: [...configs].find(([, id]) => id === account.authConfigId)?.[0] }, auth_config: { id: account.authConfigId } })
     }
     if (url.pathname === '/api/v3.1/tools') {
-      return json(response, { items: [trialRead, trialWrite, 'GITHUB_GET_AN_ISSUE'].map((slug) => ({
-        slug, toolkit: { slug: 'github' }, version: '20251103_00',
+      const toolkit = url.searchParams.get('toolkit_slug')
+      const names = toolkit === 'gmail' ? ['GMAIL_FETCH_EMAILS'] : [trialRead, trialWrite, 'GITHUB_GET_AN_ISSUE']
+      return json(response, { items: names.map((slug) => ({
+        slug, toolkit: { slug: toolkit }, version: '20251103_00',
         input_parameters: { repository: { type: 'string' } },
         output_parameters: { title: { type: 'string' }, saved: { type: 'boolean' }, token: { type: 'string' } },
       })) })

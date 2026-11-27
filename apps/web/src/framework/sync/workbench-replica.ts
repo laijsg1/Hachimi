@@ -25,6 +25,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
   let activeTasks: TurnV2[] = []
   let activeTasksTotal = 0
   let taskRevision = 0
+  let remindersRevision = 0
   let routinesRevision = 0
   let heartbeatRevision = 0
   let appsRevision = 0
@@ -164,7 +165,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
   function receive(frame: WsFrameV2) {
     switch (frame.type) {
       case 'message.created':
-      case 'scheduled_reminder': receiveMessage(frame.message); return
+      case 'scheduled_reminder': remindersRevision++; receiveMessage(frame.message); return
       case 'session.updated':
         if (frame.session.id !== session?.id) return
         session = frame.session
@@ -185,6 +186,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
         configRevision++
         config = frame.config
         break
+      case 'reminder.updated': remindersRevision++; break
       case 'routine.updated': routinesRevision++; break
       case 'heartbeat.updated': heartbeatRevision++; break
       case 'apps.updated': appsRevision++; break
@@ -252,7 +254,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
     close: () => life.abort(),
     snapshot: () => ({
       status, capabilities, session, activeTasks, activeTasksTotal, permissions, memory, memoryRevision,
-      config, dots, replyPreviews, receipts, paging, taskRevision, routinesRevision, heartbeatRevision, appsRevision, messages: cursor.messages,
+      config, dots, replyPreviews, receipts, paging, taskRevision, remindersRevision, routinesRevision, heartbeatRevision, appsRevision, messages: cursor.messages,
       oldestLoadedSeq: cursor.oldestLoadedSeq, viewingHistory: cursor.viewingHistory,
     }),
     browse,

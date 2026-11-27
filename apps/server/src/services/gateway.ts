@@ -53,6 +53,7 @@ import { createOutboundHttp } from '../security/outbound-http.ts'
 import type { OutboundHttp } from '../security/outbound-http.ts'
 import { createApps } from './apps.ts'
 import { vaultOperations } from './vault-operations.ts'
+import { createWorkbenchTools } from './workbench-tools.ts'
 import { createMcpBroker } from './mcp-broker.ts'
 import type { WorkerBrokerAccess } from './mcp-broker.ts'
 import type { PermissionRequest, TurnV2 } from '@hachimi/protocol'
@@ -88,6 +89,7 @@ type GatewayOptions = GatewayDesktopOptions & {
   outbound?: OutboundHttp
   oauthRedirectUri?: string
   composioTestBase?: string
+  progressIntervalMs?: number
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
   localMode?: boolean
   localWorker?: boolean
@@ -218,7 +220,7 @@ export async function createGateway(options: GatewayOptions) {
     db, sessionId: primarySessionId, epoch: runEpoch, events, permissions, shutdown: shutdown.signal, desktop, desktopBridge, desktopAutomationEnabled, workspace,
     attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled: fake || Boolean(scopedExecutor),
     budget, fake, scopedReports: Boolean(scopedExecutor), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
-    permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs,
+    permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, progressIntervalMs: options.progressIntervalMs,
   })
   permissionChanged = primary.permissionChanged
   const workbench = createWorkbench({
@@ -232,6 +234,7 @@ export async function createGateway(options: GatewayOptions) {
       db, events, executor, primary, workspace, sessionId: primarySessionId, runEpoch, wake: outbox.wake, shutdown: shutdown.signal,
       remindersEnabled: options.remindersEnabled ?? true, heartbeatOptions: options.heartbeat, resetHeartbeat: options.resetHeartbeat ?? false,
     })
+    broker.setWorkbenchTools(createWorkbenchTools(proactive, apps, primarySessionId, events))
     outbox.wake()
   } catch (error) {
     shutdown.abort()
@@ -376,6 +379,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     token: env.HACHIMI_AUTH_TOKEN ?? '',
     gateDir: env.HACHIMI_TEST_GATE_DIR,
     routinePermissionLifetimeMs: isolated && Number.isSafeInteger(routineLifetime) && routineLifetime > 0 ? routineLifetime : undefined,
+    progressIntervalMs: env.HACHIMI_WORKER_PROGRESS_INTERVAL_MS === undefined ? undefined : Number(env.HACHIMI_WORKER_PROGRESS_INTERVAL_MS),
     permissionLifetimeMs: fakeAgy && Number.isSafeInteger(lifetime) && lifetime > 0 && lifetime <= 3600000 ? lifetime : undefined,
     launch: {
       executable: env.HACHIMI_AGY ?? 'agy',

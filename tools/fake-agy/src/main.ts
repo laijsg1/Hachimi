@@ -174,7 +174,9 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
             type: 'text', text: '\n[报告](reports/' + basename(session.cwd) + '/' + name + ')\n',
           } })
         }
-        if (result !== step.expect) throw new Error('Unexpected MCP tool result')
+        if (step.expectPrefix === undefined ? result !== step.expect : !result.startsWith(step.expectPrefix)) {
+          throw new Error('Unexpected MCP tool result')
+        }
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: result } })
       }
       if (step.type === 'effect') await recordEffect(process.env.FAKE_AGY_DUMP, step.name)

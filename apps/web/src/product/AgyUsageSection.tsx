@@ -21,7 +21,7 @@ function UsageBucket({ bucket }: { bucket: AgyUsageBucket }) {
         aria-valuenow={percent}>
         <div className="agy-usage-fill" style={{ width: percent + '%' }} />
       </div>
-      {Number.isFinite(reset) && <p className="text-xs text-muted-foreground">
+      {Number.isFinite(reset) && reset > 0 && (percent < 100 || reset > 86_400_000) && <p className="text-xs text-muted-foreground">
         重置于 <time dateTime={new Date(reset).toISOString()}>{resetFormat.format(reset)}</time>
       </p>}
     </div>

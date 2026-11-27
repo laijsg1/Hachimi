@@ -10,7 +10,7 @@ import { createOutboundHttp } from '../src/security/outbound-http.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { createApps } from '../src/services/apps.ts'
 import { createAppsOauth } from '../src/services/apps-oauth.ts'
-import { trialRead } from '../src/services/composio-client.ts'
+import { trialRead, trialWrite } from '../src/services/composio-client.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
 import { createMcpBroker } from '../src/services/mcp-broker.ts'
 import { parseMcpDraft } from '../src/services/mcp-draft-parser.ts'
@@ -167,24 +167,28 @@ it('validates the Composio project key and pins the provider account identity th
   const { composio, upstream, complete, broker } = await fixture()
   expect(() => composio.setKey('ck_invalid')).toThrow('apps_composio_key_invalid')
   composio.setKey(sampleKey)
-  expect(composio.list()).toMatchObject({ configured: true, keyLast4Hint: '89AB', catalogUnlocked: false })
+  expect(composio.list()).toMatchObject({ configured: true, keyLast4Hint: '89AB', catalogUnlocked: true })
   expect(JSON.stringify(composio.list())).not.toContain(sampleKey)
-  expect(() => composio.create({ label: 'Other toolkit', toolkit: 'gmail' })).toThrow('apps_composio_trial_required')
+  const other = composio.create({ label: 'Other toolkit', toolkit: 'gmail' })
+  expect(other).toMatchObject({ toolkit: 'gmail', status: 'draft' })
+  await composio.connect(other.id)
+  await complete(upstream.composioCallback().href)
+  expect((await composio.sync(other.id)).tools).toMatchObject([{ name: 'GMAIL_FETCH_EMAILS', access: 'read', granted: false }])
   const account = composio.create({ label: '工作 GitHub', toolkit: 'github' })
   await composio.connect(account.id)
   const callback = upstream.composioCallback()
   callback.searchParams.set('connected_account_id', 'ca_fake')
   await expect(complete(callback.href)).rejects.toThrow('apps_oauth_callback_invalid')
   await complete(upstream.composioCallback().href)
-  expect(composio.list().accounts[0]).toMatchObject({ label: '工作 GitHub', connectedAccountId: 'ca_fixture_1', status: 'ready' })
+  expect(composio.list().accounts.find(({ id }) => id === account.id)).toMatchObject({ label: '工作 GitHub', connectedAccountId: 'ca_fixture_2', status: 'ready' })
   const synced = await composio.sync(account.id)
-  expect(synced.tools).toHaveLength(2)
+  expect(synced.tools.map(({ name }) => name)).toEqual([trialRead, trialWrite, 'GITHUB_GET_AN_ISSUE'])
   expect(synced.tools.every(({ granted }) => !granted)).toBe(true)
   composio.grant(account.id, { tools: [{ name: trialRead, granted: true }] })
   expect(broker.connectorAccess()).toEqual([{ accountId: account.id, grantedTools: [trialRead] }])
   await composio.disconnect(account.id)
   expect(broker.connectorAccess()).toEqual([])
-  expect(upstream.closed).toEqual(['ca_fixture_1'])
+  expect(upstream.closed).toEqual(['ca_fixture_2'])
   composio.deleteKey()
   expect(composio.list()).toMatchObject({ configured: false, catalogUnlocked: false })
 })

@@ -21,7 +21,7 @@ function upload(body: Uint8Array | string, type = 'text/plain', name = 'file.txt
 const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR7sAAAAASUVORK5CYII=', 'base64')
 
 it('keeps v1 replay contiguous and opening text deduplicated after a disconnect during work', async () => {
-  await fixture.start({ steps: [gate('late-work'), chunk('已收到，任务已入队。'), { type: 'update', update: {
+  await fixture.start({ steps: [gate('late-work'), chunk('好的，我先帮你处理一下。'), { type: 'update', update: {
     sessionUpdate: 'tool_call', kind: 'read', toolCallId: 'read', status: 'completed',
   } }, { type: 'antigravity_amp_glitch', text: '真正结果' }] })
   const v1 = await fixture.socket()
@@ -40,7 +40,7 @@ it('keeps v1 replay contiguous and opening text deduplicated after a disconnect 
   const body: { messages: unknown } = await page.json()
   const messages = messageSchema.array().parse(body.messages)
   expect(messages.map(({ seq }) => seq)).toEqual([1, 2, 3])
-  expect(messages.map(({ text }) => text)).toEqual(['start', '已收到，任务已入队。', '真正结果'])
+  expect(messages.map(({ text }) => text)).toEqual(['start', '好的，我先帮你处理一下。', '真正结果'])
   expect(v1.invalid).toEqual([])
   expect(v2.invalid).toEqual([])
   expect(reconnect.invalid).toEqual([])

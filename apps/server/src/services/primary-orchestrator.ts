@@ -2,9 +2,8 @@ import type { MessageV2, PermissionRequest, PrimaryMessageRequest, TurnV2 } from
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import type { NegotiatedConfig } from '../acp/session-config.ts'
 import type { openDatabase } from '../db/database.ts'
-import { transaction } from '../db/database.ts'
-import { admissionReceipt, admitPrimaryMessage, dispatchWorker, routerReceipt } from '../db/primary-admission.ts'
-import { appendOpening, claimTask, completeTask, findTask, queuedTaskLane, readOpening, readTurnInput } from '../db/primary-tasks.ts'
+import { admitPrimaryMessage, dispatchWorker } from '../db/primary-admission.ts'
+import { claimTask, completeTask, findTask, queuedTaskLane, readOpening, readTurnInput } from '../db/primary-tasks.ts'
 import { routineIdForTurn } from '../db/routines.ts'
 import { getSession, getSnapshot } from '../db/sessions.ts'
 import { hasUnknownOperation, stalledTasks } from '../db/steering.ts'
@@ -43,6 +42,7 @@ type Context = {
   desktopExecutor?: AgentExecutor
   permissionLifetimeMs?: number
   routinePermissionLifetimeMs?: number
+  progressIntervalMs?: number
   routerModel?: RouterModel
   budget: MemoryBudget
   workerEnabled: boolean
@@ -121,7 +121,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     events.persistent({ type: 'config.updated', config: next })
   }
 
-  const worker = createPrimaryWorker({ ...ctx, config, negotiated })
+  const worker = createPrimaryWorker({ ...ctx, config, negotiated, timeline })
 
   function finish(task: TurnV2, status: 'completed' | 'failed' | 'cancelled' | 'interrupted_unknown',
     drained: boolean, reply?: NonNullable<Parameters<typeof completeTask>[5]>, failureReason?: string) {
@@ -141,35 +141,19 @@ export function createPrimaryOrchestrator(ctx: Context) {
 
   async function runRouter(task: TurnV2, signal: AbortSignal) {
     const input = readTurnInput(db, task.id)
-    let text = ''
-    function opening(fallback?: string) {
-      if (signal.aborted) return
-      const value = text.trim() || fallback
-      if (value) {
-        const message = transaction(db, () => appendOpening(db, task, value, Date.now()))
-        if (message) timeline(message)
-        text = ''
-      }
-    }
     if (!router.enabled) {
       const result = dispatchWorker(db, task.id, task.userMessageId, 'direct', {
         dispatchKey: 'direct', title: '后台任务', instruction: input.instruction, attachmentIds: input.attachmentIds,
       }, Date.now(), input.desktop)
-      if (result) {
-        opening(admissionReceipt)
-        if (result.created) publish(result.task)
-      }
+      if (result?.created) publish(result.task)
       finish(task, result ? 'completed' : 'failed', true)
       return
     }
-    const timer = setTimeout(() => opening(routerReceipt), 1500).unref()
-    try {
-      const status = await router.execute(task, input, signal, (delta) => { text = (text + delta).slice(0, 65536) }, () => opening(routerReceipt))
-      text = stripOpening(text, readOpening(db, task))
-      finish(task, status, true, text.trim() ? { text, attachments: [] } : undefined)
-    } finally {
-      clearTimeout(timer)
-    }
+    let text = ''
+    let dispatched = false
+    const status = await router.execute(task, input, signal, (delta) => { text = (text + delta).slice(0, 65536) }, () => { dispatched = true })
+    text = stripOpening(text, readOpening(db, task))
+    finish(task, status, true, !dispatched && text.trim() ? { text, attachments: [] } : undefined)
   }
 
   function launch(task: TurnV2, release: () => void) {

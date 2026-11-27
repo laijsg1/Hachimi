@@ -1,5 +1,6 @@
 import { writeFile, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
+import { appOauthStartSchema, mcpAppsSchema } from '@hachimi/protocol'
 import { expect, test as base } from '@playwright/test'
 import { appsUpstream, canary, projectedRead, projectedWrite, sampleKey } from '../../../tools/hachimi-ctl/tests/support/apps-upstream.ts'
 import { createIsolation, startIsolatedServer } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
@@ -12,7 +13,7 @@ const assistantMarkdown = '![tracker](https://evil.example/pixel.png) ![other](/
   + '![ref][tracker-ref]\n\n[tracker-ref]: https://evil.example/reference.png'
 const test = base.extend<{ apps: {
   url: string; createPairing: (body: Parameters<typeof issuePairing>[1]) => ReturnType<typeof issuePairing>;
-  provider: Awaited<ReturnType<typeof appsUpstream>>; lock: () => Promise<void>
+  provider: Awaited<ReturnType<typeof appsUpstream>>; request: (path: string, method?: string, body?: object) => Promise<Response>; lock: () => Promise<void>
 } }>({
   apps: async ({}, use, info) => {
     const port = await freePort()
@@ -22,6 +23,10 @@ const test = base.extend<{ apps: {
     const scenarioPath = join(isolation.root, 'scenario.json')
     const options = await appsGateway(isolation.root, provider.url, callback)
     const variants = [
+      { startsWith: '接入自定义 MCP', steps: [{
+        ...brokerCall('add_mcp_server', '', { text: provider.endpoint }, 'workbench'),
+        expectPrefix: '{"id":',
+      }] },
       { startsWith: 'track', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: assistantMarkdown } } }] },
       { startsWith: '读取远程记录', steps: [brokerCall('read_record', projectedRead)] },
@@ -38,7 +43,10 @@ const test = base.extend<{ apps: {
       fakeAgy: { scenarioPath, dumpPath: join(isolation.root, 'dump.json') },
     })
     try {
-      await use({ url: server.url, createPairing: (body) => issuePairing(ops, body), provider, lock: () => unlink(join(isolation.root, 'vault.keys.json')) })
+      await use({ url: server.url, createPairing: (body) => issuePairing(ops, body), provider, request: (path, method = 'GET', body) => fetch(server.url + '/api/' + path, {
+        method, headers: { authorization: 'Bearer ' + server.authToken, 'content-type': 'application/json' },
+        body: body && JSON.stringify(body),
+      }), lock: () => unlink(join(isolation.root, 'vault.keys.json')) })
     } finally {
       await server.stop()
       await provider.close()
@@ -67,48 +75,32 @@ test('助手 Markdown 降级图片，两个视口均无图片元素及外链请�
   await page.screenshot({ path: info.outputPath('assistant-images-blocked.png') })
 })
 
-test('配置远程 MCP 和 Composio，通过聊天执行读写、浏览器回调并解锁工具目录', async ({ page, context, apps }, info) => {
+test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保存后直接添加工具包', async ({ page, context, apps }, info) => {
   await openDot(page, apps)
   await navigate(page, '应用')
   const panel = page.getByRole('dialog', { name: '应用' })
-  const empty = panel.locator('[data-pixel="box"]')
-  await expect(empty).toBeVisible()
-  await expect.poll(() => empty.locator('use').evaluate((use: SVGUseElement) => use.getBBox().width)).toBeGreaterThan(0)
-  if (!info.project.use.isMobile) await page.screenshot({ path: info.outputPath('desktop-modal-apps-empty.png'), animations: 'disabled' })
-  const draft = panel.getByLabel('HTTPS 地址或 MCP 配置')
-  await draft.fill('{"mcpServers":{"test":{"command":"npx","args":["bad"]}}}')
-  await panel.getByRole('button', { name: '解析草稿' }).click()
-  await expect(panel.getByRole('alert')).toContainText('仅接受远程 HTTPS MCP')
-  await draft.fill(apps.provider.endpoint)
-  await panel.getByRole('button', { name: '解析草稿' }).click()
-  await expect(panel.getByText('草稿预览 · mcp.test · 默认停用')).toBeVisible()
-  await panel.getByRole('button', { name: '保存禁用草稿' }).click()
-  const server = panel.getByRole('region', { name: 'mcp.test' })
-  await expect(server.getByText('已停用 · 无凭据')).toBeVisible()
-  await expect(empty).toHaveCount(0)
-  await expect(server.getByText('草稿', { exact: true })).toBeVisible()
-  await page.screenshot({ path: info.outputPath('mcp-disabled-draft.png') })
-  await server.getByRole('button', { name: '测试握手' }).click()
-  await expect(server.getByText('已就绪')).toBeVisible()
-  const grant = server.getByRole('switch', { name: 'read_record' })
-  await expect(grant).not.toBeChecked()
-  await server.getByRole('button', { name: '启用服务器' }).click()
-  await expect(server.getByText('已启用 · 无凭据')).toBeVisible()
-  await grant.click()
-  await expect(grant).toBeChecked()
-  await expect(panel).not.toContainText('#1530')
-  expect(await panel.locator('.drawer-content').evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
-  await expect(panel.locator('meter')).toHaveJSProperty('max', 48000)
-  await expect.poll(() => panel.locator('meter').evaluate((meter: HTMLMeterElement) => meter.value)).toBeGreaterThan(0)
-  await page.screenshot({ path: info.outputPath('mcp-handshake-and-grant.png') })
+  const preview = panel.getByRole('list', { name: '常用应用' })
+  await expect(panel).toContainText('如需接入自定义 MCP 服务器，直接在对话框把地址或配置发给 Hachimi 即可。')
+  await expect(panel.getByRole('group', { name: '应用类型' })).toHaveCount(0)
+  await expect(panel.getByLabel('HTTPS 地址或 MCP 配置')).toHaveCount(0)
+  await expect(preview.getByRole('button')).toHaveText(['Gmail', 'Google Calendar', 'GitHub', 'Notion', 'Slack', 'Linear'])
+  await expect(panel).toContainText('Hachimi 由你自己托管')
+  await preview.getByRole('button', { name: 'Gmail', exact: true }).click()
+  await expect(panel.getByLabel('Composio 项目密钥')).toBeFocused()
+  await page.screenshot({ path: info.outputPath('composio-preview.png') })
+  await panel.getByRole('button', { name: '关闭', exact: true }).click()
 
-  const write = server.getByRole('switch', { name: 'write_record' })
-  await write.click()
-  await expect(write).toBeChecked()
-  await server.getByRole('button', { name: '启动 OAuth' }).click()
-  const authorize = server.getByRole('link', { name: '在浏览器授权' })
-  await expect(authorize).toBeVisible()
-  const callback = apps.provider.mcpCallback((await authorize.getAttribute('href'))!)
+  await sendChat(page, '接入自定义 MCP ' + apps.provider.endpoint)
+  await expect(page.getByRole('group', { name: '操作确认' })).toContainText(apps.provider.endpoint)
+  expect(apps.provider.requests).toHaveLength(0)
+  await resolveBrokerApproval(page, '允许一次')
+  const mcp = async () => mcpAppsSchema.parse(await (await apps.request('apps/mcp')).json()).servers[0]
+  await expect.poll(async () => (await mcp())?.status).toBe('ready')
+  expect(await mcp()).toMatchObject({ endpoint: apps.provider.endpoint, enabled: false })
+  await expect(assistantBubble(page).last()).toContainText(apps.provider.endpoint)
+  const path = 'apps/mcp/' + (await mcp())!.id
+  const start = appOauthStartSchema.parse(await (await apps.request(path + '/oauth/start', 'POST')).json())
+  const callback = apps.provider.mcpCallback(start.authorizeUrl)
   expect(callback.origin).toBe(apps.url)
   const callbackPage = await context.newPage()
   const completed = await callbackPage.goto(callback.href)
@@ -117,20 +109,12 @@ test('配置远程 MCP 和 Composio，通过聊天执行读写、浏览器回调
   expect(await completed?.request().headerValue('authorization')).toBeNull()
   expect(apps.provider.tokenRequests).toHaveLength(1)
   await expect(callbackPage.getByRole('heading', { name: '应用授权已完成' })).toBeVisible()
-  await expect(callbackPage.getByText('可关闭此页并返回 Hachimi。')).toBeVisible()
-  await callbackPage.screenshot({ path: info.outputPath('mcp-oauth-browser-callback.png') })
   await callbackPage.close()
-  await expect(server.getByText('已停用 · 已保存凭据')).toBeVisible()
-  await expect(write).toHaveCount(0)
-  await server.getByRole('button', { name: '测试握手' }).click()
-  await expect(server.getByText('已就绪')).toBeVisible()
-  await server.getByRole('button', { name: '启用服务器' }).click()
-  await expect(server.getByText('已启用 · 已保存凭据')).toBeVisible()
-  for (const tool of [grant, write]) {
-    await tool.click()
-    await expect(tool).toBeChecked()
-  }
-  await panel.getByRole('button', { name: '关闭', exact: true }).click()
+  expect((await apps.request(path + '/test', 'POST')).ok).toBe(true)
+  expect((await apps.request(path, 'PATCH', { enabled: true })).ok).toBe(true)
+  expect((await apps.request(path + '/tools', 'PATCH', {
+    tools: ['read_record', 'write_record'].map((name) => ({ name, granted: true })),
+  })).ok).toBe(true)
 
   const approval = page.getByRole('group', { name: '操作确认' })
   const assistant = assistantBubble(page)
@@ -140,7 +124,7 @@ test('配置远程 MCP 和 Composio，通过聊天执行读写、浏览器回调
   })
   const executed = () => apps.provider.requests.filter(({ path, body }) => path === '/mcp' && body.includes('"method":"tools/call"'))
   await sendChat(page, '读取远程记录')
-  await expect(assistant).toHaveText([projectedRead])
+  await expect(assistant.last()).toHaveText(projectedRead)
   await expect(approval).toHaveCount(0)
   expect(approvals).toEqual([])
   expect(executed()).toEqual([expect.objectContaining({ authorization: 'Bearer ' + canary, body: expect.stringContaining('read_record') })])
@@ -164,14 +148,19 @@ test('配置远程 MCP 和 Composio，通过聊天执行读写、浏览器回调
   await expect(assistant.last()).not.toContainText(canary)
 
   await navigate(page, '应用')
-  await panel.getByRole('button', { name: 'Composio 应用' }).click()
-  await expect(empty).toBeVisible()
   const key = panel.getByLabel('Composio 项目密钥')
   await key.fill(sampleKey)
   await expect(key).toHaveAttribute('type', 'password')
   await panel.getByRole('button', { name: '保存密钥' }).click()
   await expect(key).toHaveValue('')
   await expect(panel.getByText('项目密钥已保存 · 尾号 89AB')).toBeVisible()
+  const toolkit = panel.getByLabel('工具包标识')
+  await toolkit.fill('slack')
+  await panel.getByLabel('账号标签').fill('工作 Slack')
+  await panel.getByRole('button', { name: '添加账号' }).click()
+  await expect(panel.getByRole('region', { name: '工作 Slack' }).getByText('slack', { exact: true })).toBeVisible()
+  await preview.getByRole('button', { name: 'GitHub', exact: true }).click()
+  await expect(toolkit).toHaveValue('github')
   await panel.getByLabel('账号标签').fill('工作 GitHub')
   await panel.getByRole('button', { name: '添加账号' }).click()
   const account = panel.getByRole('region', { name: '工作 GitHub' })
@@ -188,10 +177,11 @@ test('配置远程 MCP 和 Composio，通过聊天执行读写、浏览器回调
   const issue = account.getByRole('switch', { name: 'GITHUB_CREATE_AN_ISSUE' })
   await issue.click()
   await expect(issue).toBeChecked()
-  const toolkit = panel.getByLabel('工具包标识')
-  await expect(toolkit).toHaveCount(0)
-  await expect(panel.getByText(/即可解锁工具目录/u)).toBeVisible()
+  await expect(toolkit).toBeEditable()
+  await expect(panel.getByText(/解锁工具目录/u)).toHaveCount(0)
   expect(await panel.innerText()).not.toContain(sampleKey)
+  expect(await panel.locator('.drawer-content').evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
+  await expect(panel.locator('meter')).toHaveJSProperty('max', 48000)
   await page.screenshot({ path: info.outputPath('composio-connected-account.png') })
   await panel.getByRole('button', { name: '关闭', exact: true }).click()
 
@@ -207,20 +197,13 @@ test('配置远程 MCP 和 Composio，通过聊天执行读写、浏览器回调
   expect(composioCalls()).toHaveLength(1)
   await resolveBrokerApproval(page, '允许一次')
   await expect(approval).toHaveCount(0)
-  await expect(assistant).toHaveText([projectedRead, 'HTTP 403', projectedWrite, projectedRead, projectedWrite])
+  await expect(assistant.last()).toHaveText(projectedWrite)
   expect(composioCalls().map(({ path }) => path)).toEqual([
     '/api/v3.1/tools/execute/GITHUB_GET_A_REPOSITORY', '/api/v3.1/tools/execute/GITHUB_CREATE_AN_ISSUE',
   ])
   await expect(page.getByRole('list', { name: '消息' })).not.toContainText(new RegExp(canary + '|' + sampleKey, 'u'))
 
   await navigate(page, '应用')
-  await panel.getByRole('button', { name: 'Composio 应用' }).click()
-  await expect(toolkit).toBeEditable()
-  await toolkit.fill('slack')
-  await panel.getByLabel('账号标签').fill('工作 Slack')
-  await panel.getByRole('button', { name: '添加账号' }).click()
-  await expect(panel.getByRole('region', { name: '工作 Slack' }).getByText('slack', { exact: true })).toBeVisible()
-  await page.screenshot({ path: info.outputPath('composio-toolkit-unlocked.png') })
   await account.getByRole('button', { name: '断开此账号' }).click()
   await expect(account.getByText('需重连')).toBeVisible()
 

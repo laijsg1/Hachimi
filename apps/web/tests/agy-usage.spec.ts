@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test'
 import { agyUsageResponseSchema, deviceListResponseSchema } from '@hachimi/protocol'
-import { expectPairingOnly, navigate, pairInSettings, test, waitForConnected } from './fixtures/isolated-gateway.ts'
+import { expectPairingOnly, navigate, openDot, pairInSettings, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 test.use({ agyAuthState: 'signed_in', timezoneId: 'Asia/Shanghai' })
 
@@ -9,8 +9,9 @@ test('普通设备一次配对，重启后仍连接，可查看套餐用量并�
   await page.goto('/')
   await page.getByRole('button', { name: '配对连接', exact: true }).click()
   const settings = page.getByRole('dialog', { name: '通用', exact: true })
-  const card = settings.getByRole('region', { name: '套餐用量' })
-  await expect(card).toHaveCount(0)
+  const accountTab = page.getByRole('navigation').getByRole('button', { name: '账号', exact: true })
+  const card = page.getByRole('dialog', { name: '账号', exact: true }).getByRole('region', { name: '套餐用量' })
+  await expect(settings.getByRole('region', { name: '套餐用量' })).toHaveCount(0)
   await expect(settings.getByText('一次配对，长期使用。配对码仅可兑换一次，用于绑定此设备。')).toBeVisible()
   const initialRequest = Promise.withResolvers<void>()
   let failRefresh = true
@@ -28,6 +29,9 @@ test('普通设备一次配对，重启后仍连接，可查看套餐用量并�
   try {
     const { deviceId, role } = await pairInSettings(page, invitation.pairing)
     expect(role).toBe('device')
+    await settings.getByRole('combobox', { name: '主题' }).selectOption('light')
+    await expect(settings.getByRole('region', { name: 'Antigravity 登录' })).toHaveCount(0)
+    await accountTab.click()
     await expect(card.getByRole('status')).toHaveText('正在读取套餐用量…')
     await expect(card.getByRole('button', { name: '刷新' })).toBeDisabled()
     const firstReply = page.waitForResponse((response) => usageUrl(new URL(response.url())))
@@ -58,7 +62,9 @@ test('普通设备一次配对，重启后仍连接，可查看套餐用量并�
     const update = agyUsageResponseSchema.parse(await (await refreshed).json())
     expect(update.fetchedAtMs).toBeGreaterThan(first.fetchedAtMs)
     await expect(card.getByRole('alert')).toHaveCount(0)
+    await page.getByRole('navigation').getByRole('button', { name: '通用', exact: true }).click()
     await settings.getByRole('combobox', { name: '主题' }).selectOption('dark')
+    await accountTab.click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     await card.scrollIntoViewIfNeeded()
     await page.screenshot({ path: info.outputPath('usage-dark.png') })
@@ -69,6 +75,7 @@ test('普通设备一次配对，重启后仍连接，可查看套餐用量并�
     await navigate(page, '通用')
     await expectPairingOnly(settings)
     await expect(settings.getByText('此设备已长期配对，直到你取消配对或设备授权被撤销。')).toBeVisible()
+    await accountTab.click()
     await expect(card.getByText('Google AI Pro')).toBeVisible()
     const { devices } = deviceListResponseSchema.parse(await (await gateway.request('devices')).json())
     expect(devices.map(({ id }) => id)).toEqual([deviceId])
@@ -78,22 +85,28 @@ test('普通设备一次配对，重启后仍连接，可查看套餐用量并�
   }
 })
 
-test('用量接口省略套餐和重置时间时，显示默认套餐名与配额名称', async ({ page, gateway }) => {
+test('隐藏空白、无效、Unix 纪元及满额哨兵重置时间', async ({ page, gateway }, info) => {
+  const cases = [
+    ['无时间', undefined, 0.75], ['空时间', '', 0.75], ['无效时间', 'invalid', 0.75],
+    ['纪元', '1970-01-01T00:00:00Z', 1], ['纪元前', '1969-12-31T23:59:59Z', 0.75],
+    ['首日满额', '1970-01-01T12:00:00Z', 1], ['首日非满额', '1970-01-01T12:00:00Z', 0.75],
+    ['正常满额', '2026-12-01T12:00:00Z', 1],
+  ] as const
   await page.route((url) => url.pathname === '/api/agy/usage', (route) => route.fulfill({
-    json: {
-      fetchedAtMs: 1_800_000_000_000,
-      groups: [{
-        name: 'Extra Models', buckets: [{ id: 'monthly', name: 'Monthly quota', window: 'monthly', remainingFraction: 0.75 }],
-      }],
-    },
+    json: { fetchedAtMs: 1_800_000_000_000, groups: [{ name: 'Extra Models', buckets: cases.map(
+      ([name, resetTime, remainingFraction], index) => ({ id: String(index), name, resetTime, remainingFraction }),
+    ) }] },
   }))
-  const { pairing } = await gateway.createPairing({ label: '套餐用量测试' })
-  await page.goto('/')
-  await page.getByRole('button', { name: '配对连接', exact: true }).click()
-  await pairInSettings(page, pairing)
+  await openDot(page, gateway)
+  await navigate(page, '账号')
   const card = page.getByRole('region', { name: '套餐用量' })
   await expect(card.getByText('Antigravity 套餐')).toBeVisible()
-  await expect(card.getByRole('progressbar', { name: 'Monthly quota' })).toHaveAttribute('aria-valuenow', '75')
-  await expect(card.getByText('75%', { exact: true })).toBeVisible()
-  await expect(card.locator('time')).toHaveCount(0)
+  for (const [index, [name, , fraction]] of cases.entries()) {
+    const bar = page.getByRole('progressbar', { name, exact: true })
+    await expect(bar).toHaveAttribute('aria-valuenow', String(fraction * 100))
+    await expect(card.locator('.agy-usage-bucket').filter({ has: bar }).locator('time')).toHaveCount(index >= 6 ? 1 : 0)
+  }
+  await expect(card.getByText('重置于 1970年1月1日 08:00')).toHaveCount(0)
+  await card.getByRole('progressbar', { name: '纪元', exact: true }).scrollIntoViewIfNeeded()
+  await page.screenshot({ path: info.outputPath('usage-reset-time-boundaries.png') })
 })

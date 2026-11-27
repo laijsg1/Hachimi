@@ -1,9 +1,9 @@
 import { expect } from '@playwright/test'
-import { wsFrameV2Schema } from '@hachimi/protocol'
+import { cronJobSchema, primaryBootstrapSchema, wsFrameV2Schema } from '@hachimi/protocol'
 import type { WsFrameV2 } from '@hachimi/protocol'
 import { navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
-test('在自动化中创建提醒并立即在对话接收 WS 通知', async ({ page, gateway }, info) => {
+test('自动化实时显示提醒变更，对话收到 WS 定时通知', async ({ page, gateway }, info) => {
   const frames: WsFrameV2[] = []
   page.on('websocket', (socket) => {
     if (new URL(socket.url()).pathname !== '/ws') return
@@ -16,20 +16,16 @@ test('在自动化中创建提醒并立即在对话接收 WS 通知', async ({ p
   await openDot(page, gateway)
   await navigate(page, '自动化')
   const dialog = page.getByRole('dialog', { name: '自动化' })
-  await expect(dialog.getByText('还没有定时提醒')).toBeVisible()
+  await expect(dialog.getByText('还没有提醒或例程。')).toBeVisible()
   await page.screenshot({ path: info.outputPath('reminders-empty.png') })
-  await dialog.getByRole('button', { name: '新建提醒' }).click()
   const text = '核对今天的研究报告'
-  await dialog.getByLabel('提醒内容').fill(text)
-  await dialog.getByLabel('时区').fill('UTC')
+  const { session } = primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap')).json())
   const next = new Date(Date.now() + 7000)
   const expression = [next.getUTCSeconds(), next.getUTCMinutes(), next.getUTCHours(), '*', '*', '*'].join(' ')
-  await dialog.getByLabel('Cron 表达式').fill(expression)
-  const createResponse = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === '/api/reminders' && response.request().method() === 'POST')
-  await dialog.getByRole('button', { name: '创建提醒' }).click()
-  expect((await createResponse).status()).toBe(201)
-  const list = dialog.getByRole('list', { name: '提醒列表' })
+  const created = await gateway.request('reminders', { method: 'POST', body: { sessionId: session.id, message: text, expression, timeZone: 'UTC' } })
+  expect(created.status).toBe(201)
+  const job = cronJobSchema.parse(await created.json())
+  const list = dialog.getByRole('list', { name: '自动化列表' })
   await expect(list.getByText(text, { exact: true })).toBeVisible()
   await expect(list.getByText('已启用', { exact: false })).toBeVisible()
   await page.screenshot({ path: info.outputPath('reminder-created.png') })
@@ -49,11 +45,14 @@ test('在自动化中创建提醒并立即在对话接收 WS 通知', async ({ p
   await expect(reminder).toContainText(text)
 
   await navigate(page, '自动化')
-  await list.getByRole('button', { name: '暂停', exact: true }).click()
-  await expect(list.getByText('已暂停', { exact: false })).toBeVisible()
-  await list.getByRole('button', { name: '启用', exact: true }).click()
-  await expect(list.getByText('已启用', { exact: false })).toBeVisible()
-  await list.getByRole('button', { name: '删除', exact: true }).click()
-  await list.getByRole('button', { name: '确认删除' }).click()
-  await expect(dialog.getByText('还没有定时提醒')).toBeVisible()
+  const resource = 'reminders/' + job.id
+  const setEnabled = async (enabled: boolean) => {
+    expect((await gateway.request(resource, { method: 'PATCH', body: { enabled } })).ok).toBe(true)
+  }
+  await setEnabled(false)
+  await expect(list.getByText('已暂停', { exact: true })).toBeVisible()
+  await setEnabled(true)
+  await expect(list.getByText('已启用', { exact: true })).toBeVisible()
+  expect((await gateway.request(resource, { method: 'DELETE' })).status).toBe(204)
+  await expect(dialog.getByText('还没有提醒或例程。')).toBeVisible()
 })

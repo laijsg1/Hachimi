@@ -11,7 +11,6 @@ type ConnectorExecution = {
   prepare?: never
   credentials?: Credentials
   execute: (tool: string, args: unknown, signal: AbortSignal, beforeSend: BeforeConnectorSend) => Promise<{ ok: boolean; data?: unknown }>
-  verified?: (tool: ConnectorTool) => void
 }
 
 export type ConnectorRuntime = {

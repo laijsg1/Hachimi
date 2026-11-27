@@ -37,7 +37,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
   return {
     enabled: Boolean(model),
     async execute(task: TurnV2, input: { instruction: string; attachmentIds: string[]; desktop: boolean },
-      signal: AbortSignal, text: (text: string) => void, opening: () => void) {
+      signal: AbortSignal, text: (text: string) => void, dispatched: () => void) {
       if (!model) return 'failed' as const
       const intent = readIntent(input.instruction)
       let mutationAllowed = Boolean(input.instruction.trim())
@@ -68,7 +68,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
             if (intent || !dispatch.success) return { error: '派发参数或用户意图无效' }
             const result = dispatchWorker(db, task.id, task.userMessageId, callId, dispatch.data, Date.now(), input.desktop)
             if (!result) return { error: '派发参数或附件不属于此用户消息' }
-            opening()
+            dispatched()
             if (result.created) hooks.publish(result.task)
             return { workerTurnId: result.task.id }
           }
@@ -79,7 +79,6 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
           const instruction = 'instruction' in target && typeof target.instruction === 'string' ? target.instruction : undefined
           if (!intent || intent.action !== action || intent.id !== target.expectedTurnId || intent.generation !== target.expectedGeneration
             || intent.instruction !== instruction) return { error: '请在工作台确认要操作的具体任务与代次' }
-          opening()
           return hooks.cancel(target.expectedTurnId, target.expectedGeneration, instruction) ?? { error: '目标任务已变更' }
         },
       })

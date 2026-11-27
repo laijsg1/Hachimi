@@ -21,13 +21,15 @@ import { dispatchDesktop, mountDesktop } from './broker-desktop.ts'
 import { DesktopMcpRpcError } from './desktop-mcp-bridge.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { BrokerGrant } from './broker-grants.ts'
+import { dispatchWorkbench } from './broker-workbench.ts'
+import type { WorkbenchTools } from './workbench-tools.ts'
 import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import { brokerToolSchema, canonicalJson, defaultBrokerToolBudget, enforceToolBudget, freezeCall, hash, projectResult, toolDefinition } from './broker-tools.ts'
 import type { BrokerTool, RegisteredTool } from './broker-tools.ts'
 import { projectDottedFields, projectFields } from './broker-projection.ts'
 import { withRedactor } from './connector-redaction.ts'
-import type { ConnectorRuntime, ConnectorTool } from './connector-runtime.ts'
+import type { ConnectorRuntime } from './connector-runtime.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
 import type { TurnProgress } from './turn-progress.ts'
@@ -56,10 +58,12 @@ export async function createMcpBroker(ctx: BrokerOptions) {
   const toolBudget = ctx.toolBudget ?? defaultBrokerToolBudget
   if (!Number.isSafeInteger(toolBudget) || toolBudget <= 0 || toolBudget > defaultBrokerToolBudget) throw new Error('broker_tool_budget_invalid')
   const connectors = new Map<string, ConnectorRuntime>()
+  let workbenchTools: WorkbenchTools | undefined
   const catalog = new Map<string, Map<string, RegisteredTool>>()
   const grants = createBrokerGrants((binding, task) => {
     if (task.runEpoch !== ctx.runEpoch || binding.turnId !== task.id || binding.runEpoch !== task.runEpoch || binding.executionGeneration !== task.generation
       || !brokerTurnIsLive(db, task)) return false
+    if ('tools' in binding) return task.source === 'worker'
     if ('leaseCheck' in binding) return task.source === 'worker' && binding.leaseCheck()
     const account = getBrokerAccount(db, binding.connectedAccountId)
     return account?.status === 'connected' && account.connection_id === binding.connectionId
@@ -175,7 +179,6 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       if (!execution.ok || !connector) return result(outcome)
       const projected = withRedactor(vault, (redact) => prepared ? projectDottedFields(prepared.outputFields, execution.data, redact)
         : projectFields(fields ?? {}, execution.data, redact))
-      if (connector.execute) connector.verified?.(tool as ConnectorTool)
       return { content: [{ type: 'text', text: JSON.stringify(projected) }], structuredContent: projected, isError: false }
     } catch {
       if (dispatched) return result('interrupted_unknown')
@@ -214,6 +217,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     }
     if (grant.phase === 'ready' && id === undefined && method.startsWith('notifications/')) return
     if (grant.phase !== 'ready' || id === undefined) throw new BrokerError(400, 'broker_session_not_ready')
+    if ('tools' in grant.binding) return dispatchWorkbench(grant, grant.binding, message, grants.valid, permissions)
     if ('leaseCheck' in grant.binding) return dispatchDesktop(grant, grant.binding, message, grants.valid)
     if (method === 'tools/list') {
       const tools = catalog.get(grant.binding.connectedAccountId)
@@ -247,6 +251,17 @@ export async function createMcpBroker(ctx: BrokerOptions) {
 
   return {
     url: listener.url,
+    setWorkbenchTools(tools: WorkbenchTools) { workbenchTools = tools },
+    mountWorkbench(task: TurnV2, progress: TurnProgress, signal: AbortSignal) {
+      if (!workbenchTools || task.source !== 'worker') return
+      const grant = grants.issue({
+        turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, tools: workbenchTools,
+      }, task, progress, signal)
+      const server = { type: 'http', name: 'workbench', url: listener.url,
+        headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
+      } satisfies McpServer
+      return { server, revoke: grant.revoke }
+    },
     validateConnectorBudget(tools: RegisteredTool[]) { return enforceToolBudget(tools, toolBudget) },
     publishConnector(connector: ConnectorRuntime) {
       const { id, label, connectionId, endpoint, tools } = connector

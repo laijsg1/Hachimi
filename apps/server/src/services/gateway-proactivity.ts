@@ -33,14 +33,16 @@ export function gatewayProactivity(ctx: Context) {
   const reminders = createCronService(db, ({ runId, message }) => {
     events.persistent({ type: 'scheduled_reminder', runId, message })
     updateSession(message.sessionId)
-  })
+  }, Date.now, () => events.persistent({ type: 'reminder.updated' }))
   const routines = routineService(db, sessionId, ctx.runEpoch, events, primary)
+  const heartbeatApi = createHeartbeatService(db, workspace, heartbeatOptions, ctx.resetHeartbeat, heartbeatChanged, () => heartbeat?.start())
   const heartbeat = heartbeatOptions && createHeartbeat(heartbeatOptions, {
     readState: () => readHeartbeatState(db),
     saveState(state) {
       saveHeartbeatState(db, state)
       heartbeatChanged()
     },
+    readTasks: heartbeatApi.tasks,
     userEnabled: () => readHeartbeatPreference(db),
     target: () => sessionId,
     defer: primary.deferHeartbeat,
@@ -66,7 +68,6 @@ export function gatewayProactivity(ctx: Context) {
       updateSession(sessionId)
     },
   })
-  const heartbeatApi = createHeartbeatService(db, workspace, heartbeatOptions, ctx.resetHeartbeat, heartbeatChanged, () => heartbeat?.start())
   routines.start()
   if (ctx.remindersEnabled) reminders.start()
   heartbeat?.start()

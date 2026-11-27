@@ -49,3 +49,12 @@ export function readHeartbeatPreference(db: DatabaseSync) {
 export function saveHeartbeatPreference(db: DatabaseSync, enabled: boolean) {
   saveState(db, preferenceKey, String(enabled))
 }
+
+export function readHeartbeatTasks(db: DatabaseSync) {
+  const value = readState(db, 'heartbeat.tasks')
+  if (typeof value === 'string') return z.array(z.string()).parse(JSON.parse(value))
+}
+
+export function saveHeartbeatTasks(db: DatabaseSync, tasks: string[]) {
+  saveState(db, 'heartbeat.tasks', JSON.stringify(tasks))
+}

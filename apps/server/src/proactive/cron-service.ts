@@ -21,7 +21,7 @@ function scheduledNext(job: { expression: string; timeZone: string }, now: numbe
 }
 
 export function createCronService(db: ReturnType<typeof openDatabase>,
-  publish: (run: NonNullable<ReturnType<typeof recordCronRun>>) => void, clock = Date.now,
+  publish: (run: NonNullable<ReturnType<typeof recordCronRun>>) => void, clock = Date.now, changed = () => {},
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let running = false
@@ -57,6 +57,7 @@ export function createCronService(db: ReturnType<typeof openDatabase>,
     if (!getSession(db, input.sessionId)) return { result: 'missing' } as const
     const job = { ...input, nextRunAtMs: input.enabled ? next : null }
     saveCronJob(db, job)
+    changed()
     arm()
     return { result: 'saved', job } as const
   }
@@ -87,6 +88,7 @@ export function createCronService(db: ReturnType<typeof openDatabase>,
     },
     delete(id: string) {
       const removed = deleteCronJob(db, id, clock())
+      if (removed) changed()
       arm()
       return removed
     },

@@ -3,13 +3,12 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Attachment, PrimaryMessageRequest, TurnV2, UploadedAttachment } from '@hachimi/protocol'
 import { attachmentIdsForMessage, bindAttachments, unboundUploads } from './attachments.ts'
 import { transaction } from './database.ts'
+import { openingText } from './opening-text.ts'
 import { appendOpening, findTask, insertTask, storeTurnInput, terminalTask } from './primary-tasks.ts'
 import { messageV2From } from './rows.ts'
 import { insertTimelineMessage } from './sessions.ts'
 import { memoryRevision } from './workbench-state.ts'
 
-export const admissionReceipt = '已收到，任务已入队。'
-export const routerReceipt = '已收到。'
 export type DispatchInput = { dispatchKey: string; title: string; instruction: string; attachmentIds?: string[] }
 
 export function attachmentLink({ id, name, mediaType, url }: UploadedAttachment): Attachment {
@@ -97,21 +96,13 @@ export function admitPrimaryMessage(db: DatabaseSync, sessionId: string, request
     bindAttachments(db, attachmentIds, sessionId, messageId, turnId, now)
     storeTurnInput(db, parent, text, attachmentIds, options.desktop)
 
-    const useDeterministic = deterministic || !text.trim()
-    if (!useDeterministic) {
-      const waiting = db.prepare(`
-        SELECT 1 FROM turns WHERE session_id = ? AND id <> ? AND source = 'router'
-          AND execution_status IN ('queued','running','cancelling') LIMIT 1
-      `).get(sessionId, turnId)
-      const receipt = waiting ? appendOpening(db, parent, routerReceipt, now) : undefined
-      return { result: 'created', message, turn: parent, receipt } as const
-    }
+    const receipt = appendOpening(db, parent, openingText({ instruction: text, attachmentIds, desktop: options.desktop }), now)
+    if (!deterministic && text.trim()) return { result: 'created', message, turn: parent, receipt } as const
 
     const worker = dispatch(db, parent, messageId, 'direct', {
       dispatchKey: 'direct', title: '后台任务', instruction: text, attachmentIds,
     }, now, options.desktop)
     if (!worker) throw new Error('无法入队')
-    const receipt = appendOpening(db, parent, admissionReceipt, now)
     db.prepare("UPDATE turns SET execution_status = 'running' WHERE id = ?").run(parent.id)
     const completed = terminalTask(db, parent, 'completed', now, null)
     if (!completed) throw new Error('无法提交收件回执')

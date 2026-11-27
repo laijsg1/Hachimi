@@ -388,34 +388,22 @@ test('07：关闭最后一个客户端后照常触发，暂停错过下个槽位
   await openDot(page, gateway)
   await navigate(page, '自动化')
   const automation = dialog(page, '自动化')
-  await automation.getByRole('tab', { name: '自动化例程' }).click()
-  await automation.getByRole('button', { name: '新建例程' }).click()
-  const routineForm = automation.getByRole('form', { name: '新建例程' })
-  await routineForm.getByLabel('例程名称').fill('无客户端巡检')
-  await routineForm.getByLabel('执行指令').fill('汇总定时巡检')
-  await routineForm.getByLabel('IANA 时区').fill('UTC')
   const firstSlot = Math.floor(Date.now() / 1000) * 1000 + 8000
   const secondSlot = firstSlot + 8000
   const expression = [firstSlot, secondSlot].map((slot) => new Date(slot).getUTCSeconds()).join(',') + ' * * * * *'
-  const previewed = page.waitForResponse((response) => response.ok() && new URL(response.url()).pathname === '/api/routines/preview'
-    && response.request().postDataJSON().expression === expression)
-  await routineForm.getByLabel('Cron 表达式').fill(expression)
-  const preview = routinePreviewResponseSchema.parse(await (await previewed).json())
+  const plan = { expression, timeZone: 'UTC' }
+  const previewed = await gateway.request('routines/preview', { method: 'POST', body: plan })
+  const preview = routinePreviewResponseSchema.parse(await previewed.json())
   expect(preview.nextRuns.slice(0, 2)).toEqual([firstSlot, secondSlot])
-  const previewRow = routineForm.getByRole('region', { name: '未来 3 次预览' }).locator('time').first()
-  await expect(previewRow).toHaveAttribute('datetime', new Date(firstSlot).toISOString())
-  const previewTime = await previewRow.innerText()
-  await routineForm.getByRole('button', { name: '创建例程' }).click()
-  await expect(automation.getByRole('heading', { name: '无客户端巡检' })).toBeVisible()
-  await automation.getByRole('tab', { name: '定时提醒' }).click()
-  await automation.getByRole('button', { name: '新建提醒' }).click()
-  const reminder = automation.getByRole('form', { name: '新建提醒' })
-  await reminder.getByLabel('提醒内容').fill('无客户端提醒')
-  await reminder.getByLabel('Cron 表达式').fill(expression)
-  await reminder.getByLabel('时区', { exact: true }).fill('UTC')
-  const created = responseFor(page, 'reminders', 'POST')
-  await reminder.getByRole('button', { name: '创建提醒' }).click()
-  expect(cronJobSchema.parse(await (await created).json()).nextRunAtMs).toBe(firstSlot)
+  const createdRoutine = await gateway.request('routines', { method: 'POST', body: { ...plan, name: '无客户端巡检', prompt: '汇总定时巡检' } })
+  expect(createdRoutine.status).toBe(201)
+  const { session } = await state(gateway)
+  const createdReminder = await gateway.request('reminders', { method: 'POST', body: { ...plan, sessionId: session.id, message: '无客户端提醒' } })
+  expect(createdReminder.status).toBe(201)
+  expect(cronJobSchema.parse(await createdReminder.json()).nextRunAtMs).toBe(firstSlot)
+  const list = automation.getByRole('list', { name: '自动化列表' })
+  await expect(list.getByRole('heading', { name: '无客户端巡检' })).toBeVisible()
+  await expect(list.getByRole('heading', { name: '无客户端提醒' })).toBeVisible()
   closing = true
   await Promise.all([(await socket).waitForEvent('close', { timeout: 5000 }), wire!.close({ code: 1001 })])
   await page.close()
@@ -440,14 +428,18 @@ test('07：关闭最后一个客户端后照常触发，暂停错过下个槽位
   await expect(assistantBubble(restored).getByText('定时巡检汇总已完成', { exact: true })).toHaveCount(1)
   await navigate(restored, '自动化')
   const settings = dialog(restored, '自动化')
-  const pause = () => settings.getByRole('button', { name: '暂停', exact: true }).click()
-  await pause()
-  await settings.getByRole('tab', { name: '自动化例程' }).click()
+  const targets = ['reminders/' + (await reminders())[0]!.id, 'routines/' + (await routines())[0]!.id]
+  const setEnabled = async (enabled: boolean) => {
+    for (const path of targets) expect((await gateway.request(path, { method: 'PATCH', body: { enabled } })).ok).toBe(true)
+  }
+  await setEnabled(false)
+  await expect(settings.getByText('已暂停', { exact: true })).toHaveCount(2)
+  await settings.getByText('最近运行', { exact: true }).click()
   const recorded = settings.getByRole('list', { name: '运行记录' }).getByRole('listitem')
   await expect(recorded).toHaveCount(1)
+  const previewTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'UTC', dateStyle: 'medium', timeStyle: 'medium' }).format(firstSlot)
   await expect(recorded).toContainText('定时 · ' + previewTime)
   await expect(recorded).toContainText('已完成')
-  await pause()
   await expect.poll(async () => [...await reminders(), ...await routines()].map(({ nextRunAtMs }) => nextRunAtMs))
     .toEqual([null, null])
   await restored.screenshot({ path: info.outputPath('07-paused-after-offline-run.png') })
@@ -458,9 +450,7 @@ test('07：关闭最后一个客户端后照常触发，暂停错过下个槽位
     reminders: (await notices()).length,
   }), { timeout: 10_000, intervals: [250] }).toEqual({ slotPassed: true, runs: 1, reminders: 1 })
 
-  await settings.getByRole('button', { name: '恢复', exact: true }).click()
-  await settings.getByRole('tab', { name: '定时提醒' }).click()
-  await settings.getByRole('button', { name: '启用', exact: true }).click()
+  await setEnabled(true)
   await expect.poll(async () => [...await reminders(), ...await routines()].map(({ enabled, nextRunAtMs }) => ({
     enabled, scheduled: nextRunAtMs !== null && nextRunAtMs > Date.now(),
   }))).toEqual([{ enabled: true, scheduled: true }, { enabled: true, scheduled: true }])

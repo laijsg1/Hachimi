@@ -7,7 +7,7 @@ import { getAppSetting, listAppRecords, saveAppRecord, saveAppSetting } from '..
 import type { OauthTransaction } from '../db/oauth-transactions.ts'
 import type { ConnectorContext } from './apps-context.ts'
 import { BrokerError } from './broker-http.ts'
-import { createComposioClient, firstToolkit, trialRead, trialWrite } from './composio-client.ts'
+import { createComposioClient, firstToolkit } from './composio-client.ts'
 import { connectorCredentialSchema } from './connector-credentials.ts'
 import { withRedactor } from './connector-redaction.ts'
 import { brokerDefinition, changeGrants, storedToolSchema, syncConnectorTools, toolView } from './connector-tools.ts'
@@ -80,21 +80,6 @@ export function createComposioApps(ctx: ConnectorContext, base?: string) {
       tools: tools.map((tool) => toolView(connected ? tool : { ...tool, granted: false })) }
   }
 
-  function verify(id: string, key: Project, name: string, access: 'read' | 'write' | 'vault') {
-    const current = activeProject()
-    if (!current || current.unlocked || current.credential.recordId !== key.credential.recordId) return
-    const account = get(id)
-    const step = name === trialRead && access === 'read' ? 'read' : name === trialWrite && access === 'write' ? 'write' : undefined
-    if (!step || account.toolkit !== firstToolkit || account.verification.includes(step)) return
-    const verification: Account['verification'] = [...account.verification, step]
-    store({ ...account, verification })
-    if (verification.length === 2) {
-      const unlocked = { ...current, unlocked: true }
-      saveAppSetting(db, keySetting, unlocked)
-      project = unlocked
-    }
-  }
-
   function publish(account: Account) {
     const key = activeProject()
     const { connectedAccountId, id, label, tools } = account
@@ -106,7 +91,6 @@ export function createComposioApps(ctx: ConnectorContext, base?: string) {
       credentials: () => headers(key),
       tools: granted.map((tool) => ({ ...brokerDefinition(tool), outputFields: tool.outputFields })),
       execute: (name, args, signal, beforeSend) => client.execute(name, connectedAccountId, id, versions.get(name)!, args, signal, beforeSend),
-      verified: (tool) => verify(id, key, tool.name, tool.access),
     })
   }
 
@@ -136,7 +120,7 @@ export function createComposioApps(ctx: ConnectorContext, base?: string) {
     list() {
       vault.assertReady()
       const current = activeProject()
-      return { configured: Boolean(current), keyLast4Hint: current?.last4, catalogUnlocked: current?.unlocked ?? false,
+      return { configured: Boolean(current), keyLast4Hint: current?.last4, catalogUnlocked: Boolean(current),
         firstToolkit, accounts: [...accounts.values()].map((account) => view(account, current)), budget: registry.budget() }
     },
     setKey(key: string) {
@@ -144,7 +128,7 @@ export function createComposioApps(ctx: ConnectorContext, base?: string) {
       if (!composioKeySchema.safeParse({ key }).success) throw new BrokerError(400, 'apps_composio_key_invalid')
       const prior = project
       const credential = credentials.write(keySetting, client.issuer, key)
-      const current = { credential, last4: key.slice(-4), unlocked: false, epoch: vaultState(db).epoch }
+      const current = { credential, last4: key.slice(-4), unlocked: true, epoch: vaultState(db).epoch }
       saveAppSetting(db, keySetting, current)
       project = current
       resetAccounts()
@@ -159,10 +143,7 @@ export function createComposioApps(ctx: ConnectorContext, base?: string) {
       if (vault.status().status === 'ready') credentials.remove(prior.credential)
     },
     create(input: ComposioAccountCreate) {
-      const current = requireProject()
-      if (!current.unlocked && (input.toolkit !== firstToolkit || [...accounts.values()].some(({ status }) => status !== 'reconnect_required'))) {
-        throw new BrokerError(409, 'apps_composio_trial_required')
-      }
+      requireProject()
       if (accounts.size >= 64) throw new BrokerError(422, 'apps_composio_accounts_limit')
       const label = withRedactor(vault, (redact) => redact(input.label).slice(0, 160))
       if (withRedactor(vault, (redact) => redact(input.toolkit)) !== input.toolkit) throw new BrokerError(400, 'apps_composio_toolkit_invalid')
@@ -172,7 +153,6 @@ export function createComposioApps(ctx: ConnectorContext, base?: string) {
       const key = requireProject()
       const account = get(id)
       if (ready(account, key)) throw new BrokerError(409, 'apps_composio_already_connected')
-      if (!key.unlocked && account.toolkit !== firstToolkit) throw new BrokerError(409, 'apps_composio_trial_required')
       const pending = oauth.start({ kind: 'composio', targetId: id, issuer: client.issuer, resource: account.toolkit })
       const callback = new URL(pending.redirectUri)
       callback.searchParams.set('state', pending.state)
@@ -220,7 +200,7 @@ export function createComposioApps(ctx: ConnectorContext, base?: string) {
       const key = requireProject()
       const account = get(id)
       if (!ready(account, key)) throw new BrokerError(409, 'apps_composio_connect_required')
-      const values = await client.tools(account.toolkit, key.unlocked, () => {
+      const values = await client.tools(account.toolkit, () => {
         check(account, key)
         return headers(key)
       })
@@ -233,10 +213,6 @@ export function createComposioApps(ctx: ConnectorContext, base?: string) {
       const key = requireProject()
       const account = get(id)
       if (!ready(account, key)) throw new BrokerError(409, 'apps_composio_connect_required')
-      if (!key.unlocked && input.tools.some(({ name, granted, access }) => granted &&
-        (account.toolkit !== firstToolkit || (name !== trialRead && name !== trialWrite) || (name === trialRead && access === 'write')))) {
-        throw new BrokerError(409, 'apps_composio_trial_required')
-      }
       const tools = changeGrants(account.tools, input)
       registry.budget({ id, tools })
       return save({ ...account, tools, revision: account.revision + 1 })

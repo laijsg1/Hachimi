@@ -267,6 +267,7 @@ it('persists user preference with ops precedence and rejects circuit-breaker byp
 it.each([
   { type: 'routine.updated', routineId: 'routine' },
   { type: 'heartbeat.updated' },
+  { type: 'reminder.updated' },
 ])('keeps $type out of the v1 projection', (event) => {
   const frame = wsFrameV2Schema.parse({ version: 2, kind: 'persistent', ...event })
   expect(projectFrameV1(frame)).toBeUndefined()

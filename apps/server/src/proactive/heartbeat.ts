@@ -7,6 +7,7 @@ export type HeartbeatOptions = { workspace: string; intervalMs: number; activeHo
 
 type Dependencies = {
   readState: () => HeartbeatState | undefined
+  readTasks?: () => Promise<string>
   userEnabled?: () => boolean
   saveState: (state: HeartbeatState) => void
   target: () => string | undefined
@@ -32,6 +33,12 @@ export function createHeartbeat(options: HeartbeatOptions, deps: Dependencies, c
 
   const userEnabled = () => deps.userEnabled?.() ?? true
 
+  async function readTasks() {
+    if (deps.readTasks) return deps.readTasks()
+    const file = await readWorkspaceFile(options.workspace, null, 'HEARTBEAT.md', 32_768)
+    return activeHeartbeatTasks(file?.toString('utf8') ?? '')
+  }
+
   async function check() {
     const now = clock()
     const state = stateAt(now)
@@ -40,9 +47,7 @@ export function createHeartbeat(options: HeartbeatOptions, deps: Dependencies, c
       deps.saveState({ ...state, lastCheck })
     }
     if (!duringActiveHours(now, options.activeHours)) return save('quiet_hours')
-    const file = await readWorkspaceFile(options.workspace, null, 'HEARTBEAT.md', 32_768)
-    const tasks = activeHeartbeatTasks(file?.toString('utf8') ?? '')
-    if (!tasks) return save('no_tasks')
+    if (!await readTasks()) return save('no_tasks')
     const target = deps.target()
     if (!target) return save('no_session')
     await deps.defer(target, async (target) => {
@@ -51,6 +56,9 @@ export function createHeartbeat(options: HeartbeatOptions, deps: Dependencies, c
       Object.assign(state, stateAt(admittedAt))
       if (state.paused || !userEnabled()) return
       if (!duringActiveHours(admittedAt, options.activeHours)) return save('quiet_hours')
+      const tasks = await readTasks()
+      if (stopped.signal.aborted || !userEnabled()) return
+      if (!tasks) return save('no_tasks')
       if (state.calls + 2 > options.dailyLimit) return save('daily_limit')
       const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(90_000)])
       async function run(prompt: string) {

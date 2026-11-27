@@ -83,18 +83,17 @@ export function createComposioClient(outbound: OutboundHttp, base = 'https://bac
       const response = await request('v3/connected_accounts/' + id, { method: 'DELETE', beforeSend })
       if ((response.status < 200 || response.status >= 300) && response.status !== 404) throw failed()
     },
-    async tools(toolkit: string, unlocked: boolean, beforeSend: OutboundRequest['beforeSend']) {
+    async tools(toolkit: string, beforeSend: OutboundRequest['beforeSend']) {
       const tools: unknown[] = []
       const seen = new Set<string>()
       const query = new URLSearchParams({ toolkit_slug: toolkit, toolkit_versions: 'latest', limit: '100' })
-      if (!unlocked) query.set('tool_slugs', [trialRead, trialWrite].join(','))
       do {
         const result = checked(page, await json('v3.1/tools?' + query, { beforeSend }))
         for (const item of result.items) {
           const parsed = catalogTool.safeParse(item)
           if (!parsed.success) continue
           const tool = parsed.data
-          if (tool.toolkit.slug !== toolkit || (!unlocked && tool.slug !== trialRead && tool.slug !== trialWrite)) continue
+          if (tool.toolkit.slug !== toolkit) continue
           tools.push({ name: tool.slug, description: tool.description ?? tool.slug, inputSchema: toolSchema(tool.input_parameters),
             outputSchema: toolSchema(tool.output_parameters ?? {}), annotations: { readOnlyHint: readActions.has(tool.slug) },
             version: tool.version ?? 'latest' })

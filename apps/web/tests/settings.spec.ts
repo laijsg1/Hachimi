@@ -101,7 +101,7 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
   await expect(sections).toHaveCSS('background-color', mobile ? 'rgb(34, 34, 38)' : 'rgb(22, 22, 25)')
 
   const originalDialog = await dialog.elementHandle()
-  for (const section of ['自动化', '应用', '保险库', '记忆', '通用']) {
+  for (const section of ['账号', '自动化', '应用', '保险库', '记忆', '通用']) {
     const entry = sections.getByRole('button', { name: section, exact: true })
     await entry.click()
     await expect(entry).toHaveAttribute('aria-current', 'page')

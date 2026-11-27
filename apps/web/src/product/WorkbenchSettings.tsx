@@ -1,7 +1,8 @@
-import { AlarmClock, Brain, Grid2X2, LockKeyhole, Settings2 } from 'lucide-react'
+import { AlarmClock, Brain, Grid2X2, LockKeyhole, Settings2, UserRound } from 'lucide-react'
 import { Drawer } from '../framework/components/Drawer.tsx'
 import type { useAgyAuth } from '../framework/sync/use-agy-auth.ts'
 import { useConversation } from '../framework/sync/use-conversation.ts'
+import { AccountCenter } from './AccountCenter.tsx'
 import { AppsCenter } from './AppsCenter.tsx'
 import { AutomationCenter } from './AutomationCenter.tsx'
 import { ConnectionSettings } from './ConnectionSettings.tsx'
@@ -9,7 +10,8 @@ import { MemoryCenter } from './MemoryCenter.tsx'
 import { VaultCenter } from './VaultCenter.tsx'
 
 const workbenchSections = [
-  { id: 'settings', title: '通用', Icon: Settings2 },
+  { id: 'settings', title: '通用', Icon: Settings2, UserRound },
+  { id: 'account', title: '账号', Icon: UserRound },
   { id: 'automation', title: '自动化', Icon: AlarmClock },
   { id: 'apps', title: '应用', Icon: Grid2X2 },
   { id: 'vault', title: '保险库', Icon: LockKeyhole },
@@ -24,7 +26,7 @@ export function WorkbenchSettings({ section, agyAuth, onSelect, onClose }: {
   onSelect: (section: WorkbenchSection) => void
   onClose: () => void
 }) {
-  const { preferences, status, session, capabilities, routinesRevision, heartbeatRevision, appsRevision } = useConversation()
+  const { preferences, status, capabilities, remindersRevision, routinesRevision, heartbeatRevision, appsRevision } = useConversation()
   const connected = status === 'connected'
   const title = workbenchSections.find(({ id }) => id === section)?.title
   const navigation = (
@@ -40,8 +42,9 @@ export function WorkbenchSettings({ section, agyAuth, onSelect, onClose }: {
 
   return (
     <Drawer title={title ?? '通用'} side="center" sidebar={navigation} contentKey={section} onClose={onClose}>
-      {section === 'settings' && <ConnectionSettings agyAuth={agyAuth} />}
-      {section === 'automation' && <AutomationCenter connection={preferences} connected={connected} sessionId={session?.id ?? null}
+      {section === 'settings' && <ConnectionSettings />}
+      {section === 'account' && <AccountCenter agyAuth={agyAuth} />}
+      {section === 'automation' && <AutomationCenter connection={preferences} connected={connected} remindersRevision={remindersRevision}
         routinesRevision={routinesRevision} heartbeatRevision={heartbeatRevision} />}
       {section === 'apps' && <AppsCenter connection={preferences} connected={connected} revision={appsRevision} />}
       {section === 'vault' && <VaultCenter connection={preferences} connected={connected} />}

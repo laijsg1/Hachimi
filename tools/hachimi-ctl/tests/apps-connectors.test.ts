@@ -167,7 +167,7 @@ it('executes projected MCP reads and approved writes exactly once, with zero can
   }
 }, 30_000)
 
-it('unlocks the first Composio toolkit only after a direct read and one approved write, pinning and independently revoking accounts', async () => {
+it('opens the Composio catalog on key setup and pins accounts through approved writes and independent revocation', async () => {
   await start({ steps: [], variants: [
     { channel: 'worker', startsWith: 'trial', steps: [call(trialRead, projectedRead), call(trialWrite, projectedWrite, { repository: 'test' })] },
     { channel: 'worker', startsWith: 'after disconnect', steps: [call(trialRead, 'mcp_tool_unavailable')] },
@@ -191,7 +191,7 @@ it('unlocks the first Composio toolkit only after a direct read and one approved
   const permission = await pending()
   expect(permission.targetSummary).toContain('工作 GitHub')
   expect(executed()).toHaveLength(1)
-  expect(composioAppsSchema.parse(await json('apps/composio', 'GET')).catalogUnlocked).toBe(false)
+  expect(composioAppsSchema.parse(await json('apps/composio', 'GET')).catalogUnlocked).toBe(true)
   expect((await fixture.api('permissions/' + permission.id + '/resolve', 'POST', allow)).status).toBe(200)
   await completed(turn.id)
   expect(executed().map(({ body }) => JSON.parse(body).connected_account_id)).toEqual(['ca_fixture_1', 'ca_fixture_1'])

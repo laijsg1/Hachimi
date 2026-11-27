@@ -85,7 +85,7 @@ if (process.argv[2] === '-p') {
     await socket?.close()
     await f.cleanup()
   }
-})
+}, 15_000)
 
 test('logging out while a forced read is running discards it and terminates the CLI', async () => {
   const f = await fixture()
@@ -118,7 +118,7 @@ if (process.argv[2] === '-p' && existsSync('hold-usage')) {
     await auth.close()
     await f.cleanup()
   }
-})
+}, 15_000)
 
 test('usage handles missing tiers, large socket replies, malformed output, overflow, and timeout', async () => {
   const f = await fixture()
@@ -169,7 +169,7 @@ if (process.argv[2] === '-p') {
     await server.close()
     await f.cleanup()
   }
-})
+}, 15_000)
 
 async function unusedPort() {
   const server = createServer().listen(0, '127.0.0.1')

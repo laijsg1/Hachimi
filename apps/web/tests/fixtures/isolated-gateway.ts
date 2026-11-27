@@ -19,6 +19,7 @@ type GatewayOptions = {
   desktopEnabled: boolean
   desktopBrowser: boolean
   workerSlots: number
+  progressIntervalMs?: number
   heartbeat?: IsolatedServerOptions['heartbeat']
   localMode: boolean
   allowLan: boolean
@@ -82,9 +83,9 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
   }
 
   function start(port?: number) {
-    const { localMode, workerSlots, heartbeat, agyAuthState, agyAuthModes, agyAuthDir } = options
+    const { localMode, workerSlots, progressIntervalMs, heartbeat, agyAuthState, agyAuthModes, agyAuthDir } = options
     return startIsolatedServer(isolation, 'http://127.0.0.1:9000', {
-      port, vncPort: screen?.port, desktopMcpUrl: browserMcp?.url, workerSlots, heartbeat,
+      port, vncPort: screen?.port, desktopMcpUrl: browserMcp?.url, workerSlots, progressIntervalMs, heartbeat,
       fakeAgy: { scenarioPath, dumpPath }, localMode, allowLan, ops,
       auth: agyAuthState || agyAuthModes || agyAuthDir ? {
         directory: agyAuthDir ?? join(isolation.root, 'agy-auth'), state: agyAuthState, modes: agyAuthModes,
@@ -193,14 +194,15 @@ export const test = base.extend<GatewayOptions & { gateway: Gateway }>({
   desktopEnabled: [false, { option: true }],
   desktopBrowser: [false, { option: true }],
   workerSlots: [1, { option: true }],
+  progressIntervalMs: [undefined, { option: true }],
   heartbeat: [undefined, { option: true }],
   localMode: [false, { option: true }],
   allowLan: [false, { option: true }],
   agyAuthState: [undefined, { option: true }],
   agyAuthModes: [undefined, { option: true }],
   agyAuthDir: [undefined, { option: true }],
-  gateway: async ({ scenario, desktopEnabled, desktopBrowser, workerSlots, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info) => {
-    await withIsolatedGateway({ scenario, desktopEnabled, desktopBrowser, workerSlots, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info)
+  gateway: async ({ scenario, desktopEnabled, desktopBrowser, workerSlots, progressIntervalMs, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info) => {
+    await withIsolatedGateway({ scenario, desktopEnabled, desktopBrowser, workerSlots, progressIntervalMs, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info)
   },
 })
 

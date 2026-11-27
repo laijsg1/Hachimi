@@ -36,7 +36,7 @@ function Workbench({ view, drawer, setDrawer }: {
 }) {
   const { desktop, height } = useAppViewport()
   const {
-    preferences, status, capabilities, activeTasks, activeTasksTotal, dots, replyPreviews, receipts, permissions,
+    preferences, status, capabilities, activeTasks, activeTasksTotal, dots, replyPreviews, permissions,
     messages, oldestLoadedSeq, viewingHistory, paging, gatewayVersion, primaryRoute, config, error, submitting,
     authRevoked, isDesktop, runtimeMode,
   } = view
@@ -62,7 +62,7 @@ function Workbench({ view, drawer, setDrawer }: {
     : agyLoginNeeded && !desktopEnabled ? '登录 Antigravity' : null
 
   function openLogin() {
-    openSettings()
+    setDrawer('account')
     if (!agyStatus?.modes.length || agyStatus.busy) return
     void agyAuth.startLogin(agyStatus.modes.includes('browser') ? 'browser' : 'code')
   }
@@ -99,7 +99,7 @@ function Workbench({ view, drawer, setDrawer }: {
               : <span className="dot-connection size-1.5 rounded-full" data-status={status} aria-hidden="true" />}
           </Button>
           <div className="header-tools">
-            {connectionCta && <button type="button" className="header-connect" onClick={openSettings}>{connectionCta}</button>}
+            {connectionCta && <button type="button" className="header-connect" onClick={agyLoginNeeded ? () => setDrawer('account') : openSettings}>{connectionCta}</button>}
             {desktopEnabled && (
               <Button type="button" variant="ghost" className="header-desktop" title="云电脑"
                 aria-label="云电脑" aria-expanded={screen.opened} disabled={screen.busy} onClick={screen.toggle}>
@@ -111,20 +111,15 @@ function Workbench({ view, drawer, setDrawer }: {
         {activeTasks.length > 0 &&
           <ActiveTasks tasks={activeTasks} total={activeTasksTotal} connected={connected} dots={dots} titles={titles}
             messages={messageIndex} onAction={taskAction} />}
-        {messages.length || permissions.length || receipts.length ? (
+        {messages.length || permissions.length ? (
           <DotThread messages={messages} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
             viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking}>
-            {(permissions.length > 0 || receipts.some(({ status }) => status === 'dispatched_unknown')) && (
+            {permissions.length > 0 && (
               <div className="mt-5 space-y-3">
                 {permissions.map((permission) => (
                   <PermissionCard key={permission.id} title={titles.get(permission.turnId) ?? '任务 ' + permission.turnId.slice(0, 8)}
                     permission={permission} connected={connected}
                     onResolve={async (decision) => { await conversationActions.resolve(permission.id, decision) }} />
-                ))}
-                {receipts.filter(({ status }) => status === 'dispatched_unknown').map((receipt) => (
-                  <p key={receipt.id} className="dot-notice px-4 py-2 text-sm">
-                    外部操作结果待核对 · {receipt.targetSummary ?? titles.get(receipt.turnId) ?? '任务 ' + receipt.turnId.slice(0, 8)}
-                  </p>
                 ))}
               </div>
             )}

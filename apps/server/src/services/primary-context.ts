@@ -15,7 +15,7 @@ function section(text: string, name: string): ContentBlock {
 }
 
 export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspace: string, attachments: AttachmentStore, task: TurnV2,
-  input: ReturnType<typeof readTurnInput>, scopedReport: boolean) {
+  input: ReturnType<typeof readTurnInput>, scopedReport: boolean, managementAllowed = false) {
   const { checkpoint, history, memory, parentInput } = readTaskContext(db, task)
   const files = await Promise.all(input.attachmentIds.map((id) => attachments.read(id)))
   const agents = await readCustomContext(workspace, 'agents')
@@ -27,6 +27,11 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
       ? '报告保存到当前工作目录，使用 [报告](reports/' + task.id + '/文件名.md) 引用。'
       : '报告保存到工作区 reports/ 下，使用 [报告](reports/文件名.md) 引用。'), 'reports'),
   ]
+  if (managementAllowed) blocks.push(section(
+    '用户要求管理提醒、例程、Heartbeat 或自定义 HTTPS MCP 时，使用 workbench 对应工具。'
+    + '先读取现有配置以定位更新目标。变更需要用户在工作台确认，工具成功后才告知用户已完成。'
+    + '请勿要求用户在聊天中粘贴密钥或 Authorization 请求头。', 'workbench',
+  ))
   if (input.desktop) blocks.push(section(
     '本轮已授权使用用户可见的云电脑 Chrome。通过 Playwright MCP 完成用户请求的网页操作。'
     + '优先用 browser_navigate 打开网页，用 browser_snapshot 查看页面结构，再根据工具定义传入快照中的 ref（如 target 参数）来操作元素。'

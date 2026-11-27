@@ -12,6 +12,7 @@ export const mcpCall = z.strictObject({
   type: z.literal('mcp_call'), server: z.string(), name: z.string(),
   arguments: z.record(z.string(), z.unknown()).default({}),
   expect: z.string().default('broker_succeeded'),
+  expectPrefix: z.string().optional(),
   capture: z.boolean().default(false),
 })
 

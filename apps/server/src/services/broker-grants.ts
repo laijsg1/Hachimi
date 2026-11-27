@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
+import type { WorkbenchTools } from './workbench-tools.ts'
 import type { TurnProgress } from './turn-progress.ts'
 
 type TurnBinding = Readonly<{
@@ -21,7 +22,9 @@ export type DesktopBinding = TurnBinding & Readonly<{
   session: (signal: AbortSignal) => ReturnType<DesktopMcpBridge['openSession']>
 }>
 
-export type BrokerBinding = ConnectorBinding | DesktopBinding
+export type WorkbenchBinding = TurnBinding & Readonly<{ tools: WorkbenchTools }>
+
+export type BrokerBinding = ConnectorBinding | DesktopBinding | WorkbenchBinding
 
 function digest(value: string) {
   return createHash('sha256').update(value).digest('hex')

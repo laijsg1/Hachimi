@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { projectTurnV1, replyPreviewLimit } from '@hachimi/protocol'
-import type { TurnV2, SessionConfig } from '@hachimi/protocol'
+import type { MessageV2, TurnV2, SessionConfig } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import { EventCollapser } from '../acp/event-collapser.ts'
 import type { ToolKind } from '../acp/session-updates.ts'
@@ -20,6 +20,8 @@ import { workerPrompt } from './primary-context.ts'
 import { stripOpening } from './receipt-text.ts'
 import { sealWorkerReports } from './report-sealing.ts'
 import { createTurnProgress } from './turn-progress.ts'
+import { isWorkbenchManagementRequest } from './workbench-tools.ts'
+import { startWorkerTimelineProgress } from './worker-timeline-progress.ts'
 
 type WorkerContext = {
   db: ReturnType<typeof openDatabase>
@@ -27,6 +29,8 @@ type WorkerContext = {
   desktopExecutor?: AgentExecutor
   permissionLifetimeMs?: number
   routinePermissionLifetimeMs?: number
+  progressIntervalMs?: number
+  timeline?: (message: MessageV2) => void
   broker?: McpBroker
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
   desktop?: DesktopLease
@@ -63,7 +67,8 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const directory = join(workspace, 'reports', task.id)
     const executor = input.desktop ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
     const cwd = executor === ctx.desktopExecutor && !ctx.fake ? workspace : directory
-    const blocks = await workerPrompt(db, workspace, attachments, task, input, cwd === directory)
+    const managementAllowed = task.source === 'worker' && !ctx.workerBrokerAccess && isWorkbenchManagementRequest(input.instruction)
+    const blocks = await workerPrompt(db, workspace, attachments, task, input, cwd === directory, managementAllowed)
     if (ctx.fake && (!ctx.scopedReports || executor !== ctx.executor)) await mkdir(directory, { recursive: true, mode: 0o750 })
     signal.throwIfAborted()
     const collapser = new EventCollapser()
@@ -118,15 +123,17 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     async function work(owner?: AgentLease) {
       const requestedAccess = ctx.workerBrokerAccess?.(task) ?? ctx.broker?.connectorAccess()
       const mount = requestedAccess?.length ? ctx.broker?.mount(task, requestedAccess, progress, signal) : undefined
+      let management: ReturnType<McpBroker['mountWorkbench']>
       let browser: ReturnType<McpBroker['mountDesktop']> | undefined
       try {
+        if (managementAllowed) management = ctx.broker?.mountWorkbench(task, progress, signal)
         const connectorServers = mount?.servers ?? []
         if (owner && ctx.desktopBridge && desktop) {
           browser = ctx.broker?.mountDesktop(task, ctx.desktopBridge, () => desktop.ownsAgent(owner), progress, signal, connectorServers.length)
         }
-        const mcpServers = browser ? [...connectorServers, browser.server] : mount?.servers
+        const mcpServers = [...(management ? [management.server] : []), ...connectorServers, ...(browser ? [browser.server] : [])]
         return await executor.execute({
-          mcpServers, onDisconnected() { mount?.revoke(); void browser?.revoke() },
+          mcpServers, onDisconnected() { management?.revoke(); mount?.revoke(); void browser?.revoke() },
           sessionId: task.sessionId, text: input.instruction, blocks, signal, isolated: true, cwd,
           config: { model: model ?? undefined, thoughtLevel: thoughtLevel ?? undefined },
           onNegotiated(value) {
@@ -185,11 +192,14 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           },
         })
       } finally {
+        management?.revoke()
         mount?.revoke()
         await browser?.revoke()
       }
     }
 
+    const stopTimelineProgress = startWorkerTimelineProgress(db, task, signal,
+      ctx.timeline ?? ((message) => ctx.events.persistent({ type: 'message.created', message })), ctx.progressIntervalMs)
     try {
       let status: Awaited<ReturnType<typeof work>>
       if (input.desktop && desktop) {
@@ -212,6 +222,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), readOpening(db, task, true))) : undefined
       return { status, reply }
     } finally {
+      stopTimelineProgress()
       clearTimeout(previewTimer)
       progress.stop()
     }

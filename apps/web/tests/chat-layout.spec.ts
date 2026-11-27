@@ -5,7 +5,7 @@ import { expectPairingOnly, navigate, openDot, test } from './fixtures/isolated-
 
 const conversation: Pick<MessageV2, 'role' | 'text' | 'kind'>[] = [
   { role: 'user', text: '周末想带相机出门走走，帮我安排一个轻松的下午。' },
-  { role: 'system', kind: 'receipt', text: '已收到，任务已入队。' },
+  { role: 'assistant', kind: 'receipt', text: '好的，我先帮你安排一下。' },
   { role: 'assistant', text: '可以从河边开始。下午三点左右，沿步道慢慢走，把第一段时间留给看光线和选取景点。' },
   { role: 'assistant', text: '等太阳低一些，再走到桥的另一侧。这个角度能同时收进桥身和水面的倒影，坐着等一会儿也值得。' },
   { role: 'user', text: '如果下雨呢？我还想找个安静的地方读书。' },
@@ -70,6 +70,7 @@ test('长期时间线保持气泡分组、行内操作和独立的单行输入�
   await navigate(page, '通用')
   const dialog = page.getByRole('dialog', { name: '通用' })
   await expectPairingOnly(dialog)
+  await expect(dialog.getByRole('navigation').getByRole('button')).toHaveText(['通用', '账号', '自动化', '应用', '保险库', '记忆'])
   await expect(dialog.getByRole('button', { name: '取消配对' })).toBeVisible()
   await page.screenshot({ path: info.outputPath('management-light.png'), animations: 'disabled' })
   await dialog.getByRole('combobox', { name: '主题' }).selectOption('dark')

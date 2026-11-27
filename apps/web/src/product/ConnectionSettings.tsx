@@ -3,11 +3,8 @@ import { ChevronDown } from 'lucide-react'
 import type { Theme } from '../framework/storage.ts'
 import { pairingDeviceName } from '../framework/native/platform.ts'
 import { parsePairingInput } from '../framework/sync/pairing-api.ts'
-import type { useAgyAuth } from '../framework/sync/use-agy-auth.ts'
 import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
-import { AgyAuthSection } from './AgyAuthSection.tsx'
-import { AgyUsageSection } from './AgyUsageSection.tsx'
 import { PairingDevicesSection } from './PairingDevicesSection.tsx'
 import { PixelArt } from './pixel-art/PixelArt.tsx'
 
@@ -103,7 +100,7 @@ function RemotePairing({ view }: { view: View }) {
 const themes = { light: '浅色', dark: '深色', system: '跟随系统' } satisfies Record<Theme, string>
 const modes = { local: '本机模式', remote: '远程 VPS' } as const
 
-export function ConnectionSettings({ agyAuth }: { agyAuth: ReturnType<typeof useAgyAuth> }) {
+export function ConnectionSettings() {
   const view = useConversation()
   const { status, preferences, capabilities, connection, isDesktop, runtimeMode, localGateway } = view
   const localMode = isDesktop && runtimeMode === 'local'
@@ -136,13 +133,8 @@ export function ConnectionSettings({ agyAuth }: { agyAuth: ReturnType<typeof use
           {localGateway.error && <p role="alert" className="settings-row text-destructive">{localGateway.error}</p>}
         </section>
       ) : <RemotePairing view={view} />}
-      {status === 'connected' && (
-        <>
-          <AgyAuthSection agyAuth={agyAuth} />
-          {agyAuth.status?.state === 'signed_in' && <AgyUsageSection connection={connection} />}
-          <PairingDevicesSection connection={connection} localGateway={localGateway} localMode={localMode} />
-        </>
-      )}
+      {status === 'connected' &&
+        <PairingDevicesSection connection={connection} localGateway={localGateway} localMode={localMode} />}
       <section aria-labelledby="settings-appearance">
         <h3 id="settings-appearance" className="settings-group-label">外观</h3>
         <div className="settings-group">

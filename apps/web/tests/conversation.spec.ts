@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
-import { primaryTasksResponseSchema, messageV2Schema } from '@hachimi/protocol'
+import { primaryBootstrapSchema, primaryTasksResponseSchema, messageV2Schema } from '@hachimi/protocol'
 import { openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 const privateToolFields = /web-reader|private-tool-json-9c56|toolCallId|rawInput|opaque-once-92/u
@@ -20,8 +20,9 @@ test.describe('审批与恢复', () => {
   test('两页审批实时收敛，显示任务上下文和最终 Markdown', async ({ page, context, gateway }, info) => {
     await openDot(page, gateway)
     await sendTask(page, '请整理公开网页资料')
-    const receipt = messages(page).getByRole('article').filter({ hasText: '已收到，任务已入队。' })
+    const receipt = messages(page).getByRole('article').filter({ hasText: '好的，我先帮你整理一下。' })
     await expect(receipt).toBeVisible()
+    await expect(messages(page)).not.toContainText('任务已入队')
     await expect(receipt.getByRole('button', { name: '复制' })).toHaveCount(0)
     const receiptBox = await receipt.locator('.thread-bubble').boundingBox()
     const timeline = await messages(page).boundingBox()
@@ -67,7 +68,7 @@ test.describe('审批与恢复', () => {
     await page.screenshot({ path: info.outputPath('result.png') })
   })
 
-  test('会话级审批派发后，待核对目标在网关重启和页面刷新后仍显示一次', async ({ page, gateway }, info) => {
+  test('会话级审批派发后，待核对回执仍在网关，聊天隐藏该提示', async ({ page, gateway }, info) => {
     await openDot(page, gateway)
     await sendTask(page, '本会话审批测试')
     const card = approvals(page)
@@ -80,15 +81,17 @@ test.describe('审批与恢复', () => {
     expect(resolved.request().postDataJSON()).toEqual({ outcome: 'selected', optionId: 'session' })
     await gateway.waitForGate('session-allow-dispatched')
     const receipt = page.getByText('外部操作结果待核对 · 后台命令', { exact: true })
-    await expect(receipt).toHaveCount(1)
-    await page.screenshot({ path: info.outputPath('receipt-live.png') })
+    const pending = async () => primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap')).json()).pendingReceipts
+    await expect.poll(pending).toEqual([expect.objectContaining({ status: 'dispatched_unknown', targetSummary: '后台命令' })])
+    await expect(receipt).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath('receipt-hidden-live.png') })
     await gateway.restart()
     await page.reload()
     await waitForConnected(page)
     await expect(card).toHaveCount(0)
-    await expect(receipt).toHaveCount(1)
-    await expect(receipt).toBeVisible()
-    await page.screenshot({ path: info.outputPath('receipt-restored.png') })
+    expect(await pending()).toHaveLength(1)
+    await expect(receipt).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath('receipt-hidden-after-restart.png') })
   })
 
   test('重连从旧同步游标补拉，保留主对话并收起过期审批', async ({ page, gateway }, info) => {
@@ -235,5 +238,30 @@ test.describe('审批结果与任务回包', () => {
     const { tasks: rows } = primaryTasksResponseSchema.parse(await (await gateway.request('primary/tasks')).json())
     expect(rows.some((task) => task.source === 'worker' && task.executionStatus === 'failed')).toBe(true)
     await page.screenshot({ path: info.outputPath('assistant-failed-notice.png') })
+  })
+})
+
+test.describe('后台进度时间线', () => {
+  test.use({ scenario: 'timeline-progress', progressIntervalMs: 1500 })
+
+  test('即时显示开场，长任务最多三条进度，短任务只有开场和结尾', async ({ page, gateway }, info) => {
+    await openDot(page, gateway)
+    const timeline = () => messages(page).getByRole('article')
+    await sendTask(page, '请查一下早间资讯')
+    await gateway.waitForGate('long-progress')
+    await expect(timeline().nth(1)).toHaveText('好的，我先帮你查一下。')
+    await expect(timeline()).toHaveCount(5, { timeout: 12_000 })
+    await expect(timeline().nth(4)).toHaveText('还需要一点时间，有结果我就发在这里。')
+    const progress = (await timeline().allTextContents()).slice(2)
+    expect(new Set(progress).size).toBe(3)
+    await page.screenshot({ path: info.outputPath('timeline-three-progress-updates.png') })
+    await gateway.release('long-progress')
+    await expect(timeline().last()).toContainText('资讯整理完成')
+    await expect(timeline()).toHaveCount(6)
+    await sendTask(page, '请翻译早上好')
+    await expect(timeline().last()).toContainText('Good morning')
+    await expect(timeline()).toHaveCount(9)
+    await expect(timeline().nth(7)).toHaveText('好的，我先看一下要翻译的内容。')
+    await page.screenshot({ path: info.outputPath('timeline-long-and-short-complete.png') })
   })
 })

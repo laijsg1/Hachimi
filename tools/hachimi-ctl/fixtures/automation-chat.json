@@ -1,0 +1,43 @@
+{
+  "steps": [],
+  "variants": [
+    {
+      "channel": "worker",
+      "startsWith": "每周核对公开报告",
+      "steps": [{
+        "type": "mcp_call",
+        "server": "workbench",
+        "name": "create_routine",
+        "arguments": {
+          "name": "核对公开报告",
+          "prompt": "核对公开报告并给出摘要",
+          "expression": "15 9 * * 1",
+          "timeZone": "Asia/Shanghai"
+        },
+        "expectPrefix": "{"
+      }]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "巡检时核对公开公告",
+      "steps": [{
+        "type": "mcp_call",
+        "server": "workbench",
+        "name": "set_heartbeat_tasks",
+        "arguments": { "tasks": ["核对公开公告"] },
+        "expectPrefix": "{"
+      }]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "取消公开公告巡检",
+      "steps": [{
+        "type": "mcp_call",
+        "server": "workbench",
+        "name": "set_heartbeat_tasks",
+        "arguments": { "tasks": [] },
+        "expectPrefix": "{"
+      }]
+    }
+  ]
+}

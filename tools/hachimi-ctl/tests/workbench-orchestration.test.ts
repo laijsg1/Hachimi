@@ -31,7 +31,7 @@ it('allows the independent router to target a running worker while the desktop i
     steps: [],
     variants: [
       { channel: 'router', startsWith: '/stop', steps: [{ type: 'intent_tool', callId: 'stop' }, chunk('Stopped')] },
-      { channel: 'router', steps: [chunk('Opening'), { type: 'router_tool', name: 'dispatch_worker', callId: 'spawn',
+      { channel: 'router', steps: [chunk('Router acknowledgement'), { type: 'router_tool', name: 'dispatch_worker', callId: 'spawn',
         input: { dispatchKey: 'same', title: 'Background work', instruction: 'hold worker' } }] },
       { channel: 'worker', steps: [gate('full-slot'), chunk('should be dropped')] },
     ],
@@ -48,7 +48,11 @@ it('allows the independent router to target a running worker while the desktop i
   expect((await fixture.api('desktop/ticket', 'POST', { deviceId: 'another', mode: 'takeover' })).status).toBe(409)
   const prompts = await fixture.prompts()
   expect(new Set(prompts.map(({ pid }) => pid)).size).toBe(2)
-  expect((await fixture.bootstrap()).tailMessages.map(({ text }) => text)).toContain('Opening')
+  const messages = (await fixture.bootstrap()).tailMessages.map(({ text }) => text)
+  expect(messages).toEqual([
+    'Please start the research', '好的，我先帮你查一下。',
+    '/stop ' + worker.id + ' ' + worker.generation, '好的，我先确认要调整的事项。', 'Stopped',
+  ])
 }, 15000)
 
 it('applies no mutations from worker output, attachment contents, titles returned by list, or ambiguous stop directives', async () => {
@@ -288,7 +292,7 @@ it('commits a receipt for an admitted Router turn while an earlier Router occupi
     steps: [],
     variants: [
       { channel: 'router', startsWith: 'first', steps: [gate('busy-router'), chunk('First reply')] },
-      { channel: 'router', startsWith: 'second', steps: [chunk('已收到。'), chunk('Second reply')] },
+      { channel: 'router', startsWith: 'second', steps: [chunk('好的，我先帮你处理一下。'), chunk('Second reply')] },
     ],
   }, { routerEnabled: true })
   await fixture.send('first-router', 'first')
@@ -296,9 +300,9 @@ it('commits a receipt for an admitted Router turn while an earlier Router occupi
   const second = await fixture.send('second-router', 'second')
   const queued = await fixture.bootstrap()
   expect(queued.activeTasks).toContainEqual(expect.objectContaining({ id: second.turn.id, executionStatus: 'queued' }))
-  expect(queued.tailMessages).toContainEqual(expect.objectContaining({ turnId: second.turn.id, kind: 'receipt', text: '已收到。' }))
+  expect(queued.tailMessages).toContainEqual(expect.objectContaining({ turnId: second.turn.id, kind: 'receipt', text: '好的，我先帮你处理一下。' }))
   await fixture.release('busy-router')
   await expect.poll(async () => (await fixture.tasks()).find(({ id }) => id === second.turn.id)?.executionStatus, poll).toBe('completed')
   expect((await fixture.bootstrap()).tailMessages.filter(({ turnId, role }) =>
-    turnId === second.turn.id && role === 'assistant').map(({ text }) => text)).toEqual(['已收到。', 'Second reply'])
+    turnId === second.turn.id && role === 'assistant').map(({ text }) => text)).toEqual(['好的，我先帮你处理一下。', 'Second reply'])
 }, 15000)
