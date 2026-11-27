@@ -16,7 +16,7 @@ function json(response: ServerResponse, value: object, status = 200) {
   response.end(JSON.stringify(value))
 }
 
-export async function appsUpstream() {
+export async function appsUpstream(callbackUri = redirectUri) {
   const requests: UpstreamCall[] = []
   const callbacks: URL[] = []
   const links = new Map<string, { userId: string; authConfigId: string }>()
@@ -119,7 +119,7 @@ export async function appsUpstream() {
       const form = new URLSearchParams(body)
       tokenRequests.push(form)
       const challenge = createHash('sha256').update(form.get('code_verifier') ?? '').digest('base64url')
-      if (form.get('code') !== 'fixture-auth-code' || form.get('redirect_uri') !== redirectUri || form.get('resource') !== policy.endpoint
+      if (form.get('code') !== 'fixture-auth-code' || form.get('redirect_uri') !== callbackUri || form.get('resource') !== policy.endpoint
         || challenge !== policy.challenge) return json(response, { error: canary }, 400)
       return json(response, { access_token: canary, token_type: 'Bearer' })
     }
@@ -176,7 +176,7 @@ export async function appsUpstream() {
     mcpCallback(authorizeUrl: string) {
       const auth = new URL(authorizeUrl)
       policy.challenge = auth.searchParams.get('code_challenge') ?? ''
-      const url = new URL(redirectUri)
+      const url = new URL(callbackUri)
       url.search = new URLSearchParams({ code: 'fixture-auth-code', state: auth.searchParams.get('state') ?? '',
         iss: service.url, resource: policy.endpoint }).toString()
       return url

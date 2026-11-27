@@ -1,5 +1,5 @@
 import { projectFrameV1 } from '@hachimi/protocol'
-import type { DotState, WsFrame, WsFrameV2, WsPersistentFrameV2 } from '@hachimi/protocol'
+import type { DotState, TurnV2, WsFrame, WsFrameV2, WsPersistentFrameV2 } from '@hachimi/protocol'
 
 type PersistentEvent<Frame extends WsPersistentFrameV2 = WsPersistentFrameV2> =
   Frame extends WsPersistentFrameV2 ? Omit<Frame, 'version' | 'kind'> : never
@@ -32,6 +32,9 @@ export function createGatewayEvents() {
     },
     persistent(event: PersistentEvent, audience?: 1 | 2) {
       publish({ version: 2, kind: 'persistent', ...event }, audience)
+    },
+    replyPreview({ id, sessionId, generation }: TurnV2, text: string) {
+      publish({ version: 2, kind: 'ephemeral', type: 'reply.preview', sessionId, turnId: id, generation, text }, 2)
     },
     dot(sessionId: string, state: DotState, audience?: 1 | 2) {
       publish({ version: 2, kind: 'ephemeral', type: 'dot.state', sessionId, state }, audience)

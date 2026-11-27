@@ -110,21 +110,30 @@ fn gateway_entry(app: &AppHandle) -> Option<PathBuf> {
         .find_map(|path| path.canonicalize().ok().filter(|file| file.is_file()))
 }
 
+fn read_ready_line(mut reader: impl BufRead) -> Option<Ready> {
+    let mut line = Vec::new();
+    reader.by_ref().take(1024).read_until(b'\n', &mut line).ok()?;
+    if !line.ends_with(b"\n") {
+        return None;
+    }
+    serde_json::from_slice(&line).ok()
+}
+
+fn ready_port(ready: Option<Ready>, host: &str) -> Result<u16, &'static str> {
+    ready.filter(|ready| ready.port != 0 && ready.host == host)
+        .map(|ready| ready.port).ok_or("本地网关启动状态无效")
+}
+
 fn readiness(child: &mut Child, host: &str) -> Result<u16, &'static str> {
     let stdout = child.stdout.take().ok_or("本地网关未提供启动状态")?;
     let (send, receive) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
-        let mut line = Vec::new();
-        let ready = reader.by_ref().take(1024).read_until(b'\n', &mut line).ok()
-            .filter(|_| line.ends_with(b"\n"))
-            .and_then(|_| serde_json::from_slice::<Ready>(&line).ok());
+        let ready = read_ready_line(&mut reader);
         let _ = send.send(ready);
         let _ = io::copy(&mut reader, &mut io::sink());
     });
-    receive.recv_timeout(Duration::from_secs(15)).map_err(|_| "等待本地网关启动超时")?
-        .filter(|ready| ready.port != 0 && ready.host == host)
-        .map(|ready| ready.port).ok_or("本地网关启动状态无效")
+    ready_port(receive.recv_timeout(Duration::from_secs(15)).map_err(|_| "等待本地网关启动超时")?, host)
 }
 
 fn update_endpoints(info: &mut LocalGatewayInfo) {
@@ -169,6 +178,7 @@ fn launch(app: &AppHandle, allow_lan: bool) -> Result<ManagedGateway, String> {
         .env("HACHIMI_DATABASE", data.join("hachimi.sqlite")).env("HACHIMI_DATA_DIR", &data)
         .env("HACHIMI_VAULT_KEYS_PATH", keys).env("HACHIMI_WORKSPACE", &workspace)
         .env("HACHIMI_AUTH_TOKEN", &bearer_token).env("HACHIMI_VAULT_OPS_TOKEN", ops_token)
+        .env("HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED", "true").env("HACHIMI_WORKBENCH_MULTISLOT_VERIFIED", "true")
         .env("HACHIMI_MAX_WORKER_SLOTS", "2").stdin(Stdio::null()).stdout(Stdio::piped()).process_group(0);
     if let Some(path) = &agy {
         command.env("HACHIMI_AGY", path);
@@ -240,4 +250,35 @@ pub async fn get_local_gateway_status(state: State<'_, LocalGatewayState>) -> Re
         }
         Ok(current)
     }).await.map_err(|_| String::from("无法检查本地网关状态"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_ready_line, ready_port};
+
+    #[test]
+    fn readiness_accepts_the_expected_host_and_bound_port() {
+        let line = b"{\"host\":\"127.0.0.1\",\"port\":65535}\nother output\n";
+        assert_eq!(ready_port(read_ready_line(&line[..]), "127.0.0.1"), Ok(65535));
+        let line = b"{\"host\":\"0.0.0.0\",\"port\":8787}\r\n";
+        assert_eq!(ready_port(read_ready_line(&line[..]), "0.0.0.0"), Ok(8787));
+    }
+
+    #[test]
+    fn readiness_rejects_unexpected_or_incomplete_lines() {
+        for invalid in [
+            "{\"host\":\"0.0.0.0\",\"port\":8787}\n",
+            "{\"host\":\"127.0.0.1\",\"port\":0}\n",
+            "{\"host\":\"127.0.0.1\",\"port\":65536}\n",
+            "{\"host\":\"127.0.0.1\",\"port\":\"8787\"}\n",
+            "{\"host\":\"127.0.0.1\",\"port\":8787,\"extra\":true}\n",
+            "{\"port\":8787}\n",
+            "{\"host\":\"127.0.0.1\",\"port\":8787}",
+            "not json\n{\"host\":\"127.0.0.1\",\"port\":8787}\n",
+        ] {
+            assert!(ready_port(read_ready_line(invalid.as_bytes()), "127.0.0.1").is_err(), "{invalid:?}");
+        }
+        let oversized = " ".repeat(1024) + "{\"host\":\"127.0.0.1\",\"port\":8787}\n";
+        assert!(ready_port(read_ready_line(oversized.as_bytes()), "127.0.0.1").is_err());
+    }
 }

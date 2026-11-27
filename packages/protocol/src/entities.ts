@@ -51,7 +51,7 @@ export const messageSchema = z.strictObject({
 
 export const permissionOptionSchema = z.strictObject({
   optionId: idSchema,
-  kind: z.enum(['allow_once', 'reject_once']),
+  kind: z.enum(['allow_once', 'allow_always', 'reject_once']),
 })
 
 export const permissionDecisionSchema = z.discriminatedUnion('outcome', [
@@ -74,8 +74,8 @@ export const permissionRequestSchema = z.strictObject({
 }).refine((permission) => permission.expiresAtMs > permission.createdAtMs, {
   message: '审批有效期必须晚于创建时间',
 }).refine((permission) => permission.action !== null
-  || permission.options.every((option) => option.kind !== 'allow_once'), {
-  message: '可识别的操作才能开放允许一次',
+  || permission.options.every((option) => option.kind === 'reject_once'), {
+  message: '可识别的操作才能开放允许选项',
 }).refine((permission) => new Set(permission.options.map((option) => option.optionId)).size
   === permission.options.length, { message: '审批选项 ID 必须唯一' })
 

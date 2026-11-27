@@ -1,4 +1,4 @@
-import { cp } from 'node:fs/promises'
+import { cp, mkdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 
@@ -27,3 +27,6 @@ await build({
 })
 await cp(new URL('../server/src/proactive/templates/', import.meta.url),
   new URL('./dist/gateway/apps/server/src/proactive/templates/', import.meta.url), { recursive: true })
+await mkdir(new URL('./dist/gateway/deploy/', import.meta.url), { recursive: true })
+await cp(new URL('../../deploy/hachimi-workbench.md', import.meta.url),
+  new URL('./dist/gateway/deploy/hachimi-workbench.md', import.meta.url))

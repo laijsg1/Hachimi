@@ -9,14 +9,17 @@ import { launchSocketExecutor } from './executor-socket.ts'
 import { scopedWorkerInput } from './scoped-executor.ts'
 import { openWorkerLifetime } from './worker-lifetime.ts'
 
-const baseEnvKeys = ['PATH', 'HOME', 'LANG', 'FAKE_AGY_AUTH_DIR', 'FAKE_AGY_AUTH_STATE', 'FAKE_AGY_AUTH_DELAY_MS', 'FAKE_AGY_LOGIN_FRAGMENTED'] as const
+const baseEnvKeys = ['PATH', 'HOME', 'LANG', 'FAKE_AGY_AUTH_DIR', 'FAKE_AGY_AUTH_STATE', 'FAKE_AGY_AUTH_DELAY_MS',
+  'FAKE_AGY_LOGIN_FRAGMENTED', 'FAKE_AGY_REQUIRE_PROFILE'] as const
 export const agyAcpArgs = ['acp', '--sandbox'] as const
 
 export type LaunchOptions = {
   executable: string
   args: readonly string[]
   cwd: string
+  defaultModel?: string
   environment?: Partial<Record<typeof baseEnvKeys[number], string>>
+  home?: string
   fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir: string; toolBudget?: string; wireLog?: string }
   stderrLogPath?: string
   executorSocket?: string
@@ -29,6 +32,7 @@ function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
   for (const key of baseEnvKeys) {
     if (source[key] !== undefined) env[key] = source[key]
   }
+  if (options.home !== undefined) env.HOME = options.home
 
   if (options.fakeAgy) {
     env.FAKE_AGY_SCENARIO = options.fakeAgy.scenarioPath

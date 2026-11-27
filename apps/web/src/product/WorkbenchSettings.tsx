@@ -24,7 +24,7 @@ export function WorkbenchSettings({ section, agyAuth, onSelect, onClose }: {
   onSelect: (section: WorkbenchSection) => void
   onClose: () => void
 }) {
-  const { preferences, status, session, capabilities, routinesRevision, heartbeatRevision } = useConversation()
+  const { preferences, status, session, capabilities, routinesRevision, heartbeatRevision, appsRevision } = useConversation()
   const connected = status === 'connected'
   const title = workbenchSections.find(({ id }) => id === section)?.title
   const navigation = (
@@ -43,7 +43,7 @@ export function WorkbenchSettings({ section, agyAuth, onSelect, onClose }: {
       {section === 'settings' && <ConnectionSettings onClose={onClose} agyAuth={agyAuth} />}
       {section === 'automation' && <AutomationCenter connection={preferences} connected={connected} sessionId={session?.id ?? null}
         routinesRevision={routinesRevision} heartbeatRevision={heartbeatRevision} />}
-      {section === 'apps' && <AppsCenter connection={preferences} connected={connected} />}
+      {section === 'apps' && <AppsCenter connection={preferences} connected={connected} revision={appsRevision} />}
       {section === 'vault' && <VaultCenter connection={preferences} connected={connected} />}
       {section === 'memory' && <MemoryCenter enabled={Boolean(capabilities?.memoryEnabled)} />}
     </Drawer>

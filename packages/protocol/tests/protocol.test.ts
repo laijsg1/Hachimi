@@ -32,8 +32,11 @@ describe('shared v1 protocol', () => {
     expect(permissionRequestSchema.parse(permission)).toEqual(permission)
     expect(permissionRequestSchema.safeParse({ ...permission, action: null }).success).toBe(false)
     expect(permissionRequestSchema.safeParse({ ...permission, expiresAtMs: 30 }).success).toBe(false)
+    const sessionAllow = { ...permission, options: [{ kind: 'allow_always', optionId: 'session-allow' }] }
+    expect(permissionRequestSchema.parse(sessionAllow)).toEqual(sessionAllow)
+    expect(permissionRequestSchema.safeParse({ ...sessionAllow, action: null }).success).toBe(false)
     expect(permissionRequestSchema.safeParse({
-      ...permission, options: [{ kind: 'allow_always', optionId: 'permanent' }],
+      ...permission, options: [{ kind: 'reject_always', optionId: 'session-deny' }],
     }).success).toBe(false)
     expect(permissionDecisionSchema.parse({ outcome: 'selected', optionId: 'exact-option' })).toEqual({ outcome: 'selected', optionId: 'exact-option' })
     expect(permissionDecisionSchema.safeParse({ outcome: 'cancelled', optionId: 'exact-option' }).success).toBe(false)

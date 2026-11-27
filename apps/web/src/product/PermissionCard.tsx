@@ -9,7 +9,9 @@ export function PermissionCard({ permission, title, connected, onResolve }: {
   onResolve: (decision: PermissionDecision) => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
-  const allow = permission.action?.trim() ? permission.options.find(({ kind }) => kind === 'allow_once') : undefined
+  const canAllow = Boolean(permission.action?.trim())
+  const allow = canAllow ? permission.options.find(({ kind }) => kind === 'allow_once') : undefined
+  const allowAlways = canAllow ? permission.options.find(({ kind }) => kind === 'allow_always') : undefined
   const reject = permission.options.find(({ kind }) => kind === 'reject_once')
 
   async function resolve(decision: PermissionDecision) {
@@ -28,6 +30,12 @@ export function PermissionCard({ permission, title, connected, onResolve }: {
             type="button" className="h-8 rounded-full" disabled={busy || !connected}
             onClick={() => void resolve({ outcome: 'selected', optionId: allow.optionId })}
           >允许一次</Button>
+        )}
+        {allowAlways && (
+          <Button
+            type="button" variant="secondary" className="h-8 rounded-full" disabled={busy || !connected}
+            onClick={() => void resolve({ outcome: 'selected', optionId: allowAlways.optionId })}
+          >本会话允许同类</Button>
         )}
         {reject && (
           <Button

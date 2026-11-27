@@ -2,10 +2,12 @@ import { dirname, join, resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
 import { projectMessageV1 } from '@hachimi/protocol'
 import type { PermissionDecision } from '@hachimi/protocol'
 import { waitForExecutor } from '../acp/executor-socket.ts'
 import { AgyAcpExecutor } from '../acp/agy-acp-executor.ts'
+import { ensureLocalAgyProfile } from '../acp/local-profile.ts'
 import { agyAcpArgs } from '../acp/process-launcher.ts'
 import type { LaunchOptions } from '../acp/process-launcher.ts'
 import { scopedWorkerArgs } from '../acp/scoped-executor.ts'
@@ -88,6 +90,7 @@ type GatewayOptions = {
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
   localMode?: boolean
   localWorker?: boolean
+  localAgyHome?: string
   publicOrigin?: string
   bindHost?: string
   opsPort?: number
@@ -123,6 +126,7 @@ export async function createGateway(options: GatewayOptions) {
   const auth = createAuth(options.token, db)
   const runEpoch = randomUUID()
   const workspace = resolve(options.launch.cwd)
+  const localAgyHome = options.localAgyHome ? resolve(options.localAgyHome) : undefined
   let primarySessionId: string
   try {
     await Promise.all(getWorkerPaths(db).map(async (path) => {
@@ -131,7 +135,10 @@ export async function createGateway(options: GatewayOptions) {
     }))
     await Promise.all([options.launch.executorSocket, options.workerSocket, options.desktopWorkerSocket]
       .flatMap((path) => path ? [waitForExecutor(path)] : []))
-    if (options.localWorker) await mkdir(join(workspace, 'reports'), { recursive: true, mode: 0o750 })
+    if (options.localWorker) {
+      await ensureLocalAgyProfile(localAgyHome ?? homedir())
+      await mkdir(join(workspace, 'reports'), { recursive: true, mode: 0o750 })
+    }
     primarySessionId = initializePrimary(db, Date.now())
     await migrateWorkspaceMemory(db, workspace)
     sweepStaleEpoch(db, runEpoch, Date.now())
@@ -165,7 +172,7 @@ export async function createGateway(options: GatewayOptions) {
     ?? (options.routerSocket ? socketRouterModel(options.routerSocket) : undefined)
   const attachments = createAttachmentStore(db, resolve(options.dataDir ?? dirname(options.path)), options.uploadQuota)
   const testMemory: MemorySample = { hostMemAvailable: 16 * 1024 ** 3, cgroupAvailable: Infinity }
-  const budget = createMemoryBudget({ maxPhysicalWorkerSlots: options.workerSlots,
+  const budget = createMemoryBudget({ maxPhysicalWorkerSlots: options.workerSlots ?? (options.localWorker ? 2 : undefined),
     probe: options.memoryProbe ?? (options.isolated || fake ? () => testMemory : undefined),
   })
   let permissionChanged: ((permission: PermissionRequest) => void) | undefined
@@ -182,7 +189,7 @@ export async function createGateway(options: GatewayOptions) {
     throw error
   })
   const { apps, vaultOps } = await Promise.resolve().then(() => {
-    const apps = createApps({ db, vault, broker, outbound }, options.oauthRedirectUri, options.composioTestBase)
+    const apps = createApps({ db, vault, broker, outbound, events }, options.oauthRedirectUri, options.composioTestBase)
     const vaultOps = vaultOperations(db, vault, broker, outbound, apps.registry)
     finishVaultRestore(directory)
     return { apps, vaultOps }
@@ -195,7 +202,9 @@ export async function createGateway(options: GatewayOptions) {
   })
   const scopedExecutor = options.workerSocket || options.localWorker ? new AgyAcpExecutor({
     ...options.launch, executorSocket: options.workerSocket,
-    ...(options.localWorker && !options.workerSocket && { args: scopedWorkerArgs, localScope: { brokerPort: Number(new URL(broker.url).port) } }),
+    ...(options.localWorker && !options.workerSocket && {
+      args: scopedWorkerArgs, home: localAgyHome ?? options.launch.home, localScope: { brokerPort: Number(new URL(broker.url).port) },
+    }),
   }, register, unregister) : undefined
   const turns = createTurnOrchestrator({
     db, executor, desktop, events, gate, permissions, budget, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
@@ -209,7 +218,8 @@ export async function createGateway(options: GatewayOptions) {
   permissionChanged = primary.permissionChanged
   const workbench = createWorkbench({
     db, sessionId: primarySessionId, epoch: runEpoch, events, attachments, primary,
-    vaultStatus: () => broker.vaultStatus().status, attachmentsEnabled: fake || Boolean(scopedExecutor && options.attachmentsVerified), desktopEnabled: Boolean(desktop),
+    vaultStatus: () => broker.vaultStatus().status, desktopEnabled: Boolean(desktop),
+    attachmentsEnabled: Boolean(scopedExecutor && (options.attachmentsVerified ?? options.localWorker)) || (fake && !options.localWorker),
   })
   let proactive: ReturnType<typeof gatewayProactivity>
   try {
@@ -305,6 +315,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   const isolated = env.HACHIMI_ISOLATED === '1' || fakeAgy !== undefined
   const workspace = env.HACHIMI_WORKSPACE ?? process.cwd()
   const localMode = env.HACHIMI_LOCAL_MODE === '1'
+  const localWorker = localMode && Boolean(env.HACHIMI_AGY) && !env.HACHIMI_EXECUTOR_SOCKET && !env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET
   const bindHost = env.HACHIMI_BIND_HOST ?? '127.0.0.1'
   if (bindHost !== '127.0.0.1' && !(bindHost === '0.0.0.0' && localMode && env.HACHIMI_ALLOW_LAN === '1')) {
     throw new Error('HACHIMI_BIND_HOST 无效')
@@ -317,7 +328,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   }
   const lifetime = Number(env.HACHIMI_TEST_PERMISSION_TTL_MS)
   const routineLifetime = Number(env.HACHIMI_TEST_ROUTINE_PERMISSION_TTL_MS)
-  const slots = Number(env.HACHIMI_MAX_WORKER_SLOTS ?? 1)
+  const slots = Number(env.HACHIMI_MAX_WORKER_SLOTS ?? (localWorker ? 2 : 1))
   if (!Number.isSafeInteger(slots) || slots < 1) throw new Error('Worker 槽位数无效')
   const desktopWorkerSocket = enabled(env.HACHIMI_WORKBENCH_DESKTOP_VERIFIED ?? 'false')
     && env.HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET !== env.HACHIMI_EXECUTOR_SOCKET
@@ -325,7 +336,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     ? env.HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET : undefined
   const workerVerified = enabled(env.HACHIMI_WORKBENCH_WORKER_VERIFIED ?? 'false')
   const routerEnabled = enabled(env.HACHIMI_ROUTER_MODEL_COORDINATION ?? 'false')
-  const multislotVerified = enabled(env.HACHIMI_WORKBENCH_MULTISLOT_VERIFIED ?? 'false')
+  const multislotVerified = enabled(env.HACHIMI_WORKBENCH_MULTISLOT_VERIFIED ?? String(localWorker))
   const outbound = createOutboundHttp()
   const brokerPort = env.HACHIMI_BROKER_PORT === undefined ? undefined : Number(env.HACHIMI_BROKER_PORT)
   if (env.HACHIMI_BROKER_FIREWALL_STATE) {
@@ -334,7 +345,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   }
   return {
     localMode, bindHost, opsPort, agyAuth: agyAuthOptions(env),
-    localWorker: localMode && Boolean(env.HACHIMI_AGY) && !env.HACHIMI_EXECUTOR_SOCKET && !env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET,
+    localWorker, localAgyHome: env.HACHIMI_AGY_HOME,
     publicOrigin: env.HACHIMI_PUBLIC_ORIGIN,
     oauthRedirectUri: env.HACHIMI_OAUTH_REDIRECT_URI,
     outbound, apns: apnsFromEnvironment(env, isolated, outbound),
@@ -353,8 +364,8 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     vaultOpsToken: env.HACHIMI_VAULT_OPS_TOKEN,
     brokerPort,
     brokerToolBudget: env.HACHIMI_BROKER_TOOL_BUDGET === undefined ? undefined : Number(env.HACHIMI_BROKER_TOOL_BUDGET),
-    workerSlots: isolated || multislotVerified ? slots : 1,
-    attachmentsVerified: enabled(env.HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED ?? 'false'),
+    workerSlots: multislotVerified || (isolated && !localWorker) ? slots : 1,
+    attachmentsVerified: enabled(env.HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED ?? String(localWorker)),
     routerEnabled,
     desktopWorkerSocket,
     workerSocket: workerVerified && env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET !== env.HACHIMI_EXECUTOR_SOCKET

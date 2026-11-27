@@ -6,6 +6,7 @@ for script in deploy/pair-vps.sh deploy/setup-vps.sh deploy/enable-tailscale.sh 
     bash -n "$script"
     test -x "$script"
 done
+bash -n deploy/setup-agy-sandbox.sh
 
 source deploy/setup-vps.sh
 
@@ -43,6 +44,35 @@ reject_setup --tailscale dot.example.com
 reject_setup --tailscale --desktop --desktop
 reject_setup --tailscale --funnel --funnel
 reject_setup --tailscale --unknown
+
+check_workbench_defaults() (
+    sample_dir=$(mktemp -d)
+    trap 'rm -rf -- "$sample_dir"' EXIT
+    sample_env=$sample_dir/gateway.env
+    configure_gateway_env "$sample_env" '' serve
+    grep -Fxq 'HACHIMI_WORKBENCH_WORKER_VERIFIED=true' "$sample_env"
+    grep -Fxq 'HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED=true' "$sample_env"
+    grep -Fxq 'HACHIMI_WORKBENCH_MULTISLOT_VERIFIED=true' "$sample_env"
+    grep -Fxq 'HACHIMI_MAX_WORKER_SLOTS=2' "$sample_env"
+    test "$(find "$sample_env" -perm 0600)" = "$sample_env"
+    printf '%s\n' HACHIMI_WORKBENCH_WORKER_VERIFIED=false HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED=false > "$sample_env"
+    configure_gateway_env "$sample_env" '' serve
+    configure_gateway_env "$sample_env" '' serve
+    grep -Fxq 'HACHIMI_WORKBENCH_WORKER_VERIFIED=false' "$sample_env"
+    grep -Fxq 'HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED=false' "$sample_env"
+    test "$(grep -c '^HACHIMI_WORKBENCH_MULTISLOT_VERIFIED=true$' "$sample_env")" = 1
+    test "$(grep -c '^HACHIMI_MAX_WORKER_SLOTS=2$' "$sample_env")" = 1
+)
+check_workbench_defaults
+grep -Fxq 'commandExecutionPolicy: "sandbox"' deploy/hachimi-workbench.md
+grep -Fxq 'excludeDefaultComponents: true' deploy/hachimi-workbench.md
+grep -Fxq 'inheritMcp: false' deploy/hachimi-workbench.md
+grep -Fxq 'inheritCustomizations: false' deploy/hachimi-workbench.md
+diff -u <(printf '  - %s\n' view_file read_file list_directory grep_search find_by_name write_to_file write_file replace_file_content edit_file run_command search_web read_url_content) \
+    <(sed -n '/^tools:$/,/^---$/{ /^  - /p; }' deploy/hachimi-workbench.md)
+grep -Fxq 'install -m 0644 "$directory/hachimi-workbench.md" /etc/hachimi/agent/profiles/hachimi-workbench.md' deploy/setup-agy-sandbox.sh
+grep -Fxq "await symlink('/etc/hachimi/agent/profiles/hachimi-workbench.md', profile)" deploy/setup-agy-sandbox.sh
+grep -Fxq 'bash /opt/hachimi/deploy/setup-agy-sandbox.sh' deploy/setup-vps.sh
 
 grep -Fxq $'\tauto_https off' deploy/Caddyfile.loopback
 grep -Fxq 'http://:8080 {' deploy/Caddyfile.loopback

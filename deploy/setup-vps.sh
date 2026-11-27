@@ -86,6 +86,45 @@ backfill_gateway_setting() {
     fi
 }
 
+configure_gateway_env() {
+    local gateway_env=$1 domain=$2 tailscale_mode=$3
+    if [[ ! -e "$gateway_env" ]]; then
+        (
+            umask 077
+            {
+                printf 'HACHIMI_AUTH_TOKEN=%s\n' "$(openssl rand -hex 32)"
+                cat <<'ENV'
+HACHIMI_PORT=8787
+HACHIMI_DATABASE=/var/lib/hachimi/gateway/hachimi.sqlite
+HACHIMI_VAULT_KEYS_PATH=/etc/hachimi/gateway/vault.keys.json
+HACHIMI_WORKSPACE=/var/lib/hachimi/workspace
+HACHIMI_EXECUTOR_SOCKET=/run/hachimi-acp/worker.sock
+HACHIMI_WORKBENCH_EXECUTOR_SOCKET=/run/hachimi-acp/workbench.sock
+HACHIMI_WORKBENCH_WORKER_VERIFIED=true
+HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED=true
+HACHIMI_WORKBENCH_MULTISLOT_VERIFIED=true
+HACHIMI_MAX_WORKER_SLOTS=2
+HACHIMI_ROUTER_MODEL_COORDINATION=false
+HACHIMI_DESKTOP_ENABLED=false
+HACHIMI_HEARTBEAT_ENABLED=false
+ENV
+                if [[ -n "$domain" && -z "$tailscale_mode" ]]; then
+                    printf 'HACHIMI_OAUTH_REDIRECT_URI=https://%s/mcp-oauth/callback\n' "$domain"
+                fi
+            } > "$gateway_env"
+        )
+    else
+        backfill_gateway_setting "$gateway_env" HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED true
+        backfill_gateway_setting "$gateway_env" HACHIMI_WORKBENCH_MULTISLOT_VERIFIED true
+        backfill_gateway_setting "$gateway_env" HACHIMI_MAX_WORKER_SLOTS 2
+    fi
+    backfill_gateway_setting "$gateway_env" HACHIMI_AUTH_EXECUTOR_SOCKET /run/hachimi-acp/auth.sock
+    backfill_gateway_setting "$gateway_env" HACHIMI_OPS_PORT 18789
+    if [[ -n "$domain" ]]; then
+        backfill_gateway_setting "$gateway_env" HACHIMI_DOMAIN "$domain"
+    fi
+}
+
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 set -euo pipefail
 
@@ -151,35 +190,7 @@ fi
     pnpm --filter @hachimi/web build
 )
 
-gateway_env=/etc/hachimi/gateway/gateway.env
-if [[ ! -e "$gateway_env" ]]; then
-    (
-        umask 077
-        {
-            printf 'HACHIMI_AUTH_TOKEN=%s\n' "$(openssl rand -hex 32)"
-            cat <<'ENV'
-HACHIMI_PORT=8787
-HACHIMI_DATABASE=/var/lib/hachimi/gateway/hachimi.sqlite
-HACHIMI_VAULT_KEYS_PATH=/etc/hachimi/gateway/vault.keys.json
-HACHIMI_WORKSPACE=/var/lib/hachimi/workspace
-HACHIMI_EXECUTOR_SOCKET=/run/hachimi-acp/worker.sock
-HACHIMI_WORKBENCH_EXECUTOR_SOCKET=/run/hachimi-acp/workbench.sock
-HACHIMI_WORKBENCH_WORKER_VERIFIED=false
-HACHIMI_ROUTER_MODEL_COORDINATION=false
-HACHIMI_DESKTOP_ENABLED=false
-HACHIMI_HEARTBEAT_ENABLED=false
-ENV
-            if [[ -n "$domain" && -z "$tailscale_mode" ]]; then
-                printf 'HACHIMI_OAUTH_REDIRECT_URI=https://%s/mcp-oauth/callback\n' "$domain"
-            fi
-        } > "$gateway_env"
-    )
-fi
-backfill_gateway_setting "$gateway_env" HACHIMI_AUTH_EXECUTOR_SOCKET /run/hachimi-acp/auth.sock
-backfill_gateway_setting "$gateway_env" HACHIMI_OPS_PORT 18789
-if [[ -n "$domain" ]]; then
-    backfill_gateway_setting "$gateway_env" HACHIMI_DOMAIN "$domain"
-fi
+configure_gateway_env /etc/hachimi/gateway/gateway.env "$domain" "$tailscale_mode"
 if [[ ! -e /etc/hachimi/broker.env ]]; then
     printf 'HACHIMI_BROKER_PORT=18788\n' > /etc/hachimi/broker.env
 fi

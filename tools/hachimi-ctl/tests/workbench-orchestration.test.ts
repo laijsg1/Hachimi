@@ -125,7 +125,7 @@ it('isolates a stuck cancellation while a sibling keeps its approval, desktop le
         gate('stuck-a'), chunk('late A text'), { type: 'effect', name: 'late-a-emitted' },
       ] },
       { startsWith: '/desktop', steps: [gate('running-b'),
-        { type: 'permission', toolCall: { toolCallId: 'b-read', kind: 'read', title: 'B read' },
+        { type: 'permission', toolCall: { toolCallId: 'b-fetch', kind: 'fetch', title: 'B fetch' },
           options: [{ optionId: 'allow-b', kind: 'allow_once', name: 'Allow B' }],
           expect: { outcome: 'selected', optionId: 'allow-b' } },
         { type: 'antigravity_amp_glitch', text: 'B done ' },
@@ -244,7 +244,7 @@ it('moves every active sibling to interrupted_unknown when their shared process 
 
 it('fails a stalled worker with an expired approval and publishes a timeline notice', async () => {
   await fixture.start({ steps: [
-    { type: 'permission', toolCall: { toolCallId: 'expire', kind: 'read' },
+    { type: 'permission', toolCall: { toolCallId: 'expire', kind: 'fetch' },
       options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }], expect: { outcome: 'cancelled' } },
     gate('expired-worker'),
   ] }, { permissionLifetimeMs: 200 })

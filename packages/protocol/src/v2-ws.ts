@@ -9,6 +9,7 @@ import type { MessageV2, TurnV2 } from './v2.ts'
 
 const persistent = { version: z.literal(2), kind: z.literal('persistent') }
 const ephemeral = { version: z.literal(2), kind: z.literal('ephemeral') }
+export const replyPreviewLimit = 8192
 
 export const wsPersistentFrameV2Schema = z.discriminatedUnion('type', [
   z.strictObject({ ...persistent, type: z.literal('session.updated'), session: sessionSchema }),
@@ -22,9 +23,12 @@ export const wsPersistentFrameV2Schema = z.discriminatedUnion('type', [
   z.strictObject({ ...persistent, type: z.literal('receipt.updated'), receipt: operationReceiptSchema }),
   z.strictObject({ ...persistent, type: z.literal('routine.updated'), routineId: idSchema }),
   z.strictObject({ ...persistent, type: z.literal('heartbeat.updated') }),
+  z.strictObject({ ...persistent, type: z.literal('apps.updated') }),
 ])
 export const wsEphemeralFrameV2Schema = z.discriminatedUnion('type', [
   z.strictObject({ ...ephemeral, type: z.literal('dot.state'), sessionId: idSchema, state: dotStateSchema }),
+  z.strictObject({ ...ephemeral, type: z.literal('reply.preview'), sessionId: idSchema, turnId: idSchema,
+    generation: z.int().positive(), text: z.string().max(replyPreviewLimit) }),
   z.strictObject({ ...ephemeral, type: z.literal('ping'), sentAtMs: timestampMsSchema }),
   z.strictObject({ ...ephemeral, type: z.literal('pong'), sentAtMs: timestampMsSchema }),
   z.strictObject({ ...ephemeral, type: z.literal('app.state'), state: z.enum(['active', 'inactive', 'background']) }),
@@ -68,6 +72,8 @@ export function projectFrameV1(frame: WsFrameV2): WsFrame | undefined {
     case 'receipt.updated':
     case 'routine.updated':
     case 'heartbeat.updated':
+    case 'apps.updated':
+    case 'reply.preview':
       return
     default:
       return { ...frame, version: 1 }

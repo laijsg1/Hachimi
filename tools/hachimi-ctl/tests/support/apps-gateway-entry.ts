@@ -7,9 +7,9 @@ import { redirectUri } from './apps-upstream.ts'
 import { tlsFixture } from '../../../../apps/server/tests/support/tls.ts'
 
 const options = gatewayOptions(process.env)
-const [keys, provider, brokerUrlFile] = process.argv.slice(2)
+const [keys, provider, brokerUrlFile, callback = redirectUri] = process.argv.slice(2)
 const gateway = await createGateway({
-  ...options, vaultKeysPath: keys, oauthRedirectUri: redirectUri, composioTestBase: provider,
+  ...options, vaultKeysPath: keys, oauthRedirectUri: callback, composioTestBase: provider,
   launch: { ...options.launch, stderrLogPath: join(options.path, '..', 'agy-stderr.log'),
     fakeAgy: options.launch.fakeAgy && { ...options.launch.fakeAgy, wireLog: join(options.path, '..', 'agy-acp-wire.jsonl') } },
   outbound: createOutboundHttp({ resolve: async () => ['127.0.0.1'], testLoopback: { hostname: 'mcp.test', ca: tlsFixture.cert } }),

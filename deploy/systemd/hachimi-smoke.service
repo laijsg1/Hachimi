@@ -12,7 +12,7 @@ WorkingDirectory=/var/lib/hachimi/workspace
 Environment=HOME=/var/lib/hachimi/agent PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8
 EnvironmentFile=/etc/hachimi/agent.env
 ExecStart=/usr/bin/env node /opt/hachimi/tools/hachimi-ctl/src/smoke-real-agy.ts
-TimeoutStartSec=390s
+TimeoutStartSec=450s
 TimeoutStopSec=15s
 KillMode=control-group
 UMask=0027

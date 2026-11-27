@@ -40,6 +40,7 @@ test.describe('审批与恢复', () => {
     for (const tab of [page, peer]) {
       await expect(approvals(tab)).toContainText('访问网页')
       await expect(approvals(tab)).toContainText('请整理公开网页资料')
+      await expect(approvals(tab).getByRole('button', { name: '本会话允许同类' })).toBeVisible()
       await expect(approvals(tab).getByRole('button', { name: '拒绝' })).toBeVisible()
       await expect(approvals(tab).getByRole('button', { name: '取消' })).toBeVisible()
       await expect(tab.locator('body')).not.toContainText(privateToolFields)
@@ -64,6 +65,30 @@ test.describe('审批与恢复', () => {
     }
     expect(await gateway.effects()).toBe('submit-once\n')
     await page.screenshot({ path: info.outputPath('result.png') })
+  })
+
+  test('会话级审批派发后，待核对目标在网关重启和页面刷新后仍显示一次', async ({ page, gateway }, info) => {
+    await openDot(page, gateway.url)
+    await sendTask(page, '本会话审批测试')
+    const card = approvals(page)
+    await expect(card.getByRole('button', { name: '允许一次' })).toBeVisible()
+    const response = page.waitForResponse((candidate) =>
+      candidate.request().method() === 'POST' && new URL(candidate.url()).pathname.endsWith('/resolve'))
+    await card.getByRole('button', { name: '本会话允许同类' }).click()
+    const resolved = await response
+    expect(resolved.ok()).toBe(true)
+    expect(resolved.request().postDataJSON()).toEqual({ outcome: 'selected', optionId: 'session' })
+    await gateway.waitForGate('session-allow-dispatched')
+    const receipt = page.getByText('外部操作结果待核对 · 后台命令', { exact: true })
+    await expect(receipt).toHaveCount(1)
+    await page.screenshot({ path: info.outputPath('receipt-live.png') })
+    await gateway.restart()
+    await page.reload()
+    await waitForConnected(page)
+    await expect(card).toHaveCount(0)
+    await expect(receipt).toHaveCount(1)
+    await expect(receipt).toBeVisible()
+    await page.screenshot({ path: info.outputPath('receipt-restored.png') })
   })
 
   test('重连从旧同步游标补拉，保留主对话并收起过期审批', async ({ page, gateway }, info) => {
@@ -148,5 +173,67 @@ test.describe('并发任务', () => {
     expect(final.find(({ id }) => id === idB)?.executionStatus).toBe('cancelled')
     expect(final.some((task) => task.generation === generationB + 1 && task.executionStatus === 'completed')).toBe(true)
     await page.screenshot({ path: info.outputPath('steered.png') })
+  })
+})
+
+test.describe('审批结果与任务回包', () => {
+  test.use({ scenario: 'browser-timeline' })
+
+  test('分别拒绝和取消 Dot 审批，执行器收到对应结果且不产生外部回执', async ({ page, gateway }, info) => {
+    await openDot(page, gateway.url)
+    for (const [button, decision, result] of [
+      ['拒绝', { outcome: 'selected', optionId: 'opaque-reject' }, '已拒绝，未执行操作。'],
+      ['取消', { outcome: 'cancelled' }, '已取消，未执行操作。'],
+    ] as const) {
+      await sendTask(page, button + '确认测试')
+      const card = approvals(page)
+      await expect(card).toContainText('后台命令')
+      const response = page.waitForResponse((candidate) =>
+        candidate.request().method() === 'POST' && new URL(candidate.url()).pathname.endsWith('/resolve'))
+      await card.getByRole('button', { name: button, exact: true }).click()
+      const resolved = await response
+      expect(resolved.status()).toBe(200)
+      expect(resolved.request().postDataJSON()).toEqual(decision)
+      await expect(card).toHaveCount(0)
+      await expect(messages(page).getByText(result, { exact: true })).toBeVisible()
+      await expect(page.getByText(/外部操作结果待核对/u)).toHaveCount(0)
+    }
+    await page.screenshot({ path: info.outputPath('approval-rejected-and-cancelled.png') })
+  })
+
+  test('助手逐段显示执行器输出，完成后收敛为一条消息，失败后显示系统通知', async ({ page, gateway }, info) => {
+    await openDot(page, gateway.url)
+    const first = '第一段调研摘要'
+    const final = first + '，第二段结论。'
+    const live = page.getByRole('status', { name: '助手正在回复' })
+    await sendTask(page, '流式调研')
+    await gateway.waitForGate('stream-first')
+    await expect(live).toHaveText(first)
+    await expect(messages(page).getByText(final, { exact: true })).toHaveCount(0)
+    await expect(tasks(page)).toBeVisible()
+    await page.screenshot({ path: info.outputPath('assistant-stream-first.png') })
+    await gateway.release('stream-first')
+    await gateway.waitForGate('stream-second')
+    await expect(live).toHaveText(final)
+    await expect(messages(page).getByText(final, { exact: true })).toHaveCount(0)
+    await expect(tasks(page)).toBeVisible()
+    await page.screenshot({ path: info.outputPath('assistant-stream-second.png') })
+    await gateway.release('stream-second')
+    await expect(live).toHaveCount(0)
+    await expect(messages(page).getByText(final, { exact: true })).toHaveCount(1)
+    await expect(tasks(page)).toHaveCount(0)
+
+    await sendTask(page, '触发失败任务')
+    await gateway.waitForGate('stream-failure')
+    await expect(live).toHaveText('尚未完成的结果')
+    await gateway.release('stream-failure')
+    const notice = messages(page).locator('article[data-variant="notice"]').filter({ hasText: /任务未能完成/u })
+    await expect(notice).toBeVisible()
+    await expect(messages(page).getByText('尚未完成的结果', { exact: true })).toHaveCount(0)
+    await expect(live).toHaveCount(0)
+    await expect(tasks(page)).toHaveCount(0)
+    const { tasks: rows } = primaryTasksResponseSchema.parse(await (await gateway.request('primary/tasks')).json())
+    expect(rows.some((task) => task.source === 'worker' && task.executionStatus === 'failed')).toBe(true)
+    await page.screenshot({ path: info.outputPath('assistant-failed-notice.png') })
   })
 })

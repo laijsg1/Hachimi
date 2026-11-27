@@ -2,6 +2,16 @@
 
 准备 Node 24 和 pnpm 10.33.2，在仓库根目录执行 `pnpm install --frozen-lockfile`。验证记录可使用域名占位符、任务 ID、时间和脱敏后的状态。Bearer、APNs 私钥、APNs Token 和 WS 票据留在各自的配置或运行时。
 
+## 提交前回归
+
+首次执行 `pnpm setup:browsers`。运行 `pnpm verify` 时，先做类型、Lint、依赖边界和单测检查，再用 `pnpm build:check` 构建 `apps/web/dist` 与 `apps/desktop/dist/gateway`。Cargo 可用时继续执行 `cargo check` 与桌面 Rust 单测。缺少 Cargo 时构建检查会输出跳过提示。单独复验桌面 Rust 单测可运行 `pnpm test:desktop-rust`。
+
+场景测试启动实际打包的桌面网关，核对就绪 JSON、`/health`、自动安装的 Workbench 沙箱配置、附件与双槽位、封存报告下载和 SIGTERM 退出。浏览器回归覆盖 P0 的本机配对与待核对回执，以及 P1 的应用授权、审批、消息与附件交付、真实 SQLite 翻页和桌面输入。[按功能查找验收用例](./FEATURE_MAP.md#审计验收覆盖)
+
+P2 的 `production-proxy.spec.ts` 从 `apps/web/dist` 提供生产资源，以同一个环回来源代理 `/health`、`/api/*`、`/mcp-oauth/callback`、`/ws` 和 `/ws/vnc`。Mac 与 iPhone 视口验证手动连接时留空网关地址、实时回复、附件下载、SVG 加载和 noVNC 画面。只跑这条回归时先执行 `pnpm build:web`，再运行 `pnpm test:e2e production-proxy.spec.ts`。开发服务器默认端口为 4173，可用 `HACHIMI_E2E_PORT=4174` 指定独立端口。
+
+在 Playwright 支持 WebKit 的系统上，先执行 `pnpm setup:webkit`，再运行 `pnpm test:e2e:webkit`。追加 `production-proxy.spec.ts` 可单独复验生产反代。iPhone WebKit 项目使用 390×844 视口、移动端和触摸输入。macOS 14 冻结版 WebKit 与当前 Playwright 的页面初始化协议不兼容。[Playwright macOS 14 WebKit 说明](https://github.com/microsoft/playwright/issues/42964)
+
 ## VPS HTTPS 入口
 
 | 访问方式 | 安装命令 | 客户端 |
@@ -41,7 +51,7 @@ pnpm --filter @hachimi/ctl start http://127.0.0.1:9000
 ## 裸机 VPS 安装与真实 ACP 冒烟
 
 1. 准备启用 AppArmor 的 Linux 裸机和系统级 Node、pnpm。执行器配置已在 Ubuntu 26.04 LTS 和 `agy 1.5.18` 实测。建议预留 4 GB Swap。按官方指引将可信的系统级 `agy` 放在 `/usr/local/bin/agy`。使用自定义二进制时，在 `/etc/hachimi/agent.env` 指定绝对路径，并在 `/etc/apparmor.d/local/hachimi-agy` 追加 `@{HACHIMI_AGY} += /该二进制的真实路径`。 [Antigravity CLI 安装与登录](https://antigravity.google/docs/getting-started?tab=cli)
-2. 按「VPS HTTPS 入口」选择安装命令。安装包将代码放在 `/opt/hachimi`，启动 Gateway、执行器 socket 与 Caddy。已有自定义 Caddy 配置时，按脚本输出合并 `/etc/hachimi/Caddyfile.pending` 后执行 `sudo caddy validate --config /etc/caddy/Caddyfile` 和 `sudo systemctl reload caddy`。自有域名模式用 `curl -fsS https://dot.example.com/health` 核对 `{"status":"ok"}`。
+2. 按「VPS HTTPS 入口」选择安装命令。安装包将代码放在 `/opt/hachimi`，启动 Gateway、执行器 socket 与 Caddy。全新安装在 `setup-agy-sandbox.sh` 成功后默认启用工作台 Worker、附件和两个执行槽。升级保留显式配置，对缺失的附件开关、多槽开关和槽位数补写默认值。已有自定义 Caddy 配置时，按脚本输出合并 `/etc/hachimi/Caddyfile.pending` 后执行 `sudo caddy validate --config /etc/caddy/Caddyfile` 和 `sudo systemctl reload caddy`。自有域名模式用 `curl -fsS https://dot.example.com/health` 核对 `{"status":"ok"}`。
 3. 以执行器用户完成一次登录和工作区信任确认。随后运行 systemd 冒烟单元，等待脱敏 JSON。可在主机冷启动后重复执行，确认无需保持 SSH 登录会话。
 
    ```sh
@@ -55,11 +65,13 @@ pnpm --filter @hachimi/ctl start http://127.0.0.1:9000
 
    Linux 沙箱由 `agy` 创建 user、mount、PID、network 等命名空间。AppArmor 仅为受信任的 `agy` 可执行文件授予所需的命名空间权限，启动的工具进程受附加权限限制。执行器和冒烟单元通过 AppArmor 保护 `/proc` 内核参数，通过 systemd 将 `/sys` 挂载为只读。这样 Linux 可以为沙箱挂载新的 `/proc`。保留 Ubuntu 的全局 AppArmor 用户命名空间限制。 [终端沙箱](https://antigravity.google/docs/sandbox?tab=cli) · [Linux procfs 挂载规则](https://github.com/torvalds/linux/blob/master/Documentation/filesystems/proc.rst)
 
-   冒烟用真实终端工具读取工作区随机标记，并尝试读取一个宿主侧可读的 CLI 私有配置目录合成文件。`canary_blocked` 表明这个受保护的文件无法读取。实测 1.5.18 Linux ACP 终端将工作区挂载为只读。网页冒烟通过 ACP 注册只访问 `https://example.com/` 的 MCP 工具，核对实际 HTTPS 响应和 ACP 工具完成事件，再验证 `agy` 的 `write_file` 事件及其写入工作区的报告，记录 `workspaceWriteMethod: "write_file"`。`permissionRequests` 统计真实请求。冒烟只允许该固定网址工具的一次性请求，其余请求拒绝或取消。 [上游只读挂载问题](https://github.com/google-antigravity/antigravity-cli/issues/1305)
+   冒烟用真实终端工具读取工作区随机标记，并尝试读取一个宿主侧可读的 CLI 私有配置目录合成文件。`canary_blocked` 表明这个受保护的文件无法读取。实测 1.5.18 Linux ACP 终端将工作区挂载为只读。网页冒烟通过 ACP 注册只访问 `https://example.com/` 的环回 MCP 工具，核对实际 HTTPS 响应和 ACP 工具完成事件，再验证 `agy` 的 `write_file` 事件及其写入工作区的报告，记录 `workspaceWriteMethod: "write_file"`。`permissionRequests` 统计真实请求。冒烟只允许该固定网址工具的一次性请求，其余请求拒绝或取消。 [上游只读挂载问题](https://github.com/google-antigravity/antigravity-cli/issues/1305)
 
-   通过时退出码为 0，摘要含 `passed: true`、`acpMode: "accept-edits"`、`sandbox: "canary_blocked"`、`workspaceWrite: true`、`webToolCompleted: true`、`reportValidated: true` 和 `stopReason: "end_turn"`。失败时退出 1，并输出 `stage`、`errorCode` 和固定文本 `detail`。Mac 上可登录 CLI 后运行 `pnpm smoke:agy`，并在专用执行器账号中配置相同的工具权限。
+   直接 ACP 检查完成后，`gateway_workbench` 阶段启动隔离的环回网关，开启附件和两个 Worker 槽位。用 HTTP 上传文本并提交主任务，由 `agy acp --sandbox --agent hachimi-workbench` 执行沙箱命令、经本地 Broker 获取网页标题并写入 `reports/<turnId>/gateway-smoke.md`。网关封存报告，冒烟通过 Bearer 下载并比对磁盘字节。该阶段执行验证限时 60 秒，临时工作区、SQLite 与钥匙在退出时回收。
 
-   默认模型遇到容量不足时，可通过冒烟单元的 systemd drop-in 设置 `Environment=HACHIMI_SMOKE_MODEL=gpt-oss-120b-medium` 或其他会话声明支持的模型。冒烟通过 `session/set_config_option` 确认选择并输出 `modelId`。该配置只作用于该次诊断会话。
+   两个阶段通过时退出码为 0，摘要含 `passed: true`、`acpMode: "accept-edits"`、`sandbox: "canary_blocked"`、`workspaceWrite: true`、`webToolCompleted: true`、`reportValidated: true`、`gatewayWorkbenchCompleted: true` 和 `stopReason: "end_turn"`。失败时退出 1，并输出 `stage`、`errorCode` 和固定文本 `detail`。Mac 上登录 CLI 后可运行 `pnpm smoke:agy`。Workbench 阶段将配置写入 `HACHIMI_AGY_HOME` 指定的已登录目录，默认使用当前 `HOME`。
+
+   默认模型遇到容量不足时，可通过冒烟单元的 systemd drop-in 设置 `Environment=HACHIMI_SMOKE_MODEL=gpt-oss-120b-medium` 或其他会话声明支持的模型。两个阶段都确认模型选择，直接 ACP 阶段输出 `modelId`。该配置只作用于该次诊断。
 4. 核对权限域。以下命令都应返回 0。另由网关账号确认报告可读。执行器工作区的报告应沿用组读权限，否则网关无法附加文件。
 
    ```sh
@@ -70,7 +82,7 @@ pnpm --filter @hachimi/ctl start http://127.0.0.1:9000
    sudo -u hachimi-agent test ! -w /run/hachimi-acp/worker.sock
    ```
 
-5. 通过正式网关发起一次公开网页调研，要求将 Markdown 交付到 `reports/acceptance.md` 并在回复附上 `[报告](reports/acceptance.md)`。在浏览器和另一端核对同一结论和可下载附件。若需强制验审批，在执行器侧为一个无害、只读动作配置询问，再开启两轮分别选「允许一次」和「拒绝」，记录动作效果和两端确认卡状态。
+5. 通过正式网关发起一次公开网页调研，要求将 Markdown 交付到 `reports/acceptance.md` 并在回复附上 `[报告](reports/acceptance.md)`。在浏览器和另一端核对同一结论和可下载附件。若需强制验审批，在执行器侧为访问公开网页配置询问，再开启两轮分别选「允许一次」和「拒绝」，记录动作效果和两端确认卡状态。
 6. 运行 `sudo -u hachimi-gw /opt/hachimi/deploy/backup-sqlite.sh`，记录输出路径。脚本对运行中的数据库使用 SQLite `.backup` 并校验快照。把备份复制到隔离实例，用 `HACHIMI_DATABASE` 指向副本，核对会话、最近报告引用和提醒记录。报告正文和 APNs 配置分别由工作区和网关配置目录保存。
 
 ## iPhone 真机与 APNs

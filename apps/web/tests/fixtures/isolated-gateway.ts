@@ -28,7 +28,7 @@ type GatewayOptions = {
 
 const legacyToken = 'playwright-isolated-dot-token'
 
-async function freePort() {
+export async function freePort() {
   const listener = createServer().listen(0, '127.0.0.1')
   await once(listener, 'listening')
   const address = listener.address()
@@ -104,6 +104,13 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
       finally { await screen?.close() }
     },
     get url() { return current().url },
+    get authToken() { return current().authToken },
+    get database() { return isolation.database },
+    get workspace() { return isolation.workspace },
+    get screen() {
+      if (!screen) throw new Error('测试网关未配置云电脑')
+      return screen
+    },
     async restart() {
       const previous = current()
       await previous.stop('SIGKILL')

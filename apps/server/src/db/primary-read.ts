@@ -3,6 +3,7 @@ import type { PrimaryBootstrap, TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
 import { readTransaction } from './database.ts'
 import { listTasks } from './primary-tasks.ts'
+import { operationReceiptFrom } from './rows.ts'
 import { getSession, listMessagesV2, pendingForSession } from './sessions.ts'
 import { memoryAt, memoryRevision, readSessionConfig } from './workbench-state.ts'
 
@@ -12,10 +13,15 @@ export function bootstrapPrimary(db: DatabaseSync, sessionId: string, epoch: str
     if (!session) throw new Error('主会话不存在')
     const tailMessages = listMessagesV2(db, sessionId, { limit })
     const { tasks, total } = listTasks(db, sessionId, taskLimit, 0, false, false, now)
+    const pendingReceipts = db.prepare(`
+      SELECT r.* FROM operation_receipts r JOIN turns t ON t.id = r.turn_id
+      WHERE t.session_id = ? AND r.status = 'dispatched_unknown'
+      ORDER BY r.updated_at_ms DESC, r.id DESC LIMIT 20
+    `).all(sessionId).map(operationReceiptFrom)
     return {
       session, tailMessages, syncedSeq: tailMessages.at(-1)?.seq ?? 0, oldestLoadedSeq: tailMessages[0]?.seq ?? 0,
       activeTasks: tasks, activeTasksTotal: total, pendingPermissions: pendingForSession(db, sessionId, now, epoch),
-      memoryRevision: memoryRevision(db), config: readSessionConfig(db),
+      pendingReceipts, memoryRevision: memoryRevision(db), config: readSessionConfig(db),
     }
   })
 }

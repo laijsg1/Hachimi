@@ -42,9 +42,12 @@ describe('EventCollapser properties', () => {
         { ...common, sessionUpdate: 'tool_call_update', title: null },
       ]
       for (const update of reversed ? events.reverse() : events) collapser.consume({ sessionId: 'first', update })
+      const always = { kind: 'allow_always', optionId: optionId + '-always', name: privateFields }
       const options = [
-        { kind: 'allow_always', optionId: optionId + '-always', name: privateFields },
+        always,
         { kind: 'allow_once', optionId, name: privateFields },
+        { kind: 'reject_once', optionId: optionId + '-reject', name: privateFields },
+        { kind: 'reject_always', optionId: optionId + '-reject-always', name: privateFields },
       ]
       const result = collapser.permission({ sessionId: 'first', toolCall: common, options })
       const unknown = collapser.permission({ sessionId: 'second', toolCall: common, options })
@@ -52,10 +55,29 @@ describe('EventCollapser properties', () => {
       expect(collapser.permission({
         sessionId: 'second', toolCall: common, options: [...options, { kind: 'reject_once', optionId: 'reject' }],
       })).toEqual(unknown)
-      expect(result.options).toEqual(kind === 'think' || kind === 'other' ? [] : [{ kind: 'allow_once', optionId }])
+      expect(result.options).toEqual(kind === 'think' || kind === 'other' ? [] : [
+        { kind: 'allow_always', optionId: optionId + '-always' },
+        { kind: 'allow_once', optionId },
+        { kind: 'reject_once', optionId: optionId + '-reject' },
+      ])
       expect(JSON.stringify({ ...result, options: [] })).not.toContain(privateFields)
-      expect(collapser.permission({ sessionId: 'first', toolCall: common, options: options.slice(0, 1) }).options).toEqual([])
+      expect(collapser.permission({
+        sessionId: 'first', toolCall: common, options: [always, always],
+      }).options).toEqual([])
       expect(collapser.consume({ sessionId: 'first', update: { sessionUpdate: 'future_update', ...common } })).toBeUndefined()
     }), { numRuns: 150 })
+  })
+
+  it('rejects an explicitly unsupported kind even when an earlier update identified the tool', () => {
+    const collapser = new EventCollapser()
+    const sessionId = 'session'
+    const toolCallId = 'tool'
+    collapser.consume({ sessionId, update: { sessionUpdate: 'tool_call', toolCallId, kind: 'read' } })
+    const permission = {
+      sessionId, toolCall: { toolCallId, kind: 'future-kind', title: privateFields },
+      options: [{ kind: 'allow_always', optionId: 'allow' }],
+    }
+    expect(collapser.permission(permission as Parameters<EventCollapser['permission']>[0]))
+      .toEqual({ action: null, targetSummary: null, options: [] })
   })
 })

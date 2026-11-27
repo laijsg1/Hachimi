@@ -63,15 +63,16 @@ export const v2CapabilitiesSchema = z.strictObject({
   physicalWorkerSlots: z.int().positive(), routerModelCoordinationEnabled: z.boolean(), memoryEnabled: z.boolean(),
   vaultStatus: vaultStatusSchema, protocolVersions: z.tuple([z.literal(1), z.literal(2)]),
 })
-export const primaryBootstrapSchema = z.strictObject({
-  session: sessionSchema, tailMessages: z.array(messageV2Schema), syncedSeq: timestampMsSchema,
-  oldestLoadedSeq: timestampMsSchema, activeTasks: z.array(turnV2Schema), activeTasksTotal: z.int().nonnegative(),
-  pendingPermissions: z.array(permissionRequestSchema), memoryRevision: z.int().positive(), config: sessionConfigSchema,
-})
 export const operationReceiptSchema = z.strictObject({
   id: idSchema, turnId: idSchema, generation: z.int().positive(), toolCallId: idSchema,
   targetSummary: z.string().nullable(), status: z.enum(['dispatched_unknown', 'succeeded', 'failed']),
   createdAtMs: timestampMsSchema, updatedAtMs: timestampMsSchema,
+})
+export const primaryBootstrapSchema = z.strictObject({
+  session: sessionSchema, tailMessages: z.array(messageV2Schema), syncedSeq: timestampMsSchema,
+  oldestLoadedSeq: timestampMsSchema, activeTasks: z.array(turnV2Schema), activeTasksTotal: z.int().nonnegative(),
+  pendingPermissions: z.array(permissionRequestSchema), pendingReceipts: z.array(operationReceiptSchema),
+  memoryRevision: z.int().positive(), config: sessionConfigSchema,
 })
 
 export type TurnV2 = z.infer<typeof turnV2Schema>

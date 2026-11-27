@@ -239,7 +239,8 @@ describe('real gateway over REST, Native WS and ACP stdio', () => {
     expect(await pendingPermission(second.frames)).toEqual(permission)
     expect(permission).toMatchObject({
       action: '访问网页', targetSummary: '外部网页',
-      options: [{ kind: 'allow_once', optionId: 'opaque-once-92' }, { kind: 'reject_once', optionId: 'opaque-reject-31' }],
+      options: [{ kind: 'allow_always', optionId: 'opaque-always-0' },
+        { kind: 'allow_once', optionId: 'opaque-once-92' }, { kind: 'reject_once', optionId: 'opaque-reject-31' }],
     })
     expect(await snapshot(id)).toMatchObject({ pendingPermissions: [permission] })
     first.socket.send(JSON.stringify({ version: 1, kind: 'ephemeral', type: 'app.state', state: 'active' }))
@@ -259,7 +260,7 @@ describe('real gateway over REST, Native WS and ACP stdio', () => {
         .map((frame) => frame.permission.status)).toEqual(['pending', 'approved'])
       await expect.poll(() => client.frames.find((frame) => frame.type === 'message.created' && frame.message.seq === 2))
         .toMatchObject({ message: { text: '研究完成' } })
-      expect(client.wire.join('\n')).not.toMatch(/raw(?:Input|Output)|private-tool-json-9c56|opaque-always-0|tool_call_update|test-gateway-bearer/)
+      expect(client.wire.join('\n')).not.toMatch(/raw(?:Input|Output)|private-tool-json-9c56|tool_call_update|test-gateway-bearer/)
     }
     expect(await snapshot(id)).toMatchObject({ turn: { executionStatus: 'completed' }, pendingPermissions: [] })
     const reply = await messages(id, 'after_seq=1')

@@ -57,8 +57,9 @@ function messageTime(instant: Date, today: string) {
   return (date === today ? '今天' : date) + ' ' + timeFormat.format(instant)
 }
 
-export function DotThread({ messages, version, children, oldest, pending, route, viewingHistory, paging, connected, speakingId, speak, stopSpeaking }: {
+export function DotThread({ messages, replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected, speakingId, speak, stopSpeaking }: {
   messages: readonly MessageV2[]
+  replyPreviews: Readonly<Record<string, { text: string }>>
   version: number
   children: ReactNode
   oldest: number
@@ -110,6 +111,11 @@ export function DotThread({ messages, version, children, oldest, pending, route,
               )
             })}
           </ol>
+          {!viewingHistory && Object.entries(replyPreviews).map(([turnId, { text }]) => text && (
+            <div key={turnId} className="thread-message mt-3">
+              <div role="status" aria-label="助手正在回复" className="thread-bubble whitespace-pre-wrap break-all" dir="auto">{text}</div>
+            </div>
+          ))}
           {children}
         </div>
       </div>

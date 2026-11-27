@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
@@ -31,6 +32,19 @@ const outcomeSchema = z.object({
 
 type PermissionResponse = z.infer<typeof outcomeSchema>
 
+async function requireWorkbenchProfile() {
+  const home = homedir()
+  const profile = await readFile(join(home, '.gemini/config/agents/hachimi-workbench.md'), 'utf8')
+  const metadata = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(profile)?.[1] ?? ''
+  if (!/^name: hachimi-workbench\r?$/mu.test(metadata) || !/^commandExecutionPolicy: "sandbox"\r?$/mu.test(metadata)) {
+    throw new Error('Expected the sandboxed hachimi-workbench profile')
+  }
+  const settings = z.object({ toolPermission: z.literal('proceed-in-sandbox') })
+  if (!settings.safeParse(JSON.parse(await readFile(join(home, '.gemini/antigravity-cli/settings.json'), 'utf8'))).success) {
+    throw new Error('Expected proceed-in-sandbox tool permission')
+  }
+}
+
 let login = false
 try {
   if (process.argv[2] !== 'acp') throw new Error('Expected acp subcommand')
@@ -43,6 +57,7 @@ try {
   login = authSimulation && values.login === true
   if (values.login && !login) throw new Error('Auth simulation disabled')
   if (values.agent && values.agent !== 'hachimi-workbench') throw new Error('Unsupported agent')
+  if (values.agent === 'hachimi-workbench' && process.env.FAKE_AGY_REQUIRE_PROFILE === '1') await requireWorkbenchProfile()
 } catch (error) {
   process.stderr.write((error instanceof Error ? error.message : 'Invalid ACP command') + '\n')
   process.exit(1)
@@ -132,7 +147,7 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
       if (step.type === 'report') {
         await writeFile(join(session.cwd, step.name), step.content)
         update({ sessionUpdate: 'agent_message_chunk', content: {
-          type: 'text', text: '[报告](reports/' + basename(session.cwd) + '/' + step.name + ')',
+          type: 'text', text: '[' + step.label + '](reports/' + basename(session.cwd) + '/' + step.name + ')',
         } })
       }
       if (step.type === 'antigravity_amp_glitch') {

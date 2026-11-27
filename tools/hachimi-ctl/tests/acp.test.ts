@@ -1,4 +1,4 @@
-import { access, readFile, readdir, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
@@ -71,6 +71,30 @@ describe('ACP v1 over isolated stdio', () => {
     child.stdin.end()
     child.stdout.resume()
     await expect(child.closed).resolves.toMatchObject({ code: 1, signal: null, invalidModeFlag: true })
+  })
+
+  it.each([
+    { profile: undefined, policy: 'proceed-in-sandbox', code: 1 },
+    { profile: 'off', policy: 'proceed-in-sandbox', code: 1 },
+    { profile: 'sandbox', policy: undefined, code: 1 },
+    { profile: 'sandbox', policy: 'ask', code: 1 },
+    { profile: 'sandbox', policy: 'proceed-in-sandbox', code: 0 },
+  ])('checks the on-disk profile ($profile) and tool policy ($policy) when required', async ({ profile, policy, code }) => {
+    const home = isolation.environment.HOME
+    const agents = join(home, '.gemini/config/agents')
+    const cli = join(home, '.gemini/antigravity-cli')
+    await mkdir(agents, { recursive: true })
+    await mkdir(cli, { recursive: true })
+    if (profile) await writeFile(join(agents, 'hachimi-workbench.md'),
+      '---\nname: hachimi-workbench\ncommandExecutionPolicy: "' + profile + '"\n---\n')
+    if (policy) await writeFile(join(cli, 'settings.json'), JSON.stringify({ toolPermission: policy }))
+    child = launchAcpProcess({
+      executable: isolation.executable, args: ['acp', '--sandbox', '--agent', 'hachimi-workbench'],
+      cwd: isolation.workspace, environment: { ...isolation.environment, FAKE_AGY_REQUIRE_PROFILE: '1' },
+    })
+    child.stdin.end()
+    child.stdout.resume()
+    await expect(child.closed).resolves.toMatchObject({ code, signal: null })
   })
 
   it('reports an initialize failure without copying private stderr into the smoke summary', async () => {
@@ -319,15 +343,18 @@ describe('ACP v1 over isolated stdio', () => {
     }
   })
 
-  it('converts unsupported permission selections to cancellation', async () => {
+  it.each([
+    { kind: 'allow_always', expected: { outcome: 'selected', optionId: 'opaque-choice' } },
+    { kind: 'reject_always', expected: { outcome: 'cancelled' } },
+  ])('validates $kind selections from actionable ACP requests', async ({ kind, expected }) => {
     const { acp } = start(await writeScenario([{
       type: 'permission',
-      toolCall: { toolCallId: 'tool-1', title: null },
-      options: [{ name: 'Always', kind: 'allow_always', optionId: 'opaque-always' }],
-      expect: { outcome: 'cancelled' },
+      toolCall: { toolCallId: 'tool-1', kind: 'execute', title: null },
+      options: [{ name: 'Choice', kind, optionId: 'opaque-choice' }],
+      expect: expected,
     }]), {
       ...noopHandlers,
-      async onPermission() { return { outcome: 'selected', optionId: 'opaque-always' } },
+      async onPermission() { return { outcome: 'selected', optionId: 'opaque-choice' } },
     })
     await acp.initialize()
     const { sessionId } = await acp.newSession(isolation.workspace)

@@ -13,8 +13,14 @@
     "test:unit": "bash tools/guards/tests/vps-deploy.sh && vitest run --globals packages/protocol/tests tools/guards apps/server/tests apps/web/tests/*.test.ts",
     "test:scenarios": "vitest run --maxWorkers=2 tools/hachimi-ctl/tests",
     "test:e2e": "env -u NO_COLOR PLAYWRIGHT_BROWSERS_PATH=0 playwright test",
-    "verify": "pnpm typecheck && pnpm lint && pnpm arch:check && pnpm test:unit && pnpm test:scenarios && pnpm test:e2e",
+    "test:e2e:webkit": "HACHIMI_E2E_WEBKIT=1 env -u NO_COLOR PLAYWRIGHT_BROWSERS_PATH=0 playwright test --project=\"iPhone WebKit 390×844\"",
+    "build:web": "pnpm --filter @hachimi/web build",
+    "build:desktop-gateway": "pnpm --filter @hachimi/desktop bundle:gateway",
+    "test:desktop-rust": "cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml",
+    "build:check": "pnpm build:web && pnpm build:desktop-gateway && node tools/guards/check-desktop-rust.mjs",
+    "verify": "pnpm typecheck && pnpm lint && pnpm arch:check && pnpm test:unit && pnpm build:check && pnpm test:scenarios && pnpm test:e2e",
     "setup:browsers": "PLAYWRIGHT_BROWSERS_PATH=0 playwright install chromium --only-shell",
+    "setup:webkit": "PLAYWRIGHT_BROWSERS_PATH=0 playwright install webkit",
     "smoke:agy": "pnpm --filter @hachimi/ctl exec node src/smoke-real-agy.ts"
   },
   "devDependencies": {

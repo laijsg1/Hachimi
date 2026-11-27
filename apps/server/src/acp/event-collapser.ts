@@ -3,8 +3,8 @@ import type { AcpSessionUpdate, ToolKind } from './session-updates.ts'
 import { decodeSessionUpdate } from './session-updates.ts'
 
 type ToolUpdate = Extract<AcpSessionUpdate, { toolCallId: string }>
-type ToolContext = { kind?: ToolKind; title?: string; status?: string }
-type ToolEntry = { initial?: ToolContext; patch?: ToolContext }
+type ToolEntry = { initial?: ToolKind; patch?: ToolKind }
+type PermissionPresentation = { action: string | null; targetSummary: string | null; options: PermissionOption[] }
 
 export type ToolPermission = {
   sessionId: string
@@ -38,39 +38,43 @@ export class EventCollapser {
   consumeUpdate(update: AcpSessionUpdate) {
     if (update.type === 'agent_message_chunk') return { type: 'text', text: update.text } as const
     if (!('toolCallId' in update)) return { type: 'progress', label: workingLabel } as const
-    const tool = this.merge(update)
-    return { type: 'progress', label: toolPresentation[tool.kind ?? 'other'].label } as const
+    return { type: 'progress', label: toolPresentation[this.merge(update)].label } as const
   }
 
   permission(request: ToolPermission) {
+    return this.classifyPermission(request).presentation
+  }
+
+  classifyPermission(request: ToolPermission): { kind: ToolKind; presentation: PermissionPresentation } {
     const { sessionId, toolCall } = request
     const update = decodeSessionUpdate({ sessionId, update: { ...toolCall, sessionUpdate: 'tool_call_update' } })
-    if (!update || !('toolCallId' in update)) return { action: null, targetSummary: null, options: [] }
-    const tool = this.merge(update)
-    const { action, target } = toolPresentation[tool.kind ?? 'other']
-    if (action === null) return { action, targetSummary: target, options: [] }
+    const kind = update && 'toolCallId' in update ? this.merge(update) : 'other'
+    const { action, target } = toolPresentation[kind]
     const options: PermissionOption[] = []
+    const presentation = { action, targetSummary: target, options }
+    if (action === null) return { kind, presentation }
     const counts = new Map<string, number>()
     for (const { optionId } of request.options) counts.set(optionId, (counts.get(optionId) ?? 0) + 1)
     for (const { optionId, kind } of request.options) {
       if (!optionId || counts.get(optionId) !== 1) continue
-      if (kind === 'reject_once' || kind === 'allow_once') options.push({ kind, optionId })
+      if (kind === 'reject_once' || kind === 'allow_once' || kind === 'allow_always') options.push({ kind, optionId })
     }
-    return { action, targetSummary: target, options }
+    return { kind, presentation }
   }
 
-  private merge(update: ToolUpdate): ToolContext {
-    const tools = this.tools.get(update.sessionId) ?? new Map<string, ToolEntry>()
-    this.tools.set(update.sessionId, tools)
-    const entry = tools.get(update.toolCallId) ?? {}
-    const layer = update.type === 'tool_call' ? 'initial' : 'patch'
-    entry[layer] = {
-      ...entry[layer],
-      ...(update.kind && { kind: update.kind }),
-      ...(update.status && { status: update.status }),
-      ...(update.title?.trim() && { title: update.title }),
+  toolKind(sessionId: string, toolCallId: string): ToolKind {
+    const entry = this.tools.get(sessionId)?.get(toolCallId)
+    return entry?.patch ?? entry?.initial ?? 'other'
+  }
+
+  private merge({ sessionId, toolCallId, type, kind }: ToolUpdate): ToolKind {
+    if (kind) {
+      const tools = this.tools.get(sessionId) ?? new Map<string, ToolEntry>()
+      this.tools.set(sessionId, tools)
+      const entry = tools.get(toolCallId) ?? {}
+      entry[type === 'tool_call' ? 'initial' : 'patch'] = kind
+      tools.set(toolCallId, entry)
     }
-    tools.set(update.toolCallId, entry)
-    return { ...entry.initial, ...entry.patch }
+    return this.toolKind(sessionId, toolCallId)
   }
 }

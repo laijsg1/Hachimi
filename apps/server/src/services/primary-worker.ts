@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { projectTurnV1 } from '@hachimi/protocol'
+import { projectTurnV1, replyPreviewLimit } from '@hachimi/protocol'
 import type { TurnV2, SessionConfig } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import { EventCollapser } from '../acp/event-collapser.ts'
@@ -60,14 +60,32 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const collapser = new EventCollapser()
     const progress = createTurnProgress(projectTurnV1(task), ctx.events, 2)
     const chunks: string[] = []
+    let preview = ''
+    let publishedPreview: string | undefined
+    let previewTimer: ReturnType<typeof setTimeout> | undefined
     let resultBytes = 0
     let lastActivity = 0
-    const kinds = new Map<string, ToolKind>()
     const reportedOperations = new Set<string>()
     const requested = ctx.config()
     const { model, thoughtLevel } = requested
     const permissionLifetimeMs = task.source === 'routine'
       ? routinePermissionLifetime(ctx.routinePermissionLifetimeMs) : ctx.permissionLifetimeMs ?? 15 * 60_000
+
+    function publishPreview() {
+      previewTimer = undefined
+      if (signal.aborted) return
+      const text = stripOpening(preview, readOpening(db, task, true))
+      if (text === publishedPreview) return
+      publishedPreview = text
+      ctx.events.replyPreview(task, text)
+    }
+
+    function previewChunk(chunk: string) {
+      if (!chunk || preview.length >= replyPreviewLimit || signal.aborted) return
+      preview = (preview + chunk).slice(0, replyPreviewLimit)
+      if (publishedPreview === undefined) publishPreview()
+      else previewTimer ??= setTimeout(publishPreview, 80).unref()
+    }
 
     function operation(id: string, target: string | null, status: 'dispatched_unknown' | 'succeeded' | 'failed') {
       const receipt = recordOperation(db, task, id, target, status, Date.now())
@@ -77,9 +95,8 @@ export function createPrimaryWorker(ctx: WorkerContext) {
 
     function observeOperation(update: Parameters<Parameters<AgentExecutor['execute']>[0]['onUpdate']>[0]) {
       if (!('toolCallId' in update)) return
-      const { toolCallId: id, kind, status } = update
-      if (kind) kinds.set(id, kind)
-      if (!writeKinds.has(kinds.get(id) ?? 'other')) return
+      const { toolCallId: id, status } = update
+      if (!writeKinds.has(collapser.toolKind(update.sessionId, id))) return
       if (status === 'in_progress' || status === 'completed' || status === 'failed') {
         if (!reportedOperations.has(id)) {
           reportedOperations.add(id)
@@ -104,7 +121,10 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           state.drained = false
           state.quiescence = quiescence
         },
-        onDrainingUpdate: observeOperation,
+        onDrainingUpdate(update) {
+          collapser.consumeUpdate(update)
+          observeOperation(update)
+        },
         onUpdate(update) {
           const now = Date.now()
           if (now - lastActivity >= 1000) {
@@ -112,26 +132,32 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             taskActivity(db, task, now)
           }
           if (update.type === 'usage_update') saveTaskUsage(db, task, update.usage)
-          observeOperation(update)
           const event = collapser.consumeUpdate(update)
+          observeOperation(update)
           if (event.type === 'text') {
             if (resultBytes < maxResultBytes) {
-              chunks.push(event.text.slice(0, maxResultBytes - resultBytes))
+              const chunk = event.text.slice(0, maxResultBytes - resultBytes)
+              chunks.push(chunk)
+              previewChunk(chunk)
               resultBytes += Buffer.byteLength(event.text)
             }
           } else progress.observe(event.label)
         },
         onPermission(request, requestSignal) {
-          const { toolCallId, kind } = request.toolCall
-          const actualKind = kind ?? kinds.get(toolCallId) ?? 'other'
-          if (!ctx.fake && writeKinds.has(actualKind)) return Promise.resolve({ outcome: 'cancelled' })
-          const permission = collapser.permission(request)
+          const permissionSignal = AbortSignal.any([signal, requestSignal])
+          if (permissionSignal.aborted) return Promise.resolve({ outcome: 'cancelled' })
+          const { toolCallId } = request.toolCall
+          const { kind: actualKind, presentation: permission } = collapser.classifyPermission(request)
+          if (actualKind === 'read' || actualKind === 'search') {
+            const allow = permission.options.find(({ kind }) => kind === 'allow_once')
+            if (allow) return Promise.resolve({ outcome: 'selected', optionId: allow.optionId })
+          }
           const beforeAllow = writeKinds.has(actualKind) ? () => {
             reportedOperations.add(toolCallId)
             return operation(toolCallId, permission.targetSummary, 'dispatched_unknown')
           } : undefined
           return ctx.permissions.request(projectTurnV1(task), toolCallId, permission,
-            AbortSignal.any([signal, requestSignal]), progress, { lifetimeMs: permissionLifetimeMs, beforeAllow })
+            permissionSignal, progress, { lifetimeMs: permissionLifetimeMs, beforeAllow })
         },
       }).finally(() => mount?.revoke())
     }
@@ -152,6 +178,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), readOpening(db, task, true))) : undefined
       return { status, reply }
     } finally {
+      clearTimeout(previewTimer)
       progress.stop()
     }
   }

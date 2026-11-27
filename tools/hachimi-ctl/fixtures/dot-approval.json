@@ -81,5 +81,23 @@
         }
       }
     }
+  ],
+  "variants": [
+    {
+      "startsWith": "本会话审批测试",
+      "steps": [
+        {
+          "type": "permission",
+          "toolCall": { "toolCallId": "session-command", "kind": "execute" },
+          "options": [
+            { "name": "Allow once", "kind": "allow_once", "optionId": "once" },
+            { "name": "Allow always", "kind": "allow_always", "optionId": "session" },
+            { "name": "Reject once", "kind": "reject_once", "optionId": "reject" }
+          ],
+          "expect": { "outcome": "selected", "optionId": "session" }
+        },
+        { "type": "gate", "name": "session-allow-dispatched" }
+      ]
+    }
   ]
 }

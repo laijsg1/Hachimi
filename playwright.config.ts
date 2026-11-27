@@ -18,9 +18,18 @@ export default defineConfig({
         userAgent: devices['iPhone 13'].userAgent,
       },
     },
+    ...(process.env.HACHIMI_E2E_WEBKIT === '1' ? [{
+      name: 'iPhone WebKit 390×844',
+      use: {
+        browserName: 'webkit' as const,
+        viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3,
+        userAgent: devices['iPhone 13'].userAgent,
+      },
+    }] : []),
   ],
   webServer: {
     command: 'pnpm --filter @hachimi/web dev --host 127.0.0.1 --port ' + port + ' --strictPort',
     url,
+    reuseExistingServer: !process.env.CI,
   },
 })

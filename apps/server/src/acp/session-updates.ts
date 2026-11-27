@@ -49,7 +49,7 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefine
         sessionId,
         type: update.sessionUpdate,
         toolCallId: update.toolCallId,
-        ...(isToolKind(update.kind) && { kind: update.kind }),
+        ...(update.kind != null && { kind: isToolKind(update.kind) ? update.kind : 'other' }),
         ...(typeof update.status === 'string' && { status: update.status }),
         ...((typeof update.title === 'string' || update.title === null) && { title: update.title }),
       }

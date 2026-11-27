@@ -74,7 +74,8 @@ export class AgyAcpExecutor implements AgentExecutor {
       turn.signal.throwIfAborted()
       if (!remoteId) {
         const negotiated = await client.newSession(turn.cwd ?? this.options.cwd, {
-          ...turn.config, mcpServers: turn.mcpServers, signal: turn.signal, requireMode: !this.options.fakeAgy,
+          ...turn.config, model: turn.config?.model ?? this.options.defaultModel,
+          mcpServers: turn.mcpServers, signal: turn.signal, requireMode: !this.options.fakeAgy,
         })
         remoteId = negotiated.sessionId
         turn.onNegotiated?.({

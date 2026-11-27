@@ -77,7 +77,7 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
       await queue.drain(params.sessionId)
       const outcome = await handlers.onPermission(params, signal)
       if (outcome.outcome === 'selected' && !params.options.some(({ optionId, kind }) =>
-        optionId === outcome.optionId && (kind === 'allow_once' || kind === 'reject_once')
+        optionId === outcome.optionId && (kind === 'allow_once' || kind === 'allow_always' || kind === 'reject_once')
       )) {
         return { outcome: { outcome: 'cancelled' } }
       }

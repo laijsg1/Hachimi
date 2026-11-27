@@ -32,6 +32,12 @@ test('云电脑默认折叠和只读，可接管、处理冲突并立即交还',
     expect(bounds?.x).toBeCloseTo((thread?.x ?? 0) + (thread?.width ?? 0), 0)
     await expect(page.getByRole('textbox', { name: '任务' })).toBeEditable()
   }
+  const canvas = pane.locator('canvas')
+  const readonly = gateway.screen.connections.at(-1)!
+  expect(readonly.updates).toBeGreaterThan(0)
+  await canvas.click()
+  await canvas.press('a')
+  expect(readonly.inputs).toEqual([])
   await page.screenshot({ path: info.outputPath('live-screen.png') })
 
   const other = 'other-playwright-device'
@@ -44,7 +50,22 @@ test('云电脑默认折叠和只读，可接管、处理冲突并立即交还',
   expect((await gateway.request('desktop/release', { method: 'POST', body: { deviceId: other } })).status).toBe(204)
   await takeover.click()
   await expect(takeover).toHaveAttribute('aria-pressed', 'true')
-  await expect(pane.locator('canvas')).toBeVisible()
+  await expect(canvas).toBeVisible()
+  await expect.poll(() => gateway.screen.connections.at(-1)?.updates ?? 0).toBeGreaterThan(0)
+  const control = gateway.screen.connections.at(-1)!
+  expect(control).not.toBe(readonly)
+  await canvas.click()
+  await canvas.press('a')
+  await expect.poll(() => control.inputs).toEqual(expect.arrayContaining([
+    { type: 'pointer', buttons: 1, x: expect.any(Number), y: expect.any(Number) },
+    { type: 'pointer', buttons: 0, x: expect.any(Number), y: expect.any(Number) },
+    { type: 'key', down: true, keysym: 97 },
+    { type: 'key', down: false, keysym: 97 },
+  ]))
+  await expect.poll(() => readonly.closed).toBe(true)
+  expect(readonly.inputs).toEqual([])
+  expect(gateway.screen.connections.map(({ protocolError }) => protocolError)).toEqual(gateway.screen.connections.map(() => undefined))
+  await info.attach('rfb-input', { body: JSON.stringify(gateway.screen.connections), contentType: 'application/json' })
   expect((await gateway.request('desktop/ticket', ticket)).status).toBe(409)
   await pane.getByRole('button', { name: '交还控制' }).click()
   await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')

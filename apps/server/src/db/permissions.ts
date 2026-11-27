@@ -43,7 +43,7 @@ export function resolvePermissionAtomic(
     const optionId = decision.outcome === 'selected' ? decision.optionId : null
     const option = current.options.find((candidate) => candidate.optionId === optionId)
     if (optionId !== null && !option) return { result: 'invalid_option' } as const
-    const status = option ? (option.kind === 'allow_once' ? 'approved' : 'rejected') : 'cancelled'
+    const status = option ? (option.kind === 'reject_once' ? 'rejected' : 'approved') : 'cancelled'
     const row = db.prepare(`
       UPDATE permission_requests SET status = ?, resolved_at_ms = ?, selected_option_id = ?
       WHERE id = ? AND status = 'pending' AND expires_at_ms > ? AND run_epoch = ?

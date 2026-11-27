@@ -31,12 +31,13 @@ async function read(api: AppsApi) {
   return { mcp, composio }
 }
 
-export function useApps({ serverUrl, bearerToken }: Connection, connected: boolean) {
+export function useApps({ serverUrl, bearerToken }: Connection, connected: boolean, revision: number) {
   const [data, setData] = useState<Data>()
   const [error, setError] = useState('')
   const [locked, setLocked] = useState(false)
   const [busy, setBusy] = useState(false)
   const active = useRef(false)
+  const loadedRevision = useRef(revision)
   const lifetime = useRef<{ controller: AbortController; api: AppsApi }>(null)
 
   function failure(error: unknown) {
@@ -98,7 +99,18 @@ export function useApps({ serverUrl, bearerToken }: Connection, connected: boole
     }
   }
 
-  return { data, error, busy, locked, run, reload: () => run(read) }
+  async function reload() {
+    const result = await run(read, false)
+    if (result) setData(result.value)
+  }
+
+  useEffect(() => {
+    if (!connected || busy || active.current || loadedRevision.current === revision) return
+    loadedRevision.current = revision
+    void reload()
+  }, [connected, busy, revision])
+
+  return { data, error, busy, locked, run, reload }
 }
 
 export type McpDraft = Awaited<ReturnType<AppsApi['parseDraft']>>

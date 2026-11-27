@@ -1,6 +1,6 @@
 import { devices, expect } from '@playwright/test'
 import type { BrowserContext, Locator, Page, TestInfo } from '@playwright/test'
-import { decodePairingBundle, deviceListResponseSchema } from '@hachimi/protocol'
+import { decodePairingBundle, deviceListResponseSchema, encodePairingBundle } from '@hachimi/protocol'
 import type { LocalGatewayInfo, RemoteProfileSecret } from '../src/framework/native/desktop-runtime.ts'
 import { navigate, test, waitForConnected, withIsolatedGateway } from './fixtures/isolated-gateway.ts'
 import type { Gateway } from './fixtures/isolated-gateway.ts'
@@ -95,6 +95,14 @@ test.describe('远程配对与授权码登录', () => {
     await page.goto('/')
     await page.getByRole('button', { name: '配对连接', exact: true }).click()
     await checkSettingsAppearance(settings(page), info, 'remote-pairing')
+    const bundle = decodePairingBundle(invitation.pairing)
+    const invalidCode = (bundle.code[0] === 'A' ? 'B' : 'A') + bundle.code.slice(1)
+    await settings(page).getByRole('textbox', { name: '配对码', exact: true }).fill(encodePairingBundle({ ...bundle, code: invalidCode }))
+    const redeem = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/pairing/redeem')
+    await settings(page).getByRole('button', { name: '确认配对' }).click()
+    expect(await (await redeem).json()).toEqual({ error: 'invalid_pairing' })
+    await expect(settings(page).getByRole('alert')).toContainText('配对码无效、已使用或已过期，请重新生成')
+    await page.screenshot({ path: info.outputPath('pairing-invalid-code.png') })
     await pair(page, invitation.pairing, name)
     await expect(settings(page).getByText('远程 Hachimi', { exact: true })).toBeVisible()
     await settings(page).getByRole('button', { name: '关闭', exact: true }).click()
@@ -119,6 +127,24 @@ test.describe('远程配对与授权码登录', () => {
     await expect(current).toContainText('主设备')
     await expect(current.locator('time')).toHaveAttribute('datetime', /T/u)
     await settings(page).getByRole('button', { name: '关闭', exact: true }).click()
+    await page.getByRole('textbox', { name: '任务' }).fill('任务甲')
+    await page.getByRole('button', { name: '发送', exact: true }).click()
+    await gateway.waitForGate('workbench_a')
+    await navigate(page, '通用')
+    await auth(page).getByRole('button', { name: '退出登录' }).click()
+    const logout = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/agy/auth/logout')
+    await auth(page).getByRole('button', { name: '确认退出' }).click()
+    const busy = await logout
+    expect(busy.status()).toBe(409)
+    expect(await busy.json()).toEqual({ error: 'worker_busy' })
+    await expect(auth(page).getByRole('alert')).toContainText('Antigravity 正忙，请稍后重试')
+    await expect(auth(page).getByRole('status').getByText('已登录', { exact: false })).toBeVisible()
+    await page.screenshot({ path: info.outputPath('logout-worker-busy.png') })
+    await settings(page).getByRole('button', { name: '关闭', exact: true }).click()
+    await waitForConnected(page)
+    await expect(page.getByRole('region', { name: '任务甲' })).toContainText('执行中')
+    await gateway.release('workbench_a')
+    await expect(page.getByRole('region', { name: '任务甲' })).toHaveCount(0)
     await page.getByRole('textbox', { name: '任务' }).fill('仅保留摘要')
     await page.getByRole('button', { name: '发送', exact: true }).click()
     await expect(page.getByRole('list', { name: '消息' }).getByText('改向后的摘要', { exact: true })).toBeVisible()

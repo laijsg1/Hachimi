@@ -31,6 +31,7 @@ export async function workbenchFixture(apnsUrl = 'http://127.0.0.1:9') {
     async start(scenario?: object, options: IsolatedServerOptions = {}) {
       if (scenario) await writeFile(scenarioPath, JSON.stringify(scenario))
       instance = await startIsolatedServer(isolation, apnsUrl, { authToken, fakeAgy: { scenarioPath, dumpPath }, ...options })
+      return instance
     },
     async stop(signal?: 'SIGTERM' | 'SIGKILL') {
       for (const socket of sockets) socket.terminate()

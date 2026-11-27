@@ -1,0 +1,70 @@
+{
+  "steps": [],
+  "variants": [
+    {
+      "channel": "worker",
+      "startsWith": "生成调研报告",
+      "steps": [
+        { "type": "report", "name": "summary.md", "label": "下载调研报告", "content": "# 调研报告\n\n- 已核对两份资料。\n" }
+      ]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "拒绝确认测试",
+      "steps": [
+        {
+          "type": "permission",
+          "toolCall": { "toolCallId": "browser-command", "kind": "execute" },
+          "options": [
+            { "name": "Allow once", "kind": "allow_once", "optionId": "opaque-allow" },
+            { "name": "Reject once", "kind": "reject_once", "optionId": "opaque-reject" }
+          ],
+          "expect": {"outcome":"selected","optionId":"opaque-reject"}
+        },
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "已拒绝，未执行操作。" } } }
+      ]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "取消确认测试",
+      "steps": [
+        {
+          "type": "permission",
+          "toolCall": { "toolCallId": "browser-command", "kind": "execute" },
+          "options": [
+            { "name": "Allow once", "kind": "allow_once", "optionId": "opaque-allow" },
+            { "name": "Reject once", "kind": "reject_once", "optionId": "opaque-reject" }
+          ],
+          "expect": {"outcome":"cancelled"}
+        },
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "已取消，未执行操作。" } } }
+      ]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "流式调研",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "第一段调研摘要" } } },
+        { "type": "gate", "name": "stream-first" },
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "，第二段结论。" } } },
+        { "type": "gate", "name": "stream-second" }
+      ]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "触发失败任务",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "尚未完成的结果" } } },
+        { "type": "gate", "name": "stream-failure" },
+        { "type": "fault", "mode": "rate_limit" }
+      ]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "查询历史后继续",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "最新回合已完成" } } }
+      ]
+    }
+  ]
+}

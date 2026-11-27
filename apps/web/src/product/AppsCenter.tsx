@@ -5,8 +5,8 @@ import { Button } from '../framework/vendor/ui/button.tsx'
 import { ComposioAppsPanel } from './ComposioAppsPanel.tsx'
 import { McpAppsPanel } from './McpAppsPanel.tsx'
 
-export function AppsCenter({ connection, connected }: { connection: Connection; connected: boolean }) {
-  const model = useApps(connection, connected)
+export function AppsCenter({ connection, connected, revision }: { connection: Connection; connected: boolean; revision: number }) {
+  const model = useApps(connection, connected, revision)
   const [tab, setTab] = useState<'mcp' | 'composio'>('mcp')
   const budget = model.data?.[tab].budget
 

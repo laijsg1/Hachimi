@@ -1,26 +1,41 @@
-import { unlink } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test as base } from '@playwright/test'
 import type { Locator } from '@playwright/test'
 import { appsGateway } from '../../../tools/hachimi-ctl/tests/support/apps-gateway.ts'
 import { createIsolation, startIsolatedServer } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
+import { vaultUpstream } from '../../../tools/hachimi-ctl/tests/support/vault-upstream.ts'
+import { assistantBubble, brokerCall, resolveBrokerApproval, sendChat } from './fixtures/broker-chat.ts'
 import { navigate, openDot } from './fixtures/isolated-gateway.ts'
 
 const password = 'playwright-login-custody-canary'
 const seed = 'JBSWY3DPEHPK3PXP'
 const apiSecret = 'playwright-api-custody-canary'
 const nextSecret = 'playwright-api-rotated-canary'
-const test = base.extend<{ vault: { url: string; lock: () => Promise<void> } }>({
+const projected = '{"data.id":"invoice-closed-loop","data.total":175}'
+const invoice = { invoice: 'r7' }
+const task = '通过保险库查询账单'
+const test = base.extend<{ vault: {
+  url: string; provider: Awaited<ReturnType<typeof vaultUpstream>>; lock: () => Promise<void>
+} }>({
   vault: async ({}, use) => {
     const isolation = await createIsolation()
-    const options = await appsGateway(isolation.root, 'https://mcp.test')
+    const provider = await vaultUpstream(apiSecret)
+    const options = await appsGateway(isolation.root, provider.url)
+    const scenarioPath = join(isolation.root, 'scenario.json')
+    await writeFile(scenarioPath, JSON.stringify({ steps: [], variants: [{
+      channel: 'worker', startsWith: task, steps: [brokerCall('vault_op_read_invoice', projected, invoice)],
+    }] }))
     const server = await startIsolatedServer(isolation, 'http://127.0.0.1:9', {
       ...options, authToken: 'playwright-isolated-dot-token',
+      fakeAgy: { scenarioPath, dumpPath: join(isolation.root, 'dump.json') },
     })
     try {
-      await use({ url: server.url, lock: () => unlink(join(isolation.root, 'vault.keys.json')) })
+      await use({ url: server.url, provider, lock: () => unlink(join(isolation.root, 'vault.keys.json')) })
     } finally {
       await server.stop()
+      await provider.close()
       await isolation.cleanup()
     }
   },
@@ -33,6 +48,8 @@ async function remove(card: Locator, kind: '凭据' | '模板') {
   await card.getByRole('button', { name: '确认删除' + kind, exact: true }).click()
   await expect(card).toHaveCount(0)
 }
+
+test.describe.configure({ timeout: 60_000 })
 
 test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显示锁定恢复状态', async ({ page, vault }, info) => {
   const received: string[] = []
@@ -76,7 +93,7 @@ test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显
   await expect(templates.locator('[data-pixel="focus"]')).toBeVisible()
   await templates.getByLabel('模板标签').fill('查询账单')
   await templates.getByLabel('工具名称').fill('read_invoice')
-  await templates.getByLabel('目标 HTTPS origin').fill('https://api.example.com:8443')
+  await templates.getByLabel('目标 HTTPS origin').fill(vault.provider.url)
   await templates.getByLabel('路径模板').fill('/invoices/{invoice}')
   await templates.getByLabel('工具说明').fill('读取一条账单')
   await templates.getByLabel('认证方式').selectOption('custom_header')
@@ -98,6 +115,26 @@ test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显
   await expect.poll(() => panel.locator('meter').evaluate((meter: HTMLMeterElement) => meter.value)).toBeGreaterThan(0)
   await page.screenshot({ path: info.outputPath('vault-granted-operation.png') })
 
+  await panel.getByRole('button', { name: '关闭', exact: true }).click()
+  await sendChat(page, task)
+  const approval = page.getByRole('group', { name: '操作确认' })
+  await expect(approval.getByText('查询账单', { exact: true })).toBeVisible()
+  const hash = createHash('sha256').update(JSON.stringify(invoice)).digest('hex')
+  await expect(approval).toContainText('合成 API · ' + vault.provider.url + ' · GET /invoices/r7 · 参数 SHA-256 ' + hash)
+  await expect(approval).toContainText('凭据 v1')
+  expect(await approval.evaluate((element) => [document.documentElement, ...element.querySelectorAll('p, div'), element]
+    .filter((box) => box.scrollWidth > box.clientWidth).map((box) => box.className))).toEqual([])
+  expect(vault.provider.calls).toEqual([])
+  await page.screenshot({ path: info.outputPath('vault-broker-approval.png') })
+  await resolveBrokerApproval(page, '允许一次')
+  await expect(approval).toHaveCount(0)
+  await expect(assistantBubble(page)).toHaveText([projected])
+  await expect(page.getByRole('list', { name: '消息' })).not.toContainText(apiSecret)
+  expect(vault.provider.calls).toEqual([{ method: 'GET', path: '/invoices/r7', key: apiSecret }])
+  await page.screenshot({ path: info.outputPath('vault-projected-output.png') })
+
+  await navigate(page, '保险库')
+  await panel.getByRole('button', { name: 'API 凭据与操作模板' }).click()
   await template.getByRole('switch', { name: '撤销 Broker 授权' }).click()
   await expect(template.getByText('未授权', { exact: true })).toBeVisible()
   await expect(panel.locator('meter')).toHaveJSProperty('value', 0)

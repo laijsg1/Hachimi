@@ -8,6 +8,7 @@ import { openDatabase } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { bootstrapPrimary, readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
+import { recordOperation } from '../src/db/steering.ts'
 import { createSession, getSession, listMessages } from '../src/db/sessions.ts'
 import { beginTurnWithUserMessage } from '../src/db/turns.ts'
 import { createPermissionWithOutbox, getPermission } from '../src/db/permissions.ts'
@@ -77,6 +78,40 @@ it('holds one bootstrap snapshot through a WAL commit between the first session 
   const next = bootstrapPrimary(reader, session, 'epoch', 1, 1, 10)
   expect(next).toMatchObject({ syncedSeq: 2, oldestLoadedSeq: 2, activeTasksTotal: 1, memoryRevision: 2 })
   expect(next.activeTasks[0]?.inputWatermarkSeq).toBe(1)
+}))
+
+it('restores only the latest 20 unknown receipts for the primary session after reopening SQLite', () => withDatabase(async (path) => {
+  let session: string
+  let expectedIds: string[]
+  {
+    using db = openDatabase(path)
+    session = initializePrimary(db, 1)
+    const other = createSession(db, 'Other session', 1).id
+    const claim = (sessionId: string) => {
+      admitPrimaryMessage(db, sessionId, { localId: 'input', text: 'input' }, {
+        now: 2, runEpoch: 'old', deterministic: true, desktop: false, maxPromptBytes: 12 * 1024 ** 2,
+      })
+      const task = claimTask(db, sessionId, 'worker', 'old', 2)
+      if (!task) throw new Error('worker expected')
+      return task
+    }
+    const task = claim(session)
+    recordOperation(db, claim(other), 'other-session', 'Other', 'dispatched_unknown', 100)
+    expectedIds = Array.from({ length: 22 }, (_, index) => {
+      const receipt = recordOperation(db, task, 'tool-' + index, 'Target', 'dispatched_unknown', 3 + Math.floor(index / 2))
+      if (!receipt) throw new Error('receipt expected')
+      return receipt
+    }).sort((a, b) => b.updatedAtMs - a.updatedAtMs || (a.id < b.id ? 1 : -1)).slice(0, 20).map(({ id }) => id)
+    for (const status of ['succeeded', 'failed'] as const) {
+      recordOperation(db, task, status, status, 'dispatched_unknown', 98)
+      recordOperation(db, task, status, null, status, 99)
+    }
+  }
+  using db = openDatabase(path)
+  const bootstrap = primaryBootstrapSchema.parse(bootstrapPrimary(db, session, 'new', 50, 20, 101))
+  expect(bootstrap.pendingReceipts.map(({ id }) => id)).toEqual(expectedIds)
+  expect(bootstrap.pendingReceipts.every(({ status, targetSummary }) =>
+    status === 'dispatched_unknown' && targetSummary === 'Target')).toBe(true)
 }))
 
 it('loads frozen memory, parent input, a bounded checkpoint and only earlier committed messages', () => {

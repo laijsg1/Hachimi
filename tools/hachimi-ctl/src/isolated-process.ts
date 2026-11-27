@@ -51,6 +51,9 @@ export type IsolatedServerOptions = {
   serverArgs?: string[]
   fakeToolBudget?: number
   localMode?: boolean
+  isolated?: boolean
+  localAgyHome?: string
+  requireAgyProfile?: boolean
   allowLan?: boolean
   ops?: { port: number; token: string; publicOrigin: string }
   auth?: { directory: string; state?: 'signed_in' | 'signed_out'; socket?: string; modes?: string; workerSocket?: string; delayMs?: number }
@@ -66,7 +69,7 @@ export async function startIsolatedServer(
     cwd: isolation.workspace,
     env: {
       ...isolation.environment,
-      HACHIMI_ISOLATED: '1',
+      HACHIMI_ISOLATED: options.isolated === false ? undefined : '1',
       HACHIMI_WORKSPACE: isolation.workspace,
       HACHIMI_DESKTOP_ENABLED: options.vncPort === undefined ? undefined : 'true',
       HACHIMI_VNC_TARGET: options.vncPort === undefined ? undefined : '127.0.0.1:' + options.vncPort,
@@ -74,6 +77,8 @@ export async function startIsolatedServer(
       HACHIMI_DATABASE: isolation.database,
       HACHIMI_AGY: isolation.executable,
       HACHIMI_LOCAL_MODE: options.localMode ? '1' : undefined,
+      HACHIMI_AGY_HOME: options.localAgyHome,
+      FAKE_AGY_REQUIRE_PROFILE: options.requireAgyProfile ? '1' : undefined,
       HACHIMI_BIND_HOST: options.localMode && options.allowLan ? '0.0.0.0' : undefined,
       HACHIMI_ALLOW_LAN: options.localMode && options.allowLan ? '1' : undefined,
       HACHIMI_OPS_PORT: options.ops?.port.toString(),
@@ -99,7 +104,7 @@ export async function startIsolatedServer(
       FAKE_AGY_SCENARIO: options.fakeAgy?.scenarioPath,
       FAKE_AGY_DUMP: options.fakeAgy?.dumpPath,
       FAKE_AGY_GATE_DIR: options.fakeAgy?.gateDir ?? isolation.gateDir,
-      HACHIMI_APNS_URL: localApnsUrl,
+      HACHIMI_APNS_URL: options.isolated === false ? undefined : localApnsUrl,
       HACHIMI_HEARTBEAT_ENABLED: options.heartbeat === false ? 'false' : heartbeat ? 'true' : undefined,
       HACHIMI_HEARTBEAT_ACTIVE_HOURS: heartbeat?.activeHours ?? '00:00-00:00',
       HACHIMI_HEARTBEAT_DAILY_LIMIT: heartbeat?.dailyLimit?.toString(),
@@ -115,33 +120,39 @@ export async function startIsolatedServer(
     child.stderr?.on('data', (chunk: Buffer) => onOutput(chunk.toString('utf8')))
   }
 
-  const exited = new Promise<void>((resolve) => { child.once('close', () => resolve()) })
-  const stop = async (signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM', graceMs?: number) => {
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+    child.once('close', (code, signal) => resolve({ code, signal }))
+  })
+  const stop = async (signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM', graceMs = 5000) => {
     if (child.exitCode !== null || child.signalCode !== null) return exited
     child.kill(signal)
-    const deadline = graceMs === undefined ? undefined : setTimeout(() => child.kill('SIGKILL'), graceMs).unref()
+    const deadline = setTimeout(() => child.kill('SIGKILL'), graceMs).unref()
     try { await exited }
     finally { clearTimeout(deadline) }
   }
 
   const lines = createInterface({ input: child.stdout })
+  const deadline = AbortSignal.timeout(15000)
   try {
-    const port = await new Promise<number>((resolve, reject) => {
+    const ready = await new Promise<{ host: string; port: number }>((resolve, reject) => {
       child.once('error', reject)
       child.once('close', () => reject(new Error('隔离服务未能启动')))
+      lines.once('close', () => reject(new Error('隔离服务未输出就绪状态')))
+      deadline.addEventListener('abort', () => reject(new Error('等待隔离服务启动超时')), { once: true })
       lines.once('line', (line) => {
         try {
           const address: unknown = JSON.parse(line)
-          if (typeof address !== 'object' || address === null || !('port' in address)
+          if (typeof address !== 'object' || address === null || !('host' in address) || typeof address.host !== 'string'
+            || !('port' in address)
             || typeof address.port !== 'number' || !Number.isInteger(address.port)
             || address.port < 1 || address.port > 65535) throw new Error('隔离服务未提供端口')
-          resolve(address.port)
+          resolve({ host: address.host, port: address.port })
         } catch (error) {
           reject(error)
         }
       })
     })
-    return { url: 'http://127.0.0.1:' + port, port, authToken, exited, stop }
+    return { url: 'http://127.0.0.1:' + ready.port, port: ready.port, ready, authToken, exited, stop }
   } catch (error) {
     await stop()
     throw error
@@ -150,9 +161,10 @@ export async function startIsolatedServer(
   }
 }
 
-export async function runIsolatedCommand(command: string, args: string[]) {
+export async function runIsolatedCommand(command: string, args: string[], options: { env?: NodeJS.ProcessEnv; cwd?: string } = {}) {
   const child = spawn(command, args, {
-    env: { PATH: process.env.PATH, LANG: 'C' },
+    env: options.env ?? { PATH: process.env.PATH, LANG: 'C' },
+    cwd: options.cwd,
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let output = ''

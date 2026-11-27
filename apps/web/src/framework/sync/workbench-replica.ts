@@ -27,6 +27,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
   let taskRevision = 0
   let routinesRevision = 0
   let heartbeatRevision = 0
+  let appsRevision = 0
   let permissions: PermissionRequest[] = []
   let memoryRevision = 0
   let memory: MemoryState | null = null
@@ -34,7 +35,9 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
   let metadataRevision = 0
   let configRevision = 0
   let dots: Record<string, DotState> = {}
+  let replyPreviews: Record<string, { generation: number; text: string }> = {}
   let receipts: OperationReceipt[] = []
+  let receiptsRevision = 0
   let paging = false
   let needsCatchup = false
   let highestSeenSeq = 0
@@ -47,15 +50,26 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
     publish()
   }
 
+  function pruneReplyPreviews() {
+    replyPreviews = Object.fromEntries(activeTasks.flatMap(({ id, executionStatus, generation }) => {
+      const preview = replyPreviews[id]
+      return executionStatus === 'running' && preview?.generation === generation ? [[id, preview]] : []
+    }))
+  }
+
   function applyBootstrap(data: PrimaryBootstrap) {
     if (!session || session.id !== data.session.id) {
       cursor.bootstrap(data.tailMessages, data.syncedSeq, data.oldestLoadedSeq)
-      if (session) highestSeenSeq = 0
+      if (session) {
+        highestSeenSeq = 0
+        receipts = []
+      }
       dots = {}
-      receipts = []
+      replyPreviews = {}
     }
     session = data.session
     activeTasks = data.activeTasks
+    pruneReplyPreviews()
     activeTasksTotal = data.activeTasksTotal
     permissions = data.pendingPermissions
     memoryRevision = Math.max(memoryRevision, data.memoryRevision)
@@ -87,13 +101,15 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
     if (!wireOpen) return
     const generation = connectionGeneration
     const revision = metadataRevision
+    const receiptRevision = receiptsRevision
     const offeredRevision = capabilitiesRevision
     const [data, offered] = await Promise.all([
       api.bootstrap(), capabilitiesGeneration === generation && capabilities ? Promise.resolve(capabilities) : api.capabilities(),
     ])
     if (signal.aborted || !wireOpen || connectionGeneration !== generation) return
     if (metadataRevision === revision || !session) applyBootstrap(data)
-    if (metadataRevision !== revision) refresh.invalidate()
+    if (receiptsRevision === receiptRevision) receipts = data.pendingReceipts
+    if (metadataRevision !== revision || receiptsRevision !== receiptRevision) refresh.invalidate()
     capabilities = offered
     if (capabilitiesRevision === offeredRevision) capabilitiesGeneration = generation
     status = 'connected'
@@ -104,6 +120,10 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
 
   function receiveMessage(message: MessageV2) {
     if (session && message.sessionId !== session.id) return
+    if (message.turnId && (message.kind === 'worker_result' || message.kind === 'system_notice') && replyPreviews[message.turnId]) {
+      replyPreviews = { ...replyPreviews }
+      delete replyPreviews[message.turnId]
+    }
     highestSeenSeq = Math.max(highestSeenSeq, message.seq)
     if (!session || paging) {
       needsCatchup ||= highestSeenSeq > cursor.syncedSeq
@@ -129,6 +149,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
       : activeTasks.filter(({ id }) => id !== task.id)
     const resident = new Set(activeTasks.map(({ id }) => id))
     dots = Object.fromEntries(Object.entries(dots).filter(([id]) => resident.has(id)))
+    pruneReplyPreviews()
     taskRevision++
   }
 
@@ -166,9 +187,19 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
         break
       case 'routine.updated': routinesRevision++; break
       case 'heartbeat.updated': heartbeatRevision++; break
+      case 'apps.updated': appsRevision++; break
       case 'receipt.updated':
-        receipts = [frame.receipt, ...receipts.filter(({ id }) => id !== frame.receipt.id)].slice(0, taskPageSize)
+        receiptsRevision++
+        receipts = receipts.filter(({ id }) => id !== frame.receipt.id)
+        if (frame.receipt.status === 'dispatched_unknown') receipts = [frame.receipt, ...receipts].slice(0, taskPageSize)
         break
+      case 'reply.preview': {
+        const { turnId, generation, text } = frame
+        if (frame.sessionId !== session?.id || !activeTasks.some((task) =>
+          task.id === turnId && task.generation === generation && task.executionStatus === 'running')) return
+        replyPreviews = { ...replyPreviews, [turnId]: { generation, text } }
+        break
+      }
       case 'dot.state': {
         const { state } = frame
         if (session?.id !== frame.sessionId || !('turnId' in state)
@@ -189,6 +220,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
       connectionGeneration++
       status = next
       dots = {}
+      replyPreviews = {}
       publish()
     },
     onOpen() {
@@ -220,7 +252,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
     close: () => life.abort(),
     snapshot: () => ({
       status, capabilities, session, activeTasks, activeTasksTotal, permissions, memory, memoryRevision,
-      config, dots, receipts, paging, taskRevision, routinesRevision, heartbeatRevision, messages: cursor.messages,
+      config, dots, replyPreviews, receipts, paging, taskRevision, routinesRevision, heartbeatRevision, appsRevision, messages: cursor.messages,
       oldestLoadedSeq: cursor.oldestLoadedSeq, viewingHistory: cursor.viewingHistory,
     }),
     browse,

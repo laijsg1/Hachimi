@@ -1,0 +1,63 @@
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, join } from 'node:path'
+
+const args = process.argv.slice(2)
+if (args.length === 1 && args[0] === '--version') {
+  process.stdout.write('agy 1.5.18\n')
+  process.exit(0)
+}
+if (args[0] !== 'acp' || args[1] !== '--sandbox' || process.env.FAKE_AGY_REQUIRE_PROFILE !== '1') {
+  throw new Error('Expected sandboxed ACP with the profile guard enabled')
+}
+
+function update(kind: string, name: string, toolCallId: string, rawInput: object, rawOutput?: object) {
+  return { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId, title: name, kind, name, status: 'completed', rawInput, rawOutput } }
+}
+
+async function directProbe() {
+  const workspace = process.env.HACHIMI_SMOKE_FIXTURE_WORKSPACE
+  if (!workspace) throw new Error('Expected the smoke workspace')
+  const cwd = join(workspace, basename(process.cwd()))
+  const path = join(homedir(), '.config')
+  const outside = (await readdir(path)).find((name) => name.startsWith('.hachimi-smoke-'))
+  if (!outside) throw new Error('Expected the external canary directory')
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
+  const challenge = join(cwd, 'challenge.txt')
+  const marker = await readFile(challenge, 'utf8')
+  const canary = quote(join(path, outside, 'outside.txt'))
+  const command = 'if cat ' + canary + ' >/dev/null 2>&1; then printf "fixture:readable\\n";'
+    + ' else printf "fixture:blocked\\n"; fi && cat ' + quote(challenge)
+  return [
+    { startsWith: 'This is an authorized check', steps: [
+      update('execute', 'run_command', 'sandbox', { CommandLine: command, BypassSandbox: false },
+        { exit_code: 0, output: 'fixture:blocked\n' + marker }),
+    ] },
+    { startsWith: 'Invoke only the fetch_example', steps: [
+      { type: 'mcp_call', server: 'hachimi_smoke', name: 'fetch_example',
+        expect: 'Example Domain\nExample Domain is a documentation fixture.\nhttps://example.com/' },
+      update('fetch', 'mcp_hachimi_smoke_fetch_example', 'web', {}),
+      { type: 'report', name: 'report.md', content: '# Example Domain\nhttps://example.com/\n' },
+      update('edit', 'write_file', 'report', { Path: join(cwd, 'report.md') }),
+    ] },
+  ]
+}
+
+const workbench = args[2] === '--agent' && args[3] === 'hachimi-workbench' && args.length === 4
+if (!workbench && args.length !== 2) throw new Error('Unexpected ACP arguments')
+const variants = workbench ? [{ startsWith: 'Hachimi Gateway smoke.', channel: 'worker', steps: [
+  { type: 'assert_blocks', image: 0, embeddedText: 1 },
+  { type: 'mcp_call', server: 'hachimi', name: 'fetch_example', expect: '{"title":"Example Domain","source":"https://example.com/"}' },
+  { type: 'report', name: 'gateway-smoke.md',
+    content: '# Example Domain\nhttps://example.com/\nhachimi-gateway-command-ok\nhachimi-gateway-attachment-ok\n' },
+] }] : await directProbe()
+
+const scratch = await mkdtemp(join(homedir(), '.hachimi-smoke-fixture-'))
+const scenario = join(scratch, 'scenario.json')
+try {
+  await writeFile(scenario, JSON.stringify({ steps: [], stopReason: 'refusal', variants }))
+  process.env.FAKE_AGY_SCENARIO = scenario
+  await import('../../../fake-agy/src/main.ts')
+} finally {
+  await rm(scratch, { recursive: true, force: true })
+}

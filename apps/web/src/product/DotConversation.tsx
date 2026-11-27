@@ -36,7 +36,7 @@ function Workbench({ view, drawer, setDrawer }: {
 }) {
   const { desktop, height } = useAppViewport()
   const {
-    preferences, status, capabilities, activeTasks, activeTasksTotal, dots, receipts, permissions,
+    preferences, status, capabilities, activeTasks, activeTasksTotal, dots, replyPreviews, receipts, permissions,
     messages, oldestLoadedSeq, viewingHistory, paging, gatewayVersion, primaryRoute, config, error, submitting,
     authRevoked, isDesktop, runtimeMode,
   } = view
@@ -107,7 +107,7 @@ function Workbench({ view, drawer, setDrawer }: {
           <ActiveTasks tasks={activeTasks} total={activeTasksTotal} connected={connected} dots={dots} titles={titles}
             messages={messageIndex} onAction={taskAction} />}
         {messages.length || permissions.length || receipts.length ? (
-          <DotThread messages={messages} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
+          <DotThread messages={messages} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
             viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking}>
             {(permissions.length > 0 || receipts.some(({ status }) => status === 'dispatched_unknown')) && (
               <div className="mt-5 space-y-3">

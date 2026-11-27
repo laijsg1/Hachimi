@@ -1,4 +1,4 @@
-import { messageV2Schema, permissionRequestSchema, projectMessageV1, projectTurnV1, sessionSchema, turnV2Schema } from '@hachimi/protocol'
+import { messageV2Schema, operationReceiptSchema, permissionRequestSchema, projectMessageV1, projectTurnV1, sessionSchema, turnV2Schema } from '@hachimi/protocol'
 import type { SQLOutputValue } from 'node:sqlite'
 
 type Row = Record<string, SQLOutputValue>
@@ -42,5 +42,12 @@ export function permissionFrom(row: Row) {
     id: row.id, sessionId: row.session_id, turnId: row.turn_id, toolCallId: row.tool_call_id,
     action: row.action, targetSummary: row.target_summary, options: json(row.options), status: row.status,
     createdAtMs: row.created_at_ms, expiresAtMs: row.expires_at_ms, runEpoch: row.run_epoch,
+  })
+}
+
+export function operationReceiptFrom(row: Row) {
+  return operationReceiptSchema.parse({
+    id: row.id, turnId: row.turn_id, generation: row.generation, toolCallId: row.tool_call_id,
+    targetSummary: row.target_summary, status: row.status, createdAtMs: row.created_at_ms, updatedAtMs: row.updated_at_ms,
   })
 }

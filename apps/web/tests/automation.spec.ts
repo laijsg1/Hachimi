@@ -19,6 +19,14 @@ test('创建、编辑、试跑、暂停、恢复与删除例程，并显示运�
   const timeZone = 'America/New_York'
   await form.getByLabel('例程名称').fill(name)
   await form.getByLabel('执行指令').fill('核对可公开访问的报告')
+  const invalidPreview = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/routines/preview'
+    && response.request().postDataJSON().expression === '61 9 * * *')
+  await form.getByLabel('Cron 表达式').fill('61 9 * * *')
+  expect((await invalidPreview).status()).toBe(400)
+  await expect(form.getByRole('alert')).toHaveText('请检查 Cron 表达式与 IANA 时区')
+  await expect(form.getByRole('button', { name: '创建例程' })).toBeDisabled()
+  await expect(form.getByLabel('例程名称')).toHaveValue(name)
+  await page.screenshot({ path: info.outputPath('routine-invalid-cron.png') })
   const previewResponse = page.waitForResponse((response) =>
     new URL(response.url()).pathname === '/api/routines/preview'
     && response.request().method() === 'POST'

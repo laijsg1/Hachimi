@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { isActiveTurn, operationReceiptSchema } from '@hachimi/protocol'
+import { isActiveTurn } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
 import { cancelPendingForTurn } from './permissions.ts'
 import { findTask, insertTask, readTurnInput, storeTurnInput, terminalTask } from './primary-tasks.ts'
 import { continueRoutineRun } from './routines.ts'
-import { turnV2From } from './rows.ts'
+import { operationReceiptFrom, turnV2From } from './rows.ts'
 import { memoryRevision } from './workbench-state.ts'
 
 export function beginCancellation(db: DatabaseSync, sessionId: string, id: string, generation: number, now: number, instruction?: string, watchdogReason?: string) {
@@ -37,10 +37,7 @@ export function recordOperation(db: DatabaseSync, task: TurnV2, toolCallId: stri
     UPDATE operation_receipts SET status = ?, updated_at_ms = ? WHERE turn_id = ? AND generation = ?
       AND tool_call_id = ? AND status = 'dispatched_unknown' RETURNING *
   `).get(status, now, task.id, task.generation, toolCallId)
-  return row ? operationReceiptSchema.parse({
-    id: row.id, turnId: row.turn_id, generation: row.generation, toolCallId: row.tool_call_id,
-    targetSummary: row.target_summary, status: row.status, createdAtMs: row.created_at_ms, updatedAtMs: row.updated_at_ms,
-  }) : undefined
+  return row && operationReceiptFrom(row)
 }
 
 export function hasUnknownOperation(db: DatabaseSync, task: TurnV2) {

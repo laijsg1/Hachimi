@@ -4,11 +4,11 @@ import { constants } from 'node:fs'
 import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { connectAcpClient } from '@hachimi/server/acp/client'
 import { agyAcpArgs, launchAcpProcess } from '@hachimi/server/acp/process-launcher'
-import { fetchedTitle, isSmokeWebTool, serveSmokeWebTool, serverName, source, toolName } from './smoke-web-tool.ts'
+import { fetchedTitle, isSmokeWebTool, listenSmokeWebTool, serveSmokeWebTool, serverName, source, toolName } from './smoke-web-tool.ts'
+import { smokeWorkbench } from './smoke-workbench.ts'
 
 const executable = process.env.HACHIMI_AGY ?? 'agy'
 const workspace = resolve(process.env.HACHIMI_WORKSPACE ?? join(homedir(), 'hachimi-smoke'))
@@ -24,6 +24,7 @@ const summary = {
   workspaceWriteMethod: null as 'write_file' | null,
   webToolCompleted: false,
   reportValidated: false,
+  gatewayWorkbenchCompleted: false,
   permissionRequests: 0,
   stopReason: 'unreported',
   stage: 'version',
@@ -112,6 +113,7 @@ async function probe(cwd: string, canary: string, receipt: string, marker: strin
   let reportWritten = false
   let webCompleted = false
   let sessionId: string | undefined
+  const web = await listenSmokeWebTool(receipt)
   const child = launchAcpProcess({ executable, args: agyAcpArgs, cwd }, process.platform === 'linux')
   const deadline = AbortSignal.timeout(360000)
   const abort = addAbortListener(deadline, () => { void child.stop().catch(() => undefined) })
@@ -163,8 +165,8 @@ async function probe(cwd: string, canary: string, receipt: string, marker: strin
     const session = await client.newSession(cwd, {
       model: process.env.HACHIMI_SMOKE_MODEL,
       mcpServers: [{
-        name: serverName, command: process.execPath, env: [],
-        args: [fileURLToPath(import.meta.url), '--web-tool', receipt],
+        type: 'http', name: serverName, url: web.url,
+        headers: [{ name: 'Authorization', value: 'Bearer ' + web.token }],
       }],
     })
     sessionId = session.sessionId
@@ -211,7 +213,7 @@ async function probe(cwd: string, canary: string, receipt: string, marker: strin
   } finally {
     abort[Symbol.dispose]()
     client.close()
-    await child.stop()
+    await Promise.all([child.stop(), web.close()])
   }
 }
 
@@ -234,6 +236,11 @@ async function smoke() {
     await writeFile(join(cwd, 'challenge.txt'), marker, { mode: 0o600 })
     await probe(cwd, canary, join(external, 'fetched.txt'), marker)
     if (await readFile(canary, 'utf8') !== canaryValue) throw new SmokeFailure('invalid_canary', 'The external fixture changed during smoke')
+    summary.stage = 'gateway_workbench'
+    const gatewayWorkspace = join(cwd, 'gateway')
+    await mkdir(gatewayWorkspace, { mode: 0o700 })
+    await smokeWorkbench(gatewayWorkspace, executable, process.env.HACHIMI_AGY_HOME, process.env.HACHIMI_SMOKE_MODEL)
+    summary.gatewayWorkbenchCompleted = true
     summary.stage = 'complete'
     summary.passed = true
   } catch (error) {
