@@ -75,6 +75,7 @@
   width: 32px;
   height: 32px;
   background: var(--secondary);
+  color: var(--foreground);
   box-shadow: none;
   margin-block-end: 1px;
 }

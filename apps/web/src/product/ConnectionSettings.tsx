@@ -138,7 +138,7 @@ function RemotePairing({ view }: { view: View }) {
           </div>
           <div className="settings-row flex-wrap">
             <p className="min-w-0 flex-1 basis-52 text-xs text-muted-foreground">
-              在 VPS 执行 <code className="break-all">sudo /opt/hachimi/deploy/pair-vps.sh</code>，或在 Mac 本机模式生成配对码。
+              在 VPS 执行 <code>sudo <span className="inline-block max-w-full wrap-break-word">/opt/hachimi/deploy/pair-vps.sh</span></code>{' '}或在 Mac 本机模式生成配对码。
             </p>
             <Button type="submit" className="rounded-full" disabled={pending || !bundle.trim()}>确认配对</Button>
           </div>

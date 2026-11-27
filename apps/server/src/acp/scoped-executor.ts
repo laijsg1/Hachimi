@@ -36,7 +36,7 @@ async function prepareSession(workspace: string | undefined, line: Buffer, broke
   }
   const canonicalRoot = join(await realpath(workspace), 'reports')
   if (await realpath(root) !== canonicalRoot) throw new Error('Worker 报告目录无效')
-  const created = await mkdir(params.cwd, { mode: 0o2750 }).then(() => true, (error: unknown) => {
+  const created = await mkdir(params.cwd, { mode: 0o750 }).then(() => true, (error: unknown) => {
     if (error instanceof Error && 'code' in error && error.code === 'EEXIST') return false
     throw error
   })

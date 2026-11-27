@@ -1,10 +1,123 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { expect } from '@playwright/test'
+import type { Locator } from '@playwright/test'
 import { wsFrameV2Schema } from '@hachimi/protocol'
-import { openManualConnection, test, waitForConnected } from './fixtures/isolated-gateway.ts'
+import { navigate, openManualConnection, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 import { startProductionProxy } from './fixtures/production-proxy.ts'
 
 test.use({ desktopEnabled: true, scenario: 'browser-timeline' })
+
+async function measureButtonContrast(button: Locator) {
+  await expect(button).toBeVisible()
+  await expect(button).toBeEnabled()
+  return button.evaluate((element) => {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 1
+    const context = canvas.getContext('2d', { willReadFrequently: true })
+    if (!context) throw new Error('Canvas unavailable')
+
+    function linear(value: number) {
+      const channel = value / 255
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+    }
+
+    function luminance([red = 0, green = 0, blue = 0]: Uint8ClampedArray) {
+      return linear(red) * 0.2126 + linear(green) * 0.7152 + linear(blue) * 0.0722
+    }
+
+    const layers: string[] = []
+    for (let node: Element | null = element; node; node = node.parentElement) {
+      layers.unshift(getComputedStyle(node).backgroundColor)
+    }
+    for (const background of layers) {
+      context.fillStyle = background
+      context.fillRect(0, 0, 1, 1)
+    }
+    const background = context.getImageData(0, 0, 1, 1).data
+    const foreground = getComputedStyle(element).color
+    context.fillStyle = foreground
+    context.fillRect(0, 0, 1, 1)
+    const values = [luminance(background), luminance(context.getImageData(0, 0, 1, 1).data)]
+    return { foreground, background: Array.from(background), ratio: (Math.max(...values) + 0.05) / (Math.min(...values) + 0.05) }
+  })
+}
+
+test('生产 Web 深色按钮对比度与 VPS 配对提示换行', async ({ page, gateway }, info) => {
+  const proxy = await startProductionProxy(gateway.url)
+  try {
+    await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
+    await page.goto(proxy.url)
+    await navigate(page, '通用')
+    const settings = page.getByRole('dialog', { name: '通用', exact: true })
+    await settings.getByRole('combobox', { name: '主题' }).selectOption('dark')
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+
+    const hint = settings.locator('code').filter({ hasText: 'deploy/pair-vps.sh' })
+    await expect(hint).toBeVisible()
+    const pathLines = await hint.evaluate((code) => {
+      const path = '/opt/hachimi/deploy/pair-vps.sh'
+      const nodes = document.createTreeWalker(code, NodeFilter.SHOW_TEXT)
+      for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+        const start = node.textContent?.indexOf(path) ?? -1
+        if (start < 0) continue
+        const range = document.createRange()
+        range.setStart(node, start)
+        range.setEnd(node, start + path.length)
+        return range.getClientRects().length
+      }
+      throw new Error('Pairing script path is missing')
+    })
+    await hint.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: info.outputPath('dark-pairing.png') })
+    expect.soft(pathLines).toBe(1)
+
+    await openManualConnection(settings)
+    await settings.getByLabel('Bearer Token').fill(gateway.authToken)
+    await settings.getByRole('button', { name: '保存并连接' }).click()
+    await waitForConnected(page)
+    await page.mouse.move(0, 0)
+    const header = page.locator('.header-identity')
+    const composer = page.locator('.composer-icon[aria-label="添加附件"]')
+    const ghost = page.getByRole('button', { name: '云电脑', exact: true })
+    const buttons = {
+      '.header-identity': await measureButtonContrast(header),
+      '.composer-icon': await measureButtonContrast(composer),
+      ghost: await measureButtonContrast(ghost),
+    }
+    await page.screenshot({ path: info.outputPath('dark-workbench.png') })
+
+    await navigate(page, '应用')
+    await page.mouse.move(0, 0)
+    const apps = page.getByRole('dialog', { name: '应用', exact: true })
+    const outline = apps.getByRole('button', { name: '刷新应用' })
+    const current = apps.locator('.settings-link[aria-current="page"]')
+    const settingsButtons = {
+      outline: await measureButtonContrast(outline),
+      '.settings-link[aria-current="page"]': await measureButtonContrast(current),
+    }
+    await page.screenshot({ path: info.outputPath('dark-apps.png') })
+    await page.addStyleTag({ content: '@layer base { button { color-scheme: light; color: ButtonText; } }' })
+    const settingsLightButtonText = {
+      outline: await measureButtonContrast(outline),
+      '.settings-link[aria-current="page"]': await measureButtonContrast(current),
+    }
+    await apps.getByRole('button', { name: '关闭' }).click()
+    await page.mouse.move(0, 0)
+    const lightButtonText = {
+      ...settingsLightButtonText,
+      '.header-identity': await measureButtonContrast(header),
+      '.composer-icon': await measureButtonContrast(composer),
+      ghost: await measureButtonContrast(ghost),
+    }
+    const contrast = { ...buttons, ...settingsButtons }
+    await writeFile(info.outputPath('dark-contrast.json'), JSON.stringify({ pathLines, contrast, lightButtonText }, null, 2))
+    for (const measurements of [contrast, lightButtonText]) {
+      for (const [name, { ratio }] of Object.entries(measurements)) expect.soft(ratio, name).toBeGreaterThanOrEqual(4.5)
+    }
+  } finally {
+    await page.close().finally(() => proxy.close())
+  }
+})
 
 test('生产 Web 经同源反代连接、收发消息、传输附件并渲染云电脑', async ({ page, gateway, request }, info) => {
   const proxy = await startProductionProxy(gateway.url)

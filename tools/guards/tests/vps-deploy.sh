@@ -64,6 +64,15 @@ check_workbench_defaults() (
     test "$(grep -c '^HACHIMI_MAX_WORKER_SLOTS=2$' "$sample_env")" = 1
 )
 check_workbench_defaults
+grep -Fxq 'RestrictSUIDSGID=true' deploy/systemd/hachimi-agent.service
+node --input-type=module - apps/server/src/acp/scoped-executor.ts <<'JS'
+import { readFileSync } from 'node:fs'
+
+const source = readFileSync(process.argv[2], 'utf8')
+if (/\bmkdir\s*\([^,]+,\s*\{[^}]*\bmode\s*:\s*0[oO]0*[2367][0-7]{3}\b/u.test(source)) {
+  throw new Error('Worker mkdir must inherit SGID from the parent directory under RestrictSUIDSGID')
+}
+JS
 grep -Fxq 'commandExecutionPolicy: "sandbox"' deploy/hachimi-workbench.md
 grep -Fxq 'excludeDefaultComponents: true' deploy/hachimi-workbench.md
 grep -Fxq 'inheritMcp: false' deploy/hachimi-workbench.md

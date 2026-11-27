@@ -20,7 +20,10 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
     const worker = launchAcpProcess(options, true)
     const input = scopedWorkerInput(scoped ? options.cwd : undefined, brokerPort)
     worker.stdin.on('error', () => socket.destroy())
-    input.on('error', () => socket.destroy())
+    input.on('error', () => {
+      process.stderr.write('执行器会话校验失败\n')
+      socket.destroy()
+    })
     try {
       socket.pipe(input).pipe(worker.stdin)
       worker.stdout.pipe(socket, { end: false })

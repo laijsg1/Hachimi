@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { connectAuthSocket, createAuthSocket } from '../src/acp/auth-socket.ts'
 import { createAuthExecutor } from '../src/acp/auth-executor.ts'
 import { scanAuthorizationUrl } from '../src/acp/auth-code.ts'
@@ -246,6 +246,7 @@ test.each([false, true])('worker and scoped sockets block authenticate and logou
   const path = join(f.root, 'worker.sock')
   server.server.listen(path)
   await once(server.server, 'listening')
+  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
   try {
     for (const method of ['authenticate', 'logout']) {
       const socket = createConnection({ path })
@@ -255,6 +256,10 @@ test.each([false, true])('worker and scoped sockets block authenticate and logou
       socket.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: {} }) + '\n')
       await closed
     }
+    expect(stderr.mock.calls).toEqual([
+      ['执行器会话校验失败\n'],
+      ['执行器会话校验失败\n'],
+    ])
     const auth = createAuthExecutor(f.launch)
     try {
       expect((await auth.status()).state).toBe('signed_out')
@@ -262,6 +267,7 @@ test.each([false, true])('worker and scoped sockets block authenticate and logou
       await auth.close()
     }
   } finally {
+    stderr.mockRestore()
     const closed = once(server.server, 'close')
     server.close()
     await closed
