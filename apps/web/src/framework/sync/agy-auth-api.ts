@@ -8,20 +8,22 @@ import { connectionRequest } from './gateway-transport.ts'
 
 export type AgyAuthStatus = ReturnType<typeof agyAuthStatusResponseSchema.parse>
 
+const authTimeoutMs = 20_000
+
 export function createAgyAuthApi(connection: ScopedConnection, signal?: AbortSignal) {
   const request = connectionRequest(connection, signal)
-  async function command(action: string, body: object) {
-    const result = await request('agy/auth/' + action, { method: 'POST', body })
+  async function command(action: string, body: object, timeoutMs?: number) {
+    const result = await request('agy/auth/' + action, { method: 'POST', body, timeoutMs })
     if (result !== undefined) throw new Error('网关返回了无效的登录操作结果')
   }
 
   return {
     async status() {
-      return agyAuthStatusResponseSchema.parse(await request('agy/auth/status'))
+      return agyAuthStatusResponseSchema.parse(await request('agy/auth/status', { timeoutMs: authTimeoutMs }))
     },
     async startLogin(mode: AgyAuthMode) {
       return agyAuthStartResponseSchema.parse(await request('agy/auth/login/start', {
-        method: 'POST', body: agyAuthStartRequestSchema.parse({ mode }),
+        method: 'POST', body: agyAuthStartRequestSchema.parse({ mode }), timeoutMs: authTimeoutMs,
       }))
     },
     async completeLogin(attemptId: string, code: string) {
@@ -30,6 +32,6 @@ export function createAgyAuthApi(connection: ScopedConnection, signal?: AbortSig
       }))
     },
     cancelLogin: (attemptId: string) => command('login/cancel', agyAuthCancelRequestSchema.parse({ attemptId })),
-    logout: () => command('logout', agyAuthLogoutRequestSchema.parse({})),
+    logout: () => command('logout', agyAuthLogoutRequestSchema.parse({}), authTimeoutMs),
   }
 }

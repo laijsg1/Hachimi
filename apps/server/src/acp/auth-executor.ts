@@ -47,7 +47,7 @@ function connect(child: Child) {
 }
 
 export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: number; operationMs?: number; startWaitMs?: number } = {}): AuthExecutor {
-  const { loginMs = 300_000, operationMs = 4000, startWaitMs = 3500 } = timings
+  const { loginMs = 300_000, operationMs = 15_000, startWaitMs = 8000 } = timings
   let attempt: Attempt | undefined
   const terminalOwners = new Map<string, string>()
   let account: Status = { state: 'unknown', canLogout: false }

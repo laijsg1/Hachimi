@@ -8,7 +8,7 @@ import type { AuthExecutor } from './auth-executor.ts'
 
 const maxFrame = 16 * 1024
 const frameMs = 2000
-const rpcMs = 5000
+const rpcMs = 18_000
 const maxConnections = 8
 const id = z.string().min(1).max(128)
 const principal = { principalId: id }

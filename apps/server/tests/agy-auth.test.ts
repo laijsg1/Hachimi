@@ -48,6 +48,40 @@ test('local browser login reports provider state and keeps attempt details owner
   }
 })
 
+test('auth.sock allows a cold-start session probe to complete after six seconds', { timeout: 12_000 }, async () => {
+  const f = await fixture()
+  await writeFile(f.executable, `#!${process.execPath}
+import { createInterface } from 'node:readline'
+import { setTimeout } from 'node:timers/promises'
+
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method } = JSON.parse(line)
+  let result
+  if (method === 'initialize') {
+    result = { protocolVersion: 1, agentInfo: { name: 'fake-agy', version: '1.5.18' }, agentCapabilities: { auth: { logout: {} } } }
+  } else if (method === 'session/new') {
+    await setTimeout(6000)
+    result = { sessionId: 'cold-start' }
+  } else {
+    process.exit(1)
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n')
+}
+`)
+  const server = createAuthSocket(createAuthExecutor(f.launch))
+  const path = join(f.root, 'auth.sock')
+  server.server.listen(path)
+  await once(server.server, 'listening')
+  const auth = connectAuthSocket(path)
+  try {
+    expect(await auth.status('owner')).toMatchObject({ state: 'signed_in', canLogout: true, version: '1.5.18' })
+  } finally {
+    await auth.close()
+    await server.close()
+    await f.cleanup()
+  }
+})
+
 test('remote code login parses fragmented output and validates callback origin, path, and state before writing once', async () => {
   const f = await fixture()
   const server = createAuthSocket(createAuthExecutor(f.launch))
