@@ -4,19 +4,26 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { primaryBootstrapSchema, primaryMessageResponseSchema, primaryTasksResponseSchema, uploadedAttachmentSchema, v2CapabilitiesSchema } from '@hachimi/protocol'
+import {
+  memoryStateSchema, primaryBootstrapSchema, primaryMessageResponseSchema, primaryTasksResponseSchema,
+  uploadedAttachmentSchema, v2CapabilitiesSchema,
+} from '@hachimi/protocol'
+import type { Attachment } from '@hachimi/protocol'
 import { agyAcpArgs } from '@hachimi/server/acp/process-launcher'
 import { createRestHandler } from '../../../apps/server/src/http/rest.ts'
 import { createGateway } from '../../../apps/server/src/services/gateway.ts'
 import { readReport } from '../../../apps/server/src/workspace/reports.ts'
 import { fetchExample, fetchedTitle, source, toolName } from './smoke-web-tool.ts'
 
-const reportName = 'gateway-smoke.md'
+const reportName = '周报.md'
 const accountId = 'smoke-example'
 const commandOutput = 'hachimi-gateway-command-ok'
-const attachmentText = 'hachimi-gateway-attachment-ok'
+const attachmentText = '北京报价 8600 元'
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKElEQVR4nO3NsQ0AAAzCMP5/un0CNkuZ41wybXsHAAAAAAAAAAAAxR4yw/wuPL6QkAAAAABJRU5ErkJggg==', 'base64')
+const versions = ['ORION-551 周三', 'ORION-551 周五'] as const
+const rule = (version: string) => 'Include this exact release line in the weekly report: ' + version
 
-export async function smokeWorkbench(directory: string, executable: string, localAgyHome?: string, model?: string) {
+export async function smokeWorkbench(directory: string, executable: string, deadline: AbortSignal, localAgyHome?: string, model?: string) {
   const workspace = join(directory, 'workspace')
   await mkdir(workspace, { mode: 0o700 })
   const token = randomBytes(32).toString('base64url')
@@ -52,7 +59,6 @@ export async function smokeWorkbench(directory: string, executable: string, loca
     const address = http.address()
     if (!address || typeof address === 'string') throw new Error('Missing workbench listener')
     const origin = 'http://127.0.0.1:' + address.port
-    const deadline = AbortSignal.timeout(60_000)
     const headers = { Authorization: 'Bearer ' + token }
     const request = (path: string, init?: RequestInit) => fetch(origin + path, {
       ...init, headers: { ...headers, ...init?.headers }, signal: deadline,
@@ -63,51 +69,99 @@ export async function smokeWorkbench(directory: string, executable: string, loca
       return response.json()
     }
     const capabilities = v2CapabilitiesSchema.parse(await json('/api/v2/capabilities'))
-    if (!capabilities.attachmentsEnabled || capabilities.physicalWorkerSlots !== 2) throw new Error('Missing workbench capabilities')
-    const form = new FormData()
-    form.append('file', new File([attachmentText + '\n'], 'gateway-input.txt', { type: 'text/plain' }))
-    const attachment = uploadedAttachmentSchema.parse(await json('/api/attachments', { method: 'POST', body: form }))
-    const text = [
-      'Hachimi Gateway smoke. Complete each step before replying.',
-      'Use run_command with BypassSandbox=false to run exactly: printf "%s\\n" ' + commandOutput,
-      'Use the MCP tool ' + toolName + ' from the hachimi server to fetch ' + source,
-      'Use write_file to save ' + reportName + ' in your current working directory. Include the command output,',
-      'the exact contents of the text attachment gateway-input.txt, the fetched page title, and its source URL.',
-      'If a tool fails, stop without writing a report. Reply with the report link using the path format provided by the workbench.',
-    ].join('\n')
-    const { turn } = primaryMessageResponseSchema.parse(await json('/api/primary/messages', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ localId: randomUUID(), text, attachmentIds: [attachment.id] }),
-    }))
-    if (!turn) throw new Error('Primary task was not admitted')
-
-    for (;;) {
-      const { tasks } = primaryTasksResponseSchema.parse(await json('/api/primary/tasks'))
-      const worker = tasks.find((task) => task.parentTurnId === turn.id && task.source === 'worker')
-      const state = primaryBootstrapSchema.parse(await json('/api/primary/bootstrap'))
-      if (state.pendingPermissions.some((permission) => permission.turnId === worker?.id)) {
-        throw new Error('Workbench smoke requested permission')
-      }
-      if (worker?.executionStatus === 'completed') {
-        if (model && state.config.modelConfig?.currentValue !== model) throw new Error('Workbench smoke model was not negotiated')
-        const message = state.tailMessages.find((item) => item.kind === 'worker_result' && item.turnId === worker.id)
-        const report = message?.attachments.find((item) => item.name === reportName)
-        if (!report || report.url !== '/api/attachments/' + report.id || !message?.text.includes('(' + report.url + ')')) {
-          throw new Error('Workbench smoke report was not sealed')
-        }
-        const stored = await readReport(workspace, reportName, worker.id)
-        if (!stored) throw new Error('Workbench smoke report is missing from disk')
-        const downloaded = await request(report.url)
-        if (!downloaded.ok || !stored.bytes.equals(Buffer.from(await downloaded.arrayBuffer()))) throw new Error('Sealed report download did not match')
-        const content = stored.bytes.toString('utf8')
-        if (!webCompleted || ![commandOutput, attachmentText, fetchedTitle, source].every((value) => content.includes(value))) {
-          throw new Error('Workbench smoke report did not validate')
-        }
-        return
-      }
-      if (worker && !['queued', 'running'].includes(worker.executionStatus)) throw new Error('Workbench smoke task did not complete')
-      await delay(250, undefined, { signal: deadline })
+    if (!capabilities.attachmentsEnabled || !capabilities.memoryEnabled || capabilities.physicalWorkerSlots !== 2) {
+      throw new Error('Missing workbench capabilities')
     }
+
+    async function checkDownload(file: Attachment, bytes: Buffer) {
+      const denied = await fetch(origin + file.url, { signal: deadline })
+      await denied.body?.cancel()
+      const downloaded = await request(file.url)
+      const disposition = downloaded.headers.get('content-disposition')
+      if (denied.status !== 401 || !downloaded.ok || disposition?.split("filename*=UTF-8''")[1] !== encodeURIComponent(file.name)
+        || !bytes.equals(Buffer.from(await downloaded.arrayBuffer()))) throw new Error('Workbench download did not match')
+    }
+
+    async function upload(name: string, bytes: Buffer<ArrayBuffer>, mediaType: string) {
+      const form = new FormData()
+      form.append('file', new File([bytes], name, { type: mediaType }))
+      const file = uploadedAttachmentSchema.parse(await json('/api/attachments', { method: 'POST', body: form }))
+      if (file.name !== name || file.origin !== 'upload' || file.url !== '/api/attachments/' + file.id) {
+        throw new Error('Workbench upload metadata did not match')
+      }
+      await checkDownload(file, bytes)
+      return file
+    }
+
+    async function saveRule(version: string) {
+      const memory = memoryStateSchema.parse(await json('/api/memory'))
+      const previous = memory.docs.find(({ key }) => key === 'user')
+      if (!previous) throw new Error('Missing USER.md')
+      const content = rule(version)
+      const saved = memoryStateSchema.parse(await json('/api/memory/user', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content, expectedRevision: previous.revision }),
+      }))
+      const persisted = memoryStateSchema.parse(await json('/api/memory'))
+      if (saved.revision <= memory.revision || persisted.revision !== saved.revision
+        || persisted.docs.find(({ key }) => key === 'user')?.content !== content) throw new Error('Memory revision did not persist')
+      return saved.revision
+    }
+
+    async function makeReport(text: string, revision: number, attachmentIds: string[] = []) {
+      const { turn } = primaryMessageResponseSchema.parse(await json('/api/primary/messages', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ localId: randomUUID(), text, attachmentIds }),
+      }))
+      if (!turn) throw new Error('Primary task was not admitted')
+      for (;;) {
+        const { tasks } = primaryTasksResponseSchema.parse(await json('/api/primary/tasks'))
+        const worker = tasks.find((task) => task.parentTurnId === turn.id && task.source === 'worker')
+        const state = primaryBootstrapSchema.parse(await json('/api/primary/bootstrap'))
+        if (state.pendingPermissions.some((permission) => permission.turnId === worker?.id)) {
+          throw new Error('Workbench smoke requested permission')
+        }
+        if (worker?.executionStatus === 'completed') {
+          if (worker.memoryRevision !== revision) throw new Error('Worker memory revision did not match')
+          if (model && state.config.modelConfig?.currentValue !== model) throw new Error('Workbench smoke model was not negotiated')
+          const message = state.tailMessages.find((item) => item.kind === 'worker_result' && item.turnId === worker.id)
+          const report = message?.attachments.find((item) => item.name === reportName)
+          if (!report || report.url !== '/api/attachments/' + report.id || !message?.text.includes('(' + report.url + ')')) {
+            throw new Error('Workbench smoke report was not sealed')
+          }
+          const stored = await readReport(workspace, reportName, worker.id)
+          if (!stored) throw new Error('Workbench smoke report is missing from disk')
+          await checkDownload(report, stored.bytes)
+          return { report, bytes: stored.bytes, content: stored.bytes.toString('utf8') }
+        }
+        if (worker && !['queued', 'running'].includes(worker.executionStatus)) throw new Error('Workbench smoke task did not complete')
+        await delay(250, undefined, { signal: deadline })
+      }
+    }
+
+    const [image, note] = await Promise.all([
+      upload('swatch.png', png, 'image/png'),
+      upload('报价 北京.txt', Buffer.from(attachmentText + '\n'), 'text/plain'),
+    ])
+    const first = await makeReport([
+      'Hachimi Gateway smoke. Use run_command with BypassSandbox=false: printf "%s\\n" ' + commandOutput,
+      'Use the hachimi MCP tool ' + toolName + ' to fetch ' + source,
+      'Use write_file to save 周报.md in the current working directory. Include the command output, exact text from 报价 北京.txt,',
+      'the PNG color in English, the fetched title and URL, and the release line from USER.md.',
+      'If a tool fails, stop. Otherwise reply only with the report link in the path format given by the workbench.',
+    ].join('\n'), await saveRule(versions[0]), [image.id, note.id])
+    if (!webCompleted || ![commandOutput, attachmentText, fetchedTitle, source, versions[0]].every((value) => first.content.includes(value))
+      || !/\bred\b/iu.test(first.content) || first.content.includes(versions[1])) throw new Error('Workbench smoke first report did not validate')
+
+    const second = await makeReport([
+      'Hachimi Gateway smoke follow-up. Use write_file to save a new 周报.md in the current working directory.',
+      'Write only the current release line from USER.md and reply with the report link in the workbench path format.',
+    ].join('\n'), await saveRule(versions[1]))
+    if (!second.content.includes(versions[1]) || second.content.includes(versions[0]) || first.report.url === second.report.url) {
+      throw new Error('Workbench smoke report versions did not match')
+    }
+    await checkDownload(first.report, first.bytes)
+    return { multimodalAttachmentVerified: true, reportVersioningVerified: true, memoryRevisionVerified: true }
   } finally {
     try {
       await new Promise<void>((resolve) => {

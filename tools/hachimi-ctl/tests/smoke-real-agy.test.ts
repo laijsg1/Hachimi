@@ -4,12 +4,16 @@ import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 import { createIsolation, runIsolatedCommand } from '../src/isolated-process.ts'
 
-it('checks sandbox, web tool and a sealed workbench report with the real gateway and fake ACP', async () => {
+it.each([
+  { description: 'verifies multimodal files, report versions and memory', stale: false },
+  { description: 'fails if the follow-up report uses the old release line', stale: true },
+])('$description with the real gateway and fake ACP', async ({ stale }) => {
   const isolation = await createIsolation()
   try {
     const fake = new URL('./support/smoke-agy-fixture.ts', import.meta.url)
     await writeFile(isolation.executable, '#!' + process.execPath + '\nprocess.env.HACHIMI_SMOKE_FIXTURE_WORKSPACE = '
-      + JSON.stringify(isolation.workspace) + '\nawait import(' + JSON.stringify(fake.href) + ')\n')
+      + JSON.stringify(isolation.workspace) + '\nprocess.env.FAKE_AGY_STALE_REPORT = '
+      + JSON.stringify(stale ? '1' : '0') + '\nawait import(' + JSON.stringify(fake.href) + ')\n')
     const agyHome = join(isolation.root, 'workbench-agy-home')
     const result = await runIsolatedCommand(process.execPath, [
       '--import', fileURLToPath(new URL('./support/smoke-fetch-fixture.ts', import.meta.url)),
@@ -23,10 +27,12 @@ it('checks sandbox, web tool and a sealed workbench report with the real gateway
     expect(JSON.parse(result.output)).toEqual({
       version: '1.5.18', cliSandbox: true, acpMode: 'accept-edits', modelId: 'gemini-3.8-flash',
       sandbox: 'canary_blocked', workspaceWrite: true, workspaceWriteMethod: 'write_file',
-      webToolCompleted: true, reportValidated: true, gatewayWorkbenchCompleted: true,
-      permissionRequests: 0, stopReason: 'end_turn', stage: 'complete', passed: true, errorCode: null, detail: null,
+      webToolCompleted: true, reportValidated: true, gatewayWorkbenchCompleted: !stale,
+      multimodalAttachmentVerified: !stale, reportVersioningVerified: !stale, memoryRevisionVerified: !stale,
+      permissionRequests: 0, stopReason: 'end_turn', stage: stale ? 'gateway_workbench' : 'complete', passed: !stale,
+      errorCode: stale ? 'smoke_failed' : null, detail: stale ? 'Smoke failed during gateway_workbench' : null,
     })
-    expect(result.exitCode).toBe(0)
+    expect(result.exitCode).toBe(stale ? 1 : 0)
     expect(JSON.parse(await readFile(join(agyHome, '.gemini/antigravity-cli/settings.json'), 'utf8')))
       .toEqual({ toolPermission: 'proceed-in-sandbox' })
     expect(await readdir(isolation.workspace)).toEqual([])

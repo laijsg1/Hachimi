@@ -1,0 +1,68 @@
+{
+  "steps": [],
+  "stopReason": "refusal",
+  "variants": [
+    { "startsWith": "任务甲", "channel": "worker", "steps": [
+      {"type": "gate", "name": "edge-a"},
+      {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "甲的旧回复"}}}
+    ] },
+    { "startsWith": "任务乙", "channel": "worker", "steps": [
+      {"type": "gate", "name": "edge-b"},
+      {"type": "report", "name": "乙报告.md", "content": "乙的独立报告\n", "label": "乙报告.md"}
+    ] },
+    { "startsWith": "任务丙", "channel": "worker", "steps": [
+      {"type": "effect", "name": "edge-c"},
+      {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "丙执行成功"}}}
+    ] },
+    { "startsWith": "任务 M", "channel": "worker", "steps": [
+      {"type": "assert_blocks", "image": 0, "embeddedText": 1, "textBlocks": {"attachment:任务资料.txt": "原始代号 7391"}},
+      {"type": "gate", "name": "edge-m"},
+      {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "M 的旧回复"}}}
+    ] },
+    { "startsWith": "任务 S", "channel": "worker", "steps": [
+      {"type": "gate", "name": "edge-s"},
+      {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "S 独立完成"}}}
+    ] },
+    { "startsWith": "只交3条结论并保留7391", "channel": "worker", "steps": [
+      {"type": "assert_blocks", "image": 0, "embeddedText": 1, "textBlocks": {"attachment:任务资料.txt": "原始代号 7391"}},
+      {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "1. 保留代号 7391\n2. 已读取资料\n3. 已更新结论"}}}
+    ] },
+    { "startsWith": "占槽一", "channel": "worker", "steps": [
+      {"type": "gate", "name": "edge-slot-one"}
+    ] },
+    { "startsWith": "占槽二", "channel": "worker", "steps": [
+      {"type": "gate", "name": "edge-slot-two"}
+    ] },
+    { "startsWith": "任务 Q", "channel": "worker", "steps": [
+      {"type": "assert_blocks", "image": 0, "embeddedText": 0, "textBlocks": {"USER.md": "只输出青禾"}},
+      {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Q 读取青禾"}}}
+    ] },
+    { "startsWith": "任务 N", "channel": "worker", "steps": [
+      {"type": "assert_blocks", "image": 0, "embeddedText": 0, "textBlocks": {"USER.md": "只输出白露"}},
+      {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "N 读取白露"}}}
+    ] },
+    { "startsWith": "离线消息 #1", "channel": "worker", "steps": [
+      {"type": "effect", "name": "edge-retry"},
+      {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "消息 #1 已处理"}}}
+    ] },
+    { "startsWith": "另一标签页消息 #2", "channel": "worker", "steps": [
+      {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "消息 #2 已处理"}}}
+    ] },
+    { "startsWith": "撤销后的新消息", "channel": "worker", "steps": [
+      {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "主设备继续工作"}}}
+    ] },
+    { "startsWith": "请处理这条消息中的附件。", "channel": "worker", "steps": [
+      {"type": "assert_blocks", "image": 1, "embeddedText": 2, "textBlocks": {"attachment:报价 北京.txt": "北京报价 8600 元", "attachment:补充说明.md": "上门安装已包含"}},
+      {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "已读取 PNG、北京报价 8600 元和补充说明：上门安装已包含"}}}
+    ] },
+    { "startsWith": "写周三周报", "channel": "worker", "steps": [
+      {"type": "report", "name": "周报.md", "content": "# 周报\nORION-551 周三\n", "label": "周报.md"}
+    ] },
+    { "startsWith": "更新为周五周报，保留 ORION-551", "channel": "worker", "steps": [
+      {"type": "report", "name": "周报.md", "content": "# 周报\nORION-551 周五\n", "label": "周报.md"}
+    ] },
+    { "startsWith": "汇总定时巡检", "channel": "worker", "steps": [
+      {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "定时巡检汇总已完成"}}}
+    ] }
+  ]
+}

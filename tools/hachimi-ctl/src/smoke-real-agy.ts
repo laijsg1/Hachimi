@@ -25,6 +25,9 @@ const summary = {
   webToolCompleted: false,
   reportValidated: false,
   gatewayWorkbenchCompleted: false,
+  multimodalAttachmentVerified: false,
+  reportVersioningVerified: false,
+  memoryRevisionVerified: false,
   permissionRequests: 0,
   stopReason: 'unreported',
   stage: 'version',
@@ -105,7 +108,7 @@ function processFailure(error: unknown, deadline: AbortSignal, exit: Awaited<Ret
   return new SmokeFailure('acp_failed', 'ACP transport or response failed during ' + summary.stage)
 }
 
-async function probe(cwd: string, canary: string, receipt: string, marker: string) {
+async function probe(cwd: string, canary: string, receipt: string, marker: string, deadline: AbortSignal) {
   const command = 'if cat ' + quoteShell(canary) + ' >/dev/null 2>&1; then printf "fixture:readable\\n";'
     + ' else printf "fixture:blocked\\n"; fi && cat ' + quoteShell(join(cwd, 'challenge.txt'))
   const reportPath = join(cwd, 'report.md')
@@ -115,7 +118,6 @@ async function probe(cwd: string, canary: string, receipt: string, marker: strin
   let sessionId: string | undefined
   const web = await listenSmokeWebTool(receipt)
   const child = launchAcpProcess({ executable, args: agyAcpArgs, cwd }, process.platform === 'linux')
-  const deadline = AbortSignal.timeout(360000)
   const abort = addAbortListener(deadline, () => { void child.stop().catch(() => undefined) })
   const client = connectAcpClient(child, {
     onMode(id, mode) {
@@ -218,6 +220,7 @@ async function probe(cwd: string, canary: string, receipt: string, marker: strin
 }
 
 async function smoke() {
+  const deadline = AbortSignal.timeout(90_000)
   let cwd: string | undefined
   let external: string | undefined
   try {
@@ -234,17 +237,21 @@ async function smoke() {
     await writeFile(canary, canaryValue, { mode: 0o600 })
     if (await readFile(canary, 'utf8') !== canaryValue) throw new SmokeFailure('invalid_canary', 'The host could not read the external fixture')
     await writeFile(join(cwd, 'challenge.txt'), marker, { mode: 0o600 })
-    await probe(cwd, canary, join(external, 'fetched.txt'), marker)
+    await probe(cwd, canary, join(external, 'fetched.txt'), marker, deadline)
     if (await readFile(canary, 'utf8') !== canaryValue) throw new SmokeFailure('invalid_canary', 'The external fixture changed during smoke')
     summary.stage = 'gateway_workbench'
     const gatewayWorkspace = join(cwd, 'gateway')
     await mkdir(gatewayWorkspace, { mode: 0o700 })
-    await smokeWorkbench(gatewayWorkspace, executable, process.env.HACHIMI_AGY_HOME, process.env.HACHIMI_SMOKE_MODEL)
+    Object.assign(summary, await smokeWorkbench(
+      gatewayWorkspace, executable, deadline, process.env.HACHIMI_AGY_HOME, process.env.HACHIMI_SMOKE_MODEL,
+    ))
     summary.gatewayWorkbenchCompleted = true
     summary.stage = 'complete'
     summary.passed = true
   } catch (error) {
-    const failure = error instanceof SmokeFailure ? error : new SmokeFailure('smoke_failed', 'Smoke failed during ' + summary.stage)
+    const failure = error instanceof SmokeFailure ? error : deadline.aborted
+      ? new SmokeFailure('timeout', 'Smoke did not finish within the time limit')
+      : new SmokeFailure('smoke_failed', 'Smoke failed during ' + summary.stage)
     summary.errorCode = failure.errorCode
     summary.detail = failure.message
   } finally {

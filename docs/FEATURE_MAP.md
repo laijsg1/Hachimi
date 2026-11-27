@@ -20,7 +20,7 @@
 | Heartbeat 巡检 | 在工作区 `HEARTBEAT.md` 的 `## Active Tasks` 写入任务，按需开启网关开关 | 默认关闭。活动时段内、任务有效且存在会话时才调用执行器，通知要求 evaluator 明确给出布尔值 true。触发限流、认证失效或连续失败时暂停并生成告警 | [门控和熔断单测](../apps/server/tests/heartbeat.test.ts)及[隔离场景](../tools/hachimi-ctl/tests/proactive-push.test.ts) |
 | Mac 和 iPhone 原生壳 | 从 Xcode 安装 iOS App 或执行 Tauri 启动，使用本机模式或远程配对入口 | 共用 Hachimi 工作台。iPhone 回前台或联网恢复立即重连，输入框响应原生键盘高度。Mac 窗口初始 `1280×800` | [验收指南](./ACCEPTANCE_GUIDE.md)、[iOS 权限说明](../apps/web/ios/App/App/Info.plist) |
 | 云电脑查看与接管 | 启用能力后从顶部打开「云电脑」，在桌面并排查看、在手机全高抽屉查看 | 默认折叠与只读。第二位控制者收到 409，交还或主动关窗立即释放控制。断线保护 60 秒 | [双视口 RFB 分栏与接管](../apps/web/tests/screen.spec.ts)、[真实 WS/TCP 场景](../tools/hachimi-ctl/tests/desktop.test.ts) |
-| 裸机部署与真实 agy 诊断 | 运行部署脚本，再运行 `sudo systemctl start hachimi-smoke.service`，或在已配置的执行器账号中运行 `pnpm smoke:agy` | `agy acp --sandbox` 协商 `accept-edits`。先验证沙箱外合成标记不可读、网页工具和报告，再通过本机网关提交文本附件，由 Workbench Worker 调用 Broker 工具、写报告并封存下载。脱敏 JSON 输出 `passed` 和 `gatewayWorkbenchCompleted`，失败时附 `stage`、`errorCode` 和 `detail` | [部署和签收步骤](./ACCEPTANCE_GUIDE.md)、[双阶段自动化场景](../tools/hachimi-ctl/tests/smoke-real-agy.test.ts) |
+| 裸机部署与真实 agy 诊断 | 运行部署脚本，再运行 `sudo systemctl start hachimi-smoke.service`，或在已配置的执行器账号中运行 `pnpm smoke:agy` | `agy acp --sandbox` 协商 `accept-edits`。验证沙箱外合成标记不可读、网页工具和报告。通过本机网关提交 PNG 与 `报价 北京.txt`，验证 Worker 读取内容、调用 Broker、按两版 USER.md 写出同名报告并鉴权下载。JSON 保留 `passed`、`gatewayWorkbenchCompleted` 和原有诊断字段 | [部署和签收步骤](./ACCEPTANCE_GUIDE.md)、[双阶段自动化场景](../tools/hachimi-ctl/tests/smoke-real-agy.test.ts) |
 
 开发时，Vite 将同源的 `/api` 和 `/ws` 默认代理到 `http://127.0.0.1:8787`。设置 `HACHIMI_GATEWAY_URL` 可覆盖代理目标。前端可从 `VITE_HACHIMI_SERVER_URL` 读取构建默认地址。手动连接的 Bearer 通过高级设置输入。Playwright 默认使用端口 4173，可通过 `HACHIMI_E2E_PORT` 改用其他端口。
 
@@ -34,9 +34,22 @@ Mac `1280×800` 和 iPhone `390×844` 回归共用 [隔离网关夹具](../apps/
 | P1 配置、执行与交付 | 授权连接器后回主对话发起工具调用，验证只读直通、允许一次与拒绝。OAuth 回调和 Composio 目录状态可见。验证欢迎建议、失败任务、助手正文鉴权下载、SQLite 历史翻页与实时回合、云电脑键鼠透传 | [应用](../apps/web/tests/apps.spec.ts)、[保险库](../apps/web/tests/vault.spec.ts)、[附件](../apps/web/tests/attachments.spec.ts)、[历史](../apps/web/tests/history.spec.ts)、[云电脑](../apps/web/tests/screen.spec.ts) |
 | P2 生产构建与桌面网关 | `pnpm build:check` 构建 Web 和桌面网关，Cargo 可用时执行 Rust check 和单测。场景测试启动桌面包里的网关，检查就绪行、健康、Workbench 配置、报告下载和 SIGTERM 退出 | [构建入口](../package.json)、[打包网关场景](../tools/hachimi-ctl/tests/bundled-gateway.test.ts)、[Rust 网络解析](../apps/desktop/src-tauri/src/network.rs)、[Rust 网关就绪](../apps/desktop/src-tauri/src/local_gateway.rs) |
 | P2 生产 Web 同源反代 | 从 `apps/web/dist` 打开生产页面，留空网关地址，输入 Bearer 后连接。检查同源 WS 回复、附件上传下载、SVG 和动态 noVNC 画面。Mac 与 iPhone Chromium 随 `pnpm verify` 执行，iPhone WebKit 用 `pnpm test:e2e:webkit` | [生产反代 E2E](../apps/web/tests/production-proxy.spec.ts)、[Playwright 配置](../playwright.config.ts) |
-| P2 真实 agy 全栈冒烟 | `pnpm smoke:agy` 先跑原生 ACP 沙箱和网页验收，再在隔离本地网关运行 Workbench Worker，验证附件、Broker 网页工具和鉴权封存报告。日常场景通过 fake-agy 驱动相同 CLI 流程 | [验收指南](./ACCEPTANCE_GUIDE.md)、[冒烟自动化](../tools/hachimi-ctl/tests/smoke-real-agy.test.ts) |
+| P2 真实 agy 全栈冒烟 | `pnpm smoke:agy` 的两个阶段共享 90 秒运行预算。Workbench 上传 PNG 和中文带空格的文本，保存两版 USER.md，提交两回合并通过 Bearer 下载两份同名 `周报.md`。第二回合完成后重下旧链接，逐字节确认原版。JSON 新增 `multimodalAttachmentVerified`、`reportVersioningVerified` 和 `memoryRevisionVerified`。日常场景通过 fake-agy 驱动相同 CLI，并验证沿用旧版报告内容会失败 | [验收指南](./ACCEPTANCE_GUIDE.md)、[冒烟自动化](../tools/hachimi-ctl/tests/smoke-real-agy.test.ts) |
 
 Task 2B 从 [prompt-kit 源码](../references/prompt-kit/components/prompt-kit/)移植对话容器、滚动按钮、消息、Markdown、加载动效、系统消息和建议胶囊，从其 shadcn 原语中提取 `cn` 与 Button。排版参考 [Zola 全局样式](../references/zola/app/globals.css)及其[对话与消息](../references/zola/app/components/chat/)，同步参考 [Happy InvalidateSync](../references/happy/packages/happy-cli/src/utils/sync.ts)、[LocalStore](../references/happy/packages/happy-ios/Sources/HappyStore/LocalStore.swift)、[apiSession](../references/happy/packages/happy-cli/src/api/apiSession.ts) 和 [SocketIOClient](../references/happy/packages/happy-ios/Sources/HappyCore/Realtime/SocketIOClient.swift)。
+
+## 双视口边界场景 01–08
+
+运行 `HACHIMI_E2E_PORT=4174 pnpm test:e2e apps/web/tests/edge-cases.spec.ts`，在 Mac 与 iPhone Chromium 各执行四项测试。执行器用闸门固定并发顺序，并断言实际收到的附件和记忆正文。
+
+| 场景 | 驱动步骤与验收结果 |
+| --- | --- |
+| 01、02、06 | 占满双槽后排队，单独停止甲，乙交付报告且丙只执行一次。对运行中的带附件任务插话，只有接续代次交付且兄弟任务正常完成。两页编辑 USER.md 触发 409，草稿保留到重载，已排队任务按各自入队版本执行。 |
+| 03、08 | 网关持久化后丢弃 A 的发送回包，B 继续发送。A 重连原样重试，同一个 localId 对应一条消息和一个 Worker，两页时间线一致。独立浏览器上下文配对为普通设备，在线被主设备撤销后立即断开，刷新仍要求配对，新码配对后补齐历史。 |
+| 04、05 | 提交 PNG 和两份中文文件，第四份明确拒绝，空正文仍可发送。刷新后验证缩略图、Bearer 下载、文件名和原始字节。两回合写入同名 `周报.md`，旧消息与新消息分别下载周三版与周五版。 |
+| 07 | 关闭唯一的页面及 WS 后，提醒和例程分别触发一次，重开后可见提醒、运行记录与总结。暂停清空下次执行时间并跨过一个计划槽位，恢复后重新排定未来时间。 |
+
+[Playwright 场景](../apps/web/tests/edge-cases.spec.ts) · [fake-agy 输入](../tools/hachimi-ctl/fixtures/edge-cases.json)
 
 ## Task 3 网关配置
 

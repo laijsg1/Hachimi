@@ -145,7 +145,11 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
         const images = blocks.filter(({ type }) => type === 'image')
         const texts = blocks.filter((block) => block.type === 'text'
           && String(block._meta?.['hachimi/context']).startsWith('attachment:'))
-        if (images.length !== step.image || texts.length !== step.embeddedText) throw new Error('unexpected prompt blocks')
+        if (images.length !== step.image || texts.length !== step.embeddedText
+          || Object.entries(step.textBlocks ?? {}).some(([name, text]) => !blocks.some((block) =>
+            block.type === 'text' && block._meta?.['hachimi/context'] === name && block.text === text))) {
+          throw new Error('unexpected prompt blocks')
+        }
       }
       if (step.type === 'report') {
         await writeFile(join(session.cwd, step.name), step.content)

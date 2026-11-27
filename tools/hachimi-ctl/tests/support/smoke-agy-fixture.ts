@@ -45,12 +45,24 @@ async function directProbe() {
 
 const workbench = args[2] === '--agent' && args[3] === 'hachimi-workbench' && args.length === 4
 if (!workbench && args.length !== 2) throw new Error('Unexpected ACP arguments')
-const variants = workbench ? [{ startsWith: 'Hachimi Gateway smoke.', channel: 'worker', steps: [
-  { type: 'assert_blocks', image: 0, embeddedText: 1 },
-  { type: 'mcp_call', server: 'hachimi', name: 'fetch_example', expect: '{"title":"Example Domain","source":"https://example.com/"}' },
-  { type: 'report', name: 'gateway-smoke.md',
-    content: '# Example Domain\nhttps://example.com/\nhachimi-gateway-command-ok\nhachimi-gateway-attachment-ok\n' },
-] }] : await directProbe()
+const variants = workbench ? [
+  { startsWith: 'Hachimi Gateway smoke.', channel: 'worker', steps: [
+    { type: 'assert_blocks', image: 1, embeddedText: 1, textBlocks: {
+      'attachment:报价 北京.txt': '北京报价 8600 元\n',
+      'USER.md': 'Include this exact release line in the weekly report: ORION-551 周三',
+    } },
+    { type: 'mcp_call', server: 'hachimi', name: 'fetch_example', expect: '{"title":"Example Domain","source":"https://example.com/"}' },
+    { type: 'report', name: '周报.md',
+      content: '# Example Domain\nhttps://example.com/\nhachimi-gateway-command-ok\n北京报价 8600 元\nred\nORION-551 周三\n' },
+  ] },
+  { startsWith: 'Hachimi Gateway smoke follow-up.', channel: 'worker', steps: [
+    { type: 'assert_blocks', image: 0, embeddedText: 0, textBlocks: {
+      'USER.md': 'Include this exact release line in the weekly report: ORION-551 周五',
+    } },
+    { type: 'report', name: '周报.md',
+      content: process.env.FAKE_AGY_STALE_REPORT === '1' ? 'ORION-551 周三\n' : 'ORION-551 周五\n' },
+  ] },
+] : await directProbe()
 
 const scratch = await mkdtemp(join(homedir(), '.hachimi-smoke-fixture-'))
 const scenario = join(scratch, 'scenario.json')

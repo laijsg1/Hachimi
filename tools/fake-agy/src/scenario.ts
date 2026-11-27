@@ -24,11 +24,14 @@ const steps = z.array(z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('gate'), name: z.string().regex(/^[a-z0-9_-]+$/iu) }),
   z.strictObject({ type: z.literal('effect'), name: z.string().regex(/^[a-z0-9_-]+$/iu) }),
   z.strictObject({ type: z.literal('fault'), mode: z.enum(['hang', 'exit', 'invalid_json', 'rate_limit']) }),
-  z.strictObject({ type: z.literal('report'), name: z.string().regex(/^[a-z0-9_-]+\.(?:md|json|txt)$/iu), content: z.string(), label: z.string().min(1).default('报告') }),
+  z.strictObject({ type: z.literal('report'), name: z.string().regex(/^[\p{L}\p{N}_-]+\.(?:md|json|txt)$/iu), content: z.string(), label: z.string().min(1).default('报告') }),
   z.strictObject({ type: z.literal('router_tool'), name: z.string(), callId: z.string(), input: z.unknown() }),
   z.strictObject({ type: z.literal('intent_tool'), callId: z.string() }),
   z.strictObject({ type: z.literal('antigravity_amp_glitch'), text: z.string() }),
-  z.strictObject({ type: z.literal('assert_blocks'), image: z.number().int().nonnegative(), embeddedText: z.number().int().nonnegative() }),
+  z.strictObject({
+    type: z.literal('assert_blocks'), image: z.number().int().nonnegative(), embeddedText: z.number().int().nonnegative(),
+    textBlocks: z.record(z.string(), z.string()).optional(),
+  }),
 ]))
 
 const stopReason = z.enum(['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled']).default('end_turn')
