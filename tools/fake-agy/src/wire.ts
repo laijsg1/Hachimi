@@ -13,7 +13,7 @@ export type RpcId = z.infer<typeof id>
 
 function capture(direction: string, line: string) {
   const log = process.env.FAKE_AGY_WIRE_LOG
-  if (log) appendFileSync(log, JSON.stringify({ direction, line }) + '\n', { mode: 0o600 })
+  if (log) appendFileSync(log, JSON.stringify({ pid: process.pid, direction, line }) + '\n', { mode: 0o600 })
 }
 
 export function resultStderr(text: string) {

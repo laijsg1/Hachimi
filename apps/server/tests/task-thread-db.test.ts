@@ -34,7 +34,7 @@ it('migrates real v13 data, self-references, Router decisions and uniqueness to 
       })
     })()
     for (let reopen = 0; reopen < 2; reopen++) {
-      using db = openDatabase(database)
+      using db = openDatabase(database, 14)
       expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 14 })
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
       expect(db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'messages_reply_to'").get()?.sql).toContain('reply_to_message_id')
@@ -49,7 +49,7 @@ it('migrates real v13 data, self-references, Router decisions and uniqueness to 
   }
 })
 
-it('starts fresh at v14, filters by ownership, and retains the 20 most recently used canonical directories', () => {
+it('starts fresh at v15, filters by ownership, and retains the 20 most recently used canonical directories', () => {
   using db = openDatabase(':memory:')
   const primary = createSession(db, 'primary', now)
   const foreign = createSession(db, 'other primary', now)
@@ -66,7 +66,7 @@ it('starts fresh at v14, filters by ownership, and retains the 20 most recently 
       completeTask(db, task, 'completed', now + i, null, { text: 'done', attachments: [] })
     }
   }
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 14 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 15 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   const recent = recentTaskDirectories(db, primary.id)
   expect(recent).toHaveLength(20)

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { appendFile, readFile, writeFile } from 'node:fs/promises'
 import { z } from 'zod'
+import { ambientChannel, ambientReplyStep } from './ambient-scenario.ts'
 import { memoryReplyStep } from './memory-scenario.ts'
 import { projectStep, threadReadStep } from './thread-scenario.ts'
 import { mcpCall } from './mcp.ts'
@@ -14,6 +15,7 @@ const option = z.strictObject({
 const steps = z.array(z.discriminatedUnion('type', [
   mcpCall,
   memoryReplyStep,
+  ambientReplyStep,
   projectStep,
   threadReadStep,
   z.strictObject({ type: z.literal('previous_update'), update: z.looseObject({ sessionUpdate: z.string() }) }),
@@ -45,7 +47,7 @@ const steps = z.array(z.discriminatedUnion('type', [
 const stopReason = z.enum(['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled']).default('end_turn')
 const execution = z.strictObject({ steps, stopReason, stuckCancel: z.boolean().default(false) })
 export const scenarioSchema = execution.extend({
-  variants: z.array(execution.extend({ startsWith: z.string().optional(), activeMemoryKey: z.string().optional(), model: z.string().optional(), channel: z.enum(['router', 'worker', 'intent', 'memory_triage', 'memory_extract', 'thread_title']).optional() })).default([]),
+  variants: z.array(execution.extend({ startsWith: z.string().optional(), activeMemoryKey: z.string().optional(), model: z.string().optional(), ambientContains: z.string().optional(), channel: z.enum([...ambientChannel.options, 'router', 'worker', 'intent', 'memory_triage', 'memory_extract', 'thread_title']).optional() })).default([]),
   modeConfirmation: z.boolean().default(true),
   sessionMode: z.enum(['default', 'accept-edits', 'plan', 'unconfirmed']).default('default'),
   configGates: z.array(z.string().regex(/^[a-z0-9_-]+$/iu)).default([]),

@@ -38,7 +38,7 @@ export function bindAmbientComposio(account: Account, execute: Execute) {
 
 type Binding = NonNullable<ReturnType<typeof bindAmbientComposio>>
 
-export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], denied: () => void) {
+export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], denied: () => void, credentials?: readonly string[]) {
   const projection = createAmbientProjection()
   function match(grant: AmbientGrant) {
     return list().find(({ source }) => sameAmbientSource(grant, selectedSource(grant, source)))
@@ -66,7 +66,7 @@ export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], d
       } finally {
         projection.remove(binding)
       }
-    })
+    }, { credentials })
   }
   return { read, match }
 }

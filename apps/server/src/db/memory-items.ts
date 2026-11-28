@@ -108,7 +108,7 @@ function projectDocs(items: MemoryItem[], revision: number): MemoryDoc[] {
   })
 }
 
-function activeMemoryItems(db: DatabaseSync) {
+export function activeMemoryItems(db: DatabaseSync) {
   const items = db.prepare(`
     SELECT id, category, fact_key AS factKey, content, created_at_ms AS createdAtMs, updated_at_ms AS updatedAtMs
     FROM memory_items WHERE status = 'active' ORDER BY category, fact_key

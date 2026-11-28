@@ -1,16 +1,16 @@
 import { expect } from 'vitest'
 import { openDatabase } from '../../src/db/database.ts'
 
-export function expectV14Schema(db: ReturnType<typeof openDatabase>) {
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 14 })
+export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 15 })
   expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 }
 
-export function checkV14Reopen(path: string, check: (db: ReturnType<typeof openDatabase>) => void) {
+export function checkLatestReopen(path: string, check: (db: ReturnType<typeof openDatabase>) => void) {
   for (let open = 0; open < 2; open++) {
     using db = openDatabase(path)
-    expectV14Schema(db)
+    expectLatestSchema(db)
     check(db)
   }
 }

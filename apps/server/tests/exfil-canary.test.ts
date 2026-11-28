@@ -68,4 +68,4 @@ it('projects arrays only within an exact host registration and bounds redacted U
     .toBe('x'.repeat(8180) + '[已隐藏]')
 })
 
-it('scans actual ambient ACP, SQLite and WAL, WebSocket, APNs, report, backup and stderr artifacts', auditAmbientScenario, 60_000)
+it('scans seven ambient surfaces and actual public search and read requests for private canaries', auditAmbientScenario, 60_000)

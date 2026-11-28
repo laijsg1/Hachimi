@@ -14,16 +14,18 @@ export const watchInterval = 1_800_000
 const watchLifetime = 30 * 86_400_000
 const claimLifetime = 60_000
 
-type Question = Pick<WatchItem, 'kind' | 'title' | 'entityKind' | 'entityId' | 'queryTemplate' | 'resolvedPublicQuery' | 'approvalStatus'>
-  & { anchor: string[] }
+type Question = Pick<WatchItem, 'kind' | 'title' | 'entityKind' | 'entityId' | 'queryTemplate' | 'resolvedPublicQuery' | 'publicSearchQuery' | 'approvalStatus'>
+  & { userContextAnchor: string }
 export type AmbientObject = { id: string; version: string; summary: string; question?: Question }
 export type AmbientPage = { cursor: string; objects: AmbientObject[] }
 type Snapshot = { version: string; text: string }
+const anchorSchema = z.union([z.string(), z.array(z.string()).transform((questions) => questions.join('\n'))])
 
 function watchView(row: Record<string, unknown>) {
   return watchItemSchema.parse({
     id: row.id, sourceGrantId: row.source_grant_id, title: row.title, kind: row.kind, entityKind: row.entity_kind,
     entityId: row.entity_id, queryTemplate: row.query_template, resolvedPublicQuery: row.resolved_public_query,
+    ...(typeof row.public_search_query === 'string' && { publicSearchQuery: row.public_search_query }),
     approvalStatus: row.approval_status, status: row.status, expiresAtMs: row.expires_at_ms,
     nextCheckAtMs: row.next_check_at_ms, lastCheckedAtMs: row.last_checked_at_ms,
   })
@@ -55,22 +57,23 @@ function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObjec
   }
   db.prepare(`
     INSERT INTO watch_items (id, source_grant_id, source_object_id, source_object_version, grant_generation, kind, title,
-      user_context_anchor, entity_kind, entity_id, query_template, resolved_public_query, approval_status, check_interval_ms,
+      user_context_anchor, entity_kind, entity_id, query_template, resolved_public_query, public_search_query, approval_status, check_interval_ms,
       next_check_at_ms, status, expires_at_ms, created_at_ms, updated_at_ms)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'watching', ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'watching', ?, ?, ?)
     ON CONFLICT(source_grant_id, source_object_id) DO UPDATE SET
       id = watch_items.id, source_object_version = excluded.source_object_version, grant_generation = excluded.grant_generation,
       kind = excluded.kind, title = excluded.title, user_context_anchor = excluded.user_context_anchor,
       entity_kind = excluded.entity_kind, entity_id = excluded.entity_id, query_template = excluded.query_template,
-      resolved_public_query = excluded.resolved_public_query, approval_status = excluded.approval_status, status = 'watching',
+      resolved_public_query = excluded.resolved_public_query, public_search_query = excluded.public_search_query,
+      approval_status = excluded.approval_status, status = 'watching',
       last_fingerprint = NULL, public_snapshot_json = NULL, claim_token = NULL, claim_until_ms = NULL,
       last_checked_at_ms = NULL, next_check_at_ms = excluded.next_check_at_ms,
       expires_at_ms = excluded.expires_at_ms, updated_at_ms = excluded.updated_at_ms
     WHERE watch_items.grant_generation <> excluded.grant_generation OR
       (watch_items.source_object_version <> excluded.source_object_version AND watch_items.status <> 'dismissed')
   `).run(randomUUID(), grant.id, object.id, object.version, grant.grantGeneration, question.kind, question.title,
-    JSON.stringify(question.anchor), question.entityKind, question.entityId, question.queryTemplate, question.resolvedPublicQuery,
-    question.approvalStatus, watchInterval, now, now + watchLifetime, now, now)
+    JSON.stringify(question.userContextAnchor), question.entityKind, question.entityId, question.queryTemplate, question.resolvedPublicQuery,
+    question.publicSearchQuery ?? null, question.approvalStatus, watchInterval, now, now + watchLifetime, now, now)
 }
 
 export function commitAmbientPage(db: DatabaseSync, grant: AmbientGrant, { cursor, objects }: AmbientPage, now: number) {
@@ -137,7 +140,7 @@ export function claimAmbientWatch(db: DatabaseSync, now: number, multiplier: num
     db.prepare('UPDATE watch_items SET claim_token = ?, claim_until_ms = ? WHERE id = ?').run(token, now + claimLifetime, watch.id)
     return { watch, grant, token, priorFingerprint: typeof row.last_fingerprint === 'string' ? row.last_fingerprint : null,
       interval: z.int().parse(row.check_interval_ms),
-      anchor: z.array(z.string()).parse(JSON.parse(String(row.user_context_anchor))),
+      userContextAnchor: anchorSchema.parse(JSON.parse(String(row.user_context_anchor))),
       priorSnapshot: typeof row.public_snapshot_json === 'string' ? z.object({ version: z.string(), text: z.string() })
         .parse(JSON.parse(row.public_snapshot_json)) : undefined }
   })
@@ -148,8 +151,10 @@ export type AmbientClaim = NonNullable<ReturnType<typeof claimAmbientWatch>>
 export function ambientClaimLive(db: DatabaseSync, claim: AmbientClaim, now: number) {
   return Boolean(currentAmbientGrant(db, claim.grant) && db.prepare(`
     SELECT 1 FROM watch_items WHERE id = ? AND claim_token = ? AND claim_until_ms > ? AND expires_at_ms > ?
-      AND approval_status = 'approved' AND status IN ('watching','notified')
-  `).get(claim.watch.id, claim.token, now, now))
+      AND approval_status = 'approved' AND status IN ('watching','notified') AND last_fingerprint IS ?
+      AND query_template = ? AND entity_kind = ? AND entity_id = ? AND resolved_public_query = ? AND public_search_query IS ?
+  `).get(claim.watch.id, claim.token, now, now, claim.priorFingerprint, claim.watch.queryTemplate, claim.watch.entityKind,
+    claim.watch.entityId, claim.watch.resolvedPublicQuery, claim.watch.publicSearchQuery ?? null))
 }
 
 export function releaseAmbientClaim(db: DatabaseSync, claim: AmbientClaim, retryAt: number) {
@@ -166,7 +171,7 @@ export function commitAmbientCheck(db: DatabaseSync, claim: AmbientClaim, now: n
     const { watch, grant } = claim
     const fingerprint = result?.fingerprint ?? claim.priorFingerprint
     const text = result?.text
-    const publish = Boolean(text && fingerprint && fingerprint !== claim.priorFingerprint && !db.prepare(`
+    const publish = Boolean(claim.priorSnapshot && text && fingerprint && fingerprint !== claim.priorFingerprint && !db.prepare(`
       SELECT 1 FROM ambient_notices WHERE watch_id = ? AND fingerprint = ?
     `).get(watch.id, fingerprint))
     const updated = db.prepare(`

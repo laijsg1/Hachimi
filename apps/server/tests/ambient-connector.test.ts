@@ -7,7 +7,6 @@ import { ambientGrants, changeAmbientGrant, getAmbientGrant, reconcileAmbientSou
 import { openDatabase } from '../src/db/database.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { ambientConnectorPort, bindAmbientComposio } from '../src/services/ambient-composio.ts'
-import { IngestWorker } from '../src/services/ambient-ingest.ts'
 import { starredSentScope } from '../src/services/ambient-sources.ts'
 import { syncConnectorTools } from '../src/services/connector-tools.ts'
 import { ambientMail, attackUrls, privatePhrase } from '../../../tools/hachimi-ctl/tests/support/ambient-data.ts'
@@ -55,8 +54,8 @@ it('rejects IPv4 and IPv6 URL reads and unmounted capabilities before any connec
   }
   expect(denied).toHaveBeenCalledTimes(7)
   expect(execute).not.toHaveBeenCalled()
-  const page = await new IngestWorker(port.read).collect(enabled, now + 3000, signal, fence)
-  expect(page.objects).toHaveLength(1)
+  const page = await port.read(enabled, 'GMAIL_FETCH_EMAILS', { after: now, until: now + 3000 }, signal, fence)
+  expect(page.rows).toHaveLength(1)
   expect(execute).toHaveBeenCalledExactlyOnceWith('GMAIL_FETCH_EMAILS', version, {
     user_id: 'me', query: expect.stringMatching(/^in:sent after:/u), max_results: 20, verbose: true, include_payload: true,
   }, signal, fence)
@@ -68,8 +67,8 @@ it('rejects IPv4 and IPv6 URL reads and unmounted capabilities before any connec
   expect(narrow).toMatchObject({ scope: starredSentScope, enabled: false, lastStatus: 'invited', grantGeneration: enabled.grantGeneration + 1 })
   received = now + 5000
   expect(changeAmbientGrant(db, enabled.id, { action: 'approve', grantGeneration: narrow.grantGeneration }, now + 4001)).toBe(true)
-  await expect(new IngestWorker(port.read).collect(getAmbientGrant(db, enabled.id)!, now + 7000, signal, fence))
-    .resolves.toMatchObject({ objects: [] })
+  await expect(port.read(getAmbientGrant(db, enabled.id)!, 'GMAIL_FETCH_EMAILS', { after: received - 1, until: now + 7000 }, signal, fence))
+    .resolves.toMatchObject({ rows: [] })
   expect(execute.mock.calls.at(-1)).toEqual(['GMAIL_FETCH_EMAILS', version, {
     user_id: 'me', query: expect.stringMatching(/^in:sent is:starred after:/u), max_results: 20, verbose: true, include_payload: true,
   }, signal, fence])
@@ -91,9 +90,9 @@ it('reads only shortlisted owned starred plain Google Docs through exact registe
   const invite = ambientGrants(db)[0]!
   expect(changeAmbientGrant(db, invite.id, { action: 'approve', grantGeneration: invite.grantGeneration }, now)).toBe(true)
   const reader = ambientConnectorPort(vault, () => [binding], vi.fn())
-  const page = await new IngestWorker(reader.read).collect(getAmbientGrant(db, invite.id)!, now + 3000,
+  const page = await reader.read(getAmbientGrant(db, invite.id)!, 'GOOGLEDRIVE_FIND_FILE', { after: now, until: now + 3000 },
     new AbortController().signal, () => undefined)
   expect(execute).toHaveBeenCalledTimes(2)
   expect(execute).toHaveBeenNthCalledWith(2, 'GOOGLEDRIVE_GET_DOCUMENT', version, { document_id: 'allowed' }, expect.any(AbortSignal), expect.any(Function))
-  expect(page.objects).toMatchObject([{ id: 'allowed', question: { entityId: '2511.04321', approvalStatus: 'pending_approval' } }])
+  expect(page.rows).toMatchObject([{ id: 'allowed', bodyText: 'Does calibration reduce sensor drift?' }])
 }))
