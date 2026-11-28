@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import type { ComposioToolkit } from '@hachimi/protocol'
-import { CalendarDays, Github, LayoutList, Mail, MessageSquare, NotebookText } from 'lucide-react'
+import { Blocks, CalendarDays, Github, LayoutList, Mail, MessageSquare, NotebookText } from 'lucide-react'
 import { prepareOAuthWindow } from '../framework/native/oauth-window.ts'
 import type { AppsModel } from '../framework/sync/use-apps.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
@@ -30,10 +30,11 @@ function ManagedCatalog({ model, connect }: { model: AppsModel; connect: (toolki
     {!pending && !failed && !ordered.length && <p className="text-sm text-muted-foreground">没有找到应用。</p>}
     <ul aria-label="应用目录" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
       {ordered.map((toolkit) => {
-        const Icon = popular.find((item) => item.toolkit === toolkit.slug)?.Icon
+        const Icon = popular.find((item) => item.toolkit === toolkit.slug)?.Icon ?? Blocks
         return <li className="apps-card min-w-0" key={toolkit.slug}>
           <h3 className="flex items-center gap-2 break-words text-sm font-semibold">
-            {Icon && <Icon size={16} aria-hidden="true" />}{toolkit.name}
+            <Icon size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span>{toolkit.name}</span>
           </h3>
           {toolkit.description && <p className="line-clamp-2 break-words text-xs text-muted-foreground">{toolkit.description}</p>}
           <Button type="button" variant="outline" size="sm" disabled={model.busy} onClick={() => connect(toolkit)}>连接</Button>

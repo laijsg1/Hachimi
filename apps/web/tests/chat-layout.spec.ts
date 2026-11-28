@@ -94,5 +94,29 @@ test('长期时间线保持气泡分组、行内操作和独立的单行输入�
   await play.click()
   await page.evaluate(() => document.dispatchEvent(new Event('finish-test-speech')))
   await expect(play).toBeVisible()
+})
 
+test('助手提示卡片按 GitHub Alert 渲染，引用预览自动剥离 Markdown 标记', async ({ page, gateway }) => {
+  await page.route('**/api/primary/bootstrap?*', async (route) => {
+    const response = await route.fetch()
+    const state = primaryBootstrapSchema.parse(await response.json())
+    const now = Date.now() - 60_000
+    const tailMessages = [{
+      id: 'alert-msg-1', localId: null, sessionId: state.session.id, turnId: null, seq: 1,
+      role: 'assistant' as const, attachments: [], createdAtMs: now,
+      text: '> [!TIP]\n> **安全与隐私合规**：先在测试环境确认权限边界。',
+    }]
+    await route.fulfill({ response, json: { ...state, tailMessages, oldestLoadedSeq: 1, syncedSeq: 1 } })
+  })
+  await openDot(page, gateway)
+  const tip = page.locator('.markdown-alert[data-alert="tip"]')
+  await expect(tip).toBeVisible()
+  await expect(tip.locator('.markdown-alert-title')).toHaveText('提示')
+  await expect(tip.locator('.markdown-alert-body')).toHaveText('安全与隐私合规：先在测试环境确认权限边界。')
+  const bubble = page.getByRole('list', { name: '消息' }).locator('.thread-bubble').first()
+  await bubble.focus()
+  await page.getByRole('button', { name: '引用', exact: true }).click()
+  await expect(page.getByLabel('待发送引用')).toContainText('安全与隐私合规：先在测试环境确认权限边界。')
+  await expect(page.getByLabel('待发送引用')).not.toContainText('**')
+  await expect(page.getByLabel('待发送引用')).not.toContainText('[!TIP]')
 })

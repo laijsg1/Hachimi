@@ -1,17 +1,24 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 
 type Option = { value: string; name: string }
 
-export function PillSelect({ label, value, options, disabled, onChange }: {
+export function PillSelect({ label, value, options, disabled, onChange, open: controlledOpen, onOpenChange }: {
   label: string
   value: string
   options: readonly Option[]
   disabled: boolean
   onChange: (value: string) => void
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }) {
-  const [open, setOpen] = useState(false)
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
+  const open = controlledOpen ?? uncontrolledOpen
+  const setOpen = useCallback((next: boolean) => {
+    if (onOpenChange) onOpenChange(next)
+    else setUncontrolledOpen(next)
+  }, [onOpenChange])
   const host = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLUListElement>(null)
@@ -20,20 +27,28 @@ export function PillSelect({ label, value, options, disabled, onChange }: {
   const selected = options.find((option) => option.value === value)
 
   useLayoutEffect(() => {
-    if (visible) {
-      (list.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
-        ?? list.current?.querySelector('button'))?.focus()
-    }
-  }, [visible])
+    const menu = list.current
+    if (!visible || !menu) return
+    menu.style.setProperty('--picker-shift', '0px')
+    const rect = menu.getBoundingClientRect()
+    const margin = 8
+    let shift = 0
+    if (rect.right > window.innerWidth - margin) shift = window.innerWidth - margin - rect.right
+    if (rect.left + shift < margin) shift += margin - (rect.left + shift)
+    if (shift !== 0) menu.style.setProperty('--picker-shift', Math.round(shift) + 'px')
+    ;(menu.querySelector<HTMLButtonElement>('[aria-selected="true"]') ?? menu.querySelector('button'))?.focus()
+  }, [visible, options])
 
   useEffect(() => {
     if (!visible) return
     const life = new AbortController()
     document.addEventListener('pointerdown', (event) => {
-      if (event.target instanceof Node && !host.current?.contains(event.target)) setOpen(false)
+      if (!(event.target instanceof Node) || host.current?.contains(event.target)) return
+      if (event.target instanceof Element && event.target.closest('[data-pill-trigger]')) return
+      setOpen(false)
     }, { signal: life.signal })
     return () => life.abort()
-  }, [visible])
+  }, [visible, setOpen])
 
   function close() {
     trigger.current?.focus()
@@ -61,7 +76,7 @@ export function PillSelect({ label, value, options, disabled, onChange }: {
     <div ref={host} className="config-picker" onKeyDown={keys} onBlur={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
     }}>
-      <button type="button" className="config-pill" ref={trigger} disabled={disabled}
+      <button type="button" className="config-pill" data-pill-trigger="" ref={trigger} disabled={disabled}
         aria-haspopup="listbox" aria-expanded={visible} aria-controls={id}
         aria-label={label} aria-describedby={id + '-value'} onClick={() => setOpen(!open)}>
         <span>{label}</span>

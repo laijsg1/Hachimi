@@ -4,6 +4,24 @@
   overflow: hidden;
 }
 
+.welcome-hero {
+  display: block;
+  flex: none;
+  width: 125px;
+  height: 125px;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+}
+
+:root[data-theme="dark"] .welcome-hero {
+  filter:
+    drop-shadow(1px 0 0 color-mix(in srgb, var(--pixel-edge) 55%, transparent))
+    drop-shadow(-1px 0 0 color-mix(in srgb, var(--pixel-edge) 55%, transparent))
+    drop-shadow(0 1px 0 color-mix(in srgb, var(--pixel-edge) 55%, transparent))
+    drop-shadow(0 -1px 0 color-mix(in srgb, var(--pixel-edge) 55%, transparent));
+}
+
 .pixel-empty {
   display: grid;
   justify-items: center;

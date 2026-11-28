@@ -75,11 +75,14 @@ export function ConnectionSettings() {
           <label className="settings-row text-sm">
             主题
             <span className="theme-picker">
+              <span className="theme-picker-value" aria-hidden="true">
+                <span>{themes[preferences.theme]}</span>
+                <ChevronDown size={14} strokeWidth={1.65} />
+              </span>
               <select aria-label="主题" value={preferences.theme}
                 onChange={(event) => conversationActions.setTheme(event.currentTarget.value as Theme)}>
                 {(['system', 'light', 'dark'] as const).map((theme) => <option key={theme} value={theme}>{themes[theme]}</option>)}
               </select>
-              <ChevronDown size={13} strokeWidth={1.65} aria-hidden="true" />
             </span>
           </label>
         </div>

@@ -147,8 +147,11 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
   }
 
   for (const theme of ['light', 'dark'] as const) {
-    await dialog.getByRole('combobox', { name: '主题' }).selectOption(theme)
+    const picker = dialog.getByRole('combobox', { name: '主题' })
+    await expect(picker).toHaveCSS('opacity', '0')
+    await picker.selectOption(theme)
     await expect(html).toHaveAttribute('data-theme', theme)
+    await expect(dialog.locator('.theme-picker-value')).toHaveText(theme === 'light' ? '浅色' : '深色')
     const ratios = await verifyContrast()
     await writeFile(info.outputPath(theme + '-contrast.json'), JSON.stringify(ratios, null, 2))
     await page.screenshot({ path: info.outputPath(theme + '.png') })
@@ -172,6 +175,19 @@ test('首条消息发送前即可选择模型和思考档位，且更新由网�
   await expect(model).toHaveAccessibleDescription('gemini-4-hydrogen')
   await expect(thought).toHaveAccessibleDescription('medium')
   await page.screenshot({ path: info.outputPath('composer-before-first-turn.png') })
+  await model.click()
+  await expect(model).toHaveAttribute('aria-expanded', 'true')
+  await thought.click()
+  await expect(model).toHaveAttribute('aria-expanded', 'false')
+  await expect(thought).toHaveAttribute('aria-expanded', 'true')
+  const thoughtBox = await thought.boundingBox()
+  const thoughtMenuBox = await page.getByRole('listbox', { name: '思考档位' }).boundingBox()
+  expect(thoughtBox).not.toBeNull()
+  expect(thoughtMenuBox).not.toBeNull()
+  expect(Math.abs(thoughtMenuBox!.x - thoughtBox!.x)).toBeLessThanOrEqual(2)
+  expect(thoughtMenuBox!.x + thoughtMenuBox!.width).toBeLessThanOrEqual(page.viewportSize()!.width - 6)
+  await thought.click()
+  await expect(thought).toHaveAttribute('aria-expanded', 'false')
   for (const [selector, key, value] of [
     [model, 'model', 'gemini-3.8-flash'], [thought, 'thoughtLevel', 'high'],
   ] as const) {

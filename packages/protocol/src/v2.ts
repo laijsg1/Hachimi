@@ -32,7 +32,32 @@ export function canReplyToMessage({ role, kind }: { role: string; kind?: string 
 }
 
 export function replyPreview(text: string) {
-  return text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 160).replace(/[\uD800-\uDBFF]$/u, '')
+  return text
+    .replace(/[\p{Cc}\p{Cf}]/gu, (ch) => (ch === '\n' ? '\n' : ' '))
+    .replace(/^[ \t]*(?:`{3,}|~{3,})[^\n]*$/gmu, '')
+    .replace(/^[ \t]*\|?(?:[ \t]*:?-{2,}:?[ \t]*\|)+[ \t]*(?::?-{2,}:?[ \t]*\|?)?[ \t]*$/gmu, '')
+    .replace(/^[ \t]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/gmu, '')
+    .replace(/^[ \t]*(?:>[ \t]*)+/gmu, '')
+    .replace(/^[ \t]*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+|$)/gimu, '')
+    .replace(/^[ \t]*#{1,6}[ \t]+/gmu, '')
+    .replace(/^[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+)/gmu, '')
+    .replace(/^[ \t]*#{1,6}[ \t]+/gmu, '')
+    .replace(/!?\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/gu, '$1')
+    .replace(/\|/gu, ' ')
+    .replace(/\*\*\*([^*\n\s](?:[^*\n]*[^*\n\s])?)\*\*\*/gu, '$1')
+    .replace(/___([^_\n\s](?:[^_\n]*[^_\n\s])?)___/gu, '$1')
+    .replace(/\*\*([^*\n\s](?:[^*\n]*[^*\n\s])?)\*\*/gu, '$1')
+    .replace(/__([^_\n\s](?:[^_\n]*[^_\n\s])?)__/gu, '$1')
+    .replace(/~~([^~\n\s](?:[^~\n]*[^~\n\s])?)~~/gu, '$1')
+    .replace(/(?<!\*)\*([^*\n\s](?:[^*\n]*[^*\n\s])?)\*(?!\*)/gu, '$1')
+    .replace(/(?<![A-Za-z0-9_])_([^_\n\s](?:[^_\n]*[^_\n\s])?)_(?![A-Za-z0-9_])/gu, '$1')
+    .replace(/\*\*([^*\n\s](?:[^*\n]*[^*\n\s])?)\*\*/gu, '$1')
+    .replace(/__([^_\n\s](?:[^_\n]*[^_\n\s])?)__/gu, '$1')
+    .replace(/`+/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .slice(0, 160)
+    .replace(/[\uD800-\uDBFF]$/u, '')
 }
 
 export const messageV2Schema = messageSchema.extend({

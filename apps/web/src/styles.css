@@ -4,6 +4,7 @@
 @import "./composer.css";
 @import "./settings.css";
 @import "./apps.css";
+@import "./welcome.css";
 @import "./product/pixel-art/pixels.css";
 @source "./";
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
@@ -100,7 +101,7 @@
   --dot-connected: #65bd72;
   --dot-reconnecting: #e0af58;
   --switch-track: #444448;
-  --glass: var(--card);
+  --glass: rgba(27, 27, 30, 0.86);
   --overlay: rgba(0, 0, 0, 0.6);
   --shadow-soft: 0 1px 3px rgba(0, 0, 0, 0.26);
   --shadow-raised: 0 2px 4px rgba(0, 0, 0, 0.22), 0 8px 24px rgba(0, 0, 0, 0.36);
@@ -146,20 +147,46 @@ button:not(:disabled) {
 
 .dot-markdown :where(h1, h2, h3, h4, h5, h6) {
   color: var(--foreground);
-  font-weight: 650;
-  line-height: 1.45;
+  font-weight: 620;
+  line-height: 1.4;
+  letter-spacing: -0.015em;
 }
 
-.dot-markdown h1 { font-size: 1.45em; }
-.dot-markdown h2 { font-size: 1.2em; }
+.dot-markdown :where(h1, h2, h3, h4):not(:first-child) {
+  margin-top: 1.05em;
+}
+
+.dot-markdown :where(h1, h2, h3, h4, h5, h6) + * {
+  margin-top: 0.42em;
+}
+
+.dot-markdown h1 { font-size: 1.32em; }
+.dot-markdown h2 { font-size: 1.16em; }
+.dot-markdown h3 {
+  font-size: 1.06em;
+  letter-spacing: -0.01em;
+}
+.dot-markdown h4 { font-size: 1em; }
 
 .dot-markdown :where(ol, ul) {
-  padding-inline-start: 1.5em;
+  padding-inline-start: 1.4em;
 }
 
 .dot-markdown ol { list-style: decimal; }
 .dot-markdown ul { list-style: disc; }
 .dot-markdown li.task-list-item { list-style: none; }
+
+.dot-markdown li + li {
+  margin-top: 0.35em;
+}
+
+.dot-markdown li :where(ol, ul) {
+  margin-top: 0.35em;
+}
+
+.dot-markdown li::marker {
+  color: var(--muted-foreground);
+}
 
 .dot-markdown a {
   text-decoration: underline;
@@ -168,33 +195,68 @@ button:not(:disabled) {
 }
 
 .dot-markdown blockquote {
-  border-inline-start: 2px solid var(--input);
-  padding-inline-start: 0.85em;
+  border-inline-start: 2.5px solid color-mix(in srgb, var(--foreground) 24%, transparent);
+  padding: 0.12em 0 0.12em 0.9em;
   color: var(--muted-foreground);
 }
 
 .dot-markdown pre {
   overflow-x: auto;
-  padding: 0.9rem 1rem;
-  border-radius: 0.8rem;
-  background: var(--accent);
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--card);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.875em;
+  line-height: 1.55;
 }
 
 .dot-markdown :not(pre) > code {
-  background: var(--accent);
-  border-radius: 0.25rem;
-  padding: 0.12em 0.26em;
+  border: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
+  border-radius: 0.375rem;
+  background: color-mix(in srgb, var(--foreground) 5.5%, transparent);
+  padding: 0.1em 0.36em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
 }
 
 .dot-markdown table {
   display: block;
+  width: max-content;
+  max-width: 100%;
   overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+
+.dot-markdown th {
+  color: var(--foreground);
+  font-weight: 600;
+  border-bottom: 1.5px solid color-mix(in srgb, var(--foreground) 16%, transparent);
 }
 
 .dot-markdown :where(th, td) {
   border-bottom: 1px solid var(--border);
-  padding: 0.35em 0.7em;
+  padding: 0.45em 0.75em;
   text-align: start;
+}
+
+.dot-markdown :where(th, td):first-child {
+  padding-inline-start: 0;
+}
+
+.dot-markdown :where(th, td):last-child {
+  padding-inline-end: 0;
+}
+
+.dot-markdown tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.dot-markdown hr {
+  border: 0;
+  border-top: 1px solid var(--divider);
+  margin-block: 0.95em;
 }
 
 .dot-drawer {
@@ -278,8 +340,8 @@ button:not(:disabled) {
     justify-items: center;
     gap: 10px;
     max-width: 100%;
-    margin-top: 16px;
-    padding: 12px 16px;
+    margin-top: 20px;
+    padding: 14px 18px;
     font-size: 14px;
   }
 
