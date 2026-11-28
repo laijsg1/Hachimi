@@ -7,6 +7,7 @@ import { useAttachmentPreview } from '../framework/sync/use-attachments.ts'
 import { useDownload } from '../framework/sync/use-download.ts'
 import { MessageContent } from '../framework/vendor/prompt-kit/message.tsx'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { MarkdownAlertBlockquote } from './MarkdownAlert.tsx'
 import { PixelArt } from './pixel-art/PixelArt.tsx'
 
 function AttachmentTile({ attachment, version, onDownload }: {
@@ -50,8 +51,8 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
     <article className="thread-message" data-variant={variant}>
       <div className="thread-bubble" dir="auto" tabIndex={canReply ? 0 : undefined}>
         {message.replyTo && <div className="thread-quote" aria-label="引用的消息">
-          <Reply aria-hidden="true" size={14} className="shrink-0" />
-          <span className="truncate">{message.replyTo.previewText || '原消息'}</span>
+          <Reply aria-hidden="true" size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
+          <span className="min-w-0 truncate">{message.replyTo.previewText || '原消息'}</span>
         </div>}
         {kind === 'scheduled_reminder' ? (
           <section aria-label="定时提醒">
@@ -65,6 +66,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
         ) : (
           <MessageContent markdown className="dot-markdown min-w-0 rounded-none bg-transparent p-0"
             components={{
+              blockquote: MarkdownAlertBlockquote,
               img: ({ alt, src }) => <span>{alt || src || '图片'}</span>,
               a: ({ href, children }) => {
                 const attachment = linkedFile(href)

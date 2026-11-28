@@ -1,49 +1,49 @@
-import { ArrowDown, ArrowUp, BookOpen, ListChecks, Search } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronUp } from 'lucide-react'
 import type { MessageV2, ReplyToSummary, TurnV2 } from '@hachimi/protocol'
 import type { ReactNode } from 'react'
 import { useThreadScroll } from '../framework/components/use-thread-scroll.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
-import { PixelArt } from './pixel-art/PixelArt.tsx'
 import { ThreadMessage } from './ThreadMessage.tsx'
 
-const suggestions = [
-  { icon: Search, label: '整理网页资料', draft: '帮我查阅并整理关于这个主题的公开资料：' },
-  { icon: ListChecks, label: '比较几个选项', draft: '帮我比较以下选项，列出各自的优缺点：' },
-  { icon: BookOpen, label: '起草一份报告', draft: '帮我起草一份简明报告，主题是：' },
-]
-
-export function DotWelcome({ onSuggestion, authRevoked, agyLoginNeeded, agyUnavailable, onLogin, onPair }: {
-  onSuggestion: (draft: string) => void
+export type WelcomeNoticeProps = {
   authRevoked: boolean
   agyLoginNeeded: boolean
   agyUnavailable: boolean
   onLogin: () => void
   onPair: () => void
-}) {
+}
+
+function WelcomeHero() {
   return (
-    <section className="dot-welcome flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-5 text-center">
-      <PixelArt name="window" scale={3} />
-      <h1 className="mt-5 text-2xl font-medium tracking-tight sm:text-4xl">今天想做什么？</h1>
-      <div className="mt-6 flex max-w-full flex-wrap justify-center gap-2">
-        {suggestions.map(({ icon: Icon, label, draft }) => (
-          <Button key={label} type="button" variant="outline" className="h-11 rounded-full px-3.5 text-muted-foreground"
-            onClick={() => onSuggestion(draft)}>
-            <Icon aria-hidden="true" />{label}
-          </Button>
-        ))}
-      </div>
-      {(authRevoked || agyLoginNeeded || agyUnavailable) && (
-        <div className="welcome-auth-card settings-group">
-          {authRevoked ? <>
-            <p className="text-muted-foreground">设备授权已失效，请重新配对</p>
-            <Button type="button" className="rounded-full" onClick={onPair}>重新配对</Button>
-          </> : agyLoginNeeded ? <>
-            <p className="text-muted-foreground">登录 Antigravity 后即可运行对话任务。</p>
-            <Button type="button" className="rounded-full" onClick={onLogin}>使用 Google 登录 Antigravity</Button>
-          </> : <p className="text-muted-foreground">当前设备未检测到 agy CLI，请在设置中查看状态。</p>}
-        </div>
-      )}
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcSet="/pixels/welcome-hero-static.webp" />
+      <img src="/pixels/welcome-hero.webp" alt="" aria-hidden="true" width={125} height={125} decoding="async" className="welcome-hero" />
+    </picture>
+  )
+}
+
+function WelcomeAuthCard({ authRevoked, agyLoginNeeded, agyUnavailable, onLogin, onPair }: WelcomeNoticeProps) {
+  if (!authRevoked && !agyLoginNeeded && !agyUnavailable) return null
+  return (
+    <div className="welcome-auth-card settings-group">
+      {authRevoked ? <>
+        <p className="text-muted-foreground">设备授权已失效，请重新配对</p>
+        <Button type="button" className="rounded-full" onClick={onPair}>重新配对</Button>
+      </> : agyLoginNeeded ? <>
+        <p className="text-muted-foreground">登录 Antigravity 后即可运行对话任务。</p>
+        <Button type="button" className="rounded-full" onClick={onLogin}>使用 Google 登录 Antigravity</Button>
+      </> : <p className="text-muted-foreground">当前设备未检测到 agy CLI，请在设置中查看状态。</p>}
+    </div>
+  )
+}
+
+export function DotWelcome(props: WelcomeNoticeProps) {
+  return (
+    <section className="dot-welcome flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 pt-8 pb-12 text-center">
+      <WelcomeHero />
+      <h1 className="mt-4 text-2xl font-medium tracking-tight sm:text-4xl">今天想做什么？</h1>
+      <WelcomeAuthCard {...props} />
       <ol aria-label="消息" />
     </section>
   )
@@ -57,7 +57,11 @@ function messageTime(instant: Date, today: string) {
   return (date === today ? '今天' : date) + ' ' + timeFormat.format(instant)
 }
 
-export function DotThread({ messages, activeTasks, replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected, speakingId, speak, stopSpeaking, onReply }: {
+export function DotThread({
+  messages, activeTasks, replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected,
+  speakingId, speak, stopSpeaking, onReply, welcomeReturn, onNearBottomChange,
+  authRevoked, agyLoginNeeded, agyUnavailable, onLogin, onPair,
+}: WelcomeNoticeProps & {
   messages: readonly MessageV2[]
   activeTasks: readonly TurnV2[]
   replyPreviews: Readonly<Record<string, { text: string }>>
@@ -73,8 +77,12 @@ export function DotThread({ messages, activeTasks, replyPreviews, version, child
   speak?: (id: string, text: string) => void
   stopSpeaking?: () => void
   onReply: (reply: ReplyToSummary) => void
+  welcomeReturn: boolean
+  onNearBottomChange: (atBottom: boolean) => void
 }) {
-  const scroll = useThreadScroll(oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory)
+  const scroll = useThreadScroll(
+    oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory, welcomeReturn, onNearBottomChange,
+  )
   const today = dayFormat.format(Date.now())
   const responded = new Set(messages.filter(({ role, kind }) => role === 'assistant' || kind === 'system_notice').map(({ turnId }) => turnId))
   const waiting = activeTasks.filter(({ id, source, executionStatus }) =>
@@ -127,6 +135,21 @@ export function DotThread({ messages, activeTasks, replyPreviews, version, child
           ))}
           {children}
         </div>
+        {welcomeReturn && (
+          <section className="dot-welcome thread-welcome-stage" ref={scroll.stage} aria-label="欢迎回来">
+            <button type="button" className="welcome-history-cue" data-visible={scroll.atBottom || undefined}
+              tabIndex={scroll.atBottom ? 0 : -1} aria-hidden={!scroll.atBottom || undefined} onClick={scroll.revealHistory}>
+              <ChevronUp aria-hidden="true" />
+              <span>历史对话</span>
+            </button>
+            <div className="welcome-stage-body">
+              <WelcomeHero />
+              <h1 className="mt-4 text-2xl font-medium tracking-tight sm:text-4xl">今天想做什么？</h1>
+              <WelcomeAuthCard authRevoked={authRevoked} agyLoginNeeded={agyLoginNeeded} agyUnavailable={agyUnavailable}
+                onLogin={onLogin} onPair={onPair} />
+            </div>
+          </section>
+        )}
       </div>
       {!viewingHistory && !scroll.atBottom && (
         <Button type="button" variant="outline" size="icon" className="thread-scroll-bottom"

@@ -38,6 +38,11 @@
   width: 30px;
   height: 30px;
   color: var(--muted-foreground);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.drawer-header button:hover {
+  color: var(--foreground);
 }
 
 .dot-drawer[data-sidebar] .drawer-content {
@@ -67,19 +72,23 @@
   height: 36px;
   padding: 0 12px;
   border-radius: 10px;
-  color: var(--foreground);
+  color: var(--muted-foreground);
   font-size: 14px;
   font-weight: 450;
   white-space: nowrap;
-  transition: background 120ms;
+  transition: background 120ms ease, color 120ms ease;
 }
 
-.settings-link:hover { background: var(--secondary); }
+.settings-link:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
 .settings-link:focus-visible { outline-offset: -2px; }
 
 .settings-link[aria-current="page"] {
   background: var(--accent);
-  font-weight: 500;
+  color: var(--foreground);
+  font-weight: 550;
 }
 
 .settings-group, .apps-card {
@@ -141,26 +150,58 @@
 }
 
 .theme-picker {
-  display: inline-flex;
   position: relative;
+  display: inline-flex;
   align-items: center;
+  min-height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  background: var(--secondary);
+  color: var(--foreground);
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.theme-picker:hover {
+  background: var(--accent);
+  border-color: color-mix(in srgb, var(--foreground) 14%, transparent);
+}
+
+.theme-picker:has(select:focus-visible) {
+  outline: 2px solid var(--dot-glow);
+  outline-offset: 2px;
+}
+
+.theme-picker-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 12px;
+  font-size: 13px;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.theme-picker-value svg {
+  flex: none;
+  color: var(--muted-foreground);
 }
 
 .theme-picker select {
-  appearance: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
   cursor: pointer;
-  border: 1px solid var(--border);
-  border-radius: 9999px;
-  background: var(--card);
-  padding: 4px 26px 4px 12px;
-  font-size: 13px;
+  -webkit-appearance: none;
+  appearance: none;
 }
 
-.theme-picker svg {
-  position: absolute;
-  right: 9px;
-  pointer-events: none;
-  color: var(--muted-foreground);
+.theme-picker select option {
+  background-color: var(--card);
+  color: var(--foreground);
 }
 
 .drawer-content [data-slot="button"] {
@@ -209,6 +250,7 @@
 
 .settings-switch, .grant-switch {
   appearance: none;
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   flex: none;

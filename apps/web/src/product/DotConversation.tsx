@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { Monitor } from 'lucide-react'
 import type { ReplyToSummary, TurnV2 } from '@hachimi/protocol'
 import { useTheme } from '../framework/components/use-theme.ts'
+import { useWelcomeReturn } from '../framework/components/use-welcome-return.ts'
 import { useAppViewport } from '../framework/components/viewport.ts'
 import { useAgyAuth } from '../framework/sync/use-agy-auth.ts'
 import { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
@@ -56,6 +57,18 @@ function Workbench({ view, drawer, setDrawer }: {
     (current + (current && !/\s$/u.test(current) ? ' ' : '') + text).slice(0, 32768)))
   const messageIndex = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages])
   const titles = new Map(activeTasks.map((task) => [task.id, taskTitle(task, messageIndex)]))
+  const agyUnavailable = connected && agyStatus?.state === 'unavailable'
+  const hasReplyPreviews = Object.values(replyPreviews).some(({ text }) => Boolean(text))
+  const lastMessage = messages.at(-1)
+  const welcomeReturn = useWelcomeReturn({
+    connected,
+    lastSeq: lastMessage?.seq ?? 0,
+    lastCreatedAtMs: lastMessage?.createdAtMs,
+    busy: activeTasks.length > 0 || permissions.length > 0 || hasReplyPreviews,
+    viewingHistory,
+    route: primaryRoute,
+    canAutoReturn: !draft.trim() && !replyTo && attachments.slots.length === 0 && !voice.listening && !drawer,
+  })
   const close = () => setDrawer(null)
   const openSettings = () => setDrawer('settings')
   const connectionCta = authRevoked ? '重新配对' : !connected && !desktopEnabled
@@ -112,7 +125,9 @@ function Workbench({ view, drawer, setDrawer }: {
             messages={messageIndex} onAction={taskAction} />}
         {messages.length || permissions.length ? (
           <DotThread messages={messages} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
-            viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking} onReply={chooseReply}>
+            viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking} onReply={chooseReply}
+            welcomeReturn={welcomeReturn.active} onNearBottomChange={welcomeReturn.setNearBottom}
+            authRevoked={authRevoked} agyLoginNeeded={agyLoginNeeded} agyUnavailable={agyUnavailable} onLogin={openLogin} onPair={openSettings}>
             {permissions.length > 0 && (
               <div className="mt-5 space-y-3">
                 {permissions.map((permission) => (
@@ -123,8 +138,8 @@ function Workbench({ view, drawer, setDrawer }: {
               </div>
             )}
           </DotThread>
-        ) : <DotWelcome onSuggestion={setDraft} authRevoked={authRevoked} agyLoginNeeded={agyLoginNeeded}
-          agyUnavailable={connected && agyStatus?.state === 'unavailable'} onLogin={openLogin} onPair={openSettings} />}
+        ) : <DotWelcome authRevoked={authRevoked} agyLoginNeeded={agyLoginNeeded}
+          agyUnavailable={agyUnavailable} onLogin={openLogin} onPair={openSettings} />}
         <footer className="dot-footer dot-column">
           {error && !authRevoked && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
           <WorkbenchComposer draft={draft} setDraft={setDraft} attachments={attachments} attachmentsEnabled={attachmentsEnabled}

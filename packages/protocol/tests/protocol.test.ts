@@ -1,6 +1,6 @@
 import {
   cronJobSchema, dotStateSchema, messageSchema, permissionDecisionSchema, permissionRequestSchema,
-  primaryMessageRequestSchema, sessionSchema, sessionSnapshotSchema, turnSchema, wsFrameSchema, wsTicketSchema,
+  primaryMessageRequestSchema, replyPreview, sessionSchema, sessionSnapshotSchema, turnSchema, wsFrameSchema, wsTicketSchema,
 } from '../src/index.ts'
 
 const session = { id: 'session-1', title: '调研', createdAtMs: 10, updatedAtMs: 20 }
@@ -86,4 +86,39 @@ it('accepts optional boolean desktop intent on primary messages', () => {
     expect(primaryMessageRequestSchema.parse({ ...request, desktop })).toEqual({ ...request, desktop })
   }
   expect(primaryMessageRequestSchema.safeParse({ ...request, desktop: 'true' }).success).toBe(false)
+})
+
+describe('replyPreview', () => {
+  it('preserves plain text and normalizes control characters', () => {
+    expect(replyPreview('请保留这个引用来源')).toBe('请保留这个引用来源')
+    expect(replyPreview('file_name_v2 and 1.5x at 2 * 3 = 6')).toBe('file_name_v2 and 1.5x at 2 * 3 = 6')
+    expect(replyPreview('\u0000提醒\n内容 ' + '字'.repeat(200))).toBe(('提醒 内容 ' + '字'.repeat(200)).slice(0, 160))
+  })
+
+  it('strips common markdown syntax cleanly before truncating', () => {
+    const markdown = [
+      '### 下午安排建议',
+      '',
+      '- **14:30 – 15:30** 沿河边步道散步',
+      '- [x] 去[桥边书店](https://example.com/shop_(1))看书',
+      '1. 带上`相机`和 *雨伞* 与 _笔记本_',
+      '',
+      '> __提示__：~~取消~~并注意 ***保暖***',
+      '',
+      '| 时间 | 地点 |',
+      '| :--- | ---: |',
+      '| 14:30 | 河边 |',
+      '',
+      '```ts',
+      'const ready = true',
+      '```',
+      '---',
+    ].join('\n')
+    expect(replyPreview(markdown)).toBe(
+      '下午安排建议 14:30 – 15:30 沿河边步道散步 去桥边书店看书 带上相机和 雨伞 与 笔记本 提示：取消并注意 保暖 时间 地点 14:30 河边 const ready = true',
+    )
+    expect(replyPreview('> [!TIP]\n> **安全与隐私合规**：上线前核对权限边界')).toBe(
+      '安全与隐私合规：上线前核对权限边界',
+    )
+  })
 })

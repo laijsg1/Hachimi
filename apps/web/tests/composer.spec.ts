@@ -44,19 +44,20 @@ test('输入框保护中文 IME 并支持 Enter 与点击发送', async ({ page,
   await expect(messages.getByText('保存报告', { exact: true })).toBeVisible()
 })
 
-test('点击欢迎建议，保留可编辑的草稿并发送一次', async ({ page, gateway }, info) => {
+test('欢迎页不显示预设建议按钮，可直接输入并发送任务', async ({ page, gateway }, info) => {
   await openDot(page, gateway)
-  const suggestion = page.getByRole('button', { name: '整理网页资料', exact: true })
+  await expect(page.getByRole('heading', { name: '今天想做什么？' })).toBeVisible()
+  for (const label of ['整理网页资料', '比较几个选项', '起草一份报告']) {
+    await expect(page.getByRole('button', { name: label, exact: true })).toHaveCount(0)
+  }
   const composer = page.getByRole('textbox', { name: '任务' })
-  const draft = '帮我查阅并整理关于这个主题的公开资料：'
-  await suggestion.click()
-  await expect(composer).toHaveValue(draft)
-  await expect(page.getByRole('list', { name: '消息' }).getByRole('listitem')).toHaveCount(0)
-  await page.screenshot({ path: info.outputPath('welcome-suggestion-draft.png') })
-  const text = draft + '城市公共自行车'
+  const messages = page.getByRole('list', { name: '消息' })
+  await expect(messages.getByRole('listitem')).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('welcome-empty.png') })
+  const text = '帮我查阅城市公共自行车资料'
   await composer.fill(text)
   await page.getByRole('button', { name: '发送', exact: true }).click()
-  await expect(page.getByRole('list', { name: '消息' }).getByText(text, { exact: true })).toHaveCount(1)
-  await expect(suggestion).toHaveCount(0)
+  await expect(messages.getByText(text, { exact: true })).toHaveCount(1)
+  await expect(page.getByRole('heading', { name: '今天想做什么？' })).toHaveCount(0)
   await expect(composer).toHaveValue('')
 })

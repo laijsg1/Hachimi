@@ -125,8 +125,11 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
   }
 
   for (const theme of ['light', 'dark'] as const) {
-    await dialog.getByRole('combobox', { name: '主题' }).selectOption(theme)
+    const picker = dialog.getByRole('combobox', { name: '主题' })
+    await expect(picker).toHaveCSS('opacity', '0')
+    await picker.selectOption(theme)
     await expect(html).toHaveAttribute('data-theme', theme)
+    await expect(dialog.locator('.theme-picker-value')).toHaveText(theme === 'light' ? '浅色' : '深色')
     const ratios = await verifyContrast()
     await writeFile(info.outputPath(theme + '-contrast.json'), JSON.stringify(ratios, null, 2))
     await page.screenshot({ path: info.outputPath(theme + '.png') })
@@ -151,6 +154,19 @@ test('首条消息前可切换自动与锁定模型，刷新保留配置', async
   const thought = page.getByRole('button', { name: '思考档位', exact: true })
   await expect(model).toHaveAccessibleDescription('自动（自适配）')
   await expect(thought).toHaveAccessibleDescription('medium', { timeout: 15_000 })
+  await model.click()
+  await expect(model).toHaveAttribute('aria-expanded', 'true')
+  await thought.click()
+  await expect(model).toHaveAttribute('aria-expanded', 'false')
+  await expect(thought).toHaveAttribute('aria-expanded', 'true')
+  const thoughtBox = await thought.boundingBox()
+  const thoughtMenuBox = await page.getByRole('listbox', { name: '思考档位' }).boundingBox()
+  expect(thoughtBox).not.toBeNull()
+  expect(thoughtMenuBox).not.toBeNull()
+  expect(Math.abs(thoughtMenuBox!.x - thoughtBox!.x)).toBeLessThanOrEqual(2)
+  expect(thoughtMenuBox!.x + thoughtMenuBox!.width).toBeLessThanOrEqual(page.viewportSize()!.width - 6)
+  await thought.click()
+  await expect(thought).toHaveAttribute('aria-expanded', 'false')
 
   async function select(button: typeof model, label: string, body: object, mode: string) {
     const responsePromise = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/primary/config'

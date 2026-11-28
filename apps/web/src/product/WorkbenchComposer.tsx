@@ -40,6 +40,7 @@ function DraftChip({ slot, remove }: { slot: Draft['slots'][number]; remove: () 
 
 function ConfigPills({ config, disabled }: { config: SessionConfig; disabled: boolean }) {
   const [busy, setBusy] = useState(false)
+  const [openKey, setOpenKey] = useState<'model' | 'thoughtLevel' | null>(null)
   const { modelConfig, thoughtLevelConfig } = config
   const modelOptions = modelConfig?.options ?? []
   let automatic = 'auto'
@@ -53,10 +54,14 @@ function ConfigPills({ config, disabled }: { config: SessionConfig; disabled: bo
   return (
     <>
       <PillSelect label="模型" disabled={disabled || busy}
+        open={openKey === 'model'}
+        onOpenChange={(next) => setOpenKey((current) => next ? 'model' : current === 'model' ? null : current)}
         value={config.routingMode === 'auto' ? automatic : config.model ?? modelConfig?.currentValue ?? '已锁定'}
         options={[{ value: automatic, name: '自动（自适配）' }, ...modelOptions]}
         onChange={(value) => void patch(value === automatic ? { routingMode: 'auto' } : { model: value, routingMode: 'pinned' })} />
       {thoughtLevelConfig && <PillSelect label="思考档位" disabled={disabled || busy}
+        open={openKey === 'thoughtLevel'}
+        onOpenChange={(next) => setOpenKey((current) => next ? 'thoughtLevel' : current === 'thoughtLevel' ? null : current)}
         value={config.thoughtLevel ?? thoughtLevelConfig.currentValue} options={thoughtLevelConfig.options}
         onChange={(value) => void patch({ thoughtLevel: value })} />}
     </>
@@ -92,10 +97,10 @@ export function WorkbenchComposer({
         </div>
       )}
       {replyTo && <div className="composer-quote" aria-label="待发送引用">
-        <Reply aria-hidden="true" size={16} className="shrink-0" />
+        <Reply aria-hidden="true" size={14} strokeWidth={1.75} className="shrink-0 opacity-75" />
         <span className="min-w-0 flex-1 truncate">{replyTo.previewText || '原消息'}</span>
-        <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 rounded-full"
-          aria-label="取消引用" onClick={onClearReply}><X aria-hidden="true" /></Button>
+        <Button type="button" variant="ghost" size="icon" className="size-7 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+          aria-label="取消引用" onClick={onClearReply}><X size={14} strokeWidth={1.75} aria-hidden="true" /></Button>
       </div>}
       <DotComposerInput value={draft} onChange={setDraft} onSend={onSend} disabled={disabled}
         allowEmpty={attachmentsEnabled && attachments.slots.some(({ attachment }) => Boolean(attachment))}

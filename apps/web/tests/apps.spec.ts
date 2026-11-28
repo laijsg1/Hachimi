@@ -242,6 +242,7 @@ test.describe('Composio 托管模式', () => {
     const panel = page.getByRole('dialog', { name: '应用' })
     const catalog = panel.getByRole('list', { name: '应用目录' })
     await expect(catalog.getByRole('heading')).toHaveText(['Gmail', 'Google Calendar', 'GitHub', 'Notion', 'Slack', 'Linear', 'Asana'])
+    await expect(catalog.locator('h3 svg')).toHaveCount(7)
     await expect(panel.getByLabel('Composio 项目密钥')).toBeHidden()
     await expect(catalog.getByRole('button', { name: '连接', exact: true })).toHaveCount(7)
     await page.screenshot({ path: info.outputPath('managed-catalog.png') })
