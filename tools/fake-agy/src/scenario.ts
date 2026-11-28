@@ -39,6 +39,7 @@ const execution = z.strictObject({ steps, stopReason, stuckCancel: z.boolean().d
 export const scenarioSchema = execution.extend({
   variants: z.array(execution.extend({ startsWith: z.string().optional(), model: z.string().optional(), channel: z.enum(['router', 'worker']).optional() })).default([]),
   modeConfirmation: z.boolean().default(true),
+  sessionMode: z.enum(['default', 'accept-edits', 'plan', 'unconfirmed']).default('default'),
   configGates: z.array(z.string().regex(/^[a-z0-9_-]+$/iu)).default([]),
   acceptConfigOption: z.boolean().default(true),
   usage: z.boolean().default(false),

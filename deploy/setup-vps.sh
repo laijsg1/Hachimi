@@ -270,7 +270,6 @@ HACHIMI_WORKSPACE=/var/lib/hachimi/workspace
 ENV
 fi
 
-bash /opt/hachimi/deploy/setup-agy-sandbox.sh
 install -m 0644 /opt/hachimi/deploy/agy.logrotate /etc/logrotate.d/hachimi-agy
 install -m 0644 /opt/hachimi/deploy/agy.tmpfiles /etc/tmpfiles.d/hachimi-agy.conf
 
@@ -326,6 +325,7 @@ if [[ "$desktop" ]]; then
 fi
 systemctl stop hachimi-gw.service hachimi-agent.service hachimi-agent.socket
 systemctl stop hachimi-router.service hachimi-router.socket
+bash /opt/hachimi/deploy/setup-agy-sandbox.sh
 systemctl restart hachimi-broker-firewall.service
 systemctl enable --now hachimi-router.socket hachimi-router-policy.timer
 systemctl enable hachimi-agent.socket hachimi-gw.service

@@ -5,10 +5,11 @@ import { dirname } from 'node:path'
 import type { Socket } from 'node:net'
 import { vpsRouterTokenReady } from './router-credentials.ts'
 import type { RouterBoundary } from './router-acp-executor.ts'
-import { readRouterAgentProfile, routerFileDigest, routerFingerprint } from './router-profile.ts'
-import { assertRouterCwd, defaultRouterCoordPort, vpsRouterCwd, vpsRouterFirewall, vpsRouterSocket } from './scoped-router.ts'
+import { readRouterAgentProfile, readRouterPromptBody, routerFileDigest, routerFingerprint, routerHooksConfig } from './router-profile.ts'
+import { assertRouterCwd, defaultRouterCoordPort, routerArgs, vpsRouterCwd, vpsRouterFirewall, vpsRouterSocket } from './scoped-router.ts'
 
 export const vpsRouterAgent = '/etc/hachimi/router/hachimi-router.md'
+export const vpsRouterGate = '/etc/hachimi/router/tool-gate.mjs'
 export const vpsRouterHiddenPaths = ['/var/lib/hachimi/gateway', '/etc/hachimi/gateway', '/var/lib/hachimi/workspace',
   '/home', '/root', '/var/lib/hachimi/agent']
 
@@ -24,27 +25,44 @@ function rootFile(path: string) {
   return path
 }
 
+function optionalRootFileDigest(path: string) {
+  try {
+    return routerFileDigest(rootFile(path))
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return ''
+    throw error
+  }
+}
+
+export function readRouterFirewallReceipt(port: number) {
+  const state = rootFile(vpsRouterFirewall)
+  if (Date.now() - lstatSync(state).mtimeMs > 12_000) throw new Error('router_vps_firewall_stale')
+  const receipt = readFileSync(state, 'utf8').trim().split(' ')
+  if (receipt.length !== 4 || receipt[3] !== 'proxy-only-v1' || receipt[0] !== String(port) || !/^[1-9]\d*$/u.test(receipt[1] ?? '') || !/^[a-f0-9]{64}$/u.test(receipt[2] ?? '')) {
+    throw new Error('router_vps_firewall_invalid')
+  }
+  return receipt
+}
+
 export function vpsRouterIdentity(executable: string, port = defaultRouterCoordPort) {
   if (!validRouterCoordPort(port) || realpathSync(executable) !== executable || executable !== '/usr/local/bin/agy') {
     throw new Error('router_vps_config_invalid')
   }
   accessSync(executable, constants.X_OK)
   if (assertRouterCwd(vpsRouterCwd).uid !== 0) throw new Error('router_vps_cwd_invalid')
-  const state = rootFile(vpsRouterFirewall)
-  if (Date.now() - lstatSync(state).mtimeMs > 12_000) throw new Error('router_vps_firewall_stale')
-  const receipt = readFileSync(state, 'utf8').trim().split(' ')
-  if (receipt.length !== 3 || receipt[0] !== String(port) || !/^[1-9]\d*$/u.test(receipt[1] ?? '') || !/^[a-f0-9]{64}$/u.test(receipt[2] ?? '')) {
-    throw new Error('router_vps_firewall_invalid')
-  }
+  const receipt = readRouterFirewallReceipt(port)
+  const node = rootFile(realpathSync(process.execPath))
+  const shell = rootFile(realpathSync('/bin/sh'))
   const policy = [
     '/etc/systemd/system/hachimi-router.service', '/etc/systemd/system/hachimi-router.socket',
     '/etc/systemd/system/hachimi-router-policy.service', '/etc/systemd/system/hachimi-router-policy.timer',
-    '/etc/apparmor.d/hachimi-agy', '/opt/hachimi/deploy/setup-broker-firewall.sh',
+    '/etc/apparmor.d/hachimi-agy', '/opt/hachimi/deploy/setup-broker-firewall.sh', vpsRouterGate, node, shell,
   ].map((path) => routerFileDigest(rootFile(path)))
   return {
     uid: Number(receipt[1]),
     fingerprint: routerFingerprint([executable, routerFileDigest(rootFile(executable)), readRouterAgentProfile(rootFile(vpsRouterAgent)),
-      ...receipt, ...policy]),
+      ...receipt, ...policy, optionalRootFileDigest('/etc/apparmor.d/local/hachimi-agy'),
+      shell, routerHooksConfig(node, vpsRouterGate), routerArgs.join(' ')]),
   }
 }
 
@@ -125,8 +143,8 @@ export async function vpsRouterBoundary(options: { path: string; executable: str
   const probe = await connect(AbortSignal.timeout(2000))
   probe.socket.destroy()
   await probe.closed
-  const boundary: RouterBoundary & { fingerprint: string } = {
-    cwd: vpsRouterCwd, port, fingerprint,
+  const boundary: RouterBoundary & { fingerprint: string; systemPromptAppend: string } = {
+    cwd: vpsRouterCwd, port, fingerprint, systemPromptAppend: readRouterPromptBody(vpsRouterAgent),
     available() {
       try { return available() && lstatSync(vpsRouterTokenReady).isFile() }
       catch { return false }

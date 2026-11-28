@@ -7,7 +7,11 @@ import type { BrokerRpc } from './broker-http.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
 import { WorkbenchError } from './workbench-error.ts'
 
-const call = z.strictObject({ name: z.string(), arguments: z.record(z.string(), z.unknown()).default({}) })
+const call = z.strictObject({
+  name: z.string(),
+  arguments: z.record(z.string(), z.unknown()).default({}),
+  _meta: z.record(z.string(), z.unknown()).optional(),
+})
 const options = [
   { optionId: 'allow_once', kind: 'allow_once' },
   { optionId: 'reject_once', kind: 'reject_once' },

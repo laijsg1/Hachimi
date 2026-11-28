@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { chmod, lstat, mkdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { toolHooksConfig } from './tool-hooks.ts'
 import { isRecord } from './session-updates.ts'
 
 const bundledProfile = new URL('../../../../deploy/hachimi-workbench.md', import.meta.url)
+const workbenchGate = new URL('../../../../deploy/hachimi-workbench-gate.mjs', import.meta.url)
+const frontmatter = /^---\n([\s\S]*?)\n---(?:\n|$)/u
 const profileSettings = {
   excludeDefaultComponents: 'false',
   inheritMcp: 'true',
@@ -16,8 +20,11 @@ const profileTools = [
 ]
 
 function assertWorkbenchProfile(profile: string) {
-  const metadata = /^---\n([\s\S]*?)\n---(?:\n|$)/u.exec(profile.replaceAll('\r\n', '\n'))?.[1] ?? ''
+  const metadata = frontmatter.exec(profile.replaceAll('\r\n', '\n'))?.[1] ?? ''
   const lines = metadata.split('\n')
+  if (lines.filter((line) => line.startsWith('name:')).join('') !== 'name: hachimi-workbench') {
+    throw new Error('Expected the hachimi-workbench profile name')
+  }
   for (const [key, value] of Object.entries(profileSettings)) {
     const fields = lines.filter((line) => line.startsWith(key + ':'))
     if (fields.length !== 1 || fields[0] !== key + ': ' + value) {
@@ -31,14 +38,25 @@ function assertWorkbenchProfile(profile: string) {
   }
 }
 
-async function writePrivateFile(path: string, data: string) {
+async function writePrivateFile(path: string, data: string, mode = 0o600) {
   const temporary = path + '.' + randomUUID()
   try {
-    await writeFile(temporary, data, { flag: 'wx', mode: 0o600 })
+    await writeFile(temporary, data, { flag: 'wx', mode })
     await rename(temporary, path)
   } finally {
     await rm(temporary, { force: true })
   }
+}
+
+async function readWorkbenchProfile(profileSourcePath?: string) {
+  const profile = await readFile(profileSourcePath ?? bundledProfile, 'utf8')
+  assertWorkbenchProfile(profile)
+  return profile
+}
+
+export async function readWorkbenchPromptBody(profileSourcePath?: string) {
+  const profile = await readWorkbenchProfile(profileSourcePath)
+  return profile.replaceAll('\r\n', '\n').replace(frontmatter, '').trim()
 }
 
 export async function ensureLocalAgyProfile(homeDir: string, profileSourcePath?: string) {
@@ -46,7 +64,7 @@ export async function ensureLocalAgyProfile(homeDir: string, profileSourcePath?:
   const cli = join(homeDir, '.gemini', 'antigravity-cli')
   const path = join(cli, 'settings.json')
   const [profile, existing] = await Promise.all([
-    readFile(profileSourcePath ?? bundledProfile, 'utf8'),
+    readWorkbenchProfile(profileSourcePath),
     readFile(path, 'utf8').catch((error: unknown) => {
       if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return '{}'
       throw error
@@ -54,7 +72,6 @@ export async function ensureLocalAgyProfile(homeDir: string, profileSourcePath?:
   ])
   const settings: unknown = JSON.parse(existing)
   if (!isRecord(settings)) throw new Error('Invalid agy settings')
-  assertWorkbenchProfile(profile)
   await mkdir(agents, { recursive: true, mode: 0o700 })
   await chmod(agents, 0o700)
   await writePrivateFile(join(agents, 'hachimi-workbench.md'), profile)
@@ -62,4 +79,39 @@ export async function ensureLocalAgyProfile(homeDir: string, profileSourcePath?:
     await mkdir(cli, { recursive: true, mode: 0o700 })
     await writePrivateFile(path, JSON.stringify({ ...settings, toolPermission: 'proceed-in-sandbox' }, null, 2) + '\n')
   }
+}
+
+export async function ensureLocalWorkbenchHome(dataDir: string, sourceHome: string, profileSourcePath?: string) {
+  const profile = await readWorkbenchProfile(profileSourcePath)
+  const gate = await realpath(fileURLToPath(workbenchGate))
+  const home = join(await realpath(dataDir), 'workbench-home')
+  const gemini = join(home, '.gemini')
+  const config = join(gemini, 'config')
+  const agents = join(config, 'agents')
+  for (const directory of [home, gemini, config, agents]) {
+    await mkdir(directory, { mode: 0o700 }).catch((error: unknown) => {
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
+    })
+    if (!(await lstat(directory)).isDirectory()) throw new Error('Invalid Workbench HOME directory')
+  }
+  const cli = join(gemini, 'antigravity-cli')
+  const shared = resolve(sourceHome, '.gemini', 'antigravity-cli')
+  const linked = await readlink(cli).catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+    throw error
+  })
+  if (linked !== shared) {
+    const temporary = cli + '.' + randomUUID()
+    await symlink(shared, temporary)
+    try {
+      await rename(temporary, cli)
+    } finally {
+      await rm(temporary, { force: true })
+    }
+  }
+  await Promise.all([
+    writePrivateFile(join(agents, 'hachimi-workbench.md'), profile, 0o400),
+    writePrivateFile(join(config, 'hooks.json'), toolHooksConfig(await realpath(process.execPath), gate), 0o400),
+  ])
+  return home
 }

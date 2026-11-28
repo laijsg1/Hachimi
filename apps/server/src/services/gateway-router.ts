@@ -39,7 +39,7 @@ export async function prepareRouterChannel(options: RouterPlatform, verified?: s
   const coord = await createRouterCoordServer({ port, proxyKey, observe: options.observe })
   const settings = { port: coord.port, executable: options.executable, proxyKey }
   try {
-    let boundary: RouterBoundary & { fingerprint: string }
+    let boundary: RouterBoundary & { fingerprint: string; systemPromptAppend?: string }
     if (mac) {
       const profile = await macRouterProfile({
         ...settings, dataDir: options.directory, sourceHome: options.sourceHome ?? homedir(),
@@ -71,7 +71,7 @@ export async function verifiedGatewayRouter(options: RouterPlatform, verified: s
   if (!verified || !/^[a-f0-9]{64}$/u.test(verified)) return
   try {
     const { boundary, coord } = await prepareRouterChannel(options, verified)
-    const executor = new RouterAcpExecutor(boundary, budget.reserveRouterResident, options)
+    const executor = new RouterAcpExecutor(boundary, budget.reserveRouterResident, { ...options, systemPromptAppend: boundary.systemPromptAppend })
     const model: RouterModel = ({ userText, context, coordination, signal, onDisconnected, text }) => {
       if (!coordination) return Promise.resolve('failed')
       return executor.execute({

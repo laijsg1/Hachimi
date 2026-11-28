@@ -19,7 +19,11 @@ type Grant = {
 }
 const supportedVersions = ['2025-11-25', '2025-06-18', '2025-03-26']
 const initializeParams = z.object({ protocolVersion: z.string().min(1).max(64) })
-const toolParams = z.strictObject({ name: z.enum(routerToolNames), arguments: z.unknown().optional() })
+const toolParams = z.strictObject({
+  name: z.enum(routerToolNames),
+  arguments: z.unknown().optional(),
+  _meta: z.record(z.string(), z.unknown()).optional(),
+})
 const descriptions = {
   list_workers: '列出本会话的 Worker ID、代次和状态。',
   recall_context: '按 Worker ID、消息序号或检索词召回已结案的会话内容。',
@@ -54,6 +58,7 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
       grant.phase = 'ready'
       return
     }
+    if (['resources/list', 'resources/read', 'prompts/list', 'prompts/get'].includes(method)) throw new BrokerError(400, 'router_method_unknown')
     if (grant.phase === 'ready' && id === undefined && method.startsWith('notifications/')) return
     if (grant.phase !== 'ready' || id == null) throw new BrokerError(400, 'router_session_not_ready')
     if (method === 'ping') return {}

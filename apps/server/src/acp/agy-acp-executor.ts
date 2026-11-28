@@ -6,6 +6,8 @@ import type { AgentExecutor, AgentTurn } from './agent-executor.ts'
 import { launchManagedAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
 
+type ExecutorOptions = LaunchOptions & { systemPromptAppend?: string }
+
 type Bootstrap = () => Promise<readonly { name: string; text: string }[]>
 
 function providerStatus(error: unknown) {
@@ -33,7 +35,7 @@ type Worker = {
 }
 
 export class AgyAcpExecutor implements AgentExecutor {
-  private readonly options: LaunchOptions
+  private readonly options: ExecutorOptions
   private readonly register: (path: string) => void
   private readonly unregister: (path: string) => void
   private starting?: Promise<Worker>
@@ -42,7 +44,7 @@ export class AgyAcpExecutor implements AgentExecutor {
   private closing = false
   private readonly bootstrap?: Bootstrap
 
-  constructor(options: LaunchOptions, register: (path: string) => void, unregister: (path: string) => void, bootstrap?: Bootstrap) {
+  constructor(options: ExecutorOptions, register: (path: string) => void, unregister: (path: string) => void, bootstrap?: Bootstrap) {
     this.options = options
     this.register = register
     this.unregister = unregister
@@ -79,6 +81,7 @@ export class AgyAcpExecutor implements AgentExecutor {
       if (!remoteId) {
         const negotiated = await client.newSession(turn.cwd ?? this.options.cwd, {
           ...turn.config, model: turn.config?.model ?? this.options.defaultModel, routeModel: turn.routeModel, providerVersion: worker.version,
+          systemPromptAppend: this.options.systemPromptAppend,
           mcpServers: turn.mcpServers, signal: turn.signal, requireMode: this.options.fakeAgy ? undefined : true,
         })
         remoteId = negotiated.sessionId

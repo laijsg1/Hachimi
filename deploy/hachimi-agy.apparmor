@@ -2,6 +2,7 @@ abi <abi/5.0>,
 include <tunables/global>
 
 @{HACHIMI_AGY} = /usr/local/bin/agy
+@{HACHIMI_NODE} = /usr/bin/node /usr/local/bin/node /opt/node-*/bin/node
 include if exists <local/hachimi-agy>
 
 profile hachimi-executor flags=(attach_disconnected) {
@@ -22,6 +23,10 @@ profile hachimi-agy @{HACHIMI_AGY} flags=(attach_disconnected) {
     deny /etc/hachimi/gateway{,/**} rwklmx,
     deny /var/lib/hachimi/gateway{,/**} rwklmx,
     deny /run/hachimi-acp/{worker,workbench,auth}.sock w,
+    deny /var/lib/hachimi/workbench-home/.gemini/config{,/**} wkl,
+    deny /etc/hachimi/agent/profiles{,/**} wkl,
+    deny /var/lib/hachimi/workspace/.agents/hooks.json wkl,
+    deny /var/lib/hachimi/workspace/**/.agents/hooks.json wkl,
 
     priority=10 @{HACHIMI_AGY} ix,
     /** px -> hachimi-agy//&hachimi-agy-tool,
@@ -45,6 +50,12 @@ profile hachimi-router-agy flags=(attach_disconnected) {
     include <abstractions/base>
     deny capability,
     @{HACHIMI_AGY} rix,
+    /{usr/,}bin/sh px -> hachimi-router-supervisor//&hachimi-router-agy//&hachimi-router-hook,
+    /{usr/,}bin/dash px -> hachimi-router-supervisor//&hachimi-router-agy//&hachimi-router-hook,
+    @{HACHIMI_NODE} px -> hachimi-router-supervisor//&hachimi-router-agy//&hachimi-router-hook,
+    @{HACHIMI_NODE} rm,
+    /opt/node-*/** r,
+    /etc/hachimi/router/tool-gate.mjs r,
     owner @{PROC}/@{pid}/ r,
     owner @{PROC}/@{pid}/{cmdline,cgroup,environ,fd/,limits,maps,mountinfo,smaps,stat,statm,status,task/,task/**} r,
     /sys/fs/cgroup/system.slice/hachimi-router.service/{cpu.max,memory.max,memory.current} r,
@@ -63,9 +74,31 @@ profile hachimi-router-agy flags=(attach_disconnected) {
     network inet6 stream,
     signal (send, receive) peer=hachimi-router-agy,
     signal (send, receive) peer=hachimi-agy//&hachimi-router-agy//&hachimi-router-supervisor,
+    signal (send, receive) peer=hachimi-agy//&hachimi-agy-tool//&hachimi-router-agy//&hachimi-router-hook//&hachimi-router-supervisor,
     signal (receive) peer=hachimi-router-supervisor,
     signal (receive) peer=hachimi-router-supervisor//&unconfined,
     unix (send, receive) type=stream addr=none peer=(addr=none label=hachimi-router-supervisor),
     unix (send, receive) type=stream addr=none peer=(addr=none label=hachimi-router-supervisor//&unconfined),
+    unix (send, receive) type=stream addr=none peer=(addr=none label=hachimi-agy//&hachimi-router-agy//&hachimi-router-supervisor),
     unix (send, receive) type=stream addr=none peer=(addr=none label=unconfined),
+}
+
+profile hachimi-router-hook flags=(attach_disconnected) {
+    include <abstractions/base>
+    deny capability,
+    deny network,
+    deny /run/hachimi-router/** rwlkmx,
+    deny /var/lib/hachimi/** rwlkmx,
+    deny /etc/hachimi/gateway/** rwlkmx,
+    deny /run/hachimi-acp/** rwlkmx,
+    /{usr/,}bin/{sh,dash} rix,
+    @{HACHIMI_NODE} rmix,
+    /opt/node-*/** r,
+    /etc/hachimi/router/tool-gate.mjs r,
+    owner @{PROC}/@{pid}/ r,
+    owner @{PROC}/@{pid}/{cmdline,cgroup,fd/,limits,maps,mountinfo,stat,statm,status,task/,task/**} r,
+    /sys/fs/cgroup/system.slice/hachimi-router.service/{cpu.max,memory.max,memory.current} r,
+    signal (send, receive) peer=hachimi-router-hook,
+    signal (send, receive) peer=hachimi-agy//&hachimi-agy-tool//&hachimi-router-agy//&hachimi-router-hook//&hachimi-router-supervisor,
+    unix (send, receive) type=stream addr=none,
 }

@@ -42,7 +42,19 @@ it('deploys a dedicated socket, read-only inputs and the restricted Router agent
   expect(setup).toContain('HACHIMI_ROUTER_VERIFIED=false')
   expect(sandbox).toContain('"$directory/hachimi-router.md" /etc/hachimi/router/hachimi-router.md')
   expect(appArmor).toContain('px -> hachimi-router-supervisor//&hachimi-router-agy')
-  expect(appArmor.slice(appArmor.indexOf('profile hachimi-router-agy'))).not.toContain('allow all')
+  const [routerAgy, hook] = appArmor.split('profile hachimi-router-agy')[1]!.split('profile hachimi-router-hook')
+  expect(routerAgy).not.toContain('allow all')
+  expect(routerAgy).not.toMatch(/HACHIMI_NODE\s+r?ix/u)
+  expect(routerAgy).toContain('@{HACHIMI_NODE} px -> hachimi-router-supervisor//&hachimi-router-agy//&hachimi-router-hook')
+  expect(hook).toContain('@{HACHIMI_NODE} rmix')
+  expect(hook).toContain('/etc/hachimi/router/tool-gate.mjs r')
+  expect(hook).toContain('deny network,')
+  for (const path of ['/run/hachimi-router', '/var/lib/hachimi', '/etc/hachimi/gateway', '/run/hachimi-acp']) {
+    expect(hook).toContain('deny ' + path + '/** rwlkmx,')
+  }
+  expect(appArmor).toContain('deny /var/lib/hachimi/workbench-home/.gemini/config{,/**} wkl,')
+  expect(appArmor).toContain('deny /etc/hachimi/agent/profiles{,/**} wkl,')
+  expect(appArmor).toContain('deny /var/lib/hachimi/workspace/**/.agents/hooks.json wkl,')
   expect(readRouterAgentProfile()).toContain('tools: []')
   expect(firewall).toContain('fib daddr type local reject')
   expect(timer).toContain('OnUnitActiveSec=3s')
@@ -70,6 +82,9 @@ it('installs and refreshes firewall rules, rejects overlapping ports and removes
       'export ROUTER_TEST_RULES="$1/transaction"',
       'apply_broker_firewall 19001 19002 "$1" ""',
       'apply_broker_firewall 19001 19002 "$1" --refresh-router',
+      'grep -Eq "^19002 211 [a-f0-9]{64} proxy-only-v1$" "$1/hachimi-router-firewall"',
+      "awk '{ print } /ip daddr 127[.]0[.]0[.]1 tcp dport 19002 accept/ { print \"        tcp dport 443 accept\" }' \"$ROUTER_TEST_RULES\" > \"$1/old-rules\"",
+      'if (export ROUTER_TEST_RULES="$1/old-rules"; broker_rules_digest 19002); then exit 5; fi',
       'if apply_broker_firewall 19001 19001 "$1" ""; then exit 2; fi',
       'if apply_broker_firewall 19001 9223 "$1" ""; then exit 3; fi',
       'printf "\\nchanged\\n" >> "$ROUTER_TEST_RULES"',
@@ -82,7 +97,9 @@ it('installs and refreshes firewall rules, rejects overlapping ports and removes
     expect(rules).toContain('meta skuid 211 jump router_output')
     expect(rules).toContain('tcp dport { 18788, 9222, 9223, 5901 } reject')
     expect(rules).toContain('tcp dport 19001 reject')
-    expect(rules).toMatch(/ip daddr 127\.0\.0\.1 tcp dport 19002 accept[\s\S]+tcp dport 443 accept\s+reject/u)
+    const routerOutput = rules.split('chain router_output {')[1]
+    expect(routerOutput?.match(/^.* accept$/gmu)).toEqual(['        ip daddr 127.0.0.1 tcp dport 19002 accept'])
+    expect(routerOutput).toMatch(/\n +reject\n +\}/u)
   } finally {
     await f.cleanup()
   }
@@ -211,7 +228,8 @@ it.skipIf(!mac)('revokes an active hot process on logout and removes its Mac cre
       "import { createInterface } from 'node:readline'",
       'for await (const line of createInterface({ input: process.stdin })) {',
       '  const { id, method } = JSON.parse(line)',
-      "  const result = method === 'initialize' ? { protocolVersion: 1 } : method === 'session/new' ? { sessionId: 'fixture' } : null",
+      "  const meta = { antigravity: { systemPrompt: { append: true } } }",
+      "  const result = method === 'initialize' ? { protocolVersion: 1, _meta: meta } : method === 'session/new' ? { sessionId: 'fixture', modes: { currentModeId: 'default' } } : null",
       '  if (result) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + String.fromCharCode(10))',
       '}',
     ].join('\n')

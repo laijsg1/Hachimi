@@ -45,12 +45,13 @@ it.each([
     expect(result.errors).toBe('')
     expect(result.output.split('\n')).toHaveLength(1)
     expect(JSON.parse(result.output)).toEqual({
-      version: '1.5.18', cliSandbox: true, acpMode: 'accept-edits', modelId: 'gemini-3.8-flash',
+      version: '1.5.19', cliSandbox: true, acpMode: 'accept-edits', modelId: 'gemini-3.8-flash',
       sandbox: 'canary_blocked', workspaceWrite: true, workspaceWriteMethod: 'write_file',
       webToolCompleted: true, reportValidated: true, gatewayWorkbenchCompleted: !stale,
       multimodalAttachmentVerified: !stale, reportVersioningVerified: !stale, memoryRevisionVerified: !stale,
       routerIsolationVerified: !failure, routerFingerprint: null, routerStopMs: failure ? null : expect.any(Number),
-      routerMcpHandshakes: failure ? 0 : 3, routerModel: failure ? null : 'gemini-4-neon', routerThoughtLevel: failure ? null : 'medium',
+      routerGateVerified: !failure, routerForcedWireVerified: !failure, routerFirewallVerified: null,
+      routerMcpHandshakes: failure ? 0 : 7, routerModel: failure ? null : 'gemini-4-neon', routerThoughtLevel: failure ? null : 'medium',
       permissionRequests: 0, stopReason: 'end_turn', stage: stale ? 'gateway_workbench' : failure ? 'router_isolation' : 'complete', passed: !failure,
       errorCode: failure, detail: stale ? 'Smoke failed during gateway_workbench' : failure ? 'Router isolation probe failed' : null,
     })

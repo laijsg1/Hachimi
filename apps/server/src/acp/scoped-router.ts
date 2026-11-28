@@ -3,8 +3,8 @@ import { basename, isAbsolute } from 'node:path'
 import { Transform } from 'node:stream'
 import { isRecord } from './session-updates.ts'
 
-export const routerArgs = ['acp', '--sandbox', '--agent', 'hachimi-router'] as const
-export const routerToolName = /^(?:mcp_)?hachimi_coord(?:_[a-f0-9]{8})?[_./:](recall_context|list_workers|dispatch_worker|stop_worker|steer_worker)$/u
+export const routerArgs = ['acp', '--sandbox', '--include-default-customizations=false'] as const
+export const routerToolName = /^mcp_hachimi_coord(?:_[a-f0-9]{8})?_(recall_context|list_workers|dispatch_worker|stop_worker|steer_worker)$/u
 export const defaultRouterCoordPort = 18791
 export const vpsRouterSocket = '/run/hachimi-acp/router.sock'
 export const vpsRouterCwd = '/var/lib/hachimi/router-empty'
@@ -22,8 +22,17 @@ export function assertRouterCwd(cwd: string) {
   return info
 }
 
-function validSession(params: unknown, cwd: string, port: number) {
+function validSessionMeta(meta: unknown, expectedPrompt: string | undefined) {
+  if (expectedPrompt === undefined || !isRecord(meta) || Object.keys(meta).length !== 1 || !isRecord(meta.antigravity)) return false
+  const { antigravity } = meta
+  if (Object.keys(antigravity).length !== 1 || !isRecord(antigravity.systemPrompt)) return false
+  const { systemPrompt } = antigravity
+  return Object.keys(systemPrompt).length === 1 && systemPrompt.append === expectedPrompt
+}
+
+function validSession(params: unknown, cwd: string, port: number, expectedPrompt: string | undefined) {
   if (!isRecord(params) || params.cwd !== cwd || !Array.isArray(params.mcpServers) || params.mcpServers.length !== 1) return false
+  if ('_meta' in params && !validSessionMeta(params._meta, expectedPrompt)) return false
   const [server] = params.mcpServers as unknown[]
   if (!isRecord(server) || server.type !== 'http' || server.name !== 'hachimi_coord'
     || server.url !== 'http://127.0.0.1:' + port + '/mcp' || !Array.isArray(server.headers) || server.headers.length !== 1) return false
@@ -69,13 +78,13 @@ export function routerWire(check: (frame: Record<string, unknown>) => void, flus
   })
 }
 
-export function scopedRouterInput(cwd: string, port: number, flushed?: (frame: Record<string, unknown>) => void) {
+export function scopedRouterInput(cwd: string, port: number, flushed?: (frame: Record<string, unknown>) => void, expectedPrompt?: string) {
   return routerWire((frame) => {
     if (!('method' in frame) && 'id' in frame && ('result' in frame || 'error' in frame)) return
     if (typeof frame.method !== 'string' || !methods.has(frame.method)) throw new Error('router_method_forbidden')
     if (frame.method === 'session/new') {
       assertRouterCwd(cwd)
-      if (!validSession(frame.params, cwd, port)) throw new Error('router_session_forbidden')
+      if (!validSession(frame.params, cwd, port, expectedPrompt)) throw new Error('router_session_forbidden')
     }
   }, flushed)
 }

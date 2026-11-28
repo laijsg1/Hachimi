@@ -70,6 +70,11 @@ it('requires exact loopback headers and a live round, then fences single-use con
     expect(discover.status).toBe(200)
     expect(await discover.json()).toMatchObject({ id: 9, error: { code: -32601 } })
     await handshake(rpc)
+    for (const method of ['resources/list', 'resources/read', 'prompts/list', 'prompts/get']) {
+      const response = await rpc(method)
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({ error: { message: 'router_method_unknown' } })
+    }
     expect((await rpc('notifications/roots/list_changed', {}, null)).status).toBe(202)
     const listed = await (await rpc('tools/list')).json()
     expect(listed.result.tools.map(({ name }: { name: string }) => name)).toEqual([

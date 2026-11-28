@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises'
 import { expect, it } from 'vitest'
 import { launchAcpProcess } from '../src/acp/process-launcher.ts'
 import { RouterAcpExecutor } from '../src/acp/router-acp-executor.ts'
+import { readRouterPromptBody } from '../src/acp/router-profile.ts'
 import { assertRouterCwd, routerArgs, scopedRouterInput } from '../src/acp/scoped-router.ts'
 import { createMemoryBudget, gatewayReserveBytes, routerReserveBytes } from '../src/services/memory-budget.ts'
 import { createRouterCoordServer } from '../src/services/router-coord-server.ts'
@@ -49,14 +50,14 @@ async function routerFixture(spec: object, options?: Options) {
     dir, cwd, coord, router, budget, memory,
     get launches() { return launches },
     async wire() { return readFile(wireLog, 'utf8') },
-    async run(userText: string, signal = new AbortController().signal, disconnected = () => {}) {
+    async run(userText: string, signal = new AbortController().signal, disconnected = () => {}, onPolicyViolation?: (reason: string) => void) {
       const release = budget.reserveRouter()
       if (!release) throw new Error('Router contention')
       const round = coord.issue(worker as Parameters<typeof coord.issue>[0], signal, () => true, () => [], disconnected)
       const seen: string[] = []
       try {
         const status = await router.execute({ blocks: [{ type: 'text', text: userText }], coordination: round.server,
-          signal, text: (delta) => seen.push(delta), onDisconnected: () => { round.revoke(); disconnected() } })
+          signal, onPolicyViolation, text: (delta) => seen.push(delta), onDisconnected: () => { round.revoke(); disconnected() } })
         return { status, seen }
       } finally { round.revoke(); release() }
     },
@@ -76,7 +77,12 @@ it('reuses a single process across new sessions, re-reads thought options and ro
     }
     expect(f.launches).toBe(1)
     expect(offers).toEqual(Array.from({ length: 32 }, () => ['gemini-4-neon', 'medium', 'default']))
-    expect(Array.from((await f.wire()).matchAll(/session\/new/gu))).toHaveLength(32)
+    const sessions = (await f.wire()).trim().split('\n').map((line) => JSON.parse(JSON.parse(line).line))
+      .filter((frame) => frame.method === 'session/new')
+    expect(sessions).toHaveLength(32)
+    for (const session of sessions) {
+      expect(session.params._meta).toEqual({ antigravity: { systemPrompt: { append: readRouterPromptBody() } } })
+    }
     expect(await f.wire()).not.toContain('session/set_mode')
     expect(await f.wire()).toContain('effort')
     expect((await f.run('after rotation')).status).toBe('completed')
@@ -92,29 +98,36 @@ it('falls back to the currently offered model and thought when requested prefere
 })
 
 it.each([
-  { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: '1', name: 'run_command' } },
-  { type: 'router_tool', name: 'stop_worker', callId: '1', input: {} },
-  { type: 'fault', mode: 'invalid_json' },
-])('retires the process on a forbidden ACP event or corrupt frame $type', async (entry) => {
+  [{ type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: '1', name: 'run_command' } }, 'router_tool_forbidden'],
+  [{ type: 'update', update: { sessionUpdate: 'tool_call_update', toolCallId: '1', name: 'mcp_hachimi_coord_list_workers' } }, 'router_tool_forbidden'],
+  [{ type: 'update', update: { sessionUpdate: 'current_mode_update', currentModeId: 'plan' } }, 'router_mode_forbidden'],
+  [{ type: 'update', update: { sessionUpdate: 'current_mode_update' } }, 'router_mode_forbidden'],
+  [{ type: 'router_tool', name: 'stop_worker', callId: '1', input: {} }, 'router_update_forbidden'],
+  [{ type: 'fault', mode: 'invalid_json' }, 'router_wire_invalid'],
+])('reports %j as a policy violation and retires the process (%s)', async (entry, reason) => {
   await usingRouter({ steps: [], variants: [{ startsWith: 'fail', steps: [entry] }] }, async (f) => {
     let disconnected = 0
-    expect((await f.run('fail', undefined, () => { disconnected++ })).status).toBe('cancelled')
+    const violations: string[] = []
+    expect((await f.run('fail', undefined, () => { disconnected++ }, (violation) => violations.push(violation))).status).toBe('cancelled')
     expect(disconnected).toBeGreaterThan(0)
+    expect(violations).toEqual([reason])
     expect(f.budget.routerResidentBytes).toBe(0)
     expect((await f.run('next')).status).toBe('completed')
     expect(f.launches).toBe(2)
   })
 })
 
-it('permits only signed-name coordination tools and retires on a denied request', async () => {
+it('permits only canonical coordination names and records a denied permission request', async () => {
   const options = [{ kind: 'allow_always', optionId: 'always', name: 'Always' }, { kind: 'allow_once', optionId: 'once', name: 'Once' }]
   const permission = (name: string, expect: object) => ({ type: 'permission', toolCall: { toolCallId: '1', name }, options, expect })
   await usingRouter({ steps: [], variants: [
-    { startsWith: 'allow', steps: [permission('mcp_hachimi_coord_1a2b3c4d.list_workers', { outcome: 'selected', optionId: 'once' })] },
-    { startsWith: 'deny', steps: [permission('list_workers', { outcome: 'cancelled' })] },
+    { startsWith: 'allow', steps: [permission('mcp_hachimi_coord_list_workers', { outcome: 'selected', optionId: 'once' })] },
+    { startsWith: 'deny', steps: [permission('mcp_hachimi_coord_1a2b3c4d.list_workers', { outcome: 'cancelled' })] },
   ] }, async (f) => {
     expect((await f.run('allow')).status).toBe('completed')
-    expect((await f.run('deny')).status).toBe('cancelled')
+    const violations: string[] = []
+    expect((await f.run('deny', undefined, undefined, (reason) => violations.push(reason))).status).toBe('cancelled')
+    expect(violations).toEqual(['router_permission_forbidden'])
     expect(f.budget.routerResidentBytes).toBe(0)
     expect(await f.wire()).toMatch(/direction":"in.*outcome.*cancelled/u)
     expect((await f.run('after')).status).toBe('completed')
@@ -191,4 +204,37 @@ it('reserves 256 MiB while resident, refuses under pressure, and allows Router w
     await f.router.retire()
     expect(f.budget.routerResidentBytes).toBe(0)
   })
+})
+
+it.each(['accept-edits', 'plan', 'unconfirmed'])('rejects session mode %s before prompting', async (sessionMode) => {
+  await usingRouter({ steps: [], sessionMode }, async (f) => {
+    const violations: string[] = []
+    expect((await f.run('reject', undefined, undefined, (reason) => violations.push(reason))).status).toBe('cancelled')
+    expect(violations).toEqual(['router_mode_forbidden'])
+    expect((await f.wire()).includes('session/prompt')).toBe(false)
+    expect(f.budget.routerResidentBytes).toBe(0)
+  })
+})
+
+it('validates Router append metadata at every nesting level', async () => {
+  const append = 'only this role prompt'
+  await usingRouter({ steps: [] }, async (f) => {
+    const grant = f.coord.issue(worker as Parameters<typeof f.coord.issue>[0], new AbortController().signal, () => true, () => [], () => {})
+    const meta = { antigravity: { systemPrompt: { append } } }
+    const base = { cwd: f.cwd, mcpServers: [grant.server] }
+    const send = (params: object) => pipeline(
+      Readable.from([Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/new', params }) + '\n')]),
+      scopedRouterInput(f.cwd, f.coord.port, undefined, append).resume(),
+    )
+    await expect(send(base)).resolves.toBeUndefined()
+    await expect(send({ ...base, _meta: meta })).resolves.toBeUndefined()
+    for (const invalid of [null, [], {}, { ...meta, extra: true }, { antigravity: { extra: true, ...meta.antigravity } },
+      { antigravity: { systemPrompt: { append, replace: 'other' } } }, { antigravity: { systemPrompt: { append: 'other' } } }]) {
+      await expect(send({ ...base, _meta: invalid })).rejects.toThrow('router_session_forbidden')
+    }
+    expect((await f.run('prompt override')).status).toBe('completed')
+    expect((await f.wire()).trim().split('\n').map((line) => JSON.parse(JSON.parse(line).line))
+      .find((frame) => frame.method === 'session/new')?.params._meta).toEqual(meta)
+    grant.revoke()
+  }, { systemPromptAppend: append })
 })

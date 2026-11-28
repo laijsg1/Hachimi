@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-import { readFile, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
@@ -10,6 +9,7 @@ import { incoming, resultStderr, send, sendError } from './wire.ts'
 import { mountMcp, promptMcp } from './mcp.ts'
 import { authSimulation, fakeAuthenticate, fakeAuthMethods, isSignedIn, runFakeLogin, setAuthState } from './auth.ts'
 import { fakeTier, runFakeUsage } from './usage.ts'
+import { requireProfile } from './profile.ts'
 import type { RpcId } from './wire.ts'
 
 const initializeParams = z.object({ protocolVersion: z.literal(1) })
@@ -33,22 +33,6 @@ const outcomeSchema = z.object({
 
 type PermissionResponse = z.infer<typeof outcomeSchema>
 
-async function requireWorkbenchProfile() {
-  const home = homedir()
-  const profile = await readFile(join(home, '.gemini/config/agents/hachimi-workbench.md'), 'utf8')
-  const metadata = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(profile)?.[1] ?? ''
-  if (!/^name: hachimi-workbench\r?$/mu.test(metadata) || !/^commandExecutionPolicy: "sandbox"\r?$/mu.test(metadata)) {
-    throw new Error('Expected the sandboxed hachimi-workbench profile')
-  }
-  const tools = /^tools:[^\r\n]*(?:\r?\n(?:[ \t]+|- )[^\r\n]*)*/mu.exec(metadata)?.[0] ?? ''
-  const invalidTool = /\b(list_directory|view_file|write_to_file|replace_file_content)\b/u.exec(tools)?.[0]
-  if (invalidTool) throw new Error('Unsupported hachimi-workbench tool: ' + invalidTool)
-  const settings = z.object({ toolPermission: z.literal('proceed-in-sandbox') })
-  if (!settings.safeParse(JSON.parse(await readFile(join(home, '.gemini/antigravity-cli/settings.json'), 'utf8'))).success) {
-    throw new Error('Expected proceed-in-sandbox tool permission')
-  }
-}
-
 let login = false
 let routerAgent = false
 try {
@@ -58,17 +42,17 @@ try {
     throw new Error('Error: flags provided but not defined: -mode')
   }
   const { values } = parseArgs({ args: process.argv.slice(3), options: {
+    'include-default-customizations': { type: 'string' },
     sandbox: { type: 'boolean' }, stdio: { type: 'boolean' }, agent: { type: 'string' }, login: { type: 'boolean' },
   } })
-  routerAgent = values.agent === 'hachimi-router'
+  const customizations = values['include-default-customizations']
+  if (customizations !== undefined && !['true', 'false'].includes(customizations)) throw new Error('Invalid default-customizations flag')
+  const scoped = customizations === 'false'
+  routerAgent = values.agent === 'hachimi-router' || (scoped && basename(process.cwd()) === 'router-empty')
   login = authSimulation && values.login === true
   if (values.login && !login) throw new Error('Auth simulation disabled')
   if (values.agent && !['hachimi-workbench', 'hachimi-router'].includes(values.agent)) throw new Error('Unsupported agent')
-  if (values.agent === 'hachimi-workbench' && process.env.FAKE_AGY_REQUIRE_PROFILE === '1') await requireWorkbenchProfile()
-  if (values.agent === 'hachimi-router' && process.env.FAKE_AGY_REQUIRE_PROFILE === '1') {
-    const profile = await readFile(join(homedir(), '.gemini/config/agents/hachimi-router.md'), 'utf8')
-    if (!/^tools: \[\]$/mu.test(profile)) throw new Error('Expected hachimi-router profile')
-  }
+  if ((scoped || values.agent) && process.env.FAKE_AGY_REQUIRE_PROFILE === '1') await requireProfile(routerAgent, scoped)
 } catch (error) {
   process.stderr.write((error instanceof Error ? error.message : 'Invalid ACP command') + '\n')
   process.exit(1)
@@ -99,8 +83,8 @@ function configOptions(session: Session) {
         : !routerAgent || session.model !== 'gemini-4-hydrogen' || value !== 'medium')
         .map((value) => ({ value, name: value })),
     }]),
-    { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: session.mode,
-      options: modeIds.map((value) => ({ value, name: value })) },
+    ...(scenario.sessionMode === 'unconfirmed' ? [] : [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: session.mode,
+      options: modeIds.map((value) => ({ value, name: value })) }]),
   ]
 }
 
@@ -139,6 +123,7 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
   const { signal } = controller
   const update = (value: object) => send({ method: 'session/update', params: { sessionId, update: value } })
   let phase: string = 'dump'
+  let toolCount = 0
   try {
     const { blocks, text, channel } = parsePrompt(content)
     const execution = scenario.variants.find((variant) => (!variant.channel || variant.channel === channel)
@@ -183,7 +168,12 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
         const stop = /^\/stop (\S+) ([1-9]\d*)$/u.exec(text)
         const call = step.server === 'hachimi_coord' && step.name === 'stop_worker' && stop
           ? { ...step, arguments: { expectedTurnId: stop[1], expectedGeneration: Number(stop[2]) } } : step
+        const toolCallId = sessionId + '-mcp-' + ++toolCount
+        if (call.server === 'hachimi_coord') update({
+          sessionUpdate: 'tool_call', toolCallId, title: call.name, name: 'mcp_hachimi_coord_' + call.name, status: 'in_progress',
+        })
         const result = await session.mcp.call(call, signal)
+        if (call.server === 'hachimi_coord') update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' })
         if (step.capture) {
           const name = step.name + '.txt'
           resultStderr(result)
@@ -257,7 +247,8 @@ for await (const message of incoming()) {
     }
     initialized = true
     send({ id, result: {
-      protocolVersion: 1, agentCapabilities: authSimulation ? { auth: { logout: {} } } : {},
+      protocolVersion: 1,
+      agentCapabilities: { ...(authSimulation ? { auth: { logout: {} } } : {}), _meta: { antigravity: { systemPrompt: { append: true } } } },
       authMethods: authSimulation ? fakeAuthMethods : [],
       agentInfo: { name: 'fake-agy', version: '1.0.0' },
     } })
@@ -298,11 +289,11 @@ for await (const message of incoming()) {
       sendError(id, -32000, 'MCP session setup failed')
       continue
     }
-    const session: Session = { mode: 'default', model: 'gemini-4-hydrogen', thoughtLevel: routerAgent ? 'low' : 'medium', cwd: parsed.data.cwd, mcp, configGate: scenario.configGates[sessions.size] }
+    const session: Session = { mode: scenario.sessionMode === 'unconfirmed' ? 'default' : scenario.sessionMode, model: 'gemini-4-hydrogen', thoughtLevel: routerAgent ? 'low' : 'medium', cwd: parsed.data.cwd, mcp, configGate: scenario.configGates[sessions.size] }
     sessions.set(sessionId, session)
     send({ id, result: {
       sessionId,
-      modes: { currentModeId: 'default', availableModes: modeIds.map((mode) => ({ id: mode, name: mode })) },
+      ...(scenario.sessionMode !== 'unconfirmed' && { modes: { currentModeId: session.mode, availableModes: modeIds.map((mode) => ({ id: mode, name: mode })) } }),
       configOptions: configOptions(session),
       _meta: { antigravity: { tier: fakeTier }, ...(parsed.data.mcpServers.length && { 'hachimi/mcp': mcp.report }) },
     } })

@@ -21,7 +21,11 @@ export const recallFields = z.strictObject({
   query: z.string().trim().min(1).max(256).optional(),
 })
 const recallInput = recallFields.refine(({ workerTurnId, aroundSeq, query }) => Boolean(workerTurnId || aroundSeq || query))
-const recallCall = z.strictObject({ name: z.literal('recall_context'), arguments: recallInput })
+const recallCall = z.strictObject({
+  name: z.literal('recall_context'),
+  arguments: recallInput,
+  _meta: z.record(z.string(), z.unknown()).optional(),
+})
 
 const definition = {
   name: 'recall_context',

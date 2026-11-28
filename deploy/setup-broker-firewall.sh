@@ -3,7 +3,7 @@ set -euo pipefail
 
 apply_broker_firewall() {
     local port=$1 router_port=$2 state_dir=$3 action=$4
-    local agent_uid router_uid state receipt
+    local agent_uid router_uid state receipt digest
     [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || return 1
     [[ "$router_port" =~ ^[1-9][0-9]{0,4}$ ]] && (( router_port <= 65535 && router_port != port && router_port != 443 && router_port != 18788 && router_port != 9222 && router_port != 9223 && router_port != 5901 )) || return 1
     agent_uid=$(id -u hachimi-agent)
@@ -11,7 +11,7 @@ apply_broker_firewall() {
     [[ "$agent_uid" != "$router_uid" && "$router_uid" != 0 ]] || return 1
     state=$state_dir/hachimi-router-firewall
     if [[ "$action" == --check-router || "$action" == --refresh-router ]]; then
-        if [[ "$(cat "$state" 2>/dev/null)" == "$router_port $router_uid $(broker_rules_digest)" ]]; then
+        if digest=$(broker_rules_digest "$router_port") && [[ "$(cat "$state" 2>/dev/null)" == "$router_port $router_uid $digest proxy-only-v1" ]]; then
             if [[ "$action" == --refresh-router ]]; then
                 touch -c -- "$state"
             fi
@@ -40,18 +40,16 @@ table inet hachimi_broker {
         fib daddr type local reject
         ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } reject
         ip6 daddr != 2000::/3 reject
-        tcp dport 443 accept
         reject
     }
 }
 NFT
 
     printf '%s\n' "$port" > "$state_dir/hachimi-broker-port"
+    digest=$(broker_rules_digest "$router_port") || return 1
     receipt=$(mktemp "$state.XXXXXX")
     trap 'rm -f -- "$receipt"' RETURN
-    local digest
-    digest=$(broker_rules_digest)
-    printf '%s %s %s\n' "$router_port" "$router_uid" "$digest" > "$receipt"
+    printf '%s %s %s proxy-only-v1\n' "$router_port" "$router_uid" "$digest" > "$receipt"
     chmod 0644 "$receipt"
     mv -f -- "$receipt" "$state"
     trap - RETURN
@@ -60,6 +58,15 @@ NFT
 broker_rules_digest() {
     local rules
     rules=$(nft -s -n list table inet hachimi_broker) || return
+    awk -v port="$1" '
+        $1 == "chain" && $2 == "router_output" { in_router = 1; next }
+        in_router && $1 == "}" { in_router = 0 }
+        in_router && $NF == "accept" {
+            if (NF != 7 || $1 != "ip" || $2 != "daddr" || $3 != "127.0.0.1" || $4 != "tcp" || $5 != "dport" || $6 != port) bad = 1
+            accepts++
+        }
+        END { exit (bad || accepts != 1) }
+    ' <<< "$rules" || return 1
     printf '%s' "$rules" | sha256sum | cut -d ' ' -f 1
 }
 

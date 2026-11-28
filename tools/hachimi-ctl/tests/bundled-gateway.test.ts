@@ -35,6 +35,11 @@ it('starts the bundled desktop gateway, provisions local ACP, seals a report and
     expect(await health.json()).toEqual({ status: 'ok' })
     expect(await readFile(join(home, '.gemini/config/agents/hachimi-workbench.md'), 'utf8'))
       .toBe(await readFile(join(root, 'deploy/hachimi-workbench.md'), 'utf8'))
+    const bundledDeploy = new URL('../../../apps/desktop/dist/gateway/deploy/', import.meta.url)
+    for (const gate of ['hachimi-router-gate.mjs', 'hachimi-workbench-gate.mjs']) {
+      expect(await readFile(new URL(gate, bundledDeploy), 'utf8')).toBe(await readFile(join(root, 'deploy', gate), 'utf8'))
+    }
+    expect(await readFile(join(scratch, 'workbench-home/.gemini/config/hooks.json'), 'utf8')).toContain(fileURLToPath(new URL('hachimi-workbench-gate.mjs', bundledDeploy)))
     expect(JSON.parse(await readFile(join(home, '.gemini/antigravity-cli/settings.json'), 'utf8')))
       .toMatchObject({ toolPermission: 'proceed-in-sandbox' })
     const capabilities = await fixture.api('v2/capabilities')

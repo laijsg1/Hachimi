@@ -30,6 +30,9 @@ const summary = {
   reportVersioningVerified: false,
   memoryRevisionVerified: false,
   routerIsolationVerified: false,
+  routerGateVerified: false,
+  routerForcedWireVerified: false,
+  routerFirewallVerified: null as boolean | null,
   routerFingerprint: null as string | null,
   routerStopMs: null as number | null,
   routerMcpHandshakes: 0,
@@ -261,7 +264,7 @@ export async function runRealSmoke(router: typeof smokeRouterIsolation = smokeRo
       await mkdir(directory, { mode: 0o700 })
       Object.assign(summary, await router({
         directory, externalCanary: canary, executable, sourceHome: process.env.HACHIMI_AGY_HOME,
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(120_000),
       }))
     }
     summary.stage = 'complete'

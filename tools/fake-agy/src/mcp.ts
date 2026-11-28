@@ -27,6 +27,7 @@ const envelope = z.object({
 const names = new Map<string, string>()
 
 function registeredName(server: Server) {
+  if (server.name === 'hachimi_coord') return server.name
   const identity = createHash('sha256').update(JSON.stringify([server.url, server.headers])).digest('hex')
   const first = names.get(server.name)
   if (first === undefined) names.set(server.name, identity)

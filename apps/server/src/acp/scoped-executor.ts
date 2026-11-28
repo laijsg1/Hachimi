@@ -4,7 +4,7 @@ import { Transform } from 'node:stream'
 import { isRecord } from './session-updates.ts'
 
 export const defaultScopedBrokerPort = 18788
-export const scopedWorkerArgs = ['acp', '--sandbox', '--agent', 'hachimi-workbench'] as const
+export const scopedWorkerArgs = ['acp', '--sandbox', '--include-default-customizations=false'] as const
 
 function brokerServers(servers: unknown[], brokerPort: number | undefined) {
   if (!servers.length) return true

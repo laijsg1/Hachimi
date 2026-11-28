@@ -14,7 +14,7 @@ if (!cwd || !executable || Number(process.env.LISTEN_PID) !== process.pid || ![1
 
 const options = { cwd, executable, args: agyAcpArgs }
 const { server, close } = createExecutorServer(options)
-const scoped = socketCount >= 2 ? createExecutorServer({ ...options, args: scopedWorkerArgs }, true, Number(process.env.HACHIMI_BROKER_PORT ?? defaultScopedBrokerPort)) : undefined
+const scoped = socketCount >= 2 ? createExecutorServer({ ...options, args: scopedWorkerArgs, home: '/var/lib/hachimi/workbench-home' }, true, Number(process.env.HACHIMI_BROKER_PORT ?? defaultScopedBrokerPort)) : undefined
 const auth = socketCount === 3 ? createAuthSocket(createAuthExecutor(options, {
   syncRouterToken: (signedIn) => syncVpsRouterToken('/var/lib/hachimi/agent', signedIn),
 })) : undefined

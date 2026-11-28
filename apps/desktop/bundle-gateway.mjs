@@ -28,7 +28,7 @@ await build({
 await cp(new URL('../server/src/proactive/templates/', import.meta.url),
   new URL('./dist/gateway/apps/server/src/proactive/templates/', import.meta.url), { recursive: true })
 await mkdir(new URL('./dist/gateway/deploy/', import.meta.url), { recursive: true })
-for (const profile of ['hachimi-workbench.md', 'hachimi-router.md']) {
+for (const profile of ['hachimi-workbench.md', 'hachimi-router.md', 'hachimi-workbench-gate.mjs', 'hachimi-router-gate.mjs']) {
   await cp(new URL('../../deploy/' + profile, import.meta.url), new URL('./dist/gateway/deploy/' + profile, import.meta.url))
 }
 

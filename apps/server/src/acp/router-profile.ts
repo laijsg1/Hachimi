@@ -8,7 +8,10 @@ import type { LaunchOptions } from './process-launcher.ts'
 import { agyCliDir, copyRouterToken, privateToken, routerTokenName } from './router-credentials.ts'
 import { assertRouterCwd, routerArgs } from './scoped-router.ts'
 
+export { toolHooksConfig as routerHooksConfig } from './tool-hooks.ts'
+
 export const routerAgentProfile = new URL('../../../../deploy/hachimi-router.md', import.meta.url)
+const frontmatter = /^---\n([\s\S]*?)\n---\n/u
 const seatbelt = '/usr/bin/sandbox-exec'
 const seatbeltDyld = '/System/Library/Sandbox/Profiles/dyld-support.sb'
 const fields = [
@@ -18,11 +21,15 @@ const fields = [
 
 export function readRouterAgentProfile(path: string | URL = routerAgentProfile) {
   const profile = readFileSync(path, 'utf8')
-  const metadata = /^---\n([\s\S]*?)\n---\n/u.exec(profile)?.[1]?.split('\n')
+  const metadata = frontmatter.exec(profile)?.[1]?.split('\n')
   if (!metadata || metadata.length !== fields.length + 2 || !metadata.includes('name: hachimi-router')
     || metadata.filter((line) => line.startsWith('description: ')).length !== 1
     || fields.some((field) => !metadata.includes(field))) throw new Error('router_agent_profile_invalid')
   return profile
+}
+
+export function readRouterPromptBody(path?: string | URL) {
+  return readRouterAgentProfile(path).replace(frontmatter, '').trim()
 }
 
 const digests = new Map<string, { identity: string; digest: string }>()
@@ -91,7 +98,7 @@ export async function macRouterProfile(options: { dataDir: string; sourceHome: s
     accessSync(seatbelt, constants.X_OK)
     accessSync(executable, constants.X_OK)
     return routerFingerprint([executable, routerFileDigest(executable), routerFileDigest(seatbelt), routerFileDigest(seatbeltDyld), readRouterAgentProfile(),
-      routerSeatbeltProfile(executable, 'router-empty', 'router-home', 0)])
+      routerSeatbeltProfile(executable, 'router-empty', 'router-home', 0), routerArgs.join(' ')])
   }
 
   const initial = fingerprint()

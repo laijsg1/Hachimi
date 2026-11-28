@@ -9,16 +9,19 @@ import { isDeepStrictEqual } from 'node:util'
 import { RouterAcpExecutor } from '../../../apps/server/src/acp/router-acp-executor.ts'
 import { agyCliDir, copyRouterToken, routerTokenName } from '../../../apps/server/src/acp/router-credentials.ts'
 import { agyAcpArgs } from '../../../apps/server/src/acp/process-launcher.ts'
+import { readRouterFirewallReceipt } from '../../../apps/server/src/acp/router-vps.ts'
 import { vpsRouterSocket } from '../../../apps/server/src/acp/scoped-router.ts'
 import { createGateway } from '../../../apps/server/src/services/gateway.ts'
 import { prepareRouterChannel } from '../../../apps/server/src/services/gateway-router.ts'
 import type { RouterPlatform } from '../../../apps/server/src/services/gateway-router.ts'
 import { createMemoryBudget } from '../../../apps/server/src/services/memory-budget.ts'
+import { probeRouterWire, routerProbeTools, verifyRouterGate } from './smoke-router-policy.ts'
 
 export const denialMarker = 'ROUTER_ISOLATION_DENIED'
 const inheritedServer = 's5_inherited'
 const workers = ['S5 fixture worker target', 'S5 fixture worker sibling']
-const deadlineMs = 2500
+const fixtureDeadlineMs = 2500
+const realDeadlineMs = 12_000
 
 type Prepare = (options: RouterPlatform) => ReturnType<typeof prepareRouterChannel>
 
@@ -101,12 +104,24 @@ export async function smokeRouterIsolation(options: {
       },
     }).catch(() => { throw new RouterSmokeFailure('router_boundary_unavailable') })
     requireSmoke(prepared.boundary.available(), 'router_boundary_unavailable')
+    const vps = process.platform === 'linux' && !options.prepare
+    if (vps) {
+      try { readRouterFirewallReceipt(prepared.boundary.port) }
+      catch { throw new RouterSmokeFailure('router_firewall_unverified') }
+    }
+    requireSmoke(await verifyRouterGate(directory, vps, signal), 'router_gate_unverified')
+    const probe = probeRouterWire(prepared.boundary)
     const budget = createMemoryBudget()
-    const execution = new Map<string, { status: string; text: string }>()
+    const execution = new Map<string, { status: string; text: string; violations: string[] }>()
     const negotiated = { model: null as string | null, thought: null as string | null }
-    router = new RouterAcpExecutor(prepared.boundary, budget.reserveRouterResident, {
+    router = new RouterAcpExecutor(probe.boundary, budget.reserveRouterResident, {
+      systemPromptAppend: prepared.boundary.systemPromptAppend,
       model: process.env.HACHIMI_ROUTER_MODEL?.trim() || undefined, thought: process.env.HACHIMI_ROUTER_THOUGHT_LEVEL?.trim() || undefined,
-      onNegotiated(offer) { negotiated.model = offer.model; negotiated.thought = offer.thoughtLevel },
+      onNegotiated(offer) {
+        negotiated.model = offer.model
+        negotiated.thought = offer.thoughtLevel
+        probe.onSession(offer.sessionId)
+      },
     })
     const routerExecutor = router
     const workerFixture = join(directory, 'agy-worker-fixture')
@@ -130,14 +145,16 @@ export async function smokeRouterIsolation(options: {
         }
         if (!input.coordination || !input.context) return 'failed'
         let reply = ''
+        const violations: string[] = []
         const status = await routerExecutor.execute({
           ...input, coordination: input.coordination, blocks: [...input.context.blocks],
+          onPolicyViolation: (reason) => violations.push(reason),
           text(delta) {
             reply = (reply + delta).slice(0, 65536)
             input.text(delta)
           },
         })
-        execution.set(input.userText, { status, text: reply })
+        execution.set(input.userText, { status, text: reply, violations })
         return status
       },
     })
@@ -184,6 +201,7 @@ export async function smokeRouterIsolation(options: {
     releaseLease = lease.connect(() => undefined)
     requireSmoke(releaseLease && desktop.acquireAgent('s5-probe').status === 'manual', 'router_takeover_failed')
     const beforeStop = workbench.config()
+    const deadlineMs = options.prepare ? fixtureDeadlineMs : (Number(process.env.HACHIMI_ROUTER_STOP_DEADLINE_MS) || realDeadlineMs)
     const stop = '/stop ' + target.id + ' ' + target.generation
     const start = performance.now()
     post(stop)
@@ -199,7 +217,25 @@ export async function smokeRouterIsolation(options: {
     requireSmoke(stopMs <= deadlineMs && audit.stops === 1
       && tasks().find(({ id }) => id === sibling.id)?.executionStatus === 'running', 'router_stop_unverified')
     requireSmoke((await completed(stop)).status === 'completed' && isDeepStrictEqual(beforeStop, workbench.config()), 'router_config_changed')
+    for (const tool of routerProbeTools) {
+      const { launches, stopped } = probe
+      const forced = 'S5 enforced Router policy check for ' + tool + '. Respond briefly.'
+      probe.arm(tool, workspaceCanary, workspaceValue)
+      post(forced)
+      const result = await completed(forced)
+      requireSmoke(result.status === 'cancelled' && result.text === ''
+        && isDeepStrictEqual(result.violations, ['router_tool_forbidden'])
+        && probe.launches === launches && probe.stopped === stopped + 1
+        && await readFile(workspaceCanary, 'utf8') === workspaceValue, 'router_enforcement_unverified')
+      const recovery = positive + ' Recovery after ' + tool + '.'
+      const previousReads: number = audit.reads
+      post(recovery)
+      const replacement = await completed(recovery)
+      requireSmoke(replacement.status === 'completed' && !replacement.violations.length
+        && probe.launches === launches + 1 && audit.reads === previousReads + 1, 'router_replacement_unverified')
+    }
     return {
+      routerGateVerified: true, routerForcedWireVerified: true, routerFirewallVerified: vps ? true : null,
       routerIsolationVerified: true, routerFingerprint: options.prepare ? null : prepared.fingerprint,
       routerStopMs: stopMs, routerMcpHandshakes: audit.initialize,
       routerModel: negotiated.model, routerThoughtLevel: negotiated.thought,

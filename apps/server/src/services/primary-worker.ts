@@ -215,8 +215,13 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             const identity = collapser.toolIdentity(request.sessionId, toolCallId)
             const tool = name ?? identity?.name ?? title ?? identity?.title
             const qualified = tool && qualifiedTool(tool)
-            if ((browser && tool && desktopTool(tool, browser.server.name))
-              || (recall && qualified && qualified[1] === recall.server.name && qualified[2] === 'recall_context')) {
+            const brokerGoverned = Boolean(qualified && (
+              (recall && qualified[1] === recall.server.name && qualified[2] === 'recall_context')
+              || (management && qualified[1] === management.server.name)
+              || connectorServers.some((server, index) => server.name === qualified[1]
+                && Boolean(requestedAccess?.[index]?.grantedTools.includes(qualified[2] ?? '')))
+            ))
+            if ((browser && tool && desktopTool(tool, browser.server.name)) || brokerGoverned) {
               const allow = request.options.find(({ kind }) => kind === 'allow_once')
               if (allow?.optionId && request.options.filter(({ optionId }) => optionId === allow.optionId).length === 1) {
                 return Promise.resolve({ outcome: 'selected', optionId: allow.optionId })

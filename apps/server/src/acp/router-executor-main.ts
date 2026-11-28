@@ -1,11 +1,12 @@
+import { realpathSync } from 'node:fs'
 import { createServer } from 'node:net'
 import type { Socket } from 'node:net'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { launchAcpProcess } from './process-launcher.ts'
 import { agyCliDir, copyRouterToken, privateToken, routerTokenName, vpsRouterCredentials } from './router-credentials.ts'
-import { readRouterAgentProfile, routerProxyUrl } from './router-profile.ts'
-import { assertVpsRouterProcess, readRouterHandshake, vpsRouterAgent, vpsRouterIdentity } from './router-vps.ts'
+import { readRouterAgentProfile, readRouterPromptBody, routerHooksConfig, routerProxyUrl } from './router-profile.ts'
+import { assertVpsRouterProcess, readRouterHandshake, vpsRouterAgent, vpsRouterGate, vpsRouterIdentity } from './router-vps.ts'
 import { assertRouterCwd, defaultRouterCoordPort, routerArgs, scopedRouterInput, vpsRouterCwd } from './scoped-router.ts'
 
 const executable = process.env.HACHIMI_AGY
@@ -41,11 +42,12 @@ async function serve(socket: Socket, binary: string) {
     await Promise.all([
       copyRouterToken(credential, join(cli, routerTokenName), 0o400, 0o027),
       writeFile(join(cli, 'settings.json'), '{}\n', { flag: 'wx', mode: 0o400 }),
+      writeFile(join(home, '.gemini/config/hooks.json'), routerHooksConfig(realpathSync(process.execPath), vpsRouterGate), { flag: 'wx', mode: 0o400 }),
       writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(vpsRouterAgent), { flag: 'wx', mode: 0o400 }),
     ])
     lifetime.signal.throwIfAborted()
     const child = launchAcpProcess({ executable: binary, cwd: vpsRouterCwd, args: routerArgs, home, routerProxy: routerProxyUrl(port, key) }, true)
-    const input = scopedRouterInput(vpsRouterCwd, port)
+    const input = scopedRouterInput(vpsRouterCwd, port, undefined, readRouterPromptBody(vpsRouterAgent))
     input.on('error', disconnect)
     child.stdin.on('error', disconnect)
     socket.pipe(input).pipe(child.stdin)

@@ -14,7 +14,7 @@ EnvironmentFile=-/etc/hachimi/broker.env
 EnvironmentFile=-/etc/hachimi/router-smoke.env
 Environment=HACHIMI_SMOKE_WORKSPACE=/var/lib/hachimi/gateway
 ExecStart=/usr/bin/env node /opt/hachimi/tools/hachimi-ctl/src/smoke-real-agy.ts --router-only
-TimeoutStartSec=80s
+TimeoutStartSec=150s
 KillMode=control-group
 UMask=0077
 NoNewPrivileges=true

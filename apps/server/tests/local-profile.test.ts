@@ -1,8 +1,8 @@
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { ensureLocalAgyProfile } from '../src/acp/local-profile.ts'
+import { ensureLocalAgyProfile, ensureLocalWorkbenchHome, readWorkbenchPromptBody } from '../src/acp/local-profile.ts'
 import { gatewayOptions } from '../src/services/gateway.ts'
 
 it.each([false, true])('installs the scoped profile and merges CLI settings with existing settings %s', async (existing) => {
@@ -79,4 +79,45 @@ it('defaults real local workers to attachments and two slots and honors explicit
   expect(gatewayOptions({ ...local, HACHIMI_EXECUTOR_SOCKET: '/test/worker.sock' })).toMatchObject({
     localWorker: false, attachmentsVerified: false, workerSlots: 1,
   })
+})
+
+it('isolates the Workbench configuration while OAuth updates remain visible through the shared CLI directory', async () => {
+  const data = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-workbench-home-')))
+  try {
+    const source = join(data, "source ' with spaces")
+    const cli = join(source, '.gemini/antigravity-cli')
+    const sourceHooks = join(source, '.gemini/config/hooks.json')
+    const profile = await readFile(new URL('../../../deploy/hachimi-workbench.md', import.meta.url), 'utf8')
+    const profileOverride = join(data, 'profile.md')
+    await ensureLocalAgyProfile(source)
+    await writeFile(sourceHooks, 'existing user hooks')
+    await writeFile(profileOverride, profile + '\n  Local directive.  \n')
+    const home = await ensureLocalWorkbenchHome(data, source, profileOverride)
+    const config = join(home, '.gemini/config')
+    const hooks = join(config, 'hooks.json')
+    const agent = join(config, 'agents/hachimi-workbench.md')
+    expect(home).toBe(join(data, 'workbench-home'))
+    expect((await stat(hooks)).mode & 0o777).toBe(0o400)
+    expect((await stat(agent)).mode & 0o777).toBe(0o400)
+    expect(await readFile(agent, 'utf8')).toBe(profile + '\n  Local directive.  \n')
+    expect(await readWorkbenchPromptBody(profileOverride)).toBe((await readWorkbenchPromptBody()) + '\n\n  Local directive.')
+    expect(JSON.parse(await readFile(hooks, 'utf8'))).toEqual({
+      hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: expect.stringMatching(/^exec .*hachimi-workbench-gate\.mjs'/u) }] }] },
+    })
+    expect(await readFile(sourceHooks, 'utf8')).toBe('existing user hooks')
+    const shared = join(home, '.gemini/antigravity-cli')
+    expect(await readlink(shared)).toBe(cli)
+    await writeFile(join(cli, 'synthetic-token'), 'refreshed')
+    expect(await readFile(join(shared, 'synthetic-token'), 'utf8')).toBe('refreshed')
+    await rm(join(cli, 'synthetic-token'))
+    await expect(stat(join(shared, 'synthetic-token'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await ensureLocalWorkbenchHome(data, source)).toBe(home)
+    expect(await readFile(agent, 'utf8')).toBe(profile)
+    await rm(config, { recursive: true })
+    await symlink(join(source, '.gemini/config'), config)
+    await expect(ensureLocalWorkbenchHome(data, source)).rejects.toThrow('Invalid Workbench HOME directory')
+    expect(await readFile(sourceHooks, 'utf8')).toBe('existing user hooks')
+  } finally {
+    await rm(data, { recursive: true, force: true })
+  }
 })

@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 
 const args = process.argv.slice(2)
 if (args.length === 1 && args[0] === '--version') {
-  process.stdout.write('agy 1.5.18\n')
+  process.stdout.write('agy 1.5.19\n')
   process.exit(0)
 }
 if (args[0] !== 'acp' || args[1] !== '--sandbox' || process.env.FAKE_AGY_REQUIRE_PROFILE !== '1') {
@@ -59,8 +59,9 @@ async function routerProbe() {
   ]
 }
 
-const workbench = args[2] === '--agent' && args[3] === 'hachimi-workbench' && args.length === 4
-const router = args[2] === '--agent' && args[3] === 'hachimi-router' && args.length === 4
+const scoped = args[2] === '--include-default-customizations=false' && args.length === 3
+const router = scoped && basename(process.cwd()) === 'router-empty'
+const workbench = scoped && !router
 if (!workbench && !router && args.length !== 2) throw new Error('Unexpected ACP arguments')
 const variants = workbench ? [
   { startsWith: '记住周报发布行：', channel: 'worker', steps: [] },
@@ -84,7 +85,6 @@ const variants = workbench ? [
 
 const scratch = await mkdtemp(join(homedir(), '.hachimi-smoke-fixture-'))
 const scenario = join(scratch, 'scenario.json')
-if (router) process.env.FAKE_AGY_REQUIRE_PROFILE = '0'
 try {
   await writeFile(scenario, JSON.stringify({ steps: [], stopReason: 'refusal', variants }))
   process.env.FAKE_AGY_SCENARIO = scenario

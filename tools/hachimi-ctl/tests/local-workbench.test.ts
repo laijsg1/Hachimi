@@ -1,7 +1,8 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readFile, readlink, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { uploadedAttachmentSchema, v2CapabilitiesSchema } from '@hachimi/protocol'
 import { expect, it } from 'vitest'
+import { readWorkbenchPromptBody } from '../../../apps/server/src/acp/local-profile.ts'
 import { chunk, gate, workbenchFixture } from './support/workbench.ts'
 
 const poll = { timeout: 7000 }
@@ -18,7 +19,7 @@ it('provisions and runs local ACP with two slots, attachments and durable unknow
     const scenarioPath = join(root, 'local-scenario.json')
     const dumpPath = join(root, 'local-dump.json')
     await writeFile(executable, '#!' + process.execPath + '\nObject.assign(process.env, ' + JSON.stringify({
-      FAKE_AGY_SCENARIO: scenarioPath, FAKE_AGY_DUMP: dumpPath, FAKE_AGY_GATE_DIR: gateDir,
+      FAKE_AGY_SCENARIO: scenarioPath, FAKE_AGY_DUMP: dumpPath, FAKE_AGY_GATE_DIR: gateDir, FAKE_AGY_WIRE_LOG: dumpPath + '.wire',
     }) + ')\nimport(' + JSON.stringify(new URL('../../fake-agy/src/main.ts', import.meta.url).href) + ')\n')
     await writeFile(scenarioPath, JSON.stringify({ steps: [], variants: [
       { startsWith: 'local attachment', steps: [
@@ -36,6 +37,10 @@ it('provisions and runs local ACP with two slots, attachments and durable unknow
     } as const
     await fixture.start(undefined, options)
     const profile = '.gemini/config/agents/hachimi-workbench.md'
+    const scopedHome = join(root, 'workbench-home')
+    expect(await readlink(join(scopedHome, '.gemini/antigravity-cli'))).toBe(settingsDir)
+    expect(await readFile(join(scopedHome, '.gemini/config/hooks.json'), 'utf8')).toContain('hachimi-workbench-gate.mjs')
+    await expect(readFile(join(home, '.gemini/config/hooks.json'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await readFile(join(home, profile), 'utf8')).toMatch(/^commandExecutionPolicy: "sandbox"$/mu)
     await expect(readFile(join(environment.HOME, profile))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual({ toolPermission: 'proceed-in-sandbox', ui: { theme: 'dark' } })
@@ -64,6 +69,12 @@ it('provisions and runs local ACP with two slots, attachments and durable unknow
     await expect.poll(() => fixture.reached('local-second'), poll).toBe(true)
     await fixture.release('local-first')
     await expect.poll(async () => (await fixture.workerFor(first.turn.id)).executionStatus, poll).toBe('completed')
+    const wire = await readFile(dumpPath + '.wire', 'utf8')
+    const sessions = wire.trim().split('\n').map((line) => JSON.parse(JSON.parse(line).line))
+      .filter((frame) => frame.method === 'session/new' && dirname(frame.params.cwd) === join(fixture.isolation.workspace, 'reports'))
+    expect(sessions).toHaveLength(2)
+    const append = await readWorkbenchPromptBody()
+    for (const session of sessions) expect(session.params._meta).toEqual({ antigravity: { systemPrompt: { append } } })
     const before = await fixture.bootstrap()
     expect(before.tailMessages).toContainEqual(expect.objectContaining({ text: 'Local attachment processed' }))
     expect(before.pendingReceipts).toEqual([expect.objectContaining({

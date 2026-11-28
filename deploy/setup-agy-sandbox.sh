@@ -10,8 +10,47 @@ apparmor_parser --replace /etc/apparmor.d/hachimi-agy
 
 install -d -o root -g root -m 0755 /etc/hachimi/router
 install -o root -g root -m 0644 "$directory/hachimi-router.md" /etc/hachimi/router/hachimi-router.md
+install -o root -g root -m 0444 "$directory/hachimi-router-gate.mjs" /etc/hachimi/router/tool-gate.mjs
 install -d -o root -g hachimi-agent -m 0750 /etc/hachimi/agent/profiles
 install -m 0644 "$directory/hachimi-workbench.md" /etc/hachimi/agent/profiles/hachimi-workbench.md
+install -o root -g hachimi-agent -m 0440 "$directory/hachimi-workbench-gate.mjs" /etc/hachimi/agent/profiles/tool-gate.mjs
+
+node_path=$(realpath "$(command -v node)")
+hooks=$(mktemp /etc/hachimi/agent/profiles/.hooks.XXXXXX)
+trap 'rm -f -- "$hooks"' EXIT
+node --input-type=module - "$node_path" "$directory" > "$hooks" <<'JS'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const [nodePath, deploy] = process.argv.slice(2)
+const { toolHooksConfig } = await import(pathToFileURL(join(deploy, '../apps/server/src/acp/tool-hooks.ts')).href)
+process.stdout.write(toolHooksConfig(nodePath, '/etc/hachimi/agent/profiles/tool-gate.mjs'))
+JS
+chown root:root "$hooks"
+chmod 0644 "$hooks"
+mv -T -- "$hooks" /etc/hachimi/agent/profiles/hooks.json
+trap - EXIT
+
+workbench_home=/var/lib/hachimi/workbench-home
+if [[ ! -e "$workbench_home" && ! -L "$workbench_home" ]]; then
+    (
+        stage=$(mktemp -d /var/lib/hachimi/.workbench-home.XXXXXX)
+        trap 'rm -rf -- "$stage"' EXIT
+        install -d -o root -g hachimi-agent -m 0750 "$stage/.gemini" "$stage/.gemini/config" "$stage/.gemini/config/agents"
+        ln -s /etc/hachimi/agent/profiles/hooks.json "$stage/.gemini/config/hooks.json"
+        ln -s /etc/hachimi/agent/profiles/hachimi-workbench.md "$stage/.gemini/config/agents/hachimi-workbench.md"
+        ln -s /var/lib/hachimi/agent/.gemini/antigravity-cli "$stage/.gemini/antigravity-cli"
+        chown hachimi-agent:hachimi-agent "$stage"
+        mv -T --no-clobber -- "$stage" "$workbench_home"
+    )
+fi
+test "$(stat -c '%U:%G:%a:%F' "$workbench_home")" = 'hachimi-agent:hachimi-agent:700:directory'
+for config_path in .gemini .gemini/config .gemini/config/agents; do
+    test "$(stat -c '%U:%G:%a:%F' "$workbench_home/$config_path")" = 'root:hachimi-agent:750:directory'
+done
+test "$(readlink "$workbench_home/.gemini/config/hooks.json")" = /etc/hachimi/agent/profiles/hooks.json
+test "$(readlink "$workbench_home/.gemini/config/agents/hachimi-workbench.md")" = /etc/hachimi/agent/profiles/hachimi-workbench.md
+test "$(readlink "$workbench_home/.gemini/antigravity-cli")" = /var/lib/hachimi/agent/.gemini/antigravity-cli
 
 runuser -u hachimi-agent -- /usr/bin/env HOME=/var/lib/hachimi/agent node --input-type=module <<'JS'
 import { randomUUID } from 'node:crypto'

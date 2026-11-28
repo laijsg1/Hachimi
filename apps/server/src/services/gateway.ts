@@ -6,7 +6,7 @@ import { projectMessageV1 } from '@hachimi/protocol'
 import type { PermissionDecision } from '@hachimi/protocol'
 import { waitForExecutor } from '../acp/executor-socket.ts'
 import { AgyAcpExecutor } from '../acp/agy-acp-executor.ts'
-import { ensureLocalAgyProfile } from '../acp/local-profile.ts'
+import { ensureLocalAgyProfile, ensureLocalWorkbenchHome, readWorkbenchPromptBody } from '../acp/local-profile.ts'
 import { scopedWorkerArgs } from '../acp/scoped-executor.ts'
 import { waitForWorkerExit } from '../acp/worker-lifetime.ts'
 import { openDatabase } from '../db/database.ts'
@@ -87,6 +87,8 @@ export async function createGateway(options: GatewayOptions) {
   const workspace = resolve(options.launch.cwd)
   const localAgyHome = options.localAgyHome ? resolve(options.localAgyHome) : undefined
   let primarySessionId: string
+  let workbenchHome: string | undefined
+  let workbenchPromptBody: string | undefined
   try {
     await Promise.all(getWorkerPaths(db).map(async (path) => {
       await waitForWorkerExit(path)
@@ -95,9 +97,12 @@ export async function createGateway(options: GatewayOptions) {
     await Promise.all([options.launch.executorSocket, options.workerSocket, options.desktopWorkerSocket]
       .flatMap((path) => path ? [waitForExecutor(path)] : []))
     if (options.localWorker) {
-      await ensureLocalAgyProfile(localAgyHome ?? homedir())
+      const sourceHome = localAgyHome ?? options.launch.home ?? homedir()
+      await ensureLocalAgyProfile(sourceHome)
+      if (!options.workerSocket) workbenchHome = await ensureLocalWorkbenchHome(directory, sourceHome)
       await mkdir(join(workspace, 'reports'), { recursive: true, mode: 0o750 })
     }
+    if (options.localWorker || options.workerSocket) workbenchPromptBody = await readWorkbenchPromptBody()
     primarySessionId = initializePrimary(db, Date.now())
     await migrateWorkspaceMemory(db, workspace)
     sweepStaleEpoch(db, runEpoch, Date.now())
@@ -181,9 +186,9 @@ export async function createGateway(options: GatewayOptions) {
     throw error
   })
   const scopedExecutor = options.workerSocket || options.localWorker ? new AgyAcpExecutor({
-    ...options.launch, executorSocket: options.workerSocket,
-    ...(options.localWorker && !options.workerSocket && {
-      args: scopedWorkerArgs, home: localAgyHome ?? options.launch.home, localScope: { brokerPort: Number(new URL(broker.url).port) },
+    ...options.launch, executorSocket: options.workerSocket, systemPromptAppend: workbenchPromptBody,
+    ...(workbenchHome && {
+      args: scopedWorkerArgs, home: workbenchHome, localScope: { brokerPort: Number(new URL(broker.url).port) },
     }),
   }, register, unregister) : undefined
   const turns = createTurnOrchestrator({
