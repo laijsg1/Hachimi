@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { appOauthStartSchema, composioAccountSchema, composioAppsSchema, mcpAppSchema } from '@hachimi/protocol'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
 import { trialRead, trialWrite } from '../../../apps/server/src/services/composio-client.ts'
+import { auditAmbientScenario } from './support/ambient-scenario.ts'
 import { appsUpstream, canary, projectedRead, projectedWrite, redirectUri, sampleKey } from './support/apps-upstream.ts'
 import { answerApns, localApns } from './support/apns.ts'
 import { appsGateway } from './support/apps-gateway.ts'
@@ -235,3 +236,5 @@ it('routes only exact unauthenticated GET OAuth callbacks and arbitrates GET and
   expect(both.map(({ status }) => status).sort()).toEqual([200, 400])
   expect(upstream.tokenRequests).toHaveLength(2)
 }, 25_000)
+
+it('keeps ambient array output free of seven sentinels across the connector scenario artifacts', auditAmbientScenario, 60_000)

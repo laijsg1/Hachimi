@@ -110,6 +110,7 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
 
   return {
     probeConfig,
+    ambientUsage: () => executor && !closed ? executor.usage(false) : Promise.resolve(undefined),
     async status(principal: AuthPrincipal) {
       const current = executor ? await executor.status(principal.id).catch(() => unavailable) : unavailable
       await observe(current)

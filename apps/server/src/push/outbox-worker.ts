@@ -8,7 +8,7 @@ export function retryDelay(attempts: number) {
 }
 
 export function createOutboxWorker(db: ReturnType<typeof openDatabase>, client: ApnsClient | undefined,
-  hasActiveApp: () => boolean,
+  hasActiveApp: () => boolean, ambientLive?: (messageId: string) => boolean,
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let running: Promise<void> | undefined
@@ -42,7 +42,7 @@ export function createOutboxWorker(db: ReturnType<typeof openDatabase>, client: 
     while (!stopped) {
       const delivery = claimDelivery(db, Date.now())
       if (!delivery) return
-      const { outcome, retry } = await dispatchPush(db, client, delivery, hasActiveApp)
+      const { outcome, retry } = await dispatchPush(db, client, delivery, hasActiveApp, ambientLive)
       const now = Date.now()
       finishDelivery(db, delivery, outcome, now, retry ? now + retryDelay(delivery.attempts) : undefined)
       await new Promise<void>((resolve) => setImmediate(resolve))

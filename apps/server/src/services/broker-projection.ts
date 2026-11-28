@@ -51,3 +51,65 @@ export function projectDottedFields(fields: readonly string[], input: unknown, r
   }
   return projected
 }
+
+type AmbientProjectionBinding = {
+  accountId: string; toolName: string; toolVersion: string; purpose: 'ambient_read'
+}
+
+const ambientStringBytes = { id: 256, threadId: 256, from: 512, to: 512, subject: 512, updatedAt: 128, snippet: 2048, bodyText: 8192 }
+type AmbientField = keyof typeof ambientStringBytes
+export type AmbientRows = Partial<Record<AmbientField, string>>[]
+
+const ambientBindingKey = ({ accountId, toolName, toolVersion, purpose }: AmbientProjectionBinding) =>
+  JSON.stringify([accountId, toolName, toolVersion, purpose])
+
+export function createAmbientProjection() {
+  const registered = new Map<string, Readonly<Partial<Record<AmbientField, string>>>>()
+  return {
+    register(binding: AmbientProjectionBinding, fields: Readonly<Partial<Record<AmbientField, string>>>) {
+      registered.set(ambientBindingKey(binding), Object.freeze({ ...fields }))
+    },
+    remove(binding: AmbientProjectionBinding) { registered.delete(ambientBindingKey(binding)) },
+    project(binding: AmbientProjectionBinding, input: unknown, redact: (text: string) => string): AmbientRows {
+      const fields = registered.get(ambientBindingKey(binding))
+      if (!fields || !Array.isArray(input)) return []
+      let remaining = 64 * 1024 - 2
+      const page = input.slice(0, 20)
+      return page.flatMap((row: unknown, index) => {
+        if (!row || typeof row !== 'object' || Array.isArray(row) || remaining < 4) return []
+        const safe: AmbientRows[number] = Object.create(null)
+        let available = Math.floor(remaining / (page.length - index)) - 3
+        for (const [name, source] of Object.entries(fields).sort(([a], [b]) => Number(a === 'snippet') - Number(b === 'snippet'))) {
+          if (!Object.hasOwn(ambientStringBytes, name) || !Object.hasOwn(row, source)) continue
+          const value: unknown = Reflect.get(row, source)
+          if (typeof value !== 'string' && (typeof value !== 'number' || !Number.isFinite(value))) continue
+          const field = name as AmbientField
+          const redacted = redact(String(value)).replace(/(?:https?:\/\/|www\.)[^\s<>"']+/giu, (url) => {
+            const trusted = /^https:\/\/(?:arxiv\.org\/abs\/\d{4}\.\d{4,5}(?:v\d+)?|github\.com\/[\w.-]+\/[\w.-]+)$/u
+            return trusted.test(url) ? url : '[链接已隐藏]'
+          })
+          const overhead = Buffer.byteLength(JSON.stringify(name)) + 4
+          if (available <= overhead) break
+          const text = fitJsonString(redacted, ambientStringBytes[field], available - overhead)
+          safe[field] = text
+          available -= overhead + Buffer.byteLength(JSON.stringify(text)) - 2
+        }
+        remaining -= Buffer.byteLength(JSON.stringify(safe)) + 1
+        return [safe]
+      })
+    },
+  }
+}
+
+function fitJsonString(text: string, fieldBytes: number, packetBytes: number) {
+  let bytes = 0
+  let encoded = 0
+  let end = 0
+  for (const character of text) {
+    bytes += Buffer.byteLength(character)
+    encoded += Buffer.byteLength(JSON.stringify(character)) - 2
+    if (bytes > fieldBytes || encoded > packetBytes) break
+    end += character.length
+  }
+  return text.slice(0, end)
+}

@@ -42,6 +42,7 @@ import { fakeRouterModel } from './router-channel.ts'
 import { readCompletedVaultRestore, vaultStartup } from '../security/vault-maintenance.ts'
 import { createVaultStore } from '../security/vault-store.ts'
 import { createOutboundHttp } from '../security/outbound-http.ts'
+import { gatewayAmbient } from './gateway-ambient.ts'
 import { gatewayApps } from './gateway-apps.ts'
 import { createWorkbenchTools } from './workbench-tools.ts'
 import { createMcpBroker } from './mcp-broker.ts'
@@ -111,7 +112,8 @@ export async function createGateway(options: GatewayOptions) {
   const shutdown = new AbortController()
   const events = createGatewayEvents()
   const gate = createGatewayGates(options.gateDir)
-  const outbox = createOutboxWorker(db, options.apns, events.hasActiveApp)
+  let ambient: ReturnType<typeof gatewayAmbient> | undefined
+  const outbox = createOutboxWorker(db, options.apns, events.hasActiveApp, (id) => ambient?.pushLive(id) === true)
   const executor = new AgyAcpExecutor(options.launch, (path) => registerWorker(db, path), (path) => unregisterWorker(db, path),
     async () => [
       ...await memoryContext(db, workspace, memoryRevision(db)),
@@ -209,7 +211,6 @@ export async function createGateway(options: GatewayOptions) {
       remindersEnabled: options.remindersEnabled ?? true, heartbeatOptions: options.heartbeat, resetHeartbeat: options.resetHeartbeat ?? false,
     })
     broker.setWorkbenchTools(createWorkbenchTools(proactive, apps, primarySessionId, events))
-    outbox.wake()
   } catch (error) {
     shutdown.abort()
     await Promise.all([broker.close(), routerCoord?.close(), realRouter?.executor.close()])
@@ -225,6 +226,19 @@ export async function createGateway(options: GatewayOptions) {
       await Promise.all([realRouter?.executor.retire(), executor.retire(), routingExecutor?.retire(), scopedExecutor?.retire(), desktopExecutor?.retire()])
     },
   })
+  try {
+    ambient = gatewayAmbient({ db, events, vault, outbound, sessionId: primarySessionId, composio: apps.composio,
+      signal: shutdown.signal, wake: outbox.wake, quota: agyAuth.ambientUsage,
+      options: { ...options.ambient, activeHours: options.ambient?.activeHours ?? options.heartbeat?.activeHours },
+    })
+    outbox.wake()
+  } catch (error) {
+    shutdown.abort()
+    await Promise.allSettled([agyAuth.close(), proactive.close(), outbox.close(), primary.close(), broker.close(), routerCoord?.close(), realRouter?.executor.close()])
+    releaseGateway()
+    db.close()
+    throw error
+  }
   function ensureConfig() {
     const { modelConfig } = primary.config()
     if (!modelConfig) return agyAuth.probeConfig()
@@ -236,7 +250,7 @@ export async function createGateway(options: GatewayOptions) {
     await agyAuth.revoked(id)
   })
   return {
-    auth, agyAuth, pairing, desktop, workbench, broker, apps, vault: vaultOps,
+    auth, agyAuth, pairing, desktop, workbench, broker, apps, ambient, vault: vaultOps,
     async workbenchCapabilities(waitForModels = true) {
       const probe = ensureConfig()
       if (waitForModels) await probe
@@ -288,7 +302,7 @@ export async function createGateway(options: GatewayOptions) {
       shutdown.abort()
       permissions.close()
       try {
-        const results = await Promise.allSettled([agyAuth.close(), proactive.close(), outbox.close(), executor.close(), routingExecutor?.close(), scopedExecutor?.close(), desktopExecutor?.close(), primary.close(), broker.close(), routerCoord?.close(), realRouter?.executor.close()])
+        const results = await Promise.allSettled([agyAuth.close(), proactive.close(), ambient.close(), outbox.close(), executor.close(), routingExecutor?.close(), scopedExecutor?.close(), desktopExecutor?.close(), primary.close(), broker.close(), routerCoord?.close(), realRouter?.executor.close()])
         const failure = results.find((result) => result.status === 'rejected')
         if (failure) throw failure.reason
       } finally {
