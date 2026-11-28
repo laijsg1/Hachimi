@@ -1,14 +1,19 @@
+import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { projectTurnV1, replyPreviewLimit } from '@hachimi/protocol'
-import type { MessageV2, TurnV2, SessionConfig } from '@hachimi/protocol'
+import type { MessageV2, TurnV2 } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import { EventCollapser } from '../acp/event-collapser.ts'
 import type { ToolKind } from '../acp/session-updates.ts'
-import type { NegotiatedConfig } from '../acp/session-config.ts'
+import type { NegotiatedConfig, SessionOffer } from '../acp/session-config.ts'
 import type { openDatabase } from '../db/database.ts'
-import { readRootOpening, readTurnInput, recordTaskConfig, saveTaskUsage, taskActivity } from '../db/primary-tasks.ts'
-import { recordOperation } from '../db/steering.ts'
+import type { ModelArm } from '../db/model-arm-stats.ts'
+import { readRootOpening, readTurnInput, saveTaskUsage, taskActivity } from '../db/primary-tasks.ts'
+import { hasOperation, recordOperation } from '../db/steering.ts'
+import { AdaptiveModelRouter } from './adaptive-model-router.ts'
+import { modelRoutingContext } from './model-routing-context.ts'
+import { createWorkerModelRouting } from './worker-model-routing.ts'
 import { routinePermissionLifetime } from './background-approval.ts'
 import type { AttachmentStore } from './attachments.ts'
 import { BrokerError } from './broker-http.ts'
@@ -43,8 +48,8 @@ type WorkerContext = {
   attachments: AttachmentStore
   fake: boolean
   scopedReports?: boolean
-  config: () => SessionConfig
-  negotiated: (config: NegotiatedConfig) => void
+  modelRouter: AdaptiveModelRouter
+  seedMenus?: (version: NegotiatedConfig['providerVersion'], initial: SessionOffer) => void
 }
 
 type WorkerState = {
@@ -67,9 +72,10 @@ function desktopTool(name: string, server: string) {
 export function createPrimaryWorker(ctx: WorkerContext) {
   const { db, workspace, attachments, desktop } = ctx
 
-  async function execute(task: TurnV2, signal: AbortSignal, state: WorkerState) {
+  async function executeAttempt(task: TurnV2, signal: AbortSignal, state: WorkerState, attemptNo: number, previous?: ModelArm) {
     const input = readTurnInput(db, task.id)
-    const directory = join(workspace, 'reports', task.id)
+    const reportScope = attemptNo === 1 ? task.id : randomUUID()
+    const directory = join(workspace, 'reports', reportScope)
     const desktopBridge = task.source === 'worker' && input.allowDesktop && ctx.desktopAutomationEnabled ? ctx.desktopBridge : undefined
     const browserEnabled = Boolean(desktopBridge && desktop && ctx.broker)
     const executor = (input.allowDesktop && (input.desktop || (browserEnabled && !ctx.scopedReports))) ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
@@ -78,7 +84,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const requestedAccess = ctx.workerBrokerAccess?.(task) ?? ctx.broker?.connectorAccess()
     const isolatedTools = ctx.scopedReports || browserEnabled || managementAllowed || Boolean(requestedAccess?.length)
     const recallEnabled = isolatedTools && (ctx.broker?.recallEnabled(task) ?? false)
-    const blocks = await workerPrompt(db, workspace, attachments, task, input, cwd === directory, managementAllowed, browserEnabled, recallEnabled)
+    const blocks = await workerPrompt(db, workspace, attachments, task, input, cwd === directory ? reportScope : undefined, managementAllowed, browserEnabled, recallEnabled)
     if (ctx.fake && (!ctx.scopedReports || executor !== ctx.executor)) await mkdir(directory, { recursive: true, mode: 0o750 })
     signal.throwIfAborted()
     const collapser = new EventCollapser()
@@ -90,8 +96,11 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     let resultBytes = 0
     let lastActivity = 0
     const reportedOperations = new Set<string>()
-    const requested = ctx.config()
-    const { model, thoughtLevel } = requested
+    const context = modelRoutingContext(input.routing, {
+      instruction: input.instruction, multimodal: input.attachmentIds.length > 0 || blocks.some(({ type }) => type === 'image'),
+      desktop: input.desktop, browserEnabled,
+    })
+    const routing = createWorkerModelRouting(db, ctx.modelRouter, task, input.routing, context, attemptNo, previous)
     const permissionLifetimeMs = task.source === 'routine'
       ? routinePermissionLifetime(ctx.routinePermissionLifetimeMs) : ctx.permissionLifetimeMs ?? 15 * 60_000
 
@@ -161,11 +170,15 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         return await executor.execute({
           mcpServers, onDisconnected() { void revoke() },
           sessionId: task.sessionId, text: input.instruction, blocks, signal, isolated: true, cwd,
-          config: { model: model ?? undefined, thoughtLevel: thoughtLevel ?? undefined },
-          onNegotiated(value) {
-            recordTaskConfig(db, task, { ...requested, ...value })
-            ctx.negotiated(value)
+          async routeModel(session) {
+            ctx.seedMenus?.(session.providerVersion, session.initial)
+            return routing.routeModel(session)
           },
+          onNegotiated(value, initial) {
+            routing.onNegotiated(value)
+            ctx.seedMenus?.(value.providerVersion, initial)
+          },
+          onProviderError: routing.onProviderError,
           onIsolated(quiescence) {
             state.drained = false
             state.quiescence = quiescence
@@ -231,12 +244,21 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     try {
       const status = await work()
       const reply = status === 'completed' && !signal.aborted
-        ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), readRootOpening(db, task))) : undefined
-      return { status, reply }
+        ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), readRootOpening(db, task)), reportScope) : undefined
+      const { limited, failureReason, execution } = routing.result()
+      return { status, reply, failureReason, retryArm: limited && status === 'failed' && input.routing.routingMode === 'auto'
+        && !browserEnabled && !managementAllowed && !requestedAccess?.length && state.drained ? execution : undefined }
     } finally {
       clearTimeout(previewTimer)
       progress.stop()
     }
+  }
+
+  async function execute(task: TurnV2, signal: AbortSignal, state: WorkerState) {
+    const first = await executeAttempt(task, signal, state, 1)
+    if (!first.retryArm || signal.aborted || hasOperation(db, task)) return first
+    ctx.events.replyPreview(task, '')
+    return executeAttempt(task, signal, state, 2, first.retryArm)
   }
 
   return { execute }

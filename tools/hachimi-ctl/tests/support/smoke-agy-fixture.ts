@@ -47,7 +47,7 @@ const workbench = args[2] === '--agent' && args[3] === 'hachimi-workbench' && ar
 if (!workbench && args.length !== 2) throw new Error('Unexpected ACP arguments')
 const variants = workbench ? [
   { startsWith: '记住周报发布行：', channel: 'worker', steps: [] },
-  { startsWith: 'Hachimi Gateway smoke.', channel: 'worker', steps: [
+  { startsWith: 'Hachimi Gateway smoke.', channel: 'worker', model: 'gemini-3.8-flash', steps: [
     { type: 'assert_blocks', image: 1, embeddedText: 1, textBlocks: {
       'attachment:报价 北京.txt': '北京报价 8600 元\n',
       'ongoing_fact:周报发布行': '周报发布行：ORION-551 周三',
@@ -56,7 +56,7 @@ const variants = workbench ? [
     { type: 'report', name: '周报.md',
       content: '# Example Domain\nhttps://example.com/\nhachimi-gateway-command-ok\n北京报价 8600 元\nred\nORION-551 周三\n' },
   ] },
-  { startsWith: 'Hachimi Gateway smoke follow-up.', channel: 'worker', steps: [
+  { startsWith: 'Hachimi Gateway smoke follow-up.', channel: 'worker', model: 'gemini-3.8-flash', steps: [
     { type: 'assert_blocks', image: 0, embeddedText: 0, textBlocks: {
       'ongoing_fact:周报发布行': '周报发布行：ORION-551 周五',
     } },

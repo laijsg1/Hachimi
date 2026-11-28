@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   memoryStateSchema, primaryBootstrapSchema, primaryMessageResponseSchema, primaryTasksResponseSchema,
-  uploadedAttachmentSchema, v2CapabilitiesSchema,
+  sessionConfigSchema, uploadedAttachmentSchema, v2CapabilitiesSchema,
 } from '@hachimi/protocol'
 import type { Attachment } from '@hachimi/protocol'
 import { agyAcpArgs } from '@hachimi/server/acp/process-launcher'
@@ -34,7 +34,7 @@ export async function smokeWorkbench(directory: string, executable: string, dead
   let webCompleted = false
   const gateway = await createGateway({
     path: join(directory, 'gateway.sqlite'), token, vaultKeysPath,
-    launch: { executable, args: agyAcpArgs, cwd: workspace, defaultModel: model },
+    launch: { executable, args: agyAcpArgs, cwd: workspace },
     localMode: true, localWorker: true, localAgyHome, attachmentsVerified: true, workerSlots: 2,
   })
   const http = createServer(createRestHandler(gateway))
@@ -125,7 +125,9 @@ export async function smokeWorkbench(directory: string, executable: string, dead
         }
         if (worker?.executionStatus === 'completed') {
           if (worker.memoryRevision !== revision) throw new Error('Worker memory revision did not match')
-          if (model && state.config.modelConfig?.currentValue !== model) throw new Error('Workbench smoke model was not negotiated')
+          if (model && (state.config.routingMode !== 'pinned' || state.config.model !== model)) {
+            throw new Error('Workbench smoke model was not pinned')
+          }
           const message = state.tailMessages.find((item) => item.kind === 'worker_result' && item.turnId === worker.id)
           const report = message?.attachments.find((item) => item.name === reportName)
           if (!report || report.url !== '/api/attachments/' + report.id || !message?.text.includes('(' + report.url + ')')) {
@@ -145,13 +147,23 @@ export async function smokeWorkbench(directory: string, executable: string, dead
       upload('swatch.png', png, 'image/png'),
       upload('报价 北京.txt', Buffer.from(attachmentText + '\n'), 'text/plain'),
     ])
+    const firstRevision = await saveRule(versions[0])
+    if (model) {
+      while (!sessionConfigSchema.parse(await json('/api/primary/config')).modelConfig) {
+        await delay(250, undefined, { signal: deadline })
+      }
+      await json('/api/primary/config', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, routingMode: 'pinned' }),
+      })
+    }
     const first = await makeReport([
       'Hachimi Gateway smoke. Use run_command with BypassSandbox=false: printf "%s\\n" ' + commandOutput,
       'Use the hachimi MCP tool ' + toolName + ' to fetch ' + source,
       'Use write_file to save 周报.md in the current working directory. Include the command output, exact text from 报价 北京.txt,',
       'the PNG color in English, the fetched title and URL, and the release line from the saved memory.',
       'If a tool fails, stop. Otherwise reply only with the report link in the path format given by the workbench.',
-    ].join('\n'), await saveRule(versions[0]), [image.id, note.id])
+    ].join('\n'), firstRevision, [image.id, note.id])
     if (!webCompleted || ![commandOutput, attachmentText, fetchedTitle, source, versions[0]].every((value) => first.content.includes(value))
       || !/\bred\b/iu.test(first.content) || first.content.includes(versions[1])) throw new Error('Workbench smoke first report did not validate')
 

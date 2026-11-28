@@ -23,8 +23,12 @@ export function initializePrimary(db: DatabaseSync, now: number) {
 
 export function readSessionConfig(db: DatabaseSync): SessionConfig {
   const state = readState(db, 'primary.config')
-  return typeof state === 'string' ? sessionConfigSchema.parse(JSON.parse(state)) : {
-    model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null,
+  if (typeof state === 'string') {
+    const saved = JSON.parse(state)
+    return sessionConfigSchema.parse({ routingMode: saved.model || saved.thoughtLevel ? 'pinned' : 'auto', ...saved })
+  }
+  return {
+    routingMode: 'auto', model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null,
   }
 }
 

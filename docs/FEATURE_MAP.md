@@ -18,7 +18,7 @@
 | 自动化与定时提醒 | 在对话中说明提醒、例程或巡检的内容、计划与时区，确认创建、更新及取消。进入「自动化」查看统一列表 | 提醒、例程、巡检按类型标记，展示计划、状态和近期运行。提醒归属主会话，每次触发写入时间线并推送 | [统一列表与聊天管理](../apps/web/tests/automation.spec.ts)、[双视口提醒](../apps/web/tests/reminders.spec.ts)、[调度与推送](../tools/hachimi-ctl/tests/proactive-push.test.ts) |
 | 审批与任务通知 | iPhone App 注册 APNs Token 后接收网关通知 | 审批和提醒不受 Mac 前台影响。任务完成和 Heartbeat 在明确存在前台 UI 时抑制推送。打开通知进入主对话，Token 轮换先注册新 Token，再注销旧 Token | [原生桥单测](../apps/web/tests/capacitor-bridge.test.ts)、[隔离推送](../tools/hachimi-ctl/tests/proactive-push.test.ts)、[锁屏签收指南](./ACCEPTANCE_GUIDE.md) |
 | 记忆中心 | 在对话中说「记住项目：青禾」或「忘掉项目」，打开「记忆」选择分类 | 只读卡片按回应风格、个人偏好、背景与事项筛选，并随 WS 实时更新 | [双视口只读面板与实时更新](../apps/web/tests/settings.spec.ts)、[记忆隔离 API](../tools/hachimi-ctl/tests/workbench-api.test.ts) |
-| 模型与思考档位 | 从输入框上方选择模型和思考档位 | 已登录的执行器在连接时通过 ACP 探测提供实际选项，首条消息前即可选择。网关持久化选项并同步到已连接客户端，保留用户已保存的选择 | [双视口配置协商](../apps/web/tests/settings.spec.ts)、[配置隔离 API](../tools/hachimi-ctl/tests/workbench-api.test.ts) |
+| 模型与思考档位 | 输入框上方默认显示「自动（自适配）」。选择具体模型或已发现的思考档位即可锁定，再选「自动（自适配）」可切回自动 | 网关持久化选择并通过 WebSocket 同步。旧配置中已有模型或档位时，升级会保留为锁定选择。已排队任务执行入队时冻结的策略。锁定项未获确认或仍限流时明确报错 | [Mac / iPhone 持久化](../apps/web/tests/settings.spec.ts)、[并发协商与限流场景](../tools/hachimi-ctl/tests/model-routing.test.ts) |
 | 导航与外观 | 点击顶部中央的 Hachimi 胶囊打开管理面板。在「通用 → 外观」选择浅色、深色或跟随系统，桌面在弹窗左侧切换六个分类，手机在全高面板顶部分段切换 | 主题跨刷新保留，跟随系统即时响应变化。账号管理 Antigravity 登录与用量，应用展示 Composio，保险库打开登录凭据与固定 API 操作模板 | [双视口主题持久化与 4.5:1 对比度](../apps/web/tests/settings.spec.ts)、[聊天布局与管理面板截图](../apps/web/tests/chat-layout.spec.ts) |
 | Heartbeat 巡检 | 在对话中配置巡检清单或启停巡检，去「自动化」查看状态。运维可在 `HEARTBEAT.md` 的 `## Active Tasks` 提供初始清单 | 网关默认禁用。首次确认通过聊天保存清单后，以网关保存的任务为准，清空清单可取消巡检任务。活动时段内、任务有效且存在会话时才调用执行器，通知要求 evaluator 明确给出布尔值 true。触发限流、认证失效或连续失败时暂停并生成告警 | [门控和熔断单测](../apps/server/tests/heartbeat.test.ts)及[隔离场景](../tools/hachimi-ctl/tests/proactive-push.test.ts) |
 | Mac 和 iPhone 原生壳 | 从 Xcode 安装 iOS App 或执行 Tauri 启动，使用本机模式或远程配对入口 | 共用 Hachimi 工作台。iPhone 回前台或联网恢复立即重连，输入框响应原生键盘高度。Mac 窗口初始 `1280×800`，交通灯覆盖在可拖动的标题区域上，设置遮罩贴合窗口顶边 | [Mac 设置遮罩](../apps/web/tests/settings.spec.ts)、[验收指南](./ACCEPTANCE_GUIDE.md)、[iOS 权限说明](../apps/web/ios/App/App/Info.plist) |
@@ -137,3 +137,12 @@ Phase 2A 的上游工具回包仅投影执行状态。连接器接入和字段�
 | 排队、直答与派发 | 开启 Router，发起简单问答或后台任务，也可在 Router 忙时继续发送、刷新页面 | 排队和运行提示由 bootstrap 恢复。直答预览被唯一的正式回复替换。派发的开场、Worker 与决策同事务落库，首条回执公布后停止 Router 预览。整条 Worker 改派链共享一个开场、最多三条进度和一条结果 | [双视口排队与预览](../apps/web/tests/router-coordination.spec.ts)、[事务、重放和改派预算](../apps/server/tests/router-decisions.test.ts)、[快速 Worker 与超时](../apps/server/tests/primary-router.test.ts) |
 | 引用停止和改向 | 引用目标任务消息，发出明确的停止或改向请求。单个活动任务也可直接控制 | 仅使用当前用户原话、引用目标身份和在途任务原始提问核验动作、目标、代次和改向全文。歧义、改写和过期代次要求澄清。成功后即使网关被强杀，重启也只收口原决策 | [纯净意图与代次](../apps/server/tests/router-decisions.test.ts)、[隔离网关重启](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts) |
 | 能力固化与协调通道 | 从主对话发送任务，或通过已授权的 Router Socket / 环回 MCP 协调 | 只从原请求授予工作台、桌面和可读附件。环回 MCP 校验单回合凭证，Socket 校验路径和权限。明确设置 `HACHIMI_ROUTER_MODEL_COORDINATION=false` 可禁用所有模型协调。旧通道静止撤权且符合准入条件时，失败后最多直派一次 | [能力绑定与关闭开关](../apps/server/tests/primary-router.test.ts)、[MCP 鉴权与 Socket 背压](../apps/server/tests/router-transports.test.ts) |
+
+
+## S4 自适配 Worker 模型路由
+
+| 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
+| --- | --- | --- | --- |
+| 在线选模 | 保持「自动（自适配）」并提交任务。Router 可提供任务桶与复杂度，网关可根据任务特征推断 | ACP 按模型协商实际思考档位，能力缓存按执行器版本隔离。已验证不支持图片或云电脑的模型会被排除。现有套餐用量是分组配额，路由按中性压力处理。汤普森采样结合任务桶、交付质量与延迟 | [收敛、能力及 v11→v12 迁移](../apps/server/tests/adaptive-model-router.test.ts)、[实际 ACP 候选臂](../tools/hachimi-ctl/tests/model-routing.test.ts) |
+| 限流与安全重试 | 等待 Worker 执行，或锁定一个当前处于冷却的模型 | 上游 ACP 429 为实际模型档位设置指数冷却，Broker 429 不进入模型账本。自动模式只在旧执行已静止、无操作回执且能确认没有外部副作用时重试一次。结果不明的操作保留待核对回执 | [自动绕行、固定锁定与重试场景](../tools/hachimi-ctl/tests/model-routing.test.ts)、[Broker 429](../tools/hachimi-ctl/tests/mcp-broker.test.ts) |
+| 交付反馈 | 完成任务、主动下载封存报告、插话改派，或紧接着引用明确要求重做或纠错 | DB v12 按实际执行尝试幂等计分。引用纠错撤回已计入的干净交付奖励。下载奖励独立记录，失败、超时和空交付产生失败反馈 | [反馈回放与超时](../apps/server/tests/adaptive-model-router.test.ts)、[插话、引用和封存报告下载](../tools/hachimi-ctl/tests/model-routing.test.ts) |

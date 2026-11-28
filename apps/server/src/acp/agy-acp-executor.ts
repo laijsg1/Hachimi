@@ -78,13 +78,13 @@ export class AgyAcpExecutor implements AgentExecutor {
       turn.signal.throwIfAborted()
       if (!remoteId) {
         const negotiated = await client.newSession(turn.cwd ?? this.options.cwd, {
-          ...turn.config, model: turn.config?.model ?? this.options.defaultModel,
+          ...turn.config, model: turn.config?.model ?? this.options.defaultModel, routeModel: turn.routeModel, providerVersion: worker.version,
           mcpServers: turn.mcpServers, signal: turn.signal, requireMode: !this.options.fakeAgy,
         })
         remoteId = negotiated.sessionId
-        turn.onNegotiated?.({
-          modelConfig: negotiated.modelConfig, thoughtLevelConfig: negotiated.thoughtLevelConfig, providerVersion: worker.version,
-        })
+        const { initial, model, thoughtLevel, modelConfig, thoughtLevelConfig, multimodal, desktop } = negotiated
+        turn.signal.throwIfAborted()
+        turn.onNegotiated?.({ model, thoughtLevel, modelConfig, thoughtLevelConfig, multimodal, desktop, providerVersion: worker.version }, initial)
       }
       turn.signal.throwIfAborted()
       active.set(remoteId, { turn, filter: antigravityUpdateFilter(), signal, invalidMode })
@@ -122,7 +122,7 @@ export class AgyAcpExecutor implements AgentExecutor {
       return response.stopReason === 'end_turn' ? 'completed' : 'failed'
     } catch (error) {
       const status = providerStatus(error)
-      if (status !== undefined) turn.onProviderError?.(status)
+      if (status !== undefined && (!turn.routeModel || status !== 429 || prompted)) turn.onProviderError?.(status)
       if (prompted && worker && (worker.stopping || worker.exited || !(error instanceof RequestError))) {
         if (worker.stopping && turn.signal.aborted) {
           const drained = await worker.stopping.then(() => true, () => false)

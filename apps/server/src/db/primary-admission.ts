@@ -5,6 +5,7 @@ import type { Attachment, PrimaryMessageRequest, TurnV2, UploadedAttachment } fr
 import { bindAttachments, unboundUploads } from './attachments.ts'
 import { transaction } from './database.ts'
 import { findReplyTarget, replyImages } from './message-references.ts'
+import { recordReferencedCorrection } from './model-arm-stats.ts'
 import { openingText } from './opening-text.ts'
 import { appendOpening, findTask, insertTask, storeTurnInput, terminalTask } from './primary-tasks.ts'
 import { insertRouterDecision } from './router-decisions.ts'
@@ -64,6 +65,7 @@ export function admitPrimaryMessage(db: DatabaseSync, sessionId: string, request
     const message = insertTimelineMessage(db, {
       id: messageId, turnId, sessionId, localId, text, role: 'user', createdAtMs: now, attachments: attachments.map(attachmentLink),
     }, payloadHash, replyToMessageId)
+    recordReferencedCorrection(db, sessionId, replyToMessageId, text, watermark, now)
     enqueueMemoryDistillation(db, messageId)
     bindAttachments(db, attachmentIds, sessionId, messageId, turnId, now)
     const { allowWorkbenchTools, allowDesktop, allowFallback } = options.authorize?.(text)

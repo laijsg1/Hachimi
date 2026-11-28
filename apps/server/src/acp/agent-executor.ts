@@ -2,7 +2,7 @@ import type { ContentBlock, McpServer } from '@agentclientprotocol/sdk'
 import type { PermissionDecision, SessionConfigPatch } from '@hachimi/protocol'
 import type { ToolPermission } from './event-collapser.ts'
 import type { AcpSessionUpdate } from './session-updates.ts'
-import type { NegotiatedConfig } from './session-config.ts'
+import type { NegotiatedConfig, SessionOffer, SessionRouter } from './session-config.ts'
 
 export type AgentTurn = {
   sessionId: string
@@ -14,7 +14,8 @@ export type AgentTurn = {
   mcpServers?: McpServer[]
   onDisconnected?: () => void
   config?: SessionConfigPatch
-  onNegotiated?: (config: NegotiatedConfig) => void
+  routeModel?: SessionRouter
+  onNegotiated?: (config: NegotiatedConfig, initial: SessionOffer) => void
   onDrainingUpdate?: (update: AcpSessionUpdate) => void
   onIsolated?: (quiescence: Promise<unknown>) => void
   onUpdate: (update: AcpSessionUpdate) => void | Promise<void>

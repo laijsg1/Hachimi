@@ -1,4 +1,4 @@
-import { checkV11Reopen, removeContextSchema, removeRoutineSchema } from './support/schema.ts'
+import { checkV12Reopen, removeContextSchema, removeRoutineSchema } from './support/schema.ts'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -214,7 +214,7 @@ it('migrates v4 to v11 while preserving existing Vault state', () => {
   removeContextSchema(db)
   removeRoutineSchema(db)
   db.exec('DROP INDEX push_tokens_device; ALTER TABLE push_tokens DROP COLUMN device_id; DROP TABLE pairing_codes; DROP TABLE device_tokens; DROP TABLE vault_operation_templates; DROP TABLE vault_entries; DROP TABLE oauth_transactions; DROP TABLE app_connectors; UPDATE vault_state SET epoch = 7; PRAGMA user_version = 4;')
-  checkV11Reopen(join(directory, 'hachimi.sqlite'), (migrated) => {
+  checkV12Reopen(join(directory, 'hachimi.sqlite'), (migrated) => {
     expect(migrated.prepare('SELECT epoch FROM vault_state').get()?.epoch).toBe(7)
     expect(migrated.prepare('SELECT COUNT(*) AS count FROM oauth_transactions').get()?.count).toBe(0)
   })

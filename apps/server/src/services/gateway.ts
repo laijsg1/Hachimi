@@ -179,7 +179,7 @@ export async function createGateway(options: GatewayOptions) {
   const primary = createPrimaryOrchestrator({
     db, sessionId: primarySessionId, epoch: runEpoch, events, permissions, shutdown: shutdown.signal, desktop, desktopBridge, desktopAutomationEnabled, workspace, defaultModel: options.launch.defaultModel,
     attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled: fake || Boolean(scopedExecutor),
-    budget, fake, scopedReports: Boolean(scopedExecutor), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
+    budget, fake, deterministicRouting: isolated, scopedReports: Boolean(scopedExecutor), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, progressIntervalMs: options.progressIntervalMs,
     routerCoord, routerIntentVerifier: options.routerIntentVerifier, routerDeadlineMs: options.routerDeadlineMs,
   })
@@ -212,8 +212,8 @@ export async function createGateway(options: GatewayOptions) {
     },
   })
   function ensureConfig() {
-    const { modelConfig, thoughtLevelConfig } = primary.config()
-    if (!modelConfig || !thoughtLevelConfig) return agyAuth.probeConfig()
+    const { modelConfig } = primary.config()
+    if (!modelConfig) return agyAuth.probeConfig()
   }
   void ensureConfig()
   const pairing = createPairingService(db, options, async (id) => {
@@ -223,7 +223,11 @@ export async function createGateway(options: GatewayOptions) {
   })
   return {
     auth, agyAuth, pairing, desktop, workbench, broker, apps, vault: vaultOps,
-    async workbenchCapabilities() { await ensureConfig(); return workbench.capabilities() },
+    async workbenchCapabilities(waitForModels = true) {
+      const probe = ensureConfig()
+      if (waitForModels) await probe
+      return workbench.capabilities()
+    },
     vpsProvision: options.vpsProvision,
     bindHost: options.bindHost ?? '127.0.0.1', opsPort: options.opsPort,
     authorizeVaultOps: (authorization: string | undefined) => vaultOpsAuth?.isAuthorized(authorization) ?? false,
@@ -233,7 +237,7 @@ export async function createGateway(options: GatewayOptions) {
       const sealed = /^sealed-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/u.exec(name)?.[1]
       if (!sealed) return readReport(workspace, name)
       const stored = await attachments.read(sealed)
-      if (stored?.file.origin === 'report') return { bytes: stored.bytes, mediaType: stored.file.mediaType, fileName: stored.file.name }
+      if (stored?.file.origin === 'report') return { bytes: stored.bytes, mediaType: stored.file.mediaType, fileName: stored.file.name, attachmentId: stored.file.id }
     },
     subscribe: events.subscribe,
     listSessions(changedSince: number) { return listSessions(db, changedSince) },

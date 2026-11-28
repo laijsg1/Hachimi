@@ -143,31 +143,44 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
   await expect(html).toHaveAttribute('data-theme', 'dark')
 })
 
-test('首条消息发送前即可选择模型和思考档位，且更新由网关持久化', async ({ page, gateway }, info) => {
+test('首条消息前可切换自动与锁定模型，刷新保留配置', async ({ page, gateway }, info) => {
+  const capabilities = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/v2/capabilities')
   await openDot(page, gateway)
+  expect(new URL((await capabilities).url()).searchParams.get('waitForModels')).toBe('0')
   const model = page.getByRole('button', { name: '模型', exact: true })
   const thought = page.getByRole('button', { name: '思考档位', exact: true })
-  await expect(model).toHaveAccessibleDescription('gemini-4-hydrogen')
-  await expect(thought).toHaveAccessibleDescription('medium')
-  await page.screenshot({ path: info.outputPath('composer-before-first-turn.png') })
-  for (const [selector, key, value] of [
-    [model, 'model', 'gemini-3.8-flash'], [thought, 'thoughtLevel', 'high'],
-  ] as const) {
-    const patch = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/primary/config'
+  await expect(model).toHaveAccessibleDescription('自动（自适配）')
+  await expect(thought).toHaveAccessibleDescription('medium', { timeout: 15_000 })
+
+  async function select(button: typeof model, label: string, body: object, mode: string) {
+    const responsePromise = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/primary/config'
       && response.request().method() === 'PATCH')
-    await selector.click()
-    await page.getByRole('option', { name: value, exact: true }).click()
-    const response = await patch
+    await button.click()
+    if (button === model) await expect(page.getByRole('listbox', { name: '模型' }).getByRole('option').first()).toHaveText('自动（自适配）')
+    await page.getByRole('option', { name: label, exact: true }).click()
+    const response = await responsePromise
     expect(response.ok()).toBe(true)
-    expect(response.request().postDataJSON()).toEqual({ [key]: value })
-    await expect(selector).toHaveAccessibleDescription(value)
+    expect(response.request().postDataJSON()).toEqual(body)
+    expect(await response.json()).toMatchObject({ routingMode: mode })
+    await expect(button).toHaveAccessibleDescription(label)
   }
+
+  await page.screenshot({ path: info.outputPath('routing-auto-initial.png') })
+  await select(thought, 'high', { thoughtLevel: 'high' }, 'pinned')
+  await expect(model).toHaveAccessibleDescription('gemini-4-hydrogen')
+  await select(model, 'gemini-4-neon', { model: 'gemini-4-neon', routingMode: 'pinned' }, 'pinned')
   await page.reload()
   await waitForConnected(page)
-  await expect(model).toHaveAccessibleDescription('gemini-3.8-flash')
-  await expect(thought).toHaveAccessibleDescription('high')
-  expect(await (await gateway.request('primary/bootstrap')).json()).toMatchObject({ tailMessages: [], activeTasks: [] })
-  await page.screenshot({ path: info.outputPath('composer-settings-persisted.png') })
+  await expect(model).toHaveAccessibleDescription('gemini-4-neon')
+  await page.screenshot({ path: info.outputPath('routing-pinned-reloaded.png') })
+  await select(model, '自动（自适配）', { routingMode: 'auto' }, 'auto')
+  await page.reload()
+  await waitForConnected(page)
+  await expect(model).toHaveAccessibleDescription('自动（自适配）')
+  expect(await (await gateway.request('primary/bootstrap')).json()).toMatchObject({
+    tailMessages: [], activeTasks: [], config: { routingMode: 'auto' },
+  })
+  await page.screenshot({ path: info.outputPath('routing-auto-reloaded.png') })
 })
 
 test('Mac 应用的设置遮罩覆盖顶边，标题栏留出交通灯和拖动空间', async ({ page, browserName }, info) => {

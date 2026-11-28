@@ -149,11 +149,12 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   const reminder = /^\/api\/reminders\/([^/]+)$/u.exec(pathname)
   if (reminder?.[1]) return reminderRoute(request, response, gateway.reminders, pathPart(reminder[1]))
 
-  const file = /^\/api\/workspace\/files\/([^/]+)$/u.exec(pathname)
-  if (method === 'GET' && file?.[1]) {
-    const name = pathPart(file[1])
+  const file = /^\/api\/(workspace\/files|reports)\/([^/]+)$/u.exec(pathname)
+  if (method === 'GET' && file?.[2]) {
+    const name = pathPart(file[2])
     const report = await gateway.report(name)
-    if (!report) return missing(response)
+    if (!report || (file[1] === 'reports' && !('attachmentId' in report))) return missing(response)
+    if ('attachmentId' in report && url.searchParams.get('preview') !== '1') gateway.workbench.reportDownloaded(report.attachmentId)
     response.writeHead(200, {
       'content-type': report.mediaType, 'content-length': report.bytes.length, 'cache-control': 'no-store',
       'x-content-type-options': 'nosniff', 'content-disposition': "attachment; filename*=UTF-8''" + encodeURIComponent('fileName' in report ? String(report.fileName) : name),

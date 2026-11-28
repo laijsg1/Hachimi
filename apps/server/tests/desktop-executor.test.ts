@@ -147,15 +147,16 @@ it('switches from Gemini low to Claude using the model reply before applying tho
     await runWorker(gateway, 'initial', 'Set baseline')
     gateway.workbench.patchConfig({ thoughtLevel: 'low' })
     await runWorker(gateway, 'gemini', 'Run Gemini')
-    expect(gateway.workbench.config().thoughtLevelConfig?.currentValue).toBe('low')
+    expect(gateway.workbench.config()).toMatchObject({ model: 'gemini-3.8-flash', thoughtLevel: 'low', routingMode: 'pinned' })
     gateway.workbench.patchConfig({ model: 'claude-sonnet-4-6' })
     await runWorker(gateway, 'claude', 'Run Claude')
     expect(gateway.workbench.config()).toMatchObject({
-      modelConfig: { currentValue: 'claude-sonnet-4-6' }, thoughtLevelConfig: null,
+      routingMode: 'pinned', model: 'claude-sonnet-4-6', thoughtLevel: null, thoughtLevelConfig: null,
+      modelConfig: { currentValue: 'gemini-4-hydrogen' },
     })
     expect((await agy.requests()).filter(({ method }) => method === 'session/set_config_option')
-      .map(({ params }) => [params?.configId, params?.value])).toEqual([
-      ['model', 'gemini-3.8-flash'], ['model', 'gemini-3.8-flash'], ['thinking-mode', 'low'], ['model', 'claude-sonnet-4-6'],
+      .map(({ params }) => [params?.configId, params?.value]).slice(-3)).toEqual([
+      ['model', 'gemini-3.8-flash'], ['thinking-mode', 'low'], ['model', 'claude-sonnet-4-6'],
     ])
   } finally {
     await gateway?.close()

@@ -94,7 +94,7 @@ export function useAttachmentPreview(version: number, attachment: Attachment) {
     if (!visible) return
     const controller = new AbortController()
     let url: string | undefined
-    void Promise.resolve().then(() => conversationActions.attachment(version, path, controller.signal)).then((blob) => {
+    void Promise.resolve().then(() => conversationActions.attachment(version, path, controller.signal, true)).then((blob) => {
       if (controller.signal.aborted) return
       if (!imageTypes.has(blob.type)) return
       url = URL.createObjectURL(blob)

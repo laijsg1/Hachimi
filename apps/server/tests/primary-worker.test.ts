@@ -6,7 +6,8 @@ import { openDatabase } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { bootstrapPrimary } from '../src/db/primary-read.ts'
 import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
-import { initializePrimary, readSessionConfig } from '../src/db/workbench-state.ts'
+import { initializePrimary } from '../src/db/workbench-state.ts'
+import { AdaptiveModelRouter } from '../src/services/adaptive-model-router.ts'
 import { createAttachmentStore } from '../src/services/attachments.ts'
 import { createDesktopLease, desktopTarget } from '../src/services/desktop-lease.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
@@ -34,7 +35,7 @@ it.each([...toolKinds, undefined])('handles %s permissions through the non-fake 
   const unknown = !kind || kind === 'think' || kind === 'other'
   const worker = createPrimaryWorker({
     db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
-    config: () => readSessionConfig(db), negotiated() {},
+    modelRouter: new AdaptiveModelRouter(db),
     executor: {
       async execute(turn) {
         const toolCallId = 'tool'
@@ -102,7 +103,7 @@ it('keeps takeover available when a legacy desktop request fails before any brow
   const quiescence = Promise.withResolvers<void>()
   const worker = createPrimaryWorker({
     db, events, permissions, desktop, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
-    config: () => readSessionConfig(db), negotiated() {},
+    modelRouter: new AdaptiveModelRouter(db),
     executor: {
       execute(turn) {
         turn.onIsolated?.(quiescence.promise)
@@ -147,7 +148,7 @@ it.each(['short', 'long', 'quiet', 'cancelled'] as const)('bounds persistent ass
     events.subscribe((frame) => { if (frame.type === 'message.created') pushed.push(frame.message.text) }, 'active', () => true, 2)
     const worker = createPrimaryWorker({
       db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
-      config: () => readSessionConfig(db), negotiated() {}, progressIntervalMs: 100,
+      modelRouter: new AdaptiveModelRouter(db), progressIntervalMs: 100,
       executor: {
         async execute(turn) {
           entered.resolve(turn)

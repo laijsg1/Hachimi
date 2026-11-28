@@ -15,7 +15,7 @@ it('restores pending receipts and keeps live updates ahead of a stale bootstrap'
     session: { id: 'session', title: 'Primary', createdAtMs: 1, updatedAtMs: 1 },
     tailMessages: [], syncedSeq: 0, oldestLoadedSeq: 0, activeTasks: [], activeTasksTotal: 0, pendingPermissions: [],
     pendingReceipts: [receipt], memoryRevision: 1,
-    config: { model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null },
+    config: { routingMode: 'auto', model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null },
   }
   const stale = Promise.withResolvers<Response>()
   const fresh = Promise.withResolvers<Response>()
@@ -70,12 +70,12 @@ it('keeps live probe options when the first bootstrap returns older config', asy
     options: [{ value: 'gemini-4-hydrogen', name: 'Gemini' }],
   }
   const thoughtLevelConfig = { configId: 'effort', currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }] }
-  const config = { model: 'gemini-4-hydrogen', thoughtLevel: 'medium', modelConfig, thoughtLevelConfig, providerVersion: '1.0.0' }
+  const config = { routingMode: 'pinned' as const, model: 'gemini-4-hydrogen', thoughtLevel: 'medium', modelConfig, thoughtLevelConfig, providerVersion: '1.0.0' }
   const bootstrap: PrimaryBootstrap = {
     session: { id: 'session', title: 'Primary', createdAtMs: 1, updatedAtMs: 1 },
     tailMessages: [], syncedSeq: 0, oldestLoadedSeq: 0, activeTasks: [], activeTasksTotal: 0, pendingPermissions: [],
     pendingReceipts: [], memoryRevision: 1,
-    config: { model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null },
+    config: { routingMode: 'auto', model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null },
   }
   const arrived = Promise.withResolvers<void>()
   const first = Promise.withResolvers<Response>()
@@ -127,7 +127,7 @@ it.each(['assistant', 'receipt', 'system_notice'] as const)('clears a preview on
     session: { id: 'session', title: 'Primary', createdAtMs: 1, updatedAtMs: 1 },
     tailMessages: [], syncedSeq: 0, oldestLoadedSeq: 0, activeTasks: [task], activeTasksTotal: 1, pendingPermissions: [],
     pendingReceipts: [], memoryRevision: 1,
-    config: { model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null },
+    config: { routingMode: 'auto', model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null },
   }
   vi.stubGlobal('fetch', vi.fn((input: string) => {
     if (new URL(input).pathname === '/api/primary/bootstrap') return Promise.resolve(Response.json(bootstrap))

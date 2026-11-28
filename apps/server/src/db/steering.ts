@@ -3,6 +3,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
 import { cancelTaskInTransaction } from './task-cancellation.ts'
+import { reconcileModelFeedback } from './model-arm-stats.ts'
+import { freezeModelRouting } from './model-routing-input.ts'
 import { findTask, insertTask, readTurnInput, storeTurnInput, terminalTask } from './primary-tasks.ts'
 import { cancelRouterDecision, finishCommittedRouter, recoverRouterDecision } from './router-decisions.ts'
 import { continueRoutineRun } from './routines.ts'
@@ -26,6 +28,10 @@ export function recordOperation(db: DatabaseSync, task: TurnV2, toolCallId: stri
   return row && operationReceiptFrom(row)
 }
 
+export function hasOperation(db: DatabaseSync, task: TurnV2) {
+  return Boolean(db.prepare('SELECT 1 FROM operation_receipts WHERE turn_id = ?').get(task.id))
+}
+
 export function hasUnknownOperation(db: DatabaseSync, task: TurnV2) {
   return Boolean(db.prepare(`
     SELECT 1 FROM operation_receipts WHERE turn_id = ? AND generation = ? AND status = 'dispatched_unknown'
@@ -44,7 +50,7 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
     source: task.source, title: task.title, inputWatermarkSeq: task.inputWatermarkSeq,
     memoryRevision: task.memoryRevision, runEpoch: epoch, now,
   })
-  storeTurnInput(db, successor, { ...input, instruction: row.instruction })
+  storeTurnInput(db, successor, { ...input, routing: freezeModelRouting(db), instruction: row.instruction })
   db.prepare("UPDATE steer_queue SET status = 'consumed', successor_turn_id = ?, updated_at_ms = ? WHERE id = ?")
     .run(successor.id, now, row.id ?? null)
   if (task.source === 'routine') continueRoutineRun(db, task.id, successor.id)
@@ -59,6 +65,7 @@ export function settleCancellation(db: DatabaseSync, task: TurnV2, now: number, 
     if (committed) return { ...committed, successor: undefined }
     const uncertain = !drained || hasUnknownOperation(db, task)
     const watchdogReason = findTask(db, task.id)?.reason
+    if (watchdogReason) reconcileModelFeedback(db, task.id, 'failed', now)
     const result = terminalTask(db, task, uncertain ? 'interrupted_unknown' : watchdogReason ? 'failed' : 'cancelled',
       now, uncertain ? uncertainReason : watchdogReason ?? null, undefined, true)
     if (!result) return

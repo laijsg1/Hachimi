@@ -1,4 +1,5 @@
 import type { MessageV2, SessionConfig, PermissionRequest, PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
+import type { SessionOffer } from '../acp/session-config.ts'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import type { openDatabase } from '../db/database.ts'
 import { admitPrimaryMessage } from '../db/primary-admission.ts'
@@ -6,7 +7,9 @@ import { claimTask, completeTask, findTask, queuedTaskLane, readTurnInput } from
 import { routineIdForTurn } from '../db/routines.ts'
 import { getSession, getSnapshot } from '../db/sessions.ts'
 import { hasUnknownOperation, stalledTasks } from '../db/steering.ts'
+import { readModelCapability } from '../db/model-capabilities.ts'
 import { readSessionConfig, saveSessionConfig } from '../db/workbench-state.ts'
+import { AdaptiveModelRouter, seededRandom } from './adaptive-model-router.ts'
 import type { AttachmentStore } from './attachments.ts'
 import { maxPromptBytes } from './attachments.ts'
 import type { DesktopLease } from './desktop-lease.ts'
@@ -56,6 +59,7 @@ type Context = {
   workerEnabled: boolean
   scopedReports?: boolean
   fake: boolean
+  deterministicRouting?: boolean
   wakeOutbox: () => void
   broker?: McpBroker
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
@@ -133,7 +137,18 @@ export function createPrimaryOrchestrator(ctx: Context) {
     events.persistent({ type: 'config.updated', config: next })
   }
 
-  const worker = createPrimaryWorker({ ...ctx, config, negotiated: updateConfig, timeline })
+  function seedMenus(providerVersion: string | null, initial: SessionOffer) {
+    const current = config()
+    if (!current.modelConfig && !current.thoughtLevelConfig) {
+      const thoughtLevelConfig = current.routingMode === 'auto' || current.model === initial.model ? initial.thoughtLevelConfig : null
+      updateConfig({ modelConfig: initial.modelConfig, thoughtLevelConfig, providerVersion })
+    } else if (current.routingMode === 'pinned' && current.model && !current.thoughtLevelConfig && current.providerVersion === providerVersion) {
+      const capability = readModelCapability(db, providerVersion, current.model)
+      if (capability?.thoughtOptions) updateConfig({ thoughtLevelConfig: capability.thoughtOptions })
+    }
+  }
+  const modelRouter = new AdaptiveModelRouter(db, ctx.deterministicRouting ? seededRandom(42) : Math.random)
+  const worker = createPrimaryWorker({ ...ctx, modelRouter, seedMenus, timeline })
 
   function finish(task: TurnV2, status: 'completed' | 'failed' | 'cancelled' | 'interrupted_unknown',
     drained: boolean, reply?: NonNullable<Parameters<typeof completeTask>[5]>, failureReason?: string) {
@@ -163,8 +178,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
         else if (!ctx.workerEnabled && !(task.source === 'worker' && ctx.desktopExecutor && ctx.desktopAutomationEnabled
           && readTurnInput(db, task.id).allowDesktop)) finish(task, 'failed', true)
         else {
-          const { status, reply } = await worker.execute(task, signal, state)
-          finish(task, status, state.drained, reply)
+          const { status, reply, failureReason } = await worker.execute(task, signal, state)
+          finish(task, status, state.drained, reply, failureReason)
         }
       } catch (error) {
         const reason = error instanceof BrokerError
@@ -248,13 +263,16 @@ export function createPrimaryOrchestrator(ctx: Context) {
     config,
     seedConfig(probe: SessionConfig) {
       const current = config()
-      const compatible = !current.modelConfig || current.modelConfig.currentValue === probe.model
+      const changed = probe.providerVersion !== current.providerVersion
+      const compatible = current.routingMode === 'auto' || current.model === probe.model
+      const missingChoices = current.routingMode === 'auto' && !current.modelConfig
       updateConfig({
-        model: current.model ?? ctx.defaultModel ?? probe.model,
-        thoughtLevel: current.thoughtLevel ?? (compatible ? probe.thoughtLevel : null),
-        modelConfig: current.modelConfig ?? probe.modelConfig,
-        thoughtLevelConfig: current.thoughtLevelConfig ?? (compatible ? probe.thoughtLevelConfig : null),
-        providerVersion: current.providerVersion ?? probe.providerVersion,
+        model: missingChoices ? current.model ?? ctx.defaultModel ?? probe.model : current.model,
+        thoughtLevel: missingChoices ? current.thoughtLevel ?? probe.thoughtLevel : current.thoughtLevel,
+        modelConfig: changed ? probe.modelConfig : current.modelConfig ?? probe.modelConfig,
+        thoughtLevelConfig: compatible && changed ? probe.thoughtLevelConfig
+          : current.thoughtLevelConfig ?? (compatible ? probe.thoughtLevelConfig : null),
+        providerVersion: probe.providerVersion ?? current.providerVersion,
       })
     },
     permissionChanged(permission: PermissionRequest) {

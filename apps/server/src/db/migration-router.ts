@@ -1,7 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
 
-export const schemaVersion = 11
-
 export function routerSchema(db: DatabaseSync) {
   db.exec(`
     ALTER TABLE turn_inputs ADD COLUMN allow_workbench_tools INTEGER NOT NULL DEFAULT 0 CHECK (allow_workbench_tools IN (0, 1));
@@ -20,6 +18,6 @@ export function routerSchema(db: DatabaseSync) {
       action_result_json TEXT,
       updated_at_ms INTEGER NOT NULL
     ) STRICT;
-    PRAGMA user_version = ${schemaVersion};
+    PRAGMA user_version = 11;
   `)
 }

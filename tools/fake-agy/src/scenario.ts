@@ -37,8 +37,9 @@ const steps = z.array(z.discriminatedUnion('type', [
 const stopReason = z.enum(['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled']).default('end_turn')
 const execution = z.strictObject({ steps, stopReason, stuckCancel: z.boolean().default(false) })
 export const scenarioSchema = execution.extend({
-  variants: z.array(execution.extend({ startsWith: z.string().optional(), channel: z.enum(['router', 'worker']).optional() })).default([]),
+  variants: z.array(execution.extend({ startsWith: z.string().optional(), model: z.string().optional(), channel: z.enum(['router', 'worker']).optional() })).default([]),
   modeConfirmation: z.boolean().default(true),
+  configGates: z.array(z.string().regex(/^[a-z0-9_-]+$/iu)).default([]),
   acceptConfigOption: z.boolean().default(true),
   usage: z.boolean().default(false),
 })

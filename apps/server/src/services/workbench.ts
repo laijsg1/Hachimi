@@ -2,6 +2,8 @@ import type { PrimaryMessageRequest, SessionConfigPatch } from '@hachimi/protoco
 import { v2CapabilitiesSchema } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { readTransaction, transaction } from '../db/database.ts'
+import { recordReportDownload } from '../db/model-arm-stats.ts'
+import { readModelCapability } from '../db/model-capabilities.ts'
 import { bootstrapPrimary } from '../db/primary-read.ts'
 import { listTasks } from '../db/primary-tasks.ts'
 import { listMessagesV2 } from '../db/sessions.ts'
@@ -29,6 +31,7 @@ export function createWorkbench(ctx: {
   return {
     sessionId,
     attachments: ctx.attachments,
+    reportDownloaded(id: string) { recordReportDownload(db, sessionId, id, Date.now()) },
     capabilities() {
       const { modelConfig, thoughtLevelConfig } = readSessionConfig(db)
       return v2CapabilitiesSchema.parse({
@@ -50,11 +53,21 @@ export function createWorkbench(ctx: {
     patchConfig(patch: SessionConfigPatch) {
       const next = transaction(db, () => {
         const current = readSessionConfig(db)
-        if ((patch.model && !current.modelConfig?.options.some(({ value }) => value === patch.model))
-          || (patch.thoughtLevel && !current.thoughtLevelConfig?.options.some(({ value }) => value === patch.thoughtLevel))) {
-          throw new WorkbenchError(409, '执行器尚未提供指定配置')
+        const { modelConfig } = current
+        if (patch.model && !modelConfig?.options.some(({ value }) => value === patch.model)) {
+          throw new WorkbenchError(409, '执行器尚未提供指定模型')
         }
-        const next = { ...current, ...patch }
+        const selecting = Boolean(patch.model || patch.thoughtLevel)
+        const routingMode = selecting ? 'pinned' : patch.routingMode ?? current.routingMode
+        const model = patch.model ?? current.model ?? (routingMode === 'pinned' ? modelConfig?.currentValue ?? null : null)
+        const sameModel = model === (current.model ?? modelConfig?.currentValue ?? null)
+        const capability = model ? readModelCapability(db, current.providerVersion, model) : undefined
+        const thoughtOptions = capability ? capability.thoughtOptions : sameModel ? current.thoughtLevelConfig : null
+        if (patch.thoughtLevel && (capability || thoughtOptions) && !thoughtOptions?.options.some(({ value }) => value === patch.thoughtLevel)) {
+          throw new WorkbenchError(409, '执行器尚未提供指定思考档位')
+        }
+        const thoughtLevel = patch.thoughtLevel ?? (sameModel ? current.thoughtLevel : null)
+        const next = { ...current, model, thoughtLevel, routingMode, thoughtLevelConfig: thoughtOptions }
         saveSessionConfig(db, next)
         return next
       })

@@ -5,7 +5,7 @@ import { attachmentLink } from '../db/primary-admission.ts'
 import { readReport } from '../workspace/reports.ts'
 import type { AttachmentStore } from './attachments.ts'
 
-export async function sealWorkerReports(workspace: string, store: AttachmentStore, turn: TurnV2, text: string) {
+export async function sealWorkerReports(workspace: string, store: AttachmentStore, turn: TurnV2, text: string, reportScope = turn.id) {
   const attachments: Attachment[] = []
   const extracts: string[] = []
   let remaining = 16 * 1024
@@ -20,8 +20,8 @@ export async function sealWorkerReports(workspace: string, store: AttachmentStor
     try { path = decodeURIComponent(encoded) } catch { continue }
     const parts = path.split('/')
     const name = parts.at(-1)
-    if (!name || (parts.length !== 1 && (parts.length !== 2 || parts[0] !== turn.id))) continue
-    const owned = await readReport(workspace, name, turn.id)
+    if (!name || (parts.length !== 1 && (parts.length !== 2 || parts[0] !== reportScope))) continue
+    const owned = await readReport(workspace, name, reportScope)
     const report = owned ?? (parts.length === 1 ? await readReport(workspace, name) : undefined)
     if (!report) continue
     const attachment = attachmentLink(await store.seal(name, report.bytes, report.mediaType))

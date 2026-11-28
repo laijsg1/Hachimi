@@ -131,7 +131,7 @@ it('attaches referenced upload images read-only, checks combined count and bytes
     expect(snapshot.history.map(({ text }) => text).join('\n')).toContain('[att:source.gif image/gif 5×7]')
     const input = readTurnInput(db, worker.id)
     expect(input.attachmentIds).not.toContain(image!.id)
-    const prompt = () => workerPrompt(db, directory, store, worker, input, true)
+    const prompt = () => workerPrompt(db, directory, store, worker, input, worker.id)
     const blocks = await prompt()
     const names = blocks.map((block) => block.type === 'text' ? block._meta?.['hachimi/context'] : block.type)
     expect(names.slice(0, 4)).toEqual(['reports', 'ongoing_fact:legacy_memory_000000', 'history', 'workers'])

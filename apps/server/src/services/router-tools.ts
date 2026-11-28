@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { attachmentIdsSchema, cancelTurnRequestSchema } from '@hachimi/protocol'
+import { attachmentIdsSchema, cancelTurnRequestSchema, taskBucketSchema } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { readTransaction } from '../db/database.ts'
@@ -17,6 +17,7 @@ const dispatchInput = z.strictObject({
   dispatchKey: z.string().min(1).max(160), title: z.string().min(1).max(160).refine((value) => Boolean(value.trim())),
   instruction: z.string().min(1).max(32768).refine((value) => Boolean(value.trim())),
   attachmentIds: attachmentIdsSchema.optional(), desktop: z.boolean().optional(),
+  taskBucket: taskBucketSchema.optional(), complexityScore: z.number().min(0).max(1).optional(),
 })
 const steerInput = cancelTurnRequestSchema.extend({
   instruction: z.string().min(1).max(32768).refine((value) => Boolean(value.trim())),

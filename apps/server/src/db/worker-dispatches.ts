@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { TurnV2 } from '@hachimi/protocol'
+import type { TaskBucket, TurnV2 } from '@hachimi/protocol'
 import { readFrozenContext } from './primary-read.ts'
 import { insertTask, readTurnInput, storeTurnInput } from './primary-tasks.ts'
 
-export type DispatchInput = { dispatchKey: string; title: string; instruction: string; attachmentIds?: string[]; desktop?: boolean }
+export type DispatchInput = {
+  dispatchKey: string; title: string; instruction: string; attachmentIds?: string[]; desktop?: boolean
+  taskBucket?: TaskBucket; complexityScore?: number
+}
 
 export function dispatchInTransaction(db: DatabaseSync, router: TurnV2, callId: string, input: DispatchInput, now: number) {
   if (router.source !== 'router' || !['queued', 'running'].includes(router.executionStatus)) return
@@ -27,7 +30,7 @@ export function dispatchInTransaction(db: DatabaseSync, router: TurnV2, callId: 
   `).run(dispatchKey, router.id, input.dispatchKey, router.userMessageId, task.id, input.title, input.instruction,
     JSON.stringify(attachmentIds), router.inputWatermarkSeq, now)
   storeTurnInput(db, task, {
-    ...root, allowDesktop, desktop: root.desktop && allowDesktop, instruction: input.instruction,
+    ...root, routing: { ...root.routing, taskBucket: input.taskBucket, complexityScore: input.complexityScore }, allowDesktop, desktop: root.desktop && allowDesktop, instruction: input.instruction,
     attachmentIds: attachmentIds.filter((id) => !imageIds.has(id)),
   })
   return task

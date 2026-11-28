@@ -68,12 +68,20 @@ export const primaryMessageRequestSchema = z.strictObject({
 }).refine(({ text, attachmentIds }) => Boolean(text?.trim() || attachmentIds?.length))
 export const cancelTurnRequestSchema = z.strictObject({ expectedTurnId: idSchema, expectedGeneration: z.int().positive() })
 export const steerRequestSchema = cancelTurnRequestSchema.extend({ instruction: z.string().trim().min(1).max(32768) })
-export const sessionConfigPatchSchema = z.strictObject({ model: idSchema.optional(), thoughtLevel: idSchema.optional() })
+export const routingModeSchema = z.enum(['auto', 'pinned'])
+export const taskBucketSchema = z.enum([
+  'quick_lookup', 'web_research', 'browser_interact', 'code_verify', 'deep_synthesis', 'multimodal_task',
+])
+export type TaskBucket = z.infer<typeof taskBucketSchema>
+export const sessionConfigPatchSchema = z.strictObject({
+  model: idSchema.optional(), thoughtLevel: idSchema.optional(), routingMode: routingModeSchema.optional(),
+})
 export const configOptionSchema = z.strictObject({
   configId: idSchema, currentValue: idSchema,
   options: z.array(z.strictObject({ value: idSchema, name: idSchema })),
 })
 export const sessionConfigSchema = z.strictObject({
+  routingMode: routingModeSchema.default('auto'),
   model: idSchema.nullable(), thoughtLevel: idSchema.nullable(),
   modelConfig: configOptionSchema.nullable(), thoughtLevelConfig: configOptionSchema.nullable(), providerVersion: idSchema.nullable(),
 })

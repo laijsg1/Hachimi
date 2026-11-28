@@ -8,7 +8,7 @@ import { integer, readJson, RequestError, sendJson } from './json.ts'
 
 const cancelBody = cancelTurnRequestSchema.omit({ expectedTurnId: true })
 const steerBody = steerRequestSchema.omit({ expectedTurnId: true })
-const configBody = sessionConfigPatchSchema.refine((value) => Boolean(value.model || value.thoughtLevel))
+const configBody = sessionConfigPatchSchema.refine((value) => Boolean(value.model || value.thoughtLevel || value.routingMode))
 const attachmentId = z.uuid()
 
 function page(params: URLSearchParams) {
@@ -84,7 +84,9 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
   const { method } = request
   const workbench = gateway.workbench
   if (method === 'GET') {
-    if (capabilitiesPath(path)) return sendJson(response, 200, await gateway.workbenchCapabilities())
+    if (capabilitiesPath(path)) {
+      return sendJson(response, 200, await gateway.workbenchCapabilities(searchParams.get('waitForModels') !== '0'))
+    }
     if (path === '/api/primary/bootstrap') return sendJson(response, 200, workbench.bootstrap(
       integer(searchParams, 'limit', 1, 100) ?? 50, integer(searchParams, 'taskLimit', 1, 100) ?? 20,
     ))
@@ -102,6 +104,7 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
     const result = id.success ? await workbench.attachments.read(id.data) : undefined
     if (result) {
       const { file, bytes } = result
+      if (file.origin === 'report' && searchParams.get('preview') !== '1') workbench.reportDownloaded(file.id)
       response.writeHead(200, {
         'content-type': file.mediaType, 'content-length': bytes.length, 'cache-control': 'no-store',
         'x-content-type-options': 'nosniff', 'content-disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(file.name),

@@ -71,7 +71,7 @@ export async function routerPrompt(context: ReturnType<typeof readTaskContext>, 
   attachmentIds: readonly string[], userText: string, recallEnabled: boolean) {
   const envelope = contextEnvelope()
   return checked([
-    section(contextInstructions + '你负责直接回应用户，或用 dispatch_worker 派发任务。需要控制在途 Worker 时按引用或 list_workers 返回的 ID 和代次调用 stop_worker 或 steer_worker。改向参数必须保留用户给出的具体指令。派发前可以先输出一句给用户的开场白。' + (recallEnabled ? recallInstructions : ''), 'router'),
+    section(contextInstructions + '你负责直接回应用户，或用 dispatch_worker 派发任务。需要控制在途 Worker 时按引用或 list_workers 返回的 ID 和代次调用 stop_worker 或 steer_worker。改向参数必须保留用户给出的具体指令。派发前可以先输出一句给用户的开场白，可附上任务类型 taskBucket 和 0 到 1 的复杂度 complexityScore。' + (recallEnabled ? recallInstructions : ''), 'router'),
     ...memoryBlocks(context.memory),
     ...historyBlocks(context, envelope),
     ...(attachments ? await attachmentBlocks(attachments, attachmentIds, context.replyTo?.imageIds ?? [], envelope) : []),
@@ -101,17 +101,17 @@ function workerInstructions(scopedReport: boolean, managementAllowed: boolean, b
 }
 
 export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspace: string, attachments: AttachmentStore, task: TurnV2,
-  input: ReturnType<typeof readTurnInput>, scopedReport: boolean, managementAllowed = false, browserEnabled = false, recallEnabled = false) {
+  input: ReturnType<typeof readTurnInput>, reportScope: string | undefined, managementAllowed = false, browserEnabled = false, recallEnabled = false) {
   const context = readTaskContext(db, task)
   const envelope = contextEnvelope()
   const agents = await readCustomContext(workspace, 'agents')
   const blocks = [
     ...agents.map(({ name, content }) => section(content, name)),
-    ...workerInstructions(scopedReport, managementAllowed, browserEnabled, recallEnabled),
+    ...workerInstructions(Boolean(reportScope), managementAllowed, browserEnabled, recallEnabled),
     ...memoryBlocks(context.memory),
     ...historyBlocks(context, envelope),
   ]
-  if (scopedReport) blocks.push(section('报告链接格式：[报告](reports/' + task.id + '/文件名.md)', 'report-path'))
+  if (reportScope) blocks.push(section('报告链接格式：[报告](reports/' + reportScope + '/文件名.md)', 'report-path'))
   if (context.confirmedOperations.length) blocks.push(section(envelope(
     context.confirmedOperations.map(({ id, target }) => '已确认成功的操作：' + String(target ?? id)).join('\n'), 4096), 'confirmed-operations'))
   if (context.previousSteers.length) blocks.push(section(context.previousSteers.join('\n\n'), 'previous-steer'))

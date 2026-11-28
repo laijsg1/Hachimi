@@ -1,5 +1,5 @@
 import { Mic, MicOff, Reply, X } from 'lucide-react'
-import type { ReplyToSummary, SessionConfig } from '@hachimi/protocol'
+import type { ReplyToSummary, SessionConfig, SessionConfigPatch } from '@hachimi/protocol'
 import { PillSelect } from '../framework/components/PillSelect.tsx'
 import { DotComposerInput } from '../framework/components/DotComposerInput.tsx'
 import { useLocalPreview } from '../framework/sync/use-attachments.ts'
@@ -40,20 +40,27 @@ function DraftChip({ slot, remove }: { slot: Draft['slots'][number]; remove: () 
 
 function ConfigPills({ config, disabled }: { config: SessionConfig; disabled: boolean }) {
   const [busy, setBusy] = useState(false)
-  const choices = [
-    ['模型', 'model', config.modelConfig],
-    ['思考档位', 'thoughtLevel', config.thoughtLevelConfig],
-  ] as const
+  const { modelConfig, thoughtLevelConfig } = config
+  const modelOptions = modelConfig?.options ?? []
+  let automatic = 'auto'
+  while (modelOptions.some(({ value }) => value === automatic)) automatic += '-'
+  async function patch(value: SessionConfigPatch) {
+    setBusy(true)
+    try { await conversationActions.patchConfig(value) }
+    finally { setBusy(false) }
+  }
 
-  return choices.map(([label, key, option]) => option && (
-    <PillSelect key={key} label={label} disabled={disabled || busy}
-      value={config[key] ?? option.currentValue} options={option.options}
-      onChange={async (value) => {
-        setBusy(true)
-        try { await conversationActions.patchConfig({ [key]: value }) }
-        finally { setBusy(false) }
-      }} />
-  ))
+  return (
+    <>
+      <PillSelect label="模型" disabled={disabled || busy}
+        value={config.routingMode === 'auto' ? automatic : config.model ?? modelConfig?.currentValue ?? '已锁定'}
+        options={[{ value: automatic, name: '自动（自适配）' }, ...modelOptions]}
+        onChange={(value) => void patch(value === automatic ? { routingMode: 'auto' } : { model: value, routingMode: 'pinned' })} />
+      {thoughtLevelConfig && <PillSelect label="思考档位" disabled={disabled || busy}
+        value={config.thoughtLevel ?? thoughtLevelConfig.currentValue} options={thoughtLevelConfig.options}
+        onChange={(value) => void patch({ thoughtLevel: value })} />}
+    </>
+  )
 }
 
 export function WorkbenchComposer({
@@ -79,7 +86,7 @@ export function WorkbenchComposer({
         </p>
       )}
       {voice.listening && <p role="status" className="voice-listening">正在听…</p>}
-      {(config?.modelConfig || config?.thoughtLevelConfig) && (
+      {config && (
         <div className="composer-options">
           <ConfigPills config={config} disabled={disabled} />
         </div>

@@ -370,7 +370,7 @@ export function createConversationStore(desktop = desktopRuntime()) {
     patchConfig: (input: SessionConfigPatch) => act((connection) => connection.patchConfig(input)),
     taskPage: (version: number, offset: number, signal: AbortSignal) => connectionFor(version).api.tasks(offset, signal),
     upload: (version: number, file: File, signal: AbortSignal) => connectionFor(version).api.upload(file, signal),
-    attachment: (version: number, path: string, signal?: AbortSignal) => connectionFor(version).api.attachment(path, signal),
+    attachment: (version: number, path: string, signal?: AbortSignal, preview = false) => connectionFor(version).api.attachment(path, signal, preview),
     async loadMemory(version: number, signal: AbortSignal) {
       const connection = connectionFor(version)
       const memory = await connection.api.memory(signal)

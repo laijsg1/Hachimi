@@ -33,7 +33,7 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     automation: automationApi(request),
     vault: vaultApi(request),
     async capabilities() {
-      return v2CapabilitiesSchema.parse(await request('v2/capabilities', { timeoutMs: 20_000 }))
+      return v2CapabilitiesSchema.parse(await request('v2/capabilities?waitForModels=0', { timeoutMs: 20_000 }))
     },
     async desktopTicket(mode: DesktopMode, deviceId: string) {
       return wsTicketSchema.parse(await request('desktop/ticket', { method: 'POST', body: { mode, deviceId } }))
@@ -50,11 +50,11 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     async reminders() {
       return readList(await request('reminders'), 'reminders', cronJobSchema)
     },
-    async attachment(path: string, signal?: AbortSignal) {
-      const prefix = ['/api/attachments/', '/api/workspace/files/'].find((prefix) => path.startsWith(prefix))
+    async attachment(path: string, signal?: AbortSignal, preview = false) {
+      const prefix = ['/api/attachments/', '/api/workspace/files/', '/api/reports/'].find((prefix) => path.startsWith(prefix))
       const name = prefix && decodeURIComponent(path.slice(prefix.length))
       if (!prefix || !name || name === '.' || name === '..' || /[/\\]/u.test(name)) throw new Error('附件地址无效')
-      return transport(prefix.slice(5) + encodeURIComponent(name), { signal }, (response) => response.blob())
+      return transport(prefix.slice(5) + encodeURIComponent(name) + (preview ? '?preview=1' : ''), { signal }, (response) => response.blob())
     },
     async upload(file: File, signal: AbortSignal) {
       return transport('attachments', { method: 'POST', file, signal },

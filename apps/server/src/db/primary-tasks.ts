@@ -6,6 +6,10 @@ import { bindAttachments } from './attachments.ts'
 import { freezeHistory } from './context-history.ts'
 import { recordWorkerHandoff, settleContextEntry } from './context-archive.ts'
 import { transaction } from './database.ts'
+import { reconcileModelFeedback } from './model-arm-stats.ts'
+import type { ModelExecution } from './model-arm-stats.ts'
+import { freezeModelRouting, modelRoutingInput } from './model-routing-input.ts'
+import type { RoutingInput } from './model-routing-input.ts'
 import { insertOutbox } from './outbox.ts'
 import { cancelPendingForTurn } from './permissions.ts'
 import { turnV2From } from './rows.ts'
@@ -98,7 +102,7 @@ export function saveTaskUsage(db: DatabaseSync, task: TurnV2, usage: Record<stri
     .run(JSON.stringify(usage), task.id, task.generation)
 }
 
-export function recordTaskConfig(db: DatabaseSync, task: TurnV2, config: SessionConfig) {
+export function recordTaskConfig(db: DatabaseSync, task: TurnV2, config: SessionConfig & { execution: ModelExecution }) {
   db.prepare("UPDATE turns SET provider_config = ? WHERE id = ? AND generation = ? AND execution_status = 'running'")
     .run(JSON.stringify(config), task.id, task.generation)
 }
@@ -107,6 +111,7 @@ export function readTurnInput(db: DatabaseSync, turnId: string) {
   const row = db.prepare('SELECT * FROM turn_inputs WHERE turn_id = ?').get(turnId)
   if (typeof row?.instruction !== 'string' || typeof row.attachment_ids !== 'string') throw new Error('任务缺少输入')
   return {
+    routing: modelRoutingInput(row),
     instruction: row.instruction, attachmentIds: attachmentIdsSchema.parse(JSON.parse(row.attachment_ids)),
     desktop: row.desktop === 1, allowDesktop: row.allow_desktop === 1, allowWorkbenchTools: row.allow_workbench_tools === 1,
   }
@@ -119,17 +124,21 @@ type TurnInput = {
   allowDesktop?: boolean
   allowWorkbenchTools?: boolean
   replyToMessageId?: string
+  routing?: RoutingInput
 }
 
 export function storeTurnInput(db: DatabaseSync, task: TurnV2, input: TurnInput) {
   const context = task.parentTurnId
     ? db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(task.parentTurnId)?.context ?? null
     : JSON.stringify(freezeHistory(db, task, input.replyToMessageId))
+  const routing = input.routing ?? freezeModelRouting(db)
   db.prepare(`
-    INSERT INTO turn_inputs (turn_id, instruction, attachment_ids, desktop, context, allow_workbench_tools, allow_desktop)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO turn_inputs (turn_id, instruction, attachment_ids, desktop, context, allow_workbench_tools, allow_desktop,
+      routing_mode, pinned_model, pinned_thought_level, task_bucket, complexity_score)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(task.id, input.instruction, JSON.stringify(input.attachmentIds), Number(input.desktop ?? false), context,
-    Number(input.allowWorkbenchTools ?? false), Number(input.allowDesktop ?? false))
+    Number(input.allowWorkbenchTools ?? false), Number(input.allowDesktop ?? false), routing.routingMode, routing.pinnedModel,
+    routing.pinnedThoughtLevel, routing.taskBucket ?? null, routing.complexityScore ?? null)
 }
 
 export function appendOpening(db: DatabaseSync, turn: TurnV2, text: string, now: number, segment = 0) {
@@ -178,6 +187,9 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
       kind: 'done', sessionId: task.sessionId, dedupeKey: task.id, payload: { messageId: message.id }, now,
     })
   }
+  if (status === 'completed') {
+    reconcileModelFeedback(db, task.id, reply?.text.trim() || reply?.attachments.length ? 'completed' : 'failed', now)
+  } else if (status === 'failed') reconcileModelFeedback(db, task.id, 'failed', now)
   if (task.source === 'worker') recordWorkerHandoff(db, task.id, now, reply?.reportExtract)
   if (!deferArchive) settleContextEntry(db, task.sessionId, task.userMessageId, now)
   touchSession(db, task.sessionId, now)

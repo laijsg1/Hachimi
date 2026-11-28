@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { schemaVersion } from './migration-router.ts'
+import { schemaVersion } from './migration-model-routing.ts'
 import { migrate } from './migrations.ts'
 
 export function openDatabase(path: string) {

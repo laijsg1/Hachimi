@@ -6,7 +6,9 @@ import { agyUsageTierSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import { createSessionUpdateQueue, decodeSessionUpdate, isRecord } from './session-updates.ts'
 import type { AcpSessionUpdate } from './session-updates.ts'
-import { configOption, extractSessionConfig } from './session-config.ts'
+import { configOption, extractSessionConfig, sessionOffer } from './session-config.ts'
+
+import type { SessionRouter } from './session-config.ts'
 
 const sessionTier = z.object({ antigravity: z.object({ tier: agyUsageTierSchema.strip() }) })
 
@@ -20,7 +22,10 @@ type AcpHandlers = {
   onPermission: (request: acp.RequestPermissionRequest, signal: AbortSignal) => Promise<acp.RequestPermissionOutcome>
 }
 
-type AcpSessionOptions = { mcpServers?: readonly acp.McpServer[]; model?: string; thoughtLevel?: string; requireMode?: boolean; signal?: AbortSignal }
+type AcpSessionOptions = {
+  mcpServers?: readonly acp.McpServer[]; model?: string; thoughtLevel?: string; requireMode?: boolean; signal?: AbortSignal
+  routeModel?: SessionRouter; providerVersion?: string | null
+}
 
 function acpInput(stdout: Readable) {
   const iterator = stdout[Symbol.asyncIterator]()
@@ -117,7 +122,7 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
     logout() {
       return connection.agent.request(acp.methods.agent.logout, {})
     },
-    async newSession(cwd: string, { mcpServers = [], model, thoughtLevel, requireMode, signal }: AcpSessionOptions = {}) {
+    async newSession(cwd: string, { mcpServers = [], model, thoughtLevel, requireMode, signal, routeModel, providerVersion = null }: AcpSessionOptions = {}) {
       const boundary = signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000)
       const response = await connection.agent.request(acp.methods.agent.session.new, { cwd, mcpServers: [...mcpServers] }, { cancellationSignal: boundary, stopWaitingOnCancel: true })
       const { sessionId, modes } = response
@@ -137,21 +142,44 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
         }
         if (modeId !== 'accept-edits') throw new Error('ACP accept-edits mode was not confirmed')
       }
-      for (const [category, value] of [['model', model], ['thought_level', thoughtLevel]] as const) {
+      const initial = sessionOffer(configOptions)
+      async function setOption(category: string, value: string) {
         const option = configOption(configOptions, category)
-        if (!value || value === option?.currentValue) continue
-        if (!option?.options.some((entry) => entry.value === value)) {
-          if (category === 'thought_level') continue
-          throw new Error('ACP ' + category + ' unavailable')
-        }
+        if (value === option?.currentValue) return true
+        if (!option?.options.some((entry) => entry.value === value)) return false
         const update = await connection.agent.request(acp.methods.agent.session.setConfigOption, {
           sessionId, configId: option.configId, value,
         }, { cancellationSignal: boundary, stopWaitingOnCancel: true })
         configOptions = update.configOptions
-        if (configOption(configOptions, category)?.currentValue !== value) throw new Error('ACP ' + category + ' unavailable')
+        return configOption(configOptions, category)?.currentValue === value
       }
-      const { model: modelId, modelConfig, thoughtLevelConfig } = extractSessionConfig(configOptions)
-      return { sessionId, modeId, modelId: modelId ?? undefined, modelConfig, thoughtLevelConfig }
+      if (routeModel) {
+        async function select(category: string, value: string) {
+          try {
+            return await setOption(category, value)
+          } catch (error) {
+            if (!(error instanceof acp.RequestError) || error.code !== -32602) throw error
+            return false
+          }
+        }
+        await routeModel({
+          providerVersion, initial,
+          async selectModel(modelId) {
+            if (await select('model', modelId)) return sessionOffer(configOptions)
+          },
+          async confirmArm({ modelId, thoughtLevel: level }) {
+            if (!await select('model', modelId) || (level && !await select('thought_level', level))) return false
+            const actual = sessionOffer(configOptions)
+            return actual.model === modelId && (actual.thoughtLevel ?? '') === level
+          },
+        })
+      } else {
+        if (model && !await setOption('model', model)) throw new Error('ACP model unavailable')
+        if (thoughtLevel && configOption(configOptions, 'thought_level')?.options.some(({ value }) => value === thoughtLevel)
+          && !await setOption('thought_level', thoughtLevel)) throw new Error('ACP thought_level unavailable')
+      }
+      const negotiated = sessionOffer(configOptions)
+      return { sessionId, modeId, modelId: negotiated.model ?? undefined, ...negotiated, initial }
     },
     async prompt(sessionId: string, prompt: acp.ContentBlock[]) {
       try {

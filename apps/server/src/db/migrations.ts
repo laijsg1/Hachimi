@@ -5,7 +5,8 @@ import { contextSchema } from './migration-context.ts'
 import { memoryItemsSchema } from './migration-memory-items.ts'
 import { pairingSchema } from './migration-pairing.ts'
 import { routinesSchema } from './migration-routines.ts'
-import { routerSchema, schemaVersion } from './migration-router.ts'
+import { routerSchema } from './migration-router.ts'
+import { modelRoutingSchema, schemaVersion } from './migration-model-routing.ts'
 import { vaultSchema } from './migration-vault.ts'
 import { workbenchSchema } from './migration-workbench.ts'
 
@@ -23,7 +24,8 @@ export function migrate(db: DatabaseSync) {
   if (version <= 7) pairingSchema(db)
   if (version <= 8) contextSchema(db)
   if (version <= 9) memoryItemsSchema(db)
-  routerSchema(db)
+  if (version <= 10) routerSchema(db)
+  modelRoutingSchema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

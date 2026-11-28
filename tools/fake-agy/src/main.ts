@@ -17,7 +17,7 @@ const newSessionParams = z.object({ cwd: z.string().min(1), mcpServers: z.array(
 const sessionParams = z.object({ sessionId: z.string() })
 const modeIds = ['default', 'accept-edits', 'plan'] as const
 const modeParams = sessionParams.extend({ modeId: z.enum(modeIds) })
-const modelIds = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'claude-sonnet-4-6'] as const
+const modelIds = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'claude-sonnet-4-6', 'gemini-4-neon', 'gemini-4-carbon'] as const
 const thoughtLevels = ['low', 'medium', 'high'] as const
 const modelParams = z.discriminatedUnion('configId', [
   sessionParams.extend({ configId: z.literal('model'), value: z.enum(modelIds) }),
@@ -74,7 +74,7 @@ if (login) {
 }
 
 const scenario = await readScenario(process.env.FAKE_AGY_SCENARIO)
-type Session = { mode: typeof modeIds[number]; model: typeof modelIds[number]; thoughtLevel: typeof thoughtLevels[number]; cwd: string; mcp: Awaited<ReturnType<typeof mountMcp>> }
+type Session = { configGate?: string; mode: typeof modeIds[number]; model: typeof modelIds[number]; thoughtLevel: typeof thoughtLevels[number]; cwd: string; mcp: Awaited<ReturnType<typeof mountMcp>> }
 const sessions = new Map<string, Session>()
 const active = new Map<string, { controller: AbortController; stuckCancel: boolean }>()
 const pending = new Map<RpcId, (result: unknown) => void>()
@@ -84,10 +84,13 @@ let nextPermission = 0
 function configOptions(session: Session) {
   return [
     { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: session.model,
-      options: modelIds.map((value) => ({ value, name: value })) },
+      options: modelIds.map((value) => ({ value, name: value,
+        ...(value === 'gemini-4-carbon' && { _meta: { 'hachimi/model-capabilities': { multimodal: false, desktop: false } } }),
+      })) },
     ...(session.model === 'claude-sonnet-4-6' ? [] : [{
       id: 'thinking-mode', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: session.thoughtLevel,
-      options: thoughtLevels.map((value) => ({ value, name: value })),
+      options: thoughtLevels.filter((value) => session.model !== 'gemini-4-neon' || value !== 'high')
+        .map((value) => ({ value, name: value })),
     }]),
     { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: session.mode,
       options: modeIds.map((value) => ({ value, name: value })) },
@@ -132,7 +135,7 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
   try {
     const { blocks, text, channel } = parsePrompt(content)
     const execution = scenario.variants.find((variant) => (!variant.channel || variant.channel === channel)
-      && (!variant.startsWith || text.startsWith(variant.startsWith))) ?? scenario
+      && (!variant.model || variant.model === session.model) && (!variant.startsWith || text.startsWith(variant.startsWith))) ?? scenario
     active.set(sessionId, { controller, stuckCancel: execution.stuckCancel })
     await dumpPrompt(process.env.FAKE_AGY_DUMP, blocks, sessionId, session.cwd)
     if (scenario.usage) update({ sessionUpdate: 'usage_update', used: 12, size: 1000, usage: { inputTokens: 10, outputTokens: 2 } })
@@ -285,7 +288,7 @@ for await (const message of incoming()) {
       sendError(id, -32000, 'MCP session setup failed')
       continue
     }
-    const session: Session = { mode: 'default', model: 'gemini-4-hydrogen', thoughtLevel: 'medium', cwd: parsed.data.cwd, mcp }
+    const session: Session = { mode: 'default', model: 'gemini-4-hydrogen', thoughtLevel: 'medium', cwd: parsed.data.cwd, mcp, configGate: scenario.configGates[sessions.size] }
     sessions.set(sessionId, session)
     send({ id, result: {
       sessionId,
@@ -320,15 +323,27 @@ for await (const message of incoming()) {
       sendError(id, -32602, 'Unknown session or model')
       continue
     }
-    if (parsed.data.configId === 'thinking-mode' && session.model === 'claude-sonnet-4-6') {
+    if (parsed.data.configId === 'thinking-mode' && (session.model === 'claude-sonnet-4-6'
+      || (session.model === 'gemini-4-neon' && parsed.data.value === 'high'))) {
       sendError(id, -32602, 'Thought level unavailable')
       continue
     }
-    if (scenario.acceptConfigOption) {
-      if (parsed.data.configId === 'model') session.model = parsed.data.value
-      else session.thoughtLevel = parsed.data.value
+    const requested = parsed.data
+    function apply(target: Session) {
+      if (scenario.acceptConfigOption) {
+        if (requested.configId === 'model') {
+          target.model = requested.value
+          if (target.model === 'gemini-4-neon' && target.thoughtLevel === 'high') target.thoughtLevel = 'medium'
+        } else target.thoughtLevel = requested.value
+      }
+      send({ id, result: { configOptions: configOptions(target) } })
     }
-    send({ id, result: { configOptions: configOptions(session) } })
+    const gate = session.configGate
+    session.configGate = undefined
+    if (gate) {
+      void waitAtGate(process.env.FAKE_AGY_GATE_DIR, gate, AbortSignal.timeout(10_000))
+        .then(() => apply(session), () => sendError(id, -32603, 'Config gate failed'))
+    } else apply(session)
     continue
   }
 

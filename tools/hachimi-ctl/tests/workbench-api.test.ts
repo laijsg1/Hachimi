@@ -262,9 +262,13 @@ it('persists model, thought-level and usage negotiated from actual ACP replies a
   const second = await fixture.send('new', 'after configuration')
   await expect.poll(async () => (await fixture.workerFor(second.turn.id)).executionStatus, poll).toBe('completed')
   expect(await state()).toMatchObject({
-    modelConfig: { currentValue: 'gemini-3.8-flash' }, thoughtLevelConfig: { currentValue: 'high' },
+    routingMode: 'pinned', model: 'gemini-3.8-flash', thoughtLevel: 'high',
+    modelConfig: { currentValue: 'gemini-4-hydrogen' },
   })
   using db = openDatabase(fixture.isolation.database)
+  const worker = await fixture.workerFor(second.turn.id)
+  expect(JSON.parse(String(db.prepare('SELECT provider_config FROM turns WHERE id = ?').get(worker.id)?.provider_config)))
+    .toMatchObject({ model: 'gemini-3.8-flash', thoughtLevel: 'high', routingMode: 'pinned' })
   expect(db.prepare("SELECT count(*) AS count FROM turns WHERE source = 'worker' AND json_extract(usage, '$.used') = 12").get()?.count).toBe(2)
 }, 15000)
 
@@ -301,6 +305,6 @@ it('fails the turn when the provider does not apply a requested configuration va
   await expect.poll(async () => (await fixture.workerFor(second.turn.id)).executionStatus, poll).toBe('failed')
   expect(await fixture.prompts()).toHaveLength(1)
   expect(await (await fixture.api('primary/config')).json()).toMatchObject({
-    thoughtLevelConfig: { currentValue: 'medium' },
+    routingMode: 'pinned', thoughtLevel: 'high', thoughtLevelConfig: { currentValue: 'medium' },
   })
 }, 15000)

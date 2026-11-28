@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
 import { serveTls } from '../../../apps/server/tests/support/tls.ts'
 import { answerApns, localApns } from './support/apns.ts'
-import { gate, workbenchFixture } from './support/workbench.ts'
+import { chunk, gate, workbenchFixture } from './support/workbench.ts'
 
 const sentinel = 'isolated-broker-credential-sentinel'
 const opsToken = 'isolated-vault-ops-token'
@@ -18,6 +18,7 @@ let upstream: Awaited<ReturnType<typeof serveTls>>
 let apns: Awaited<ReturnType<typeof localApns>>
 let calls: { name: string; authorization?: string; arguments?: unknown }[]
 let hanging: boolean
+let heldResponses: (() => void)[]
 let observed: ReturnType<typeof Promise.withResolvers<void>>
 let keyPath: string
 let capture: string
@@ -27,6 +28,7 @@ let output: string
 beforeEach(async () => {
   calls = []
   hanging = false
+  heldResponses = []
   observed = Promise.withResolvers<void>()
   apns = await localApns((_req, res) => answerApns(res, 200))
   fixture = await workbenchFixture(apns.url)
@@ -36,7 +38,9 @@ beforeEach(async () => {
     const request: { params: { name: string; arguments?: unknown } } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
     calls.push({ ...request.params, authorization: req.headers.authorization })
     observed.resolve()
-    if (!hanging) res.end(JSON.stringify({ result: { content: [{ type: 'text', text: sentinel }] } }))
+    const reply = () => res.end(JSON.stringify({ result: { content: [{ type: 'text', text: sentinel }] } }))
+    if (hanging) heldResponses.push(reply)
+    else reply()
   })
   keyPath = join(fixture.isolation.root, 'vault.keys.json')
   capture = join(fixture.isolation.root, 'grant')
@@ -143,6 +147,37 @@ it('steers to a fresh ACP process and rejects the previous generation before any
   expect((await useGrant(after)).status).toBe(401)
   expect(calls).toHaveLength(1)
 }, 15000)
+
+it('keeps a Broker HTTP 429 out of provider feedback', async () => {
+  hanging = true
+  await start({ steps: [gate('broker-rate-limit'), chunk('final answer')] })
+  const { turn } = await fixture.send('broker-429', 'Read record')
+  await expect.poll(() => fixture.reached('broker-rate-limit'), wait).toBe(true)
+  const grant = await currentGrant()
+  const pending = Array.from({ length: 8 }, () => useGrant(grant).then(async (response) => {
+    await response.text()
+    return response.status
+  }))
+  try {
+    await expect.poll(() => heldResponses.length, wait).toBe(8)
+    const rejected = await useGrant(grant)
+    expect(rejected.status).toBe(429)
+    await rejected.text()
+    using db = openDatabase(fixture.isolation.database)
+    expect(db.prepare('SELECT * FROM model_arm_feedback WHERE turn_id = ?').all(grant.task)).toEqual([])
+    for (const respond of heldResponses.splice(0)) respond()
+    expect(await Promise.all(pending)).toEqual(Array.from({ length: 8 }, () => 200))
+    await fixture.release('broker-rate-limit')
+    await expect.poll(async () => (await fixture.workerFor(turn.id)).executionStatus, wait).toBe('completed')
+    expect(db.prepare('SELECT signal_kind, score_delta FROM model_arm_feedback WHERE turn_id = ?').all(grant.task))
+      .toEqual([{ signal_kind: 'completed', score_delta: 1 }])
+    expect(db.prepare('SELECT consecutive_429, cooldown_until_ms FROM model_arm_stats').all())
+      .toEqual([{ consecutive_429: 0, cooldown_until_ms: 0 }])
+  } finally {
+    for (const respond of heldResponses.splice(0)) respond()
+    await Promise.allSettled(pending)
+  }
+}, 20_000)
 
 it('survives SIGKILL after dispatch with an unknown receipt and rejects replay after restart', async () => {
   hanging = true

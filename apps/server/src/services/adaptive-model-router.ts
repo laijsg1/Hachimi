@@ -1,0 +1,68 @@
+import type { TaskBucket } from '@hachimi/protocol'
+import type { openDatabase } from '../db/database.ts'
+import { modelArmStats } from '../db/model-arm-stats.ts'
+import type { ModelArm } from '../db/model-arm-stats.ts'
+
+export type RoutingContext = { taskBucket: TaskBucket; complexityScore: number; multimodal: boolean; desktop: boolean }
+export type CandidateArm = ModelArm & { multimodal?: boolean; desktop?: boolean; quotaPressure?: number }
+
+export function seededRandom(seed: number) {
+  let state = seed >>> 0
+  return () => {
+    state = (Math.imul(1664525, state) + 1013904223) >>> 0
+    return (state + 0.5) / 4294967296
+  }
+}
+
+function gammaSample(shape: number, random: () => number): number {
+  const uniform = () => Math.max(Number.EPSILON, random())
+  if (shape < 1) return gammaSample(shape + 1, random) * uniform() ** (1 / shape)
+  const d = shape - 1 / 3
+  const c = 1 / Math.sqrt(9 * d)
+  for (;;) {
+    const normal = Math.sqrt(-2 * Math.log(uniform())) * Math.cos(2 * Math.PI * uniform())
+    const root = 1 + c * normal
+    if (root <= 0) continue
+    const v = root ** 3
+    const u = uniform()
+    if (u < 1 - 0.0331 * normal ** 4 || Math.log(u) < 0.5 * normal ** 2 + d * (1 - v + Math.log(v))) return d * v
+  }
+}
+
+export function supportsTask(arm: Pick<CandidateArm, 'multimodal' | 'desktop'>, context: RoutingContext) {
+  return !(context.multimodal && arm.multimodal === false) && !(context.desktop && arm.desktop === false)
+}
+
+export class AdaptiveModelRouter {
+  private readonly db: ReturnType<typeof openDatabase>
+  private readonly random: () => number
+
+  constructor(db: ReturnType<typeof openDatabase>, random: () => number = Math.random) {
+    this.db = db
+    this.random = random
+  }
+
+  choose(candidates: CandidateArm[], context: RoutingContext, now = Date.now()) {
+    const ranked = candidates.filter((arm) => supportsTask(arm, context) && (arm.quotaPressure ?? 0) < 1)
+      .map((arm) => ({ arm, stats: modelArmStats(this.db, { ...arm, taskBucket: context.taskBucket }) }))
+    const available = ranked.filter(({ stats }) => stats.cooldown_until_ms <= now)
+    if (!available.length) {
+      return ranked.reduce<typeof ranked[number] | undefined>((soonest, entry) =>
+        !soonest || entry.stats.cooldown_until_ms < soonest.stats.cooldown_until_ms ? entry : soonest, undefined)?.arm
+    }
+    const c = Math.max(0, Math.min(1, context.complexityScore))
+    let best: CandidateArm | undefined
+    let bestUtility = -Infinity
+    for (const { arm, stats } of available) {
+      const a = gammaSample(stats.alpha, this.random)
+      const b = gammaSample(stats.beta, this.random)
+      const utility = (0.55 + 1.45 * c) * a / (a + b) - (1.15 - c) * Math.min(1, stats.latency_ema_ms / 60_000)
+        - (0.65 - 0.3 * c) * (arm.quotaPressure ?? 0)
+      if (utility > bestUtility) {
+        best = arm
+        bestUtility = utility
+      }
+    }
+    return best
+  }
+}
