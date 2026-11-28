@@ -5,11 +5,14 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
-  memoryStateSchema, primaryBootstrapSchema, primaryMessageResponseSchema, primaryTasksResponseSchema,
+  primaryBootstrapSchema, primaryMessageResponseSchema, primaryTasksResponseSchema,
   sessionConfigSchema, uploadedAttachmentSchema, v2CapabilitiesSchema,
 } from '@hachimi/protocol'
 import type { Attachment } from '@hachimi/protocol'
 import { agyAcpArgs } from '@hachimi/server/acp/process-launcher'
+import { openDatabase, transaction } from '../../../apps/server/src/db/database.ts'
+import { memoryRevision } from '../../../apps/server/src/db/memory-items.ts'
+import { saveState } from '../../../apps/server/src/db/runtime-state.ts'
 import { createRestHandler } from '../../../apps/server/src/http/rest.ts'
 import { createGateway } from '../../../apps/server/src/services/gateway.ts'
 import { readReport } from '../../../apps/server/src/workspace/reports.ts'
@@ -32,8 +35,9 @@ export async function smokeWorkbench(directory: string, executable: string, dead
     currentKeyId: 'smoke', keys: { smoke: randomBytes(32).toString('base64') },
   }), { mode: 0o600 })
   let webCompleted = false
+  const path = join(directory, 'gateway.sqlite')
   const gateway = await createGateway({
-    path: join(directory, 'gateway.sqlite'), token, vaultKeysPath,
+    path, token, vaultKeysPath,
     launch: { executable, args: agyAcpArgs, cwd: workspace },
     localMode: true, localWorker: true, localAgyHome, attachmentsVerified: true, workerSlots: 2,
   })
@@ -93,24 +97,30 @@ export async function smokeWorkbench(directory: string, executable: string, dead
       return file
     }
 
-    const readMemory = async () => memoryStateSchema.parse(await json('/api/memory?format=items'))
     const post = async (text: string, attachmentIds: string[] = []) =>
       primaryMessageResponseSchema.parse(await json('/api/primary/messages', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ localId: randomUUID(), text, attachmentIds }),
       }))
 
-    async function saveRule(version: string) {
-      const { revision } = await readMemory()
-      const content = rule(version)
-      await post('记住' + content)
-      for (;;) {
-        const memory = await readMemory()
-        if (memory.revision > revision && memory.items.some(({ factKey, content: text }) => factKey === '周报发布行' && text === content)) {
-          return memory.revision
-        }
-        await delay(250, undefined, { signal: deadline })
-      }
+    function saveRule(version: string) {
+      using db = openDatabase(path)
+      return transaction(db, () => {
+        const revision = memoryRevision(db) + 1
+        const now = Date.now()
+        const id = randomUUID()
+        const previous = db.prepare(`
+          UPDATE memory_items SET status = 'superseded', retired_revision = ?, updated_at_ms = ?
+          WHERE category = 'ongoing_fact' AND fact_key = 'release-line' AND status = 'active' RETURNING id
+        `).get(revision, now)
+        db.prepare(`
+          INSERT INTO memory_items (id, category, fact_key, content, status, created_revision, created_at_ms, updated_at_ms)
+          VALUES (?, 'ongoing_fact', 'release-line', ?, 'active', ?, ?, ?)
+        `).run(id, rule(version), revision, now, now)
+        if (typeof previous?.id === 'string') db.prepare('UPDATE memory_items SET superseded_by_id = ? WHERE id = ?').run(id, previous.id)
+        saveState(db, 'memory_revision', String(revision))
+        return revision
+      })
     }
 
     async function makeReport(text: string, revision: number, attachmentIds: string[] = []) {
@@ -147,8 +157,11 @@ export async function smokeWorkbench(directory: string, executable: string, dead
       upload('swatch.png', png, 'image/png'),
       upload('报价 北京.txt', Buffer.from(attachmentText + '\n'), 'text/plain'),
     ])
-    const firstRevision = await saveRule(versions[0])
+    const firstRevision = saveRule(versions[0])
     if (model) {
+      if (!sessionConfigSchema.parse(await json('/api/primary/config')).modelConfig) {
+        await post('Hachimi Gateway model warm-up. Reply with ready.')
+      }
       while (!sessionConfigSchema.parse(await json('/api/primary/config')).modelConfig) {
         await delay(250, undefined, { signal: deadline })
       }
@@ -170,7 +183,7 @@ export async function smokeWorkbench(directory: string, executable: string, dead
     const second = await makeReport([
       'Hachimi Gateway smoke follow-up. Use write_file to save a new 周报.md in the current working directory.',
       'Write only the current release line from the saved memory and reply with the report link in the workbench path format.',
-    ].join('\n'), await saveRule(versions[1]))
+    ].join('\n'), saveRule(versions[1]))
     if (!second.content.includes(versions[1]) || second.content.includes(versions[0]) || first.report.url === second.report.url) {
       throw new Error('Workbench smoke report versions did not match')
     }

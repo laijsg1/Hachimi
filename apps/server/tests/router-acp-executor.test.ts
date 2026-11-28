@@ -259,3 +259,62 @@ it('validates Router append metadata at every nesting level', async () => {
     grant.revoke()
   }, { systemPromptAppend: append })
 })
+
+it.each([
+  [{ routerModelMenu: ['gemini-4-hydrogen'] }, 'gemini-4-hydrogen', 'low', ['model_not_offered', 'effort_not_offered']],
+  [{ routerNeonMedium: false }, 'gemini-4-neon', 'low', ['effort_not_offered']],
+])('negotiates offered fallbacks on the zero-tool lane (%j)', async (spec, model, thoughtLevel, fallback) => {
+  const offers: unknown[] = []
+  const timings: unknown[] = []
+  await usingRouter({ ...spec, steps: [] }, async (f) => {
+    const channel = new ModelTierChannel(f.router)
+    expect(await channel.infer('neon', 'fall back', new AbortController().signal)).toBe('')
+    expect(offers).toEqual([{ model, thoughtLevel, fallback }])
+    expect(timings).toEqual([{ tier: 'neon', mode: 'zero_tool', sessionSetupMs: expect.any(Number), promptMs: expect.any(Number) }])
+    expect(await f.wire()).toContain('session/prompt')
+  }, {
+    onTiming: (timing) => timings.push(timing),
+    onNegotiated: ({ model, thoughtLevel, fallback }) => offers.push({ model, thoughtLevel, fallback }),
+  })
+})
+
+it.each([{ acceptConfigOption: false }, { routerHideConfig: true }])(
+  'keeps zero-tool inference pending without a confirmed model arm (%j)', async (spec) => {
+    await usingRouter({ ...spec, steps: [] }, async (f) => {
+      const channel = new ModelTierChannel(f.router)
+      expect(await channel.infer('neon', 'no confirmed model', new AbortController().signal)).toBeUndefined()
+      expect(await f.wire()).not.toContain('session/prompt')
+      expect(f.budget.routerResidentBytes).toBe(0)
+    })
+  })
+
+it('cancels timed-out background inference and ignores late text from its session', async () => {
+  const late = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'stale' } }
+  await usingRouter({ steps: [], variants: [
+    { startsWith: 'deadline', steps: [{ type: 'gate', name: 'deadline' }] },
+    { startsWith: 'fresh', steps: [{ type: 'previous_update', update: late },
+      { type: 'update', update: { ...late, content: { type: 'text', text: 'fresh' } } }] },
+  ] }, async (f) => {
+    const channel = new ModelTierChannel(f.router)
+    const signal = new AbortController().signal
+    const received = await channel.infer('hydrogen', 'warm', signal)
+    expect(received).toBe('')
+    expect(await channel.execute({ mode: 'zero_tool', tier: 'hydrogen', signal,
+      blocks: [{ type: 'text', text: 'deadline' }], text: () => { throw new Error('Unexpected text') },
+    }, 'background', 500)).toBe('cancelled')
+    expect(await f.wire()).toContain('session/cancel')
+    expect(await channel.infer('neon', 'fresh', signal)).toBe('fresh')
+    expect(f.launches).toBe(1)
+  })
+})
+
+it('rejects a permission request from a zero-tool session before any text can be used', async () => {
+  const offers = [{ kind: 'allow_once', optionId: 'once', name: 'Once' }]
+  await usingRouter({ steps: [{ type: 'permission', toolCall: { toolCallId: '1', name: 'mcp_hachimi_coord_list_workers' },
+    options: offers, expect: { outcome: 'cancelled' } }] }, async (f) => {
+    const channel = new ModelTierChannel(f.router)
+    expect(await channel.infer('neon', 'forbidden permission', new AbortController().signal)).toBeUndefined()
+    expect(await f.wire()).toMatch(/direction":"in.*outcome.*cancelled/u)
+    expect(f.budget.routerResidentBytes).toBe(0)
+  })
+})

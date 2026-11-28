@@ -11,6 +11,7 @@ import { authSimulation, fakeAuthenticate, fakeAuthMethods, isSignedIn, runFakeL
 import { fakeTier, runFakeUsage } from './usage.ts'
 import { requireProfile } from './profile.ts'
 import { coordCall, intentReply, readIntentPrompt } from './router-scenario.ts'
+import { memoryReply, readMemoryPrompt } from './memory-scenario.ts'
 import type { RpcId } from './wire.ts'
 
 const initializeParams = z.object({ protocolVersion: z.literal(1) })
@@ -128,15 +129,20 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
   try {
     const { blocks, text: rawText, channel: role } = parsePrompt(content)
     const intent = session.zeroTool ? readIntentPrompt(rawText) : undefined
-    const channel = intent ? 'intent' : role
-    const text = intent?.originUserText ?? rawText
+    const memory = session.zeroTool ? readMemoryPrompt(rawText) : undefined
+    const channel = memory?.channel ?? (intent ? 'intent' : role)
+    const text = memory?.userText ?? intent?.originUserText ?? rawText
     const execution = scenario.variants.find((variant) => (!variant.channel || variant.channel === channel)
+      && (!variant.activeMemoryKey || (memory?.channel === 'memory_extract'
+        && memory.activeItems.some(({ factKey }) => factKey === variant.activeMemoryKey)))
       && (!variant.model || variant.model === session.model) && (!variant.startsWith || text.startsWith(variant.startsWith))) ?? scenario
     active.set(sessionId, { controller, stuckCancel: execution.stuckCancel })
     const dump = process.env.FAKE_AGY_DUMP
-    await dumpPrompt(intent && dump ? dump + '.intent' : dump, blocks, sessionId, session.cwd)
-    if (intent && execution === scenario) {
-      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(intentReply(intent)) } })
+    const dumpSuffix = memory ? '.memory' : intent ? '.intent' : ''
+    await dumpPrompt(dump ? dump + dumpSuffix : undefined, blocks, sessionId, session.cwd)
+    if ((intent || memory) && execution === scenario) {
+      const reply = memory ? memoryReply(memory) : intentReply(intent)
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(reply) } })
       send({ id, result: { stopReason: 'end_turn' } })
       return
     }
@@ -146,6 +152,14 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
       phase = step.type
       signal.throwIfAborted()
       if (step.type === 'update') update(step.update)
+      if (step.type === 'previous_update') {
+        const previous = [...sessions.keys()].filter((key) => key !== sessionId).at(-1)
+        if (previous) send({ method: 'session/update', params: { sessionId: previous, update: step.update } })
+      }
+      if (step.type === 'memory_reply') {
+        if (!memory || blocks.length !== 1) throw new Error('Expected one memory input block')
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(memoryReply(memory, step)) } })
+      }
       if (step.type === 'router_tool') update({ sessionUpdate: 'hachimi_router_tool', name: step.name, callId: step.callId, input: step.input })
       if (step.type === 'intent_tool' || step.type === 'coord_call') {
         const match = step.type === 'intent_tool' ? /^\/(stop|steer)\s+(\S+)\s+(\d+)(?:\s+([\s\S]+))?$/u.exec(text) : undefined
@@ -305,7 +319,7 @@ for await (const message of incoming()) {
     send({ id, result: {
       sessionId,
       ...(scenario.sessionMode !== 'unconfirmed' && { modes: { currentModeId: session.mode, availableModes: modeIds.map((mode) => ({ id: mode, name: mode })) } }),
-      configOptions: configOptions(session),
+      ...(!(routerAgent && scenario.routerHideConfig) && { configOptions: configOptions(session) }),
       _meta: { antigravity: { tier: fakeTier }, ...(parsed.data.mcpServers.length && { 'hachimi/mcp': mcp.report }) },
     } })
     continue

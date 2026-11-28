@@ -74,7 +74,7 @@ it('migrates v10 to v11 without changing memory history or pending distillation,
       const h = fixture(db)
       initializeMemory(db, { memory: 'first revision' }, 1)
       h.admit('记住 already saved')
-      drainMemory(db, 20)
+      drainMemory(db, 20, '记住 already saved', [{ op: 'upsert', category: 'ongoing_fact', factKey: 'saved', content: 'already saved' }])
       memory = readMemory(db)
       expect(memory.items).toContainEqual(expect.objectContaining({ content: 'already saved' }))
       pendingMessageId = h.admit('记住 still pending').message.id

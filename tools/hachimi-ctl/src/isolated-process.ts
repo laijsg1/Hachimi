@@ -47,6 +47,8 @@ export type IsolatedServerOptions = {
   workerSlots?: number
   workerMemoryBytes?: number
   routerEnabled?: boolean
+  memoryInference?: boolean
+  vaultKeysPath?: string
   uploadQuotaBytes?: number
   heartbeat?: false | { intervalMs: number; activeHours?: string; dailyLimit?: number }
   onOutput?: (chunk: string) => void
@@ -105,6 +107,8 @@ export async function startIsolatedServer(
       HACHIMI_MAX_WORKER_SLOTS: options.workerSlots?.toString(),
       HACHIMI_TEST_WORKER_MEMORY_BYTES: options.workerMemoryBytes?.toString(),
       HACHIMI_TEST_UPLOAD_QUOTA_BYTES: options.uploadQuotaBytes?.toString(),
+      HACHIMI_TEST_MEMORY_INFERENCE: options.memoryInference ? '1' : undefined,
+      HACHIMI_VAULT_KEYS_PATH: options.vaultKeysPath,
       HACHIMI_ROUTER_MODEL_COORDINATION: options.routerEnabled?.toString(),
       HACHIMI_TEST_GATE_DIR: options.gateDir,
       HACHIMI_TEST_PERMISSION_TTL_MS: options.permissionLifetimeMs?.toString(),
@@ -138,7 +142,7 @@ export async function startIsolatedServer(
     if (child.exitCode !== null || child.signalCode !== null) return exited
     child.kill(signal)
     const deadline = setTimeout(() => child.kill('SIGKILL'), graceMs).unref()
-    try { await exited }
+    try { return await exited }
     finally { clearTimeout(deadline) }
   }
 

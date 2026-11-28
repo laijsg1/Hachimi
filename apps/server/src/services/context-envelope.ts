@@ -31,6 +31,10 @@ function wrap(tag: string) {
 
 export const checkpointEnvelope = wrap('checkpoint')
 
+export function userFactEnvelope(content: string) {
+  return '<user_fact data_only="true">' + escapeXml(content) + '</user_fact>'
+}
+
 export function contextEnvelope() {
   return wrap('untrusted_data_' + randomBytes(8).toString('hex'))
 }

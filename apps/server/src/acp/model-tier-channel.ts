@@ -14,13 +14,19 @@ type Job = {
 export class ModelTierChannel {
   private readonly executor: RouterAcpExecutor
   private readonly queues: Record<Lane, Job[]> = { foreground: [], background: [] }
+  private readonly backgroundAllowed: () => boolean
   private current?: Job
   private drain?: Promise<void>
   private retirement?: Promise<void>
   private closed = false
 
-  constructor(executor: RouterAcpExecutor) {
+  constructor(executor: RouterAcpExecutor, backgroundAllowed = () => true) {
     this.executor = executor
+    this.backgroundAllowed = backgroundAllowed
+  }
+
+  get coordinating() {
+    return this.current?.round.mode === 'coord' && !this.current.round.signal.aborted
   }
 
   available() {
@@ -30,6 +36,7 @@ export class ModelTierChannel {
   execute(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? 15_000 : 30_000): Promise<Status> {
     if (round.signal.aborted) return Promise.resolve('cancelled')
     if (!this.available() || (lane === 'background' && round.mode !== 'zero_tool')) return Promise.resolve('failed')
+    if (lane === 'background' && !this.backgroundAllowed()) return Promise.resolve('cancelled')
     const controller = new AbortController()
     const signal = AbortSignal.any([round.signal, controller.signal, AbortSignal.timeout(timeoutMs)])
     const result = Promise.withResolvers<Status>()
@@ -58,7 +65,12 @@ export class ModelTierChannel {
 
   private pump() {
     if (this.drain || this.retirement || this.closed) return
-    const job = this.queues.foreground.shift() ?? this.queues.background.shift()
+    const foreground = this.queues.foreground.shift()
+    if (!foreground && this.queues.background.length && !this.backgroundAllowed()) {
+      for (const queued of this.queues.background.splice(0)) queued.settle('cancelled')
+      return
+    }
+    const job = foreground ?? this.queues.background.shift()
     if (!job) return
     this.current = job
     this.drain = this.executor.execute(job.round).then(job.settle, () => job.settle('failed')).finally(() => {

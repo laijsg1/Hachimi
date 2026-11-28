@@ -122,6 +122,9 @@ export function createMemoryBudget(options: {
         routerActive = false
       }
     },
+    backgroundRouterAllowed() {
+      return !exclusive && !routerActive && reserved + (resident ? 0 : routerBytes) <= availableBytes()
+    },
     reserveRouterResident(evict: () => void) {
       if (exclusive || resident || reserved + routerBytes > availableBytes()) return
       const entry = { evict }

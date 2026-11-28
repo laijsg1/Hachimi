@@ -30,6 +30,7 @@ type ActiveRound = RouterRound & { session?: string; tools: Set<string>; failed:
 type ExecutorOptions = {
   model?: string; thought?: string; maxSessions?: number; idleMs?: number; cancelMs?: number
   systemPromptAppend?: string
+  onTiming?: (timing: { tier: ModelTier; mode: RouterRound['mode']; sessionSetupMs: number; promptMs: number }) => void
   onNegotiated?: (offer: SessionOffer & { sessionId: string; modeId: 'default'; tier: ModelTier; fallback: RouterFallback[] }) => void
 }
 type Process = {
@@ -137,8 +138,8 @@ export class RouterAcpExecutor {
       const round = this.round
       const same = round?.session === sessionId
       const type = update.sessionUpdate
+      if (proc.sessions.has(sessionId) && !same) return
       if (round?.mode === 'zero_tool') {
-        if (proc.sessions.has(sessionId) && !same) return
         if (!same || !((type === 'agent_message_chunk' || type === 'agent_thought_chunk')
           && isRecord(update.content) && update.content.type === 'text' && typeof update.content.text === 'string')
           && type !== 'usage_update' && !(type === 'current_mode_update' && update.currentModeId === 'default')) {
@@ -245,6 +246,7 @@ export class RouterAcpExecutor {
       const tier = round.tier ?? 'neon'
       const preferences = routerTierPreferences(tier, round.mode === 'coord' ? this.options : undefined)
       const fallback: RouterFallback[] = []
+      const setupStarted = performance.now()
       const offer = await proc.client.newSession(this.boundary.cwd, {
         signal, requireMode: false, mcpServers: round.mode === 'coord' ? [round.coordination] : [],
         systemPromptAppend: round.mode === 'coord' ? this.systemPromptAppend : zeroToolPrompt, requireSystemPromptAppend: true,
@@ -255,13 +257,19 @@ export class RouterAcpExecutor {
           proc.sessions.add(id)
         },
       })
+      const sessionSetupMs = performance.now() - setupStarted
       if (offer.modeId !== 'default') {
         this.failRound('router_mode_forbidden')
         throw new Error('router_mode_forbidden')
       }
       this.options.onNegotiated?.({ ...offer, modeId: offer.modeId, tier, fallback })
+      if (round.mode === 'zero_tool' && !offer.model) throw new Error('router_model_unreported')
       signal.throwIfAborted()
+      const promptStarted = performance.now()
       status = await this.prompt(proc, round)
+      if (status === 'completed') this.options.onTiming?.({
+        tier, mode: round.mode, sessionSetupMs, promptMs: performance.now() - promptStarted,
+      })
       return status
     } catch {
       return round.signal.aborted || round.failed ? 'cancelled' : 'failed'

@@ -76,12 +76,22 @@ export async function verifiedGatewayRouter(options: RouterPlatform, verified: s
   if (!verified || !/^[a-f0-9]{64}$/u.test(verified)) return
   try {
     const { boundary, coord } = await prepareRouterChannel(options, verified)
+    const reported = new Map<string, string>()
+    const timed = new Set<string>()
     return modelRouter(boundary, coord, budget, {
       ...options, systemPromptAppend: boundary.systemPromptAppend,
+      onTiming({ tier, mode, sessionSetupMs, promptMs }) {
+        const role = tier + '/' + mode
+        if (timed.has(role)) return
+        timed.add(role)
+        process.stderr.write('Router ' + role + ' sessionSetupMs=' + Math.round(sessionSetupMs) + ' promptMs=' + Math.round(promptMs) + '\n')
+      },
       onNegotiated({ fallback, tier, model, thoughtLevel }) {
-        if (!fallback.length) return
         const safeLabel = (label: string | null) => label && /^[a-z0-9._-]{1,80}$/iu.test(label) ? label : 'unreported'
-        process.stderr.write('Router ' + tier + ': ' + safeLabel(model) + '/' + safeLabel(thoughtLevel) + ' (' + fallback.join(', ') + ')\n')
+        const actual = safeLabel(model) + '/' + safeLabel(thoughtLevel) + (fallback.length ? ' (' + fallback.join(', ') + ')' : '')
+        if (reported.get(tier) === actual) return
+        reported.set(tier, actual)
+        process.stderr.write('Router ' + tier + ': ' + actual + '\n')
       },
     })
   } catch {
@@ -92,7 +102,7 @@ export async function verifiedGatewayRouter(options: RouterPlatform, verified: s
 
 function modelRouter(boundary: RouterBoundary, coord: Awaited<ReturnType<typeof createRouterCoordServer>>,
   budget: MemoryBudget, options?: ConstructorParameters<typeof RouterAcpExecutor>[2]) {
-  const channel = new ModelTierChannel(new RouterAcpExecutor(boundary, budget.reserveRouterResident, options))
+  const channel = new ModelTierChannel(new RouterAcpExecutor(boundary, budget.reserveRouterResident, options), budget.backgroundRouterAllowed)
   const model: RouterModel = ({ userText, context, coordination, signal, onDisconnected, text }) => {
     if (!coordination) return Promise.resolve('failed')
     return channel.execute({
@@ -100,7 +110,13 @@ function modelRouter(boundary: RouterBoundary, coord: Awaited<ReturnType<typeof 
       coordination, signal, onDisconnected, text,
     })
   }
-  return { channel, coord, model, verifier: modelIntentVerifier(channel) }
+  const guardedCoord: typeof coord = {
+    ...coord,
+    issue(task, signal, live, tool, disconnected) {
+      return coord.issue(task, signal, () => channel.coordinating && live(), tool, disconnected)
+    },
+  }
+  return { channel, coord: guardedCoord, model, verifier: modelIntentVerifier(channel) }
 }
 
 export async function fixtureGatewayRouter(directory: string, launch: LaunchOptions, budget: MemoryBudget,

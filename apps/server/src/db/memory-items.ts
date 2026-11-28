@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { memoryKeySchema, memoryStateSchema } from '@hachimi/protocol'
 import type { MemoryCategory, MemoryDoc, MemoryItem, MemoryKey } from '@hachimi/protocol'
-import { transaction } from './database.ts'
+import { readTransaction, transaction } from './database.ts'
 import { readState, saveState } from './runtime-state.ts'
 
 const maxActiveItems = 120
@@ -12,11 +12,8 @@ const legacyCategory = { soul: 'response_style', user: 'user_profile', memory: '
 const docKey = { response_style: 'soul', user_profile: 'user', preference: 'user', ongoing_fact: 'memory' } as const
 
 type Fact = Pick<MemoryItem, 'category' | 'factKey' | 'content'>
-export type MemoryOperation = { type: 'remember'; fact: Fact } | { type: 'forget'; target: string; fact: Fact }
-
-export function normalizeMemoryKey(text: string) {
-  return text.normalize('NFKC').replace(/[\s.!?。！？]+$/u, '').trim().replace(/\s+/gu, ' ').toLowerCase()
-}
+export type MemoryOperation = ({ op: 'upsert'; replacesId?: string } & Fact) | { op: 'forget'; targetIds: string[] }
+type PendingMemory = { id: number; source: string; text: string; revision: number; items: MemoryItem[] }
 
 function splitLegacyContent(content: string) {
   if (!content.trim()) return []
@@ -129,59 +126,92 @@ export function enqueueMemoryDistillation(db: DatabaseSync, messageId: string) {
   db.prepare('INSERT INTO memory_distillation (source_user_message_id) VALUES (?) ON CONFLICT DO NOTHING').run(messageId)
 }
 
-function retireMemory(db: DatabaseSync, id: string, revision: number, now: number, status: 'forgotten' | 'superseded') {
-  db.prepare('UPDATE memory_items SET status = ?, retired_revision = ?, updated_at_ms = ? WHERE id = ?').run(status, revision, now, id)
-}
-
-function remember(db: DatabaseSync, items: MemoryItem[], fact: Fact, source: string, revision: number, now: number) {
-  const existing = items.find(({ category, factKey }) => category === fact.category && factKey === fact.factKey)
-  if (existing?.content === fact.content) return false
-  if (existing) retireMemory(db, existing.id, revision, now, 'superseded')
-  else if (items.length >= maxActiveItems) {
-    const oldest = db.prepare(`
-      SELECT id FROM memory_items WHERE status = 'active' AND category = 'ongoing_fact'
-      ORDER BY updated_at_ms, rowid LIMIT 1
+export function readPendingMemory(db: DatabaseSync): PendingMemory | undefined {
+  return readTransaction(db, () => {
+    const row = db.prepare(`
+      SELECT queue.id, queue.source_user_message_id AS source, message.text
+      FROM memory_distillation queue
+      LEFT JOIN messages message ON message.id = queue.source_user_message_id AND message.role = 'user'
+      WHERE queue.processed = 0 ORDER BY queue.id LIMIT 1
     `).get()
-    if (typeof oldest?.id !== 'string') return false
-    retireMemory(db, oldest.id, revision, now, 'forgotten')
-  }
-  const id = randomUUID()
-  db.prepare(`
-    INSERT INTO memory_items (id, category, fact_key, content, status, source_user_message_id, created_revision, created_at_ms, updated_at_ms)
-    VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)
-  `).run(id, fact.category, fact.factKey, fact.content, source, revision, now, now)
-  if (existing) db.prepare('UPDATE memory_items SET superseded_by_id = ? WHERE id = ?').run(id, existing.id)
-  return true
+    if (typeof row?.id !== 'number' || typeof row.source !== 'string') return
+    return { id: row.id, source: row.source, text: typeof row.text === 'string' ? row.text : '',
+      revision: memoryRevision(db), items: activeMemoryItems(db) }
+  })
 }
 
-function forget(db: DatabaseSync, items: MemoryItem[], target: string, fact: Fact, revision: number, now: number) {
-  const matches = new Set(items.filter(({ category, factKey, content }) =>
-    factKey === target || (category === fact.category && factKey === fact.factKey) || normalizeMemoryKey(content) === target))
-  for (const key of memoryKeySchema.options) {
-    const legacy = items.filter(({ id, category }) => category === legacyCategory[key] && id.startsWith('legacy_'))
-    if (legacy.length > 1 && normalizeMemoryKey(legacy.map(({ content }) => content).join('')) === target) {
-      for (const part of legacy) matches.add(part)
+function planMemory(items: MemoryItem[], operations: readonly MemoryOperation[]) {
+  const byId = new Map(items.map((item) => [item.id, item]))
+  const key = ({ category, factKey }: Fact) => category + ':' + factKey
+  const byKey = new Map(items.map((item) => [key(item), item]))
+  const retired = new Map<string, string | null>()
+  const inserted: Array<Fact & { id: string }> = []
+  const keys = new Set<string>()
+  const touched = new Set<string>()
+  for (const operation of operations) {
+    if (operation.op === 'forget') {
+      for (const id of operation.targetIds) {
+        if (!byId.has(id) || touched.has(id)) return
+        touched.add(id)
+        retired.set(id, null)
+      }
+      continue
     }
+    const { category, factKey, content, replacesId } = operation
+    const destination = key(operation)
+    const existing = byKey.get(destination)
+    const previous = replacesId === undefined ? existing : byId.get(replacesId)
+    if (replacesId !== undefined && !previous) return
+    if (keys.has(destination) || (previous && touched.has(previous.id))) return
+    keys.add(destination)
+    if (previous) {
+      touched.add(previous.id)
+      if (key(previous) === destination && previous.content === content) continue
+    }
+    const id = randomUUID()
+    if (previous) retired.set(previous.id, id)
+    inserted.push({ id, category, factKey, content })
   }
-  for (const { id } of matches) retireMemory(db, id, revision, now, 'forgotten')
-  return matches.size > 0
+  for (const fact of inserted) {
+    const existing = byKey.get(key(fact))
+    if (existing && !retired.has(existing.id)) return
+  }
+  const overflow = items.length - retired.size + inserted.length - maxActiveItems
+  if (overflow > 0) {
+    const eligible = items.filter(({ id, category }) => category === 'ongoing_fact' && !touched.has(id))
+      .sort((a, b) => a.updatedAtMs - b.updatedAtMs)
+    if (eligible.length < overflow) return
+    for (const { id } of eligible.slice(0, overflow)) retired.set(id, null)
+  }
+  return { retired, inserted }
 }
 
-export function distillNextMemory(db: DatabaseSync, extract: (text: string) => MemoryOperation | undefined, now: number) {
+export function commitPendingMemory(db: DatabaseSync, snapshot: PendingMemory, operations: readonly MemoryOperation[], now: number) {
   return transaction(db, () => {
-    const pending = db.prepare('SELECT id, source_user_message_id FROM memory_distillation WHERE processed = 0 ORDER BY id LIMIT 1').get()
-    if (typeof pending?.id !== 'number' || typeof pending.source_user_message_id !== 'string') return
-    const source = pending.source_user_message_id
-    const row = db.prepare("SELECT text FROM messages WHERE id = ? AND role = 'user'").get(source)
-    const op = typeof row?.text === 'string' ? extract(row.text) : undefined
-    db.prepare('UPDATE memory_distillation SET processed = 1 WHERE id = ?').run(pending.id)
-    if (!op) return {}
-    const items = activeMemoryItems(db)
-    const next = memoryRevision(db) + 1
-    const changed = op.type === 'remember' ? remember(db, items, op.fact, source, next, now)
-      : forget(db, items, op.target, op.fact, next, now)
-    if (!changed) return {}
+    const pending = db.prepare(`
+      SELECT queue.source_user_message_id AS source, message.text
+      FROM memory_distillation queue
+      LEFT JOIN messages message ON message.id = queue.source_user_message_id AND message.role = 'user'
+      WHERE queue.id = ? AND queue.processed = 0
+    `).get(snapshot.id)
+    if (pending?.source !== snapshot.source) return { status: 'gone' } as const
+    if (memoryRevision(db) !== snapshot.revision || (pending.text ?? '') !== snapshot.text) return { status: 'conflict' } as const
+    const plan = planMemory(snapshot.items, snapshot.text.trim() ? operations : [])
+    if (!plan) return { status: 'invalid' } as const
+    const { retired, inserted } = plan
+    const next = snapshot.revision + 1
+    const retire = db.prepare('UPDATE memory_items SET status = ?, retired_revision = ?, updated_at_ms = ? WHERE id = ?')
+    for (const [id, successor] of retired) retire.run(successor ? 'superseded' : 'forgotten', next, now, id)
+    const insert = db.prepare(`
+      INSERT INTO memory_items (id, category, fact_key, content, status, source_user_message_id, created_revision, created_at_ms, updated_at_ms)
+      VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)
+    `)
+    for (const { id, category, factKey, content } of inserted) insert.run(id, category, factKey, content, snapshot.source, next, now, now)
+    const link = db.prepare('UPDATE memory_items SET superseded_by_id = ? WHERE id = ?')
+    for (const [id, successor] of retired) if (successor) link.run(successor, id)
+    db.prepare('UPDATE memory_distillation SET processed = 1 WHERE id = ?').run(snapshot.id)
+    if (!retired.size && !inserted.length) return { status: 'processed' } as const
     saveState(db, 'memory_revision', String(next))
-    return { memory: readMemory(db) }
+    return { status: 'processed', memory: readMemory(db) } as const
   })
 }

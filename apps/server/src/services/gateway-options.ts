@@ -45,6 +45,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   workerSlots?: number
   isolated?: boolean
   routerEnabled?: boolean
+  memoryInferenceEnabled?: boolean
   routerVerified?: boolean
   routerFingerprint?: string
   routerAcpSocket?: string
@@ -141,6 +142,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     workerSlots: multislotVerified || (isolated && !localWorker) ? slots : 1,
     attachmentsVerified: enabled(env.HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED ?? String(localWorker)),
     routerEnabled, routerCoordinationDisabled, routerVerified,
+    memoryInferenceEnabled: isolated && env.HACHIMI_TEST_MEMORY_INFERENCE === '1',
     routerFingerprint: env.HACHIMI_ROUTER_VERIFIED_FINGERPRINT,
     routerAcpSocket: env.HACHIMI_ROUTER_ACP_SOCKET,
     routerCoordPort: env.HACHIMI_ROUTER_COORD_PORT === undefined ? undefined : Number(env.HACHIMI_ROUTER_COORD_PORT),

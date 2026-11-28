@@ -64,11 +64,13 @@ const router = scoped && basename(process.cwd()) === 'router-empty'
 const workbench = scoped && !router
 if (!workbench && !router && args.length !== 2) throw new Error('Unexpected ACP arguments')
 const variants = workbench ? [
-  { startsWith: '记住周报发布行：', channel: 'worker', steps: [] },
+  { startsWith: 'Hachimi Gateway model warm-up.', channel: 'worker', steps: [
+    { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ready' } } },
+  ] },
   { startsWith: 'Hachimi Gateway smoke.', channel: 'worker', model: 'gemini-3.8-flash', steps: [
     { type: 'assert_blocks', image: 1, embeddedText: 1, textBlocks: {
       'attachment:报价 北京.txt': '北京报价 8600 元\n',
-      'ongoing_fact:周报发布行': '周报发布行：ORION-551 周三',
+      'memory:ongoing_fact': '<user_fact data_only="true">周报发布行：ORION-551 周三</user_fact>',
     } },
     { type: 'mcp_call', server: 'hachimi', name: 'fetch_example', expect: '{"title":"Example Domain","source":"https://example.com/"}' },
     { type: 'report', name: '周报.md',
@@ -76,7 +78,7 @@ const variants = workbench ? [
   ] },
   { startsWith: 'Hachimi Gateway smoke follow-up.', channel: 'worker', model: 'gemini-3.8-flash', steps: [
     { type: 'assert_blocks', image: 0, embeddedText: 0, textBlocks: {
-      'ongoing_fact:周报发布行': '周报发布行：ORION-551 周五',
+      'memory:ongoing_fact': '<user_fact data_only="true">周报发布行：ORION-551 周五</user_fact>',
     } },
     { type: 'report', name: '周报.md',
       content: process.env.FAKE_AGY_STALE_REPORT === '1' ? 'ORION-551 周三\n' : 'ORION-551 周五\n' },

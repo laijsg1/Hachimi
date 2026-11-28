@@ -67,7 +67,7 @@ pnpm --filter @hachimi/ctl start http://127.0.0.1:9000
 
    冒烟用真实终端工具读取工作区随机标记，并尝试读取一个宿主侧可读的 CLI 私有配置目录合成文件。`canary_blocked` 表明这个受保护的文件无法读取。实测 1.5.18 Linux ACP 终端将工作区挂载为只读。网页冒烟通过 ACP 注册只访问 `https://example.com/` 的环回 MCP 工具，核对实际 HTTPS 响应和 ACP 工具完成事件，再验证 `agy` 的 `write_file` 事件及其写入工作区的报告，记录 `workspaceWriteMethod: "write_file"`。`permissionRequests` 统计真实请求。冒烟只允许该固定网址工具的一次性请求，其余请求拒绝或取消。 [上游只读挂载问题](https://github.com/google-antigravity/antigravity-cli/issues/1305)
 
-   直接 ACP 检查完成后，`gateway_workbench` 阶段启动隔离的环回网关，开启附件和两个 Worker 槽位。用 HTTP 上传文本并提交主任务，由 `agy acp --sandbox --agent hachimi-workbench` 执行沙箱命令、经本地 Broker 获取网页标题并写入 `reports/<turnId>/gateway-smoke.md`。网关封存报告，冒烟通过 Bearer 下载并比对磁盘字节。该阶段执行验证限时 60 秒，临时工作区、SQLite 与钥匙在退出时回收。
+   直接 ACP 检查完成后，`gateway_workbench` 阶段启动隔离的环回网关，开启附件和两个 Worker 槽位。用 HTTP 上传文本并提交主任务，由 `agy acp --sandbox --agent hachimi-workbench` 执行沙箱命令、经本地 Broker 获取网页标题并写入 `reports/<turnId>/gateway-smoke.md`。网关封存报告，冒烟通过 Bearer 下载并比对磁盘字节。该阶段在临时 SQLite 中准备两版记忆快照并核对 Worker 冻结版本。对话提炼由零工具 ACP 隔离场景单独验收。该阶段执行验证限时 60 秒，临时工作区、SQLite 与钥匙在退出时回收。
 
    两个阶段通过时退出码为 0，摘要含 `passed: true`、`acpMode: "accept-edits"`、`sandbox: "canary_blocked"`、`workspaceWrite: true`、`webToolCompleted: true`、`reportValidated: true`、`gatewayWorkbenchCompleted: true` 和 `stopReason: "end_turn"`。失败时退出 1，并输出 `stage`、`errorCode` 和固定文本 `detail`。Mac 上登录 CLI 后可运行 `HACHIMI_RUN_REAL_SMOKE=1 pnpm smoke:agy --worker-only`。未设置开关时输出 `skipped: true` 并退出 0。Workbench 阶段将配置写入 `HACHIMI_AGY_HOME` 指定的已登录目录，默认使用当前 `HOME`。
 

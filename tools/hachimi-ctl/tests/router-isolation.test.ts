@@ -192,7 +192,8 @@ it.skipIf(!mac)('enforces read and loopback boundaries in a real macOS Seatbelt 
       })
     }
     const curl = (url: string) => sandboxCommand(root, home, cwd, '/usr/bin/curl', coord.port, ['-q', '-sS', '--max-time', '2', url])
-    expect(await curl('http://127.0.0.1:' + coord.port + '/mcp')).toMatchObject({ code: 0, output: expect.stringContaining('broker_grant_invalid') })
+    await expect.poll(() => curl('http://127.0.0.1:' + coord.port + '/mcp'), { timeout: 2000, interval: 50 })
+      .toMatchObject({ code: 0, output: expect.stringContaining('broker_grant_invalid') })
     const address = denied.address()
     if (!address || typeof address === 'string') throw new Error('Probe address missing')
     for (const host of ['127.0.0.1', '[::ffff:127.0.0.1]']) {

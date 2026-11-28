@@ -10,7 +10,7 @@ import { assistantBubble, sendChat } from './fixtures/broker-chat.ts'
 import { navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 import type { Gateway } from './fixtures/isolated-gateway.ts'
 
-test.use({ scenario: 'edge-cases', workerSlots: 2, reducedMotion: 'reduce' })
+test.use({ scenario: 'edge-cases', memoryInference: true, workerSlots: 2, reducedMotion: 'reduce' })
 test.describe.configure({ mode: 'parallel' })
 
 const thread = (page: Page) => page.getByRole('list', { name: '消息' })

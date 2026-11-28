@@ -71,7 +71,7 @@ it('holds one bootstrap snapshot through a WAL commit between the first session 
       admitPrimaryMessage(writer, session, { localId: 'new', text: '以后请简洁回答' }, {
         now: 10, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 12 * 1024 ** 2,
       })
-      drainMemory(writer, 10)
+      drainMemory(writer, 10, '以后请简洁回答', [{ op: 'upsert', category: 'response_style', factKey: 'reply', content: '简洁回答' }])
     }
     return prepare(sql)
   })
@@ -123,7 +123,7 @@ it('loads frozen memory, parent input, a bounded checkpoint and only earlier com
     now, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 12 * 1024 ** 2,
   })
   send('older', 2, '以后请只输出青禾')
-  drainMemory(db, 2)
+  drainMemory(db, 2, '以后请只输出青禾', [{ op: 'upsert', category: 'response_style', factKey: 'reply', content: '只输出青禾' }])
   const older = claimTask(db, session, 'worker', 'epoch', 2)
   if (!older) throw new Error('worker expected')
   completeTask(db, older, 'completed', 3, null, { text: 'committed result', attachments: [] })
@@ -133,7 +133,7 @@ it('loads frozen memory, parent input, a bounded checkpoint and only earlier com
   db.prepare('INSERT INTO context_checkpoints VALUES (?, ?, ?, ?)').run(session, 2, 'checkpoint', 4)
   const q = send('Q', 4)
   send('updated', 5, '以后回复只输出白露')
-  drainMemory(db, 5)
+  drainMemory(db, 5, '以后回复只输出白露', [{ op: 'upsert', category: 'response_style', factKey: 'reply', content: '只输出白露' }])
   const n = send('N', 6)
   if (q.result !== 'created' || n.result !== 'created' || !q.worker || !n.worker) throw new Error('workers expected')
   expect(q.worker).toMatchObject({ executionStatus: 'queued', memoryRevision: 2 })

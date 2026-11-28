@@ -36,8 +36,9 @@ export async function workbenchFixture(apnsUrl = 'http://127.0.0.1:9') {
     async stop(signal?: 'SIGTERM' | 'SIGKILL') {
       for (const socket of sockets) socket.terminate()
       sockets.clear()
-      await instance?.stop(signal)
+      const result = await instance?.stop(signal)
       instance = undefined
+      return result
     },
     async close() {
       await this.stop()
@@ -78,6 +79,10 @@ export async function workbenchFixture(apnsUrl = 'http://127.0.0.1:9') {
         expect(result).toMatchObject({ pid: expect.any(Number), sessionId: expect.any(String), cwd: expect.any(String) })
         return result
       })
+    },
+    async memoryPrompts() {
+      const value = await readFile(dumpPath + '.memory.prompts', 'utf8')
+      return value.trim().split('\n').map((line) => JSON.parse(line) as { sessionId: string; pid: number; textBlocks: number })
     },
     effects: () => readFile(dumpPath + '.effects', 'utf8'),
     async socket(version?: 1 | 2, state: 'active' | 'background' = 'active', memoryItems = false) {

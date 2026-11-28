@@ -68,7 +68,7 @@ export function admitPrimaryMessage(db: DatabaseSync, sessionId: string, request
       id: messageId, turnId, sessionId, localId, text, role: 'user', createdAtMs: now, attachments: attachments.map(attachmentLink),
     }, payloadHash, replyToMessageId)
     recordReferencedCorrection(db, sessionId, replyToMessageId, text, watermark, now)
-    enqueueMemoryDistillation(db, messageId)
+    if (text.trim()) enqueueMemoryDistillation(db, messageId)
     bindAttachments(db, attachmentIds, sessionId, messageId, turnId, now)
     storeTurnInput(db, parent, {
       instruction: text, attachmentIds, desktop: options.desktop, allowDesktop: options.desktopEnabled ?? options.desktop, replyToMessageId,

@@ -108,7 +108,7 @@ it('freezes context and memory across dispatch and authenticated steering, index
   const router = h.claim('router')
   const frozen = h.snapshotJson(router)
   h.admit({ localId: 'memory', text: '记住 later' })
-  drainMemory(db, 3)
+  drainMemory(db, 3, '记住 later', [{ op: 'upsert', category: 'ongoing_fact', factKey: 'later', content: 'later' }])
   expect(readMemory(db).items).toContainEqual(expect.objectContaining({ content: 'later' }))
   const worker = commitRouterMutation(db, router, { action: 'dispatch_worker', callId: 'call', opening: '',
     input: { dispatchKey: 'dispatch', title: 'worker', instruction: 'delegated scope' },
