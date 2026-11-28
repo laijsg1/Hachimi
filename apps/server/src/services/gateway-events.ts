@@ -12,6 +12,11 @@ export function createGatewayEvents() {
     const versionOne = projectFrameV1(frame)
     for (const subscriber of subscribers) {
       if (audience && subscriber.version !== audience) continue
+      if (subscriber.version === 2 && !subscriber.taskThreads && frame.type === 'receipt.updated') {
+        const { sessionId: _sessionId, ...receiptFrame } = frame
+        subscriber.send(receiptFrame)
+        continue
+      }
       const outgoing = subscriber.version === 1 ? versionOne : subscriber.taskThreads ? frame
         : frame.type === 'task_thread.updated' ? undefined
           : frame.type === 'message.created' ? { ...frame, message: projectTaskThreadMessage(frame.message) } : frame

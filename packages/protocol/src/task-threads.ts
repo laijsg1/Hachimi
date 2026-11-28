@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { idSchema, timestampMsSchema } from './entities.ts'
 
+export const taskSessionIdSchema = z.uuid()
+
 export const projectDirectorySchema = z.string().min(1).max(4096).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value))
 const normalizedDirectory = projectDirectorySchema.refine((value) => value === '/' || (
   value.startsWith('/') && value.slice(1).split('/').every((part) => part && part !== '.' && part !== '..')

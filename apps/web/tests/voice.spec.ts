@@ -2,35 +2,8 @@ import { expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { expectPairingOnly, openDot, pairInSettings, test, withIsolatedGateway } from './fixtures/isolated-gateway.ts'
 
-type VoiceStub = {
-  calls: string[]
-  result: (text: string) => void
-  error: (code: string) => void
-}
-
-async function installVoiceStub(page: Page) {
-  await page.addInitScript(() => {
-    const stub: VoiceStub = { calls: [], result: () => undefined, error: () => undefined }
-    class Recognition {
-      onresult?: (event: { resultIndex: number; results: { isFinal: boolean; 0: { transcript: string } }[] }) => void
-      onerror?: (event: { error: string }) => void
-      start() {
-        const { onresult, onerror } = this
-        stub.result = (transcript) => onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript } }] })
-        stub.error = (error) => onerror?.({ error })
-        stub.calls.push('start')
-      }
-      abort() { stub.calls.push('abort') }
-    }
-    Object.defineProperty(window, 'SpeechRecognition', { value: undefined })
-    Object.defineProperty(window, 'webkitSpeechRecognition', { value: Recognition })
-    Object.defineProperty(window, 'speechSynthesis', { value: {
-      speak: () => stub.calls.push('speak'),
-      cancel: () => stub.calls.push('stop-speaking'),
-    } })
-    Object.defineProperty(window, 'voiceStub', { value: stub })
-  })
-}
+import { installVoiceStub } from './fixtures/voice.ts'
+import type { VoiceStub } from './fixtures/voice.ts'
 
 test('语音能力缺失时隐藏按钮，不影响草稿输入', async ({ page, gateway }) => {
   await page.addInitScript(() => {

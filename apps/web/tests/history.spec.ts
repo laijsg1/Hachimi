@@ -49,7 +49,7 @@ test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DO
   const items = page.getByRole('list', { name: '消息' }).getByRole('listitem')
   await expect(items).toHaveCount(50)
   await expect(items.last()).toContainText('历史消息 100000')
-  expect(calls.map(({ pathname, search }) => pathname + search)).toEqual(['/api/primary/bootstrap?limit=50&taskLimit=20'])
+  expect(calls.map(({ pathname, search }) => pathname + search)).toEqual(['/api/primary/bootstrap?limit=50&taskLimit=20&taskThreads=1'])
   await expect.poll(() => [...startup].sort()).toEqual([
     'GET /api/agy/auth/status', 'GET /api/primary/bootstrap', 'GET /api/v2/capabilities', 'POST /api/ws-ticket',
   ])
@@ -75,7 +75,7 @@ test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DO
   await expect(items).toHaveCount(50)
   await expect(items.last()).toContainText('历史消息 100000')
   expect(calls.slice(1).map((url) => url.search)).toEqual(
-    [99951, 99901, 99851, 99801, 99751, 99701, 100001].map((seq) => '?before_seq=' + seq + '&limit=50'),
+    [99951, 99901, 99851, 99801, 99751, 99701, 100001].map((seq) => '?before_seq=' + seq + '&limit=50&taskThreads=1'),
   )
 })
 

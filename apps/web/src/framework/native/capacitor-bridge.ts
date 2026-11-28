@@ -1,4 +1,6 @@
-type NotificationAction = { actionId: string; notification: { id: string; data: unknown } }
+import { taskSessionIdSchema } from '@hachimi/protocol'
+
+export type NotificationAction = { actionId: string; notification: { id: string; data: unknown } }
 type PushGateway = {
   origin: string
   registerPushToken: (token: string) => Promise<void>
@@ -17,11 +19,19 @@ type NativeBindings = {
   saveToken: (origin: string, value: string) => Promise<void>
 }
 
+export type PushRoute = {
+  sessionId: string
+  taskSessionId?: string
+  permissionId?: string
+  turnId?: string
+  runId?: string
+}
+
 type BridgeActions = {
   appState: (active: boolean) => void
   wake: () => void
   keyboard: (height: number) => void
-  route: (sessionId: string) => void
+  route: (target: PushRoute) => void
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -31,7 +41,11 @@ function record(value: unknown): Record<string, unknown> | undefined {
   if (typeof value === 'object' && value !== null && !Array.isArray(value)) return value as Record<string, unknown>
 }
 
-function routeData(value: unknown) {
+function routingId(value: unknown) {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,160}$/u.test(value) ? value : undefined
+}
+
+function routeData(value: unknown): PushRoute | undefined {
   const data = record(value)
   const body = record(data?.body) ?? data
   const encoded = typeof body?.url === 'string' ? /(?:^|\/)session\/([^/?#]+)/u.exec(body.url)?.[1] : undefined
@@ -41,15 +55,15 @@ function routeData(value: unknown) {
   }
   const sessionId = id.trim()
   if (!/^[a-zA-Z0-9_-]{1,160}$/u.test(sessionId)) return
-  const eventId = typeof body?.permissionId === 'string' ? body.permissionId : body?.runId
-  return { sessionId, eventId: typeof eventId === 'string' ? eventId : undefined }
+  const taskSessionId = body?.taskSessionId === sessionId ? taskSessionIdSchema.safeParse(body.taskSessionId).data : undefined
+  return { sessionId, taskSessionId, permissionId: routingId(body?.permissionId), turnId: routingId(body?.turnId), runId: routingId(body?.runId) }
 }
 
 export function startCapacitorBridge(native: NativeBindings, actions: BridgeActions) {
   if (!native.isNativePlatform()) return
   let gateway: PushGateway | undefined
   let lastToken: string | undefined
-  let pendingRoute: string | undefined
+  let pendingRoute: PushRoute | undefined
   let rotation = Promise.resolve()
   const handled = new Set<string>()
   const stale = new Map<string, Set<string>>()
@@ -79,22 +93,24 @@ export function startCapacitorBridge(native: NativeBindings, actions: BridgeActi
 
   function route() {
     if (!gateway || !pendingRoute) return
-    const sessionId = pendingRoute
+    const selected = pendingRoute
     pendingRoute = undefined
-    actions.route(sessionId)
+    actions.route(selected)
   }
 
   function notification({ actionId, notification }: NotificationAction) {
     if (actionId !== 'tap') return
     const selected = routeData(notification.data)
     if (!selected) return
-    const key = selected.eventId ? JSON.stringify([selected.sessionId, selected.eventId]) : notification.id
+    const event = selected.permissionId ? ['permission', selected.permissionId]
+      : selected.turnId ? ['turn', selected.turnId] : selected.runId ? ['run', selected.runId] : undefined
+    const key = event ? JSON.stringify([selected.sessionId, ...event]) : notification.id
     if (key && handled.has(key)) return
     if (key) {
       handled.add(key)
       if (handled.size > 256) handled.delete(handled.values().next().value ?? '')
     }
-    pendingRoute = selected.sessionId
+    pendingRoute = selected
     route()
   }
 

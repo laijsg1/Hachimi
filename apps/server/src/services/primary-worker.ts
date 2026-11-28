@@ -139,7 +139,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
 
     function operation(id: string, target: string | null, status: 'dispatched_unknown' | 'succeeded' | 'failed') {
       const receipt = recordOperation(db, task, id, target, status, Date.now())
-      if (receipt) ctx.events.persistent({ type: 'receipt.updated', receipt })
+      if (receipt) ctx.events.persistent({ type: 'receipt.updated', sessionId: task.sessionId, receipt })
       return Boolean(receipt)
     }
 

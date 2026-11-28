@@ -1,332 +1,132 @@
-import { isActiveTurn } from '@hachimi/protocol'
-import type {
-  DotState, MemoryState, MessageV2, OperationReceipt, PermissionRequest, PrimaryBootstrap, PrimaryMessageRequest,
-  Session, SessionConfig, TurnV2, WsFrameV2,
-} from '@hachimi/protocol'
-import { createGatewayApi, historyPageSize, messagePageSize, taskPageSize } from './gateway-api.ts'
-import { throwIfAborted } from './gateway-transport.ts'
-import { InvalidateSync } from './invalidate-sync.ts'
-import { SyncCursor } from './sync-cursor.ts'
+import type { TaskThreadCreate, WsFrameV2 } from '@hachimi/protocol'
+import { createGatewayApi, messagePageSize } from './gateway-api.ts'
+import { createSessionReplica } from './session-replica.ts'
+import { createTaskThreadDirectory } from './task-thread-directory.ts'
 import { startWsClient } from './ws-client.ts'
 import type { ConnectionStatus } from './ws-client.ts'
+
+function frameSession(frame: WsFrameV2) {
+  switch (frame.type) {
+    case 'message.created':
+    case 'scheduled_reminder': return frame.message.sessionId
+    case 'session.updated': return frame.session.id
+    case 'task.updated': return frame.task.sessionId
+    case 'permission.updated': return frame.permission.sessionId
+    case 'turn.updated': return frame.turn.sessionId
+    case 'receipt.updated':
+    case 'reply.preview':
+    case 'dot.state': return frame.sessionId
+    default: return undefined
+  }
+}
 
 export function createWorkbenchReplica(origin: string, token: string, publish: () => void, onUnauthorized?: () => void) {
   const life = new AbortController()
   const { signal } = life
   const api = createGatewayApi(origin, token, signal, onUnauthorized)
-  const cursor = new SyncCursor<MessageV2>()
-  let capabilitiesGeneration = -1
-  let capabilitiesRevision = 0
-  let capabilities: Awaited<ReturnType<typeof api.capabilities>> | null = null
-  let status: ConnectionStatus = 'reconnecting'
-  let wireOpen = false
-  let connectionGeneration = 0
-  let session: Session | null = null
-  let activeTasks: TurnV2[] = []
-  let activeTasksTotal = 0
-  let taskRevision = 0
-  let remindersRevision = 0
-  let routinesRevision = 0
-  let heartbeatRevision = 0
-  let appsRevision = 0
-  let ambientRevision = 0
-  let permissions: PermissionRequest[] = []
-  let memoryRevision = 0
-  let memory: MemoryState | null = null
-  let config: SessionConfig | null = null
-  let metadataRevision = 0
-  let configRevision = 0
-  let dots: Record<string, DotState> = {}
-  let replyPreviews: Record<string, { generation: number; text: string }> = {}
-  const sealedPreviews = new Set<string>()
-  let receipts: OperationReceipt[] = []
-  let receiptsRevision = 0
-  let paging = false
-  let needsCatchup = false
-  let highestSeenSeq = 0
-  let pendingSend: { payload: string; localId: string } | undefined
-
-  function updateMemory(next: MemoryState) {
-    if (next.revision < memoryRevision) return
-    memoryRevision = next.revision
-    memory = next
-    publish()
-  }
-
-  function pruneReplyPreviews() {
-    replyPreviews = Object.fromEntries(activeTasks.flatMap(({ id, executionStatus, generation }) => {
-      const preview = replyPreviews[id]
-      return executionStatus === 'running' && !sealedPreviews.has(id) && preview?.generation === generation ? [[id, preview]] : []
-    }))
-  }
-
-  function sealPreview(message: MessageV2) {
-    const { turnId, role, kind } = message
-    if (!turnId || (role !== 'assistant' && kind !== 'system_notice')) return false
-    if (!session || activeTasks.some(({ id }) => id === turnId)) sealedPreviews.add(turnId)
-    if (!replyPreviews[turnId]) return false
-    replyPreviews = { ...replyPreviews }
-    delete replyPreviews[turnId]
-    return true
-  }
-
-  function applyBootstrap(data: PrimaryBootstrap, requestedConfigRevision: number) {
-    if (!session || session.id !== data.session.id) {
-      cursor.bootstrap(data.tailMessages, data.syncedSeq, data.oldestLoadedSeq)
-      if (session) {
-        highestSeenSeq = 0
-        receipts = []
-        sealedPreviews.clear()
+  const directory = createTaskThreadDirectory(signal, publish)
+  const threads = new Map<string, ReturnType<typeof createSessionReplica>>()
+  const beforePrimary = new Set<string>()
+  let primaryId: string | undefined
+  let wire: ConnectionStatus = 'reconnecting'
+  let generation = 0
+  const shared = { api, signal, publish, recover: () => socket.reconnect() }
+  const primary = createSessionReplica({
+    ...shared,
+    directoryRevision: directory.revision,
+    onBootstrap(data, revision) {
+      directory.readAnchors(data.tailMessages)
+      if (data.taskThreads && data.recentDirectories) {
+        directory.hydrate(data.taskThreads, data.recentDirectories, revision)
       }
-      dots = {}
-      replyPreviews = {}
-    }
-    session = data.session
-    activeTasks = data.activeTasks
-    for (const message of data.tailMessages) sealPreview(message)
-    const active = new Set(activeTasks.map(({ id }) => id))
-    for (const turnId of sealedPreviews) if (!active.has(turnId)) sealedPreviews.delete(turnId)
-    pruneReplyPreviews()
-    activeTasksTotal = data.activeTasksTotal
-    permissions = data.pendingPermissions
-    memoryRevision = Math.max(memoryRevision, data.memoryRevision)
-    if (configRevision === requestedConfigRevision) {
-      config = data.config
-      configRevision++
-    }
-    taskRevision++
-  }
-
-  function recover() {
-    socket.reconnect()
-  }
-
-  const catchup = new InvalidateSync(async () => {
-    if (!wireOpen || !session || paging || !needsCatchup) return
-    const generation = connectionGeneration
-    needsCatchup = false
-    for (;;) {
-      const page = await api.messages('after', cursor.syncedSeq, messagePageSize)
-      if (signal.aborted || !wireOpen || connectionGeneration !== generation) return
-      if (paging) { needsCatchup = true; return }
-      const cleared = page.map(sealPreview).some(Boolean)
-      const result = cursor.receive('delta', page)
-      if (result.advanced || cleared) publish()
-      if (result.gap) throw new Error('网关补拉消息不连续')
-      if (page.length < messagePageSize) return
-    }
-  }, signal, recover)
-
-  const refresh = new InvalidateSync(async () => {
-    if (!wireOpen) return
-    const generation = connectionGeneration
-    const revision = metadataRevision
-    const receiptRevision = receiptsRevision
-    const offeredRevision = capabilitiesRevision
-    const requestedConfigRevision = configRevision
-    const [data, offered] = await Promise.all([
-      api.bootstrap(), capabilitiesGeneration === generation && capabilities ? Promise.resolve(capabilities) : api.capabilities(),
-    ])
-    if (signal.aborted || !wireOpen || connectionGeneration !== generation) return
-    if (metadataRevision === revision || !session) applyBootstrap(data, requestedConfigRevision)
-    if (receiptsRevision === receiptRevision) receipts = data.pendingReceipts
-    if (metadataRevision !== revision || receiptsRevision !== receiptRevision) refresh.invalidate()
-    capabilities = offered
-    if (capabilitiesRevision === offeredRevision) capabilitiesGeneration = generation
-    status = 'connected'
-    if (highestSeenSeq > cursor.syncedSeq || data.syncedSeq > cursor.syncedSeq) needsCatchup = true
-    catchup.invalidate()
-    publish()
-  }, signal, recover)
-
-  function receiveMessage(message: MessageV2) {
-    if (session && message.sessionId !== session.id) return
-    const cleared = sealPreview(message)
-    highestSeenSeq = Math.max(highestSeenSeq, message.seq)
-    if (!session || paging) {
-      needsCatchup ||= highestSeenSeq > cursor.syncedSeq
-      if (cleared) publish()
-      return
-    }
-    const result = cursor.receive('push', [message])
-    if (result.gap) {
-      needsCatchup = true
-      catchup.invalidate()
-    }
-    if (result.advanced || cleared) publish()
-  }
-
-  function updateTask(task: TurnV2) {
-    const prior = activeTasks.find(({ id }) => id === task.id)
-    if (prior && task.generation < prior.generation) return
-    const active = isActiveTurn(task.executionStatus)
-    if ((!prior || !active) && activeTasksTotal > activeTasks.length) refresh.invalidate()
-    if (!active) sealedPreviews.delete(task.id)
-    if (prior) activeTasksTotal -= Number(!active)
-    else if (active && activeTasksTotal === activeTasks.length) activeTasksTotal++
-    activeTasks = active
-      ? [task, ...activeTasks.filter(({ id }) => id !== task.id)].slice(0, taskPageSize)
-      : activeTasks.filter(({ id }) => id !== task.id)
-    const resident = new Set(activeTasks.map(({ id }) => id))
-    dots = Object.fromEntries(Object.entries(dots).filter(([id]) => resident.has(id)))
-    pruneReplyPreviews()
-    taskRevision++
-  }
-
-  function updatePermission(permission: PermissionRequest) {
-    permissions = permissions.filter(({ id }) => id !== permission.id)
-    if (permission.status === 'pending') permissions = [...permissions, permission]
-    const pending = permissions.some(({ turnId }) => turnId === permission.turnId)
-    activeTasks = activeTasks.map((task) => task.id === permission.turnId && task.hasPendingApproval !== pending
-      ? { ...task, hasPendingApproval: pending } : task)
-  }
+      if (!primaryId && beforePrimary.has(data.session.id)) primary.reconcileAfterBootstrap()
+      primaryId = data.session.id
+      beforePrimary.clear()
+    },
+    async refreshAnchors(messages, tail) {
+      const known = new Set(tail.map(({ id }) => id))
+      const older = messages.filter(({ id, taskThread }) => taskThread && !known.has(id))
+      const requested = generation
+      let seq = older[0]?.seq
+      const last = older.at(-1)?.seq
+      while (seq !== undefined && last !== undefined && seq <= last) {
+        const page = await api.messages('after', seq - 1, messagePageSize)
+        if (requested !== generation || signal.aborted) return
+        directory.readAnchors(page)
+        const end = page.at(-1)?.seq
+        if (end === undefined || end < seq) break
+        seq = end + 1
+      }
+      if (older.length) publish()
+    },
+  })
 
   function receive(frame: WsFrameV2) {
-    switch (frame.type) {
-      case 'message.created':
-      case 'scheduled_reminder': remindersRevision++; receiveMessage(frame.message); return
-      case 'session.updated':
-        if (frame.session.id !== session?.id) return
-        session = frame.session
-        break
-      case 'task.updated':
-        if (session && frame.task.sessionId !== session.id) return
-        metadataRevision++
-        if (session) updateTask(frame.task)
-        break
-      case 'permission.updated':
-        if (session && frame.permission.sessionId !== session.id) return
-        metadataRevision++
-        if (session) updatePermission(frame.permission)
-        break
-      case 'memory.updated':
-        if ('items' in frame.memory) updateMemory(frame.memory)
-        else if (frame.memory.revision > memoryRevision) {
-          memoryRevision = frame.memory.revision
-          publish()
-        }
-        return
-      case 'config.updated':
-        metadataRevision++
-        configRevision++
-        config = frame.config
-        break
-      case 'reminder.updated': remindersRevision++; break
-      case 'routine.updated': routinesRevision++; break
-      case 'heartbeat.updated': heartbeatRevision++; break
-      case 'ambient.updated': ambientRevision++; break
-      case 'apps.updated': appsRevision++; break
-      case 'receipt.updated':
-        receiptsRevision++
-        receipts = receipts.filter(({ id }) => id !== frame.receipt.id)
-        if (frame.receipt.status === 'dispatched_unknown') receipts = [frame.receipt, ...receipts].slice(0, taskPageSize)
-        break
-      case 'reply.preview': {
-        const { turnId, generation, text } = frame
-        if (frame.sessionId !== session?.id || sealedPreviews.has(turnId) || cursor.messages.some((message) =>
-          message.turnId === turnId && (message.role === 'assistant' || message.kind === 'system_notice')) || !activeTasks.some((task) =>
-          task.id === turnId && task.generation === generation && task.executionStatus === 'running')) return
-        replyPreviews = { ...replyPreviews, [turnId]: { generation, text } }
-        break
-      }
-      case 'dot.state': {
-        const { state } = frame
-        if (session?.id !== frame.sessionId || !('turnId' in state)
-          || !activeTasks.some(({ id }) => id === state.turnId)) return
-        dots = { ...dots, [state.turnId]: state }
-        break
-      }
-      default: return
+    if (frame.type === 'task_thread.updated') {
+      directory.update(frame.taskThread)
+      publish()
+      return
     }
-    publish()
+    const id = frameSession(frame)
+    if (id !== undefined) {
+      if (id === primaryId) primary.receive(frame)
+      else if (threads.has(id)) threads.get(id)?.receive(frame)
+      else if (!primaryId && beforePrimary.size < 1024) beforePrimary.add(id)
+      return
+    }
+    if (frame.type === 'receipt.updated') {
+      const replicas = [primary, ...threads.values()]
+      const owner = replicas.find((replica) => replica.ownsTurn(frame.receipt.turnId))
+      if (owner) owner.receive(frame)
+      else for (const replica of replicas) replica.refresh()
+      return
+    }
+    primary.receive(frame)
   }
 
   const socket = startWsClient({
     origin, ticket: api.ticket, signal, onFrame: receive,
     onStatus(next) {
-      wireOpen = next === 'connected'
-      if (wireOpen) return
-      connectionGeneration++
-      status = next
-      dots = {}
-      replyPreviews = {}
+      if (next === 'connected') return
+      wire = next
+      generation++
+      primary.wireStatus(next)
+      for (const replica of threads.values()) replica.wireStatus(next)
       publish()
     },
     onOpen() {
-      needsCatchup ||= Boolean(session)
-      refresh.invalidate()
+      wire = 'connected'
+      primary.wireStatus(wire)
+      for (const replica of threads.values()) replica.wireStatus(wire)
     },
   })
 
-  async function browse(latest: boolean) {
-    if (paging || status !== 'connected' || (!latest && cursor.oldestLoadedSeq <= 1)) return
-    paging = true
-    publish()
-    try {
-      const seq = latest ? cursor.syncedSeq + 1 : cursor.oldestLoadedSeq
-      const page = await api.messages('before', seq, historyPageSize)
-      throwIfAborted(signal)
-      if (latest) {
-        for (const message of page) sealPreview(message)
-        cursor.showLatest(page)
-      }
-      else cursor.prepend(page)
-    } finally {
-      paging = false
-      catchup.invalidate()
-      publish()
-    }
-  }
-
   return {
+    ...primary,
     api,
     signal,
     close: () => life.abort(),
-    snapshot: () => ({
-      status, capabilities, session, activeTasks, activeTasksTotal, permissions, memory, memoryRevision,
-      config, dots, replyPreviews, receipts, paging, taskRevision, remindersRevision, routinesRevision, heartbeatRevision, appsRevision, ambientRevision, messages: cursor.messages,
-      oldestLoadedSeq: cursor.oldestLoadedSeq, viewingHistory: cursor.viewingHistory,
-    }),
-    browse,
-    updateMemory,
-    refreshCapabilities() {
-      capabilitiesRevision++
-      capabilitiesGeneration = -1
-      refresh.invalidate()
+    snapshot() {
+      const data = primary.snapshot()
+      return { ...data, messages: directory.project(data.messages), taskThreads: directory.active(), recentDirectories: directory.directories() }
     },
-    async send(input: Omit<PrimaryMessageRequest, 'localId'>) {
-      const payload = JSON.stringify(input)
-      const localId = pendingSend?.payload === payload ? pendingSend.localId : crypto.randomUUID()
-      pendingSend = { payload, localId }
-      const { message } = await api.send({ ...input, localId })
-      throwIfAborted(signal)
-      pendingSend = undefined
-      cursor.receive('post', [message])
-      if (message.seq > cursor.syncedSeq) {
-        needsCatchup = true
-        catchup.invalidate()
-      }
+    thread(id: string) { return threads.get(id) },
+    metadata: directory.get,
+    openThread(id: string) {
+      if (threads.has(id)) return
+      const replica = createSessionReplica({
+        ...shared, sessionId: id,
+        onBootstrap(data) { if (data.taskThread) directory.update(data.taskThread) },
+      })
+      threads.set(id, replica)
+      replica.wireStatus(wire)
     },
-    async taskAction(task: TurnV2, instruction?: string) {
-      try { await api.taskAction(task.id, task.generation, instruction) }
-      finally { refresh.invalidate() }
-    },
-    async resolve(id: string, decision: Parameters<typeof api.resolve>[1]) {
-      try {
-        const permission = await api.resolve(id, decision)
-        if (!signal.aborted) { updatePermission(permission); publish() }
-      } finally { refresh.invalidate() }
-    },
-    async patchConfig(input: Parameters<typeof api.patchConfig>[0]) {
-      const revision = configRevision
-      function apply(updated: SessionConfig) {
-        if (signal.aborted || configRevision !== revision) return
-        config = updated
-        configRevision++
-        publish()
-      }
-      try { apply(await api.patchConfig(input)) }
-      catch (error) { apply(await api.config()); throw error }
+    async createThread(input: TaskThreadCreate) {
+      const { taskThread } = await api.createThread(input)
+      signal.throwIfAborted()
+      directory.update(taskThread)
+      primary.reconcileAfterBootstrap()
+      return taskThread.sessionId
     },
   }
 }

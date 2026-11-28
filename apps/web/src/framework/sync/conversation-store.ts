@@ -1,27 +1,10 @@
-import type { PermissionDecision, PrimaryMessageRequest, SessionConfigPatch, TurnV2 } from '@hachimi/protocol'
 import { desktopRuntime, openExternalUrl } from '../native/desktop-runtime.ts'
 import type { LocalGatewayInfo, RemoteProfileSecret } from '../native/desktop-runtime.ts'
 import { credentialStore, gatewayOrigin, loadPreferences, remoteProfileStorage, savePreferences } from '../storage.ts'
 import type { Connection, RuntimeMode, ScopedConnection, Theme } from '../storage.ts'
-import { GatewayError } from './gateway-api.ts'
 import { parsePairingInput, redeemPairingCode } from './pairing-api.ts'
 import { createWorkbenchReplica } from './workbench-replica.ts'
-
-const empty = {
-  status: 'unconfigured', capabilities: null, session: null, activeTasks: [], activeTasksTotal: 0, permissions: [],
-  config: null, memory: null, memoryRevision: 0, messages: [], oldestLoadedSeq: 0, viewingHistory: false,
-  dots: {}, replyPreviews: {}, receipts: [], paging: false, taskRevision: 0, remindersRevision: 0, routinesRevision: 0, heartbeatRevision: 0, appsRevision: 0, ambientRevision: 0,
-} satisfies ReturnType<ReturnType<typeof createWorkbenchReplica>['snapshot']>
-
-function errorMessage(error: unknown) {
-  if (error instanceof GatewayError) {
-    if (error.status === 401) return '请检查 Bearer Token 后重新连接'
-    if (error.status === 410) return '这项确认已过期'
-    if (error.status === 409) return '当前状态已更新，请查看后重试'
-    if (error.status === 404) return '任务或确认已失效'
-  }
-  return '网关暂时无法完成请求'
-}
+import { createThreadNavigation, emptyConversation } from './thread-navigation.ts'
 
 const revokedMessage = '设备授权已失效，请重新配对'
 const noConnection: ScopedConnection = { serverUrl: '', bearerToken: '' }
@@ -39,12 +22,12 @@ export function createConversationStore(desktop = desktopRuntime()) {
   let runtime: ReturnType<typeof createWorkbenchReplica> | undefined
   let connectionGeneration = 0
   let gatewayVersion = 0
-  let primaryRoute = 0
   let error: string | null = null
-  let submitting = false
   let intent = new AbortController()
   let queue = Promise.resolve()
   const listeners = new Set<() => void>()
+  const navigation = createThreadNavigation(() => runtime, publish)
+
 
   function read() {
     const remoteProfile = profile && saved.usePairedRemote
@@ -60,8 +43,10 @@ export function createConversationStore(desktop = desktopRuntime()) {
       preferences: { serverUrl, bearerToken, theme: saved.theme }, connection,
       manualConnection: { serverUrl: saved.serverUrl, bearerToken: saved.bearerToken },
       isDesktop: desktop.isDesktop, runtimeMode: saved.runtimeMode, remoteProfile, localGateway,
-      authRevoked, connectionGeneration, error: authRevoked ? revokedMessage : error, submitting, gatewayVersion, primaryRoute,
-      ...(runtime?.snapshot() ?? empty),
+      authRevoked, connectionGeneration, gatewayVersion,
+      ...(runtime?.snapshot() ?? emptyConversation),
+      ...navigation.snapshot(),
+      error: authRevoked ? revokedMessage : error ?? navigation.error(),
     }
   }
 
@@ -70,6 +55,7 @@ export function createConversationStore(desktop = desktopRuntime()) {
   function publish() {
     view = read()
     for (const listener of listeners) listener()
+    navigation.processPush()
   }
 
   function persist() {
@@ -82,7 +68,7 @@ export function createConversationStore(desktop = desktopRuntime()) {
     runtime = undefined
     connection = noConnection
     gatewayVersion++
-    submitting = false
+    navigation.reset()
   }
 
   function watchLocal(signal: AbortSignal) {
@@ -182,26 +168,6 @@ export function createConversationStore(desktop = desktopRuntime()) {
     }
   }
 
-  async function act(work: (connection: NonNullable<typeof runtime>) => Promise<void>, send = false) {
-    const connection = runtime
-    if (!connection || view.status !== 'connected' || (send && submitting)) return false
-    if (send) submitting = true
-    error = null
-    publish()
-    try {
-      await work(connection)
-      return connection === runtime
-    } catch (failure) {
-      if (connection === runtime) error = errorMessage(failure)
-      return false
-    } finally {
-      if (connection === runtime) {
-        if (send) submitting = false
-        publish()
-      }
-    }
-  }
-
   function connectionFor(version: number) {
     if (!runtime || version !== gatewayVersion) throw new Error('网关已切换')
     return runtime
@@ -230,11 +196,6 @@ export function createConversationStore(desktop = desktopRuntime()) {
         }
         return activate(signal)
       })
-    },
-    openPrimary() {
-      primaryRoute++
-      if (view.viewingHistory) void act((connection) => connection.browse(true))
-      else publish()
     },
     setTheme(theme: Theme) {
       saved = { ...saved, theme }
@@ -363,12 +324,8 @@ export function createConversationStore(desktop = desktopRuntime()) {
     },
     openExternalUrl: (url: string) => openExternalUrl(url, desktop),
     refreshAfterAgyAuth: () => runtime?.refreshCapabilities(),
-    browse: (latest = false) => act((connection) => connection.browse(latest)),
-    send: (input: Omit<PrimaryMessageRequest, 'localId'>) => act((connection) => connection.send(input), true),
-    stop: (task: TurnV2, instruction?: string) => act((connection) => connection.taskAction(task, instruction)),
-    resolve: (id: string, decision: PermissionDecision) => act((connection) => connection.resolve(id, decision)),
-    patchConfig: (input: SessionConfigPatch) => act((connection) => connection.patchConfig(input)),
-    taskPage: (version: number, offset: number, signal: AbortSignal) => connectionFor(version).api.tasks(offset, signal),
+    ...navigation.actions,
+    taskPage: (version: number, offset: number, signal: AbortSignal, sessionId?: string) => connectionFor(version).api.tasks(offset, signal, sessionId),
     upload: (version: number, file: File, signal: AbortSignal) => connectionFor(version).api.upload(file, signal),
     attachment: (version: number, path: string, signal?: AbortSignal, preview = false) => connectionFor(version).api.attachment(path, signal, preview),
     async loadMemory(version: number, signal: AbortSignal) {

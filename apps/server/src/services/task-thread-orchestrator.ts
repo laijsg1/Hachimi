@@ -6,7 +6,7 @@ import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import { readTransaction, transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
 import { bootstrapPrimary } from '../db/primary-read.ts'
-import { findTask } from '../db/primary-tasks.ts'
+import { findTask, listTasks } from '../db/primary-tasks.ts'
 import { listMessagesV2 } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
 import { admitTaskThreadMessage, createTaskThreadInTransaction, existingTaskThreadCreation } from '../db/task-thread-admission.ts'
@@ -135,6 +135,9 @@ export function createTaskThreadOrchestrator(ctx: {
       return { ...bootstrapPrimary(db, owned(id).sessionId, epoch, limit, taskLimit, Date.now()), taskThread: owned(id) }
     },
     messages(id: string, page: MessagePage) { return listMessagesV2(db, owned(id).sessionId, page) },
+    tasks(id: string, limit: number, offset: number) {
+      return readTransaction(db, () => listTasks(db, owned(id).sessionId, limit, offset))
+    },
     post(id: string, request: PrimaryMessageRequest) {
       const result = admitTaskThreadMessage(db, owned(id).sessionId, request, options(request))
       if (result.result !== 'created' && result.result !== 'existing') return rejected(result.result)

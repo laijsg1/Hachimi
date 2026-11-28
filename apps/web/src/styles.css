@@ -1,6 +1,8 @@
 @import "tailwindcss" source(none);
 @import "./workbench.css";
 @import "./chat.css";
+@import "./chat-message.css";
+@import "./task-threads.css";
 @import "./composer.css";
 @import "./settings.css";
 @import "./apps.css";

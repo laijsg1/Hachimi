@@ -218,7 +218,8 @@ test('Mac 应用的设置遮罩覆盖顶边，标题栏留出交通灯和拖动�
   })
   await page.goto('/')
   const header = page.locator('.dot-header')
-  await expect(header).toHaveAttribute('data-tauri-drag-region', 'deep')
+  await expect(header.locator('.header-drag-zone')).toHaveAttribute('data-tauri-drag-region', 'true')
+  await expect(header.locator('[data-tauri-drag-region] button, button[data-tauri-drag-region]')).toHaveCount(0)
   await expect(header).toHaveCSS('padding-inline-start', '76px')
   await expect(header).toHaveCSS('pointer-events', 'auto')
   for (const width of [1280, 420]) {

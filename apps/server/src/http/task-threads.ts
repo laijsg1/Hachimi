@@ -26,12 +26,16 @@ export async function taskThreadRoute(request: IncomingMessage, response: Server
       return sendJson(response, 200, taskThreads.create(await readJson(request, taskThreadCreateSchema)))
     }
   }
-  const route = /^\/api\/task-threads\/([a-f0-9-]{36})\/(bootstrap|messages|stop|turns\/([a-f0-9-]{36})\/(cancel|steer))$/u.exec(pathname)
+  const route = /^\/api\/task-threads\/([a-f0-9-]{36})\/(bootstrap|messages|tasks|stop|turns\/([a-f0-9-]{36})\/(cancel|steer))$/u.exec(pathname)
   if (!route?.[1]) return sendJson(response, 404, { error: '资源不存在' })
   const [, id, endpoint, turnId, action] = route
   if (method === 'GET' && endpoint === 'bootstrap') {
     return sendJson(response, 200, taskThreads.bootstrap(id, integer(searchParams, 'limit', 1, 100) ?? 50,
       integer(searchParams, 'taskLimit', 1, 100) ?? 20))
+  }
+  if (method === 'GET' && endpoint === 'tasks') {
+    return sendJson(response, 200, taskThreads.tasks(id, integer(searchParams, 'limit', 1, 100) ?? 20,
+      integer(searchParams, 'offset', 0, Number.MAX_SAFE_INTEGER) ?? 0))
   }
   if (method === 'GET' && endpoint === 'messages') return sendJson(response, 200, { messages: taskThreads.messages(id, page(searchParams)) })
   if (method === 'POST' && endpoint === 'messages') {

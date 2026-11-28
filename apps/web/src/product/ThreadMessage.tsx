@@ -1,4 +1,4 @@
-import { Copy, Download, Reply, Volume2, VolumeX } from 'lucide-react'
+import { Copy, Download, GitBranch, Reply, Volume2, VolumeX } from 'lucide-react'
 import { memo, useState } from 'react'
 import { canReplyToMessage, replyPreview, withoutMarkdownImages } from '@hachimi/protocol'
 import type { Attachment, MessageV2, ReplyToSummary } from '@hachimi/protocol'
@@ -8,6 +8,7 @@ import { useDownload } from '../framework/sync/use-download.ts'
 import { MessageContent } from '../framework/vendor/prompt-kit/message.tsx'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { MarkdownAlertBlockquote } from './MarkdownAlert.tsx'
+import { TaskThreadAnchorCard } from './TaskThreadAnchorCard.tsx'
 import { PixelArt } from './pixel-art/PixelArt.tsx'
 
 function AttachmentTile({ attachment, version, onDownload }: {
@@ -27,13 +28,14 @@ function AttachmentTile({ attachment, version, onDownload }: {
   )
 }
 
-export const ThreadMessage = memo(function ThreadMessage({ message, version, speaking, speak, stopSpeaking, onReply }: {
+export const ThreadMessage = memo(function ThreadMessage({ message, version, speaking, speak, stopSpeaking, onReply, onFork }: {
   message: MessageV2
   version: number
   speaking: boolean
   speak?: (id: string, text: string) => void
   stopSpeaking?: () => void
   onReply: (reply: ReplyToSummary) => void
+  onFork?: (id: string) => void
 }) {
   const download = useDownload(version)
   const [copy, setCopy] = useState('')
@@ -47,9 +49,11 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
     return attachments.find(({ url, name }) => href === url || href === 'reports/' + name || href === 'reports/' + encodeURIComponent(name))
   }
 
+  if (kind === 'task_thread_anchor' && message.taskThread) return <TaskThreadAnchorCard thread={message.taskThread} />
+
   return (
     <article className="thread-message" data-variant={variant}>
-      <div className="thread-bubble" dir="auto" tabIndex={canReply ? 0 : undefined}>
+      <div className="thread-bubble" dir="auto" tabIndex={canReply || onFork ? 0 : undefined}>
         {message.replyTo && <div className="thread-quote" aria-label="引用的消息">
           <Reply aria-hidden="true" size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
           <span className="min-w-0 truncate">{message.replyTo.previewText || '原消息'}</span>
@@ -87,8 +91,8 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
         )}
         {download.error && <p role="alert" className="thread-download-error">{download.error}</p>}
       </div>
-      {(canReply || (text && !notice)) && (
-        <div className="message-actions">
+      {(onFork || canReply || (text && !notice)) && (
+        <div className="message-actions" onMouseDown={(event) => event.preventDefault()}>
           {canReply && <Button type="button" variant="ghost" size="icon" title="引用" aria-label="引用"
             onClick={() => onReply({ id: message.id, role, turnId: message.turnId,
               previewText: replyPreview(text) || replyPreview(attachments.map(({ name }) => name).join('、')) })}>
@@ -104,6 +108,8 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
               {speaking ? <VolumeX strokeWidth={1.65} aria-hidden="true" /> : <Volume2 strokeWidth={1.65} aria-hidden="true" />}
             </Button>
           )}
+          {onFork && <Button type="button" variant="ghost" size="icon" title="转入子会话" aria-label="转入子会话"
+            onClick={() => onFork(message.id)}><GitBranch strokeWidth={1.65} aria-hidden="true" /></Button>}
           <span role="status" className="message-action-status">{copy}</span>
         </div>
       )}

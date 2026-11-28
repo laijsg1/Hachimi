@@ -1,16 +1,16 @@
 import {
   cronJobSchema, memoryStateSchema, messageV2Schema, permissionRequestSchema, primaryBootstrapSchema,
   primaryMessageResponseSchema, primaryTasksResponseSchema, sessionConfigSchema, uploadedAttachmentSchema,
-  v2CapabilitiesSchema, wsTicketSchema,
+  v2CapabilitiesSchema, wsTicketSchema, taskThreadBootstrapSchema, taskThreadSchema,
 } from '@hachimi/protocol'
 import type {
   DesktopMode, PermissionDecision,
-  PrimaryMessageRequest, SessionConfigPatch,
+  PrimaryBootstrap, PrimaryMessageRequest, SessionConfigPatch, TaskThread, TaskThreadCreate,
 } from '@hachimi/protocol'
 import { automationApi } from './automation-api.ts'
 import { appsApi } from './apps-api.ts'
 import { vaultApi } from './vault-api.ts'
-import { createGatewayTransport } from './gateway-transport.ts'
+import { createGatewayTransport, GatewayError } from './gateway-transport.ts'
 
 export { GatewayError } from './gateway-transport.ts'
 
@@ -19,6 +19,10 @@ function readList<T>(response: unknown, key: string, schema: { parse: (input: un
   const values: unknown = Reflect.get(response, key)
   if (!Array.isArray(values)) throw new Error('网关列表无效')
   return values.map((value: unknown) => schema.parse(value))
+}
+
+function sessionPath(sessionId?: string) {
+  return sessionId ? 'task-threads/' + encodeURIComponent(sessionId) : 'primary'
 }
 
 export const messagePageSize = 100
@@ -60,26 +64,46 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
       return transport('attachments', { method: 'POST', file, signal },
         async (response) => uploadedAttachmentSchema.parse(await response.json()))
     },
+    async hasLegacySession(id: string) {
+      try {
+        return await transport('sessions/' + encodeURIComponent(id) + '/messages?limit=1', {}, async (response) => {
+          await response.body?.cancel()
+          return true
+        })
+      } catch (error) {
+        if (error instanceof GatewayError && error.status === 404) return false
+        throw error
+      }
+    },
     async ticket() {
       return wsTicketSchema.parse(await request('ws-ticket', { method: 'POST', body: {} }))
     },
-    async bootstrap() {
-      return primaryBootstrapSchema.parse(await request(
-        'primary/bootstrap?limit=' + historyPageSize + '&taskLimit=' + taskPageSize))
+    async bootstrap(sessionId?: string): Promise<PrimaryBootstrap & { taskThread?: TaskThread }> {
+      const tail = '/bootstrap?limit=' + historyPageSize + '&taskLimit=' + taskPageSize
+      return sessionId
+        ? taskThreadBootstrapSchema.parse(await request(sessionPath(sessionId) + tail))
+        : primaryBootstrapSchema.parse(await request('primary' + tail + '&taskThreads=1'))
     },
-    async messages(direction: 'after' | 'before', seq: number, limit: number) {
-      const response = await request('primary/messages?' + direction + '_seq=' + seq + '&limit=' + limit)
+    async messages(direction: 'after' | 'before', seq: number, limit: number, sessionId?: string) {
+      const query = direction + '_seq=' + seq + '&limit=' + limit
+      const response = await request(sessionPath(sessionId) + '/messages?' + query + (sessionId ? '' : '&taskThreads=1'))
       return readList(response, 'messages', messageV2Schema)
     },
-    async tasks(offset: number, signal?: AbortSignal) {
-      return primaryTasksResponseSchema.parse(await request('primary/tasks?limit=' + taskPageSize + '&offset=' + offset, { signal }))
+    async tasks(offset: number, signal?: AbortSignal, sessionId?: string) {
+      return primaryTasksResponseSchema.parse(await request(sessionPath(sessionId) + '/tasks?limit=' + taskPageSize + '&offset=' + offset, { signal }))
     },
-    async send(body: PrimaryMessageRequest) {
-      return primaryMessageResponseSchema.parse(await request('primary/messages', { method: 'POST', body }))
+    async send(body: PrimaryMessageRequest, sessionId?: string) {
+      return primaryMessageResponseSchema.parse(await request(sessionPath(sessionId) + '/messages', { method: 'POST', body }))
     },
-    async taskAction(id: string, expectedGeneration: number, instruction?: string) {
+    async createThread(body: TaskThreadCreate) {
+      const response = await request('task-threads', { method: 'POST', body })
+      if (typeof response !== 'object' || response === null || !('taskThread' in response)) throw new Error('网关响应无效')
+      const { taskThread, ...admitted } = response
+      return { ...primaryMessageResponseSchema.parse(admitted), taskThread: taskThreadSchema.parse(taskThread) }
+    },
+    async taskAction(id: string, expectedGeneration: number, instruction?: string, sessionId?: string) {
       const action = instruction === undefined ? 'cancel' : 'steer'
-      await request('primary/turns/' + encodeURIComponent(id) + '/' + action, {
+      await request(sessionPath(sessionId) + '/turns/' + encodeURIComponent(id) + '/' + action, {
         method: 'POST', body: { expectedGeneration, instruction },
       })
     },

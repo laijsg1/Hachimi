@@ -4,8 +4,9 @@ import { Check, ChevronDown } from 'lucide-react'
 
 type Option = { value: string; name: string }
 
-export function PillSelect({ label, value, options, disabled, onChange, open: controlledOpen, onOpenChange }: {
+export function PillSelect({ label, displayLabel = label, value, options, disabled, onChange, open: controlledOpen, onOpenChange }: {
   label: string
+  displayLabel?: string
   value: string
   options: readonly Option[]
   disabled: boolean
@@ -79,7 +80,7 @@ export function PillSelect({ label, value, options, disabled, onChange, open: co
       <button type="button" className="config-pill" data-pill-trigger="" ref={trigger} disabled={disabled}
         aria-haspopup="listbox" aria-expanded={visible} aria-controls={id}
         aria-label={label} aria-describedby={id + '-value'} onClick={() => setOpen(!open)}>
-        <span>{label}</span>
+        <span>{displayLabel}</span>
         <span id={id + '-value'} className="config-value">{selected?.name ?? value}</span>
         <ChevronDown aria-hidden="true" size={14} />
       </button>

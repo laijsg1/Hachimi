@@ -53,13 +53,13 @@ function ConfigPills({ config, disabled }: { config: SessionConfig; disabled: bo
 
   return (
     <>
-      <PillSelect label="模型" disabled={disabled || busy}
+      <PillSelect label="模型" displayLabel="网关共享模型" disabled={disabled || busy}
         open={openKey === 'model'}
         onOpenChange={(next) => setOpenKey((current) => next ? 'model' : current === 'model' ? null : current)}
         value={config.routingMode === 'auto' ? automatic : config.model ?? modelConfig?.currentValue ?? '已锁定'}
         options={[{ value: automatic, name: '自动（自适配）' }, ...modelOptions]}
         onChange={(value) => void patch(value === automatic ? { routingMode: 'auto' } : { model: value, routingMode: 'pinned' })} />
-      {thoughtLevelConfig && <PillSelect label="思考档位" disabled={disabled || busy}
+      {thoughtLevelConfig && <PillSelect label="思考档位" displayLabel="共享思考档位" disabled={disabled || busy}
         open={openKey === 'thoughtLevel'}
         onOpenChange={(next) => setOpenKey((current) => next ? 'thoughtLevel' : current === 'thoughtLevel' ? null : current)}
         value={config.thoughtLevel ?? thoughtLevelConfig.currentValue} options={thoughtLevelConfig.options}

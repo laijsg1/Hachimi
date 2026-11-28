@@ -119,7 +119,19 @@ class HachimiKeychain: CAPPlugin, CAPBridgedPlugin {
             return call.resolve()
         }
         let request = response.notification.request
-        let data = JSTypes.coerceDictionaryToJSObject(request.content.userInfo) ?? [:]
+        let info = request.content.userInfo
+        let body = info["body"] as? [String: Any] ?? info["body"].flatMap { value -> [String: Any]? in
+            guard let text = value as? String, let bytes = text.data(using: .utf8) else { return nil }
+            return (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any]
+        }
+        let fields = ["sessionId", "taskSessionId", "turnId", "permissionId", "runId", "url"]
+        var route: [String: String] = [:]
+        for key in fields {
+            if let value = (body?[key] ?? info[key]) as? String {
+                route[key] = value
+            }
+        }
+        let data = ["body": route]
         call.resolve(["actionId": "tap", "notification": ["id": request.identifier, "data": data]])
     }
 }

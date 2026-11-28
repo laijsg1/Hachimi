@@ -1,22 +1,32 @@
 import { inCapacitor, inTauri } from './platform.ts'
 
 type Keychain = {
+  takeLaunchNotification: () => Promise<unknown>
   readBearer: () => Promise<{ value: string | null }>
   writeBearer: (input: { value: string }) => Promise<void>
   readRemoteProfile: () => Promise<{ value: string | null }>
   writeRemoteProfile: (input: { value: string }) => Promise<void>
 }
 
+let keychain: Promise<{ plugin: Keychain }> | undefined
+
 function capacitorKeychain() {
-  return import('@capacitor/core').then(({ registerPlugin }) => registerPlugin<Keychain>('HachimiKeychain'))
+  return keychain ??= import('@capacitor/core').then(({ registerPlugin }) => ({
+    plugin: registerPlugin<Keychain>('HachimiKeychain'),
+  }))
+}
+
+export async function takeLaunchNotification() {
+  const { plugin } = await capacitorKeychain()
+  return plugin.takeLaunchNotification()
 }
 
 export function nativeProfileCredentials() {
   if (!inCapacitor()) return
   const keychain = capacitorKeychain()
   return {
-    read: async () => (await (await keychain).readRemoteProfile()).value,
-    write: async (value: string) => (await keychain).writeRemoteProfile({ value }),
+    read: async () => (await (await keychain).plugin.readRemoteProfile()).value,
+    write: async (value: string) => (await keychain).plugin.writeRemoteProfile({ value }),
   }
 }
 
@@ -24,8 +34,8 @@ export function nativeCredentials() {
   if (inCapacitor()) {
     const keychain = capacitorKeychain()
     return {
-      readBearer: async () => (await (await keychain).readBearer()).value,
-      writeBearer: async (value: string) => (await keychain).writeBearer({ value }),
+      readBearer: async () => (await (await keychain).plugin.readBearer()).value,
+      writeBearer: async (value: string) => (await keychain).plugin.writeBearer({ value }),
     }
   }
   if (inTauri()) {

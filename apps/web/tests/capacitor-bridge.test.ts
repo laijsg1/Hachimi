@@ -69,7 +69,7 @@ it('queues a cold tap before configuration and routes it once when the warm list
   listeners.notification({ ...cold, notification: { ...cold.notification, id: 'other-request' } })
   listeners.notification({ actionId: 'dismiss', notification: { id: 'ignored', data: { sessionId: 'session-2' } } })
   listeners.notification({ actionId: 'tap', notification: { id: 'request2', data: '{"url":"/session/session-3"}' } })
-  expect(actions.route.mock.calls).toEqual([['session-1'], ['session-3']])
+  expect(actions.route.mock.calls).toMatchObject([[{ sessionId: 'session-1', permissionId: 'p1' }], [{ sessionId: 'session-3' }]])
 })
 
 it('wakes immediately on foreground and network restoration and reports keyboard height', async () => {
@@ -85,4 +85,15 @@ it('wakes immediately on foreground and network restoration and reports keyboard
   expect(actions.appState.mock.calls).toEqual([[false], [true]])
   expect(actions.wake).toHaveBeenCalledTimes(2)
   expect(actions.keyboard.mock.calls).toEqual([[291], [0]])
+})
+
+it.each(['turnId', 'permissionId'] as const)('deduplicates cold and warm task taps by %s even with different native IDs', async (field) => {
+  const { bridge, gateway, listeners, actions } = setup()
+  await bridge?.ready
+  const sessionId = crypto.randomUUID()
+  const data = { sessionId, taskSessionId: sessionId, [field]: 'event-1' }
+  listeners.notification({ actionId: 'tap', notification: { id: 'cold', data: { body: JSON.stringify(data) } } })
+  await bridge?.setGateway(gateway)
+  listeners.notification({ actionId: 'tap', notification: { id: 'warm', data: { body: data } } })
+  expect(actions.route).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(data))
 })

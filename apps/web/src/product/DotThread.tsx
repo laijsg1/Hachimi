@@ -1,7 +1,9 @@
+import { canReplyToMessage } from '@hachimi/protocol'
 import { ArrowDown, ArrowUp, ChevronUp } from 'lucide-react'
 import type { MessageV2, ReplyToSummary, TurnV2 } from '@hachimi/protocol'
-import type { ReactNode } from 'react'
+import type { ReactNode, RefObject } from 'react'
 import { useThreadScroll } from '../framework/components/use-thread-scroll.ts'
+import type { ThreadScrollPosition, ThreadScrollTarget } from '../framework/components/use-thread-scroll.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { ThreadMessage } from './ThreadMessage.tsx'
@@ -59,9 +61,13 @@ function messageTime(instant: Date, today: string) {
 
 export function DotThread({
   messages, activeTasks, replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected,
-  speakingId, speak, stopSpeaking, onReply, welcomeReturn, onNearBottomChange,
+  speakingId, speak, stopSpeaking, onReply, welcomeReturn, onNearBottomChange, sessionId, position, pushTarget, onFork,
   authRevoked, agyLoginNeeded, agyUnavailable, onLogin, onPair,
 }: WelcomeNoticeProps & {
+  sessionId?: string
+  position?: RefObject<ThreadScrollPosition>
+  pushTarget?: ThreadScrollTarget
+  onFork?: (id: string) => void
   messages: readonly MessageV2[]
   activeTasks: readonly TurnV2[]
   replyPreviews: Readonly<Record<string, { text: string }>>
@@ -81,7 +87,7 @@ export function DotThread({
   onNearBottomChange: (atBottom: boolean) => void
 }) {
   const scroll = useThreadScroll(
-    oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory, welcomeReturn, onNearBottomChange,
+    oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory, welcomeReturn, onNearBottomChange, position, pushTarget,
   )
   const today = dayFormat.format(Date.now())
   const responded = new Set(messages.filter(({ role, kind }) => role === 'assistant' || kind === 'system_notice').map(({ turnId }) => turnId))
@@ -94,7 +100,7 @@ export function DotThread({
         <div className="history-boundary">
           <span>正在查看较早消息</span>
           <Button type="button" variant="outline" size="sm" disabled={!connected || paging}
-            onClick={() => void conversationActions.browse(true)}>返回最新</Button>
+            onClick={() => void conversationActions.browse(true, sessionId)}>返回最新</Button>
         </div>
       )}
       <div className="dot-scroll min-h-0 flex-1 overflow-y-auto" ref={scroll.host} onScroll={scroll.onScroll}>
@@ -103,7 +109,7 @@ export function DotThread({
             <div className="mb-5 text-center">
               <Button type="button" variant="ghost" disabled={!connected || paging} onClick={() => {
                 scroll.recordHistoryAnchor()
-                void conversationActions.browse()
+                void conversationActions.browse(false, sessionId)
               }}><ArrowUp aria-hidden="true" />{paging ? '正在加载…' : '加载更早消息'}</Button>
             </div>
           )}
@@ -116,11 +122,12 @@ export function DotThread({
               const grouped = !divider && previous?.role === message.role && previous.kind === message.kind
                 && message.kind !== 'receipt'
               return (
-                <li key={message.id} data-message-seq={message.seq} data-grouped={grouped || undefined}>
+                <li key={message.id} data-message-id={message.id} tabIndex={-1}
+                  data-reply-turn={message.role === 'assistant' ? message.turnId ?? undefined : undefined} data-message-seq={message.seq} data-grouped={grouped || undefined}>
                   {divider && <time className="thread-time" dateTime={divider.toISOString()}>
                     {messageTime(divider, today)}
                   </time>}
-                  <ThreadMessage message={message} version={version} speaking={speakingId === message.id} speak={speak} stopSpeaking={stopSpeaking} onReply={onReply} />
+                  <ThreadMessage message={message} version={version} speaking={speakingId === message.id} speak={speak} stopSpeaking={stopSpeaking} onReply={onReply} onFork={canReplyToMessage(message) ? onFork : undefined} />
                 </li>
               )
             })}

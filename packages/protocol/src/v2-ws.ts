@@ -22,7 +22,7 @@ export const wsPersistentFrameV2Schema = z.discriminatedUnion('type', [
   z.strictObject({ ...persistent, type: z.literal('task.updated'), task: turnV2Schema }),
   z.strictObject({ ...persistent, type: z.literal('memory.updated'), memory: z.union([memoryStateSchema, legacyMemoryStateSchema]) }),
   z.strictObject({ ...persistent, type: z.literal('config.updated'), config: sessionConfigSchema }),
-  z.strictObject({ ...persistent, type: z.literal('receipt.updated'), receipt: operationReceiptSchema }),
+  z.strictObject({ ...persistent, type: z.literal('receipt.updated'), sessionId: idSchema.optional(), receipt: operationReceiptSchema }),
   z.strictObject({ ...persistent, type: z.literal('reminder.updated') }),
   z.strictObject({ ...persistent, type: z.literal('routine.updated'), routineId: idSchema }),
   z.strictObject({ ...persistent, type: z.literal('heartbeat.updated') }),

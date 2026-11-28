@@ -1,0 +1,107 @@
+import { useMemo, useRef, useState } from 'react'
+import type { ReplyToSummary, TurnV2 } from '@hachimi/protocol'
+import type { ThreadScrollPosition } from '../framework/components/use-thread-scroll.ts'
+import { useWelcomeReturn } from '../framework/components/use-welcome-return.ts'
+import { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
+import { conversationActions } from '../framework/sync/use-conversation.ts'
+import type { useConversation } from '../framework/sync/use-conversation.ts'
+import { useVoice } from '../framework/voice/use-voice.ts'
+import { ActiveTasks, taskTitle } from './ActiveTasks.tsx'
+import { DotThread, DotWelcome } from './DotThread.tsx'
+import type { WelcomeNoticeProps } from './DotThread.tsx'
+import { PermissionCard } from './PermissionCard.tsx'
+import { WorkbenchComposer } from './WorkbenchComposer.tsx'
+import { TaskDirectoryPills } from './TaskThreadNavigation.tsx'
+
+type Gateway = ReturnType<typeof useConversation>
+type Entry = Gateway['threadViews'][number]
+
+export function SessionConversation({ gateway, state, visible, entry, notices }: {
+  gateway: Gateway
+  state: Entry['view']
+  visible: boolean
+  entry?: Entry
+  notices: WelcomeNoticeProps
+}) {
+  const { gatewayVersion, capabilities } = gateway
+  const { activeTasks, activeTasksTotal, dots, replyPreviews, permissions, messages, oldestLoadedSeq, viewingHistory, paging } = state
+  const { authRevoked, agyLoginNeeded, agyUnavailable, onLogin: openLogin, onPair: openSettings } = notices
+  const primaryRoute = entry ? 0 : gateway.primaryRoute
+  const pushTarget = gateway.pushTarget?.key === (entry?.key ?? null) ? gateway.pushTarget : undefined
+  const connected = gateway.status === 'connected' && (!entry?.sessionId || state.status === 'connected')
+  const attachmentsEnabled = Boolean(capabilities?.attachmentsEnabled)
+  const error = entry ? entry.error : gateway.error
+  const position = useRef<ThreadScrollPosition>({ atBottom: true })
+  const [draft, setDraft] = useState('')
+  const [replyTo, setReplyDraft] = useState<ReplyToSummary>()
+  const chooseReply = setReplyDraft
+  const attachments = useAttachmentDraft(gatewayVersion)
+  const voice = useVoice((text) => setDraft((current) =>
+    (current + (current && !/\s$/u.test(current) ? ' ' : '') + text).slice(0, 32768)))
+  const messageIndex = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages])
+  const titles = new Map(activeTasks.map((task) => [task.id, taskTitle(task, messageIndex)]))
+  const hasReplyPreviews = Object.values(replyPreviews).some(({ text }) => Boolean(text))
+  const lastMessage = messages.at(-1)
+  const welcomeReturn = useWelcomeReturn({
+    connected: connected && !entry,
+    lastSeq: entry ? 0 : lastMessage?.seq ?? 0,
+    lastCreatedAtMs: lastMessage?.createdAtMs,
+    busy: activeTasks.length > 0 || permissions.length > 0 || hasReplyPreviews,
+    viewingHistory,
+    route: primaryRoute,
+    canAutoReturn: !draft.trim() && !replyTo && attachments.slots.length === 0 && !voice.listening && visible,
+  })
+  async function send(text: string) {
+    voice.cancel()
+    const sentSlots = attachmentsEnabled ? attachments.slots.filter(({ attachment }) => Boolean(attachment)) : []
+    const attachmentIds = sentSlots.flatMap(({ attachment }) => attachment ? [attachment.id] : [])
+    const sent = await conversationActions.send({ text: text || undefined, attachmentIds, replyToMessageId: replyTo?.id }, entry?.key)
+    if (sent) {
+      setReplyDraft((current) => current === replyTo ? undefined : current)
+      setDraft((current) => current.trim() === text ? '' : current)
+      sentSlots.forEach(({ id }) => attachments.remove(id))
+    }
+  }
+
+  function taskAction(task: TurnV2, instruction?: string) {
+    voice.cancel()
+    return conversationActions.stop(task, instruction)
+  }
+
+  if (!visible) return null
+  return <div className="session-conversation">
+    {activeTasks.length > 0 &&
+      <ActiveTasks sessionId={entry?.sessionId} tasks={activeTasks} total={activeTasksTotal} connected={connected} dots={dots} titles={titles}
+        messages={messageIndex} onAction={taskAction} />}
+    {messages.length || permissions.length ? (
+      <DotThread sessionId={entry?.sessionId} position={position} pushTarget={pushTarget} onFork={!entry && connected ? conversationActions.fork : undefined} messages={messages} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
+        viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking} onReply={chooseReply}
+        welcomeReturn={welcomeReturn.active} onNearBottomChange={welcomeReturn.setNearBottom}
+        authRevoked={authRevoked} agyLoginNeeded={agyLoginNeeded} agyUnavailable={agyUnavailable} onLogin={openLogin} onPair={openSettings}>
+        {permissions.length > 0 && (
+          <div className="mt-5 space-y-3">
+            {permissions.map((permission) => (
+              <div key={permission.id} data-permission-id={permission.id} tabIndex={-1}><PermissionCard title={titles.get(permission.turnId) ?? '任务 ' + permission.turnId.slice(0, 8)}
+                permission={permission} connected={connected}
+                onResolve={async (decision) => { await conversationActions.resolve(permission.id, decision, entry?.sessionId) }} /></div>
+            ))}
+          </div>
+        )}
+      </DotThread>
+    ) : entry ? <div className="task-thread-empty" role="status">
+      {state.unavailable ? '子会话已失效' : entry.sessionId && !state.session ? '正在同步子会话…' : ''}
+    </div> : <DotWelcome authRevoked={authRevoked} agyLoginNeeded={agyLoginNeeded}
+      agyUnavailable={agyUnavailable} onLogin={openLogin} onPair={openSettings} />}
+    <footer className="dot-footer dot-column">
+      {!entry && connected && <button type="button" className="task-launcher" aria-keyshortcuts="Meta+N"
+        onClick={conversationActions.newThread}>+ 新任务</button>}
+      {entry && !entry.sessionId && <TaskDirectoryPills directories={gateway.recentDirectories}
+        current={entry.cwd} onSelect={(cwd) => conversationActions.setDirectory(entry.key, cwd)} />}
+      {error && !authRevoked && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
+      <WorkbenchComposer draft={draft} setDraft={setDraft} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
+        replyTo={replyTo} onClearReply={() => setReplyDraft(undefined)}
+        voice={voice} voiceEnabled={Boolean(capabilities?.voiceBrowserHint)} config={gateway.config}
+        disabled={!connected || state.submitting} onSend={(text) => void send(text)} />
+    </footer>
+  </div>
+}

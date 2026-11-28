@@ -158,7 +158,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
           const receipt = consumeBrokerApproval(db, entry, task, toolCallId, target)
           if (!receipt) throw new BrokerError(409, 'broker_approval_conflict')
           dispatched = true
-          events.persistent({ type: 'receipt.updated', receipt })
+          events.persistent({ type: 'receipt.updated', sessionId: task.sessionId, receipt })
         }
         if (isToolCall) grant.onExternalCall()
         return headers
@@ -177,7 +177,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       if (dispatched && signal.aborted) return result('interrupted_unknown')
       if (dispatched) {
         const receipt = recordOperation(db, task, toolCallId, target, outcome === 'broker_succeeded' ? 'succeeded' : 'failed', Date.now())
-        if (receipt) events.persistent({ type: 'receipt.updated', receipt })
+        if (receipt) events.persistent({ type: 'receipt.updated', sessionId: task.sessionId, receipt })
       }
       mustBeLive(grant)
       if (!execution.ok || !connector) return result(outcome)

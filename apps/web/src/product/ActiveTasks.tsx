@@ -78,12 +78,13 @@ function TaskCapsule({ task, connected, dots, titles, onAction, now }: Interacti
   )
 }
 
-function TaskDrawer({ onClose, interaction, messages }: {
+function TaskDrawer({ onClose, interaction, messages, sessionId }: {
   onClose: () => void
+  sessionId?: string
   interaction: Interactions
   messages: ReadonlyMap<string, MessageV2>
 }) {
-  const page = useTaskPage()
+  const page = useTaskPage(sessionId)
   const now = useElapsed(Boolean(page.tasks?.length))
   const titles = new Map(page.tasks?.map((task) => [task.id, taskTitle(task, messages)]))
   return (
@@ -106,9 +107,10 @@ function TaskDrawer({ onClose, interaction, messages }: {
   )
 }
 
-export function ActiveTasks({ tasks, total, messages, ...interaction }: Interactions & {
+export function ActiveTasks({ tasks, total, messages, sessionId, ...interaction }: Interactions & {
   tasks: readonly TurnV2[]
   total: number
+  sessionId?: string
   messages: ReadonlyMap<string, MessageV2>
 }) {
   const [open, setOpen] = useState(false)
@@ -130,7 +132,7 @@ export function ActiveTasks({ tasks, total, messages, ...interaction }: Interact
           {tasks.slice(0, 5).map((task) => <TaskCapsule key={task.id} task={task} now={now} {...interaction} />)}
         </div>
       </div>
-      {open && <TaskDrawer onClose={() => setOpen(false)} interaction={interaction} messages={messages} />}
+      {open && <TaskDrawer sessionId={sessionId} onClose={() => setOpen(false)} interaction={interaction} messages={messages} />}
     </section>
   )
 }

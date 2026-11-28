@@ -5,7 +5,7 @@ import { Button } from '../vendor/ui/button.tsx'
 
 export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose, children }: {
   title: string
-  side: 'right' | 'center'
+  side: 'right' | 'center' | 'bottom'
   full?: boolean
   inline?: boolean
   sidebar?: ReactNode
@@ -20,7 +20,10 @@ export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose
     const element = dialog.current
     const opener = document.activeElement
     if (inline) element?.show()
-    else element?.showModal()
+    else {
+      element?.showModal()
+      element?.querySelector<HTMLElement>('[data-dialog-initial-focus]')?.focus({ preventScroll: true })
+    }
     return () => {
       element?.close()
       if (!inline && opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
@@ -41,7 +44,7 @@ export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose
     >
       <section className="drawer-layout flex h-full flex-col">
         {sidebar}
-        <header className="drawer-header flex items-center justify-between gap-4 px-5 py-3" data-tauri-drag-region="deep">
+        <header className="drawer-header flex items-center justify-between gap-4 px-5 py-3">
           <h2 id={heading} className="text-base font-semibold">{title}</h2>
           <Button type="button" variant="ghost" size="icon" className="size-11 rounded-full" aria-label="关闭" onClick={onClose}>
             <X size={16} strokeWidth={1.65} aria-hidden="true" />

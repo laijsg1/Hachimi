@@ -1,0 +1,227 @@
+import type { PermissionDecision, PrimaryMessageRequest, SessionConfigPatch, TaskThreadCreate, TurnV2 } from '@hachimi/protocol'
+import type { PushRoute } from '../native/capacitor-bridge.ts'
+import { GatewayError } from './gateway-api.ts'
+import type { createWorkbenchReplica } from './workbench-replica.ts'
+
+type Runtime = ReturnType<typeof createWorkbenchReplica>
+type SessionReplica = NonNullable<ReturnType<Runtime['thread']>>
+type SendInput = Omit<PrimaryMessageRequest, 'localId'>
+type QueuedPush = { route: PushRoute; gateway: Runtime; legacy?: 'checking' | 'owned' }
+type Entry = { key: string; sessionId?: string; cwd?: string; submitting?: boolean }
+
+export const emptySession = {
+  status: 'unconfigured', submitting: false, unavailable: false, capabilities: null, session: null,
+  activeTasks: [], activeTasksTotal: 0, permissions: [], config: null, memory: null, memoryRevision: 0,
+  messages: [], oldestLoadedSeq: 0, viewingHistory: false, dots: {}, replyPreviews: {}, receipts: [],
+  paging: false, taskRevision: 0, remindersRevision: 0, routinesRevision: 0, heartbeatRevision: 0, appsRevision: 0, ambientRevision: 0,
+} satisfies ReturnType<SessionReplica['snapshot']>
+
+export const emptyConversation = { ...emptySession, taskThreads: [], recentDirectories: [] } satisfies ReturnType<Runtime['snapshot']>
+
+function errorMessage(error: unknown) {
+  if (error instanceof GatewayError) {
+    if (error.status === 401) return '请检查 Bearer Token 后重新连接'
+    if (error.status === 410) return '这项确认已过期'
+    if (error.status === 409) return '当前状态已更新，请查看后重试'
+    if (error.status === 404) return '任务或确认已失效'
+    if (error.status === 422) return '无法使用所选项目目录'
+  }
+  return '网关暂时无法完成请求'
+}
+
+export function createThreadNavigation(runtime: () => Runtime | undefined, publish: () => void) {
+  let entries = new Map<string, Entry>()
+  let selected: string | null = null
+  let primaryRoute = 0
+  let revision = 0
+  const failures = new Map<string | undefined, string>()
+  let queuedPush: QueuedPush | undefined
+  let target: (PushRoute & { revision: number; key: string | null }) | undefined
+  const sendIds = new Map<string, { payload: string; localId: string }>()
+  const forks = new Set<string>()
+
+  function select(key: string | null) {
+    selected = key
+    queuedPush = undefined
+    target = undefined
+    revision++
+    publish()
+  }
+
+  function openThread(id: string) {
+    const gateway = runtime()
+    if (!gateway) return null
+    const key = [...entries.values()].find(({ sessionId }) => sessionId === id)?.key ?? id
+    if (!entries.has(key)) entries.set(key, { key, sessionId: id })
+    gateway.openThread(id)
+    select(key)
+    return key
+  }
+
+  function keyFor(id?: string) {
+    return id && [...entries.values()].find(({ sessionId }) => sessionId === id)?.key || undefined
+  }
+
+  function newThread() {
+    if (runtime()?.snapshot().status !== 'connected') return
+    const key = [...entries.values()].find(({ sessionId }) => !sessionId)?.key ?? crypto.randomUUID()
+    if (!entries.has(key)) entries.set(key, { key })
+    select(key)
+  }
+
+  function setDirectory(key: string, cwd: string) {
+    const entry = entries.get(key)
+    if (!entry || entry.sessionId || entry.submitting) return
+    entries.set(key, { ...entry, cwd: entry.cwd === cwd ? undefined : cwd })
+    publish()
+  }
+
+  function verifyLegacyRoute(pending: QueuedPush) {
+    if (pending.legacy === 'checking') return
+    pending.legacy = 'checking'
+    void pending.gateway.api.hasLegacySession(pending.route.sessionId).catch(() => false).then((owned) => {
+      if (pending !== queuedPush) return
+      if (!owned) { queuedPush = undefined; return }
+      pending.legacy = 'owned'
+      processPush()
+    })
+  }
+
+  function processPush() {
+    const gateway = runtime()
+    if (!gateway) return
+    if (!queuedPush || queuedPush.gateway !== gateway) return
+    const state = gateway.snapshot()
+    if (state.status !== 'connected' || !state.session) return
+    const pending = queuedPush
+    const { route } = pending
+    if (route.taskSessionId) {
+      gateway.openThread(route.taskSessionId)
+      const snapshot = gateway.thread(route.taskSessionId)?.snapshot()
+      if (snapshot?.unavailable) { queuedPush = undefined; return }
+      if (!snapshot?.session) return
+    }
+    if (!route.taskSessionId && route.sessionId !== state.session.id && pending.legacy !== 'owned') {
+      verifyLegacyRoute(pending)
+      return
+    }
+    queuedPush = undefined
+    const key = route.taskSessionId ? openThread(route.taskSessionId) : null
+    if (!key) select(null)
+    if (!key) primaryRoute++
+    const replica = route.taskSessionId ? gateway.thread(route.taskSessionId) : gateway
+    if (replica?.snapshot().viewingHistory) void act(async () => { await replica.browse(true) }, key ?? undefined)
+    target = { ...route, revision, key }
+    publish()
+  }
+
+  async function act(work: (gateway: Runtime) => Promise<boolean | void> | undefined, key?: string) {
+    const gateway = runtime()
+    if (!gateway || gateway.snapshot().status !== 'connected') return false
+    failures.delete(key)
+    try {
+      const result = await work(gateway)
+      return gateway === runtime() && result !== false
+    } catch (error) {
+      if (gateway === runtime()) failures.set(key, errorMessage(error))
+      return false
+    } finally {
+      if (gateway === runtime()) publish()
+    }
+  }
+
+  async function create(gateway: Runtime, key: string, input: Omit<TaskThreadCreate, 'localId'>) {
+    const payload = JSON.stringify(input)
+    const previous = sendIds.get(key)
+    const localId = previous?.payload === payload ? previous.localId : crypto.randomUUID()
+    sendIds.set(key, { payload, localId })
+    const id = await gateway.createThread({ ...input, localId })
+    if (gateway !== runtime()) return
+    sendIds.delete(key)
+    return id
+  }
+
+  function send(input: SendInput, key?: string) {
+    return act(async (gateway) => {
+      if (!key) return gateway.send(input)
+      const entry = entries.get(key)
+      if (!entry || entry.submitting) return false
+      if (entry.sessionId) return gateway.thread(entry.sessionId)?.send(input)
+      entries.set(key, { ...entry, submitting: true })
+      publish()
+      try {
+        const id = await create(gateway, key, { ...input, cwd: entry.cwd })
+        if (!id) return false
+        const duplicate = [...entries.values()].find(({ sessionId }) => sessionId === id)
+        if (duplicate && duplicate.key !== key) {
+          if (selected === key) selected = duplicate.key
+          entries.delete(key)
+        } else entries.set(key, { key, sessionId: id })
+        gateway.openThread(id)
+        return true
+      } finally {
+        if (gateway === runtime() && entries.get(key)?.submitting) entries.set(key, entry)
+      }
+    }, key)
+  }
+
+  function fork(fromMessageId: string) {
+    if (forks.has(fromMessageId)) return
+    void act(async (gateway) => {
+      const started = revision
+      forks.add(fromMessageId)
+      try {
+        const id = await create(gateway, fromMessageId, { fromMessageId })
+        if (id && started === revision) openThread(id)
+      } finally {
+        if (gateway === runtime()) forks.delete(fromMessageId)
+      }
+    })
+  }
+
+  return {
+    reset() {
+      entries = new Map()
+      selected = null
+      queuedPush = undefined
+      target = undefined
+      failures.clear()
+      sendIds.clear()
+      forks.clear()
+    },
+    error: () => failures.get(undefined) ?? null,
+    processPush,
+    snapshot() {
+      const gateway = runtime()
+      return {
+        selectedThread: selected, primaryRoute, threadRoute: revision, pushTarget: target,
+        threadViews: [...entries.values()].map((entry) => ({
+          ...entry, error: failures.get(entry.key) ?? null,
+          thread: entry.sessionId ? gateway?.metadata(entry.sessionId) : undefined,
+          view: (entry.sessionId ? gateway?.thread(entry.sessionId)?.snapshot() : undefined) ?? { ...emptySession, submitting: Boolean(entry.submitting) },
+        })),
+      }
+    },
+    actions: {
+      openPrimary: () => select(null),
+      openThread,
+      newThread,
+      setDirectory,
+      fork,
+      routePush(route: PushRoute) {
+        const gateway = runtime()
+        if (!gateway) return
+        queuedPush = { route, gateway }
+        processPush()
+      },
+      send,
+      browse: (latest = false, sessionId?: string) => act((gateway) =>
+        (sessionId ? gateway.thread(sessionId) : gateway)?.browse(latest), keyFor(sessionId)),
+      stop: (task: TurnV2, instruction?: string) => act((gateway) =>
+        (task.sessionId === gateway.snapshot().session?.id ? gateway : gateway.thread(task.sessionId))?.taskAction(task, instruction), keyFor(task.sessionId)),
+      resolve: (id: string, decision: PermissionDecision, sessionId?: string) => act((gateway) =>
+        (sessionId ? gateway.thread(sessionId) : gateway)?.resolve(id, decision), keyFor(sessionId)),
+      patchConfig: (input: SessionConfigPatch) => act((gateway) => gateway.patchConfig(input)),
+    },
+  }
+}

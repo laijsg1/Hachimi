@@ -1,5 +1,5 @@
 import { once } from 'node:events'
-import { access, readFile, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
@@ -9,7 +9,7 @@ import type { Locator, Page, TestInfo } from '@playwright/test'
 import { pairingCreateResponseSchema, pairingOriginSchema, pairingRedeemResponseSchema } from '@hachimi/protocol'
 import type { LocalGatewayInfo } from '../../src/framework/native/desktop-runtime.ts'
 import type { IsolatedServerOptions } from '../../../../tools/hachimi-ctl/src/isolated-process.ts'
-import { createIsolation, startIsolatedServer } from '../../../../tools/hachimi-ctl/src/isolated-process.ts'
+import { createIsolation, runIsolatedCommand, startIsolatedServer } from '../../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { appsGateway } from '../../../../tools/hachimi-ctl/tests/support/apps-gateway.ts'
 import { startPlaywrightMcpFixture, submittedPixel } from '../../../../tools/hachimi-ctl/tests/support/playwright-mcp.ts'
 import { startRfbScreen } from '../../../../tools/hachimi-ctl/tests/support/rfb-screen.ts'
@@ -19,6 +19,7 @@ type GatewayOptions = {
   scenario: string
   desktopEnabled: boolean
   desktopBrowser: boolean
+  projectFixtures: boolean
   workerSlots: number
   routerEnabled: boolean
   memoryInference: boolean
@@ -74,12 +75,15 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
   const scenarioPath = fileURLToPath(new URL(
     '../../../../tools/hachimi-ctl/fixtures/' + options.scenario + '.json', import.meta.url,
   ))
-  const dumpPath = join(isolation.root, 'fake-agy.json')
+  const dumpPath = () => join(projectIo ?? isolation.root, 'fake-agy.json')
   let server: Server | undefined
   let screen: Awaited<ReturnType<typeof startRfbScreen>> | undefined
   let browserMcp: Awaited<ReturnType<typeof startPlaywrightMcpFixture>> | undefined
   let apps: IsolatedServerOptions | undefined
   let ops: IsolatedServerOptions['ops']
+  let project: IsolatedServerOptions['project']
+  let directory: string | undefined
+  let projectIo: string | undefined
   let allowLan = options.allowLan
 
   function current() {
@@ -91,7 +95,7 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
     const { localMode, workerSlots, routerEnabled, memoryInference, progressIntervalMs, heartbeat, agyAuthState, agyAuthModes, agyAuthDir } = options
     return startIsolatedServer(isolation, 'http://127.0.0.1:9000', {
       port, vncPort: screen?.port, desktopMcpUrl: browserMcp?.url, workerSlots, routerEnabled, memoryInference, progressIntervalMs, heartbeat,
-      fakeAgy: { scenarioPath, dumpPath }, localMode, allowLan, ops,
+      fakeAgy: { scenarioPath, dumpPath: dumpPath(), gateDir: projectIo ?? isolation.gateDir }, project, localMode, allowLan, ops,
       auth: agyAuthState || agyAuthModes || agyAuthDir ? {
         directory: agyAuthDir ?? join(isolation.root, 'agy-auth'), state: agyAuthState, modes: agyAuthModes,
         delayMs: 500,
@@ -124,6 +128,17 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
       if (options.desktopBrowser) browserMcp = await startPlaywrightMcpFixture({
         onCall({ name }) { if (name === 'browser_click') screen?.paint(submittedPixel) },
       })
+      if (options.projectFixtures && process.platform === 'darwin') {
+        const root = await realpath(isolation.root)
+        const roots = join(root, 'projects')
+        const data = join(root, 'data')
+        projectIo = join(root, 'io')
+        directory = join(roots, 'demo-repo')
+        await Promise.all([directory, data, projectIo].map((path) => mkdir(path, { recursive: true })))
+        const git = await runIsolatedCommand('/usr/bin/git', ['init', '-b', 'main'], { cwd: directory })
+        if (git.exitCode !== 0) throw new Error('无法初始化项目测试目录')
+        project = { roots, data, io: projectIo, runtime: fileURLToPath(new URL('../../../../', import.meta.url)) }
+      }
       let port: number | undefined
       if (!options.localMode) {
         port = await freePort()
@@ -139,6 +154,7 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
     get authToken() { return current().authToken },
     get database() { return isolation.database },
     get workspace() { return isolation.workspace },
+    get projectDirectory() { return directory },
     get browserMcp() {
       if (!browserMcp) throw new Error('测试网关未配置浏览器 MCP')
       return browserMcp
@@ -169,12 +185,12 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
       return issuePairing(ops, body)
     },
     async waitForGate(name: string, timeout?: number) {
-      const path = join(isolation.gateDir, name + '.reached')
+      const path = join(projectIo ?? isolation.gateDir, name + '.reached')
       await expect.poll(() => access(path).then(() => true, () => false), { timeout }).toBe(true)
     },
-    release: (name: string) => writeFile(join(isolation.gateDir, name + '.release'), ''),
+    release: (name: string) => writeFile(join(projectIo ?? isolation.gateDir, name + '.release'), ''),
     request: (path: string, options?: { method: string; body?: object }) => request(current().url, current().authToken, path, options),
-    effects: () => readFile(dumpPath + '.effects', 'utf8'),
+    effects: () => readFile(dumpPath() + '.effects', 'utf8'),
     setHeartbeatTasks: (text: string) => writeFile(join(isolation.workspace, 'HEARTBEAT.md'), text),
   }
 }
@@ -183,7 +199,7 @@ export type Gateway = Omit<ReturnType<typeof setupGateway>, 'launch' | 'dispose'
 
 export async function withIsolatedGateway(overrides: Partial<GatewayOptions>, use: (gateway: Gateway) => Promise<void>, info: TestInfo) {
   const isolation = await createIsolation()
-  const options = { scenario: 'dot-composer', desktopEnabled: false, desktopBrowser: false, workerSlots: 1, routerEnabled: false, memoryInference: false, localMode: false, allowLan: false, ...overrides }
+  const options = { scenario: 'dot-composer', desktopEnabled: false, desktopBrowser: false, projectFixtures: false, workerSlots: 1, routerEnabled: false, memoryInference: false, localMode: false, allowLan: false, ...overrides }
   const output: string[] = []
   const gateway = setupGateway(isolation, options, output)
   try {
@@ -202,6 +218,7 @@ export const test = base.extend<GatewayOptions & { gateway: Gateway }>({
   scenario: ['dot-composer', { option: true }],
   desktopEnabled: [false, { option: true }],
   desktopBrowser: [false, { option: true }],
+  projectFixtures: [false, { option: true }],
   workerSlots: [1, { option: true }],
   routerEnabled: [false, { option: true }],
   memoryInference: [false, { option: true }],
@@ -212,8 +229,8 @@ export const test = base.extend<GatewayOptions & { gateway: Gateway }>({
   agyAuthState: [undefined, { option: true }],
   agyAuthModes: [undefined, { option: true }],
   agyAuthDir: [undefined, { option: true }],
-  gateway: async ({ scenario, desktopEnabled, desktopBrowser, workerSlots, routerEnabled, memoryInference, progressIntervalMs, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info) => {
-    await withIsolatedGateway({ scenario, desktopEnabled, desktopBrowser, workerSlots, routerEnabled, memoryInference, progressIntervalMs, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info)
+  gateway: async ({ scenario, desktopEnabled, desktopBrowser, projectFixtures, workerSlots, routerEnabled, memoryInference, progressIntervalMs, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info) => {
+    await withIsolatedGateway({ scenario, desktopEnabled, desktopBrowser, projectFixtures, workerSlots, routerEnabled, memoryInference, progressIntervalMs, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info)
   },
 })
 

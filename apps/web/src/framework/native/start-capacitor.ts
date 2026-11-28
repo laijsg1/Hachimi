@@ -1,23 +1,24 @@
 import { App } from '@capacitor/app'
-import { Capacitor, registerPlugin } from '@capacitor/core'
+import { Capacitor } from '@capacitor/core'
 import { Keyboard } from '@capacitor/keyboard'
 import { Network } from '@capacitor/network'
 import { Preferences } from '@capacitor/preferences'
 import { PushNotifications } from '@capacitor/push-notifications'
 import { setNativeKeyboardHeight } from '../components/viewport.ts'
 import { gatewayOrigin } from '../storage.ts'
-import type { Connection } from '../storage.ts'
+import type { ScopedConnection } from '../storage.ts'
 import { createGatewayApi } from '../sync/gateway-api.ts'
 import { nativeAppState, setNativeAppState, wakeNativeConnection } from './app-lifecycle.ts'
 import { startCapacitorBridge } from './capacitor-bridge.ts'
+import type { NotificationAction, PushRoute } from './capacitor-bridge.ts'
+import { takeLaunchNotification } from './credentials.ts'
 
 export function connectCapacitor(store: {
   subscribe: (listener: () => void) => () => void
-  snapshot: () => { preferences: Connection }
-  openPrimary: () => void
+  snapshot: () => { connection: ScopedConnection }
+  routePush: (route: PushRoute) => void
 }) {
   if (!Capacitor.isNativePlatform()) return
-  const launch = registerPlugin<{ takeLaunchNotification: () => Promise<unknown> }>('HachimiKeychain')
   const bridge = startCapacitorBridge({
     isNativePlatform: Capacitor.isNativePlatform,
     async appState(listener) {
@@ -31,13 +32,22 @@ export function connectCapacitor(store: {
       Keyboard.addListener('keyboardWillHide', () => listener(0)),
     ]),
     async notification(listener) {
-      await PushNotifications.addListener('pushNotificationActionPerformed', listener)
-      const cold = await launch.takeLaunchNotification()
-      if (typeof cold !== 'object' || cold === null || !('notification' in cold)) return
-      const { notification } = cold
-      if (typeof notification !== 'object' || notification === null || !('id' in notification)
-        || typeof notification.id !== 'string' || !('data' in notification)) return
-      listener({ actionId: 'tap', notification: { id: notification.id, data: notification.data } })
+      let ready = false
+      const warm: NotificationAction[] = []
+      await PushNotifications.addListener('pushNotificationActionPerformed', (action) => {
+        if (ready) listener(action)
+        else warm.push(action)
+      })
+      const cold = await takeLaunchNotification().catch(() => undefined)
+      if (typeof cold === 'object' && cold !== null && 'notification' in cold) {
+        const { notification } = cold
+        if (typeof notification === 'object' && notification !== null && 'id' in notification
+          && typeof notification.id === 'string' && 'data' in notification) {
+          listener({ actionId: 'tap', notification: { id: notification.id, data: notification.data } })
+        }
+      }
+      ready = true
+      warm.splice(0).forEach(listener)
     },
     token: (listener) => PushNotifications.addListener('registration', ({ value }) => listener(value)),
     async register() {
@@ -58,17 +68,17 @@ export function connectCapacitor(store: {
     appState: setNativeAppState,
     wake: wakeNativeConnection,
     keyboard: setNativeKeyboardHeight,
-    route: store.openPrimary,
+    route: store.routePush,
   })
-  let previous: string | undefined
+  let previous: ScopedConnection | undefined
   function update() {
-    const { serverUrl, bearerToken } = store.snapshot().preferences
-    const config = JSON.stringify([serverUrl, bearerToken])
-    if (previous === config) return
-    previous = config
+    const current = store.snapshot().connection
+    if (previous === current) return
+    previous = current
     try {
+      const { serverUrl, bearerToken, signal, onUnauthorized } = current
       const origin = gatewayOrigin(serverUrl)
-      const api = createGatewayApi(origin, bearerToken, new AbortController().signal)
+      const api = createGatewayApi(origin, bearerToken, signal ?? new AbortController().signal, onUnauthorized)
       void bridge?.setGateway(bearerToken ? { origin, ...api } : undefined)
     } catch {
       void bridge?.setGateway(undefined)

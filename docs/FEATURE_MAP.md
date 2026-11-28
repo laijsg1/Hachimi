@@ -150,6 +150,15 @@ Phase 2A 的上游工具回包仅投影执行状态。连接器接入和字段�
 
 VPS 的 Gateway 和 ACP 执行器使用同一组宿主路径。自定义根同时写入 Gateway 配置与 `/etc/hachimi/project.env`，由主机为 `hachimi-agent.service` 授予对应的 `ReadWritePaths` 及文件权限。项目执行器要求 Bubblewrap、AppArmor 强制模式和每轮独立的报告挂载。只有完成该主机上的 ACP、Git、外部标记、受保护套接字与报告签收后才启用。部署后按现有 Router smoke 流程重新签收变化的七工具策略。
 
+## Task Threads T2 / T3 前端
+
+| 功能 | 入口与操作 | 验收结果 | 证据 |
+| --- | --- | --- | --- |
+| 主线锚点和七天快切 | 从主线问答的「转入子会话」派生，或用输入区「+ 新任务」及 `Cmd+N` 打开草稿。可选最近目录，首发时建会话 | 主线每个子会话一张可点击的卡，实时更新状态、分支和安全预览。前三个活跃线程直达，其余在「近期任务」中按目录归组。无活跃任务时顶栏没有占位，归档线程仍可通过锚点打开 | [双入口与锚点](../apps/web/tests/task-threads.spec.ts) |
+| 独立同步与草稿 | 在主线和两个子会话间切换，可继续发言、分页、停止、插话和处理审批 | 一个认证 WebSocket 按会话分发。各自保存消息水位、幂等键、草稿、引用、附件与阅读位置。重连会恢复离线变化；模型与思考档位为网关共享 | [多副本回归](../apps/web/tests/task-thread-replica.test.ts)、[切换与分页](../apps/web/tests/task-threads.spec.ts) |
+| 桌面与手机布局 | 960px 起支持「窄栏」「对开」「专注铺满」，对开可拖动或用方向键调整。窄屏使用全屏视图，左缘 24px 右滑返回，点标题打开底部快切面板 | 布局和分栏宽度记忆在设备端。布局切换与设置弹层保持云电脑控制状态。手机复用安全区与键盘高度，手势让出代码横滚和纵向滚动 | [桌面和断点](../apps/web/tests/task-threads.spec.ts)、[iPhone 交互](../apps/web/tests/task-thread-mobile.spec.ts) |
+| APNs 子会话深链 | 点按完成或审批通知，配对和同步后进入对应子会话 | APNs 仅携带固定提示与所属会话 UUID 等路由标识。冷热回调去重。点击只导航，仍可定位归档线程。目标已处理时打开会话查看结果 | [隔离 APNs](../tools/hachimi-ctl/tests/task-thread-push.test.ts)、[原生桥回调单测](../apps/web/tests/capacitor-bridge.test.ts)、[浏览器原生桥模拟](../apps/web/tests/task-thread-mobile.spec.ts) |
+
 ## S4 自适配 Worker 模型路由
 
 | 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |

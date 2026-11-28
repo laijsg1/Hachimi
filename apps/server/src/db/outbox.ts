@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
+import { taskSessionIdSchema } from '@hachimi/protocol'
 
 type OutboxContent =
   | { kind: 'permission'; payload: { permissionId: string } }
@@ -17,11 +18,29 @@ export type PushOutcome =
   | { result: 'no_tokens' }
   | { result: 'failed'; reason: string }
 
+function taskSessionForDelivery(db: DatabaseSync, item: OutboxItem) {
+  let owner
+  if (item.kind === 'done') {
+    owner = db.prepare(`
+      SELECT tt.session_id FROM turns t JOIN task_threads tt ON tt.session_id = t.session_id
+      WHERE t.id = ? AND tt.session_id = ?
+    `).get(item.dedupeKey, item.sessionId)
+  } else if (item.kind === 'permission') {
+    owner = db.prepare(`
+      SELECT tt.session_id FROM permission_requests p JOIN task_threads tt ON tt.session_id = p.session_id
+      WHERE p.id = ? AND tt.session_id = ?
+    `).get(item.payload.permissionId, item.sessionId)
+  }
+  return taskSessionIdSchema.safeParse(owner?.session_id).data
+}
+
 export function insertOutbox(db: DatabaseSync, item: OutboxItem) {
+  const taskSessionId = taskSessionForDelivery(db, item)
+  const payload = taskSessionId ? { ...item.payload, taskSessionId } : item.payload
   db.prepare(`
     INSERT INTO delivery_outbox(id, kind, session_id, dedupe_key, payload, created_at_ms, next_attempt_at_ms)
     VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(randomUUID(), item.kind, item.sessionId, item.dedupeKey, JSON.stringify(item.payload), item.now, item.now)
+  `).run(randomUUID(), item.kind, item.sessionId, item.dedupeKey, JSON.stringify(payload), item.now, item.now)
 }
 
 export function registerPushToken(db: DatabaseSync, token: string, now: number, deviceId: string | null = null) {
@@ -77,6 +96,12 @@ export function claimDelivery(db: DatabaseSync, now: number) {
 }
 
 export type ClaimedDelivery = NonNullable<ReturnType<typeof claimDelivery>>
+
+export function deliveryTaskSessionId(delivery: ClaimedDelivery) {
+  if (delivery.kind !== 'permission' && delivery.kind !== 'done') return
+  const route = z.object({ taskSessionId: taskSessionIdSchema }).safeParse(JSON.parse(delivery.payload))
+  if (route.success && route.data.taskSessionId === delivery.session_id) return route.data.taskSessionId
+}
 
 export function pushPermissionExpiry(db: DatabaseSync, id: string, now: number) {
   const row = db.prepare(`

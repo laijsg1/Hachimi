@@ -4,8 +4,11 @@ import type { TurnV2 } from '@hachimi/protocol'
 import { taskPageSize } from './gateway-api.ts'
 import { conversationActions, useConversation } from './use-conversation.ts'
 
-export function useTaskPage() {
-  const { gatewayVersion, taskRevision, activeTasksTotal, status } = useConversation()
+export function useTaskPage(sessionId?: string) {
+  const gateway = useConversation()
+  const { gatewayVersion } = gateway
+  const session = sessionId ? gateway.threadViews.find((entry) => entry.sessionId === sessionId)?.view : gateway
+  const { taskRevision, activeTasksTotal, status } = session ?? gateway
   const [page, setPage] = useState(0)
   const [result, setResult] = useState<{ offset: number; tasks: TurnV2[] }>()
   const [error, setError] = useState(false)
@@ -18,7 +21,7 @@ export function useTaskPage() {
   useEffect(() => {
     if (!connected) return
     const controller = new AbortController()
-    void conversationActions.taskPage(gatewayVersion, offset, controller.signal).then(({ tasks }) => {
+    void conversationActions.taskPage(gatewayVersion, offset, controller.signal, sessionId).then(({ tasks }) => {
       if (controller.signal.aborted) return
       setResult({ offset, tasks: tasks.filter((task) => isActiveTurn(task.executionStatus)) })
       setError(false)
@@ -26,7 +29,7 @@ export function useTaskPage() {
       if (!controller.signal.aborted) setError(true)
     })
     return () => controller.abort()
-  }, [connected, gatewayVersion, offset, taskRevision, retry])
+  }, [connected, gatewayVersion, offset, taskRevision, retry, sessionId])
 
   return {
     tasks: result?.offset === offset ? result.tasks : null,

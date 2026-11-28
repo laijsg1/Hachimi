@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { openDatabase } from '../db/database.ts'
-import { deleteStalePushToken, listPushTokens, pushPermissionExpiry } from '../db/outbox.ts'
+import { deliveryTaskSessionId, deleteStalePushToken, listPushTokens, pushPermissionExpiry } from '../db/outbox.ts'
 import type { ClaimedDelivery, PushOutcome } from '../db/outbox.ts'
 import type { ApnsClient } from './apns.ts'
 
@@ -35,7 +35,8 @@ export async function dispatchPush(db: ReturnType<typeof openDatabase>, client: 
   })).filter(({ fingerprint }) => !receipts.has(fingerprint))
   if (!client && tokens.length) return { outcome: { result: 'failed', reason: 'apns-not-configured' }, retry: true }
 
-  const alert = { id: delivery.id, kind, sessionId: delivery.session_id, eventId, expiresAtMs }
+  const taskSessionId = deliveryTaskSessionId(delivery)
+  const alert = { id: delivery.id, kind, sessionId: delivery.session_id, eventId, expiresAtMs, ...(taskSessionId && { taskSessionId }) }
   const signal = AbortSignal.timeout(8000)
   const transientErrors = client ? await Promise.all(tokens.map(async ({ token, fingerprint }) => {
     try {

@@ -32,6 +32,18 @@ it('builds all five lock-screen payloads from fixed labels and routing metadata'
   }
 })
 
+it.each(['permission', 'done'] as const)('only includes an owning task UUID in the %s payload', (kind) => {
+  const sessionId = randomUUID()
+  const notification = { id: randomUUID(), kind, sessionId, eventId: 'event-id', text: canary, title: canary }
+  const routed = pushPayload({ ...notification, taskSessionId: sessionId })
+  expect(routed).not.toContain(canary)
+  expect(JSON.parse(routed!)).toMatchObject({ body: { taskSessionId: sessionId } })
+  for (const taskSessionId of [canary, randomUUID()]) {
+    const body = pushPayload({ ...notification, taskSessionId })
+    expect(JSON.parse(body!).body).not.toHaveProperty('taskSessionId')
+  }
+})
+
 it('retains nested connector data while scrubbing credential keys and bounding serialized UTF-8', () => {
   const redact = (value: string) => value.replaceAll(canary, '[已隐藏]')
   const result = projectJson([{ title: canary, 'api-key': 'opaque', data: [{ name: '真实记录', checked: true, Cookie: 'opaque' }],
