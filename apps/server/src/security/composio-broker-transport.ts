@@ -13,8 +13,13 @@ export function composioBrokerTransport(base: string, outbound?: OutboundHttp) {
   const issuer = url.origin
   if (url.protocol === 'https:') {
     outboundUrl(base)
-    const send = outbound ?? createOutboundHttp({ maxResponseBytes: responseLimit, totalTimeoutMs: requestTimeout })
-    return { issuer, send: (path: string, options: OutboundRequest) => send(issuer + path, options) }
+    const send = outbound ?? createOutboundHttp()
+    return {
+      issuer,
+      send: (path: string, options: OutboundRequest) => send(issuer + path, {
+        ...options, maxResponseBytes: responseLimit, totalTimeoutMs: requestTimeout,
+      }),
+    }
   }
   if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname)) {
     throw new Error('composio_broker_origin_invalid')

@@ -1,14 +1,16 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { cruise } from 'dependency-cruiser'
 import { describe, expect, it } from 'vitest'
 import config from '../../.dependency-cruiser.cjs'
+import { runIsolatedCommand } from '../hachimi-ctl/src/isolated-process.ts'
 import { checkRepoGuards, inspectSource } from './check-repo-guards.mjs'
 
 const source = 'export const value = 1\n'
 const redLine = '/' + '* eslint-disable-next-line @typescript-eslint/no-explicit-any -- bypass *' + '/\n'
 const long = '\n'.repeat(401)
+const exemption = '/' + '* eslint-disable-next-line hachimi/no-product-effect -- needs third-party focus sync *' + '/\n'
 
 async function fixture(files, test) {
   const root = await mkdtemp(join(tmpdir(), 'hachimi-guards-'))
@@ -50,6 +52,39 @@ describe('repository guard', () => {
     })
   })
 
+  it('counts reasoned exemptions across files and ignores invalid instructions and string literals', async () => {
+    const multiple = '/' + '* eslint-disable-next-line hachimi/no-product-effect, hachimi/no-web-platform -- fixture uses both APIs *' + '/\n'
+    const noReason = '/' + '* eslint-disable-next-line hachimi/no-fixed-wait *' + '/\n'
+    await fixture({
+      'apps/web/src/product/first.ts': exemption + source + multiple + source,
+      'apps/web/src/product/second.ts': exemption + source + noReason + source + 'const example = ' + JSON.stringify(exemption),
+      'references/ignored.ts': exemption + source,
+    }, async (root) => {
+      expect(await checkRepoGuards(root)).toEqual({
+        violations: [], files: 2, exemptions: { 'hachimi/no-product-effect': 3, 'hachimi/no-web-platform': 1 },
+      })
+    })
+  })
+
+  it('keeps the review threshold nonblocking when the CLI is invoked through a symlink', async () => {
+    await fixture({ 'probe.ts': (exemption + source).repeat(3) }, async (root) => {
+      const directory = join(root, 'tools', 'guards')
+      await mkdir(directory, { recursive: true })
+      for (const file of ['check-repo-guards.mjs', 'policy.mjs']) {
+        await copyFile(new URL(file, import.meta.url), join(directory, file))
+      }
+      await symlink(join(process.cwd(), 'node_modules'), join(root, 'node_modules'), 'dir')
+      const entry = join(root, 'repo-guards.mjs')
+      await symlink(join(directory, 'check-repo-guards.mjs'), entry)
+      expect(await runIsolatedCommand(process.execPath, [entry])).toMatchObject({
+        exitCode: 0, errors: '', output: [
+          'Repo guards: 0 errors, 0 warnings (3 source files, 3 exemptions)',
+          'Rule review suggested: hachimi/no-product-effect has 3 exemptions',
+        ].join('\n'),
+      })
+    })
+  })
+
   it('checks authored native code and leaves literal URLs intact', () => {
     expect(inspectSource(long, 'apps/desktop/src-tauri/src/large.rs')).toHaveLength(1)
     expect(inspectSource('/' + '/ hidden', 'apps/web/ios/App/App/SceneDelegate.swift')).toHaveLength(1)
@@ -73,15 +108,18 @@ describe('dependency-cruiser architecture', () => {
     'node_modules/zod/index.js': source,
     'node_modules/better-sqlite3/index.js': source,
     'packages/protocol/src/probe.ts': 'import "node:fs"; import "zod"; import "../../../apps/web/src/framework/core.ts"',
-    'apps/web/src/framework/core.ts': source,
+    'apps/web/src/framework/core.ts': 'import "../product/probe.ts"',
     'apps/web/src/product/probe.ts': 'import "@tauri-apps/api"; import "node:net"; import "../framework/core.ts"',
     'apps/web/src/probe.ts': 'import "@agentclientprotocol/sdk"; import type { Marker } from "../../server/src/acp/client.ts"',
     'apps/server/src/acp/client.ts': 'export type Marker = string; import "../http/core.ts"; import "../push/core.ts"',
     'apps/server/src/acp/process-launcher.ts': 'import "node:child_process"',
     'apps/server/src/http/core.ts': 'import "../db/core.ts"; import "../acp/client.ts"; import "../push/core.ts"; import "../services/core.ts"; import "node:sqlite"',
-    'apps/server/src/services/core.ts': source,
-    'apps/server/src/push/core.ts': 'import "child_process"; import "better-sqlite3"',
-    'apps/server/src/db/core.ts': 'import "node:sqlite"; import "better-sqlite3"',
+    'apps/server/src/services/core.ts': 'import "../http/core.ts"; import "../db/core.ts"',
+    'apps/server/src/proactive/core.ts': 'import "../http/core.ts"',
+    'apps/server/src/push/core.ts': 'import "child_process"; import "better-sqlite3"; import "../http/core.ts"',
+    'apps/server/src/db/core.ts': 'import "node:sqlite"; import "better-sqlite3"; import "../services/core.ts"',
+    'apps/server/src/security/core.ts': 'import "../http/core.ts"',
+    'apps/server/src/workspace/core.ts': 'import "../services/core.ts"',
     'tools/hachimi-ctl/src/isolated-process.ts': 'import "node:child_process"',
     'tools/hachimi-ctl/src/probe.ts': 'import "node:child_process"',
   }
@@ -107,9 +145,16 @@ describe('dependency-cruiser architecture', () => {
         ['web-no-server-or-acp', 'apps/web/src/probe.ts', 'apps/server/src/acp/client.ts'],
         ['product-use-framework', 'apps/web/src/product/probe.ts', 'node_modules/@tauri-apps/api/index.js'],
         ['product-use-framework', 'apps/web/src/product/probe.ts', 'net'],
+        ['framework-no-product', 'apps/web/src/framework/core.ts', 'apps/web/src/product/probe.ts'],
         ['http-use-services', 'apps/server/src/http/core.ts', 'apps/server/src/db/core.ts'],
         ['http-use-services', 'apps/server/src/http/core.ts', 'apps/server/src/acp/client.ts'],
         ['http-use-services', 'apps/server/src/http/core.ts', 'apps/server/src/push/core.ts'],
+        ['low-level-no-services-or-http', 'apps/server/src/db/core.ts', 'apps/server/src/services/core.ts'],
+        ['low-level-no-services-or-http', 'apps/server/src/security/core.ts', 'apps/server/src/http/core.ts'],
+        ['low-level-no-services-or-http', 'apps/server/src/workspace/core.ts', 'apps/server/src/services/core.ts'],
+        ['services-no-http', 'apps/server/src/services/core.ts', 'apps/server/src/http/core.ts'],
+        ['services-no-http', 'apps/server/src/proactive/core.ts', 'apps/server/src/http/core.ts'],
+        ['services-no-http', 'apps/server/src/push/core.ts', 'apps/server/src/http/core.ts'],
         ['acp-no-http-or-push', 'apps/server/src/acp/client.ts', 'apps/server/src/http/core.ts'],
         ['acp-no-http-or-push', 'apps/server/src/acp/client.ts', 'apps/server/src/push/core.ts'],
         ['spawn-only-through-launchers', 'apps/server/src/push/core.ts', 'child_process'],

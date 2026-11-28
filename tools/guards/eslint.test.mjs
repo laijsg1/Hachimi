@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 const eslint = new ESLint()
 const product = 'apps/web/src/product/probe.tsx'
+const scenario = 'tools/hachimi-ctl/tests/probe.test.ts'
 const sdk = '@agentclientprotocol/sdk'
 const child = 'node:child_process'
 const comment = (text) => '/' + '* ' + text + ' *' + '/\n'
@@ -40,11 +41,17 @@ describe('ESLint trust rules', () => {
     [product, '/' + '/ @ts-ignore\nexport const value = 1', 'hachimi/no-redline-directives'],
     [product, '/' + '/ @ts-nocheck\nexport const value = 1', 'hachimi/no-redline-directives'],
     [product, '/' + '/ @ts-expect-error\nexport const value = 1', 'hachimi/no-comments'],
-    [product, comment('eslint-disable hachimi/no-product-effect -- workaround') + 'import { useEffect } from "react"', 'hachimi/no-redline-directives'],
+    [product, comment('eslint-disable-next-line hachimi/no-spawn -- workaround') + 'import { spawn } from "' + child + '"', 'hachimi/no-redline-directives'],
+    [product, comment('eslint-disable-next-line hachimi/no-product-transport -- workaround') + 'fetch("/somewhere")', 'hachimi/no-redline-directives'],
+    [product, comment('eslint-disable-next-line hachimi/no-product-effect') + 'import { useEffect } from "react"', 'hachimi/no-comments'],
     [product, comment('eslint hachimi/no-comments: off') + 'export const value = 1', 'hachimi/no-redline-directives'],
     [product, comment('eslint-disable no-debugger') + 'debugger', '@eslint-community/eslint-comments/require-description'],
-    ['tools/hachimi-ctl/tests/probe.test.ts', 'await page.waitForTimeout(100)', 'hachimi/no-fixed-wait'],
-    ['tools/hachimi-ctl/tests/probe.test.ts', 'import { setTimeout as sleep } from "node:timers/promises"', 'hachimi/no-fixed-wait'],
+    [scenario, 'await page.waitForTimeout(100)', 'hachimi/no-fixed-wait'],
+    [scenario, 'import { setTimeout as sleep } from "node:timers/promises"', 'hachimi/no-fixed-wait'],
+    [scenario, 'import * as timers from "node:timers/promises"', 'hachimi/no-fixed-wait'],
+    [scenario, 'import * as timers from "timers/promises"', 'hachimi/no-fixed-wait'],
+    [scenario, 'await scheduler.wait(50)', 'hachimi/no-fixed-wait'],
+    [scenario, 'Atomics.wait(view, 0, 0, 50)', 'hachimi/no-fixed-wait'],
   ])('rejects %s with %s as %s', async (filename, source, ruleId) => {
     expect(await lint(filename, source)).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId })]))
   })
@@ -53,6 +60,8 @@ describe('ESLint trust rules', () => {
     ['tools/fake-agy/src/probe.ts', '#!/usr/bin/env node\nconst value = "https://example.test"'],
     [product, '/' + '/ @ts-expect-error invalid argument tests the narrow overload\nconst value: number = ""'],
     [product, comment('eslint-disable no-debugger -- example exercises the diagnostic') + 'debugger'],
+    [product, comment('eslint-disable-next-line hachimi/no-product-effect -- 第三方焦点同步需要一次性副作用') + 'import { useEffect } from "react"'],
+    [scenario, comment('eslint-disable-next-line hachimi/no-fixed-wait -- 验证底层防抖时间窗') + 'await scheduler.wait(50)'],
     [product, 'export const value = <textarea />'],
     ['apps/web/src/framework/probe.ts', 'import { useEffect } from "react"; const socket = new WebSocket("ws://127.0.0.1")'],
     ['apps/server/src/acp/process-launcher.ts', 'import { spawn } from "' + child + '"'],
@@ -61,6 +70,12 @@ describe('ESLint trust rules', () => {
     ['apps/composio-broker/src/db/probe.ts', 'import { DatabaseSync } from "node:sqlite"'],
   ])('accepts allowed source for %s', async (filename, source) => {
     expect(await lint(filename, source)).toEqual([])
+  })
+
+  it('points advisory violations to a reasoned inline exemption', async () => {
+    expect(await lint(product, 'import { useEffect } from "react"')).toEqual([
+      { ruleId: 'hachimi/no-product-effect', message: expect.stringContaining('eslint-disable-next-line') },
+    ])
   })
 
   it('excludes vendor and generated source', async () => {

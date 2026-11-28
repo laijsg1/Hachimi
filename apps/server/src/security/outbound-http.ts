@@ -13,7 +13,11 @@ import { sendHttp2 } from './outbound-http2.ts'
 
 export { OutboundError }
 
+const maximumTimeoutMs = 120_000
+const maximumResponseBytes = 8 * 1024 * 1024
+
 type OutboundOptions = {
+  isolated?: boolean
   resolve?: (hostname: string, signal: AbortSignal) => Promise<readonly string[]>
   connectTimeoutMs?: number
   totalTimeoutMs?: number
@@ -23,6 +27,8 @@ type OutboundOptions = {
 }
 export type OutboundRequest = {
   http2?: boolean
+  maxResponseBytes?: number
+  totalTimeoutMs?: number
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   headers?: Readonly<Record<string, string>>
   body?: string
@@ -119,27 +125,30 @@ function limit(input: number | undefined, fallback: number, ceiling: number) {
 
 export function createOutboundHttp(options: OutboundOptions = {}) {
   const connectTimeout = limit(options.connectTimeoutMs, 5000, 30_000)
-  const totalTimeout = limit(options.totalTimeoutMs, 20_000, 120_000)
-  const responseLimit = limit(options.maxResponseBytes, 1024 * 1024, 8 * 1024 * 1024)
+  const totalTimeout = limit(options.totalTimeoutMs, 20_000, maximumTimeoutMs)
+  const responseLimit = limit(options.maxResponseBytes, 1024 * 1024, maximumResponseBytes)
   const concurrency = limit(options.maxConcurrent, 16, 64)
   const resolve = options.resolve ?? resolveAddresses
   let active = 0
   return async (input: string, requestOptions: OutboundRequest = {}) => {
     const url = outboundUrl(input)
+    const hostname = url.hostname.replace(/^\[|\]$/gu, '')
+    const loopback = options.testLoopback?.hostname === hostname ? options.testLoopback : undefined
+    if (options.isolated && !loopback) throw new OutboundError('outbound_destination')
     if (active >= concurrency) throw new OutboundError('outbound_busy')
+    const requestTimeout = limit(requestOptions.totalTimeoutMs, totalTimeout, maximumTimeoutMs)
+    const requestLimit = limit(requestOptions.maxResponseBytes, responseLimit, maximumResponseBytes)
     ++active
-    const deadline = AbortSignal.timeout(totalTimeout)
+    const deadline = AbortSignal.timeout(requestTimeout)
     const signal = requestOptions.signal ? AbortSignal.any([deadline, requestOptions.signal]) : deadline
     try {
       signal.throwIfAborted()
-      const hostname = url.hostname.replace(/^\[|\]$/gu, '')
-      const loopback = options.testLoopback?.hostname === hostname ? options.testLoopback : undefined
       const addresses = isIP(hostname) ? [hostname] : await untilAborted(resolve(hostname, signal), signal)
-      if (!addresses.length || addresses.some((ip) => !isPublicAddress(ip) && !(loopback && ip === '127.0.0.1'))) {
+      if (!addresses.length || addresses.some((ip) => !(loopback && ip === '127.0.0.1') && (options.isolated || !isPublicAddress(ip)))) {
         throw new OutboundError('outbound_destination')
       }
       const transport = requestOptions.http2 ? sendHttp2 : send
-      return await transport(url, hostname, addresses[0]!, loopback?.ca, requestOptions, signal, connectTimeout, responseLimit)
+      return await transport(url, hostname, addresses[0]!, loopback?.ca, requestOptions, signal, connectTimeout, requestLimit)
     } catch (error) {
       if (deadline.aborted) throw new OutboundError('outbound_timeout')
       if (error instanceof OutboundError) throw error

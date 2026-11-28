@@ -4,6 +4,20 @@ import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 import { createIsolation, runIsolatedCommand } from '../src/isolated-process.ts'
 
+const smokeEntry = fileURLToPath(new URL('../src/smoke-real-agy.ts', import.meta.url))
+
+it('skips real smoke by default without invoking agy', async () => {
+  const isolation = await createIsolation()
+  try {
+    const result = await runIsolatedCommand(process.execPath, [smokeEntry], { env: isolation.environment })
+    expect(result.exitCode).toBe(0)
+    expect(result.errors).toBe('')
+    expect(result.output).toBe('{"skipped":true,"reason":"Set HACHIMI_RUN_REAL_SMOKE=1 to run real agy smoke"}')
+  } finally {
+    await isolation.cleanup()
+  }
+})
+
 it.each([
   { description: 'verifies multimodal files, report versions and memory', stale: false },
   { description: 'fails if the follow-up report uses the old release line', stale: true },
@@ -17,10 +31,10 @@ it.each([
     const agyHome = join(isolation.root, 'workbench-agy-home')
     const result = await runIsolatedCommand(process.execPath, [
       '--import', fileURLToPath(new URL('./support/smoke-fetch-fixture.ts', import.meta.url)),
-      fileURLToPath(new URL('../src/smoke-real-agy.ts', import.meta.url)),
+      smokeEntry,
     ], { env: {
       ...isolation.environment, HACHIMI_AGY: isolation.executable, HACHIMI_WORKSPACE: isolation.workspace,
-      HACHIMI_AGY_HOME: agyHome, HACHIMI_SMOKE_MODEL: 'gemini-3.8-flash', FAKE_AGY_REQUIRE_PROFILE: '1',
+      HACHIMI_AGY_HOME: agyHome, HACHIMI_RUN_REAL_SMOKE: '1', HACHIMI_SMOKE_MODEL: 'gemini-3.8-flash', FAKE_AGY_REQUIRE_PROFILE: '1',
     } })
     expect(result.errors).toBe('')
     expect(result.output.split('\n')).toHaveLength(1)

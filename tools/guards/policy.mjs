@@ -20,11 +20,11 @@ export const spawnMessage = '禁止私自 spawn 子进程。生产启动走 acp/
 export const sqliteMessage = '禁止绕过 db/ 目录直接执行 SQL。'
 export const webBoundaryMessage = '前端禁止引用服务端或原始 ACP SDK。请通过 packages/protocol 传输折叠后的事件。'
 export const transportMessage = '业务组件禁止直连 WebSocket/Capacitor/Tauri/noVNC 或网络，请使用 framework/ 封装接口。'
+export const exemptionHint = ' 若确属合理例外，请用带明确理由的 eslint-disable-next-line 豁免，不要编写绕弯代码。'
 
 const redLines = new Set([
-  'hachimi/no-comments', 'hachimi/no-redline-directives', 'hachimi/no-product-effect',
-  'hachimi/no-web-platform', 'hachimi/no-product-transport', 'hachimi/no-native-textarea-keyboard',
-  'hachimi/no-fixed-wait', 'hachimi/no-spawn', 'hachimi/no-sqlite', 'hachimi/no-web-server',
+  'hachimi/no-comments', 'hachimi/no-redline-directives', 'hachimi/no-spawn',
+  'hachimi/no-sqlite', 'hachimi/no-web-server', 'hachimi/no-product-transport',
   '@typescript-eslint/no-explicit-any', '@typescript-eslint/ban-ts-comment',
   '@eslint-community/eslint-comments/require-description',
 ])
@@ -49,7 +49,7 @@ export function classifyDirective(value) {
     if (!rules.length || rules.some((rule) => redLines.has(rule))) {
       return { error: '禁止禁用红线规则或使用覆盖全部规则的 eslint-disable。' }
     }
-    return { allowed: Boolean(reason?.trim()), reasonRequired: true }
+    return { allowed: Boolean(reason?.trim()), reasonRequired: true, ...(reason?.trim() ? { rules } : {}) }
   }
 
   if (/^eslint(?:-env)?(?:\s|$)/u.test(body)) {

@@ -41,7 +41,7 @@ function installationRejected(error: unknown) {
 export function createComposioApps(ctx: ConnectorContext, base?: string, brokerUrl?: string) {
   const { db, vault, broker, outbound, oauth, credentials, registry } = ctx
   const client = createComposioClient(outbound, base)
-  const managed = brokerUrl ? createComposioBrokerClient(brokerUrl) : undefined
+  const managed = brokerUrl ? createComposioBrokerClient(brokerUrl, outbound) : undefined
   const installation = managed && createComposioInstallation(ctx, managed, retireInstallation)
   const accounts = new Map(listAppRecords(db, 'composio').map((value) => {
     const account = accountSchema.parse(value)

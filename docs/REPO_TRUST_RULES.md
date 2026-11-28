@@ -1,7 +1,7 @@
-# Hachimi 可信代码仓库规则（建仓基线）
+# Hachimi 可信代码仓库规则
 
 > **依据**：结合 可信代码仓库调研报告 的「信任倒金字塔」方法论与 [ARCHITECTURE_PROPOSAL.md](./ARCHITECTURE_PROPOSAL.md)（v2.1），在写第一行产品代码前确立整个仓库的确定性护栏。
-> **核心铁律**：**纠正即检查**——凡是纠正过 Agent 的问题，优先转化为架构边界、ESLint/依赖图规则、或确定性剧本/属性测试，而不是往 `AGENTS.md` 里堆文字。
+> 重复出现至少两次的问题再专项沉淀为架构边界、Lint 规则或确定性测试。新增经验类 Lint 规则默认允许带理由的局部豁免。
 
 ---
 
@@ -28,8 +28,11 @@ tools/hachimi-ctl/         # 唯一验证控制 CLI（启动隔离实例、发�
 | `packages/protocol/**` | `node:*`、`react`、`dom`、`apps/**`（仅允许 `zod`） | `protocol 包必须跨端纯净（仅允许 zod），严禁引入 Node/浏览器/应用层模块` |
 | `apps/web/**` | `apps/server/**`、`@agentclientprotocol/sdk` | `前端禁止直接引用服务端或原始 ACP SDK，所有事件必须经 packages/protocol 折叠类型传输` |
 | `apps/web/src/product/**` | `apps/web/src/framework/` 以外的底层网络/原生 API | `业务组件禁止直连 WebSocket/Capacitor/Tauri/noVNC，请使用 framework/ 封装接口` |
+| `apps/web/src/framework/**` | `apps/web/src/product/**` | `framework-no-product` |
 | `apps/server/src/http/**` | `apps/server/src/db/**`、`apps/server/src/acp/**` | `HTTP/WS 接入层必须经由 services/ 调用业务，禁止直接操作 SQLite 或 ACP 子进程` |
 | `apps/server/src/acp/**` | `apps/server/src/http/**`、`apps/server/src/push/**` | `ACP 引擎层只产出折叠后的领域事件，禁止直接耦合网络或推送` |
+| `apps/server/src/{db,security,workspace}/**` | `apps/server/src/{services,http}/**` | `low-level-no-services-or-http` |
+| `apps/server/src/{services,proactive,push}/**` | `apps/server/src/http/**` | `services-no-http` |
 | 除 `acp/process-launcher.ts` 与受限测试入口 `tools/hachimi-ctl/**` 外全仓 | `node:child_process` | `禁止私自 spawn 子进程，生产启动必须走 acp/process-launcher.ts 最小 env 白名单，隔离测试启动走 tools/hachimi-ctl` |
 | 除 `db/**` 外全仓 | `better-sqlite3` / `bun:sqlite` | `禁止绕过 db/ 目录直接执行 SQL` |
 
@@ -44,24 +47,28 @@ tools/hachimi-ctl/         # 唯一验证控制 CLI（启动隔离实例、发�
 - 全仓开启：`strict: true`、`noUncheckedIndexedAccess: true`、`noImplicitOverride: true`、`verbatimModuleSyntax: true`。
 - 禁止 `any`、`@ts-ignore`、`@ts-nocheck`（仅允许极少数写明理由的 `@ts-expect-error`）。
 
-### 2. ESLint Flat Config 自定义业务护栏（内置给 Agent 的修正指南）
-- **`apps/web/src/product/**` 禁用裸 `useEffect`**（借鉴 Grokbot）：
-  - 报错信息：`产品组件禁用 useEffect。派生状态请直接计算，服务端同步与订阅请走 framework/sync；确需 DOM/原生副作用请在 framework/ 下封装并补单测。`
-- **`apps/web/**` 禁用 `document.cookie`、原生 `window.alert/confirm/prompt`**：
-  - 报错信息：`Capacitor/Tauri 环境下禁用 cookie 与原生弹窗，持久化请用 framework/storage，确认交互请用 Dot 确认卡。`
-- **`apps/web/src/product/**` 禁止裸写 `<textarea>` 处理 Enter 提交**：
-  - 报错信息：`请使用 framework/components/DotComposerInput（已内置中文 IME isComposing 防误发与 16px 防 iOS 缩放）。`
-- **禁止在测试里用硬编码 `sleep` / 固定 `setTimeout` 等异步状态**：
-  - 报错信息：`禁止用 sleep 等待异步结果，请使用状态轮询断言或 fake-agy 闸门文件（Gate）。`
-- **自研代码禁止写注释（Zero-Comment 强规则，借鉴 Grokbot）**：
-  - 自研源码（`apps/**`、`packages/**`、`tools/**`，排除 `framework/vendor/**` 上游拷贝与自动生成文件）通过确定性 ESLint / AST 守卫规则**禁止一切普通行内与块级注释（`//`、`/* */`、`/** */`）**；
-  - 唯一自洽白名单：带理由的 `@ts-expect-error`、非红线规则带理由的 `eslint-disable`（红线规则彻底禁止禁用）、文件头 shebang（`#!/usr/bin/env ...`）；
-  - 报错信息：`本仓库禁止代码注释。请通过清晰命名、小函数、类型签名或测试表达意图，历史与决策交给 Git 与 docs/。`
+### 2. 红线与可豁免规则
 
-### 3. 管住逃生口
-- 启用 `@eslint-community/eslint-plugin-eslint-comments`：
-  - 所有 `eslint-disable` 必须附带理由（`require-description`）；
-  - **关键架构边界、子进程白名单、`no-explicit-any` 等红线规则彻底禁止行内禁用**（由守卫测试扫描零容忍）。
+`tools/guards/policy.mjs` 的 `redLines` 含九条不可禁用规则。ESLint 和仓库守卫都会拒绝源码对红线的豁免、全局覆盖式 `eslint-disable` 和源码内的 ESLint 配置覆盖。
+
+- 注释与指令约束为 `hachimi/no-comments`、`hachimi/no-redline-directives`、`@eslint-community/eslint-comments/require-description`。
+- 安全与架构边界为 `hachimi/no-spawn`、`hachimi/no-sqlite`、`hachimi/no-web-server`、`hachimi/no-product-transport`。
+- 类型约束为 `@typescript-eslint/no-explicit-any`、`@typescript-eslint/ban-ts-comment`。
+
+自研源码禁止普通行注释、块注释和 JSDoc。允许文件头 shebang、带明确理由的 `@ts-expect-error`，以及带明确理由且列出规则名的非红线 ESLint 豁免。
+
+`tools/guards/eslint-plugin.mjs` 的 `advisoryRule` 默认仍报错，提示在合理例外时用 `eslint-disable-next-line <规则名> -- 明确理由`，把豁免限定在触发位置。
+
+| 规则 | 默认做法 |
+| :--- | :--- |
+| `hachimi/no-product-effect` | 派生值直接计算，同步和订阅使用 `framework/sync` |
+| `hachimi/no-web-platform` | 持久化使用 `framework/storage`，交互确认使用 Dot 确认卡 |
+| `hachimi/no-native-textarea-keyboard` | 使用内置 IME 防误发的 `DotComposerInput` |
+| `hachimi/no-fixed-wait` | 测试用状态轮询断言或 fake-agy 闸门。规则也覆盖 timers promises 命名空间导入、`scheduler.wait` 和 `Atomics.wait` |
+
+### 3. 豁免水位复审
+
+`check-repo-guards.mjs` 按规则汇总各源码文件中合法且理由非空的 ESLint 豁免，通过时打印豁免总数。任一规则达到三处就输出 `Rule review suggested: <rule> has <count> exemptions`，退出码保持为 0。频繁出现合理豁免时，复审规则范围，必要时放宽或移除。
 
 ---
 
@@ -72,11 +79,14 @@ tools/hachimi-ctl/         # 唯一验证控制 CLI（启动隔离实例、发�
 - **剧本化行为**：按场景 JSON 顺序输出流式文本、多步 `tool_call`/`tool_call_update`、`session/request_permission`（含缺 `title`、无 `allow_once` 等脏载荷）。
 - **故障注入**：模拟进程卡死、提前异常退出、非法 JSON、未知 `sessionUpdate` 类型、限流报错、挂起超时。
 - **闸门文件（Gate）**：在 `fake-agy` **以及 Gateway 测试进程的数据库提交前后/广播前**放置闸门——由外部测试控制器精准终止并重启 Gateway，**零 `sleep` 复现 4 个宕机时点与双端抢答**。
-- **输入落盘（Dump）**：给测试父进程注入假密钥标记，Dump 仅记录**环境变量名列表与断言结果**（绝不把真实密钥落盘）以及 `SOUL.md`/`MEMORY.md` 注入摘要。
+- **输入落盘（Dump）**记录 Fake AGY 的 argv、环境变量名、提示块与字符计数及上下文注入摘要。测试覆盖假密钥标记和提示正文均未落盘。
 
 ### 2. 隔离实例 + 本机替身 + 功能地图
-- **隔离启动器（`tools/hachimi-ctl`）**：临时目录作 `HOME`/SQLite、自动分配空闲端口、封闭环境变量白名单、封住真实 `PATH`（测试期只认 `fake-agy`）；**APNs 发送目标在测试模式下强制校验必须为 `http://127.0.0.1:<port>` 本机替身，非本机地址直接拒绝启动**。
+- **隔离启动器（`tools/hachimi-ctl`）**使用临时 `HOME` 与 SQLite、自动分配端口，并用环境白名单把 `PATH` 限定为测试可执行文件目录。隔离态 `HACHIMI_ISOLATED=1` 封闭真实 SSH 和网关外部 HTTP 通道。
+- **SSH 部署**需提供 `HACHIMI_TEST_VPS_PAIRING_FILE` 才能在隔离态启用，部署结果读取本机配对 fixture。直接构造无 fixture 的隔离部署运行器会抛错。
+- **HTTPS 出站**由网关共享传输统一校验，包括 HTTPS Composio Broker。隔离态在 DNS 前拒绝与 `testLoopback` 不符的目标，匹配的主机也要求所有解析结果均为 `127.0.0.1` 才能建连。本机 HTTP Broker fixture 继续走环回传输，APNs 测试只允许 `http://127.0.0.1:<port>`。
 - **功能地图（`docs/FEATURE_MAP.md`）**：维护所有核心用户入口的统一命名、驱动步骤与预期产物（Agent 和人共享同一份词汇表），配套 Playwright 双视口回归（Mac `1280×800` + iPhone `390×844`）。
+- **真实 AGY 冒烟**由 `HACHIMI_RUN_REAL_SMOKE=1 pnpm smoke:agy` 或显式启动的 `hachimi-smoke.service` 启用。默认返回一行跳过 JSON，退出码为 0。`--web-tool` 是冒烟子进程入口，独立于该开关。
 
 ### 3. 属性测试与状态机测试（`fast-check`，零成本抓并发死角）
 在 Day 3–6 与对应模块同步落地 3 组 `fast-check` 状态机/属性测试：
@@ -85,15 +95,19 @@ tools/hachimi-ctl/         # 唯一验证控制 CLI（启动隔离实例、发�
 3. **审批与宕机状态机**：随机交错双端抢答、超时过期、取消、重启清扫 → 断言最多 1 个胜者、旧代次永不复活、副作用绝不自动重放。
 
 ### 4. 单一合入闸门命令：`pnpm verify`
-任何 PR / 里程碑交付前必须全绿（无跳过、无无限重试）：
+GitHub Actions 在推送 `main` 和 PR 时使用 Ubuntu、Node 24、pnpm、stable Rust 和 Playwright Chromium 执行 `pnpm verify`，并安装保险库备份场景依赖的 `sqlite3` 命令。CI 设置 `HACHIMI_REQUIRE_CARGO=1`，缺少 Cargo 即失败。macOS 使用系统 Keychain，Ubuntu 编译和测试时 Keychain 凭据操作返回明确错误。
+
+验证顺序如下。
+
 1. `pnpm typecheck`（全仓严格类型检查）
 2. `pnpm lint`（ESLint 业务规则 + 逃生口检查）
 3. `pnpm arch:check`（`dependency-cruiser` 依赖图边界 + 400 行文件上限守卫）
 4. `pnpm test:unit`（Vitest 单测 + `fast-check` 属性/状态机测试）
-5. `pnpm test:scenarios`（基于 `fake-agy` 隔离实例的剧本场景与 4 宕机时点集成测试）
-6. `pnpm test:e2e`（Playwright Mac `1280×800` + iPhone `390×844` 视觉与交互回归）
+5. `pnpm build:check`（Web 构建、桌面网关打包、`cargo check` 与 `cargo test`）
+6. `pnpm test:scenarios`（基于 `fake-agy` 隔离实例的剧本场景与 4 宕机时点集成测试）
+7. `pnpm test:e2e`（Playwright Mac `1280×800` + iPhone `390×844` 视觉与交互回归）
 
 ---
 
 ## 四、第四层：极简 `AGENTS.md` 原则
-- 仓库根目录 `AGENTS.md` 控制在 **60 行以内**：只写目录地图、唯一验证命令 `pnpm verify`、功能地图索引，以及一条元规则——**“每当发现重复错误或收到人工纠正，先补确定性规则/测试，再修业务代码。”**
+- 根目录 `AGENTS.md` 控制在 12 行以内，保留目录地图、功能地图、验证命令和护栏治理约定。普通功能修复保持护栏配置稳定，非预期返工或环境与协议问题在交付时简述根因。

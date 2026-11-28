@@ -4,7 +4,7 @@ import { createSecureServer } from 'node:http2'
 import type { ServerHttp2Session } from 'node:http2'
 import { gzipSync } from 'node:zlib'
 import { afterEach, expect, it, vi } from 'vitest'
-import { createOutboundHttp } from '../src/security/outbound-http.ts'
+import { createOutboundHttp, OutboundError } from '../src/security/outbound-http.ts'
 import { serveTls, tlsFixture } from './support/tls.ts'
 
 const authorization = 'Bearer outbound-sentinel'
@@ -32,6 +32,33 @@ async function countedTls() {
   cleanups.push(server.close)
   return { ...server, stats: () => ({ requests, credentialBytes }) }
 }
+
+it('denies unconfigured isolated destinations before resolving them', async () => {
+  const resolve = vi.fn(loopback)
+  const outbound = createOutboundHttp({ isolated: true, resolve })
+  await expect(outbound('https://public.example.test')).rejects.toThrow(new OutboundError('outbound_destination'))
+  await expect(outbound('https://127.0.0.1', { http2: true })).rejects.toMatchObject({ code: 'outbound_destination' })
+  expect(resolve).not.toHaveBeenCalled()
+})
+
+it('accepts only the explicit IPv4 loopback fixture in isolation', async () => {
+  const target = await countedTls()
+  const resolve = vi.fn<() => Promise<string[]>>()
+    .mockResolvedValueOnce(['127.0.0.1', '8.8.8.8'])
+    .mockResolvedValueOnce(['8.8.8.8'])
+    .mockResolvedValueOnce(['127.0.0.1', '::1'])
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce(['127.0.0.1'])
+  const outbound = createOutboundHttp({ isolated: true, resolve, testLoopback: secureStub })
+  await expect(outbound(target.url.replace('mcp.test', 'other.test'))).rejects.toMatchObject({ code: 'outbound_destination' })
+  expect(resolve).not.toHaveBeenCalled()
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    await expect(outbound(target.url)).rejects.toMatchObject({ code: 'outbound_destination' })
+  }
+  expect(target.stats()).toEqual({ requests: 0, credentialBytes: 0 })
+  expect((await outbound(target.url)).body.toString()).toBe('fixture')
+  expect(target.stats()).toEqual({ requests: 1, credentialBytes: 0 })
+})
 
 it.each([
   '127.0.0.1', '127.2.0.1', '::1', '10.0.0.1', '172.16.0.1', '192.168.0.1', 'fc00::1', 'fd7a:115c:a1e0::1',

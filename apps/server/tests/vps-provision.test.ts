@@ -5,12 +5,13 @@ import { expect, test, vi } from 'vitest'
 import { vpsProvisionPath, vpsProvisionRoute } from '../src/http/vps-provision.ts'
 import { RequestError, sendJson } from '../src/http/json.ts'
 import { gatewayOptions } from '../src/services/gateway.ts'
-import { pairingFromOutput } from '../src/services/vps-provision.ts'
+import { pairingFromOutput, vpsProvisionRunner } from '../src/services/vps-provision.ts'
 import type { VpsProvisionRunner } from '../src/services/vps-provision.ts'
 
 const pairing = encodePairingBundle({ v: 1, url: 'https://vps.example', code: 'synthetic', label: 'VPS' })
 const input = { host: '203.0.113.7', user: 'ubuntu', port: 2222, keyPath: '~/.ssh/my key' }
 const headers = { 'content-type': 'application/json', 'x-hachimi-local': 'provision-vps' }
+const isolatedEnv = { HACHIMI_ISOLATED: '1', HACHIMI_APNS_URL: 'http://127.0.0.1:18790' }
 
 async function fixture(provision?: VpsProvisionRunner) {
   const server = createServer((req, res) => {
@@ -96,4 +97,14 @@ test('validates one canonical pairing bundle and accepts IPv6 in brackets', () =
   expect(pairingFromOutput('Login banner\r\n' + pairing + '\nExpires soon')).toBe(pairing)
   expect(() => pairingFromOutput(pairing + '\n' + pairing)).toThrow('有效配对码')
   expect(() => pairingFromOutput('hachimi-pair-v1:invalid')).toThrow('有效配对码')
+})
+
+test('isolated VPS provisioning requires a pairing fixture', () => {
+  expect(() => vpsProvisionRunner({}, true)).toThrow('隔离模式下禁止发起真实 SSH 部署')
+  expect(gatewayOptions({ ...isolatedEnv, HACHIMI_LOCAL_MODE: '1' }).vpsProvision).toBeUndefined()
+})
+
+test('gateway environment isolation applies to its default HTTPS transport', async () => {
+  const { outbound } = gatewayOptions(isolatedEnv)
+  await expect(outbound!('https://public.example.test')).rejects.toMatchObject({ code: 'outbound_destination' })
 })

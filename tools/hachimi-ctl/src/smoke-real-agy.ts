@@ -264,5 +264,9 @@ async function smoke() {
   if (!summary.passed) process.exitCode = 1
 }
 
-if (process.argv[2] === '--web-tool' && process.argv[3]) await serveSmokeWebTool(process.argv[3])
-else await smoke()
+if (process.argv[2] === '--web-tool') {
+  if (!process.argv[3]) throw new Error('Missing web-tool endpoint')
+  await serveSmokeWebTool(process.argv[3])
+} else if (process.env.HACHIMI_RUN_REAL_SMOKE !== '1') {
+  process.stdout.write(JSON.stringify({ skipped: true, reason: 'Set HACHIMI_RUN_REAL_SMOKE=1 to run real agy smoke' }) + '\n')
+} else await smoke()

@@ -10,6 +10,7 @@ async function checkDesktopRust() {
     if (error.code !== 'ENOENT') throw error
   })
   if (!version) {
+    if (process.env.HACHIMI_REQUIRE_CARGO === '1') throw new Error('cargo is required but not available on PATH.')
     console.log('Skipping desktop Rust checks: cargo is not available on PATH.')
     return
   }

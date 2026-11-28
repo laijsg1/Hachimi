@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connectAcpClient } from '@hachimi/server/acp/client'
 import { launchAcpProcess } from '@hachimi/server/acp/process-launcher'
-import { createIsolation, startIsolatedServer, validateLocalApnsUrl } from '../src/isolated-process.ts'
+import { createIsolation, runIsolatedCommand, startIsolatedServer, validateLocalApnsUrl } from '../src/isolated-process.ts'
 
 const lifecycle = fileURLToPath(new URL('../fixtures/lifecycle.json', import.meta.url))
 const smokeEntry = fileURLToPath(new URL('../src/smoke-real-agy.ts', import.meta.url))
@@ -112,12 +112,10 @@ describe('ACP v1 over isolated stdio', () => {
       '  process.exitCode = 1',
       '}',
     ].join('\n'), { mode: 0o700 })
-    child = launchAcpProcess({
-      executable: process.execPath, args: [smokeEntry], cwd: isolation.workspace, environment: isolation.environment,
+    const { exitCode, output } = await runIsolatedCommand(process.execPath, [smokeEntry], {
+      cwd: isolation.workspace, env: { ...isolation.environment, HACHIMI_RUN_REAL_SMOKE: '1' },
     })
-    let output = ''
-    for await (const chunk of child.stdout) output += String(chunk)
-    expect(await child.closed).toMatchObject({ code: 1, signal: null })
+    expect(exitCode).toBe(1)
     expect(JSON.parse(output)).toMatchObject({
       stage: 'initialize', passed: false, errorCode: 'unsupported_acp_flag', detail: 'agy acp rejected --mode',
     })
@@ -210,7 +208,8 @@ describe('ACP v1 over isolated stdio', () => {
     expect(dump).not.toContain('HACHIMI_TEST_SECRET_MARKER')
     expect(dump).not.toContain('super-secret')
     expect(dump).not.toContain('整理网页资料')
-    const dumped: { envKeys: string[]; promptSummary: unknown } = JSON.parse(dump)
+    const dumped: { argv: string[]; envKeys: string[]; promptSummary: unknown } = JSON.parse(dump)
+    expect(dumped.argv).toEqual(['acp', '--sandbox'])
     const platformKey = process.platform === 'darwin' ? '__CF_USER_TEXT_ENCODING' : undefined
     expect(dumped.envKeys.filter((key) => key !== platformKey)).toEqual([
       'FAKE_AGY_DUMP', 'FAKE_AGY_GATE_DIR', 'FAKE_AGY_SCENARIO', 'HOME', 'LANG', 'PATH',

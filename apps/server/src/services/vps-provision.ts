@@ -84,6 +84,7 @@ const provision: VpsProvisionRunner = async ({ host, user, port, keyPath }, prog
 
 export function vpsProvisionRunner(env: NodeJS.ProcessEnv, isolated: boolean): VpsProvisionRunner {
   const fixture = isolated ? env.HACHIMI_TEST_VPS_PAIRING_FILE : undefined
+  if (isolated && !fixture) throw new Error('隔离模式下禁止发起真实 SSH 部署')
   const run: VpsProvisionRunner = fixture ? async (_, progress) => {
     for (const stage of ['connecting', 'installing', 'pairing'] as const) progress(stage)
     return pairingFromOutput(await readFile(fixture, 'utf8'))

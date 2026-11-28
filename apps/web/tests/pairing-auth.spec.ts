@@ -21,8 +21,13 @@ async function pair(page: Page, bundle: string, expectedName: string, label?: st
   await expect(deviceName).toHaveValue(expectedName)
   if (label) await deviceName.fill(label)
   await dialog.getByRole('textbox', { name: '配对码', exact: true }).fill(bundle)
-  await expect(dialog.getByText('目标主机：' + new URL(decodePairingBundle(bundle).url).host)).toBeVisible()
-  await dialog.getByRole('button', { name: '确认配对' }).click()
+  const origin = new URL(decodePairingBundle(bundle).url)
+  await expect(dialog.getByText('目标主机：' + origin.host)).toBeVisible()
+  const [redeemed] = await Promise.all([
+    page.waitForResponse((response) => response.url() === origin.origin + '/api/pairing/redeem' && response.request().method() === 'POST'),
+    dialog.getByRole('button', { name: '确认配对' }).click(),
+  ])
+  expect(redeemed.status()).toBe(201)
   await waitForConnected(page)
   await expect(dialog.getByRole('button', { name: '取消配对' })).toBeVisible()
   await expectPairingOnly(dialog)

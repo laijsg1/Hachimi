@@ -69,7 +69,7 @@ pnpm --filter @hachimi/ctl start http://127.0.0.1:9000
 
    直接 ACP 检查完成后，`gateway_workbench` 阶段启动隔离的环回网关，开启附件和两个 Worker 槽位。用 HTTP 上传文本并提交主任务，由 `agy acp --sandbox --agent hachimi-workbench` 执行沙箱命令、经本地 Broker 获取网页标题并写入 `reports/<turnId>/gateway-smoke.md`。网关封存报告，冒烟通过 Bearer 下载并比对磁盘字节。该阶段执行验证限时 60 秒，临时工作区、SQLite 与钥匙在退出时回收。
 
-   两个阶段通过时退出码为 0，摘要含 `passed: true`、`acpMode: "accept-edits"`、`sandbox: "canary_blocked"`、`workspaceWrite: true`、`webToolCompleted: true`、`reportValidated: true`、`gatewayWorkbenchCompleted: true` 和 `stopReason: "end_turn"`。失败时退出 1，并输出 `stage`、`errorCode` 和固定文本 `detail`。Mac 上登录 CLI 后可运行 `pnpm smoke:agy`。Workbench 阶段将配置写入 `HACHIMI_AGY_HOME` 指定的已登录目录，默认使用当前 `HOME`。
+   两个阶段通过时退出码为 0，摘要含 `passed: true`、`acpMode: "accept-edits"`、`sandbox: "canary_blocked"`、`workspaceWrite: true`、`webToolCompleted: true`、`reportValidated: true`、`gatewayWorkbenchCompleted: true` 和 `stopReason: "end_turn"`。失败时退出 1，并输出 `stage`、`errorCode` 和固定文本 `detail`。Mac 上登录 CLI 后可运行 `HACHIMI_RUN_REAL_SMOKE=1 pnpm smoke:agy`。未设置开关时输出 `skipped: true` 并退出 0。Workbench 阶段将配置写入 `HACHIMI_AGY_HOME` 指定的已登录目录，默认使用当前 `HOME`。
 
    默认模型遇到容量不足时，可通过冒烟单元的 systemd drop-in 设置 `Environment=HACHIMI_SMOKE_MODEL=gpt-oss-120b-medium` 或其他会话声明支持的模型。两个阶段都确认模型选择，直接 ACP 阶段输出 `modelId`。该配置只作用于该次诊断。
 4. 核对权限域。以下命令都应返回 0。另由网关账号确认报告可读。执行器工作区的报告应沿用组读权限，否则网关无法附加文件。

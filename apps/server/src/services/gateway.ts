@@ -117,6 +117,7 @@ export async function createGateway(options: GatewayOptions) {
   const register = (path: string) => registerWorker(db, path)
   const unregister = (path: string) => unregisterWorker(db, path)
   const fake = Boolean(options.launch.fakeAgy)
+  const isolated = options.isolated || fake
   const desktopAutomationEnabled = Boolean(desktop && (fake || desktopBridge))
   const routingExecutor = options.routerEnabled && fake ? new AgyAcpExecutor({
     ...options.launch, executorSocket: undefined,
@@ -130,13 +131,13 @@ export async function createGateway(options: GatewayOptions) {
   const attachments = createAttachmentStore(db, resolve(options.dataDir ?? dirname(options.path)), options.uploadQuota)
   const testMemory: MemorySample = { hostMemAvailable: 16 * 1024 ** 3, cgroupAvailable: Infinity }
   const budget = createMemoryBudget({ maxPhysicalWorkerSlots: options.workerSlots ?? (options.localWorker ? 2 : undefined),
-    probe: options.memoryProbe ?? (options.isolated || fake ? () => testMemory : undefined),
+    probe: options.memoryProbe ?? (isolated ? () => testMemory : undefined),
   })
   let permissionChanged: ((permission: PermissionRequest) => void) | undefined
   const permissions = createPermissionCoordinator(db, runEpoch, events, gate, shutdown.signal,
     options.permissionLifetimeMs ?? 3_600_000, outbox.wake, (permission) => permissionChanged?.(permission))
   const vault = createVaultStore(directory, options.vaultKeysPath)
-  const outbound = options.outbound ?? createOutboundHttp()
+  const outbound = options.outbound ?? createOutboundHttp({ isolated })
   const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault, port: options.brokerPort, toolBudget: options.brokerToolBudget,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, outbound, restoredBackup,
   }).catch((error: unknown) => {

@@ -1,3 +1,4 @@
+#[cfg(target_os = "macos")]
 use security_framework::passwords::{
     delete_generic_password, get_generic_password, set_generic_password,
 };
@@ -8,10 +9,14 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-const SERVICE: &str = "local.hachimi.desktop";
 const LEGACY: &str = "gateway";
 const REMOTE: &str = "remote_profile";
+#[cfg(target_os = "macos")]
+const SERVICE: &str = "local.hachimi.desktop";
+#[cfg(target_os = "macos")]
 const ITEM_NOT_FOUND: i32 = -25300;
+#[cfg(not(target_os = "macos"))]
+const KEYCHAIN_UNAVAILABLE: &str = "当前平台没有 macOS Keychain";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -30,6 +35,7 @@ pub struct RemoteProfile {
     role: Role,
 }
 
+#[cfg(target_os = "macos")]
 fn read(account: &str) -> Result<Option<Vec<u8>>, &'static str> {
     match get_generic_password(SERVICE, account) {
         Ok(value) => Ok(Some(value)),
@@ -38,16 +44,33 @@ fn read(account: &str) -> Result<Option<Vec<u8>>, &'static str> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn write(account: &str, value: &[u8]) -> Result<(), &'static str> {
     set_generic_password(SERVICE, account, value).map_err(|_| "无法保存 Keychain 凭据")
 }
 
+#[cfg(target_os = "macos")]
 fn delete(account: &str) -> Result<(), &'static str> {
     match delete_generic_password(SERVICE, account) {
         Ok(()) => Ok(()),
         Err(error) if error.code() == ITEM_NOT_FOUND => Ok(()),
         Err(_) => Err("无法删除 Keychain 凭据"),
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read(_account: &str) -> Result<Option<Vec<u8>>, &'static str> {
+    Err(KEYCHAIN_UNAVAILABLE)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn write(_account: &str, _value: &[u8]) -> Result<(), &'static str> {
+    Err(KEYCHAIN_UNAVAILABLE)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn delete(_account: &str) -> Result<(), &'static str> {
+    Err(KEYCHAIN_UNAVAILABLE)
 }
 
 #[tauri::command]

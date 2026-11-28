@@ -1,7 +1,7 @@
 import { appHttpsUrlSchema, appToolkitSchema, appToolNameSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import { composioBrokerTransport } from '../security/composio-broker-transport.ts'
-import type { OutboundRequest } from '../security/outbound-http.ts'
+import type { OutboundHttp, OutboundRequest } from '../security/outbound-http.ts'
 import { BrokerError } from './broker-http.ts'
 import { isComposioRead } from './composio-client.ts'
 import type { BeforeConnectorSend } from './mcp-remote.ts'
@@ -23,8 +23,8 @@ const execution = z.object({ successful: z.literal(true), data: z.unknown() })
 
 function failed() { return new BrokerError(502, 'apps_composio_broker_failed') }
 
-export function createComposioBrokerClient(base: string) {
-  const { issuer, send } = composioBrokerTransport(base)
+export function createComposioBrokerClient(base: string, outbound?: OutboundHttp) {
+  const { issuer, send } = composioBrokerTransport(base, outbound)
 
   async function request(path: string, options: OutboundRequest) {
     try {

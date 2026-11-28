@@ -1,5 +1,5 @@
 import { readdir, readFile } from 'node:fs/promises'
-import { join, relative, resolve } from 'node:path'
+import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import tseslint from 'typescript-eslint'
 import { classifyDirective, noCommentMessage } from './policy.mjs'
@@ -37,7 +37,12 @@ function hasNativeComment(source, filename) {
 }
 
 export function inspectSource(source, filename) {
+  return inspectFile(source, filename).violations
+}
+
+function inspectFile(source, filename) {
   const violations = []
+  const exemptions = []
   if (!nonProduction.test(filename) && countLines(source) > 400) {
     violations.push(filename + ' 有 ' + countLines(source) + ' 行，自研生产源码上限为 400 行。')
   }
@@ -49,11 +54,12 @@ export function inspectSource(source, filename) {
   if (code.test(filename) && /eslint|@ts-(?:ignore|nocheck)/u.test(source)) {
     const { ast } = tseslint.parser.parseForESLint(source, { filePath: filename, comment: true, loc: true })
     for (const comment of ast.comments) {
-      const { error } = classifyDirective(comment.value)
-      if (error) violations.push(filename + ':' + comment.loc.start.line + ' ' + error)
+      const directive = classifyDirective(comment.value)
+      if (directive.error) violations.push(filename + ':' + comment.loc.start.line + ' ' + directive.error)
+      if (directive.allowed && directive.rules?.length) exemptions.push(...new Set(directive.rules))
     }
   }
-  return violations
+  return { violations, exemptions }
 }
 
 async function* sourcePaths(root, directory = root) {
@@ -73,20 +79,28 @@ async function* sourcePaths(root, directory = root) {
 
 export async function checkRepoGuards(root) {
   const violations = []
+  const exemptions = new Map()
   let files = 0
   for await (const { file, filename } of sourcePaths(root)) {
     files += 1
-    violations.push(...inspectSource(await readFile(file, 'utf8'), filename))
+    const inspected = inspectFile(await readFile(file, 'utf8'), filename)
+    violations.push(...inspected.violations)
+    for (const rule of inspected.exemptions) exemptions.set(rule, (exemptions.get(rule) ?? 0) + 1)
   }
-  return { violations, files }
+  return { violations, files, exemptions: Object.fromEntries(exemptions) }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { violations, files } = await checkRepoGuards(fileURLToPath(new URL('../..', import.meta.url)))
+if (import.meta.main) {
+  const { violations, files, exemptions } = await checkRepoGuards(fileURLToPath(new URL('../..', import.meta.url)))
   if (violations.length) {
     console.error(violations.join('\n'))
     process.exitCode = 1
   } else {
-    console.log('Repo guards: 0 errors, 0 warnings (' + files + ' source files)')
+    const counts = Object.entries(exemptions)
+    const totalExemptions = counts.reduce((total, [, count]) => total + count, 0)
+    console.log('Repo guards: 0 errors, 0 warnings (' + files + ' source files, ' + totalExemptions + ' exemptions)')
+    for (const [rule, count] of counts) {
+      if (count >= 3) console.log('Rule review suggested: ' + rule + ' has ' + count + ' exemptions')
+    }
   }
 }

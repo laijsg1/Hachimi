@@ -82,7 +82,7 @@ export async function dumpPrompt(path: string | undefined, prompt: PromptBlocks,
     textBlocks += 1
     textCharacters += block.text.length
   }
-  const dump = { envKeys: Object.keys(process.env).sort(), promptSummary: { textBlocks, textCharacters }, context }
+  const dump = { argv: process.argv.slice(2), envKeys: Object.keys(process.env).sort(), promptSummary: { textBlocks, textCharacters }, context }
   await appendFile(path + '.prompts', JSON.stringify({ pid: process.pid, sessionId, cwd, ...dump.promptSummary, context }) + '\n', { mode: 0o600 })
   await writeFile(path, JSON.stringify(dump) + '\n', { mode: 0o600 })
 }

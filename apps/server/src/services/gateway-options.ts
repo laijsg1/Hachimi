@@ -66,6 +66,8 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   const isolated = env.HACHIMI_ISOLATED === '1' || fakeAgy !== undefined
   const workspace = env.HACHIMI_WORKSPACE ?? process.cwd()
   const localMode = env.HACHIMI_LOCAL_MODE === '1'
+  const vpsProvisionEnabled = (localMode || env.HACHIMI_VPS_PROVISION_ENABLED === '1')
+    && (!isolated || Boolean(env.HACHIMI_TEST_VPS_PAIRING_FILE))
   const localWorker = localMode && Boolean(env.HACHIMI_AGY) && !env.HACHIMI_EXECUTOR_SOCKET && !env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET
   const bindHost = env.HACHIMI_BIND_HOST ?? '127.0.0.1'
   if (bindHost !== '127.0.0.1' && !(bindHost === '0.0.0.0' && localMode && env.HACHIMI_ALLOW_LAN === '1')) {
@@ -84,7 +86,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   const workerVerified = enabled(env.HACHIMI_WORKBENCH_WORKER_VERIFIED ?? 'false')
   const routerEnabled = enabled(env.HACHIMI_ROUTER_MODEL_COORDINATION ?? 'false')
   const multislotVerified = enabled(env.HACHIMI_WORKBENCH_MULTISLOT_VERIFIED ?? String(localWorker))
-  const outbound = createOutboundHttp()
+  const outbound = createOutboundHttp({ isolated })
   const brokerPort = env.HACHIMI_BROKER_PORT === undefined ? undefined : Number(env.HACHIMI_BROKER_PORT)
   if (env.HACHIMI_BROKER_FIREWALL_STATE) {
     const applied = readFileSync(env.HACHIMI_BROKER_FIREWALL_STATE, 'utf8').trim()
@@ -92,7 +94,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   }
   return {
     localMode, bindHost, opsPort, agyAuth: agyAuthOptions(env),
-    vpsProvision: localMode || env.HACHIMI_VPS_PROVISION_ENABLED === '1' ? vpsProvisionRunner(env, isolated) : undefined,
+    vpsProvision: vpsProvisionEnabled ? vpsProvisionRunner(env, isolated) : undefined,
     localWorker, localAgyHome: env.HACHIMI_AGY_HOME,
     publicOrigin: env.HACHIMI_PUBLIC_ORIGIN,
     ...gatewayAppsOptions(env),

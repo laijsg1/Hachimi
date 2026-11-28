@@ -1,6 +1,6 @@
 import { resolve, relative, sep } from 'node:path'
 import {
-  acpSdk, childProcess, classifyDirective, noCommentMessage, productTransport,
+  acpSdk, childProcess, classifyDirective, exemptionHint, noCommentMessage, productTransport,
   spawnMessage, sqlite, sqliteMessage, transportMessage, webBoundaryMessage,
 } from './policy.mjs'
 
@@ -19,6 +19,10 @@ function rule(message, visitors) {
       return visitors(context, (node) => context.report({ node, messageId: 'violation' }))
     },
   }
+}
+
+function advisoryRule(message, visitors) {
+  return rule(message + exemptionHint, visitors)
 }
 
 function commentPolicy(context, redlinesOnly) {
@@ -103,7 +107,7 @@ function browserPropertyVisitors(context, report, globalNames, properties) {
 
 function productEffects() {
   const matches = (node) => propertyName(node) === 'useEffect'
-  return rule('产品组件禁用 useEffect。派生状态请直接计算，服务端同步与订阅请走 framework/sync；确需 DOM/原生副作用请在 framework/ 下封装并补单测。', (_context, report) => ({
+  return advisoryRule('产品组件禁用 useEffect。派生状态请直接计算，服务端同步与订阅请走 framework/sync；确需 DOM/原生副作用请在 framework/ 下封装并补单测。', (_context, report) => ({
     ImportSpecifier(node) {
       if (node.parent.source.value === 'react' && matches(node.imported)) report(node)
     },
@@ -119,7 +123,7 @@ function productEffects() {
   }))
 }
 
-const webPlatform = rule('Capacitor/Tauri 环境下禁用 cookie 与原生弹窗，持久化请用 framework/storage，确认交互请用 Dot 确认卡。', (context, report) =>
+const webPlatform = advisoryRule('Capacitor/Tauri 环境下禁用 cookie 与原生弹窗，持久化请用 framework/storage，确认交互请用 Dot 确认卡。', (context, report) =>
   browserPropertyVisitors(context, report, webGlobals, (object, name) => (
     (webGlobals.has(name) && isGlobalObject(object, browserGlobals))
     || (name === 'cookie' && isGlobalObject(object, documentGlobals))
@@ -135,7 +139,7 @@ const noProductTransport = rule(transportMessage, (context, report) => ({
   )),
 }))
 
-const noNativeTextareaKeyboard = rule('请使用 framework/components/DotComposerInput（已内置中文 IME isComposing 防误发与 16px 防 iOS 缩放）。', (_context, report) => ({
+const noNativeTextareaKeyboard = advisoryRule('请使用 framework/components/DotComposerInput（已内置中文 IME isComposing 防误发与 16px 防 iOS 缩放）。', (_context, report) => ({
   JSXOpeningElement(node) {
     if (node.name.name !== 'textarea') return
     const keyboardProps = ['onKeyDown', 'onKeyUp', 'onKeyPress']
@@ -144,13 +148,19 @@ const noNativeTextareaKeyboard = rule('请使用 framework/components/DotCompose
 }))
 
 const waitNames = new Set(['sleep', 'setTimeout', 'setInterval', 'waitForTimeout'])
-const noFixedWait = rule('禁止用固定等待获取异步结果。请使用状态轮询断言或 fake-agy 闸门文件（Gate）。', (_context, report) => ({
+const noFixedWait = advisoryRule('禁止用固定等待获取异步结果。请使用状态轮询断言或 fake-agy 闸门文件（Gate）。', (_context, report) => ({
   ImportSpecifier(node) {
     if (waitNames.has(propertyName(node.imported))) report(node)
   },
+  ImportNamespaceSpecifier(node) {
+    if (/^(?:node:)?timers\/promises$/u.test(node.parent.source.value)) report(node)
+  },
   CallExpression(node) {
-    const name = node.callee.type === 'MemberExpression' ? propertyName(node.callee.property) : propertyName(node.callee)
-    if (waitNames.has(name)) report(node)
+    const { callee } = node
+    const member = callee.type === 'MemberExpression'
+    const name = propertyName(member ? callee.property : callee)
+    const object = member ? propertyName(callee.object) : undefined
+    if (waitNames.has(name) || (name === 'wait' && (object === 'scheduler' || object === 'Atomics'))) report(node)
   },
 }))
 

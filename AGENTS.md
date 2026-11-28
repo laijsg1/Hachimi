@@ -6,4 +6,5 @@
 - `tools/fake-agy/` 提供 ACP 假进程；`tools/hachimi-ctl/` 启动隔离实例；`tools/guards/` 实现仓库护栏。
 - 按 [功能地图](docs/FEATURE_MAP.md) 查用户入口、驱动步骤和验收结果。
 - 提交前运行 `pnpm verify`。
-- 纠正即检查。每当发现重复错误或收到人工纠正，先补确定性规则或测试，再修业务代码。
+- 普通功能与修复任务勿自行修改 `tools/guards/`、`eslint.config.mjs`、`.dependency-cruiser.cjs`。遇到非预期返工或环境/协议坑，在交付说明末尾用 1–2 行注明根因。
+- 重复出现 ≥ 2 次的问题再专项沉淀为规则或测试。新增经验类 Lint 规则默认归入可带理由豁免档，若某规则频繁触发合理豁免则及时放宽或移除。
