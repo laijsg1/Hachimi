@@ -66,7 +66,11 @@ it('requires exact loopback headers and a live round, then fences single-use con
     expect((await fetch(issued.server.url, { method: 'POST', headers: {
       'content-type': 'application/json', authorization: token,
     }, body: 'x'.repeat(65537) })).status).toBe(413)
+    const discover = await rpc('server/discover', {}, 9)
+    expect(discover.status).toBe(200)
+    expect(await discover.json()).toMatchObject({ id: 9, error: { code: -32601 } })
     await handshake(rpc)
+    expect((await rpc('notifications/roots/list_changed', {}, null)).status).toBe(202)
     const listed = await (await rpc('tools/list')).json()
     expect(listed.result.tools.map(({ name }: { name: string }) => name)).toEqual([
       'list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker',

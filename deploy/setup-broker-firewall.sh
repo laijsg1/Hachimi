@@ -64,5 +64,6 @@ broker_rules_digest() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    export PATH="$PATH:/usr/sbin:/sbin"
     apply_broker_firewall "${HACHIMI_BROKER_PORT:-18788}" "${HACHIMI_ROUTER_COORD_PORT:-18791}" /run "${1:-}"
 fi

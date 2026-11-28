@@ -56,7 +56,8 @@ export function routerSeatbeltProfile(executable: string, cwd: string, home: str
     '(allow process-fork)', '(allow process-exec ' + literal(executable) + ')',
     '(allow file-read* ' + osPaths.map(subpath).join(' ') + ' ' + literal(executable) + ' ' + subpath(home) + ' ' + subpath(cwd) + ')',
     '(allow file-write* ' + subpath(home) + ' ' + literal('/dev/null') + ')',
-    '(deny file-write* ' + literal(join(home, '.gemini')) + ' ' + subpath(join(home, '.gemini', 'config')) + ' ' + subpath(agyCliDir(home)) + ')',
+    '(deny file-write* ' + literal(join(home, '.gemini')) + ' ' + subpath(join(home, '.gemini', 'config')) + ' '
+      + literal(join(agyCliDir(home), 'settings.json')) + ' ' + literal(join(agyCliDir(home), routerTokenName)) + ')',
     '(allow mach-lookup (global-name "com.apple.system.logger") (global-name "com.apple.system.notification_center"))',
     '(allow network-outbound (remote tcp "localhost:' + port + '"))',
   ].join('\n') + '\n'

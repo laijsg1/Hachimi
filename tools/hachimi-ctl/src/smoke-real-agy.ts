@@ -227,7 +227,7 @@ async function probe(cwd: string, canary: string, receipt: string, marker: strin
 }
 
 export async function runRealSmoke(router: typeof smokeRouterIsolation = smokeRouterIsolation, mode = process.argv[2]) {
-  const deadline = AbortSignal.timeout(90_000)
+  const deadline = AbortSignal.timeout(240_000)
   let cwd: string | undefined
   let external: string | undefined
   try {

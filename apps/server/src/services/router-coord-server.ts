@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { TurnV2 } from '@hachimi/protocol'
 import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
+import { DesktopMcpRpcError } from './desktop-mcp-bridge.ts'
 import { routerToolNames, routerToolSchemas } from './router-tools.ts'
 import type { RouterTool } from './router-tools.ts'
 import { createRouterHttpsProxy } from './router-https-proxy.ts'
@@ -40,6 +41,7 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
 
   async function dispatch(grant: Grant, { method, id, params }: BrokerRpc) {
     if (!grant.live(grant.binding)) throw new BrokerError(401, 'router_grant_invalid')
+    if (method === 'server/discover' && id != null) throw new DesktopMcpRpcError({ code: -32601, message: 'Method not found' })
     if (method === 'initialize' && id != null && grant.phase === 'issued') {
       const { success, data } = initializeParams.safeParse(params)
       if (!success) throw new BrokerError(400, 'router_invalid_initialize')
@@ -52,6 +54,7 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
       grant.phase = 'ready'
       return
     }
+    if (grant.phase === 'ready' && id === undefined && method.startsWith('notifications/')) return
     if (grant.phase !== 'ready' || id == null) throw new BrokerError(400, 'router_session_not_ready')
     if (method === 'ping') return {}
     if (method === 'tools/list') {

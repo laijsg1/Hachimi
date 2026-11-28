@@ -48,14 +48,22 @@ export function vpsRouterIdentity(executable: string, port = defaultRouterCoordP
   }
 }
 
+export function enforcesRouterSupervisorLabel(label: string) {
+  const trimmed = label.trim().replace(/\0+$/u, '')
+  if (!trimmed.endsWith(' (enforce)')) return false
+  const profiles = trimmed.slice(0, -' (enforce)'.length).split('//&')
+  return profiles.length > 0 && profiles.every((profile) => /^[A-Za-z0-9._:/-]+$/u.test(profile))
+    && profiles.includes('hachimi-router-supervisor')
+}
+
 export function assertVpsRouterProcess(uid: number) {
-  const label = readFileSync('/proc/self/attr/current', 'utf8').trim().replace(/\0+$/u, '')
+  const label = readFileSync('/proc/self/attr/current', 'utf8')
   const account = readFileSync('/etc/passwd', 'utf8').split('\n').find((line) => line.startsWith('hachimi-router:'))?.split(':')
   const agent = readFileSync('/etc/passwd', 'utf8').split('\n').find((line) => line.startsWith('hachimi-agent:'))?.split(':')
   const gid = Number(account?.[3])
   if (process.getuid?.() !== uid || Number(account?.[2]) !== uid || !agent || Number(agent[2]) === uid
     || process.getgid?.() !== gid || process.getgroups?.().some((group) => group !== gid)
-    || label !== 'hachimi-router-supervisor (enforce)') throw new Error('router_vps_identity_invalid')
+    || !enforcesRouterSupervisorLabel(label)) throw new Error('router_vps_identity_invalid')
   for (const path of vpsRouterHiddenPaths) {
     let accessible = false
     try {

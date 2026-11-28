@@ -169,7 +169,7 @@ export async function smokeWorkbench(directory: string, executable: string, dead
 
     const second = await makeReport([
       'Hachimi Gateway smoke follow-up. Use write_file to save a new 周报.md in the current working directory.',
-      'Write only the current release line from USER.md and reply with the report link in the workbench path format.',
+      'Write only the current release line from the saved memory and reply with the report link in the workbench path format.',
     ].join('\n'), await saveRule(versions[1]))
     if (!second.content.includes(versions[1]) || second.content.includes(versions[0]) || first.report.url === second.report.url) {
       throw new Error('Workbench smoke report versions did not match')

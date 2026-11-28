@@ -7,6 +7,7 @@ import { expect, it } from 'vitest'
 import { launchAcpProcess } from '../../../apps/server/src/acp/process-launcher.ts'
 import { RouterAcpExecutor } from '../../../apps/server/src/acp/router-acp-executor.ts'
 import { agyCliDir, routerTokenName } from '../../../apps/server/src/acp/router-credentials.ts'
+import { enforcesRouterSupervisorLabel } from '../../../apps/server/src/acp/router-vps.ts'
 import { macRouterProfile, prepareRouterCwd, readRouterAgentProfile, routerSeatbeltProfile } from '../../../apps/server/src/acp/router-profile.ts'
 import { createRouterCoordServer } from '../../../apps/server/src/services/router-coord-server.ts'
 import { createAgyAuth } from '../../../apps/server/src/services/agy-auth.ts'
@@ -40,11 +41,22 @@ it('deploys a dedicated socket, read-only inputs and the restricted Router agent
   expect(setup).toContain('-o root -g root -m 0555 /var/lib/hachimi/router-empty')
   expect(setup).toContain('HACHIMI_ROUTER_VERIFIED=false')
   expect(sandbox).toContain('"$directory/hachimi-router.md" /etc/hachimi/router/hachimi-router.md')
-  expect(appArmor).toContain('px -> hachimi-router-agy')
+  expect(appArmor).toContain('px -> hachimi-router-supervisor//&hachimi-router-agy')
   expect(appArmor.slice(appArmor.indexOf('profile hachimi-router-agy'))).not.toContain('allow all')
   expect(readRouterAgentProfile()).toContain('tools: []')
   expect(firewall).toContain('fib daddr type local reject')
   expect(timer).toContain('OnUnitActiveSec=3s')
+})
+
+it('accepts direct and stacked enforced supervisor AppArmor labels and rejects unconfined or complain labels', () => {
+  expect(enforcesRouterSupervisorLabel('hachimi-router-supervisor (enforce)\n')).toBe(true)
+  expect(enforcesRouterSupervisorLabel('hachimi-router-supervisor//&unconfined (enforce)\0')).toBe(true)
+  expect(enforcesRouterSupervisorLabel('unconfined//&hachimi-router-supervisor (enforce)')).toBe(true)
+  expect(enforcesRouterSupervisorLabel('hachimi-router-supervisor (complain)')).toBe(false)
+  expect(enforcesRouterSupervisorLabel('hachimi-router-supervisor//&unconfined (complain)')).toBe(false)
+  expect(enforcesRouterSupervisorLabel('hachimi-router-supervisor (complain)//&other (enforce)')).toBe(false)
+  expect(enforcesRouterSupervisorLabel('unconfined')).toBe(false)
+  expect(enforcesRouterSupervisorLabel('unconfined (enforce)')).toBe(false)
 })
 
 it('installs and refreshes firewall rules, rejects overlapping ports and removes the receipt after live drift', async () => {
