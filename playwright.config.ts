@@ -10,7 +10,7 @@ export default defineConfig({
   reporter: 'list',
   retries: 0,
   workers: workers === undefined ? undefined : Number(workers),
-  use: { baseURL: url, browserName: 'chromium', trace: 'on' },
+  use: { baseURL: url, browserName: 'chromium', trace: 'retain-on-failure' },
   projects: [
     { name: 'Mac 1280×800', use: { viewport: { width: 1280, height: 800 } } },
     {
@@ -30,7 +30,7 @@ export default defineConfig({
     }] : []),
   ],
   webServer: {
-    command: 'pnpm --filter @hachimi/web dev --host 127.0.0.1 --port ' + port + ' --strictPort',
+    command: 'pnpm --filter @hachimi/web ' + (process.env.HACHIMI_E2E_DEV === '1' ? 'dev' : 'preview:e2e') + ' --host 127.0.0.1 --port ' + port + ' --strictPort',
     url,
     reuseExistingServer: !process.env.CI,
   },
