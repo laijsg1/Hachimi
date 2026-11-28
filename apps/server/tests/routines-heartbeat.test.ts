@@ -103,7 +103,7 @@ it('migrates v6 data to v7 and preserves existing sessions and foreign key integ
       return id
     })()
     using db = openDatabase(path)
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(9)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(10)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     expect(initializePrimary(db, at + minute)).toBe(sessionId)
     expect(db.prepare('SELECT count(*) AS count FROM routines').get()?.count).toBe(0)

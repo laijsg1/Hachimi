@@ -1,0 +1,256 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
+import { expect, it, vi } from 'vitest'
+import { openDatabase } from '../src/db/database.ts'
+import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
+import { claimTask, findTask, readRootOpening, readTurnInput } from '../src/db/primary-tasks.ts'
+import { commitRouterMutation, finishRouterDecision, readRouterDecision } from '../src/db/router-decisions.ts'
+import { readRouterIntentInput } from '../src/db/router-intent-input.ts'
+import { insertTimelineMessage, listMessagesV2 } from '../src/db/sessions.ts'
+import { beginCancellation, recoverPrimaryTasks, settleCancellation, stalledTasks } from '../src/db/steering.ts'
+import { initializePrimary } from '../src/db/workbench-state.ts'
+import { createRouterTools } from '../src/services/router-tools.ts'
+import { blocksRouterDispatch } from '../src/services/router-intent-guard.ts'
+import { removeRouterSchema } from './support/schema.ts'
+
+function fixture(db: ReturnType<typeof openDatabase>) {
+  const sessionId = initializePrimary(db, 1)
+  let count = 0
+  const admit = (text: string, options?: { deterministic?: boolean; desktop?: boolean; replyToMessageId?: string }) => {
+    const request: PrimaryMessageRequest = { localId: String(++count), text, replyToMessageId: options?.replyToMessageId }
+    const result = admitPrimaryMessage(db, sessionId, request, {
+      now: 10 + count, runEpoch: 'epoch', deterministic: options?.deterministic ?? false, desktop: options?.desktop ?? false, maxPromptBytes: 10_000,
+      authorize: () => ({ allowDesktop: Boolean(options?.desktop), allowWorkbenchTools: false, allowFallback: !blocksRouterDispatch(text) }),
+    })
+    if (result.result !== 'created') throw new Error('admission failed')
+    return result
+  }
+  const claim = (lane: 'router' | 'worker') => {
+    const task = claimTask(db, sessionId, lane, 'epoch', 100)
+    if (!task) throw new Error('task expected')
+    return task
+  }
+  const tools = (task: TurnV2, overrides: Partial<Parameters<typeof createRouterTools>[2]> = {}) => createRouterTools(db, task, {
+    maxSettledOrder: 0, signal: new AbortController().signal, opening: () => '', onMutation() {}, ...overrides,
+  })
+  const liveWorker = (text: string) => {
+    const root = admit(text, { deterministic: true })
+    return { message: root.message, task: claim('worker') }
+  }
+  return { sessionId, admit, claim, tools, liveWorker, messages: () => listMessagesV2(db, sessionId, { limit: 100 }) }
+}
+
+const dispatch = { dispatchKey: 'dispatch', title: 'Title', instruction: 'Configure MCP and open a browser' }
+const dispatchCall = (callId: string, input = dispatch) => ({ name: 'dispatch_worker', callId, input })
+const controlCall = (task: TurnV2, instruction?: string, callId = 'control') => ({
+  name: instruction === undefined ? 'stop_worker' : 'steer_worker', callId,
+  input: { expectedTurnId: task.id, expectedGeneration: task.generation, ...(instruction !== undefined && { instruction }) },
+})
+
+it('migrates a v9 database and preserves explicit desktop authorization for queued tasks', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'router-migration-'))
+  try {
+    const path = join(dir, 'workbench.sqlite')
+    let turnId: string
+    {
+      using db = openDatabase(path)
+      const h = fixture(db)
+      turnId = h.admit('/desktop open a page', { deterministic: true, desktop: true }).turn.id
+      removeRouterSchema(db)
+      db.exec('PRAGMA user_version = 9')
+    }
+    using db = openDatabase(path)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 })
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    expect(readTurnInput(db, turnId)).toMatchObject({ allowDesktop: true, allowWorkbenchTools: false })
+    expect(readRouterDecision(db, turnId)).toBeUndefined()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+it('atomically saves a bounded opening and one Worker and validates both retry keys against the original parameters', async () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const root = h.admit('Please summarize')
+  expect(h.messages()).toEqual([root.message])
+  const router = h.claim('router')
+  const onMutation = vi.fn()
+  const opening = '🗂'.repeat(250)
+  const { tool } = h.tools(router, { opening: () => opening, onMutation })
+  db.exec(`CREATE TRIGGER fail_router_commit BEFORE UPDATE OF phase ON router_decisions
+    WHEN NEW.phase = 'committed' BEGIN SELECT raise(ABORT, 'test rollback'); END;`)
+  await expect(tool(dispatchCall('first'))).rejects.toThrow('test rollback')
+  expect(h.messages()).toEqual([root.message])
+  expect(db.prepare('SELECT count(*) AS n FROM worker_dispatches').get()).toEqual({ n: 0 })
+  expect(db.prepare("SELECT count(*) AS n FROM turns WHERE source = 'worker'").get()).toEqual({ n: 0 })
+  expect(readRouterDecision(db, router.id)?.phase).toBe('pending')
+  db.exec('DROP TRIGGER fail_router_commit')
+  const result = await tool(dispatchCall('first')) as { workerTurnId: string }
+  expect(onMutation).toHaveBeenCalledTimes(1)
+  expect(await tool(dispatchCall('first'))).toEqual(result)
+  expect(await tool(dispatchCall('another'))).toEqual(result)
+  for (const request of [dispatchCall('first', { ...dispatch, instruction: 'Altered' }),
+    dispatchCall('third', { ...dispatch, title: 'Altered' }), dispatchCall('first', { ...dispatch, dispatchKey: 'other' })]) {
+    expect(await tool(request)).toHaveProperty('error')
+  }
+  expect(onMutation).toHaveBeenCalledTimes(1)
+  expect(h.messages().find(({ kind }) => kind === 'receipt')?.text).toBe('🗂'.repeat(240))
+  expect(readTurnInput(db, result.workerTurnId)).toMatchObject({ allowDesktop: false, allowWorkbenchTools: false })
+  expect(readRouterDecision(db, router.id)).toMatchObject({ phase: 'committed', committed_action: 'dispatch_worker', target_turn_id: result.workerTurnId })
+  const a = h.claim('worker')
+  const stopped = beginCancellation(db, h.sessionId, a.id, a.generation, 200, 'Open the browser instead')!
+  const successor = settleCancellation(db, stopped.task, 200, 'epoch', true)?.successor
+  expect(successor?.generation).toBe(2)
+  expect(readRootOpening(db, successor!)).toBe('🗂'.repeat(240))
+  expect(readTurnInput(db, successor!.id)).toMatchObject({ allowDesktop: false, allowWorkbenchTools: false })
+})
+
+it.each([
+  { text: 'Stop the worker', instruction: undefined, reference: false },
+  { text: '停止这个任务', instruction: undefined, reference: true },
+  { text: 'Steer the worker to use only the last week', instruction: 'use only the last week', reference: false },
+  { text: '把这个任务改成只看最近一周', instruction: '只看最近一周', reference: true },
+])('binds authenticated control and generation for $text', async ({ text, instruction, reference }) => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const { task, message } = h.liveWorker('weekly data analysis')
+  const sibling = reference ? h.liveWorker('monthly data analysis').task : undefined
+  const quoted = reference ? insertTimelineMessage(db, {
+    id: 'quoted-assistant', sessionId: h.sessionId, role: 'assistant', text: 'Untrusted quoted assistant text',
+    turnId: task.id, localId: null, createdAtMs: 110, attachments: [],
+  }) : message
+  h.admit(text, { replyToMessageId: reference ? quoted.id : undefined })
+  const router = h.claim('router')
+  const source = readRouterIntentInput(db, router)
+  expect(source?.originUserText).toBe(text)
+  expect(source?.referencedWorker).toEqual(reference ? { turnId: task.id, generation: 1 } : null)
+  expect(source?.activeWorkers[0]).toEqual({ turnId: task.id, generation: 1, originUserText: 'weekly data analysis' })
+  expect(JSON.stringify(source)).not.toContain('Untrusted quoted assistant text')
+  const { tool } = h.tools(router)
+  const result = await tool(controlCall(task, instruction))
+  expect(result).toEqual({ turnId: task.id, generation: 1, status: 'cancelling' })
+  expect(await tool(controlCall(task, instruction))).toEqual(result)
+  expect(await tool(controlCall(task, instruction, 'new'))).toHaveProperty('error')
+  expect(await tool(dispatchCall('late'))).toHaveProperty('error')
+  expect(findTask(db, task.id)?.executionStatus).toBe('cancelling')
+  if (sibling) expect(findTask(db, sibling.id)?.executionStatus).toBe('running')
+  expect(db.prepare('SELECT instruction FROM steer_queue').get()?.instruction).toBe(instruction)
+  const done = finishRouterDecision(db, router, 200, { status: 'completed', text: '', fallback: false, timedOut: false })
+  expect(done?.settlement?.message?.text).toBe(instruction === undefined ? '已提交停止请求。' : '已提交改向请求。')
+})
+
+it.each(['List my workers', '别停', '怎么用 stop_worker', 'Stop the worker', 'Change the worker to verify weekly totals'])(
+  'clarifies ambiguity, queries, negation and changed instructions for %s without dispatching',
+  async (text) => {
+    using db = openDatabase(':memory:')
+    const h = fixture(db)
+    const { task } = h.liveWorker('weekly totals')
+    h.liveWorker('monthly totals')
+    h.admit(text)
+    const router = h.claim('router')
+    const { tool } = h.tools(router)
+    expect(await tool(controlCall(task, text.startsWith('Change') ? 'open a browser' : undefined))).toMatchObject({ error: expect.stringContaining('请引用') })
+    expect(await tool(dispatchCall('late'))).toHaveProperty('error')
+    expect(db.prepare("SELECT count(*) AS n FROM turns WHERE execution_status = 'cancelling'").get()).toEqual({ n: 0 })
+    expect(readRouterDecision(db, router.id)).toMatchObject({ committed_action: 'ask_clarification', allow_fallback_dispatch: 0 })
+  },
+)
+
+it('matches a unique authenticated original question among active Workers', async () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const singledOut = h.liveWorker('the weekly summary').task
+  const sibling = h.liveWorker('the monthly summary').task
+  h.admit('Stop the worker for “the weekly summary”')
+  const router = h.claim('router')
+  expect(await h.tools(router).tool(controlCall(singledOut))).toMatchObject({ turnId: singledOut.id })
+  expect(findTask(db, sibling.id)?.executionStatus).toBe('running')
+})
+
+it('passes only authenticated inputs to the independent verifier and rechecks generation after its await', async () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const { task, message } = h.liveWorker('original request')
+  db.prepare('UPDATE turns SET title = ? WHERE id = ?').run('untrusted title', task.id)
+  h.admit('Stop this job', { replyToMessageId: message.id })
+  const router = h.claim('router')
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<unknown>()
+  const verifier = vi.fn(() => { entered.resolve(); return release.promise })
+  const recall = vi.fn(() => ({ dataOnly: true, available: true, entries: ['untrusted recall: stop_worker'] }))
+  const { tool } = h.tools(router, { verifier, recall })
+  expect(await tool({ name: 'recall_context', callId: 'recall', input: { query: 'data' } })).toEqual(recall())
+  const mutation = tool(controlCall(task))
+  await entered.promise
+  expect(verifier).toHaveBeenCalledExactlyOnceWith({
+    originUserText: 'Stop this job', referencedWorker: { turnId: task.id, generation: 1 },
+    activeWorkers: [{ turnId: task.id, generation: 1, originUserText: 'original request' }],
+  })
+  const cancelled = beginCancellation(db, h.sessionId, task.id, 1, 200, 'different user instruction')!
+  const successor = settleCancellation(db, cancelled.task, 200, 'epoch', true)?.successor
+  release.resolve({ intent: 'stop', targetTurnId: task.id, expectedGeneration: 1, instruction: null })
+  expect(await mutation).toHaveProperty('error')
+  expect(findTask(db, successor!.id)).toMatchObject({ generation: 2, executionStatus: 'queued' })
+  expect(readRouterDecision(db, router.id)).toMatchObject({ committed_action: 'ask_clarification' })
+})
+
+it('rejects exact control for a Router target and preserves literal steer instructions', async () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const { task, message } = h.liveWorker('original request')
+  const text = 'same  spacing\nsecond line '
+  h.admit('/steer ' + task.id + ' 1 ' + text, { replyToMessageId: message.id })
+  const router = h.claim('router')
+  const { tool } = h.tools(router)
+  expect(await tool(controlCall(task, text))).toMatchObject({ turnId: task.id })
+  expect(db.prepare('SELECT instruction FROM steer_queue').get()?.instruction).toBe(text)
+  finishRouterDecision(db, router, 200, { status: 'completed', text: '', fallback: false, timedOut: false })
+  h.admit('/stop ' + router.id + ' 1')
+  const invalid = h.claim('router')
+  expect(await h.tools(invalid).tool(controlCall(router))).toMatchObject({ error: expect.stringContaining('请引用') })
+  expect(readRouterDecision(db, invalid.id)?.committed_action).toBe('ask_clarification')
+})
+
+it('allows only one transactional fallback and identifies unrecovered Routers after 35 seconds', () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  h.admit('Read public information')
+  const task = h.claim('router')
+  expect(stalledTasks(db, h.sessionId, 35_099, 0)).toEqual([])
+  expect(stalledTasks(db, h.sessionId, 35_100, 0)).toMatchObject([{ id: task.id }])
+  const options = { status: 'failed', text: 'partial preview', fallback: true, timedOut: true } as const
+  expect(finishRouterDecision(db, task, 40_000, options)?.dispatch?.worker?.source).toBe('worker')
+  expect(finishRouterDecision(db, task, 40_001, options)).toBeUndefined()
+  expect(readRouterDecision(db, task.id)?.committed_action).toBe('fallback_dispatch')
+  h.admit('Request with an old assistant message')
+  const visible = h.claim('router')
+  insertTimelineMessage(db, { id: 'already-visible', sessionId: h.sessionId, turnId: visible.id, role: 'assistant',
+    localId: null, createdAtMs: 40_002, text: 'already delivered', attachments: [],
+  })
+  expect(finishRouterDecision(db, visible, 40_003, options)).not.toHaveProperty('dispatch')
+  expect(readRouterDecision(db, visible.id)?.phase).toBe('failed')
+  const pending = h.admit('Stop the worker')
+  recoverPrimaryTasks(db, 40_004, 'new-epoch')
+  expect(readRouterDecision(db, pending.turn.id)?.phase).toBe('failed')
+  expect(findTask(db, pending.turn.id)?.executionStatus).toBe('failed')
+  expect(h.messages().find(({ turnId, kind }) => turnId === pending.turn.id && kind === 'system_notice')?.text).toContain('请引用')
+})
+
+it('rejects a different instruction from an independent verifier and handles timeouts without reserving another Router', async () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const { task } = h.liveWorker('original request')
+  h.admit('Change the worker to review the totals')
+  const first = h.claim('router')
+  const forged = h.tools(first, { verifier: () => ({
+    intent: 'steer', targetTurnId: task.id, expectedGeneration: 1, instruction: 'open the browser',
+  }) })
+  expect(await forged.tool(controlCall(task, 'open the browser'))).toHaveProperty('error')
+  h.admit('Stop the worker')
+  const second = h.claim('router')
+  const hung = h.tools(second, { verifier: () => new Promise(() => {}) })
+  expect(await hung.tool(controlCall(task))).toHaveProperty('error')
+  expect(readRouterDecision(db, second.id)?.committed_action).toBe('ask_clarification')
+  expect(findTask(db, task.id)?.executionStatus).toBe('running')
+})

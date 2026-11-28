@@ -1,30 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { isActiveTurn } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
-import { cancelPendingForTurn } from './permissions.ts'
+import { cancelTaskInTransaction } from './task-cancellation.ts'
 import { findTask, insertTask, readTurnInput, storeTurnInput, terminalTask } from './primary-tasks.ts'
+import { cancelRouterDecision, finishCommittedRouter, recoverRouterDecision } from './router-decisions.ts'
 import { continueRoutineRun } from './routines.ts'
 import { operationReceiptFrom, turnV2From } from './rows.ts'
 import { settleContextEntry } from './context-archive.ts'
 
 export function beginCancellation(db: DatabaseSync, sessionId: string, id: string, generation: number, now: number, instruction?: string, watchdogReason?: string) {
-  return transaction(db, () => {
-    const old = findTask(db, id)
-    if (!old || old.sessionId !== sessionId || !isActiveTurn(old.executionStatus)
-      || old.executionStatus === 'cancelling' || old.generation !== generation || !['worker', 'router', 'routine'].includes(old.source)) return
-    if (instruction && old.source === 'router') return
-    if (instruction) db.prepare(`
-      INSERT INTO steer_queue(id, target_turn_id, expected_generation, instruction, status, created_at_ms, updated_at_ms)
-      VALUES (?, ?, ?, ?, 'pending', ?, ?)
-    `).run(randomUUID(), id, generation, instruction, now, now)
-    db.prepare("UPDATE turns SET execution_status = 'cancelling', reason = ? WHERE id = ?").run(watchdogReason ?? null, id)
-    const permissions = cancelPendingForTurn(db, id, now)
-    const task = findTask(db, id)
-    if (!task) throw new Error('取消目标不存在')
-    return { task, permissions, queued: old.executionStatus === 'queued' }
-  })
+  return transaction(db, () => cancelTaskInTransaction(db, sessionId, id, generation, now, { instruction, watchdogReason }))
 }
 
 export function recordOperation(db: DatabaseSync, task: TurnV2, toolCallId: string, target: string | null,
@@ -52,13 +38,13 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
       AND expected_generation = ? AND status = 'pending' RETURNING *
   `).get(now, task.id, task.generation)
   if (!row || typeof row.instruction !== 'string') return
-  const { desktop, attachmentIds } = readTurnInput(db, task.id)
+  const input = readTurnInput(db, task.id)
   const successor = insertTask(db, {
     sessionId: task.sessionId, userMessageId: task.userMessageId, parentTurnId: task.id, generation: task.generation + 1,
     source: task.source, title: task.title, inputWatermarkSeq: task.inputWatermarkSeq,
     memoryRevision: task.memoryRevision, runEpoch: epoch, now,
   })
-  storeTurnInput(db, successor, row.instruction, attachmentIds, desktop)
+  storeTurnInput(db, successor, { ...input, instruction: row.instruction })
   db.prepare("UPDATE steer_queue SET status = 'consumed', successor_turn_id = ?, updated_at_ms = ? WHERE id = ?")
     .run(successor.id, now, row.id ?? null)
   if (task.source === 'routine') continueRoutineRun(db, task.id, successor.id)
@@ -69,11 +55,14 @@ const uncertainReason = '执行已隔离，外部结果需要人工核对'
 
 export function settleCancellation(db: DatabaseSync, task: TurnV2, now: number, epoch: string, drained: boolean) {
   return transaction(db, () => {
+    const committed = task.source === 'router' && finishCommittedRouter(db, task, now)
+    if (committed) return { ...committed, successor: undefined }
     const uncertain = !drained || hasUnknownOperation(db, task)
     const watchdogReason = findTask(db, task.id)?.reason
     const result = terminalTask(db, task, uncertain ? 'interrupted_unknown' : watchdogReason ? 'failed' : 'cancelled',
       now, uncertain ? uncertainReason : watchdogReason ?? null, undefined, true)
     if (!result) return
+    if (task.source === 'router') cancelRouterDecision(db, task, now)
     if (uncertain) {
       db.prepare("UPDATE steer_queue SET status = 'needs_review', updated_at_ms = ? WHERE target_turn_id = ? AND status = 'pending'")
         .run(now, task.id)
@@ -92,22 +81,24 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
     `).all(now)
     const stale = db.prepare(`
       SELECT t.* FROM turns t WHERE t.run_epoch <> ? AND t.source IN ('worker','router','routine')
-        AND t.execution_status IN ('running','cancelling') ORDER BY t.rowid
+        AND (t.execution_status IN ('running','cancelling') OR (t.source = 'router' AND t.execution_status = 'queued'))
+      ORDER BY t.rowid
     `).all(epoch)
     for (const row of stale) {
       const task = turnV2From(row)
+      if (task.source === 'router' && finishCommittedRouter(db, task, now)) continue
       if (task.executionStatus === 'cancelling' && row.heartbeat_at_ms === null && !hasUnknownOperation(db, task)) {
         terminalTask(db, task, 'cancelled', now, null, undefined, true)
+        if (task.source === 'router') cancelRouterDecision(db, task, now)
         continueSteer(db, task, now, epoch)
         settleContextEntry(db, task.sessionId, task.userMessageId, now)
         continue
       }
-      if (task.source === 'router' && task.executionStatus === 'running') {
-        const dispatched = db.prepare('SELECT 1 FROM worker_dispatches WHERE router_turn_id = ?').get(task.id)
-        if (dispatched) terminalTask(db, task, 'completed', now, null)
-        else db.prepare("UPDATE turns SET execution_status = 'queued' WHERE id = ?").run(task.id)
+      if (task.source === 'router' && task.executionStatus !== 'cancelling') {
+        recoverRouterDecision(db, task, now)
       } else {
         terminalTask(db, task, 'interrupted_unknown', now, uncertainReason, undefined, true)
+        if (task.source === 'router') cancelRouterDecision(db, task, now)
         db.prepare("UPDATE steer_queue SET status = 'needs_review', updated_at_ms = ? WHERE target_turn_id = ? AND status = 'pending'")
           .run(now, task.id)
         settleContextEntry(db, task.sessionId, task.userMessageId, now)
@@ -133,10 +124,10 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
 
 export function stalledTasks(db: DatabaseSync, sessionId: string, now: number, cutoff: number) {
   return db.prepare(`
-    SELECT t.* FROM turns t WHERE t.session_id = ? AND t.source IN ('worker','routine') AND t.execution_status = 'running'
-      AND (t.heartbeat_at_ms <= ? OR EXISTS (
+    SELECT t.* FROM turns t WHERE t.session_id = ? AND t.source IN ('worker','routine','router') AND t.execution_status = 'running'
+      AND ((t.source = 'router' AND t.started_at_ms <= ?) OR t.heartbeat_at_ms <= ? OR EXISTS (
         SELECT 1 FROM permission_requests p WHERE p.turn_id = t.id
         AND p.status IN ('pending','expired') AND p.expires_at_ms <= ?
       ))
-  `).all(sessionId, cutoff, now).map(turnV2From)
+  `).all(sessionId, now - 35_000, cutoff, now).map(turnV2From)
 }

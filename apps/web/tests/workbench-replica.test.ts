@@ -116,3 +116,49 @@ it('keeps live probe options when the first bootstrap returns older config', asy
     vi.unstubAllGlobals()
   }
 })
+
+it.each(['assistant', 'receipt', 'system_notice'] as const)('clears a preview on %s and rejects a late frame while the Router is still running', async (kind) => {
+  const task = {
+    id: 'router', sessionId: 'session', userMessageId: 'origin', parentTurnId: null, dispatchKey: null,
+    source: 'router', title: 'Router', executionStatus: 'running', generation: 1, inputWatermarkSeq: 1,
+    memoryRevision: 1, runEpoch: 'epoch', startedAtMs: 1, endedAtMs: null, reason: null, hasPendingApproval: false,
+  } as const
+  const bootstrap: PrimaryBootstrap = {
+    session: { id: 'session', title: 'Primary', createdAtMs: 1, updatedAtMs: 1 },
+    tailMessages: [], syncedSeq: 0, oldestLoadedSeq: 0, activeTasks: [task], activeTasksTotal: 1, pendingPermissions: [],
+    pendingReceipts: [], memoryRevision: 1,
+    config: { model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null },
+  }
+  vi.stubGlobal('fetch', vi.fn((input: string) => {
+    if (new URL(input).pathname === '/api/primary/bootstrap') return Promise.resolve(Response.json(bootstrap))
+    return Promise.resolve(Response.json({
+      desktopEnabled: false, desktopAutomationEnabled: false, attachmentsEnabled: true, voiceBrowserHint: true, physicalWorkerSlots: 2,
+      modelConfig: null, thoughtLevelConfig: null, routerModelCoordinationEnabled: true, memoryEnabled: true,
+      vaultStatus: 'unconfigured', protocolVersions: [1, 2],
+    }))
+  }))
+  const replica = createWorkbenchReplica('http://127.0.0.1:8787', 'token', () => {})
+  try {
+    const wire = vi.mocked(startWsClient).mock.lastCall?.[0]
+    if (!wire) throw new Error('websocket options expected')
+    wire.onStatus('connected')
+    wire.onOpen()
+    await expect.poll(() => replica.snapshot().activeTasks).toEqual([task])
+    const preview = (text: string) => wire.onFrame({ version: 2, kind: 'ephemeral', type: 'reply.preview',
+      sessionId: 'session', turnId: 'router', generation: 1, text })
+    preview('partial')
+    expect(replica.snapshot().replyPreviews.router?.text).toBe('partial')
+    wire.onFrame({ version: 2, kind: 'persistent', type: 'message.created', message: {
+      id: 'final', seq: 1, turnId: 'router', sessionId: 'session', localId: null, createdAtMs: 2,
+      role: kind === 'system_notice' ? 'system' : 'assistant', text: 'final', attachments: [],
+      ...(kind !== 'assistant' && { kind }),
+    } })
+    expect(replica.snapshot().replyPreviews).toEqual({})
+    preview('late')
+    expect(replica.snapshot().replyPreviews).toEqual({})
+    expect(replica.snapshot().messages).toMatchObject([{ text: 'final' }])
+  } finally {
+    replica.close()
+    vi.unstubAllGlobals()
+  }
+})

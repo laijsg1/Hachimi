@@ -54,6 +54,6 @@ function createRoutineTask(db: DatabaseSync, routine: Routine, epoch: string, no
     id: messageId, sessionId, turnId, role: 'system', kind: 'system_notice', localId: null,
     text: (manual ? '手动试跑例程 · ' : '定时触发例程 · ') + routine.name, createdAtMs: now, attachments: [],
   })
-  storeTurnInput(db, turn, routine.prompt, [])
+  storeTurnInput(db, turn, { instruction: routine.prompt, attachmentIds: [] })
   return { turn, message }
 }

@@ -11,7 +11,7 @@
 | Antigravity 套餐用量 | 网关连接且 Antigravity 已登录后，打开「账号 → 套餐用量」。主设备、普通配对设备和 Mac 本机均可查看，点「刷新」向执行器重新查询 | 显示套餐名称、模型分组、配额周期、剩余百分比和有效的当地重置时间。空值、无效日期、Unix 纪元及满额桶的纪元首日哨兵不显示。网关默认复用 60 秒缓存，刷新绕过缓存。VPS 通过认证 Unix socket 由执行器读取用量，Mac 本机直接读取 | [双视口套餐用量](../apps/web/tests/agy-usage.spec.ts)、[执行器与 HTTP 验收](../apps/server/tests/agy-usage.test.ts) |
 | 单窗口长期对话 | 打开工作台即进入同一条对话，向上滚动后点「加载更早消息」，或在历史窗口点「返回最新」 | 刷新恢复同一条时间线。首屏一次读取 50 条，常驻消息和 DOM 最多 200 条。向上分页与断线补拉各自使用独立水位 | [双视口 10 万条历史](../apps/web/tests/history.spec.ts)、[游标单测](../apps/web/tests/sync-cursor.test.ts)、[重启恢复](../apps/web/tests/conversation.spec.ts) |
 | 提交对话与语音 | 点击建议、输入任务、从附件发送纯附件，或用「语音输入」追加草稿 | IME 候选确认保留草稿，Shift+Enter 换行。后台执行时可继续提交。语音不可用时隐藏按钮，离开前台、发送、取消或切换网关时停止语音 | [输入框](../apps/web/tests/composer.spec.ts)、[语音浏览器回归](../apps/web/tests/voice.spec.ts)、[语音控制器](../apps/web/tests/voice-controller.test.ts) |
-| 助手开场、进度和结果 | 发送文本、附件或云电脑任务，在时间线查看开场与后台执行结果 | 即时显示简短的开场，URL 只展示安全主机名。工具调用、活动计划和能识别具体动作的 ACP 思考事件产生中文进度，工具参数、搜索原文和思考原文不进入时间线。只有新步骤才发布，默认间隔至少 15 秒，最多 3 条且去重。每条请求最多一个 Worker 交付结果，助手消息合计最多 5 条。可通过 `HACHIMI_WORKER_PROGRESS_INTERVAL_MS` 调整间隔 | [假时钟单测](../apps/server/tests/primary-worker.test.ts)、[ACP 信息脱敏](../apps/server/tests/event-collapser.test.ts)、[聊天时间线](../apps/web/tests/conversation.spec.ts) |
+| 助手开场、进度和结果 | 发送文本、附件或云电脑任务，在时间线查看开场与后台执行结果 | 启用 Router 后，排队提示由当前任务重建。直答仅保存一条回复，派发时将开场和新 Worker 一起提交。工具开始时可显示正在进行的动作，口播只有在工具报告完成后才陈述已完成的步骤。工具参数、外部域名、搜索原文和思考原文不进入阶段口播。只有新步骤才发布，默认间隔至少 15 秒，最多 3 条且去重。每条请求最多一个 Worker 交付结果，助手消息合计最多 5 条。可通过 `HACHIMI_WORKER_PROGRESS_INTERVAL_MS` 调整间隔 | [假时钟单测](../apps/server/tests/primary-worker.test.ts)、[ACP 信息脱敏](../apps/server/tests/event-collapser.test.ts)、[聊天时间线](../apps/web/tests/conversation.spec.ts) |
 | 后台任务与定向控制 | 在顶部任务条观察状态与经过时间，通过胶囊「停止」「插话」或「查看全部 N 项」 | 无任务时零占位，有任务时首屏最多 5 个胶囊。每次操作给网关发送目标任务和代次，停止一个任务时兄弟任务保持运行 | [并发、停止与插话](../apps/web/tests/conversation.spec.ts) |
 | 工具审批与恢复 | 在两个标签页打开同一工作台，处理带任务上下文的「操作确认」卡片 | 单次允许、本会话允许同类、拒绝与取消实时同步。重启后过期审批消失。网关保留外部操作回执并阻止重复执行，聊天仅显示任务中断结果 | [双页审批与重启](../apps/web/tests/conversation.spec.ts)、[审批剧本](../tools/hachimi-ctl/fixtures/dot-approval.json) |
 | 研究结果与附件 | 选择、粘贴或拖放最多三个图片或文本文件、预览并发送。通过消息里的链接下载 | Bearer 鉴权读取预览与下载。支持封存附件和旧工作区文件。助手 Markdown 使用正文或附件链接呈现外部图片引用 | [上传、预览、纯附件投递与下载](../apps/web/tests/attachments.spec.ts)、[旧工作区报告](../tools/hachimi-ctl/tests/proactive-push.test.ts) |
@@ -66,7 +66,7 @@ Task 2B 从 [prompt-kit 源码](../references/prompt-kit/components/prompt-kit/)
 | 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
 | --- | --- | --- | --- |
 | 唯一主会话与同步 | 迁移含历史会话、空会话及提醒的 v1/v2 库。拉取 bootstrap、向上分页、断线后按 `after_seq` 续接 | 优先选择最近的非空会话并迁入活跃提醒。保留旧会话及历史链接。首屏在同一 SQLite 读事务返回有界尾页、任务、审批和最近 20 条结果待核对的操作回执。v1 事件与 REST 序号连续，主会话旧取消恒为 409 | [迁移、WAL 交错与 10 万条后端尾页](../apps/server/tests/workbench-db.test.ts)、[v1 重连](../tools/hachimi-ctl/tests/workbench-api.test.ts) |
-| Router 派发与隔离 | `POST /api/primary/messages` 投递文本或附件。占满 Worker 并接管桌面，再发明确停止指令 | 短事务写入即时的中文开场。启用 Router 时通过独立通道处理定向操作，子任务幂等。工具回包丢失且重启后只有一次执行。仅有不可信标题、附件或 Worker 回流时，额外变更次数为零 | [编排隔离场景](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts) |
+| Router 派发与隔离 | `POST /api/primary/messages` 投递文本或附件。占满 Worker 并接管桌面，再发明确停止指令 | 确定性派发即时写入开场。启用 Router 时由独立通道处理定向操作，模型派发时同事务写入开场和子任务。工具回包丢失且重启后只有一次执行。仅有不可信标题、附件或 Worker 回流时，额外变更次数为零 | [编排隔离场景](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts) |
 | Worker 预算与止停 | 并发投递、取消 A、审批 B、触发共享进程退出或等待审批过期 | 逻辑入队无人工上限。Mac 本机模式和全新 VPS 安装默认两槽，各槽须先预留内存。A 停不下来时隔离 A，B 的审批、结果及桌面租约正常。共享进程异常退出逐回合记为结果未知。看门狗记录超时通知 | [预算单测](../apps/server/tests/workbench-budget.test.ts)、[编排隔离场景](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts) |
 | 停后插话与操作回执 | 对 Worker 按 ID 和代次插话，在正常结束与失去操作回执时分别重启 | 审批即时失效。旧执行排空后才用新 ACP 会话推进。已确认操作进入接续上下文。未知操作留待人工核对且禁止重放 | [编排隔离场景](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts) |
 | 记忆中心 | `GET /api/memory`、`PATCH /api/memory/:key` | 跳过未修改模板，迁移和标记同事务。过期文档版本返回 409，清空后重启仍为空。回合读取入队时冻结的记忆版本 | [记忆 API 隔离场景](../tools/hachimi-ctl/tests/workbench-api.test.ts)、[上下文水位](../apps/server/tests/workbench-db.test.ts) |
@@ -128,3 +128,12 @@ Phase 2A 的上游工具回包仅投影执行状态。连接器接入和字段�
 | 冻结上下文 | 引用历史原图、更新记忆后运行已排队任务，或将运行中的 Worker 取消并插话 | 根任务在准入时冻结记忆版本、Checkpoint、热对话、Worker 指针和引用。子任务与改派继承快照。历史原图按只读方式加载，缺失时给出文本提示 | [快照与代次](../apps/server/tests/context-history.test.ts)、[原图与 XML 分层](../apps/server/tests/message-references.test.ts) |
 | 已结案归档及 Checkpoint | 让晚入队的 B 先完成，随后静默取消 A。也可用已有 v8 数据库启动网关 | B 完成后可被合格新回合召回。Checkpoint 等待 A，保留最后 12 组已结案交换。A 结案后前沿继续推进，旧回合的冻结视图不变。v9 回填归档并保留旧快照 | [乱序、属性和 v8 升级](../apps/server/tests/context-history.test.ts) |
 | 只读召回 | 让隔离 Worker 生成报告，再在后续任务中按 Worker ID、消息序号或关键词查询细节 | `recall_context` 仅访问该回合冻结范围内的已结案记录，支持中文短词与标点。结果脱敏并限制为 6 KiB。取消、断连或终态使授权失效，保险库锁定时返回不可用状态 | [Scoped ACP、报告封存、检索及撤权](../tools/hachimi-ctl/tests/context-recall.test.ts) |
+
+
+## Slice 3 Router 协调与任务控制
+
+| 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
+| --- | --- | --- | --- |
+| 排队、直答与派发 | 开启 Router，发起简单问答或后台任务，也可在 Router 忙时继续发送、刷新页面 | 排队和运行提示由 bootstrap 恢复。直答预览被唯一的正式回复替换。派发的开场、Worker 与决策同事务落库，首条回执公布后停止 Router 预览。整条 Worker 改派链共享一个开场、最多三条进度和一条结果 | [双视口排队与预览](../apps/web/tests/router-coordination.spec.ts)、[事务、重放和改派预算](../apps/server/tests/router-decisions.test.ts)、[快速 Worker 与超时](../apps/server/tests/primary-router.test.ts) |
+| 引用停止和改向 | 引用目标任务消息，发出明确的停止或改向请求。单个活动任务也可直接控制 | 仅使用当前用户原话、引用目标身份和在途任务原始提问核验动作、目标、代次和改向全文。歧义、改写和过期代次要求澄清。成功后即使网关被强杀，重启也只收口原决策 | [纯净意图与代次](../apps/server/tests/router-decisions.test.ts)、[隔离网关重启](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts) |
+| 能力固化与协调通道 | 从主对话发送任务，或通过已授权的 Router Socket / 环回 MCP 协调 | 只从原请求授予工作台、桌面和可读附件。环回 MCP 校验单回合凭证，Socket 校验路径和权限。明确设置 `HACHIMI_ROUTER_MODEL_COORDINATION=false` 可禁用所有模型协调。旧通道静止撤权且符合准入条件时，失败后最多直派一次 | [能力绑定与关闭开关](../apps/server/tests/primary-router.test.ts)、[MCP 鉴权与 Socket 背压](../apps/server/tests/router-transports.test.ts) |

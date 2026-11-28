@@ -85,7 +85,7 @@ it('enforces the desktop lease while the real broker drives an isolated RFB scre
       { name: 'browser_snapshot', arguments: {} },
       { name: 'browser_click', arguments: { target: 'e3' } },
     ])
-    expect(mcp.requests.filter(({ method }) => method === 'initialize')).toHaveLength(3)
+    expect(mcp.requests.filter(({ method }) => method === 'initialize')).toHaveLength(2)
     expect(mcp.requests.at(-1)?.method).toBe('DELETE')
     expect(screen.connections[0]?.inputs).toEqual([])
     expect((await fixture.bootstrap()).pendingPermissions).toEqual([])

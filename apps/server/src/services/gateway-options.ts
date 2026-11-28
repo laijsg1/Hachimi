@@ -10,6 +10,7 @@ import { desktopOptions } from './gateway-desktop-options.ts'
 import type { GatewayDesktopOptions } from './gateway-desktop-options.ts'
 import { agyAuthOptions } from './agy-auth.ts'
 import type { AgyAuthOptions } from './agy-auth.ts'
+import type { RouterIntentVerifier } from './router-intent-guard.ts'
 import type { RouterModel } from './router-channel.ts'
 import type { OutboundHttp } from '../security/outbound-http.ts'
 import { gatewayAppsOptions } from './gateway-apps.ts'
@@ -41,6 +42,9 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   isolated?: boolean
   routerEnabled?: boolean
   routerModel?: RouterModel
+  routerCoordinationDisabled?: boolean
+  routerIntentVerifier?: RouterIntentVerifier
+  routerDeadlineMs?: number
   memoryProbe?: () => MemorySample
   uploadQuota?: number
   vaultKeysPath?: string
@@ -87,7 +91,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   const workerVerified = enabled(env.HACHIMI_WORKBENCH_WORKER_VERIFIED ?? 'false')
   const workerSocket = workerVerified && env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET !== env.HACHIMI_EXECUTOR_SOCKET
     ? env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET : undefined
-  const routerEnabled = enabled(env.HACHIMI_ROUTER_MODEL_COORDINATION ?? 'false')
+  const routerEnabled = enabled(env.HACHIMI_ROUTER_MODEL_COORDINATION ?? String(!isolated && env.HACHIMI_ROUTER_VERIFIED === 'true'))
   const multislotVerified = enabled(env.HACHIMI_WORKBENCH_MULTISLOT_VERIFIED ?? String(localWorker))
   const outbound = createOutboundHttp({ isolated })
   const brokerPort = env.HACHIMI_BROKER_PORT === undefined
@@ -120,7 +124,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     brokerToolBudget: env.HACHIMI_BROKER_TOOL_BUDGET === undefined ? undefined : Number(env.HACHIMI_BROKER_TOOL_BUDGET),
     workerSlots: multislotVerified || (isolated && !localWorker) ? slots : 1,
     attachmentsVerified: enabled(env.HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED ?? String(localWorker)),
-    routerEnabled,
+    routerEnabled, routerCoordinationDisabled: env.HACHIMI_ROUTER_MODEL_COORDINATION === 'false',
     workerSocket,
     routerSocket: routerEnabled && env.HACHIMI_ROUTER_MODEL_SOCKET !== env.HACHIMI_EXECUTOR_SOCKET
       && env.HACHIMI_ROUTER_MODEL_SOCKET !== env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET ? env.HACHIMI_ROUTER_MODEL_SOCKET : undefined,

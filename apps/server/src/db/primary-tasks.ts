@@ -106,14 +106,30 @@ export function recordTaskConfig(db: DatabaseSync, task: TurnV2, config: Session
 export function readTurnInput(db: DatabaseSync, turnId: string) {
   const row = db.prepare('SELECT * FROM turn_inputs WHERE turn_id = ?').get(turnId)
   if (typeof row?.instruction !== 'string' || typeof row.attachment_ids !== 'string') throw new Error('任务缺少输入')
-  return { instruction: row.instruction, attachmentIds: attachmentIdsSchema.parse(JSON.parse(row.attachment_ids)), desktop: row.desktop === 1 }
+  return {
+    instruction: row.instruction, attachmentIds: attachmentIdsSchema.parse(JSON.parse(row.attachment_ids)),
+    desktop: row.desktop === 1, allowDesktop: row.allow_desktop === 1, allowWorkbenchTools: row.allow_workbench_tools === 1,
+  }
 }
 
-export function storeTurnInput(db: DatabaseSync, task: TurnV2, instruction: string, attachmentIds: string[], desktop = false, replyToMessageId?: string) {
+type TurnInput = {
+  instruction: string
+  attachmentIds: string[]
+  desktop?: boolean
+  allowDesktop?: boolean
+  allowWorkbenchTools?: boolean
+  replyToMessageId?: string
+}
+
+export function storeTurnInput(db: DatabaseSync, task: TurnV2, input: TurnInput) {
   const context = task.parentTurnId
     ? db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(task.parentTurnId)?.context ?? null
-    : JSON.stringify(freezeHistory(db, task, replyToMessageId))
-  db.prepare('INSERT INTO turn_inputs VALUES (?, ?, ?, ?, ?)').run(task.id, instruction, JSON.stringify(attachmentIds), Number(desktop), context)
+    : JSON.stringify(freezeHistory(db, task, input.replyToMessageId))
+  db.prepare(`
+    INSERT INTO turn_inputs (turn_id, instruction, attachment_ids, desktop, context, allow_workbench_tools, allow_desktop)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(task.id, input.instruction, JSON.stringify(input.attachmentIds), Number(input.desktop ?? false), context,
+    Number(input.allowWorkbenchTools ?? false), Number(input.allowDesktop ?? false))
 }
 
 export function appendOpening(db: DatabaseSync, turn: TurnV2, text: string, now: number, segment = 0) {
@@ -127,11 +143,13 @@ export function appendOpening(db: DatabaseSync, turn: TurnV2, text: string, now:
   return message
 }
 
-export function readOpening(db: DatabaseSync, turn: TurnV2, parent = false) {
+export function readRootOpening(db: DatabaseSync, task: TurnV2) {
   const row = db.prepare(`
     SELECT m.text FROM opening_receipts r JOIN messages m ON m.id = r.message_id
-    WHERE r.turn_id = ? AND r.segment_no = 0 ORDER BY generation DESC LIMIT 1
-  `).get(parent ? turn.parentTurnId : turn.id)
+    JOIN turns t ON t.id = r.turn_id
+    WHERE t.user_message_id = ? AND t.session_id = ? AND t.source = 'router'
+      AND t.parent_turn_id IS NULL AND r.segment_no = 0 ORDER BY r.generation DESC LIMIT 1
+  `).get(task.userMessageId, task.sessionId)
   return typeof row?.text === 'string' ? row.text : undefined
 }
 
@@ -140,7 +158,8 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
   const row = db.prepare(`
     UPDATE turns SET execution_status = ?, reason = ?, ended_at_ms = max(started_at_ms, ?)
     WHERE id = ? AND generation = ? AND run_epoch = ?
-      AND (execution_status = 'running' OR (execution_status = 'cancelling' AND ? <> 'completed'))
+      AND (execution_status = 'running' OR (execution_status = 'cancelling' AND (? <> 'completed' OR
+        (source = 'router' AND EXISTS (SELECT 1 FROM router_decisions d WHERE d.router_turn_id = turns.id AND d.phase = 'committed')))))
     RETURNING *
   `).get(status, reason, now, task.id, task.generation, task.runEpoch, status)
   if (!row) return

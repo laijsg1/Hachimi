@@ -57,7 +57,7 @@ test('v7 migration preserves existing push registrations and restore invalidates
       `)
     }
     using db = openDatabase(path)
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(9)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(10)
     expect(db.prepare('SELECT device_id FROM push_tokens').get()?.device_id).toBeNull()
     let time = 1000
     const auth = createAuth('legacy-token', db)

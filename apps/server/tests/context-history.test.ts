@@ -8,8 +8,9 @@ import { maxSettledOrder } from '../src/db/context-archive.ts'
 import { recallContext } from '../src/db/context-recall.ts'
 import { recordCronRun, saveCronJob } from '../src/db/cron.ts'
 import { recordHeartbeatNotice } from '../src/db/heartbeat.ts'
+import { commitRouterMutation } from '../src/db/router-decisions.ts'
 import { openDatabase } from '../src/db/database.ts'
-import { admitPrimaryMessage, dispatchWorker } from '../src/db/primary-admission.ts'
+import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readFrozenContext, readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
 import { admitRoutine } from '../src/db/routine-admission.ts'
@@ -105,9 +106,9 @@ it('freezes context and memory across dispatch and authenticated steering, index
   const router = h.claim('router')
   const frozen = h.snapshotJson(router)
   updateMemory(db, 'memory', { expectedRevision: 1, content: 'later' }, 3)
-  const worker = dispatchWorker(db, router.id, router.userMessageId, 'call', {
-    dispatchKey: 'dispatch', title: 'worker', instruction: 'delegated scope',
-  }, 4, false)
+  const worker = commitRouterMutation(db, router, { action: 'dispatch_worker', callId: 'call', opening: '',
+    input: { dispatchKey: 'dispatch', title: 'worker', instruction: 'delegated scope' },
+  }, 4)
   expect(worker).toBeDefined()
   h.finish(router)
   const first = h.claim('worker')
@@ -211,7 +212,7 @@ it('upgrades v8 in place, preserves queued v1 and NULL snapshots and backfills s
     }
     for (let open = 0; open < 2; open++) {
       using db = openDatabase(path)
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 })
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
       expect(db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(oldWorker.id)).toEqual({ context: legacy })
       expect(readFrozenContext(db, oldWorker.id)).toMatchObject({ checkpoint: 'v1 checkpoint', maxSettledOrder: 0 })

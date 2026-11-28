@@ -1,8 +1,8 @@
 import type { MessageV2, SessionConfig, PermissionRequest, PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import type { openDatabase } from '../db/database.ts'
-import { admitPrimaryMessage, dispatchWorker } from '../db/primary-admission.ts'
-import { claimTask, completeTask, findTask, queuedTaskLane, readOpening, readTurnInput } from '../db/primary-tasks.ts'
+import { admitPrimaryMessage } from '../db/primary-admission.ts'
+import { claimTask, completeTask, findTask, queuedTaskLane, readTurnInput } from '../db/primary-tasks.ts'
 import { routineIdForTurn } from '../db/routines.ts'
 import { getSession, getSnapshot } from '../db/sessions.ts'
 import { hasUnknownOperation, stalledTasks } from '../db/steering.ts'
@@ -14,9 +14,13 @@ import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { MemoryBudget } from './memory-budget.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
-import { stripOpening } from './receipt-text.ts'
+import { createPrimaryRouter } from './primary-router.ts'
+import { requestsBrowser } from './primary-request-policy.ts'
+import type { RouterCoordServer } from './router-coord-server.ts'
+import { blocksRouterDispatch } from './router-intent-guard.ts'
+import type { RouterIntentVerifier } from './router-intent-guard.ts'
+import { isWorkbenchManagementRequest } from './workbench-tools.ts'
 import { createPrimaryWorker } from './primary-worker.ts'
-import { createRouterChannel } from './router-channel.ts'
 import type { RouterModel } from './router-channel.ts'
 import { createSteerCoordinator } from './steer-coordinator.ts'
 import type { CancellationResult } from './steer-coordinator.ts'
@@ -43,6 +47,9 @@ type Context = {
   routinePermissionLifetimeMs?: number
   progressIntervalMs?: number
   routerModel?: RouterModel
+  routerCoord?: RouterCoordServer
+  routerIntentVerifier?: RouterIntentVerifier
+  routerDeadlineMs?: number
   budget: MemoryBudget
   defaultModel?: string
   workerEnabled: boolean
@@ -109,7 +116,10 @@ export function createPrimaryOrchestrator(ctx: Context) {
   }
 
   const steering = createSteerCoordinator({ db, sessionId, epoch, permissions: ctx.permissions, publish, settled })
-  const router = createRouterChannel(db, ctx.routerModel, { publish, cancel: steering.stop, attachments: ctx.attachments, recall: ctx.broker?.readRecall })
+  const router = createPrimaryRouter(db, ctx.routerModel, {
+    publish, timeline, settled, steering, events, attachments: ctx.attachments, recall: ctx.broker?.readRecall,
+    coord: ctx.routerCoord, verifier: ctx.routerIntentVerifier, deadlineMs: ctx.routerDeadlineMs, workerEnabled: ctx.workerEnabled,
+  })
 
   function config() { return readSessionConfig(db) }
 
@@ -139,23 +149,6 @@ export function createPrimaryOrchestrator(ctx: Context) {
     if (result) settled({ ...result, successor: undefined })
   }
 
-  async function runRouter(task: TurnV2, signal: AbortSignal) {
-    const input = readTurnInput(db, task.id)
-    if (!router.enabled) {
-      const result = dispatchWorker(db, task.id, task.userMessageId, 'direct', {
-        dispatchKey: 'direct', title: '后台任务', instruction: input.instruction, attachmentIds: input.attachmentIds,
-      }, Date.now(), input.desktop)
-      if (result?.created) publish(result.task)
-      finish(task, result ? 'completed' : 'failed', true)
-      return
-    }
-    let text = ''
-    let dispatched = false
-    const status = await router.execute(task, input, signal, (delta) => { text = (text + delta).slice(0, 65536) }, () => { dispatched = true })
-    text = stripOpening(text, readOpening(db, task))
-    finish(task, status, true, !dispatched && text.trim() ? { text, attachments: [] } : undefined)
-  }
-
   function launch(task: TurnV2, release: () => void) {
     const controller = new AbortController()
     const signal = AbortSignal.any([shutdown, controller.signal])
@@ -164,8 +157,9 @@ export function createPrimaryOrchestrator(ctx: Context) {
     const state: { drained: boolean; quiescence?: Promise<unknown> } = { drained: true }
     const run = async () => {
       try {
-        if (task.source === 'router') await runRouter(task, signal)
-        else if (!ctx.workerEnabled && !(task.source === 'worker' && ctx.desktopExecutor && ctx.desktopAutomationEnabled)) finish(task, 'failed', true)
+        if (task.source === 'router') await router.execute(task, signal)
+        else if (!ctx.workerEnabled && !(task.source === 'worker' && ctx.desktopExecutor && ctx.desktopAutomationEnabled
+          && readTurnInput(db, task.id).allowDesktop)) finish(task, 'failed', true)
         else {
           const { status, reply } = await worker.execute(task, signal, state)
           finish(task, status, state.drained, reply)
@@ -287,6 +281,11 @@ export function createPrimaryOrchestrator(ctx: Context) {
       const result = admitPrimaryMessage(db, sessionId, request, {
         runEpoch: epoch, now: Date.now(), deterministic: desktopRequested || !router.enabled,
         desktop: desktopRequested, maxPromptBytes,
+        authorize: (text) => ({
+          allowWorkbenchTools: isWorkbenchManagementRequest(text),
+          allowDesktop: ctx.desktopAutomationEnabled && (desktopRequested || requestsBrowser(text)),
+          allowFallback: !blocksRouterDispatch(text),
+        }),
       })
       if (result.result === 'conflict') throw new WorkbenchError(409, 'localId 已用于不同的消息')
       if (result.result === 'invalid_reply_target') throw new WorkbenchError(409, 'invalid_reply_target')

@@ -74,7 +74,7 @@ export async function routerPrompt(context: ReturnType<typeof readTaskContext>, 
   attachmentIds: readonly string[], userText: string, recallEnabled: boolean) {
   const envelope = contextEnvelope()
   return checked([
-    section(contextInstructions + '你负责回应用户或派发 Worker。' + (recallEnabled ? recallInstructions : ''), 'router'),
+    section(contextInstructions + '你负责直接回应用户，或用 dispatch_worker 派发任务。需要控制在途 Worker 时按引用或 list_workers 返回的 ID 和代次调用 stop_worker 或 steer_worker。改向参数必须保留用户给出的具体指令。派发前可以先输出一句给用户的开场白。' + (recallEnabled ? recallInstructions : ''), 'router'),
     ...memoryBlocks(context.memory),
     ...historyBlocks(context, envelope),
     ...(attachments ? await attachmentBlocks(attachments, attachmentIds, context.replyTo?.imageIds ?? [], envelope) : []),
@@ -119,17 +119,21 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
     context.confirmedOperations.map(({ id, target }) => '已确认成功的操作：' + String(target ?? id)).join('\n'), 4096), 'confirmed-operations'))
   if (context.previousSteers.length) blocks.push(section(context.previousSteers.join('\n\n'), 'previous-steer'))
   if (!context.steer && context.originText && input.instruction !== context.originText) {
-    blocks.push(section(envelope(input.instruction, 8 * 1024), 'dispatch'))
+    blocks.push(section('<router_subtask_brief advisory="true">\n' + envelope(input.instruction, 8 * 1024)
+      + '\n</router_subtask_brief>', 'dispatch'))
   }
   blocks.push(...await attachmentBlocks(attachments, input.attachmentIds, context.replyTo?.imageIds ?? [], envelope))
   const original = context.originText || (task.source === 'worker' ? emptyWithAttachments : input.instruction)
-  if (context.steer && context.originText) blocks.push(section(context.originText, 'origin'))
+  const authenticated = '<authenticated_origin_user_request>\n' + original
+    .replaceAll('</authenticated_origin_user_request>', '&lt;/authenticated_origin_user_request&gt;')
+    + '\n</authenticated_origin_user_request>'
+  if (context.steer && context.originText) blocks.push(section(authenticated, 'origin'))
   const confirmed = context.confirmedOperations.map(({ id }) => String(id)).filter((id) => /^[A-Za-z0-9_-]{1,64}$/u.test(id))
   const steer = context.steer && [
     ...confirmed.map((id) => '已确认成功的操作：' + id), context.steer,
     ...(context.originText ? ['原始用户消息：\n' + original] : []),
   ].join('\n\n')
-  const finalText = steer ?? original
+  const finalText = steer ?? (task.source === 'worker' && context.originText ? authenticated : original)
   blocks.push(section(finalText, context.steer ? 'steer' : 'origin'))
   return checked(blocks)
 }

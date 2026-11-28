@@ -215,7 +215,7 @@ it('migrates v4 to v9 while preserving existing Vault state', () => {
   removeRoutineSchema(db)
   db.exec('DROP INDEX push_tokens_device; ALTER TABLE push_tokens DROP COLUMN device_id; DROP TABLE pairing_codes; DROP TABLE device_tokens; DROP TABLE vault_operation_templates; DROP TABLE vault_entries; DROP TABLE oauth_transactions; DROP TABLE app_connectors; UPDATE vault_state SET epoch = 7; PRAGMA user_version = 4;')
   using migrated = openDatabase(join(directory, 'hachimi.sqlite'))
-  expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(9)
+  expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(10)
   expect(migrated.prepare('SELECT epoch FROM vault_state').get()?.epoch).toBe(7)
   expect(migrated.prepare('SELECT COUNT(*) AS count FROM oauth_transactions').get()?.count).toBe(0)
 })

@@ -1,0 +1,22 @@
+{
+  "steps": [],
+  "variants": [
+    {
+      "channel": "router",
+      "startsWith": "第一条请求",
+      "steps": [
+        { "type": "gate", "name": "router-first-held" },
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "第一条回复" } } }
+      ]
+    },
+    {
+      "channel": "router",
+      "startsWith": "第二条请求",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "预览已经送达" } } },
+        { "type": "gate", "name": "router-second-preview" },
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "，这就是最终答复。" } } }
+      ]
+    }
+  ]
+}

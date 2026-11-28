@@ -59,7 +59,9 @@ export type PromptBlocks = z.infer<typeof promptSchema>
 
 export function parsePrompt(prompt: unknown) {
   const blocks = promptSchema.parse(prompt)
-  const text = blocks.findLast((block) => block.type === 'text')?.text ?? ''
+  const content = blocks.findLast((block) => block.type === 'text')?.text ?? ''
+  const text = /^<authenticated_origin_user_request>\n([\s\S]*)\n<\/authenticated_origin_user_request>$/u.exec(content)?.[1]
+    ?.replaceAll('&lt;/authenticated_origin_user_request&gt;', '</authenticated_origin_user_request>') ?? content
   const channel = blocks.some((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'router')
     ? 'router' : 'worker'
   return { blocks, text, channel }

@@ -15,7 +15,7 @@ import { cleanValue, withRedactor } from './connector-redaction.ts'
 import { contextEnvelope } from './context-envelope.ts'
 import type { TurnProgress } from './turn-progress.ts'
 
-const recallFields = z.strictObject({
+export const recallFields = z.strictObject({
   workerTurnId: z.string().trim().min(1).max(160).optional(),
   aroundSeq: z.int().positive().optional(),
   query: z.string().trim().min(1).max(256).optional(),

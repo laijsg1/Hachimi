@@ -1,0 +1,101 @@
+import { randomBytes } from 'node:crypto'
+import { z } from 'zod'
+import type { TurnV2 } from '@hachimi/protocol'
+import { BrokerError, listenBroker } from './broker-http.ts'
+import type { BrokerRpc } from './broker-http.ts'
+import { routerToolNames, routerToolSchemas } from './router-tools.ts'
+import type { RouterTool } from './router-tools.ts'
+
+type Binding = { routerTurnId: string; sessionId: string; originUserMessageId: string; generation: number; runEpoch: string }
+type Grant = {
+  binding: Binding
+  live: (binding: Binding) => boolean
+  tool: RouterTool
+  revoke: () => void
+  phase: 'issued' | 'initialized' | 'ready'
+  requests: number
+}
+const supportedVersions = ['2025-11-25', '2025-06-18', '2025-03-26']
+const initializeParams = z.object({ protocolVersion: z.string().min(1).max(64) })
+const toolParams = z.strictObject({ name: z.enum(routerToolNames), arguments: z.unknown().optional() })
+const descriptions = {
+  list_workers: '列出本会话的 Worker ID、代次和状态。',
+  recall_context: '按 Worker ID、消息序号或检索词召回已结案的会话内容。',
+  dispatch_worker: '为当前用户请求创建一个后台 Worker。',
+  stop_worker: '按用户明确指令停止指定 Worker。',
+  steer_worker: '按用户明确指令修改指定 Worker 的任务方向。',
+}
+const tools = routerToolNames.map((name) => {
+  const { $schema: _, ...inputSchema } = z.toJSONSchema(routerToolSchemas[name], { io: 'input' })
+  return { name, description: descriptions[name], inputSchema, annotations: { readOnlyHint: name === 'list_workers' || name === 'recall_context' } }
+})
+
+export async function createRouterCoordServer() {
+  const grants = new Map<string, Grant>()
+
+  async function dispatch(grant: Grant, { method, id, params }: BrokerRpc) {
+    if (!grant.live(grant.binding)) throw new BrokerError(401, 'router_grant_invalid')
+    if (method === 'initialize' && id != null && grant.phase === 'issued') {
+      const { success, data } = initializeParams.safeParse(params)
+      if (!success) throw new BrokerError(400, 'router_invalid_initialize')
+      grant.phase = 'initialized'
+      const protocolVersion = supportedVersions.includes(data.protocolVersion) ? data.protocolVersion : supportedVersions[0]
+      return { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'hachimi_coord', version: '1' } }
+    }
+    if (method === 'notifications/initialized' && id === undefined && grant.phase === 'initialized') {
+      grant.phase = 'ready'
+      return
+    }
+    if (grant.phase !== 'ready' || id == null) throw new BrokerError(400, 'router_session_not_ready')
+    if (method === 'ping') return {}
+    if (method === 'tools/list') return { tools }
+    if (method !== 'tools/call') throw new BrokerError(400, 'router_method_unknown')
+    const parsed = toolParams.safeParse(params)
+    if (!parsed.success) throw new BrokerError(400, 'router_invalid_tool')
+    const result = await grant.tool({ name: parsed.data.name, callId: typeof id === 'number' ? '#' + id : id, input: parsed.data.arguments ?? {} })
+    return {
+      content: [{ type: 'text', text: JSON.stringify(result ?? null) }],
+      ...((result && typeof result === 'object' && 'error' in result) ? { isError: true } : {}),
+    }
+  }
+
+  const server = await listenBroker<Grant>(0, (header) => {
+    const grant = header && grants.get(header)
+    if (!grant) return
+    if (!grant.live(grant.binding)) { grant.revoke(); return }
+    if (++grant.requests > 48) {
+      grant.revoke()
+      throw new BrokerError(429, 'router_request_limit')
+    }
+    return grant
+  }, dispatch)
+
+  return {
+    issue(task: TurnV2, signal: AbortSignal, live: () => boolean, tool: RouterTool, disconnected: () => void) {
+      signal.throwIfAborted()
+      const authorization = 'Bearer ' + randomBytes(32).toString('hex')
+      const binding = { routerTurnId: task.id, sessionId: task.sessionId, originUserMessageId: task.userMessageId,
+        generation: task.generation, runEpoch: task.runEpoch }
+      const revoke = () => {
+        signal.removeEventListener('abort', revoke)
+        grants.delete(authorization)
+      }
+      grants.set(authorization, {
+        binding, live: (value) => value === binding && !signal.aborted && live(), tool, phase: 'issued', requests: 0,
+        revoke() { revoke(); disconnected() },
+      })
+      signal.addEventListener('abort', revoke, { once: true })
+      return {
+        server: { type: 'http' as const, name: 'hachimi_coord', url: server.url,
+          headers: [{ name: 'Authorization', value: authorization }] },
+        revoke,
+      }
+    },
+    async close() {
+      for (const grant of grants.values()) grant.revoke()
+      await server.close()
+    },
+  }
+}
+
+export type RouterCoordServer = Awaited<ReturnType<typeof createRouterCoordServer>>

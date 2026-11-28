@@ -139,7 +139,8 @@ it('attaches referenced upload images read-only, checks combined count and bytes
       expect(block.text).not.toContain('</untrusted_data_0000000000000000>')
     }
     expect(JSON.stringify(untrusted)).toContain('&lt;/untrusted_data_0000000000000000&gt; &amp; &quot;inject&quot;')
-    expect(blocks.at(-1)).toMatchObject({ type: 'text', text: configured.text })
+    expect(blocks.at(-1)).toMatchObject({ type: 'text',
+      text: '<authenticated_origin_user_request>\n' + configured.text + '\n</authenticated_origin_user_request>' })
     expect(JSON.stringify(await prompt())).not.toContain('untrusted_data_' + tag)
     await unlink(join(directory, 'attachments', image!.id))
     const degraded = await prompt()

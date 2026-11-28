@@ -45,7 +45,7 @@ it.each([1, 2])('upgrades schema v%s without losing circular turn references, cr
       `)
     }
     using db = openDatabase(path)
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(9)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(10)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     expect(initializePrimary(db, 40)).toBe('active')
     expect(db.prepare('SELECT session_id FROM cron_jobs WHERE id = ?').get('old-job')?.session_id).toBe('active')
@@ -176,7 +176,7 @@ it('adds broker storage to a v3 database without modifying existing turns or app
     db.exec('DROP INDEX push_tokens_device; ALTER TABLE push_tokens DROP COLUMN device_id; DROP TABLE pairing_codes; DROP TABLE device_tokens; DROP TABLE vault_operation_templates; DROP TABLE vault_entries; DROP TABLE oauth_transactions; DROP TABLE app_connectors; DROP TABLE broker_approvals; DROP TABLE broker_accounts; DROP TABLE vault_state; PRAGMA user_version = 3')
   }
   using db = openDatabase(path)
-  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(9)
+  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(10)
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   expect(db.prepare('SELECT epoch FROM vault_state').get()?.epoch).toBe(1)
   expect(getPermission(db, oldPermissionId)?.status).toBe('pending')

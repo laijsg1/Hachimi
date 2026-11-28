@@ -1,4 +1,3 @@
-import { displayHost } from '../security/display-host.ts'
 import { actionSummary } from './progress-summary.ts'
 
 export const toolKinds = ['read', 'search', 'fetch', 'edit', 'delete', 'move', 'execute', 'think', 'switch_mode', 'other'] as const
@@ -13,7 +12,7 @@ export type AcpSessionUpdate = { sessionId: string } & (
   | { type: 'usage_update'; usage: Record<string, number> }
   | { type: 'hachimi_router_tool'; name: string; callId: string; input: unknown }
   | { type: 'agent_message_chunk'; text: string }
-  | { type: 'tool_call' | 'tool_call_update'; toolCallId: string; kind?: ToolKind; status?: string; title?: string | null; name?: string; host?: string }
+  | { type: 'tool_call' | 'tool_call_update'; toolCallId: string; kind?: ToolKind; status?: string; title?: string | null; name?: string }
 )
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -54,11 +53,9 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefine
     case 'tool_call':
     case 'tool_call_update': {
       if (typeof update.toolCallId !== 'string') return
-      const host = isRecord(update.rawInput) ? displayHost(update.rawInput.url) : undefined
       return {
         sessionId,
         type: update.sessionUpdate,
-        ...(host && { host }),
         toolCallId: update.toolCallId,
         ...(update.kind != null && { kind: isToolKind(update.kind) ? update.kind : 'other' }),
         ...(typeof update.name === 'string' && { name: update.name }),

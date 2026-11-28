@@ -50,8 +50,8 @@ it('allows the independent router to target a running worker while the desktop i
   expect(new Set(prompts.map(({ pid }) => pid)).size).toBe(2)
   const messages = (await fixture.bootstrap()).tailMessages.map(({ text }) => text)
   expect(messages).toEqual([
-    'Please start the research', '好的，我先帮你查一下。',
-    '/stop ' + worker.id + ' ' + worker.generation, '好的，我先确认要调整的事项。', 'Stopped',
+    'Please start the research', 'Router acknowledgement',
+    '/stop ' + worker.id + ' ' + worker.generation, 'Stopped',
   ])
 }, 15000)
 
@@ -289,7 +289,7 @@ it('reclaims a retired shared process after its last healthy sibling exits', asy
   expect((await fixture.prompts()).at(-1)?.pid).not.toBe(originalPid)
 }, 15000)
 
-it('commits a receipt for an admitted Router turn while an earlier Router occupies the channel', async () => {
+it('reconstructs a queued Router from bootstrap and stores only the final direct reply', async () => {
   await fixture.start({
     steps: [],
     variants: [
@@ -302,9 +302,52 @@ it('commits a receipt for an admitted Router turn while an earlier Router occupi
   const second = await fixture.send('second-router', 'second')
   const queued = await fixture.bootstrap()
   expect(queued.activeTasks).toContainEqual(expect.objectContaining({ id: second.turn.id, executionStatus: 'queued' }))
-  expect(queued.tailMessages).toContainEqual(expect.objectContaining({ turnId: second.turn.id, kind: 'receipt', text: '好的，我先帮你处理一下。' }))
+  expect(queued.tailMessages.filter(({ turnId }) => turnId === second.turn.id)).toEqual([second.message])
   await fixture.release('busy-router')
   await expect.poll(async () => (await fixture.tasks()).find(({ id }) => id === second.turn.id)?.executionStatus, poll).toBe('completed')
   expect((await fixture.bootstrap()).tailMessages.filter(({ turnId, role }) =>
-    turnId === second.turn.id && role === 'assistant').map(({ text }) => text)).toEqual(['好的，我先帮你处理一下。', 'Second reply'])
+    turnId === second.turn.id && role === 'assistant').map(({ text }) => text)).toEqual(['好的，我先帮你处理一下。Second reply'])
 }, 15000)
+
+it.each(['stop', 'steer'] as const)('recovers a committed %s after SIGKILL without replaying a mutation or dispatching a new Worker', async (action) => {
+  await fixture.start({
+    steps: [],
+    variants: [
+      { channel: 'router', startsWith: '/', steps: [{ type: 'intent_tool', callId: 'change' }, gate('control-reply')] },
+      { channel: 'router', steps: [chunk('我会先开始处理。'), { type: 'router_tool', name: 'dispatch_worker', callId: 'start',
+        input: { dispatchKey: 'request', title: 'Worker', instruction: 'perform task' } }] },
+      { channel: 'worker', startsWith: 'follow the updated scope', steps: [{ type: 'effect', name: 'updated-once' }, chunk('updated result')] },
+      { channel: 'worker', steps: [gate('worker-full'), chunk('unreachable result')] },
+    ],
+  }, { routerEnabled: true })
+  const first = await fixture.send('first', 'start first worker')
+  await expect.poll(() => fixture.reached('worker-full'), poll).toBe(true)
+  const target = action === 'stop' ? first : await fixture.send('second', 'start second worker')
+  await expect.poll(async () => (await fixture.tasks()).some(({ parentTurnId }) => parentTurnId === target.turn.id), poll).toBe(true)
+  const worker = await fixture.workerFor(target.turn.id)
+  const control = await fixture.send('control', '/' + action + ' ' + worker.id + ' 1' + (action === 'steer' ? ' follow the updated scope' : ''))
+  const decision = () => {
+    using db = openDatabase(fixture.isolation.database)
+    return db.prepare('SELECT phase, committed_action, target_turn_id, target_generation FROM router_decisions WHERE router_turn_id = ?').get(control.turn.id)
+  }
+  await expect.poll(decision, poll).toEqual({
+    phase: 'committed', committed_action: action + '_worker', target_turn_id: worker.id, target_generation: 1,
+  })
+  await expect.poll(() => fixture.reached('control-reply'), poll).toBe(true)
+  await fixture.stop('SIGKILL')
+  await fixture.start(undefined, { routerEnabled: true })
+  const replay = await fixture.send('control', control.message.text)
+  expect(replay.turn).toMatchObject({ id: control.turn.id, executionStatus: 'completed' })
+  expect(await fixture.bootstrap()).toMatchObject({ tailMessages: expect.arrayContaining([
+    expect.objectContaining({ turnId: control.turn.id, role: 'assistant',
+      text: action === 'stop' ? '已提交停止请求。' : '已提交改向请求。' }),
+  ]) })
+  const remaining = (await fixture.tasks()).filter(({ source }) => source === 'worker')
+  expect(remaining).toHaveLength(action === 'stop' ? 1 : 3)
+  expect(remaining.some(({ parentTurnId }) => parentTurnId === control.turn.id)).toBe(false)
+  if (action === 'steer') {
+    await expect.poll(async () => (await fixture.tasks()).find(({ parentTurnId }) => parentTurnId === worker.id)?.executionStatus, poll).toBe('completed')
+    expect(await fixture.effects()).toBe('updated-once\n')
+    expect(remaining.find(({ parentTurnId }) => parentTurnId === worker.id)?.generation).toBe(2)
+  }
+}, 20000)

@@ -1,0 +1,118 @@
+import { z } from 'zod'
+import { attachmentIdsSchema, cancelTurnRequestSchema } from '@hachimi/protocol'
+import type { TurnV2 } from '@hachimi/protocol'
+import type { openDatabase } from '../db/database.ts'
+import { readTransaction } from '../db/database.ts'
+import { listTasks } from '../db/primary-tasks.ts'
+import { readRouterIntentInput } from '../db/router-intent-input.ts'
+import {
+  clarification, clarifyRouterDecision, commitRouterMutation, forbidRouterDispatch, liveRouter, replayRouterMutation,
+} from '../db/router-decisions.ts'
+import { recallFields } from './broker-recall.ts'
+import type { McpBroker } from './mcp-broker.ts'
+import { verifyRouterIntent } from './router-intent-guard.ts'
+import type { RouterIntentVerifier } from './router-intent-guard.ts'
+
+const dispatchInput = z.strictObject({
+  dispatchKey: z.string().min(1).max(160), title: z.string().min(1).max(160).refine((value) => Boolean(value.trim())),
+  instruction: z.string().min(1).max(32768).refine((value) => Boolean(value.trim())),
+  attachmentIds: attachmentIdsSchema.optional(), desktop: z.boolean().optional(),
+})
+const steerInput = cancelTurnRequestSchema.extend({
+  instruction: z.string().min(1).max(32768).refine((value) => Boolean(value.trim())),
+})
+export const routerToolSchemas = {
+  list_workers: z.strictObject({}),
+  recall_context: recallFields,
+  dispatch_worker: dispatchInput,
+  stop_worker: cancelTurnRequestSchema,
+  steer_worker: steerInput,
+}
+export const routerToolNames = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker'] as const
+const callSchema = z.strictObject({
+  name: z.enum(routerToolNames), callId: z.string().min(1).max(160), input: z.unknown(),
+})
+
+type MutationEffects = NonNullable<ReturnType<typeof commitRouterMutation>>
+export type RouterTool = (call: unknown) => Promise<unknown> | unknown
+
+export function createRouterTools(db: ReturnType<typeof openDatabase>, task: TurnV2, options: {
+  maxSettledOrder: number
+  recall?: McpBroker['readRecall']
+  verifier?: RouterIntentVerifier
+  signal: AbortSignal
+  opening: () => string
+  onMutation: (result: MutationEffects) => void
+}) {
+  const { signal } = options
+  let calls = 0
+  const live = () => !signal.aborted && Boolean(liveRouter(db, task))
+
+  function clarify() {
+    if (live()) clarifyRouterDecision(db, task, Date.now())
+    return { error: clarification }
+  }
+
+  function read(name: 'list_workers' | 'recall_context', args: unknown) {
+    forbidRouterDispatch(db, task, Date.now())
+    return readTransaction(db, () => {
+      if (!live()) return { error: '任务已取消或代次已更新' }
+      if (name === 'recall_context') {
+        if (!options.recall) return { error: '召回不可用' }
+        try {
+          return options.recall({ sessionId: task.sessionId, watermarkSeq: task.inputWatermarkSeq,
+            maxSettledOrder: options.maxSettledOrder }, args)
+        } catch { return { error: '召回失败或参数无效' } }
+      }
+      if (!routerToolSchemas.list_workers.safeParse(args).success) return { error: '查询参数无效' }
+      const { tasks } = listTasks(db, task.sessionId, 20, 0, true, true)
+      return tasks.map((worker) => ({
+        turnId: worker.id, title: worker.title.replace(/[\u0000-\u001f\u007f]/gu, ' '), status: worker.executionStatus,
+        elapsedMs: Math.max(0, (worker.endedAtMs ?? Date.now()) - worker.startedAtMs),
+        hasPendingApproval: worker.hasPendingApproval, generation: worker.generation,
+      }))
+    })
+  }
+
+  async function tool(call: unknown) {
+    if (!live()) return { error: '任务已取消或代次已更新' }
+    if (++calls > 32) return { error: '已达到本轮工具调用上限' }
+    const parsed = callSchema.safeParse(call)
+    if (!parsed.success) {
+      if (call && typeof call === 'object' && 'name' in call && (call.name === 'stop_worker' || call.name === 'steer_worker')) {
+        forbidRouterDispatch(db, task, Date.now())
+        return clarify()
+      }
+      return { error: '工具调用无效' }
+    }
+    const { name, callId, input: args } = parsed.data
+    if (name === 'list_workers' || name === 'recall_context') return read(name, args)
+    if (name === 'dispatch_worker') {
+      const dispatch = dispatchInput.safeParse(args)
+      if (!dispatch.success) return { error: '派发参数无效' }
+      const result = commitRouterMutation(db, task, { action: name, callId, input: dispatch.data, opening: options.opening() }, Date.now())
+      if (!result) return { error: '派发未获授权、参数冲突或附件不属于本次请求' }
+      if (result.worker) options.onMutation(result)
+      return result.result
+    }
+    forbidRouterDispatch(db, task, Date.now())
+    const target = routerToolSchemas[name].safeParse(args)
+    if (!target.success) return clarify()
+    const { expectedTurnId, expectedGeneration } = target.data
+    const instruction = 'instruction' in target.data && typeof target.data.instruction === 'string' ? target.data.instruction : undefined
+    const mutation = { action: name, callId, turnId: expectedTurnId, generation: expectedGeneration, instruction }
+    const replay = replayRouterMutation(db, task, mutation)
+    if (replay) return replay.result
+    const source = readRouterIntentInput(db, task)
+    const verified = source && await verifyRouterIntent(source, {
+      intent: name === 'stop_worker' ? 'stop' : 'steer', targetTurnId: expectedTurnId, expectedGeneration, instruction,
+    }, signal, options.verifier)
+    if (!verified || !live()) return clarify()
+    const result = commitRouterMutation(db, task, mutation, Date.now())
+    if (!result) return clarify()
+    if (result.cancellation) options.onMutation(result)
+    return result.result
+  }
+
+  return { live, tool }
+}

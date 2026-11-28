@@ -37,6 +37,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
   let configRevision = 0
   let dots: Record<string, DotState> = {}
   let replyPreviews: Record<string, { generation: number; text: string }> = {}
+  const sealedPreviews = new Set<string>()
   let receipts: OperationReceipt[] = []
   let receiptsRevision = 0
   let paging = false
@@ -54,8 +55,18 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
   function pruneReplyPreviews() {
     replyPreviews = Object.fromEntries(activeTasks.flatMap(({ id, executionStatus, generation }) => {
       const preview = replyPreviews[id]
-      return executionStatus === 'running' && preview?.generation === generation ? [[id, preview]] : []
+      return executionStatus === 'running' && !sealedPreviews.has(id) && preview?.generation === generation ? [[id, preview]] : []
     }))
+  }
+
+  function sealPreview(message: MessageV2) {
+    const { turnId, role, kind } = message
+    if (!turnId || (role !== 'assistant' && kind !== 'system_notice')) return false
+    if (!session || activeTasks.some(({ id }) => id === turnId)) sealedPreviews.add(turnId)
+    if (!replyPreviews[turnId]) return false
+    replyPreviews = { ...replyPreviews }
+    delete replyPreviews[turnId]
+    return true
   }
 
   function applyBootstrap(data: PrimaryBootstrap, requestedConfigRevision: number) {
@@ -64,12 +75,16 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
       if (session) {
         highestSeenSeq = 0
         receipts = []
+        sealedPreviews.clear()
       }
       dots = {}
       replyPreviews = {}
     }
     session = data.session
     activeTasks = data.activeTasks
+    for (const message of data.tailMessages) sealPreview(message)
+    const active = new Set(activeTasks.map(({ id }) => id))
+    for (const turnId of sealedPreviews) if (!active.has(turnId)) sealedPreviews.delete(turnId)
     pruneReplyPreviews()
     activeTasksTotal = data.activeTasksTotal
     permissions = data.pendingPermissions
@@ -93,8 +108,9 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
       const page = await api.messages('after', cursor.syncedSeq, messagePageSize)
       if (signal.aborted || !wireOpen || connectionGeneration !== generation) return
       if (paging) { needsCatchup = true; return }
+      const cleared = page.map(sealPreview).some(Boolean)
       const result = cursor.receive('delta', page)
-      if (result.advanced) publish()
+      if (result.advanced || cleared) publish()
       if (result.gap) throw new Error('网关补拉消息不连续')
       if (page.length < messagePageSize) return
     }
@@ -124,13 +140,11 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
 
   function receiveMessage(message: MessageV2) {
     if (session && message.sessionId !== session.id) return
-    if (message.turnId && (message.kind === 'worker_result' || message.kind === 'system_notice') && replyPreviews[message.turnId]) {
-      replyPreviews = { ...replyPreviews }
-      delete replyPreviews[message.turnId]
-    }
+    const cleared = sealPreview(message)
     highestSeenSeq = Math.max(highestSeenSeq, message.seq)
     if (!session || paging) {
       needsCatchup ||= highestSeenSeq > cursor.syncedSeq
+      if (cleared) publish()
       return
     }
     const result = cursor.receive('push', [message])
@@ -138,7 +152,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
       needsCatchup = true
       catchup.invalidate()
     }
-    if (result.advanced) publish()
+    if (result.advanced || cleared) publish()
   }
 
   function updateTask(task: TurnV2) {
@@ -146,6 +160,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
     if (prior && task.generation < prior.generation) return
     const active = isActiveTurn(task.executionStatus)
     if ((!prior || !active) && activeTasksTotal > activeTasks.length) refresh.invalidate()
+    if (!active) sealedPreviews.delete(task.id)
     if (prior) activeTasksTotal -= Number(!active)
     else if (active && activeTasksTotal === activeTasks.length) activeTasksTotal++
     activeTasks = active
@@ -200,7 +215,8 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
         break
       case 'reply.preview': {
         const { turnId, generation, text } = frame
-        if (frame.sessionId !== session?.id || !activeTasks.some((task) =>
+        if (frame.sessionId !== session?.id || sealedPreviews.has(turnId) || cursor.messages.some((message) =>
+          message.turnId === turnId && (message.role === 'assistant' || message.kind === 'system_notice')) || !activeTasks.some((task) =>
           task.id === turnId && task.generation === generation && task.executionStatus === 'running')) return
         replyPreviews = { ...replyPreviews, [turnId]: { generation, text } }
         break
@@ -242,7 +258,10 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
       const seq = latest ? cursor.syncedSeq + 1 : cursor.oldestLoadedSeq
       const page = await api.messages('before', seq, historyPageSize)
       throwIfAborted(signal)
-      if (latest) cursor.showLatest(page)
+      if (latest) {
+        for (const message of page) sealPreview(message)
+        cursor.showLatest(page)
+      }
       else cursor.prepend(page)
     } finally {
       paging = false

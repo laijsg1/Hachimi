@@ -44,9 +44,10 @@ it.each([false, true])('recalls a sealed report from a scoped Worker with connec
   const keys = join(root, 'vault.keys.json')
   const capture = join(root, 'recall-grant.json')
   const config = join(root, 'recall-fixture.json')
-  const recallServer = combined ? 'hachimi_2' : 'hachimi'
-  const call = (query: string, expectPrefix = dataPrefix) => ({
-    type: 'mcp_call', server: recallServer, name: 'recall_context', arguments: { query }, expectPrefix,
+  const recallServer = combined ? 'hachimi_1' : 'hachimi'
+  const browserRecallServer = combined ? 'hachimi_2' : recallServer
+  const call = (server: string, query: string, expectPrefix = dataPrefix) => ({
+    type: 'mcp_call', server, name: 'recall_context', arguments: { query }, expectPrefix,
   })
   try {
     await writeFile(keys, JSON.stringify({ currentKeyId: 'test', keys: { test: randomBytes(32).toString('base64') } }), { mode: 0o640 })
@@ -54,7 +55,7 @@ it.each([false, true])('recalls a sealed report from a scoped Worker with connec
     await fixture.start({ steps: [], variants: [
       { startsWith: 'Produce source', steps: [{ type: 'report', name: reportName, label: 'source report', content: reportText }] },
       { startsWith: 'Recall source', steps: [
-        gate('recall-ready'), call('modelzx9'), call('模型'), call('"'),
+        gate('recall-ready'), call(browserRecallServer, 'modelzx9'), call(browserRecallServer, '模型'), call(browserRecallServer, '"'),
         ...(combined ? [
           { type: 'mcp_call', server: 'hachimi', name: 'read', expect: 'broker_succeeded' },
           { type: 'mcp_call', server: 'hachimi_1', name: 'browser_navigate', expect: '已打开测试网页',
@@ -62,7 +63,7 @@ it.each([false, true])('recalls a sealed report from a scoped Worker with connec
         ] : []),
       ] },
       { startsWith: 'Recall while locked', steps: [
-        gate('lock-ready'), call('ModelZX9', '{"dataOnly":true,"available":false,"reason":"vault_locked"}'), gate('locked-result'),
+        gate('lock-ready'), call(recallServer, 'ModelZX9', '{"dataOnly":true,"available":false,"reason":"vault_locked"}'), gate('locked-result'),
       ] },
     ] }, {
       localMode: true, localAgyHome: join(root, 'agy-home'), requireAgyProfile: true,
@@ -79,10 +80,10 @@ it.each([false, true])('recalls a sealed report from a scoped Worker with connec
     const report = (await fixture.bootstrap()).tailMessages.find(({ turnId, kind }) => turnId === workerA.id && kind === 'worker_result')
     expect(report?.attachments[0]?.name).toBe(reportName)
     await writeFile(join(workspace, 'reports', workerA.id, reportName), 'mutated after sealing')
-    const target = await fixture.send('recall', 'Recall source')
+    const target = await fixture.send('recall', combined ? 'Recall source and open the website' : 'Recall source')
     await expect.poll(() => fixture.reached('recall-ready'), poll).toBe(true)
     const secondGrant = await getGrant()
-    expect(secondGrant.server.name).toBe(recallServer)
+    expect(secondGrant.server.name).toBe(browserRecallServer)
     const tools = await rpc(secondGrant, 'tools/list')
     expect(await tools.json()).toMatchObject({ result: { tools: [
       { name: 'recall_context', annotations: { readOnlyHint: true } },

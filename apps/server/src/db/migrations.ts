@@ -4,13 +4,14 @@ import { brokerSchema } from './migration-broker.ts'
 import { contextSchema } from './migration-context.ts'
 import { pairingSchema } from './migration-pairing.ts'
 import { routinesSchema } from './migration-routines.ts'
+import { routerSchema, schemaVersion } from './migration-router.ts'
 import { vaultSchema } from './migration-vault.ts'
 import { workbenchSchema } from './migration-workbench.ts'
 
 export function migrate(db: DatabaseSync) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
-  if (version === 9) return
-  if (typeof version !== 'number' || version < 0 || version > 9) throw new Error('不支持的数据库版本')
+  if (version === schemaVersion) return
+  if (typeof version !== 'number' || version < 0 || version > schemaVersion) throw new Error('不支持的数据库版本')
   if (version === 0) initialSchema(db)
   if (version === 0 || version === 1) proactiveDelivery(db)
   if (version <= 2) workbenchSchema(db)
@@ -19,7 +20,8 @@ export function migrate(db: DatabaseSync) {
   if (version <= 5) vaultSchema(db)
   if (version <= 6) routinesSchema(db)
   if (version <= 7) pairingSchema(db)
-  contextSchema(db)
+  if (version <= 8) contextSchema(db)
+  routerSchema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

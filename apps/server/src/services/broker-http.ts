@@ -2,7 +2,6 @@ import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { z } from 'zod'
-import type { BrokerGrant } from './broker-grants.ts'
 import { DesktopMcpRpcError } from './desktop-mcp-bridge.ts'
 
 const rpc = z.object({
@@ -46,8 +45,8 @@ async function readRpc(request: IncomingMessage) {
   }
 }
 
-export async function listenBroker(port: number, authenticate: (value: string | undefined) => BrokerGrant | undefined,
-  dispatch: (grant: BrokerGrant, message: BrokerRpc) => Promise<unknown>) {
+export async function listenBroker<Grant extends { revoke: () => void }>(port: number, authenticate: (value: string | undefined) => Grant | undefined,
+  dispatch: (grant: Grant, message: BrokerRpc) => Promise<unknown>) {
   let authority: string
   const active = new Set<Promise<void>>()
   async function handle(request: IncomingMessage, response: ServerResponse) {
@@ -65,6 +64,7 @@ export async function listenBroker(port: number, authenticate: (value: string | 
     let id: BrokerRpc['id']
     const disconnect = () => { if (!response.writableFinished) grant.revoke() }
     response.once('close', disconnect)
+    response.once('finish', () => response.off('close', disconnect))
     try {
       const message = await readRpc(request)
       id = message.id
@@ -73,8 +73,6 @@ export async function listenBroker(port: number, authenticate: (value: string | 
       send(response, 200, { jsonrpc: '2.0', id, result })
     } catch (error) {
       fail(request, response, error, id)
-    } finally {
-      response.off('close', disconnect)
     }
   }
 
