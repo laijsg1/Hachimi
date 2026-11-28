@@ -27,4 +27,4 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 CapabilityBoundingSet=
 InaccessiblePaths=/var/lib/hachimi/gateway /etc/hachimi/gateway
-ReadWritePaths=/var/lib/hachimi/agent /var/lib/hachimi/workspace
+ReadWritePaths=/var/lib/hachimi/agent /var/lib/hachimi/workspace -/var/lib/hachimi/router-credentials -/var/lib/hachimi/router-state

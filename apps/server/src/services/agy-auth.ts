@@ -28,6 +28,7 @@ function startResponse({ id, mode, phase, expiresAtMs, authorizationUrl }: AgyAu
 }
 
 export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, localMode: boolean, dependencies: {
+  revokeRouter?: () => Promise<void>
   budget: MemoryBudget; active: (id: string) => boolean; reset: () => Promise<void>; wake: () => void; onConfig: (config: SessionConfig) => void
 }) {
   const executor = options.socket ? connectAuthSocket(options.socket) : options.direct ? createAuthExecutor(launch) : undefined
@@ -164,9 +165,10 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
       requireOwner(principal)
       requireActive(principal.id)
       const transport = backend()
-      const release = dependencies.budget.reserveExclusive()
+      const release = dependencies.budget.reserveExclusive(Boolean(dependencies.revokeRouter))
       if (!release) throw new WorkbenchError(409, 'worker_busy')
       try {
+        await dependencies.revokeRouter?.()
         await handle(() => transport.logout())
         const status = await transport.status(undefined, false).catch(() => unavailable)
         if (!status.revision) await dependencies.reset()

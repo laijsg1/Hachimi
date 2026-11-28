@@ -132,7 +132,7 @@ HACHIMI_WORKBENCH_WORKER_VERIFIED=true
 HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED=true
 HACHIMI_WORKBENCH_MULTISLOT_VERIFIED=true
 HACHIMI_MAX_WORKER_SLOTS=2
-HACHIMI_ROUTER_MODEL_COORDINATION=false
+HACHIMI_ROUTER_VERIFIED=false
 HACHIMI_HEARTBEAT_ENABLED=false
 ENV
                 if [[ -n "$domain" && -z "$tailscale_mode" ]]; then
@@ -146,6 +146,8 @@ ENV
         backfill_gateway_setting "$gateway_env" HACHIMI_MAX_WORKER_SLOTS 2
     fi
     backfill_gateway_setting "$gateway_env" HACHIMI_AUTH_EXECUTOR_SOCKET /run/hachimi-acp/auth.sock
+    backfill_gateway_setting "$gateway_env" HACHIMI_ROUTER_VERIFIED false
+    backfill_gateway_setting "$gateway_env" HACHIMI_ROUTER_ACP_SOCKET /run/hachimi-acp/router.sock
     backfill_gateway_setting "$gateway_env" HACHIMI_OPS_PORT 18789
     if [[ -n "$domain" ]]; then
         backfill_gateway_setting "$gateway_env" HACHIMI_DOMAIN "$domain"
@@ -220,6 +222,16 @@ for spec in hachimi-gw:gateway hachimi-agent:agent hachimi-desk:desktop; do
     fi
     install -d -o "$user" -g "$user" -m 0700 -- "$home"
 done
+if ! id hachimi-router >/dev/null 2>&1; then
+    useradd --system --user-group --home-dir /var/lib/hachimi/router-empty --shell /usr/sbin/nologin hachimi-router
+fi
+if [[ "$(id -u hachimi-router)" == "$(id -u hachimi-agent)" || " $(id -Gn hachimi-router) " == *' hachimi-workspace '* ]]; then
+    printf '%s\n' 'hachimi-router 须使用独立身份且不得加入 hachimi-workspace。' >&2
+    exit 1
+fi
+install -d -o root -g root -m 0555 /var/lib/hachimi/router-empty
+install -d -o hachimi-agent -g hachimi-router -m 2750 /var/lib/hachimi/router-credentials
+install -d -o hachimi-agent -g hachimi-agent -m 0755 /var/lib/hachimi/router-state
 getent group hachimi-workspace >/dev/null || groupadd --system hachimi-workspace
 install -d -m 0755 /var/lib/hachimi /etc/hachimi /opt/hachimi
 install -d -o hachimi-agent -g hachimi-workspace -m 2750 /var/lib/hachimi/workspace
@@ -262,7 +274,7 @@ bash /opt/hachimi/deploy/setup-agy-sandbox.sh
 install -m 0644 /opt/hachimi/deploy/agy.logrotate /etc/logrotate.d/hachimi-agy
 install -m 0644 /opt/hachimi/deploy/agy.tmpfiles /etc/tmpfiles.d/hachimi-agy.conf
 
-for unit in hachimi-gw.service hachimi-broker-firewall.service hachimi-agent.socket hachimi-agent.service hachimi-smoke.service; do
+for unit in hachimi-gw.service hachimi-broker-firewall.service hachimi-agent.socket hachimi-agent.service hachimi-router.socket hachimi-router.service hachimi-router-policy.service hachimi-router-policy.timer hachimi-router-smoke.service hachimi-smoke.service; do
     install -m 0644 "/opt/hachimi/deploy/systemd/$unit" /etc/systemd/system/
 done
 if [[ "$desktop" ]]; then
@@ -313,7 +325,9 @@ if [[ "$desktop" ]]; then
     systemctl restart hachimi-desktop.service
 fi
 systemctl stop hachimi-gw.service hachimi-agent.service hachimi-agent.socket
+systemctl stop hachimi-router.service hachimi-router.socket
 systemctl restart hachimi-broker-firewall.service
+systemctl enable --now hachimi-router.socket hachimi-router-policy.timer
 systemctl enable hachimi-agent.socket hachimi-gw.service
 systemctl restart hachimi-agent.socket
 systemctl restart hachimi-agent.service

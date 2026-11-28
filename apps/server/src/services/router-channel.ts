@@ -31,12 +31,13 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
   recall?: McpBroker['readRecall']
   coord?: RouterCoordServer
   verifier?: RouterIntentVerifier
+  available?: () => boolean
 }) {
   return {
-    enabled: Boolean(model),
+    get enabled() { return Boolean(model && (hooks.available?.() ?? true)) },
     async execute(task: TurnV2, input: ReturnType<typeof readTurnInput>, outer: AbortSignal,
       handlers: Pick<Parameters<typeof createRouterTools>[2], 'opening' | 'onMutation'> & { text: (delta: string) => void }) {
-      if (!model) return 'failed' as const
+      if (!model || hooks.available?.() === false) return 'failed' as const
       const round = new AbortController()
       const signal = AbortSignal.any([outer, round.signal])
       const snapshot = readTaskContext(db, task)

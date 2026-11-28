@@ -24,7 +24,7 @@ type AcpHandlers = {
 
 type AcpSessionOptions = {
   mcpServers?: readonly acp.McpServer[]; model?: string; thoughtLevel?: string; requireMode?: boolean; signal?: AbortSignal
-  routeModel?: SessionRouter; providerVersion?: string | null
+  onSession?: (sessionId: string) => void; routeModel?: SessionRouter; providerVersion?: string | null
 }
 
 function acpInput(stdout: Readable) {
@@ -101,11 +101,11 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
     }))
 
   return {
-    async initialize() {
+    async initialize(signal?: AbortSignal) {
       const result = await connection.agent.request(acp.methods.agent.initialize, {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientCapabilities: {},
-      })
+      }, { cancellationSignal: signal, stopWaitingOnCancel: true })
       if (result.protocolVersion !== acp.PROTOCOL_VERSION) throw new Error('执行器未协商 ACP v1')
       return result
     },
@@ -122,13 +122,14 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
     logout() {
       return connection.agent.request(acp.methods.agent.logout, {})
     },
-    async newSession(cwd: string, { mcpServers = [], model, thoughtLevel, requireMode, signal, routeModel, providerVersion = null }: AcpSessionOptions = {}) {
+    async newSession(cwd: string, { mcpServers = [], model, thoughtLevel, requireMode, signal, onSession, routeModel, providerVersion = null }: AcpSessionOptions = {}) {
       const boundary = signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000)
       const response = await connection.agent.request(acp.methods.agent.session.new, { cwd, mcpServers: [...mcpServers] }, { cancellationSignal: boundary, stopWaitingOnCancel: true })
       const { sessionId, modes } = response
+      onSession?.(sessionId)
       let { configOptions } = response
       let modeId = modes?.currentModeId ?? configOption(configOptions, 'mode')?.currentValue
-      if (modeId !== 'accept-edits' && (requireMode || modes || configOption(configOptions, 'mode'))) {
+      if (requireMode !== false && modeId !== 'accept-edits' && (requireMode || modes || configOption(configOptions, 'mode'))) {
         const confirmation = Promise.withResolvers<string>()
         modeWaiters.set(sessionId, confirmation.resolve)
         const deadline = AbortSignal.any([boundary, AbortSignal.timeout(2000)])

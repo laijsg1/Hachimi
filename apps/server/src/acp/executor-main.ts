@@ -3,6 +3,7 @@ import { createAuthSocket } from './auth-socket.ts'
 import { createExecutorServer } from './executor-server.ts'
 import { defaultScopedBrokerPort, scopedWorkerArgs } from './scoped-executor.ts'
 import { agyAcpArgs } from './process-launcher.ts'
+import { syncVpsRouterToken } from './router-credentials.ts'
 
 const cwd = process.env.HACHIMI_WORKSPACE
 const socketCount = Number(process.env.LISTEN_FDS)
@@ -14,7 +15,9 @@ if (!cwd || !executable || Number(process.env.LISTEN_PID) !== process.pid || ![1
 const options = { cwd, executable, args: agyAcpArgs }
 const { server, close } = createExecutorServer(options)
 const scoped = socketCount >= 2 ? createExecutorServer({ ...options, args: scopedWorkerArgs }, true, Number(process.env.HACHIMI_BROKER_PORT ?? defaultScopedBrokerPort)) : undefined
-const auth = socketCount === 3 ? createAuthSocket(createAuthExecutor(options)) : undefined
+const auth = socketCount === 3 ? createAuthSocket(createAuthExecutor(options, {
+  syncRouterToken: (signedIn) => syncVpsRouterToken('/var/lib/hachimi/agent', signedIn),
+})) : undefined
 
 function stop() {
   close()

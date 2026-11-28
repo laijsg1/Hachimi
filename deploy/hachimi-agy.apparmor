@@ -32,3 +32,28 @@ profile hachimi-agy-tool flags=(attach_disconnected) {
     deny capability,
     deny userns,
 }
+
+profile hachimi-router-supervisor flags=(attach_disconnected) {
+    allow all,
+    deny capability,
+    deny /proc/{acpi,bus,fs,irq,mtrr,scsi,sys}{,/**} w,
+    deny /sys{,/**} w,
+    priority=10 @{HACHIMI_AGY} px -> hachimi-router-agy,
+}
+
+profile hachimi-router-agy flags=(attach_disconnected) {
+    include <abstractions/base>
+    deny capability,
+    @{HACHIMI_AGY} rix,
+    /var/lib/hachimi/router-empty/ r,
+    /run/hachimi-router/router-home-*/ r,
+    /run/hachimi-router/router-home-*/** rwk,
+    deny /run/hachimi-router/router-home-*/.gemini/{config,antigravity-cli}{,/**} wkl,
+    deny /run/hachimi-acp/** rw,
+    /etc/{hosts,nsswitch.conf,resolv.conf,localtime} r,
+    /etc/ssl/certs/{,**} r,
+    /usr/share/ca-certificates/{,**} r,
+    /usr/share/zoneinfo/{,**} r,
+    network inet stream,
+    network inet6 stream,
+}

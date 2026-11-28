@@ -21,7 +21,7 @@ const modelIds = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'claude-sonnet-4-6', 
 const thoughtLevels = ['low', 'medium', 'high'] as const
 const modelParams = z.discriminatedUnion('configId', [
   sessionParams.extend({ configId: z.literal('model'), value: z.enum(modelIds) }),
-  sessionParams.extend({ configId: z.literal('thinking-mode'), value: z.enum(thoughtLevels) }),
+  sessionParams.extend({ configId: z.enum(['thinking-mode', 'effort']), value: z.enum(thoughtLevels) }),
 ])
 const promptParams = sessionParams.extend({ prompt: z.array(z.unknown()) })
 const outcomeSchema = z.object({
@@ -50,6 +50,7 @@ async function requireWorkbenchProfile() {
 }
 
 let login = false
+let routerAgent = false
 try {
   if (['-p', '--print'].includes(process.argv[2] ?? '')) process.exit(await runFakeUsage(process.argv.slice(2)))
   if (process.argv[2] !== 'acp') throw new Error('Expected acp subcommand')
@@ -59,10 +60,15 @@ try {
   const { values } = parseArgs({ args: process.argv.slice(3), options: {
     sandbox: { type: 'boolean' }, stdio: { type: 'boolean' }, agent: { type: 'string' }, login: { type: 'boolean' },
   } })
+  routerAgent = values.agent === 'hachimi-router'
   login = authSimulation && values.login === true
   if (values.login && !login) throw new Error('Auth simulation disabled')
-  if (values.agent && values.agent !== 'hachimi-workbench') throw new Error('Unsupported agent')
+  if (values.agent && !['hachimi-workbench', 'hachimi-router'].includes(values.agent)) throw new Error('Unsupported agent')
   if (values.agent === 'hachimi-workbench' && process.env.FAKE_AGY_REQUIRE_PROFILE === '1') await requireWorkbenchProfile()
+  if (values.agent === 'hachimi-router' && process.env.FAKE_AGY_REQUIRE_PROFILE === '1') {
+    const profile = await readFile(join(homedir(), '.gemini/config/agents/hachimi-router.md'), 'utf8')
+    if (!/^tools: \[\]$/mu.test(profile)) throw new Error('Expected hachimi-router profile')
+  }
 } catch (error) {
   process.stderr.write((error instanceof Error ? error.message : 'Invalid ACP command') + '\n')
   process.exit(1)
@@ -88,8 +94,9 @@ function configOptions(session: Session) {
         ...(value === 'gemini-4-carbon' && { _meta: { 'hachimi/model-capabilities': { multimodal: false, desktop: false } } }),
       })) },
     ...(session.model === 'claude-sonnet-4-6' ? [] : [{
-      id: 'thinking-mode', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: session.thoughtLevel,
-      options: thoughtLevels.filter((value) => session.model !== 'gemini-4-neon' || value !== 'high')
+      id: routerAgent && session.model === 'gemini-4-neon' ? 'effort' : 'thinking-mode', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: session.thoughtLevel,
+      options: thoughtLevels.filter((value) => session.model === 'gemini-4-neon' ? value !== 'high'
+        : !routerAgent || session.model !== 'gemini-4-hydrogen' || value !== 'medium')
         .map((value) => ({ value, name: value })),
     }]),
     { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: session.mode,
@@ -173,7 +180,10 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '&_a_m_p_;_ ' + step.text } })
       }
       if (step.type === 'mcp_call') {
-        const result = await session.mcp.call(step, signal)
+        const stop = /^\/stop (\S+) ([1-9]\d*)$/u.exec(text)
+        const call = step.server === 'hachimi_coord' && step.name === 'stop_worker' && stop
+          ? { ...step, arguments: { expectedTurnId: stop[1], expectedGeneration: Number(stop[2]) } } : step
+        const result = await session.mcp.call(call, signal)
         if (step.capture) {
           const name = step.name + '.txt'
           resultStderr(result)
@@ -288,7 +298,7 @@ for await (const message of incoming()) {
       sendError(id, -32000, 'MCP session setup failed')
       continue
     }
-    const session: Session = { mode: 'default', model: 'gemini-4-hydrogen', thoughtLevel: 'medium', cwd: parsed.data.cwd, mcp, configGate: scenario.configGates[sessions.size] }
+    const session: Session = { mode: 'default', model: 'gemini-4-hydrogen', thoughtLevel: routerAgent ? 'low' : 'medium', cwd: parsed.data.cwd, mcp, configGate: scenario.configGates[sessions.size] }
     sessions.set(sessionId, session)
     send({ id, result: {
       sessionId,
@@ -323,8 +333,9 @@ for await (const message of incoming()) {
       sendError(id, -32602, 'Unknown session or model')
       continue
     }
-    if (parsed.data.configId === 'thinking-mode' && (session.model === 'claude-sonnet-4-6'
-      || (session.model === 'gemini-4-neon' && parsed.data.value === 'high'))) {
+    if (parsed.data.configId !== 'model' && (session.model === 'claude-sonnet-4-6'
+      || (session.model === 'gemini-4-neon' && parsed.data.value === 'high')
+      || (routerAgent && parsed.data.configId !== (session.model === 'gemini-4-neon' ? 'effort' : 'thinking-mode')))) {
       sendError(id, -32602, 'Thought level unavailable')
       continue
     }

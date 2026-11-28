@@ -24,6 +24,8 @@ export type LaunchOptions = {
   stderrLogPath?: string
   executorSocket?: string
   localScope?: { brokerPort?: number }
+  seatbeltProfile?: string
+  routerProxy?: string
 }
 
 function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
@@ -33,6 +35,19 @@ function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
     if (source[key] !== undefined) env[key] = source[key]
   }
   if (options.home !== undefined) env.HOME = options.home
+  if (options.seatbeltProfile || options.routerProxy) {
+    env.PATH = '/usr/bin:/bin'
+    env.TMPDIR = options.home
+    delete env.FAKE_AGY_AUTH_DIR
+    delete env.FAKE_AGY_AUTH_STATE
+    delete env.FAKE_AGY_AUTH_DELAY_MS
+    delete env.FAKE_AGY_LOGIN_FRAGMENTED
+    delete env.FAKE_AGY_REQUIRE_PROFILE
+    if (options.routerProxy) {
+      env.HTTPS_PROXY = options.routerProxy
+      env.NO_PROXY = '127.0.0.1,localhost'
+    }
+  }
 
   if (options.fakeAgy) {
     env.FAKE_AGY_SCENARIO = options.fakeAgy.scenarioPath
@@ -53,8 +68,15 @@ function stopProcessGroup(pid: number | undefined) {
   }
 }
 
+function launchCommand(options: LaunchOptions) {
+  const executable = options.seatbeltProfile ? '/usr/bin/sandbox-exec' : options.executable
+  const args = options.seatbeltProfile ? ['-f', options.seatbeltProfile, options.executable, ...options.args] : options.args
+  return { executable, args }
+}
+
 export function launchAcpProcess(options: LaunchOptions, processGroup = false) {
-  const child = spawn(options.executable, options.args, {
+  const { executable, args } = launchCommand(options)
+  const child = spawn(executable, args, {
     cwd: options.cwd,
     env: childEnvironment(options),
     shell: false,
@@ -160,7 +182,7 @@ export async function launchManagedAcpProcess(
     register(path)
     registered = true
     await new Promise<void>((resolve, reject) => {
-      supervisor.send({ executable: options.executable, args: [...options.args] }, (error) => {
+      supervisor.send(launchCommand(options), (error) => {
         if (error) reject(error)
         else resolve()
       })

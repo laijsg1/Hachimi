@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { once } from 'node:events'
+import type { Duplex } from 'node:stream'
 import { z } from 'zod'
 import { DesktopMcpRpcError } from './desktop-mcp-bridge.ts'
 
@@ -46,7 +47,7 @@ async function readRpc(request: IncomingMessage) {
 }
 
 export async function listenBroker<Grant extends { revoke: () => void }>(port: number, authenticate: (value: string | undefined) => Grant | undefined,
-  dispatch: (grant: Grant, message: BrokerRpc) => Promise<unknown>) {
+  dispatch: (grant: Grant, message: BrokerRpc) => Promise<unknown>, connect?: (request: IncomingMessage, socket: Duplex, head: Buffer) => void) {
   let authority: string
   const active = new Set<Promise<void>>()
   async function handle(request: IncomingMessage, response: ServerResponse) {
@@ -94,6 +95,7 @@ export async function listenBroker<Grant extends { revoke: () => void }>(port: n
 
   const server = createServer({ maxHeaderSize: 8192, headersTimeout: 5000, requestTimeout: 60_000 }, receive)
   server.on('checkContinue', receive)
+  if (connect) server.on('connect', connect)
   server.listen(port, '127.0.0.1')
   await once(server, 'listening')
   const address = server.address()

@@ -1,0 +1,81 @@
+import { lstatSync, readdirSync, realpathSync } from 'node:fs'
+import { basename, isAbsolute } from 'node:path'
+import { Transform } from 'node:stream'
+import { isRecord } from './session-updates.ts'
+
+export const routerArgs = ['acp', '--sandbox', '--agent', 'hachimi-router'] as const
+export const routerToolName = /^(?:mcp_)?hachimi_coord(?:_[a-f0-9]{8})?[_./:](recall_context|list_workers|dispatch_worker|stop_worker|steer_worker)$/u
+export const defaultRouterCoordPort = 18791
+export const vpsRouterSocket = '/run/hachimi-acp/router.sock'
+export const vpsRouterCwd = '/var/lib/hachimi/router-empty'
+export const vpsRouterFirewall = '/run/hachimi-router-firewall'
+
+const methods = new Set(['initialize', 'session/new', 'session/prompt', 'session/cancel', 'session/set_config_option'])
+const maxFrameBytes = 13 * 1024 * 1024
+
+export function assertRouterCwd(cwd: string) {
+  const info = lstatSync(cwd)
+  if (!isAbsolute(cwd) || basename(cwd) !== 'router-empty' || realpathSync(cwd) !== cwd
+    || !info.isDirectory() || ![0o500, 0o555].includes(info.mode & 0o7777) || readdirSync(cwd).length) {
+    throw new Error('router_cwd_invalid')
+  }
+  return info
+}
+
+function validSession(params: unknown, cwd: string, port: number) {
+  if (!isRecord(params) || params.cwd !== cwd || !Array.isArray(params.mcpServers) || params.mcpServers.length !== 1) return false
+  const [server] = params.mcpServers as unknown[]
+  if (!isRecord(server) || server.type !== 'http' || server.name !== 'hachimi_coord'
+    || server.url !== 'http://127.0.0.1:' + port + '/mcp' || !Array.isArray(server.headers) || server.headers.length !== 1) return false
+  const [header] = server.headers as unknown[]
+  return isRecord(header) && header.name === 'Authorization' && typeof header.value === 'string'
+    && /^Bearer [a-f0-9]{64}$/u.test(header.value)
+}
+
+export function routerWire(check: (frame: Record<string, unknown>) => void, flushed?: (frame: Record<string, unknown>) => void) {
+  let pending: Buffer[] = []
+  let bytes = 0
+  return new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      try {
+        let start = 0
+        for (let end = chunk.indexOf(10, start); end !== -1; end = chunk.indexOf(10, start)) {
+          const part = chunk.subarray(start, end + 1)
+          bytes += part.length
+          if (bytes > maxFrameBytes) throw new Error('router_frame_limit')
+          const line = pending.length ? Buffer.concat([...pending, part], bytes) : part
+          pending = []
+          bytes = 0
+          const frame: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(line))
+          if (!isRecord(frame) || frame.jsonrpc !== '2.0') throw new Error('router_frame_invalid')
+          check(frame)
+          this.push(line)
+          flushed?.(frame)
+          start = end + 1
+        }
+        if (start < chunk.length) {
+          const part = chunk.subarray(start)
+          if ((bytes += part.length) > maxFrameBytes) throw new Error('router_frame_limit')
+          pending.push(part)
+        }
+        callback()
+      } catch (error) {
+        callback(error instanceof Error ? error : new Error('router_frame_invalid'))
+      }
+    },
+    flush(callback) {
+      callback(bytes ? new Error('router_frame_incomplete') : undefined)
+    },
+  })
+}
+
+export function scopedRouterInput(cwd: string, port: number, flushed?: (frame: Record<string, unknown>) => void) {
+  return routerWire((frame) => {
+    if (!('method' in frame) && 'id' in frame && ('result' in frame || 'error' in frame)) return
+    if (typeof frame.method !== 'string' || !methods.has(frame.method)) throw new Error('router_method_forbidden')
+    if (frame.method === 'session/new') {
+      assertRouterCwd(cwd)
+      if (!validSession(frame.params, cwd, port)) throw new Error('router_session_forbidden')
+    }
+  }, flushed)
+}

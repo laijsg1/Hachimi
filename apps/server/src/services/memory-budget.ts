@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 
 const MiB = 1024 * 1024
 export const gatewayReserveBytes = 512 * MiB
-export const routerReserveBytes = 64 * MiB
+export const routerReserveBytes = 256 * MiB
 export const workerStartupPeakBytes = 256 * MiB
 export const workerSteadyBytes = 384 * MiB
 
@@ -53,6 +53,7 @@ export function createMemoryBudget(options: {
   let reserved = 0
   let slots = 0
   let routerActive = false
+  let resident: { evict: () => void } | undefined
   let exclusive = false
   const workerBytes = startupPeakBytes + steadyBytes
   const waiters = new Set<() => void>()
@@ -63,7 +64,7 @@ export function createMemoryBudget(options: {
   }
 
   function reserveWorker() {
-    if (exclusive || slots >= maxPhysicalWorkerSlots || reserved + workerBytes > availableBytes() - routerBytes) return
+    if (exclusive || slots >= maxPhysicalWorkerSlots || reserved + workerBytes > availableBytes() - (resident ? 0 : routerBytes)) return
     slots += 1
     reserved += workerBytes
     let released = false
@@ -96,19 +97,44 @@ export function createMemoryBudget(options: {
       }
       throw signal.reason
     },
-    reserveExclusive() {
-      if (exclusive || slots || routerActive) return
+    reserveExclusive(retireRouter = false) {
+      if (exclusive || slots || (routerActive && !retireRouter)) return
       exclusive = true
+      let released = false
       return () => {
+        if (released) return
+        released = true
         exclusive = false
         for (const wake of waiters) wake()
       }
     },
     reserveRouter() {
       if (exclusive || routerActive) return
+      if (reserved + (resident ? 0 : routerBytes) > availableBytes()) {
+        resident?.evict()
+        return
+      }
       routerActive = true
-      return () => { routerActive = false }
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        routerActive = false
+      }
     },
+    reserveRouterResident(evict: () => void) {
+      if (exclusive || resident || reserved + routerBytes > availableBytes()) return
+      const entry = { evict }
+      resident = entry
+      reserved += routerBytes
+      return () => {
+        if (resident !== entry) return
+        resident = undefined
+        reserved -= routerBytes
+        for (const wake of waiters) wake()
+      }
+    },
+    get routerResidentBytes() { return resident ? routerBytes : 0 },
   }
 }
 

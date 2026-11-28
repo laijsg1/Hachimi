@@ -51,6 +51,8 @@ type Context = {
   routinePermissionLifetimeMs?: number
   progressIntervalMs?: number
   routerModel?: RouterModel
+  routerAvailable?: () => boolean
+  routerWaitForDrain?: boolean
   routerCoord?: RouterCoordServer
   routerIntentVerifier?: RouterIntentVerifier
   routerDeadlineMs?: number
@@ -124,7 +126,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const steering = createSteerCoordinator({ db, sessionId, epoch, permissions: ctx.permissions, publish, settled })
   const router = createPrimaryRouter(db, ctx.routerModel, {
     publish, timeline, settled, steering, events, attachments: ctx.attachments, recall: ctx.broker?.readRecall,
-    coord: ctx.routerCoord, verifier: ctx.routerIntentVerifier, deadlineMs: ctx.routerDeadlineMs, workerEnabled: ctx.workerEnabled,
+    coord: ctx.routerCoord, available: ctx.routerAvailable, verifier: ctx.routerIntentVerifier, deadlineMs: ctx.routerDeadlineMs, workerEnabled: ctx.workerEnabled,
+    waitForDrain: ctx.routerWaitForDrain,
   })
 
   function config() { return readSessionConfig(db) }
@@ -257,7 +260,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   wake()
 
   return {
-    routerEnabled: router.enabled,
+    get routerEnabled() { return router.enabled },
     wake,
     workerSlots: budget.maxPhysicalWorkerSlots,
     config,

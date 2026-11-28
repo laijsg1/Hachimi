@@ -1,0 +1,10 @@
+[Unit]
+Description=Continuously verify the Hachimi Router firewall
+
+[Timer]
+OnBootSec=3s
+OnUnitActiveSec=3s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

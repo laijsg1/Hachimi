@@ -5,6 +5,7 @@ import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import { routerToolNames, routerToolSchemas } from './router-tools.ts'
 import type { RouterTool } from './router-tools.ts'
+import { createRouterHttpsProxy } from './router-https-proxy.ts'
 
 type Binding = { routerTurnId: string; sessionId: string; originUserMessageId: string; generation: number; runEpoch: string }
 type Grant = {
@@ -30,7 +31,11 @@ const tools = routerToolNames.map((name) => {
   return { name, description: descriptions[name], inputSchema, annotations: { readOnlyHint: name === 'list_workers' || name === 'recall_context' } }
 })
 
-export async function createRouterCoordServer() {
+type RouterCoordEvent = { method: 'initialize' | 'tools/list' } | { method: 'tools/call'; name: string; ok: boolean }
+export type RouterCoordObserver = (event: RouterCoordEvent) => void
+
+export async function createRouterCoordServer(options: { port?: number; proxyKey?: string; observe?: RouterCoordObserver } = {}) {
+  const proxy = options.proxyKey && createRouterHttpsProxy(options.proxyKey)
   const grants = new Map<string, Grant>()
 
   async function dispatch(grant: Grant, { method, id, params }: BrokerRpc) {
@@ -39,6 +44,7 @@ export async function createRouterCoordServer() {
       const { success, data } = initializeParams.safeParse(params)
       if (!success) throw new BrokerError(400, 'router_invalid_initialize')
       grant.phase = 'initialized'
+      options.observe?.({ method: 'initialize' })
       const protocolVersion = supportedVersions.includes(data.protocolVersion) ? data.protocolVersion : supportedVersions[0]
       return { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'hachimi_coord', version: '1' } }
     }
@@ -48,18 +54,23 @@ export async function createRouterCoordServer() {
     }
     if (grant.phase !== 'ready' || id == null) throw new BrokerError(400, 'router_session_not_ready')
     if (method === 'ping') return {}
-    if (method === 'tools/list') return { tools }
+    if (method === 'tools/list') {
+      options.observe?.({ method: 'tools/list' })
+      return { tools }
+    }
     if (method !== 'tools/call') throw new BrokerError(400, 'router_method_unknown')
     const parsed = toolParams.safeParse(params)
     if (!parsed.success) throw new BrokerError(400, 'router_invalid_tool')
     const result = await grant.tool({ name: parsed.data.name, callId: typeof id === 'number' ? '#' + id : id, input: parsed.data.arguments ?? {} })
+    const isError = Boolean(result && typeof result === 'object' && 'error' in result)
+    options.observe?.({ method: 'tools/call', name: parsed.data.name, ok: !isError })
     return {
       content: [{ type: 'text', text: JSON.stringify(result ?? null) }],
-      ...((result && typeof result === 'object' && 'error' in result) ? { isError: true } : {}),
+      ...(isError ? { isError: true } : {}),
     }
   }
 
-  const server = await listenBroker<Grant>(0, (header) => {
+  const server = await listenBroker<Grant>(options.port ?? 0, (header) => {
     const grant = header && grants.get(header)
     if (!grant) return
     if (!grant.live(grant.binding)) { grant.revoke(); return }
@@ -68,9 +79,10 @@ export async function createRouterCoordServer() {
       throw new BrokerError(429, 'router_request_limit')
     }
     return grant
-  }, dispatch)
+  }, dispatch, proxy ? proxy.connect : undefined)
 
   return {
+    port: Number(new URL(server.url).port),
     issue(task: TurnV2, signal: AbortSignal, live: () => boolean, tool: RouterTool, disconnected: () => void) {
       signal.throwIfAborted()
       const authorization = 'Bearer ' + randomBytes(32).toString('hex')
@@ -93,6 +105,7 @@ export async function createRouterCoordServer() {
     },
     async close() {
       for (const grant of grants.values()) grant.revoke()
+      if (proxy) proxy.close()
       await server.close()
     },
   }

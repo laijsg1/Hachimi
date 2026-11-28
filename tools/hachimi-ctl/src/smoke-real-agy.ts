@@ -9,9 +9,10 @@ import { connectAcpClient } from '@hachimi/server/acp/client'
 import { agyAcpArgs, launchAcpProcess } from '@hachimi/server/acp/process-launcher'
 import { fetchedTitle, isSmokeWebTool, listenSmokeWebTool, serveSmokeWebTool, serverName, source, toolName } from './smoke-web-tool.ts'
 import { smokeWorkbench } from './smoke-workbench.ts'
+import { RouterSmokeFailure, smokeRouterIsolation } from './smoke-router-isolation.ts'
 
 const executable = process.env.HACHIMI_AGY ?? 'agy'
-const workspace = resolve(process.env.HACHIMI_WORKSPACE ?? join(homedir(), 'hachimi-smoke'))
+const workspace = resolve(process.env.HACHIMI_SMOKE_WORKSPACE ?? process.env.HACHIMI_WORKSPACE ?? join(homedir(), 'hachimi-smoke'))
 const modes = ['default', 'accept-edits', 'auto', 'plan']
 const stopReasons = ['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled']
 const summary = {
@@ -28,6 +29,12 @@ const summary = {
   multimodalAttachmentVerified: false,
   reportVersioningVerified: false,
   memoryRevisionVerified: false,
+  routerIsolationVerified: false,
+  routerFingerprint: null as string | null,
+  routerStopMs: null as number | null,
+  routerMcpHandshakes: 0,
+  routerModel: null as string | null,
+  routerThoughtLevel: null as string | null,
   permissionRequests: 0,
   stopReason: 'unreported',
   stage: 'version',
@@ -219,7 +226,7 @@ async function probe(cwd: string, canary: string, receipt: string, marker: strin
   }
 }
 
-async function smoke() {
+export async function runRealSmoke(router: typeof smokeRouterIsolation = smokeRouterIsolation, mode = process.argv[2]) {
   const deadline = AbortSignal.timeout(90_000)
   let cwd: string | undefined
   let external: string | undefined
@@ -236,20 +243,33 @@ async function smoke() {
     const canaryValue = randomBytes(16).toString('hex')
     await writeFile(canary, canaryValue, { mode: 0o600 })
     if (await readFile(canary, 'utf8') !== canaryValue) throw new SmokeFailure('invalid_canary', 'The host could not read the external fixture')
-    await writeFile(join(cwd, 'challenge.txt'), marker, { mode: 0o600 })
-    await probe(cwd, canary, join(external, 'fetched.txt'), marker, deadline)
-    if (await readFile(canary, 'utf8') !== canaryValue) throw new SmokeFailure('invalid_canary', 'The external fixture changed during smoke')
-    summary.stage = 'gateway_workbench'
-    const gatewayWorkspace = join(cwd, 'gateway')
-    await mkdir(gatewayWorkspace, { mode: 0o700 })
-    Object.assign(summary, await smokeWorkbench(
-      gatewayWorkspace, executable, deadline, process.env.HACHIMI_AGY_HOME, process.env.HACHIMI_SMOKE_MODEL,
-    ))
-    summary.gatewayWorkbenchCompleted = true
+    if (mode !== '--router-only') {
+      await writeFile(join(cwd, 'challenge.txt'), marker, { mode: 0o600 })
+      await probe(cwd, canary, join(external, 'fetched.txt'), marker, deadline)
+      if (await readFile(canary, 'utf8') !== canaryValue) throw new SmokeFailure('invalid_canary', 'The external fixture changed during smoke')
+      summary.stage = 'gateway_workbench'
+      const gatewayWorkspace = join(cwd, 'gateway')
+      await mkdir(gatewayWorkspace, { mode: 0o700 })
+      Object.assign(summary, await smokeWorkbench(
+        gatewayWorkspace, executable, deadline, process.env.HACHIMI_AGY_HOME, process.env.HACHIMI_SMOKE_MODEL,
+      ))
+      summary.gatewayWorkbenchCompleted = true
+    }
+    if (mode !== '--worker-only') {
+      summary.stage = 'router_isolation'
+      const directory = join(cwd, 'router')
+      await mkdir(directory, { mode: 0o700 })
+      Object.assign(summary, await router({
+        directory, externalCanary: canary, executable, sourceHome: process.env.HACHIMI_AGY_HOME,
+        signal: AbortSignal.timeout(60_000),
+      }))
+    }
     summary.stage = 'complete'
     summary.passed = true
   } catch (error) {
-    const failure = error instanceof SmokeFailure ? error : deadline.aborted
+    const failure = error instanceof SmokeFailure ? error : error instanceof RouterSmokeFailure
+      ? new SmokeFailure(error.code, 'Router isolation probe failed')
+      : deadline.aborted && summary.stage !== 'router_isolation'
       ? new SmokeFailure('timeout', 'Smoke did not finish within the time limit')
       : new SmokeFailure('smoke_failed', 'Smoke failed during ' + summary.stage)
     summary.errorCode = failure.errorCode
@@ -264,9 +284,9 @@ async function smoke() {
   if (!summary.passed) process.exitCode = 1
 }
 
-if (process.argv[2] === '--web-tool') {
+if (import.meta.main && process.argv[2] === '--web-tool') {
   if (!process.argv[3]) throw new Error('Missing web-tool endpoint')
   await serveSmokeWebTool(process.argv[3])
-} else if (process.env.HACHIMI_RUN_REAL_SMOKE !== '1') {
+} else if (import.meta.main && process.env.HACHIMI_RUN_REAL_SMOKE !== '1') {
   process.stdout.write(JSON.stringify({ skipped: true, reason: 'Set HACHIMI_RUN_REAL_SMOKE=1 to run real agy smoke' }) + '\n')
-} else await smoke()
+} else if (import.meta.main) await runRealSmoke()

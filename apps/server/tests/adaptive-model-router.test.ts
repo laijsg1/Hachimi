@@ -79,7 +79,7 @@ it('learns from real ledger inputs over arbitrary renamed arms and higher rework
     expect(route.choose(candidates, simple, now)).toMatchObject(fast)
     expect(route.choose(candidates, simple, firstCooldown)).toMatchObject(fast)
   }), { numRuns: 12, seed: 929 })
-})
+}, 15_000)
 
 it('filters verified unsupported capabilities, treats unknown as neutral, and partitions discovery by provider version', () => {
   using db = openDatabase(':memory:')

@@ -79,7 +79,7 @@ export class AgyAcpExecutor implements AgentExecutor {
       if (!remoteId) {
         const negotiated = await client.newSession(turn.cwd ?? this.options.cwd, {
           ...turn.config, model: turn.config?.model ?? this.options.defaultModel, routeModel: turn.routeModel, providerVersion: worker.version,
-          mcpServers: turn.mcpServers, signal: turn.signal, requireMode: !this.options.fakeAgy,
+          mcpServers: turn.mcpServers, signal: turn.signal, requireMode: this.options.fakeAgy ? undefined : true,
         })
         remoteId = negotiated.sessionId
         const { initial, model, thoughtLevel, modelConfig, thoughtLevelConfig, multimodal, desktop } = negotiated

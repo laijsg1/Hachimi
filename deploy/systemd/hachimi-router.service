@@ -1,0 +1,34 @@
+[Unit]
+Description=Hachimi isolated Router ACP executor
+Requires=apparmor.service hachimi-router.socket hachimi-broker-firewall.service
+After=apparmor.service hachimi-router.socket hachimi-broker-firewall.service
+PartOf=hachimi-router.socket hachimi-broker-firewall.service
+
+[Service]
+User=hachimi-router
+Group=hachimi-router
+WorkingDirectory=/var/lib/hachimi/router-empty
+Environment=PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8
+EnvironmentFile=/etc/hachimi/agent.env
+EnvironmentFile=-/etc/hachimi/broker.env
+ExecStartPre=+/opt/hachimi/deploy/setup-broker-firewall.sh --check-router
+ExecStart=/usr/bin/env node /opt/hachimi/apps/server/src/acp/router-executor-main.ts
+RuntimeDirectory=hachimi-router
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+KillMode=control-group
+TimeoutStopSec=10s
+AppArmorProfile=hachimi-router-supervisor
+InaccessiblePaths=/var/lib/hachimi/gateway /etc/hachimi/gateway /var/lib/hachimi/workspace /home /root /var/lib/hachimi/agent
+BindReadOnlyPaths=/var/lib/hachimi/router-credentials /var/lib/hachimi/router-empty
+ReadWritePaths=/run/hachimi-router

@@ -177,8 +177,13 @@ fn launch(app: &AppHandle, allow_lan: bool) -> Result<ManagedGateway, String> {
         .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from)))
         .unwrap_or(inherited_path);
     let mut command = Command::new(node);
+    let router_settings = ["HACHIMI_ROUTER_VERIFIED", "HACHIMI_ROUTER_VERIFIED_FINGERPRINT",
+        "HACHIMI_ROUTER_MODEL_COORDINATION", "HACHIMI_ROUTER_MODEL", "HACHIMI_ROUTER_THOUGHT_LEVEL",
+        "HACHIMI_ROUTER_COORD_PORT"];
     for (key, _) in env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("HACHIMI_")) {
-        command.env_remove(key);
+        if !router_settings.iter().any(|name| key == *name) {
+            command.env_remove(key);
+        }
     }
     command.arg(entry).current_dir(&workspace).env_remove("NODE_OPTIONS")
         .env("HOME", &home).env("PATH", path)

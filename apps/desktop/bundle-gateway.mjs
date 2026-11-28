@@ -28,8 +28,9 @@ await build({
 await cp(new URL('../server/src/proactive/templates/', import.meta.url),
   new URL('./dist/gateway/apps/server/src/proactive/templates/', import.meta.url), { recursive: true })
 await mkdir(new URL('./dist/gateway/deploy/', import.meta.url), { recursive: true })
-await cp(new URL('../../deploy/hachimi-workbench.md', import.meta.url),
-  new URL('./dist/gateway/deploy/hachimi-workbench.md', import.meta.url))
+for (const profile of ['hachimi-workbench.md', 'hachimi-router.md']) {
+  await cp(new URL('../../deploy/' + profile, import.meta.url), new URL('./dist/gateway/deploy/' + profile, import.meta.url))
+}
 
 for (const name of ['package-vps-source.sh', 'provision-vps-remote.sh']) {
   await cp(new URL('../../deploy/' + name, import.meta.url), new URL('./dist/gateway/deploy/' + name, import.meta.url))

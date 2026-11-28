@@ -68,7 +68,7 @@ function connect(child: Child) {
   return connectAcpClient(child, { onUpdate() {}, async onPermission() { return { outcome: 'cancelled' } } })
 }
 
-export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: number; operationMs?: number; startWaitMs?: number } = {}): AuthExecutor {
+export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: number; operationMs?: number; startWaitMs?: number; syncRouterToken?: (signedIn: boolean) => Promise<void> } = {}): AuthExecutor {
   const { loginMs = 300_000, operationMs = 15_000, startWaitMs = 8000 } = timings
   let attempt: Attempt | undefined
   const terminalOwners = new Map<string, string>()
@@ -79,6 +79,11 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
   let cachedUsage: AgyUsageResponse | undefined
   let pendingUsage: { controller: AbortController; result: Promise<AgyUsageResponse> } | undefined
   let loggingOut = false
+  let tokenSync = Promise.resolve()
+  function syncRouterToken(signedIn: boolean) {
+    if (timings.syncRouterToken) tokenSync = tokenSync.catch(() => undefined).then(() => timings.syncRouterToken?.(signedIn))
+    return tokenSync
+  }
   let closed = false
   const children = new Set<Child>()
 
@@ -120,9 +125,10 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
     clearTimeout(entry.timer)
     entry.stopScan?.()
     delete entry.value.authorizationUrl
-    entry.draining = stop(entry.child).then(() => {
+    entry.draining = stop(entry.child).then(async () => {
       entry.value = { id: entry.value.id, mode: entry.value.mode, expiresAtMs: entry.value.expiresAtMs, phase, error }
       if (phase === 'succeeded') {
+        await syncRouterToken(true)
         account = { ...account, state: 'signed_in', tier: undefined, config: undefined }
         revision = randomUUID()
       }
@@ -188,6 +194,8 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
     })
     const result = await pending
     if (!closed && !busy() && current === authGeneration) {
+      await syncRouterToken(result.state === 'signed_in')
+      if (closed || busy() || current !== authGeneration) return result
       account = result
       if (result.state !== 'signed_in' || result.tier?.id !== cachedUsage?.tier?.id) cachedUsage = undefined
     }
@@ -330,6 +338,7 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
       loggingOut = true
       invalidateUsage()
       try {
+        await syncRouterToken(false)
         await withAcp(async (client) => {
           const init = await client.initialize()
           if (!init.agentCapabilities?.auth?.logout) throw new AuthExecutorError(409, 'logout_unavailable')
@@ -348,6 +357,7 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
     async close() {
       closed = true
       invalidateUsage()
+      await tokenSync.catch(() => undefined)
       if (attempt) await finish(attempt, 'cancelled')
       await Promise.all([...children].map(stop))
     },

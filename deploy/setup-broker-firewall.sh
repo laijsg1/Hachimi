@@ -1,19 +1,68 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-port=${HACHIMI_BROKER_PORT:-18788}
-[[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 ))
-agent_uid=$(id -u hachimi-agent)
+apply_broker_firewall() {
+    local port=$1 router_port=$2 state_dir=$3 action=$4
+    local agent_uid router_uid state receipt
+    [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || return 1
+    [[ "$router_port" =~ ^[1-9][0-9]{0,4}$ ]] && (( router_port <= 65535 && router_port != port && router_port != 443 && router_port != 18788 && router_port != 9222 && router_port != 9223 && router_port != 5901 )) || return 1
+    agent_uid=$(id -u hachimi-agent)
+    router_uid=$(id -u hachimi-router)
+    [[ "$agent_uid" != "$router_uid" && "$router_uid" != 0 ]] || return 1
+    state=$state_dir/hachimi-router-firewall
+    if [[ "$action" == --check-router || "$action" == --refresh-router ]]; then
+        if [[ "$(cat "$state" 2>/dev/null)" == "$router_port $router_uid $(broker_rules_digest)" ]]; then
+            if [[ "$action" == --refresh-router ]]; then
+                touch -c -- "$state"
+            fi
+            return 0
+        fi
+        if [[ "$action" == --refresh-router ]]; then
+            rm -f -- "$state"
+        fi
+        return 1
+    fi
+    rm -f -- "$state"
 
-nft -f - <<NFT
+    nft -f - <<NFT
 add table inet hachimi_broker
 flush table inet hachimi_broker
 table inet hachimi_broker {
     chain output {
         type filter hook output priority filter; policy accept;
         ip daddr 127.0.0.1 tcp dport $port meta skuid != $agent_uid reject with tcp reset
+        meta skuid $router_uid jump router_output
+    }
+    chain router_output {
+        tcp dport { 18788, 9222, 9223, 5901 } reject with tcp reset
+        tcp dport $port reject with tcp reset
+        ip daddr 127.0.0.1 tcp dport $router_port accept
+        fib daddr type local reject
+        ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } reject
+        ip6 daddr != 2000::/3 reject
+        tcp dport 443 accept
+        reject
     }
 }
 NFT
 
-printf '%s\n' "$port" > /run/hachimi-broker-port
+    printf '%s\n' "$port" > "$state_dir/hachimi-broker-port"
+    receipt=$(mktemp "$state.XXXXXX")
+    trap 'rm -f -- "$receipt"' RETURN
+    local digest
+    digest=$(broker_rules_digest)
+    printf '%s %s %s\n' "$router_port" "$router_uid" "$digest" > "$receipt"
+    chmod 0644 "$receipt"
+    mv -f -- "$receipt" "$state"
+    trap - RETURN
+}
+
+broker_rules_digest() {
+    local rules
+    rules=$(nft -s -n list table inet hachimi_broker) || return
+    printf '%s' "$rules" | sha256sum | cut -d ' ' -f 1
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    apply_broker_firewall "${HACHIMI_BROKER_PORT:-18788}" "${HACHIMI_ROUTER_COORD_PORT:-18791}" /run "${1:-}"
+fi

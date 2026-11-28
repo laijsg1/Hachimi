@@ -8,6 +8,8 @@ install -m 0644 "$directory/hachimi-agy.apparmor" /etc/apparmor.d/hachimi-agy
 systemctl enable --now apparmor.service
 apparmor_parser --replace /etc/apparmor.d/hachimi-agy
 
+install -d -o root -g root -m 0755 /etc/hachimi/router
+install -o root -g root -m 0644 "$directory/hachimi-router.md" /etc/hachimi/router/hachimi-router.md
 install -d -o root -g hachimi-agent -m 0750 /etc/hachimi/agent/profiles
 install -m 0644 "$directory/hachimi-workbench.md" /etc/hachimi/agent/profiles/hachimi-workbench.md
 

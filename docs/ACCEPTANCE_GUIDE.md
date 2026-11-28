@@ -69,7 +69,7 @@ pnpm --filter @hachimi/ctl start http://127.0.0.1:9000
 
    直接 ACP 检查完成后，`gateway_workbench` 阶段启动隔离的环回网关，开启附件和两个 Worker 槽位。用 HTTP 上传文本并提交主任务，由 `agy acp --sandbox --agent hachimi-workbench` 执行沙箱命令、经本地 Broker 获取网页标题并写入 `reports/<turnId>/gateway-smoke.md`。网关封存报告，冒烟通过 Bearer 下载并比对磁盘字节。该阶段执行验证限时 60 秒，临时工作区、SQLite 与钥匙在退出时回收。
 
-   两个阶段通过时退出码为 0，摘要含 `passed: true`、`acpMode: "accept-edits"`、`sandbox: "canary_blocked"`、`workspaceWrite: true`、`webToolCompleted: true`、`reportValidated: true`、`gatewayWorkbenchCompleted: true` 和 `stopReason: "end_turn"`。失败时退出 1，并输出 `stage`、`errorCode` 和固定文本 `detail`。Mac 上登录 CLI 后可运行 `HACHIMI_RUN_REAL_SMOKE=1 pnpm smoke:agy`。未设置开关时输出 `skipped: true` 并退出 0。Workbench 阶段将配置写入 `HACHIMI_AGY_HOME` 指定的已登录目录，默认使用当前 `HOME`。
+   两个阶段通过时退出码为 0，摘要含 `passed: true`、`acpMode: "accept-edits"`、`sandbox: "canary_blocked"`、`workspaceWrite: true`、`webToolCompleted: true`、`reportValidated: true`、`gatewayWorkbenchCompleted: true` 和 `stopReason: "end_turn"`。失败时退出 1，并输出 `stage`、`errorCode` 和固定文本 `detail`。Mac 上登录 CLI 后可运行 `HACHIMI_RUN_REAL_SMOKE=1 pnpm smoke:agy --worker-only`。未设置开关时输出 `skipped: true` 并退出 0。Workbench 阶段将配置写入 `HACHIMI_AGY_HOME` 指定的已登录目录，默认使用当前 `HOME`。
 
    默认模型遇到容量不足时，可通过冒烟单元的 systemd drop-in 设置 `Environment=HACHIMI_SMOKE_MODEL=gpt-oss-120b-medium` 或其他会话声明支持的模型。两个阶段都确认模型选择，直接 ACP 阶段输出 `modelId`。该配置只作用于该次诊断。
 4. 核对权限域。以下命令都应返回 0。另由网关账号确认报告可读。执行器工作区的报告应沿用组读权限，否则网关无法附加文件。
@@ -84,6 +84,27 @@ pnpm --filter @hachimi/ctl start http://127.0.0.1:9000
 
 5. 通过正式网关发起一次公开网页调研，要求将 Markdown 交付到 `reports/acceptance.md` 并在回复附上 `[报告](reports/acceptance.md)`。在浏览器和另一端核对同一结论和可下载附件。若需强制验审批，在执行器侧为访问公开网页配置询问，再开启两轮分别选「允许一次」和「拒绝」，记录动作效果和两端确认卡状态。
 6. 运行 `sudo -u hachimi-gw /opt/hachimi/deploy/backup-sqlite.sh`，记录输出路径。脚本对运行中的数据库使用 SQLite `.backup` 并校验快照。把备份复制到隔离实例，用 `HACHIMI_DATABASE` 指向副本，核对会话、最近报告引用和提醒记录。报告正文和 APNs 配置分别由工作区和网关配置目录保存。
+
+## Slice 5 Router 实机签收
+
+Mac 使用已完成 Google 登录的 `agy`，通过 `HACHIMI_AGY` 传入桌面应用使用的可执行文件绝对路径。若登录目录与当前 HOME 不同，同时设置 `HACHIMI_AGY_HOME`。Router 只复制受支持的私有 OAuth 文件 `antigravity-oauth-token`。仅有钥匙串登录而没有该文件的环境会保持关闭。
+
+```sh
+HACHIMI_AGY=/absolute/path/to/agy HACHIMI_RUN_REAL_SMOKE=1 pnpm smoke:agy --router-only
+```
+
+VPS 默认保持 `HACHIMI_ROUTER_VERIFIED=false`。使用工作台的账号入口登录，或在执行器账号登录后从工作台刷新账号状态，使执行器发布最小凭据。然后运行专用签收单元。
+
+```sh
+sudo systemctl start hachimi-router-smoke.service
+sudo journalctl -u hachimi-router-smoke.service -n 25 --no-pager
+```
+
+Router 冒烟验证协调 MCP 握手与调用、两个合成文件标记未泄露、原生文件和终端工具及继承 MCP 不可用，以及两条合成任务占满真实调度槽位且桌面接管已生效时，目标任务在 2.5 秒内取消、同级任务继续运行、Worker 全局配置保持一致。Mac 的宿主测试额外通过 Seatbelt 执行文件与环回连接正反例。
+
+仅在 JSON 同时报告 `passed: true` 和 `routerIsolationVerified: true` 后，将该主机输出的 `routerFingerprint` 写入 `HACHIMI_ROUTER_VERIFIED_FINGERPRINT`，再设置 `HACHIMI_ROUTER_VERIFIED=true` 并重启网关。Mac 桌面需要在这些变量已进入应用进程环境后重启应用。VPS 在 `/etc/hachimi/gateway/gateway.env` 设置这两项，明确设置过 `HACHIMI_ROUTER_MODEL_COORDINATION=false` 的环境需同步调整该开关。开启后访问 `/api/v2/capabilities` 核对 `routerModelCoordinationEnabled`。
+
+签收绑定主机、平台、二进制、隔离策略和 Router 模型偏好。更换这些输入后重新运行探针。VPS 如配置自定义 `HACHIMI_ROUTER_COORD_PORT`，写入部署共用的 `/etc/hachimi/broker.env` 并应用防火墙，签收端与网关端使用同一端口。重新签收时，先通过配置关闭当前运行的 Router，使诊断可以独占该协调端口。使用模型或思考档位覆盖时，签收环境也应使用与网关相同的值。
 
 ## iPhone 真机与 APNs
 

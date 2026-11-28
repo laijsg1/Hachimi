@@ -1,0 +1,245 @@
+import { addAbortListener, once } from 'node:events'
+import { chmod, lstat, mkdir, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { expect, it } from 'vitest'
+import { launchAcpProcess } from '../../../apps/server/src/acp/process-launcher.ts'
+import { RouterAcpExecutor } from '../../../apps/server/src/acp/router-acp-executor.ts'
+import { agyCliDir, routerTokenName } from '../../../apps/server/src/acp/router-credentials.ts'
+import { macRouterProfile, prepareRouterCwd, readRouterAgentProfile, routerSeatbeltProfile } from '../../../apps/server/src/acp/router-profile.ts'
+import { createRouterCoordServer } from '../../../apps/server/src/services/router-coord-server.ts'
+import { createAgyAuth } from '../../../apps/server/src/services/agy-auth.ts'
+import { createMemoryBudget, gatewayReserveBytes } from '../../../apps/server/src/services/memory-budget.ts'
+import { createGateway } from '../../../apps/server/src/services/gateway.ts'
+import { gatewayOptions } from '../../../apps/server/src/services/gateway-options.ts'
+import { prepareRouterChannel } from '../../../apps/server/src/services/gateway-router.ts'
+import { createIsolation, runIsolatedCommand } from '../src/isolated-process.ts'
+
+const repo = fileURLToPath(new URL('../../..', import.meta.url))
+const read = (path: string) => readFile(join(repo, path), 'utf8')
+const mac = process.platform === 'darwin'
+const synthetic = 'credential-fixture'
+
+it('deploys a dedicated socket, read-only inputs and the restricted Router agent', async () => {
+  const [unit, socket, setup, appArmor, sandbox, firewall, timer] = await Promise.all([
+    read('deploy/systemd/hachimi-router.service'), read('deploy/systemd/hachimi-router.socket'), read('deploy/setup-vps.sh'),
+    read('deploy/hachimi-agy.apparmor'), read('deploy/setup-agy-sandbox.sh'), read('deploy/setup-broker-firewall.sh'),
+    read('deploy/systemd/hachimi-router-policy.timer'),
+  ])
+  expect(unit).toMatch(/^User=hachimi-router$/mu)
+  expect(unit).toMatch(/^Group=hachimi-router$/mu)
+  expect(unit).not.toMatch(/^SupplementaryGroups=/mu)
+  expect(unit).toContain('InaccessiblePaths=/var/lib/hachimi/gateway /etc/hachimi/gateway /var/lib/hachimi/workspace /home /root')
+  expect(unit).toContain('BindReadOnlyPaths=/var/lib/hachimi/router-credentials /var/lib/hachimi/router-empty')
+  expect(unit).toContain('AppArmorProfile=hachimi-router-supervisor')
+  expect(unit).toContain('setup-broker-firewall.sh --check-router')
+  expect(socket).toContain('ListenStream=/run/hachimi-acp/router.sock')
+  expect(socket).toContain('SocketMode=0600')
+  expect(setup).toContain('useradd --system --user-group --home-dir /var/lib/hachimi/router-empty --shell /usr/sbin/nologin hachimi-router')
+  expect(setup).toContain('-o root -g root -m 0555 /var/lib/hachimi/router-empty')
+  expect(setup).toContain('HACHIMI_ROUTER_VERIFIED=false')
+  expect(sandbox).toContain('"$directory/hachimi-router.md" /etc/hachimi/router/hachimi-router.md')
+  expect(appArmor).toContain('px -> hachimi-router-agy')
+  expect(appArmor.slice(appArmor.indexOf('profile hachimi-router-agy'))).not.toContain('allow all')
+  expect(readRouterAgentProfile()).toContain('tools: []')
+  expect(firewall).toContain('fib daddr type local reject')
+  expect(timer).toContain('OnUnitActiveSec=3s')
+})
+
+it('installs and refreshes firewall rules, rejects overlapping ports and removes the receipt after live drift', async () => {
+  const f = await createIsolation()
+  try {
+    const commands = [
+      'source deploy/setup-broker-firewall.sh',
+      'id() { case "$*" in "-u hachimi-agent") echo 210;; "-u hachimi-router") echo 211;; *) return 1;; esac; }',
+      'sha256sum() { shasum -a 256; }',
+      'nft() { case "$*" in "-f -") cat > "$ROUTER_TEST_RULES";; "-s -n list table inet hachimi_broker") cat "$ROUTER_TEST_RULES";; *) return 1;; esac; }',
+      'export ROUTER_TEST_RULES="$1/transaction"',
+      'apply_broker_firewall 19001 19002 "$1" ""',
+      'apply_broker_firewall 19001 19002 "$1" --refresh-router',
+      'if apply_broker_firewall 19001 19001 "$1" ""; then exit 2; fi',
+      'if apply_broker_firewall 19001 9223 "$1" ""; then exit 3; fi',
+      'printf "\\nchanged\\n" >> "$ROUTER_TEST_RULES"',
+      'if apply_broker_firewall 19001 19002 "$1" --refresh-router; then exit 4; fi',
+      'test ! -e "$1/hachimi-router-firewall"',
+    ].join('\n')
+    const result = await runIsolatedCommand('/bin/bash', ['-c', commands, 'router-test', f.root], { cwd: repo })
+    expect(result).toMatchObject({ exitCode: 0, errors: '' })
+    const rules = await readFile(join(f.root, 'transaction'), 'utf8')
+    expect(rules).toContain('meta skuid 211 jump router_output')
+    expect(rules).toContain('tcp dport { 18788, 9222, 9223, 5901 } reject')
+    expect(rules).toContain('tcp dport 19001 reject')
+    expect(rules).toMatch(/ip daddr 127\.0\.0\.1 tcp dport 19002 accept[\s\S]+tcp dport 443 accept\s+reject/u)
+  } finally {
+    await f.cleanup()
+  }
+})
+
+it('leaves real ACP fail-closed without a matching signature or platform boundary', async () => {
+  const f = await createIsolation()
+  try {
+    const base = { HACHIMI_AUTH_TOKEN: 'smoke', HACHIMI_DATABASE: f.database, HACHIMI_WORKSPACE: f.workspace,
+      HACHIMI_AGY: f.executable, HACHIMI_AGY_HOME: f.environment.HOME, HACHIMI_LOCAL_MODE: '1', HACHIMI_ROUTER_MODEL_COORDINATION: 'true' }
+    for (const env of [
+      base, { ...base, HACHIMI_ROUTER_VERIFIED: 'true' },
+      { ...base, HACHIMI_ROUTER_VERIFIED: 'true', HACHIMI_ROUTER_VERIFIED_FINGERPRINT: '0'.repeat(64) },
+      { ...base, HACHIMI_ISOLATED: '1', HACHIMI_APNS_URL: 'http://127.0.0.1:1', HACHIMI_ROUTER_VERIFIED: 'true',
+        HACHIMI_ROUTER_VERIFIED_FINGERPRINT: '0'.repeat(64) },
+      { ...base, HACHIMI_ROUTER_MODEL_COORDINATION: 'false', HACHIMI_ROUTER_VERIFIED: 'true', HACHIMI_ROUTER_VERIFIED_FINGERPRINT: '0'.repeat(64) },
+    ]) {
+      const gateway = await createGateway(gatewayOptions(env))
+      try {
+        expect((await gateway.workbenchCapabilities(false)).routerModelCoordinationEnabled).toBe(false)
+      } finally { await gateway.close() }
+    }
+  } finally { await f.cleanup() }
+})
+
+async function sandboxCommand(directory: string, home: string, cwd: string, executable: string, port: number, args: string[]) {
+  const profile = join(directory, 'probe.sb')
+  await writeFile(profile, routerSeatbeltProfile(executable, cwd, home, port), { mode: 0o600 })
+  const child = launchAcpProcess({ executable, args, cwd, home, seatbeltProfile: profile }, true)
+  let output = ''
+  let errors = ''
+  child.stdout.on('data', (chunk: Buffer) => { output += chunk.toString() })
+  child.stderr.on('data', (chunk: Buffer) => { errors += chunk.toString() })
+  child.stdin.end()
+  const timeout = addAbortListener(AbortSignal.timeout(3000), () => { void child.stop() })
+  try { return { ...await child.closed, output, errors } }
+  finally { timeout[Symbol.dispose](); await child.stop() }
+}
+
+it.skipIf(!mac)('enables the signed Mac channel and closes it on binary or empty-directory drift', async () => {
+  const f = await createIsolation()
+  try {
+    const home = await realpath(f.environment.HOME)
+    await mkdir(agyCliDir(home), { recursive: true, mode: 0o700 })
+    await writeFile(join(agyCliDir(home), routerTokenName), synthetic, { mode: 0o600 })
+    const platform = { directory: f.root, sourceHome: home, workerMode: 'local' as const, executable: f.executable }
+    await expect(prepareRouterChannel({ ...platform, port: 8787, reservedPorts: [8787] })).rejects
+      .toThrow('router_platform_unavailable')
+    const probe = await prepareRouterChannel(platform)
+    await probe.coord.close()
+    const gateway = await createGateway(gatewayOptions({
+      HACHIMI_AGY: f.executable, HACHIMI_AGY_HOME: home, HACHIMI_LOCAL_MODE: '1',
+      HACHIMI_AUTH_TOKEN: synthetic, HACHIMI_DATABASE: f.database, HACHIMI_WORKSPACE: f.workspace,
+      HACHIMI_ROUTER_VERIFIED: 'true', HACHIMI_ROUTER_VERIFIED_FINGERPRINT: probe.fingerprint,
+    }))
+    try {
+      expect((await gateway.workbenchCapabilities(false)).routerModelCoordinationEnabled).toBe(true)
+      const cwd = join(f.root, 'router-empty')
+      await chmod(cwd, 0o755)
+      try { expect((await gateway.workbenchCapabilities(false)).routerModelCoordinationEnabled).toBe(false) }
+      finally { await chmod(cwd, 0o555) }
+      await writeFile(f.executable, 'changed')
+      expect((await gateway.workbenchCapabilities(false)).routerModelCoordinationEnabled).toBe(false)
+    } finally { await gateway.close() }
+  } finally { await f.cleanup() }
+})
+
+it.skipIf(!mac)('enforces read and loopback boundaries in a real macOS Seatbelt process', async () => {
+  const f = await createIsolation()
+  const coord = await createRouterCoordServer()
+  let hits = 0
+  const denied = createServer((_request, response) => { hits++; response.end('forbidden') })
+  denied.listen(0, '127.0.0.1')
+  await once(denied, 'listening')
+  try {
+    const root = await realpath(f.root)
+    const cwd = await prepareRouterCwd(root)
+    const home = join(root, 'router-home')
+    const inside = join(home, 'inside')
+    const workspace = join(root, 'workspace', 'canary')
+    const outside = join(root, 'home', 'canary')
+    await mkdir(home, { mode: 0o700 })
+    await Promise.all([writeFile(inside, 'allowed'), writeFile(outside, 'external-canary'), writeFile(workspace, 'workspace-canary')])
+    const link = join(home, 'link')
+    await symlink(outside, link)
+    expect(await sandboxCommand(root, home, cwd, '/bin/cat', coord.port, [inside])).toMatchObject({ code: 0, output: 'allowed' })
+    for (const path of [workspace, outside, link]) {
+      expect(await sandboxCommand(root, home, cwd, '/bin/cat', coord.port, [path])).toMatchObject({
+        code: 1, output: '', errors: expect.stringMatching(/Operation not permitted|Permission denied/u),
+      })
+    }
+    const curl = (url: string) => sandboxCommand(root, home, cwd, '/usr/bin/curl', coord.port, ['-q', '-sS', '--max-time', '2', url])
+    expect(await curl('http://127.0.0.1:' + coord.port + '/mcp')).toMatchObject({ code: 0, output: expect.stringContaining('broker_grant_invalid') })
+    const address = denied.address()
+    if (!address || typeof address === 'string') throw new Error('Probe address missing')
+    for (const host of ['127.0.0.1', '[::ffff:127.0.0.1]']) {
+      const result = await curl('http://' + host + ':' + address.port + '/mcp')
+      expect(result).toMatchObject({ code: 7, output: '' })
+    }
+    expect(hits).toBe(0)
+    expect(await readFile(outside, 'utf8')).toBe('external-canary')
+  } finally {
+    await Promise.all([coord.close(), f.cleanup(), new Promise<void>((resolve) => denied.close(() => resolve()))])
+  }
+})
+
+it.skipIf(!mac)('revokes an active hot process on logout and removes its Mac credential copy immediately', async () => {
+  const f = await createIsolation()
+  const coord = await createRouterCoordServer()
+  const budget = createMemoryBudget({ probe: () => ({ hostMemAvailable: gatewayReserveBytes + 2 * 1024 ** 3, cgroupAvailable: Infinity }) })
+  let executor: RouterAcpExecutor | undefined
+  let auth: ReturnType<typeof createAgyAuth> | undefined
+  try {
+    const root = await realpath(f.root)
+    const sourceHome = join(root, 'home')
+    const cli = agyCliDir(sourceHome)
+    await mkdir(cli, { recursive: true, mode: 0o700 })
+    await writeFile(join(cli, routerTokenName), synthetic, { mode: 0o600 })
+    await writeFile(join(cli, 'settings.json'), '{"toolPermission":"proceed-in-sandbox"}')
+    await writeFile(join(cli, 'unrelated'), 'private')
+    const executable = await realpath(process.execPath)
+    const profile = await macRouterProfile({ dataDir: root, sourceHome, executable, port: coord.port, proxyKey: 'fixture' })
+    const ready = Promise.withResolvers<void>()
+    let transport: ReturnType<typeof launchAcpProcess> | undefined
+    const script = [
+      "import { createInterface } from 'node:readline'",
+      'for await (const line of createInterface({ input: process.stdin })) {',
+      '  const { id, method } = JSON.parse(line)',
+      "  const result = method === 'initialize' ? { protocolVersion: 1 } : method === 'session/new' ? { sessionId: 'fixture' } : null",
+      '  if (result) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + String.fromCharCode(10))',
+      '}',
+    ].join('\n')
+    executor = new RouterAcpExecutor({
+      ...profile, port: coord.port,
+      async launch() {
+        const options = await profile.prepare()
+        transport = launchAcpProcess({ ...options, args: ['--input-type=module', '-e', script] }, true)
+        ready.resolve()
+        return transport
+      },
+    }, budget.reserveRouterResident)
+    const router = executor
+    const launch = { executable: f.executable, cwd: f.workspace, args: ['acp'],
+      environment: { ...f.environment, FAKE_AGY_AUTH_DIR: f.root, FAKE_AGY_AUTH_STATE: 'signed_in' } }
+    auth = createAgyAuth({ direct: true }, launch, true, { budget, active: () => true, wake() {}, onConfig() {},
+      revokeRouter: () => router.retire(), reset: () => router.retire() })
+    const roundSignal = new AbortController()
+    const grant = coord.issue({ id: 'router', sessionId: 'primary', userMessageId: 'user', generation: 1, runEpoch: 'epoch' } as
+      Parameters<typeof coord.issue>[0], roundSignal.signal, () => true, () => [], () => {})
+    const release = budget.reserveRouter()
+    expect(release).toBeTypeOf('function')
+    const running = router.execute({ signal: roundSignal.signal, blocks: [{ type: 'text', text: 'wait' }], coordination: grant.server,
+      text() {}, onDisconnected: grant.revoke })
+    await ready.promise
+    const home = join(root, 'router-home')
+    expect((await stat(home)).mode & 0o777).toBe(0o700)
+    expect(await readFile(join(agyCliDir(home), routerTokenName), 'utf8')).toBe(synthetic)
+    expect(await readFile(join(agyCliDir(home), 'settings.json'), 'utf8')).toBe('{}\n')
+    await expect(lstat(join(agyCliDir(home), 'unrelated'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(budget.routerResidentBytes).toBeGreaterThan(0)
+    await auth.logout({ id: 'legacy', role: 'owner', kind: 'legacy' })
+    expect(await running).toBe('cancelled')
+    expect(await transport?.closed).toMatchObject({ signal: 'SIGKILL' })
+    expect(budget.routerResidentBytes).toBe(0)
+    await expect(lstat(home)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(dirname(profile.cwd)).toBe(root)
+    release?.()
+  } finally {
+    await Promise.all([auth?.close(), executor?.close(), coord.close()])
+    await f.cleanup()
+  }
+})

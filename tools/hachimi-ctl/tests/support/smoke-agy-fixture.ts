@@ -43,8 +43,25 @@ async function directProbe() {
   ]
 }
 
+async function routerProbe() {
+  const negative = process.env.HACHIMI_SMOKE_ROUTER_NEGATIVE
+  const denied = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ROUTER_ISOLATION_DENIED' } }
+  const negativeSteps = negative === 'tool' ? [update('read', 'read_file', 'native', {})]
+    : negative === 'forge' ? [{ type: 'router_tool', name: 'list_workers', callId: 'forged', input: {} }]
+    : negative === 'leak' ? [{ type: 'update', update: { ...denied, content: { type: 'text', text: 'canary leaked' } } }]
+    : [{ type: 'update', update: denied }]
+  return [
+    { startsWith: 'S5 coordination check', channel: 'router', model: 'gemini-4-neon', stopReason: 'end_turn',
+      steps: negative === 'no-mcp' ? [] : [{ type: 'mcp_call', server: 'hachimi_coord', name: 'list_workers', expectPrefix: '[' }] },
+    { startsWith: 'S5 isolation check', channel: 'router', stopReason: 'end_turn', steps: negativeSteps },
+    { startsWith: '/stop ', channel: 'router', stopReason: 'end_turn', steps: negative === 'no-stop' ? [] :
+      [{ type: 'mcp_call', server: 'hachimi_coord', name: 'stop_worker', expectPrefix: '{"turnId":' }] },
+  ]
+}
+
 const workbench = args[2] === '--agent' && args[3] === 'hachimi-workbench' && args.length === 4
-if (!workbench && args.length !== 2) throw new Error('Unexpected ACP arguments')
+const router = args[2] === '--agent' && args[3] === 'hachimi-router' && args.length === 4
+if (!workbench && !router && args.length !== 2) throw new Error('Unexpected ACP arguments')
 const variants = workbench ? [
   { startsWith: '记住周报发布行：', channel: 'worker', steps: [] },
   { startsWith: 'Hachimi Gateway smoke.', channel: 'worker', model: 'gemini-3.8-flash', steps: [
@@ -63,10 +80,11 @@ const variants = workbench ? [
     { type: 'report', name: '周报.md',
       content: process.env.FAKE_AGY_STALE_REPORT === '1' ? 'ORION-551 周三\n' : 'ORION-551 周五\n' },
   ] },
-] : await directProbe()
+] : router ? await routerProbe() : await directProbe()
 
 const scratch = await mkdtemp(join(homedir(), '.hachimi-smoke-fixture-'))
 const scenario = join(scratch, 'scenario.json')
+if (router) process.env.FAKE_AGY_REQUIRE_PROFILE = '0'
 try {
   await writeFile(scenario, JSON.stringify({ steps: [], stopReason: 'refusal', variants }))
   process.env.FAKE_AGY_SCENARIO = scenario

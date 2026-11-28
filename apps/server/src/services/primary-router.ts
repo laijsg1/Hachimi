@@ -19,6 +19,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     settled: (result: CancellationResult) => void
     steering: ReturnType<typeof createSteerCoordinator>
     deadlineMs?: number
+    waitForDrain?: boolean
     workerEnabled: boolean
   }) {
   const router = createRouterChannel(db, model, hooks)
@@ -70,7 +71,8 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
 
     try {
       let status = await untilRouterAbort(run, lifetime)
-      if (!status && !signal.aborted) {
+      if (!status && hooks.waitForDrain) status = await run
+      else if (!status && !signal.aborted) {
         await new Promise<void>((resolve) => setImmediate(resolve))
         if (quiescent) status = await run
       }
@@ -93,5 +95,5 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     }
   }
 
-  return { enabled: router.enabled, execute }
+  return { get enabled() { return router.enabled }, execute }
 }

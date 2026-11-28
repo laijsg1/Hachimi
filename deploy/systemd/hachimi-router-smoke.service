@@ -1,0 +1,24 @@
+[Unit]
+Description=One-shot real Hachimi Router isolation sign-off
+Requires=hachimi-router.socket hachimi-broker-firewall.service
+After=hachimi-router.socket hachimi-broker-firewall.service
+
+[Service]
+Type=oneshot
+User=hachimi-gw
+Group=hachimi-gw
+WorkingDirectory=/var/lib/hachimi/gateway
+Environment=HOME=/var/lib/hachimi/gateway PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 HACHIMI_RUN_REAL_SMOKE=1
+EnvironmentFile=/etc/hachimi/agent.env
+EnvironmentFile=-/etc/hachimi/broker.env
+EnvironmentFile=-/etc/hachimi/router-smoke.env
+Environment=HACHIMI_SMOKE_WORKSPACE=/var/lib/hachimi/gateway
+ExecStart=/usr/bin/env node /opt/hachimi/tools/hachimi-ctl/src/smoke-real-agy.ts --router-only
+TimeoutStartSec=80s
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/hachimi/gateway
