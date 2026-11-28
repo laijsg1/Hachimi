@@ -6,7 +6,8 @@ import { readTransaction } from './database.ts'
 import { listTasks } from './primary-tasks.ts'
 import { operationReceiptFrom } from './rows.ts'
 import { getSession, listMessagesV2, pendingForSession } from './sessions.ts'
-import { memoryAt, memoryRevision, readSessionConfig } from './workbench-state.ts'
+import { memoryAt, memoryRevision } from './memory-items.ts'
+import { readSessionConfig } from './workbench-state.ts'
 
 export function bootstrapPrimary(db: DatabaseSync, sessionId: string, epoch: string, limit: number, taskLimit: number, now: number): PrimaryBootstrap {
   return readTransaction(db, () => {

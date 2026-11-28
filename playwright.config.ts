@@ -2,12 +2,14 @@ import { defineConfig, devices } from '@playwright/test'
 
 const port = Number(process.env.PLAYWRIGHT_PORT ?? process.env.HACHIMI_E2E_PORT ?? 4173)
 const url = 'http://127.0.0.1:' + port
+const workers = process.env.HACHIMI_E2E_WORKERS
 
 export default defineConfig({
   testDir: './apps/web/tests',
   testMatch: '**/*.spec.ts',
   reporter: 'list',
   retries: 0,
+  workers: workers === undefined ? undefined : Number(workers),
   use: { baseURL: url, browserName: 'chromium', trace: 'on' },
   projects: [
     { name: 'Mac 1280×800', use: { viewport: { width: 1280, height: 800 } } },

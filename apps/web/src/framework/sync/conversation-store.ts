@@ -1,4 +1,4 @@
-import type { MemoryKey, MemoryPatchRequest, PermissionDecision, PrimaryMessageRequest, SessionConfigPatch, TurnV2 } from '@hachimi/protocol'
+import type { PermissionDecision, PrimaryMessageRequest, SessionConfigPatch, TurnV2 } from '@hachimi/protocol'
 import { desktopRuntime, openExternalUrl } from '../native/desktop-runtime.ts'
 import type { LocalGatewayInfo, RemoteProfileSecret } from '../native/desktop-runtime.ts'
 import { credentialStore, gatewayOrigin, loadPreferences, remoteProfileStorage, savePreferences } from '../storage.ts'
@@ -375,12 +375,6 @@ export function createConversationStore(desktop = desktopRuntime()) {
       const connection = connectionFor(version)
       const memory = await connection.api.memory(signal)
       if (!signal.aborted && !connection.signal.aborted) connection.updateMemory(memory)
-    },
-    async saveMemory(version: number, key: MemoryKey, patch: MemoryPatchRequest, signal: AbortSignal) {
-      const connection = connectionFor(version)
-      const memory = await connection.api.patchMemory(key, patch, signal)
-      if (!signal.aborted && !connection.signal.aborted) connection.updateMemory(memory)
-      return memory
     },
   }
 }

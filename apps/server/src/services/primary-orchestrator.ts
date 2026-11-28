@@ -24,6 +24,7 @@ import { createWatchdog } from './watchdog.ts'
 import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
 import { BrokerError } from './broker-http.ts'
 import { WorkbenchError } from './workbench-error.ts'
+import { createMemoryDistiller } from './memory-distiller.ts'
 
 type Context = {
   db: ReturnType<typeof openDatabase>
@@ -55,6 +56,7 @@ type Context = {
 
 export function createPrimaryOrchestrator(ctx: Context) {
   const { db, sessionId, epoch, events, shutdown } = ctx
+  const distiller = createMemoryDistiller(db, events, shutdown)
   const jobs = new Set<Promise<void>>()
   const { budget } = ctx
   let scheduled = false
@@ -293,6 +295,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       if (result.result === 'invalid_attachment') throw new WorkbenchError(409, '附件不可用或已经绑定')
       if (result.result === 'prompt_too_large') throw new WorkbenchError(413, '执行输入过大')
       if (result.result === 'created') {
+        distiller.wake()
         timeline(result.message)
         if ('receipt' in result && result.receipt) timeline(result.receipt)
         publish(result.turn)

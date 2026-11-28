@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { cancelTurnRequestSchema, memoryKeySchema, memoryPatchRequestSchema, primaryMessageRequestSchema,
+import { cancelTurnRequestSchema, memoryKeySchema, primaryMessageRequestSchema,
   sessionConfigPatchSchema, steerRequestSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import { maxUploadBytes } from '../services/attachments.ts'
@@ -93,7 +93,11 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
       integer(searchParams, 'limit', 1, 100) ?? 20, integer(searchParams, 'offset') ?? 0,
     ))
     if (path === '/api/primary/config') return sendJson(response, 200, workbench.config())
-    if (path === '/api/memory') return sendJson(response, 200, workbench.memory())
+    if (path === '/api/memory') {
+      const memory = workbench.memory()
+      const { revision, docs } = memory
+      return sendJson(response, 200, searchParams.get('format') === 'items' ? memory : { revision, docs })
+    }
     const id = attachmentId.safeParse(path.match(/^\/api\/attachments\/([^/]+)$/u)?.[1])
     const result = id.success ? await workbench.attachments.read(id.data) : undefined
     if (result) {
@@ -121,7 +125,10 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
   if (method === 'PATCH') {
     if (path === '/api/primary/config') return sendJson(response, 200, workbench.patchConfig(await readJson(request, configBody)))
     const key = memoryKeySchema.safeParse(path.match(/^\/api\/memory\/([^/]+)$/u)?.[1])
-    if (key.success) return sendJson(response, 200, workbench.patchMemory(key.data, await readJson(request, memoryPatchRequestSchema)))
+    if (key.success) {
+      response.setHeader('allow', '')
+      return sendJson(response, 405, { error: '记忆由对话自动维护，不支持手动编辑' })
+    }
   }
   return sendJson(response, 404, { error: '资源不存在' })
 }

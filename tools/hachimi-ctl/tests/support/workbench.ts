@@ -80,10 +80,10 @@ export async function workbenchFixture(apnsUrl = 'http://127.0.0.1:9') {
       })
     },
     effects: () => readFile(dumpPath + '.effects', 'utf8'),
-    async socket(version?: 1 | 2, state: 'active' | 'background' = 'active') {
+    async socket(version?: 1 | 2, state: 'active' | 'background' = 'active', memoryItems = false) {
       const { ticket } = wsTicketSchema.parse(await (await api('ws-ticket', 'POST')).json())
       const socket = new WebSocket(url().replace(/^http:/u, 'ws:') + '/ws?appState=' + state + '&ticket=' + ticket
-        + (version ? '&protocol=' + version : ''))
+        + (version ? '&protocol=' + version : '') + (memoryItems ? '&memory=items' : ''))
       sockets.add(socket)
       const schema = version === 2 ? wsFrameV2Schema : wsFrameSchema
       const frames: (typeof schema)['_output'][] = []

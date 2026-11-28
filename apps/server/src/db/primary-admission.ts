@@ -9,7 +9,7 @@ import { openingText } from './opening-text.ts'
 import { appendOpening, findTask, insertTask, storeTurnInput, terminalTask } from './primary-tasks.ts'
 import { timelineMessageFrom } from './rows.ts'
 import { insertTimelineMessage } from './sessions.ts'
-import { memoryRevision } from './workbench-state.ts'
+import { enqueueMemoryDistillation, memoryRevision } from './memory-items.ts'
 
 export type DispatchInput = { dispatchKey: string; title: string; instruction: string; attachmentIds?: string[] }
 
@@ -103,6 +103,7 @@ export function admitPrimaryMessage(db: DatabaseSync, sessionId: string, request
     const message = insertTimelineMessage(db, {
       id: messageId, turnId, sessionId, localId, text, role: 'user', createdAtMs: now, attachments: attachments.map(attachmentLink),
     }, payloadHash, replyToMessageId)
+    enqueueMemoryDistillation(db, messageId)
     bindAttachments(db, attachmentIds, sessionId, messageId, turnId, now)
     storeTurnInput(db, parent, text, attachmentIds, options.desktop, replyToMessageId)
 

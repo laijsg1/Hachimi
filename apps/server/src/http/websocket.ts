@@ -36,12 +36,15 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     }
   }, 15000).unref()
 
-  function connect(socket: WebSocket, state: AppState, version: 1 | 2, principalId: string) {
+  function connect(socket: WebSocket, state: AppState, version: 1 | 2, principalId: string, memoryItems: boolean) {
     const untrack = gateway.auth.track(principalId, () => socket.terminate())
     function send(frame: WsFrame | WsFrameV2) {
       if (socket.readyState !== WebSocket.OPEN) return
       if (socket.bufferedAmount > 1024 * 1024) socket.terminate()
-      else socket.send(JSON.stringify(frame))
+      else if (frame.type === 'memory.updated' && !memoryItems) {
+        const { revision, docs } = frame.memory
+        socket.send(JSON.stringify({ ...frame, memory: { revision, docs } }))
+      } else socket.send(JSON.stringify(frame))
     }
 
     const presence = gateway.subscribe(send, state, () => socket.readyState === WebSocket.OPEN && !awaitingPong.has(socket), version)
@@ -83,7 +86,8 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     if (!principal || !isAppState(state)) {
       return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
     }
-    websocket.handleUpgrade(request, socket, head, (connection) => connect(connection, state, protocol === '2' ? 2 : 1, principal.id))
+    const memoryItems = url.searchParams.get('memory') === 'items'
+    websocket.handleUpgrade(request, socket, head, (connection) => connect(connection, state, protocol === '2' ? 2 : 1, principal.id, memoryItems))
   })
 
   return () => {

@@ -4,7 +4,7 @@ import {
   v2CapabilitiesSchema, wsTicketSchema,
 } from '@hachimi/protocol'
 import type {
-  DesktopMode, MemoryKey, MemoryPatchRequest, PermissionDecision,
+  DesktopMode, PermissionDecision,
   PrimaryMessageRequest, SessionConfigPatch,
 } from '@hachimi/protocol'
 import { automationApi } from './automation-api.ts'
@@ -90,10 +90,7 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
       return sessionConfigSchema.parse(await request('primary/config', { method: 'PATCH', body }))
     },
     async memory(signal?: AbortSignal) {
-      return memoryStateSchema.parse(await request('memory', { signal }))
-    },
-    async patchMemory(key: MemoryKey, body: MemoryPatchRequest, signal: AbortSignal) {
-      return memoryStateSchema.parse(await request('memory/' + key, { method: 'PATCH', body, signal }))
+      return memoryStateSchema.parse(await request('memory?format=items', { signal }))
     },
     async resolve(id: string, decision: PermissionDecision) {
       return permissionRequestSchema.parse(await request('permissions/' + encodeURIComponent(id) + '/resolve',

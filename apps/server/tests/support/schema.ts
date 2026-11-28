@@ -15,3 +15,11 @@ export function removeContextSchema(db: ReturnType<typeof openDatabase>) {
     DELETE FROM kv_state WHERE key = 'exchange_settled_order';
   `)
 }
+
+export function removeMemoryItemsSchema(db: ReturnType<typeof openDatabase>) {
+  db.exec(`
+    DROP TABLE memory_distillation;
+    DROP TABLE memory_items;
+    DELETE FROM kv_state WHERE key = 'memory_items_start_revision';
+  `)
+}

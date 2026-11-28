@@ -16,8 +16,10 @@ import { admitRoutine } from '../src/db/routine-admission.ts'
 import { saveRoutine } from '../src/db/routines.ts'
 import { beginTurnWithUserMessage, completeTurnTransaction } from '../src/db/turns.ts'
 import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
-import { initializeMemory, initializePrimary, updateMemory } from '../src/db/workbench-state.ts'
-import { removeContextSchema } from './support/schema.ts'
+import { initializeMemory } from '../src/db/memory-items.ts'
+import { initializePrimary } from '../src/db/workbench-state.ts'
+import { drainMemory } from './support/memory.ts'
+import { removeContextSchema, removeMemoryItemsSchema } from './support/schema.ts'
 
 function harness(db: ReturnType<typeof openDatabase>) {
   const sessionId = initializePrimary(db, 1)
@@ -104,7 +106,8 @@ it('freezes context and memory across dispatch and authenticated steering, index
   const root = h.admit({ localId: 'root', text: 'origin' })
   const router = h.claim('router')
   const frozen = h.snapshotJson(router)
-  updateMemory(db, 'memory', { expectedRevision: 1, content: 'later' }, 3)
+  h.admit({ localId: 'memory', text: '记住 later' })
+  drainMemory(db, 3)
   const worker = dispatchWorker(db, router.id, router.userMessageId, 'call', {
     dispatchKey: 'dispatch', title: 'worker', instruction: 'delegated scope',
   }, 4, false)
@@ -120,7 +123,7 @@ it('freezes context and memory across dispatch and authenticated steering, index
   expect(claimed.id).toBe(next?.id)
   expect(h.snapshotJson(claimed)).toBe(frozen)
   expect(readTaskContext(db, claimed)).toMatchObject({ originText: 'origin', steer: 'new user steer',
-    memory: expect.arrayContaining([{ key: 'memory', content: 'initial' }]) })
+    memory: expect.arrayContaining([{ category: 'ongoing_fact', factKey: 'legacy_memory_000000', content: 'initial' }]) })
   h.finish(claimed, 'final answer')
   expect(h.archived()).toMatchObject([{ user_message_id: root.message.id, worker_turn_id: claimed.id }])
   expect(db.prepare('SELECT status FROM worker_handoffs ORDER BY settled_order').all()).toEqual([
@@ -206,12 +209,13 @@ it('upgrades v8 in place, preserves queued v1 and NULL snapshots and backfills s
       nullWorker = empty.worker
       db.prepare('UPDATE turn_inputs SET context = ? WHERE turn_id = ?').run(legacy, oldWorker.id)
       db.prepare('UPDATE turn_inputs SET context = NULL WHERE turn_id = ?').run(nullWorker.id)
+      removeMemoryItemsSchema(db)
       removeContextSchema(db)
       db.exec('PRAGMA user_version = 8')
     }
     for (let open = 0; open < 2; open++) {
       using db = openDatabase(path)
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 })
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
       expect(db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(oldWorker.id)).toEqual({ context: legacy })
       expect(readFrozenContext(db, oldWorker.id)).toMatchObject({ checkpoint: 'v1 checkpoint', maxSettledOrder: 0 })

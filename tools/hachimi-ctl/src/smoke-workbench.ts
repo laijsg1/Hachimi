@@ -21,7 +21,7 @@ const commandOutput = 'hachimi-gateway-command-ok'
 const attachmentText = '北京报价 8600 元'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKElEQVR4nO3NsQ0AAAzCMP5/un0CNkuZ41wybXsHAAAAAAAAAAAAxR4yw/wuPL6QkAAAAABJRU5ErkJggg==', 'base64')
 const versions = ['ORION-551 周三', 'ORION-551 周五'] as const
-const rule = (version: string) => 'Include this exact release line in the weekly report: ' + version
+const rule = (version: string) => '周报发布行：' + version
 
 export async function smokeWorkbench(directory: string, executable: string, deadline: AbortSignal, localAgyHome?: string, model?: string) {
   const workspace = join(directory, 'workspace')
@@ -93,26 +93,28 @@ export async function smokeWorkbench(directory: string, executable: string, dead
       return file
     }
 
-    async function saveRule(version: string) {
-      const memory = memoryStateSchema.parse(await json('/api/memory'))
-      const previous = memory.docs.find(({ key }) => key === 'user')
-      if (!previous) throw new Error('Missing USER.md')
-      const content = rule(version)
-      const saved = memoryStateSchema.parse(await json('/api/memory/user', {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content, expectedRevision: previous.revision }),
-      }))
-      const persisted = memoryStateSchema.parse(await json('/api/memory'))
-      if (saved.revision <= memory.revision || persisted.revision !== saved.revision
-        || persisted.docs.find(({ key }) => key === 'user')?.content !== content) throw new Error('Memory revision did not persist')
-      return saved.revision
-    }
-
-    async function makeReport(text: string, revision: number, attachmentIds: string[] = []) {
-      const { turn } = primaryMessageResponseSchema.parse(await json('/api/primary/messages', {
+    const readMemory = async () => memoryStateSchema.parse(await json('/api/memory?format=items'))
+    const post = async (text: string, attachmentIds: string[] = []) =>
+      primaryMessageResponseSchema.parse(await json('/api/primary/messages', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ localId: randomUUID(), text, attachmentIds }),
       }))
+
+    async function saveRule(version: string) {
+      const { revision } = await readMemory()
+      const content = rule(version)
+      await post('记住' + content)
+      for (;;) {
+        const memory = await readMemory()
+        if (memory.revision > revision && memory.items.some(({ factKey, content: text }) => factKey === '周报发布行' && text === content)) {
+          return memory.revision
+        }
+        await delay(250, undefined, { signal: deadline })
+      }
+    }
+
+    async function makeReport(text: string, revision: number, attachmentIds: string[] = []) {
+      const { turn } = await post(text, attachmentIds)
       if (!turn) throw new Error('Primary task was not admitted')
       for (;;) {
         const { tasks } = primaryTasksResponseSchema.parse(await json('/api/primary/tasks'))
@@ -147,7 +149,7 @@ export async function smokeWorkbench(directory: string, executable: string, dead
       'Hachimi Gateway smoke. Use run_command with BypassSandbox=false: printf "%s\\n" ' + commandOutput,
       'Use the hachimi MCP tool ' + toolName + ' to fetch ' + source,
       'Use write_file to save 周报.md in the current working directory. Include the command output, exact text from 报价 北京.txt,',
-      'the PNG color in English, the fetched title and URL, and the release line from USER.md.',
+      'the PNG color in English, the fetched title and URL, and the release line from the saved memory.',
       'If a tool fails, stop. Otherwise reply only with the report link in the path format given by the workbench.',
     ].join('\n'), await saveRule(versions[0]), [image.id, note.id])
     if (!webCompleted || ![commandOutput, attachmentText, fetchedTitle, source, versions[0]].every((value) => first.content.includes(value))

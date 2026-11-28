@@ -9,7 +9,8 @@ import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { bootstrapPrimary, readFrozenContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask, readTurnInput } from '../src/db/primary-tasks.ts'
 import { createSession, insertTimelineMessage, listMessages, listMessagesV2 } from '../src/db/sessions.ts'
-import { initializeMemory, initializePrimary } from '../src/db/workbench-state.ts'
+import { initializeMemory } from '../src/db/memory-items.ts'
+import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createAttachmentStore, maxPromptBytes } from '../src/services/attachments.ts'
 import { workerPrompt } from '../src/services/primary-context.ts'
 
@@ -126,7 +127,7 @@ it('attaches referenced upload images read-only, checks combined count and bytes
     const prompt = () => workerPrompt(db, directory, store, worker, input, true)
     const blocks = await prompt()
     const names = blocks.map((block) => block.type === 'text' ? block._meta?.['hachimi/context'] : block.type)
-    expect(names.slice(0, 4)).toEqual(['reports', 'memory/MEMORY.md', 'history', 'workers'])
+    expect(names.slice(0, 4)).toEqual(['reports', 'ongoing_fact:legacy_memory_000000', 'history', 'workers'])
     expect(blocks.filter(({ type }) => type === 'image')).toHaveLength(2)
     const untrusted = blocks.filter((block) => block.type === 'text' && ['history', 'workers', 'reply', 'attachment:note.txt']
       .includes(String(block._meta?.['hachimi/context'])))

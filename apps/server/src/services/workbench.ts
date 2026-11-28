@@ -1,4 +1,4 @@
-import type { MemoryKey, MemoryPatchRequest, PrimaryMessageRequest, SessionConfigPatch } from '@hachimi/protocol'
+import type { PrimaryMessageRequest, SessionConfigPatch } from '@hachimi/protocol'
 import { v2CapabilitiesSchema } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { readTransaction, transaction } from '../db/database.ts'
@@ -6,7 +6,8 @@ import { bootstrapPrimary } from '../db/primary-read.ts'
 import { listTasks } from '../db/primary-tasks.ts'
 import { listMessagesV2 } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
-import { readMemory, readSessionConfig, saveSessionConfig, updateMemory } from '../db/workbench-state.ts'
+import { readMemory } from '../db/memory-items.ts'
+import { readSessionConfig, saveSessionConfig } from '../db/workbench-state.ts'
 import type { AttachmentStore } from './attachments.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { createPrimaryOrchestrator } from './primary-orchestrator.ts'
@@ -45,12 +46,6 @@ export function createWorkbench(ctx: {
     },
     stop: primary.stop,
     memory() { return readTransaction(db, () => readMemory(db)) },
-    patchMemory(key: MemoryKey, patch: MemoryPatchRequest) {
-      const memory = updateMemory(db, key, patch, Date.now())
-      if (!memory) throw new WorkbenchError(409, '记忆已更新，请重新加载')
-      events.persistent({ type: 'memory.updated', memory })
-      return memory
-    },
     config: primary.config,
     patchConfig(patch: SessionConfigPatch) {
       const next = transaction(db, () => {

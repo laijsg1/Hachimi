@@ -4,7 +4,7 @@ import { idSchema, permissionRequestSchema, sessionSchema, timestampMsSchema, tu
 import type { Message, Turn } from './entities.ts'
 import { dotStateSchema } from './ws.ts'
 import type { WsFrame } from './ws.ts'
-import { isActiveTurn, memoryStateSchema, messageV2Schema, operationReceiptSchema, sessionConfigSchema, turnV2Schema } from './v2.ts'
+import { isActiveTurn, legacyMemoryStateSchema, memoryStateSchema, messageV2Schema, operationReceiptSchema, sessionConfigSchema, turnV2Schema } from './v2.ts'
 import type { MessageV2, TurnV2 } from './v2.ts'
 
 const persistent = { version: z.literal(2), kind: z.literal('persistent') }
@@ -18,7 +18,7 @@ export const wsPersistentFrameV2Schema = z.discriminatedUnion('type', [
   z.strictObject({ ...persistent, type: z.literal('permission.updated'), permission: permissionRequestSchema }),
   z.strictObject({ ...persistent, type: z.literal('scheduled_reminder'), runId: idSchema, message: messageV2Schema }),
   z.strictObject({ ...persistent, type: z.literal('task.updated'), task: turnV2Schema }),
-  z.strictObject({ ...persistent, type: z.literal('memory.updated'), memory: memoryStateSchema }),
+  z.strictObject({ ...persistent, type: z.literal('memory.updated'), memory: z.union([memoryStateSchema, legacyMemoryStateSchema]) }),
   z.strictObject({ ...persistent, type: z.literal('config.updated'), config: sessionConfigSchema }),
   z.strictObject({ ...persistent, type: z.literal('receipt.updated'), receipt: operationReceiptSchema }),
   z.strictObject({ ...persistent, type: z.literal('reminder.updated') }),

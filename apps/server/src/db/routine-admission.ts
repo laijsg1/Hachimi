@@ -5,7 +5,7 @@ import { transaction } from './database.ts'
 import { insertTask, storeTurnInput } from './primary-tasks.ts'
 import { advanceRoutine, findRoutine, routineRunFrom } from './routines.ts'
 import { insertTimelineMessage } from './sessions.ts'
-import { memoryRevision } from './workbench-state.ts'
+import { memoryRevision } from './memory-items.ts'
 
 type Trigger = { kind: 'scheduled'; slot: number; next: (routine: Routine) => number } | { kind: 'manual'; key: string }
 

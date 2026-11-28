@@ -1,74 +1,52 @@
 import { writeFile } from 'node:fs/promises'
 import { expect } from '@playwright/test'
-import { memoryStateSchema, wsFrameV2Schema } from '@hachimi/protocol'
+import { sendChat } from './fixtures/broker-chat.ts'
 import { expectPairingOnly, navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
-test('记忆支持实时更新，以及保留草稿的 409 恢复', async ({ page, context, gateway }, info) => {
-  let holdMemory = false
-  await page.routeWebSocket('**/ws?*', (socket) => {
-    const server = socket.connectToServer()
-    server.onMessage((message) => {
-      if (holdMemory && typeof message === 'string') {
-        const frame = wsFrameV2Schema.safeParse(JSON.parse(message))
-        if (frame.data?.type === 'memory.updated') return
-      }
-      socket.send(message)
-    })
-  })
+test('记忆面板只读，分类和内容随对话实时更新', async ({ page, context, gateway }, info) => {
   await openDot(page, gateway)
   await navigate(page, '记忆')
   const dialog = page.getByRole('dialog', { name: '记忆', exact: true })
-  const soul = dialog.getByRole('textbox', { name: 'SOUL.md 内容' })
-  const save = dialog.getByRole('button', { name: '保存记忆' })
-  await expect(dialog.locator('[data-pixel="reading"]')).toBeVisible()
-  await expect(soul).toBeVisible()
-  await expect.poll(() => soul.evaluate((editor) => editor.getBoundingClientRect().height)).toBeGreaterThanOrEqual(320)
-  await soul.fill('记住资料出处。')
-  await save.click()
-  await expect(save).toBeDisabled()
-  await expect(dialog.getByRole('status')).toHaveText('已保存')
+  await expect(dialog.getByRole('textbox')).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: '保存记忆' })).toHaveCount(0)
+  await expect(dialog).not.toContainText(/\.md/u)
+  await expect(dialog.getByText('通过对话让 Hachimi 记住或忘掉内容')).toBeVisible()
+  for (const name of ['全部', '回应风格', '个人偏好', '背景与事项']) {
+    await expect(dialog.getByRole('button', { name, exact: true })).toBeVisible()
+  }
+  await expect(dialog.getByRole('status')).toHaveText('暂无记忆')
+  await page.screenshot({ path: info.outputPath('memory-empty.png') })
+  await page.route('**/api/memory?*', (route) => route.abort())
 
   const peer = await context.newPage()
   await peer.goto('/')
   await waitForConnected(peer)
-  await navigate(peer, '记忆')
-  const peerSoul = peer.getByRole('textbox', { name: 'SOUL.md 内容' })
-  await expect(peerSoul).toHaveValue('记住资料出处。')
-  await peerSoul.fill('核对来源和发布日期。')
-  await peer.getByRole('button', { name: '保存记忆' }).click()
-  await expect(soul).toHaveValue('核对来源和发布日期。')
+  await sendChat(peer, '记住项目：青禾')
+  await expect(dialog.getByText('项目：青禾', { exact: true })).toBeVisible()
+  await sendChat(peer, '以后请先给结论')
+  await expect(dialog.getByText('先给结论', { exact: true })).toBeVisible()
+  await sendChat(peer, '我偏好乌龙茶')
+  await expect(dialog.getByText('乌龙茶', { exact: true })).toBeVisible()
+  await page.screenshot({ path: info.outputPath('memory-remembered.png') })
 
-  holdMemory = true
-  await soul.fill('本地草稿保留到手动重载。')
-  const memory = memoryStateSchema.parse(await (await gateway.request('memory')).json())
-  const revision = memory.docs.find(({ key }) => key === 'soul')?.revision
-  const changed = await gateway.request('memory/soul', {
-    method: 'PATCH', body: { expectedRevision: revision, content: '外部更新后的记忆。' },
-  })
-  expect(changed.ok).toBe(true)
-  const conflict = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/memory/soul'
-    && response.request().method() === 'PATCH')
-  await save.click()
-  expect((await conflict).status()).toBe(409)
-  await expect(dialog.getByRole('alert')).toContainText('这个文件已在其他位置更新')
-  await expect(soul).toHaveValue('本地草稿保留到手动重载。')
-  await page.screenshot({ path: info.outputPath('memory-conflict.png') })
-  await dialog.getByRole('button', { name: '重新加载' }).click()
-  await expect(soul).toHaveValue('外部更新后的记忆。')
-  await soul.fill('合并后的记忆。')
-  await save.click()
-  await expect(save).toBeDisabled()
-  await expect(dialog.getByRole('status')).toHaveText('已保存')
-  await page.screenshot({ path: info.outputPath('memory-saved.png') })
-  await dialog.getByRole('button', { name: 'USER.md', exact: true }).click()
-  await expect(dialog.getByRole('textbox', { name: 'USER.md 内容' })).toBeEditable()
-  await dialog.getByRole('button', { name: 'MEMORY.md', exact: true }).click()
-  await expect(dialog.getByRole('textbox', { name: 'MEMORY.md 内容' })).toBeEditable()
-  holdMemory = false
+  await dialog.getByRole('button', { name: '回应风格' }).click()
+  await expect(dialog.getByText('先给结论', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('项目：青禾', { exact: true })).toHaveCount(0)
+  await dialog.getByRole('button', { name: '个人偏好' }).click()
+  await expect(dialog.getByText('乌龙茶', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: '背景与事项' }).click()
+  await expect(dialog.getByText('项目：青禾', { exact: true })).toBeVisible()
+  await sendChat(peer, '忘掉项目')
+  await expect(dialog.getByRole('status')).toHaveText('暂无记忆')
+  await page.screenshot({ path: info.outputPath('memory-forgotten.png') })
+
+  await page.unroute('**/api/memory?*')
   await page.reload()
   await waitForConnected(page)
   await navigate(page, '记忆')
-  await expect(soul).toHaveValue('合并后的记忆。')
+  await expect(dialog.getByText('先给结论', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('项目：青禾', { exact: true })).toHaveCount(0)
+  await peer.close()
 })
 
 test('浅色、深色和跟随系统生效、持久化并达到文本对比度', async ({ page, gateway }, info) => {

@@ -132,7 +132,8 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
     await gateway.pairing.revoke(principal, pathPart(device[1]))
     return sendJson(response, 204)
   }
-  if (request.headers.expect === '100-continue' && !(method === 'POST' && pathname === '/api/attachments')) response.writeContinue()
+  const deferredBody = (method === 'POST' && pathname === '/api/attachments') || (method === 'PATCH' && pathname.startsWith('/api/memory/'))
+  if (request.headers.expect === '100-continue' && !deferredBody) response.writeContinue()
 
   if (pathname.startsWith('/api/apps/')) return appsRoute(request, response, url, gateway.apps)
   if (pathname.startsWith('/api/vault/')) return vaultRoute(request, response, gateway, pathname)

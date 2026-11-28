@@ -43,10 +43,14 @@ export const memoryKeySchema = z.enum(['soul', 'user', 'memory'])
 export const memoryDocSchema = z.strictObject({
   key: memoryKeySchema, content: z.string(), revision: z.int().positive(), updatedAtMs: timestampMsSchema,
 })
-export const memoryStateSchema = z.strictObject({ revision: z.int().positive(), docs: z.array(memoryDocSchema) })
-export const memoryPatchRequestSchema = z.strictObject({
-  content: z.string().max(32768), expectedRevision: z.int().positive(),
+export const memoryCategorySchema = z.enum(['response_style', 'user_profile', 'preference', 'ongoing_fact'])
+export const memoryItemSchema = z.strictObject({
+  id: idSchema, category: memoryCategorySchema, factKey: idSchema,
+  content: z.string().min(1).refine((text) => Array.from(text).length <= 500),
+  createdAtMs: timestampMsSchema, updatedAtMs: timestampMsSchema,
 })
+export const legacyMemoryStateSchema = z.strictObject({ revision: z.int().positive(), docs: z.array(memoryDocSchema) })
+export const memoryStateSchema = legacyMemoryStateSchema.extend({ items: z.array(memoryItemSchema) })
 
 export const uploadedAttachmentSchema = attachmentSchema.extend({
   origin: z.enum(['upload', 'report']),
@@ -97,6 +101,8 @@ export type TurnStatusV2 = z.infer<typeof turnStatusV2Schema>
 export type MessageV2 = z.infer<typeof messageV2Schema>
 export type MemoryKey = z.infer<typeof memoryKeySchema>
 export type MemoryDoc = z.infer<typeof memoryDocSchema>
+export type MemoryCategory = z.infer<typeof memoryCategorySchema>
+export type MemoryItem = z.infer<typeof memoryItemSchema>
 export type MemoryState = z.infer<typeof memoryStateSchema>
 export type UploadedAttachment = z.infer<typeof uploadedAttachmentSchema>
 export type SessionConfig = z.infer<typeof sessionConfigSchema>
@@ -108,7 +114,6 @@ export type OperationReceipt = z.infer<typeof operationReceiptSchema>
 export function isActiveTurn(status: TurnStatusV2) {
   return status === 'queued' || status === 'running' || status === 'cancelling'
 }
-export type MemoryPatchRequest = z.infer<typeof memoryPatchRequestSchema>
 export type TurnSource = z.infer<typeof turnSourceSchema>
 
 export const primaryMessageResponseSchema = z.strictObject({ message: messageV2Schema, turn: turnV2Schema.nullable() })

@@ -183,7 +183,13 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
         metadataRevision++
         if (session) updatePermission(frame.permission)
         break
-      case 'memory.updated': updateMemory(frame.memory); return
+      case 'memory.updated':
+        if ('items' in frame.memory) updateMemory(frame.memory)
+        else if (frame.memory.revision > memoryRevision) {
+          memoryRevision = frame.memory.revision
+          publish()
+        }
+        return
       case 'config.updated':
         metadataRevision++
         configRevision++

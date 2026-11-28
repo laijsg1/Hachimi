@@ -1,4 +1,4 @@
-import { removeContextSchema, removeRoutineSchema } from './support/schema.ts'
+import { removeContextSchema, removeMemoryItemsSchema, removeRoutineSchema } from './support/schema.ts'
 import { readFile, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -12,7 +12,9 @@ import { recordOperation } from '../src/db/steering.ts'
 import { createSession, getSession, listMessages } from '../src/db/sessions.ts'
 import { beginTurnWithUserMessage } from '../src/db/turns.ts'
 import { createPermissionWithOutbox, getPermission } from '../src/db/permissions.ts'
-import { initializeMemory, initializePrimary, updateMemory } from '../src/db/workbench-state.ts'
+import { initializeMemory } from '../src/db/memory-items.ts'
+import { drainMemory } from './support/memory.ts'
+import { initializePrimary } from '../src/db/workbench-state.ts'
 
 async function withDatabase(run: (path: string) => Promise<void>) {
   const directory = await mkdtemp(join(tmpdir(), 'hachimi-workbench-db-'))
@@ -25,6 +27,7 @@ it.each([1, 2])('upgrades schema v%s without losing circular turn references, cr
     {
       using db = openDatabase(path)
       db.exec('PRAGMA foreign_keys=OFF')
+      removeMemoryItemsSchema(db)
       removeContextSchema(db)
       for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all()) {
         if (typeof name === 'string' && /^[a-z_]+$/u.test(name)) db.exec('DROP TABLE IF EXISTS ' + name)
@@ -45,7 +48,7 @@ it.each([1, 2])('upgrades schema v%s without losing circular turn references, cr
       `)
     }
     using db = openDatabase(path)
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(9)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(10)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     expect(initializePrimary(db, 40)).toBe('active')
     expect(db.prepare('SELECT session_id FROM cron_jobs WHERE id = ?').get('old-job')?.session_id).toBe('active')
@@ -67,10 +70,10 @@ it('holds one bootstrap snapshot through a WAL commit between the first session 
   spy.mockImplementation((sql) => {
     if (sql.startsWith('SELECT * FROM messages WHERE session_id')) {
       spy.mockRestore()
-      admitPrimaryMessage(writer, session, { localId: 'new', text: 'write during read' }, {
+      admitPrimaryMessage(writer, session, { localId: 'new', text: '以后请简洁回答' }, {
         now: 10, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 12 * 1024 ** 2,
       })
-      updateMemory(writer, 'soul', { expectedRevision: 1, content: 'updated' }, 10)
+      drainMemory(writer, 10)
     }
     return prepare(sql)
   })
@@ -118,11 +121,11 @@ it('restores only the latest 20 unknown receipts for the primary session after r
 it('loads frozen memory, parent input, a bounded checkpoint and only earlier committed messages', () => {
   using db = openDatabase(':memory:')
   const session = initializePrimary(db, 1)
-  initializeMemory(db, { soul: 'before' }, 1)
-  const send = (localId: string, now: number) => admitPrimaryMessage(db, session, { localId, text: localId }, {
+  const send = (localId: string, now: number, text = localId) => admitPrimaryMessage(db, session, { localId, text }, {
     now, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 12 * 1024 ** 2,
   })
-  send('older', 2)
+  send('older', 2, '以后请只输出青禾')
+  drainMemory(db, 2)
   const older = claimTask(db, session, 'worker', 'epoch', 2)
   if (!older) throw new Error('worker expected')
   completeTask(db, older, 'completed', 3, null, { text: 'committed result', attachments: [] })
@@ -130,13 +133,18 @@ it('loads frozen memory, parent input, a bounded checkpoint and only earlier com
   const newer = claimTask(db, session, 'worker', 'epoch', 4)
   if (!newer) throw new Error('worker expected')
   db.prepare('INSERT INTO context_checkpoints VALUES (?, ?, ?, ?)').run(session, 2, 'checkpoint', 4)
-  send('target', 4)
-  const target = claimTask(db, session, 'worker', 'epoch', 4)
-  if (!target) throw new Error('worker expected')
-  completeTask(db, newer, 'completed', 4, null, { text: 'late sibling result', attachments: [] })
-  updateMemory(db, 'soul', { expectedRevision: 1, content: 'after' }, 5)
-  const context = readTaskContext(db, target)
-  expect(context).toMatchObject({ checkpoint: 'checkpoint', parentInput: 'target', memory: expect.arrayContaining([{ key: 'soul', content: 'before' }]) })
+  const q = send('Q', 4)
+  send('updated', 5, '以后回复只输出白露')
+  drainMemory(db, 5)
+  const n = send('N', 6)
+  if (q.result !== 'created' || n.result !== 'created' || !q.worker || !n.worker) throw new Error('workers expected')
+  expect(q.worker).toMatchObject({ executionStatus: 'queued', memoryRevision: 2 })
+  expect(n.worker).toMatchObject({ executionStatus: 'queued', memoryRevision: 3 })
+  completeTask(db, newer, 'completed', 6, null, { text: 'late sibling result', attachments: [] })
+  const context = readTaskContext(db, q.worker)
+  expect(context).toMatchObject({ checkpoint: 'checkpoint', parentInput: 'Q',
+    memory: [{ category: 'response_style', factKey: 'reply', content: '只输出青禾' }] })
+  expect(readTaskContext(db, n.worker).memory).toEqual([{ category: 'response_style', factKey: 'reply', content: '只输出白露' }])
   const texts = context.history.map(({ text }) => text)
   expect(texts).toContain('committed result')
   expect(texts).not.toContain('late sibling result')
@@ -171,12 +179,13 @@ it('adds broker storage to a v3 database without modifying existing turns or app
       id: oldPermissionId, turnId: turn.id, toolCallId: 'v3-tool', sessionId: session.id, runEpoch: turn.runEpoch,
       action: 'read', targetSummary: null, options: [], status: 'pending', createdAtMs: 12, expiresAtMs: 99,
     })
+    removeMemoryItemsSchema(db)
     removeContextSchema(db)
     removeRoutineSchema(db)
     db.exec('DROP INDEX push_tokens_device; ALTER TABLE push_tokens DROP COLUMN device_id; DROP TABLE pairing_codes; DROP TABLE device_tokens; DROP TABLE vault_operation_templates; DROP TABLE vault_entries; DROP TABLE oauth_transactions; DROP TABLE app_connectors; DROP TABLE broker_approvals; DROP TABLE broker_accounts; DROP TABLE vault_state; PRAGMA user_version = 3')
   }
   using db = openDatabase(path)
-  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(9)
+  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(10)
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   expect(db.prepare('SELECT epoch FROM vault_state').get()?.epoch).toBe(1)
   expect(getPermission(db, oldPermissionId)?.status).toBe('pending')
