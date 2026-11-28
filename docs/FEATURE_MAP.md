@@ -174,13 +174,13 @@ VPS 的 Gateway 和 ACP 执行器使用同一组宿主路径。自定义根同�
 | 热 Router 对话和任务控制 | 按平台签收后查看 `GET /api/v2/capabilities`，发送对话或引用在途任务并停止 | 同一进程每轮创建独立 ACP 会话。协调优先协商 Neon 和 medium，零工具意图核验优先协商 Hydrogen 和 low。达到 32 轮、空闲 15 分钟或遇协议违规及取消超时会轮换。进程存活期间预留 256 MiB，Worker 满槽且桌面接管时仍可停止目标任务 | [会话、熔断和预算](../apps/server/tests/router-acp-executor.test.ts)、[协调与停止场景](../tools/hachimi-ctl/tests/smoke-real-agy.test.ts) |
 | Mac 和 VPS 隔离 | 对目标主机运行 `router_isolation`，成功后显式开启并配置该主机指纹。在账号页登出可撤销 Router | Mac 由 Seatbelt 锁定文件与协调端口。VPS 独立系统账号、AppArmor 和 nftables 守住文件与网络边界。登出结束热进程并删除凭据副本。签收缺失或发生漂移时关闭模型协调，保留确定性派发和显式工作台控制 | [分平台签收步骤](./ACCEPTANCE_GUIDE.md#slice-5-router-实机签收)、[宿主边界与部署检查](../tools/hachimi-ctl/tests/router-isolation.test.ts) |
 
-## Slice 6 数据源感知与关注雷达（数据库 v13）
+## Slice 6 数据源感知与关注雷达（数据库 v15）
 
 | 用户入口 | 驱动步骤 | 验收结果 |
 | --- | --- | --- |
-| 应用 → Composio → Gmail、Slack 或 Google Drive | 连接后打开「自动化」，查看只读范围、检查频率和运行时段，再批准感知 | 未授权时没有内容读取。授权范围绑定账号和已登记工具版本，暂停与撤销立即使旧任务失效 |
-| 自动化 → 关注雷达 | 查看待批项目完整公开查询，点击批准；可随时取消追踪 | 首次发现的新实体保持私有，批准后只发送所预览的确定性查询，首查建立基准，无变化保持静默 |
-| 主对话 | 公共资料出现与原问题相关的新证据时查看逐项对照，可引用继续追问 | 主时间线、去重指纹与 APNs 入队同事务提交，锁屏仅显示固定文案 |
+| 应用 → Composio → Gmail、Slack 或 Google Drive | 连接后打开「自动化」，查看只读范围、检查频率和运行时段，再批准感知 | 未授权时没有内容读取。授权范围绑定账号和已登记工具版本。Hydrogen 滤噪后由 Neon 结合已授权内容和活跃记忆提炼关注课题。暂停与撤销立即使旧任务失效 |
+| 自动化 → 关注雷达 | 查看关注项目及可公开查询，可随时取消追踪。旧待批项目仍可按原值批准 | 命中公开课题目录并通过脱敏的常规查询自动巡查。目录外候选静默丢弃。首查建立基准，无变化保持静默 |
+| 主对话 | 查看 Neon 撰写的新进展，可引用继续追问 | 独立零工具会话对照新旧公开快照与私有关注锚点。只有新增事实、实质进展、值得打扰三项成立且证据可核对时，才原子提交主时间线、去重记录和 APNs 入队。锁屏仅显示固定文案 |
 | 运维配置 | 可设置 `HACHIMI_AMBIENT_ACTIVE_HOURS`（默认本地 08:00–22:00）和 `HACHIMI_AMBIENT_TIME_ZONE` | 调度为交互让路，5 小时配额低于 25% 时按四倍间隔检查 |
 
-验收入口为 `apps/server/tests/ambient.test.ts`、`apps/server/tests/exfil-canary.test.ts`、`tools/hachimi-ctl/tests/apps-connectors.test.ts` 与 `apps/web/tests/ambient-automation.spec.ts`。论文场景使用模拟 Gmail、arXiv 与 APNs 服务，验证真实 TLS 请求、SQLite/WAL、ACP、WS、报告、备份与 stderr。
+验收入口为 `apps/server/tests/ambient.test.ts`、`apps/server/tests/exfil-canary.test.ts`、`tools/hachimi-ctl/tests/apps-connectors.test.ts` 与 `apps/web/tests/ambient-automation.spec.ts`。后端场景使用模拟 Gmail、MediaWiki 与 APNs 服务，验证真实 TLS 搜索和读取、撤权、SQLite/WAL、ACP、WS、报告、备份与 stderr。

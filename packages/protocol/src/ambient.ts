@@ -9,15 +9,15 @@ export const ambientSourceGrantSchema = z.strictObject({
   intervalMs: z.int().min(900_000), enabled: z.boolean(), lastSyncAtMs: timestampMsSchema.nullable(),
   lastStatus: ambientGrantStatusSchema, canRestrict: z.boolean(),
 })
-export const ambientEntityKindSchema = z.enum(['arxiv_paper', 'github_repo', 'public_release', 'approved_topic'])
-export const ambientQueryTemplateSchema = z.enum(['arxiv_latest', 'github_latest_release', 'arxiv_topic_latest'])
+export const ambientEntityKindSchema = z.enum(['arxiv_paper', 'github_repo', 'public_release', 'approved_topic', 'topic', 'paper', 'repo', 'release', 'discussion'])
+export const ambientQueryTemplateSchema = z.enum(['arxiv_latest', 'github_latest_release', 'arxiv_topic_latest', 'public_search'])
 export const watchKindSchema = z.enum(['unanswered_question', 'pending_commitment', 'pain_point_watch', 'event_prep'])
 export const watchStatusSchema = z.enum(['watching', 'notified', 'resolved', 'dismissed'])
 export const ambientApprovalStatusSchema = z.enum(['pending_approval', 'approved'])
 export const watchItemSchema = z.strictObject({
   id: idSchema, sourceGrantId: idSchema, kind: watchKindSchema, title: z.string(),
   entityKind: ambientEntityKindSchema, entityId: z.string(), queryTemplate: ambientQueryTemplateSchema,
-  resolvedPublicQuery: z.string(), approvalStatus: ambientApprovalStatusSchema, status: watchStatusSchema,
+  resolvedPublicQuery: z.string(), publicSearchQuery: z.string().min(1).max(200).optional(), approvalStatus: ambientApprovalStatusSchema, status: watchStatusSchema,
   nextCheckAtMs: timestampMsSchema, lastCheckedAtMs: timestampMsSchema.nullable(), expiresAtMs: timestampMsSchema,
 })
 export const ambientResponseSchema = z.strictObject({

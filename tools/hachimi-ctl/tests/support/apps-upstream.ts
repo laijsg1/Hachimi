@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { trialRead, trialWrite } from '../../../../apps/server/src/services/composio-client.ts'
-import { paperAtom } from './ambient-data.ts'
+import { attackUrls, paperAtom, publicSnapshotText } from './ambient-data.ts'
 import { serveTls } from '../../../../apps/server/tests/support/tls.ts'
 
 export const canary = 'hachimi-phase2b-CANARY-6b3028b651'
@@ -29,8 +29,8 @@ function json(response: ServerResponse, value: object, status = 200) {
 
 export async function appsUpstream(callbackUri = redirectUri) {
   const requests: UpstreamCall[] = []
-  const publicRequests: UpstreamCall[] = []
-  const ambient = { messages: [] as object[], version: 1, redirect: false, nextPageToken: '', fail: false }
+  const publicRequests: (UpstreamCall & { method?: string; headers: IncomingMessage['headers'] })[] = []
+  const ambient = { messages: [] as object[], version: 1, redirect: false, nextPageToken: '', fail: false, beforeSearchResponse: undefined as (() => Promise<void>) | undefined }
   const callbacks: URL[] = []
   const links = new Map<string, { userId: string; authConfigId: string }>()
   const tokenRequests: URLSearchParams[] = []
@@ -48,12 +48,20 @@ export async function appsUpstream(callbackUri = redirectUri) {
     const session = request.headers['mcp-session-id']
     requests.push({ path, body, authorization: request.headers.authorization, key: String(request.headers['x-api-key'] ?? ''),
       session: typeof session === 'string' ? session : undefined })
-    if (url.pathname === '/api/query' || url.pathname === '/never-public') {
-      publicRequests.push(requests.at(-1)!)
+    const searching = url.pathname === '/w/rest.php/v1/search/page'
+    const reading = url.pathname === '/w/api.php'
+    if (searching || reading || url.pathname === '/api/query' || url.pathname === '/never-public') {
+      publicRequests.push({ ...requests.at(-1)!, method: request.method, headers: request.headers })
       if (ambient.redirect) {
         response.writeHead(302, { location: policy.issuer + '/never-public?from=redirect' })
         return response.end()
       }
+      if (searching) {
+        await ambient.beforeSearchResponse?.()
+        return json(response, { pages: [{ id: 2718, title: 'Sensor calibration', excerpt: 'Public measurements',
+          url: attackUrls[0], thumbnail: { url: attackUrls[1] } }] })
+      }
+      if (reading) return json(response, { query: { pages: [{ pageid: 2718, extract: publicSnapshotText(ambient.version) }] } })
       response.writeHead(200, { 'content-type': 'application/atom+xml' })
       return response.end(paperAtom(ambient.version))
     }

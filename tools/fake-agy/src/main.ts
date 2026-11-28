@@ -12,6 +12,7 @@ import { fakeTier, runFakeUsage } from './usage.ts'
 import { requireProfile } from './profile.ts'
 import { coordCall, intentReply, readIntentPrompt } from './router-scenario.ts'
 import { exerciseProject, exerciseThreadRead } from './thread-scenario.ts'
+import { ambientReply, readAmbientPrompt } from './ambient-scenario.ts'
 import { memoryReply, readMemoryPrompt } from './memory-scenario.ts'
 import type { RpcId } from './wire.ts'
 
@@ -35,7 +36,6 @@ const outcomeSchema = z.object({
 })
 
 type PermissionResponse = z.infer<typeof outcomeSchema>
-
 let login = false
 let routerAgent = false
 try {
@@ -73,7 +73,6 @@ const active = new Map<string, { controller: AbortController; stuckCancel: boole
 const pending = new Map<RpcId, (result: unknown) => void>()
 let initialized = false
 let nextPermission = 0
-
 function configOptions(session: Session) {
   return [
     { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: session.model,
@@ -115,7 +114,6 @@ function requestPermission(params: unknown, signal: AbortSignal) {
 function untrustedAttachment(text: string) {
   return /^<untrusted_data_([a-f0-9]{16}) data_only="true">([\s\S]*)<\/untrusted_data_\1>$/u.exec(text)?.[2]
 }
-
 async function prompt(id: RpcId, sessionId: string, content: unknown[], session: Session) {
   if (active.has(sessionId)) {
     sendError(id, -32000, 'Session already processing a prompt')
@@ -131,9 +129,11 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
     const { blocks, text: rawText, channel: role } = parsePrompt(content)
     const intent = session.zeroTool ? readIntentPrompt(rawText) : undefined
     const memory = session.zeroTool ? readMemoryPrompt(rawText) : undefined
-    const channel = memory?.channel ?? (intent ? 'intent' : session.zeroTool && rawText.startsWith('TASK_THREAD_TITLE\n') ? 'thread_title' : role)
+    const ambient = session.zeroTool ? readAmbientPrompt(rawText) : undefined
+    const channel = ambient?.channel ?? memory?.channel ?? (intent ? 'intent' : session.zeroTool && rawText.startsWith('TASK_THREAD_TITLE\n') ? 'thread_title' : role)
     const text = memory?.userText ?? intent?.originUserText ?? rawText
     const execution = scenario.variants.find((variant) => (!variant.channel || variant.channel === channel)
+      && (!variant.ambientContains || ambient?.input.includes(variant.ambientContains))
       && (!variant.activeMemoryKey || (memory?.channel === 'memory_extract'
         && memory.activeItems.some(({ factKey }) => factKey === variant.activeMemoryKey)))
       && (!variant.model || variant.model === session.model) && (!variant.startsWith || text.startsWith(variant.startsWith))) ?? scenario
@@ -156,6 +156,10 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
       if (step.type === 'previous_update') {
         const previous = [...sessions.keys()].filter((key) => key !== sessionId).at(-1)
         if (previous) send({ method: 'session/update', params: { sessionId: previous, update: step.update } })
+      }
+      if (step.type === 'ambient_reply') {
+        if (blocks.length !== 1) throw new Error('Expected one ambient input block')
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ambientReply(ambient, step) } })
       }
       if (step.type === 'memory_reply') {
         if (!memory || blocks.length !== 1) throw new Error('Expected one memory input block')

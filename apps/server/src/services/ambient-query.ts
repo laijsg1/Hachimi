@@ -1,12 +1,16 @@
 import type { WatchItem } from '@hachimi/protocol'
+import { z } from 'zod'
+import { canonicalPublicTopic } from './ambient-public-topics.ts'
 
-type Entity = Pick<WatchItem, 'entityKind' | 'entityId' | 'queryTemplate'>
+type Entity = Pick<WatchItem, 'entityKind' | 'entityId' | 'queryTemplate' | 'publicSearchQuery'>
+export const publicEntityKind = z.enum(['topic', 'paper', 'repo', 'release', 'discussion'])
+export const publicSearchEndpoint = 'https://en.wikipedia.org/w/rest.php/v1/search/page'
+export const publicReadEndpoint = 'https://en.wikipedia.org/w/api.php'
 export type PublicQuery = Entity & Pick<WatchItem, 'resolvedPublicQuery'>
 
 const arxiv = /^\d{4}\.\d{4,5}(?:v[1-9]\d{0,5})?$/u
 const github = /^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100}$/iu
 const topics = new Map([['cs-ai', 'cat:cs.AI'], ['cs-lg', 'cat:cs.LG']])
-const preapproved = new Set(['github_repo:nodejs/node', 'github_repo:microsoft/typescript'])
 
 function repository(id: string) {
   if (!github.test(id) || ['.', '..'].includes(id.split('/')[1]!)) return
@@ -14,7 +18,12 @@ function repository(id: string) {
 }
 
 export function resolvePublicQuery(entity: Entity): PublicQuery | undefined {
-  const { entityKind, entityId, queryTemplate } = entity
+  const { entityKind, entityId, queryTemplate, publicSearchQuery } = entity
+  if (queryTemplate === 'public_search') {
+    const kind = publicEntityKind.safeParse(entityKind)
+    if (kind.success && publicSearchQuery === entityId) return planPublicSearch(kind.data, publicSearchQuery)
+  }
+  if (publicSearchQuery !== undefined) return
   if (entityKind === 'arxiv_paper' && queryTemplate === 'arxiv_latest' && arxiv.test(entityId)) {
     const id = entityId.replace(/v\d+$/u, '')
     return { ...entity, entityId: id, resolvedPublicQuery: 'https://export.arxiv.org/api/query?' + new URLSearchParams({ id_list: id }) }
@@ -31,15 +40,8 @@ export function resolvePublicQuery(entity: Entity): PublicQuery | undefined {
   }
 }
 
-export function registeredPublicQuery({ entityKind, entityId }: PublicQuery) {
-  return preapproved.has(entityKind + ':' + entityId)
-}
-
-export function findPublicQuery(text: string) {
-  const paper = /(?:\barXiv:\s*|\bhttps:\/\/arxiv\.org\/abs\/)(\d{4}\.\d{4,5}(?:v[1-9]\d{0,5})?)(?![\w.])/iu.exec(text)?.[1]
-  if (paper) return resolvePublicQuery({ entityKind: 'arxiv_paper', entityId: paper, queryTemplate: 'arxiv_latest' })
-  const repo = /(?:\bgithub:\s*|\bhttps:\/\/github\.com\/)([a-z\d-]+\/[a-z\d_.-]+)(?=$|[\s<>),!?])/iu.exec(text)?.[1]
-  if (repo) return resolvePublicQuery({ entityKind: 'github_repo', entityId: repo, queryTemplate: 'github_latest_release' })
-  const topic = /\barxiv-topic:\s*(cs-ai|cs-lg)\b/iu.exec(text)?.[1]
-  if (topic) return resolvePublicQuery({ entityKind: 'approved_topic', entityId: topic.toLowerCase(), queryTemplate: 'arxiv_topic_latest' })
+export function planPublicSearch(entityKind: z.infer<typeof publicEntityKind>, candidate: string): PublicQuery | undefined {
+  const topic = canonicalPublicTopic(candidate)
+  if (topic) return { entityKind, entityId: topic, publicSearchQuery: topic, queryTemplate: 'public_search',
+    resolvedPublicQuery: publicSearchEndpoint + '?' + new URLSearchParams({ q: topic, limit: '1' }) }
 }

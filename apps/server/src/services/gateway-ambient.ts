@@ -1,12 +1,15 @@
 import type { AgyUsageResponse } from '@hachimi/protocol'
 import { ambientNoticeGrant } from '../db/ambient-watch.ts'
 import type { AmbientDatabase } from '../db/ambient.ts'
+import { activeMemoryItems } from '../db/memory-items.ts'
 import { getSession } from '../db/sessions.ts'
 import { createAmbientScheduler } from '../proactive/ambient-scheduler.ts'
 import { duringActiveHours } from '../proactive/heartbeat-policy.ts'
 import type { ActiveHours } from '../proactive/heartbeat-policy.ts'
 import type { OutboundHttp } from '../security/outbound-http.ts'
 import type { VaultStore } from '../security/vault-store.ts'
+import { compareAmbient } from './ambient-comparison.ts'
+import type { AmbientInference } from './ambient-inference.ts'
 import { ambientConnectorPort } from './ambient-composio.ts'
 import { IngestWorker } from './ambient-ingest.ts'
 import { ambientOnboarding } from './ambient-onboarding.ts'
@@ -30,7 +33,7 @@ export function ambientHoursFromEnvironment(env: NodeJS.ProcessEnv): ActiveHours
 type Context = {
   db: AmbientDatabase; events: GatewayEvents; outbound: OutboundHttp; vault: VaultStore; sessionId: string
   composio: ReturnType<typeof createApps>['composio']; signal: AbortSignal; wake: () => void
-  quota: () => Promise<AgyUsageResponse | undefined>; options?: GatewayAmbientOptions
+  quota: () => Promise<AgyUsageResponse | undefined>; options?: GatewayAmbientOptions; channel?: AmbientInference; credentials: readonly string[]
 }
 
 function hoursLabel({ startMinute, endMinute, timeZone }: ActiveHours) {
@@ -45,13 +48,24 @@ export function gatewayAmbient(ctx: Context) {
     startMinute: 480, endMinute: 1320, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   }
   const audit = (reason: string) => process.stderr.write('ambient:' + reason + '\n')
-  const connector = ambientConnectorPort(vault, composio.ambientAccounts, () => audit('read_denied'))
+  const scrub = <T>(use: (redact: (text: string) => string) => T) =>
+    withRedactor(vault, use, { allowUnconfigured: true, credentials: ctx.credentials })
+  const connector = ambientConnectorPort(vault, composio.ambientAccounts, () => audit('read_denied'), ctx.credentials)
   const changed = () => events.persistent({ type: 'ambient.updated' })
   const onboarding = ambientOnboarding(db, composio.ambientAccounts, connector.match, now, hoursLabel(activeHours), changed)
   const scheduler = createAmbientScheduler({
     db, sessionId, now, activeHours, pollEveryMs: ctx.options?.pollEveryMs, signal: ctx.signal, quota: ctx.quota, live: (grant) => Boolean(connector.match(grant)),
-    ingest: new IngestWorker(connector.read), patrol: new PatrolWorker(publicLookup(outbound)), changed, audit,
-    cleanPublic: (snapshot) => withRedactor(vault, (redact) => ({ version: redact(snapshot.version), text: redact(snapshot.text) })),
+    ingest: ctx.channel && new IngestWorker(connector.read, { channel: ctx.channel, memory: () => activeMemoryItems(db), scrub }),
+    patrol: new PatrolWorker(publicLookup(outbound)), changed, audit,
+    allowPublic: ({ resolvedPublicQuery, publicSearchQuery, entityId }) => scrub((redact) =>
+      [resolvedPublicQuery, publicSearchQuery ?? entityId].every((text) => redact(text) === text)),
+    compare: (anchor, previous, snapshot, signal) => {
+      const [before, after] = scrub((redact) => {
+        const clean = ({ version, text }: typeof snapshot) => ({ version: redact(version), text: redact(text) })
+        return [previous && clean(previous), clean(snapshot)] as const
+      })
+      return compareAmbient(ctx.channel, anchor, before, after, signal, (text) => scrub((redact) => redact(text)))
+    },
     publish(message) {
       if (!message) return
       events.persistent({ type: 'message.created', message })

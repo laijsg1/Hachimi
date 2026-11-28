@@ -274,7 +274,8 @@ export async function createGateway(options: GatewayOptions) {
   })
   try {
     ambient = gatewayAmbient({ db, events, vault, outbound, sessionId: primarySessionId, composio: apps.composio,
-      signal: shutdown.signal, wake: outbox.wake, quota: agyAuth.ambientUsage,
+      signal: shutdown.signal, wake: outbox.wake, quota: agyAuth.ambientUsage, channel: inference?.channel,
+      credentials: [options.token, options.vaultOpsToken ?? ''],
       options: { ...options.ambient, activeHours: options.ambient?.activeHours ?? options.heartbeat?.activeHours },
     })
     outbox.wake()
