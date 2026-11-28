@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { ambientSchema, schemaVersion } from './migration-ambient.ts'
+import { ambientSchema } from './migration-ambient.ts'
 import { appsSchema } from './migration-apps.ts'
 import { brokerSchema } from './migration-broker.ts'
 import { contextSchema } from './migration-context.ts'
@@ -11,10 +11,14 @@ import { modelRoutingSchema } from './migration-model-routing.ts'
 import { vaultSchema } from './migration-vault.ts'
 import { workbenchSchema } from './migration-workbench.ts'
 
-export function migrate(db: DatabaseSync) {
+import { taskThreadsSchema } from './migration-task-threads.ts'
+
+export const latestVersion = 14
+
+export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
-  if (version === schemaVersion) return
-  if (typeof version !== 'number' || version < 0 || version > schemaVersion) throw new Error('不支持的数据库版本')
+  if (version === target) return
+  if (typeof version !== 'number' || version < 0 || version > target) throw new Error('不支持的数据库版本')
   if (version === 0) initialSchema(db)
   if (version === 0 || version === 1) proactiveDelivery(db)
   if (version <= 2) workbenchSchema(db)
@@ -27,7 +31,8 @@ export function migrate(db: DatabaseSync) {
   if (version <= 9) memoryItemsSchema(db)
   if (version <= 10) routerSchema(db)
   if (version <= 11) modelRoutingSchema(db)
-  ambientSchema(db)
+  if (version <= 12) ambientSchema(db)
+  if (target >= 14) taskThreadsSchema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

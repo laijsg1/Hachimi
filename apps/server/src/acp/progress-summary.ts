@@ -30,7 +30,16 @@ const toolLabels: Partial<Record<ToolKind, string>> = {
   read, search, fetch, edit: write, move: '正在移动工作区文件。', delete: '正在删除工作区文件。', execute,
 }
 
-export function toolSummary(kind: ToolKind, name?: string, title?: string) {
+function conciseIntent(description: string | undefined) {
+  const text = description?.trim()
+  if (!text || text.length > 96 || !/^[\p{L}\p{M}\p{N} ,.，。!?！？()（）-]+$/u.test(text)
+    || /(?:\b(?:authorization|bearer|token|secret|password|apikey|export|eval|curl|sudo)\b|[a-z0-9_-]{20,}|密钥|口令)/iu.test(text)) return
+  return text
+}
+
+export function toolSummary(kind: ToolKind, name?: string, title?: string, description?: string) {
+  const intent = conciseIntent(description)
+  if (intent) return intent
   const identifier = name ?? title?.split(/[\s(:]/u, 1)[0]
   if (identifier && /(?:^|[_.:/])browser_navigate$/iu.test(identifier)) {
     return nav
@@ -44,7 +53,6 @@ export function toolSummary(kind: ToolKind, name?: string, title?: string) {
   if (identifier && /^run_command$/iu.test(identifier)) return execute
   return toolLabels[kind] ?? actionSummary(title)
 }
-
 
 export function stageSummary(active: string | undefined, completed: ReadonlyMap<string, number>) {
   if ((active === read || active === fetch) && completed.get(search)) return '已完成检索，正在逐条核对内容。'

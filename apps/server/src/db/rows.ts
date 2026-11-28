@@ -1,6 +1,7 @@
 import { messageV2Schema, operationReceiptSchema, permissionRequestSchema, projectMessageV1, projectTurnV1, sessionSchema, turnV2Schema } from '@hachimi/protocol'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 
+import { anchorMetadata } from './task-threads.ts'
 import { summarizeReplyTarget } from './message-references.ts'
 
 type Row = Record<string, SQLOutputValue>
@@ -14,21 +15,21 @@ export function sessionFrom(row: Row) {
   return sessionSchema.parse({ id: row.id, title: row.title, createdAtMs: row.created_at_ms, updatedAtMs: row.updated_at_ms })
 }
 
-export function messageFrom(row: Row) {
-  return projectMessageV1(messageV2From(row))
+export function messageFrom(db: DatabaseSync, row: Row) {
+  return projectMessageV1(timelineMessageFrom(db, row))
 }
 
 export function timelineMessageFrom(db: DatabaseSync, row: Row) {
-  const message = messageV2From(row)
+  const message = messageV2From(db, row)
   const replyTo = typeof row.reply_to_message_id === 'string'
     ? summarizeReplyTarget(db, message.sessionId, row.reply_to_message_id) : undefined
   return replyTo ? { ...message, replyTo } : message
 }
 
-function messageV2From(row: Row) {
+function messageV2From(db: DatabaseSync, row: Row) {
   return messageV2Schema.parse({
     id: row.id, sessionId: row.session_id, turnId: row.turn_id, seq: row.seq, localId: row.local_id,
-    role: row.role, ...(row.kind != null && { kind: row.kind }), text: row.text, attachments: json(row.attachments), createdAtMs: row.created_at_ms,
+    role: row.role, ...(row.kind === 'task_thread_anchor' && { taskThread: anchorMetadata(db, String(row.id)) }), ...(row.kind != null && { kind: row.kind }), text: row.text, attachments: json(row.attachments), createdAtMs: row.created_at_ms,
   })
 }
 

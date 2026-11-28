@@ -17,7 +17,7 @@ import { createCronService } from '../src/proactive/cron-service.ts'
 import { createRoutineScheduler } from '../src/proactive/routines.ts'
 import { routinePermissionLifetime } from '../src/services/background-approval.ts'
 import { createHeartbeatService } from '../src/services/heartbeat-service.ts'
-import { checkV13Reopen, removeContextSchema, removeRoutineSchema } from './support/schema.ts'
+import { checkV14Reopen, removeContextSchema, removeRoutineSchema } from './support/schema.ts'
 
 const minute = 60_000
 const at = Date.UTC(2026, 10, 26, 10)
@@ -102,7 +102,7 @@ it('migrates v6 data to v11 and preserves existing sessions and foreign key inte
       db.exec('DROP INDEX push_tokens_device; ALTER TABLE push_tokens DROP COLUMN device_id; DROP TABLE pairing_codes; DROP TABLE device_tokens; PRAGMA user_version = 6')
       return id
     })()
-    checkV13Reopen(path, (db) => {
+    checkV14Reopen(path, (db) => {
       expect(initializePrimary(db, at + minute)).toBe(sessionId)
       expect(db.prepare('SELECT count(*) AS count FROM routines').get()?.count).toBe(0)
     })

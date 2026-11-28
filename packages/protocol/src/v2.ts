@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { attachmentSchema, idSchema, messageSchema, permissionRequestSchema, sessionSchema, timestampMsSchema, turnSchema } from './entities.ts'
 
+import { projectDirectorySchema, taskThreadAnchorMetaSchema, taskThreadListSchema } from './task-threads.ts'
+
 export const turnStatusV2Schema = z.enum([
   'queued', 'running', 'cancelling', 'completed', 'cancelled', 'failed', 'interrupted', 'interrupted_unknown',
 ])
@@ -61,9 +63,11 @@ export function replyPreview(text: string) {
 }
 
 export const messageV2Schema = messageSchema.extend({
-  kind: z.enum(['scheduled_reminder', 'receipt', 'worker_result', 'system_notice']).optional(),
+  kind: z.enum(['scheduled_reminder', 'receipt', 'worker_result', 'system_notice', 'task_thread_anchor']).optional(),
   replyTo: replyToSummarySchema.optional(),
-})
+  taskThread: taskThreadAnchorMetaSchema.optional(),
+}).refine(({ kind, role, taskThread }) => kind === 'task_thread_anchor'
+  ? role === 'system' && taskThread !== undefined : taskThread === undefined)
 export const memoryKeySchema = z.enum(['soul', 'user', 'memory'])
 export const memoryDocSchema = z.strictObject({
   key: memoryKeySchema, content: z.string(), revision: z.int().positive(), updatedAtMs: timestampMsSchema,
@@ -91,6 +95,14 @@ export const primaryMessageRequestSchema = z.strictObject({
   localId: idSchema.max(160), text: z.string().max(32768).optional(), attachmentIds: attachmentIdsSchema.optional(), desktop: z.boolean().optional(),
   replyToMessageId: idSchema.optional(),
 }).refine(({ text, attachmentIds }) => Boolean(text?.trim() || attachmentIds?.length))
+export const taskThreadCreateSchema = z.strictObject({
+  ...primaryMessageRequestSchema.shape,
+  fromMessageId: idSchema.optional(),
+  title: taskThreadAnchorMetaSchema.shape.title.optional(),
+  cwd: projectDirectorySchema.optional(),
+}).refine(({ fromMessageId, text, attachmentIds }) => Boolean(fromMessageId || text?.trim() || attachmentIds?.length))
+export type TaskThreadCreate = z.infer<typeof taskThreadCreateSchema>
+
 export const cancelTurnRequestSchema = z.strictObject({ expectedTurnId: idSchema, expectedGeneration: z.int().positive() })
 export const steerRequestSchema = cancelTurnRequestSchema.extend({ instruction: z.string().trim().min(1).max(32768) })
 export const routingModeSchema = z.enum(['auto', 'pinned'])
@@ -127,7 +139,11 @@ export const primaryBootstrapSchema = z.strictObject({
   oldestLoadedSeq: timestampMsSchema, activeTasks: z.array(turnV2Schema), activeTasksTotal: z.int().nonnegative(),
   pendingPermissions: z.array(permissionRequestSchema), pendingReceipts: z.array(operationReceiptSchema),
   memoryRevision: z.int().positive(), config: sessionConfigSchema,
+  taskThreads: taskThreadListSchema.shape.taskThreads.optional(), recentDirectories: taskThreadListSchema.shape.recentDirectories.optional(),
 })
+
+export const taskThreadPrimaryBootstrapSchema = primaryBootstrapSchema.extend(taskThreadListSchema.shape)
+export const taskThreadBootstrapSchema = primaryBootstrapSchema.extend({ taskThread: taskThreadListSchema.shape.taskThreads.element })
 
 export type TurnV2 = z.infer<typeof turnV2Schema>
 export type TurnStatusV2 = z.infer<typeof turnStatusV2Schema>

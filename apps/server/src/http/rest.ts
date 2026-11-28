@@ -6,6 +6,7 @@ import { serverHealth } from '../services/health.ts'
 import { appsRoute, oauthCallback, oauthCallbackPath } from './apps.ts'
 import { desktopRoute } from './desktop.ts'
 import { WorkbenchError } from '../services/workbench-error.ts'
+import { isTaskThreadPath, taskThreadRoute } from './task-threads.ts'
 import { isWorkbenchPath, workbenchRoute } from './workbench.ts'
 import { integer, readJson, RequestError, sendJson } from './json.ts'
 import { isVaultOps, vaultRoute } from './vault.ts'
@@ -137,6 +138,7 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
 
   if (pathname.startsWith('/api/apps/')) return appsRoute(request, response, url, gateway.apps)
   if (pathname.startsWith('/api/vault/')) return vaultRoute(request, response, gateway, pathname)
+  if (isTaskThreadPath(pathname)) return taskThreadRoute(request, response, url, gateway)
   if (isWorkbenchPath(pathname)) return workbenchRoute(request, response, url, gateway)
   if (method === 'GET' && pathname === '/api/capabilities') return sendJson(response, 200, { desktopEnabled: Boolean(gateway.desktop) })
   if (principal && method === 'POST' && gateway.desktop) {

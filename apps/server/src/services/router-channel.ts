@@ -2,6 +2,8 @@ import type { ContentBlock } from '@agentclientprotocol/sdk'
 import type { ReplyToSummary, TurnV2 } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import { clarifyRouterDecision } from '../db/router-decisions.ts'
+import { listTaskThreads } from '../db/task-threads.ts'
+import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import { readTaskContext } from '../db/primary-read.ts'
 import type { readTurnInput } from '../db/primary-tasks.ts'
 import type { openDatabase } from '../db/database.ts'
@@ -32,6 +34,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
   recall?: McpBroker['readRecall']
   coord?: RouterCoordServer
   available?: () => boolean
+  threads?: TaskThreadHooks
 }) {
   return {
     get enabled() { return Boolean(model && (hooks.available?.() ?? true)) },
@@ -44,7 +47,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       const ref = snapshot.replyTo
       const replyTo = ref && { id: ref.id, role: ref.role, turnId: ref.turnId, previewText: ref.previewText, activeWorker: ref.activeWorker }
       const tools = createRouterTools(db, task, {
-        ...handlers, signal, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, control: typeof decision === 'object' ? decision : undefined,
+        ...handlers, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, control: typeof decision === 'object' ? decision : undefined,
       })
       if (signal.aborted) return 'cancelled' as const
       if (decision === 'blocked') {
@@ -66,7 +69,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       const issued = hooks.coord?.issue(task, signal, tools.live, tools.tool, () => round.abort())
       try {
         const blocks = await routerPrompt(snapshot, hooks.attachments, input.attachmentIds, userText, Boolean(hooks.recall),
-          typeof decision === 'object' ? decision : undefined)
+          typeof decision === 'object' ? decision : undefined, listTaskThreads(db, task.sessionId))
         signal.throwIfAborted()
         return await model({
           userText, attachmentIds: input.attachmentIds, signal, context: { blocks, replyTo },

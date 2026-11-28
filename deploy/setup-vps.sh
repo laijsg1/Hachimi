@@ -189,7 +189,7 @@ pnpm --version
 command -v systemctl >/dev/null
 
 source_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
-base_packages=(apparmor ca-certificates caddy curl logrotate nftables openssl rsync sqlite3 util-linux)
+base_packages=(bubblewrap apparmor ca-certificates caddy curl logrotate nftables openssl rsync sqlite3 util-linux)
 if [[ "$tailscale_mode" ]]; then
     install_missing_packages "${base_packages[@]}"
     install_tailscale

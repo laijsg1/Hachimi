@@ -7,9 +7,10 @@ import { listTasks } from './primary-tasks.ts'
 import { operationReceiptFrom } from './rows.ts'
 import { getSession, listMessagesV2, pendingForSession } from './sessions.ts'
 import { memoryAt, memoryRevision } from './memory-items.ts'
+import { listTaskThreads, recentTaskDirectories } from './task-threads.ts'
 import { readSessionConfig } from './workbench-state.ts'
 
-export function bootstrapPrimary(db: DatabaseSync, sessionId: string, epoch: string, limit: number, taskLimit: number, now: number): PrimaryBootstrap {
+export function bootstrapPrimary(db: DatabaseSync, sessionId: string, epoch: string, limit: number, taskLimit: number, now: number, taskThreads = false): PrimaryBootstrap {
   return readTransaction(db, () => {
     const session = getSession(db, sessionId)
     if (!session) throw new Error('主会话不存在')
@@ -24,6 +25,7 @@ export function bootstrapPrimary(db: DatabaseSync, sessionId: string, epoch: str
       session, tailMessages, syncedSeq: tailMessages.at(-1)?.seq ?? 0, oldestLoadedSeq: tailMessages[0]?.seq ?? 0,
       activeTasks: tasks, activeTasksTotal: total, pendingPermissions: pendingForSession(db, sessionId, now, epoch),
       pendingReceipts, memoryRevision: memoryRevision(db), config: readSessionConfig(db),
+      ...(taskThreads && { taskThreads: listTaskThreads(db, sessionId, now), recentDirectories: recentTaskDirectories(db, sessionId) }),
     }
   })
 }
@@ -64,6 +66,7 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
       SELECT s.instruction, s.target_turn_id, s.expected_generation, c.depth FROM chain c JOIN steer_queue s ON s.successor_turn_id = c.id
       WHERE s.status = 'consumed' ORDER BY c.depth DESC
     `).all(task.id)
+    const thread = db.prepare('SELECT inherited_context FROM task_threads WHERE session_id = ?').get(task.sessionId)
     const originText = origin?.role === 'user' ? String(origin.text) : ''
     const currentSteer = steering.at(-1)?.depth === 0 ? steering.at(-1) : undefined
     const steer = currentSteer ? String(currentSteer.instruction) : undefined
@@ -72,7 +75,9 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
       WHERE turn_id = ? AND generation = ? AND status = 'succeeded' ORDER BY rowid LIMIT 32
     `).all(currentSteer.target_turn_id ?? null, currentSteer.expected_generation ?? null) : []
     const previousSteers = steering.filter(({ depth }) => depth !== 0).map(({ instruction }) => String(instruction))
-    return { ...snapshot, originText, parentInput: [originText, ...previousSteers].filter(Boolean).join('\n\n'),
+    return { ...snapshot, originText,
+      threadBrief: thread && origin?.role === 'system' ? String(origin.text) : undefined,
+      threadInheritance: typeof thread?.inherited_context === 'string' ? thread.inherited_context : undefined, parentInput: [originText, ...previousSteers].filter(Boolean).join('\n\n'),
       previousSteers, steer, confirmedOperations, memory: memoryAt(db, task.memoryRevision) }
   })
 }

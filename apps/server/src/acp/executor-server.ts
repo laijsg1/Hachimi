@@ -2,10 +2,12 @@ import { once } from 'node:events'
 import { createServer } from 'node:net'
 import type { Socket } from 'node:net'
 import type { LaunchOptions } from './process-launcher.ts'
+import type { ScopedProject } from './scoped-executor.ts'
 import { scopedWorkerInput } from './scoped-executor.ts'
 import { launchAcpProcess } from './process-launcher.ts'
 
-export function createExecutorServer(options: LaunchOptions, scoped = false, brokerPort?: number) {
+export function createExecutorServer(options: LaunchOptions, scoped = false, brokerPort?: number,
+  prepareProject?: (socket: Socket) => Promise<{ options: LaunchOptions; scope: ScopedProject; cleanup: () => Promise<void> }>) {
   const sockets = new Map<Socket, Promise<void>>()
 
   async function serve(socket: Socket, previous: Promise<void>[]) {
@@ -23,24 +25,31 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
       await Promise.race([closed, Promise.all(previous)])
       return
     }
-    const worker = launchAcpProcess(options, true)
-    const input = scopedWorkerInput(scoped ? options.cwd : undefined, brokerPort)
-    worker.stdin.on('error', () => socket.destroy())
-    input.on('error', () => {
-      process.stderr.write('执行器会话校验失败\n')
-      socket.destroy()
-    })
+    const project = await prepareProject?.(socket)
     try {
-      socket.pipe(input).pipe(worker.stdin)
-      worker.stdout.pipe(socket, { end: false })
-      await Promise.race([disconnected.promise, worker.closed])
+      if (socket.destroyed) return
+      const worker = launchAcpProcess(project?.options ?? options, true)
+      if (project) socket.write(Buffer.from([2]))
+      const input = scopedWorkerInput(scoped ? options.cwd : undefined, brokerPort, project?.scope)
+      worker.stdin.on('error', () => socket.destroy())
+      input.on('error', () => {
+        process.stderr.write('执行器会话校验失败\n')
+        socket.destroy()
+      })
+      try {
+        socket.pipe(input).pipe(worker.stdin)
+        worker.stdout.pipe(socket, { end: false })
+        await Promise.race([disconnected.promise, worker.closed])
+      } finally {
+        socket.unpipe(input)
+        input.destroy()
+        worker.stdin.destroy()
+        worker.stdout.unpipe(socket)
+        worker.stdout.resume()
+        await worker.stop()
+      }
     } finally {
-      socket.unpipe(input)
-      input.destroy()
-      worker.stdin.destroy()
-      worker.stdout.unpipe(socket)
-      worker.stdout.resume()
-      await worker.stop()
+      await project?.cleanup()
     }
   }
 

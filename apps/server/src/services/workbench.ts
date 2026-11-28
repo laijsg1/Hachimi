@@ -1,5 +1,5 @@
 import type { PrimaryMessageRequest, SessionConfigPatch } from '@hachimi/protocol'
-import { v2CapabilitiesSchema } from '@hachimi/protocol'
+import { projectTaskThreadMessage, v2CapabilitiesSchema } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { readTransaction, transaction } from '../db/database.ts'
 import { recordReportDownload } from '../db/model-arm-stats.ts'
@@ -41,8 +41,14 @@ export function createWorkbench(ctx: {
         routerModelCoordinationEnabled: primary.routerEnabled, memoryEnabled: true, protocolVersions: [1, 2],
       })
     },
-    bootstrap(limit: number, taskLimit: number) { return bootstrapPrimary(db, sessionId, ctx.epoch, limit, taskLimit, Date.now()) },
-    messages(page: MessagePage) { return listMessagesV2(db, sessionId, page) },
+    bootstrap(limit: number, taskLimit: number, taskThreads = false) {
+      const result = bootstrapPrimary(db, sessionId, ctx.epoch, limit, taskLimit, Date.now(), taskThreads)
+      return taskThreads ? result : { ...result, tailMessages: result.tailMessages.map(projectTaskThreadMessage) }
+    },
+    messages(page: MessagePage, taskThreads = false) {
+      const messages = listMessagesV2(db, sessionId, page)
+      return taskThreads ? messages : messages.map(projectTaskThreadMessage)
+    },
     tasks(limit: number, offset: number) { return readTransaction(db, () => listTasks(db, sessionId, limit, offset, true)) },
     post(request: PrimaryMessageRequest) {
       return primary.post(request, ctx.attachmentsEnabled)

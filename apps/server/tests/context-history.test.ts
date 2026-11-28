@@ -20,7 +20,7 @@ import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
 import { initializeMemory, readMemory } from '../src/db/memory-items.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { drainMemory } from './support/memory.ts'
-import { checkV13Reopen, removeContextSchema } from './support/schema.ts'
+import { checkV14Reopen, removeContextSchema } from './support/schema.ts'
 
 function harness(db: ReturnType<typeof openDatabase>) {
   const sessionId = initializePrimary(db, 1)
@@ -214,7 +214,7 @@ it('upgrades v8 in place, preserves queued v1 and NULL snapshots and backfills s
       removeContextSchema(db)
       db.exec('PRAGMA user_version = 8')
     }
-    checkV13Reopen(path, (db) => {
+    checkV14Reopen(path, (db) => {
       expect(db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(oldWorker.id)).toEqual({ context: legacy })
       expect(readFrozenContext(db, oldWorker.id)).toMatchObject({ checkpoint: 'v1 checkpoint', maxSettledOrder: 0 })
       expect(readFrozenContext(db, nullWorker.id)).toMatchObject({ checkpoint: '', history: [], maxSettledOrder: 0 })

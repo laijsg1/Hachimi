@@ -1,4 +1,4 @@
-import { checkV13Reopen, removeContextSchema, removeRoutineSchema } from './support/schema.ts'
+import { checkV14Reopen, removeContextSchema, removeRoutineSchema } from './support/schema.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -248,7 +248,7 @@ it('blocks startup during an incomplete paired swap and migrates existing v5 met
   await expect(createGateway(options)).rejects.toThrow('vault_restore_incomplete')
   expect(readFileSync(database)).toEqual(original)
   rmSync(pending)
-  checkV13Reopen(database, (db) => {
+  checkV14Reopen(database, (db) => {
     expect(db.prepare("SELECT data FROM app_connectors WHERE id = 'stored-mcp'").get()).toEqual({ data: '{}' })
     expect(db.prepare("SELECT value FROM kv_state WHERE key = 'sample'").get()).toEqual({ value: 'v5-sentinel' })
     expect(db.prepare('SELECT COUNT(*) AS count FROM vault_entries').get()).toEqual({ count: 0 })

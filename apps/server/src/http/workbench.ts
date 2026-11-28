@@ -11,7 +11,7 @@ const steerBody = steerRequestSchema.omit({ expectedTurnId: true })
 const configBody = sessionConfigPatchSchema.refine((value) => Boolean(value.model || value.thoughtLevel || value.routingMode))
 const attachmentId = z.uuid()
 
-function page(params: URLSearchParams) {
+export function page(params: URLSearchParams) {
   const beforeSeq = integer(params, 'before_seq', 1)
   const afterSeq = integer(params, 'after_seq')
   if (beforeSeq !== undefined && afterSeq !== undefined) throw new RequestError(400, '分页方向只能选择一个')
@@ -83,14 +83,15 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
   const { pathname: path, searchParams } = url
   const { method } = request
   const workbench = gateway.workbench
+  const taskThreads = searchParams.get('taskThreads') === '1'
   if (method === 'GET') {
     if (capabilitiesPath(path)) {
       return sendJson(response, 200, await gateway.workbenchCapabilities(searchParams.get('waitForModels') !== '0'))
     }
     if (path === '/api/primary/bootstrap') return sendJson(response, 200, workbench.bootstrap(
-      integer(searchParams, 'limit', 1, 100) ?? 50, integer(searchParams, 'taskLimit', 1, 100) ?? 20,
+      integer(searchParams, 'limit', 1, 100) ?? 50, integer(searchParams, 'taskLimit', 1, 100) ?? 20, taskThreads,
     ))
-    if (path === '/api/primary/messages') return sendJson(response, 200, { messages: workbench.messages(page(searchParams)) })
+    if (path === '/api/primary/messages') return sendJson(response, 200, { messages: workbench.messages(page(searchParams), taskThreads) })
     if (path === '/api/primary/tasks') return sendJson(response, 200, workbench.tasks(
       integer(searchParams, 'limit', 1, 100) ?? 20, integer(searchParams, 'offset') ?? 0,
     ))

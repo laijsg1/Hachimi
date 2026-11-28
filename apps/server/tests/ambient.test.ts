@@ -15,7 +15,7 @@ import type { AmbientReader } from '../src/services/ambient-ingest.ts'
 import { PatrolWorker } from '../src/services/ambient-patrol.ts'
 import type { PublicLookup } from '../src/services/ambient-patrol.ts'
 import { resolvePublicQuery } from '../src/services/ambient-query.ts'
-import { checkV13Reopen, removeAmbientSchema } from './support/schema.ts'
+import { checkV14Reopen, removeAmbientSchema } from './support/schema.ts'
 
 const start = Date.parse('2026-11-28T12:00:00Z')
 const source: AmbientSource = {
@@ -73,7 +73,7 @@ function scheduler(db: Db, now: () => number, lookup: PublicLookup, options?: {
   return { ...run, publish }
 }
 
-it('migrates a real v12 shape with deliveries and turn routing intact and reopens v13 twice', () => databaseFile((path) => {
+it('migrates a real v12 shape with deliveries and turn routing intact and reopens v14 twice', () => databaseFile((path) => {
   let primary: string
   {
     using db = openDatabase(path)
@@ -86,7 +86,7 @@ it('migrates a real v12 shape with deliveries and turn routing intact and reopen
     expect(() => insertOutbox(db, { kind: 'ambient', payload: { messageId: 'invalid-v12' }, sessionId: primary,
       dedupeKey: 'invalid-v12', now: start })).toThrow(/CHECK constraint/u)
   }
-  checkV13Reopen(path, (db) => {
+  checkV14Reopen(path, (db) => {
     expect(initializePrimary(db, start)).toBe(primary)
     expect(getDelivery(db, 'heartbeat', 'old-message')?.status).toBe('pending')
     expect(db.prepare("SELECT strict FROM pragma_table_list WHERE name IN ('watch_items','ambient_source_grants')").all())

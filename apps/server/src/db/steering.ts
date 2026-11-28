@@ -131,10 +131,12 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
 
 export function stalledTasks(db: DatabaseSync, sessionId: string, now: number, cutoff: number) {
   return db.prepare(`
-    SELECT t.* FROM turns t WHERE t.session_id = ? AND t.source IN ('worker','routine','router') AND t.execution_status = 'running'
+    SELECT t.* FROM turns t WHERE (t.session_id = ? OR EXISTS (
+      SELECT 1 FROM task_threads WHERE session_id = t.session_id AND primary_session_id = ?
+    )) AND t.source IN ('worker','routine','router') AND t.execution_status = 'running'
       AND ((t.source = 'router' AND t.started_at_ms <= ?) OR t.heartbeat_at_ms <= ? OR EXISTS (
         SELECT 1 FROM permission_requests p WHERE p.turn_id = t.id
         AND p.status IN ('pending','expired') AND p.expires_at_ms <= ?
       ))
-  `).all(sessionId, now - 35_000, cutoff, now).map(turnV2From)
+  `).all(sessionId, sessionId, now - 35_000, cutoff, now).map(turnV2From)
 }

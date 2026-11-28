@@ -85,10 +85,10 @@ export async function workbenchFixture(apnsUrl = 'http://127.0.0.1:9') {
       return value.trim().split('\n').map((line) => JSON.parse(line) as { sessionId: string; pid: number; textBlocks: number })
     },
     effects: () => readFile(dumpPath + '.effects', 'utf8'),
-    async socket(version?: 1 | 2, state: 'active' | 'background' = 'active', memoryItems = false) {
+    async socket(version?: 1 | 2, state: 'active' | 'background' = 'active', memoryItems = false, taskThreads = false) {
       const { ticket } = wsTicketSchema.parse(await (await api('ws-ticket', 'POST')).json())
       const socket = new WebSocket(url().replace(/^http:/u, 'ws:') + '/ws?appState=' + state + '&ticket=' + ticket
-        + (version ? '&protocol=' + version : '') + (memoryItems ? '&memory=items' : ''))
+        + (version ? '&protocol=' + version : '') + (memoryItems ? '&memory=items' : '') + (taskThreads ? '&taskThreads=1' : ''))
       sockets.add(socket)
       const schema = version === 2 ? wsFrameV2Schema : wsFrameSchema
       const frames: (typeof schema)['_output'][] = []

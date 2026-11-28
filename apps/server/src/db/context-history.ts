@@ -3,6 +3,7 @@ import type { TurnV2 } from '@hachimi/protocol'
 import { maxSettledOrder } from './context-archive.ts'
 import { hotExchanges } from './context-checkpoint.ts'
 import { limitBytes } from './context-text.ts'
+import { threadTranscript } from './task-threads.ts'
 import { freezeReplyTarget } from './message-references.ts'
 
 export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?: string) {
@@ -16,7 +17,7 @@ export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?:
     WHERE session_id = ? AND settled_seq <= ? AND settled_order <= ? AND user_message_id <> ?
       AND folded_in_checkpoint = 0 ORDER BY user_seq DESC LIMIT ?
   `).all(sessionId, inputWatermarkSeq, settled, userMessageId, hotExchanges).reverse()
-  const history = entries.flatMap((entry) => {
+  const archivedHistory = entries.flatMap((entry) => {
     const user = [entry.user_excerpt, entry.attachment_summary].filter(Boolean).join(' ')
     const answer = String(entry.assistant_excerpt)
     return [
@@ -25,6 +26,10 @@ export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?:
         text: limitBytes(answer, 640) }] : []),
     ]
   })
+  const thread = db.prepare('SELECT 1 FROM task_threads WHERE session_id = ?').get(sessionId)
+  const history = thread ? threadTranscript(db, sessionId, 16, inputWatermarkSeq - 1)
+    .filter(({ role, kind }) => role !== 'system' && kind !== 'receipt')
+    .map(({ role, text }) => ({ role, text: limitBytes(text, 1024) })) : archivedHistory
   const active = db.prepare(`
     SELECT id, generation, execution_status AS status, title FROM turns
     WHERE session_id = ? AND input_watermark_seq <= ? AND source = 'worker'

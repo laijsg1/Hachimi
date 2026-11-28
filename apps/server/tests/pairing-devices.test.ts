@@ -1,4 +1,4 @@
-import { expectV13Schema, removeContextSchema } from './support/schema.ts'
+import { expectV14Schema, removeContextSchema } from './support/schema.ts'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer as createHttpServer, request as httpRequest } from 'node:http'
@@ -57,7 +57,7 @@ test('v7 migration preserves existing push registrations and restore invalidates
       `)
     }
     using db = openDatabase(path)
-    expectV13Schema(db)
+    expectV14Schema(db)
     expect(db.prepare('SELECT device_id FROM push_tokens').get()?.device_id).toBeNull()
     let time = 1000
     const auth = createAuth('legacy-token', db)
@@ -79,7 +79,7 @@ test('v7 migration preserves existing push registrations and restore invalidates
     expect(auth.authenticate('Bearer ' + device.bearerToken)).toBeNull()
     expect(listPushTokens(db)).toEqual([{ token: 'legacy-push', updated_at_ms: 1 }])
     using reopened = openDatabase(path)
-    expectV13Schema(reopened)
+    expectV14Schema(reopened)
     expect(listPushTokens(reopened)).toEqual([{ token: 'legacy-push', updated_at_ms: 1 }])
   } finally {
     await rm(directory, { force: true, recursive: true })

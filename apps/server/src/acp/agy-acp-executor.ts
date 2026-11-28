@@ -6,7 +6,9 @@ import type { AgentExecutor, AgentTurn } from './agent-executor.ts'
 import { launchManagedAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
 
-type ExecutorOptions = LaunchOptions & { systemPromptAppend?: string }
+import type { ProjectLaunch } from './project-execution.ts'
+
+type ExecutorOptions = LaunchOptions & { systemPromptAppend?: string; projectLaunch?: ProjectLaunch }
 
 type Bootstrap = () => Promise<readonly { name: string; text: string }[]>
 
@@ -58,13 +60,21 @@ export class AgyAcpExecutor implements AgentExecutor {
     let worker: Worker | undefined
     let remoteId: string | undefined
     let prompted = false
-    const fresh = turn.freshProcess ?? Boolean(turn.mcpServers?.length)
+    const fresh = Boolean(turn.project) || (turn.freshProcess ?? Boolean(turn.mcpServers?.length))
+    let cleanup: (() => Promise<void>) | undefined
     const invalidMode = new AbortController()
     const signal = AbortSignal.any([turn.signal, invalidMode.signal])
     try {
+      let launch = this.options
+      if (turn.project) {
+        if (!this.options.projectLaunch) throw new Error('project_execution_unavailable')
+        const prepared = await this.options.projectLaunch(turn.project)
+        cleanup = prepared.cleanup
+        launch = prepared.options
+      }
       for (;;) {
         if (this.closing) return 'cancelled'
-        worker = await (fresh ? this.launch() : this.getWorker())
+        worker = await (fresh ? this.launch(undefined, launch) : this.getWorker())
         if (fresh) break
         if (worker.stopping) await worker.stopping
         else if (!worker.detached && !worker.exited) break
@@ -148,10 +158,14 @@ export class AgyAcpExecutor implements AgentExecutor {
       try {
         turn.onDisconnected?.()
       } finally {
-        if (fresh && worker && !worker.exited) await (worker.stopping ??= worker.process.stop())
-        else if (worker && !worker.users.size && (worker.detached || worker.retiring.size) && !worker.stopping && !worker.exited) {
-          worker.stopping = worker.process.stop()
-          void worker.stopping.catch(() => undefined)
+        try {
+          if (fresh && worker && !worker.exited) await (worker.stopping ??= worker.process.stop())
+          else if (worker && !worker.users.size && (worker.detached || worker.retiring.size) && !worker.stopping && !worker.exited) {
+            worker.stopping = worker.process.stop()
+            void worker.stopping.catch(() => undefined)
+          }
+        } finally {
+          await cleanup?.()
         }
       }
     }
@@ -183,17 +197,17 @@ export class AgyAcpExecutor implements AgentExecutor {
     return pending
   }
 
-  private launch(clear?: () => void) {
-    const pending = this.start(clear)
+  private launch(clear?: () => void, options = this.options) {
+    const pending = this.start(options, clear)
     this.pendingStarts.add(pending)
     const remove = () => this.pendingStarts.delete(pending)
     void pending.then(remove, remove)
     return pending
   }
 
-  private async start(clear?: () => void) {
+  private async start(options: LaunchOptions, clear?: () => void) {
     try {
-      const process = await launchManagedAcpProcess(this.options, this.register, this.unregister)
+      const process = await launchManagedAcpProcess(options, this.register, this.unregister)
       const active: Worker['active'] = new Map()
       const client = connectAcpClient(process, {
         onMode(sessionId, mode) {

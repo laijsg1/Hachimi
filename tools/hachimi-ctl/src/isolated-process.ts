@@ -35,6 +35,8 @@ export async function createIsolation() {
 
 export type IsolatedServerOptions = {
   authToken?: string
+  project?: { roots: string; runtime: string; io: string; data: string }
+  clockFile?: string
   brokerPort?: number
   vncPort?: number
   desktopMcpUrl?: string
@@ -56,6 +58,7 @@ export type IsolatedServerOptions = {
   serverArgs?: string[]
   composioBrokerUrl?: string
   fakeToolBudget?: number
+  fakeWireLog?: string
   localMode?: boolean
   vpsPairingFile?: string
   isolated?: boolean
@@ -78,6 +81,12 @@ export async function startIsolatedServer(
       ...isolation.environment,
       HACHIMI_ISOLATED: options.isolated === false ? undefined : '1',
       HACHIMI_WORKSPACE: isolation.workspace,
+      HACHIMI_DATA_DIR: options.project?.data,
+      HACHIMI_PROJECT_ROOTS: options.project?.roots,
+      HACHIMI_PROJECT_EXECUTION_VERIFIED: options.project ? 'true' : undefined,
+      HACHIMI_PROJECT_RUNTIME: options.project?.runtime,
+      HACHIMI_TEST_PROJECT_IO: options.project?.io,
+      HACHIMI_TEST_TASK_THREAD_CLOCK: options.clockFile,
       HACHIMI_DESKTOP_ENABLED: options.vncPort === undefined ? undefined : 'true',
       HACHIMI_WORKBENCH_DESKTOP_VERIFIED: options.desktopMcpUrl ? 'true' : undefined,
       HACHIMI_DESKTOP_MCP_URL: options.desktopMcpUrl,
@@ -115,6 +124,7 @@ export async function startIsolatedServer(
       HACHIMI_WORKER_PROGRESS_INTERVAL_MS: options.progressIntervalMs?.toString(),
       HACHIMI_TEST_ROUTINE_PERMISSION_TTL_MS: options.routinePermissionLifetimeMs?.toString(),
       FAKE_AGY_TOOL_BUDGET: options.fakeToolBudget?.toString(),
+      FAKE_AGY_WIRE_LOG: options.fakeWireLog,
       FAKE_AGY_SCENARIO: options.fakeAgy?.scenarioPath,
       FAKE_AGY_DUMP: options.fakeAgy?.dumpPath,
       FAKE_AGY_GATE_DIR: options.fakeAgy?.gateDir ?? isolation.gateDir,

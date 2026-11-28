@@ -1,5 +1,6 @@
 import type { ContentBlock, McpServer } from '@agentclientprotocol/sdk'
 import type { PermissionDecision, SessionConfigPatch } from '@hachimi/protocol'
+import type { ProjectTurn } from './project-execution.ts'
 import type { ToolPermission } from './event-collapser.ts'
 import type { AcpSessionUpdate } from './session-updates.ts'
 import type { NegotiatedConfig, SessionOffer, SessionRouter } from './session-config.ts'
@@ -11,6 +12,7 @@ export type AgentTurn = {
   isolated?: boolean
   freshProcess?: boolean
   cwd?: string
+  project?: ProjectTurn
   blocks?: ContentBlock[]
   mcpServers?: McpServer[]
   onDisconnected?: () => void

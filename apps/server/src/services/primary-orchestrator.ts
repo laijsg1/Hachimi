@@ -4,6 +4,7 @@ import type { AgentExecutor } from '../acp/agent-executor.ts'
 import type { openDatabase } from '../db/database.ts'
 import { admitPrimaryMessage } from '../db/primary-admission.ts'
 import { claimTask, completeTask, findTask, queuedTaskLane, readTurnInput } from '../db/primary-tasks.ts'
+import { findTaskThread } from '../db/task-threads.ts'
 import { routineIdForTurn } from '../db/routines.ts'
 import { getSession, getSnapshot } from '../db/sessions.ts'
 import { hasUnknownOperation, stalledTasks } from '../db/steering.ts'
@@ -31,6 +32,7 @@ import { BrokerError } from './broker-http.ts'
 import { WorkbenchError } from './workbench-error.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
+import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import { createMemoryDistiller } from './memory-distiller.ts'
 
 type Context = {
@@ -67,6 +69,9 @@ type Context = {
   deterministicRouting?: boolean
   wakeOutbox: () => void
   broker?: McpBroker
+  threadHooks?: TaskThreadHooks
+  projectExecution?: Parameters<typeof createPrimaryWorker>[0]['projectExecution']
+  projectExecutor?: AgentExecutor
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
 }
 
@@ -76,6 +81,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     vault: ctx.vault, channel: ctx.memoryChannel, credentials: ctx.memoryCredentials, shutdown,
   })
   const jobs = new Set<Promise<void>>()
+  const busyThreads = new Set<string>()
   const { budget } = ctx
   let scheduled = false
   let heartbeat: { run: () => Promise<void>; settle: () => void } | undefined
@@ -84,6 +90,10 @@ export function createPrimaryOrchestrator(ctx: Context) {
 
   function timeline(message: MessageV2) {
     events.persistent({ type: 'message.created', message })
+    if (message.sessionId !== sessionId) {
+      ctx.threadHooks?.publish(message.sessionId)
+      return
+    }
     const session = getSession(db, sessionId)
     if (session && session.updatedAtMs !== lastSessionUpdate) {
       lastSessionUpdate = session.updatedAtMs
@@ -116,7 +126,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
       const routineId = routineIdForTurn(db, task.id)
       if (routineId) events.persistent({ type: 'routine.updated', routineId })
     }
-    project()
+    if (task.sessionId === sessionId) project()
+    else ctx.threadHooks?.publish(task.sessionId)
     wake()
   }
 
@@ -132,7 +143,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const router = createPrimaryRouter(db, ctx.routerModel, {
     publish, timeline, settled, steering, events, attachments: ctx.attachments, recall: ctx.broker?.readRecall,
     coord: ctx.routerCoord, available: ctx.routerAvailable, verifier: ctx.routerIntentVerifier, deadlineMs: ctx.routerDeadlineMs, workerEnabled: ctx.workerEnabled,
-    waitForDrain: ctx.routerWaitForDrain,
+    waitForDrain: ctx.routerWaitForDrain, threads: ctx.threadHooks,
   })
 
   function config() { return readSessionConfig(db) }
@@ -178,12 +189,13 @@ export function createPrimaryOrchestrator(ctx: Context) {
     const controller = new AbortController()
     const signal = AbortSignal.any([shutdown, controller.signal])
     steering.track(task, controller)
+    if (task.sessionId !== sessionId) busyThreads.add(task.sessionId)
     publish(task)
     const state: { drained: boolean; quiescence?: Promise<unknown> } = { drained: true }
     const run = async () => {
       try {
         if (task.source === 'router') await router.execute(task, signal)
-        else if (!ctx.workerEnabled && !(task.source === 'worker' && ctx.desktopExecutor && ctx.desktopAutomationEnabled
+        else if (!ctx.workerEnabled && !(ctx.projectExecutor && findTaskThread(db, task.sessionId)) && !(task.source === 'worker' && ctx.desktopExecutor && ctx.desktopAutomationEnabled
           && readTurnInput(db, task.id).allowDesktop)) finish(task, 'failed', true)
         else {
           const { status, reply, failureReason } = await worker.execute(task, signal, state)
@@ -196,6 +208,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       } finally {
         steering.release(task)
         await state.quiescence?.catch(() => undefined)
+        busyThreads.delete(task.sessionId)
         release()
         wake()
       }
@@ -208,7 +221,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
   function drain() {
     const blocked = { worker: false, router: false }
     for (;;) {
-      const lane = queuedTaskLane(db, sessionId, blocked)
+      const busy = [...busyThreads]
+      const lane = queuedTaskLane(db, sessionId, blocked, busy)
       if (!lane) return
       const channel = lane === 'router' ? 'router' : 'worker'
       const release = channel === 'router' ? budget.reserveRouter() : budget.reserveWorker()
@@ -216,7 +230,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
         blocked[channel] = true
         continue
       }
-      const task = claimTask(db, sessionId, lane, epoch, Date.now())
+      const task = claimTask(db, sessionId, lane, epoch, Date.now(), busy)
       if (task) launch(task, release)
       else { release(); return }
     }
@@ -256,7 +270,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
 
   const stopWatchdog = createWatchdog({
     check(now) {
-      for (const task of stalledTasks(db, sessionId, now, now - 15 * 60 * 1000)) steering.stop(task.id, task.generation, undefined, '后台任务或审批超时')
+      for (const task of stalledTasks(db, sessionId, now, now - 15 * 60 * 1000)) steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId)
       wake()
     },
     sweep: ctx.attachments.sweep,
@@ -285,11 +299,17 @@ export function createPrimaryOrchestrator(ctx: Context) {
     },
     permissionChanged(permission: PermissionRequest) {
       const task = findTask(db, permission.turnId)
-      if (!task || task.sessionId !== sessionId || task.source === 'user') return
+      if (!task || (task.sessionId !== sessionId && !findTaskThread(db, task.sessionId, sessionId)) || task.source === 'user') return
       if (permission.status === 'expired' && task.source === 'routine' && task.executionStatus === 'running') {
         steering.stop(task.id, task.generation, undefined, '后台审批超时')
       } else publish(task)
     },
+    threadAdmitted({ turn, message }: { turn: TurnV2; message: MessageV2 }) {
+      distiller?.wake()
+      timeline(message)
+      publish(turn)
+    },
+    threadAnchor: timeline,
     publishRoutine({ turn, message }: { turn: TurnV2; message: MessageV2 }) {
       timeline(message)
       publish(turn)
@@ -324,8 +344,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
       }
       return { message: result.message, turn: result.turn }
     },
-    stop(turnId: string, generation: number, instruction?: string) {
-      const task = steering.stop(turnId, generation, instruction)
+    stop(turnId: string, generation: number, instruction?: string, owner = sessionId) {
+      const task = steering.stop(turnId, generation, instruction, undefined, owner)
       if (!task) throw new WorkbenchError(409, '任务已结束或代次已变更')
       return task
     },

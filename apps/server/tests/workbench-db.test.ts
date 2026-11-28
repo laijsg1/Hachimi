@@ -1,4 +1,4 @@
-import { checkV13Reopen, removeContextSchema, removeRoutineSchema } from './support/schema.ts'
+import { checkV14Reopen, removeContextSchema, removeRoutineSchema } from './support/schema.ts'
 import { readFile, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -46,7 +46,7 @@ it.each([1, 2])('upgrades schema v%s without losing circular turn references, cr
           VALUES ('old-perm','active','old-turn','old-tool','[]','approved',1,2,'old-epoch');
       `)
     }
-    checkV13Reopen(path, (db) => {
+    checkV14Reopen(path, (db) => {
       expect(initializePrimary(db, 40)).toBe('active')
       expect(db.prepare('SELECT session_id FROM cron_jobs WHERE id = ?').get('old-job')?.session_id).toBe('active')
       expect(db.prepare('SELECT message_id FROM cron_runs').get()?.message_id).toBe('older-message')
@@ -181,7 +181,7 @@ it('adds broker storage to a v3 database without modifying existing turns or app
     removeRoutineSchema(db)
     db.exec('DROP INDEX push_tokens_device; ALTER TABLE push_tokens DROP COLUMN device_id; DROP TABLE pairing_codes; DROP TABLE device_tokens; DROP TABLE vault_operation_templates; DROP TABLE vault_entries; DROP TABLE oauth_transactions; DROP TABLE app_connectors; DROP TABLE broker_approvals; DROP TABLE broker_accounts; DROP TABLE vault_state; PRAGMA user_version = 3')
   }
-  checkV13Reopen(path, (db) => {
+  checkV14Reopen(path, (db) => {
     expect(db.prepare('SELECT epoch FROM vault_state').get()?.epoch).toBe(1)
     expect(getPermission(db, oldPermissionId)?.status).toBe('pending')
     expect(db.prepare('SELECT text FROM messages').get()?.text).toBe('saved v3 turn')

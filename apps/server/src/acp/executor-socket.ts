@@ -28,8 +28,21 @@ export async function waitForExecutor(path: string) {
   }
 }
 
-export async function launchSocketExecutor(path: string) {
-  const socket = await connectExecutor(path)
+export async function launchSocketExecutor(path: string, scope?: { cwd: string; reportScope: string }) {
+  const signal = AbortSignal.timeout(10_000)
+  const socket = await connectExecutor(path, signal)
+  if (scope) {
+    try {
+      const ready = once(socket, 'readable', { signal })
+      socket.write(JSON.stringify(scope) + '\n')
+      await ready
+      const accepted: unknown = socket.read(1)
+      if (!Buffer.isBuffer(accepted) || accepted[0] !== 2) throw new Error('project_execution_unavailable')
+    } catch (error) {
+      socket.destroy()
+      throw error
+    }
+  }
   const closed = new Promise<{ code: null; signal: null }>((resolve) => {
     socket.once('close', () => resolve({ code: null, signal: null }))
   })

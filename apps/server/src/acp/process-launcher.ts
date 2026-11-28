@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { launchSocketExecutor } from './executor-socket.ts'
+import type { ScopedProject } from './scoped-executor.ts'
 import { scopedWorkerInput } from './scoped-executor.ts'
 import { openWorkerLifetime } from './worker-lifetime.ts'
 
@@ -23,7 +24,10 @@ export type LaunchOptions = {
   fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir: string; toolBudget?: string; wireLog?: string }
   stderrLogPath?: string
   executorSocket?: string
-  localScope?: { brokerPort?: number }
+  localScope?: { brokerPort?: number; workspace?: string; project?: ScopedProject }
+  projectWorker?: boolean
+  projectSocketScope?: { cwd: string; reportScope: string }
+  sandboxCommand?: { executable: string; args: readonly string[] }
   seatbeltProfile?: string
   routerProxy?: string
 }
@@ -36,8 +40,9 @@ function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
   }
   if (options.home !== undefined) env.HOME = options.home
   if (options.seatbeltProfile || options.routerProxy) {
-    env.PATH = '/usr/bin:/bin'
+    env.PATH = options.projectWorker ? '/usr/bin:/bin:/usr/sbin:/sbin' : '/usr/bin:/bin'
     env.TMPDIR = options.home
+    if (options.projectWorker) env.GIT_CONFIG_NOSYSTEM = '1'
     delete env.FAKE_AGY_AUTH_DIR
     delete env.FAKE_AGY_AUTH_STATE
     delete env.FAKE_AGY_AUTH_DELAY_MS
@@ -69,6 +74,7 @@ function stopProcessGroup(pid: number | undefined) {
 }
 
 function launchCommand(options: LaunchOptions) {
+  if (options.sandboxCommand) return options.sandboxCommand
   const executable = options.seatbeltProfile ? '/usr/bin/sandbox-exec' : options.executable
   const args = options.seatbeltProfile ? ['-f', options.seatbeltProfile, options.executable, ...options.args] : options.args
   return { executable, args }
@@ -156,7 +162,7 @@ function captureProcess(
 export async function launchManagedAcpProcess(
   options: LaunchOptions, register: (path: string) => void, unregister: (path: string) => void,
 ) {
-  if (options.executorSocket) return launchSocketExecutor(options.executorSocket)
+  if (options.executorSocket) return launchSocketExecutor(options.executorSocket, options.projectSocketScope)
   const directory = await mkdtemp(join(tmpdir(), 'hachimi-worker-'))
   const path = join(directory, 'worker.sock')
   const supervisor = spawn(process.execPath, [fileURLToPath(import.meta.url), path], {
@@ -187,7 +193,8 @@ export async function launchManagedAcpProcess(
         else resolve()
       })
     })
-    const input = scopedWorkerInput(options.localScope ? options.cwd : undefined, options.localScope?.brokerPort)
+    const input = scopedWorkerInput(options.localScope && (options.localScope.workspace ?? options.cwd),
+      options.localScope?.brokerPort, options.localScope?.project)
     input.on('error', () => { void launched.stop().catch(() => undefined) })
     launched.stdin.on('error', () => input.destroy())
     input.pipe(launched.stdin)

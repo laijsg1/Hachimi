@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 import { launchAcpProcess } from '../src/acp/process-launcher.ts'
 
-const routerTools = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker']
+const routerTools = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'open_task_thread', 'read_task_thread']
   .map((name) => 'mcp_hachimi_coord_' + name)
 const workerTools = [
   'read_file', 'list_dir', 'grep_search', 'find_by_name', 'write_file', 'edit_file', 'run_command', 'search_web', 'read_url_content',
@@ -38,7 +38,7 @@ const result = (role: string, allowed = false) => ({
   stdout: allowed ? '{"decision":"allow"}\n' : '{"decision":"deny","reason":"Tool disabled in Hachimi ' + role + '"}\n',
 })
 
-it('allows exactly the five canonical Router coordination tools', async () => {
+it('allows exactly the seven canonical Router coordination tools', async () => {
   for (const name of [...routerTools, 'mcp_hachimi_coord_1a2b3c4d_list_workers', 'mcp_hachimi_coord_0bcf4a16_stop_worker']) {
     expect(await runGate('Router', payload(name))).toEqual(result('Router', true))
   }

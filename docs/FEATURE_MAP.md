@@ -139,6 +139,17 @@ Phase 2A 的上游工具回包仅投影执行状态。连接器接入和字段�
 | 能力固化与协调通道 | 从主对话发送任务，或通过已授权的 Router Socket / 环回 MCP 协调 | 按网关配置给用户 Worker 挂载工作台和浏览器工具，附件读取仍受原请求约束。环回 MCP 校验单回合凭证，Socket 校验路径和权限。明确设置 `HACHIMI_ROUTER_MODEL_COORDINATION=false` 可禁用所有模型协调。旧通道静止撤权且符合准入条件时，失败后最多直派一次 | [能力绑定与关闭开关](../apps/server/tests/primary-router.test.ts)、[MCP 鉴权与 Socket 背压](../apps/server/tests/router-transports.test.ts) |
 
 
+## Task Threads T1 后端
+
+| 功能 | 入口与操作 | 验收结果 | 证据 |
+| --- | --- | --- | --- |
+| 派生与直建 | `POST /api/task-threads` 传 `fromMessageId`，或提交首条消息。主 Router 也可调用 `open_task_thread` | 首条消息、任务和唯一主线锚点在同一事务落库。相同创建请求重试返回原会话。派生简报与问答带原始来源，仅真实用户文本进入记忆。直建可用零工具 Hydrogen 补标题 | [建线程、重开与兼容场景](../tools/hachimi-ctl/tests/task-threads.test.ts)、[v13 → v14 迁移](../apps/server/tests/task-thread-db.test.ts) |
+| 查看与恢复 | `GET /api/task-threads`，每线程 `/bootstrap` 和 `/messages`。主线使用 `/api/primary/bootstrap?taskThreads=1`、消息分页和同能力的 `/ws?protocol=2&taskThreads=1` | 七天窗口由服务端时间计算，运行和待审批任务继续显示。查看不续期，真实发言或输出刷新活跃时间。旧客户端收到同 ID 和序号的系统摘要，新客户端通过 `task_thread.updated` 原地更新。历史锚点可恢复当前版本 | [归档、分页与 WS 场景](../tools/hachimi-ctl/tests/task-threads.test.ts) |
+| 跨线程读取与控制 | Router 通过 `read_task_thread` 读取本主会话的活跃或历史子线程。子线程通过 `/stop` 或 `/turns/:turnId/cancel\|steer` 控制 | 有界原文保留角色和来源；读取资料后同轮不再接受协调变更。控制请求绑定会话、任务与代次。主线和子线程共享内存、Worker 槽位和桌面租约，同线程依次执行 | [跨线程注入与只读问答](../tools/hachimi-ctl/tests/task-threads.test.ts)、[单槽、双槽及重启](../tools/hachimi-ctl/tests/task-thread-scheduler.test.ts) |
+| 项目执行与报告 | 主机签收后设置 `HACHIMI_PROJECT_EXECUTION_VERIFIED=true`，用 `HACHIMI_PROJECT_ROOTS` 指定冒号分隔的真实根目录。省略时使用宿主工作区。Mac 使用 Seatbelt，VPS 同时设置 `HACHIMI_PROJECT_EXECUTOR_SOCKET=/run/hachimi-acp/project.sock` | 项目 Worker 在批准根内读写及创建相邻 worktree，更新锚点目录和分支。外部路径、网关数据、套接字与仓库 hook 保留隔离。报告按回合封存，Router 无项目文件访问权 | [macOS ACP 和工作区签收场景](../tools/hachimi-ctl/tests/task-thread-project.test.ts)、[Router 隔离场景](../tools/hachimi-ctl/tests/router-isolation.test.ts) |
+
+VPS 的 Gateway 和 ACP 执行器使用同一组宿主路径。自定义根同时写入 Gateway 配置与 `/etc/hachimi/project.env`，由主机为 `hachimi-agent.service` 授予对应的 `ReadWritePaths` 及文件权限。项目执行器要求 Bubblewrap、AppArmor 强制模式和每轮独立的报告挂载。只有完成该主机上的 ACP、Git、外部标记、受保护套接字与报告签收后才启用。部署后按现有 Router smoke 流程重新签收变化的七工具策略。
+
 ## S4 自适配 Worker 模型路由
 
 | 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |

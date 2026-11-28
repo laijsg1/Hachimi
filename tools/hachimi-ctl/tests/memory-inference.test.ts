@@ -31,7 +31,7 @@ it('skips acknowledgments with Hydrogen, then applies durable facts, contradicti
     ...forget(removal, 'current-tea'),
   ] }, { memoryInference: true })
   using db = openDatabase(fixture.isolation.database)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 13 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 14 })
 
   await fixture.send('ack', '好的')
   await fixture.send('continue', '继续')

@@ -7,6 +7,9 @@ include if exists <local/hachimi-agy>
 
 profile hachimi-executor flags=(attach_disconnected) {
     allow all,
+    userns,
+    deny /**/.agents/hooks.json rwklmx,
+    deny /**/.agents/ wkl,
     deny /proc/{acpi,bus,fs,irq,mtrr,scsi,sys}{,/**} w,
     deny /proc/{latency_stats,sysrq-trigger,timer_stats} w,
     deny /proc/{kallsyms,kcore} r,
@@ -23,6 +26,9 @@ profile hachimi-agy @{HACHIMI_AGY} flags=(attach_disconnected) {
     deny /etc/hachimi/gateway{,/**} rwklmx,
     deny /var/lib/hachimi/gateway{,/**} rwklmx,
     deny /run/hachimi-acp/{worker,workbench,auth}.sock w,
+    deny /run/hachimi-acp/{router,project}.sock w,
+    deny /**/.agents/hooks.json rwklmx,
+    deny /**/.agents/ wkl,
     deny /var/lib/hachimi/workbench-home/.gemini/config{,/**} wkl,
     deny /etc/hachimi/agent/profiles{,/**} wkl,
     deny /var/lib/hachimi/workspace/.agents/hooks.json wkl,

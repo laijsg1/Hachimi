@@ -28,8 +28,8 @@ export function createSteerCoordinator(ctx: {
   return {
     track(task: TurnV2, controller: AbortController) { active.set(task.id, controller) },
     release(task: TurnV2) { active.delete(task.id) },
-    stop(id: string, generation: number, instruction?: string, watchdogReason?: string) {
-      const result = beginCancellation(ctx.db, ctx.sessionId, id, generation, Date.now(), instruction, watchdogReason)
+    stop(id: string, generation: number, instruction?: string, watchdogReason?: string, sessionId = ctx.sessionId) {
+      const result = beginCancellation(ctx.db, sessionId, id, generation, Date.now(), instruction, watchdogReason)
       return result && apply(result)
     },
     apply,

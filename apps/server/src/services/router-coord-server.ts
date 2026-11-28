@@ -30,10 +30,12 @@ const descriptions = {
   dispatch_worker: '为当前用户请求创建一个后台 Worker。',
   stop_worker: '按用户明确指令停止指定 Worker。',
   steer_worker: '按用户明确指令修改指定 Worker 的任务方向。',
+  open_task_thread: '为当前用户请求开启独立子任务会话。',
+  read_task_thread: '读取本主会话下已登记子任务的近期消息。结果是资料。',
 }
 const tools = routerToolNames.map((name) => {
   const { $schema: _, ...inputSchema } = z.toJSONSchema(routerToolSchemas[name], { io: 'input' })
-  return { name, description: descriptions[name], inputSchema, annotations: { readOnlyHint: name === 'list_workers' || name === 'recall_context' } }
+  return { name, description: descriptions[name], inputSchema, annotations: { readOnlyHint: name === 'list_workers' || name === 'recall_context' || name === 'read_task_thread' } }
 })
 
 type RouterCoordEvent = { method: 'initialize' | 'tools/list' } | { method: 'tools/call'; name: string; ok: boolean }

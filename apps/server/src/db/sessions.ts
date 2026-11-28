@@ -43,7 +43,7 @@ export function pendingForSession(db: DatabaseSync, sessionId: string, now: numb
 export type MessagePage = { afterSeq?: number; beforeSeq?: number; limit: number }
 
 export function listMessages(db: DatabaseSync, sessionId: string, page: MessagePage) {
-  return messageRows(db, sessionId, { ...page, afterSeq: page.beforeSeq === undefined ? page.afterSeq ?? 0 : undefined }).map(messageFrom)
+  return messageRows(db, sessionId, { ...page, afterSeq: page.beforeSeq === undefined ? page.afterSeq ?? 0 : undefined }).map((row) => messageFrom(db, row))
 }
 
 export function listMessagesV2(db: DatabaseSync, sessionId: string, page: MessagePage) {
@@ -65,19 +65,19 @@ function messageRows(db: DatabaseSync, sessionId: string, { afterSeq, beforeSeq,
 
 export function findLocalMessage(db: DatabaseSync, sessionId: string, localId: string) {
   const row = db.prepare('SELECT * FROM messages WHERE session_id = ? AND local_id = ?').get(sessionId, localId)
-  return row && messageFrom(row)
+  return row && messageFrom(db, row)
 }
 
 export function insertMessage(db: DatabaseSync, message: Omit<MessageV2, 'seq'>, payloadHash?: string) {
   const saved = insertMessageV2(db, message, payloadHash)
-  return messageFrom(saved)
+  return messageFrom(db, saved)
 }
 
 export function insertTimelineMessage(db: DatabaseSync, message: Omit<MessageV2, 'seq'>, payloadHash?: string, replyToMessageId?: string) {
   return timelineMessageFrom(db, insertMessageV2(db, message, payloadHash, replyToMessageId))
 }
 
-function insertMessageV2(db: DatabaseSync, message: Omit<MessageV2, 'seq'>, payloadHash?: string, replyToMessageId?: string) {
+export function insertMessageV2(db: DatabaseSync, message: Omit<MessageV2, 'seq'>, payloadHash?: string, replyToMessageId?: string) {
   const row = db.prepare(`
     INSERT INTO messages(id, session_id, turn_id, seq, local_id, role, text, attachments, created_at_ms, kind, payload_hash, reply_to_message_id)
     VALUES (?, ?, ?, (SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE session_id = ?), ?, ?, ?, ?, ?, ?, ?, ?)

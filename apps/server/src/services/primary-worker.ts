@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { projectTurnV1, replyPreviewLimit } from '@hachimi/protocol'
 import type { MessageV2, TurnV2 } from '@hachimi/protocol'
+import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
+import type { prepareProjectExecution } from '../acp/project-execution.ts'
+import { findTaskThread, recordTaskThreadOutput, setTaskThreadDirectory } from '../db/task-threads.ts'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import { EventCollapser } from '../acp/event-collapser.ts'
 import type { ToolKind } from '../acp/session-updates.ts'
@@ -47,6 +50,9 @@ type WorkerContext = {
   attachments: AttachmentStore
   fake: boolean
   scopedReports?: boolean
+  threadHooks?: TaskThreadHooks
+  projectExecution?: Awaited<ReturnType<typeof prepareProjectExecution>>
+  projectExecutor?: AgentExecutor
   modelRouter: AdaptiveModelRouter
   seedMenus?: (version: NegotiatedConfig['providerVersion'], initial: SessionOffer) => void
 }
@@ -70,13 +76,31 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const browser = desktopBridge && desktop && ctx.broker
       ? await desktopManifest(desktopBridge, desktop, signal, input.desktop) : undefined
     const executor = input.desktop || (browser && !ctx.scopedReports) ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
-    const cwd = executor === ctx.desktopExecutor && !ctx.fake ? workspace : directory
+    const thread = findTaskThread(db, task.sessionId)
+    const projectExecution = thread && ctx.projectExecutor && ctx.projectExecution
+    if (thread?.cwd && !projectExecution) return { status: 'failed' as const, failureReason: 'project_execution_unavailable' }
+    let project = projectExecution && { cwd: thread.cwd ?? projectExecution.roots[0]!, reportScope }
+    if (project && projectExecution) {
+      try { project = { ...project, ...projectExecution.directory(project.cwd) } }
+      catch { return { status: 'failed' as const, failureReason: 'invalid_project_directory' } }
+    }
+    const activeExecutor = project ? ctx.projectExecutor! : executor
+    const cwd = project ? project.cwd : executor === ctx.desktopExecutor && !ctx.fake ? workspace : directory
+
+    function syncDirectory(path: string) {
+      if (!project || !projectExecution) return
+      try {
+        const work = projectExecution.repository(isAbsolute(path) ? path : resolve(project.cwd, path))
+        if (work && setTaskThreadDirectory(db, task.sessionId, work.cwd, work.branchLabel, Date.now())) ctx.threadHooks?.publish(task.sessionId)
+      } catch {}
+    }
+    if (project) syncDirectory(project.cwd)
     const requestedAccess = ctx.workerBrokerAccess?.(task) ?? ctx.broker?.connectorAccess() ?? []
     const workbench = ctx.broker?.workbenchDefinitions(task) ?? []
-    const isolatedTools = ctx.scopedReports || browser || workbench.length || requestedAccess.length
+    const isolatedTools = project || ctx.scopedReports || browser || workbench.length || requestedAccess.length
     const recallEnabled = Boolean(isolatedTools && ctx.broker?.recallEnabled(task))
-    const blocks = await workerPrompt(db, workspace, attachments, task, input, cwd === directory ? reportScope : undefined, Boolean(workbench.length), Boolean(browser), recallEnabled)
-    if (ctx.fake && (!ctx.scopedReports || executor !== ctx.executor)) await mkdir(directory, { recursive: true, mode: 0o750 })
+    const blocks = await workerPrompt(db, workspace, attachments, task, input, project || cwd === directory ? reportScope : undefined, Boolean(workbench.length), Boolean(browser), recallEnabled, projectExecution || undefined)
+    if (!project && cwd === directory && (!ctx.scopedReports || executor !== ctx.executor)) await mkdir(directory, { recursive: true, mode: 0o750 })
     signal.throwIfAborted()
     const collapser = new EventCollapser()
     const progress = createTurnProgress(projectTurnV1(task), ctx.events, 2)
@@ -103,6 +127,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       if (text === publishedPreview) return
       publishedPreview = text
       ctx.events.replyPreview(task, text)
+      if (thread && recordTaskThreadOutput(db, task.sessionId, Date.now(), text)) ctx.threadHooks?.publish(task.sessionId)
     }
 
     function previewChunk(chunk: string) {
@@ -141,10 +166,10 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           connectors: requestedAccess, desktop: browser, workbench, recall: recallEnabled,
           onExternalCall() { externalCall = true },
         })
-        return await executor.execute({
+        return await activeExecutor.execute({
           mcpServers: tools?.servers, onDisconnected() { void tools?.revoke() },
           freshProcess: Boolean(browser || requestedAccess.length),
-          sessionId: task.sessionId, text: input.instruction, blocks, signal, isolated: true, cwd,
+          sessionId: task.sessionId, text: input.instruction, blocks, signal, isolated: true, cwd, project: project || undefined,
           async routeModel(session) {
             ctx.seedMenus?.(session.providerVersion, session.initial)
             return routing.routeModel(session)
@@ -167,9 +192,14 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             if (now - lastActivity >= 1000) {
               lastActivity = now
               taskActivity(db, task, now)
+              if (thread && recordTaskThreadOutput(db, task.sessionId, now)) ctx.threadHooks?.publish(task.sessionId)
             }
             if (update.type === 'usage_update') saveTaskUsage(db, task, update.usage)
             const event = collapser.consumeUpdate(update)
+            if (project && 'toolCallId' in update && update.status === 'completed') {
+              const directory = collapser.toolIdentity(update.sessionId, update.toolCallId)?.workPath
+              syncDirectory(directory ?? findTaskThread(db, task.sessionId)?.cwd ?? project.cwd)
+            }
             observeOperation(update)
             if (event.type === 'text') {
               if (resultBytes < maxResultBytes) {
@@ -196,7 +226,8 @@ export function createPrimaryWorker(ctx: WorkerContext) {
               }
             }
             const { kind: actualKind, presentation: permission } = collapser.classifyPermission(request)
-            if (actualKind === 'read' || actualKind === 'search') {
+            if (actualKind === 'read' || actualKind === 'search' || (thread && actualKind === 'fetch')
+              || (project && tool && ['read_file', 'list_dir', 'grep_search', 'find_by_name', 'write_file', 'edit_file', 'run_command'].includes(tool))) {
               const allow = permission.options.find(({ kind }) => kind === 'allow_once')
               if (allow) return Promise.resolve({ outcome: 'selected', optionId: allow.optionId })
             }
@@ -216,8 +247,10 @@ export function createPrimaryWorker(ctx: WorkerContext) {
 
     try {
       const status = await work()
+      const lastDirectory = project && findTaskThread(db, task.sessionId)?.cwd
+      if (lastDirectory) syncDirectory(lastDirectory)
       const reply = status === 'completed' && !signal.aborted
-        ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), readRootOpening(db, task)), reportScope) : undefined
+        ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), readRootOpening(db, task)), reportScope, Boolean(project)) : undefined
       const { limited, failureReason, execution } = routing.result()
       return { status, reply, failureReason, retryArm: limited && status === 'failed' && input.routing.routingMode === 'auto'
         && !externalCall && state.drained ? execution : undefined }

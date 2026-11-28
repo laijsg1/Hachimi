@@ -7,6 +7,8 @@ import type { WsFrame } from './ws.ts'
 import { isActiveTurn, legacyMemoryStateSchema, memoryStateSchema, messageV2Schema, operationReceiptSchema, sessionConfigSchema, turnV2Schema } from './v2.ts'
 import type { MessageV2, TurnV2 } from './v2.ts'
 
+import { taskThreadUpdatedFrameSchema } from './task-threads.ts'
+
 const persistent = { version: z.literal(2), kind: z.literal('persistent') }
 const ephemeral = { version: z.literal(2), kind: z.literal('ephemeral') }
 export const replyPreviewLimit = 8192
@@ -26,6 +28,7 @@ export const wsPersistentFrameV2Schema = z.discriminatedUnion('type', [
   z.strictObject({ ...persistent, type: z.literal('heartbeat.updated') }),
   z.strictObject({ ...persistent, type: z.literal('apps.updated') }),
   z.strictObject({ ...persistent, type: z.literal('ambient.updated') }),
+  taskThreadUpdatedFrameSchema,
 ])
 export const wsEphemeralFrameV2Schema = z.discriminatedUnion('type', [
   z.strictObject({ ...ephemeral, type: z.literal('dot.state'), sessionId: idSchema, state: dotStateSchema }),
@@ -41,7 +44,16 @@ export const v2WsFrameSchema = wsFrameV2Schema
 export type WsFrameV2 = z.infer<typeof wsFrameV2Schema>
 export type WsPersistentFrameV2 = z.infer<typeof wsPersistentFrameV2Schema>
 
-export function projectMessageV1({ kind, replyTo: _, ...message }: MessageV2): Message {
+export function projectTaskThreadMessage(message: MessageV2): MessageV2 {
+  if (message.kind !== 'task_thread_anchor') return message
+  const { kind: _kind, taskThread, replyTo: _replyTo, ...base } = message
+  const title = taskThread?.title ?? base.text
+  const preview = taskThread?.latestPreview
+  return { ...base, role: 'system', text: '子任务：' + title + (preview ? ' · ' + preview : '') }
+}
+
+export function projectMessageV1(input: MessageV2): Message {
+  const { kind, replyTo: _replyTo, taskThread: _taskThread, ...message } = projectTaskThreadMessage(input)
   if (message.role === 'assistant') message.text = withoutMarkdownImages(message.text)
   if (kind === 'scheduled_reminder') return { ...message, kind }
   if (kind !== 'worker_result') return message
@@ -77,6 +89,7 @@ export function projectFrameV1(frame: WsFrameV2): WsFrame | undefined {
     case 'heartbeat.updated':
     case 'apps.updated':
     case 'ambient.updated':
+    case 'task_thread.updated':
     case 'reply.preview':
       return
     default:

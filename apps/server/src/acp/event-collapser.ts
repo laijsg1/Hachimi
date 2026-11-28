@@ -4,7 +4,7 @@ import { stageSummary, toolSummary } from './progress-summary.ts'
 import { decodeSessionUpdate } from './session-updates.ts'
 
 type ToolUpdate = Extract<AcpSessionUpdate, { toolCallId: string }>
-type ToolEntry = { initial?: ToolKind; patch?: ToolKind; name?: string; title?: string; status?: string; counted?: boolean }
+type ToolEntry = { initial?: ToolKind; patch?: ToolKind; name?: string; title?: string; description?: string; workPath?: string; status?: string; counted?: boolean }
 type PermissionPresentation = { action: string | null; targetSummary: string | null; options: PermissionOption[] }
 
 export type ToolPermission = {
@@ -45,7 +45,7 @@ export class EventCollapser {
     }
     const kind = this.merge(update)
     const entry = this.toolIdentity(update.sessionId, update.toolCallId)
-    const stage = toolSummary(kind, entry?.name, entry?.title)
+    const stage = toolSummary(kind, entry?.name, entry?.title, entry?.description)
     const completed = this.completed.get(update.sessionId) ?? new Map<string, number>()
     if (entry && update.status === 'completed' && !entry.counted && stage && kind !== 'think') {
       entry.counted = true
@@ -87,14 +87,16 @@ export class EventCollapser {
     return this.tools.get(sessionId)?.get(toolCallId)
   }
 
-  private merge({ sessionId, toolCallId, type, kind, name, title, status }: ToolUpdate): ToolKind {
-    if (kind || name || title || status) {
+  private merge({ sessionId, toolCallId, type, kind, name, title, description, workPath, status }: ToolUpdate): ToolKind {
+    if (kind || name || title || description || workPath || status) {
       const tools = this.tools.get(sessionId) ?? new Map<string, ToolEntry>()
       this.tools.set(sessionId, tools)
       const entry = tools.get(toolCallId) ?? {}
       if (kind) entry[type === 'tool_call' ? 'initial' : 'patch'] = kind
       if (name) entry.name = name
       if (title) entry.title = title
+      if (description) entry.description = description
+      if (workPath) entry.workPath = workPath
       if (status && !entry.counted) entry.status = status
       tools.set(toolCallId, entry)
     }

@@ -180,13 +180,18 @@ it.skipIf(!mac)('enforces read and loopback boundaries in a real macOS Seatbelt 
     const home = join(root, 'router-home')
     const inside = join(home, 'inside')
     const workspace = join(root, 'workspace', 'canary')
+    const project = join(root, 'approved-project')
     const outside = join(root, 'home', 'canary')
-    await mkdir(home, { mode: 0o700 })
-    await Promise.all([writeFile(inside, 'allowed'), writeFile(outside, 'external-canary'), writeFile(workspace, 'workspace-canary')])
+    await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(project)])
+    const projectCanary = join(project, 'canary')
+    await Promise.all([
+      writeFile(inside, 'allowed'), writeFile(outside, 'external-canary'), writeFile(workspace, 'workspace-canary'),
+      writeFile(projectCanary, 'project-canary'),
+    ])
     const link = join(home, 'link')
     await symlink(outside, link)
     expect(await sandboxCommand(root, home, cwd, '/bin/cat', coord.port, [inside])).toMatchObject({ code: 0, output: 'allowed' })
-    for (const path of [workspace, outside, link]) {
+    for (const path of [workspace, projectCanary, outside, link]) {
       expect(await sandboxCommand(root, home, cwd, '/bin/cat', coord.port, [path])).toMatchObject({
         code: 1, output: '', errors: expect.stringMatching(/Operation not permitted|Permission denied/u),
       })

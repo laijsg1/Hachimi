@@ -1,16 +1,16 @@
 import { expect } from 'vitest'
 import { openDatabase } from '../../src/db/database.ts'
 
-export function expectV13Schema(db: ReturnType<typeof openDatabase>) {
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 13 })
+export function expectV14Schema(db: ReturnType<typeof openDatabase>) {
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 14 })
   expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 }
 
-export function checkV13Reopen(path: string, check: (db: ReturnType<typeof openDatabase>) => void) {
+export function checkV14Reopen(path: string, check: (db: ReturnType<typeof openDatabase>) => void) {
   for (let open = 0; open < 2; open++) {
     using db = openDatabase(path)
-    expectV13Schema(db)
+    expectV14Schema(db)
     check(db)
   }
 }
@@ -21,6 +21,11 @@ export function removeRoutineSchema(db: ReturnType<typeof openDatabase>) {
 
 export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
   db.exec(`
+    DROP TRIGGER IF EXISTS task_threads_message;
+    DROP TRIGGER IF EXISTS task_threads_turn;
+    DROP TRIGGER IF EXISTS task_threads_permission_insert;
+    DROP TRIGGER IF EXISTS task_threads_permission_update;
+    DROP TABLE IF EXISTS task_threads;
     DROP TABLE ambient_notices;
     DROP TABLE ambient_spill;
     DROP TABLE watch_items;

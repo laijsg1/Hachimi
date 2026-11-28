@@ -1,4 +1,4 @@
-import { projectFrameV1 } from '@hachimi/protocol'
+import { projectFrameV1, projectTaskThreadMessage } from '@hachimi/protocol'
 import type { DotState, TurnV2, WsFrame, WsFrameV2, WsPersistentFrameV2 } from '@hachimi/protocol'
 
 type PersistentEvent<Frame extends WsPersistentFrameV2 = WsPersistentFrameV2> =
@@ -7,18 +7,20 @@ type PersistentEvent<Frame extends WsPersistentFrameV2 = WsPersistentFrameV2> =
 export type AppState = Extract<WsFrame, { type: 'app.state' }>['state']
 
 export function createGatewayEvents() {
-  const subscribers = new Set<{ send: (frame: WsFrame | WsFrameV2) => void; state: AppState; isOpen: () => boolean; version: 1 | 2 }>()
+  const subscribers = new Set<{ send: (frame: WsFrame | WsFrameV2) => void; state: AppState; isOpen: () => boolean; version: 1 | 2; taskThreads: boolean }>()
   function publish(frame: WsFrameV2, audience?: 1 | 2) {
     const versionOne = projectFrameV1(frame)
     for (const subscriber of subscribers) {
       if (audience && subscriber.version !== audience) continue
-      const outgoing = subscriber.version === 2 ? frame : versionOne
+      const outgoing = subscriber.version === 1 ? versionOne : subscriber.taskThreads ? frame
+        : frame.type === 'task_thread.updated' ? undefined
+          : frame.type === 'message.created' ? { ...frame, message: projectTaskThreadMessage(frame.message) } : frame
       if (outgoing) subscriber.send(outgoing)
     }
   }
   return {
-    subscribe(send: (frame: WsFrame | WsFrameV2) => void, state: AppState, isOpen: () => boolean, version: 1 | 2 = 1) {
-      const presence = { send, state, isOpen, version }
+    subscribe(send: (frame: WsFrame | WsFrameV2) => void, state: AppState, isOpen: () => boolean, version: 1 | 2 = 1, taskThreads = false) {
+      const presence = { send, state, isOpen, version, taskThreads }
       subscribers.add(presence)
       return {
         update(state: AppState) {

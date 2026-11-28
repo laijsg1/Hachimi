@@ -1,10 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { attachmentIdsSchema } from '@hachimi/protocol'
-import type { Attachment, PrimaryMessageRequest, TurnV2, UploadedAttachment } from '@hachimi/protocol'
-import { bindAttachments, unboundUploads } from './attachments.ts'
+import type { PrimaryMessageRequest } from '@hachimi/protocol'
+import { bindAttachments } from './attachments.ts'
 import { transaction } from './database.ts'
-import { findReplyTarget, replyImages } from './message-references.ts'
+import { prepareMessage } from './message-admission.ts'
 import { recordReferencedCorrection } from './model-arm-stats.ts'
 import { openingText } from './opening-text.ts'
 import { appendOpening, findTask, insertTask, storeTurnInput, terminalTask } from './primary-tasks.ts'
@@ -15,10 +14,6 @@ import { dispatchInTransaction } from './worker-dispatches.ts'
 import { timelineMessageFrom } from './rows.ts'
 import { insertTimelineMessage } from './sessions.ts'
 import { enqueueMemoryDistillation, memoryRevision } from './memory-items.ts'
-
-export function attachmentLink({ id, name, mediaType, url }: UploadedAttachment): Attachment {
-  return { id, name, mediaType, url }
-}
 
 export function admitPrimaryMessage(db: DatabaseSync, sessionId: string, request: PrimaryMessageRequest, options: {
   now: number; runEpoch: string; deterministic: boolean; desktop: boolean; maxPromptBytes: number
@@ -46,15 +41,8 @@ export function admitPrimaryMessage(db: DatabaseSync, sessionId: string, request
       const turn = message.turnId ? findTask(db, message.turnId) : undefined
       return { result: 'existing', message, turn: turn ?? null } as const
     }
-    if (replyToMessageId && !findReplyTarget(db, sessionId, replyToMessageId)) return { result: 'invalid_reply_target' } as const
-    const referenced = replyToMessageId ? replyImages(db, sessionId, replyToMessageId) : []
-    const attachments = unboundUploads(db, attachmentIds)
-    if (attachments.length !== attachmentIds.length) return { result: 'invalid_attachment' } as const
-    const files = [...attachments, ...referenced]
-    if (!attachmentIdsSchema.safeParse(files.map(({ id }) => id)).success) return { result: 'prompt_too_large' } as const
-    const estimated = Buffer.byteLength(JSON.stringify(text)) + 4096 + files.reduce((total, file) =>
-      total + (file.width ? 4 * Math.ceil(file.byteSize / 3) : 2 * file.byteSize) + 1024, 0)
-    if (estimated > options.maxPromptBytes) return { result: 'prompt_too_large' } as const
+    const prepared = prepareMessage(db, sessionId, request, options.maxPromptBytes)
+    if (prepared.result !== 'valid') return prepared
 
     const turnId = randomUUID()
     const messageId = randomUUID()
@@ -65,7 +53,7 @@ export function admitPrimaryMessage(db: DatabaseSync, sessionId: string, request
       inputWatermarkSeq: watermark, memoryRevision: memoryRevision(db), runEpoch, now,
     })
     const message = insertTimelineMessage(db, {
-      id: messageId, turnId, sessionId, localId, text, role: 'user', createdAtMs: now, attachments: attachments.map(attachmentLink),
+      id: messageId, turnId, sessionId, localId, text, role: 'user', createdAtMs: now, attachments: prepared.attachments,
     }, payloadHash, replyToMessageId)
     recordReferencedCorrection(db, sessionId, replyToMessageId, text, watermark, now)
     if (text.trim()) enqueueMemoryDistillation(db, messageId)

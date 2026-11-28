@@ -57,6 +57,11 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     const run = router.execute(task, input, lifetime, decision, {
       opening: () => text,
       onMutation(result) {
+        if (result.thread) {
+          postDispatchLocked = true
+          clearTimeout(previewTimer)
+          hooks.threads?.created(result.thread)
+        }
         if (result.worker) {
           postDispatchLocked = true
           clearTimeout(previewTimer)

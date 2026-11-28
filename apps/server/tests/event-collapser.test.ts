@@ -138,3 +138,16 @@ it('enters reading and reporting phases only after distinct completed tool event
   step('fetch', 'completed')
   expect(step('edit', 'in_progress')).toBe('已核对资料，正在整理报告。')
 })
+
+it('uses a concise tool description without exposing shell arguments or credentials', () => {
+  const collapser = new EventCollapser()
+  const tool = { sessionUpdate: 'tool_call', name: 'run_command', kind: 'execute', status: 'in_progress' }
+  const witness = 'PRIVATE_TOKEN=secret-test-value'
+  const run = (description: string, id: string) => collapser.consume({ sessionId: 'worker', update: {
+    ...tool, toolCallId: id, rawInput: { Description: description, CommandLine: witness + ' ' + 'x'.repeat(16000) },
+  } })
+  expect(run('Inspect the repository status', 'safe')).toMatchObject({ summary: 'Inspect the repository status' })
+  const rejected = run('Execute ' + witness, 'unsafe')
+  expect(rejected).toMatchObject({ summary: '正在执行终端命令检查状态。' })
+  expect(JSON.stringify(rejected)).not.toContain('secret-test-value')
+})

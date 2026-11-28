@@ -7,6 +7,10 @@ import type { PermissionDecision } from '@hachimi/protocol'
 import { waitForExecutor } from '../acp/executor-socket.ts'
 import { AgyAcpExecutor } from '../acp/agy-acp-executor.ts'
 import { ensureLocalAgyProfile, ensureLocalWorkbenchHome, readWorkbenchPromptBody } from '../acp/local-profile.ts'
+import { prepareProjectExecution } from '../acp/project-execution.ts'
+import { findTaskThread } from '../db/task-threads.ts'
+import { createTaskThreadOrchestrator } from './task-thread-orchestrator.ts'
+import { WorkbenchError } from './workbench-error.ts'
 import { scopedWorkerArgs } from '../acp/scoped-executor.ts'
 import { waitForWorkerExit } from '../acp/worker-lifetime.ts'
 import { openDatabase } from '../db/database.ts'
@@ -200,12 +204,39 @@ export async function createGateway(options: GatewayOptions) {
       args: scopedWorkerArgs, home: workbenchHome, localScope: { brokerPort: Number(new URL(broker.url).port) },
     }),
   }, register, unregister) : undefined
+  const projectExecution = await prepareProjectExecution({
+    base: options.launch, roots: options.projectRoots, verified: options.projectVerified, runtime: options.projectRuntime,
+    writableRuntime: options.projectRuntimeWrites, remoteSocket: options.projectSocket,
+    credentialHome: options.localWorker ? localAgyHome ?? options.launch.home ?? homedir() : undefined,
+    brokerPort: Number(new URL(broker.url).port),
+    deniedPorts: [options.gatewayPort, options.opsPort, routerCoord?.port].filter((port): port is number => Boolean(port)),
+    protectedPaths: [
+      directory, resolve(options.path), resolve(options.path) + '-wal', resolve(options.path) + '-shm',
+      ...[options.vaultKeysPath, ...executorSockets, options.routerSocket, options.projectSocket].filter((path): path is string => Boolean(path)),
+      '/etc/hachimi', '/var/lib/hachimi/gateway', '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state',
+      '/run/hachimi-acp', '/run/hachimi-router', join(localAgyHome ?? homedir(), '.gemini'), join(homedir(), '.ssh'),
+    ],
+  }).catch(() => { process.stderr.write('项目执行隔离能力尚未启用\n'); return undefined })
+  const projectExecutor = projectExecution && new AgyAcpExecutor({
+    ...options.launch, systemPromptAppend: workbenchPromptBody ?? await readWorkbenchPromptBody(), projectLaunch: projectExecution.launch,
+  }, register, unregister)
+  const workerEnabled = fake || Boolean(scopedExecutor)
+  const attachmentsEnabled = Boolean(scopedExecutor && (options.attachmentsVerified ?? options.localWorker)) || (fake && !options.localWorker)
+  let primary: ReturnType<typeof createPrimaryOrchestrator>
+  const taskThreads = createTaskThreadOrchestrator({
+    db, sessionId: primarySessionId, epoch: runEpoch, events, shutdown: shutdown.signal, attachmentsEnabled,
+    workerEnabled: workerEnabled || Boolean(projectExecutor), desktopEnabled: desktopAutomationEnabled,
+    channel: inference?.channel, projectDirectory: projectExecution?.directory,
+    timeline: (message) => primary.threadAnchor(message),
+    admitted: (result) => primary.threadAdmitted(result),
+    stop: (...args) => primary.stop(...args),
+  })
   const turns = createTurnOrchestrator({
     db, executor, desktop, events, gate, permissions, budget, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
   })
-  const primary = createPrimaryOrchestrator({
+  primary = createPrimaryOrchestrator({
     db, sessionId: primarySessionId, epoch: runEpoch, events, permissions, shutdown: shutdown.signal, desktop, desktopBridge, desktopAutomationEnabled, workspace, defaultModel: options.launch.defaultModel,
-    attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled: fake || Boolean(scopedExecutor),
+    attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled, threadHooks: taskThreads.hooks, projectExecution, projectExecutor,
     budget, fake, deterministicRouting: isolated, scopedReports: Boolean(scopedExecutor), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, progressIntervalMs: options.progressIntervalMs,
     vault, memoryChannel: realRouter?.channel ?? (options.memoryInferenceEnabled ? fixtureRouter?.channel : undefined), memoryCredentials: [options.token, options.vaultOpsToken ?? ''],
@@ -217,7 +248,7 @@ export async function createGateway(options: GatewayOptions) {
   const workbench = createWorkbench({
     db, sessionId: primarySessionId, epoch: runEpoch, events, attachments, primary,
     vaultStatus: () => broker.vaultStatus().status, desktopEnabled: Boolean(desktop), desktopAutomationEnabled,
-    attachmentsEnabled: Boolean(scopedExecutor && (options.attachmentsVerified ?? options.localWorker)) || (fake && !options.localWorker),
+    attachmentsEnabled,
   })
   let proactive: ReturnType<typeof gatewayProactivity>
   try {
@@ -238,7 +269,7 @@ export async function createGateway(options: GatewayOptions) {
     budget, wake: primary.wake, active: auth.active, onConfig: primary.seedConfig,
     revokeRouter: inference && (() => inference.channel.retire()),
     async reset() {
-      await Promise.all([inference?.channel.retire(), executor.retire(), scopedExecutor?.retire(), desktopExecutor?.retire()])
+      await Promise.all([inference?.channel.retire(), executor.retire(), scopedExecutor?.retire(), desktopExecutor?.retire(), projectExecutor?.retire()])
     },
   })
   try {
@@ -265,7 +296,7 @@ export async function createGateway(options: GatewayOptions) {
     await agyAuth.revoked(id)
   })
   return {
-    auth, agyAuth, pairing, desktop, workbench, broker, apps, ambient, vault: vaultOps,
+    auth, agyAuth, pairing, desktop, workbench, taskThreads, broker, apps, ambient, vault: vaultOps,
     async workbenchCapabilities(waitForModels = true) {
       const probe = ensureConfig()
       if (waitForModels) await probe
@@ -294,11 +325,12 @@ export async function createGateway(options: GatewayOptions) {
       if (getSession(db, sessionId)) return listMessages(db, sessionId, page)
     },
     async postMessage(sessionId: string, localId: string, text: string) {
+      if (findTaskThread(db, sessionId)) throw new WorkbenchError(409, '请升级客户端并使用子任务消息接口')
       return sessionId === primarySessionId && (fake || scopedExecutor) ? projectMessageV1(workbench.post({ localId, text }).message)
         : turns.post(sessionId, localId, text)
     },
     cancel(sessionId: string) {
-      if (sessionId === primarySessionId) return { result: 'primary' } as const
+      if (sessionId === primarySessionId || findTaskThread(db, sessionId)) return { result: 'primary' } as const
       if (!getSession(db, sessionId)) return { result: 'missing' } as const
       const turnId = turns.cancel(sessionId)
       return turnId ? { result: 'cancelled', turnId } as const : { result: 'idle' } as const
@@ -317,7 +349,7 @@ export async function createGateway(options: GatewayOptions) {
       shutdown.abort()
       permissions.close()
       try {
-        const results = await Promise.allSettled([agyAuth.close(), proactive.close(), ambient.close(), outbox.close(), executor.close(), scopedExecutor?.close(), desktopExecutor?.close(), primary.close(), broker.close(), inference?.channel.close(), closeRouterCoord()])
+        const results = await Promise.allSettled([agyAuth.close(), proactive.close(), ambient.close(), outbox.close(), executor.close(), scopedExecutor?.close(), desktopExecutor?.close(), projectExecutor?.close(), primary.close(), taskThreads.close(), broker.close(), inference?.channel.close(), closeRouterCoord()])
         const failure = results.find((result) => result.status === 'rejected')
         if (failure) throw failure.reason
       } finally {

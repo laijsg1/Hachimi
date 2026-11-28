@@ -6,17 +6,25 @@ import { readFrozenContext } from './primary-read.ts'
 import { openingText } from './opening-text.ts'
 import { appendOpening, findTask, readTurnInput, terminalTask } from './primary-tasks.ts'
 import { cancelTaskInTransaction } from './task-cancellation.ts'
+import { createTaskThreadInTransaction } from './task-thread-admission.ts'
 import { dispatchInTransaction } from './worker-dispatches.ts'
 import type { DispatchInput } from './worker-dispatches.ts'
 
 type Dispatch = { action: 'dispatch_worker' | 'fallback_dispatch'; callId: string; input: DispatchInput; opening: string }
 type Control = { action: 'stop_worker' | 'steer_worker'; callId: string; turnId: string; generation: number; instruction?: string }
-type Mutation = Dispatch | Control
+type OpenThread = { action: 'open_task_thread'; callId: string; title: string; initialBrief: string; cwd?: string }
+type Mutation = Dispatch | Control | OpenThread
+type ThreadOptions = {
+  directory: (cwd: string) => { cwd: string; branchLabel: string | null }
+  desktopEnabled: boolean
+  maxPromptBytes: number
+}
 type Action = Mutation['action'] | 'ask_clarification' | 'direct_reply'
-type ToolResult = { workerTurnId: string } | { turnId: string; generation: number; status: 'cancelling' }
+type ToolResult = { sessionId: string; anchorMessageId: string } | { workerTurnId: string } | { turnId: string; generation: number; status: 'cancelling' }
 type Recorded = { callId: string; dispatchKey?: string; digest: string; result: ToolResult }
 type Effects = {
   result: ToolResult
+  thread?: Extract<ReturnType<typeof createTaskThreadInTransaction>, { result: 'created' }>
   worker?: TurnV2
   receipt?: NonNullable<ReturnType<typeof appendOpening>>
   cancellation?: NonNullable<ReturnType<typeof cancelTaskInTransaction>>
@@ -74,8 +82,8 @@ export function clarifyRouterDecision(db: DatabaseSync, task: TurnV2, now: numbe
 
 function mutationKey(mutation: Mutation) {
   const { action, callId } = mutation
-  const dispatchKey = 'input' in mutation ? mutation.input.dispatchKey : undefined
-  const parameters = 'input' in mutation
+  const dispatchKey = action === 'open_task_thread' ? action : 'input' in mutation ? mutation.input.dispatchKey : undefined
+  const parameters = mutation.action === 'open_task_thread' ? [mutation.title, mutation.initialBrief, mutation.cwd ?? null] : 'input' in mutation
     ? [mutation.input.title, mutation.input.instruction, mutation.input.attachmentIds ?? null, mutation.input.desktop ?? null]
     : [mutation.turnId, mutation.generation, mutation.instruction ?? null]
   const digest = createHash('sha256').update(JSON.stringify([action, dispatchKey, parameters])).digest('hex')
@@ -99,12 +107,31 @@ function hasAssistantMessage(db: DatabaseSync, task: TurnV2) {
   return Boolean(db.prepare("SELECT 1 FROM messages WHERE turn_id = ? AND role = 'assistant'").get(task.id))
 }
 
-function commitMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now: number): Effects | undefined {
+export function forbidRouterDispatch(db: DatabaseSync, task: TurnV2, now: number) {
+  setRouterDispatch(db, task, false, now)
+}
+
+function commitMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now: number, threads?: ThreadOptions): Effects | undefined {
   const live = liveRouter(db, task)
   if (!live) return
   const decision = readRouterDecision(db, task.id)
   if (decision?.phase !== 'pending') return replay(decision, mutation)
   const key = mutationKey(mutation)
+  if (mutation.action === 'open_task_thread') {
+    if (!threads || decision.allow_fallback_dispatch !== 1) return
+    const project = mutation.cwd && threads.directory(mutation.cwd)
+    const entry = createTaskThreadInTransaction(db, live.sessionId, {
+      title: mutation.title, localId: live.id, cwd: mutation.cwd, fromMessageId: live.userMessageId,
+    }, { now, runEpoch: live.runEpoch, desktopEnabled: threads.desktopEnabled, maxPromptBytes: threads.maxPromptBytes }, {
+      key: 'router:' + live.id, brief: mutation.initialBrief, watermark: live.inputWatermarkSeq,
+      branchLabel: project ? project.branchLabel : undefined,
+    }, project ? project.cwd : undefined)
+    if (entry.result !== 'created' && entry.result !== 'existing') return
+    const { sessionId, anchorMessageId } = entry.taskThread
+    const result = { sessionId, anchorMessageId }
+    recordDecision(db, live, mutation.action, now, entry.turn, { ...key, result })
+    return { result, ...(entry.result === 'created' && { thread: entry }) }
+  }
   if ('input' in mutation) {
     if (decision.allow_fallback_dispatch !== 1 || (mutation.action === 'fallback_dispatch' && hasAssistantMessage(db, task))) return
     const worker = dispatchInTransaction(db, live, mutation.callId, mutation.input, now)
@@ -128,8 +155,8 @@ function commitMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now:
   return { result, cancellation }
 }
 
-export function commitRouterMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now: number) {
-  return transaction(db, () => commitMutation(db, task, mutation, now))
+export function commitRouterMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now: number, threads?: ThreadOptions) {
+  return transaction(db, () => commitMutation(db, task, mutation, now, threads))
 }
 
 function finishCommitted(db: DatabaseSync, task: TurnV2, action: unknown, now: number, text: string) {

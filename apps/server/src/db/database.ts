@@ -1,15 +1,14 @@
 import { DatabaseSync } from 'node:sqlite'
-import { schemaVersion } from './migration-ambient.ts'
-import { migrate } from './migrations.ts'
+import { latestVersion, migrate } from './migrations.ts'
 
-export function openDatabase(path: string) {
+export function openDatabase(path: string, target = latestVersion) {
   const db = new DatabaseSync(path)
   try {
     db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;')
-    if (db.prepare('PRAGMA user_version').get()?.user_version !== schemaVersion) {
+    if (db.prepare('PRAGMA user_version').get()?.user_version !== target) {
       db.exec('PRAGMA foreign_keys = OFF')
       transaction(db, () => {
-        migrate(db)
+        migrate(db, target)
         if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('数据库外键校验失败')
       })
       db.exec('PRAGMA foreign_keys = ON')

@@ -68,6 +68,12 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   outbound?: OutboundHttp
   progressIntervalMs?: number
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
+  projectRoots?: string
+  projectVerified?: boolean
+  projectRuntime?: string
+  projectRuntimeWrites?: readonly string[]
+  projectSocket?: string
+  gatewayPort?: number
   localMode?: boolean
   localWorker?: boolean
   localAgyHome?: string
@@ -80,7 +86,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
 
 export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   const fakeAgy = env.FAKE_AGY_SCENARIO && env.FAKE_AGY_DUMP && env.FAKE_AGY_GATE_DIR
-    ? { scenarioPath: env.FAKE_AGY_SCENARIO, dumpPath: env.FAKE_AGY_DUMP, gateDir: env.FAKE_AGY_GATE_DIR, toolBudget: env.FAKE_AGY_TOOL_BUDGET }
+    ? { scenarioPath: env.FAKE_AGY_SCENARIO, dumpPath: env.FAKE_AGY_DUMP, gateDir: env.FAKE_AGY_GATE_DIR, toolBudget: env.FAKE_AGY_TOOL_BUDGET, wireLog: env.FAKE_AGY_WIRE_LOG }
     : undefined
   const isolated = env.HACHIMI_ISOLATED === '1' || fakeAgy !== undefined
   const workspace = env.HACHIMI_WORKSPACE ?? process.cwd()
@@ -117,10 +123,15 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     if (!brokerPort || String(brokerPort) !== applied) throw new Error('broker_firewall_port_mismatch')
   }
   return {
-    localMode, bindHost, opsPort, agyAuth: agyAuthOptions(env),
+    localMode, bindHost, opsPort, gatewayPort: Number(env.HACHIMI_PORT ?? 8787), agyAuth: agyAuthOptions(env),
     vpsProvision: vpsProvisionEnabled ? vpsProvisionRunner(env, isolated) : undefined,
     localWorker, localAgyHome: env.HACHIMI_AGY_HOME,
     publicOrigin: env.HACHIMI_PUBLIC_ORIGIN,
+    projectRoots: env.HACHIMI_PROJECT_ROOTS,
+    projectVerified: enabled(env.HACHIMI_PROJECT_EXECUTION_VERIFIED ?? 'false'),
+    projectRuntime: env.HACHIMI_PROJECT_RUNTIME,
+    projectRuntimeWrites: isolated && env.HACHIMI_TEST_PROJECT_IO ? env.HACHIMI_TEST_PROJECT_IO.split(':') : undefined,
+    projectSocket: env.HACHIMI_PROJECT_EXECUTOR_SOCKET,
     ...gatewayAppsOptions(env),
     outbound, apns: apnsFromEnvironment(env, isolated, outbound),
     heartbeat: heartbeatFromEnvironment(env, workspace, isolated),

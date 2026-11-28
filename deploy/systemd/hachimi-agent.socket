@@ -5,6 +5,7 @@ Description=Hachimi ACP socket
 ListenStream=/run/hachimi-acp/worker.sock
 ListenStream=/run/hachimi-acp/workbench.sock
 ListenStream=/run/hachimi-acp/auth.sock
+ListenStream=/run/hachimi-acp/project.sock
 SocketUser=hachimi-gw
 SocketGroup=hachimi-gw
 SocketMode=0600

@@ -11,6 +11,7 @@ import { authSimulation, fakeAuthenticate, fakeAuthMethods, isSignedIn, runFakeL
 import { fakeTier, runFakeUsage } from './usage.ts'
 import { requireProfile } from './profile.ts'
 import { coordCall, intentReply, readIntentPrompt } from './router-scenario.ts'
+import { exerciseProject, exerciseThreadRead } from './thread-scenario.ts'
 import { memoryReply, readMemoryPrompt } from './memory-scenario.ts'
 import type { RpcId } from './wire.ts'
 
@@ -130,7 +131,7 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
     const { blocks, text: rawText, channel: role } = parsePrompt(content)
     const intent = session.zeroTool ? readIntentPrompt(rawText) : undefined
     const memory = session.zeroTool ? readMemoryPrompt(rawText) : undefined
-    const channel = memory?.channel ?? (intent ? 'intent' : role)
+    const channel = memory?.channel ?? (intent ? 'intent' : session.zeroTool && rawText.startsWith('TASK_THREAD_TITLE\n') ? 'thread_title' : role)
     const text = memory?.userText ?? intent?.originUserText ?? rawText
     const execution = scenario.variants.find((variant) => (!variant.channel || variant.channel === channel)
       && (!variant.activeMemoryKey || (memory?.channel === 'memory_extract'
@@ -160,6 +161,8 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
         if (!memory || blocks.length !== 1) throw new Error('Expected one memory input block')
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(memoryReply(memory, step)) } })
       }
+      if (step.type === 'thread_read') await exerciseThreadRead(step, text, blocks, session.mcp, sessionId + '-thread-' + ++toolCount, update, signal)
+      if (step.type === 'project_probe') await exerciseProject(step, session.cwd, blocks, update)
       if (step.type === 'router_tool') update({ sessionUpdate: 'hachimi_router_tool', name: step.name, callId: step.callId, input: step.input })
       if (step.type === 'intent_tool' || step.type === 'coord_call') {
         const match = step.type === 'intent_tool' ? /^\/(stop|steer)\s+(\S+)\s+(\d+)(?:\s+([\s\S]+))?$/u.exec(text) : undefined
@@ -241,6 +244,7 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
     } else {
       const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
         && /^[A-Z0-9_]+$/u.test(error.code) ? error.code : undefined
+      if (phase === 'project_probe' && error instanceof Error) return sendError(id, -32603, 'Project fixture: ' + error.message)
       sendError(id, -32603, 'Scenario step failed (' + phase + (code ? ': ' + code : '') + ')')
     }
   } finally {
