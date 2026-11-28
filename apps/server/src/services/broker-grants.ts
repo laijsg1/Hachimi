@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { TurnV2 } from '@hachimi/protocol'
+import type { RecallBoundary } from '../db/context-recall.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { WorkbenchTools } from './workbench-tools.ts'
 import type { TurnProgress } from './turn-progress.ts'
@@ -24,7 +25,8 @@ export type DesktopBinding = TurnBinding & Readonly<{
 
 export type WorkbenchBinding = TurnBinding & Readonly<{ tools: WorkbenchTools }>
 
-export type BrokerBinding = ConnectorBinding | DesktopBinding | WorkbenchBinding
+type RecallBinding = TurnBinding & Readonly<RecallBoundary & { recall: true }>
+export type BrokerBinding = ConnectorBinding | DesktopBinding | WorkbenchBinding | RecallBinding
 
 function digest(value: string) {
   return createHash('sha256').update(value).digest('hex')

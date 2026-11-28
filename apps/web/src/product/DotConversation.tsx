@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Monitor } from 'lucide-react'
-import type { TurnV2 } from '@hachimi/protocol'
+import type { ReplyToSummary, TurnV2 } from '@hachimi/protocol'
 import { useTheme } from '../framework/components/use-theme.ts'
 import { useAppViewport } from '../framework/components/viewport.ts'
 import { useAgyAuth } from '../framework/sync/use-agy-auth.ts'
@@ -48,6 +48,9 @@ function Workbench({ view, drawer, setDrawer }: {
   const attachmentsEnabled = Boolean(capabilities?.attachmentsEnabled)
   const screen = useDesktopScreen(preferences, desktopEnabled)
   const [draft, setDraft] = useState('')
+  const [replyDraft, setReplyDraft] = useState<{ route: number; summary: ReplyToSummary }>()
+  const replyTo = replyDraft?.route === primaryRoute ? replyDraft.summary : undefined
+  const chooseReply = (summary: ReplyToSummary) => setReplyDraft({ route: primaryRoute, summary })
   const attachments = useAttachmentDraft(gatewayVersion)
   const voice = useVoice((text) => setDraft((current) =>
     (current + (current && !/\s$/u.test(current) ? ' ' : '') + text).slice(0, 32768)))
@@ -69,8 +72,9 @@ function Workbench({ view, drawer, setDrawer }: {
     voice.cancel()
     const sentSlots = attachmentsEnabled ? attachments.slots.filter(({ attachment }) => Boolean(attachment)) : []
     const attachmentIds = sentSlots.flatMap(({ attachment }) => attachment ? [attachment.id] : [])
-    const sent = await conversationActions.send({ text: text || undefined, attachmentIds })
+    const sent = await conversationActions.send({ text: text || undefined, attachmentIds, replyToMessageId: replyTo?.id })
     if (sent) {
+      setReplyDraft((current) => current === replyDraft ? undefined : current)
       setDraft((current) => current.trim() === text ? '' : current)
       sentSlots.forEach(({ id }) => attachments.remove(id))
     }
@@ -108,7 +112,7 @@ function Workbench({ view, drawer, setDrawer }: {
             messages={messageIndex} onAction={taskAction} />}
         {messages.length || permissions.length ? (
           <DotThread messages={messages} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
-            viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking}>
+            viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking} onReply={chooseReply}>
             {permissions.length > 0 && (
               <div className="mt-5 space-y-3">
                 {permissions.map((permission) => (
@@ -124,6 +128,7 @@ function Workbench({ view, drawer, setDrawer }: {
         <footer className="dot-footer dot-column">
           {error && !authRevoked && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
           <WorkbenchComposer draft={draft} setDraft={setDraft} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
+            replyTo={replyTo} onClearReply={() => setReplyDraft(undefined)}
             voice={voice} voiceEnabled={Boolean(capabilities?.voiceBrowserHint)} config={config}
             disabled={!connected || submitting} onSend={(text) => void send(text)} />
         </footer>

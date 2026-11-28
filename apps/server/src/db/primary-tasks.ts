@@ -3,7 +3,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import { attachmentIdsSchema } from '@hachimi/protocol'
 import type { Attachment, SessionConfig, TurnSource, TurnV2 } from '@hachimi/protocol'
 import { bindAttachments } from './attachments.ts'
-import { advanceCheckpoint, freezeHistory } from './context-history.ts'
+import { freezeHistory } from './context-history.ts'
+import { recordWorkerHandoff, settleContextEntry } from './context-archive.ts'
 import { transaction } from './database.ts'
 import { insertOutbox } from './outbox.ts'
 import { cancelPendingForTurn } from './permissions.ts'
@@ -108,8 +109,10 @@ export function readTurnInput(db: DatabaseSync, turnId: string) {
   return { instruction: row.instruction, attachmentIds: attachmentIdsSchema.parse(JSON.parse(row.attachment_ids)), desktop: row.desktop === 1 }
 }
 
-export function storeTurnInput(db: DatabaseSync, task: TurnV2, instruction: string, attachmentIds: string[], desktop = false) {
-  const context = ['worker', 'routine'].includes(task.source) ? JSON.stringify(freezeHistory(db, task)) : null
+export function storeTurnInput(db: DatabaseSync, task: TurnV2, instruction: string, attachmentIds: string[], desktop = false, replyToMessageId?: string) {
+  const context = task.parentTurnId
+    ? db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(task.parentTurnId)?.context ?? null
+    : JSON.stringify(freezeHistory(db, task, replyToMessageId))
   db.prepare('INSERT INTO turn_inputs VALUES (?, ?, ?, ?, ?)').run(task.id, instruction, JSON.stringify(attachmentIds), Number(desktop), context)
 }
 
@@ -133,7 +136,7 @@ export function readOpening(db: DatabaseSync, turn: TurnV2, parent = false) {
 }
 
 export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown',
-  now: number, reason: string | null, reply?: { text: string; attachments: Attachment[] }) {
+  now: number, reason: string | null, reply?: { text: string; attachments: Attachment[]; reportExtract?: string }, deferArchive = false) {
   const row = db.prepare(`
     UPDATE turns SET execution_status = ?, reason = ?, ended_at_ms = max(started_at_ms, ?)
     WHERE id = ? AND generation = ? AND run_epoch = ?
@@ -144,7 +147,7 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
   const permissions = cancelPendingForTurn(db, task.id, now)
   const message = reply ? insertTimelineMessage(db, {
     id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'assistant',
-    ...(['worker', 'routine'].includes(task.source) && { kind: 'worker_result' }), localId: null, createdAtMs: now, ...reply,
+    ...(['worker', 'routine'].includes(task.source) && { kind: 'worker_result' }), localId: null, createdAtMs: now, text: reply.text, attachments: reply.attachments,
   }) : reason && (status === 'failed' || status === 'interrupted_unknown') ? insertTimelineMessage(db, {
     id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'system', kind: 'system_notice',
     localId: null, createdAtMs: now, attachments: [], text: task.title + '：' + reason,
@@ -152,11 +155,12 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
   if (message && reply) {
     bindAttachments(db, reply.attachments.map(({ id }) => id), task.sessionId, message.id, task.id, now)
     const dispatched = task.source === 'router' && db.prepare('SELECT 1 FROM worker_dispatches WHERE router_turn_id = ?').get(task.id)
-    if (task.source === 'worker') advanceCheckpoint(db, task.sessionId, message.seq, now)
     if (!dispatched) insertOutbox(db, {
       kind: 'done', sessionId: task.sessionId, dedupeKey: task.id, payload: { messageId: message.id }, now,
     })
   }
+  if (task.source === 'worker') recordWorkerHandoff(db, task.id, now, reply?.reportExtract)
+  if (!deferArchive) settleContextEntry(db, task.sessionId, task.userMessageId, now)
   touchSession(db, task.sessionId, now)
   return { task: turnV2From(row), message, permissions }
 }

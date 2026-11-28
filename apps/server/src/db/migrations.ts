@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { appsSchema } from './migration-apps.ts'
 import { brokerSchema } from './migration-broker.ts'
+import { contextSchema } from './migration-context.ts'
 import { pairingSchema } from './migration-pairing.ts'
 import { routinesSchema } from './migration-routines.ts'
 import { vaultSchema } from './migration-vault.ts'
@@ -8,8 +9,8 @@ import { workbenchSchema } from './migration-workbench.ts'
 
 export function migrate(db: DatabaseSync) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
-  if (version === 8) return
-  if (typeof version !== 'number' || version < 0 || version > 8) throw new Error('不支持的数据库版本')
+  if (version === 9) return
+  if (typeof version !== 'number' || version < 0 || version > 9) throw new Error('不支持的数据库版本')
   if (version === 0) initialSchema(db)
   if (version === 0 || version === 1) proactiveDelivery(db)
   if (version <= 2) workbenchSchema(db)
@@ -18,6 +19,7 @@ export function migrate(db: DatabaseSync) {
   if (version <= 5) vaultSchema(db)
   if (version <= 6) routinesSchema(db)
   if (version <= 7) pairingSchema(db)
+  contextSchema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

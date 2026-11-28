@@ -40,7 +40,7 @@ export const v2WsFrameSchema = wsFrameV2Schema
 export type WsFrameV2 = z.infer<typeof wsFrameV2Schema>
 export type WsPersistentFrameV2 = z.infer<typeof wsPersistentFrameV2Schema>
 
-export function projectMessageV1({ kind, ...message }: MessageV2): Message {
+export function projectMessageV1({ kind, replyTo: _, ...message }: MessageV2): Message {
   if (message.role === 'assistant') message.text = withoutMarkdownImages(message.text)
   if (kind === 'scheduled_reminder') return { ...message, kind }
   if (kind !== 'worker_result') return message

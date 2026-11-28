@@ -115,6 +115,10 @@ function requestPermission(params: unknown, signal: AbortSignal) {
   })
 }
 
+function untrustedAttachment(text: string) {
+  return /^<untrusted_data_([a-f0-9]{16}) data_only="true">([\s\S]*)<\/untrusted_data_\1>$/u.exec(text)?.[2]
+}
+
 async function prompt(id: RpcId, sessionId: string, content: unknown[], session: Session) {
   if (active.has(sessionId)) {
     sendError(id, -32000, 'Session already processing a prompt')
@@ -151,7 +155,8 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
           && String(block._meta?.['hachimi/context']).startsWith('attachment:'))
         if (images.length !== step.image || texts.length !== step.embeddedText
           || Object.entries(step.textBlocks ?? {}).some(([name, text]) => !blocks.some((block) =>
-            block.type === 'text' && block._meta?.['hachimi/context'] === name && block.text === text))) {
+            block.type === 'text' && block._meta?.['hachimi/context'] === name
+            && (name.startsWith('attachment:') ? untrustedAttachment(block.text) : block.text) === text))) {
           throw new Error('unexpected prompt blocks')
         }
       }

@@ -322,3 +322,15 @@ li:has(+ li[data-grouped]) [data-variant="user"] .thread-bubble {
     width: 24px;
   }
 }
+
+.thread-quote {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  margin-block-end: 8px;
+  border-inline-start: 2px solid currentColor;
+  padding-inline-start: 8px;
+  opacity: .75;
+  font-size: .8rem;
+}

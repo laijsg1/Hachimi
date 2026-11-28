@@ -109,7 +109,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   }
 
   const steering = createSteerCoordinator({ db, sessionId, epoch, permissions: ctx.permissions, publish, settled })
-  const router = createRouterChannel(db, ctx.routerModel, { publish, cancel: steering.stop })
+  const router = createRouterChannel(db, ctx.routerModel, { publish, cancel: steering.stop, attachments: ctx.attachments, recall: ctx.broker?.readRecall })
 
   function config() { return readSessionConfig(db) }
 
@@ -136,7 +136,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     const reason = status === 'interrupted_unknown' ? '执行中断，外部结果待核对'
       : status === 'failed' ? failureReason ?? (task.source !== 'router' && !ctx.workerEnabled ? 'Worker 执行器隔离能力尚未启用' : '任务未能完成') : null
     const result = completeTask(db, task, status, Date.now(), reason, status === 'completed' ? reply : undefined)
-    if (result) settled(result)
+    if (result) settled({ ...result, successor: undefined })
   }
 
   async function runRouter(task: TurnV2, signal: AbortSignal) {
@@ -289,6 +289,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
         desktop: desktopRequested, maxPromptBytes,
       })
       if (result.result === 'conflict') throw new WorkbenchError(409, 'localId 已用于不同的消息')
+      if (result.result === 'invalid_reply_target') throw new WorkbenchError(409, 'invalid_reply_target')
       if (result.result === 'invalid_attachment') throw new WorkbenchError(409, '附件不可用或已经绑定')
       if (result.result === 'prompt_too_large') throw new WorkbenchError(413, '执行输入过大')
       if (result.result === 'created') {

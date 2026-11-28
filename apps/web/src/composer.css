@@ -238,3 +238,18 @@
     min-height: 40px;
   }
 }
+
+.composer-quote {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  align-items: center;
+  gap: 8px;
+  margin-block-end: 8px;
+  padding-inline-start: 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: .8rem;
+}

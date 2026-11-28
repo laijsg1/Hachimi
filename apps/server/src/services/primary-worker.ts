@@ -11,6 +11,7 @@ import { readOpening, readTurnInput, recordTaskConfig, saveTaskUsage, taskActivi
 import { recordOperation } from '../db/steering.ts'
 import { routinePermissionLifetime } from './background-approval.ts'
 import type { AttachmentStore } from './attachments.ts'
+import { BrokerError } from './broker-http.ts'
 import { browserTool } from './broker-desktop.ts'
 import type { DesktopLease } from './desktop-lease.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
@@ -55,9 +56,13 @@ type WorkerState = {
 const writeKinds = new Set<ToolKind>(['execute', 'edit', 'delete', 'move', 'other'])
 const maxResultBytes = 1024 * 1024
 
+function qualifiedTool(name: string) {
+  return /^(?:mcp_)?(hachimi(?:_[1-9]\d*)?)(?:_[a-f0-9]{8})?[_./:]([a-z0-9_]+)$/u.exec(name)
+}
+
 function desktopTool(name: string, server: string) {
-  const qualified = /^(?:mcp_)?(hachimi(?:_[1-9]\d*)?)(?:_[a-f0-9]{8})?[_./:](browser_[a-z0-9_]+)$/u.exec(name)
-  return qualified ? qualified[1] === server : browserTool.test(name)
+  const qualified = qualifiedTool(name)
+  return qualified ? qualified[1] === server && browserTool.test(qualified[2] ?? '') : browserTool.test(name)
 }
 
 export function createPrimaryWorker(ctx: WorkerContext) {
@@ -71,7 +76,10 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const executor = (input.desktop || (browserEnabled && !ctx.scopedReports)) ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
     const cwd = executor === ctx.desktopExecutor && !ctx.fake ? workspace : directory
     const managementAllowed = task.source === 'worker' && !ctx.workerBrokerAccess && isWorkbenchManagementRequest(input.instruction)
-    const blocks = await workerPrompt(db, workspace, attachments, task, input, cwd === directory, managementAllowed, browserEnabled)
+    const requestedAccess = ctx.workerBrokerAccess?.(task) ?? ctx.broker?.connectorAccess()
+    const isolatedTools = ctx.scopedReports || browserEnabled || managementAllowed || Boolean(requestedAccess?.length)
+    const recallEnabled = isolatedTools && (ctx.broker?.recallEnabled(task) ?? false)
+    const blocks = await workerPrompt(db, workspace, attachments, task, input, cwd === directory, managementAllowed, browserEnabled, recallEnabled)
     if (ctx.fake && (!ctx.scopedReports || executor !== ctx.executor)) await mkdir(directory, { recursive: true, mode: 0o750 })
     signal.throwIfAborted()
     const collapser = new EventCollapser()
@@ -130,17 +138,29 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       let mount: ReturnType<McpBroker['mount']> | undefined
       let management: ReturnType<McpBroker['mountWorkbench']>
       let browser: ReturnType<McpBroker['mountDesktop']> | undefined
+      let recall: ReturnType<McpBroker['mountRecall']>
+      function revoke() {
+        recall?.revoke()
+        management?.revoke()
+        mount?.revoke()
+        return browser?.revoke()
+      }
       try {
-        const requestedAccess = ctx.workerBrokerAccess?.(task) ?? ctx.broker?.connectorAccess()
+        if ((requestedAccess?.length ?? 0) + Number(managementAllowed) + Number(browserEnabled) + Number(recallEnabled) > 32) {
+          throw new BrokerError(400, 'broker_invalid_accounts')
+        }
         if (requestedAccess?.length) mount = ctx.broker?.mount(task, requestedAccess, progress, signal)
-        if (managementAllowed) management = ctx.broker?.mountWorkbench(task, progress, signal)
         const connectorServers = mount?.servers ?? []
         if (desktopBridge && desktop) {
           browser = ctx.broker?.mountDesktop(task, desktopBridge, desktop, progress, signal, connectorServers.length)
         }
-        const mcpServers = [...(management ? [management.server] : []), ...connectorServers, ...(browser ? [browser.server] : [])]
+        const mcpServers = [...connectorServers, ...(browser ? [browser.server] : [])]
+        if (managementAllowed) management = ctx.broker?.mountWorkbench(task, progress, signal, mcpServers.length)
+        if (management) mcpServers.push(management.server)
+        if (recallEnabled) recall = ctx.broker?.mountRecall(task, progress, signal, mcpServers.length)
+        if (recall) mcpServers.push(recall.server)
         return await executor.execute({
-          mcpServers, onDisconnected() { management?.revoke(); mount?.revoke(); void browser?.revoke() },
+          mcpServers, onDisconnected() { void revoke() },
           sessionId: task.sessionId, text: input.instruction, blocks, signal, isolated: true, cwd,
           config: { model: model ?? undefined, thoughtLevel: thoughtLevel ?? undefined },
           onNegotiated(value) {
@@ -182,7 +202,9 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             const { toolCallId, name, title } = request.toolCall
             const identity = collapser.toolIdentity(request.sessionId, toolCallId)
             const tool = name ?? identity?.name ?? title ?? identity?.title
-            if (browser && tool && desktopTool(tool, browser.server.name)) {
+            const qualified = tool && qualifiedTool(tool)
+            if ((browser && tool && desktopTool(tool, browser.server.name))
+              || (recall && qualified && qualified[1] === recall.server.name && qualified[2] === 'recall_context')) {
               const allow = request.options.find(({ kind }) => kind === 'allow_once')
               if (allow?.optionId && request.options.filter(({ optionId }) => optionId === allow.optionId).length === 1) {
                 return Promise.resolve({ outcome: 'selected', optionId: allow.optionId })
@@ -203,9 +225,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         })
       } finally {
         timeline.stop()
-        management?.revoke()
-        mount?.revoke()
-        await browser?.revoke()
+        await revoke()
       }
     }
 

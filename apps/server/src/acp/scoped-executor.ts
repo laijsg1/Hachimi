@@ -3,6 +3,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { Transform } from 'node:stream'
 import { isRecord } from './session-updates.ts'
 
+export const defaultScopedBrokerPort = 18788
 export const scopedWorkerArgs = ['acp', '--sandbox', '--agent', 'hachimi-workbench'] as const
 
 function brokerServers(servers: unknown[], brokerPort: number | undefined) {

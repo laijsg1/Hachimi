@@ -128,6 +128,7 @@ test('real auth.sock supports browser and code login, blocks logout on active sl
   const isolation = await createIsolation()
   const authPathname = join(isolation.root, 'auth.sock')
   const workerPathname = join(isolation.root, 'workbench.sock')
+  const brokerPort = await freePort()
   const directory = join(isolation.root, 'auth-data')
   const scenarioPath = join(isolation.root, 'scenario.json')
   const dumpPath = join(isolation.root, 'prompts')
@@ -141,19 +142,19 @@ test('real auth.sock supports browser and code login, blocks logout on active sl
     },
   }
   const auth = createAuthSocket(createAuthExecutor(launch))
-  const worker = createExecutorServer({ ...launch, fakeAgy: { scenarioPath, dumpPath, gateDir: isolation.gateDir } }, true)
+  const worker = createExecutorServer({ ...launch, fakeAgy: { scenarioPath, dumpPath, gateDir: isolation.gateDir } }, true, brokerPort)
   auth.server.listen(authPathname)
   worker.server.listen(workerPathname)
   await Promise.all([once(auth.server, 'listening'), once(worker.server, 'listening')])
   let gateway: Instance | undefined
   const output: string[] = []
   try {
-    gateway = await startIsolatedServer(isolation, apnsUrl, { auth: { directory, socket: authPathname, workerSocket: workerPathname } })
+    gateway = await startIsolatedServer(isolation, apnsUrl, { brokerPort, auth: { directory, socket: authPathname, workerSocket: workerPathname } })
     expect(await authStatus(gateway)).toMatchObject({ state: 'signed_out', modes: ['code'], canManage: true, canLogout: true })
     expect((await request(gateway.url, authPath + '/login/start', 'POST', gateway.authToken, { mode: 'browser' })).status).toBe(400)
     await gateway.stop()
     const running = await startIsolatedServer(isolation, apnsUrl, {
-      auth: { directory, socket: authPathname, workerSocket: workerPathname, modes: 'browser,code' },
+      brokerPort, auth: { directory, socket: authPathname, workerSocket: workerPathname, modes: 'browser,code' },
       onOutput: (entry) => output.push(entry),
     })
     gateway = running

@@ -1,29 +1,41 @@
+import type { ContentBlock } from '@agentclientprotocol/sdk'
 import { z } from 'zod'
 import { attachmentIdsSchema, cancelTurnRequestSchema, steerRequestSchema } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import { dispatchWorker } from '../db/primary-admission.ts'
+import { readTaskContext } from '../db/primary-read.ts'
 import { findTask, listTasks } from '../db/primary-tasks.ts'
 import type { openDatabase } from '../db/database.ts'
+
+import type { AttachmentStore } from './attachments.ts'
+import type { McpBroker } from './mcp-broker.ts'
+import { routerPrompt } from './primary-context.ts'
 
 const dispatchInput = z.strictObject({
   dispatchKey: z.string().min(1).max(160), title: z.string().trim().min(1).max(160),
   instruction: z.string().trim().min(1).max(32768), attachmentIds: attachmentIdsSchema.optional(),
 })
 const emptyInput = z.strictObject({})
-const toolNames = ['dispatch_worker', 'list_workers', 'stop_worker', 'steer_worker'] as const
+const toolNames = ['dispatch_worker', 'list_workers', 'stop_worker', 'steer_worker', 'recall_context'] as const
 const callSchema = z.strictObject({ name: z.enum(toolNames), callId: z.string().min(1).max(160), input: z.unknown() })
 
 export type RouterModel = (input: {
   userText: string
   attachmentIds: readonly string[]
+  context?: { blocks: readonly ContentBlock[] }
   signal: AbortSignal
   text: (text: string) => void
   tool: (call: unknown) => unknown
 }) => Promise<'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'>
 
 type Intent = { action: 'stop' | 'steer'; id: string; generation: number; instruction?: string }
-function readIntent(text: string): Intent | undefined {
+function readIntent(text: string, referenced?: { id: string; generation: number }): Intent | undefined {
+  if (referenced && /^\/stop\s*$/u.test(text)) return { ...referenced, action: 'stop' }
+  const quotedSteer = referenced && /^\/steer\s+([\s\S]+)$/u.exec(text)
+  if (referenced && quotedSteer?.[1]?.trim() && !/^\/steer\s+\S+\s+\d+\s/u.test(text)) {
+    return { ...referenced, action: 'steer', instruction: quotedSteer[1].trim() }
+  }
   const stop = /^\/stop\s+(\S+)\s+(\d+)\s*$/u.exec(text)
   if (stop?.[1]) return { action: 'stop', id: stop[1], generation: Number(stop[2]) }
   const steer = /^\/steer\s+(\S+)\s+(\d+)\s+([\s\S]+)$/u.exec(text)
@@ -31,6 +43,8 @@ function readIntent(text: string): Intent | undefined {
 }
 
 export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: RouterModel | undefined, hooks: {
+  attachments?: AttachmentStore
+  recall?: McpBroker['readRecall']
   publish: (task: TurnV2) => void
   cancel: (turnId: string, generation: number, instruction?: string) => unknown
 }) {
@@ -39,15 +53,29 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
     async execute(task: TurnV2, input: { instruction: string; attachmentIds: string[]; desktop: boolean },
       signal: AbortSignal, text: (text: string) => void, dispatched: () => void) {
       if (!model) return 'failed' as const
-      const intent = readIntent(input.instruction)
-      let mutationAllowed = Boolean(input.instruction.trim())
+      const snapshot = readTaskContext(db, task)
+      const userText = snapshot.originText
+      const intent = readIntent(userText, snapshot.replyTo?.activeWorker)
+      const blocks = await routerPrompt(snapshot, hooks.attachments, input.attachmentIds, userText, Boolean(hooks.recall))
+      signal.throwIfAborted()
+      let mutationAllowed = Boolean(userText.trim())
       return model({
-        userText: input.instruction, attachmentIds: input.attachmentIds, signal, text,
+        userText, attachmentIds: input.attachmentIds, signal, text, context: { blocks },
         tool(call) {
           if (signal.aborted) return { error: '任务已取消' }
           const parsed = callSchema.safeParse(call)
           if (!parsed.success) return { error: '工具调用无效' }
           const { name, callId, input: args } = parsed.data
+          if (name === 'recall_context') {
+            const current = findTask(db, task.id)
+            if (!hooks.recall || current?.executionStatus !== 'running' || current.generation !== task.generation
+              || current.runEpoch !== task.runEpoch) return { error: '召回不可用' }
+            mutationAllowed = false
+            try {
+              return hooks.recall({ sessionId: task.sessionId, watermarkSeq: task.inputWatermarkSeq,
+                maxSettledOrder: snapshot.maxSettledOrder }, args)
+            } catch { return { error: '召回失败或参数无效' } }
+          }
           if (name === 'list_workers') {
             if (!emptyInput.safeParse(args).success) return { error: '查询参数无效' }
             mutationAllowed = false
@@ -87,9 +115,9 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
 }
 
 export function fakeRouterModel(executor: AgentExecutor): RouterModel {
-  return ({ userText, signal, text, tool }) => executor.execute({
+  return ({ userText, signal, text, tool, context }) => executor.execute({
     sessionId: 'router', text: userText, signal, isolated: true,
-    blocks: [{ type: 'text', text: userText, _meta: { 'hachimi/context': 'router' } }],
+    blocks: context ? [...context.blocks] : [{ type: 'text', text: userText, _meta: { 'hachimi/context': 'router' } }],
     onUpdate(update) {
       if (update.type === 'agent_message_chunk') text(update.text)
       if (update.type === 'hachimi_router_tool') tool({ name: update.name, callId: update.callId, input: update.input })

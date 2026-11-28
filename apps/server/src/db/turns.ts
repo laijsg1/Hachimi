@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Attachment, Message, Turn, TurnStatus } from '@hachimi/protocol'
+import { settleContextEntry } from './context-archive.ts'
 import { transaction } from './database.ts'
 import { insertOutbox } from './outbox.ts'
 import { cancelPendingForTurn, interruptOldPermissions } from './permissions.ts'
@@ -58,6 +59,7 @@ export function completeTurnTransaction(db: DatabaseSync, input: FinishTurn) {
         now: endedAtMs,
       })
     }
+    settleContextEntry(db, turn.sessionId, turn.userMessageId, endedAtMs, 'legacy')
     touchSession(db, turn.sessionId, endedAtMs)
     return { turn: turnFrom(row), message, permissions }
   })
@@ -70,7 +72,10 @@ export function sweepStaleEpoch(db: DatabaseSync, runEpoch: string, now: number)
       UPDATE turns SET execution_status = 'interrupted', ended_at_ms = max(started_at_ms, ?), reason = ?
       WHERE run_epoch <> ? AND execution_status = 'running' AND source = 'user' RETURNING *
     `).all(now, interruptedReason, runEpoch).map(turnFrom)
-    for (const turn of turns) touchSession(db, turn.sessionId, now)
+    for (const turn of turns) {
+      settleContextEntry(db, turn.sessionId, turn.userMessageId, now, 'legacy')
+      touchSession(db, turn.sessionId, now)
+    }
     return { turns, permissions }
   })
 }

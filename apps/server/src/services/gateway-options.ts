@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { defaultScopedBrokerPort } from '../acp/scoped-executor.ts'
 import { agyAcpArgs } from '../acp/process-launcher.ts'
 import type { LaunchOptions } from '../acp/process-launcher.ts'
 import { heartbeatFromEnvironment } from '../proactive/heartbeat-config.ts'
@@ -84,10 +85,13 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   const slots = Number(env.HACHIMI_MAX_WORKER_SLOTS ?? (localWorker ? 2 : 1))
   if (!Number.isSafeInteger(slots) || slots < 1) throw new Error('Worker 槽位数无效')
   const workerVerified = enabled(env.HACHIMI_WORKBENCH_WORKER_VERIFIED ?? 'false')
+  const workerSocket = workerVerified && env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET !== env.HACHIMI_EXECUTOR_SOCKET
+    ? env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET : undefined
   const routerEnabled = enabled(env.HACHIMI_ROUTER_MODEL_COORDINATION ?? 'false')
   const multislotVerified = enabled(env.HACHIMI_WORKBENCH_MULTISLOT_VERIFIED ?? String(localWorker))
   const outbound = createOutboundHttp({ isolated })
-  const brokerPort = env.HACHIMI_BROKER_PORT === undefined ? undefined : Number(env.HACHIMI_BROKER_PORT)
+  const brokerPort = env.HACHIMI_BROKER_PORT === undefined
+    ? (workerSocket ? defaultScopedBrokerPort : undefined) : Number(env.HACHIMI_BROKER_PORT)
   if (env.HACHIMI_BROKER_FIREWALL_STATE) {
     const applied = readFileSync(env.HACHIMI_BROKER_FIREWALL_STATE, 'utf8').trim()
     if (!brokerPort || String(brokerPort) !== applied) throw new Error('broker_firewall_port_mismatch')
@@ -117,8 +121,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     workerSlots: multislotVerified || (isolated && !localWorker) ? slots : 1,
     attachmentsVerified: enabled(env.HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED ?? String(localWorker)),
     routerEnabled,
-    workerSocket: workerVerified && env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET !== env.HACHIMI_EXECUTOR_SOCKET
-      ? env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET : undefined,
+    workerSocket,
     routerSocket: routerEnabled && env.HACHIMI_ROUTER_MODEL_SOCKET !== env.HACHIMI_EXECUTOR_SOCKET
       && env.HACHIMI_ROUTER_MODEL_SOCKET !== env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET ? env.HACHIMI_ROUTER_MODEL_SOCKET : undefined,
     path: env.HACHIMI_DATABASE ?? 'hachimi.sqlite',

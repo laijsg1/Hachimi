@@ -20,8 +20,24 @@ export const turnV2Schema = z.strictObject({
 }).refine((turn) => isActiveTurn(turn.executionStatus) ? turn.endedAtMs === null
   : turn.endedAtMs !== null && turn.endedAtMs >= turn.startedAtMs)
 
+export const replyToSummarySchema = z.strictObject({
+  id: idSchema, role: z.enum(['user', 'assistant']), previewText: z.string().max(160), turnId: idSchema.nullable(),
+})
+
+export type ReplyToSummary = z.infer<typeof replyToSummarySchema>
+
+export function canReplyToMessage({ role, kind }: { role: string; kind?: string | null }) {
+  return kind !== 'receipt' && kind !== 'system_notice' && (role === 'user'
+    || (role === 'assistant' && (kind == null || kind === 'worker_result' || kind === 'scheduled_reminder')))
+}
+
+export function replyPreview(text: string) {
+  return text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 160).replace(/[\uD800-\uDBFF]$/u, '')
+}
+
 export const messageV2Schema = messageSchema.extend({
   kind: z.enum(['scheduled_reminder', 'receipt', 'worker_result', 'system_notice']).optional(),
+  replyTo: replyToSummarySchema.optional(),
 })
 export const memoryKeySchema = z.enum(['soul', 'user', 'memory'])
 export const memoryDocSchema = z.strictObject({
@@ -44,6 +60,7 @@ export const attachmentIdsSchema = z.array(idSchema.max(160)).max(3)
   .refine((ids) => new Set(ids).size === ids.length)
 export const primaryMessageRequestSchema = z.strictObject({
   localId: idSchema.max(160), text: z.string().max(32768).optional(), attachmentIds: attachmentIdsSchema.optional(), desktop: z.boolean().optional(),
+  replyToMessageId: idSchema.optional(),
 }).refine(({ text, attachmentIds }) => Boolean(text?.trim() || attachmentIds?.length))
 export const cancelTurnRequestSchema = z.strictObject({ expectedTurnId: idSchema, expectedGeneration: z.int().positive() })
 export const steerRequestSchema = cancelTurnRequestSchema.extend({ instruction: z.string().trim().min(1).max(32768) })

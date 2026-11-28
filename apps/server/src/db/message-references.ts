@@ -1,0 +1,63 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { canReplyToMessage, replyPreview, replyToSummarySchema } from '@hachimi/protocol'
+import { attachmentFromRow } from './attachments.ts'
+import { limitBytes } from './context-text.ts'
+
+export function findReplyTarget(db: DatabaseSync, sessionId: string, id: string) {
+  const row = db.prepare('SELECT * FROM messages WHERE session_id = ? AND id = ?').get(sessionId, id)
+  if (!row || typeof row.role !== 'string' || !canReplyToMessage({ role: row.role, kind: row.kind as string | null })) return
+  return row
+}
+
+export function summarizeReplyTarget(db: DatabaseSync, sessionId: string, id: string) {
+  const row = findReplyTarget(db, sessionId, id)
+  if (!row) return
+  const attachments = JSON.parse(String(row.attachments)) as { name: string }[]
+  return replyToSummarySchema.parse({
+    id, role: row.role, previewText: replyPreview(String(row.text)) || replyPreview(attachments.map(({ name }) => name).join('、')),
+    turnId: row.turn_id,
+  })
+}
+
+export function replyImages(db: DatabaseSync, sessionId: string, messageId: string) {
+  return db.prepare(`
+    SELECT * FROM attachments WHERE session_id = ? AND message_id = ? AND origin = 'upload'
+      AND stored = 1 AND media_type LIKE 'image/%' ORDER BY rowid
+  `).all(sessionId, messageId).map(attachmentFromRow)
+}
+
+export function attachmentAnchors(db: DatabaseSync, messageId: string, serialized: string) {
+  const files = db.prepare('SELECT name, media_type, width, height FROM attachments WHERE message_id = ? ORDER BY rowid LIMIT 8')
+    .all(messageId)
+  const fallback = (JSON.parse(serialized) as { name: string; mediaType: string }[]).slice(0, 8)
+    .map(({ name, mediaType }) => ({ name, media_type: mediaType, width: null, height: null }))
+  return (files.length ? files : fallback).map(({ name, media_type, width, height }) =>
+    '[att:' + String(name) + ' ' + String(media_type) + (width && height ? ' ' + String(width) + '×' + String(height) : '') + ']').join(' ')
+}
+
+export function freezeReplyTarget(db: DatabaseSync, sessionId: string, id: string, watermarkSeq: number, maxSettledOrder: number) {
+  const target = findReplyTarget(db, sessionId, id)
+  const summary = summarizeReplyTarget(db, sessionId, id)
+  if (!target || !summary) return
+  const root = target.role === 'user' ? id : target.turn_id && db.prepare('SELECT user_message_id FROM turns WHERE id = ? AND session_id = ?')
+    .get(target.turn_id, sessionId)?.user_message_id
+  const settled = db.prepare(`
+    SELECT user_excerpt, assistant_excerpt, attachment_summary, worker_turn_id FROM archived_exchanges
+    WHERE session_id = ? AND user_message_id = ? AND settled_seq <= ? AND settled_order <= ?
+  `).get(sessionId, root ?? id, watermarkSeq, maxSettledOrder)
+  const handoff = settled?.worker_turn_id && db.prepare(`
+    SELECT headline, key_facts, report_manifest FROM worker_handoffs
+    WHERE session_id = ? AND worker_turn_id = ? AND settled_seq <= ? AND settled_order <= ?
+  `).get(sessionId, settled.worker_turn_id, watermarkSeq, maxSettledOrder)
+  const active = root && target.kind !== 'scheduled_reminder' && db.prepare(`
+    SELECT id, generation FROM turns WHERE session_id = ? AND user_message_id = ? AND source = 'worker'
+      AND execution_status IN ('queued','running','cancelling') ORDER BY generation DESC, rowid DESC LIMIT 1
+  `).get(sessionId, root)
+  const detail = [settled?.user_excerpt, settled?.attachment_summary, settled?.assistant_excerpt,
+    handoff && handoff.headline, handoff && handoff.key_facts, handoff && handoff.report_manifest].filter(Boolean).join('\n')
+  return {
+    ...summary, text: limitBytes(String(target.text), 2048), detail: limitBytes(detail, 3072),
+    imageIds: replyImages(db, sessionId, id).map(({ id: imageId }) => imageId),
+    ...(active && { activeWorker: { id: String(active.id), generation: Number(active.generation) } }),
+  }
+}

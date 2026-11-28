@@ -17,7 +17,7 @@ import { createCronService } from '../src/proactive/cron-service.ts'
 import { createRoutineScheduler } from '../src/proactive/routines.ts'
 import { routinePermissionLifetime } from '../src/services/background-approval.ts'
 import { createHeartbeatService } from '../src/services/heartbeat-service.ts'
-import { removeRoutineSchema } from './support/schema.ts'
+import { removeContextSchema, removeRoutineSchema } from './support/schema.ts'
 
 const minute = 60_000
 const at = Date.UTC(2026, 10, 26, 10)
@@ -97,12 +97,13 @@ it('migrates v6 data to v7 and preserves existing sessions and foreign key integ
     const sessionId = (() => {
       using db = openDatabase(path)
       const id = initializePrimary(db, at)
+      removeContextSchema(db)
       removeRoutineSchema(db)
       db.exec('DROP INDEX push_tokens_device; ALTER TABLE push_tokens DROP COLUMN device_id; DROP TABLE pairing_codes; DROP TABLE device_tokens; PRAGMA user_version = 6')
       return id
     })()
     using db = openDatabase(path)
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(8)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(9)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     expect(initializePrimary(db, at + minute)).toBe(sessionId)
     expect(db.prepare('SELECT count(*) AS count FROM routines').get()?.count).toBe(0)

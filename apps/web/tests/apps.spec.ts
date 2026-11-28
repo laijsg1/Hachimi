@@ -34,7 +34,7 @@ const test = base.extend<{
     const composioServer = managedBroker ? 'hachimi' : 'hachimi_1'
     const variants = [
       { startsWith: '接入自定义 MCP', steps: [{
-        ...brokerCall('add_mcp_server', '', { text: provider.endpoint }, 'workbench'),
+        ...brokerCall('add_mcp_server', '', { text: provider.endpoint }),
         expectPrefix: '{"id":',
       }] },
       { startsWith: 'track', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk',

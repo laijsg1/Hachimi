@@ -1,7 +1,7 @@
 import { createAuthExecutor } from './auth-executor.ts'
 import { createAuthSocket } from './auth-socket.ts'
 import { createExecutorServer } from './executor-server.ts'
-import { scopedWorkerArgs } from './scoped-executor.ts'
+import { defaultScopedBrokerPort, scopedWorkerArgs } from './scoped-executor.ts'
 import { agyAcpArgs } from './process-launcher.ts'
 
 const cwd = process.env.HACHIMI_WORKSPACE
@@ -13,7 +13,7 @@ if (!cwd || !executable || Number(process.env.LISTEN_PID) !== process.pid || ![1
 
 const options = { cwd, executable, args: agyAcpArgs }
 const { server, close } = createExecutorServer(options)
-const scoped = socketCount >= 2 ? createExecutorServer({ ...options, args: scopedWorkerArgs }, true, Number(process.env.HACHIMI_BROKER_PORT ?? 18788)) : undefined
+const scoped = socketCount >= 2 ? createExecutorServer({ ...options, args: scopedWorkerArgs }, true, Number(process.env.HACHIMI_BROKER_PORT ?? defaultScopedBrokerPort)) : undefined
 const auth = socketCount === 3 ? createAuthSocket(createAuthExecutor(options)) : undefined
 
 function stop() {

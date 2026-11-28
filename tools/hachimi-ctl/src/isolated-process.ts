@@ -35,6 +35,7 @@ export async function createIsolation() {
 
 export type IsolatedServerOptions = {
   authToken?: string
+  brokerPort?: number
   vncPort?: number
   desktopMcpUrl?: string
   port?: number
@@ -80,6 +81,7 @@ export async function startIsolatedServer(
       HACHIMI_DESKTOP_MCP_URL: options.desktopMcpUrl,
       HACHIMI_VNC_TARGET: options.vncPort === undefined ? undefined : '127.0.0.1:' + options.vncPort,
       HACHIMI_PORT: String(options.port ?? 0),
+      HACHIMI_BROKER_PORT: options.brokerPort?.toString(),
       HACHIMI_DATABASE: isolation.database,
       HACHIMI_AGY: isolation.executable,
       HACHIMI_TEST_VPS_PAIRING_FILE: options.vpsPairingFile,

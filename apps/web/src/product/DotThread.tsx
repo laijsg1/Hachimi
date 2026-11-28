@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, BookOpen, ListChecks, Search } from 'lucide-react'
-import type { MessageV2 } from '@hachimi/protocol'
+import type { MessageV2, ReplyToSummary } from '@hachimi/protocol'
 import type { ReactNode } from 'react'
 import { useThreadScroll } from '../framework/components/use-thread-scroll.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
@@ -57,7 +57,7 @@ function messageTime(instant: Date, today: string) {
   return (date === today ? '今天' : date) + ' ' + timeFormat.format(instant)
 }
 
-export function DotThread({ messages, replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected, speakingId, speak, stopSpeaking }: {
+export function DotThread({ messages, replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected, speakingId, speak, stopSpeaking, onReply }: {
   messages: readonly MessageV2[]
   replyPreviews: Readonly<Record<string, { text: string }>>
   version: number
@@ -71,6 +71,7 @@ export function DotThread({ messages, replyPreviews, version, children, oldest, 
   speakingId: string | null
   speak?: (id: string, text: string) => void
   stopSpeaking?: () => void
+  onReply: (reply: ReplyToSummary) => void
 }) {
   const scroll = useThreadScroll(oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory)
   const today = dayFormat.format(Date.now())
@@ -106,7 +107,7 @@ export function DotThread({ messages, replyPreviews, version, children, oldest, 
                   {divider && <time className="thread-time" dateTime={divider.toISOString()}>
                     {messageTime(divider, today)}
                   </time>}
-                  <ThreadMessage message={message} version={version} speaking={speakingId === message.id} speak={speak} stopSpeaking={stopSpeaking} />
+                  <ThreadMessage message={message} version={version} speaking={speakingId === message.id} speak={speak} stopSpeaking={stopSpeaking} onReply={onReply} />
                 </li>
               )
             })}

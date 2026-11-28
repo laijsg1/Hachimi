@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { cronJobSchema } from '@hachimi/protocol'
 import type { CronJob } from '@hachimi/protocol'
+import { settleContextEntry } from './context-archive.ts'
 import { transaction } from './database.ts'
 import { insertOutbox } from './outbox.ts'
 import { insertMessage } from './sessions.ts'
@@ -77,6 +78,7 @@ export function recordCronRun(db: DatabaseSync, jobId: string, scheduledAtMs: nu
       kind: 'scheduled_reminder', text: job.message, attachments: [], createdAtMs: now,
     })
     db.prepare('UPDATE cron_runs SET message_id = ? WHERE id = ?').run(message.id, runId)
+    settleContextEntry(db, job.sessionId, message.id, now, 'reminder')
     insertOutbox(db, {
       kind: 'scheduled_reminder', sessionId: job.sessionId, dedupeKey: runId, now,
       payload: { messageId: message.id },

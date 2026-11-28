@@ -1,5 +1,5 @@
-import { Mic, MicOff, X } from 'lucide-react'
-import type { SessionConfig } from '@hachimi/protocol'
+import { Mic, MicOff, Reply, X } from 'lucide-react'
+import type { ReplyToSummary, SessionConfig } from '@hachimi/protocol'
 import { PillSelect } from '../framework/components/PillSelect.tsx'
 import { DotComposerInput } from '../framework/components/DotComposerInput.tsx'
 import { useLocalPreview } from '../framework/sync/use-attachments.ts'
@@ -57,7 +57,7 @@ function ConfigPills({ config, disabled }: { config: SessionConfig; disabled: bo
 }
 
 export function WorkbenchComposer({
-  draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, onSend,
+  draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, onSend, replyTo, onClearReply,
 }: {
   draft: string
   setDraft: (draft: string) => void
@@ -68,6 +68,8 @@ export function WorkbenchComposer({
   config: SessionConfig | null
   disabled: boolean
   onSend: (text: string) => void
+  replyTo?: ReplyToSummary
+  onClearReply: () => void
 }) {
   return (
     <>
@@ -82,6 +84,12 @@ export function WorkbenchComposer({
           <ConfigPills config={config} disabled={disabled} />
         </div>
       )}
+      {replyTo && <div className="composer-quote" aria-label="待发送引用">
+        <Reply aria-hidden="true" size={16} className="shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{replyTo.previewText || '原消息'}</span>
+        <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 rounded-full"
+          aria-label="取消引用" onClick={onClearReply}><X aria-hidden="true" /></Button>
+      </div>}
       <DotComposerInput value={draft} onChange={setDraft} onSend={onSend} disabled={disabled}
         allowEmpty={attachmentsEnabled && attachments.slots.some(({ attachment }) => Boolean(attachment))}
         uploading={attachmentsEnabled && attachments.slots.some(({ attachment, error }) => !attachment && !error)}

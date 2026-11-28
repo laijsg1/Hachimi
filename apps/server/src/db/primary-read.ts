@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { PrimaryBootstrap, TurnV2 } from '@hachimi/protocol'
+import { replyToSummarySchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import { readTransaction } from './database.ts'
 import { listTasks } from './primary-tasks.ts'
@@ -26,28 +27,51 @@ export function bootstrapPrimary(db: DatabaseSync, sessionId: string, epoch: str
   })
 }
 
-const frozenContext = z.object({
+const legacyContext = z.object({
   checkpoint: z.string(),
   history: z.array(z.object({ role: z.string(), text: z.string() })),
 })
+const currentContext = legacyContext.extend({
+  version: z.literal(2),
+  maxSettledOrder: z.int().nonnegative(),
+  recentWorkers: z.array(z.object({ id: z.string(), generation: z.int(), status: z.string(), title: z.string() })),
+  replyTo: replyToSummarySchema.extend({
+    text: z.string(), detail: z.string(), imageIds: z.array(z.string()),
+    activeWorker: z.object({ id: z.string(), generation: z.int() }).optional(),
+  }).optional(),
+})
+
+export function readFrozenContext(db: DatabaseSync, turnId: string) {
+  const row = db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(turnId)
+  const stored: unknown = typeof row?.context === 'string' ? JSON.parse(row.context) : null
+  if (stored && typeof stored === 'object' && 'version' in stored) return currentContext.parse(stored)
+  return { ...(stored ? legacyContext.parse(stored) : { checkpoint: '', history: [] }),
+    maxSettledOrder: 0, recentWorkers: [], replyTo: undefined }
+}
 
 export function readTaskContext(db: DatabaseSync, task: TurnV2) {
   return readTransaction(db, () => {
-    const row = db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(task.id)
-    const snapshot = typeof row?.context === 'string' ? frozenContext.parse(JSON.parse(row.context)) : { checkpoint: '', history: [] }
+    const snapshot = readFrozenContext(db, task.id)
     const origin = db.prepare(`
-      SELECT substr(m.text, 1, 4096) AS text FROM messages m WHERE m.id = ? AND m.seq <= ?
-    `).get(task.userMessageId, task.inputWatermarkSeq)
-    const parents = db.prepare(`
-      WITH RECURSIVE ancestors(id, depth) AS (
-        SELECT parent_turn_id, 1 FROM turns WHERE id = ? UNION ALL
-        SELECT t.parent_turn_id, a.depth + 1 FROM turns t JOIN ancestors a ON a.id = t.id WHERE a.depth < 8
+      SELECT m.role, m.text FROM messages m WHERE m.id = ? AND m.session_id = ? AND m.seq <= ?
+    `).get(task.userMessageId, task.sessionId, task.inputWatermarkSeq)
+    const steering = db.prepare(`
+      WITH RECURSIVE chain(id, depth) AS (
+        SELECT ?, 0 UNION ALL
+        SELECT t.parent_turn_id, c.depth + 1 FROM turns t JOIN chain c ON c.id = t.id WHERE c.depth < 8
       )
-      SELECT substr(i.instruction, 1, 4096) AS text FROM ancestors a JOIN turn_inputs i ON i.turn_id = a.id
-      JOIN turns t ON t.id = a.id WHERE t.source IN ('worker','routine') ORDER BY a.depth DESC
+      SELECT s.instruction, s.target_turn_id, s.expected_generation, c.depth FROM chain c JOIN steer_queue s ON s.successor_turn_id = c.id
+      WHERE s.status = 'consumed' ORDER BY c.depth DESC
     `).all(task.id)
-    const parentInput = [origin?.text, ...parents.map(({ text }) => text)].filter((value) => typeof value === 'string' && value)
-      .join('\n\n')
-    return { ...snapshot, parentInput, memory: memoryAt(db, task.memoryRevision) }
+    const originText = origin?.role === 'user' ? String(origin.text) : ''
+    const currentSteer = steering.at(-1)?.depth === 0 ? steering.at(-1) : undefined
+    const steer = currentSteer ? String(currentSteer.instruction) : undefined
+    const confirmedOperations = currentSteer ? db.prepare(`
+      SELECT tool_call_id AS id, target_summary AS target FROM operation_receipts
+      WHERE turn_id = ? AND generation = ? AND status = 'succeeded' ORDER BY rowid LIMIT 32
+    `).all(currentSteer.target_turn_id ?? null, currentSteer.expected_generation ?? null) : []
+    const previousSteers = steering.filter(({ depth }) => depth !== 0).map(({ instruction }) => String(instruction))
+    return { ...snapshot, originText, parentInput: [originText, ...previousSteers].filter(Boolean).join('\n\n'),
+      previousSteers, steer, confirmedOperations, memory: memoryAt(db, task.memoryRevision) }
   })
 }

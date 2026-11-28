@@ -1,5 +1,7 @@
 import { messageV2Schema, operationReceiptSchema, permissionRequestSchema, projectMessageV1, projectTurnV1, sessionSchema, turnV2Schema } from '@hachimi/protocol'
-import type { SQLOutputValue } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+
+import { summarizeReplyTarget } from './message-references.ts'
 
 type Row = Record<string, SQLOutputValue>
 
@@ -16,7 +18,14 @@ export function messageFrom(row: Row) {
   return projectMessageV1(messageV2From(row))
 }
 
-export function messageV2From(row: Row) {
+export function timelineMessageFrom(db: DatabaseSync, row: Row) {
+  const message = messageV2From(row)
+  const replyTo = typeof row.reply_to_message_id === 'string'
+    ? summarizeReplyTarget(db, message.sessionId, row.reply_to_message_id) : undefined
+  return replyTo ? { ...message, replyTo } : message
+}
+
+function messageV2From(row: Row) {
   return messageV2Schema.parse({
     id: row.id, sessionId: row.session_id, turnId: row.turn_id, seq: row.seq, localId: row.local_id,
     role: row.role, ...(row.kind != null && { kind: row.kind }), text: row.text, attachments: json(row.attachments), createdAtMs: row.created_at_ms,

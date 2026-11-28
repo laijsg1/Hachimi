@@ -1,7 +1,7 @@
-import { Copy, Download, Volume2, VolumeX } from 'lucide-react'
+import { Copy, Download, Reply, Volume2, VolumeX } from 'lucide-react'
 import { memo, useState } from 'react'
-import { withoutMarkdownImages } from '@hachimi/protocol'
-import type { Attachment, MessageV2 } from '@hachimi/protocol'
+import { canReplyToMessage, replyPreview, withoutMarkdownImages } from '@hachimi/protocol'
+import type { Attachment, MessageV2, ReplyToSummary } from '@hachimi/protocol'
 import { copyText } from '../framework/components/clipboard.ts'
 import { useAttachmentPreview } from '../framework/sync/use-attachments.ts'
 import { useDownload } from '../framework/sync/use-download.ts'
@@ -26,18 +26,20 @@ function AttachmentTile({ attachment, version, onDownload }: {
   )
 }
 
-export const ThreadMessage = memo(function ThreadMessage({ message, version, speaking, speak, stopSpeaking }: {
+export const ThreadMessage = memo(function ThreadMessage({ message, version, speaking, speak, stopSpeaking, onReply }: {
   message: MessageV2
   version: number
   speaking: boolean
   speak?: (id: string, text: string) => void
   stopSpeaking?: () => void
+  onReply: (reply: ReplyToSummary) => void
 }) {
   const download = useDownload(version)
   const [copy, setCopy] = useState('')
   const { text, attachments, role, kind } = message
   const notice = role === 'system' || kind === 'receipt' || kind === 'system_notice'
   const user = !notice && role === 'user'
+  const canReply = canReplyToMessage(message) && (role === 'user' || role === 'assistant')
   const variant = kind === 'scheduled_reminder' ? 'reminder' : notice ? 'notice' : user ? 'user' : 'assistant'
 
   function linkedFile(href?: string) {
@@ -46,7 +48,11 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
 
   return (
     <article className="thread-message" data-variant={variant}>
-      <div className="thread-bubble" dir="auto" tabIndex={text && !notice ? 0 : undefined}>
+      <div className="thread-bubble" dir="auto" tabIndex={canReply ? 0 : undefined}>
+        {message.replyTo && <div className="thread-quote" aria-label="引用的消息">
+          <Reply aria-hidden="true" size={14} className="shrink-0" />
+          <span className="truncate">{message.replyTo.previewText || '原消息'}</span>
+        </div>}
         {kind === 'scheduled_reminder' ? (
           <section aria-label="定时提醒">
             <div className="flex items-center gap-2 text-sm font-medium"><PixelArt name="reminder" />定时提醒</div>
@@ -79,13 +85,18 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
         )}
         {download.error && <p role="alert" className="thread-download-error">{download.error}</p>}
       </div>
-      {text && !notice && (
+      {(canReply || (text && !notice)) && (
         <div className="message-actions">
-          <Button type="button" variant="ghost" size="icon" title="复制" aria-label="复制" onClick={async () => {
+          {canReply && <Button type="button" variant="ghost" size="icon" title="引用" aria-label="引用"
+            onClick={() => onReply({ id: message.id, role, turnId: message.turnId,
+              previewText: replyPreview(text) || replyPreview(attachments.map(({ name }) => name).join('、')) })}>
+            <Reply strokeWidth={1.65} aria-hidden="true" />
+          </Button>}
+          {text && <Button type="button" variant="ghost" size="icon" title="复制" aria-label="复制" onClick={async () => {
             try { await copyText(text); setCopy('已复制') }
             catch { setCopy('复制失败') }
-          }}><Copy strokeWidth={1.65} aria-hidden="true" /></Button>
-          {role === 'assistant' && speak && (
+          }}><Copy strokeWidth={1.65} aria-hidden="true" /></Button>}
+          {text && role === 'assistant' && speak && (
             <Button type="button" variant="ghost" size="icon" title={speaking ? '停止朗读' : '朗读'}
               aria-label={speaking ? '停止朗读' : '朗读'} onClick={speaking ? stopSpeaking : () => speak(message.id, text)}>
               {speaking ? <VolumeX strokeWidth={1.65} aria-hidden="true" /> : <Volume2 strokeWidth={1.65} aria-hidden="true" />}

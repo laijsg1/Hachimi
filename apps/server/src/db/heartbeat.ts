@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
+import { settleContextEntry } from './context-archive.ts'
 import { transaction } from './database.ts'
 import { insertOutbox } from './outbox.ts'
 import { readState, saveState } from './runtime-state.ts'
@@ -34,6 +35,7 @@ export function recordHeartbeatNotice(db: DatabaseSync, sessionId: string, text:
     const message = insertMessage(db, {
       id: randomUUID(), sessionId, turnId: null, localId: null, role: 'assistant', text, attachments: [], createdAtMs: now,
     })
+    settleContextEntry(db, sessionId, message.id, now, 'heartbeat')
     insertOutbox(db, {
       kind: 'heartbeat', sessionId, dedupeKey: message.id, now,
       payload: { messageId: message.id },

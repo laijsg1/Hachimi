@@ -119,3 +119,12 @@ Phase 2A 的上游工具回包仅投影执行状态。连接器接入和字段�
 | 运行记录与重启 | 通过对话暂停、恢复或删除例程。让网关错过一个计划时间后重启。重复同一槽位或通过 API 使用同一个试跑幂等键 | SQLite v7 保留旧库数据。暂停清空下次运行，恢复从未来开始。停机错过的槽位不补跑。同例程忙时记录跳过。运行记录、任务、来源消息和下一槽位同事务提交。重复试跑返回同一条记录 | [迁移、幂等和事务回滚](../apps/server/tests/routines-heartbeat.test.ts)、[网关与 fake-agy](../tools/hachimi-ctl/tests/routines-automation.test.ts) |
 | 任务优先级、审批和止停 | 占住 Worker 槽位，依次提交例程和新的用户任务。用试跑触发审批超时，或按精确代次停止与插话 | 共享 Worker 预算内，待运行用户任务优先于例程，例程优先于巡检。例程审批至多 15 分钟，超时后释放任务槽位。外部回执未知时显示「需核对」，原操作不重放 | [优先级和代次状态](../apps/server/tests/routines-heartbeat.test.ts)、[真实网关与 fake-agy](../tools/hachimi-ctl/tests/routines-automation.test.ts) |
 | Heartbeat 巡检 | 在「自动化」的巡检条目查看活动时段、今日调用、最近巡检和任务标题。通过对话修改清单和启停，或模拟执行器限流 | 展示运维禁用、用户关闭、熔断暂停、运行中。用户设置持久化。巡检没有工具授权，审批一律取消。启用请求无法解除熔断，运维禁用重启后按恢复流程启用 | [状态单测](../apps/server/tests/routines-heartbeat.test.ts)、[限流与协议兼容](../tools/hachimi-ctl/tests/routines-automation.test.ts)、[Mac / iPhone 视口](../apps/web/tests/automation.spec.ts) |
+
+## Slice 1 消息引用与上下文
+
+| 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
+| --- | --- | --- | --- |
+| 消息引用 | 在主对话的用户消息、助理答复或提醒上点「引用」，触屏可先点按气泡。检查输入框上方的预览，可取消或随消息发送 | 发送后的气泡显示引用摘要，刷新和重启后保留。非法目标和同一 localId 更改引用返回 409。v2 的 POST、历史与实时事件携带相同摘要，v1 保持原协议 | [双视口](../apps/web/tests/message-references.spec.ts)、[协议、图片和准入](../apps/server/tests/message-references.test.ts) |
+| 冻结上下文 | 引用历史原图、更新记忆后运行已排队任务，或将运行中的 Worker 取消并插话 | 根任务在准入时冻结记忆版本、Checkpoint、热对话、Worker 指针和引用。子任务与改派继承快照。历史原图按只读方式加载，缺失时给出文本提示 | [快照与代次](../apps/server/tests/context-history.test.ts)、[原图与 XML 分层](../apps/server/tests/message-references.test.ts) |
+| 已结案归档及 Checkpoint | 让晚入队的 B 先完成，随后静默取消 A。也可用已有 v8 数据库启动网关 | B 完成后可被合格新回合召回。Checkpoint 等待 A，保留最后 12 组已结案交换。A 结案后前沿继续推进，旧回合的冻结视图不变。v9 回填归档并保留旧快照 | [乱序、属性和 v8 升级](../apps/server/tests/context-history.test.ts) |
+| 只读召回 | 让隔离 Worker 生成报告，再在后续任务中按 Worker ID、消息序号或关键词查询细节 | `recall_context` 仅访问该回合冻结范围内的已结案记录，支持中文短词与标点。结果脱敏并限制为 6 KiB。取消、断连或终态使授权失效，保险库锁定时返回不可用状态 | [Scoped ACP、报告封存、检索及撤权](../tools/hachimi-ctl/tests/context-recall.test.ts) |

@@ -59,9 +59,9 @@ async function complete(router: string) {
 
 async function rpcFromWire(wirePath: string) {
   const wire = await readFile(wirePath, 'utf8')
-  const records: { method?: string; params?: { mcpServers?: { url: string; headers: { name: string; value: string }[] }[] } }[] =
+  const records: { method?: string; params?: { mcpServers?: { name: string; url: string; headers: { name: string; value: string }[] }[] } }[] =
     wire.trim().split('\n').map((record) => JSON.parse(JSON.parse(record).line))
-  const server = records.filter(({ method }) => method === 'session/new').flatMap(({ params }) => params?.mcpServers ?? []).at(-1)!
+  const server = records.filter(({ method }) => method === 'session/new').flatMap(({ params }) => params?.mcpServers ?? []).findLast(({ name }) => name === 'hachimi')!
   const headers = Object.fromEntries(server.headers.map(({ name, value }) => [name, value]))
   return (url = server.url) => fetch(url, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }), signal: AbortSignal.timeout(5000),

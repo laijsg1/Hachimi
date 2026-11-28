@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { MessageV2, SessionSnapshot } from '@hachimi/protocol'
-import { messageFrom, messageV2From, permissionFrom, sessionFrom, turnFrom } from './rows.ts'
+import { messageFrom, timelineMessageFrom, permissionFrom, sessionFrom, turnFrom } from './rows.ts'
 
 export function createSession(db: DatabaseSync, title: string, now: number) {
   const row = db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?) RETURNING *').get(randomUUID(), title, now, now)
@@ -47,7 +47,7 @@ export function listMessages(db: DatabaseSync, sessionId: string, page: MessageP
 }
 
 export function listMessagesV2(db: DatabaseSync, sessionId: string, page: MessagePage) {
-  return messageRows(db, sessionId, page).map(messageV2From)
+  return messageRows(db, sessionId, page).map((row) => timelineMessageFrom(db, row))
 }
 
 function messageRows(db: DatabaseSync, sessionId: string, { afterSeq, beforeSeq, limit }: MessagePage) {
@@ -73,17 +73,17 @@ export function insertMessage(db: DatabaseSync, message: Omit<MessageV2, 'seq'>,
   return messageFrom(saved)
 }
 
-export function insertTimelineMessage(db: DatabaseSync, message: Omit<MessageV2, 'seq'>, payloadHash?: string) {
-  return messageV2From(insertMessageV2(db, message, payloadHash))
+export function insertTimelineMessage(db: DatabaseSync, message: Omit<MessageV2, 'seq'>, payloadHash?: string, replyToMessageId?: string) {
+  return timelineMessageFrom(db, insertMessageV2(db, message, payloadHash, replyToMessageId))
 }
 
-function insertMessageV2(db: DatabaseSync, message: Omit<MessageV2, 'seq'>, payloadHash?: string) {
+function insertMessageV2(db: DatabaseSync, message: Omit<MessageV2, 'seq'>, payloadHash?: string, replyToMessageId?: string) {
   const row = db.prepare(`
-    INSERT INTO messages(id, session_id, turn_id, seq, local_id, role, text, attachments, created_at_ms, kind, payload_hash)
-    VALUES (?, ?, ?, (SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE session_id = ?), ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO messages(id, session_id, turn_id, seq, local_id, role, text, attachments, created_at_ms, kind, payload_hash, reply_to_message_id)
+    VALUES (?, ?, ?, (SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE session_id = ?), ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING *
   `).get(message.id, message.sessionId, message.turnId, message.sessionId, message.localId, message.role,
-    message.text, JSON.stringify(message.attachments), message.createdAtMs, message.kind ?? null, payloadHash ?? null)
+    message.text, JSON.stringify(message.attachments), message.createdAtMs, message.kind ?? null, payloadHash ?? null, replyToMessageId ?? null)
   if (!row) throw new Error('消息写入失败')
   touchSession(db, message.sessionId, message.createdAtMs)
   return row

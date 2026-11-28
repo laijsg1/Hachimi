@@ -21,6 +21,8 @@ import { dispatchDesktop, mountDesktop } from './broker-desktop.ts'
 import { DesktopMcpRpcError } from './desktop-mcp-bridge.ts'
 import type { DesktopLease } from './desktop-lease.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
+import { brokerServerName, dispatchRecall, mountRecall, readRecall, recallEnabled } from './broker-recall.ts'
+import type { RecallBoundary } from '../db/context-recall.ts'
 import type { BrokerGrant } from './broker-grants.ts'
 import { dispatchWorkbench } from './broker-workbench.ts'
 import type { WorkbenchTools } from './workbench-tools.ts'
@@ -64,6 +66,8 @@ export async function createMcpBroker(ctx: BrokerOptions) {
   const grants = createBrokerGrants((binding, task) => {
     if (task.runEpoch !== ctx.runEpoch || binding.turnId !== task.id || binding.runEpoch !== task.runEpoch || binding.executionGeneration !== task.generation
       || !brokerTurnIsLive(db, task)) return false
+    if ('recall' in binding) return recallEnabled(db, task) && binding.sessionId === task.sessionId
+      && binding.watermarkSeq === task.inputWatermarkSeq
     if ('tools' in binding) return task.source === 'worker'
     if ('acquire' in binding) return task.source === 'worker'
     const account = getBrokerAccount(db, binding.connectedAccountId)
@@ -218,6 +222,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     }
     if (grant.phase === 'ready' && id === undefined && method.startsWith('notifications/')) return
     if (grant.phase !== 'ready' || id === undefined) throw new BrokerError(400, 'broker_session_not_ready')
+    if ('recall' in grant.binding) return dispatchRecall(db, vault, grant.binding, message)
     if ('tools' in grant.binding) return dispatchWorkbench(grant, grant.binding, message, grants.valid, permissions)
     if ('acquire' in grant.binding) return dispatchDesktop(grant, grant.binding, message, grants.valid)
     if (method === 'tools/list') {
@@ -253,16 +258,21 @@ export async function createMcpBroker(ctx: BrokerOptions) {
   return {
     url: listener.url,
     setWorkbenchTools(tools: WorkbenchTools) { workbenchTools = tools },
-    mountWorkbench(task: TurnV2, progress: TurnProgress, signal: AbortSignal) {
+    mountWorkbench(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number) {
       if (!workbenchTools || task.source !== 'worker') return
       const grant = grants.issue({
         turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, tools: workbenchTools,
       }, task, progress, signal)
-      const server = { type: 'http', name: 'workbench', url: listener.url,
+      const server = { type: 'http', name: brokerServerName(index), url: listener.url,
         headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
       } satisfies McpServer
       return { server, revoke: grant.revoke }
     },
+    recallEnabled(task: TurnV2) { return recallEnabled(db, task) },
+    mountRecall(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number) {
+      return mountRecall(db, grants, listener.url, task, progress, signal, index)
+    },
+    readRecall(boundary: RecallBoundary, input: unknown) { return readRecall(db, vault, boundary, input) },
     validateConnectorBudget(tools: RegisteredTool[]) { return enforceToolBudget(tools, toolBudget) },
     publishConnector(connector: ConnectorRuntime) {
       const { id, label, connectionId, endpoint, tools } = connector
@@ -328,7 +338,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
             runEpoch: task.runEpoch, turnId: task.id, executionGeneration: task.generation, connectionId: account.connection_id,
             connectedAccountId: account.id, credentialVersion: account.credential_version, grantedTools,
           }, task, progress, signal)
-          servers.push({ type: 'http', name: index === 0 ? 'hachimi' : 'hachimi_' + index, url: listener.url,
+          servers.push({ type: 'http', name: brokerServerName(index), url: listener.url,
             headers: [{ name: 'Authorization', value: 'Bearer ' + token }] })
         }
       } catch (error) {
