@@ -25,6 +25,7 @@ export const wsPersistentFrameV2Schema = z.discriminatedUnion('type', [
   z.strictObject({ ...persistent, type: z.literal('routine.updated'), routineId: idSchema }),
   z.strictObject({ ...persistent, type: z.literal('heartbeat.updated') }),
   z.strictObject({ ...persistent, type: z.literal('apps.updated') }),
+  z.strictObject({ ...persistent, type: z.literal('ambient.updated') }),
 ])
 export const wsEphemeralFrameV2Schema = z.discriminatedUnion('type', [
   z.strictObject({ ...ephemeral, type: z.literal('dot.state'), sessionId: idSchema, state: dotStateSchema }),
@@ -75,6 +76,7 @@ export function projectFrameV1(frame: WsFrameV2): WsFrame | undefined {
     case 'routine.updated':
     case 'heartbeat.updated':
     case 'apps.updated':
+    case 'ambient.updated':
     case 'reply.preview':
       return
     default:

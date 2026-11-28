@@ -146,3 +146,14 @@ Phase 2A 的上游工具回包仅投影执行状态。连接器接入和字段�
 | 在线选模 | 保持「自动（自适配）」并提交任务。Router 可提供任务桶与复杂度，网关可根据任务特征推断 | ACP 按模型协商实际思考档位，能力缓存按执行器版本隔离。已验证不支持图片或云电脑的模型会被排除。现有套餐用量是分组配额，路由按中性压力处理。汤普森采样结合任务桶、交付质量与延迟 | [收敛、能力及 v11→v12 迁移](../apps/server/tests/adaptive-model-router.test.ts)、[实际 ACP 候选臂](../tools/hachimi-ctl/tests/model-routing.test.ts) |
 | 限流与安全重试 | 等待 Worker 执行，或锁定一个当前处于冷却的模型 | 上游 ACP 429 为实际模型档位设置指数冷却，Broker 429 不进入模型账本。自动模式只在旧执行已静止、无操作回执且能确认没有外部副作用时重试一次。结果不明的操作保留待核对回执 | [自动绕行、固定锁定与重试场景](../tools/hachimi-ctl/tests/model-routing.test.ts)、[Broker 429](../tools/hachimi-ctl/tests/mcp-broker.test.ts) |
 | 交付反馈 | 完成任务、主动下载封存报告、插话改派，或紧接着引用明确要求重做或纠错 | DB v12 按实际执行尝试幂等计分。引用纠错撤回已计入的干净交付奖励。下载奖励独立记录，失败、超时和空交付产生失败反馈 | [反馈回放与超时](../apps/server/tests/adaptive-model-router.test.ts)、[插话、引用和封存报告下载](../tools/hachimi-ctl/tests/model-routing.test.ts) |
+
+## Slice 6 数据源感知与关注雷达（数据库 v13）
+
+| 用户入口 | 驱动步骤 | 验收结果 |
+| --- | --- | --- |
+| 应用 → Composio → Gmail、Slack 或 Google Drive | 连接后打开「自动化」，查看只读范围、检查频率和运行时段，再批准感知 | 未授权时没有内容读取。授权范围绑定账号和已登记工具版本，暂停与撤销立即使旧任务失效 |
+| 自动化 → 关注雷达 | 查看待批项目完整公开查询，点击批准；可随时取消追踪 | 首次发现的新实体保持私有，批准后只发送所预览的确定性查询，首查建立基准，无变化保持静默 |
+| 主对话 | 公共资料出现与原问题相关的新证据时查看逐项对照，可引用继续追问 | 主时间线、去重指纹与 APNs 入队同事务提交，锁屏仅显示固定文案 |
+| 运维配置 | 可设置 `HACHIMI_AMBIENT_ACTIVE_HOURS`（默认本地 08:00–22:00）和 `HACHIMI_AMBIENT_TIME_ZONE` | 调度为交互让路，5 小时配额低于 25% 时按四倍间隔检查 |
+
+验收入口为 `apps/server/tests/ambient.test.ts`、`apps/server/tests/exfil-canary.test.ts`、`tools/hachimi-ctl/tests/apps-connectors.test.ts` 与 `apps/web/tests/ambient-automation.spec.ts`。论文场景使用模拟 Gmail、arXiv 与 APNs 服务，验证真实 TLS 请求、SQLite/WAL、ACP、WS、报告、备份与 stderr。

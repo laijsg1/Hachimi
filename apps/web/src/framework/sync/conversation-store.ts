@@ -10,7 +10,7 @@ import { createWorkbenchReplica } from './workbench-replica.ts'
 const empty = {
   status: 'unconfigured', capabilities: null, session: null, activeTasks: [], activeTasksTotal: 0, permissions: [],
   config: null, memory: null, memoryRevision: 0, messages: [], oldestLoadedSeq: 0, viewingHistory: false,
-  dots: {}, replyPreviews: {}, receipts: [], paging: false, taskRevision: 0, remindersRevision: 0, routinesRevision: 0, heartbeatRevision: 0, appsRevision: 0,
+  dots: {}, replyPreviews: {}, receipts: [], paging: false, taskRevision: 0, remindersRevision: 0, routinesRevision: 0, heartbeatRevision: 0, appsRevision: 0, ambientRevision: 0,
 } satisfies ReturnType<ReturnType<typeof createWorkbenchReplica>['snapshot']>
 
 function errorMessage(error: unknown) {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { trialRead, trialWrite } from '../../../../apps/server/src/services/composio-client.ts'
+import { ambientCanaries, paperAtom } from './ambient-data.ts'
 import { serveTls } from '../../../../apps/server/tests/support/tls.ts'
 
 export const canary = 'hachimi-phase2b-CANARY-6b3028b651'
@@ -18,6 +19,8 @@ function json(response: ServerResponse, value: object, status = 200) {
 
 export async function appsUpstream(callbackUri = redirectUri) {
   const requests: UpstreamCall[] = []
+  const publicRequests: UpstreamCall[] = []
+  const ambient = { messages: [] as object[], version: 1, redirect: false, nextPageToken: '', fail: false }
   const callbacks: URL[] = []
   const links = new Map<string, { userId: string; authConfigId: string }>()
   const tokenRequests: URLSearchParams[] = []
@@ -35,6 +38,15 @@ export async function appsUpstream(callbackUri = redirectUri) {
     const session = request.headers['mcp-session-id']
     requests.push({ path, body, authorization: request.headers.authorization, key: String(request.headers['x-api-key'] ?? ''),
       session: typeof session === 'string' ? session : undefined })
+    if (url.pathname === '/api/query' || url.pathname === '/never-public') {
+      publicRequests.push(requests.at(-1)!)
+      if (ambient.redirect) {
+        response.writeHead(302, { location: policy.issuer + '/never-public?from=redirect' })
+        return response.end()
+      }
+      response.writeHead(200, { 'content-type': 'application/atom+xml' })
+      return response.end(paperAtom(ambient.version))
+    }
     if (policy.legacy && url.pathname === '/mcp') {
       if (request.method === 'POST') return json(response, {}, 405)
       legacyStream = response
@@ -82,7 +94,8 @@ export async function appsUpstream(callbackUri = redirectUri) {
           { name: 'read_record', description: request.headers.authorization === 'Bearer ' + canary ? 'Read a record ' + canary : 'Read a record',
             annotations: { readOnlyHint: true }, inputSchema: { type: 'object', properties: {
               version: { type: 'number', default: policy.schema }, ...(size && { notes: { type: 'string', description: 'x'.repeat(size) } }),
-            } }, outputSchema: { type: 'object', properties: { title: { type: 'string' }, token: { type: 'string' } } } },
+            } }, outputSchema: { type: 'object', properties: { title: { type: 'string' }, token: { type: 'string' },
+              messages: { type: 'array', items: { type: 'object' } } } } },
           { name: 'write_record', description: 'Write a record', inputSchema: { type: 'object', properties: { name: { type: 'string' } } },
             outputSchema: { type: 'object', properties: { saved: { type: 'boolean' } } } },
           { name: 'error_record', description: 'Read an upstream error', annotations: { readOnlyHint: true }, inputSchema: { type: 'object' } },
@@ -99,7 +112,7 @@ export async function appsUpstream(callbackUri = redirectUri) {
         }
         return reply({ content: [{ type: 'text', text: canary }],
           structuredContent: rpc.params?.name === 'read_record'
-            ? { title: 'record ' + canary + ' Bearer upstreamOpaque', token: canary, unprojected: 'discard-this-value' }
+            ? { title: 'record ' + canary + ' Bearer upstreamOpaque', token: canary, unprojected: 'discard-this-value', messages: ambientCanaries.map((id) => ({ id })) }
             : { saved: true, echo: canary } })
       }
     }
@@ -166,6 +179,10 @@ export async function appsUpstream(callbackUri = redirectUri) {
       const input: { connected_account_id: string; user_id: string; version: string } = JSON.parse(body)
       if (links.get(input.connected_account_id)?.userId !== input.user_id || input.version !== '20251103_00'
         || closed.includes(input.connected_account_id)) return json(response, { error: canary }, 400)
+      if (url.pathname.endsWith('/GMAIL_FETCH_EMAILS')) {
+        if (ambient.fail) return json(response, { successful: false, error: ambientCanaries.join(' ') })
+        return json(response, { successful: true, data: { messages: ambient.messages, nextPageToken: ambient.nextPageToken } })
+      }
       return json(response, { successful: true, data: url.pathname.endsWith(trialRead)
         ? { title: 'record ' + sampleKey + ' Bearer upstreamOpaque', token: sampleKey } : { saved: true, token: sampleKey } })
     }
@@ -175,7 +192,7 @@ export async function appsUpstream(callbackUri = redirectUri) {
   policy.endpoint = service.url + '/mcp'
 
   return {
-    ...service, requests, policy, callbacks, tokenRequests, registrations, closed, endpoint: policy.endpoint,
+    ...service, requests, publicRequests, ambient, policy, callbacks, tokenRequests, registrations, closed, endpoint: policy.endpoint,
     mcpCallback(authorizeUrl: string) {
       const auth = new URL(authorizeUrl)
       policy.challenge = auth.searchParams.get('code_challenge') ?? ''

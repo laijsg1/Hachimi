@@ -14,3 +14,5 @@ export * from './agy-auth.ts'
 export * from './agy-usage.ts'
 
 export * from './vps-provision.ts'
+
+export * from './ambient.ts'

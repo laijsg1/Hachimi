@@ -64,12 +64,16 @@ export function createApnsClient(options: ApnsOptions, clock = Date.now, outboun
     return current
   }
 
-  async function send(token: string, notification: PushNotification, signal: AbortSignal) {
+  async function send(token: string, notification: PushNotification, signal: AbortSignal, canSend?: () => boolean) {
     const { id, expiresAtMs } = notification
     const payload = pushPayload(notification)
     if (!payload) return { status: 413, reason: 'PayloadTooLarge' }
     const body: string = payload
+    function fence() {
+      if (canSend && !canSend()) throw new Error('ambient_inactive')
+    }
     async function request(authorization?: string) {
+      fence()
       const path = '/3/device/' + encodeURIComponent(token)
       const headers = {
         'apns-topic': options.topic, 'apns-push-type': 'alert', 'apns-priority': '10',
@@ -78,7 +82,7 @@ export function createApnsClient(options: ApnsOptions, clock = Date.now, outboun
         ...(authorization && { authorization: 'bearer ' + authorization }),
       }
       if (options.mode === 'isolated') return sendRequest(connection(), { ...headers, ':method': 'POST', ':path': path }, body, signal)
-      const response = await outbound(new URL(path, host).href, { http2: true, method: 'POST', headers, body, signal })
+      const response = await outbound(new URL(path, host).href, { http2: true, method: 'POST', headers, body, signal, beforeSend: () => { fence(); return undefined } })
       return { status: response.status, reason: readReason(response.body.toString('utf8', 0, 1024)) }
     }
     signal.throwIfAborted()

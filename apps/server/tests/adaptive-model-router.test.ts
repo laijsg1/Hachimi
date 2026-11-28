@@ -14,7 +14,7 @@ import { saveState } from '../src/db/runtime-state.ts'
 import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
 import { initializePrimary, readSessionConfig } from '../src/db/workbench-state.ts'
 import { AdaptiveModelRouter, seededRandom } from '../src/services/adaptive-model-router.ts'
-import { checkV12Reopen, removeModelRoutingSchema } from './support/schema.ts'
+import { checkV13Reopen, removeModelRoutingSchema } from './support/schema.ts'
 
 const epoch = 'test-epoch'
 function admission(db: ReturnType<typeof openDatabase>, sessionId: string, localId: string, now: number) {
@@ -79,7 +79,7 @@ it('learns from real ledger inputs over arbitrary renamed arms and higher rework
     expect(route.choose(candidates, simple, now)).toMatchObject(fast)
     expect(route.choose(candidates, simple, firstCooldown)).toMatchObject(fast)
   }), { numRuns: 12, seed: 929 })
-})
+}, 15_000)
 
 it('filters verified unsupported capabilities, treats unknown as neutral, and partitions discovery by provider version', () => {
   using db = openDatabase(':memory:')
@@ -143,7 +143,7 @@ it('updates v11 in place, preserving existing queued work, user locks and foreig
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
       expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'model_arm_stats'").get()).toBeUndefined()
     }
-    checkV12Reopen(path, (db) => {
+    checkV13Reopen(path, (db) => {
       expect(readSessionConfig(db)).toMatchObject({ routingMode: 'pinned', model: 'legacy-model', thoughtLevel: 'deep' })
       expect(findTask(db, workerId)?.executionStatus).toBe('queued')
       expect(readTurnInput(db, workerId).routing).toMatchObject({

@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs'
+import { ambientHoursFromEnvironment } from './gateway-ambient.ts'
+import type { GatewayAmbientOptions } from './gateway-ambient.ts'
 import { defaultScopedBrokerPort } from '../acp/scoped-executor.ts'
 import { agyAcpArgs } from '../acp/process-launcher.ts'
 import type { LaunchOptions } from '../acp/process-launcher.ts'
@@ -30,6 +32,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   permissionLifetimeMs?: number
   routinePermissionLifetimeMs?: number
   apns?: ApnsClient
+  ambient?: GatewayAmbientOptions
   heartbeat?: HeartbeatOptions
   resetHeartbeat?: boolean
   remindersEnabled?: boolean
@@ -108,6 +111,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     ...gatewayAppsOptions(env),
     outbound, apns: apnsFromEnvironment(env, isolated, outbound),
     heartbeat: heartbeatFromEnvironment(env, workspace, isolated),
+    ambient: { activeHours: ambientHoursFromEnvironment(env) },
     resetHeartbeat: env.HACHIMI_HEARTBEAT_ENABLED === 'false',
     ...desktopOptions(env, enabled),
     remindersEnabled: enabled(env.HACHIMI_REMINDERS_ENABLED),

@@ -5,7 +5,7 @@ import { z } from 'zod'
 type OutboxContent =
   | { kind: 'permission'; payload: { permissionId: string } }
   | { kind: 'done'; payload: { messageId: string } }
-  | { kind: 'heartbeat'; payload: { messageId: string } }
+  | { kind: 'heartbeat' | 'ambient'; payload: { messageId: string } }
   | { kind: 'scheduled_reminder'; payload: { messageId: string } }
 
 type OutboxItem = OutboxContent & { sessionId: string; dedupeKey: string; now: number }
@@ -52,7 +52,7 @@ type TokenReceipt = z.infer<typeof receiptSchema>
 const storedReceipts = z.record(z.string(), receiptSchema)
 
 const storedDelivery = z.object({
-  id: z.string(), kind: z.enum(['permission', 'scheduled_reminder', 'done', 'heartbeat']),
+  id: z.string(), kind: z.enum(['permission', 'scheduled_reminder', 'done', 'heartbeat', 'ambient']),
   session_id: z.string(), dedupe_key: z.string(), payload: z.string(), token_receipts: z.string(), attempts: z.int(),
 })
 

@@ -10,6 +10,7 @@ import { pairingCreateResponseSchema, pairingOriginSchema, pairingRedeemResponse
 import type { LocalGatewayInfo } from '../../src/framework/native/desktop-runtime.ts'
 import type { IsolatedServerOptions } from '../../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { createIsolation, startIsolatedServer } from '../../../../tools/hachimi-ctl/src/isolated-process.ts'
+import { appsGateway } from '../../../../tools/hachimi-ctl/tests/support/apps-gateway.ts'
 import { startPlaywrightMcpFixture, submittedPixel } from '../../../../tools/hachimi-ctl/tests/support/playwright-mcp.ts'
 import { startRfbScreen } from '../../../../tools/hachimi-ctl/tests/support/rfb-screen.ts'
 
@@ -27,6 +28,7 @@ type GatewayOptions = {
   agyAuthState?: NonNullable<IsolatedServerOptions['auth']>['state']
   agyAuthModes?: string
   agyAuthDir?: string
+  appsProvider?: { url: string; callback: string; ambientClock: string }
 }
 
 type Ops = NonNullable<IsolatedServerOptions['ops']>
@@ -75,6 +77,7 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
   let server: Server | undefined
   let screen: Awaited<ReturnType<typeof startRfbScreen>> | undefined
   let browserMcp: Awaited<ReturnType<typeof startPlaywrightMcpFixture>> | undefined
+  let apps: IsolatedServerOptions | undefined
   let ops: IsolatedServerOptions['ops']
   let allowLan = options.allowLan
 
@@ -92,7 +95,7 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
         directory: agyAuthDir ?? join(isolation.root, 'agy-auth'), state: agyAuthState, modes: agyAuthModes,
         delayMs: 500,
       } : undefined,
-      onOutput: (chunk) => { output.push(chunk) },
+      ...apps, onOutput: (chunk) => { output.push(chunk) },
     })
   }
 
@@ -112,6 +115,10 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
 
   return {
     async launch() {
+      if (options.appsProvider) {
+        const { url, callback, ambientClock } = options.appsProvider
+        apps = await appsGateway(isolation.root, url, callback, ambientClock)
+      }
       if (options.desktopEnabled) screen = await startRfbScreen()
       if (options.desktopBrowser) browserMcp = await startPlaywrightMcpFixture({
         onCall({ name }) { if (name === 'browser_click') screen?.paint(submittedPixel) },

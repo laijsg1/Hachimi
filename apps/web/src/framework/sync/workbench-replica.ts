@@ -29,6 +29,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
   let routinesRevision = 0
   let heartbeatRevision = 0
   let appsRevision = 0
+  let ambientRevision = 0
   let permissions: PermissionRequest[] = []
   let memoryRevision = 0
   let memory: MemoryState | null = null
@@ -213,6 +214,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
       case 'reminder.updated': remindersRevision++; break
       case 'routine.updated': routinesRevision++; break
       case 'heartbeat.updated': heartbeatRevision++; break
+      case 'ambient.updated': ambientRevision++; break
       case 'apps.updated': appsRevision++; break
       case 'receipt.updated':
         receiptsRevision++
@@ -282,7 +284,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
     close: () => life.abort(),
     snapshot: () => ({
       status, capabilities, session, activeTasks, activeTasksTotal, permissions, memory, memoryRevision,
-      config, dots, replyPreviews, receipts, paging, taskRevision, remindersRevision, routinesRevision, heartbeatRevision, appsRevision, messages: cursor.messages,
+      config, dots, replyPreviews, receipts, paging, taskRevision, remindersRevision, routinesRevision, heartbeatRevision, appsRevision, ambientRevision, messages: cursor.messages,
       oldestLoadedSeq: cursor.oldestLoadedSeq, viewingHistory: cursor.viewingHistory,
     }),
     browse,

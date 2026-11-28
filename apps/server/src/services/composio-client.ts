@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { OutboundHttp, OutboundRequest } from '../security/outbound-http.ts'
 import { outboundUrl } from '../security/outbound-http.ts'
+import { isAmbientReadTool } from './ambient-sources.ts'
 import { BrokerError } from './broker-http.ts'
 import type { BeforeConnectorSend } from './mcp-remote.ts'
 
@@ -8,7 +9,7 @@ export const firstToolkit = 'github'
 export const trialRead = 'GITHUB_GET_A_REPOSITORY'
 export const trialWrite = 'GITHUB_CREATE_AN_ISSUE'
 const readActions = new Set([trialRead, 'GITHUB_GET_AN_ISSUE', 'GMAIL_FETCH_EMAILS'])
-export const isComposioRead = (name: string) => readActions.has(name)
+export const isComposioRead = (name: string) => readActions.has(name) || isAmbientReadTool(name)
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u)
 const toolkitName = z.object({ slug: z.string() })
 const authDetails = z.object({ id: identifier, auth_scheme: z.string() })

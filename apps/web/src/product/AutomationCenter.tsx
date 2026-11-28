@@ -1,6 +1,7 @@
 import type { HeartbeatStatusResponse, RoutineRun } from '@hachimi/protocol'
 import type { ReactNode } from 'react'
 import type { Connection } from '../framework/storage.ts'
+import { AmbientAutomation } from './AmbientAutomation.tsx'
 import { loadHeartbeat, loadReminders, loadRoutines, useAutomationResource } from '../framework/sync/use-automation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { PixelArt } from './pixel-art/PixelArt.tsx'
@@ -68,6 +69,7 @@ type AutomationProps = {
   remindersRevision: number
   routinesRevision: number
   heartbeatRevision: number
+  ambientRevision: number
 }
 
 function AutomationList({ connection, remindersRevision, routinesRevision, heartbeatRevision }: AutomationProps) {
@@ -119,7 +121,7 @@ export function AutomationCenter({ connected, ...props }: AutomationProps & { co
   return (
     <div className="space-y-4">
       <p className="settings-group p-4 text-sm">在对话框中直接告诉 Hachimi，即可新建、修改或取消定时提醒、自动化例程与巡检。</p>
-      {connected ? <AutomationList {...props} /> : <p className="text-sm text-muted-foreground">连接网关后显示自动化列表。</p>}
+      {connected ? <><AutomationList {...props} /><AmbientAutomation connection={props.connection} revision={props.ambientRevision} /></> : <p className="text-sm text-muted-foreground">连接网关后显示自动化列表。</p>}
     </div>
   )
 }

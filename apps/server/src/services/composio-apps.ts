@@ -5,6 +5,8 @@ import { z } from 'zod'
 import { vaultState } from '../db/broker.ts'
 import { getAppSetting, listAppRecords, saveAppRecord, saveAppSetting } from '../db/apps.ts'
 import type { OauthTransaction } from '../db/oauth-transactions.ts'
+import { ambientAdapter } from './ambient-sources.ts'
+import { bindAmbientComposio } from './ambient-composio.ts'
 import type { ConnectorContext } from './apps-context.ts'
 import { BrokerError } from './broker-http.ts'
 import { createComposioBrokerClient } from './composio-broker-client.ts'
@@ -117,6 +119,25 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
       tools: tools.map((tool) => toolView(connected ? tool : { ...tool, granted: false })) }
   }
 
+  let ambientChanged: (() => void) | undefined
+  const disconnecting = new Map<string, number>()
+
+  function ambientAccounts() {
+    if (vault.status().status !== 'ready') return []
+    return [...accounts.values()].flatMap((account) => {
+      const connection = accountConnection(account)
+      if (!connection || !account.connectedAccountId || !ready(account, connection) || disconnecting.has(account.id)) return []
+      const authorize = beforeSend(account, connection)
+      const execute = managedConnection(connection)
+        ? (name: string, version: string, args: unknown, signal: AbortSignal, fence: () => void) =>
+          managed!.execute(name, account.connectedAccountId!, version, args, signal, () => { fence(); return authorize() })
+        : (name: string, version: string, args: unknown, signal: AbortSignal, fence: () => void) =>
+          client.execute(name, account.connectedAccountId!, account.id, version, args, signal, () => { fence(); return authorize() })
+      const binding = bindAmbientComposio({ ...account, connectedAccountId: account.connectedAccountId }, execute)
+      return binding ? [binding] : []
+    })
+  }
+
   function publish(account: Account) {
     const key = accountConnection(account)
     const { connectedAccountId, id, label, tools } = account
@@ -136,6 +157,7 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
   function save(account: Account) {
     store(account)
     publish(account)
+    ambientChanged?.()
     return view(account)
   }
 
@@ -186,8 +208,23 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
       managedBroker: Boolean(installation && !current), firstToolkit, accounts: [...accounts.values()].map(view), budget: registry.budget() }
   }
 
+  async function sync(id: string) {
+    const account = get(id)
+    const { connection, connectedId } = requireConnected(account)
+    const authorize = beforeSend(account, connection)
+    const values = managedConnection(connection)
+      ? await managed!.tools(connectedId, authorize)
+      : await client.tools(account.toolkit, authorize)
+    check(account, connection)
+    const tools = withRedactor(vault, (redact) => syncConnectorTools(values, account.tools, redact))
+    registry.budget({ id, tools })
+    return save({ ...account, tools, revision: account.revision + 1 })
+  }
+
+
   return {
-    list,
+    list, ambientAccounts,
+    observeAmbient(changed: () => void) { ambientChanged = changed },
     async refresh() {
       vault.assertReady()
       const current = installation?.existing()
@@ -309,20 +346,10 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
         }
         save({ ...account, provider: managedAccount ? 'managed' : undefined, connectedAccountId: connectedId,
           keyRecordId: current.credential.recordId, status: 'ready', revision: account.revision + 1 })
+        if (ambientAdapter(account.toolkit)) await sync(account.id).catch(() => undefined)
       }
     },
-    async sync(id: string) {
-      const account = get(id)
-      const { connection, connectedId } = requireConnected(account)
-      const authorize = beforeSend(account, connection)
-      const values = managedConnection(connection)
-        ? await managed!.tools(connectedId, authorize)
-        : await client.tools(account.toolkit, authorize)
-      check(account, connection)
-      const tools = withRedactor(vault, (redact) => syncConnectorTools(values, account.tools, redact))
-      registry.budget({ id, tools })
-      return save({ ...account, tools, revision: account.revision + 1 })
-    },
+    sync,
     grant(id: string, input: AppGrants) {
       const account = get(id)
       requireConnected(account)
@@ -336,9 +363,18 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
       const connectedId = account.connectedAccountId
       if (!connection || !connectedId || !ready(account, connection) || vault.status().status !== 'ready') return reset(account)
       if (managedConnection(connection)) {
-        await managed!.disconnect(connectedId, beforeSend(account, connection))
-        const latest = get(id)
-        return latest.connectedAccountId === connectedId && latest.keyRecordId === account.keyRecordId ? reset(latest) : view(latest)
+        disconnecting.set(id, (disconnecting.get(id) ?? 0) + 1)
+        try {
+          ambientChanged?.()
+          await managed!.disconnect(connectedId, beforeSend(account, connection))
+          const latest = get(id)
+          return latest.connectedAccountId === connectedId && latest.keyRecordId === account.keyRecordId ? reset(latest) : view(latest)
+        } finally {
+          const pending = disconnecting.get(id) ?? 1
+          if (pending === 1) disconnecting.delete(id)
+          else disconnecting.set(id, pending - 1)
+          ambientChanged?.()
+        }
       }
       const result = reset(account)
       await client.disconnect(connectedId, () => headers(connection))

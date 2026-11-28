@@ -18,10 +18,12 @@ function active(hasActiveApp: () => boolean) {
 }
 
 export async function dispatchPush(db: ReturnType<typeof openDatabase>, client: ApnsClient | undefined,
-  delivery: ClaimedDelivery, hasActiveApp: () => boolean,
+  delivery: ClaimedDelivery, hasActiveApp: () => boolean, ambientLive?: (messageId: string) => boolean,
 ): Promise<DispatchResult> {
   const { kind, dedupe_key: eventId, receipts } = delivery
-  if ((kind === 'done' || kind === 'heartbeat') && active(hasActiveApp)) {
+  const canSend = kind === 'ambient' ? () => ambientLive?.(eventId) === true : undefined
+  if (canSend && !canSend()) return { outcome: { result: 'suppressed', reason: 'ambient-inactive' } }
+  if ((kind === 'done' || kind === 'heartbeat' || kind === 'ambient') && active(hasActiveApp)) {
     return { outcome: { result: 'suppressed', reason: 'active-ui-client' } }
   }
   const expiresAtMs = kind === 'permission' ? pushPermissionExpiry(db, eventId, Date.now()) : undefined
@@ -37,7 +39,7 @@ export async function dispatchPush(db: ReturnType<typeof openDatabase>, client: 
   const signal = AbortSignal.timeout(8000)
   const transientErrors = client ? await Promise.all(tokens.map(async ({ token, fingerprint }) => {
     try {
-      const { status, reason } = await client.send(token.token, alert, signal)
+      const { status, reason } = await client.send(token.token, alert, signal, canSend)
       if (status === 200) {
         receipts.set(fingerprint, { result: 'accepted' })
         return
@@ -55,6 +57,7 @@ export async function dispatchPush(db: ReturnType<typeof openDatabase>, client: 
     }
   })) : []
 
+  if (canSend && !receipts.size && !canSend()) return { outcome: { result: 'suppressed', reason: 'ambient-inactive' } }
   const transient = transientErrors.filter((error) => error !== undefined)
   const results = [...receipts.values()]
   const accepted = results.filter(({ result }) => result === 'accepted').length

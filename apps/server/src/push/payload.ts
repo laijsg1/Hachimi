@@ -2,6 +2,7 @@ const alerts = {
   permission: { title: '需要操作确认', body: '打开 Dot 查看待确认操作' },
   done: { title: '任务已完成', body: '打开 Dot 查看任务结果' },
   scheduled_reminder: { title: '定时提醒', body: '打开 Dot 查看提醒' },
+  ambient: { title: '关注雷达有新进展', body: '打开 Dot 查看详情' },
   heartbeat: { title: '巡检通知', body: '打开 Dot 查看巡检' },
 }
 

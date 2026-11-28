@@ -1,0 +1,34 @@
+import { z } from 'zod'
+import { idSchema, timestampMsSchema } from './entities.ts'
+
+export const ambientConnectorKindSchema = z.enum(['composio', 'mcp'])
+export const ambientGrantStatusSchema = z.enum(['invited', 'ready', 'synced', 'error', 'paused', 'revoked', 'stale'])
+export const ambientSourceGrantSchema = z.strictObject({
+  id: idSchema, connectorKind: ambientConnectorKindSchema, accountId: idSchema, label: z.string(),
+  grantedReadTools: z.array(z.string()), scopeHint: z.string(), grantGeneration: z.int().positive(),
+  intervalMs: z.int().min(900_000), enabled: z.boolean(), lastSyncAtMs: timestampMsSchema.nullable(),
+  lastStatus: ambientGrantStatusSchema, canRestrict: z.boolean(),
+})
+export const ambientEntityKindSchema = z.enum(['arxiv_paper', 'github_repo', 'public_release', 'approved_topic'])
+export const ambientQueryTemplateSchema = z.enum(['arxiv_latest', 'github_latest_release', 'arxiv_topic_latest'])
+export const watchKindSchema = z.enum(['unanswered_question', 'pending_commitment', 'pain_point_watch', 'event_prep'])
+export const watchStatusSchema = z.enum(['watching', 'notified', 'resolved', 'dismissed'])
+export const ambientApprovalStatusSchema = z.enum(['pending_approval', 'approved'])
+export const watchItemSchema = z.strictObject({
+  id: idSchema, sourceGrantId: idSchema, kind: watchKindSchema, title: z.string(),
+  entityKind: ambientEntityKindSchema, entityId: z.string(), queryTemplate: ambientQueryTemplateSchema,
+  resolvedPublicQuery: z.string(), approvalStatus: ambientApprovalStatusSchema, status: watchStatusSchema,
+  nextCheckAtMs: timestampMsSchema, lastCheckedAtMs: timestampMsSchema.nullable(), expiresAtMs: timestampMsSchema,
+})
+export const ambientResponseSchema = z.strictObject({
+  grants: z.array(ambientSourceGrantSchema), watches: z.array(watchItemSchema), activeHours: z.string(),
+})
+export const ambientGrantChangeSchema = z.strictObject({
+  grantGeneration: z.int().positive(), action: z.enum(['approve', 'enable', 'pause', 'revoke', 'restrict']),
+})
+export const watchApprovalSchema = z.strictObject({ resolvedPublicQuery: z.string().max(4096) })
+
+export type AmbientSourceGrant = z.infer<typeof ambientSourceGrantSchema>
+export type AmbientResponse = z.infer<typeof ambientResponseSchema>
+export type AmbientGrantChange = z.infer<typeof ambientGrantChangeSchema>
+export type WatchItem = z.infer<typeof watchItemSchema>

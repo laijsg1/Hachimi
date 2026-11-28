@@ -1,16 +1,17 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
-  createRoutineSchema, heartbeatPatchRequestSchema, routinePreviewRequestSchema, runNowRequestSchema, updateRoutineSchema,
+  ambientGrantChangeSchema, watchApprovalSchema, createRoutineSchema, heartbeatPatchRequestSchema, routinePreviewRequestSchema, runNowRequestSchema, updateRoutineSchema,
 } from '@hachimi/protocol'
 import type { Gateway } from '../services/gateway.ts'
 import { readJson, RequestError, sendJson } from './json.ts'
 
 export function isAutomationPath(path: string) {
-  return path === '/api/heartbeat' || path === '/api/routines' || path.startsWith('/api/routines/')
+  return path === '/api/ambient' || path.startsWith('/api/ambient/') || path === '/api/heartbeat' || path === '/api/routines' || path.startsWith('/api/routines/')
 }
 
 export async function automationRoute(request: IncomingMessage, response: ServerResponse, path: string, gateway: Gateway) {
   const { method } = request
+  if (path === '/api/ambient' || path.startsWith('/api/ambient/')) return ambientRoute(request, response, path, gateway.ambient)
   const { routines, heartbeat } = gateway
   if (path === '/api/heartbeat') {
     if (method === 'GET') return sendJson(response, 200, await heartbeat.status())
@@ -38,6 +39,26 @@ export async function automationRoute(request: IncomingMessage, response: Server
         }
       }
     }
+  }
+  throw new RequestError(404, '资源不存在')
+}
+
+async function ambientRoute(request: IncomingMessage, response: ServerResponse, path: string, ambient: Gateway['ambient']) {
+  if (request.method === 'GET' && path === '/api/ambient') return sendJson(response, 200, ambient.list())
+  const source = /^\/api\/ambient\/sources\/([a-f0-9-]+)$/u.exec(path)?.[1]
+  if (source && request.method === 'PATCH') {
+    ambient.grant(source, await readJson(request, ambientGrantChangeSchema))
+    return sendJson(response, 204)
+  }
+  const watch = /^\/api\/ambient\/watches\/([a-f0-9-]+)$/u.exec(path)?.[1]
+  if (watch && request.method === 'POST') {
+    const { resolvedPublicQuery } = await readJson(request, watchApprovalSchema)
+    ambient.watch(watch, resolvedPublicQuery)
+    return sendJson(response, 204)
+  }
+  if (watch && request.method === 'DELETE') {
+    ambient.watch(watch)
+    return sendJson(response, 204)
   }
   throw new RequestError(404, '资源不存在')
 }

@@ -9,7 +9,7 @@ import { readTaskContext } from '../src/db/primary-read.ts'
 import { saveState } from '../src/db/runtime-state.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { drainMemory } from './support/memory.ts'
-import { checkV12Reopen, expectV12Schema, removeMemoryItemsSchema } from './support/schema.ts'
+import { checkV13Reopen, expectV13Schema, removeMemoryItemsSchema } from './support/schema.ts'
 
 const options = { now: 5, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 100_000 }
 type DB = ReturnType<typeof openDatabase>
@@ -45,7 +45,7 @@ it('upgrades v9 with lossless Unicode chunks and preserves queued snapshots on b
     saveState(db, 'memory_migrated', '1')
   }
   using db = openDatabase(path)
-  expectV12Schema(db)
+  expectV13Schema(db)
   expect(db.prepare("SELECT value FROM kv_state WHERE key = 'memory_items_start_revision'").get()).toEqual({ value: '3' })
   expect(queued.memoryRevision).toBe(2)
   expect(readTaskContext(db, queued).memory).toEqual([{ category: 'response_style', factKey: 'legacy_soul_000000', content: before }])
@@ -62,7 +62,7 @@ it('upgrades v9 with lossless Unicode chunks and preserves queued snapshots on b
   expect(memoryAt(db, 4).every(({ category }) => category !== 'response_style')).toBe(true)
   expect(readTaskContext(db, atCutover).memory).toEqual(migrated)
   using reopened = openDatabase(path)
-  expectV12Schema(reopened)
+  expectV13Schema(reopened)
   expect(readMemory(reopened)).toEqual(readMemory(db))
   expect(readTaskContext(reopened, atCutover).memory).toEqual(migrated)
 }))
@@ -77,7 +77,7 @@ it('preserves all overflow chunks in the migration snapshot while enforcing the 
     for (const key of ['soul', 'user', 'memory']) insert.run(key, long)
     saveState(db, 'memory_migrated', '1')
   }
-  checkV12Reopen(path, (db) => {
+  checkV13Reopen(path, (db) => {
     const current = readMemory(db)
     expect(current.revision).toBe(2)
     expect(current.items).toHaveLength(120)

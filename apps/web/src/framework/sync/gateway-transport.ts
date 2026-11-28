@@ -39,7 +39,7 @@ export async function withRequestSignal<T>(
   }
 }
 
-type RequestOptions = { method?: string; body?: object; file?: File; signal?: AbortSignal; timeoutMs?: number }
+export type RequestOptions = { method?: string; body?: object; file?: File; signal?: AbortSignal; timeoutMs?: number }
 
 export function createGatewayTransport(serverUrl: string, bearerToken: string, signal?: AbortSignal, onUnauthorized?: () => void) {
   const origin = gatewayOrigin(serverUrl)
@@ -65,7 +65,7 @@ export function createGatewayTransport(serverUrl: string, bearerToken: string, s
       throwIfAborted(lifetime)
       if (!response.ok) {
         if (response.status === 401) onUnauthorized?.()
-        const hasErrorBody = /^(?:(?:apps|vault|agy\/auth|pairing)\/|routines(?:\/|$)|heartbeat$)/u.test(path)
+        const hasErrorBody = /^(?:(?:apps|vault|agy\/auth|pairing)\/|ambient(?:\/|$)|routines(?:\/|$)|heartbeat$)/u.test(path)
         const body: unknown = hasErrorBody ? await response.json().catch(() => undefined) : undefined
         const code = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string' ? body.error : undefined
         throw new GatewayError(response.status, code)

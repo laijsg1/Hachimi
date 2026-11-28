@@ -15,7 +15,7 @@ import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createRouterTools } from '../src/services/router-tools.ts'
 import { blocksRouterDispatch } from '../src/services/router-intent-guard.ts'
 import { drainMemory } from './support/memory.ts'
-import { checkV12Reopen, removeRouterSchema } from './support/schema.ts'
+import { checkV13Reopen, removeRouterSchema } from './support/schema.ts'
 
 function fixture(db: ReturnType<typeof openDatabase>) {
   const sessionId = initializePrimary(db, 1)
@@ -75,7 +75,7 @@ it('migrates v10 to v11 without changing memory history or pending distillation,
       removeRouterSchema(db)
       db.exec('PRAGMA user_version = 10')
     }
-    checkV12Reopen(path, (db) => {
+    checkV13Reopen(path, (db) => {
       expect(readMemory(db)).toEqual(memory)
       expect(memoryAt(db, 1)).toEqual([{ category: 'ongoing_fact', factKey: 'legacy_memory_000000', content: 'first revision' }])
       expect(db.prepare('SELECT processed FROM memory_distillation WHERE source_user_message_id = ?').get(pendingMessageId))

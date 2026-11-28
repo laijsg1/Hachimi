@@ -1,16 +1,16 @@
 import { expect } from 'vitest'
 import { openDatabase } from '../../src/db/database.ts'
 
-export function expectV12Schema(db: ReturnType<typeof openDatabase>) {
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 12 })
+export function expectV13Schema(db: ReturnType<typeof openDatabase>) {
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 13 })
   expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 }
 
-export function checkV12Reopen(path: string, check: (db: ReturnType<typeof openDatabase>) => void) {
+export function checkV13Reopen(path: string, check: (db: ReturnType<typeof openDatabase>) => void) {
   for (let open = 0; open < 2; open++) {
     using db = openDatabase(path)
-    expectV12Schema(db)
+    expectV13Schema(db)
     check(db)
   }
 }
@@ -19,7 +19,29 @@ export function removeRoutineSchema(db: ReturnType<typeof openDatabase>) {
   db.exec('DROP TRIGGER routine_run_follows_turn; DROP INDEX turns_priority_queue; DROP TABLE routine_runs; DROP TABLE routines;')
 }
 
+export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
+  db.exec(`
+    DROP TABLE ambient_notices;
+    DROP TABLE ambient_spill;
+    DROP TABLE watch_items;
+    DROP TABLE ambient_source_grants;
+    ALTER TABLE delivery_outbox RENAME TO delivery_outbox_v13;
+    CREATE TABLE delivery_outbox (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('permission','scheduled_reminder','done','heartbeat')),
+      session_id TEXT NOT NULL REFERENCES sessions(id), dedupe_key TEXT NOT NULL, payload TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sending','delivered','skipped','failed','unknown')),
+      attempts INTEGER NOT NULL DEFAULT 0, created_at_ms INTEGER NOT NULL, delivered_at_ms INTEGER,
+      next_attempt_at_ms INTEGER NOT NULL, outcome TEXT, token_receipts TEXT NOT NULL DEFAULT '{}',
+      UNIQUE(kind, dedupe_key)
+    ) STRICT;
+    INSERT INTO delivery_outbox SELECT * FROM delivery_outbox_v13;
+    DROP TABLE delivery_outbox_v13;
+    CREATE INDEX delivery_outbox_ready ON delivery_outbox(next_attempt_at_ms) WHERE status = 'pending';
+  `)
+}
+
 export function removeModelRoutingSchema(db: ReturnType<typeof openDatabase>) {
+  removeAmbientSchema(db)
   db.exec(`
     DROP TABLE model_arm_feedback;
     DROP TABLE model_arm_attempts;
