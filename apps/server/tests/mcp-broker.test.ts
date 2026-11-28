@@ -3,9 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { projectTurnV1 } from '@hachimi/protocol'
-import type { PermissionDecision } from '@hachimi/protocol'
+import { mcpToolBytes, projectTurnV1 } from '@hachimi/protocol'
+import type { McpToolDefinition, PermissionDecision } from '@hachimi/protocol'
 import { afterEach, expect, it } from 'vitest'
+import { browserTools } from '../../../tools/hachimi-ctl/tests/support/playwright-mcp.ts'
 import { getBrokerAccount } from '../src/db/broker.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { getPermission } from '../src/db/permissions.ts'
@@ -71,8 +72,8 @@ async function fixture(options: { idleMs?: number; budget?: number; hang?: boole
     ], Buffer.from(secret))
   }
   connect()
-  function mount(selected = ['read', 'write']) {
-    const mounted = broker.mount(task, [{ accountId: 'acct', grantedTools: selected }], progress, controller.signal)
+  function mount(selected = ['read', 'write'], extraServers: readonly (readonly McpToolDefinition[])[] = []) {
+    const mounted = broker.mount(task, [{ accountId: 'acct', grantedTools: selected }], progress, controller.signal, extraServers)
     const server = mounted.servers[0]
     if (!server || !('headers' in server)) throw new Error('missing HTTP server')
     const authorization = server.headers[0]!.value
@@ -265,6 +266,19 @@ it('fails the whole session with measured #1530 bytes above the cumulative budge
   expect(one.budget.bytes).toBeLessThan(105)
   expect(() => f.mount()).toThrow(expect.objectContaining({
     code: 'broker_tool_budget_exceeded', details: { limit: 105, bytes: expect.any(Number) },
+  }))
+  expect(f.upstreamCalls).toEqual([])
+})
+
+it('counts the desktop manifest in the same budget as connector grants', async () => {
+  const [navigate, snapshot] = browserTools
+  const desktopBytes = mcpToolBytes(navigate!)
+  const connectorBytes = mcpToolBytes({ name: 'read', description: 'Read', inputSchema: { type: 'object' } })
+  const limit = desktopBytes + connectorBytes
+  const f = await fixture({ budget: limit })
+  expect(f.mount(['read'], [[navigate!]]).budget).toEqual({ bytes: limit, limit })
+  expect(() => f.mount(['read'], [[navigate!, snapshot!]])).toThrow(expect.objectContaining({
+    code: 'broker_tool_budget_exceeded', details: { limit, bytes: limit + mcpToolBytes(snapshot!) },
   }))
   expect(f.upstreamCalls).toEqual([])
 })

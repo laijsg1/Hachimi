@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { readTransaction, transaction } from './database.ts'
+import { readFrozenContext } from './primary-read.ts'
 import { openingText } from './opening-text.ts'
 import { appendOpening, findTask, readTurnInput, terminalTask } from './primary-tasks.ts'
 import { cancelTaskInTransaction } from './task-cancellation.ts'
@@ -56,11 +57,11 @@ function failDecision(db: DatabaseSync, task: TurnV2, now: number) {
     .run(now, task.id)
 }
 
-export function forbidRouterDispatch(db: DatabaseSync, task: TurnV2, now: number) {
+export function setRouterDispatch(db: DatabaseSync, task: TurnV2, allowed: boolean, now: number) {
   return transaction(db, () => {
     if (!liveRouter(db, task)) return
-    db.prepare("UPDATE router_decisions SET allow_fallback_dispatch = 0, updated_at_ms = ? WHERE router_turn_id = ? AND phase = 'pending'")
-      .run(now, task.id)
+    db.prepare("UPDATE router_decisions SET allow_fallback_dispatch = ?, updated_at_ms = ? WHERE router_turn_id = ? AND origin_user_message_id = ? AND phase = 'pending'")
+      .run(Number(allowed), now, task.id, task.userMessageId)
   })
 }
 
@@ -115,6 +116,10 @@ function commitMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now:
     return { result, worker, receipt }
   }
   if ((mutation.action === 'steer_worker') !== Boolean(mutation.instruction?.trim())) return
+  const target = findTask(db, mutation.turnId)
+  if (!target || target.runEpoch !== live.runEpoch || !['queued', 'running'].includes(target.executionStatus)) return
+  const reference = readFrozenContext(db, live.id).replyTo?.activeWorker
+  if (reference && (reference.id !== mutation.turnId || reference.generation !== mutation.generation)) return
   const cancellation = cancelTaskInTransaction(db, live.sessionId, mutation.turnId, mutation.generation, now,
     { instruction: mutation.instruction, workerOnly: true })
   if (!cancellation) return

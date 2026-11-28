@@ -34,6 +34,7 @@ export async function dispatchWorkbench(grant: BrokerGrant, { tools }: Workbench
     if (decision.outcome !== 'selected' || decision.optionId !== 'allow_once') throw new BrokerError(403, 'broker_approval_denied')
   }
   if (!valid(grant)) throw new BrokerError(401, 'broker_grant_invalid')
+  if (!tool.definition.annotations.readOnlyHint) grant.onExternalCall()
   try {
     const value = await run()
     return { content: [{ type: 'text', text: JSON.stringify(value ?? { ok: true }) }] }

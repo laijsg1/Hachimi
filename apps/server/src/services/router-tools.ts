@@ -4,14 +4,12 @@ import type { TurnV2 } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { readTransaction } from '../db/database.ts'
 import { listTasks } from '../db/primary-tasks.ts'
-import { readRouterIntentInput } from '../db/router-intent-input.ts'
 import {
-  clarification, clarifyRouterDecision, commitRouterMutation, forbidRouterDispatch, liveRouter, replayRouterMutation,
+  clarification, clarifyRouterDecision, commitRouterMutation, setRouterDispatch, liveRouter, replayRouterMutation,
 } from '../db/router-decisions.ts'
 import { recallFields } from './broker-recall.ts'
 import type { McpBroker } from './mcp-broker.ts'
-import { verifyRouterIntent } from './router-intent-guard.ts'
-import type { RouterIntentVerifier } from './router-intent-guard.ts'
+import type { RouterControl } from './router-intent-guard.ts'
 
 const dispatchInput = z.strictObject({
   dispatchKey: z.string().min(1).max(160), title: z.string().min(1).max(160).refine((value) => Boolean(value.trim())),
@@ -40,7 +38,7 @@ export type RouterTool = (call: unknown) => Promise<unknown> | unknown
 export function createRouterTools(db: ReturnType<typeof openDatabase>, task: TurnV2, options: {
   maxSettledOrder: number
   recall?: McpBroker['readRecall']
-  verifier?: RouterIntentVerifier
+  control?: RouterControl
   signal: AbortSignal
   opening: () => string
   onMutation: (result: MutationEffects) => void
@@ -55,7 +53,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
   }
 
   function read(name: 'list_workers' | 'recall_context', args: unknown) {
-    forbidRouterDispatch(db, task, Date.now())
+    setRouterDispatch(db, task, false, Date.now())
     return readTransaction(db, () => {
       if (!live()) return { error: '任务已取消或代次已更新' }
       if (name === 'recall_context') {
@@ -81,7 +79,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
     const parsed = callSchema.safeParse(call)
     if (!parsed.success) {
       if (call && typeof call === 'object' && 'name' in call && (call.name === 'stop_worker' || call.name === 'steer_worker')) {
-        forbidRouterDispatch(db, task, Date.now())
+        setRouterDispatch(db, task, false, Date.now())
         return clarify()
       }
       return { error: '工具调用无效' }
@@ -96,7 +94,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
       if (result.worker) options.onMutation(result)
       return result.result
     }
-    forbidRouterDispatch(db, task, Date.now())
+    setRouterDispatch(db, task, false, Date.now())
     const target = routerToolSchemas[name].safeParse(args)
     if (!target.success) return clarify()
     const { expectedTurnId, expectedGeneration } = target.data
@@ -104,11 +102,10 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
     const mutation = { action: name, callId, turnId: expectedTurnId, generation: expectedGeneration, instruction }
     const replay = replayRouterMutation(db, task, mutation)
     if (replay) return replay.result
-    const source = readRouterIntentInput(db, task)
-    const verified = source && await verifyRouterIntent(source, {
-      intent: name === 'stop_worker' ? 'stop' : 'steer', targetTurnId: expectedTurnId, expectedGeneration, instruction,
-    }, signal, options.verifier)
-    if (!verified || !live()) return clarify()
+    const { control } = options
+    if (!control || control.intent !== (name === 'stop_worker' ? 'stop' : 'steer')
+      || control.turnId !== expectedTurnId || control.generation !== expectedGeneration
+      || control.instruction !== instruction) return clarify()
     const result = commitRouterMutation(db, task, mutation, Date.now())
     if (!result) return clarify()
     if (result.cancellation) options.onMutation(result)

@@ -8,6 +8,8 @@ import { findReplyTarget, replyImages } from './message-references.ts'
 import { recordReferencedCorrection } from './model-arm-stats.ts'
 import { openingText } from './opening-text.ts'
 import { appendOpening, findTask, insertTask, storeTurnInput, terminalTask } from './primary-tasks.ts'
+import { hasActiveIntentWorkers } from './router-intent-input.ts'
+import { readFrozenContext } from './primary-read.ts'
 import { insertRouterDecision } from './router-decisions.ts'
 import { dispatchInTransaction } from './worker-dispatches.ts'
 import { timelineMessageFrom } from './rows.ts'
@@ -20,7 +22,7 @@ export function attachmentLink({ id, name, mediaType, url }: UploadedAttachment)
 
 export function admitPrimaryMessage(db: DatabaseSync, sessionId: string, request: PrimaryMessageRequest, options: {
   now: number; runEpoch: string; deterministic: boolean; desktop: boolean; maxPromptBytes: number
-  authorize?: (originUserText: string) => { allowWorkbenchTools: boolean; allowDesktop: boolean; allowFallback: boolean }
+  desktopEnabled?: boolean; controlCommand?: boolean; verifyIntent?: boolean
 }) {
   const { now, runEpoch, deterministic } = options
   const { localId, text = '', attachmentIds = [], replyToMessageId } = request
@@ -68,13 +70,13 @@ export function admitPrimaryMessage(db: DatabaseSync, sessionId: string, request
     recordReferencedCorrection(db, sessionId, replyToMessageId, text, watermark, now)
     enqueueMemoryDistillation(db, messageId)
     bindAttachments(db, attachmentIds, sessionId, messageId, turnId, now)
-    const { allowWorkbenchTools, allowDesktop, allowFallback } = options.authorize?.(text)
-      ?? { allowWorkbenchTools: false, allowDesktop: options.desktop, allowFallback: true }
     storeTurnInput(db, parent, {
-      instruction: text, attachmentIds, desktop: options.desktop, allowDesktop, allowWorkbenchTools, replyToMessageId,
+      instruction: text, attachmentIds, desktop: options.desktop, allowDesktop: options.desktopEnabled ?? options.desktop, replyToMessageId,
     })
-    if (!deterministic && text.trim()) {
-      insertRouterDecision(db, parent, allowFallback, now)
+    const needsIntent = options.controlCommand || Boolean(options.verifyIntent && text.trim() && (
+      hasActiveIntentWorkers(db, sessionId) || readFrozenContext(db, parent.id).replyTo?.activeWorker))
+    if (needsIntent || (!deterministic && text.trim())) {
+      insertRouterDecision(db, parent, !needsIntent, now)
       return { result: 'created', message, turn: parent } as const
     }
 

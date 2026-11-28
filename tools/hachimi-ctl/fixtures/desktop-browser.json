@@ -26,6 +26,7 @@
         },
         { "type": "mcp_call", "server": "hachimi", "name": "browser_navigate", "arguments": { "url": "http://example.test/form" }, "expect": "已打开测试网页" },
         { "type": "mcp_call", "server": "hachimi", "name": "browser_snapshot", "expect": "button 提交 [ref=e3]" },
+        { "type": "mcp_call", "server": "hachimi", "name": "browser_type", "arguments": { "target": "e2", "text": "测试内容" }, "expect": "已填写测试内容" },
         { "type": "gate", "name": "desktop-browser-continue" },
         {
           "type": "permission",

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { McpToolDefinition } from '@hachimi/protocol'
 import { mcpToolBytes } from '@hachimi/protocol'
 import { z } from 'zod'
 import { BrokerError } from './broker-http.ts'
@@ -27,8 +28,8 @@ export function toolDefinition({ name, description, inputSchema }: RegisteredToo
   return { name, description, inputSchema }
 }
 
-export function enforceToolBudget(tools: RegisteredTool[], limit: number) {
-  const bytes = tools.reduce((total, tool) => total + mcpToolBytes(toolDefinition(tool)), 0)
+export function enforceToolBudget(tools: readonly McpToolDefinition[], limit: number) {
+  const bytes = tools.reduce((total, tool) => total + mcpToolBytes(tool), 0)
   if (bytes > limit) throw new BrokerError(422, 'broker_tool_budget_exceeded', { bytes, limit })
   return { bytes, limit }
 }

@@ -27,6 +27,8 @@ const steps = z.array(z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('report'), name: z.string().regex(/^[\p{L}\p{N}_-]+\.(?:md|json|txt)$/iu), content: z.string(), label: z.string().min(1).default('报告') }),
   z.strictObject({ type: z.literal('router_tool'), name: z.string(), callId: z.string(), input: z.unknown() }),
   z.strictObject({ type: z.literal('intent_tool'), callId: z.string() }),
+  z.strictObject({ type: z.literal('coord_call'), name: z.string(), callId: z.string(), input: z.record(z.string(), z.unknown()) }),
+  z.strictObject({ type: z.literal('intent_reply'), intent: z.enum(['none', 'stop', 'steer', 'ambiguous']), target: z.string().optional(), instruction: z.string().optional() }),
   z.strictObject({ type: z.literal('antigravity_amp_glitch'), text: z.string() }),
   z.strictObject({
     type: z.literal('assert_blocks'), image: z.number().int().nonnegative(), embeddedText: z.number().int().nonnegative(),
@@ -37,11 +39,13 @@ const steps = z.array(z.discriminatedUnion('type', [
 const stopReason = z.enum(['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled']).default('end_turn')
 const execution = z.strictObject({ steps, stopReason, stuckCancel: z.boolean().default(false) })
 export const scenarioSchema = execution.extend({
-  variants: z.array(execution.extend({ startsWith: z.string().optional(), model: z.string().optional(), channel: z.enum(['router', 'worker']).optional() })).default([]),
+  variants: z.array(execution.extend({ startsWith: z.string().optional(), model: z.string().optional(), channel: z.enum(['router', 'worker', 'intent']).optional() })).default([]),
   modeConfirmation: z.boolean().default(true),
   sessionMode: z.enum(['default', 'accept-edits', 'plan', 'unconfirmed']).default('default'),
   configGates: z.array(z.string().regex(/^[a-z0-9_-]+$/iu)).default([]),
   acceptConfigOption: z.boolean().default(true),
+  routerModelMenu: z.array(z.string()).optional(),
+  routerNeonMedium: z.boolean().default(true),
   usage: z.boolean().default(false),
 })
 

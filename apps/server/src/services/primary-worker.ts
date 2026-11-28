@@ -16,8 +16,7 @@ import { modelRoutingContext } from './model-routing-context.ts'
 import { createWorkerModelRouting } from './worker-model-routing.ts'
 import { routinePermissionLifetime } from './background-approval.ts'
 import type { AttachmentStore } from './attachments.ts'
-import { BrokerError } from './broker-http.ts'
-import { browserTool } from './broker-desktop.ts'
+import { desktopManifest, mountWorkerTools } from './worker-tools.ts'
 import type { DesktopLease } from './desktop-lease.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { GatewayEvents } from './gateway-events.ts'
@@ -60,15 +59,6 @@ type WorkerState = {
 const writeKinds = new Set<ToolKind>(['execute', 'edit', 'delete', 'move', 'other'])
 const maxResultBytes = 1024 * 1024
 
-function qualifiedTool(name: string) {
-  return /^(?:mcp_)?(hachimi(?:_[1-9]\d*)?)(?:_[a-f0-9]{8})?[_./:]([a-z0-9_]+)$/u.exec(name)
-}
-
-function desktopTool(name: string, server: string) {
-  const qualified = qualifiedTool(name)
-  return qualified ? qualified[1] === server && browserTool.test(qualified[2] ?? '') : browserTool.test(name)
-}
-
 export function createPrimaryWorker(ctx: WorkerContext) {
   const { db, workspace, attachments, desktop } = ctx
 
@@ -76,15 +66,16 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const input = readTurnInput(db, task.id)
     const reportScope = attemptNo === 1 ? task.id : randomUUID()
     const directory = join(workspace, 'reports', reportScope)
-    const desktopBridge = task.source === 'worker' && input.allowDesktop && ctx.desktopAutomationEnabled ? ctx.desktopBridge : undefined
-    const browserEnabled = Boolean(desktopBridge && desktop && ctx.broker)
-    const executor = (input.allowDesktop && (input.desktop || (browserEnabled && !ctx.scopedReports))) ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
+    const desktopBridge = task.source === 'worker' && ctx.desktopAutomationEnabled ? ctx.desktopBridge : undefined
+    const browser = desktopBridge && desktop && ctx.broker
+      ? await desktopManifest(desktopBridge, desktop, signal, input.desktop) : undefined
+    const executor = input.desktop || (browser && !ctx.scopedReports) ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
     const cwd = executor === ctx.desktopExecutor && !ctx.fake ? workspace : directory
-    const managementAllowed = task.source === 'worker' && !ctx.workerBrokerAccess && input.allowWorkbenchTools
-    const requestedAccess = ctx.workerBrokerAccess?.(task) ?? ctx.broker?.connectorAccess()
-    const isolatedTools = ctx.scopedReports || browserEnabled || managementAllowed || Boolean(requestedAccess?.length)
-    const recallEnabled = isolatedTools && (ctx.broker?.recallEnabled(task) ?? false)
-    const blocks = await workerPrompt(db, workspace, attachments, task, input, cwd === directory ? reportScope : undefined, managementAllowed, browserEnabled, recallEnabled)
+    const requestedAccess = ctx.workerBrokerAccess?.(task) ?? ctx.broker?.connectorAccess() ?? []
+    const workbench = ctx.broker?.workbenchDefinitions(task) ?? []
+    const isolatedTools = ctx.scopedReports || browser || workbench.length || requestedAccess.length
+    const recallEnabled = Boolean(isolatedTools && ctx.broker?.recallEnabled(task))
+    const blocks = await workerPrompt(db, workspace, attachments, task, input, cwd === directory ? reportScope : undefined, Boolean(workbench.length), Boolean(browser), recallEnabled)
     if (ctx.fake && (!ctx.scopedReports || executor !== ctx.executor)) await mkdir(directory, { recursive: true, mode: 0o750 })
     signal.throwIfAborted()
     const collapser = new EventCollapser()
@@ -96,9 +87,10 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     let resultBytes = 0
     let lastActivity = 0
     const reportedOperations = new Set<string>()
+    let externalCall = false
     const context = modelRoutingContext(input.routing, {
       instruction: input.instruction, multimodal: input.attachmentIds.length > 0 || blocks.some(({ type }) => type === 'image'),
-      desktop: input.desktop, browserEnabled,
+      desktop: input.desktop, browserEnabled: false,
     })
     const routing = createWorkerModelRouting(db, ctx.modelRouter, task, input.routing, context, attemptNo, previous)
     const permissionLifetimeMs = task.source === 'routine'
@@ -143,32 +135,15 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       ctx.timeline ?? ((message) => ctx.events.persistent({ type: 'message.created', message })), ctx.progressIntervalMs)
 
     async function work() {
-      let mount: ReturnType<McpBroker['mount']> | undefined
-      let management: ReturnType<McpBroker['mountWorkbench']>
-      let browser: ReturnType<McpBroker['mountDesktop']> | undefined
-      let recall: ReturnType<McpBroker['mountRecall']>
-      function revoke() {
-        recall?.revoke()
-        management?.revoke()
-        mount?.revoke()
-        return browser?.revoke()
-      }
+      let tools: ReturnType<typeof mountWorkerTools> | undefined
       try {
-        if ((requestedAccess?.length ?? 0) + Number(managementAllowed) + Number(browserEnabled) + Number(recallEnabled) > 32) {
-          throw new BrokerError(400, 'broker_invalid_accounts')
-        }
-        if (requestedAccess?.length) mount = ctx.broker?.mount(task, requestedAccess, progress, signal)
-        const connectorServers = mount?.servers ?? []
-        if (desktopBridge && desktop) {
-          browser = ctx.broker?.mountDesktop(task, desktopBridge, desktop, progress, signal, connectorServers.length)
-        }
-        const mcpServers = [...connectorServers, ...(browser ? [browser.server] : [])]
-        if (managementAllowed) management = ctx.broker?.mountWorkbench(task, progress, signal, mcpServers.length)
-        if (management) mcpServers.push(management.server)
-        if (recallEnabled) recall = ctx.broker?.mountRecall(task, progress, signal, mcpServers.length)
-        if (recall) mcpServers.push(recall.server)
+        tools = ctx.broker && mountWorkerTools(ctx.broker, task, progress, signal, {
+          connectors: requestedAccess, desktop: browser, workbench, recall: recallEnabled,
+          onExternalCall() { externalCall = true },
+        })
         return await executor.execute({
-          mcpServers, onDisconnected() { void revoke() },
+          mcpServers: tools?.servers, onDisconnected() { void tools?.revoke() },
+          freshProcess: Boolean(browser || requestedAccess.length),
           sessionId: task.sessionId, text: input.instruction, blocks, signal, isolated: true, cwd,
           async routeModel(session) {
             ctx.seedMenus?.(session.providerVersion, session.initial)
@@ -214,14 +189,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             const { toolCallId, name, title } = request.toolCall
             const identity = collapser.toolIdentity(request.sessionId, toolCallId)
             const tool = name ?? identity?.name ?? title ?? identity?.title
-            const qualified = tool && qualifiedTool(tool)
-            const brokerGoverned = Boolean(qualified && (
-              (recall && qualified[1] === recall.server.name && qualified[2] === 'recall_context')
-              || (management && qualified[1] === management.server.name)
-              || connectorServers.some((server, index) => server.name === qualified[1]
-                && Boolean(requestedAccess?.[index]?.grantedTools.includes(qualified[2] ?? '')))
-            ))
-            if ((browser && tool && desktopTool(tool, browser.server.name)) || brokerGoverned) {
+            if (tool && tools?.governs(tool)) {
               const allow = request.options.find(({ kind }) => kind === 'allow_once')
               if (allow?.optionId && request.options.filter(({ optionId }) => optionId === allow.optionId).length === 1) {
                 return Promise.resolve({ outcome: 'selected', optionId: allow.optionId })
@@ -242,7 +210,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         })
       } finally {
         timeline.stop()
-        await revoke()
+        await tools?.revoke()
       }
     }
 
@@ -252,7 +220,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), readRootOpening(db, task)), reportScope) : undefined
       const { limited, failureReason, execution } = routing.result()
       return { status, reply, failureReason, retryArm: limited && status === 'failed' && input.routing.routingMode === 'auto'
-        && !browserEnabled && !managementAllowed && !requestedAccess?.length && state.drained ? execution : undefined }
+        && !externalCall && state.drained ? execution : undefined }
     } finally {
       clearTimeout(previewTimer)
       progress.stop()

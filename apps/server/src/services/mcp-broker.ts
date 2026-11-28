@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { McpServer } from '@agentclientprotocol/sdk'
 import { projectTurnV1 } from '@hachimi/protocol'
-import type { TurnV2 } from '@hachimi/protocol'
+import type { McpToolDefinition, TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
 import {
   brokerTurnIsLive, consumeBrokerApproval, createBrokerApproval, disconnectBrokerAccount, getBrokerAccount, hasBrokerApproval,
@@ -19,9 +19,8 @@ import { routinePermissionLifetime } from './background-approval.ts'
 import { createBrokerGrants } from './broker-grants.ts'
 import { dispatchDesktop, mountDesktop } from './broker-desktop.ts'
 import { DesktopMcpRpcError } from './desktop-mcp-bridge.ts'
-import type { DesktopLease } from './desktop-lease.ts'
-import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
-import { brokerServerName, dispatchRecall, mountRecall, readRecall, recallEnabled } from './broker-recall.ts'
+import type { DesktopMount } from './broker-desktop.ts'
+import { brokerServerName, dispatchRecall, mountRecall, readRecall, recallDefinition, recallEnabled } from './broker-recall.ts'
 import type { RecallBoundary } from '../db/context-recall.ts'
 import type { BrokerGrant } from './broker-grants.ts'
 import { dispatchWorkbench } from './broker-workbench.ts'
@@ -30,7 +29,7 @@ import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import { brokerToolSchema, canonicalJson, defaultBrokerToolBudget, enforceToolBudget, freezeCall, hash, projectResult, toolDefinition } from './broker-tools.ts'
 import type { BrokerTool, RegisteredTool } from './broker-tools.ts'
-import { projectDottedFields, projectFields } from './broker-projection.ts'
+import { projectDottedFields, projectJson } from './broker-projection.ts'
 import { withRedactor } from './connector-redaction.ts'
 import type { ConnectorRuntime } from './connector-runtime.ts'
 import type { GatewayEvents } from './gateway-events.ts'
@@ -161,6 +160,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
           dispatched = true
           events.persistent({ type: 'receipt.updated', receipt })
         }
+        if (isToolCall) grant.onExternalCall()
         return headers
       } catch (error) {
         blocked = error instanceof BrokerError ? error
@@ -169,7 +169,6 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       }
     }
     try {
-      const fields = connector?.tools.find(({ name }) => name === tool.name)?.outputFields
       const execution: { ok: boolean; data?: unknown } = prepared ? await prepared.execute(signal, beforeSend)
         : connector?.execute ? await connector.execute(tool.name, parameters, signal, beforeSend) : {
           ok: await runLegacy(account.endpoint, tool, toolCallId, parameters, call.canonical, signal, beforeSend),
@@ -183,8 +182,10 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       mustBeLive(grant)
       if (!execution.ok || !connector) return result(outcome)
       const projected = withRedactor(vault, (redact) => prepared ? projectDottedFields(prepared.outputFields, execution.data, redact)
-        : projectFields(fields ?? {}, execution.data, redact))
-      return { content: [{ type: 'text', text: JSON.stringify(projected) }], structuredContent: projected, isError: false }
+        : projectJson(execution.data, redact))
+      const text = JSON.stringify(projected)
+      const structuredContent = projected && typeof projected === 'object' && !Array.isArray(projected) ? projected : undefined
+      return { content: [{ type: 'text', text }], structuredContent, isError: false }
     } catch {
       if (dispatched) return result('interrupted_unknown')
       if (blocked) throw blocked
@@ -258,16 +259,20 @@ export async function createMcpBroker(ctx: BrokerOptions) {
   return {
     url: listener.url,
     setWorkbenchTools(tools: WorkbenchTools) { workbenchTools = tools },
-    mountWorkbench(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number) {
+    workbenchDefinitions(task: TurnV2) {
+      return task.source === 'worker' && workbenchTools ? [...workbenchTools.values()].map(({ definition }) => definition) : []
+    },
+    mountWorkbench(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number, onExternalCall: () => void) {
       if (!workbenchTools || task.source !== 'worker') return
       const grant = grants.issue({
         turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, tools: workbenchTools,
-      }, task, progress, signal)
+      }, task, progress, signal, onExternalCall)
       const server = { type: 'http', name: brokerServerName(index), url: listener.url,
         headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
       } satisfies McpServer
       return { server, revoke: grant.revoke }
     },
+    recallDefinition,
     recallEnabled(task: TurnV2) { return recallEnabled(db, task) },
     mountRecall(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number) {
       return mountRecall(db, grants, listener.url, task, progress, signal, index)
@@ -314,8 +319,12 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       catalog.delete(id)
       connectors.delete(id)
     },
-    mount(task: TurnV2, requested: WorkerBrokerAccess, progress: TurnProgress, parent: AbortSignal) {
-      if (requested.length > 32 || new Set(requested.map(({ accountId }) => accountId)).size !== requested.length) {
+    mount(task: TurnV2, requested: WorkerBrokerAccess, progress: TurnProgress, parent: AbortSignal, extraServers: readonly (readonly McpToolDefinition[])[] = [],
+      onExternalCall?: () => void) {
+      if (requested.length + extraServers.length > 32) {
+        throw new BrokerError(422, 'broker_tool_budget_exceeded', { servers: requested.length + extraServers.length, serverLimit: 32 })
+      }
+      if (new Set(requested.map(({ accountId }) => accountId)).size !== requested.length) {
         throw new BrokerError(400, 'broker_invalid_accounts')
       }
       if (requested.length) requireVault()
@@ -328,7 +337,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
         }
         return { account, grantedTools, tools: grantedTools.map((name) => tools.get(name)!) }
       })
-      const budget = enforceToolBudget(accounts.flatMap(({ tools }) => tools), toolBudget)
+      const budget = enforceToolBudget([...accounts.flatMap(({ tools }) => tools.map(toolDefinition)), ...extraServers.flat()], toolBudget)
       const lifetime = new AbortController()
       const signal = AbortSignal.any([parent, lifetime.signal])
       const servers: McpServer[] = []
@@ -337,7 +346,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
           const { token } = grants.issue({
             runEpoch: task.runEpoch, turnId: task.id, executionGeneration: task.generation, connectionId: account.connection_id,
             connectedAccountId: account.id, credentialVersion: account.credential_version, grantedTools,
-          }, task, progress, signal)
+          }, task, progress, signal, onExternalCall)
           servers.push({ type: 'http', name: brokerServerName(index), url: listener.url,
             headers: [{ name: 'Authorization', value: 'Bearer ' + token }] })
         }
@@ -347,8 +356,8 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       }
       return { servers, budget, revoke: () => lifetime.abort() }
     },
-    mountDesktop(task: TurnV2, bridge: DesktopMcpBridge, desktop: DesktopLease, progress: TurnProgress, parent: AbortSignal, existingCount = 0) {
-      return mountDesktop(grants, listener.url, task, bridge, desktop, progress, parent, existingCount)
+    mountDesktop(task: TurnV2, desktop: DesktopMount, progress: TurnProgress, parent: AbortSignal, existingCount: number, onExternalCall?: () => void) {
+      return mountDesktop(grants, listener.url, task, desktop, progress, parent, existingCount, onExternalCall)
     },
     vaultStatus() { return { ...vault.status(), epoch: vaultState(db).epoch } },
     rotateVault() { return vault.rotate() },

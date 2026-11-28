@@ -74,7 +74,7 @@ it('enforces the desktop lease while the real broker drives an isolated RFB scre
     expect((await post({ localId: 'sibling', text: '普通请求', desktop: true })).status).toBe(409)
     await expect.poll(async () => (await fixture.workerFor(sibling.turn.id)).executionStatus, options).toBe('completed')
     expect((await fixture.bootstrap()).tailMessages.map(({ text }) => text).join('')).toContain('普通任务完成')
-    expect(mcp.calls().map(({ name }) => name)).toEqual(['browser_navigate', 'browser_snapshot'])
+    expect(mcp.calls().map(({ name }) => name)).toEqual(['browser_navigate', 'browser_snapshot', 'browser_type'])
 
     ws.send(Buffer.from([3, 1, ...refresh.subarray(2)]))
     await fixture.release('desktop-browser-continue')
@@ -83,9 +83,10 @@ it('enforces the desktop lease while the real broker drives an isolated RFB scre
     expect(mcp.calls()).toEqual([
       { name: 'browser_navigate', arguments: { url: 'http://example.test/form' } },
       { name: 'browser_snapshot', arguments: {} },
+      { name: 'browser_type', arguments: { target: 'e2', text: '测试内容' } },
       { name: 'browser_click', arguments: { target: 'e3' } },
     ])
-    expect(mcp.requests.filter(({ method }) => method === 'initialize')).toHaveLength(2)
+    expect(mcp.requests.filter(({ method }) => method === 'initialize')).toHaveLength(4)
     expect(mcp.requests.at(-1)?.method).toBe('DELETE')
     expect(screen.connections[0]?.inputs).toEqual([])
     expect((await fixture.bootstrap()).pendingPermissions).toEqual([])

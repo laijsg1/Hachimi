@@ -104,7 +104,7 @@ it.each(['direct', 'unix socket'] as const)('runs two %s desktop turns from the 
     expect(new Set([before?.pid, first?.pid, second?.pid]).size).toBe(3)
     expect(upstream.calls().map(({ name }) => name)).toEqual(['browser_navigate', 'browser_navigate'])
     expect(upstream.requests.filter(({ method }) => method === 'DELETE').map(({ session }) => session))
-      .toEqual(['desktop-session-1', 'desktop-session-2'])
+      .toEqual(['desktop-session-1', 'desktop-session-2', 'desktop-session-3', 'desktop-session-4'])
     const replies = gateway.workbench.bootstrap(20, 10).tailMessages.filter(({ text }) => text.startsWith('已打开测试网页'))
     expect(replies).toMatchObject([
       { text: '已打开测试网页 可选报告', attachments: [] },
@@ -113,8 +113,8 @@ it.each(['direct', 'unix socket'] as const)('runs two %s desktop turns from the 
     expect((await gateway.workbench.attachments.read(replies[1]!.attachments![0]!.id))?.bytes.toString()).toBe('Browser report')
     const servers = (await agy.requests()).filter(({ method }) => method === 'session/new')
       .flatMap(({ params }) => params?.mcpServers ?? [])
-    expect(servers.map(({ name }) => name)).toEqual(['hachimi', 'hachimi_1', 'hachimi', 'hachimi_1'])
-    expect(new Set(servers.map(({ headers }) => headers[0]?.value)).size).toBe(4)
+    expect(servers.map(({ name }) => name)).toEqual(['hachimi', 'hachimi_1', 'hachimi_2', 'hachimi', 'hachimi_1', 'hachimi_2'])
+    expect(new Set(servers.map(({ headers }) => headers[0]?.value)).size).toBe(6)
     for (const { url, headers } of servers) {
       const result = await fetch(url, { method: 'POST', headers: Object.fromEntries(headers.map(({ name, value }) => [name, value])) })
       expect(result.status).toBe(401)

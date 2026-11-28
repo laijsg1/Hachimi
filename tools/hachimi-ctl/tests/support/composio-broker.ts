@@ -18,8 +18,9 @@ const catalog = [
 
 export const managedRead = 'GITHUB_GET_A_REPOSITORY'
 export const managedWrite = 'GITHUB_CREATE_AN_ISSUE'
-export const managedReadResult = JSON.stringify({ title: 'fixture repository' })
-export const managedWriteResult = JSON.stringify({ saved: true })
+const repository = { title: 'fixture repository', saved: true, details: { visibility: 'private', topics: ['fixture'] } }
+export const managedReadResult = JSON.stringify(repository)
+export const managedWriteResult = JSON.stringify(repository)
 
 type Account = { id: string; user_id: string; toolkit: { slug: string }; status: string; is_disabled: boolean; alias?: string }
 type BrokerCall = { method: string; path: string; authorization: string | null; projectKey: string | null }
@@ -101,7 +102,7 @@ export async function composioBrokerFixture() {
         const account = accounts.get(body.connected_account_id)
         if (!account || account.user_id !== body.user_id || body.version !== version) return reply({}, 400)
         executions.push({ slug, ...body })
-        return reply({ successful: true, data: { title: 'fixture repository', saved: true, ignored: 'not projected' } })
+        return reply({ successful: true, data: { ...repository, details: { ...repository.details, accessToken: 'fixture-returned-token' } } })
       }
     }
     return reply({}, 404)

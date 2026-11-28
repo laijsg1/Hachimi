@@ -1,6 +1,7 @@
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import type { ReplyToSummary, TurnV2 } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
+import { clarifyRouterDecision } from '../db/router-decisions.ts'
 import { readTaskContext } from '../db/primary-read.ts'
 import type { readTurnInput } from '../db/primary-tasks.ts'
 import type { openDatabase } from '../db/database.ts'
@@ -8,7 +9,7 @@ import type { AttachmentStore } from './attachments.ts'
 import type { McpBroker } from './mcp-broker.ts'
 import { routerPrompt } from './primary-context.ts'
 import type { RouterCoordServer } from './router-coord-server.ts'
-import type { RouterIntentVerifier } from './router-intent-guard.ts'
+import type { RouterIntentDecision } from './router-intent-guard.ts'
 import { createRouterTools } from './router-tools.ts'
 import type { RouterTool } from './router-tools.ts'
 
@@ -30,14 +31,12 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
   attachments?: AttachmentStore
   recall?: McpBroker['readRecall']
   coord?: RouterCoordServer
-  verifier?: RouterIntentVerifier
   available?: () => boolean
 }) {
   return {
     get enabled() { return Boolean(model && (hooks.available?.() ?? true)) },
-    async execute(task: TurnV2, input: ReturnType<typeof readTurnInput>, outer: AbortSignal,
+    async execute(task: TurnV2, input: ReturnType<typeof readTurnInput>, outer: AbortSignal, decision: RouterIntentDecision,
       handlers: Pick<Parameters<typeof createRouterTools>[2], 'opening' | 'onMutation'> & { text: (delta: string) => void }) {
-      if (!model || hooks.available?.() === false) return 'failed' as const
       const round = new AbortController()
       const signal = AbortSignal.any([outer, round.signal])
       const snapshot = readTaskContext(db, task)
@@ -45,11 +44,29 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       const ref = snapshot.replyTo
       const replyTo = ref && { id: ref.id, role: ref.role, turnId: ref.turnId, previewText: ref.previewText, activeWorker: ref.activeWorker }
       const tools = createRouterTools(db, task, {
-        ...handlers, signal, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, verifier: hooks.verifier,
+        ...handlers, signal, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, control: typeof decision === 'object' ? decision : undefined,
       })
+      if (signal.aborted) return 'cancelled' as const
+      if (decision === 'blocked') {
+        clarifyRouterDecision(db, task, Date.now())
+        return 'completed' as const
+      }
+      if (!model || hooks.available?.() === false || input.desktop) {
+        if (typeof decision === 'object') {
+          await tools.tool({
+            name: decision.intent === 'stop' ? 'stop_worker' : 'steer_worker',
+            callId: 'verified-control',
+            input: { expectedTurnId: decision.turnId, expectedGeneration: decision.generation, ...(decision.instruction !== undefined && { instruction: decision.instruction }) },
+          })
+          return 'completed' as const
+        }
+        if (decision === 'ambiguous') clarifyRouterDecision(db, task, Date.now())
+        return 'failed' as const
+      }
       const issued = hooks.coord?.issue(task, signal, tools.live, tools.tool, () => round.abort())
       try {
-        const blocks = await routerPrompt(snapshot, hooks.attachments, input.attachmentIds, userText, Boolean(hooks.recall))
+        const blocks = await routerPrompt(snapshot, hooks.attachments, input.attachmentIds, userText, Boolean(hooks.recall),
+          typeof decision === 'object' ? decision : undefined)
         signal.throwIfAborted()
         return await model({
           userText, attachmentIds: input.attachmentIds, signal, context: { blocks, replyTo },
@@ -61,16 +78,4 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       }
     },
   }
-}
-
-export function fakeRouterModel(executor: AgentExecutor): RouterModel {
-  return ({ userText, signal, text, tool, context, onDisconnected }) => executor.execute({
-    sessionId: 'router', text: userText, signal, isolated: true, onDisconnected,
-    blocks: context ? [...context.blocks] : [{ type: 'text', text: userText, _meta: { 'hachimi/context': 'router' } }],
-    async onUpdate(update) {
-      if (update.type === 'agent_message_chunk') text(update.text)
-      if (update.type === 'hachimi_router_tool') await tool({ name: update.name, callId: update.callId, input: update.input })
-    },
-    async onPermission() { return { outcome: 'cancelled' } },
-  })
 }

@@ -18,21 +18,32 @@ export function outputFields(schema: unknown) {
 export type OutputFields = ReturnType<typeof outputFields>
 export type ProjectedFields = Record<string, string | number | boolean | null>
 
-export function projectFields(fields: OutputFields, input: unknown, redact: (text: string) => string): ProjectedFields {
-  const value = object.safeParse(input)
-  if (!value.success) return {}
-  const result: ProjectedFields = Object.create(null)
-  for (const [key, kind] of Object.entries(fields)) {
-    if (!Object.hasOwn(value.data, key) || redact(key) !== key) continue
-    const field = value.data[key]
-    if (kind === 'string' && typeof field === 'string') result[key] = redact(field).slice(0, 1024)
-    if (kind === 'boolean' && typeof field === 'boolean') result[key] = field
-    if (kind === 'null' && field === null) result[key] = field
-    if ((kind === 'number' && typeof field === 'number' && Number.isFinite(field)) || (kind === 'integer' && typeof field === 'number' && Number.isSafeInteger(field))) {
-      if (redact(String(field)) === String(field)) result[key] = field
-    }
+const outputLimit = 65_536
+const sensitiveKey = /^(?:.*(?:tokens?|secrets?|passwords?|credentials?|authorization|cookies?|apikey|privatekey|sessionid|signature)(?:values?|headers?)?|headers?|redirect(?:url)?|location)$/iu
+
+function cleanJson(value: unknown, redact: (text: string) => string, depth: number): unknown {
+  if (depth > 128) return null
+  if (typeof value === 'string') return redact(value)
+  if (Array.isArray(value)) return value.map((item: unknown) => cleanJson(item, redact, depth + 1))
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).flatMap(([key, item]) => {
+      const safe = redact(key)
+      if (safe !== key || sensitiveKey.test(key.replace(/[\s_.-]/gu, ''))) return []
+      return [[safe, cleanJson(item, redact, depth + 1)]]
+    }))
   }
-  return result
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return redact(String(value)) === String(value) ? value : null
+  }
+  return null
+}
+
+export function projectJson(input: unknown, redact: (text: string) => string) {
+  const value = cleanJson(input, redact, 0)
+  const json = JSON.stringify(value)
+  if (Buffer.byteLength(json) <= outputLimit) return value
+  const empty = JSON.stringify({ truncated: true, preview: '' })
+  return { truncated: true, preview: fitJsonString(json, outputLimit, outputLimit - Buffer.byteLength(empty)) }
 }
 
 export function projectDottedFields(fields: readonly string[], input: unknown, redact: (text: string) => string): ProjectedFields {

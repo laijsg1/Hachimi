@@ -2,11 +2,13 @@ import { replyPreviewLimit } from '@hachimi/protocol'
 import type { MessageV2, TurnV2 } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { readRootOpening, readTurnInput } from '../db/primary-tasks.ts'
-import { finishRouterDecision, insertRouterDecision } from '../db/router-decisions.ts'
+import { finishRouterDecision, insertRouterDecision, readRouterDecision, setRouterDispatch } from '../db/router-decisions.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import { stripOpening } from './receipt-text.ts'
 import { createRouterChannel } from './router-channel.ts'
-import { blocksRouterDispatch } from './router-intent-guard.ts'
+import { readRouterIntentInput } from '../db/router-intent-input.ts'
+import { blocksRouterDispatch, verifyRouterIntent } from './router-intent-guard.ts'
+import type { RouterIntentVerifier } from './router-intent-guard.ts'
 import { untilRouterAbort } from './router-lifetime.ts'
 import type { createSteerCoordinator } from './steer-coordinator.ts'
 import type { CancellationResult } from './steer-coordinator.ts'
@@ -18,6 +20,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     publish: (task: TurnV2) => void
     settled: (result: CancellationResult) => void
     steering: ReturnType<typeof createSteerCoordinator>
+    verifier?: RouterIntentVerifier
     deadlineMs?: number
     waitForDrain?: boolean
     workerEnabled: boolean
@@ -28,7 +31,14 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     const timeout = AbortSignal.timeout(hooks.deadlineMs ?? 15_000)
     const lifetime = AbortSignal.any([signal, timeout])
     const input = readTurnInput(db, task.id)
-    insertRouterDecision(db, task, !blocksRouterDispatch(input.instruction), Date.now())
+    const intentRequiredAtAdmission = readRouterDecision(db, task.id)?.allow_fallback_dispatch === 0
+    insertRouterDecision(db, task, false, Date.now())
+    const source = readRouterIntentInput(db, task)
+    const verifyWithoutWorkers = intentRequiredAtAdmission || Boolean(router.enabled && hooks.verifier && source?.originUserText.trim() && !input.desktop)
+    setRouterDispatch(db, task, false, Date.now())
+    const decision = !source ? 'blocked' : !hooks.verifier && !intentRequiredAtAdmission ? 'none'
+      : await verifyRouterIntent(source, lifetime, hooks.verifier, verifyWithoutWorkers)
+    if (!lifetime.aborted) setRouterDispatch(db, task, !blocksRouterDispatch(decision), Date.now())
     let text = ''
     let postDispatchLocked = false
     let previewTimer: ReturnType<typeof setTimeout> | undefined
@@ -44,7 +54,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
       hooks.events.replyPreview(task, visible)
     }
 
-    const run = router.execute(task, input, lifetime, {
+    const run = router.execute(task, input, lifetime, decision, {
       opening: () => text,
       onMutation(result) {
         if (result.worker) {
@@ -81,7 +91,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
         return
       }
       const timedOut = timeout.aborted
-      const fallback = hooks.workerEnabled && quiescent && (timedOut || status === 'failed' || status === 'cancelled')
+      const fallback = (hooks.workerEnabled || (input.desktop && input.allowDesktop)) && quiescent && (timedOut || status === 'failed' || status === 'cancelled')
       const result = finishRouterDecision(db, task, Date.now(), {
         status: timedOut ? 'failed' : status ?? 'failed', fallback, timedOut,
         text: timedOut || status !== 'completed' ? '' : stripOpening(text, readRootOpening(db, task)),

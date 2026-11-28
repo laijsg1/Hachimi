@@ -107,13 +107,29 @@ export async function discoverMcpTools(outbound: OutboundHttp, endpoint: string,
   }
 }
 
+function contentData(content: unknown[] | undefined) {
+  const text = z.object({ type: z.literal('text'), text: z.string() })
+  const json = z.object({ type: z.literal('json'), data: z.unknown() })
+  const blocks = (content ?? []).flatMap((block) => {
+    const structured = json.safeParse(block)
+    if (structured.success) return [structured.data.data]
+    const plain = text.safeParse(block)
+    if (!plain.success) return []
+    try { return [JSON.parse(plain.data.text) as unknown] }
+    catch { return [plain.data.text] }
+  })
+  return blocks.length === 1 ? blocks[0] : blocks
+}
+
 export async function callRemoteMcp(outbound: OutboundHttp, endpoint: string, name: string, args: unknown,
   signal: AbortSignal, beforeSend: BeforeConnectorSend) {
   const { request, close } = await mcpSession(outbound, endpoint, beforeSend, signal)
   try {
-    const result = z.object({ isError: z.boolean().optional(), structuredContent: z.unknown().optional() })
+    const result = z.object({ isError: z.boolean().optional(), structuredContent: z.unknown().optional(), content: z.array(z.unknown()).optional() })
       .safeParse(await request('tools/call', { name, arguments: args }, false, true))
-    return result.success && !result.data.isError ? { ok: true, data: result.data.structuredContent } : { ok: false }
+    if (!result.success || result.data.isError) return { ok: false }
+    const { structuredContent, content } = result.data
+    return { ok: true, data: structuredContent === undefined ? contentData(content) : structuredContent }
   } finally {
     close()
   }

@@ -58,7 +58,7 @@ export class AgyAcpExecutor implements AgentExecutor {
     let worker: Worker | undefined
     let remoteId: string | undefined
     let prompted = false
-    const fresh = Boolean(turn.mcpServers?.length)
+    const fresh = turn.freshProcess ?? Boolean(turn.mcpServers?.length)
     const invalidMode = new AbortController()
     const signal = AbortSignal.any([turn.signal, invalidMode.signal])
     try {
@@ -73,7 +73,7 @@ export class AgyAcpExecutor implements AgentExecutor {
       turn.signal.throwIfAborted()
       worker.users.add(turn)
       const { client, sessions, active } = worker
-      const dedicated = turn.transient || turn.isolated || fresh
+      const dedicated = turn.transient || turn.isolated || fresh || Boolean(turn.mcpServers?.length)
       remoteId = dedicated ? undefined : sessions.get(turn.sessionId)
       const first = !remoteId
       const context = first && !dedicated ? await this.bootstrap?.() : undefined

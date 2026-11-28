@@ -45,7 +45,8 @@ it('requires exact loopback headers and a live round, then fences single-use con
   const controller = new AbortController()
   const signal = controller.signal
   const applied = vi.fn()
-  const tools = createRouterTools(db, router, { signal, maxSettledOrder: 0, onMutation: applied, opening: () => '' })
+  const tools = createRouterTools(db, router, { signal, maxSettledOrder: 0, onMutation: applied, opening: () => '',
+    control: { intent: 'stop', turnId: worker.id, generation: worker.generation } })
   const issued = server.issue(router, signal, tools.live, tools.tool, () => controller.abort())
   const token = issued.server.headers[0]!.value
   const rpc = rpcClient(issued.server.url, token)
@@ -98,7 +99,7 @@ it('requires exact loopback headers and a live round, then fences single-use con
   }
 })
 
-it('revokes the round when an HTTP client disconnects during an asynchronous intent check', async () => {
+it('revokes the round when an HTTP client disconnects during a pending coordination request', async () => {
   using db = openDatabase(':memory:')
   const { router, worker } = routerFixture(db)
   const server = await createRouterCoordServer()
@@ -107,9 +108,8 @@ it('revokes the round when an HTTP client disconnects during an asynchronous int
   const verification = Promise.withResolvers<unknown>()
   const applied = vi.fn()
   const tools = createRouterTools(db, router, { signal: controller.signal, maxSettledOrder: 0, onMutation: applied, opening: () => '',
-    verifier() { entered.resolve(); return verification.promise },
   })
-  const issued = server.issue(router, controller.signal, tools.live, tools.tool, () => controller.abort())
+  const issued = server.issue(router, controller.signal, tools.live, async (call) => { entered.resolve(); await verification.promise; return tools.tool(call) }, () => controller.abort())
   const { url, headers } = issued.server
   const token = headers[0]!.value
   try {

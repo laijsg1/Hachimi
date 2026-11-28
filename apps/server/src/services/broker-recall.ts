@@ -27,7 +27,7 @@ const recallCall = z.strictObject({
   _meta: z.record(z.string(), z.unknown()).optional(),
 })
 
-const definition = {
+export const recallDefinition = {
   name: 'recall_context',
   description: '查询已结案对话与 Worker 报告。',
   inputSchema: { ...z.toJSONSchema(recallFields, { io: 'input' }),
@@ -112,7 +112,7 @@ export function readRecall(db: ReturnType<typeof openDatabase>, vault: VaultStor
 }
 
 export function dispatchRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore, boundary: RecallBoundary, { method, params }: BrokerRpc) {
-  if (method === 'tools/list') return { tools: [definition] }
+  if (method === 'tools/list') return { tools: [recallDefinition] }
   if (method !== 'tools/call') throw new BrokerError(400, 'broker_method_unknown')
   const parsed = recallCall.safeParse(params)
   if (!parsed.success) throw new BrokerError(400, 'broker_params_invalid')

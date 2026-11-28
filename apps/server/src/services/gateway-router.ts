@@ -1,14 +1,19 @@
 import { randomBytes } from 'node:crypto'
+import { mkdir, realpath, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { routerFingerprint, checkSeatbelt, macRouterProfile } from '../acp/router-profile.ts'
+import { routerFingerprint, checkSeatbelt, macRouterProfile, prepareRouterCwd, readRouterAgentProfile } from '../acp/router-profile.ts'
 import { RouterAcpExecutor } from '../acp/router-acp-executor.ts'
 import type { RouterBoundary } from '../acp/router-acp-executor.ts'
+import { ModelTierChannel } from '../acp/model-tier-channel.ts'
+import type { LaunchOptions } from '../acp/process-launcher.ts'
 import { launchManagedAcpProcess } from '../acp/process-launcher.ts'
 import { defaultRouterCoordPort, vpsRouterSocket } from '../acp/scoped-router.ts'
 import { validRouterCoordPort, vpsRouterBoundary } from '../acp/router-vps.ts'
 import type { MemoryBudget } from './memory-budget.ts'
 import { createRouterCoordServer } from './router-coord-server.ts'
 import type { RouterCoordObserver } from './router-coord-server.ts'
+import { modelIntentVerifier } from './router-intent-guard.ts'
 import type { RouterModel } from './router-channel.ts'
 
 export type RouterPlatform = {
@@ -71,17 +76,47 @@ export async function verifiedGatewayRouter(options: RouterPlatform, verified: s
   if (!verified || !/^[a-f0-9]{64}$/u.test(verified)) return
   try {
     const { boundary, coord } = await prepareRouterChannel(options, verified)
-    const executor = new RouterAcpExecutor(boundary, budget.reserveRouterResident, { ...options, systemPromptAppend: boundary.systemPromptAppend })
-    const model: RouterModel = ({ userText, context, coordination, signal, onDisconnected, text }) => {
-      if (!coordination) return Promise.resolve('failed')
-      return executor.execute({
-        blocks: context ? [...context.blocks] : [{ type: 'text', text: userText }],
-        coordination, signal, onDisconnected, text,
-      })
-    }
-    return { executor, coord, model }
+    return modelRouter(boundary, coord, budget, {
+      ...options, systemPromptAppend: boundary.systemPromptAppend,
+      onNegotiated({ fallback, tier, model, thoughtLevel }) {
+        if (!fallback.length) return
+        const safeLabel = (label: string | null) => label && /^[a-z0-9._-]{1,80}$/iu.test(label) ? label : 'unreported'
+        process.stderr.write('Router ' + tier + ': ' + safeLabel(model) + '/' + safeLabel(thoughtLevel) + ' (' + fallback.join(', ') + ')\n')
+      },
+    })
   } catch {
     process.stderr.write('Router ACP 隔离签收不可用\n')
     return undefined
   }
+}
+
+function modelRouter(boundary: RouterBoundary, coord: Awaited<ReturnType<typeof createRouterCoordServer>>,
+  budget: MemoryBudget, options?: ConstructorParameters<typeof RouterAcpExecutor>[2]) {
+  const channel = new ModelTierChannel(new RouterAcpExecutor(boundary, budget.reserveRouterResident, options))
+  const model: RouterModel = ({ userText, context, coordination, signal, onDisconnected, text }) => {
+    if (!coordination) return Promise.resolve('failed')
+    return channel.execute({
+      mode: 'coord', blocks: context ? [...context.blocks] : [{ type: 'text', text: userText }],
+      coordination, signal, onDisconnected, text,
+    })
+  }
+  return { channel, coord, model, verifier: modelIntentVerifier(channel) }
+}
+
+export async function fixtureGatewayRouter(directory: string, launch: LaunchOptions, budget: MemoryBudget,
+  register: (path: string) => void, unregister: (path: string) => void) {
+  const cwd = await prepareRouterCwd(await realpath(directory))
+  const home = join(directory, 'router-fixture-home')
+  const agents = join(home, '.gemini/config/agents')
+  await mkdir(agents, { recursive: true, mode: 0o700 })
+  await writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(), { mode: 0o600 })
+  const coord = await createRouterCoordServer()
+  return modelRouter({
+    cwd, port: coord.port, available: () => true,
+    launch: () => launchManagedAcpProcess({
+      ...launch, cwd, home, args: [...launch.args, '--include-default-customizations=false'],
+      executorSocket: undefined, localScope: undefined,
+    }, register, unregister),
+    async cleanup() {},
+  }, coord, budget)
 }

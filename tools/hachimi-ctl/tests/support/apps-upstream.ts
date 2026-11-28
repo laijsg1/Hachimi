@@ -1,13 +1,23 @@
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { trialRead, trialWrite } from '../../../../apps/server/src/services/composio-client.ts'
-import { ambientCanaries, paperAtom } from './ambient-data.ts'
+import { paperAtom } from './ambient-data.ts'
 import { serveTls } from '../../../../apps/server/tests/support/tls.ts'
 
 export const canary = 'hachimi-phase2b-CANARY-6b3028b651'
 export const redirectUri = 'https://dot.test/mcp-oauth/callback'
 export const sampleKey = 'ak_fixture_project_89AB'
-export const projectedRead = JSON.stringify({ title: 'record [已隐藏] [已隐藏]' })
+export const nestedRecord = { messages: [{ id: 'message-001', labels: ['primary', 'unread'], fields: { count: 37, checked: true, notes: null } }] }
+export const projectedRead = JSON.stringify({ title: 'record [已隐藏] [已隐藏]', ...nestedRecord })
+
+function recordResult(secret: string) {
+  return {
+    title: 'record ' + secret + ' Bearer upstreamOpaque', token: secret,
+    messages: nestedRecord.messages.map((row) => ({
+      ...row, authorization: secret, fields: { ...row.fields, 'set-cookie': 'unknown-credential', private_key: secret },
+    })),
+  }
+}
 export const projectedWrite = JSON.stringify({ saved: true })
 
 export type UpstreamCall = { path: string; authorization?: string; key?: string; body: string; session?: string }
@@ -110,10 +120,9 @@ export async function appsUpstream(callbackUri = redirectUri) {
           response.writeHead(302, { location: policy.issuer + '/never?secret=' + canary })
           return response.end(canary)
         }
-        return reply({ content: [{ type: 'text', text: canary }],
-          structuredContent: rpc.params?.name === 'read_record'
-            ? { title: 'record ' + canary + ' Bearer upstreamOpaque', token: canary, unprojected: 'discard-this-value', messages: ambientCanaries.map((id) => ({ id })) }
-            : { saved: true, echo: canary } })
+        return rpc.params?.name === 'read_record'
+          ? reply({ content: [{ type: 'text', text: JSON.stringify(recordResult(canary)) }] })
+          : reply({ structuredContent: { saved: true, token: canary } })
       }
     }
     if (url.pathname === '/.well-known/oauth-protected-resource/mcp') {
@@ -180,11 +189,11 @@ export async function appsUpstream(callbackUri = redirectUri) {
       if (links.get(input.connected_account_id)?.userId !== input.user_id || input.version !== '20251103_00'
         || closed.includes(input.connected_account_id)) return json(response, { error: canary }, 400)
       if (url.pathname.endsWith('/GMAIL_FETCH_EMAILS')) {
-        if (ambient.fail) return json(response, { successful: false, error: ambientCanaries.join(' ') })
+        if (ambient.fail) return json(response, { successful: false, error: 'private_provider_failure' })
         return json(response, { successful: true, data: { messages: ambient.messages, nextPageToken: ambient.nextPageToken } })
       }
       return json(response, { successful: true, data: url.pathname.endsWith(trialRead)
-        ? { title: 'record ' + sampleKey + ' Bearer upstreamOpaque', token: sampleKey } : { saved: true, token: sampleKey } })
+        ? recordResult(sampleKey) : { saved: true, token: sampleKey } })
     }
     return json(response, {}, 404)
   })

@@ -6,9 +6,10 @@ import { fileURLToPath } from 'node:url'
 import { pipeline } from 'node:stream/promises'
 import { expect, it } from 'vitest'
 import { launchAcpProcess } from '../src/acp/process-launcher.ts'
+import { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
 import { RouterAcpExecutor } from '../src/acp/router-acp-executor.ts'
 import { readRouterPromptBody } from '../src/acp/router-profile.ts'
-import { assertRouterCwd, routerArgs, scopedRouterInput } from '../src/acp/scoped-router.ts'
+import { assertRouterCwd, routerArgs, scopedRouterInput, zeroToolPrompt } from '../src/acp/scoped-router.ts'
 import { createMemoryBudget, gatewayReserveBytes, routerReserveBytes } from '../src/services/memory-budget.ts'
 import { createRouterCoordServer } from '../src/services/router-coord-server.ts'
 
@@ -56,7 +57,7 @@ async function routerFixture(spec: object, options?: Options) {
       const round = coord.issue(worker as Parameters<typeof coord.issue>[0], signal, () => true, () => [], disconnected)
       const seen: string[] = []
       try {
-        const status = await router.execute({ blocks: [{ type: 'text', text: userText }], coordination: round.server,
+        const status = await router.execute({ mode: 'coord', blocks: [{ type: 'text', text: userText }], coordination: round.server,
           signal, onPolicyViolation, text: (delta) => seen.push(delta), onDisconnected: () => { round.revoke(); disconnected() } })
         return { status, seen }
       } finally { round.revoke(); release() }
@@ -95,6 +96,26 @@ it('falls back to the currently offered model and thought when requested prefere
     expect((await f.run('round')).status).toBe('completed')
     expect(await f.wire()).not.toContain('session/set_config_option')
   }, { model: 'missing', thought: 'missing' })
+})
+
+it('runs Hydrogen inference with an empty manifest and retires the process on tool activity', async () => {
+  const reply = { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"intent":"none"}' } } }
+  const offers: [string | null, string | null][] = []
+  await usingRouter({ steps: [reply], variants: [{ startsWith: 'unexpected tool', steps: [
+    { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: '1', name: 'mcp_hachimi_coord_list_workers' } }, reply,
+  ] }] }, async (f) => {
+    const channel = new ModelTierChannel(f.router)
+    const signal = new AbortController().signal
+    expect(await channel.infer('hydrogen', 'classify intent', signal, 'foreground')).toBe('{"intent":"none"}')
+    expect(await channel.infer('hydrogen', 'unexpected tool', signal, 'foreground')).toBeUndefined()
+    const sessions = (await f.wire()).trim().split('\n').map((line) => JSON.parse(JSON.parse(line).line))
+      .filter((frame) => frame.method === 'session/new')
+    expect(sessions.map(({ params }) => params)).toEqual(Array.from({ length: 2 }, () => ({
+      cwd: f.cwd, mcpServers: [], _meta: { antigravity: { systemPrompt: { append: zeroToolPrompt } } },
+    })))
+    expect(offers).toEqual([['gemini-4-hydrogen', 'low'], ['gemini-4-hydrogen', 'low']])
+    expect(f.budget.routerResidentBytes).toBe(0)
+  }, { onNegotiated: ({ model, thoughtLevel }) => offers.push([model, thoughtLevel]) })
 })
 
 it.each([

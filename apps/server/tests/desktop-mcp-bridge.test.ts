@@ -121,7 +121,7 @@ async function brokerFixture(initialize = true, options?: Parameters<typeof upst
   const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault: createVaultStore(directory) })
   cleanups.push(async () => { progress.stop(); permissions.close(); await broker.close() })
   const lease = createDesktopLease(desktopTarget('127.0.0.1:5901'))
-  const mounted = broker.mountDesktop(task, mcp.bridge, lease, progress, signal, 2)
+  const mounted = broker.mountDesktop(task, { bridge: mcp.bridge, lease, tools: browserTools }, progress, signal, 2)
   cleanups.push(mounted.revoke)
   const { server } = mounted
   let nextId = 0
@@ -164,7 +164,7 @@ it('accepts the agy 1.5.18 handshake and browser tool call on one grant', async 
   expect(response.status).toBe(200)
   expect(await response.json()).toEqual({ jsonrpc: '2.0', id: 4, result: browserResults.browser_navigate })
   expect((await f.send('notifications/cancelled', { requestId: 4 })).status).toBe(202)
-  expect(f.mcp.requests.map(({ method }) => method)).toEqual(['initialize', 'notifications/initialized', 'tools/list', 'tools/call'])
+  expect(f.mcp.requests.map(({ method }) => method)).toEqual(['initialize', 'notifications/initialized', 'tools/call'])
   expect(f.mcp.calls()).toEqual([call])
 })
 
@@ -207,8 +207,8 @@ it('mounts lazily on the existing broker without a vault, preserves tool content
   expect(await response.json()).toMatchObject({ result: browserResults.browser_take_screenshot })
   expect(f.observe).toHaveBeenCalledWith('正在操作云电脑浏览器…')
   const error = await f.send('tools/call', { name: 'browser_invalid' })
-  expect(error.status).toBe(200)
-  expect(await error.json()).toMatchObject({ error: browserRpcError })
+  expect(error.status).toBe(403)
+  expect(await error.json()).toMatchObject({ error: { message: 'broker_tool_denied' } })
   expect(f.mcp.requests.every(({ authorization }) => authorization === undefined)).toBe(true)
   await f.mounted.revoke()
   expect(f.mcp.requests.at(-1)).toMatchObject({ method: 'DELETE', session: 'desktop-session-1' })

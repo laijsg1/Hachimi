@@ -8,6 +8,10 @@ const size = 100000
 
 test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DOM 有界', async ({ page, gateway }, info) => {
   await openDot(page, gateway)
+  await expect.poll(async () => {
+    const config = await (await gateway.request('primary/config')).json()
+    return config.modelConfig?.options?.length ?? 0
+  }).toBeGreaterThan(0)
   const calls: URL[] = []
   const startup: string[] = []
   page.on('request', (request) => {

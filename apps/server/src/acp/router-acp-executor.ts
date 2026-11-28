@@ -4,8 +4,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { ContentBlock, McpServer } from '@agentclientprotocol/sdk'
 import { connectAcpClient } from './acp-client.ts'
 import { readRouterPromptBody } from './router-profile.ts'
-import type { SessionOffer, SessionRouter } from './session-config.ts'
-import { assertRouterCwd, routerToolName, routerWire, scopedRouterInput } from './scoped-router.ts'
+import type { SessionOffer } from './session-config.ts'
+import { negotiateRouterModel, routerTierPreferences } from './router-tier-negotiation.ts'
+import type { ModelTier, RouterFallback } from './router-tier-negotiation.ts'
+import { assertRouterCwd, routerToolName, routerWire, scopedRouterInput, zeroToolPrompt } from './scoped-router.ts'
 import { isRecord } from './session-updates.ts'
 
 export type RouterTransport = { stdin: Writable; stdout: Readable; closed: Promise<unknown>; stop: () => Promise<void> }
@@ -16,19 +18,19 @@ export type RouterBoundary = {
   launch: (signal: AbortSignal) => Promise<RouterTransport>
   cleanup: () => Promise<void>
 }
-type Round = {
+export type RouterRound = {
   signal: AbortSignal
   blocks: ContentBlock[]
-  coordination: McpServer
+  tier?: ModelTier
   text: (delta: string) => void
   onDisconnected?: () => void
   onPolicyViolation?: (reason: string) => void
-}
-type ActiveRound = Round & { session?: string; tools: Set<string>; failed: boolean }
+} & ({ mode: 'coord'; coordination: McpServer } | { mode: 'zero_tool' })
+type ActiveRound = RouterRound & { session?: string; tools: Set<string>; failed: boolean }
 type ExecutorOptions = {
   model?: string; thought?: string; maxSessions?: number; idleMs?: number; cancelMs?: number
   systemPromptAppend?: string
-  onNegotiated?: (offer: SessionOffer & { sessionId: string; modeId: 'default' }) => void
+  onNegotiated?: (offer: SessionOffer & { sessionId: string; modeId: 'default'; tier: ModelTier; fallback: RouterFallback[] }) => void
 }
 type Process = {
   transport: RouterTransport
@@ -37,26 +39,6 @@ type Process = {
   death: AbortController
   permissionSettled?: Promise<void>
   stop?: Promise<void>
-}
-
-function preferred(entries: { value: string; name: string }[], hint: string, substring = false) {
-  const key = hint.toLowerCase()
-  return entries.find(({ value, name }) => [value, name].some((label) => substring ? label.toLowerCase().includes(key) : label.toLowerCase() === key))?.value
-}
-
-function negotiate(model: string | undefined, thought: string): SessionRouter {
-  return async ({ initial, selectModel, confirmArm }) => {
-    const entries = initial.modelConfig?.options ?? []
-    if (!entries.length) return
-    const candidates = new Set([preferred(entries, model ?? 'neon', !model), initial.model, ...entries.map(({ value }) => value)])
-    let offer: SessionOffer | undefined
-    for (const candidate of candidates) {
-      if (candidate && (offer = await selectModel(candidate))) break
-    }
-    if (!offer?.model) throw new Error('router_model_unavailable')
-    const level = preferred(offer.thoughtLevelConfig?.options ?? [], thought) ?? offer.thoughtLevel ?? ''
-    if (!await confirmArm({ modelId: offer.model, thoughtLevel: level })) throw new Error('router_config_unconfirmed')
-  }
 }
 
 export class RouterAcpExecutor {
@@ -141,7 +123,7 @@ export class RouterAcpExecutor {
           throw new Error('router_permission_invalid')
         }
         const { sessionId, toolCall } = frame.params
-        if (!this.round?.session || sessionId !== this.round.session || typeof toolCall.name !== 'string' || !routerToolName.test(toolCall.name)) {
+        if (this.round?.mode !== 'coord' || !this.round.session || sessionId !== this.round.session || typeof toolCall.name !== 'string' || !routerToolName.test(toolCall.name)) {
           denied = true
           proc.permissionSettled = permissionSettled.promise
           try { this.failRound('router_permission_forbidden') }
@@ -155,6 +137,14 @@ export class RouterAcpExecutor {
       const round = this.round
       const same = round?.session === sessionId
       const type = update.sessionUpdate
+      if (round?.mode === 'zero_tool') {
+        if (proc.sessions.has(sessionId) && !same) return
+        if (!same || !((type === 'agent_message_chunk' || type === 'agent_thought_chunk')
+          && isRecord(update.content) && update.content.type === 'text' && typeof update.content.text === 'string')
+          && type !== 'usage_update' && !(type === 'current_mode_update' && update.currentModeId === 'default')) {
+          throw new Error('router_zero_tool_update_forbidden')
+        }
+      }
       if (type === 'hachimi_router_tool') throw new Error('router_update_forbidden')
       if (type === 'current_mode_update' && update.currentModeId !== 'default') throw new Error('router_mode_forbidden')
       if (type === 'tool_call' || type === 'tool_call_update') {
@@ -169,7 +159,7 @@ export class RouterAcpExecutor {
     })
     const input = scopedRouterInput(this.boundary.cwd, this.boundary.port, (frame) => {
       if (frame.method === 'session/prompt') promptId = frame.id
-    }, this.systemPromptAppend)
+    }, this.systemPromptAppend, () => this.round?.mode)
     const client = connectAcpClient({ stdin: input, stdout: output }, {
       onUpdate: (update) => {
         const round = this.round
@@ -180,7 +170,7 @@ export class RouterAcpExecutor {
       onPermission: async (request) => {
         const round = this.round
         const option = request.options.find(({ kind }) => kind === 'allow_once')
-        if (round?.session === request.sessionId && !round.failed && !round.signal.aborted && !denied
+        if (round?.mode === 'coord' && round.session === request.sessionId && !round.failed && !round.signal.aborted && !denied
           && option && typeof request.toolCall.name === 'string' && routerToolName.test(request.toolCall.name)) {
           return { outcome: 'selected', optionId: option.optionId }
         }
@@ -252,10 +242,13 @@ export class RouterAcpExecutor {
       proc = this.hot ?? await this.start(round.signal)
       const signal = AbortSignal.any([round.signal, proc.death.signal])
       signal.throwIfAborted()
+      const tier = round.tier ?? 'neon'
+      const preferences = routerTierPreferences(tier, round.mode === 'coord' ? this.options : undefined)
+      const fallback: RouterFallback[] = []
       const offer = await proc.client.newSession(this.boundary.cwd, {
-        signal, requireMode: false, mcpServers: [round.coordination],
-        systemPromptAppend: this.systemPromptAppend, requireSystemPromptAppend: true,
-        routeModel: negotiate(this.options.model, this.options.thought ?? 'medium'),
+        signal, requireMode: false, mcpServers: round.mode === 'coord' ? [round.coordination] : [],
+        systemPromptAppend: round.mode === 'coord' ? this.systemPromptAppend : zeroToolPrompt, requireSystemPromptAppend: true,
+        routeModel: negotiateRouterModel(preferences, fallback),
         onSession: (id) => {
           if (!proc || !id || proc.sessions.has(id)) throw new Error('router_session_reused')
           round.session = id
@@ -266,7 +259,7 @@ export class RouterAcpExecutor {
         this.failRound('router_mode_forbidden')
         throw new Error('router_mode_forbidden')
       }
-      this.options.onNegotiated?.({ ...offer, modeId: offer.modeId })
+      this.options.onNegotiated?.({ ...offer, modeId: offer.modeId, tier, fallback })
       signal.throwIfAborted()
       status = await this.prompt(proc, round)
       return status
@@ -283,7 +276,7 @@ export class RouterAcpExecutor {
     }
   }
 
-  execute(input: Round) {
+  execute(input: RouterRound) {
     if (input.signal.aborted) return Promise.resolve('cancelled' as const)
     if (this.execution || !this.available()) return Promise.resolve('failed' as const)
     clearTimeout(this.idle)

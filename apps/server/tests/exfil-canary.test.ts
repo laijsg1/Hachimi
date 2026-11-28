@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { projectMessageV1 } from '@hachimi/protocol'
 import { expect, it } from 'vitest'
-import { projectFields, outputFields, createAmbientProjection } from '../src/services/broker-projection.ts'
+import { projectJson, createAmbientProjection } from '../src/services/broker-projection.ts'
 import { pushPayload } from '../src/push/payload.ts'
 import { auditAmbientScenario } from '../../../tools/hachimi-ctl/tests/support/ambient-scenario.ts'
 import { canary } from '../../../tools/hachimi-ctl/tests/support/apps-upstream.ts'
@@ -32,12 +32,16 @@ it('builds all five lock-screen payloads from fixed labels and routing metadata'
   }
 })
 
-it('projects scalar fields by name and type, dropping credentials and unlisted content', () => {
-  const policy = outputFields({ properties: {
-    title: { type: 'string' }, succeeded: { type: 'boolean' }, token: { type: 'string' }, raw: { type: 'object' },
-  } })
-  expect(projectFields(policy, { title: canary, succeeded: 'true', token: canary, raw: { title: canary }, extra: canary },
-    (value) => value.replaceAll(canary, '[已隐藏]'))).toEqual({ title: '[已隐藏]' })
+it('retains nested connector data while scrubbing credential keys and bounding serialized UTF-8', () => {
+  const redact = (value: string) => value.replaceAll(canary, '[已隐藏]')
+  const result = projectJson([{ title: canary, 'api-key': 'opaque', data: [{ name: '真实记录', checked: true, Cookie: 'opaque' }],
+    [canary]: 'hidden', numbers: [1, 2, null] }], redact)
+  expect(result).toEqual([{ title: '[已隐藏]', data: [{ name: '真实记录', checked: true }], numbers: [1, 2, null] }])
+  expect(projectJson('a'.repeat(65_534), redact)).toBe('a'.repeat(65_534))
+  const overflow = JSON.stringify(projectJson({ list: ['🗂"'.repeat(20_000), canary] }, redact))
+  expect(Buffer.byteLength(overflow)).toBeLessThanOrEqual(65_536)
+  expect(JSON.parse(overflow)).toMatchObject({ truncated: true, preview: expect.stringContaining('🗂') })
+  expect(overflow).not.toContain(canary)
 })
 
 it('projects arrays only within an exact host registration and bounds redacted UTF-8 and JSON bytes', () => {

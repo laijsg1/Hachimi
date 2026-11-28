@@ -215,7 +215,7 @@ it('models the real largest-first #1530 tool drop in fake-agy over HTTP', async 
   const { turn } = await fixture.send('drop', 'Measured tool definition drop')
   await expect.poll(async () => (await fixture.workerFor(turn.id)).executionStatus, wait).toBe('completed')
   const report = JSON.parse(await readFile(join(fixture.isolation.root, 'dump.json.mcp'), 'utf8'))
-  expect(report).toMatchObject({ budget: 100, hidden: expect.arrayContaining(['mcp_hachimi_write', 'mcp_hachimi_1_recall_context']), visible: ['mcp_hachimi_read'] })
+  expect(report).toMatchObject({ budget: 100, hidden: expect.arrayContaining(['mcp_hachimi_write', 'mcp_hachimi_1_list_automation', 'mcp_hachimi_2_recall_context']), visible: ['mcp_hachimi_read'] })
   expect(report.bytes).toBeGreaterThan(100)
   expect(report.visibleBytes).toBeLessThanOrEqual(100)
   expect((await fixture.bootstrap()).pendingPermissions).toEqual([])

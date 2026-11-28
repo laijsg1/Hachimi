@@ -9,6 +9,7 @@ export type AgentTurn = {
   text: string
   transient?: boolean
   isolated?: boolean
+  freshProcess?: boolean
   cwd?: string
   blocks?: ContentBlock[]
   mcpServers?: McpServer[]

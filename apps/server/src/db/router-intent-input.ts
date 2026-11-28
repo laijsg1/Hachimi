@@ -4,6 +4,11 @@ import { readTransaction } from './database.ts'
 import { readFrozenContext } from './primary-read.ts'
 import { liveRouter } from './router-decisions.ts'
 
+export function hasActiveIntentWorkers(db: DatabaseSync, sessionId: string) {
+  return Boolean(db.prepare("SELECT 1 FROM turns WHERE session_id = ? AND source = 'worker' AND execution_status IN ('queued','running') LIMIT 1")
+    .get(sessionId))
+}
+
 export function readRouterIntentInput(db: DatabaseSync, task: TurnV2) {
   return readTransaction(db, () => {
     if (!liveRouter(db, task)) return

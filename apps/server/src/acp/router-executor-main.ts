@@ -47,7 +47,7 @@ async function serve(socket: Socket, binary: string) {
     ])
     lifetime.signal.throwIfAborted()
     const child = launchAcpProcess({ executable: binary, cwd: vpsRouterCwd, args: routerArgs, home, routerProxy: routerProxyUrl(port, key) }, true)
-    const input = scopedRouterInput(vpsRouterCwd, port, undefined, readRouterPromptBody(vpsRouterAgent))
+    const input = scopedRouterInput(vpsRouterCwd, port, undefined, readRouterPromptBody(vpsRouterAgent), 'both')
     input.on('error', disconnect)
     child.stdin.on('error', disconnect)
     socket.pipe(input).pipe(child.stdin)

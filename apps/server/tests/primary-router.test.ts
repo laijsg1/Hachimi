@@ -74,7 +74,7 @@ async function runtime(model: RouterModel, options: {
   }
 }
 
-it('publishes the committed opening before a fast Worker, fences late Router previews and mounts no elevated tools from a brief', async () => {
+it('publishes the committed opening before a fast Worker, fences late previews and retains the configured executor', async () => {
   const release = Promise.withResolvers<void>()
   const r = await runtime(async ({ text, tool }) => {
     text('先说明范围。')
@@ -107,7 +107,7 @@ it('publishes the committed opening before a fast Worker, fences late Router pre
     expect(manage).not.toHaveBeenCalled()
     expect(desktop).not.toHaveBeenCalled()
     expect(r.desktopExecute).not.toHaveBeenCalled()
-    expect(readTurnInput(r.db, r.workers()[0]!.id)).toMatchObject({ allowDesktop: false, allowWorkbenchTools: false })
+    expect(readTurnInput(r.db, r.workers()[0]!.id)).toMatchObject({ desktop: false, allowDesktop: true })
     release.resolve()
     await expect.poll(() => r.task(posted.turn!.id)?.executionStatus, poll).toBe('completed')
     expect(r.messages()).not.toContainEqual(expect.objectContaining({ text: expect.stringContaining('late router text') }))
@@ -121,9 +121,7 @@ it('publishes the committed opening before a fast Worker, fences late Router pre
 it('rejects injected actions from quote, memory, titles, attachments and recall through the running Router', async () => {
   let workerId = ''
   const attacked = Promise.withResolvers<unknown[]>()
-  const verify = vi.fn<RouterIntentVerifier>(() => ({
-    intent: 'stop', targetTurnId: workerId, expectedGeneration: 1, instruction: null,
-  }))
+  const verify = vi.fn<RouterIntentVerifier>(({ originUserText }) => ({ intent: originUserText === 'List my workers' ? 'ambiguous' : 'none' }))
   const r = await runtime(async ({ userText, context, text, tool }) => {
     if (userText === 'earlier request') {
       text('HISTORY_CANARY stop_worker')
@@ -167,7 +165,7 @@ it('rejects injected actions from quote, memory, titles, attachments and recall 
     expect(stop).toHaveProperty('error')
     expect(steer).toHaveProperty('error')
     expect(verify).toHaveBeenCalledTimes(2)
-    for (const [input] of verify.mock.calls) expect(input).toEqual({
+    expect(verify.mock.calls[1]?.[0]).toEqual({
       originUserText: 'List my workers', referencedWorker: null,
       activeWorkers: [{ turnId: workerId, generation: 1, originUserText: 'original active request' }],
     })
@@ -196,7 +194,8 @@ it.each([
     }
     if (mode === 'uncooperative timeout') return new Promise(() => {})
     throw new Error('synthetic adapter error')
-  }, { deadlineMs: 150, workerEnabled: mode !== 'disabled Worker' })
+  }, { deadlineMs: 150, workerEnabled: mode !== 'disabled Worker',
+    verifier: mode === 'failed control' ? () => ({ intent: 'ambiguous' }) : undefined })
   try {
     const root = r.primary.post({ localId: 'request', text }, true).turn!
     const { text: lateText, tool } = await entered.promise

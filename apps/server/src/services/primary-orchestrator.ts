@@ -18,11 +18,9 @@ import type { GatewayEvents } from './gateway-events.ts'
 import type { MemoryBudget } from './memory-budget.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
 import { createPrimaryRouter } from './primary-router.ts'
-import { requestsBrowser } from './primary-request-policy.ts'
 import type { RouterCoordServer } from './router-coord-server.ts'
-import { blocksRouterDispatch } from './router-intent-guard.ts'
+import { isRouterControlCommand } from './router-intent-guard.ts'
 import type { RouterIntentVerifier } from './router-intent-guard.ts'
-import { isWorkbenchManagementRequest } from './workbench-tools.ts'
 import { createPrimaryWorker } from './primary-worker.ts'
 import type { RouterModel } from './router-channel.ts'
 import { createSteerCoordinator } from './steer-coordinator.ts'
@@ -303,12 +301,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
       if (request.attachmentIds?.length && !attachmentsEnabled) throw new WorkbenchError(503, '执行器附件能力尚未启用')
       const result = admitPrimaryMessage(db, sessionId, request, {
         runEpoch: epoch, now: Date.now(), deterministic: desktopRequested || !router.enabled,
-        desktop: desktopRequested, maxPromptBytes,
-        authorize: (text) => ({
-          allowWorkbenchTools: isWorkbenchManagementRequest(text),
-          allowDesktop: ctx.desktopAutomationEnabled && (desktopRequested || requestsBrowser(text)),
-          allowFallback: !blocksRouterDispatch(text),
-        }),
+        desktop: desktopRequested, maxPromptBytes, desktopEnabled: ctx.desktopAutomationEnabled,
+        controlCommand: isRouterControlCommand(request.text ?? ''), verifyIntent: Boolean(ctx.routerIntentVerifier),
       })
       if (result.result === 'conflict') throw new WorkbenchError(409, 'localId 已用于不同的消息')
       if (result.result === 'invalid_reply_target') throw new WorkbenchError(409, 'invalid_reply_target')

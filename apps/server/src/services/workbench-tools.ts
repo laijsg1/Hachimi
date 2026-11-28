@@ -16,17 +16,6 @@ type WorkbenchTool = {
 
 export type WorkbenchTools = ReadonlyMap<string, WorkbenchTool>
 
-export function isWorkbenchManagementRequest(text: string) {
-  if (/提醒|例程|巡检|自动化|定时|定期|工作日|每天|每周|每月|叫醒|叫我|\b(?:cron|remind(?:er)?|routine|schedule|heartbeat|mcpServers)\b/iu.test(text)) return true
-  if (/(?:接入|配置|连接|授权|添加|启用|停用|断开|移除|删除|管理|列出)[^。！？\n]{0,20}\bmcp\b|\bmcp\s*(?:服务器|服务|端点)?\s*(?:地址|配置|授权|连接)/iu.test(text)) return true
-  if (/\b(?:add|connect|configure|enable|disable|remove|list|manage|authorize|register|setup|set up)\b(?:\s+[a-z0-9_-]+){0,5}\s+mcp\b/iu.test(text)) return true
-  const value = text.trim()
-  if (/^https:\/\/\S+$/iu.test(value)) return true
-  if (!value.startsWith('{')) return false
-  try { return Boolean(parseMcpDraft(value)) }
-  catch { return false }
-}
-
 const empty = z.strictObject({})
 const id = z.strictObject({ id: appIdSchema })
 const remoteMcp = mcpDraftRequestSchema.refine(({ text }) => {

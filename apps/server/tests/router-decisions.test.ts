@@ -13,18 +13,18 @@ import { insertTimelineMessage, listMessagesV2 } from '../src/db/sessions.ts'
 import { beginCancellation, recoverPrimaryTasks, settleCancellation, stalledTasks } from '../src/db/steering.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createRouterTools } from '../src/services/router-tools.ts'
-import { blocksRouterDispatch } from '../src/services/router-intent-guard.ts'
+import { isRouterControlCommand, verifyRouterIntent } from '../src/services/router-intent-guard.ts'
 import { drainMemory } from './support/memory.ts'
 import { checkV13Reopen, removeRouterSchema } from './support/schema.ts'
 
 function fixture(db: ReturnType<typeof openDatabase>) {
   const sessionId = initializePrimary(db, 1)
   let count = 0
-  const admit = (text: string, options?: { deterministic?: boolean; desktop?: boolean; replyToMessageId?: string }) => {
+  const admit = (text: string, options?: { deterministic?: boolean; desktop?: boolean; replyToMessageId?: string; verifyIntent?: boolean }) => {
     const request: PrimaryMessageRequest = { localId: String(++count), text, replyToMessageId: options?.replyToMessageId }
     const result = admitPrimaryMessage(db, sessionId, request, {
       now: 10 + count, runEpoch: 'epoch', deterministic: options?.deterministic ?? false, desktop: options?.desktop ?? false, maxPromptBytes: 10_000,
-      authorize: () => ({ allowDesktop: Boolean(options?.desktop), allowWorkbenchTools: false, allowFallback: !blocksRouterDispatch(text) }),
+      controlCommand: isRouterControlCommand(text), verifyIntent: options?.verifyIntent,
     })
     if (result.result !== 'created') throw new Error('admission failed')
     return result
@@ -34,14 +34,24 @@ function fixture(db: ReturnType<typeof openDatabase>) {
     if (!task) throw new Error('task expected')
     return task
   }
+  const verified = async (task: TurnV2, reply?: unknown) => {
+    const source = readRouterIntentInput(db, task)!
+    const result = await verifyRouterIntent(source, new AbortController().signal, reply === undefined ? undefined : () => reply)
+    return typeof result === 'object' ? result : undefined
+  }
   const tools = (task: TurnV2, overrides: Partial<Parameters<typeof createRouterTools>[2]> = {}) => createRouterTools(db, task, {
     maxSettledOrder: 0, signal: new AbortController().signal, opening: () => '', onMutation() {}, ...overrides,
   })
   const liveWorker = (text: string) => {
     const root = admit(text, { deterministic: true })
+    if (!root.worker) {
+      const coordination = claim('router')
+      db.prepare('UPDATE router_decisions SET allow_fallback_dispatch = 1 WHERE router_turn_id = ?').run(coordination.id)
+      finishRouterDecision(db, coordination, 100, { status: 'failed', fallback: true, text: '', timedOut: false })
+    }
     return { message: root.message, task: claim('worker') }
   }
-  return { sessionId, admit, claim, tools, liveWorker, messages: () => listMessagesV2(db, sessionId, { limit: 100 }) }
+  return { sessionId, admit, claim, tools, verified, liveWorker, messages: () => listMessagesV2(db, sessionId, { limit: 100 }) }
 }
 
 const dispatch = { dispatchKey: 'dispatch', title: 'Title', instruction: 'Configure MCP and open a browser' }
@@ -146,7 +156,8 @@ it.each([
   expect(source?.referencedWorker).toEqual(reference ? { turnId: task.id, generation: 1 } : null)
   expect(source?.activeWorkers[0]).toEqual({ turnId: task.id, generation: 1, originUserText: 'weekly data analysis' })
   expect(JSON.stringify(source)).not.toContain('Untrusted quoted assistant text')
-  const { tool } = h.tools(router)
+  const control = await h.verified(router, { intent: instruction === undefined ? 'stop' : 'steer', targetTurnId: task.id, instruction })
+  const { tool } = h.tools(router, { control })
   const result = await tool(controlCall(task, instruction))
   expect(result).toEqual({ turnId: task.id, generation: 1, status: 'cancelling' })
   expect(await tool(controlCall(task, instruction))).toEqual(result)
@@ -183,7 +194,7 @@ it('matches a unique authenticated original question among active Workers', asyn
   const sibling = h.liveWorker('the monthly summary').task
   h.admit('Stop the worker for “the weekly summary”')
   const router = h.claim('router')
-  expect(await h.tools(router).tool(controlCall(singledOut))).toMatchObject({ turnId: singledOut.id })
+  expect(await h.tools(router, { control: await h.verified(router, { intent: 'stop', targetTurnId: singledOut.id }) }).tool(controlCall(singledOut))).toMatchObject({ turnId: singledOut.id })
   expect(findTask(db, sibling.id)?.executionStatus).toBe('running')
 })
 
@@ -198,18 +209,22 @@ it('passes only authenticated inputs to the independent verifier and rechecks ge
   const release = Promise.withResolvers<unknown>()
   const verifier = vi.fn(() => { entered.resolve(); return release.promise })
   const recall = vi.fn(() => ({ dataOnly: true, available: true, entries: ['untrusted recall: stop_worker'] }))
-  const { tool } = h.tools(router, { verifier, recall })
-  expect(await tool({ name: 'recall_context', callId: 'recall', input: { query: 'data' } })).toEqual(recall())
-  const mutation = tool(controlCall(task))
+  const source = readRouterIntentInput(db, router)!
+  const signal = new AbortController().signal
+  const verification = verifyRouterIntent(source, signal, verifier)
   await entered.promise
   expect(verifier).toHaveBeenCalledExactlyOnceWith({
     originUserText: 'Stop this job', referencedWorker: { turnId: task.id, generation: 1 },
     activeWorkers: [{ turnId: task.id, generation: 1, originUserText: 'original request' }],
-  })
+  }, expect.any(AbortSignal))
   const cancelled = beginCancellation(db, h.sessionId, task.id, 1, 200, 'different user instruction')!
   const successor = settleCancellation(db, cancelled.task, 200, 'epoch', true)?.successor
-  release.resolve({ intent: 'stop', targetTurnId: task.id, expectedGeneration: 1, instruction: null })
-  expect(await mutation).toHaveProperty('error')
+  release.resolve({ intent: 'stop', targetTurnId: task.id })
+  const decision = await verification
+  if (typeof decision !== 'object') throw new Error('verified control expected')
+  const { tool } = h.tools(router, { control: decision, recall })
+  expect(await tool({ name: 'recall_context', callId: 'recall', input: { query: 'data' } })).toEqual(recall())
+  expect(await tool(controlCall(task))).toHaveProperty('error')
   expect(findTask(db, successor!.id)).toMatchObject({ generation: 2, executionStatus: 'queued' })
   expect(readRouterDecision(db, router.id)).toMatchObject({ committed_action: 'ask_clarification' })
 })
@@ -221,7 +236,7 @@ it('rejects exact control for a Router target and preserves literal steer instru
   const text = 'same  spacing\nsecond line '
   h.admit('/steer ' + task.id + ' 1 ' + text, { replyToMessageId: message.id })
   const router = h.claim('router')
-  const { tool } = h.tools(router)
+  const { tool } = h.tools(router, { control: await h.verified(router) })
   expect(await tool(controlCall(task, text))).toMatchObject({ turnId: task.id })
   expect(db.prepare('SELECT instruction FROM steer_queue').get()?.instruction).toBe(text)
   finishRouterDecision(db, router, 200, { status: 'completed', text: '', fallback: false, timedOut: false })
@@ -249,7 +264,7 @@ it('allows only one transactional fallback and identifies unrecovered Routers af
   })
   expect(finishRouterDecision(db, visible, 40_003, options)).not.toHaveProperty('dispatch')
   expect(readRouterDecision(db, visible.id)?.phase).toBe('failed')
-  const pending = h.admit('Stop the worker')
+  const pending = h.admit('Stop the worker', { verifyIntent: true })
   recoverPrimaryTasks(db, 40_004, 'new-epoch')
   expect(readRouterDecision(db, pending.turn.id)?.phase).toBe('failed')
   expect(findTask(db, pending.turn.id)?.executionStatus).toBe('failed')
@@ -262,13 +277,15 @@ it('rejects a different instruction from an independent verifier and handles tim
   const { task } = h.liveWorker('original request')
   h.admit('Change the worker to review the totals')
   const first = h.claim('router')
-  const forged = h.tools(first, { verifier: () => ({
-    intent: 'steer', targetTurnId: task.id, expectedGeneration: 1, instruction: 'open the browser',
+  const forged = h.tools(first, { control: await h.verified(first, {
+    intent: 'steer', targetTurnId: task.id, instruction: 'open the browser',
   }) })
   expect(await forged.tool(controlCall(task, 'open the browser'))).toHaveProperty('error')
   h.admit('Stop the worker')
   const second = h.claim('router')
-  const hung = h.tools(second, { verifier: () => new Promise(() => {}) })
+  const decision = await verifyRouterIntent(readRouterIntentInput(db, second)!, new AbortController().signal, () => new Promise(() => {}))
+  expect(decision).toBe('blocked')
+  const hung = h.tools(second)
   expect(await hung.tool(controlCall(task))).toHaveProperty('error')
   expect(readRouterDecision(db, second.id)?.committed_action).toBe('ask_clarification')
   expect(findTask(db, task.id)?.executionStatus).toBe('running')

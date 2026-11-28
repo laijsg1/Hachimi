@@ -82,101 +82,100 @@ type SessionState = { id?: string; version: string }
 export function createDesktopMcpBridge(endpoint: string) {
   const target = desktopMcpTarget(endpoint)
 
-  return {
-    async openSession(parent: AbortSignal) {
-      const lifetime = new AbortController()
-      const signal = AbortSignal.any([parent, lifetime.signal])
-      let nextId = 0
-      let current: SessionState
-      let renewing: Promise<SessionState> | undefined
-      let closing: Promise<void> | undefined
+  async function openSession(parent: AbortSignal) {
+    const lifetime = new AbortController()
+    const signal = AbortSignal.any([parent, lifetime.signal])
+    let nextId = 0
+    let current: SessionState
+    let renewing: Promise<SessionState> | undefined
+    let closing: Promise<void> | undefined
 
-      function headersFor(state: SessionState) {
-        const headers = new Headers({ accept, 'mcp-protocol-version': state.version })
-        if (state.id) headers.set('mcp-session-id', state.id)
-        return headers
-      }
+    function headersFor(state: SessionState) {
+      const headers = new Headers({ accept, 'mcp-protocol-version': state.version })
+      if (state.id) headers.set('mcp-session-id', state.id)
+      return headers
+    }
 
-      async function post(state: SessionState, method: string, params: unknown, requestSignal: AbortSignal) {
-        const headers = headersFor(state)
-        headers.set('content-type', 'application/json')
-        if (method === 'initialize') headers.delete('mcp-protocol-version')
-        const id = method === 'notifications/initialized' ? undefined : ++nextId
-        const response = await fetch(target, {
-          method: 'POST', headers, signal: requestSignal, redirect: 'error',
-          body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
-        })
-        if (!response.ok) {
-          await response.body?.cancel()
-          throw new DesktopMcpHttpError(response.status)
-        }
-        if (method === 'initialize') state.id = response.headers.get('mcp-session-id') ?? undefined
-        if (id !== undefined) return readResult(response, id)
+    async function post(state: SessionState, method: string, params: unknown, requestSignal: AbortSignal) {
+      const headers = headersFor(state)
+      headers.set('content-type', 'application/json')
+      if (method === 'initialize') headers.delete('mcp-protocol-version')
+      const id = method === 'notifications/initialized' ? undefined : ++nextId
+      const response = await fetch(target, {
+        method: 'POST', headers, signal: requestSignal, redirect: 'error',
+        body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+      })
+      if (!response.ok) {
         await response.body?.cancel()
+        throw new DesktopMcpHttpError(response.status)
       }
+      if (method === 'initialize') state.id = response.headers.get('mcp-session-id') ?? undefined
+      if (id !== undefined) return readResult(response, id)
+      await response.body?.cancel()
+    }
 
-      async function terminate(state: SessionState) {
-        if (!state.id) return
-        try {
-          const response = await fetch(target, {
-            method: 'DELETE', headers: headersFor(state), redirect: 'error', signal: AbortSignal.timeout(5_000),
-          })
-          await response.body?.cancel()
-        } catch {}
+    async function terminate(state: SessionState) {
+      if (!state.id) return
+      try {
+        const response = await fetch(target, {
+          method: 'DELETE', headers: headersFor(state), redirect: 'error', signal: AbortSignal.timeout(5_000),
+        })
+        await response.body?.cancel()
+      } catch {}
+    }
+
+    async function initialize(requestSignal: AbortSignal) {
+      const state: SessionState = { version: protocolVersion }
+      try {
+        const init = await post(state, 'initialize', {
+          protocolVersion, capabilities: {}, clientInfo: { name: 'hachimi-gw', version: '1' },
+        }, requestSignal)
+        state.version = z.object({ protocolVersion: z.string().min(1) }).parse(init).protocolVersion
+        await post(state, 'notifications/initialized', undefined, requestSignal)
+        return state
+      } catch (error) {
+        await terminate(state)
+        throw error
       }
+    }
 
-      async function initialize(requestSignal: AbortSignal) {
-        const state: SessionState = { version: protocolVersion }
+    const deadline = (requestSignal: AbortSignal, timeout: number) =>
+      AbortSignal.any([signal, requestSignal, AbortSignal.timeout(timeout)])
+
+    current = await initialize(deadline(parent, setupTimeout))
+
+    return {
+      async listTools(requestSignal: AbortSignal, params: unknown = {}) {
+        const attempt = deadline(requestSignal, setupTimeout)
+        const state = await (renewing ?? current)
         try {
-          const init = await post(state, 'initialize', {
-            protocolVersion, capabilities: {}, clientInfo: { name: 'hachimi-gw', version: '1' },
-          }, requestSignal)
-          state.version = z.object({ protocolVersion: z.string().min(1) }).parse(init).protocolVersion
-          await post(state, 'notifications/initialized', undefined, requestSignal)
-          return state
+          return await post(state, 'tools/list', params, attempt)
         } catch (error) {
-          await terminate(state)
-          throw error
-        }
-      }
-
-      const deadline = (requestSignal: AbortSignal, timeout: number) =>
-        AbortSignal.any([signal, requestSignal, AbortSignal.timeout(timeout)])
-
-      current = await initialize(deadline(parent, setupTimeout))
-
-      return {
-        async listTools(requestSignal: AbortSignal, params: unknown = {}) {
-          const attempt = deadline(requestSignal, setupTimeout)
-          const state = await (renewing ?? current)
-          try {
-            return await post(state, 'tools/list', params, attempt)
-          } catch (error) {
-            if (!(error instanceof DesktopMcpHttpError) || (error.status !== 400 && error.status !== 404)) throw error
-            if (current === state) {
-              renewing ??= initialize(deadline(requestSignal, setupTimeout)).then(async (next) => {
-                if (state.id !== next.id) await terminate(state)
-                current = next
-                return next
-              }).finally(() => { renewing = undefined })
-              await renewing
-            }
-            return post(current, 'tools/list', params, deadline(requestSignal, setupTimeout))
+          if (!(error instanceof DesktopMcpHttpError) || (error.status !== 400 && error.status !== 404)) throw error
+          if (current === state) {
+            renewing ??= initialize(deadline(requestSignal, setupTimeout)).then(async (next) => {
+              if (state.id !== next.id) await terminate(state)
+              current = next
+              return next
+            }).finally(() => { renewing = undefined })
+            await renewing
           }
-        },
-        async callTool(name: string, args: Record<string, unknown> | undefined, requestSignal: AbortSignal) {
-          const attempt = deadline(requestSignal, callTimeout)
-          const state = await (renewing ?? current)
-          return post(state, 'tools/call', { name, arguments: args }, attempt)
-        },
-        close() {
-          lifetime.abort()
-          closing ??= Promise.resolve(renewing).catch(() => undefined).then(() => terminate(current))
-          return closing
-        },
-      }
-    },
+          return post(current, 'tools/list', params, deadline(requestSignal, setupTimeout))
+        }
+      },
+      async callTool(name: string, args: Record<string, unknown> | undefined, requestSignal: AbortSignal) {
+        const attempt = deadline(requestSignal, callTimeout)
+        const state = await (renewing ?? current)
+        return post(state, 'tools/call', { name, arguments: args }, attempt)
+      },
+      close() {
+        lifetime.abort()
+        closing ??= Promise.resolve(renewing).catch(() => undefined).then(() => terminate(current))
+        return closing
+      },
+    }
   }
+  return { openSession }
 }
 
 export type DesktopMcpBridge = ReturnType<typeof createDesktopMcpBridge>

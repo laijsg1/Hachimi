@@ -187,7 +187,7 @@ it('freezes the root policy before Router dispatch and validates a model that ca
     steps: [],
     variants: [
       { channel: 'router', steps: [gate('before-dispatch'), {
-        type: 'router_tool', name: 'dispatch_worker', callId: 'dispatch',
+        type: 'coord_call', name: 'dispatch_worker', callId: 'dispatch',
         input: { dispatchKey: 'work', title: 'Background', instruction: 'research', taskBucket: 'deep_synthesis', complexityScore: 0.83 },
       }] },
       { channel: 'worker', steps: [chunk('result')] },

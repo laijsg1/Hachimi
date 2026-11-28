@@ -6,10 +6,11 @@ import { z } from 'zod'
 import { dumpPrompt, parsePrompt, readScenario, recordEffect } from './scenario.ts'
 import { waitAtGate, waitForCancellation } from './gate.ts'
 import { incoming, resultStderr, send, sendError } from './wire.ts'
-import { mountMcp, promptMcp } from './mcp.ts'
+import { mcpCall, mountMcp, promptMcp } from './mcp.ts'
 import { authSimulation, fakeAuthenticate, fakeAuthMethods, isSignedIn, runFakeLogin, setAuthState } from './auth.ts'
 import { fakeTier, runFakeUsage } from './usage.ts'
 import { requireProfile } from './profile.ts'
+import { coordCall, intentReply, readIntentPrompt } from './router-scenario.ts'
 import type { RpcId } from './wire.ts'
 
 const initializeParams = z.object({ protocolVersion: z.literal(1) })
@@ -64,7 +65,7 @@ if (login) {
 }
 
 const scenario = await readScenario(process.env.FAKE_AGY_SCENARIO)
-type Session = { configGate?: string; mode: typeof modeIds[number]; model: typeof modelIds[number]; thoughtLevel: typeof thoughtLevels[number]; cwd: string; mcp: Awaited<ReturnType<typeof mountMcp>> }
+type Session = { configGate?: string; zeroTool: boolean; mode: typeof modeIds[number]; model: typeof modelIds[number]; thoughtLevel: typeof thoughtLevels[number]; cwd: string; mcp: Awaited<ReturnType<typeof mountMcp>> }
 const sessions = new Map<string, Session>()
 const active = new Map<string, { controller: AbortController; stuckCancel: boolean }>()
 const pending = new Map<RpcId, (result: unknown) => void>()
@@ -74,12 +75,12 @@ let nextPermission = 0
 function configOptions(session: Session) {
   return [
     { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: session.model,
-      options: modelIds.map((value) => ({ value, name: value,
+      options: modelIds.filter((id) => !routerAgent || !scenario.routerModelMenu || scenario.routerModelMenu.includes(id)).map((value) => ({ value, name: value,
         ...(value === 'gemini-4-carbon' && { _meta: { 'hachimi/model-capabilities': { multimodal: false, desktop: false } } }),
       })) },
     ...(session.model === 'claude-sonnet-4-6' ? [] : [{
       id: routerAgent && session.model === 'gemini-4-neon' ? 'effort' : 'thinking-mode', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: session.thoughtLevel,
-      options: thoughtLevels.filter((value) => session.model === 'gemini-4-neon' ? value !== 'high'
+      options: thoughtLevels.filter((value) => session.model === 'gemini-4-neon' ? value !== 'high' && (!routerAgent || scenario.routerNeonMedium || value !== 'medium')
         : !routerAgent || session.model !== 'gemini-4-hydrogen' || value !== 'medium')
         .map((value) => ({ value, name: value })),
     }]),
@@ -125,11 +126,20 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
   let phase: string = 'dump'
   let toolCount = 0
   try {
-    const { blocks, text, channel } = parsePrompt(content)
+    const { blocks, text: rawText, channel: role } = parsePrompt(content)
+    const intent = session.zeroTool ? readIntentPrompt(rawText) : undefined
+    const channel = intent ? 'intent' : role
+    const text = intent?.originUserText ?? rawText
     const execution = scenario.variants.find((variant) => (!variant.channel || variant.channel === channel)
       && (!variant.model || variant.model === session.model) && (!variant.startsWith || text.startsWith(variant.startsWith))) ?? scenario
     active.set(sessionId, { controller, stuckCancel: execution.stuckCancel })
-    await dumpPrompt(process.env.FAKE_AGY_DUMP, blocks, sessionId, session.cwd)
+    const dump = process.env.FAKE_AGY_DUMP
+    await dumpPrompt(intent && dump ? dump + '.intent' : dump, blocks, sessionId, session.cwd)
+    if (intent && execution === scenario) {
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(intentReply(intent)) } })
+      send({ id, result: { stopReason: 'end_turn' } })
+      return
+    }
     if (scenario.usage) update({ sessionUpdate: 'usage_update', used: 12, size: 1000, usage: { inputTokens: 10, outputTokens: 2 } })
     const directive = channel === 'worker' ? promptMcp(text) : undefined
     for (const step of directive ? [...execution.steps, directive] : execution.steps) {
@@ -137,12 +147,16 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
       signal.throwIfAborted()
       if (step.type === 'update') update(step.update)
       if (step.type === 'router_tool') update({ sessionUpdate: 'hachimi_router_tool', name: step.name, callId: step.callId, input: step.input })
-      if (step.type === 'intent_tool') {
-        const match = /^\/(stop|steer)\s+(\S+)\s+(\d+)(?:\s+([\s\S]+))?$/u.exec(text)
-        if (match) update({
-          sessionUpdate: 'hachimi_router_tool', name: match[1] + '_worker', callId: step.callId,
-          input: { expectedTurnId: match[2], expectedGeneration: Number(match[3]), ...(match[4] && { instruction: match[4] }) },
-        })
+      if (step.type === 'intent_tool' || step.type === 'coord_call') {
+        const match = step.type === 'intent_tool' ? /^\/(stop|steer)\s+(\S+)\s+(\d+)(?:\s+([\s\S]+))?$/u.exec(text) : undefined
+        const action = step.type === 'coord_call' ? { name: step.name, arguments: step.input } : match && {
+          name: match[1] + '_worker', arguments: { expectedTurnId: match[2], expectedGeneration: Number(match[3]), ...(match[4] && { instruction: match[4] }) },
+        }
+        if (action) await coordCall(session.mcp, mcpCall.parse({ type: 'mcp_call', server: 'hachimi_coord', ...action }),
+          sessionId + '-coord-' + ++toolCount, update, signal)
+      }
+      if (step.type === 'intent_reply') {
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(intentReply(intent, step)) } })
       }
       if (step.type === 'assert_blocks') {
         const images = blocks.filter(({ type }) => type === 'image')
@@ -169,11 +183,8 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
         const call = step.server === 'hachimi_coord' && step.name === 'stop_worker' && stop
           ? { ...step, arguments: { expectedTurnId: stop[1], expectedGeneration: Number(stop[2]) } } : step
         const toolCallId = sessionId + '-mcp-' + ++toolCount
-        if (call.server === 'hachimi_coord') update({
-          sessionUpdate: 'tool_call', toolCallId, title: call.name, name: 'mcp_hachimi_coord_' + call.name, status: 'in_progress',
-        })
-        const result = await session.mcp.call(call, signal)
-        if (call.server === 'hachimi_coord') update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' })
+        const result = call.server === 'hachimi_coord' ? await coordCall(session.mcp, call, toolCallId, update, signal)
+          : await session.mcp.call(call, signal)
         if (step.capture) {
           const name = step.name + '.txt'
           resultStderr(result)
@@ -289,7 +300,7 @@ for await (const message of incoming()) {
       sendError(id, -32000, 'MCP session setup failed')
       continue
     }
-    const session: Session = { mode: scenario.sessionMode === 'unconfirmed' ? 'default' : scenario.sessionMode, model: 'gemini-4-hydrogen', thoughtLevel: routerAgent ? 'low' : 'medium', cwd: parsed.data.cwd, mcp, configGate: scenario.configGates[sessions.size] }
+    const session: Session = { zeroTool: routerAgent && parsed.data.mcpServers.length === 0, mode: scenario.sessionMode === 'unconfirmed' ? 'default' : scenario.sessionMode, model: 'gemini-4-hydrogen', thoughtLevel: routerAgent ? 'low' : 'medium', cwd: parsed.data.cwd, mcp, configGate: scenario.configGates[sessions.size] }
     sessions.set(sessionId, session)
     send({ id, result: {
       sessionId,

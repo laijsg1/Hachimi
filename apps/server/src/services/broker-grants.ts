@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { RecallBoundary } from '../db/context-recall.ts'
+import type { DesktopToolManifest } from './broker-desktop-manifest.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { WorkbenchTools } from './workbench-tools.ts'
 import type { TurnProgress } from './turn-progress.ts'
@@ -19,6 +20,7 @@ type ConnectorBinding = TurnBinding & Readonly<{
 }>
 
 export type DesktopBinding = TurnBinding & Readonly<{
+  desktopTools: DesktopToolManifest
   acquire: () => 'acquired' | 'manual' | 'busy'
   session: (signal: AbortSignal) => ReturnType<DesktopMcpBridge['openSession']>
 }>
@@ -35,7 +37,7 @@ function digest(value: string) {
 export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) => boolean, idleMs = 20 * 60_000) {
   if (!Number.isSafeInteger(idleMs) || idleMs < 1 || idleMs > 60 * 60_000) throw new Error('broker_idle_invalid')
   type Grant = {
-    id: string; binding: BrokerBinding; task: TurnV2; signal: AbortSignal; progress: TurnProgress
+    id: string; binding: BrokerBinding; task: TurnV2; signal: AbortSignal; progress: TurnProgress; onExternalCall: () => void
     revoke: () => void; touch: () => void; phase: 'issued' | 'initialized' | 'ready'
   }
   const grants = new Map<string, Grant>()
@@ -47,7 +49,7 @@ export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) 
   }
 
   return {
-    issue(binding: BrokerBinding, task: TurnV2, progress: TurnProgress, parent: AbortSignal) {
+    issue(binding: BrokerBinding, task: TurnV2, progress: TurnProgress, parent: AbortSignal, onExternalCall = () => {}) {
       parent.throwIfAborted()
       if (!live(binding, task)) throw new Error('broker_grant_invalid')
       const token = randomBytes(32).toString('base64url')
@@ -67,7 +69,7 @@ export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) 
         id: randomUUID(),
         binding: Object.freeze('grantedTools' in binding
           ? { ...binding, grantedTools: Object.freeze([...binding.grantedTools]) } : { ...binding }),
-        task: Object.freeze({ ...task }), signal: controller.signal, progress, revoke, touch, phase: 'issued',
+        task: Object.freeze({ ...task }), signal: controller.signal, progress, onExternalCall, revoke, touch, phase: 'issued',
       })
       return { token, revoke, signal: controller.signal }
     },

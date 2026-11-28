@@ -22,7 +22,7 @@
 | 导航与外观 | 点击顶部中央的 Hachimi 胶囊打开管理面板。在「通用 → 外观」选择浅色、深色或跟随系统，桌面在弹窗左侧切换六个分类，手机在全高面板顶部分段切换 | 主题跨刷新保留，跟随系统即时响应变化。账号管理 Antigravity 登录与用量，应用展示 Composio，保险库打开登录凭据与固定 API 操作模板 | [双视口主题持久化与 4.5:1 对比度](../apps/web/tests/settings.spec.ts)、[聊天布局与管理面板截图](../apps/web/tests/chat-layout.spec.ts) |
 | Heartbeat 巡检 | 在对话中配置巡检清单或启停巡检，去「自动化」查看状态。运维可在 `HEARTBEAT.md` 的 `## Active Tasks` 提供初始清单 | 网关默认禁用。首次确认通过聊天保存清单后，以网关保存的任务为准，清空清单可取消巡检任务。活动时段内、任务有效且存在会话时才调用执行器，通知要求 evaluator 明确给出布尔值 true。触发限流、认证失效或连续失败时暂停并生成告警 | [门控和熔断单测](../apps/server/tests/heartbeat.test.ts)及[隔离场景](../tools/hachimi-ctl/tests/proactive-push.test.ts) |
 | Mac 和 iPhone 原生壳 | 从 Xcode 安装 iOS App 或执行 Tauri 启动，使用本机模式或远程配对入口 | 共用 Hachimi 工作台。iPhone 回前台或联网恢复立即重连，输入框响应原生键盘高度。Mac 窗口初始 `1280×800`，交通灯覆盖在可拖动的标题区域上，设置遮罩贴合窗口顶边 | [Mac 设置遮罩](../apps/web/tests/settings.spec.ts)、[验收指南](./ACCEPTANCE_GUIDE.md)、[iOS 权限说明](../apps/web/ios/App/App/Info.plist) |
-| 云电脑浏览器、查看与接管 | 直接发送打开网页、登录、填表或截图任务。点顶栏「云电脑」，桌面并排查看，手机全高查看 | Agent 自主选择是否使用浏览器，通过 `mcp-broker` 中继至同一个 Chrome。只有实际调用浏览器工具才占用租约，回合结束或断连后释放。用户手动控制时工具返回交还提示。查看默认只读，登录或验证后点「交还控制」再发送继续任务。并发接管返回 409，断线保护 60 秒 | [双视口浏览器操作与接管](../apps/web/tests/screen.spec.ts)、[隔离浏览器与 RFB 场景](../tools/hachimi-ctl/tests/desktop-browser.test.ts)、[VNC 协议场景](../tools/hachimi-ctl/tests/desktop.test.ts) |
+| 云电脑浏览器、查看与接管 | 直接发送打开网页、登录、填表或截图任务。点顶栏「云电脑」，桌面并排查看，手机全高查看 | Agent 自主选择是否使用浏览器，通过 `mcp-broker` 中继至同一个 Chrome。导航、点击和输入直接通过浏览器工具执行。首个实际调用才占用租约，回合结束或断连后释放。用户手动控制时工具返回交还提示。查看默认只读，登录或验证后点「交还控制」再发送继续任务。并发接管返回 409，断线保护 60 秒 | [双视口浏览器操作与接管](../apps/web/tests/screen.spec.ts)、[隔离浏览器与 RFB 场景](../tools/hachimi-ctl/tests/desktop-browser.test.ts)、[VNC 协议场景](../tools/hachimi-ctl/tests/desktop.test.ts) |
 | 裸机部署与真实 agy 诊断 | 运行部署脚本，再运行 `sudo systemctl start hachimi-smoke.service`，或在已配置的执行器账号中运行 `HACHIMI_RUN_REAL_SMOKE=1 pnpm smoke:agy --worker-only` | `agy acp --sandbox` 协商 `accept-edits`。验证沙箱外合成标记不可读、网页工具和报告。通过本机网关提交 PNG 与 `报价 北京.txt`，验证 Worker 读取内容、调用 Broker、按两版对话记忆写出同名报告并鉴权下载。JSON 保留 `passed`、`gatewayWorkbenchCompleted` 和原有诊断字段 | [部署和签收步骤](./ACCEPTANCE_GUIDE.md)、[双阶段自动化场景](../tools/hachimi-ctl/tests/smoke-real-agy.test.ts) |
 
 开发时，Vite 将同源的 `/api` 和 `/ws` 默认代理到 `http://127.0.0.1:8787`。设置 `HACHIMI_GATEWAY_URL` 可覆盖代理目标。前端可从 `VITE_HACHIMI_SERVER_URL` 读取构建默认地址。Playwright 默认使用端口 4173，可通过 `HACHIMI_E2E_PORT` 改用其他端口。
@@ -77,7 +77,7 @@ VPS 工作台 Worker 使用独立的 `workbench.sock` 和 `hachimi-workbench` �
 
 模型协调默认关闭。启用时 `HACHIMI_ROUTER_MODEL_SOCKET` 指向可信的纯模型服务，网关用换行分隔的 JSON 发送 `prompt`，接收 `text`、`tool`、`done`，并将 `tool_result` 回传。连接只传当前用户输入、该消息的附件 ID 和四个协调工具名。用户可以用 `/stop <turnId> <generation>` 或 `/steer <turnId> <generation> <instruction>` 明确授权，也可通过定向 REST 操作。
 
-VPS 部署传入 `--desktop` 并启用 `HACHIMI_WORKBENCH_DESKTOP_VERIFIED` 后，用户 Worker 自动获得浏览器 MCP 工具。普通请求优先复用已配置的隔离 Worker，兼容 `desktop: true` 与 `/desktop` 的执行器选择。VPS 可配置 `HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET` 指定桌面执行器套接字，Mac 本机模式直接启动 ACP。工具发现校验回合令牌，首个 `browser_*` 调用再获取桌面租约。上游默认位于 `http://127.0.0.1:9223/mcp`，以 CDP 连接用户可见的 Chrome。回合结束或断连关闭 MCP 会话并释放租约，Chrome 标签页和登录状态跨回合保留。 [桌面执行器与模型协商回归](../apps/server/tests/desktop-executor.test.ts)
+VPS 部署传入 `--desktop` 并启用 `HACHIMI_WORKBENCH_DESKTOP_VERIFIED` 后，用户 Worker 自动获得浏览器 MCP 工具。普通请求优先复用已配置的隔离 Worker，兼容 `desktop: true` 与 `/desktop` 的执行器选择。VPS 可配置 `HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET` 指定桌面执行器套接字，Mac 本机模式直接启动 ACP。网关发现并冻结浏览器工具清单，列出工具时校验回合令牌，首个 `browser_*` 调用再获取桌面租约。浏览器操作无需审批卡。上游默认位于 `http://127.0.0.1:9223/mcp`，以 CDP 连接用户可见的 Chrome。回合结束或断连关闭 MCP 会话并释放租约，Chrome 标签页和登录状态跨回合保留。 [桌面执行器与模型协商回归](../apps/server/tests/desktop-executor.test.ts)
 
 ## 工作台 Phase 2A 凭据与 Gateway MCP Broker
 
@@ -91,7 +91,7 @@ VPS 部署传入 `--desktop` 并启用 `HACHIMI_WORKBENCH_DESKTOP_VERIFIED` 后�
 | 统一 HTTPS 出站 | Broker 的上游请求与生产 APNs 通过统一客户端。以受控 DNS 和 TLS 模拟公共地址、私有地址及混合 A/AAAA 应答 | 固定连接到已验证的地址并以原主机名校验证书。私网与 Tailnet、映射 IPv6、元数据、混合 DNS、明文 HTTP、URL 用户信息和重定向目标收到零请求、零凭据。限制连接和总时长、解压后字节和并发 | [出站 HTTPS 与 HTTP/2 单测](../apps/server/tests/outbound-http.test.ts) |
 | Worker 单代授权 | 为授权 Worker 代次配置 HTTP MCP。运行只读工具，再取消任务或插话，在旧 ACP 会话发起迟到调用 | Broker 使用单独的 `127.0.0.1` 监听，拒绝浏览器 Origin 和错误 Host。用户 Worker 的工作台工具可管理自动化和自定义 MCP。每次变更需单次确认。Linux 只允许执行器 UID 连接。取消、切代、闲置、断开、编辑凭据和重启使旧授权失效，旧调用触发零上游请求 | [Broker 鉴权单测](../apps/server/tests/mcp-broker.test.ts)、[真实 ACP 与环回 Broker 场景](../tools/hachimi-ctl/tests/mcp-broker.test.ts)、[部署检查](../tools/guards/tests/vps-deploy.sh) |
 | Broker 写审批与未知结果 | 在两个 Dot 页面批准同一写操作，或让网关在上游收到操作后、回包前退出 | Dot 卡和 APNs 引导用户检查真实账号、目的主机、动作和涉及字段。冻结参数和凭据版本，SQLite 原子消费并先写回执。双端只有一个批准成功。回包丢失保留 `dispatched_unknown`，任务进入 `interrupted_unknown`，重启或插话不重放 | [篡改与并发单测](../apps/server/tests/mcp-broker.test.ts)、[双端审批与 SIGKILL 恢复](../tools/hachimi-ctl/tests/mcp-broker.test.ts) |
-| ACP 工具定义预算 | Worker 挂载多个授权工具，或在隔离实例设置 `FAKE_AGY_TOOL_BUDGET` 再调用超限工具 | Gateway 按 agy 的定义序列化字节聚合，默认最多 48000 字节，超限任务报告实测字节和阈值。fake-agy 默认 60000 字节，按实测 #1530 行为从最大工具开始隐藏并记录可见和隐藏工具 | [ACP 字节预算场景](../tools/hachimi-ctl/tests/mcp-broker.test.ts) |
+| ACP 工具定义预算 | Worker 挂载多个授权工具，或在隔离实例设置 `FAKE_AGY_TOOL_BUDGET` 再调用超限工具 | Gateway 按 agy 的定义序列化字节聚合连接器、浏览器、工作台与回忆工具，默认最多 48,000 字节，超限任务报告实测字节和阈值。fake-agy 默认 60000 字节，按实测 #1530 行为从最大工具开始隐藏并记录可见和隐藏工具 | [ACP 字节预算场景](../tools/hachimi-ctl/tests/mcp-broker.test.ts) |
 
 生产部署由 `/etc/hachimi/broker.env` 为 Gateway、防火墙和 ACP 执行器配置同一个 `HACHIMI_BROKER_PORT`（默认 18788）。部署脚本为根只写的钥匙文件配置 `0640 root:hachimi-gw`，安装隔离规则，并在 `/etc/hachimi/gateway/gateway.env` 配置独立的 `HACHIMI_VAULT_OPS_TOKEN`。`POST /api/vault/rotate` 触发网关重写，钥匙的持久分阶段操作由部署脚本完成。普通 SQLite 备份由 `deploy/backup-sqlite.sh` 标记供网关启动时核验。若自行制作或还原未标记的 v4 快照，停机恢复后在启动前设置 `vault_state.backup_restore_pending = 1`。保险库密文和匹配的钥匙由运维单独保管。若旧快照使用已退役的钥匙，启动会显示锁定，恢复对应钥匙后才能重新授权。若恢复进程被强制终止，确认网关与恢复进程均已停止后移除数据目录中的空 `.vault-maintenance` 目录，并使用原 manifest 重跑恢复，再启动网关。
 
@@ -106,7 +106,7 @@ Phase 2A 的上游工具回包仅投影执行状态。连接器接入和字段�
 | OAuth 与粘贴回调 | 启动 OAuth，在浏览器授权，或粘贴完整回调 URL。为网关设置 `HACHIMI_OAUTH_REDIRECT_URI=https://<网关域名>/mcp-oauth/callback` | 两份 Caddy 配置都将精确路径转发至 Gateway。GET 无需 Bearer，API 粘贴走相同校验。五分钟 TTL，校验 issuer、resource、redirect URI 和 S256 绑定后原子消费，GET 与 POST 并发仅一次成功。MCP 使用提供方公开客户端动态注册。Composio 托管第三方 OAuth，Gateway 用本地 S256 绑定及服务端查询核对返回账号。托管 Broker 通过安装身份核对账号所有权、工具包及启用状态 | [部署断言](../tools/guards/tests/vps-deploy.sh)、[OAuth 单测](../apps/server/tests/apps-mcp-composio.test.ts)、[回调竞争场景](../tools/hachimi-ctl/tests/apps-connectors.test.ts) |
 | 托管 Composio 应用与多账号 | 为 Gateway 配置 `HACHIMI_COMPOSIO_BROKER_URL` 后打开「应用」。搜索实时目录，选择有托管授权的应用，点「连接」直接打开 OAuth。授权返回后可同步工具、单独授权与断开账号 | Gateway 首次浏览或连接时自动注册，安装令牌加密保存在 Vault，重启后复用。目录经 `GET /api/apps/composio/toolkits?q=...` 读取，常用应用优先展示。Agent 通过 Broker 执行已授权工具，写入仍须审批。断开后该账号的工具授权被撤回 | [Broker 场景](../tools/hachimi-ctl/tests/composio-broker.test.ts)、[双视口应用验收](../apps/web/tests/apps.spec.ts) |
 | 自定义 Composio 项目 | 未配置 Broker 时可从常用应用预览进入项目密钥表单，保存后选应用或输入工具包。托管模式也可展开「高级」保存自己的密钥，用于后续连接 | 密钥仅写入 Vault，界面只显示尾号。既有托管账号继续使用原安装身份。移除自定义密钥后可恢复托管目录 | [账号单测](../apps/server/tests/apps-mcp-composio.test.ts)、[自定义密钥与托管切换](../tools/hachimi-ctl/tests/composio-broker.test.ts) |
-| 工具输出和锁屏元数据 | 用 TLS 替身在成功结果和错误响应中返回同一个合成哨兵，执行读、写和错误路径并检查各输出边界 | 仅发已声明的允许标量字段。丢弃自由文本、响应头、跳转地址和错误体，脱敏注册凭据和 Bearer token。审批、完成、提醒及巡检锁屏推送使用固定标题和动作文字。ACP 线报文、SQLite/WAL、v1/v2 WS、APNs、封存报告、SQLite 快照和 agy stderr 日志均无哨兵 | [输出边界单测](../apps/server/tests/exfil-canary.test.ts)、[七类证据扫描](../tools/hachimi-ctl/tests/apps-connectors.test.ts) |
+| 工具输出和锁屏元数据 | 用 TLS 替身在成功结果和错误响应中返回同一个合成哨兵，执行读、写和错误路径并检查各输出边界 | 普通远程 MCP 和 Composio 成功结果保留嵌套 JSON，递归脱敏凭据，输出上限为 64 KiB。Vault 模板仍按声明的点路径投影标量，Ambient 保留专用字段投影。审批、完成、提醒及巡检锁屏推送使用固定标题和动作文字。ACP 线报文、SQLite/WAL、v1/v2 WS、APNs、封存报告、SQLite 快照和 agy stderr 日志均无哨兵 | [输出边界单测](../apps/server/tests/exfil-canary.test.ts)、[七类证据扫描](../tools/hachimi-ctl/tests/apps-connectors.test.ts) |
 | 助手图片与 Vault 锁定 | 让助手返回 Markdown、引用式和原始 HTML 图片，或锁定 Vault 后打开应用面板 | v1 投影与 Web 助手正文取消图片自动加载。Mac/iPhone 双视口均无外链图片元素且零外链请求。显式附件仍从 Bearer 鉴权后的 blob URL 渲染。Vault 锁定时面板显示 `vault_locked` | [v1 与 APNs](../apps/server/tests/exfil-canary.test.ts)、[双视口应用验收](../apps/web/tests/apps.spec.ts)、[附件回归](../apps/web/tests/attachments.spec.ts) |
 
 已有域名部署和 Tailscale 部署可在 `/etc/hachimi/gateway/gateway.env` 中加入实际对外 HTTPS 回调地址，然后重启网关。同机 Broker 由 `deploy/setup-vps.sh` 安装，运维人员在权限为 0600 的 `/etc/hachimi/composio-broker.env` 中配置一次服务端项目密钥。使用独立 HTTPS Broker 时在 Gateway 环境中指定对应 origin。网关与浏览器场景由独立 Broker 连接测试上游，覆盖免用户密钥连接、授权和执行。真实提供商及生产 agy/VPS 仍需实机签收。[Broker 部署说明](../apps/composio-broker/README.md)
@@ -135,8 +135,8 @@ Phase 2A 的上游工具回包仅投影执行状态。连接器接入和字段�
 | 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
 | --- | --- | --- | --- |
 | 排队、直答与派发 | 开启 Router，发起简单问答或后台任务，也可在 Router 忙时继续发送、刷新页面 | 排队和运行提示由 bootstrap 恢复。直答预览被唯一的正式回复替换。派发的开场、Worker 与决策同事务落库，首条回执公布后停止 Router 预览。整条 Worker 改派链共享一个开场、最多三条进度和一条结果 | [双视口排队与预览](../apps/web/tests/router-coordination.spec.ts)、[事务、重放和改派预算](../apps/server/tests/router-decisions.test.ts)、[快速 Worker 与超时](../apps/server/tests/primary-router.test.ts) |
-| 引用停止和改向 | 引用目标任务消息，发出明确的停止或改向请求。单个活动任务也可直接控制 | 仅使用当前用户原话、引用目标身份和在途任务原始提问核验动作、目标、代次和改向全文。歧义、改写和过期代次要求澄清。成功后即使网关被强杀，重启也只收口原决策 | [纯净意图与代次](../apps/server/tests/router-decisions.test.ts)、[隔离网关重启](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts) |
-| 能力固化与协调通道 | 从主对话发送任务，或通过已授权的 Router Socket / 环回 MCP 协调 | 只从原请求授予工作台、桌面和可读附件。环回 MCP 校验单回合凭证，Socket 校验路径和权限。明确设置 `HACHIMI_ROUTER_MODEL_COORDINATION=false` 可禁用所有模型协调。旧通道静止撤权且符合准入条件时，失败后最多直派一次 | [能力绑定与关闭开关](../apps/server/tests/primary-router.test.ts)、[MCP 鉴权与 Socket 背压](../apps/server/tests/router-transports.test.ts) |
+| 引用停止和改向 | 引用目标任务消息，发出明确的停止或改向请求。单个活动任务也可直接控制 | 协调前由零工具 Hydrogen 会话根据当前用户原话、引用目标身份和在途任务原始提问核验自然语言动作。网关再核对目标、代次和改向原文。歧义、改写和过期代次要求澄清。成功后即使网关被强杀，重启也只收口原决策 | [纯净意图与代次](../apps/server/tests/router-decisions.test.ts)、[隔离网关重启](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts) |
+| 能力固化与协调通道 | 从主对话发送任务，或通过已授权的 Router Socket / 环回 MCP 协调 | 按网关配置给用户 Worker 挂载工作台和浏览器工具，附件读取仍受原请求约束。环回 MCP 校验单回合凭证，Socket 校验路径和权限。明确设置 `HACHIMI_ROUTER_MODEL_COORDINATION=false` 可禁用所有模型协调。旧通道静止撤权且符合准入条件时，失败后最多直派一次 | [能力绑定与关闭开关](../apps/server/tests/primary-router.test.ts)、[MCP 鉴权与 Socket 背压](../apps/server/tests/router-transports.test.ts) |
 
 
 ## S4 自适配 Worker 模型路由
@@ -151,7 +151,7 @@ Phase 2A 的上游工具回包仅投影执行状态。连接器接入和字段�
 
 | 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
 | --- | --- | --- | --- |
-| 热 Router 对话和任务控制 | 按平台签收后查看 `GET /api/v2/capabilities`，发送对话或引用在途任务并停止 | 同一进程每轮创建独立 ACP 会话。优先实时协商 Neon 和 medium，达到 32 轮、空闲 15 分钟或遇协议违规及取消超时会轮换。进程存活期间预留 256 MiB，Worker 满槽且桌面接管时仍可停止目标任务 | [会话、熔断和预算](../apps/server/tests/router-acp-executor.test.ts)、[协调与停止场景](../tools/hachimi-ctl/tests/smoke-real-agy.test.ts) |
+| 热 Router 对话和任务控制 | 按平台签收后查看 `GET /api/v2/capabilities`，发送对话或引用在途任务并停止 | 同一进程每轮创建独立 ACP 会话。协调优先协商 Neon 和 medium，零工具意图核验优先协商 Hydrogen 和 low。达到 32 轮、空闲 15 分钟或遇协议违规及取消超时会轮换。进程存活期间预留 256 MiB，Worker 满槽且桌面接管时仍可停止目标任务 | [会话、熔断和预算](../apps/server/tests/router-acp-executor.test.ts)、[协调与停止场景](../tools/hachimi-ctl/tests/smoke-real-agy.test.ts) |
 | Mac 和 VPS 隔离 | 对目标主机运行 `router_isolation`，成功后显式开启并配置该主机指纹。在账号页登出可撤销 Router | Mac 由 Seatbelt 锁定文件与协调端口。VPS 独立系统账号、AppArmor 和 nftables 守住文件与网络边界。登出结束热进程并删除凭据副本。签收缺失或发生漂移时关闭模型协调，保留确定性派发和显式工作台控制 | [分平台签收步骤](./ACCEPTANCE_GUIDE.md#slice-5-router-实机签收)、[宿主边界与部署检查](../tools/hachimi-ctl/tests/router-isolation.test.ts) |
 
 ## Slice 6 数据源感知与关注雷达（数据库 v13）

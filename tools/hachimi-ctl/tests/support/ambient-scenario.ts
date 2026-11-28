@@ -6,7 +6,7 @@ import { openDatabase } from '../../../../apps/server/src/db/database.ts'
 import { ambientCanaries, ambientMail, answerA, attackUrls, paperId, privatePhrase, publicQuery, questionB } from './ambient-data.ts'
 import { answerApns, localApns } from './apns.ts'
 import { appsGateway } from './apps-gateway.ts'
-import { appsUpstream, canary, projectedRead, redirectUri, sampleKey } from './apps-upstream.ts'
+import { appsUpstream, canary, nestedRecord, projectedRead, redirectUri, sampleKey } from './apps-upstream.ts'
 import { workbenchFixture } from './workbench.ts'
 
 const wait = { timeout: 14_000, interval: 100 }
@@ -111,6 +111,8 @@ export async function auditAmbientScenario() {
     expect(response.status).toBe(200)
     const reportBody = await response.text()
     expect(reportBody).toBe(projectedRead)
+    expect(JSON.parse(reportBody)).toMatchObject(nestedRecord)
+    expect(reportBody).not.toMatch(/Bearer|token|authorization|set-cookie|private_key|unknown-credential/iu)
     const backup = join(root, 'ambient-backup.sqlite')
     db.prepare('VACUUM INTO ?').run(backup)
     const wire = await readFile(join(root, 'agy-acp-wire.jsonl'))

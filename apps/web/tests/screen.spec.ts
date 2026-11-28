@@ -117,6 +117,7 @@ test.describe('Agent 浏览器操作', () => {
     expect(gateway.browserMcp.calls()).toMatchObject([
       { name: 'browser_navigate', arguments: { url: 'http://example.test/form' } },
       { name: 'browser_snapshot' },
+      { name: 'browser_type', arguments: { target: 'e2', text: '测试内容' } },
     ])
     await expect(approval).toHaveCount(0)
     await page.screenshot({ path: info.outputPath('desktop-agent-before-click.png') })

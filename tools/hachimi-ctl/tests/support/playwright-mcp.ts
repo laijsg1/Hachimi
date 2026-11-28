@@ -8,6 +8,7 @@ export const browserTools = [
   tool('browser_navigate', { url: { type: 'string' } }),
   tool('browser_snapshot'),
   tool('browser_click', { target: { type: 'string' } }),
+  tool('browser_type', { target: { type: 'string' }, text: { type: 'string' } }),
   tool('browser_take_screenshot'),
   tool('browser_handle_dialog', { accept: { type: 'boolean' } }),
   tool('browser_tabs', { action: { type: 'string' } }),
@@ -17,6 +18,7 @@ export const browserResults: Record<string, unknown> = {
   browser_navigate: { content: [{ type: 'text', text: '已打开测试网页' }] },
   browser_snapshot: { content: [{ type: 'text', text: 'button 提交 [ref=e3]' }] },
   browser_click: { content: [{ type: 'text', text: '网页操作完成' }] },
+  browser_type: { content: [{ type: 'text', text: '已填写测试内容' }] },
   browser_take_screenshot: { content: [{ type: 'text', text: '截图' }, browserImage], _meta: { source: 'fixture' } },
 }
 export const browserRpcError = { code: -32602, message: 'Invalid browser tool', data: { source: 'fixture' } }

@@ -1,0 +1,63 @@
+import type { McpToolDefinition, TurnV2 } from '@hachimi/protocol'
+import type { DesktopMount } from './broker-desktop.ts'
+import { browserTool, discoverDesktopTools } from './broker-desktop-manifest.ts'
+import { BrokerError } from './broker-http.ts'
+import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
+import type { TurnProgress } from './turn-progress.ts'
+
+export async function desktopManifest(bridge: DesktopMount['bridge'], lease: DesktopMount['lease'], signal: AbortSignal, required: boolean) {
+  try {
+    const tools = await discoverDesktopTools(bridge, signal)
+    if (tools.length) return { bridge, lease, tools }
+  } catch {
+    signal.throwIfAborted()
+  }
+  if (required) throw new BrokerError(502, 'desktop_mcp_upstream_unavailable')
+}
+
+function qualifiedTool(name: string) {
+  return /^(?:mcp_)?(hachimi(?:_[1-9]\d*)?)(?:_[a-f0-9]{8})?[_./:]([a-z0-9_-]+)$/u.exec(name)
+}
+
+export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: TurnProgress, signal: AbortSignal, options: {
+  connectors: WorkerBrokerAccess; desktop?: DesktopMount; workbench: readonly McpToolDefinition[]; recall: boolean
+  onExternalCall: () => void
+}) {
+  const { connectors, desktop, workbench, recall, onExternalCall } = options
+  const extras = [desktop?.tools, workbench.length ? workbench : undefined, recall ? [broker.recallDefinition] : undefined]
+    .filter((tools) => tools !== undefined)
+  const mounted = broker.mount(task, connectors, progress, signal, extras, onExternalCall)
+  const servers = [...mounted.servers]
+  const names = new Map(servers.map((server, index) => [server.name, new Set(connectors[index]?.grantedTools)]))
+  const revokers: (() => void | Promise<void>)[] = [mounted.revoke]
+  let browserServer: string | undefined
+  function add(mount: { server: typeof servers[number]; revoke: () => void | Promise<void> } | undefined, tools: readonly McpToolDefinition[]) {
+    if (!mount) return
+    servers.push(mount.server)
+    names.set(mount.server.name, new Set(tools.map(({ name }) => name)))
+    revokers.push(mount.revoke)
+  }
+  async function revoke() {
+    await Promise.all(revokers.map((stop) => stop()))
+  }
+  try {
+    if (desktop) {
+      const mount = broker.mountDesktop(task, desktop, progress, signal, servers.length, onExternalCall)
+      browserServer = mount.server.name
+      add(mount, desktop.tools)
+    }
+    if (workbench.length) add(broker.mountWorkbench(task, progress, signal, servers.length, onExternalCall), workbench)
+    if (recall) add(broker.mountRecall(task, progress, signal, servers.length), [broker.recallDefinition])
+  } catch (error) {
+    void revoke().catch(() => undefined)
+    throw error
+  }
+  return {
+    servers, revoke,
+    governs(tool: string) {
+      const qualified = qualifiedTool(tool)
+      if (qualified?.[1] && qualified[2]) return names.get(qualified[1])?.has(qualified[2]) ?? false
+      return Boolean(browserServer && browserTool.test(tool) && names.get(browserServer)?.has(tool))
+    },
+  }
+}

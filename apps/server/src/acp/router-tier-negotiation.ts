@@ -1,0 +1,35 @@
+import type { SessionRouter } from './session-config.ts'
+
+export type ModelTier = 'neon' | 'hydrogen'
+export type RouterFallback = 'model_unreported' | 'model_not_offered' | 'effort_not_offered'
+
+export function routerTierPreferences(tier: ModelTier, overrides?: { model?: string; thought?: string }) {
+  return {
+    model: overrides?.model ?? 'gemini-4-' + tier,
+    thought: overrides?.thought ?? (tier === 'neon' ? 'medium' : 'low'),
+  }
+}
+
+export function negotiateRouterModel(preferences: ReturnType<typeof routerTierPreferences>, fallback: RouterFallback[]): SessionRouter {
+  return async ({ initial, selectModel, confirmArm }) => {
+    const models = initial.modelConfig?.options ?? []
+    if (!models.length && !initial.model) {
+      fallback.push('model_unreported')
+      return
+    }
+    const preferred = models.find(({ value }) => value === preferences.model)?.value
+    if (!preferred && initial.model !== preferences.model) fallback.push('model_not_offered')
+    const candidates = new Set(preferred ? [preferred] : [initial.model, ...models.map(({ value }) => value)])
+    for (const modelId of candidates) {
+      if (!modelId) continue
+      const offer = await selectModel(modelId)
+      if (!offer) continue
+      const effort = offer.thoughtLevelConfig?.options.find(({ value, name }) =>
+        [value, name].some((label) => label.toLowerCase() === preferences.thought.toLowerCase()))?.value
+      if (!effort && offer.thoughtLevel !== preferences.thought) fallback.push('effort_not_offered')
+      if (!await confirmArm({ modelId, thoughtLevel: effort ?? offer.thoughtLevel ?? '' })) break
+      return
+    }
+    throw new Error('router_config_unconfirmed')
+  }
+}

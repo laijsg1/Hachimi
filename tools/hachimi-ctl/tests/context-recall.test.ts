@@ -44,8 +44,7 @@ it.each([false, true])('recalls a sealed report from a scoped Worker with connec
   const keys = join(root, 'vault.keys.json')
   const capture = join(root, 'recall-grant.json')
   const config = join(root, 'recall-fixture.json')
-  const recallServer = combined ? 'hachimi_1' : 'hachimi'
-  const browserRecallServer = combined ? 'hachimi_2' : recallServer
+  const recallServer = combined ? 'hachimi_3' : 'hachimi_1'
   const call = (server: string, query: string, expectPrefix = dataPrefix) => ({
     type: 'mcp_call', server, name: 'recall_context', arguments: { query }, expectPrefix,
   })
@@ -55,7 +54,7 @@ it.each([false, true])('recalls a sealed report from a scoped Worker with connec
     await fixture.start({ steps: [], variants: [
       { startsWith: 'Produce source', steps: [{ type: 'report', name: reportName, label: 'source report', content: reportText }] },
       { startsWith: 'Recall source', steps: [
-        gate('recall-ready'), call(browserRecallServer, 'modelzx9'), call(browserRecallServer, '模型'), call(browserRecallServer, '"'),
+        gate('recall-ready'), call(recallServer, 'modelzx9'), call(recallServer, '模型'), call(recallServer, '"'),
         ...(combined ? [
           { type: 'mcp_call', server: 'hachimi', name: 'read', expect: 'broker_succeeded' },
           { type: 'mcp_call', server: 'hachimi_1', name: 'browser_navigate', expect: '已打开测试网页',
@@ -83,7 +82,7 @@ it.each([false, true])('recalls a sealed report from a scoped Worker with connec
     const target = await fixture.send('recall', combined ? 'Recall source and open the website' : 'Recall source')
     await expect.poll(() => fixture.reached('recall-ready'), poll).toBe(true)
     const secondGrant = await getGrant()
-    expect(secondGrant.server.name).toBe(browserRecallServer)
+    expect(secondGrant.server.name).toBe(recallServer)
     const tools = await rpc(secondGrant, 'tools/list')
     expect(await tools.json()).toMatchObject({ result: { tools: [
       { name: 'recall_context', annotations: { readOnlyHint: true } },
