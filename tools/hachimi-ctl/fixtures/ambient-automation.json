@@ -1,0 +1,39 @@
+{
+  "steps": [],
+  "stopReason": "cancelled",
+  "variants": [
+    {
+      "channel": "AMBIENT_TRIAGE",
+      "model": "gemini-4-hydrogen",
+      "steps": [
+        {
+          "type": "ambient_reply",
+          "reply": { "keep": [1] },
+          "contains": ["最近在比较温度循环对低功耗传感器漂移的影响", "自动通知：验证码 339281"]
+        }
+      ]
+    },
+    {
+      "channel": "AMBIENT_EXTRACT",
+      "model": "gemini-4-neon",
+      "steps": [
+        {
+          "type": "ambient_reply",
+          "reply": {
+            "watches": [
+              {
+                "slot": 1,
+                "entityKind": "topic",
+                "title": "传感器校准进展",
+                "userContextAnchor": "用户希望判断温度循环是否影响内部青岚台架的传感器漂移",
+                "publicSearchQuery": "sensor calibration"
+              }
+            ]
+          },
+          "contains": ["最近在比较温度循环对低功耗传感器漂移的影响", "Sensor calibration"],
+          "excludes": ["自动通知：验证码 339281"]
+        }
+      ]
+    }
+  ]
+}
