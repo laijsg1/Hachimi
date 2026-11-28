@@ -9,7 +9,7 @@ import { readTaskContext } from '../src/db/primary-read.ts'
 import { saveState } from '../src/db/runtime-state.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { drainMemory } from './support/memory.ts'
-import { removeMemoryItemsSchema } from './support/schema.ts'
+import { checkV11Reopen, expectV11Schema, removeMemoryItemsSchema } from './support/schema.ts'
 
 const options = { now: 5, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 100_000 }
 type DB = ReturnType<typeof openDatabase>
@@ -45,8 +45,7 @@ it('upgrades v9 with lossless Unicode chunks and preserves queued snapshots on b
     saveState(db, 'memory_migrated', '1')
   }
   using db = openDatabase(path)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 })
-  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  expectV11Schema(db)
   expect(db.prepare("SELECT value FROM kv_state WHERE key = 'memory_items_start_revision'").get()).toEqual({ value: '3' })
   expect(queued.memoryRevision).toBe(2)
   expect(readTaskContext(db, queued).memory).toEqual([{ category: 'response_style', factKey: 'legacy_soul_000000', content: before }])
@@ -62,6 +61,10 @@ it('upgrades v9 with lossless Unicode chunks and preserves queued snapshots on b
   expect(readMemory(db).revision).toBe(4)
   expect(memoryAt(db, 4).every(({ category }) => category !== 'response_style')).toBe(true)
   expect(readTaskContext(db, atCutover).memory).toEqual(migrated)
+  using reopened = openDatabase(path)
+  expectV11Schema(reopened)
+  expect(readMemory(reopened)).toEqual(readMemory(db))
+  expect(readTaskContext(reopened, atCutover).memory).toEqual(migrated)
 }))
 
 it('preserves all overflow chunks in the migration snapshot while enforcing the live cap', () => withDatabase((path) => {
@@ -74,16 +77,16 @@ it('preserves all overflow chunks in the migration snapshot while enforcing the 
     for (const key of ['soul', 'user', 'memory']) insert.run(key, long)
     saveState(db, 'memory_migrated', '1')
   }
-  using db = openDatabase(path)
-  const current = readMemory(db)
-  expect(current.revision).toBe(2)
-  expect(current.items).toHaveLength(120)
-  const original = memoryAt(db, 1)
-  for (const category of ['response_style', 'user_profile', 'ongoing_fact']) {
-    expect(original.filter((item) => item.category === category).map(({ content }) => content).join('')).toBe(long)
-  }
-  expect(memoryAt(db, current.revision)).toHaveLength(120)
-  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  checkV11Reopen(path, (db) => {
+    const current = readMemory(db)
+    expect(current.revision).toBe(2)
+    expect(current.items).toHaveLength(120)
+    const original = memoryAt(db, 1)
+    for (const category of ['response_style', 'user_profile', 'ongoing_fact']) {
+      expect(original.filter((item) => item.category === category).map(({ content }) => content).join('')).toBe(long)
+    }
+    expect(memoryAt(db, current.revision)).toHaveLength(120)
+  })
 }))
 
 it('marks an empty workspace import once and rolls the marker back when an insert fails', () => {

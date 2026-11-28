@@ -1,10 +1,10 @@
 import type { PermissionOption } from '@hachimi/protocol'
 import type { AcpSessionUpdate, ToolKind } from './session-updates.ts'
-import { toolSummary } from './progress-summary.ts'
+import { stageSummary, toolSummary } from './progress-summary.ts'
 import { decodeSessionUpdate } from './session-updates.ts'
 
 type ToolUpdate = Extract<AcpSessionUpdate, { toolCallId: string }>
-type ToolEntry = { initial?: ToolKind; patch?: ToolKind; name?: string; title?: string; host?: string; status?: string }
+type ToolEntry = { initial?: ToolKind; patch?: ToolKind; name?: string; title?: string; status?: string; counted?: boolean }
 type PermissionPresentation = { action: string | null; targetSummary: string | null; options: PermissionOption[] }
 
 export type ToolPermission = {
@@ -29,6 +29,7 @@ const toolPresentation = {
 export const workingLabel = toolPresentation.other.label
 
 export class EventCollapser {
+  private readonly completed = new Map<string, Map<string, number>>()
   private readonly tools = new Map<string, Map<string, ToolEntry>>()
 
   consume(raw: unknown) {
@@ -44,8 +45,15 @@ export class EventCollapser {
     }
     const kind = this.merge(update)
     const entry = this.toolIdentity(update.sessionId, update.toolCallId)
+    const stage = toolSummary(kind, entry?.name, entry?.title)
+    const completed = this.completed.get(update.sessionId) ?? new Map<string, number>()
+    if (entry && update.status === 'completed' && !entry.counted && stage && kind !== 'think') {
+      entry.counted = true
+      completed.set(stage, (completed.get(stage) ?? 0) + 1)
+      this.completed.set(update.sessionId, completed)
+    }
     const active = !entry?.status || entry.status === 'in_progress'
-    const summary = active ? toolSummary(kind, entry?.name, entry?.title, entry?.host) : undefined
+    const summary = active ? stageSummary(stage, completed) : undefined
     return { type: 'progress', label: toolPresentation[kind].label, ...(summary && { summary }) } as const
   }
 
@@ -79,16 +87,15 @@ export class EventCollapser {
     return this.tools.get(sessionId)?.get(toolCallId)
   }
 
-  private merge({ sessionId, toolCallId, type, kind, name, title, host, status }: ToolUpdate): ToolKind {
-    if (kind || name || title || host || status) {
+  private merge({ sessionId, toolCallId, type, kind, name, title, status }: ToolUpdate): ToolKind {
+    if (kind || name || title || status) {
       const tools = this.tools.get(sessionId) ?? new Map<string, ToolEntry>()
       this.tools.set(sessionId, tools)
       const entry = tools.get(toolCallId) ?? {}
       if (kind) entry[type === 'tool_call' ? 'initial' : 'patch'] = kind
       if (name) entry.name = name
       if (title) entry.title = title
-      if (host) entry.host = host
-      if (status) entry.status = status
+      if (status && !entry.counted) entry.status = status
       tools.set(toolCallId, entry)
     }
     return this.toolKind(sessionId, toolCallId)

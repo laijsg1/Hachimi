@@ -15,9 +15,15 @@ test('引用气泡、取消、发送并在重启后恢复，同时拒绝跨会�
   const quote = source.getByRole('button', { name: '引用', exact: true })
   await expect(source).toBeVisible()
   const showQuote = async () => {
-    if (info.project.use.hasTouch) await source.locator('.thread-bubble').tap()
-    else await source.hover()
-    await quote.click()
+    const bubble = source.locator('.thread-bubble')
+    if (info.project.use.hasTouch) {
+      await bubble.tap()
+      return quote.click()
+    }
+    await expect(async () => {
+      await bubble.hover({ timeout: 1_000 })
+      await quote.click({ timeout: 1_000 })
+    }).toPass({ timeout: 5_000 })
   }
   await expect(list.getByRole('article').filter({ hasText: '好的，我先' }).getByRole('button', { name: '引用', exact: true })).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('before-quote.png') })

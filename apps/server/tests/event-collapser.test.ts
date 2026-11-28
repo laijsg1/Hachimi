@@ -82,13 +82,13 @@ describe('EventCollapser properties', () => {
   })
 })
 
-it('extracts only the navigation host and controlled labels from live ACP steps', () => {
+it('uses controlled labels from live ACP steps without exposing navigation URLs', () => {
   const collapser = new EventCollapser()
   const consume = (update: object) => collapser.consume({ sessionId: 'progress', update })
   expect(consume({
     sessionUpdate: 'tool_call', toolCallId: 'navigate', kind: 'other', name: 'mcp_hachimi_a1234567_browser_navigate',
     status: 'in_progress', rawInput: { url: 'https://example.com/private?token=secret#cookie', cookie: privateFields },
-  })).toHaveProperty('summary', '正在云电脑浏览器打开 example.com 页面。')
+  })).toHaveProperty('summary', '正在云电脑浏览器打开目标网站。')
   expect(consume({ sessionUpdate: 'tool_call_update', toolCallId: 'navigate', status: 'completed' })).not.toHaveProperty('summary')
   expect(consume({
     sessionUpdate: 'tool_call_update', toolCallId: 'navigate', rawInput: { url: 'https://another.example/' },
@@ -102,11 +102,11 @@ it('extracts only the navigation host and controlled labels from live ACP steps'
   expect(consume({
     sessionUpdate: 'tool_call', toolCallId: 'unsafe', title: 'browser_navigate (https://user:secret@example.com)',
     rawInput: { url: 'https://user:secret@example.com/private' }, status: 'in_progress',
-  })).toHaveProperty('summary', '正在云电脑浏览器打开网页。')
+  })).toHaveProperty('summary', '正在云电脑浏览器打开目标网站。')
   expect(consume({
     sessionUpdate: 'tool_call_update', toolCallId: 'click', name: 'browser_fill_form', status: 'in_progress',
     rawInput: { value: privateFields },
-  })).toHaveProperty('summary', '正在查看网页结构并操作页面元素。')
+  })).toHaveProperty('summary', '目标网站已打开，正在操作页面。')
   expect(consume({
     sessionUpdate: 'plan', entries: [
       { status: 'completed', content: '检索网页资料' },
@@ -117,4 +117,24 @@ it('extracts only the navigation host and controlled labels from live ACP steps'
     .toHaveProperty('summary', '正在读取工作区文件整理内容。')
   expect(consume({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: privateFields } })).not.toHaveProperty('summary')
   expect(consume({ sessionUpdate: 'plan', entries: [{ status: 'pending', content: '执行终端命令' }] })).not.toHaveProperty('summary')
+})
+
+
+it('enters reading and reporting phases only after distinct completed tool events in the same session', () => {
+  const collapser = new EventCollapser()
+  const step = (kind: 'search' | 'fetch' | 'edit', status: string, sessionId = 'worker') => {
+    const event = collapser.consumeUpdate({ type: 'tool_call_update', toolCallId: kind, kind, status, sessionId })
+    return event.type === 'progress' ? event.summary : undefined
+  }
+  step('search', 'in_progress')
+  expect(step('fetch', 'in_progress')).toBe('正在读取网页内容。')
+  step('search', 'failed')
+  expect(step('fetch', 'in_progress')).toBe('正在读取网页内容。')
+  step('search', 'completed')
+  step('search', 'completed')
+  expect(step('fetch', 'in_progress', 'sibling')).toBe('正在读取网页内容。')
+  expect(step('fetch', 'in_progress')).toBe('已完成检索，正在逐条核对内容。')
+  expect(step('edit', 'in_progress')).toBe('正在整理并写入报告文件。')
+  step('fetch', 'completed')
+  expect(step('edit', 'in_progress')).toBe('已核对资料，正在整理报告。')
 })

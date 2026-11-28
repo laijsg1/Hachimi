@@ -35,6 +35,7 @@ import { createPrimaryOrchestrator } from './primary-orchestrator.ts'
 import { createWorkbench } from './workbench.ts'
 import { createAttachmentStore } from './attachments.ts'
 import { memoryContext, migrateWorkspaceMemory } from './memory-migration.ts'
+import { createRouterCoordServer } from './router-coord-server.ts'
 import { socketRouterModel } from './router-model-socket.ts'
 import { fakeRouterModel } from './router-channel.ts'
 import { readCompletedVaultRestore, vaultStartup } from '../security/vault-maintenance.ts'
@@ -120,15 +121,19 @@ export async function createGateway(options: GatewayOptions) {
   const fake = Boolean(options.launch.fakeAgy)
   const isolated = options.isolated || fake
   const desktopAutomationEnabled = Boolean(desktop && (fake || desktopBridge))
-  const routingExecutor = options.routerEnabled && fake ? new AgyAcpExecutor({
+  const routerDisabled = process.env.HACHIMI_ROUTER_MODEL_COORDINATION === 'false' || options.routerCoordinationDisabled
+  const routingExecutor = !routerDisabled && options.routerEnabled && fake && !options.routerSocket && !options.routerModel ? new AgyAcpExecutor({
     ...options.launch, executorSocket: undefined,
   }, register, unregister) : undefined
   const desktopExecutor = options.desktopWorkerSocket || desktopBridge ? new AgyAcpExecutor(
     options.desktopWorkerSocket ? { ...options.launch, executorSocket: options.desktopWorkerSocket } : options.launch,
     register, unregister,
   ) : undefined
-  const routerModel = options.routerModel ?? (routingExecutor && fakeRouterModel(routingExecutor))
-    ?? (options.routerSocket ? socketRouterModel(options.routerSocket) : undefined)
+  const executorSockets = [options.launch.executorSocket, options.workerSocket, options.desktopWorkerSocket]
+    .filter((path): path is string => Boolean(path))
+  const routerModel = routerDisabled ? undefined : options.routerModel
+    ?? (options.routerSocket ? socketRouterModel(options.routerSocket, executorSockets) : undefined)
+    ?? (routingExecutor && fakeRouterModel(routingExecutor))
   const attachments = createAttachmentStore(db, resolve(options.dataDir ?? dirname(options.path)), options.uploadQuota)
   const testMemory: MemorySample = { hostMemAvailable: 16 * 1024 ** 3, cgroupAvailable: Infinity }
   const budget = createMemoryBudget({ maxPhysicalWorkerSlots: options.workerSlots ?? (options.localWorker ? 2 : undefined),
@@ -147,10 +152,17 @@ export async function createGateway(options: GatewayOptions) {
     db.close()
     throw error
   })
+  const routerCoord = routerModel ? await createRouterCoordServer().catch(async (error: unknown) => {
+    shutdown.abort()
+    await broker.close()
+    releaseGateway()
+    db.close()
+    throw error
+  }) : undefined
   const { apps, vaultOps } = await Promise.resolve().then(() =>
     gatewayApps({ db, vault, broker, outbound, events }, directory, options)).catch(async (error: unknown) => {
     shutdown.abort()
-    await broker.close()
+    await Promise.all([broker.close(), routerCoord?.close()])
     releaseGateway()
     db.close()
     throw error
@@ -169,6 +181,7 @@ export async function createGateway(options: GatewayOptions) {
     attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled: fake || Boolean(scopedExecutor),
     budget, fake, scopedReports: Boolean(scopedExecutor), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, progressIntervalMs: options.progressIntervalMs,
+    routerCoord, routerIntentVerifier: options.routerIntentVerifier, routerDeadlineMs: options.routerDeadlineMs,
   })
   permissionChanged = primary.permissionChanged
   const workbench = createWorkbench({
@@ -186,7 +199,7 @@ export async function createGateway(options: GatewayOptions) {
     outbox.wake()
   } catch (error) {
     shutdown.abort()
-    await broker.close()
+    await Promise.all([broker.close(), routerCoord?.close()])
     releaseGateway()
     db.close()
     throw error
@@ -257,7 +270,7 @@ export async function createGateway(options: GatewayOptions) {
       shutdown.abort()
       permissions.close()
       try {
-        const results = await Promise.allSettled([agyAuth.close(), proactive.close(), outbox.close(), executor.close(), routingExecutor?.close(), scopedExecutor?.close(), desktopExecutor?.close(), primary.close(), broker.close()])
+        const results = await Promise.allSettled([agyAuth.close(), proactive.close(), outbox.close(), executor.close(), routingExecutor?.close(), scopedExecutor?.close(), desktopExecutor?.close(), primary.close(), broker.close(), routerCoord?.close()])
         const failure = results.find((result) => result.status === 'rejected')
         if (failure) throw failure.reason
       } finally {

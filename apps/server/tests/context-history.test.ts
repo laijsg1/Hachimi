@@ -8,18 +8,19 @@ import { maxSettledOrder } from '../src/db/context-archive.ts'
 import { recallContext } from '../src/db/context-recall.ts'
 import { recordCronRun, saveCronJob } from '../src/db/cron.ts'
 import { recordHeartbeatNotice } from '../src/db/heartbeat.ts'
+import { commitRouterMutation } from '../src/db/router-decisions.ts'
 import { openDatabase } from '../src/db/database.ts'
-import { admitPrimaryMessage, dispatchWorker } from '../src/db/primary-admission.ts'
+import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readFrozenContext, readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
 import { admitRoutine } from '../src/db/routine-admission.ts'
 import { saveRoutine } from '../src/db/routines.ts'
 import { beginTurnWithUserMessage, completeTurnTransaction } from '../src/db/turns.ts'
 import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
-import { initializeMemory } from '../src/db/memory-items.ts'
+import { initializeMemory, readMemory } from '../src/db/memory-items.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { drainMemory } from './support/memory.ts'
-import { removeContextSchema, removeMemoryItemsSchema } from './support/schema.ts'
+import { checkV11Reopen, removeContextSchema } from './support/schema.ts'
 
 function harness(db: ReturnType<typeof openDatabase>) {
   const sessionId = initializePrimary(db, 1)
@@ -108,9 +109,10 @@ it('freezes context and memory across dispatch and authenticated steering, index
   const frozen = h.snapshotJson(router)
   h.admit({ localId: 'memory', text: '记住 later' })
   drainMemory(db, 3)
-  const worker = dispatchWorker(db, router.id, router.userMessageId, 'call', {
-    dispatchKey: 'dispatch', title: 'worker', instruction: 'delegated scope',
-  }, 4, false)
+  expect(readMemory(db).items).toContainEqual(expect.objectContaining({ content: 'later' }))
+  const worker = commitRouterMutation(db, router, { action: 'dispatch_worker', callId: 'call', opening: '',
+    input: { dispatchKey: 'dispatch', title: 'worker', instruction: 'delegated scope' },
+  }, 4)
   expect(worker).toBeDefined()
   h.finish(router)
   const first = h.claim('worker')
@@ -123,7 +125,7 @@ it('freezes context and memory across dispatch and authenticated steering, index
   expect(claimed.id).toBe(next?.id)
   expect(h.snapshotJson(claimed)).toBe(frozen)
   expect(readTaskContext(db, claimed)).toMatchObject({ originText: 'origin', steer: 'new user steer',
-    memory: expect.arrayContaining([{ category: 'ongoing_fact', factKey: 'legacy_memory_000000', content: 'initial' }]) })
+    memory: [{ category: 'ongoing_fact', factKey: 'legacy_memory_000000', content: 'initial' }] })
   h.finish(claimed, 'final answer')
   expect(h.archived()).toMatchObject([{ user_message_id: root.message.id, worker_turn_id: claimed.id }])
   expect(db.prepare('SELECT status FROM worker_handoffs ORDER BY settled_order').all()).toEqual([
@@ -209,14 +211,10 @@ it('upgrades v8 in place, preserves queued v1 and NULL snapshots and backfills s
       nullWorker = empty.worker
       db.prepare('UPDATE turn_inputs SET context = ? WHERE turn_id = ?').run(legacy, oldWorker.id)
       db.prepare('UPDATE turn_inputs SET context = NULL WHERE turn_id = ?').run(nullWorker.id)
-      removeMemoryItemsSchema(db)
       removeContextSchema(db)
       db.exec('PRAGMA user_version = 8')
     }
-    for (let open = 0; open < 2; open++) {
-      using db = openDatabase(path)
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 })
-      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    checkV11Reopen(path, (db) => {
       expect(db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(oldWorker.id)).toEqual({ context: legacy })
       expect(readFrozenContext(db, oldWorker.id)).toMatchObject({ checkpoint: 'v1 checkpoint', maxSettledOrder: 0 })
       expect(readFrozenContext(db, nullWorker.id)).toMatchObject({ checkpoint: '', history: [], maxSettledOrder: 0 })
@@ -227,7 +225,7 @@ it('upgrades v8 in place, preserves queued v1 and NULL snapshots and backfills s
       for (const query of ['archived', '模型']) {
         expect(recallContext(db, boundary, { query })).toContainEqual(expect.objectContaining({ id: completed.id }))
       }
-    }
+    })
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

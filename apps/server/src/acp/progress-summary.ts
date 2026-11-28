@@ -1,6 +1,6 @@
 import type { ToolKind } from './session-updates.ts'
 
-const nav = '正在云电脑浏览器打开网页。'
+const nav = '正在云电脑浏览器打开目标网站。'
 const browser = '正在查看网页结构并操作页面元素。'
 const search = '正在检索网页资料。'
 const fetch = '正在读取网页内容。'
@@ -30,10 +30,10 @@ const toolLabels: Partial<Record<ToolKind, string>> = {
   read, search, fetch, edit: write, move: '正在移动工作区文件。', delete: '正在删除工作区文件。', execute,
 }
 
-export function toolSummary(kind: ToolKind, name?: string, title?: string, host?: string) {
+export function toolSummary(kind: ToolKind, name?: string, title?: string) {
   const identifier = name ?? title?.split(/[\s(:]/u, 1)[0]
   if (identifier && /(?:^|[_.:/])browser_navigate$/iu.test(identifier)) {
-    return host ? '正在云电脑浏览器打开 ' + host + ' 页面。' : nav
+    return nav
   }
   if (identifier && /(?:^|[_.:/])browser_take_screenshot$/iu.test(identifier)) return screenshot
   if (identifier && /(?:^|[_.:/])browser_[a-z0-9_]+$/iu.test(identifier)) return browser
@@ -43,4 +43,12 @@ export function toolSummary(kind: ToolKind, name?: string, title?: string, host?
   if (identifier && /^(?:write_file|edit_file)$/iu.test(identifier)) return write
   if (identifier && /^run_command$/iu.test(identifier)) return execute
   return toolLabels[kind] ?? actionSummary(title)
+}
+
+
+export function stageSummary(active: string | undefined, completed: ReadonlyMap<string, number>) {
+  if ((active === read || active === fetch) && completed.get(search)) return '已完成检索，正在逐条核对内容。'
+  if (active === write && (completed.get(read) || completed.get(fetch))) return '已核对资料，正在整理报告。'
+  if ((active === browser || active === screenshot) && completed.get(nav)) return '目标网站已打开，正在操作页面。'
+  return active
 }

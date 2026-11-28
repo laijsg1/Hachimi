@@ -17,7 +17,7 @@ import { createCronService } from '../src/proactive/cron-service.ts'
 import { createRoutineScheduler } from '../src/proactive/routines.ts'
 import { routinePermissionLifetime } from '../src/services/background-approval.ts'
 import { createHeartbeatService } from '../src/services/heartbeat-service.ts'
-import { removeContextSchema, removeMemoryItemsSchema, removeRoutineSchema } from './support/schema.ts'
+import { checkV11Reopen, removeContextSchema, removeRoutineSchema } from './support/schema.ts'
 
 const minute = 60_000
 const at = Date.UTC(2026, 10, 26, 10)
@@ -90,24 +90,22 @@ it('skips the entire repeated hour for every-second schedules, rejects invalid c
   }
 })
 
-it('migrates v6 data to v7 and preserves existing sessions and foreign key integrity', () => {
+it('migrates v6 data to v11 and preserves existing sessions and foreign key integrity', () => {
   const dir = mkdtempSync(join(tmpdir(), 'hachimi-routine-db-'))
   try {
     const path = join(dir, 'legacy.sqlite')
     const sessionId = (() => {
       using db = openDatabase(path)
       const id = initializePrimary(db, at)
-      removeMemoryItemsSchema(db)
       removeContextSchema(db)
       removeRoutineSchema(db)
       db.exec('DROP INDEX push_tokens_device; ALTER TABLE push_tokens DROP COLUMN device_id; DROP TABLE pairing_codes; DROP TABLE device_tokens; PRAGMA user_version = 6')
       return id
     })()
-    using db = openDatabase(path)
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(10)
-    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
-    expect(initializePrimary(db, at + minute)).toBe(sessionId)
-    expect(db.prepare('SELECT count(*) AS count FROM routines').get()?.count).toBe(0)
+    checkV11Reopen(path, (db) => {
+      expect(initializePrimary(db, at + minute)).toBe(sessionId)
+      expect(db.prepare('SELECT count(*) AS count FROM routines').get()?.count).toBe(0)
+    })
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 

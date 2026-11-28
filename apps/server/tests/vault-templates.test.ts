@@ -1,4 +1,4 @@
-import { removeContextSchema, removeMemoryItemsSchema, removeRoutineSchema } from './support/schema.ts'
+import { checkV11Reopen, removeContextSchema, removeRoutineSchema } from './support/schema.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -224,7 +224,6 @@ it('blocks startup during an incomplete paired swap and migrates existing v5 met
   const database = join(directory, 'hachimi.sqlite')
   {
     using db = openDatabase(database)
-    removeMemoryItemsSchema(db)
     removeContextSchema(db)
     removeRoutineSchema(db)
     db.exec(`
@@ -249,11 +248,11 @@ it('blocks startup during an incomplete paired swap and migrates existing v5 met
   await expect(createGateway(options)).rejects.toThrow('vault_restore_incomplete')
   expect(readFileSync(database)).toEqual(original)
   rmSync(pending)
-  using db = openDatabase(database)
-  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(10)
-  expect(db.prepare("SELECT data FROM app_connectors WHERE id = 'stored-mcp'").get()).toEqual({ data: '{}' })
-  expect(db.prepare("SELECT value FROM kv_state WHERE key = 'sample'").get()).toEqual({ value: 'v5-sentinel' })
-  expect(db.prepare('SELECT COUNT(*) AS count FROM vault_entries').get()).toEqual({ count: 0 })
+  checkV11Reopen(database, (db) => {
+    expect(db.prepare("SELECT data FROM app_connectors WHERE id = 'stored-mcp'").get()).toEqual({ data: '{}' })
+    expect(db.prepare("SELECT value FROM kv_state WHERE key = 'sample'").get()).toEqual({ value: 'v5-sentinel' })
+    expect(db.prepare('SELECT COUNT(*) AS count FROM vault_entries').get()).toEqual({ count: 0 })
+  })
 })
 
 it('preserves ciphertext beyond a restored SQLite snapshot while collecting only journaled records', async () => {

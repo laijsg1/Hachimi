@@ -111,7 +111,7 @@ function Workbench({ view, drawer, setDrawer }: {
           <ActiveTasks tasks={activeTasks} total={activeTasksTotal} connected={connected} dots={dots} titles={titles}
             messages={messageIndex} onAction={taskAction} />}
         {messages.length || permissions.length ? (
-          <DotThread messages={messages} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
+          <DotThread messages={messages} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
             viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking} onReply={chooseReply}>
             {permissions.length > 0 && (
               <div className="mt-5 space-y-3">

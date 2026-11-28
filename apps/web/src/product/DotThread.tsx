@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, BookOpen, ListChecks, Search } from 'lucide-react'
-import type { MessageV2, ReplyToSummary } from '@hachimi/protocol'
+import type { MessageV2, ReplyToSummary, TurnV2 } from '@hachimi/protocol'
 import type { ReactNode } from 'react'
 import { useThreadScroll } from '../framework/components/use-thread-scroll.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
@@ -57,8 +57,9 @@ function messageTime(instant: Date, today: string) {
   return (date === today ? '今天' : date) + ' ' + timeFormat.format(instant)
 }
 
-export function DotThread({ messages, replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected, speakingId, speak, stopSpeaking, onReply }: {
+export function DotThread({ messages, activeTasks, replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected, speakingId, speak, stopSpeaking, onReply }: {
   messages: readonly MessageV2[]
+  activeTasks: readonly TurnV2[]
   replyPreviews: Readonly<Record<string, { text: string }>>
   version: number
   children: ReactNode
@@ -75,6 +76,10 @@ export function DotThread({ messages, replyPreviews, version, children, oldest, 
 }) {
   const scroll = useThreadScroll(oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory)
   const today = dayFormat.format(Date.now())
+  const responded = new Set(messages.filter(({ role, kind }) => role === 'assistant' || kind === 'system_notice').map(({ turnId }) => turnId))
+  const waiting = activeTasks.filter(({ id, source, executionStatus }) =>
+    source === 'router' && (executionStatus === 'queued' || executionStatus === 'running')
+    && !responded.has(id) && !replyPreviews[id]?.text)
   return (
     <div className="dot-thread flex min-h-0 flex-1 flex-col">
       {viewingHistory && (
@@ -116,6 +121,9 @@ export function DotThread({ messages, replyPreviews, version, children, oldest, 
             <div key={turnId} className="thread-message mt-3">
               <div role="status" aria-label="助手正在回复" className="thread-bubble whitespace-pre-wrap break-all" dir="auto">{text}</div>
             </div>
+          ))}
+          {!viewingHistory && waiting.map(({ id }) => (
+            <p key={id} role="status" className="mt-3 text-sm text-muted-foreground">已收到，正在处理…</p>
           ))}
           {children}
         </div>

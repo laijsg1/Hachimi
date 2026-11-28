@@ -92,7 +92,7 @@ it.each(['direct', 'unix socket'] as const)('runs two %s desktop turns from the 
     await mkdir(join(isolation.workspace, 'reports'), { recursive: true })
     await writeFile(join(isolation.workspace, 'reports', 'browser.md'), 'Browser report')
     for (const localId of ['missing', 'browser']) {
-      const task = await runWorker(gateway, localId, 'Browse ' + localId, !socketPath)
+      const task = await runWorker(gateway, localId, 'Browse ' + localId + ' in the browser', !socketPath)
       await expect(stat(join(isolation.workspace, 'reports', task.id))).rejects.toMatchObject({ code: 'ENOENT' })
       const prompt = (await agy.prompts()).at(-1)!
       expect(prompt.cwd).toBe(isolation.workspace)

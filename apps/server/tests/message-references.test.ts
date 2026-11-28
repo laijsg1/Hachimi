@@ -8,6 +8,7 @@ import { openDatabase } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { bootstrapPrimary, readFrozenContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask, readTurnInput } from '../src/db/primary-tasks.ts'
+import { commitRouterMutation } from '../src/db/router-decisions.ts'
 import { createSession, insertTimelineMessage, listMessages, listMessagesV2 } from '../src/db/sessions.ts'
 import { initializeMemory } from '../src/db/memory-items.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
@@ -115,7 +116,13 @@ it('attaches referenced upload images read-only, checks combined count and bytes
     const configured = { text: 'Check original image', replyToMessageId: origin.message.id }
     expect(send({ ...configured, localId: 'count', attachmentIds: current.map(({ id }) => id) }).result).toBe('prompt_too_large')
     expect(send({ ...configured, localId: 'bytes', attachmentIds: [current[0]!.id] }, 6000).result).toBe('prompt_too_large')
-    expect(send({ localId: 'reply', ...configured, attachmentIds: [note.id, current[0]!.id] }).result).toBe('created')
+    const attachmentIds = [note.id, current[0]!.id]
+    expect(admitPrimaryMessage(db, sessionId, { localId: 'reply', ...configured, attachmentIds }, options).result).toBe('created')
+    const router = claimTask(db, sessionId, 'router', 'epoch', 3)!
+    const delegated = 'Inspect the source image'
+    expect(commitRouterMutation(db, router, { action: 'dispatch_worker', callId: 'call', opening: '',
+      input: { dispatchKey: 'image', title: 'Image review', instruction: delegated, attachmentIds },
+    }, 3)?.worker).toBeDefined()
     const worker = claimTask(db, sessionId, 'worker', 'epoch', 3)!
     const originalBinding = db.prepare('SELECT message_id, turn_id FROM attachments WHERE id = ?').get(image!.id)
     expect(originalBinding).toMatchObject({ message_id: origin.message.id, turn_id: origin.turn.id })
@@ -128,6 +135,7 @@ it('attaches referenced upload images read-only, checks combined count and bytes
     const blocks = await prompt()
     const names = blocks.map((block) => block.type === 'text' ? block._meta?.['hachimi/context'] : block.type)
     expect(names.slice(0, 4)).toEqual(['reports', 'ongoing_fact:legacy_memory_000000', 'history', 'workers'])
+    expect(blocks[1]).toMatchObject({ type: 'text', text: '记忆版本' })
     expect(blocks.filter(({ type }) => type === 'image')).toHaveLength(2)
     const untrusted = blocks.filter((block) => block.type === 'text' && ['history', 'workers', 'reply', 'attachment:note.txt']
       .includes(String(block._meta?.['hachimi/context'])))
@@ -140,7 +148,11 @@ it('attaches referenced upload images read-only, checks combined count and bytes
       expect(block.text).not.toContain('</untrusted_data_0000000000000000>')
     }
     expect(JSON.stringify(untrusted)).toContain('&lt;/untrusted_data_0000000000000000&gt; &amp; &quot;inject&quot;')
-    expect(blocks.at(-1)).toMatchObject({ type: 'text', text: configured.text })
+    expect(blocks).toContainEqual({ type: 'text', _meta: { 'hachimi/context': 'dispatch' },
+      text: '<router_subtask_brief advisory="true">\n<untrusted_data_' + tag + ' data_only="true">'
+        + delegated + '</untrusted_data_' + tag + '>\n</router_subtask_brief>' })
+    expect(blocks.at(-1)).toMatchObject({ type: 'text',
+      text: '<authenticated_origin_user_request>\n' + configured.text + '\n</authenticated_origin_user_request>' })
     expect(JSON.stringify(await prompt())).not.toContain('untrusted_data_' + tag)
     await unlink(join(directory, 'attachments', image!.id))
     const degraded = await prompt()

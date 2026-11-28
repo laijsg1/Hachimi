@@ -7,7 +7,7 @@ import { EventCollapser } from '../acp/event-collapser.ts'
 import type { ToolKind } from '../acp/session-updates.ts'
 import type { NegotiatedConfig } from '../acp/session-config.ts'
 import type { openDatabase } from '../db/database.ts'
-import { readOpening, readTurnInput, recordTaskConfig, saveTaskUsage, taskActivity } from '../db/primary-tasks.ts'
+import { readRootOpening, readTurnInput, recordTaskConfig, saveTaskUsage, taskActivity } from '../db/primary-tasks.ts'
 import { recordOperation } from '../db/steering.ts'
 import { routinePermissionLifetime } from './background-approval.ts'
 import type { AttachmentStore } from './attachments.ts'
@@ -22,7 +22,6 @@ import { workerPrompt } from './primary-context.ts'
 import { stripOpening } from './receipt-text.ts'
 import { sealWorkerReports } from './report-sealing.ts'
 import { createTurnProgress } from './turn-progress.ts'
-import { isWorkbenchManagementRequest } from './workbench-tools.ts'
 import { startWorkerTimelineProgress } from './worker-timeline-progress.ts'
 
 type WorkerContext = {
@@ -71,11 +70,11 @@ export function createPrimaryWorker(ctx: WorkerContext) {
   async function execute(task: TurnV2, signal: AbortSignal, state: WorkerState) {
     const input = readTurnInput(db, task.id)
     const directory = join(workspace, 'reports', task.id)
-    const desktopBridge = task.source === 'worker' && ctx.desktopAutomationEnabled ? ctx.desktopBridge : undefined
+    const desktopBridge = task.source === 'worker' && input.allowDesktop && ctx.desktopAutomationEnabled ? ctx.desktopBridge : undefined
     const browserEnabled = Boolean(desktopBridge && desktop && ctx.broker)
-    const executor = (input.desktop || (browserEnabled && !ctx.scopedReports)) ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
+    const executor = (input.allowDesktop && (input.desktop || (browserEnabled && !ctx.scopedReports))) ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
     const cwd = executor === ctx.desktopExecutor && !ctx.fake ? workspace : directory
-    const managementAllowed = task.source === 'worker' && !ctx.workerBrokerAccess && isWorkbenchManagementRequest(input.instruction)
+    const managementAllowed = task.source === 'worker' && !ctx.workerBrokerAccess && input.allowWorkbenchTools
     const requestedAccess = ctx.workerBrokerAccess?.(task) ?? ctx.broker?.connectorAccess()
     const isolatedTools = ctx.scopedReports || browserEnabled || managementAllowed || Boolean(requestedAccess?.length)
     const recallEnabled = isolatedTools && (ctx.broker?.recallEnabled(task) ?? false)
@@ -99,7 +98,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     function publishPreview() {
       previewTimer = undefined
       if (signal.aborted) return
-      const text = stripOpening(preview, readOpening(db, task, true))
+      const text = stripOpening(preview, readRootOpening(db, task))
       if (text === publishedPreview) return
       publishedPreview = text
       ctx.events.replyPreview(task, text)
@@ -232,7 +231,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     try {
       const status = await work()
       const reply = status === 'completed' && !signal.aborted
-        ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), readOpening(db, task, true))) : undefined
+        ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), readRootOpening(db, task))) : undefined
       return { status, reply }
     } finally {
       clearTimeout(previewTimer)

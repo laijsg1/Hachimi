@@ -1,0 +1,97 @@
+import { replyPreviewLimit } from '@hachimi/protocol'
+import type { MessageV2, TurnV2 } from '@hachimi/protocol'
+import type { openDatabase } from '../db/database.ts'
+import { readRootOpening, readTurnInput } from '../db/primary-tasks.ts'
+import { finishRouterDecision, insertRouterDecision } from '../db/router-decisions.ts'
+import type { GatewayEvents } from './gateway-events.ts'
+import { stripOpening } from './receipt-text.ts'
+import { createRouterChannel } from './router-channel.ts'
+import { blocksRouterDispatch } from './router-intent-guard.ts'
+import { untilRouterAbort } from './router-lifetime.ts'
+import type { createSteerCoordinator } from './steer-coordinator.ts'
+import type { CancellationResult } from './steer-coordinator.ts'
+
+export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: Parameters<typeof createRouterChannel>[1],
+  hooks: Parameters<typeof createRouterChannel>[2] & {
+    events: GatewayEvents
+    timeline: (message: MessageV2) => void
+    publish: (task: TurnV2) => void
+    settled: (result: CancellationResult) => void
+    steering: ReturnType<typeof createSteerCoordinator>
+    deadlineMs?: number
+    workerEnabled: boolean
+  }) {
+  const router = createRouterChannel(db, model, hooks)
+
+  async function execute(task: TurnV2, signal: AbortSignal) {
+    const timeout = AbortSignal.timeout(hooks.deadlineMs ?? 15_000)
+    const lifetime = AbortSignal.any([signal, timeout])
+    const input = readTurnInput(db, task.id)
+    insertRouterDecision(db, task, !blocksRouterDispatch(input.instruction), Date.now())
+    let text = ''
+    let postDispatchLocked = false
+    let previewTimer: ReturnType<typeof setTimeout> | undefined
+    let lastPreview: string | undefined
+    let quiescent = false
+
+    function preview() {
+      previewTimer = undefined
+      if (lifetime.aborted || postDispatchLocked) return
+      const visible = stripOpening(text, readRootOpening(db, task)).slice(0, replyPreviewLimit)
+      if (visible === lastPreview) return
+      lastPreview = visible
+      hooks.events.replyPreview(task, visible)
+    }
+
+    const run = router.execute(task, input, lifetime, {
+      opening: () => text,
+      onMutation(result) {
+        if (result.worker) {
+          postDispatchLocked = true
+          clearTimeout(previewTimer)
+          if (result.receipt) hooks.timeline(result.receipt)
+          hooks.publish(result.worker)
+        }
+        if (result.cancellation) {
+          text = ''
+          hooks.steering.apply(result.cancellation)
+        }
+      },
+      text(delta) {
+        if (postDispatchLocked || !delta || text.length >= 65536) return
+        text = (text + delta).slice(0, 65536)
+        if (lastPreview === undefined) preview()
+        else previewTimer ??= setTimeout(preview, 80).unref()
+      },
+    }).catch(() => 'failed' as const).then((status) => {
+      quiescent = status !== 'interrupted_unknown'
+      return status
+    })
+
+    try {
+      let status = await untilRouterAbort(run, lifetime)
+      if (!status && !signal.aborted) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        if (quiescent) status = await run
+      }
+      if (signal.aborted) {
+        hooks.steering.finish(task, true)
+        return
+      }
+      const timedOut = timeout.aborted
+      const fallback = hooks.workerEnabled && quiescent && (timedOut || status === 'failed' || status === 'cancelled')
+      const result = finishRouterDecision(db, task, Date.now(), {
+        status: timedOut ? 'failed' : status ?? 'failed', fallback, timedOut,
+        text: timedOut || status !== 'completed' ? '' : stripOpening(text, readRootOpening(db, task)),
+      })
+      if (!result) return
+      if (result.dispatch?.receipt) hooks.timeline(result.dispatch.receipt)
+      if (result.dispatch?.worker) hooks.publish(result.dispatch.worker)
+      if (result.settlement) hooks.settled({ ...result.settlement, successor: undefined })
+    } finally {
+      clearTimeout(previewTimer)
+    }
+  }
+
+  return { enabled: router.enabled, execute }
+}

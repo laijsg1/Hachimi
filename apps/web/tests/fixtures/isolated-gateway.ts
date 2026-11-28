@@ -19,6 +19,7 @@ type GatewayOptions = {
   desktopEnabled: boolean
   desktopBrowser: boolean
   workerSlots: number
+  routerEnabled: boolean
   progressIntervalMs?: number
   heartbeat?: IsolatedServerOptions['heartbeat']
   localMode: boolean
@@ -83,9 +84,9 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
   }
 
   function start(port?: number) {
-    const { localMode, workerSlots, progressIntervalMs, heartbeat, agyAuthState, agyAuthModes, agyAuthDir } = options
+    const { localMode, workerSlots, routerEnabled, progressIntervalMs, heartbeat, agyAuthState, agyAuthModes, agyAuthDir } = options
     return startIsolatedServer(isolation, 'http://127.0.0.1:9000', {
-      port, vncPort: screen?.port, desktopMcpUrl: browserMcp?.url, workerSlots, progressIntervalMs, heartbeat,
+      port, vncPort: screen?.port, desktopMcpUrl: browserMcp?.url, workerSlots, routerEnabled, progressIntervalMs, heartbeat,
       fakeAgy: { scenarioPath, dumpPath }, localMode, allowLan, ops,
       auth: agyAuthState || agyAuthModes || agyAuthDir ? {
         directory: agyAuthDir ?? join(isolation.root, 'agy-auth'), state: agyAuthState, modes: agyAuthModes,
@@ -174,7 +175,7 @@ export type Gateway = Omit<ReturnType<typeof setupGateway>, 'launch' | 'dispose'
 
 export async function withIsolatedGateway(overrides: Partial<GatewayOptions>, use: (gateway: Gateway) => Promise<void>, info: TestInfo) {
   const isolation = await createIsolation()
-  const options = { scenario: 'dot-composer', desktopEnabled: false, desktopBrowser: false, workerSlots: 1, localMode: false, allowLan: false, ...overrides }
+  const options = { scenario: 'dot-composer', desktopEnabled: false, desktopBrowser: false, workerSlots: 1, routerEnabled: false, localMode: false, allowLan: false, ...overrides }
   const output: string[] = []
   const gateway = setupGateway(isolation, options, output)
   try {
@@ -194,6 +195,7 @@ export const test = base.extend<GatewayOptions & { gateway: Gateway }>({
   desktopEnabled: [false, { option: true }],
   desktopBrowser: [false, { option: true }],
   workerSlots: [1, { option: true }],
+  routerEnabled: [false, { option: true }],
   progressIntervalMs: [undefined, { option: true }],
   heartbeat: [undefined, { option: true }],
   localMode: [false, { option: true }],
@@ -201,8 +203,8 @@ export const test = base.extend<GatewayOptions & { gateway: Gateway }>({
   agyAuthState: [undefined, { option: true }],
   agyAuthModes: [undefined, { option: true }],
   agyAuthDir: [undefined, { option: true }],
-  gateway: async ({ scenario, desktopEnabled, desktopBrowser, workerSlots, progressIntervalMs, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info) => {
-    await withIsolatedGateway({ scenario, desktopEnabled, desktopBrowser, workerSlots, progressIntervalMs, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info)
+  gateway: async ({ scenario, desktopEnabled, desktopBrowser, workerSlots, routerEnabled, progressIntervalMs, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info) => {
+    await withIsolatedGateway({ scenario, desktopEnabled, desktopBrowser, workerSlots, routerEnabled, progressIntervalMs, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info)
   },
 })
 
