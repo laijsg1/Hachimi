@@ -1,7 +1,7 @@
 import type { ScopedConnection } from '../framework/storage.ts'
 import { useMcpServers } from '../framework/sync/use-mcp-servers.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
-import { AppStatus, ToolGrants } from './AppConnectorControls.tsx'
+import { AppOAuth, AppStatus, ToolGrants } from './AppConnectorControls.tsx'
 
 export function McpServersPanel({ connection, revision, query }: {
   connection: ScopedConnection
@@ -31,6 +31,13 @@ export function McpServersPanel({ connection, revision, query }: {
             void model.setEnabled(id, checked)
           }} />
       </label>
+      <div className="apps-actions">
+        <Button type="button" variant="outline" size="sm" disabled={model.busy}
+          onClick={() => void model.test(id)}>测试连接</Button>
+        <Button type="button" variant="ghost" size="sm" className="text-destructive" disabled={model.busy}
+          onClick={() => void model.remove(id)}>移除</Button>
+      </div>
+      {status !== 'ready' && <AppOAuth busy={model.busy} start={() => model.startOauth(id)} complete={model.completeOauth} />}
       {tools.length > 0 && <ToolGrants tools={tools} query={query} disabled={model.busy}
         onChange={(changes) => void model.grant(id, changes)} />}
     </section>)}

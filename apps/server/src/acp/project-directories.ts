@@ -1,6 +1,13 @@
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { projectDirectorySchema } from '@hachimi/protocol'
+
+export function expandHomeDirectory(path: string, home = homedir()) {
+  if (path === '~') return home
+  if (path.startsWith('~/') || (sep === '\\' && path.startsWith('~\\'))) return join(home, path.slice(2))
+  return path
+}
 
 export function containsPath(root: string, path: string) {
   const child = relative(root, path)
@@ -20,8 +27,9 @@ export function projectPathAliases(path: string) {
 
 export function projectRoots(workspace: string, configured?: string, allowFilesystemRoot = false) {
   return [...new Set((configured === undefined ? [workspace] : configured.split(delimiter).filter(Boolean)).map((root) => {
-    if (!isAbsolute(root)) throw new Error('project_root_must_be_absolute')
-    const path = realpathSync(projectDirectorySchema.parse(root))
+    const expanded = expandHomeDirectory(projectDirectorySchema.parse(root))
+    if (!isAbsolute(expanded)) throw new Error('project_root_must_be_absolute')
+    const path = realpathSync(expanded)
     if ((!allowFilesystemRoot && dirname(path) === path) || !statSync(path).isDirectory()) throw new Error('invalid_project_root')
     return path
   }))]
@@ -35,8 +43,9 @@ export function projectDirectories(roots: readonly string[], protectedPaths: rea
   if (!roots.length || roots.some((root) => !allowed(root))) throw new Error('invalid_project_roots')
 
   function canonical(path: string) {
-    if (!isAbsolute(projectDirectorySchema.parse(path))) throw new Error('invalid_project_directory')
-    const lexical = resolve(path)
+    const expanded = expandHomeDirectory(projectDirectorySchema.parse(path))
+    if (!isAbsolute(expanded)) throw new Error('invalid_project_directory')
+    const lexical = resolve(expanded)
     if (!allowed(lexical) && !allowed(realpathSync(dirname(lexical)))) throw new Error('invalid_project_directory')
     const resolved = realpathSync(lexical)
     if (!allowed(resolved)) throw new Error('invalid_project_directory')

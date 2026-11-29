@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Attachment } from '@hachimi/protocol'
-import { isImageType, prepareAttachment } from '../components/attachment-files.ts'
+import { canPreviewImage, isImageType, prepareAttachment, uploadType } from '../components/attachment-files.ts'
 import { GatewayError } from './gateway-api.ts'
 import { conversationActions } from './use-conversation.ts'
 
@@ -67,10 +67,25 @@ export function useAttachmentDraft(version: number) {
 export function useLocalPreview(file: File) {
   const [url, setUrl] = useState('')
   useEffect(() => {
-    if (!isImageType(file.type)) return
-    const value = URL.createObjectURL(file)
-    setUrl(value)
-    return () => URL.revokeObjectURL(value)
+    const type = uploadType(file)
+    if (!isImageType(type)) return
+    if (type !== 'image/heic') {
+      const value = URL.createObjectURL(file)
+      setUrl(value)
+      return () => URL.revokeObjectURL(value)
+    }
+    const controller = new AbortController()
+    let value: string | undefined
+    void canPreviewImage(new File([file], file.name, { type }), controller.signal).then((ok) => {
+      if (controller.signal.aborted || !ok) return
+      value = URL.createObjectURL(file)
+      setUrl(value)
+    })
+    return () => {
+      controller.abort()
+      if (value) URL.revokeObjectURL(value)
+      setUrl('')
+    }
   }, [file])
   return url
 }
@@ -94,9 +109,10 @@ export function useAttachmentPreview(version: number, attachment: Attachment, pi
     if (!show) return
     const controller = new AbortController()
     let url: string | undefined
-    void Promise.resolve().then(() => conversationActions.attachment(version, path, controller.signal, true)).then((blob) => {
+    void Promise.resolve().then(() => conversationActions.attachment(version, path, controller.signal, true)).then(async (blob) => {
       if (controller.signal.aborted) return
-      if (!isImageType(blob.type)) return
+      if (!await canPreviewImage(blob, controller.signal)) return
+      if (controller.signal.aborted) return
       url = URL.createObjectURL(blob)
       setPreview({ url, path, version })
     }).catch(() => undefined)

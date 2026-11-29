@@ -12,7 +12,6 @@ fn sanitize_file_name(raw: &str) -> Result<String, String> {
     if trimmed.is_empty()
         || trimmed == "."
         || trimmed == ".."
-        || trimmed.starts_with('.')
         || trimmed.len() > 255
         || trimmed.chars().any(|ch| ch.is_control() || matches!(ch, '/' | '\\' | ':' | '\0'))
     {
@@ -141,7 +140,7 @@ fn save_to_dir(dir: &Path, file_name: &str, bytes_base64: &str) -> Result<String
 }
 
 #[tauri::command]
-pub fn save_download_file(
+pub async fn save_download_file(
     app: AppHandle,
     file_name: String,
     bytes_base64: String,
@@ -150,8 +149,10 @@ pub fn save_download_file(
         .path()
         .download_dir()
         .or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")))
-        .map_err(|_| "无法定位下载目录")?;
-    save_to_dir(&dir, &file_name, &bytes_base64)
+        .map_err(|_| String::from("无法定位下载目录"))?;
+    tauri::async_runtime::spawn_blocking(move || save_to_dir(&dir, &file_name, &bytes_base64))
+        .await
+        .map_err(|_| String::from("无法保存下载文件"))?
 }
 
 #[cfg(test)]
@@ -162,21 +163,27 @@ mod tests {
     fn validates_and_rejects_unsafe_file_names() {
         assert_eq!(sanitize_file_name("report.md").as_deref(), Ok("report.md"));
         assert_eq!(
+            sanitize_file_name(".env.example").as_deref(),
+            Ok(".env.example")
+        );
+        assert_eq!(sanitize_file_name(".gitignore").as_deref(), Ok(".gitignore"));
+        assert_eq!(
             sanitize_file_name("  my summary (1).pdf  ").as_deref(),
             Ok("my summary (1).pdf")
         );
+        let too_long = "a".repeat(256);
         for invalid in [
             "",
             "   ",
             ".",
             "..",
-            ".env",
             "../secret.txt",
             "dir/file.txt",
             "dir\\file.txt",
             "bad:name.txt",
             "line\nbreak.txt",
             "null\0byte.txt",
+            too_long.as_str(),
         ] {
             assert!(sanitize_file_name(invalid).is_err(), "{invalid:?}");
         }
@@ -201,13 +208,25 @@ mod tests {
         let second = save_to_dir(&dir, "report.md", "c2Vjb25k").unwrap();
         let third = save_to_dir(&dir, "README", "dGhpcmQ=").unwrap();
         let fourth = save_to_dir(&dir, "README", "Zm91cnRo").unwrap();
+        let fifth = save_to_dir(&dir, ".env.example", "Rk9PPTE=").unwrap();
+        let sixth = save_to_dir(&dir, ".env.example", "Rk9PMj0y").unwrap();
+        let seventh = save_to_dir(&dir, ".gitignore", "bm9kZV9tb2R1bGVzLw==").unwrap();
+        let eighth = save_to_dir(&dir, ".gitignore", "ZGlzdC8=").unwrap();
         assert_eq!(Path::new(&first).file_name().unwrap(), "report.md");
         assert_eq!(Path::new(&second).file_name().unwrap(), "report (1).md");
         assert_eq!(Path::new(&third).file_name().unwrap(), "README");
         assert_eq!(Path::new(&fourth).file_name().unwrap(), "README (1)");
+        assert_eq!(Path::new(&fifth).file_name().unwrap(), ".env.example");
+        assert_eq!(Path::new(&sixth).file_name().unwrap(), ".env (1).example");
+        assert_eq!(Path::new(&seventh).file_name().unwrap(), ".gitignore");
+        assert_eq!(Path::new(&eighth).file_name().unwrap(), ".gitignore (1)");
         assert_eq!(fs::read(&first).unwrap(), b"first");
         assert_eq!(fs::read(&second).unwrap(), b"second");
         assert_eq!(fs::read(&fourth).unwrap(), b"fourth");
+        assert_eq!(fs::read(&fifth).unwrap(), b"FOO=1");
+        assert_eq!(fs::read(&sixth).unwrap(), b"FOO2=2");
+        assert_eq!(fs::read(&seventh).unwrap(), b"node_modules/");
+        assert_eq!(fs::read(&eighth).unwrap(), b"dist/");
         let _ = fs::remove_dir_all(&dir);
     }
 }

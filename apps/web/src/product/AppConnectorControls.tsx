@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import type { AppGrants, AppOauthStart, AppTool } from '@hachimi/protocol'
-import type { AppsModel } from '../framework/sync/use-apps.ts'
+import { openExternalUrl } from '../framework/native/external-url.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 
 const statuses = { draft: '草稿', ready: '已就绪', reconnect_required: '需重连' }
@@ -54,25 +54,35 @@ export function ToolGrants({ tools, query, disabled, onChange }: {
   )
 }
 
-export function AppOAuth({ model, start }: { model: AppsModel; start: () => Promise<{ value: AppOauthStart } | undefined> }) {
+export function AppOAuth({ busy, start, complete }: {
+  busy: boolean
+  start: () => Promise<{ value: AppOauthStart } | undefined>
+  complete: (callbackUrl: string) => Promise<unknown>
+}) {
   const field = useId()
   const [authorization, setAuthorization] = useState<AppOauthStart>()
+  const [openError, setOpenError] = useState('')
   return (
     <div className="apps-actions">
-      <Button type="button" variant="outline" size="sm" disabled={model.busy}
+      <Button type="button" variant="outline" size="sm" disabled={busy}
         onClick={async () => {
+          setOpenError('')
           const response = await start()
           if (response) setAuthorization(response.value)
         }}>启动 OAuth</Button>
       {authorization && <div className="grid basis-full gap-2">
-        <a className="text-sm text-primary underline" href={authorization.authorizeUrl} target="_blank" rel="noopener noreferrer">
-          在浏览器授权
-        </a>
+        <div className="apps-actions">
+          <Button type="button" variant="outline" size="sm" onClick={() => {
+            setOpenError('')
+            void openExternalUrl(authorization.authorizeUrl).catch(() => setOpenError('无法打开外部浏览器，请检查链接'))
+          }}>在浏览器授权</Button>
+        </div>
+        {openError && <p role="alert" className="apps-alert">{openError}</p>}
         <form className="grid gap-2" onSubmit={async (event) => {
           event.preventDefault()
           const form = event.currentTarget
           const callback = String(new FormData(form).get('callback') ?? '').trim()
-          const response = await model.run((api) => api.complete(callback))
+          const response = await complete(callback)
           if (response) {
             form.reset()
             setAuthorization(undefined)
@@ -80,7 +90,7 @@ export function AppOAuth({ model, start }: { model: AppsModel; start: () => Prom
         }}>
           <label htmlFor={field} className="text-sm">粘贴 OAuth 回调 URL</label>
           <input id={field} name="callback" type="url" className="dot-field" autoComplete="off" maxLength={8192} required />
-          <Button type="submit" size="sm" disabled={model.busy}>完成授权</Button>
+          <Button type="submit" size="sm" disabled={busy}>完成授权</Button>
         </form>
       </div>}
     </div>

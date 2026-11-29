@@ -1,12 +1,37 @@
 import { useEffect, useRef, useState } from 'react'
 
 import type RFBType from '@novnc/novnc'
-import { VncKeyboard } from './VncKeyboard.tsx'
+import { scheduleKeyboardFocusRestore, VncKeyboard } from './VncKeyboard.tsx'
+
+type RfbSession = RFBType & { focusOnClick?: boolean }
 
 export function VncCanvas({ url, viewOnly, softKeyboard }: { url: string; viewOnly: boolean; softKeyboard: boolean }) {
-  const rfb = useRef<RFBType>(null)
+  const rfb = useRef<RfbSession>(null)
   const host = useRef<HTMLDivElement>(null)
+  const keyboardInput = useRef<HTMLTextAreaElement>(null)
+  const keyboardOpenRef = useRef(false)
+  const [keyboardOpen, setKeyboardOpen] = useState(false)
   const [status, setStatus] = useState('正在连接云电脑…')
+
+  useEffect(() => {
+    const active = softKeyboard && !viewOnly && !status && keyboardOpen
+    keyboardOpenRef.current = active
+    if (rfb.current) rfb.current.focusOnClick = !active
+    if (viewOnly || !softKeyboard || status) setKeyboardOpen(false)
+  }, [softKeyboard, viewOnly, status, keyboardOpen])
+
+  useEffect(() => {
+    const target = host.current
+    if (!target || !softKeyboard || viewOnly) return
+    const restore = () => scheduleKeyboardFocusRestore(keyboardInput, () => keyboardOpenRef.current)
+    target.addEventListener('pointerup', restore, true)
+    target.addEventListener('touchend', restore, true)
+    return () => {
+      target.removeEventListener('pointerup', restore, true)
+      target.removeEventListener('touchend', restore, true)
+    }
+  }, [softKeyboard, viewOnly])
+
   useEffect(() => {
     const target = host.current
     if (!target) return
@@ -16,16 +41,20 @@ export function VncCanvas({ url, viewOnly, softKeyboard }: { url: string; viewOn
     void import('@novnc/novnc').then(({ default: RFB }) => {
       if (disposed) return
       const channel = new WebSocket(url)
-      let session: InstanceType<typeof RFB>
+      let session: RfbSession
       try {
-        session = new RFB(target, channel, { shared: true })
+        session = new RFB(target, channel, { shared: true }) as RfbSession
       } catch (error) {
         channel.close()
         throw error
       }
       session.viewOnly = viewOnly
       session.scaleViewport = true
-      const connected = () => { rfb.current = session; setStatus('') }
+      const connected = () => {
+        rfb.current = session
+        session.focusOnClick = !keyboardOpenRef.current
+        setStatus('')
+      }
       let disconnected = false
       const closed = () => {
         disconnected = true
@@ -50,7 +79,15 @@ export function VncCanvas({ url, viewOnly, softKeyboard }: { url: string; viewOn
 
   return (
     <>
-      {softKeyboard && !viewOnly && <VncKeyboard disabled={Boolean(status)} sendKey={(key) => rfb.current?.sendKey(key)} />}
+      {softKeyboard && !viewOnly && (
+        <VncKeyboard
+          disabled={Boolean(status)}
+          open={keyboardOpen}
+          onOpenChange={setKeyboardOpen}
+          inputRef={keyboardInput}
+          sendKey={(key) => rfb.current?.sendKey(key)}
+        />
+      )}
       {status && <p role="status" className="px-4 py-2 text-sm text-muted-foreground">{status}</p>}
       <div ref={host} aria-label="云电脑画面" data-vnc-takeover={!viewOnly || undefined} className="min-h-0 flex-1 overflow-hidden bg-(--screen-background)" />
     </>
