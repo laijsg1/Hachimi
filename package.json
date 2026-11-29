@@ -23,7 +23,8 @@
     "setup:browsers": "PLAYWRIGHT_BROWSERS_PATH=0 playwright install chromium --only-shell",
     "setup:webkit": "PLAYWRIGHT_BROWSERS_PATH=0 playwright install webkit",
     "smoke:agy": "pnpm --filter @hachimi/ctl exec node src/smoke-real-agy.ts",
-    "smoke:vps": "pnpm --filter @hachimi/ctl exec node src/smoke-vps-live.ts"
+    "smoke:vps": "pnpm --filter @hachimi/ctl exec node src/smoke-vps-live.ts",
+    "smoke:e2e": "env -u NO_COLOR PLAYWRIGHT_BROWSERS_PATH=0 playwright test -c playwright.real.config.ts"
   },
   "devDependencies": {
     "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",

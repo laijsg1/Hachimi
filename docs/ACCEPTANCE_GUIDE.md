@@ -170,3 +170,14 @@ Router 冒烟验证协调 MCP 握手与调用、两个合成文件标记未泄�
 3. 使用独立浏览器配置或两台设备。A 选择「接管操作」，B 的同操作收到 HTTP 409，B 选择「只读围观」仍可看到 A 操作后的画面。云桌面提供固定的 RFB 3.8 + None 协商，网关在服务端拒绝只读连接的输入类消息。
 4. 断开 A 后，立即验证 B 仍收到 409。A 可重连后主动交还，或等待 60 秒保护期回收。显式「交还控制」应立即关闭原控制连接。Agent 工作期间拒绝设备接管，设备租约期间 Agent 排队。在 iPhone 上另验触控、网络切换、页面重开和交还。
 5. CDP 端口留在桌面域内。部署包当前没有启用 Chrome MCP，网页调研仍走 agy 自身的网页工具。
+
+## 四层真机验收矩阵
+
+| 层级 | 命令 | 消耗配额 | 覆盖内容 |
+| --- | --- | --- | --- |
+| L1 真实 VPS 基础设施与云电脑冒烟 | `sudo pnpm smoke:vps`（在目标 VPS 的 `/opt/hachimi` 执行） | 0 | 4 项 systemd 服务、5 个 `/run/hachimi-acp/*.sock`、AppArmor 强制模式、nftables Router 防火墙、Vault 活体 CRUD、真实 `/ws/vnc` RFB 输入与真实 Chrome + `@playwright/mcp` 2-step + 6 格拆分 OTP 登录零泄露 |
+| L2 双模真机前端黄金 E2E | `HACHIMI_REAL_VPS_URL=<URL> HACHIMI_REAL_PAIRING=<CODE> pnpm smoke:e2e`（VPS 远程模式）或 `HACHIMI_REAL_LOCAL=1 pnpm smoke:e2e`（Mac 本地模式） | 3–4 轮真实 LLM | 一次性配对、真实 `agy` 中文流式回复、后台记忆提炼与「忘掉」、真实 Git 仓库 `node` 执行 + 相邻 `git worktree` 零多余审批弹窗、>3 MB PNG 自动压缩上传与灯箱、Heartbeat 开关及 iPhone `390×844` 零溢出布局 |
+| L3 Mac 原生 Tauri 壳与 WKWebView 联调 | `pnpm test:desktop-shell`（macOS） | 0 | 真实 `WKWebView` + `tauri/custom-protocol` 启动生产打包网关、`/api/v2/capabilities`、点文件下载落盘重名处理、macOS Keychain 读写恢复及退出零孤儿进程 |
+| L4 提交前确定性基座 | `pnpm verify` | 0 | 类型、ESLint、Rust clippy、macOS `swiftc -parse`、零 `--agent` 护栏、依赖边界、单测、真实 headless `@playwright/mcp` 表单/OTP 场景、公开源契约及浏览器双视口回归 |
+
+默认执行不带环境变量的 `pnpm smoke:e2e` 会安全跳过（退出码 0、消耗 0 配额）。VPS 远程模式可追加 `HACHIMI_REAL_REPO_DIR=<授权项目目录>` 与 `HACHIMI_REAL_EXPECTED_GREETING=<预期输出>` 一并验证真实 `project.sock` 隔离执行；Mac 本地模式会自动拉起 `apps/desktop/dist/gateway` 与本机已登录 `agy`，运行前需执行 `pnpm build:web && pnpm build:desktop-gateway`。
