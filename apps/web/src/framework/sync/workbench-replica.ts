@@ -20,7 +20,13 @@ function frameSession(frame: WsFrameV2) {
   }
 }
 
-export function createWorkbenchReplica(origin: string, token: string, publish: () => void, onUnauthorized?: () => void) {
+export function createWorkbenchReplica(
+  origin: string,
+  token: string,
+  publish: () => void,
+  onUnauthorized?: () => void,
+  onProtocolError?: (message: string) => void,
+) {
   const life = new AbortController()
   const { signal } = life
   const api = createGatewayApi(origin, token, signal, onUnauthorized)
@@ -85,7 +91,7 @@ export function createWorkbenchReplica(origin: string, token: string, publish: (
   }
 
   const socket = startWsClient({
-    origin, ticket: api.ticket, signal, onFrame: receive,
+    origin, ticket: api.ticket, signal, onFrame: receive, onProtocolMismatch: onProtocolError,
     onStatus(next) {
       if (next === 'connected') return
       wire = next

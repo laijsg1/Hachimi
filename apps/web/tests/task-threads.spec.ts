@@ -51,7 +51,7 @@ test('idle chrome, both creation paths, and one live anchor per thread', async (
   const primary = page.getByRole('main')
   await draft(primary).fill('主会话未发出的草稿')
   if (info.project.use.isMobile) await page.getByRole('button', { name: '+ 新任务', exact: true }).click()
-  else await page.keyboard.press('Meta+n')
+  else await page.keyboard.press('Control+Shift+k')
   const active = pane(page)
   await expect(active).toBeVisible()
   if (gateway.projectDirectory) {

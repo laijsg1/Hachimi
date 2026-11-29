@@ -72,7 +72,7 @@ function ConfigPills({ config, disabled }: { config: SessionConfig; disabled: bo
 }
 
 export function WorkbenchComposer({
-  draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, onSend, replyTo, onClearReply, focusOnOpen,
+  draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, disconnected, onSend, replyTo, onClearReply, focusOnOpen,
 }: {
   focusOnOpen?: number
   draft: string
@@ -83,6 +83,7 @@ export function WorkbenchComposer({
   voiceEnabled: boolean
   config: SessionConfig | null
   disabled: boolean
+  disconnected?: boolean
   onSend: (text: string) => void
   replyTo?: ReplyToSummary
   onClearReply: () => void
@@ -106,7 +107,7 @@ export function WorkbenchComposer({
         <Button type="button" variant="ghost" size="icon" className="size-7 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
           aria-label="取消引用" onClick={onClearReply}><X size={14} strokeWidth={1.75} aria-hidden="true" /></Button>
       </div>}
-      <DotComposerInput focusOnOpen={focusOnOpen} value={draft} onChange={setDraft} onSend={onSend} disabled={disabled}
+      <DotComposerInput focusOnOpen={focusOnOpen} value={draft} onChange={setDraft} onSend={onSend} disabled={disabled} disconnected={disconnected}
         allowEmpty={attachmentsEnabled && attachments.slots.some(({ attachment }) => Boolean(attachment))}
         uploading={attachmentsEnabled && attachments.slots.some(({ attachment, error }) => !attachment && !error)}
         onFiles={attachmentsEnabled ? attachments.add : undefined}

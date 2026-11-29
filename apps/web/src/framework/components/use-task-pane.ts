@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
+import { desktopRuntime } from '../native/desktop-runtime.ts'
 
 export type TaskPaneMode = 'compact' | 'balanced' | 'maximized'
 const modes: readonly TaskPaneMode[] = ['compact', 'balanced', 'maximized']
@@ -56,11 +57,20 @@ export function useTaskPane() {
   }
 }
 
+export function matchesNewTaskShortcut(
+  event: Pick<globalThis.KeyboardEvent, 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'key'>,
+  isDesktop: boolean,
+) {
+  const key = event.key.toLowerCase()
+  if (isDesktop) return event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey && key === 'n'
+  return (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && key === 'k'
+}
+
 export function useNewTaskShortcut(enabled: boolean, open: () => void) {
   useEffect(() => {
     if (!enabled) return
     function handle(event: globalThis.KeyboardEvent) {
-      if (!event.metaKey || event.altKey || event.ctrlKey || event.shiftKey || event.key.toLowerCase() !== 'n'
+      if (!matchesNewTaskShortcut(event, desktopRuntime().isDesktop)
         || event.isComposing || document.querySelector('dialog:modal')
         || (event.target instanceof Element && event.target.closest('[data-vnc-takeover]'))) return
       event.preventDefault()

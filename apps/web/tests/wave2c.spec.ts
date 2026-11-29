@@ -28,7 +28,8 @@ test.describe('R5 message gestures', () => {
     }, mixed)
     await expect(composer).toHaveValue(mixed)
     await expect(page.getByRole('list', { name: '待发送附件' })).toHaveCount(0)
-    await page.keyboard.press('Enter')
+    if (info.project.use.isMobile) await page.getByRole('button', { name: '发送', exact: true }).click()
+    else await page.keyboard.press('Enter')
     const originalUrl = page.url()
     const external = page.getByRole('link', { name: '打开参考网页' })
     await external.click()
@@ -119,9 +120,10 @@ test.describe('R5 message gestures', () => {
     const directText = 'direct task ' + suffix
     await draft.fill('primary draft ' + suffix)
     const direct = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/api/task-threads'))
-    await page.keyboard.press('Meta+n')
+    await page.keyboard.press('Control+Shift+k')
     await page.keyboard.type(directText)
-    await page.keyboard.press('Enter')
+    if (info.project.use.isMobile) await pane.getByRole('button', { name: '发送', exact: true }).click()
+    else await page.keyboard.press('Enter')
     const directResponse = await direct
     expect(directResponse.ok()).toBe(true)
     expect(directResponse.request().postDataJSON()).toMatchObject({ text: directText })
@@ -131,7 +133,8 @@ test.describe('R5 message gestures', () => {
     await expect(primary.getByRole('list', { name: '消息' }).getByText(directText, { exact: true })).toHaveCount(0)
 
     await draft.fill('生成链接 ' + suffix)
-    await page.keyboard.press('Enter')
+    if (info.project.use.isMobile) await primary.getByRole('button', { name: '发送', exact: true }).click()
+    else await page.keyboard.press('Enter')
     const reply = primary.locator('article').getByRole('link', { name: '打开参考网页' })
     await expect(reply).toBeVisible()
     const source = reply.locator('xpath=ancestor::article')
@@ -149,7 +152,8 @@ test.describe('R5 message gestures', () => {
     expect(taskThreadListSchema.parse(await (await gateway.request('task-threads')).json()).taskThreads).toHaveLength(1)
     const created = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/api/task-threads'))
     await page.keyboard.type('follow up ' + suffix)
-    await page.keyboard.press('Enter')
+    if (info.project.use.isMobile) await pane.getByRole('button', { name: '发送', exact: true }).click()
+    else await page.keyboard.press('Enter')
     const createdResponse = await created
     expect(createdResponse.ok()).toBe(true)
     const { sessionId } = taskThreadSchema.parse((await createdResponse.json()).taskThread)
@@ -216,7 +220,7 @@ test.describe('R5 Cloud Desktop', () => {
     await expect.poll(() => gateway.screen.connections.at(-1)?.inputs).toEqual(keys.flatMap((keysym) => [
       { type: 'key', keysym, down: true }, { type: 'key', keysym, down: false },
     ]))
-    await page.keyboard.press('Meta+n')
+    await page.keyboard.press('Control+Shift+k')
     await expect(cloud).toBeVisible()
     await expect(page.getByRole('region', { name: '子会话', exact: true })).toHaveCount(0)
     await page.screenshot({ path: info.outputPath('r5-cloud-keyboard.png') })

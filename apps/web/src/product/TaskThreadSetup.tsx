@@ -26,15 +26,21 @@ export function TaskSourceCard({ sessionId, source, connection }: {
   </details>
 }
 
-export function TaskDirectory({ directories, value, onChange, disabled }: {
+export function canPickLocalDirectory(isDesktop: boolean, runtimeMode: 'local' | 'remote', pickDirectory?: () => Promise<string | null>) {
+  return isDesktop && runtimeMode === 'local' && Boolean(pickDirectory)
+}
+
+export function TaskDirectory({ directories, value, onChange, disabled, localMode = false }: {
   directories: readonly string[]
   value: string
   onChange: (cwd: string) => void
   disabled: boolean
+  localMode?: boolean
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const { isDesktop, pickDirectory } = desktopRuntime()
+  const showPicker = canPickLocalDirectory(isDesktop, localMode ? 'local' : 'remote', pickDirectory)
   async function pick() {
     if (!pickDirectory) return
     setBusy(true)
@@ -54,7 +60,7 @@ export function TaskDirectory({ directories, value, onChange, disabled }: {
       <input type="text" className="dot-field" aria-label="项目目录" placeholder="项目目录（可选）"
         value={value} onChange={(event) => onChange(event.currentTarget.value)} disabled={disabled || busy}
         maxLength={4096} autoCapitalize="none" spellCheck={false} />
-      {isDesktop && pickDirectory && <Button type="button" variant="outline" size="sm" disabled={disabled || busy}
+      {showPicker && <Button type="button" variant="outline" size="sm" disabled={disabled || busy}
         onClick={() => void pick()}>选择文件夹</Button>}
     </div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

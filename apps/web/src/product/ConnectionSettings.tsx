@@ -1,5 +1,6 @@
+import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
-import type { Theme } from '../framework/storage.ts'
+import type { RuntimeMode, Theme } from '../framework/storage.ts'
 import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { ConnectionStatus } from './ConnectionStatus.tsx'
@@ -22,6 +23,43 @@ function AgySetup() {
 
 const modes = { local: '本机模式', remote: '远程 VPS' } as const
 
+export function RuntimeModeSection({ runtimeMode, onSwitch }: {
+  runtimeMode: RuntimeMode
+  onSwitch: (mode: RuntimeMode) => void
+}) {
+  const [pendingMode, setPendingMode] = useState<RuntimeMode | null>(null)
+  return (
+    <section aria-labelledby="settings-mode">
+      <h3 id="settings-mode" className="settings-group-label">运行模式</h3>
+      <div className="settings-mode-switch" role="group" aria-labelledby="settings-mode">
+        {(['local', 'remote'] as const).map((mode) => (
+          <button type="button" key={mode} aria-pressed={runtimeMode === mode}
+            onClick={() => {
+              if (runtimeMode === mode) setPendingMode(null)
+              else setPendingMode(mode)
+            }}>{modes[mode]}</button>
+        ))}
+      </div>
+      {pendingMode && pendingMode !== runtimeMode && (
+        <div className="settings-group mt-2">
+          <div className="settings-row flex-wrap">
+            <span className="text-sm text-muted-foreground">切换到{modes[pendingMode]}后将断开当前会话。</span>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="destructive" size="sm" className="rounded-full" onClick={() => {
+                const target = pendingMode
+                setPendingMode(null)
+                onSwitch(target)
+              }}>确认切换</Button>
+              <Button type="button" variant="ghost" size="sm" className="rounded-full"
+                onClick={() => setPendingMode(null)}>取消</Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
 export function ConnectionSettings() {
   const view = useConversation()
   const { status, preferences, capabilities, connection, isDesktop, runtimeMode, localGateway, agyInstall } = view
@@ -29,17 +67,7 @@ export function ConnectionSettings() {
 
   return (
     <div className="space-y-5">
-      {isDesktop && (
-        <section aria-labelledby="settings-mode">
-          <h3 id="settings-mode" className="settings-group-label">运行模式</h3>
-          <div className="settings-mode-switch" role="group" aria-labelledby="settings-mode">
-            {(['local', 'remote'] as const).map((mode) => (
-              <button type="button" key={mode} aria-pressed={runtimeMode === mode}
-                onClick={() => { if (runtimeMode !== mode) void conversationActions.switchMode(mode) }}>{modes[mode]}</button>
-            ))}
-          </div>
-        </section>
-      )}
+      {isDesktop && <RuntimeModeSection runtimeMode={runtimeMode} onSwitch={(mode) => void conversationActions.switchMode(mode)} />}
       {localMode ? (
         <section className="settings-group" aria-label="本机网关">
           <div className="settings-row">

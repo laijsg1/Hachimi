@@ -40,7 +40,11 @@ export function ToolGrants({ tools, query, disabled, onChange }: {
             <p className="mt-1 break-words text-xs text-muted-foreground">{tool.description}</p>
             {tool.schemaChanged && <p role="status" className="mt-1 text-xs text-destructive">架构已变更，需重新授权</p>}
           </div>
-          <span className="apps-badge">{tool.access === 'read' ? '读取' : '写入 · 需审批'}</span>
+          <button type="button" className="apps-badge cursor-pointer transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+            aria-label={'切换 ' + tool.name + ' 审批模式'} disabled={disabled}
+            onClick={() => onChange({
+              tools: [{ name: tool.name, granted: tool.granted, access: tool.access === 'read' ? 'write' : 'read' }],
+            })}>{tool.access === 'read' ? '只读免批' : '写入需确认'}</button>
           <input type="checkbox" role="switch" className="grant-switch" aria-label={tool.name} checked={tool.granted}
             disabled={disabled} onChange={(event) => onChange({ tools: [{ name: tool.name, granted: event.currentTarget.checked }] })} />
         </li>

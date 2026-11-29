@@ -12,13 +12,30 @@ type Props = {
   allowEmpty: boolean
   uploading: boolean
   disabled: boolean
+  disconnected?: boolean
   focusOnOpen?: number
   previews?: ReactNode
   controls?: ReactNode
 }
 
+export function shouldIgnorePastedFiles(clipboardData: {
+  types: ArrayLike<string>
+  files: ArrayLike<File>
+  getData: (format: string) => string
+}) {
+  if (!clipboardData.files.length) return false
+  const types = Array.from(clipboardData.types)
+  const files = Array.from(clipboardData.files)
+  return types.includes('text/plain') && Boolean(clipboardData.getData('text/plain'))
+    && types.includes('text/html') && files.every((file) => file.type.startsWith('image/'))
+}
+
+function isCoarsePointer() {
+  return globalThis.matchMedia?.('(pointer: coarse)').matches === true
+}
+
 export function DotComposerInput({
-  value, onChange, onSend, onFiles, allowEmpty, uploading, disabled, previews, controls, focusOnOpen,
+  value, onChange, onSend, onFiles, allowEmpty, uploading, disabled, disconnected = disabled, previews, controls, focusOnOpen,
 }: Props) {
   const composing = useRef(false)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -37,6 +54,7 @@ export function DotComposerInput({
   function handleEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
     if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (isCoarsePointer()) return
     event.preventDefault()
     event.currentTarget.form?.requestSubmit()
   }
@@ -52,7 +70,7 @@ export function DotComposerInput({
         if (!disabled) onFiles(Array.from(event.dataTransfer.files))
       }}>
       {previews}
-      <div className="composer-line">
+      <div className="composer-line" data-disabled={disabled || undefined}>
         {onFiles && <>
           <input ref={picker} type="file" multiple hidden accept={attachmentAccept}
             aria-label="选择附件" onChange={(event) => {
@@ -67,16 +85,16 @@ export function DotComposerInput({
         <div className="composer-input" data-draft={value}>
           <textarea ref={input}
             aria-label="任务" dir="auto" rows={1} maxLength={32768}
-            placeholder="给 Hachimi 发消息"
-            value={value} readOnly={disabled}
+            placeholder={disconnected ? '连接已断开，重连后可继续发送…' : '给 Hachimi 发消息'}
+            value={value} disabled={disabled}
             onChange={(event) => onChange(event.currentTarget.value)}
             onCompositionStart={() => { composing.current = true }}
             onCompositionEnd={() => { composing.current = false }}
             onKeyDown={handleEnter}
             onPaste={(event) => {
               if (disabled || !event.clipboardData.files.length) return
-              const text = event.clipboardData.getData('text/plain')
-              if (text) {
+              if (shouldIgnorePastedFiles(event.clipboardData)) {
+                const text = event.clipboardData.getData('text/plain')
                 event.preventDefault()
                 const target = event.currentTarget
                 const available = target.maxLength - target.value.length + target.selectionEnd - target.selectionStart

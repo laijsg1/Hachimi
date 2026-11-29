@@ -48,7 +48,7 @@ export function createConversationStore(desktop = desktopRuntime()) {
       authRevoked, connectionGeneration, gatewayVersion,
       ...(runtime?.snapshot() ?? emptyConversation),
       ...navigation.snapshot(),
-      error: authRevoked ? revokedMessage : error ?? navigation.error(),
+      error: authRevoked ? revokedMessage : error ?? (saved.runtimeMode === 'local' ? localGatewayError : null) ?? navigation.error(),
     }
   }
 
@@ -108,7 +108,12 @@ export function createConversationStore(desktop = desktopRuntime()) {
         disconnect()
         publish()
       })
-      runtime = createWorkbenchReplica(origin, next.bearerToken, publish, onUnauthorized)
+      const created = createWorkbenchReplica(origin, next.bearerToken, publish, onUnauthorized, (message) => {
+        if (runtime !== created) return
+        error = message
+        publish()
+      })
+      runtime = created
       connection = { ...next, signal: runtime.signal, onUnauthorized }
       if (saved.runtimeMode === 'local') watchLocal(runtime.signal)
     }
@@ -157,12 +162,14 @@ export function createConversationStore(desktop = desktopRuntime()) {
       if (saved.runtimeMode === 'local') await activateLocal(signal)
       else await activateRemote(signal)
       return null
-    } catch {
+    } catch (failure) {
       if (signal.aborted) return null
       if (saved.runtimeMode === 'local' || gateway) {
-        localGatewayError = localError
+        const message = failure instanceof Error && failure.message ? failure.message
+          : typeof failure === 'string' && failure ? failure : localError
+        localGatewayError = message
         publish()
-        return localError
+        return message
       }
       error = '无法恢复连接，请检查网关设置和系统钥匙串'
       publish()
@@ -229,6 +236,7 @@ export function createConversationStore(desktop = desktopRuntime()) {
       if (mode === 'local' && !desktop.isDesktop) return '本地模式需要 Mac 客户端'
       const pending = serialize(activate, true)
       saved = { ...saved, runtimeMode: mode }
+      localGatewayError = null
       error = null
       persist()
       disconnect()

@@ -68,10 +68,13 @@ function Workbench({ view, drawer, setDrawer }: {
   }
 
   const { agyInstall, localGateway } = view
+  const localError = isDesktop && runtimeMode === 'local' && localGateway.error
+    ? { message: localGateway.error, retry: () => void conversationActions.switchMode('local'), openSettings }
+    : undefined
   const install = isDesktop && runtimeMode === 'local' && (agyInstall.pending || (localGateway.running && !localGateway.agyPath))
     ? { ...agyInstall, start: () => void conversationActions.installAgy() } : undefined
   const notices = { authRevoked, unpaired: status === 'unconfigured' && runtimeMode === 'remote' && !view.remoteProfile,
-    install, agyLoginNeeded, agyUnavailable: connected && agyStatus?.state === 'unavailable',
+    localError, install, agyLoginNeeded, agyUnavailable: connected && agyStatus?.state === 'unavailable',
     onLogin: openLogin, onPair: openSettings }
   const tools = <>
     {solo && <Button type="button" variant="ghost" size="icon" aria-label="设置与管理" onClick={openSettings}><Settings size={17} /></Button>}

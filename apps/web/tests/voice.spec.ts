@@ -65,6 +65,7 @@ test('语音只追加草稿，并在页面隐藏、发送、取消和切换网�
   await expectPairingOnly(settings)
   await withIsolatedGateway({}, async (alternate) => {
     await settings.getByRole('button', { name: '取消配对' }).click()
+    await settings.getByRole('button', { name: '确认取消配对' }).click()
     const { pairing } = await alternate.createPairing({ label: '另一个网关' })
     await pairInSettings(page, pairing)
     await expect(settings.getByText(alternate.url, { exact: true })).toBeVisible()

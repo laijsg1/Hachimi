@@ -178,7 +178,7 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
   await account.getByRole('button', { name: '完成授权' }).click()
   const read = account.getByRole('switch', { name: 'GITHUB_GET_A_REPOSITORY' })
   await expect(read).toBeChecked()
-  await expect(account.getByText('写入 · 需审批')).toBeVisible()
+  await expect(account.getByText('写入需确认')).toBeVisible()
   const issue = account.getByRole('switch', { name: 'GITHUB_CREATE_AN_ISSUE' })
   await issue.click()
   await expect(issue).toBeChecked()
@@ -267,7 +267,7 @@ test.describe('Composio 托管模式', () => {
     await expect(writeGrant).not.toBeChecked()
     await writeGrant.click()
     await expect(writeGrant).toBeChecked()
-    await expect(account.getByText('写入 · 需审批')).toBeVisible()
+    await expect(account.getByText('写入需确认')).toBeVisible()
     await page.screenshot({ path: info.outputPath('managed-grants.png') })
     await panel.getByRole('button', { name: '关闭', exact: true }).click()
 

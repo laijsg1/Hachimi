@@ -6,6 +6,19 @@ import type { GatewayApi } from './gateway-api.ts'
 
 export type ConnectionStatus = 'connected' | 'reconnecting' | 'unconfigured'
 
+export const protocolMismatchMessage = '客户端与网关协议版本不匹配，请刷新或升级客户端。'
+
+export function isProtocolMismatchClose(event: Pick<CloseEvent, 'code' | 'reason'>) {
+  return (event.code >= 4000 && event.code <= 4099)
+    || (Boolean(event.reason) && /protocol|version|unsupported/iu.test(event.reason))
+}
+
+function isProtocolMismatchError(error: unknown) {
+  return error instanceof GatewayError
+    && (error.status === 400 || error.status === 426
+      || (typeof error.code === 'string' && /protocol|version|unsupported/iu.test(error.code)))
+}
+
 type ClientFrame =
   | Pick<Extract<WsFrameV2, { type: 'ping' }>, 'type' | 'sentAtMs'>
   | Pick<Extract<WsFrameV2, { type: 'pong' }>, 'type' | 'sentAtMs'>
@@ -18,6 +31,7 @@ type Options = {
   onStatus: (status: ConnectionStatus) => void
   onFrame: (frame: WsFrameV2) => void
   onOpen: () => void
+  onProtocolMismatch?: (message: string) => void
 }
 
 function appState() {
@@ -41,7 +55,7 @@ function decodeFrame(data: unknown) {
   }
 }
 
-export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpen }: Options) {
+export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpen, onProtocolMismatch }: Options) {
   let socket: WebSocket | undefined
   let reconnect: ReturnType<typeof setTimeout> | undefined
   let handshake: ReturnType<typeof setTimeout> | undefined
@@ -66,9 +80,18 @@ export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpe
     previous?.close()
   }
 
+  function failProtocolMismatch() {
+    refused = true
+    clearTimeout(reconnect)
+    reconnect = undefined
+    retire()
+    onStatus('unconfigured')
+    onProtocolMismatch?.(protocolMismatchMessage)
+  }
+
   function retry() {
     retire()
-    if (signal.aborted || reconnect !== undefined) return
+    if (signal.aborted || refused || reconnect !== undefined) return
     onStatus('reconnecting')
     const delay = Math.min(8000, 250 * 2 ** Math.min(attempt++, 5))
     reconnect = setTimeout(() => {
@@ -115,13 +138,19 @@ export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpe
           attempt = 0
         } else if (frame.type !== 'pong') onFrame(frame)
       }
-      connection.onerror = connection.onclose = () => { if (socket === connection) retry() }
+      connection.onerror = () => undefined
+      connection.onclose = (event: CloseEvent) => {
+        if (socket !== connection) return
+        if (isProtocolMismatchClose(event)) failProtocolMismatch()
+        else retry()
+      }
     } catch (error) {
       if (signal.aborted) return
       if (error instanceof GatewayError && error.status === 401) {
         refused = true
         onStatus('unconfigured')
-      } else retry()
+      } else if (isProtocolMismatchError(error)) failProtocolMismatch()
+      else retry()
     } finally {
       connecting = false
     }
@@ -131,7 +160,7 @@ export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpe
     if (socket?.readyState === WebSocket.OPEN) {
       send({ type: 'app.state', state: appState() })
       if (appState() === 'active') ping()
-    } else if (appState() === 'active' && !socket) {
+    } else if (appState() === 'active' && !socket && !refused) {
       clearTimeout(reconnect)
       reconnect = undefined
       void connect()
