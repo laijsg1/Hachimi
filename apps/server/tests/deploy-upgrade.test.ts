@@ -20,7 +20,9 @@ it('repairs permissions and missing or stale links on a previously installed wor
     await Promise.all([mkdir(agents, { recursive: true }), mkdir(profile), mkdir(cli)])
     await writeFile(join(profile, 'hooks.json'), '{}')
     await writeFile(join(agents, 'hachimi-workbench.md'), 'stale profile')
-    await symlink('old-cli', join(home, '.gemini/antigravity-cli'))
+    await mkdir(join(home, '.gemini/antigravity-cli/legacy'), { recursive: true })
+    await writeFile(join(home, '.gemini/antigravity-cli/legacy/state'), 'old')
+    await mkdir(join(config, 'hooks.json'), { recursive: true })
     await writeFile(join(home, 'existing-state'), 'keep')
     const repair = async () => runIsolatedCommand('/bin/bash', ['-ec', `
       source "$1/setup-agy-sandbox.sh"

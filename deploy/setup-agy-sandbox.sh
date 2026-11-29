@@ -16,16 +16,30 @@ repair_workbench_home() (
     done
     node --input-type=module - "$home" "$profiles" "$cli" <<'JS'
 import { randomUUID } from 'node:crypto'
-import { rename, rm, symlink } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, readlink, realpath, rename, rm, symlink } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 const [home, profiles, cli] = process.argv.slice(2)
+const root = await realpath(home)
 for (const [path, target] of [
   ['.gemini/config/hooks.json', join(profiles, 'hooks.json')],
   ['.gemini/config/agents/hachimi-workbench.md', join(profiles, 'hachimi-workbench.md')],
   ['.gemini/antigravity-cli', cli],
 ]) {
   const destination = join(home, path)
+  const info = await lstat(destination).catch((error) => {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  })
+  if (info?.isSymbolicLink() && await readlink(destination) === target) continue
+  if (info && !info.isSymbolicLink()) {
+    const parent = await realpath(dirname(destination))
+    const rel = relative(root, resolve(parent, basename(destination)))
+    if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) {
+      throw new Error('Invalid workbench link destination: ' + destination)
+    }
+    await rm(destination, { recursive: true, force: true })
+  }
   const stage = destination + '.' + randomUUID()
   await symlink(target, stage)
   try { await rename(stage, destination) }

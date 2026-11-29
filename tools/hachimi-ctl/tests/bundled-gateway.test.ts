@@ -44,7 +44,8 @@ it('starts the bundled desktop gateway, provisions local ACP, seals a report and
     const health = await fetch(instance.url + '/health')
     expect(health.status).toBe(200)
     expect(await health.json()).toEqual({ status: 'ok' })
-    expect(await readFile(join(home, '.gemini/config/agents/hachimi-workbench.md'), 'utf8'))
+    await expect(readFile(join(home, '.gemini/config/agents/hachimi-workbench.md'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(join(scratch, 'workbench-home/.gemini/config/agents/hachimi-workbench.md'), 'utf8'))
       .toBe(await readFile(join(root, 'deploy/hachimi-workbench.md'), 'utf8'))
     const bundledDeploy = new URL('../../../apps/desktop/dist/gateway/deploy/', import.meta.url)
     for (const gate of ['hachimi-router-gate.mjs', 'hachimi-workbench-gate.mjs']) {

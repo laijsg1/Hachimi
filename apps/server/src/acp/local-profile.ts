@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { chmod, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ensureMacLibraryLinks, ensureSymlink } from './router-credentials.ts'
@@ -60,22 +60,15 @@ export async function readWorkbenchPromptBody(profileSourcePath?: string) {
   return profile.replaceAll('\r\n', '\n').replace(frontmatter, '').trim()
 }
 
-export async function ensureLocalAgyProfile(homeDir: string, profileSourcePath?: string) {
-  const agents = join(homeDir, '.gemini', 'config', 'agents')
+export async function ensureLocalAgyProfile(homeDir: string) {
   const cli = join(homeDir, '.gemini', 'antigravity-cli')
   const path = join(cli, 'settings.json')
-  const [profile, existing] = await Promise.all([
-    readWorkbenchProfile(profileSourcePath),
-    readFile(path, 'utf8').catch((error: unknown) => {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return '{}'
-      throw error
-    }),
-  ])
+  const existing = await readFile(path, 'utf8').catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return '{}'
+    throw error
+  })
   const settings: unknown = JSON.parse(existing)
   if (!isRecord(settings)) throw new Error('Invalid agy settings')
-  await mkdir(agents, { recursive: true, mode: 0o700 })
-  await chmod(agents, 0o700)
-  await writePrivateFile(join(agents, 'hachimi-workbench.md'), profile)
   if (settings.toolPermission !== 'proceed-in-sandbox') {
     await mkdir(cli, { recursive: true, mode: 0o700 })
     await writePrivateFile(path, JSON.stringify({ ...settings, toolPermission: 'proceed-in-sandbox' }, null, 2) + '\n')
@@ -97,7 +90,7 @@ export async function ensureLocalWorkbenchHome(dataDir: string, sourceHome: stri
   }
   const cli = join(gemini, 'antigravity-cli')
   const shared = resolve(sourceHome, '.gemini', 'antigravity-cli')
-  await ensureSymlink(shared, cli)
+  await ensureSymlink(shared, cli, home)
   await ensureMacLibraryLinks(home, sourceHome)
   await Promise.all([
     writePrivateFile(join(agents, 'hachimi-workbench.md'), profile, 0o400),

@@ -95,7 +95,7 @@ export function routerSeatbeltProfile(executable: string, cwd: string, home: str
     '(allow network-outbound (literal "/private/var/run/mDNSResponder"))',
     '(allow network-bind (local ip "localhost:*"))',
     '(allow network-inbound (local ip "localhost:*"))',
-    '(allow network-outbound (remote tcp "localhost:*"))',
+    '(allow network-outbound (remote tcp "localhost:' + port + '"))',
     ...deniedPorts.filter((denied) => Number.isInteger(denied) && denied > 0 && denied <= 65535 && denied !== port)
       .map((denied) => '(deny network-outbound (remote tcp "localhost:' + denied + '"))'),
   ].join('\n') + '\n'
@@ -123,6 +123,7 @@ export async function macRouterProfile(options: {
   const home = join(data, 'router-home')
   const source = join(agyCliDir(resolvedSourceHome), routerTokenName)
   const keychainsSource = join(resolvedSourceHome, 'Library/Keychains')
+  const jetskiStateSource = join(agyCliDir(resolvedSourceHome), 'jetski_state.pbtxt')
   const policyPath = join(home, 'router.sb')
   const hooksPath = join(home, '.gemini/config/hooks.json')
   const hooks = toolHooksConfig(realpathSync(process.execPath), routerGatePath())
@@ -153,8 +154,10 @@ export async function macRouterProfile(options: {
     if (process.platform !== 'darwin') return
     try {
       const keychains = statSync(keychainsSource)
-      if (!keychains.isDirectory() || keychains.uid !== process.getuid?.()) return
-      return { kind: 'keychain' as const, id: 'keychain:' + [keychains.dev, keychains.ino].join(':') }
+      const jetski = statSync(jetskiStateSource)
+      if (!keychains.isDirectory() || keychains.uid !== process.getuid?.()
+        || !jetski.isFile() || !jetski.size || jetski.uid !== process.getuid?.()) return
+      return { kind: 'keychain' as const, id: 'keychain:' + [keychains.dev, keychains.ino, jetski.dev, jetski.ino].join(':') }
     } catch {
       return
     }

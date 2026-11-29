@@ -107,6 +107,33 @@ function validateProxyUrl(value: string) {
   return url
 }
 
+export function proxyEnvironment(env: NodeJS.ProcessEnv = process.env): Partial<Record<typeof proxyKeys[number], string>> {
+  if (env.HACHIMI_ISOLATED === '1') return {}
+  if (proxyKeys.slice(0, 6).some((key) => Boolean(env[key]?.trim()))) {
+    const result: Partial<Record<typeof proxyKeys[number], string>> = {}
+    for (const key of proxyKeys.slice(0, 6)) {
+      if (env[key] !== undefined) result[key] = env[key]
+    }
+    result.NO_PROXY = result.no_proxy = loopbackNoProxy(env)
+    return result
+  }
+  const system = env === process.env ? cachedMacProxy() : undefined
+  const https = system?.https ?? system?.http ?? system?.all
+  const http = system?.http ?? system?.https ?? system?.all
+  const all = system?.all
+  const noProxy = loopbackNoProxy({
+    NO_PROXY: [env.NO_PROXY, ...(system?.exceptions ?? [])].filter(Boolean).join(','),
+    no_proxy: env.no_proxy,
+  })
+  return {
+    ...(https ? { HTTPS_PROXY: https, https_proxy: https } : {}),
+    ...(http ? { HTTP_PROXY: http, http_proxy: http } : {}),
+    ...(all ? { ALL_PROXY: all, all_proxy: all } : {}),
+    NO_PROXY: noProxy,
+    no_proxy: noProxy,
+  }
+}
+
 export function upstreamProxy(target: URL, isolated = false, env = process.env) {
   if (isolated || env.HACHIMI_ISOLATED === '1' || bypassProxy(target, env)) return
   const value = [env.https_proxy, env.HTTPS_PROXY, env.http_proxy, env.HTTP_PROXY, env.all_proxy, env.ALL_PROXY]
@@ -115,7 +142,7 @@ export function upstreamProxy(target: URL, isolated = false, env = process.env) 
   if (env !== process.env) return
   const system = cachedMacProxy()
   if (!system || matchesBypass(target, system.exceptions)) return
-  const systemValue = system.https ?? system.http ?? system.all
+  const systemValue = (target.protocol === 'http:' ? system.http ?? system.https : system.https ?? system.http) ?? system.all
   if (systemValue) return validateProxyUrl(systemValue)
 }
 

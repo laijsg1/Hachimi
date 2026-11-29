@@ -2,7 +2,6 @@ use crate::command_output::{capture_stderr, format_startup_error};
 use crate::keychain::{ensure_vault_keys, gateway_token};
 use crate::agy_install::find_agy;
 use crate::network::{detect_lan_ipv4, find_tool, nvm_nodes};
-use crate::system_proxy;
 use crate::tailscale::{TailscaleState, TailscaleStatus};
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -21,6 +20,39 @@ use tauri::{AppHandle, Manager};
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
 const ESRCH: i32 = 3;
+const PROXY_KEYS: [&str; 8] = [
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
+
+fn explicit_proxy_environment(get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    if get("HACHIMI_ISOLATED").as_deref() == Some("1") {
+        return Vec::new();
+    }
+    PROXY_KEYS
+        .into_iter()
+        .filter_map(|key| {
+            get(key)
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| (key, value))
+        })
+        .collect()
+}
+
+fn apply_explicit_proxy_env(command: &mut Command) {
+    for key in PROXY_KEYS {
+        command.env_remove(key);
+    }
+    for (key, value) in explicit_proxy_environment(|key| env::var(key).ok()) {
+        command.env(key, value);
+    }
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -197,7 +229,7 @@ fn launch(app: &AppHandle, allow_lan: bool) -> Result<ManagedGateway, String> {
             command.env("HACHIMI_DEFAULT_COMPOSIO_BROKER_URL", default_broker);
         }
     }
-    system_proxy::apply(&mut command, &system_proxy::detect());
+    apply_explicit_proxy_env(&mut command);
     command.arg(entry).current_dir(&workspace).env_remove("NODE_OPTIONS")
         .env("HOME", &home).env("PATH", path)
         .env("HACHIMI_LOCAL_MODE", "1").env("HACHIMI_PORT", "0").env("HACHIMI_BIND_HOST", host)
@@ -312,10 +344,47 @@ pub async fn get_local_gateway_status(app: AppHandle) -> Result<Option<LocalGate
 
 #[cfg(test)]
 mod tests {
-    use super::{read_ready_line, ready_port};
+    use super::{explicit_proxy_environment, read_ready_line, ready_port};
     use crate::command_output::{format_startup_error, push_stderr_line};
-    use std::collections::VecDeque;
+    use std::collections::{HashMap, VecDeque};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn explicit_proxy_env_forwards_only_present_non_empty_vars_and_never_bakes_scutil() {
+        let none: HashMap<_, _> = explicit_proxy_environment(|_| None).into_iter().collect();
+        assert!(none.is_empty());
+
+        let blank: HashMap<_, _> = explicit_proxy_environment(|key| match key {
+            "HTTPS_PROXY" => Some("   ".into()),
+            "NO_PROXY" => Some(String::new()),
+            _ => None,
+        })
+        .into_iter()
+        .collect();
+        assert!(blank.is_empty());
+
+        let explicit: HashMap<_, _> = explicit_proxy_environment(|key| match key {
+            "HTTPS_PROXY" => Some("http://127.0.0.1:7897".into()),
+            "http_proxy" => Some("http://127.0.0.1:8080".into()),
+            "NO_PROXY" => Some("localhost,127.0.0.1".into()),
+            _ => None,
+        })
+        .into_iter()
+        .collect();
+        assert_eq!(explicit.len(), 3);
+        assert_eq!(explicit["HTTPS_PROXY"], "http://127.0.0.1:7897");
+        assert_eq!(explicit["http_proxy"], "http://127.0.0.1:8080");
+        assert_eq!(explicit["NO_PROXY"], "localhost,127.0.0.1");
+
+        let isolated: HashMap<_, _> = explicit_proxy_environment(|key| match key {
+            "HACHIMI_ISOLATED" => Some("1".into()),
+            "HTTPS_PROXY" => Some("http://127.0.0.1:7897".into()),
+            _ => None,
+        })
+        .into_iter()
+        .collect();
+        assert!(isolated.is_empty());
+    }
 
     #[test]
     fn readiness_accepts_the_expected_host_and_bound_port() {
