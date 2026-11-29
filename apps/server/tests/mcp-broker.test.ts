@@ -18,6 +18,7 @@ import { createOutboundHttp } from '../src/security/outbound-http.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
 import { createMcpBroker } from '../src/services/mcp-broker.ts'
+import { selectBrokerTools, selectToolsWithHydrogen } from '../src/services/broker-tool-budget.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createTurnProgress } from '../src/services/turn-progress.ts'
 import { serveTls, tlsFixture } from './support/tls.ts'
@@ -291,4 +292,58 @@ it('counts the desktop manifest in the same budget as connector grants', async (
   expect(trimmed.extraTools).toEqual([new Set([navigate!.name])])
   expect(trimmed.connectorTools).toEqual([['read']])
   expect(f.upstreamCalls).toEqual([])
+})
+
+it('returns redacted, bounded upstream error summaries and supports Chinese + Hydrogen tool selection', async () => {
+  const f = await fixture()
+  f.broker.publishConnector({
+    id: 'conn', connectionId: 'c1', label: 'Connector', endpoint: 'https://api.example.test',
+    tools: [{
+      name: 'bad_call', description: 'Bad call', inputSchema: { type: 'object' },
+      action: 'Bad call', access: 'read', transport: 'mcp', outputFields: {},
+    }],
+    async execute() {
+      return { ok: false, error: 'HTTP 400: Invalid parameter ' + sentinel + ' ' + 'z'.repeat(700) }
+    },
+  })
+  const progress = createTurnProgress(projectTurnV1(f.task), createGatewayEvents())
+  const grant = f.broker.mount(f.task, [{ accountId: 'conn', grantedTools: ['bad_call'] }], progress, f.controller.signal)
+  const server = grant.servers[0]
+  if (!server || !('headers' in server)) throw new Error('missing server')
+  const auth = server.headers[0]!.value
+  const post = (id: number | undefined, method: string, params?: unknown) => fetch(server.url, {
+    method: 'POST', headers: { authorization: auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+  })
+  expect((await post(1, 'initialize', { protocolVersion: '2025-06-18' })).status).toBe(200)
+  expect((await post(undefined, 'notifications/initialized')).status).toBe(202)
+  const reply = await (await post(2, 'tools/call', { name: 'bad_call', arguments: {} })).json()
+  const errorText = reply.result.content[0].text as string
+  expect(reply.result.isError).toBe(true)
+  expect(errorText).toMatch(/^HTTP 400: Invalid parameter \[已隐藏\]/u)
+  expect(errorText).not.toContain(sentinel)
+  expect(errorText.length).toBeLessThanOrEqual(512)
+  grant.revoke()
+  progress.stop()
+
+  const filler = Array.from({ length: 12 }, (_, i) => ({
+    name: 'NOTION_BLOCK_FILLER_' + i, description: 'λ'.repeat(4000), inputSchema: { type: 'object' as const },
+  }))
+  const gmail = { name: 'GMAIL_FETCH_EMAILS', description: 'Fetch recent emails', inputSchema: { type: 'object' as const } }
+  const calendar = { name: 'CALENDAR_LIST_EVENTS', description: 'List calendar events', inputSchema: { type: 'object' as const } }
+  const groups = [
+    { account: { id: 'notion', label: 'Notion' }, tools: filler },
+    { account: { id: 'gmail', label: 'Gmail' }, tools: [gmail] },
+    { account: { id: 'calendar', label: 'Google Calendar' }, tools: [calendar] },
+  ]
+  const heuristic = selectBrokerTools(groups, [], '帮我查一下今天的邮件和日历日程', 48_000, () => 0)
+  expect(heuristic.selected.get('gmail')).toEqual(new Set(['GMAIL_FETCH_EMAILS']))
+  expect(heuristic.selected.get('calendar')).toEqual(new Set(['CALENDAR_LIST_EVENTS']))
+  expect(heuristic.omittedCount).toBeGreaterThan(0)
+  expect(heuristic.omittedToolkits).toContain('Notion')
+
+  const timedOut = await selectToolsWithHydrogen(groups, '查邮件', new AbortController().signal, () => new Promise(() => {}), 20)
+  expect(timedOut).toBeUndefined()
+  const picked = await selectToolsWithHydrogen(groups, '查邮件和日历', new AbortController().signal, async () => ['GMAIL_FETCH_EMAILS', 'CALENDAR_LIST_EVENTS'])
+  expect(picked).toEqual(new Set(['GMAIL_FETCH_EMAILS', 'CALENDAR_LIST_EVENTS']))
 })

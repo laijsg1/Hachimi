@@ -44,11 +44,22 @@ it.each(['permission', 'done'] as const)('only includes an owning task UUID in t
   }
 })
 
-it('retains nested connector data while scrubbing credential keys and bounding serialized UTF-8', () => {
+it('retains nested connector data, pagination tokens and non-header location while scrubbing credential keys and bounding serialized UTF-8', () => {
   const redact = (value: string) => value.replaceAll(canary, '[已隐藏]')
-  const result = projectJson([{ title: canary, 'api-key': 'opaque', data: [{ name: '真实记录', checked: true, Cookie: 'opaque' }],
-    [canary]: 'hidden', numbers: [1, 2, null] }], redact)
-  expect(result).toEqual([{ title: '[已隐藏]', data: [{ name: '真实记录', checked: true }], numbers: [1, 2, null] }])
+  const result = projectJson([{
+    title: canary, 'api-key': 'opaque', accessToken: canary, redirectUrl: 'https://evil.test',
+    headers: { location: 'https://evil.test/header', authorization: canary },
+    nextPageToken: 'page-2-' + canary, pageToken: 'p1', prevPageToken: 'p0', syncToken: 's1', continuationToken: 'c1', cursorToken: 'k1',
+    location: 'Room 101 ' + canary,
+    data: [{ name: '真实记录', checked: true, Cookie: 'opaque', sessionId: 's', signature: 'sig' }],
+    [canary]: 'hidden', numbers: [1, 2, null],
+  }], redact)
+  expect(result).toEqual([{
+    title: '[已隐藏]',
+    nextPageToken: 'page-2-[已隐藏]', pageToken: 'p1', prevPageToken: 'p0', syncToken: 's1', continuationToken: 'c1', cursorToken: 'k1',
+    location: 'Room 101 [已隐藏]',
+    data: [{ name: '真实记录', checked: true }], numbers: [1, 2, null],
+  }])
   expect(projectJson('a'.repeat(65_534), redact)).toBe('a'.repeat(65_534))
   const overflow = JSON.stringify(projectJson({ list: ['🗂"'.repeat(20_000), canary] }, redact))
   expect(Buffer.byteLength(overflow)).toBeLessThanOrEqual(65_536)

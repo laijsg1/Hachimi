@@ -5,6 +5,7 @@ import { BrokerError } from './broker-http.ts'
 import { legacySse } from './mcp-legacy-sse.ts'
 import { mcpReply } from './mcp-rpc.ts'
 import type { BeforeConnectorSend, McpReply, McpRequest } from './mcp-rpc.ts'
+import { UpstreamFailureError, extractMcpContentError, formatHttpError } from './upstream-error.ts'
 
 export type { BeforeConnectorSend } from './mcp-rpc.ts'
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const
@@ -40,7 +41,9 @@ function streamable(outbound: OutboundHttp, endpoint: string, beforeSend: Before
     }
     if (response.status === 401 || response.status === 403) throw new BrokerError(409, 'apps_mcp_auth_required')
     if (!version && (response.status === 404 || response.status === 405)) throw new LegacySseRequired()
-    if (response.status < 200 || response.status >= 300) throw unavailable()
+    if (response.status < 200 || response.status >= 300) {
+      throw authorizeCall ? new UpstreamFailureError(formatHttpError(response.status, response.body)) : unavailable()
+    }
     if (!version) {
       const issued = response.headers['mcp-session-id']
       if (issued !== undefined && (typeof issued !== 'string' || !/^[\x21-\x7e]{1,512}$/u.test(issued))) throw unavailable()
@@ -51,7 +54,7 @@ function streamable(outbound: OutboundHttp, endpoint: string, beforeSend: Before
       return
     }
     const reply = eventReply ?? mcpReply(response.body.toString('utf8'), id)
-    if (!reply?.ok) throw unavailable()
+    if (!reply?.ok) throw authorizeCall && reply?.error ? new UpstreamFailureError(reply.error) : unavailable()
     return reply.result
   }
   return { request, version: (value: Version) => { version = value }, close: () => undefined }
@@ -127,9 +130,13 @@ export async function callRemoteMcp(outbound: OutboundHttp, endpoint: string, na
   try {
     const result = z.object({ isError: z.boolean().optional(), structuredContent: z.unknown().optional(), content: z.array(z.unknown()).optional() })
       .safeParse(await request('tools/call', { name, arguments: args }, false, true))
-    if (!result.success || result.data.isError) return { ok: false }
+    if (!result.success) return { ok: false }
+    if (result.data.isError) return { ok: false, error: extractMcpContentError(result.data.content) }
     const { structuredContent, content } = result.data
     return { ok: true, data: structuredContent === undefined ? contentData(content) : structuredContent }
+  } catch (error) {
+    if (error instanceof UpstreamFailureError) return { ok: false, error: error.detail }
+    throw error
   } finally {
     close()
   }

@@ -21,11 +21,11 @@ function qualifiedTool(name: string) {
 
 export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: TurnProgress, signal: AbortSignal, options: {
   connectors: WorkerBrokerAccess; desktop?: DesktopMount; workbench: readonly McpToolDefinition[]; recall: boolean
-  onExternalCall: () => void; message: string
+  onExternalCall: () => void; message: string; preferredTools?: ReadonlySet<string>
 }) {
-  const { connectors, desktop, workbench, recall, onExternalCall, message } = options
+  const { connectors, desktop, workbench, recall, onExternalCall, message, preferredTools } = options
   const extras = [recall ? [broker.recallDefinition] : [], workbench, desktop?.tools ?? []]
-  const mounted = broker.mount(task, connectors, progress, signal, extras, onExternalCall, message)
+  const mounted = broker.mount(task, connectors, progress, signal, extras, onExternalCall, message, preferredTools)
   const [recallNames, workbenchNames, desktopNames] = mounted.extraTools
   const servers = [...mounted.servers]
   const names = new Map(servers.map((server, index) => [server.name, new Set(mounted.connectorTools[index])]))
@@ -56,6 +56,7 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
   }
   return {
     servers, revoke, browser: Boolean(browserServer), workbench: Boolean(workbenchNames?.size), recall: Boolean(recallNames?.size),
+    omittedTools: mounted.omittedCount > 0 ? { count: mounted.omittedCount, toolkits: mounted.omittedToolkits } : undefined,
     governs(tool: string) {
       const qualified = qualifiedTool(tool)
       if (qualified?.[1] && qualified[2]) return names.get(qualified[1])?.has(qualified[2]) ?? false

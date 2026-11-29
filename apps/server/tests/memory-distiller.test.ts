@@ -171,3 +171,32 @@ it('fails closed when a Vault exists but cannot be opened', async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+it('skips a message after 3 consecutive unavailable/error failures so subsequent messages are not head-of-line blocked', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    using db = openDatabase(':memory:')
+    const send = setup(db)
+    send('poison message')
+    send('healthy message')
+    let poisonAttempts = 0
+    const infer = vi.fn<ModelTierChannel['infer']>(async (tier, prompt) => {
+      const { userText } = promptData(prompt)
+      if (userText === 'poison message') {
+        poisonAttempts++
+        return undefined
+      }
+      if (tier === 'hydrogen') return '{"decision":"distill"}'
+      return JSON.stringify({ operations: [fact] })
+    })
+    await withDistiller(db, infer, async (_, revisions) => {
+      for (let i = 0; i < 6; i++) await vi.advanceTimersByTimeAsync(2000)
+      await expect.poll(() => readPendingMemory(db), poll).toBeUndefined()
+      expect(poisonAttempts).toBe(3)
+      expect(revisions).toEqual([2])
+      expect(readMemory(db).items[0]).toMatchObject({ content: fact.content })
+    })
+  } finally {
+    vi.useRealTimers()
+  }
+})

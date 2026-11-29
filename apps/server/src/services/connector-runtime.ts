@@ -10,7 +10,7 @@ type VaultExecution = { prepare: (name: string, args: unknown) => VaultRequest &
 type ConnectorExecution = {
   prepare?: never
   credentials?: Credentials
-  execute: (tool: string, args: unknown, signal: AbortSignal, beforeSend: BeforeConnectorSend) => Promise<{ ok: boolean; data?: unknown }>
+  execute: (tool: string, args: unknown, signal: AbortSignal, beforeSend: BeforeConnectorSend) => Promise<{ ok: boolean; data?: unknown; error?: string }>
 }
 
 export type ConnectorRuntime = {

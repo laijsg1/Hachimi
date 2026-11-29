@@ -4,6 +4,7 @@ import { outboundUrl } from '../security/outbound-http.ts'
 import { brokerToolAnnotations } from './broker-tools.ts'
 import { BrokerError } from './broker-http.ts'
 import type { BeforeConnectorSend } from './mcp-remote.ts'
+import { extractErrorMessage, formatHttpError } from './upstream-error.ts'
 
 export const firstToolkit = 'github'
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u)
@@ -113,14 +114,16 @@ export function createComposioClient(outbound: OutboundHttp, base = 'https://bac
         method: 'POST', signal, beforeSend: () => beforeSend(true),
         body: JSON.stringify({ connected_account_id: account, user_id: userId, arguments: args, version }),
       })
-      if (response.status < 200 || response.status >= 300) return { ok: false }
+      if (response.status < 200 || response.status >= 300) return { ok: false, error: formatHttpError(response.status, response.body) }
       try {
-        const result = output.safeParse(JSON.parse(response.body.toString('utf8')))
+        const parsed: unknown = JSON.parse(response.body.toString('utf8'))
+        const result = output.safeParse(parsed)
         if (result.success) return { ok: true, data: result.data.data }
+        const message = extractErrorMessage(parsed)
+        return { ok: false, error: message ? `HTTP ${response.status}: ${message}` : `HTTP ${response.status}` }
       } catch {
-        return { ok: false }
+        return { ok: false, error: `HTTP ${response.status}: invalid_json_response` }
       }
-      return { ok: false }
     },
   }
 }

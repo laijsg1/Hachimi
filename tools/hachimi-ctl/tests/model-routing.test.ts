@@ -140,7 +140,7 @@ it.each(['no_receipt', 'succeeded', 'dispatched_unknown'])('retries a 429 only a
   expect(signals(db, worker.id).map(({ signal_kind }) => signal_kind)).toEqual(actual.map(() => 'rate_limited'))
 }, 20_000)
 
-it('scores explicit redirects and quoted corrections, and deduplicates downloads across sealed URLs', async () => {
+it('scores explicit steers and deduplicates downloads across sealed URLs', async () => {
   await fixture.start({
     steps: [chunk('second result')],
     variants: [
@@ -172,12 +172,11 @@ it('scores explicit redirects and quoted corrections, and deduplicates downloads
   }
   expect(signals(db, before.id)).toEqual([{ attempt_no: 1, signal_kind: 'corrected', score_delta: -1.5 }])
   await expect.poll(() => signals(db, made.id).map(({ signal_kind }) => signal_kind), poll).toEqual(['completed', 'downloaded'])
-  const correction = { localId: 'correct', text: '这个结果有误，请重新生成报告', replyToMessageId: message.id }
-  expect((await fixture.api('primary/messages', 'POST', correction)).status).toBe(200)
-  expect((await fixture.api('primary/messages', 'POST', correction)).status).toBe(200)
+  const reply = { localId: 'reply', text: '这个结果有误，请重新生成报告', replyToMessageId: message.id }
+  expect((await fixture.api('primary/messages', 'POST', reply)).status).toBe(200)
+  expect((await fixture.api('primary/messages', 'POST', reply)).status).toBe(200)
   expect(signals(db, made.id)).toEqual([
     { attempt_no: 1, signal_kind: 'completed', score_delta: 1 },
-    { attempt_no: 1, signal_kind: 'corrected', score_delta: -1.5 },
     { attempt_no: 1, signal_kind: 'downloaded', score_delta: 1 },
   ])
 }, 20_000)

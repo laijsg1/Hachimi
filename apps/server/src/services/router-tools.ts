@@ -115,7 +115,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
       const request = openThreadInput.safeParse(args)
       if (!request.success || !options.threads?.workerEnabled) return { error: '子任务参数无效或执行不可用' }
       try {
-        const threadOptions = { ...options.threads, maxPromptBytes }
+        const threadOptions = { ...options.threads, maxPromptBytes, allowDispatch: !options.control }
         const result = commitRouterMutation(db, task, { action: name, callId, ...request.data }, Date.now(), threadOptions)
         if (!result) return { error: '子任务创建未获授权或参数冲突' }
         if (result.thread) options.onMutation(result)
@@ -128,7 +128,8 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
     if (name === 'dispatch_worker') {
       const dispatch = dispatchInput.safeParse(args)
       if (!dispatch.success) return { error: '派发参数无效' }
-      const result = commitRouterMutation(db, task, { action: name, callId, input: dispatch.data, opening: options.opening() }, Date.now())
+      const result = commitRouterMutation(db, task, { action: name, callId, input: dispatch.data, opening: options.opening() },
+        Date.now(), { allowDispatch: !options.control })
       if (!result) return { error: '派发未获授权、参数冲突或附件不属于本次请求' }
       if (result.worker) options.onMutation(result)
       return result.result

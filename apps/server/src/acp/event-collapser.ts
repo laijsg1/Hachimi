@@ -71,21 +71,21 @@ export class EventCollapser {
     const update = decodeSessionUpdate({ sessionId, update: { ...toolCall, sessionUpdate: 'tool_call_update' } })
     const kind = update && 'toolCallId' in update ? this.merge(update) : 'other'
     const { action, target } = toolPresentation[kind]
-    const options: PermissionOption[] = []
-    const presentation = { action, targetSummary: target, options }
+    const resolvedAction = action ?? '执行工具操作'
+    const resolvedTarget = target ?? '执行器工具'
     if (!request.options?.length) {
       return { kind, presentation: {
-        action: action ?? '执行工具操作', targetSummary: target ?? '执行器工具', options: [...fallbackPermissionOptions],
+        action: resolvedAction, targetSummary: resolvedTarget, options: [...fallbackPermissionOptions],
       } }
     }
-    if (action === null) return { kind, presentation }
+    const options: PermissionOption[] = []
     const counts = new Map<string, number>()
     for (const { optionId } of request.options) counts.set(optionId, (counts.get(optionId) ?? 0) + 1)
     for (const { optionId, kind } of request.options) {
       if (!optionId || counts.get(optionId) !== 1) continue
       if (kind === 'reject_once' || kind === 'allow_once' || kind === 'allow_always') options.push({ kind, optionId })
     }
-    return { kind, presentation }
+    return { kind, presentation: { action: resolvedAction, targetSummary: resolvedTarget, options } }
   }
 
   toolKind(sessionId: string, toolCallId: string): ToolKind {

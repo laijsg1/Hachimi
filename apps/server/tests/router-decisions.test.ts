@@ -296,7 +296,7 @@ it('rejects a different instruction from an independent verifier and handles tim
     await started.promise
     verifierDeadline.abort(new DOMException('Verifier timeout', 'TimeoutError'))
     expect(await decision).toBe('none')
-    expect(deadline).toHaveBeenCalledWith(6000)
+    expect(deadline).toHaveBeenCalledWith(15_000)
     expect(await verifyRouterIntent({ ...source, originUserText: ' /stop invalid' }, new AbortController().signal)).toBe('blocked')
   } finally { deadline.mockRestore() }
   const hung = h.tools(second)
@@ -323,6 +323,22 @@ it.each(['open_task_thread', 'dispatch_worker'] as const)('reads a real task tra
   expect(readRouterDecision(db, router.id)).toMatchObject({ phase: 'pending', allow_fallback_dispatch: 1 })
   const called = action === 'dispatch_worker' ? dispatchCall('execute-plan') : {
     name: action, callId: 'execute-plan', input: { title: 'Compare licenses', initialBrief: 'Read the license compatibility matrix' },
+  }
+  expect(await tool(called)).toHaveProperty(action === 'dispatch_worker' ? 'workerTurnId' : 'sessionId')
+  expect(readRouterDecision(db, router.id)).toMatchObject({ phase: 'committed', committed_action: action })
+})
+
+it.each(['dispatch_worker', 'open_task_thread'] as const)('allows %s even when allow_fallback_dispatch is 0 from ambiguous intent', async (action) => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  h.admit('New request while worker active')
+  const router = h.claim('router')
+  db.prepare('UPDATE router_decisions SET allow_fallback_dispatch = 0 WHERE router_turn_id = ?').run(router.id)
+  const threads = { workerEnabled: true, desktopEnabled: false, directory: (cwd: string) => ({ cwd, branchLabel: null }),
+    created() {}, publish() {} }
+  const { tool } = h.tools(router, { threads })
+  const called = action === 'dispatch_worker' ? dispatchCall('ambiguous-dispatch') : {
+    name: action, callId: 'ambiguous-thread', input: { title: 'New topic', initialBrief: 'Investigate new topic' },
   }
   expect(await tool(called)).toHaveProperty(action === 'dispatch_worker' ? 'workerTurnId' : 'sessionId')
   expect(readRouterDecision(db, router.id)).toMatchObject({ phase: 'committed', committed_action: action })

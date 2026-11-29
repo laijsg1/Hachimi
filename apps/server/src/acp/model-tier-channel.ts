@@ -9,8 +9,11 @@ type Job = {
   round: RouterRound
   lane: Lane
   controller: AbortController
+  preempted: boolean
   settle: (status: Status) => void
 }
+
+export type InferResult = { outcome: 'ok'; text: string } | { outcome: 'preempted' } | { outcome: 'failed' }
 
 export class ModelTierChannel {
   private readonly executor: RouterAcpExecutor
@@ -34,15 +37,19 @@ export class ModelTierChannel {
     return !this.closed && !this.retirement && this.executor.available()
   }
 
-  execute(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? 15_000 : 30_000): Promise<Status> {
-    if (round.signal.aborted) return Promise.resolve('cancelled')
-    if (!this.available() || (lane === 'background' && round.mode !== 'zero_tool')) return Promise.resolve('failed')
-    if (lane === 'background' && !this.backgroundAllowed()) return Promise.resolve('cancelled')
+  private executeInternal(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? 15_000 : 30_000): Promise<{ status: Status; preempted: boolean }> {
+    if (round.signal.aborted) return Promise.resolve({ status: 'cancelled', preempted: true })
+    if (!this.available()) return Promise.resolve({ status: 'failed', preempted: true })
+    if (lane === 'background' && round.mode !== 'zero_tool') return Promise.resolve({ status: 'failed', preempted: false })
+    if (lane === 'background' && !this.backgroundAllowed()) return Promise.resolve({ status: 'cancelled', preempted: true })
     const controller = new AbortController()
     const signal = AbortSignal.any([round.signal, controller.signal, AbortSignal.timeout(timeoutMs)])
-    const result = Promise.withResolvers<Status>()
+    const result = Promise.withResolvers<{ status: Status; preempted: boolean }>()
     const queue = this.queues[lane]
-    const job = { round: { ...round, signal }, lane, controller, settle: result.resolve }
+    const job: Job = {
+      round: { ...round, signal }, lane, controller, preempted: false,
+      settle: (status) => result.resolve({ status, preempted: job.preempted || round.signal.aborted }),
+    }
     const abort = addAbortListener(signal, () => {
       const index = queue.indexOf(job)
       if (index < 0) return
@@ -50,18 +57,33 @@ export class ModelTierChannel {
       job.settle('cancelled')
     })
     queue.push(job)
-    if (lane === 'foreground' && this.current?.lane === 'background') this.current.controller.abort()
+    if (lane === 'foreground' && this.current?.lane === 'background') {
+      this.current.preempted = true
+      this.current.controller.abort()
+    }
     this.pump()
     return result.promise.finally(() => abort[Symbol.dispose]())
   }
 
-  async infer(tier: ModelTier, prompt: string, signal: AbortSignal, lane: Lane = 'background') {
+  async execute(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? 15_000 : 30_000): Promise<Status> {
+    return (await this.executeInternal(round, lane, timeoutMs)).status
+  }
+
+  async inferResult(tier: ModelTier, prompt: string, signal: AbortSignal, lane: Lane = 'background'): Promise<InferResult> {
     let text = ''
-    const status = await this.execute({
+    const { status, preempted } = await this.executeInternal({
       mode: 'zero_tool', tier, signal, blocks: [{ type: 'text', text: prompt }],
       text(delta) { text = (text + delta).slice(0, 65_537) },
     }, lane)
-    if (status === 'completed' && !signal.aborted) return text.length <= 65_536 ? modelJsonText(text) : ''
+    if (status === 'completed' && !signal.aborted) {
+      return { outcome: 'ok', text: text.length <= 65_536 ? modelJsonText(text) : '' }
+    }
+    return { outcome: preempted ? 'preempted' : 'failed' }
+  }
+
+  async infer(tier: ModelTier, prompt: string, signal: AbortSignal, lane: Lane = 'background') {
+    const result = await this.inferResult(tier, prompt, signal, lane)
+    return result.outcome === 'ok' ? result.text : undefined
   }
 
   private pump() {

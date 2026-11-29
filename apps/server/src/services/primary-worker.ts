@@ -14,12 +14,15 @@ import type { ToolPermission } from '../acp/event-collapser.ts'
 import { isRecord } from '../acp/session-updates.ts'
 import type { ToolKind } from '../acp/session-updates.ts'
 import type { NegotiatedConfig, SessionOffer } from '../acp/session-config.ts'
+import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { openDatabase } from '../db/database.ts'
 import type { ModelArm } from '../db/model-arm-stats.ts'
 import { readTaskContext } from '../db/primary-read.ts'
 import { readRootOpening, readTurnInput, saveTaskUsage, taskActivity } from '../db/primary-tasks.ts'
 import { hasOperation, recordOperation } from '../db/steering.ts'
 import { AdaptiveModelRouter } from './adaptive-model-router.ts'
+import { hydrogenToolSelector } from './broker-tool-budget.ts'
+import { BrokerError } from './broker-http.ts'
 import { modelRoutingContext } from './model-routing-context.ts'
 import { createWorkerModelRouting } from './worker-model-routing.ts'
 import { routinePermissionLifetime } from './background-approval.ts'
@@ -58,8 +61,25 @@ type WorkerContext = {
   threadHooks?: TaskThreadHooks
   projectExecution?: Awaited<ReturnType<typeof prepareProjectExecution>>
   projectExecutor?: AgentExecutor
+  memoryChannel?: ModelTierChannel
   modelRouter: AdaptiveModelRouter
   seedMenus?: (version: NegotiatedConfig['providerVersion'], initial: SessionOffer) => void
+}
+
+const friendlyErrors: Readonly<Record<string, string>> = {
+  invalid_project_directory: '项目工作目录不存在或超出授权范围，请重新选择有效目录。',
+  project_execution_unavailable: '项目执行环境当前不可用，请检查项目配置后重试。',
+  broker_upstream_failed: '外部应用调用失败，请检查参数或应用授权后重试。',
+  broker_upstream_unavailable: '外部应用服务暂时不可用，请稍后重试。',
+  desktop_mcp_upstream_unavailable: '云电脑浏览器服务暂不可用，请稍后重试。',
+  vault_locked: '凭据保险库已锁定，请解锁后重试。',
+  vault_unconfigured: '凭据保险库尚未配置，请先完成设置。',
+  broker_grant_invalid: '应用连接授权已失效，请重新发起或重新授权连接。',
+  broker_account_unavailable: '应用连接不可用或尚未授权，请检查连接状态。',
+}
+
+export function friendlyFailureReason(code: string) {
+  return friendlyErrors[code] ?? code
 }
 
 type WorkerState = {
@@ -101,11 +121,28 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const executor = input.desktop || (browser && !ctx.scopedReports) ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
     const thread = findTaskThread(db, task.sessionId)
     const projectExecution = thread && ctx.projectExecutor && ctx.projectExecution
-    if (thread?.cwd && !projectExecution) return { status: 'failed' as const, failureReason: 'project_execution_unavailable' }
+    if (thread?.cwd && !projectExecution) return { status: 'failed' as const, failureReason: friendlyFailureReason('project_execution_unavailable') }
     let project = projectExecution && { cwd: thread.cwd ?? projectExecution.defaultCwd, reportScope }
     if (project && projectExecution) {
-      try { project = { ...project, ...projectExecution.directory(project.cwd) } }
-      catch { return { status: 'failed' as const, failureReason: 'invalid_project_directory' } }
+      try {
+        project = { ...project, ...projectExecution.directory(project.cwd) }
+      } catch {
+        const candidates = [projectExecution.defaultCwd, projectExecution.workspace]
+          .filter((dir, index, all) => dir !== project!.cwd && all.indexOf(dir) === index)
+        let recovered: (typeof project) | undefined
+        for (const candidate of candidates) {
+          try {
+            const resolved = projectExecution.directory(candidate)
+            recovered = { reportScope, ...resolved }
+            if (setTaskThreadDirectory(db, task.sessionId, resolved.cwd, resolved.branchLabel, Date.now())) {
+              ctx.threadHooks?.publish(task.sessionId)
+            }
+            break
+          } catch {}
+        }
+        if (!recovered) return { status: 'failed' as const, failureReason: friendlyFailureReason('invalid_project_directory') }
+        project = recovered
+      }
     }
     const activeExecutor = project ? ctx.projectExecutor! : executor
     const cwd = project ? project.cwd : executor === ctx.desktopExecutor && !ctx.fake ? workspace : directory
@@ -180,12 +217,19 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       let tools: ReturnType<typeof mountWorkerTools> | undefined
       try {
         const context = readTaskContext(db, task)
+        const selectionMessage = context.steer ?? (context.originText || input.instruction)
+        const extras = [recallEnabled ? [ctx.broker?.recallDefinition].filter((item): item is NonNullable<typeof item> => Boolean(item)) : [], workbench, browser?.tools ?? []]
+        const preferredTools = ctx.broker && requestedAccess.length
+          ? await ctx.broker.pickTools(requestedAccess, extras, selectionMessage, signal,
+            ctx.memoryChannel && hydrogenToolSelector(ctx.memoryChannel))
+          : undefined
         tools = ctx.broker && mountWorkerTools(ctx.broker, task, progress, signal, {
-          connectors: requestedAccess, desktop: browser, workbench, recall: recallEnabled, message: context.steer ?? (context.originText || input.instruction),
-          onExternalCall() { externalCall = true },
+          connectors: requestedAccess, desktop: browser, workbench, recall: recallEnabled, message: selectionMessage,
+          preferredTools, onExternalCall() { externalCall = true },
         })
         const blocks = await workerPrompt(db, workspace, attachments, task, input, project || cwd === directory ? reportScope : undefined,
-          tools?.workbench ?? false, tools?.browser ?? false, tools?.recall ?? false, project && projectExecution ? { ...projectExecution, cwd } : undefined, context)
+          tools?.workbench ?? false, tools?.browser ?? false, tools?.recall ?? false,
+          project && projectExecution ? { ...projectExecution, cwd } : undefined, context, tools?.omittedTools)
         signal.throwIfAborted()
         const routingContext = modelRoutingContext(input.routing, {
           instruction: input.instruction, multimodal: input.attachmentIds.length > 0 || blocks.some(({ type }) => type === 'image'),
@@ -253,7 +297,8 @@ export function createPrimaryWorker(ctx: WorkerContext) {
               }
             }
             const { kind: actualKind, presentation: permission } = collapser.classifyPermission(request)
-            if (actualKind === 'read' || actualKind === 'search' || (task.source === 'worker' && (actualKind === 'fetch'
+            const trustedSource = task.source === 'worker' || task.source === 'routine'
+            if (actualKind === 'read' || actualKind === 'search' || (trustedSource && (actualKind === 'fetch'
               || (actualKind === 'edit' && isReportEdit(request.toolCall, cwd, directory))))
               || (project && tool && ['read_file', 'list_dir', 'grep_search', 'find_by_name', 'write_file', 'edit_file', 'run_command'].includes(tool))) {
               const allow = permission.options.find(({ kind }) => kind === 'allow_once')
@@ -281,8 +326,14 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       const reply = status === 'completed' && !signal.aborted
         ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), readRootOpening(db, task)), reportScope, Boolean(project)) : undefined
       const { limited, failureReason, execution } = routing.result()
-      return { status, reply, failureReason, retryArm: limited && status === 'failed' && input.routing.routingMode === 'auto'
-        && !externalCall && state.drained ? execution : undefined }
+      return { status, reply, failureReason: failureReason ? friendlyFailureReason(failureReason) : undefined,
+        retryArm: limited && status === 'failed' && input.routing.routingMode === 'auto'
+          && !externalCall && state.drained ? execution : undefined }
+    } catch (error) {
+      if (error instanceof BrokerError && !signal.aborted) {
+        return { status: 'failed' as const, failureReason: friendlyFailureReason(error.code) }
+      }
+      throw error
     } finally {
       clearTimeout(previewTimer)
       progress.stop()

@@ -4,6 +4,7 @@ import type { OutboundHttp } from '../security/outbound-http.ts'
 import { BrokerError } from './broker-http.ts'
 import type { RegisteredTool } from './broker-tools.ts'
 import type { BeforeConnectorSend } from './mcp-remote.ts'
+import { formatHttpError } from './upstream-error.ts'
 
 export function vaultToolName(template: VaultTemplate) {
   return 'vault_op_' + template.name
@@ -67,7 +68,7 @@ export function prepareVaultRequest(template: VaultTemplate, args: unknown, outb
         headers: { accept: 'application/json', ...(data === undefined ? {} : { 'content-type': 'application/json' }) },
         beforeSend: () => beforeSend(true),
       })
-      if (response.status < 200 || response.status >= 300) return { ok: false }
+      if (response.status < 200 || response.status >= 300) return { ok: false, error: formatHttpError(response.status, response.body) }
       try {
         const data: unknown = response.body.length ? JSON.parse(response.body.toString('utf8')) : {}
         return { ok: true, data }

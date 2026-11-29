@@ -27,7 +27,8 @@ import { dispatchWorkbench } from './broker-workbench.ts'
 import type { WorkbenchTools } from './workbench-tools.ts'
 import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
-import { defaultBrokerToolBudget, measureToolBudget, selectBrokerTools } from './broker-tool-budget.ts'
+import { defaultBrokerToolBudget, measureToolBudget, pickBrokerTools, selectBrokerTools } from './broker-tool-budget.ts'
+import type { SelectToolsWithModel } from './broker-tool-budget.ts'
 import { brokerToolSchema, canonicalJson, freezeCall, hash, projectResult, toolDefinition } from './broker-tools.ts'
 import type { BrokerTool, RegisteredTool } from './broker-tools.ts'
 import { projectDottedFields, projectJson } from './broker-projection.ts'
@@ -36,6 +37,7 @@ import type { ConnectorRuntime } from './connector-runtime.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
 import type { TurnProgress } from './turn-progress.ts'
+import { formatBrokerFailure } from './upstream-error.ts'
 
 type BrokerOptions = {
   db: ReturnType<typeof openDatabase>; runEpoch: string; events: GatewayEvents; permissions: PermissionCoordinator; vault: VaultStore
@@ -181,14 +183,14 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       }
     }
     try {
-      const execution: { ok: boolean; data?: unknown } = prepared ? await prepared.execute(signal, beforeSend)
+      const execution: { ok: boolean; data?: unknown; error?: string } = prepared ? await prepared.execute(signal, beforeSend)
         : connector?.execute ? await connector.execute(tool.name, parameters, signal, beforeSend) : {
           ok: await runLegacy(account.endpoint, tool, toolCallId, parameters, call.canonical, signal, beforeSend),
         }
-      const outcome = execution.ok ? 'broker_succeeded' : 'broker_upstream_failed'
+      const outcome = execution.ok ? 'broker_succeeded' : formatBrokerFailure(vault, execution.error)
       if (dispatched && signal.aborted) return result('interrupted_unknown')
       if (dispatched) {
-        const receipt = recordOperation(db, task, toolCallId, target, outcome === 'broker_succeeded' ? 'succeeded' : 'failed', Date.now())
+        const receipt = recordOperation(db, task, toolCallId, target, execution.ok ? 'succeeded' : 'failed', Date.now())
         if (receipt) events.persistent({ type: 'receipt.updated', sessionId: task.sessionId, receipt })
       }
       mustBeLive(grant)
@@ -269,6 +271,22 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     return byName
   }
 
+  function resolveAccounts(requested: WorkerBrokerAccess) {
+    if (new Set(requested.map(({ accountId }) => accountId)).size !== requested.length) {
+      throw new BrokerError(400, 'broker_invalid_accounts')
+    }
+    if (requested.length) requireVault()
+    return requested.map(({ accountId, grantedTools }) => {
+      const account = getBrokerAccount(db, accountId)
+      const tools = catalog.get(accountId)
+      if (!account || account.status !== 'connected' || !tools || !grantedTools.length
+        || new Set(grantedTools).size !== grantedTools.length || grantedTools.some((name) => !tools.has(name))) {
+        throw new BrokerError(403, 'broker_account_unavailable')
+      }
+      return { account, grantedTools, tools: grantedTools.map((name) => toolDefinition(tools.get(name)!)) }
+    })
+  }
+
   return {
     url: listener.url,
     setWorkbenchTools(tools: WorkbenchTools) { workbenchTools = tools },
@@ -333,23 +351,15 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       connectors.delete(id)
       recent.delete(id)
     },
+    pickTools(requested: WorkerBrokerAccess, extraServers: readonly (readonly McpToolDefinition[])[],
+      message: string, signal: AbortSignal, selectWithModel?: SelectToolsWithModel) {
+      return pickBrokerTools(resolveAccounts(requested), extraServers, message, toolBudget, signal, selectWithModel)
+    },
     mount(task: TurnV2, requested: WorkerBrokerAccess, progress: TurnProgress, parent: AbortSignal, extraServers: readonly (readonly McpToolDefinition[])[] = [],
-      onExternalCall?: () => void, message = '') {
-      if (new Set(requested.map(({ accountId }) => accountId)).size !== requested.length) {
-        throw new BrokerError(400, 'broker_invalid_accounts')
-      }
-      if (requested.length) requireVault()
-      const accounts = requested.map(({ accountId, grantedTools }) => {
-        const account = getBrokerAccount(db, accountId)
-        const tools = catalog.get(accountId)
-        if (!account || account.status !== 'connected' || !tools || !grantedTools.length
-          || new Set(grantedTools).size !== grantedTools.length || grantedTools.some((name) => !tools.has(name))) {
-          throw new BrokerError(403, 'broker_account_unavailable')
-        }
-        return { account, grantedTools, tools: grantedTools.map((name) => toolDefinition(tools.get(name)!)) }
-      })
-      const { selected, extraTools, budget } = selectBrokerTools(accounts, extraServers, message, toolBudget,
-        (id, name) => recent.get(id)?.get(name) ?? 0)
+      onExternalCall?: () => void, message = '', preferredTools?: ReadonlySet<string>) {
+      const accounts = resolveAccounts(requested)
+      const { selected, extraTools, budget, omittedCount, omittedToolkits } = selectBrokerTools(accounts, extraServers, message, toolBudget,
+        (id, name) => recent.get(id)?.get(name) ?? 0, preferredTools)
       const lifetime = new AbortController()
       const signal = AbortSignal.any([parent, lifetime.signal])
       const servers: McpServer[] = []
@@ -371,7 +381,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
         lifetime.abort()
         throw error
       }
-      return { servers, connectorTools, extraTools, budget, revoke: () => lifetime.abort() }
+      return { servers, connectorTools, extraTools, budget, omittedCount, omittedToolkits, revoke: () => lifetime.abort() }
     },
     mountDesktop(task: TurnV2, desktop: DesktopMount, progress: TurnProgress, parent: AbortSignal, existingCount: number, onExternalCall?: () => void) {
       return mountDesktop(grants, listener.url, task, desktop, progress, parent, existingCount, onExternalCall)

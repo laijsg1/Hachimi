@@ -35,21 +35,26 @@ export function fillVaultPage(origin: string, fields: VaultBrowserFields) {
   }
 
   const password = inputFor(fields.passwordSelector, ['input[type="password"][autocomplete~="current-password"]', 'input[type="password"]:not([autocomplete~="new-password"])'])
-  if (!password || password.type !== 'password') return reply('input_missing')
-  const username = inputFor(fields.usernameSelector, ['input[autocomplete~="username"]', 'input[type="email"]',
-    'input[name*="user" i], input[name*="login" i]', 'input[type="text"], input:not([type])'], password.form ?? document)
-  if (!username || !['text', 'email', 'tel'].includes(username.type)) return reply('input_missing')
+  if (password && password.type !== 'password') return reply('input_missing')
+  const username = inputFor(fields.usernameSelector, [
+    'input[autocomplete~="username"]', 'input[type="email"]',
+    'input[name*="email" i], input[id*="email" i]',
+    'input[name*="user" i], input[name*="login" i], input[id*="user" i]',
+    'input[type="text"], input:not([type])',
+  ], password?.form ?? document)
+  if (username && !['text', 'email', 'tel'].includes(username.type)) return reply('input_missing')
+  if (!password && !username) return reply('input_missing')
   const submit = fields.submitSelector ? document.querySelector(fields.submitSelector) : null
   if (fields.submitSelector && (!(submit instanceof HTMLElement) || submit.matches(':disabled'))) return reply('input_missing')
-  if (!sameOriginForm(password.form) || !sameOriginForm(username.form)) return reply('origin_mismatch')
+  if ((password && !sameOriginForm(password.form)) || (username && !sameOriginForm(username.form))) return reply('origin_mismatch')
   if (submit instanceof HTMLButtonElement || submit instanceof HTMLInputElement) {
     const action = submit.getAttribute('formaction')
     if (!sameOriginForm(submit.form) || (action && new URL(action, location.href).origin !== origin)) return reply('origin_mismatch')
   }
   if (submit instanceof HTMLAnchorElement && new URL(submit.href).origin !== origin) return reply('origin_mismatch')
-  fill(username, fields.username)
-  if (!sameOriginForm(password.form)) return reply('origin_mismatch')
-  fill(password, fields.password)
+  if (username) fill(username, fields.username)
+  if (password && !sameOriginForm(password.form)) return reply('origin_mismatch')
+  if (password) fill(password, fields.password)
   if (submit instanceof HTMLElement) submit.click()
-  return reply('filled')
+  return reply(username && password ? 'filled' : username ? 'filled_username' : 'filled_password')
 }

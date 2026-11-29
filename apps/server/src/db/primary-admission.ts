@@ -4,7 +4,6 @@ import type { PrimaryMessageRequest } from '@hachimi/protocol'
 import { bindAttachments } from './attachments.ts'
 import { transaction } from './database.ts'
 import { prepareMessage } from './message-admission.ts'
-import { recordReferencedCorrection } from './model-arm-stats.ts'
 import { openingText } from './opening-text.ts'
 import { appendOpening, findTask, insertTask, storeTurnInput, terminalTask } from './primary-tasks.ts'
 import { hasActiveIntentWorkers } from './router-intent-input.ts'
@@ -55,7 +54,6 @@ export function admitPrimaryMessage(db: DatabaseSync, sessionId: string, request
     const message = insertTimelineMessage(db, {
       id: messageId, turnId, sessionId, localId, text, role: 'user', createdAtMs: now, attachments: prepared.attachments,
     }, payloadHash, replyToMessageId)
-    recordReferencedCorrection(db, sessionId, replyToMessageId, text, watermark, now)
     if (text.trim()) enqueueMemoryDistillation(db, messageId)
     bindAttachments(db, attachmentIds, sessionId, messageId, turnId, now)
     storeTurnInput(db, parent, {

@@ -20,7 +20,9 @@ export type StoredTool = z.infer<typeof storedToolSchema>
 
 const readVerbs = new Set('GET LIST SEARCH FETCH FIND READ QUERY CHECK INSPECT COUNT DOWNLOAD EXPORT RETRIEVE DESCRIBE LOOKUP SHOW VIEW'.split(' '))
 const writeVerbs = new Set(('CREATE UPDATE DELETE REMOVE SEND POST PUT PATCH WRITE MODIFY EDIT SET ADD INSERT DROP ARCHIVE TRASH '
-  + 'DISPATCH PUBLISH SUBMIT REPLY FORWARD INVITE REVOKE CANCEL CLOSE MERGE APPROVE TRANSFER PAY CHARGE').split(' '))
+  + 'DISPATCH PUBLISH SUBMIT REPLY FORWARD INVITE REVOKE CANCEL CLOSE MERGE APPROVE TRANSFER PAY CHARGE REFUND '
+  + 'RUN EXECUTE EXEC EVAL MUTATE TRUNCATE RESET PURGE WIPE IMPORT TRIGGER START STOP RESTART ENABLE DISABLE '
+  + 'ASSIGN UNASSIGN MOVE COPY CLONE SYNC UPLOAD').split(' '))
 
 function classifyAccess(name: string, annotations?: z.output<typeof brokerToolAnnotations>, toolkit?: string) {
   if (annotations?.destructiveHint === true) return 'write'
@@ -61,8 +63,8 @@ export function syncConnectorTools(input: unknown[], prior: StoredTool[], redact
     next.set(name, {
       name, description: description?.trim().slice(0, 4096) || name, inputSchema, inputSchemaHash, definitionHash,
       outputFields: fields, classifiedAccess, version, approvalOverride, annotations,
-      access: classifiedAccess === 'write' ? 'write' : approvalOverride ?? classifiedAccess,
-      granted: preserve ? old.granted : Boolean(toolkit && !old && classifiedAccess === 'read'),
+      access: approvalOverride ?? classifiedAccess,
+      granted: preserve ? old.granted : Boolean(toolkit && !old),
       schemaChanged: changed || Boolean(old?.schemaChanged),
     })
   }
@@ -74,7 +76,6 @@ export function changeGrants(previous: StoredTool[], changes: AppGrants) {
   for (const { name, granted, access } of changes.tools) {
     const tool = byName.get(name)
     if (!tool) throw new BrokerError(404, 'apps_tool_missing')
-    if (access === 'read' && tool.classifiedAccess !== 'read') throw new BrokerError(400, 'apps_tool_write_approval_required')
     byName.set(name, { ...tool, granted, access: access ?? tool.access, approvalOverride: access ?? tool.approvalOverride, schemaChanged: granted ? false : tool.schemaChanged })
   }
   return [...byName.values()]

@@ -80,17 +80,3 @@ export function recordReportDownload(db: DatabaseSync, sessionId: string, attach
     if (typeof row?.id === 'string') reconcileModelFeedback(db, row.id, 'downloaded', now)
   })
 }
-
-const correction = /^(?:(?:这(?:个(?:结果|回答)?|里)?(?:不对|有误)|(?:this|that) is (?:wrong|incorrect))[，。！,:.!\s]+)?(?:请\s*|麻烦\s*|please[ \t]+)?(?:重新(?:做|查|写|生成|回答|执行|分析)|重做|重来|纠错|改正|修正|更正|(?:redo|retry|correct|fix|try again|re-?do)\b)/iu
-
-export function recordReferencedCorrection(db: DatabaseSync, sessionId: string, reference: string | undefined, text: string, seq: number, now: number) {
-  if (!reference || !correction.test(text.trim())) return
-  const row = db.prepare(`
-    SELECT t.id FROM messages m JOIN turns t ON t.id = m.turn_id
-    WHERE m.id = ? AND m.session_id = ? AND m.kind = 'worker_result' AND t.source = 'worker'
-      AND t.execution_status = 'completed' AND NOT EXISTS (
-        SELECT 1 FROM messages u WHERE u.session_id = m.session_id AND u.role = 'user' AND u.seq > m.seq AND u.seq < ?
-      )
-  `).get(reference, sessionId, seq)
-  if (typeof row?.id === 'string') reconcileModelFeedback(db, row.id, 'corrected', now)
-}

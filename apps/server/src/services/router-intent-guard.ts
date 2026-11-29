@@ -59,7 +59,7 @@ export async function verifyRouterIntent(input: RouterIntentInput, signal: Abort
   const command = exact(input)
   if (command) return command === 'blocked' ? command : validateTarget(input, command)
   if ((!input.referencedWorker && !input.activeWorkers.length) || !verifier) return 'none'
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(6000)])
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)])
   try {
     const result = await untilRouterAbort(Promise.resolve().then(() => verifier(structuredClone(input), deadline)), deadline)
     const parsed = outcome.safeParse(result)

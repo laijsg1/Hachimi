@@ -3,14 +3,16 @@ import { projectAmbientText } from './ambient-public-data.ts'
 
 const object = z.record(z.string(), z.unknown())
 const fieldPolicy = z.object({ type: z.enum(['string', 'integer', 'number', 'boolean', 'null']) })
-const reservedField = /token|secret|password|credential|authorization|cookie|headers?|redirect|location|error|api.?key|private.?key|session.?id|signature/i
+const paginationToken = /^(?:nextpage|page|prevpage|previouspage|sync|continuation|cursor)token$/iu
+const reservedField = /token|secret|password|credential|authorization|cookie|headers?|redirect|error|api.?key|private.?key|session.?id|signature/i
 
 export function outputFields(schema: unknown) {
   const parsed = z.object({ properties: object }).safeParse(schema)
   if (!parsed.success) return {}
   const entries = Object.entries(parsed.data.properties).flatMap(([name, value]) => {
     const field = fieldPolicy.safeParse(value)
-    return field.success && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u.test(name) && !reservedField.test(name)
+    const allowed = !reservedField.test(name) || paginationToken.test(name.replace(/[\s_.-]/gu, ''))
+    return field.success && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u.test(name) && allowed
       ? [[name, field.data.type] as const] : []
   })
   return Object.fromEntries(entries.slice(0, 32))
@@ -20,7 +22,7 @@ export type OutputFields = ReturnType<typeof outputFields>
 export type ProjectedFields = Record<string, string | number | boolean | null>
 
 const outputLimit = 65_536
-const sensitiveKey = /^(?:.*(?:tokens?|secrets?|passwords?|credentials?|authorization|cookies?|apikey|privatekey|sessionid|signature)(?:values?|headers?)?|headers?|redirect(?:url)?|location)$/iu
+const sensitiveKey = /^(?:.*(?:tokens?|secrets?|passwords?|credentials?|authorization|cookies?|apikey|privatekey|sessionid|signature)(?:values?|headers?)?|headers?|redirect(?:url)?)$/iu
 
 function cleanJson(value: unknown, redact: (text: string) => string, depth: number): unknown {
   if (depth > 128) return null
@@ -29,7 +31,8 @@ function cleanJson(value: unknown, redact: (text: string) => string, depth: numb
   if (value && typeof value === 'object') {
     return Object.fromEntries(Object.entries(value).flatMap(([key, item]) => {
       const safe = redact(key)
-      if (safe !== key || sensitiveKey.test(key.replace(/[\s_.-]/gu, ''))) return []
+      const normalized = key.replace(/[\s_.-]/gu, '')
+      if (safe !== key || (!paginationToken.test(normalized) && sensitiveKey.test(normalized))) return []
       return [[safe, cleanJson(item, redact, depth + 1)]]
     }))
   }

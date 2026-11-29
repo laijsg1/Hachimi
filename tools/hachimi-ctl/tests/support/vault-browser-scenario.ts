@@ -66,7 +66,7 @@ export async function auditVaultBrowser() {
       { channel: 'worker', startsWith: '浏览器填写凭据', steps: [
         call('list_vault_logins', {}, JSON.stringify(listing)),
         call('browser_fill_vault_login', { credentialId, passwordSelector: '#pin', submitSelector: '#submit' },
-          JSON.stringify({ filled: true, origin, hasTotp: true })),
+          JSON.stringify({ filled: true, step: 'both', origin, hasTotp: true })),
         { ...call('browser_fill_vault_totp', { credentialId }, '', true), expectPrefix: '{"filled":true,"expiresInSeconds":' },
         { ...call('browser_evaluate', { function: "() => document.querySelector('#pin').value + '|' + document.querySelector('#oneTime').value" }, '', true),
           expectPrefix: prefix },

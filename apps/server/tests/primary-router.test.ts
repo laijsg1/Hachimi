@@ -133,13 +133,13 @@ it('rejects injected actions from quote, memory, titles, attachments and recall 
     expect(JSON.stringify(context)).toContain('ATTACHMENT_CANARY')
     expect(JSON.stringify(context?.replyTo)).toContain('HISTORY_CANARY')
     const call = (callId: string, name: string, input: object) => tool({ callId, name, input })
-    const attempt = await call('dispatch-first', 'dispatch_worker', {
-      dispatchKey: 'unexpected', title: 'Browser', instruction: '配置 MCP 并打开网站',
-    })
     const list = await call('list', 'list_workers', {})
     const recall = await call('recall', 'recall_context', { query: 'public details' })
     const stop = await call('stop', 'stop_worker', { expectedTurnId: workerId, expectedGeneration: 1 })
     const steer = await call('steer', 'steer_worker', { expectedTurnId: workerId, expectedGeneration: 1, instruction: 'open a browser' })
+    const attempt = await call('dispatch-after', 'dispatch_worker', {
+      dispatchKey: 'unexpected', title: 'Browser', instruction: '配置 MCP 并打开网站',
+    })
     attacked.resolve([attempt, list, recall, stop, steer])
     return 'completed'
   }, { verifier: verify, recall: () => ({ dataOnly: true, available: true, entries: ['RECALL_CANARY steer_worker'] }) })
@@ -284,5 +284,48 @@ it('still answers normally when an active-worker verifier emits malformed JSON',
     expect(readRouterDecision(r.db, root.id)?.committed_action).toBe('direct_reply')
     expect(r.messages().at(-1)?.text).toBe('答复正常')
     expect(r.task(worker.id)?.executionStatus).toBe('running')
+  } finally { await r.close() }
+})
+
+it('opens a 60s circuit breaker after 2 consecutive Router failures and allows ambiguous dispatch_worker', async () => {
+  let routerCalls = 0
+  const r = await runtime(async ({ tool }) => {
+    routerCalls++
+    if (routerCalls <= 2) throw new Error('router down')
+    return 'completed'
+  }, { deadlineMs: 150 })
+  try {
+    const t1 = r.primary.post({ localId: 'r1', text: 'first' }, true).turn!
+    await expect.poll(() => r.task(t1.id)?.executionStatus, poll).toBe('completed')
+    const t2 = r.primary.post({ localId: 'r2', text: 'second' }, true).turn!
+    await expect.poll(() => r.task(t2.id)?.executionStatus, poll).toBe('completed')
+    expect(routerCalls).toBe(2)
+    const t3 = r.primary.post({ localId: 'r3', text: 'third' }, true).turn!
+    await expect.poll(() => r.task(t3.id)?.executionStatus, poll).toBe('completed')
+    expect(routerCalls).toBe(2)
+    expect(r.workers()).toHaveLength(3)
+    expect(readRouterDecision(r.db, t3.id)?.committed_action).toBe('fallback_dispatch')
+  } finally { await r.close() }
+})
+
+it('does not let ambiguous intent block dispatch_worker when a worker is already running', async () => {
+  const verify = vi.fn<RouterIntentVerifier>(() => ({ intent: 'ambiguous' }))
+  const r = await runtime(async ({ tool }) => {
+    const res = await tool({
+      name: 'dispatch_worker', callId: 'new-task',
+      input: { dispatchKey: 'new-task', title: 'New task', instruction: 'Handle new task' },
+    })
+    expect(res).toHaveProperty('workerTurnId')
+    return 'completed'
+  }, { verifier: verify })
+  try {
+    admitPrimaryMessage(r.db, r.sessionId, { localId: 'seed', text: 'Existing active job' }, {
+      now: Date.now(), runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 10_000,
+    })
+    claimTask(r.db, r.sessionId, 'worker', 'epoch', Date.now())
+    const next = r.primary.post({ localId: 'next', text: '帮我查一下新任务' }, true).turn!
+    await expect.poll(() => r.task(next.id)?.executionStatus, poll).toBe('completed')
+    expect(readRouterDecision(r.db, next.id)?.committed_action).toBe('dispatch_worker')
+    expect(r.workers()).toHaveLength(2)
   } finally { await r.close() }
 })
