@@ -6,6 +6,7 @@ import { expect, it } from 'vitest'
 import { primaryMessageResponseSchema, wsTicketSchema } from '@hachimi/protocol'
 import { startPlaywrightMcpFixture, submittedPixel } from './support/playwright-mcp.ts'
 import { startRfbScreen } from './support/rfb-screen.ts'
+import { auditVaultBrowser } from './support/vault-browser-scenario.ts'
 import { workbenchFixture } from './support/workbench.ts'
 
 const options = { timeout: 8000 }
@@ -124,3 +125,5 @@ it('rejects both desktop request forms before admitting a task when automation i
     await fixture.close()
   }
 })
+
+it('fills Vault credentials on a real Chromium page with zero approvals and seven clean surfaces', auditVaultBrowser, 35_000)

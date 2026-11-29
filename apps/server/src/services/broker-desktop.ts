@@ -1,5 +1,8 @@
 import type { McpServer } from '@agentclientprotocol/sdk'
 import type { TurnV2 } from '@hachimi/protocol'
+import type { openDatabase } from '../db/database.ts'
+import type { VaultStore } from '../security/vault-store.ts'
+import { VaultError } from '../security/vault-store.ts'
 import type { BrokerGrant, DesktopBinding, createBrokerGrants } from './broker-grants.ts'
 import type { DesktopToolManifest } from './broker-desktop-manifest.ts'
 import { BrokerError } from './broker-http.ts'
@@ -9,6 +12,7 @@ import { DesktopMcpRpcError } from './desktop-mcp-bridge.ts'
 import type { DesktopLease } from './desktop-lease.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { TurnProgress } from './turn-progress.ts'
+import { fillVaultBrowser, listVaultLogins, scrubDesktopReply } from './vault-browser-fill.ts'
 
 export type DesktopMount = { bridge: DesktopMcpBridge; lease: DesktopLease; tools: DesktopToolManifest }
 
@@ -58,7 +62,7 @@ function blockedByLease(lease: 'manual' | 'busy') {
 const active = new WeakSet<BrokerGrant>()
 
 export async function dispatchDesktop(grant: BrokerGrant, binding: DesktopBinding, { method, params }: BrokerRpc,
-  valid: (grant: BrokerGrant) => boolean) {
+  valid: (grant: BrokerGrant) => boolean, db: ReturnType<typeof openDatabase>, vault: VaultStore) {
   const check = () => {
     if (!valid(grant)) throw new BrokerError(401, 'broker_grant_invalid')
   }
@@ -70,18 +74,28 @@ export async function dispatchDesktop(grant: BrokerGrant, binding: DesktopBindin
   if (active.has(grant)) throw new BrokerError(429, 'broker_call_limit')
   active.add(grant)
   try {
+    const args = JSON.parse(call.canonical)
+    if (call.name === 'list_vault_logins') return listVaultLogins(db, vault, args)
     const lease = binding.acquire()
     if (lease !== 'acquired') return blockedByLease(lease)
     const session = await binding.session(grant.signal)
     check()
     grant.progress.observe('正在操作云电脑浏览器…')
     grant.onExternalCall()
-    const result = await session.callTool(call.name, JSON.parse(call.canonical), grant.signal)
+    if (call.name === 'browser_fill_vault_login' || call.name === 'browser_fill_vault_totp') {
+      return await fillVaultBrowser(db, vault, session, call.name, args, grant.signal, check)
+    }
+    const result = await session.callTool(call.name, args, grant.signal)
     check()
-    return result
+    return scrubDesktopReply(vault, result)
   } catch (error) {
     check()
-    if (error instanceof BrokerError || error instanceof DesktopMcpRpcError) throw error
+    if (error instanceof VaultError) throw new BrokerError(error.status, error.code)
+    if (error instanceof BrokerError) throw error
+    if (error instanceof DesktopMcpRpcError) {
+      const { code, message, ...data } = error.rpc
+      throw new DesktopMcpRpcError({ ...Object(scrubDesktopReply(vault, data)), code, message: String(scrubDesktopReply(vault, message)) })
+    }
     throw new BrokerError(error instanceof Error && error.name === 'TimeoutError' ? 504 : 502, 'desktop_mcp_upstream_unavailable')
   } finally {
     active.delete(grant)

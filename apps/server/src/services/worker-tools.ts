@@ -57,7 +57,7 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
     governs(tool: string) {
       const qualified = qualifiedTool(tool)
       if (qualified?.[1] && qualified[2]) return names.get(qualified[1])?.has(qualified[2]) ?? false
-      return Boolean(browserServer && browserTool.test(tool) && names.get(browserServer)?.has(tool))
+      return Boolean(browserServer && (browserTool.test(tool) || tool === 'list_vault_logins') && names.get(browserServer)?.has(tool))
     },
   }
 }

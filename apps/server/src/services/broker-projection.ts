@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { projectAmbientText } from './ambient-public-data.ts'
 
 const object = z.record(z.string(), z.unknown())
 const fieldPolicy = z.object({ type: z.enum(['string', 'integer', 'number', 'boolean', 'null']) })
@@ -95,10 +96,8 @@ export function createAmbientProjection() {
           const value: unknown = Reflect.get(row, source)
           if (typeof value !== 'string' && (typeof value !== 'number' || !Number.isFinite(value))) continue
           const field = name as AmbientField
-          const redacted = redact(String(value)).replace(/(?:https?:\/\/|www\.)[^\s<>"']+/giu, (url) => {
-            const trusted = /^https:\/\/(?:arxiv\.org\/abs\/\d{4}\.\d{4,5}(?:v\d+)?|github\.com\/[\w.-]+\/[\w.-]+)$/u
-            return trusted.test(url) ? url : '[链接已隐藏]'
-          })
+          const redacted = field === 'bodyText' || field === 'snippet' || field === 'subject'
+            ? projectAmbientText(String(value), redact) : redact(String(value))
           const overhead = Buffer.byteLength(JSON.stringify(name)) + 4
           if (available <= overhead) break
           const text = fitJsonString(redacted, ambientStringBytes[field], available - overhead)

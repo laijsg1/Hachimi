@@ -80,4 +80,16 @@ it('projects arrays only within an exact host registration and bounds redacted U
     .toBe('x'.repeat(8180) + '[已隐藏]')
 })
 
-it('scans seven ambient surfaces and actual public search and read requests for private canaries', auditAmbientScenario, 60_000)
+it('preserves public repository, paper and technical documentation paths while removing private URL parameters', () => {
+  const projection = createAmbientProjection()
+  const binding = { accountId: 'mail', toolName: 'GMAIL_FETCH_EMAILS', toolVersion: 'latest', purpose: 'ambient_read' } as const
+  projection.register(binding, { bodyText: 'body' })
+  const paths = ['https://github.com/owner/compiler/releases/tag/v3', 'https://arxiv.org/abs/2603.12345',
+    'https://docs.example.org/handbook/configuration/compiler']
+  const body = [...paths.map((url) => url + '?access_token=' + canary + '#secret'), 'http://internal.corp/tasks/' + canary,
+    'https://docs.google.com/document/d/' + canary, 'person@company.test'].join(' ')
+  const [row] = projection.project(binding, [{ body }], (text) => text)
+  expect(row?.bodyText).toBe(paths.join(' ') + ' [链接已隐藏] [链接已隐藏] [已隐藏]')
+})
+
+it('scans seven ambient surfaces and GitHub, arXiv and HN requests for private canaries', auditAmbientScenario, 60_000)

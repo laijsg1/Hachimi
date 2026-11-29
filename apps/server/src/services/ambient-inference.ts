@@ -1,4 +1,5 @@
 import type { ZodType } from 'zod'
+import { parseModelJson } from '../acp/model-json.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 
 export type AmbientInference = Pick<ModelTierChannel, 'infer'>
@@ -9,5 +10,5 @@ export async function inferAmbient<T>(channel: AmbientInference | undefined, tie
   const reply = await channel?.infer(tier, instructions + '\n' + JSON.stringify(input), signal, 'background')
   signal.throwIfAborted()
   if (reply === undefined) throw new Error('ambient_model_unavailable')
-  return schema.parse(JSON.parse(reply))
+  return schema.parse(parseModelJson(reply))
 }

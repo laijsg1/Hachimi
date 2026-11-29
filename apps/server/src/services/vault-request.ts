@@ -15,7 +15,8 @@ function parameterLimit(spec: VaultTemplate['paramSpecs'][number]) {
 
 export function vaultTool(template: VaultTemplate): RegisteredTool {
   return {
-    name: vaultToolName(template), description: template.description, action: template.label, access: 'vault', transport: 'json',
+    name: vaultToolName(template), description: template.description, action: template.label,
+    access: template.method === 'GET' ? 'read' : 'vault', transport: 'json',
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: Object.fromEntries(template.paramSpecs.map((spec) => [spec.name,

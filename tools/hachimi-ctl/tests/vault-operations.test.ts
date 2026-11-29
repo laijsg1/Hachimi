@@ -188,3 +188,38 @@ it('runs a fixed authenticated HTTPS operation through Dot approval, projects ou
     for (const artifact of artifacts) expect(Buffer.from(artifact).includes(canary), surface).toBe(false)
   }
 }, 35_000)
+
+it('executes the granted GET directly and waits for exactly one confirmation before POST', async () => {
+  const options = await appsGateway(fixture.isolation.root, upstream.url)
+  const invoke = (name: string) => ({ type: 'mcp_call', server: 'hachimi', name: 'vault_op_' + name, expect: projected })
+  await fixture.start({ steps: [], variants: [
+    { channel: 'worker', startsWith: 'read vault', steps: [invoke('read_record')] },
+    { channel: 'worker', startsWith: 'write vault', steps: [invoke('create_record')] },
+  ] }, options)
+  const entry = vaultEntrySchema.parse(await (await fixture.api('vault/entries', 'POST',
+    { kind: 'api_credential', label: 'Integration API', secret: canary })).json())
+  for (const [method, name] of [['GET', 'read_record'], ['POST', 'create_record']]) {
+    const response = await fixture.api('vault/templates', 'POST', {
+      credentialId: entry.id, name, method, label: name, description: name, origin: upstream.url, pathTemplate: '/records',
+      authPlacement: 'custom_header', authHeaderName: 'x-api-key', outputFields: ['data.id', 'data.display'], paramSpecs: [],
+    })
+    expect(response.status).toBe(201)
+    const { id } = vaultTemplateSchema.parse(await response.json())
+    expect((await fixture.api('vault/templates/' + id + '/grant', 'PATCH', { granted: true })).status).toBe(200)
+  }
+  using db = openDatabase(fixture.isolation.database)
+  const read = await fixture.send('get-vault', 'read vault operation')
+  await complete(read.turn.id)
+  expect(calls).toMatchObject([{ method: 'GET', path: '/records', key: canary, body: '' }])
+  expect(db.prepare('SELECT count(*) AS total FROM permission_requests').get()).toEqual({ total: 0 })
+  expect((await fixture.bootstrap()).pendingPermissions).toEqual([])
+  const write = await fixture.send('post-vault', 'write vault operation')
+  const approval = await pending()
+  expect(approval.targetSummary).toContain('POST /records')
+  expect((await fixture.bootstrap()).pendingPermissions).toHaveLength(1)
+  expect(calls).toHaveLength(1)
+  expect((await fixture.api('permissions/' + approval.id + '/resolve', 'POST', allow)).status).toBe(200)
+  await complete(write.turn.id)
+  expect(calls).toMatchObject([{ method: 'GET' }, { method: 'POST', path: '/records', key: canary, body: '' }])
+  expect(db.prepare('SELECT count(*) AS total FROM permission_requests').get()).toEqual({ total: 1 })
+}, 25_000)

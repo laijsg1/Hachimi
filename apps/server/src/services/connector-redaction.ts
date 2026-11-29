@@ -25,6 +25,7 @@ export function withRedactor<T>(vault: VaultStore, use: (redact: (text: string) 
 export function cleanValue(value: unknown, redact: (text: string) => string, depth = 0): unknown {
   if (depth > 32) return null
   if (typeof value === 'string') return redact(value)
+  if (typeof value === 'number' && redact(String(value)) !== String(value)) return null
   if (Array.isArray(value)) return value.map((item: unknown) => cleanValue(item, redact, depth + 1))
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value)
     .filter(([key]) => redact(key) === key)
