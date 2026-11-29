@@ -20,7 +20,7 @@ test.describe('审批与恢复', () => {
   test('两页审批实时收敛，显示任务上下文和最终 Markdown', async ({ page, context, gateway }, info) => {
     await openDot(page, gateway)
     await sendTask(page, '请整理公开网页资料')
-    const receipt = messages(page).getByRole('article').filter({ hasText: '好的，我先帮你整理一下。' })
+    const receipt = messages(page).getByRole('article').filter({ hasText: '好的，我来处理一下。' })
     await expect(receipt).toBeVisible()
     await expect(messages(page)).not.toContainText('任务已入队')
     await expect(receipt.getByRole('button', { name: '复制' })).toHaveCount(0)
@@ -249,7 +249,7 @@ test.describe('后台进度时间线', () => {
     await openDot(page, gateway)
     const timeline = () => messages(page).getByRole('article')
     await sendTask(page, '请查一下早间资讯')
-    await expect(timeline().nth(1)).toHaveText('好的，我先帮你查一下。')
+    await expect(timeline().nth(1)).toHaveText('好的，我来处理一下。')
     const steps = [
       ['progress-search', '正在检索网页资料。'],
       ['progress-read', '正在读取工作区文件整理内容。'],
@@ -270,7 +270,7 @@ test.describe('后台进度时间线', () => {
     await sendTask(page, '请翻译早上好')
     await expect(timeline().last()).toContainText('Good morning')
     await expect(timeline()).toHaveCount(9)
-    await expect(timeline().nth(7)).toHaveText('好的，我先看一下要翻译的内容。')
+    await expect(timeline().nth(7)).toHaveText('好的，我来处理一下。')
     await page.screenshot({ path: info.outputPath('timeline-long-and-short-complete.png') })
   })
 })

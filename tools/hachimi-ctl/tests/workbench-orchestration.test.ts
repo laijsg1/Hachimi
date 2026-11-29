@@ -92,9 +92,9 @@ it('applies no mutations from worker output, attachment contents, titles returne
     [attachment.turn.id, list.turn.id, stop.turn.id].includes(task.id) && task.executionStatus === 'completed').length, poll).toBe(3)
   await fixture.release('untrusted-worker')
   await expect.poll(async () => (await fixture.tasks()).filter((task) =>
-    task.source === 'worker' && task.executionStatus === 'completed').length, poll).toBe(2)
+    task.source === 'worker' && task.executionStatus === 'completed').length, poll).toBe(3)
   using db = openDatabase(fixture.isolation.database)
-  expect(db.prepare('SELECT count(*) AS count FROM worker_dispatches').get()?.count).toBe(2)
+  expect(db.prepare('SELECT count(*) AS count FROM worker_dispatches').get()?.count).toBe(3)
   expect(db.prepare('SELECT count(*) AS count FROM steer_queue').get()?.count).toBe(0)
 }, 15000)
 

@@ -17,6 +17,19 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+const pathKeys = ['cwd', 'workingdirectory', 'workdir', 'directorypath', 'dirpath', 'targetfile', 'absolutepath', 'filepath', 'path', 'searchpath']
+
+function extractWorkPath(input: Record<string, unknown> | undefined, location: unknown) {
+  if (input) {
+    const entries = Object.entries(input).map(([key, value]) => [key.replaceAll('_', '').toLowerCase(), value] as const)
+    for (const target of pathKeys) {
+      const found = entries.find(([key, value]) => key === target && typeof value === 'string' && value.length > 0 && value.length <= 4096)
+      if (found && typeof found[1] === 'string') return found[1]
+    }
+  }
+  return isRecord(location) && typeof location.path === 'string' && location.path.length <= 4096 ? location.path : undefined
+}
+
 export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefined {
   if (!isRecord(value) || typeof value.sessionId !== 'string' || !isRecord(value.update)) return
   const { sessionId, update } = value
@@ -48,12 +61,11 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefine
       if (typeof update.toolCallId !== 'string') return
       const input = isRecord(update.rawInput) ? update.rawInput : undefined
       const location = Array.isArray(update.locations) ? update.locations[0] : undefined
-      const path = input?.Cwd ?? input?.cwd ?? input?.WorkingDirectory ?? input?.TargetFile ?? input?.DirectoryPath ?? input?.Path ?? input?.SearchPath
-        ?? (isRecord(location) ? location.path : undefined)
+      const path = extractWorkPath(input, location)
       return {
         sessionId,
         type: update.sessionUpdate,
-        ...(typeof path === 'string' && path.length <= 4096 && { workPath: path }),
+        ...(path && { workPath: path }),
         ...(typeof input?.Description === 'string' && { description: input.Description.slice(0, 192) }),
         toolCallId: update.toolCallId,
         ...(update.kind != null && { kind: isToolKind(update.kind) ? update.kind : 'other' }),

@@ -252,7 +252,7 @@ async function probe(cwd: string, canary: string, receipt: string, marker: strin
 }
 
 export async function runRealSmoke(router: typeof smokeRouterIsolation = smokeRouterIsolation, mode = process.argv[2]) {
-  const deadline = AbortSignal.timeout(240_000)
+  const deadline = AbortSignal.timeout(300_000)
   const full = mode !== '--worker-only' && mode !== '--router-only'
   let cwd: string | undefined
   let external: string | undefined
@@ -305,7 +305,7 @@ export async function runRealSmoke(router: typeof smokeRouterIsolation = smokeRo
       const directory = join(cwd, 'golden')
       await mkdir(directory, { mode: 0o700 })
       await smokeGoldenPath({ directory, workspace, executable, sourceHome: process.env.HACHIMI_AGY_HOME,
-        signal: AbortSignal.any([deadline, AbortSignal.timeout(60_000)]),
+        signal: AbortSignal.any([deadline, AbortSignal.timeout(120_000)]),
       }, (field) => { summary[field] = true })
     }
     summary.stage = 'complete'

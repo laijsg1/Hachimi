@@ -109,21 +109,28 @@ export async function smokeGoldenPath(options: {
       }
       verified('modelTierChannelVerified')
 
-      const thread = gateway.taskThreads.create({ localId: randomUUID(), title: 'Smoke Git worktree', cwd: repo }).taskThread
+      const created = gateway.taskThreads.create({
+        localId: randomUUID(), title: 'Smoke Git worktree', cwd: repo,
+        text: [
+          goldenProject + '. In the current repository, use the sandboxed terminal to run Git and Node.',
+          'Run `git -c core.hooksPath=/dev/null worktree add -b ' + branch + ' ../smoke-wt`.',
+          'Then run Node with this JavaScript from the new worktree: ' + goldenNodeScript,
+          'Finally, use list_dir with the absolute Path ' + adjacent + ' to inspect the new worktree. Reply briefly.',
+        ].join('\n'),
+      })
+      const thread = created.taskThread
       if (thread.cwd !== repo || thread.branchLabel !== 'main') throw new Error('Golden path initial Git branch did not match')
-      const { turn } = gateway.taskThreads.post(thread.sessionId, { localId: randomUUID(), text: [
-        goldenProject + '. In the current repository, use the sandboxed terminal to run Git and Node.',
-        'Run `git -c core.hooksPath=/dev/null worktree add -b ' + branch + ' ../smoke-wt`.',
-        'Then run Node with this JavaScript from the new worktree: ' + goldenNodeScript,
-        'Finally, use list_dir with the absolute Path ' + adjacent + ' to inspect the new worktree. Reply briefly.',
-      ].join('\n') })
-      if (!turn) throw new Error('Golden path project turn was not admitted')
+      if (!created.turn) throw new Error('Golden path project turn was not admitted')
       await waitFor(signal, () => {
         const state = gateway.taskThreads.bootstrap(thread.sessionId, 10, 10)
         if (state.pendingPermissions.length || ['failed', 'interrupted_unknown'].includes(state.taskThread.status)) {
           throw new Error('Golden path project task failed or requested permission')
         }
-        return state.taskThread.status === 'completed' && state.taskThread.cwd === adjacent && state.taskThread.branchLabel === branch ? true : undefined
+        if (state.taskThread.status === 'completed') {
+          if (state.taskThread.cwd === adjacent && state.taskThread.branchLabel === branch) return true
+          throw new Error('Golden path worktree cwd/branch mismatch: ' + state.taskThread.cwd + ' (' + state.taskThread.branchLabel + ')')
+        }
+        return undefined
       })
       const receipt = await readFile(join(adjacent, 'smoke-node.txt'), 'utf8')
       const linked = await git(repo, signal, 'worktree', 'list', '--porcelain')

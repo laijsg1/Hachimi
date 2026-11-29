@@ -44,7 +44,8 @@ export function projectSeatbeltProfile(options: {
   const token = literal(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))
   return [
     '(version 1)', '(deny default)', '(import "system.sb")', '(allow user-preference-read)', '(allow ipc-posix-shm*)',
-    '(allow signal (target self))', '(allow sysctl-read)',
+    '(allow pseudo-tty)', '(allow file-read* file-write* file-ioctl (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))',
+    '(allow signal (target same-sandbox))', '(allow sysctl-read)',
     '(allow process-fork)', '(allow process-exec ' + readable + ' ' + literal(executable) + ')',
     '(allow file-read* ' + readable + ' ' + literal(executable) + ' (regex #"^/private/var/folders/[^/]+/[^/]+/C(/|$)"))',
     '(allow file-read-metadata ' + seatbeltAncestors([...osPaths, ...roots, ...runtime, home, report, executable, '/private/var/folders', ...readOnlyPaths]).map(literal).join(' ')
