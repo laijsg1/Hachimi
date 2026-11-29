@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-const userText = z.strictObject({ userText: z.string() })
+const userText = z.strictObject({ userText: z.string(), adjacentAssistantText: z.string().default('') })
 const extraction = userText.extend({
   activeItems: z.array(z.strictObject({ id: z.string(), category: z.string(), factKey: z.string(), content: z.string() })).max(120),
 })

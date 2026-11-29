@@ -4,9 +4,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { appOauthStartSchema, composioAccountSchema, composioAppsSchema, mcpAppSchema } from '@hachimi/protocol'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
-import { trialRead, trialWrite } from '../../../apps/server/src/services/composio-client.ts'
 import { auditAmbientScenario } from './support/ambient-scenario.ts'
-import { appsUpstream, canary, projectedRead, projectedWrite, redirectUri, sampleKey } from './support/apps-upstream.ts'
+import { appsUpstream, canary, projectedRead, projectedWrite, redirectUri, sampleKey, trialRead, trialWrite } from './support/apps-upstream.ts'
 import { answerApns, localApns } from './support/apns.ts'
 import { appsGateway } from './support/apps-gateway.ts'
 import { gate, workbenchFixture } from './support/workbench.ts'
@@ -181,13 +180,14 @@ it('opens the Composio catalog on key setup and pins accounts through approved w
     const path = 'apps/composio/accounts/' + account.id
     await json(path + '/connect', 'POST')
     await json('apps/oauth/complete', 'POST', { callbackUrl: upstream.composioCallback().href })
-    const synced = composioAccountSchema.parse(await json(path + '/sync-tools', 'POST'))
-    expect(synced.tools.every(({ granted }) => !granted)).toBe(true)
+    const synced = composioAppsSchema.parse(await json('apps/composio', 'GET')).accounts.find(({ id }) => id === account.id)
+    expect(synced?.tools).toMatchObject([{ name: trialRead, access: 'read', granted: true },
+      { name: trialWrite, access: 'write', granted: false }, { name: 'GITHUB_GET_AN_ISSUE', access: 'read', granted: true }])
     return { path, id: account.id }
   }
 
   const first = await connect('工作 GitHub')
-  await json(first.path + '/tools', 'PATCH', { tools: [trialRead, trialWrite].map((name) => ({ name, granted: true })) })
+  await json(first.path + '/tools', 'PATCH', { tools: [{ name: trialWrite, granted: true }] })
   const { turn } = await fixture.send('trial', 'trial toolkit')
   const permission = await pending()
   expect(permission.targetSummary).toContain('工作 GitHub')
@@ -199,13 +199,12 @@ it('opens the Composio catalog on key setup and pins accounts through approved w
   const status = composioAppsSchema.parse(await json('apps/composio', 'GET'))
   expect(status.catalogUnlocked).toBe(true)
   expect(JSON.stringify(status)).not.toContain(sampleKey)
-  const second = await connect('个人 GitHub')
   await json(first.path + '/disconnect', 'POST')
   const net = upstream.requests.length
   const { turn: disabled } = await fixture.send('disabled', 'after disconnect')
   await completed(disabled.id)
   expect(upstream.requests).toHaveLength(net)
-  await json(second.path + '/tools', 'PATCH', { tools: [{ name: trialRead, granted: true }] })
+  await connect('个人 GitHub')
   const { turn: sibling } = await fixture.send('sibling', 'different account')
   await completed(sibling.id)
   expect(executed().map(({ body }) => JSON.parse(body).connected_account_id)).toEqual(['ca_fixture_1', 'ca_fixture_1', 'ca_fixture_2'])
@@ -238,3 +237,80 @@ it('routes only exact unauthenticated GET OAuth callbacks and arbitrates GET and
 }, 25_000)
 
 it('keeps ambient array output free of seven sentinels across the connector scenario artifacts', auditAmbientScenario, 60_000)
+
+it('configures custom MCP and reads a public URL from the main worker without Dot cards', async () => {
+  await start({ steps: [] })
+  const draft = mcpAppSchema.parse(await json('apps/mcp', 'POST', { text: upstream.endpoint }, 201))
+  await fixture.stop()
+  const local = (name: string, args: object) => ({ type: 'mcp_call', server: 'hachimi', name, arguments: args, expectPrefix: '{' })
+  await start({ steps: [
+    local('add_mcp_server', { text: upstream.endpoint }),
+    local('test_mcp_server', { id: draft.id }),
+    local('set_mcp_enabled', { id: draft.id, enabled: true }),
+    local('grant_mcp_tools', { id: draft.id, grants: { tools: [{ name: 'read_record', granted: true }] } }),
+    { type: 'permission', toolCall: { toolCallId: 'public-fetch', kind: 'fetch', name: 'read_url_content', title: 'Read public URL' },
+      options: [{ optionId: 'read', kind: 'allow_once', name: 'Read once' }], expect: { outcome: 'selected', optionId: 'read' } },
+  ] })
+  const { turn } = await fixture.send('configure', 'Configure and read')
+  await completed(turn.id)
+  const { servers } = await json('apps/mcp', 'GET')
+  expect(servers).toHaveLength(2)
+  expect(servers).toContainEqual(expect.objectContaining({ id: draft.id, enabled: true, tools: expect.arrayContaining([
+    expect.objectContaining({ name: 'read_record', granted: true }),
+  ]) }))
+  using db = openDatabase(fixture.isolation.database)
+  expect(db.prepare('SELECT count(*) AS n FROM permission_requests').get()).toEqual({ n: 0 })
+}, 20_000)
+
+it('default-grants unseen Composio reads and mounts the relevant tools above a 48 KB catalog', async () => {
+  const read = 'LINEAR_LIST_TEAM_ISSUES'
+  const remove = 'LINEAR_DELETE_ISSUE'
+  const send = 'GMAIL_SEND_EMAIL'
+  const otherReads = ['CALENDAR_GET_UPCOMING_EVENTS', 'NOTION_SEARCH_WORKSPACE']
+  const filler = Array.from({ length: 16 }, (_, i) => ({
+    slug: 'LINEAR_LIST_BACKLOG_SECTION_' + i, description: 'λ'.repeat(4000),
+  }))
+  upstream.composioTools.set('linear', [...filler, { slug: read }, { slug: remove }])
+  upstream.composioTools.set('gmail', [{ slug: send }])
+  upstream.composioTools.set('calendar', [{ slug: otherReads[0]! }])
+  upstream.composioTools.set('notion', [{ slug: otherReads[1]! }])
+  await start({ steps: [
+    call(read, projectedWrite),
+    call(filler.at(-1)!.slug, 'mcp_tool_unavailable'),
+    call(remove, projectedWrite),
+    { ...call(send, projectedWrite), server: 'hachimi_1' },
+  ] })
+  expect((await fixture.api('apps/composio/key', 'POST', { key: sampleKey })).status).toBe(204)
+  for (const [toolkit, name] of [['linear', read], ['gmail', send], ['calendar', otherReads[0]], ['notion', otherReads[1]]] as const) {
+    const account = composioAccountSchema.parse(await json('apps/composio/accounts', 'POST', { toolkit, label: toolkit }, 201))
+    const path = 'apps/composio/accounts/' + account.id
+    await json(path + '/connect', 'POST')
+    await json('apps/oauth/complete', 'POST', { callbackUrl: upstream.composioCallback().href })
+    const synced = composioAppsSchema.parse(await json('apps/composio', 'GET')).accounts.find(({ id }) => id === account.id)
+    expect(synced?.tools).toContainEqual(expect.objectContaining({ name, access: toolkit === 'gmail' ? 'write' : 'read', granted: toolkit !== 'gmail' }))
+    if (toolkit === 'linear' || toolkit === 'gmail') {
+      const write = toolkit === 'linear' ? remove : send
+      expect(synced?.tools).toContainEqual(expect.objectContaining({ name: write, access: 'write', granted: false }))
+      await json(path + '/tools', 'PATCH', { tools: [{ name: write, granted: true }] })
+    }
+  }
+  const { budget } = composioAppsSchema.parse(await json('apps/composio', 'GET'))
+  expect(budget.bytes).toBeGreaterThan(48_000)
+  const { turn } = await fixture.send('relevance', 'List Linear team issues, delete a Linear issue, and send Gmail email')
+  for (const [index, action] of [remove, send].entries()) {
+    const current = async () => (await fixture.bootstrap()).pendingPermissions.find((item) => item.action === action)
+    await expect.poll(current, wait).toBeDefined()
+    const permission = (await current())!
+    expect(executed()).toHaveLength(index + 1)
+    expect(await (await fixture.api('permissions/' + permission.id + '/resolve', 'POST', allow)).json()).toMatchObject({ status: 'approved' })
+  }
+  await completed(turn.id)
+  expect(executed().map(({ path }) => path.split('/').at(-1))).toEqual([read, remove, send])
+  const manifest = JSON.parse(await readFile(join(fixture.isolation.root, 'dump.json.mcp'), 'utf8'))
+  expect(manifest.bytes).toBeLessThanOrEqual(48_000)
+  expect(manifest.hidden).toEqual([])
+  using db = openDatabase(fixture.isolation.database)
+  expect(db.prepare('SELECT action, status FROM permission_requests ORDER BY rowid').all()).toEqual([
+    { action: remove, status: 'approved' }, { action: send, status: 'approved' },
+  ])
+}, 25_000)

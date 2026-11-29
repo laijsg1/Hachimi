@@ -21,6 +21,7 @@ const tool = {
   slug: 'GITHUB_GET_A_REPOSITORY', name: 'Get a repository', toolkit: { slug: 'github' },
   input_parameters: { repo: { type: 'string', required: true } }, version: '20250905_00',
   output_parameters: { type: 'object', properties: { name: { type: 'string' } } },
+  tags: ['readOnlyHint'], annotations: { destructiveHint: false },
 }
 const foreignTool = { ...tool, slug: 'SLACK_SEND_MESSAGE', toolkit: { slug: 'slack' } }
 
@@ -286,7 +287,7 @@ test('isolates connected accounts and rejects foreign tools before executing', a
   assert.deepEqual(await tools.json(), { tools: [{
     slug: tool.slug, name: tool.name, description: '',
     inputSchema: { type: 'object', properties: { repo: { type: 'string' } }, required: ['repo'] },
-    outputSchema: tool.output_parameters, version: tool.version,
+    outputSchema: tool.output_parameters, version: tool.version, annotations: { readOnlyHint: true, destructiveHint: false },
   }] })
   assert.equal(api.calls.at(-1)?.url.searchParams.get('cursor'), 'page-2')
   assert.equal(api.calls.at(-1)?.url.searchParams.get('toolkit_slug'), 'github')

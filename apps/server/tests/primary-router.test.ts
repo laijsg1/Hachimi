@@ -22,6 +22,7 @@ import { createMcpBroker } from '../src/services/mcp-broker.ts'
 import { createMemoryBudget } from '../src/services/memory-budget.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createPrimaryOrchestrator } from '../src/services/primary-orchestrator.ts'
+import { modelIntentVerifier } from '../src/services/router-intent-guard.ts'
 import type { RouterIntentVerifier } from '../src/services/router-intent-guard.ts'
 import type { RouterModel } from '../src/services/router-channel.ts'
 
@@ -164,8 +165,8 @@ it('rejects injected actions from quote, memory, titles, attachments and recall 
     expect(recall).toMatchObject({ entries: ['RECALL_CANARY steer_worker'] })
     expect(stop).toHaveProperty('error')
     expect(steer).toHaveProperty('error')
-    expect(verify).toHaveBeenCalledTimes(2)
-    expect(verify.mock.calls[1]?.[0]).toEqual({
+    expect(verify).toHaveBeenCalledTimes(1)
+    expect(verify.mock.calls[0]?.[0]).toEqual({
       originUserText: 'List my workers', referencedWorker: null,
       activeWorkers: [{ turnId: workerId, generation: 1, originUserText: 'original active request' }],
     })
@@ -197,6 +198,12 @@ it.each([
   }, { deadlineMs: 150, workerEnabled: mode !== 'disabled Worker',
     verifier: mode === 'failed control' ? () => ({ intent: 'ambiguous' }) : undefined })
   try {
+    if (mode === 'failed control') {
+      admitPrimaryMessage(r.db, r.sessionId, { localId: 'active', text: 'Active request' }, {
+        now: Date.now(), runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 10_000,
+      })
+      claimTask(r.db, r.sessionId, 'worker', 'epoch', Date.now())
+    }
     const root = r.primary.post({ localId: 'request', text }, true).turn!
     const { text: lateText, tool } = await entered.promise
     if (mode === 'cancelled') r.primary.stop(root.id, root.generation)
@@ -204,7 +211,7 @@ it.each([
     expect(readRouterDecision(r.db, root.id)?.committed_action).toBe(action)
     lateText('too late')
     expect(await tool({ name: 'dispatch_worker', callId: 'late', input: {} })).toHaveProperty('error')
-    expect(r.workers()).toHaveLength(workers)
+    expect(r.workers()).toHaveLength(workers + Number(mode === 'failed control'))
     expect(r.messages()).not.toContainEqual(expect.objectContaining({ text: 'too late' }))
     if (mode === 'failed control') expect(r.messages().at(-1)).toMatchObject({ kind: 'system_notice', text: expect.stringContaining('请引用') })
   } finally { await r.close() }
@@ -213,6 +220,7 @@ it.each([
 it('throttles direct Router previews and saves exactly one final reply', async () => {
   const sent = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
+  const verifier = vi.fn(() => ({ intent: 'none' }))
   const r = await runtime(async ({ text }) => {
     text('甲')
     text('乙')
@@ -221,11 +229,12 @@ it('throttles direct Router previews and saves exactly one final reply', async (
     await release.promise
     text('丁')
     return 'completed'
-  })
+  }, { verifier })
   try {
     const root = r.primary.post({ localId: 'request', text: '你好' }, true).turn!
     const previews = () => r.frames.filter((f) => f.type === 'reply.preview')
     await sent.promise
+    expect(verifier).not.toHaveBeenCalled()
     expect(previews()).toMatchObject([{ text: '甲' }])
     await expect.poll(previews, poll).toMatchObject([{ text: '甲' }, { text: '甲乙丙' }])
     release.resolve()
@@ -255,4 +264,25 @@ it.each(['injected', 'socket', 'fake'])('disables %s coordination when the expli
     vi.unstubAllEnvs()
     await rm(workspace, { recursive: true, force: true })
   }
+})
+
+it('still answers normally when an active-worker verifier emits malformed JSON', async () => {
+  const infer = vi.fn(async () => '{broken')
+  const r = await runtime(async ({ text }) => {
+    text('答复正常')
+    return 'completed'
+  }, { verifier: modelIntentVerifier({ infer }) })
+  try {
+    const seed = admitPrimaryMessage(r.db, r.sessionId, { localId: 'seed', text: 'Active request' }, {
+      now: Date.now(), runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 10000,
+    })
+    expect(seed.result).toBe('created')
+    const worker = claimTask(r.db, r.sessionId, 'worker', 'epoch', Date.now())!
+    const root = r.primary.post({ localId: 'ordinary', text: '我想问另一个问题' }, true).turn!
+    await expect.poll(() => r.task(root.id)?.executionStatus, { timeout: 4000 }).toBe('completed')
+    expect(infer).toHaveBeenCalledExactlyOnceWith('hydrogen', expect.stringContaining('我想问另一个问题'), expect.any(AbortSignal), 'foreground')
+    expect(readRouterDecision(r.db, root.id)?.committed_action).toBe('direct_reply')
+    expect(r.messages().at(-1)?.text).toBe('答复正常')
+    expect(r.task(worker.id)?.executionStatus).toBe('running')
+  } finally { await r.close() }
 })

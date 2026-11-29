@@ -5,7 +5,6 @@ import { z } from 'zod'
 import { vaultState } from '../db/broker.ts'
 import { getAppSetting, listAppRecords, saveAppRecord, saveAppSetting } from '../db/apps.ts'
 import type { OauthTransaction } from '../db/oauth-transactions.ts'
-import { ambientAdapter } from './ambient-sources.ts'
 import { bindAmbientComposio } from './ambient-composio.ts'
 import type { ConnectorContext } from './apps-context.ts'
 import { BrokerError } from './broker-http.ts'
@@ -208,19 +207,21 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
       managedBroker: Boolean(installation && !current), firstToolkit, accounts: [...accounts.values()].map(view), budget: registry.budget() }
   }
 
-  async function sync(id: string) {
-    const account = get(id)
-    const { connection, connectedId } = requireConnected(account)
-    const authorize = beforeSend(account, connection)
+  async function fetchTools(account: Account, connection: Connection, connectedId: string, connecting = false) {
+    const authorize = beforeSend(account, connection, connecting)
     const values = managedConnection(connection)
       ? await managed!.tools(connectedId, authorize)
       : await client.tools(account.toolkit, authorize)
-    check(account, connection)
-    const tools = withRedactor(vault, (redact) => syncConnectorTools(values, account.tools, redact))
-    registry.budget({ id, tools })
-    return save({ ...account, tools, revision: account.revision + 1 })
+    check(account, connection, connecting)
+    return withRedactor(vault, (redact) => syncConnectorTools(values, account.tools, redact, account.toolkit))
   }
 
+  async function sync(id: string) {
+    const account = get(id)
+    const { connection, connectedId } = requireConnected(account)
+    const tools = await fetchTools(account, connection, connectedId)
+    return save({ ...account, tools, revision: account.revision + 1 })
+  }
 
   return {
     list, ambientAccounts,
@@ -340,13 +341,12 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
           : await client.confirm(connectedId, authorize).then((result) => result.id === connectedId && result.user_id === account.id
             && result.toolkit.slug === account.toolkit && result.auth_config.id === binding.authConfigId)
         check(account, current, true)
-        if (!verified || [...accounts.values()].some((value) => value.connectedAccountId === connectedId
-            && value.keyRecordId === current.credential.recordId)) {
-          throw new BrokerError(400, 'apps_oauth_callback_invalid')
-        }
-        save({ ...account, provider: managedAccount ? 'managed' : undefined, connectedAccountId: connectedId,
+        if (!verified) throw new BrokerError(400, 'apps_oauth_callback_invalid')
+        const tools = await fetchTools(account, current, connectedId, true)
+        if ([...accounts.values()].some((value) => value.connectedAccountId === connectedId
+            && value.keyRecordId === current.credential.recordId)) throw new BrokerError(400, 'apps_oauth_callback_invalid')
+        save({ ...account, tools, provider: managedAccount ? 'managed' : undefined, connectedAccountId: connectedId,
           keyRecordId: current.credential.recordId, status: 'ready', revision: account.revision + 1 })
-        if (ambientAdapter(account.toolkit)) await sync(account.id).catch(() => undefined)
       }
     },
     sync,
@@ -354,7 +354,6 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
       const account = get(id)
       requireConnected(account)
       const tools = changeGrants(account.tools, input)
-      registry.budget({ id, tools })
       return save({ ...account, tools, revision: account.revision + 1 })
     },
     async disconnect(id: string) {

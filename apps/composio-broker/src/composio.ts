@@ -75,6 +75,11 @@ function toolSummary(item: unknown) {
   const tool = checkedObject(item)
   const slug = checkedId(tool.slug)
   const output = object(tool.output_parameters)
+  const annotations = Object.fromEntries(['readOnlyHint', 'destructiveHint'].flatMap((hint) => {
+    const value = object(tool.annotations)?.[hint] ?? tool[hint]
+    if (typeof value === 'boolean') return [[hint, value]]
+    return strings(tool.tags).includes(hint) ? [[hint, true]] : []
+  }))
   return {
     slug,
     name: string(tool.name) ?? slug,
@@ -82,6 +87,7 @@ function toolSummary(item: unknown) {
     inputSchema: toolSchema(object(tool.input_parameters) ?? {}),
     outputSchema: output ? toolSchema(output) : null,
     version: string(tool.version) ?? 'latest',
+    ...(Object.keys(annotations).length && { annotations }),
   }
 }
 

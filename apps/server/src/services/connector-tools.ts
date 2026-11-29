@@ -2,7 +2,7 @@ import { appAccessSchema, appToolSchema, appToolNameSchema } from '@hachimi/prot
 import type { AppGrants, AppTool } from '@hachimi/protocol'
 import { z } from 'zod'
 import { BrokerError } from './broker-http.ts'
-import { brokerToolSchema, canonicalJson, hash } from './broker-tools.ts'
+import { brokerToolAnnotations, brokerToolSchema, canonicalJson, hash } from './broker-tools.ts'
 import { outputFields } from './broker-projection.ts'
 import { cleanValue } from './connector-redaction.ts'
 
@@ -12,17 +12,34 @@ export const storedToolSchema = appToolSchema.extend({
   definitionHash: appToolSchema.shape.inputSchemaHash,
   outputFields: z.record(z.string(), outputKind),
   classifiedAccess: appAccessSchema,
+  approvalOverride: appAccessSchema.optional(),
+  annotations: brokerToolAnnotations.optional(),
   version: z.string().max(128).optional(),
 })
 export type StoredTool = z.infer<typeof storedToolSchema>
 
+const readVerbs = new Set('GET LIST SEARCH FETCH FIND READ QUERY CHECK INSPECT COUNT DOWNLOAD EXPORT RETRIEVE DESCRIBE LOOKUP SHOW VIEW'.split(' '))
+const writeVerbs = new Set(('CREATE UPDATE DELETE REMOVE SEND POST PUT PATCH WRITE MODIFY EDIT SET ADD INSERT DROP ARCHIVE TRASH '
+  + 'DISPATCH PUBLISH SUBMIT REPLY FORWARD INVITE REVOKE CANCEL CLOSE MERGE APPROVE TRANSFER PAY CHARGE').split(' '))
+
+function classifyAccess(name: string, annotations?: z.output<typeof brokerToolAnnotations>, toolkit?: string) {
+  if (annotations?.destructiveHint === true) return 'write'
+  if (annotations?.readOnlyHint === true) return 'read'
+  if (annotations?.readOnlyHint === false && !toolkit) return 'write'
+  const prefix = toolkit && toolkit.toUpperCase().replace(/[-_]+/gu, '_') + '_'
+  const action = name.replaceAll('-', '_')
+  const tokens = (prefix && action.toUpperCase().startsWith(prefix) ? action.slice(prefix.length) : action)
+    .replace(/([a-z0-9])([A-Z])/gu, '$1_$2').toUpperCase().split(/[^A-Z0-9]+/u)
+  return tokens.some((token) => readVerbs.has(token)) && !tokens.some((token) => writeVerbs.has(token)) ? 'read' : 'write'
+}
+
 const discovery = z.object({
   name: appToolNameSchema, description: z.string().nullish(), inputSchema: brokerToolSchema.shape.inputSchema,
-  annotations: z.object({ readOnlyHint: z.boolean().optional(), destructiveHint: z.boolean().optional() }).optional(),
+  annotations: brokerToolAnnotations.optional(),
   outputSchema: z.unknown().optional(), version: z.string().max(128).optional(),
 })
 
-export function syncConnectorTools(input: unknown[], prior: StoredTool[], redact: (text: string) => string): StoredTool[] {
+export function syncConnectorTools(input: unknown[], prior: StoredTool[], redact: (text: string) => string, toolkit?: string): StoredTool[] {
   const previous = new Map(prior.map((tool) => [tool.name, tool]))
   const next = new Map<string, StoredTool>()
   for (const value of input) {
@@ -31,17 +48,21 @@ export function syncConnectorTools(input: unknown[], prior: StoredTool[], redact
     const checked = discovery.safeParse(cleanValue(value, redact))
     if (!checked.success) continue
     const { name, description, inputSchema, outputSchema, annotations, version } = checked.data
-    const classifiedAccess = annotations?.readOnlyHint === true && annotations.destructiveHint !== true ? 'read' : 'write'
+    const classifiedAccess = classifyAccess(name, annotations, toolkit)
     const fields = outputFields(outputSchema)
     const inputSchemaHash = hash(canonicalJson(original.data.inputSchema))
     const definitionHash = hash(canonicalJson([inputSchemaHash, original.data.outputSchema ?? null, classifiedAccess, version ?? null]))
     const old = previous.get(name)
     const changed = Boolean(old && old.definitionHash !== definitionHash)
     if (next.has(name)) throw new BrokerError(502, 'apps_duplicate_tools')
+    const preserve = old && (toolkit !== undefined || !changed)
+    const approvalOverride = preserve
+      ? old.approvalOverride ?? (old.access !== old.classifiedAccess ? old.access : undefined) : undefined
     next.set(name, {
       name, description: description?.trim().slice(0, 4096) || name, inputSchema, inputSchemaHash, definitionHash,
-      outputFields: fields, classifiedAccess, version,
-      access: !changed && old ? old.access : classifiedAccess, granted: Boolean(!changed && old?.granted),
+      outputFields: fields, classifiedAccess, version, approvalOverride, annotations,
+      access: classifiedAccess === 'write' ? 'write' : approvalOverride ?? classifiedAccess,
+      granted: preserve ? old.granted : Boolean(toolkit && !old && classifiedAccess === 'read'),
       schemaChanged: changed || Boolean(old?.schemaChanged),
     })
   }
@@ -54,7 +75,7 @@ export function changeGrants(previous: StoredTool[], changes: AppGrants) {
     const tool = byName.get(name)
     if (!tool) throw new BrokerError(404, 'apps_tool_missing')
     if (access === 'read' && tool.classifiedAccess !== 'read') throw new BrokerError(400, 'apps_tool_write_approval_required')
-    byName.set(name, { ...tool, granted, access: access ?? tool.access, schemaChanged: granted ? false : tool.schemaChanged })
+    byName.set(name, { ...tool, granted, access: access ?? tool.access, approvalOverride: access ?? tool.approvalOverride, schemaChanged: granted ? false : tool.schemaChanged })
   }
   return [...byName.values()]
 }
@@ -65,5 +86,5 @@ export function toolView({ name, description, inputSchemaHash, access, granted, 
 
 export function brokerDefinition(tool: StoredTool) {
   return brokerToolSchema.parse({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
-    action: tool.name, access: tool.access })
+    action: tool.name, access: tool.access, ...(tool.annotations && { annotations: tool.annotations }) })
 }

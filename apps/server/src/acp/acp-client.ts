@@ -6,6 +6,7 @@ import { agyUsageTierSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import { createSessionUpdateQueue, decodeSessionUpdate, isRecord } from './session-updates.ts'
 import type { AcpSessionUpdate } from './session-updates.ts'
+import { fallbackPermissionOptions } from './event-collapser.ts'
 import { configOption, extractSessionConfig, sessionOffer } from './session-config.ts'
 
 import type { SessionRouter } from './session-config.ts'
@@ -55,6 +56,11 @@ function observeUpdates(stream: acp.Stream, queue: ReturnType<typeof createSessi
   { onMode, onToolUpdate, filterUpdate, onUpdate }: AcpHandlers): acp.Stream {
   const filter = new TransformStream<acp.AnyMessage, acp.AnyMessage>({
     transform(message, controller) {
+      if ('method' in message && 'id' in message && message.method === acp.methods.client.session.requestPermission
+        && isRecord(message.params) && message.params.options == null) {
+        controller.enqueue({ ...message, params: { ...message.params, options: [] } })
+        return
+      }
       if ('method' in message && !('id' in message) && message.method === acp.methods.client.session.update) {
         let params = message.params
         if (filterUpdate && isRecord(params) && typeof params.sessionId === 'string' && isRecord(params.update)) {
@@ -88,7 +94,8 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
     .onRequest(acp.methods.client.session.requestPermission, async ({ params, signal }) => {
       await queue.drain(params.sessionId)
       const outcome = await handlers.onPermission(params, signal)
-      if (outcome.outcome === 'selected' && !params.options.some(({ optionId, kind }) =>
+      const options = params.options?.length ? params.options : fallbackPermissionOptions
+      if (outcome.outcome === 'selected' && !options.some(({ optionId, kind }) =>
         optionId === outcome.optionId && (kind === 'allow_once' || kind === 'allow_always' || kind === 'reject_once')
       )) {
         return { outcome: { outcome: 'cancelled' } }

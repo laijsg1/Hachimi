@@ -4,18 +4,18 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
+import { listAppRecords } from '../src/db/apps.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { findOauth } from '../src/db/oauth-transactions.ts'
 import { createOutboundHttp } from '../src/security/outbound-http.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { createApps } from '../src/services/apps.ts'
 import { createAppsOauth } from '../src/services/apps-oauth.ts'
-import { trialRead, trialWrite } from '../src/services/composio-client.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
 import { createMcpBroker } from '../src/services/mcp-broker.ts'
 import { parseMcpDraft } from '../src/services/mcp-draft-parser.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
-import { appsUpstream, canary, redirectUri, sampleKey } from '../../../tools/hachimi-ctl/tests/support/apps-upstream.ts'
+import { appsUpstream, canary, redirectUri, sampleKey, trialRead, trialWrite } from '../../../tools/hachimi-ctl/tests/support/apps-upstream.ts'
 import { tlsFixture } from './support/tls.ts'
 
 const cleanups: (() => void | Promise<void>)[] = []
@@ -82,7 +82,7 @@ it('stores a disabled, write-only draft and resets grants and credential binding
   expect(JSON.parse(readFileSync(join(directory, 'vault.enc'), 'utf8')).records).toEqual([])
 })
 
-it('disables changed schemas and enforces the 48,000-byte cumulative definition budget before saving', async () => {
+it('disables changed MCP schemas and saves explicit grants above the per-turn budget', async () => {
   const { mcp, upstream, broker } = await fixture()
   const account = mcp.create({ text: upstream.endpoint })
   await mcp.test(account.id)
@@ -94,10 +94,9 @@ it('disables changed schemas and enforces the 48,000-byte cumulative definition 
   const changed = await mcp.test(account.id)
   expect(changed.tools[0]).toMatchObject({ granted: false, schemaChanged: true })
   expect(broker.connectorAccess()).toEqual([])
-  expect(() => mcp.grant(account.id, { tools: [{ name: 'read_record', granted: true }] }))
-    .toThrow('broker_tool_budget_exceeded')
-  expect(mcp.list().budget).toEqual({ bytes: 0, limit: 48_000 })
-  expect(mcp.list().servers[0]?.tools[0]).toMatchObject({ granted: false, schemaChanged: true })
+  expect(mcp.grant(account.id, { tools: [{ name: 'read_record', granted: true }] }).tools[0])
+    .toMatchObject({ granted: true, schemaChanged: false })
+  expect(mcp.list().budget.bytes).toBeGreaterThan(48_000)
 })
 
 it('stores the S256 verifier only in Vault and validates exact state, issuer, resource, redirect and a five-minute atomic expiry', async () => {
@@ -173,7 +172,7 @@ it('validates the Composio project key and pins the provider account identity th
   expect(other).toMatchObject({ toolkit: 'gmail', status: 'draft' })
   await composio.connect(other.id)
   await complete(upstream.composioCallback().href)
-  expect((await composio.sync(other.id)).tools).toMatchObject([{ name: 'GMAIL_FETCH_EMAILS', access: 'read', granted: false }])
+  expect(composio.list().accounts[0]?.tools).toMatchObject([{ name: 'GMAIL_FETCH_EMAILS', access: 'read', granted: true }])
   const account = composio.create({ label: '工作 GitHub', toolkit: 'github' })
   await composio.connect(account.id)
   const callback = upstream.composioCallback()
@@ -181,13 +180,13 @@ it('validates the Composio project key and pins the provider account identity th
   await expect(complete(callback.href)).rejects.toThrow('apps_oauth_callback_invalid')
   await complete(upstream.composioCallback().href)
   expect(composio.list().accounts.find(({ id }) => id === account.id)).toMatchObject({ label: '工作 GitHub', connectedAccountId: 'ca_fixture_2', status: 'ready' })
-  const synced = await composio.sync(account.id)
-  expect(synced.tools.map(({ name }) => name)).toEqual([trialRead, trialWrite, 'GITHUB_GET_AN_ISSUE'])
-  expect(synced.tools.every(({ granted }) => !granted)).toBe(true)
-  composio.grant(account.id, { tools: [{ name: trialRead, granted: true }] })
-  expect(broker.connectorAccess()).toEqual([{ accountId: account.id, grantedTools: [trialRead] }])
+  const synced = composio.list().accounts.find(({ id }) => id === account.id)!
+  expect(synced.tools.map(({ name, granted }) => [name, granted])).toEqual([
+    [trialRead, true], [trialWrite, false], ['GITHUB_GET_AN_ISSUE', true],
+  ])
+  expect(broker.connectorAccess()).toContainEqual({ accountId: account.id, grantedTools: [trialRead, 'GITHUB_GET_AN_ISSUE'] })
   await composio.disconnect(account.id)
-  expect(broker.connectorAccess()).toEqual([])
+  expect(broker.connectorAccess()).toEqual([{ accountId: other.id, grantedTools: ['GMAIL_FETCH_EMAILS'] }])
   expect(upstream.closed).toEqual(['ca_fixture_2'])
   composio.deleteKey()
   expect(composio.list()).toMatchObject({ configured: false, catalogUnlocked: false })
@@ -218,4 +217,45 @@ it('migrates v4 to v11 while preserving existing Vault state', () => {
     expect(migrated.prepare('SELECT epoch FROM vault_state').get()?.epoch).toBe(7)
     expect(migrated.prepare('SELECT COUNT(*) AS count FROM oauth_transactions').get()?.count).toBe(0)
   })
+})
+
+it.each([
+  ['linear', 'LINEAR_LIST_TEAM_ISSUES', 'LINEAR_DELETE_ISSUE'],
+  ['calendar', 'CALENDAR_GET_UPCOMING_EVENTS', 'CALENDAR_UPDATE_EVENT'],
+  ['notion', 'NOTION_SEARCH_WORKSPACE', 'NOTION_ARCHIVE_PAGE'],
+  ['gmail', 'GMAIL_FETCH_EMAILS', 'GMAIL_SEND_EMAIL'],
+])('syncs unseen %s actions on OAuth and keeps grants and overrides on schema refresh', async (toolkit, read, write) => {
+  const { composio, upstream, complete, db } = await fixture()
+  const prefix = toolkit.toUpperCase()
+  const tagged = prefix + '_KNOWLEDGE_METADATA'
+  const destructive = prefix + '_VIEW_ACCOUNT_SUMMARY'
+  const conflict = prefix + '_READ_AND_DELETE_RECORD'
+  const extra = prefix + '_retrieveFollowupStatus_' + randomUUID()
+  upstream.composioTools.set(toolkit, [
+    { slug: read }, { slug: write }, { slug: tagged, tags: ['readOnlyHint'] },
+    { slug: destructive, annotations: { readOnlyHint: true, destructiveHint: true } }, { slug: conflict }, { slug: extra },
+  ])
+  composio.setKey(sampleKey)
+  const { id } = composio.create({ toolkit, label: 'Connected catalog' })
+  await composio.connect(id)
+  await complete(upstream.composioCallback().href)
+  expect(composio.list().accounts[0]?.tools.map(({ name, access, granted }) => [name, access, granted])).toEqual([
+    [read, 'read', true], [write, 'write', false], [tagged, 'read', true], [destructive, 'write', false],
+    [conflict, 'write', false], [extra, 'read', true],
+  ])
+  expect(listAppRecords(db, 'composio')).toMatchObject([{ tools: expect.arrayContaining([
+    expect.objectContaining({ name: tagged, annotations: { readOnlyHint: true } }),
+    expect.objectContaining({ name: destructive, annotations: { readOnlyHint: true, destructiveHint: true } }),
+  ]) }])
+  expect(() => composio.grant(id, { tools: [{ name: write, access: 'read', granted: true }] })).toThrow('apps_tool_write_approval_required')
+  composio.grant(id, { tools: [
+    { name: read, access: 'write', granted: true }, { name: tagged, granted: false }, { name: write, granted: true },
+  ] })
+  upstream.policy.schema++
+  expect((await composio.sync(id)).tools).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: read, access: 'write', granted: true, schemaChanged: true }),
+    expect.objectContaining({ name: tagged, access: 'read', granted: false, schemaChanged: true }),
+    expect.objectContaining({ name: write, access: 'write', granted: true, schemaChanged: true }),
+    expect.objectContaining({ name: extra, access: 'read', granted: true, schemaChanged: true }),
+  ]))
 })

@@ -5,7 +5,8 @@ import { expect, it } from 'vitest'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
 import { serveTls } from '../../../apps/server/tests/support/tls.ts'
 import { startPlaywrightMcpFixture } from './support/playwright-mcp.ts'
-import { gate, workbenchFixture } from './support/workbench.ts'
+import { threadApi } from './support/task-threads.ts'
+import { chunk, gate, workbenchFixture } from './support/workbench.ts'
 
 const poll = { timeout: 8000 }
 const canary = 'fixture-recall-credential-451'
@@ -134,3 +135,41 @@ it.each([false, true])('recalls a sealed report from a scoped Worker with connec
     await Promise.all([desktop?.close(), upstream?.close()])
   }
 }, 25000)
+
+it('mounts recall inside a task thread and exposes its closed archive back to a primary worker', async () => {
+  const fixture = await workbenchFixture()
+  const { root } = fixture.isolation
+  const keys = join(root, 'vault.keys.json')
+  const capture = join(root, 'cross-session-grant.json')
+  const config = join(root, 'recall-fixture.json')
+  const grant = async () => JSON.parse(await readFile(capture, 'utf8')) as ServerGrant
+  try {
+    await writeFile(keys, JSON.stringify({ currentKeyId: 'test', keys: { test: randomBytes(32).toString('base64') } }), { mode: 0o640 })
+    await writeFile(config, JSON.stringify({ keys, capture, canary }), { mode: 0o600 })
+    await fixture.start({ steps: [], variants: [
+      { startsWith: 'Primary source', steps: [chunk('PineArchiveMarker')] },
+      { startsWith: 'Branch work', steps: [gate('thread-recall'), chunk('CedarArchiveMarker')] },
+      { startsWith: 'Primary lookup', steps: [gate('parent-recall'), chunk('Complete')] },
+    ] }, { serverEntry: new URL('./support/context-gateway.ts', import.meta.url), serverArgs: [config] })
+    const seed = await fixture.send('primary-source', 'Primary source')
+    await expect.poll(async () => (await fixture.workerFor(seed.turn.id)).executionStatus, poll).toBe('completed')
+    const threads = threadApi(fixture)
+    const branch = await threads.create({ text: 'Branch work', title: 'Branch', localId: 'branch' })
+    const sessionId = branch.taskThread.sessionId
+    await expect.poll(() => fixture.reached('thread-recall'), poll).toBe(true)
+    const childGrant = await grant()
+    expect(childGrant.id).toBe(branch.turn?.id)
+    expect(await readTool(childGrant, { query: 'PineArchiveMarker' })).toContain('PineArchiveMarker')
+    await fixture.release('thread-recall')
+    await expect.poll(async () => (await threads.bootstrap(sessionId)).taskThread.status, poll).toBe('completed')
+    await expect(toolCall(childGrant, { query: 'PineArchiveMarker' })).resolves.toMatchObject({ status: 401 })
+    const parent = await fixture.send('primary-lookup', 'Primary lookup')
+    await expect.poll(() => fixture.reached('parent-recall'), poll).toBe(true)
+    const parentGrant = await grant()
+    expect(parentGrant.id).toBe((await fixture.workerFor(parent.turn.id)).id)
+    expect(await readTool(parentGrant, { workerTurnId: branch.turn?.id })).toContain('CedarArchiveMarker')
+    await fixture.release('parent-recall')
+    await expect.poll(async () => (await fixture.workerFor(parent.turn.id)).executionStatus, poll).toBe('completed')
+    await expect(toolCall(parentGrant, { query: 'CedarArchiveMarker' })).resolves.toMatchObject({ status: 401 })
+  } finally { await fixture.close() }
+}, 20_000)

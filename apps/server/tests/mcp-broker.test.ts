@@ -72,8 +72,8 @@ async function fixture(options: { idleMs?: number; budget?: number; hang?: boole
     ], Buffer.from(secret))
   }
   connect()
-  function mount(selected = ['read', 'write'], extraServers: readonly (readonly McpToolDefinition[])[] = []) {
-    const mounted = broker.mount(task, [{ accountId: 'acct', grantedTools: selected }], progress, controller.signal, extraServers)
+  function mount(selected = ['read', 'write'], extraServers: readonly (readonly McpToolDefinition[])[] = [], message = '') {
+    const mounted = broker.mount(task, [{ accountId: 'acct', grantedTools: selected }], progress, controller.signal, extraServers, undefined, message)
     const server = mounted.servers[0]
     if (!server || !('headers' in server)) throw new Error('missing HTTP server')
     const authorization = server.headers[0]!.value
@@ -260,14 +260,23 @@ it.each(['key_loss', 'backup_restore'] as const)('invalidates the vault epoch, g
   expect(f.upstreamCalls).toEqual([])
 })
 
-it('fails the whole session with measured #1530 bytes above the cumulative budget', async () => {
-  const f = await fixture({ budget: 105 })
-  const one = f.mount(['read'])
-  expect(one.budget.bytes).toBeLessThan(105)
-  expect(() => f.mount()).toThrow(expect.objectContaining({
-    code: 'broker_tool_budget_exceeded', details: { limit: 105, bytes: expect.any(Number) },
-  }))
-  expect(f.upstreamCalls).toEqual([])
+it('mounts only the best matching definition and uses recency to break ties on later turns', async () => {
+  const f = await fixture()
+  const names = ['list_monthly_reports', 'search_quarterly_reconciliations']
+  f.broker.registerTools('acct', names.map((name) => ({
+    name, description: 'λ'.repeat(12_100), action: name, access: 'read', inputSchema: { type: 'object' },
+  })))
+  const relevant = f.mount(names, [], 'Search quarterly reconciliations')
+  expect(relevant.connectorTools).toEqual([[names[1]]])
+  expect(relevant.budget.bytes).toBeLessThanOrEqual(48_000)
+  await f.initialize(relevant)
+  const list = await relevant.send('tools/list')
+  expect(await list.json()).toMatchObject({ result: { tools: [{ name: names[1] }] } })
+  expect((await relevant.send('tools/call', { name: names[0] })).status).toBe(403)
+  expect((await relevant.send('tools/call', { name: names[1] })).status).toBe(200)
+  expect(f.upstreamCalls).toHaveLength(1)
+  expect(f.mount(names).connectorTools).toEqual([[names[1]]])
+  expect(f.mount(names, [], 'List monthly reports').connectorTools).toEqual([[names[0]]])
 })
 
 it('counts the desktop manifest in the same budget as connector grants', async () => {
@@ -277,8 +286,9 @@ it('counts the desktop manifest in the same budget as connector grants', async (
   const limit = desktopBytes + connectorBytes
   const f = await fixture({ budget: limit })
   expect(f.mount(['read'], [[navigate!]]).budget).toEqual({ bytes: limit, limit })
-  expect(() => f.mount(['read'], [[navigate!, snapshot!]])).toThrow(expect.objectContaining({
-    code: 'broker_tool_budget_exceeded', details: { limit, bytes: limit + mcpToolBytes(snapshot!) },
-  }))
+  const trimmed = f.mount(['read'], [[navigate!, snapshot!]])
+  expect(trimmed.budget.bytes).toBeLessThanOrEqual(limit)
+  expect(trimmed.extraTools).toEqual([new Set([navigate!.name])])
+  expect(trimmed.connectorTools).toEqual([['read']])
   expect(f.upstreamCalls).toEqual([])
 })

@@ -11,6 +11,7 @@ import { RouterAcpExecutor } from '../src/acp/router-acp-executor.ts'
 import { readRouterPromptBody } from '../src/acp/router-profile.ts'
 import { assertRouterCwd, routerArgs, scopedRouterInput, zeroToolPrompt } from '../src/acp/scoped-router.ts'
 import { createMemoryBudget, gatewayReserveBytes, routerReserveBytes } from '../src/services/memory-budget.ts'
+import { modelIntentVerifier, verifyRouterIntent } from '../src/services/router-intent-guard.ts'
 import { createRouterCoordServer } from '../src/services/router-coord-server.ts'
 
 const fake = new URL('../../../tools/fake-agy/src/main.ts', import.meta.url)
@@ -290,12 +291,18 @@ it('keeps zero-tool inference pending when no model is reported', async () => {
   })
 })
 
-it('completes zero-tool inference after a cold ACP start taking 2500ms', async () => {
-  await usingRouter({ startupDelayMs: 2500, steps: [
-    { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '```json\n{}\n```' } } },
-  ] }, async (f) => {
+it('verifies a worker target after a cold Hydrogen ACP start taking 2500ms', async () => {
+  const worker = { turnId: 'worker-id', generation: 1, originUserText: 'Prepare draft' }
+  await usingRouter({ startupDelayMs: 2500, steps: [], variants: [{ channel: 'intent', steps: [
+    { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: {
+      type: 'text', text: '```json\n{"intent":"stop","targetTurnId":"worker-id"}\n```',
+    } } },
+  ] }] }, async (f) => {
     const channel = new ModelTierChannel(f.router)
-    expect(await channel.infer('neon', 'cold request', AbortSignal.timeout(6000))).toBe('{}')
+    const control = await verifyRouterIntent({
+      originUserText: 'Please stop preparing the draft', activeWorkers: [worker], referencedWorker: null,
+    }, new AbortController().signal, modelIntentVerifier(channel))
+    expect(control).toMatchObject({ intent: 'stop', turnId: worker.turnId, generation: 1 })
   })
 }, 10000)
 

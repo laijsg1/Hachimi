@@ -144,3 +144,26 @@ it('re-extracts after a concurrent forget through the WAL and discards the stale
   expect(db.prepare("SELECT count(*) AS count FROM memory_items WHERE content = 'stale reply'").get()).toEqual({ count: 0 })
   expect(await fixture.memoryPrompts()).toHaveLength(6)
 }, 15000)
+
+it('skips a poison-pill reply after two healthy model attempts and distills a short contextual answer next', async () => {
+  const poisoned = 'Malformed memory reply'
+  const question = '这个项目要用 npm 还是 pnpm？'
+  const answer = '用 pnpm，以后都这样'
+  await fixture.start({ steps: [], variants: [
+    { channel: 'worker', startsWith: '请选择', steps: [chunk(question)] },
+    { channel: 'memory_triage', startsWith: poisoned, steps: [chunk('{bad JSON')] },
+    memoryTriage('请选择', 'skip'),
+    memoryTriage(answer, 'distill', { contains: [JSON.stringify(question)] }),
+    memoryExtraction(answer, [{ op: 'upsert', category: 'preference', factKey: 'package-manager', content: '项目默认用 pnpm。' }],
+      { contains: [JSON.stringify(question)] }),
+  ] })
+  const bad = await fixture.send('poison', poisoned)
+  const asked = await fixture.send('choice', '请选择包管理器')
+  await expect.poll(async () => (await fixture.workerFor(asked.turn.id)).executionStatus, poll).toBe('completed')
+  await fixture.send('answer', answer)
+  await expect.poll(async () => (await memory()).items, poll).toMatchObject([{ factKey: 'package-manager', content: '项目默认用 pnpm。' }])
+  using db = openDatabase(fixture.isolation.database)
+  expect(db.prepare('SELECT processed FROM memory_distillation WHERE source_user_message_id = ?').get(bad.message.id)).toEqual({ processed: 1 })
+  expect(processed(db)).toBe(3)
+  expect(await fixture.memoryPrompts()).toHaveLength(5)
+}, 15_000)

@@ -1,3 +1,6 @@
+import { mkdtemp, rm, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { PermissionDecision } from '@hachimi/protocol'
 import { expect, it, vi } from 'vitest'
@@ -31,7 +34,7 @@ it.each([...toolKinds, undefined])('handles %s permissions through the non-fake 
   const once: PermissionDecision = { outcome: 'selected', optionId: 'one' }
   const always: PermissionDecision = { outcome: 'selected', optionId: 'session' }
   const cancelled: PermissionDecision = { outcome: 'cancelled' }
-  const readOnly = kind === 'read' || kind === 'search'
+  const readOnly = kind === 'read' || kind === 'search' || kind === 'fetch'
   const unknown = !kind || kind === 'think' || kind === 'other'
   const worker = createPrimaryWorker({
     db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
@@ -210,5 +213,46 @@ it.each(['short', 'long', 'quiet', 'cancelled'] as const)('bounds persistent ass
     permissions.close()
   } finally {
     vi.useRealTimers()
+  }
+})
+
+it('allows an isolated report edit and still gates writes outside the report directory', async () => {
+  using db = openDatabase(':memory:')
+  const workspace = await mkdtemp(join(tmpdir(), 'hachimi-write-scope-'))
+  const sessionId = initializePrimary(db, 1)
+  admitPrimaryMessage(db, sessionId, { localId: 'input', text: 'write a report' }, {
+    now: 2, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 100_000,
+  })
+  const task = claimTask(db, sessionId, 'worker', 'epoch', 2)!
+  const events = createGatewayEvents()
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 100_000, () => {})
+  const request = vi.spyOn(permissions, 'request').mockResolvedValue({ outcome: 'cancelled' })
+  const worker = createPrimaryWorker({
+    db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
+    modelRouter: new AdaptiveModelRouter(db),
+    executor: {
+      async execute(turn) {
+        if (!turn.cwd) throw new Error('isolated cwd required')
+        const options = [{ optionId: 'yes', kind: 'allow_once' }]
+        const approve = (toolCallId: string, target: string) => turn.onPermission({
+          sessionId, toolCall: { toolCallId, kind: 'edit', rawInput: { TargetFile: target }, name: 'write_file' }, options,
+        }, signal)
+        expect(await approve('report', 'notes.md')).toEqual({ outcome: 'selected', optionId: 'yes' })
+        expect(request).toHaveBeenCalledTimes(0)
+        await symlink(workspace, join(turn.cwd, 'escape'))
+        expect(await approve('escape', 'escape/elsewhere.md')).toEqual({ outcome: 'cancelled' })
+        expect(await approve('outside', '../elsewhere.md')).toEqual({ outcome: 'cancelled' })
+        expect(request).toHaveBeenCalledTimes(2)
+        return 'completed'
+      },
+      async close() {},
+    },
+  })
+  try {
+    await expect(worker.execute(task, signal, { drained: true })).resolves.toMatchObject({ status: 'completed' })
+  } finally {
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
   }
 })

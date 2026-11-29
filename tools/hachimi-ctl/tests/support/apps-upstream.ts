@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { trialRead, trialWrite } from '../../../../apps/server/src/services/composio-client.ts'
 import { attackUrls, paperAtom, publicSnapshotText } from './ambient-data.ts'
 import { serveTls } from '../../../../apps/server/tests/support/tls.ts'
 
 export const canary = 'hachimi-phase2b-CANARY-6b3028b651'
 export const redirectUri = 'https://dot.test/mcp-oauth/callback'
+export const trialRead = 'GITHUB_GET_A_REPOSITORY'
+export const trialWrite = 'GITHUB_CREATE_AN_ISSUE'
 export const sampleKey = 'ak_fixture_project_89AB'
 export const nestedRecord = { messages: [{ id: 'message-001', labels: ['primary', 'unread'], fields: { count: 37, checked: true, notes: null } }] }
 export const projectedRead = JSON.stringify({ title: 'record [已隐藏] [已隐藏]', ...nestedRecord })
@@ -39,6 +40,7 @@ export async function appsUpstream(callbackUri = redirectUri) {
   const configs = new Map<string, string>()
   let legacyStream: ServerResponse | undefined
   const policy = { legacy: false, foreignSseEndpoint: false, schema: 1, large: false, issuer: '', endpoint: '', challenge: '', sse: true }
+  const composioTools = new Map<string, Array<{ slug: string; description?: string; annotations?: object; tags?: string[] }>>()
   const service = await serveTls(async (request: IncomingMessage, response: ServerResponse) => {
     const chunks: Buffer[] = []
     for await (const part of request) if (Buffer.isBuffer(part)) chunks.push(part)
@@ -184,11 +186,12 @@ export async function appsUpstream(callbackUri = redirectUri) {
         toolkit: { slug: [...configs].find(([, id]) => id === account.authConfigId)?.[0] }, auth_config: { id: account.authConfigId } })
     }
     if (url.pathname === '/api/v3.1/tools') {
-      const toolkit = url.searchParams.get('toolkit_slug')
-      const names = toolkit === 'gmail' ? ['GMAIL_FETCH_EMAILS'] : [trialRead, trialWrite, 'GITHUB_GET_AN_ISSUE']
-      return json(response, { items: names.map((slug) => ({
-        slug, toolkit: { slug: toolkit }, version: '20251103_00',
-        input_parameters: { repository: { type: 'string' } },
+      const toolkit = url.searchParams.get('toolkit_slug') ?? ''
+      const standard = toolkit === 'gmail' ? ['GMAIL_FETCH_EMAILS'] : [trialRead, trialWrite, 'GITHUB_GET_AN_ISSUE']
+      const tools = composioTools.get(toolkit) ?? standard.map((slug) => ({ slug }))
+      return json(response, { items: tools.map((tool) => ({
+        ...tool, toolkit: { slug: toolkit }, version: '20251103_00',
+        input_parameters: { repository: { type: policy.schema > 1 ? 'number' : 'string' } },
         output_parameters: { title: { type: 'string' }, saved: { type: 'boolean' }, token: { type: 'string' } },
       })) })
     }
@@ -209,7 +212,7 @@ export async function appsUpstream(callbackUri = redirectUri) {
   policy.endpoint = service.url + '/mcp'
 
   return {
-    ...service, requests, publicRequests, ambient, policy, callbacks, tokenRequests, registrations, closed, endpoint: policy.endpoint,
+    ...service, requests, publicRequests, ambient, policy, composioTools, callbacks, tokenRequests, registrations, closed, endpoint: policy.endpoint,
     mcpCallback(authorizeUrl: string) {
       const auth = new URL(authorizeUrl)
       policy.challenge = auth.searchParams.get('code_challenge') ?? ''

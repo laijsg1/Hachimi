@@ -201,13 +201,15 @@ it('survives SIGKILL after dispatch with an unknown receipt and rejects replay a
   expect(calls).toHaveLength(1)
 }, 15000)
 
-it('reports a cumulative Gateway budget error before ACP or any upstream action', async () => {
-  await start({ steps: [read] }, { overBudget: true })
+it('drops an oversized tool at mount and starts ACP with the tools that fit', async () => {
+  await start({ steps: [read, { ...read, name: 'large', expect: 'mcp_tool_unavailable' }] }, { overBudget: true })
   const { turn } = await fixture.send('over', 'Tool list too large')
-  await expect.poll(async () => (await fixture.workerFor(turn.id)).executionStatus, wait).toBe('failed')
-  expect((await fixture.workerFor(turn.id)).reason).toMatch(/^broker_tool_budget_exceeded .*"limit":48000/u)
-  expect(await fixture.prompts()).toEqual([])
-  expect(calls).toEqual([])
+  await expect.poll(async () => (await fixture.workerFor(turn.id)).executionStatus, wait).toBe('completed')
+  const report = JSON.parse(await readFile(join(fixture.isolation.root, 'dump.json.mcp'), 'utf8'))
+  expect(report.bytes).toBeLessThanOrEqual(48_000)
+  expect(report.visible).not.toContain('mcp_hachimi_large')
+  expect(report.visible).toContain('mcp_hachimi_read')
+  expect(calls.map(({ name }) => name)).toEqual(['read'])
 })
 
 it('models the real largest-first #1530 tool drop in fake-agy over HTTP', async () => {

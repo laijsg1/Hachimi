@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { composioBrokerTransport } from '../security/composio-broker-transport.ts'
 import type { OutboundHttp, OutboundRequest } from '../security/outbound-http.ts'
 import { BrokerError } from './broker-http.ts'
-import { isComposioRead } from './composio-client.ts'
+import { brokerToolAnnotations } from './broker-tools.ts'
 import type { BeforeConnectorSend } from './mcp-remote.ts'
 
 const installation = z.object({ installationId: z.uuid(), token: z.string().regex(/^[a-f0-9]{64}$/u) })
@@ -17,7 +17,7 @@ const accounts = z.object({ accounts: z.array(z.object({
 })) })
 const tools = z.object({ tools: z.array(z.object({
   slug: appToolNameSchema, description: z.string(), inputSchema: z.record(z.string(), z.unknown()),
-  outputSchema: z.unknown(), version: z.string().max(128),
+  outputSchema: z.unknown(), version: z.string().max(128), annotations: brokerToolAnnotations.optional(),
 })) })
 const execution = z.object({ successful: z.literal(true), data: z.unknown() })
 
@@ -70,7 +70,7 @@ export function createComposioBrokerClient(base: string, outbound?: OutboundHttp
     },
     async tools(id: string, beforeSend: OutboundRequest['beforeSend']) {
       const { tools: items } = await json(tools, 'accounts/' + id + '/tools', { beforeSend })
-      return items.map(({ slug, ...tool }) => ({ ...tool, name: slug, annotations: { readOnlyHint: isComposioRead(slug) } }))
+      return items.map(({ slug, ...tool }) => ({ ...tool, name: slug }))
     },
     async execute(name: string, id: string, version: string, args: unknown, signal: AbortSignal, beforeSend: BeforeConnectorSend) {
       const response = await request('tools/execute', {

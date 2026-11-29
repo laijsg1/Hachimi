@@ -9,12 +9,13 @@ import { recallContext } from '../src/db/context-recall.ts'
 import { recordCronRun, saveCronJob } from '../src/db/cron.ts'
 import { recordHeartbeatNotice } from '../src/db/heartbeat.ts'
 import { commitRouterMutation } from '../src/db/router-decisions.ts'
-import { openDatabase } from '../src/db/database.ts'
+import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readFrozenContext, readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
 import { admitRoutine } from '../src/db/routine-admission.ts'
 import { saveRoutine } from '../src/db/routines.ts'
+import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { beginTurnWithUserMessage, completeTurnTransaction } from '../src/db/turns.ts'
 import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
 import { initializeMemory, readMemory } from '../src/db/memory-items.ts'
@@ -258,4 +259,46 @@ it('archives reminder, heartbeat, routine and v1 completion in their own kinds w
     { user_message_id: routine?.message.id, entry_kind: 'routine', user_excerpt: '', assistant_excerpt: 'routine outcome' },
     { user_message_id: legacy.message.id, entry_kind: 'legacy', user_excerpt: 'legacy question', assistant_excerpt: 'legacy answer' },
   ])
+})
+
+it('recalls across closed primary and child archives using each session watermark and the frozen settlement order', () => {
+  using db = openDatabase(':memory:')
+  const h = harness(db)
+  const primary = h.direct('PrimaryArchiveMarker')
+  const branch = (localId: string, fromMessageId?: string) => {
+    const options = { runEpoch: 'epoch', now: 50, maxPromptBytes: 10_000 }
+    const entry = transaction(db, () => createTaskThreadInTransaction(db, h.sessionId, {
+      localId, title: localId, text: localId, fromMessageId,
+    }, options, { key: localId }))
+    if (entry.result !== 'created') throw new Error('thread expected')
+    const { sessionId } = entry.taskThread
+    const start = () => claimTask(db, sessionId, 'worker', 'epoch', 51)!
+    const next = (text: string) => {
+      const admitted = admitTaskThreadMessage(db, sessionId, { localId: text, text }, options)
+      if (admitted.result !== 'created') throw new Error('thread message expected')
+      return start()
+    }
+    return { sessionId, turn: start(), next }
+  }
+  const thread = branch('FirstThreadMarker', primary.message.id)
+  const sibling = branch('SiblingMarker')
+  h.finish(thread.turn, 'ThreadArchiveMarker 编译')
+  h.finish(sibling.turn, 'SiblingArchiveMarker')
+  h.direct('AfterBranchMarker')
+  const followUp = thread.next('Inside task')
+  const boundary = (task: TurnV2) => ({ sessionId: task.sessionId, watermarkSeq: task.inputWatermarkSeq, maxSettledOrder: readFrozenContext(db, task.id).maxSettledOrder })
+  const child = (input: Parameters<typeof recallContext>[2]) => recallContext(db, boundary(followUp), input)
+  expect(child({ query: 'PrimaryArchiveMarker' })).not.toEqual([])
+  expect(child({ query: '编译' })).not.toEqual([])
+  expect(child({ query: 'AfterBranchMarker' })).toEqual([])
+  expect(child({ workerTurnId: sibling.turn.id })).toEqual([])
+  const whileOpen = h.admit({ localId: 'open-read', text: 'Recall an open thread' }).turn
+  expect(recallContext(db, boundary(whileOpen), { workerTurnId: thread.turn.id })).toEqual([])
+  h.finish(followUp, 'SecondThreadArchiveMarker')
+  const main = h.admit({ localId: 'closed-read', text: 'Recall a closed thread' }).turn
+  const frozen = boundary(main)
+  expect(recallContext(db, frozen, { workerTurnId: thread.turn.id })).toMatchObject([{ id: thread.turn.id, body: 'ThreadArchiveMarker 编译' }])
+  expect(recallContext(db, frozen, { query: 'ThreadArchiveMarker' })).not.toEqual([])
+  expect(recallContext(db, { ...frozen, maxSettledOrder: 0 }, { query: 'ThreadArchiveMarker' })).toEqual([])
+  expect(recallContext(db, { ...frozen, watermarkSeq: primary.message.seq }, { workerTurnId: thread.turn.id })).toEqual([])
 })

@@ -27,7 +27,8 @@ import { dispatchWorkbench } from './broker-workbench.ts'
 import type { WorkbenchTools } from './workbench-tools.ts'
 import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
-import { brokerToolSchema, canonicalJson, defaultBrokerToolBudget, enforceToolBudget, freezeCall, hash, projectResult, toolDefinition } from './broker-tools.ts'
+import { defaultBrokerToolBudget, measureToolBudget, selectBrokerTools } from './broker-tool-budget.ts'
+import { brokerToolSchema, canonicalJson, freezeCall, hash, projectResult, toolDefinition } from './broker-tools.ts'
 import type { BrokerTool, RegisteredTool } from './broker-tools.ts'
 import { projectDottedFields, projectJson } from './broker-projection.ts'
 import { withRedactor } from './connector-redaction.ts'
@@ -62,6 +63,14 @@ export async function createMcpBroker(ctx: BrokerOptions) {
   const connectors = new Map<string, ConnectorRuntime>()
   let workbenchTools: WorkbenchTools | undefined
   const catalog = new Map<string, Map<string, RegisteredTool>>()
+  const recent = new Map<string, Map<string, number>>()
+  let useOrder = 0
+
+  function noteUse(id: string, name: string) {
+    const tools = recent.get(id) ?? new Map<string, number>()
+    tools.set(name, ++useOrder)
+    recent.set(id, tools)
+  }
   const grants = createBrokerGrants((binding, task) => {
     if (task.runEpoch !== ctx.runEpoch || binding.turnId !== task.id || binding.runEpoch !== task.runEpoch || binding.executionGeneration !== task.generation
       || !brokerTurnIsLive(db, task)) return false
@@ -160,7 +169,10 @@ export async function createMcpBroker(ctx: BrokerOptions) {
           dispatched = true
           events.persistent({ type: 'receipt.updated', sessionId: task.sessionId, receipt })
         }
-        if (isToolCall) grant.onExternalCall()
+        if (isToolCall) {
+          noteUse(account.id, tool.name)
+          grant.onExternalCall()
+        }
         return headers
       } catch (error) {
         blocked = error instanceof BrokerError ? error
@@ -238,6 +250,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     const updated = invalidateBrokerState(db, cause, Date.now(), restoreIdentity)
     grants.revokeAll()
     connectors.clear()
+    recent.clear()
     for (const permission of updated.permissions) permissions.publish(permission)
     return updated.epoch
   }
@@ -262,10 +275,10 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     workbenchDefinitions(task: TurnV2) {
       return task.source === 'worker' && workbenchTools ? [...workbenchTools.values()].map(({ definition }) => definition) : []
     },
-    mountWorkbench(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number, onExternalCall: () => void) {
+    mountWorkbench(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number, onExternalCall: () => void, names: ReadonlySet<string>) {
       if (!workbenchTools || task.source !== 'worker') return
       const grant = grants.issue({
-        turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, tools: workbenchTools,
+        turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, tools: new Map([...workbenchTools].filter(([name]) => names.has(name))),
       }, task, progress, signal, onExternalCall)
       const server = { type: 'http', name: brokerServerName(index), url: listener.url,
         headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
@@ -278,7 +291,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       return mountRecall(db, grants, listener.url, task, progress, signal, index)
     },
     readRecall(boundary: RecallBoundary, input: unknown) { return readRecall(db, vault, boundary, input) },
-    validateConnectorBudget(tools: RegisteredTool[]) { return enforceToolBudget(tools, toolBudget) },
+    connectorBudget(tools: RegisteredTool[]) { return measureToolBudget(tools, toolBudget) },
     publishConnector(connector: ConnectorRuntime) {
       const { id, label, connectionId, endpoint, tools } = connector
       const byName = toolCatalog(tools.map(({ outputFields: _, ...definition }) => definition))
@@ -318,12 +331,10 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       grants.revokeAll(id)
       catalog.delete(id)
       connectors.delete(id)
+      recent.delete(id)
     },
     mount(task: TurnV2, requested: WorkerBrokerAccess, progress: TurnProgress, parent: AbortSignal, extraServers: readonly (readonly McpToolDefinition[])[] = [],
-      onExternalCall?: () => void) {
-      if (requested.length + extraServers.length > 32) {
-        throw new BrokerError(422, 'broker_tool_budget_exceeded', { servers: requested.length + extraServers.length, serverLimit: 32 })
-      }
+      onExternalCall?: () => void, message = '') {
       if (new Set(requested.map(({ accountId }) => accountId)).size !== requested.length) {
         throw new BrokerError(400, 'broker_invalid_accounts')
       }
@@ -335,26 +346,32 @@ export async function createMcpBroker(ctx: BrokerOptions) {
           || new Set(grantedTools).size !== grantedTools.length || grantedTools.some((name) => !tools.has(name))) {
           throw new BrokerError(403, 'broker_account_unavailable')
         }
-        return { account, grantedTools, tools: grantedTools.map((name) => tools.get(name)!) }
+        return { account, grantedTools, tools: grantedTools.map((name) => toolDefinition(tools.get(name)!)) }
       })
-      const budget = enforceToolBudget([...accounts.flatMap(({ tools }) => tools.map(toolDefinition)), ...extraServers.flat()], toolBudget)
+      const { selected, extraTools, budget } = selectBrokerTools(accounts, extraServers, message, toolBudget,
+        (id, name) => recent.get(id)?.get(name) ?? 0)
       const lifetime = new AbortController()
       const signal = AbortSignal.any([parent, lifetime.signal])
       const servers: McpServer[] = []
+      const connectorTools: string[][] = []
       try {
-        for (const [index, { account, grantedTools }] of accounts.entries()) {
+        for (const { account, grantedTools } of accounts) {
+          const names = selected.get(account.id)
+          if (!names) continue
+          const available = grantedTools.filter((name) => names.has(name))
           const { token } = grants.issue({
             runEpoch: task.runEpoch, turnId: task.id, executionGeneration: task.generation, connectionId: account.connection_id,
-            connectedAccountId: account.id, credentialVersion: account.credential_version, grantedTools,
+            connectedAccountId: account.id, credentialVersion: account.credential_version, grantedTools: available,
           }, task, progress, signal, onExternalCall)
-          servers.push({ type: 'http', name: brokerServerName(index), url: listener.url,
+          servers.push({ type: 'http', name: brokerServerName(servers.length), url: listener.url,
             headers: [{ name: 'Authorization', value: 'Bearer ' + token }] })
+          connectorTools.push(available)
         }
       } catch (error) {
         lifetime.abort()
         throw error
       }
-      return { servers, budget, revoke: () => lifetime.abort() }
+      return { servers, connectorTools, extraTools, budget, revoke: () => lifetime.abort() }
     },
     mountDesktop(task: TurnV2, desktop: DesktopMount, progress: TurnProgress, parent: AbortSignal, existingCount: number, onExternalCall?: () => void) {
       return mountDesktop(grants, listener.url, task, desktop, progress, parent, existingCount, onExternalCall)

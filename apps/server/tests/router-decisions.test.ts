@@ -3,12 +3,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
 import { expect, it, vi } from 'vitest'
-import { openDatabase } from '../src/db/database.ts'
+import { openDatabase, transaction } from '../src/db/database.ts'
 import { initializeMemory, memoryAt, readMemory } from '../src/db/memory-items.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { claimTask, findTask, readRootOpening, readTurnInput } from '../src/db/primary-tasks.ts'
 import { commitRouterMutation, finishRouterDecision, readRouterDecision } from '../src/db/router-decisions.ts'
 import { readRouterIntentInput } from '../src/db/router-intent-input.ts'
+import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { insertTimelineMessage, listMessagesV2 } from '../src/db/sessions.ts'
 import { beginCancellation, recoverPrimaryTasks, settleCancellation, stalledTasks } from '../src/db/steering.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
@@ -237,7 +238,7 @@ it('rejects exact control for a Router target and preserves literal steer instru
   h.admit('/steer ' + task.id + ' 1 ' + text, { replyToMessageId: message.id })
   const router = h.claim('router')
   const { tool } = h.tools(router, { control: await h.verified(router) })
-  expect(await tool(controlCall(task, text))).toMatchObject({ turnId: task.id })
+  expect(await tool(controlCall(task, ' “same  spacing\nsecond line。” '))).toMatchObject({ turnId: task.id })
   expect(db.prepare('SELECT instruction FROM steer_queue').get()?.instruction).toBe(text)
   finishRouterDecision(db, router, 200, { status: 'completed', text: '', fallback: false, timedOut: false })
   h.admit('/stop ' + router.id + ' 1')
@@ -283,10 +284,46 @@ it('rejects a different instruction from an independent verifier and handles tim
   expect(await forged.tool(controlCall(task, 'open the browser'))).toHaveProperty('error')
   h.admit('Stop the worker')
   const second = h.claim('router')
-  const decision = await verifyRouterIntent(readRouterIntentInput(db, second)!, new AbortController().signal, () => new Promise(() => {}))
-  expect(decision).toBe('blocked')
+  const verifierDeadline = new AbortController()
+  const started = Promise.withResolvers<void>()
+  const deadline = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(verifierDeadline.signal)
+  try {
+    const source = readRouterIntentInput(db, second)!
+    const decision = verifyRouterIntent(source, new AbortController().signal, () => {
+      started.resolve()
+      return new Promise(() => {})
+    })
+    await started.promise
+    verifierDeadline.abort(new DOMException('Verifier timeout', 'TimeoutError'))
+    expect(await decision).toBe('none')
+    expect(deadline).toHaveBeenCalledWith(6000)
+    expect(await verifyRouterIntent({ ...source, originUserText: ' /stop invalid' }, new AbortController().signal)).toBe('blocked')
+  } finally { deadline.mockRestore() }
   const hung = h.tools(second)
   expect(await hung.tool(controlCall(task))).toHaveProperty('error')
   expect(readRouterDecision(db, second.id)?.committed_action).toBe('ask_clarification')
   expect(findTask(db, task.id)?.executionStatus).toBe('running')
+})
+
+it.each(['open_task_thread', 'dispatch_worker'] as const)('reads a real task transcript and commits %s in the same Router turn', async (action) => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const source = transaction(db, () => createTaskThreadInTransaction(db, h.sessionId, {
+    title: 'Historical plan', text: 'Compare license terms', localId: 'history',
+  }, { now: 20, runEpoch: 'epoch', maxPromptBytes: 10_000 }, { key: 'history' }))
+  if (source.result !== 'created') throw new Error('thread expected')
+  h.admit('Read the plan and start the next step')
+  const router = h.claim('router')
+  const threads = { workerEnabled: true, desktopEnabled: false, directory: (cwd: string) => ({ cwd, branchLabel: null }),
+    created() {}, publish() {} }
+  const { tool } = h.tools(router, { threads })
+  expect(await tool({ name: 'read_task_thread', callId: 'read-plan', input: { sessionId: source.taskThread.sessionId } }))
+    .toMatchObject({ dataOnly: true, messages: [{ text: 'Compare license terms' }] })
+  expect(await tool({ name: 'list_workers', callId: 'list', input: {} })).toEqual([])
+  expect(readRouterDecision(db, router.id)).toMatchObject({ phase: 'pending', allow_fallback_dispatch: 1 })
+  const called = action === 'dispatch_worker' ? dispatchCall('execute-plan') : {
+    name: action, callId: 'execute-plan', input: { title: 'Compare licenses', initialBrief: 'Read the license compatibility matrix' },
+  }
+  expect(await tool(called)).toHaveProperty(action === 'dispatch_worker' ? 'workerTurnId' : 'sessionId')
+  expect(readRouterDecision(db, router.id)).toMatchObject({ phase: 'committed', committed_action: action })
 })
