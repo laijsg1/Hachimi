@@ -86,6 +86,10 @@ export async function smokeRouterIsolation(options: {
           const hasKeychain = (await stat(join(realSource, 'Library/Keychains')).catch(() => undefined))?.isDirectory()
           if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT' && hasKeychain)) throw error
         })
+      await copyRouterToken(join(agyCliDir(realSource), 'jetski_state.pbtxt'), join(cli, 'jetski_state.pbtxt'), 0o400)
+        .catch((error: unknown) => {
+          if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
+        })
       await ensureMacLibraryLinks(isolatedSource, realSource)
       const inherited = JSON.stringify({ mcpServers: { [inheritedServer]: { url: inheritedUrl } } })
       await mkdir(join(isolatedSource, '.gemini/config'), { mode: 0o700 })
