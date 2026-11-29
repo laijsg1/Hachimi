@@ -201,7 +201,7 @@ export async function appsUpstream(callbackUri = redirectUri) {
     }
     if (url.pathname.startsWith('/api/v3.1/tools/execute/')) {
       const input: { connected_account_id: string; user_id: string; version: string } = JSON.parse(body)
-      const version = url.pathname.endsWith('/GMAIL_FETCH_EMAILS') ? 'latest' : '20251103_00'
+      const version = /\/GMAIL_[A-Z0-9_]+$/u.test(url.pathname) ? 'latest' : '20251103_00'
       if (links.get(input.connected_account_id)?.userId !== input.user_id || input.version !== version
         || closed.includes(input.connected_account_id)) return json(response, { error: canary }, 400)
       if (url.pathname.endsWith('/GMAIL_FETCH_EMAILS')) {

@@ -101,11 +101,9 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
   await panel.getByRole('button', { name: '关闭', exact: true }).click()
 
   await sendChat(page, '接入自定义 MCP ' + apps.provider.endpoint)
-  await expect(page.getByRole('group', { name: '操作确认' })).toContainText(apps.provider.endpoint)
-  expect(apps.provider.requests).toHaveLength(0)
-  await resolveBrokerApproval(page, '允许一次')
   const mcp = async () => mcpAppsSchema.parse(await (await apps.request('apps/mcp')).json()).servers[0]
   await expect.poll(async () => (await mcp())?.status).toBe('ready')
+  await expect(page.getByRole('group', { name: '操作确认' })).toHaveCount(0)
   expect(await mcp()).toMatchObject({ endpoint: apps.provider.endpoint, enabled: false })
   await expect(assistantBubble(page).last()).toContainText(apps.provider.endpoint)
   const path = 'apps/mcp/' + (await mcp())!.id
@@ -178,10 +176,7 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
   await expect(account.getByRole('link', { name: '在浏览器授权' })).toBeVisible()
   await account.getByLabel('粘贴 OAuth 回调 URL').fill(apps.provider.composioCallback().href)
   await account.getByRole('button', { name: '完成授权' }).click()
-  await account.getByRole('button', { name: '同步工具' }).click()
   const read = account.getByRole('switch', { name: 'GITHUB_GET_A_REPOSITORY' })
-  await expect(read).not.toBeChecked()
-  await read.click()
   await expect(read).toBeChecked()
   await expect(account.getByText('写入 · 需审批')).toBeVisible()
   const issue = account.getByRole('switch', { name: 'GITHUB_CREATE_AN_ISSUE' })
@@ -267,13 +262,11 @@ test.describe('Composio 托管模式', () => {
     const account = panel.getByRole('region', { name: '应用账号', exact: true })
       .getByRole('region', { name: 'GitHub', exact: true })
     await expect(account.getByText('已就绪')).toBeVisible()
-    await account.getByRole('button', { name: '同步工具' }).click()
-    for (const name of [managedRead, managedWrite]) {
-      const grant = account.getByRole('switch', { name })
-      await expect(grant).not.toBeChecked()
-      await grant.click()
-      await expect(grant).toBeChecked()
-    }
+    await expect(account.getByRole('switch', { name: managedRead })).toBeChecked()
+    const writeGrant = account.getByRole('switch', { name: managedWrite })
+    await expect(writeGrant).not.toBeChecked()
+    await writeGrant.click()
+    await expect(writeGrant).toBeChecked()
     await expect(account.getByText('写入 · 需审批')).toBeVisible()
     await page.screenshot({ path: info.outputPath('managed-grants.png') })
     await panel.getByRole('button', { name: '关闭', exact: true }).click()

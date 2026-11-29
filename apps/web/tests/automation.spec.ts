@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test'
 import { primaryBootstrapSchema, routinesResponseSchema } from '@hachimi/protocol'
-import { resolveBrokerApproval, sendChat } from './fixtures/broker-chat.ts'
+import { sendChat } from './fixtures/broker-chat.ts'
 import { navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 test.use({ scenario: 'automation-chat' })
@@ -28,17 +28,10 @@ test('对话确认后创建例程和巡检，并与提醒一起显示在只读�
   await close()
 
   await sendChat(page, '每周核对公开报告')
-  await expect(approval).toContainText('核对公开报告')
-  expect(await routines()).toEqual([])
-  await resolveBrokerApproval(page, '拒绝')
-  expect(await routines()).toEqual([])
-  await sendChat(page, '每周核对公开报告')
-  await expect(approval).toContainText('Asia/Shanghai')
-  await resolveBrokerApproval(page, '允许一次')
   await expect.poll(routines).toMatchObject([{ name: '核对公开报告', enabled: true }])
+  await expect(approval).toHaveCount(0)
   await sendChat(page, '巡检时核对公开公告')
-  await expect(approval).toContainText('核对公开公告')
-  await resolveBrokerApproval(page, '允许一次')
+  await expect(approval).toHaveCount(0)
 
   await navigate(page, '自动化')
   const reminder = '提交周报'
@@ -64,8 +57,7 @@ test('对话确认后创建例程和巡检，并与提醒一起显示在只读�
   await expect(row('Heartbeat 巡检')).toContainText('核对公开公告')
   await close()
   await sendChat(page, '取消公开公告巡检')
-  await expect(approval).toBeVisible()
-  await resolveBrokerApproval(page, '允许一次')
+  await expect(approval).toHaveCount(0)
   await navigate(page, '自动化')
   await expect(row('Heartbeat 巡检')).toContainText('没有启用的巡检任务')
 })

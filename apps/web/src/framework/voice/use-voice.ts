@@ -57,7 +57,6 @@ function browserVoice(onSpeechEnd: () => void): VoiceBackend {
         synthesis.speak(current)
       } : undefined,
     stopSpeaking: synthesis ? () => {
-      if (!utterance) return
       utterance = undefined
       synthesis.cancel()
       onSpeechEnd()

@@ -73,7 +73,7 @@ export function createWorkbench(ctx: {
         const selecting = Boolean(patch.model || patch.thoughtLevel)
         const routingMode = selecting ? 'pinned' : patch.routingMode ?? current.routingMode
         const defaultModel = modelConfig?.currentValue ?? null
-        const previousModel = current.routingMode === 'pinned' ? current.model ?? defaultModel : defaultModel
+        const previousModel = current.model ?? defaultModel
         const model = routingMode === 'pinned' ? patch.model ?? previousModel : null
         const optionModel = model ?? defaultModel
         const sameModel = optionModel === previousModel

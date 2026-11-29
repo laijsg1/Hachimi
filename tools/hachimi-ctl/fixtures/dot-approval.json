@@ -35,7 +35,8 @@
     {
       "type": "permission",
       "toolCall": {
-        "toolCallId": "web-reader",
+        "toolCallId": "run-export",
+        "kind": "execute",
         "title": null,
         "rawInput": {
           "url": "https://user:secret@example.test/?cookie=private-tool-json-9c56"
@@ -70,6 +71,14 @@
     {
       "type": "effect",
       "name": "submit-once"
+    },
+    {
+      "type": "update",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "run-export",
+        "status": "completed"
+      }
     },
     {
       "type": "update",

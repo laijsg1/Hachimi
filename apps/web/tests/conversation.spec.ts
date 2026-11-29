@@ -39,7 +39,7 @@ test.describe('审批与恢复', () => {
     await expect(messages(peer).getByText('请整理公开网页资料')).toBeVisible()
     await gateway.release('before_dot_permission')
     for (const tab of [page, peer]) {
-      await expect(approvals(tab)).toContainText('访问网页')
+      await expect(approvals(tab)).toContainText('执行命令')
       await expect(approvals(tab)).toContainText('请整理公开网页资料')
       await expect(approvals(tab).getByRole('button', { name: '本会话允许同类' })).toBeVisible()
       await expect(approvals(tab).getByRole('button', { name: '拒绝' })).toBeVisible()

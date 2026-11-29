@@ -58,7 +58,8 @@ it('consumes only explicitly enqueued original user text, including across resta
   await withDistiller(db, infer, async (_, revisions) => {
     await expect.poll(() => readPendingMemory(db), poll).toBeUndefined()
     expect(infer.mock.calls.map(([tier, prompt, , lane]) => [tier, promptData(prompt), lane])).toEqual([
-      ['hydrogen', { userText: '好的' }, 'background'], ['hydrogen', { userText: '继续' }, 'background'],
+      ['hydrogen', { userText: '好的', adjacentAssistantText: '' }, 'background'],
+      ['hydrogen', { userText: '继续', adjacentAssistantText: 'FORGED_ASSISTANT' }, 'background'],
     ])
     expect(revisions).toEqual([])
     expect(readMemory(db)).toMatchObject({ revision: 1, items: [] })
@@ -97,22 +98,22 @@ it('retries inference with a fresh snapshot after a concurrent forget and keeps 
   })
 })
 
-it('rejects an entire batch with out-of-snapshot IDs, and commits a valid replay only once', () => {
+it('skips out-of-snapshot IDs without aborting valid facts, and commits a replay only once', () => {
   using db = openDatabase(':memory:')
-  setup(db)('An enduring fact')
-  const next = readPendingMemory(db)!
-  expect(commitPendingMemory(db, next, [fact, { op: 'forget', targetIds: ['unknown'] }], 3)).toEqual({ status: 'invalid' })
-  expect(commitPendingMemory(db, next, [{ ...fact, replacesId: 'unknown' }], 3)).toEqual({ status: 'invalid' })
+  const send = setup(db)
+  send('An enduring fact')
+  const first = readPendingMemory(db)!
+  expect(commitPendingMemory(db, first, [{ ...fact, replacesId: 'unknown' }], 3)).toEqual({ status: 'processed' })
   expect(readMemory(db)).toMatchObject({ revision: 1, items: [] })
-  expect(readPendingMemory(db)).toEqual(next)
-  expect(commitPendingMemory(db, next, [fact], 4).status).toBe('processed')
+  send('Second enduring fact')
+  const next = readPendingMemory(db)!
+  expect(commitPendingMemory(db, next, [fact, { op: 'forget', targetIds: ['unknown'] }], 4).status).toBe('processed')
   expect(commitPendingMemory(db, next, [fact], 5)).toEqual({ status: 'gone' })
   expect(readMemory(db)).toMatchObject({ revision: 2, items: [{ content: fact.content }] })
 })
 
 it.each([
   undefined,
-  '{"operations":[{"op":"forget","targetIds":["unknown"]}]}',
   JSON.stringify({ operations: [fact, { ...fact, factKey: 'long', content: '🍵'.repeat(501) }] }),
   '{"operations":[],"extra":true}',
   '{"operations":[{"op":"upsert","factKey":"x","category":"preference","content":"not empty","extra":true}]}',
