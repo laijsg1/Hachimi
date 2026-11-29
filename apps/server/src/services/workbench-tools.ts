@@ -76,13 +76,13 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
     tool('list_automation', '查看主会话的提醒、例程和巡检配置及 ID。', empty, async () => ({
       reminders: sessionReminders(), routines: routines.list().map(({ recentRuns: _, ...routine }) => routine), heartbeat: await heartbeat.status(), heartbeatTasks: await heartbeat.tasks(),
     }), 'read'),
-    tool('create_reminder', '设置定时提醒。使用 Cron 表达式及 IANA 时区。', createReminderSchema.omit({ sessionId: true }),
+    tool('create_reminder', '设置定时提醒。一次性提醒（如“明天下午3点”）请传 runAt（ISO-8601 时间）或 expression="at:YYYY-MM-DDTHH:mm:ss" 配合 IANA 时区，触发后自动停用不会来年循环；重复提醒使用标准 5 段 Cron 表达式及 IANA 时区。', createReminderSchema.omit({ sessionId: true }),
       (input) => reminderResult(reminders.create({ ...input, sessionId }))),
     tool('update_reminder', '修改提醒内容、计划，或通过 enabled 暂停和恢复提醒。', id.extend({
       changes: z.strictObject(updateReminderSchema.shape).omit({ sessionId: true }).refine((input) => Object.keys(input).length > 0),
     }), ({ id, changes }) => reminderResult(reminders.update(reminder(id), changes))),
     tool('delete_reminder', '取消并删除指定提醒。', id, ({ id }) => ({ removed: reminders.delete(reminder(id)) })),
-    tool('create_routine', '创建按 Cron 和 IANA 时区执行的自动化例程。', createRoutineSchema, routines.create),
+    tool('create_routine', '创建按标准 5 段 Cron 和 IANA 时区执行的自动化例程（间隔不少于 15 分钟、每日不超过 24 次）。', createRoutineSchema, routines.create),
     tool('update_routine', '修改例程，或通过 enabled 暂停和恢复例程。', id.extend({ changes: updateRoutineSchema }),
       ({ id, changes }) => routines.update(id, changes) ?? { error: 'workbench_routine_missing' }),
     tool('delete_routine', '取消并删除指定例程。', id, ({ id }) => ({ removed: routines.delete(id) })),

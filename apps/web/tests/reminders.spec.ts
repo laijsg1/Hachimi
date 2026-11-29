@@ -20,9 +20,10 @@ test('自动化实时显示提醒变更，对话收到 WS 定时通知', async (
   await page.screenshot({ path: info.outputPath('reminders-empty.png') })
   const text = '核对今天的研究报告'
   const { session } = primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap')).json())
-  const next = new Date(Date.now() + 7000)
-  const expression = [next.getUTCSeconds(), next.getUTCMinutes(), next.getUTCHours(), '*', '*', '*'].join(' ')
-  const created = await gateway.request('reminders', { method: 'POST', body: { sessionId: session.id, message: text, expression, timeZone: 'UTC' } })
+  const next = new Date(Date.now() + 4000)
+  const created = await gateway.request('reminders', {
+    method: 'POST', body: { sessionId: session.id, message: text, runAt: next.toISOString(), timeZone: 'UTC' },
+  })
   expect(created.status).toBe(201)
   const job = cronJobSchema.parse(await created.json())
   const list = dialog.getByRole('list', { name: '自动化列表' })
@@ -46,13 +47,11 @@ test('自动化实时显示提醒变更，对话收到 WS 定时通知', async (
 
   await navigate(page, '自动化')
   const resource = 'reminders/' + job.id
-  const setEnabled = async (enabled: boolean) => {
-    expect((await gateway.request(resource, { method: 'PATCH', body: { enabled } })).ok).toBe(true)
-  }
-  await setEnabled(false)
   await expect(list.getByText('已暂停', { exact: true })).toBeVisible()
-  await setEnabled(true)
+  expect((await gateway.request(resource, { method: 'PATCH', body: { expression: '0 9 * * *', enabled: true } })).ok).toBe(true)
   await expect(list.getByText('已启用', { exact: true })).toBeVisible()
+  expect((await gateway.request(resource, { method: 'PATCH', body: { enabled: false } })).ok).toBe(true)
+  await expect(list.getByText('已暂停', { exact: true })).toBeVisible()
   expect((await gateway.request(resource, { method: 'DELETE' })).status).toBe(204)
   await expect(dialog.getByText('还没有提醒或例程。')).toBeVisible()
 })

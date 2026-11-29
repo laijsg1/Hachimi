@@ -105,7 +105,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
         return
       }
       const timedOut = timeout.aborted
-      if (typeof decision === 'object' && readRouterDecision(db, task.id)?.phase === 'pending') {
+      if ((timedOut || status !== 'completed') && typeof decision === 'object' && readRouterDecision(db, task.id)?.phase === 'pending') {
         const committed = commitRouterMutation(db, task, {
           action: decision.intent === 'stop' ? 'stop_worker' : 'steer_worker',
           callId: 'verified-control-fallback',

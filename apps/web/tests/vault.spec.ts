@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test as base } from '@playwright/test'
@@ -123,9 +122,9 @@ test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显
   await sendChat(page, task)
   const approval = page.getByRole('group', { name: '操作确认' })
   await expect(approval.getByText('查询账单', { exact: true })).toBeVisible()
-  const hash = createHash('sha256').update(JSON.stringify(invoice)).digest('hex')
-  await expect(approval).toContainText('合成 API · ' + vault.provider.url + ' · POST /invoices/r7 · 参数 SHA-256 ' + hash)
-  await expect(approval).toContainText('凭据 v1')
+  await expect(approval).toContainText('目标服务：合成 API（' + vault.provider.url + '）')
+  await expect(approval).toContainText('操作内容：查询账单（POST /invoices/r7）')
+  await expect(approval).toContainText('涉及字段：invoice')
   expect(await approval.evaluate((element) => [document.documentElement, ...element.querySelectorAll('p, div'), element]
     .filter((box) => box.scrollWidth > box.clientWidth).map((box) => box.className))).toEqual([])
   expect(vault.provider.calls).toEqual([])
