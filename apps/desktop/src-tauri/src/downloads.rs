@@ -37,14 +37,14 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
         .bytes()
         .filter(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
         .collect();
-    if clean.len() % 4 != 0 {
+    if !clean.len().is_multiple_of(4) {
         return Err("文件内容编码无效".into());
     }
     if clean.is_empty() {
         return Ok(Vec::new());
     }
     let mut output = Vec::with_capacity((clean.len() / 4) * 3);
-    for (index, chunk) in clean.chunks_exact(4).enumerate() {
+    for (index, chunk) in clean.as_chunks::<4>().0.iter().enumerate() {
         let is_last = (index + 1) * 4 == clean.len();
         let a = decode_base64_byte(chunk[0]).ok_or("文件内容编码无效")?;
         let b = decode_base64_byte(chunk[1]).ok_or("文件内容编码无效")?;

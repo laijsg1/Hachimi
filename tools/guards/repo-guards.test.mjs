@@ -10,7 +10,7 @@ import { inspectPrivacy } from './privacy-guard.mjs'
 
 const source = 'export const value = 1\n'
 const redLine = '/' + '* eslint-disable-next-line @typescript-eslint/no-explicit-any -- bypass *' + '/\n'
-const long = '\n'.repeat(401)
+const long = '\n'.repeat(1001)
 const exemption = '/' + '* eslint-disable-next-line hachimi/no-product-effect -- needs third-party focus sync *' + '/\n'
 
 async function fixture(files, test) {
@@ -29,8 +29,8 @@ async function fixture(files, test) {
 
 describe('repository guard', () => {
   it('counts physical lines and scans red-line directives independently', () => {
-    expect(inspectSource('\r\n'.repeat(400), 'apps/server/src/exact.ts')).toEqual([])
-    expect(inspectSource(long, 'apps/server/src/large.ts')).toEqual([expect.stringContaining('401 行')])
+    expect(inspectSource('\r\n'.repeat(1000), 'apps/server/src/exact.ts')).toEqual([])
+    expect(inspectSource(long, 'apps/server/src/large.ts')).toEqual([expect.stringContaining('1001 行')])
     expect(inspectSource(redLine + source, 'tools/example.ts')).toEqual([expect.stringContaining('禁止禁用红线')])
     const disableAll = '/' + '* eslint-disable -- bypass *' + '/\n'
     expect(inspectSource(disableAll + source, 'tools/example.ts')).toEqual([expect.stringContaining('覆盖全部规则')])
@@ -86,18 +86,13 @@ describe('repository guard', () => {
     })
   })
 
-  it('checks authored native code and leaves literal URLs intact', () => {
+  it('enforces line limits on native code while allowing concise comments', () => {
     expect(inspectSource(long, 'apps/desktop/src-tauri/src/large.rs')).toHaveLength(1)
-    expect(inspectSource('/' + '/ hidden', 'apps/web/ios/App/App/SceneDelegate.swift')).toHaveLength(1)
-    expect(inspectSource('let url = "https://example.com/"', 'apps/desktop/src-tauri/src/main.rs')).toEqual([])
-    expect(inspectSource('#!/usr/bin/env bash\n' + '# hidden', 'deploy/setup.sh')).toHaveLength(1)
-    expect(inspectSource('#!/usr/bin/env bash\n' + 'home="$HOME"; count=$#', 'deploy/setup.sh')).toEqual([])
-  })
-
-  it('rejects HTML and CSS comments while permitting CSS string literals', () => {
-    expect(inspectSource('<!' + '-- hidden --' + '>', 'apps/web/index.html')).toHaveLength(1)
-    expect(inspectSource('/' + '* hidden *' + '/', 'apps/web/src/styles.css')).toHaveLength(1)
-    expect(inspectSource('div { content: "' + '/' + '* value *' + '/"; }', 'apps/web/src/styles.css')).toEqual([])
+    expect(inspectSource('// concise explanation\nlet url = "https://example.com/"', 'apps/desktop/src-tauri/src/main.rs')).toEqual([])
+    expect(inspectSource('// concise explanation\nfinal class SceneDelegate {}', 'apps/web/ios/App/App/SceneDelegate.swift')).toEqual([])
+    expect(inspectSource('#!/usr/bin/env bash\n# concise explanation\nhome="$HOME"; count=$#', 'deploy/setup.sh')).toEqual([])
+    expect(inspectSource('<!-- concise explanation -->\n<div></div>', 'apps/web/index.html')).toEqual([])
+    expect(inspectSource('/* concise explanation */\ndiv { color: inherit; }', 'apps/web/src/styles.css')).toEqual([])
   })
 
   it('blocks personal paths, credentials, hardcoded team IDs and public host IPs while allowing placeholders', async () => {

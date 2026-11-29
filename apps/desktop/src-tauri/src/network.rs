@@ -84,7 +84,7 @@ fn valid_authority(authority: &str) -> bool {
             None => (authority, None),
         }
     };
-    dns_name(host.strip_suffix('.').unwrap_or(host)) && port.map_or(true, valid_port)
+    dns_name(host.strip_suffix('.').unwrap_or(host)) && port.is_none_or(valid_port)
 }
 
 fn valid_port(port: &str) -> bool {
@@ -149,7 +149,7 @@ pub fn nvm_nodes(home: &Path) -> Vec<PathBuf> {
             let version = (parts.next()?.parse::<u32>().ok()?, parts.next()?.parse::<u32>().ok()?, parts.next()?.parse::<u32>().ok()?);
             parts.next().is_none().then(|| (version, entry.path().join("bin/node")))
         }).collect();
-    versions.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    versions.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
     versions.into_iter().map(|(_, node)| node).collect()
 }
 

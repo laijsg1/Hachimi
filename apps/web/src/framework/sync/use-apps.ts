@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Connection } from '../storage.ts'
 import type { AppsApi } from './apps-api.ts'
 import { useComposioCatalog } from './use-composio-catalog.ts'
@@ -32,11 +32,11 @@ export function useApps({ serverUrl, bearerToken }: Connection, connected: boole
 
   const catalog = useComposioCatalog({ serverUrl, bearerToken }, connected && !locked && data?.managedBroker === true, catalogRevision)
 
-  function failure(error: unknown) {
+  const failure = useCallback((error: unknown) => {
     const code = error instanceof GatewayError ? error.code : undefined
     setLocked(code === 'vault_locked')
     setError(code === 'vault_locked' ? '' : code && Object.hasOwn(messages, code) ? messages[code]! : '应用请求失败，请检查输入后重试。')
-  }
+  }, [])
 
   useEffect(() => {
     if (!connected) return
@@ -59,9 +59,9 @@ export function useApps({ serverUrl, bearerToken }: Connection, connected: boole
       }
     })
     return () => { controller.abort(); lifetime.current = null; active.current = false }
-  }, [serverUrl, bearerToken, connected])
+  }, [serverUrl, bearerToken, connected, failure])
 
-  async function run<T>(action: (api: AppsApi) => Promise<T>, refresh = true): Promise<{ value: T } | undefined> {
+  const run = useCallback(async <T,>(action: (api: AppsApi) => Promise<T>, refresh = true): Promise<{ value: T } | undefined> => {
     const current = lifetime.current
     if (active.current || !current) return
     const { api, controller } = current
@@ -89,18 +89,18 @@ export function useApps({ serverUrl, bearerToken }: Connection, connected: boole
         setBusy(false)
       }
     }
-  }
+  }, [failure])
 
-  async function reload() {
+  const reload = useCallback(async () => {
     const result = await run(read, false)
     if (result) setData(result.value)
-  }
+  }, [run])
 
   useEffect(() => {
     if (!connected || busy || active.current || loadedRevision.current === revision) return
     loadedRevision.current = revision
     void reload()
-  }, [connected, busy, revision])
+  }, [connected, busy, revision, reload])
 
   function refresh() {
     setCatalogRevision((value) => value + 1)

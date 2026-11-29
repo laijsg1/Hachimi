@@ -31,8 +31,10 @@ export function extractMarkdownAlert(children: ReactNode): { kind: AlertKind; co
   const kind = match[1].toLowerCase() as AlertKind
   const tail = match[2] ?? ''
   const remaining = parts.slice(1)
-  if (!tail && remaining[0] && isValidElement(remaining[0]) && remaining[0].type === 'br') remaining.shift()
-  const lead = tail ? [tail, ...remaining] : remaining
+  const rest = !tail && remaining[0] && isValidElement(remaining[0]) && remaining[0].type === 'br'
+    ? remaining.slice(1)
+    : remaining
+  const lead = tail ? [tail, ...rest] : rest
   const hasLead = lead.some((node) => !isBlankText(node))
   const before = nodes.slice(0, firstIndex)
   const after = nodes.slice(firstIndex + 1)

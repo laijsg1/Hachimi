@@ -1,6 +1,6 @@
 import { resolve, relative, sep } from 'node:path'
 import {
-  acpSdk, childProcess, classifyDirective, exemptionHint, noCommentMessage, productTransport,
+  acpSdk, childProcess, classifyDirective, exemptionHint, productTransport,
   spawnMessage, sqlite, sqliteMessage, transportMessage, webBoundaryMessage,
 } from './policy.mjs'
 
@@ -25,15 +25,13 @@ function advisoryRule(message, visitors) {
   return rule(message + exemptionHint, visitors)
 }
 
-function commentPolicy(context, redlinesOnly) {
+function redlineDirectives(context) {
   return {
     Program() {
       for (const comment of context.sourceCode.getAllComments()) {
         if (comment.type === 'Shebang') continue
         const directive = classifyDirective(comment.value)
-        const message = redlinesOnly ? directive.error : !directive.allowed && !directive.error
-          ? directive.reasonRequired ? '例外指令必须包含明确理由。' : noCommentMessage
-          : undefined
+        const message = directive.error ?? (directive.reasonRequired && !directive.allowed ? '例外指令必须包含明确理由。' : undefined)
         if (message) context.report({ loc: comment.loc, message })
       }
     },
@@ -87,9 +85,18 @@ function isGlobalObject(node, names) {
 function browserPropertyVisitors(context, report, globalNames, properties) {
   return {
     'Program:exit'(node) {
-      for (const reference of context.sourceCode.getScope(node).through) {
+      let scope = context.sourceCode.getScope(node)
+      while (scope.upper) scope = scope.upper
+      for (const reference of scope.through) {
         if (reference.isValueReference !== false && globalNames.has(reference.identifier.name)) {
           report(reference.identifier)
+        }
+      }
+      for (const variable of scope.variables) {
+        if (variable.defs.length === 0 && globalNames.has(variable.name)) {
+          for (const reference of variable.references) {
+            if (reference.isValueReference !== false) report(reference.identifier)
+          }
         }
       }
     },
@@ -166,13 +173,9 @@ const noFixedWait = advisoryRule('禁止用固定等待获取异步结果。请�
 
 export default {
   rules: {
-    'no-comments': {
-      meta: { type: 'problem', schema: [] },
-      create: (context) => commentPolicy(context, false),
-    },
     'no-redline-directives': {
       meta: { type: 'problem', schema: [] },
-      create: (context) => commentPolicy(context, true),
+      create: (context) => redlineDirectives(context),
     },
     'no-product-effect': productEffects(),
     'no-web-platform': webPlatform,

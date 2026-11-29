@@ -1,4 +1,5 @@
 import eslintComments from '@eslint-community/eslint-plugin-eslint-comments'
+import reactHooks from 'eslint-plugin-react-hooks'
 import tseslint from 'typescript-eslint'
 import hachimi from './tools/guards/eslint-plugin.mjs'
 import { launcher, rootIgnores, sourceFiles, sqliteDirectories, testLauncher } from './tools/guards/policy.mjs'
@@ -22,8 +23,9 @@ export default [
       '@eslint-community/eslint-comments': eslintComments,
     },
     rules: {
+      'eqeqeq': ['error', 'always', { null: 'ignore' }],
       'no-debugger': 'error',
-      'hachimi/no-comments': 'error',
+      'no-unreachable': 'error',
       'hachimi/no-redline-directives': 'error',
       '@eslint-community/eslint-comments/require-description': ['error', {
         ignore: ['eslint-enable', 'eslint-env', 'exported', 'global', 'globals'],
@@ -40,6 +42,39 @@ export default [
         'ts-expect-error': 'allow-with-description',
         minimumDescriptionLength: 1,
       }],
+    },
+  },
+  {
+    files: ['apps/*/src/**/*.{ts,tsx}', 'packages/*/src/**/*.ts'],
+    languageOptions: {
+      parserOptions: {
+        projectService: {
+          allowDefaultProject: [
+            'apps/web/src/product/probe.tsx',
+            'apps/web/src/framework/probe.ts',
+            'apps/web/src/probe.ts',
+            'apps/server/src/acp/probe.ts',
+            'apps/server/src/http/probe.ts',
+            'apps/server/src/db/probe.ts',
+            'apps/composio-broker/src/probe.ts',
+            'apps/composio-broker/src/db/probe.ts',
+            'packages/protocol/src/probe.ts',
+          ],
+          maximumDefaultProjectFileMatchCount_THIS_WILL_SLOW_DOWN_LINTING: 12,
+        },
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      '@typescript-eslint/no-floating-promises': ['error', { ignoreVoid: true, ignoreIIFE: true }],
+    },
+  },
+  {
+    files: [web + '/src/**/*.{ts,tsx,js,jsx}'],
+    plugins: { 'react-hooks': reactHooks },
+    rules: {
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'error',
     },
   },
   { files: [sourceFiles], ignores: [launcher, testLauncher], rules: { 'hachimi/no-spawn': 'error' } },

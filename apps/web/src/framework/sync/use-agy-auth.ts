@@ -120,6 +120,15 @@ export function createAgyAuthState(connection: ScopedConnection, onAuthChange: (
       else void refresh()
       return stop
     },
+    reset() {
+      clearTimeout(timer)
+      session?.abort()
+      session = undefined
+      account = undefined
+      phase = undefined
+      reading = undefined
+      update(initial)
+    },
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
@@ -138,9 +147,15 @@ export function useAgyAuth({ serverUrl, bearerToken, signal, onUnauthorized }: S
   useEffect(() => { notify.current = onAuthChange }, [onAuthChange])
   const bridge = useMemo(
     () => createAgyAuthState({ serverUrl, bearerToken, signal, onUnauthorized }, () => notify.current()),
-    [serverUrl, bearerToken, signal, onUnauthorized, connected],
+    [serverUrl, bearerToken, signal, onUnauthorized],
   )
-  useEffect(() => connected ? bridge.activate() : undefined, [bridge, connected])
+  useEffect(() => {
+    if (!connected) {
+      bridge.reset()
+      return
+    }
+    return bridge.activate()
+  }, [bridge, connected])
   return {
     ...useSyncExternalStore(bridge.subscribe, bridge.snapshot, bridge.snapshot),
     refresh: bridge.refresh, startLogin: bridge.startLogin, completeLogin: bridge.completeLogin,

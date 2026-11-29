@@ -1,5 +1,5 @@
 import { ESLint } from 'eslint'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 
 const eslint = new ESLint()
 const product = 'apps/web/src/product/probe.tsx'
@@ -13,10 +13,16 @@ const lint = async (filePath, source) => {
 }
 
 describe('ESLint trust rules', () => {
+  beforeAll(async () => {
+    await lint(product, 'export const warmup = 1')
+  }, 20_000)
+
   it.each([
-    ['packages/protocol/src/probe.ts', '/' + '/ text\nconst value = 1', 'hachimi/no-comments'],
-    [product, comment('ordinary comment') + 'export const value = 1', 'hachimi/no-comments'],
-    [product, comment('* JSDoc') + 'export const value = 1', 'hachimi/no-comments'],
+    [product, 'export const same = (a: number, b: number) => a == b', 'eqeqeq'],
+    [product, 'export function dead() { return 1; const x = 2; return x }', 'no-unreachable'],
+    [product, 'import { useState } from "react"; export function Bad({ ok }: { ok: boolean }) { if (ok) { const [v] = useState(0); return v } return 1 }', 'react-hooks/rules-of-hooks'],
+    ['apps/web/src/framework/probe.ts', 'import { useEffect } from "react"; export function useBad(id: string) { useEffect(() => { console.log(id) }, []) }', 'react-hooks/exhaustive-deps'],
+    ['apps/server/src/http/probe.ts', 'async function run() { return 1 }; export function trigger() { run() }', '@typescript-eslint/no-floating-promises'],
     [product, 'import { useEffect as run } from "react"', 'hachimi/no-product-effect'],
     [product, 'import * as React from "react"; React["useEffect"](() => {})', 'hachimi/no-product-effect'],
     [product, 'import React from "react"; const { useEffect: run } = React', 'hachimi/no-product-effect'],
@@ -40,11 +46,11 @@ describe('ESLint trust rules', () => {
     [product, 'export let value: any', '@typescript-eslint/no-explicit-any'],
     [product, '/' + '/ @ts-ignore\nexport const value = 1', 'hachimi/no-redline-directives'],
     [product, '/' + '/ @ts-nocheck\nexport const value = 1', 'hachimi/no-redline-directives'],
-    [product, '/' + '/ @ts-expect-error\nexport const value = 1', 'hachimi/no-comments'],
+    [product, '/' + '/ @ts-expect-error\nexport const value = 1', 'hachimi/no-redline-directives'],
     [product, comment('eslint-disable-next-line hachimi/no-spawn -- workaround') + 'import { spawn } from "' + child + '"', 'hachimi/no-redline-directives'],
     [product, comment('eslint-disable-next-line hachimi/no-product-transport -- workaround') + 'fetch("/somewhere")', 'hachimi/no-redline-directives'],
-    [product, comment('eslint-disable-next-line hachimi/no-product-effect') + 'import { useEffect } from "react"', 'hachimi/no-comments'],
-    [product, comment('eslint hachimi/no-comments: off') + 'export const value = 1', 'hachimi/no-redline-directives'],
+    [product, comment('eslint-disable-next-line hachimi/no-product-effect') + 'import { useEffect } from "react"', 'hachimi/no-redline-directives'],
+    [product, comment('eslint eqeqeq: off') + 'export const value = 1', 'hachimi/no-redline-directives'],
     [product, comment('eslint-disable no-debugger') + 'debugger', '@eslint-community/eslint-comments/require-description'],
     [scenario, 'await page.waitForTimeout(100)', 'hachimi/no-fixed-wait'],
     [scenario, 'import { setTimeout as sleep } from "node:timers/promises"', 'hachimi/no-fixed-wait'],
@@ -57,6 +63,9 @@ describe('ESLint trust rules', () => {
   })
 
   it.each([
+    ['packages/protocol/src/probe.ts', '// concise explanation\nexport const value = 1'],
+    [product, comment('concise block explanation') + 'export const value = 1'],
+    [product, comment('* concise JSDoc') + 'export const value = 1'],
     ['tools/fake-agy/src/probe.ts', '#!/usr/bin/env node\nconst value = "https://example.test"'],
     [product, '/' + '/ @ts-expect-error invalid argument tests the narrow overload\nconst value: number = ""'],
     [product, comment('eslint-disable no-debugger -- example exercises the diagnostic') + 'debugger'],

@@ -36,26 +36,28 @@ tools/hachimi-ctl/         # 唯一验证控制 CLI（启动隔离实例、发�
 | 除 `acp/process-launcher.ts` 与受限测试入口 `tools/hachimi-ctl/**` 外全仓 | `node:child_process` | `禁止私自 spawn 子进程，生产启动必须走 acp/process-launcher.ts 最小 env 白名单，隔离测试启动走 tools/hachimi-ctl` |
 | 除 `db/**` 外全仓 | `better-sqlite3` / `bun:sqlite` | `禁止绕过 db/ 目录直接执行 SQL` |
 
-### 2. 文件规模硬上限（Day 1 零技术债，拒绝巨型文件）
-- **自研生产源码单文件上限 ≤ 400 行**（排除自动生成物、上游 vendor 拷贝如 `framework/vendor/prompt-kit/`、锁文件与测试 fixture），由 CI 守卫脚本强制检查，避免演化出 1.5 万行 `server/index.ts`。
+### 2. 文件规模硬上限（拒绝失控巨型文件）
+- **自研生产源码单文件上限 ≤ 1000 行**（排除自动生成物、上游 vendor 拷贝如 `framework/vendor/prompt-kit/`、锁文件与测试 fixture），由 CI 守卫脚本强制检查，在保持适度内聚的同时避免演化出 1.5 万行 `server/index.ts`。
 
 ---
 
 ## 二、第二层：确定性静态检查（报错即提示词，封死逃生口）
 
-### 1. TypeScript 严格模式
+### 1. TypeScript 与 React 正确性检查
 - 全仓开启：`strict: true`、`noUncheckedIndexedAccess: true`、`noImplicitOverride: true`、`verbatimModuleSyntax: true`。
 - 禁止 `any`、`@ts-ignore`、`@ts-nocheck`（仅允许极少数写明理由的 `@ts-expect-error`）。
+- ESLint 启用基础正确性规则：`eqeqeq`、`no-unreachable`、`@typescript-eslint/no-floating-promises`（全生产源码）、`react-hooks/rules-of-hooks` 与 `react-hooks/exhaustive-deps`（`apps/web/src/**`）。
+- 原生代码静态检查：`check-desktop-rust.mjs` 运行 `cargo check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`，macOS 上同步校验 `swiftc -parse apps/web/ios/App/App/SceneDelegate.swift`。
 
 ### 2. 红线与可豁免规则
 
-`tools/guards/policy.mjs` 的 `redLines` 含九条不可禁用规则。ESLint 和仓库守卫都会拒绝源码对红线的豁免、全局覆盖式 `eslint-disable` 和源码内的 ESLint 配置覆盖。
+`tools/guards/policy.mjs` 的 `redLines` 含八条不可禁用规则。ESLint 和仓库守卫都会拒绝源码对红线的豁免、全局覆盖式 `eslint-disable` 和源码内的 ESLint 配置覆盖。
 
-- 注释与指令约束为 `hachimi/no-comments`、`hachimi/no-redline-directives`、`@eslint-community/eslint-comments/require-description`。
+- 指令约束为 `hachimi/no-redline-directives`、`@eslint-community/eslint-comments/require-description`。
 - 安全与架构边界为 `hachimi/no-spawn`、`hachimi/no-sqlite`、`hachimi/no-web-server`、`hachimi/no-product-transport`。
 - 类型约束为 `@typescript-eslint/no-explicit-any`、`@typescript-eslint/ban-ts-comment`。
 
-自研源码禁止普通行注释、块注释和 JSDoc。允许文件头 shebang、带明确理由的 `@ts-expect-error`，以及带明确理由且列出规则名的非红线 ESLint 豁免。
+自研源码允许保留少量解释「为什么」的精炼注释；仍严禁无理由的 `@ts-expect-error` / `eslint-disable`、任何 `@ts-ignore` / `@ts-nocheck` 以及对红线规则的豁免。
 
 `tools/guards/eslint-plugin.mjs` 的 `advisoryRule` 默认仍报错，提示在合理例外时用 `eslint-disable-next-line <规则名> -- 明确理由`，把豁免限定在触发位置。
 
@@ -109,9 +111,9 @@ GitHub Actions 在推送 `main` 和 PR 时使用 Ubuntu、Node 24、pnpm、stabl
 
 1. `pnpm typecheck`（全仓严格类型检查）
 2. `pnpm lint`（ESLint 业务规则 + 逃生口检查）
-3. `pnpm arch:check`（`dependency-cruiser` 依赖图边界 + 400 行文件上限守卫）
+3. `pnpm arch:check`（`dependency-cruiser` 依赖图边界 + 1000 行文件上限守卫）
 4. `pnpm test:unit`（Vitest 单测 + `fast-check` 属性/状态机测试）
-5. `pnpm build:check`（Web 构建、桌面网关打包、`cargo check` 与 `cargo test`）
+5. `pnpm build:check`（Web 构建、桌面网关打包、`cargo check`、`cargo clippy`、`cargo test` 与 macOS `swiftc -parse`）
 6. `pnpm test:scenarios`（基于 `fake-agy` 隔离实例的剧本场景与 4 宕机时点集成测试）
 7. `pnpm test:e2e`（Playwright Mac `1280×800` + iPhone `390×844` 视觉与交互回归）
 

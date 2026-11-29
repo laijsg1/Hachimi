@@ -2,7 +2,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import tseslint from 'typescript-eslint'
-import { classifyDirective, noCommentMessage } from './policy.mjs'
+import { classifyDirective, maxSourceLines } from './policy.mjs'
 import { inspectPrivacy, isPrivacyScannedFile } from './privacy-guard.mjs'
 
 const code = /\.(?:[cm]?[jt]s|[jt]sx)$/u
@@ -21,22 +21,6 @@ function countLines(source) {
   return lines.length - Number(lines.at(-1) === '')
 }
 
-function hasMarkupComment(source, filename) {
-  if (!filename.endsWith('.css')) return source.includes('<!--')
-  const tokens = /\/\*|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/gu
-  return [...source.matchAll(tokens)].some(([token]) => token === '/*')
-}
-
-function hasNativeComment(source, filename) {
-  if (filename.endsWith('.sh')) {
-    const script = source.replace(/^#![^\r\n]*/u, '')
-    const tokens = /(?:^|[ \t])#|"(?:\\[\s\S]|[^"\\])*"|'[^']*'/gmu
-    return [...script.matchAll(tokens)].some(([token]) => token.endsWith('#'))
-  }
-  const tokens = /\/\/|\/\*|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\r\n])'/gu
-  return [...source.matchAll(tokens)].some(([token]) => token === '//' || token === '/*')
-}
-
 export function inspectSource(source, filename) {
   return inspectFile(source, filename).violations
 }
@@ -44,12 +28,8 @@ export function inspectSource(source, filename) {
 function inspectFile(source, filename) {
   const violations = []
   const exemptions = []
-  if (!nonProduction.test(filename) && countLines(source) > 400) {
-    violations.push(filename + ' 有 ' + countLines(source) + ' 行，自研生产源码上限为 400 行。')
-  }
-
-  if ((markup.test(filename) && hasMarkupComment(source, filename)) || (native.test(filename) && hasNativeComment(source, filename))) {
-    violations.push(filename + ' ' + noCommentMessage)
+  if (!nonProduction.test(filename) && countLines(source) > maxSourceLines) {
+    violations.push(filename + ' 有 ' + countLines(source) + ' 行，自研生产源码上限为 ' + maxSourceLines + ' 行。')
   }
 
   if (code.test(filename) && /eslint|@ts-(?:ignore|nocheck)/u.test(source)) {

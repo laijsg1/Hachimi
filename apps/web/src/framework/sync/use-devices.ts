@@ -45,6 +45,11 @@ function createDevicesState(connection: ScopedConnection, target: PairingTarget)
       else void refresh()
       return stop
     },
+    reset() {
+      life?.abort()
+      life = undefined
+      update(initial)
+    },
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
@@ -102,9 +107,15 @@ export function useDevices(
 ) {
   const bridge = useMemo(
     () => createDevicesState({ serverUrl, bearerToken, signal, onUnauthorized }, { lanOrigin, tailscaleOrigin, remoteOrigin }),
-    [serverUrl, bearerToken, signal, onUnauthorized, lanOrigin, tailscaleOrigin, remoteOrigin, connected],
+    [serverUrl, bearerToken, signal, onUnauthorized, lanOrigin, tailscaleOrigin, remoteOrigin],
   )
-  useEffect(() => connected ? bridge.activate() : undefined, [bridge, connected])
+  useEffect(() => {
+    if (!connected) {
+      bridge.reset()
+      return
+    }
+    return bridge.activate()
+  }, [bridge, connected])
   return {
     ...useSyncExternalStore(bridge.subscribe, bridge.snapshot, bridge.snapshot),
     refresh: bridge.refresh, revoke: bridge.revoke, createPairing: bridge.createPairing,

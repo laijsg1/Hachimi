@@ -15,7 +15,7 @@ export const sqlite = '^(?:better-sqlite3(?:/|$)|(?:node|bun):sqlite$)'
 export const acpSdk = '^@agentclientprotocol/sdk(?:/|$)'
 export const productTransport = '^(?:@(?:capacitor(?:-community)?|tauri-apps|novnc)/|(?:ws|isomorphic-ws|undici|axios|socket\\.io-client|eventsource|@microsoft/fetch-event-source|https?|https?2|net|tls|dgram)(?:/|$)|node:(?:https?|http2|net|tls|dgram)$)'
 
-export const noCommentMessage = '本仓库禁止代码注释。请通过清晰命名、小函数、类型签名或测试表达意图，历史与决策交给 Git 与 docs/。'
+export const maxSourceLines = 1000
 export const spawnMessage = '禁止私自 spawn 子进程。生产启动走 acp/process-launcher.ts 最小 env 白名单，隔离测试启动走 tools/hachimi-ctl。'
 export const sqliteMessage = '禁止绕过 db/ 目录直接执行 SQL。'
 export const webBoundaryMessage = '前端禁止引用服务端或原始 ACP SDK。请通过 packages/protocol 传输折叠后的事件。'
@@ -23,7 +23,7 @@ export const transportMessage = '业务组件禁止直连 WebSocket/Capacitor/Ta
 export const exemptionHint = ' 若确属合理例外，请用带明确理由的 eslint-disable-next-line 豁免，不要编写绕弯代码。'
 
 const redLines = new Set([
-  'hachimi/no-comments', 'hachimi/no-redline-directives', 'hachimi/no-spawn',
+  'hachimi/no-redline-directives', 'hachimi/no-spawn',
   'hachimi/no-sqlite', 'hachimi/no-web-server', 'hachimi/no-product-transport',
   '@typescript-eslint/no-explicit-any', '@typescript-eslint/ban-ts-comment',
   '@eslint-community/eslint-comments/require-description',
