@@ -13,6 +13,7 @@ import { ThreadMessage } from './ThreadMessage.tsx'
 export type WelcomeNoticeProps = {
   authRevoked: boolean
   unpaired: boolean
+  localError?: { message: string; retry: () => void; openSettings: () => void }
   install?: { pending: boolean; progress: string; error: string | null; start: () => void }
   agyLoginNeeded: boolean
   agyUnavailable: boolean
@@ -29,13 +30,19 @@ function WelcomeHero() {
   )
 }
 
-function WelcomeAuthCard({ authRevoked, unpaired, agyLoginNeeded, agyUnavailable, install, onLogin, onPair }: WelcomeNoticeProps) {
-  if (!authRevoked && !unpaired && !agyLoginNeeded && !agyUnavailable && !install) return null
+function WelcomeAuthCard({ authRevoked, unpaired, localError, agyLoginNeeded, agyUnavailable, install, onLogin, onPair }: WelcomeNoticeProps) {
+  if (!authRevoked && !unpaired && !localError && !agyLoginNeeded && !agyUnavailable && !install) return null
   return (
     <div className="welcome-auth-card settings-group">
       {authRevoked ? <>
         <p className="text-muted-foreground">设备授权已失效，请重新配对</p>
         <Button type="button" className="rounded-full" onClick={onPair}>重新配对</Button>
+      </> : localError ? <>
+        <p role="alert" className="text-destructive">{localError.message}</p>
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button type="button" className="rounded-full" onClick={localError.retry}>重试启动</Button>
+          <Button type="button" variant="secondary" className="rounded-full" onClick={localError.openSettings}>打开设置</Button>
+        </div>
       </> : unpaired ? <Button type="button" className="rounded-full" onClick={onPair}>立即配对</Button>
         : install ? <>
           <Button type="button" className="rounded-full" disabled={install.pending} onClick={install.start}>自动安装 agy</Button>

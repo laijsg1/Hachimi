@@ -25,6 +25,17 @@
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent), var(--shadow-raised);
 }
 
+.composer-line[data-disabled="true"] {
+  opacity: 0.72;
+  background: var(--secondary);
+  cursor: not-allowed;
+}
+
+.composer-input textarea:disabled {
+  cursor: not-allowed;
+  color: var(--muted-foreground);
+}
+
 .composer-input {
   position: relative;
   flex: 1 1 0;

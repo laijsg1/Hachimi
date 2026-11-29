@@ -6,6 +6,7 @@ import { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import type { useConversation } from '../framework/sync/use-conversation.ts'
 import { useVoice } from '../framework/voice/use-voice.ts'
+import { Button } from '../framework/vendor/ui/button.tsx'
 import { ActiveTasks, taskTitle } from './ActiveTasks.tsx'
 import { DotThread, DotWelcome } from './DotThread.tsx'
 import type { WelcomeNoticeProps } from './DotThread.tsx'
@@ -71,12 +72,28 @@ export function SessionConversation({ gateway, state, visible, entry, notices }:
   }
 
   if (!visible) return null
+  const showThread = Boolean(messages.length || permissions.length)
   return <div className="session-conversation">
+    {!entry && notices.localError && showThread && (
+      <div role="alert" className="dot-column mt-3 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-destructive/30 bg-card px-3.5 py-2.5 text-sm">
+        <span className="text-destructive">{notices.localError.message}</span>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" className="rounded-full" onClick={notices.localError.retry}>重试启动</Button>
+          <Button type="button" size="sm" variant="secondary" className="rounded-full" onClick={notices.localError.openSettings}>打开设置</Button>
+        </div>
+      </div>
+    )}
+    {(Boolean(entry) || showThread) && notices.agyLoginNeeded && !welcomeReturn.active && (
+      <div role="status" className="dot-column mt-3 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-card px-3.5 py-2.5 text-sm">
+        <span className="text-muted-foreground">Antigravity 尚未登录，登录后即可发送任务。</span>
+        <Button type="button" size="sm" className="rounded-full" onClick={notices.onLogin}>登录 Antigravity</Button>
+      </div>
+    )}
     {entry && <TaskSourceCard key={entry.key} sessionId={entry.sessionId} source={entry.source} connection={gateway.connection} />}
     {activeTasks.length > 0 &&
       <ActiveTasks sessionId={entry?.sessionId} tasks={activeTasks} total={activeTasksTotal} connected={connected} dots={dots} titles={titles}
         messages={messageIndex} onAction={taskAction} />}
-    {messages.length || permissions.length ? (
+    {showThread ? (
       <DotThread sessionId={entry?.sessionId} position={position} pushTarget={pushTarget} onFork={!entry && connected ? conversationActions.fork : undefined} messages={messages} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
         viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking} onReply={chooseReply}
         welcomeReturn={welcomeReturn.active} onNearBottomChange={welcomeReturn.setNearBottom} onRevealHistory={welcomeReturn.dismiss}
@@ -95,17 +112,19 @@ export function SessionConversation({ gateway, state, visible, entry, notices }:
       {state.unavailable ? '子会话已失效' : entry.sessionId && !state.session ? '正在同步子会话…' : ''}
     </div> : <DotWelcome {...notices} />}
     <footer className="dot-footer dot-column">
-      {!entry && connected && <button type="button" className="task-launcher" aria-keyshortcuts="Meta+N"
+      {!entry && connected && <button type="button" className="task-launcher"
+        aria-keyshortcuts={gateway.isDesktop ? 'Meta+N' : 'Meta+Shift+K Control+Shift+K'}
         onClick={conversationActions.newThread}>+ 新任务</button>}
       {entry && !entry.sessionId && <TaskDirectory directories={gateway.recentDirectories} value={entry.cwd ?? ''}
+        localMode={gateway.isDesktop && gateway.runtimeMode === 'local'}
         disabled={!connected || state.submitting} onChange={(cwd) => conversationActions.setDirectory(entry.key, cwd)} />}
       {entry?.fromMessageId && !draft.trim() && attachments.slots.length === 0 && <button type="button" className="task-launcher"
         disabled={!connected || state.submitting} onClick={() => void send('')}>基于来源开始</button>}
-      {error && !notices.authRevoked && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
+      {error && !notices.authRevoked && !notices.localError && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
       <WorkbenchComposer focusOnOpen={entry && !entry.sessionId ? gateway.threadRoute : undefined} draft={draft} setDraft={setDraft} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
         replyTo={replyTo} onClearReply={() => setReplyDraft(undefined)}
         voice={voice} voiceEnabled={Boolean(capabilities?.voiceBrowserHint)} config={gateway.config}
-        disabled={!connected || state.submitting} onSend={(text) => void send(text)} />
+        disabled={!connected || state.submitting} disconnected={!connected} onSend={(text) => void send(text)} />
     </footer>
   </div>
 }

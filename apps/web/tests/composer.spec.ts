@@ -30,7 +30,14 @@ test('输入框保护中文 IME 并支持 Enter 与点击发送', async ({ page,
   await composer.press('Shift+Enter')
   await expect(composer).toHaveValue('整理网页资料\n')
   await expect.poll(() => composer.evaluate((element) => element.clientHeight)).toBeGreaterThan(singleLine)
-  await composer.press('Enter')
+  if (info.project.use.isMobile) {
+    await composer.press('Enter')
+    await expect(composer).toHaveValue('整理网页资料\n\n')
+    await expect(messages.getByRole('listitem')).toHaveCount(0)
+    await send.click()
+  } else {
+    await composer.press('Enter')
+  }
   await expect(messages.getByText('整理网页资料', { exact: true })).toBeVisible()
   await expect(composer).toHaveValue('')
   await expect.poll(() => composer.evaluate((element) => element.clientHeight)).toBe(singleLine)

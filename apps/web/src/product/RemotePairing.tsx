@@ -83,6 +83,42 @@ function PairingCodeForm({ mobile, deviceName, setDeviceName, pair, pending }: {
   )
 }
 
+export function PairedRemoteCard({ label, serverUrl, status, pending, onUnpair }: {
+  label: string
+  serverUrl: string
+  status: View['status']
+  pending: boolean
+  onUnpair: () => void
+}) {
+  const [confirmUnpair, setConfirmUnpair] = useState(false)
+  return (
+    <div className="settings-group">
+      <div className="settings-row">
+        <div className="grid min-w-0 gap-1">
+          <span className="break-all">{label}</span>
+          <span className="break-all text-xs text-muted-foreground">{serverUrl}</span>
+          <ConnectionStatus status={status} />
+        </div>
+        {confirmUnpair ? (
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="destructive" className="rounded-full" disabled={pending}
+              onClick={() => {
+                setConfirmUnpair(false)
+                onUnpair()
+              }}>确认取消配对</Button>
+            <Button type="button" variant="ghost" className="rounded-full" disabled={pending}
+              onClick={() => setConfirmUnpair(false)}>取消</Button>
+          </div>
+        ) : (
+          <Button type="button" variant="secondary" className="rounded-full" disabled={pending}
+            onClick={() => setConfirmUnpair(true)}>取消配对</Button>
+        )}
+      </div>
+      <p className="settings-row text-muted-foreground">此设备已长期配对，直到你取消配对或设备授权被撤销。</p>
+    </div>
+  )
+}
+
 export function RemotePairing({ view }: { view: View }) {
   const { authRevoked, remoteProfile, status, isDesktop } = view
   const { mobile, provisionAvailable } = usePairingOptions(isDesktop, !remoteProfile || authRevoked)
@@ -113,18 +149,8 @@ export function RemotePairing({ view }: { view: View }) {
     <section aria-labelledby="settings-remote-pairing">
       <h3 id="settings-remote-pairing" className="settings-group-label">远程配对</h3>
       {remoteProfile && !authRevoked ? (
-        <div className="settings-group">
-          <div className="settings-row">
-            <div className="grid min-w-0 gap-1">
-              <span className="break-all">{remoteProfile.label}</span>
-              <span className="break-all text-xs text-muted-foreground">{remoteProfile.serverUrl}</span>
-              <ConnectionStatus status={status} />
-            </div>
-            <Button type="button" variant="secondary" className="rounded-full" disabled={pending}
-              onClick={() => void changePairing(conversationActions.unpairRemote)}>取消配对</Button>
-          </div>
-          <p className="settings-row text-muted-foreground">此设备已长期配对，直到你取消配对或设备授权被撤销。</p>
-        </div>
+        <PairedRemoteCard label={remoteProfile.label} serverUrl={remoteProfile.serverUrl} status={status} pending={pending}
+          onUnpair={() => void changePairing(conversationActions.unpairRemote)} />
       ) : (
         <>
           {authRevoked && <p role="alert" className="settings-row text-destructive">设备授权已失效，请重新配对</p>}
