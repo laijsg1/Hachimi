@@ -346,12 +346,13 @@ async function main() {
   }
 
   const startedAt = Date.now()
-  const gatewayUrl = (process.env.HACHIMI_VPS_URL ?? 'http://127.0.0.1:18789').replace(/\/+$/u, '')
+  const gwPort = await readEnvValue('/etc/hachimi/gateway/gateway.env', 'HACHIMI_PORT')
+  const gatewayUrl = (process.env.HACHIMI_VPS_URL ?? ('http://127.0.0.1:' + (gwPort || '8787'))).replace(/\/+$/u, '')
   const token = process.env.HACHIMI_VPS_TOKEN ?? await readEnvValue('/etc/hachimi/gateway/gateway.env', 'HACHIMI_AUTH_TOKEN')
   assertCondition(token, 'missing_gateway_bearer_token')
 
-  const healthRes = await fetch(gatewayUrl + '/healthz')
-  assertCondition(healthRes.ok, 'healthz_failed_' + healthRes.status)
+  const healthRes = await fetch(gatewayUrl + '/health')
+  assertCondition(healthRes.ok, 'health_failed_' + healthRes.status)
   const capRes = await fetch(gatewayUrl + '/api/v2/capabilities', { headers: { authorization: 'Bearer ' + token } })
   assertCondition(capRes.ok, 'capabilities_failed_' + capRes.status)
   const capabilities = v2CapabilitiesSchema.parse(await capRes.json())
@@ -363,11 +364,11 @@ async function main() {
   for (const svc of services) assertCondition(svc.active, 'systemd_unit_inactive_' + svc.unit + ':' + svc.state)
 
   const sockets = await checkSockets([
-    '/run/hachimi-agent/worker.sock',
-    '/run/hachimi-agent/workbench.sock',
-    '/run/hachimi-agent/auth.sock',
-    '/run/hachimi-agent/project.sock',
-    '/run/hachimi-router/router.sock',
+    '/run/hachimi-acp/worker.sock',
+    '/run/hachimi-acp/workbench.sock',
+    '/run/hachimi-acp/auth.sock',
+    '/run/hachimi-acp/project.sock',
+    '/run/hachimi-acp/router.sock',
   ])
   for (const [path, ok] of Object.entries(sockets)) assertCondition(ok, 'missing_socket_' + path)
 
