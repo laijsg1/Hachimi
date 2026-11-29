@@ -11,17 +11,24 @@ function canonicalIfPresent(path: string) {
   try { return realpathSync(path) } catch { return resolve(path) }
 }
 
-export function projectRoots(workspace: string, configured?: string) {
+export function projectPathAliases(path: string) {
+  if (process.platform !== 'darwin') return [path]
+  const dataVolume = '/System/Volumes/Data'
+  const primary = path.startsWith(dataVolume + '/') ? path.slice(dataVolume.length) : path
+  return [primary, dataVolume + primary]
+}
+
+export function projectRoots(workspace: string, configured?: string, allowFilesystemRoot = false) {
   return [...new Set((configured === undefined ? [workspace] : configured.split(delimiter).filter(Boolean)).map((root) => {
     if (!isAbsolute(root)) throw new Error('project_root_must_be_absolute')
     const path = realpathSync(projectDirectorySchema.parse(root))
-    if (dirname(path) === path || !statSync(path).isDirectory()) throw new Error('invalid_project_root')
+    if ((!allowFilesystemRoot && dirname(path) === path) || !statSync(path).isDirectory()) throw new Error('invalid_project_root')
     return path
   }))]
 }
 
 export function projectDirectories(roots: readonly string[], protectedPaths: readonly string[]) {
-  const protectedReal = protectedPaths.map(canonicalIfPresent)
+  const protectedReal = [...new Set(protectedPaths.flatMap((path) => projectPathAliases(canonicalIfPresent(path))))]
   const allowed = (path: string) => roots.some((root) => containsPath(root, path))
     && !protectedReal.some((root) => containsPath(root, path))
     && !path.split(sep).some((segment) => segment === 'vault.enc')
@@ -59,7 +66,9 @@ export function projectDirectories(roots: readonly string[], protectedPaths: rea
           : /^[a-f0-9]{40,64}$/u.test(head) ? head.slice(0, 12) : null
         return { cwd: current, branchLabel }
       }
-      current = dirname(current)
+      const parent = dirname(current)
+      if (parent === current) break
+      current = parent
     }
   }
 

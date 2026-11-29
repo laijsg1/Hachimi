@@ -132,7 +132,7 @@ HACHIMI_WORKBENCH_WORKER_VERIFIED=true
 HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED=true
 HACHIMI_WORKBENCH_MULTISLOT_VERIFIED=true
 HACHIMI_MAX_WORKER_SLOTS=2
-HACHIMI_ROUTER_VERIFIED=false
+HACHIMI_ROUTER_VERIFIED=true
 HACHIMI_HEARTBEAT_ENABLED=false
 ENV
                 if [[ -n "$domain" && -z "$tailscale_mode" ]]; then
@@ -146,9 +146,24 @@ ENV
         backfill_gateway_setting "$gateway_env" HACHIMI_MAX_WORKER_SLOTS 2
     fi
     backfill_gateway_setting "$gateway_env" HACHIMI_AUTH_EXECUTOR_SOCKET /run/hachimi-acp/auth.sock
-    backfill_gateway_setting "$gateway_env" HACHIMI_ROUTER_VERIFIED false
+    if grep -Fxq HACHIMI_ROUTER_VERIFIED=false "$gateway_env" \
+        && ! grep -Eq '^[[:space:]]*HACHIMI_ROUTER_(MODEL_COORDINATION|VERIFIED_FINGERPRINT)[[:space:]]*=' "$gateway_env" \
+        && ! grep -Eq '^[[:space:]]*HACHIMI_PROJECT_EXECUTION_VERIFIED[[:space:]]*=' "$gateway_env" \
+        && grep -Fxq HACHIMI_ROUTER_ACP_SOCKET=/run/hachimi-acp/router.sock "$gateway_env"; then
+        local migrated
+        migrated=$(mktemp "$gateway_env.XXXXXX")
+        sed 's/^HACHIMI_ROUTER_VERIFIED=false$/HACHIMI_ROUTER_VERIFIED=true/' "$gateway_env" > "$migrated"
+        mv -f -- "$migrated" "$gateway_env"
+        printf '%s\n' '已迁移旧版默认 Router 配置。可设置 HACHIMI_ROUTER_MODEL_COORDINATION=false 关闭。'
+    fi
+    backfill_gateway_setting "$gateway_env" HACHIMI_ROUTER_VERIFIED true
+    backfill_gateway_setting "$gateway_env" HACHIMI_PROJECT_EXECUTION_VERIFIED true
+    backfill_gateway_setting "$gateway_env" HACHIMI_PROJECT_EXECUTOR_SOCKET /run/hachimi-acp/project.sock
     backfill_gateway_setting "$gateway_env" HACHIMI_ROUTER_ACP_SOCKET /run/hachimi-acp/router.sock
     backfill_gateway_setting "$gateway_env" HACHIMI_OPS_PORT 18789
+    if [[ -n "$domain" && -z "$tailscale_mode" ]]; then
+        backfill_gateway_setting "$gateway_env" HACHIMI_OAUTH_REDIRECT_URI "https://$domain/mcp-oauth/callback"
+    fi
     if [[ -n "$domain" ]]; then
         backfill_gateway_setting "$gateway_env" HACHIMI_DOMAIN "$domain"
     fi
@@ -245,7 +260,7 @@ fi
 
 umask 022
 if [[ "$source_dir" != /opt/hachimi ]]; then
-    rsync -a --chown=root:root --exclude=node_modules --exclude=dist --exclude=target --exclude=ios/App/App/public \
+    rsync -a --delete --chown=root:root --exclude=node_modules --exclude=dist --exclude=target --exclude=ios/App/App/public \
         --exclude='.env*' --exclude=xcuserdata \
         "$source_dir"/{apps,packages,tools,deploy,docs,package.json,pnpm-lock.yaml,pnpm-workspace.yaml,tsconfig.json,tsconfig.base.json} /opt/hachimi/
 fi

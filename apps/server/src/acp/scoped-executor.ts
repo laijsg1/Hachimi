@@ -6,6 +6,7 @@ import { isRecord } from './session-updates.ts'
 export type ScopedProject = { cwd: string; reportScope: string; preparedReport?: boolean; validate: (cwd: string) => { cwd: string } }
 export const defaultScopedBrokerPort = 18788
 export const scopedWorkerArgs = ['acp', '--sandbox', '--include-default-customizations=false'] as const
+export const seatbeltWorkerArgs = ['acp', '--include-default-customizations=false'] as const
 const projectMethods = new Set(['initialize', 'session/new', 'session/prompt', 'session/cancel',
   'session/set_mode', 'session/set_config_option', '$/cancel_request'])
 

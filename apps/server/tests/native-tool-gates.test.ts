@@ -1,13 +1,22 @@
-import { addAbortListener } from 'node:events'
+import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { addAbortListener, once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
+import { runIsolatedCommand } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
+import { toolHooksConfig } from '../src/acp/tool-hooks.ts'
+import { agyCliDir, routerTokenName } from '../src/acp/router-credentials.ts'
+import { macRouterProfile, routerGatePath } from '../src/acp/router-profile.ts'
 import { launchAcpProcess } from '../src/acp/process-launcher.ts'
 
 const routerTools = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'open_task_thread', 'read_task_thread']
   .map((name) => 'mcp_hachimi_coord_' + name)
 const workerTools = [
   'read_file', 'list_dir', 'grep_search', 'find_by_name', 'write_file', 'edit_file', 'run_command', 'search_web', 'read_url_content',
-  'mcp_hachimi_fetch_example', 'mcp_hachimi_2_read_data', 'mcp_hachimi_12_browser_tool',
+  'mcp_hachimi_fetch_example', 'mcp_hachimi_GMAIL_FETCH_EMAILS', 'mcp_hachimi_2_cloud-fetch-v3', 'mcp_hachimi_2_read_data', 'mcp_hachimi_12_browser_tool',
 ]
 const denied = ['list_resources', 'read_resource', 'list_directory', 'view_file', 'manage_task', 'swarm', 'define_subagent',
   'invoke_subagent', 'manage_subagents', 'send_message', 'run_workflow', 'schedule', 'ask_question']
@@ -47,15 +56,15 @@ it('allows exactly the seven canonical Router coordination tools', async () => {
     'mcp_hachimi_coord_list_workers\n']) {
     expect(await runGate('Router', payload(name))).toEqual(result('Router'))
   }
-})
+}, 15000)
 
 it('allows the nine native Workbench tools and broker namespace only', async () => {
   for (const name of workerTools) expect(await runGate('Workbench', payload(name))).toEqual(result('Workbench', true))
-  for (const name of [...routerTools, ...denied, 'mcp_hachimi_coord_future_tool', 'mcp_hachimi_coord_0bcf4a16_stop_worker', 'mcp_hachimi_Fetch', 'hachimi_fetch_example',
+  for (const name of [...routerTools, ...denied, 'mcp_hachimi_coord_future_tool', 'mcp_hachimi_coord_0bcf4a16_stop_worker', 'hachimi_fetch_example',
     'mcp_hachimi.fetch_example', 'mcp_hachimi_fetch_example\n']) {
     expect(await runGate('Workbench', payload(name))).toEqual(result('Workbench'))
   }
-})
+}, 15000)
 
 it.each([['Router', routerTools[0]!], ['Workbench', workerTools[0]!]])(
   '%s rejects invalid, ambiguous and oversized input without leaking it', async (role, name) => {
@@ -75,3 +84,67 @@ it('returns explicit denial when either gate is left waiting for stdin', async (
   const outcomes = await Promise.all(roles.map((role) => runGate(role)))
   expect(outcomes).toEqual(roles.map((role) => result(role)))
 }, 6500)
+
+it.skipIf(process.platform !== 'darwin')('mounts the native Router hook at login without rebuilding the boundary', async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'native-router-gate-')))
+  const sourceHome = join(directory, 'source-home')
+  const cli = agyCliDir(sourceHome)
+  await mkdir(cli, { recursive: true })
+  try {
+    const router = await macRouterProfile({ executable: process.execPath, dataDir: directory, sourceHome, port: 18791, proxyKey: 'fixture' })
+    try {
+      expect(router.available()).toBe(false)
+      await writeFile(join(cli, routerTokenName), 'synthetic-oauth-state', { mode: 0o600 })
+      expect(router.available()).toBe(true)
+      const launch = await router.prepare()
+      const hooks = JSON.parse(await readFile(join(launch.home!, '.gemini/config/hooks.json'), 'utf8'))
+      expect(hooks).toMatchObject({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: expect.stringContaining(routerGatePath()) }] }] } })
+      expect(launch.args).not.toContain('--sandbox')
+    } finally { await router.cleanup() }
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+it('fake-agy executes the configured hook before forwarding each MCP tool', async () => {
+  const dynamic = 'cloud-read-' + randomUUID().slice(0, 8)
+  const executed: string[] = []
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(chunk as Buffer)
+    const { id, method, params } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (method === 'notifications/initialized') return response.writeHead(204).end()
+    if (method === 'tools/call') executed.push(params.name)
+    const result = method === 'initialize' ? { protocolVersion: '2025-06-18' }
+      : method === 'tools/list' ? { tools: ['GMAIL_FETCH_EMAILS', dynamic].map((name) => ({ name })) }
+        : { content: [{ text: 'called' }] }
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, result }))
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const directory = await mkdtemp(join(tmpdir(), 'native-fake-hook-'))
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('MCP did not bind')
+    const config = join(directory, '.gemini/config')
+    await mkdir(config, { recursive: true })
+    const gate = fileURLToPath(new URL('../../../deploy/hachimi-workbench-gate.mjs', import.meta.url))
+    await writeFile(join(config, 'hooks.json'), toolHooksConfig(process.execPath, gate))
+    const fakeMcp = new URL('../../../tools/fake-agy/src/mcp.ts', import.meta.url).href
+    const result = await runIsolatedCommand(process.execPath, ['--input-type=module', '-e', `
+      import { mcpCall, mountMcp } from ${JSON.stringify(fakeMcp)}
+      const base = { type: 'http', url: process.argv[1], headers: [] }
+      const signal = AbortSignal.timeout(3500)
+      const mount = await mountMcp([{ ...base, name: 'hachimi' }, { ...base, name: 'hachimi_coord' }], 'session')
+      for (const [server, name] of [['hachimi', 'GMAIL_FETCH_EMAILS'], ['hachimi', process.argv[2]], ['hachimi_coord', process.argv[2]]]) {
+        console.log(await mount.call(mcpCall.parse({ type: 'mcp_call', server, name }), signal))
+      }
+    `, 'http://127.0.0.1:' + address.port + '/mcp', dynamic], { cwd: directory, env: { HOME: directory } })
+    expect(result.exitCode, result.errors).toBe(0)
+    expect(result.output.split('\n')).toEqual(['called', 'called', 'tool_hook_denied'])
+    expect(executed).toEqual(['GMAIL_FETCH_EMAILS', dynamic])
+  } finally {
+    const closed = once(server, 'close')
+    server.close()
+    server.closeAllConnections()
+    await closed
+    await rm(directory, { recursive: true, force: true })
+  }
+})

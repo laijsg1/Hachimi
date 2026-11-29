@@ -1,5 +1,6 @@
 use crate::local_gateway::{private_dir, LocalGatewayInfo, LocalGatewayState};
 use crate::network::executable;
+use crate::system_proxy;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -39,13 +40,17 @@ fn install(home: &Path, progress: &Channel<String>) -> Result<(), String> {
     let home_tools = app_tools(home);
     let bin = home_tools.join("bin");
     private_dir(&bin).map_err(|_| "无法创建 agy 安装目录")?;
+    let proxy = system_proxy::detect();
     let mut installer = Command::new("/bin/bash");
+    system_proxy::apply(&mut installer, &proxy);
     if let Some(command) = env::var_os("HACHIMI_AGY_INSTALL_CMD") {
         installer.args(["-c"]).arg(command);
     } else {
         let _ = progress.send("正在下载 Antigravity CLI 安装程序".into());
         let script = home_tools.join("agy-install.sh");
-        let downloaded = Command::new("/usr/bin/curl")
+        let mut curl = Command::new("/usr/bin/curl");
+        system_proxy::apply(&mut curl, &proxy);
+        let downloaded = curl
             .args(["-fsSL", "--proto", "=https", "--max-time", "60", "-o"])
             .arg(&script).arg("https://antigravity.google/cli/install.sh").status();
         if !downloaded.is_ok_and(|status| status.success()) {

@@ -91,15 +91,15 @@ it('reuses a single process across new sessions, re-reads thought options and ro
   }, { onNegotiated: (offer) => offers.push([offer.model, offer.thoughtLevel, 'modeId' in offer ? String(offer.modeId) : undefined]) })
 })
 
-it('falls back to the currently offered model and thought when requested preferences are absent', async () => {
+it('falls back to an offered model family when requested preferences are absent', async () => {
   await usingRouter({ steps: [] }, async (f) => {
     expect((await f.run('round')).status).toBe('completed')
-    expect(await f.wire()).not.toContain('session/set_config_option')
+    expect(await f.wire()).toContain('gemini-4-neon')
   }, { model: 'missing', thought: 'missing' })
 })
 
 it('runs Hydrogen inference with an empty manifest and retires the process on tool activity', async () => {
-  const reply = { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"intent":"none"}' } } }
+  const reply = { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '```json\n{"intent":"none"}\n```' } } }
   const offers: [string | null, string | null][] = []
   await usingRouter({ steps: [reply], variants: [{ startsWith: 'unexpected tool', steps: [
     { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: '1', name: 'mcp_hachimi_coord_list_workers' } }, reply,
@@ -114,6 +114,9 @@ it('runs Hydrogen inference with an empty manifest and retires the process on to
       cwd: f.cwd, mcpServers: [], _meta: { antigravity: { systemPrompt: { append: zeroToolPrompt } } },
     })))
     expect(offers).toEqual([['gemini-4-hydrogen', 'low'], ['gemini-4-hydrogen', 'low']])
+    for (const frame of ['config_option_update', 'available_commands_update', 'session_info_update']) {
+      expect(await f.wire()).toContain(frame)
+    }
     expect(f.budget.routerResidentBytes).toBe(0)
   }, { onNegotiated: ({ model, thoughtLevel }) => offers.push([model, thoughtLevel]) })
 })
@@ -278,15 +281,23 @@ it.each([
   })
 })
 
-it.each([{ acceptConfigOption: false }, { routerHideConfig: true }])(
-  'keeps zero-tool inference pending without a confirmed model arm (%j)', async (spec) => {
-    await usingRouter({ ...spec, steps: [] }, async (f) => {
-      const channel = new ModelTierChannel(f.router)
-      expect(await channel.infer('neon', 'no confirmed model', new AbortController().signal)).toBeUndefined()
-      expect(await f.wire()).not.toContain('session/prompt')
-      expect(f.budget.routerResidentBytes).toBe(0)
-    })
+it('keeps zero-tool inference pending when no model is reported', async () => {
+  await usingRouter({ routerHideConfig: true, steps: [] }, async (f) => {
+    const channel = new ModelTierChannel(f.router)
+    expect(await channel.infer('neon', 'no confirmed model', new AbortController().signal)).toBeUndefined()
+    expect(await f.wire()).not.toContain('session/prompt')
+    expect(f.budget.routerResidentBytes).toBe(0)
   })
+})
+
+it('completes zero-tool inference after a cold ACP start taking 2500ms', async () => {
+  await usingRouter({ startupDelayMs: 2500, steps: [
+    { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '```json\n{}\n```' } } },
+  ] }, async (f) => {
+    const channel = new ModelTierChannel(f.router)
+    expect(await channel.infer('neon', 'cold request', AbortSignal.timeout(6000))).toBe('{}')
+  })
+}, 10000)
 
 it('cancels timed-out background inference and ignores late text from its session', async () => {
   const late = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'stale' } }

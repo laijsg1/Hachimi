@@ -9,24 +9,18 @@ import { incoming, resultStderr, send, sendError } from './wire.ts'
 import { mcpCall, mountMcp, promptMcp } from './mcp.ts'
 import { authSimulation, fakeAuthenticate, fakeAuthMethods, isSignedIn, runFakeLogin, setAuthState } from './auth.ts'
 import { fakeTier, runFakeUsage } from './usage.ts'
-import { requireProfile } from './profile.ts'
+import { preToolUse, requireProfile } from './profile.ts'
 import { coordCall, intentReply, readIntentPrompt } from './router-scenario.ts'
 import { exerciseProject, exerciseThreadRead } from './thread-scenario.ts'
 import { ambientReply, readAmbientPrompt } from './ambient-scenario.ts'
 import { memoryReply, readMemoryPrompt } from './memory-scenario.ts'
+import { configOptions, modeIds, modeParams, modelParams, notifyConfig } from './acp-config.ts'
+import type { Session } from './acp-config.ts'
 import type { RpcId } from './wire.ts'
 
 const initializeParams = z.object({ protocolVersion: z.literal(1) })
 const newSessionParams = z.object({ cwd: z.string().min(1), mcpServers: z.array(z.unknown()) })
 const sessionParams = z.object({ sessionId: z.string() })
-const modeIds = ['default', 'accept-edits', 'plan'] as const
-const modeParams = sessionParams.extend({ modeId: z.enum(modeIds) })
-const modelIds = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'claude-sonnet-4-6', 'gemini-4-neon', 'gemini-4-carbon'] as const
-const thoughtLevels = ['low', 'medium', 'high'] as const
-const modelParams = z.discriminatedUnion('configId', [
-  sessionParams.extend({ configId: z.literal('model'), value: z.enum(modelIds) }),
-  sessionParams.extend({ configId: z.enum(['thinking-mode', 'effort']), value: z.enum(thoughtLevels) }),
-])
 const promptParams = sessionParams.extend({ prompt: z.array(z.unknown()) })
 const outcomeSchema = z.object({
   outcome: z.discriminatedUnion('outcome', [
@@ -66,30 +60,12 @@ if (login) {
   process.exit(await runFakeLogin())
 }
 
-const scenario = await readScenario(process.env.FAKE_AGY_SCENARIO)
-type Session = { configGate?: string; zeroTool: boolean; mode: typeof modeIds[number]; model: typeof modelIds[number]; thoughtLevel: typeof thoughtLevels[number]; cwd: string; mcp: Awaited<ReturnType<typeof mountMcp>> }
+const scenario = await readScenario(process.env.FAKE_AGY_SCENARIO, process.env.FAKE_AGY_SCENARIO_JSON)
 const sessions = new Map<string, Session>()
 const active = new Map<string, { controller: AbortController; stuckCancel: boolean }>()
 const pending = new Map<RpcId, (result: unknown) => void>()
 let initialized = false
 let nextPermission = 0
-function configOptions(session: Session) {
-  return [
-    { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: session.model,
-      options: modelIds.filter((id) => !routerAgent || !scenario.routerModelMenu || scenario.routerModelMenu.includes(id)).map((value) => ({ value, name: value,
-        ...(value === 'gemini-4-carbon' && { _meta: { 'hachimi/model-capabilities': { multimodal: false, desktop: false } } }),
-      })) },
-    ...(session.model === 'claude-sonnet-4-6' ? [] : [{
-      id: routerAgent && session.model === 'gemini-4-neon' ? 'effort' : 'thinking-mode', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: session.thoughtLevel,
-      options: thoughtLevels.filter((value) => session.model === 'gemini-4-neon' ? value !== 'high' && (!routerAgent || scenario.routerNeonMedium || value !== 'medium')
-        : !routerAgent || session.model !== 'gemini-4-hydrogen' || value !== 'medium')
-        .map((value) => ({ value, name: value })),
-    }]),
-    ...(scenario.sessionMode === 'unconfirmed' ? [] : [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: session.mode,
-      options: modeIds.map((value) => ({ value, name: value })) }]),
-  ]
-}
-
 function requestPermission(params: unknown, signal: AbortSignal) {
   signal.throwIfAborted()
   const id = 'fake-permission-' + ++nextPermission
@@ -110,6 +86,8 @@ function requestPermission(params: unknown, signal: AbortSignal) {
     send({ method: 'session/request_permission', id, params })
   })
 }
+
+const fenced = (value: object) => '```json\n' + JSON.stringify(value) + '\n```'
 
 function untrustedAttachment(text: string) {
   return /^<untrusted_data_([a-f0-9]{16}) data_only="true">([\s\S]*)<\/untrusted_data_\1>$/u.exec(text)?.[2]
@@ -132,7 +110,8 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
     const ambient = session.zeroTool ? readAmbientPrompt(rawText) : undefined
     const channel = ambient?.channel ?? memory?.channel ?? (intent ? 'intent' : session.zeroTool && rawText.startsWith('TASK_THREAD_TITLE\n') ? 'thread_title' : role)
     const text = memory?.userText ?? intent?.originUserText ?? rawText
-    const execution = scenario.variants.find((variant) => (!variant.channel || variant.channel === channel)
+    const specialized = Boolean(intent || memory || ambient || channel === 'thread_title')
+    const execution = scenario.variants.find((variant) => (variant.channel === channel || (!variant.channel && !specialized))
       && (!variant.ambientContains || ambient?.input.includes(variant.ambientContains))
       && (!variant.activeMemoryKey || (memory?.channel === 'memory_extract'
         && memory.activeItems.some(({ factKey }) => factKey === variant.activeMemoryKey)))
@@ -141,9 +120,13 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
     const dump = process.env.FAKE_AGY_DUMP
     const dumpSuffix = memory ? '.memory' : intent ? '.intent' : ''
     await dumpPrompt(dump ? dump + dumpSuffix : undefined, blocks, sessionId, session.cwd)
+    if ((channel === 'thread_title' || ambient) && execution === scenario) {
+      send({ id, result: { stopReason: 'end_turn' } })
+      return
+    }
     if ((intent || memory) && execution === scenario) {
       const reply = memory ? memoryReply(memory) : intentReply(intent)
-      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(reply) } })
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: fenced(reply) } })
       send({ id, result: { stopReason: 'end_turn' } })
       return
     }
@@ -163,10 +146,15 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
       }
       if (step.type === 'memory_reply') {
         if (!memory || blocks.length !== 1) throw new Error('Expected one memory input block')
-        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(memoryReply(memory, step)) } })
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: fenced(memoryReply(memory, step)) } })
       }
       if (step.type === 'thread_read') await exerciseThreadRead(step, text, blocks, session.mcp, sessionId + '-thread-' + ++toolCount, update, signal)
-      if (step.type === 'project_probe') await exerciseProject(step, session.cwd, blocks, update)
+      if (step.type === 'project_probe') {
+        const allow = async (name: string, args: object) => {
+          if (!await preToolUse(name, args, sessionId, session.cwd, signal)) throw new Error('Project tool denied by hook')
+        }
+        await exerciseProject(step, session.cwd, blocks, update, allow)
+      }
       if (step.type === 'router_tool') update({ sessionUpdate: 'hachimi_router_tool', name: step.name, callId: step.callId, input: step.input })
       if (step.type === 'intent_tool' || step.type === 'coord_call') {
         const match = step.type === 'intent_tool' ? /^\/(stop|steer)\s+(\S+)\s+(\d+)(?:\s+([\s\S]+))?$/u.exec(text) : undefined
@@ -177,7 +165,7 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
           sessionId + '-coord-' + ++toolCount, update, signal)
       }
       if (step.type === 'intent_reply') {
-        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(intentReply(intent, step)) } })
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: fenced(intentReply(intent, step)) } })
       }
       if (step.type === 'assert_blocks') {
         const images = blocks.filter(({ type }) => type === 'image')
@@ -191,7 +179,11 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
         }
       }
       if (step.type === 'report') {
-        await writeFile(join(session.cwd, step.name), step.content)
+        const path = join(session.cwd, step.name)
+        if (!await preToolUse('write_file', { TargetFile: path, CodeContent: step.content }, sessionId, session.cwd, signal)) {
+          throw new Error('Report tool denied by hook')
+        }
+        await writeFile(path, step.content)
         update({ sessionUpdate: 'agent_message_chunk', content: {
           type: 'text', text: '[' + step.label + '](reports/' + basename(session.cwd) + '/' + step.name + ')',
         } })
@@ -317,17 +309,18 @@ for await (const message of incoming()) {
       continue
     }
     const sessionId = 'fake-session-' + (sessions.size + 1)
-    const mcp = await mountMcp(parsed.data.mcpServers, sessionId).catch(() => undefined)
+    const mcp = await mountMcp(parsed.data.mcpServers, sessionId, parsed.data.cwd).catch(() => undefined)
     if (!mcp) {
       sendError(id, -32000, 'MCP session setup failed')
       continue
     }
     const session: Session = { zeroTool: routerAgent && parsed.data.mcpServers.length === 0, mode: scenario.sessionMode === 'unconfirmed' ? 'default' : scenario.sessionMode, model: 'gemini-4-hydrogen', thoughtLevel: routerAgent ? 'low' : 'medium', cwd: parsed.data.cwd, mcp, configGate: scenario.configGates[sessions.size] }
     sessions.set(sessionId, session)
+    notifyConfig(sessionId, session, scenario, routerAgent)
     send({ id, result: {
       sessionId,
       ...(scenario.sessionMode !== 'unconfirmed' && { modes: { currentModeId: session.mode, availableModes: modeIds.map((mode) => ({ id: mode, name: mode })) } }),
-      ...(!(routerAgent && scenario.routerHideConfig) && { configOptions: configOptions(session) }),
+      ...(!(routerAgent && scenario.routerHideConfig) && { configOptions: configOptions(session, scenario, routerAgent) }),
       _meta: { antigravity: { tier: fakeTier }, ...(parsed.data.mcpServers.length && { 'hachimi/mcp': mcp.report }) },
     } })
     continue
@@ -371,7 +364,8 @@ for await (const message of incoming()) {
           if (target.model === 'gemini-4-neon' && target.thoughtLevel === 'high') target.thoughtLevel = 'medium'
         } else target.thoughtLevel = requested.value
       }
-      send({ id, result: { configOptions: configOptions(target) } })
+      notifyConfig(requested.sessionId, target, scenario, routerAgent)
+      send({ id, result: { configOptions: configOptions(target, scenario, routerAgent) } })
     }
     const gate = session.configGate
     session.configGate = undefined

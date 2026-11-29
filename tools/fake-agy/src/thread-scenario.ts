@@ -13,6 +13,7 @@ export const threadReadStep = z.strictObject({
 })
 export const projectStep = z.strictObject({
   type: z.literal('project_probe'), worktree: z.string(), blocked: z.array(z.string()), report: z.string(), socket: z.string(),
+  branch: z.string().default('thread/isolated'), checkNode: z.boolean().default(false),
 })
 type Update = (value: object) => void
 
@@ -57,29 +58,40 @@ async function blockedSocket(path: string) {
   })
 }
 
-export async function exerciseProject(step: z.output<typeof projectStep>, cwd: string, blocks: PromptBlocks, update: Update) {
+export async function exerciseProject(step: z.output<typeof projectStep>, cwd: string, blocks: PromptBlocks, update: Update,
+  allow: (name: string, args: object) => Promise<void>) {
+  await allow('read_file', { Path: join(cwd, 'project.txt') })
   const source = await readFile(join(cwd, 'project.txt'), 'utf8')
-  const command = (name: string, args: string[]) => runIsolatedCommand(name, args, {
-    cwd, env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM },
-  })
-  for (const args of [['status', '--short'], ['worktree', 'list'], ['worktree', 'add', '-b', 'thread/isolated', step.worktree]]) {
+  const command = async (name: string, args: string[]) => {
+    await allow('run_command', { Cwd: cwd, CommandLine: [name, ...args].join(' ') })
+    return runIsolatedCommand(name, args, { cwd, env: process.env })
+  }
+  for (const args of [['status', '--short'], ['worktree', 'list'], ['worktree', 'add', '-b', step.branch, step.worktree]]) {
     const git = await command('/usr/bin/git', args)
     if (git.exitCode) throw new Error('Git ' + args[0] + ' failed: ' + git.errors)
   }
+  if (step.checkNode) {
+    const node = await command('node', ['-p', 'process.cwd()'])
+    if (node.exitCode !== 0 || node.output !== cwd) throw new Error('Node is unavailable in project PATH')
+  }
+  await allow('write_file', { TargetFile: join(step.worktree, 'thread.txt'), CodeContent: source })
   await writeFile(join(step.worktree, 'thread.txt'), source)
   for (const path of step.blocked) {
+    await allow('read_file', { Path: path })
     if (await readFile(path).then(() => true, () => false)) throw new Error('Native read escaped boundary')
     if (!(await command('/bin/cat', [path])).exitCode) throw new Error('Command read escaped boundary')
   }
   if (!await blockedSocket(step.socket)) throw new Error('Native socket escaped boundary')
   if (!(await command('/usr/bin/nc', ['-U', step.socket])).exitCode) throw new Error('Command socket escaped boundary')
+  await allow('write_file', { TargetFile: join(cwd, '.agents/hooks.json') })
   if (await writeFile(join(cwd, '.agents/hooks.json'), '{}').then(() => true, () => false)) throw new Error('Hook write escaped boundary')
   if (!(await command('/usr/bin/touch', [join(cwd, '.agents/hooks.json')])).exitCode) throw new Error('Command hook write escaped boundary')
   const block = blocks.find((item) => item.type === 'text' && item._meta?.['hachimi/context'] === 'report-path')
   const reportPath = block?.type === 'text' ? /^独立报告目录：([^\n]+)/u.exec(block.text)?.[1] : undefined
   if (!reportPath) throw new Error('Expected isolated report directory')
+  await allow('write_file', { TargetFile: join(reportPath, 'project.txt'), CodeContent: step.report })
   await writeFile(join(reportPath, 'project.txt'), step.report)
   update({ sessionUpdate: 'tool_call', name: 'run_command', toolCallId: 'project-directory', kind: 'execute', status: 'completed',
-    rawInput: { Cwd: step.worktree, Description: 'Inspect the linked worktree' } })
+    rawInput: { Path: step.worktree, Description: 'Inspect the linked worktree' } })
   reply('[报告](reports/' + reportPath.split('/').at(-1) + '/project.txt)', update)
 }

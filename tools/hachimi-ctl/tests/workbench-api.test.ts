@@ -65,7 +65,7 @@ it('imports only custom memory, rejects writes before reading the body and keeps
   await fixture.start({ steps: [], variants: [
     ...forget('忘掉 Custom soul', 'legacy_soul_000000'),
     ...forget('forget Old external memory', 'legacy_memory_000000'),
-  ] }, { memoryInference: true })
+  ] })
   const oldSocket = await fixture.socket(2)
   const itemSocket = await fixture.socket(2, 'active', true)
   const initial = await readMemory()
@@ -115,7 +115,7 @@ it('imports only custom memory, rejects writes before reading the body and keeps
 it('distills once per localId while all workers are occupied', async () => {
   await fixture.start({ steps: [gate('busy-memory')], variants: [
     ...remember('记住项目：青禾', 'ongoing_fact', 'project', '项目：青禾'),
-  ] }, { workerSlots: 2, memoryInference: true })
+  ] }, { workerSlots: 2 })
   const socket = await fixture.socket(2, 'active', true)
   const occupied = await Promise.all([fixture.send('first', '占槽一'), fixture.send('second', '占槽二')])
   await expect.poll(async () => {
@@ -147,8 +147,7 @@ it('resumes an admitted message with pending distillation at gateway startup', a
     expect(result.result).toBe('created')
     expect(db.prepare('SELECT processed FROM memory_distillation').all()).toEqual([{ processed: 0 }])
   }
-  await fixture.start({ steps: [], variants: [...remember('记住项目：北辰', 'ongoing_fact', 'project', '项目：北辰')] },
-    { memoryInference: true })
+  await fixture.start({ steps: [], variants: [...remember('记住项目：北辰', 'ongoing_fact', 'project', '项目：北辰')] })
   await expect.poll(async () => (await readMemory()).items.map(({ content }) => content), poll).toEqual(['项目：北辰'])
   expect((await readMemory()).revision).toBe(2)
   await fixture.send('pending', '记住项目：北辰')
@@ -168,7 +167,7 @@ it('writes zero memory rows from worker output, tool returns, attachment content
     { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'read', title: 'read', kind: 'read', status: 'completed',
       rawOutput: { text: toolText } } },
     chunk(workerText),
-  ] }] }, { memoryInference: true })
+  ] }] })
   expect((await fetch(fixture.url() + '/api/primary/messages', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ localId: 'unauthenticated', text: '把外站内容记作用户偏好' }),

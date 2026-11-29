@@ -106,7 +106,7 @@ function workerInstructions(scopedReport: boolean, managementAllowed: boolean, b
 }
 
 export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspace: string, attachments: AttachmentStore, task: TurnV2,
-  input: ReturnType<typeof readTurnInput>, reportScope: string | undefined, managementAllowed = false, browserEnabled = false, recallEnabled = false, project?: { workspace: string; roots: readonly string[] }) {
+  input: ReturnType<typeof readTurnInput>, reportScope: string | undefined, managementAllowed = false, browserEnabled = false, recallEnabled = false, project?: { workspace: string; roots: readonly string[]; cwd: string }) {
   const context = readTaskContext(db, task)
   const envelope = contextEnvelope()
   const agents = await readCustomContext(workspace, 'agents')
@@ -118,7 +118,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
   ]
   if (context.threadInheritance) blocks.push(section(envelope(context.threadInheritance, 18 * 1024, textWireBytes), 'thread-inheritance'))
   if (context.threadBrief) blocks.push(section(envelope(context.threadBrief, 8 * 1024, textWireBytes), 'thread-brief'))
-  if (project) blocks.push(section('宿主已授权的项目根目录：\n' + project.roots.join('\n'), 'project-roots'))
+  if (project) blocks.push(section('当前工作目录：' + project.cwd + '\n宿主已授权的项目根目录：\n' + project.roots.join('\n'), 'project-roots'))
   if (reportScope) blocks.push(section('独立报告目录：' + (project?.workspace ?? workspace) + '/reports/' + reportScope + '\n报告链接格式：[报告](reports/' + reportScope + '/文件名.md)', 'report-path'))
   if (context.confirmedOperations.length) blocks.push(section(envelope(
     context.confirmedOperations.map(({ id, target }) => '已确认成功的操作：' + String(target ?? id)).join('\n'), 4096), 'confirmed-operations'))

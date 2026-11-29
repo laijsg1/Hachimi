@@ -1,5 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
+backfill_tailscale_oauth() {
+    local file=$1 url=$2
+    if ! grep -Eq '^[[:space:]]*HACHIMI_OAUTH_REDIRECT_URI[[:space:]]*=' "$file"; then
+        printf '\nHACHIMI_OAUTH_REDIRECT_URI=%s/mcp-oauth/callback\n' "$url" >> "$file"
+        if ! systemctl restart hachimi-gw.service; then
+            printf '%s\n' '已写入 OAuth 回调，网关重启失败。请检查 hachimi-gw.service。' >&2
+            return 1
+        fi
+    fi
+}
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    return 0
+fi
+
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 mode=${1-serve}
@@ -44,6 +59,7 @@ if ! timeout 30s tailscale "$mode" --bg --https=443 "$local_url" </dev/null; the
     https_help
     exit 1
 fi
+backfill_tailscale_oauth /etc/hachimi/gateway/gateway.env "$url"
 if health=$(curl -fsS --noproxy '*' --connect-timeout 5 --max-time 15 "$url/health") && [[ "$health" == '{"status":"ok"}' ]]; then
     printf '%s\n' 'HTTPS 健康检查通过。'
 else

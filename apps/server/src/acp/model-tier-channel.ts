@@ -1,4 +1,5 @@
 import { addAbortListener } from 'node:events'
+import { modelJsonText } from './model-json.ts'
 import type { RouterAcpExecutor, RouterRound } from './router-acp-executor.ts'
 import type { ModelTier } from './router-tier-negotiation.ts'
 
@@ -60,7 +61,7 @@ export class ModelTierChannel {
       mode: 'zero_tool', tier, signal, blocks: [{ type: 'text', text: prompt }],
       text(delta) { text = (text + delta).slice(0, 65_537) },
     }, lane)
-    if (status === 'completed' && !signal.aborted && text.length <= 65_536) return text
+    if (status === 'completed' && !signal.aborted && text.length <= 65_536) return modelJsonText(text)
   }
 
   private pump() {

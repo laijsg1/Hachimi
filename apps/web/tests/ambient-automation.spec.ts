@@ -18,7 +18,6 @@ test('自动化面板管理感知开关、自动提炼公开课题并取消追�
   try {
     await withIsolatedGateway({
       scenario: 'ambient-automation',
-      memoryInference: true,
       appsProvider: { url: provider.url, callback: redirectUri, ambientClock: clock },
     }, async (gateway) => {
       const state = async () => ambientResponseSchema.parse(await (await gateway.request('ambient')).json())

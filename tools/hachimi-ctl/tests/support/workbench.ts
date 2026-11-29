@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { primaryBootstrapSchema, primaryMessageResponseSchema, primaryTasksResponseSchema, wsFrameSchema, wsFrameV2Schema, wsTicketSchema } from '@hachimi/protocol'
 import { expect } from 'vitest'
 import type { IsolatedServerOptions } from '../../src/isolated-process.ts'
-import { createIsolation, startIsolatedServer } from '../../src/isolated-process.ts'
+import { createIsolation, startGatewayProcess, startIsolatedServer } from '../../src/isolated-process.ts'
 
 type Instance = Awaited<ReturnType<typeof startIsolatedServer>>
 
@@ -31,6 +31,10 @@ export async function workbenchFixture(apnsUrl = 'http://127.0.0.1:9') {
     async start(scenario?: object, options: IsolatedServerOptions = {}) {
       if (scenario) await writeFile(scenarioPath, JSON.stringify(scenario))
       instance = await startIsolatedServer(isolation, apnsUrl, { authToken, fakeAgy: { scenarioPath, dumpPath }, ...options })
+      return instance
+    },
+    async startGateway(entry: string, env: NodeJS.ProcessEnv, onOutput?: (chunk: string) => void) {
+      instance = await startGatewayProcess(entry, isolation.workspace, { ...env, HACHIMI_AUTH_TOKEN: authToken }, [], onOutput)
       return instance
     },
     async stop(signal?: 'SIGTERM' | 'SIGKILL') {

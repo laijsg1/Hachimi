@@ -1,28 +1,34 @@
-import { Resolver } from 'node:dns/promises'
+import { lookup } from 'node:dns/promises'
 import { request } from 'node:https'
-import type { RequestOptions } from 'node:https'
-import { isIP } from 'node:net'
-import { checkServerIdentity } from 'node:tls'
+import { BlockList, isIP } from 'node:net'
 import type { TLSSocket } from 'node:tls'
 import { isPublicAddress } from './ip-policy.ts'
 
 import { OutboundError, outboundHeaders, readBody } from './outbound-response.ts'
 import type { OutboundResponse } from './outbound-response.ts'
 import type { ServerSentEvent } from './outbound-sse.ts'
+import { connectAddress, connectProxy, connectSequential, upstreamProxy } from './outbound-proxy.ts'
+import { secureOutboundSocket } from './outbound-tls.ts'
 import { sendHttp2 } from './outbound-http2.ts'
 
 export { OutboundError }
+
+const fakeIp = new BlockList()
+fakeIp.addSubnet('198.18.0.0', 15)
 
 const maximumTimeoutMs = 120_000
 const maximumResponseBytes = 8 * 1024 * 1024
 
 type OutboundOptions = {
   isolated?: boolean
+  localMode?: boolean
+  env?: NodeJS.ProcessEnv
   resolve?: (hostname: string, signal: AbortSignal) => Promise<readonly string[]>
   connectTimeoutMs?: number
   totalTimeoutMs?: number
   maxResponseBytes?: number
   maxConcurrent?: number
+  ca?: string | Buffer
   testLoopback?: { hostname: string; ca: string | Buffer }
 }
 export type OutboundRequest = {
@@ -49,22 +55,9 @@ export function outboundUrl(input: string) {
   }
 }
 
-async function resolveAddresses(hostname: string, signal: AbortSignal) {
-  const absent = (error: unknown) => {
-    if (error instanceof Error && 'code' in error && error.code === 'ENODATA') return []
-    throw new OutboundError('outbound_dns')
-  }
-  const resolver = new Resolver()
-  const abort = () => resolver.cancel()
-  signal.addEventListener('abort', abort, { once: true })
-  try {
-    signal.throwIfAborted()
-    const [ipv4, ipv6] = await Promise.all([resolver.resolve4(hostname).catch(absent), resolver.resolve6(hostname).catch(absent)])
-    return [...ipv4, ...ipv6]
-  } finally {
-    resolver.cancel()
-    signal.removeEventListener('abort', abort)
-  }
+async function resolveAddresses(hostname: string) {
+  try { return (await lookup(hostname, { all: true })).map(({ address }) => address) }
+  catch { throw new OutboundError('outbound_dns') }
 }
 
 function untilAborted<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -76,17 +69,12 @@ function untilAborted<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
-function send(url: URL, hostname: string, ip: string, ca: string | Buffer | undefined, options: OutboundRequest,
-  signal: AbortSignal, connectTimeout: number, responseLimit: number) {
+function send(url: URL, socket: TLSSocket, options: OutboundRequest, signal: AbortSignal, responseLimit: number) {
+  const headers = { ...outboundHeaders(options), connection: 'close' }
   return new Promise<OutboundResponse>((resolve, reject) => {
-    const family = isIP(ip)
-    const connection: RequestOptions & { autoSelectFamily: false } = {
-      method: options.method ?? 'GET', agent: false, signal, family, autoSelectFamily: false, ca,
-      rejectUnauthorized: true, servername: isIP(hostname) ? '' : hostname,
-      checkServerIdentity: (_name, cert) => checkServerIdentity(hostname, cert),
-      lookup(_host, _lookupOptions, callback) { callback(null, ip, family) },
-    }
-    const req = request(url, connection, (response) => {
+    const req = request(url, {
+      method: options.method ?? 'GET', signal, headers, createConnection: () => socket,
+    }, (response) => {
       const status = response.statusCode ?? 0
       if (status >= 300 && status < 400) {
         response.destroy()
@@ -100,20 +88,8 @@ function send(url: URL, hostname: string, ip: string, ca: string | Buffer | unde
         reject(error)
       })
     })
-    const timer = setTimeout(() => req.destroy(new OutboundError('outbound_timeout')), connectTimeout)
-    req.once('error', (error) => { clearTimeout(timer); reject(error) })
-    req.once('close', () => clearTimeout(timer))
-    req.once('socket', (socket: TLSSocket) => socket.once('secureConnect', () => {
-      clearTimeout(timer)
-      try {
-        signal.throwIfAborted()
-        for (const [name, value] of Object.entries(outboundHeaders(options))) req.setHeader(name, value)
-        req.end(options.body)
-      } catch (error) {
-        reject(error)
-        req.destroy()
-      }
-    }))
+    req.once('error', reject)
+    req.end(options.body)
   })
 }
 
@@ -134,7 +110,10 @@ export function createOutboundHttp(options: OutboundOptions = {}) {
     const url = outboundUrl(input)
     const hostname = url.hostname.replace(/^\[|\]$/gu, '')
     const loopback = options.testLoopback?.hostname === hostname ? options.testLoopback : undefined
-    if (options.isolated && !loopback) throw new OutboundError('outbound_destination')
+    const isolated = options.isolated || process.env.HACHIMI_ISOLATED === '1' || options.env?.HACHIMI_ISOLATED === '1'
+    const literal = isIP(hostname)
+    if ((isolated && !loopback) || (literal && !isPublicAddress(hostname) && !(loopback && hostname === '127.0.0.1'))
+      || (!literal && (!hostname.replace(/\.$/u, '').includes('.') || /(?:^|\.)(?:localhost|local|internal|localdomain)\.?$/iu.test(hostname)))) throw new OutboundError('outbound_destination')
     if (active >= concurrency) throw new OutboundError('outbound_busy')
     const requestTimeout = limit(requestOptions.totalTimeoutMs, totalTimeout, maximumTimeoutMs)
     const requestLimit = limit(requestOptions.maxResponseBytes, responseLimit, maximumResponseBytes)
@@ -143,12 +122,27 @@ export function createOutboundHttp(options: OutboundOptions = {}) {
     const signal = requestOptions.signal ? AbortSignal.any([deadline, requestOptions.signal]) : deadline
     try {
       signal.throwIfAborted()
-      const addresses = isIP(hostname) ? [hostname] : await untilAborted(resolve(hostname, signal), signal)
-      if (!addresses.length || addresses.some((ip) => !(loopback && ip === '127.0.0.1') && (options.isolated || !isPublicAddress(ip)))) {
+      const proxy = loopback ? undefined : upstreamProxy(url, isolated, options.env)
+      const addresses = proxy || literal ? [hostname] : await untilAborted(resolve(hostname, signal), signal)
+      if (!proxy && (!addresses.length || addresses.some((ip) => !(loopback && ip === '127.0.0.1')
+        && (isolated || !(isPublicAddress(ip) || (options.localMode && !literal && isIP(ip) === 4 && fakeIp.check(ip))))))) {
         throw new OutboundError('outbound_destination')
       }
-      const transport = requestOptions.http2 ? sendHttp2 : send
-      return await transport(url, hostname, addresses[0]!, loopback?.ca, requestOptions, signal, connectTimeout, requestLimit)
+      const socket = await connectSequential(addresses, signal, connectTimeout, async (ip, attempt) => {
+        try {
+          const tcp = proxy ? await connectProxy(proxy, url, attempt) : await connectAddress(ip, Number(url.port || 443), attempt)
+          return await secureOutboundSocket(tcp, hostname, loopback?.ca ?? options.ca, requestOptions.http2, attempt)
+        } catch (error) {
+          if (attempt.aborted && !signal.aborted) throw new OutboundError('outbound_timeout')
+          throw error
+        }
+      })
+      try {
+        signal.throwIfAborted()
+        return await (requestOptions.http2 ? sendHttp2 : send)(url, socket, requestOptions, signal, requestLimit)
+      } finally {
+        socket.destroy()
+      }
     } catch (error) {
       if (deadline.aborted) throw new OutboundError('outbound_timeout')
       if (error instanceof OutboundError) throw error

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { routerFingerprint, checkSeatbelt, macRouterProfile, prepareRouterCwd, readRouterAgentProfile } from '../acp/router-profile.ts'
+import { routerFingerprint, checkSeatbelt, macRouterProfile, prepareRouterCwd, readRouterAgentProfile, routerGatePath, routerHooksConfig } from '../acp/router-profile.ts'
 import { RouterAcpExecutor } from '../acp/router-acp-executor.ts'
 import type { RouterBoundary } from '../acp/router-acp-executor.ts'
 import { ModelTierChannel } from '../acp/model-tier-channel.ts'
@@ -64,7 +64,7 @@ export async function prepareRouterChannel(options: RouterPlatform, verified?: s
       boundary = await vpsRouterBoundary({ ...settings, path: vpsRouterSocket })
     }
     const fingerprint = routerFingerprint([boundary.fingerprint, options.model ?? '', options.thought ?? 'medium'])
-    if (verified !== undefined && verified !== fingerprint) throw new Error('router_signature_mismatch')
+    if (verified?.trim() && verified.trim() !== fingerprint) throw new Error('router_signature_mismatch')
     return { boundary, coord, fingerprint }
   } catch (error) {
     await coord.close()
@@ -73,7 +73,6 @@ export async function prepareRouterChannel(options: RouterPlatform, verified?: s
 }
 
 export async function verifiedGatewayRouter(options: RouterPlatform, verified: string | undefined, budget: MemoryBudget) {
-  if (!verified || !/^[a-f0-9]{64}$/u.test(verified)) return
   try {
     const { boundary, coord } = await prepareRouterChannel(options, verified)
     const reported = new Map<string, string>()
@@ -125,7 +124,10 @@ export async function fixtureGatewayRouter(directory: string, launch: LaunchOpti
   const home = join(directory, 'router-fixture-home')
   const agents = join(home, '.gemini/config/agents')
   await mkdir(agents, { recursive: true, mode: 0o700 })
-  await writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(), { mode: 0o600 })
+  await Promise.all([
+    writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(), { mode: 0o600 }),
+    writeFile(join(agents, '../hooks.json'), routerHooksConfig(process.execPath, routerGatePath()), { mode: 0o600 }),
+  ])
   const coord = await createRouterCoordServer()
   return modelRouter({
     cwd, port: coord.port, available: () => true,

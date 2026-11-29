@@ -1,15 +1,15 @@
-import { constants, realpathSync } from 'node:fs'
+import { constants, existsSync, realpathSync } from 'node:fs'
 import { waitForExecutor } from './executor-socket.ts'
 import { access, chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { delimiter, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { copyRouterToken, agyCliDir, routerTokenName } from './router-credentials.ts'
 import { launchAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
-import { containsPath, projectDirectories, projectRoots } from './project-directories.ts'
+import { containsPath, projectDirectories, projectPathAliases, projectRoots } from './project-directories.ts'
 import { canonicalRuntime, projectSeatbeltProfile } from './project-seatbelt.ts'
-import { scopedWorkerArgs } from './scoped-executor.ts'
+import { seatbeltWorkerArgs } from './scoped-executor.ts'
 import { toolHooksConfig } from './tool-hooks.ts'
 
 export type ProjectTurn = { cwd: string; reportScope: string }
@@ -30,17 +30,21 @@ export async function prepareProjectExecution(options: {
   brokerPort: number
   deniedPorts: readonly number[]
   remoteSocket?: string
+  localMode?: boolean
 }) {
   if (!options.verified || (process.platform !== 'darwin' && !options.remoteSocket)) return
   const workspace = realpathSync(options.base.cwd)
   const reports = join(workspace, 'reports')
-  const directories = projectDirectories(projectRoots(workspace, options.roots), [...options.protectedPaths, reports])
+  const localMac = options.localMode === true && process.platform === 'darwin' && !options.remoteSocket
+  const directories = projectDirectories(projectRoots(workspace, options.roots, localMac), [...options.protectedPaths, reports])
+  const defaultCwd = localMac && directories.roots.includes('/') ? realpathSync(homedir()) : directories.roots[0]!
   await mkdir(reports, { recursive: true, mode: 0o750 })
   if (realpathSync(reports) !== reports) throw new Error('invalid_project_report_root')
   if (options.remoteSocket) {
     await waitForExecutor(options.remoteSocket)
     return {
-      ...directories, workspace,
+      ...directories, workspace, defaultCwd,
+      async close() {},
       async launch(turn: ProjectTurn) {
         directories.directory(turn.cwd)
         return { options: { ...options.base, executorSocket: options.remoteSocket, projectSocketScope: turn }, async cleanup() {} }
@@ -52,41 +56,56 @@ export async function prepareProjectExecution(options: {
   const executable = realpathSync(options.base.executable)
   const hook = realpathSync(fileURLToPath(workbenchGate))
   const profileFile = realpathSync(fileURLToPath(workbenchProfile))
+  const userHome = realpathSync(homedir())
+  const toolchain = localMac ? projectToolchain(userHome) : undefined
   const runtime = canonicalRuntime([process.execPath, hook, profileFile, ...(options.runtime?.split(delimiter).filter(Boolean) ?? [])])
   const writableRuntime = canonicalRuntime(options.writableRuntime ?? [])
   const overlapsProtected = (path: string) => directories.protectedPaths.some((entry) => containsPath(path, entry) || containsPath(entry, path))
   if ([...runtime, ...writableRuntime, executable].some(overlapsProtected)) throw new Error('invalid_project_runtime')
   const tokenSource = options.credentialHome && join(agyCliDir(realpathSync(options.credentialHome)), routerTokenName)
 
+  const home = await mkdtemp(join(realpathSync(tmpdir()), 'hachimi-project-worker-'))
+  const close = () => rm(home, { recursive: true, force: true })
+  const agents = join(home, '.gemini', 'config', 'agents')
+  const cli = agyCliDir(home)
+  const gateConfig = join(home, '.gemini', 'config', 'hooks.json')
+  try {
+    await Promise.all([mkdir(agents, { recursive: true, mode: 0o700 }), mkdir(cli, { recursive: true, mode: 0o700 })])
+    await Promise.all([
+      copyFile(profileFile, join(agents, 'hachimi-workbench.md')),
+      chmod(home, 0o700),
+      writeFile(gateConfig, toolHooksConfig(realpathSync(process.execPath), hook), { flag: 'wx', mode: 0o400 }),
+      writeFile(join(cli, 'settings.json'), '{"toolPermission":"proceed-in-sandbox"}\n', { flag: 'wx', mode: 0o400 }),
+    ])
+  } catch (error) {
+    await close()
+    throw error
+  }
+
   const launch: ProjectLaunch = async ({ cwd, reportScope }) => {
     const directory = directories.directory(cwd)
     if (directory.cwd !== cwd || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(reportScope)) {
       throw new Error('invalid_project_worker_scope')
     }
-    const home = await mkdtemp(join(realpathSync(tmpdir()), 'hachimi-project-worker-'))
-    const cleanup = () => rm(home, { recursive: true, force: true })
+    const scope = await mkdtemp(join(realpathSync(tmpdir()), 'hachimi-project-policy-'))
+    const cleanup = () => rm(scope, { recursive: true, force: true })
     try {
-      const agents = join(home, '.gemini', 'config', 'agents')
-      const cli = agyCliDir(home)
-      const gateConfig = join(home, '.gemini', 'config', 'hooks.json')
-      const profile = join(home, 'worker.sb')
-      await Promise.all([mkdir(agents, { recursive: true, mode: 0o700 }), mkdir(cli, { recursive: true, mode: 0o700 })])
-      await copyFile(profileFile, join(agents, 'hachimi-workbench.md'))
-      if (tokenSource) await copyRouterToken(tokenSource, join(cli, routerTokenName), 0o400).catch((error: unknown) => {
-        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
-      })
+      if (tokenSource) {
+        try { await copyRouterToken(tokenSource, join(cli, routerTokenName), 0o400) }
+        catch (error) {
+          if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
+          await rm(join(cli, routerTokenName), { force: true })
+        }
+      }
+      const profile = join(scope, 'worker.sb')
       const policy = projectSeatbeltProfile({
-        home, executable, roots: [...directories.roots, ...writableRuntime], runtime,
-        protectedPaths: directories.protectedPaths.filter((path) => path !== reports), reports, report: join(reports, reportScope), deniedPorts: options.deniedPorts,
+        home, executable, roots: [...directories.roots, ...writableRuntime], runtime: [...runtime, ...toolchain?.runtime ?? []],
+        keychains: toolchain?.keychains, protectedPaths: directories.protectedPaths.filter((path) => !projectPathAliases(reports).includes(path)),
+        reports, report: join(reports, reportScope), deniedPorts: options.deniedPorts,
       })
-      await Promise.all([
-        chmod(home, 0o700),
-        writeFile(gateConfig, toolHooksConfig(realpathSync(process.execPath), hook), { flag: 'wx', mode: 0o400 }),
-        writeFile(join(cli, 'settings.json'), '{"toolPermission":"proceed-in-sandbox"}\n', { flag: 'wx', mode: 0o400 }),
-        writeFile(profile, policy, { flag: 'wx', mode: 0o400 }),
-      ])
-      const processOptions = { ...options.base, cwd, executable, args: scopedWorkerArgs, home, executorSocket: undefined,
-        seatbeltProfile: profile, projectWorker: true,
+      await writeFile(profile, policy, { flag: 'wx', mode: 0o400 })
+      const processOptions = { ...options.base, cwd, executable, args: seatbeltWorkerArgs, home, executorSocket: undefined,
+        seatbeltProfile: profile, projectWorker: true, projectEnvironment: toolchain?.environment,
         localScope: { brokerPort: options.brokerPort, workspace, project: { cwd, reportScope, validate: directories.directory } },
       }
       const probe = launchAcpProcess({ ...processOptions, executable: '/usr/bin/true', args: [] }, true)
@@ -103,5 +122,27 @@ export async function prepareProjectExecution(options: {
     }
   }
 
-  return { ...directories, workspace, launch }
+  return { ...directories, workspace, defaultCwd, launch, close }
+}
+
+function projectToolchain(home: string) {
+  const directories = ['/opt/homebrew/bin', '/usr/local/bin', join(home, '.cargo/bin'), join(home, '.local/bin'), join(home, 'Library/pnpm')]
+  const paths = [...new Set([...(process.env.PATH ?? '').split(delimiter).filter(isAbsolute), ...directories, '/usr/bin', '/bin', '/usr/sbin', '/sbin'])]
+  const environment = {
+    PATH: paths.join(delimiter),
+    GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL || join(home, '.gitconfig'),
+    NPM_CONFIG_USERCONFIG: process.env.NPM_CONFIG_USERCONFIG || join(home, '.npmrc'),
+    NPM_CONFIG_CACHE: process.env.NPM_CONFIG_CACHE || join(home, '.npm'),
+    CARGO_HOME: process.env.CARGO_HOME || join(home, '.cargo'),
+    RUSTUP_HOME: process.env.RUSTUP_HOME || join(home, '.rustup'),
+    PNPM_HOME: process.env.PNPM_HOME || join(home, 'Library/pnpm'),
+    GH_CONFIG_DIR: process.env.GH_CONFIG_DIR || join(home, '.config/gh'),
+    XDG_CACHE_HOME: process.env.XDG_CACHE_HOME || join(home, '.cache'),
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME || join(home, '.config'),
+  }
+  const keychainPath = join(home, 'Library/Keychains')
+  const keychains = existsSync(keychainPath) ? realpathSync(keychainPath) : keychainPath
+  const runtime = canonicalRuntime([...paths, ...Object.values(environment).slice(1), keychains,
+    join(home, 'Library/Caches'), join(home, '.config/git'), '/opt/homebrew', '/usr/local/lib'].filter((path) => isAbsolute(path) && existsSync(path)))
+  return { environment, keychains, runtime }
 }

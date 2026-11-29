@@ -1,3 +1,4 @@
+import { parseModelJson } from '../acp/model-json.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { isActiveTurn, replyPreview } from '@hachimi/protocol'
@@ -94,7 +95,7 @@ export function createTaskThreadOrchestrator(ctx: {
         const raw = await channel.infer('hydrogen', prompt, shutdown)
         if (shutdown.aborted) return
         if (!raw) continue
-        const parsed = titleResult.safeParse(JSON.parse(raw))
+        const parsed = titleResult.safeParse(parseModelJson(raw))
         if (!parsed.success) return
         const title = replyPreview(parsed.data.title)
         const label = replyPreview(parsed.data.statusLabel ?? '').slice(0, 80) || null
@@ -105,9 +106,16 @@ export function createTaskThreadOrchestrator(ctx: {
     titleJobs.set(id, job)
   }
 
-  if (ctx.channel) for (const { id, text } of pendingTaskThreadTitles(db, sessionId)) inferTitle(id, text)
+  function resumeTitles() {
+    if (ctx.channel?.available()) {
+      for (const { id, text } of pendingTaskThreadTitles(db, sessionId)) inferTitle(id, text)
+    }
+  }
+
+  resumeTitles()
 
   return {
+    resumeTitles,
     hooks: { publish, created, directory, desktopEnabled: ctx.desktopEnabled, workerEnabled: ctx.workerEnabled } satisfies TaskThreadHooks,
     list() {
       return readTransaction(db, () => ({ taskThreads: listTaskThreads(db, sessionId), recentDirectories: recentTaskDirectories(db, sessionId) }))

@@ -46,6 +46,7 @@ export async function serveGateway(gateway: Gateway, port: number) {
     await Promise.all([once(server, 'listening'), ops && once(ops, 'listening')])
     const address = server.address()
     if (!address || typeof address === 'string') throw new Error('HTTP 监听地址不可用')
+    gateway.bindPort(address.port)
     process.stdout.write(JSON.stringify({ host, port: address.port }) + '\n')
   } catch (error) {
     stop()

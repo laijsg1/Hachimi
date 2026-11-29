@@ -1,12 +1,25 @@
 import { timingSafeEqual } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
-import { createConnection } from 'node:net'
 import type { Duplex } from 'node:stream'
 import type { IncomingMessage } from 'node:http'
 import { networkInterfaces } from 'node:os'
 import { isPublicAddress } from '../security/ip-policy.ts'
+import { connectAddress, connectProxy, connectSequential, upstreamProxy } from '../security/outbound-proxy.ts'
 
-const googleHost = /^(?:[a-z0-9-]+\.)+(?:googleapis\.com|google\.com|gstatic\.com|googleusercontent\.com):443$/iu
+const googleHost = /^(?:(?:[a-z0-9-]+\.)+(?:googleapis\.com|google\.com|gstatic\.com|googleusercontent\.com)|(?:[a-z0-9-]+\.)*antigravity\.google):443$/iu
+
+async function connectUpstream(authority: string, signal: AbortSignal) {
+  if (process.env.HACHIMI_ISOLATED === '1') throw new Error('router_proxy_destination')
+  const target = new URL('https://' + authority)
+  const proxy = upstreamProxy(target)
+  if (proxy) return connectProxy(proxy, target, signal)
+  const resolved = await lookup(target.hostname, { all: true })
+  const local = new Set(Object.values(networkInterfaces()).flatMap((entries) => entries?.map(({ address }) => address) ?? []))
+  if (!resolved.length || resolved.some(({ address }) => !isPublicAddress(address) || local.has(address))) {
+    throw new Error('router_proxy_destination')
+  }
+  return connectSequential(resolved.map(({ address }) => address), signal, 5000, (address, attempt) => connectAddress(address, 443, attempt))
+}
 
 export function createRouterHttpsProxy(key: string) {
   const active = new Set<Duplex>()
@@ -19,29 +32,23 @@ export function createRouterHttpsProxy(key: string) {
         socket.destroy()
         return
       }
+      const abort = new AbortController()
       active.add(socket)
       socket.on('error', () => socket.destroy())
-      socket.once('close', () => active.delete(socket))
-      const hostname = request.url.slice(0, -4)
-      socket.setMaxListeners(20)
+      socket.once('close', () => {
+        active.delete(socket)
+        abort.abort()
+      })
       const timer = setTimeout(() => socket.destroy(), 6000).unref()
       socket.once('close', () => clearTimeout(timer))
-      void lookup(hostname, { all: true }).then((addresses) => {
-        const local = new Set(Object.values(networkInterfaces()).flatMap((entries) => entries?.map(({ address }) => address) ?? []))
-        const chosen = addresses.find(({ address }) => isPublicAddress(address) && !local.has(address))
-        if (socket.destroyed || !chosen || addresses.some(({ address }) => !isPublicAddress(address) || local.has(address))) {
-          socket.destroy()
-          return
-        }
-        const upstream = createConnection({ host: chosen.address, port: 443, family: chosen.family })
+      void connectUpstream(request.url, abort.signal).then((upstream) => {
+        if (socket.destroyed) { upstream.destroy(); return }
         upstream.on('error', () => socket.destroy())
         upstream.once('close', () => socket.destroy())
         socket.once('close', () => upstream.destroy())
-        upstream.once('connect', () => {
-          clearTimeout(timer)
-          socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
-          socket.pipe(upstream).pipe(socket)
-        })
+        clearTimeout(timer)
+        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        socket.pipe(upstream).pipe(socket)
       }).catch(() => socket.destroy())
     },
     close() {

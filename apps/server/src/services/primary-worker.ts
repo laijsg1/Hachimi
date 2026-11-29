@@ -79,7 +79,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const thread = findTaskThread(db, task.sessionId)
     const projectExecution = thread && ctx.projectExecutor && ctx.projectExecution
     if (thread?.cwd && !projectExecution) return { status: 'failed' as const, failureReason: 'project_execution_unavailable' }
-    let project = projectExecution && { cwd: thread.cwd ?? projectExecution.roots[0]!, reportScope }
+    let project = projectExecution && { cwd: thread.cwd ?? projectExecution.defaultCwd, reportScope }
     if (project && projectExecution) {
       try { project = { ...project, ...projectExecution.directory(project.cwd) } }
       catch { return { status: 'failed' as const, failureReason: 'invalid_project_directory' } }
@@ -99,7 +99,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const workbench = ctx.broker?.workbenchDefinitions(task) ?? []
     const isolatedTools = project || ctx.scopedReports || browser || workbench.length || requestedAccess.length
     const recallEnabled = Boolean(isolatedTools && ctx.broker?.recallEnabled(task))
-    const blocks = await workerPrompt(db, workspace, attachments, task, input, project || cwd === directory ? reportScope : undefined, Boolean(workbench.length), Boolean(browser), recallEnabled, projectExecution || undefined)
+    const blocks = await workerPrompt(db, workspace, attachments, task, input, project || cwd === directory ? reportScope : undefined, Boolean(workbench.length), Boolean(browser), recallEnabled, project && projectExecution ? { ...projectExecution, cwd } : undefined)
     if (!project && cwd === directory && (!ctx.scopedReports || executor !== ctx.executor)) await mkdir(directory, { recursive: true, mode: 0o750 })
     signal.throwIfAborted()
     const collapser = new EventCollapser()

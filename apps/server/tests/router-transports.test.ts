@@ -1,6 +1,7 @@
 import { once } from 'node:events'
 import { chmod, mkdtemp, rm, symlink } from 'node:fs/promises'
 import { request } from 'node:http'
+import { connect as tls } from 'node:tls'
 import { createServer } from 'node:net'
 import type { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -12,6 +13,8 @@ import { claimTask, findTask } from '../src/db/primary-tasks.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createRouterCoordServer } from '../src/services/router-coord-server.ts'
 import { socketRouterModel } from '../src/services/router-model-socket.ts'
+import { connectProxyFixture } from './support/connect-proxy.ts'
+import { serveTls, tlsFixture } from './support/tls.ts'
 import { createRouterTools } from '../src/services/router-tools.ts'
 
 function routerFixture(db: ReturnType<typeof openDatabase>) {
@@ -255,4 +258,43 @@ it.each(['oversized line', 'oversized stream', 'disconnected tool'])('bounds soc
     if (mode === 'disconnected tool') expect(tool).toHaveBeenCalledOnce()
     if (mode === 'oversized line') expect(text).not.toHaveBeenCalled()
   } finally { await socket.close() }
+})
+
+it('cascades authenticated Router CONNECT requests to the system proxy and preserves TLS', async () => {
+  const target = await serveTls((_req, res) => res.end('router tunnel'))
+  const upstream = await connectProxyFixture(target.port)
+  const key = 'fixture-router-key'
+  const coord = await createRouterCoordServer({ proxyKey: key })
+  const authorization = 'Basic ' + Buffer.from('router:' + key).toString('base64')
+  function tunnel(authority: string) {
+    return new Promise<Socket>((resolve, reject) => {
+      const incoming = request({ host: '127.0.0.1', port: coord.port, method: 'CONNECT', path: authority,
+        headers: { 'proxy-authorization': authorization }, signal: AbortSignal.timeout(2000) })
+      incoming.once('error', reject)
+      incoming.once('connect', (_res, socket: Socket) => resolve(socket))
+      incoming.end()
+    })
+  }
+  try {
+    vi.stubEnv('https_proxy', upstream.url)
+    vi.stubEnv('NO_PROXY', '')
+    vi.stubEnv('no_proxy', '')
+    for (const authority of ['antigravity.google:443', 'auth.antigravity.google:443', 'dl.google.com:443']) {
+      const socket = tls({ socket: await tunnel(authority), servername: 'mcp.test', ca: tlsFixture.cert })
+      try {
+        await once(socket, 'secureConnect')
+        expect(socket.authorized).toBe(true)
+      } finally { socket.destroy() }
+    }
+    await expect(tunnel('google.com.attacker.test:443')).rejects.toThrow()
+    await expect(tunnel('dl.google.com:80')).rejects.toThrow()
+    expect(upstream.requests).toEqual(['antigravity.google:443', 'auth.antigravity.google:443', 'dl.google.com:443']
+      .map((authority) => ({ authority, authorization: undefined })))
+    vi.stubEnv('HACHIMI_ISOLATED', '1')
+    await expect(tunnel('dl.google.com:443')).rejects.toThrow()
+    expect(upstream.requests).toHaveLength(3)
+  } finally {
+    vi.unstubAllEnvs()
+    await Promise.all([coord.close(), upstream.close(), target.close()])
+  }
 })

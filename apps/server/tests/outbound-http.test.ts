@@ -5,6 +5,8 @@ import type { ServerHttp2Session } from 'node:http2'
 import { gzipSync } from 'node:zlib'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createOutboundHttp, OutboundError } from '../src/security/outbound-http.ts'
+import * as proxyTransport from '../src/security/outbound-proxy.ts'
+import { connectProxyFixture } from './support/connect-proxy.ts'
 import { serveTls, tlsFixture } from './support/tls.ts'
 
 const authorization = 'Bearer outbound-sentinel'
@@ -13,6 +15,7 @@ const loopback = async () => ['127.0.0.1']
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => {
   vi.unstubAllEnvs()
+  vi.restoreAllMocks()
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
@@ -68,12 +71,12 @@ it.each([
   const target = await countedTls()
   const addresses = address.includes(':') ? '[' + address + ']' : address
   const headers = { authorization }
-  const outbound = createOutboundHttp({ resolve: async () => [address] })
+  const outbound = createOutboundHttp({ env: {}, resolve: async () => [address] })
   await expect(outbound('https://' + addresses + ':' + target.port, { headers })).rejects.toMatchObject({ code: 'outbound_destination' })
   await expect(outbound(target.url, { headers })).rejects.toMatchObject({ code: 'outbound_destination' })
-  const mixed = createOutboundHttp({ resolve: async () => ['8.8.8.8', address, '2606:4700:4700::1111'] })
+  const mixed = createOutboundHttp({ env: {}, resolve: async () => ['8.8.8.8', address, '2606:4700:4700::1111'] })
   await expect(mixed(target.url, { headers })).rejects.toMatchObject({ code: 'outbound_destination' })
-  const reachableFirst = createOutboundHttp({ resolve: async () => ['127.0.0.1', address], testLoopback: secureStub })
+  const reachableFirst = createOutboundHttp({ env: {}, resolve: async () => ['127.0.0.1', address], testLoopback: secureStub })
   if (address !== '127.0.0.1') await expect(reachableFirst(target.url, { headers })).rejects.toMatchObject({ code: 'outbound_destination' })
   expect(target.stats()).toEqual({ requests: 0, credentialBytes: 0 })
 })
@@ -106,6 +109,7 @@ it('pins DNS once, verifies the original TLS name and ignores environment proxy 
   vi.stubEnv('NO_PROXY', '')
   vi.stubEnv('NODE_USE_ENV_PROXY', '1')
   const resolve = vi.fn(loopback)
+  vi.stubEnv('HACHIMI_ISOLATED', '1')
   const outbound = createOutboundHttp({ resolve, testLoopback: secureStub })
   const response = await outbound(target.url, { headers: { authorization } })
   expect(response.body.toString()).toBe('fixture')
@@ -166,10 +170,52 @@ it('uses the same pinned HTTPS policy and original TLS hostname for HTTP/2', asy
   })
   const url = 'https://mcp.test:' + port
   const headers = { authorization }
-  const strict = createOutboundHttp({ resolve: loopback })
+  const strict = createOutboundHttp({ env: {}, resolve: loopback })
   await expect(strict(url, { http2: true, headers })).rejects.toMatchObject({ code: 'outbound_destination' })
   expect(requests).toEqual([])
   const outbound = createOutboundHttp({ resolve: loopback, testLoopback: secureStub })
   expect((await outbound(url, { http2: true, headers })).body.toString()).toBe('http2 fixture')
   expect(requests).toEqual([{ authority: 'mcp.test:' + port, authorization }])
+})
+
+it('uses CONNECT without local DNS and verifies the target TLS name before sending credentials', async () => {
+  const target = await countedTls()
+  const proxy = await connectProxyFixture(target.port)
+  cleanups.push(proxy.close)
+  const env = { HTTPS_PROXY: proxy.url.replace('://', '://fixture:proxy@') }
+  const resolve = vi.fn(async () => { throw new Error('direct routing is blocked') })
+  const outbound = createOutboundHttp({ env, ca: tlsFixture.cert, resolve })
+  expect((await outbound(target.url, { headers: { authorization } })).body.toString()).toBe('fixture')
+  await expect(outbound(target.url.replace('mcp.test', 'wrong.test'), { headers: { authorization } })).rejects.toMatchObject({ code: 'outbound_failed' })
+  for (const host of ['127.0.0.1', '[::1]', '169.254.169.254', 'foo.local.', 'metadata.google.internal', '198.18.0.1']) {
+    await expect(outbound('https://' + host)).rejects.toMatchObject({ code: 'outbound_destination' })
+  }
+  expect(resolve).not.toHaveBeenCalled()
+  expect(proxy.requests).toEqual(['mcp.test', 'wrong.test'].map((host) => ({
+    authority: host + ':' + target.port, authorization: 'Basic ' + Buffer.from('fixture:proxy').toString('base64'),
+  })))
+  expect(target.stats()).toEqual({ requests: 1, credentialBytes: authorization.length })
+  const bypass = createOutboundHttp({ env: { ...env, NO_PROXY: '.test' }, resolve: loopback })
+  await expect(bypass(target.url)).rejects.toMatchObject({ code: 'outbound_destination' })
+  const isolated = createOutboundHttp({ env: { ...env, HACHIMI_ISOLATED: '1' }, resolve })
+  await expect(isolated(target.url)).rejects.toMatchObject({ code: 'outbound_destination' })
+  expect(proxy.requests).toHaveLength(2)
+})
+
+it('permits a Fake-IP DNS answer only in local mode and falls back across addresses before sending', async () => {
+  const target = await countedTls()
+  const rawConnect = proxyTransport.connectAddress
+  const dial = vi.spyOn(proxyTransport, 'connectAddress').mockImplementation((address, port, signal) => {
+    if (address.startsWith('198.19.')) return rawConnect('127.0.0.1', port, signal)
+    return Promise.reject(new Error('IPv6 unreachable'))
+  })
+  const resolve = vi.fn(async () => ['2606:4700:4700::1111', '198.19.0.49'])
+  const options = { env: {}, ca: tlsFixture.cert, resolve }
+  await expect(createOutboundHttp(options)(target.url)).rejects.toMatchObject({ code: 'outbound_destination' })
+  const local = createOutboundHttp({ ...options, localMode: true })
+  await expect(local('https://198.19.0.49:' + target.port)).rejects.toMatchObject({ code: 'outbound_destination' })
+  expect(dial).not.toHaveBeenCalled()
+  expect((await local(target.url)).status).toBe(200)
+  expect(dial.mock.calls.map(([host]) => host)).toEqual(['2606:4700:4700::1111', '198.19.0.49'])
+  expect(target.stats()).toEqual({ requests: 1, credentialBytes: 0 })
 })

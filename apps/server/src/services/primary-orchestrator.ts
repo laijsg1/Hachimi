@@ -329,7 +329,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
       const result = admitPrimaryMessage(db, sessionId, request, {
         runEpoch: epoch, now: Date.now(), deterministic: desktopRequested || !router.enabled,
         desktop: desktopRequested, maxPromptBytes, desktopEnabled: ctx.desktopAutomationEnabled,
-        controlCommand: isRouterControlCommand(request.text ?? ''), verifyIntent: Boolean(ctx.routerIntentVerifier),
+        controlCommand: isRouterControlCommand(request.text ?? ''),
+        verifyIntent: Boolean(ctx.routerIntentVerifier && (ctx.routerAvailable?.() ?? true)),
       })
       if (result.result === 'conflict') throw new WorkbenchError(409, 'localId 已用于不同的消息')
       if (result.result === 'invalid_reply_target') throw new WorkbenchError(409, 'invalid_reply_target')

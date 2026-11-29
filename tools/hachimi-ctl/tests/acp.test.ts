@@ -330,6 +330,10 @@ describe('ACP v1 over isolated stdio', () => {
       request(1, 'initialize', { protocolVersion: 1 })
       expect(JSON.parse(await nextLine())).toMatchObject({ id: 1, result: { protocolVersion: 1 } })
       request(2, 'session/new', { cwd: isolation.workspace, mcpServers: [] })
+      for (const sessionUpdate of ['config_option_update', 'available_commands_update', 'session_info_update']) {
+        expect(JSON.parse(await nextLine())).toMatchObject({ method: 'session/update',
+          params: { sessionId: 'fake-session-1', update: { sessionUpdate } } })
+      }
       expect(JSON.parse(await nextLine())).toMatchObject({
         id: 2, result: {
           sessionId: 'fake-session-1',

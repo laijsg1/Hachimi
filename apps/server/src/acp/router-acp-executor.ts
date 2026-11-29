@@ -1,6 +1,7 @@
 import { addAbortListener } from 'node:events'
 import type { Readable, Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
+import { RequestError } from '@agentclientprotocol/sdk'
 import type { ContentBlock, McpServer } from '@agentclientprotocol/sdk'
 import { connectAcpClient } from './acp-client.ts'
 import { readRouterPromptBody } from './router-profile.ts'
@@ -9,6 +10,8 @@ import { negotiateRouterModel, routerTierPreferences } from './router-tier-negot
 import type { ModelTier, RouterFallback } from './router-tier-negotiation.ts'
 import { assertRouterCwd, routerToolName, routerWire, scopedRouterInput, zeroToolPrompt } from './scoped-router.ts'
 import { isRecord } from './session-updates.ts'
+
+const sessionMetadata = new Set(['config_option_update', 'available_commands_update', 'session_info_update'])
 
 export type RouterTransport = { stdin: Writable; stdout: Readable; closed: Promise<unknown>; stop: () => Promise<void> }
 export type RouterBoundary = {
@@ -140,6 +143,7 @@ export class RouterAcpExecutor {
       const type = update.sessionUpdate
       if (proc.sessions.has(sessionId) && !same) return
       if (round?.mode === 'zero_tool') {
+        if (typeof type === 'string' && sessionMetadata.has(type) && (same || round.session === undefined)) return
         if (!same || !((type === 'agent_message_chunk' || type === 'agent_thought_chunk')
           && isRecord(update.content) && update.content.type === 'text' && typeof update.content.text === 'string')
           && type !== 'usage_update' && !(type === 'current_mode_update' && update.currentModeId === 'default')) {
@@ -234,29 +238,44 @@ export class RouterAcpExecutor {
     }
   }
 
+  private async openSession(round: ActiveRound, preferences: ReturnType<typeof routerTierPreferences>, fallback: RouterFallback[]) {
+    for (let retry = 0; ; retry++) {
+      await this.reset
+      round.signal.throwIfAborted()
+      const proc = this.hot ?? await this.start(round.signal)
+      const signal = AbortSignal.any([round.signal, proc.death.signal])
+      signal.throwIfAborted()
+      try {
+        const offer = await proc.client.newSession(this.boundary.cwd, {
+          signal, requireMode: false, mcpServers: round.mode === 'coord' ? [round.coordination] : [],
+          systemPromptAppend: round.mode === 'coord' ? this.systemPromptAppend : zeroToolPrompt, requireSystemPromptAppend: true,
+          routeModel: negotiateRouterModel(preferences, fallback),
+          onSession: (id) => {
+            if (!id || proc.sessions.has(id)) throw new Error('router_session_reused')
+            round.session = id
+            proc.sessions.add(id)
+          },
+        })
+        return { proc, offer, signal }
+      } catch (error) {
+        if (retry === 2 || round.mode !== 'coord' || round.session || round.failed || signal.aborted
+          || !(error instanceof RequestError) || error.code !== -32000) throw error
+        await this.stop(proc)
+      }
+    }
+  }
+
   private async run(round: ActiveRound) {
     let proc: Process | undefined
     let status: 'completed' | 'cancelled' | 'failed' = 'failed'
     try {
-      await this.reset
-      round.signal.throwIfAborted()
-      proc = this.hot ?? await this.start(round.signal)
-      const signal = AbortSignal.any([round.signal, proc.death.signal])
-      signal.throwIfAborted()
       const tier = round.tier ?? 'neon'
       const preferences = routerTierPreferences(tier, round.mode === 'coord' ? this.options : undefined)
       const fallback: RouterFallback[] = []
       const setupStarted = performance.now()
-      const offer = await proc.client.newSession(this.boundary.cwd, {
-        signal, requireMode: false, mcpServers: round.mode === 'coord' ? [round.coordination] : [],
-        systemPromptAppend: round.mode === 'coord' ? this.systemPromptAppend : zeroToolPrompt, requireSystemPromptAppend: true,
-        routeModel: negotiateRouterModel(preferences, fallback),
-        onSession: (id) => {
-          if (!proc || !id || proc.sessions.has(id)) throw new Error('router_session_reused')
-          round.session = id
-          proc.sessions.add(id)
-        },
-      })
+      const session = await this.openSession(round, preferences, fallback)
+      proc = session.proc
+      const { offer, signal } = session
       const sessionSetupMs = performance.now() - setupStarted
       if (offer.modeId !== 'default') {
         this.failRound('router_mode_forbidden')

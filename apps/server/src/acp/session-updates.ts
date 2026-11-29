@@ -55,7 +55,7 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefine
       if (typeof update.toolCallId !== 'string') return
       const input = isRecord(update.rawInput) ? update.rawInput : undefined
       const location = Array.isArray(update.locations) ? update.locations[0] : undefined
-      const path = input?.Cwd ?? input?.cwd ?? input?.WorkingDirectory ?? input?.TargetFile ?? input?.DirectoryPath
+      const path = input?.Cwd ?? input?.cwd ?? input?.WorkingDirectory ?? input?.TargetFile ?? input?.DirectoryPath ?? input?.Path ?? input?.SearchPath
         ?? (isRecord(location) ? location.path : undefined)
       return {
         sessionId,

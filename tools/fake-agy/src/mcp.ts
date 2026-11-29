@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { appendFile } from 'node:fs/promises'
 import { mcpToolBytes } from '@hachimi/protocol'
 import { z } from 'zod'
+import { preToolUse } from './profile.ts'
 
 export const httpMcpServer = z.object({
   type: z.literal('http'), name: z.string().regex(/^[a-zA-Z0-9_-]+$/u), url: z.url(),
@@ -93,16 +94,16 @@ function connect(server: Server) {
       const init = await post('initialize', {
         protocolVersion, clientInfo: { name: 'fake-agy', version: '1.5.16' }, capabilities: {},
       })
-      if (init.error) throw new Error('MCP initialize failed')
+      if (init.error) throw new Error('MCP initialize failed: ')
       protocolVersion = z.object({ protocolVersion: z.string() }).parse(init.result).protocolVersion
       const initialized = await post('notifications/initialized')
-      if (initialized.error) throw new Error('MCP notification failed')
+      if (initialized.error) throw new Error('MCP notification failed: ')
       const tools: z.infer<typeof definition>[] = []
       const seen = new Set<string>()
       let cursor: string | undefined
       do {
         const response = await post('tools/list', cursor ? { cursor } : {})
-        if (response.error) throw new Error('MCP tools/list failed')
+        if (response.error) throw new Error('MCP tools/list failed: ')
         const page = listed.parse(response.result)
         tools.push(...page.tools)
         cursor = page.nextCursor
@@ -116,7 +117,7 @@ function connect(server: Server) {
   }
 }
 
-export async function mountMcp(input: unknown[], sessionId: string) {
+export async function mountMcp(input: unknown[], sessionId: string, cwd = process.cwd()) {
   const budget = Number(process.env.FAKE_AGY_TOOL_BUDGET ?? 60_000)
   if (!Number.isSafeInteger(budget) || budget < 0) throw new Error('MCP tool byte budget invalid')
   const tools: { server: string; tool: z.infer<typeof definition>; connection: ReturnType<typeof connect>; name: string; bytes: number }[] = []
@@ -145,6 +146,7 @@ export async function mountMcp(input: unknown[], sessionId: string) {
       const tool = tools.find((entry) => entry.server === step.server && entry.tool.name === step.name)
       if (!tool) return 'mcp_tool_unavailable'
       if (hidden.has(tool.name)) return 'mcp_tool_dropped_1530'
+      if (!await preToolUse(tool.name, step.arguments, sessionId, cwd, signal)) return 'tool_hook_denied'
       const response = await tool.connection.call(step.name, step.arguments, signal)
       if (response.error) return response.error.message
       const result = z.object({ content: z.array(z.object({ text: z.string() })) }).parse(response.result)

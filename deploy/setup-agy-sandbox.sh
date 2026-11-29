@@ -1,6 +1,43 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+repair_workbench_home() (
+    local home=$1 profiles=$2 cli=$3 path
+    test ! -L "$home"
+    mkdir -p -- "$home"
+    chown root:hachimi-agent "$home"
+    chmod 0700 "$home"
+    trap 'chown hachimi-agent:hachimi-agent "$home"' EXIT
+    for path in .gemini .gemini/config .gemini/config/agents; do
+        test ! -L "$home/$path"
+        mkdir -p -- "$home/$path"
+        chown root:hachimi-agent "$home/$path"
+        chmod 0750 "$home/$path"
+    done
+    node --input-type=module - "$home" "$profiles" "$cli" <<'JS'
+import { randomUUID } from 'node:crypto'
+import { rename, rm, symlink } from 'node:fs/promises'
+import { join } from 'node:path'
+
+const [home, profiles, cli] = process.argv.slice(2)
+for (const [path, target] of [
+  ['.gemini/config/hooks.json', join(profiles, 'hooks.json')],
+  ['.gemini/config/agents/hachimi-workbench.md', join(profiles, 'hachimi-workbench.md')],
+  ['.gemini/antigravity-cli', cli],
+]) {
+  const destination = join(home, path)
+  const stage = destination + '.' + randomUUID()
+  await symlink(target, stage)
+  try { await rename(stage, destination) }
+  finally { await rm(stage, { force: true }) }
+}
+JS
+)
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    return 0
+fi
+
 directory=$(cd -- "$(dirname -- "$0")" && pwd)
 test "$(cat /sys/module/apparmor/parameters/enabled)" = Y
 apparmor_parser --skip-kernel-load "$directory/hachimi-agy.apparmor"
@@ -32,18 +69,7 @@ mv -T -- "$hooks" /etc/hachimi/agent/profiles/hooks.json
 trap - EXIT
 
 workbench_home=/var/lib/hachimi/workbench-home
-if [[ ! -e "$workbench_home" && ! -L "$workbench_home" ]]; then
-    (
-        stage=$(mktemp -d /var/lib/hachimi/.workbench-home.XXXXXX)
-        trap 'rm -rf -- "$stage"' EXIT
-        install -d -o root -g hachimi-agent -m 0750 "$stage/.gemini" "$stage/.gemini/config" "$stage/.gemini/config/agents"
-        ln -s /etc/hachimi/agent/profiles/hooks.json "$stage/.gemini/config/hooks.json"
-        ln -s /etc/hachimi/agent/profiles/hachimi-workbench.md "$stage/.gemini/config/agents/hachimi-workbench.md"
-        ln -s /var/lib/hachimi/agent/.gemini/antigravity-cli "$stage/.gemini/antigravity-cli"
-        chown hachimi-agent:hachimi-agent "$stage"
-        mv -T --no-clobber -- "$stage" "$workbench_home"
-    )
-fi
+repair_workbench_home "$workbench_home" /etc/hachimi/agent/profiles /var/lib/hachimi/agent/.gemini/antigravity-cli
 test "$(stat -c '%U:%G:%a:%F' "$workbench_home")" = 'hachimi-agent:hachimi-agent:700:directory'
 for config_path in .gemini .gemini/config .gemini/config/agents; do
     test "$(stat -c '%U:%G:%a:%F' "$workbench_home/$config_path")" = 'root:hachimi-agent:750:directory'

@@ -24,13 +24,17 @@ function invalid() {
   return new BrokerError(400, 'apps_oauth_callback_invalid')
 }
 
-export function createAppsOauth(db: ReturnType<typeof openDatabase>, vault: VaultStore, configuredUri?: string, clock = Date.now) {
-  const redirect = configuredUri ? new URL(configuredUri) : undefined
-  if (redirect && (configuredUri !== redirect.href || redirect.pathname !== oauthCallbackPath
-    || redirect.search || redirect.hash || redirect.username || redirect.password
-    || (redirect.protocol !== 'https:' && !(redirect.protocol === 'http:' && redirect.hostname === '127.0.0.1')))) {
+function callbackUri(configured: string, localMode: boolean) {
+  const url = new URL(configured)
+  if (configured !== url.href || url.pathname !== oauthCallbackPath || url.search || url.hash || url.username || url.password
+    || (url.protocol !== 'https:' && !(localMode && url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port))) {
     throw new Error('apps_oauth_redirect_uri_invalid')
   }
+  return url
+}
+
+export function createAppsOauth(db: ReturnType<typeof openDatabase>, vault: VaultStore, configuredUri?: string, clock = Date.now, localMode = false) {
+  let redirect = configuredUri ? callbackUri(configuredUri, localMode) : undefined
 
   function removeVerifier(entry: OauthTransaction) {
     if (vault.status().status === 'ready') vault.remove(verifierBinding(entry), entry.verifier_record_version)
@@ -90,6 +94,9 @@ export function createAppsOauth(db: ReturnType<typeof openDatabase>, vault: Vaul
 
   return {
     start, complete,
+    bindLocalPort(port: number) {
+      if (localMode && !redirect) redirect = callbackUri('http://127.0.0.1:' + port + oauthCallbackPath, true)
+    },
     cancel(kind: AppKind, targetId: string) {
       for (const entry of cancelOauth(db, kind, targetId, clock())) removeVerifier(entry)
     },

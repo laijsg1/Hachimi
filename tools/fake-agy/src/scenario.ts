@@ -56,13 +56,15 @@ export const scenarioSchema = execution.extend({
   routerModelMenu: z.array(z.string()).optional(),
   routerNeonMedium: z.boolean().default(true),
   usage: z.boolean().default(false),
+  startupDelayMs: z.number().int().min(0).max(10_000).default(0),
 })
 
 export type Scenario = z.output<typeof scenarioSchema>
 
-export async function readScenario(path: string | undefined) {
-  if (!path) return scenarioSchema.parse({ steps: [] })
-  return scenarioSchema.parse(JSON.parse(await readFile(path, 'utf8')))
+export async function readScenario(path: string | undefined, inline?: string) {
+  const scenario = scenarioSchema.parse(inline ? JSON.parse(inline) : path ? JSON.parse(await readFile(path, 'utf8')) : { steps: [] })
+  if (scenario.startupDelayMs) await new Promise<void>((resolve) => setTimeout(resolve, scenario.startupDelayMs))
+  return scenario
 }
 
 const textBlock = z.looseObject({ type: z.literal('text'), text: z.string(), _meta: z.record(z.string(), z.unknown()).optional() })

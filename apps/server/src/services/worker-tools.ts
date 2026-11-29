@@ -16,7 +16,7 @@ export async function desktopManifest(bridge: DesktopMount['bridge'], lease: Des
 }
 
 function qualifiedTool(name: string) {
-  return /^(?:mcp_)?(hachimi(?:_[1-9]\d*)?)(?:_[a-f0-9]{8})?[_./:]([a-z0-9_-]+)$/u.exec(name)
+  return /^(?:mcp_)?(hachimi(?:_[1-9]\d*)?)(?:_[a-f0-9]{8})?[_./:]([A-Za-z0-9_-]+)$/u.exec(name)
 }
 
 export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: TurnProgress, signal: AbortSignal, options: {

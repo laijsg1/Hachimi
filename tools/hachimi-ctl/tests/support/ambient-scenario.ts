@@ -30,7 +30,7 @@ export async function auditAmbientScenario() {
       await writeFile(clock, String(now))
     }
     const options = await appsGateway(root, provider.url, redirectUri, clock)
-    const launch = { ...options, memoryInference: true, onOutput: (chunk: string) => { output += chunk } }
+    const launch = { ...options, onOutput: (chunk: string) => { output += chunk } }
     await fixture.start({ steps: [], variants: [{
       channel: 'worker', startsWith: 'exercise connector', steps: [{
         type: 'mcp_call', server: 'hachimi', name: 'read_record', expect: projectedRead, capture: true,

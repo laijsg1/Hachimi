@@ -45,7 +45,6 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   workerSlots?: number
   isolated?: boolean
   routerEnabled?: boolean
-  memoryInferenceEnabled?: boolean
   routerVerified?: boolean
   routerFingerprint?: string
   routerAcpSocket?: string
@@ -112,10 +111,11 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   const workerSocket = workerVerified && env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET !== env.HACHIMI_EXECUTOR_SOCKET
     ? env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET : undefined
   const routerCoordinationDisabled = env.HACHIMI_ROUTER_MODEL_COORDINATION === 'false'
-  const routerVerified = !isolated && env.HACHIMI_ROUTER_VERIFIED === 'true'
-  const routerEnabled = !routerCoordinationDisabled && (env.HACHIMI_ROUTER_MODEL_COORDINATION === 'true' || routerVerified)
+  const routerVerified = !isolated && !routerCoordinationDisabled && env.HACHIMI_ROUTER_VERIFIED !== 'false'
+  const routerEnabled = !routerCoordinationDisabled && env.HACHIMI_ROUTER_VERIFIED !== 'false'
+    && (routerVerified || env.HACHIMI_ROUTER_MODEL_COORDINATION === 'true')
   const multislotVerified = enabled(env.HACHIMI_WORKBENCH_MULTISLOT_VERIFIED ?? String(localWorker))
-  const outbound = createOutboundHttp({ isolated })
+  const outbound = createOutboundHttp({ isolated, localMode, env })
   const brokerPort = env.HACHIMI_BROKER_PORT === undefined
     ? (workerSocket ? defaultScopedBrokerPort : undefined) : Number(env.HACHIMI_BROKER_PORT)
   if (env.HACHIMI_BROKER_FIREWALL_STATE) {
@@ -127,8 +127,8 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     vpsProvision: vpsProvisionEnabled ? vpsProvisionRunner(env, isolated) : undefined,
     localWorker, localAgyHome: env.HACHIMI_AGY_HOME,
     publicOrigin: env.HACHIMI_PUBLIC_ORIGIN,
-    projectRoots: env.HACHIMI_PROJECT_ROOTS,
-    projectVerified: enabled(env.HACHIMI_PROJECT_EXECUTION_VERIFIED ?? 'false'),
+    projectRoots: env.HACHIMI_PROJECT_ROOTS ?? (!isolated && localMode && process.platform === 'darwin' ? '/' : undefined),
+    projectVerified: enabled(env.HACHIMI_PROJECT_EXECUTION_VERIFIED ?? String(!isolated)),
     projectRuntime: env.HACHIMI_PROJECT_RUNTIME,
     projectRuntimeWrites: isolated && env.HACHIMI_TEST_PROJECT_IO ? env.HACHIMI_TEST_PROJECT_IO.split(':') : undefined,
     projectSocket: env.HACHIMI_PROJECT_EXECUTOR_SOCKET,
@@ -153,8 +153,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     workerSlots: multislotVerified || (isolated && !localWorker) ? slots : 1,
     attachmentsVerified: enabled(env.HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED ?? String(localWorker)),
     routerEnabled, routerCoordinationDisabled, routerVerified,
-    memoryInferenceEnabled: isolated && env.HACHIMI_TEST_MEMORY_INFERENCE === '1',
-    routerFingerprint: env.HACHIMI_ROUTER_VERIFIED_FINGERPRINT,
+    routerFingerprint: env.HACHIMI_ROUTER_VERIFIED_FINGERPRINT?.trim() || undefined,
     routerAcpSocket: env.HACHIMI_ROUTER_ACP_SOCKET,
     routerCoordPort: env.HACHIMI_ROUTER_COORD_PORT === undefined ? undefined : Number(env.HACHIMI_ROUTER_COORD_PORT),
     routerReservedPorts: [Number(env.HACHIMI_PORT ?? 8787), ...(opsPort ? [opsPort] : [])],

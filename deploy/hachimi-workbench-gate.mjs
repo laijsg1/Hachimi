@@ -2,7 +2,7 @@ const tools = new Set([
   'read_file', 'list_dir', 'grep_search', 'find_by_name', 'write_file',
   'edit_file', 'run_command', 'search_web', 'read_url_content',
 ])
-const brokerTool = /^mcp_hachimi(?:_[1-9]\d*)?_[a-z0-9_]+$/u
+const brokerTool = /^mcp_hachimi(?:_[1-9]\d*)?_[A-Za-z0-9_-]+$/u
 const routerTool = /^mcp_hachimi_coord(?:_[a-f0-9]{8})?_/u
 
 function allowedTool(name) {

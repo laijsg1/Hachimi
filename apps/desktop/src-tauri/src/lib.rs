@@ -3,6 +3,7 @@ mod command_output;
 mod keychain;
 mod local_gateway;
 mod network;
+mod system_proxy;
 mod tailscale;
 mod tailscale_install;
 mod tailscale_status;

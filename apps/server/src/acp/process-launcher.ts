@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { launchSocketExecutor } from './executor-socket.ts'
 import type { ScopedProject } from './scoped-executor.ts'
 import { scopedWorkerInput } from './scoped-executor.ts'
+import { loopbackNoProxy, proxyKeys } from '../security/outbound-proxy.ts'
 import { openWorkerLifetime } from './worker-lifetime.ts'
 
 const baseEnvKeys = ['PATH', 'HOME', 'LANG', 'FAKE_AGY_AUTH_DIR', 'FAKE_AGY_AUTH_STATE', 'FAKE_AGY_AUTH_DELAY_MS',
@@ -20,6 +21,7 @@ export type LaunchOptions = {
   cwd: string
   defaultModel?: string
   environment?: Partial<Record<typeof baseEnvKeys[number], string>>
+  projectEnvironment?: NodeJS.ProcessEnv
   home?: string
   fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir: string; toolBudget?: string; wireLog?: string }
   stderrLogPath?: string
@@ -40,18 +42,28 @@ function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
   }
   if (options.home !== undefined) env.HOME = options.home
   if (options.seatbeltProfile || options.routerProxy) {
-    env.PATH = options.projectWorker ? '/usr/bin:/bin:/usr/sbin:/sbin' : '/usr/bin:/bin'
+    env.PATH = options.projectWorker ? env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin' : '/usr/bin:/bin'
     env.TMPDIR = options.home
-    if (options.projectWorker) env.GIT_CONFIG_NOSYSTEM = '1'
+    if (options.projectWorker && !options.projectEnvironment) env.GIT_CONFIG_NOSYSTEM = '1'
     delete env.FAKE_AGY_AUTH_DIR
     delete env.FAKE_AGY_AUTH_STATE
     delete env.FAKE_AGY_AUTH_DELAY_MS
     delete env.FAKE_AGY_LOGIN_FRAGMENTED
     delete env.FAKE_AGY_REQUIRE_PROFILE
-    if (options.routerProxy) {
-      env.HTTPS_PROXY = options.routerProxy
-      env.NO_PROXY = '127.0.0.1,localhost'
+  }
+
+  Object.assign(env, options.projectEnvironment)
+  const isolated = process.env.HACHIMI_ISOLATED === '1' || options.fakeAgy !== undefined
+  for (const key of proxyKeys) delete env[key]
+  if (!isolated && options.routerProxy) {
+    env.HTTPS_PROXY = env.https_proxy = options.routerProxy
+    env.HTTP_PROXY = env.http_proxy = options.routerProxy
+    env.NO_PROXY = env.no_proxy = loopbackNoProxy()
+  } else if (!isolated) {
+    for (const key of proxyKeys) {
+      if (process.env[key] !== undefined) env[key] = process.env[key]
     }
+    env.NO_PROXY = env.no_proxy = loopbackNoProxy(process.env)
   }
 
   if (options.fakeAgy) {

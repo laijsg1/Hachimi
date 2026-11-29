@@ -49,7 +49,6 @@ export type IsolatedServerOptions = {
   workerSlots?: number
   workerMemoryBytes?: number
   routerEnabled?: boolean
-  memoryInference?: boolean
   vaultKeysPath?: string
   uploadQuotaBytes?: number
   heartbeat?: false | { intervalMs: number; activeHours?: string; dailyLimit?: number }
@@ -75,71 +74,72 @@ export async function startIsolatedServer(
   const localApnsUrl = validateLocalApnsUrl(apnsUrl)
   const authToken = options.authToken ?? randomBytes(32).toString('base64url')
   const heartbeat = options.heartbeat || undefined
-  const child = spawn(process.execPath, [options.serverEntry ? fileURLToPath(options.serverEntry) : serverEntry, ...options.serverArgs ?? []], {
-    cwd: isolation.workspace,
-    env: {
-      ...isolation.environment,
-      HACHIMI_ISOLATED: options.isolated === false ? undefined : '1',
-      HACHIMI_WORKSPACE: isolation.workspace,
-      HACHIMI_DATA_DIR: options.project?.data,
-      HACHIMI_PROJECT_ROOTS: options.project?.roots,
-      HACHIMI_PROJECT_EXECUTION_VERIFIED: options.project ? 'true' : undefined,
-      HACHIMI_PROJECT_RUNTIME: options.project?.runtime,
-      HACHIMI_TEST_PROJECT_IO: options.project?.io,
-      HACHIMI_TEST_TASK_THREAD_CLOCK: options.clockFile,
-      HACHIMI_DESKTOP_ENABLED: options.vncPort === undefined ? undefined : 'true',
-      HACHIMI_WORKBENCH_DESKTOP_VERIFIED: options.desktopMcpUrl ? 'true' : undefined,
-      HACHIMI_DESKTOP_MCP_URL: options.desktopMcpUrl,
-      HACHIMI_VNC_TARGET: options.vncPort === undefined ? undefined : '127.0.0.1:' + options.vncPort,
-      HACHIMI_PORT: String(options.port ?? 0),
-      HACHIMI_BROKER_PORT: options.brokerPort?.toString(),
-      HACHIMI_DATABASE: isolation.database,
-      HACHIMI_AGY: isolation.executable,
-      HACHIMI_TEST_VPS_PAIRING_FILE: options.vpsPairingFile,
-      HACHIMI_LOCAL_MODE: options.localMode ? '1' : undefined,
-      HACHIMI_AGY_HOME: options.localAgyHome,
-      FAKE_AGY_REQUIRE_PROFILE: options.requireAgyProfile ? '1' : undefined,
-      HACHIMI_BIND_HOST: options.localMode && options.allowLan ? '0.0.0.0' : undefined,
-      HACHIMI_ALLOW_LAN: options.localMode && options.allowLan ? '1' : undefined,
-      HACHIMI_OPS_PORT: options.ops?.port.toString(),
-      HACHIMI_VAULT_OPS_TOKEN: options.ops?.token,
-      HACHIMI_PUBLIC_ORIGIN: options.ops?.publicOrigin,
-      HACHIMI_AUTH_EXECUTOR_SOCKET: options.auth?.socket,
-      HACHIMI_AGY_AUTH_MODES: options.auth?.modes,
-      HACHIMI_WORKBENCH_EXECUTOR_SOCKET: options.auth?.workerSocket,
-      HACHIMI_WORKBENCH_WORKER_VERIFIED: options.auth?.workerSocket ? 'true' : undefined,
-      FAKE_AGY_AUTH_DIR: options.auth?.directory,
-      FAKE_AGY_AUTH_STATE: options.auth ? options.auth.state ?? 'signed_out' : undefined,
-      FAKE_AGY_AUTH_DELAY_MS: options.auth?.delayMs?.toString(),
-      FAKE_AGY_LOGIN_FRAGMENTED: options.auth ? '1' : undefined,
-      HACHIMI_AUTH_TOKEN: authToken,
-      HACHIMI_MAX_WORKER_SLOTS: options.workerSlots?.toString(),
-      HACHIMI_TEST_WORKER_MEMORY_BYTES: options.workerMemoryBytes?.toString(),
-      HACHIMI_TEST_UPLOAD_QUOTA_BYTES: options.uploadQuotaBytes?.toString(),
-      HACHIMI_TEST_MEMORY_INFERENCE: options.memoryInference ? '1' : undefined,
-      HACHIMI_VAULT_KEYS_PATH: options.vaultKeysPath,
-      HACHIMI_ROUTER_MODEL_COORDINATION: options.routerEnabled?.toString(),
-      HACHIMI_TEST_GATE_DIR: options.gateDir,
-      HACHIMI_TEST_PERMISSION_TTL_MS: options.permissionLifetimeMs?.toString(),
-      HACHIMI_WORKER_PROGRESS_INTERVAL_MS: options.progressIntervalMs?.toString(),
-      HACHIMI_TEST_ROUTINE_PERMISSION_TTL_MS: options.routinePermissionLifetimeMs?.toString(),
-      FAKE_AGY_TOOL_BUDGET: options.fakeToolBudget?.toString(),
-      FAKE_AGY_WIRE_LOG: options.fakeWireLog,
-      FAKE_AGY_SCENARIO: options.fakeAgy?.scenarioPath,
-      FAKE_AGY_DUMP: options.fakeAgy?.dumpPath,
-      FAKE_AGY_GATE_DIR: options.fakeAgy?.gateDir ?? isolation.gateDir,
-      HACHIMI_COMPOSIO_BROKER_URL: options.composioBrokerUrl,
-      HACHIMI_APNS_URL: options.isolated === false ? undefined : localApnsUrl,
-      HACHIMI_HEARTBEAT_ENABLED: options.heartbeat === false ? 'false' : heartbeat ? 'true' : undefined,
-      HACHIMI_HEARTBEAT_ACTIVE_HOURS: heartbeat?.activeHours ?? '00:00-00:00',
-      HACHIMI_HEARTBEAT_DAILY_LIMIT: heartbeat?.dailyLimit?.toString(),
-      HACHIMI_TEST_HEARTBEAT_INTERVAL_MS: heartbeat?.intervalMs.toString(),
-    },
-    stdio: ['ignore', 'pipe', options.onOutput ? 'pipe' : 'inherit'],
-  })
+  const env: NodeJS.ProcessEnv = {
+    ...isolation.environment,
+    HACHIMI_ISOLATED: options.isolated === false ? undefined : '1',
+    HACHIMI_WORKSPACE: isolation.workspace,
+    HACHIMI_DATA_DIR: options.project?.data,
+    HACHIMI_PROJECT_ROOTS: options.project?.roots,
+    HACHIMI_PROJECT_EXECUTION_VERIFIED: options.project ? 'true' : undefined,
+    HACHIMI_PROJECT_RUNTIME: options.project?.runtime,
+    HACHIMI_TEST_PROJECT_IO: options.project?.io,
+    HACHIMI_TEST_TASK_THREAD_CLOCK: options.clockFile,
+    HACHIMI_DESKTOP_ENABLED: options.vncPort === undefined ? undefined : 'true',
+    HACHIMI_WORKBENCH_DESKTOP_VERIFIED: options.desktopMcpUrl ? 'true' : undefined,
+    HACHIMI_DESKTOP_MCP_URL: options.desktopMcpUrl,
+    HACHIMI_VNC_TARGET: options.vncPort === undefined ? undefined : '127.0.0.1:' + options.vncPort,
+    HACHIMI_PORT: String(options.port ?? 0),
+    HACHIMI_BROKER_PORT: options.brokerPort?.toString(),
+    HACHIMI_DATABASE: isolation.database,
+    HACHIMI_AGY: isolation.executable,
+    HACHIMI_TEST_VPS_PAIRING_FILE: options.vpsPairingFile,
+    HACHIMI_LOCAL_MODE: options.localMode ? '1' : undefined,
+    HACHIMI_AGY_HOME: options.localAgyHome,
+    FAKE_AGY_REQUIRE_PROFILE: options.requireAgyProfile ? '1' : undefined,
+    HACHIMI_BIND_HOST: options.localMode && options.allowLan ? '0.0.0.0' : undefined,
+    HACHIMI_ALLOW_LAN: options.localMode && options.allowLan ? '1' : undefined,
+    HACHIMI_OPS_PORT: options.ops?.port.toString(),
+    HACHIMI_VAULT_OPS_TOKEN: options.ops?.token,
+    HACHIMI_PUBLIC_ORIGIN: options.ops?.publicOrigin,
+    HACHIMI_AUTH_EXECUTOR_SOCKET: options.auth?.socket,
+    HACHIMI_AGY_AUTH_MODES: options.auth?.modes,
+    HACHIMI_WORKBENCH_EXECUTOR_SOCKET: options.auth?.workerSocket,
+    HACHIMI_WORKBENCH_WORKER_VERIFIED: options.auth?.workerSocket ? 'true' : undefined,
+    FAKE_AGY_AUTH_DIR: options.auth?.directory,
+    FAKE_AGY_AUTH_STATE: options.auth ? options.auth.state ?? 'signed_out' : undefined,
+    FAKE_AGY_AUTH_DELAY_MS: options.auth?.delayMs?.toString(),
+    FAKE_AGY_LOGIN_FRAGMENTED: options.auth ? '1' : undefined,
+    HACHIMI_AUTH_TOKEN: authToken,
+    HACHIMI_MAX_WORKER_SLOTS: options.workerSlots?.toString(),
+    HACHIMI_TEST_WORKER_MEMORY_BYTES: options.workerMemoryBytes?.toString(),
+    HACHIMI_TEST_UPLOAD_QUOTA_BYTES: options.uploadQuotaBytes?.toString(),
+    HACHIMI_VAULT_KEYS_PATH: options.vaultKeysPath,
+    HACHIMI_ROUTER_MODEL_COORDINATION: options.routerEnabled?.toString(),
+    HACHIMI_TEST_GATE_DIR: options.gateDir,
+    HACHIMI_TEST_PERMISSION_TTL_MS: options.permissionLifetimeMs?.toString(),
+    HACHIMI_WORKER_PROGRESS_INTERVAL_MS: options.progressIntervalMs?.toString(),
+    HACHIMI_TEST_ROUTINE_PERMISSION_TTL_MS: options.routinePermissionLifetimeMs?.toString(),
+    FAKE_AGY_TOOL_BUDGET: options.fakeToolBudget?.toString(),
+    FAKE_AGY_WIRE_LOG: options.fakeWireLog,
+    FAKE_AGY_SCENARIO: options.fakeAgy?.scenarioPath,
+    FAKE_AGY_DUMP: options.fakeAgy?.dumpPath,
+    FAKE_AGY_GATE_DIR: options.fakeAgy?.gateDir ?? isolation.gateDir,
+    HACHIMI_COMPOSIO_BROKER_URL: options.composioBrokerUrl,
+    HACHIMI_APNS_URL: options.isolated === false ? undefined : localApnsUrl,
+    HACHIMI_HEARTBEAT_ENABLED: options.heartbeat === false ? 'false' : heartbeat ? 'true' : undefined,
+    HACHIMI_HEARTBEAT_ACTIVE_HOURS: heartbeat?.activeHours ?? '00:00-00:00',
+    HACHIMI_HEARTBEAT_DAILY_LIMIT: heartbeat?.dailyLimit?.toString(),
+    HACHIMI_TEST_HEARTBEAT_INTERVAL_MS: heartbeat?.intervalMs.toString(),
+  }
+  return startGatewayProcess(options.serverEntry ? fileURLToPath(options.serverEntry) : serverEntry, isolation.workspace,
+    env, options.serverArgs, options.onOutput)
+}
+
+export async function startGatewayProcess(entry: string, cwd: string, env: NodeJS.ProcessEnv, args: string[] = [], onOutput?: (chunk: string) => void) {
+  const authToken = env.HACHIMI_AUTH_TOKEN ?? ''
+  const child = spawn(process.execPath, [entry, ...args], { cwd, env, stdio: ['ignore', 'pipe', onOutput ? 'pipe' : 'inherit'] })
 
   if (!child.stdout) throw new Error('隔离服务 stdout 不可用')
-  const onOutput = options.onOutput
   if (onOutput) {
     child.stdout.on('data', (chunk: Buffer) => onOutput(chunk.toString('utf8')))
     child.stderr?.on('data', (chunk: Buffer) => onOutput(chunk.toString('utf8')))
@@ -186,12 +186,16 @@ export async function startIsolatedServer(
   }
 }
 
-export async function runIsolatedCommand(command: string, args: string[], options: { env?: NodeJS.ProcessEnv; cwd?: string } = {}) {
+export async function runIsolatedCommand(command: string, args: string[], options: { env?: NodeJS.ProcessEnv; cwd?: string; input?: string; signal?: AbortSignal } = {}) {
   const child = spawn(command, args, {
     env: options.env ?? { PATH: process.env.PATH, LANG: 'C' },
     cwd: options.cwd,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    signal: options.signal,
+    stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
   })
+  child.stdin?.on('error', () => undefined)
+  child.stdin?.end(options.input)
+  if (!child.stdout || !child.stderr) throw new Error('命令输出不可用')
   let output = ''
   let errors = ''
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => { output += chunk })

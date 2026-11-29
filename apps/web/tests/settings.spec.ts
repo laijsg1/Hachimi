@@ -3,7 +3,6 @@ import { expect } from '@playwright/test'
 import { sendChat } from './fixtures/broker-chat.ts'
 import { expectPairingOnly, navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
-test.use({ memoryInference: true })
 
 test('记忆面板只读，分类和内容随对话实时更新', async ({ page, context, gateway }, info) => {
   await openDot(page, gateway)

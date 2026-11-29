@@ -1,6 +1,7 @@
 use crate::keychain::{ensure_vault_keys, gateway_token};
 use crate::agy_install::find_agy;
 use crate::network::{detect_lan_ipv4, find_tool, nvm_nodes};
+use crate::system_proxy;
 use crate::tailscale::{TailscaleState, TailscaleStatus};
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -172,20 +173,24 @@ fn launch(app: &AppHandle, allow_lan: bool) -> Result<ManagedGateway, String> {
     let entry = gateway_entry(app).ok_or("找不到本地网关入口")?;
     let host = if allow_lan { "0.0.0.0" } else { "127.0.0.1" };
     let inherited_path = env::var_os("PATH").unwrap_or_default();
-    let path = env::join_paths(node.parent().map(Path::to_path_buf).into_iter()
-        .chain(env::split_paths(&inherited_path))
-        .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from)))
+    let path = env::join_paths(env::split_paths(&inherited_path)
+        .chain(node.parent().map(Path::to_path_buf))
+        .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
+        .chain([".cargo/bin", ".local/bin", "Library/pnpm"].map(|dir| home.join(dir))))
         .unwrap_or(inherited_path);
     let mut command = Command::new(node);
     let host_settings = ["HACHIMI_PROJECT_EXECUTION_VERIFIED", "HACHIMI_PROJECT_ROOTS", "HACHIMI_PROJECT_RUNTIME",
         "HACHIMI_ROUTER_VERIFIED", "HACHIMI_ROUTER_VERIFIED_FINGERPRINT",
         "HACHIMI_ROUTER_MODEL_COORDINATION", "HACHIMI_ROUTER_MODEL", "HACHIMI_ROUTER_THOUGHT_LEVEL",
-        "HACHIMI_ROUTER_COORD_PORT"];
+        "HACHIMI_ROUTER_COORD_PORT", "HACHIMI_ISOLATED", "HACHIMI_COMPOSIO_BROKER_URL", "HACHIMI_OAUTH_REDIRECT_URI",
+        "HACHIMI_DESKTOP_ENABLED", "HACHIMI_DESKTOP_MCP_URL", "HACHIMI_WORKBENCH_DESKTOP_VERIFIED",
+        "HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET"];
     for (key, _) in env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("HACHIMI_")) {
         if !host_settings.iter().any(|name| key == *name) {
             command.env_remove(key);
         }
     }
+    system_proxy::apply(&mut command, &system_proxy::detect());
     command.arg(entry).current_dir(&workspace).env_remove("NODE_OPTIONS")
         .env("HOME", &home).env("PATH", path)
         .env("HACHIMI_LOCAL_MODE", "1").env("HACHIMI_PORT", "0").env("HACHIMI_BIND_HOST", host)

@@ -12,7 +12,8 @@ const [keys, provider, brokerUrlFile, callback = redirectUri, clock] = process.a
 const outbound = createOutboundHttp({ isolated: true, resolve: async () => ['127.0.0.1'],
   testLoopback: { hostname: 'mcp.test', ca: tlsFixture.cert } })
 const gateway = await createGateway({
-  ...options, vaultKeysPath: keys, oauthRedirectUri: callback, composioTestBase: provider,
+  ...options, localMode: options.localMode || new URL(callback).protocol === 'http:',
+  vaultKeysPath: keys, oauthRedirectUri: callback, composioTestBase: provider,
   launch: { ...options.launch, stderrLogPath: join(options.path, '..', 'agy-stderr.log'),
     fakeAgy: options.launch.fakeAgy && { ...options.launch.fakeAgy, wireLog: join(options.path, '..', 'agy-acp-wire.jsonl') } },
   ...(clock && { ambient: { activeHours: { startMinute: 0, endMinute: 0, timeZone: 'UTC' },

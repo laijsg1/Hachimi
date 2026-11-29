@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { runIsolatedCommand } from '../../hachimi-ctl/src/isolated-process.ts'
 
 async function requireWorkbenchProfile(home: string) {
   const profile = await readFile(join(home, '.gemini/config/agents/hachimi-workbench.md'), 'utf8')
@@ -37,4 +38,38 @@ export async function requireProfile(router: boolean, scoped: boolean) {
   if (!router) return requireWorkbenchProfile(home)
   const profile = await readFile(join(home, '.gemini/config/agents/hachimi-router.md'), 'utf8')
   if (!/^tools: \[\]$/mu.test(profile)) throw new Error('Expected hachimi-router profile')
+}
+
+const hookConfiguration = z.object({
+  hooks: z.object({ PreToolUse: z.array(z.object({
+    matcher: z.string().optional(), hooks: z.array(z.object({ type: z.literal('command'), command: z.string().min(1) })),
+  })).optional() }),
+})
+const hookDecision = z.object({ decision: z.enum(['allow', 'deny', 'ask']).optional() })
+
+export async function preToolUse(name: string, args: object, sessionId: string, cwd: string, signal: AbortSignal) {
+  try {
+    const source = await readFile(join(homedir(), '.gemini/config/hooks.json'), 'utf8')
+    const { hooks } = hookConfiguration.parse(JSON.parse(source))
+    for (const group of hooks.PreToolUse ?? []) {
+      if (group.matcher && group.matcher !== '*' && !new RegExp(group.matcher, 'u').test(name)) continue
+      for (const hook of group.hooks) {
+        const result = await runIsolatedCommand('/bin/sh', ['-c', hook.command], {
+          cwd, env: process.env, signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+          input: JSON.stringify({ hookEventName: 'PreToolUse', sessionId, cwd, toolCall: { name, args } }),
+        })
+        if (result.exitCode !== 0) return false
+        if (result.output) {
+          const { decision } = hookDecision.parse(JSON.parse(result.output))
+          if (decision && decision !== 'allow') return false
+        }
+      }
+    }
+    return true
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT'
+      && 'path' in error && error.path === join(homedir(), '.gemini/config/hooks.json')) return true
+    return false
+  }
 }

@@ -29,7 +29,7 @@ it('skips acknowledgments with Hydrogen, then applies durable facts, contradicti
     ...remember(preference, 'preference', 'tea', '用户喜欢乌龙茶。'),
     ...remember(corrected, 'preference', 'current-tea', '用户喜欢焙茶。', 'tea'),
     ...forget(removal, 'current-tea'),
-  ] }, { memoryInference: true })
+  ] })
   using db = openDatabase(fixture.isolation.database)
   expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 15 })
 
@@ -81,7 +81,7 @@ it('redacts Vault and gateway credentials before both ACP prompts and again befo
       op: 'upsert', category: 'ongoing_fact', factKey: 'docs-' + secret,
       content: 'docs.example.test ' + secret + ' Bearer ' + replayBearer + ' ' + gatewayToken,
     }], check),
-  ] }, { memoryInference: true, vaultKeysPath: keys })
+  ] }, { vaultKeysPath: keys })
   await fixture.send('secret', [text, secret, 'Bearer ' + inputBearer, gatewayToken, deviceToken].join(' '))
   await expect.poll(async () => (await memory()).items, poll).toMatchObject([{
     factKey: 'docs-[已隐藏]', content: 'docs.example.test [已隐藏] [已隐藏] [已隐藏]',
@@ -97,7 +97,7 @@ it('cancels a background prompt for foreground coordination and drains cleanly o
   await fixture.start({ steps: [], variants: [
     memoryTriage(source, 'distill'), { ...blocked, steps: [gate('memory-in-flight'), ...blocked.steps] },
     { channel: 'router', startsWith: '好的', steps: [chunk('收到。')] },
-  ] }, { routerEnabled: true, memoryInference: true })
+  ] }, { routerEnabled: true })
   await fixture.send('start', source)
   await expect.poll(() => fixture.reached('memory-in-flight'), poll).toBe(true)
   await fixture.send('foreground', '好的')
@@ -110,7 +110,7 @@ it('cancels a background prompt for foreground coordination and drains cleanly o
   expect(await fixture.stop()).toEqual({ code: 0, signal: null })
   expect(processed(db)).toBe(0)
 
-  await fixture.start({ steps: [], variants: [memoryTriage(source, 'distill'), blocked] }, { memoryInference: true })
+  await fixture.start({ steps: [], variants: [memoryTriage(source, 'distill'), blocked] })
   await expect.poll(() => processed(db), poll).toBe(2)
   expect((await memory()).items).toMatchObject([{ factKey: 'manager', content: '团队使用 pnpm。' }])
 }, 15000)
@@ -126,7 +126,7 @@ it('re-extracts after a concurrent forget through the WAL and discards the stale
     memoryTriage(correction, 'distill'),
     { ...stale, activeMemoryKey: 'tea', steps: [gate('before-conflict'), ...stale.steps] },
     memoryExtraction(correction, [{ op: 'upsert', category: 'preference', factKey: 'drink', content: '用户现在习惯喝咖啡。' }]),
-  ] }, { memoryInference: true })
+  ] })
   await fixture.send('old', initial)
   await expect.poll(async () => (await memory()).revision, poll).toBe(2)
   await fixture.send('conflict', correction)
