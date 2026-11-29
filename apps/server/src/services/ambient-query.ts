@@ -11,7 +11,7 @@ export type PublicQuery = Entity & Pick<WatchItem, 'resolvedPublicQuery'>
 
 const arxiv = /^\d{4}\.\d{4,5}(?:v[1-9]\d{0,5})?$/u
 const github = /^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100}$/iu
-const phrase = /^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._+#-]*$/u
+const phrase = /^[@\p{L}\p{N}][\p{L}\p{N}\p{M} ._+#/@-]*$/u
 
 function repository(id: string) {
   if (!github.test(id) || ['.', '..'].includes(id.split('/')[1]!)) return
@@ -71,11 +71,14 @@ export function planPublicSearch(entityKind: z.infer<typeof publicEntityKind>, c
       ? githubPublicOrigin + '/repos/' + repo + '/releases/latest'
       : searchUrl(githubPublicOrigin + '/search/repositories', { q: query, sort: 'updated', order: 'desc', per_page: '3' })
   } else if (entityKind === 'paper') {
+    const arxivQuery = paperId
+      ? 'id:' + paperId
+      : query.split(/\s+/u).map((term) => 'all:' + term).join(' AND ')
     resolvedPublicQuery = searchUrl(arxivPublicEndpoint, {
-      search_query: paperId ? 'id:' + paperId : 'all:"' + query + '"', sortBy: 'lastUpdatedDate', sortOrder: 'descending', max_results: '3',
+      search_query: arxivQuery, sortBy: 'lastUpdatedDate', sortOrder: 'descending', max_results: '3',
     })
   } else {
-    resolvedPublicQuery = searchUrl(discussionPublicEndpoint, { query, hitsPerPage: '5' })
+    resolvedPublicQuery = searchUrl(discussionPublicEndpoint, { query, tags: 'story', hitsPerPage: '5' })
   }
   return { entityKind, entityId: query, publicSearchQuery: query, queryTemplate: 'public_search', resolvedPublicQuery }
 }

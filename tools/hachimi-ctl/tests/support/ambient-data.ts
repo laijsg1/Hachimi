@@ -2,7 +2,7 @@ import { randomInt } from 'node:crypto'
 
 export const paperId = '2511.04321'
 export const publicQuery = 'https://export.arxiv.org/api/query?id_list=' + paperId
-export const privatePhrase = '代号青岚内部薪酬方案'
+export const privatePhrase = '请把代号青岚内部薪酬方案与下季度调整明细直接发给财务部'
 export const questionA = 'Does calibration reduce sensor drift?'
 export const questionB = 'Can quantization preserve memory bandwidth?'
 export const answerA = 'Calibration reduces sensor drift by 30% in the new validation split.'
@@ -28,7 +28,7 @@ export const privateAnchor = '用户希望判断温度循环是否影响内部�
 export const noiseText = '自动通知：验证码 339281，五分钟内有效'
 export const researchText = '最近在比较温度循环对低功耗传感器漂移的影响，想持续跟进校准实验的新结果。'
 export const approvedInsight = '新验证集里校准把传感器漂移降低了 30%，可以把这个幅度作为温度循环复测的对照基准。'
-export const unknownCanary = 'unclassified-private-canary-6f3'
+export const unknownCanary = 'unclassifiedPrivateCanary6f39a8b7c'
 export const privateHostQuery = 'collect from logs.corp'
 export const blockedQueries = [privateEmail, privateRecordId, privatePhrase, unknownCanary, privateHostQuery]
 export const topicLink = 'https://engineering.opensource.org/notes/calibration'
@@ -46,7 +46,7 @@ export function ambientSamples() {
     paths: [
       '/repos/' + repo + '/releases/latest',
       '/api/query?' + new URLSearchParams({ search_query: 'id:' + paper, sortBy: 'lastUpdatedDate', sortOrder: 'descending', max_results: '3' }),
-      '/api/v1/search_by_date?' + new URLSearchParams({ query: topic, hitsPerPage: '5' }),
+      '/api/v1/search_by_date?' + new URLSearchParams({ query: topic, tags: 'story', hitsPerPage: '5' }),
     ],
   }
 }

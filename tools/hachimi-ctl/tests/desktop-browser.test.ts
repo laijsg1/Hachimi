@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { WebSocket } from 'ws'
 import { expect, it } from 'vitest'
 import { primaryMessageResponseSchema, wsTicketSchema } from '@hachimi/protocol'
+import { fillVaultPage } from '../../../apps/server/src/services/vault-browser-page.ts'
 import { startPlaywrightMcpFixture, submittedPixel } from './support/playwright-mcp.ts'
 import { startRfbScreen } from './support/rfb-screen.ts'
 import { auditVaultBrowser } from './support/vault-browser-scenario.ts'
@@ -127,3 +128,56 @@ it('rejects both desktop request forms before admitting a task when automation i
 })
 
 it('fills Vault credentials on a real Chromium page with zero approvals and seven clean surfaces', auditVaultBrowser, 35_000)
+
+it('fills modern SPA forms with <input name="action">, async redirect submit, and 6-box split OTP in real Chromium', async () => {
+  process.env.PLAYWRIGHT_BROWSERS_PATH ??= '0'
+  const { chromium } = await import('@playwright/test')
+  const browser = await chromium.launch().catch(() => chromium.launch({ channel: 'chrome' }))
+  try {
+    const page = await browser.newPage()
+    const origin = 'https://modern-login.example.test'
+    await page.route('**/*', async (route) => {
+      const url = new URL(route.request().url())
+      if (url.pathname === '/login') {
+        await route.fulfill({ contentType: 'text/html', body: `
+          <form method="post" action="/submit">
+            <input type="hidden" name="action" value="do_login">
+            <input id="u" type="email" autocomplete="username">
+            <input id="p" type="password" autocomplete="current-password">
+            <button id="go" type="submit">Login</button>
+          </form>
+        ` })
+      } else if (url.pathname === '/submit') {
+        await route.fulfill({ status: 200, contentType: 'text/html', body: '<script>location.replace("/otp")</script>' })
+      } else if (url.pathname === '/otp') {
+        await route.fulfill({ contentType: 'text/html', body: `
+          <form action="#">
+            <div class="otp-boxes">
+              ${Array.from({ length: 6 }, (_, i) => `<input id="d${i}" type="text" maxlength="1">`).join('')}
+            </div>
+          </form>
+        ` })
+      } else {
+        await route.abort()
+      }
+    })
+
+    await page.goto(origin + '/login')
+    const loginResult = await page.evaluate(
+      '(() => (' + fillVaultPage.toString() + ')(' + JSON.stringify(origin) + ','
+        + JSON.stringify({ username: 'user@example.test', password: 'pw-secret-value', submitSelector: '#go' }) + '))()',
+    )
+    expect(loginResult).toBe('HACHIMI_VAULT=filled')
+    await page.waitForURL(origin + '/otp')
+
+    const otpResult = await page.evaluate(
+      '(() => (' + fillVaultPage.toString() + ')(' + JSON.stringify(origin) + ','
+        + JSON.stringify({ code: '192837' }) + '))()',
+    )
+    expect(otpResult).toBe('HACHIMI_VAULT=filled')
+    const digits = await Promise.all(Array.from({ length: 6 }, (_, i) => page.locator('#d' + i).inputValue()))
+    expect(digits).toEqual(['1', '9', '2', '8', '3', '7'])
+  } finally {
+    await browser.close()
+  }
+}, 20_000)

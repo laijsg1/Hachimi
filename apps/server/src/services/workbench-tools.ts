@@ -86,7 +86,7 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
       ({ id, enabled }) => mcpChange(() => mcp.patch(id, { enabled }))),
     tool('grant_mcp_tools', '为指定自定义 MCP 服务器授权或取消授权特定工具。', id.extend({ grants: appGrantsSchema }),
       ({ id, grants }) => mcpChange(() => mcp.grant(id, grants))),
-    tool('start_mcp_oauth', '为指定服务器生成 OAuth 链接，请用户在浏览器授权。', id, ({ id }) => mcp.startOauth(id), 'approval'),
+    tool('start_mcp_oauth', '为指定服务器生成 OAuth 链接，请用户在浏览器授权。', id, ({ id }) => mcp.startOauth(id)),
     tool('test_mcp_server', '授权完成后重新测试指定 MCP 服务器的连接。', id, ({ id }) => mcpChange(() => mcp.test(id))),
     tool('remove_mcp_server', '断开并删除指定的自定义 MCP 服务器。', id,
       ({ id }) => mcpChange(() => { mcp.disconnect(id, true); return { removed: true } }), 'approval'),

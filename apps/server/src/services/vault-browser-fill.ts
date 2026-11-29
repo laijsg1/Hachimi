@@ -34,15 +34,30 @@ function reply(value: unknown) {
   return { content: [{ type: 'text', text: JSON.stringify(value) }], isError: false }
 }
 
+function extractVaultReply(text: string) {
+  for (const rawLine of text.split(/\r?\n/u)) {
+    let candidate = rawLine.trim().replace(/^`+|`+$/gu, '').trim()
+    if (!candidate) continue
+    if (candidate.startsWith('"') && candidate.endsWith('"')) {
+      try {
+        const unquoted = JSON.parse(candidate)
+        if (typeof unquoted === 'string') candidate = unquoted
+      } catch {
+        // Fall through to direct regex match if not a valid JSON string literal.
+      }
+    }
+    const value = /^"?HACHIMI_VAULT=([^"\r\n]+)"?$/u.exec(candidate)?.[1]
+    if (value) return value
+  }
+}
+
 async function evaluate(session: Session, expression: string, signal: AbortSignal) {
   try {
     const parsed = evaluateResult.parse(await session.callTool('browser_evaluate', { function: expression }, signal))
     if (!parsed.isError) {
       for (const { type, text } of parsed.content) {
         if (type !== 'text' || !text) continue
-        const [first, second] = text.trimStart().split(/\r?\n/u, 2)
-        const line = first === '### Result' || first === '### Evaluation result' ? second : first
-        const value = /^"?HACHIMI_VAULT=([^"\r\n]+)"?$/u.exec(line ?? '')?.[1]
+        const value = extractVaultReply(text)
         if (value) return value
       }
     }

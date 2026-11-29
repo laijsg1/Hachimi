@@ -64,7 +64,7 @@ export function syncConnectorTools(input: unknown[], prior: StoredTool[], redact
       name, description: description?.trim().slice(0, 4096) || name, inputSchema, inputSchemaHash, definitionHash,
       outputFields: fields, classifiedAccess, version, approvalOverride, annotations,
       access: approvalOverride ?? classifiedAccess,
-      granted: preserve ? old.granted : Boolean(toolkit && !old),
+      granted: preserve ? old.granted : Boolean(toolkit && !old && classifiedAccess === 'read'),
       schemaChanged: changed || Boolean(old?.schemaChanged),
     })
   }
