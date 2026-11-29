@@ -19,6 +19,7 @@ use tauri::{AppHandle, Manager};
 
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
+const EPERM: i32 = 1;
 const ESRCH: i32 = 3;
 const PROXY_KEYS: [&str; 8] = [
     "HTTPS_PROXY",
@@ -104,17 +105,24 @@ fn signal_group(child: &Child, signal: i32) -> io::Result<()> {
         return Ok(());
     }
     let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(ESRCH) { Ok(()) } else { Err(error) }
+    if matches!(error.raw_os_error(), Some(ESRCH | EPERM)) { Ok(()) } else { Err(error) }
 }
 
 pub(crate) fn terminate(child: &mut Child) -> io::Result<()> {
-    signal_group(child, SIGTERM)?;
+    if child.try_wait()?.is_some() {
+        let _ = signal_group(child, SIGKILL);
+        return Ok(());
+    }
+    let _ = signal_group(child, SIGTERM);
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline && child.try_wait()?.is_none() {
         thread::sleep(Duration::from_millis(25));
     }
-    signal_group(child, SIGKILL)?;
-    child.wait()?;
+    if child.try_wait()?.is_none() {
+        let _ = signal_group(child, SIGKILL);
+        let _ = child.kill();
+    }
+    let _ = child.wait();
     Ok(())
 }
 

@@ -15,7 +15,7 @@ use local_gateway::LocalGatewayState;
 use tailscale::TailscaleState;
 use tauri::{Manager, RunEvent};
 
-pub fn run() {
+pub fn builder() -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
         .manage(LocalGatewayState::default())
         .manage(TailscaleState::default())
@@ -36,12 +36,24 @@ pub fn run() {
             vps_setup::provision_vps,
             vps_setup::pick_ssh_key,
         ])
-        .build(tauri::generate_context!())
+}
+
+pub fn context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
+pub fn shutdown_states(app: &tauri::AppHandle) {
+    app.state::<LocalGatewayState>().shutdown();
+    app.state::<TailscaleState>().shutdown();
+}
+
+pub fn run() {
+    builder()
+        .build(context())
         .expect("Hachimi 无法启动")
         .run(|app, event| {
             if matches!(event, RunEvent::Exit) {
-                app.state::<LocalGatewayState>().shutdown();
-                app.state::<TailscaleState>().shutdown();
+                shutdown_states(app);
             }
         });
 }

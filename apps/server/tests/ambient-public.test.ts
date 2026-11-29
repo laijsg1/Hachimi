@@ -128,3 +128,76 @@ it('preserves short book-title topics, versioned model names, Chinese URLs, null
   )
   expect(compared).toMatchObject({ text: '关注雷达 · ' + briefing })
 })
+
+it('parses recorded real-world GitHub release, arXiv Atom XML, and HN Algolia story contracts', async () => {
+  const githubReleaseBody = JSON.stringify({
+    url: 'https://api.github.com/repos/example-org/runtime/releases/991002',
+    html_url: 'https://github.com/example-org/runtime/releases/tag/v4.2.0',
+    id: 991002,
+    tag_name: 'v4.2.0',
+    target_commitish: 'main',
+    name: null,
+    draft: false,
+    prerelease: false,
+    created_at: '2026-11-28T08:00:00Z',
+    published_at: null,
+    body: '## Highlights\n- Faster cold start\n- Full macOS Seatbelt PTY support',
+    assets: [],
+  })
+  const arxivAtomXml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">
+  <title type="html">ArXiv Query: search_query=all:speculative AND all:decoding</title>
+  <opensearch:totalResults>1</opensearch:totalResults>
+  <entry>
+    <id>http://arxiv.org/abs/2611.12345v1</id>
+    <updated>2026-11-28T17:30:00Z</updated>
+    <published>2026-11-28T17:30:00Z</published>
+    <title>Tree-Structured Speculative Decoding
+      at Sub-Millisecond Latency</title>
+    <summary>  We present a lock-free speculative verification kernel reducing token latency by 2.4x.  </summary>
+  </entry>
+</feed>`
+  const hnStoryJson = JSON.stringify({
+    hits: [
+      {
+        objectID: '43129876',
+        title: 'Show HN: @playwright/mcp 0.1 with native CDP session pooling',
+        url: 'https://github.com/microsoft/playwright-mcp',
+        points: 312,
+        num_comments: 87,
+        created_at: '2026-11-28T15:10:00Z',
+        _tags: ['story', 'author_dev', 'story_43129876'],
+      },
+    ],
+    nbHits: 1,
+    page: 0,
+  })
+  const outbound = vi.fn(async (url: string) => {
+    if (url.includes('api.github.com')) return { status: 200, headers: {}, body: Buffer.from(githubReleaseBody) }
+    if (url.includes('export.arxiv.org')) return { status: 200, headers: {}, body: Buffer.from(arxivAtomXml) }
+    if (url.includes('hn.algolia.com')) return { status: 200, headers: {}, body: Buffer.from(hnStoryJson) }
+    return { status: 404, headers: {}, body: Buffer.alloc(0) }
+  })
+  const lookup = publicLookup(outbound)
+  const signal = new AbortController().signal
+
+  const repoResult = await lookup(planPublicSearch('repo', 'example-org/runtime')!, signal, () => undefined)
+  expect(repoResult).toMatchObject({
+    version: 'v4.2.0',
+    text: expect.stringContaining('Source: https://github.com/example-org/runtime/releases/tag/v4.2.0'),
+  })
+
+  const paperResult = await lookup(planPublicSearch('paper', 'speculative decoding')!, signal, () => undefined)
+  expect(paperResult).toMatchObject({
+    version: '2611.12345v1',
+    text: expect.stringContaining('Tree-Structured Speculative Decoding'),
+  })
+  expect(paperResult?.text).toContain('Source: https://arxiv.org/abs/2611.12345v1')
+
+  const hnResult = await lookup(planPublicSearch('topic', '@playwright/mcp')!, signal, () => undefined)
+  expect(hnResult).toMatchObject({
+    version: '43129876',
+    text: expect.stringContaining('Show HN: @playwright/mcp 0.1'),
+  })
+  expect(hnResult?.text).toContain('Source: https://github.com/microsoft/playwright-mcp')
+})

@@ -1,11 +1,21 @@
 import { once } from 'node:events'
+import { randomBytes } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WebSocket } from 'ws'
 import { expect, it } from 'vitest'
-import { primaryMessageResponseSchema, wsTicketSchema } from '@hachimi/protocol'
+import { primaryMessageResponseSchema, vaultEntryCreateSchema, wsTicketSchema } from '@hachimi/protocol'
+import { openDatabase } from '../../../apps/server/src/db/database.ts'
+import { generateTotp } from '../../../apps/server/src/security/totp.ts'
+import { createVaultStore } from '../../../apps/server/src/security/vault-store.ts'
+import { createDesktopMcpBridge } from '../../../apps/server/src/services/desktop-mcp-bridge.ts'
+import { fillVaultBrowser, listVaultLogins, scrubDesktopReply } from '../../../apps/server/src/services/vault-browser-fill.ts'
 import { fillVaultPage } from '../../../apps/server/src/services/vault-browser-page.ts'
+import { vaultEntries } from '../../../apps/server/src/services/vault-entries.ts'
 import { startPlaywrightMcpFixture, submittedPixel } from './support/playwright-mcp.ts'
+import { startRealPlaywrightMcp, startVaultLoginTarget } from './support/real-playwright-mcp.ts'
 import { startRfbScreen } from './support/rfb-screen.ts'
 import { auditVaultBrowser } from './support/vault-browser-scenario.ts'
 import { workbenchFixture } from './support/workbench.ts'
@@ -181,3 +191,78 @@ it('fills modern SPA forms with <input name="action">, async redirect submit, an
     await browser.close()
   }
 }, 20_000)
+
+it('drives real headless @playwright/mcp end-to-end through 2-step login, name="action" clobbering, 302 redirect, and 6-box split OTP', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hachimi-real-mcp-'))
+  const target = await startVaultLoginTarget()
+  const mcp = await startRealPlaywrightMcp()
+  const controller = new AbortController()
+  try {
+    using db = openDatabase(join(root, 'vault.sqlite'))
+    const keyPath = join(root, 'vault.keys.json')
+    await writeFile(keyPath, JSON.stringify({ currentKeyId: 'k1', keys: { k1: randomBytes(32).toString('base64') } }), { mode: 0o600 })
+    const vault = createVaultStore(root, keyPath)
+    const entries = vaultEntries(db, vault, () => undefined)
+    const password = 'pw_' + randomBytes(16).toString('hex')
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+    const seed = Array.from(randomBytes(32), (byte) => alphabet[byte % alphabet.length]).join('')
+    const entry = entries.create(vaultEntryCreateSchema.parse({
+      kind: 'login',
+      label: 'Real MCP Login',
+      siteOrigin: target.origin + '/login',
+      username: 'operator@example.test',
+      password,
+      totpSeed: seed.match(/.{4}/gu)!.join(' '),
+    }))
+
+    const bridge = createDesktopMcpBridge(mcp.url)
+    const session = await bridge.openSession(controller.signal)
+    try {
+      const listed = listVaultLogins(db, vault, {})
+      expect(JSON.stringify(listed)).toContain(entry.id)
+      expect(JSON.stringify(listed)).not.toContain(password)
+
+      await session.callTool('browser_navigate', { url: target.origin + '/login' }, controller.signal)
+      const step1 = await fillVaultBrowser(db, vault, session, 'browser_fill_vault_login', {
+        credentialId: entry.id, usernameSelector: '#u', submitSelector: '#next',
+      }, controller.signal, () => undefined)
+      expect(JSON.parse(step1.content[0]!.text)).toMatchObject({ filled: true, step: 'username', origin: target.origin })
+      await expect.poll(() => target.state.submittedUsername, { timeout: 5000 }).toBe('operator@example.test')
+
+      await expect.poll(async () => {
+        const res = await session.callTool('browser_evaluate', { function: '() => location.pathname' }, controller.signal)
+        return JSON.stringify(res)
+      }, { timeout: 5000 }).toContain('/password')
+
+      const step2 = await fillVaultBrowser(db, vault, session, 'browser_fill_vault_login', {
+        credentialId: entry.id, passwordSelector: '#p', submitSelector: '#go',
+      }, controller.signal, () => undefined)
+      expect(JSON.parse(step2.content[0]!.text)).toMatchObject({ filled: true, step: 'password', origin: target.origin })
+      await expect.poll(() => target.state.submittedPassword, { timeout: 5000 }).toBe(password)
+
+      await expect.poll(async () => {
+        const res = await session.callTool('browser_evaluate', { function: '() => location.pathname' }, controller.signal)
+        return JSON.stringify(res)
+      }, { timeout: 5000 }).toContain('/otp')
+
+      const started = Date.now()
+      const step3 = await fillVaultBrowser(db, vault, session, 'browser_fill_vault_totp', {
+        credentialId: entry.id,
+      }, controller.signal, () => undefined)
+      expect(JSON.parse(step3.content[0]!.text)).toMatchObject({ filled: true })
+
+      await session.callTool('browser_evaluate', { function: "() => document.querySelector('#verify').click()" }, controller.signal)
+      await expect.poll(() => target.state.submittedOtp, { timeout: 5000 }).toMatch(/^\d{6}$/u)
+      expect([generateTotp(seed, started).code, generateTotp(seed).code]).toContain(target.state.submittedOtp)
+
+      const scrubbed = scrubDesktopReply(vault, { text: 'leaked ' + password + ' ' + target.state.submittedOtp })
+      expect(JSON.stringify(scrubbed)).not.toContain(password)
+      expect(JSON.stringify(scrubbed)).not.toContain(target.state.submittedOtp)
+    } finally {
+      await session.close()
+    }
+  } finally {
+    controller.abort()
+    await Promise.all([mcp.close(), target.close(), rm(root, { recursive: true, force: true })])
+  }
+}, 40_000)

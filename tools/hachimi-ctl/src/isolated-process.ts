@@ -206,3 +206,30 @@ export async function runIsolatedCommand(command: string, args: string[], option
   })
   return { exitCode, output: output.trim(), errors: errors.trim() }
 }
+
+export function startIsolatedProcess(
+  command: string,
+  args: string[],
+  options: { env?: NodeJS.ProcessEnv; cwd?: string; onOutput?: (chunk: string) => void } = {},
+) {
+  const child = spawn(command, args, {
+    env: options.env ?? { PATH: process.env.PATH, LANG: 'C' },
+    cwd: options.cwd,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  if (options.onOutput) {
+    child.stdout?.on('data', (chunk: Buffer) => options.onOutput?.(chunk.toString('utf8')))
+    child.stderr?.on('data', (chunk: Buffer) => options.onOutput?.(chunk.toString('utf8')))
+  }
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+    child.once('close', (code, signal) => resolve({ code, signal }))
+  })
+  const stop = async (signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM', graceMs = 5000) => {
+    if (child.exitCode !== null || child.signalCode !== null) return exited
+    child.kill(signal)
+    const deadline = setTimeout(() => child.kill('SIGKILL'), graceMs).unref()
+    try { return await exited }
+    finally { clearTimeout(deadline) }
+  }
+  return { child, exited, stop }
+}

@@ -376,6 +376,12 @@ systemctl restart hachimi-agent.socket
 systemctl restart hachimi-agent.service
 systemctl restart hachimi-gw.service
 setup_services_stopped=0
+if [[ "${HACHIMI_SKIP_POST_SMOKE:-0}" != 1 ]]; then
+    (
+        cd /opt/hachimi
+        pnpm smoke:vps
+    )
+fi
 swap_kib=$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)
 if (( swap_kib < 4194304 )); then
     printf '%s\n' '建议预留 4 GB Swap，启用前请核对磁盘空间。'

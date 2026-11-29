@@ -1,8 +1,14 @@
-import { defineConfig, devices } from '@playwright/test'
+import { existsSync } from 'node:fs'
+import { defineConfig, devices, webkit } from '@playwright/test'
 
 const port = Number(process.env.PLAYWRIGHT_PORT ?? process.env.HACHIMI_E2E_PORT ?? 4173)
 const url = 'http://127.0.0.1:' + port
 const workers = process.env.HACHIMI_E2E_WORKERS
+const fullWebkit = process.env.HACHIMI_E2E_WEBKIT === '1'
+const webkitPath = webkit.executablePath()
+// Playwright 1.65's frozen macOS 14 WebKit build (`webkit_mac14_*_special`) rejects `Page.overrideSetting: PushAPIEnabled`.
+const hasCompatibleLocalWebkit = existsSync(webkitPath) && !webkitPath.includes('webkit_mac14_')
+const keyWebkitSpecs = /(?:wave2c|welcome-return|screen|apps)\.spec\.ts$/u
 
 export default defineConfig({
   testDir: './apps/web/tests',
@@ -20,8 +26,9 @@ export default defineConfig({
         userAgent: devices['iPhone 13'].userAgent,
       },
     },
-    ...(process.env.HACHIMI_E2E_WEBKIT === '1' ? [{
+    ...(fullWebkit || hasCompatibleLocalWebkit ? [{
       name: 'iPhone WebKit 390×844',
+      ...(fullWebkit ? {} : { testMatch: keyWebkitSpecs }),
       use: {
         browserName: 'webkit' as const,
         viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3,

@@ -17,14 +17,17 @@
     "build:web": "pnpm --filter @hachimi/web build",
     "build:desktop-gateway": "pnpm --filter @hachimi/desktop bundle:gateway",
     "test:desktop-rust": "cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml",
+    "test:desktop-shell": "pnpm build:web && pnpm build:desktop-gateway && HACHIMI_RUN_DESKTOP_SHELL=1 cargo test --release --features tauri/custom-protocol --manifest-path apps/desktop/src-tauri/Cargo.toml --test desktop_shell",
     "build:check": "pnpm build:web && pnpm build:desktop-gateway && node tools/guards/check-desktop-rust.mjs",
     "verify": "pnpm typecheck && pnpm lint && pnpm arch:check && pnpm test:unit && pnpm build:check && pnpm test:scenarios && pnpm test:e2e",
     "setup:browsers": "PLAYWRIGHT_BROWSERS_PATH=0 playwright install chromium --only-shell",
     "setup:webkit": "PLAYWRIGHT_BROWSERS_PATH=0 playwright install webkit",
-    "smoke:agy": "pnpm --filter @hachimi/ctl exec node src/smoke-real-agy.ts"
+    "smoke:agy": "pnpm --filter @hachimi/ctl exec node src/smoke-real-agy.ts",
+    "smoke:vps": "pnpm --filter @hachimi/ctl exec node src/smoke-vps-live.ts"
   },
   "devDependencies": {
     "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
+    "@playwright/mcp": "^0.0.86",
     "@playwright/test": "1.65.1",
     "@types/node": "24.13.2",
     "dependency-cruiser": "18.9.0",
