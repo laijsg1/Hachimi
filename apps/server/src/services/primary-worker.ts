@@ -125,15 +125,15 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     let project = projectExecution && { cwd: thread.cwd ?? projectExecution.defaultCwd, reportScope }
     if (project && projectExecution) {
       try {
-        project = { ...project, ...projectExecution.directory(project.cwd) }
+        project = { cwd: projectExecution.directory(project.cwd).cwd, reportScope }
       } catch {
         const candidates = [projectExecution.defaultCwd, projectExecution.workspace]
           .filter((dir, index, all) => dir !== project!.cwd && all.indexOf(dir) === index)
-        let recovered: (typeof project) | undefined
+        let recovered: { cwd: string; reportScope: string } | undefined
         for (const candidate of candidates) {
           try {
             const resolved = projectExecution.directory(candidate)
-            recovered = { reportScope, ...resolved }
+            recovered = { cwd: resolved.cwd, reportScope }
             if (setTaskThreadDirectory(db, task.sessionId, resolved.cwd, resolved.branchLabel, Date.now())) {
               ctx.threadHooks?.publish(task.sessionId)
             }

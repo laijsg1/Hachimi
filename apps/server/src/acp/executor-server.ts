@@ -55,8 +55,10 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
 
   const server = createServer({ allowHalfOpen: true }, (socket) => {
     socket.on('error', () => socket.destroy())
-    const serving = serve(socket, [...sockets.values()]).catch(() => {
-      process.stderr.write('执行器连接失败\n')
+    const serving = serve(socket, [...sockets.values()]).catch((error: unknown) => {
+      const code = error instanceof Error && /^[a-z0-9_]+$/u.test(error.message) ? error.message
+        : error instanceof Error ? error.name : 'unknown'
+      process.stderr.write(`执行器连接失败 (${code})\n`)
     }).finally(() => {
       sockets.delete(socket)
       socket.destroy()

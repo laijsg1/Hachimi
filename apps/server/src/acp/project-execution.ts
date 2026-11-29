@@ -47,7 +47,15 @@ export async function prepareProjectExecution(options: {
       async close() {},
       async launch(turn: ProjectTurn) {
         directories.directory(turn.cwd)
-        return { options: { ...options.base, executorSocket: options.remoteSocket, projectSocketScope: turn }, async cleanup() {} }
+        return {
+          options: {
+            ...options.base,
+            executorSocket: options.remoteSocket,
+            // Explicitly pick strict preface keys so extra caller fields never break project.sock z.strictObject parsing.
+            projectSocketScope: { cwd: turn.cwd, reportScope: turn.reportScope },
+          },
+          async cleanup() {},
+        }
       },
     }
   }
