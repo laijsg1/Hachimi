@@ -308,6 +308,26 @@ it('keeps zero-tool inference pending when no model is reported', async () => {
   })
 })
 
+it('recycles the hot process when negotiation omits offer.model instead of keeping it sticky', async () => {
+  const offers: (string | null)[] = []
+  await usingRouter({ routerHideConfig: true, steps: [] }, async (f) => {
+    expect((await f.run('coord without model')).status).toBe('completed')
+    expect(f.launches).toBe(1)
+    expect(f.budget.routerResidentBytes).toBe(0)
+
+    const channel = new ModelTierChannel(f.router)
+    expect(await channel.infer('neon', 'zero tool without model', new AbortController().signal)).toBeUndefined()
+    expect(f.launches).toBe(2)
+    expect(f.budget.routerResidentBytes).toBe(0)
+
+    await writeFile(join(f.dir, 'fixture.json'), JSON.stringify({ routerHideConfig: false, steps: [] }))
+    expect((await f.run('coord with model')).status).toBe('completed')
+    expect(f.launches).toBe(3)
+    expect(f.budget.routerResidentBytes).toBe(20)
+    expect(offers).toEqual([null, null, 'gemini-4-neon'])
+  }, { onNegotiated: (offer) => offers.push(offer.model) })
+})
+
 it('verifies a worker target after a cold Hydrogen ACP start taking 2500ms', async () => {
   const worker = { turnId: 'worker-id', generation: 1, originUserText: 'Prepare draft' }
   await usingRouter({ startupDelayMs: 2500, steps: [], variants: [{ channel: 'intent', steps: [

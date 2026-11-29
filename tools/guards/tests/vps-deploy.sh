@@ -229,6 +229,9 @@ grep -Fxq 'systemctl stop hachimi-gw.service hachimi-agent.service hachimi-agent
 grep -Fxq 'systemctl restart hachimi-agent.socket' deploy/setup-vps.sh
 grep -Fxq 'systemctl restart hachimi-agent.service' deploy/setup-vps.sh
 reject_match -Eq '18789' deploy/Caddyfile deploy/Caddyfile.loopback
+grep -Eq '^RestrictAddressFamilies=([^[:space:]]+[[:space:]]+)*AF_NETLINK([[:space:]]|$)' deploy/systemd/hachimi-gw.service
+reject_match -Fq 'HACHIMI_HEARTBEAT_ENABLED=false' deploy/setup-vps.sh
+reject_match -Fq -- '--worker-only' deploy/systemd/hachimi-smoke.service
 
 check_pair_vps() (
     source deploy/pair-vps.sh

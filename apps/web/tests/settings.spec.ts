@@ -90,6 +90,11 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
     expect(await sections.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
     expect(await dialog.locator('.drawer-content').evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
     expect(await html.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    const dialogBox = await dialog.boundingBox()
+    expect(dialogBox).not.toBeNull()
+    if (mobile) expect(dialogBox!.width).toBeLessThanOrEqual(391)
+    else expect(dialogBox!.width).toBeLessThanOrEqual(840)
   }
 
   async function verifyContrast() {
