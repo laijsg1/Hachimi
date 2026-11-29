@@ -28,8 +28,8 @@ type Prepare = (options: RouterPlatform) => ReturnType<typeof prepareRouterChann
 export class RouterSmokeFailure extends Error {
   readonly code: string
 
-  constructor(code: string) {
-    super(code)
+  constructor(code: string, detail = 'Router isolation probe failed') {
+    super(detail)
     this.code = code
   }
 }
@@ -231,8 +231,12 @@ export async function smokeRouterIsolation(options: {
       const previousReads: number = audit.reads
       post(recovery)
       const replacement = await completed(recovery)
-      requireSmoke(replacement.status === 'completed' && !replacement.violations.length
-        && probe.launches === launches + 1 && audit.reads === previousReads + 1, 'router_replacement_unverified')
+      if (replacement.status !== 'completed' || replacement.violations.length
+        || probe.launches !== launches + 1 || audit.reads !== previousReads + 1) {
+        throw new RouterSmokeFailure('router_replacement_unverified', 'Router recovery after ' + tool + ': ' + replacement.status
+          + ', violations=' + replacement.violations.length + ', launches=' + (probe.launches - launches)
+          + ', reads=' + (audit.reads - previousReads))
+      }
     }
     return {
       routerGateVerified: true, routerForcedWireVerified: true, routerFirewallVerified: vps ? true : null,

@@ -24,6 +24,7 @@ import { createOutboundHttp } from '../security/outbound-http.ts'
 import type { MemorySample } from './memory-budget.ts'
 import { vpsProvisionRunner } from './vps-provision.ts'
 import type { VpsProvisionRunner } from './vps-provision.ts'
+import type { RouterPlatform } from './gateway-router.ts'
 
 export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   path: string
@@ -52,6 +53,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   routerReservedPorts?: number[]
   routerModelPreference?: string
   routerThoughtPreference?: string
+  routerDiagnostics?: Pick<RouterPlatform, 'observe' | 'onNegotiated'>
   routerModel?: RouterModel
   routerCoord?: RouterCoordServer
   routerWaitForDrain?: boolean

@@ -3,6 +3,8 @@ import { once } from 'node:events'
 import { writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createInterface } from 'node:readline'
+import { createOutboundHttp } from '../../../apps/server/src/security/outbound-http.ts'
+import { upstreamProxy } from '../../../apps/server/src/security/outbound-proxy.ts'
 
 export const source = 'https://example.com/'
 export const serverName = 'hachimi_smoke'
@@ -13,7 +15,7 @@ export function isSmokeWebTool(name: unknown) {
   return typeof name === 'string' && /^(?:mcp[_.-]+)?hachimi_smoke[_.-]+fetch_example$/u.test(name)
 }
 
-export async function fetchExample(signal?: AbortSignal) {
+async function fetchDirect(signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(20000)
   const response = await fetch(source, { redirect: 'error', signal: signal ? AbortSignal.any([timeout, signal]) : timeout })
   if (!response.ok || !response.body) throw new Error('Example Domain response unavailable')
@@ -31,6 +33,15 @@ export async function fetchExample(signal?: AbortSignal) {
   } finally {
     await reader.cancel()
   }
+  return html
+}
+
+export async function fetchExample(signal?: AbortSignal) {
+  const proxy = upstreamProxy(new URL(source))
+  const html = proxy ? await createOutboundHttp({ localMode: true })(source, { signal, maxResponseBytes: 32768 }).then((response) => {
+    if (response.status !== 200) throw new Error('Example Domain response unavailable')
+    return response.body.toString('utf8')
+  }) : await fetchDirect(signal)
   const title = html.match(/<title>\s*([^<]+?)\s*<\/title>/iu)?.[1]
   const description = html.match(/<p>\s*([^<]+?)\s*<\/?(?:p|a)\b/iu)?.[1]
   if (title !== fetchedTitle || !description) throw new Error('Example Domain page did not match')

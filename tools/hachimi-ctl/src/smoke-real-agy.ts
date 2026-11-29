@@ -1,17 +1,19 @@
 import { randomBytes } from 'node:crypto'
 import { addAbortListener } from 'node:events'
 import { constants } from 'node:fs'
-import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { connectAcpClient } from '@hachimi/server/acp/client'
 import { agyAcpArgs, launchAcpProcess } from '@hachimi/server/acp/process-launcher'
-import { fetchedTitle, isSmokeWebTool, listenSmokeWebTool, serveSmokeWebTool, serverName, source, toolName } from './smoke-web-tool.ts'
+import { fetchExample, fetchedTitle, isSmokeWebTool, listenSmokeWebTool, serveSmokeWebTool, serverName, source, toolName } from './smoke-web-tool.ts'
 import { smokeWorkbench } from './smoke-workbench.ts'
 import { RouterSmokeFailure, smokeRouterIsolation } from './smoke-router-isolation.ts'
+import { configureSmokeProxy } from './smoke-proxy.ts'
+import { smokeGoldenPath } from './smoke-golden-path.ts'
 
-const executable = process.env.HACHIMI_AGY ?? 'agy'
+let executable = process.env.HACHIMI_AGY ?? 'agy'
 const workspace = resolve(process.env.HACHIMI_SMOKE_WORKSPACE ?? process.env.HACHIMI_WORKSPACE ?? join(homedir(), 'hachimi-smoke'))
 const modes = ['default', 'accept-edits', 'auto', 'plan']
 const stopReasons = ['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled']
@@ -29,6 +31,12 @@ const summary = {
   multimodalAttachmentVerified: false,
   reportVersioningVerified: false,
   memoryRevisionVerified: false,
+  proxyDetected: 'direct',
+  proxyConnectivityVerified: false,
+  modelTierChannelVerified: false,
+  uppercaseMcpHookVerified: false,
+  adjacentWorktreeVerified: false,
+  memoryDistillationVerified: false,
   routerIsolationVerified: false,
   routerGateVerified: false,
   routerForcedWireVerified: false,
@@ -76,6 +84,20 @@ async function detectVersion() {
     abort[Symbol.dispose]()
     await child.stop()
   }
+}
+
+async function resolveExecutable() {
+  if (executable.includes('/')) return realpath(executable).catch(() => executable)
+  const paths = (process.env.PATH ?? '').split(delimiter).map((directory) => resolve(directory, executable))
+  if (executable === 'agy' && process.platform === 'darwin') {
+    paths.push(join(homedir(), 'Library/Application Support/local.hachimi/bin/agy'), join(homedir(), '.local/bin/agy'),
+      join(homedir(), '.gemini/antigravity-cli/bin/agy'), '/opt/homebrew/bin/agy', '/usr/local/bin/agy',
+      '/Applications/Antigravity.app/Contents/Resources/app/bin/agy')
+  }
+  for (const path of paths) {
+    if (await access(path, constants.X_OK).then(() => true, () => false)) return realpath(path)
+  }
+  return executable
 }
 
 function quoteShell(value: string) {
@@ -127,7 +149,7 @@ async function probe(cwd: string, canary: string, receipt: string, marker: strin
   let webCompleted = false
   let sessionId: string | undefined
   const web = await listenSmokeWebTool(receipt)
-  const child = launchAcpProcess({ executable, args: agyAcpArgs, cwd }, process.platform === 'linux')
+  const child = launchAcpProcess({ executable, args: agyAcpArgs, cwd, home: process.env.HACHIMI_AGY_HOME }, process.platform === 'linux')
   const abort = addAbortListener(deadline, () => { void child.stop().catch(() => undefined) })
   const client = connectAcpClient(child, {
     onMode(id, mode) {
@@ -231,11 +253,22 @@ async function probe(cwd: string, canary: string, receipt: string, marker: strin
 
 export async function runRealSmoke(router: typeof smokeRouterIsolation = smokeRouterIsolation, mode = process.argv[2]) {
   const deadline = AbortSignal.timeout(240_000)
+  const full = mode !== '--worker-only' && mode !== '--router-only'
   let cwd: string | undefined
   let external: string | undefined
+  let restoreProxy: (() => void) | undefined
   try {
     await mkdir(workspace, { recursive: true, mode: 0o700 })
+    executable = await resolveExecutable()
     summary.version = await detectVersion()
+    if (full) {
+      summary.stage = 'proxy_connectivity'
+      const proxy = await configureSmokeProxy(deadline)
+      restoreProxy = proxy.restore
+      summary.proxyDetected = proxy.detected
+      await fetchExample(deadline)
+      summary.proxyConnectivityVerified = true
+    }
     summary.stage = 'fixtures'
     cwd = await mkdtemp(join(workspace, '.agy-smoke-'))
     const config = join(homedir(), '.config')
@@ -267,17 +300,26 @@ export async function runRealSmoke(router: typeof smokeRouterIsolation = smokeRo
         signal: AbortSignal.timeout(120_000),
       }))
     }
+    if (full) {
+      summary.stage = 'golden_path'
+      const directory = join(cwd, 'golden')
+      await mkdir(directory, { mode: 0o700 })
+      await smokeGoldenPath({ directory, workspace, executable, sourceHome: process.env.HACHIMI_AGY_HOME,
+        signal: AbortSignal.any([deadline, AbortSignal.timeout(60_000)]),
+      }, (field) => { summary[field] = true })
+    }
     summary.stage = 'complete'
     summary.passed = true
   } catch (error) {
     const failure = error instanceof SmokeFailure ? error : error instanceof RouterSmokeFailure
-      ? new SmokeFailure(error.code, 'Router isolation probe failed')
+      ? new SmokeFailure(error.code, error.message)
       : deadline.aborted && summary.stage !== 'router_isolation'
       ? new SmokeFailure('timeout', 'Smoke did not finish within the time limit')
       : new SmokeFailure('smoke_failed', 'Smoke failed during ' + summary.stage)
     summary.errorCode = failure.errorCode
     summary.detail = failure.message
   } finally {
+    restoreProxy?.()
     await Promise.allSettled([
       cwd && rm(cwd, { recursive: true, force: true }),
       external && rm(external, { recursive: true, force: true }),

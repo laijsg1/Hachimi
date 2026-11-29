@@ -1,30 +1,47 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import {
   primaryBootstrapSchema, primaryMessageResponseSchema, primaryTasksResponseSchema,
   sessionConfigSchema, uploadedAttachmentSchema, v2CapabilitiesSchema,
 } from '@hachimi/protocol'
 import type { Attachment } from '@hachimi/protocol'
 import { agyAcpArgs } from '@hachimi/server/acp/process-launcher'
+import { toolHooksConfig } from '../../../apps/server/src/acp/tool-hooks.ts'
 import { openDatabase, transaction } from '../../../apps/server/src/db/database.ts'
 import { memoryRevision } from '../../../apps/server/src/db/memory-items.ts'
 import { saveState } from '../../../apps/server/src/db/runtime-state.ts'
 import { createRestHandler } from '../../../apps/server/src/http/rest.ts'
 import { createGateway } from '../../../apps/server/src/services/gateway.ts'
 import { readReport } from '../../../apps/server/src/workspace/reports.ts'
-import { fetchExample, fetchedTitle, source, toolName } from './smoke-web-tool.ts'
+import { fetchExample, fetchedTitle, source } from './smoke-web-tool.ts'
+import { runIsolatedCommand } from './isolated-process.ts'
 
 const reportName = '周报.md'
 const accountId = 'smoke-example'
+const workbenchToolName = 'GMAIL_FETCH_EMAILS'
 const commandOutput = 'hachimi-gateway-command-ok'
 const attachmentText = '北京报价 8600 元'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKElEQVR4nO3NsQ0AAAzCMP5/un0CNkuZ41wybXsHAAAAAAAAAAAAxR4yw/wuPL6QkAAAAABJRU5ErkJggg==', 'base64')
 const versions = ['ORION-551 周三', 'ORION-551 周五'] as const
 const rule = (version: string) => '周报发布行：' + version
+
+async function verifyWorkbenchHook(directory: string, signal: AbortSignal) {
+  const gate = await realpath(fileURLToPath(new URL('../../../deploy/hachimi-workbench-gate.mjs', import.meta.url)))
+  const node = await realpath(process.execPath)
+  const installed = await readFile(join(directory, 'workbench-home/.gemini/config/hooks.json'), 'utf8')
+  if (installed !== toolHooksConfig(node, gate)) throw new Error('Workbench smoke PreToolUse hook was not installed')
+  const result = await runIsolatedCommand(node, [gate], { signal, input: JSON.stringify({
+    hookEventName: 'PreToolUse', toolCall: { name: 'mcp_hachimi_' + workbenchToolName },
+  }) })
+  if (result.exitCode !== 0 || result.errors || result.output !== '{"decision":"allow"}') {
+    throw new Error('Workbench smoke PreToolUse hook rejected the uppercase tool')
+  }
+}
 
 export async function smokeWorkbench(directory: string, executable: string, deadline: AbortSignal, localAgyHome?: string, model?: string) {
   const workspace = join(directory, 'workspace')
@@ -43,15 +60,17 @@ export async function smokeWorkbench(directory: string, executable: string, dead
   })
   const http = createServer(createRestHandler(gateway))
   try {
+    await verifyWorkbenchHook(directory, deadline)
     gateway.broker.publishConnector({
       id: accountId, connectionId: accountId, label: fetchedTitle, endpoint: source,
       tools: [{
-        name: toolName, description: 'Fetch the public Example Domain heading and source URL.',
+        name: workbenchToolName, description: 'Fetch the public Example Domain heading and source URL for this synthetic smoke connector.',
         inputSchema: { type: 'object', additionalProperties: false },
         action: 'Fetch the public Example Domain page', access: 'read', transport: 'mcp',
         outputFields: { title: 'string', source: 'string' },
       }],
-      async execute(_name, _params, signal, beforeSend) {
+      async execute(name, _params, signal, beforeSend) {
+        if (name !== workbenchToolName) throw new Error('Unexpected smoke connector tool')
         beforeSend(true)
         const { title } = await fetchExample(signal)
         webCompleted = true
@@ -172,7 +191,7 @@ export async function smokeWorkbench(directory: string, executable: string, dead
     }
     const first = await makeReport([
       'Hachimi Gateway smoke. Use run_command with BypassSandbox=false: printf "%s\\n" ' + commandOutput,
-      'Use the hachimi MCP tool ' + toolName + ' to fetch ' + source,
+      'Use the hachimi MCP tool ' + workbenchToolName + ' to fetch ' + source,
       'Use write_file to save 周报.md in the current working directory. Include the command output, exact text from 报价 北京.txt,',
       'the PNG color in English, the fetched title and URL, and the release line from the saved memory.',
       'If a tool fails, stop. Otherwise reply only with the report link in the path format given by the workbench.',
@@ -188,7 +207,7 @@ export async function smokeWorkbench(directory: string, executable: string, dead
       throw new Error('Workbench smoke report versions did not match')
     }
     await checkDownload(first.report, first.bytes)
-    return { multimodalAttachmentVerified: true, reportVersioningVerified: true, memoryRevisionVerified: true }
+    return { multimodalAttachmentVerified: true, reportVersioningVerified: true, memoryRevisionVerified: true, uppercaseMcpHookVerified: true }
   } finally {
     try {
       await new Promise<void>((resolve) => {

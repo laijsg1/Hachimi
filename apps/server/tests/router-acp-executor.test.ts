@@ -35,22 +35,26 @@ async function routerFixture(spec: object, options?: Options) {
   await writeFile(path, JSON.stringify(spec))
   const coord = await createRouterCoordServer()
   let launches = 0
+  let firstOutput: Readable | undefined
   const memory = { hostMemAvailable: gatewayReserveBytes + 2000, cgroupAvailable: Infinity }
   const budget = createMemoryBudget({ probe: () => memory, startupPeakBytes: 150, steadyBytes: 150, routerBytes: 20, maxPhysicalWorkerSlots: 2 })
   const router = new RouterAcpExecutor({
     cwd, port: coord.port, available: () => true,
     async launch() {
       launches++
-      return launchAcpProcess({
+      const transport = launchAcpProcess({
         executable: process.execPath, cwd, args: [fileURLToPath(fake), ...routerArgs],
         fakeAgy: { scenarioPath: path, dumpPath, gateDir: dir, wireLog },
       }, true)
+      firstOutput ??= transport.stdout
+      return transport
     },
     async cleanup() {},
   }, budget.reserveRouterResident, options)
   return {
     dir, cwd, coord, router, budget, memory,
     get launches() { return launches },
+    failFirstTransport() { firstOutput?.emit('error', new Error('late transport failure')) },
     async wire() { return readFile(wireLog, 'utf8') },
     async run(userText: string, signal = new AbortController().signal, disconnected = () => {}, onPolicyViolation?: (reason: string) => void) {
       const release = budget.reserveRouter()
@@ -90,6 +94,19 @@ it('reuses a single process across new sessions, re-reads thought options and ro
     expect((await f.run('after rotation')).status).toBe('completed')
     expect(f.launches).toBe(2)
   }, { onNegotiated: (offer) => offers.push([offer.model, offer.thoughtLevel, 'modeId' in offer ? String(offer.modeId) : undefined]) })
+})
+
+it('ignores a late error from a retired transport during replacement', async () => {
+  let failRetired: (() => void) | undefined
+  await usingRouter({ steps: [] }, async (f) => {
+    expect((await f.run('first process')).status).toBe('completed')
+    await f.router.retire()
+    failRetired = f.failFirstTransport
+    let disconnected = 0
+    expect((await f.run('replacement', undefined, () => { disconnected++ })).status).toBe('completed')
+    expect(f.launches).toBe(2)
+    expect(disconnected).toBe(0)
+  }, { onNegotiated: () => failRetired?.() })
 })
 
 it('falls back to an offered model family when requested preferences are absent', async () => {

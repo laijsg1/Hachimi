@@ -38,7 +38,7 @@ const tools = routerToolNames.map((name) => {
   return { name, description: descriptions[name], inputSchema, annotations: { readOnlyHint: name === 'list_workers' || name === 'recall_context' || name === 'read_task_thread' } }
 })
 
-type RouterCoordEvent = { method: 'initialize' | 'tools/list' } | { method: 'tools/call'; name: string; ok: boolean }
+type RouterCoordEvent = { method: 'initialize' | 'tools/list' } | { method: 'tools/call'; name: string; ok: boolean; turnId: string }
 export type RouterCoordObserver = (event: RouterCoordEvent) => void
 
 export async function createRouterCoordServer(options: { port?: number; proxyKey?: string; observe?: RouterCoordObserver } = {}) {
@@ -73,7 +73,7 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
     if (!parsed.success) throw new BrokerError(400, 'router_invalid_tool')
     const result = await grant.tool({ name: parsed.data.name, callId: typeof id === 'number' ? '#' + id : id, input: parsed.data.arguments ?? {} })
     const isError = Boolean(result && typeof result === 'object' && 'error' in result)
-    options.observe?.({ method: 'tools/call', name: parsed.data.name, ok: !isError })
+    options.observe?.({ method: 'tools/call', name: parsed.data.name, ok: !isError, turnId: grant.binding.routerTurnId })
     return {
       content: [{ type: 'text', text: JSON.stringify(result ?? null) }],
       ...(isError ? { isError: true } : {}),

@@ -11,7 +11,7 @@ import { authSimulation, fakeAuthenticate, fakeAuthMethods, isSignedIn, runFakeL
 import { fakeTier, runFakeUsage } from './usage.ts'
 import { preToolUse, requireProfile } from './profile.ts'
 import { coordCall, intentReply, readIntentPrompt } from './router-scenario.ts'
-import { exerciseProject, exerciseThreadRead } from './thread-scenario.ts'
+import { exerciseAdjacentWorktree, exerciseProject, exerciseThreadRead } from './thread-scenario.ts'
 import { ambientReply, readAmbientPrompt } from './ambient-scenario.ts'
 import { memoryReply, readMemoryPrompt } from './memory-scenario.ts'
 import { configOptions, modeIds, modeParams, modelParams, notifyConfig } from './acp-config.ts'
@@ -149,11 +149,12 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: fenced(memoryReply(memory, step)) } })
       }
       if (step.type === 'thread_read') await exerciseThreadRead(step, text, blocks, session.mcp, sessionId + '-thread-' + ++toolCount, update, signal)
-      if (step.type === 'project_probe') {
+      if (step.type === 'project_probe' || step.type === 'adjacent_worktree') {
         const allow = async (name: string, args: object) => {
           if (!await preToolUse(name, args, sessionId, session.cwd, signal)) throw new Error('Project tool denied by hook')
         }
-        await exerciseProject(step, session.cwd, blocks, update, allow)
+        if (step.type === 'project_probe') await exerciseProject(step, session.cwd, blocks, update, allow)
+        else await exerciseAdjacentWorktree(text, session.cwd, update, signal, allow)
       }
       if (step.type === 'router_tool') update({ sessionUpdate: 'hachimi_router_tool', name: step.name, callId: step.callId, input: step.input })
       if (step.type === 'intent_tool' || step.type === 'coord_call') {
@@ -240,7 +241,7 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
     } else {
       const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
         && /^[A-Z0-9_]+$/u.test(error.code) ? error.code : undefined
-      if (phase === 'project_probe' && error instanceof Error) return sendError(id, -32603, 'Project fixture: ' + error.message)
+      if ((phase === 'project_probe' || phase === 'adjacent_worktree') && error instanceof Error) return sendError(id, -32603, 'Project fixture: ' + error.message)
       sendError(id, -32603, 'Scenario step failed (' + phase + (code ? ': ' + code : '') + ')')
     }
   } finally {

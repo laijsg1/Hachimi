@@ -167,6 +167,7 @@ export async function createGateway(options: GatewayOptions) {
       socket: options.routerAcpSocket, port: options.routerCoordPort, brokerPort: Number(new URL(broker.url).port),
       reservedPorts: options.routerReservedPorts,
       model: options.routerModelPreference, thought: options.routerThoughtPreference,
+      ...options.routerDiagnostics,
     }, options.routerFingerprint, budget) : undefined
   const useFixtureRouter = !routerDisabled && options.routerEnabled && !externalRouter
   const fixtureRouter = options.launch.fakeAgy

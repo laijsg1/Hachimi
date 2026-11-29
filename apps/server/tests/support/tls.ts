@@ -8,8 +8,8 @@ export const tlsFixture = {
   cert: readFileSync(new URL('../fixtures/outbound-tls-cert.pem', import.meta.url)),
 }
 
-export async function serveTls(handle: (request: IncomingMessage, response: ServerResponse) => void) {
-  const server = createServer(tlsFixture, handle)
+export async function serveTls(handle: (request: IncomingMessage, response: ServerResponse) => void, credentials = tlsFixture) {
+  const server = createServer(credentials, handle)
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const { port } = server.address() as { port: number }

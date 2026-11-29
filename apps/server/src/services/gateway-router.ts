@@ -28,6 +28,7 @@ export type RouterPlatform = {
   model?: string
   thought?: string
   observe?: RouterCoordObserver
+  onNegotiated?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['onNegotiated']
   registerProcess?: (path: string) => void
   unregisterProcess?: (path: string) => void
 }
@@ -85,7 +86,9 @@ export async function verifiedGatewayRouter(options: RouterPlatform, verified: s
         timed.add(role)
         process.stderr.write('Router ' + role + ' sessionSetupMs=' + Math.round(sessionSetupMs) + ' promptMs=' + Math.round(promptMs) + '\n')
       },
-      onNegotiated({ fallback, tier, model, thoughtLevel }) {
+      onNegotiated(offer) {
+        options.onNegotiated?.(offer)
+        const { fallback, tier, model, thoughtLevel } = offer
         const safeLabel = (label: string | null) => label && /^[a-z0-9._-]{1,80}$/iu.test(label) ? label : 'unreported'
         const actual = safeLabel(model) + '/' + safeLabel(thoughtLevel) + (fallback.length ? ' (' + fallback.join(', ') + ')' : '')
         if (reported.get(tier) === actual) return

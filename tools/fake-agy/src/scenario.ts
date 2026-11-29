@@ -3,7 +3,7 @@ import { appendFile, readFile, writeFile } from 'node:fs/promises'
 import { z } from 'zod'
 import { ambientChannel, ambientReplyStep } from './ambient-scenario.ts'
 import { memoryReplyStep } from './memory-scenario.ts'
-import { projectStep, threadReadStep } from './thread-scenario.ts'
+import { projectStep, threadReadStep, worktreeStep } from './thread-scenario.ts'
 import { mcpCall } from './mcp.ts'
 
 const option = z.strictObject({
@@ -17,6 +17,7 @@ const steps = z.array(z.discriminatedUnion('type', [
   memoryReplyStep,
   ambientReplyStep,
   projectStep,
+  worktreeStep,
   threadReadStep,
   z.strictObject({ type: z.literal('previous_update'), update: z.looseObject({ sessionUpdate: z.string() }) }),
   z.strictObject({ type: z.literal('update'), update: z.looseObject({ sessionUpdate: z.string() }) }),

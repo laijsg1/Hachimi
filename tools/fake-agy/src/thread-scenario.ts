@@ -1,6 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { connect } from 'node:net'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { runIsolatedCommand } from '../../hachimi-ctl/src/isolated-process.ts'
 import { mcpCall } from './mcp.ts'
@@ -15,7 +15,30 @@ export const projectStep = z.strictObject({
   type: z.literal('project_probe'), worktree: z.string(), blocked: z.array(z.string()), report: z.string(), socket: z.string(),
   branch: z.string().default('thread/isolated'), checkNode: z.boolean().default(false),
 })
+export const worktreeStep = z.strictObject({ type: z.literal('adjacent_worktree') })
 type Update = (value: object) => void
+
+export async function exerciseAdjacentWorktree(text: string, cwd: string, update: Update, signal: AbortSignal,
+  allow: (name: string, args: object) => Promise<void>) {
+  const branch = /worktree add -b (smoke\/[a-f0-9]{8}) \.\.\/smoke-wt/u.exec(text)?.[1]
+  const script = /from the new worktree: ([^\n]+)/u.exec(text)?.[1]
+  if (!branch || !script) throw new Error('Expected a Git worktree and Node command')
+  const adjacent = resolve(cwd, '../smoke-wt')
+  for (const [workingDirectory, name, args] of [
+    [cwd, 'git', ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '-b', branch, '../smoke-wt']],
+    [adjacent, 'node', ['-e', script]],
+  ] as const) {
+    const rawInput = { Cwd: workingDirectory, CommandLine: [name, ...args].join(' '), BypassSandbox: false }
+    await allow('run_command', rawInput)
+    const result = await runIsolatedCommand(name, [...args], { cwd: workingDirectory, env: process.env, signal })
+    if (result.exitCode !== 0) throw new Error('Project toolchain command failed')
+    update({ sessionUpdate: 'tool_call', name: 'run_command', toolCallId: name, kind: 'execute', status: 'completed', rawInput,
+      rawOutput: { exit_code: result.exitCode, output: result.output } })
+  }
+  await allow('list_dir', { Path: adjacent })
+  update({ sessionUpdate: 'tool_call', name: 'list_dir', toolCallId: 'worktree-directory', kind: 'read', status: 'completed', rawInput: { Path: adjacent } })
+  reply('Worktree created.', update)
+}
 
 function reply(text: string, update: Update) {
   update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })

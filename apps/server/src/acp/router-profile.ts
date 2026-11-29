@@ -62,16 +62,16 @@ export function routerSeatbeltProfile(executable: string, cwd: string, home: str
   const literal = (path: string) => '(literal ' + JSON.stringify(path) + ')'
   const subpath = (path: string) => '(subpath ' + JSON.stringify(path) + ')'
   const node = realpathSync(process.execPath)
-  const shell = realpathSync('/bin/sh')
+  const shells = ['/bin/sh', '/bin/bash', '/bin/dash', '/bin/zsh']
   const hook = routerGatePath()
   const keychains = sourceHome ? [join(sourceHome, 'Library/Keychains')] : []
-  const runtime = [executable, node, shell, hook]
+  const runtime = [executable, node, hook, '/private/var/select/sh', ...shells]
   const osPaths = ['/System/Library', '/usr/lib', '/usr/share/zoneinfo', '/private/var/db/timezone', '/private/etc/ssl', '/private/etc/localtime',
     '/dev/null', '/dev/random', '/dev/urandom', '/dev/zero']
   const readable = [...osPaths, ...keychains, join(dirname(dirname(node)), 'lib'), home, cwd]
   return [
     '(version 1)', '(deny default)', '(import "dyld-support.sb")', '(allow signal (target self))', '(allow sysctl-read)',
-    '(allow process-fork)', '(allow process-exec ' + [executable, node, shell].map(literal).join(' ') + ')',
+    '(allow process-fork)', '(allow process-exec ' + [executable, node, ...shells].map(literal).join(' ') + ')',
     '(allow file-read* ' + readable.map(subpath).join(' ') + ' ' + runtime.map(literal).join(' ') + ')',
     '(allow file-read-metadata ' + seatbeltAncestors([...readable, ...runtime]).map(literal).join(' ') + ')',
     '(allow file-write* ' + subpath(home) + ' ' + literal('/dev/null') + ')',
