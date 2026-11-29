@@ -237,7 +237,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     if (grant.phase !== 'ready' || id === undefined) throw new BrokerError(400, 'broker_session_not_ready')
     if ('recall' in grant.binding) return dispatchRecall(db, vault, grant.binding, message)
     if ('tools' in grant.binding) return dispatchWorkbench(grant, grant.binding, message, grants.valid, permissions)
-    if ('acquire' in grant.binding) return dispatchDesktop(grant, grant.binding, message, grants.valid)
+    if ('acquire' in grant.binding) return dispatchDesktop(grant, grant.binding, message, grants.valid, db, vault)
     if (method === 'tools/list') {
       const tools = catalog.get(grant.binding.connectedAccountId)
       return { tools: grant.binding.grantedTools.map((name) => toolDefinition(tools!.get(name)!)) }

@@ -84,7 +84,7 @@ async function fixture(limit?: number) {
 
   const epoch = gateway.workbench.post({ localId: 'epoch-fixture', text: 'worker fixture' }).turn!.runEpoch
 
-  async function mount() {
+  async function mount(name = 'get_record') {
     const sessionId = gateway.createSession('Broker test session').id
     const { turn } = beginTurnWithUserMessage(db, { sessionId, localId: randomUUID(), text: 'worker fixture', runEpoch: epoch, now: Date.now() })
     db.prepare("UPDATE turns SET source = 'worker' WHERE id = ?").run(turn!.id)
@@ -102,7 +102,7 @@ async function fixture(limit?: number) {
     })
     expect((await rpc('initialize', { protocolVersion: '2025-06-18' })).status).toBe(200)
     expect((await rpc('notifications/initialized')).status).toBe(202)
-    return { call: (args: unknown) => rpc('tools/call', { name: 'vault_op_get_record', arguments: args }) }
+    return { call: (args: unknown) => rpc('tools/call', { name: 'vault_op_' + name, arguments: args }) }
   }
 
   return { api, create, database, db, directory, key, keys, received, gateway, mount }
@@ -159,11 +159,11 @@ it('rejects invalid templates and invocation parameters before creating approval
 
 it('revokes approval and old Broker capabilities on credential rotation, restore and key loss', async () => {
   const f = await fixture()
-  const { id, template } = await f.create()
+  const { id, template } = await f.create({ name: 'update_record', label: 'Update record', description: 'Update one record', method: 'POST' })
   const { id: operation } = vaultTemplateSchema.parse(await (await f.api('templates', 'POST', template)).json())
   const path = 'templates/' + operation + '/grant'
   await f.api(path, 'PATCH', { granted: true })
-  const live = await f.mount()
+  const live = await f.mount(template.name)
   const call = live.call({ id: 'approved' })
   const approval = () => f.db.prepare('SELECT permission_id FROM broker_approvals ORDER BY rowid DESC').get()?.permission_id
   await expect.poll(approval).toEqual(expect.any(String))
@@ -173,7 +173,7 @@ it('revokes approval and old Broker capabilities on credential rotation, restore
   expect((await live.call({ id: 'old' })).status).toBe(401)
   expect(await f.gateway.resolvePermission(first, allow)).toMatchObject({ result: 'stale' })
 
-  const second = await f.mount()
+  const second = await f.mount(template.name)
   const pending = second.call({ id: 'restore' })
   await expect.poll(approval).not.toBe(first)
   const secondId = String(approval())

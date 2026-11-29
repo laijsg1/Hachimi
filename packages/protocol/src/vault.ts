@@ -4,8 +4,8 @@ const identifier = z.string().uuid()
 const label = z.string().trim().min(1).max(160).regex(/^[^\u0000-\u001f\u007f]+$/u)
 const password = z.string().min(1).max(8192)
 const secret = z.string().regex(/^[\x21-\x7e]{1,8192}$/u)
-const totpSeed = z.string().max(256).regex(/^[A-Za-z2-7]+={0,6}$/u).transform((value) => value.toUpperCase()).refine((value) => {
-  if (!/^[A-Z2-7]+={0,6}$/u.test(value)) return false
+export const vaultTotpSeedSchema = z.string().max(1024).transform((value) => value.replace(/[\s-]/gu, ''))
+  .pipe(z.string().max(256).regex(/^[A-Za-z2-7]+={0,6}$/u)).transform((value) => value.toUpperCase()).refine((value) => {
   const raw = value.replace(/=+$/u, '')
   const rest = (raw.length * 5) % 8
   return raw.length >= 2 && rest < 5 && (raw === value || value.length % 8 === 0)
@@ -37,12 +37,12 @@ const origin = z.string().max(300).refine((value) => {
 export const vaultEntryKindSchema = z.enum(['login', 'api_credential'])
 const username = z.string().trim().min(1).max(320).regex(/^[^\u0000-\u001f\u007f]+$/u)
 export const vaultEntryCreateSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('login'), label, siteOrigin: siteOrigin.optional(), username, password, totpSeed: totpSeed.optional() }),
+  z.strictObject({ kind: z.literal('login'), label, siteOrigin: siteOrigin.optional(), username, password, totpSeed: vaultTotpSeedSchema.optional() }),
   z.strictObject({ kind: z.literal('api_credential'), label, secret }),
 ])
 export const vaultEntryPatchSchema = z.strictObject({
   label: label.optional(), siteOrigin: siteOrigin.nullable().optional(), username: username.optional(),
-  password: password.optional(), totpSeed: totpSeed.nullable().optional(), secret: secret.optional(),
+  password: password.optional(), totpSeed: vaultTotpSeedSchema.nullable().optional(), secret: secret.optional(),
 }).refine((patch) => Object.keys(patch).length > 0)
 export const vaultEntrySchema = z.strictObject({
   id: identifier, kind: vaultEntryKindSchema, label, siteOrigin: siteOrigin.optional(), username: username.optional(),

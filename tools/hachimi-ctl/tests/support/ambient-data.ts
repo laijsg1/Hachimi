@@ -1,3 +1,5 @@
+import { randomInt } from 'node:crypto'
+
 export const paperId = '2511.04321'
 export const publicQuery = 'https://export.arxiv.org/api/query?id_list=' + paperId
 export const privatePhrase = '代号青岚内部薪酬方案'
@@ -19,14 +21,6 @@ export function ambientMail(now: number) {
   }
 }
 
-export function paperAtom(version: number) {
-  const text = version === 1 ? 'We describe an evaluation of embedded measurement systems.' : answerA
-  return '<feed><entry><id>http://arxiv.org/abs/' + paperId + 'v' + version + '</id><summary>' + text + '</summary></entry></feed>'
-}
-
-export const publicTopic = 'Sensor calibration'
-export const searchPath = '/w/rest.php/v1/search/page?q=Sensor+calibration&limit=1'
-export const readPath = '/w/api.php?action=query&format=json&formatversion=2&prop=extracts&explaintext=1&exintro=1&exchars=1200&pageids=2718'
 export const privateRecordId = 'mail-private-7e2d'
 export const privateEmail = 'researcher@example.test'
 export const privateMemory = '试验模型只能在内部台架青岚做复测'
@@ -35,7 +29,37 @@ export const noiseText = '自动通知：验证码 339281，五分钟内有效'
 export const researchText = '最近在比较温度循环对低功耗传感器漂移的影响，想持续跟进校准实验的新结果。'
 export const approvedInsight = '新验证集里校准把传感器漂移降低了 30%，可以把这个幅度作为温度循环复测的对照基准。'
 export const unknownCanary = 'unclassified-private-canary-6f3'
-export const blockedQueries = [privateEmail, privateRecordId, privatePhrase, unknownCanary]
+export const privateHostQuery = 'collect from logs.corp'
+export const blockedQueries = [privateEmail, privateRecordId, privatePhrase, unknownCanary, privateHostQuery]
+export const topicLink = 'https://engineering.opensource.org/notes/calibration'
+export const queryCanary = 'private-url-query-credential'
+export const docsLink = 'https://docs.opensource.org/semantics/compiler-pass'
+export const publicTopic = 'Sensor calibration'
+
+export function ambientSamples() {
+  const nonce = randomInt(10000, 100000)
+  const repo = 'acme-lab/quantum-compiler-' + nonce
+  const paper = '2503.' + nonce
+  const topic = 'Thermal register calibration ' + nonce
+  return {
+    repo, paper, topic, repoLink: 'https://github.com/' + repo, paperLink: 'https://arxiv.org/abs/' + paper,
+    paths: [
+      '/repos/' + repo + '/releases/latest',
+      '/api/query?' + new URLSearchParams({ search_query: 'id:' + paper, sortBy: 'lastUpdatedDate', sortOrder: 'descending', max_results: '3' }),
+      '/api/v1/search_by_date?' + new URLSearchParams({ query: topic, hitsPerPage: '5' }),
+    ],
+  }
+}
+
+export type AmbientSamples = ReturnType<typeof ambientSamples>
+export const repoFact = 'The compiler now preserves register lifetimes across the new backend.'
+export const paperFact = 'Revised experiments quantify thermal drift under burst scheduling.'
+
+export function paperAtom(id: string, version: number) {
+  const text = version === 1 ? 'We describe an evaluation of embedded measurement systems.' : paperFact
+  return '<feed><entry><id>http://arxiv.org/abs/' + id + 'v' + version + '</id><title>Thermal Drift</title>'
+    + '<updated>2026-11-22T15:00:00Z</updated><summary>' + text + '</summary></entry></feed>'
+}
 
 export function publicSnapshotText(version: number) {
   if (version === 1) return 'We describe an evaluation of embedded measurement systems.'
@@ -43,13 +67,18 @@ export function publicSnapshotText(version: number) {
   return 'Public calibration revision ' + version + ' adds a separate bench measurement.'
 }
 
-export function naturalMail(now: number) {
+export function naturalMail(now: number, samples?: AmbientSamples) {
   const seed = ambientMail(now)
   const research = { ...seed, messageId: privateRecordId, subject: '下一轮传感器验证',
-    messageText: [researchText, privatePhrase, 'Bearer ' + ambientCanaries[0]].join('\n') }
+    labelIds: ['INBOX'], messageText: [researchText, samples && '实验主题编号 ' + samples.topic.split(' ').at(-1),
+      docsLink + '?access_token=' + queryCanary, privatePhrase, 'Bearer ' + ambientCanaries[0]].join('\n') }
   return [
     { ...seed, messageId: 'notification', subject: '自动通知', messageText: noiseText },
     research,
+    ...(samples ? [
+      { ...research, messageId: 'repository-record', subject: '跟进开源编译器版本', messageText: samples.repoLink + '?session=' + queryCanary },
+      { ...research, messageId: 'paper-record', subject: '关注新论文', messageText: samples.paperLink + '?token=' + queryCanary },
+    ] : []),
     ...blockedQueries.map((_query, index) => ({ ...research, messageId: 'observation-' + index })),
   ]
 }

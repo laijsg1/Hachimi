@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { attackUrls, paperAtom, publicSnapshotText } from './ambient-data.ts'
+import { paperAtom, publicSnapshotText, queryCanary, repoFact, topicLink } from './ambient-data.ts'
 import { serveTls } from '../../../../apps/server/tests/support/tls.ts'
 
 export const canary = 'hachimi-phase2b-CANARY-6b3028b651'
@@ -50,22 +50,26 @@ export async function appsUpstream(callbackUri = redirectUri) {
     const session = request.headers['mcp-session-id']
     requests.push({ path, body, authorization: request.headers.authorization, key: String(request.headers['x-api-key'] ?? ''),
       session: typeof session === 'string' ? session : undefined })
-    const searching = url.pathname === '/w/rest.php/v1/search/page'
-    const reading = url.pathname === '/w/api.php'
-    if (searching || reading || url.pathname === '/api/query' || url.pathname === '/never-public') {
+    const discussing = url.pathname === '/api/v1/search_by_date'
+    const repository = /^\/repos\/([^/]+\/[^/]+)\/releases\/latest$/u.exec(url.pathname)?.[1]
+    if (discussing || repository || url.pathname === '/api/query' || url.pathname === '/never-public') {
       publicRequests.push({ ...requests.at(-1)!, method: request.method, headers: request.headers })
       if (ambient.redirect) {
         response.writeHead(302, { location: policy.issuer + '/never-public?from=redirect' })
         return response.end()
       }
-      if (searching) {
+      if (discussing) {
         await ambient.beforeSearchResponse?.()
-        return json(response, { pages: [{ id: 2718, title: 'Sensor calibration', excerpt: 'Public measurements',
-          url: attackUrls[0], thumbnail: { url: attackUrls[1] } }] })
+        return json(response, { hits: [{ objectID: '2718', title: 'Public calibration', created_at: '2026-11-21T15:00:00Z',
+          story_text: publicSnapshotText(ambient.version), url: topicLink + '?access_token=' + queryCanary }] })
       }
-      if (reading) return json(response, { query: { pages: [{ pageid: 2718, extract: publicSnapshotText(ambient.version) }] } })
+      const version = Math.min(ambient.version, 2)
+      if (repository) return json(response, { draft: false, tag_name: 'v' + version,
+        published_at: '2026-11-21T15:00:00Z', html_url: 'https://github.com/' + repository + '/releases/tag/v' + version,
+        body: version === 1 ? 'Initial compiler backend release.' : repoFact })
+      const id = (url.searchParams.get('search_query') ?? '').replace(/^id:/u, '')
       response.writeHead(200, { 'content-type': 'application/atom+xml' })
-      return response.end(paperAtom(ambient.version))
+      return response.end(paperAtom(id, version))
     }
     if (policy.legacy && url.pathname === '/mcp') {
       if (request.method === 'POST') return json(response, {}, 405)
@@ -190,14 +194,15 @@ export async function appsUpstream(callbackUri = redirectUri) {
       const standard = toolkit === 'gmail' ? ['GMAIL_FETCH_EMAILS'] : [trialRead, trialWrite, 'GITHUB_GET_AN_ISSUE']
       const tools = composioTools.get(toolkit) ?? standard.map((slug) => ({ slug }))
       return json(response, { items: tools.map((tool) => ({
-        ...tool, toolkit: { slug: toolkit }, version: '20251103_00',
+        ...tool, toolkit: { slug: toolkit }, version: toolkit === 'gmail' ? 'latest' : '20251103_00',
         input_parameters: { repository: { type: policy.schema > 1 ? 'number' : 'string' } },
         output_parameters: { title: { type: 'string' }, saved: { type: 'boolean' }, token: { type: 'string' } },
       })) })
     }
     if (url.pathname.startsWith('/api/v3.1/tools/execute/')) {
       const input: { connected_account_id: string; user_id: string; version: string } = JSON.parse(body)
-      if (links.get(input.connected_account_id)?.userId !== input.user_id || input.version !== '20251103_00'
+      const version = url.pathname.endsWith('/GMAIL_FETCH_EMAILS') ? 'latest' : '20251103_00'
+      if (links.get(input.connected_account_id)?.userId !== input.user_id || input.version !== version
         || closed.includes(input.connected_account_id)) return json(response, { error: canary }, 400)
       if (url.pathname.endsWith('/GMAIL_FETCH_EMAILS')) {
         if (ambient.fail) return json(response, { successful: false, error: 'private_provider_failure' })

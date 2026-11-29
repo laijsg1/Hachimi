@@ -32,6 +32,7 @@ type Options = {
   stateless?: boolean
   expire?: number[]
   onCall?: (call: ToolCall) => void | Promise<void>
+  evaluate?: (expression: string) => Promise<unknown>
 }
 
 export async function startPlaywrightMcpFixture(options: Options = {}) {
@@ -76,11 +77,12 @@ export async function startPlaywrightMcpFixture(options: Options = {}) {
             if (session) sessions.delete(session)
             return response.writeHead(status).end()
           }
-          result = { tools: browserTools }
+          result = { tools: [...browserTools, ...(options.evaluate ? [tool('browser_evaluate', { function: { type: 'string' } })] : [])] }
         } else if (rpc.method === 'tools/call') {
           const call = rpc.params as ToolCall
           await options.onCall?.(call)
-          result = browserResults[call.name]
+          result = call.name === 'browser_evaluate' && options.evaluate
+            ? await options.evaluate(String(call.arguments?.function)) : browserResults[call.name]
         }
       }
       const payload = JSON.stringify({

@@ -57,7 +57,8 @@ it('rejects IPv4 and IPv6 URL reads and unmounted capabilities before any connec
   const page = await port.read(enabled, 'GMAIL_FETCH_EMAILS', { after: now, until: now + 3000 }, signal, fence)
   expect(page.rows).toHaveLength(1)
   expect(execute).toHaveBeenCalledExactlyOnceWith('GMAIL_FETCH_EMAILS', version, {
-    user_id: 'me', query: expect.stringMatching(/^in:sent after:/u), max_results: 20, verbose: true, include_payload: true,
+    user_id: 'me', query: expect.stringMatching(/^\(in:inbox -category:promotions -category:social OR in:sent\) after:/u),
+    max_results: 20, verbose: true, include_payload: true,
   }, signal, fence)
   expect(JSON.stringify(execute.mock.calls)).not.toContain(privatePhrase)
 
@@ -74,13 +75,14 @@ it('rejects IPv4 and IPv6 URL reads and unmounted capabilities before any connec
   }, signal, fence])
 }))
 
-it('reads only shortlisted owned starred plain Google Docs through exact registered tool versions', () => withVault(async (vault) => {
+it('reads recently modified Google Docs, including shared and unstarred documents, through registered tool versions', () => withVault(async (vault) => {
   using db = openDatabase(':memory:')
   const file = (id: string, ownedByMe: boolean, starred: boolean) => ({ id, ownedByMe, starred,
     mimeType: 'application/vnd.google-apps.document', name: 'arXiv:2511.04321', modifiedTime: new Date(now + 1000).toISOString() })
   const execute = vi.fn(async (name: string) => ({
     ok: true, data: name === 'GOOGLEDRIVE_FIND_FILE'
-      ? { files: [file('allowed', true, true), file('unowned', false, true), file('unstarred', true, false)] }
+      ? { files: [file('owned', true, true), file('shared', false, false), { ...file('stale', true, false), modifiedTime: new Date(now - 1).toISOString() },
+        { ...file('sheet', true, false), mimeType: 'application/vnd.google-apps.spreadsheet' }] }
       : { body: { content: [{ paragraph: { elements: [{ textRun: { content: 'Does calibration reduce sensor drift?' } }] } }] } },
   }))
   const tools = [{ name: 'GOOGLEDRIVE_FIND_FILE' }, { name: 'GOOGLEDRIVE_GET_DOCUMENT', properties: { document_id: { type: 'string' } } }]
@@ -92,7 +94,38 @@ it('reads only shortlisted owned starred plain Google Docs through exact registe
   const reader = ambientConnectorPort(vault, () => [binding], vi.fn())
   const page = await reader.read(getAmbientGrant(db, invite.id)!, 'GOOGLEDRIVE_FIND_FILE', { after: now, until: now + 3000 },
     new AbortController().signal, () => undefined)
-  expect(execute).toHaveBeenCalledTimes(2)
-  expect(execute).toHaveBeenNthCalledWith(2, 'GOOGLEDRIVE_GET_DOCUMENT', version, { document_id: 'allowed' }, expect.any(AbortSignal), expect.any(Function))
-  expect(page.rows).toMatchObject([{ id: 'allowed', bodyText: 'Does calibration reduce sensor drift?' }])
+  expect(execute).toHaveBeenCalledTimes(3)
+  expect(execute).toHaveBeenNthCalledWith(2, 'GOOGLEDRIVE_GET_DOCUMENT', version, { document_id: 'owned' }, expect.any(AbortSignal), expect.any(Function))
+  expect(execute).toHaveBeenNthCalledWith(3, 'GOOGLEDRIVE_GET_DOCUMENT', version, { document_id: 'shared' }, expect.any(AbortSignal), expect.any(Function))
+  expect(page.rows).toMatchObject(['owned', 'shared'].map((id) => ({ id, bodyText: 'Does calibration reduce sensor drift?' })))
+}))
+
+it('includes other participants and DMs while excluding nonmember channels before projection', () => withVault(async (vault) => {
+  using db = openDatabase(':memory:')
+  const ts = '1800000001.123456'
+  const message = (id: string, type: string, text: string) => ({ channel: { id }, type, text, ts, user: 'U1234' })
+  const execute = vi.fn(async (name: string, _version: string, args: unknown) => {
+    if (name === 'SLACK_SEARCH_MESSAGES') return { ok: true, data: { messages: { paging: { page: 1, pages: 1 },
+      matches: [message('C111', 'message', 'Joined channel'), message('C222', 'message', 'Nonmember channel'),
+        message('D333', 'im', 'Direct message'), message('C111', 'message', 'Another participant')],
+    } } }
+    const { channel: id } = args as { channel: string }
+    return { ok: true, data: { channel: { id, is_member: id === 'C111' } } }
+  })
+  const binding = bindAmbientComposio(account('slack', [{ name: 'SLACK_SEARCH_MESSAGES' },
+    { name: 'SLACK_RETRIEVE_CONVERSATION_INFORMATION', properties: { channel: { type: 'string' } } }]), execute)!
+  reconcileAmbientSources(db, [binding.source], now)
+  const [invite] = ambientGrants(db)
+  expect(changeAmbientGrant(db, invite!.id, { action: 'approve', grantGeneration: invite!.grantGeneration }, now)).toBe(true)
+  const reader = ambientConnectorPort(vault, () => [binding], vi.fn())
+  const page = await reader.read(getAmbientGrant(db, invite!.id)!, 'SLACK_SEARCH_MESSAGES', { after: now, until: now + 3000 },
+    new AbortController().signal, () => undefined)
+  expect(page.rows.map(({ id, bodyText }) => [id, bodyText])).toEqual([
+    ['C111:' + ts, 'Joined channel'], ['D333:' + ts, 'Direct message'], ['C111:' + ts, 'Another participant'],
+  ])
+  expect(execute.mock.calls.map(([name, , args]) => [name, args])).toEqual([
+    ['SLACK_SEARCH_MESSAGES', expect.objectContaining({ query: expect.stringMatching(/^after:/u) })],
+    ['SLACK_RETRIEVE_CONVERSATION_INFORMATION', { channel: 'C111' }],
+    ['SLACK_RETRIEVE_CONVERSATION_INFORMATION', { channel: 'C222' }],
+  ])
 }))

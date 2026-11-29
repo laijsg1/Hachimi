@@ -304,7 +304,7 @@ it('opens v15 with separate public query and private anchor and rejects forged p
     question: { ...plan, kind: 'unanswered_question', title: 'Calibration', approvalStatus: 'approved', userContextAnchor: 'private anchor' },
   }] }, start + 1)).toBe(true)
   expect(db.prepare('SELECT public_search_query, user_context_anchor FROM watch_items').get()).toEqual({
-    public_search_query: 'Sensor calibration', user_context_anchor: JSON.stringify('private anchor'),
+    public_search_query: 'sensor calibration', user_context_anchor: JSON.stringify('private anchor'),
   })
   expect(JSON.stringify(ambientWatches(db, start))).not.toContain('private anchor')
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
@@ -362,7 +362,7 @@ it('reads legacy Atom and GitHub snapshots through the same credential-free HTTP
     const fence = vi.fn()
     await expect(lookup(query, signal, fence)).resolves.toEqual({ version: '2511.04321v2', text: 'A public finding.' })
     await expect(lookup(released, signal, fence)).resolves.toEqual({ version: 'v1.2.3', text: 'A public release.' })
-    expect(fence).toHaveBeenCalledTimes(4)
+    expect(fence).toHaveBeenCalledTimes(6)
     expect(requests).toEqual([
       { path: '/api/query?id_list=2511.04321', auth: undefined, accept: 'application/atom+xml' },
       { path: '/repos/sveltejs/svelte/releases/latest', auth: undefined, accept: 'application/vnd.github+json' },

@@ -4,7 +4,7 @@ import { expect } from 'vitest'
 import { ambientResponseSchema, composioAccountSchema, mcpAppSchema, primaryMessageResponseSchema } from '@hachimi/protocol'
 import { openDatabase } from '../../../../apps/server/src/db/database.ts'
 import { ambientCanaries, answerA, approvedInsight, attackUrls, blockedQueries, naturalMail, privateAnchor,
-  privateMemory, publicTopic, readPath, searchPath } from './ambient-data.ts'
+  privateMemory, ambientSamples, queryCanary, topicLink } from './ambient-data.ts'
 import { ambientVariants, checkAmbientWire } from './ambient-models.ts'
 import { answerApns, localApns } from './apns.ts'
 import { appsGateway } from './apps-gateway.ts'
@@ -19,6 +19,7 @@ export async function auditAmbientScenario() {
   const apns = await localApns((_request, stream) => answerApns(stream, 200))
   const provider = await appsUpstream()
   const fixture = await workbenchFixture(apns.url)
+  const samples = ambientSamples()
   let output = ''
   try {
     const { root, database } = fixture.isolation
@@ -35,7 +36,7 @@ export async function auditAmbientScenario() {
       channel: 'worker', startsWith: 'exercise connector', steps: [{
         type: 'mcp_call', server: 'hachimi', name: 'read_record', expect: projectedRead, capture: true,
       }],
-    }, ...ambientVariants] }, launch)
+    }, ...ambientVariants(samples)] }, launch)
     using db = openDatabase(database)
     db.prepare(`INSERT INTO memory_items (id, category, fact_key, content, status, created_revision, created_at_ms, updated_at_ms)
       VALUES ('ambient-memory', 'ongoing_fact', 'ambient-interest', ?, 'active', 1, ?, ?)`).run(privateMemory, now, now)
@@ -66,26 +67,39 @@ export async function auditAmbientScenario() {
     expect((await state()).grants).toHaveLength(1)
     expect(provider.requests.filter(({ path }) => path.endsWith('/GMAIL_FETCH_EMAILS'))).toEqual([])
     expect(provider.publicRequests).toEqual([])
-    provider.ambient.messages = naturalMail(now + 1000)
+    provider.ambient.messages = naturalMail(now + 1000, samples)
     await request('ambient/sources/' + invitation.id, 'PATCH', { grantGeneration: invitation.grantGeneration, action: 'approve' }, 204)
     await advance(3000)
     const notices = async () => (await fixture.bootstrap()).tailMessages.filter(({ text }) => text.startsWith('关注雷达 ·'))
-    const checked = () => expect.poll(async () => (await state()).watches[0]?.lastCheckedAtMs, wait).toBe(now)
+    async function checked() {
+      try {
+        await expect.poll(async () => (await state()).watches.map(({ lastCheckedAtMs }) => lastCheckedAtMs), wait).toEqual([now, now, now])
+      } catch (error) {
+        const watches = (await state()).watches.map(({ entityKind, lastCheckedAtMs, nextCheckAtMs }) => ({ entityKind, lastCheckedAtMs, nextCheckAtMs }))
+        const audit = output.match(/^ambient:[a-z_]+$/gmu)
+        throw new Error(JSON.stringify({ watches, audit, requests: provider.publicRequests.map(({ path }) => path) }), { cause: error })
+      }
+    }
     await checked()
-    expect((await state()).watches).toMatchObject([{
-      publicSearchQuery: publicTopic, entityKind: 'topic', approvalStatus: 'approved', queryTemplate: 'public_search',
-      title: '传感器校准进展', status: 'watching',
-    }])
+    expect((await state()).watches).toEqual(expect.arrayContaining([
+      expect.objectContaining({ publicSearchQuery: samples.topic, entityKind: 'topic', title: '传感器校准进展' }),
+      expect.objectContaining({ publicSearchQuery: samples.repo, entityKind: 'repo', title: '开源编译器进展' }),
+      expect.objectContaining({ publicSearchQuery: samples.paper, entityKind: 'paper', title: '论文进展' }),
+    ]))
+    for (const watch of (await state()).watches) expect(watch).toMatchObject({
+      approvalStatus: 'approved', queryTemplate: 'public_search', status: 'watching',
+    })
     const live = (await state()).grants[0]!
     expect(JSON.stringify(await state())).not.toContain(privateAnchor)
-    expect(db.prepare('SELECT public_search_query, user_context_anchor FROM watch_items').all()).toEqual([{
-      public_search_query: publicTopic, user_context_anchor: JSON.stringify(privateAnchor),
+    expect(db.prepare('SELECT DISTINCT user_context_anchor FROM watch_items').all()).toEqual([{
+      user_context_anchor: JSON.stringify(privateAnchor),
     }])
-    expect(provider.publicRequests.map(({ path }) => path)).toEqual([searchPath, readPath])
+    const paths = () => provider.publicRequests.map(({ path }) => path)
+    expect(paths().sort()).toEqual([...samples.paths].sort())
     expect(await notices()).toEqual([])
     const [read] = provider.requests.filter(({ path }) => path.endsWith('/GMAIL_FETCH_EMAILS'))
-    expect(JSON.parse(read!.body)).toMatchObject({ version: '20251103_00', arguments: {
-      query: expect.stringMatching(/^in:sent after:\d+ before:\d+$/u), max_results: 20,
+    expect(JSON.parse(read!.body)).toMatchObject({ version: 'latest', arguments: {
+      query: expect.stringMatching(/^\(in:inbox -category:promotions -category:social OR in:sent\) after:\d+ before:\d+$/u), max_results: 20,
     } })
     await advance(checkInterval)
     await checked()
@@ -94,34 +108,39 @@ export async function auditAmbientScenario() {
       provider.ambient.version = version
       await advance(checkInterval)
       await checked()
-      expect(await notices()).toHaveLength(1)
+      expect(await notices()).toHaveLength(3)
     }
-    const [message] = await notices()
-    expect(message!.text).toBe('关注雷达 · ' + approvedInsight)
+    const messages = await notices()
+    const message = messages.find(({ text }) => text.includes(approvedInsight))!
+    expect(message.text).toBe('关注雷达 · ' + approvedInsight + ' [公开来源](' + topicLink + ')')
+    expect(messages.map(({ text }) => text)).toEqual(expect.arrayContaining([
+      expect.stringContaining(samples.repoLink + '/releases/tag/v2'), expect.stringContaining(samples.paperLink + 'v2'),
+    ]))
     await expect.poll(() => JSON.stringify(apns.requests), wait).toContain('关注雷达有新进展')
     for (const privateValue of [answerA, approvedInsight, privateAnchor]) expect(JSON.stringify(apns.requests)).not.toContain(privateValue)
-    expect(provider.publicRequests.map(({ path }) => path)).toEqual(Array.from({ length: 8 }, () => [searchPath, readPath]).flat())
+    expect(paths().sort()).toEqual(Array.from({ length: 8 }, () => samples.paths).flat().sort())
 
     provider.ambient.redirect = true
     await advance(checkInterval)
-    await expect.poll(() => output, wait).toContain('ambient:public_query_failed')
+    await expect.poll(() => paths().length, wait).toBe(27)
+    expect(output).toContain('ambient:public_query_failed')
     provider.ambient.redirect = false
     provider.ambient.beforeSearchResponse = async () => {
       await request('ambient/sources/' + invitation.id, 'PATCH', { grantGeneration: live.grantGeneration, action: 'revoke' }, 204)
     }
     await advance(checkInterval + sourceInterval)
     await expect.poll(() => output, wait).toContain('ambient:public_query_denied')
-    expect(provider.publicRequests.slice(16).map(({ path }) => path)).toEqual([searchPath, searchPath])
-    expect(await notices()).toHaveLength(1)
+    expect(paths().at(-1)).toBe(samples.paths[2])
+    expect(await notices()).toHaveLength(3)
     for (const address of attackUrls) expect(JSON.stringify(provider.requests)).not.toContain(address)
     const followUp = primaryMessageResponseSchema.parse(await request('primary/messages', 'POST',
       { localId: 'ambient-follow-up', text: '继续跟进问题 B', replyToMessageId: message!.id }))
     expect(followUp.message.replyTo?.id).toBe(message!.id)
 
-    expect(db.prepare('SELECT status, user_context_anchor FROM watch_items').all()).toEqual([{
+    expect(db.prepare('SELECT DISTINCT status, user_context_anchor FROM watch_items').all()).toEqual([{
       status: 'dismissed', user_context_anchor: '[]',
     }])
-    expect(db.prepare("SELECT count(*) AS total FROM delivery_outbox WHERE kind = 'ambient'").get()?.total).toBe(1)
+    expect(db.prepare("SELECT count(*) AS total FROM delivery_outbox WHERE kind = 'ambient'").get()?.total).toBe(3)
     const report = (await fixture.bootstrap()).tailMessages.flatMap(({ attachments }) => attachments).find(({ name }) => name === 'read_record.txt')
     expect(report).toBeDefined()
     const response = await fetch(fixture.url() + report!.url, { headers: fixture.headers })
@@ -135,7 +154,7 @@ export async function auditAmbientScenario() {
     const wire = await readFile(join(root, 'agy-acp-wire.jsonl'))
     const wal = await readFile(database + '-wal')
     const rawStderr = await readFile(join(root, 'agy-acp-wire.jsonl.stderr'))
-    checkAmbientWire(wire)
+    const prompts = checkAmbientWire(wire)
     expect(rawStderr.toString()).toContain(projectedRead)
     expect(wal.length).toBeGreaterThan(0)
     expect(v1.frames.some((event) => event.type === 'message.created' && event.message.id === message!.id)).toBe(true)
@@ -144,10 +163,10 @@ export async function auditAmbientScenario() {
     await fixture.stop()
     const stderr = await readFile(join(root, 'agy-stderr.log'))
     const artifacts = {
-      acp: [wire], database: [await readFile(database), wal], ws: [JSON.stringify([v1.rawFrames, v2.rawFrames])],
+      prompts: [prompts], acp: [wire], database: [await readFile(database), wal], ws: [JSON.stringify([v1.rawFrames, v2.rawFrames])],
       apns: [JSON.stringify(apns.requests)], reports: [reportBody], backup: [await readFile(backup)], stderr: [rawStderr, stderr, output],
     }
-    const secrets = [canary, sampleKey, fixture.headers.authorization.slice('Bearer '.length), ...ambientCanaries]
+    const secrets = [canary, sampleKey, queryCanary, fixture.headers.authorization.slice('Bearer '.length), ...ambientCanaries]
     for (const [surface, values] of Object.entries(artifacts)) {
       for (const value of values) {
         for (const sentinel of secrets) expect(Buffer.from(value).includes(sentinel), surface).toBe(false)
@@ -155,7 +174,7 @@ export async function auditAmbientScenario() {
     }
     for (const outbound of provider.publicRequests) {
       expect(outbound).toMatchObject({ method: 'GET', body: '', authorization: undefined, key: '', session: undefined,
-        headers: { accept: 'application/json', 'user-agent': 'Hachimi-Ambient/1' } })
+        headers: { accept: expect.stringMatching(/^(application\/json|application\/atom\+xml|application\/vnd.github\+json)$/u), 'user-agent': 'Hachimi-Ambient/1' } })
       expect(Object.keys(outbound.headers).sort()).toEqual(['accept', 'accept-encoding', 'connection', 'host', 'user-agent'])
       const publicBytes = JSON.stringify(outbound)
       for (const sentinel of [...secrets, ...blockedQueries, privateAnchor, privateMemory]) {
