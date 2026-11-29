@@ -152,41 +152,46 @@ async function sendVncText(gatewayUrl: string, token: string, text: string) {
   }
 }
 
-async function runDesktopProbeSubcommand(action: 'prepare' | 'read') {
+async function runDesktopVncProbe(gatewayUrl: string, token: string, probeWord: string) {
   const endpoint = process.env.HACHIMI_DESKTOP_MCP_URL ?? defaultDesktopMcpUrl
   const bridge = createDesktopMcpBridge(endpoint)
   const controller = new AbortController()
   const session = await bridge.openSession(controller.signal)
   try {
-    if (action === 'prepare') {
-      const html = '<!doctype html><html><body style="margin:0"><textarea id="vnc-probe" style="position:fixed;inset:0;width:100vw;height:100vh;font-size:24px" autofocus></textarea></body></html>'
-      await session.callTool('browser_navigate', { url: 'data:text/html,' + encodeURIComponent(html) }, controller.signal)
-      await session.callTool('browser_evaluate', {
-        function: '() => { const el = document.getElementById("vnc-probe"); if (el) { el.value = ""; el.focus(); } return el ? "focused" : "missing"; }',
-      }, controller.signal)
-      console.log(JSON.stringify({ ok: true }))
-    } else {
-      const result = await session.callTool('browser_evaluate', {
-        function: '() => document.getElementById("vnc-probe")?.value ?? ""',
-      }, controller.signal)
-      console.log(JSON.stringify({ ok: true, result }))
-    }
+    const html = '<!doctype html><html><body style="margin:0"><textarea id="vnc-probe" style="position:fixed;inset:0;width:100vw;height:100vh;font-size:24px" autofocus></textarea></body></html>'
+    await session.callTool('browser_navigate', { url: 'data:text/html,' + encodeURIComponent(html) }, controller.signal)
+    await session.callTool('browser_snapshot', {}, controller.signal)
+    await session.callTool('browser_click', { target: 'e1' }, controller.signal)
+    await session.callTool('browser_evaluate', {
+      function: '() => { const el = document.getElementById("vnc-probe"); if (el) { el.value = ""; el.focus(); } return el ? "focused" : "missing"; }',
+    }, controller.signal)
+    const vnc = await sendVncText(gatewayUrl, token, probeWord)
+    const result = await session.callTool('browser_evaluate', {
+      function: '() => document.getElementById("vnc-probe")?.value ?? ""',
+    }, controller.signal)
+    console.log(JSON.stringify({ ok: true, vnc, result }))
   } finally {
     await session.close()
     controller.abort()
   }
 }
 
-async function invokeDesktopProbe(action: 'prepare' | 'read') {
+async function invokeDesktopVncProbe(gatewayUrl: string, token: string, probeWord: string) {
   const isRoot = typeof process.getuid === 'function' && process.getuid() === 0
   const cmd = isRoot ? 'runuser' : process.execPath
   const args = isRoot
-    ? ['-u', 'hachimi-gw', '--', process.execPath, selfPath, '--desktop-probe', action]
-    : [selfPath, '--desktop-probe', action]
-  const res = await runIsolatedCommand(cmd, args, { env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8' } })
-  assertCondition(res.exitCode === 0, 'desktop_probe_' + action + '_failed: ' + (res.errors || res.output))
+    ? ['-u', 'hachimi-gw', '--', process.execPath, selfPath, '--desktop-vnc-probe', gatewayUrl, probeWord]
+    : [selfPath, '--desktop-vnc-probe', gatewayUrl, probeWord]
+  const res = await runIsolatedCommand(cmd, args, {
+    env: {
+      PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+      LANG: 'C.UTF-8',
+      HACHIMI_VPS_TOKEN: token,
+    },
+  })
+  assertCondition(res.exitCode === 0, 'desktop_vnc_probe_failed: ' + (res.errors || res.output))
   const lastLine = res.output.split(/\r?\n/u).filter(Boolean).at(-1) ?? '{}'
-  return JSON.parse(lastLine) as { ok?: boolean; result?: unknown }
+  return JSON.parse(lastLine) as { ok?: boolean; vnc?: { width: number; height: number }; result?: unknown }
 }
 
 async function verifyVaultLoginHeadlessOnVps() {
@@ -347,11 +352,13 @@ async function verifyGatewayVaultCrud(gatewayUrl: string, token: string) {
 }
 
 async function main() {
-  const probeIdx = process.argv.indexOf('--desktop-probe')
+  const probeIdx = process.argv.indexOf('--desktop-vnc-probe')
   if (probeIdx !== -1) {
-    const action = process.argv[probeIdx + 1]
-    assertCondition(action === 'prepare' || action === 'read', 'invalid_probe_action')
-    await runDesktopProbeSubcommand(action)
+    const gatewayUrl = process.argv[probeIdx + 1]
+    const probeWord = process.argv[probeIdx + 2]
+    const token = process.env.HACHIMI_VPS_TOKEN
+    assertCondition(gatewayUrl && probeWord && token, 'invalid_probe_args')
+    await runDesktopVncProbe(gatewayUrl, token, probeWord)
     return
   }
 
@@ -417,11 +424,9 @@ async function main() {
   let vncKeystrokesVerified = false
   let vaultMcpVerified = false
   if (capabilities.desktopEnabled && capabilities.desktopAutomationEnabled) {
-    await invokeDesktopProbe('prepare')
     const probeWord = 'hachimi' + randomBytes(2).toString('hex')
-    await sendVncText(gatewayUrl, token, probeWord)
-    const readBack = await invokeDesktopProbe('read')
-    assertCondition(JSON.stringify(readBack.result).includes(probeWord), 'vnc_keystrokes_not_received_in_chrome')
+    const vncProbe = await invokeDesktopVncProbe(gatewayUrl, token, probeWord)
+    assertCondition(JSON.stringify(vncProbe.result).includes(probeWord), 'vnc_keystrokes_not_received_in_chrome: ' + JSON.stringify(vncProbe))
     vncKeystrokesVerified = true
     vaultMcpVerified = await verifyVaultLoginHeadlessOnVps()
   }
