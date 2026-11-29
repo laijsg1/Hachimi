@@ -164,6 +164,7 @@ export async function createGateway(options: GatewayOptions) {
       executable: options.routerAcpSocket && options.launch.executable === 'agy' ? '/usr/local/bin/agy' : options.launch.executable,
       directory, sourceHome: localAgyHome ?? options.launch.home, registerProcess: register, unregisterProcess: unregister,
       workerMode: options.localWorker && options.localMode ? 'local' : options.workerSocket ? 'vps' : undefined,
+      localMode: options.localMode && !isolated,
       socket: options.routerAcpSocket, port: options.routerCoordPort, brokerPort: Number(new URL(broker.url).port),
       reservedPorts: options.routerReservedPorts,
       model: options.routerModelPreference, thought: options.routerThoughtPreference,
@@ -221,7 +222,6 @@ export async function createGateway(options: GatewayOptions) {
       join(localAgyHome ?? homedir(), '.gemini', 'config'),
       join(localAgyHome ?? homedir(), '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
       join(localAgyHome ?? homedir(), '.gemini', 'antigravity-cli', 'settings.json'),
-      join(homedir(), '.ssh'),
     ],
   }).catch(() => { process.stderr.write('项目执行隔离能力尚未启用\n'); return undefined })
   const projectExecutor = projectExecution && new AgyAcpExecutor({

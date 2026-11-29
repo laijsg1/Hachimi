@@ -1,12 +1,45 @@
 import { randomUUID } from 'node:crypto'
 import { constants, lstatSync, realpathSync } from 'node:fs'
-import { open, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, mkdir, open, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 
 export const routerTokenName = 'antigravity-oauth-token'
 export const vpsRouterTokenReady = '/var/lib/hachimi/router-state/credentials-ready'
 export const vpsRouterCredentials = '/var/lib/hachimi/router-credentials'
 export const agyCliDir = (home: string) => join(home, '.gemini', 'antigravity-cli')
+const macLibraryDirs = ['Keychains', 'Preferences'] as const
+
+export async function ensureSymlink(target: string, linkPath: string) {
+  const linked = await readlink(linkPath).catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+    throw error
+  })
+  if (linked !== target) {
+    const temporary = linkPath + '.' + randomUUID()
+    await symlink(target, temporary)
+    try {
+      await rename(temporary, linkPath)
+    } finally {
+      await rm(temporary, { force: true })
+    }
+  }
+}
+
+export async function ensureMacLibraryLinks(home: string, sourceHome: string) {
+  if (process.platform !== 'darwin') return
+  const existing = (await Promise.all(macLibraryDirs.map(async (entry) => {
+    const target = resolve(sourceHome, 'Library', entry)
+    const info = await stat(target).catch(() => undefined)
+    return info?.isDirectory() ? { entry, target } : undefined
+  }))).filter((item): item is { entry: typeof macLibraryDirs[number]; target: string } => Boolean(item))
+  if (!existing.length) return
+  const library = join(home, 'Library')
+  await mkdir(library, { mode: 0o700 }).catch((error: unknown) => {
+    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
+  })
+  if (!(await lstat(library)).isDirectory()) throw new Error('Invalid Library directory')
+  await Promise.all(existing.map(({ entry, target }) => ensureSymlink(target, join(library, entry))))
+}
 
 export function privateToken(path: string, accessMask = 0o077) {
   const info = lstatSync(path)

@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { accessSync, constants, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { launchAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
-import { agyCliDir, copyRouterToken, privateToken, routerTokenName } from './router-credentials.ts'
+import { agyCliDir, copyRouterToken, ensureMacLibraryLinks, privateToken, routerTokenName } from './router-credentials.ts'
 import { assertRouterCwd, routerArgs } from './scoped-router.ts'
 
 import { seatbeltAncestors } from './project-seatbelt.ts'
@@ -18,6 +18,7 @@ export const routerGatePath = () => realpathSync(fileURLToPath(new URL('../../..
 const macRouterArgs = routerArgs.filter((arg) => arg !== '--sandbox')
 const frontmatter = /^---\n([\s\S]*?)\n---\n/u
 const seatbelt = '/usr/bin/sandbox-exec'
+const seatbeltSystem = '/System/Library/Sandbox/Profiles/system.sb'
 const seatbeltDyld = '/System/Library/Sandbox/Profiles/dyld-support.sb'
 const fields = [
   'mainAgent: true', 'subagent: false', 'excludeDefaultComponents: true', 'inheritMcp: false',
@@ -58,29 +59,45 @@ export function routerProxyUrl(port: number, key: string) {
   return 'http://router:' + key + '@127.0.0.1:' + port
 }
 
-export function routerSeatbeltProfile(executable: string, cwd: string, home: string, port: number, sourceHome?: string) {
+export function routerSeatbeltProfile(executable: string, cwd: string, home: string, port: number, sourceHome?: string, deniedPorts: readonly number[] = []) {
   const literal = (path: string) => '(literal ' + JSON.stringify(path) + ')'
   const subpath = (path: string) => '(subpath ' + JSON.stringify(path) + ')'
   const node = realpathSync(process.execPath)
   const shells = ['/bin/sh', '/bin/bash', '/bin/dash', '/bin/zsh']
+  const security = '/usr/bin/security'
   const hook = routerGatePath()
-  const keychains = sourceHome ? [join(sourceHome, 'Library/Keychains')] : []
-  const runtime = [executable, node, hook, '/private/var/select/sh', ...shells]
-  const osPaths = ['/System/Library', '/usr/lib', '/usr/share/zoneinfo', '/private/var/db/timezone', '/private/etc/ssl', '/private/etc/localtime',
+  const sourceLibs = sourceHome ? ['Library/Keychains', 'Library/Preferences'].flatMap((entry) => {
+    const candidate = join(sourceHome, entry)
+    return existsSync(candidate) ? [candidate, realpathSync(candidate)] : []
+  }) : []
+  const runtime = [executable, node, hook, security, '/private/var/select/sh', ...shells]
+  const osPaths = ['/System/Library', '/usr/lib', '/usr/share/zoneinfo', '/Library/Keychains', '/Library/Security', '/Library/Preferences',
+    '/private/var/db/mds', '/private/var/db/timezone', '/private/etc/ssl', '/private/etc/localtime',
     '/dev/null', '/dev/random', '/dev/urandom', '/dev/zero']
-  const readable = [...osPaths, ...keychains, join(dirname(dirname(node)), 'lib'), home, cwd]
+  const readable = [...new Set([...osPaths, ...sourceLibs, join(dirname(dirname(node)), 'lib'), home, cwd])]
+  const machNames = ['com.apple.system.logger', 'com.apple.system.notification_center', 'com.apple.mDNSResponder',
+    'com.apple.SecurityServer', 'com.apple.securityd.xpc', 'com.apple.trustd', 'com.apple.trustd.agent',
+    'com.apple.ocspd', 'com.apple.secd', 'com.apple.cfprefsd.agent', 'com.apple.cfprefsd.daemon',
+    'com.apple.distributed_notifications@Uv3', 'com.apple.system.opendirectoryd.libinfo']
   return [
-    '(version 1)', '(deny default)', '(import "dyld-support.sb")', '(allow signal (target self))', '(allow sysctl-read)',
-    '(allow process-fork)', '(allow process-exec ' + [executable, node, ...shells].map(literal).join(' ') + ')',
-    '(allow file-read* ' + readable.map(subpath).join(' ') + ' ' + runtime.map(literal).join(' ') + ')',
-    '(allow file-read-metadata ' + seatbeltAncestors([...readable, ...runtime]).map(literal).join(' ') + ')',
-    '(allow file-write* ' + subpath(home) + ' ' + literal('/dev/null') + ')',
+    '(version 1)', '(deny default)', '(import "system.sb")', '(allow user-preference-read)', '(allow ipc-posix-shm*)',
+    '(allow signal (target self))', '(allow sysctl-read)',
+    '(allow process-fork)', '(allow process-exec ' + [executable, node, security, ...shells].map(literal).join(' ') + ')',
+    '(allow file-read* ' + readable.map(subpath).join(' ') + ' ' + runtime.map(literal).join(' ')
+      + ' (regex #"^/private/var/folders/[^/]+/[^/]+/C(/|$)"))',
+    '(allow file-read-metadata ' + seatbeltAncestors([...readable, ...runtime, '/private/var/folders']).map(literal).join(' ')
+      + ' (regex #"^/private/var/folders/[^/]+/[^/]+$"))',
+    '(allow file-write* ' + subpath(home) + ' ' + subpath('/private/var/db/mds') + ' ' + literal('/dev/null')
+      + ' (regex #"^/private/var/folders/[^/]+/[^/]+/C/mds(/|$)"))',
     '(deny file-write* ' + literal(join(home, '.gemini')) + ' ' + subpath(join(home, '.gemini', 'config')) + ' '
       + literal(join(agyCliDir(home), 'settings.json')) + ' ' + literal(join(agyCliDir(home), routerTokenName)) + ')',
-    '(allow mach-lookup (global-name "com.apple.system.logger") (global-name "com.apple.system.notification_center")'
-      + ' (global-name "com.apple.mDNSResponder") (global-name "com.apple.trustd") (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))',
+    '(allow mach-lookup ' + machNames.map((name) => '(global-name ' + JSON.stringify(name) + ')').join(' ') + ')',
+    '(allow network-outbound (literal "/private/var/run/mDNSResponder"))',
     '(allow network-bind (local ip "localhost:*"))',
-    '(allow network-outbound (remote ip "localhost:' + port + '"))',
+    '(allow network-inbound (local ip "localhost:*"))',
+    '(allow network-outbound (remote tcp "localhost:*"))',
+    ...deniedPorts.filter((denied) => Number.isInteger(denied) && denied > 0 && denied <= 65535 && denied !== port)
+      .map((denied) => '(deny network-outbound (remote tcp "localhost:' + denied + '"))'),
   ].join('\n') + '\n'
 }
 
@@ -95,17 +112,21 @@ export async function prepareRouterCwd(data: string) {
   return cwd
 }
 
-export async function macRouterProfile(options: { dataDir: string; sourceHome: string; executable: string; port: number; proxyKey: string }) {
-  const { sourceHome, port, proxyKey } = options
+export async function macRouterProfile(options: {
+  dataDir: string; sourceHome: string; executable: string; port: number; proxyKey: string; deniedPorts?: readonly number[]
+}) {
+  const { port, proxyKey, deniedPorts } = options
   const data = realpathSync(options.dataDir)
+  const resolvedSourceHome = realpathSync(options.sourceHome)
   const executable = realpathSync(options.executable)
   const cwd = await prepareRouterCwd(data)
   const home = join(data, 'router-home')
-  const source = join(agyCliDir(realpathSync(sourceHome)), routerTokenName)
+  const source = join(agyCliDir(resolvedSourceHome), routerTokenName)
+  const keychainsSource = join(resolvedSourceHome, 'Library/Keychains')
   const policyPath = join(home, 'router.sb')
   const hooksPath = join(home, '.gemini/config/hooks.json')
   const hooks = toolHooksConfig(realpathSync(process.execPath), routerGatePath())
-  const profile = routerSeatbeltProfile(executable, cwd, home, port, realpathSync(sourceHome))
+  const profile = routerSeatbeltProfile(executable, cwd, home, port, resolvedSourceHome, deniedPorts)
   const cleanup = () => rm(home, { recursive: true, force: true })
   await cleanup()
 
@@ -113,19 +134,37 @@ export async function macRouterProfile(options: { dataDir: string; sourceHome: s
     assertRouterCwd(cwd)
     accessSync(seatbelt, constants.X_OK)
     accessSync(executable, constants.X_OK)
-    return routerFingerprint([executable, routerFileDigest(executable), routerFileDigest(seatbelt), routerFileDigest(seatbeltDyld), readRouterAgentProfile(),
-      routerSeatbeltProfile(executable, 'router-empty', 'router-home', 0), macRouterArgs.join(' '), hooks, routerFileDigest(routerGatePath())])
+    return routerFingerprint([executable, routerFileDigest(executable), routerFileDigest(seatbelt), routerFileDigest(seatbeltSystem),
+      routerFileDigest(seatbeltDyld), readRouterAgentProfile(), routerSeatbeltProfile(executable, 'router-empty', 'router-home', 0),
+      macRouterArgs.join(' '), hooks, routerFileDigest(routerGatePath())])
   }
 
   const initial = fingerprint()
   let activeToken: string | undefined
-  const tokenIdentity = (token: ReturnType<typeof privateToken>) => [token.dev, token.ino, token.mtimeMs, token.size].join(':')
+
+  function credentialState() {
+    try {
+      const credential = privateToken(source)
+      if (credential.uid !== process.getuid?.()) return
+      return { kind: 'file' as const, id: 'file:' + [credential.dev, credential.ino, credential.mtimeMs, credential.size].join(':') }
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) return
+    }
+    if (process.platform !== 'darwin') return
+    try {
+      const keychains = statSync(keychainsSource)
+      if (!keychains.isDirectory() || keychains.uid !== process.getuid?.()) return
+      return { kind: 'keychain' as const, id: 'keychain:' + [keychains.dev, keychains.ino].join(':') }
+    } catch {
+      return
+    }
+  }
 
   function available() {
     try {
-      const credential = privateToken(source)
-      return credential.uid === process.getuid?.() && fingerprint() === initial && (!activeToken || (
-        activeToken === tokenIdentity(credential)
+      const credential = credentialState()
+      return Boolean(credential) && fingerprint() === initial && (!activeToken || (
+        activeToken === credential!.id
         && lstatSync(home).isDirectory() && (lstatSync(home).mode & 0o777) === 0o700
         && readFileSync(policyPath, 'utf8') === profile
         && readFileSync(hooksPath, 'utf8') === hooks
@@ -141,21 +180,23 @@ export async function macRouterProfile(options: { dataDir: string; sourceHome: s
     cwd, fingerprint: initial, available,
     async prepare(): Promise<LaunchOptions> {
       if (!available()) throw new Error('router_profile_unavailable')
-      const token = tokenIdentity(privateToken(source))
+      const credential = credentialState()
+      if (!credential) throw new Error('router_profile_unavailable')
       const cli = agyCliDir(home)
       const agents = join(home, '.gemini/config/agents')
       try {
         await mkdir(home, { mode: 0o700 })
         await Promise.all([mkdir(cli, { recursive: true, mode: 0o700 }), mkdir(agents, { recursive: true, mode: 0o700 })])
         await Promise.all([
-          copyRouterToken(source, join(cli, routerTokenName), 0o400),
+          ...(credential.kind === 'file' ? [copyRouterToken(source, join(cli, routerTokenName), 0o400)] : []),
+          ensureMacLibraryLinks(home, resolvedSourceHome),
           writeFile(join(cli, 'settings.json'), '{}\n', { flag: 'wx', mode: 0o400 }),
           writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(), { flag: 'wx', mode: 0o400 }),
           writeFile(hooksPath, hooks, { flag: 'wx', mode: 0o400 }),
           writeFile(policyPath, profile, { flag: 'wx', mode: 0o400 }),
         ])
         await chmod(home, 0o700)
-        activeToken = token
+        activeToken = credential.id
         if (!available()) throw new Error('router_profile_changed')
         return { executable, args: macRouterArgs, cwd, home, seatbeltProfile: policyPath, routerProxy: routerProxyUrl(port, proxyKey) }
       } catch (error) {

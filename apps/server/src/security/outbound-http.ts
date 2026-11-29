@@ -1,8 +1,8 @@
 import { lookup } from 'node:dns/promises'
 import { request } from 'node:https'
-import { BlockList, isIP } from 'node:net'
+import { isIP } from 'node:net'
 import type { TLSSocket } from 'node:tls'
-import { isPublicAddress } from './ip-policy.ts'
+import { isFakeIp, isPublicAddress } from './ip-policy.ts'
 
 import { OutboundError, outboundHeaders, readBody } from './outbound-response.ts'
 import type { OutboundResponse } from './outbound-response.ts'
@@ -12,9 +12,6 @@ import { secureOutboundSocket } from './outbound-tls.ts'
 import { sendHttp2 } from './outbound-http2.ts'
 
 export { OutboundError }
-
-const fakeIp = new BlockList()
-fakeIp.addSubnet('198.18.0.0', 15)
 
 const maximumTimeoutMs = 120_000
 const maximumResponseBytes = 8 * 1024 * 1024
@@ -125,7 +122,7 @@ export function createOutboundHttp(options: OutboundOptions = {}) {
       const proxy = loopback ? undefined : upstreamProxy(url, isolated, options.env)
       const addresses = proxy || literal ? [hostname] : await untilAborted(resolve(hostname, signal), signal)
       if (!proxy && (!addresses.length || addresses.some((ip) => !(loopback && ip === '127.0.0.1')
-        && (isolated || !(isPublicAddress(ip) || (options.localMode && !literal && isIP(ip) === 4 && fakeIp.check(ip))))))) {
+        && (isolated || !(isPublicAddress(ip) || (options.localMode && !literal && isFakeIp(ip))))))) {
         throw new OutboundError('outbound_destination')
       }
       const socket = await connectSequential(addresses, signal, connectTimeout, async (ip, attempt) => {

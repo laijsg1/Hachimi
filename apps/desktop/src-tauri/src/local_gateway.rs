@@ -1,3 +1,4 @@
+use crate::command_output::{capture_stderr, format_startup_error};
 use crate::keychain::{ensure_vault_keys, gateway_token};
 use crate::agy_install::find_agy;
 use crate::network::{detect_lan_ipv4, find_tool, nvm_nodes};
@@ -10,7 +11,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -44,6 +45,7 @@ impl LocalGatewayInfo {
 
 struct ManagedGateway {
     child: Child,
+    _stdin: Option<ChildStdin>,
     info: LocalGatewayInfo,
 }
 
@@ -184,10 +186,15 @@ fn launch(app: &AppHandle, allow_lan: bool) -> Result<ManagedGateway, String> {
         "HACHIMI_ROUTER_MODEL_COORDINATION", "HACHIMI_ROUTER_MODEL", "HACHIMI_ROUTER_THOUGHT_LEVEL",
         "HACHIMI_ROUTER_COORD_PORT", "HACHIMI_ISOLATED", "HACHIMI_COMPOSIO_BROKER_URL", "HACHIMI_OAUTH_REDIRECT_URI",
         "HACHIMI_DESKTOP_ENABLED", "HACHIMI_DESKTOP_MCP_URL", "HACHIMI_WORKBENCH_DESKTOP_VERIFIED",
-        "HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET"];
+        "HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET", "HACHIMI_HEARTBEAT_ENABLED"];
     for (key, _) in env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("HACHIMI_")) {
         if !host_settings.iter().any(|name| key == *name) {
             command.env_remove(key);
+        }
+    }
+    if env::var_os("HACHIMI_COMPOSIO_BROKER_URL").is_none() {
+        if let Some(default_broker) = option_env!("HACHIMI_DEFAULT_COMPOSIO_BROKER_URL").filter(|value| !value.trim().is_empty()) {
+            command.env("HACHIMI_DEFAULT_COMPOSIO_BROKER_URL", default_broker);
         }
     }
     system_proxy::apply(&mut command, &system_proxy::detect());
@@ -199,16 +206,23 @@ fn launch(app: &AppHandle, allow_lan: bool) -> Result<ManagedGateway, String> {
         .env("HACHIMI_VAULT_KEYS_PATH", keys).env("HACHIMI_WORKSPACE", &workspace)
         .env("HACHIMI_AUTH_TOKEN", &bearer_token).env("HACHIMI_VAULT_OPS_TOKEN", ops_token)
         .env("HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED", "true").env("HACHIMI_WORKBENCH_MULTISLOT_VERIFIED", "true")
-        .env("HACHIMI_MAX_WORKER_SLOTS", "2").stdin(Stdio::null()).stdout(Stdio::piped()).process_group(0);
+        .env("HACHIMI_MAX_WORKER_SLOTS", "2").env("HACHIMI_EXIT_ON_STDIN_EOF", "1")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     if let Some(path) = &agy {
         command.env("HACHIMI_AGY", path);
     }
     let mut child = command.spawn().map_err(|_| "无法启动本地网关")?;
+    let stdin = child.stdin.take();
+    let (stderr_buffer, stderr_handle) = capture_stderr(&mut child);
     let port = match readiness(&mut child, host) {
         Ok(port) => port,
         Err(error) => {
+            drop(stdin);
             terminate(&mut child).map_err(|_| "无法清理本地网关进程")?;
-            return Err(error.into());
+            if let Some(handle) = stderr_handle {
+                let _ = handle.join();
+            }
+            return Err(format_startup_error(error, &stderr_buffer));
         }
     };
     let mut info = LocalGatewayInfo {
@@ -218,7 +232,7 @@ fn launch(app: &AppHandle, allow_lan: bool) -> Result<ManagedGateway, String> {
         workspace_dir: workspace.to_string_lossy().into_owned(),
     };
     update_endpoints(&mut info);
-    Ok(ManagedGateway { child, info })
+    Ok(ManagedGateway { child, _stdin: stdin, info })
 }
 
 impl LocalGatewayState {
@@ -299,6 +313,9 @@ pub async fn get_local_gateway_status(app: AppHandle) -> Result<Option<LocalGate
 #[cfg(test)]
 mod tests {
     use super::{read_ready_line, ready_port};
+    use crate::command_output::{format_startup_error, push_stderr_line};
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn readiness_accepts_the_expected_host_and_bound_port() {
@@ -324,5 +341,22 @@ mod tests {
         }
         let oversized = " ".repeat(1024) + "{\"host\":\"127.0.0.1\",\"port\":8787}\n";
         assert!(ready_port(read_ready_line(oversized.as_bytes()), "127.0.0.1").is_err());
+    }
+
+    #[test]
+    fn stderr_ring_keeps_last_twenty_non_empty_lines() {
+        let buffer = Arc::new(Mutex::new(VecDeque::new()));
+        assert_eq!(format_startup_error("启动失败", &buffer), "启动失败");
+        {
+            let mut guard = buffer.lock().unwrap();
+            for index in 1..=25 {
+                push_stderr_line(&mut guard, &format!("line {index}\n"));
+                push_stderr_line(&mut guard, "   \n");
+            }
+        }
+        let formatted = format_startup_error("启动失败", &buffer);
+        assert!(!formatted.contains("line 5\n"));
+        assert!(formatted.contains("line 6\n"));
+        assert!(formatted.ends_with("line 25"));
     }
 }

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { chmod, lstat, mkdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ensureMacLibraryLinks, ensureSymlink } from './router-credentials.ts'
 import { toolHooksConfig } from './tool-hooks.ts'
 import { isRecord } from './session-updates.ts'
 
@@ -96,19 +97,8 @@ export async function ensureLocalWorkbenchHome(dataDir: string, sourceHome: stri
   }
   const cli = join(gemini, 'antigravity-cli')
   const shared = resolve(sourceHome, '.gemini', 'antigravity-cli')
-  const linked = await readlink(cli).catch((error: unknown) => {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
-    throw error
-  })
-  if (linked !== shared) {
-    const temporary = cli + '.' + randomUUID()
-    await symlink(shared, temporary)
-    try {
-      await rename(temporary, cli)
-    } finally {
-      await rm(temporary, { force: true })
-    }
-  }
+  await ensureSymlink(shared, cli)
+  await ensureMacLibraryLinks(home, sourceHome)
   await Promise.all([
     writePrivateFile(join(agents, 'hachimi-workbench.md'), profile, 0o400),
     writePrivateFile(join(config, 'hooks.json'), toolHooksConfig(await realpath(process.execPath), gate), 0o400),

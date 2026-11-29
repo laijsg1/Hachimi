@@ -219,3 +219,51 @@ it('permits a Fake-IP DNS answer only in local mode and falls back across addres
   expect(dial.mock.calls.map(([host]) => host)).toEqual(['2606:4700:4700::1111', '198.19.0.49'])
   expect(target.stats()).toEqual({ requests: 1, credentialBytes: 0 })
 })
+
+it('parses macOS scutil proxy settings, caches for 5s and disables lookup in isolation', () => {
+  const scutil = [
+    '<dictionary> {',
+    '  ExceptionsList : <array> {',
+    '    0 : 127.0.0.1',
+    '    1 : *.internal.test',
+    '    2 : <local>',
+    '  }',
+    '  HTTPSEnable : 1',
+    '  HTTPSProxy : 127.0.0.1',
+    '  HTTPSPort : 7897',
+    '}',
+  ].join('\n')
+  expect(proxyTransport.parseScutilProxy(scutil)).toEqual({
+    https: 'http://127.0.0.1:7897', http: undefined, all: undefined, exceptions: ['127.0.0.1', '*.internal.test'],
+  })
+  if (process.platform !== 'darwin') return
+  let port = 7897
+  const reads = vi.fn(() => 'HTTPSEnable : 1\nHTTPSProxy : 127.0.0.1\nHTTPSPort : ' + port + '\nExceptionsList : <array> {\n  0 : bypass.example\n}\n')
+  const previous = proxyTransport.registerMacProxyReader(reads)
+  let now = 10_000
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+  try {
+    vi.stubEnv('https_proxy', '')
+    vi.stubEnv('HTTPS_PROXY', '')
+    vi.stubEnv('http_proxy', '')
+    vi.stubEnv('HTTP_PROXY', '')
+    vi.stubEnv('all_proxy', '')
+    vi.stubEnv('ALL_PROXY', '')
+    vi.stubEnv('HACHIMI_ISOLATED', '')
+    expect(proxyTransport.upstreamProxy(new URL('https://example.com'))?.href).toBe('http://127.0.0.1:7897/')
+    expect(proxyTransport.upstreamProxy(new URL('https://bypass.example'))).toBeUndefined()
+    port = 8899
+    now += 4000
+    expect(proxyTransport.upstreamProxy(new URL('https://example.com'))?.href).toBe('http://127.0.0.1:7897/')
+    expect(reads).toHaveBeenCalledTimes(1)
+    now += 2000
+    expect(proxyTransport.upstreamProxy(new URL('https://example.com'))?.href).toBe('http://127.0.0.1:8899/')
+    expect(reads).toHaveBeenCalledTimes(2)
+    expect(proxyTransport.upstreamProxy(new URL('https://example.com'), true)).toBeUndefined()
+    vi.stubEnv('HACHIMI_ISOLATED', '1')
+    expect(proxyTransport.upstreamProxy(new URL('https://example.com'))).toBeUndefined()
+  } finally {
+    clock.mockRestore()
+    proxyTransport.registerMacProxyReader(previous)
+  }
+})

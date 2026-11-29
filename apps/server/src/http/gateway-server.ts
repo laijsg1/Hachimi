@@ -48,6 +48,7 @@ export async function serveGateway(gateway: Gateway, port: number) {
     if (!address || typeof address === 'string') throw new Error('HTTP 监听地址不可用')
     gateway.bindPort(address.port)
     process.stdout.write(JSON.stringify({ host, port: address.port }) + '\n')
+    return stop
   } catch (error) {
     stop()
     throw error

@@ -4,7 +4,7 @@ import { access, chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { copyRouterToken, agyCliDir, routerTokenName } from './router-credentials.ts'
+import { copyRouterToken, agyCliDir, ensureMacLibraryLinks, routerTokenName } from './router-credentials.ts'
 import { launchAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
 import { containsPath, projectDirectories, projectPathAliases, projectRoots } from './project-directories.ts'
@@ -62,7 +62,12 @@ export async function prepareProjectExecution(options: {
   const writableRuntime = canonicalRuntime(options.writableRuntime ?? [])
   const overlapsProtected = (path: string) => directories.protectedPaths.some((entry) => containsPath(path, entry) || containsPath(entry, path))
   if ([...runtime, ...writableRuntime, executable].some(overlapsProtected)) throw new Error('invalid_project_runtime')
-  const tokenSource = options.credentialHome && join(agyCliDir(realpathSync(options.credentialHome)), routerTokenName)
+  const credentialHome = options.credentialHome ? realpathSync(options.credentialHome) : undefined
+  const tokenSource = credentialHome && join(agyCliDir(credentialHome), routerTokenName)
+  const readOnlyPaths = [...new Set([
+    join(userHome, '.ssh'), join(userHome, 'Library/Keychains'), join(userHome, 'Library/Preferences'),
+    ...(credentialHome ? [join(credentialHome, 'Library/Keychains'), join(credentialHome, 'Library/Preferences')] : []),
+  ].filter((path) => existsSync(path)).flatMap((path) => [path, realpathSync(path)]))]
 
   const home = await mkdtemp(join(realpathSync(tmpdir()), 'hachimi-project-worker-'))
   const close = () => rm(home, { recursive: true, force: true })
@@ -74,6 +79,7 @@ export async function prepareProjectExecution(options: {
     await Promise.all([
       copyFile(profileFile, join(agents, 'hachimi-workbench.md')),
       chmod(home, 0o700),
+      ...(credentialHome ? [ensureMacLibraryLinks(home, credentialHome)] : []),
       writeFile(gateConfig, toolHooksConfig(realpathSync(process.execPath), hook), { flag: 'wx', mode: 0o400 }),
       writeFile(join(cli, 'settings.json'), '{"toolPermission":"proceed-in-sandbox"}\n', { flag: 'wx', mode: 0o400 }),
     ])
@@ -100,7 +106,7 @@ export async function prepareProjectExecution(options: {
       const profile = join(scope, 'worker.sb')
       const policy = projectSeatbeltProfile({
         home, executable, roots: [...directories.roots, ...writableRuntime], runtime: [...runtime, ...toolchain?.runtime ?? []],
-        keychains: toolchain?.keychains, protectedPaths: directories.protectedPaths.filter((path) => !projectPathAliases(reports).includes(path)),
+        keychains: toolchain?.keychains, readOnlyPaths, protectedPaths: directories.protectedPaths.filter((path) => !projectPathAliases(reports).includes(path)),
         reports, report: join(reports, reportScope), deniedPorts: options.deniedPorts,
       })
       await writeFile(profile, policy, { flag: 'wx', mode: 0o400 })
@@ -139,10 +145,21 @@ function projectToolchain(home: string) {
     GH_CONFIG_DIR: process.env.GH_CONFIG_DIR || join(home, '.config/gh'),
     XDG_CACHE_HOME: process.env.XDG_CACHE_HOME || join(home, '.cache'),
     XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME || join(home, '.config'),
+    GOPATH: process.env.GOPATH || join(home, 'go'),
+    DOCKER_CONFIG: process.env.DOCKER_CONFIG || join(home, '.docker'),
+    KUBECONFIG: process.env.KUBECONFIG || join(home, '.kube/config'),
+    AWS_CONFIG_FILE: process.env.AWS_CONFIG_FILE || join(home, '.aws/config'),
+    AWS_SHARED_CREDENTIALS_FILE: process.env.AWS_SHARED_CREDENTIALS_FILE || join(home, '.aws/credentials'),
   }
   const keychainPath = join(home, 'Library/Keychains')
   const keychains = existsSync(keychainPath) ? realpathSync(keychainPath) : keychainPath
-  const runtime = canonicalRuntime([...paths, ...Object.values(environment).slice(1), keychains,
-    join(home, 'Library/Caches'), join(home, '.config/git'), '/opt/homebrew', '/usr/local/lib'].filter((path) => isAbsolute(path) && existsSync(path)))
+  const toolchainDirs = [
+    join(home, '.ssh'), join(home, '.docker'), join(home, '.aws'), join(home, '.kube'), join(home, 'go'),
+    join(home, '.nvm'), join(home, '.pyenv'), join(home, '.rbenv'), join(home, '.bun'), join(home, '.deno'),
+    join(home, '.local'), join(home, 'Library/Caches'), join(home, 'Library/Preferences'),
+    join(home, '.config/git'), '/opt/homebrew', '/usr/local', '/usr/local/lib',
+  ]
+  const runtime = canonicalRuntime([...paths, ...Object.values(environment).slice(1), keychains, ...toolchainDirs]
+    .filter((path) => isAbsolute(path) && existsSync(path)))
   return { environment, keychains, runtime }
 }

@@ -1,7 +1,57 @@
-use std::io::Read;
-use std::process::{Command, ExitStatus, Stdio};
-use std::thread;
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+pub type StderrRing = Arc<Mutex<VecDeque<String>>>;
+
+pub fn push_stderr_line(ring: &mut VecDeque<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if ring.len() >= 20 {
+        ring.pop_front();
+    }
+    let truncated: String = trimmed.chars().take(512).collect();
+    ring.push_back(truncated);
+}
+
+pub fn capture_stderr(child: &mut Child) -> (StderrRing, Option<JoinHandle<()>>) {
+    let buffer = Arc::new(Mutex::new(VecDeque::with_capacity(20)));
+    let handle = child.stderr.take().map(|stderr| {
+        let target = Arc::clone(&buffer);
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.by_ref().take(4096).read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if let Ok(mut guard) = target.lock() {
+                            push_stderr_line(&mut guard, &line);
+                        }
+                    }
+                }
+            }
+        })
+    });
+    (buffer, handle)
+}
+
+pub fn format_startup_error(message: &str, buffer: &StderrRing) -> String {
+    let Ok(guard) = buffer.lock() else {
+        return message.into();
+    };
+    if guard.is_empty() {
+        return message.into();
+    }
+    let tail: Vec<&str> = guard.iter().map(String::as_str).collect();
+    format!("{message}\n{}", tail.join("\n"))
+}
 
 pub struct CommandOutput {
     pub status: ExitStatus,

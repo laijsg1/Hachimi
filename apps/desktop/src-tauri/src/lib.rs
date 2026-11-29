@@ -1,6 +1,7 @@
 mod directory_picker;
 mod agy_install;
 mod command_output;
+mod downloads;
 mod keychain;
 mod local_gateway;
 mod network;
@@ -29,6 +30,7 @@ pub fn run() {
             local_gateway::get_local_gateway_status,
             network::open_external_url,
             directory_picker::pick_directory,
+            downloads::save_download_file,
             agy_install::install_agy,
             tailscale::setup_tailscale,
             vps_setup::provision_vps,
