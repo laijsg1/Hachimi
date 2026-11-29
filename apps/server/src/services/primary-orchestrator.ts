@@ -22,7 +22,7 @@ import { createPrimaryRouter } from './primary-router.ts'
 import type { RouterCoordServer } from './router-coord-server.ts'
 import { isRouterControlCommand } from './router-intent-guard.ts'
 import type { RouterIntentVerifier } from './router-intent-guard.ts'
-import { createPrimaryWorker } from './primary-worker.ts'
+import { createPrimaryWorker, friendlyFailureReason } from './primary-worker.ts'
 import type { RouterModel } from './router-channel.ts'
 import { createSteerCoordinator } from './steer-coordinator.ts'
 import type { CancellationResult } from './steer-coordinator.ts'
@@ -202,8 +202,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
           finish(task, status, state.drained, reply, failureReason)
         }
       } catch (error) {
-        const reason = error instanceof BrokerError
-          ? error.code + (error.details ? ' ' + JSON.stringify(error.details) : '') : undefined
+        const reason = error instanceof BrokerError ? friendlyFailureReason(error.code) : undefined
         finish(task, signal.aborted ? 'cancelled' : 'failed', state.drained, undefined, reason)
       } finally {
         steering.release(task)

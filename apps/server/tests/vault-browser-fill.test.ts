@@ -87,6 +87,20 @@ it('discards browser tool output and upstream errors that echo the fill script',
     })
     const sent = fillVaultBrowser(db, vault, upstream, 'browser_fill_vault_login', { credentialId, passwordSelector: '#password' }, signal, noOp)
     if (reject) await expect(sent).rejects.toThrow(/^vault_browser_fill_failed$/u)
-    else expect(JSON.parse((await sent).content[0]!.text)).toEqual({ filled: true, origin: 'https://login.example:8443', hasTotp: true })
+    else expect(JSON.parse((await sent).content[0]!.text)).toEqual({ filled: true, step: 'both', origin: 'https://login.example:8443', hasTotp: true })
+  }
+}))
+
+it('matches HTTPS parent-domain subdomains and handles two-step username and password flows', () => withLogin(async ({ db, vault, credentialId, patchOrigin }) => {
+  patchOrigin('https://google.com')
+  for (const denied of ['https://evil-google.com', 'https://google.com.evil.test', 'http://accounts.google.com']) {
+    const upstream = browser(async () => evaluation(denied))
+    await expect(fillVaultBrowser(db, vault, upstream, 'browser_fill_vault_login', { credentialId }, signal, noOp)).rejects.toThrow('vault_origin_mismatch')
+  }
+  for (const [status, step] of [['filled_username', 'username'], ['filled_password', 'password']] as const) {
+    let calls = 0
+    const upstream = browser(async () => (++calls === 1 ? evaluation('https://accounts.google.com') : evaluation(status)))
+    const res = await fillVaultBrowser(db, vault, upstream, 'browser_fill_vault_login', { credentialId }, signal, noOp)
+    expect(JSON.parse(res.content[0]!.text)).toEqual({ filled: true, step, origin: 'https://accounts.google.com', hasTotp: true })
   }
 }))

@@ -26,6 +26,8 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     workerEnabled: boolean
   }) {
   const router = createRouterChannel(db, model, hooks)
+  let consecutiveFailures = 0
+  let openUntilMs = 0
 
   async function execute(task: TurnV2, signal: AbortSignal) {
     const input = readTurnInput(db, task.id)
@@ -33,9 +35,19 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     const source = readRouterIntentInput(db, task)
     setRouterDispatch(db, task, false, Date.now())
     const decision = source ? await verifyRouterIntent(source, signal, hooks.verifier) : 'blocked'
-    const timeout = AbortSignal.timeout(hooks.deadlineMs ?? 15_000)
+    const timeout = AbortSignal.timeout(hooks.deadlineMs ?? 45_000)
     const lifetime = AbortSignal.any([signal, timeout])
     if (!lifetime.aborted) setRouterDispatch(db, task, !blocksRouterDispatch(decision), Date.now())
+    const canFallback = hooks.workerEnabled || (input.desktop && input.allowDesktop)
+    if (!signal.aborted && !blocksRouterDispatch(decision) && canFallback && Date.now() < openUntilMs) {
+      const result = finishRouterDecision(db, task, Date.now(), {
+        status: 'failed', fallback: true, timedOut: false, text: '',
+      })
+      if (result?.dispatch?.receipt) hooks.timeline(result.dispatch.receipt)
+      if (result?.dispatch?.worker) hooks.publish(result.dispatch.worker)
+      if (result?.settlement) hooks.settled({ ...result.settlement, successor: undefined })
+      return
+    }
     let text = ''
     let postDispatchLocked = false
     let previewTimer: ReturnType<typeof setTimeout> | undefined
@@ -93,6 +105,14 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
         return
       }
       const timedOut = timeout.aborted
+      if (!blocksRouterDispatch(decision) && !signal.aborted) {
+        if (timedOut || status === 'failed') {
+          if (++consecutiveFailures >= 2) openUntilMs = Date.now() + 60_000
+        } else if (status === 'completed') {
+          consecutiveFailures = 0
+          openUntilMs = 0
+        }
+      }
       const fallback = (hooks.workerEnabled || (input.desktop && input.allowDesktop)) && quiescent && (timedOut || status === 'failed' || status === 'cancelled')
       const result = finishRouterDecision(db, task, Date.now(), {
         status: timedOut ? 'failed' : status ?? 'failed', fallback, timedOut,

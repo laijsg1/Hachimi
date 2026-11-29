@@ -4,7 +4,8 @@ import { z } from 'zod'
 import { parseModelJson } from '../acp/model-json.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { openDatabase } from '../db/database.ts'
-import { commitPendingMemory, readPendingMemory, recordInvalidMemoryReply } from '../db/memory-items.ts'
+import { commitPendingMemory, readPendingMemory, recordInvalidMemoryReply, skipPendingMemory } from '../db/memory-items.ts'
+import { VaultError } from '../security/vault-store.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import { withRedactor } from './connector-redaction.ts'
 import type { GatewayEvents } from './gateway-events.ts'
@@ -38,18 +39,28 @@ const extractionPrompt = [
 ].join(' ')
 
 type Dependencies = {
-  channel: Pick<ModelTierChannel, 'infer'>
+  channel: Pick<ModelTierChannel, 'infer'> & { available?: () => boolean; inferResult?: ModelTierChannel['inferResult'] }
   vault: VaultStore
   credentials?: readonly string[]
   shutdown: AbortSignal
 }
 
 class InvalidMemoryReply extends Error {}
+class DeferredMemoryInfer extends Error {}
 
 function decode<T>(schema: z.ZodType<T>, reply: string | undefined) {
   if (reply === undefined) throw new Error('memory_model_unavailable')
   try { return schema.parse(parseModelJson(reply)) }
   catch { throw new InvalidMemoryReply('memory_model_output_invalid') }
+}
+
+async function runInfer(channel: Dependencies['channel'], tier: 'hydrogen' | 'neon', prompt: string, shutdown: AbortSignal) {
+  if (channel.inferResult) {
+    const result = await channel.inferResult(tier, prompt, shutdown, 'background')
+    if (result.outcome === 'preempted') throw new DeferredMemoryInfer()
+    return result.outcome === 'ok' ? result.text : undefined
+  }
+  return channel.infer(tier, prompt, shutdown, 'background')
 }
 
 async function distill(snapshot: NonNullable<ReturnType<typeof readPendingMemory>>, deps: Dependencies) {
@@ -59,7 +70,7 @@ async function distill(snapshot: NonNullable<ReturnType<typeof readPendingMemory
   const context = withRedactor(vault, (redact) => ({
     userText: redact(snapshot.text), adjacentAssistantText: redact(snapshot.adjacentAssistantText),
   }), redaction)
-  const triage = decode(triageSchema, await channel.infer('hydrogen', triagePrompt + '\n' + JSON.stringify(context), shutdown, 'background'))
+  const triage = decode(triageSchema, await runInfer(channel, 'hydrogen', triagePrompt + '\n' + JSON.stringify(context), shutdown))
   shutdown.throwIfAborted()
   if (triage.decision === 'skip') return []
   const input = withRedactor(vault, (redact) => ({
@@ -68,7 +79,7 @@ async function distill(snapshot: NonNullable<ReturnType<typeof readPendingMemory
       id, category, factKey: redact(factKey), content: redact(content),
     })),
   }), redaction)
-  const reply = decode(extractionSchema, await channel.infer('neon', extractionPrompt + '\n' + JSON.stringify(input), shutdown, 'background'))
+  const reply = decode(extractionSchema, await runInfer(channel, 'neon', extractionPrompt + '\n' + JSON.stringify(input), shutdown))
   return withRedactor(vault, (redact) => reply.operations.map((op) => {
     if (op.op === 'forget') return op
     const checked = operationSchema.safeParse({ ...op, factKey: redact(op.factKey), content: redact(op.content) })
@@ -84,6 +95,7 @@ export function createMemoryDistiller(db: ReturnType<typeof openDatabase>, event
   let immediate: ReturnType<typeof setImmediate> | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
   let backoff = 1000
+  const failureCounts = new Map<number, number>()
   const abort = addAbortListener(shutdown, () => {
     clearImmediate(immediate)
     clearTimeout(retry)
@@ -99,22 +111,35 @@ export function createMemoryDistiller(db: ReturnType<typeof openDatabase>, event
 
   async function drain() {
     while (!shutdown.aborted) {
+      const snapshot = readPendingMemory(db)
+      if (!snapshot) return
       try {
-        const snapshot = readPendingMemory(db)
-        if (!snapshot) return
         const operations = await distill(snapshot, { ...deps, shutdown }).catch((error: unknown) => {
           if (!(error instanceof InvalidMemoryReply) || shutdown.aborted || recordInvalidMemoryReply(db, snapshot) === 'retry') throw error
         })
         if (shutdown.aborted) return
+        failureCounts.delete(snapshot.id)
         if (operations) {
           const { memory } = commitPendingMemory(db, snapshot, operations, Date.now())
           if (memory) events.persistent({ type: 'memory.updated', memory })
         }
         backoff = 1000
-      } catch {
+      } catch (error) {
         if (shutdown.aborted) return
-        retry = setTimeout(() => { retry = undefined; wake() }, backoff).unref()
-        backoff = Math.min(30_000, backoff * 2)
+        const deferred = error instanceof DeferredMemoryInfer
+        const canSkip = !deferred && !(error instanceof VaultError) && deps.channel.available?.() !== false
+        if (canSkip) {
+          const count = (failureCounts.get(snapshot.id) ?? 0) + 1
+          failureCounts.set(snapshot.id, count)
+          if (count >= 3 && skipPendingMemory(db, snapshot)) {
+            failureCounts.delete(snapshot.id)
+            backoff = 1000
+            continue
+          }
+        }
+        const delayMs = deferred ? 1000 : backoff
+        if (!deferred) backoff = Math.min(30_000, backoff * 2)
+        retry = setTimeout(() => { retry = undefined; wake() }, delayMs).unref()
         return
       }
     }

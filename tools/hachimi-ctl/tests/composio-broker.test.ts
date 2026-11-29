@@ -55,7 +55,7 @@ it('searches and links without a project key, then uses the same vault installat
   const call = (expect: string) => ({ type: 'mcp_call', server: 'hachimi', name: managedRead, arguments: args, expect, capture: true })
   await gateway.start({ steps: [], variants: [
     { channel: 'worker', startsWith: 'managed-read', steps: [call(managedReadResult)] },
-    { channel: 'worker', startsWith: 'stale-version', steps: [call('broker_upstream_failed')] },
+    { channel: 'worker', startsWith: 'stale-version', steps: [call('HTTP 409: tool_version_changed')] },
     { channel: 'worker', startsWith: 'disconnected', steps: [call('mcp_tool_unavailable')] },
   ] }, options)
   expect(await list()).toMatchObject({ managedBroker: true, accounts: [] })
@@ -77,7 +77,7 @@ it('searches and links without a project key, then uses the same vault installat
   expect(await complete(callback)).toEqual({ kind: 'composio', targetId: account.id })
   await complete(callback, 400)
   expect((await list()).accounts).toMatchObject([{ id: account.id, status: 'ready', connectedAccountId: 'ca_managed_1',
-    tools: [{ name: managedRead, access: 'read', granted: true }, { name: managedWrite, access: 'write', granted: false }],
+    tools: [{ name: managedRead, access: 'read', granted: true }, { name: managedWrite, access: 'write', granted: true }],
   }])
 
   await gateway.stop()

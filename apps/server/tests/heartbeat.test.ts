@@ -37,8 +37,11 @@ describe('Heartbeat preflight and evaluator', () => {
     expect(duringActiveHours(Date.UTC(2026, 0, 20, 10), overnight)).toBe(true)
   })
 
-  it('defaults to disabled and fails closed unless the evaluator emits an explicit boolean true', () => {
-    expect(heartbeatFromEnvironment({}, '/unused', false)).toBeUndefined()
+  it('enables by default in non-isolated mode, disables in isolated mode unless true, and fails closed on evaluator output', () => {
+    expect(heartbeatFromEnvironment({}, '/unused', false)).toMatchObject({ workspace: '/unused', intervalMs: 1_800_000 })
+    expect(heartbeatFromEnvironment({ HACHIMI_HEARTBEAT_ENABLED: 'false' }, '/unused', false)).toBeUndefined()
+    expect(heartbeatFromEnvironment({}, '/unused', true)).toBeUndefined()
+    expect(heartbeatFromEnvironment({ HACHIMI_HEARTBEAT_ENABLED: 'true' }, '/unused', true)).toMatchObject({ workspace: '/unused' })
     for (const text of ['', 'true', '{"should_notify":false,"should_notify":true}', '{"should_notify":false}', '{"should_notify":"true"}',
       '```json\n{"should_notify":true}\n```', '{"should_notify":true,"reason":"extra"}']) expect(shouldNotify(text)).toBe(false)
     expect(shouldNotify('{"should_notify":true}')).toBe(true)

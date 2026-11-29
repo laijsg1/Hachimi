@@ -212,6 +212,16 @@ function markMemoryProcessed(db: DatabaseSync, snapshot: PendingMemory) {
   db.prepare('DELETE FROM kv_state WHERE key = ? AND value = ?').run(invalidReplyKey, snapshot.source)
 }
 
+export function skipPendingMemory(db: DatabaseSync, snapshot: PendingMemory) {
+  return transaction(db, () => {
+    const pending = db.prepare('SELECT source_user_message_id AS source FROM memory_distillation WHERE id = ? AND processed = 0')
+      .get(snapshot.id)
+    if (pending?.source !== snapshot.source) return false
+    markMemoryProcessed(db, snapshot)
+    return true
+  })
+}
+
 export function commitPendingMemory(db: DatabaseSync, snapshot: PendingMemory, operations: readonly MemoryOperation[], now: number) {
   return transaction(db, () => {
     const pending = db.prepare(`

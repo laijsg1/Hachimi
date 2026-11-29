@@ -103,7 +103,9 @@ function workerInstructions(scopedReport: boolean, managementAllowed: boolean, b
     + '优先用 browser_navigate 打开网页，用 browser_snapshot 查看页面结构，再根据工具定义传入快照中的 ref（如 target 参数）来操作元素。'
     + '可用 browser_click、browser_type、browser_fill_form、browser_hover、browser_press_key、'
     + 'browser_drag、browser_handle_dialog、browser_wait_for、browser_take_screenshot 等工具连续完成多个步骤。'
-    + '如果需要用户登录、两步验证或完成 CAPTCHA，回复「请接管云电脑完成登录或验证，完成后点击交还控制，再告诉我继续。」并结束本轮。',
+    + '当网站要求登录或输入两步验证码（2FA/TOTP）时，先调用 list_vault_logins 检查保险库中是否有匹配凭据；'
+    + '若有匹配凭据，自动使用 browser_fill_vault_login（支持单页以及先用户名再密码的两步登录流程）和 browser_fill_vault_totp 完成填写与提交；'
+    + '仅在没有匹配保险库凭据、或遇到 CAPTCHA / 硬件密钥时，才回复「请接管云电脑完成登录或验证，完成后点击交还控制，再告诉我继续。」并结束本轮。',
     'desktop',
   ))
   return blocks
@@ -111,12 +113,17 @@ function workerInstructions(scopedReport: boolean, managementAllowed: boolean, b
 
 export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspace: string, attachments: AttachmentStore, task: TurnV2,
   input: ReturnType<typeof readTurnInput>, reportScope: string | undefined, managementAllowed = false, browserEnabled = false, recallEnabled = false,
-  project?: { workspace: string; roots: readonly string[]; cwd: string }, context = readTaskContext(db, task)) {
+  project?: { workspace: string; roots: readonly string[]; cwd: string }, context = readTaskContext(db, task),
+  omittedTools?: { count: number; toolkits: readonly string[] }) {
   const envelope = contextEnvelope()
   const agents = await readCustomContext(workspace, 'agents')
   const blocks = [
     ...agents.map(({ name, content }) => section(content, name)),
     ...workerInstructions(Boolean(reportScope), managementAllowed, browserEnabled, recallEnabled),
+    ...(omittedTools && omittedTools.count > 0 ? [section(
+      `因工具上下文预算限制，已省略 ${omittedTools.count} 个未挂载连接器工具（涉及：${omittedTools.toolkits.join('、') || '已连接应用'}）；若任务确需使用被省略的工具，请告知用户。`,
+      'tool-budget',
+    )] : []),
     ...memoryBlocks(context.memory),
     ...historyBlocks(context, envelope),
   ]

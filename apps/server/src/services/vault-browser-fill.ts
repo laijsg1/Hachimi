@@ -72,6 +72,19 @@ export function scrubDesktopReply(vault: VaultStore, result: unknown) {
   }
 }
 
+function originMatches(pageOrigin: string, siteOrigin: string) {
+  if (pageOrigin === siteOrigin) return true
+  try {
+    const page = new URL(pageOrigin)
+    const saved = new URL(siteOrigin)
+    if (page.protocol !== 'https:' || saved.protocol !== 'https:' || page.port !== saved.port) return false
+    if (!saved.hostname.includes('.') || saved.hostname.includes(':') || /^\d+(?:\.\d+){3}$/u.test(saved.hostname)) return false
+    return page.hostname.endsWith('.' + saved.hostname)
+  } catch {
+    return false
+  }
+}
+
 export async function fillVaultBrowser(db: Db, vault: VaultStore, session: Session, name: 'browser_fill_vault_login' | 'browser_fill_vault_totp',
   args: unknown, signal: AbortSignal, fence: () => void) {
   const { credentialId, ...selectors } = parse(name === 'browser_fill_vault_login' ? loginFillInput : totpFillInput, args)
@@ -80,7 +93,7 @@ export async function fillVaultBrowser(db: Db, vault: VaultStore, session: Sessi
   if (entry?.kind !== 'login' || entry.username === undefined) throw new BrokerError(404, 'vault_entry_missing')
   const origin = await evaluate(session, "() => 'HACHIMI_' + 'VAULT=' + (location.protocol === 'https:' ? location.origin : 'invalid_origin')", signal)
   fence()
-  if (!origin.startsWith('https://') || (entry.siteOrigin && origin !== entry.siteOrigin)) throw new BrokerError(403, 'vault_origin_mismatch')
+  if (!origin.startsWith('https://') || (entry.siteOrigin && !originMatches(origin, entry.siteOrigin))) throw new BrokerError(403, 'vault_origin_mismatch')
   const current = getVaultEntry(db, credentialId)
   if (current?.recordId !== entry.recordId || current.siteOrigin !== entry.siteOrigin || current.username !== entry.username) {
     throw new BrokerError(409, 'vault_entry_changed')
@@ -105,8 +118,9 @@ export async function fillVaultBrowser(db: Db, vault: VaultStore, session: Sessi
   fence()
   if (fill === 'origin_mismatch') throw new BrokerError(403, 'vault_origin_mismatch')
   if (fill === 'input_missing') throw new BrokerError(422, 'vault_browser_input_missing')
-  if (fill !== 'filled') throw new BrokerError(502, 'vault_browser_fill_failed')
-  if (!totp) return reply({ filled: true, origin, hasTotp: entry.hasTotp })
+  const step = fill === 'filled' ? 'both' : fill === 'filled_username' ? 'username' : fill === 'filled_password' ? 'password' : undefined
+  if (!step) throw new BrokerError(502, 'vault_browser_fill_failed')
+  if (!totp) return reply({ filled: true, step, origin, hasTotp: entry.hasTotp })
   const expiresInSeconds = Math.max(0, totp.expiresInSeconds - (Math.floor(Date.now() / 1000) - Math.floor(requestedAt / 1000)))
   return reply({ filled: true, expiresInSeconds })
 }

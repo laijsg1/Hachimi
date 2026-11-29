@@ -1,12 +1,16 @@
 import { z } from 'zod'
+import { extractErrorMessage } from './upstream-error.ts'
 
 const envelope = z.object({ jsonrpc: z.literal('2.0'), id: z.string(), result: z.unknown().optional(), error: z.unknown().optional() })
 
-export function mcpReply(data: string, id: string): { ok: true; result: unknown } | { ok: false } | undefined {
+export function mcpReply(data: string, id: string): { ok: true; result: unknown } | { ok: false; error?: string } | undefined {
   try {
     const parsed = envelope.safeParse(JSON.parse(data))
     if (parsed.success && parsed.data.id === id) {
-      if (parsed.data.error !== undefined || !Object.hasOwn(parsed.data, 'result')) return { ok: false }
+      if (parsed.data.error !== undefined || !Object.hasOwn(parsed.data, 'result')) {
+        const message = extractErrorMessage(parsed.data.error)
+        return { ok: false, ...(message && { error: message }) }
+      }
       return { ok: true, result: parsed.data.result }
     }
   } catch {

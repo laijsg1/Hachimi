@@ -1,5 +1,3 @@
-import { actionSummary } from './progress-summary.ts'
-
 export const toolKinds = ['read', 'search', 'fetch', 'edit', 'delete', 'move', 'execute', 'think', 'switch_mode', 'other'] as const
 export type ToolKind = typeof toolKinds[number]
 
@@ -23,14 +21,9 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefine
   if (!isRecord(value) || typeof value.sessionId !== 'string' || !isRecord(value.update)) return
   const { sessionId, update } = value
   switch (update.sessionUpdate) {
-    case 'agent_thought_chunk': {
-      const summary = isRecord(update.content) ? actionSummary(update.content.text) : undefined
-      return { sessionId, type: update.sessionUpdate, ...(summary && { summary }) }
-    }
-    case 'plan': {
-      const entry = Array.isArray(update.entries) && update.entries.find((entry) => isRecord(entry) && entry.status === 'in_progress')
-      return { sessionId, type: update.sessionUpdate, summary: isRecord(entry) ? actionSummary(entry.content) : undefined }
-    }
+    case 'agent_thought_chunk':
+    case 'plan':
+      return { sessionId, type: update.sessionUpdate }
     case 'agent_message_chunk':
       if (isRecord(update.content) && update.content.type === 'text' && typeof update.content.text === 'string') {
         return { sessionId, type: update.sessionUpdate, text: update.content.text }

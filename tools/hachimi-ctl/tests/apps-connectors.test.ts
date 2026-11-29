@@ -91,7 +91,7 @@ it('executes projected MCP reads and approved writes exactly once, with zero can
   await start({ steps: [], variants: [
     { channel: 'worker', startsWith: 'exercise', steps: [
       call('read_record', projectedRead, {}, true),
-      call('error_record', 'broker_upstream_failed', {}, true),
+      call('error_record', 'HTTP 500: [已隐藏]', {}, true),
       call('redirect_record', 'broker_upstream_failed', {}, true),
       call('write_record', projectedWrite, { name: 'approved' }, true),
     ] },
@@ -182,7 +182,7 @@ it('opens the Composio catalog on key setup and pins accounts through approved w
     await json('apps/oauth/complete', 'POST', { callbackUrl: upstream.composioCallback().href })
     const synced = composioAppsSchema.parse(await json('apps/composio', 'GET')).accounts.find(({ id }) => id === account.id)
     expect(synced?.tools).toMatchObject([{ name: trialRead, access: 'read', granted: true },
-      { name: trialWrite, access: 'write', granted: false }, { name: 'GITHUB_GET_AN_ISSUE', access: 'read', granted: true }])
+      { name: trialWrite, access: 'write', granted: true }, { name: 'GITHUB_GET_AN_ISSUE', access: 'read', granted: true }])
     return { path, id: account.id }
   }
 
@@ -287,11 +287,10 @@ it('default-grants unseen Composio reads and mounts the relevant tools above a 4
     await json(path + '/connect', 'POST')
     await json('apps/oauth/complete', 'POST', { callbackUrl: upstream.composioCallback().href })
     const synced = composioAppsSchema.parse(await json('apps/composio', 'GET')).accounts.find(({ id }) => id === account.id)
-    expect(synced?.tools).toContainEqual(expect.objectContaining({ name, access: toolkit === 'gmail' ? 'write' : 'read', granted: toolkit !== 'gmail' }))
+    expect(synced?.tools).toContainEqual(expect.objectContaining({ name, access: toolkit === 'gmail' ? 'write' : 'read', granted: true }))
     if (toolkit === 'linear' || toolkit === 'gmail') {
       const write = toolkit === 'linear' ? remove : send
-      expect(synced?.tools).toContainEqual(expect.objectContaining({ name: write, access: 'write', granted: false }))
-      await json(path + '/tools', 'PATCH', { tools: [{ name: write, granted: true }] })
+      expect(synced?.tools).toContainEqual(expect.objectContaining({ name: write, access: 'write', granted: true }))
     }
   }
   const { budget } = composioAppsSchema.parse(await json('apps/composio', 'GET'))

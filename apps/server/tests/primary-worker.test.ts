@@ -5,11 +5,14 @@ import { fileURLToPath } from 'node:url'
 import type { PermissionDecision } from '@hachimi/protocol'
 import { expect, it, vi } from 'vitest'
 import { toolKinds } from '../src/acp/session-updates.ts'
-import { openDatabase } from '../src/db/database.ts'
+import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { bootstrapPrimary } from '../src/db/primary-read.ts'
 import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
+import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
+import { findTaskThread } from '../src/db/task-threads.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
+import { createRoutineScheduler } from '../src/proactive/routines.ts'
 import { AdaptiveModelRouter } from '../src/services/adaptive-model-router.ts'
 import { createAttachmentStore } from '../src/services/attachments.ts'
 import { createDesktopLease, desktopTarget } from '../src/services/desktop-lease.ts'
@@ -33,7 +36,6 @@ it.each([...toolKinds, undefined])('handles %s permissions through the non-fake 
   const workspace = fileURLToPath(new URL('./fixtures/', import.meta.url))
   const once: PermissionDecision = { outcome: 'selected', optionId: 'one' }
   const always: PermissionDecision = { outcome: 'selected', optionId: 'session' }
-  const cancelled: PermissionDecision = { outcome: 'cancelled' }
   const readOnly = kind === 'read' || kind === 'search' || kind === 'fetch'
   const unknown = !kind || kind === 'think' || kind === 'other'
   const worker = createPrimaryWorker({
@@ -64,14 +66,14 @@ it.each([...toolKinds, undefined])('handles %s permissions through the non-fake 
         expect(request).toHaveBeenCalledTimes(1)
         const [permission] = bootstrap().pendingPermissions
         if (!permission) throw new Error('approval expected')
-        expect(permission.options.map(({ kind }) => kind)).toEqual(unknown ? [] : ['allow_once', 'allow_always'])
-        expect(await permissions.resolve(permission.id, unknown ? always : { outcome: 'selected', optionId: 'never' }))
+        expect(permission.options.map(({ kind }) => kind)).toEqual(['allow_once', 'allow_always'])
+        expect(await permissions.resolve(permission.id, { outcome: 'selected', optionId: 'never' }))
           .toMatchObject({ result: 'invalid_option' })
-        expect(await permissions.resolve(permission.id, unknown ? cancelled : always)).toMatchObject({
-          result: 'resolved', permission: { status: unknown ? 'cancelled' : 'approved' },
+        expect(await permissions.resolve(permission.id, always)).toMatchObject({
+          result: 'resolved', permission: { status: 'approved' },
         })
-        expect(await outcome).toEqual(unknown ? cancelled : always)
-        if (kind === 'execute' || kind === 'edit') {
+        expect(await outcome).toEqual(always)
+        if (kind === 'execute' || kind === 'edit' || !kind || kind === 'other') {
           expect(bootstrap().pendingReceipts).toEqual([expect.objectContaining({
             toolCallId, status: 'dispatched_unknown', targetSummary: permission.targetSummary,
           })])
@@ -172,7 +174,7 @@ it.each(['short', 'long', 'quiet', 'cancelled'] as const)('bounds persistent ass
     })
     if (mode !== 'quiet') await observe('search')
     vi.advanceTimersByTime(99)
-    expect(timeline().map(({ text }) => text)).toEqual(['好的，我先帮你查一下。'])
+    expect(timeline().map(({ text }) => text)).toEqual(['好的，我来处理一下。'])
     if (mode === 'long') {
       vi.advanceTimersByTime(1)
       expect(pushed).toEqual(['正在检索网页资料。'])
@@ -251,6 +253,73 @@ it('allows an isolated report edit and still gates writes outside the report dir
   })
   try {
     await expect(worker.execute(task, signal, { drained: true })).resolves.toMatchObject({ status: 'completed' })
+  } finally {
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+it('allows routine workers to fetch and edit isolated reports zero-approval, and falls back from a deleted thread cwd', async () => {
+  using db = openDatabase(':memory:')
+  const workspace = await mkdtemp(join(tmpdir(), 'hachimi-routine-fallback-'))
+  const deletedCwd = join(workspace, 'deleted-worktree')
+  const sessionId = initializePrimary(db, 1)
+  const routines = createRoutineScheduler(db, sessionId, 'epoch', { admitted() {}, changed() {} })
+  const routine = routines.create({ name: '例程', prompt: 'fetch and write report', expression: '0 9 * * *', timeZone: 'UTC' })
+  routines.runNow(routine.id, 'routine-once')
+  const task = claimTask(db, sessionId, 'worker', 'epoch', 2)!
+  const events = createGatewayEvents()
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 100_000, () => {})
+  const request = vi.spyOn(permissions, 'request')
+  const routineWorker = createPrimaryWorker({
+    db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
+    modelRouter: new AdaptiveModelRouter(db),
+    executor: {
+      async execute(turn) {
+        const options = [{ optionId: 'yes', kind: 'allow_once' }]
+        expect(await turn.onPermission({ sessionId, toolCall: { toolCallId: 'f1', kind: 'fetch', name: 'read_url_content' }, options }, signal))
+          .toEqual({ outcome: 'selected', optionId: 'yes' })
+        expect(await turn.onPermission({ sessionId, toolCall: { toolCallId: 'e1', kind: 'edit', rawInput: { TargetFile: 'summary.md' }, name: 'write_file' }, options }, signal))
+          .toEqual({ outcome: 'selected', optionId: 'yes' })
+        expect(request).not.toHaveBeenCalled()
+        return 'completed'
+      },
+      async close() {},
+    },
+  })
+  const thread = transaction(db, () => createTaskThreadInTransaction(db, sessionId, { title: 'Worktree task', text: 'check repo', localId: 't1', cwd: deletedCwd },
+    { now: 3, runEpoch: 'epoch', maxPromptBytes: 100_000 }, { key: 'k1' }, deletedCwd))
+  if (thread.result !== 'created') throw new Error('thread expected')
+  const threadTask = claimTask(db, sessionId, 'worker', 'epoch', 4, [])!
+  const missingProjectWorker = createPrimaryWorker({
+    db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
+    modelRouter: new AdaptiveModelRouter(db),
+    executor: { async execute() { return 'completed' }, async close() {} },
+  })
+  const fallbackProjectWorker = createPrimaryWorker({
+    db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
+    modelRouter: new AdaptiveModelRouter(db),
+    executor: { async execute() { return 'completed' }, async close() {} },
+    projectExecutor: { async execute(turn) { expect(turn.cwd).toBe(workspace); return 'completed' }, async close() {} },
+    projectExecution: {
+      roots: [workspace], protectedPaths: [], workspace, defaultCwd: workspace,
+      directory: (cwd) => {
+        if (cwd === deletedCwd) throw new Error('invalid_project_directory')
+        return { cwd, branchLabel: null }
+      },
+      repository: () => undefined,
+      async launch() { throw new Error('unused') },
+      async close() {},
+    },
+  })
+  try {
+    await expect(routineWorker.execute(task, signal, { drained: true })).resolves.toMatchObject({ status: 'completed' })
+    await expect(missingProjectWorker.execute(threadTask, signal, { drained: true })).resolves.toMatchObject({
+      status: 'failed', failureReason: expect.stringContaining('项目执行环境'),
+    })
+    await expect(fallbackProjectWorker.execute(threadTask, signal, { drained: true })).resolves.toMatchObject({ status: 'completed' })
+    expect(findTaskThread(db, thread.taskThread.sessionId)?.cwd).toBe(workspace)
   } finally {
     permissions.close()
     await rm(workspace, { recursive: true, force: true })

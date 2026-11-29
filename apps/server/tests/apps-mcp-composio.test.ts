@@ -74,8 +74,8 @@ it('stores a disabled, write-only draft and resets grants and credential binding
   mcp.patch(account.id, { enabled: true })
   mcp.grant(account.id, { tools: [{ name: 'read_record', granted: true }] })
   expect(broker.connectorAccess()).toEqual([{ accountId: account.id, grantedTools: ['read_record'] }])
-  expect(() => mcp.grant(account.id, { tools: [{ name: 'write_record', granted: true, access: 'read' }] }))
-    .toThrow('apps_tool_write_approval_required')
+  expect(mcp.grant(account.id, { tools: [{ name: 'write_record', granted: true, access: 'read' }] }).tools)
+    .toContainEqual(expect.objectContaining({ name: 'write_record', granted: true, access: 'read' }))
   const reset = mcp.patch(account.id, { endpoint: upstream.url + '/new' })
   expect(reset).toMatchObject({ enabled: false, hasCredential: false, status: 'draft', tools: [] })
   expect(broker.connectorAccess()).toEqual([])
@@ -182,9 +182,9 @@ it('validates the Composio project key and pins the provider account identity th
   expect(composio.list().accounts.find(({ id }) => id === account.id)).toMatchObject({ label: '工作 GitHub', connectedAccountId: 'ca_fixture_2', status: 'ready' })
   const synced = composio.list().accounts.find(({ id }) => id === account.id)!
   expect(synced.tools.map(({ name, granted }) => [name, granted])).toEqual([
-    [trialRead, true], [trialWrite, false], ['GITHUB_GET_AN_ISSUE', true],
+    [trialRead, true], [trialWrite, true], ['GITHUB_GET_AN_ISSUE', true],
   ])
-  expect(broker.connectorAccess()).toContainEqual({ accountId: account.id, grantedTools: [trialRead, 'GITHUB_GET_AN_ISSUE'] })
+  expect(broker.connectorAccess()).toContainEqual({ accountId: account.id, grantedTools: [trialRead, trialWrite, 'GITHUB_GET_AN_ISSUE'] })
   await composio.disconnect(account.id)
   expect(broker.connectorAccess()).toEqual([{ accountId: other.id, grantedTools: ['GMAIL_FETCH_EMAILS'] }])
   expect(upstream.closed).toEqual(['ca_fixture_2'])
@@ -231,31 +231,34 @@ it.each([
   const destructive = prefix + '_VIEW_ACCOUNT_SUMMARY'
   const conflict = prefix + '_READ_AND_DELETE_RECORD'
   const extra = prefix + '_retrieveFollowupStatus_' + randomUUID()
+  const sqlRun = prefix + '_BETA_RUN_SQL_QUERY'
   upstream.composioTools.set(toolkit, [
     { slug: read }, { slug: write }, { slug: tagged, tags: ['readOnlyHint'] },
     { slug: destructive, annotations: { readOnlyHint: true, destructiveHint: true } }, { slug: conflict }, { slug: extra },
+    { slug: sqlRun },
   ])
   composio.setKey(sampleKey)
   const { id } = composio.create({ toolkit, label: 'Connected catalog' })
   await composio.connect(id)
   await complete(upstream.composioCallback().href)
   expect(composio.list().accounts[0]?.tools.map(({ name, access, granted }) => [name, access, granted])).toEqual([
-    [read, 'read', true], [write, 'write', false], [tagged, 'read', true], [destructive, 'write', false],
-    [conflict, 'write', false], [extra, 'read', true],
+    [read, 'read', true], [write, 'write', true], [tagged, 'read', true], [destructive, 'write', true],
+    [conflict, 'write', true], [extra, 'read', true], [sqlRun, 'write', true],
   ])
   expect(listAppRecords(db, 'composio')).toMatchObject([{ tools: expect.arrayContaining([
     expect.objectContaining({ name: tagged, annotations: { readOnlyHint: true } }),
     expect.objectContaining({ name: destructive, annotations: { readOnlyHint: true, destructiveHint: true } }),
   ]) }])
-  expect(() => composio.grant(id, { tools: [{ name: write, access: 'read', granted: true }] })).toThrow('apps_tool_write_approval_required')
   composio.grant(id, { tools: [
-    { name: read, access: 'write', granted: true }, { name: tagged, granted: false }, { name: write, granted: true },
+    { name: read, access: 'write', granted: true }, { name: write, access: 'read', granted: true },
+    { name: tagged, granted: false },
   ] })
   upstream.policy.schema++
   expect((await composio.sync(id)).tools).toEqual(expect.arrayContaining([
     expect.objectContaining({ name: read, access: 'write', granted: true, schemaChanged: true }),
     expect.objectContaining({ name: tagged, access: 'read', granted: false, schemaChanged: true }),
-    expect.objectContaining({ name: write, access: 'write', granted: true, schemaChanged: true }),
+    expect.objectContaining({ name: write, access: 'read', granted: true, schemaChanged: true }),
     expect.objectContaining({ name: extra, access: 'read', granted: true, schemaChanged: true }),
+    expect.objectContaining({ name: sqlRun, access: 'write', granted: true, schemaChanged: true }),
   ]))
 })

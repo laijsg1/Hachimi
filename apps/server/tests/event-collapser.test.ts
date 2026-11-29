@@ -51,15 +51,16 @@ describe('EventCollapser properties', () => {
       ]
       const result = collapser.permission({ sessionId: 'first', toolCall: common, options })
       const unknown = collapser.permission({ sessionId: 'second', toolCall: common, options })
-      expect(unknown).toEqual({ action: null, targetSummary: null, options: [] })
-      expect(collapser.permission({
-        sessionId: 'second', toolCall: common, options: [...options, { kind: 'reject_once', optionId: 'reject' }],
-      })).toEqual(unknown)
-      expect(result.options).toEqual(kind === 'think' || kind === 'other' ? [] : [
+      const expectedOptions = [
         { kind: 'allow_always', optionId: optionId + '-always' },
         { kind: 'allow_once', optionId },
         { kind: 'reject_once', optionId: optionId + '-reject' },
-      ])
+      ]
+      expect(unknown).toEqual({ action: '执行工具操作', targetSummary: '执行器工具', options: expectedOptions })
+      expect(collapser.permission({
+        sessionId: 'second', toolCall: common, options: [...options, { kind: 'reject_once', optionId: 'reject' }],
+      })).toEqual({ action: '执行工具操作', targetSummary: '执行器工具', options: [...expectedOptions, { kind: 'reject_once', optionId: 'reject' }] })
+      expect(result.options).toEqual(expectedOptions)
       expect(JSON.stringify({ ...result, options: [] })).not.toContain(privateFields)
       expect(collapser.permission({
         sessionId: 'first', toolCall: common, options: [always, always],
@@ -68,7 +69,7 @@ describe('EventCollapser properties', () => {
     }), { numRuns: 150 })
   })
 
-  it('rejects an explicitly unsupported kind even when an earlier update identified the tool', () => {
+  it('maps explicitly unsupported kinds to fallback action and preserves valid options', () => {
     const collapser = new EventCollapser()
     const sessionId = 'session'
     const toolCallId = 'tool'
@@ -78,7 +79,7 @@ describe('EventCollapser properties', () => {
       options: [{ kind: 'allow_always', optionId: 'allow' }],
     }
     expect(collapser.permission(permission as Parameters<EventCollapser['permission']>[0]))
-      .toEqual({ action: null, targetSummary: null, options: [] })
+      .toEqual({ action: '执行工具操作', targetSummary: '执行器工具', options: [{ kind: 'allow_always', optionId: 'allow' }] })
   })
 })
 
@@ -112,9 +113,9 @@ it('uses controlled labels from live ACP steps without exposing navigation URLs'
       { status: 'completed', content: '检索网页资料' },
       { status: 'in_progress', content: '写入报告 ' + privateFields },
     ],
-  })).toHaveProperty('summary', '正在整理并写入报告文件。')
+  })).not.toHaveProperty('summary')
   expect(consume({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '我先读取工作区 ' + privateFields } }))
-    .toHaveProperty('summary', '正在读取工作区文件整理内容。')
+    .not.toHaveProperty('summary')
   expect(consume({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: privateFields } })).not.toHaveProperty('summary')
   expect(consume({ sessionUpdate: 'plan', entries: [{ status: 'pending', content: '执行终端命令' }] })).not.toHaveProperty('summary')
 })

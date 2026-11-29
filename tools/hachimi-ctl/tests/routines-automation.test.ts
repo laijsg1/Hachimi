@@ -10,7 +10,7 @@ const poll = { timeout: 7000 }
 const heartbeatOptions = { intervalMs: 100 }
 const approve = {
   type: 'permission',
-  toolCall: { toolCallId: 'routine-read', title: '读取巡检资料', kind: 'fetch' },
+  toolCall: { toolCallId: 'routine-cmd', title: '执行巡检命令', kind: 'execute' },
   options: [{ optionId: 'once', name: 'Allow once', kind: 'allow_once' }],
   expect: { outcome: 'cancelled' },
 }

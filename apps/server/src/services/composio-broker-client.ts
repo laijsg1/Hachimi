@@ -5,6 +5,7 @@ import type { OutboundHttp, OutboundRequest } from '../security/outbound-http.ts
 import { BrokerError } from './broker-http.ts'
 import { brokerToolAnnotations } from './broker-tools.ts'
 import type { BeforeConnectorSend } from './mcp-remote.ts'
+import { extractErrorMessage, formatHttpError } from './upstream-error.ts'
 
 const installation = z.object({ installationId: z.uuid(), token: z.string().regex(/^[a-f0-9]{64}$/u) })
 const link = z.object({ accountId: appToolNameSchema.optional(), redirectUrl: appHttpsUrlSchema })
@@ -77,12 +78,15 @@ export function createComposioBrokerClient(base: string, outbound?: OutboundHttp
         method: 'POST', signal, beforeSend: () => beforeSend(true),
         body: JSON.stringify({ connectedAccountId: id, toolSlug: name, version, arguments: args }),
       })
-      if (response.status < 200 || response.status >= 300) return { ok: false }
+      if (response.status < 200 || response.status >= 300) return { ok: false, error: formatHttpError(response.status, response.body) }
       try {
-        const result = execution.parse(JSON.parse(response.body.toString('utf8')))
-        return { ok: true, data: result.data }
+        const parsed: unknown = JSON.parse(response.body.toString('utf8'))
+        const result = execution.safeParse(parsed)
+        if (result.success) return { ok: true, data: result.data.data }
+        const message = extractErrorMessage(parsed)
+        return { ok: false, error: message ? `HTTP ${response.status}: ${message}` : `HTTP ${response.status}` }
       } catch {
-        return { ok: false }
+        return { ok: false, error: `HTTP ${response.status}: invalid_json_response` }
       }
     },
   }

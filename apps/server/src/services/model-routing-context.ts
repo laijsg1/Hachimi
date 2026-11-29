@@ -5,15 +5,14 @@ export function modelRoutingContext(routing: RoutingInput, input: {
   instruction: string; multimodal: boolean; desktop: boolean; browserEnabled: boolean
 }) {
   const { instruction: text, multimodal, desktop, browserEnabled } = input
-  const research = /搜索|调研|调查|找资料|来源|\b(?:search|research|sources|look up)\b/iu.test(text)
-  const verify = /代码|测试|编译|回归|仓库|\b(?:code|tests?|compile|repro|verify)\b/iu.test(text)
-  const synthesis = /综合|比较|权衡|深入|分析|报告|\b(?:synthesi[sz]e|compare|trade.?offs?|analy[sz]e|report)\b/iu.test(text)
+  const trimmed = text.trim()
+  const bytes = Buffer.byteLength(trimmed)
+  const lineCount = trimmed ? trimmed.split(/\r?\n/u).length : 0
   const browser = desktop || browserEnabled
   const inferred: TaskBucket = multimodal ? 'multimodal_task' : browser ? 'browser_interact'
-    : verify ? 'code_verify' : synthesis ? 'deep_synthesis' : research ? 'web_research' : 'quick_lookup'
-  const features = 0.18 * Number(research) + 0.25 * Number(verify) + 0.32 * Number(synthesis)
-    + 0.2 * Number(multimodal) + 0.2 * Number(browser)
-    + Math.min(0.28, text.trim().length / 1200) + Math.min(0.16, (text.match(/\n|[；;]/gu)?.length ?? 0) * 0.04)
+    : bytes >= 600 || lineCount >= 4 ? 'deep_synthesis' : 'quick_lookup'
+  const features = 0.22 * Number(multimodal) + 0.22 * Number(browser)
+    + Math.min(0.36, bytes / 1500) + Math.min(0.24, Math.max(0, lineCount - 1) * 0.06)
   return {
     taskBucket: routing.taskBucket ?? inferred,
     complexityScore: routing.complexityScore ?? Math.min(1, 0.08 + features),
