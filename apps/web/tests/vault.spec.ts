@@ -154,7 +154,7 @@ test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显
   await expect(card.getByText(/凭据 v2/u)).toBeVisible()
   await remove(template, '模板')
   await remove(card, '凭据')
-  await panel.getByRole('button', { name: '登录凭据（只写保管）' }).click()
+  await panel.getByRole('button', { name: '登录凭据（Agent 自动登录）' }).click()
   await remove(loginCard, '凭据')
   await expect(panel.getByLabel('登录密码', { exact: true })).toHaveValue('')
   await expect(page.locator('body')).not.toContainText(/playwright-(login|api)-/u)

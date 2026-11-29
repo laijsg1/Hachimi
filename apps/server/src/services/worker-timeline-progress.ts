@@ -5,7 +5,7 @@ import { appendWorkerProgress } from '../db/primary-progress.ts'
 export function startWorkerTimelineProgress(db: ReturnType<typeof openDatabase>, task: TurnV2, signal: AbortSignal,
   publish: (message: MessageV2) => void, interval = 15_000) {
   const seen = new Set<string>()
-  let stopped = task.source !== 'worker' || !task.parentTurnId || signal.aborted || !Number.isSafeInteger(interval)
+  let stopped = task.source !== 'worker' || signal.aborted || !Number.isSafeInteger(interval)
     || interval < 1 || interval > 2_147_483_647
   let pending: string | undefined
   let timer: ReturnType<typeof setTimeout> | undefined

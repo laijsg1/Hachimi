@@ -31,7 +31,7 @@ export function VaultCenter({ connection, connected }: { connection: Connection;
         {status?.status === 'ready' && <>
           <div className="panel-segments" role="group" aria-label="保险库类型">
             <Button type="button" size="sm" variant={tab === 'login' ? 'secondary' : 'ghost'} aria-pressed={tab === 'login'}
-              onClick={() => setTab('login')}>登录凭据（只写保管）</Button>
+              onClick={() => setTab('login')}>登录凭据（Agent 自动登录）</Button>
             <Button type="button" size="sm" variant={tab === 'api_credential' ? 'secondary' : 'ghost'} aria-pressed={tab === 'api_credential'}
               onClick={() => setTab('api_credential')}>API 凭据与操作模板</Button>
           </div>

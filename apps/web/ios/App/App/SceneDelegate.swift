@@ -3,6 +3,7 @@ import AVFoundation
 import Capacitor
 import Security
 import UserNotifications
+import WebKit
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
@@ -30,6 +31,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
 class HachimiViewController: CAPBridgeViewController {
     var launchResponse: UNNotificationResponse?
+    private var downloads: HachimiDownloads?
 
     override func capacitorDidLoad() {
         let plugin = HachimiKeychain()
@@ -37,6 +39,12 @@ class HachimiViewController: CAPBridgeViewController {
         launchResponse = nil
         bridge?.registerPluginInstance(plugin)
         bridge?.registerPluginInstance(HachimiPairingScanner())
+        bridge?.registerPluginInstance(HachimiBrowser())
+        if let webView, let original = webView.navigationDelegate {
+            let handler = HachimiDownloads(controller: self, original: original)
+            downloads = handler
+            webView.navigationDelegate = handler
+        }
     }
 }
 
@@ -227,5 +235,107 @@ class HachimiScannerController: UIViewController, AVCaptureMetadataOutputObjects
         complete = nil
         queue.async { [capture] in capture.stopRunning() }
         dismiss(animated: true) { callback(value) }
+    }
+}
+
+@objc(HachimiBrowser)
+class HachimiBrowser: CAPPlugin, CAPBridgedPlugin {
+    let identifier = "HachimiBrowser"
+    let jsName = "HachimiBrowser"
+    let pluginMethods = [CAPPluginMethod(name: "open", returnType: CAPPluginReturnPromise)]
+
+    @objc func open(_ call: CAPPluginCall) {
+        guard let value = call.getString("url"), let url = URL(string: value),
+              let scheme = url.scheme, ["https", "http", "mailto"].contains(scheme) else {
+            return call.reject("外部链接无效")
+        }
+        DispatchQueue.main.async {
+            UIApplication.shared.open(url) { opened in
+                if opened { call.resolve() }
+                else { call.reject("无法打开外部链接") }
+            }
+        }
+    }
+}
+
+class HachimiDownloads: NSObject, WKNavigationDelegate, WKDownloadDelegate {
+    private weak var controller: UIViewController?
+    private let original: WKNavigationDelegate
+    private var destinations: [ObjectIdentifier: URL] = [:]
+    private var ready: [URL] = []
+    private var sharing = false
+
+    init(controller: UIViewController, original: WKNavigationDelegate) {
+        self.controller = controller
+        self.original = original
+    }
+
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || original.responds(to: selector)
+    }
+
+    override func forwardingTarget(for selector: Selector!) -> Any? {
+        original.responds(to: selector) ? original : super.forwardingTarget(for: selector)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        if action.shouldPerformDownload && action.request.url?.scheme == "blob" {
+            decisionHandler(.download)
+        } else if original.webView?(webView, decidePolicyFor: action, decisionHandler: decisionHandler) == nil {
+            decisionHandler(.allow)
+        }
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
+                  completionHandler: @escaping @MainActor (URL?) -> Void) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let name = (suggestedFilename as NSString).lastPathComponent
+        let path = directory.appendingPathComponent(["", ".", "..", "/"].contains(name) ? "附件" : name)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            destinations[ObjectIdentifier(download)] = path
+            completionHandler(path)
+        } catch {
+            completionHandler(nil)
+        }
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let file = destinations.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        ready.append(file)
+        shareNext()
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        if let file = destinations.removeValue(forKey: ObjectIdentifier(download)) {
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        }
+    }
+
+    private func shareNext() {
+        guard !sharing, !ready.isEmpty else { return }
+        let file = ready.removeFirst()
+        guard var presenter = controller, presenter.viewIfLoaded?.window != nil else {
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            return
+        }
+        while let current = presenter.presentedViewController { presenter = current }
+        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        sheet.popoverPresentationController?.sourceView = presenter.view
+        sheet.popoverPresentationController?.sourceRect = presenter.view.bounds
+        sharing = true
+        sheet.completionWithItemsHandler = { [weak self] _, _, _, _ in
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            DispatchQueue.main.async {
+                self?.sharing = false
+                self?.shareNext()
+            }
+        }
+        presenter.present(sheet, animated: true)
     }
 }

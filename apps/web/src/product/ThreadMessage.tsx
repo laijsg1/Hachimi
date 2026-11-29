@@ -1,13 +1,13 @@
 import { Copy, Download, GitBranch, Reply, Volume2, VolumeX } from 'lucide-react'
 import { memo, useState } from 'react'
-import { canReplyToMessage, replyPreview, withoutMarkdownImages } from '@hachimi/protocol'
+import { canReplyToMessage, replyPreview } from '@hachimi/protocol'
 import type { Attachment, MessageV2, ReplyToSummary } from '@hachimi/protocol'
 import { copyText } from '../framework/components/clipboard.ts'
 import { useAttachmentPreview } from '../framework/sync/use-attachments.ts'
 import { useDownload } from '../framework/sync/use-download.ts'
-import { MessageContent } from '../framework/vendor/prompt-kit/message.tsx'
 import { Button } from '../framework/vendor/ui/button.tsx'
-import { MarkdownAlertBlockquote } from './MarkdownAlert.tsx'
+import { AssistantMarkdown } from './AssistantMarkdown.tsx'
+import { AttachmentLightbox } from './AttachmentLightbox.tsx'
 import { TaskThreadAnchorCard } from './TaskThreadAnchorCard.tsx'
 import { PixelArt } from './pixel-art/PixelArt.tsx'
 
@@ -16,10 +16,13 @@ function AttachmentTile({ attachment, version, onDownload }: {
   version: number
   onDownload: (attachment: Attachment) => Promise<void>
 }) {
-  const { host, url } = useAttachmentPreview(version, attachment)
+  const [zoom, setZoom] = useState(false)
+  const { host, url } = useAttachmentPreview(version, attachment, zoom)
   return (
     <div ref={host} className="thread-file">
-      {url && <img src={url} alt={attachment.name} className="thread-thumbnail" />}
+      {url && <button type="button" className="thread-thumbnail-trigger" aria-label={'放大 ' + attachment.name}
+        onClick={() => setZoom(true)}><img src={url} alt={attachment.name} className="thread-thumbnail" /></button>}
+      {zoom && url && <AttachmentLightbox url={url} name={attachment.name} onClose={() => setZoom(false)} />}
       <Button type="button" variant="ghost" className="max-w-full justify-start" onClick={() => void onDownload(attachment)}
         aria-label={'下载 ' + attachment.name}>
         <Download aria-hidden="true" /><span className="truncate">{attachment.name}</span>
@@ -45,10 +48,6 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
   const canReply = canReplyToMessage(message) && (role === 'user' || role === 'assistant')
   const variant = kind === 'scheduled_reminder' ? 'reminder' : notice ? 'notice' : user ? 'user' : 'assistant'
 
-  function linkedFile(href?: string) {
-    return attachments.find(({ url, name }) => href === url || href === 'reports/' + name || href === 'reports/' + encodeURIComponent(name))
-  }
-
   if (kind === 'task_thread_anchor' && message.taskThread) return <TaskThreadAnchorCard thread={message.taskThread} />
 
   return (
@@ -68,19 +67,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
         ) : user ? (
           text && <p className="whitespace-pre-wrap">{text}</p>
         ) : (
-          <MessageContent markdown className="dot-markdown min-w-0 rounded-none bg-transparent p-0"
-            components={{
-              blockquote: MarkdownAlertBlockquote,
-              img: ({ alt, src }) => <span>{alt || src || '图片'}</span>,
-              a: ({ href, children }) => {
-                const attachment = linkedFile(href)
-                return attachment
-                  ? <button type="button" className="text-primary underline" onClick={() => void download.download(attachment)}>{children}</button>
-                  : <a href={href}>{children}</a>
-              },
-            }}>
-            {withoutMarkdownImages(text)}
-          </MessageContent>
+          <AssistantMarkdown text={text} attachments={attachments} download={download.download} />
         )}
         {attachments.length > 0 && (
           <div className="thread-files">

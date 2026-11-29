@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Attachment } from '@hachimi/protocol'
+import { isIos } from '../native/platform.ts'
 import { conversationActions } from './use-conversation.ts'
 
 export function useDownload(version: number) {
@@ -18,17 +19,20 @@ export function useDownload(version: number) {
     try {
       const blob = await conversationActions.attachment(version, path, signal)
       if (signal.aborted) return
+      if (isIos() && navigator.canShare && navigator.share) {
+        const files = [new File([blob], name, { type: blob.type })]
+        if (navigator.canShare({ files })) {
+          try { await navigator.share({ files }); return }
+          catch (error) { if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return }
+        }
+      }
       const url = URL.createObjectURL(blob)
+      setTimeout(() => URL.revokeObjectURL(url), 60_000)
       const link = document.createElement('a')
       link.href = url
       link.download = name
-      link.click()
-      function revoke() { URL.revokeObjectURL(url) }
-      signal.addEventListener('abort', revoke, { once: true })
-      requestAnimationFrame(() => {
-        signal.removeEventListener('abort', revoke)
-        if (!signal.aborted) revoke()
-      })
+      document.body.append(link)
+      try { link.click() } finally { link.remove() }
     } catch {
       if (!signal.aborted) setError('无法下载附件，请重试')
     }

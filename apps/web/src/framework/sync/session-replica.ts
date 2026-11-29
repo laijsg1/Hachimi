@@ -70,9 +70,14 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     }))
   }
 
+  function finalReply({ turnId, role, kind }: MessageV2) {
+    if (kind === 'receipt' && sessionId) return null
+    return role === 'assistant' || kind === 'system_notice' ? turnId : null
+  }
+
   function sealPreview(message: MessageV2) {
-    const { turnId, role, kind } = message
-    if (!turnId || (role !== 'assistant' && kind !== 'system_notice')) return false
+    const turnId = finalReply(message)
+    if (!turnId) return false
     if (!session || activeTasks.some(({ id }) => id === turnId)) sealedPreviews.add(turnId)
     if (!replyPreviews[turnId]) return false
     replyPreviews = { ...replyPreviews }
@@ -243,8 +248,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
         break
       case 'reply.preview': {
         const { turnId, generation, text } = frame
-        if (frame.sessionId !== session?.id || sealedPreviews.has(turnId) || cursor.messages.some((message) =>
-          message.turnId === turnId && (message.role === 'assistant' || message.kind === 'system_notice')) || !activeTasks.some((task) =>
+        if (frame.sessionId !== session?.id || sealedPreviews.has(turnId) || cursor.messages.some((message) => finalReply(message) === turnId) || !activeTasks.some((task) =>
           task.id === turnId && task.generation === generation && task.executionStatus === 'running')) return
         replyPreviews = { ...replyPreviews, [turnId]: { generation, text } }
         break

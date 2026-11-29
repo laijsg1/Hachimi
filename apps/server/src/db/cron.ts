@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { cronJobSchema } from '@hachimi/protocol'
 import type { CronJob } from '@hachimi/protocol'
@@ -73,16 +73,34 @@ export function recordCronRun(db: DatabaseSync, jobId: string, scheduledAtMs: nu
     `).run(runId, job.id, scheduledAtMs, now)
     setCronNextRun(db, job.id, nextRunAtMs)
     if (!inserted.changes) return
-    const message = insertMessage(db, {
-      id: randomUUID(), sessionId: job.sessionId, turnId: null, localId: null, role: 'assistant',
-      kind: 'scheduled_reminder', text: job.message, attachments: [], createdAtMs: now,
-    })
-    db.prepare('UPDATE cron_runs SET message_id = ? WHERE id = ?').run(message.id, runId)
-    settleContextEntry(db, job.sessionId, message.id, now, 'reminder')
-    insertOutbox(db, {
-      kind: 'scheduled_reminder', sessionId: job.sessionId, dedupeKey: runId, now,
-      payload: { messageId: message.id },
-    })
-    return { runId, message }
+    return publishableRun(db, job, runId, now)
   })
+}
+
+export function recordManualCronRun(db: DatabaseSync, jobId: string, key: string, now: number) {
+  return transaction(db, () => {
+    const job = findCronJob(db, jobId)
+    if (!job) return undefined
+    const runId = createHash('sha256').update(JSON.stringify([jobId, key])).digest('hex')
+    if (db.prepare('SELECT 1 FROM cron_runs WHERE id = ?').get(runId)) return { runId }
+    const earliest = db.prepare('SELECT min(scheduled_at_ms) AS slot FROM cron_runs WHERE job_id = ?').get(jobId)?.slot
+    const slot = Math.min(-now - 1, typeof earliest === 'number' ? earliest - 1 : 0)
+    db.prepare('INSERT INTO cron_runs(id, job_id, scheduled_at_ms, created_at_ms) VALUES (?, ?, ?, ?)')
+      .run(runId, jobId, slot, now)
+    return publishableRun(db, job, runId, now)
+  })
+}
+
+function publishableRun(db: DatabaseSync, job: CronJob, runId: string, now: number) {
+  const message = insertMessage(db, {
+    id: randomUUID(), sessionId: job.sessionId, turnId: null, localId: null, role: 'assistant',
+    kind: 'scheduled_reminder', text: job.message, attachments: [], createdAtMs: now,
+  })
+  db.prepare('UPDATE cron_runs SET message_id = ? WHERE id = ?').run(message.id, runId)
+  settleContextEntry(db, job.sessionId, message.id, now, 'reminder')
+  insertOutbox(db, {
+    kind: 'scheduled_reminder', sessionId: job.sessionId, dedupeKey: runId, now,
+    payload: { messageId: message.id },
+  })
+  return { runId, message }
 }

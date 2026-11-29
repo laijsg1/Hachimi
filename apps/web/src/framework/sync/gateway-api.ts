@@ -1,7 +1,7 @@
 import {
   cronJobSchema, memoryStateSchema, messageV2Schema, permissionRequestSchema, primaryBootstrapSchema,
   primaryMessageResponseSchema, primaryTasksResponseSchema, sessionConfigSchema, uploadedAttachmentSchema,
-  v2CapabilitiesSchema, wsTicketSchema, taskThreadBootstrapSchema, taskThreadSchema,
+  v2CapabilitiesSchema, wsTicketSchema, taskSourceSchema, taskSourceTitleSchema, taskThreadBootstrapSchema, taskThreadSchema,
 } from '@hachimi/protocol'
 import type {
   DesktopMode, PermissionDecision,
@@ -95,6 +95,13 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     async send(body: PrimaryMessageRequest, sessionId?: string) {
       return primaryMessageResponseSchema.parse(await request(sessionPath(sessionId) + '/messages', { method: 'POST', body }))
     },
+    async threadSource(id: string, byMessage = false, signal?: AbortSignal) {
+      const path = byMessage ? 'task-threads/source/' + encodeURIComponent(id) : sessionPath(id) + '/source'
+      return taskSourceSchema.parse(await request(path, { signal }))
+    },
+    async threadSourceTitle(id: string) {
+      return taskSourceTitleSchema.parse(await request('task-threads/source/' + encodeURIComponent(id) + '?title=1'))
+    },
     async createThread(body: TaskThreadCreate) {
       const response = await request('task-threads', { method: 'POST', body })
       if (typeof response !== 'object' || response === null || !('taskThread' in response)) throw new Error('网关响应无效')
@@ -115,6 +122,9 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     },
     async memory(signal?: AbortSignal) {
       return memoryStateSchema.parse(await request('memory?format=items', { signal }))
+    },
+    async forgetMemory(id: string) {
+      return memoryStateSchema.parse(await request('memory/items/' + encodeURIComponent(id), { method: 'DELETE' }))
     },
     async resolve(id: string, decision: PermissionDecision) {
       return permissionRequestSchema.parse(await request('permissions/' + encodeURIComponent(id) + '/resolve',

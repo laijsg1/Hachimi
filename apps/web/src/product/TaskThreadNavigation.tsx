@@ -76,7 +76,7 @@ export function TaskThreadSheet({ threads, current, onClose }: { threads: TaskTh
 }
 
 export function TaskDirectoryPills({ directories, current, onSelect }: {
-  directories: string[]
+  directories: readonly string[]
   current?: string
   onSelect: (cwd: string) => void
 }) {

@@ -33,11 +33,10 @@ function Workbench({ view, drawer, setDrawer }: {
   drawer: WorkbenchSection | null
   setDrawer: (drawer: WorkbenchSection | null) => void
 }) {
-  const { desktop, height } = useAppViewport()
+  const { desktop, narrowDesktop, height } = useAppViewport()
   const { preferences, status, capabilities, authRevoked, isDesktop, runtimeMode, selectedThread, threadViews } = view
   const selected = threadViews.find(({ key }) => key === selectedThread)
   const layout = useTaskPane()
-  const solo = Boolean(selected && (!desktop || layout.mode === 'maximized'))
   useNewTaskShortcut(status === 'connected', conversationActions.newThread)
   const connected = status === 'connected'
   const agyAuth = useAgyAuth(view.connection, connected)
@@ -45,6 +44,9 @@ function Workbench({ view, drawer, setDrawer }: {
   const agyLoginNeeded = connected && agyStatus?.state === 'signed_out' && agyStatus.canManage
   const desktopEnabled = Boolean(capabilities?.desktopEnabled)
   const screen = useDesktopScreen(preferences, desktopEnabled)
+  const constrained = narrowDesktop && screen.opened
+  const mode = constrained ? 'maximized' : layout.mode
+  const solo = Boolean(selected && (!desktop || mode === 'maximized'))
   const edge = useEdgeBack(Boolean(selected && !desktop && !drawer && !screen.opened), conversationActions.openPrimary)
   const attachPane = (node: HTMLElement | null) => { layout.pane.current = node; edge.current = node }
   const desktopButton = desktopEnabled && (
@@ -65,7 +67,11 @@ function Workbench({ view, drawer, setDrawer }: {
     void agyAuth.startLogin(agyStatus.modes.includes('browser') ? 'browser' : 'code')
   }
 
-  const notices = { authRevoked, agyLoginNeeded, agyUnavailable: connected && agyStatus?.state === 'unavailable',
+  const { agyInstall, localGateway } = view
+  const install = isDesktop && runtimeMode === 'local' && (agyInstall.pending || (localGateway.running && !localGateway.agyPath))
+    ? { ...agyInstall, start: () => void conversationActions.installAgy() } : undefined
+  const notices = { authRevoked, unpaired: status === 'unconfigured' && runtimeMode === 'remote' && !view.remoteProfile,
+    install, agyLoginNeeded, agyUnavailable: connected && agyStatus?.state === 'unavailable',
     onLogin: openLogin, onPair: openSettings }
   const tools = <>
     {solo && <Button type="button" variant="ghost" size="icon" aria-label="设置与管理" onClick={openSettings}><Settings size={17} /></Button>}
@@ -95,14 +101,14 @@ function Workbench({ view, drawer, setDrawer }: {
           {!solo && <TaskThreadPills threads={view.taskThreads} current={selected?.sessionId} />}
           <SessionConversation key={view.session?.id ?? 'primary'} gateway={view} state={view} visible={!solo || !desktop} notices={notices} />
         </main>
-        {selected && desktop && layout.mode === 'balanced' && (
+        {selected && desktop && mode === 'balanced' && (
           <div className="task-splitter" role="separator" tabIndex={0} aria-label="调整子会话宽度"
             aria-orientation="vertical" aria-controls="task-thread-pane" aria-valuemin={0} aria-valuemax={70}
             aria-valuenow={Math.round(layout.ratio * 100)} {...layout.splitter} />
         )}
-        {threadViews.length > 0 && <div className="task-pane-slot" data-mode={desktop ? layout.mode : 'mobile'} hidden={!selected}>
+        {threadViews.length > 0 && <div className="task-pane-slot" data-mode={desktop ? mode : 'mobile'} hidden={!selected}>
           <TaskThreadPane entry={selected ?? threadViews[0]!} view={view} desktop={desktop}
-            mode={layout.mode} setMode={layout.setMode} pane={attachPane} tools={tools}>
+            mode={mode} constrained={constrained} setMode={layout.setMode} pane={attachPane} tools={tools}>
             {threadViews.map((entry) => <SessionConversation key={entry.key} gateway={view} state={entry.view}
               entry={entry} visible={entry.key === selectedThread} notices={notices} />)}
           </TaskThreadPane>

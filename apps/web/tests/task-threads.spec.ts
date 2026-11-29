@@ -79,6 +79,8 @@ test('idle chrome, both creation paths, and one live anchor per thread', async (
   await expect(source.getByRole('button', { name: '转入子会话' })).toBeVisible()
   const fork = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/task-threads' && r.request().method() === 'POST')
   await source.getByRole('button', { name: '转入子会话' }).click()
+  await expect(active.getByText('继承的来源对话')).toBeVisible()
+  await active.getByRole('button', { name: '基于来源开始', exact: true }).click()
   const inherited = await fork
   expect(inherited.status()).toBe(200)
   expect(inherited.request().postDataJSON()).toMatchObject({ fromMessageId: message.id })
@@ -138,7 +140,7 @@ test('preserves separate drafts and message-relative scrolling through A → B �
   await page.evaluate(() => (Reflect.get(window, 'voiceStub') as VoiceStub).result('迟到的口述'))
   await expect(draft(active)).toHaveValue('Beta draft')
   await switchThread(page, a.title, mobile)
-  await expect(draft(active)).toHaveValue('Alpha draft 迟到的口述')
+  await expect(draft(active)).toHaveValue('Alpha draft')
   await expect(chip.getByText('alpha-note.txt', { exact: true })).toBeVisible()
   await expect(active.getByLabel('待发送引用')).toContainText('Alpha 滚动记录 22')
   await expect.poll(alphaBox).toBe(42)

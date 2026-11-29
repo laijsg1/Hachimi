@@ -43,6 +43,8 @@ function ConfigPills({ config, disabled }: { config: SessionConfig; disabled: bo
   const [openKey, setOpenKey] = useState<'model' | 'thoughtLevel' | null>(null)
   const { modelConfig, thoughtLevelConfig } = config
   const modelOptions = modelConfig?.options ?? []
+  const adaptive = config.routingMode === 'auto'
+  const adaptiveLabel = '自动（自适配）'
   let automatic = 'auto'
   while (modelOptions.some(({ value }) => value === automatic)) automatic += '-'
   async function patch(value: SessionConfigPatch) {
@@ -56,21 +58,23 @@ function ConfigPills({ config, disabled }: { config: SessionConfig; disabled: bo
       <PillSelect label="模型" displayLabel="网关共享模型" disabled={disabled || busy}
         open={openKey === 'model'}
         onOpenChange={(next) => setOpenKey((current) => next ? 'model' : current === 'model' ? null : current)}
-        value={config.routingMode === 'auto' ? automatic : config.model ?? modelConfig?.currentValue ?? '已锁定'}
-        options={[{ value: automatic, name: '自动（自适配）' }, ...modelOptions]}
+        value={adaptive ? automatic : config.model ?? modelConfig?.currentValue ?? '已锁定'}
+        options={[{ value: automatic, name: adaptiveLabel }, ...modelOptions]}
         onChange={(value) => void patch(value === automatic ? { routingMode: 'auto' } : { model: value, routingMode: 'pinned' })} />
-      {thoughtLevelConfig && <PillSelect label="思考档位" displayLabel="共享思考档位" disabled={disabled || busy}
+      {(adaptive || thoughtLevelConfig) && <PillSelect label="思考档位" displayLabel="共享思考档位"
+        disabled={disabled || busy || !thoughtLevelConfig?.options.length}
         open={openKey === 'thoughtLevel'}
         onOpenChange={(next) => setOpenKey((current) => next ? 'thoughtLevel' : current === 'thoughtLevel' ? null : current)}
-        value={config.thoughtLevel ?? thoughtLevelConfig.currentValue} options={thoughtLevelConfig.options}
+        value={adaptive ? adaptiveLabel : config.thoughtLevel ?? thoughtLevelConfig?.currentValue ?? ''} options={thoughtLevelConfig?.options ?? []}
         onChange={(value) => void patch({ thoughtLevel: value })} />}
     </>
   )
 }
 
 export function WorkbenchComposer({
-  draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, onSend, replyTo, onClearReply,
+  draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, onSend, replyTo, onClearReply, focusOnOpen,
 }: {
+  focusOnOpen?: number
   draft: string
   setDraft: (draft: string) => void
   attachments: Draft
@@ -102,7 +106,7 @@ export function WorkbenchComposer({
         <Button type="button" variant="ghost" size="icon" className="size-7 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
           aria-label="取消引用" onClick={onClearReply}><X size={14} strokeWidth={1.75} aria-hidden="true" /></Button>
       </div>}
-      <DotComposerInput value={draft} onChange={setDraft} onSend={onSend} disabled={disabled}
+      <DotComposerInput focusOnOpen={focusOnOpen} value={draft} onChange={setDraft} onSend={onSend} disabled={disabled}
         allowEmpty={attachmentsEnabled && attachments.slots.some(({ attachment }) => Boolean(attachment))}
         uploading={attachmentsEnabled && attachments.slots.some(({ attachment, error }) => !attachment && !error)}
         onFiles={attachmentsEnabled ? attachments.add : undefined}

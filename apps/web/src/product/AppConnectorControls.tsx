@@ -9,10 +9,31 @@ export function AppStatus({ status }: { status: keyof typeof statuses }) {
   return <span className="apps-badge" data-status={status}>{statuses[status]}</span>
 }
 
-export function ToolGrants({ tools, disabled, onChange }: { tools: AppTool[]; disabled: boolean; onChange: (changes: AppGrants) => void }) {
+export function ToolGrants({ tools, query, disabled, onChange }: {
+  tools: AppTool[]
+  query: string
+  disabled: boolean
+  onChange: (changes: AppGrants) => void
+}) {
+  const search = query.trim().toLowerCase()
+  const matching = tools.filter(({ name, description }) => (name + ' ' + description).toLowerCase().includes(search))
+  if (!matching.length) return <p className="text-xs text-muted-foreground">没有匹配的工具。</p>
+
+  function batch(granted: boolean) {
+    const changes = matching.filter((tool) => tool.granted !== granted || (granted && tool.schemaChanged))
+    onChange({ tools: changes.map(({ name }) => ({ name, granted })) })
+  }
+
   return (
+    <>
+    <div className="apps-actions">
+      <Button type="button" size="sm" variant="outline" disabled={disabled || matching.every(({ granted, schemaChanged }) => granted && !schemaChanged)}
+        onClick={() => batch(true)}>{search ? '启用筛选结果' : '全部启用'}</Button>
+      <Button type="button" size="sm" variant="outline" disabled={disabled || matching.every(({ granted }) => !granted)}
+        onClick={() => batch(false)}>{search ? '停用筛选结果' : '全部停用'}</Button>
+    </div>
     <ul className="apps-tools" aria-label="工具授权">
-      {tools.map((tool) => (
+      {matching.map((tool) => (
         <li key={tool.name} className="apps-tool">
           <div className="min-w-0">
             <span className="break-all text-sm font-medium">{tool.name}</span>
@@ -25,6 +46,7 @@ export function ToolGrants({ tools, disabled, onChange }: { tools: AppTool[]; di
         </li>
       ))}
     </ul>
+    </>
   )
 }
 

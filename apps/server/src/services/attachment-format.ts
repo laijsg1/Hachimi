@@ -52,7 +52,15 @@ function imageFormat(bytes: Buffer) {
 
 export function attachmentFormat(bytes: Buffer, declared: string) {
   const type = declared.split(';', 1)[0]?.trim().toLowerCase()
-  if (ascii(bytes, 0, 1024).includes('%PDF-') || type === 'application/pdf') throw unsupported()
+  const pdf = /^%PDF-[12]\.\d[\r\n]/u.test(ascii(bytes, 0, 16)) && /%%EOF\s*$/u.test(ascii(bytes, Math.max(0, bytes.length - 1024), bytes.length))
+  const boxSize = bytes.length >= 16 ? bytes.readUInt32BE(0) : 0
+  const heic = boxSize >= 16 && boxSize <= bytes.length && ascii(bytes, 4, 8) === 'ftyp'
+    && [ascii(bytes, 8, 12), ...ascii(bytes, 16, boxSize).match(/.{4}/gu) ?? []].some((brand) => ['heic', 'heix', 'hevc', 'hevx'].includes(brand))
+  if (pdf || heic) {
+    if (bytes.length > 3 * MiB) throw new WorkbenchError(413, '附件过大')
+    return { mediaType: pdf ? 'application/pdf' : 'image/heic', width: null, height: null }
+  }
+  if (ascii(bytes, 0, 1024).includes('%PDF-')) throw unsupported()
   const image = imageFormat(bytes)
   if (image) {
     const [width, height] = image.size

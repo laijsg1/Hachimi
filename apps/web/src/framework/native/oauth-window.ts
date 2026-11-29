@@ -1,9 +1,14 @@
-import { desktopRuntime, openExternalUrl } from './desktop-runtime.ts'
+import { openExternalUrl } from './external-url.ts'
+import { desktopRuntime } from './desktop-runtime.ts'
 
 export function prepareOAuthWindow() {
   const desktop = desktopRuntime()
   if (desktop.isDesktop) return {
-    async open(url: string) { await openExternalUrl(url, desktop); return true },
+    async open(url: string) {
+      if (!url.startsWith('https://')) return false
+      await openExternalUrl(url, desktop)
+      return true
+    },
     close() {},
   }
   const popup = globalThis.open('about:blank', '_blank')

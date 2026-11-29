@@ -263,6 +263,7 @@ localTest.describe('本机登录、局域网配对与撤销', () => {
     await expect(localDevice).toContainText('iPhone')
     await expect(localDevice).toContainText('普通设备')
     await localDevice.getByRole('button', { name: '撤销 iPhone' }).click()
+    await localDevice.getByRole('button', { name: '确认撤销' }).click()
     await expect(localDevice).toHaveCount(0)
     await dialog.getByRole('button', { name: '远程 VPS' }).click()
     await expect(dialog.getByRole('button', { name: '远程 VPS' })).toHaveAttribute('aria-pressed', 'true')

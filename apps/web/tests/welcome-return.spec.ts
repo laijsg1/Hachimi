@@ -5,7 +5,7 @@ import { openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 test('超过 30 分钟重新打开落到底部欢迎画布，上滚或点提示展开历史，发送后收起续接', async ({ page, gateway }, info) => {
   const initial = primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap')).json())
-  seedHistory(gateway.database, initial.session.id, 12)
+  seedHistory(gateway.database, initial.session.id, 24)
   await page.emulateMedia({ colorScheme: 'light' })
   await openDot(page, gateway)
 
@@ -16,7 +16,7 @@ test('超过 30 分钟重新打开落到底部欢迎画布，上滚或点提示�
   await expect(stage.getByRole('heading', { name: '今天想做什么？' })).toBeVisible()
   await expect(stage.locator('.welcome-hero')).toBeVisible()
   await expect(cue).toHaveAttribute('data-visible', 'true')
-  await expect(items).toHaveCount(12)
+  await expect(items).toHaveCount(24)
 
   await expect.poll(async () => {
     const scrollBox = await page.locator('.dot-scroll').boundingBox()
@@ -37,23 +37,23 @@ test('超过 30 分钟重新打开落到底部欢迎画布，上滚或点提示�
     if (!scrollBox || !lastMessageBox) return false
     return lastMessageBox.y >= scrollBox.y && lastMessageBox.y + lastMessageBox.height <= scrollBox.y + scrollBox.height + 2
   }).toBe(true)
-  await expect(cue).toHaveCount(0)
-  await expect(stage.locator('.welcome-history-cue')).not.toHaveAttribute('data-visible', 'true')
+  await expect(stage).toHaveCount(0)
+  const scroll = page.locator('.dot-scroll')
+  await scroll.evaluate((host) => { host.scrollTop = 0 })
   const bottom = page.getByRole('button', { name: '滚动到底部' })
   await expect(bottom).toBeVisible()
   await page.screenshot({ path: info.outputPath('welcome-return-history-revealed.png') })
-
   await bottom.click()
   await expect(bottom).toHaveCount(0)
-  await expect(stage).toBeVisible()
-  await expect(cue).toHaveAttribute('data-visible', 'true')
+  await expect(stage).toHaveCount(0)
+  await expect(items.last()).toBeInViewport()
 
   const composer = page.getByRole('textbox', { name: '任务' })
   await composer.fill('开启今天的新任务')
   await page.getByRole('button', { name: '发送', exact: true }).click()
   await expect(stage).toHaveCount(0)
   await expect(items.filter({ hasText: '开启今天的新任务' })).toHaveCount(1)
-  await expect(items.filter({ hasText: 'SQLite 历史消息 12' })).toHaveCount(1)
+  await expect(items.filter({ hasText: 'SQLite 历史消息 24' })).toHaveCount(1)
 
   await page.reload()
   await waitForConnected(page)

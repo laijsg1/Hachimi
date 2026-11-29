@@ -1,4 +1,4 @@
-import type { PermissionDecision, PrimaryMessageRequest, SessionConfigPatch, TaskThreadCreate, TurnV2 } from '@hachimi/protocol'
+import type { PermissionDecision, PrimaryMessageRequest, SessionConfigPatch, TaskSource, TaskThreadCreate, TurnV2 } from '@hachimi/protocol'
 import type { PushRoute } from '../native/capacitor-bridge.ts'
 import { GatewayError } from './gateway-api.ts'
 import type { createWorkbenchReplica } from './workbench-replica.ts'
@@ -7,7 +7,10 @@ type Runtime = ReturnType<typeof createWorkbenchReplica>
 type SessionReplica = NonNullable<ReturnType<Runtime['thread']>>
 type SendInput = Omit<PrimaryMessageRequest, 'localId'>
 type QueuedPush = { route: PushRoute; gateway: Runtime; legacy?: 'checking' | 'owned' }
-type Entry = { key: string; sessionId?: string; cwd?: string; submitting?: boolean }
+type Entry = {
+  key: string; sessionId?: string; cwd?: string; submitting?: boolean
+  fromMessageId?: string; source?: TaskSource; sourceTitle?: string
+}
 
 export const emptySession = {
   status: 'unconfigured', submitting: false, unavailable: false, capabilities: null, session: null,
@@ -64,7 +67,7 @@ export function createThreadNavigation(runtime: () => Runtime | undefined, publi
 
   function newThread() {
     if (runtime()?.snapshot().status !== 'connected') return
-    const key = [...entries.values()].find(({ sessionId }) => !sessionId)?.key ?? crypto.randomUUID()
+    const key = [...entries.values()].find(({ sessionId, fromMessageId }) => !sessionId && !fromMessageId)?.key ?? crypto.randomUUID()
     if (!entries.has(key)) entries.set(key, { key })
     select(key)
   }
@@ -72,7 +75,7 @@ export function createThreadNavigation(runtime: () => Runtime | undefined, publi
   function setDirectory(key: string, cwd: string) {
     const entry = entries.get(key)
     if (!entry || entry.sessionId || entry.submitting) return
-    entries.set(key, { ...entry, cwd: entry.cwd === cwd ? undefined : cwd })
+    entries.set(key, { ...entry, cwd: cwd || undefined })
     publish()
   }
 
@@ -150,17 +153,19 @@ export function createThreadNavigation(runtime: () => Runtime | undefined, publi
       entries.set(key, { ...entry, submitting: true })
       publish()
       try {
-        const id = await create(gateway, key, { ...input, cwd: entry.cwd })
+        const id = await create(gateway, key, { ...input, cwd: entry.cwd?.trim() ? entry.cwd : undefined,
+          fromMessageId: entry.fromMessageId, title: entry.sourceTitle })
         if (!id) return false
         const duplicate = [...entries.values()].find(({ sessionId }) => sessionId === id)
         if (duplicate && duplicate.key !== key) {
           if (selected === key) selected = duplicate.key
           entries.delete(key)
-        } else entries.set(key, { key, sessionId: id })
+        } else entries.set(key, { key, sessionId: id, source: entry.source })
         gateway.openThread(id)
         return true
       } finally {
-        if (gateway === runtime() && entries.get(key)?.submitting) entries.set(key, entry)
+        const current = entries.get(key)
+        if (gateway === runtime() && current?.submitting) entries.set(key, { ...current, submitting: false })
       }
     }, key)
   }
@@ -171,8 +176,20 @@ export function createThreadNavigation(runtime: () => Runtime | undefined, publi
       const started = revision
       forks.add(fromMessageId)
       try {
-        const id = await create(gateway, fromMessageId, { fromMessageId })
-        if (id && started === revision) openThread(id)
+        const source = await gateway.api.threadSource(fromMessageId, true)
+        if (gateway !== runtime() || started !== revision) return
+        if (source.sessionId) { openThread(source.sessionId); return }
+        const draft = [...entries.values()].find((entry) => entry.fromMessageId === fromMessageId)
+        if (draft) { select(draft.key); return }
+        const key = crypto.randomUUID()
+        entries.set(key, { key, fromMessageId, source })
+        select(key)
+        void gateway.api.threadSourceTitle(fromMessageId).then(({ title }) => {
+          const entry = entries.get(key)
+          if (!title || entry?.fromMessageId !== fromMessageId || gateway !== runtime()) return
+          entries.set(key, { ...entry, sourceTitle: title })
+          publish()
+        }).catch(() => undefined)
       } finally {
         if (gateway === runtime()) forks.delete(fromMessageId)
       }

@@ -44,7 +44,7 @@ function ManagedCatalog({ model, connect }: { model: AppsModel; connect: (toolki
   </section>
 }
 
-export function ComposioAppsPanel({ model, available }: { model: AppsModel; available: boolean }) {
+export function ComposioAppsPanel({ model, available, toolQuery }: { model: AppsModel; available: boolean; toolQuery: string }) {
   const data = available ? model.data : undefined
   const managed = data?.managedBroker === true
   const configured = Boolean(data?.keyLast4Hint)
@@ -96,7 +96,7 @@ export function ComposioAppsPanel({ model, available }: { model: AppsModel; avai
     {status === 'ready' ? <>
       <Button type="button" variant="outline" size="sm" disabled={model.busy}
         onClick={() => void model.run((api) => api.syncTools(id))}>同步工具</Button>
-      {tools.length > 0 && <ToolGrants tools={tools} disabled={model.busy}
+      {tools.length > 0 && <ToolGrants tools={tools} query={toolQuery} disabled={model.busy}
         onChange={(changes) => void model.run((api) => api.accountGrants(id, changes))} />}
       <Button type="button" variant="ghost" size="sm" disabled={model.busy}
         onClick={() => void model.run((api) => api.disconnectAccount(id))}>断开此账号</Button>

@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 
-export function VncCanvas({ url, viewOnly }: { url: string; viewOnly: boolean }) {
+import type RFBType from '@novnc/novnc'
+import { VncKeyboard } from './VncKeyboard.tsx'
+
+export function VncCanvas({ url, viewOnly, softKeyboard }: { url: string; viewOnly: boolean; softKeyboard: boolean }) {
+  const rfb = useRef<RFBType>(null)
   const host = useRef<HTMLDivElement>(null)
   const [status, setStatus] = useState('正在连接云电脑…')
   useEffect(() => {
@@ -21,10 +25,11 @@ export function VncCanvas({ url, viewOnly }: { url: string; viewOnly: boolean })
       }
       session.viewOnly = viewOnly
       session.scaleViewport = true
-      const connected = () => setStatus('')
+      const connected = () => { rfb.current = session; setStatus('') }
       let disconnected = false
       const closed = () => {
         disconnected = true
+        rfb.current = null
         setStatus('云电脑已断开，请重新选择模式')
       }
       session.addEventListener('connect', connected)
@@ -38,14 +43,16 @@ export function VncCanvas({ url, viewOnly }: { url: string; viewOnly: boolean })
 
     return () => {
       disposed = true
+      rfb.current = null
       disconnect?.()
     }
   }, [url, viewOnly])
 
   return (
     <>
+      {softKeyboard && !viewOnly && <VncKeyboard disabled={Boolean(status)} sendKey={(key) => rfb.current?.sendKey(key)} />}
       {status && <p role="status" className="px-4 py-2 text-sm text-muted-foreground">{status}</p>}
-      <div ref={host} aria-label="云电脑画面" className="min-h-0 flex-1 overflow-hidden bg-(--screen-background)" />
+      <div ref={host} aria-label="云电脑画面" data-vnc-takeover={!viewOnly || undefined} className="min-h-0 flex-1 overflow-hidden bg-(--screen-background)" />
     </>
   )
 }

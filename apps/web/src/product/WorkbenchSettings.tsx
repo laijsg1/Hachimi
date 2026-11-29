@@ -26,7 +26,7 @@ export function WorkbenchSettings({ section, agyAuth, onSelect, onClose }: {
   onSelect: (section: WorkbenchSection) => void
   onClose: () => void
 }) {
-  const { preferences, status, capabilities, remindersRevision, routinesRevision, heartbeatRevision, ambientRevision, appsRevision } = useConversation()
+  const { preferences, connection, status, capabilities, remindersRevision, routinesRevision, heartbeatRevision, ambientRevision, appsRevision } = useConversation()
   const connected = status === 'connected'
   const title = workbenchSections.find(({ id }) => id === section)?.title
   const navigation = (
@@ -44,9 +44,9 @@ export function WorkbenchSettings({ section, agyAuth, onSelect, onClose }: {
     <Drawer title={title ?? '通用'} side="center" sidebar={navigation} contentKey={section} onClose={onClose}>
       {section === 'settings' && <ConnectionSettings />}
       {section === 'account' && <AccountCenter agyAuth={agyAuth} />}
-      {section === 'automation' && <AutomationCenter connection={preferences} connected={connected} remindersRevision={remindersRevision}
+      {section === 'automation' && <AutomationCenter connection={connection} connected={connected} remindersRevision={remindersRevision}
         routinesRevision={routinesRevision} heartbeatRevision={heartbeatRevision} ambientRevision={ambientRevision} />}
-      {section === 'apps' && <AppsCenter connection={preferences} connected={connected} revision={appsRevision} />}
+      {section === 'apps' && <AppsCenter connection={connection} connected={connected} revision={appsRevision} />}
       {section === 'vault' && <VaultCenter connection={preferences} connected={connected} />}
       {section === 'memory' && <MemoryCenter enabled={Boolean(capabilities?.memoryEnabled)} />}
     </Drawer>

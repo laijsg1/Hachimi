@@ -27,18 +27,24 @@ function viewportHeight() {
   return viewport && viewport.scale === 1 ? Math.round(viewport.height) + 'px' : undefined
 }
 
-function desktopQuery() {
-  return window.matchMedia('(min-width: 960px)')
+function subscribeMedia(query: string) {
+  return (listener: () => void) => {
+    const media = window.matchMedia(query)
+    media.addEventListener('change', listener)
+    return () => media.removeEventListener('change', listener)
+  }
 }
 
-function subscribeDesktop(listener: () => void) {
-  const query = desktopQuery()
-  query.addEventListener('change', listener)
-  return () => query.removeEventListener('change', listener)
-}
+const desktop = '(min-width: 960px)'
+const narrow = '(min-width: 960px) and (max-width: 1200px)'
+const subscribeDesktop = subscribeMedia(desktop)
+const subscribeNarrow = subscribeMedia(narrow)
 
 export function useAppViewport() {
   const height = useSyncExternalStore(subscribeViewport, viewportHeight)
-  const desktop = useSyncExternalStore(subscribeDesktop, () => desktopQuery().matches)
-  return { height, desktop }
+  return {
+    height,
+    desktop: useSyncExternalStore(subscribeDesktop, () => window.matchMedia(desktop).matches),
+    narrowDesktop: useSyncExternalStore(subscribeNarrow, () => window.matchMedia(narrow).matches),
+  }
 }

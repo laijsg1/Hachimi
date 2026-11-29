@@ -57,6 +57,7 @@ function browserVoice(onSpeechEnd: () => void): VoiceBackend {
         synthesis.speak(current)
       } : undefined,
     stopSpeaking: synthesis ? () => {
+      if (!utterance) return
       utterance = undefined
       synthesis.cancel()
       onSpeechEnd()
@@ -64,7 +65,7 @@ function browserVoice(onSpeechEnd: () => void): VoiceBackend {
   }
 }
 
-export function useVoice(onTranscript: (text: string) => void) {
+export function useVoice(route: number, onTranscript: (text: string) => void) {
   const transcript = useRef(onTranscript)
   transcript.current = onTranscript
   const [state, setState] = useState<VoiceState>({ listening: false, error: null })
@@ -87,6 +88,8 @@ export function useVoice(onTranscript: (text: string) => void) {
       controller.cancel()
     }
   }, [controller])
+
+  useEffect(() => () => controller.cancel(), [controller, route])
 
   function speak(id: string, text: string) {
     controller.speak?.(text)

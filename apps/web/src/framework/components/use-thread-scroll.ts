@@ -61,16 +61,6 @@ export function useThreadScroll(
     onScroll()
   }, [onScroll])
 
-  const revealHistory = useCallback(() => {
-    const element = host.current
-    const canvas = stage.current
-    if (!element || !canvas) return
-    const target = Math.max(0, element.scrollTop + (canvas.getBoundingClientRect().top - element.getBoundingClientRect().top) - element.clientHeight)
-    const reduced = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (typeof element.scrollTo === 'function') element.scrollTo({ top: target, behavior: reduced ? 'auto' : 'smooth' })
-    else element.scrollTop = target
-  }, [])
-
   useLayoutEffect(() => {
     const element = host.current
     if (!element) return
@@ -118,5 +108,5 @@ export function useThreadScroll(
     return () => resize.disconnect()
   }, [viewingHistory, welcome, onScroll, scrollToBottom])
 
-  return { host, content, stage, onScroll, recordHistoryAnchor, atBottom, scrollToBottom, revealHistory }
+  return { host, content, stage, onScroll, recordHistoryAnchor, atBottom, scrollToBottom }
 }

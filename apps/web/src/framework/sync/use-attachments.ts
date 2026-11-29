@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Attachment } from '@hachimi/protocol'
+import { isImageType, prepareAttachment } from '../components/attachment-files.ts'
 import { GatewayError } from './gateway-api.ts'
 import { conversationActions } from './use-conversation.ts'
 
 type Slot = { id: string; file: File; attachment?: Attachment; error?: string }
 const maxAttachments = 3
-const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
 function uploadError(error: unknown) {
   if (error instanceof GatewayError) {
     if (error.status === 413) return '文件大小或图片尺寸超限'
-    if (error.status === 415) return '请选择受支持的图片或 UTF-8 文本'
+    if (error.status === 415) return '请选择受支持的图片、PDF 或 UTF-8 文本'
     if (error.status === 429 || error.status === 507) return '附件上传额度已满，请稍后重试'
   }
   return '上传失败，请移除此文件后重试'
@@ -46,17 +46,15 @@ export function useAttachmentDraft(version: number) {
       const request = new AbortController()
       const item: { slot: Slot; request: AbortController } = { slot: { id, file }, request }
       current.current.set(id, item)
-      if (file.size > (imageTypes.has(file.type) ? 3 * 1024 * 1024 : 256 * 1024)) {
-        item.slot = { id, file, error: '文件大小超限' }
-        continue
-      }
-      void Promise.resolve().then(() => conversationActions.upload(version, file, request.signal)).then((attachment) => {
+      void prepareAttachment(file, request.signal).then(async (prepared) => {
+        request.signal.throwIfAborted()
+        const attachment = await conversationActions.upload(version, prepared, request.signal)
         if (request.signal.aborted) return
-        item.slot = { id, file, attachment }
+        item.slot = { id, file: prepared, attachment }
         refresh()
       }).catch((failure: unknown) => {
         if (request.signal.aborted) return
-        item.slot = { id, file, error: uploadError(failure) }
+        item.slot = { id, file, error: failure instanceof Error && failure.message === '文件大小超限' ? failure.message : uploadError(failure) }
         refresh()
       })
     }
@@ -69,7 +67,7 @@ export function useAttachmentDraft(version: number) {
 export function useLocalPreview(file: File) {
   const [url, setUrl] = useState('')
   useEffect(() => {
-    if (!imageTypes.has(file.type)) return
+    if (!isImageType(file.type)) return
     const value = URL.createObjectURL(file)
     setUrl(value)
     return () => URL.revokeObjectURL(value)
@@ -77,26 +75,28 @@ export function useLocalPreview(file: File) {
   return url
 }
 
-export function useAttachmentPreview(version: number, attachment: Attachment) {
+export function useAttachmentPreview(version: number, attachment: Attachment, pinned = false) {
   const host = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(false)
   const [preview, setPreview] = useState<{ url: string; path: string; version: number } | null>(null)
   const { mediaType, url: path } = attachment
 
   useEffect(() => {
-    if (!host.current || !imageTypes.has(mediaType)) return
+    if (!host.current || !isImageType(mediaType)) return
     const observer = new IntersectionObserver(([entry]) => setVisible(Boolean(entry?.isIntersecting)), { rootMargin: '160px' })
     observer.observe(host.current)
     return () => observer.disconnect()
   }, [mediaType])
 
+  const show = visible || pinned
+
   useEffect(() => {
-    if (!visible) return
+    if (!show) return
     const controller = new AbortController()
     let url: string | undefined
     void Promise.resolve().then(() => conversationActions.attachment(version, path, controller.signal, true)).then((blob) => {
       if (controller.signal.aborted) return
-      if (!imageTypes.has(blob.type)) return
+      if (!isImageType(blob.type)) return
       url = URL.createObjectURL(blob)
       setPreview({ url, path, version })
     }).catch(() => undefined)
@@ -105,7 +105,7 @@ export function useAttachmentPreview(version: number, attachment: Attachment) {
       if (url) URL.revokeObjectURL(url)
       setPreview(null)
     }
-  }, [visible, version, path])
+  }, [show, version, path])
 
-  return { host, url: visible && preview?.path === path && preview.version === version ? preview.url : '' }
+  return { host, url: show && preview?.path === path && preview.version === version ? preview.url : '' }
 }
