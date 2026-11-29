@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+staged=()
+while IFS= read -r -d '' file; do
+  staged+=("$file")
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+if (( ${#staged[@]} > 0 )); then
+  node tools/guards/privacy-guard.mjs "${staged[@]}"
+fi

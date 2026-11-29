@@ -3,6 +3,7 @@ import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import tseslint from 'typescript-eslint'
 import { classifyDirective, noCommentMessage } from './policy.mjs'
+import { inspectPrivacy, isPrivacyScannedFile } from './privacy-guard.mjs'
 
 const code = /\.(?:[cm]?[jt]s|[jt]sx)$/u
 const markup = /\.(?:css|html|svg|storyboard)$/u
@@ -71,8 +72,10 @@ async function* sourcePaths(root, directory = root) {
     if (entry.isDirectory() && !excludedDirs.has(entry.name)) {
       yield* sourcePaths(root, file)
     }
-    if (entry.isFile() && !/\.generated\./u.test(filename) && (code.test(filename) || markup.test(filename) || native.test(filename))) {
-      yield { file, filename }
+    if (entry.isFile() && !/\.generated\./u.test(filename)) {
+      const isSource = code.test(filename) || markup.test(filename) || native.test(filename)
+      const isPrivacy = isPrivacyScannedFile(filename)
+      if (isSource || isPrivacy) yield { file, filename, isSource, isPrivacy }
     }
   }
 }
@@ -81,11 +84,17 @@ export async function checkRepoGuards(root) {
   const violations = []
   const exemptions = new Map()
   let files = 0
-  for await (const { file, filename } of sourcePaths(root)) {
-    files += 1
-    const inspected = inspectFile(await readFile(file, 'utf8'), filename)
-    violations.push(...inspected.violations)
-    for (const rule of inspected.exemptions) exemptions.set(rule, (exemptions.get(rule) ?? 0) + 1)
+  for await (const { file, filename, isSource, isPrivacy } of sourcePaths(root)) {
+    const content = await readFile(file, 'utf8')
+    if (isSource) {
+      files += 1
+      const inspected = inspectFile(content, filename)
+      violations.push(...inspected.violations)
+      for (const rule of inspected.exemptions) exemptions.set(rule, (exemptions.get(rule) ?? 0) + 1)
+    }
+    if (isPrivacy) {
+      violations.push(...inspectPrivacy(content, filename))
+    }
   }
   return { violations, files, exemptions: Object.fromEntries(exemptions) }
 }

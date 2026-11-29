@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import config from '../../.dependency-cruiser.cjs'
 import { runIsolatedCommand } from '../hachimi-ctl/src/isolated-process.ts'
 import { checkRepoGuards, inspectSource } from './check-repo-guards.mjs'
+import { inspectPrivacy } from './privacy-guard.mjs'
 
 const source = 'export const value = 1\n'
 const redLine = '/' + '* eslint-disable-next-line @typescript-eslint/no-explicit-any -- bypass *' + '/\n'
@@ -70,7 +71,7 @@ describe('repository guard', () => {
     await fixture({ 'probe.ts': (exemption + source).repeat(3) }, async (root) => {
       const directory = join(root, 'tools', 'guards')
       await mkdir(directory, { recursive: true })
-      for (const file of ['check-repo-guards.mjs', 'policy.mjs']) {
+      for (const file of ['check-repo-guards.mjs', 'policy.mjs', 'privacy-guard.mjs']) {
         await copyFile(new URL(file, import.meta.url), join(directory, file))
       }
       await symlink(join(process.cwd(), 'node_modules'), join(root, 'node_modules'), 'dir')
@@ -78,7 +79,7 @@ describe('repository guard', () => {
       await symlink(join(directory, 'check-repo-guards.mjs'), entry)
       expect(await runIsolatedCommand(process.execPath, [entry])).toMatchObject({
         exitCode: 0, errors: '', output: [
-          'Repo guards: 0 errors, 0 warnings (3 source files, 3 exemptions)',
+          'Repo guards: 0 errors, 0 warnings (4 source files, 3 exemptions)',
           'Rule review suggested: hachimi/no-product-effect has 3 exemptions',
         ].join('\n'),
       })
@@ -97,6 +98,39 @@ describe('repository guard', () => {
     expect(inspectSource('<!' + '-- hidden --' + '>', 'apps/web/index.html')).toHaveLength(1)
     expect(inspectSource('/' + '* hidden *' + '/', 'apps/web/src/styles.css')).toHaveLength(1)
     expect(inspectSource('div { content: "' + '/' + '* value *' + '/"; }', 'apps/web/src/styles.css')).toEqual([])
+  })
+
+  it('blocks personal paths, credentials, hardcoded team IDs and public host IPs while allowing placeholders', async () => {
+    const fakePem = '-----BEGIN ' + 'PRIVATE KEY-----\nabc\n'
+    const fakePat = 'ghp_' + 'a'.repeat(24)
+    const fakeTeam = 'DEVELOPMENT_TEAM = AB12CD34EF;'
+    const macUserPath = '/' + 'Users/' + 'realperson/secret/repo'
+    const linuxUserPath = 'file:///' + 'home/' + 'devbox/work'
+    const winUserPath = 'C:\\' + 'Users\\' + 'realname\\repo'
+    const publicIp = ['198', '51', '101', '9'].join('.')
+    expect(inspectPrivacy('See ' + macUserPath, 'docs/NOTE.md')).toEqual([expect.stringContaining('本机绝对路径')])
+    expect(inspectPrivacy(linuxUserPath, 'docs/NOTE.md')).toEqual([expect.stringContaining('本机绝对路径')])
+    expect(inspectPrivacy(winUserPath, 'docs/NOTE.md')).toEqual([expect.stringContaining('本机绝对路径')])
+    expect(inspectPrivacy('See /Users/example/repo and /Users/fixture/Keys/My.pem', 'docs/NOTE.md')).toEqual([])
+    expect(inspectPrivacy(fakePem, 'apps/server/src/key.ts')).toEqual([expect.stringContaining('私钥 PEM')])
+    expect(inspectPrivacy(fakePem, 'apps/server/tests/fixtures/outbound-tls-key.pem')).toEqual([])
+    expect(inspectPrivacy('token=' + fakePat, 'docs/NOTE.md')).toEqual([expect.stringContaining('疑似真实平台密钥')])
+    expect(inspectPrivacy(fakeTeam, 'apps/web/ios/App/App.xcodeproj/project.pbxproj')).toEqual([expect.stringContaining('DEVELOPMENT_TEAM')])
+    expect(inspectPrivacy('DEVELOPMENT_TEAM = $(HACHIMI_TEAM_ID);', 'apps/web/ios/App/App.xcodeproj/project.pbxproj')).toEqual([])
+    expect(inspectPrivacy('ssh ubuntu@' + publicIp, 'docs/NOTE.md')).toEqual([expect.stringContaining('非保留公网 IPv4')])
+    expect(inspectPrivacy('ssh ubuntu@203.0.113.10 and 192.168.1.5 and 8.8.8.8', 'docs/NOTE.md')).toEqual([])
+    expect(inspectPrivacy('', '.env', { strictFileName: true })).toEqual([expect.stringContaining('敏感本地/凭据文件')])
+    expect(inspectPrivacy('', 'docs/HANDOFF.md', { strictFileName: true })).toEqual([expect.stringContaining('敏感本地/凭据文件')])
+    expect(inspectPrivacy('', '.env.example', { strictFileName: true })).toEqual([])
+
+    await fixture({
+      'docs/LEAK.md': 'Link: [a](' + macUserPath + '/a.md)\n',
+      'docs/HANDOFF.md': 'Ignored local handoff ' + macUserPath + '\n',
+      'docs/CLEAN.md': 'Link: [a](./README.md) and 203.0.113.9\n',
+    }, async (root) => {
+      const { violations } = await checkRepoGuards(root)
+      expect(violations).toEqual([expect.stringContaining('docs/LEAK.md:1')])
+    })
   })
 })
 

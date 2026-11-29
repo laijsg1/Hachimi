@@ -7,3 +7,10 @@ coverage/
 playwright-report/
 test-results/
 /apps/desktop/src-tauri/target/
+docs/HANDOFF.md
+docs/*.local.md
+*.p8
+*.p12
+*.mobileprovision
+id_rsa
+id_ed25519

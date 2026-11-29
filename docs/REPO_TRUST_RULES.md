@@ -70,6 +70,14 @@ tools/hachimi-ctl/         # 唯一验证控制 CLI（启动隔离实例、发�
 
 `check-repo-guards.mjs` 按规则汇总各源码文件中合法且理由非空的 ESLint 豁免，通过时打印豁免总数。任一规则达到三处就输出 `Rule review suggested: <rule> has <count> exemptions`，退出码保持为 0。频繁出现合理豁免时，复审规则范围，必要时放宽或移除。
 
+### 4. 个人信息与凭据防泄露护栏
+
+`tools/guards/privacy-guard.mjs` 集成在 `check-repo-guards.mjs`（随 `pnpm lint`、`pnpm arch:check`、`pnpm verify` 与 CI 自动执行），同时由仓库钩子 `.githooks/pre-commit` 在每次提交前对暂存文件即时校验（执行 `git config core.hooksPath .githooks` 启用）。护栏会阻断以下内容进入仓库：
+- 非占位符本机绝对路径（`/Users/<name>/...`、`/home/<name>/...`、`C:\Users\<name>\...`、`file:///Users/<name>/...`）；请使用仓库相对路径、`~/` 或 `/Users/example` 等占位符。
+- 私钥 PEM、高置信度平台 Token（如 `ghp_`、`AIza`、`sk-`、`AKIA`）以及硬编码的 Apple `DEVELOPMENT_TEAM`。
+- 文档或 SSH 命令中的非保留公网 IPv4（示例请统一使用 RFC 5737 网段如 `203.0.113.10` 或占位符）。
+- 未忽略的本地交接文档与敏感凭据文件（`docs/HANDOFF.md`、`*.local.md`、`.env`、`*.p8`、`*.p12`、`*.mobileprovision`、`id_rsa`、`id_ed25519` 等）。
+
 ---
 
 ## 三、第三层：确定性验证体系（评测 Harness，不赌大模型）
