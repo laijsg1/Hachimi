@@ -71,6 +71,63 @@ fn pairing_from_output(output: &[u8]) -> Result<String, String> {
     Ok(line.to_owned())
 }
 
+fn redact_secrets(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for word in line.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let redacted = word.starts_with("hachimi-pair-v1:")
+            || word.starts_with("ghp_")
+            || word.starts_with("github_pat_")
+            || word.starts_with("sk-")
+            || word.starts_with("AIza")
+            || word.starts_with("AKIA")
+            || word.starts_with("xox")
+            || word.split_once('=').is_some_and(|(key, value)| {
+                !value.is_empty()
+                    && (key.contains("TOKEN")
+                        || key.contains("SECRET")
+                        || key.contains("PASSWORD")
+                        || key.contains("API_KEY"))
+            });
+        if redacted {
+            out.push_str("[REDACTED]");
+        } else {
+            out.push_str(word);
+        }
+    }
+    if out.to_ascii_lowercase().contains("bearer ") {
+        let mut tokens = out.split_whitespace().peekable();
+        let mut cleaned = String::with_capacity(out.len());
+        while let Some(part) = tokens.next() {
+            if !cleaned.is_empty() {
+                cleaned.push(' ');
+            }
+            cleaned.push_str(part);
+            if part.eq_ignore_ascii_case("Bearer") && tokens.peek().is_some() {
+                tokens.next();
+                cleaned.push_str(" [REDACTED]");
+            }
+        }
+        out = cleaned;
+    }
+    out.chars().take(240).collect()
+}
+
+fn ssh_error(base: &str, stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let Some(last) = text.lines().rev().map(str::trim).find(|line| !line.is_empty()) else {
+        return base.to_owned();
+    };
+    let detail = redact_secrets(last);
+    if detail.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base}：{detail}")
+    }
+}
+
 fn ssh(request: &VpsRequest, host: &str, key: &Path, remote: &str, source: Option<File>, seconds: u64) -> Result<crate::command_output::CommandOutput, String> {
     let port = request.port.to_string();
     let key = key.to_str().ok_or("SSH 密钥路径无效")?.replace('%', "%%");
@@ -94,23 +151,23 @@ fn provision(app: &AppHandle, request: VpsRequest, progress: Channel<String>) ->
             .into_iter().chain([Path::new(env!("CARGO_MANIFEST_DIR")).join("../dist/gateway/deploy/vps-source.tar.gz")])
             .find_map(|path| File::open(path).ok()).ok_or("找不到 Hachimi VPS 部署包")?;
         let command = format!("sudo -n /bin/bash -c '{}' hachimi {host}", INSTALL.replace('\'', "'\\''"));
-        let installed = ssh(&request, host, &key, &command, Some(archive), 840)?.status;
-        if installed.code() == Some(45) {
+        let installed = ssh(&request, host, &key, &command, Some(archive), 840)?;
+        if installed.status.code() == Some(45) {
             return Err("VPS 上已有部署任务，请稍后重试".into());
         }
-        if installed.code() == Some(46) {
+        if installed.status.code() == Some(46) {
             return Err("VPS 已部署，正在等待 HTTPS 可用。请检查 DNS 与端口后重试".into());
         }
-        if !installed.success() {
-            return Err("VPS 安装失败，请检查系统和 SSH 用户的免密码 sudo 权限".into());
+        if !installed.status.success() {
+            return Err(ssh_error("VPS 安装失败，请检查系统和 SSH 用户的免密码 sudo 权限", &installed.stderr));
         }
     } else if !probe.status.success() {
-        return Err("SSH 连接失败，请检查主机、主机密钥和登录凭据".into());
+        return Err(ssh_error("SSH 连接失败，请检查主机、主机密钥和登录凭据", &probe.stderr));
     }
     let _ = progress.send("pairing".into());
     let paired = ssh(&request, host, &key, PAIR, None, 90)?;
     if !paired.status.success() {
-        return Err("VPS 生成配对码失败，请检查 HTTPS 配置和 sudo 权限".into());
+        return Err(ssh_error("VPS 生成配对码失败，请检查 HTTPS 配置和 sudo 权限", &paired.stderr));
     }
     pairing_from_output(&paired.stdout)
 }
@@ -175,5 +232,16 @@ mod tests {
             assert!(pairing_from_output(invalid.as_bytes()).is_err());
         }
         assert!(pairing_from_output(format!("{line}\n{line}").as_bytes()).is_err());
+    }
+
+    #[test]
+    fn preserves_last_stderr_line_and_redacts_tokens() {
+        assert_eq!(ssh_error("安装失败", b"\n  \n"), "安装失败");
+        let stderr = b"warn line\nsudo: a password is required Authorization: Bearer secret-value HACHIMI_AUTH_TOKEN=abc123\n\n";
+        let formatted = ssh_error("安装失败", stderr);
+        assert_eq!(
+            formatted,
+            "安装失败：sudo: a password is required Authorization: Bearer [REDACTED] [REDACTED]"
+        );
     }
 }

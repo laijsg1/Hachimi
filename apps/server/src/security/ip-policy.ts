@@ -15,6 +15,13 @@ for (const [address, prefix] of [
   ['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['3fff::', 20],
 ] as const) reservedIPv6.addSubnet(address, prefix, 'ipv6')
 
+const fakeIp = new BlockList()
+fakeIp.addSubnet('198.18.0.0', 15)
+
+export function isFakeIp(address: string) {
+  return isIP(address) === 4 && fakeIp.check(address)
+}
+
 export function isPublicAddress(address: string) {
   const family = isIP(address)
   if (family === 4) return !reservedIPv4.check(address)

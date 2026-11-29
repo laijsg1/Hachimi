@@ -12,6 +12,7 @@ import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { claimTask, findTask } from '../src/db/primary-tasks.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createRouterCoordServer } from '../src/services/router-coord-server.ts'
+import { registerMacProxyReader } from '../src/security/outbound-proxy.ts'
 import { socketRouterModel } from '../src/services/router-model-socket.ts'
 import { connectProxyFixture } from './support/connect-proxy.ts'
 import { serveTls, tlsFixture } from './support/tls.ts'
@@ -293,6 +294,27 @@ it('cascades authenticated Router CONNECT requests to the system proxy and prese
     vi.stubEnv('HACHIMI_ISOLATED', '1')
     await expect(tunnel('dl.google.com:443')).rejects.toThrow()
     expect(upstream.requests).toHaveLength(3)
+    if (process.platform === 'darwin') {
+      const upstreamPort = new URL(upstream.url).port
+      const previous = registerMacProxyReader(() => 'HTTPSEnable : 1\nHTTPSProxy : 127.0.0.1\nHTTPSPort : ' + upstreamPort + '\n')
+      try {
+        vi.stubEnv('HACHIMI_ISOLATED', '')
+        vi.stubEnv('https_proxy', '')
+        vi.stubEnv('HTTPS_PROXY', '')
+        vi.stubEnv('http_proxy', '')
+        vi.stubEnv('HTTP_PROXY', '')
+        vi.stubEnv('all_proxy', '')
+        vi.stubEnv('ALL_PROXY', '')
+        const socket = tls({ socket: await tunnel('dl.google.com:443'), servername: 'mcp.test', ca: tlsFixture.cert })
+        try {
+          await once(socket, 'secureConnect')
+          expect(socket.authorized).toBe(true)
+        } finally { socket.destroy() }
+        expect(upstream.requests).toHaveLength(4)
+      } finally {
+        registerMacProxyReader(previous)
+      }
+    }
   } finally {
     vi.unstubAllEnvs()
     await Promise.all([coord.close(), upstream.close(), target.close()])

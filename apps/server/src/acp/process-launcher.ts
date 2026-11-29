@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { appendFile, mkdtemp, rmdir } from 'node:fs/promises'
@@ -8,8 +8,18 @@ import { fileURLToPath } from 'node:url'
 import { launchSocketExecutor } from './executor-socket.ts'
 import type { ScopedProject } from './scoped-executor.ts'
 import { scopedWorkerInput } from './scoped-executor.ts'
-import { loopbackNoProxy, proxyKeys } from '../security/outbound-proxy.ts'
+import { loopbackNoProxy, proxyKeys, registerMacProxyReader } from '../security/outbound-proxy.ts'
 import { openWorkerLifetime } from './worker-lifetime.ts'
+
+if (process.platform === 'darwin') {
+  registerMacProxyReader(() => {
+    try {
+      return execFileSync('/usr/sbin/scutil', ['--proxy'], { encoding: 'utf8', timeout: 1000 })
+    } catch {
+      return undefined
+    }
+  })
+}
 
 const baseEnvKeys = ['PATH', 'HOME', 'LANG', 'FAKE_AGY_AUTH_DIR', 'FAKE_AGY_AUTH_STATE', 'FAKE_AGY_AUTH_DELAY_MS',
   'FAKE_AGY_LOGIN_FRAGMENTED', 'FAKE_AGY_REQUIRE_PROFILE'] as const

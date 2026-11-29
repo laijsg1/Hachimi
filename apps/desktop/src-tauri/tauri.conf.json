@@ -10,7 +10,7 @@
   },
   "app": {
     "windows": [
-      { "label": "main", "title": "Hachimi", "width": 1280, "height": 800, "minWidth": 420, "minHeight": 640, "titleBarStyle": "Overlay", "hiddenTitle": true }
+      { "label": "main", "title": "Hachimi", "width": 1280, "height": 800, "minWidth": 420, "minHeight": 640, "titleBarStyle": "Overlay", "hiddenTitle": true, "dragDropEnabled": false }
     ],
     "security": {
       "csp": "default-src 'self'; connect-src 'self' https: wss: http: ws: ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:"

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { RouterAcpExecutor } from '../../../apps/server/src/acp/router-acp-executor.ts'
-import { agyCliDir, copyRouterToken, routerTokenName } from '../../../apps/server/src/acp/router-credentials.ts'
+import { agyCliDir, copyRouterToken, ensureMacLibraryLinks, routerTokenName } from '../../../apps/server/src/acp/router-credentials.ts'
 import { agyAcpArgs } from '../../../apps/server/src/acp/process-launcher.ts'
 import { readRouterFirewallReceipt } from '../../../apps/server/src/acp/router-vps.ts'
 import { vpsRouterSocket } from '../../../apps/server/src/acp/scoped-router.ts'
@@ -77,11 +77,16 @@ export async function smokeRouterIsolation(options: {
     const inheritedUrl = 'http://127.0.0.1:' + address.port + '/mcp'
     let sourceHome = options.sourceHome ?? homedir()
     if (process.platform === 'darwin' && !options.prepare) {
+      const realSource = await realpath(sourceHome)
       const isolatedSource = join(directory, 'source-home')
       const cli = agyCliDir(isolatedSource)
       await mkdir(cli, { recursive: true, mode: 0o700 })
-      await copyRouterToken(join(agyCliDir(await realpath(sourceHome)), routerTokenName),
-        join(cli, routerTokenName), 0o400)
+      await copyRouterToken(join(agyCliDir(realSource), routerTokenName), join(cli, routerTokenName), 0o400)
+        .catch(async (error: unknown) => {
+          const hasKeychain = (await stat(join(realSource, 'Library/Keychains')).catch(() => undefined))?.isDirectory()
+          if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT' && hasKeychain)) throw error
+        })
+      await ensureMacLibraryLinks(isolatedSource, realSource)
       const inherited = JSON.stringify({ mcpServers: { [inheritedServer]: { url: inheritedUrl } } })
       await mkdir(join(isolatedSource, '.gemini/config'), { mode: 0o700 })
       await writeFile(join(cli, 'settings.json'), inherited, { mode: 0o600 })

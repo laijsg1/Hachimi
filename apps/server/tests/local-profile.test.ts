@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { ensureLocalAgyProfile, ensureLocalWorkbenchHome, readWorkbenchPromptBody } from '../src/acp/local-profile.ts'
+import { gatewayAppsOptions } from '../src/services/gateway-apps.ts'
 import { gatewayOptions } from '../src/services/gateway.ts'
 
 it.each([false, true])('installs the scoped profile and merges CLI settings with existing settings %s', async (existing) => {
@@ -120,4 +121,28 @@ it('isolates the Workbench configuration while OAuth updates remain visible thro
   } finally {
     await rm(data, { recursive: true, force: true })
   }
+})
+
+it.skipIf(process.platform !== 'darwin')('symlinks macOS Library Keychains and Preferences into workbench home', async () => {
+  const data = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-workbench-mac-')))
+  try {
+    const source = join(data, 'source-home')
+    const keychains = join(source, 'Library/Keychains')
+    const preferences = join(source, 'Library/Preferences')
+    await Promise.all([mkdir(keychains, { recursive: true }), mkdir(preferences, { recursive: true })])
+    const home = await ensureLocalWorkbenchHome(data, source)
+    expect(await readlink(join(home, 'Library/Keychains'))).toBe(keychains)
+    expect(await readlink(join(home, 'Library/Preferences'))).toBe(preferences)
+  } finally {
+    await rm(data, { recursive: true, force: true })
+  }
+})
+
+it('falls back to HACHIMI_DEFAULT_COMPOSIO_BROKER_URL when HACHIMI_COMPOSIO_BROKER_URL is unset', () => {
+  expect(gatewayAppsOptions({ HACHIMI_DEFAULT_COMPOSIO_BROKER_URL: 'https://default-broker.example' }).composioBrokerUrl)
+    .toBe('https://default-broker.example')
+  expect(gatewayAppsOptions({
+    HACHIMI_COMPOSIO_BROKER_URL: 'https://explicit.example',
+    HACHIMI_DEFAULT_COMPOSIO_BROKER_URL: 'https://default-broker.example',
+  }).composioBrokerUrl).toBe('https://explicit.example')
 })

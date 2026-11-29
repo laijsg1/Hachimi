@@ -1,27 +1,29 @@
 import { timingSafeEqual } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
 import type { Duplex } from 'node:stream'
 import type { IncomingMessage } from 'node:http'
 import { networkInterfaces } from 'node:os'
-import { isPublicAddress } from '../security/ip-policy.ts'
+import { isFakeIp, isPublicAddress } from '../security/ip-policy.ts'
 import { connectAddress, connectProxy, connectSequential, upstreamProxy } from '../security/outbound-proxy.ts'
 
 const googleHost = /^(?:(?:[a-z0-9-]+\.)+(?:googleapis\.com|google\.com|gstatic\.com|googleusercontent\.com)|(?:[a-z0-9-]+\.)*antigravity\.google):443$/iu
 
-async function connectUpstream(authority: string, signal: AbortSignal) {
+async function connectUpstream(authority: string, signal: AbortSignal, localMode: boolean) {
   if (process.env.HACHIMI_ISOLATED === '1') throw new Error('router_proxy_destination')
   const target = new URL('https://' + authority)
   const proxy = upstreamProxy(target)
   if (proxy) return connectProxy(proxy, target, signal)
   const resolved = await lookup(target.hostname, { all: true })
   const local = new Set(Object.values(networkInterfaces()).flatMap((entries) => entries?.map(({ address }) => address) ?? []))
-  if (!resolved.length || resolved.some(({ address }) => !isPublicAddress(address) || local.has(address))) {
+  const literal = isIP(target.hostname)
+  if (!resolved.length || resolved.some(({ address }) => local.has(address) || !(isPublicAddress(address) || (localMode && !literal && isFakeIp(address))))) {
     throw new Error('router_proxy_destination')
   }
   return connectSequential(resolved.map(({ address }) => address), signal, 5000, (address, attempt) => connectAddress(address, 443, attempt))
 }
 
-export function createRouterHttpsProxy(key: string) {
+export function createRouterHttpsProxy(key: string, localMode = false) {
   const active = new Set<Duplex>()
   const authorization = Buffer.from('Basic ' + Buffer.from('router:' + key).toString('base64'))
   return {
@@ -41,7 +43,7 @@ export function createRouterHttpsProxy(key: string) {
       })
       const timer = setTimeout(() => socket.destroy(), 6000).unref()
       socket.once('close', () => clearTimeout(timer))
-      void connectUpstream(request.url, abort.signal).then((upstream) => {
+      void connectUpstream(request.url, abort.signal, localMode).then((upstream) => {
         if (socket.destroyed) { upstream.destroy(); return }
         upstream.on('error', () => socket.destroy())
         upstream.once('close', () => socket.destroy())

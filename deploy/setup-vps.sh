@@ -220,12 +220,28 @@ if [[ "$desktop" ]]; then
     playwright_mcp=$(command -v playwright-mcp)
     if command -v google-chrome-stable >/dev/null; then
         chrome=$(command -v google-chrome-stable)
-    elif apt-cache show chromium 2>/dev/null | grep '^Package: chromium$' >/dev/null; then
-        apt-get install -y chromium
+    elif command -v chromium >/dev/null; then
         chrome=$(command -v chromium)
     else
-        printf '%s\n' '在 Ubuntu 先安装系统级 Google Chrome，再重新运行 --desktop。' >&2
-        exit 1
+        chrome=
+        arch=$(dpkg --print-architecture 2>/dev/null || uname -m)
+        if [[ "$arch" == amd64 || "$arch" == x86_64 ]]; then
+            chrome_deb=$(mktemp /tmp/google-chrome-XXXXXX.deb)
+            if curl -fsSL --retry 2 https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -o "$chrome_deb" \
+                && apt-get install -y "$chrome_deb"; then
+                chrome=$(command -v google-chrome-stable || true)
+            fi
+            rm -f -- "$chrome_deb"
+        fi
+        if [[ -z "$chrome" ]] && apt-cache show chromium 2>/dev/null | grep -q '^Package: chromium$'; then
+            if apt-get install -y chromium; then
+                chrome=$(command -v chromium || true)
+            fi
+        fi
+        if [[ -z "$chrome" ]]; then
+            printf '%s\n' '未能自动安装 Google Chrome 或 Chromium，已降级跳过远程桌面浏览器组件。' >&2
+            desktop=
+        fi
     fi
 fi
 
@@ -312,8 +328,19 @@ NFT
     nft -c -f /etc/hachimi/desktop.nft
 fi
 
+setup_services_stopped=0
+cleanup_setup() {
+    rm -f -- "${candidate:-}"
+    if (( setup_services_stopped )); then
+        systemctl restart hachimi-broker-firewall.service || true
+        systemctl start hachimi-router.socket || true
+        systemctl restart hachimi-agent.socket || true
+        systemctl restart hachimi-agent.service || true
+        systemctl restart hachimi-gw.service || true
+    fi
+}
 candidate=$(mktemp)
-trap 'rm -f -- "$candidate"' EXIT
+trap cleanup_setup EXIT
 gateway_caddy_config "$domain" "$tailscale_mode" "$public_ip" /opt/hachimi/deploy > "$candidate"
 caddy validate --config "$candidate" --adapter caddyfile
 caddy_file=/etc/caddy/Caddyfile
@@ -338,6 +365,7 @@ if [[ "$desktop" ]]; then
     systemctl enable hachimi-desktop.service
     systemctl restart hachimi-desktop.service
 fi
+setup_services_stopped=1
 systemctl stop hachimi-gw.service hachimi-agent.service hachimi-agent.socket
 systemctl stop hachimi-router.service hachimi-router.socket
 bash /opt/hachimi/deploy/setup-agy-sandbox.sh
@@ -347,6 +375,7 @@ systemctl enable hachimi-agent.socket hachimi-gw.service
 systemctl restart hachimi-agent.socket
 systemctl restart hachimi-agent.service
 systemctl restart hachimi-gw.service
+setup_services_stopped=0
 swap_kib=$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)
 if (( swap_kib < 4194304 )); then
     printf '%s\n' '建议预留 4 GB Swap，启用前请核对磁盘空间。'

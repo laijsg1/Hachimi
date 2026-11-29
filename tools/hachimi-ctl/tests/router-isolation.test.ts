@@ -125,9 +125,9 @@ it('leaves real ACP fail-closed without a matching signature or platform boundar
   } finally { await f.cleanup() }
 })
 
-async function sandboxCommand(directory: string, home: string, cwd: string, executable: string, port: number, args: string[]) {
+async function sandboxCommand(directory: string, home: string, cwd: string, executable: string, port: number, args: string[], deniedPorts: readonly number[] = []) {
   const profile = join(directory, 'probe.sb')
-  await writeFile(profile, routerSeatbeltProfile(executable, cwd, home, port), { mode: 0o600 })
+  await writeFile(profile, routerSeatbeltProfile(executable, cwd, home, port, undefined, deniedPorts), { mode: 0o600 })
   const child = launchAcpProcess({ executable, args, cwd, home, seatbeltProfile: profile }, true)
   let output = ''
   let errors = ''
@@ -196,13 +196,14 @@ it.skipIf(!mac)('enforces read and loopback boundaries in a real macOS Seatbelt 
         code: 1, output: '', errors: expect.stringMatching(/Operation not permitted|Permission denied/u),
       })
     }
-    const curl = (url: string) => sandboxCommand(root, home, cwd, '/usr/bin/curl', coord.port, ['-q', '-sS', '--max-time', '2', url])
-    await expect.poll(() => curl('http://127.0.0.1:' + coord.port + '/mcp'), { timeout: 2000, interval: 50 })
-      .toMatchObject({ code: 0, output: expect.stringContaining('broker_grant_invalid') })
     const address = denied.address()
     if (!address || typeof address === 'string') throw new Error('Probe address missing')
-    for (const host of ['127.0.0.1', '[::ffff:127.0.0.1]']) {
-      const result = await curl('http://' + host + ':' + address.port + '/mcp')
+    const curl = (url: string) => sandboxCommand(root, home, cwd, '/usr/bin/curl', coord.port, ['-q', '-sS', '--noproxy', '*', '--max-time', '2', url], [address.port])
+    await expect.poll(() => curl('http://127.0.0.1:' + coord.port + '/mcp'), { timeout: 2000, interval: 50 })
+      .toMatchObject({ code: 0, output: expect.stringContaining('broker_grant_invalid') })
+    for (const host of ['127.0.0.1', '[::ffff:127.0.0.1]', '203.0.113.1']) {
+      const targetPort = host === '203.0.113.1' ? 80 : address.port
+      const result = await curl('http://' + host + ':' + targetPort + '/mcp')
       expect(result).toMatchObject({ code: 7, output: '' })
     }
     expect(hits).toBe(0)

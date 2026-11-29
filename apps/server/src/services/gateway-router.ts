@@ -21,6 +21,7 @@ export type RouterPlatform = {
   directory: string
   sourceHome?: string
   workerMode?: 'local' | 'vps'
+  localMode?: boolean
   socket?: string
   port?: number
   brokerPort?: number
@@ -42,13 +43,15 @@ export async function prepareRouterChannel(options: RouterPlatform, verified?: s
     throw new Error('router_platform_unavailable')
   }
   const proxyKey = randomBytes(32).toString('hex')
-  const coord = await createRouterCoordServer({ port, proxyKey, observe: options.observe })
+  const deniedPorts = [...new Set([...(options.reservedPorts ?? []), ...(options.brokerPort ? [options.brokerPort] : [])])]
+    .filter((value) => Number.isInteger(value) && value > 0 && value <= 65535)
+  const coord = await createRouterCoordServer({ port, proxyKey, localMode: options.localMode ?? mac, observe: options.observe })
   const settings = { port: coord.port, executable: options.executable, proxyKey }
   try {
     let boundary: RouterBoundary & { fingerprint: string; systemPromptAppend?: string }
     if (mac) {
       const profile = await macRouterProfile({
-        ...settings, dataDir: options.directory, sourceHome: options.sourceHome ?? homedir(),
+        ...settings, dataDir: options.directory, sourceHome: options.sourceHome ?? homedir(), deniedPorts,
       })
       await checkSeatbelt(profile.cwd, options.directory, coord.port)
       boundary = { ...profile, port: coord.port, async launch(signal) {

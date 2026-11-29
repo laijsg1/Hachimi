@@ -9,16 +9,82 @@ export const proxyKeys = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_prox
 const loopback = ['127.0.0.1', 'localhost', '::1']
 const hostnameOf = (url: URL) => url.hostname.replace(/^\[|\]$/gu, '')
 const proxyValues = (value?: string) => value?.split(/[,\s]+/u).filter(Boolean) ?? []
+const macProxyTtlMs = 5000
+
+type MacProxyConfig = { https?: string; http?: string; all?: string; exceptions: string[] }
+let macProxyReader: (() => string | undefined) | undefined
+let macProxyCache: { expiresAt: number; value: MacProxyConfig | undefined } | undefined
+
+export function registerMacProxyReader(reader: (() => string | undefined) | undefined) {
+  const previous = macProxyReader
+  macProxyReader = reader
+  macProxyCache = undefined
+  return previous
+}
+
+export function parseScutilProxy(output: string): MacProxyConfig {
+  const fields = new Map<string, string>()
+  const exceptions: string[] = []
+  let inExceptions = false
+  for (const rawLine of output.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim()
+    if (inExceptions) {
+      if (trimmed === '}') {
+        inExceptions = false
+        continue
+      }
+      const sep = trimmed.indexOf(' : ')
+      if (sep !== -1) {
+        const entry = trimmed.slice(sep + 3).trim()
+        if (entry && entry !== '<local>' && !/[<>,\s]/u.test(entry)) exceptions.push(entry)
+      }
+      continue
+    }
+    if (trimmed === 'ExceptionsList : <array> {') {
+      inExceptions = true
+      continue
+    }
+    const sep = trimmed.indexOf(' : ')
+    if (sep !== -1) fields.set(trimmed.slice(0, sep).trim(), trimmed.slice(sep + 3).trim())
+  }
+  const endpoint = (enable: string, proxy: string, portKey: string, scheme: string) => {
+    if (fields.get(enable) !== '1') return
+    const host = (fields.get(proxy) ?? '').replace(/^\[|\]$/gu, '')
+    const port = Number(fields.get(portKey))
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return
+    if (isIP(host) === 6) return scheme + '://[' + host + ']:' + port
+    if (host && /^[A-Za-z0-9._-]+$/u.test(host)) return scheme + '://' + host + ':' + port
+  }
+  const httpsProxy = endpoint('HTTPSEnable', 'HTTPSProxy', 'HTTPSPort', 'http')
+  const httpProxy = endpoint('HTTPEnable', 'HTTPProxy', 'HTTPPort', 'http')
+  const allProxy = !httpsProxy && !httpProxy ? endpoint('SOCKSEnable', 'SOCKSProxy', 'SOCKSPort', 'socks5h') : undefined
+  return { https: httpsProxy, http: httpProxy, all: allProxy, exceptions }
+}
+
+function cachedMacProxy() {
+  if (process.platform !== 'darwin' || !macProxyReader) return
+  const now = Date.now()
+  if (macProxyCache && now < macProxyCache.expiresAt) return macProxyCache.value
+  let parsed: MacProxyConfig | undefined
+  try {
+    const output = macProxyReader()
+    if (output) parsed = parseScutilProxy(output)
+  } catch {
+    parsed = undefined
+  }
+  macProxyCache = { expiresAt: now + macProxyTtlMs, value: parsed }
+  return parsed
+}
 
 export function loopbackNoProxy(env: NodeJS.ProcessEnv = {}) {
   return [...new Set([...proxyValues(env.NO_PROXY), ...proxyValues(env.no_proxy), ...loopback])].join(',')
 }
 
-function bypassProxy(target: URL, env: NodeJS.ProcessEnv) {
+function matchesBypass(target: URL, entries: readonly string[]) {
   const host = hostnameOf(target).replace(/\.$/u, '')
   if (loopback.includes(host)) return true
   const port = target.port || '443'
-  return [...proxyValues(env.no_proxy), ...proxyValues(env.NO_PROXY)].some((entry) => {
+  return entries.some((entry) => {
     if (entry === '*' || entry === host) return true
     const match = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/u.exec(entry.toLowerCase())
     if (!match?.[1] || (match[2] && match[2] !== port)) return false
@@ -28,17 +94,29 @@ function bypassProxy(target: URL, env: NodeJS.ProcessEnv) {
   })
 }
 
-export function upstreamProxy(target: URL, isolated = false, env = process.env) {
-  if (isolated || env.HACHIMI_ISOLATED === '1' || bypassProxy(target, env)) return
-  const value = [env.https_proxy, env.HTTPS_PROXY, env.http_proxy, env.HTTP_PROXY, env.all_proxy, env.ALL_PROXY]
-    .find((entry) => entry?.trim())
-  if (!value) return
+function bypassProxy(target: URL, env: NodeJS.ProcessEnv) {
+  return matchesBypass(target, [...proxyValues(env.no_proxy), ...proxyValues(env.NO_PROXY)])
+}
+
+function validateProxyUrl(value: string) {
   const url = new URL(value.includes('://') ? value : 'http://' + value)
   if (!['http:', 'https:', 'socks5:', 'socks5h:'].includes(url.protocol)
     || !url.hostname || (url.pathname && url.pathname !== '/') || url.search || url.hash) {
     throw new Error('outbound_proxy_invalid')
   }
   return url
+}
+
+export function upstreamProxy(target: URL, isolated = false, env = process.env) {
+  if (isolated || env.HACHIMI_ISOLATED === '1' || bypassProxy(target, env)) return
+  const value = [env.https_proxy, env.HTTPS_PROXY, env.http_proxy, env.HTTP_PROXY, env.all_proxy, env.ALL_PROXY]
+    .find((entry) => entry?.trim())
+  if (value) return validateProxyUrl(value)
+  if (env !== process.env) return
+  const system = cachedMacProxy()
+  if (!system || matchesBypass(target, system.exceptions)) return
+  const systemValue = system.https ?? system.http ?? system.all
+  if (systemValue) return validateProxyUrl(systemValue)
 }
 
 export async function connectAddress(address: string, port: number, signal: AbortSignal) {

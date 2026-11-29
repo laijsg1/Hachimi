@@ -24,8 +24,14 @@ if ! node -e 'process.exit(/^v24\./.test(process.version) ? 0 : 1)' 2>/dev/null;
     read -r _ archive < checksum
     curl -fsS --retry 2 "$base/$archive" -o "$archive"
     sha256sum -c checksum
-    tar -xJf "$archive" --strip-components=1 -C /usr/local
+    node_stage=$(mktemp -d)
+    tar --no-same-owner -xJf "$archive" --strip-components=1 -C "$node_stage"
+    chown -R root:root "$node_stage"
+    cp -a "$node_stage/." /usr/local/
+    rm -rf -- "$node_stage"
 fi
+node_bin=$(command -v node || true)
+[[ -z "$node_bin" ]] || chown root:root "$(readlink -f "$node_bin")"
 npm install --global pnpm@10.33.2
 if ! command -v agy >/dev/null; then
     curl -fsS --retry 2 https://antigravity.google/cli/install.sh -o install-agy.sh

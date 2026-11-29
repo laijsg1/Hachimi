@@ -18,14 +18,42 @@ struct Proxies {
     https: Option<String>,
     http: Option<String>,
     all: Option<String>,
+    exceptions: Vec<String>,
 }
 
 fn parse_scutil(output: &str) -> Proxies {
-    let fields: std::collections::HashMap<_, _> = output
-        .lines()
-        .filter_map(|line| line.split_once(" : "))
-        .map(|(key, value)| (key.trim(), value.trim()))
-        .collect();
+    let mut fields = std::collections::HashMap::new();
+    let mut exceptions = Vec::new();
+    let mut in_exceptions = false;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if in_exceptions {
+            if trimmed == "}" {
+                in_exceptions = false;
+                continue;
+            }
+            if let Some((_, value)) = trimmed.split_once(" : ") {
+                let entry = value.trim();
+                if !entry.is_empty()
+                    && entry != "<local>"
+                    && !entry.contains('<')
+                    && !entry.contains('>')
+                    && !entry.contains(',')
+                    && !entry.chars().any(char::is_whitespace)
+                {
+                    exceptions.push(entry.to_owned());
+                }
+            }
+            continue;
+        }
+        if trimmed == "ExceptionsList : <array> {" {
+            in_exceptions = true;
+            continue;
+        }
+        if let Some((key, value)) = trimmed.split_once(" : ") {
+            fields.insert(key.trim(), value.trim());
+        }
+    }
     let endpoint = |enable, proxy, port, scheme| {
         if *fields.get(enable)? != "1" {
             return None;
@@ -58,7 +86,7 @@ fn parse_scutil(output: &str) -> Proxies {
     } else {
         None
     };
-    Proxies { https, http, all }
+    Proxies { https, http, all, exceptions }
 }
 
 fn proxy_environment(
@@ -74,6 +102,7 @@ fn proxy_environment(
         https: read("HTTPS_PROXY", "https_proxy"),
         http: read("HTTP_PROXY", "http_proxy"),
         all: read("ALL_PROXY", "all_proxy"),
+        ..Proxies::default()
     };
     if proxies.https.is_none() && proxies.http.is_none() && proxies.all.is_none() {
         if let Some(output) = system() {
@@ -94,6 +123,7 @@ fn proxy_environment(
     for host in [
         get("NO_PROXY").unwrap_or_default(),
         get("no_proxy").unwrap_or_default(),
+        proxies.exceptions.join(","),
         "127.0.0.1,localhost,::1".into(),
     ]
     .iter()
@@ -214,5 +244,15 @@ mod tests {
             env["NO_PROXY"],
             ".example.org,localhost,127.0.0.1,example.test,::1"
         );
+    }
+
+    #[test]
+    fn merges_scutil_exceptions_list_and_skips_local_token() {
+        let env = settings(
+            "<dictionary> {\n  ExceptionsList : <array> {\n    0 : 127.0.0.1\n    1 : 192.168.0.0/16\n    2 : *.local\n    3 : <local>\n  }\n  HTTPSEnable : 1\n  HTTPSProxy : 127.0.0.1\n  HTTPSPort : 7897\n}",
+        );
+        assert_eq!(env["HTTPS_PROXY"], "http://127.0.0.1:7897");
+        assert_eq!(env["NO_PROXY"], "127.0.0.1,192.168.0.0/16,*.local,localhost,::1");
+        assert_eq!(env["no_proxy"], env["NO_PROXY"]);
     }
 }

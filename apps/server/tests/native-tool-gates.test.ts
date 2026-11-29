@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readlink, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { addAbortListener, once } from 'node:events'
@@ -101,6 +101,16 @@ it.skipIf(process.platform !== 'darwin')('mounts the native Router hook at login
       expect(hooks).toMatchObject({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: expect.stringContaining(routerGatePath()) }] }] } })
       expect(launch.args).not.toContain('--sandbox')
     } finally { await router.cleanup() }
+    await rm(join(cli, routerTokenName))
+    await mkdir(join(sourceHome, 'Library/Keychains'), { recursive: true })
+    await mkdir(join(sourceHome, 'Library/Preferences'), { recursive: true })
+    const keychainRouter = await macRouterProfile({ executable: process.execPath, dataDir: directory, sourceHome, port: 18791, proxyKey: 'fixture' })
+    try {
+      expect(keychainRouter.available()).toBe(true)
+      const launch = await keychainRouter.prepare()
+      expect(await readlink(join(launch.home!, 'Library/Keychains'))).toBe(join(sourceHome, 'Library/Keychains'))
+      expect(await readlink(join(launch.home!, 'Library/Preferences'))).toBe(join(sourceHome, 'Library/Preferences'))
+    } finally { await keychainRouter.cleanup() }
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 

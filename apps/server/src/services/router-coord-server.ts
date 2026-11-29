@@ -41,8 +41,8 @@ const tools = routerToolNames.map((name) => {
 type RouterCoordEvent = { method: 'initialize' | 'tools/list' } | { method: 'tools/call'; name: string; ok: boolean; turnId: string }
 export type RouterCoordObserver = (event: RouterCoordEvent) => void
 
-export async function createRouterCoordServer(options: { port?: number; proxyKey?: string; observe?: RouterCoordObserver } = {}) {
-  const proxy = options.proxyKey && createRouterHttpsProxy(options.proxyKey)
+export async function createRouterCoordServer(options: { port?: number; proxyKey?: string; localMode?: boolean; observe?: RouterCoordObserver } = {}) {
+  const proxy = options.proxyKey && createRouterHttpsProxy(options.proxyKey, options.localMode)
   const grants = new Map<string, Grant>()
 
   async function dispatch(grant: Grant, { method, id, params }: BrokerRpc) {
