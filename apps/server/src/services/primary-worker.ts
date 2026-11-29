@@ -233,7 +233,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         signal.throwIfAborted()
         const routingContext = modelRoutingContext(input.routing, {
           instruction: input.instruction, multimodal: input.attachmentIds.length > 0 || blocks.some(({ type }) => type === 'image'),
-          desktop: input.desktop, browserEnabled: false,
+          desktop: input.desktop, browserEnabled: Boolean(tools?.browser),
         })
         const routing = createWorkerModelRouting(db, ctx.modelRouter, task, input.routing, routingContext, attemptNo, previous)
         const status = await activeExecutor.execute({

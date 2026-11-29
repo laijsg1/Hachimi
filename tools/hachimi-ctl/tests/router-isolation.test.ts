@@ -56,6 +56,8 @@ it('deploys a dedicated socket, read-only inputs and the restricted Router agent
   expect(appArmor).toContain('deny /etc/hachimi/agent/profiles{,/**} wkl,')
   expect(appArmor).toContain('deny /var/lib/hachimi/workspace/**/.agents/hooks.json wkl,')
   expect(readRouterAgentProfile()).toContain('tools: []')
+  expect(readRouterAgentProfile()).toContain('Proactively call `open_task_thread`')
+  expect(readRouterAgentProfile()).not.toContain('wait for a new authenticated request')
   expect(firewall).toContain('fib daddr type local reject')
   expect(timer).toContain('OnUnitActiveSec=3s')
 })

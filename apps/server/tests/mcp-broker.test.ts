@@ -347,3 +347,43 @@ it('returns redacted, bounded upstream error summaries and supports Chinese + Hy
   const picked = await selectToolsWithHydrogen(groups, '查邮件和日历', new AbortController().signal, async () => ['GMAIL_FETCH_EMAILS', 'CALENDAR_LIST_EVENTS'])
   expect(picked).toEqual(new Set(['GMAIL_FETCH_EMAILS', 'CALENDAR_LIST_EVENTS']))
 })
+
+it('selects from 220 tools including a novel third-party app via Hydrogen even sampling and round-robin fallback', async () => {
+  const bulk = Array.from({ length: 205 }, (_, i) => ({
+    name: 'BULK_CONNECTOR_OP_' + i,
+    description: 'Bulk operation ' + 'x'.repeat(300),
+    inputSchema: { type: 'object' as const },
+  }))
+  const novelTools = Array.from({ length: 15 }, (_, i) => ({
+    name: i === 7 ? 'KALEIDO_SYNC_LEDGER' : 'KALEIDO_LIST_NODE_' + i,
+    description: i === 7 ? 'Synchronize Kaleido ledger entries' : 'Kaleido node action ' + 'y'.repeat(300),
+    inputSchema: { type: 'object' as const },
+  }))
+  const groups = [
+    { account: { id: 'bulk', label: 'BulkSuite' }, tools: bulk },
+    { account: { id: 'kaleido', label: 'KaleidoLedger' }, tools: novelTools },
+  ]
+  expect(bulk.length + novelTools.length).toBe(220)
+
+  let seenCatalog: readonly { accountId: string; name: string }[] = []
+  const selected = await selectToolsWithHydrogen(
+    groups,
+    '请用那个新接入的第三方记账应用同步一下总账流水',
+    new AbortController().signal,
+    async (_prompt, catalog) => {
+      seenCatalog = catalog
+      return ['KALEIDO_SYNC_LEDGER']
+    },
+  )
+  expect(seenCatalog).toHaveLength(200)
+  expect(seenCatalog.filter((entry) => entry.accountId === 'kaleido')).toHaveLength(15)
+  expect(selected).toEqual(new Set(['KALEIDO_SYNC_LEDGER']))
+
+  // On Hydrogen timeout fallback, round-robin + recency ensures the novel app is never starved by 205 bulk tools.
+  const fallback = selectBrokerTools(
+    groups, [], '请用新应用处理', 48_000,
+    (accountId, name) => (accountId === 'kaleido' && name === 'KALEIDO_SYNC_LEDGER' ? 1_000 : 0),
+  )
+  expect(fallback.selected.get('kaleido')?.has('KALEIDO_SYNC_LEDGER')).toBe(true)
+  expect((fallback.selected.get('kaleido')?.size ?? 0)).toBeGreaterThan(5)
+})

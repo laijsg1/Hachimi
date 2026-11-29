@@ -3,14 +3,14 @@ import { cleanPublicUrl, projectAmbientText } from './ambient-public-data.ts'
 
 const string = z.string()
 const release = z.object({ tag_name: string.min(1).max(256), body: string.nullish(), name: string.nullish(),
-  published_at: string.optional(), html_url: string.optional(), draft: z.literal(false) })
+  published_at: string.nullish(), html_url: string.optional(), draft: z.literal(false) })
 const commits = z.array(z.object({
   sha: string.regex(/^[a-f0-9]{40}$/iu), html_url: string, commit: z.object({
     message: string, committer: z.object({ date: string }).nullish(), author: z.object({ date: string }).nullish(),
   }),
 }))
 const repositories = z.object({ items: z.array(z.object({
-  full_name: string, html_url: string, description: string.nullish(), pushed_at: string.optional(), updated_at: string.optional(),
+  full_name: string, html_url: string, description: string.nullish(), pushed_at: string.nullish(), updated_at: string.nullish(),
   private: z.literal(false),
 })) })
 const discussions = z.object({ hits: z.array(z.object({
@@ -49,7 +49,7 @@ function githubLink(value: string | undefined) {
 export function releaseSnapshot(body: string, legacy = false) {
   const item = release.parse(JSON.parse(body))
   if (legacy && !item.html_url && !item.published_at) return { version: item.tag_name, text: clean(item.body ?? '') }
-  return snapshot([{ id: item.tag_name, title: item.name ?? item.tag_name, summary: item.body, date: item.published_at,
+  return snapshot([{ id: item.tag_name, title: item.name ?? item.tag_name, summary: item.body, date: item.published_at ?? undefined,
     url: githubLink(item.html_url) }])
 }
 
@@ -61,7 +61,7 @@ export function commitSnapshot(body: string) {
 
 export function repositorySnapshot(body: string) {
   return snapshot(repositories.parse(JSON.parse(body)).items.slice(0, 3).map((item) => ({
-    id: item.full_name, title: item.full_name, summary: item.description, date: item.pushed_at ?? item.updated_at,
+    id: item.full_name, title: item.full_name, summary: item.description, date: item.pushed_at ?? item.updated_at ?? undefined,
     url: githubLink(item.html_url),
   })))
 }

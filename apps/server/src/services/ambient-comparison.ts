@@ -26,7 +26,7 @@ function safeInsight(text: string, snapshot: PublicSnapshot, redact: (text: stri
   if (/(?:[<>]|!\[|\]\[|(?:^|\n)\s*\[[^\]]+\]:|\]\(\s*(?!https?:\/\/))/iu.test(text)) return false
   const sources = new Set(Array.from(snapshot.text.matchAll(/^Source: (\S+)$/gmu), (match) => match[1]))
   let valid = true
-  const prose = text.replace(/(?:https?:\/\/|www\.)[^\s()[\]<>，。；]+/giu, (candidate) => {
+  const prose = text.replace(/(?:https?:\/\/|www\.)[^\s()[\]<>（）【】「」『』，。！？；：、]+/giu, (candidate) => {
     const url = candidate.replace(/[.,;!?]+$/u, '')
     if (!sources.has(url) || cleanPublicUrl(url, true) !== url) valid = false
     return ''
