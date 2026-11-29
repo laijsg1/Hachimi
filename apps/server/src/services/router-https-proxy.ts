@@ -9,13 +9,21 @@ import { connectAddress, connectProxy, connectSequential, upstreamProxy } from '
 
 const googleHost = /^(?:(?:[a-z0-9-]+\.)+(?:googleapis\.com|google\.com|gstatic\.com|googleusercontent\.com)|(?:[a-z0-9-]+\.)*antigravity\.google):443$/iu
 
+function localInterfaceAddresses() {
+  try {
+    return new Set(Object.values(networkInterfaces()).flatMap((entries) => entries?.map(({ address }) => address) ?? []))
+  } catch {
+    return new Set<string>()
+  }
+}
+
 async function connectUpstream(authority: string, signal: AbortSignal, localMode: boolean) {
   if (process.env.HACHIMI_ISOLATED === '1') throw new Error('router_proxy_destination')
   const target = new URL('https://' + authority)
   const proxy = upstreamProxy(target)
   if (proxy) return connectProxy(proxy, target, signal)
   const resolved = await lookup(target.hostname, { all: true })
-  const local = new Set(Object.values(networkInterfaces()).flatMap((entries) => entries?.map(({ address }) => address) ?? []))
+  const local = localInterfaceAddresses()
   const literal = isIP(target.hostname)
   if (!resolved.length || resolved.some(({ address }) => local.has(address) || !(isPublicAddress(address) || (localMode && !literal && isFakeIp(address))))) {
     throw new Error('router_proxy_destination')

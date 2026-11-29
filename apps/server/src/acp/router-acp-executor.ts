@@ -270,6 +270,7 @@ export class RouterAcpExecutor {
   private async run(round: ActiveRound) {
     let proc: Process | undefined
     let status: 'completed' | 'cancelled' | 'failed' = 'failed'
+    let recycle = false
     try {
       const tier = round.tier ?? 'neon'
       const preferences = routerTierPreferences(tier, round.mode === 'coord' ? this.options : undefined)
@@ -284,6 +285,7 @@ export class RouterAcpExecutor {
         throw new Error('router_mode_forbidden')
       }
       this.options.onNegotiated?.({ ...offer, modeId: offer.modeId, mode: round.mode, tier, fallback })
+      if (!offer.model) recycle = true
       if (round.mode === 'zero_tool' && !offer.model) throw new Error('router_model_unreported')
       signal.throwIfAborted()
       const promptStarted = performance.now()
@@ -296,7 +298,7 @@ export class RouterAcpExecutor {
       return round.signal.aborted || round.failed ? 'cancelled' : 'failed'
     } finally {
       proc ??= this.hot
-      if (proc && (round.failed || status === 'failed' || proc.death.signal.aborted || proc.sessions.size >= (this.options.maxSessions ?? 32))) {
+      if (proc && (recycle || round.failed || status === 'failed' || proc.death.signal.aborted || proc.sessions.size >= (this.options.maxSessions ?? 32))) {
         await this.stop(proc)
       } else if (proc?.sessions.size) {
         const hot = proc

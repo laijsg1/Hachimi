@@ -133,7 +133,6 @@ HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED=true
 HACHIMI_WORKBENCH_MULTISLOT_VERIFIED=true
 HACHIMI_MAX_WORKER_SLOTS=2
 HACHIMI_ROUTER_VERIFIED=true
-HACHIMI_HEARTBEAT_ENABLED=false
 ENV
                 if [[ -n "$domain" && -z "$tailscale_mode" ]]; then
                     printf 'HACHIMI_OAUTH_REDIRECT_URI=https://%s/mcp-oauth/callback\n' "$domain"

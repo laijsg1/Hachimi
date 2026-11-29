@@ -284,13 +284,18 @@
 @media (max-width: 640px) {
   .dot-drawer[data-sidebar] {
     width: 100%;
+    max-width: 100vw;
     height: 100dvh;
+    max-height: 100dvh;
+    box-sizing: border-box;
     border-radius: 0;
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
 
   .dot-drawer[data-sidebar] .drawer-layout {
     grid-template: "header" auto "nav" auto "content" minmax(0, 1fr) / minmax(0, 1fr);
+    min-width: 0;
+    max-width: 100%;
   }
 
   .dot-drawer[data-sidebar] .drawer-header {
@@ -303,6 +308,9 @@
 
   .dot-drawer[data-sidebar] .drawer-content {
     padding: 8px 16px 24px;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: hidden;
   }
 
   .settings-nav {
@@ -312,13 +320,16 @@
     border: 0;
     border-radius: 9999px;
     background: var(--secondary);
+    max-width: calc(100% - 32px);
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 
   .settings-link {
-    flex: 1;
+    flex: 1 0 auto;
     height: 34px;
     justify-content: center;
-    padding: 0 3px;
+    padding: 0 8px;
     border-radius: 9999px;
     font-size: 13px;
   }
