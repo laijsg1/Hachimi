@@ -4,6 +4,7 @@ import { createSecureServer } from 'node:http2'
 import type { ServerHttp2Session } from 'node:http2'
 import { gzipSync } from 'node:zlib'
 import { afterEach, expect, it, vi } from 'vitest'
+import { childEnvironment } from '../src/acp/process-launcher.ts'
 import { createOutboundHttp, OutboundError } from '../src/security/outbound-http.ts'
 import * as proxyTransport from '../src/security/outbound-proxy.ts'
 import { connectProxyFixture } from './support/connect-proxy.ts'
@@ -262,6 +263,62 @@ it('parses macOS scutil proxy settings, caches for 5s and disables lookup in iso
     expect(proxyTransport.upstreamProxy(new URL('https://example.com'), true)).toBeUndefined()
     vi.stubEnv('HACHIMI_ISOLATED', '1')
     expect(proxyTransport.upstreamProxy(new URL('https://example.com'))).toBeUndefined()
+  } finally {
+    clock.mockRestore()
+    proxyTransport.registerMacProxyReader(previous)
+  }
+})
+
+it('dynamically toggles macOS scutil proxy on, off, and to a new port for both outbound and spawned ACP env', () => {
+  if (process.platform !== 'darwin') return
+  let scutilOutput = [
+    '<dictionary> {',
+    '  ExceptionsList : <array> {',
+    '    0 : bypass.example',
+    '    1 : <local>',
+    '  }',
+    '  HTTPSEnable : 1',
+    '  HTTPSProxy : 127.0.0.1',
+    '  HTTPSPort : 7897',
+    '  HTTPEnable : 1',
+    '  HTTPProxy : 127.0.0.1',
+    '  HTTPPort : 7897',
+    '}',
+  ].join('\n')
+  const previous = proxyTransport.registerMacProxyReader(() => scutilOutput)
+  let now = 50_000
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+  try {
+    for (const key of proxyTransport.proxyKeys) vi.stubEnv(key, '')
+    vi.stubEnv('HACHIMI_ISOLATED', '')
+    const launch = { executable: '/usr/local/bin/agy', args: ['acp'], cwd: '/tmp' }
+    expect(proxyTransport.upstreamProxy(new URL('https://example.com'))?.href).toBe('http://127.0.0.1:7897/')
+    expect(childEnvironment(launch)).toMatchObject({
+      HTTPS_PROXY: 'http://127.0.0.1:7897',
+      https_proxy: 'http://127.0.0.1:7897',
+      HTTP_PROXY: 'http://127.0.0.1:7897',
+      http_proxy: 'http://127.0.0.1:7897',
+      NO_PROXY: 'bypass.example,127.0.0.1,localhost,::1',
+    })
+
+    scutilOutput = '<dictionary> {\n  HTTPSEnable : 0\n  HTTPEnable : 0\n  SOCKSEnable : 0\n}\n'
+    now += 5001
+    expect(proxyTransport.upstreamProxy(new URL('https://example.com'))).toBeUndefined()
+    const disabledEnv = childEnvironment(launch)
+    expect(disabledEnv.HTTPS_PROXY).toBeUndefined()
+    expect(disabledEnv.https_proxy).toBeUndefined()
+    expect(disabledEnv.HTTP_PROXY).toBeUndefined()
+    expect(disabledEnv.ALL_PROXY).toBeUndefined()
+    expect(disabledEnv.NO_PROXY).toBe('127.0.0.1,localhost,::1')
+
+    scutilOutput = 'HTTPSEnable : 1\nHTTPSProxy : 127.0.0.1\nHTTPSPort : 7899\n'
+    now += 5001
+    expect(proxyTransport.upstreamProxy(new URL('https://example.com'))?.href).toBe('http://127.0.0.1:7899/')
+    expect(childEnvironment(launch)).toMatchObject({
+      HTTPS_PROXY: 'http://127.0.0.1:7899',
+      HTTP_PROXY: 'http://127.0.0.1:7899',
+      NO_PROXY: '127.0.0.1,localhost,::1',
+    })
   } finally {
     clock.mockRestore()
     proxyTransport.registerMacProxyReader(previous)

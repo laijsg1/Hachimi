@@ -106,6 +106,11 @@ it.skipIf(process.platform !== 'darwin')('mounts the native Router hook at login
     await mkdir(join(sourceHome, 'Library/Preferences'), { recursive: true })
     const keychainRouter = await macRouterProfile({ executable: process.execPath, dataDir: directory, sourceHome, port: 18791, proxyKey: 'fixture' })
     try {
+      expect(keychainRouter.available()).toBe(false)
+      const jetskiState = join(cli, 'jetski_state.pbtxt')
+      await writeFile(jetskiState, '', { mode: 0o600 })
+      expect(keychainRouter.available()).toBe(false)
+      await writeFile(jetskiState, 'account_id: "signed-in"\n', { mode: 0o600 })
       expect(keychainRouter.available()).toBe(true)
       const launch = await keychainRouter.prepare()
       expect(await readlink(join(launch.home!, 'Library/Keychains'))).toBe(join(sourceHome, 'Library/Keychains'))

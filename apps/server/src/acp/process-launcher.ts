@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { launchSocketExecutor } from './executor-socket.ts'
 import type { ScopedProject } from './scoped-executor.ts'
 import { scopedWorkerInput } from './scoped-executor.ts'
-import { loopbackNoProxy, proxyKeys, registerMacProxyReader } from '../security/outbound-proxy.ts'
+import { loopbackNoProxy, proxyEnvironment, proxyKeys, registerMacProxyReader } from '../security/outbound-proxy.ts'
 import { openWorkerLifetime } from './worker-lifetime.ts'
 
 if (process.platform === 'darwin') {
@@ -44,7 +44,7 @@ export type LaunchOptions = {
   routerProxy?: string
 }
 
-function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
+export function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
   const source = options.environment ?? process.env
   for (const key of baseEnvKeys) {
@@ -70,10 +70,7 @@ function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
     env.HTTP_PROXY = env.http_proxy = options.routerProxy
     env.NO_PROXY = env.no_proxy = loopbackNoProxy()
   } else if (!isolated) {
-    for (const key of proxyKeys) {
-      if (process.env[key] !== undefined) env[key] = process.env[key]
-    }
-    env.NO_PROXY = env.no_proxy = loopbackNoProxy(process.env)
+    Object.assign(env, proxyEnvironment(process.env))
   }
 
   if (options.fakeAgy) {

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { constants, lstatSync, realpathSync } from 'node:fs'
-import { lstat, mkdir, open, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { lstat, mkdir, open, readlink, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export const routerTokenName = 'antigravity-oauth-token'
 export const vpsRouterTokenReady = '/var/lib/hachimi/router-state/credentials-ready'
@@ -9,19 +9,29 @@ export const vpsRouterCredentials = '/var/lib/hachimi/router-credentials'
 export const agyCliDir = (home: string) => join(home, '.gemini', 'antigravity-cli')
 const macLibraryDirs = ['Keychains', 'Preferences'] as const
 
-export async function ensureSymlink(target: string, linkPath: string) {
-  const linked = await readlink(linkPath).catch((error: unknown) => {
+export async function ensureSymlink(target: string, linkPath: string, sandboxHome?: string) {
+  const info = await lstat(linkPath).catch((error: unknown) => {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
     throw error
   })
-  if (linked !== target) {
-    const temporary = linkPath + '.' + randomUUID()
-    await symlink(target, temporary)
-    try {
-      await rename(temporary, linkPath)
-    } finally {
-      await rm(temporary, { force: true })
+  if (info?.isSymbolicLink()) {
+    if ((await readlink(linkPath)) === target) return
+  } else if (info) {
+    if (!sandboxHome) throw new Error('Invalid sandbox symlink path')
+    const root = await realpath(sandboxHome)
+    const parent = await realpath(dirname(linkPath))
+    const rel = relative(root, resolve(parent, basename(linkPath)))
+    if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) {
+      throw new Error('Invalid sandbox symlink path')
     }
+    await rm(linkPath, { recursive: true, force: true })
+  }
+  const temporary = linkPath + '.' + randomUUID()
+  await symlink(target, temporary)
+  try {
+    await rename(temporary, linkPath)
+  } finally {
+    await rm(temporary, { force: true })
   }
 }
 
@@ -38,7 +48,7 @@ export async function ensureMacLibraryLinks(home: string, sourceHome: string) {
     if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
   })
   if (!(await lstat(library)).isDirectory()) throw new Error('Invalid Library directory')
-  await Promise.all(existing.map(({ entry, target }) => ensureSymlink(target, join(library, entry))))
+  await Promise.all(existing.map(({ entry, target }) => ensureSymlink(target, join(library, entry), home)))
 }
 
 export function privateToken(path: string, accessMask = 0o077) {

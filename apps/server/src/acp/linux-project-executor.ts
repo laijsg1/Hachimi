@@ -12,7 +12,7 @@ import { canonicalRuntime } from './project-seatbelt.ts'
 import { agyCliDir, copyRouterToken, routerTokenName } from './router-credentials.ts'
 import { launchAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
-import { scopedWorkerArgs } from './scoped-executor.ts'
+import { seatbeltWorkerArgs } from './scoped-executor.ts'
 import { toolHooksConfig } from './tool-hooks.ts'
 
 const bwrap = '/usr/bin/bwrap'
@@ -45,6 +45,30 @@ const osFiles = [
 ]
 const protectedPaths = ['/etc/hachimi', '/var/lib/hachimi/gateway', '/var/lib/hachimi/agent', '/var/lib/hachimi/workbench-home',
   '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state', '/run/hachimi-acp', '/run/hachimi-router', '/proc', '/sys', '/dev', '/tmp']
+
+export function linuxProjectBwrapArgs(options: {
+  roots: readonly string[]
+  runtime: readonly string[]
+  reports: string
+  report: string
+  home: string
+  workerHome: string
+  cwd: string
+}) {
+  const { roots, runtime, reports, report, home, workerHome, cwd } = options
+  return [
+    '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--die-with-parent', '--new-session',
+    '--tmpfs', '/', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
+    ...osFiles.flatMap((path) => ['--ro-bind-try', path, path]),
+    ...roots.flatMap((path) => ['--bind', path, path]),
+    ...runtime.flatMap((path) => ['--ro-bind', path, path]),
+    '--tmpfs', reports, '--bind', report, report,
+    '--bind', home, workerHome,
+    '--ro-bind', join(home, '.gemini/config'), join(workerHome, '.gemini/config'),
+    '--ro-bind-try', join(agyCliDir(home), routerTokenName), join(agyCliDir(workerHome), routerTokenName),
+    '--setenv', 'HOME', workerHome, '--setenv', 'TMPDIR', '/tmp', '--setenv', 'GIT_CONFIG_NOSYSTEM', '1', '--chdir', cwd, '--',
+  ]
+}
 
 export function linuxProjectExecutor(base: LaunchOptions, roots?: string, extraRuntime?: string) {
   const workspace = realpathSync(base.cwd)
@@ -87,19 +111,10 @@ export function linuxProjectExecutor(base: LaunchOptions, roots?: string, extraR
         writeFile(join(dirname(agents), 'hooks.json'), toolHooksConfig(node, gate), { flag: 'wx', mode: 0o400 }),
         writeFile(join(cli, 'settings.json'), '{"toolPermission":"proceed-in-sandbox"}\n', { flag: 'wx', mode: 0o400 }),
       ])
-      const args = [
-        '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--die-with-parent', '--new-session',
-        '--tmpfs', '/', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
-        ...osFiles.flatMap((path) => ['--ro-bind-try', path, path]),
-        ...directories.roots.flatMap((path) => ['--bind', path, path]),
-        ...runtime.flatMap((path) => ['--ro-bind', path, path]),
-        '--tmpfs', reports, '--bind', report, report,
-        '--bind', home, workerHome,
-        '--ro-bind', join(home, '.gemini/config'), join(workerHome, '.gemini/config'),
-        '--ro-bind-try', join(cli, routerTokenName), join(agyCliDir(workerHome), routerTokenName),
-        '--setenv', 'HOME', workerHome, '--setenv', 'TMPDIR', '/tmp', '--setenv', 'GIT_CONFIG_NOSYSTEM', '1', '--chdir', cwd, '--',
-      ]
-      const options = { ...base, cwd: workspace, home, sandboxCommand: { executable: bwrap, args: [...args, agy, ...scopedWorkerArgs] } }
+      const args = linuxProjectBwrapArgs({
+        roots: directories.roots, runtime, reports, report, home, workerHome, cwd,
+      })
+      const options = { ...base, cwd: workspace, home, sandboxCommand: { executable: bwrap, args: [...args, agy, ...seatbeltWorkerArgs] } }
       const probe = launchAcpProcess({ ...options, sandboxCommand: { executable: bwrap, args: [...args, '/usr/bin/true'] } }, true)
       const timer = setTimeout(() => { void probe.stop() }, 3000).unref()
       try {
