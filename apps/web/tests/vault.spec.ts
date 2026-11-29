@@ -130,7 +130,7 @@ test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显
     .filter((box) => box.scrollWidth > box.clientWidth).map((box) => box.className))).toEqual([])
   expect(vault.provider.calls).toEqual([])
   await page.screenshot({ path: info.outputPath('vault-broker-approval.png') })
-  await resolveBrokerApproval(page, '允许一次')
+  await resolveBrokerApproval(page, '允许执行')
   await expect(approval).toHaveCount(0)
   await expect(assistantBubble(page)).toHaveText([projected])
   await expect(page.getByRole('list', { name: '消息' })).not.toContainText(apiSecret)

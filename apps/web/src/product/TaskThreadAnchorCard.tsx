@@ -13,9 +13,11 @@ export function repoName(cwd?: string | null) {
 }
 
 export function TaskThreadAnchorCard({ thread }: { thread: NonNullable<MessageV2['taskThread']> }) {
+  const awaiting = thread.status === 'awaiting_permission'
+  const statusText = awaiting ? '待你确认 · 点击处理' : taskThreadStatus[thread.status]
   return (
     <article className="thread-anchor">
-      <button type="button" className="thread-anchor-button" title={thread.cwd ?? undefined}
+      <button type="button" className="thread-anchor-button" data-status={thread.status} title={thread.cwd ?? undefined}
         aria-label={'打开子会话 ' + thread.title} onClick={() => conversationActions.openThread(thread.sessionId)}>
         <span className="thread-anchor-heading">
           <strong>{thread.title}</strong><ArrowUpRight size={16} aria-hidden="true" />
@@ -25,8 +27,10 @@ export function TaskThreadAnchorCard({ thread }: { thread: NonNullable<MessageV2
           {thread.branchLabel && '🌿 ' + thread.branchLabel}
         </span>}
         <span className="thread-anchor-status" data-status={thread.status}>
-          {taskThreadStatus[thread.status]}{thread.statusLabel && ' · ' + thread.statusLabel}
+          <span className="task-thread-indicator" data-status={thread.status} aria-hidden="true" />
+          <span>{statusText}{thread.statusLabel && !awaiting ? ' · ' + thread.statusLabel : ''}</span>
         </span>
+        {awaiting && thread.statusLabel && <span className="thread-anchor-repo">{thread.statusLabel}</span>}
         {thread.latestPreview && <span className="thread-anchor-preview">{withoutMarkdownImages(thread.latestPreview)}</span>}
       </button>
     </article>

@@ -2,9 +2,17 @@ export const attachmentAccept = '.png,.jpg,.jpeg,.gif,.webp,.txt,.pdf,.csv,.ts,.
 
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/heic'])
 const compressible = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/heic'])
+const compressThresholdBytes = 300 * 1024
+const maxImageEdge = 1600
+const targetImageBytes = Math.round(1.2 * 1024 * 1024)
 const maxImageBytes = 3 * 1024 * 1024
+const jpegQuality = 0.8
 
-export function isImageType(type: string) { return imageTypes.has(type) }
+export function normalizeMediaType(type: string) {
+  return type.split(';')[0]?.trim().toLowerCase() ?? ''
+}
+
+export function isImageType(type: string) { return imageTypes.has(normalizeMediaType(type)) }
 
 export function uploadType(file: File) {
   const ext = file.name.toLowerCase().split('.').at(-1)
@@ -13,15 +21,17 @@ export function uploadType(file: File) {
   if (ext === 'json') return 'application/json'
   if (ext === 'md') return 'text/markdown'
   if (ext && attachmentAccept.split(',').includes('.' + ext) && !/^(?:png|jpe?g|gif|webp|heic)$/u.test(ext)) return 'text/plain'
-  if (isImageType(file.type)) return file.type
+  const normalized = normalizeMediaType(file.type)
+  if (isImageType(normalized)) return normalized
   if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg'
   if (ext && compressible.has('image/' + ext)) return 'image/' + ext
-  return file.type
+  return normalized || file.type
 }
 
 export async function canPreviewImage(blob: Blob, signal?: AbortSignal): Promise<boolean> {
-  if (!isImageType(blob.type)) return false
-  if (blob.type !== 'image/heic') return true
+  const type = normalizeMediaType(blob.type)
+  if (!isImageType(type)) return false
+  if (type !== 'image/heic') return true
   if (typeof Image === 'undefined' || typeof URL.createObjectURL !== 'function') return false
   const url = URL.createObjectURL(blob)
   try {
@@ -40,7 +50,7 @@ function jpeg(canvas: HTMLCanvasElement) {
   return new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => {
     if (blob) resolve(blob)
     else reject(new Error('无法压缩图片'))
-  }, 'image/jpeg', 0.85))
+  }, 'image/jpeg', jpegQuality))
 }
 
 async function compress(file: File, signal: AbortSignal) {
@@ -50,10 +60,12 @@ async function compress(file: File, signal: AbortSignal) {
     image.src = url
     await image.decode()
     signal.throwIfAborted()
+    const longestEdge = Math.max(image.naturalWidth, image.naturalHeight)
+    if (file.size <= compressThresholdBytes && longestEdge <= maxImageEdge) return file
     const canvas = document.createElement('canvas')
     const context = canvas.getContext('2d', { alpha: false })
     if (!context) throw new Error('无法压缩图片')
-    let ratio = Math.min(1, 2560 / Math.max(image.naturalWidth, image.naturalHeight))
+    let ratio = Math.min(1, maxImageEdge / Math.max(1, longestEdge))
     for (;;) {
       canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio))
       canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio))
@@ -62,7 +74,11 @@ async function compress(file: File, signal: AbortSignal) {
       context.drawImage(image, 0, 0, canvas.width, canvas.height)
       const blob = await jpeg(canvas)
       signal.throwIfAborted()
-      if (blob.size <= maxImageBytes) return new File([blob], file.name.replace(/\.[^.]+$/u, '') + '.jpg', { type: blob.type })
+      const currentEdge = Math.max(canvas.width, canvas.height)
+      if (blob.size <= targetImageBytes || (blob.size <= maxImageBytes && (ratio <= 0.25 || currentEdge <= 800))) {
+        return new File([blob], file.name.replace(/\.[^.]+$/u, '') + '.jpg', { type: blob.type || 'image/jpeg' })
+      }
+      if (canvas.width <= 1 && canvas.height <= 1) throw new Error('文件大小超限')
       ratio *= 0.75
     }
   } finally { URL.revokeObjectURL(url) }
@@ -71,12 +87,19 @@ async function compress(file: File, signal: AbortSignal) {
 export async function prepareAttachment(file: File, signal: AbortSignal) {
   const type = uploadType(file)
   const input = type === file.type ? file : new File([file], file.name, { type, lastModified: file.lastModified })
-  if (compressible.has(type) && file.size > maxImageBytes) {
-    try { return await compress(input, signal) }
-    catch (error) {
-      if (signal.aborted) throw error
-      if (type === 'image/heic') throw new Error('文件大小超限')
-      throw error
+  if (compressible.has(type)) {
+    const canEncodeInDom = typeof Image !== 'undefined' && typeof document !== 'undefined' && typeof URL.createObjectURL === 'function'
+    if (file.size > compressThresholdBytes || canEncodeInDom) {
+      try { return await compress(input, signal) }
+      catch (error) {
+        if (signal.aborted) throw error
+        if (file.size > maxImageBytes) {
+          if (type === 'image/heic') throw new Error('文件大小超限')
+          throw error
+        }
+        if (file.size <= compressThresholdBytes || type === 'image/heic') return input
+        throw error
+      }
     }
   }
   const limit = isImageType(type) || type === 'application/pdf' ? maxImageBytes : 256 * 1024

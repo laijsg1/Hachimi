@@ -39,18 +39,19 @@ test.describe('审批与恢复', () => {
     await expect(messages(peer).getByText('请整理公开网页资料')).toBeVisible()
     await gateway.release('before_dot_permission')
     for (const tab of [page, peer]) {
+      await expect(approvals(tab)).toContainText('需要你的确认')
       await expect(approvals(tab)).toContainText('执行命令')
       await expect(approvals(tab)).toContainText('请整理公开网页资料')
-      await expect(approvals(tab).getByRole('button', { name: '本会话允许同类' })).toBeVisible()
+      await expect(approvals(tab).getByRole('button', { name: '本会话同类允许' })).toBeVisible()
       await expect(approvals(tab).getByRole('button', { name: '拒绝' })).toBeVisible()
-      await expect(approvals(tab).getByRole('button', { name: '取消' })).toBeVisible()
+      await expect(approvals(tab).getByRole('button', { name: '取消' })).toHaveCount(0)
       await expect(tab.locator('body')).not.toContainText(privateToolFields)
     }
     await page.screenshot({ path: info.outputPath('approval.png') })
 
     const response = page.waitForResponse((candidate) =>
       candidate.request().method() === 'POST' && new URL(candidate.url()).pathname.endsWith('/resolve'))
-    await approvals(page).getByRole('button', { name: '允许一次' }).click()
+    await approvals(page).getByRole('button', { name: '允许执行' }).click()
     const resolved = await response
     expect(resolved.ok()).toBe(true)
     expect(resolved.request().postDataJSON()).toEqual({ outcome: 'selected', optionId: 'opaque-once-92' })
@@ -72,10 +73,10 @@ test.describe('审批与恢复', () => {
     await openDot(page, gateway)
     await sendTask(page, '本会话审批测试')
     const card = approvals(page)
-    await expect(card.getByRole('button', { name: '允许一次' })).toBeVisible()
+    await expect(card.getByRole('button', { name: '允许执行' })).toBeVisible()
     const response = page.waitForResponse((candidate) =>
       candidate.request().method() === 'POST' && new URL(candidate.url()).pathname.endsWith('/resolve'))
-    await card.getByRole('button', { name: '本会话允许同类' }).click()
+    await card.getByRole('button', { name: '本会话同类允许' }).click()
     const resolved = await response
     expect(resolved.ok()).toBe(true)
     expect(resolved.request().postDataJSON()).toEqual({ outcome: 'selected', optionId: 'session' })
@@ -145,7 +146,7 @@ test.describe('并发任务', () => {
     await expect(b).toContainText('执行中')
     await page.screenshot({ path: info.outputPath('concurrent.png') })
     await tasks(page).getByRole('button', { name: '查看全部 2 项' }).click()
-    const drawer = page.getByRole('dialog', { name: '后台任务' })
+    const drawer = page.getByRole('dialog', { name: '任务与子会话' })
     await expect(drawer.getByRole('region', { name: '任务甲' })).toBeVisible()
     await expect(drawer.getByRole('region', { name: '任务乙' })).toBeVisible()
     await drawer.getByRole('button', { name: '关闭' }).click()
@@ -182,26 +183,22 @@ test.describe('并发任务', () => {
 test.describe('审批结果与任务回包', () => {
   test.use({ scenario: 'browser-timeline' })
 
-  test('分别拒绝和取消 Dot 审批，执行器收到对应结果且不产生外部回执', async ({ page, gateway }, info) => {
+  test('拒绝 Dot 审批时不显示冗余取消按钮，执行器收到对应结果且不产生外部回执', async ({ page, gateway }, info) => {
     await openDot(page, gateway)
-    for (const [button, decision, result] of [
-      ['拒绝', { outcome: 'selected', optionId: 'opaque-reject' }, '已拒绝，未执行操作。'],
-      ['取消', { outcome: 'cancelled' }, '已取消，未执行操作。'],
-    ] as const) {
-      await sendTask(page, button + '确认测试')
-      const card = approvals(page)
-      await expect(card).toContainText('后台命令')
-      const response = page.waitForResponse((candidate) =>
-        candidate.request().method() === 'POST' && new URL(candidate.url()).pathname.endsWith('/resolve'))
-      await card.getByRole('button', { name: button, exact: true }).click()
-      const resolved = await response
-      expect(resolved.status()).toBe(200)
-      expect(resolved.request().postDataJSON()).toEqual(decision)
-      await expect(card).toHaveCount(0)
-      await expect(messages(page).getByText(result, { exact: true })).toBeVisible()
-      await expect(page.getByText(/外部操作结果待核对/u)).toHaveCount(0)
-    }
-    await page.screenshot({ path: info.outputPath('approval-rejected-and-cancelled.png') })
+    await sendTask(page, '拒绝确认测试')
+    const card = approvals(page)
+    await expect(card).toContainText('后台命令')
+    await expect(card.getByRole('button', { name: '取消' })).toHaveCount(0)
+    const response = page.waitForResponse((candidate) =>
+      candidate.request().method() === 'POST' && new URL(candidate.url()).pathname.endsWith('/resolve'))
+    await card.getByRole('button', { name: '拒绝', exact: true }).click()
+    const resolved = await response
+    expect(resolved.status()).toBe(200)
+    expect(resolved.request().postDataJSON()).toEqual({ outcome: 'selected', optionId: 'opaque-reject' })
+    await expect(card).toHaveCount(0)
+    await expect(messages(page).getByText('已拒绝，未执行操作。', { exact: true })).toBeVisible()
+    await expect(page.getByText(/外部操作结果待核对/u)).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath('approval-rejected.png') })
   })
 
   test('助手逐段显示执行器输出，完成后收敛为一条消息，失败后显示系统通知', async ({ page, gateway }, info) => {

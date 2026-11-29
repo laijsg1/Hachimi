@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { CSSProperties } from 'react'
-import { Monitor, Settings } from 'lucide-react'
+import { History, Monitor, Settings } from 'lucide-react'
 import { useTheme } from '../framework/components/use-theme.ts'
 import { useAppViewport } from '../framework/components/viewport.ts'
 import { useAgyAuth } from '../framework/sync/use-agy-auth.ts'
@@ -12,10 +12,10 @@ import { connectionLabels } from './ConnectionStatus.tsx'
 import { HachimiMark } from './HachimiMark.tsx'
 import { WorkbenchSettings, type WorkbenchSection } from './WorkbenchSettings.tsx'
 import { useEdgeBack } from '../framework/components/use-edge-back.ts'
-import { useNewTaskShortcut, useTaskPane } from '../framework/components/use-task-pane.ts'
+import { useTaskPane } from '../framework/components/use-task-pane.ts'
 import { SessionConversation } from './SessionConversation.tsx'
+import { isActiveTaskThread } from './TaskThreadNavigation.tsx'
 import { TaskThreadPane } from './TaskThreadPane.tsx'
-import { TaskThreadPills } from './TaskThreadNavigation.tsx'
 import { PixelArt } from './pixel-art/PixelArt.tsx'
 
 export function DotConversation() {
@@ -37,8 +37,9 @@ function Workbench({ view, drawer, setDrawer }: {
   const { preferences, status, capabilities, authRevoked, isDesktop, runtimeMode, selectedThread, threadViews } = view
   const selected = threadViews.find(({ key }) => key === selectedThread)
   const layout = useTaskPane()
-  useNewTaskShortcut(status === 'connected', conversationActions.newThread)
+  const [taskDrawerOpen, setTaskDrawerOpen] = useState(false)
   const connected = status === 'connected'
+  const hasActiveTasks = view.activeTasks.length > 0 || view.taskThreads.some(isActiveTaskThread)
   const agyAuth = useAgyAuth(view.connection, connected)
   const agyStatus = agyAuth.status
   const agyLoginNeeded = connected && agyStatus?.state === 'signed_out' && agyStatus.canManage
@@ -98,11 +99,20 @@ function Workbench({ view, drawer, setDrawer }: {
             </Button>
             <div className="header-tools">
               {connectionCta && <button type="button" className="header-connect" onClick={agyLoginNeeded ? () => setDrawer('account') : openSettings}>{connectionCta}</button>}
+              {!solo && !hasActiveTasks && view.taskThreads.length > 0 && (
+                <Button type="button" variant="ghost" className="header-connect header-threads" title="任务与子会话"
+                  aria-label={'任务与子会话 (' + view.taskThreads.length + ')'} aria-expanded={taskDrawerOpen}
+                  onClick={() => setTaskDrawerOpen(true)}>
+                  <History size={14} strokeWidth={1.75} aria-hidden="true" />
+                  <span className="header-threads-label">子会话</span>
+                  <span className="tabular-nums">{view.taskThreads.length}</span>
+                </Button>
+              )}
               {desktopButton}
             </div>
           </header>
-          {!solo && <TaskThreadPills threads={view.taskThreads} current={selected?.sessionId} />}
-          <SessionConversation key={view.session?.id ?? 'primary'} gateway={view} state={view} visible={!solo || !desktop} notices={notices} />
+          <SessionConversation key={view.session?.id ?? 'primary'} gateway={view} state={view} visible={!solo || !desktop}
+            notices={notices} taskDrawerOpen={taskDrawerOpen} onTaskDrawerOpenChange={setTaskDrawerOpen} />
         </main>
         {selected && desktop && mode === 'balanced' && (
           <div className="task-splitter" role="separator" tabIndex={0} aria-label="调整子会话宽度"

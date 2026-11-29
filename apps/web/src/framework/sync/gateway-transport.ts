@@ -45,7 +45,7 @@ export function createGatewayTransport(serverUrl: string, bearerToken: string, s
   const origin = gatewayOrigin(serverUrl)
 
   function transport<T>(path: string, options: RequestOptions, read: (response: Response) => Promise<T>) {
-    const timeout = options.timeoutMs ?? (options.file ? 120000 : 10000)
+    const timeout = options.timeoutMs ?? (options.file ? 120000 : 20000)
     return withRequestSignal([signal, options.signal], timeout, async (lifetime) => {
       const headers = new Headers({ Authorization: 'Bearer ' + bearerToken })
       if (options.body) headers.set('Content-Type', 'application/json')

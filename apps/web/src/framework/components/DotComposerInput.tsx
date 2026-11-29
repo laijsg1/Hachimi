@@ -43,6 +43,7 @@ export function DotComposerInput({
     if (focusOnOpen !== undefined) input.current?.focus({ preventScroll: true })
   }, [focusOnOpen])
   const picker = useRef<HTMLInputElement>(null)
+  const submitting = !disconnected && disabled
   const canSend = !disabled && !uploading && (allowEmpty || Boolean(value.trim()))
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -70,7 +71,7 @@ export function DotComposerInput({
         if (!disabled) onFiles(Array.from(event.dataTransfer.files))
       }}>
       {previews}
-      <div className="composer-line" data-disabled={disabled || undefined}>
+      <div className="composer-line" data-disabled={disconnected || undefined}>
         {onFiles && <>
           <input ref={picker} type="file" multiple hidden accept={attachmentAccept}
             aria-label="选择附件" onChange={(event) => {
@@ -86,8 +87,8 @@ export function DotComposerInput({
           <textarea ref={input}
             aria-label="任务" dir="auto" rows={1} maxLength={32768}
             placeholder={disconnected ? '连接已断开，重连后可继续发送…' : '给 Hachimi 发消息'}
-            value={value} disabled={disabled}
-            onChange={(event) => onChange(event.currentTarget.value)}
+            value={value} disabled={disconnected} readOnly={submitting} aria-busy={submitting || undefined}
+            onChange={(event) => { if (!disabled) onChange(event.currentTarget.value) }}
             onCompositionStart={() => { composing.current = true }}
             onCompositionEnd={() => { composing.current = false }}
             onKeyDown={handleEnter}
@@ -108,7 +109,10 @@ export function DotComposerInput({
           />
         </div>
         {controls}
-        <Button type="submit" aria-label="发送" disabled={!canSend} size="icon" className="composer-send">
+        <Button type="submit" aria-label="发送" disabled={!canSend} size="icon" className="composer-send"
+          onMouseDown={(event) => {
+            if (document.activeElement === input.current) event.preventDefault()
+          }}>
           <ArrowUp aria-hidden="true" />
         </Button>
       </div>

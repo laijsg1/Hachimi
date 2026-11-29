@@ -67,7 +67,7 @@ test('iPhone full screen, edge back and keyboard safe layout, with archived cold
   const primary = page.getByRole('main')
   const composer = primary.getByRole('textbox', { name: '任务', exact: true })
   await composer.fill('主线草稿')
-  await expect(page.getByRole('navigation', { name: '活跃子会话' }).getByRole('button', { name: old.title, exact: true })).toHaveCount(0)
+  await expect(page.getByRole('navigation', { name: '活跃子会话' })).toHaveCount(0)
   await primary.getByRole('button', { name: '打开子会话 ' + old.title }).click()
   const thread = page.getByRole('region', { name: '子会话', exact: true })
   await expect(thread.getByText('已拒绝，未执行操作。', { exact: true })).toBeVisible()
@@ -103,7 +103,21 @@ test('iPhone full screen, edge back and keyboard safe layout, with archived cold
   await page.screenshot({ path: info.outputPath('iphone-thread.png'), animations: 'disabled' })
   expect(await gesture(thread.locator('.dot-scroll'), 165, 2)).toBe(true)
   await expect(composer).toHaveValue('主线草稿')
-  await page.getByRole('navigation', { name: '活跃子会话' }).getByRole('button', { name: fresh.title, exact: true }).click()
+  const activeFresh = page.getByRole('region', { name: '后台进行中' }).getByRole('button', { name: '查看 ' + fresh.title, exact: true })
+  if (await activeFresh.isVisible().catch(() => false)) {
+    await activeFresh.click()
+  } else {
+    const activeBar = page.getByRole('region', { name: '后台进行中' })
+    if (await activeBar.isVisible().catch(() => false)) {
+      await activeBar.getByRole('button', { name: /^查看全部 /u }).click()
+    } else {
+      await page.getByRole('button', { name: /^任务与子会话/u }).click()
+    }
+    const drawer = page.getByRole('dialog', { name: '任务与子会话' })
+    const viewBtn = drawer.getByRole('button', { name: '查看 ' + fresh.title, exact: true })
+    if (await viewBtn.isVisible().catch(() => false)) await viewBtn.click()
+    else await drawer.getByRole('button', { name: fresh.title, exact: true }).click()
+  }
   await expect(input).toHaveValue('子会话草稿')
 
   await page.reload()

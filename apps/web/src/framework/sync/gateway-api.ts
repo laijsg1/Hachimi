@@ -58,7 +58,8 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
       const prefix = ['/api/attachments/', '/api/workspace/files/', '/api/reports/'].find((prefix) => path.startsWith(prefix))
       const name = prefix && decodeURIComponent(path.slice(prefix.length))
       if (!prefix || !name || name === '.' || name === '..' || /[/\\]/u.test(name)) throw new Error('附件地址无效')
-      return transport(prefix.slice(5) + encodeURIComponent(name) + (preview ? '?preview=1' : ''), { signal }, (response) => response.blob())
+      return transport(prefix.slice(5) + encodeURIComponent(name) + (preview ? '?preview=1' : ''),
+        { signal, timeoutMs: preview ? 30_000 : undefined }, (response) => response.blob())
     },
     async upload(file: File, signal: AbortSignal) {
       return transport('attachments', { method: 'POST', file, signal },

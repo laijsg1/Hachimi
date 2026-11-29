@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
 import { desktopRuntime } from '../native/desktop-runtime.ts'
 
-export type TaskPaneMode = 'compact' | 'balanced' | 'maximized'
-const modes: readonly TaskPaneMode[] = ['compact', 'balanced', 'maximized']
+export type TaskPaneMode = 'balanced' | 'maximized'
+const modes: readonly TaskPaneMode[] = ['balanced', 'maximized']
 const storageKey = 'hachimi.task-pane'
 
 function preference() {
@@ -12,7 +12,8 @@ function preference() {
     if (saved) {
       const [mode, rawRatio] = saved.split(',')
       const ratio = Number(rawRatio)
-      const match = modes.find((value) => value === mode)
+      const normalized = mode === 'compact' ? 'balanced' : mode
+      const match = modes.find((value) => value === normalized)
       if (match && ratio > 0 && ratio <= 0.7) return { mode: match, ratio }
     }
   } catch { return { mode: 'balanced' as const, ratio: 0.5 } }

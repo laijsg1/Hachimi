@@ -110,27 +110,14 @@ test.describe('R5 message gestures', () => {
     await expect(page.getByRole('button', { name: '发送', exact: true })).toBeEnabled()
   })
 
-  test('focuses a shortcut-created task, then forks once with inherited context, progress and Markdown', async ({ page, gateway }, info) => {
+  test('forks once with inherited context, compact pane progress without duplicate ActiveTasks, and Markdown', async ({ page, gateway }, info) => {
     await openDot(page, gateway)
     const primary = page.getByRole('main')
     const draft = primary.getByRole('textbox', { name: '任务' })
     const pane = page.getByRole('region', { name: '子会话', exact: true })
     const taskDraft = pane.getByRole('textbox', { name: '任务' })
     const suffix = crypto.randomUUID().slice(0, 8)
-    const directText = 'direct task ' + suffix
-    await draft.fill('primary draft ' + suffix)
-    const direct = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/api/task-threads'))
-    await page.keyboard.press('Control+Shift+k')
-    await page.keyboard.type(directText)
-    if (info.project.use.isMobile) await pane.getByRole('button', { name: '发送', exact: true }).click()
-    else await page.keyboard.press('Enter')
-    const directResponse = await direct
-    expect(directResponse.ok()).toBe(true)
-    expect(directResponse.request().postDataJSON()).toMatchObject({ text: directText })
-    await expect(pane.getByRole('list', { name: '消息' }).getByText(directText, { exact: true })).toBeVisible()
-    await pane.getByRole('button', { name: '返回主对话' }).click()
-    await expect(draft).toHaveValue('primary draft ' + suffix)
-    await expect(primary.getByRole('list', { name: '消息' }).getByText(directText, { exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '+ 新任务' })).toHaveCount(0)
 
     await draft.fill('生成链接 ' + suffix)
     if (info.project.use.isMobile) await primary.getByRole('button', { name: '发送', exact: true }).click()
@@ -149,7 +136,7 @@ test.describe('R5 message gestures', () => {
     await expect(pane.getByRole('textbox', { name: '项目目录' })).toBeEditable()
     await expect(taskDraft).toBeFocused()
     await expect(pane.locator('.task-pane-header')).toContainText('资料归档复查')
-    expect(taskThreadListSchema.parse(await (await gateway.request('task-threads')).json()).taskThreads).toHaveLength(1)
+    expect(taskThreadListSchema.parse(await (await gateway.request('task-threads')).json()).taskThreads).toHaveLength(0)
     const created = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/api/task-threads'))
     await page.keyboard.type('follow up ' + suffix)
     if (info.project.use.isMobile) await pane.getByRole('button', { name: '发送', exact: true }).click()
@@ -158,8 +145,9 @@ test.describe('R5 message gestures', () => {
     expect(createdResponse.ok()).toBe(true)
     const { sessionId } = taskThreadSchema.parse((await createdResponse.json()).taskThread)
     await gateway.waitForGate('r5-progress')
-    await expect(pane.getByRole('region', { name: '后台进行中' })).toBeVisible()
+    await expect(pane.getByRole('region', { name: '后台进行中' })).toHaveCount(0)
     await expect(pane.getByText('正在读取工作区文件整理内容。', { exact: true })).toBeVisible()
+    await expect(pane.getByRole('button', { name: '停止', exact: true })).toBeVisible()
     await expect(pane.locator('.task-pane-header')).toContainText('资料归档复查')
     await page.screenshot({ path: info.outputPath('r5-task-progress.png') })
     await gateway.release('r5-progress')
@@ -180,7 +168,7 @@ test.describe('R5 message gestures', () => {
     await expect(pane.getByText('第二项检查')).toBeVisible()
     expect(posts).toEqual([])
     const threads = taskThreadListSchema.parse(await (await gateway.request('task-threads')).json()).taskThreads
-    expect(threads).toHaveLength(2)
+    expect(threads).toHaveLength(1)
     expect(threads.find((thread) => thread.sessionId === sessionId)?.title).toBe('资料归档复查')
   })
 })
@@ -190,8 +178,12 @@ test.describe('R5 Cloud Desktop', () => {
 
   test('keeps Cloud Desktop and the task thread within a narrow Mac window', async ({ page, gateway }, info) => {
     test.skip(Boolean(info.project.use.isMobile), 'Mac 紧凑布局')
+    const created = await gateway.request('task-threads', {
+      method: 'POST', body: { localId: 'compact-cloud', text: '窄窗测试', title: '窄窗子会话' },
+    })
+    expect(created.status).toBe(200)
     await openDot(page, gateway)
-    await page.getByRole('button', { name: '+ 新任务', exact: true }).click()
+    await page.getByRole('button', { name: '打开子会话 窄窗子会话', exact: true }).click()
     await page.getByRole('button', { name: '云电脑', exact: true }).click()
     const cloud = page.getByRole('dialog', { name: '云电脑' })
     const pane = page.getByRole('region', { name: '子会话', exact: true })

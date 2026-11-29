@@ -3,6 +3,8 @@ declare module '@novnc/novnc' {
     constructor(target: HTMLElement, channel: WebSocket, options?: { shared?: boolean })
     viewOnly: boolean
     scaleViewport: boolean
+    qualityLevel: number
+    compressionLevel: number
     sendKey(keysym: number, code?: string): void
     disconnect(): void
   }

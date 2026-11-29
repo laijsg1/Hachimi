@@ -221,7 +221,9 @@ test('真实双模黄金路径 E2E（配对、流式回复与记忆遗忘、真�
     if (activeTarget.repoDir) {
       const worktreeName = `e2e-wt-${runTag}`
       const branchName = `feat/e2e-${runTag}`
-      await page.getByRole('button', { name: '+ 新任务', exact: true }).click()
+      const lastAssistant = primary.locator('article[data-variant="assistant"]').last()
+      await lastAssistant.locator('.thread-bubble').focus()
+      await lastAssistant.getByRole('button', { name: '转入子会话' }).click()
       const pane = page.locator('#task-thread-pane')
       await expect(pane).toBeVisible()
       const dirInput = pane.getByRole('textbox', { name: '项目目录', exact: true })
@@ -236,7 +238,7 @@ test('真实双模黄金路径 E2E（配对、流式回复与记忆遗忘、真�
 
       const paneReplies = pane.locator('li[data-reply-turn]')
       await expect.poll(async () => {
-        const approvalVisible = await pane.getByRole('button', { name: /允许一次|始终允许/u }).isVisible().catch(() => false)
+        const approvalVisible = await pane.getByRole('button', { name: /允许执行|允许一次|本会话同类允许|始终允许/u }).isVisible().catch(() => false)
         if (approvalVisible) throw new Error('执行常规 Git/Node 任务时出现了多余的审批弹窗')
         const count = await paneReplies.count()
         if (count === 0) return ''

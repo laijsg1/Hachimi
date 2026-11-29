@@ -55,6 +55,15 @@ test('云电脑默认折叠和只读，可接管、处理冲突并立即交还',
   await expect.poll(() => gateway.screen.connections.at(-1)?.updates ?? 0).toBeGreaterThan(0)
   const control = gateway.screen.connections.at(-1)!
   expect(control).not.toBe(readonly)
+  const fluidButton = pane.getByRole('button', { name: '流畅', exact: true })
+  const sharpButton = pane.getByRole('button', { name: '清晰', exact: true })
+  await expect(fluidButton).toHaveAttribute('aria-pressed', 'true')
+  await sharpButton.click()
+  await expect(sharpButton).toHaveAttribute('aria-pressed', 'true')
+  await expect(fluidButton).toHaveAttribute('aria-pressed', 'false')
+  expect(gateway.screen.connections.at(-1)).toBe(control)
+  await fluidButton.click()
+  await expect(fluidButton).toHaveAttribute('aria-pressed', 'true')
   await canvas.click()
   await canvas.press('a')
   await expect.poll(() => control.inputs).toEqual(expect.arrayContaining([

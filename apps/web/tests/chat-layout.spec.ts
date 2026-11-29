@@ -120,3 +120,34 @@ test('助手提示卡片按 GitHub Alert 渲染，引用预览自动剥离 Markd
   await expect(page.getByLabel('待发送引用')).not.toContainText('**')
   await expect(page.getByLabel('待发送引用')).not.toContainText('[!TIP]')
 })
+
+test('移动端长文本与表格消息气泡不被隐藏操作按钮挤压成半屏', async ({ page, gateway }, info) => {
+  test.skip(!info.project.use.isMobile, 'Mobile 390×844 layout')
+  await page.route('**/api/primary/bootstrap?*', async (route) => {
+    const response = await route.fetch()
+    const state = primaryBootstrapSchema.parse(await response.json())
+    const now = Date.now() - 60_000
+    const tailMessages = [
+      {
+        id: 'mobile-long-1', localId: null, sessionId: state.session.id, turnId: null, seq: 1,
+        role: 'assistant' as const, attachments: [], createdAtMs: now,
+        text: '这是一段用于验证移动端气泡宽度的长文本回复，确保右侧隐藏的操作按钮不会把正文气泡挤成只有半屏宽度的窄条。',
+      },
+      {
+        id: 'mobile-table-2', localId: null, sessionId: state.session.id, turnId: null, seq: 2,
+        role: 'assistant' as const, attachments: [], createdAtMs: now + 1000,
+        text: '| 项目 | 说明 | 负责人 | 状态 |\n| --- | --- | --- | --- |\n| 气泡布局 | 移动端列宽展开并保持表格横向可滚动 | 前端 | 已完成 |',
+      },
+    ]
+    await route.fulfill({ response, json: { ...state, tailMessages, oldestLoadedSeq: 1, syncedSeq: 2 } })
+  })
+  await openDot(page, gateway)
+  const columnWidth = await page.locator('.dot-column.thread-column').evaluate((element) => element.getBoundingClientRect().width)
+  const bubbles = page.getByRole('list', { name: '消息' }).locator('article[data-variant="assistant"] .thread-bubble')
+  await expect(bubbles).toHaveCount(2)
+  for (const index of [0, 1]) {
+    const box = await bubbles.nth(index).boundingBox()
+    expect(box?.width ?? 0).toBeGreaterThanOrEqual(columnWidth * 0.72)
+  }
+  expect(await page.locator('main').evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
+})

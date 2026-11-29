@@ -56,14 +56,24 @@ function decodeFrame(data: unknown) {
 }
 
 export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpen, onProtocolMismatch }: Options) {
+  const handshakeTimeoutMs = 15_000
+  const pingIntervalMs = 20_000
+  const pongDeadlineMs = 15_000
+  const wakeProbeDeadlineMs = 8_000
   let socket: WebSocket | undefined
   let reconnect: ReturnType<typeof setTimeout> | undefined
   let handshake: ReturnType<typeof setTimeout> | undefined
   let watchdog: ReturnType<typeof setInterval> | undefined
+  let wakeProbe: ReturnType<typeof setTimeout> | undefined
   let pendingPing: { sentAtMs: number; deadline: number } | undefined
   let connecting = false
   let refused = false
   let attempt = 0
+
+  function clearWakeProbe() {
+    clearTimeout(wakeProbe)
+    wakeProbe = undefined
+  }
 
   function send(frame: ClientFrame) {
     if (socket?.readyState === WebSocket.OPEN) {
@@ -74,6 +84,7 @@ export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpe
   function retire() {
     clearTimeout(handshake)
     clearInterval(watchdog)
+    clearWakeProbe()
     pendingPing = undefined
     const previous = socket
     socket = undefined
@@ -100,31 +111,54 @@ export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpe
     }, delay)
   }
 
-  function ping() {
+  function ping(deadlineMs = pongDeadlineMs) {
     if (pendingPing) {
       if (performance.now() >= pendingPing.deadline) retry()
       return
     }
     const sentAtMs = Date.now()
-    pendingPing = { sentAtMs, deadline: performance.now() + 10000 }
+    pendingPing = { sentAtMs, deadline: performance.now() + deadlineMs }
     send({ type: 'ping', sentAtMs })
+  }
+
+  function probeOnWake() {
+    if (socket?.readyState === WebSocket.OPEN) {
+      send({ type: 'app.state', state: appState() })
+      if (appState() === 'active') {
+        // Clear stale pre-sleep pendingPing so a healthy socket gets a fresh 8s probe instead of immediate teardown
+        pendingPing = undefined
+        clearWakeProbe()
+        const sentAtMs = Date.now()
+        pendingPing = { sentAtMs, deadline: performance.now() + wakeProbeDeadlineMs }
+        send({ type: 'ping', sentAtMs })
+        const probed = socket
+        wakeProbe = setTimeout(() => {
+          wakeProbe = undefined
+          if (socket === probed && pendingPing?.sentAtMs === sentAtMs) retry()
+        }, wakeProbeDeadlineMs)
+      }
+    } else if (appState() === 'active' && !socket && !refused && !connecting) {
+      clearTimeout(reconnect)
+      reconnect = undefined
+      void connect()
+    }
   }
 
   async function connect() {
     if (signal.aborted || connecting || socket || refused) return
     connecting = true
     try {
-      const { ticket: value, expiresAtMs } = await ticket()
+      const { ticket: value } = await ticket()
       if (signal.aborted) return
       const connection = new WebSocket(socketUrl(origin, value))
       socket = connection
-      handshake = setTimeout(retry, Math.max(0, Math.min(5000, expiresAtMs - Date.now())))
+      handshake = setTimeout(retry, handshakeTimeoutMs)
       connection.onopen = () => {
         if (socket !== connection) return
         clearTimeout(handshake)
         send({ type: 'app.state', state: appState() })
         ping()
-        watchdog = setInterval(ping, 10000)
+        watchdog = setInterval(ping, pingIntervalMs)
         onStatus('connected')
         onOpen()
       }
@@ -135,6 +169,7 @@ export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpe
         if (frame.type === 'ping') send({ type: 'pong', sentAtMs: frame.sentAtMs })
         else if (frame.type === 'pong' && frame.sentAtMs === pendingPing?.sentAtMs) {
           pendingPing = undefined
+          clearWakeProbe()
           attempt = 0
         } else if (frame.type !== 'pong') onFrame(frame)
       }
@@ -156,20 +191,18 @@ export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpe
     }
   }
 
-  function wake() {
-    if (socket?.readyState === WebSocket.OPEN) {
-      send({ type: 'app.state', state: appState() })
-      if (appState() === 'active') ping()
-    } else if (appState() === 'active' && !socket && !refused) {
-      clearTimeout(reconnect)
-      reconnect = undefined
-      void connect()
-    }
-  }
-
   subscribeNativeConnection((reconnectNow) => {
+    if (!reconnectNow) {
+      send({ type: 'app.state', state: appState() })
+      return
+    }
+    if (signal.aborted || refused) return
+    if (socket?.readyState === WebSocket.OPEN) {
+      probeOnWake()
+      return
+    }
     send({ type: 'app.state', state: appState() })
-    if (!reconnectNow || signal.aborted || refused || connecting) return
+    if (connecting) return
     retire()
     clearTimeout(reconnect)
     reconnect = undefined
@@ -177,8 +210,8 @@ export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpe
     void connect()
   }, signal)
 
-  document.addEventListener('visibilitychange', wake, { signal })
-  window.addEventListener('online', wake, { signal })
+  document.addEventListener('visibilitychange', probeOnWake, { signal })
+  window.addEventListener('online', probeOnWake, { signal })
   signal.addEventListener('abort', () => {
     clearTimeout(reconnect)
     retire()

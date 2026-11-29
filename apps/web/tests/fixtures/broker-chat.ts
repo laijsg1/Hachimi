@@ -14,12 +14,12 @@ export async function sendChat(page: Page, text: string) {
   await page.getByRole('button', { name: '发送', exact: true }).click()
 }
 
-export async function resolveBrokerApproval(page: Page, name: '允许一次' | '拒绝') {
+export async function resolveBrokerApproval(page: Page, name: '允许执行' | '拒绝') {
   const [response] = await Promise.all([
     page.waitForResponse((candidate) => candidate.request().method() === 'POST'
       && /^\/api\/permissions\/[^/]+\/resolve$/u.test(new URL(candidate.url()).pathname)),
     page.getByRole('group', { name: '操作确认' }).getByRole('button', { name, exact: true }).click(),
   ])
   expect(response.status()).toBe(200)
-  expect(response.request().postDataJSON()).toEqual({ outcome: 'selected', optionId: name === '允许一次' ? 'allow_once' : 'reject_once' })
+  expect(response.request().postDataJSON()).toEqual({ outcome: 'selected', optionId: name === '允许执行' ? 'allow_once' : 'reject_once' })
 }

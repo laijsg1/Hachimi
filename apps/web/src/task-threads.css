@@ -245,6 +245,11 @@
   background: var(--accent);
 }
 
+.thread-anchor-button[data-status="awaiting_permission"] {
+  border-color: color-mix(in srgb, #e78b26 55%, var(--border));
+  background: color-mix(in srgb, #e78b26 8%, var(--card));
+}
+
 .thread-anchor-heading {
   display: flex;
   justify-content: space-between;
@@ -257,15 +262,30 @@
 }
 
 .thread-anchor-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--muted-foreground);
   font-size: 12px;
   font-weight: 600;
 }
 
+.thread-anchor-status[data-status="awaiting_permission"] {
+  color: #c56a0f;
+}
+
+:root[data-theme="dark"] .thread-anchor-status[data-status="awaiting_permission"] {
+  color: #f5a648;
+}
+
 .thread-anchor-preview {
+  display: -webkit-box;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .task-thread-group {

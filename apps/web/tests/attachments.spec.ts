@@ -40,13 +40,10 @@ test('上传图片与文本，预览和移除，纯附件发送后鉴权下载',
   await page.screenshot({ path: info.outputPath('attachment-drafts.png') })
   const admission = page.waitForResponse((response) => response.request().method() === 'POST'
     && new URL(response.url()).pathname === '/api/primary/messages')
-  const preview = page.waitForResponse((response) => response.request().method() === 'GET'
-    && new URL(response.url()).pathname.startsWith('/api/attachments/'))
   await send.click()
   const accepted = await admission
   expect(accepted.ok()).toBe(true)
   expect(accepted.request().postDataJSON()).toEqual({ localId: expect.any(String), attachmentIds: [expect.any(String), expect.any(String)] })
-  expect((await preview).request().headers().authorization).toMatch(/^Bearer /u)
   await expect(drafts).toHaveCount(0)
   const thread = page.getByRole('list', { name: '消息' })
   const thumbnail = thread.getByRole('img', { name: 'pixel.png' })
@@ -61,8 +58,13 @@ test('上传图片与文本，预览和移除，纯附件发送后鉴权下载',
     expect(download.suggestedFilename()).toBe(name)
     expect(await readFile(await download.path())).toEqual(bytes)
   }
+  const preview = page.waitForResponse((response) => response.request().method() === 'GET'
+    && new URL(response.url()).pathname.startsWith('/api/attachments/')
+    && new URL(response.url()).searchParams.get('preview') === '1')
   await page.reload()
   await waitForConnected(page)
+  expect((await preview).request().headers().authorization).toMatch(/^Bearer /u)
+  await expect(thread.getByRole('img', { name: 'pixel.png' })).toHaveAttribute('src', /^blob:/u)
   await expect(thread.getByRole('button', { name: '下载 说明.txt' })).toBeVisible()
 })
 

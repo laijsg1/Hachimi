@@ -2,15 +2,20 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DotComposerInput, shouldIgnorePastedFiles } from '../src/framework/components/DotComposerInput.tsx'
+import { prepareAttachment } from '../src/framework/components/attachment-files.ts'
+import { vncQualityLevels } from '../src/framework/components/VncCanvas.tsx'
 import { matchesNewTaskShortcut } from '../src/framework/components/use-task-pane.ts'
 import { isDesktopRuntime, saveDownloadFile } from '../src/framework/native/desktop-runtime.ts'
 import type { DesktopRuntime, LocalGatewayInfo, RemoteProfileSecret } from '../src/framework/native/desktop-runtime.ts'
+import { wakeNativeConnection } from '../src/framework/native/app-lifecycle.ts'
 import { createConversationStore } from '../src/framework/sync/conversation-store.ts'
+import { clearPreviewCache, getCachedPreview, normalizePreviewBlob, setCachedPreview } from '../src/framework/sync/use-attachments.ts'
 import { deliverDownload } from '../src/framework/sync/use-download.ts'
 import { isProtocolMismatchClose, protocolMismatchMessage, startWsClient } from '../src/framework/sync/ws-client.ts'
 import { ToolGrants } from '../src/product/AppConnectorControls.tsx'
 import { RuntimeModeSection } from '../src/product/ConnectionSettings.tsx'
 import { DotWelcome } from '../src/product/DotThread.tsx'
+import { PermissionCard } from '../src/product/PermissionCard.tsx'
 import { PairedRemoteCard } from '../src/product/RemotePairing.tsx'
 import { SessionConversation } from '../src/product/SessionConversation.tsx'
 import { TaskDirectory, canPickLocalDirectory } from '../src/product/TaskThreadSetup.tsx'
@@ -73,6 +78,20 @@ describe('Hydrogen Track C polish', () => {
     }))
     expect(connectedHtml).not.toContain('data-disabled="true"')
     expect(connectedHtml).toContain('placeholder="给 Hachimi 发消息"')
+
+    const submittingHtml = renderToStaticMarkup(createElement(DotComposerInput, {
+      value: '发送中的草稿',
+      onChange: () => undefined,
+      onSend: () => undefined,
+      allowEmpty: false,
+      uploading: false,
+      disabled: true,
+      disconnected: false,
+    }))
+    expect(submittingHtml).not.toContain('data-disabled="true"')
+    expect(submittingHtml).toContain('readOnly=""')
+    expect(submittingHtml).toContain('aria-busy="true"')
+    expect(submittingHtml).not.toMatch(/<textarea[^>]*disabled=/u)
   })
 
   it('hides local folder picker in remote mode and restricts Cmd+N to desktop', () => {
@@ -362,5 +381,171 @@ describe('Hydrogen Track C polish', () => {
     expect(link.download).toBe('fallback.txt')
     expect(click).toHaveBeenCalledOnce()
     expect(remove).toHaveBeenCalledOnce()
+  })
+
+  it('compresses >300KB or >1600px images, preserves GIF, normalizes MIME, and enforces 24-entry LRU preview cache', async () => {
+    clearPreviewCache()
+    vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:mock'), revokeObjectURL: vi.fn() })
+    vi.stubGlobal('Image', class {
+      src = ''
+      naturalWidth = 2400
+      naturalHeight = 1200
+      decode = vi.fn(async () => undefined)
+    })
+    const widths: number[] = []
+    const qualities: (number | undefined)[] = []
+    vi.stubGlobal('document', {
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({ fillStyle: '', fillRect: vi.fn(), drawImage: vi.fn() }),
+        toBlob(cb: (blob: Blob | null) => void, _type?: string, quality?: number) {
+          widths.push((this as { width: number }).width)
+          qualities.push(quality)
+          cb(new Blob([new Uint8Array(64_000)], { type: 'image/jpeg' }))
+        },
+      }),
+    })
+    const mediumPhoto = new File([new Uint8Array(350 * 1024)], 'photo.png', { type: 'image/png' })
+    const compressed = await prepareAttachment(mediumPhoto, new AbortController().signal)
+    expect(compressed.name).toBe('photo.jpg')
+    expect(compressed.type).toBe('image/jpeg')
+    expect(widths[0]).toBe(1600)
+    expect(qualities[0]).toBe(0.8)
+
+    const gif = new File([new Uint8Array(400 * 1024)], 'anim.gif', { type: 'image/gif' })
+    const keptGif = await prepareAttachment(gif, new AbortController().signal)
+    expect(keptGif.name).toBe('anim.gif')
+    expect(keptGif.type).toBe('image/gif')
+
+    const emptyMime = normalizePreviewBlob(new Blob([new Uint8Array(8)], { type: '' }), 'image/png; charset=utf-8')
+    expect(emptyMime.type).toBe('image/png')
+
+    for (let i = 0; i < 26; i++) {
+      setCachedPreview(1, { id: `att-${i}`, url: `/api/attachments/att-${i}`, mediaType: 'image/png' }, new Blob([new Uint8Array(4)], { type: 'image/png' }))
+    }
+    expect(getCachedPreview(1, { id: 'att-0', url: '/api/attachments/att-0' })).toBeUndefined()
+    expect(getCachedPreview(1, { id: 'att-1', url: '/api/attachments/att-1' })).toBeUndefined()
+    expect(getCachedPreview(1, { id: 'att-25', url: '/api/attachments/att-25' })).toBeDefined()
+    clearPreviewCache()
+  })
+
+  it('renders streamlined PermissionCard with prettified JSON and single reject or cancel fallback', () => {
+    const withReject = renderToStaticMarkup(createElement(PermissionCard, {
+      title: '部署检查',
+      connected: true,
+      onResolve: async () => undefined,
+      permission: {
+        id: 'perm-1',
+        turnId: 'turn-1',
+        sessionId: 'sess-1',
+        toolCallId: 'call-1',
+        status: 'pending',
+        createdAtMs: 1000,
+        expiresAtMs: 61_000,
+        runEpoch: 'epoch-1',
+        action: '删除自定义 MCP 服务器',
+        targetSummary: '{"id":"123e4567-e89b-12d3-a456-426614174000","endpoint":"https://mcp.example"}',
+        options: [
+          { optionId: 'allow_once', kind: 'allow_once' },
+          { optionId: 'allow_always', kind: 'allow_always' },
+          { optionId: 'reject_once', kind: 'reject_once' },
+        ],
+      },
+    }))
+    expect(withReject).toContain('需要你的确认')
+    expect(withReject).toContain('部署检查')
+    expect(withReject).toContain('id：123e4567-e89b-12d3-a456-426614174000')
+    expect(withReject).toContain('允许执行')
+    expect(withReject).toContain('本会话同类允许')
+    expect(withReject).toContain('>拒绝<')
+    expect(withReject).not.toContain('>取消<')
+
+    const withoutReject = renderToStaticMarkup(createElement(PermissionCard, {
+      title: '读取授权',
+      connected: true,
+      onResolve: async () => undefined,
+      permission: {
+        id: 'perm-2',
+        turnId: 'turn-2',
+        sessionId: 'sess-1',
+        toolCallId: 'call-2',
+        status: 'pending',
+        createdAtMs: 1000,
+        expiresAtMs: 61_000,
+        runEpoch: 'epoch-1',
+        action: '确认操作',
+        targetSummary: null,
+        options: [{ optionId: 'allow_once', kind: 'allow_once' }],
+      },
+    }))
+    expect(withoutReject).not.toContain('>拒绝<')
+    expect(withoutReject).toContain('>取消<')
+  })
+
+  it('uses fixed 15s WS handshake, probes healthy OPEN socket on wake without killing it, and maps VNC quality levels', async () => {
+    vi.useFakeTimers()
+    expect(vncQualityLevels('fluid', true)).toEqual({ qualityLevel: 4, compressionLevel: 6 })
+    expect(vncQualityLevels('fluid', false)).toEqual({ qualityLevel: 5, compressionLevel: 5 })
+    expect(vncQualityLevels('sharp', true)).toEqual({ qualityLevel: 7, compressionLevel: 3 })
+
+    class FakeSocket {
+      static OPEN = 1
+      readyState = 1
+      onopen: (() => void) | null = null
+      onmessage: ((event: MessageEvent<unknown>) => void) | null = null
+      onerror: (() => void) | null = null
+      onclose: ((event: CloseEvent) => void) | null = null
+      send = vi.fn()
+      close = vi.fn()
+    }
+    const sockets: FakeSocket[] = []
+    vi.stubGlobal('WebSocket', class extends FakeSocket {
+      constructor() {
+        super()
+        sockets.push(this)
+      }
+    })
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible', hasFocus: () => true }))
+    vi.stubGlobal('window', new EventTarget())
+
+    const onStatus = vi.fn()
+    const controller = new AbortController()
+    startWsClient({
+      origin: 'https://gateway.example',
+      // Simulate severe negative client clock skew
+      ticket: async () => ({ ticket: 't-skew', expiresAtMs: Date.now() - 60_000 }),
+      signal: controller.signal,
+      onStatus,
+      onFrame: () => undefined,
+      onOpen: () => undefined,
+    })
+
+    await vi.waitFor(() => expect(sockets).toHaveLength(1))
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(sockets[0]!.close).not.toHaveBeenCalled()
+
+    sockets[0]!.onopen?.()
+    expect(onStatus).toHaveBeenCalledWith('connected')
+    const initialSends = sockets[0]!.send.mock.calls.length
+
+    // Advance beyond stale ping deadline while sleeping, then wake healthy socket
+    await vi.advanceTimersByTimeAsync(16_000)
+    wakeNativeConnection()
+    expect(sockets[0]!.close).not.toHaveBeenCalled()
+    expect(sockets[0]!.send.mock.calls.length).toBeGreaterThan(initialSends)
+    const lastSent = JSON.parse(sockets[0]!.send.mock.calls.at(-1)![0] as string) as { type: string; sentAtMs?: number }
+    expect(lastSent.type).toBe('ping')
+
+    // Respond with pong within 8s -> socket stays alive indefinitely
+    sockets[0]!.onmessage?.({ data: JSON.stringify({ version: 2, kind: 'ephemeral', type: 'pong', sentAtMs: lastSent.sentAtMs }) } as MessageEvent)
+    await vi.advanceTimersByTimeAsync(9_000)
+    expect(sockets[0]!.close).not.toHaveBeenCalled()
+
+    // Now wake again without pong -> 8s wake probe triggers retry
+    wakeNativeConnection()
+    await vi.advanceTimersByTimeAsync(8_100)
+    expect(sockets[0]!.close).toHaveBeenCalledOnce()
+    controller.abort()
   })
 })

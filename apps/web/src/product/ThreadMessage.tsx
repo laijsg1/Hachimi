@@ -17,15 +17,23 @@ function AttachmentTile({ attachment, version, onDownload }: {
   onDownload: (attachment: Attachment) => Promise<void>
 }) {
   const [zoom, setZoom] = useState(false)
-  const { host, url } = useAttachmentPreview(version, attachment, zoom)
+  const { host, url, loading } = useAttachmentPreview(version, attachment, zoom)
   return (
     <div ref={host} className="thread-file">
-      {url && <button type="button" className="thread-thumbnail-trigger" aria-label={'放大 ' + attachment.name}
-        onClick={() => setZoom(true)}><img src={url} alt={attachment.name} className="thread-thumbnail" /></button>}
+      {url ? (
+        <button type="button" className="thread-thumbnail-trigger" aria-label={'放大 ' + attachment.name}
+          onClick={() => setZoom(true)}><img src={url} alt={attachment.name} className="thread-thumbnail" /></button>
+      ) : loading && (
+        <div role="status" aria-label={'正在加载 ' + attachment.name} className="thread-thumbnail-placeholder">
+          正在加载图片…
+        </div>
+      )}
       {zoom && url && <AttachmentLightbox url={url} name={attachment.name} onClose={() => setZoom(false)} />}
-      <Button type="button" variant="ghost" className="max-w-full justify-start" onClick={() => void onDownload(attachment)}
+      <Button type="button" variant="ghost" size={url ? 'sm' : 'default'}
+        className={url ? 'h-7 max-w-full justify-start gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground' : 'max-w-full justify-start'}
+        onClick={() => void onDownload(attachment)}
         aria-label={'下载 ' + attachment.name}>
-        <Download aria-hidden="true" /><span className="truncate">{attachment.name}</span>
+        <Download aria-hidden="true" className={url ? 'size-3.5 shrink-0' : undefined} /><span className="truncate">{attachment.name}</span>
       </Button>
     </div>
   )

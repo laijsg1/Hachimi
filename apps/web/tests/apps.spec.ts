@@ -139,7 +139,7 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
 
   for (const [task, action, result] of [
     ['拒绝写入远程记录', '拒绝', 'HTTP 403'],
-    ['批准写入远程记录', '允许一次', projectedWrite],
+    ['批准写入远程记录', '允许执行', projectedWrite],
   ] as const) {
     await sendChat(page, task)
     await expect(approval.getByText('write_record', { exact: true })).toBeVisible()
@@ -201,7 +201,7 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
   await expect(approval).toContainText('GITHUB_CREATE_AN_ISSUE')
   await expect(approval).toContainText('字段 repository')
   expect(composioCalls()).toHaveLength(1)
-  await resolveBrokerApproval(page, '允许一次')
+  await resolveBrokerApproval(page, '允许执行')
   await expect(approval).toHaveCount(0)
   await expect(assistant.last()).toHaveText(projectedWrite)
   expect(composioCalls().map(({ path }) => path)).toEqual([
@@ -284,7 +284,7 @@ test.describe('Composio 托管模式', () => {
     await expect(approval).toContainText(managedWrite)
     await page.screenshot({ path: info.outputPath('managed-write-approval.png') })
     expect(broker.executions).toHaveLength(1)
-    await resolveBrokerApproval(page, '允许一次')
+    await resolveBrokerApproval(page, '允许执行')
     await expect(matchingReplies).toHaveCount(repliesBeforeWrite + 1)
     await expect(assistant.last()).toHaveText(managedWriteResult)
     expect(broker.executions).toMatchObject([{ slug: managedRead }, { slug: managedWrite }])
