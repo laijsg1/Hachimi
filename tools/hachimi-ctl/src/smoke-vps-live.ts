@@ -72,6 +72,15 @@ async function reservePort() {
   return address.port
 }
 
+function rfbPointerEvent(x: number, y: number, mask: number) {
+  const buf = Buffer.alloc(6)
+  buf[0] = 5
+  buf[1] = mask
+  buf.writeUInt16BE(x, 2)
+  buf.writeUInt16BE(y, 4)
+  return buf
+}
+
 function rfbKeyEvent(keysym: number, down: boolean) {
   const buf = Buffer.alloc(8)
   buf[0] = 4
@@ -122,12 +131,18 @@ async function sendVncText(gatewayUrl: string, token: string, text: string) {
     const width = serverInit.readUInt16BE(0)
     const height = serverInit.readUInt16BE(2)
     assertCondition(width >= 640 && height >= 480, 'unexpected_vnc_geometry_' + width + 'x' + height)
+    const cx = Math.floor(width / 2)
+    const cy = Math.floor(height / 2)
+    ws.send(rfbPointerEvent(cx, cy, 0))
+    ws.send(rfbPointerEvent(cx, cy, 1))
+    ws.send(rfbPointerEvent(cx, cy, 0))
+    await new Promise((r) => setTimeout(r, 150))
     for (const ch of text) {
       const code = ch.charCodeAt(0)
       ws.send(rfbKeyEvent(code, true))
       ws.send(rfbKeyEvent(code, false))
     }
-    await new Promise((r) => setTimeout(r, 250))
+    await new Promise((r) => setTimeout(r, 300))
     return { width, height }
   } finally {
     ws.close()
@@ -144,10 +159,10 @@ async function runDesktopProbeSubcommand(action: 'prepare' | 'read') {
   const session = await bridge.openSession(controller.signal)
   try {
     if (action === 'prepare') {
-      const html = '<!doctype html><html><body><input id="vnc-probe" style="width:400px;height:60px;font-size:24px" autofocus></body></html>'
+      const html = '<!doctype html><html><body style="margin:0"><textarea id="vnc-probe" style="position:fixed;inset:0;width:100vw;height:100vh;font-size:24px" autofocus></textarea></body></html>'
       await session.callTool('browser_navigate', { url: 'data:text/html,' + encodeURIComponent(html) }, controller.signal)
       await session.callTool('browser_evaluate', {
-        function: '() => { const el = document.getElementById("vnc-probe"); el?.focus(); return el ? "focused" : "missing"; }',
+        function: '() => { const el = document.getElementById("vnc-probe"); if (el) { el.value = ""; el.focus(); } return el ? "focused" : "missing"; }',
       }, controller.signal)
       console.log(JSON.stringify({ ok: true }))
     } else {
@@ -351,12 +366,29 @@ async function main() {
   const token = process.env.HACHIMI_VPS_TOKEN ?? await readEnvValue('/etc/hachimi/gateway/gateway.env', 'HACHIMI_AUTH_TOKEN')
   assertCondition(token, 'missing_gateway_bearer_token')
 
-  const healthRes = await fetch(gatewayUrl + '/health')
-  assertCondition(healthRes.ok, 'health_failed_' + healthRes.status)
+  const healthDeadline = Date.now() + 15_000
+  let healthOk = false
+  while (Date.now() < healthDeadline) {
+    try {
+      const healthRes = await fetch(gatewayUrl + '/health', { signal: AbortSignal.timeout(2000) })
+      if (healthRes.ok) {
+        healthOk = true
+        break
+      }
+    } catch {
+      // Gateway may still be completing SQLite migration/startup right after systemd restart.
+    }
+    await new Promise((r) => setTimeout(r, 250))
+  }
+  assertCondition(healthOk, 'health_timeout_' + gatewayUrl)
   const capRes = await fetch(gatewayUrl + '/api/v2/capabilities', { headers: { authorization: 'Bearer ' + token } })
   assertCondition(capRes.ok, 'capabilities_failed_' + capRes.status)
   const capabilities = v2CapabilitiesSchema.parse(await capRes.json())
   assertCondition(capabilities.protocolVersions.includes(2), 'unexpected_protocol_version')
+  const routerDisabled = await readEnvValue('/etc/hachimi/gateway/gateway.env', 'HACHIMI_ROUTER_MODEL_COORDINATION') === 'false'
+  if (!routerDisabled) {
+    assertCondition(capabilities.routerModelCoordinationEnabled, 'router_coordination_unavailable')
+  }
 
   const requiredUnits = ['hachimi-gw.service', 'hachimi-agent.socket', 'hachimi-router.socket']
   if (capabilities.desktopEnabled) requiredUnits.push('hachimi-desktop.service')
