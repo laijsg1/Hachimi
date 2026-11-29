@@ -1,10 +1,14 @@
-import { appOauthResultSchema, appOauthStartSchema, composioAccountSchema, composioAppsSchema, composioCatalogSchema } from '@hachimi/protocol'
+import { appOauthResultSchema, appOauthStartSchema, composioAccountSchema, composioAppsSchema, composioCatalogSchema, mcpAppsSchema, mcpAppSchema } from '@hachimi/protocol'
 import type { AppGrants, ComposioAccountCreate } from '@hachimi/protocol'
 
 export function appsApi(request: (path: string, options?: { method?: string; body?: object; timeoutMs?: number }) => Promise<unknown>) {
   const send = (path: string, method?: string, body?: object) => request('apps/' + path, { method, body, timeoutMs: 90_000 })
   const account = (id: string) => 'composio/accounts/' + encodeURIComponent(id)
+  const server = (id: string) => 'mcp/' + encodeURIComponent(id)
   return {
+    mcp: async () => mcpAppsSchema.parse(await send('mcp')),
+    serverEnabled: async (id: string, enabled: boolean) => mcpAppSchema.parse(await send(server(id), 'PATCH', { enabled })),
+    serverGrants: async (id: string, body: AppGrants) => mcpAppSchema.parse(await send(server(id) + '/tools', 'PATCH', body)),
     composio: async () => composioAppsSchema.parse(await send('composio')),
     toolkits: async (q: string) => composioCatalogSchema.parse(await send('composio/toolkits?' + new URLSearchParams({ q }))),
     setKey: (key: string) => send('composio/key', 'POST', { key }),

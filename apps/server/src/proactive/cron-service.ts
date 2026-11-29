@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { CreateReminder, UpdateReminder } from '@hachimi/protocol'
 import {
-  deleteCronJob, dueCronJobs, findCronJob, listCronJobs, nextCronAt, recordCronRun, saveCronJob, setCronNextRun,
+  deleteCronJob, dueCronJobs, findCronJob, listCronJobs, nextCronAt, recordCronRun, recordManualCronRun, saveCronJob, setCronNextRun,
 } from '../db/cron.ts'
 import type { openDatabase } from '../db/database.ts'
 import { getSession } from '../db/sessions.ts'
@@ -85,6 +85,12 @@ export function createCronService(db: ReturnType<typeof openDatabase>,
       const keepNext = (input.expression === undefined || input.expression === current.expression)
         && (input.timeZone === undefined || input.timeZone === current.timeZone)
       return save({ ...current, ...input, updatedAtMs: now }, now, keepNext ? current.nextRunAtMs : undefined)
+    },
+    runNow(id: string, key: string) {
+      if (!running) return null
+      const result = recordManualCronRun(db, id, key, clock())
+      if (result && 'message' in result && result.message) publish({ runId: result.runId, message: result.message })
+      return result?.runId
     },
     delete(id: string) {
       const removed = deleteCronJob(db, id, clock())

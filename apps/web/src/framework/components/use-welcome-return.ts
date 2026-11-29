@@ -82,9 +82,14 @@ export function useWelcomeReturn(input: WelcomeReturnSnapshot & { canAutoReturn:
   const latestRef = useRef(input)
   latestRef.current = input
 
+  const dismiss = useCallback(() => {
+    setState((current) => current.activeSeq === null ? current : { ...current, activeSeq: null })
+  }, [])
+
   const setNearBottom = useCallback((value: boolean) => {
     nearBottomRef.current = value
-  }, [])
+    if (!value) dismiss()
+  }, [dismiss])
 
   useEffect(() => {
     const life = new AbortController()
@@ -123,5 +128,5 @@ export function useWelcomeReturn(input: WelcomeReturnSnapshot & { canAutoReturn:
     return () => life.abort()
   }, [])
 
-  return { active: next.activeSeq !== null, setNearBottom }
+  return { active: next.activeSeq !== null, setNearBottom, dismiss }
 }

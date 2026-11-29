@@ -1,3 +1,4 @@
+mod directory_picker;
 mod agy_install;
 mod command_output;
 mod keychain;
@@ -27,6 +28,7 @@ pub fn run() {
             local_gateway::stop_local_gateway,
             local_gateway::get_local_gateway_status,
             network::open_external_url,
+            directory_picker::pick_directory,
             agy_install::install_agy,
             tailscale::setup_tailscale,
             vps_setup::provision_vps,

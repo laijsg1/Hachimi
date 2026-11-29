@@ -99,10 +99,23 @@ pub fn valid_https_url(url: &str) -> bool {
         && authority.is_some_and(valid_authority)
 }
 
+fn valid_external_url(url: &str) -> bool {
+    if valid_https_url(url) {
+        return true;
+    }
+    if let Some(rest) = url.strip_prefix("http://") {
+        return valid_https_url(&format!("https://{rest}"));
+    }
+    url.strip_prefix("mailto:").is_some_and(|address| {
+        !address.split('?').next().unwrap_or_default().is_empty()
+            && !address.chars().any(|ch| ch.is_whitespace() || ch.is_control() || ch == '\\')
+    })
+}
+
 #[tauri::command]
 pub async fn open_external_url(url: String) -> Result<(), String> {
-    if !valid_https_url(&url) {
-        return Err("只能打开有效的 HTTPS 链接".into());
+    if !valid_external_url(&url) {
+        return Err("外部链接无效".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         match Command::new("/usr/bin/open").arg(url).status() {
@@ -142,7 +155,7 @@ pub fn nvm_nodes(home: &Path) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_lan_ipv4, valid_https_url};
+    use super::{parse_lan_ipv4, valid_external_url, valid_https_url};
     use std::net::Ipv4Addr;
 
     #[test]
@@ -153,6 +166,15 @@ mod tests {
             assert_eq!(parse_lan_ipv4(invalid.as_bytes()), None, "{invalid}");
         }
         assert_eq!(parse_lan_ipv4(&[255]), None);
+    }
+
+    #[test]
+    fn external_handler_accepts_web_and_mail_links_only() {
+        assert!(valid_external_url("http://example.com/path"));
+        assert!(valid_external_url("mailto:person@example.com?subject=Hello"));
+        assert!(!valid_external_url("mailto:?subject=Hello"));
+        assert!(!valid_external_url("file:///tmp/document"));
+        assert!(!valid_external_url("http://user@example.com"));
     }
 
     #[test]

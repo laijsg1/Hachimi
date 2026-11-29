@@ -61,7 +61,8 @@ export function useNewTaskShortcut(enabled: boolean, open: () => void) {
     if (!enabled) return
     function handle(event: globalThis.KeyboardEvent) {
       if (!event.metaKey || event.altKey || event.ctrlKey || event.shiftKey || event.key.toLowerCase() !== 'n'
-        || event.isComposing || document.querySelector('dialog:modal')) return
+        || event.isComposing || document.querySelector('dialog:modal')
+        || (event.target instanceof Element && event.target.closest('[data-vnc-takeover]'))) return
       event.preventDefault()
       open()
     }

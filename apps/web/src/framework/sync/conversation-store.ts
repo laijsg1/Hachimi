@@ -1,4 +1,5 @@
-import { desktopRuntime, openExternalUrl } from '../native/desktop-runtime.ts'
+import { openExternalUrl } from '../native/external-url.ts'
+import { desktopRuntime } from '../native/desktop-runtime.ts'
 import type { LocalGatewayInfo, RemoteProfileSecret } from '../native/desktop-runtime.ts'
 import { credentialStore, gatewayOrigin, loadPreferences, remoteProfileStorage, savePreferences } from '../storage.ts'
 import type { Connection, RuntimeMode, ScopedConnection, Theme } from '../storage.ts'
@@ -16,6 +17,7 @@ export function createConversationStore(desktop = desktopRuntime()) {
   let profile: RemoteProfileSecret | null | undefined
   let gateway: LocalGatewayInfo | null = null
   let localGatewayError: string | null = null
+  let agyInstall = { pending: false, progress: '', error: null as string | null }
   let localTimer: ReturnType<typeof setTimeout> | undefined
   let revokedProfile: string | undefined
   let connection = noConnection
@@ -42,7 +44,7 @@ export function createConversationStore(desktop = desktopRuntime()) {
     return {
       preferences: { serverUrl, bearerToken, theme: saved.theme }, connection,
       manualConnection: { serverUrl: saved.serverUrl, bearerToken: saved.bearerToken },
-      isDesktop: desktop.isDesktop, runtimeMode: saved.runtimeMode, remoteProfile, localGateway,
+      isDesktop: desktop.isDesktop, runtimeMode: saved.runtimeMode, remoteProfile, localGateway, agyInstall,
       authRevoked, connectionGeneration, gatewayVersion,
       ...(runtime?.snapshot() ?? emptyConversation),
       ...navigation.snapshot(),
@@ -246,11 +248,18 @@ export function createConversationStore(desktop = desktopRuntime()) {
       publish()
       return pending
     },
-    installAgy(onProgress: (message: string) => void) {
+    installAgy() {
+      if (agyInstall.pending) return
+      agyInstall = { pending: true, progress: '正在准备安装 agy', error: null }
+      publish()
       return serialize(async (signal) => {
         if (!desktop.installAgy || saved.runtimeMode !== 'local') return '请先启动 Mac 本机网关'
         try {
-          const info = await desktop.installAgy(onProgress)
+          const info = await desktop.installAgy((progress) => {
+            if (signal.aborted) return
+            agyInstall = { ...agyInstall, progress }
+            publish()
+          })
           if (signal.aborted) return null
           gateway = info
           localGatewayError = null
@@ -268,6 +277,10 @@ export function createConversationStore(desktop = desktopRuntime()) {
           }
           return signal.aborted ? null : typeof failure === 'string' ? failure : '无法安装 agy'
         }
+      }).then((error) => {
+        agyInstall = { ...agyInstall, pending: false, error }
+        publish()
+        return error
       })
     },
     async setupTailscale() {
@@ -328,6 +341,11 @@ export function createConversationStore(desktop = desktopRuntime()) {
     taskPage: (version: number, offset: number, signal: AbortSignal, sessionId?: string) => connectionFor(version).api.tasks(offset, signal, sessionId),
     upload: (version: number, file: File, signal: AbortSignal) => connectionFor(version).api.upload(file, signal),
     attachment: (version: number, path: string, signal?: AbortSignal, preview = false) => connectionFor(version).api.attachment(path, signal, preview),
+    async forgetMemory(version: number, id: string) {
+      const connection = connectionFor(version)
+      const memory = await connection.api.forgetMemory(id)
+      if (!connection.signal.aborted) connection.updateMemory(memory)
+    },
     async loadMemory(version: number, signal: AbortSignal) {
       const connection = connectionFor(version)
       const memory = await connection.api.memory(signal)

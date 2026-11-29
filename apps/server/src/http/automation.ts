@@ -6,12 +6,20 @@ import type { Gateway } from '../services/gateway.ts'
 import { readJson, RequestError, sendJson } from './json.ts'
 
 export function isAutomationPath(path: string) {
-  return path === '/api/ambient' || path.startsWith('/api/ambient/') || path === '/api/heartbeat' || path === '/api/routines' || path.startsWith('/api/routines/')
+  return path === '/api/ambient' || path.startsWith('/api/ambient/') || path === '/api/heartbeat' || path === '/api/routines' || path.startsWith('/api/routines/') || /^\/api\/reminders\/[^/]+\/run-now$/u.test(path)
 }
 
 export async function automationRoute(request: IncomingMessage, response: ServerResponse, path: string, gateway: Gateway) {
   const { method } = request
   if (path === '/api/ambient' || path.startsWith('/api/ambient/')) return ambientRoute(request, response, path, gateway.ambient)
+  const reminder = /^\/api\/reminders\/([a-f0-9-]+)\/run-now$/u.exec(path)?.[1]
+  if (reminder && method === 'POST') {
+    const { idempotencyKey } = await readJson(request, runNowRequestSchema)
+    const runId = gateway.reminders.runNow(reminder, idempotencyKey)
+    if (runId === null) throw new RequestError(503, '提醒调度已停用')
+    if (runId) return sendJson(response, 200, { runId })
+    throw new RequestError(404, '提醒不存在')
+  }
   const { routines, heartbeat } = gateway
   if (path === '/api/heartbeat') {
     if (method === 'GET') return sendJson(response, 200, await heartbeat.status())

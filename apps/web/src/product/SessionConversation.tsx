@@ -11,7 +11,7 @@ import { DotThread, DotWelcome } from './DotThread.tsx'
 import type { WelcomeNoticeProps } from './DotThread.tsx'
 import { PermissionCard } from './PermissionCard.tsx'
 import { WorkbenchComposer } from './WorkbenchComposer.tsx'
-import { TaskDirectoryPills } from './TaskThreadNavigation.tsx'
+import { TaskDirectory, TaskSourceCard } from './TaskThreadSetup.tsx'
 
 type Gateway = ReturnType<typeof useConversation>
 type Entry = Gateway['threadViews'][number]
@@ -25,7 +25,6 @@ export function SessionConversation({ gateway, state, visible, entry, notices }:
 }) {
   const { gatewayVersion, capabilities } = gateway
   const { activeTasks, activeTasksTotal, dots, replyPreviews, permissions, messages, oldestLoadedSeq, viewingHistory, paging } = state
-  const { authRevoked, agyLoginNeeded, agyUnavailable, onLogin: openLogin, onPair: openSettings } = notices
   const primaryRoute = entry ? 0 : gateway.primaryRoute
   const pushTarget = gateway.pushTarget?.key === (entry?.key ?? null) ? gateway.pushTarget : undefined
   const connected = gateway.status === 'connected' && (!entry?.sessionId || state.status === 'connected')
@@ -36,10 +35,13 @@ export function SessionConversation({ gateway, state, visible, entry, notices }:
   const [replyTo, setReplyDraft] = useState<ReplyToSummary>()
   const chooseReply = setReplyDraft
   const attachments = useAttachmentDraft(gatewayVersion)
-  const voice = useVoice((text) => setDraft((current) =>
+  const voice = useVoice(gateway.threadRoute, (text) => setDraft((current) =>
     (current + (current && !/\s$/u.test(current) ? ' ' : '') + text).slice(0, 32768)))
   const messageIndex = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages])
-  const titles = new Map(activeTasks.map((task) => [task.id, taskTitle(task, messageIndex)]))
+  const titles = new Map(activeTasks.map((task) => [
+    task.id, task.title === '新任务' && entry?.thread?.title !== '新任务' && entry?.thread?.title
+      || taskTitle(task, messageIndex),
+  ]))
   const hasReplyPreviews = Object.values(replyPreviews).some(({ text }) => Boolean(text))
   const lastMessage = messages.at(-1)
   const welcomeReturn = useWelcomeReturn({
@@ -70,14 +72,15 @@ export function SessionConversation({ gateway, state, visible, entry, notices }:
 
   if (!visible) return null
   return <div className="session-conversation">
+    {entry && <TaskSourceCard key={entry.key} sessionId={entry.sessionId} source={entry.source} connection={gateway.connection} />}
     {activeTasks.length > 0 &&
       <ActiveTasks sessionId={entry?.sessionId} tasks={activeTasks} total={activeTasksTotal} connected={connected} dots={dots} titles={titles}
         messages={messageIndex} onAction={taskAction} />}
     {messages.length || permissions.length ? (
       <DotThread sessionId={entry?.sessionId} position={position} pushTarget={pushTarget} onFork={!entry && connected ? conversationActions.fork : undefined} messages={messages} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
         viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking} onReply={chooseReply}
-        welcomeReturn={welcomeReturn.active} onNearBottomChange={welcomeReturn.setNearBottom}
-        authRevoked={authRevoked} agyLoginNeeded={agyLoginNeeded} agyUnavailable={agyUnavailable} onLogin={openLogin} onPair={openSettings}>
+        welcomeReturn={welcomeReturn.active} onNearBottomChange={welcomeReturn.setNearBottom} onRevealHistory={welcomeReturn.dismiss}
+        {...notices}>
         {permissions.length > 0 && (
           <div className="mt-5 space-y-3">
             {permissions.map((permission) => (
@@ -90,15 +93,16 @@ export function SessionConversation({ gateway, state, visible, entry, notices }:
       </DotThread>
     ) : entry ? <div className="task-thread-empty" role="status">
       {state.unavailable ? '子会话已失效' : entry.sessionId && !state.session ? '正在同步子会话…' : ''}
-    </div> : <DotWelcome authRevoked={authRevoked} agyLoginNeeded={agyLoginNeeded}
-      agyUnavailable={agyUnavailable} onLogin={openLogin} onPair={openSettings} />}
+    </div> : <DotWelcome {...notices} />}
     <footer className="dot-footer dot-column">
       {!entry && connected && <button type="button" className="task-launcher" aria-keyshortcuts="Meta+N"
         onClick={conversationActions.newThread}>+ 新任务</button>}
-      {entry && !entry.sessionId && <TaskDirectoryPills directories={gateway.recentDirectories}
-        current={entry.cwd} onSelect={(cwd) => conversationActions.setDirectory(entry.key, cwd)} />}
-      {error && !authRevoked && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
-      <WorkbenchComposer draft={draft} setDraft={setDraft} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
+      {entry && !entry.sessionId && <TaskDirectory directories={gateway.recentDirectories} value={entry.cwd ?? ''}
+        disabled={!connected || state.submitting} onChange={(cwd) => conversationActions.setDirectory(entry.key, cwd)} />}
+      {entry?.fromMessageId && !draft.trim() && attachments.slots.length === 0 && <button type="button" className="task-launcher"
+        disabled={!connected || state.submitting} onClick={() => void send('')}>基于来源开始</button>}
+      {error && !notices.authRevoked && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
+      <WorkbenchComposer focusOnOpen={entry && !entry.sessionId ? gateway.threadRoute : undefined} draft={draft} setDraft={setDraft} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
         replyTo={replyTo} onClearReply={() => setReplyDraft(undefined)}
         voice={voice} voiceEnabled={Boolean(capabilities?.voiceBrowserHint)} config={gateway.config}
         disabled={!connected || state.submitting} onSend={(text) => void send(text)} />

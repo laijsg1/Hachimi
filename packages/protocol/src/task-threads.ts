@@ -26,6 +26,13 @@ export const taskThreadSchema = taskThreadAnchorMetaSchema.extend({
   createdAtMs: timestampMsSchema,
   updatedAtMs: timestampMsSchema,
 })
+export const taskSourceSchema = z.strictObject({
+  sessionId: taskSessionIdSchema.nullable(),
+  selected: z.array(z.object({ role: z.enum(['user', 'assistant']), text: z.string() })).max(2),
+})
+export const taskSourceTitleSchema = z.strictObject({ title: taskThreadAnchorMetaSchema.shape.title.nullable() })
+export type TaskSource = z.infer<typeof taskSourceSchema>
+
 export const taskThreadListSchema = z.strictObject({
   taskThreads: z.array(taskThreadSchema),
   recentDirectories: recentDirectoriesSchema,

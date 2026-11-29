@@ -6,10 +6,14 @@ import { useThreadScroll } from '../framework/components/use-thread-scroll.ts'
 import type { ThreadScrollPosition, ThreadScrollTarget } from '../framework/components/use-thread-scroll.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { AssistantMarkdown } from './AssistantMarkdown.tsx'
+import { PixelArt } from './pixel-art/PixelArt.tsx'
 import { ThreadMessage } from './ThreadMessage.tsx'
 
 export type WelcomeNoticeProps = {
   authRevoked: boolean
+  unpaired: boolean
+  install?: { pending: boolean; progress: string; error: string | null; start: () => void }
   agyLoginNeeded: boolean
   agyUnavailable: boolean
   onLogin: () => void
@@ -25,14 +29,19 @@ function WelcomeHero() {
   )
 }
 
-function WelcomeAuthCard({ authRevoked, agyLoginNeeded, agyUnavailable, onLogin, onPair }: WelcomeNoticeProps) {
-  if (!authRevoked && !agyLoginNeeded && !agyUnavailable) return null
+function WelcomeAuthCard({ authRevoked, unpaired, agyLoginNeeded, agyUnavailable, install, onLogin, onPair }: WelcomeNoticeProps) {
+  if (!authRevoked && !unpaired && !agyLoginNeeded && !agyUnavailable && !install) return null
   return (
     <div className="welcome-auth-card settings-group">
       {authRevoked ? <>
         <p className="text-muted-foreground">设备授权已失效，请重新配对</p>
         <Button type="button" className="rounded-full" onClick={onPair}>重新配对</Button>
-      </> : agyLoginNeeded ? <>
+      </> : unpaired ? <Button type="button" className="rounded-full" onClick={onPair}>立即配对</Button>
+        : install ? <>
+          <Button type="button" className="rounded-full" disabled={install.pending} onClick={install.start}>自动安装 agy</Button>
+          {install.pending && <p role="status" className="text-muted-foreground">{install.progress}</p>}
+          {install.error && <p role="alert" className="text-destructive">{install.error}</p>}
+        </> : agyLoginNeeded ? <>
         <p className="text-muted-foreground">登录 Antigravity 后即可运行对话任务。</p>
         <Button type="button" className="rounded-full" onClick={onLogin}>使用 Google 登录 Antigravity</Button>
       </> : <p className="text-muted-foreground">当前设备未检测到 agy CLI，请在设置中查看状态。</p>}
@@ -62,7 +71,7 @@ function messageTime(instant: Date, today: string) {
 export function DotThread({
   messages, activeTasks, replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected,
   speakingId, speak, stopSpeaking, onReply, welcomeReturn, onNearBottomChange, sessionId, position, pushTarget, onFork,
-  authRevoked, agyLoginNeeded, agyUnavailable, onLogin, onPair,
+  onRevealHistory, ...notices
 }: WelcomeNoticeProps & {
   sessionId?: string
   position?: RefObject<ThreadScrollPosition>
@@ -85,6 +94,7 @@ export function DotThread({
   onReply: (reply: ReplyToSummary) => void
   welcomeReturn: boolean
   onNearBottomChange: (atBottom: boolean) => void
+  onRevealHistory: () => void
 }) {
   const scroll = useThreadScroll(
     oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory, welcomeReturn, onNearBottomChange, position, pushTarget,
@@ -92,7 +102,7 @@ export function DotThread({
   const today = dayFormat.format(Date.now())
   const responded = new Set(messages.filter(({ role, kind }) => role === 'assistant' || kind === 'system_notice').map(({ turnId }) => turnId))
   const waiting = activeTasks.filter(({ id, source, executionStatus }) =>
-    source === 'router' && (executionStatus === 'queued' || executionStatus === 'running')
+    (source === 'router' || (sessionId && source === 'worker')) && (executionStatus === 'queued' || executionStatus === 'running')
     && !responded.has(id) && !replyPreviews[id]?.text)
   return (
     <div className="dot-thread flex min-h-0 flex-1 flex-col">
@@ -134,26 +144,29 @@ export function DotThread({
           </ol>
           {!viewingHistory && Object.entries(replyPreviews).map(([turnId, { text }]) => text && (
             <div key={turnId} className="thread-message mt-3">
-              <div role="status" aria-label="助手正在回复" className="thread-bubble whitespace-pre-wrap break-all" dir="auto">{text}</div>
+              <div role="status" aria-label="助手正在回复" className="thread-bubble" dir="auto">
+                <AssistantMarkdown text={text} />
+              </div>
             </div>
           ))}
           {!viewingHistory && waiting.map(({ id }) => (
-            <p key={id} role="status" className="mt-3 text-sm text-muted-foreground">已收到，正在处理…</p>
+            <p key={id} role="status" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+              {sessionId && <PixelArt name="working" />}已收到，正在处理…
+            </p>
           ))}
           {children}
         </div>
         {welcomeReturn && (
           <section className="dot-welcome thread-welcome-stage" ref={scroll.stage} aria-label="欢迎回来">
             <button type="button" className="welcome-history-cue" data-visible={scroll.atBottom || undefined}
-              tabIndex={scroll.atBottom ? 0 : -1} aria-hidden={!scroll.atBottom || undefined} onClick={scroll.revealHistory}>
+              tabIndex={scroll.atBottom ? 0 : -1} aria-hidden={!scroll.atBottom || undefined} onClick={onRevealHistory}>
               <ChevronUp aria-hidden="true" />
               <span>历史对话</span>
             </button>
             <div className="welcome-stage-body">
               <WelcomeHero />
               <h1 className="mt-4 text-2xl font-medium tracking-tight sm:text-4xl">今天想做什么？</h1>
-              <WelcomeAuthCard authRevoked={authRevoked} agyLoginNeeded={agyLoginNeeded} agyUnavailable={agyUnavailable}
-                onLogin={onLogin} onPair={onPair} />
+              <WelcomeAuthCard {...notices} />
             </div>
           </section>
         )}

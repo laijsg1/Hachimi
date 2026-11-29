@@ -1,0 +1,31 @@
+{
+  "steps": [],
+  "variants": [
+    {
+      "channel": "thread_title",
+      "model": "gemini-4-hydrogen",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"title\":\"资料归档复查\",\"statusLabel\":\"核对\"}" } } }
+      ]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "follow up",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "tool_call", "toolCallId": "read-records", "title": "read_file", "kind": "read", "status": "in_progress" } },
+        { "type": "gate", "name": "r5-progress" },
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "**流式结论**\n\n- 第一项检查" } } },
+        { "type": "gate", "name": "r5-markdown" },
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "\n- 第二项检查" } } }
+      ]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "生成链接",
+      "steps": [
+        { "type": "report", "name": "audit.md", "label": "下载报告", "content": "# R5 report\n\nServer-sealed bytes.\n" },
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "\n\n[打开参考网页](https://example.test/reading)\n\n[历史下载样式](./reports/audit.md)" } } }
+      ]
+    }
+  ]
+}

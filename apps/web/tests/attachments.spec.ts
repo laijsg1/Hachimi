@@ -125,7 +125,7 @@ test('拒绝非法文件与超限附件，保留原有草稿和有效附件', as
     { name: 'too-large.txt', mimeType: 'text/plain', buffer: Buffer.alloc(256 * 1024 + 1, 97) },
   ])
   await uploadError
-  await expect(drafts.getByRole('alert')).toHaveText(['请选择受支持的图片或 UTF-8 文本', '文件大小超限'])
+  await expect(drafts.getByRole('alert')).toHaveText(['请选择受支持的图片、PDF 或 UTF-8 文本', '文件大小超限'])
   await expect(composer).toHaveValue(draft)
   await page.screenshot({ path: info.outputPath('attachment-validation.png') })
   for (const name of ['bad.bin', 'too-large.txt']) await drafts.getByRole('button', { name: '移除 ' + name }).click()

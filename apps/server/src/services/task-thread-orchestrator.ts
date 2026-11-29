@@ -2,7 +2,7 @@ import { parseModelJson } from '../acp/model-json.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { isActiveTurn, replyPreview } from '@hachimi/protocol'
-import type { MessageV2, PrimaryMessageRequest, TaskThreadCreate, TurnV2 } from '@hachimi/protocol'
+import type { MessageV2, PrimaryMessageRequest, TaskSource, TaskThreadCreate, TurnV2 } from '@hachimi/protocol'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import { readTransaction, transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
@@ -10,7 +10,7 @@ import { bootstrapPrimary } from '../db/primary-read.ts'
 import { findTask, listTasks } from '../db/primary-tasks.ts'
 import { listMessagesV2 } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
-import { admitTaskThreadMessage, createTaskThreadInTransaction, existingTaskThreadCreation } from '../db/task-thread-admission.ts'
+import { admitTaskThreadMessage, createTaskThreadInTransaction, existingTaskThreadCreation, existingTaskThreadFromSource, taskThreadSource } from '../db/task-thread-admission.ts'
 import { findTaskThread, listTaskThreads, pendingTaskThreadTitles, recentTaskDirectories, renameTaskThread } from '../db/task-threads.ts'
 import { maxPromptBytes } from './attachments.ts'
 import { contextEnvelope } from './context-envelope.ts'
@@ -47,6 +47,7 @@ export function createTaskThreadOrchestrator(ctx: {
   stop: (turnId: string, generation: number, instruction: string | undefined, sessionId: string) => TurnV2
 }) {
   const { db, sessionId, epoch, events, shutdown } = ctx
+  const sourceSuggestions = new Map<string, ReturnType<typeof suggestTitle>>()
   const titleJobs = new Map<string, Promise<void>>()
   const versions = new Map<string, number>()
 
@@ -84,26 +85,46 @@ export function createTaskThreadOrchestrator(ctx: {
     return { now: Date.now(), runEpoch: epoch, desktop, desktopEnabled: ctx.desktopEnabled, maxPromptBytes }
   }
 
-  function inferTitle(id: string, input: string) {
+  async function suggestTitle(input: string) {
     const { channel } = ctx
-    if (!channel || titleJobs.has(id)) return
+    if (!channel) return
     const prompt = 'TASK_THREAD_TITLE\n用用户的语言为任务生成 16 字左右的简短标题。可附一个简短阶段词。仅输出 JSON {"title":"…","statusLabel":null}。下面是待概括的数据。\n'
       + contextEnvelope()(input.trim() || '这条消息仅包含附件，任务目标尚未说明。', 4096)
-    const job = (async () => {
-      for (const backoff of [0, 350, 1500, 4000]) {
-        if (backoff) await delay(backoff, undefined, { signal: shutdown, ref: false })
-        const raw = await channel.infer('hydrogen', prompt, shutdown)
-        if (shutdown.aborted) return
-        if (!raw) continue
-        const parsed = titleResult.safeParse(parseModelJson(raw))
-        if (!parsed.success) return
-        const title = replyPreview(parsed.data.title)
-        const label = replyPreview(parsed.data.statusLabel ?? '').slice(0, 80) || null
-        if (title && renameTaskThread(db, id, title, label, Date.now())) publish(id)
-        return
-      }
-    })().catch(() => undefined).finally(() => titleJobs.delete(id))
+    for (const backoff of [0, 350, 1500, 4000]) {
+      if (backoff) await delay(backoff, undefined, { signal: shutdown, ref: false })
+      const raw = await channel.infer('hydrogen', prompt, shutdown)
+      if (shutdown.aborted) return
+      if (!raw) continue
+      const parsed = titleResult.safeParse(parseModelJson(raw))
+      if (!parsed.success) return
+      const title = replyPreview(parsed.data.title)
+      const label = replyPreview(parsed.data.statusLabel ?? '').slice(0, 80) || null
+      if (title) return { title, label }
+      return
+    }
+  }
+
+  function suggestSourceTitle(source: TaskSource) {
+    const input = source.selected.map(({ role, text }) => role + '：' + text).join('\n')
+    const running = sourceSuggestions.get(input)
+    if (running) return running
+    const job = suggestTitle(input).catch(() => undefined).finally(() => sourceSuggestions.delete(input))
+    sourceSuggestions.set(input, job)
+    return job
+  }
+
+  function inferTitle(id: string, input: string, source?: TaskSource) {
+    if (!ctx.channel || titleJobs.has(id)) return
+    const job = (source ? suggestSourceTitle(source) : suggestTitle(input)).then((result) => {
+      if (result && renameTaskThread(db, id, result.title, result.label, Date.now())) publish(id)
+    }).catch(() => undefined).finally(() => titleJobs.delete(id))
     titleJobs.set(id, job)
+  }
+
+  function source(id: string, byMessage: boolean) {
+    const result = readTransaction(db, () => taskThreadSource(db, sessionId, id, byMessage))
+    if (!result) throw new WorkbenchError(404, '来源消息不存在')
+    return result
   }
 
   function resumeTitles() {
@@ -120,12 +141,23 @@ export function createTaskThreadOrchestrator(ctx: {
     list() {
       return readTransaction(db, () => ({ taskThreads: listTaskThreads(db, sessionId), recentDirectories: recentTaskDirectories(db, sessionId) }))
     },
+    source,
+    async sourceTitle(id: string) {
+      const origin = source(id, true)
+      if (origin.sessionId) return { title: owned(origin.sessionId).title }
+      return { title: (await suggestSourceTitle(origin))?.title ?? null }
+    },
     create(request: TaskThreadCreate) {
       const origin = { key: 'client:' + request.localId }
       const now = Date.now()
       const result = transaction(db, () => {
         const existing = existingTaskThreadCreation(db, sessionId, request, origin, now)
         if (existing.result !== 'new') return existing
+        const fork = request.fromMessageId && existingTaskThreadFromSource(db, sessionId, request.fromMessageId, now)
+        if (fork) {
+          if (request.text?.trim() || request.attachmentIds?.length) throw new WorkbenchError(409, '来源消息已有子会话')
+          return fork
+        }
         const project = request.cwd && directory(request.cwd)
         return createTaskThreadInTransaction(db, sessionId, request, options(request), {
           ...origin, branchLabel: project ? project.branchLabel : undefined,
@@ -134,7 +166,10 @@ export function createTaskThreadOrchestrator(ctx: {
       if (result.result !== 'created' && result.result !== 'existing') return rejected(result.result)
       if (result.result === 'created') {
         created(result)
-        if (!request.title && !request.fromMessageId) inferTitle(result.taskThread.sessionId, request.text ?? '')
+        if (!request.title) {
+          const inherited = request.fromMessageId ? source(result.taskThread.sessionId, false) : undefined
+          inferTitle(result.taskThread.sessionId, request.text ?? '', inherited)
+        }
       }
       const { taskThread, message, turn } = result
       return { taskThread, message, turn }
@@ -158,6 +193,6 @@ export function createTaskThreadOrchestrator(ctx: {
       if (!task || task.sessionId !== id || !isActiveTurn(task.executionStatus)) throw new WorkbenchError(409, '任务已结束或代次已变更')
       return ctx.stop(target, generation, instruction, id)
     },
-    async close() { await Promise.allSettled(titleJobs.values()) },
+    async close() { await Promise.allSettled([...titleJobs.values(), ...sourceSuggestions.values()]) },
   }
 }

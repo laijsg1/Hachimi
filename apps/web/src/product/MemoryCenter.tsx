@@ -14,7 +14,7 @@ export function MemoryCenter({ enabled }: { enabled: boolean }) {
 
 function MemoryItems() {
   const [filter, setFilter] = useState<(typeof filters)[number]>('全部')
-  const { items, error, connected, retry } = useMemory()
+  const { items, error, connected, retry, forgetting, forgetError, forget } = useMemory()
   const visible = items?.filter(({ category }) => filter === '全部' || group[category] === filter)
   return (
     <div className="flex min-h-full flex-col items-start gap-4">
@@ -31,11 +31,16 @@ function MemoryItems() {
           <Button type="button" variant="outline" disabled={!connected} onClick={retry}>重试</Button>
         </div>
       )}
+      {forgetError && <p role="alert" className="text-sm text-destructive">{forgetError}</p>}
       {visible?.length ? (
         <ul className="grid w-full gap-2" aria-label="记忆条目">
           {visible.map(({ id, category, content }) => (
             <li key={id} className="settings-group p-3">
-              <p className="text-xs text-muted-foreground">{group[category]}</p>
+              <div className="flex items-center justify-between">
+                <p className="text-xs text-muted-foreground">{group[category]}</p>
+                <Button type="button" variant="ghost" size="sm" disabled={!connected || Boolean(forgetting)}
+                  onClick={() => void forget(id)}>{forgetting === id ? '正在忘掉…' : '忘掉'}</Button>
+              </div>
               <p className="mt-1 whitespace-pre-wrap break-words text-sm" dir="auto">{content}</p>
             </li>
           ))}

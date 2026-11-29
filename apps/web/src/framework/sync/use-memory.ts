@@ -4,6 +4,8 @@ import { conversationActions, useConversation } from './use-conversation.ts'
 export function useMemory() {
   const { status, gatewayVersion, memory, memoryRevision } = useConversation()
   const [error, setError] = useState('')
+  const [forgetting, setForgetting] = useState<string>()
+  const [forgetError, setForgetError] = useState('')
   const [retry, setRetry] = useState(0)
   const connected = status === 'connected'
   const needsLoad = !memory || memory.revision < memoryRevision
@@ -21,6 +23,15 @@ export function useMemory() {
 
   return {
     items: memory?.items, connected, error: needsLoad ? error : '',
+    forgetting, forgetError,
+    async forget(id: string) {
+      if (forgetting || !connected) return
+      setForgetting(id)
+      setForgetError('')
+      try { await conversationActions.forgetMemory(gatewayVersion, id) }
+      catch { setForgetError('无法忘掉这条记忆，请重试') }
+      finally { setForgetting(undefined) }
+    },
     retry() { setError(''); setRetry((value) => value + 1) },
   }
 }

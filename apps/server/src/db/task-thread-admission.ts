@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { PrimaryMessageRequest, TaskThreadCreate } from '@hachimi/protocol'
-import { canReplyToMessage } from '@hachimi/protocol'
+import { canReplyToMessage, taskSourceSchema } from '@hachimi/protocol'
 import { bindAttachments } from './attachments.ts'
 import { limitBytes } from './context-text.ts'
 import { transaction } from './database.ts'
@@ -77,12 +77,47 @@ function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string,
   const preceding = threadTranscript(db, primaryId, 10, sourceSeq)
     .filter(({ role, kind }) => role !== 'system' && kind !== 'receipt')
   const answer = watermark > sourceSeq ? threadTranscript(db, primaryId, 1, watermark) : []
-  const messages = [...preceding, ...answer].map(({ id, seq, role, text, provenance }) => ({
-    id, seq, role, provenance, text: limitBytes(text, seq === sourceSeq || seq === watermark ? 2048 : 512),
+  const questionSeq = source.role === 'assistant' && db.prepare(`
+    SELECT m.seq FROM turns t JOIN messages m ON m.id = t.user_message_id
+    WHERE t.id = ? AND m.session_id = ? AND m.seq < ? AND m.role = 'user'
+  `).get(source.turn_id ?? null, primaryId, sourceSeq)?.seq
+  const question = typeof questionSeq === 'number' ? threadTranscript(db, primaryId, 1, questionSeq)[0]
+    : source.role === 'assistant' && source.kind !== 'scheduled_reminder' ? preceding.findLast(({ role }) => role === 'user') : undefined
+  const messages = [...preceding, ...answer]
+  if (question && !messages.some(({ id }) => id === question.id)) messages.unshift(question)
+  const chosen = (seq: number) => seq === sourceSeq || seq === watermark || seq === question?.seq
+  const bounded = messages.map(({ id, seq, role, text, provenance }) => ({
+    id, seq, role, provenance, text: limitBytes(text, chosen(seq) ? 2048 : 512),
   }))
-  const selected = messages.filter(({ seq }) => seq === sourceSeq || seq === watermark)
-  const history = messages.filter(({ seq }) => seq !== sourceSeq && seq !== watermark)
+  const selected = bounded.filter(({ seq }) => chosen(seq))
+  const history = bounded.filter(({ seq }) => !chosen(seq))
   return JSON.stringify({ sourceSessionId: primaryId, fromMessageId: sourceId, watermark, selected, history })
+}
+
+export function taskThreadSource(db: DatabaseSync, primaryId: string, id: string, byMessage: boolean) {
+  const column = byMessage ? 'source_message_id' : 'session_id'
+  const existing = db.prepare('SELECT session_id, inherited_context FROM task_threads WHERE primary_session_id = ? AND '
+    + column + ' = ? ORDER BY rowid LIMIT 1').get(primaryId, id)
+  const context = existing?.inherited_context ?? (byMessage ? inheritedContext(db, primaryId, id) : null)
+  if (!existing && !context) return
+  const selected: unknown = typeof context === 'string' ? JSON.parse(context).selected : []
+  return taskSourceSchema.parse({ sessionId: existing?.session_id ?? null, selected })
+}
+
+function creationResult(db: DatabaseSync, primaryId: string, sessionId: string, initialTurnId: string, now: number) {
+  const thread = findTaskThread(db, sessionId, primaryId, now)
+  const turn = findTask(db, initialTurnId)
+  const row = turn && db.prepare('SELECT * FROM messages WHERE id = ?').get(turn.userMessageId)
+  if (!thread || !turn || !row) throw new Error('子任务会话数据不完整')
+  return { result: 'existing', taskThread: thread, turn, message: timelineMessageFrom(db, row) } as const
+}
+
+export function existingTaskThreadFromSource(db: DatabaseSync, primaryId: string, messageId: string, now: number) {
+  const row = db.prepare(`
+    SELECT session_id, initial_turn_id FROM task_threads
+    WHERE primary_session_id = ? AND source_message_id = ? ORDER BY rowid LIMIT 1
+  `).get(primaryId, messageId)
+  if (row) return creationResult(db, primaryId, String(row.session_id), String(row.initial_turn_id), now)
 }
 
 export function existingTaskThreadCreation(db: DatabaseSync, primaryId: string, request: TaskThreadCreate, origin: ThreadOrigin, now: number) {
@@ -91,11 +126,7 @@ export function existingTaskThreadCreation(db: DatabaseSync, primaryId: string, 
   const old = db.prepare('SELECT * FROM task_threads WHERE primary_session_id = ? AND creation_key = ?').get(primaryId, key)
   if (!old) return { result: 'new', key, fingerprint } as const
   if (old.creation_digest !== fingerprint) return { result: 'conflict' } as const
-  const thread = findTaskThread(db, String(old.session_id), primaryId, now)
-  const turn = findTask(db, String(old.initial_turn_id))
-  const row = turn && db.prepare('SELECT * FROM messages WHERE id = ?').get(turn.userMessageId)
-  if (!thread || !turn || !row) throw new Error('子任务会话数据不完整')
-  return { result: 'existing', taskThread: thread, turn, message: timelineMessageFrom(db, row) } as const
+  return creationResult(db, primaryId, String(old.session_id), String(old.initial_turn_id), now)
 }
 
 export function createTaskThreadInTransaction(db: DatabaseSync, primaryId: string, request: TaskThreadCreate,
@@ -121,7 +152,7 @@ export function createTaskThreadInTransaction(db: DatabaseSync, primaryId: strin
       creation_key, creation_digest, source_message_id, inherited_context, initial_turn_id, needs_title
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(session.id, primaryId, anchor.id!, title, canonicalCwd ?? null, origin.branchLabel ?? null, now, now, now,
-    existing.key, existing.fingerprint, request.fromMessageId ?? null, context || null, result.turn.id, Number(!request.title && !request.fromMessageId))
+    existing.key, existing.fingerprint, request.fromMessageId ?? null, context || null, result.turn.id, Number(!request.title))
   const taskThread = findTaskThread(db, session.id, primaryId, now)
   if (!taskThread) throw new Error('子任务会话创建失败')
   return { result: 'created', taskThread, anchor: timelineMessageFrom(db, anchor), ...result } as const

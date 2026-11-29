@@ -56,7 +56,11 @@ async function attachmentBlocks(attachments: AttachmentStore, ids: readonly stri
   for (const id of ids) {
     const stored = await attachments.read(id)
     if (!stored) throw new WorkbenchError(409, '任务附件不可用')
-    if (stored.file.mediaType.startsWith('image/')) {
+    if (stored.file.mediaType === 'application/pdf' || stored.file.mediaType === 'image/heic') {
+      blocks.push({ type: 'resource', resource: {
+        uri: 'hachimi://attachments/' + stored.file.id, mimeType: stored.file.mediaType, blob: stored.bytes.toString('base64'),
+      } })
+    } else if (stored.file.mediaType.startsWith('image/')) {
       blocks.push({ type: 'image', mimeType: stored.file.mediaType, data: stored.bytes.toString('base64') })
     } else blocks.push(section(envelope(stored.bytes.toString('utf8'), 2 * stored.file.byteSize + 512, textWireBytes), 'attachment:' + stored.file.name))
   }

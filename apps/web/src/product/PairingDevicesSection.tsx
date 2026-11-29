@@ -83,6 +83,7 @@ export function PairingDevicesSection({ connection, localGateway, localMode, rem
   const lanOrigin = localMode && localGateway.allowLan ? localGateway.lanOrigin : null
   const tailscaleOrigin = localMode ? localGateway.tailscaleOrigin : null
   const remoteOrigin = !localMode && remoteOwner ? connection.serverUrl : null
+  const [confirm, setConfirm] = useState<string>()
   const devices = useDevices(connection, true, { lanOrigin, tailscaleOrigin, remoteOrigin })
 
   return (
@@ -106,8 +107,14 @@ export function PairingDevicesSection({ connection, localGateway, localMode, rem
                     </time>
                   </p>
                 </div>
-                <Button type="button" variant="secondary" className="rounded-full" disabled={devices.revokingId !== null}
-                  aria-label={'撤销 ' + device.name} onClick={() => void devices.revoke(device.id)}>撤销</Button>
+                {confirm === device.id ? <div className="flex flex-wrap justify-end gap-1">
+                  <p className="w-full text-xs text-muted-foreground">撤销后，此设备需要重新配对。</p>
+                  <Button type="button" variant="ghost" size="sm" disabled={devices.revokingId !== null}
+                    onClick={() => setConfirm(undefined)}>取消</Button>
+                  <Button type="button" variant="destructive" size="sm" disabled={devices.revokingId !== null}
+                    onClick={async () => { if (await devices.revoke(device.id)) setConfirm(undefined) }}>确认撤销</Button>
+                </div> : <Button type="button" variant="secondary" className="rounded-full" disabled={devices.revokingId !== null}
+                  aria-label={'撤销 ' + device.name} onClick={() => setConfirm(device.id)}>撤销</Button>}
               </li>
             ))}
           </ul>

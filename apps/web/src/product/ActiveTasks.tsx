@@ -15,7 +15,7 @@ type Interactions = {
 }
 
 export function taskTitle(task: TurnV2, messages: ReadonlyMap<string, MessageV2>) {
-  if (task.title !== '后台任务' && task.title !== '请求') return task.title
+  if (task.title !== '后台任务' && task.title !== '请求' && task.title !== '新任务') return task.title
   const message = messages.get(task.userMessageId)
   return message?.text.trim().split('\n')[0]?.slice(0, 64) || message?.attachments[0]?.name || task.title + ' · ' + task.id.slice(0, 8)
 }

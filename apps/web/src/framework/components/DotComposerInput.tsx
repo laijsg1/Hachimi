@@ -1,6 +1,7 @@
-import { useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
 import { ArrowUp, Plus } from 'lucide-react'
+import { attachmentAccept } from './attachment-files.ts'
 import { Button } from '../vendor/ui/button.tsx'
 
 type Props = {
@@ -11,14 +12,19 @@ type Props = {
   allowEmpty: boolean
   uploading: boolean
   disabled: boolean
+  focusOnOpen?: number
   previews?: ReactNode
   controls?: ReactNode
 }
 
 export function DotComposerInput({
-  value, onChange, onSend, onFiles, allowEmpty, uploading, disabled, previews, controls,
+  value, onChange, onSend, onFiles, allowEmpty, uploading, disabled, previews, controls, focusOnOpen,
 }: Props) {
   const composing = useRef(false)
+  const input = useRef<HTMLTextAreaElement>(null)
+  useLayoutEffect(() => {
+    if (focusOnOpen !== undefined) input.current?.focus({ preventScroll: true })
+  }, [focusOnOpen])
   const picker = useRef<HTMLInputElement>(null)
   const canSend = !disabled && !uploading && (allowEmpty || Boolean(value.trim()))
 
@@ -48,7 +54,7 @@ export function DotComposerInput({
       {previews}
       <div className="composer-line">
         {onFiles && <>
-          <input ref={picker} type="file" multiple hidden accept=".png,.jpg,.jpeg,.gif,.webp,.txt,.md,.json"
+          <input ref={picker} type="file" multiple hidden accept={attachmentAccept}
             aria-label="选择附件" onChange={(event) => {
               onFiles(Array.from(event.currentTarget.files ?? []))
               event.currentTarget.value = ''
@@ -59,7 +65,7 @@ export function DotComposerInput({
           </Button>
         </>}
         <div className="composer-input" data-draft={value}>
-          <textarea
+          <textarea ref={input}
             aria-label="任务" dir="auto" rows={1} maxLength={32768}
             placeholder="给 Hachimi 发消息"
             value={value} readOnly={disabled}
@@ -68,9 +74,18 @@ export function DotComposerInput({
             onCompositionEnd={() => { composing.current = false }}
             onKeyDown={handleEnter}
             onPaste={(event) => {
-              if (disabled || !onFiles || !event.clipboardData.files.length) return
-              event.preventDefault()
-              onFiles(Array.from(event.clipboardData.files))
+              if (disabled || !event.clipboardData.files.length) return
+              const text = event.clipboardData.getData('text/plain')
+              if (text) {
+                event.preventDefault()
+                const target = event.currentTarget
+                const available = target.maxLength - target.value.length + target.selectionEnd - target.selectionStart
+                target.setRangeText(text.slice(0, Math.max(0, available)), target.selectionStart, target.selectionEnd, 'end')
+                onChange(target.value)
+              } else if (onFiles) {
+                event.preventDefault()
+                onFiles(Array.from(event.clipboardData.files))
+              }
             }}
           />
         </div>

@@ -68,10 +68,12 @@ export function renameTaskThread(db: DatabaseSync, sessionId: string, title: str
 
 export function pendingTaskThreadTitles(db: DatabaseSync, primaryId: string) {
   return db.prepare(`
-    SELECT tt.session_id, m.text FROM task_threads tt JOIN turns t ON t.id = tt.initial_turn_id
+    SELECT tt.session_id, m.text, tt.inherited_context FROM task_threads tt JOIN turns t ON t.id = tt.initial_turn_id
     JOIN messages m ON m.id = t.user_message_id
     WHERE tt.primary_session_id = ? AND tt.needs_title = 1 ORDER BY tt.created_at_ms DESC LIMIT 50
-  `).all(primaryId).map(({ session_id, text }) => ({ id: String(session_id), text: String(text) }))
+  `).all(primaryId).map(({ session_id, text, inherited_context }) => ({
+    id: String(session_id), text: [inherited_context, text].filter(Boolean).join('\n'),
+  }))
 }
 
 export function setTaskThreadDirectory(db: DatabaseSync, sessionId: string, cwd: string, branchLabel: string | null, now: number) {

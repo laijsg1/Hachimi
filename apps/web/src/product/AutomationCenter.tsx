@@ -1,6 +1,7 @@
 import type { HeartbeatStatusResponse, RoutineRun } from '@hachimi/protocol'
 import type { ReactNode } from 'react'
-import type { Connection } from '../framework/storage.ts'
+import type { ScopedConnection } from '../framework/storage.ts'
+import { AutomationActions } from './AutomationActions.tsx'
 import { AmbientAutomation } from './AmbientAutomation.tsx'
 import { loadHeartbeat, loadReminders, loadRoutines, useAutomationResource } from '../framework/sync/use-automation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
@@ -65,7 +66,7 @@ function HeartbeatEntry({ state }: { state: HeartbeatStatusResponse }) {
 }
 
 type AutomationProps = {
-  connection: Connection
+  connection: ScopedConnection
   remindersRevision: number
   routinesRevision: number
   heartbeatRevision: number
@@ -94,6 +95,7 @@ function AutomationList({ connection, remindersRevision, routinesRevision, heart
           <Entry key={'reminder:' + id} type="提醒" title={message} status={enabled ? '已启用' : '已暂停'}>
             <p>{expression} · {timeZone}</p>
             {nextRunAtMs !== null && <p>下次提醒 {automationTime(nextRunAtMs, timeZone)}</p>}
+            <AutomationActions connection={connection} kind="reminders" id={id} enabled={enabled} refresh={reminders.retry} />
           </Entry>
         ))}
         {routines.data?.map(({ id, name, expression, timeZone, enabled, nextRunAtMs, lastStatus, recentRuns }) => (
@@ -109,6 +111,7 @@ function AutomationList({ connection, remindersRevision, routinesRevision, heart
                 } · {runStatuses[run.status]}</li>)}
               </ul>
             </details>}
+            <AutomationActions connection={connection} kind="routines" id={id} enabled={enabled} refresh={routines.retry} />
           </Entry>
         ))}
         {heartbeat.data && <HeartbeatEntry state={heartbeat.data} />}

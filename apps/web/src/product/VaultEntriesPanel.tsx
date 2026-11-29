@@ -10,12 +10,8 @@ function formText(data: FormData, name: string) {
   return String(data.get(name) ?? '')
 }
 
-function clearSecrets(form: HTMLFormElement) {
-  for (const input of form.querySelectorAll<HTMLInputElement>('input[type=password]')) input.value = ''
-}
-
 export function VaultEntriesPanel({ kind, entries, model }: { kind: VaultEntry['kind']; entries: VaultEntry[]; model: VaultModel }) {
-  return <section className="grid gap-3" aria-label={kind === 'login' ? '登录凭据' : 'API 凭据'}>
+  return <section className="grid gap-3" aria-label={kind === 'login' ? '登录凭据（Agent 自动登录）' : 'API 凭据'}>
     <p className="justify-self-start apps-badge">只写保管 · 不提供明文/验证码读取</p>
     <EntryForm kind={kind} model={model} />
     {kind === 'login' && entries.length === 0 && <PixelEmpty name="focus">还没有登录凭据</PixelEmpty>}
@@ -59,13 +55,15 @@ function EntryForm({ kind, model, entry, done }: { kind: VaultEntry['kind']; mod
     const password = formText(fields, 'password')
     const seed = formText(fields, 'totpSeed')
     const secret = formText(fields, 'secret')
-    clearSecrets(form)
     if (entry) {
       const totpSeed = fields.has('clearTotp') ? null : seed || undefined
       const patch: VaultEntryPatch = login
         ? { label, siteOrigin: siteOrigin || null, username, password: password || undefined, totpSeed }
         : { label, secret: secret || undefined }
-      if (await model.run((api) => api.patchEntry(entry.id, patch))) done?.()
+      if (await model.run((api) => api.patchEntry(entry.id, patch))) {
+        form.reset()
+        done?.()
+      }
     } else {
       const input: VaultEntryCreate = login ? { kind, label, siteOrigin: siteOrigin || undefined, username, password, totpSeed: seed || undefined }
         : { kind, label, secret }

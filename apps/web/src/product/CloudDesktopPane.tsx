@@ -1,3 +1,4 @@
+import { isIos } from '../framework/native/platform.ts'
 import { Drawer } from '../framework/components/Drawer.tsx'
 import { VncCanvas } from '../framework/components/VncCanvas.tsx'
 import type { useDesktopScreen } from '../framework/sync/use-desktop-screen.ts'
@@ -23,7 +24,7 @@ export function CloudDesktopPane({ desktop, screen }: {
         </p>}
         {screen.error && <p role="alert" className="px-4 pb-2 text-sm text-destructive">{screen.error}</p>}
         {screen.screen && <VncCanvas key={screen.screen.url} url={screen.screen.url}
-          viewOnly={screen.screen.mode === 'view'} />}
+          viewOnly={screen.screen.mode === 'view'} softKeyboard={!desktop || isIos() || navigator.maxTouchPoints > 0} />}
       </div>
     </Drawer>
   )

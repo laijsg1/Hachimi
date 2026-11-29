@@ -26,9 +26,14 @@ export async function taskThreadRoute(request: IncomingMessage, response: Server
       return sendJson(response, 200, taskThreads.create(await readJson(request, taskThreadCreateSchema)))
     }
   }
-  const route = /^\/api\/task-threads\/([a-f0-9-]{36})\/(bootstrap|messages|tasks|stop|turns\/([a-f0-9-]{36})\/(cancel|steer))$/u.exec(pathname)
+  const origin = /^\/api\/task-threads\/source\/([a-zA-Z0-9_-]{1,160})$/u.exec(pathname)?.[1]
+  if (method === 'GET' && origin) {
+    return sendJson(response, 200, searchParams.get('title') === '1' ? await taskThreads.sourceTitle(origin) : taskThreads.source(origin, true))
+  }
+  const route = /^\/api\/task-threads\/([a-f0-9-]{36})\/(bootstrap|messages|tasks|source|stop|turns\/([a-f0-9-]{36})\/(cancel|steer))$/u.exec(pathname)
   if (!route?.[1]) return sendJson(response, 404, { error: '资源不存在' })
   const [, id, endpoint, turnId, action] = route
+  if (method === 'GET' && endpoint === 'source') return sendJson(response, 200, taskThreads.source(id, false))
   if (method === 'GET' && endpoint === 'bootstrap') {
     return sendJson(response, 200, taskThreads.bootstrap(id, integer(searchParams, 'limit', 1, 100) ?? 50,
       integer(searchParams, 'taskLimit', 1, 100) ?? 20))

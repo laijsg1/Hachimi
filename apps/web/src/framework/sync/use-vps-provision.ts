@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { VpsProvisionRequest, VpsProvisionStage } from '@hachimi/protocol'
 import { isMobilePairing } from '../native/platform.ts'
 import { localVpsProvisionAvailable, provisionVps } from './vps-provision-api.ts'
@@ -19,6 +19,7 @@ function subscribeViewport(update: () => void) {
 export function usePairingOptions(isDesktop: boolean, canPair: boolean) {
   const mobileViewport = useSyncExternalStore(subscribeViewport, isMobilePairing, () => false)
   const mobile = !isDesktop && mobileViewport
+  const provisioning = Boolean(useSyncExternalStore(subscribe, readProvision).stage)
   const [provisionAvailable, setProvisionAvailable] = useState(isDesktop)
 
   useEffect(() => {
@@ -30,37 +31,39 @@ export function usePairingOptions(isDesktop: boolean, canPair: boolean) {
     return () => controller.abort()
   }, [canPair, isDesktop, mobile])
 
-  return { mobile, provisionAvailable }
+  return { mobile, provisionAvailable: provisionAvailable || provisioning }
+}
+
+type ProvisionState = { feedback: string; stage: keyof typeof stages | null }
+let provision: ProvisionState = { feedback: '', stage: null }
+const listeners = new Set<() => void>()
+
+function readProvision() { return provision }
+
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+function update(update: Partial<ProvisionState>) {
+  provision = { ...provision, ...update }
+  for (const listener of listeners) listener()
 }
 
 export function useVpsProvision(pair: (bundle: string) => Promise<string | null>) {
-  const [feedback, setFeedback] = useState('')
-  const [currentStage, setStage] = useState<keyof typeof stages | null>(null)
-  const request = useRef<AbortController | null>(null)
-  useEffect(() => () => request.current?.abort(), [])
+  const { stage, feedback } = useSyncExternalStore(subscribe, readProvision)
 
   async function submit(input: VpsProvisionRequest) {
-    if (request.current) return
-    const controller = new AbortController()
-    request.current = controller
-    const { signal } = controller
-    setFeedback('')
-    setStage('connecting')
+    if (provision.stage) return
+    update({ stage: 'connecting', feedback: '' })
     try {
-      const bundle = await provisionVps(input, (next) => {
-        if (!signal.aborted) setStage(next)
-      }, signal)
-      if (signal.aborted) return
-      setStage('redeeming')
-      const failure = await pair(bundle)
-      if (!signal.aborted) setFeedback(failure ?? '')
+      const bundle = await provisionVps(input, (stage) => update({ stage }), new AbortController().signal)
+      update({ stage: 'redeeming' })
+      update({ feedback: await pair(bundle) ?? '' })
     } catch (error) {
-      if (!signal.aborted) setFeedback(error instanceof Error ? error.message : 'VPS 配置失败')
-    } finally {
-      request.current = null
-      if (!signal.aborted) setStage(null)
-    }
+      update({ feedback: error instanceof Error ? error.message : 'VPS 配置失败' })
+    } finally { update({ stage: null }) }
   }
 
-  return { feedback, setFeedback, stage: currentStage ? stages[currentStage] : null, submit }
+  return { feedback, setFeedback: (feedback: string) => update({ feedback }), stage: stage ? stages[stage] : null, submit }
 }

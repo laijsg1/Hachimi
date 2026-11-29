@@ -4,7 +4,7 @@ import { sendChat } from './fixtures/broker-chat.ts'
 import { expectPairingOnly, navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 
-test('记忆面板只读，分类和内容随对话实时更新', async ({ page, context, gateway }, info) => {
+test('记忆面板分类和内容随对话实时更新', async ({ page, context, gateway }, info) => {
   await openDot(page, gateway)
   await navigate(page, '记忆')
   const dialog = page.getByRole('dialog', { name: '记忆', exact: true })
@@ -154,7 +154,8 @@ test('首条消息前可切换自动与锁定模型，刷新保留配置', async
   const model = page.getByRole('button', { name: '模型', exact: true })
   const thought = page.getByRole('button', { name: '思考档位', exact: true })
   await expect(model).toHaveAccessibleDescription('自动（自适配）')
-  await expect(thought).toHaveAccessibleDescription('medium', { timeout: 15_000 })
+  await expect(thought).toHaveAccessibleDescription('自动（自适配）', { timeout: 15_000 })
+  await expect(thought).toBeEnabled({ timeout: 15_000 })
   await model.click()
   await expect(model).toHaveAttribute('aria-expanded', 'true')
   await thought.click()
@@ -191,6 +192,7 @@ test('首条消息前可切换自动与锁定模型，刷新保留配置', async
   await expect(model).toHaveAccessibleDescription('gemini-4-neon')
   await page.screenshot({ path: info.outputPath('routing-pinned-reloaded.png') })
   await select(model, '自动（自适配）', { routingMode: 'auto' }, 'auto')
+  await expect(thought).toHaveAccessibleDescription('自动（自适配）')
   await page.reload()
   await waitForConnected(page)
   await expect(model).toHaveAccessibleDescription('自动（自适配）')

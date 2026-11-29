@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import type { Theme } from '../framework/storage.ts'
 import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
@@ -10,21 +9,11 @@ import { PixelArt } from './pixel-art/PixelArt.tsx'
 
 const themes = { light: '浅色', dark: '深色', system: '跟随系统' } satisfies Record<Theme, string>
 function AgySetup() {
-  const [pending, setPending] = useState(false)
-  const [progress, setProgress] = useState('')
-  const [error, setError] = useState<string | null>(null)
-
-  async function install() {
-    setPending(true)
-    setProgress('正在准备安装 agy')
-    setError(null)
-    try { setError(await conversationActions.installAgy(setProgress)) }
-    finally { setPending(false) }
-  }
+  const { pending, progress, error } = useConversation().agyInstall
 
   return (
     <div className="settings-row flex-wrap">
-      <Button type="button" className="rounded-full" disabled={pending} onClick={() => void install()}>自动安装 agy</Button>
+      <Button type="button" className="rounded-full" disabled={pending} onClick={() => void conversationActions.installAgy()}>自动安装 agy</Button>
       {pending && <p role="status" className="text-muted-foreground">{progress}</p>}
       {error && <p role="alert" className="text-destructive">{error}</p>}
     </div>
@@ -35,7 +24,7 @@ const modes = { local: '本机模式', remote: '远程 VPS' } as const
 
 export function ConnectionSettings() {
   const view = useConversation()
-  const { status, preferences, capabilities, connection, isDesktop, runtimeMode, localGateway } = view
+  const { status, preferences, capabilities, connection, isDesktop, runtimeMode, localGateway, agyInstall } = view
   const localMode = isDesktop && runtimeMode === 'local'
 
   return (
@@ -63,7 +52,7 @@ export function ConnectionSettings() {
             {localGateway.error && <Button type="button" variant="secondary" className="rounded-full"
               onClick={() => void conversationActions.switchMode('local')}>重新启动</Button>}
           </div>
-          {localGateway.running && !localGateway.agyPath && <AgySetup />}
+          {(agyInstall.pending || (localGateway.running && !localGateway.agyPath)) && <AgySetup />}
           {localGateway.error && <p role="alert" className="settings-row text-destructive">{localGateway.error}</p>}
         </section>
       ) : <RemotePairing view={view} />}

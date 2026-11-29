@@ -338,3 +338,60 @@
   from { transform: translateY(100%); }
   to { transform: translateY(0); }
 }
+
+.task-source-card {
+  margin: 4px 12px 8px;
+  padding: 8px 12px;
+  min-height: 0;
+  max-height: 25%;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.task-source-card summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.task-source-card blockquote {
+  margin-block-start: 6px;
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--border);
+  white-space: pre-wrap;
+}
+
+.task-directory-entry, .task-pane-connection {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.task-directory-entry {
+  margin-block-end: 6px;
+}
+
+.task-directory-entry input {
+  flex: 1;
+}
+
+.task-pane-connection {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+@media (width < 960px) {
+  .task-pane-header {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .task-pane-tools .header-desktop {
+    width: 36px;
+    padding-inline: 0;
+  }
+}

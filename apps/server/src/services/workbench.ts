@@ -8,6 +8,7 @@ import { bootstrapPrimary } from '../db/primary-read.ts'
 import { listTasks } from '../db/primary-tasks.ts'
 import { listMessagesV2 } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
+import { forgetMemoryItem } from '../db/memory-forget.ts'
 import { readMemory } from '../db/memory-items.ts'
 import { readSessionConfig, saveSessionConfig } from '../db/workbench-state.ts'
 import type { AttachmentStore } from './attachments.ts'
@@ -55,6 +56,12 @@ export function createWorkbench(ctx: {
     },
     stop: primary.stop,
     memory() { return readTransaction(db, () => readMemory(db)) },
+    forgetMemory(id: string) {
+      const memory = forgetMemoryItem(db, id, Date.now())
+      if (!memory) return readTransaction(db, () => readMemory(db))
+      events.persistent({ type: 'memory.updated', memory })
+      return memory
+    },
     config: primary.config,
     patchConfig(patch: SessionConfigPatch) {
       const next = transaction(db, () => {
@@ -65,14 +72,19 @@ export function createWorkbench(ctx: {
         }
         const selecting = Boolean(patch.model || patch.thoughtLevel)
         const routingMode = selecting ? 'pinned' : patch.routingMode ?? current.routingMode
-        const model = patch.model ?? current.model ?? (routingMode === 'pinned' ? modelConfig?.currentValue ?? null : null)
-        const sameModel = model === (current.model ?? modelConfig?.currentValue ?? null)
-        const capability = model ? readModelCapability(db, current.providerVersion, model) : undefined
+        const defaultModel = modelConfig?.currentValue ?? null
+        const previousModel = current.routingMode === 'pinned' ? current.model ?? defaultModel : defaultModel
+        const model = routingMode === 'pinned' ? patch.model ?? previousModel : null
+        const optionModel = model ?? defaultModel
+        const sameModel = optionModel === previousModel
+        const capability = optionModel ? readModelCapability(db, current.providerVersion, optionModel) : undefined
         const thoughtOptions = capability ? capability.thoughtOptions : sameModel ? current.thoughtLevelConfig : null
         if (patch.thoughtLevel && (capability || thoughtOptions) && !thoughtOptions?.options.some(({ value }) => value === patch.thoughtLevel)) {
           throw new WorkbenchError(409, '执行器尚未提供指定思考档位')
         }
-        const thoughtLevel = patch.thoughtLevel ?? (sameModel ? current.thoughtLevel : null)
+        const thoughtLevel = routingMode === 'pinned'
+          ? patch.thoughtLevel ?? (sameModel && current.routingMode === 'pinned' ? current.thoughtLevel : null)
+          : null
         const next = { ...current, model, thoughtLevel, routingMode, thoughtLevelConfig: thoughtOptions }
         saveSessionConfig(db, next)
         return next

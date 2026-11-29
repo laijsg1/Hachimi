@@ -126,6 +126,13 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
       return sendJson(response, 202, workbench.stop(action[1], body.expectedGeneration, instruction))
     }
   }
+  if (method === 'DELETE') {
+    const segment = /^\/api\/memory\/items\/([^/]+)$/u.exec(path)?.[1]
+    let id: string | undefined
+    try { if (segment) id = decodeURIComponent(segment) }
+    catch { throw new RequestError(400, '记忆条目无效') }
+    if (id) return sendJson(response, 200, workbench.forgetMemory(id))
+  }
   if (method === 'PATCH') {
     if (path === '/api/primary/config') return sendJson(response, 200, workbench.patchConfig(await readJson(request, configBody)))
     const key = memoryKeySchema.safeParse(path.match(/^\/api\/memory\/([^/]+)$/u)?.[1])

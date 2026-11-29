@@ -34,6 +34,7 @@ export interface DesktopRuntime {
   installAgy?(onProgress: (message: string) => void): Promise<LocalGatewayInfo>
   setupTailscale?(): Promise<LocalGatewayInfo>
   provisionVps?(request: VpsProvisionRequest, onProgress: (stage: VpsProvisionStage) => void): Promise<string>
+  pickDirectory?(): Promise<string | null>
   pickSshKey?(): Promise<string | null>
   stopLocalGateway(): Promise<void>
   getLocalGatewayStatus(): Promise<LocalGatewayInfo | null>
@@ -68,6 +69,7 @@ export function desktopRuntime(): DesktopRuntime {
     installAgy: (onProgress) => invokeWithProgress('install_agy', onProgress),
     setupTailscale: () => invoke('setup_tailscale'),
     provisionVps: (request, onProgress) => invokeWithProgress('provision_vps', onProgress, { request }),
+    pickDirectory: () => invoke('pick_directory'),
     pickSshKey: () => invoke('pick_ssh_key'),
     stopLocalGateway: () => invoke('stop_local_gateway'),
     getLocalGatewayStatus: () => invoke('get_local_gateway_status'),
@@ -76,15 +78,4 @@ export function desktopRuntime(): DesktopRuntime {
     deleteRemoteProfile: () => invoke('delete_remote_profile'),
     openExternalUrl: (url) => invoke('open_external_url', { url }),
   }
-}
-
-export async function openExternalUrl(value: string, desktop = desktopRuntime()) {
-  const invalid = '只能打开有效的 HTTPS 链接'
-  if (!value.startsWith('https://') || /[\s\p{Cc}\\]/u.test(value)) throw new Error(invalid)
-  let url: URL
-  try { url = new URL(value) }
-  catch { throw new Error(invalid) }
-  if (!url.hostname || url.username || url.password) throw new Error(invalid)
-  if (desktop.isDesktop) await desktop.openExternalUrl(url.href)
-  else globalThis.open(url.href, '_blank', 'noopener,noreferrer')
 }

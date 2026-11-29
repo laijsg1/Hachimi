@@ -4,6 +4,7 @@ import type { AmbientGrantChange } from '@hachimi/protocol'
 import type { RequestOptions } from './gateway-transport.ts'
 
 export function automationApi(request: (path: string, options?: RequestOptions) => Promise<unknown>) {
+  const entry = (kind: 'reminders' | 'routines', id: string) => kind + '/' + encodeURIComponent(id)
   return {
     async ambient() { return ambientResponseSchema.parse(await request('ambient')) },
     async ambientGrant(id: string, body: AmbientGrantChange) {
@@ -14,6 +15,15 @@ export function automationApi(request: (path: string, options?: RequestOptions) 
     },
     async dismissWatch(id: string) {
       await request('ambient/watches/' + encodeURIComponent(id), { method: 'DELETE' })
+    },
+    async setEnabled(kind: 'reminders' | 'routines', id: string, enabled: boolean) {
+      await request(entry(kind, id), { method: 'PATCH', body: { enabled } })
+    },
+    async remove(kind: 'reminders' | 'routines', id: string) {
+      await request(entry(kind, id), { method: 'DELETE' })
+    },
+    async runNow(kind: 'reminders' | 'routines', id: string, idempotencyKey: string) {
+      await request(entry(kind, id) + '/run-now', { method: 'POST', body: { idempotencyKey } })
     },
     async routines() { return routinesResponseSchema.parse(await request('routines')).routines },
     async heartbeat() { return heartbeatStatusResponseSchema.parse(await request('heartbeat')) },
