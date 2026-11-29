@@ -173,7 +173,7 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
   await panel.getByRole('button', { name: '添加账号' }).click()
   const account = panel.getByRole('region', { name: '工作 GitHub' })
   await account.getByRole('button', { name: '启动 OAuth' }).click()
-  await expect(account.getByRole('link', { name: '在浏览器授权' })).toBeVisible()
+  await expect(account.getByRole('button', { name: '在浏览器授权' })).toBeVisible()
   await account.getByLabel('粘贴 OAuth 回调 URL').fill(apps.provider.composioCallback().href)
   await account.getByRole('button', { name: '完成授权' }).click()
   const read = account.getByRole('switch', { name: 'GITHUB_GET_A_REPOSITORY' })

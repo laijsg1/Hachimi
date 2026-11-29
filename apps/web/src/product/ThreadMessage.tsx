@@ -77,6 +77,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
           </div>
         )}
         {download.error && <p role="alert" className="thread-download-error">{download.error}</p>}
+        {download.savedMessage && <p role="status" className="thread-download-status">{download.savedMessage}</p>}
       </div>
       {(onFork || canReply || (text && !notice)) && (
         <div className="message-actions" onMouseDown={(event) => event.preventDefault()}>

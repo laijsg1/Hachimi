@@ -27,5 +27,8 @@ export function automationApi(request: (path: string, options?: RequestOptions) 
     },
     async routines() { return routinesResponseSchema.parse(await request('routines')).routines },
     async heartbeat() { return heartbeatStatusResponseSchema.parse(await request('heartbeat')) },
+    async setHeartbeatEnabled(userEnabled: boolean) {
+      return heartbeatStatusResponseSchema.parse(await request('heartbeat', { method: 'PATCH', body: { userEnabled } }))
+    },
   }
 }

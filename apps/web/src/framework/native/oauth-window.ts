@@ -1,11 +1,12 @@
 import { openExternalUrl } from './external-url.ts'
 import { desktopRuntime } from './desktop-runtime.ts'
+import { inCapacitor, isIos } from './platform.ts'
 
 export function prepareOAuthWindow() {
   const desktop = desktopRuntime()
-  if (desktop.isDesktop) return {
+  if (desktop.isDesktop || (inCapacitor() && isIos())) return {
     async open(url: string) {
-      if (!url.startsWith('https://')) return false
+      if (!/^https:\/\//iu.test(url)) return false
       await openExternalUrl(url, desktop)
       return true
     },

@@ -1,6 +1,8 @@
+import { useState } from 'react'
 import type { HeartbeatStatusResponse, RoutineRun } from '@hachimi/protocol'
 import type { ReactNode } from 'react'
 import type { ScopedConnection } from '../framework/storage.ts'
+import { createGatewayApi } from '../framework/sync/gateway-api.ts'
 import { AutomationActions } from './AutomationActions.tsx'
 import { AmbientAutomation } from './AmbientAutomation.tsx'
 import { loadHeartbeat, loadReminders, loadRoutines, useAutomationResource } from '../framework/sync/use-automation.ts'
@@ -44,10 +46,33 @@ function Entry({ type, title, status, icon, children }: {
   )
 }
 
-function HeartbeatEntry({ state }: { state: HeartbeatStatusResponse }) {
+function HeartbeatEntry({ state, connection, refresh }: {
+  state: HeartbeatStatusResponse
+  connection: ScopedConnection
+  refresh: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
   const { startMinute, endMinute, timeZone } = state.activeHours
   const activeHours = startMinute === endMinute ? '全天' : hours(startMinute) + '–' + hours(endMinute)
   const interval = state.intervalMs % 60_000 === 0 ? state.intervalMs / 60_000 + ' 分钟' : state.intervalMs / 1000 + ' 秒'
+  const toggleable = state.status === 'active' || state.status === 'off_by_user'
+
+  async function toggle(userEnabled: boolean) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    const { serverUrl, bearerToken, signal, onUnauthorized } = connection
+    const api = createGatewayApi(serverUrl, bearerToken, signal ?? new AbortController().signal, onUnauthorized).automation
+    try {
+      await api.setHeartbeatEnabled(userEnabled)
+      refresh()
+    } catch {
+      setError('无法更新巡检开关，请重试')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const resting = state.status !== 'active' || (state.lastCheck !== 'running'
     && (!state.activeTasksSummary.length || state.lastCheck === 'quiet_hours'))
@@ -61,6 +86,12 @@ function HeartbeatEntry({ state }: { state: HeartbeatStatusResponse }) {
       {state.activeTasksSummary.length ?
         <ul aria-label="巡检任务" className="list-disc pl-5">{state.activeTasksSummary.map((title, index) => <li key={index}>{title}</li>)}</ul> :
         <p>没有启用的巡检任务</p>}
+      {toggleable && <label className="flex items-center justify-between pt-1 text-sm text-foreground">
+        <span>启用 Heartbeat 巡检</span>
+        <input type="checkbox" role="switch" className="grant-switch" aria-label="启用 Heartbeat 巡检"
+          checked={state.userEnabled} disabled={busy} onChange={(event) => void toggle(event.currentTarget.checked)} />
+      </label>}
+      {error && <p role="alert" className="text-destructive">{error}</p>}
     </Entry>
   )
 }
@@ -114,7 +145,7 @@ function AutomationList({ connection, remindersRevision, routinesRevision, heart
             <AutomationActions connection={connection} kind="routines" id={id} enabled={enabled} refresh={routines.retry} />
           </Entry>
         ))}
-        {heartbeat.data && <HeartbeatEntry state={heartbeat.data} />}
+        {heartbeat.data && <HeartbeatEntry state={heartbeat.data} connection={connection} refresh={heartbeat.retry} />}
       </ul>
     </>
   )

@@ -13,22 +13,29 @@ export function useMcpServers(connection: ScopedConnection, revision: number) {
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState(false)
 
-  async function apply(operation: (api: AppsApi) => Promise<unknown>) {
+  async function apply<T>(operation: (api: AppsApi) => Promise<T>, refresh = true): Promise<{ value: T } | undefined> {
     if (busy) return
     const { serverUrl, bearerToken, signal, onUnauthorized } = connection
     const api = createGatewayApi(serverUrl, bearerToken, signal ?? new AbortController().signal, onUnauthorized).apps
     setBusy(true)
     setFailure(false)
     try {
-      await operation(api)
-      retry()
-    } catch { setFailure(true) }
-    finally { setBusy(false) }
+      const value = await operation(api)
+      if (refresh) retry()
+      return { value }
+    } catch {
+      setFailure(true)
+      if (refresh) retry()
+    } finally { setBusy(false) }
   }
 
   return {
     data, error, retry, busy, failure,
     setEnabled: (id: string, enabled: boolean) => apply((api) => api.serverEnabled(id, enabled)),
     grant: (id: string, changes: AppGrants) => apply((api) => api.serverGrants(id, changes)),
+    test: (id: string) => apply((api) => api.testServer(id)),
+    startOauth: (id: string) => apply((api) => api.startServerOauth(id), false),
+    completeOauth: (callbackUrl: string) => apply((api) => api.complete(callbackUrl)),
+    remove: (id: string) => apply((api) => api.removeServer(id)),
   }
 }

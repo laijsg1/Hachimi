@@ -88,7 +88,14 @@
   color: var(--destructive);
 }
 
-.thread-message[data-variant="user"] .thread-download-error {
+.thread-download-status {
+  margin-block-start: 4px;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+
+.thread-message[data-variant="user"] .thread-download-error,
+.thread-message[data-variant="user"] .thread-download-status {
   color: var(--dot-user-foreground);
 }
 
