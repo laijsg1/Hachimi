@@ -23,7 +23,7 @@ const steps = z.array(z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('permission'),
     toolCall: z.looseObject({ toolCallId: z.string(), title: z.string().nullable().optional() }),
-    options: z.array(option),
+    options: z.array(option).optional(),
     expect: z.union([
       z.strictObject({ outcome: z.literal('selected'), optionId: z.string() }),
       z.strictObject({ outcome: z.literal('cancelled') }),

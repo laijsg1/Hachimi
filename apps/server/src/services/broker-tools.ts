@@ -1,10 +1,7 @@
 import { createHash } from 'node:crypto'
-import type { McpToolDefinition } from '@hachimi/protocol'
-import { mcpToolBytes } from '@hachimi/protocol'
 import { z } from 'zod'
 import { BrokerError } from './broker-http.ts'
 
-export const defaultBrokerToolBudget = 48_000
 const toolName = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u)
 const parameters = z.custom<Record<string, unknown>>((value) => value !== null && typeof value === 'object' && !Array.isArray(value))
 const canonicalSchema = z.strictObject({
@@ -12,26 +9,22 @@ const canonicalSchema = z.strictObject({
   arguments: parameters.optional(),
   _meta: z.record(z.string(), z.unknown()).optional(),
 })
+export const brokerToolAnnotations = z.object({ readOnlyHint: z.boolean().optional(), destructiveHint: z.boolean().optional() })
 export const brokerToolSchema = z.strictObject({
   name: toolName,
   description: z.string().min(1),
   inputSchema: z.object({ type: z.literal('object'), properties: z.record(z.string(), z.unknown()).optional() }).loose(),
   action: z.string().min(1).max(160),
   access: z.enum(['read', 'write', 'vault']),
+  annotations: brokerToolAnnotations.optional(),
   transport: z.enum(['mcp', 'json']).default('mcp'),
 })
 
 export type BrokerTool = z.input<typeof brokerToolSchema>
 export type RegisteredTool = z.output<typeof brokerToolSchema>
 
-export function toolDefinition({ name, description, inputSchema }: RegisteredTool) {
-  return { name, description, inputSchema }
-}
-
-export function enforceToolBudget(tools: readonly McpToolDefinition[], limit: number) {
-  const bytes = tools.reduce((total, tool) => total + mcpToolBytes(tool), 0)
-  if (bytes > limit) throw new BrokerError(422, 'broker_tool_budget_exceeded', { bytes, limit })
-  return { bytes, limit }
+export function toolDefinition({ name, description, inputSchema, annotations }: RegisteredTool) {
+  return { name, description, inputSchema, ...(annotations && { annotations }) }
 }
 
 export function canonicalJson(value: unknown, depth = 0): string {

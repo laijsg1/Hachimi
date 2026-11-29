@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { openDatabase } from '../src/db/database.ts'
-import { initializeMemory, memoryAt, readMemory } from '../src/db/memory-items.ts'
+import { initializeMemory, memoryAt, readMemory, readPendingMemory, recordInvalidMemoryReply } from '../src/db/memory-items.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readTaskContext } from '../src/db/primary-read.ts'
+import { createSession, insertTimelineMessage } from '../src/db/sessions.ts'
 import { saveState } from '../src/db/runtime-state.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { drainMemory } from './support/memory.ts'
@@ -132,3 +133,69 @@ it('evicts only the oldest ongoing fact and preserves replaced or forgotten vers
   expect(memoryAt(db, 3)).toContainEqual({ category: 'user_profile', factKey: 'name', content: '姓名：白露' })
   expect(memoryAt(db, 4)).not.toContainEqual(expect.objectContaining({ factKey: 'name' }))
 })
+
+it('includes only the adjacent assistant message from the same session within 1024 UTF-8 bytes', () => {
+  using db = openDatabase(':memory:')
+  const session = initializePrimary(db, 1)
+  const another = createSession(db, 'Another session', 1)
+  const assistant = (sessionId: string, id: string, text: string) => insertTimelineMessage(db, {
+    id, sessionId, role: 'assistant', text, turnId: null, localId: null, createdAtMs: 3, attachments: [],
+  })
+  const previous = '选 npm 还是 pnpm？' + '🍵'.repeat(400)
+  assistant(session, 'adjacent', previous)
+  assistant(another.id, 'other', 'Unrelated answer')
+  admit(db, session, 'short', '用 pnpm')
+  const pending = readPendingMemory(db)!
+  expect(pending.adjacentAssistantText).toMatch(/^选 npm 还是 pnpm？🍵/u)
+  expect(previous.startsWith(pending.adjacentAssistantText)).toBe(true)
+  expect(Buffer.byteLength(pending.adjacentAssistantText)).toBeGreaterThan(1020)
+  expect(Buffer.byteLength(pending.adjacentAssistantText)).toBeLessThanOrEqual(1024)
+})
+
+it('skips invalid replacements and duplicate fact keys while evicting ongoing facts, preferences and styles in order', () => {
+  using db = openDatabase(':memory:')
+  const session = initializePrimary(db, 1)
+  const insert = db.prepare(`
+    INSERT INTO memory_items (id, category, fact_key, content, status, created_revision, created_at_ms, updated_at_ms)
+    VALUES (?, ?, ?, ?, 'active', 1, 1, ?)
+  `)
+  for (let i = 0; i < 115; i++) insert.run('profile-' + i, 'user_profile', 'profile-' + i, 'profile', 1)
+  insert.run('fact', 'ongoing_fact', 'fact', 'fact', 100)
+  insert.run('older-pref', 'preference', 'older-pref', 'preference', 20)
+  insert.run('newer-pref', 'preference', 'newer-pref', 'preference', 30)
+  insert.run('older-style', 'response_style', 'older-style', 'style', 2)
+  insert.run('newer-style', 'response_style', 'newer-style', 'style', 4)
+  admit(db, session, 'batch', '保存新资料')
+  const upsert = (factKey: string, content: string, replacesId?: string) =>
+    ({ op: 'upsert', category: 'user_profile', factKey, content, replacesId } as const)
+  drainMemory(db, 110, '保存新资料', [
+    upsert('invalid', 'missing', 'missing-id'),
+    upsert('new-a', 'first'), upsert('new-a', 'duplicate'),
+    upsert('new-b', 'second'), upsert('new-c', 'third'), upsert('new-d', 'fourth'),
+  ])
+  const keys = readMemory(db).items.map(({ factKey }) => factKey)
+  expect(keys).toHaveLength(120)
+  expect(keys).toEqual(expect.arrayContaining(['newer-style', 'new-a', 'new-b', 'new-c', 'new-d']))
+  for (const key of ['fact', 'older-pref', 'newer-pref', 'older-style', 'invalid']) expect(keys).not.toContain(key)
+  expect(readMemory(db).items.find(({ factKey }) => factKey === 'new-a')?.content).toBe('first')
+  expect(memoryAt(db, 1)).toHaveLength(120)
+})
+
+it('retains the first invalid reply across restart and skips only that message on its second failure', () => withDatabase((path) => {
+  {
+    using db = openDatabase(path)
+    const session = initializePrimary(db, 1)
+    admit(db, session, 'one', 'first queued message')
+    admit(db, session, 'two', 'next queued message')
+    const pending = readPendingMemory(db)!
+    expect(recordInvalidMemoryReply(db, pending)).toBe('retry')
+    expect(readPendingMemory(db)?.source).toBe(pending.source)
+  }
+  using db = openDatabase(path)
+  const pending = readPendingMemory(db)!
+  expect(recordInvalidMemoryReply(db, pending)).toBe('processed')
+  expect(readPendingMemory(db)?.text).toBe('next queued message')
+  expect(recordInvalidMemoryReply(db, pending)).toBe('gone')
+  expect(readMemory(db).items).toEqual([])
+  expectLatestSchema(db)
+}))

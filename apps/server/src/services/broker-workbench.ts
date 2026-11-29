@@ -26,7 +26,7 @@ export async function dispatchWorkbench(grant: BrokerGrant, { tools }: Workbench
   const tool = tools.get(parsed.data.name)
   if (!tool) throw new BrokerError(403, 'broker_tool_denied')
   const { input, run } = tool.prepare(parsed.data.arguments)
-  if (!tool.definition.annotations.readOnlyHint) {
+  if (tool.access === 'approval') {
     const summary = JSON.stringify(input)
     const decision = await permissions.request(projectTurnV1(grant.task), randomUUID(), {
       action: tool.definition.description, targetSummary: summary, options: [...options],
@@ -34,7 +34,7 @@ export async function dispatchWorkbench(grant: BrokerGrant, { tools }: Workbench
     if (decision.outcome !== 'selected' || decision.optionId !== 'allow_once') throw new BrokerError(403, 'broker_approval_denied')
   }
   if (!valid(grant)) throw new BrokerError(401, 'broker_grant_invalid')
-  if (!tool.definition.annotations.readOnlyHint) grant.onExternalCall()
+  if (tool.access !== 'read') grant.onExternalCall()
   try {
     const value = await run()
     return { content: [{ type: 'text', text: JSON.stringify(value ?? { ok: true }) }] }

@@ -21,14 +21,14 @@ function qualifiedTool(name: string) {
 
 export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: TurnProgress, signal: AbortSignal, options: {
   connectors: WorkerBrokerAccess; desktop?: DesktopMount; workbench: readonly McpToolDefinition[]; recall: boolean
-  onExternalCall: () => void
+  onExternalCall: () => void; message: string
 }) {
-  const { connectors, desktop, workbench, recall, onExternalCall } = options
-  const extras = [desktop?.tools, workbench.length ? workbench : undefined, recall ? [broker.recallDefinition] : undefined]
-    .filter((tools) => tools !== undefined)
-  const mounted = broker.mount(task, connectors, progress, signal, extras, onExternalCall)
+  const { connectors, desktop, workbench, recall, onExternalCall, message } = options
+  const extras = [recall ? [broker.recallDefinition] : [], workbench, desktop?.tools ?? []]
+  const mounted = broker.mount(task, connectors, progress, signal, extras, onExternalCall, message)
+  const [recallNames, workbenchNames, desktopNames] = mounted.extraTools
   const servers = [...mounted.servers]
-  const names = new Map(servers.map((server, index) => [server.name, new Set(connectors[index]?.grantedTools)]))
+  const names = new Map(servers.map((server, index) => [server.name, new Set(mounted.connectorTools[index])]))
   const revokers: (() => void | Promise<void>)[] = [mounted.revoke]
   let browserServer: string | undefined
   function add(mount: { server: typeof servers[number]; revoke: () => void | Promise<void> } | undefined, tools: readonly McpToolDefinition[]) {
@@ -41,19 +41,21 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
     await Promise.all(revokers.map((stop) => stop()))
   }
   try {
-    if (desktop) {
-      const mount = broker.mountDesktop(task, desktop, progress, signal, servers.length, onExternalCall)
+    if (desktop && desktopNames?.size) {
+      const tools = desktop.tools.filter(({ name }) => desktopNames.has(name))
+      const mount = broker.mountDesktop(task, { ...desktop, tools }, progress, signal, servers.length, onExternalCall)
       browserServer = mount.server.name
-      add(mount, desktop.tools)
+      add(mount, tools)
     }
-    if (workbench.length) add(broker.mountWorkbench(task, progress, signal, servers.length, onExternalCall), workbench)
-    if (recall) add(broker.mountRecall(task, progress, signal, servers.length), [broker.recallDefinition])
+    if (workbenchNames?.size) add(broker.mountWorkbench(task, progress, signal, servers.length, onExternalCall, workbenchNames),
+      workbench.filter(({ name }) => workbenchNames.has(name)))
+    if (recallNames?.size) add(broker.mountRecall(task, progress, signal, servers.length), [broker.recallDefinition])
   } catch (error) {
     void revoke().catch(() => undefined)
     throw error
   }
   return {
-    servers, revoke,
+    servers, revoke, browser: Boolean(browserServer), workbench: Boolean(workbenchNames?.size), recall: Boolean(recallNames?.size),
     governs(tool: string) {
       const qualified = qualifiedTool(tool)
       if (qualified?.[1] && qualified[2]) return names.get(qualified[1])?.has(qualified[2]) ?? false

@@ -135,7 +135,6 @@ export function createMcpApps(ctx: ConnectorContext) {
       }
       invalidate(prior)
       const tools = !enabled && prior.enabled ? prior.tools.map((tool) => ({ ...tool, granted: false })) : prior.tools
-      registry.budget({ id, tools: current ? tools : [] })
       return save({ ...prior, ...metadata, enabled, revision, tools })
     },
     async test(id: string) {
@@ -153,7 +152,6 @@ export function createMcpApps(ctx: ConnectorContext) {
         live()
         const tools = withRedactor(vault, (redact) => syncConnectorTools(found,
           prior.epoch === startEpoch ? prior.tools : [], redact))
-        registry.budget({ id, tools })
         return save({ ...prior, status: 'ready', epoch: startEpoch, enabled: prior.epoch === startEpoch && prior.enabled,
           tools, revision: prior.revision + 1 })
       } catch (error) {
@@ -198,7 +196,6 @@ export function createMcpApps(ctx: ConnectorContext) {
       check(prior)
       if (!usable(prior)) throw new BrokerError(409, 'apps_mcp_test_required')
       const tools = changeGrants(prior.tools, input)
-      registry.budget({ id, tools })
       return save({ ...prior, tools, revision: prior.revision + 1 })
     },
     disconnect(id: string, remove: boolean) {

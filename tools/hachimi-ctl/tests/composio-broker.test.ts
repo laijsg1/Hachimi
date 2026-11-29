@@ -76,11 +76,9 @@ it('searches and links without a project key, then uses the same vault installat
   expect(await complete(wrong, 400)).toMatchObject({ error: 'apps_oauth_callback_invalid' })
   expect(await complete(callback)).toEqual({ kind: 'composio', targetId: account.id })
   await complete(callback, 400)
-  expect((await list()).accounts).toMatchObject([{ id: account.id, status: 'ready', connectedAccountId: 'ca_managed_1' }])
-  const synced = composioAccountSchema.parse(await json(account.path + '/sync-tools', 'POST'))
-  expect(synced.tools).toMatchObject([{ name: managedRead, access: 'read', granted: false },
-    { name: managedWrite, access: 'write', granted: false }])
-  await json(account.path + '/tools', 'PATCH', { tools: [{ name: managedRead, granted: true }] })
+  expect((await list()).accounts).toMatchObject([{ id: account.id, status: 'ready', connectedAccountId: 'ca_managed_1',
+    tools: [{ name: managedRead, access: 'read', granted: true }, { name: managedWrite, access: 'write', granted: false }],
+  }])
 
   await gateway.stop()
   const db = openDatabase(gateway.isolation.database)

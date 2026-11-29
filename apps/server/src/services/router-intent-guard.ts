@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { parseModelJson } from '../acp/model-json.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { RouterIntentInput } from '../db/router-intent-input.ts'
 import { untilRouterAbort } from './router-lifetime.ts'
@@ -22,7 +23,12 @@ export function isRouterControlCommand(text: string) {
   return /^\s*\/(?:stop|steer)\b/iu.test(text)
 }
 
-function exact({ originUserText: text, referencedWorker: ref }: RouterIntentInput) {
+export function normalizeSteerInstruction(text: string) {
+  return text.replace(/^[\s"'“”‘’「」『』.,!?;:，。！？；：、]+|[\s"'“”‘’「」『』.,!?;:，。！？；：、]+$/gu, '')
+}
+
+function exact({ originUserText, referencedWorker: ref }: RouterIntentInput) {
+  const text = originUserText.trimStart()
   const stop = /^\/stop[ \t]+(\S+)[ \t]+([1-9]\d*)[ \t]*$/u.exec(text)
   if (stop?.[1]) return bound('stop', { turnId: stop[1], generation: Number(stop[2]) })
   const steer = /^\/steer[ \t]+(\S+)[ \t]+([1-9]\d*)[ \t]([\s\S]+)$/u.exec(text)
@@ -48,25 +54,26 @@ export function blocksRouterDispatch(decision: RouterIntentDecision) {
   return decision !== 'none'
 }
 
-export async function verifyRouterIntent(input: RouterIntentInput, signal: AbortSignal, verifier?: RouterIntentVerifier,
-  verifyWithoutWorkers = false): Promise<RouterIntentDecision> {
+export async function verifyRouterIntent(input: RouterIntentInput, signal: AbortSignal, verifier?: RouterIntentVerifier): Promise<RouterIntentDecision> {
   if (signal.aborted) return 'blocked'
   const command = exact(input)
   if (command) return command === 'blocked' ? command : validateTarget(input, command)
-  if (!verifyWithoutWorkers && !input.referencedWorker && !input.activeWorkers.length) return 'none'
-  if (!verifier) return 'blocked'
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(1500)])
+  if ((!input.referencedWorker && !input.activeWorkers.length) || !verifier) return 'none'
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(6000)])
   try {
     const result = await untilRouterAbort(Promise.resolve().then(() => verifier(structuredClone(input), deadline)), deadline)
     const parsed = outcome.safeParse(result)
-    if (deadline.aborted || !parsed.success) return 'blocked'
+    if (signal.aborted) return 'blocked'
+    if (deadline.aborted || !parsed.success) return 'none'
     const { intent, targetTurnId, instruction } = parsed.data
     if (intent === 'none' || intent === 'ambiguous') return targetTurnId === undefined && instruction === undefined ? intent : 'blocked'
     const target = targetTurnId && input.activeWorkers.find((worker) => worker.turnId === targetTurnId)
-    if (!target || (intent === 'steer' ? !instruction?.trim() || !input.originUserText.includes(instruction) : instruction !== undefined)) return 'blocked'
+    const normalized = instruction && normalizeSteerInstruction(instruction)
+    if (!target || (intent === 'steer'
+      ? !normalized || !normalizeSteerInstruction(input.originUserText).includes(normalized) : instruction !== undefined)) return 'blocked'
     return validateTarget(input, bound(intent, { turnId: target.turnId, generation: target.generation }, instruction))
   } catch {
-    return 'blocked'
+    return signal.aborted ? 'blocked' : 'none'
   }
 }
 
@@ -78,9 +85,9 @@ const verifierPrompt = [
   'For stop and steer include targetTurnId from activeWorkers. Match referencedWorker when present. For steer also include instruction copied verbatim from the current user message. Omit all other fields.',
 ].join(' ')
 
-export function modelIntentVerifier(channel: ModelTierChannel): RouterIntentVerifier {
+export function modelIntentVerifier(channel: Pick<ModelTierChannel, 'infer'>): RouterIntentVerifier {
   return async (input, signal) => {
     const reply = await channel.infer('hydrogen', verifierPrompt + '\n' + JSON.stringify(input), signal, 'foreground')
-    return reply === undefined ? undefined : JSON.parse(reply)
+    return reply === undefined ? undefined : parseModelJson(reply)
   }
 }

@@ -9,7 +9,10 @@ import { parseMcpDraft } from './mcp-draft-parser.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { gatewayProactivity } from './gateway-proactivity.ts'
 
+type ToolAccess = 'read' | 'local' | 'approval'
+
 type WorkbenchTool = {
+  access: ToolAccess
   definition: { name: string; description: string; inputSchema: object; annotations: { readOnlyHint: boolean } }
   prepare(args: unknown): { input: unknown; run: () => unknown }
 }
@@ -23,10 +26,11 @@ const remoteMcp = mcpDraftRequestSchema.refine(({ text }) => {
   catch { return false }
 })
 
-function tool<T extends z.ZodType>(name: string, description: string, schema: T, run: (input: z.output<T>) => unknown, readOnly = false): WorkbenchTool {
+function tool<T extends z.ZodType>(name: string, description: string, schema: T, run: (input: z.output<T>) => unknown, access: ToolAccess = 'local'): WorkbenchTool {
   const { $schema: _, ...inputSchema } = z.toJSONSchema(schema, { io: 'input' })
   return {
-    definition: { name, description, inputSchema, annotations: { readOnlyHint: readOnly } },
+    access,
+    definition: { name, description, inputSchema, annotations: { readOnlyHint: access === 'read' } },
     prepare(args: unknown) {
       const input = schema.safeParse(args)
       if (!input.success) throw new BrokerError(400, 'workbench_tool_input_invalid')
@@ -55,7 +59,7 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
   const definitions = [
     tool('list_automation', '查看主会话的提醒、例程和巡检配置及 ID。', empty, async () => ({
       reminders: sessionReminders(), routines: routines.list().map(({ recentRuns: _, ...routine }) => routine), heartbeat: await heartbeat.status(), heartbeatTasks: await heartbeat.tasks(),
-    }), true),
+    }), 'read'),
     tool('create_reminder', '设置定时提醒。使用 Cron 表达式及 IANA 时区。', createReminderSchema.omit({ sessionId: true }),
       (input) => reminderResult(reminders.create({ ...input, sessionId }))),
     tool('update_reminder', '修改提醒内容、计划，或通过 enabled 暂停和恢复提醒。', id.extend({
@@ -70,7 +74,7 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
     tool('set_heartbeat_tasks', '替换巡检任务清单。先查看现有任务并保留用户未要求修改的任务。空数组清空任务。', z.strictObject({
       tasks: z.array(z.string().trim().min(1).max(160).regex(/^[^\r\n]+$/u)).max(20),
     }), ({ tasks }) => heartbeat.setTasks(tasks)),
-    tool('list_mcp_servers', '查看自定义 HTTPS MCP 服务器及其工具，获取配置 ID。', empty, mcp.list, true),
+    tool('list_mcp_servers', '查看自定义 HTTPS MCP 服务器及其工具，获取配置 ID。', empty, mcp.list, 'read'),
     tool('add_mcp_server', '保存并测试自定义 MCP 服务器。输入 HTTPS 地址或单服务器 JSON 配置。仅在用户明确请求时启用和授权工具。', remoteMcp,
       async ({ text }) => {
         const draft = mcp.parse(text)
@@ -82,10 +86,10 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
       ({ id, enabled }) => mcpChange(() => mcp.patch(id, { enabled }))),
     tool('grant_mcp_tools', '为指定自定义 MCP 服务器授权或取消授权特定工具。', id.extend({ grants: appGrantsSchema }),
       ({ id, grants }) => mcpChange(() => mcp.grant(id, grants))),
-    tool('start_mcp_oauth', '为指定服务器生成 OAuth 链接，请用户在浏览器授权。', id, ({ id }) => mcp.startOauth(id)),
+    tool('start_mcp_oauth', '为指定服务器生成 OAuth 链接，请用户在浏览器授权。', id, ({ id }) => mcp.startOauth(id), 'approval'),
     tool('test_mcp_server', '授权完成后重新测试指定 MCP 服务器的连接。', id, ({ id }) => mcpChange(() => mcp.test(id))),
     tool('remove_mcp_server', '断开并删除指定的自定义 MCP 服务器。', id,
-      ({ id }) => mcpChange(() => { mcp.disconnect(id, true); return { removed: true } })),
+      ({ id }) => mcpChange(() => { mcp.disconnect(id, true); return { removed: true } }), 'approval'),
   ]
   return new Map(definitions.map((entry) => [entry.definition.name, entry]))
 }

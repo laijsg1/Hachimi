@@ -162,3 +162,34 @@ it('cannot bypass real Heartbeat circuit breaking by PATCH and keeps its approva
   await fixture.start(undefined, { heartbeat: heartbeatOptions })
   expect(await heartbeat()).toMatchObject({ status: 'off_by_user', userEnabled: false, errors: 0 })
 }, 15000)
+
+it('creates, updates and deletes local automation through worker tools without any approvals', async () => {
+  const options = { heartbeat: heartbeatOptions }
+  await fixture.start({ steps: [] }, options)
+  const sessionId = (await fixture.bootstrap()).session.id
+  const schedule = { expression: '0 9 * * *', timeZone: 'UTC', enabled: false }
+  const created = await fixture.api('reminders', 'POST', { ...schedule, sessionId, message: 'old reminder' })
+  expect(created.status).toBe(201)
+  const { id: reminderId } = await created.json()
+  const { id: routineId } = await createRoutine('old routine')
+  await fixture.stop()
+  const tool = (name: string, args: object, expectPrefix?: string) => ({ type: 'mcp_call', server: 'hachimi',
+    name, arguments: args, expectPrefix: expectPrefix ?? '{' })
+  await fixture.start({ steps: [
+    tool('create_reminder', { ...schedule, message: 'new reminder' }),
+    tool('update_reminder', { id: reminderId, changes: { message: 'changed' } }),
+    tool('delete_reminder', { id: reminderId }, '{"removed":true}'),
+    tool('create_routine', { ...schedule, name: 'new routine', prompt: 'check' }),
+    tool('update_routine', { id: routineId, changes: { enabled: false } }),
+    tool('delete_routine', { id: routineId }, '{"removed":true}'),
+    tool('set_heartbeat_tasks', { tasks: ['检查公开文档'] }),
+    tool('set_heartbeat_enabled', { userEnabled: false }),
+  ] }, options)
+  const { turn } = await fixture.send('local-tools', 'Update local automation')
+  await expect.poll(async () => (await fixture.workerFor(turn.id)).executionStatus, poll).toBe('completed')
+  expect(await (await fixture.api('reminders')).json()).toMatchObject({ reminders: [{ message: 'new reminder' }] })
+  expect(await (await fixture.api('routines')).json()).toMatchObject({ routines: [{ name: 'new routine', enabled: false }] })
+  expect(await heartbeat()).toMatchObject({ userEnabled: false, activeTasksSummary: ['检查公开文档'] })
+  using db = openDatabase(fixture.isolation.database)
+  expect(db.prepare('SELECT count(*) AS n FROM permission_requests').get()).toEqual({ n: 0 })
+}, 20_000)

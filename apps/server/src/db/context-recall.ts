@@ -1,7 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { readState } from './runtime-state.ts'
 
 export type RecallBoundary = { sessionId: string; watermarkSeq: number; maxSettledOrder: number }
 export type RecallInput = { workerTurnId?: string; aroundSeq?: number; query?: string }
+
+export function isRecallSession(db: DatabaseSync, sessionId: string) {
+  const primary = readState(db, 'primary_session_id')
+  return sessionId === primary || Boolean(primary && db.prepare(
+    'SELECT 1 FROM task_threads WHERE session_id = ? AND primary_session_id = ?',
+  ).get(sessionId, primary))
+}
 
 export function indexRecall(db: DatabaseSync, kind: 'exchange' | 'worker', id: string, sessionId: string, seq: number,
   title: string, body: string) {
@@ -9,11 +17,26 @@ export function indexRecall(db: DatabaseSync, kind: 'exchange' | 'worker', id: s
   db.prepare('INSERT INTO recall_fts VALUES (?, ?, ?, ?, ?, ?)').run(kind, id, sessionId, seq, title, body)
 }
 
-const exchangeScope = `
-  e.session_id = $session AND m.session_id = $session AND m.seq <= $seq
-    AND e.settled_seq <= $seq AND e.settled_order <= $settled
+const scopes = `
+  SELECT $session AS session_id, $seq AS watermark
+  UNION ALL
+  SELECT t.primary_session_id, coalesce(json_extract(t.inherited_context, '$.watermark'), anchor.seq - 1)
+  FROM task_threads t JOIN messages anchor ON anchor.id = t.anchor_message_id
+  WHERE t.session_id = $session
+  UNION ALL
+  SELECT t.session_id, 9223372036854775807
+  FROM task_threads t JOIN messages anchor ON anchor.id = t.anchor_message_id
+  WHERE t.primary_session_id = $session AND anchor.seq <= $seq
+    AND NOT EXISTS (SELECT 1 FROM turns w WHERE w.session_id = t.session_id
+      AND w.execution_status IN ('queued','running','cancelling'))
+    AND NOT EXISTS (SELECT 1 FROM steer_queue s JOIN turns w ON w.id = s.target_turn_id
+      WHERE w.session_id = t.session_id AND s.status IN ('pending','dispatching'))
 `
-const exchangeSource = 'FROM archived_exchanges e JOIN messages m ON m.id = e.user_message_id'
+const exchangeScope = `
+  e.session_id = scope.session_id AND m.session_id = scope.session_id AND m.seq <= scope.watermark
+    AND e.settled_seq <= scope.watermark AND e.settled_order <= $settled
+`
+const exchangeSource = 'FROM archived_exchanges e JOIN messages m ON m.id = e.user_message_id JOIN scope ON scope.session_id = e.session_id'
 const exchangeFields = `
   'exchange' AS kind, e.user_message_id AS id, e.user_seq AS seq, e.settled_order,
   e.entry_kind AS category, e.user_excerpt AS title, e.assistant_excerpt AS body,
@@ -28,8 +51,8 @@ const exchanges = 'SELECT ' + exchangeFields + exchangeSource + ' WHERE ' + exch
 const workers = `
   SELECT ${workerFields}
   FROM worker_handoffs h JOIN archived_exchanges e ON e.user_message_id = h.origin_user_message_id
-  JOIN messages m ON m.id = e.user_message_id WHERE ${exchangeScope}
-    AND h.session_id = $session AND h.settled_seq <= $seq AND h.settled_order <= $settled
+  JOIN messages m ON m.id = e.user_message_id JOIN scope ON scope.session_id = e.session_id WHERE ${exchangeScope}
+    AND h.session_id = scope.session_id AND h.settled_seq <= scope.watermark AND h.settled_order <= $settled
 `
 
 function likeToken(token: string) {
@@ -49,8 +72,9 @@ function queryMatches(db: DatabaseSync, bindings: { session: string; seq: number
   if (!tokens.length) return []
   if (tokens.every((token) => Array.from(token).length >= 3)) {
     return db.prepare(`
-      WITH hits AS (SELECT doc_kind, doc_id FROM recall_fts
-        WHERE recall_fts MATCH $query AND session_id = $session AND seq <= $seq)
+      WITH scope AS (${scopes}),
+      hits AS (SELECT doc_kind, doc_id FROM recall_fts JOIN scope ON scope.session_id = recall_fts.session_id
+        WHERE recall_fts MATCH $query AND recall_fts.seq <= scope.watermark)
       SELECT * FROM (
         ${exchanges} AND e.user_message_id IN (SELECT doc_id FROM hits WHERE doc_kind = 'exchange')
         UNION ALL
@@ -59,7 +83,8 @@ function queryMatches(db: DatabaseSync, bindings: { session: string; seq: number
     `).all({ ...bindings, query: tokens.map(ftsToken).join(' AND ') })
   }
   return db.prepare(`
-    WITH recent_exchanges AS (${exchanges} ORDER BY e.settled_order DESC LIMIT 256),
+    WITH scope AS (${scopes}),
+    recent_exchanges AS (${exchanges} ORDER BY e.settled_order DESC LIMIT 256),
     recent_workers AS (${workers} ORDER BY h.settled_order DESC LIMIT 256),
     candidates AS (SELECT * FROM recent_exchanges UNION ALL SELECT * FROM recent_workers)
     SELECT * FROM candidates d WHERE NOT EXISTS (
@@ -77,10 +102,11 @@ export function recallContext(db: DatabaseSync, boundary: RecallBoundary, input:
   function add(rows: Record<string, unknown>[]) {
     for (const row of rows) results.set(String(row.kind) + ':' + String(row.id), row)
   }
-  if (input.workerTurnId) add(db.prepare(workers + ' AND h.worker_turn_id = $id LIMIT 1')
+  if (input.workerTurnId) add(db.prepare(`WITH scope AS (${scopes}) ${workers} AND h.worker_turn_id = $id LIMIT 1`)
     .all({ ...bindings, id: input.workerTurnId }))
   if (input.query) add(queryMatches(db, bindings, input.query))
   if (input.aroundSeq !== undefined) add(db.prepare(`
+    WITH scope AS (${scopes})
     SELECT * FROM (${exchanges} UNION ALL ${workers})
     ORDER BY abs(seq - $around), seq DESC, settled_order DESC LIMIT 8
   `).all({ ...bindings, around: input.aroundSeq }))

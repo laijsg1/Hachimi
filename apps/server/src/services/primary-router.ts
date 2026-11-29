@@ -2,7 +2,7 @@ import { replyPreviewLimit } from '@hachimi/protocol'
 import type { MessageV2, TurnV2 } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { readRootOpening, readTurnInput } from '../db/primary-tasks.ts'
-import { finishRouterDecision, insertRouterDecision, readRouterDecision, setRouterDispatch } from '../db/router-decisions.ts'
+import { finishRouterDecision, insertRouterDecision, setRouterDispatch } from '../db/router-decisions.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import { stripOpening } from './receipt-text.ts'
 import { createRouterChannel } from './router-channel.ts'
@@ -28,16 +28,13 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
   const router = createRouterChannel(db, model, hooks)
 
   async function execute(task: TurnV2, signal: AbortSignal) {
-    const timeout = AbortSignal.timeout(hooks.deadlineMs ?? 15_000)
-    const lifetime = AbortSignal.any([signal, timeout])
     const input = readTurnInput(db, task.id)
-    const intentRequiredAtAdmission = readRouterDecision(db, task.id)?.allow_fallback_dispatch === 0
     insertRouterDecision(db, task, false, Date.now())
     const source = readRouterIntentInput(db, task)
-    const verifyWithoutWorkers = intentRequiredAtAdmission || Boolean(router.enabled && hooks.verifier && source?.originUserText.trim() && !input.desktop)
     setRouterDispatch(db, task, false, Date.now())
-    const decision = !source ? 'blocked' : !hooks.verifier && !intentRequiredAtAdmission ? 'none'
-      : await verifyRouterIntent(source, lifetime, hooks.verifier, verifyWithoutWorkers)
+    const decision = source ? await verifyRouterIntent(source, signal, hooks.verifier) : 'blocked'
+    const timeout = AbortSignal.timeout(hooks.deadlineMs ?? 15_000)
+    const lifetime = AbortSignal.any([signal, timeout])
     if (!lifetime.aborted) setRouterDispatch(db, task, !blocksRouterDispatch(decision), Date.now())
     let text = ''
     let postDispatchLocked = false

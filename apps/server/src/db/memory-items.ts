@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { memoryKeySchema, memoryStateSchema } from '@hachimi/protocol'
 import type { MemoryCategory, MemoryDoc, MemoryItem, MemoryKey } from '@hachimi/protocol'
+import { limitBytes } from './context-text.ts'
 import { readTransaction, transaction } from './database.ts'
 import { readState, saveState } from './runtime-state.ts'
 
 const maxActiveItems = 120
+const invalidReplyKey = 'memory_distillation_invalid_reply'
 const maxItemLength = 500
 const legacyEscape = '\uFEFF'
 const legacyCategory = { soul: 'response_style', user: 'user_profile', memory: 'ongoing_fact' } as const
@@ -13,7 +15,7 @@ const docKey = { response_style: 'soul', user_profile: 'user', preference: 'user
 
 type Fact = Pick<MemoryItem, 'category' | 'factKey' | 'content'>
 export type MemoryOperation = ({ op: 'upsert'; replacesId?: string } & Fact) | { op: 'forget'; targetIds: string[] }
-type PendingMemory = { id: number; source: string; text: string; revision: number; items: MemoryItem[] }
+type PendingMemory = { id: number; source: string; text: string; adjacentAssistantText: string; revision: number; items: MemoryItem[] }
 
 function splitLegacyContent(content: string) {
   if (!content.trim()) return []
@@ -129,18 +131,25 @@ export function enqueueMemoryDistillation(db: DatabaseSync, messageId: string) {
 export function readPendingMemory(db: DatabaseSync): PendingMemory | undefined {
   return readTransaction(db, () => {
     const row = db.prepare(`
-      SELECT queue.id, queue.source_user_message_id AS source, message.text
+      SELECT queue.id, queue.source_user_message_id AS source, message.text, (
+        SELECT CASE WHEN prior.role = 'assistant' THEN substr(prior.text, 1, 1024) END
+        FROM messages prior WHERE prior.session_id = message.session_id AND prior.seq < message.seq
+        ORDER BY prior.seq DESC LIMIT 1
+      ) AS adjacent_assistant
       FROM memory_distillation queue
       LEFT JOIN messages message ON message.id = queue.source_user_message_id AND message.role = 'user'
       WHERE queue.processed = 0 ORDER BY queue.id LIMIT 1
     `).get()
     if (typeof row?.id !== 'number' || typeof row.source !== 'string') return
     return { id: row.id, source: row.source, text: typeof row.text === 'string' ? row.text : '',
+      adjacentAssistantText: limitBytes(String(row.adjacent_assistant ?? ''), 1024),
       revision: memoryRevision(db), items: activeMemoryItems(db) }
   })
 }
 
-function planMemory(items: MemoryItem[], operations: readonly MemoryOperation[]) {
+const evictionPriority = { ongoing_fact: 0, preference: 1, response_style: 2, user_profile: 3 } satisfies Record<MemoryCategory, number>
+
+function planMemory(items: MemoryItem[], operations: readonly MemoryOperation[], now: number) {
   const byId = new Map(items.map((item) => [item.id, item]))
   const key = ({ category, factKey }: Fact) => category + ':' + factKey
   const byKey = new Map(items.map((item) => [key(item), item]))
@@ -151,7 +160,7 @@ function planMemory(items: MemoryItem[], operations: readonly MemoryOperation[])
   for (const operation of operations) {
     if (operation.op === 'forget') {
       for (const id of operation.targetIds) {
-        if (!byId.has(id) || touched.has(id)) return
+        if (!byId.has(id) || touched.has(id)) continue
         touched.add(id)
         retired.set(id, null)
       }
@@ -161,8 +170,9 @@ function planMemory(items: MemoryItem[], operations: readonly MemoryOperation[])
     const destination = key(operation)
     const existing = byKey.get(destination)
     const previous = replacesId === undefined ? existing : byId.get(replacesId)
-    if (replacesId !== undefined && !previous) return
-    if (keys.has(destination) || (previous && touched.has(previous.id))) return
+    if (replacesId !== undefined && !previous) continue
+    if (keys.has(destination) || (previous && touched.has(previous.id))) continue
+    if (existing && existing !== previous && !retired.has(existing.id)) continue
     keys.add(destination)
     if (previous) {
       touched.add(previous.id)
@@ -172,18 +182,34 @@ function planMemory(items: MemoryItem[], operations: readonly MemoryOperation[])
     if (previous) retired.set(previous.id, id)
     inserted.push({ id, category, factKey, content })
   }
-  for (const fact of inserted) {
-    const existing = byKey.get(key(fact))
-    if (existing && !retired.has(existing.id)) return
-  }
-  const overflow = items.length - retired.size + inserted.length - maxActiveItems
-  if (overflow > 0) {
-    const eligible = items.filter(({ id, category }) => category === 'ongoing_fact' && !touched.has(id))
-      .sort((a, b) => a.updatedAtMs - b.updatedAtMs)
-    if (eligible.length < overflow) return
-    for (const { id } of eligible.slice(0, overflow)) retired.set(id, null)
-  }
-  return { retired, inserted }
+  const remaining = items.filter(({ id }) => !retired.has(id))
+  const overflow = remaining.length + inserted.length - maxActiveItems
+  if (overflow <= 0) return { retired, inserted }
+  const evicted = new Set([...remaining, ...inserted.map((item) => ({ ...item, updatedAtMs: now }))]
+    .sort((a, b) => evictionPriority[a.category] - evictionPriority[b.category] || a.updatedAtMs - b.updatedAtMs)
+    .slice(0, overflow).map(({ id }) => id))
+  for (const { id } of remaining) if (evicted.has(id)) retired.set(id, null)
+  for (const [id, successor] of retired) if (successor && evicted.has(successor)) retired.set(id, null)
+  return { retired, inserted: inserted.filter(({ id }) => !evicted.has(id)) }
+}
+
+export function recordInvalidMemoryReply(db: DatabaseSync, snapshot: PendingMemory) {
+  return transaction(db, () => {
+    const pending = db.prepare('SELECT source_user_message_id AS source FROM memory_distillation WHERE id = ? AND processed = 0')
+      .get(snapshot.id)
+    if (pending?.source !== snapshot.source) return 'gone'
+    if (readState(db, invalidReplyKey) !== snapshot.source) {
+      saveState(db, invalidReplyKey, snapshot.source)
+      return 'retry'
+    }
+    markMemoryProcessed(db, snapshot)
+    return 'processed'
+  })
+}
+
+function markMemoryProcessed(db: DatabaseSync, snapshot: PendingMemory) {
+  db.prepare('UPDATE memory_distillation SET processed = 1 WHERE id = ?').run(snapshot.id)
+  db.prepare('DELETE FROM kv_state WHERE key = ? AND value = ?').run(invalidReplyKey, snapshot.source)
 }
 
 export function commitPendingMemory(db: DatabaseSync, snapshot: PendingMemory, operations: readonly MemoryOperation[], now: number) {
@@ -196,9 +222,7 @@ export function commitPendingMemory(db: DatabaseSync, snapshot: PendingMemory, o
     `).get(snapshot.id)
     if (pending?.source !== snapshot.source) return { status: 'gone' } as const
     if (memoryRevision(db) !== snapshot.revision || (pending.text ?? '') !== snapshot.text) return { status: 'conflict' } as const
-    const plan = planMemory(snapshot.items, snapshot.text.trim() ? operations : [])
-    if (!plan) return { status: 'invalid' } as const
-    const { retired, inserted } = plan
+    const { retired, inserted } = planMemory(snapshot.items, snapshot.text.trim() ? operations : [], now)
     const next = snapshot.revision + 1
     const retire = db.prepare('UPDATE memory_items SET status = ?, retired_revision = ?, updated_at_ms = ? WHERE id = ?')
     for (const [id, successor] of retired) retire.run(successor ? 'superseded' : 'forgotten', next, now, id)
@@ -209,7 +233,7 @@ export function commitPendingMemory(db: DatabaseSync, snapshot: PendingMemory, o
     for (const { id, category, factKey, content } of inserted) insert.run(id, category, factKey, content, snapshot.source, next, now, now)
     const link = db.prepare('UPDATE memory_items SET superseded_by_id = ? WHERE id = ?')
     for (const [id, successor] of retired) if (successor) link.run(successor, id)
-    db.prepare('UPDATE memory_distillation SET processed = 1 WHERE id = ?').run(snapshot.id)
+    markMemoryProcessed(db, snapshot)
     if (!retired.size && !inserted.length) return { status: 'processed' } as const
     saveState(db, 'memory_revision', String(next))
     return { status: 'processed', memory: readMemory(db) } as const

@@ -1,11 +1,10 @@
 import type { McpServer } from '@agentclientprotocol/sdk'
 import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
-import { recallContext, recallQueryTokens } from '../db/context-recall.ts'
+import { isRecallSession, recallContext, recallQueryTokens } from '../db/context-recall.ts'
 import type { RecallBoundary } from '../db/context-recall.ts'
 import type { openDatabase } from '../db/database.ts'
 import { readFrozenContext } from '../db/primary-read.ts'
-import { readState } from '../db/runtime-state.ts'
 import { limitBytes } from '../db/context-text.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import type { createBrokerGrants } from './broker-grants.ts'
@@ -38,7 +37,7 @@ export const recallDefinition = {
 export const brokerServerName = (index: number) => index === 0 ? 'hachimi' : 'hachimi_' + index
 
 export function recallEnabled(db: ReturnType<typeof openDatabase>, task: TurnV2) {
-  return task.source === 'worker' && task.sessionId === readState(db, 'primary_session_id')
+  return task.source === 'worker' && isRecallSession(db, task.sessionId)
 }
 
 export function mountRecall(db: ReturnType<typeof openDatabase>, grants: ReturnType<typeof createBrokerGrants>, url: string, task: TurnV2,

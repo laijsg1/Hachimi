@@ -61,7 +61,7 @@ export class ModelTierChannel {
       mode: 'zero_tool', tier, signal, blocks: [{ type: 'text', text: prompt }],
       text(delta) { text = (text + delta).slice(0, 65_537) },
     }, lane)
-    if (status === 'completed' && !signal.aborted && text.length <= 65_536) return modelJsonText(text)
+    if (status === 'completed' && !signal.aborted) return text.length <= 65_536 ? modelJsonText(text) : ''
   }
 
   private pump() {

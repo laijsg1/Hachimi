@@ -151,3 +151,13 @@ it('uses a concise tool description without exposing shell arguments or credenti
   expect(rejected).toMatchObject({ summary: '正在执行终端命令检查状态。' })
   expect(JSON.stringify(rejected)).not.toContain('secret-test-value')
 })
+
+it.each([{ input: 'missing', options: undefined }, { input: 'empty', options: [] }])(
+  'creates clickable fallback options for unknown tools with $input ACP choices', ({ options }) => {
+    const collapser = new EventCollapser()
+    expect(collapser.permission({ sessionId: 'worker', toolCall: { toolCallId: 'unexpected' }, options })).toMatchObject({
+      action: expect.any(String),
+      options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
+    })
+  },
+)

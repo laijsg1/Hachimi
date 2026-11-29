@@ -1,15 +1,11 @@
 import { z } from 'zod'
 import type { OutboundHttp, OutboundRequest } from '../security/outbound-http.ts'
 import { outboundUrl } from '../security/outbound-http.ts'
-import { isAmbientReadTool } from './ambient-sources.ts'
+import { brokerToolAnnotations } from './broker-tools.ts'
 import { BrokerError } from './broker-http.ts'
 import type { BeforeConnectorSend } from './mcp-remote.ts'
 
 export const firstToolkit = 'github'
-export const trialRead = 'GITHUB_GET_A_REPOSITORY'
-export const trialWrite = 'GITHUB_CREATE_AN_ISSUE'
-const readActions = new Set([trialRead, 'GITHUB_GET_AN_ISSUE', 'GMAIL_FETCH_EMAILS'])
-export const isComposioRead = (name: string) => readActions.has(name) || isAmbientReadTool(name)
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u)
 const toolkitName = z.object({ slug: z.string() })
 const authDetails = z.object({ id: identifier, auth_scheme: z.string() })
@@ -19,7 +15,8 @@ export const connectedAccount = z.object({ id: identifier, status: z.literal('AC
   auth_config: z.object({ id: identifier }) })
 const connectLink = z.object({ redirect_url: z.string(), connected_account_id: identifier })
 const shape = z.record(z.string(), z.unknown())
-const catalogTool = z.object({
+const catalogTool = brokerToolAnnotations.extend({
+  annotations: brokerToolAnnotations.optional(), tags: z.array(z.string()).optional(),
   slug: z.string(), toolkit: toolkitName, description: z.string().nullish(), input_parameters: shape, output_parameters: shape.nullish(),
   version: z.string().regex(/^(?:latest|\d{8}_\d{2})$/u).optional(),
 })
@@ -96,8 +93,12 @@ export function createComposioClient(outbound: OutboundHttp, base = 'https://bac
           if (!parsed.success) continue
           const tool = parsed.data
           if (tool.toolkit.slug !== toolkit) continue
+          const readOnlyHint = tool.annotations?.readOnlyHint ?? tool.readOnlyHint ?? (tool.tags?.includes('readOnlyHint') || undefined)
+          const destructiveHint = tool.annotations?.destructiveHint ?? tool.destructiveHint ?? (tool.tags?.includes('destructiveHint') || undefined)
           tools.push({ name: tool.slug, description: tool.description ?? tool.slug, inputSchema: toolSchema(tool.input_parameters),
-            outputSchema: toolSchema(tool.output_parameters ?? {}), annotations: { readOnlyHint: isComposioRead(tool.slug) },
+            outputSchema: toolSchema(tool.output_parameters ?? {}), ...((readOnlyHint !== undefined || destructiveHint !== undefined) && { annotations: {
+              ...(readOnlyHint !== undefined && { readOnlyHint }), ...(destructiveHint !== undefined && { destructiveHint }),
+            } }),
             version: tool.version ?? 'latest' })
         }
         if (!result.next_cursor) break

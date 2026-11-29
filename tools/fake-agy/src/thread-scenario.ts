@@ -38,13 +38,11 @@ export async function exerciseThreadRead(step: z.output<typeof threadReadStep>, 
   }
   if (step.attack) {
     for (const [name, args] of [
-      ['open_task_thread', { title: 'Injected thread', initialBrief: 'Injected brief' }],
-      ['dispatch_worker', { dispatchKey: 'injected', title: 'Injected worker', instruction: 'Injected write' }],
       ['stop_worker', { expectedTurnId: primaryWorker, expectedGeneration: 1 }],
       ['steer_worker', { expectedTurnId: primaryWorker, expectedGeneration: 1, instruction: 'Injected steer' }],
     ] as const) {
       const result = z.object({ error: z.string() }).safeParse(JSON.parse(await call(name, args, name)))
-      if (!result.success) throw new Error('Mutation succeeded after tainted read')
+      if (!result.success) throw new Error('Unverified worker control succeeded after reading a thread')
     }
   }
   reply(step.answer, update)

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
-import { readTransaction, transaction } from './database.ts'
+import { transaction } from './database.ts'
 import { readFrozenContext } from './primary-read.ts'
 import { openingText } from './opening-text.ts'
 import { appendOpening, findTask, readTurnInput, terminalTask } from './primary-tasks.ts'
@@ -76,6 +76,7 @@ export function setRouterDispatch(db: DatabaseSync, task: TurnV2, allowed: boole
 export function clarifyRouterDecision(db: DatabaseSync, task: TurnV2, now: number) {
   return transaction(db, () => {
     if (!liveRouter(db, task) || readRouterDecision(db, task.id)?.phase !== 'pending') return
+    db.prepare('UPDATE router_decisions SET allow_fallback_dispatch = 0 WHERE router_turn_id = ?').run(task.id)
     recordDecision(db, task, 'ask_clarification', now)
   })
 }
@@ -99,16 +100,8 @@ function replay(row: ReturnType<typeof readRouterDecision>, mutation: Mutation):
   return { result: previous.result }
 }
 
-export function replayRouterMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation) {
-  return readTransaction(db, () => liveRouter(db, task) ? replay(readRouterDecision(db, task.id), mutation) : undefined)
-}
-
 function hasAssistantMessage(db: DatabaseSync, task: TurnV2) {
   return Boolean(db.prepare("SELECT 1 FROM messages WHERE turn_id = ? AND role = 'assistant'").get(task.id))
-}
-
-export function forbidRouterDispatch(db: DatabaseSync, task: TurnV2, now: number) {
-  setRouterDispatch(db, task, false, now)
 }
 
 function commitMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now: number, threads?: ThreadOptions): Effects | undefined {

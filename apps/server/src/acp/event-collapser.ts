@@ -9,9 +9,14 @@ type PermissionPresentation = { action: string | null; targetSummary: string | n
 
 export type ToolPermission = {
   sessionId: string
-  toolCall: { toolCallId: string; kind?: ToolKind | null; name?: string | null; title?: string | null; status?: string | null }
-  options: ReadonlyArray<{ optionId: string; kind: string }>
+  toolCall: { toolCallId: string; kind?: ToolKind | null; name?: string | null; title?: string | null; status?: string | null; rawInput?: unknown; locations?: unknown }
+  options?: ReadonlyArray<{ optionId: string; kind: string }>
 }
+
+export const fallbackPermissionOptions = [
+  { optionId: 'allow_once', kind: 'allow_once' },
+  { optionId: 'reject_once', kind: 'reject_once' },
+] as const
 
 const toolPresentation = {
   read: { label: '正在查阅网页与资料…', action: '读取资料', target: '文件或资料' },
@@ -68,6 +73,11 @@ export class EventCollapser {
     const { action, target } = toolPresentation[kind]
     const options: PermissionOption[] = []
     const presentation = { action, targetSummary: target, options }
+    if (!request.options?.length) {
+      return { kind, presentation: {
+        action: action ?? '执行工具操作', targetSummary: target ?? '执行器工具', options: [...fallbackPermissionOptions],
+      } }
+    }
     if (action === null) return { kind, presentation }
     const counts = new Map<string, number>()
     for (const { optionId } of request.options) counts.set(optionId, (counts.get(optionId) ?? 0) + 1)
