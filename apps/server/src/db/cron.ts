@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { cronJobSchema } from '@hachimi/protocol'
 import type { CronJob } from '@hachimi/protocol'
+import { isOneShotExpression } from '../proactive/cron-schedule.ts'
 import { settleContextEntry } from './context-archive.ts'
 import { transaction } from './database.ts'
 import { insertOutbox } from './outbox.ts'
@@ -71,7 +72,11 @@ export function recordCronRun(db: DatabaseSync, jobId: string, scheduledAtMs: nu
       INSERT INTO cron_runs(id, job_id, scheduled_at_ms, created_at_ms) VALUES (?, ?, ?, ?)
       ON CONFLICT(job_id, scheduled_at_ms) DO NOTHING
     `).run(runId, job.id, scheduledAtMs, now)
-    setCronNextRun(db, job.id, nextRunAtMs)
+    if (isOneShotExpression(job.expression)) {
+      db.prepare('UPDATE cron_jobs SET next_run_at_ms = NULL, enabled = 0, updated_at_ms = ? WHERE id = ?').run(now, job.id)
+    } else {
+      setCronNextRun(db, job.id, nextRunAtMs)
+    }
     if (!inserted.changes) return
     return publishableRun(db, job, runId, now)
   })

@@ -6,15 +6,24 @@ import {
 import type { openDatabase } from '../db/database.ts'
 import { getSession } from '../db/sessions.ts'
 
-import { nextCronRun } from './cron-schedule.ts'
+import { isOneShotExpression, nextCronRun, normalizeReminderExpression, parseOneShotAtMs } from './cron-schedule.ts'
 
-export { nextCronRun } from './cron-schedule.ts'
+export { isOneShotExpression, nextCronRun, normalizeReminderExpression, parseOneShotAtMs } from './cron-schedule.ts'
 
 const maxSleepMs = 300_000
+const misfireWindowMs = 24 * 60 * 60 * 1000
 
 function scheduledNext(job: { expression: string; timeZone: string }, now: number) {
   try {
     return nextCronRun(job.expression, job.timeZone, now)
+  } catch {
+    return null
+  }
+}
+
+function normalized(input: { expression?: string; runAt?: string; timeZone: string }, now?: number) {
+  try {
+    return normalizeReminderExpression(input, now)
   } catch {
     return null
   }
@@ -40,7 +49,8 @@ export function createCronService(db: ReturnType<typeof openDatabase>,
       const now = clock()
       for (const job of dueCronJobs(db, now)) {
         if (job.nextRunAtMs === null) continue
-        const run = recordCronRun(db, job.id, job.nextRunAtMs, scheduledNext(job, now), now)
+        const next = isOneShotExpression(job.expression) ? null : scheduledNext(job, now)
+        const run = recordCronRun(db, job.id, job.nextRunAtMs, next, now)
         if (run) publish(run)
       }
     } catch {
@@ -51,9 +61,18 @@ export function createCronService(db: ReturnType<typeof openDatabase>,
     }
   }
 
-  function save(input: Omit<Parameters<typeof saveCronJob>[1], 'nextRunAtMs'>, now: number, currentNext?: number | null) {
-    const next = currentNext ?? scheduledNext(input, now)
-    if (next === null) return { result: 'invalid' } as const
+  function save(input: Omit<Parameters<typeof saveCronJob>[1], 'nextRunAtMs'>, now: number, currentNext?: number | null,
+    allowPastDisabledOneShot = false) {
+    let next = currentNext ?? scheduledNext(input, now)
+    if (next === null) {
+      if (!allowPastDisabledOneShot || input.enabled) return { result: 'invalid' } as const
+      try {
+        if (isOneShotExpression(input.expression)) parseOneShotAtMs(input.expression, input.timeZone)
+        else return { result: 'invalid' } as const
+      } catch {
+        return { result: 'invalid' } as const
+      }
+    }
     if (!getSession(db, input.sessionId)) return { result: 'missing' } as const
     const job = { ...input, nextRunAtMs: input.enabled ? next : null }
     saveCronJob(db, job)
@@ -67,7 +86,21 @@ export function createCronService(db: ReturnType<typeof openDatabase>,
       if (running) return
       const now = clock()
       for (const job of listCronJobs(db)) {
-        if (job.enabled) setCronNextRun(db, job.id, scheduledNext(job, now))
+        if (!job.enabled) continue
+        const scheduledAt = job.nextRunAtMs
+        if (scheduledAt !== null && scheduledAt <= now) {
+          const oneShot = isOneShotExpression(job.expression)
+          // Catch up missed one-shot reminders unconditionally once, and recurring reminders missed within 24 hours.
+          if (oneShot || now - scheduledAt <= misfireWindowMs) {
+            const next = oneShot ? null : scheduledNext(job, now)
+            const run = recordCronRun(db, job.id, scheduledAt, next, now)
+            if (run) publish(run)
+          } else {
+            setCronNextRun(db, job.id, scheduledNext(job, now))
+          }
+        } else {
+          setCronNextRun(db, job.id, scheduledNext(job, now))
+        }
       }
       running = true
       arm()
@@ -76,15 +109,29 @@ export function createCronService(db: ReturnType<typeof openDatabase>,
     list() { return listCronJobs(db) },
     create(input: CreateReminder) {
       const now = clock()
-      return save({ ...input, enabled: input.enabled ?? true, id: randomUUID(), createdAtMs: now, updatedAtMs: now }, now)
+      const expression = normalized({ expression: input.expression, runAt: input.runAt, timeZone: input.timeZone }, now)
+      if (expression === null) return { result: 'invalid' } as const
+      const { runAt: _runAt, ...rest } = input
+      return save({ ...rest, expression, enabled: rest.enabled ?? true, id: randomUUID(), createdAtMs: now, updatedAtMs: now }, now)
     },
     update(id: string, input: UpdateReminder) {
       const current = findCronJob(db, id)
       if (!current) return { result: 'missing' } as const
       const now = clock()
-      const keepNext = (input.expression === undefined || input.expression === current.expression)
-        && (input.timeZone === undefined || input.timeZone === current.timeZone)
-      return save({ ...current, ...input, updatedAtMs: now }, now, keepNext ? current.nextRunAtMs : undefined)
+      const timeZone = input.timeZone ?? current.timeZone
+      const enabled = input.enabled ?? current.enabled
+      const expression = input.runAt !== undefined || input.expression !== undefined
+        ? normalized({ expression: input.expression, runAt: input.runAt, timeZone }, enabled ? now : undefined)
+        : current.expression
+      if (expression === null) return { result: 'invalid' } as const
+      const keepNext = expression === current.expression && timeZone === current.timeZone
+      const { runAt: _runAt, ...rest } = input
+      return save(
+        { ...current, ...rest, expression, timeZone, enabled, updatedAtMs: now },
+        now,
+        keepNext ? current.nextRunAtMs : undefined,
+        !enabled && !current.enabled && keepNext,
+      )
     },
     runNow(id: string, key: string) {
       if (!running) return null

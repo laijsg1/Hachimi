@@ -64,8 +64,10 @@ export function createHeartbeatService(db: ReturnType<typeof openDatabase>, work
     patch({ userEnabled }: HeartbeatPatchRequest) {
       if (!options) throw new WorkbenchError(409, '运维已禁用 Heartbeat，无法在前端开启')
       transaction(db, () => {
-        if (userEnabled && readHeartbeatState(db)?.paused) {
-          throw new WorkbenchError(409, 'Heartbeat 处于熔断暂停状态，需由运维按恢复流程重置')
+        const state = readHeartbeatState(db)
+        if (userEnabled && state?.paused) {
+          const { pauseReason: _pauseReason, ...previous } = state
+          saveHeartbeatState(db, { ...previous, paused: false, errors: 0, lastCheck: 'silent' })
         }
         saveHeartbeatPreference(db, userEnabled)
       })

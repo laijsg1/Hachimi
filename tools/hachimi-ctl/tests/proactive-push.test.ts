@@ -78,9 +78,8 @@ function observe<T>(probe: () => T, timeout = 4000) {
   return expect.poll(probe, { timeout })
 }
 
-function soon() {
-  const next = new Date(Date.now() + 3000)
-  return [next.getUTCSeconds(), next.getUTCMinutes(), next.getUTCHours(), '*', '*', '*'].join(' ')
+function soonOneShot() {
+  return 'at:' + new Date(Date.now() + 2500).toISOString()
 }
 
 function delivery(db: ReturnType<typeof openDatabase>, kind: string, id: string) {
@@ -95,7 +94,7 @@ describe('Task 3 on an isolated gateway', () => {
     await start()
     const frames = await connectActive()
     const session = await createSession()
-    const request = { sessionId: session.id, expression: soon(), timeZone: 'UTC', message: '现在核对报告' }
+    const request = { sessionId: session.id, expression: soonOneShot(), timeZone: 'UTC', message: '现在核对报告' }
     expect((await api('reminders', 'GET', undefined, false)).status).toBe(401)
     expect((await api('reminders', 'POST', request, false)).status).toBe(401)
     expect((await api('reminders', 'POST', { ...request, expression: 'invalid' })).status).toBe(400)
@@ -117,7 +116,7 @@ describe('Task 3 on an isolated gateway', () => {
       status: 'skipped', outcome: { result: 'suppressed', reason: 'active-ui-client' },
     })
 
-    const added = await api('reminders', 'POST', { ...request, expression: soon() })
+    const added = await api('reminders', 'POST', { ...request, expression: soonOneShot() })
     expect(added.status).toBe(201)
     const job = cronJobSchema.parse(await added.json())
     const reminder = () => frames.find((frame) => frame.type === 'scheduled_reminder')
@@ -145,9 +144,13 @@ describe('Task 3 on an isolated gateway', () => {
     expect(runs()).toHaveLength(1)
     expect(reminders()).toHaveLength(1)
     expect(db.prepare("SELECT id FROM delivery_outbox WHERE kind = 'scheduled_reminder'").all()).toHaveLength(1)
-    expect((await (await api('reminders')).json())).toMatchObject({ reminders: [{ id: job.id, enabled: true }] })
-    expect((await (await api('reminders/' + job.id, 'PATCH', { enabled: false })).json()))
+    expect((await (await api('reminders')).json())).toMatchObject({ reminders: [{ id: job.id, enabled: false, nextRunAtMs: null }] })
+    const recurring = cronJobSchema.parse(await (await api('reminders', 'POST', {
+      sessionId: session.id, expression: '0 9 * * *', timeZone: 'UTC', message: '每日检查',
+    })).json())
+    expect((await (await api('reminders/' + recurring.id, 'PATCH', { enabled: false })).json()))
       .toMatchObject({ enabled: false, nextRunAtMs: null })
+    expect((await api('reminders/' + recurring.id, 'DELETE')).status).toBe(204)
     expect((await api('reminders/' + job.id, 'DELETE')).status).toBe(204)
     expect(await (await api('reminders')).json()).toEqual({ reminders: [] })
     expect(runs()).toHaveLength(1)
@@ -246,7 +249,7 @@ describe('Task 3 on an isolated gateway', () => {
     expect(readHeartbeatState(db)?.calls).toBe(0)
   }, 9000)
 
-  it('pauses enabled heartbeat after ACP rate limiting and persists the alert across restart', async () => {
+  it('pauses enabled heartbeat after repeated ACP rate limiting, persists across restart, and recovers on user PATCH', async () => {
     apns = await localApns((_request, stream) => answerApns(stream, 200))
     const sample = await scenario([{ type: 'fault', mode: 'rate_limit' }])
     const heartbeat = { intervalMs: 150 }
@@ -258,7 +261,7 @@ describe('Task 3 on an isolated gateway', () => {
     await createSession()
     await instance.stop()
     await start(sample, heartbeat)
-    await observe(() => readHeartbeatState(db)).toMatchObject({ lastCheck: 'paused', paused: true, calls: 1 })
+    await observe(() => readHeartbeatState(db)).toMatchObject({ lastCheck: 'paused', paused: true, calls: 3, errors: 3 })
     await observe(() => apns?.requests).toMatchObject([{
       token: 'iphone', payload: {
         aps: { alert: { body: '打开 Dot 查看巡检' } },
@@ -269,7 +272,9 @@ describe('Task 3 on an isolated gateway', () => {
     expect(await history.json()).toMatchObject({ messages: [{ text: 'Heartbeat 巡检已暂停 · 执行器限流' }] })
     await instance.stop()
     await start(sample, heartbeat)
-    expect(readHeartbeatState(db)).toMatchObject({ lastCheck: 'paused', paused: true, calls: 1 })
+    expect(readHeartbeatState(db)).toMatchObject({ lastCheck: 'paused', paused: true, calls: 3, errors: 3 })
     expect(apns.requests).toHaveLength(1)
+    expect(await (await api('heartbeat', 'PATCH', { userEnabled: true })).json())
+      .toMatchObject({ status: 'active', userEnabled: true, errors: 0, pauseReason: null })
   }, 9000)
 })

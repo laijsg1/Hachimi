@@ -127,7 +127,7 @@ it.each(['cancel', 'steer'])('uses exact generations and preserves unknown recei
   expect(await fixture.effects()).toBe('wrote-once\n')
 }, 15000)
 
-it('cannot bypass real Heartbeat circuit breaking by PATCH and keeps its approvals private', async () => {
+it('tolerates single 429 until errorLimit, persists circuit break, recovers via user PATCH, and keeps approvals private', async () => {
   const scenario = { steps: [approve, { type: 'fault', mode: 'rate_limit' }] }
   await fixture.start(scenario, { heartbeat: heartbeatOptions })
   const native = await fixture.socket(1)
@@ -138,7 +138,7 @@ it('cannot bypass real Heartbeat circuit breaking by PATCH and keeps its approva
   await writeFile(join(fixture.isolation.workspace, 'HEARTBEAT.md'), '## Active Tasks\n- [检查文档](https://example.test/private)')
   expect((await fixture.api('heartbeat', 'PATCH', { userEnabled: true })).status).toBe(200)
   await expect.poll(heartbeat, poll).toMatchObject({
-    status: 'circuit_broken', pauseReason: '执行器限流', lastCheck: 'paused', errors: 1, callsToday: 1, activeTasksSummary: ['检查文档'],
+    status: 'circuit_broken', pauseReason: '执行器限流', lastCheck: 'paused', errors: 3, callsToday: 3, activeTasksSummary: ['检查文档'],
   })
   await expect.poll(() => native.frames.some((frame) => frame.type === 'message.created' && frame.message.text.includes('巡检已暂停')), poll).toBe(true)
   expect(native.invalid).toEqual([])
@@ -146,14 +146,15 @@ it('cannot bypass real Heartbeat circuit breaking by PATCH and keeps its approva
   expect(socket.frames.some((frame) => frame.type === 'heartbeat.updated')).toBe(true)
   using db = openDatabase(fixture.isolation.database)
   expect(db.prepare('SELECT count(*) AS count FROM permission_requests').get()?.count).toBe(0)
-  const denied = await fixture.api('heartbeat', 'PATCH', { userEnabled: true })
-  expect(denied.status).toBe(409)
-  expect(await denied.json()).toEqual({ error: 'Heartbeat 处于熔断暂停状态，需由运维按恢复流程重置' })
   expect(await (await fixture.api('heartbeat', 'PATCH', { userEnabled: false })).json())
-    .toMatchObject({ status: 'circuit_broken', userEnabled: false, errors: 1 })
+    .toMatchObject({ status: 'circuit_broken', userEnabled: false, errors: 3 })
   await fixture.stop()
   await fixture.start(undefined, { heartbeat: heartbeatOptions })
-  expect(await heartbeat()).toMatchObject({ status: 'circuit_broken', userEnabled: false, callsToday: 1 })
+  expect(await heartbeat()).toMatchObject({ status: 'circuit_broken', userEnabled: false, callsToday: 3 })
+  const recovered = await fixture.api('heartbeat', 'PATCH', { userEnabled: true })
+  expect(recovered.status).toBe(200)
+  expect(await recovered.json()).toMatchObject({ status: 'active', userEnabled: true, errors: 0, pauseReason: null })
+  expect((await fixture.api('heartbeat', 'PATCH', { userEnabled: false })).status).toBe(200)
   await fixture.stop()
   await fixture.start(undefined, { heartbeat: false })
   expect(await heartbeat()).toMatchObject({ status: 'disabled_by_ops', userEnabled: false, errors: 0 })

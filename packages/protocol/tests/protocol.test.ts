@@ -1,6 +1,6 @@
 import {
-  cronJobSchema, dotStateSchema, messageSchema, permissionDecisionSchema, permissionRequestSchema,
-  primaryMessageRequestSchema, replyPreview, sessionSchema, sessionSnapshotSchema, turnSchema, wsFrameSchema, wsTicketSchema,
+  createReminderSchema, cronJobSchema, dotStateSchema, messageSchema, permissionDecisionSchema, permissionRequestSchema,
+  primaryMessageRequestSchema, replyPreview, sessionSchema, sessionSnapshotSchema, turnSchema, updateReminderSchema, wsFrameSchema, wsTicketSchema,
 } from '../src/index.ts'
 
 const session = { id: 'session-1', title: '调研', createdAtMs: 10, updatedAtMs: 20 }
@@ -64,6 +64,10 @@ describe('shared v1 protocol', () => {
       message: '查看报告', enabled: true, createdAtMs: 20, updatedAtMs: 20, nextRunAtMs: 100,
     }
     expect(cronJobSchema.parse(job)).toEqual(job)
+    expect(createReminderSchema.parse({
+      sessionId: session.id, runAt: '2026-12-01T15:00:00', timeZone: 'Asia/Shanghai', message: '一次性提醒',
+    })).toMatchObject({ sessionId: session.id, runAt: '2026-12-01T15:00:00', enabled: true })
+    expect(updateReminderSchema.parse({ runAt: '2026-12-01T16:00:00' })).toEqual({ runAt: '2026-12-01T16:00:00' })
   })
 
   it('accepts persisted messages and ephemeral Dot state without exposing raw ACP data', () => {

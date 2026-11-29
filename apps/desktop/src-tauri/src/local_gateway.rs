@@ -55,6 +55,53 @@ fn apply_explicit_proxy_env(command: &mut Command) {
     }
 }
 
+fn extract_iana_from_zoneinfo_path(path: &Path) -> Option<String> {
+    let text = path.to_str()?;
+    let (_, iana) = text.rsplit_once("/zoneinfo/")?;
+    let trimmed = iana.trim_matches('/');
+    if trimmed.is_empty() || trimmed.starts_with(['+', '-']) || !trimmed.is_ascii() {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn detect_system_iana_timezone() -> Option<String> {
+    if let Ok(target) = fs::read_link("/etc/localtime") {
+        if let Some(iana) = extract_iana_from_zoneinfo_path(&target) {
+            return Some(iana);
+        }
+    }
+    if let Ok(canonical) = fs::canonicalize("/etc/localtime") {
+        if let Some(iana) = extract_iana_from_zoneinfo_path(&canonical) {
+            return Some(iana);
+        }
+    }
+    None
+}
+
+fn is_iana_tz_env(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && !trimmed.starts_with([':', '+', '-'])
+        && (trimmed == "UTC" || trimmed.contains('/'))
+}
+
+fn resolve_heartbeat_time_zone(
+    explicit: Option<String>,
+    tz_env: Option<String>,
+    system_iana: Option<String>,
+) -> Option<String> {
+    explicit
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            tz_env
+                .map(|value| value.trim().to_string())
+                .filter(|value| is_iana_tz_env(value))
+        })
+        .or(system_iana)
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalGatewayInfo {
@@ -226,11 +273,18 @@ fn launch(app: &AppHandle, allow_lan: bool) -> Result<ManagedGateway, String> {
         "HACHIMI_ROUTER_MODEL_COORDINATION", "HACHIMI_ROUTER_MODEL", "HACHIMI_ROUTER_THOUGHT_LEVEL",
         "HACHIMI_ROUTER_COORD_PORT", "HACHIMI_ISOLATED", "HACHIMI_COMPOSIO_BROKER_URL", "HACHIMI_OAUTH_REDIRECT_URI",
         "HACHIMI_DESKTOP_ENABLED", "HACHIMI_DESKTOP_MCP_URL", "HACHIMI_WORKBENCH_DESKTOP_VERIFIED",
-        "HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET", "HACHIMI_HEARTBEAT_ENABLED"];
+        "HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET", "HACHIMI_HEARTBEAT_ENABLED", "HACHIMI_HEARTBEAT_TIME_ZONE"];
     for (key, _) in env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("HACHIMI_")) {
         if !host_settings.iter().any(|name| key == *name) {
             command.env_remove(key);
         }
+    }
+    if let Some(time_zone) = resolve_heartbeat_time_zone(
+        env::var("HACHIMI_HEARTBEAT_TIME_ZONE").ok(),
+        env::var("TZ").ok(),
+        detect_system_iana_timezone(),
+    ) {
+        command.env("HACHIMI_HEARTBEAT_TIME_ZONE", time_zone);
     }
     if env::var_os("HACHIMI_COMPOSIO_BROKER_URL").is_none() {
         if let Some(default_broker) = option_env!("HACHIMI_DEFAULT_COMPOSIO_BROKER_URL").filter(|value| !value.trim().is_empty()) {
@@ -352,10 +406,59 @@ pub async fn get_local_gateway_status(app: AppHandle) -> Result<Option<LocalGate
 
 #[cfg(test)]
 mod tests {
-    use super::{explicit_proxy_environment, read_ready_line, ready_port};
+    use super::{
+        explicit_proxy_environment, extract_iana_from_zoneinfo_path, read_ready_line, ready_port,
+        resolve_heartbeat_time_zone,
+    };
     use crate::command_output::{format_startup_error, push_stderr_line};
     use std::collections::{HashMap, VecDeque};
+    use std::path::Path;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn resolves_iana_timezone_from_zoneinfo_and_host_preferences() {
+        assert_eq!(
+            extract_iana_from_zoneinfo_path(Path::new("/var/db/timezone/zoneinfo/Asia/Shanghai")),
+            Some("Asia/Shanghai".into())
+        );
+        assert_eq!(
+            extract_iana_from_zoneinfo_path(Path::new("/usr/share/zoneinfo/America/Argentina/Buenos_Aires")),
+            Some("America/Argentina/Buenos_Aires".into())
+        );
+        assert_eq!(extract_iana_from_zoneinfo_path(Path::new("/var/db/timezone/zoneinfo/+08:00")), None);
+        assert_eq!(extract_iana_from_zoneinfo_path(Path::new("/etc/localtime")), None);
+
+        assert_eq!(
+            resolve_heartbeat_time_zone(
+                Some("Europe/London".into()),
+                Some("America/New_York".into()),
+                Some("Asia/Shanghai".into()),
+            ),
+            Some("Europe/London".into())
+        );
+        assert_eq!(
+            resolve_heartbeat_time_zone(
+                Some("  ".into()),
+                Some("America/New_York".into()),
+                Some("Asia/Shanghai".into()),
+            ),
+            Some("America/New_York".into())
+        );
+        assert_eq!(
+            resolve_heartbeat_time_zone(
+                None,
+                Some(":/etc/localtime".into()),
+                Some("Asia/Shanghai".into()),
+            ),
+            Some("Asia/Shanghai".into())
+        );
+        assert_eq!(
+            resolve_heartbeat_time_zone(None, Some("CST-8".into()), Some("Asia/Shanghai".into())),
+            Some("Asia/Shanghai".into())
+        );
+        assert_eq!(resolve_heartbeat_time_zone(None, Some("UTC".into()), None), Some("UTC".into()));
+        assert_eq!(resolve_heartbeat_time_zone(None, None, None), None);
+    }
 
     #[test]
     fn explicit_proxy_env_forwards_only_present_non_empty_vars_and_never_bakes_scutil() {

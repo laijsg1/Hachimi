@@ -1,4 +1,7 @@
+import { isValidIanaTimeZone, resolveSystemTimeZone } from './cron-schedule.ts'
 import type { HeartbeatOptions } from './heartbeat.ts'
+
+export { resolveSystemTimeZone } from './cron-schedule.ts'
 
 function integer(value: string | undefined, fallback: number, min: number, max: number) {
   if (value === undefined) return fallback
@@ -14,9 +17,8 @@ export function heartbeatFromEnvironment(env: NodeJS.ProcessEnv, workspace: stri
   if (!enabled) return
   const window = env.HACHIMI_HEARTBEAT_ACTIVE_HOURS ?? '08:00-22:00'
   const hours = /^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/u.exec(window)
-  const timeZone = env.HACHIMI_HEARTBEAT_TIME_ZONE ?? 'UTC'
-  if (!hours || /^[+-]/u.test(timeZone)) throw new Error('Heartbeat 活动时段配置无效')
-  new Intl.DateTimeFormat('en', { timeZone })
+  const timeZone = env.HACHIMI_HEARTBEAT_TIME_ZONE ?? resolveSystemTimeZone()
+  if (!hours || !isValidIanaTimeZone(timeZone)) throw new Error('Heartbeat 活动时段配置无效')
   const interval = isolated ? env.HACHIMI_TEST_HEARTBEAT_INTERVAL_MS : undefined
   return {
     workspace,

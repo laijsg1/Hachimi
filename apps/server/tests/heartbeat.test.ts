@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import type { HeartbeatState } from '../src/db/heartbeat.ts'
-import { heartbeatFromEnvironment } from '../src/proactive/heartbeat-config.ts'
+import { formatCurrentLocalTime } from '../src/proactive/cron-schedule.ts'
+import { heartbeatFromEnvironment, resolveSystemTimeZone } from '../src/proactive/heartbeat-config.ts'
 import { _heartbeatHasActiveTasks, activeHeartbeatTasks, duringActiveHours, shouldNotify } from '../src/proactive/heartbeat-policy.ts'
 import { createHeartbeat } from '../src/proactive/heartbeat.ts'
 
@@ -37,8 +38,15 @@ describe('Heartbeat preflight and evaluator', () => {
     expect(duringActiveHours(Date.UTC(2026, 0, 20, 10), overnight)).toBe(true)
   })
 
-  it('enables by default in non-isolated mode, disables in isolated mode unless true, and fails closed on evaluator output', () => {
-    expect(heartbeatFromEnvironment({}, '/unused', false)).toMatchObject({ workspace: '/unused', intervalMs: 1_800_000 })
+  it('enables by default in non-isolated mode, resolves system IANA timeZone, and fails closed on evaluator output', () => {
+    const config = heartbeatFromEnvironment({}, '/unused', false)
+    expect(config).toMatchObject({ workspace: '/unused', intervalMs: 1_800_000 })
+    expect(config?.activeHours.timeZone).toBe(resolveSystemTimeZone())
+    expect(heartbeatFromEnvironment({ HACHIMI_HEARTBEAT_TIME_ZONE: 'America/New_York' }, '/unused', false)?.activeHours.timeZone)
+      .toBe('America/New_York')
+    expect(() => heartbeatFromEnvironment({ HACHIMI_HEARTBEAT_TIME_ZONE: '+08:00' }, '/unused', false)).toThrow()
+    expect(() => heartbeatFromEnvironment({ HACHIMI_HEARTBEAT_TIME_ZONE: 'Invalid/Zone' }, '/unused', false)).toThrow()
+    expect(formatCurrentLocalTime(Date.UTC(2026, 10, 29, 17, 20), 'Asia/Shanghai')).toBe('2026-11-30 01:20（Asia/Shanghai）')
     expect(heartbeatFromEnvironment({ HACHIMI_HEARTBEAT_ENABLED: 'false' }, '/unused', false)).toBeUndefined()
     expect(heartbeatFromEnvironment({}, '/unused', true)).toBeUndefined()
     expect(heartbeatFromEnvironment({ HACHIMI_HEARTBEAT_ENABLED: 'true' }, '/unused', true)).toMatchObject({ workspace: '/unused' })
@@ -78,12 +86,15 @@ describe('Heartbeat preflight and evaluator', () => {
   })
 
   it.each([
-    { plan: ['巡检发现', '{"should_notify":true}'], check: 'notified', messages: ['巡检发现'] },
-    { plan: ['巡检发现', '{"should_notify":"true"}'], check: 'silent', messages: [] },
-    { plan: [429], check: 'paused', messages: ['Heartbeat 巡检已暂停 · 执行器限流'] },
-    { plan: [401], check: 'paused', messages: ['Heartbeat 巡检已暂停 · 执行器认证失效'] },
-    { plan: [500, 500], check: 'paused', messages: ['Heartbeat 巡检已暂停 · 执行器连续失败'] },
-  ])('handles evaluator and circuit outcome $check for $plan', async ({ plan, check, messages }) => {
+    { plan: ['巡检发现', '{"should_notify":true}'], check: 'notified', messages: ['巡检发现'], errors: 0 },
+    { plan: ['巡检发现', '{"should_notify":"true"}'], check: 'silent', messages: [], errors: 0 },
+    { plan: [429], check: 'error', messages: [], errors: 1 },
+    { plan: [429, '巡检发现', '{"should_notify":false}'], check: 'silent', messages: [], errors: 0 },
+    { plan: [429, 429], check: 'paused', messages: ['Heartbeat 巡检已暂停 · 执行器限流'], errors: 2 },
+    { plan: [401], check: 'paused', messages: ['Heartbeat 巡检已暂停 · 执行器认证失效'], errors: 1 },
+    { plan: [403], check: 'paused', messages: ['Heartbeat 巡检已暂停 · 执行器认证失效'], errors: 1 },
+    { plan: [500, 500], check: 'paused', messages: ['Heartbeat 巡检已暂停 · 执行器连续失败'], errors: 2 },
+  ])('handles evaluator and circuit outcome $check for $plan', async ({ plan, check, messages, errors }) => {
     const workspace = await mkdtemp(join(tmpdir(), 'hachimi-heartbeat-'))
     let state: HeartbeatState | undefined
     let calls = 0
@@ -110,6 +121,7 @@ describe('Heartbeat preflight and evaluator', () => {
       heartbeat.start()
       await expect.poll(() => state?.lastCheck, { interval: 20 }).toBe(check)
       expect(state?.calls).toBe(plan.length)
+      expect(state?.errors).toBe(errors)
       expect(calls).toBe(plan.length)
       expect(delivered).toEqual(messages)
     } finally {

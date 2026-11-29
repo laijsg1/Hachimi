@@ -14,14 +14,15 @@ import { beginCancellation, recoverPrimaryTasks, settleCancellation } from '../s
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { nextCronRun } from '../src/proactive/cron-schedule.ts'
 import { createCronService } from '../src/proactive/cron-service.ts'
-import { createRoutineScheduler } from '../src/proactive/routines.ts'
+import { createRoutineScheduler, RoutineScheduleError } from '../src/proactive/routines.ts'
 import { routinePermissionLifetime } from '../src/services/background-approval.ts'
 import { createHeartbeatService } from '../src/services/heartbeat-service.ts'
 import { checkLatestReopen, removeContextSchema, removeRoutineSchema } from './support/schema.ts'
 
 const minute = 60_000
+const hour = 60 * minute
 const at = Date.UTC(2026, 10, 26, 10)
-const defaults = { name: '核对报告', prompt: '核对最新公开报告', expression: '* * * * *', timeZone: 'UTC' }
+const defaults = { name: '核对报告', prompt: '核对最新公开报告', expression: '0 * * * *', timeZone: 'UTC' }
 const dbFixture = () => {
   const db = openDatabase(':memory:')
   const sessionId = initializePrimary(db, Date.now())
@@ -37,7 +38,7 @@ it.each([
     dates: ['2026-03-09T06:30:00.000Z', '2026-03-10T06:30:00.000Z', '2026-03-11T06:30:00.000Z'],
   },
   {
-    name: 'fall back', start: '2026-11-01T04:00:00.000Z', expression: '0 30 1 * * *',
+    name: 'fall back', start: '2026-11-01T04:00:00.000Z', expression: '30 1 * * *',
     omitted: '2026-11-01T06:30:00.000Z',
     dates: ['2026-11-01T05:30:00.000Z', '2026-11-02T06:30:00.000Z', '2026-11-03T06:30:00.000Z'],
   },
@@ -78,16 +79,31 @@ it.each([
   }
 })
 
-it('skips the entire repeated hour for every-second schedules, rejects invalid cron or numeric timezone', () => {
+it('skips the entire repeated hour for every-minute schedules, rejects 6-field cron, invalid cron, or numeric timezone', () => {
   const zone = 'America/New_York'
-  expect(nextCronRun('* * * * * *', zone, Date.parse('2026-11-01T05:59:59Z'))).toBe(Date.parse('2026-11-01T07:00:00Z'))
-  expect(nextCronRun('* * * * * *', zone, Date.parse('2026-11-01T06:00:00Z'))).toBe(Date.parse('2026-11-01T07:00:00Z'))
-  for (const expression of ['H/10 9 * * *', '0 24 * * *', '1 2 3', '@daily']) {
+  expect(nextCronRun('* * * * *', zone, Date.parse('2026-11-01T05:59:59Z'))).toBe(Date.parse('2026-11-01T07:00:00Z'))
+  expect(nextCronRun('* * * * *', zone, Date.parse('2026-11-01T06:00:00Z'))).toBe(Date.parse('2026-11-01T07:00:00Z'))
+  for (const expression of ['* * * * * *', '0 30 1 * * *', 'H/10 9 * * *', '0 24 * * *', '1 2 3', '@daily']) {
     expect(() => nextCronRun(expression, zone, at)).toThrow()
   }
   for (const zone of ['+08:00', '-0500', 'America/Unknown']) {
     expect(() => nextCronRun(defaults.expression, zone, at)).toThrow()
   }
+})
+
+it('enforces routine minimum 15-minute interval, 24 runs/day cap, and rejects one-shot expressions', () => {
+  const { db, sessionId } = dbFixture()
+  using database = db
+  const scheduler = createRoutineScheduler(database, sessionId, 'epoch', { admitted() {}, changed() {} }, () => at)
+  for (const bad of ['* * * * * *', '* * * * *', '0,10 9 * * *', '*/15 * * * *', '*/30 * * * *', '0,15,30,45 9-15 * * *', 'at:2026-12-01T15:00:00']) {
+    expect(() => scheduler.create({ ...defaults, expression: bad })).toThrow(RoutineScheduleError)
+    expect(() => scheduler.preview({ expression: bad, timeZone: 'UTC' })).toThrow(RoutineScheduleError)
+  }
+  const hourly = scheduler.create({ ...defaults, expression: '0 * * * *' })
+  expect(hourly.nextRunAtMs).toBe(at + hour)
+  const capped24 = scheduler.create({ ...defaults, expression: '0,15,30,45 9-14 * * *' })
+  expect(capped24.enabled).toBe(true)
+  expect(() => scheduler.update(hourly.id, { expression: '*/30 * * * *' })).toThrow(RoutineScheduleError)
 })
 
 it('migrates v6 data to v11 and preserves existing sessions and foreign key integrity', () => {
@@ -109,62 +125,75 @@ it('migrates v6 data to v11 and preserves existing sessions and foreign key inte
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
-it('skips downtime, advances a busy slot while cancelling, resumes fresh and deduplicates run-now and scheduled slots', async () => {
+it('coalesces <=24h downtime into one catch-up, skips >24h backlog, advances busy slots, and deduplicates run-now', async () => {
   vi.useFakeTimers({ now: at })
   const { db, sessionId } = dbFixture()
   using database = db
   const admitted = vi.fn()
   const scheduler = createRoutineScheduler(database, sessionId, 'epoch', { admitted, changed() {} })
   const routine = scheduler.create(defaults)
+  const ancient = scheduler.create({ ...defaults, name: '久远例程' })
   try {
     scheduler.start()
     scheduler.stop()
-    vi.setSystemTime(at + 3 * minute)
+    // Downtime of 25 hours for `ancient` (>24h -> skip backlog) vs 2 hours for `routine` (<=24h -> 1 coalesced catch-up)
+    db.prepare('UPDATE routines SET next_run_at_ms = ? WHERE id = ?').run(at - 25 * hour, ancient.id)
+    vi.setSystemTime(at + 2 * hour + 10 * minute)
     scheduler.start()
-    expect(scheduler.list()[0]).toMatchObject({ nextRunAtMs: at + 4 * minute, recentRuns: [] })
+    expect(admitted).toHaveBeenCalledTimes(1)
+    expect(admitted.mock.calls[0]?.[0]).toMatchObject({ run: { routineId: routine.id, scheduledAtMs: at + hour } })
+    expect(scheduler.list().find(({ id }) => id === ancient.id)).toMatchObject({
+      nextRunAtMs: at + 3 * hour, lastRunAtMs: null, recentRuns: [],
+    })
+    expect(scheduler.list().find(({ id }) => id === routine.id)).toMatchObject({
+      nextRunAtMs: at + 3 * hour,
+    })
+    const initialTask = claimTask(database, sessionId, 'worker', 'epoch', Date.now())
+    if (initialTask) completeTask(database, initialTask, 'completed', Date.now(), null)
+    scheduler.update(ancient.id, { enabled: false })
+    admitted.mockClear()
+
     expect(scheduler.update(routine.id, { enabled: false })?.nextRunAtMs).toBeNull()
-    await vi.advanceTimersByTimeAsync(2 * minute)
+    await vi.advanceTimersByTimeAsync(hour)
     expect(admitted).not.toHaveBeenCalled()
-    expect(scheduler.update(routine.id, { enabled: true })?.nextRunAtMs).toBe(at + 6 * minute)
+    expect(scheduler.update(routine.id, { enabled: true })?.nextRunAtMs).toBe(at + 4 * hour)
     const first = scheduler.runNow(routine.id, 'once')
     expect(first).toMatchObject({ status: 'queued', idempotencyKey: 'once' })
     expect(scheduler.runNow(routine.id, 'once')).toEqual(first)
     expect(scheduler.runNow(routine.id, 'second')).toMatchObject({ status: 'skipped', skipReason: 'routine_busy', turnId: null })
     const task = claimTask(database, sessionId, 'worker', 'epoch', Date.now())
     if (!task) throw new Error('缺少例程任务')
-    expect(task).toMatchObject({ source: 'routine', title: routine.name, inputWatermarkSeq: 1, memoryRevision: 1 })
+    expect(task).toMatchObject({ source: 'routine', title: routine.name, memoryRevision: 1 })
     expect(readTurnInput(database, task.id).instruction).toBe(routine.prompt)
-    expect(listMessagesV2(database, sessionId, { limit: 5 })).toMatchObject([
-      { id: first?.messageId, role: 'system', kind: 'system_notice', turnId: task.id, seq: task.inputWatermarkSeq },
-    ])
     const cancelling = beginCancellation(database, sessionId, task.id, 1, Date.now())
     expect(cancelling?.task.executionStatus).toBe('cancelling')
-    await vi.advanceTimersByTimeAsync(minute)
-    const entry = scheduler.list()[0]
+    await vi.advanceTimersByTimeAsync(50 * minute)
+    const entry = scheduler.list().find(({ id }) => id === routine.id)
     expect(entry).toMatchObject({
-      nextRunAtMs: at + 7 * minute, lastRunAtMs: at + 5 * minute, lastStatus: 'skipped',
+      nextRunAtMs: at + 5 * hour, lastRunAtMs: at + 3 * hour + 10 * minute, lastStatus: 'skipped',
       recentRuns: [
-        { status: 'skipped', skipReason: 'routine_busy', scheduledAtMs: at + 6 * minute, turnId: null },
-        { status: 'skipped', scheduledAtMs: null }, { status: 'running', id: first?.id },
+        { status: 'skipped', skipReason: 'routine_busy', scheduledAtMs: at + 4 * hour, turnId: null },
+        { status: 'skipped', scheduledAtMs: null },
+        { status: 'running', id: first?.id },
+        { status: 'completed', triggerKind: 'scheduled', scheduledAtMs: at + hour },
       ],
     })
     if (!cancelling || !first || !entry?.recentRuns[0]) throw new Error('缺少运行记录')
     settleCancellation(database, cancelling.task, Date.now(), 'epoch', true)
     expect(scheduler.runNow(routine.id, 'once')).toMatchObject({ id: first.id, status: 'cancelled' })
-    expect(scheduler.list()[0]?.lastStatus).toBe('cancelled')
+    expect(scheduler.list().find(({ id }) => id === routine.id)?.lastStatus).toBe('cancelled')
 
     const insert = database.prepare(`
       INSERT INTO routine_runs(id, routine_id, trigger_kind, scheduled_at_ms, status, created_at_ms)
       VALUES (?, ?, 'scheduled', ?, 'skipped', ?)
     `)
     expect(() => insert.run('different', routine.id, entry.recentRuns[0]!.scheduledAtMs, at)).toThrow(/scheduled_at_ms/u)
-    expect(() => insert.run(first.id, routine.id, at + 7 * minute, at)).toThrow(/routine_runs.id/u)
-    db.prepare('UPDATE routines SET next_run_at_ms = ? WHERE id = ?').run(at + 6 * minute, routine.id)
+    expect(() => insert.run(first.id, routine.id, at + 5 * hour, at)).toThrow(/routine_runs.id/u)
+    db.prepare('UPDATE routines SET next_run_at_ms = ? WHERE id = ?').run(at + 4 * hour, routine.id)
     expect(admitRoutine(database, sessionId, routine.id, {
-      kind: 'scheduled', slot: at + 6 * minute, next: () => at + 7 * minute,
+      kind: 'scheduled', slot: at + 4 * hour, next: () => at + 5 * hour,
     }, 'epoch', Date.now())).toBeUndefined()
-    expect(scheduler.list()[0]?.recentRuns).toHaveLength(3)
-    expect(listMessagesV2(database, sessionId, { limit: 5 })).toHaveLength(1)
+    expect(scheduler.list().find(({ id }) => id === routine.id)?.recentRuns).toHaveLength(4)
   } finally { scheduler.stop() }
 })
 
@@ -179,9 +208,9 @@ it('rolls back every admission write if recording a scheduled run fails', () => 
     END
   `)
   expect(() => admitRoutine(database, sessionId, routine.id, {
-    kind: 'scheduled', slot: at + minute, next: () => at + 2 * minute,
-  }, 'epoch', at + minute)).toThrow('fixture rejection')
-  expect(scheduler.list()[0]).toMatchObject({ recentRuns: [], nextRunAtMs: at + minute, lastRunAtMs: null, lastStatus: null })
+    kind: 'scheduled', slot: at + hour, next: () => at + 2 * hour,
+  }, 'epoch', at + hour)).toThrow('fixture rejection')
+  expect(scheduler.list()[0]).toMatchObject({ recentRuns: [], nextRunAtMs: at + hour, lastRunAtMs: null, lastStatus: null })
   expect(database.prepare('SELECT id FROM turns').all()).toEqual([])
   expect(database.prepare('SELECT turn_id FROM turn_inputs').all()).toEqual([])
   expect(listMessagesV2(database, sessionId, { limit: 5 })).toEqual([])
@@ -235,7 +264,7 @@ it('caps background approvals at 15 minutes', () => {
   expect(routinePermissionLifetime(500)).toBe(500)
 })
 
-it('persists user preference with ops precedence and rejects circuit-breaker bypass', async () => {
+it('persists user preference with ops precedence and allows user recovery from circuit-breaker via PATCH', async () => {
   using db = openDatabase(':memory:')
   const dir = mkdtempSync(join(tmpdir(), 'hachimi-heartbeat-status-'))
   try {
@@ -251,16 +280,20 @@ it('persists user preference with ops precedence and rejects circuit-breaker byp
     expect(await service.status()).toMatchObject({ status: 'active', activeTasksSummary: ['检查报告 新内容'] })
     expect(await service.patch({ userEnabled: false })).toMatchObject({ status: 'off_by_user' })
     expect((await createHeartbeatService(db, dir, options, false, changed, wake).status()).status).toBe('off_by_user')
-    saveHeartbeatState(db, { paused: true, pauseReason: '执行器限流', day: '2026-11-26', calls: 1, errors: 1, lastCheck: 'paused', lastCheckAtMs: at })
-    expect(await service.status()).toMatchObject({ status: 'circuit_broken', pauseReason: '执行器限流', errors: 1, callsToday: 1 })
-    expect(() => service.patch({ userEnabled: true })).toThrow('需由运维按恢复流程重置')
+    saveHeartbeatState(db, { paused: true, pauseReason: '执行器限流', day: '2026-11-26', calls: 3, errors: 3, lastCheck: 'paused', lastCheckAtMs: at })
+    expect(await service.status()).toMatchObject({ status: 'circuit_broken', pauseReason: '执行器限流', errors: 3, callsToday: 3 })
     expect(await service.patch({ userEnabled: false })).toMatchObject({ status: 'circuit_broken', userEnabled: false })
-    expect(readHeartbeatState(db)).toMatchObject({ paused: true, errors: 1 })
+    expect(readHeartbeatState(db)).toMatchObject({ paused: true, errors: 3 })
     expect(wake).not.toHaveBeenCalled()
-    createHeartbeatService(db, dir, undefined, true, changed, wake)
-    expect(await service.status()).toMatchObject({ status: 'off_by_user', pauseReason: null, errors: 0 })
-    expect(await service.patch({ userEnabled: true })).toMatchObject({ status: 'active', userEnabled: true })
+    expect(await service.patch({ userEnabled: true })).toMatchObject({
+      status: 'active', userEnabled: true, pauseReason: null, errors: 0, lastCheck: 'silent',
+    })
+    expect(readHeartbeatState(db)).toMatchObject({ paused: false, errors: 0 })
+    expect(readHeartbeatState(db)?.pauseReason).toBeUndefined()
     expect(wake).toHaveBeenCalledTimes(1)
+    saveHeartbeatState(db, { paused: true, pauseReason: '执行器限流', day: '2026-11-26', calls: 3, errors: 3, lastCheck: 'paused', lastCheckAtMs: at })
+    createHeartbeatService(db, dir, undefined, true, changed, wake)
+    expect(await service.status()).toMatchObject({ status: 'active', pauseReason: null, errors: 0 })
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 

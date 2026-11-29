@@ -95,10 +95,11 @@ export function createHeartbeat(options: HeartbeatOptions, deps: Dependencies, c
 
       function failure(status: number | undefined) {
         state.errors++
-        const limited = status === 429 || status === 401 || status === 403
-        if (!limited && state.errors < options.errorLimit) return save('error')
-        const reason = status === 429 ? '执行器限流'
-          : status === 401 || status === 403 ? '执行器认证失效' : '执行器连续失败'
+        const authFailed = status === 401 || status === 403
+        // Treat HTTP 429 as transient rate limiting rather than immediate circuit break; only pause once errorLimit is reached.
+        if (!authFailed && state.errors < options.errorLimit) return save('error')
+        const reason = authFailed ? '执行器认证失效'
+          : status === 429 ? '执行器限流' : '执行器连续失败'
         deps.publish(target, 'Heartbeat 巡检已暂停 · ' + reason, { ...state, paused: true, pauseReason: reason, lastCheck: 'paused' })
       }
     })
