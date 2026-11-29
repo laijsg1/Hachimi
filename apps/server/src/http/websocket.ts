@@ -25,16 +25,20 @@ function parseFrame(data: RawData, version: 1 | 2) {
 export function attachWebSocket(server: Server, gateway: Gateway) {
   const vnc = createVncProxy(gateway.desktop, gateway.auth)
   const websocket = new WebSocketServer({ noServer: true, maxPayload: 4096 })
-  const awaitingPong = new Set<WebSocket>()
+  const missedPongs = new Map<WebSocket, number>()
   const heartbeat = setInterval(() => {
     for (const socket of websocket.clients) {
-      if (awaitingPong.has(socket)) socket.terminate()
-      else if (socket.readyState === WebSocket.OPEN) {
-        awaitingPong.add(socket)
+      if (socket.readyState !== WebSocket.OPEN) continue
+      const missed = missedPongs.get(socket) ?? 0
+      if (missed >= 2) {
+        missedPongs.delete(socket)
+        socket.terminate()
+      } else {
+        missedPongs.set(socket, missed + 1)
         socket.ping()
       }
     }
-  }, 15000).unref()
+  }, 25_000).unref()
 
   function connect(socket: WebSocket, state: AppState, version: 1 | 2, principalId: string, memoryItems: boolean, taskThreads: boolean) {
     const untrack = gateway.auth.track(principalId, () => socket.terminate())
@@ -47,13 +51,14 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
       } else socket.send(JSON.stringify(frame))
     }
 
-    const presence = gateway.subscribe(send, state, () => socket.readyState === WebSocket.OPEN && !awaitingPong.has(socket), version, taskThreads)
-    socket.on('pong', () => awaitingPong.delete(socket))
+    const presence = gateway.subscribe(send, state, () => socket.readyState === WebSocket.OPEN && (missedPongs.get(socket) ?? 0) < 2, version, taskThreads)
+    socket.on('pong', () => missedPongs.delete(socket))
     socket.on('message', (bytes, binary) => {
       if (binary) return socket.close(1003)
       const frame = parseFrame(bytes, version)
       if (frame?.type === 'app.state') presence.update(frame.state)
       else if (frame?.type === 'ping') {
+        missedPongs.delete(socket)
         send({ version, kind: 'ephemeral', type: 'pong', sentAtMs: frame.sentAtMs })
       }
     })
@@ -61,7 +66,7 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     socket.once('close', () => {
       untrack()
       presence.close()
-      awaitingPong.delete(socket)
+      missedPongs.delete(socket)
     })
   }
 

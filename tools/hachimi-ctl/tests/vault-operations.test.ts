@@ -116,8 +116,10 @@ it('runs a fixed authenticated HTTPS operation through Dot approval, projects ou
 
   const { turn: accepted } = await fixture.send('approved', 'approved vault operation')
   const card = await pending()
-  expect(card.targetSummary).toMatch(new RegExp('Integration API .* PATCH /records/r7 .* [a-f0-9]{64} .* v1$', 'u'))
+  expect(card.targetSummary).toContain('Integration API')
+  expect(card.targetSummary).toContain('PATCH /records/r7')
   expect(card.targetSummary).toContain(upstream.url)
+  expect(card.targetSummary).not.toMatch(/SHA-256|凭据 v/u)
   expect(calls).toHaveLength(0)
   await expect.poll(() => v2.frames.some((event) => event.type === 'permission.updated' && event.permission.id === card.id), wait).toBe(true)
   await expect.poll(() => apns.requests.some(({ payload }) => JSON.stringify(payload).includes(card.id)), wait).toBe(true)

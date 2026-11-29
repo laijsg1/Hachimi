@@ -16,6 +16,7 @@ export function createVncProxy(desktop: DesktopLease | undefined, auth: GatewayA
     if (!grant || !auth.active(grant.principalId)) return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
     server.handleUpgrade(request, socket, head, (ws) => {
       const tcp = createConnection(desktop.target)
+      tcp.setNoDelay(true)
       function disconnect() {
         tcp.destroy()
         ws.terminate()
@@ -26,13 +27,13 @@ export function createVncProxy(desktop: DesktopLease | undefined, auth: GatewayA
       ws.on('error', disconnect)
       if (grant.mode === 'takeover' && !detach) return disconnect()
       const filter = grant.mode === 'view' ? createRfbView((bytes) => tcp.write(bytes)) : undefined
-      let pong = true
+      let missedPongs = 0
       const heartbeat = setInterval(() => {
-        if (!pong) return disconnect()
-        pong = false
+        if (missedPongs >= 2) return disconnect()
+        missedPongs += 1
         ws.ping()
-      }, 15000).unref()
-      ws.on('pong', () => { pong = true })
+      }, 25_000).unref()
+      ws.on('pong', () => { missedPongs = 0 })
       ws.once('close', () => {
         untrack()
         clearInterval(heartbeat)
@@ -40,10 +41,16 @@ export function createVncProxy(desktop: DesktopLease | undefined, auth: GatewayA
         detach?.()
       })
       tcp.once('close', disconnect)
+      const highWaterBytes = 512 * 1024
+      const lowWaterBytes = 128 * 1024
       tcp.on('data', (bytes: Buffer) => {
         if (filter && !filter.receiveServer(bytes)) return disconnect()
-        tcp.pause()
-        ws.send(bytes, { binary: true }, (error) => error ? disconnect() : tcp.resume())
+        if (ws.readyState !== ws.OPEN) return disconnect()
+        ws.send(bytes, { binary: true }, (error) => {
+          if (error) return disconnect()
+          if (tcp.isPaused() && ws.bufferedAmount < lowWaterBytes) tcp.resume()
+        })
+        if (ws.bufferedAmount > highWaterBytes) tcp.pause()
       })
       ws.on('message', (bytes, binary) => {
         if (!binary || !Buffer.isBuffer(bytes)) return disconnect()

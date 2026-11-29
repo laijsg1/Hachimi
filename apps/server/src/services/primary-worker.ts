@@ -6,7 +6,7 @@ import { projectTurnV1, replyPreviewLimit } from '@hachimi/protocol'
 import type { MessageV2, TurnV2 } from '@hachimi/protocol'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import type { prepareProjectExecution } from '../acp/project-execution.ts'
-import { findTaskThread, recordTaskThreadOutput, setTaskThreadDirectory } from '../db/task-threads.ts'
+import { findTaskThread, recordTaskThreadOutput, setTaskThreadDirectory, setTaskThreadStatusLabel } from '../db/task-threads.ts'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import { containsPath } from '../acp/project-directories.ts'
 import { EventCollapser, fallbackPermissionOptions } from '../acp/event-collapser.ts'
@@ -280,7 +280,12 @@ export function createPrimaryWorker(ctx: WorkerContext) {
               }
             } else {
               progress.observe(event.label)
-              if (event.summary) timeline.observe(event.summary)
+              if (event.summary) {
+                timeline.observe(event.summary)
+                if (thread && setTaskThreadStatusLabel(db, task.sessionId, event.summary, now)) {
+                  ctx.threadHooks?.publish(task.sessionId)
+                }
+              }
             }
           },
           onPermission(request, requestSignal) {
@@ -326,12 +331,31 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       const reply = status === 'completed' && !signal.aborted
         ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), readRootOpening(db, task)), reportScope, Boolean(project)) : undefined
       const { limited, failureReason, execution } = routing.result()
-      return { status, reply, failureReason: failureReason ? friendlyFailureReason(failureReason) : undefined,
-        retryArm: limited && status === 'failed' && input.routing.routingMode === 'auto'
-          && !externalCall && state.drained ? execution : undefined }
+      const retryArm = limited && status === 'failed' && input.routing.routingMode === 'auto'
+        && !externalCall && state.drained ? execution : undefined
+      const friendlyReason = failureReason ? friendlyFailureReason(failureReason) : undefined
+      if (thread && !retryArm) {
+        const now = Date.now()
+        const cleared = setTaskThreadStatusLabel(db, task.sessionId, null, now)
+        const finalSummary = status === 'completed' && reply?.text.trim() ? reply.text
+          : status === 'failed' ? (friendlyReason ?? '任务未能完成') : undefined
+        const updatedOutput = finalSummary ? recordTaskThreadOutput(db, task.sessionId, now, finalSummary) : false
+        if (cleared || updatedOutput) ctx.threadHooks?.publish(task.sessionId)
+      }
+      return { status, reply, failureReason: friendlyReason, retryArm }
     } catch (error) {
       if (error instanceof BrokerError && !signal.aborted) {
-        return { status: 'failed' as const, failureReason: friendlyFailureReason(error.code) }
+        const friendlyReason = friendlyFailureReason(error.code)
+        if (thread) {
+          const now = Date.now()
+          const cleared = setTaskThreadStatusLabel(db, task.sessionId, null, now)
+          const updatedOutput = recordTaskThreadOutput(db, task.sessionId, now, friendlyReason)
+          if (cleared || updatedOutput) ctx.threadHooks?.publish(task.sessionId)
+        }
+        return { status: 'failed' as const, failureReason: friendlyReason }
+      }
+      if (thread) {
+        if (setTaskThreadStatusLabel(db, task.sessionId, null, Date.now())) ctx.threadHooks?.publish(task.sessionId)
       }
       throw error
     } finally {

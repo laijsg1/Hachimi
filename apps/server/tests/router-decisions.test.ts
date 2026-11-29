@@ -11,7 +11,7 @@ import { commitRouterMutation, finishRouterDecision, readRouterDecision } from '
 import { readRouterIntentInput } from '../src/db/router-intent-input.ts'
 import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { insertTimelineMessage, listMessagesV2 } from '../src/db/sessions.ts'
-import { beginCancellation, recoverPrimaryTasks, settleCancellation, stalledTasks } from '../src/db/steering.ts'
+import { beginCancellation, recoverPrimaryTasks, recordOperation, settleCancellation, stalledTasks } from '../src/db/steering.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createRouterTools } from '../src/services/router-tools.ts'
 import { isRouterControlCommand, verifyRouterIntent } from '../src/services/router-intent-guard.ts'
@@ -247,13 +247,13 @@ it('rejects exact control for a Router target and preserves literal steer instru
   expect(readRouterDecision(db, invalid.id)?.committed_action).toBe('ask_clarification')
 })
 
-it('allows only one transactional fallback and identifies unrecovered Routers after 35 seconds', () => {
+it('allows only one transactional fallback and identifies unrecovered Routers after 55 seconds', () => {
   using db = openDatabase(':memory:')
   const h = fixture(db)
   h.admit('Read public information')
   const task = h.claim('router')
-  expect(stalledTasks(db, h.sessionId, 35_099, 0)).toEqual([])
-  expect(stalledTasks(db, h.sessionId, 35_100, 0)).toMatchObject([{ id: task.id }])
+  expect(stalledTasks(db, h.sessionId, 55_099, 0)).toEqual([])
+  expect(stalledTasks(db, h.sessionId, 55_100, 0)).toMatchObject([{ id: task.id }])
   const options = { status: 'failed', text: 'partial preview', fallback: true, timedOut: true } as const
   expect(finishRouterDecision(db, task, 40_000, options)?.dispatch?.worker?.source).toBe('worker')
   expect(finishRouterDecision(db, task, 40_001, options)).toBeUndefined()
@@ -328,6 +328,24 @@ it.each(['open_task_thread', 'dispatch_worker'] as const)('reads a real task tra
   expect(readRouterDecision(db, router.id)).toMatchObject({ phase: 'committed', committed_action: action })
 })
 
+it('holds steer_queue as needs_review on uncertain operations and surfaces a clear timeline notice', () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const { task } = h.liveWorker('send external request')
+  expect(recordOperation(db, task, 'call-1', 'POST /records', 'dispatched_unknown', 110)).toBeDefined()
+  const steerInstruction = '请改成只读取摘要'
+  const cancelling = beginCancellation(db, h.sessionId, task.id, task.generation, 120, steerInstruction)!
+  const settled = settleCancellation(db, cancelling.task, 130, 'epoch', true)
+  expect(settled?.task.executionStatus).toBe('interrupted_unknown')
+  expect(settled?.successor).toBeUndefined()
+  expect(settled?.heldSteerInstruction).toBe(steerInstruction)
+  expect(db.prepare('SELECT status FROM steer_queue WHERE target_turn_id = ?').get(task.id)).toEqual({ status: 'needs_review' })
+  expect(settled?.message?.text).toContain('执行已隔离，外部结果需要人工核对')
+  expect(settled?.message?.text).toContain(steerInstruction)
+  expect(settled?.message?.text).toContain('已暂缓自动执行')
+  expect(h.messages().find(({ id }) => id === settled?.message?.id)?.text).toBe(settled?.message?.text)
+})
+
 it.each(['dispatch_worker', 'open_task_thread'] as const)('allows %s even when allow_fallback_dispatch is 0 from ambiguous intent', async (action) => {
   using db = openDatabase(':memory:')
   const h = fixture(db)
@@ -342,4 +360,22 @@ it.each(['dispatch_worker', 'open_task_thread'] as const)('allows %s even when a
   }
   expect(await tool(called)).toHaveProperty(action === 'dispatch_worker' ? 'workerTurnId' : 'sessionId')
   expect(readRouterDecision(db, router.id)).toMatchObject({ phase: 'committed', committed_action: action })
+})
+
+it('holds steer_queue as needs_review on uncertain operations and surfaces a clear timeline notice', () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const { task } = h.liveWorker('send external request')
+  expect(recordOperation(db, task, 'call-1', 'POST /records', 'dispatched_unknown', 110)).toBeDefined()
+  const steerInstruction = '请改成只读取摘要'
+  const cancelling = beginCancellation(db, h.sessionId, task.id, task.generation, 120, steerInstruction)!
+  const settled = settleCancellation(db, cancelling.task, 130, 'epoch', true)
+  expect(settled?.task.executionStatus).toBe('interrupted_unknown')
+  expect(settled?.successor).toBeUndefined()
+  expect(settled?.heldSteerInstruction).toBe(steerInstruction)
+  expect(db.prepare('SELECT status FROM steer_queue WHERE target_turn_id = ?').get(task.id)).toEqual({ status: 'needs_review' })
+  expect(settled?.message?.text).toContain('执行已隔离，外部结果需要人工核对')
+  expect(settled?.message?.text).toContain(steerInstruction)
+  expect(settled?.message?.text).toContain('已暂缓自动执行')
+  expect(h.messages().find(({ id }) => id === settled?.message?.id)?.text).toBe(settled?.message?.text)
 })

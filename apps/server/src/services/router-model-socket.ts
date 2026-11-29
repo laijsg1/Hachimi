@@ -47,7 +47,7 @@ async function writeFrame(socket: Socket, frame: unknown, signal: AbortSignal) {
 
 export function socketRouterModel(path: string, executors: readonly string[] = []): RouterModel {
   return async ({ userText, attachmentIds, signal, text, tool, context, coordination, onDisconnected }) => {
-    const lifetime = AbortSignal.any([signal, AbortSignal.timeout(15_000)])
+    const lifetime = AbortSignal.any([signal, AbortSignal.timeout(35_000)])
     const disconnected = new AbortController()
     const deadline = AbortSignal.any([lifetime, disconnected.signal])
     let socket: Socket | undefined

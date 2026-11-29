@@ -9,11 +9,13 @@ xauth -f "$XAUTHORITY" add "$DISPLAY" . "$(mcookie)"
 
 if command -v Xtigervnc >/dev/null; then
     vnc=Xtigervnc
+    vnc_extra=(-FrameRate 24 -CompareFB 1)
 else
     vnc=Xvnc
+    vnc_extra=()
 fi
 "$vnc" "$DISPLAY" -localhost -interface 127.0.0.1 -rfbport 5901 -SecurityTypes None \
-    -auth "$XAUTHORITY" -nolisten tcp -AlwaysShared -geometry 1280x800 -depth 24 &
+    -auth "$XAUTHORITY" -nolisten tcp -AlwaysShared -geometry 1280x800 -depth 24 "${vnc_extra[@]}" &
 vnc_pid=$!
 
 for ((attempt = 0; attempt < 100; attempt++)); do

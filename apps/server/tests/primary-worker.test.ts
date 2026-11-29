@@ -325,3 +325,49 @@ it('allows routine workers to fetch and edit isolated reports zero-approval, and
     await rm(workspace, { recursive: true, force: true })
   }
 })
+
+it('syncs sub-thread statusLabel on progress and clears it with final conclusion on completion or failure', async () => {
+  using db = openDatabase(':memory:')
+  const workspace = await mkdtemp(join(tmpdir(), 'hachimi-thread-sync-'))
+  const sessionId = initializePrimary(db, 1)
+  const opened = transaction(db, () => createTaskThreadInTransaction(db, sessionId, { title: 'Sync test', text: 'check progress', localId: 'sync-1' },
+    { now: 2, runEpoch: 'epoch', maxPromptBytes: 100_000 }, { key: 'k-sync-1' }))
+  if (opened.result !== 'created') throw new Error('thread expected')
+  const task = claimTask(db, sessionId, 'worker', 'epoch', 3, [])!
+  const events = createGatewayEvents()
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 100_000, () => {})
+  const published: (string | null)[] = []
+  const threadHooks = {
+    workerEnabled: true,
+    desktopEnabled: false,
+    directory: (cwd: string) => ({ cwd, branchLabel: null }),
+    created() {},
+    publish(id: string) { published.push(findTaskThread(db, id)?.statusLabel ?? null) },
+  }
+  const worker = createPrimaryWorker({
+    db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
+    modelRouter: new AdaptiveModelRouter(db), threadHooks,
+    executor: {
+      async execute(turn) {
+        await turn.onUpdate({ type: 'tool_call', sessionId: task.sessionId, toolCallId: 't1', kind: 'search', status: 'in_progress' })
+        expect(findTaskThread(db, opened.taskThread.sessionId)?.statusLabel).toBe('正在检索网页资料。')
+        await turn.onUpdate({ type: 'agent_message_chunk', sessionId: task.sessionId, text: '正在整理...\n最终结论：已核实一手来源。' })
+        return 'completed'
+      },
+      async close() {},
+    },
+  })
+  try {
+    const result = await worker.execute(task, signal, { drained: true })
+    expect(result.status).toBe('completed')
+    const thread = findTaskThread(db, opened.taskThread.sessionId)
+    expect(thread?.statusLabel).toBeNull()
+    expect(thread?.latestPreview).toBe('最终结论：已核实一手来源。')
+    expect(published).toContain('正在检索网页资料。')
+    expect(published.at(-1)).toBeNull()
+  } finally {
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})

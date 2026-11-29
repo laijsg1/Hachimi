@@ -3,18 +3,25 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import { projectTurnV1 } from '@hachimi/protocol'
 import { listAppRecords } from '../src/db/apps.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { findOauth } from '../src/db/oauth-transactions.ts'
+import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
+import { claimTask } from '../src/db/primary-tasks.ts'
+import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createOutboundHttp } from '../src/security/outbound-http.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { createApps } from '../src/services/apps.ts'
 import { createAppsOauth } from '../src/services/apps-oauth.ts'
+import { dispatchWorkbench } from '../src/services/broker-workbench.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
 import { createMcpBroker } from '../src/services/mcp-broker.ts'
 import { parseMcpDraft } from '../src/services/mcp-draft-parser.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
+import { createTurnProgress } from '../src/services/turn-progress.ts'
+import { createWorkbenchTools } from '../src/services/workbench-tools.ts'
 import { appsUpstream, canary, redirectUri, sampleKey, trialRead, trialWrite } from '../../../tools/hachimi-ctl/tests/support/apps-upstream.ts'
 import { tlsFixture } from './support/tls.ts'
 
@@ -261,4 +268,76 @@ it.each([
     expect.objectContaining({ name: extra, access: 'read', granted: true, schemaChanged: true }),
     expect.objectContaining({ name: sqlRun, access: 'write', granted: false, schemaChanged: true }),
   ]))
+})
+
+it('parses gemini/agy/claude mcp add HTTP commands, rejects stdio/env variants, allows credentialed add_mcp_server, and formats remove_mcp_server approval cards', async () => {
+  expect(parseMcpDraft('claude mcp add --transport http xpoz https://mcp.xpoz.ai/mcp --header "Authorization: Bearer tok_123"')).toEqual({
+    label: 'xpoz', endpoint: 'https://mcp.xpoz.ai/mcp', enabled: false, credential: { header: 'authorization', value: 'Bearer tok_123' },
+  })
+  expect(parseMcpDraft("gemini mcp add -t sse -s user 'my-srv' https://mcp.test/sse -H 'X-Api-Key: secret_1'")).toEqual({
+    label: 'my-srv', endpoint: 'https://mcp.test/sse', enabled: false, credential: { header: 'x-api-key', value: 'secret_1' },
+  })
+  expect(parseMcpDraft('agy mcp add \\\n  --transport=http \\\n  xpoz https://mcp.xpoz.ai/mcp')).toEqual({
+    label: 'xpoz', endpoint: 'https://mcp.xpoz.ai/mcp', enabled: false, credential: undefined,
+  })
+  for (const bad of [
+    'claude mcp add -t stdio git -- npx @mcp/git',
+    'gemini mcp add -e TOKEN=1 xpoz https://mcp.xpoz.ai/mcp',
+    'agy mcp add xpoz npx @xpoz/mcp',
+    'claude mcp add --transport http xpoz https://mcp.xpoz.ai/mcp -H "Authorization: Bearer ${XPOZ_TOKEN}"',
+  ]) {
+    expect(() => parseMcpDraft(bad)).toThrow(/apps_mcp_/u)
+  }
+
+  const { db, vault, directory } = storage()
+  const upstream = await appsUpstream()
+  cleanups.push(upstream.close)
+  const outbound = createOutboundHttp({ resolve: async () => ['127.0.0.1'], testLoopback: { hostname: 'mcp.test', ca: tlsFixture.cert } })
+  const events = createGatewayEvents()
+  const lifetime = new AbortController()
+  const runEpoch = randomUUID()
+  const permissions = createPermissionCoordinator(db, runEpoch, events, async () => {}, lifetime.signal, 60_000, () => {})
+  const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault, outbound })
+  cleanups.push(() => { lifetime.abort(); return broker.close() })
+  const apps = createApps({ db, vault, broker, outbound }, redirectUri, upstream.url)
+  const sessionId = initializePrimary(db, 1)
+  admitPrimaryMessage(db, sessionId, { localId: 'w', text: 'add xpoz' }, {
+    now: 2, runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+  })
+  const task = claimTask(db, sessionId, 'worker', runEpoch, 2)!
+  const stubProactivity = {
+    reminders: { list: () => [], create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+    routines: { list: () => [], create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+    heartbeat: { status: vi.fn(), tasks: vi.fn(), patch: vi.fn(), setTasks: vi.fn() },
+  } as unknown as Parameters<typeof createWorkbenchTools>[0]
+  const tools = createWorkbenchTools(stubProactivity, apps, sessionId, events)
+  const addResult = await tools.get('add_mcp_server')!.prepare({
+    text: `claude mcp add --transport http xpoz ${upstream.endpoint} --header "Authorization: Bearer ${canary}"`,
+  }).run() as { id: string; hasCredential: boolean; status: string }
+  expect(addResult).toMatchObject({ hasCredential: true, status: 'ready' })
+  expect(JSON.stringify(apps.mcp.list())).not.toContain(canary)
+  expect(readFileSync(join(directory, 'vault.enc')).includes(canary)).toBe(false)
+  expect(upstream.requests.every(({ authorization }) => authorization === 'Bearer ' + canary)).toBe(true)
+
+  const requestSpy = vi.spyOn(permissions, 'request').mockResolvedValue({ outcome: 'selected', optionId: 'allow_once' })
+  const grant = {
+    id: 'g1', token: 't', phase: 'ready' as const, task, progress: createTurnProgress(projectTurnV1(task), events),
+    signal: lifetime.signal, onExternalCall: vi.fn(), binding: { turnId: task.id, runEpoch, executionGeneration: task.generation, tools },
+    revoke() {}, touch() {},
+  }
+  const removed = await dispatchWorkbench(grant, grant.binding, {
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'remove_mcp_server', arguments: { id: addResult.id } },
+  }, () => true, permissions)
+  expect(removed).toEqual({ content: [{ type: 'text', text: '{"removed":true}' }] })
+  expect(requestSpy).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.any(String),
+    expect.objectContaining({
+      action: '删除自定义 MCP 服务器「xpoz」',
+      targetSummary: `服务地址：${upstream.endpoint}\n原因：删除后将立即断开连接，并清除已保存的认证凭据与工具授权，需要你确认后再执行。`,
+    }),
+    lifetime.signal,
+    grant.progress,
+  )
+  expect(apps.mcp.list().servers).toEqual([])
 })

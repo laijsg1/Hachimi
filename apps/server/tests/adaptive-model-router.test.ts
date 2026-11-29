@@ -14,6 +14,7 @@ import { saveState } from '../src/db/runtime-state.ts'
 import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
 import { initializePrimary, readSessionConfig } from '../src/db/workbench-state.ts'
 import { AdaptiveModelRouter, seededRandom } from '../src/services/adaptive-model-router.ts'
+import { modelRoutingContext } from '../src/services/model-routing-context.ts'
 import { checkLatestReopen, removeModelRoutingSchema } from './support/schema.ts'
 
 const epoch = 'test-epoch'
@@ -156,4 +157,71 @@ it('updates v11 in place, preserving existing queued work, user locks and foreig
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+it('restricts auto routing to Gemini-family models when available, matches cold-start thought levels, and yields to real feedback', () => {
+  using db = openDatabase(':memory:')
+  const session = initializePrimary(db, 1)
+  const router = new AdaptiveModelRouter(db, seededRandom(7))
+  const candidates = [
+    { modelId: 'claude-sonnet-5-5', thoughtLevel: 'max' },
+    { modelId: 'gpt-oss-120b-medium', thoughtLevel: 'high' },
+    { modelId: 'gemini-2.5-flash', thoughtLevel: 'low' },
+    { modelId: 'gemini-2.5-pro', thoughtLevel: 'high' },
+    { modelId: 'gemini-2.5-pro', thoughtLevel: 'max' },
+  ]
+  const highContext = { taskBucket: 'web_research' as const, complexityScore: 0.85, multimodal: false, desktop: false }
+  const lowContext = { taskBucket: 'quick_lookup' as const, complexityScore: 0.15, multimodal: false, desktop: false }
+
+  const highPicks = Array.from({ length: 40 }, () => router.choose(candidates, highContext, 1000)!)
+  expect(highPicks.every((pick) => /gemini/iu.test(pick.modelId))).toBe(true)
+  expect(highPicks.filter((pick) => pick.thoughtLevel === 'high' || pick.thoughtLevel === 'max').length).toBeGreaterThan(34)
+
+  const lowPicks = Array.from({ length: 40 }, () => router.choose(candidates, lowContext, 1000)!)
+  expect(lowPicks.every((pick) => /gemini/iu.test(pick.modelId))).toBe(true)
+  expect(lowPicks.filter((pick) => pick.thoughtLevel === 'low').length).toBeGreaterThan(30)
+
+  // Even if all Gemini arms are cooling down, auto routing stays within Gemini-family rather than falling over to non-Gemini.
+  const now = 2000
+  for (const arm of candidates.filter((c) => /gemini/iu.test(c.modelId))) {
+    admission(db, session, randomUUID(), now)
+    const task = claimTask(db, session, 'worker', epoch, now)!
+    recordModelAttempt(db, task, { ...arm, taskBucket: 'web_research', routingMode: 'auto', attemptNo: 1 }, 'v1', now)
+    rateLimitModel(db, task.id, 1, now + 1)
+    completeTask(db, task, 'failed', now + 2, null)
+  }
+  expect(router.choose(candidates, highContext, now + 5)?.modelId).toMatch(/gemini/iu)
+
+  // After real feedback accumulates on quick_lookup, Bandit rewards override cold-start bias.
+  for (let i = 0; i < 20; i++) {
+    const t = now + 100 + i * 10
+    admission(db, session, randomUUID(), t)
+    const winTask = claimTask(db, session, 'worker', epoch, t)!
+    recordModelAttempt(db, winTask, { modelId: 'gemini-2.5-pro', thoughtLevel: 'max', taskBucket: 'quick_lookup', routingMode: 'auto', attemptNo: 1 }, 'v1', t)
+    completeTask(db, winTask, 'completed', t + 500, null, { text: 'ok', attachments: [] })
+
+    admission(db, session, randomUUID(), t + 1)
+    const loseTask = claimTask(db, session, 'worker', epoch, t + 1)!
+    recordModelAttempt(db, loseTask, { modelId: 'gemini-2.5-flash', thoughtLevel: 'low', taskBucket: 'quick_lookup', routingMode: 'auto', attemptNo: 1 }, 'v1', t + 1)
+    completeTask(db, loseTask, 'completed', t + 50_000, null, { text: 'ok', attachments: [] })
+    transaction(db, () => reconcileModelFeedback(db, loseTask.id, 'corrected', t + 50_001))
+  }
+  const learnedPicks = Array.from({ length: 40 }, () => router.choose(candidates, lowContext, now + 1000)!)
+  expect(learnedPicks.filter((pick) => pick.modelId === 'gemini-2.5-pro' && pick.thoughtLevel === 'max').length).toBeGreaterThan(34)
+})
+
+it('raises complexityScore floor for multimodal, web_research, and deep_synthesis prompts', () => {
+  const base = { routingMode: 'auto' as const, pinnedModel: null, pinnedThoughtLevel: null }
+  expect(modelRoutingContext(base, { instruction: '看图', multimodal: true, desktop: false, browserEnabled: false })).toMatchObject({
+    taskBucket: 'multimodal_task', complexityScore: 0.72,
+  })
+  expect(modelRoutingContext({ ...base, taskBucket: 'web_research' }, {
+    instruction: '查播客来源', multimodal: false, desktop: false, browserEnabled: false,
+  })).toMatchObject({ taskBucket: 'web_research', complexityScore: 0.72 })
+  expect(modelRoutingContext({ ...base, taskBucket: 'deep_synthesis' }, {
+    instruction: '总结', multimodal: false, desktop: false, browserEnabled: false,
+  })).toMatchObject({ taskBucket: 'deep_synthesis', complexityScore: 0.72 })
+  expect(modelRoutingContext(base, {
+    instruction: '几点了', multimodal: false, desktop: false, browserEnabled: false,
+  }).complexityScore).toBeLessThan(0.35)
 })

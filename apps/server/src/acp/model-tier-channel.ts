@@ -37,7 +37,7 @@ export class ModelTierChannel {
     return !this.closed && !this.retirement && this.executor.available()
   }
 
-  private executeInternal(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? 15_000 : 30_000): Promise<{ status: Status; preempted: boolean }> {
+  private executeInternal(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? 35_000 : 30_000): Promise<{ status: Status; preempted: boolean }> {
     if (round.signal.aborted) return Promise.resolve({ status: 'cancelled', preempted: true })
     if (!this.available()) return Promise.resolve({ status: 'failed', preempted: true })
     if (lane === 'background' && round.mode !== 'zero_tool') return Promise.resolve({ status: 'failed', preempted: false })
@@ -65,7 +65,7 @@ export class ModelTierChannel {
     return result.promise.finally(() => abort[Symbol.dispose]())
   }
 
-  async execute(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? 15_000 : 30_000): Promise<Status> {
+  async execute(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? 35_000 : 30_000): Promise<Status> {
     return (await this.executeInternal(round, lane, timeoutMs)).status
   }
 

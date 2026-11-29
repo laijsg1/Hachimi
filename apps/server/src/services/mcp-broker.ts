@@ -133,6 +133,14 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     const fieldNames = call.keys.sort().join(', ') || '无'
     const target = prepared ? withRedactor(vault, (redact) => redact(
       `${account.label} · ${prepared.destination} · ${prepared.request} · 参数 SHA-256 ${paramsHash} · 字段 ${fieldNames} · 凭据 v${prepared.credentialVersion}`)) : `${account.label} [${connector?.targetAccountId ?? account.id}] · ${host} · v${account.credential_version} · ${tool.action}`
+    const destination = prepared ? prepared.destination : host
+    const operation = prepared ? `${tool.action}（${prepared.request}）` : tool.action
+    const targetSummary = withRedactor(vault, (redact) => redact([
+      `目标服务：${account.label}（${destination}）`,
+      `操作内容：${operation}`,
+      `涉及字段：${fieldNames}`,
+      '确认原因：该操作将向外部服务写入或修改数据，需要你确认后再执行。',
+    ].join('\n')))
     const entry = {
       turnId: task.id, generation: task.generation, accountId: account.id, tool: tool.name, paramsHash,
       credentialVersion: account.credential_version, grantId: grant.id,
@@ -141,7 +149,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     if (write) {
       if (hasBrokerApproval(db, entry)) throw new BrokerError(409, 'broker_operation_already_requested')
       const decision = await permissions.request(projectTurnV1(task), toolCallId, {
-        action: tool.action, targetSummary: prepared ? target : target + ' · 字段 ' + fieldNames,
+        action: tool.action, targetSummary,
         options: [...options],
       }, signal, grant.progress, {
         lifetimeMs: task.source === 'routine'

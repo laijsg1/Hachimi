@@ -2,7 +2,7 @@ import { replyPreviewLimit } from '@hachimi/protocol'
 import type { MessageV2, TurnV2 } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { readRootOpening, readTurnInput } from '../db/primary-tasks.ts'
-import { finishRouterDecision, insertRouterDecision, setRouterDispatch } from '../db/router-decisions.ts'
+import { commitRouterMutation, finishRouterDecision, insertRouterDecision, readRouterDecision, setRouterDispatch } from '../db/router-decisions.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import { stripOpening } from './receipt-text.ts'
 import { createRouterChannel } from './router-channel.ts'
@@ -105,6 +105,19 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
         return
       }
       const timedOut = timeout.aborted
+      if (typeof decision === 'object' && readRouterDecision(db, task.id)?.phase === 'pending') {
+        const committed = commitRouterMutation(db, task, {
+          action: decision.intent === 'stop' ? 'stop_worker' : 'steer_worker',
+          callId: 'verified-control-fallback',
+          turnId: decision.turnId,
+          generation: decision.generation,
+          ...(decision.instruction !== undefined && { instruction: decision.instruction }),
+        }, Date.now())
+        if (committed?.cancellation) {
+          text = ''
+          hooks.steering.apply(committed.cancellation)
+        }
+      }
       if (!blocksRouterDispatch(decision) && !signal.aborted) {
         if (timedOut || status === 'failed') {
           if (++consecutiveFailures >= 2) openUntilMs = Date.now() + 60_000

@@ -16,12 +16,31 @@ const fields = `tt.*, CASE
   ELSE coalesce((SELECT execution_status FROM turns WHERE session_id = tt.session_id ORDER BY rowid DESC LIMIT 1), 'idle')
 END AS status`
 
+function extractLatestPreview(raw: unknown) {
+  if (typeof raw !== 'string' || !raw.trim()) return null
+  const lines: string[] = []
+  for (const rawLine of raw.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim()
+    if (!trimmed) continue
+    if (/^(?:正在|请稍等)/u.test(trimmed)) continue
+    if (/^(?:[-*+]\s+)?(?:查看|完整|详细)?报告(?:[：:]\s*)?\[[^\]]*\]\([^)]+\)$/u.test(trimmed)) continue
+    if (/^(?:[-*+]\s+)?\[[^\]]+\]\(reports\/[^)]+\)$/iu.test(trimmed)) continue
+    const cleaned = replyPreview(trimmed)
+    if (!cleaned || /^(?:正在|请稍等)/u.test(cleaned)) continue
+    lines.push(cleaned)
+    if (lines.length >= 3) break
+  }
+  if (!lines.length) return null
+  // taskThreadSchema caps latestPreview at 160 chars; keep 2-3 clean lines within the protocol limit.
+  return lines.join('\n').slice(0, 160).replace(/[\uD800-\uDBFF]$/u, '').trimEnd() || null
+}
+
 function taskThread(row: Row) {
   return taskThreadSchema.parse({
     sessionId: row.session_id, anchorMessageId: row.anchor_message_id, title: row.title, cwd: row.cwd,
     branchLabel: row.branch_label, statusLabel: row.status_label, status: row.status === 'interrupted' ? 'interrupted_unknown' : row.status,
     version: row.version, lastActiveAtMs: row.last_active_at_ms, createdAtMs: row.created_at_ms, updatedAtMs: row.updated_at_ms,
-    latestPreview: typeof row.latest_preview === 'string' ? replyPreview(row.latest_preview.split(/\r?\n/u).find((line) => line.trim()) ?? '') || null : null,
+    latestPreview: extractLatestPreview(row.latest_preview),
   })
 }
 
@@ -81,6 +100,15 @@ export function setTaskThreadDirectory(db: DatabaseSync, sessionId: string, cwd:
     UPDATE task_threads SET cwd = ?, branch_label = ?, version = version + 1, updated_at_ms = max(updated_at_ms, ?)
     WHERE session_id = ? AND (cwd IS NOT ? OR branch_label IS NOT ?)
   `).run(cwd, branchLabel, now, sessionId, cwd, branchLabel).changes)
+}
+
+export function setTaskThreadStatusLabel(db: DatabaseSync, sessionId: string, statusLabel: string | null, now: number) {
+  const normalized = statusLabel ? replyPreview(statusLabel).slice(0, 80).replace(/[\uD800-\uDBFF]$/u, '').trim() || null : null
+  return Boolean(db.prepare(`
+    UPDATE task_threads SET status_label = ?, version = version + 1,
+      last_active_at_ms = max(last_active_at_ms, ?), updated_at_ms = max(updated_at_ms, ?)
+    WHERE session_id = ? AND status_label IS NOT ?
+  `).run(normalized, now, now, sessionId, normalized).changes)
 }
 
 export function recordTaskThreadOutput(db: DatabaseSync, sessionId: string, now: number, text?: string) {

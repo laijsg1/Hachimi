@@ -33,6 +33,36 @@ export function supportsTask(arm: Pick<CandidateArm, 'multimodal' | 'desktop'>, 
   return !(context.multimodal && arm.multimodal === false) && !(context.desktop && arm.desktop === false)
 }
 
+const highComplexityBuckets = new Set<TaskBucket>(['web_research', 'deep_synthesis', 'multimodal_task', 'code_verify'])
+
+function coldStartPrior(arm: CandidateArm, context: RoutingContext, complexity: number, sampleCount: number) {
+  // Smoothly decay cold-start bias so observed Bandit rewards dominate as samples accumulate.
+  const weight = 1 / (1 + sampleCount * 0.5)
+  const thought = arm.thoughtLevel.trim().toLowerCase()
+  const model = arm.modelId.toLowerCase()
+  const highComplexity = complexity >= 0.6 || highComplexityBuckets.has(context.taskBucket)
+  let delta = 0
+  if (highComplexity) {
+    if (thought === 'max' || thought === 'xhigh') delta += 0.5
+    else if (thought === 'high' || thought === 'deep') delta += 0.45
+    else if (thought === 'medium') delta += 0.1
+    else if (thought === 'low' || thought === 'minimal' || thought === 'none' || thought === 'off') delta -= 0.35
+    if (/gemini/u.test(model)) {
+      if (/\bpro\b/u.test(model)) delta += 0.15
+      else if (/lite/u.test(model)) delta -= 0.15
+    }
+  } else if (complexity < 0.35 && context.taskBucket === 'quick_lookup') {
+    if (thought === 'low' || thought === 'minimal') delta += 0.28
+    else if (thought === 'medium') delta += 0.2
+    else if (thought === 'high' || thought === 'max' || thought === 'xhigh') delta -= 0.15
+    if (/gemini/u.test(model) && /flash/u.test(model)) delta += 0.08
+  } else {
+    if (thought === 'medium') delta += 0.12
+    else if (thought === 'high') delta += 0.08
+  }
+  return delta * weight
+}
+
 export class AdaptiveModelRouter {
   private readonly db: ReturnType<typeof openDatabase>
   private readonly random: () => number
@@ -43,8 +73,10 @@ export class AdaptiveModelRouter {
   }
 
   choose(candidates: CandidateArm[], context: RoutingContext, now = Date.now()) {
-    const ranked = candidates.filter((arm) => supportsTask(arm, context) && (arm.quotaPressure ?? 0) < 1)
-      .map((arm) => ({ arm, stats: modelArmStats(this.db, { ...arm, taskBucket: context.taskBucket }) }))
+    const supported = candidates.filter((arm) => supportsTask(arm, context) && (arm.quotaPressure ?? 0) < 1)
+    const gemini = supported.filter((arm) => /gemini/iu.test(arm.modelId))
+    const pool = gemini.length ? gemini : supported
+    const ranked = pool.map((arm) => ({ arm, stats: modelArmStats(this.db, { ...arm, taskBucket: context.taskBucket }) }))
     const available = ranked.filter(({ stats }) => stats.cooldown_until_ms <= now)
     if (!available.length) {
       return ranked.reduce<typeof ranked[number] | undefined>((soonest, entry) =>
@@ -57,7 +89,7 @@ export class AdaptiveModelRouter {
       const a = gammaSample(stats.alpha, this.random)
       const b = gammaSample(stats.beta, this.random)
       const utility = (0.55 + 1.45 * c) * a / (a + b) - (1.15 - c) * Math.min(1, stats.latency_ema_ms / 60_000)
-        - (0.65 - 0.3 * c) * (arm.quotaPressure ?? 0)
+        - (0.65 - 0.3 * c) * (arm.quotaPressure ?? 0) + coldStartPrior(arm, context, c, stats.sample_count)
       if (utility > bestUtility) {
         best = arm
         bestUtility = utility

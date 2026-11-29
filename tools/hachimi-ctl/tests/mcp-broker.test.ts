@@ -107,7 +107,7 @@ it('drives real HTTP MCP read and approval-gated write from ACP, delivers Dot an
   await expect.poll(() => apns.requests.map(({ payload }) => payload), wait).toContainEqual(expect.objectContaining({
     body: expect.objectContaining({ kind: 'permission', permissionId: permission.id }),
   }))
-  expect(permission.targetSummary).toContain('Isolated account [fixture-account] · mcp.test:')
+  expect(permission.targetSummary).toContain('目标服务：Isolated account（mcp.test:')
   expect(calls).toEqual([{ name: 'read', authorization: 'Bearer ' + sentinel, arguments: {} }])
   const path = 'permissions/' + permission.id + '/resolve'
   expect((await Promise.all([fixture.api(path, 'POST', allow), fixture.api(path, 'POST', allow)]))

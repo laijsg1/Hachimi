@@ -105,10 +105,14 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
     const result = id.success ? await workbench.attachments.read(id.data) : undefined
     if (result) {
       const { file, bytes } = result
-      if (file.origin === 'report' && searchParams.get('preview') !== '1') workbench.reportDownloaded(file.id)
+      const preview = searchParams.get('preview') === '1'
+      if (file.origin === 'report' && !preview) workbench.reportDownloaded(file.id)
       response.writeHead(200, {
-        'content-type': file.mediaType, 'content-length': bytes.length, 'cache-control': 'no-store',
-        'x-content-type-options': 'nosniff', 'content-disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(file.name),
+        'content-type': file.mediaType,
+        'content-length': bytes.length,
+        'cache-control': preview ? 'private, max-age=3600' : 'no-store',
+        'x-content-type-options': 'nosniff',
+        'content-disposition': `${preview ? 'inline' : 'attachment'}; filename*=UTF-8''` + encodeURIComponent(file.name),
       })
       return response.end(bytes)
     }

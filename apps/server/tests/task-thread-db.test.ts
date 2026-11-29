@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
-import { listTaskThreads, readThreadForRouter, recentTaskDirectories } from '../src/db/task-threads.ts'
+import { findTaskThread, listTaskThreads, readThreadForRouter, recentTaskDirectories, recordTaskThreadOutput, setTaskThreadStatusLabel } from '../src/db/task-threads.ts'
 import { insertRouterDecision } from '../src/db/router-decisions.ts'
 import { claimTask, completeTask, insertTask } from '../src/db/primary-tasks.ts'
 import { createSession, insertTimelineMessage, listMessagesV2 } from '../src/db/sessions.ts'
@@ -94,4 +94,25 @@ it('bounds Router thread reads by UTF-8 bytes and preserves the latest message r
   })
   expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(16 * 1024)
   expect(result.messages[0]?.text).toMatch(/^(?:🧪)+$/u)
+})
+
+it('skips leading progress and pure report link lines in latestPreview and updates statusLabel cleanly', () => {
+  using db = openDatabase(':memory:')
+  const primary = createSession(db, 'primary', now)
+  const opened = transaction(db, () => createTaskThreadInTransaction(db, primary.id, { localId: 'preview', text: 'research' },
+    options, { key: 'client:preview' }))
+  if (opened.result !== 'created') throw new Error(opened.result)
+  const sessionId = opened.taskThread.sessionId
+  expect(setTaskThreadStatusLabel(db, sessionId, '正在检索网页资料。', now + 1)).toBe(true)
+  expect(setTaskThreadStatusLabel(db, sessionId, '正在检索网页资料。', now + 2)).toBe(false)
+  expect(findTaskThread(db, sessionId)?.statusLabel).toBe('正在检索网页资料。')
+
+  recordTaskThreadOutput(db, sessionId, now + 3, '正在获取网页...\n[报告](reports/summary.md)\n## 核心结论\n- 第一点：已核实原始出处\n- 第二点：时间线一致')
+  expect(findTaskThread(db, sessionId)?.latestPreview).toBe('核心结论\n第一点：已核实原始出处\n第二点：时间线一致')
+
+  recordTaskThreadOutput(db, sessionId, now + 4, '正在整理...')
+  expect(findTaskThread(db, sessionId)?.latestPreview).toBeNull()
+
+  expect(setTaskThreadStatusLabel(db, sessionId, null, now + 5)).toBe(true)
+  expect(findTaskThread(db, sessionId)?.statusLabel).toBeNull()
 })

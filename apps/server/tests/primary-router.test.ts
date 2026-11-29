@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import type { WsFrameV2 } from '@hachimi/protocol'
 import { expect, it, vi } from 'vitest'
 import type { AgentExecutor } from '../src/acp/agent-executor.ts'
+import { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
+import type { RouterAcpExecutor } from '../src/acp/router-acp-executor.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { initializeMemory } from '../src/db/memory-items.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
@@ -328,4 +330,69 @@ it('does not let ambiguous intent block dispatch_worker when a worker is already
     expect(readRouterDecision(r.db, next.id)?.committed_action).toBe('dispatch_worker')
     expect(r.workers()).toHaveLength(2)
   } finally { await r.close() }
+})
+
+it.each(['stop', 'steer'] as const)('commits verified %s control even when the Router model times out or fails', async (intent) => {
+  const workerGate = Promise.withResolvers<void>()
+  const r = await runtime(async () => new Promise(() => {}), {
+    deadlineMs: 120,
+    verifier: ({ activeWorkers }) => ({
+      intent,
+      targetTurnId: activeWorkers[0]!.turnId,
+      ...(intent === 'steer' && { instruction: '只整理公开一手来源' }),
+    }),
+  })
+  r.main.mockImplementation(async (turn) => {
+    if (turn.text.includes('只整理公开一手来源')) {
+      await turn.onUpdate({ type: 'agent_message_chunk', text: '已按改向完成。', sessionId: r.sessionId })
+      return 'completed'
+    }
+    await workerGate.promise
+    return turn.signal.aborted ? 'cancelled' : 'completed'
+  })
+  try {
+    admitPrimaryMessage(r.db, r.sessionId, { localId: 'seed', text: '做一个长任务' }, {
+      now: Date.now(), runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 10_000,
+    })
+    await expect.poll(() => r.workers()[0]?.executionStatus, poll).toBe('running')
+    const initialWorker = r.workers()[0]!
+    const controlTurn = r.primary.post({
+      localId: 'control',
+      text: intent === 'stop' ? '停掉当前任务' : '改向：只整理公开一手来源',
+    }, true).turn!
+    await expect.poll(() => r.task(controlTurn.id)?.executionStatus, poll).toBe('completed')
+    expect(readRouterDecision(r.db, controlTurn.id)?.committed_action).toBe(intent === 'stop' ? 'stop_worker' : 'steer_worker')
+    expect(r.task(initialWorker.id)?.executionStatus).toBe('cancelling')
+    workerGate.resolve()
+    if (intent === 'stop') {
+      await expect.poll(() => r.task(initialWorker.id)?.executionStatus, poll).toBe('cancelled')
+      expect(r.messages().some(({ text }) => text === '已提交停止请求。')).toBe(true)
+    } else {
+      await expect.poll(() => r.workers().find((w) => w.generation === 2)?.executionStatus, poll).toBe('completed')
+      expect(r.messages().some(({ text }) => text === '已提交改向请求。')).toBe(true)
+    }
+  } finally {
+    workerGate.resolve()
+    await r.close()
+  }
+})
+
+it('uses a 35s default foreground timeout on ModelTierChannel', async () => {
+  const spy = vi.spyOn(AbortSignal, 'timeout')
+  const channel = new ModelTierChannel({
+    available: () => true,
+    execute: async () => 'completed',
+    async retire() {},
+    async close() {},
+  } as unknown as RouterAcpExecutor)
+  try {
+    await channel.execute({
+      mode: 'zero_tool', tier: 'hydrogen', signal: new AbortController().signal,
+      blocks: [{ type: 'text', text: 'hi' }], text() {},
+    }, 'foreground')
+    expect(spy).toHaveBeenCalledWith(35_000)
+  } finally {
+    spy.mockRestore()
+    await channel.close()
+  }
 })
