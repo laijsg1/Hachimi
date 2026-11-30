@@ -9,6 +9,8 @@ import type { SessionOffer } from './session-config.ts'
 import { negotiateRouterModel, routerTierPreferences } from './router-tier-negotiation.ts'
 import type { ModelTier, RouterFallback } from './router-tier-negotiation.ts'
 import { assertRouterCwd, routerToolName, routerWire, scopedRouterInput, zeroToolPrompt } from './scoped-router.ts'
+import { observePrompt } from './prompt-observer.ts'
+import type { PromptObserver } from './prompt-observer.ts'
 import { isRecord } from './session-updates.ts'
 
 const sessionMetadata = new Set(['config_option_update', 'available_commands_update', 'session_info_update'])
@@ -35,11 +37,14 @@ type ActiveRound = RouterRound & { session?: string; tools: Set<string>; failed:
 type ExecutorOptions = {
   model?: string; thought?: string; maxSessions?: number; idleMs?: number; cancelMs?: number
   systemPromptAppend?: string
+  observePrompt?: PromptObserver
   onTiming?: (timing: { tier: ModelTier; mode: RouterRound['mode']; sessionSetupMs: number; promptMs: number }) => void
   onNegotiated?: (offer: SessionOffer & { sessionId: string; modeId: 'default'; mode: RouterRound['mode']; tier: ModelTier; fallback: RouterFallback[] }) => void
 }
 type Process = {
   transport: RouterTransport
+  generation: number
+  version: string | null
   client: ReturnType<typeof connectAcpClient>
   sessions: Set<string>
   death: AbortController
@@ -48,6 +53,7 @@ type Process = {
 }
 
 export class RouterAcpExecutor {
+  private generation = 0
   private hot?: Process
   private round?: ActiveRound
   private execution?: Promise<'completed' | 'cancelled' | 'failed'>
@@ -163,12 +169,16 @@ export class RouterAcpExecutor {
           throw new Error('router_tool_forbidden')
         }
         round.tools.add(id)
+        if (this.options.observePrompt) observePrompt(this.options.observePrompt, { kind: 'tool', id })
       }
     })
     const input = scopedRouterInput(this.boundary.cwd, this.boundary.port, (frame) => {
       if (frame.method === 'session/prompt') promptId = frame.id
     }, this.systemPromptAppend, () => this.round?.mode)
     const client = connectAcpClient({ stdin: input, stdout: output }, {
+      onWireUsage: this.options.observePrompt && ((sessionId, wire, decoded) => {
+        if (this.hot === proc && this.round?.session === sessionId) observePrompt(this.options.observePrompt, { kind: 'usage', wire, decoded })
+      }),
       onUpdate: (update) => {
         const round = this.round
         if (this.hot === proc && !round?.failed && !round?.signal.aborted && round?.session === update.sessionId) {
@@ -186,7 +196,7 @@ export class RouterAcpExecutor {
         return { outcome: 'cancelled' }
       },
     })
-    proc = { client, transport, sessions: new Set(), death }
+    proc = { client, transport, sessions: new Set(), death, generation: ++this.generation, version: null }
     this.hot = proc
     output.on('error', (error: Error) => {
       if (this.hot !== proc) return
@@ -213,14 +223,19 @@ export class RouterAcpExecutor {
     }
     void transport.closed.then(exited, exited).catch(() => undefined)
     if (signal.aborted) signal.throwIfAborted()
-    await client.initialize(AbortSignal.any([signal, death.signal, AbortSignal.timeout(10_000)]))
+    const initialized = await client.initialize(AbortSignal.any([signal, death.signal, AbortSignal.timeout(10_000)]))
+    proc.version = initialized.agentInfo?.version ?? null
     return proc
   }
 
   private async prompt(proc: Process, round: ActiveRound) {
     const { signal, blocks } = round
     const session = round.session!
+    const started = this.options.observePrompt ? performance.now() : 0
     const prompt = proc.client.prompt(session, blocks)
+    if (this.options.observePrompt) void prompt.then((result) => {
+      if (this.round === round) observePrompt(this.options.observePrompt, { kind: 'prompt', usage: Reflect.get(result, 'usage'), elapsedMs: performance.now() - started })
+    }, () => undefined)
     const interrupted = Promise.withResolvers<undefined>()
     const boundary = AbortSignal.any([signal, proc.death.signal])
     const listen = addAbortListener(boundary, () => interrupted.resolve(undefined))
@@ -259,6 +274,9 @@ export class RouterAcpExecutor {
             if (!id || proc.sessions.has(id)) throw new Error('router_session_reused')
             round.session = id
             proc.sessions.add(id)
+            if (this.options.observePrompt) observePrompt(this.options.observePrompt, {
+              kind: 'session', sessionId: id, processGeneration: proc.generation, providerVersion: proc.version,
+            })
           },
         })
         return { proc, offer, signal }
@@ -273,7 +291,9 @@ export class RouterAcpExecutor {
   private async run(round: ActiveRound) {
     let proc: Process | undefined
     let status: 'completed' | 'cancelled' | 'failed' = 'failed'
+    let observedStatus: 'cancelled' | 'failed' | undefined
     let recycle = false
+    if (this.options.observePrompt) observePrompt(this.options.observePrompt, { kind: 'start', mode: round.mode })
     try {
       const tier = round.tier ?? 'neon'
       const preferences = routerTierPreferences(tier, round.mode === 'coord' ? this.options : undefined)
@@ -287,6 +307,10 @@ export class RouterAcpExecutor {
         this.failRound('router_mode_forbidden')
         throw new Error('router_mode_forbidden')
       }
+      if (this.options.observePrompt) observePrompt(this.options.observePrompt, {
+        kind: 'negotiated', sessionId: offer.sessionId, processGeneration: proc.generation, providerVersion: proc.version,
+        offer: { ...offer }, setupMs: sessionSetupMs,
+      })
       this.options.onNegotiated?.({ ...offer, modeId: offer.modeId, mode: round.mode, tier, fallback })
       if (!offer.model) recycle = true
       if (round.mode === 'zero_tool' && !offer.model) throw new Error('router_model_unreported')
@@ -299,8 +323,10 @@ export class RouterAcpExecutor {
       })
       return status
     } catch {
-      return round.signal.aborted || round.failed ? 'cancelled' : 'failed'
+      observedStatus = round.signal.aborted || round.failed ? 'cancelled' : 'failed'
+      return observedStatus
     } finally {
+      if (this.options.observePrompt) observePrompt(this.options.observePrompt, { kind: 'end', status: observedStatus ?? status })
       proc ??= this.hot
       if (proc && (recycle || round.failed || status === 'failed' || proc.death.signal.aborted || proc.sessions.size >= (this.options.maxSessions ?? 32))) {
         await this.stop(proc)

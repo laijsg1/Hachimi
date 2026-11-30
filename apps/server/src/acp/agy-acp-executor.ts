@@ -6,9 +6,11 @@ import type { AgentExecutor, AgentTurn } from './agent-executor.ts'
 import { launchManagedAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
 
+import { observePrompt } from './prompt-observer.ts'
+import type { PromptObserver } from './prompt-observer.ts'
 import type { ProjectLaunch } from './project-execution.ts'
 
-type ExecutorOptions = LaunchOptions & { systemPromptAppend?: string; projectLaunch?: ProjectLaunch }
+type ExecutorOptions = LaunchOptions & { systemPromptAppend?: string; projectLaunch?: ProjectLaunch; observePrompt?: PromptObserver }
 
 type Bootstrap = () => Promise<readonly { name: string; text: string }[]>
 
@@ -28,6 +30,7 @@ type Worker = {
   active: Map<string, {
     turn: AgentTurn; filter: ReturnType<typeof antigravityUpdateFilter>; signal: AbortSignal; invalidMode: AbortController
   }>
+  generation: number
   version: string | null
   exited: boolean
   detached?: boolean
@@ -40,6 +43,7 @@ export class AgyAcpExecutor implements AgentExecutor {
   private readonly options: ExecutorOptions
   private readonly register: (path: string) => void
   private readonly unregister: (path: string) => void
+  private generation = 0
   private starting?: Promise<Worker>
   private readonly pendingStarts = new Set<Promise<Worker>>()
   private readonly workers = new Set<Worker>()
@@ -83,20 +87,28 @@ export class AgyAcpExecutor implements AgentExecutor {
       turn.signal.throwIfAborted()
       worker.users.add(turn)
       const { client, sessions, active } = worker
+      const observer = this.options.observePrompt
+      const setupStarted = observer ? performance.now() : 0
       const dedicated = turn.transient || turn.isolated || fresh || Boolean(turn.mcpServers?.length)
       remoteId = dedicated ? undefined : sessions.get(turn.sessionId)
       const first = !remoteId
       const context = first && !dedicated ? await this.bootstrap?.() : undefined
       turn.signal.throwIfAborted()
       if (!remoteId) {
+        const { generation, version } = worker
         const negotiated = await client.newSession(turn.cwd ?? this.options.cwd, {
           ...turn.config, model: turn.config?.model ?? this.options.defaultModel, routeModel: turn.routeModel, providerVersion: worker.version,
           systemPromptAppend: this.options.systemPromptAppend,
+          onSession: observer && ((sessionId) => observePrompt(observer, { kind: 'session', sessionId, processGeneration: generation, providerVersion: version })),
           mcpServers: turn.mcpServers, signal: turn.signal, requireMode: this.options.fakeAgy ? undefined : true,
         })
         remoteId = negotiated.sessionId
         const { initial, model, thoughtLevel, modelConfig, thoughtLevelConfig, multimodal, desktop } = negotiated
         turn.signal.throwIfAborted()
+        if (observer) observePrompt(observer, {
+          kind: 'negotiated', sessionId: remoteId, processGeneration: worker.generation, providerVersion: worker.version,
+          offer: { model, thoughtLevel, modelConfig, thoughtLevelConfig, multimodal, desktop }, setupMs: performance.now() - setupStarted,
+        })
         turn.onNegotiated?.({ model, thoughtLevel, modelConfig, thoughtLevelConfig, multimodal, desktop, providerVersion: worker.version }, initial)
       }
       turn.signal.throwIfAborted()
@@ -106,6 +118,7 @@ export class AgyAcpExecutor implements AgentExecutor {
       const id = remoteId
       const runningWorker = worker
       prompted = true
+      const promptStarted = observer ? performance.now() : 0
       const run = client.prompt(id, [...prompt, ...(turn.blocks ?? [{ type: 'text', text: turn.text }])])
       const quiescence = run.then(() => undefined, async (error: unknown) => {
         if (!(error instanceof RequestError)) await runningWorker.process.closed
@@ -128,6 +141,9 @@ export class AgyAcpExecutor implements AgentExecutor {
         }, 2000).unref()
       })
       const response = await Promise.race([run, retired.promise])
+      if (observer && typeof response !== 'string') observePrompt(observer, {
+        kind: 'prompt', usage: Reflect.get(response, 'usage'), elapsedMs: performance.now() - promptStarted,
+      })
       if (invalidMode.signal.aborted) return 'interrupted_unknown'
       if (typeof response === 'string') return response
       if (first && !dedicated && !turn.signal.aborted) sessions.set(turn.sessionId, id)
@@ -210,6 +226,9 @@ export class AgyAcpExecutor implements AgentExecutor {
       const process = await launchManagedAcpProcess(options, this.register, this.unregister)
       const active: Worker['active'] = new Map()
       const client = connectAcpClient(process, {
+        onWireUsage: this.options.observePrompt && ((sessionId, wire, decoded) => {
+          if (active.has(sessionId)) observePrompt(this.options.observePrompt, { kind: 'usage', wire, decoded })
+        }),
         onMode(sessionId, mode) {
           if (mode === 'accept-edits') return
           const state = active.get(sessionId)
@@ -220,8 +239,11 @@ export class AgyAcpExecutor implements AgentExecutor {
           const state = active.get(sessionId)
           return state && !state.signal.aborted ? state.filter(update) : update
         },
-        onUpdate(update) {
+        onUpdate: (update) => {
           const state = active.get(update.sessionId)
+          if (state && this.options.observePrompt && 'toolCallId' in update) {
+            observePrompt(this.options.observePrompt, { kind: 'tool', id: update.toolCallId })
+          }
           if (state?.signal.aborted) return state.turn.onDrainingUpdate?.(update)
           return state?.turn.onUpdate(update)
         },
@@ -231,7 +253,7 @@ export class AgyAcpExecutor implements AgentExecutor {
           return state.turn.onPermission(request, AbortSignal.any([signal, state.signal]))
         },
       })
-      const worker: Worker = { client, process, active, sessions: new Map(), exited: false, version: null, retiring: new Set(), users: new Set() }
+      const worker: Worker = { client, process, active, sessions: new Map(), exited: false, generation: ++this.generation, version: null, retiring: new Set(), users: new Set() }
       this.workers.add(worker)
       const onClose = () => {
         worker.exited = true

@@ -16,6 +16,7 @@ const sessionTier = z.object({ antigravity: z.object({ tier: agyUsageTierSchema.
 
 type AcpHandlers = {
   filterUpdate?: (sessionId: string, update: Record<string, unknown>) => Record<string, unknown> | null
+  onWireUsage?: (sessionId: string, wire: Readonly<Record<string, unknown>>, decoded: Readonly<Record<string, number>> | null) => void
   onMode?: (sessionId: string, mode: string) => void
   onToolUpdate?: (update: Extract<AcpSessionUpdate, { toolCallId: string }> & {
     name: unknown; rawInput: unknown; rawOutput: unknown
@@ -53,7 +54,7 @@ function observeMode(params: unknown, onMode: NonNullable<AcpHandlers['onMode']>
 }
 
 function observeUpdates(stream: acp.Stream, queue: ReturnType<typeof createSessionUpdateQueue>,
-  { onMode, onToolUpdate, filterUpdate, onUpdate }: AcpHandlers): acp.Stream {
+  { onMode, onToolUpdate, onWireUsage, filterUpdate, onUpdate }: AcpHandlers): acp.Stream {
   const filter = new TransformStream<acp.AnyMessage, acp.AnyMessage>({
     transform(message, controller) {
       if ('method' in message && 'id' in message && message.method === acp.methods.client.session.requestPermission
@@ -63,6 +64,11 @@ function observeUpdates(stream: acp.Stream, queue: ReturnType<typeof createSessi
       }
       if ('method' in message && !('id' in message) && message.method === acp.methods.client.session.update) {
         let params = message.params
+        if (onWireUsage && isRecord(params) && typeof params.sessionId === 'string' &&
+          isRecord(params.update) && params.update.sessionUpdate === 'usage_update') {
+          const decoded = decodeSessionUpdate(params)
+          onWireUsage(params.sessionId, structuredClone(params.update), decoded?.type === 'usage_update' ? decoded.usage : null)
+        }
         if (filterUpdate && isRecord(params) && typeof params.sessionId === 'string' && isRecord(params.update)) {
           const retained = filterUpdate(params.sessionId, params.update)
           if (!retained) return

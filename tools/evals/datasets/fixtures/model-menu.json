@@ -1,0 +1,17 @@
+{
+  "revision": "agy-1.5.20-2026-11-30",
+  "providerVersion": "1.5.20",
+  "models": [
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-argon",
+    "gemini-4-hydrogen",
+    "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator",
+    "gemini-pro-orchestrator-argon",
+    "gemini-3.8-flash",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "gpt-oss-120b-medium"
+  ]
+}

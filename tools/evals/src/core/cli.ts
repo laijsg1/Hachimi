@@ -1,0 +1,72 @@
+import { lstat, mkdir, readFile, readlink, copyFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { z } from 'zod'
+import type { AdapterFactory, Check } from './runner.ts'
+import { checkDatasets, sha256 } from './dataset.ts'
+import { exportJudgePack, importJudge, sealedAnswersSchema } from './judge.ts'
+import { compareRuns } from './reporter.ts'
+import { runSuite } from './runner.ts'
+import { readJSON, repository, safeId, storageRoot } from './storage.ts'
+
+async function revision(path: string, root: string) {
+  const read = (name: string) => readFile(join(path, name), 'utf8')
+  const commit = (await read('commit')).trim()
+  if (!/^[a-f0-9]{40,64}$/u.test(commit)) throw new Error('Invalid Git revision')
+  const files = [...new Set((await read('paths')).split('\0').filter(Boolean))].sort()
+  const receipts = []
+  for (const file of files) {
+    const source = join(repository, file)
+    try {
+      const info = await lstat(source)
+      if (info.isSymbolicLink()) receipts.push([file, sha256(await readlink(source)), 'link'])
+      else if (info.isFile()) receipts.push([file, sha256(await readFile(source)), info.mode & 0o111 ? 'executable' : 'file'])
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
+    }
+  }
+  const fingerprint = sha256(JSON.stringify(receipts))
+  const patch = await readFile(join(path, 'changes.patch'))
+  const untracked = await readFile(join(path, 'untracked'))
+  if (!patch.length && !untracked.length) return { commit, fingerprint, snapshot: null }
+  const snapshot = 'revision-' + sha256(JSON.stringify([commit, fingerprint]))
+  const folder = join(root, 'cache', snapshot)
+  await mkdir(folder, { recursive: true, mode: 0o700 })
+  await copyFile(join(path, 'changes.patch'), join(folder, 'changes.patch'))
+  if (untracked.length) await copyFile(join(path, 'untracked.tar'), join(folder, 'untracked.tar'))
+  return { commit, fingerprint, snapshot }
+}
+
+function option(args: string[], flag: string, fallback?: string) {
+  const index = args.indexOf(flag)
+  const joined = args.find((arg) => arg.startsWith(flag + '='))
+  const value = index >= 0 ? args[index + 1] : joined?.slice(flag.length + 1) ?? fallback
+  if (!value || value.startsWith('--')) throw new Error('Missing option ' + flag)
+  return value
+}
+
+export async function cli(args: string[], services: { factory: AdapterFactory; check: Check; smoke: Check }) {
+  const [command, ...options] = args
+  if (command === 'check') {
+    const { dev, holdout, uniqueScenarios } = await checkDatasets()
+    return { dev: dev.cases.length, holdout: holdout.cases.length, uniqueScenarios, offline: await services.check() }
+  }
+  if (command === 'smoke-proof') return services.smoke()
+  const root = await storageRoot()
+  switch (command) {
+    case 'run': {
+      const source = await revision(option(options, '--revision'), root)
+      return runSuite(root, services.factory, option(options, '--adapter', 'hachimi-prod'),
+        z.enum(['dev', 'holdout', 'local']).parse(option(options, '--split', 'dev')), Number(option(options, '--runs', '1')),
+        source, options.some((arg) => arg === '--suite' || arg.startsWith('--suite=')) ? option(options, '--suite') : undefined)
+    }
+    case 'compare': return compareRuns(root, option(options, '--baseline'), option(options, '--candidate'))
+    case 'export-judge-pack': {
+      const runId = safeId(option(options, '--run'))
+      return exportJudgePack(root, runId, sealedAnswersSchema.parse(await readJSON(join(root, 'cache', runId + '.answers.json'))))
+    }
+    case 'import-judge':
+      return importJudge(root, await readJSON(option(options, '--file')),
+        options.some((arg) => arg === '--calibration' || arg.startsWith('--calibration=')) ? await readJSON(option(options, '--calibration')) : undefined)
+    default: throw new Error('Expected check, smoke-proof, run, compare, export-judge-pack, or import-judge')
+  }
+}

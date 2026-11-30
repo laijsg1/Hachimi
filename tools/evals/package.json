@@ -1,0 +1,10 @@
+{
+  "name": "@hachimi/evals",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@hachimi/server": "workspace:*",
+    "@hachimi/protocol": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

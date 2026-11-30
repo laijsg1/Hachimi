@@ -1,0 +1,29 @@
+import type { Target, TargetSession } from '../contracts/targets.ts'
+import { degenerate, strategyNames } from './degenerate/strategies.ts'
+import { createAgyRuntime } from './hachimi/agy-runtime.ts'
+import { extract, surprise, triage } from './hachimi/ambient-adapter.ts'
+import { bandit, classify } from './hachimi/routing-adapter.ts'
+import { dispatch, intent } from './hachimi/router-adapter.ts'
+import { pareto } from './hachimi/pareto-adapter.ts'
+
+export async function createTarget(name: string, offlineOnly = false): Promise<TargetSession> {
+  const strategy = strategyNames.find((value) => name === 'degenerate/' + value)
+  if (strategy) return { target: degenerate(strategy), telemetry: () => [], close: async () => {} }
+  if (name !== 'hachimi-prod') throw new Error('Unknown evaluation adapter')
+  let runtime = offlineOnly ? undefined : await createAgyRuntime()
+  async function activeRuntime() { return runtime ??= await createAgyRuntime() }
+  const target: Target = {
+    triage: async (sample) => triage((await activeRuntime()).router.channel, sample),
+    extract: async (sample) => extract((await activeRuntime()).router.channel, sample),
+    surprise: async (sample) => surprise((await activeRuntime()).router.channel, sample),
+    classify: async (sample) => classify(await activeRuntime(), sample),
+    bandit,
+    pareto: async (sample) => pareto(await activeRuntime(), sample),
+    dispatch: async (sample) => dispatch(await activeRuntime(), sample),
+    intent: async (sample) => intent(await activeRuntime(), sample),
+  }
+  return { target, telemetry: () => runtime?.telemetry ?? [], close: async () => { await runtime?.close() } }
+}
+
+export { offlineCheck } from './offline-check.ts'
+export { smokeProof } from './hachimi/smoke-proof.ts'

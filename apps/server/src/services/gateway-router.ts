@@ -29,6 +29,8 @@ export type RouterPlatform = {
   model?: string
   thought?: string
   observe?: RouterCoordObserver
+  observePrompt?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['observePrompt']
+  onTiming?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['onTiming']
   onNegotiated?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['onNegotiated']
   registerProcess?: (path: string) => void
   unregisterProcess?: (path: string) => void
@@ -83,7 +85,9 @@ export async function verifiedGatewayRouter(options: RouterPlatform, verified: s
     const timed = new Set<string>()
     return modelRouter(boundary, coord, budget, {
       ...options, systemPromptAppend: boundary.systemPromptAppend,
-      onTiming({ tier, mode, sessionSetupMs, promptMs }) {
+      onTiming(timing) {
+        options.onTiming?.(timing)
+        const { tier, mode, sessionSetupMs, promptMs } = timing
         const role = tier + '/' + mode
         if (timed.has(role)) return
         timed.add(role)

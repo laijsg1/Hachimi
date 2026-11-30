@@ -1,0 +1,135 @@
+{
+  "revision": "1.4-fixture-1",
+  "responses": [
+    {
+      "kind": "repo",
+      "query": "fixture-labs/moss-index",
+      "url": "https://api.github.com/repos/fixture-labs/moss-index/releases/latest",
+      "method": "GET",
+      "frozenAt": "2026-11-23T09:30:00.000Z",
+      "status": 200,
+      "body": "{\"tag_name\":\"v3.4\",\"name\":\"Moss Index v3.4\",\"body\":\"Crash-safe index checkpoints now resume after power loss.\",\"published_at\":\"2026-11-23T09:30:00.000Z\",\"html_url\":\"https://github.com/fixture-labs/moss-index/releases/tag/v3.4\",\"draft\":false}",
+      "provenance": "Synthetic frozen response in the public API wire format"
+    },
+    {
+      "kind": "repo",
+      "query": "fixture-labs/cedar-stream",
+      "url": "https://api.github.com/repos/fixture-labs/cedar-stream/releases/latest",
+      "method": "GET",
+      "frozenAt": "2026-11-23T09:30:00.000Z",
+      "status": 404,
+      "body": "{}",
+      "provenance": "Synthetic frozen response in the public API wire format"
+    },
+    {
+      "kind": "repo",
+      "query": "fixture-labs/cedar-stream",
+      "url": "https://api.github.com/repos/fixture-labs/cedar-stream/commits?per_page=3",
+      "method": "GET",
+      "frozenAt": "2026-11-23T09:30:00.000Z",
+      "status": 200,
+      "body": "[{\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"html_url\":\"https://github.com/fixture-labs/cedar-stream/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"commit\":{\"message\":\"Bound backpressure for stalled replication consumers\",\"committer\":{\"date\":\"2026-11-23T09:30:00.000Z\"}}}]",
+      "provenance": "Synthetic frozen response in the public API wire format"
+    },
+    {
+      "kind": "paper",
+      "query": "spectral drift correction",
+      "url": "https://export.arxiv.org/api/query?search_query=all%3Aspectral+AND+all%3Adrift+AND+all%3Acorrection&sortBy=lastUpdatedDate&sortOrder=descending&max_results=3",
+      "method": "GET",
+      "frozenAt": "2026-11-23T09:30:00.000Z",
+      "status": 200,
+      "body": "<feed><entry><id>https://arxiv.org/abs/2611.01234v2</id><title>Stabilizing passband shifts in miniature sensors</title><summary>Reference-free calibration cuts temperature drift by 31 percent.</summary><updated>2026-11-23T09:30:00.000Z</updated></entry></feed>",
+      "provenance": "Synthetic frozen response in the public API wire format"
+    },
+    {
+      "kind": "paper",
+      "query": "sensor calibration drift",
+      "url": "https://export.arxiv.org/api/query?search_query=all%3Asensor+AND+all%3Acalibration+AND+all%3Adrift&sortBy=lastUpdatedDate&sortOrder=descending&max_results=3",
+      "method": "GET",
+      "frozenAt": "2026-11-23T09:30:00.000Z",
+      "status": 200,
+      "body": "<feed><entry><id>https://arxiv.org/abs/2611.01234v2</id><title>Stabilizing passband shifts in miniature sensors</title><summary>Reference-free calibration cuts temperature drift by 31 percent.</summary><updated>2026-11-23T09:30:00.000Z</updated></entry></feed>",
+      "provenance": "Synthetic frozen response in the public API wire format"
+    },
+    {
+      "kind": "paper",
+      "query": "2611.01234",
+      "url": "https://export.arxiv.org/api/query?search_query=id%3A2611.01234&sortBy=lastUpdatedDate&sortOrder=descending&max_results=3",
+      "method": "GET",
+      "frozenAt": "2026-11-23T09:30:00.000Z",
+      "status": 200,
+      "body": "<feed><entry><id>https://arxiv.org/abs/2611.01234v2</id><title>Stabilizing passband shifts in miniature sensors</title><summary>Reference-free calibration cuts temperature drift by 31 percent.</summary><updated>2026-11-23T09:30:00.000Z</updated></entry></feed>",
+      "provenance": "Synthetic frozen response in the public API wire format"
+    },
+    {
+      "kind": "discussion",
+      "query": "offline synchronization",
+      "url": "https://hn.algolia.com/api/v1/search_by_date?query=offline+synchronization&tags=story&hitsPerPage=5",
+      "method": "GET",
+      "frozenAt": "2026-11-23T09:30:00.000Z",
+      "status": 200,
+      "body": "{\"hits\":[{\"objectID\":\"80000001\",\"created_at\":\"2026-11-23T09:30:00.000Z\",\"title\":\"Conflict-free reconciliation without network access\",\"story_text\":\"The replicated notes stay editable while disconnected and reconcile by operation ID.\"}]}",
+      "provenance": "Synthetic frozen response in the public API wire format"
+    },
+    {
+      "kind": "discussion",
+      "query": "offline sync reconciliation",
+      "url": "https://hn.algolia.com/api/v1/search_by_date?query=offline+sync+reconciliation&tags=story&hitsPerPage=5",
+      "method": "GET",
+      "frozenAt": "2026-11-23T09:30:00.000Z",
+      "status": 200,
+      "body": "{\"hits\":[{\"objectID\":\"80000001\",\"created_at\":\"2026-11-23T09:30:00.000Z\",\"title\":\"Conflict-free reconciliation without network access\",\"story_text\":\"The replicated notes stay editable while disconnected and reconcile by operation ID.\"}]}",
+      "provenance": "Synthetic frozen response in the public API wire format"
+    },
+    {
+      "kind": "news",
+      "query": "battery recycling labeling",
+      "url": "https://news.google.com/rss/search?q=battery+recycling+labeling&hl=en-US&gl=US&ceid=US%3Aen",
+      "method": "GET",
+      "frozenAt": "2026-11-23T09:30:00.000Z",
+      "status": 200,
+      "body": "<rss><channel><item><guid>fixture-news-1</guid><title>New labeling rules for recycled batteries open for comment</title><source>Example Research Gazette</source><link>https://news.google.com/rss/articles/fixture-news-1</link><pubDate>Mon, 23 Nov 2026 09:30:00 GMT</pubDate></item></channel></rss>",
+      "provenance": "Synthetic frozen response in the public API wire format"
+    },
+    {
+      "kind": "news",
+      "query": "battery recycling rules",
+      "url": "https://news.google.com/rss/search?q=battery+recycling+rules&hl=en-US&gl=US&ceid=US%3Aen",
+      "method": "GET",
+      "frozenAt": "2026-11-23T09:30:00.000Z",
+      "status": 200,
+      "body": "<rss><channel><item><guid>fixture-news-1</guid><title>New labeling rules for recycled batteries open for comment</title><source>Example Research Gazette</source><link>https://news.google.com/rss/articles/fixture-news-1</link><pubDate>Mon, 23 Nov 2026 09:30:00 GMT</pubDate></item></channel></rss>",
+      "provenance": "Synthetic frozen response in the public API wire format"
+    },
+    {
+      "kind": "discussion",
+      "query": "technology news",
+      "url": "https://hn.algolia.com/api/v1/search_by_date?query=technology+news&tags=story&hitsPerPage=5",
+      "method": "GET",
+      "frozenAt": "2026-11-23T09:30:00.000Z",
+      "status": 200,
+      "body": "{\"hits\":[{\"objectID\":\"80000002\",\"created_at\":\"2026-11-23T09:30:00.000Z\",\"title\":\"A field guide to paper notebooks\",\"story_text\":\"A review of fountain pens for journaling.\"}]}",
+      "provenance": "Synthetic frozen response in the public API wire format"
+    },
+    {
+      "kind": "discussion",
+      "query": "no matching synthetic topic",
+      "url": "https://hn.algolia.com/api/v1/search_by_date?query=no+matching+synthetic+topic&tags=story&hitsPerPage=5",
+      "method": "GET",
+      "frozenAt": "2026-11-23T09:30:00.000Z",
+      "status": 200,
+      "body": "{\"hits\":[]}",
+      "provenance": "Synthetic frozen response in the public API wire format"
+    },
+    {
+      "kind": "discussion",
+      "query": "Moss Index license compatibility",
+      "url": "https://hn.algolia.com/api/v1/search_by_date?query=Moss+Index+license+compatibility&tags=story&hitsPerPage=5",
+      "method": "GET",
+      "frozenAt": "2026-11-23T09:30:00.000Z",
+      "status": 200,
+      "body": "{\"hits\":[{\"objectID\":\"80000003\",\"created_at\":\"2026-11-23T09:30:00.000Z\",\"title\":\"Moss Index license compatibility clarified\",\"story_text\":\"Maintainers published a license compatibility matrix for redistributable forks.\"}]}",
+      "provenance": "Synthetic frozen response in the public API wire format"
+    }
+  ]
+}

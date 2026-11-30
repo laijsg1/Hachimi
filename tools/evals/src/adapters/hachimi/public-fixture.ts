@@ -1,0 +1,56 @@
+import { join } from 'node:path'
+import { z } from 'zod'
+import type { OutboundHttp } from '@hachimi/server/evals'
+import { PatrolWorker, planPublicSearch, publicLookup } from '@hachimi/server/evals'
+import { datasetDir } from '../../core/dataset.ts'
+import { assertPrivateSafe } from '../../core/privacy.ts'
+import { readJSON } from '../../core/storage.ts'
+
+const response = z.strictObject({
+  kind: z.enum(['repo', 'paper', 'news', 'discussion']), query: z.string().min(1), url: z.url({ protocol: /^https$/u }),
+  method: z.literal('GET'), frozenAt: z.iso.datetime(), status: z.union([z.literal(200), z.literal(404)]),
+  body: z.string(), provenance: z.string().min(1),
+})
+
+export async function publicCorpus() {
+  const corpus = z.strictObject({ revision: z.string().min(1), responses: z.array(response).min(1) })
+    .parse(await readJSON(join(datasetDir, 'fixtures', 'public-corpus.json')))
+  assertPrivateSafe(JSON.stringify(corpus))
+  if (new Set(corpus.responses.map(({ url }) => url)).size !== corpus.responses.length) throw new Error('Duplicate public fixture request')
+  return corpus
+}
+
+export async function fixtureOutbound() {
+  const requests: string[] = []
+  const { responses } = await publicCorpus()
+  const index = new Map(responses.map((entry) => [entry.url, entry]))
+  const outbound: OutboundHttp = async (url, options = {}) => {
+    options.signal?.throwIfAborted()
+    if (options.method !== 'GET' || options.body) throw new Error('Frozen corpus requires a bodyless GET')
+    options.beforeSend?.()
+    requests.push(url)
+    const fixture = index.get(url)
+    return { status: fixture?.status ?? 404, headers: {}, body: Buffer.from(fixture?.body ?? '') }
+  }
+  return { requests, patrol: new PatrolWorker(publicLookup(outbound)) }
+}
+
+export async function checkPublicCorpus() {
+  const { patrol, requests } = await fixtureOutbound()
+  const check = async (kind: Parameters<typeof planPublicSearch>[0], query: string) => {
+    const plan = planPublicSearch(kind, query)
+    if (!plan) throw new Error('Unreachable public fixture')
+    return (await patrol.check(plan, new AbortController().signal, () => {}))?.text
+  }
+  const [release, commit, arxiv, synonym, hn, rss, broad, none] = await Promise.all([
+    check('repo', 'fixture-labs/moss-index'), check('repo', 'fixture-labs/cedar-stream'),
+    check('paper', 'spectral drift correction'), check('paper', 'sensor calibration drift'),
+    check('discussion', 'offline synchronization'), check('news', 'battery recycling rules'),
+    check('discussion', 'technology news'), check('discussion', 'no matching synthetic topic'),
+  ])
+  if (!release?.includes('Crash-safe index checkpoints') || !commit?.includes('Bound backpressure') ||
+    !arxiv?.includes('Reference-free calibration') || arxiv !== synonym || !hn?.includes('reconcile by operation ID') ||
+    !rss?.includes('labeling rules') || !broad?.includes('fountain pens') || none !== undefined ||
+    !requests.some((request) => request.includes('/commits?per_page=3'))) throw new Error('Frozen corpus coverage failed')
+  return { requests: requests.length, release: true, fallback: true, synonym: true, unrelated: true, noMatch: true }
+}

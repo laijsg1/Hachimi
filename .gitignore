@@ -14,3 +14,5 @@ docs/*.local.md
 *.mobileprovision
 id_rsa
 id_ed25519
+
+/tools/evals/datasets/local/

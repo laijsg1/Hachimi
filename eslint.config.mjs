@@ -8,6 +8,24 @@ const types = '**/*.{ts,tsx,mts,cts}'
 const web = 'apps/web'
 const product = web + '/src/product'
 
+function evalBoundary(name, files, regex) {
+  return {
+    name,
+    files,
+    rules: { '@typescript-eslint/no-restricted-imports': ['error', { patterns: [{ regex, message: name }] }] },
+  }
+}
+
+const evalProductImports = '(?:^@hachimi/server(?:/|$)|(?:^|/)apps/)'
+const evalBoundaryRules = [
+  evalBoundary('evals-contracts-pure', ['tools/evals/src/contracts/' + sourceFiles],
+    evalProductImports + '|^(?:.*\\/)?(?:core|adapters)/'),
+  evalBoundary('evals-core-no-product', ['tools/evals/src/core/' + sourceFiles],
+    evalProductImports + '|^(?:.*\\/)?adapters/'),
+  evalBoundary('product-no-evals', ['apps/' + sourceFiles, 'packages/' + sourceFiles],
+    '^@hachimi/evals(?:/|$)|(?:^|/)tools/evals(?:/|$)'),
+]
+
 export default [
   { ignores: rootIgnores },
   {
@@ -102,4 +120,5 @@ export default [
     ],
     rules: { 'hachimi/no-fixed-wait': 'error' },
   },
+  ...evalBoundaryRules,
 ]

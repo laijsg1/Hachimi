@@ -170,6 +170,18 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  tools/evals:
+    dependencies:
+      '@hachimi/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      '@hachimi/server':
+        specifier: workspace:*
+        version: link:../../apps/server
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
   tools/fake-agy:
     dependencies:
       '@hachimi/protocol':

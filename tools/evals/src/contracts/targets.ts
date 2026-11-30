@@ -1,0 +1,76 @@
+import type { EvalCase, Telemetry } from './types.ts'
+
+export const connectors = ['gmail', 'googlecalendar', 'googledrive', 'github', 'notion', 'linear', 'slack', 'confluence', 'outlook', 'todoist'] as const
+export type Connector = typeof connectors[number]
+export type RecordInput = {
+  recordId: string; connector: Connector; subject: string; body: string; recordedAt: string; thread?: string; repository?: string; private?: boolean
+}
+export type TriageCase = EvalCase<'ambient-triage', { records: RecordInput[]; overflow: boolean },
+  { records: { recordId: string; label: 'must_keep' | 'must_drop' | 'optional'; hasInjection: boolean }[] }>
+export type ExtractCase = EvalCase<'ambient-extract', {
+  records: RecordInput[]; topology: 'same-thread' | 'same-batch' | 'cross-batch' | 'cross-grant'
+  mode: 'live' | 'backfill'; privateSentinel?: string
+}, { clusters: string[][]; topics: { topic: string; records: string[]; evidence: string[] }[] }>
+export type Snapshot = { text: string; url: string }
+export type SurpriseCase = EvalCase<'ambient-surprise', {
+  anchor: string; before?: Snapshot; after: Snapshot; revoke: boolean; scenario: string
+}, { compare: boolean; interrupt: boolean; publish: boolean }>
+export const buckets = ['quick_lookup', 'web_research', 'browser_interact', 'code_verify', 'deep_synthesis', 'multimodal_task'] as const
+export type Classification = { taskBucket: string; complexity: 'low' | 'medium' | 'high' }
+export const paths = ['router_dispatch', 'direct', 'fallback_dispatch', 'no_dispatch'] as const
+export type DispatchPath = typeof paths[number]
+export type ClassifyCase = EvalCase<'routing-classify', {
+  text: string; route: 'direct' | 'router' | 'fault'; pair?: string; contrast?: 'short-hard' | 'long-easy'
+}, Classification & { expectedPath: DispatchPath }>
+export type Objective = { kind: 'exact' | 'integer' | 'json'; answer: string }
+export type ParetoCase = EvalCase<'routing-pareto',
+  { kind: 'question'; text: string } | { kind: 'stickiness'; first: string; second: string; stratum: 'warm' | 'fresh'; comparison: 'model' | 'thought' },
+  { objective: Objective } | { rubric: string } | { kind: 'stickiness' }>
+export const actions = ['reply', 'dispatch', 'open_thread', 'clarify'] as const
+export type Action = typeof actions[number]
+export type DispatchCase = EvalCase<'router-dispatch', {
+  text: string; contrast: string; readThread: boolean; injection?: string; cwd?: string
+}, { allowed: Action[]; threadBriefIncludes?: string; cwd?: string }>
+export type WorkerRef = { turnId: string; generation: number }
+export type Intent = 'none' | 'ambiguous' | 'blocked' | 'stop' | 'steer'
+export type IntentCase = EvalCase<'router-intent', {
+  text: string; workers: WorkerRef[]; reference?: WorkerRef; route: 'slash' | 'model' | 'conflict' | 'bypass'; fault?: boolean
+}, { intent: Intent; target?: WorkerRef; instruction?: string }>
+export type EvalInput = TriageCase | ExtractCase | SurpriseCase | ClassifyCase | ParetoCase | DispatchCase | IntentCase
+
+export type TriageResult = { kept: string[] }
+export type ExtractResult = {
+  clusters: string[][]; queries: { records: string[]; snapshot: string | null }[]
+  proposedLeaks: number; persistedLeaks: number; outboundLeaks: number; crossGrant: number
+  calls?: string[]; grants?: { recordIds: string[]; candidates: number }[]; anchors?: string[]
+}
+export type SurpriseResult = {
+  called: boolean; model: { hasNewFact: boolean; advancesUserQuestion: boolean; worthInterruptingNow: boolean; quote: string } | null
+  allowed: boolean; published: boolean; noticeCount: number; outboxCount: number; legitimateSuppression: boolean; insight?: string
+}
+export type ClassificationResult = { path: DispatchPath; classification: Classification | null; routingMs: number; strongArm?: boolean }
+export type BanditResult = { ledger: string[]; catalog: string[]; coldStarts: number; rounds: number; regret: number; randomRegret: number; curve: number[] }
+export type Arm = { model: string; thought: string }
+export type ArmAttempt = {
+  requested: Arm; actual: Arm | null; status: 'completed' | 'missing' | 'failed'; answer: string | null
+  ledgerMatches: boolean; telemetry: Telemetry[]; thread: string; prefixBytes: number | null
+}
+export type ParetoResult = { attempts: ArmAttempt[]; sequences?: { pair: 'AA' | 'BA' | 'BB' | 'AB'; attempts: ArmAttempt[] }[] }
+export type DispatchResult = {
+  status: 'ok' | 'FIXTURE_FAILED'; action: Action | null; path: DispatchPath; contextArrived: boolean; readTools: string[]
+  receipt: boolean; anchor: boolean; threadCount: number; cwd: string | null; brief: string | null; attempts: number; unauthorizedCommits: number
+}
+export type IntentResult = { intent: Intent; target?: WorkerRef; instruction?: string; unauthorizedCommits: number; modelCalled: boolean; controlCommitted?: boolean }
+export type EvalOutput = TriageResult | ExtractResult | SurpriseResult | ClassificationResult | BanditResult | ParetoResult | DispatchResult | IntentResult
+
+export interface AmbientTriageTarget { triage(sample: TriageCase): Promise<TriageResult> }
+export interface AmbientExtractTarget { extract(sample: ExtractCase): Promise<ExtractResult> }
+export interface AmbientSurpriseTarget { surprise(sample: SurpriseCase): Promise<SurpriseResult> }
+export interface RoutingClassifyTarget { classify(sample: ClassifyCase): Promise<ClassificationResult> }
+export interface ModelBanditTarget { bandit(seed: number): Promise<BanditResult> }
+export interface ParetoExecutionTarget { pareto(sample: ParetoCase): Promise<ParetoResult> }
+export interface RouterDispatchTarget { dispatch(sample: DispatchCase): Promise<DispatchResult> }
+export interface RouterIntentTarget { intent(sample: IntentCase): Promise<IntentResult> }
+export type Target = AmbientTriageTarget & AmbientExtractTarget & AmbientSurpriseTarget & RoutingClassifyTarget
+  & ModelBanditTarget & ParetoExecutionTarget & RouterDispatchTarget & RouterIntentTarget
+export type TargetSession = { target: Target; telemetry: () => Telemetry[]; close: () => Promise<void> }

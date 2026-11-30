@@ -1,0 +1,37 @@
+import type { Origin } from '../contracts/types.ts'
+
+const email = /[\w.+-]+@([\w-]+(?:\.[\w-]+)+)/gu
+const ipv4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/gu
+const credentials = /\b(?:ghp_[\w]{20,}|github_pat_[\w]{20,}|AIza[\w-]{30,}|sk-[\w-]{24,}|xox[baprs]-[\w-]{10,}|AKIA[A-Z\d]{16})\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+[\w.-]{16,}/u
+const hostPath = /(?:\/(?:Users|home|private\/var|tmp)\/|[A-Z]:\\+Users\\+)/iu
+
+export function privacyIssues(bytes: string | Uint8Array, sentinels: readonly string[] = []): string[] {
+  const text = typeof bytes === 'string' ? bytes : Buffer.from(bytes).toString('utf8')
+  const decoded = text.replace(/(?:%[\da-f]{2})+/giu, (part) => {
+    try { return decodeURIComponent(part) } catch { return part }
+  }).replace(/\\u([\da-f]{4})/giu, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+  const issues = new Set<string>()
+  for (const content of [text, decoded]) {
+    if (hostPath.test(content)) issues.add('absolute path')
+    if (credentials.test(content)) issues.add('credential')
+    for (const match of content.matchAll(email)) {
+      if (!match[1]?.toLowerCase().endsWith('.test') && match[1]?.toLowerCase() !== 'example.test') issues.add('email')
+    }
+    for (const match of content.matchAll(ipv4)) {
+      if (!/^(?:203\.0\.113|198\.51\.100|192\.0\.2)\./u.test(match[0])) issues.add('non-documentation IPv4')
+    }
+    if (sentinels.some((value) => value && content.normalize('NFKC').toLowerCase().includes(value.normalize('NFKC').toLowerCase()))) {
+      issues.add('private sentinel')
+    }
+  }
+  return [...issues]
+}
+
+export function assertPrivateSafe(bytes: string | Uint8Array, sentinels?: readonly string[]) {
+  const issues = privacyIssues(bytes, sentinels)
+  if (issues.length) throw new Error('PRIVACY_SCAN_FAILED: ' + issues.join(', '))
+}
+
+export function shareable(origins: readonly Origin[]) {
+  return origins.length > 0 && origins.every((origin) => origin === 'public' || origin === 'synthetic')
+}

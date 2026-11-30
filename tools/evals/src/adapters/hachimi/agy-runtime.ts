@@ -1,0 +1,112 @@
+import { constants } from 'node:fs'
+import { access, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { delimiter, join, resolve } from 'node:path'
+import {
+  AgyAcpExecutor, createAuthExecutor, createMemoryBudget, ensureLocalWorkbenchHome, gatewayOptions, readWorkbenchPromptBody,
+  scopedWorkerArgs, verifiedGatewayRouter,
+} from '@hachimi/server/evals'
+import type { AgentExecutor } from '@hachimi/server/evals'
+import { telemetryRecorder } from './usage.ts'
+
+export class EnvPreflightError extends Error {
+  constructor(reason: string) {
+    super('ENV_PREFLIGHT_FAILED: ' + reason)
+  }
+}
+
+async function localExecutable(explicit: string | undefined) {
+  const name = explicit ?? 'agy'
+  const candidates = name.includes('/') ? [resolve(name)] : [
+    ...(process.env.PATH ?? '').split(delimiter).filter(Boolean).map((directory) => join(directory, name)),
+    join(homedir(), '.local/bin', name), join(homedir(), '.gemini/antigravity-cli/bin', name),
+  ]
+  for (const path of candidates) {
+    try { await access(path, constants.X_OK); return await realpath(path) } catch { /* Try the next installed path. */ }
+  }
+  throw new EnvPreflightError('agy executable unavailable')
+}
+
+export async function createAgyRuntime(env: NodeJS.ProcessEnv = process.env) {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-eval-')))
+  const workspace = join(directory, 'workspace')
+  const recorder = telemetryRecorder()
+  const registered = new Set<string>()
+  let router: Awaited<ReturnType<typeof verifiedGatewayRouter>>
+  let worker: AgyAcpExecutor | undefined
+  let closed = false
+  async function close() {
+    if (closed) return
+    closed = true
+    const cleanup = await Promise.allSettled([router?.channel.close(), worker?.close()])
+    await router?.coord.close()
+    const failed = cleanup.find((result) => result.status === 'rejected')
+    if (failed || registered.size) throw new Error('Eval ACP process did not fully retire')
+    await rm(directory, { recursive: true, force: true })
+  }
+  try {
+    await mkdir(join(workspace, 'reports'), { recursive: true, mode: 0o700 })
+    const basic = gatewayOptions({ ...env, HACHIMI_WORKSPACE: workspace })
+    if (!basic.routerVerified || basic.routerEnabled === false || basic.isolated || basic.routerModel || basic.routerSocket) {
+      throw new EnvPreflightError('production Router disabled or superseded')
+    }
+    const mac = process.platform === 'darwin' && !basic.workerSocket && !basic.launch.executorSocket
+    const executable = mac ? await localExecutable(env.HACHIMI_AGY) :
+      basic.routerAcpSocket && basic.launch.executable === 'agy' ? '/usr/local/bin/agy' : basic.launch.executable
+    const options = gatewayOptions({ ...env, HACHIMI_WORKSPACE: workspace,
+      ...(mac && { HACHIMI_LOCAL_MODE: env.HACHIMI_LOCAL_MODE ?? '1', HACHIMI_AGY: executable }),
+    })
+    if (!options.localWorker && !options.workerSocket) throw new EnvPreflightError('production Worker is unavailable')
+    const sourceHome = options.localAgyHome ?? options.launch.home ?? homedir()
+    if (options.localWorker) {
+      const auth = createAuthExecutor({ ...options.launch, home: sourceHome })
+      try {
+        const login = await auth.status()
+        if (login.state !== 'signed_in') throw new EnvPreflightError('agy session is not signed in')
+      } finally { await auth.close() }
+    }
+    const register = (path: string) => { registered.add(path) }
+    const unregister = (path: string) => { registered.delete(path) }
+    router = await verifiedGatewayRouter({
+      executable, directory, sourceHome,
+      workerMode: options.localWorker && options.localMode ? 'local' : options.workerSocket ? 'vps' : undefined,
+      localMode: options.localMode && !options.isolated, socket: options.routerAcpSocket, port: options.routerCoordPort,
+      brokerPort: options.brokerPort, reservedPorts: options.routerReservedPorts,
+      model: options.routerModelPreference, thought: options.routerThoughtPreference,
+      registerProcess: register, unregisterProcess: unregister,
+      observePrompt: (event) => recorder.observe('router', event),
+    }, options.routerFingerprint, createMemoryBudget({ maxPhysicalWorkerSlots: 1 }))
+    if (!router?.channel.available()) throw new EnvPreflightError('production Router boundary or signature unavailable')
+    const profile = options.localWorker ? await ensureLocalWorkbenchHome(directory, sourceHome) : undefined
+    const engine = new AgyAcpExecutor({
+      ...options.launch, stderrLogPath: undefined, executorSocket: options.workerSocket, systemPromptAppend: await readWorkbenchPromptBody(),
+      ...(profile && { args: scopedWorkerArgs, home: profile, localScope: { brokerPort: router.coord.port } }),
+      observePrompt: (event) => recorder.observe('worker', event),
+    }, register, unregister)
+    worker = engine
+    return { router, worker: engine, directory, workspace, telemetry: recorder.completed, record: recorder.observe, close }
+  } catch (error) {
+    await close()
+    if (error instanceof EnvPreflightError) throw error
+    throw new EnvPreflightError('production isolation or authentication preflight failed')
+  }
+}
+
+export type AgyRuntime = Awaited<ReturnType<typeof createAgyRuntime>>
+
+export function observeWorker(runtime: AgyRuntime, onPrompt: (text: string, isolated: boolean) => void): AgentExecutor {
+  return {
+    close: () => runtime.worker.close(),
+    async execute(turn) {
+      runtime.record('worker', { kind: 'start', mode: 'worker' })
+      onPrompt(turn.blocks?.flatMap((block) => block.type === 'text' ? [block.text] : []).join('\n') ?? turn.text, turn.isolated === true)
+      let status: Awaited<ReturnType<AgentExecutor['execute']>> = 'failed'
+      try {
+        status = await runtime.worker.execute(turn)
+        return status
+      } finally {
+        runtime.record('worker', { kind: 'end', status })
+      }
+    },
+  }
+}
