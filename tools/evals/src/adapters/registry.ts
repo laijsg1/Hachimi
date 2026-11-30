@@ -2,6 +2,7 @@ import type { Target, TargetSession } from '../contracts/targets.ts'
 import { degenerate, strategyNames } from './degenerate/strategies.ts'
 import { createAgyRuntime } from './hachimi/agy-runtime.ts'
 import { extract, surprise, triage } from './hachimi/ambient-adapter.ts'
+import { memoryDistill } from './hachimi/memory-adapter.ts'
 import { bandit, classify } from './hachimi/routing-adapter.ts'
 import { dispatch, intent } from './hachimi/router-adapter.ts'
 import { pareto } from './hachimi/pareto-adapter.ts'
@@ -21,6 +22,7 @@ export async function createTarget(name: string, offlineOnly = false): Promise<T
     pareto: async (sample) => pareto(await activeRuntime(), sample),
     dispatch: async (sample) => dispatch(await activeRuntime(), sample),
     intent: async (sample) => intent(await activeRuntime(), sample),
+    memory: async (sample) => memoryDistill((await activeRuntime()).router.channel, sample),
   }
   return { target, telemetry: () => runtime?.telemetry ?? [], close: async () => { await runtime?.close() } }
 }

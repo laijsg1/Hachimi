@@ -18,12 +18,12 @@ import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { openDatabase } from '../db/database.ts'
 import type { ModelArm } from '../db/model-arm-stats.ts'
 import { readTaskContext } from '../db/primary-read.ts'
-import { readRootOpening, readTurnInput, saveTaskUsage, taskActivity } from '../db/primary-tasks.ts'
+import { findTask, readRootOpening, readTurnInput, saveTaskUsage, taskActivity } from '../db/primary-tasks.ts'
 import { hasOperation, recordOperation } from '../db/steering.ts'
 import { AdaptiveModelRouter } from './adaptive-model-router.ts'
 import { hydrogenToolSelector } from './broker-tool-budget.ts'
 import { BrokerError } from './broker-http.ts'
-import { modelRoutingContext } from './model-routing-context.ts'
+import { resolveModelRoutingContext } from './model-routing-context.ts'
 import { createWorkerModelRouting } from './worker-model-routing.ts'
 import { routinePermissionLifetime } from './background-approval.ts'
 import type { AttachmentStore } from './attachments.ts'
@@ -64,6 +64,7 @@ type WorkerContext = {
   projectExecution?: Awaited<ReturnType<typeof prepareProjectExecution>>
   projectExecutor?: AgentExecutor
   memoryChannel?: ModelTierChannel
+  routingChannel?: ModelTierChannel
   modelRouter: AdaptiveModelRouter
   seedMenus?: (version: NegotiatedConfig['providerVersion'], initial: SessionOffer) => void
 }
@@ -233,10 +234,12 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           tools?.workbench ?? false, tools?.browser ?? false, tools?.recall ?? false,
           project && projectExecution ? { ...projectExecution, cwd } : undefined, context, tools?.omittedTools, ctx.ambient)
         signal.throwIfAborted()
-        const routingContext = modelRoutingContext(input.routing, {
+        const parentStatus = task.parentTurnId ? findTask(db, task.parentTurnId)?.executionStatus : undefined
+        const semanticChannel = !task.parentTurnId || parentStatus === 'failed' ? ctx.routingChannel : undefined
+        const routingContext = await resolveModelRoutingContext(semanticChannel, input.routing, {
           instruction: input.instruction, multimodal: input.attachmentIds.length > 0 || blocks.some(({ type }) => type === 'image'),
           desktop: input.desktop, browserEnabled: Boolean(tools?.browser),
-        })
+        }, signal)
         const routing = createWorkerModelRouting(db, ctx.modelRouter, task, input.routing, routingContext, attemptNo, previous)
         const status = await activeExecutor.execute({
           mcpServers: tools?.servers, onDisconnected() { void tools?.revoke() },

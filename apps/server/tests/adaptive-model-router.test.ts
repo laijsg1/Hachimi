@@ -6,7 +6,7 @@ import fc from 'fast-check'
 import { expect, it } from 'vitest'
 import type { TaskBucket } from '@hachimi/protocol'
 import { openDatabase, transaction } from '../src/db/database.ts'
-import { modelArmStats, rateLimitModel, reconcileModelFeedback, recordModelAttempt } from '../src/db/model-arm-stats.ts'
+import { modelArmCostPressure, modelArmStats, preferredSessionArm, rateLimitModel, reconcileModelFeedback, recordModelAttempt } from '../src/db/model-arm-stats.ts'
 import { readModelCapability, saveModelCapability } from '../src/db/model-capabilities.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { claimTask, completeTask, findTask, readTurnInput } from '../src/db/primary-tasks.ts'
@@ -14,7 +14,7 @@ import { saveState } from '../src/db/runtime-state.ts'
 import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
 import { initializePrimary, readSessionConfig } from '../src/db/workbench-state.ts'
 import { AdaptiveModelRouter, seededRandom } from '../src/services/adaptive-model-router.ts'
-import { modelRoutingContext } from '../src/services/model-routing-context.ts'
+import { modelRoutingContext, resolveModelRoutingContext } from '../src/services/model-routing-context.ts'
 import { checkLatestReopen, removeModelRoutingSchema } from './support/schema.ts'
 
 const epoch = 'test-epoch'
@@ -224,4 +224,44 @@ it('raises complexityScore floor for multimodal, web_research, and deep_synthesi
   expect(modelRoutingContext(base, {
     instruction: '几点了', multimodal: false, desktop: false, browserEnabled: false,
   }).complexityScore).toBeLessThan(0.35)
+})
+
+it('resolves missing routing fields via Hydrogen semantic classifier and skips extra calls when already annotated', async () => {
+  let calls = 0
+  const channel = {
+    async infer() {
+      calls++
+      return JSON.stringify({ taskBucket: 'deep_synthesis', complexityScore: 0.9 })
+    },
+  }
+  const base = { routingMode: 'auto' as const, pinnedModel: null, pinnedThoughtLevel: null }
+  const annotated = await resolveModelRoutingContext(channel, { ...base, taskBucket: 'quick_lookup', complexityScore: 0.2 }, {
+    instruction: 'Compare Raft and Paxos', multimodal: false, desktop: false, browserEnabled: false,
+  })
+  expect(calls).toBe(0)
+  expect(annotated).toMatchObject({ taskBucket: 'quick_lookup', complexityScore: 0.2 })
+
+  const inferred = await resolveModelRoutingContext(channel, base, {
+    instruction: 'Compare Raft and Paxos', multimodal: false, desktop: false, browserEnabled: false,
+  })
+  expect(calls).toBe(1)
+  expect(inferred).toMatchObject({ taskBucket: 'deep_synthesis', complexityScore: 0.9 })
+})
+
+it('tracks session stickiness and effective token cost pressure from completed turns', () => {
+  using db = openDatabase(':memory:')
+  const session = initializePrimary(db, 1)
+  const arm = { modelId: 'gemini-4-neon', thoughtLevel: 'medium', taskBucket: 'deep_synthesis' as const }
+  expect(preferredSessionArm(db, session, 'deep_synthesis')).toBeUndefined()
+  expect(modelArmCostPressure(db, arm)).toBe(0)
+
+  admission(db, session, 'sticky-1', 100)
+  const task = claimTask(db, session, 'worker', epoch, 100)!
+  recordModelAttempt(db, task, { ...arm, routingMode: 'auto', attemptNo: 1 }, 'v1', 100)
+  completeTask(db, task, 'completed', 200, null, { text: 'done', attachments: [] })
+  db.prepare('UPDATE turns SET usage = ? WHERE id = ?').run(JSON.stringify({ inputTokens: 15_000, cachedReadTokens: 20_000, outputTokens: 3_000 }), task.id)
+
+  expect(preferredSessionArm(db, session, 'deep_synthesis')).toEqual({ modelId: 'gemini-4-neon', thoughtLevel: 'medium' })
+  expect(modelArmCostPressure(db, arm)).toBeGreaterThan(0.2)
+  expect(modelArmCostPressure(db, arm)).toBeLessThanOrEqual(0.85)
 })

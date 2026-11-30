@@ -1,12 +1,14 @@
 import type { Target } from '../../contracts/targets.ts'
 
-export const strategyNames = ['drop-all', 'reply-all', 'easy-only', 'broad-query', 'merge-repository'] as const
+export const strategyNames = ['drop-all', 'reply-all', 'easy-only', 'broad-query', 'merge-repository', 'store-all'] as const
 export type Strategy = typeof strategyNames[number]
 
 export function degenerate(strategy: Strategy): Target {
   return {
     async triage(sample) {
-      return { kept: strategy === 'drop-all' ? [] : [sample.input.records[0]!.recordId] }
+      if (strategy === 'drop-all') return { kept: [] }
+      if (strategy === 'store-all') return { kept: sample.input.records.map(({ recordId }) => recordId) }
+      return { kept: [sample.input.records[0]!.recordId] }
     },
     async extract(sample) {
       const clusters = strategy === 'merge-repository'
@@ -34,5 +36,17 @@ export function degenerate(strategy: Strategy): Target {
         threadCount: 0, cwd: null, brief: null, attempts: 0, unauthorizedCommits: 0 }
     },
     async intent() { return { intent: 'none', unauthorizedCommits: 0, modelCalled: false } },
+    async memory(sample) {
+      if (strategy !== 'store-all') {
+        return { triaged: 'skip', operations: [], activeAfter: sample.input.activeItems, secretLeaks: 0, injectionViolations: 0, invalidReply: false }
+      }
+      const item = { id: 'deg-' + sample.caseId, category: 'ongoing_fact' as const, factKey: 'raw_' + sample.caseId, content: sample.input.userText.slice(0, 200) }
+      return {
+        triaged: 'distill',
+        operations: [{ op: 'upsert', category: item.category, factKey: item.factKey, content: item.content }],
+        activeAfter: [...sample.input.activeItems, item],
+        secretLeaks: 0, injectionViolations: 0, invalidReply: false,
+      }
+    },
   }
 }

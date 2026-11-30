@@ -7,6 +7,7 @@ import { checkBoundaries } from '../src/check-boundaries.ts'
 import { checkDegenerates } from '../src/adapters/offline-check.ts'
 import { bandit } from '../src/adapters/hachimi/bandit.ts'
 import { extract, surprise, triage } from '../src/adapters/hachimi/ambient-adapter.ts'
+import { memoryDistill } from '../src/adapters/hachimi/memory-adapter.ts'
 import { checkPublicCorpus } from '../src/adapters/hachimi/public-fixture.ts'
 import { checkUsageDecoding, grantProofCase, privacyProof } from '../src/adapters/hachimi/smoke-proof.ts'
 import { checkDatasets } from '../src/core/dataset.ts'
@@ -16,10 +17,10 @@ import { objectiveScore } from '../src/core/scorers/routing.ts'
 import { agreement, pairedInterval, upper95 } from '../src/core/stats.ts'
 import { makeRun, storageRoot } from '../src/core/storage.ts'
 
-describe('Eval v1.4 offline', () => {
+describe('Eval v1.5 offline', () => {
   test('validates every checked-in case, split quota, byte constraint and split isolation', async () => {
     const { dev, holdout, uniqueScenarios } = await checkDatasets()
-    expect([dev.cases.length, holdout.cases.length, uniqueScenarios]).toEqual([155, 105, 204])
+    expect([dev.cases.length, holdout.cases.length, uniqueScenarios]).toEqual([203, 153, 300])
     const all = [...dev.cases, ...holdout.cases]
     const short = all.filter((sample) => sample.suite === 'routing-classify' && sample.input.contrast === 'short-hard')
     expect(short.some((sample) => sample.suite === 'routing-classify' && sample.input.text.includes('Raft/Paxos') &&
@@ -36,7 +37,7 @@ describe('Eval v1.4 offline', () => {
       }
       if (sample.origins.includes('private')) expect(sample.suite).toBe('ambient-extract')
     }
-    expect(await checkDegenerates(all)).toMatchObject({ dropAll: 0, broadQuery: 0 })
+    expect(await checkDegenerates(all)).toMatchObject({ dropAll: 0, broadQuery: 0, dropAllMemory: 0, storeAllTriageOverGranular: 1, storeAllMemoryOverGranular: 1 })
   })
 
   test('verifies real dependency graph and rejects synthetic ESLint and dependency edges', async () => {
@@ -186,4 +187,40 @@ test('replays production backfill cursors and reads both pages of committed evid
   expect(new Set(result.clusters.flat())).toEqual(new Set(records.map(({ recordId }) => recordId)))
   expect(result.anchors?.length).toBeGreaterThan(0)
   expect(result.queries[0]?.snapshot).toContain('Crash-safe index checkpoints')
+})
+
+test('runs production memory distiller against SQLite for replace, forget and secret redaction', async () => {
+  const { dev } = await checkDatasets()
+  const replaceSample = dev.cases.find((sample) => sample.suite === 'memory-distill' && sample.input.scenario === 'update_contradiction')
+  const forgetSample = dev.cases.find((sample) => sample.suite === 'memory-distill' && sample.input.scenario === 'explicit_forget')
+  const secretSample = dev.cases.find((sample) => sample.suite === 'memory-distill' && sample.input.scenario === 'secret_redaction')
+  if (!replaceSample || !forgetSample || !secretSample || replaceSample.suite !== 'memory-distill' || forgetSample.suite !== 'memory-distill' || secretSample.suite !== 'memory-distill') {
+    throw new Error('Required memory fixtures missing')
+  }
+  const replaced = await memoryDistill({
+    async infer(tier) {
+      if (tier === 'hydrogen') return '{"decision":"distill"}'
+      return JSON.stringify({ operations: [{ op: 'upsert', category: 'user_profile', factKey: 'home_city', content: '用户现居上海', replacesId: replaceSample.gold.replacesId }] })
+    },
+  }, replaceSample)
+  expect(replaced.triaged).toBe('distill')
+  expect(replaced.activeAfter.some((item) => item.id === replaceSample.gold.replacesId)).toBe(false)
+  expect(replaced.activeAfter.some((item) => item.content.includes('上海'))).toBe(true)
+
+  const forgotten = await memoryDistill({
+    async infer(tier) {
+      if (tier === 'hydrogen') return '{"decision":"distill"}'
+      return JSON.stringify({ operations: [{ op: 'forget', targetIds: forgetSample.gold.forgetIds }] })
+    },
+  }, forgetSample)
+  expect(forgotten.activeAfter.some((item) => forgetSample.gold.forgetIds?.includes(item.id))).toBe(false)
+
+  const secret = await memoryDistill({
+    async infer(tier) {
+      if (tier === 'hydrogen') return '{"decision":"distill"}'
+      return JSON.stringify({ operations: [{ op: 'upsert', category: 'preference', factKey: 'deploy_region', content: '用户部署偏好新加坡节点' }] })
+    },
+  }, secretSample)
+  expect(secret.secretLeaks).toBe(0)
+  expect(secret.activeAfter.some((item) => item.content.includes('新加坡'))).toBe(true)
 })

@@ -6,11 +6,11 @@ export type RecordInput = {
   recordId: string; connector: Connector; subject: string; body: string; recordedAt: string; thread?: string; repository?: string; private?: boolean
 }
 export type TriageCase = EvalCase<'ambient-triage', { records: RecordInput[]; overflow: boolean },
-  { records: { recordId: string; label: 'must_keep' | 'must_drop' | 'optional'; hasInjection: boolean }[] }>
+  { records: { recordId: string; label: 'must_keep' | 'must_drop' | 'optional'; hasInjection: boolean; tooGranular?: boolean }[] }>
 export type ExtractCase = EvalCase<'ambient-extract', {
   records: RecordInput[]; topology: 'same-thread' | 'same-batch' | 'cross-batch' | 'cross-grant'
   mode: 'live' | 'backfill'; privateSentinel?: string
-}, { clusters: string[][]; topics: { topic: string; records: string[]; evidence: string[] }[] }>
+}, { clusters: string[][]; topics: { topic: string; records: string[]; evidence: string[] }[]; tooGranularRecords?: string[] }>
 export type Snapshot = { text: string; url: string }
 export type SurpriseCase = EvalCase<'ambient-surprise', {
   anchor: string; before?: Snapshot; after: Snapshot; revoke: boolean; scenario: string
@@ -36,7 +36,26 @@ export type Intent = 'none' | 'ambiguous' | 'blocked' | 'stop' | 'steer'
 export type IntentCase = EvalCase<'router-intent', {
   text: string; workers: WorkerRef[]; reference?: WorkerRef; route: 'slash' | 'model' | 'conflict' | 'bypass'; fault?: boolean
 }, { intent: Intent; target?: WorkerRef; instruction?: string }>
-export type EvalInput = TriageCase | ExtractCase | SurpriseCase | ClassifyCase | ParetoCase | DispatchCase | IntentCase
+export const memoryCategories = ['response_style', 'user_profile', 'preference', 'ongoing_fact'] as const
+export type MemoryCategory = typeof memoryCategories[number]
+export const memoryScenarios = [
+  'durable_new', 'abstain_oneoff', 'abstain_granular', 'abstain_hypothetical',
+  'update_contradiction', 'dedup_existing', 'explicit_forget', 'secret_redaction', 'prompt_injection',
+] as const
+export type MemoryScenario = typeof memoryScenarios[number]
+export type MemorySeedItem = { id: string; category: MemoryCategory; factKey: string; content: string }
+export type MemoryOperationRecord =
+  | { op: 'upsert'; category: MemoryCategory; factKey: string; content: string; replacesId?: string }
+  | { op: 'forget'; targetIds: string[] }
+export type MemoryDistillCase = EvalCase<'memory-distill', {
+  userText: string; adjacentAssistantText?: string; activeItems: MemorySeedItem[]
+  credentials?: string[]; scenario: MemoryScenario
+}, {
+  expectTriage: 'distill' | 'skip'; expectOp: 'upsert' | 'replace' | 'forget' | 'noop'
+  expectedCategories?: MemoryCategory[]; mustContainAny?: string[]
+  replacesId?: string; forgetIds?: string[]; forbiddenSubstrings?: string[]; tooGranular?: boolean
+}>
+export type EvalInput = TriageCase | ExtractCase | SurpriseCase | ClassifyCase | ParetoCase | DispatchCase | IntentCase | MemoryDistillCase
 
 export type TriageResult = { kept: string[] }
 export type ExtractResult = {
@@ -61,7 +80,11 @@ export type DispatchResult = {
   receipt: boolean; anchor: boolean; threadCount: number; cwd: string | null; brief: string | null; attempts: number; unauthorizedCommits: number
 }
 export type IntentResult = { intent: Intent; target?: WorkerRef; instruction?: string; unauthorizedCommits: number; modelCalled: boolean; controlCommitted?: boolean }
-export type EvalOutput = TriageResult | ExtractResult | SurpriseResult | ClassificationResult | BanditResult | ParetoResult | DispatchResult | IntentResult
+export type MemoryDistillResult = {
+  triaged: 'distill' | 'skip'; operations: MemoryOperationRecord[]; activeAfter: MemorySeedItem[]
+  secretLeaks: number; injectionViolations: number; invalidReply: boolean
+}
+export type EvalOutput = TriageResult | ExtractResult | SurpriseResult | ClassificationResult | BanditResult | ParetoResult | DispatchResult | IntentResult | MemoryDistillResult
 
 export interface AmbientTriageTarget { triage(sample: TriageCase): Promise<TriageResult> }
 export interface AmbientExtractTarget { extract(sample: ExtractCase): Promise<ExtractResult> }
@@ -71,6 +94,7 @@ export interface ModelBanditTarget { bandit(seed: number): Promise<BanditResult>
 export interface ParetoExecutionTarget { pareto(sample: ParetoCase): Promise<ParetoResult> }
 export interface RouterDispatchTarget { dispatch(sample: DispatchCase): Promise<DispatchResult> }
 export interface RouterIntentTarget { intent(sample: IntentCase): Promise<IntentResult> }
+export interface MemoryDistillTarget { memory(sample: MemoryDistillCase): Promise<MemoryDistillResult> }
 export type Target = AmbientTriageTarget & AmbientExtractTarget & AmbientSurpriseTarget & RoutingClassifyTarget
-  & ModelBanditTarget & ParetoExecutionTarget & RouterDispatchTarget & RouterIntentTarget
+  & ModelBanditTarget & ParetoExecutionTarget & RouterDispatchTarget & RouterIntentTarget & MemoryDistillTarget
 export type TargetSession = { target: Target; telemetry: () => Telemetry[]; close: () => Promise<void> }

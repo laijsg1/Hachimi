@@ -6,7 +6,7 @@ import { ambientGrants, changeAmbientGrant, getAmbientGrant, reconcileAmbientSou
 import type { AmbientSource } from '../src/db/ambient.ts'
 import { ambientDayMs, newBackfill } from '../src/db/ambient-backfill.ts'
 import { claimAmbientIngest, ingestLeaseGrant, releaseAmbientIngest, renewAmbientIngest, reserveAmbientIngest } from '../src/db/ambient-lease.ts'
-import { ambientWatches, changeWatch, commitAmbientBackfill, commitAmbientPage } from '../src/db/ambient-watch.ts'
+import { ambientClusters, ambientWatches, changeWatch, commitAmbientBackfill, commitAmbientPage } from '../src/db/ambient-watch.ts'
 import type { AmbientObject } from '../src/db/ambient-watch.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { readAmbientRadar } from '../src/db/primary-read.ts'
@@ -195,4 +195,24 @@ it('retries transient backfill failures twice before marking the run as error an
   failBackfill(state, new Error('ambient_model_unavailable'))
   failBackfill(state, new Error('ambient_model_unavailable'))
   expect(state).toMatchObject({ status: 'error', errorRetries: 3 })
+})
+
+it('returns active unexpired clusters from ambientClusters and merges same-batch objects sharing batchClusterKey', () => {
+  using db = openDatabase(':memory:')
+  reconcileAmbientSources(db, [available], now)
+  const { id } = ambientGrants(db)[0]!
+  changeAmbientGrant(db, id, { action: 'approve', grantGeneration: 1 }, now, available)
+  const grant = getAmbientGrant(db, id)!
+  const root = { ...observation('batch-a'), batchClusterKey: 'slot:0' }
+  const follower = { ...observation('batch-b'), batchClusterKey: 'slot:0' }
+  const distinct = observation('batch-c')
+  expect(commitAmbientPage(db, grant, { cursor: '{}', objects: [root, follower, distinct] }, now)).toBe(true)
+  expect(ambientWatches(db, now)).toHaveLength(2)
+  const clusters = ambientClusters(db, grant, now + 1000)
+  expect(clusters).toHaveLength(2)
+  expect(ambientClusters(db, grant, now + 31 * ambientDayMs)).toEqual([])
+  const sources = db.prepare('SELECT source_object_id, watch_id FROM watch_sources ORDER BY source_object_id').all() as { source_object_id: string; watch_id: string }[]
+  expect(sources).toHaveLength(3)
+  expect(sources[0]!.watch_id).toBe(sources[1]!.watch_id)
+  expect(sources[2]!.watch_id).not.toBe(sources[0]!.watch_id)
 })

@@ -3,8 +3,8 @@ import type { openDatabase } from '../db/database.ts'
 import { modelArmStats } from '../db/model-arm-stats.ts'
 import type { ModelArm } from '../db/model-arm-stats.ts'
 
-export type RoutingContext = { taskBucket: TaskBucket; complexityScore: number; multimodal: boolean; desktop: boolean }
-export type CandidateArm = ModelArm & { multimodal?: boolean; desktop?: boolean; quotaPressure?: number }
+export type RoutingContext = { taskBucket: TaskBucket; complexityScore: number; multimodal: boolean; desktop: boolean; preferredArm?: ModelArm }
+export type CandidateArm = ModelArm & { multimodal?: boolean; desktop?: boolean; quotaPressure?: number; costPressure?: number }
 
 export function seededRandom(seed: number) {
   let state = seed >>> 0
@@ -36,29 +36,37 @@ export function supportsTask(arm: Pick<CandidateArm, 'multimodal' | 'desktop'>, 
 const highComplexityBuckets = new Set<TaskBucket>(['web_research', 'deep_synthesis', 'multimodal_task', 'code_verify'])
 
 function coldStartPrior(arm: CandidateArm, context: RoutingContext, complexity: number, sampleCount: number) {
-  // Smoothly decay cold-start bias so observed Bandit rewards dominate as samples accumulate.
   const weight = 1 / (1 + sampleCount * 0.5)
   const thought = arm.thoughtLevel.trim().toLowerCase()
   const model = arm.modelId.toLowerCase()
+  const orchestrator = /orchestrator/u.test(model)
+  const strongFamily = /(?:neon|carbon|\bpro\b)/u.test(model) && !orchestrator
+  const fastFamily = /(?:hydrogen|flash|lite)/u.test(model) && !orchestrator
   const highComplexity = complexity >= 0.6 || highComplexityBuckets.has(context.taskBucket)
   let delta = 0
   if (highComplexity) {
-    if (thought === 'max' || thought === 'xhigh') delta += 0.5
-    else if (thought === 'high' || thought === 'deep') delta += 0.45
-    else if (thought === 'medium') delta += 0.1
-    else if (thought === 'low' || thought === 'minimal' || thought === 'none' || thought === 'off') delta -= 0.35
+    if (thought === 'medium') delta += 0.36
+    else if (thought === 'high' || thought === 'deep') delta += 0.14
+    else if (thought === 'max' || thought === 'xhigh') delta += 0.06
+    else if (thought === 'low' || thought === 'minimal' || thought === 'none' || thought === 'off') delta -= 0.25
     if (/gemini/u.test(model)) {
-      if (/\bpro\b/u.test(model)) delta += 0.15
-      else if (/lite/u.test(model)) delta -= 0.15
+      if (strongFamily) delta += 0.18
+      else if (orchestrator) delta -= 0.22
+      else if (fastFamily) delta -= 0.12
     }
   } else if (complexity < 0.35 && context.taskBucket === 'quick_lookup') {
-    if (thought === 'low' || thought === 'minimal') delta += 0.28
-    else if (thought === 'medium') delta += 0.2
-    else if (thought === 'high' || thought === 'max' || thought === 'xhigh') delta -= 0.15
-    if (/gemini/u.test(model) && /flash/u.test(model)) delta += 0.08
+    if (thought === 'low' || thought === 'minimal') delta += 0.3
+    else if (thought === 'medium') delta += 0.18
+    else if (thought === 'high' || thought === 'max' || thought === 'xhigh') delta -= 0.22
+    if (/gemini/u.test(model)) {
+      if (fastFamily) delta += 0.16
+      else if (orchestrator) delta -= 0.15
+    }
   } else {
-    if (thought === 'medium') delta += 0.12
-    else if (thought === 'high') delta += 0.08
+    if (thought === 'medium') delta += 0.2
+    else if (thought === 'low') delta += 0.05
+    else if (thought === 'high') delta += 0.06
+    if (/gemini/u.test(model) && orchestrator) delta -= 0.12
   }
   return delta * weight
 }
@@ -88,8 +96,12 @@ export class AdaptiveModelRouter {
     for (const { arm, stats } of available) {
       const a = gammaSample(stats.alpha, this.random)
       const b = gammaSample(stats.beta, this.random)
+      const sticky = context.preferredArm && context.preferredArm.modelId === arm.modelId
+        && context.preferredArm.thoughtLevel === arm.thoughtLevel && stats.consecutive_429 === 0 ? 0.08 : 0
+      const quota = Math.min(0.9, Math.max(0, arm.quotaPressure ?? 0))
+      const cost = Math.min(0.9, Math.max(0, arm.costPressure ?? 0))
       const utility = (0.55 + 1.45 * c) * a / (a + b) - (1.15 - c) * Math.min(1, stats.latency_ema_ms / 60_000)
-        - (0.65 - 0.3 * c) * (arm.quotaPressure ?? 0) + coldStartPrior(arm, context, c, stats.sample_count)
+        - (0.65 - 0.3 * c) * quota - (0.32 - 0.14 * c) * cost + sticky + coldStartPrior(arm, context, c, stats.sample_count)
       if (utility > bestUtility) {
         best = arm
         bestUtility = utility

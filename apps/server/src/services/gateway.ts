@@ -246,7 +246,7 @@ export async function createGateway(options: GatewayOptions) {
     attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled, threadHooks: taskThreads.hooks, projectExecution, projectExecutor,
     budget, fake, deterministicRouting: isolated, scopedReports: Boolean(scopedExecutor), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, progressIntervalMs: options.progressIntervalMs,
-    vault, memoryChannel: inference?.channel, memoryCredentials: [options.token, options.vaultOpsToken ?? ''],
+    vault, memoryChannel: inference?.channel, routingChannel: foreground?.channel, memoryCredentials: [options.token, options.vaultOpsToken ?? ''],
     routerAvailable: foreground ? () => foreground.channel.available() : undefined,
     routerWaitForDrain: Boolean(foreground) || options.routerWaitForDrain,
     routerCoord, routerIntentVerifier: options.routerIntentVerifier ?? foreground?.verifier, routerDeadlineMs: options.routerDeadlineMs,

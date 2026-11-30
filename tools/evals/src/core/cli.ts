@@ -55,9 +55,12 @@ export async function cli(args: string[], services: { factory: AdapterFactory; c
   switch (command) {
     case 'run': {
       const source = await revision(option(options, '--revision'), root)
+      const concurrency = options.some((arg) => arg === '--concurrency' || arg.startsWith('--concurrency='))
+        ? Number(option(options, '--concurrency', '1')) : 1
       return runSuite(root, services.factory, option(options, '--adapter', 'hachimi-prod'),
         z.enum(['dev', 'holdout', 'local']).parse(option(options, '--split', 'dev')), Number(option(options, '--runs', '1')),
-        source, options.some((arg) => arg === '--suite' || arg.startsWith('--suite=')) ? option(options, '--suite') : undefined)
+        source, options.some((arg) => arg === '--suite' || arg.startsWith('--suite=')) ? option(options, '--suite') : undefined,
+        undefined, concurrency)
     }
     case 'compare': return compareRuns(root, option(options, '--baseline'), option(options, '--candidate'))
     case 'export-judge-pack': {

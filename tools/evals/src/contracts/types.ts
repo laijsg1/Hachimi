@@ -42,7 +42,7 @@ export type Telemetry = {
   toolCalls: number
 }
 export type RunManifest = {
-  version: '1.4'
+  version: '1.4' | '1.5'
   runId: string
   adapter: string
   split: Split

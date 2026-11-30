@@ -1,4 +1,4 @@
-import { modelRoutingContext } from '@hachimi/server/evals'
+import { resolveModelRoutingContext } from '@hachimi/server/evals'
 import type { ClassifyCase, ClassificationResult, DispatchCase } from '../../contracts/targets.ts'
 import type { AgyRuntime } from './agy-runtime.ts'
 import { runRouter } from './router-adapter.ts'
@@ -11,7 +11,7 @@ export async function classify(runtime: AgyRuntime, sample: ClassifyCase): Promi
   }
   const start = performance.now()
   const { result, input, attempts } = await runRouter(runtime, request, sample.input.route, false)
-  const route = input && modelRoutingContext(input.routing, {
+  const route = input && await resolveModelRoutingContext(runtime.router.channel, input.routing, {
     instruction: input.instruction, multimodal: false, desktop: false, browserEnabled: false,
   })
   return {

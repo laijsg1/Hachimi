@@ -57,13 +57,54 @@ export function reconcileModelFeedback(db: DatabaseSync, turnId: string, signal:
   const cooldown = limited ? Math.max(stats.cooldown_until_ms, now + Math.min(900_000, 15_000 * 2 ** (consecutive - 1)))
     : stats.cooldown_until_ms
   db.prepare(`
-    INSERT INTO model_arm_stats VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO model_arm_stats (task_bucket, model_id, thought_level, alpha, beta, latency_ema_ms, sample_count, cooldown_until_ms, consecutive_429, updated_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (task_bucket, model_id, thought_level) DO UPDATE SET
       alpha = excluded.alpha, beta = excluded.beta, latency_ema_ms = excluded.latency_ema_ms,
       sample_count = excluded.sample_count, cooldown_until_ms = excluded.cooldown_until_ms,
       consecutive_429 = excluded.consecutive_429, updated_at_ms = excluded.updated_at_ms
   `).run(...armKey(arm), alpha, beta, latency, samples, cooldown, consecutive, now)
   return true
+}
+
+export function preferredSessionArm(db: DatabaseSync, sessionId: string, taskBucket: TaskBucket): ModelArm | undefined {
+  const row = db.prepare(`
+    SELECT a.model_id, a.thought_level FROM model_arm_attempts a
+    JOIN turns t ON t.id = a.turn_id
+    WHERE t.session_id = ? AND a.task_bucket = ? AND t.execution_status = 'completed'
+      AND NOT EXISTS (
+        SELECT 1 FROM model_arm_feedback f
+        WHERE f.turn_id = a.turn_id AND f.attempt_no = a.attempt_no AND f.signal_kind IN ('corrected', 'rate_limited', 'failed')
+      )
+    ORDER BY a.started_at_ms DESC LIMIT 1
+  `).get(sessionId, taskBucket)
+  if (!row) return
+  return { modelId: String(row.model_id), thoughtLevel: String(row.thought_level) }
+}
+
+export function modelArmCostPressure(db: DatabaseSync, arm: BucketArm): number {
+  const rows = db.prepare(`
+    SELECT t.usage FROM model_arm_attempts a
+    JOIN turns t ON t.id = a.turn_id
+    WHERE a.task_bucket = ? AND a.model_id = ? AND a.thought_level = ? AND t.usage IS NOT NULL
+    ORDER BY a.started_at_ms DESC LIMIT 10
+  `).all(...armKey(arm))
+  const costs: number[] = []
+  for (const row of rows) {
+    if (typeof row.usage !== 'string') continue
+    try {
+      const usage = JSON.parse(row.usage) as Record<string, unknown>
+      const input = typeof usage.inputTokens === 'number' ? usage.inputTokens : undefined
+      const output = typeof usage.outputTokens === 'number' ? usage.outputTokens : undefined
+      const cached = typeof usage.cachedReadTokens === 'number' ? usage.cachedReadTokens
+        : typeof usage.cachedInputTokens === 'number' ? usage.cachedInputTokens : 0
+      if (input === undefined && output === undefined) continue
+      costs.push((input ?? 0) + 0.1 * cached + 4 * (output ?? 0))
+    } catch { continue }
+  }
+  if (!costs.length) return 0
+  const mean = costs.reduce((sum, value) => sum + value, 0) / costs.length
+  return Math.min(0.85, Math.max(0, mean / 120_000))
 }
 
 export function rateLimitModel(db: DatabaseSync, turnId: string, attemptNo: number, now: number) {

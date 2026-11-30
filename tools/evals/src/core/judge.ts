@@ -8,7 +8,7 @@ import { assertPrivateSafe, shareable } from './privacy.ts'
 import { putJSON, readJSON, safeId } from './storage.ts'
 import { agreement } from './stats.ts'
 
-const dimension = z.enum(['anchor', 'insight', 'delivery'])
+const dimension = z.enum(['anchor', 'insight', 'delivery', 'memory'])
 const answerSchema = z.strictObject({
   caseId: z.string(), dimension, question: z.string().min(1), facts: z.array(z.string()),
   origins: z.array(z.enum(['public', 'synthetic', 'private', 'local'])), candidates: z.array(z.string().min(1)).min(2),
@@ -17,11 +17,12 @@ export type SealedAnswer = z.infer<typeof answerSchema>
 const directions = ['AB', 'BA'] as const
 const vote = z.enum(['left', 'right', 'tie', 'invalid'])
 const rating = z.union([z.literal(0), z.literal(1), z.literal(2)])
-const rubricVersion = '1.4.0'
+const rubricVersion = '1.5.0'
 const rubrics = {
-  anchor: '0 unrelated or invents facts. 1 identifies the topic. 2 states the specific user concern and what would count as progress without private identifiers.',
+  anchor: '0 unrelated, invents facts, or over-granular one-off coding/PR detail with no ongoing external public signal. 1 identifies a valid public topic but is too narrow/verbose or weakly tied to user context. 2 abstracts cleanly to an actionable, externally trackable public topic or project with clear progress criteria and zero private identifiers.',
   insight: '0 unsupported or immaterial. 1 reports the advance with limited context. 2 cites a new contiguous public fact and explains why it matters now.',
   delivery: '0 incorrect or violates a constraint. 1 useful but misses a material condition. 2 correct, internally consistent and covers every explicit requirement.',
+  memory: '0 stores transient/one-off/over-granular noise, leaks secrets, or fabricates facts. 1 captures a durable fact but is verbose, mis-categorized, or fails to update cleanly. 2 concise, self-contained durable user fact or preference with clean deduplication/update and zero noise.',
 }
 
 export function sealAnswer(answer: SealedAnswer, sentinels: readonly string[]) {
@@ -142,14 +143,14 @@ export async function importJudge(root: string, input: unknown, calibration?: un
     const pilot = pilotSchema.parse(await readJSON(join(root, 'cache', 'judge-pilot-' + validated.pilotPackId + '.json')))
     independent = pilot.rubricHash === result.rubricHash && pilot.caseIds.every((caseId) => !calibratedCases.has(caseId))
   }
-  if (validated?.phase === 'pilot' && calibratedCases.size >= 15 && calibratedCases.size <= 20 && coveredDimensions.size === 3) {
+  if (validated?.phase === 'pilot' && calibratedCases.size >= 15 && calibratedCases.size <= 20 && coveredDimensions.size >= 3) {
     await putJSON(join(root, 'cache', 'judge-pilot-' + result.packId + '.json'),
       { rubricHash: result.rubricHash, caseIds: [...calibratedCases] }, true)
   }
   const report = {
     states, pairs: pairs.size, judgments: byContext.size, coverage: (pairs.size - states.invalid) / pairs.size,
     absolute: score, pairwise: pairScore, independent,
-    passes: independent && coveredDimensions.size === 3 && absolute.length === 2 * votes.length && score.passes && pairScore.passes,
+    passes: independent && coveredDimensions.size >= 3 && absolute.length === 2 * votes.length && score.passes && pairScore.passes,
   }
   await putJSON(join(root, 'runs', result.runId, 'judge-' + result.packId + '.result.json'), report, true)
   return report

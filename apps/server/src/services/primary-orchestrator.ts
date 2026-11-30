@@ -54,6 +54,7 @@ type Context = {
   routinePermissionLifetimeMs?: number
   progressIntervalMs?: number
   memoryChannel?: ModelTierChannel
+  routingChannel?: ModelTierChannel
   memoryCredentials?: readonly string[]
   vault?: VaultStore
   routerModel?: RouterModel

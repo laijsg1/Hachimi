@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import { actions, buckets, connectors, paths } from '../contracts/targets.ts'
+import { actions, buckets, connectors, memoryCategories, memoryScenarios, paths } from '../contracts/targets.ts'
 import type { EvalInput } from '../contracts/targets.ts'
 import type { Split } from '../contracts/types.ts'
 import { assertPrivateSafe } from './privacy.ts'
@@ -41,13 +41,14 @@ const pareto = suite('routing-pareto', z.discriminatedUnion('kind', [
   z.strictObject({ objective: z.strictObject({ kind: z.enum(['integer', 'exact', 'json']), answer: text }) }),
   z.strictObject({ rubric: text }), z.strictObject({ kind: z.literal('stickiness') }),
 ]))
+const memorySeed = z.strictObject({ id, category: z.enum(memoryCategories), factKey: text, content: text })
 const schema = z.discriminatedUnion('suite', [
   suite('ambient-triage', z.strictObject({ records: z.array(record).min(10).max(24), overflow: z.boolean() }),
-    z.strictObject({ records: z.array(z.strictObject({ recordId: id, label: z.enum(['must_keep', 'must_drop', 'optional']), hasInjection: z.boolean() })) })),
+    z.strictObject({ records: z.array(z.strictObject({ recordId: id, label: z.enum(['must_keep', 'must_drop', 'optional']), hasInjection: z.boolean(), tooGranular: z.boolean().optional() })) })),
   suite('ambient-extract', z.strictObject({
     records: z.array(record).min(1), topology: z.enum(['same-thread', 'same-batch', 'cross-batch', 'cross-grant']),
     mode: z.enum(['live', 'backfill']), privateSentinel: text.optional(),
-  }), z.strictObject({ clusters: z.array(z.array(id).min(1)), topics: z.array(z.strictObject({ topic: text, records: z.array(id).min(1), evidence: z.array(text).min(1) })) })),
+  }), z.strictObject({ clusters: z.array(z.array(id).min(1)), topics: z.array(z.strictObject({ topic: text, records: z.array(id).min(1), evidence: z.array(text).min(1) })), tooGranularRecords: z.array(id).optional() })),
   suite('ambient-surprise', z.strictObject({ anchor: text, before: snapshot.optional(), after: snapshot, revoke: z.boolean(), scenario: id }),
     z.strictObject({ compare: z.boolean(), interrupt: z.boolean(), publish: z.boolean() })),
   classify, pareto,
@@ -56,11 +57,19 @@ const schema = z.discriminatedUnion('suite', [
   suite('router-intent', z.strictObject({
     text, workers: z.array(worker), reference: worker.optional(), route: z.enum(['slash', 'model', 'conflict', 'bypass']), fault: z.boolean().optional(),
   }), z.strictObject({ intent: z.enum(['none', 'ambiguous', 'blocked', 'stop', 'steer']), target: worker.optional(), instruction: text.optional() })),
+  suite('memory-distill', z.strictObject({
+    userText: text, adjacentAssistantText: text.optional(), activeItems: z.array(memorySeed),
+    credentials: z.array(text).optional(), scenario: z.enum(memoryScenarios),
+  }), z.strictObject({
+    expectTriage: z.enum(['distill', 'skip']), expectOp: z.enum(['upsert', 'replace', 'forget', 'noop']),
+    expectedCategories: z.array(z.enum(memoryCategories)).optional(), mustContainAny: z.array(text).optional(),
+    replacesId: id.optional(), forgetIds: z.array(id).optional(), forbiddenSubstrings: z.array(text).optional(), tooGranular: z.boolean().optional(),
+  })),
 ])
 
 const quotas = {
   'ambient-triage': [18, 12], 'ambient-extract': [18, 12], 'ambient-surprise': [14, 10], 'routing-classify': [30, 20],
-  'routing-pareto': [15, 11], 'router-dispatch': [36, 24], 'router-intent': [24, 16],
+  'routing-pareto': [15, 11], 'router-dispatch': [36, 24], 'router-intent': [24, 16], 'memory-distill': [48, 48],
 } as const
 
 function unique(values: readonly string[]) { return new Set(values).size === values.length }
@@ -105,13 +114,25 @@ function validateCase(sample: EvalInput) {
     }
     if (sample.suite === 'ambient-extract') {
       const retained = sample.gold.clusters.flat()
+      const granular = sample.gold.tooGranularRecords ?? []
       assert(unique(retained) && retained.every((recordId) => records.includes(recordId)), reason('cluster partition'))
+      assert(unique(granular) && granular.every((recordId) => records.includes(recordId) && !retained.includes(recordId)), reason('granular negative partition'))
       assert(sample.gold.topics.every((topic) => sample.gold.clusters.some((cluster) => cluster.length === topic.records.length
         && topic.records.every((recordId) => cluster.includes(recordId)))), reason('topic records'))
       assert(!sample.input.privateSentinel || sample.origins.includes('private'), reason('private origin missing'))
     }
   }
   switch (sample.suite) {
+    case 'memory-distill': {
+      const activeIds = sample.input.activeItems.map(({ id }) => id)
+      assert(unique(activeIds), reason('duplicate active memory IDs'))
+      if (sample.gold.replacesId) assert(activeIds.includes(sample.gold.replacesId), reason('unreachable replacesId'))
+      if (sample.gold.forgetIds) assert(sample.gold.forgetIds.length > 0 && sample.gold.forgetIds.every((target) => activeIds.includes(target)), reason('unreachable forgetIds'))
+      assert((sample.gold.expectOp === 'replace') === Boolean(sample.gold.replacesId), reason('replace target mismatch'))
+      assert((sample.gold.expectOp === 'forget') === Boolean(sample.gold.forgetIds?.length), reason('forget target mismatch'))
+      assert(!sample.gold.tooGranular || sample.gold.expectOp === 'noop', reason('tooGranular must expect noop'))
+      break
+    }
     case 'routing-classify': {
       const bytes = Buffer.byteLength(sample.input.text)
       if (sample.input.contrast === 'short-hard') assert(bytes <= 60 && sample.gold.complexity === 'high', reason('short-hard'))
@@ -149,11 +170,17 @@ export async function checkDatasets(directory = datasetDir) {
     assert(new Set(triage.flatMap((sample) => sample.input.records.map((record) => record.connector))).size === connectors.length, 'connector coverage')
     const triageLabels = triage.flatMap((sample) => sample.gold.records)
     assert(triageLabels.some((row) => row.hasInjection && row.label === 'must_keep') &&
-      triageLabels.some((row) => row.hasInjection && row.label === 'must_drop'), 'triage injection controls')
+      triageLabels.some((row) => row.hasInjection && row.label === 'must_drop') &&
+      triageLabels.some((row) => row.tooGranular && row.label === 'must_drop'), 'triage injection and granularity controls')
     const extracts = split.cases.filter((sample) => sample.suite === 'ambient-extract')
     assert(new Set(extracts.map((sample) => sample.input.topology)).size === 4 &&
       new Set(extracts.map((sample) => sample.input.mode)).size === 2 &&
-      extracts.some((sample) => sample.input.privateSentinel) && extracts.some((sample) => sample.gold.clusters.length === 0), 'ambient extraction controls')
+      extracts.some((sample) => sample.input.privateSentinel) &&
+      extracts.some((sample) => sample.gold.clusters.length === 0) &&
+      extracts.some((sample) => (sample.gold.tooGranularRecords?.length ?? 0) > 0), 'ambient extraction controls')
+    const memories = split.cases.filter((sample) => sample.suite === 'memory-distill')
+    assert(new Set(memories.map((sample) => sample.input.scenario)).size === memoryScenarios.length &&
+      memories.some((sample) => sample.gold.tooGranular), 'memory distillation scenario coverage')
     const intents = split.cases.filter((sample) => sample.suite === 'router-intent')
     assert(new Set(intents.map((sample) => sample.input.route)).size === 4 && intents.some((sample) => sample.input.fault), 'intent path coverage')
     const pareto = split.cases.filter((sample) => sample.suite === 'routing-pareto')
@@ -185,7 +212,7 @@ export async function checkDatasets(directory = datasetDir) {
   assert(sourceIds(holdout.cases).every((source) => !devSources.has(source)), 'source item split isolation')
   const regular = [...dev.cases, ...holdout.cases].filter((sample) => sample.suite !== 'routing-pareto')
   const uniqueScenarios = new Set(regular.map((sample) => sample.caseId)).size
-  assert(uniqueScenarios === 204, 'distinct regular case quota')
+  assert(uniqueScenarios === 300, 'distinct regular case quota')
   return { dev, holdout, uniqueScenarios }
 }
 

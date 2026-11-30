@@ -2,7 +2,7 @@ import type { TurnV2 } from '@hachimi/protocol'
 import type { NegotiatedConfig, SessionOffer, SessionRouter } from '../acp/session-config.ts'
 import type { openDatabase } from '../db/database.ts'
 import { transaction } from '../db/database.ts'
-import { modelArmStats, rateLimitModel, recordModelAttempt } from '../db/model-arm-stats.ts'
+import { modelArmCostPressure, modelArmStats, preferredSessionArm, rateLimitModel, recordModelAttempt } from '../db/model-arm-stats.ts'
 import type { ModelArm, ModelExecution } from '../db/model-arm-stats.ts'
 import { readModelCapability, saveModelCapability } from '../db/model-capabilities.ts'
 import type { ModelCapability } from '../db/model-capabilities.ts'
@@ -76,9 +76,13 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
     }
     const refreshed = new Set<string>()
     const rejected = previous ? [previous] : []
+    const preferredArm = !previous ? context.preferredArm ?? preferredSessionArm(db, task.sessionId, context.taskBucket) : undefined
+    const routingContext = preferredArm ? { ...context, preferredArm } : context
     for (;;) {
-      const candidates = [...models.values()].flatMap(arms).filter((arm) => !rejected.some((prior) => sameArm(arm, prior)))
-      const chosen = router.choose(candidates, context)
+      const candidates = [...models.values()].flatMap(arms)
+        .filter((arm) => !rejected.some((prior) => sameArm(arm, prior)))
+        .map((arm) => ({ ...arm, costPressure: modelArmCostPressure(db, { ...arm, taskBucket: context.taskBucket }) }))
+      const chosen = router.choose(candidates, routingContext)
       if (!chosen) return unavailable(previous ? '上游模型限流，当前没有其他可用模型配置' : '当前没有可用于此任务的模型配置')
       if (previous && modelArmStats(db, { ...chosen, taskBucket: context.taskBucket }).cooldown_until_ms > Date.now()) {
         return unavailable('上游模型限流，其他模型配置也在冷却中')

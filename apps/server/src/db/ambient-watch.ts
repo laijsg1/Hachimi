@@ -20,7 +20,10 @@ const claimLifetime = 60_000
 
 type Question = Pick<WatchItem, 'kind' | 'title' | 'entityKind' | 'entityId' | 'queryTemplate' | 'resolvedPublicQuery' | 'publicSearchQuery' | 'approvalStatus'>
   & { userContextAnchor: string }
-export type AmbientObject = { id: string; version: string; summary: string; evidenceAt?: number; legacyObjectId?: string; question?: Question; mergeIntoWatchId?: string }
+export type AmbientObject = {
+  id: string; version: string; summary: string; evidenceAt?: number; legacyObjectId?: string; question?: Question
+  mergeIntoWatchId?: string; batchClusterKey?: string
+}
 export type AmbientPage = { cursor: string; objects: AmbientObject[] }
 type Snapshot = { version: string; text: string; fingerprint?: string }
 const anchorSchema = z.union([z.string(), z.array(z.string()).transform((questions) => questions.join('\n'))])
@@ -62,7 +65,7 @@ export function ambientClusters(db: DatabaseSync, grant: AmbientGrant, now: numb
   return db.prepare(`
     SELECT id, title, user_context_anchor FROM watch_items WHERE source_grant_id = ? AND grant_generation = ?
       AND status IN ('watching','notified') AND expires_at_ms > ? ORDER BY last_evidence_at_ms DESC, id LIMIT 15
-  `).all(grant.id, grant.grantGeneration).map((row) => ({
+  `).all(grant.id, grant.grantGeneration, now).map((row) => ({
     id: String(row.id), title: String(row.title), anchor: anchorSchema.parse(JSON.parse(String(row.user_context_anchor))),
   }))
 }
@@ -90,7 +93,7 @@ function mergeWatch(db: DatabaseSync, grant: AmbientGrant, object: AmbientObject
   return true
 }
 
-function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObject, now: number) {
+function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObject, now: number, batchWatches: Map<string, string>) {
   if (ambientObjectSeen(db, grant, object.id, object.version)
     || (object.legacyObjectId && ambientObjectSeen(db, grant, object.legacyObjectId, object.version))) return
   db.prepare(`
@@ -111,8 +114,12 @@ function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObjec
     return
   }
   const known = matchingWatch(db, grant, object.id) ?? (object.legacyObjectId ? matchingWatch(db, grant, object.legacyObjectId) : undefined)
-  const target = typeof known?.id === 'string' ? known.id : object.mergeIntoWatchId
-  if (target && mergeWatch(db, grant, object, now, target)) return { id: target, created: false }
+  const batchTarget = object.batchClusterKey ? batchWatches.get(object.batchClusterKey) : undefined
+  const target = typeof known?.id === 'string' ? known.id : object.mergeIntoWatchId ?? batchTarget
+  if (target && mergeWatch(db, grant, object, now, target)) {
+    if (object.batchClusterKey && !batchWatches.has(object.batchClusterKey)) batchWatches.set(object.batchClusterKey, target)
+    return { id: target, created: false }
+  }
   if (object.mergeIntoWatchId) return
   const previous = db.prepare('SELECT id, grant_generation FROM watch_items WHERE source_grant_id = ? AND source_object_id = ?')
     .get(grant.id, object.id)
@@ -138,6 +145,7 @@ function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObjec
     question.publicSearchQuery ?? null, question.approvalStatus, watchInterval, now, now + watchLifetime, now, now, now)
   if (typeof row?.id !== 'string') return
   writeSourceMapping(db, grant, object, row.id, now)
+  if (object.batchClusterKey && !batchWatches.has(object.batchClusterKey)) batchWatches.set(object.batchClusterKey, row.id)
   return { id: row.id, created: previous?.grant_generation !== grant.grantGeneration }
 }
 
@@ -156,8 +164,9 @@ function capWatches(db: DatabaseSync, grant: AmbientGrant, now: number) {
 
 function writePage(db: DatabaseSync, grant: AmbientGrant, objects: AmbientObject[], now: number, state?: BackfillState) {
   const changes = new Map<string, boolean>()
+  const batchWatches = new Map<string, string>()
   for (const object of objects) {
-    const result = writeObject(db, grant, object, now)
+    const result = writeObject(db, grant, object, now, batchWatches)
     if (!result) continue
     if (!changes.has(result.id)) changes.set(result.id, result.created)
     if (state && object.question && state.themes.length < 5) {
