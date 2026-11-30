@@ -4,10 +4,16 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { expect, it, vi } from 'vitest'
 import { ambientGrants, changeAmbientGrant, getAmbientGrant, reconcileAmbientSources } from '../src/db/ambient.ts'
+import { commitAmbientPage } from '../src/db/ambient-watch.ts'
 import { openDatabase } from '../src/db/database.ts'
+import { createSession } from '../src/db/sessions.ts'
+import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { ambientConnectorPort, bindAmbientComposio } from '../src/services/ambient-composio.ts'
 import { starredSentScope } from '../src/services/ambient-sources.ts'
+import { planPublicSearch } from '../src/services/ambient-query.ts'
+import { primaryAmbientContext } from '../src/services/primary-context.ts'
+import { IngestWorker } from '../src/services/ambient-ingest.ts'
 import { syncConnectorTools } from '../src/services/connector-tools.ts'
 import { ambientMail, attackUrls, privatePhrase } from '../../../tools/hachimi-ctl/tests/support/ambient-data.ts'
 
@@ -57,8 +63,8 @@ it('rejects IPv4 and IPv6 URL reads and unmounted capabilities before any connec
   const page = await port.read(enabled, 'GMAIL_FETCH_EMAILS', { after: now, until: now + 3000 }, signal, fence)
   expect(page.rows).toHaveLength(1)
   expect(execute).toHaveBeenCalledExactlyOnceWith('GMAIL_FETCH_EMAILS', version, {
-    user_id: 'me', query: expect.stringMatching(/^\(in:inbox -category:promotions -category:social OR in:sent\) after:/u),
-    max_results: 20, verbose: true, include_payload: true,
+    user_id: 'me', query: expect.stringMatching(/^\(in:inbox OR in:sent\) -in:spam -in:trash after:/u),
+    max_results: 40, verbose: false, include_payload: false,
   }, signal, fence)
   expect(JSON.stringify(execute.mock.calls)).not.toContain(privatePhrase)
 
@@ -71,7 +77,7 @@ it('rejects IPv4 and IPv6 URL reads and unmounted capabilities before any connec
   await expect(port.read(getAmbientGrant(db, enabled.id)!, 'GMAIL_FETCH_EMAILS', { after: received - 1, until: now + 7000 }, signal, fence))
     .resolves.toMatchObject({ rows: [] })
   expect(execute.mock.calls.at(-1)).toEqual(['GMAIL_FETCH_EMAILS', version, {
-    user_id: 'me', query: expect.stringMatching(/^in:sent is:starred after:/u), max_results: 20, verbose: true, include_payload: true,
+    user_id: 'me', query: expect.stringMatching(/^in:sent is:starred after:/u), max_results: 40, verbose: false, include_payload: false,
   }, signal, fence])
 }))
 
@@ -86,7 +92,7 @@ it('reads recently modified Google Docs, including shared and unstarred document
       : { body: { content: [{ paragraph: { elements: [{ textRun: { content: 'Does calibration reduce sensor drift?' } }] } }] } },
   }))
   const tools = [{ name: 'GOOGLEDRIVE_FIND_FILE' }, { name: 'GOOGLEDRIVE_GET_DOCUMENT', properties: { document_id: { type: 'string' } } }]
-  expect(bindAmbientComposio(account('googledrive', tools.slice(0, 1)), execute)).toBeUndefined()
+  expect(bindAmbientComposio(account('googledrive', tools.slice(0, 1)), execute)?.details).toEqual([])
   const binding = bindAmbientComposio(account('googledrive', tools), execute)!
   reconcileAmbientSources(db, [binding.source], now)
   const invite = ambientGrants(db)[0]!
@@ -94,10 +100,13 @@ it('reads recently modified Google Docs, including shared and unstarred document
   const reader = ambientConnectorPort(vault, () => [binding], vi.fn())
   const page = await reader.read(getAmbientGrant(db, invite.id)!, 'GOOGLEDRIVE_FIND_FILE', { after: now, until: now + 3000 },
     new AbortController().signal, () => undefined)
+  expect(execute).toHaveBeenCalledTimes(1)
+  const detail = await Promise.all(page.rows.map((row) => page.detail?.(row)))
   expect(execute).toHaveBeenCalledTimes(3)
   expect(execute).toHaveBeenNthCalledWith(2, 'GOOGLEDRIVE_GET_DOCUMENT', version, { document_id: 'owned' }, expect.any(AbortSignal), expect.any(Function))
   expect(execute).toHaveBeenNthCalledWith(3, 'GOOGLEDRIVE_GET_DOCUMENT', version, { document_id: 'shared' }, expect.any(AbortSignal), expect.any(Function))
-  expect(page.rows).toMatchObject(['owned', 'shared'].map((id) => ({ id, bodyText: 'Does calibration reduce sensor drift?' })))
+  expect(page.rows).toMatchObject(['owned', 'shared'].map((id) => ({ id })))
+  expect(detail).toEqual(['Does calibration reduce sensor drift?', 'Does calibration reduce sensor drift?'])
 }))
 
 it('includes other participants and DMs while excluding nonmember channels before projection', () => withVault(async (vault) => {
@@ -120,12 +129,212 @@ it('includes other participants and DMs while excluding nonmember channels befor
   const reader = ambientConnectorPort(vault, () => [binding], vi.fn())
   const page = await reader.read(getAmbientGrant(db, invite!.id)!, 'SLACK_SEARCH_MESSAGES', { after: now, until: now + 3000 },
     new AbortController().signal, () => undefined)
-  expect(page.rows.map(({ id, bodyText }) => [id, bodyText])).toEqual([
-    ['C111:' + ts, 'Joined channel'], ['D333:' + ts, 'Direct message'], ['C111:' + ts, 'Another participant'],
+  expect(page.rows.map(({ id, snippet }) => [id, snippet])).toEqual([
+    ['C111:' + ts, 'Joined channel'], ['D333:' + ts, 'Direct message'],
   ])
   expect(execute.mock.calls.map(([name, , args]) => [name, args])).toEqual([
     ['SLACK_SEARCH_MESSAGES', expect.objectContaining({ query: expect.stringMatching(/^after:/u) })],
     ['SLACK_RETRIEVE_CONVERSATION_INFORMATION', { channel: 'C111' }],
     ['SLACK_RETRIEVE_CONVERSATION_INFORMATION', { channel: 'C222' }],
   ])
+}))
+
+it('downloads selected Drive text, Markdown, Docs and Slides while PDF and forged handles stay metadata-only', () => withVault(async (vault) => {
+  using db = openDatabase(':memory:')
+  const file = (id: string, name: string, mimeType: string) => ({ id, name, mimeType, modifiedTime: new Date(now + 10).toISOString() })
+  const files = [
+    file('notes', 'notes.md', 'text/markdown'), file('plain', 'plain.txt', 'text/plain'),
+    file('docs', 'Docs', 'application/vnd.google-apps.document'), file('slides', 'Slides', 'application/vnd.google-apps.presentation'),
+    file('paper', 'paper.pdf', 'application/pdf'),
+  ]
+  const execute = vi.fn(async (name: string, _version: string, args: unknown) => {
+    const request = args as { file_id?: string; page_token?: string }
+    if (name === 'GOOGLEDRIVE_DOWNLOAD_FILE') return { ok: true, data: { id: request.file_id, downloaded_file_content: 'source text ' + request.file_id } }
+    return { ok: true, data: request.page_token ? { files } : { files: [], nextPageToken: 'drive-next' } }
+  })
+  const binding = bindAmbientComposio(account('googledrive', [
+    { name: 'GOOGLEDRIVE_FIND_FILE', properties: { q: {}, page_size: {}, page_token: {}, fields: {} } },
+    { name: 'GOOGLEDRIVE_DOWNLOAD_FILE', properties: { file_id: {}, ro: {}, mime_type: {} } },
+  ]), execute)!
+  reconcileAmbientSources(db, [binding.source], now)
+  const { id } = ambientGrants(db)[0]!
+  changeAmbientGrant(db, id, { action: 'approve', grantGeneration: 1 }, now)
+  const reader = ambientConnectorPort(vault, () => [binding], vi.fn())
+  const signal = new AbortController().signal
+  const window = { after: now, until: now + 20 }
+  const grant = getAmbientGrant(db, id)!
+  const empty = await reader.read(grant, binding.tool.name, window, signal, vi.fn())
+  expect(empty).toMatchObject({ rows: [], next: 'drive-next' })
+  const page = await reader.read(grant, binding.tool.name, { ...window, token: empty.next }, signal, vi.fn())
+  expect(execute).toHaveBeenCalledTimes(2)
+  expect(page.rows).toHaveLength(5)
+  expect(await page.detail?.({ ...page.rows[0] })).toBeUndefined()
+  const details = await Promise.all(page.rows.map((row) => page.detail?.(row)))
+  expect(details).toEqual(['source text notes', 'source text plain', 'source text docs', 'source text slides', undefined])
+  expect(execute.mock.calls.slice(2).map(([, , args]) => args)).toEqual([
+    { file_id: 'notes', ro: true }, { file_id: 'plain', ro: true },
+    { file_id: 'docs', ro: true, mime_type: 'text/plain' }, { file_id: 'slides', ro: true, mime_type: 'text/markdown' },
+  ])
+}))
+
+it('rechecks Gmail details after the beforeSend fence and rejects a different or revoked record', () => withVault(async (vault) => {
+  using db = openDatabase(':memory:')
+  let revokeOnReply = false
+  const reply = ambientMail(now + 1)
+  const execute = vi.fn(async (name: string, _version: string, _args: unknown, _signal: AbortSignal, fence: () => void) => {
+    fence()
+    if (name === 'GMAIL_FETCH_EMAILS') return { ok: true, data: { messages: [{ ...reply, preview: { body: 'Light preview' } }] } }
+    if (revokeOnReply) {
+      const grant = ambientGrants(db)[0]!
+      changeAmbientGrant(db, grant.id, { action: 'revoke', grantGeneration: grant.grantGeneration }, now)
+    }
+    return { ok: true, data: { ...reply, messageId: 'unmatched-id' } }
+  })
+  const binding = bindAmbientComposio(account('gmail', [
+    { name: 'GMAIL_FETCH_EMAILS' }, { name: 'GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID', properties: { message_id: {} } },
+  ]), execute)!
+  reconcileAmbientSources(db, [binding.source], now)
+  const { id } = ambientGrants(db)[0]!
+  changeAmbientGrant(db, id, { action: 'approve', grantGeneration: 1 }, now)
+  const reader = ambientConnectorPort(vault, () => [binding], vi.fn())
+  const active = getAmbientGrant(db, id)!
+  const fence = () => {
+    if (!getAmbientGrant(db, id)?.enabled) throw new Error('grant revoked')
+  }
+  const page = await reader.read(active, binding.tool.name, { after: now, until: now + 20 }, new AbortController().signal, fence)
+  expect(page.rows).toMatchObject([{ id: reply.messageId, snippet: 'Light preview' }])
+  expect(JSON.stringify(page.rows)).not.toContain(privatePhrase)
+  expect(await page.detail?.(page.rows[0]!)).toBeUndefined()
+  revokeOnReply = true
+  await expect(page.detail?.(page.rows[0]!)).rejects.toThrow('grant revoked')
+}))
+
+const sampleTime = new Date(now + 1000).toISOString()
+const sample = 'Calibrating inertial measurement'
+const sentinel = randomBytes(16).toString('base64url')
+const raw = sample + ' ' + sentinel
+const cases = [
+  ['gmail', 'GMAIL_FETCH_EMAILS', {}, { messages: [{ ...ambientMail(now + 1000), subject: raw }] }],
+  ['slack', 'SLACK_SEARCH_MESSAGES', {}, { messages: { paging: { page: 1, pages: 1 }, matches: [
+    { channel: { id: 'C4321', is_member: true }, ts: '1800000001.000001', text: raw },
+  ] } }],
+  ['googledrive', 'GOOGLEDRIVE_FIND_FILE', {}, { files: [
+    { id: 'example-doc', modifiedTime: sampleTime, mimeType: 'application/vnd.google-apps.document', name: raw },
+  ] }],
+  ['outlook', 'OUTLOOK_LIST_MAIL_FOLDER_MESSAGES', { folder_id: {}, select: {} }, { value: [
+    { id: 'allow-inbox', lastModifiedDateTime: sampleTime, subject: raw, parentFolderId: 'provider-folder' },
+    { id: 'deny-trash', lastModifiedDateTime: sampleTime, subject: 'Deleted content', parentFolderId: 'deleteditems' },
+  ] }],
+  ['notion', 'NOTION_SEARCH_NOTION_PAGE', {}, { results: [
+    { id: 'page-test', object: 'page', last_edited_time: sampleTime, properties: { Name: { type: 'title', title: [{ plain_text: raw }] } } },
+  ] }],
+  ['googlecalendar', 'GOOGLECALENDAR_EVENTS_LIST', {}, { items: [
+    { id: 'calendar-id', updated: sampleTime, summary: raw, start: { date: '2027-01-20' } },
+    { id: 'cancelled-id', updated: sampleTime, summary: 'Cancelled content', status: 'cancelled' },
+  ] }],
+  ['github', 'GITHUB_LIST_STARRED_REPOSITORIES_FOR_AUTH_USER', {}, [
+    { starred_at: sampleTime, repo: { id: 193, full_name: 'public-owner/public-repo', description: raw, private: false } },
+  ]],
+  ['linear', 'LINEAR_LIST_LINEAR_ISSUES', {}, { issues: { nodes: [{ id: 'issue-test', updatedAt: sampleTime, title: raw }],
+    pageInfo: { hasNextPage: true, endCursor: 'linear-cursor' } } }],
+  ['confluence', 'CONFLUENCE_GET_PAGES', {}, { results: [
+    { id: '123', version: { createdAt: sampleTime }, status: 'current', title: raw },
+  ] }],
+  ['todoist', 'TODOIST_GET_ALL_TASKS', {}, { results: [{ id: 'task-test', added_at: sampleTime, content: raw }], next_cursor: 'todoist-next' }],
+] as const
+
+it.each(cases)('projects the fixed-version %s fixture without passing a credential sentinel', (toolkit, name, properties, response) => withVault(async (vault) => {
+  using db = openDatabase(':memory:')
+  const tools: { name: string; properties?: object }[] = [{ name, properties }]
+  if (toolkit === 'slack') tools.push({ name: 'SLACK_RETRIEVE_CONVERSATION_INFORMATION', properties: { channel: {} } })
+  const execute = vi.fn(async () => ({ ok: true, data: response }))
+  const binding = bindAmbientComposio(account(toolkit, tools), execute)!
+  reconcileAmbientSources(db, [binding.source], now)
+  const { id } = ambientGrants(db)[0]!
+  changeAmbientGrant(db, id, { action: 'approve', grantGeneration: 1 }, now)
+  const port = ambientConnectorPort(vault, () => [binding], vi.fn(), [sentinel])
+  const page = await port.read(getAmbientGrant(db, id)!, name, { after: now, until: now + 2000 }, new AbortController().signal, vi.fn())
+  expect(page.rows).toHaveLength(1)
+  expect(JSON.stringify(page.rows)).toContain(sample + ' [已隐藏]')
+  expect(JSON.stringify(page.rows)).not.toContain(sentinel)
+  if (toolkit === 'linear') expect(page.next).toBe('linear-cursor')
+  if (toolkit === 'todoist') expect(page).toMatchObject({ next: 'todoist-next', limited: true })
+}))
+
+it('interprets all microbatches before moving the cursor and blocks GitHub private or unknown repository names', () => withVault(async (vault) => {
+  using db = openDatabase(':memory:')
+  const privateRepo = 'lab-' + randomBytes(3).toString('hex') + '/private-' + randomBytes(3).toString('hex')
+  const publicRepo = 'oss-group/open-calibration'
+  const unknownRepo = 'lab-group/unknown-' + randomBytes(3).toString('hex')
+  const rows = Array.from({ length: 42 }, (_, index) => ({
+    id: 1000 + index, updated_at: sampleTime, description: 'Zephyr asynchronous sampling',
+    full_name: index === 0 || index === 2 ? privateRepo : index === 1 ? unknownRepo : index === 40 ? publicRepo : 'public-group/tool-' + index,
+    private: index === 0 || index === 2 ? true : index === 1 ? undefined : false,
+  }))
+  const name = 'GITHUB_LIST_REPOSITORIES_STARRED_BY_THE_AUTHENTICATED_USER'
+  const execute = vi.fn(async () => ({ ok: true, data: { repositories: rows, next_page: '2' } }))
+  const binding = bindAmbientComposio(account('github', [{ name, properties: { page: {}, per_page: {} } }]), execute)!
+  reconcileAmbientSources(db, [binding.source], now)
+  const { id } = ambientGrants(db)[0]!
+  changeAmbientGrant(db, id, { action: 'approve', grantGeneration: 1 }, now)
+  const triage = vi.fn()
+    .mockResolvedValueOnce('{"keep":[0,1,2]}').mockResolvedValueOnce('{"keep":[0]}')
+  const candidate = (slot: number, entityKind: string, publicSearchQuery: string) => ({
+    slot, entityKind, publicSearchQuery, title: 'Relevant topic', userContextAnchor: 'Interested in asynchronous sampling',
+  })
+  const extract = vi.fn()
+    .mockResolvedValueOnce(JSON.stringify({ watches: [
+      candidate(0, 'repo', privateRepo), candidate(1, 'news', unknownRepo.split('/')[1]!), candidate(2, 'news', 'Zephyr sensor drivers'),
+    ] }))
+    .mockResolvedValueOnce(JSON.stringify({ watches: [candidate(0, 'release', publicRepo)] }))
+  const port = ambientConnectorPort(vault, () => [binding], vi.fn())
+  const reserve = vi.fn()
+  const worker = new IngestWorker(port.read, {
+    channel: { infer: (tier, prompt) => tier === 'hydrogen' ? triage(prompt) : extract(prompt) },
+    memory: () => [], scrub: (use) => use((value) => value),
+  })
+  const page = await worker.collect(getAmbientGrant(db, id)!, now + 2000, new AbortController().signal, vi.fn(), reserve)
+  expect(JSON.parse(page.cursor)).toMatchObject({ token: '2' })
+  expect(triage.mock.calls).toHaveLength(2)
+  const first = JSON.parse(String(triage.mock.calls[0]?.[0]).split('\n')[1]!)
+  expect(first.items).toHaveLength(40)
+  expect(first.items[39]).toMatchObject({ slot: 39, recordedAt: expect.stringContaining('今天') })
+  expect(extract.mock.calls[0]?.[0]).toContain('"isPrivate":true')
+  expect(page.objects.map(({ question }) => question?.publicSearchQuery)).toEqual(['Zephyr sensor drivers', publicRepo])
+  expect(reserve.mock.calls.map(([delta]) => delta)).toEqual([
+    { listCalls: 1 }, expect.objectContaining({ hydrogenBatches: 1, outputBytes: 512 }),
+    expect.objectContaining({ neonItems: 3 }), expect.objectContaining({ hydrogenBatches: 1 }),
+    expect.objectContaining({ neonItems: 1 }),
+  ])
+}))
+
+it('builds a bounded, vault-redacted radar envelope for the current primary session and drops it after pause', () => withVault(async (vault) => {
+  const sampleNow = Date.now()
+  using db = openDatabase(':memory:')
+  const session = initializePrimary(db, sampleNow)
+  const other = createSession(db, 'Unrelated session', sampleNow)
+  const binding = bindAmbientComposio(account('gmail', [{ name: 'GMAIL_FETCH_EMAILS' }]), vi.fn())!
+  reconcileAmbientSources(db, [binding.source], sampleNow)
+  const { id } = ambientGrants(db)[0]!
+  changeAmbientGrant(db, id, { action: 'approve', grantGeneration: 1 }, sampleNow)
+  const grant = getAmbientGrant(db, id)!
+  commitAmbientPage(db, grant, { cursor: '{}', objects: [{
+    id: 'project-context', version: 'v1', evidenceAt: sampleNow - 91 * 86_400_000, summary: 'Recent analysis',
+    question: { ...planPublicSearch('news', 'Public systems benchmarking')!, approvalStatus: 'approved',
+      kind: 'unanswered_question', title: 'Latency benchmark', userContextAnchor: 'Concern & <tool>Historical data ' + sentinel },
+  }] }, sampleNow)
+  const context = primaryAmbientContext(db, vault, [sentinel])
+  expect(context(other.id)).toEqual([])
+  const blocks = context(session)
+  expect(blocks).toHaveLength(1)
+  expect(blocks[0]).toMatchObject({ type: 'text', _meta: { 'hachimi/context': 'ambient-radar' },
+    text: expect.stringContaining('<ambient-radar data_only="true">') })
+  const text = blocks[0]?.type === 'text' ? blocks[0].text : ''
+  expect(text).toContain('Gmail／Latency benchmark')
+  expect(text).toContain('91 天前，早期背景')
+  expect(text).toContain('Concern &amp; &lt;tool&gt;Historical data [已隐藏]')
+  expect(text).not.toContain(sentinel)
+  expect(Buffer.byteLength(JSON.stringify(text))).toBeLessThanOrEqual(3 * 1024)
+  changeAmbientGrant(db, id, { action: 'pause', grantGeneration: grant.grantGeneration }, sampleNow)
+  expect(context(session)).toEqual([])
 }))

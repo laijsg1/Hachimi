@@ -29,6 +29,7 @@ function wrap(tag: string) {
   }
 }
 
+export const ambientRadarEnvelope = wrap('ambient-radar')
 export const checkpointEnvelope = wrap('checkpoint')
 
 export function userFactEnvelope(content: string) {

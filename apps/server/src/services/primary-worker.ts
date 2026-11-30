@@ -33,6 +33,7 @@ import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
+import type { PrimaryAmbient } from './primary-context.ts'
 import { workerPrompt } from './primary-context.ts'
 import { stripOpening } from './receipt-text.ts'
 import { sealWorkerReports } from './report-sealing.ts'
@@ -40,6 +41,7 @@ import { createTurnProgress } from './turn-progress.ts'
 import { startWorkerTimelineProgress } from './worker-timeline-progress.ts'
 
 type WorkerContext = {
+  ambient?: PrimaryAmbient
   db: ReturnType<typeof openDatabase>
   executor: AgentExecutor
   desktopExecutor?: AgentExecutor
@@ -229,7 +231,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         })
         const blocks = await workerPrompt(db, workspace, attachments, task, input, project || cwd === directory ? reportScope : undefined,
           tools?.workbench ?? false, tools?.browser ?? false, tools?.recall ?? false,
-          project && projectExecution ? { ...projectExecution, cwd } : undefined, context, tools?.omittedTools)
+          project && projectExecution ? { ...projectExecution, cwd } : undefined, context, tools?.omittedTools, ctx.ambient)
         signal.throwIfAborted()
         const routingContext = modelRoutingContext(input.routing, {
           instruction: input.instruction, multimodal: input.attachmentIds.length > 0 || blocks.some(({ type }) => type === 'image'),

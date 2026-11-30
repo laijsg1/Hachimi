@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { cleanPublicUrl, projectAmbientText } from './ambient-public-data.ts'
+import { hash } from './broker-tools.ts'
+import { cleanHttpsPublicUrl, cleanPublicUrl, projectAmbientText } from './ambient-public-data.ts'
 
 const string = z.string()
 const release = z.object({ tag_name: string.min(1).max(256), body: string.nullish(), name: string.nullish(),
@@ -20,7 +21,7 @@ const discussions = z.object({ hits: z.array(z.object({
 })) })
 
 type Item = { id: string; title?: string; summary?: string | null; date?: string; url?: string }
-export type PublicSnapshot = { version: string; text: string }
+export type PublicSnapshot = { version: string; text: string; fingerprint?: string }
 
 function clean(text: string) {
   return text.replace(/<[^<>]*>/gu, ' ')
@@ -94,4 +95,32 @@ export function discussionSnapshot(body: string) {
       date: item.created_at, url: article ?? 'https://news.ycombinator.com/item?id=' + id,
     }]
   }))
+}
+
+
+function rssValue(entry: string, name: string) {
+  const value = atomValue(entry, name)?.slice(0, 4096) ?? ''
+  const cdata = /^<!\[CDATA\[([\s\S]*?)\]\]>$/u.exec(value)?.[1] ?? value
+  return cdata.replace(/&(?:#(\d{1,7})|#x([a-f0-9]{1,6})|amp|lt|gt|quot|apos);/giu, (entity, decimal: string | undefined, hex: string | undefined) => {
+    const codepoint = decimal ? Number(decimal) : hex ? Number.parseInt(hex, 16) : 0
+    if (codepoint > 0 && codepoint <= 0x10ffff && !(codepoint >= 0xd800 && codepoint <= 0xdfff)) return String.fromCodePoint(codepoint)
+    return ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" })[entity] ?? ''
+  })
+}
+
+export function newsRssSnapshot(body: string): PublicSnapshot | undefined {
+  if (Buffer.byteLength(body) > 256 * 1024 || /<!\s*(?:DOCTYPE|ENTITY)\b/iu.test(body)) throw new Error('ambient_rss_denied')
+  const items = new Map<string, Item>()
+  let count = 0
+  for (const [, entry] of body.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gu)) {
+    if (++count > 30) break
+    const title = clean(rssValue(entry!, 'title'))
+    if (!title) continue
+    const id = hash(rssValue(entry!, 'guid') || title.normalize('NFKC').toLowerCase())
+    if (!items.has(id)) items.set(id, { id, title, summary: clean(rssValue(entry!, 'source')),
+      date: rssValue(entry!, 'pubDate'), url: cleanHttpsPublicUrl(rssValue(entry!, 'link')) })
+  }
+  const top = [...items.values()].slice(0, 5)
+  const result = snapshot(top)
+  return result && { ...result, fingerprint: hash(top.map(({ id }) => id).sort().join(',')) }
 }

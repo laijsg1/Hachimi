@@ -6,7 +6,11 @@ export function readAmbientPrompt(text: string) {
   const newline = text.indexOf('\n')
   if (newline < 0) return
   const channel = ambientChannel.safeParse(text.slice(0, newline).split(' ')[0])
-  if (channel.success) return { channel: channel.data, input: text.slice(newline + 1) }
+  if (!channel.success) return
+  const input = text.slice(newline + 1)
+  const current = channel.data === 'AMBIENT_SURPRISE'
+    ? z.object({ newPublicSnapshot: z.object({ text: z.string() }) }).parse(JSON.parse(input)).newPublicSnapshot.text : input
+  return { channel: channel.data, input, current }
 }
 
 export const ambientReplyStep = z.strictObject({

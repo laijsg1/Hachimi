@@ -3,13 +3,21 @@ import { idSchema, timestampMsSchema } from './entities.ts'
 
 export const ambientConnectorKindSchema = z.enum(['composio', 'mcp'])
 export const ambientGrantStatusSchema = z.enum(['invited', 'ready', 'synced', 'error', 'paused', 'revoked', 'stale'])
+export const ambientBackfillStatusSchema = z.enum(['running', 'completed', 'budget_truncated', 'source_limited', 'error'])
+export const ambientBackfillSchema = z.strictObject({
+  runId: idSchema, status: ambientBackfillStatusSchema, anchorMs: timestampMsSchema, horizonMs: timestampMsSchema,
+  coveredFromMs: timestampMsSchema.nullable(), coveredToMs: timestampMsSchema.nullable(),
+  newWatches: z.int().nonnegative(), updatedWatches: z.int().nonnegative(),
+})
+export const ambientUpgradeSchema = z.strictObject({ scope: z.string(), scopeHint: z.string() })
 export const ambientSourceGrantSchema = z.strictObject({
   id: idSchema, connectorKind: ambientConnectorKindSchema, accountId: idSchema, label: z.string(),
   grantedReadTools: z.array(z.string()), scopeHint: z.string(), grantGeneration: z.int().positive(),
   intervalMs: z.int().min(900_000), enabled: z.boolean(), lastSyncAtMs: timestampMsSchema.nullable(),
   lastStatus: ambientGrantStatusSchema, canRestrict: z.boolean(),
+  backfill: ambientBackfillSchema.optional(), upgradeAvailable: ambientUpgradeSchema.optional(),
 })
-export const ambientEntityKindSchema = z.enum(['arxiv_paper', 'github_repo', 'public_release', 'approved_topic', 'topic', 'paper', 'repo', 'release', 'discussion'])
+export const ambientEntityKindSchema = z.enum(['arxiv_paper', 'github_repo', 'public_release', 'approved_topic', 'topic', 'paper', 'repo', 'release', 'discussion', 'news'])
 export const ambientQueryTemplateSchema = z.enum(['arxiv_latest', 'github_latest_release', 'arxiv_topic_latest', 'public_search'])
 export const watchKindSchema = z.enum(['unanswered_question', 'pending_commitment', 'pain_point_watch', 'event_prep'])
 export const watchStatusSchema = z.enum(['watching', 'notified', 'resolved', 'dismissed'])
@@ -24,7 +32,8 @@ export const ambientResponseSchema = z.strictObject({
   grants: z.array(ambientSourceGrantSchema), watches: z.array(watchItemSchema), activeHours: z.string(),
 })
 export const ambientGrantChangeSchema = z.strictObject({
-  grantGeneration: z.int().positive(), action: z.enum(['approve', 'enable', 'pause', 'revoke', 'restrict']),
+  includeBackfill: z.boolean().optional(),
+  grantGeneration: z.int().positive(), action: z.enum(['approve', 'approve_with_backfill', 'approve_restricted', 'upgrade', 'backfill', 'enable', 'pause', 'revoke', 'restrict']),
 })
 export const watchApprovalSchema = z.strictObject({ resolvedPublicQuery: z.string().max(4096) })
 

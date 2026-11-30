@@ -112,7 +112,7 @@ async function prompt(id: RpcId, sessionId: string, content: unknown[], session:
     const text = memory?.userText ?? intent?.originUserText ?? rawText
     const specialized = Boolean(intent || memory || ambient || channel === 'thread_title')
     const execution = scenario.variants.find((variant) => (variant.channel === channel || (!variant.channel && !specialized))
-      && (!variant.ambientContains || ambient?.input.includes(variant.ambientContains))
+      && (!variant.ambientContains || ambient?.current.includes(variant.ambientContains))
       && (!variant.activeMemoryKey || (memory?.channel === 'memory_extract'
         && memory.activeItems.some(({ factKey }) => factKey === variant.activeMemoryKey)))
       && (!variant.model || variant.model === session.model) && (!variant.startsWith || text.startsWith(variant.startsWith))) ?? scenario

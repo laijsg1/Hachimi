@@ -26,6 +26,8 @@ export type RouterRound = {
   blocks: ContentBlock[]
   tier?: ModelTier
   text: (delta: string) => void
+  onUsage?: (usage: Readonly<Record<string, number>>) => void
+  beforePrompt?: () => void
   onDisconnected?: () => void
   onPolicyViolation?: (reason: string) => void
 } & ({ mode: 'coord'; coordination: McpServer } | { mode: 'zero_tool' })
@@ -169,8 +171,9 @@ export class RouterAcpExecutor {
     const client = connectAcpClient({ stdin: input, stdout: output }, {
       onUpdate: (update) => {
         const round = this.round
-        if (this.hot === proc && !round?.failed && !round?.signal.aborted && round?.session === update.sessionId && update.type === 'agent_message_chunk') {
-          round.text(update.text)
+        if (this.hot === proc && !round?.failed && !round?.signal.aborted && round?.session === update.sessionId) {
+          if (update.type === 'agent_message_chunk') round.text(update.text)
+          if (update.type === 'usage_update') round.onUsage?.(update.usage)
         }
       },
       onPermission: async (request) => {
@@ -288,6 +291,7 @@ export class RouterAcpExecutor {
       if (!offer.model) recycle = true
       if (round.mode === 'zero_tool' && !offer.model) throw new Error('router_model_unreported')
       signal.throwIfAborted()
+      round.beforePrompt?.()
       const promptStarted = performance.now()
       status = await this.prompt(proc, round)
       if (status === 'completed') this.options.onTiming?.({

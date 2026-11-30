@@ -7,6 +7,7 @@ import { conversationActions } from '../framework/sync/use-conversation.ts'
 import type { useConversation } from '../framework/sync/use-conversation.ts'
 import { useVoice } from '../framework/voice/use-voice.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { AmbientInviteCard } from './AmbientInviteCard.tsx'
 import { ActiveTasks, TaskDrawer, taskTitle } from './ActiveTasks.tsx'
 import { DotThread, DotWelcome } from './DotThread.tsx'
 import type { WelcomeNoticeProps } from './DotThread.tsx'
@@ -122,6 +123,8 @@ export function SessionConversation({ gateway, state, visible, entry, notices, t
     ) : entry ? <div className="task-thread-empty" role="status">
       {state.unavailable ? '子会话已失效' : entry.sessionId && !state.session ? '正在同步子会话…' : ''}
     </div> : <DotWelcome {...notices} />}
+    {!entry && <AmbientInviteCard connection={gateway.connection} revision={gateway.ambientRevision}
+      connected={connected} viewingHistory={viewingHistory} />}
     <footer className="dot-footer dot-column">
       {entry && !entry.sessionId && <TaskDirectory directories={gateway.recentDirectories} value={entry.cwd ?? ''}
         localMode={gateway.isDesktop && gateway.runtimeMode === 'local'}

@@ -70,6 +70,7 @@ function send(url: URL, socket: TLSSocket, options: OutboundRequest, signal: Abo
   const headers = { ...outboundHeaders(options), connection: 'close' }
   return new Promise<OutboundResponse>((resolve, reject) => {
     const req = request(url, {
+      defaultPort: 443,
       method: options.method ?? 'GET', signal, headers, createConnection: () => socket,
     }, (response) => {
       const status = response.statusCode ?? 0

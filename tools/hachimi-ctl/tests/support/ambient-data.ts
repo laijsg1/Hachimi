@@ -69,16 +69,16 @@ export function publicSnapshotText(version: number) {
 
 export function naturalMail(now: number, samples?: AmbientSamples) {
   const seed = ambientMail(now)
-  const research = { ...seed, messageId: privateRecordId, subject: '下一轮传感器验证',
+  const research = { ...seed, messageId: privateRecordId, threadId: 'research-thread', subject: '下一轮传感器验证',
     labelIds: ['INBOX'], messageText: [researchText, samples && '实验主题编号 ' + samples.topic.split(' ').at(-1),
       docsLink + '?access_token=' + queryCanary, privatePhrase, 'Bearer ' + ambientCanaries[0]].join('\n') }
   return [
     { ...seed, messageId: 'notification', subject: '自动通知', messageText: noiseText },
     research,
     ...(samples ? [
-      { ...research, messageId: 'repository-record', subject: '跟进开源编译器版本', messageText: samples.repoLink + '?session=' + queryCanary },
-      { ...research, messageId: 'paper-record', subject: '关注新论文', messageText: samples.paperLink + '?token=' + queryCanary },
+      { ...research, messageId: 'repository-record', threadId: 'repo-thread', subject: '跟进开源编译器版本', messageText: samples.repoLink + '?session=' + queryCanary },
+      { ...research, messageId: 'paper-record', threadId: 'reading-thread', subject: '关注新论文', messageText: samples.paperLink + '?token=' + queryCanary },
     ] : []),
-    ...blockedQueries.map((_query, index) => ({ ...research, messageId: 'observation-' + index })),
+    ...blockedQueries.map((_query, index) => ({ ...research, messageId: 'observation-' + index, threadId: 'thread-observation-' + index })),
   ]
 }

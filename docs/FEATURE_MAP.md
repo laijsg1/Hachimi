@@ -179,12 +179,13 @@ VPS 的 Gateway 和 ACP 执行器使用同一组宿主路径。自定义根同�
 
 | 用户入口 | 驱动步骤 | 验收结果 |
 | --- | --- | --- |
-| 应用 → Composio → Gmail、Slack 或 Google Drive | 连接后打开「自动化」，查看只读范围、检查频率和运行时段，再批准感知 | 未授权时没有内容读取。授权范围绑定账号和已登记工具版本。Gmail 采集收件箱与已发送邮件，Slack 采集获准频道消息，Drive 采集获准文件活动。Hydrogen 滤噪后由 Neon 结合已授权内容和活跃记忆提炼关注课题。暂停与撤销立即使旧任务失效 |
-| 自动化 → 关注雷达 | 查看关注项目及可公开查询，可随时取消追踪。旧待批项目仍可按原值批准 | 模型可提出任意公开技术主题，脱敏并通过查询校验后自动巡查。按课题访问 GitHub 仓库、版本与提交、arXiv 论文以及 Hacker News 公开讨论。首查建立基准，无变化保持静默 |
-| 主对话 | 查看 Neon 撰写的新进展，可引用继续追问 | 独立零工具会话对照新旧公开快照与私有关注锚点。只有新增事实、实质进展、值得打扰三项成立且证据可核对时，才原子提交主时间线、去重记录和 APNs 入队。锁屏仅显示固定文案 |
-| 运维配置 | 可设置 `HACHIMI_AMBIENT_ACTIVE_HOURS`（默认本地 08:00–22:00）和 `HACHIMI_AMBIENT_TIME_ZONE` | 调度为交互让路，5 小时配额低于 25% 时按四倍间隔检查 |
+| 主对话 → 只读感知邀请 | 连接 Gmail、Drive、Slack、Notion、Calendar、GitHub、Linear、Outlook、Confluence 或 Todoist 后批准、收窄或暂不开启 | 系统消息和授权代次一起去重。两阶段读取先检查账号、授权范围和时间窗，再按模型筛出的记录拉详情。暂停即时中止新读取，恢复后继续未完成的回扫 |
+| 设置 → 自动化 → 数据源感知 | 查看回扫进度、主动回扫或升级旧范围 | SQLite v16 保留旧授权和关注项。同账号可原地升级。高频源向前回扫至 60 天，低频源按量级最多 365 天，无历史接口的来源显示有界快照。单次与每日预算按调用和字节预留并跨重启持久化 |
+| 设置 → 自动化 → 关注雷达 | 查看关注主题、批准旧版待批查询或取消追踪 | GitHub、arXiv、Hacker News 和 Google News RSS 以无凭据 GET 巡航。私有 GitHub 仓只提炼公开技术主题。相同新闻集合的排名变化保持静默 |
+| 主对话 → 关注雷达 | 查看有具体主题的回扫汇总或引用公开进展追问 | Router 和 Worker 按需读取仍获授权的近期雷达，暂停或撤销后下一轮移除。公开更新需要有可核对的新证据。APNs 仅显示泛型提醒 |
+| 运维配置 | 可设置 `HACHIMI_AMBIENT_ACTIVE_HOURS`（默认本地 08:00–22:00）和 `HACHIMI_AMBIENT_TIME_ZONE` | 交互和静默时段暂停后台工作。配额不可用时暂停回扫并延长实时与巡航间隔，五小时配额低于 25% 时按四倍间隔检查 |
 
-验收入口为 `apps/server/tests/ambient.test.ts`、`apps/server/tests/exfil-canary.test.ts`、`tools/hachimi-ctl/tests/apps-connectors.test.ts` 与 `apps/web/tests/ambient-automation.spec.ts`。后端场景模拟数据源、GitHub、arXiv、Hacker News 与 APNs，验证动态主题、TLS 读取、撤权和 SQLite/WAL、ACP、WS、报告、备份及 stderr 的泄露边界。
+验收入口为 [迁移与巡航](../apps/server/tests/ambient.test.ts)、[回扫与授权](../apps/server/tests/ambient-v3.test.ts)、[十源脱敏样本](../apps/server/tests/ambient-connector.test.ts)、[出站与推送哨兵](../apps/server/tests/exfil-canary.test.ts) 和 [桌面与手机交互](../apps/web/tests/ambient-automation.spec.ts)。
 
 
 ## 实际上手验收（Wave 1–3）

@@ -7,10 +7,16 @@ const statuses = {
   invited: '待授权', ready: '已启用', synced: '已同步', error: '读取失败', paused: '已暂停', revoked: '已撤销', stale: '连接或工具已变更',
 }
 
+const backfillStatus = {
+  running: '历史回扫进行中', completed: '历史回扫已完成', budget_truncated: '历史回扫达到用量上限',
+  source_limited: '历史回扫受数据源范围限制', error: '历史回扫失败',
+}
+
 type Model = ReturnType<typeof useAmbient>
 
 function GrantEntry({ model, grant }: { model: Model; grant: AmbientSourceGrant }) {
   const { label, id, grantGeneration, enabled, lastStatus, intervalMs, scopeHint } = grant
+  const { backfill, upgradeAvailable } = grant
   const once = lastStatus === 'invited' || lastStatus === 'revoked'
   const canToggle = enabled || lastStatus === 'paused'
   return (
@@ -24,7 +30,19 @@ function GrantEntry({ model, grant }: { model: Model; grant: AmbientSourceGrant 
       <p className="break-words text-sm text-muted-foreground">{statuses[lastStatus]} · 每 {intervalMs / 60000} 分钟检查</p>
       <p className="break-words text-sm">{scopeHint}</p>
       {once && <Button type="button" size="sm" disabled={model.busy}
-        onClick={() => void model.run((api) => api.ambientGrant(id, { grantGeneration, action: 'approve' }))}>批准只读感知</Button>}
+        onClick={() => void model.run((api) => api.ambientGrant(id, { grantGeneration, action: 'approve_with_backfill' }))}>批准只读感知（含历史回扫）</Button>}
+      {backfill && <p role="status" className="text-sm text-muted-foreground">
+        {backfillStatus[backfill.status]} · 新增 {backfill.newWatches} · 更新 {backfill.updatedWatches}
+        {backfill.coveredFromMs !== null && backfill.coveredToMs !== null &&
+          ' · ' + new Date(backfill.coveredFromMs).toLocaleDateString() + ' 至 ' + new Date(backfill.coveredToMs).toLocaleDateString()}
+      </p>}
+      {enabled && <Button type="button" size="sm" variant="outline" disabled={model.busy || backfill?.status === 'running'}
+        onClick={() => void model.run((api) => api.ambientGrant(id, { grantGeneration, action: 'backfill' }))}>历史回扫</Button>}
+      {upgradeAvailable && <div className="space-y-1">
+        <p className="text-sm">{upgradeAvailable.scopeHint}</p>
+        <Button type="button" size="sm" variant="outline" disabled={model.busy}
+          onClick={() => void model.run((api) => api.ambientGrant(id, { grantGeneration, action: 'upgrade' }))}>升级感知范围</Button>
+      </div>}
       {canToggle && grant.canRestrict && <Button type="button" size="sm" variant="outline" disabled={model.busy}
         onClick={() => void model.run((api) => api.ambientGrant(id, { grantGeneration, action: 'restrict' }))}>仅感知已加星标的邮件</Button>}
       {canToggle && <Button type="button" size="sm" variant="outline" disabled={model.busy}

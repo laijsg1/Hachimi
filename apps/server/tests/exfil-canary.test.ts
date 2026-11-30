@@ -70,7 +70,7 @@ it('retains nested connector data, pagination tokens and non-header location whi
 it('projects arrays only within an exact host registration and bounds redacted UTF-8 and JSON bytes', () => {
   const configured = createAmbientProjection()
   const binding = { accountId: 'gmail', toolName: 'GMAIL_FETCH_EMAILS', toolVersion: '20251103_00', purpose: 'ambient_read' } as const
-  const input = Array.from({ length: 21 }, (_, index) => ({
+  const input = Array.from({ length: 41 }, (_, index) => ({
     id: 'mail-' + index, subject: { error: canary }, bodyText: '你'.repeat(2730) + canary + '\"'.repeat(10_000),
     error: canary, headers: { authorization: canary }, to: [canary], snippet: 'https://example.invalid/' + canary,
   }))
@@ -81,14 +81,14 @@ it('projects arrays only within an exact host registration and bounds redacted U
   expect(configured.project({ ...binding, accountId: 'other' }, input, redact)).toEqual([])
   expect(configured.project({ ...binding, toolName: 'another' }, input, redact)).toEqual([])
   const projected = configured.project(binding, input, redact)
-  expect(projected).toHaveLength(20)
-  expect(projected.at(-1)?.id).toBe('mail-19')
-  expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThanOrEqual(65536)
-  expect(projected.every(({ bodyText }) => Buffer.byteLength(bodyText ?? '') <= 8192 && !bodyText?.endsWith('�'))).toBe(true)
+  expect(projected).toHaveLength(40)
+  expect(projected.at(-1)?.id).toBe('mail-39')
+  expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThanOrEqual(24 * 1024)
+  expect(projected.every(({ bodyText }) => Buffer.byteLength(bodyText ?? '') <= 4096 && !bodyText?.endsWith('�'))).toBe(true)
   expect(JSON.stringify(projected)).not.toContain(canary)
   expect(JSON.stringify(projected)).not.toMatch(/subject|headers|error|example.invalid/u)
-  expect(configured.project(binding, [{ bodyText: 'x'.repeat(8180) + canary }], redact)[0]?.bodyText)
-    .toBe('x'.repeat(8180) + '[已隐藏]')
+  expect(configured.project(binding, [{ bodyText: 'x'.repeat(4080) + canary }], redact)[0]?.bodyText)
+    .toBe('x'.repeat(4080) + '[已隐藏]')
 })
 
 it('preserves public repository, paper and technical documentation paths while removing private URL parameters', () => {

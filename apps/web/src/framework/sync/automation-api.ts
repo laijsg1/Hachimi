@@ -6,7 +6,7 @@ import type { RequestOptions } from './gateway-transport.ts'
 export function automationApi(request: (path: string, options?: RequestOptions) => Promise<unknown>) {
   const entry = (kind: 'reminders' | 'routines', id: string) => kind + '/' + encodeURIComponent(id)
   return {
-    async ambient() { return ambientResponseSchema.parse(await request('ambient')) },
+    async ambient() { return ambientResponseSchema.parse(await request('ambient?v=2')) },
     async ambientGrant(id: string, body: AmbientGrantChange) {
       await request('ambient/sources/' + encodeURIComponent(id), { method: 'PATCH', body })
     },

@@ -71,7 +71,7 @@ type AmbientProjectionBinding = {
   accountId: string; toolName: string; toolVersion: string; purpose: 'ambient_read'
 }
 
-const ambientStringBytes = { id: 256, threadId: 256, from: 512, to: 512, subject: 512, updatedAt: 128, snippet: 2048, bodyText: 8192 }
+const ambientStringBytes = { id: 256, threadId: 256, from: 512, to: 512, subject: 512, updatedAt: 128, snippet: 2048, bodyText: 4096 }
 type AmbientField = keyof typeof ambientStringBytes
 export type AmbientRows = Partial<Record<AmbientField, string>>[]
 
@@ -85,11 +85,11 @@ export function createAmbientProjection() {
       registered.set(ambientBindingKey(binding), Object.freeze({ ...fields }))
     },
     remove(binding: AmbientProjectionBinding) { registered.delete(ambientBindingKey(binding)) },
-    project(binding: AmbientProjectionBinding, input: unknown, redact: (text: string) => string): AmbientRows {
+    project(binding: AmbientProjectionBinding, input: unknown, redact: (text: string) => string, detail = false): AmbientRows {
       const fields = registered.get(ambientBindingKey(binding))
       if (!fields || !Array.isArray(input)) return []
-      let remaining = 64 * 1024 - 2
-      const page = input.slice(0, 20)
+      let remaining = (detail ? 32 : 24) * 1024 - 2
+      const page = input.slice(0, 40)
       return page.flatMap((row: unknown, index) => {
         if (!row || typeof row !== 'object' || Array.isArray(row) || remaining < 4) return []
         const safe: AmbientRows[number] = Object.create(null)

@@ -109,7 +109,7 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
     response.setHeader('access-control-allow-origin', '*')
     if (method === 'OPTIONS' && request.headers['access-control-request-method']) {
       response.setHeader('access-control-allow-methods', 'GET, POST, PATCH, DELETE')
-      response.setHeader('access-control-allow-headers', 'authorization, content-type, x-file-name')
+      response.setHeader('access-control-allow-headers', 'authorization, content-type, x-file-name, x-hachimi-ambient-version')
       return sendJson(response, 204)
     }
   }

@@ -1,133 +1,181 @@
-import { z } from 'zod'
-import type { AmbientRows } from './broker-projection.ts'
+import { ambientExtraAdapters } from './ambient-sources-extra.ts'
+import { dateValue, instant, nextToken, packet, providerRows, sourceArgs, string, toolArg } from './ambient-source-types.ts'
+import type { AmbientRecord, ReadWindow, SourceAdapter } from './ambient-source-types.ts'
 
-type Fields = Readonly<Partial<Record<keyof AmbientRows[number], string>>>
-const packet = z.record(z.string(), z.unknown())
-const pageToken = z.string().regex(/^[A-Za-z0-9_+=./-]{1,1024}$/u)
-const rows = z.array(z.unknown()).max(20)
-export const inboxSentScope = 'gmail_inbox_sent_v2'
+export { ambientCursor } from './ambient-source-types.ts'
+export type { ReadWindow } from './ambient-source-types.ts'
+
+export const inboxSentScope = 'gmail_inbox_sent_v3'
 export const starredSentScope = 'gmail_starred_sent_v1'
-export const starredSentHint = 'Gmail 仅增量读取已加星标的已发送邮件正文与主题。'
+export const starredSentHint = 'Gmail 仅读取已加星标的已发送邮件。'
+const oldInbox = 'gmail_inbox_sent_v2'
+export const oldDrive = 'drive_recent_docs_v2'
+export const docsMime = 'application/vnd.google-apps.document'
+const slidesMime = 'application/vnd.google-apps.presentation'
+const dayMs = 86_400_000
 
-const gmailPacket = z.object({ messages: rows, nextPageToken: z.union([pageToken, z.literal('')]).nullish() })
-const slackPacket = z.object({ messages: z.object({
-  matches: rows, paging: z.object({ page: z.int().positive(), pages: z.int().nonnegative() }),
-}) })
-const drivePacket = z.object({ files: rows, nextPageToken: z.union([pageToken, z.literal('')]).nullish() })
-export const ambientCursor = z.object({
-  after: z.int().nonnegative().optional(), until: z.int().positive().optional(),
-  token: pageToken.optional(),
-})
-type Cursor = z.infer<typeof ambientCursor>
-export type ReadWindow = Required<Pick<Cursor, 'after' | 'until'>> & Pick<Cursor, 'token'>
-type ProviderPage = { rows: unknown[]; next?: string }
-type Adapter = {
-  tool: string; scope: string; hint: string; fields: Fields
-  documentTool?: string; conversationTool?: string
-  args: (window: ReadWindow, scope: string) => object
-  parse: (input: unknown, scope: string) => ProviderPage
-  timestamp: (value: string) => number
+export function gmailRecord(input: unknown, scope: string): AmbientRecord[] {
+  const row = packet(input)
+  const labels = Array.isArray(row.labelIds) ? row.labelIds : []
+  const sent = labels.includes('SENT')
+  const inbox = labels.includes('INBOX')
+  if ((!sent && !inbox) || labels.includes('SPAM') || labels.includes('TRASH')) return []
+  if (scope === starredSentScope && (!sent || !labels.includes('STARRED'))) return []
+  if (scope === oldInbox && !sent && (labels.includes('CATEGORY_PROMOTIONS') || labels.includes('CATEGORY_SOCIAL'))) return []
+  const id = string(row.messageId ?? row.id)
+  return id ? [{ id, group: string(row.threadId), subject: string(row.subject), recordedAt: dateValue(row.messageTimestamp ?? row.internalDate ?? row.updatedAt),
+    snippet: string(row.preview) ?? string(packet(row.preview).body) ?? string(row.snippet),
+    bodyText: string(row.messageText ?? row.bodyText),
+  }] : []
 }
 
-const instant = (ms: number) => new Date(ms).toISOString()
-const day = (ms: number) => instant(ms).slice(0, 10)
-const dateValue = (value: string) => /^\d{10,13}$/u.test(value)
-  ? Number(value) * (value.length === 10 ? 1000 : 1) : Date.parse(value)
+function gmailQuery(scope: string) {
+  if (scope === starredSentScope) return 'in:sent is:starred'
+  if (scope === oldInbox) return '(in:inbox -category:promotions -category:social OR in:sent)'
+  return '(in:inbox OR in:sent) -in:spam -in:trash'
+}
 
-const gmail: Adapter = {
-  tool: 'GMAIL_FETCH_EMAILS', scope: inboxSentScope, hint: 'Gmail 已发送邮件和收件箱（排除推广和社交分类），增量读取正文与主题。',
-  fields: { id: 'messageId', threadId: 'threadId', from: 'sender', to: 'to', subject: 'subject',
-    updatedAt: 'messageTimestamp', snippet: 'preview', bodyText: 'messageText' },
-  args: ({ after, until, token }, scope) => ({
-    user_id: 'me', query: (scope === starredSentScope ? 'in:sent is:starred' : '(in:inbox -category:promotions -category:social OR in:sent)')
-      + ' after:' + Math.max(0, Math.floor(after / 1000) - 1) + ' before:' + Math.ceil(until / 1000),
-    max_results: 20, verbose: true, include_payload: true, ...(token && { page_token: token }),
-  }),
-  parse: (input, scope) => {
-    const { messages, nextPageToken } = gmailPacket.parse(input)
-    return { rows: messages.map((value) => {
-      const row = packet.safeParse(value).data
-      if (!row) return
-      const labels = row.labelIds
-      if (scope === starredSentScope && (!Array.isArray(labels) || !labels.includes('SENT') || !labels.includes('STARRED'))) return
-      if (Array.isArray(labels) && !labels.includes('SENT') && (!labels.includes('INBOX')
-        || labels.includes('CATEGORY_PROMOTIONS') || labels.includes('CATEGORY_SOCIAL'))) return
-      return {
-        messageId: row.messageId ?? row.id, threadId: row.threadId, sender: row.sender ?? row.from, to: row.to,
-        subject: row.subject, messageTimestamp: row.messageTimestamp ?? row.internalDate ?? row.updatedAt,
-        preview: row.preview ?? row.snippet, messageText: row.messageText ?? row.bodyText,
-      }
-    }), next: nextPageToken || undefined }
+const gmail: SourceAdapter = {
+  displayName: 'Gmail', listTools: ['GMAIL_FETCH_EMAILS'], scope: inboxSentScope,
+  hint: 'Gmail 收件箱和已发送邮件，排除垃圾邮件和已删除邮件。',
+  compatScopes: { [oldInbox]: 'Gmail 收件箱和已发送邮件，排除推广和社交分类。' },
+  optionalDetailTools: ['GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID'],
+  args: ({ after, until, token }, scope, properties) => sourceArgs(properties, [
+    [['user_id', 'userId'], 'me'], [['query', 'q'], gmailQuery(scope) + ' after:' + Math.max(0, Math.floor(after / 1000) - 1)
+      + ' before:' + Math.ceil(until / 1000)], [['max_results', 'maxResults'], 40],
+    [['verbose'], false], [['include_payload', 'includePayload'], false], [['page_token', 'pageToken'], token],
+  ]),
+  parse(input, _window, scope) {
+    const { messages, nextPageToken } = packet(input)
+    return { records: providerRows(messages).flatMap((value) => gmailRecord(value, scope)), next: nextToken(nextPageToken) }
   },
-  timestamp: dateValue,
 }
 
-const slack: Adapter = {
-  tool: 'SLACK_SEARCH_MESSAGES', scope: 'slack_participating_v2', hint: 'Slack 增量读取本人参与的频道和私信中的近期消息。',
-  conversationTool: 'SLACK_RETRIEVE_CONVERSATION_INFORMATION',
-  fields: { id: 'id', threadId: 'thread_ts', from: 'user', updatedAt: 'ts', bodyText: 'text' },
-  args: ({ after, until, token }) => ({
-    query: 'after:' + day(Math.max(0, after - 86_400_000)) + ' before:' + day(until + 86_400_000),
-    count: 20, sort: 'timestamp', sort_dir: 'asc', page: token && /^\d{1,6}$/u.test(token) ? Number(token) : 1,
-  }),
-  parse: (input) => {
-    const value = packet.parse(input)
-    const { messages } = slackPacket.parse(value.data ?? value)
-    return { rows: messages.matches, next: messages.paging.page < messages.paging.pages ? String(messages.paging.page + 1) : undefined }
+const slack: SourceAdapter = {
+  displayName: 'Slack', listTools: ['SLACK_SEARCH_MESSAGES'], scope: 'slack_participating_v2',
+  hint: 'Slack 本人参与的频道和私信中的近期消息。', requiredWitness: 'SLACK_RETRIEVE_CONVERSATION_INFORMATION',
+  args: ({ after, until, token }, _scope, properties) => sourceArgs(properties, [
+    [['query'], 'after:' + instant(Math.max(0, after - dayMs)).slice(0, 10) + ' before:' + instant(until + dayMs).slice(0, 10)],
+    [['count'], 40], [['sort'], 'timestamp'], [['sort_dir'], 'asc'], [['page'], token && /^\d{1,6}$/u.test(token) ? Number(token) : 1],
+  ]),
+  parse(input) {
+    const root = packet(input)
+    const messages = packet(packet(root.data ?? root).messages)
+    const paging = packet(messages.paging)
+    const records = providerRows(messages.matches).flatMap((value): AmbientRecord[] => {
+      const row = packet(value)
+      const channel = packet(row.channel)
+      const id = string(channel.id)
+      const ts = string(row.ts)
+      if (!id || !/^[CDG][A-Z0-9]{2,63}$/u.test(id) || !ts || !/^\d{10}\.\d{1,6}$/u.test(ts)) return []
+      const detail = channel.is_im === true || channel.is_mpim === true || channel.is_member === true || (id.startsWith('D') && row.type === 'im')
+      return [{ id: id + ':' + ts, group: id + ':' + (string(row.thread_ts) ?? ts), context: detail ? '' : id,
+        recordedAt: Math.floor(Number(ts) * 1000), snippet: string(row.text) }]
+    })
+    const next = typeof paging.page === 'number' && typeof paging.pages === 'number' && paging.page < paging.pages
+      ? nextToken(String(paging.page + 1)) : undefined
+    return { records, next }
   },
-  timestamp: (value) => /^\d{10}\.\d{1,6}$/u.test(value) ? Math.floor(Number(value) * 1000) : NaN,
 }
 
-const drive: Adapter = {
-  tool: 'GOOGLEDRIVE_FIND_FILE', scope: 'drive_recent_docs_v2',
-  documentTool: 'GOOGLEDRIVE_GET_DOCUMENT',
-  hint: 'Google Drive 增量读取有权限访问且近期更改的 Google 文档正文。',
-  fields: { id: 'id', subject: 'name', updatedAt: 'modifiedTime', bodyText: 'bodyText', snippet: 'description' },
-  args: ({ after, until, token }) => ({
-    q: "trashed = false and mimeType = 'application/vnd.google-apps.document' and modifiedTime >= '" + instant(after)
-      + "' and modifiedTime < '" + instant(until) + "'",
-    page_size: 5, fields: 'nextPageToken,files(id,name,description,modifiedTime,mimeType)',
-    ...(token && { page_token: token }),
-  }),
-  parse: (input) => {
-    const { files, nextPageToken } = drivePacket.parse(input)
-    return { rows: files.filter((value) => {
-      const file = packet.safeParse(value).data
-      return file?.mimeType === 'application/vnd.google-apps.document'
-    }), next: nextPageToken || undefined }
+function driveFormat(mime: unknown, name: string, scope: string) {
+  if (mime === docsMime) return 'docs'
+  if (scope === oldDrive) return
+  if (mime === slidesMime) return 'slides'
+  if (mime === 'application/pdf') return 'pdf'
+  if (/\.(md|txt)$/iu.test(name) && ['text/plain', 'text/markdown', 'application/octet-stream'].includes(String(mime))) return 'text'
+}
+
+const drive: SourceAdapter = {
+  displayName: 'Google Drive', listTools: ['GOOGLEDRIVE_FIND_FILE'], scope: 'drive_recent_files_v3',
+  hint: 'Google Drive 近期更改的文档、演示、Markdown、文本与 PDF，PDF 仅读元数据。',
+  compatScopes: { [oldDrive]: 'Google Drive 仅读近期更改的 Google 文档。' },
+  optionalDetailTools: ['GOOGLEDRIVE_DOWNLOAD_FILE', 'GOOGLEDRIVE_GET_DOCUMENT'],
+  args: ({ after, until, token }, scope, properties) => {
+    const format = scope === oldDrive ? "mimeType = '" + docsMime + "'" : '(' + [
+      "mimeType = '" + docsMime + "'", "mimeType = '" + slidesMime + "'", "mimeType = 'application/pdf'",
+      "name contains '.md'", "name contains '.txt'", "name contains '.MD'", "name contains '.TXT'",
+    ].join(' or ') + ')'
+    return sourceArgs(properties, [
+      [['q', 'query'], "trashed = false and " + format + " and modifiedTime >= '" + instant(after) + "' and modifiedTime < '" + instant(until) + "'"],
+      [['page_size', 'pageSize'], 25], [['fields'], 'nextPageToken,files(id,name,description,modifiedTime,mimeType,trashed)'],
+      [['page_token', 'pageToken'], token],
+    ])
   },
-  timestamp: dateValue,
+  parse(input, _window, scope) {
+    const { files, nextPageToken } = packet(input)
+    return {
+      records: providerRows(files).flatMap((value): AmbientRecord[] => {
+        const row = packet(value)
+        const subject = string(row.name) ?? ''
+        const id = string(row.id)
+        const format = driveFormat(row.mimeType, subject, scope)
+        return id && format && row.trashed !== true ? [{ id, subject, format, recordedAt: dateValue(row.modifiedTime), snippet: string(row.description) }] : []
+      }),
+      next: nextToken(nextPageToken),
+    }
+  },
 }
 
-const adapters = new Map<string, Adapter>([['gmail', gmail], ['slack', slack], ['googledrive', drive]])
+const outlookFolders = ['inbox', 'sentitems'] as const
+const outlookFolderFields = ['folder_id', 'mail_folder_id', 'folder', 'folderId', 'mailFolderId', 'mail_folder'] as const
+const outlookTokenFields = ['$skiptoken', 'skiptoken', 'skip_token', 'skipToken', 'page_token'] as const
+const outlookSkipFields = ['$skip', 'skip'] as const
+const outlookFields = ['id', 'subject', 'bodyPreview', 'conversationId', 'lastModifiedDateTime', 'receivedDateTime', 'parentFolderId']
+
+function outlookCursor(token?: string) {
+  const [folder, kind, value] = token?.split(':') ?? []
+  return { folder: folder === 'sentitems' ? 'sentitems' : 'inbox', skip: kind === 'skip' ? Number(value) : undefined,
+    token: kind === 'token' && value ? decodeURIComponent(value) : undefined }
+}
+
+function outlookNext(link: unknown, folder: string) {
+  if (typeof link !== 'string' || link.length > 4096) return
+  const query = new URLSearchParams(link.includes('?') ? link.slice(link.indexOf('?') + 1) : '')
+  const token = query.get('$skiptoken')
+  if (token && token.length <= 1024) return nextToken(folder + ':token:' + encodeURIComponent(token))
+  const skip = query.get('$skip')
+  if (skip && /^\d{1,8}$/u.test(skip)) return folder + ':skip:' + skip
+}
+
+const outlook: SourceAdapter = {
+  displayName: 'Outlook', listTools: ['OUTLOOK_OUTLOOK_LIST_MESSAGES', 'OUTLOOK_LIST_MESSAGES', 'OUTLOOK_LIST_MAIL_FOLDER_MESSAGES'],
+  scope: 'outlook_inbox_sent_v3', hint: 'Outlook 收件箱和已发送邮件，排除已删除邮件。',
+  optionalDetailTools: ['OUTLOOK_OUTLOOK_GET_MESSAGE', 'OUTLOOK_GET_MAIL_FOLDER_MESSAGE', 'OUTLOOK_GET_USER_CHILD_FOLDER_MESSAGE', 'OUTLOOK_GET_MESSAGE'],
+  supports: (properties) => Boolean(toolArg(properties, outlookFolderFields)),
+  args(window, _scope, properties) {
+    const cursor = outlookCursor(window.token)
+    if (cursor.token && !toolArg(properties, outlookTokenFields) || cursor.skip !== undefined && !toolArg(properties, outlookSkipFields)) {
+      throw new Error('ambient_source_limited')
+    }
+    const field = toolArg(properties, ['select', '$select'])
+    const select = field && packet(properties[field]).type === 'array' ? outlookFields : outlookFields.join(',')
+    return sourceArgs(properties, [
+      [outlookFolderFields, cursor.folder], [['top', '$top', 'page_size', 'limit'], 40],
+      [['select', '$select'], select],
+      [['filter', '$filter'], 'lastModifiedDateTime ge ' + instant(window.after) + ' and lastModifiedDateTime lt ' + instant(window.until)],
+      [outlookTokenFields, cursor.token], [outlookSkipFields, cursor.skip],
+    ])
+  },
+  parse(input, window) {
+    const { folder } = outlookCursor(window.token)
+    const root = packet(input)
+    const records = providerRows(root.value ?? root.messages).flatMap((raw): AmbientRecord[] => {
+      const row = packet(raw)
+      const id = string(row.id)
+      const parent = string(row.parentFolderId)?.toLowerCase()
+      const folderName = string(row.folder ?? row.folderName)?.toLowerCase()
+      if (!id || parent === 'deleteditems' || (folderName && folderName !== folder)) return []
+      return [{ id, context: folder, group: string(row.conversationId), subject: string(row.subject), snippet: string(row.bodyPreview),
+        recordedAt: dateValue(row.lastModifiedDateTime ?? row.receivedDateTime) }]
+    })
+    const link = root['@odata.nextLink']
+    const next = outlookNext(link, folder)
+    return { records, next: next ?? (folder === outlookFolders[0] ? outlookFolders[1] : undefined), limited: Boolean(link && !next) }
+  },
+}
+
+const adapters = new Map<string, SourceAdapter>([['gmail', gmail], ['slack', slack], ['googledrive', drive], ['outlook', outlook], ...ambientExtraAdapters])
 export const ambientAdapter = (toolkit: string) => adapters.get(toolkit)
-export const isAmbientListTool = (name: string) => [...adapters.values()].some(({ tool }) => name === tool)
-export const isAmbientReadTool = (name: string) => [...adapters.values()].some(({ tool, documentTool, conversationTool }) =>
-  name === tool || name === documentTool || name === conversationTool)
-
-export function documentPlainText(input: unknown) {
-  const packetShape = z.object({ body: z.object({ content: rowsOfContent }).optional() }).passthrough()
-  const root = packet.parse(input)
-  const document = packetShape.parse(root.document ?? root)
-  return document.body ? documentText(document.body.content, 0) : ''
-}
-
-const rowsOfContent = z.array(z.unknown()).max(4096)
-
-function documentText(content: unknown[], depth: number): string {
-  if (depth > 8) return ''
-  let text = ''
-  for (const item of content) {
-    const entry = packet.safeParse(item).data
-    if (!entry) continue
-    const paragraph = z.object({ elements: rowsOfContent }).safeParse(entry.paragraph).data
-    const run = z.object({ content: z.string() }).safeParse(entry.textRun).data?.content
-    const table = z.object({ tableRows: rowsOfContent }).safeParse(entry.table).data
-    const cells = rowsOfContent.safeParse(entry.tableCells).data
-    const nested = rowsOfContent.safeParse(entry.content).data
-    const children = paragraph?.elements ?? table?.tableRows ?? cells ?? nested
-    text += run ?? (children ? documentText(children, depth + 1) : '')
-    if (text.length >= 65_536) return text
-  }
-  return text
-}
+export const ambientSourceName = (slug: string) => [...adapters.values()].find(({ listTools }) => listTools.some((tool) => tool === slug))?.displayName
+export const isAmbientListTool = (name: string) => [...adapters.values()].some(({ listTools }) => listTools.includes(name))

@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { ambientSourceGrantSchema } from '@hachimi/protocol'
+import { ambientSourceGrantSchema, ambientUpgradeSchema } from '@hachimi/protocol'
 import type { AmbientGrantChange, AmbientSourceGrant } from '@hachimi/protocol'
 import { z } from 'zod'
+import { backfillView, newBackfill, readBackfill } from './ambient-backfill.ts'
+import { forgetPrivateRepositories } from './ambient-repositories.ts'
 import { transaction } from './database.ts'
 
 export type AmbientDatabase = DatabaseSync
 export type AmbientSource = {
   connectorKind: AmbientSourceGrant['connectorKind']; accountId: string; connectedAccountId: string
   label: string; tools: Record<string, string>; scope: string; scopeHint: string
+  compatScopes?: Readonly<Record<string, string>>; requiredTools?: readonly string[]; displayName?: string
   narrower?: { scope: string; hint: string }
 }
 
@@ -19,25 +22,35 @@ const rowSchema = z.object({
   allowed_scope_json: z.string(), scope_hint: z.string(), grant_generation: z.int(), cursor_json: z.string(),
   scope_started_at_ms: z.int().nullable(), enabled: z.int(), interval_ms: z.int(), last_sync_at_ms: z.int().nullable(),
   last_status: ambientSourceGrantSchema.shape.lastStatus,
+  backfill_json: z.string().nullable(), pending_upgrade_json: z.string().nullable(),
+  ingest_claim_token: z.string().nullable(), ingest_claim_until_ms: z.int().nullable(),
+  next_live_at_ms: z.int().nullable(), next_backfill_at_ms: z.int().nullable(),
 })
 
 function grantRow(row: unknown) {
   const value = rowSchema.parse(row)
   const tools = toolsSchema.parse(JSON.parse(value.tool_versions_json))
+  const backfillState = readBackfill(value.backfill_json)
   const view = ambientSourceGrantSchema.parse({
     id: value.id, connectorKind: value.connector_kind, accountId: value.account_id, label: value.label,
     grantedReadTools: Object.keys(tools), scopeHint: value.scope_hint, grantGeneration: value.grant_generation,
+    ...(backfillState && { backfill: backfillView(backfillState) }),
+    ...(value.pending_upgrade_json && { upgradeAvailable: ambientUpgradeSchema.parse(JSON.parse(value.pending_upgrade_json)) }),
     intervalMs: value.interval_ms, enabled: value.enabled === 1, lastSyncAtMs: value.last_sync_at_ms, lastStatus: value.last_status, canRestrict: false,
   })
   return { ...view, connectedAccountId: value.connected_account_id, tools,
-    scope: z.string().parse(JSON.parse(value.allowed_scope_json)), cursor: value.cursor_json, scopeStartedAtMs: value.scope_started_at_ms }
+    scope: z.string().parse(JSON.parse(value.allowed_scope_json)), cursor: value.cursor_json, scopeStartedAtMs: value.scope_started_at_ms,
+    backfillState, ingestToken: value.ingest_claim_token, ingestUntil: value.ingest_claim_until_ms,
+    nextLiveAt: value.next_live_at_ms, nextBackfillAt: value.next_backfill_at_ms }
 }
 
 export type AmbientGrant = ReturnType<typeof grantRow>
 
 export function ambientGrantView(grant: AmbientGrant): AmbientSourceGrant {
-  const { connectedAccountId: _, tools: _tools, scope: _scope, cursor: _cursor, scopeStartedAtMs: _scopeStartedAtMs, ...view } = grant
-  return view
+  const { id, connectorKind, accountId, label, grantedReadTools, scopeHint, grantGeneration, intervalMs, enabled,
+    lastSyncAtMs, lastStatus, canRestrict, backfill, upgradeAvailable } = grant
+  return { id, connectorKind, accountId, label, grantedReadTools, scopeHint, grantGeneration, intervalMs, enabled,
+    lastSyncAtMs, lastStatus, canRestrict, ...(backfill && { backfill }), ...(upgradeAvailable && { upgradeAvailable }) }
 }
 
 export function ambientGrants(db: DatabaseSync) {
@@ -55,7 +68,8 @@ function toolJson(tools: Record<string, string>) {
 
 export function selectedSource(grant: AmbientGrant, source: AmbientSource): AmbientSource {
   if (source.narrower?.scope === grant.scope) return { ...source, scope: grant.scope, scopeHint: source.narrower.hint }
-  return source
+  const hint = source.compatScopes?.[grant.scope]
+  return hint ? { ...source, scope: grant.scope, scopeHint: hint } : source
 }
 
 export function sameAmbientSource(grant: AmbientGrant, source: AmbientSource) {
@@ -64,12 +78,23 @@ export function sameAmbientSource(grant: AmbientGrant, source: AmbientSource) {
     && toolJson(grant.tools) === toolJson(source.tools)
 }
 
+export function compatibleAmbientSource(grant: AmbientGrant, source: AmbientSource) {
+  const selected = selectedSource(grant, source)
+  return grant.accountId === selected.accountId && grant.connectorKind === selected.connectorKind
+    && grant.connectedAccountId === selected.connectedAccountId && grant.scope === selected.scope
+    && Object.entries(grant.tools).every(([name, identity]) => selected.tools[name] === identity)
+    && (selected.requiredTools ?? Object.keys(selected.tools)).every((name) => selected.tools[name] === grant.tools[name])
+}
+
 export function currentAmbientGrant(db: DatabaseSync, expected: AmbientGrant) {
   const live = getAmbientGrant(db, expected.id)
   if (live?.enabled && live.grantGeneration === expected.grantGeneration && sameAmbientSource(live, expected)) return live
 }
 
 function clearPrivateSource(db: DatabaseSync, id: string) {
+  forgetPrivateRepositories(db, id)
+  db.prepare('DELETE FROM watch_sources WHERE source_grant_id = ?').run(id)
+  db.prepare('UPDATE ambient_source_grants SET backfill_json = NULL, ingest_claim_token = NULL, ingest_claim_until_ms = NULL, next_live_at_ms = NULL, next_backfill_at_ms = NULL, pending_upgrade_json = NULL WHERE id = ?').run(id)
   db.prepare('DELETE FROM ambient_spill WHERE source_grant_id = ?').run(id)
   db.prepare(`
     UPDATE watch_items SET status = 'dismissed', title = '', user_context_anchor = '[]', public_snapshot_json = NULL,
@@ -86,7 +111,20 @@ export function reconcileAmbientSources(db: DatabaseSync, sources: AmbientSource
       const available = pending.get(key)
       const source = available && selectedSource(grant, available)
       pending.delete(key)
-      if (source && sameAmbientSource(grant, source) && grant.lastStatus !== 'stale') continue
+      if (available && source && compatibleAmbientSource(grant, available) && grant.lastStatus !== 'stale') {
+        const upgrade = available.compatScopes?.[grant.scope] && (grant.enabled || grant.lastStatus === 'paused')
+          ? JSON.stringify({ scope: available.scope, scopeHint: available.scopeHint }) : null
+        const tools = toolJson(available.tools)
+        const updated = db.prepare(`
+          UPDATE ambient_source_grants SET pending_upgrade_json = ?, tool_versions_json = ?, granted_read_tools = ?, label = ?,
+            ingest_claim_token = CASE WHEN tool_versions_json = ? THEN ingest_claim_token END,
+            ingest_claim_until_ms = CASE WHEN tool_versions_json = ? THEN ingest_claim_until_ms END
+          WHERE id = ? AND (pending_upgrade_json IS NOT ? OR tool_versions_json <> ? OR label <> ?)
+        `).run(upgrade, tools, JSON.stringify(Object.keys(available.tools)), available.label, tools, tools,
+          grant.id, upgrade, tools, available.label)
+        changed ||= updated.changes > 0
+        continue
+      }
       if (!source && ['stale', 'revoked'].includes(grant.lastStatus)) continue
       clearPrivateSource(db, grant.id)
       updateSource(db, grant, source, now)
@@ -115,38 +153,71 @@ function updateSource(db: DatabaseSync, previous: AmbientGrant, source: AmbientS
     JSON.stringify(next.scope), next.scopeHint, source ? 'invited' : 'stale', now, previous.id)
 }
 
+function advanceSourceGeneration(db: DatabaseSync, grant: AmbientGrant) {
+  const args = [grant.id, grant.grantGeneration] as const
+  db.prepare(`
+    UPDATE watch_items SET grant_generation = grant_generation + 1, claim_token = NULL, claim_until_ms = NULL
+    WHERE source_grant_id = ? AND grant_generation = ?
+  `).run(...args)
+  db.prepare('UPDATE ambient_spill SET grant_generation = grant_generation + 1 WHERE source_grant_id = ? AND grant_generation = ?').run(...args)
+  db.prepare('UPDATE watch_sources SET grant_generation = grant_generation + 1 WHERE source_grant_id = ? AND grant_generation = ?').run(...args)
+}
+
+function canChange(grant: AmbientGrant, action: AmbientGrantChange['action'], source?: AmbientSource) {
+  switch (action) {
+    case 'backfill': return grant.enabled
+    case 'approve': case 'approve_with_backfill': return ['invited', 'revoked'].includes(grant.lastStatus)
+    case 'approve_restricted': return Boolean(source?.narrower) && ['invited', 'revoked'].includes(grant.lastStatus)
+    case 'upgrade': return Boolean(source?.compatScopes?.[grant.scope]) && (grant.enabled || grant.lastStatus === 'paused')
+    case 'enable': return grant.lastStatus === 'paused'
+    case 'pause': return grant.enabled
+    case 'revoke': return !['revoked', 'stale'].includes(grant.lastStatus)
+    case 'restrict': return (grant.enabled || grant.lastStatus === 'paused') && Boolean(source?.narrower && grant.scope !== source.narrower.scope)
+  }
+}
+
 export function changeAmbientGrant(db: DatabaseSync, id: string, change: AmbientGrantChange, now: number, source?: AmbientSource) {
   return transaction(db, () => {
     const grant = getAmbientGrant(db, id)
-    if (!grant || grant.grantGeneration !== change.grantGeneration) return false
-    const { action } = change
-    if (action === 'approve' && !['invited', 'revoked'].includes(grant.lastStatus)) return false
-    if (action === 'enable' && grant.lastStatus !== 'paused') return false
-    if (action === 'pause' && !grant.enabled) return false
-    if (action === 'revoke' && ['revoked', 'stale'].includes(grant.lastStatus)) return false
-    if (action === 'restrict') {
-      if ((!grant.enabled && grant.lastStatus !== 'paused') || !source?.narrower || grant.scope === source.narrower.scope) return false
-      clearPrivateSource(db, id)
-      updateSource(db, grant, { ...source, scope: source.narrower.scope, scopeHint: source.narrower.hint }, now)
+    const { action, includeBackfill } = change
+    if (!grant || grant.grantGeneration !== change.grantGeneration || !canChange(grant, action, source)) return false
+    if (action === 'backfill') {
+      if (grant.backfillState?.status !== 'running') {
+        db.prepare('UPDATE ambient_source_grants SET backfill_json = ?, next_backfill_at_ms = ?, updated_at_ms = ? WHERE id = ?')
+          .run(JSON.stringify(newBackfill(grant.scope, now)), now, now, id)
+      }
       return true
     }
-    if (action === 'revoke') clearPrivateSource(db, id)
-    const enabled = action === 'approve' || action === 'enable'
-    const status = enabled ? 'ready' : action === 'pause' ? 'paused' : 'revoked'
+    const approval = action === 'approve' || action === 'approve_with_backfill' || action === 'approve_restricted'
+    const restricted = action === 'restrict' || action === 'approve_restricted'
+    const upgrade = action === 'upgrade'
+    const defaultApproval = action === 'approve_with_backfill' && grant.scope !== source?.narrower?.scope
+    const target = restricted ? source?.narrower : upgrade || defaultApproval ? source : undefined
+    const scope = target?.scope ?? grant.scope
+    const scopeHint = restricted ? source?.narrower?.hint ?? grant.scopeHint : scope === source?.scope ? source.scopeHint : grant.scopeHint
+    const revoke = action === 'revoke'
+    if (action === 'restrict' && source?.narrower) {
+      clearPrivateSource(db, id)
+      updateSource(db, grant, { ...source, scope, scopeHint }, now)
+      return true
+    }
+    const reset = revoke || restricted || upgrade
+    if (revoke || restricted) clearPrivateSource(db, id)
+    else if (!approval) advanceSourceGeneration(db, grant)
+    const enabled = approval || action === 'enable' || (upgrade && grant.enabled)
+    const status = revoke ? 'revoked' : enabled ? 'ready' : 'paused'
+    const backfill = action === 'approve_with_backfill' || ((action === 'approve_restricted' || upgrade) && includeBackfill)
+      ? (upgrade && grant.backfillState?.status === 'running' ? grant.backfillState : newBackfill(scope, now))
+      : revoke || restricted ? undefined : grant.backfillState
     db.prepare(`
       UPDATE ambient_source_grants SET grant_generation = grant_generation + 1, enabled = ?, last_status = ?,
-        cursor_json = CASE WHEN ? THEN '{}' ELSE cursor_json END,
-        scope_started_at_ms = CASE WHEN ? THEN ? WHEN ? THEN NULL ELSE scope_started_at_ms END,
-        last_sync_at_ms = NULL, updated_at_ms = ? WHERE id = ?
-    `).run(Number(enabled), status, Number(action === 'revoke'), Number(action === 'approve'), now, Number(action === 'revoke'), now, id)
-    if (action === 'pause' || action === 'enable') {
-      db.prepare(`
-        UPDATE watch_items SET grant_generation = grant_generation + 1, claim_token = NULL, claim_until_ms = NULL
-        WHERE source_grant_id = ? AND grant_generation = ?
-      `).run(id, grant.grantGeneration)
-      db.prepare('UPDATE ambient_spill SET grant_generation = grant_generation + 1 WHERE source_grant_id = ? AND grant_generation = ?')
-        .run(id, grant.grantGeneration)
-    }
+        allowed_scope_json = ?, scope_hint = ?, pending_upgrade_json = CASE WHEN ? THEN NULL ELSE pending_upgrade_json END,
+        cursor_json = CASE WHEN ? THEN '{}' ELSE cursor_json END, backfill_json = ?,
+        scope_started_at_ms = ?, next_live_at_ms = NULL, next_backfill_at_ms = ?,
+        ingest_claim_token = NULL, ingest_claim_until_ms = NULL, last_sync_at_ms = NULL, updated_at_ms = ? WHERE id = ?
+    `).run(Number(enabled), status, JSON.stringify(scope), scopeHint, Number(reset || action === 'approve_with_backfill'),
+      Number(reset || approval), backfill ? JSON.stringify(backfill) : null, revoke ? null : approval || reset ? now : grant.scopeStartedAtMs,
+      backfill?.status === 'running' ? now : null, now, id)
     return true
   })
 }

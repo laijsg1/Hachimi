@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util'
 import { isSignedIn } from './auth.ts'
+import { readScenario } from './scenario.ts'
 
 export const fakeTier = {
   id: 'pro-tier', name: 'Google AI Pro', upgradeUri: 'https://antigravity.google/g1-upgrade',
@@ -33,8 +34,13 @@ export async function runFakeUsage(args: string[]) {
   } })
   if (values.print !== '/usage' || values['output-format'] !== 'json') throw new Error('Expected --print /usage --output-format json')
   const signedIn = await isSignedIn()
+  const scenario = await readScenario(process.env.FAKE_AGY_SCENARIO)
+  const fraction = scenario.fiveHourRemainingFraction
+  const usage = fraction === undefined ? data : { ...data, groups: data.groups.map((group) => ({
+    ...group, buckets: group.buckets.map((bucket) => bucket.window === '5h' ? { ...bucket, remaining_fraction: fraction } : bucket),
+  })) }
   const result = signedIn
-    ? { status: 'SUCCESS', command: { name: 'usage', data } }
+    ? { status: 'SUCCESS', command: { name: 'usage', data: usage } }
     : { status: 'ERROR', error: 'Authentication required' }
   await new Promise<void>((resolve, reject) => {
     process.stdout.write(JSON.stringify(result) + '\n', (error) => error ? reject(error) : resolve())

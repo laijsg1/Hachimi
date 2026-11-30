@@ -23,6 +23,12 @@ export function cleanPublicUrl(input: string, keepDiscussionId = false) {
   }
 }
 
+export function cleanHttpsPublicUrl(input: string) {
+  if (!/^https:/iu.test(input)) return
+  const url = cleanPublicUrl(input)
+  return url?.startsWith('https:') ? url : undefined
+}
+
 export function projectAmbientText(text: string, redact: (text: string) => string) {
   const withoutQueries = text.replace(urlPattern, (raw) => {
     const url = cleanPublicUrl(raw)

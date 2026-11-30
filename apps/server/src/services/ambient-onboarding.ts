@@ -6,10 +6,11 @@ import { ambientConnectorPort } from './ambient-composio.ts'
 import { WorkbenchError } from './workbench-error.ts'
 
 export function ambientOnboarding(db: AmbientDatabase, list: Parameters<typeof ambientConnectorPort>[1],
-  live: ReturnType<typeof ambientConnectorPort>['match'], now: () => number, activeHours: string, changed: () => void,
+  live: ReturnType<typeof ambientConnectorPort>['match'], now: () => number, activeHours: string, changed: () => void, publishInvites: () => boolean,
 ) {
   function reconcile() {
-    if (reconcileAmbientSources(db, list().map(({ source }) => source), now())) changed()
+    const reconciled = reconcileAmbientSources(db, list().map(({ source }) => source), now())
+    if (publishInvites() || reconciled) changed()
   }
 
   return {
@@ -28,6 +29,7 @@ export function ambientOnboarding(db: AmbientDatabase, list: Parameters<typeof a
       if (!grant) throw new WorkbenchError(404, '找不到感知授权')
       const source = live(grant)?.source
       if (!source || !changeAmbientGrant(db, id, change, now(), source)) throw new WorkbenchError(409, '感知授权已变更，请刷新后重试')
+      publishInvites()
       changed()
     },
     watch(id: string, query?: string) {

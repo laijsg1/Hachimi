@@ -1,8 +1,8 @@
 import type { OutboundHttp } from '../security/outbound-http.ts'
 import { OutboundError } from '../security/outbound-http.ts'
-import { arxivPublicEndpoint, githubPublicOrigin, matchesStoredPublicQuery, resolvePublicQuery } from './ambient-query.ts'
+import { arxivPublicEndpoint, githubPublicOrigin, matchesStoredPublicQuery, newsPublicEndpoint, resolvePublicQuery } from './ambient-query.ts'
 import type { PublicQuery } from './ambient-query.ts'
-import { atomSnapshot, commitSnapshot, discussionSnapshot, releaseSnapshot, repositorySnapshot } from './ambient-snapshots.ts'
+import { atomSnapshot, commitSnapshot, discussionSnapshot, newsRssSnapshot, releaseSnapshot, repositorySnapshot } from './ambient-snapshots.ts'
 import type { PublicSnapshot } from './ambient-snapshots.ts'
 
 export type { PublicSnapshot } from './ambient-snapshots.ts'
@@ -40,6 +40,10 @@ export function publicLookup(outbound: OutboundHttp): PublicLookup {
       if (body === undefined) return
       const id = url.searchParams.get('id_list') ?? /^id:(\S+)$/u.exec(url.searchParams.get('search_query') ?? '')?.[1]
       return atomSnapshot(body, id, request.queryTemplate !== 'public_search')
+    }
+    if (url.origin + url.pathname === newsPublicEndpoint) {
+      const body = await fetchPublic(url.href, 'application/rss+xml, application/xml;q=0.9')
+      return body === undefined ? undefined : newsRssSnapshot(body)
     }
     const body = await fetchPublic(url.href, 'application/json')
     if (body !== undefined) return discussionSnapshot(body)

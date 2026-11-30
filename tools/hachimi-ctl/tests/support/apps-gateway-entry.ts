@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { arxivPublicEndpoint, discussionPublicEndpoint, githubPublicOrigin } from '../../../../apps/server/src/services/ambient-query.ts'
+import { arxivPublicEndpoint, discussionPublicEndpoint, githubPublicOrigin, newsPublicEndpoint } from '../../../../apps/server/src/services/ambient-query.ts'
 import { serveGateway } from '../../../../apps/server/src/http/gateway-server.ts'
 import { createOutboundHttp } from '../../../../apps/server/src/security/outbound-http.ts'
 import { createGateway, gatewayOptions } from '../../../../apps/server/src/services/gateway.ts'
@@ -20,7 +20,7 @@ const gateway = await createGateway({
     now: () => Number(readFileSync(clock, 'utf8')), pollEveryMs: 500 } }),
   outbound(input, request) {
     const url = new URL(input)
-    const publicEndpoints = [arxivPublicEndpoint, discussionPublicEndpoint]
+    const publicEndpoints = [arxivPublicEndpoint, discussionPublicEndpoint, newsPublicEndpoint]
     const ambient = clock && provider && (url.origin === githubPublicOrigin || publicEndpoints.includes(url.origin + url.pathname))
     return outbound(ambient ? provider + url.pathname + url.search : input, request)
   },

@@ -52,11 +52,15 @@ export async function appsUpstream(callbackUri = redirectUri) {
       session: typeof session === 'string' ? session : undefined })
     const discussing = url.pathname === '/api/v1/search_by_date'
     const repository = /^\/repos\/([^/]+\/[^/]+)\/releases\/latest$/u.exec(url.pathname)?.[1]
-    if (discussing || repository || url.pathname === '/api/query' || url.pathname === '/never-public') {
+    if (discussing || repository || url.pathname === '/api/query' || url.pathname === '/rss/search' || url.pathname === '/never-public') {
       publicRequests.push({ ...requests.at(-1)!, method: request.method, headers: request.headers })
       if (ambient.redirect) {
         response.writeHead(302, { location: policy.issuer + '/never-public?from=redirect' })
         return response.end()
+      }
+      if (url.pathname === '/rss/search') {
+        response.writeHead(200, { 'content-type': 'application/rss+xml' })
+        return response.end('<rss><channel><item><guid>calibration-fixture</guid><title>New calibration benchmark</title><source>Fixture Publisher</source></item></channel></rss>')
       }
       if (discussing) {
         await ambient.beforeSearchResponse?.()
@@ -195,7 +199,13 @@ export async function appsUpstream(callbackUri = redirectUri) {
       const tools = composioTools.get(toolkit) ?? standard.map((slug) => ({ slug }))
       return json(response, { items: tools.map((tool) => ({
         ...tool, toolkit: { slug: toolkit }, version: toolkit === 'gmail' ? 'latest' : '20251103_00',
-        input_parameters: { repository: { type: policy.schema > 1 ? 'number' : 'string' } },
+        input_parameters: {
+          repository: { type: policy.schema > 1 ? 'number' : 'string' },
+          ...(tool.slug === 'GMAIL_FETCH_EMAILS' && {
+            user_id: { type: 'string' }, query: { type: 'string' }, max_results: { type: 'integer' },
+            verbose: { type: 'boolean' }, include_payload: { type: 'boolean' }, page_token: { type: 'string' },
+          }),
+        },
         output_parameters: { title: { type: 'string' }, saved: { type: 'boolean' }, token: { type: 'string' } },
       })) })
     }

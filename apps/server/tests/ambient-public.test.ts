@@ -201,3 +201,36 @@ it('parses recorded real-world GitHub release, arXiv Atom XML, and HN Algolia st
   })
   expect(hnResult?.text).toContain('Source: https://github.com/microsoft/playwright-mcp')
 })
+
+it('uses stable News identities, rejects entity declarations, and binds citations to the quoted item', async () => {
+  const { newsRssSnapshot } = await import('../src/services/ambient-snapshots.ts')
+  const rss = (...items: string[]) => '<rss><channel>' + items.join('') + '</channel></rss>'
+  const item = (id: string, title: string, url: string) => '<item><guid>' + id + '</guid><title><![CDATA[' + title
+    + ']]></title><link>' + url + '</link><source>Publisher</source></item>'
+  const a = item('guid-1', 'Heat &amp; sensor measurement', 'https://science.org/heat')
+  const b = item('guid-2', 'New data indicates lower drift', 'https://science.org/drift')
+  const c = item('guid-3', 'Fresh counterexample appears', 'http://science.org/insecure')
+  const previous = newsRssSnapshot(rss(a, b))!
+  const reordered = newsRssSnapshot(rss(b, a))!
+  expect(reordered.fingerprint).toBe(previous.fingerprint)
+  const current = newsRssSnapshot(rss(b, c))!
+  expect(current.text).toContain('Fresh counterexample appears — Publisher')
+  expect(current.text).not.toContain('http:')
+  expect(() => newsRssSnapshot('<!DOCTYPE rss [<!ENTITY x "value">]>' + rss(a))).toThrow('ambient_rss_denied')
+  const signal = new AbortController().signal
+  const model = { infer: vi.fn(async () => JSON.stringify({ hasNewFact: true, advancesUserQuestion: true, worthInterruptingNow: true,
+    evidenceQuote: 'Fresh counterexample appears', insight: '值得跟进 https://science.org/drift' })) }
+  await expect(compareAmbient(model, 'Private question', previous, reordered, signal, (value) => value))
+    .resolves.toMatchObject({ fingerprint: previous.fingerprint })
+  expect(model.infer).not.toHaveBeenCalled()
+  await expect(compareAmbient(model, 'Private question', previous, current, signal, (value) => value))
+    .resolves.not.toHaveProperty('text')
+  model.infer.mockRejectedValueOnce(new Error('model unavailable'))
+  await expect(compareAmbient(model, 'Private question', previous, current, signal, (value) => value)).rejects.toThrow('model unavailable')
+  const news = planPublicSearch('news', '传感器校准')!
+  expect(new URL(news.resolvedPublicQuery).searchParams.get('ceid')).toBe('CN:zh-Hans')
+  const outbound = vi.fn(async () => ({ status: 302, body: Buffer.from(''), headers: {} }))
+  await expect(publicLookup(outbound)(news, signal, vi.fn())).rejects.toThrow('outbound_redirect')
+  expect(outbound).toHaveBeenCalledExactlyOnceWith(news.resolvedPublicQuery, expect.objectContaining({ method: 'GET',
+    totalTimeoutMs: 15_000, maxResponseBytes: 256 * 1024, headers: { accept: 'application/rss+xml, application/xml;q=0.9', 'user-agent': 'Hachimi-Ambient/1' } }))
+})

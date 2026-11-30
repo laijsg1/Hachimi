@@ -9,6 +9,7 @@ import type { readTurnInput } from '../db/primary-tasks.ts'
 import type { openDatabase } from '../db/database.ts'
 import type { AttachmentStore } from './attachments.ts'
 import type { McpBroker } from './mcp-broker.ts'
+import type { PrimaryAmbient } from './primary-context.ts'
 import { routerPrompt } from './primary-context.ts'
 import type { RouterCoordServer } from './router-coord-server.ts'
 import type { RouterIntentDecision } from './router-intent-guard.ts'
@@ -30,6 +31,7 @@ export type RouterModel = (input: {
 }) => Promise<RouterStatus>
 
 export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: RouterModel | undefined, hooks: {
+  ambient?: PrimaryAmbient
   attachments?: AttachmentStore
   recall?: McpBroker['readRecall']
   coord?: RouterCoordServer
@@ -69,7 +71,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       const issued = hooks.coord?.issue(task, signal, tools.live, tools.tool, () => round.abort())
       try {
         const blocks = await routerPrompt(snapshot, hooks.attachments, input.attachmentIds, userText, Boolean(hooks.recall),
-          typeof decision === 'object' ? decision : undefined, listTaskThreads(db, task.sessionId))
+          typeof decision === 'object' ? decision : undefined, listTaskThreads(db, task.sessionId), hooks.ambient?.(task.sessionId))
         signal.throwIfAborted()
         return await model({
           userText, attachmentIds: input.attachmentIds, signal, context: { blocks, replyTo },

@@ -3,9 +3,10 @@ import { z } from 'zod'
 import { safeSearchText } from './ambient-public-data.ts'
 
 type Entity = Pick<WatchItem, 'entityKind' | 'entityId' | 'queryTemplate' | 'publicSearchQuery'>
-export const publicEntityKind = z.enum(['topic', 'paper', 'repo', 'release', 'discussion'])
+export const publicEntityKind = z.enum(['topic', 'paper', 'repo', 'release', 'discussion', 'news'])
 export const githubPublicOrigin = 'https://api.github.com'
 export const arxivPublicEndpoint = 'https://export.arxiv.org/api/query'
+export const newsPublicEndpoint = 'https://news.google.com/rss/search'
 export const discussionPublicEndpoint = 'https://hn.algolia.com/api/v1/search_by_date'
 export type PublicQuery = Entity & Pick<WatchItem, 'resolvedPublicQuery'>
 
@@ -77,6 +78,10 @@ export function planPublicSearch(entityKind: z.infer<typeof publicEntityKind>, c
     resolvedPublicQuery = searchUrl(arxivPublicEndpoint, {
       search_query: arxivQuery, sortBy: 'lastUpdatedDate', sortOrder: 'descending', max_results: '3',
     })
+  } else if (entityKind === 'news') {
+    const locale = /\p{Script=Han}/u.test(query)
+      ? { hl: 'zh-CN', gl: 'CN', ceid: 'CN:zh-Hans' } : { hl: 'en-US', gl: 'US', ceid: 'US:en' }
+    resolvedPublicQuery = searchUrl(newsPublicEndpoint, { q: query, ...locale })
   } else {
     resolvedPublicQuery = searchUrl(discussionPublicEndpoint, { query, tags: 'story', hitsPerPage: '5' })
   }

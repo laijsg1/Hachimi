@@ -52,7 +52,14 @@ export async function automationRoute(request: IncomingMessage, response: Server
 }
 
 async function ambientRoute(request: IncomingMessage, response: ServerResponse, path: string, ambient: Gateway['ambient']) {
-  if (request.method === 'GET' && path === '/api/ambient') return sendJson(response, 200, ambient.list())
+  if (request.method === 'GET' && path === '/api/ambient') {
+    const url = new URL(request.url ?? path, 'http://localhost')
+    const state = ambient.list()
+    if (url.searchParams.get('v') === '2' || request.headers['x-hachimi-ambient-version'] === '2') return sendJson(response, 200, state)
+    const grants = state.grants.map(({ backfill: _backfill, upgradeAvailable: _upgrade, ...grant }) => grant)
+    const watches = state.watches.map((watch) => watch.entityKind === 'news' ? { ...watch, entityKind: 'topic' } : watch)
+    return sendJson(response, 200, { ...state, grants, watches })
+  }
   const source = /^\/api\/ambient\/sources\/([a-f0-9-]+)$/u.exec(path)?.[1]
   if (source && request.method === 'PATCH') {
     ambient.grant(source, await readJson(request, ambientGrantChangeSchema))

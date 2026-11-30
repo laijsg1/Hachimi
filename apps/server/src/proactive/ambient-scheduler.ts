@@ -1,7 +1,10 @@
-import type { AgyUsageResponse } from '@hachimi/protocol'
-import { ambientGrants, ambientInteractive, currentAmbientGrant, recordAmbientReadFailure } from '../db/ambient.ts'
+import type { AgyUsageResponse, MessageV2 } from '@hachimi/protocol'
+import { ambientGrants, ambientInteractive, recordAmbientReadFailure } from '../db/ambient.ts'
 import type { AmbientDatabase, AmbientGrant } from '../db/ambient.ts'
-import { ambientClaimLive, claimAmbientWatch, commitAmbientCheck, commitAmbientPage, hasDueWatch, releaseAmbientClaim } from '../db/ambient-watch.ts'
+import { ambientClaimLive, claimAmbientWatch, commitAmbientBackfill, commitAmbientCheck, commitAmbientPage, hasDueWatch, releaseAmbientClaim } from '../db/ambient-watch.ts'
+import { claimAmbientIngest, ingestLeaseGrant, releaseAmbientIngest, renewAmbientIngest, reserveAmbientIngest } from '../db/ambient-lease.ts'
+import { advanceBackfill, backfillWindow, failBackfill } from './ambient-backfill.ts'
+import type { AmbientBudget } from '../db/ambient-backfill.ts'
 import type { IngestWorker } from '../services/ambient-ingest.ts'
 import type { PatrolWorker, PublicSnapshot } from '../services/ambient-patrol.ts'
 import type { PublicQuery } from '../services/ambient-query.ts'
@@ -12,7 +15,8 @@ type Scheduler = {
   db: AmbientDatabase; ingest?: IngestWorker; patrol: PatrolWorker; sessionId: string
   pollEveryMs?: number; activeHours: ActiveHours; live: (grant: AmbientGrant) => boolean; changed: () => void
   now: () => number; quota: () => Promise<AgyUsageResponse | undefined>; signal: AbortSignal
-  publish: (message: NonNullable<ReturnType<typeof commitAmbientCheck>>['message']) => void
+  publish: (message: MessageV2) => void
+  summarize?: Parameters<typeof commitAmbientBackfill>[5]
   allowPublic: (plan: PublicQuery) => boolean
   compare: (anchor: string, previous: PublicSnapshot | undefined, snapshot: PublicSnapshot, signal: AbortSignal) =>
     Promise<NonNullable<Parameters<typeof commitAmbientCheck>[4]>>
@@ -29,33 +33,66 @@ export function createAmbientScheduler(ctx: Scheduler) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let running: Promise<void> | undefined
   let quotaAt = -Infinity
-  let multiplier = 1
+  let multiplier = 2
+  let quotaKnown = false
 
   function idle() {
     return !signal.aborted && duringActiveHours(now(), ctx.activeHours) && !ambientInteractive(db)
   }
 
-  function sourceDue(grant: AmbientGrant, time: number, factor: number) {
-    return grant.enabled && (grant.lastSyncAtMs === null || grant.lastSyncAtMs + grant.intervalMs * factor <= time)
+  function liveDue(grant: AmbientGrant, time: number, factor: number) {
+    const last = grant.lastSyncAtMs
+    return grant.enabled && (grant.nextLiveAt ?? 0) <= time && (last === null || last + grant.intervalMs * factor <= time)
+      && (grant.ingestUntil ?? 0) <= time
   }
 
-  async function read(grant: AmbientGrant, ingest: IngestWorker) {
-    function valid() { return currentAmbientGrant(db, grant) && live(grant) }
+  function historyDue(grant: AmbientGrant, time: number) {
+    return grant.enabled && grant.backfillState?.status === 'running' && (grant.nextBackfillAt ?? 0) <= time
+      && (grant.ingestUntil ?? 0) <= time
+  }
+
+  async function read(grant: AmbientGrant, ingest: IngestWorker, mode: 'live' | 'backfill') {
+    const lease = claimAmbientIngest(db, grant, mode, now())
+    if (!lease) return
+    let renewedAt = now()
+    function valid() { return idle() && ingestLeaseGrant(db, lease!, now()) && live(grant) }
     function fence() {
-      if (!idle() || !valid()) {
+      const time = now()
+      if (!valid() || (time - renewedAt >= 45_000 && !renewAmbientIngest(db, lease!, time))) {
         ctx.audit('read_denied')
         throw new Error('ambient_read_denied')
       }
+      if (time - renewedAt >= 45_000) renewedAt = time
     }
+    function reserve(delta: AmbientBudget) {
+      fence()
+      reserveAmbientIngest(db, lease!, now(), delta)
+    }
+    const backfill = mode === 'backfill' ? lease.grant.backfillState : undefined
     try {
       fence()
-      const page = await ingest.collect(grant, now(), signal, fence)
-      if (valid() && idle() && commitAmbientPage(db, grant, page, now())) ctx.changed()
-    } catch {
-      if (valid() && idle() && recordAmbientReadFailure(db, grant, now())) {
+      if (backfill) {
+        const window = backfillWindow(grant, backfill)
+        const page = await ingest.window(grant, window, now(), signal, fence, reserve)
+        fence()
+        const result = commitAmbientBackfill(db, lease, now(), page.objects, (state) => advanceBackfill(state, window, page), ctx.summarize)
+        if (result?.message) ctx.publish(result.message)
+        if (result) ctx.changed()
+      } else {
+        const page = await ingest.collect(grant, now(), signal, fence, reserve)
+        fence()
+        if (commitAmbientPage(db, grant, page, now(), lease, grant.intervalMs * multiplier)) ctx.changed()
+      }
+    } catch (error) {
+      if (!valid()) return
+      const result = backfill && commitAmbientBackfill(db, lease, now(), [], (state) => failBackfill(state, error), ctx.summarize)
+      if (result?.message) ctx.publish(result.message)
+      if (result || (!backfill && recordAmbientReadFailure(db, grant, now()))) {
         ctx.audit('read_failed')
         ctx.changed()
       }
+    } finally {
+      releaseAmbientIngest(db, lease)
     }
   }
 
@@ -91,16 +128,22 @@ export function createAmbientScheduler(ctx: Scheduler) {
   async function run() {
     if (!idle()) return
     const { ingest } = ctx
-    const eligible = ingest ? ambientGrants(db).filter((grant) => sourceDue(grant, now(), 1)) : []
-    if (!eligible.length && !hasDueWatch(db, now())) return
-    if (now() - quotaAt >= 15 * 60_000) {
-      quotaAt = now()
+    const sources = ingest ? ambientGrants(db) : []
+    const time = now()
+    if (!sources.some((grant) => liveDue(grant, time, 1) || historyDue(grant, time)) && !hasDueWatch(db, time)) return
+    if (time - quotaAt >= 15 * 60_000) {
+      quotaAt = time
       const usage = await ctx.quota().catch(() => undefined)
-      if (usage) multiplier = lowQuota(usage) ? 4 : 1
+      quotaKnown = Boolean(usage)
+      multiplier = !usage ? 2 : lowQuota(usage) ? 4 : 1
     }
-    for (const grant of eligible) {
-      if (!idle()) return
-      if (ingest && sourceDue(grant, now(), multiplier)) await read(grant, ingest)
+    const overdue = sources.filter((grant) => liveDue(grant, now(), multiplier))
+      .sort((a, b) => (a.nextLiveAt ?? a.lastSyncAtMs ?? 0) - (b.nextLiveAt ?? b.lastSyncAtMs ?? 0))
+    if (ingest && idle() && overdue[0]) await read(overdue[0], ingest, 'live')
+    if (ingest && quotaKnown && multiplier === 1 && idle()) {
+      const due = ambientGrants(db).filter((grant) => historyDue(grant, now()))
+        .sort((a, b) => (a.nextBackfillAt ?? 0) - (b.nextBackfillAt ?? 0))
+      if (due[0]) await read(due[0], ingest, 'backfill')
     }
     if (idle()) await patrol()
   }

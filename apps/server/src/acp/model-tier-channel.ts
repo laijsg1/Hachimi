@@ -4,6 +4,7 @@ import type { RouterAcpExecutor, RouterRound } from './router-acp-executor.ts'
 import type { ModelTier } from './router-tier-negotiation.ts'
 
 type Status = Awaited<ReturnType<RouterAcpExecutor['execute']>>
+type InferOptions = { beforePrompt?: () => void; maxOutputBytes?: number; onUsage?: RouterRound['onUsage'] }
 type Lane = 'foreground' | 'background'
 type Job = {
   round: RouterRound
@@ -37,7 +38,7 @@ export class ModelTierChannel {
     return !this.closed && !this.retirement && this.executor.available()
   }
 
-  private executeInternal(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? 35_000 : 30_000): Promise<{ status: Status; preempted: boolean }> {
+  private executeInternal(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? 35_000 : round.tier === 'neon' ? 60_000 : 35_000): Promise<{ status: Status; preempted: boolean }> {
     if (round.signal.aborted) return Promise.resolve({ status: 'cancelled', preempted: true })
     if (!this.available()) return Promise.resolve({ status: 'failed', preempted: true })
     if (lane === 'background' && round.mode !== 'zero_tool') return Promise.resolve({ status: 'failed', preempted: false })
@@ -69,11 +70,19 @@ export class ModelTierChannel {
     return (await this.executeInternal(round, lane, timeoutMs)).status
   }
 
-  async inferResult(tier: ModelTier, prompt: string, signal: AbortSignal, lane: Lane = 'background'): Promise<InferResult> {
+  async inferResult(tier: ModelTier, prompt: string, signal: AbortSignal, lane: Lane = 'background', options?: InferOptions): Promise<InferResult> {
     let text = ''
+    const limit = options?.maxOutputBytes
+    const output = new AbortController()
     const { status, preempted } = await this.executeInternal({
-      mode: 'zero_tool', tier, signal, blocks: [{ type: 'text', text: prompt }],
-      text(delta) { text = (text + delta).slice(0, 65_537) },
+      mode: 'zero_tool', tier, signal: limit === undefined ? signal : AbortSignal.any([signal, output.signal]),
+      blocks: [{ type: 'text', text: prompt }],
+      beforePrompt: options?.beforePrompt, onUsage: options?.onUsage,
+      text(delta) {
+        if (limit === undefined) text = (text + delta).slice(0, 65_537)
+        else if (Buffer.byteLength(text) + Buffer.byteLength(delta) > limit) output.abort()
+        else text += delta
+      },
     }, lane)
     if (status === 'completed' && !signal.aborted) {
       return { outcome: 'ok', text: text.length <= 65_536 ? modelJsonText(text) : '' }
@@ -81,8 +90,8 @@ export class ModelTierChannel {
     return { outcome: preempted ? 'preempted' : 'failed' }
   }
 
-  async infer(tier: ModelTier, prompt: string, signal: AbortSignal, lane: Lane = 'background') {
-    const result = await this.inferResult(tier, prompt, signal, lane)
+  async infer(tier: ModelTier, prompt: string, signal: AbortSignal, lane: Lane = 'background', options?: InferOptions) {
+    const result = await this.inferResult(tier, prompt, signal, lane, options)
     return result.outcome === 'ok' ? result.text : undefined
   }
 

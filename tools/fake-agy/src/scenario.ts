@@ -57,6 +57,7 @@ export const scenarioSchema = execution.extend({
   routerModelMenu: z.array(z.string()).optional(),
   routerNeonMedium: z.boolean().default(true),
   usage: z.boolean().default(false),
+  fiveHourRemainingFraction: z.number().min(0).max(1).optional(),
   startupDelayMs: z.number().int().min(0).max(10_000).default(0),
 })
 

@@ -18,6 +18,7 @@ import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { MemoryBudget } from './memory-budget.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
+import { primaryAmbientContext } from './primary-context.ts'
 import { createPrimaryRouter } from './primary-router.ts'
 import type { RouterCoordServer } from './router-coord-server.ts'
 import { isRouterControlCommand } from './router-intent-guard.ts'
@@ -140,7 +141,9 @@ export function createPrimaryOrchestrator(ctx: Context) {
   }
 
   const steering = createSteerCoordinator({ db, sessionId, epoch, permissions: ctx.permissions, publish, settled })
+  const ambient = primaryAmbientContext(db, ctx.vault, ctx.memoryCredentials)
   const router = createPrimaryRouter(db, ctx.routerModel, {
+    ambient,
     publish, timeline, settled, steering, events, attachments: ctx.attachments, recall: ctx.broker?.readRecall,
     coord: ctx.routerCoord, available: ctx.routerAvailable, verifier: ctx.routerIntentVerifier, deadlineMs: ctx.routerDeadlineMs, workerEnabled: ctx.workerEnabled,
     waitForDrain: ctx.routerWaitForDrain, threads: ctx.threadHooks,
@@ -167,7 +170,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     }
   }
   const modelRouter = new AdaptiveModelRouter(db, ctx.deterministicRouting ? seededRandom(42) : Math.random)
-  const worker = createPrimaryWorker({ ...ctx, modelRouter, seedMenus, timeline })
+  const worker = createPrimaryWorker({ ...ctx, ambient, modelRouter, seedMenus, timeline })
 
   function finish(task: TurnV2, status: 'completed' | 'failed' | 'cancelled' | 'interrupted_unknown',
     drained: boolean, reply?: NonNullable<Parameters<typeof completeTask>[5]>, failureReason?: string) {

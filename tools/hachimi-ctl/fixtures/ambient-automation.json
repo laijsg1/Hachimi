@@ -1,5 +1,6 @@
 {
   "steps": [],
+  "fiveHourRemainingFraction": 0.9,
   "stopReason": "cancelled",
   "variants": [
     {

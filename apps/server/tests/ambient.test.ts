@@ -77,7 +77,7 @@ function scheduler(db: Db, now: () => number, lookup: PublicLookup, options?: {
   return { ...run, publish }
 }
 
-it('migrates a real v12 shape with deliveries and turn routing intact and reopens v15 twice', () => databaseFile((path) => {
+it('migrates a real v12 shape with deliveries and turn routing intact and reopens v16 twice', () => databaseFile((path) => {
   let primary: string
   {
     using db = openDatabase(path)
@@ -250,12 +250,17 @@ it('discards a real scheduler response after its grant is revoked in flight', as
   expect(db.prepare('SELECT * FROM delivery_outbox').all()).toEqual([])
 })
 
-it.each([13, 14])('preserves version %i legacy plans, snapshots, notice references and delivery through v15', (version) => databaseFile((path) => {
+it.each([13, 14, 15])('preserves version %i legacy plans, snapshots, notice references and delivery through v16', (version) => databaseFile((path) => {
   let grantId: string
   {
     using db = openDatabase(path, version)
-    const access = grant(db)
-    grantId = access.id
+    grantId = 'legacy-source'
+    db.prepare(`
+      INSERT INTO ambient_source_grants (id, connector_kind, account_id, connected_account_id, label, granted_read_tools, tool_versions_json,
+        allowed_scope_json, scope_hint, grant_generation, scope_started_at_ms, interval_ms, enabled, last_status, created_at_ms, updated_at_ms)
+      VALUES (?, 'composio', ?, ?, ?, ?, ?, ?, ?, 2, ?, 900000, 1, 'ready', ?, ?)
+    `).run(grantId, source.accountId, source.connectedAccountId, source.label, JSON.stringify(Object.keys(source.tools)),
+      JSON.stringify(source.tools), JSON.stringify(source.scope), source.scopeHint, start, start, start)
     const session = initializePrimary(db, start)
     db.prepare("INSERT INTO messages (id, session_id, seq, role, text, created_at_ms) VALUES ('old-notice', ?, 1, 'assistant', 'old insight', ?)")
       .run(session, start)
@@ -269,10 +274,22 @@ it.each([13, 14])('preserves version %i legacy plans, snapshots, notice referenc
     `)
     const github = resolvePublicQuery({ entityKind: 'github_repo', entityId: 'nodejs/node', queryTemplate: 'github_latest_release' })!
     for (const [id, plan, approval] of [['approved-watch', query, 'approved'], ['pending-watch', github, 'pending_approval']] as const) {
-      write.run(id, grantId, id, access.grantGeneration, plan.entityKind, plan.entityId, plan.queryTemplate, plan.resolvedPublicQuery, approval,
+      write.run(id, grantId, id, 2, plan.entityKind, plan.entityId, plan.queryTemplate, plan.resolvedPublicQuery, approval,
         watchInterval, start + watchInterval, start, JSON.stringify(initial), start + 30 * 86_400_000, start, start)
     }
-    db.prepare("INSERT INTO ambient_notices VALUES ('old-notice', 'approved-watch', ?, 'old-fingerprint')").run(access.grantGeneration)
+    write.run('dismissed-watch', grantId, 'dismissed', 2, github.entityKind, github.entityId, github.queryTemplate, github.resolvedPublicQuery,
+      'approved', watchInterval, start, start, JSON.stringify(initial), start + 30 * 86_400_000, start, start)
+    db.prepare("UPDATE watch_items SET status = 'dismissed', claim_token = 'transient', claim_until_ms = ? WHERE id = 'dismissed-watch'").run(start + 1000)
+    if (version === 15) {
+      write.run('search-watch', grantId, 'runtime-search', 2, github.entityKind, github.entityId, github.queryTemplate, github.resolvedPublicQuery,
+        'approved', watchInterval, start + watchInterval, start, JSON.stringify(initial), start + 30 * 86_400_000, start, start)
+      const search = planPublicSearch('topic', 'Embedded thermal management')!
+      db.prepare(`
+        UPDATE watch_items SET entity_kind = 'topic', entity_id = ?, public_search_query = ?, resolved_public_query = ?,
+          query_template = 'public_search', claim_token = 'transient', claim_until_ms = ? WHERE id = 'search-watch'
+      `).run(search.entityId, search.publicSearchQuery!, search.resolvedPublicQuery, start + 10_000)
+    }
+    db.prepare("INSERT INTO ambient_notices VALUES ('old-notice', 'approved-watch', ?, 'old-fingerprint')").run(2)
     insertOutbox(db, { kind: 'ambient', sessionId: session, dedupeKey: 'old-notice', now: start, payload: { messageId: 'old-notice' } })
   }
   if (version === 13) {
@@ -284,7 +301,13 @@ it.each([13, 14])('preserves version %i legacy plans, snapshots, notice referenc
     expect(ambientWatches(db, start)).toMatchObject([
       { ...query, id: 'approved-watch', approvalStatus: 'approved' },
       { id: 'pending-watch', queryTemplate: 'github_latest_release', approvalStatus: 'pending_approval' },
+      ...(version === 15 ? [{ id: 'search-watch', publicSearchQuery: 'Embedded thermal management' }] : []),
     ])
+    expect(db.prepare('SELECT watch_id FROM watch_sources ORDER BY watch_id').all()).toEqual([
+      { watch_id: 'approved-watch' }, { watch_id: 'pending-watch' }, ...(version === 15 ? [{ watch_id: 'search-watch' }] : []),
+    ])
+    expect(db.prepare('SELECT claim_token, last_evidence_at_ms FROM watch_items WHERE id = ?').get('dismissed-watch'))
+      .toEqual({ claim_token: null, last_evidence_at_ms: start })
     const claim = claimAmbientWatch(db, start + watchInterval, 1)!
     expect(claim).toMatchObject({ userContextAnchor: 'private legacy anchor', priorSnapshot: initial, priorFingerprint: 'old-fingerprint' })
     expect(ambientNoticeGrant(db, 'old-notice', start)?.id).toBe(grantId)
@@ -294,9 +317,9 @@ it.each([13, 14])('preserves version %i legacy plans, snapshots, notice referenc
   })
 }))
 
-it('opens v15 with separate public query and private anchor and rejects forged public plans', async () => {
+it('opens v16 with separate public query and private anchor and rejects forged public plans', async () => {
   using db = openDatabase(':memory:')
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 15 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 16 })
   const access = grant(db)
   const plan = planPublicSearch('topic', 'sensor calibration')!
   expect(commitAmbientPage(db, access, { cursor: page.cursor, objects: [{

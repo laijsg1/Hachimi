@@ -63,6 +63,9 @@ export async function auditAmbientScenario() {
     await request('apps/composio/accounts/' + gmail.id + '/connect', 'POST')
     await request('apps/oauth/complete', 'POST', { callbackUrl: provider.composioCallback().href })
     const invitation = (await state()).grants[0]!
+    expect((await fixture.bootstrap()).tailMessages.filter(({ kind }) => kind === 'system_notice')).toEqual([
+      expect.objectContaining({ text: expect.stringContaining('已连接「Gmail」') }),
+    ])
     expect(invitation).toMatchObject({ accountId: gmail.id, enabled: false, lastStatus: 'invited' })
     expect((await state()).grants).toHaveLength(1)
     expect(provider.requests.filter(({ path }) => path.endsWith('/GMAIL_FETCH_EMAILS'))).toEqual([])
@@ -99,17 +102,23 @@ export async function auditAmbientScenario() {
     expect(await notices()).toEqual([])
     const [read] = provider.requests.filter(({ path }) => path.endsWith('/GMAIL_FETCH_EMAILS'))
     expect(JSON.parse(read!.body)).toMatchObject({ version: 'latest', arguments: {
-      query: expect.stringMatching(/^\(in:inbox -category:promotions -category:social OR in:sent\) after:\d+ before:\d+$/u), max_results: 20,
+      query: expect.stringMatching(/^\(in:inbox OR in:sent\) -in:spam -in:trash after:\d+ before:\d+$/u),
+      max_results: 40, verbose: false, include_payload: false,
     } })
     await advance(checkInterval)
     await checked()
     expect(await notices()).toEqual([])
-    for (const version of [2, 3, 4, 5, 6, 7]) {
+    for (const version of [2, 3, 4, 5, 6]) {
       provider.ambient.version = version
       await advance(checkInterval)
       await checked()
       expect(await notices()).toHaveLength(3)
     }
+    const previousTopicBaseline = db.prepare("SELECT last_fingerprint FROM watch_items WHERE entity_kind = 'topic'").get()?.last_fingerprint
+    provider.ambient.version = 7
+    await advance(checkInterval)
+    await expect.poll(() => output, wait).toContain('ambient:public_query_failed')
+    expect(db.prepare("SELECT last_fingerprint FROM watch_items WHERE entity_kind = 'topic'").get()?.last_fingerprint).toBe(previousTopicBaseline)
     const messages = await notices()
     const message = messages.find(({ text }) => text.includes(approvedInsight))!
     expect(message.text).toBe('关注雷达 · ' + approvedInsight + ' [公开来源](' + topicLink + ')')
@@ -118,6 +127,7 @@ export async function auditAmbientScenario() {
     ]))
     await expect.poll(() => JSON.stringify(apns.requests), wait).toContain('关注雷达有新进展')
     for (const privateValue of [answerA, approvedInsight, privateAnchor]) expect(JSON.stringify(apns.requests)).not.toContain(privateValue)
+    await expect.poll(() => paths().length, wait).toBe(24)
     expect(paths().sort()).toEqual(Array.from({ length: 8 }, () => samples.paths).flat().sort())
 
     provider.ambient.redirect = true

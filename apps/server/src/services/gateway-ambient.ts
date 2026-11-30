@@ -1,6 +1,9 @@
-import type { AgyUsageResponse } from '@hachimi/protocol'
-import { ambientNoticeGrant } from '../db/ambient-watch.ts'
+import type { AgyUsageResponse, MessageV2 } from '@hachimi/protocol'
+import { ambientClusters, ambientNoticeGrant, ambientObjectSeen } from '../db/ambient-watch.ts'
+import { currentAmbientGrant } from '../db/ambient.ts'
 import type { AmbientDatabase } from '../db/ambient.ts'
+import { namesPrivateRepository, rememberPrivateRepositories } from '../db/ambient-repositories.ts'
+import { transaction } from '../db/database.ts'
 import { activeMemoryItems } from '../db/memory-items.ts'
 import { getSession } from '../db/sessions.ts'
 import { createAmbientScheduler } from '../proactive/ambient-scheduler.ts'
@@ -11,6 +14,8 @@ import type { VaultStore } from '../security/vault-store.ts'
 import { compareAmbient } from './ambient-comparison.ts'
 import type { AmbientInference } from './ambient-inference.ts'
 import { ambientConnectorPort } from './ambient-composio.ts'
+import { publishPendingInvites, writeBackfillSummary } from './ambient-timeline.ts'
+import { projectAmbientText } from './ambient-public-data.ts'
 import { IngestWorker } from './ambient-ingest.ts'
 import { ambientOnboarding } from './ambient-onboarding.ts'
 import { PatrolWorker, publicLookup } from './ambient-patrol.ts'
@@ -52,25 +57,45 @@ export function gatewayAmbient(ctx: Context) {
     withRedactor(vault, use, { allowUnconfigured: true, credentials: ctx.credentials })
   const connector = ambientConnectorPort(vault, composio.ambientAccounts, () => audit('read_denied'), ctx.credentials)
   const changed = () => events.persistent({ type: 'ambient.updated' })
-  const onboarding = ambientOnboarding(db, composio.ambientAccounts, connector.match, now, hoursLabel(activeHours), changed)
+  function publish(message: MessageV2) {
+    events.persistent({ type: 'message.created', message })
+    const session = getSession(db, sessionId)
+    if (session) events.persistent({ type: 'session.updated', session })
+  }
+  const onboarding = ambientOnboarding(db, composio.ambientAccounts, connector.match, now, hoursLabel(activeHours), changed, () => {
+    const messages = publishPendingInvites(db, sessionId, now())
+    messages.forEach(publish)
+    return messages.length > 0
+  })
   const scheduler = createAmbientScheduler({
     db, sessionId, now, activeHours, pollEveryMs: ctx.options?.pollEveryMs, signal: ctx.signal, quota: ctx.quota, live: (grant) => Boolean(connector.match(grant)),
-    ingest: ctx.channel && new IngestWorker(connector.read, { channel: ctx.channel, memory: () => activeMemoryItems(db), scrub }),
+    ingest: ctx.channel && new IngestWorker(connector.read, { channel: ctx.channel, memory: () => activeMemoryItems(db), scrub,
+      observeRepositories: (grant, privateRepos, publicRepos) => {
+        if (!privateRepos.length && !publicRepos.length) return
+        transaction(db, () => {
+          if (currentAmbientGrant(db, grant)) rememberPrivateRepositories(db, grant.id, privateRepos, publicRepos)
+        })
+      },
+      blocksRepository: (query) => namesPrivateRepository(db, query),
+      seen: (grant, id, version) => ambientObjectSeen(db, grant, id, version),
+      clusters: (grant, time) => ambientClusters(db, grant, time),
+    }),
+    summarize: (grant, state, time) => writeBackfillSummary(db, sessionId, grant, state, time),
     patrol: new PatrolWorker(publicLookup(outbound)), changed, audit,
     allowPublic: ({ resolvedPublicQuery, publicSearchQuery, entityId }) => scrub((redact) =>
-      [resolvedPublicQuery, publicSearchQuery ?? entityId].every((text) => redact(text) === text)),
+      !namesPrivateRepository(db, publicSearchQuery ?? entityId)
+      && [resolvedPublicQuery, publicSearchQuery ?? entityId].every((text) => redact(text) === text)),
     compare: (anchor, previous, snapshot, signal) => {
       const [before, after] = scrub((redact) => {
-        const clean = ({ version, text }: typeof snapshot) => ({ version: redact(version), text: redact(text) })
+        const clean = ({ version, text, fingerprint }: typeof snapshot) => ({ version: redact(version), text: redact(text), fingerprint })
         return [previous && clean(previous), clean(snapshot)] as const
       })
-      return compareAmbient(ctx.channel, anchor, before, after, signal, (text) => scrub((redact) => redact(text)))
+      return compareAmbient(ctx.channel, scrub((redact) => projectAmbientText(anchor, redact)), before, after, signal,
+        (text) => scrub((redact) => redact(text)))
     },
     publish(message) {
       if (!message) return
-      events.persistent({ type: 'message.created', message })
-      const session = getSession(db, sessionId)
-      if (session) events.persistent({ type: 'session.updated', session })
+      publish(message)
       ctx.wake()
     },
   })

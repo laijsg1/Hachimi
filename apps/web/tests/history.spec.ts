@@ -51,7 +51,7 @@ test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DO
   await expect(items.last()).toContainText('历史消息 100000')
   expect(calls.map(({ pathname, search }) => pathname + search)).toEqual(['/api/primary/bootstrap?limit=50&taskLimit=20&taskThreads=1'])
   await expect.poll(() => [...startup].sort()).toEqual([
-    'GET /api/agy/auth/status', 'GET /api/primary/bootstrap', 'GET /api/v2/capabilities', 'POST /api/ws-ticket',
+    'GET /api/agy/auth/status', 'GET /api/ambient', 'GET /api/primary/bootstrap', 'GET /api/v2/capabilities', 'POST /api/ws-ticket',
   ])
   const divider = items.filter({ hasText: '历史消息 99991' }).locator('time')
   await expect(divider).toHaveAttribute('datetime', new Date(99991 + 600_001).toISOString())
