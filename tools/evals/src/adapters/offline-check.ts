@@ -3,6 +3,7 @@ import type { EvalInput } from '../contracts/targets.ts'
 import { loadDataset } from '../core/dataset.ts'
 import { extractScore, triageScore } from '../core/scorers/ambient.ts'
 import { memoryScore } from '../core/scorers/memory.ts'
+import { heartbeatScore, toolBudgetScore } from '../core/scorers/proactive.ts'
 import { classifyScore, dispatchScore, objectiveScore } from '../core/scorers/routing.ts'
 import { degenerate } from './degenerate/strategies.ts'
 import { bandit } from './hachimi/bandit.ts'
@@ -16,6 +17,8 @@ export async function checkDegenerates(samples: EvalInput[]) {
   const classify = samples.filter((sample) => sample.suite === 'routing-classify')
   const extract = samples.filter((sample) => sample.suite === 'ambient-extract')
   const memory = samples.filter((sample) => sample.suite === 'memory-distill')
+  const tools = samples.filter((sample) => sample.suite === 'tool-budget')
+  const heartbeats = samples.filter((sample) => sample.suite === 'heartbeat-triage')
   const drop = triageScore(await Promise.all(triage.map(async (sample) => [sample, await degenerate('drop-all').triage(sample)] as const)))
   const storeTriage = triageScore(await Promise.all(triage.map(async (sample) => [sample, await degenerate('store-all').triage(sample)] as const)))
   const reply = dispatchScore(await Promise.all(dispatch.map(async (sample) => [sample, await degenerate('reply-all').dispatch(sample)] as const)))
@@ -24,6 +27,10 @@ export async function checkDegenerates(samples: EvalInput[]) {
   const merge = extractScore(await Promise.all(extract.map(async (sample) => [sample, await degenerate('merge-repository').extract(sample)] as const)))
   const dropMem = memoryScore(await Promise.all(memory.map(async (sample) => [sample, await degenerate('drop-all').memory(sample)] as const)))
   const storeMem = memoryScore(await Promise.all(memory.map(async (sample) => [sample, await degenerate('store-all').memory(sample)] as const)))
+  const dropTools = toolBudgetScore(await Promise.all(tools.map(async (sample) => [sample, await degenerate('drop-all').toolBudget(sample)] as const)))
+  const storeTools = toolBudgetScore(await Promise.all(tools.map(async (sample) => [sample, await degenerate('store-all').toolBudget(sample)] as const)))
+  const dropHb = heartbeatScore(await Promise.all(heartbeats.map(async (sample) => [sample, await degenerate('drop-all').heartbeat(sample)] as const)))
+  const storeHb = heartbeatScore(await Promise.all(heartbeats.map(async (sample) => [sample, await degenerate('store-all').heartbeat(sample)] as const)))
   assert.equal(drop.gates.recall, false)
   assert.equal(storeTriage.gates.overGranularity, false)
   assert.equal(reply.gates.macroF1, false)
@@ -33,10 +40,17 @@ export async function checkDegenerates(samples: EvalInput[]) {
   assert.equal(dropMem.gates.durableRecall, false)
   assert.equal(storeMem.gates.abstentionRate, false)
   assert.equal(storeMem.gates.overGranularity, false)
+  assert.equal(dropTools.gates.requiredRecall, false)
+  assert.equal(storeTools.gates.irrelevanceAbstention, false)
+  assert.equal(storeTools.gates.budgetCompliance, false)
+  assert.equal(dropHb.gates.alertRecall, false)
+  assert.equal(storeHb.gates.silenceRate, false)
   return { dropAll: drop.metrics.recall, storeAllTriageOverGranular: storeTriage.metrics.overGranularityRate,
     replyAll: reply.metrics.macroF1, easyOnly: easy.metrics.joint,
     broadQuery: broad.metrics.relevance, mergeRepository: merge.metrics.pairF1,
-    dropAllMemory: dropMem.metrics.durableRecall, storeAllMemoryOverGranular: storeMem.metrics.overGranularityRate }
+    dropAllMemory: dropMem.metrics.durableRecall, storeAllMemoryOverGranular: storeMem.metrics.overGranularityRate,
+    dropAllTools: dropTools.metrics.requiredRecall, storeAllToolsIrrel: storeTools.metrics.irrelevanceAbstention,
+    dropAllHeartbeat: dropHb.metrics.alertRecall, storeAllHeartbeatSilence: storeHb.metrics.silenceRate }
 }
 
 export async function offlineCheck() {

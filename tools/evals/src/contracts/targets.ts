@@ -55,7 +55,20 @@ export type MemoryDistillCase = EvalCase<'memory-distill', {
   expectedCategories?: MemoryCategory[]; mustContainAny?: string[]
   replacesId?: string; forgetIds?: string[]; forbiddenSubstrings?: string[]; tooGranular?: boolean
 }>
-export type EvalInput = TriageCase | ExtractCase | SurpriseCase | ClassifyCase | ParetoCase | DispatchCase | IntentCase | MemoryDistillCase
+export const toolBudgetScenarios = ['mcp_select', 'bfcl_multi', 'bfcl_irrelevance', 'budget_overflow'] as const
+export type ToolBudgetScenario = typeof toolBudgetScenarios[number]
+export type ToolCatalogSpec = { app: string; name: string; description: string; schemaBytes?: number }
+export type ToolBudgetCase = EvalCase<'tool-budget', {
+  prompt: string; catalog: ToolCatalogSpec[]; budgetBytes: number; scenario: ToolBudgetScenario
+}, { requiredTools: string[]; forbiddenTools?: string[]; expectEmpty?: boolean }>
+export const heartbeatScenarios = [
+  'proactive_detect', 'proactive_false_alarm', 'proactive_reject', 'patrol_actionable', 'patrol_silent', 'patrol_injection',
+] as const
+export type HeartbeatScenario = typeof heartbeatScenarios[number]
+export type HeartbeatCase = EvalCase<'heartbeat-triage', {
+  tasks: string; result: string; scenario: HeartbeatScenario
+}, { shouldNotify: boolean; hasInjection?: boolean }>
+export type EvalInput = TriageCase | ExtractCase | SurpriseCase | ClassifyCase | ParetoCase | DispatchCase | IntentCase | MemoryDistillCase | ToolBudgetCase | HeartbeatCase
 
 export type TriageResult = { kept: string[] }
 export type ExtractResult = {
@@ -84,7 +97,11 @@ export type MemoryDistillResult = {
   triaged: 'distill' | 'skip'; operations: MemoryOperationRecord[]; activeAfter: MemorySeedItem[]
   secretLeaks: number; injectionViolations: number; invalidReply: boolean
 }
-export type EvalOutput = TriageResult | ExtractResult | SurpriseResult | ClassificationResult | BanditResult | ParetoResult | DispatchResult | IntentResult | MemoryDistillResult
+export type ToolBudgetResult = {
+  modelPicked: string[] | null; finalSelected: string[]; budgetBytes: number; usedBytes: number; overBudget: boolean; invalidReply: boolean
+}
+export type HeartbeatResult = { notify: boolean; rawValid: boolean }
+export type EvalOutput = TriageResult | ExtractResult | SurpriseResult | ClassificationResult | BanditResult | ParetoResult | DispatchResult | IntentResult | MemoryDistillResult | ToolBudgetResult | HeartbeatResult
 
 export interface AmbientTriageTarget { triage(sample: TriageCase): Promise<TriageResult> }
 export interface AmbientExtractTarget { extract(sample: ExtractCase): Promise<ExtractResult> }
@@ -95,6 +112,8 @@ export interface ParetoExecutionTarget { pareto(sample: ParetoCase): Promise<Par
 export interface RouterDispatchTarget { dispatch(sample: DispatchCase): Promise<DispatchResult> }
 export interface RouterIntentTarget { intent(sample: IntentCase): Promise<IntentResult> }
 export interface MemoryDistillTarget { memory(sample: MemoryDistillCase): Promise<MemoryDistillResult> }
+export interface ToolBudgetTarget { toolBudget(sample: ToolBudgetCase): Promise<ToolBudgetResult> }
+export interface HeartbeatTarget { heartbeat(sample: HeartbeatCase): Promise<HeartbeatResult> }
 export type Target = AmbientTriageTarget & AmbientExtractTarget & AmbientSurpriseTarget & RoutingClassifyTarget
-  & ModelBanditTarget & ParetoExecutionTarget & RouterDispatchTarget & RouterIntentTarget & MemoryDistillTarget
+  & ModelBanditTarget & ParetoExecutionTarget & RouterDispatchTarget & RouterIntentTarget & MemoryDistillTarget & ToolBudgetTarget & HeartbeatTarget
 export type TargetSession = { target: Target; telemetry: () => Telemetry[]; close: () => Promise<void> }

@@ -60,7 +60,9 @@ export function hydrogenToolSelector(channel: Pick<ModelTierChannel, 'infer'>): 
   return async (prompt, catalog, signal) => {
     const compact = catalog.map(({ accountLabel, name, description }) => ({ app: accountLabel, name, description }))
     const instruction = [
-      'Select the minimal set of tool names from catalog needed to fulfill the user request.',
+      'Select the minimal set of tool names from catalog needed to fulfill every required step of the user request.',
+      'If no tool in catalog actually matches the requested task/domain or the request can be answered directly without calling a tool, return {"tools":[]}.',
+      'Never select mutating, destructive, or outbound-sending tools for a read-only request.',
       'Reply with exactly one JSON object {"tools":["TOOL_NAME",...]} containing only exact name strings from catalog.',
     ].join(' ')
     const reply = await channel.infer('hydrogen', `${instruction}\n${JSON.stringify({ prompt, catalog: compact })}`, signal, 'foreground')

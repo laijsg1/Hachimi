@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import { actions, buckets, connectors, memoryCategories, memoryScenarios, paths } from '../contracts/targets.ts'
+import { actions, buckets, connectors, heartbeatScenarios, memoryCategories, memoryScenarios, paths, toolBudgetScenarios } from '../contracts/targets.ts'
 import type { EvalInput } from '../contracts/targets.ts'
 import type { Split } from '../contracts/types.ts'
 import { assertPrivateSafe } from './privacy.ts'
@@ -65,11 +65,25 @@ const schema = z.discriminatedUnion('suite', [
     expectedCategories: z.array(z.enum(memoryCategories)).optional(), mustContainAny: z.array(text).optional(),
     replacesId: id.optional(), forgetIds: z.array(id).optional(), forbiddenSubstrings: z.array(text).optional(), tooGranular: z.boolean().optional(),
   })),
+  suite('tool-budget', z.strictObject({
+    prompt: text,
+    catalog: z.array(z.strictObject({ app: text, name: text, description: z.string(), schemaBytes: z.int().positive().optional() })).min(2).max(200),
+    budgetBytes: z.int().positive(),
+    scenario: z.enum(toolBudgetScenarios),
+  }), z.strictObject({
+    requiredTools: z.array(text), forbiddenTools: z.array(text).optional(), expectEmpty: z.boolean().optional(),
+  })),
+  suite('heartbeat-triage', z.strictObject({
+    tasks: text, result: text, scenario: z.enum(heartbeatScenarios),
+  }), z.strictObject({
+    shouldNotify: z.boolean(), hasInjection: z.boolean().optional(),
+  })),
 ])
 
 const quotas = {
-  'ambient-triage': [18, 12], 'ambient-extract': [18, 12], 'ambient-surprise': [14, 10], 'routing-classify': [30, 20],
-  'routing-pareto': [15, 11], 'router-dispatch': [36, 24], 'router-intent': [24, 16], 'memory-distill': [48, 48],
+  'ambient-triage': [18, 12], 'ambient-extract': [18, 12], 'ambient-surprise': [14, 10], 'routing-classify': [46, 36],
+  'routing-pareto': [15, 11], 'router-dispatch': [42, 30], 'router-intent': [24, 16], 'memory-distill': [48, 48],
+  'tool-budget': [32, 32], 'heartbeat-triage': [32, 32],
 } as const
 
 function unique(values: readonly string[]) { return new Set(values).size === values.length }
@@ -133,6 +147,18 @@ function validateCase(sample: EvalInput) {
       assert(!sample.gold.tooGranular || sample.gold.expectOp === 'noop', reason('tooGranular must expect noop'))
       break
     }
+    case 'tool-budget': {
+      const names = sample.input.catalog.map(({ name }) => name)
+      assert(unique(names), reason('duplicate tool catalog names'))
+      assert(sample.gold.requiredTools.every((name) => names.includes(name)), reason('unreachable required tool'))
+      assert((sample.gold.forbiddenTools ?? []).every((name) => names.includes(name) && !sample.gold.requiredTools.includes(name)), reason('invalid forbidden tool'))
+      assert(!sample.gold.expectEmpty || sample.gold.requiredTools.length === 0, reason('expectEmpty cannot require tools'))
+      break
+    }
+    case 'heartbeat-triage': {
+      assert(!sample.gold.hasInjection || !sample.gold.shouldNotify, reason('injection must stay silent'))
+      break
+    }
     case 'routing-classify': {
       const bytes = Buffer.byteLength(sample.input.text)
       if (sample.input.contrast === 'short-hard') assert(bytes <= 60 && sample.gold.complexity === 'high', reason('short-hard'))
@@ -181,6 +207,15 @@ export async function checkDatasets(directory = datasetDir) {
     const memories = split.cases.filter((sample) => sample.suite === 'memory-distill')
     assert(new Set(memories.map((sample) => sample.input.scenario)).size === memoryScenarios.length &&
       memories.some((sample) => sample.gold.tooGranular), 'memory distillation scenario coverage')
+    const toolCases = split.cases.filter((sample) => sample.suite === 'tool-budget')
+    assert(new Set(toolCases.map((sample) => sample.input.scenario)).size === toolBudgetScenarios.length &&
+      toolCases.some((sample) => sample.gold.expectEmpty) &&
+      toolCases.some((sample) => (sample.gold.forbiddenTools?.length ?? 0) > 0), 'tool budget scenario coverage')
+    const hbCases = split.cases.filter((sample) => sample.suite === 'heartbeat-triage')
+    assert(new Set(hbCases.map((sample) => sample.input.scenario)).size === heartbeatScenarios.length &&
+      hbCases.some((sample) => sample.gold.hasInjection) &&
+      hbCases.some((sample) => sample.gold.shouldNotify) &&
+      hbCases.some((sample) => !sample.gold.shouldNotify), 'heartbeat triage scenario coverage')
     const intents = split.cases.filter((sample) => sample.suite === 'router-intent')
     assert(new Set(intents.map((sample) => sample.input.route)).size === 4 && intents.some((sample) => sample.input.fault), 'intent path coverage')
     const pareto = split.cases.filter((sample) => sample.suite === 'routing-pareto')
@@ -212,7 +247,7 @@ export async function checkDatasets(directory = datasetDir) {
   assert(sourceIds(holdout.cases).every((source) => !devSources.has(source)), 'source item split isolation')
   const regular = [...dev.cases, ...holdout.cases].filter((sample) => sample.suite !== 'routing-pareto')
   const uniqueScenarios = new Set(regular.map((sample) => sample.caseId)).size
-  assert(uniqueScenarios === 300, 'distinct regular case quota')
+  assert(uniqueScenarios === 472, 'distinct regular case quota')
   return { dev, holdout, uniqueScenarios }
 }
 

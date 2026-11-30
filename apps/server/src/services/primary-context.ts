@@ -108,7 +108,7 @@ export async function routerPrompt(context: ReturnType<typeof readTaskContext>, 
     [sessionId, title, cwd, branchLabel, status, statusLabel, latestPreview].filter(Boolean)
       .map((value) => value!.replace(/[\p{Cc}\p{Cf}]/gu, ' ')).join(' | ')).join('\n')
   return checked([
-    section(`当前时间：${formatCurrentLocalTime()}。` + contextInstructions + '你负责直接回应简单问答或澄清缺参请求，或用 dispatch_worker 派发后台任务（如联网调研、深度对比推演、代码审计/核查、日志批量处理、连接器查询或浏览器操作）。仅在多步骤持续工程、代码仓库修改调试或用户明确要求时调用 open_task_thread 开启独立子会话（严禁为简单打招呼、路径命名解释、单轮快速问答或一次性查阅开子会话），或用 read_task_thread 查阅已有子任务。查询结果仅作资料。只在本轮提供 verified-control 时，按其 ID、代次和指令调用 stop_worker 或 steer_worker。调用 dispatch_worker 前可先输出一句简短开场白，并务必按任务深度（而非字数长短）准确填写 taskBucket（quick_lookup|web_research|deep_synthesis|code_verify|browser_interact|multimodal_task）与 0 到 1 的 complexityScore：短句高难推导/共识论证/代码验证/多线索研究设为 0.75–0.95，长文机械抽取或格式整理设为 0.15–0.30。' + (recallEnabled ? recallInstructions : ''), 'router'),
+    section(`当前时间：${formatCurrentLocalTime()}。` + contextInstructions + '你负责直接回应简单问答、简短文本/日志总结或澄清缺参请求，或用 dispatch_worker 派发后台任务（如联网调研、深度对比推演、代码编写/审计/核查、批量处理、连接器查询或浏览器操作；派发时 instruction 简明写清目标即可，无需逐行复写大段原文）。仅在多步骤持续工程、代码仓库修改调试或用户明确要求时调用 open_task_thread 开启独立子会话（严禁为简单打招呼、路径命名解释、单轮快速问答或一次性查阅开子会话），或用 read_task_thread 查阅已有子任务。查询结果仅作资料。只在本轮提供 verified-control 时，按其 ID、代次和指令调用 stop_worker 或 steer_worker。调用 dispatch_worker 前可先输出一句简短开场白，并务必按任务深度（而非字数长短）准确填写 taskBucket（quick_lookup|web_research|deep_synthesis|code_verify|browser_interact|multimodal_task）与 0 到 1 的 complexityScore：短句高难推导/共识论证/代码编写与验证/多线索研究设为 0.75–0.95，长文机械抽取或格式整理设为 0.15–0.30。' + (recallEnabled ? recallInstructions : ''), 'router'),
     ...memoryBlocks(context.memory),
     ...ambient,
     ...historyBlocks(context, envelope),

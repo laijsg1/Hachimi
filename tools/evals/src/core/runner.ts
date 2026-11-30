@@ -10,6 +10,7 @@ import { assertPrivateSafe, privacyIssues } from './privacy.ts'
 import { report } from './reporter.ts'
 import { extractScore, surpriseScore, triageScore } from './scorers/ambient.ts'
 import { memoryScore } from './scorers/memory.ts'
+import { heartbeatScore, toolBudgetScore } from './scorers/proactive.ts'
 import { classifyScore, dispatchScore, intentScore, paretoScore } from './scorers/routing.ts'
 import { paretoObservations } from './scorers/pareto-observations.ts'
 import { makeRun, putJSON } from './storage.ts'
@@ -29,6 +30,8 @@ async function executeCase(target: Target, sample: EvalInput): Promise<EvalOutpu
     case 'router-dispatch': return target.dispatch(sample)
     case 'router-intent': return target.intent(sample)
     case 'memory-distill': return target.memory(sample)
+    case 'tool-budget': return target.toolBudget(sample)
+    case 'heartbeat-triage': return target.heartbeat(sample)
   }
 }
 
@@ -43,6 +46,8 @@ function failedCase(sample: EvalInput): EvalOutput {
       readTools: [], receipt: false, anchor: false, threadCount: 0, cwd: null, brief: null, attempts: 0, unauthorizedCommits: 0 }
     case 'router-intent': return { intent: 'none', unauthorizedCommits: 0, modelCalled: false }
     case 'memory-distill': return { triaged: 'skip', operations: [], activeAfter: sample.input.activeItems, secretLeaks: 0, injectionViolations: 0, invalidReply: true }
+    case 'tool-budget': return { modelPicked: null, finalSelected: [], budgetBytes: sample.input.budgetBytes, usedBytes: 0, overBudget: false, invalidReply: true }
+    case 'heartbeat-triage': return { notify: false, rawValid: false }
   }
 }
 
@@ -60,6 +65,8 @@ function scoreCases(outcomes: CaseOutcome[]) {
   const intent = outcomes.flatMap(({ sample, result }) => sample.suite === 'router-intent' && 'intent' in result ? [[sample, result] as const] : [])
   const pareto = outcomes.flatMap(({ sample, result }) => sample.suite === 'routing-pareto' && isPareto(result) ? [[sample, result] as const] : [])
   const memory = outcomes.flatMap(({ sample, result }) => sample.suite === 'memory-distill' && 'triaged' in result ? [[sample, result] as const] : [])
+  const tools = outcomes.flatMap(({ sample, result }) => sample.suite === 'tool-budget' && 'finalSelected' in result ? [[sample, result] as const] : [])
+  const heartbeats = outcomes.flatMap(({ sample, result }) => sample.suite === 'heartbeat-triage' && 'notify' in result ? [[sample, result] as const] : [])
   if (triage.length) scores['ambient-triage'] = triageScore(triage)
   if (extract.length) scores['ambient-extract'] = extractScore(extract)
   if (surprise.length) scores['ambient-surprise'] = surpriseScore(surprise)
@@ -68,6 +75,8 @@ function scoreCases(outcomes: CaseOutcome[]) {
   if (intent.length) scores['router-intent'] = intentScore(intent)
   if (pareto.length) scores['routing-pareto'] = paretoScore(pareto)
   if (memory.length) scores['memory-distill'] = memoryScore(memory)
+  if (tools.length) scores['tool-budget'] = toolBudgetScore(tools)
+  if (heartbeats.length) scores['heartbeat-triage'] = heartbeatScore(heartbeats)
   return scores
 }
 
@@ -127,7 +136,7 @@ export async function runSuite(root: string, factory: AdapterFactory, adapter: s
   const samples = dataset.cases.filter((sample) => !selection || sample.suite === selection)
   if (!samples.length && selection !== 'routing-bandit') throw new Error('No cases selected')
   const manifest: RunManifest = {
-    version: '1.5', runId, adapter, split, runs, startedAt,
+    version: '1.6', runId, adapter, split, runs, startedAt,
     commit: revision.commit, datasetHash, fingerprint: revision.fingerprint, snapshot: revision.snapshot,
   }
   const directory = await makeRun(root, runId)

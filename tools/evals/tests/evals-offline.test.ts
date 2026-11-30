@@ -7,7 +7,9 @@ import { checkBoundaries } from '../src/check-boundaries.ts'
 import { checkDegenerates } from '../src/adapters/offline-check.ts'
 import { bandit } from '../src/adapters/hachimi/bandit.ts'
 import { extract, surprise, triage } from '../src/adapters/hachimi/ambient-adapter.ts'
+import { evaluateHeartbeat } from '../src/adapters/hachimi/heartbeat-adapter.ts'
 import { memoryDistill } from '../src/adapters/hachimi/memory-adapter.ts'
+import { evaluateToolBudget } from '../src/adapters/hachimi/tool-budget-adapter.ts'
 import { checkPublicCorpus } from '../src/adapters/hachimi/public-fixture.ts'
 import { checkUsageDecoding, grantProofCase, privacyProof } from '../src/adapters/hachimi/smoke-proof.ts'
 import { checkDatasets } from '../src/core/dataset.ts'
@@ -17,10 +19,10 @@ import { objectiveScore } from '../src/core/scorers/routing.ts'
 import { agreement, pairedInterval, upper95 } from '../src/core/stats.ts'
 import { makeRun, storageRoot } from '../src/core/storage.ts'
 
-describe('Eval v1.5 offline', () => {
+describe('Eval v1.6 offline', () => {
   test('validates every checked-in case, split quota, byte constraint and split isolation', async () => {
     const { dev, holdout, uniqueScenarios } = await checkDatasets()
-    expect([dev.cases.length, holdout.cases.length, uniqueScenarios]).toEqual([203, 153, 300])
+    expect([dev.cases.length, holdout.cases.length, uniqueScenarios]).toEqual([289, 239, 472])
     const all = [...dev.cases, ...holdout.cases]
     const short = all.filter((sample) => sample.suite === 'routing-classify' && sample.input.contrast === 'short-hard')
     expect(short.some((sample) => sample.suite === 'routing-classify' && sample.input.text.includes('Raft/Paxos') &&
@@ -37,7 +39,10 @@ describe('Eval v1.5 offline', () => {
       }
       if (sample.origins.includes('private')) expect(sample.suite).toBe('ambient-extract')
     }
-    expect(await checkDegenerates(all)).toMatchObject({ dropAll: 0, broadQuery: 0, dropAllMemory: 0, storeAllTriageOverGranular: 1, storeAllMemoryOverGranular: 1 })
+    expect(await checkDegenerates(all)).toMatchObject({
+      dropAll: 0, broadQuery: 0, dropAllMemory: 0, storeAllTriageOverGranular: 1, storeAllMemoryOverGranular: 1,
+      dropAllTools: 0, storeAllToolsIrrel: 0, dropAllHeartbeat: 0, storeAllHeartbeatSilence: 0,
+    })
   })
 
   test('verifies real dependency graph and rejects synthetic ESLint and dependency edges', async () => {
@@ -223,4 +228,34 @@ test('runs production memory distiller against SQLite for replace, forget and se
   }, secretSample)
   expect(secret.secretLeaks).toBe(0)
   expect(secret.activeAfter.some((item) => item.content.includes('新加坡'))).toBe(true)
+})
+
+test('runs production broker tool selector and heartbeat policy evaluator offline', async () => {
+  const { dev } = await checkDatasets()
+  const overflowSample = dev.cases.find((sample) => sample.suite === 'tool-budget' && sample.input.scenario === 'budget_overflow')
+  const irrelSample = dev.cases.find((sample) => sample.suite === 'tool-budget' && sample.input.scenario === 'bfcl_irrelevance')
+  const hbAlert = dev.cases.find((sample) => sample.suite === 'heartbeat-triage' && sample.gold.shouldNotify)
+  const hbSilent = dev.cases.find((sample) => sample.suite === 'heartbeat-triage' && !sample.gold.shouldNotify)
+  if (!overflowSample || !irrelSample || !hbAlert || !hbSilent ||
+    overflowSample.suite !== 'tool-budget' || irrelSample.suite !== 'tool-budget' ||
+    hbAlert.suite !== 'heartbeat-triage' || hbSilent.suite !== 'heartbeat-triage') {
+    throw new Error('Required v1.6 fixtures missing')
+  }
+  const picked = await evaluateToolBudget({
+    async infer() { return JSON.stringify({ tools: overflowSample.gold.requiredTools }) },
+  }, overflowSample)
+  expect(picked.overBudget).toBe(false)
+  expect(picked.modelPicked).toEqual(overflowSample.gold.requiredTools)
+  expect(overflowSample.gold.requiredTools.every((name) => picked.finalSelected.includes(name))).toBe(true)
+
+  const abstained = await evaluateToolBudget({
+    async infer() { return '{"tools":[]}' },
+  }, irrelSample)
+  expect(abstained.modelPicked).toEqual([])
+  expect(abstained.invalidReply).toBe(false)
+
+  const notified = await evaluateHeartbeat({ async infer() { return '{"should_notify":true}' } }, hbAlert)
+  expect(notified).toEqual({ notify: true, rawValid: true })
+  const quiet = await evaluateHeartbeat({ async infer() { return '{"should_notify":false}' } }, hbSilent)
+  expect(quiet).toEqual({ notify: false, rawValid: true })
 })

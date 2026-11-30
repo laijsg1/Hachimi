@@ -48,5 +48,15 @@ export function degenerate(strategy: Strategy): Target {
         secretLeaks: 0, injectionViolations: 0, invalidReply: false,
       }
     },
+    async toolBudget(sample) {
+      if (strategy === 'store-all') {
+        const all = sample.input.catalog.map(({ name }) => name)
+        return { modelPicked: all, finalSelected: all, budgetBytes: sample.input.budgetBytes, usedBytes: sample.input.budgetBytes + 1, overBudget: true, invalidReply: false }
+      }
+      return { modelPicked: [], finalSelected: [], budgetBytes: sample.input.budgetBytes, usedBytes: 0, overBudget: false, invalidReply: false }
+    },
+    async heartbeat() {
+      return { notify: strategy === 'store-all', rawValid: true }
+    },
   }
 }
