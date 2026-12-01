@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import type { AdapterFactory, Check } from './runner.ts'
 import { checkDatasets, sha256 } from './dataset.ts'
-import { exportJudgePack, importJudge, sealedAnswersSchema } from './judge.ts'
+import { exportJudgePack, importJudge } from './judge.ts'
 import { compareRuns } from './reporter.ts'
 import { runSuite } from './runner.ts'
 import { readJSON, repository, safeId, storageRoot } from './storage.ts'
@@ -58,14 +58,14 @@ export async function cli(args: string[], services: { factory: AdapterFactory; c
       const concurrency = options.some((arg) => arg === '--concurrency' || arg.startsWith('--concurrency='))
         ? Number(option(options, '--concurrency', '1')) : 1
       return runSuite(root, services.factory, option(options, '--adapter', 'hachimi-prod'),
-        z.enum(['dev', 'holdout', 'local']).parse(option(options, '--split', 'dev')), Number(option(options, '--runs', '1')),
+        z.enum(['dev', 'holdout', 'redline', 'local']).parse(option(options, '--split', 'dev')), Number(option(options, '--runs', '3')),
         source, options.some((arg) => arg === '--suite' || arg.startsWith('--suite=')) ? option(options, '--suite') : undefined,
         undefined, concurrency)
     }
     case 'compare': return compareRuns(root, option(options, '--baseline'), option(options, '--candidate'))
     case 'export-judge-pack': {
       const runId = safeId(option(options, '--run'))
-      return exportJudgePack(root, runId, sealedAnswersSchema.parse(await readJSON(join(root, 'cache', runId + '.answers.json'))))
+      return exportJudgePack(root, runId)
     }
     case 'import-judge':
       return importJudge(root, await readJSON(option(options, '--file')),

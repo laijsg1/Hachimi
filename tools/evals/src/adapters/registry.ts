@@ -1,4 +1,4 @@
-import type { Target, TargetSession } from '../contracts/targets.ts'
+import type { DispatchCase, Target, TargetSession } from '../contracts/targets.ts'
 import { degenerate, strategyNames } from './degenerate/strategies.ts'
 import { createAgyRuntime } from './hachimi/agy-runtime.ts'
 import { extract, surprise, triage } from './hachimi/ambient-adapter.ts'
@@ -9,7 +9,7 @@ import { bandit, classify } from './hachimi/routing-adapter.ts'
 import { dispatch, intent } from './hachimi/router-adapter.ts'
 import { pareto } from './hachimi/pareto-adapter.ts'
 
-export async function createTarget(name: string, offlineOnly = false): Promise<TargetSession> {
+export async function createTarget(name: string, offlineOnly = false, dispatchCases?: ReadonlyMap<string, DispatchCase>): Promise<TargetSession> {
   const strategy = strategyNames.find((value) => name === 'degenerate/' + value)
   if (strategy) return { target: degenerate(strategy), telemetry: () => [], close: async () => {} }
   if (name !== 'hachimi-prod') throw new Error('Unknown evaluation adapter')
@@ -19,7 +19,7 @@ export async function createTarget(name: string, offlineOnly = false): Promise<T
     triage: async (sample) => triage((await activeRuntime()).router.channel, sample),
     extract: async (sample) => extract((await activeRuntime()).router.channel, sample),
     surprise: async (sample) => surprise((await activeRuntime()).router.channel, sample),
-    classify: async (sample) => classify(await activeRuntime(), sample),
+    classify: async (sample, repeat) => classify(await activeRuntime(), sample, repeat, dispatchCases?.get(sample.caseId)),
     bandit,
     pareto: async (sample) => pareto(await activeRuntime(), sample),
     dispatch: async (sample) => dispatch(await activeRuntime(), sample),

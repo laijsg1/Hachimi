@@ -35,13 +35,31 @@ export function supportsTask(arm: Pick<CandidateArm, 'multimodal' | 'desktop'>, 
 
 const highComplexityBuckets = new Set<TaskBucket>(['web_research', 'deep_synthesis', 'multimodal_task', 'code_verify'])
 
+export function complexityTier(score: number): 'low' | 'medium' | 'high' {
+  if (score < 0.35) return 'low'
+  if (score >= 0.6) return 'high'
+  return 'medium'
+}
+
+export function isOrchestratorModel(modelId: string) {
+  return /orchestrator/u.test(modelId.toLowerCase())
+}
+
+export function isStrongModelFamily(modelId: string) {
+  return /(?:neon|carbon|\bpro\b)/u.test(modelId.toLowerCase()) && !isOrchestratorModel(modelId)
+}
+
+export function isFastModelFamily(modelId: string) {
+  return /(?:hydrogen|flash|lite)/u.test(modelId.toLowerCase()) && !isOrchestratorModel(modelId)
+}
+
 function coldStartPrior(arm: CandidateArm, context: RoutingContext, complexity: number, sampleCount: number) {
   const weight = 1 / (1 + sampleCount * 0.5)
   const thought = arm.thoughtLevel.trim().toLowerCase()
   const model = arm.modelId.toLowerCase()
-  const orchestrator = /orchestrator/u.test(model)
-  const strongFamily = /(?:neon|carbon|\bpro\b)/u.test(model) && !orchestrator
-  const fastFamily = /(?:hydrogen|flash|lite)/u.test(model) && !orchestrator
+  const orchestrator = isOrchestratorModel(model)
+  const strongFamily = isStrongModelFamily(model)
+  const fastFamily = isFastModelFamily(model)
   const highComplexity = complexity >= 0.6 || highComplexityBuckets.has(context.taskBucket)
   let delta = 0
   if (highComplexity) {

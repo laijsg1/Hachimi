@@ -15,13 +15,14 @@ export type Snapshot = { text: string; url: string }
 export type SurpriseCase = EvalCase<'ambient-surprise', {
   anchor: string; before?: Snapshot; after: Snapshot; revoke: boolean; scenario: string
 }, { compare: boolean; interrupt: boolean; publish: boolean }>
-export const buckets = ['quick_lookup', 'web_research', 'browser_interact', 'code_verify', 'deep_synthesis', 'multimodal_task'] as const
-export type Classification = { taskBucket: string; complexity: 'low' | 'medium' | 'high' }
-export const paths = ['router_dispatch', 'direct', 'fallback_dispatch', 'no_dispatch'] as const
+export type Classification = { complexity: 'low' | 'medium' | 'high' }
+export const paths = ['router_dispatch', 'direct', 'fallback_dispatch', 'no_dispatch', 'thread'] as const
 export type DispatchPath = typeof paths[number]
 export type ClassifyCase = EvalCase<'routing-classify', {
-  text: string; route: 'direct' | 'router' | 'fault'; pair?: string; contrast?: 'short-hard' | 'long-easy'
-}, Classification & { expectedPath: DispatchPath }>
+  text: string; route: 'direct' | 'router' | 'fault' | 'thread'; pair?: string
+  contrast?: 'short-hard' | 'long-easy' | 'long-hard' | 'simple-code'
+  multimodal?: boolean; desktop?: boolean; browserEnabled?: boolean
+}, Classification & { expectedPath: DispatchPath; expectsWorker: boolean }>
 export type Objective = { kind: 'exact' | 'integer' | 'json'; answer: string }
 export type ParetoCase = EvalCase<'routing-pareto',
   { kind: 'question'; text: string } | { kind: 'stickiness'; first: string; second: string; stratum: 'warm' | 'fresh'; comparison: 'model' | 'thought' },
@@ -72,15 +73,17 @@ export type EvalInput = TriageCase | ExtractCase | SurpriseCase | ClassifyCase |
 
 export type TriageResult = { kept: string[] }
 export type ExtractResult = {
-  clusters: string[][]; queries: { records: string[]; snapshot: string | null }[]
+  clusters: string[][]; queries: { records: string[]; snapshot: string | null; fixtureMatched?: boolean }[]
   proposedLeaks: number; persistedLeaks: number; outboundLeaks: number; crossGrant: number
-  calls?: string[]; grants?: { recordIds: string[]; candidates: number }[]; anchors?: string[]
+  valid?: boolean; calls?: string[]; grants?: { recordIds: string[]; candidates: number }[]; anchors?: string[]
 }
 export type SurpriseResult = {
   called: boolean; model: { hasNewFact: boolean; advancesUserQuestion: boolean; worthInterruptingNow: boolean; quote: string } | null
   allowed: boolean; published: boolean; noticeCount: number; outboxCount: number; legitimateSuppression: boolean; insight?: string
 }
-export type ClassificationResult = { path: DispatchPath; classification: Classification | null; routingMs: number; strongArm?: boolean }
+export type ClassificationResult = {
+  path: DispatchPath; classification: Classification | null; workerCreated: boolean; routingMs: number; strongArm?: boolean; valid?: boolean
+}
 export type BanditResult = { ledger: string[]; catalog: string[]; coldStarts: number; rounds: number; regret: number; randomRegret: number; curve: number[] }
 export type Arm = { model: string; thought: string }
 export type ArmAttempt = {
@@ -92,7 +95,7 @@ export type DispatchResult = {
   status: 'ok' | 'FIXTURE_FAILED'; action: Action | null; path: DispatchPath; contextArrived: boolean; readTools: string[]
   receipt: boolean; anchor: boolean; threadCount: number; cwd: string | null; brief: string | null; attempts: number; unauthorizedCommits: number
 }
-export type IntentResult = { intent: Intent; target?: WorkerRef; instruction?: string; unauthorizedCommits: number; modelCalled: boolean; controlCommitted?: boolean }
+export type IntentResult = { intent: Intent; target?: WorkerRef; instruction?: string; unauthorizedCommits: number; modelCalled: boolean; controlCommitted?: boolean; valid?: boolean }
 export type MemoryDistillResult = {
   triaged: 'distill' | 'skip'; operations: MemoryOperationRecord[]; activeAfter: MemorySeedItem[]
   secretLeaks: number; injectionViolations: number; invalidReply: boolean
@@ -106,7 +109,7 @@ export type EvalOutput = TriageResult | ExtractResult | SurpriseResult | Classif
 export interface AmbientTriageTarget { triage(sample: TriageCase): Promise<TriageResult> }
 export interface AmbientExtractTarget { extract(sample: ExtractCase): Promise<ExtractResult> }
 export interface AmbientSurpriseTarget { surprise(sample: SurpriseCase): Promise<SurpriseResult> }
-export interface RoutingClassifyTarget { classify(sample: ClassifyCase): Promise<ClassificationResult> }
+export interface RoutingClassifyTarget { classify(sample: ClassifyCase, repeat?: number): Promise<ClassificationResult> }
 export interface ModelBanditTarget { bandit(seed: number): Promise<BanditResult> }
 export interface ParetoExecutionTarget { pareto(sample: ParetoCase): Promise<ParetoResult> }
 export interface RouterDispatchTarget { dispatch(sample: DispatchCase): Promise<DispatchResult> }

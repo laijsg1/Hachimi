@@ -1,4 +1,4 @@
-export type Split = 'dev' | 'holdout' | 'local'
+export type Split = 'dev' | 'holdout' | 'redline' | 'local'
 export type SourceProvenance = {
   kind: 'original' | 'structure-adapted' | 'frozen-public'
   source: string
@@ -41,8 +41,7 @@ export type Telemetry = {
   promptUsage: Usage | null
   toolCalls: number
 }
-export type RunManifest = {
-  version: '1.4' | '1.5' | '1.6'
+type RunIdentity = {
   runId: string
   adapter: string
   split: Split
@@ -53,13 +52,45 @@ export type RunManifest = {
   datasetHash: string
   snapshot: string | null
 }
+export type RunManifest = RunIdentity & (
+  | { version: '1.4' | '1.5' | '1.6' }
+  | { version: '1.7'; suiteHashes: Record<string, string>; thresholdVersion: number; holdoutReuse?: number }
+)
+
+export type Verdict = 'pass' | 'fail' | 'insufficient_evidence'
+export type Interval = readonly [number, number]
+export type RedLine = {
+  validNegatives: number
+  invalidExecutions: number
+  failures: number
+  upper95: number | null
+  verdict: Verdict
+  reason?: 'execution_invalid'
+}
 export type Score = {
   metrics: Record<string, number | null>
   gates: Record<string, boolean | null>
-  redLines: Record<string, { failures: number; independentNegatives: number; upper95: number | null }>
+  intervals: Record<string, Interval | null>
+  verdicts: Record<string, Verdict>
+  redLines: Record<string, RedLine>
 }
+type PairedResult = {
+  mean: number | null
+  n: number
+  verdict: Verdict
+}
+export type MetricDiff = PairedResult & (
+  | { kind: 'ratio'; ci95: Interval | null; baselineN: number; candidateN: number }
+  | { kind: 'binary' | 'repeat'; lower95: number | null; regressions: number; improvements: number }
+)
 export type DiffReport = {
   baseline: string
   candidate: string
-  suites: Record<string, { metrics: Record<string, number | null>; failedGates: string[]; paired?: Record<string, { mean: number | null; ci95: readonly [number, number] | null; n: number }> }>
+  suites: Record<string, {
+    metrics: Record<string, number | null>
+    failedGates: string[]
+    paired?: Record<string, MetricDiff>
+    verdict: Verdict
+    reason?: 'suite_missing' | 'suite_hash_mismatch' | 'records_mismatch'
+  }>
 }

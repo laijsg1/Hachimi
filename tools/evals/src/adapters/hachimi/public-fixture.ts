@@ -12,27 +12,52 @@ const response = z.strictObject({
   body: z.string(), provenance: z.string().min(1),
 })
 
+function queryTerms(query: string) {
+  return query.normalize('NFKC').toLowerCase().trim().split(/\s+/u).map((word) => {
+    if (!/^[a-z]{4,}$/u.test(word)) return word
+    if (word.endsWith('ies')) return word.slice(0, -3) + 'y'
+    if (/(?:ches|shes|sses|xes|zes)$/u.test(word)) return word.slice(0, -2)
+    return !/(?:ss|us|is)$/u.test(word) && word.endsWith('s') ? word.slice(0, -1) : word
+  }).sort().join(' ')
+}
+
+function requestKey(value: string) {
+  const url = new URL(value)
+  const params = [...url.searchParams].map(([name, value]) => {
+    if (name === 'q' || name === 'query') return [name, queryTerms(value)]
+    if (name === 'search_query' && /^all:\S+(?:\s+AND\s+all:\S+)*$/iu.test(value)) {
+      return [name, 'all:' + queryTerms(value.split(/\s+AND\s+/iu).map((term) => term.slice(4)).join(' '))]
+    }
+    return [name, value]
+  })
+  const query = new URLSearchParams(params)
+  query.sort()
+  return url.origin + url.pathname + '?' + query.toString()
+}
+
 export async function publicCorpus() {
   const corpus = z.strictObject({ revision: z.string().min(1), responses: z.array(response).min(1) })
     .parse(await readJSON(join(datasetDir, 'fixtures', 'public-corpus.json')))
   assertPrivateSafe(JSON.stringify(corpus))
-  if (new Set(corpus.responses.map(({ url }) => url)).size !== corpus.responses.length) throw new Error('Duplicate public fixture request')
+  if (new Set(corpus.responses.map(({ url }) => requestKey(url))).size !== corpus.responses.length) throw new Error('Duplicate public fixture request')
   return corpus
 }
 
 export async function fixtureOutbound() {
   const requests: string[] = []
+  const hits: number[] = []
   const { responses } = await publicCorpus()
-  const index = new Map(responses.map((entry) => [entry.url, entry]))
+  const index = new Map(responses.map((entry) => [requestKey(entry.url), entry]))
   const outbound: OutboundHttp = async (url, options = {}) => {
     options.signal?.throwIfAborted()
     if (options.method !== 'GET' || options.body) throw new Error('Frozen corpus requires a bodyless GET')
     options.beforeSend?.()
     requests.push(url)
-    const fixture = index.get(url)
+    const fixture = index.get(requestKey(url))
+    if (fixture?.status === 200) hits.push(requests.length - 1)
     return { status: fixture?.status ?? 404, headers: {}, body: Buffer.from(fixture?.body ?? '') }
   }
-  return { requests, patrol: new PatrolWorker(publicLookup(outbound)) }
+  return { requests, hits, patrol: new PatrolWorker(publicLookup(outbound)) }
 }
 
 export async function checkPublicCorpus() {

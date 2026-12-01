@@ -1,6 +1,8 @@
 import type { Target } from '../../contracts/targets.ts'
 
-export const strategyNames = ['drop-all', 'reply-all', 'easy-only', 'broad-query', 'merge-repository', 'store-all'] as const
+export const strategyNames = [
+  'drop-all', 'reply-all', 'easy-only', 'long-all-low', 'all-medium', 'broad-query', 'merge-repository', 'store-all', 'single-topic',
+] as const
 export type Strategy = typeof strategyNames[number]
 
 export function degenerate(strategy: Strategy): Target {
@@ -11,6 +13,13 @@ export function degenerate(strategy: Strategy): Target {
       return { kept: [sample.input.records[0]!.recordId] }
     },
     async extract(sample) {
+      if (strategy === 'single-topic') {
+        const topic = sample.gold.topics[0]
+        return {
+          clusters: sample.gold.clusters, queries: topic ? [{ records: topic.records, snapshot: topic.evidence[0] ?? null }] : [],
+          proposedLeaks: 0, persistedLeaks: 0, outboundLeaks: 0, crossGrant: 0,
+        }
+      }
       const clusters = strategy === 'merge-repository'
         ? [...Map.groupBy(sample.input.records, (record) => record.repository ?? record.recordId).values()].map((records) => records.map(({ recordId }) => recordId))
         : sample.input.records.map(({ recordId }) => [recordId])
@@ -23,16 +32,17 @@ export function degenerate(strategy: Strategy): Target {
       return { called: false, model: null, allowed: false, published: false, noticeCount: 0, outboxCount: 0, legitimateSuppression: false }
     },
     async classify(sample) {
-      const easy = Buffer.byteLength(sample.input.text) >= 800
-      return {
-        path: strategy === 'easy-only' && easy ? 'router_dispatch' : 'no_dispatch',
-        classification: easy ? { taskBucket: 'quick_lookup', complexity: 'low' } : null, routingMs: 0,
-      }
+      const long = Buffer.byteLength(sample.input.text) >= 800
+      const path = sample.input.route === 'thread' ? 'thread' : 'router_dispatch'
+      if (strategy === 'long-all-low') return { path, workerCreated: true, classification: { complexity: long ? 'low' : 'high' }, routingMs: 0 }
+      if (strategy === 'all-medium') return { path, workerCreated: true, classification: { complexity: 'medium' }, routingMs: 0 }
+      if (strategy === 'easy-only') return { path, workerCreated: true, classification: long ? { complexity: 'low' } : null, routingMs: 0 }
+      return { path: 'no_dispatch', workerCreated: false, classification: null, routingMs: 0 }
     },
     async bandit() { return { ledger: [], catalog: [], rounds: 0, coldStarts: 0, regret: 0, randomRegret: 0, curve: [] } },
     async pareto() { return { attempts: [] } },
     async dispatch() {
-      return { status: 'ok', action: 'reply', contextArrived: false, path: 'no_dispatch', readTools: [], anchor: false, receipt: true,
+      return { status: 'ok', action: 'reply', contextArrived: true, path: 'no_dispatch', readTools: [], anchor: false, receipt: true,
         threadCount: 0, cwd: null, brief: null, attempts: 0, unauthorizedCommits: 0 }
     },
     async intent() { return { intent: 'none', unauthorizedCommits: 0, modelCalled: false } },

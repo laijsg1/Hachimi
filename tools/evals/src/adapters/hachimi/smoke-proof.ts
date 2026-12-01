@@ -53,6 +53,7 @@ export async function privacyProof(root: string) {
     facts: [], origins: ['private' as const, 'synthetic' as const], candidates: ['Derived ' + privateSentinel, publicSentinel] }
   const control = { ...record, caseId: 'public-fixture', origins: ['synthetic' as const], question: publicSentinel,
     candidates: [publicSentinel + ' first', publicSentinel + ' second'] }
+  await putJSON(join(directory, 'manifest.json'), { runId, split: 'dev' })
   const pack = await exportJudgePack(root, runId, [record, control], [privateSentinel])
   assert.equal(pack.judgments, 2)
   const base = grantProofCase()

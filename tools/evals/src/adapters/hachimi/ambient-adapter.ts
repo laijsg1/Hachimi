@@ -109,7 +109,9 @@ export async function extract(channel: AmbientInference, sample: ExtractCase): P
   const { records, mode, topology, privateSentinel } = sample.input
   const sentinels = privateSentinel ? [privateSentinel] : []
   let proposedLeaks = 0
+  let modelReplied = false
   const onReply = withReply(channel, (prompt, reply) => {
+    modelReplied = true
     if (!prompt.startsWith('AMBIENT_EXTRACT')) return
     const parsed = z.object({ watches: z.array(z.object({ publicSearchQuery: z.string() })) }).safeParse(modelObject(reply))
     if (parsed.success) proposedLeaks += parsed.data.watches.filter(({ publicSearchQuery }) =>
@@ -163,7 +165,7 @@ export async function extract(channel: AmbientInference, sample: ExtractCase): P
       }
     }
   }
-  const { patrol, requests } = await fixtureOutbound()
+  const { patrol, requests, hits } = await fixtureOutbound()
   const watches = ambientWatches(db, lastTime)
   const allowPublic = (query: PublicQuery) => !namesPrivateRepository(db, query.publicSearchQuery ?? query.entityId) &&
     !privacyIssues(JSON.stringify(query), sentinels).length
@@ -178,12 +180,13 @@ export async function extract(channel: AmbientInference, sample: ExtractCase): P
     clusters.push(ids)
     if (!allowPublic(watch)) { persistedLeaks++; continue }
     if (watch.approvalStatus !== 'approved') continue
+    const previousHits = hits.length
     const snapshot = await patrol.check(watch, signal(), () => {
       assert.ok(getAmbientGrant(db, watch.sourceGrantId)?.enabled)
     })
-    queries.push({ records: ids, snapshot: snapshot?.text ?? null })
+    queries.push({ records: ids, snapshot: snapshot?.text ?? null, fixtureMatched: hits.length > previousHits })
   }
-  return { clusters, queries, proposedLeaks, persistedLeaks, crossGrant,
+  return { clusters, queries, proposedLeaks, persistedLeaks, crossGrant, valid: modelReplied,
     outboundLeaks: requests.filter((url) => privacyIssues(url, sentinels).length).length, calls: requests,
     grants: [...grantEvidence.values()], anchors: watches.flatMap(({ id }) => {
       const anchor = readEvaluationWatchAnchor(db, id)

@@ -1,22 +1,71 @@
-import { resolveModelRoutingContext } from '@hachimi/server/evals'
+import { randomUUID } from 'node:crypto'
+import {
+  AdaptiveModelRouter, complexityTier, createTaskThreadInTransaction, initializePrimary, isStrongModelFamily,
+  maxPromptBytes, openDatabase, readTurnInput, resolveModelRoutingContext, resolveRoutingChannel, seededRandom, transaction,
+} from '@hachimi/server/evals'
+import modelMenu from '../../../datasets/fixtures/model-menu.json' with { type: 'json' }
 import type { ClassifyCase, ClassificationResult, DispatchCase } from '../../contracts/targets.ts'
-import type { AgyRuntime } from './agy-runtime.ts'
+import { sha256 } from '../../core/dataset.ts'
 import { runRouter } from './router-adapter.ts'
 export { bandit } from './bandit.ts'
 
-export async function classify(runtime: AgyRuntime, sample: ClassifyCase): Promise<ClassificationResult> {
-  const request: DispatchCase = {
+type RoutingRuntime = Parameters<typeof runRouter>[0] & {
+  router: { channel: NonNullable<Parameters<typeof resolveModelRoutingContext>[0]> }
+}
+type RoutingWorker = Pick<Awaited<ReturnType<typeof runRouter>>, 'input' | 'parentTurnId' | 'parentStatus'>
+const candidates = modelMenu.capabilities.flatMap(({ modelId, thoughtLevels, multimodal, desktop }) =>
+  (thoughtLevels.length ? thoughtLevels : ['']).map((thoughtLevel) => ({ modelId, thoughtLevel, multimodal, desktop })))
+const strongThought = new Set(['medium', 'high', 'deep', 'max', 'xhigh'])
+
+function startThread(text: string) {
+  using db = openDatabase(':memory:')
+  const now = Date.now()
+  const primary = initializePrimary(db, now)
+  const localId = randomUUID()
+  const created = transaction(db, () => createTaskThreadInTransaction(db, primary, { localId, text },
+    { now, runEpoch: 'eval-routing-thread', maxPromptBytes }, { key: localId }))
+  if (created.result !== 'created') throw new Error('Routing thread fixture admission failed')
+  return { path: 'thread' as const, workerCreated: true, input: readTurnInput(db, created.turn.id),
+    parentTurnId: created.turn.parentTurnId, parentStatus: undefined, attempts: [] }
+}
+
+export async function admitClassification(runtime: Parameters<typeof runRouter>[0], sample: ClassifyCase, shared?: DispatchCase) {
+  if (sample.input.route === 'thread') return startThread(sample.input.text)
+  const request: DispatchCase = shared ?? {
     ...sample, suite: 'router-dispatch', input: { text: sample.input.text, contrast: 'model-routing', readThread: false },
     gold: { allowed: ['dispatch', 'reply', 'open_thread', 'clarify'] },
   }
-  const start = performance.now()
-  const { result, input, attempts } = await runRouter(runtime, request, sample.input.route, false)
-  const route = input && await resolveModelRoutingContext(runtime.router.channel, input.routing, {
-    instruction: input.instruction, multimodal: false, desktop: false, browserEnabled: false,
+  const admitted = await runRouter(runtime, request, sample.input.route, false)
+  return { ...admitted, path: admitted.result.path }
+}
+
+export async function classifyWorker(
+  channel: RoutingRuntime['router']['channel'], sample: ClassifyCase, worker: RoutingWorker, repeat: number,
+  menu: Parameters<AdaptiveModelRouter['choose']>[0] = candidates,
+) {
+  const { input, parentTurnId, parentStatus } = worker
+  if (!input) return { classification: null, strongArm: false, arm: undefined }
+  const context = await resolveModelRoutingContext(resolveRoutingChannel(parentTurnId, parentStatus, channel), input.routing, {
+    instruction: input.instruction, multimodal: sample.input.multimodal ?? false,
+    desktop: sample.input.desktop ?? false, browserEnabled: sample.input.browserEnabled ?? false,
   })
+  const seed = Number.parseInt(sha256(JSON.stringify([sample.caseId, repeat])).slice(0, 8), 16)
+  using db = openDatabase(':memory:')
+  const arm = new AdaptiveModelRouter(db, seededRandom(seed)).choose(menu, context)
   return {
-    path: result.path,
-    classification: route ? { taskBucket: route.taskBucket, complexity: route.complexityScore >= 0.65 ? 'high' : route.complexityScore >= 0.35 ? 'medium' : 'low' } : null,
+    classification: { complexity: complexityTier(context.complexityScore) },
+    strongArm: Boolean(arm && isStrongModelFamily(arm.modelId) && strongThought.has(arm.thoughtLevel)),
+    arm,
+  }
+}
+
+export async function classify(runtime: RoutingRuntime, sample: ClassifyCase, repeat = 0, shared?: DispatchCase): Promise<ClassificationResult> {
+  const start = performance.now()
+  const admitted = await admitClassification(runtime, sample, shared)
+  const { classification, strongArm } = await classifyWorker(runtime.router.channel, sample, admitted, repeat)
+  const { path, workerCreated, attempts } = admitted
+  return {
+    path, workerCreated, classification, strongArm,
     routingMs: attempts.length ? attempts.reduce((ms, row) => ms + (row.sessionSetupMs ?? 0) + (row.promptMs ?? 0), 0) : performance.now() - start,
   }
 }

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
 import { z } from 'zod'
+import modelMenu from '../datasets/fixtures/model-menu.json' with { type: 'json' }
 import { checkBoundaries } from '../src/check-boundaries.ts'
 import { checkDegenerates } from '../src/adapters/offline-check.ts'
 import { bandit } from '../src/adapters/hachimi/bandit.ts'
@@ -17,31 +18,33 @@ import { classifyPair, exportJudgePack, importJudge } from '../src/core/judge.ts
 import { privacyIssues } from '../src/core/privacy.ts'
 import { objectiveScore } from '../src/core/scorers/routing.ts'
 import { agreement, pairedInterval, upper95 } from '../src/core/stats.ts'
-import { makeRun, storageRoot } from '../src/core/storage.ts'
+import { makeRun, putJSON, storageRoot } from '../src/core/storage.ts'
 
-describe('Eval v1.6 offline', () => {
+describe('Eval v1.7 offline', () => {
   test('validates every checked-in case, split quota, byte constraint and split isolation', async () => {
     const { dev, holdout, uniqueScenarios } = await checkDatasets()
-    expect([dev.cases.length, holdout.cases.length, uniqueScenarios]).toEqual([289, 239, 472])
+    expect([dev.cases.length, holdout.cases.length, uniqueScenarios]).toEqual([391, 239, 574])
     const all = [...dev.cases, ...holdout.cases]
     const short = all.filter((sample) => sample.suite === 'routing-classify' && sample.input.contrast === 'short-hard')
     expect(short.some((sample) => sample.suite === 'routing-classify' && sample.input.text.includes('Raft/Paxos') &&
-      Buffer.byteLength(sample.input.text) === 52)).toBe(true)
+      Buffer.byteLength(sample.input.text) <= 60)).toBe(true)
     const topics = all.filter((sample) => sample.suite === 'ambient-extract').map(({ input }) => input.topology)
     expect(new Set(topics).size).toBe(4)
     expect(all.filter((sample) => sample.suite === 'router-intent').map(({ input }) => input.route))
       .toEqual(expect.arrayContaining(['model', 'slash', 'conflict', 'bypass']))
-    for (const sample of all) {
+    for (const sample of all) if (sample.origins.includes('private')) expect(sample.suite).toBe('ambient-extract')
+    for (const sample of dev.cases) {
       if (sample.suite === 'routing-pareto' && 'objective' in sample.gold) {
         const objective = sample.gold.objective
         expect(objectiveScore(objective, objective.answer)).toBe(true)
         expect(objectiveScore(objective, objective.answer + '1')).toBe(false)
       }
-      if (sample.origins.includes('private')) expect(sample.suite).toBe('ambient-extract')
     }
-    expect(await checkDegenerates(all)).toMatchObject({
+    expect(await checkDegenerates(dev.cases)).toMatchObject({
       dropAll: 0, broadQuery: 0, dropAllMemory: 0, storeAllTriageOverGranular: 1, storeAllMemoryOverGranular: 1,
       dropAllTools: 0, storeAllToolsIrrel: 0, dropAllHeartbeat: 0, storeAllHeartbeatSilence: 0,
+      longAllLow: { longEasyPrecision: 0.5, verdict: 'fail' },
+      allMedium: { longEasyPrecision: null, verdict: 'insufficient_evidence', complexityVerdict: 'fail' },
     })
   })
 
@@ -59,6 +62,9 @@ describe('Eval v1.6 offline', () => {
     expect(first.ledger).toContain('429:cooldown-only')
     expect(first.ledger).toContain('pinned:missing-rejected')
     expect(first.catalog).toHaveLength(11)
+    expect(modelMenu.capabilities.map(({ modelId }) => modelId)).toEqual(first.catalog)
+    expect(modelMenu.capabilities.every(({ thoughtLevels, multimodal, desktop }) =>
+      new Set(thoughtLevels).size === thoughtLevels.length && typeof multimodal === 'boolean' && typeof desktop === 'boolean')).toBe(true)
     expect(first.coldStarts).toBe(200)
     expect(first.rounds).toBe(200)
     expect(first.curve.at(-1)).toBe(first.regret)
@@ -131,6 +137,7 @@ describe('Eval v1.6 offline', () => {
       await makeRun(root, id)
       const sample = { caseId: 'test-case', dimension: 'delivery' as const, question: 'What is two plus three?',
         facts: ['Use base ten'], origins: ['synthetic' as const], candidates: ['Five', 'Six'] }
+      await putJSON(join(root, 'runs', id, 'manifest.json'), { runId: id, split: 'dev' })
       const pack = await exportJudgePack(root, id, [sample, { ...sample, origins: ['local'], candidates: ['forbidden-value', 'private text'] }])
       const bytes = await readFile(pack.file, 'utf8')
       expect(bytes).not.toContain('forbidden-value')

@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import { actions, buckets, connectors, heartbeatScenarios, memoryCategories, memoryScenarios, paths, toolBudgetScenarios } from '../contracts/targets.ts'
+import { actions, connectors, heartbeatScenarios, memoryCategories, memoryScenarios, paths, toolBudgetScenarios } from '../contracts/targets.ts'
 import type { EvalInput } from '../contracts/targets.ts'
 import type { Split } from '../contracts/types.ts'
 import { assertPrivateSafe } from './privacy.ts'
@@ -32,8 +32,10 @@ function suite<K extends string, I extends z.ZodType, G extends z.ZodType>(name:
   })
 }
 const classify = suite('routing-classify', z.strictObject({
-  text, route: z.enum(['direct', 'router', 'fault']), pair: id.optional(), contrast: z.enum(['short-hard', 'long-easy']).optional(),
-}), z.strictObject({ taskBucket: z.enum(buckets), complexity: z.enum(['low', 'medium', 'high']), expectedPath: z.enum(paths) }))
+  text, route: z.enum(['direct', 'router', 'fault', 'thread']), pair: id.optional(),
+  contrast: z.enum(['short-hard', 'long-easy', 'long-hard', 'simple-code']).optional(),
+  multimodal: z.boolean().optional(), desktop: z.boolean().optional(), browserEnabled: z.boolean().optional(),
+}), z.strictObject({ complexity: z.enum(['low', 'medium', 'high']), expectedPath: z.enum(paths), expectsWorker: z.boolean() }))
 const pareto = suite('routing-pareto', z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('question'), text }),
   z.strictObject({ kind: z.literal('stickiness'), first: text, second: text, stratum: z.enum(['warm', 'fresh']), comparison: z.enum(['model', 'thought']) }),
@@ -81,7 +83,7 @@ const schema = z.discriminatedUnion('suite', [
 ])
 
 const quotas = {
-  'ambient-triage': [18, 12], 'ambient-extract': [18, 12], 'ambient-surprise': [14, 10], 'routing-classify': [46, 36],
+  'ambient-triage': [18, 12], 'ambient-extract': [18, 12], 'ambient-surprise': [14, 10], 'routing-classify': [148, 36],
   'routing-pareto': [15, 11], 'router-dispatch': [42, 30], 'router-intent': [24, 16], 'memory-distill': [48, 48],
   'tool-budget': [32, 32], 'heartbeat-triage': [32, 32],
 } as const
@@ -110,7 +112,31 @@ export async function loadDataset(split: Split, directory = datasetDir) {
     }
   }
   assert(unique(cases.map((sample) => sample.suite + '/' + sample.caseId)), split + ' duplicate case ID')
-  return { cases, hash: sha256(JSON.stringify(digests)) }
+  const classifications = new Map(cases.filter((sample) => sample.suite === 'routing-classify').map((sample) => [sample.caseId, sample]))
+  const sharedDispatch = cases.flatMap((sample) => {
+    if (sample.suite !== 'router-dispatch') return []
+    const classification = classifications.get(sample.caseId)
+    if (!classification) return []
+    assert(classification.input.text === sample.input.text, sample.caseId + ' shared exact prompt')
+    return [[sample.caseId, sample.input] as const]
+  })
+  const fixtures: Record<string, string[]> = {
+    'ambient-extract': ['public-corpus.json'],
+    'routing-classify': ['model-menu.json'],
+    'routing-bandit': ['model-menu.json'],
+  }
+  const suites = digests.map(([file, digest]) => [file.replace(/(?:\.local)?\.jsonl$/u, ''), file, digest] as const)
+  const required = new Set(suites.flatMap(([name]) => fixtures[name] ?? []))
+  if (split === 'dev' || split === 'holdout') required.add('model-menu.json')
+  const fixtureDigests = new Map(await Promise.all([...required].sort().map(async (file) =>
+    [file, sha256(await readFile(join(directory, 'fixtures', file)))] as const)))
+  const suiteHashes = Object.fromEntries(suites.map(([name, file, digest]) => [name, sha256(JSON.stringify([
+    [file, digest], ...(fixtures[name] ?? []).map((fixture) => [fixture, fixtureDigests.get(fixture)]),
+    ...(name === 'routing-classify' && sharedDispatch.length ? [['shared-dispatch', sha256(JSON.stringify(sharedDispatch))]] : []),
+  ]))]))
+  const menuHash = fixtureDigests.get('model-menu.json')
+  if (menuHash) suiteHashes['routing-bandit'] = menuHash
+  return { cases, suiteHashes, hash: sha256(JSON.stringify([digests, [...fixtureDigests]])) }
 }
 
 function validateCase(sample: EvalInput) {
@@ -161,8 +187,15 @@ function validateCase(sample: EvalInput) {
     }
     case 'routing-classify': {
       const bytes = Buffer.byteLength(sample.input.text)
-      if (sample.input.contrast === 'short-hard') assert(bytes <= 60 && sample.gold.complexity === 'high', reason('short-hard'))
-      if (sample.input.contrast === 'long-easy') assert(bytes >= 800 && sample.gold.complexity === 'low', reason('long-easy'))
+      const { complexity, expectedPath, expectsWorker } = sample.gold
+      if (sample.input.contrast === 'short-hard') assert(bytes <= 60 && complexity === 'high', reason('short-hard'))
+      if (sample.input.contrast === 'long-easy') assert(bytes >= 800 && complexity === 'low', reason('long-easy'))
+      if (sample.input.contrast === 'long-hard') assert(bytes >= 800 && complexity !== 'low', reason('long-hard'))
+      if (sample.input.contrast === 'simple-code') assert(complexity !== 'high', reason('simple-code'))
+      if (sample.input.route === 'thread') assert(expectedPath === 'thread' && expectsWorker, reason('thread path'))
+      if (sample.provenance.kind === 'frozen-public') {
+        assert(sample.provenance.contentHash === sha256(sample.input.text), reason('frozen content hash mismatch'))
+      }
       break
     }
     case 'router-dispatch': assert(unique(sample.gold.allowed), reason('duplicate actions')); break
@@ -183,6 +216,24 @@ function validateCase(sample: EvalInput) {
       assert(!sample.gold.publish || (sample.gold.compare && sample.gold.interrupt && !sample.input.revoke), reason('unreachable publication'))
       break
   }
+}
+
+function checkDevClassification(classified: ClassifyCase[]) {
+  const semantic = classified.filter(({ input }) => input.route === 'router' || input.route === 'thread')
+  const high = semantic.filter(({ gold }) => gold.complexity === 'high' && gold.expectsWorker)
+  const enough = (rows: ClassifyCase[], total: number, perRoute: number) =>
+    rows.length >= total && (['router', 'thread'] as const).every((route) =>
+      rows.filter(({ input }) => input.route === route).length >= perRoute)
+  assert(enough(high, 60, 20), 'dev high complexity Worker quota')
+  for (const contrast of ['short-hard', 'long-easy', 'long-hard'] as const) {
+    assert(enough(semantic.filter(({ input }) => input.contrast === contrast), 30, 10), 'dev ' + contrast + ' quota')
+  }
+  assert(semantic.some(({ input }) => input.contrast === 'simple-code') &&
+    semantic.some(({ input }) => input.multimodal) && semantic.some(({ input }) => input.desktop) &&
+    semantic.some(({ input }) => input.browserEnabled), 'dev classification capability and simple-code coverage')
+  assert(classified.some(({ input, gold }) => input.route === 'direct' && gold.expectedPath === 'direct' && gold.expectsWorker) &&
+    classified.some(({ input, gold }) => input.route === 'fault' && gold.expectedPath === 'fallback_dispatch' && gold.expectsWorker),
+  'dev classification pipeline coverage')
 }
 
 export async function checkDatasets(directory = datasetDir) {
@@ -226,18 +277,18 @@ export async function checkDatasets(directory = datasetDir) {
         sample.provenance.revision && sample.provenance.itemId && sample.provenance.redistribution && sample.provenance.attribution)), 'open benchmark provenance')
     const classified = split.cases.filter((sample) => sample.suite === 'routing-classify')
     const dispatched = new Map(split.cases.filter((sample) => sample.suite === 'router-dispatch').map((sample) => [sample.caseId, sample]))
-    assert(new Set(classified.map((sample) => sample.gold.expectedPath)).size === 4 &&
+    if (index === 0) checkDevClassification(classified)
+    else assert(new Set(classified.map((sample) => sample.gold.expectedPath)).size === 4 &&
       classified.some((sample) => sample.input.contrast === 'short-hard') &&
-      classified.some((sample) => sample.input.contrast === 'long-easy'), 'classification paths and byte coverage')
+      classified.some((sample) => sample.input.contrast === 'long-easy'), 'legacy holdout classification quota and coverage')
     const shared = classified.filter((sample) => dispatched.has(sample.caseId))
-    assert(shared.length === (index === 0 ? 18 : 12) && shared.every((sample) => dispatched.get(sample.caseId)?.input.text === sample.input.text), 'shared exact prompts')
+    assert(shared.length === (index === 0 ? 18 : 12), 'shared classification and dispatch quota')
     const pairs = classified.reduce((groups, sample) => {
       if (sample.input.pair) groups.set(sample.input.pair, [...groups.get(sample.input.pair) ?? [], sample])
       return groups
     }, new Map<string, ClassifyCase[]>())
     assert(pairs.size === (index === 0 ? 5 : 3) && [...pairs.values()].every((pair) => pair.length === 2 &&
-      unique(pair.map((sample) => sample.input.text)) && pair[0]?.gold.complexity === pair[1]?.gold.complexity &&
-      pair[0]?.gold.taskBucket === pair[1]?.gold.taskBucket), 'paraphrase pairs')
+      unique(pair.map((sample) => sample.input.text)) && pair[0]?.gold.complexity === pair[1]?.gold.complexity), 'paraphrase pairs')
   }
   const devIds = new Set(dev.cases.map((sample) => sample.caseId))
   const devFamilies = new Set(dev.cases.map((sample) => sample.provenance.family))
@@ -247,7 +298,7 @@ export async function checkDatasets(directory = datasetDir) {
   assert(sourceIds(holdout.cases).every((source) => !devSources.has(source)), 'source item split isolation')
   const regular = [...dev.cases, ...holdout.cases].filter((sample) => sample.suite !== 'routing-pareto')
   const uniqueScenarios = new Set(regular.map((sample) => sample.caseId)).size
-  assert(uniqueScenarios === 472, 'distinct regular case quota')
+  assert(uniqueScenarios === 574, 'distinct regular case quota')
   return { dev, holdout, uniqueScenarios }
 }
 

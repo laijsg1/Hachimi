@@ -108,6 +108,12 @@ function isReportEdit(toolCall: ToolPermission['toolCall'], cwd: string, directo
   } catch { return false }
 }
 
+export function resolveRoutingChannel<T>(
+  parentTurnId: TurnV2['parentTurnId'], parentStatus: TurnV2['executionStatus'] | undefined, routingChannel?: T,
+) {
+  return !parentTurnId || parentStatus === 'failed' ? routingChannel : undefined
+}
+
 export function createPrimaryWorker(ctx: WorkerContext) {
   const { db, workspace, attachments, desktop } = ctx
 
@@ -231,7 +237,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           project && projectExecution ? { ...projectExecution, cwd } : undefined, context, tools?.omittedTools, ctx.ambient)
         signal.throwIfAborted()
         const parentStatus = task.parentTurnId ? findTask(db, task.parentTurnId)?.executionStatus : undefined
-        const semanticChannel = !task.parentTurnId || parentStatus === 'failed' ? ctx.routingChannel : undefined
+        const semanticChannel = resolveRoutingChannel(task.parentTurnId, parentStatus, ctx.routingChannel)
         const routingContext = await resolveModelRoutingContext(semanticChannel, input.routing, {
           instruction: input.instruction, multimodal: input.attachmentIds.length > 0 || blocks.some(({ type }) => type === 'image'),
           desktop: input.desktop, browserEnabled: Boolean(tools?.browser),

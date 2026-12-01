@@ -57,13 +57,17 @@ export function classifyPair(ab: z.infer<typeof vote>, ba: z.infer<typeof vote>)
   return ab === ba ? 'position_flip' : 'consistent_win'
 }
 
-export async function exportJudgePack(root: string, runId: string, answers: SealedAnswer[], sentinels: readonly string[] = []) {
-  safeId(runId)
+export async function exportJudgePack(root: string, runId: string, answers?: SealedAnswer[], sentinels: readonly string[] = []) {
+  const manifestPath = join(root, 'runs', safeId(runId), 'manifest.json')
+  const manifest = z.object({ runId: z.literal(runId), split: z.enum(['dev', 'local']) }).safeParse(
+    await readJSON(manifestPath).catch(() => undefined))
+  if (!manifest.success) throw new Error('JUDGE_EXPORT_REQUIRES_DEV_OR_LOCAL_MANIFEST')
+  const source = answers ?? sealedAnswersSchema.parse(await readJSON(join(root, 'cache', runId + '.answers.json')))
   const packId = randomUUID()
   const rubricHash = sha256(JSON.stringify([rubricVersion, rubrics]))
   const rows: z.infer<typeof mapSchema>['rows'] = []
   const tasks = []
-  for (const answer of answers) {
+  for (const answer of source) {
     const safe = sealAnswer(answer, sentinels)
     if (!safe) continue
     for (let i = 0; i < safe.candidates.length; i++) {
