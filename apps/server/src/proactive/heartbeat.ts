@@ -1,3 +1,4 @@
+import { executeUntilQuiescent } from '../acp/agent-executor.ts'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import { EventCollapser } from '../acp/event-collapser.ts'
 import type { HeartbeatState } from '../db/heartbeat.ts'
@@ -28,7 +29,7 @@ export async function executeTransientHeartbeatPrompt(
   let providerStatus: number | undefined
   let text = ''
   const collapser = new EventCollapser()
-  const result = await executor.execute({
+  const result = await executeUntilQuiescent(executor, {
     sessionId, text: prompt, signal, transient: true,
     onProviderError(status) { providerStatus = status },
     onUpdate(update) {

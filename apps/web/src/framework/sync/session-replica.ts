@@ -194,7 +194,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     const resident = new Set(activeTasks.map(({ id }) => id))
     dots = Object.fromEntries(Object.entries(dots).filter(([id]) => resident.has(id)))
     if (preview && (task.generation !== preview.generation || (!active && task.executionStatus !== 'completed'))) clearPreview(task.id)
-    taskRevision++
+    if (task.source !== 'router') taskRevision++
   }
 
   function updatePermission(permission: PermissionRequest) {

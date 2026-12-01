@@ -31,3 +31,12 @@ export interface AgentExecutor {
   execute(turn: AgentTurn): Promise<'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'>
   close(): Promise<void>
 }
+
+export async function executeUntilQuiescent(executor: AgentExecutor, turn: Omit<AgentTurn, 'onIsolated'>) {
+  let quiescence: Promise<unknown> | undefined
+  try {
+    return await executor.execute({ ...turn, onIsolated(pending) { quiescence = pending } })
+  } finally {
+    await quiescence?.catch(() => undefined)
+  }
+}

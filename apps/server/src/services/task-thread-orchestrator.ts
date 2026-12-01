@@ -7,7 +7,7 @@ import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import { readTransaction, transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
 import { bootstrapPrimary } from '../db/primary-read.ts'
-import { findTask, listTasks } from '../db/primary-tasks.ts'
+import { findTask, listTaskPanel, listTasks } from '../db/primary-tasks.ts'
 import { listMessagesV2 } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
 import { admitTaskThreadMessage, createTaskThreadInTransaction, existingTaskThreadCreation, existingTaskThreadFromSource, taskThreadSource } from '../db/task-thread-admission.ts'
@@ -178,8 +178,11 @@ export function createTaskThreadOrchestrator(ctx: {
       return { ...bootstrapPrimary(db, owned(id).sessionId, epoch, limit, taskLimit, Date.now()), taskThread: owned(id) }
     },
     messages(id: string, page: MessagePage) { return listMessagesV2(db, owned(id).sessionId, page) },
-    tasks(id: string, limit: number, offset: number) {
-      return readTransaction(db, () => listTasks(db, owned(id).sessionId, limit, offset))
+    tasks(id: string, limit: number, offset: number, panel = false) {
+      return readTransaction(db, () => {
+        const { sessionId } = owned(id)
+        return panel ? listTaskPanel(db, sessionId, limit, offset) : listTasks(db, sessionId, limit, offset)
+      })
     },
     post(id: string, request: PrimaryMessageRequest) {
       const result = admitTaskThreadMessage(db, owned(id).sessionId, request, options(request))

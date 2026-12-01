@@ -5,6 +5,7 @@ import type { DotState } from '@hachimi/protocol'
 import type { TaskPaneMode } from '../framework/components/use-task-pane.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import type { useConversation } from '../framework/sync/use-conversation.ts'
+import { useTaskPage } from '../framework/sync/use-task-page.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { TaskThreadSheet } from './TaskThreadNavigation.tsx'
 import { connectionLabels } from './ConnectionStatus.tsx'
@@ -31,7 +32,8 @@ export function TaskThreadPane({ entry, view, desktop, mode, constrained, setMod
   const status = view.authRevoked ? '请重新配对' : view.status === 'unconfigured' ? '待配对'
     : view.status === 'reconnecting' || (entry.sessionId && entry.view.status === 'reconnecting') ? '重连中…' : connectionLabels[view.status]
   const cwd = thread?.cwd ?? entry.cwd
-  const activeTask = entry.view.activeTasks[0]
+  const taskPage = useTaskPage(entry.sessionId, Boolean(entry.sessionId && view.selectedThread === entry.key))
+  const activeTask = taskPage.tasks?.[0]
   const dots: Readonly<Record<string, DotState>> = entry.view.dots
   const activeDot = activeTask ? dots[activeTask.id] : undefined
   const liveLabel = activeDot?.status === 'working' ? activeDot.label : thread?.statusLabel

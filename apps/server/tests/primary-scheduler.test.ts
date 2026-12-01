@@ -1,0 +1,125 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it } from 'vitest'
+import type { AgentExecutor } from '../src/acp/agent-executor.ts'
+import { openDatabase } from '../src/db/database.ts'
+import { bootstrapPrimary } from '../src/db/primary-read.ts'
+import { findTask, listTaskPanel } from '../src/db/primary-tasks.ts'
+import { initializePrimary } from '../src/db/workbench-state.ts'
+import { createRoutineScheduler } from '../src/proactive/routines.ts'
+import { createAttachmentStore } from '../src/services/attachments.ts'
+import { createGatewayEvents } from '../src/services/gateway-events.ts'
+import { createGatewayGates } from '../src/services/gateway-gates.ts'
+import { createMemoryBudget, gatewayReserveBytes, routerReserveBytes, workerStartupPeakBytes, workerSteadyBytes } from '../src/services/memory-budget.ts'
+import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
+import { createPrimaryOrchestrator } from '../src/services/primary-orchestrator.ts'
+
+const oneWorker = workerStartupPeakBytes + workerSteadyBytes
+const poll = { timeout: 3000 }
+
+async function setup(execute: AgentExecutor['execute'], slots: number) {
+  const workspace = await mkdtemp(join(tmpdir(), 'hachimi-primary-scheduler-'))
+  const db = openDatabase(':memory:')
+  const epoch = 'epoch'
+  const sessionId = initializePrimary(db, Date.now())
+  const controller = new AbortController()
+  const events = createGatewayEvents()
+  const sample = { hostMemAvailable: gatewayReserveBytes + routerReserveBytes + oneWorker, cgroupAvailable: Infinity }
+  const budget = createMemoryBudget({ maxPhysicalWorkerSlots: slots, probe: () => sample })
+  const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(), controller.signal, 60_000, () => {})
+  const primary = createPrimaryOrchestrator({
+    db, sessionId, epoch, events, shutdown: controller.signal, permissions, workspace, attachments: createAttachmentStore(db, workspace),
+    budget, executor: { execute, async close() {} }, desktopAutomationEnabled: false, workerEnabled: true, fake: true, wakeOutbox() {},
+  })
+  const routines = createRoutineScheduler(db, sessionId, epoch, { admitted({ task }) { if (task) primary.publishRoutine(task) }, changed() {} })
+  return {
+    primary,
+    approvals: () => bootstrapPrimary(db, sessionId, epoch, 20, 20, Date.now()).pendingPermissions,
+    enqueueRoutine(name: string) {
+      const routine = routines.create({ name, prompt: name, expression: '0 9 * * *', timeZone: 'UTC' })
+      const id = routines.runNow(routine.id, name)?.turnId
+      if (!id) throw new Error('例程未入队')
+      return () => findTask(db, id)!
+    },
+    workerStatuses: () => listTaskPanel(db, sessionId, 20, 0).tasks.filter(({ source }) => source === 'worker').map(({ executionStatus }) => executionStatus),
+    restoreMemory() { sample.hostMemAvailable += oneWorker },
+    async close() {
+      controller.abort()
+      permissions.close()
+      try { await primary.close() }
+      finally { db.close(); await rm(workspace, { force: true, recursive: true }) }
+    },
+  }
+}
+
+it('holds a cancelled routine’s slot through isolated quiescence after cancelling its pending approval', async () => {
+  const quiescence = Promise.withResolvers<void>()
+  const starts: string[] = []
+  const runtime = await setup(async (turn) => {
+    starts.push(turn.text)
+    if (turn.text !== 'routine awaiting approval') return 'completed'
+    const decision = await turn.onPermission({ sessionId: turn.sessionId,
+      toolCall: { toolCallId: 'slow-permission', kind: 'execute', title: 'Check with user' },
+      options: [{ kind: 'allow_once', optionId: 'once' }],
+    }, turn.signal)
+    expect(decision).toEqual({ outcome: 'cancelled' })
+    turn.onIsolated?.(quiescence.promise)
+    return 'cancelled'
+  }, 1)
+  try {
+    const routine = runtime.enqueueRoutine('routine awaiting approval')
+    await expect.poll(() => runtime.approvals().length, poll).toBe(1)
+    const nextRoutine = runtime.enqueueRoutine('next routine')
+    runtime.primary.post({ localId: 'queued-user', text: 'queued user' }, false)
+    const { id, generation } = routine()
+    expect(runtime.primary.stop(id, generation).executionStatus).toBe('cancelling')
+    await expect.poll(() => routine().executionStatus, poll).toBe('interrupted_unknown')
+    expect(runtime.approvals()).toEqual([])
+    expect(runtime.workerStatuses()).toEqual(['queued'])
+    expect(nextRoutine().executionStatus).toBe('queued')
+    expect(starts).toEqual(['routine awaiting approval'])
+    quiescence.resolve()
+    await expect.poll(() => starts, poll).toEqual(['routine awaiting approval', 'queued user', 'next routine'])
+  } finally {
+    quiescence.resolve()
+    await runtime.close()
+  }
+})
+
+it('shares the background reservation with a heartbeat and admits the queued user when the watchdog sees memory recover', async () => {
+  const heartbeatGate = Promise.withResolvers<void>()
+  const userGate = Promise.withResolvers<void>()
+  const starts: string[] = []
+  const runtime = await setup(async ({ text }) => {
+    starts.push(text)
+    if (text === 'queued user') await userGate.promise
+    return 'completed'
+  }, 2)
+  const heartbeat = runtime.primary.deferHeartbeat('primary', async () => {
+    starts.push('heartbeat')
+    await heartbeatGate.promise
+  })
+  try {
+    await expect.poll(() => starts, poll).toEqual(['heartbeat'])
+    const routine = runtime.enqueueRoutine('queued routine')
+    runtime.primary.post({ localId: 'memory-user', text: 'queued user' }, false)
+    expect(runtime.workerStatuses()).toEqual(['queued'])
+    expect(routine().executionStatus).toBe('queued')
+    runtime.restoreMemory()
+    await expect.poll(() => starts, poll).toEqual(['heartbeat', 'queued user'])
+    expect(runtime.workerStatuses()).toEqual(['running'])
+    expect(routine().executionStatus).toBe('queued')
+    userGate.resolve()
+    await expect.poll(() => runtime.workerStatuses(), poll).toEqual([])
+    expect(routine().executionStatus).toBe('queued')
+    heartbeatGate.resolve()
+    await heartbeat
+    await expect.poll(() => routine().executionStatus, poll).toBe('completed')
+    expect(starts).toEqual(['heartbeat', 'queued user', 'queued routine'])
+  } finally {
+    userGate.resolve()
+    heartbeatGate.resolve()
+    await runtime.close()
+  }
+})

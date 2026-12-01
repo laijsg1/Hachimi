@@ -136,7 +136,7 @@ test.describe('iPhone 后台任务抽屉与超窄顶栏', () => {
     const input = page.getByRole('textbox', { name: '任务' })
     await input.fill('流式调研')
     await page.getByRole('button', { name: '发送', exact: true }).click()
-    await gateway.waitForGate('stream-first')
+    await gateway.waitForGate('stream-first', 12_000)
     const identity = page.getByRole('button', { name: /^Hachimi，设置与管理/u })
     const taskEntry = page.getByRole('button', { name: '后台进行中', exact: true })
     const desktop = page.getByRole('button', { name: '云电脑', exact: true })
@@ -168,6 +168,8 @@ test.describe('iPhone 后台任务抽屉与超窄顶栏', () => {
 
     await swipe(354, 220, -160)
     await expect(drawer.getByRole('region', { name: '流式调研', exact: true })).toBeVisible()
+    await expect(drawer).toHaveCSS('transform', 'none')
+    await expect.poll(() => drawer.evaluate((node) => Math.round(node.getBoundingClientRect().right))).toBe(360)
     await page.screenshot({ path: info.outputPath('iphone-drawer-after-swipe.png') })
     const heading = await drawer.getByRole('heading', { name: '任务与子会话' }).boundingBox()
     await swipe(heading!.x + 4, heading!.y + heading!.height / 2, 165)

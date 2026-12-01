@@ -1,6 +1,6 @@
 import {
   cronJobSchema, memoryStateSchema, messageV2Schema, permissionRequestSchema, primaryBootstrapSchema,
-  primaryMessageResponseSchema, primaryTasksResponseSchema, sessionConfigSchema, uploadedAttachmentSchema,
+  primaryMessageResponseSchema, taskPanelResponseSchema, sessionConfigSchema, uploadedAttachmentSchema,
   v2CapabilitiesSchema, wsTicketSchema, taskSourceSchema, taskSourceTitleSchema, taskThreadBootstrapSchema, taskThreadSchema,
 } from '@hachimi/protocol'
 import type {
@@ -90,8 +90,8 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
       const response = await request(sessionPath(sessionId) + '/messages?' + query + (sessionId ? '' : '&taskThreads=1'))
       return readList(response, 'messages', messageV2Schema)
     },
-    async tasks(offset: number, signal?: AbortSignal, sessionId?: string) {
-      return primaryTasksResponseSchema.parse(await request(sessionPath(sessionId) + '/tasks?limit=' + taskPageSize + '&offset=' + offset, { signal }))
+    async taskPanel(offset: number, signal?: AbortSignal, sessionId?: string) {
+      return taskPanelResponseSchema.parse(await request(sessionPath(sessionId) + '/tasks?view=panel&limit=' + taskPageSize + '&offset=' + offset, { signal }))
     },
     async send(body: PrimaryMessageRequest, sessionId?: string) {
       return primaryMessageResponseSchema.parse(await request(sessionPath(sessionId) + '/messages', { method: 'POST', body }))

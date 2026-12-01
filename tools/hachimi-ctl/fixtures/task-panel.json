@@ -1,0 +1,35 @@
+{
+  "steps": [],
+  "variants": [
+    {
+      "channel": "router",
+      "startsWith": "启动面板工作",
+      "steps": [
+        { "type": "coord_call", "name": "dispatch_worker", "callId": "panel-worker", "input": { "dispatchKey": "panel", "title": "面板 Worker", "instruction": "等待面板 Worker" } }
+      ]
+    },
+    {
+      "channel": "router",
+      "startsWith": "面板 Router 等待",
+      "steps": [
+        { "type": "gate", "name": "panel-router" },
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Router 独立答复" } } }
+      ]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "启动面板工作",
+      "steps": [{ "type": "gate", "name": "panel-worker" }]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "面板例程检查",
+      "steps": [{ "type": "gate", "name": "panel-routine" }]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "独立子会话核对",
+      "steps": [{ "type": "gate", "name": "panel-child" }]
+    }
+  ]
+}

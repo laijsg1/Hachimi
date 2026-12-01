@@ -13,6 +13,7 @@ import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readFrozenContext, readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
+import type { QueueLane } from '../src/db/primary-tasks.ts'
 import { admitRoutine } from '../src/db/routine-admission.ts'
 import { saveRoutine } from '../src/db/routines.ts'
 import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
@@ -33,7 +34,7 @@ function harness(db: ReturnType<typeof openDatabase>) {
     if (result.result !== 'created') throw new Error('expected admission')
     return result
   }
-  function claim(lane: 'router' | 'worker') {
+  function claim(lane: QueueLane) {
     const task = claimTask(db, sessionId, lane, 'epoch', clock++)
     if (!task) throw new Error('expected queued task')
     return task
@@ -248,7 +249,7 @@ it('archives reminder, heartbeat, routine and v1 completion in their own kinds w
     deletedAtMs: null, lastRunAtMs: null, lastStatus: null })
   const routine = admitRoutine(db, sessionId, 'routine', { kind: 'manual', key: 'manual' }, 'epoch', 4)?.task
   expect(routine?.message.role).toBe('system')
-  h.finish(h.claim('worker'), 'routine outcome')
+  h.finish(h.claim('background'), 'routine outcome')
   const legacy = beginTurnWithUserMessage(db, { sessionId, localId: 'legacy', text: 'legacy question', runEpoch: 'epoch', now: 5 })
   if (!legacy.turn) throw new Error('legacy turn expected')
   completeTurnTransaction(db, { turn: legacy.turn, status: 'completed', now: 6, reason: null,

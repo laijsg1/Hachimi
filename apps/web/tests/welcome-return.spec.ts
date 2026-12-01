@@ -87,6 +87,7 @@ test('切回前台超过 30 分钟触发软欢迎态，存在未发草稿时不�
   await composer.fill('先聊一条普通消息')
   await page.getByRole('button', { name: '发送', exact: true }).click()
   await expect(page.getByRole('list', { name: '消息' }).getByText('先聊一条普通消息', { exact: true })).toBeVisible()
+  await expect.poll(async () => primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap')).json()).activeTasksTotal).toBe(0)
   await expect(page.getByRole('button', { name: /^后台进行中/u })).toHaveCount(0)
   await expect(page.getByRole('region', { name: '欢迎回来' })).toHaveCount(0)
 

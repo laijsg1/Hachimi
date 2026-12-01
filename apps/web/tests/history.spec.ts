@@ -38,6 +38,8 @@ test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DO
         activeTasks: [], activeTasksTotal: 0, pendingPermissions: [], memoryRevision: 1,
         config: { model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null },
       } })
+    } else if (url.pathname.endsWith('/tasks')) {
+      await route.continue()
     } else {
       const last = Number(url.searchParams.get('before_seq')) - 1
       await route.fulfill({ json: { messages: rows(last - 49, last) } })
@@ -49,9 +51,11 @@ test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DO
   const items = page.getByRole('list', { name: '消息' }).getByRole('listitem')
   await expect(items).toHaveCount(50)
   await expect(items.last()).toContainText('历史消息 100000')
-  expect(calls.map(({ pathname, search }) => pathname + search)).toEqual(['/api/primary/bootstrap?limit=50&taskLimit=20&taskThreads=1'])
   await expect.poll(() => [...startup].sort()).toEqual([
-    'GET /api/agy/auth/status', 'GET /api/ambient', 'GET /api/primary/bootstrap', 'GET /api/v2/capabilities', 'POST /api/ws-ticket',
+    'GET /api/agy/auth/status', 'GET /api/ambient', 'GET /api/primary/bootstrap', 'GET /api/primary/tasks', 'GET /api/v2/capabilities', 'POST /api/ws-ticket',
+  ])
+  await expect.poll(() => calls.map(({ pathname, search }) => pathname + search)).toEqual([
+    '/api/primary/bootstrap?limit=50&taskLimit=20&taskThreads=1', '/api/primary/tasks?view=panel&limit=20&offset=0',
   ])
   const divider = items.filter({ hasText: '历史消息 99991' }).locator('time')
   await expect(divider).toHaveAttribute('datetime', new Date(99991 + 600_001).toISOString())
@@ -74,7 +78,7 @@ test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DO
   await latest.click()
   await expect(items).toHaveCount(50)
   await expect(items.last()).toContainText('历史消息 100000')
-  expect(calls.slice(1).map((url) => url.search)).toEqual(
+  expect(calls.filter(({ pathname }) => pathname.endsWith('/messages')).map((url) => url.search)).toEqual(
     [99951, 99901, 99851, 99801, 99751, 99701, 100001].map((seq) => '?before_seq=' + seq + '&limit=50&taskThreads=1'),
   )
 })

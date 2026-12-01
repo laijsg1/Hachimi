@@ -1,5 +1,6 @@
 import type { Message, Turn } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
+import { executeUntilQuiescent } from '../acp/agent-executor.ts'
 import { EventCollapser } from '../acp/event-collapser.ts'
 import type { openDatabase } from '../db/database.ts'
 import { findLocalMessage, getSession } from '../db/sessions.ts'
@@ -61,7 +62,7 @@ export function createTurnOrchestrator(ctx: Context) {
     const chunks: string[] = []
     let status: 'completed' | 'cancelled' | 'failed'
     try {
-      const outcome = await runAgent(signal, () => executor.execute({
+      const outcome = await runAgent(signal, () => executeUntilQuiescent(executor, {
         sessionId: turn.sessionId, text, signal,
         onUpdate(update) {
           const event = collapser.consumeUpdate(update)

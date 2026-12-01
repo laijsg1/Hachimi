@@ -42,6 +42,7 @@ export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose
       data-full={full || undefined}
       data-sidebar={sidebar ? true : undefined}
       data-inline={inline || undefined}
+      data-swipe-to-close={swipeToClose || undefined}
       aria-labelledby={heading}
       onCancel={(event) => { event.preventDefault(); onClose() }}
       onClick={(event) => { if (event.target === event.currentTarget) onClose() }}

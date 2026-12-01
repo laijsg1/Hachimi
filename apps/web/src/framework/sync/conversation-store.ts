@@ -346,7 +346,7 @@ export function createConversationStore(desktop = desktopRuntime()) {
     openExternalUrl: (url: string) => openExternalUrl(url, desktop),
     refreshAfterAgyAuth: () => runtime?.refreshCapabilities(),
     ...navigation.actions,
-    taskPage: (version: number, offset: number, signal: AbortSignal, sessionId?: string) => connectionFor(version).api.tasks(offset, signal, sessionId),
+    taskPage: (version: number, offset: number, signal: AbortSignal, sessionId?: string) => connectionFor(version).api.taskPanel(offset, signal, sessionId),
     upload: (version: number, file: File, signal: AbortSignal) => connectionFor(version).api.upload(file, signal),
     attachment: (version: number, path: string, signal?: AbortSignal, preview = false) => connectionFor(version).api.attachment(path, signal, preview),
     async forgetMemory(version: number, id: string) {

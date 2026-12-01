@@ -56,19 +56,35 @@ export function listTasks(db: DatabaseSync, sessionId: string, limit: number, of
   const sources = onlyWorkers ? "t.source = 'worker'" : "t.source IN ('worker','router','routine','heartbeat')"
   const filter = 't.session_id = ? AND ' + sources + (includeRecent ? '' : ' AND ' + active)
   const count = Number(db.prepare('SELECT count(*) AS total FROM turns t WHERE ' + filter).get(sessionId)?.total)
-  const tasks = db.prepare('SELECT ' + taskFields + ' FROM turns t WHERE ' + filter
-    + ' ORDER BY (' + active + ') DESC, queued_at_ms DESC, t.rowid DESC LIMIT ? OFFSET ?')
-    .all(now, sessionId, limit, offset).map(turnV2From)
-  return { tasks, total: count }
+  return { tasks: taskPage(db, sessionId, filter, limit, offset, now), total: count }
 }
 
-type QueueLane = 'router' | 'worker' | 'foreground'
+export function listTaskPanel(db: DatabaseSync, sessionId: string, limit: number, offset: number, now = Date.now()) {
+  const filter = "t.session_id = ? AND t.source IN ('worker','routine','heartbeat') AND " + active
+  const count = db.prepare("SELECT count(*) AS total, max(t.execution_status = 'running') AS running FROM turns t WHERE " + filter).get(sessionId)
+  return { tasks: taskPage(db, sessionId, filter, limit, offset, now), total: Number(count?.total), running: count?.running === 1 }
+}
+
+function taskPage(db: DatabaseSync, sessionId: string, filter: string, limit: number, offset: number, now: number) {
+  return db.prepare('SELECT ' + taskFields + ' FROM turns t WHERE ' + filter
+    + ' ORDER BY (' + active + ') DESC, queued_at_ms DESC, t.rowid DESC LIMIT ? OFFSET ?')
+    .all(now, sessionId, limit, offset).map(turnV2From)
+}
+
+export type QueueLane = 'router' | 'worker' | 'background'
+const laneSources: Record<QueueLane, string> = {
+  router: "t.source = 'router'",
+  worker: "t.source IN ('user','worker')",
+  background: "t.source IN ('routine','heartbeat')",
+}
 const queueOrder = "CASE source WHEN 'routine' THEN 1 WHEN 'heartbeat' THEN 2 ELSE 0 END, queued_at_ms, t.rowid"
 
+const queueTables = 'FROM turns t LEFT JOIN task_threads tt ON tt.session_id = t.session_id'
+const queueScope = "(t.session_id = ? OR tt.primary_session_id = ?) AND t.execution_status = 'queued'"
 const queueFrom = `
-  FROM turns t LEFT JOIN task_threads tt ON tt.session_id = t.session_id
+  ${queueTables}
   LEFT JOIN messages thread_origin ON thread_origin.id = t.user_message_id AND tt.session_id IS NOT NULL
-  WHERE (t.session_id = ? OR tt.primary_session_id = ?) AND t.execution_status = 'queued'
+  WHERE ${queueScope}
     AND (tt.session_id IS NULL OR t.session_id NOT IN (SELECT value FROM json_each(?)))
     AND (tt.session_id IS NULL OR NOT EXISTS (
       SELECT 1 FROM turns prior JOIN messages m ON m.id = prior.user_message_id
@@ -79,31 +95,30 @@ const queueFrom = `
     ))
 `
 
-function queueFilter(lane: QueueLane) {
-  if (lane === 'router') return "source = 'router'"
-  if (lane === 'foreground') return "source IN ('user', 'worker')"
-  return "source <> 'router'"
+export function hasQueuedUserWorker(db: DatabaseSync, sessionId: string) {
+  return Boolean(db.prepare(`SELECT 1 ${queueTables} WHERE ${queueScope} AND ${laneSources.worker} LIMIT 1`).get(sessionId, sessionId))
 }
 
 export function claimTask(db: DatabaseSync, sessionId: string, lane: QueueLane, epoch: string, now: number, busyThreads: readonly string[] = []) {
   const row = db.prepare(`
     UPDATE turns SET execution_status = 'running', run_epoch = ?, started_at_ms = max(queued_at_ms, ?),
       heartbeat_at_ms = ?
-    WHERE id = (SELECT t.id ${queueFrom} AND ${queueFilter(lane)}
+    WHERE id = (SELECT t.id ${queueFrom} AND ${laneSources[lane]}
       ORDER BY ${queueOrder} LIMIT 1) RETURNING *
   `).get(epoch, now, now, sessionId, sessionId, JSON.stringify(busyThreads))
   return row && turnV2From(row)
 }
 
-export function queuedTaskLane(db: DatabaseSync, sessionId: string, blocked = { worker: false, router: false }, busyThreads: readonly string[] = []): QueueLane | undefined {
-  if (blocked.worker && blocked.router) return
-  const sources = blocked.worker ? queueFilter('router') : blocked.router ? queueFilter('foreground') : '1'
+export function queuedTaskLane(db: DatabaseSync, sessionId: string, blocked: readonly QueueLane[] = [], busyThreads: readonly string[] = []): QueueLane | undefined {
+  const sources = (Object.keys(laneSources) as QueueLane[]).filter((lane) => !blocked.includes(lane)).map((lane) => laneSources[lane])
+  if (!sources.length) return
   const row = db.prepare(`
-    SELECT t.source ${queueFrom} AND ${sources}
+    SELECT t.source ${queueFrom} AND (${sources.join(' OR ')})
     ORDER BY ${queueOrder} LIMIT 1
   `).get(sessionId, sessionId, JSON.stringify(busyThreads))
   if (!row) return
-  return row.source === 'router' ? 'router' : blocked.router ? 'foreground' : 'worker'
+  if (row.source === 'router') return 'router'
+  return row.source === 'routine' || row.source === 'heartbeat' ? 'background' : 'worker'
 }
 
 export function taskActivity(db: DatabaseSync, task: TurnV2, now: number) {

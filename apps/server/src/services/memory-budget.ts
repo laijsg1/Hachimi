@@ -50,8 +50,8 @@ export function createMemoryBudget(options: {
 } = {}) {
   const { probe = probeMemory, maxPhysicalWorkerSlots = 1, startupPeakBytes = workerStartupPeakBytes,
     steadyBytes = workerSteadyBytes, routerBytes = routerReserveBytes } = options
-  let reserved = 0
   let slots = 0
+  let backgroundSlots = 0
   let routerActive = false
   let resident: { evict: () => void } | undefined
   let exclusive = false
@@ -63,22 +63,37 @@ export function createMemoryBudget(options: {
     return Math.max(0, Math.min(sample.hostMemAvailable, sample.cgroupAvailable) - gatewayReserveBytes)
   }
 
-  function reserveWorker() {
-    if (exclusive || slots >= maxPhysicalWorkerSlots || reserved + workerBytes > availableBytes() - (resident ? 0 : routerBytes)) return
+  function reserveWorker(background = false, userQueued = false) {
+    if (exclusive || slots >= maxPhysicalWorkerSlots) return
+    const workerLimit = availableBytes() - routerBytes
+    const remaining = workerLimit - slots * workerBytes
+    if (remaining < workerBytes) return
+    if (background) {
+      const capacity = Math.min(maxPhysicalWorkerSlots, Math.floor(workerLimit / workerBytes))
+      const borrowing = capacity === 1 && slots === 0 && !userQueued && waiters.size === 0
+      const hasSpare = backgroundSlots < capacity - 1 && remaining >= 2 * workerBytes
+      if (!borrowing && !hasSpare) return
+      backgroundSlots++
+    }
     slots += 1
-    reserved += workerBytes
     let released = false
     return () => {
       if (released) return
       released = true
       slots -= 1
-      reserved -= workerBytes
+      if (background) backgroundSlots--
       for (const wake of waiters) wake()
     }
   }
 
+  function routerFits() {
+    return slots * workerBytes + routerBytes <= availableBytes()
+  }
+
   return {
-    maxPhysicalWorkerSlots, availableBytes, reserveWorker,
+    maxPhysicalWorkerSlots, availableBytes,
+    reserveWorker: () => reserveWorker(),
+    reserveBackgroundWorker: (userQueued: boolean) => reserveWorker(true, userQueued),
     isIdle: () => !exclusive && !slots && !routerActive,
     async acquireWorker(signal: AbortSignal) {
       while (!signal.aborted) {
@@ -111,7 +126,7 @@ export function createMemoryBudget(options: {
     },
     reserveRouter() {
       if (exclusive || routerActive) return
-      if (reserved + (resident ? 0 : routerBytes) > availableBytes()) {
+      if (!routerFits()) {
         resident?.evict()
         return
       }
@@ -124,17 +139,15 @@ export function createMemoryBudget(options: {
       }
     },
     backgroundRouterAllowed() {
-      return !exclusive && !routerActive && reserved + (resident ? 0 : routerBytes) <= availableBytes()
+      return !exclusive && !routerActive && routerFits()
     },
     reserveRouterResident(evict: () => void) {
-      if (exclusive || resident || reserved + routerBytes > availableBytes()) return
+      if (exclusive || resident || !routerFits()) return
       const entry = { evict }
       resident = entry
-      reserved += routerBytes
       return () => {
         if (resident !== entry) return
         resident = undefined
-        reserved -= routerBytes
         for (const wake of waiters) wake()
       }
     },

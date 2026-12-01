@@ -1,10 +1,11 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { ReplyToSummary, TurnV2 } from '@hachimi/protocol'
 import type { ThreadScrollPosition } from '../framework/components/use-thread-scroll.ts'
 import { useWelcomeReturn } from '../framework/components/use-welcome-return.ts'
 import { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import type { useConversation } from '../framework/sync/use-conversation.ts'
+import type { useTaskPage } from '../framework/sync/use-task-page.ts'
 import { useVoice } from '../framework/voice/use-voice.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AmbientInviteCard } from './AmbientInviteCard.tsx'
@@ -18,17 +19,17 @@ import { TaskDirectory, TaskSourceCard } from './TaskThreadSetup.tsx'
 type Gateway = ReturnType<typeof useConversation>
 type Entry = Gateway['threadViews'][number]
 
-export function SessionConversation({ gateway, state, visible, entry, notices, taskDrawerOpen, onTaskDrawerOpenChange }: {
+export function SessionConversation({ gateway, state, visible, entry, notices, taskPage, onCloseTasks }: {
   gateway: Gateway
   state: Entry['view']
   visible: boolean
   entry?: Entry
   notices: WelcomeNoticeProps
-  taskDrawerOpen?: boolean
-  onTaskDrawerOpenChange?: (open: boolean) => void
+  taskPage?: ReturnType<typeof useTaskPage>
+  onCloseTasks?: () => void
 }) {
   const { gatewayVersion, capabilities } = gateway
-  const { activeTasks, activeTasksTotal, dots, replyPreviews, permissions, messages, oldestLoadedSeq, viewingHistory, paging } = state
+  const { activeTasks, dots, replyPreviews, permissions, messages, oldestLoadedSeq, viewingHistory, paging } = state
   const primaryRoute = entry ? 0 : gateway.primaryRoute
   const pushTarget = gateway.pushTarget?.key === (entry?.key ?? null) ? gateway.pushTarget : undefined
   const connected = gateway.status === 'connected' && (!entry?.sessionId || state.status === 'connected')
@@ -37,7 +38,6 @@ export function SessionConversation({ gateway, state, visible, entry, notices, t
   const position = useRef<ThreadScrollPosition>({ atBottom: true })
   const [draft, setDraft] = useState('')
   const [replyTo, setReplyDraft] = useState<ReplyToSummary>()
-  const closeTaskDrawer = useCallback(() => onTaskDrawerOpenChange?.(false), [onTaskDrawerOpenChange])
   const chooseReply = setReplyDraft
   const attachments = useAttachmentDraft(gatewayVersion)
   const voice = useVoice(gateway.threadRoute, (text) => setDraft((current) =>
@@ -95,9 +95,9 @@ export function SessionConversation({ gateway, state, visible, entry, notices, t
       </div>
     )}
     {entry && <TaskSourceCard key={entry.key} sessionId={entry.sessionId} source={entry.source} connection={gateway.connection} />}
-    {!entry && taskDrawerOpen && (
-      <TaskDrawer taskThreads={taskThreads} selectedThread={gateway.selectedThread ?? undefined}
-        onClose={closeTaskDrawer}
+    {!entry && taskPage && onCloseTasks && (
+      <TaskDrawer page={taskPage} taskThreads={taskThreads} selectedThread={gateway.selectedThread ?? undefined}
+        onClose={onCloseTasks}
         interaction={{ connected, dots, onAction: taskAction }} messages={messageIndex} />
     )}
     {showThread ? (
