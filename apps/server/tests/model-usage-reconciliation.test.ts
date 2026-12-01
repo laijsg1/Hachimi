@@ -56,12 +56,18 @@ it('reads WAL rows with rowid zero, projects only counts and reconciles the capt
     expect({ input, read, percent: (100 * read / input).toFixed(4) }).toEqual({ input: 23341, read: 9502, percent: '40.7095' })
 
     const next = counter.baseline(false)
+    // Agy compacts non-count prompt blobs on previous rows when appending a new turn.
+    db.prepare('UPDATE gen_metadata SET data = ? WHERE idx = 1')
+      .run(field(1, Buffer.concat([field(4, Buffer.concat([field(2, 2288), field(3, 193), field(5, 9502)])), field(19, 'gemini-4-hydrogen')])))
     generation(2, Buffer.concat([field(2, -1), field(3, 2n ** 53n), field(5, 0)]), '/private/' + confidential)
     insert.run(3, Buffer.from([0xff]))
     expect(counter.window(next)).toEqual({ capture: 'partial', rows: [
       { rowid: 2, model: null, inputMiss: null, cacheRead: 0, output: null, bad: false },
       { rowid: 3, model: null, inputMiss: null, cacheRead: null, output: null, bad: true },
     ] })
+    db.prepare('UPDATE gen_metadata SET data = ? WHERE idx = 1')
+      .run(field(1, Buffer.concat([field(4, Buffer.concat([field(2, 9999), field(3, 193), field(5, 9502)])), field(19, 'gemini-4-hydrogen')])))
+    expect(counter.window(next)).toEqual({ capture: 'ambiguous', rows: [] })
     db.exec('DELETE FROM gen_metadata')
     expect(counter.window(next)).toEqual({ capture: 'ambiguous', rows: [] })
   } finally { rmSync(home, { recursive: true, force: true }) }

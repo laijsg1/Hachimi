@@ -106,6 +106,10 @@ export async function prepareWorkerContinuation(options: {
   const continuation: WorkerContinuation = {
     activation,
     expected: candidate && model ? { model, thought, providerVersion: previous.provider_version, route: routing.resumeRoute(model, thought) } : undefined,
+    async verifyIdentity() {
+      const current = await cache.identity(backend)
+      return current.account === env.account && current.credential === env.credential
+    },
     async blocks(kind) {
       const capsule = () => workerCapsule(db, lease.chainId, task,
         !['worker_account_changed', 'worker_permissions_changed', 'worker_profile_changed', 'worker_attachment_scope_changed'].includes(incompatible ?? ''))

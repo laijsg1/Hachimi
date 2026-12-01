@@ -99,7 +99,10 @@ export class AgyAcpExecutor implements AgentExecutor {
       }
       if (cache && scope) {
         const current = await this.options.sessionCache!.credential(cache.home, Boolean(this.options.fakeAgy))
-        if (current.account !== scope.account || current.credential !== scope.credential) throw new Error('worker_credential_snapshot_changed')
+        const matched = current.account === scope.account && current.credential === scope.credential
+        const keychainValid = !matched && process.platform === 'darwin' && !current.reusable && current.credential === 'anonymous'
+          && Boolean(await continuation?.verifyIdentity?.())
+        if (!matched && !keychainValid) throw new Error('worker_credential_snapshot_changed')
       }
       for (;;) {
         if (this.closing) return 'cancelled'

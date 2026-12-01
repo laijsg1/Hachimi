@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
@@ -71,5 +71,29 @@ it('derives a reusable Mac Keychain credential only with an active auth generati
     expect(first.reusable).toBe(true)
     expect(second.reusable).toBe(true)
     expect(first.credential).not.toBe(second.credential)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+it('seals agy-created 0o755 conversations directories during session cache finish', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-seal-dir-')))
+  try {
+    const cache = createSessionCache(await prepareSessionCacheRoot(root, 'worker'))
+    const identity = await cache.credential(undefined, true)
+    const scopeId = randomUUID()
+    const chainId = randomUUID()
+    const epoch = randomUUID()
+    const sessionId = randomUUID()
+    const handle = await cache.activate({
+      format: 1, role: 'worker', mode: 'scoped', homeScope: scopeId, chainId, fence: 1, epoch,
+      account: identity.account, credential: identity.credential, cwd: root, reportScope: randomUUID(), mcpServers: [],
+    }, false)
+    const convDir = join(handle.home, '.gemini', 'antigravity-cli', 'conversations')
+    await mkdir(convDir, { recursive: true })
+    await chmod(convDir, 0o755)
+    await writeFile(join(convDir, sessionId + '.db'), 'sqlite-placeholder', { mode: 0o644 })
+    expect(await handle.finish(sessionId)).toBe(true)
+    expect(await cache.verifyStoredScope(scopeId, {
+      chainId, sessionId, epoch, account: identity.account, credential: identity.credential,
+    }, false)).toBe(true)
   } finally { await rm(root, { recursive: true, force: true }) }
 })

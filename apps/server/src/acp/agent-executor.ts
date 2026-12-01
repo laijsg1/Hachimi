@@ -16,6 +16,7 @@ export type WorkerSetup = {
 export type WorkerContinuation = {
   activation: WorkerActivation
   expected?: { model: string; thought: string; providerVersion: string | null; route: SessionRouter }
+  verifyIdentity?: () => Promise<boolean>
   blocks(kind: 'seed' | 'delta'): Promise<ContentBlock[]>
   onPrepared(setup: WorkerSetup): void
   beforePrompt(setup: WorkerSetup): void

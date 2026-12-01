@@ -46,9 +46,11 @@ function decode(rowid: number, data: unknown): GenerationCount {
 function anchorDigest(db: DatabaseSync, rowid: number) {
   const row = db.prepare('SELECT data FROM gen_metadata WHERE rowid=?').get(rowid)
   if (!row) return null
-  return row.data instanceof Uint8Array
-    ? createHash('sha256').update(row.data).digest('hex')
-    : 'bad:' + typeof row.data
+  if (!(row.data instanceof Uint8Array)) return 'bad:' + typeof row.data
+  const parsed = decode(rowid, row.data)
+  return parsed.bad
+    ? 'raw:' + createHash('sha256').update(row.data).digest('hex')
+    : 'counts:' + JSON.stringify([parsed.rowid, parsed.model, parsed.inputMiss, parsed.cacheRead, parsed.output])
 }
 
 function snapshot(path: string, baseline?: Baseline): Snapshot {

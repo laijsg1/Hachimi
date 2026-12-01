@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { constants } from 'node:fs'
-import { chmod, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { agyCliDir, privateToken, routerTokenName } from './router-credentials.ts'
@@ -168,7 +168,7 @@ export function createSessionCache(root: string, flatRuntime?: string) {
             const files: FileIdentity[] = []
             for (const { dir, files: names } of paths) {
               try {
-                await directory(dir)
+                await directory(dir, false, true)
               } catch (error) {
                 if (isAbsent(error)) continue
                 throw error
@@ -214,6 +214,5 @@ export async function prepareSessionCacheRoot(parent: string, role: 'worker' | '
 export async function makeProviderLibraryPrivate(home: string) {
   const cli = agyCliDir(home)
   await mkdir(cli, { recursive: true, mode: 0o700 })
-  await directory(cli)
-  await chmod(cli, 0o700)
+  await directory(cli, false, true)
 }

@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
+import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { agyCliDir } from './router-credentials.ts'
@@ -22,14 +22,15 @@ export const anchorFileName = '.cache-anchor.json'
 
 export const isAbsent = (error: unknown) => error instanceof Error && 'code' in error && error.code === 'ENOENT'
 
-export async function directory(path: string, create = false) {
+export async function directory(path: string, create = false, seal = false) {
   if (create) await mkdir(path, { mode: 0o700 }).catch((error: unknown) => {
     if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
   })
   const info = await lstat(path)
-  if (!info.isDirectory() || await realpath(path) !== path || info.uid !== process.getuid?.() || (info.mode & 0o077)) {
+  if (!info.isDirectory() || await realpath(path) !== path || info.uid !== process.getuid?.() || (!seal && (info.mode & 0o077))) {
     throw new Error('session_cache_directory_invalid')
   }
+  if (seal && (info.mode & 0o077)) await chmod(path, 0o700)
 }
 
 export async function fileIdentity(path: string, name: string, seal = false): Promise<FileIdentity> {
