@@ -25,6 +25,12 @@ import { createWorkbenchTools } from '../src/services/workbench-tools.ts'
 import { appsUpstream, canary, redirectUri, sampleKey, trialRead, trialWrite } from '../../../tools/hachimi-ctl/tests/support/apps-upstream.ts'
 import { tlsFixture } from './support/tls.ts'
 
+const stubProactivity = {
+  reminders: { list: () => [], create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+  routines: { list: () => [], create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+  heartbeat: { status: vi.fn(), tasks: vi.fn(), patch: vi.fn(), setTasks: vi.fn() },
+} as unknown as Parameters<typeof createWorkbenchTools>[0]
+
 const cleanups: (() => void | Promise<void>)[] = []
 afterEach(async () => {
   for (const clean of cleanups.splice(0).reverse()) await clean()
@@ -51,7 +57,7 @@ async function fixture() {
   const permissions = createPermissionCoordinator(db, runEpoch, events, async () => {}, lifetime.signal, 60_000, () => {})
   const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault, outbound })
   cleanups.push(() => { lifetime.abort(); return broker.close() })
-  return { ...createApps({ db, vault, broker, outbound }, redirectUri, upstream.url), db, upstream, broker, directory }
+  return { ...createApps({ db, vault, broker, outbound }, redirectUri, upstream.url), db, upstream, broker, directory, events, permissions, lifetime, runEpoch }
 }
 
 it.each([
@@ -305,11 +311,6 @@ it('parses gemini/agy/claude mcp add HTTP commands, rejects stdio/env variants, 
     now: 2, runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
   })
   const task = claimTask(db, sessionId, 'worker', runEpoch, 2)!
-  const stubProactivity = {
-    reminders: { list: () => [], create: vi.fn(), update: vi.fn(), delete: vi.fn() },
-    routines: { list: () => [], create: vi.fn(), update: vi.fn(), delete: vi.fn() },
-    heartbeat: { status: vi.fn(), tasks: vi.fn(), patch: vi.fn(), setTasks: vi.fn() },
-  } as unknown as Parameters<typeof createWorkbenchTools>[0]
   const tools = createWorkbenchTools(stubProactivity, apps, sessionId, events)
   const addResult = await tools.get('add_mcp_server')!.prepare({
     text: `claude mcp add --transport http xpoz ${upstream.endpoint} --header "Authorization: Bearer ${canary}"`,
@@ -340,4 +341,90 @@ it('parses gemini/agy/claude mcp add HTTP commands, rejects stdio/env variants, 
     grant.progress,
   )
   expect(apps.mcp.list().servers).toEqual([])
+})
+
+it('changes connected app grants through the workbench with a scoped confirmation only for added write access', async () => {
+  const apps = await fixture()
+  const { composio, upstream, db, events, permissions, lifetime, runEpoch } = apps
+  composio.setKey(sampleKey)
+  const read = 'NOTION_LOOKUP_TICKET_' + randomUUID()
+  const write = 'NOTION_UPDATE_TICKET_' + randomUUID()
+  upstream.composioTools.set('notion', [{ slug: read }, { slug: write }])
+  const { id } = composio.create({ label: '值班 Notion', toolkit: 'notion' })
+  await composio.connect(id)
+  await apps.complete(upstream.composioCallback().href)
+  composio.create({ label: '尚未连接', toolkit: 'gmail' })
+
+  const sessionId = initializePrimary(db, 1)
+  admitPrimaryMessage(db, sessionId, { localId: 'grant', text: '启用值班工具' }, {
+    now: 2, runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+  })
+  const task = claimTask(db, sessionId, 'worker', runEpoch, 2)!
+  const tools = createWorkbenchTools(stubProactivity, apps, sessionId, events)
+  const progress = createTurnProgress(projectTurnV1(task), events)
+  const grant = {
+    id: 'g1', token: 't', phase: 'ready' as const, task, progress,
+    signal: lifetime.signal, onExternalCall: vi.fn(), binding: { turnId: task.id, runEpoch, executionGeneration: task.generation, tools },
+    revoke() {}, touch() {},
+  }
+  let updates = 0
+  let pendingId: string | undefined
+  const subscription = events.subscribe((frame) => {
+    if (frame.type === 'apps.updated') updates++
+    if (frame.type === 'permission.updated' && frame.permission.status === 'pending') pendingId = frame.permission.id
+  }, 'active', () => true, 2)
+  const call = (name: string, args: object) => dispatchWorkbench(grant, grant.binding, {
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
+  }, () => true, permissions)
+  const patch = (...tools: { name: string; granted: boolean; access?: 'read' | 'write' }[]) =>
+    call('grant_connected_app_tools', { id, grants: { tools } })
+  const resolve = async (optionId: string) => {
+    const current = pendingId
+    if (!current) throw new Error('permission card expected')
+    pendingId = undefined
+    await permissions.resolve(current, { outcome: 'selected', optionId })
+  }
+  try {
+    const listed = await call('list_connected_apps', {})
+    if (!listed.content) throw new Error('list response expected')
+    expect(JSON.parse(listed.content[0]!.text)).toEqual([{
+      id, label: '值班 Notion', toolkit: 'notion', tools: [
+        { name: read, classifiedAccess: 'read', access: 'read', granted: true, schemaChanged: false },
+        { name: write, classifiedAccess: 'write', access: 'write', granted: false, schemaChanged: false },
+      ],
+    }])
+    expect(grant.onExternalCall).not.toHaveBeenCalled()
+    await patch({ name: read, granted: false })
+    await patch({ name: read, granted: true })
+    expect(pendingId).toBeUndefined()
+    expect(updates).toBe(2)
+
+    const denied = expect(patch({ name: write, granted: true })).rejects.toThrow('broker_approval_denied')
+    await resolve('reject_once')
+    await denied
+    expect(updates).toBe(2)
+    expect(composio.listConnected()[0]!.tools[1]!.granted).toBe(false)
+    const allowed = patch({ name: write, granted: true })
+    await resolve('allow_once')
+    await allowed
+    expect(composio.listConnected()[0]!.tools[1]).toMatchObject({ granted: true, access: 'write' })
+
+    const stale = expect(patch({ name: write, granted: true, access: 'read' })).rejects.toThrow('apps_connection_changed')
+    await patch({ name: read, granted: false })
+    await resolve('allow_once')
+    await stale
+    expect(composio.listConnected()[0]!.tools[1]!.access).toBe('write')
+
+    const waiver = patch({ name: write, granted: true, access: 'read' })
+    await resolve('allow_once')
+    await waiver
+    expect(composio.listConnected()[0]!.tools[1]).toMatchObject({ granted: true, access: 'read' })
+    await patch({ name: write, granted: false })
+    expect(pendingId).toBeUndefined()
+    expect(composio.listConnected()[0]!.tools[1]!.granted).toBe(false)
+    expect(updates).toBe(6)
+  } finally {
+    subscription.close()
+    progress.stop()
+  }
 })

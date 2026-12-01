@@ -10,7 +10,7 @@ export function AccountCenter({ agyAuth }: { agyAuth: ReturnType<typeof useAgyAu
   return (
     <div className="space-y-5">
       <AgyAuthSection agyAuth={agyAuth} />
-      {agyAuth.status?.state === 'signed_in' && <AgyUsageSection connection={connection} />}
+      {agyAuth.status?.state === 'signed_in' && !agyAuth.status.busy && !agyAuth.actionPending && <AgyUsageSection connection={connection} />}
     </div>
   )
 }

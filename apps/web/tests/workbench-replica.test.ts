@@ -117,7 +117,7 @@ it('keeps live probe options when the first bootstrap returns older config', asy
   }
 })
 
-it.each(['assistant', 'receipt', 'system_notice'] as const)('clears a preview on %s and rejects a late frame while the Router is still running', async (kind) => {
+it.each(['assistant', 'receipt', 'system_notice', 'completed-first'] as const)('holds a preview until the %s final message arrives and rejects late frames', async (kind) => {
   const task = {
     id: 'router', sessionId: 'session', userMessageId: 'origin', parentTurnId: null, dispatchKey: null,
     source: 'router', title: 'Router', executionStatus: 'running', generation: 1, inputWatermarkSeq: 1,
@@ -148,10 +148,16 @@ it.each(['assistant', 'receipt', 'system_notice'] as const)('clears a preview on
       sessionId: 'session', turnId: 'router', generation: 1, text })
     preview('partial')
     expect(replica.snapshot().replyPreviews.router?.text).toBe('partial')
+    if (kind === 'completed-first') {
+      wire.onFrame({ version: 2, kind: 'persistent', type: 'task.updated',
+        task: { ...task, executionStatus: 'completed', endedAtMs: 2 } })
+      expect(replica.snapshot().activeTasks).toEqual([])
+      expect(replica.snapshot().replyPreviews.router?.text).toBe('partial')
+    }
     wire.onFrame({ version: 2, kind: 'persistent', type: 'message.created', message: {
       id: 'final', seq: 1, turnId: 'router', sessionId: 'session', localId: null, createdAtMs: 2,
       role: kind === 'system_notice' ? 'system' : 'assistant', text: 'final', attachments: [],
-      ...(kind !== 'assistant' && { kind }),
+      ...((kind === 'receipt' || kind === 'system_notice') && { kind }),
     } })
     expect(replica.snapshot().replyPreviews).toEqual({})
     preview('late')

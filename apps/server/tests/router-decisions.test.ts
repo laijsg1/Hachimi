@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { replyPreviewLimit } from '@hachimi/protocol'
 import type { PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
 import { expect, it, vi } from 'vitest'
 import { openDatabase, transaction } from '../src/db/database.ts'
@@ -106,7 +107,7 @@ it('atomically saves a bounded opening and one Worker and validates both retry k
   expect(h.messages()).toEqual([root.message])
   const router = h.claim('router')
   const onMutation = vi.fn()
-  const opening = '🗂'.repeat(250)
+  const opening = '🗂'.repeat(replyPreviewLimit + 10)
   const { tool } = h.tools(router, { opening: () => opening, onMutation })
   db.exec(`CREATE TRIGGER fail_router_commit BEFORE UPDATE OF phase ON router_decisions
     WHEN NEW.phase = 'committed' BEGIN SELECT raise(ABORT, 'test rollback'); END;`)
@@ -125,14 +126,14 @@ it('atomically saves a bounded opening and one Worker and validates both retry k
     expect(await tool(request)).toHaveProperty('error')
   }
   expect(onMutation).toHaveBeenCalledTimes(1)
-  expect(h.messages().find(({ kind }) => kind === 'receipt')?.text).toBe('🗂'.repeat(240))
+  expect(h.messages().find(({ kind }) => kind === 'receipt')?.text).toBe('🗂'.repeat(replyPreviewLimit))
   expect(readTurnInput(db, result.workerTurnId)).toMatchObject({ allowDesktop: false, allowWorkbenchTools: false })
   expect(readRouterDecision(db, router.id)).toMatchObject({ phase: 'committed', committed_action: 'dispatch_worker', target_turn_id: result.workerTurnId })
   const a = h.claim('worker')
   const stopped = beginCancellation(db, h.sessionId, a.id, a.generation, 200, 'Open the browser instead')!
   const successor = settleCancellation(db, stopped.task, 200, 'epoch', true)?.successor
   expect(successor?.generation).toBe(2)
-  expect(readRootOpening(db, successor!)).toBe('🗂'.repeat(240))
+  expect(readRootOpening(db, successor!)).toBe('🗂'.repeat(replyPreviewLimit))
   expect(readTurnInput(db, successor!.id)).toMatchObject({ allowDesktop: false, allowWorkbenchTools: false })
 })
 

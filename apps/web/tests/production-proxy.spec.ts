@@ -88,7 +88,7 @@ test('生产 Web 深色按钮对比度与 VPS 配对提示换行', async ({ page
     await navigate(page, '应用')
     await page.mouse.move(0, 0)
     const apps = page.getByRole('dialog', { name: '应用', exact: true })
-    const outline = apps.getByRole('button', { name: '刷新应用' })
+    const outline = apps.getByRole('button', { name: '重试', exact: true })
     const current = apps.locator('.settings-link[aria-current="page"]')
     const settingsButtons = {
       outline: await measureButtonContrast(outline),

@@ -9,6 +9,8 @@ import type { MemoryBudget } from './memory-budget.ts'
 import { WorkbenchError } from './workbench-error.ts'
 
 export type AgyAuthOptions = { socket?: string; direct?: boolean; modes?: AgyAuthMode[] }
+const usageIntervalMs = 5 * 60_000
+const idleRetryMs = 5000
 
 export function agyAuthOptions(env: NodeJS.ProcessEnv): AgyAuthOptions {
   const socket = env.HACHIMI_AUTH_EXECUTOR_SOCKET
@@ -39,6 +41,7 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
   let refresh = Promise.resolve()
   let configProbe: Promise<void> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  let usageTimer: ReturnType<typeof setTimeout> | undefined
   let watching = false
   let closed = false
   let watchUntil = 0
@@ -64,8 +67,33 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
     }
   }
 
+  function stopUsageRefresh() {
+    clearTimeout(usageTimer)
+    usageTimer = undefined
+  }
+
+  function scheduleUsageRefresh(delay: number) {
+    if (!executor || closed || usageTimer) return
+    const scheduled = setTimeout(async () => {
+      let next = idleRetryMs
+      if (dependencies.budget.isIdle() && !starts.size) {
+        next = usageIntervalMs
+        try { await executor.usage(true) }
+        catch (error) {
+          if (error instanceof AuthExecutorError && error.message === 'agy_signed_out') next = 0
+          else if (error instanceof AuthExecutorError && error.message === 'auth_busy') next = idleRetryMs
+        }
+      }
+      if (usageTimer !== scheduled) return
+      usageTimer = undefined
+      if (next) scheduleUsageRefresh(next)
+    }, delay).unref()
+    usageTimer = scheduled
+  }
+
   async function observe(status: AuthExecutorStatus) {
     if (closed) return
+    if (status.busy || status.state === 'signed_out' || (status.revision && status.revision !== revision)) stopUsageRefresh()
     if (status.revision && status.revision !== revision) {
       revision = status.revision
       refresh = dependencies.reset().catch((error: unknown) => {
@@ -74,7 +102,10 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
       })
     }
     await refresh
-    if (!closed && status.state === 'signed_in' && status.config) dependencies.onConfig(status.config)
+    if (!closed && status.state === 'signed_in' && !status.busy) {
+      if (status.config) dependencies.onConfig(status.config)
+      scheduleUsageRefresh(0)
+    }
   }
 
   function probeConfig() {
@@ -132,6 +163,7 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
       requireActive(principal.id)
       const transport = backend()
       if (!modes.includes(mode)) throw new WorkbenchError(400, 'auth_mode_unavailable')
+      stopUsageRefresh()
       const pending = handle(() => transport.start(mode, principal.id))
       const owned = starts.get(principal.id) ?? new Set()
       owned.add(pending)
@@ -144,6 +176,9 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
         }
         watch(attempt.expiresAtMs)
         return startResponse(attempt)
+      } catch (error) {
+        void probeConfig()
+        throw error
       } finally {
         owned.delete(pending)
         if (!owned.size) starts.delete(principal.id)
@@ -168,12 +203,16 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
       const transport = backend()
       const release = dependencies.budget.reserveExclusive(Boolean(dependencies.revokeRouter))
       if (!release) throw new WorkbenchError(409, 'worker_busy')
+      stopUsageRefresh()
       try {
         await dependencies.revokeRouter?.()
         await handle(() => transport.logout())
         const status = await transport.status(undefined, false).catch(() => unavailable)
         if (!status.revision) await dependencies.reset()
         else await observe(status)
+      } catch (error) {
+        void probeConfig()
+        throw error
       } finally {
         release()
         dependencies.wake()
@@ -191,6 +230,7 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
     async close() {
       closed = true
       clearTimeout(timer)
+      stopUsageRefresh()
       await executor?.close()
       await Promise.all([configProbe, refresh.catch(() => undefined)])
     },

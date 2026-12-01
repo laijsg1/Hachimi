@@ -20,7 +20,8 @@ const dispatchInput = z.strictObject({
   dispatchKey: z.string().min(1).max(160), title: z.string().min(1).max(160).refine((value) => Boolean(value.trim())),
   instruction: z.string().min(1).max(32768).refine((value) => Boolean(value.trim())),
   attachmentIds: attachmentIdsSchema.optional(), desktop: z.boolean().optional(),
-  taskBucket: taskBucketSchema.optional(), complexityScore: z.number().min(0).max(1).optional(),
+  taskBucket: taskBucketSchema.describe('内部任务分类，仅供工具调用。').optional(),
+  complexityScore: z.number().min(0).max(1).describe('内部复杂度，仅供工具调用。研究、深度综合、多模态或代码任务取 0.75–0.95。').optional(),
 })
 const steerInput = cancelTurnRequestSchema.extend({
   instruction: z.string().min(1).max(32768).refine((value) => Boolean(value.trim())),

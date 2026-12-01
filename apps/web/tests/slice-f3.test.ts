@@ -68,8 +68,6 @@ describe('Slice F3 shell and interaction fixes', () => {
     expect(appOauthHtml).not.toContain('target="_blank"')
 
     const composioHtml = renderToStaticMarkup(createElement(ComposioAppsPanel, {
-      available: true,
-      toolQuery: '',
       model: {
         data: {
           configured: false,

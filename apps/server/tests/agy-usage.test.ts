@@ -5,6 +5,9 @@ import { join } from 'node:path'
 import { agyUsageResponseSchema, pairingCreateResponseSchema, pairingRedeemResponseSchema } from '@hachimi/protocol'
 import { expect, test, vi } from 'vitest'
 import { createIsolation, startIsolatedServer } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
+import * as authExecutors from '../src/acp/auth-executor.ts'
+import { createAgyAuth } from '../src/services/agy-auth.ts'
+import { createMemoryBudget } from '../src/services/memory-budget.ts'
 import { createAuthExecutor } from '../src/acp/auth-executor.ts'
 import { connectAuthSocket, createAuthSocket } from '../src/acp/auth-socket.ts'
 
@@ -26,7 +29,7 @@ async function listen(socket: ReturnType<typeof createAuthSocket>, path: string)
   await once(socket.server, 'listening')
 }
 
-test.each(['direct', 'socket'])('usage via %s shares reads, expires at 60s, and invalidates on login and logout', async (transport) => {
+test.each(['direct', 'socket'])('usage via %s shares probes, keeps its cached value, and invalidates on login and logout', async (transport) => {
   const f = await fixture()
   const log = join(f.workspace, 'usage.jsonl')
   const wrapper = await readFile(f.executable, 'utf8')
@@ -62,10 +65,10 @@ if (process.argv[2] === '-p') {
     expect(await auth.usage()).toEqual(first)
     expect(await readCount()).toBe(1)
     now += 1
-    expect(await auth.usage()).toMatchObject({ fetchedAtMs: now })
+    expect(await auth.usage()).toEqual(first)
     now += 1
     expect(await auth.usage(true)).toMatchObject({ fetchedAtMs: now })
-    expect(await readCount()).toBe(3)
+    expect(await readCount()).toBe(2)
 
     const login = await auth.start('code', 'owner')
     await expect(auth.usage()).rejects.toMatchObject({ code: 409, message: 'auth_busy' })
@@ -74,7 +77,7 @@ if (process.argv[2] === '-p') {
     expect((await auth.status(undefined, false)).tier).toBeUndefined()
     now += 1
     expect(await auth.usage()).toMatchObject({ fetchedAtMs: now, tier })
-    expect(await readCount()).toBe(4)
+    expect(await readCount()).toBe(3)
 
     await auth.logout()
     expect((await auth.status(undefined, false)).tier).toBeUndefined()
@@ -104,11 +107,13 @@ if (process.argv[2] === '-p' && existsSync('hold-usage')) {
   const marker = join(f.workspace, 'usage-pid')
   const auth = createAuthExecutor(f.launch)
   try {
-    expect(await auth.usage()).toMatchObject({ tier })
+    const cached = await auth.usage()
+    expect(cached).toMatchObject({ tier })
     await writeFile(hold, '')
     const interrupted = expect(auth.usage(true)).rejects.toMatchObject({ code: 409, message: 'auth_busy' })
     await expect.poll(() => access(marker).then(() => true, () => false)).toBe(true)
     const pid = Number(await readFile(marker, 'utf8'))
+    expect(await auth.usage()).toEqual(cached)
     await auth.logout()
     await interrupted
     expect(() => process.kill(pid, 0)).toThrow()
@@ -239,5 +244,49 @@ test.each(['direct', 'socket', 'missing-socket'])('GET /api/agy/usage via %s aut
     await gateway.stop()
     await socket?.close()
     await f.cleanup()
+  }
+})
+
+test('startup prewarms usage and refreshes every five minutes while idle, then stops on logout and close', async () => {
+  vi.useFakeTimers()
+  let signedIn = true
+  const usage = vi.fn(async () => ({ fetchedAtMs: Date.now(), groups: [] }))
+  const executor = vi.spyOn(authExecutors, 'createAuthExecutor').mockReturnValue({
+    status: async () => ({ state: signedIn ? 'signed_in' : 'signed_out', canLogout: signedIn }),
+    usage, logout: async () => { signedIn = false },
+    close: vi.fn(async () => {}),
+    start: vi.fn(), complete: vi.fn(), cancel: vi.fn(),
+  })
+  const budget = createMemoryBudget({ probe: () => ({ hostMemAvailable: Infinity, cgroupAvailable: Infinity }) })
+  const auth = createAgyAuth({ direct: true }, { executable: 'agy', cwd: '.', args: ['acp'] }, true, {
+    active: () => true, budget, wake() {}, onConfig() {}, async reset() {},
+  })
+  try {
+    await auth.probeConfig()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(usage.mock.calls).toEqual([[true]])
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 1)
+    expect(usage).toHaveBeenCalledTimes(1)
+    const release = budget.reserveWorker()!
+    await vi.advanceTimersByTimeAsync(1)
+    expect(usage).toHaveBeenCalledTimes(1)
+    release()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(usage.mock.calls).toEqual([[true], [true]])
+
+    await auth.logout({ id: 'fixture-owner', role: 'owner', kind: 'device', name: 'Fixture owner' })
+    await vi.advanceTimersByTimeAsync(2 * 5 * 60_000)
+    expect(usage).toHaveBeenCalledTimes(2)
+    signedIn = true
+    await auth.probeConfig()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(usage).toHaveBeenCalledTimes(3)
+    await auth.close()
+    await vi.advanceTimersByTimeAsync(2 * 5 * 60_000)
+    expect(usage).toHaveBeenCalledTimes(3)
+  } finally {
+    await auth.close()
+    executor.mockRestore()
+    vi.useRealTimers()
   }
 })

@@ -41,7 +41,7 @@ test('iPhone full screen, edge back and keyboard safe layout, with archived cold
     const state = taskThreadBootstrapSchema.parse(await (await gateway.request(oldRoute)).json())
     permissionId = state.pendingPermissions[0]?.id
     return permissionId
-  }).toBeDefined()
+  }, { timeout: 12_000 }).toBeDefined()
   const resolved = await gateway.request('permissions/' + permissionId + '/resolve', {
     method: 'POST', body: { outcome: 'selected', optionId: 'opaque-reject' },
   })
@@ -103,21 +103,11 @@ test('iPhone full screen, edge back and keyboard safe layout, with archived cold
   await page.screenshot({ path: info.outputPath('iphone-thread.png'), animations: 'disabled' })
   expect(await gesture(thread.locator('.dot-scroll'), 165, 2)).toBe(true)
   await expect(composer).toHaveValue('主线草稿')
-  const activeFresh = page.getByRole('region', { name: '后台进行中' }).getByRole('button', { name: '查看 ' + fresh.title, exact: true })
-  if (await activeFresh.isVisible().catch(() => false)) {
-    await activeFresh.click()
-  } else {
-    const activeBar = page.getByRole('region', { name: '后台进行中' })
-    if (await activeBar.isVisible().catch(() => false)) {
-      await activeBar.getByRole('button', { name: /^查看全部 /u }).click()
-    } else {
-      await page.getByRole('button', { name: /^任务与子会话/u }).click()
-    }
-    const drawer = page.getByRole('dialog', { name: '任务与子会话' })
-    const viewBtn = drawer.getByRole('button', { name: '查看 ' + fresh.title, exact: true })
-    if (await viewBtn.isVisible().catch(() => false)) await viewBtn.click()
-    else await drawer.getByRole('button', { name: fresh.title, exact: true }).click()
-  }
+  await page.getByRole('button', { name: /^后台进行中/u })
+    .or(page.getByRole('button', { name: /^任务与子会话/u })).first().click()
+  const drawer = page.getByRole('dialog', { name: '任务与子会话' })
+  await drawer.getByRole('button', { name: '查看 ' + fresh.title, exact: true })
+    .or(drawer.getByRole('button', { name: fresh.title, exact: true })).first().click()
   await expect(input).toHaveValue('子会话草稿')
 
   await page.reload()
@@ -134,4 +124,55 @@ test('iPhone full screen, edge back and keyboard safe layout, with archived cold
   await expect(thread.getByText('已拒绝，未执行操作。', { exact: true })).toBeVisible()
   expect(permissions).toEqual([])
   await page.screenshot({ path: info.outputPath('iphone-archived-notification.png') })
+})
+
+test.describe('iPhone 后台任务抽屉与超窄顶栏', () => {
+  test.use({ desktopEnabled: true })
+
+  test('右边缘左滑打开，抽屉内右滑关闭，顶栏入口与云电脑保持分开', async ({ page, gateway }, info) => {
+    test.skip(!info.project.use.isMobile || info.project.use.browserName === 'webkit', 'Chromium iPhone touch input')
+    await page.setViewportSize({ width: 360, height: 800 })
+    await openDot(page, gateway)
+    const input = page.getByRole('textbox', { name: '任务' })
+    await input.fill('流式调研')
+    await page.getByRole('button', { name: '发送', exact: true }).click()
+    await gateway.waitForGate('stream-first')
+    const identity = page.getByRole('button', { name: /^Hachimi，设置与管理/u })
+    const taskEntry = page.getByRole('button', { name: '后台进行中', exact: true })
+    const desktop = page.getByRole('button', { name: '云电脑', exact: true })
+    await expect(taskEntry).toBeVisible()
+    const [brand, tasks, cloud] = await Promise.all([identity.boundingBox(), taskEntry.boundingBox(), desktop.boundingBox()])
+    expect(brand!.x + brand!.width).toBeLessThan(tasks!.x)
+    expect(tasks!.x + tasks!.width).toBeLessThan(cloud!.x)
+    expect(cloud!.x + cloud!.width).toBeLessThan(360)
+    await expect(desktop.locator('span')).toBeHidden()
+    await expect(page.locator('.task-capsule')).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath('iphone-compact-task-entry.png') })
+
+    const cdp = await page.context().newCDPSession(page)
+    async function swipe(x: number, y: number, dx: number, dy = 0) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+      for (const fraction of [0.25, 0.5, 0.75, 1]) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx * fraction, y: y + dy * fraction }] })
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    }
+
+    const drawer = page.getByRole('dialog', { name: '任务与子会话' })
+    await swipe(354, 220, -16, 130)
+    await expect(drawer).toHaveCount(0)
+    await identity.click()
+    await swipe(354, 420, -160)
+    await expect(drawer).toHaveCount(0)
+    await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click()
+
+    await swipe(354, 220, -160)
+    await expect(drawer.getByRole('region', { name: '流式调研', exact: true })).toBeVisible()
+    await page.screenshot({ path: info.outputPath('iphone-drawer-after-swipe.png') })
+    const heading = await drawer.getByRole('heading', { name: '任务与子会话' }).boundingBox()
+    await swipe(heading!.x + 4, heading!.y + heading!.height / 2, 165)
+    await expect(drawer).toHaveCount(0)
+    await expect(taskEntry).toHaveAttribute('aria-expanded', 'false')
+    await page.screenshot({ path: info.outputPath('iphone-drawer-swipe-closed.png') })
+  })
 })

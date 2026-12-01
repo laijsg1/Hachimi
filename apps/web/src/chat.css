@@ -178,7 +178,7 @@
   min-width: 0;
   padding: 10px 14px;
   border-radius: 18px;
-  background: var(--secondary);
+  background: var(--dot-assistant);
 }
 
 .thread-message[data-variant="user"] {

@@ -52,7 +52,6 @@ type Context = {
   desktopExecutor?: AgentExecutor
   permissionLifetimeMs?: number
   routinePermissionLifetimeMs?: number
-  progressIntervalMs?: number
   memoryChannel?: ModelTierChannel
   routingChannel?: ModelTierChannel
   memoryCredentials?: readonly string[]
@@ -171,7 +170,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     }
   }
   const modelRouter = new AdaptiveModelRouter(db, ctx.deterministicRouting ? seededRandom(42) : Math.random)
-  const worker = createPrimaryWorker({ ...ctx, ambient, modelRouter, seedMenus, timeline })
+  const worker = createPrimaryWorker({ ...ctx, ambient, modelRouter, seedMenus })
 
   function finish(task: TurnV2, status: 'completed' | 'failed' | 'cancelled' | 'interrupted_unknown',
     drained: boolean, reply?: NonNullable<Parameters<typeof completeTask>[5]>, failureReason?: string) {

@@ -245,7 +245,7 @@ export async function createGateway(options: GatewayOptions) {
     db, sessionId: primarySessionId, epoch: runEpoch, events, permissions, shutdown: shutdown.signal, desktop, desktopBridge, desktopAutomationEnabled, workspace, defaultModel: options.launch.defaultModel,
     attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled, threadHooks: taskThreads.hooks, projectExecution, projectExecutor,
     budget, fake, deterministicRouting: isolated, scopedReports: Boolean(scopedExecutor), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
-    permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, progressIntervalMs: options.progressIntervalMs,
+    permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs,
     vault, memoryChannel: inference?.channel, routingChannel: foreground?.channel, memoryCredentials: [options.token, options.vaultOpsToken ?? ''],
     routerAvailable: foreground ? () => foreground.channel.available() : undefined,
     routerWaitForDrain: Boolean(foreground) || options.routerWaitForDrain,
@@ -298,7 +298,7 @@ export async function createGateway(options: GatewayOptions) {
     const { modelConfig } = primary.config()
     if (!modelConfig) return agyAuth.probeConfig()
   }
-  void ensureConfig()
+  void agyAuth.probeConfig()
   const pairing = createPairingService(db, options, async (id) => {
     auth.disconnect(id)
     desktop?.revoke(id)

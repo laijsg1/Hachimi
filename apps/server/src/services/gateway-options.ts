@@ -67,7 +67,6 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   brokerPort?: number
   brokerToolBudget?: number
   outbound?: OutboundHttp
-  progressIntervalMs?: number
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
   projectRoots?: string
   projectVerified?: boolean
@@ -169,7 +168,6 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     token: env.HACHIMI_AUTH_TOKEN ?? '',
     gateDir: env.HACHIMI_TEST_GATE_DIR,
     routinePermissionLifetimeMs: isolated && Number.isSafeInteger(routineLifetime) && routineLifetime > 0 ? routineLifetime : undefined,
-    progressIntervalMs: env.HACHIMI_WORKER_PROGRESS_INTERVAL_MS === undefined ? undefined : Number(env.HACHIMI_WORKER_PROGRESS_INTERVAL_MS),
     permissionLifetimeMs: fakeAgy && Number.isSafeInteger(lifetime) && lifetime > 0 && lifetime <= 3600000 ? lifetime : undefined,
     launch: {
       executable: env.HACHIMI_AGY ?? 'agy',

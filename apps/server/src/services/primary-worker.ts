@@ -3,7 +3,7 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { projectTurnV1, replyPreviewLimit } from '@hachimi/protocol'
-import type { MessageV2, TurnV2 } from '@hachimi/protocol'
+import type { TurnV2 } from '@hachimi/protocol'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import type { prepareProjectExecution } from '../acp/project-execution.ts'
 import { findTaskThread, recordTaskThreadOutput, setTaskThreadDirectory, setTaskThreadStatusLabel } from '../db/task-threads.ts'
@@ -38,7 +38,6 @@ import { workerPrompt } from './primary-context.ts'
 import { stripOpening } from './receipt-text.ts'
 import { sealWorkerReports } from './report-sealing.ts'
 import { createTurnProgress } from './turn-progress.ts'
-import { startWorkerTimelineProgress } from './worker-timeline-progress.ts'
 
 type WorkerContext = {
   ambient?: PrimaryAmbient
@@ -47,8 +46,6 @@ type WorkerContext = {
   desktopExecutor?: AgentExecutor
   permissionLifetimeMs?: number
   routinePermissionLifetimeMs?: number
-  progressIntervalMs?: number
-  timeline?: (message: MessageV2) => void
   broker?: McpBroker
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
   desktopAutomationEnabled: boolean
@@ -114,7 +111,7 @@ function isReportEdit(toolCall: ToolPermission['toolCall'], cwd: string, directo
 export function createPrimaryWorker(ctx: WorkerContext) {
   const { db, workspace, attachments, desktop } = ctx
 
-  async function executeAttempt(task: TurnV2, signal: AbortSignal, state: WorkerState, attemptNo: number, previous?: ModelArm) {
+  async function executeAttempt(task: TurnV2, signal: AbortSignal, state: WorkerState, attemptNo: number, stream: { published?: string }, previous?: ModelArm) {
     const input = readTurnInput(db, task.id)
     const reportScope = attemptNo === 1 ? task.id : randomUUID()
     const directory = join(workspace, 'reports', reportScope)
@@ -168,7 +165,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const progress = createTurnProgress(projectTurnV1(task), ctx.events, 2)
     const chunks: string[] = []
     let preview = ''
-    let publishedPreview: string | undefined
+    const opening = readRootOpening(db, task)
     let previewTimer: ReturnType<typeof setTimeout> | undefined
     let resultBytes = 0
     let lastActivity = 0
@@ -180,9 +177,11 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     function publishPreview() {
       previewTimer = undefined
       if (signal.aborted) return
-      const text = stripOpening(preview, readRootOpening(db, task))
-      if (text === publishedPreview) return
-      publishedPreview = text
+      if (opening?.startsWith(preview.trimStart())) return
+      const text = stripOpening(preview, opening)
+      // A fresh attempt can continue an existing prefix. Otherwise keep it visible until the final reply arrives.
+      if (!text.trim() || text === stream.published || (stream.published && !text.startsWith(stream.published))) return
+      stream.published = text
       ctx.events.replyPreview(task, text)
       if (thread && recordTaskThreadOutput(db, task.sessionId, Date.now(), text)) ctx.threadHooks?.publish(task.sessionId)
     }
@@ -190,7 +189,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     function previewChunk(chunk: string) {
       if (!chunk || preview.length >= replyPreviewLimit || signal.aborted) return
       preview = (preview + chunk).slice(0, replyPreviewLimit)
-      if (publishedPreview === undefined) publishPreview()
+      if (stream.published === undefined) publishPreview()
       else previewTimer ??= setTimeout(publishPreview, 80).unref()
     }
 
@@ -212,9 +211,6 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         if (status === 'completed' || status === 'failed') operation(id, null, status === 'completed' ? 'succeeded' : status)
       }
     }
-
-    const timeline = startWorkerTimelineProgress(db, task, signal,
-      ctx.timeline ?? ((message) => ctx.events.persistent({ type: 'message.created', message })), ctx.progressIntervalMs)
 
     async function work() {
       let tools: ReturnType<typeof mountWorkerTools> | undefined
@@ -284,9 +280,8 @@ export function createPrimaryWorker(ctx: WorkerContext) {
                 resultBytes += Buffer.byteLength(event.text)
               }
             } else {
-              progress.observe(event.label)
+              progress.observe(event.summary ?? event.label)
               if (event.summary) {
-                timeline.observe(event.summary)
                 if (thread && setTaskThreadStatusLabel(db, task.sessionId, event.summary, now)) {
                   ctx.threadHooks?.publish(task.sessionId)
                 }
@@ -324,7 +319,6 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         })
         return { status, routing }
       } finally {
-        timeline.stop()
         await tools?.revoke()
       }
     }
@@ -334,7 +328,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       const lastDirectory = project && findTaskThread(db, task.sessionId)?.cwd
       if (lastDirectory) syncDirectory(lastDirectory)
       const reply = status === 'completed' && !signal.aborted
-        ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), readRootOpening(db, task)), reportScope, Boolean(project)) : undefined
+        ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), opening), reportScope, Boolean(project)) : undefined
       const { limited, failureReason, execution } = routing.result()
       const retryArm = limited && status === 'failed' && input.routing.routingMode === 'auto'
         && !externalCall && state.drained ? execution : undefined
@@ -370,10 +364,10 @@ export function createPrimaryWorker(ctx: WorkerContext) {
   }
 
   async function execute(task: TurnV2, signal: AbortSignal, state: WorkerState) {
-    const first = await executeAttempt(task, signal, state, 1)
+    const stream: { published?: string } = {}
+    const first = await executeAttempt(task, signal, state, 1, stream)
     if (!first.retryArm || signal.aborted || hasOperation(db, task)) return first
-    ctx.events.replyPreview(task, '')
-    return executeAttempt(task, signal, state, 2, first.retryArm)
+    return executeAttempt(task, signal, state, 2, stream, first.retryArm)
   }
 
   return { execute }

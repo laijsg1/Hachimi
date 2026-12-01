@@ -15,24 +15,22 @@
 }
 
 .task-bar {
-  flex: none;
-  min-width: 0;
-  max-height: 28dvh;
-  background: var(--glass);
-  backdrop-filter: blur(12px);
-  overflow: auto;
-  overscroll-behavior: contain;
+  gap: 5px;
 }
 
-.task-bar-inner {
-  width: min(100%, 804px);
-  margin-inline: auto;
-  padding: 0 12px 8px;
+.task-count {
+  min-width: 1.25rem;
+  padding-inline: 3px;
+  border-radius: 9999px;
+  background: var(--secondary);
+  text-align: center;
+  font-size: 11px;
 }
 
-.task-list {
-  display: grid;
-  gap: 6px;
+@media (max-width: 380px) {
+  .task-bar > svg:last-child {
+    display: none;
+  }
 }
 
 .task-capsule {

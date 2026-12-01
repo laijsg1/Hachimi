@@ -150,10 +150,14 @@ it.each(['short', 'long', 'quiet', 'cancelled'] as const)('bounds persistent ass
     const entered = Promise.withResolvers<Parameters<Parameters<typeof createPrimaryWorker>[0]['executor']['execute']>[0]>()
     const done = Promise.withResolvers<void>()
     const pushed: string[] = []
-    events.subscribe((frame) => { if (frame.type === 'message.created') pushed.push(frame.message.text) }, 'active', () => true, 2)
+    const labels: string[] = []
+    events.subscribe((frame) => {
+      if (frame.type === 'message.created') pushed.push(frame.message.text)
+      if (frame.type === 'dot.state' && frame.state.status === 'working') labels.push(frame.state.label)
+    }, 'active', () => true, 2)
     const worker = createPrimaryWorker({
       db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
-      modelRouter: new AdaptiveModelRouter(db), progressIntervalMs: 100,
+      modelRouter: new AdaptiveModelRouter(db),
       executor: {
         async execute(turn) {
           entered.resolve(turn)
@@ -176,41 +180,26 @@ it.each(['short', 'long', 'quiet', 'cancelled'] as const)('bounds persistent ass
     vi.advanceTimersByTime(99)
     expect(timeline().map(({ text }) => text)).toEqual(['好的，我来处理一下。'])
     if (mode === 'long') {
-      vi.advanceTimersByTime(1)
-      expect(pushed).toEqual(['正在检索网页资料。'])
-      await observe('search', 'duplicate')
-      vi.advanceTimersByTime(150)
-      expect(pushed).toHaveLength(1)
+      expect(labels).toContain('正在检索网页资料。')
       await observe('fetch')
       await observe('read')
-      vi.advanceTimersByTime(49)
-      expect(pushed).toHaveLength(2)
-      vi.advanceTimersByTime(1)
-      expect(pushed).toHaveLength(2)
-      vi.advanceTimersByTime(50)
+      vi.advanceTimersByTime(800)
+      expect(labels.at(-1)).toBe('正在读取工作区文件整理内容。')
       await observe('edit')
-      vi.advanceTimersByTime(100)
-      expect(pushed).toEqual(['正在检索网页资料。', '正在读取网页内容。', '正在读取工作区文件整理内容。'])
+      vi.advanceTimersByTime(15_000)
+      expect(labels.at(-1)).toBe('正在整理并写入报告文件。')
     }
-    if (mode === 'quiet') {
-      vi.advanceTimersByTime(3000)
-      expect(pushed).toEqual([])
-    }
-    if (mode === 'cancelled') {
-      controller.abort()
-      vi.advanceTimersByTime(3000)
-      expect(pushed).toEqual([])
-    }
+    if (mode === 'cancelled') controller.abort()
+    expect(timeline().map(({ text }) => text)).toEqual(['好的，我来处理一下。'])
+    expect(pushed).toEqual([])
     done.resolve()
     const { status, reply } = await run
     expect(status).toBe(mode === 'cancelled' ? 'cancelled' : 'completed')
     completeTask(db, task, status === 'completed' ? 'completed' : 'cancelled', Date.now(), null, reply)
     vi.advanceTimersByTime(3000)
     const messages = timeline()
-    expect(messages).toHaveLength(mode === 'long' ? 5 : mode === 'cancelled' ? 1 : 2)
+    expect(messages).toHaveLength(mode === 'cancelled' ? 1 : 2)
     expect(new Set(messages.map(({ text }) => text)).size).toBe(messages.length)
-    expect(messages.slice(1, 1 + pushed.length).map(({ text }) => text)).toEqual(pushed)
-    if (mode === 'long') expect(messages.slice(0, 4).map(({ createdAtMs }) => createdAtMs)).toEqual([100_000, 100_100, 100_250, 100_350])
     if (mode !== 'cancelled') expect(messages.at(-1)).toMatchObject({ text: '完整结果', kind: 'worker_result' })
     permissions.close()
   } finally {
@@ -366,7 +355,64 @@ it('syncs sub-thread statusLabel on progress and clears it with final conclusion
     expect(thread?.latestPreview).toBe('最终结论：已核实一手来源。')
     expect(published).toContain('正在检索网页资料。')
     expect(published.at(-1)).toBeNull()
+    expect(db.prepare("SELECT text FROM messages WHERE session_id = ? AND kind = 'receipt'").all(task.sessionId)).toEqual([])
   } finally {
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+it('holds the visible Worker preview through a 429 retry and commits only the successful result', async () => {
+  using db = openDatabase(':memory:')
+  const now = Date.now()
+  const sessionId = initializePrimary(db, now)
+  admitPrimaryMessage(db, sessionId, { localId: 'retry', text: '查找原始访谈' }, {
+    now, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 100_000,
+  })
+  const task = claimTask(db, sessionId, 'worker', 'epoch', now)!
+  const events = createGatewayEvents()
+  const preview = vi.spyOn(events, 'replyPreview')
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 100_000, () => {})
+  const workspace = await mkdtemp(join(tmpdir(), 'hachimi-worker-preview-'))
+  const retryEntered = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  let attempts = 0
+  const worker = createPrimaryWorker({
+    db, events, permissions, workspace, fake: true, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
+    modelRouter: new AdaptiveModelRouter(db),
+    executor: {
+      async execute(turn) {
+        const first = ++attempts === 1
+        const config = { model: first ? 'initial' : 'retry', modelConfig: null, thoughtLevel: null, thoughtLevelConfig: null }
+        turn.onNegotiated?.({ ...config, providerVersion: 'fixture' }, config)
+        await turn.onUpdate({ type: 'agent_message_chunk', sessionId, text: first ? '首先核对节目原文。' : '在节目档案中找到访谈原文。' })
+        if (!first) {
+          retryEntered.resolve()
+          await finish.promise
+          return 'completed'
+        }
+        turn.onProviderError?.(429)
+        return 'failed'
+      },
+      async close() {},
+    },
+  })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const running = worker.execute(task, signal, { drained: true })
+  try {
+    await retryEntered.promise
+    vi.advanceTimersByTime(80)
+    expect(preview.mock.calls.map(([, text]) => text)).toEqual(['首先核对节目原文。'])
+    finish.resolve()
+    const { status, reply } = await running
+    expect(attempts).toBe(2)
+    expect(status).toBe('completed')
+    expect(reply?.text).toBe('在节目档案中找到访谈原文。')
+  } finally {
+    finish.resolve()
+    await running.catch(() => undefined)
+    vi.useRealTimers()
     permissions.close()
     await rm(workspace, { recursive: true, force: true })
   }

@@ -5,7 +5,7 @@ import { Button } from '../framework/vendor/ui/button.tsx'
 import { VaultEntriesPanel } from './VaultEntriesPanel.tsx'
 import { VaultTemplatesPanel } from './VaultTemplatesPanel.tsx'
 
-const states = { ready: '就绪', locked: '已锁定', unconfigured: '未配置' } as const
+const states = { locked: '已锁定', unconfigured: '未配置' } as const
 
 export function VaultCenter({ connection, connected }: { connection: Connection; connected: boolean }) {
   const model = useVault(connection, connected)
@@ -17,14 +17,13 @@ export function VaultCenter({ connection, connected }: { connection: Connection;
   return (
     <div className="apps-panel">
       {!connected ? <p className="text-sm text-muted-foreground">连接网关后可管理保险库。</p> : <>
-        <div className="apps-card vault-status">
+        {status?.status !== 'ready' && <div className="apps-card vault-status">
           <div role="status" className="grid min-w-0 gap-1 text-sm">
-            {status ? <><span className="font-semibold">{states[status.status]}</span>
-              {status.currentKeyId && <span className="break-all text-xs text-muted-foreground">密钥标识 {status.currentKeyId}</span>}</>
+            {status ? <span className="font-semibold">{states[status.status]}</span>
               : <span>{model.busy ? '正在读取保险库…' : '状态暂不可用'}</span>}
           </div>
           <Button type="button" variant="outline" size="sm" disabled={model.busy} onClick={() => void model.run()}>刷新保险库</Button>
-        </div>
+        </div>}
         {status?.status === 'locked' && <p role="alert" className="apps-alert">保险库已锁定（vault_locked）。恢复网关密钥后刷新保险库；确认密钥丢失时，由运维重置并重新录入。</p>}
         {status?.status === 'unconfigured' && <p className="text-sm text-muted-foreground">请由运维配置网关保险库密钥。</p>}
         {model.error && <p role="alert" className="apps-alert">{model.error}</p>}

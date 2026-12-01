@@ -3,6 +3,7 @@ import type { AgyAuthMode } from '@hachimi/protocol'
 import type { ScopedConnection } from '../storage.ts'
 import { createAgyAuthApi } from './agy-auth-api.ts'
 import type { AgyAuthStatus } from './agy-auth-api.ts'
+import { forgetAgyUsage } from './agy-usage-api.ts'
 import { conversationStore } from './conversation-store.ts'
 import { GatewayError } from './gateway-transport.ts'
 
@@ -37,6 +38,7 @@ export function createAgyAuthState(connection: ScopedConnection, onAuthChange: (
   function apply(status: AgyAuthStatus) {
     phase = status.attempt?.phase
     const next = status.state
+    if (next === 'signed_out' || status.busy) forgetAgyUsage(connection)
     const known = next === 'signed_in' || next === 'signed_out'
     const changed = known && account !== undefined && account !== next
     if (known) account = next
@@ -88,6 +90,7 @@ export function createAgyAuthState(connection: ScopedConnection, onAuthChange: (
       if (result) {
         const { attemptId, mode, phase: next, expiresAtMs, authorizationUrl } = result
         phase = next
+        forgetAgyUsage(connection)
         if (state.status) update({ status: { ...state.status, attempt: { id: attemptId, mode, phase: next, expiresAtMs, authorizationUrl } } })
       } else phase = undefined
       if (!result || !activePhases.has(result.phase)) await statusRequest(signal)

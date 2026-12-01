@@ -34,24 +34,11 @@ async function switchThread(page: Page, title: string, mobile: boolean) {
     await page.getByRole('dialog', { name: '切换对话' }).getByRole('button', { name: title, exact: true }).click()
     return
   }
-  const activeView = page.getByRole('region', { name: '后台进行中' }).getByRole('button', { name: '查看 ' + title, exact: true })
-  if (await activeView.isVisible().catch(() => false)) {
-    await activeView.click()
-    return
-  }
-  const activeBar = page.getByRole('region', { name: '后台进行中' })
-  if (await activeBar.isVisible().catch(() => false)) {
-    await activeBar.getByRole('button', { name: /^查看全部 /u }).click()
-  } else {
-    await page.getByRole('button', { name: /^任务与子会话/u }).click()
-  }
+  await page.getByRole('button', { name: /^后台进行中/u })
+    .or(page.getByRole('button', { name: /^任务与子会话/u })).first().click()
   const drawer = page.getByRole('dialog', { name: '任务与子会话' })
-  const drawerView = drawer.getByRole('button', { name: '查看 ' + title, exact: true })
-  if (await drawerView.isVisible().catch(() => false)) {
-    await drawerView.click()
-  } else {
-    await drawer.getByRole('button', { name: title, exact: true }).click()
-  }
+  await drawer.getByRole('button', { name: '查看 ' + title, exact: true })
+    .or(drawer.getByRole('button', { name: title, exact: true })).first().click()
 }
 
 test('idle chrome, fork path, unified active strip, and one live anchor per thread', async ({ page, gateway }, info) => {
@@ -254,7 +241,7 @@ test('groups recent threads by repository inside the unified 任务与子会话 
   for (const title of ['活跃任务 C', '活跃任务 D', '活跃任务 E']) await idleThread(title)
   await openDot(page, gateway)
   await expect(page.getByRole('navigation', { name: '活跃子会话' })).toHaveCount(0)
-  await expect(page.getByRole('region', { name: '后台进行中' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /^后台进行中/u })).toHaveCount(0)
   const trigger = page.getByRole('button', { name: '任务与子会话 (5)', exact: true })
   await expect(trigger).toBeVisible()
   await trigger.click()
@@ -311,13 +298,18 @@ test('unifies active sub-threads in ActiveTasks strip and upgrades anchor card c
     })
   })
   await openDot(page, gateway)
-  const bar = page.getByRole('region', { name: '后台进行中' })
+  const bar = page.getByRole('button', { name: /^后台进行中/u })
   await expect(bar).toBeVisible()
-  await expect(bar.getByText('核对部署配置')).toBeVisible()
-  await expect(bar.getByText('待确认', { exact: true })).toBeVisible()
-  await expect(bar.getByText('等待确认写入线上配置')).toBeVisible()
-  await expect(bar.getByRole('button', { name: '查看 核对部署配置' })).toBeVisible()
+  await expect(bar).not.toContainText('核对部署配置')
+  await expect(page.locator('.task-capsule')).toHaveCount(0)
+  await bar.click()
+  const drawer = page.getByRole('dialog', { name: '任务与子会话' })
+  await expect(drawer.getByText('核对部署配置', { exact: true })).toBeVisible()
+  await expect(drawer.getByText('待确认', { exact: true })).toBeVisible()
+  await expect(drawer.getByText('等待确认写入线上配置')).toBeVisible()
+  await expect(drawer.getByRole('button', { name: '查看 核对部署配置' })).toBeVisible()
 
+  await drawer.getByRole('button', { name: '关闭' }).click()
   const anchor = page.getByRole('button', { name: '打开子会话 核对部署配置' })
   await expect(anchor).toHaveAttribute('data-status', 'awaiting_permission')
   await expect(anchor).toContainText('待你确认 · 点击处理')

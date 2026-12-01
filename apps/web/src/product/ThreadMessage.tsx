@@ -51,7 +51,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
   const download = useDownload(version)
   const [copy, setCopy] = useState('')
   const { text, attachments, role, kind } = message
-  const notice = role === 'system' || kind === 'receipt' || kind === 'system_notice'
+  const notice = role === 'system' || kind === 'system_notice'
   const user = !notice && role === 'user'
   const canReply = canReplyToMessage(message) && (role === 'user' || role === 'assistant')
   const variant = kind === 'scheduled_reminder' ? 'reminder' : notice ? 'notice' : user ? 'user' : 'assistant'
@@ -59,7 +59,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
   if (kind === 'task_thread_anchor' && message.taskThread) return <TaskThreadAnchorCard thread={message.taskThread} />
 
   return (
-    <article className="thread-message" data-variant={variant}>
+    <article className="thread-message" data-variant={variant} data-kind={kind}>
       <div className="thread-bubble" dir="auto" tabIndex={canReply || onFork ? 0 : undefined}>
         {message.replyTo && <div className="thread-quote" aria-label="引用的消息">
           <Reply aria-hidden="true" size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
@@ -87,7 +87,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
         {download.error && <p role="alert" className="thread-download-error">{download.error}</p>}
         {download.savedMessage && <p role="status" className="thread-download-status">{download.savedMessage}</p>}
       </div>
-      {(onFork || canReply || (text && !notice)) && (
+      {(onFork || canReply || (text && !notice && kind !== 'receipt')) && (
         <div className="message-actions" onMouseDown={(event) => event.preventDefault()}>
           {canReply && <Button type="button" variant="ghost" size="icon" title="引用" aria-label="引用"
             onClick={() => onReply({ id: message.id, role, turnId: message.turnId,

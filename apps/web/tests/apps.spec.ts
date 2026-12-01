@@ -1,6 +1,6 @@
 import { writeFile, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
-import { appOauthStartSchema, mcpAppsSchema } from '@hachimi/protocol'
+import { appOauthStartSchema, composioAppsSchema, mcpAppsSchema } from '@hachimi/protocol'
 import { expect, test as base } from '@playwright/test'
 import { appsUpstream, canary, projectedRead, projectedWrite, sampleKey } from '../../../tools/hachimi-ctl/tests/support/apps-upstream.ts'
 import { createIsolation, startIsolatedServer } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
@@ -17,6 +17,7 @@ const assistantMarkdown = '![tracker](https://evil.example/pixel.png) ![other](/
 const test = base.extend<{
   useManagedBroker: boolean; managedBroker?: Awaited<ReturnType<typeof composioBrokerFixture>>; apps: {
   url: string; createPairing: (body: Parameters<typeof issuePairing>[1]) => ReturnType<typeof issuePairing>;
+  enableWriteFor: (id: string) => Promise<void>;
   provider: Awaited<ReturnType<typeof appsUpstream>>; request: (path: string, method?: string, body?: object) => Promise<Response>; lock: () => Promise<void>
 } }>({
   useManagedBroker: [false, { option: true }],
@@ -45,7 +46,17 @@ const test = base.extend<{
       { startsWith: '读取 GitHub 仓库', steps: [brokerCall(managedRead, managedBroker ? managedReadResult : projectedRead, { repository: 'fixture' }, composioServer)] },
       { startsWith: '创建 GitHub 议题', steps: [brokerCall(managedWrite, managedBroker ? managedWriteResult : projectedWrite, { repository: 'fixture' }, composioServer)] },
     ]
-    await writeFile(scenarioPath, JSON.stringify({ steps: [], variants: variants.map((variant) => ({ channel: 'worker', ...variant })) }))
+    function writeScenario(extra: typeof variants = []) {
+      return writeFile(scenarioPath, JSON.stringify({ steps: [], variants: [...variants, ...extra].map((variant) => ({ channel: 'worker', ...variant })) }))
+    }
+    await writeScenario()
+    function enableWriteFor(id: string) {
+      return writeScenario([{ startsWith: '请允许 GitHub 创建议题', steps: [{
+        ...brokerCall('grant_connected_app_tools', '', { id, grants: { tools: [{ name: managedWrite, granted: true }] } },
+          managedBroker ? 'hachimi_1' : 'hachimi_2'),
+        expectPrefix: '{"id":',
+      }] }])
+    }
     const output: string[] = []
     const ops = await pairingOps(port)
     const server = await startIsolatedServer(isolation, 'http://127.0.0.1:9', {
@@ -53,7 +64,7 @@ const test = base.extend<{
       fakeAgy: { scenarioPath, dumpPath: join(isolation.root, 'dump.json') },
     })
     try {
-      await use({ url: server.url, createPairing: (body) => issuePairing(ops, body), provider, request: (path, method = 'GET', body) => fetch(server.url + '/api/' + path, {
+      await use({ url: server.url, enableWriteFor, createPairing: (body) => issuePairing(ops, body), provider, request: (path, method = 'GET', body) => fetch(server.url + '/api/' + path, {
         method, headers: { authorization: 'Bearer ' + server.authToken, 'content-type': 'application/json' },
         body: body && JSON.stringify(body),
       }), lock: () => unlink(join(isolation.root, 'vault.keys.json')) })
@@ -65,6 +76,29 @@ const test = base.extend<{
     }
   },
 })
+
+async function grantWrite(page: Parameters<typeof sendChat>[0], apps: {
+  request: (path: string) => Promise<Response>
+  enableWriteFor: (id: string) => Promise<void>
+}, label: string, screenshot: string) {
+  async function account() {
+    const { accounts } = composioAppsSchema.parse(await (await apps.request('apps/composio')).json())
+    return accounts.find((entry) => entry.label === label)!
+  }
+  const writeTool = async () => (await account()).tools.find(({ name }) => name === managedWrite)
+  expect((await account()).tools.find(({ name }) => name === managedRead)).toMatchObject({ granted: true, access: 'read' })
+  expect(await writeTool()).toMatchObject({ granted: false, access: 'write' })
+  await apps.enableWriteFor((await account()).id)
+  await sendChat(page, '请允许 GitHub 创建议题')
+  const approval = page.getByRole('group', { name: '操作确认' })
+  await expect(approval).toContainText('修改「' + label + '」的写入工具权限')
+  await expect(approval).toContainText(managedWrite + '（执行前确认）')
+  expect(await writeTool()).toMatchObject({ granted: false })
+  await page.screenshot({ path: screenshot })
+  await resolveBrokerApproval(page, '允许执行')
+  await expect.poll(writeTool).toMatchObject({ granted: true, access: 'write' })
+  await expect(approval).toHaveCount(0)
+}
 
 test.describe.configure({ timeout: 60_000 })
 
@@ -90,11 +124,19 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
   await navigate(page, '应用')
   const panel = page.getByRole('dialog', { name: '应用' })
   const preview = panel.getByRole('list', { name: '常用应用' })
-  await expect(panel).toContainText('如需接入自定义 MCP 服务器，直接在对话框把地址或配置发给 Hachimi 即可。')
-  await expect(panel.getByRole('group', { name: '应用类型' })).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: '连接应用', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(panel.getByRole('searchbox')).toHaveCount(1)
+  await expect(panel.getByRole('searchbox', { name: '搜索应用' })).toBeVisible()
+  await expect(panel.getByText(/把地址或配置发给 Hachimi/u)).toHaveCount(0)
+  await expect(panel.locator('meter')).toHaveCount(0)
+  await panel.getByRole('button', { name: '自定义 MCP', exact: true }).click()
+  await expect(panel.getByText(/把地址或配置发给 Hachimi/u)).toBeVisible()
+  await expect(panel.getByRole('searchbox', { name: '搜索工具' })).toBeVisible()
+  await expect(panel.getByRole('region', { name: '自定义 MCP 服务器' })).toBeVisible()
+  await expect(panel.locator('meter')).toHaveJSProperty('max', 48000)
+  await panel.getByRole('button', { name: '连接应用', exact: true }).click()
   await expect(panel.getByLabel('HTTPS 地址或 MCP 配置')).toHaveCount(0)
   await expect(preview.getByRole('button')).toHaveText(['Gmail', 'Google Calendar', 'GitHub', 'Notion', 'Slack', 'Linear'])
-  await expect(panel).toContainText('Hachimi 由你自己托管')
   await preview.getByRole('button', { name: 'Gmail', exact: true }).click()
   await expect(panel.getByLabel('Composio 项目密钥')).toBeFocused()
   await page.screenshot({ path: info.outputPath('composio-preview.png') })
@@ -156,6 +198,7 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
   await expect(assistant.last()).not.toContainText(canary)
 
   await navigate(page, '应用')
+  await panel.getByText('高级：使用自定义 Composio 密钥', { exact: true }).click()
   const key = panel.getByLabel('Composio 项目密钥')
   await key.fill(sampleKey)
   await expect(key).toHaveAttribute('type', 'password')
@@ -166,7 +209,7 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
   await toolkit.fill('slack')
   await panel.getByLabel('账号标签').fill('工作 Slack')
   await panel.getByRole('button', { name: '添加账号' }).click()
-  await expect(panel.getByRole('region', { name: '工作 Slack' }).getByText('slack', { exact: true })).toBeVisible()
+  await expect(panel.getByRole('region', { name: '工作 Slack' })).toBeVisible()
   await preview.getByRole('button', { name: 'GitHub', exact: true }).click()
   await expect(toolkit).toHaveValue('github')
   await panel.getByLabel('账号标签').fill('工作 GitHub')
@@ -176,26 +219,22 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
   await expect(account.getByRole('button', { name: '在浏览器授权' })).toBeVisible()
   await account.getByLabel('粘贴 OAuth 回调 URL').fill(apps.provider.composioCallback().href)
   await account.getByRole('button', { name: '完成授权' }).click()
-  const read = account.getByRole('switch', { name: 'GITHUB_GET_A_REPOSITORY' })
-  await expect(read).toBeChecked()
-  await expect(account.getByText('写入需确认')).toBeVisible()
-  const issue = account.getByRole('switch', { name: 'GITHUB_CREATE_AN_ISSUE' })
-  await expect(issue).not.toBeChecked()
-  await issue.click()
-  await expect(issue).toBeChecked()
+  await expect(account.getByText('已连接', { exact: true })).toBeVisible()
+  await expect(account.getByRole('switch')).toHaveCount(0)
+  await expect(account.getByRole('button', { name: '同步工具' })).toHaveCount(0)
   await expect(toolkit).toBeEditable()
-  await expect(panel.getByText(/解锁工具目录/u)).toHaveCount(0)
   expect(await panel.innerText()).not.toContain(sampleKey)
   expect(await panel.locator('.drawer-content').evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
-  await expect(panel.locator('meter')).toHaveJSProperty('max', 48000)
+  await expect(panel.locator('meter')).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('composio-connected-account.png') })
   await panel.getByRole('button', { name: '关闭', exact: true }).click()
 
+  await grantWrite(page, apps, '工作 GitHub', info.outputPath('composio-chat-grant.png'))
   const composioCalls = () => apps.provider.requests.filter(({ path }) => path.startsWith('/api/v3.1/tools/execute/'))
   await sendChat(page, '读取 GitHub 仓库')
   await expect(assistant.last()).toHaveText(projectedRead)
   await expect(approval).toHaveCount(0)
-  expect(approvals).toHaveLength(2)
+  expect(approvals).toHaveLength(3)
   expect(composioCalls().map(({ path }) => path)).toEqual(['/api/v3.1/tools/execute/GITHUB_GET_A_REPOSITORY'])
   await sendChat(page, '创建 GitHub 议题')
   await expect(approval).toContainText('GITHUB_CREATE_AN_ISSUE')
@@ -210,11 +249,12 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
   await expect(page.getByRole('list', { name: '消息' })).not.toContainText(new RegExp(canary + '|' + sampleKey, 'u'))
 
   await navigate(page, '应用')
-  await account.getByRole('button', { name: '断开此账号' }).click()
+  await account.getByRole('button', { name: '断开连接' }).click()
   await expect(account.getByText('需重连')).toBeVisible()
 
+  await panel.getByRole('button', { name: '关闭', exact: true }).click()
   await apps.lock()
-  await panel.getByRole('button', { name: '刷新应用' }).click()
+  await navigate(page, '应用')
   await expect(panel.getByRole('alert')).toContainText('vault_locked')
   await page.screenshot({ path: info.outputPath('apps-vault-locked.png') })
 })
@@ -244,6 +284,21 @@ test.describe('Composio 托管模式', () => {
     await page.screenshot({ path: info.outputPath('managed-catalog.png') })
 
     const search = panel.getByRole('searchbox', { name: '搜索应用' })
+    const releaseSearch = Promise.withResolvers<void>()
+    await page.route((url) => url.pathname.endsWith('/composio/toolkits') && url.searchParams.get('q') === 'Asana', async (route) => {
+      await releaseSearch.promise
+      await route.continue()
+    })
+    const fullHeight = (await catalog.boundingBox())!.height
+    try {
+      await search.fill('Asana')
+      await expect(panel.getByRole('status')).toHaveText('搜索中…')
+      await expect(catalog.getByRole('heading')).toHaveCount(7)
+      expect((await catalog.boundingBox())!.height).toBe(fullHeight)
+      await expect(search).toBeFocused()
+      await page.screenshot({ path: info.outputPath('managed-catalog-searching.png') })
+    } finally { releaseSearch.resolve() }
+    await expect(catalog.getByRole('heading')).toHaveText(['Asana'])
     await search.fill('Custom')
     await expect(panel.getByText('没有找到应用。')).toBeVisible()
     await search.fill('Asana')
@@ -262,15 +317,12 @@ test.describe('Composio 托管模式', () => {
 
     const account = panel.getByRole('region', { name: '应用账号', exact: true })
       .getByRole('region', { name: 'GitHub', exact: true })
-    await expect(account.getByText('已就绪')).toBeVisible()
-    await expect(account.getByRole('switch', { name: managedRead })).toBeChecked()
-    const writeSwitch = account.getByRole('switch', { name: managedWrite })
-    await expect(writeSwitch).not.toBeChecked()
-    await writeSwitch.click()
-    await expect(writeSwitch).toBeChecked()
-    await expect(account.getByText('写入需确认')).toBeVisible()
-    await page.screenshot({ path: info.outputPath('managed-grants.png') })
+    await expect(account.getByText('已连接', { exact: true })).toBeVisible()
+    await expect(account.getByRole('switch')).toHaveCount(0)
+    await expect(account.getByRole('button', { name: '同步工具' })).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath('managed-connected.png') })
     await panel.getByRole('button', { name: '关闭', exact: true }).click()
+    await grantWrite(page, apps, 'GitHub', info.outputPath('managed-chat-grant.png'))
 
     const assistant = assistantBubble(page)
     const approval = page.getByRole('group', { name: '操作确认' })
@@ -290,7 +342,7 @@ test.describe('Composio 托管模式', () => {
     expect(broker.executions).toMatchObject([{ slug: managedRead }, { slug: managedWrite }])
 
     await navigate(page, '应用')
-    await account.getByRole('button', { name: '断开此账号' }).click()
+    await account.getByRole('button', { name: '断开连接' }).click()
     await expect(account.getByText('需重连')).toBeVisible()
     await expect(account.getByRole('switch')).toHaveCount(0)
     await page.screenshot({ path: info.outputPath('managed-disconnected.png') })

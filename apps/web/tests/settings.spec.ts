@@ -62,7 +62,8 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
   const pill = page.getByRole('button', { name: /^Hachimi，设置与管理/ })
   const pillBox = await pill.boundingBox()
   expect(pillBox?.height).toBe(36)
-  expect((pillBox?.x ?? 0) + (pillBox?.width ?? 0) / 2).toBeCloseTo((page.viewportSize()?.width ?? 0) / 2, 0)
+  if (mobile) expect(pillBox?.x).toBe(10)
+  else expect((pillBox?.x ?? 0) + (pillBox?.width ?? 0) / 2).toBeCloseTo((page.viewportSize()?.width ?? 0) / 2, 0)
   await pill.click()
 
   const dialog = page.getByRole('dialog')
@@ -70,6 +71,7 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
   const general = sections.getByRole('button', { name: '通用' })
   await expectPairingOnly(dialog)
   await expect(dialog.getByRole('region', { name: '远程配对' }).getByRole('button', { name: '取消配对' })).toBeVisible()
+  await expect(dialog.getByRole('region', { name: '工作台能力' })).toHaveCount(0)
   await expect(general).toHaveAttribute('aria-current', 'page')
   await expect(dialog.getByRole('region', { name: '外观' })).toBeVisible()
   await expect.poll(() => dialog.boundingBox()).toMatchObject(mobile

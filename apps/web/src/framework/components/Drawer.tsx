@@ -1,19 +1,23 @@
-import { useLayoutEffect, useId, useRef } from 'react'
+import { useLayoutEffect, useId } from 'react'
 import type { ReactNode } from 'react'
 import { X } from 'lucide-react'
+import { useEdgeBack } from './use-edge-back.ts'
+import { useAppViewport } from './viewport.ts'
 import { Button } from '../vendor/ui/button.tsx'
 
-export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose, children }: {
+export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose, children, swipeToClose }: {
   title: string
   side: 'right' | 'center' | 'bottom'
   full?: boolean
   inline?: boolean
   sidebar?: ReactNode
   contentKey?: string
+  swipeToClose?: boolean
   onClose: () => void
   children: ReactNode
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
+  const { desktop } = useAppViewport()
+  const dialog = useEdgeBack<HTMLDialogElement>(Boolean(swipeToClose && !desktop), onClose, 'close-right')
   const heading = useId()
 
   useLayoutEffect(() => {
@@ -28,7 +32,7 @@ export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose
       element?.close()
       if (!inline && opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
     }
-  }, [inline])
+  }, [dialog, inline])
 
   return (
     <dialog

@@ -15,7 +15,7 @@ export type ApprovalPresentation = { action: string; targetSummary: string }
 type WorkbenchTool = {
   access: ToolAccess
   definition: { name: string; description: string; inputSchema: object; annotations: { readOnlyHint: boolean } }
-  prepare(args: unknown): { input: unknown; describeApproval?: () => ApprovalPresentation; run: () => unknown }
+  prepare(args: unknown): { input: unknown; describeApproval?: () => ApprovalPresentation | undefined; run: () => unknown }
 }
 
 export type WorkbenchTools = ReadonlyMap<string, WorkbenchTool>
@@ -31,13 +31,12 @@ const remoteMcp = mcpDraftRequestSchema.refine(({ text }) => {
   }
 })
 
-function tool<T extends z.ZodType>(
+function defineTool<T extends z.ZodType>(
   name: string,
   description: string,
   schema: T,
-  run: (input: z.output<T>) => unknown,
-  access: ToolAccess = 'local',
-  describeApproval?: (input: z.output<T>) => ApprovalPresentation,
+  access: ToolAccess,
+  prepare: (input: z.output<T>) => Omit<ReturnType<WorkbenchTool['prepare']>, 'input'>,
 ): WorkbenchTool {
   const { $schema: _, ...inputSchema } = z.toJSONSchema(schema, { io: 'input' })
   return {
@@ -46,13 +45,23 @@ function tool<T extends z.ZodType>(
     prepare(args: unknown) {
       const input = schema.safeParse(args)
       if (!input.success) throw new BrokerError(400, 'workbench_tool_input_invalid')
-      return {
-        input: input.data,
-        ...(describeApproval && { describeApproval: () => describeApproval(input.data) }),
-        run: () => run(input.data),
-      }
+      return { input: input.data, ...prepare(input.data) }
     },
   }
+}
+
+function tool<T extends z.ZodType>(
+  name: string,
+  description: string,
+  schema: T,
+  run: (input: z.output<T>) => unknown,
+  access: ToolAccess = 'local',
+  describeApproval?: (input: z.output<T>) => ApprovalPresentation,
+) {
+  return defineTool(name, description, schema, access, (input) => ({
+    ...(describeApproval && { describeApproval: () => describeApproval(input) }),
+    run: () => run(input),
+  }))
 }
 
 function reminderResult(result: ReturnType<ReturnType<typeof gatewayProactivity>['reminders']['create']>) {
@@ -61,13 +70,13 @@ function reminderResult(result: ReturnType<ReturnType<typeof gatewayProactivity>
 }
 
 export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnType<typeof gatewayProactivity>,
-  { mcp }: ReturnType<typeof createApps>, sessionId: string, events: GatewayEvents): WorkbenchTools {
+  { mcp, composio }: ReturnType<typeof createApps>, sessionId: string, events: GatewayEvents): WorkbenchTools {
   const sessionReminders = () => reminders.list().filter((job) => job.sessionId === sessionId)
   function reminder(id: string) {
     if (!sessionReminders().some((job) => job.id === id)) throw new BrokerError(404, 'workbench_reminder_missing')
     return id
   }
-  async function mcpChange<T>(change: () => T) {
+  async function appChange<T>(change: () => T) {
     const value = await change()
     events.persistent({ type: 'apps.updated' })
     return value
@@ -90,22 +99,29 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
     tool('set_heartbeat_tasks', '替换巡检任务清单。先查看现有任务并保留用户未要求修改的任务。空数组清空任务。', z.strictObject({
       tasks: z.array(z.string().trim().min(1).max(160).regex(/^[^\r\n]+$/u)).max(20),
     }), ({ tasks }) => heartbeat.setTasks(tasks)),
+    tool('list_connected_apps', '查看已连接应用的账号 ID、工具分类、授权状态和当前审批模式。', empty, composio.listConnected, 'read'),
+    defineTool('grant_connected_app_tools',
+      '为已连接应用调整工具权限。先用 list_connected_apps 获取账号 ID 和工具名。granted 控制启停，access 可选（write 表示执行前确认，read 表示免逐次确认）。启用写入工具或改为免逐次确认时，网关会向用户申请授权。',
+      id.extend({ grants: appGrantsSchema }), 'local', ({ id, grants }) => {
+        const { approval, run } = composio.prepareGrant(id, grants)
+        return { describeApproval: () => approval, run: () => appChange(run) }
+      }),
     tool('list_mcp_servers', '查看自定义 HTTPS MCP 服务器及其工具，获取配置 ID。', empty, mcp.list, 'read'),
     tool('add_mcp_server', '保存并测试自定义 HTTPS MCP 服务器。支持 HTTPS 地址、单服务器 JSON 配置（可含认证头，将加密存入 Vault）或 gemini/agy/claude mcp add HTTP 命令；严禁在终端执行 gemini/agy/claude mcp add。仅在用户明确请求时启用和授权工具。', remoteMcp,
       async ({ text }) => {
         const draft = mcp.parse(text)
-        const { id } = await mcpChange(() => mcp.create({ text }))
-        try { return await mcpChange(() => mcp.test(id)) }
+        const { id } = await appChange(() => mcp.create({ text }))
+        try { return await appChange(() => mcp.test(id)) }
         catch { return { id, endpoint: draft.endpoint, error: 'workbench_mcp_test_failed' } }
       }),
     tool('set_mcp_enabled', '启用或停用测试通过的自定义 MCP 服务器。', id.extend({ enabled: z.boolean() }),
-      ({ id, enabled }) => mcpChange(() => mcp.patch(id, { enabled }))),
+      ({ id, enabled }) => appChange(() => mcp.patch(id, { enabled }))),
     tool('grant_mcp_tools', '为指定自定义 MCP 服务器授权或取消授权特定工具。', id.extend({ grants: appGrantsSchema }),
-      ({ id, grants }) => mcpChange(() => mcp.grant(id, grants))),
+      ({ id, grants }) => appChange(() => mcp.grant(id, grants))),
     tool('start_mcp_oauth', '为指定服务器生成 OAuth 链接，请用户在浏览器授权。', id, ({ id }) => mcp.startOauth(id)),
-    tool('test_mcp_server', '授权完成后重新测试指定 MCP 服务器的连接。', id, ({ id }) => mcpChange(() => mcp.test(id))),
+    tool('test_mcp_server', '授权完成后重新测试指定 MCP 服务器的连接。', id, ({ id }) => appChange(() => mcp.test(id))),
     tool('remove_mcp_server', '断开并删除指定的自定义 MCP 服务器。', id,
-      ({ id }) => mcpChange(() => { mcp.disconnect(id, true); return { removed: true } }), 'approval',
+      ({ id }) => appChange(() => { mcp.disconnect(id, true); return { removed: true } }), 'approval',
       ({ id }) => {
         let server: ReturnType<typeof mcp.list>['servers'][number] | undefined
         try { server = mcp.list().servers.find((entry) => entry.id === id) } catch {}

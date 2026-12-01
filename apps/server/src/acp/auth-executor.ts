@@ -40,7 +40,6 @@ type Attempt = {
   draining?: Promise<void>
 }
 
-const usageTtlMs = 60_000
 const usageOutputLimit = 40 * 1024
 const usageBucket = z.object({
   ...agyUsageBucketSchema.omit({ remainingFraction: true, resetTime: true }).shape,
@@ -197,12 +196,13 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
       await syncRouterToken(result.state === 'signed_in')
       if (closed || busy() || current !== authGeneration) return result
       account = result
-      if (result.state !== 'signed_in' || result.tier?.id !== cachedUsage?.tier?.id) cachedUsage = undefined
+      if (result.state === 'signed_out') cachedUsage = undefined
     }
     return result
   }
 
   async function readUsage(signal: AbortSignal) {
+    signal.throwIfAborted()
     const child = spawn(['-p', '/usage', '--output-format', 'json'])
     const chunks: Buffer[] = []
     let size = 0
@@ -290,8 +290,9 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
     async usage(forceRefresh = false) {
       if (closed) throw new AuthExecutorError(503, 'executor_unavailable')
       if (busy()) throw new AuthExecutorError(409, 'auth_busy')
+      if (!forceRefresh && cachedUsage) return cachedUsage
+      if (account.state === 'signed_out') throw new AuthExecutorError(409, 'agy_signed_out')
       if (pendingUsage) return pendingUsage.result
-      if (!forceRefresh && cachedUsage && Date.now() - cachedUsage.fetchedAtMs < usageTtlMs) return cachedUsage
       const controller = new AbortController()
       const result = fetchUsage(controller.signal).then((usage) => {
         controller.signal.throwIfAborted()
@@ -304,8 +305,8 @@ export function createAuthExecutor(options: LaunchOptions, timings: { loginMs?: 
     },
     async start(mode, principalId) {
       if (busy()) throw new AuthExecutorError(409, 'auth_busy')
-      const child = spawn(mode === 'code' ? ['acp', '--login'] : ['acp'])
       invalidateUsage()
+      const child = spawn(mode === 'code' ? ['acp', '--login'] : ['acp'])
       const entry: Attempt = {
         value: { id: randomUUID(), mode, phase: 'starting', expiresAtMs: Date.now() + loginMs },
         principalId, child, ready: Promise.withResolvers<void>(),

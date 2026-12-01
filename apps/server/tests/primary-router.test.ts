@@ -34,6 +34,7 @@ async function runtime(model: RouterModel, options: {
   workerEnabled?: boolean
   deadlineMs?: number
   verifier?: RouterIntentVerifier
+  workerReply?: string
   recall?: Awaited<ReturnType<typeof createMcpBroker>>['readRecall']
 } = {}) {
   const workspace = await mkdtemp(join(tmpdir(), 's3-runtime-'))
@@ -51,7 +52,7 @@ async function runtime(model: RouterModel, options: {
   const desktop = createDesktopLease(desktopTarget('127.0.0.1:5901'))
   const desktopBridge = createDesktopMcpBridge(defaultDesktopMcpUrl)
   const main = vi.fn<AgentExecutor['execute']>(async (turn) => {
-    await turn.onUpdate({ type: 'agent_message_chunk', text: '先说明范围。完成。', sessionId })
+    await turn.onUpdate({ type: 'agent_message_chunk', text: options.workerReply ?? '先说明范围。完成。', sessionId })
     return 'completed'
   })
   const desktopExecute = vi.fn<AgentExecutor['execute']>(async () => 'completed')
@@ -79,15 +80,20 @@ async function runtime(model: RouterModel, options: {
 
 it('publishes the committed opening before a fast Worker, fences late previews and retains the configured executor', async () => {
   const release = Promise.withResolvers<void>()
-  const r = await runtime(async ({ text, tool }) => {
-    text('先说明范围。')
+  const opening = '我会先核对 **David Senra** 的访谈。' + '再打开原始出处、核对完整上下文及引文。'.repeat(18)
+  const r = await runtime(async ({ text, tool, context }) => {
+    const router = context?.blocks.find((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'router')
+    expect(router).toMatchObject({ text: expect.stringContaining('仅作为 dispatch_worker 工具调用的内部结构化参数传入') })
+    expect(router).toMatchObject({ text: expect.stringContaining('严禁在面向用户的开场白或回复中提及任务类型（如 web_research）、复杂度数值、路由元数据或内部字段名。') })
+    expect(router).toMatchObject({ text: expect.stringContaining('0.75–0.95') })
+    text(opening)
     await tool({ name: 'dispatch_worker', callId: 'dispatch', input: {
       dispatchKey: 'request', title: '管理 MCP', instruction: '配置 MCP 并打开网站',
     } })
     text('late router text')
     await release.promise
     return 'completed'
-  })
+  }, { workerReply: opening + '完成。' })
   const manage = vi.spyOn(r.broker, 'mountWorkbench')
   const desktop = vi.spyOn(r.broker, 'mountDesktop')
   try {
@@ -95,13 +101,13 @@ it('publishes the committed opening before a fast Worker, fences late previews a
     expect(posted.turn).toBeDefined()
     await expect.poll(() => r.workers()[0]?.executionStatus, poll).toBe('completed')
     expect(r.task(posted.turn!.id)?.executionStatus).toBe('running')
-    expect(r.messages().filter(({ role }) => role === 'assistant').map(({ text }) => text)).toEqual(['先说明范围。', '完成。'])
+    expect(r.messages().filter(({ role }) => role === 'assistant').map(({ text }) => text)).toEqual([opening, '完成。'])
     const openingIndex = r.frames.findIndex((f) => f.type === 'message.created' && f.message.kind === 'receipt')
     const workerIndex = r.frames.findIndex((f) => f.type === 'task.updated' && f.task.source === 'worker')
     expect(openingIndex).toBeGreaterThan(-1)
     expect(workerIndex).toBeGreaterThan(openingIndex)
     expect(r.frames.filter((f) => f.type === 'reply.preview' && f.turnId === posted.turn!.id))
-      .toMatchObject([{ text: '先说明范围。' }])
+      .toMatchObject([{ text: opening }])
     expect(r.main).toHaveBeenCalledTimes(1)
     expect(r.main.mock.calls[0]?.[0].blocks?.filter(({ type }) => type === 'text')).toEqual(expect.arrayContaining([
       expect.objectContaining({ text: expect.stringMatching(/^<router_subtask_brief advisory="true">[\s\S]*配置 MCP 并打开网站/u) }),

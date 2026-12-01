@@ -145,7 +145,7 @@ test.describe('R5 message gestures', () => {
     expect(createdResponse.ok()).toBe(true)
     const { sessionId } = taskThreadSchema.parse((await createdResponse.json()).taskThread)
     await gateway.waitForGate('r5-progress')
-    await expect(pane.getByRole('region', { name: '后台进行中' })).toHaveCount(0)
+    await expect(pane.getByRole('button', { name: /^后台进行中/u })).toHaveCount(0)
     await expect(pane.getByText('正在读取工作区文件整理内容。', { exact: true })).toBeVisible()
     await expect(pane.getByRole('button', { name: '停止', exact: true })).toBeVisible()
     await expect(pane.locator('.task-pane-header')).toContainText('资料归档复查')

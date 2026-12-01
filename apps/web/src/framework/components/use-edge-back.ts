@@ -1,7 +1,16 @@
 import { useEffect, useRef } from 'react'
 
-export function useEdgeBack(enabled: boolean, onBack: () => void) {
-  const pane = useRef<HTMLElement>(null)
+type Swipe = 'back' | 'open-right' | 'close-right'
+
+function isHorizontallyScrollable(target: Element, surface: HTMLElement) {
+  for (let node: Element | null = target; node && node !== surface; node = node.parentElement) {
+    if (node.scrollWidth > node.clientWidth && ['auto', 'scroll'].includes(getComputedStyle(node).overflowX)) return true
+  }
+  return false
+}
+
+export function useEdgeBack<T extends HTMLElement = HTMLElement>(enabled: boolean, onBack: () => void, swipe: Swipe = 'back') {
+  const pane = useRef<T>(null)
 
   useEffect(() => {
     const element = pane.current
@@ -18,9 +27,13 @@ export function useEdgeBack(enabled: boolean, onBack: () => void) {
       reset()
       const touch = event.touches[0]
       const target = event.target
-      if (event.touches.length !== 1 || !touch || touch.clientX > 24 || !(target instanceof Element)
-        || target.closest('pre, textarea, input, select, button, a, canvas, [contenteditable], [role="separator"], dialog')
-        || document.querySelector('dialog:modal, [role="listbox"]:not([hidden]), .task-thread-recents[open]')
+      if (event.touches.length !== 1 || !touch || !(target instanceof Element)
+        || (swipe === 'back' && touch.clientX > 24)
+        || (swipe === 'open-right' && touch.clientX < document.documentElement.clientWidth - 24)
+        || target.closest('pre, textarea, input, select, button, a, canvas, [contenteditable], [role="separator"], table')
+        || (swipe === 'close-right' ? target.closest('dialog') !== element : document.querySelector('dialog[open]'))
+        || document.querySelector('[role="listbox"]:not([hidden]), .task-thread-recents[open]')
+        || isHorizontallyScrollable(target, element!)
         || (window.getSelection()?.toString() ?? '').length) return
       tracking = { x: touch.clientX, y: touch.clientY, moved: false, offset: 0 }
     }
@@ -28,18 +41,18 @@ export function useEdgeBack(enabled: boolean, onBack: () => void) {
     function move(event: TouchEvent) {
       const touch = event.touches[0]
       if (!tracking || !touch || event.touches.length !== 1) { reset(); return }
-      const x = touch.clientX - tracking.x
+      const x = (touch.clientX - tracking.x) * (swipe === 'open-right' ? -1 : 1)
       const y = Math.abs(touch.clientY - tracking.y)
       if (!tracking.moved) {
         if ((y > 10 && y >= Math.abs(x)) || x < -10) { reset(); return }
         if (x < 12 || x < y * 1.5) return
         if (!event.cancelable) { reset(); return }
         tracking.moved = true
-        element?.setAttribute('data-swiping', '')
+        if (swipe === 'back') element?.setAttribute('data-swiping', '')
       }
       if (event.cancelable) event.preventDefault()
       tracking.offset = Math.max(0, x)
-      element?.style.setProperty('--edge-offset', tracking.offset + 'px')
+      if (swipe === 'back') element?.style.setProperty('--edge-offset', tracking.offset + 'px')
     }
 
     function finish() {
@@ -59,7 +72,7 @@ export function useEdgeBack(enabled: boolean, onBack: () => void) {
       element.removeEventListener('touchend', finish)
       element.removeEventListener('touchcancel', reset)
     }
-  }, [enabled, onBack])
+  }, [enabled, onBack, swipe])
 
   return pane
 }

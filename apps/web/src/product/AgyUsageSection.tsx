@@ -37,12 +37,10 @@ export function AgyUsageSection({ connection }: { connection: ScopedConnection }
         <div className="settings-row">
           <span className="min-w-0 wrap-anywhere font-medium">{usage?.tier?.name ?? 'Antigravity 套餐'}</span>
           <Button type="button" variant="secondary" className="shrink-0 rounded-full" disabled={loading}
-            onClick={() => void refresh()}>{error ? '重试' : '刷新'}</Button>
+            onClick={() => void refresh()}>{loading && usage ? '刷新中…' : error ? '重试' : '刷新'}</Button>
         </div>
-        {loading && <p className="settings-row text-muted-foreground" role="status">
-          {usage ? '正在刷新套餐用量…' : '正在读取套餐用量…'}
-        </p>}
-        {error && <p className="settings-row text-destructive" role="alert">无法读取套餐用量，请重试。</p>}
+        {loading && !usage && <p className="settings-row text-muted-foreground" role="status">正在读取套餐用量…</p>}
+        {error && !usage && <p className="settings-row text-destructive" role="alert">无法读取套餐用量，请重试。</p>}
         {usage?.groups.length === 0 && <p className="settings-row text-muted-foreground">暂无套餐用量数据。</p>}
         {usage?.groups.map((group, index) => (
           <div className="settings-row flex-col items-stretch!" key={index}>

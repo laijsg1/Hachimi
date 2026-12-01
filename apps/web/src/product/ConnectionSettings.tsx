@@ -62,7 +62,7 @@ export function RuntimeModeSection({ runtimeMode, onSwitch }: {
 
 export function ConnectionSettings() {
   const view = useConversation()
-  const { status, preferences, capabilities, connection, isDesktop, runtimeMode, localGateway, agyInstall } = view
+  const { status, preferences, connection, isDesktop, runtimeMode, localGateway, agyInstall } = view
   const localMode = isDesktop && runtimeMode === 'local'
 
   return (
@@ -103,18 +103,6 @@ export function ConnectionSettings() {
             </span>
           </label>
         </div>
-      </section>
-      <section aria-labelledby="settings-capabilities">
-        <h3 id="settings-capabilities" className="settings-group-label">工作台能力</h3>
-        {capabilities ? (
-          <dl className="settings-group text-sm">
-            <div className="settings-row"><dt>同步协议</dt><dd>v2</dd></div>
-            <div className="settings-row"><dt>后台执行槽</dt><dd>{capabilities.physicalWorkerSlots}</dd></div>
-            <div className="settings-row"><dt>模型协调</dt><dd>{capabilities.routerModelCoordinationEnabled ? '已启用' : '未启用'}</dd></div>
-            <div className="settings-row"><dt>云电脑</dt><dd>{capabilities.desktopEnabled ? '已启用' : '未启用'}</dd></div>
-            <div className="settings-row"><dt>附件</dt><dd>{capabilities.attachmentsEnabled ? '已启用' : '未启用'}</dd></div>
-          </dl>
-        ) : <p className="settings-group p-4 text-sm text-muted-foreground">连接网关后显示可用能力。</p>}
       </section>
     </div>
   )

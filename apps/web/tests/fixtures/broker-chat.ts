@@ -6,7 +6,7 @@ export function brokerCall(name: string, expected: string, args: object = {}, se
 }
 
 export function assistantBubble(page: Page) {
-  return page.getByRole('list', { name: '消息' }).locator('article[data-variant="assistant"] .thread-bubble')
+  return page.getByRole('list', { name: '消息' }).locator('article[data-variant="assistant"]:not([data-kind="receipt"]) .thread-bubble')
 }
 
 export async function sendChat(page: Page, text: string) {

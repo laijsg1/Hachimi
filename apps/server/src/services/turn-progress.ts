@@ -5,13 +5,14 @@ import type { GatewayEvents } from './gateway-events.ts'
 export function createTurnProgress(turn: Turn, events: GatewayEvents, audience?: 1 | 2) {
   let label = workingLabel
   let lastPublication = 0
+  let pending: ReturnType<typeof setTimeout> | undefined
   const waiting = new Set<string>()
   function working(heartbeat = false) {
     const elapsedMs = Math.max(0, Date.now() - turn.startedAtMs)
     if (waiting.size) return
     events.dot(turn.sessionId, {
       status: 'working', turnId: turn.id, elapsedMs,
-      label: heartbeat ? '仍在后台处理中 · ' + Math.floor(elapsedMs / 1000) + 's' : label,
+      label: heartbeat && label === workingLabel ? '仍在后台处理中 · ' + Math.floor(elapsedMs / 1000) + 's' : label,
     }, audience)
   }
 
@@ -22,14 +23,20 @@ export function createTurnProgress(turn: Turn, events: GatewayEvents, audience?:
   }, 15000).unref()
   working()
 
+  function publishLabel() {
+    pending = undefined
+    lastPublication = Date.now()
+    working()
+  }
+
   return {
     observe(nextLabel: string) {
       if (label === nextLabel) return
       label = nextLabel
-      const now = Date.now()
-      if (now - lastPublication < 800 || waiting.size) return
-      lastPublication = now
-      working()
+      if (pending || waiting.size) return
+      const delay = 800 - (Date.now() - lastPublication)
+      if (delay > 0) pending = setTimeout(publishLabel, delay).unref()
+      else publishLabel()
     },
     awaitPermission(permissionId: string) {
       waiting.add(permissionId)
@@ -44,6 +51,7 @@ export function createTurnProgress(turn: Turn, events: GatewayEvents, audience?:
     stop() {
       clearTimeout(onset)
       clearInterval(heartbeat)
+      clearTimeout(pending)
     },
   }
 }

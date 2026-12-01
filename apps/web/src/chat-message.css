@@ -124,7 +124,19 @@
   }
 
   .dot-header {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
     padding-inline: 10px;
+  }
+
+  .header-identity {
+    flex-shrink: 0;
+  }
+
+  .header-tools {
+    gap: 8px;
+    min-width: 0;
   }
 
   .header-desktop, .header-connect {
@@ -147,6 +159,18 @@
   .message-actions button {
     width: 22px;
     height: 24px;
+  }
+}
+
+@media (max-width: 380px) {
+  .header-tools:has(> :nth-child(2)) .header-desktop span {
+    display: none;
+  }
+
+  .header-tools .header-connect:not(.header-threads) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 

@@ -26,8 +26,8 @@ export async function dispatchWorkbench(grant: BrokerGrant, { tools }: Workbench
   const tool = tools.get(parsed.data.name)
   if (!tool) throw new BrokerError(403, 'broker_tool_denied')
   const { input, describeApproval, run } = tool.prepare(parsed.data.arguments)
-  if (tool.access === 'approval') {
-    const described = describeApproval?.()
+  const described = describeApproval?.()
+  if (tool.access === 'approval' || described) {
     const decision = await permissions.request(projectTurnV1(grant.task), randomUUID(), {
       action: described?.action ?? tool.definition.description,
       targetSummary: described?.targetSummary ?? JSON.stringify(input),

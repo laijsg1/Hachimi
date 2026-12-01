@@ -63,11 +63,11 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     publish()
   }
 
-  function pruneReplyPreviews() {
-    replyPreviews = Object.fromEntries(activeTasks.flatMap(({ id, executionStatus, generation }) => {
-      const preview = replyPreviews[id]
-      return executionStatus === 'running' && !sealedPreviews.has(id) && preview?.generation === generation ? [[id, preview]] : []
-    }))
+  function clearPreview(turnId: string) {
+    if (!replyPreviews[turnId]) return false
+    replyPreviews = { ...replyPreviews }
+    delete replyPreviews[turnId]
+    return true
   }
 
   function finalReply({ turnId, role, kind }: MessageV2) {
@@ -79,10 +79,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     const turnId = finalReply(message)
     if (!turnId) return false
     if (!session || activeTasks.some(({ id }) => id === turnId)) sealedPreviews.add(turnId)
-    if (!replyPreviews[turnId]) return false
-    replyPreviews = { ...replyPreviews }
-    delete replyPreviews[turnId]
-    return true
+    return clearPreview(turnId)
   }
 
   function applyBootstrap(data: PrimaryBootstrap, requestedConfigRevision: number) {
@@ -99,10 +96,13 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     }
     session = data.session
     activeTasks = data.activeTasks
-    for (const message of data.tailMessages) sealPreview(message)
+    for (const message of data.tailMessages) if (message.seq <= cursor.syncedSeq) sealPreview(message)
     const active = new Set(activeTasks.map(({ id }) => id))
     for (const turnId of sealedPreviews) if (!active.has(turnId)) sealedPreviews.delete(turnId)
-    pruneReplyPreviews()
+    for (const task of activeTasks) {
+      const preview = replyPreviews[task.id]
+      if (preview && task.generation !== preview.generation) clearPreview(task.id)
+    }
     activeTasksTotal = data.activeTasksTotal
     permissions = data.pendingPermissions
     memoryRevision = Math.max(memoryRevision, data.memoryRevision)
@@ -121,8 +121,8 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       const page = await api.messages('after', cursor.syncedSeq, messagePageSize, sessionId)
       if (signal.aborted || !wireOpen || connectionGeneration !== generation) return
       if (paging) { needsCatchup = true; return }
-      const cleared = page.map(sealPreview).some(Boolean)
       const result = cursor.receive('delta', page)
+      const cleared = page.filter(({ seq }) => seq <= cursor.syncedSeq).map(sealPreview).some(Boolean)
       if (result.advanced || cleared) publish()
       if (result.gap) throw new Error('网关补拉消息不连续')
       if (page.length < messagePageSize) return
@@ -165,11 +165,9 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
 
   function receiveMessage(message: MessageV2) {
     if (message.sessionId !== (sessionId ?? session?.id)) return
-    const cleared = sealPreview(message)
     highestSeenSeq = Math.max(highestSeenSeq, message.seq)
     if (!session || paging) {
       needsCatchup ||= highestSeenSeq > cursor.syncedSeq
-      if (cleared) publish()
       return
     }
     const result = cursor.receive('push', [message])
@@ -177,12 +175,14 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       needsCatchup = true
       catchup.invalidate()
     }
+    const cleared = !result.gap && sealPreview(message)
     if (result.advanced || cleared) publish()
   }
 
   function updateTask(task: TurnV2) {
     const prior = activeTasks.find(({ id }) => id === task.id)
-    if (prior && task.generation < prior.generation) return
+    const preview = replyPreviews[task.id]
+    if (task.generation < (prior?.generation ?? preview?.generation ?? 0)) return
     const active = isActiveTurn(task.executionStatus)
     if ((!prior || !active) && activeTasksTotal > activeTasks.length) refresh.invalidate()
     if (!active) sealedPreviews.delete(task.id)
@@ -193,7 +193,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       : activeTasks.filter(({ id }) => id !== task.id)
     const resident = new Set(activeTasks.map(({ id }) => id))
     dots = Object.fromEntries(Object.entries(dots).filter(([id]) => resident.has(id)))
-    pruneReplyPreviews()
+    if (preview && (task.generation !== preview.generation || (!active && task.executionStatus !== 'completed'))) clearPreview(task.id)
     taskRevision++
   }
 

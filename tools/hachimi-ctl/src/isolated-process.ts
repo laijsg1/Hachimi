@@ -44,7 +44,6 @@ export type IsolatedServerOptions = {
   gateDir?: string
   fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir?: string }
   permissionLifetimeMs?: number
-  progressIntervalMs?: number
   routinePermissionLifetimeMs?: number
   workerSlots?: number
   workerMemoryBytes?: number
@@ -117,7 +116,6 @@ export async function startIsolatedServer(
     HACHIMI_ROUTER_MODEL_COORDINATION: options.routerEnabled?.toString(),
     HACHIMI_TEST_GATE_DIR: options.gateDir,
     HACHIMI_TEST_PERMISSION_TTL_MS: options.permissionLifetimeMs?.toString(),
-    HACHIMI_WORKER_PROGRESS_INTERVAL_MS: options.progressIntervalMs?.toString(),
     HACHIMI_TEST_ROUTINE_PERMISSION_TTL_MS: options.routinePermissionLifetimeMs?.toString(),
     FAKE_AGY_TOOL_BUDGET: options.fakeToolBudget?.toString(),
     FAKE_AGY_WIRE_LOG: options.fakeWireLog,

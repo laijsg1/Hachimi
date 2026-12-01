@@ -3,8 +3,6 @@ import { recordManualCronRun, saveCronJob, findCronJob } from '../src/db/cron.ts
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { forgetMemoryItem } from '../src/db/memory-forget.ts'
 import { importLegacyMemory, memoryAt, readMemory } from '../src/db/memory-items.ts'
-import { appendWorkerProgress } from '../src/db/primary-progress.ts'
-import { claimTask } from '../src/db/primary-tasks.ts'
 import { createTaskThreadInTransaction, existingTaskThreadFromSource, taskThreadSource } from '../src/db/task-thread-admission.ts'
 import { createSession, insertTimelineMessage } from '../src/db/sessions.ts'
 import { attachmentFormat } from '../src/services/attachment-format.ts'
@@ -34,24 +32,6 @@ it('loads inherited source, preserves provenance, and enables title inference fo
   expect(existingTaskThreadFromSource(db, primary.id, answer.id, now)?.taskThread.sessionId).toBe(created.taskThread.sessionId)
   expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 16 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
-})
-
-it('records task-thread stages in their own timeline with deduplication and a per-turn limit', () => {
-  using db = openDatabase(':memory:')
-  const now = Date.now()
-  const primary = createSession(db, '主会话', now)
-  const opened = transaction(db, () => createTaskThreadInTransaction(db, primary.id, { text: 'test', localId: 'progress' },
-    { now, runEpoch: 'epoch', maxPromptBytes: 12 * 1024 * 1024 }, { key: 'client:progress' }))
-  if (opened.result !== 'created') throw new Error(opened.result)
-  const worker = claimTask(db, primary.id, 'worker', 'epoch', now)
-  if (!worker) throw new Error('任务未运行')
-  const record = (text: string, at: number) => appendWorkerProgress(db, worker, text, now + at, 100)
-  expect(record('阶段一', 0)?.message).toMatchObject({ kind: 'receipt', turnId: worker.id, sessionId: opened.taskThread.sessionId })
-  expect(record('阶段一', 10)).toEqual({})
-  expect(record('阶段二', 40)).toEqual({ remaining: 60 })
-  expect(record('阶段二', 100)?.message?.text).toBe('阶段二')
-  expect(record('阶段三', 200)?.exhausted).toBe(true)
-  expect(record('阶段四', 300)).toBeNull()
 })
 
 it('forgets only the selected memory and preserves historical revisions', () => {

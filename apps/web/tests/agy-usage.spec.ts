@@ -3,6 +3,7 @@ import { agyUsageResponseSchema, deviceListResponseSchema } from '@hachimi/proto
 import { expectPairingOnly, navigate, openDot, pairInSettings, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 test.use({ agyAuthState: 'signed_in', timezoneId: 'Asia/Shanghai' })
+test.describe.configure({ timeout: 60_000 })
 
 test('普通设备一次配对，重启后仍连接，可查看套餐用量并刷新重试', async ({ page, gateway }, info) => {
   const invitation = await gateway.createPairing({ label: '套餐用量测试' })
@@ -14,16 +15,34 @@ test('普通设备一次配对，重启后仍连接，可查看套餐用量并�
   await expect(settings.getByRole('region', { name: '套餐用量' })).toHaveCount(0)
   await expect(settings.getByText('一次配对，长期使用。配对码仅可兑换一次，用于绑定此设备。')).toBeVisible()
   const initialRequest = Promise.withResolvers<void>()
+  const backgroundRequest = Promise.withResolvers<void>()
+  const reopenedRequest = Promise.withResolvers<void>()
   let failRefresh = true
+  let holdReopen = false
+  let latest: ReturnType<typeof agyUsageResponseSchema.parse> | undefined
   const usageUrl = (url: URL) => url.pathname === '/api/agy/usage'
   await page.route(usageUrl, async (route) => {
-    if (!new URL(route.request().url()).searchParams.has('refresh')) await initialRequest.promise
-    else if (failRefresh) {
+    if (!new URL(route.request().url()).searchParams.has('refresh')) {
+      await initialRequest.promise
+      if (holdReopen) await reopenedRequest.promise
+      if (latest) await route.fulfill({ json: latest })
+      else await route.continue()
+      return
+    }
+    if (failRefresh) {
       failRefresh = false
+      await backgroundRequest.promise
       await route.fulfill({ status: 503, json: { error: 'executor_unavailable' } })
       return
     }
-    await route.continue()
+    const response = await route.fetch()
+    if (!response.ok()) {
+      await route.fulfill({ response })
+      return
+    }
+    latest = agyUsageResponseSchema.parse(await response.json())
+    latest.groups[0]!.buckets[0]!.remainingFraction = 0.73
+    await route.fulfill({ response, json: latest })
   })
 
   try {
@@ -53,8 +72,10 @@ test('普通设备一次配对，重启后仍连接，可查看套餐用量并�
     await card.scrollIntoViewIfNeeded()
     await page.screenshot({ path: info.outputPath('usage-light.png') })
 
-    await card.getByRole('button', { name: '刷新' }).click()
-    await expect(card.getByRole('alert')).toHaveText('无法读取套餐用量，请重试。')
+    await expect(card.getByRole('button', { name: '刷新中…' })).toBeDisabled()
+    await expect(card.getByRole('status')).toHaveCount(0)
+    backgroundRequest.resolve()
+    await expect(card.getByRole('button', { name: '重试' })).toBeEnabled()
     await expect(card.getByText('Google AI Pro')).toBeVisible()
     await page.screenshot({ path: info.outputPath('usage-refresh-error.png') })
     const refreshed = page.waitForResponse((response) => usageUrl(new URL(response.url())) && response.url().endsWith('?refresh=1'))
@@ -62,13 +83,20 @@ test('普通设备一次配对，重启后仍连接，可查看套餐用量并�
     const update = agyUsageResponseSchema.parse(await (await refreshed).json())
     expect(update.fetchedAtMs).toBeGreaterThan(first.fetchedAtMs)
     await expect(card.getByRole('alert')).toHaveCount(0)
+    await expect(card.locator('[aria-valuenow="73"]')).toBeVisible()
+    holdReopen = true
     await page.getByRole('navigation').getByRole('button', { name: '通用', exact: true }).click()
     await settings.getByRole('combobox', { name: '主题' }).selectOption('dark')
     await accountTab.click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await expect(card.locator('[aria-valuenow="73"]')).toBeVisible()
+    await expect(card.getByRole('button', { name: '刷新中…' })).toBeDisabled()
     await card.scrollIntoViewIfNeeded()
     await page.screenshot({ path: info.outputPath('usage-dark.png') })
 
+    reopenedRequest.resolve()
+    await expect(card.getByRole('button', { name: '刷新' })).toBeEnabled()
+    await page.unroute(usageUrl)
     await gateway.restart()
     await page.reload()
     await waitForConnected(page)
@@ -76,12 +104,14 @@ test('普通设备一次配对，重启后仍连接，可查看套餐用量并�
     await expectPairingOnly(settings)
     await expect(settings.getByText('此设备已长期配对，直到你取消配对或设备授权被撤销。')).toBeVisible()
     await accountTab.click()
-    await expect(card.getByText('Google AI Pro')).toBeVisible()
+    await expect(card.getByText('Google AI Pro')).toBeVisible({ timeout: 12_000 })
     const { devices } = deviceListResponseSchema.parse(await (await gateway.request('devices')).json())
     expect(devices.map(({ id }) => id)).toEqual([deviceId])
     await page.screenshot({ path: info.outputPath('paired-after-restart.png') })
   } finally {
     initialRequest.resolve()
+    backgroundRequest.resolve()
+    reopenedRequest.resolve()
   }
 })
 

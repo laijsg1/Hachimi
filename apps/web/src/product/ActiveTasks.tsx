@@ -110,7 +110,7 @@ function SubThreadCapsule({ thread, onView }: { thread: TaskThread; onView: () =
 export function TaskDrawer({ onClose, interaction, messages, sessionId, taskThreads = [], selectedThread }: {
   onClose: () => void
   sessionId?: string
-  interaction: Interactions
+  interaction: Omit<Interactions, 'titles'>
   messages: ReadonlyMap<string, MessageV2>
   taskThreads?: readonly TaskThread[]
   selectedThread?: string
@@ -122,7 +122,7 @@ export function TaskDrawer({ onClose, interaction, messages, sessionId, taskThre
   const recentThreads = sessionId ? [] : taskThreads.filter((thread) => !isActiveTaskThread(thread))
   const empty = page.tasks?.length === 0 && activeThreads.length === 0 && recentThreads.length === 0
   return (
-    <Drawer title="任务与子会话" side="right" onClose={onClose}>
+    <Drawer title="任务与子会话" side="right" swipeToClose onClose={onClose}>
       <div className="space-y-4 px-4 pb-4">
         {page.error && <p role="alert">无法读取后台任务 <Button variant="outline" onClick={page.retry}>重试</Button></p>}
         {empty && <p className="text-sm text-muted-foreground">当前没有后台任务或子会话</p>}
@@ -165,46 +165,21 @@ export function TaskDrawer({ onClose, interaction, messages, sessionId, taskThre
   )
 }
 
-export function ActiveTasks({
-  tasks, total, taskThreads = [], messages, sessionId, drawerOpen, onDrawerOpenChange, ...interaction
-}: Interactions & {
-  tasks: readonly TurnV2[]
-  total: number
-  taskThreads?: readonly TaskThread[]
-  sessionId?: string
-  messages: ReadonlyMap<string, MessageV2>
-  drawerOpen?: boolean
-  onDrawerOpenChange?: (open: boolean) => void
+export function ActiveTasks({ count, running, open, onOpen }: {
+  count: number
+  running: boolean
+  open: boolean
+  onOpen: () => void
 }) {
-  const [localOpen, setLocalOpen] = useState(false)
-  const open = drawerOpen ?? localOpen
-  const setOpen = onDrawerOpenChange ?? setLocalOpen
-  const activeThreads = sessionId ? [] : taskThreads.filter(isActiveTaskThread)
-  const now = useElapsed(Boolean(tasks.length))
-  const totalCount = total + activeThreads.length
-  if (tasks.length === 0 && activeThreads.length === 0) return null
+  if (!count) return null
   return (
-    <section aria-label="后台进行中" className="task-bar">
-      <div className="task-bar-inner">
-        <div className="flex items-center justify-between px-1">
-          <h2 className="flex items-center gap-2 text-xs font-semibold text-muted-foreground">
-            {(tasks.some((task) => task.executionStatus === 'running') || activeThreads.some((thread) => thread.status === 'running')) && <PixelArt name="working" />}
-            后台进行中
-          </h2>
-          <Button type="button" variant="ghost" size="sm" aria-expanded={open} onClick={() => setOpen(!open)}>
-            查看全部 {totalCount} 项 <ChevronRight aria-hidden="true" />
-          </Button>
-        </div>
-        <div className="task-list">
-          {tasks.slice(0, 5).map((task) => <TaskCapsule key={task.id} task={task} now={now} {...interaction} />)}
-          {activeThreads.slice(0, 5).map((thread) => (
-            <SubThreadCapsule key={thread.sessionId} thread={thread} onView={() => conversationActions.openThread(thread.sessionId)} />
-          ))}
-        </div>
-      </div>
-      {drawerOpen === undefined && open && (
-        <TaskDrawer sessionId={sessionId} taskThreads={taskThreads} onClose={() => setOpen(false)} interaction={interaction} messages={messages} />
-      )}
-    </section>
+    <Button type="button" variant="ghost" className="header-connect task-bar" aria-haspopup="dialog"
+      aria-label={count > 1 ? '后台进行中，' + count + ' 项' : '后台进行中'}
+      aria-expanded={open} onClick={onOpen}>
+      <PixelArt name={running ? 'working' : 'loading'} />
+      后台进行中
+      {count > 1 && <span className="task-count tabular-nums">{count}</span>}
+      <ChevronRight aria-hidden="true" />
+    </Button>
   )
 }

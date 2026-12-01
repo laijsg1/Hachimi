@@ -223,8 +223,44 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
     return save({ ...account, tools, revision: account.revision + 1 })
   }
 
+  function prepareGrant(id: string, input: AppGrants) {
+    const account = get(id)
+    const { connection } = requireConnected(account)
+    if (disconnecting.has(id)) throw new BrokerError(409, 'apps_connection_changed')
+    const tools = changeGrants(account.tools, input)
+    const prior = new Map(account.tools.map((tool) => [tool.name, tool]))
+    const permissionChanges = tools.flatMap(({ name, granted, access, classifiedAccess }) => {
+      const previous = prior.get(name)!
+      const enablesWrite = classifiedAccess === 'write' && granted && (!previous.granted || previous.schemaChanged)
+      const removesApproval = classifiedAccess === 'write' && previous.access === 'write' && access === 'read'
+      if (!enablesWrite && !removesApproval) return []
+      return [name + (access === 'read' ? '（免逐次确认）' : '（执行前确认）')]
+    })
+    return {
+      approval: permissionChanges.length ? {
+        action: `修改「${account.label}」的写入工具权限`,
+        targetSummary: '涉及工具：' + permissionChanges.join('、') + '\n这些工具可以修改外部应用的数据。',
+      } : undefined,
+      run() {
+        requireConnected(account)
+        check(account, connection)
+        if (disconnecting.has(id)) throw new BrokerError(409, 'apps_connection_changed')
+        return save({ ...account, tools, revision: account.revision + 1 })
+      },
+    }
+  }
+
   return {
     list, ambientAccounts,
+    listConnected() {
+      vault.assertReady()
+      return [...accounts.values()].filter((account) => ready(account) && !disconnecting.has(account.id))
+        .map(({ id, label, toolkit, tools }) => ({
+          id, label, toolkit, tools: tools.map(({ name, classifiedAccess, access, granted, schemaChanged }) =>
+            ({ name, classifiedAccess, access, granted, schemaChanged })),
+        }))
+    },
+    prepareGrant,
     observeAmbient(changed: () => void) { ambientChanged = changed },
     async refresh() {
       vault.assertReady()
@@ -350,12 +386,7 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
       }
     },
     sync,
-    grant(id: string, input: AppGrants) {
-      const account = get(id)
-      requireConnected(account)
-      const tools = changeGrants(account.tools, input)
-      return save({ ...account, tools, revision: account.revision + 1 })
-    },
+    grant: (id: string, input: AppGrants) => prepareGrant(id, input).run(),
     async disconnect(id: string) {
       const account = get(id)
       const connection = accountConnection(account)

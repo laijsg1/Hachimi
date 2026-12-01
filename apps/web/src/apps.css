@@ -122,3 +122,24 @@
 .apps-tool > div {
   flex: 1;
 }
+
+.app-search {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.875rem;
+}
+
+.app-search .dot-field {
+  min-width: 0;
+  width: 100%;
+}
+
+.app-catalog {
+  display: grid;
+  gap: 0.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+}
+
+.app-catalog > li {
+  min-width: 0;
+}

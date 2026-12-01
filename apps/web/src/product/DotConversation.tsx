@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { History, Monitor, Settings } from 'lucide-react'
 import { useTheme } from '../framework/components/use-theme.ts'
@@ -7,6 +7,7 @@ import { useAgyAuth } from '../framework/sync/use-agy-auth.ts'
 import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
 import { useDesktopScreen } from '../framework/sync/use-desktop-screen.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { ActiveTasks } from './ActiveTasks.tsx'
 import { CloudDesktopPane } from './CloudDesktopPane.tsx'
 import { connectionLabels } from './ConnectionStatus.tsx'
 import { HachimiMark } from './HachimiMark.tsx'
@@ -39,7 +40,10 @@ function Workbench({ view, drawer, setDrawer }: {
   const layout = useTaskPane()
   const [taskDrawerOpen, setTaskDrawerOpen] = useState(false)
   const connected = status === 'connected'
-  const hasActiveTasks = view.activeTasks.length > 0 || view.taskThreads.some(isActiveTaskThread)
+  const activeThreads = view.taskThreads.filter(isActiveTaskThread)
+  const activeCount = view.activeTasksTotal + activeThreads.length
+  const running = view.activeTasks.some((task) => task.executionStatus === 'running') || activeThreads.some((thread) => thread.status === 'running')
+  const openTasks = useCallback(() => setTaskDrawerOpen(true), [])
   const agyAuth = useAgyAuth(view.connection, connected)
   const agyStatus = agyAuth.status
   const agyLoginNeeded = connected && agyStatus?.state === 'signed_out' && agyStatus.canManage
@@ -49,6 +53,7 @@ function Workbench({ view, drawer, setDrawer }: {
   const mode = constrained ? 'maximized' : layout.mode
   const solo = Boolean(selected && (!desktop || mode === 'maximized'))
   const edge = useEdgeBack(Boolean(selected && !desktop && !drawer && !screen.opened), conversationActions.openPrimary)
+  const taskEdge = useEdgeBack(!desktop && connected && !drawer && !screen.opened && !selected && !taskDrawerOpen, openTasks, 'open-right')
   const attachPane = (node: HTMLElement | null) => { layout.pane.current = node; edge.current = node }
   const desktopButton = desktopEnabled && (
     <Button type="button" variant="ghost" className="header-desktop" title="云电脑"
@@ -87,7 +92,7 @@ function Workbench({ view, drawer, setDrawer }: {
       {drawer && <WorkbenchSettings section={drawer} agyAuth={agyAuth} onSelect={setDrawer} onClose={close} />}
       <div className="conversation-stage" ref={layout.stage} data-solo={solo || undefined}
         style={{ '--task-pane-width': (layout.ratio * 100) + '%' } as CSSProperties}>
-        <main className="dot-main primary-conversation flex min-h-0 min-w-0 flex-1 flex-col" inert={solo || undefined} aria-hidden={solo || undefined}>
+        <main ref={taskEdge} className="dot-main primary-conversation flex min-h-0 min-w-0 flex-1 flex-col" inert={solo || undefined} aria-hidden={solo || undefined}>
           <header className="dot-header" data-native-titlebar={isDesktop || undefined}>
             {isDesktop && <span className="header-drag-zone" data-tauri-drag-region />}
             <Button type="button" variant="ghost" className="header-identity" title={'设置与管理 · ' + connectionLabels[status]}
@@ -99,10 +104,11 @@ function Workbench({ view, drawer, setDrawer }: {
             </Button>
             <div className="header-tools">
               {connectionCta && <button type="button" className="header-connect" onClick={agyLoginNeeded ? () => setDrawer('account') : openSettings}>{connectionCta}</button>}
-              {!solo && !hasActiveTasks && view.taskThreads.length > 0 && (
+              {!solo && <ActiveTasks count={activeCount} running={running} open={taskDrawerOpen} onOpen={openTasks} />}
+              {!solo && !activeCount && view.taskThreads.length > 0 && (
                 <Button type="button" variant="ghost" className="header-connect header-threads" title="任务与子会话"
                   aria-label={'任务与子会话 (' + view.taskThreads.length + ')'} aria-expanded={taskDrawerOpen}
-                  onClick={() => setTaskDrawerOpen(true)}>
+                  onClick={openTasks}>
                   <History size={14} strokeWidth={1.75} aria-hidden="true" />
                   <span className="header-threads-label">子会话</span>
                   <span className="tabular-nums">{view.taskThreads.length}</span>

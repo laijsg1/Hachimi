@@ -6,7 +6,8 @@ import { openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 const privateToolFields = /web-reader|private-tool-json-9c56|toolCallId|rawInput|opaque-once-92/u
 const approvals = (page: Page) => page.getByRole('group', { name: '操作确认' })
 const messages = (page: Page) => page.getByRole('list', { name: '消息' })
-const tasks = (page: Page) => page.getByRole('region', { name: '后台进行中' })
+const tasks = (page: Page) => page.getByRole('button', { name: /^后台进行中/u })
+const taskDrawer = (page: Page) => page.getByRole('dialog', { name: '任务与子会话' })
 
 async function sendTask(page: Page, text: string) {
   await page.getByRole('textbox', { name: '任务' }).fill(text)
@@ -23,15 +24,21 @@ test.describe('审批与恢复', () => {
     const receipt = messages(page).getByRole('article').filter({ hasText: '好的，我来处理一下。' })
     await expect(receipt).toBeVisible()
     await expect(messages(page)).not.toContainText('任务已入队')
+    await expect(receipt).toHaveAttribute('data-variant', 'assistant')
+    await expect(receipt.locator('.thread-bubble')).toHaveCSS('background-color', 'rgb(242, 242, 244)')
     await expect(receipt.getByRole('button', { name: '复制' })).toHaveCount(0)
     const receiptBox = await receipt.locator('.thread-bubble').boundingBox()
     const timeline = await messages(page).boundingBox()
     expect(receiptBox?.x).toBe(timeline?.x)
     expect(timeline?.width).toBeLessThanOrEqual(780)
     await gateway.waitForGate('before_dot_permission')
-    await expect(tasks(page).getByText('正在查阅网页与资料…')).toBeVisible()
-    await expect(tasks(page).getByText(/[1-9]\d* 秒/u)).toBeVisible()
+    await expect(page.locator('.task-capsule')).toHaveCount(0)
+    await tasks(page).click()
+    const drawer = taskDrawer(page)
+    await expect(drawer.getByText('正在读取网页内容。')).toBeVisible()
+    await expect(drawer.getByText(/[1-9]\d* 秒/u)).toBeVisible()
     await page.screenshot({ path: info.outputPath('running.png') })
+    await drawer.getByRole('button', { name: '关闭' }).click()
 
     const peer = await context.newPage()
     await peer.goto('/')
@@ -140,16 +147,16 @@ test.describe('并发任务', () => {
     await expect(page.getByRole('textbox', { name: '任务' })).toBeEditable()
     await sendTask(page, '任务乙')
     await gateway.waitForGate('workbench_b')
-    const a = tasks(page).getByRole('region', { name: '任务甲' })
-    const b = tasks(page).getByRole('region', { name: '任务乙' })
+    await expect(tasks(page)).toHaveText(/后台进行中.*2/u)
+    await expect(page.locator('.task-capsule')).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath('concurrent.png') })
+    await tasks(page).click()
+    const drawer = taskDrawer(page)
+    const a = drawer.getByRole('region', { name: '任务甲' })
+    const b = drawer.getByRole('region', { name: '任务乙' })
     await expect(a).toContainText('执行中')
     await expect(b).toContainText('执行中')
-    await page.screenshot({ path: info.outputPath('concurrent.png') })
-    await tasks(page).getByRole('button', { name: '查看全部 2 项' }).click()
-    const drawer = page.getByRole('dialog', { name: '任务与子会话' })
-    await expect(drawer.getByRole('region', { name: '任务甲' })).toBeVisible()
-    await expect(drawer.getByRole('region', { name: '任务乙' })).toBeVisible()
-    await drawer.getByRole('button', { name: '关闭' }).click()
+    await page.screenshot({ path: info.outputPath('concurrent-drawer.png') })
 
     const idA = await a.getAttribute('data-task-id')
     const idB = await b.getAttribute('data-task-id')
@@ -170,6 +177,7 @@ test.describe('并发任务', () => {
     const steered = await steer
     expect(steered.status()).toBe(202)
     expect(steered.request().postDataJSON()).toEqual({ expectedGeneration: generationB, instruction: '仅保留摘要' })
+    await drawer.getByRole('button', { name: '关闭' }).click()
     await expect(messages(page).getByText('改向后的摘要')).toBeVisible()
     await expect(tasks(page)).toHaveCount(0)
     const { tasks: final } = primaryTasksResponseSchema.parse(await (await gateway.request('primary/tasks')).json())
@@ -240,11 +248,11 @@ test.describe('审批结果与任务回包', () => {
 })
 
 test.describe('后台进度时间线', () => {
-  test.use({ scenario: 'timeline-progress', progressIntervalMs: 1500 })
+  test.use({ scenario: 'timeline-progress' })
 
-  test('即时显示开场，长任务最多三条进度，短任务只有开场和结尾', async ({ page, gateway }, info) => {
+  test('进度只显示在任务抽屉，长短任务时间线均保留开场和结果', async ({ page, gateway }, info) => {
     await openDot(page, gateway)
-    const timeline = () => messages(page).getByRole('article')
+    const timeline = () => page.locator('ol.thread-list article')
     await sendTask(page, '请查一下早间资讯')
     await expect(timeline().nth(1)).toHaveText('好的，我来处理一下。')
     const steps = [
@@ -252,22 +260,26 @@ test.describe('后台进度时间线', () => {
       ['progress-read', '正在读取工作区文件整理内容。'],
       ['progress-write', '正在整理并写入报告文件。'],
     ] as const
-    for (const [index, [gate, summary]] of steps.entries()) {
+    await tasks(page).click()
+    const drawer = taskDrawer(page)
+    for (const [gate, summary] of steps) {
       await gateway.waitForGate(gate)
-      await expect(timeline().nth(index + 2)).toHaveText(summary)
-      if (index === 2) await page.screenshot({ path: info.outputPath('timeline-three-progress-updates.png') })
+      await expect(drawer.getByText(summary, { exact: true })).toBeVisible()
+      await expect(timeline()).toHaveCount(2)
+      if (gate === 'progress-write') await page.screenshot({ path: info.outputPath('progress-in-drawer.png') })
       await gateway.release(gate)
     }
     await gateway.waitForGate('progress-end')
-    await expect(timeline()).toHaveCount(5)
+    await drawer.getByRole('button', { name: '关闭' }).click()
+    await expect(timeline()).toHaveCount(2)
     await expect(messages(page)).not.toContainText(/private-(?:path|query|report)/u)
     await gateway.release('progress-end')
     await expect(timeline().last()).toContainText('资讯整理完成')
-    await expect(timeline()).toHaveCount(6)
+    await expect(timeline()).toHaveCount(3)
     await sendTask(page, '请翻译早上好')
     await expect(timeline().last()).toContainText('Good morning')
-    await expect(timeline()).toHaveCount(9)
-    await expect(timeline().nth(7)).toHaveText('好的，我来处理一下。')
+    await expect(timeline()).toHaveCount(6)
+    await expect(timeline().nth(4)).toHaveText('好的，我来处理一下。')
     await page.screenshot({ path: info.outputPath('timeline-long-and-short-complete.png') })
   })
 })

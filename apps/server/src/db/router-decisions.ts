@@ -1,3 +1,4 @@
+import { replyPreviewLimit } from '@hachimi/protocol'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
@@ -133,7 +134,7 @@ function commitMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now:
     if (mutation.action === 'fallback_dispatch' && (decision.allow_fallback_dispatch !== 1 || hasAssistantMessage(db, task))) return
     const worker = dispatchInTransaction(db, live, mutation.callId, mutation.input, now)
     if (!worker) return
-    const opening = Array.from(mutation.opening.trim()).slice(0, 240).join('')
+    const opening = Array.from(mutation.opening.trim()).slice(0, replyPreviewLimit).join('')
     const receipt = appendOpening(db, live, opening || openingText(readTurnInput(db, live.id)), now)
     const result = { workerTurnId: worker.id }
     recordDecision(db, live, mutation.action, now, worker, { ...key, result })
@@ -159,7 +160,7 @@ export function commitRouterMutation(db: DatabaseSync, task: TurnV2, mutation: M
 function finishCommitted(db: DatabaseSync, task: TurnV2, action: unknown, now: number, text: string) {
   const reply = action === 'stop_worker' ? text.trim() || '已提交停止请求。'
     : action === 'steer_worker' ? text.trim() || '已提交改向请求。'
-      : action === 'ask_clarification' ? clarification : ''
+      : action === 'ask_clarification' ? clarification : action === 'open_task_thread' ? text.trim() : ''
   return terminalTask(db, task, 'completed', now, null, reply ? { text: reply, attachments: [] } : undefined)
 }
 

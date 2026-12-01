@@ -3,7 +3,14 @@ import type { ComposioToolkit } from '@hachimi/protocol'
 import type { Connection } from '../storage.ts'
 import { createGatewayApi } from './gateway-api.ts'
 
-type Result = { query: string; toolkits: ComposioToolkit[] } | { query: string; failed: true }
+type Result = {
+  serverUrl: string
+  bearerToken: string
+  query: string
+  revision: number
+  toolkits: ComposioToolkit[]
+  failed: boolean
+}
 
 export function useComposioCatalog({ serverUrl, bearerToken }: Connection, enabled: boolean, revision: number) {
   const [query, setQuery] = useState('')
@@ -11,15 +18,17 @@ export function useComposioCatalog({ serverUrl, bearerToken }: Connection, enabl
   const search = query.trim()
 
   useEffect(() => {
-    setResult(undefined)
     if (!enabled) return
     const controller = new AbortController()
     const api = createGatewayApi(serverUrl, bearerToken, controller.signal).apps
     const load = () => {
       void api.toolkits(search).then(({ toolkits }) => {
-        if (!controller.signal.aborted) setResult({ query: search, toolkits })
+        if (!controller.signal.aborted) setResult({ serverUrl, bearerToken, query: search, revision, toolkits, failed: false })
       }).catch(() => {
-        if (!controller.signal.aborted) setResult({ query: search, failed: true })
+        if (!controller.signal.aborted) setResult((prior) => ({
+          serverUrl, bearerToken, query: search, revision, failed: true,
+          toolkits: prior?.serverUrl === serverUrl && prior.bearerToken === bearerToken ? prior.toolkits : [],
+        }))
       })
     }
     const timer = search ? setTimeout(load, 200) : undefined
@@ -27,7 +36,7 @@ export function useComposioCatalog({ serverUrl, bearerToken }: Connection, enabl
     return () => { clearTimeout(timer); controller.abort() }
   }, [serverUrl, bearerToken, enabled, search, revision])
 
-  const current = enabled && result?.query === search ? result : undefined
-  return { query, setQuery, pending: enabled && !current, failed: Boolean(current && 'failed' in current),
-    toolkits: current && 'toolkits' in current ? current.toolkits : [] }
+  const current = enabled && result?.serverUrl === serverUrl && result.bearerToken === bearerToken ? result : undefined
+  const pending = enabled && (current?.query !== search || current.revision !== revision)
+  return { query, setQuery, pending, failed: !pending && Boolean(current?.failed), toolkits: current?.toolkits ?? [] }
 }

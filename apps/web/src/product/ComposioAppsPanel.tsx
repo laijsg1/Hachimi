@@ -1,11 +1,11 @@
-import { useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import type { ComposioToolkit } from '@hachimi/protocol'
 import { Blocks, CalendarDays, Github, LayoutList, Mail, MessageSquare, NotebookText } from 'lucide-react'
 import { openExternalUrl } from '../framework/native/external-url.ts'
 import { prepareOAuthWindow } from '../framework/native/oauth-window.ts'
 import type { AppsModel } from '../framework/sync/use-apps.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
-import { AppOAuth, AppStatus, ToolGrants } from './AppConnectorControls.tsx'
+import { AppOAuth, AppStatus } from './AppConnectorControls.tsx'
 
 const popular = [
   { name: 'Gmail', toolkit: 'gmail', Icon: Mail },
@@ -31,22 +31,16 @@ function ManagedCatalog({ model, connect, manualLink, onOpenError }: {
   manualLink?: ManualLink
   onOpenError: () => void
 }) {
-  const { query, setQuery, toolkits, pending, failed } = model.catalog
+  const { toolkits, pending, failed } = model.catalog
   const ordered = toolkits.filter(({ managedAuth }) => managedAuth !== false).sort((a, b) => (popularity.get(a.slug) ?? popular.length) - (popularity.get(b.slug) ?? popular.length))
   return <section className="space-y-3" aria-label="Composio 应用">
-    <label className="grid gap-1 text-sm">搜索应用
-      <input className="dot-field" type="search" value={query} maxLength={200}
-        onChange={(event) => setQuery(event.currentTarget.value)} />
-    </label>
-    {pending && <p role="status" className="text-sm text-muted-foreground">正在读取应用目录…</p>}
-    {failed && <p role="alert" className="apps-alert">应用目录暂不可用，请刷新应用。</p>}
     {!pending && !failed && !ordered.length && <p className="text-sm text-muted-foreground">没有找到应用。</p>}
-    <ul aria-label="应用目录" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+    <ul aria-label="应用目录" className="app-catalog">
       {ordered.map((toolkit) => {
         const Icon = popular.find((item) => item.toolkit === toolkit.slug)?.Icon ?? Blocks
         const authorizeUrl = manualLink?.source === 'catalog' && manualLink.toolkit === toolkit.slug ? manualLink.url : undefined
         return <li className="apps-card min-w-0" key={toolkit.slug}>
-          <h3 className="flex items-center gap-2 break-words text-sm font-semibold">
+          <h3 className="flex max-w-full items-center gap-2 wrap-anywhere text-sm font-semibold">
             <Icon size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
             <span>{toolkit.name}</span>
           </h3>
@@ -62,13 +56,17 @@ function ManagedCatalog({ model, connect, manualLink, onOpenError }: {
   </section>
 }
 
-export function ComposioAppsPanel({ model, available, toolQuery }: { model: AppsModel; available: boolean; toolQuery: string }) {
-  const data = available ? model.data : undefined
+export function ComposioAppsPanel({ model }: { model: AppsModel }) {
+  const data = model.data
   const managed = data?.managedBroker === true
   const configured = Boolean(data?.keyLast4Hint)
   const [selection, setSelection] = useState<{ name: string; toolkit: string }>()
   const [manualLink, setManualLink] = useState<ManualLink>()
   const [linkError, setLinkError] = useState('')
+  const searchId = useId()
+  const advanced = useRef<HTMLDetailsElement>(null)
+  const { query, setQuery, pending, failed } = model.catalog
+  const matching = popular.filter(({ name, toolkit }) => (name + ' ' + toolkit).toLowerCase().includes(query.trim().toLowerCase()))
   const keyInput = useRef<HTMLInputElement>(null)
   const toolkitInput = useRef<HTMLInputElement>(null)
 
@@ -107,83 +105,94 @@ export function ComposioAppsPanel({ model, available, toolQuery }: { model: Apps
     </div>
   </form>
 
-  const accounts = data?.accounts.map(({ id, label, toolkit, status, tools }) => <section key={id} className="apps-card" aria-label={label}>
-    <header className="apps-card-heading">
-      <h3 className="min-w-0 break-words text-sm font-semibold">{label}</h3>
-      <AppStatus status={status} />
-    </header>
-    <p className="text-xs text-muted-foreground">{toolkit}</p>
-    {status === 'ready' ? <>
-      <Button type="button" variant="outline" size="sm" disabled={model.busy}
-        onClick={() => void model.run((api) => api.syncTools(id))}>同步工具</Button>
-      {tools.length > 0 && <ToolGrants tools={tools} query={toolQuery} disabled={model.busy}
-        onChange={(changes) => void model.run((api) => api.accountGrants(id, changes))} />}
-      <Button type="button" variant="ghost" size="sm" disabled={model.busy}
-        onClick={() => void model.run((api) => api.disconnectAccount(id))}>断开此账号</Button>
-    </> : managed ? <div className="apps-actions">
-      <Button type="button" variant="outline" size="sm" disabled={model.busy}
-        onClick={() => void connect(toolkit, label, id, 'account')}>连接</Button>
-      {manualLink?.source === 'account' && manualLink.accountId === id && (
-        <Button type="button" variant="outline" size="sm"
-          onClick={() => void openExternalUrl(manualLink.url).catch(() => setLinkError('无法打开外部浏览器，请检查链接'))}>
-          在浏览器授权
-        </Button>
-      )}
-    </div>
-      : configured && <AppOAuth busy={model.busy}
-        start={() => model.run((api) => api.connectAccount(id), false)}
-        complete={(callback) => model.run((api) => api.complete(callback))} />}
-  </section>)
+  const accounts = data?.accounts.map(({ id, label, toolkit, status }) => {
+    const Icon = popular.find((item) => item.toolkit === toolkit)?.Icon ?? Blocks
+    return <section key={id} className="apps-card" aria-label={label}>
+      <header className="apps-card-heading">
+        <h3 className="flex min-w-0 items-center gap-2 wrap-anywhere text-sm font-semibold">
+          <Icon size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />{label}
+        </h3>
+        {status === 'ready' ? <span className="apps-badge" data-status="ready">已连接</span> : <AppStatus status={status} />}
+      </header>
+      {status === 'ready' ? <>
+        <p className="text-xs text-muted-foreground">可在对话中调整工具权限。写入操作默认会在对话中请求确认。</p>
+        <Button type="button" variant="ghost" size="sm" disabled={model.busy}
+          onClick={() => void model.run((api) => api.disconnectAccount(id))}>断开连接</Button>
+      </> : managed ? <div className="apps-actions">
+        <Button type="button" variant="outline" size="sm" disabled={model.busy}
+          onClick={() => void connect(toolkit, label, id, 'account')}>连接</Button>
+        {manualLink?.source === 'account' && manualLink.accountId === id && (
+          <Button type="button" variant="outline" size="sm"
+            onClick={() => void openExternalUrl(manualLink.url).catch(() => setLinkError('无法打开外部浏览器，请检查链接'))}>
+            在浏览器授权
+          </Button>
+        )}
+      </div>
+        : configured && <AppOAuth busy={model.busy}
+          start={() => model.run((api) => api.connectAccount(id), false)}
+          complete={(callback) => model.run((api) => api.complete(callback))} />}
+    </section>
+  })
 
   return (
     <>
       {linkError && <p role="alert" className="apps-alert">{linkError}</p>}
-      {managed && accounts?.length ? <section className="space-y-2" aria-label="应用账号">
+      {accounts?.length ? <section className="space-y-2" aria-label="应用账号">
         <h3 className="text-sm font-semibold">应用账号</h3>
         {accounts}
       </section> : null}
+      <div className="app-search">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor={searchId}>搜索应用</label>
+          <span role="status" className="text-xs text-muted-foreground">
+            {pending ? '搜索中…' : failed ? '应用目录暂不可用' : ''}
+          </span>
+        </div>
+        <input id={searchId} className="dot-field" type="search" value={query} maxLength={200}
+          onChange={(event) => setQuery(event.currentTarget.value)} />
+        {failed && <Button type="button" variant="outline" size="sm" onClick={() => void model.reload()}>重试搜索</Button>}
+      </div>
       {managed ? <ManagedCatalog model={model} manualLink={manualLink}
         onOpenError={() => setLinkError('无法打开外部浏览器，请检查链接')}
         connect={({ slug, name }) => void connect(slug, name, undefined, 'catalog')} /> : <section className="space-y-3" aria-label="Composio 应用">
-        <h3 className="text-sm font-semibold">Composio 应用</h3>
-        <p className="text-sm text-muted-foreground">Hachimi 由你自己托管。首次连接应用时，保存一次自己的 Composio 项目密钥（ak_…），之后可用同一密钥连接多个应用。</p>
-        <ul aria-label="常用应用" className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-          {popular.map(({ name, toolkit, Icon }) => <li key={toolkit}>
+        <ul aria-label="常用应用" className="app-catalog">
+          {matching.map(({ name, toolkit, Icon }) => <li key={toolkit}>
             <Button type="button" variant="outline" className="h-auto min-h-12 w-full justify-start gap-2 whitespace-normal text-left"
-              disabled={!available} onClick={() => {
+              onClick={() => {
+                if (advanced.current) advanced.current.open = true
                 setSelection({ name, toolkit })
                 if (configured) toolkitInput.current?.focus()
                 else keyInput.current?.focus()
               }}><Icon aria-hidden="true" />{name}</Button>
           </li>)}
         </ul>
+        {!matching.length && <p className="text-sm text-muted-foreground">没有找到应用。</p>}
       </section>}
-      {managed ? <details className="text-sm">
+      <details ref={advanced} className="text-sm">
         <summary className="cursor-pointer text-muted-foreground">高级：使用自定义 Composio 密钥</summary>
         {keyForm}
-      </details> : keyForm}
-      {configured && <form className="apps-card" onSubmit={async (event) => {
-        event.preventDefault()
-        const form = event.currentTarget
-        const input = new FormData(form)
-        const label = String(input.get('label') ?? '').trim()
-        const toolkit = String(input.get('toolkit') ?? '').trim().toLowerCase()
-        if (await model.run((api) => api.createAccount({ label, toolkit }))) {
-          setSelection(undefined)
-          form.reset()
-        }
-      }}>
-        <label className="grid gap-1 text-sm">工具包标识
-          <input ref={toolkitInput} className="dot-field" name="toolkit" required maxLength={64} placeholder="例如 gmail"
-            value={selection?.toolkit ?? ''} onChange={(event) => setSelection({ toolkit: event.currentTarget.value, name: selection?.name ?? '' })} />
-        </label>
-        <label className="grid gap-1 text-sm">账号标签
-          <input className="dot-field" name="label" required maxLength={160} placeholder="例如工作账号"
-            value={selection?.name ?? ''} onChange={(event) => setSelection({ name: event.currentTarget.value, toolkit: selection?.toolkit ?? '' })} />
-        </label>
-        <Button type="submit" size="sm" disabled={model.busy}>添加账号</Button>
-      </form>}
-      {!managed && accounts}
+        {configured && <form className="apps-card" onSubmit={async (event) => {
+          event.preventDefault()
+          const form = event.currentTarget
+          const input = new FormData(form)
+          const label = String(input.get('label') ?? '').trim()
+          const toolkit = String(input.get('toolkit') ?? '').trim().toLowerCase()
+          if (await model.run((api) => api.createAccount({ label, toolkit }))) {
+            setSelection(undefined)
+            form.reset()
+          }
+        }}>
+          <label className="grid gap-1 text-sm">工具包标识
+            <input ref={toolkitInput} className="dot-field" name="toolkit" required maxLength={64} placeholder="例如 gmail"
+              value={selection?.toolkit ?? ''} onChange={(event) => setSelection({ toolkit: event.currentTarget.value, name: selection?.name ?? '' })} />
+          </label>
+          <label className="grid gap-1 text-sm">账号标签
+            <input className="dot-field" name="label" required maxLength={160} placeholder="例如工作账号"
+              value={selection?.name ?? ''} onChange={(event) => setSelection({ name: event.currentTarget.value, toolkit: selection?.toolkit ?? '' })} />
+          </label>
+          <Button type="submit" size="sm" disabled={model.busy}>添加账号</Button>
+        </form>}
+      </details>
     </>
   )
 }

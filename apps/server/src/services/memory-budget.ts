@@ -79,6 +79,7 @@ export function createMemoryBudget(options: {
 
   return {
     maxPhysicalWorkerSlots, availableBytes, reserveWorker,
+    isIdle: () => !exclusive && !slots && !routerActive,
     async acquireWorker(signal: AbortSignal) {
       while (!signal.aborted) {
         const release = reserveWorker()
