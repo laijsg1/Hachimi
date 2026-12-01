@@ -83,7 +83,7 @@ const schema = z.discriminatedUnion('suite', [
 ])
 
 const quotas = {
-  'ambient-triage': [18, 12], 'ambient-extract': [18, 12], 'ambient-surprise': [14, 10], 'routing-classify': [148, 36],
+  'ambient-triage': [18, 12], 'ambient-extract': [18, 12], 'ambient-surprise': [14, 10], 'routing-classify': [166, 36],
   'routing-pareto': [15, 11], 'router-dispatch': [42, 30], 'router-intent': [24, 16], 'memory-distill': [48, 48],
   'tool-budget': [32, 32], 'heartbeat-triage': [32, 32],
 } as const
@@ -225,7 +225,8 @@ function checkDevClassification(classified: ClassifyCase[]) {
     rows.length >= total && (['router', 'thread'] as const).every((route) =>
       rows.filter(({ input }) => input.route === route).length >= perRoute)
   assert(enough(high, 60, 20), 'dev high complexity Worker quota')
-  for (const contrast of ['short-hard', 'long-easy', 'long-hard'] as const) {
+  assert(enough(high.filter(({ input }) => input.contrast === 'short-hard'), 48, 24), 'dev short-hard quota')
+  for (const contrast of ['long-easy', 'long-hard'] as const) {
     assert(enough(semantic.filter(({ input }) => input.contrast === contrast), 30, 10), 'dev ' + contrast + ' quota')
   }
   assert(semantic.some(({ input }) => input.contrast === 'simple-code') &&
@@ -298,7 +299,7 @@ export async function checkDatasets(directory = datasetDir) {
   assert(sourceIds(holdout.cases).every((source) => !devSources.has(source)), 'source item split isolation')
   const regular = [...dev.cases, ...holdout.cases].filter((sample) => sample.suite !== 'routing-pareto')
   const uniqueScenarios = new Set(regular.map((sample) => sample.caseId)).size
-  assert(uniqueScenarios === 574, 'distinct regular case quota')
+  assert(uniqueScenarios === 592, 'distinct regular case quota')
   return { dev, holdout, uniqueScenarios }
 }
 

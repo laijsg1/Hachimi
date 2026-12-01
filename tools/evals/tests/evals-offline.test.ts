@@ -23,11 +23,16 @@ import { makeRun, putJSON, storageRoot } from '../src/core/storage.ts'
 describe('Eval v1.7 offline', () => {
   test('validates every checked-in case, split quota, byte constraint and split isolation', async () => {
     const { dev, holdout, uniqueScenarios } = await checkDatasets()
-    expect([dev.cases.length, holdout.cases.length, uniqueScenarios]).toEqual([391, 239, 574])
+    expect([dev.cases.length, holdout.cases.length, uniqueScenarios]).toEqual([409, 239, 592])
     const all = [...dev.cases, ...holdout.cases]
-    const short = all.filter((sample) => sample.suite === 'routing-classify' && sample.input.contrast === 'short-hard')
-    expect(short.some((sample) => sample.suite === 'routing-classify' && sample.input.text.includes('Raft/Paxos') &&
-      Buffer.byteLength(sample.input.text) <= 60)).toBe(true)
+    const short = dev.cases.filter((sample) => sample.suite === 'routing-classify')
+      .filter(({ input }) => input.contrast === 'short-hard')
+    expect(short).toHaveLength(48)
+    expect(short.filter(({ input }) => input.route === 'router')).toHaveLength(24)
+    expect(short.filter(({ input }) => input.route === 'thread')).toHaveLength(24)
+    expect(short.every(({ input, gold }) => Buffer.byteLength(input.text) <= 60 &&
+      gold.complexity === 'high' && gold.expectsWorker)).toBe(true)
+    expect(short.some(({ input }) => input.text.includes('Raft/Paxos'))).toBe(true)
     const topics = all.filter((sample) => sample.suite === 'ambient-extract').map(({ input }) => input.topology)
     expect(new Set(topics).size).toBe(4)
     expect(all.filter((sample) => sample.suite === 'router-intent').map(({ input }) => input.route))
@@ -70,7 +75,7 @@ describe('Eval v1.7 offline', () => {
     expect(first.curve.at(-1)).toBe(first.regret)
     expect(first.regret).toBeGreaterThanOrEqual(0)
     expect(first.randomRegret).toBeGreaterThanOrEqual(0)
-  }, 30_000)
+  }, 60_000)
 
   test('parses frozen public responses including unrelated, empty, synonyms and the release-to-commits fallback', async () => {
     expect(await checkPublicCorpus()).toEqual({ requests: 9, release: true, fallback: true, synonym: true, unrelated: true, noMatch: true })
