@@ -1,3 +1,7 @@
+import { generationStorage } from '../db/agy-usage-counts.ts'
+import { acceptUsageProtocol } from './executor-usage-wire.ts'
+import { serveExecutorUsage } from './executor-usage-supervisor.ts'
+import { childEnvironment } from './process-launcher.ts'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import type { Socket } from 'node:net'
@@ -28,9 +32,16 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
     const project = await prepareProject?.(socket)
     try {
       if (socket.destroyed) return
-      const worker = launchAcpProcess(project?.options ?? options, true)
       if (project) socket.write(Buffer.from([2]))
+      const usage = await acceptUsageProtocol(socket)
+      const launch = project?.options ?? options
+      const storage = usage ? generationStorage(childEnvironment(launch).HOME) : undefined
+      const worker = launchAcpProcess(launch, true)
       const input = scopedWorkerInput(scoped ? options.cwd : undefined, brokerPort, project?.scope)
+      if (usage) {
+        await serveExecutorUsage(socket, worker, input, storage, disconnected.promise)
+        return
+      }
       worker.stdin.on('error', () => socket.destroy())
       input.on('error', () => {
         process.stderr.write('执行器会话校验失败\n')

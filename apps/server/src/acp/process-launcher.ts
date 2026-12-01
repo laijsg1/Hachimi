@@ -1,3 +1,4 @@
+import { localPromptUsage } from './prompt-usage.ts'
 import { execFileSync, spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
@@ -184,9 +185,11 @@ export async function launchManagedAcpProcess(
   if (options.executorSocket) return launchSocketExecutor(options.executorSocket, options.projectSocketScope)
   const directory = await mkdtemp(join(tmpdir(), 'hachimi-worker-'))
   const path = join(directory, 'worker.sock')
+  const environment = childEnvironment(options)
+  const usageSource = localPromptUsage(environment.HOME)
   const supervisor = spawn(process.execPath, [fileURLToPath(import.meta.url), path], {
     cwd: options.cwd,
-    env: childEnvironment(options),
+    env: environment,
     stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
   })
   const launched = captureProcess(supervisor, options.stderrLogPath, () => { if (supervisor.connected) supervisor.disconnect() })
@@ -218,7 +221,7 @@ export async function launchManagedAcpProcess(
     launched.stdin.on('error', () => input.destroy())
     input.pipe(launched.stdin)
     void launched.closed.then(() => input.destroy(), () => input.destroy())
-    return { ...launched, stdin: input }
+    return { ...launched, stdin: input, usageSource }
   } catch (error) {
     await launched.stop()
     throw error

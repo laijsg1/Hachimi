@@ -1,3 +1,6 @@
+import type { ModelUsageSink, UsageContext } from '../model-usage-types.ts'
+import { processPromptUsage } from './prompt-usage.ts'
+import type { PromptUsageSource } from './prompt-usage.ts'
 import { addAbortListener } from 'node:events'
 import type { Readable, Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -8,14 +11,12 @@ import { readRouterPromptBody } from './router-profile.ts'
 import type { SessionOffer } from './session-config.ts'
 import { negotiateRouterModel, routerTierPreferences } from './router-tier-negotiation.ts'
 import type { ModelTier, RouterFallback } from './router-tier-negotiation.ts'
-import { assertRouterCwd, routerToolName, routerWire, scopedRouterInput, zeroToolPrompt } from './scoped-router.ts'
+import { assertRouterCwd, routerToolName, zeroToolPrompt } from './scoped-router.ts'
 import { observePrompt } from './prompt-observer.ts'
 import type { PromptObserver } from './prompt-observer.ts'
-import { isRecord } from './session-updates.ts'
+import { routerRoundWire } from './router-round-wire.ts'
 
-const sessionMetadata = new Set(['config_option_update', 'available_commands_update', 'session_info_update'])
-
-export type RouterTransport = { stdin: Writable; stdout: Readable; closed: Promise<unknown>; stop: () => Promise<void> }
+export type RouterTransport = { stdin: Writable; stdout: Readable; closed: Promise<unknown>; stop: () => Promise<void>; usageSource?: PromptUsageSource }
 export type RouterBoundary = {
   cwd: string
   port: number
@@ -24,6 +25,7 @@ export type RouterBoundary = {
   cleanup: () => Promise<void>
 }
 export type RouterRound = {
+  usage: UsageContext
   signal: AbortSignal
   blocks: ContentBlock[]
   tier?: ModelTier
@@ -38,6 +40,7 @@ type ExecutorOptions = {
   model?: string; thought?: string; maxSessions?: number; idleMs?: number; cancelMs?: number
   systemPromptAppend?: string
   observePrompt?: PromptObserver
+  usageSink?: ModelUsageSink
   onTiming?: (timing: { tier: ModelTier; mode: RouterRound['mode']; sessionSetupMs: number; promptMs: number }) => void
   onNegotiated?: (offer: SessionOffer & { sessionId: string; modeId: 'default'; mode: RouterRound['mode']; tier: ModelTier; fallback: RouterFallback[] }) => void
 }
@@ -48,6 +51,8 @@ type Process = {
   client: ReturnType<typeof connectAcpClient>
   sessions: Set<string>
   death: AbortController
+  usage: ReturnType<typeof processPromptUsage>
+  finalize?: Promise<void>
   permissionSettled?: Promise<void>
   stop?: Promise<void>
 }
@@ -117,64 +122,21 @@ export class RouterAcpExecutor {
     }
     const death = new AbortController()
     let proc: Process
-    let denied = false
-    let promptId: unknown
-    const permissionSettled = Promise.withResolvers<void>()
     const fail = () => {
       if (this.hot !== proc) return
       this.failRound()
       void this.stop(proc).catch(() => undefined)
     }
-    const output = routerWire((frame) => {
-      if (!('method' in frame)) {
-        if (!('id' in frame) || (!('result' in frame) && !('error' in frame))) throw new Error('router_response_invalid')
-        if (denied && frame.id === promptId) permissionSettled.resolve()
-        return
-      }
-      if (frame.method === 'session/request_permission' && 'id' in frame) {
-        if (!isRecord(frame.params) || !Array.isArray(frame.params.options) || !isRecord(frame.params.toolCall)) {
-          throw new Error('router_permission_invalid')
-        }
-        const { sessionId, toolCall } = frame.params
-        if (this.round?.mode !== 'coord' || !this.round.session || sessionId !== this.round.session || typeof toolCall.name !== 'string' || !routerToolName.test(toolCall.name)) {
-          denied = true
-          proc.permissionSettled = permissionSettled.promise
-          try { this.failRound('router_permission_forbidden') }
-          finally { fail() }
-        }
-        return
-      }
-      if (frame.method !== 'session/update' || 'id' in frame || !isRecord(frame.params)
-        || typeof frame.params.sessionId !== 'string' || !isRecord(frame.params.update)) throw new Error('router_agent_method_forbidden')
-      const { sessionId, update } = frame.params
-      const round = this.round
-      const same = round?.session === sessionId
-      const type = update.sessionUpdate
-      if (proc.sessions.has(sessionId) && !same) return
-      if (round?.mode === 'zero_tool') {
-        if (typeof type === 'string' && sessionMetadata.has(type) && (same || round.session === undefined)) return
-        if (!same || !((type === 'agent_message_chunk' || type === 'agent_thought_chunk')
-          && isRecord(update.content) && update.content.type === 'text' && typeof update.content.text === 'string')
-          && type !== 'usage_update' && !(type === 'current_mode_update' && update.currentModeId === 'default')) {
-          throw new Error('router_zero_tool_update_forbidden')
-        }
-      }
-      if (type === 'hachimi_router_tool') throw new Error('router_update_forbidden')
-      if (type === 'current_mode_update' && update.currentModeId !== 'default') throw new Error('router_mode_forbidden')
-      if (type === 'tool_call' || type === 'tool_call_update') {
-        const id = update.toolCallId
-        const name = update.name
-        if (!same || !round || typeof id !== 'string' || (name !== undefined && (typeof name !== 'string' || !routerToolName.test(name)))
-          || (type === 'tool_call' && typeof name !== 'string') || (type === 'tool_call_update' && !round.tools.has(id))) {
-          throw new Error('router_tool_forbidden')
-        }
-        round.tools.add(id)
-        if (this.options.observePrompt) observePrompt(this.options.observePrompt, { kind: 'tool', id })
-      }
+    const sessions = new Set<string>()
+    const { input, output, denied, settle } = routerRoundWire({
+      cwd: this.boundary.cwd, port: this.boundary.port, systemPromptAppend: this.systemPromptAppend,
+      observer: this.options.observePrompt, sessions, round: () => this.round,
+      deny: (settled) => {
+        proc.permissionSettled = settled
+        try { this.failRound('router_permission_forbidden') }
+        finally { fail() }
+      },
     })
-    const input = scopedRouterInput(this.boundary.cwd, this.boundary.port, (frame) => {
-      if (frame.method === 'session/prompt') promptId = frame.id
-    }, this.systemPromptAppend, () => this.round?.mode)
     const client = connectAcpClient({ stdin: input, stdout: output }, {
       onWireUsage: this.options.observePrompt && ((sessionId, wire, decoded) => {
         if (this.hot === proc && this.round?.session === sessionId) observePrompt(this.options.observePrompt, { kind: 'usage', wire, decoded })
@@ -189,14 +151,16 @@ export class RouterAcpExecutor {
       onPermission: async (request) => {
         const round = this.round
         const option = request.options.find(({ kind }) => kind === 'allow_once')
-        if (this.hot === proc && round?.mode === 'coord' && round.session === request.sessionId && !round.failed && !round.signal.aborted && !denied
+        if (this.hot === proc && round?.mode === 'coord' && round.session === request.sessionId && !round.failed && !round.signal.aborted && !denied()
           && option && typeof request.toolCall.name === 'string' && routerToolName.test(request.toolCall.name)) {
           return { outcome: 'selected', optionId: option.optionId }
         }
         return { outcome: 'cancelled' }
       },
     })
-    proc = { client, transport, sessions: new Set(), death, generation: ++this.generation, version: null }
+    const generation = ++this.generation
+    proc = { client, transport, sessions, death, generation, version: null,
+      usage: processPromptUsage(transport, generation, this.options.usageSink) }
     this.hot = proc
     output.on('error', (error: Error) => {
       if (this.hot !== proc) return
@@ -209,7 +173,7 @@ export class RouterAcpExecutor {
     transport.stdout.pipe(output)
     const exited = () => {
       if (this.hot === proc && !proc.stop) this.round?.onDisconnected?.()
-      permissionSettled.resolve()
+      settle()
       death.abort()
       client.close()
       input.destroy()
@@ -217,9 +181,10 @@ export class RouterAcpExecutor {
       if (this.hot === proc) {
         clearTimeout(this.idle)
         this.hot = undefined
-        this.reset ??= this.boundary.cleanup().finally(() => { this.reset = undefined })
+        proc.finalize ??= proc.usage.drain().then(() => this.boundary.cleanup()).finally(release)
+        this.reset = proc.finalize.finally(() => { this.reset = undefined })
+        return this.reset
       }
-      release()
     }
     void transport.closed.then(exited, exited).catch(() => undefined)
     if (signal.aborted) signal.throwIfAborted()
@@ -228,11 +193,13 @@ export class RouterAcpExecutor {
     return proc
   }
 
-  private async prompt(proc: Process, round: ActiveRound) {
+  private async prompt(proc: Process, round: ActiveRound, model: string | null) {
     const { signal, blocks } = round
     const session = round.session!
     const started = this.options.observePrompt ? performance.now() : 0
-    const prompt = proc.client.prompt(session, blocks)
+    const { run: prompt } = proc.usage.prompt(proc.client, session, blocks, {
+      context: round.usage, fresh: true, version: proc.version, model, signal,
+    })
     if (this.options.observePrompt) void prompt.then((result) => {
       if (this.round === round) observePrompt(this.options.observePrompt, { kind: 'prompt', usage: Reflect.get(result, 'usage'), elapsedMs: performance.now() - started })
     }, () => undefined)
@@ -316,8 +283,9 @@ export class RouterAcpExecutor {
       if (round.mode === 'zero_tool' && !offer.model) throw new Error('router_model_unreported')
       signal.throwIfAborted()
       round.beforePrompt?.()
+      signal.throwIfAborted()
       const promptStarted = performance.now()
-      status = await this.prompt(proc, round)
+      status = await this.prompt(proc, round, offer.model)
       if (status === 'completed') this.options.onTiming?.({
         tier, mode: round.mode, sessionSetupMs, promptMs: performance.now() - promptStarted,
       })
@@ -361,10 +329,12 @@ export class RouterAcpExecutor {
   retire() {
     this.abort?.()
     this.retiring ??= Promise.resolve().then(async () => {
-      if (this.hot) await this.stop(this.hot)
-      await this.execution?.catch(() => undefined)
-      await this.reset
-      await this.boundary.cleanup()
+      try {
+        if (this.hot) await this.stop(this.hot)
+      } finally {
+        await this.execution?.catch(() => undefined)
+        await this.reset
+      }
     }).finally(() => { this.retiring = undefined })
     return this.retiring
   }

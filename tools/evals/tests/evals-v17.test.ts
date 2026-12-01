@@ -309,7 +309,7 @@ test.each([
     const infer = vi.fn(async () => hydrogenReply())
     expect((await classifyWorker({ infer }, sample, admitted, 0)).classification).toEqual({ complexity: tier })
     expect(infer).toHaveBeenCalledTimes(calls)
-    if (calls) expect(infer).toHaveBeenCalledWith('hydrogen', expect.any(String), expect.any(AbortSignal), 'foreground')
+    if (calls) expect(infer).toHaveBeenCalledWith('hydrogen', expect.any(String), expect.any(AbortSignal), { role: 'micro', origin: 'routing_classify' }, 'foreground')
   })
 })
 
@@ -328,7 +328,7 @@ test('uses Hydrogen when the persisted parent is failed', async () => {
   const infer = vi.fn(async () => hydrogenReply(0.42))
   expect((await classifyWorker({ infer }, routingSample, { input: readTurnInput(db, worker.id), parentTurnId, parentStatus }, 0))
     .classification).toEqual({ complexity: 'medium' })
-  expect(infer).toHaveBeenCalledExactlyOnceWith('hydrogen', expect.any(String), expect.any(AbortSignal), 'foreground')
+  expect(infer).toHaveBeenCalledExactlyOnceWith('hydrogen', expect.any(String), expect.any(AbortSignal), { role: 'micro', origin: 'routing_classify' }, 'foreground')
 })
 
 test('runs all shared classification cases with their original dispatch fixtures', async () => {

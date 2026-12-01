@@ -156,7 +156,7 @@ export async function smokeRouterIsolation(options: {
         let reply = ''
         const violations: string[] = []
         const status = await routerExecutor.execute({
-          ...input, mode: 'coord', coordination: input.coordination, blocks: [...input.context.blocks],
+          ...input, mode: 'coord', usage: { role: 'router', origin: 'router_coord' }, coordination: input.coordination, blocks: [...input.context.blocks],
           onPolicyViolation: (reason) => violations.push(reason),
           text(delta) {
             reply = (reply + delta).slice(0, 65536)

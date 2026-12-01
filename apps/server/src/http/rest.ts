@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { permissionDecisionSchema } from '@hachimi/protocol'
+import { modelUsagePath, parseModelUsageParams, permissionDecisionSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import type { Gateway } from '../services/gateway.ts'
 import { serverHealth } from '../services/health.ts'
@@ -123,6 +123,11 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (rawPath !== pathname) throw new RequestError(400, '路径无效')
   if (method === 'GET' && pathname === '/health') return sendJson(response, 200, serverHealth())
   if (!isApi(pathname)) return missing(response)
+  if (principal && method === 'GET' && pathname === modelUsagePath) {
+    const query = parseModelUsageParams(url.searchParams)
+    if (!query) throw new RequestError(400, '模型用量查询参数无效')
+    return sendJson(response, 200, gateway.getModelUsageSummary(query))
+  }
   if (principal && method === 'GET' && pathname === '/api/agy/usage') {
     return sendJson(response, 200, await gateway.agyAuth.usage(principal, url.searchParams.get('refresh') === '1'))
   }

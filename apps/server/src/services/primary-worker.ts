@@ -1,17 +1,14 @@
+import { isReportEdit, workerUsageContext } from './worker-attempt-context.ts'
 import { randomUUID } from 'node:crypto'
-import { lstatSync, realpathSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { projectTurnV1, replyPreviewLimit } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import type { prepareProjectExecution } from '../acp/project-execution.ts'
 import { findTaskThread, recordTaskThreadOutput, setTaskThreadDirectory, setTaskThreadStatusLabel } from '../db/task-threads.ts'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
-import { containsPath } from '../acp/project-directories.ts'
 import { EventCollapser, fallbackPermissionOptions } from '../acp/event-collapser.ts'
-import type { ToolPermission } from '../acp/event-collapser.ts'
-import { isRecord } from '../acp/session-updates.ts'
 import type { ToolKind } from '../acp/session-updates.ts'
 import type { NegotiatedConfig, SessionOffer } from '../acp/session-config.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
@@ -90,24 +87,6 @@ type WorkerState = {
 const writeKinds = new Set<ToolKind>(['execute', 'edit', 'delete', 'move', 'other'])
 const maxResultBytes = 1024 * 1024
 
-function isReportEdit(toolCall: ToolPermission['toolCall'], cwd: string, directory: string) {
-  const { rawInput, locations } = toolCall
-  const paths = Array.isArray(locations) ? locations.map((location) => isRecord(location) ? location.path : undefined) : []
-  if (isRecord(rawInput)) paths.push(...['TargetFile', 'FilePath', 'Path', 'path'].filter((key) => key in rawInput).map((key) => rawInput[key]))
-  try {
-    const parent = dirname(directory)
-    const root = join(realpathSync(parent), basename(directory))
-    if (realpathSync(directory) !== root) return false
-    return paths.length > 0 && paths.every((value) => {
-      if (typeof value !== 'string' || !value) return false
-      let path = resolve(cwd, value)
-      if (path === directory || !containsPath(directory, path)) return false
-      while (!lstatSync(path, { throwIfNoEntry: false })) path = dirname(path)
-      return containsPath(root, realpathSync(path))
-    })
-  } catch { return false }
-}
-
 export function resolveRoutingChannel<T>(
   parentTurnId: TurnV2['parentTurnId'], parentStatus: TurnV2['executionStatus'] | undefined, routingChannel?: T,
 ) {
@@ -119,6 +98,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
 
   async function executeAttempt(task: TurnV2, signal: AbortSignal, state: WorkerState, attemptNo: number, stream: { published?: string }, previous?: ModelArm) {
     const input = readTurnInput(db, task.id)
+    const usage = workerUsageContext(task, attemptNo)
     const reportScope = attemptNo === 1 ? task.id : randomUUID()
     const directory = join(workspace, 'reports', reportScope)
     const desktopBridge = task.source === 'worker' && ctx.desktopAutomationEnabled ? ctx.desktopBridge : undefined
@@ -226,7 +206,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         const extras = [recallEnabled ? [ctx.broker?.recallDefinition].filter((item): item is NonNullable<typeof item> => Boolean(item)) : [], workbench, browser?.tools ?? []]
         const preferredTools = ctx.broker && requestedAccess.length
           ? await ctx.broker.pickTools(requestedAccess, extras, selectionMessage, signal,
-            ctx.memoryChannel && hydrogenToolSelector(ctx.memoryChannel))
+            ctx.memoryChannel && hydrogenToolSelector(ctx.memoryChannel, { ...usage, role: 'micro', origin: 'broker_tool_select' }))
           : undefined
         tools = ctx.broker && mountWorkerTools(ctx.broker, task, progress, signal, {
           connectors: requestedAccess, desktop: browser, workbench, recall: recallEnabled, message: selectionMessage,
@@ -241,9 +221,10 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         const routingContext = await resolveModelRoutingContext(semanticChannel, input.routing, {
           instruction: input.instruction, multimodal: input.attachmentIds.length > 0 || blocks.some(({ type }) => type === 'image'),
           desktop: input.desktop, browserEnabled: Boolean(tools?.browser),
-        }, signal)
+        }, { ...usage, role: 'micro', origin: 'routing_classify' }, signal)
         const routing = createWorkerModelRouting(db, ctx.modelRouter, task, input.routing, routingContext, attemptNo, previous)
         const status = await activeExecutor.execute({
+          usage,
           mcpServers: tools?.servers, onDisconnected() { void tools?.revoke() },
           freshProcess: Boolean(browser || requestedAccess.length),
           sessionId: task.sessionId, text: input.instruction, blocks, signal, isolated: true, cwd, project: project || undefined,

@@ -138,6 +138,15 @@ it.each(['no_receipt', 'succeeded', 'dispatched_unknown'])('retries a 429 only a
     expect(db.prepare('SELECT status FROM operation_receipts WHERE turn_id = ?').get(worker.id)).toEqual({ status: receipt })
   }
   expect(signals(db, worker.id).map(({ signal_kind }) => signal_kind)).toEqual(actual.map(() => 'rate_limited'))
+  const ledger = db.prepare(`
+    SELECT id,turn_generation,worker_attempt_no,outcome,expected_calls
+    FROM usage_attempts WHERE turn_id=? AND origin='primary_worker' ORDER BY worker_attempt_no
+  `).all(worker.id)
+  expect(ledger).toEqual(actual.map(({ attempt_no }) => ({
+    id: expect.any(String), turn_generation: worker.generation, worker_attempt_no: attempt_no, outcome: 'failed', expected_calls: null,
+  })))
+  expect(new Set(ledger.map(({ id }) => id)).size).toBe(actual.length)
+
 }, 20_000)
 
 it('scores explicit steers and deduplicates downloads across sealed URLs', async () => {

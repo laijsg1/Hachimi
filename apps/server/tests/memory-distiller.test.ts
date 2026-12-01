@@ -57,9 +57,9 @@ it('consumes only explicitly enqueued original user text, including across resta
   const infer = vi.fn<ModelTierChannel['infer']>(async () => '{"decision":"skip"}')
   await withDistiller(db, infer, async (_, revisions) => {
     await expect.poll(() => readPendingMemory(db), poll).toBeUndefined()
-    expect(infer.mock.calls.map(([tier, prompt, , lane]) => [tier, promptData(prompt), lane])).toEqual([
-      ['hydrogen', { userText: '好的', adjacentAssistantText: '' }, 'background'],
-      ['hydrogen', { userText: '继续', adjacentAssistantText: 'FORGED_ASSISTANT' }, 'background'],
+    expect(infer.mock.calls.map(([tier, prompt, , usage, lane]) => [tier, promptData(prompt), usage.origin, lane])).toEqual([
+      ['hydrogen', { userText: '好的', adjacentAssistantText: '' }, 'memory_triage', 'background'],
+      ['hydrogen', { userText: '继续', adjacentAssistantText: 'FORGED_ASSISTANT' }, 'memory_triage', 'background'],
     ])
     expect(revisions).toEqual([])
     expect(readMemory(db)).toMatchObject({ revision: 1, items: [] })

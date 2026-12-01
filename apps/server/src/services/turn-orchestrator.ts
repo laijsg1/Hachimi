@@ -63,6 +63,7 @@ export function createTurnOrchestrator(ctx: Context) {
     let status: 'completed' | 'cancelled' | 'failed'
     try {
       const outcome = await runAgent(signal, () => executeUntilQuiescent(executor, {
+        usage: { role: 'worker', origin: 'legacy_turn', turnId: turn.id, productSessionId: turn.sessionId },
         sessionId: turn.sessionId, text, signal,
         onUpdate(update) {
           const event = collapser.consumeUpdate(update)

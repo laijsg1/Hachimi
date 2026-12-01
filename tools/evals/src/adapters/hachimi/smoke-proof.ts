@@ -115,7 +115,7 @@ async function routerProof(runtime: AgyRuntime) {
 
   for (let index = 0; index < 32; index++) {
     const result = await runtime.router.channel.infer('hydrogen', 'Reply with {"ok":true} for a synthetic protocol check.',
-      AbortSignal.timeout(40_000), 'foreground')
+      AbortSignal.timeout(40_000), { role: 'micro', origin: 'router_intent' }, 'foreground')
     assert.ok(result)
   }
   const rows = runtime.telemetry.slice(offset).filter((row) => row.sessionId)
@@ -124,9 +124,9 @@ async function routerProof(runtime: AgyRuntime) {
   assert.equal(rows[0]?.processGeneration, rows[31]?.processGeneration)
   assert.notEqual(rows[31]?.processGeneration, rows[32]?.processGeneration)
   const background = runtime.router.channel.inferResult('neon', 'Return a short synthetic acknowledgement.',
-    AbortSignal.timeout(40_000), 'background')
+    AbortSignal.timeout(40_000), { role: 'micro', origin: 'memory_extract' }, 'background')
   const foreground = runtime.router.channel.inferResult('hydrogen', 'Reply with {"ok":true}.',
-    AbortSignal.timeout(40_000), 'foreground')
+    AbortSignal.timeout(40_000), { role: 'micro', origin: 'router_intent' }, 'foreground')
   const [preempted, finished] = await Promise.all([background, foreground])
   assert.equal(preempted.outcome, 'preempted')
   assert.equal(finished.outcome, 'ok')

@@ -31,7 +31,7 @@ it('skips acknowledgments with Hydrogen, then applies durable facts, contradicti
     ...forget(removal, 'current-tea'),
   ] })
   using db = openDatabase(fixture.isolation.database)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 17 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 18 })
 
   await fixture.send('ack', '好的')
   await fixture.send('continue', '继续')
@@ -61,6 +61,13 @@ it('skips acknowledgments with Hydrogen, then applies durable facts, contradicti
   expect(prompts).toHaveLength(10)
   expect(new Set(prompts.map(({ pid, sessionId }) => pid + ':' + sessionId)).size).toBe(10)
   expect(new Set(prompts.map(({ pid }) => pid)).size).toBe(1)
+  expect(db.prepare(`
+    SELECT origin, count(*) AS count FROM usage_attempts
+    WHERE product_session_id=? AND role='micro' AND outcome='completed' GROUP BY origin ORDER BY origin
+  `).all((await fixture.bootstrap()).session.id)).toEqual([
+    { origin: 'memory_extract', count: 4 }, { origin: 'memory_triage', count: 6 },
+  ])
+
 }, 15000)
 
 it('redacts Vault and gateway credentials before both ACP prompts and again before the batch write', async () => {

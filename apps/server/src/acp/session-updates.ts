@@ -45,7 +45,7 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefine
     case 'usage_update': {
       const source = isRecord(update.usage) ? { ...update, ...update.usage } : update
       const usage = Object.fromEntries(['size', 'used', 'inputTokens', 'outputTokens', 'totalTokens',
-        'cachedInputTokens', 'thoughtTokens'].flatMap((key) => {
+        'cachedInputTokens', 'cachedReadTokens', 'thoughtTokens'].flatMap((key) => {
         const value = source[key]
         return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? [[key, value]] : []
       }))

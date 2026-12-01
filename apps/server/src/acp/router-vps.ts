@@ -1,3 +1,6 @@
+import { closeSocket } from './executor-socket.ts'
+import { executorUsageClient } from './executor-usage-client.ts'
+import { negotiateUsageProtocol } from './executor-usage-wire.ts'
 import { accessSync, constants, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { once } from 'node:events'
 import { createConnection } from 'node:net'
@@ -150,8 +153,18 @@ export async function vpsRouterBoundary(options: { path: string; executable: str
       catch { return false }
     },
     async launch(signal) {
-      const { socket, closed } = await connect(signal)
+      let { socket, closed } = await connect(signal)
       socket.write(proxyKey + '\n')
+      try {
+        const processId = await negotiateUsageProtocol(socket, signal)
+        return executorUsageClient(socket, processId)
+      } catch {
+        await closeSocket(socket)
+        const fallback = await connect(signal)
+        socket = fallback.socket
+        closed = fallback.closed
+        socket.write(proxyKey + '\n')
+      }
       return {
         stdin: socket, stdout: socket, closed,
         async stop() {

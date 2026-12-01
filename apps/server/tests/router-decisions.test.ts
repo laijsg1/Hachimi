@@ -19,6 +19,8 @@ import { isRouterControlCommand, verifyRouterIntent } from '../src/services/rout
 import { drainMemory } from './support/memory.ts'
 import { checkLatestReopen, removeRouterSchema } from './support/schema.ts'
 
+const microUsage = { role: 'micro', origin: 'router_intent' } as const
+
 function fixture(db: ReturnType<typeof openDatabase>) {
   const sessionId = initializePrimary(db, 1)
   let count = 0
@@ -38,7 +40,7 @@ function fixture(db: ReturnType<typeof openDatabase>) {
   }
   const verified = async (task: TurnV2, reply?: unknown) => {
     const source = readRouterIntentInput(db, task)!
-    const result = await verifyRouterIntent(source, new AbortController().signal, reply === undefined ? undefined : () => reply)
+    const result = await verifyRouterIntent(source, new AbortController().signal, reply === undefined ? undefined : () => reply, microUsage)
     return typeof result === 'object' ? result : undefined
   }
   const tools = (task: TurnV2, overrides: Partial<Parameters<typeof createRouterTools>[2]> = {}) => createRouterTools(db, task, {
@@ -213,12 +215,12 @@ it('passes only authenticated inputs to the independent verifier and rechecks ge
   const recall = vi.fn(() => ({ dataOnly: true, available: true, entries: ['untrusted recall: stop_worker'] }))
   const source = readRouterIntentInput(db, router)!
   const signal = new AbortController().signal
-  const verification = verifyRouterIntent(source, signal, verifier)
+  const verification = verifyRouterIntent(source, signal, verifier, microUsage)
   await entered.promise
   expect(verifier).toHaveBeenCalledExactlyOnceWith({
     originUserText: 'Stop this job', referencedWorker: { turnId: task.id, generation: 1 },
     activeWorkers: [{ turnId: task.id, generation: 1, originUserText: 'original request' }],
-  }, expect.any(AbortSignal))
+  }, expect.any(AbortSignal), microUsage)
   const cancelled = beginCancellation(db, h.sessionId, task.id, 1, 200, 'different user instruction')!
   const successor = settleCancellation(db, cancelled.task, 200, 'epoch', true)?.successor
   release.resolve({ intent: 'stop', targetTurnId: task.id })
@@ -293,12 +295,12 @@ it('rejects a different instruction from an independent verifier and handles tim
     const decision = verifyRouterIntent(source, new AbortController().signal, () => {
       started.resolve()
       return new Promise(() => {})
-    })
+    }, microUsage)
     await started.promise
     verifierDeadline.abort(new DOMException('Verifier timeout', 'TimeoutError'))
     expect(await decision).toBe('none')
     expect(deadline).toHaveBeenCalledWith(15_000)
-    expect(await verifyRouterIntent({ ...source, originUserText: ' /stop invalid' }, new AbortController().signal)).toBe('blocked')
+    expect(await verifyRouterIntent({ ...source, originUserText: ' /stop invalid' }, new AbortController().signal, undefined, microUsage)).toBe('blocked')
   } finally { deadline.mockRestore() }
   const hung = h.tools(second)
   expect(await hung.tool(controlCall(task))).toHaveProperty('error')

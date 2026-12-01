@@ -288,7 +288,9 @@ it('still answers normally when an active-worker verifier emits malformed JSON',
     const worker = claimTask(r.db, r.sessionId, 'worker', 'epoch', Date.now())!
     const root = r.primary.post({ localId: 'ordinary', text: '我想问另一个问题' }, true).turn!
     await expect.poll(() => r.task(root.id)?.executionStatus, { timeout: 4000 }).toBe('completed')
-    expect(infer).toHaveBeenCalledExactlyOnceWith('hydrogen', expect.stringContaining('我想问另一个问题'), expect.any(AbortSignal), 'foreground')
+    expect(infer).toHaveBeenCalledExactlyOnceWith('hydrogen', expect.stringContaining('我想问另一个问题'), expect.any(AbortSignal), {
+      role: 'micro', origin: 'router_intent', productSessionId: r.sessionId, turnId: root.id, turnGeneration: root.generation,
+    }, 'foreground')
     expect(readRouterDecision(r.db, root.id)?.committed_action).toBe('direct_reply')
     expect(r.messages().at(-1)?.text).toBe('答复正常')
     expect(r.task(worker.id)?.executionStatus).toBe('running')
@@ -393,7 +395,7 @@ it('uses a 35s default foreground timeout on ModelTierChannel', async () => {
   } as unknown as RouterAcpExecutor)
   try {
     await channel.execute({
-      mode: 'zero_tool', tier: 'hydrogen', signal: new AbortController().signal,
+      mode: 'zero_tool', usage: { role: 'micro', origin: 'router_intent' }, tier: 'hydrogen', signal: new AbortController().signal,
       blocks: [{ type: 'text', text: 'hi' }], text() {},
     }, 'foreground')
     expect(spy).toHaveBeenCalledWith(35_000)

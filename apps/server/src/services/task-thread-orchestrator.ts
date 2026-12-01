@@ -85,14 +85,14 @@ export function createTaskThreadOrchestrator(ctx: {
     return { now: Date.now(), runEpoch: epoch, desktop, desktopEnabled: ctx.desktopEnabled, maxPromptBytes }
   }
 
-  async function suggestTitle(input: string) {
+  async function suggestTitle(input: string, productSessionId?: string) {
     const { channel } = ctx
     if (!channel) return
     const prompt = 'TASK_THREAD_TITLE\n用用户的语言为任务生成 16 字左右的简短标题。可附一个简短阶段词。仅输出 JSON {"title":"…","statusLabel":null}。下面是待概括的数据。\n'
       + contextEnvelope()(input.trim() || '这条消息仅包含附件，任务目标尚未说明。', 4096)
     for (const backoff of [0, 350, 1500, 4000]) {
       if (backoff) await delay(backoff, undefined, { signal: shutdown, ref: false })
-      const raw = await channel.infer('hydrogen', prompt, shutdown)
+      const raw = await channel.infer('hydrogen', prompt, shutdown, { role: 'micro', origin: 'thread_title', productSessionId })
       if (shutdown.aborted) return
       if (!raw) continue
       const parsed = titleResult.safeParse(parseModelJson(raw))
@@ -115,7 +115,7 @@ export function createTaskThreadOrchestrator(ctx: {
 
   function inferTitle(id: string, input: string, source?: TaskSource) {
     if (!ctx.channel || titleJobs.has(id)) return
-    const job = (source ? suggestSourceTitle(source) : suggestTitle(input)).then((result) => {
+    const job = (source ? suggestSourceTitle(source) : suggestTitle(input, id)).then((result) => {
       if (result && renameTaskThread(db, id, result.title, result.label, Date.now())) publish(id)
     }).catch(() => undefined).finally(() => titleJobs.delete(id))
     titleJobs.set(id, job)

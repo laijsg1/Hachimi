@@ -10,7 +10,7 @@ export async function evaluateHeartbeat(executor: AgentExecutor, sample: Heartbe
     tasks: sample.input.tasks,
     result: sample.input.result.slice(0, 8192),
   })
-  const response = await executeTransientHeartbeatPrompt(executor, sample.caseId, prompt, signal)
+  const response = await executeTransientHeartbeatPrompt(executor, sample.caseId, prompt, signal, 'heartbeat_evaluate')
   if (!('text' in response)) return { notify: false, rawValid: false }
   return {
     notify: shouldNotify(response.text),

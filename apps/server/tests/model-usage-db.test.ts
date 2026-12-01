@@ -1,0 +1,120 @@
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it } from 'vitest'
+import { openDatabase } from '../src/db/database.ts'
+import { beginModelUsage, finishModelUsage, interruptPendingModelUsage } from '../src/db/model-usage.ts'
+import { readModelUsageSummary } from '../src/db/model-usage-summary.ts'
+import { beginTurnWithUserMessage } from '../src/db/turns.ts'
+import { createSession } from '../src/db/sessions.ts'
+import type { UsageAttempt, UsageCapture } from '../src/model-usage-types.ts'
+import { checkLatestReopen } from './support/schema.ts'
+
+function file(run: (path: string) => void) {
+  const dir = mkdtempSync(join(tmpdir(), 'hachimi-usage-'))
+  try { run(join(dir, 'gateway.sqlite')) }
+  finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
+it.each([0, 16, 17])('migrates v%i through v18, preserving the legacy payload across two opens', (version) => file((path) => {
+  const legacy = '{ "used": 42 }'
+  if (version) {
+    using old = openDatabase(path, version)
+    expect(old.prepare('PRAGMA user_version').get()?.user_version).toBe(version)
+    expect(old.prepare("SELECT name FROM sqlite_schema WHERE name='usage_attempts'").get()).toBeUndefined()
+    const { id: sessionId } = createSession(old, 'usage migration', 1)
+    const { turn } = beginTurnWithUserMessage(old, { sessionId, text: 'old', localId: randomUUID(), now: 2, runEpoch: 'migration' })
+    old.prepare('UPDATE turns SET usage=? WHERE id=?').run(legacy, turn!.id)
+  }
+  checkLatestReopen(path, (db) => {
+    expect(db.prepare("SELECT strict FROM pragma_table_list WHERE name IN ('usage_attempts','usage_calls')").all())
+      .toEqual([{ strict: 1 }, { strict: 1 }])
+    expect(db.prepare('SELECT id FROM usage_attempts').all()).toEqual([])
+    expect(db.prepare('SELECT id FROM usage_calls').all()).toEqual([])
+    if (version) expect(db.prepare('SELECT usage FROM turns').get()?.usage).toBe(legacy)
+  })
+}))
+
+it('rolls back v18 on a late index collision', () => file((path) => {
+  {
+    using old = openDatabase(path, 17)
+    old.exec('CREATE INDEX usage_call_attempt_model ON turns(id)')
+  }
+  expect(() => openDatabase(path)).toThrow('usage_call_attempt_model')
+  using old = openDatabase(path, 17)
+  expect(old.prepare("SELECT name FROM sqlite_schema WHERE name IN ('usage_attempts','usage_calls')").all()).toEqual([])
+  expect(old.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+}))
+
+function identity(startedAtMs: number, processId: string = randomUUID()): UsageAttempt {
+  return {
+    id: randomUUID(), processId, processGeneration: 1, acpSessionId: 'same-session', startedAtMs,
+    providerVersion: null, negotiatedModel: 'negotiated', context: { role: 'micro', origin: 'thread_title' },
+  }
+}
+const measured: UsageCapture = {
+  outcome: 'completed', capture: 'read', expectedCalls: 1, basis: 'unknown',
+  acp: { input: null, read: null, output: null, readConflict: false },
+  calls: [{ rowid: 0, callKey: 'single', evidence: 'both', model: 'actual', inputTotal: 100, inputMiss: 70,
+    cacheRead: 30, output: 7, pairStatus: 'known' }],
+}
+
+it('upgrades ACP evidence in place, ignores duplicate delivery, and preserves physical ownership', () => {
+  using db = openDatabase(':memory:')
+  const a = identity(1)
+  const b = identity(2, a.processId)
+  const c = identity(3)
+  for (const attempt of [a, b, c]) beginModelUsage(db, attempt)
+  const fallback: UsageCapture = { ...measured, capture: 'missing', calls: [{ ...measured.calls[0]!, rowid: null, evidence: 'acp' }] }
+  finishModelUsage(db, a, fallback)
+  const first = db.prepare('SELECT id FROM usage_calls').get()
+  finishModelUsage(db, a, measured)
+  finishModelUsage(db, a, measured)
+  finishModelUsage(db, a, fallback)
+  expect(db.prepare('SELECT id,gen_rowid,evidence FROM usage_calls').all()).toEqual([{ ...first, gen_rowid: 0, evidence: 'both' }])
+  expect(finishModelUsage(db, b, measured)).toBe(true)
+  finishModelUsage(db, c, measured)
+  expect(db.prepare('SELECT attempt_id FROM usage_calls ORDER BY id').all()).toEqual([{ attempt_id: a.id }, { attempt_id: c.id }])
+  expect(() => db.prepare('UPDATE usage_calls SET acp_session_id=? WHERE attempt_id=?').run('other', a.id)).toThrow(/FOREIGN KEY/u)
+  expect(db.prepare('SELECT capture,expected_calls FROM usage_attempts WHERE id=?').get(b.id)).toEqual({ capture: 'ambiguous', expected_calls: null })
+})
+
+it('keeps attempt coverage independent of per-model filtering and recovers pending rows', () => {
+  using db = openDatabase(':memory:')
+  const a = identity(1)
+  const b = identity(2)
+  beginModelUsage(db, a)
+  beginModelUsage(db, b)
+  finishModelUsage(db, a, measured)
+  const query = { fromMs: 1, toMs: 3, model: 'actual', groupBy: 'role,model' as const }
+  expect(readModelUsageSummary(db, query)).toMatchObject({
+    scope: { attempts: 2, knownCountAttempts: 1, pendingAttempts: 1, expectedCalls: null, overallPairCoverage: null },
+    groups: [{ observedCalls: 1, measuredCalls: 1, cacheHitRate: 0.3 }],
+  })
+  interruptPendingModelUsage(db)
+  expect(db.prepare('SELECT outcome,capture FROM usage_attempts WHERE id=?').get(b.id))
+    .toEqual({ outcome: 'interrupted_unknown', capture: 'unavailable' })
+  expect(readModelUsageSummary(db, { ...query, fromMs: 3, toMs: 4 }))
+    .toMatchObject({ scope: { attempts: 0, expectedCalls: 0, overallPairCoverage: null }, groups: [] })
+})
+
+it.each([false, true])('reconciles proved single-call evidence in either arrival order (ACP first=%s)', (acpFirst) => {
+  using db = openDatabase(':memory:')
+  const attempt = identity(1)
+  beginModelUsage(db, attempt)
+  const fallback: UsageCapture = {
+    ...measured, capture: 'missing', basis: 'inclusive', acp: { ...measured.acp, input: 100, read: 30 },
+    calls: [{ ...measured.calls[0]!, rowid: null, evidence: 'acp', model: null }],
+  }
+  const physical: UsageCapture = {
+    ...measured, calls: [{ ...measured.calls[0]!, callKey: null, evidence: 'gen', inputTotal: null, cacheRead: null, pairStatus: 'unknown' }],
+  }
+  const arrival = acpFirst ? [fallback, physical] : [physical, fallback]
+  for (const result of [...arrival, ...arrival]) finishModelUsage(db, attempt, result)
+  expect(db.prepare('SELECT id,gen_rowid,acp_call_key,evidence,model,input_total,cache_read,pair_status FROM usage_calls').all()).toEqual([
+    { id: 1, gen_rowid: 0, acp_call_key: 'single', evidence: 'both', model: 'actual', input_total: 100, cache_read: 30, pair_status: 'known' },
+  ])
+  expect(db.prepare('SELECT capture,input_basis,acp_input,acp_read FROM usage_attempts').get())
+    .toEqual({ capture: 'read', input_basis: 'inclusive', acp_input: 100, acp_read: 30 })
+})

@@ -261,7 +261,7 @@ it.skipIf(!mac)('revokes an active hot process on logout and removes its Mac cre
       Parameters<typeof coord.issue>[0], roundSignal.signal, () => true, () => [], () => {})
     const release = budget.reserveRouter()
     expect(release).toBeTypeOf('function')
-    const running = router.execute({ mode: 'coord', signal: roundSignal.signal, blocks: [{ type: 'text', text: 'wait' }], coordination: grant.server,
+    const running = router.execute({ mode: 'coord', usage: { role: 'router', origin: 'router_coord' }, signal: roundSignal.signal, blocks: [{ type: 'text', text: 'wait' }], coordination: grant.server,
       text() {}, onDisconnected: grant.revoke })
     await ready.promise
     const home = join(root, 'router-home')

@@ -1,3 +1,4 @@
+import type { UsageContext } from '../model-usage-types.ts'
 import { z } from 'zod'
 import { parseModelJson } from '../acp/model-json.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
@@ -29,6 +30,7 @@ export async function resolveModelRoutingContext(
   channel: Pick<ModelTierChannel, 'infer'> | undefined,
   routing: RoutingInput,
   input: RoutingTask,
+  usage: UsageContext,
   signal?: AbortSignal,
 ) {
   if (routing.routingMode !== 'auto' || routing.complexityScore !== undefined || !channel || !input.instruction.trim()) {
@@ -42,7 +44,7 @@ export async function resolveModelRoutingContext(
       multimodal: input.multimodal,
       browser: input.desktop || input.browserEnabled,
     }
-    const reply = await channel.infer('hydrogen', routingClassifyPrompt + '\n' + JSON.stringify(payload), deadline, 'foreground')
+    const reply = await channel.infer('hydrogen', routingClassifyPrompt + '\n' + JSON.stringify(payload), deadline, usage, 'foreground')
     const parsed = reply !== undefined ? classificationSchema.safeParse(parseModelJson(reply)) : undefined
     if (parsed?.success) {
       return modelRoutingContext({ ...routing, complexityScore: parsed.data.complexityScore }, input)

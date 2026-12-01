@@ -209,7 +209,7 @@ export async function evaluateIntent(channel: AmbientInference, directory: strin
     return raw = await verifier(...args)
   }
   assert.deepEqual(dbInput.referencedWorker, ref ? { turnId: ref.task.id, generation: ref.task.generation } : null)
-  const decision = await verifyRouterIntent(dbInput, new AbortController().signal, model)
+  const decision = await verifyRouterIntent(dbInput, new AbortController().signal, model, { role: 'micro', origin: 'router_intent' })
   const { events, steering } = routerServices(db, primary, directory, new AbortController().signal)
   const router = createPrimaryRouter(db, undefined, {
     events, steering, workerEnabled: false, timeline: noop, publish: noop, settled: noop,

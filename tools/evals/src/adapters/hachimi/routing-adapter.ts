@@ -48,7 +48,7 @@ export async function classifyWorker(
   const context = await resolveModelRoutingContext(resolveRoutingChannel(parentTurnId, parentStatus, channel), input.routing, {
     instruction: input.instruction, multimodal: sample.input.multimodal ?? false,
     desktop: sample.input.desktop ?? false, browserEnabled: sample.input.browserEnabled ?? false,
-  })
+  }, { role: 'micro', origin: 'routing_classify' })
   const seed = Number.parseInt(sha256(JSON.stringify([sample.caseId, repeat])).slice(0, 8), 16)
   using db = openDatabase(':memory:')
   const arm = new AdaptiveModelRouter(db, seededRandom(seed)).choose(menu, context)

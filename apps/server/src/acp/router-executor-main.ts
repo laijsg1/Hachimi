@@ -1,3 +1,6 @@
+import { generationStorage } from '../db/agy-usage-counts.ts'
+import { acceptUsageProtocol } from './executor-usage-wire.ts'
+import { serveExecutorUsage } from './executor-usage-supervisor.ts'
 import { realpathSync } from 'node:fs'
 import { createServer } from 'node:net'
 import type { Socket } from 'node:net'
@@ -33,6 +36,7 @@ async function serve(socket: Socket, binary: string) {
   active = socket
   let home: string | undefined
   try {
+    const usage = await acceptUsageProtocol(socket)
     privateToken(credential, 0o027)
     assertRouterCwd(vpsRouterCwd)
     home = await mkdtemp(join(runtime, 'router-home-'))
@@ -46,17 +50,23 @@ async function serve(socket: Socket, binary: string) {
       writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(vpsRouterAgent), { flag: 'wx', mode: 0o400 }),
     ])
     lifetime.signal.throwIfAborted()
+    const storage = usage ? generationStorage(home) : undefined
     const child = launchAcpProcess({ executable: binary, cwd: vpsRouterCwd, args: routerArgs, home, routerProxy: routerProxyUrl(port, key) }, true)
     const input = scopedRouterInput(vpsRouterCwd, port, undefined, readRouterPromptBody(vpsRouterAgent), 'both')
+    const disconnected = new Promise<void>((resolve) => {
+      if (lifetime.signal.aborted) resolve()
+      else lifetime.signal.addEventListener('abort', () => resolve(), { once: true })
+    })
+    if (usage) {
+      await serveExecutorUsage(socket, child, input, storage, disconnected)
+      return
+    }
     input.on('error', disconnect)
     child.stdin.on('error', disconnect)
     socket.pipe(input).pipe(child.stdin)
     child.stdout.pipe(socket, { end: false })
     try {
-      await Promise.race([child.closed, new Promise<void>((resolve) => {
-        if (lifetime.signal.aborted) resolve()
-        else lifetime.signal.addEventListener('abort', () => resolve(), { once: true })
-      })])
+      await Promise.race([child.closed, disconnected])
     } finally {
       socket.unpipe(input)
       input.destroy()

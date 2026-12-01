@@ -1,3 +1,4 @@
+import type { UsageContext } from '../model-usage-types.ts'
 import { z } from 'zod'
 import { parseModelJson } from '../acp/model-json.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
@@ -13,7 +14,7 @@ const outcome = z.strictObject({
 type WorkerIdentity = NonNullable<RouterIntentInput['referencedWorker']>
 export type RouterControl = WorkerIdentity & { intent: 'stop' | 'steer'; instruction?: string }
 export type RouterIntentDecision = 'none' | 'ambiguous' | 'blocked' | RouterControl
-export type RouterIntentVerifier = (input: RouterIntentInput, signal: AbortSignal) => Promise<unknown> | unknown
+export type RouterIntentVerifier = (input: RouterIntentInput, signal: AbortSignal, usage: UsageContext) => Promise<unknown> | unknown
 
 function bound(intent: RouterControl['intent'], target: WorkerIdentity, instruction?: string): RouterControl {
   return { intent, ...target, instruction }
@@ -54,14 +55,14 @@ export function blocksRouterDispatch(decision: RouterIntentDecision) {
   return decision !== 'none'
 }
 
-export async function verifyRouterIntent(input: RouterIntentInput, signal: AbortSignal, verifier?: RouterIntentVerifier): Promise<RouterIntentDecision> {
+export async function verifyRouterIntent(input: RouterIntentInput, signal: AbortSignal, verifier: RouterIntentVerifier | undefined, usage: UsageContext): Promise<RouterIntentDecision> {
   if (signal.aborted) return 'blocked'
   const command = exact(input)
   if (command) return command === 'blocked' ? command : validateTarget(input, command)
   if ((!input.referencedWorker && !input.activeWorkers.length) || !verifier) return 'none'
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)])
   try {
-    const result = await untilRouterAbort(Promise.resolve().then(() => verifier(structuredClone(input), deadline)), deadline)
+    const result = await untilRouterAbort(Promise.resolve().then(() => verifier(structuredClone(input), deadline, usage)), deadline)
     const parsed = outcome.safeParse(result)
     if (signal.aborted) return 'blocked'
     if (deadline.aborted || !parsed.success) return 'none'
@@ -88,8 +89,8 @@ const verifierPrompt = [
 ].join(' ')
 
 export function modelIntentVerifier(channel: Pick<ModelTierChannel, 'infer'>): RouterIntentVerifier {
-  return async (input, signal) => {
-    const reply = await channel.infer('hydrogen', verifierPrompt + '\n' + JSON.stringify(input), signal, 'foreground')
+  return async (input, signal, usage) => {
+    const reply = await channel.infer('hydrogen', verifierPrompt + '\n' + JSON.stringify(input), signal, usage, 'foreground')
     return reply === undefined ? undefined : parseModelJson(reply)
   }
 }

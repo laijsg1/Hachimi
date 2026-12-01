@@ -1,3 +1,5 @@
+import type { ModelUsageSink } from '../model-usage-types.ts'
+import { processPromptUsage } from './prompt-usage.ts'
 import { addAbortListener } from 'node:events'
 import { RequestError } from '@agentclientprotocol/sdk'
 import { antigravityUpdateFilter } from './antigravity-filter.ts'
@@ -10,7 +12,7 @@ import { observePrompt } from './prompt-observer.ts'
 import type { PromptObserver } from './prompt-observer.ts'
 import type { ProjectLaunch } from './project-execution.ts'
 
-type ExecutorOptions = LaunchOptions & { systemPromptAppend?: string; projectLaunch?: ProjectLaunch; observePrompt?: PromptObserver }
+type ExecutorOptions = LaunchOptions & { systemPromptAppend?: string; projectLaunch?: ProjectLaunch; observePrompt?: PromptObserver; usageSink?: ModelUsageSink }
 
 type Bootstrap = () => Promise<readonly { name: string; text: string }[]>
 
@@ -26,7 +28,9 @@ function providerStatus(error: unknown) {
 type Worker = {
   client: ReturnType<typeof connectAcpClient>
   process: Awaited<ReturnType<typeof launchManagedAcpProcess>>
-  sessions: Map<string, string>
+  usage: ReturnType<typeof processPromptUsage>
+  seenSessions: Set<string>
+  sessions: Map<string, { id: string; model: string | null }>
   active: Map<string, {
     turn: AgentTurn; filter: ReturnType<typeof antigravityUpdateFilter>; signal: AbortSignal; invalidMode: AbortController
   }>
@@ -64,6 +68,7 @@ export class AgyAcpExecutor implements AgentExecutor {
     let worker: Worker | undefined
     let remoteId: string | undefined
     let prompted = false
+    let ownsSession = false
     const fresh = Boolean(turn.project) || (turn.freshProcess ?? Boolean(turn.mcpServers?.length))
     let cleanup: (() => Promise<void>) | undefined
     const invalidMode = new AbortController()
@@ -90,7 +95,9 @@ export class AgyAcpExecutor implements AgentExecutor {
       const observer = this.options.observePrompt
       const setupStarted = observer ? performance.now() : 0
       const dedicated = turn.transient || turn.isolated || fresh || Boolean(turn.mcpServers?.length)
-      remoteId = dedicated ? undefined : sessions.get(turn.sessionId)
+      const saved = dedicated ? undefined : sessions.get(turn.sessionId)
+      remoteId = saved?.id
+      let model = saved?.model ?? null
       const first = !remoteId
       const context = first && !dedicated ? await this.bootstrap?.() : undefined
       turn.signal.throwIfAborted()
@@ -103,7 +110,8 @@ export class AgyAcpExecutor implements AgentExecutor {
           mcpServers: turn.mcpServers, signal: turn.signal, requireMode: this.options.fakeAgy ? undefined : true,
         })
         remoteId = negotiated.sessionId
-        const { initial, model, thoughtLevel, modelConfig, thoughtLevelConfig, multimodal, desktop } = negotiated
+        const { initial, thoughtLevel, modelConfig, thoughtLevelConfig, multimodal, desktop } = negotiated
+        model = negotiated.model
         turn.signal.throwIfAborted()
         if (observer) observePrompt(observer, {
           kind: 'negotiated', sessionId: remoteId, processGeneration: worker.generation, providerVersion: worker.version,
@@ -112,6 +120,8 @@ export class AgyAcpExecutor implements AgentExecutor {
         turn.onNegotiated?.({ model, thoughtLevel, modelConfig, thoughtLevelConfig, multimodal, desktop, providerVersion: worker.version }, initial)
       }
       turn.signal.throwIfAborted()
+      if (active.has(remoteId) || worker.retiring.has(remoteId)) return 'failed'
+      ownsSession = true
       active.set(remoteId, { turn, filter: antigravityUpdateFilter(), signal, invalidMode })
       const prompt = (context ?? []).map(({ name, text }) =>
         ({ type: 'text' as const, text, _meta: { 'hachimi/context': name } }))
@@ -119,10 +129,14 @@ export class AgyAcpExecutor implements AgentExecutor {
       const runningWorker = worker
       prompted = true
       const promptStarted = observer ? performance.now() : 0
-      const run = client.prompt(id, [...prompt, ...(turn.blocks ?? [{ type: 'text', text: turn.text }])])
+      const freshSession = !worker.seenSessions.has(id)
+      worker.seenSessions.add(id)
+      const { run, recording } = worker.usage.prompt(client, id, [...prompt, ...(turn.blocks ?? [{ type: 'text', text: turn.text }])], {
+        context: turn.usage, fresh: freshSession, version: worker.version, model, signal,
+      })
       const quiescence = run.then(() => undefined, async (error: unknown) => {
         if (!(error instanceof RequestError)) await runningWorker.process.closed
-      })
+      }).finally(() => recording)
       const retired = Promise.withResolvers<'cancelled' | 'interrupted_unknown'>()
       cancellation = addAbortListener(signal, () => {
         void client.cancel(id).catch(() => undefined)
@@ -146,7 +160,7 @@ export class AgyAcpExecutor implements AgentExecutor {
       })
       if (invalidMode.signal.aborted) return 'interrupted_unknown'
       if (typeof response === 'string') return response
-      if (first && !dedicated && !turn.signal.aborted) sessions.set(turn.sessionId, id)
+      if (first && !dedicated && !turn.signal.aborted) sessions.set(turn.sessionId, { id, model })
       if (turn.signal.aborted || response.stopReason === 'cancelled') return 'cancelled'
       return response.stopReason === 'end_turn' ? 'completed' : 'failed'
     } catch (error) {
@@ -168,7 +182,7 @@ export class AgyAcpExecutor implements AgentExecutor {
       return turn.signal.aborted ? 'cancelled' : 'failed'
     } finally {
       worker?.users.delete(turn)
-      if (remoteId) worker?.active.delete(remoteId)
+      if (remoteId && ownsSession) worker?.active.delete(remoteId)
       cancellation?.[Symbol.dispose]()
       clearTimeout(timeout)
       try {
@@ -181,6 +195,7 @@ export class AgyAcpExecutor implements AgentExecutor {
             void worker.stopping.catch(() => undefined)
           }
         } finally {
+          if (fresh) await worker?.usage.drain()
           await cleanup?.()
         }
       }
@@ -198,10 +213,14 @@ export class AgyAcpExecutor implements AgentExecutor {
 
   async close() {
     this.closing = true
-    await Promise.all([
-      ...[...this.pendingStarts].map((pending) => pending.catch(() => undefined)),
-      ...[...this.workers].map((worker) => worker.stopping ??= worker.process.stop()),
-    ])
+    const stopWorkers = () => Promise.allSettled([...this.workers].map(async (worker) => {
+      try { await (worker.stopping ??= worker.process.stop()) }
+      finally { await worker.usage.drain() }
+    }))
+    const [initial] = await Promise.all([stopWorkers(), Promise.allSettled(this.pendingStarts)])
+    const remaining = await stopWorkers()
+    const failure = [...initial, ...remaining].find((result) => result.status === 'rejected')
+    if (failure) throw failure.reason
   }
 
   private getWorker() {
@@ -253,13 +272,18 @@ export class AgyAcpExecutor implements AgentExecutor {
           return state.turn.onPermission(request, AbortSignal.any([signal, state.signal]))
         },
       })
-      const worker: Worker = { client, process, active, sessions: new Map(), exited: false, generation: ++this.generation, version: null, retiring: new Set(), users: new Set() }
+      const generation = ++this.generation
+      const worker: Worker = {
+        client, process, active, sessions: new Map(), seenSessions: new Set(), exited: false, generation, version: null,
+        retiring: new Set(), users: new Set(),
+        usage: processPromptUsage(process, generation, this.options.usageSink),
+      }
       this.workers.add(worker)
       const onClose = () => {
         worker.exited = true
         for (const turn of worker.users) turn.onDisconnected?.()
         client.close()
-        this.workers.delete(worker)
+        void worker.usage.drain().then(() => this.workers.delete(worker))
         clear?.()
       }
       void process.closed.then(onClose, onClose)

@@ -42,8 +42,8 @@ export async function memoryDistill(channel: AmbientInference, sample: MemoryDis
     let triaged: 'distill' | 'skip' = 'skip'
     let firstCall = true
     const observed: AmbientInference = {
-      async infer(tier, prompt, signal, priority) {
-        const reply = await channel.infer(tier, prompt, signal, priority)
+      async infer(tier, prompt, signal, usage, lane, options) {
+        const reply = await channel.infer(tier, prompt, signal, usage, lane, options)
         if (firstCall && tier === 'hydrogen') {
           firstCall = false
           triaged = parseTriageDecision(reply) ?? 'skip'

@@ -1,0 +1,68 @@
+import { routerToolName, routerWire, scopedRouterInput } from './scoped-router.ts'
+import { isRecord } from './session-updates.ts'
+import { observePrompt } from './prompt-observer.ts'
+import type { PromptObserver } from './prompt-observer.ts'
+import type { RouterSessionMode } from './scoped-router.ts'
+
+const sessionMetadata = new Set(['config_option_update', 'available_commands_update', 'session_info_update'])
+
+export function routerRoundWire(state: {
+  cwd: string; port: number; systemPromptAppend: string; observer?: PromptObserver
+  sessions: Set<string>
+  round(): { mode: RouterSessionMode; session?: string; tools: Set<string> } | undefined
+  deny(settled: Promise<void>): void
+}) {
+  let denied = false
+  let promptId: unknown
+  const permissionSettled = Promise.withResolvers<void>()
+  const output = routerWire((frame) => {
+    if (!('method' in frame)) {
+      if (!('id' in frame) || (!('result' in frame) && !('error' in frame))) throw new Error('router_response_invalid')
+      if (denied && frame.id === promptId) permissionSettled.resolve()
+      return
+    }
+    if (frame.method === 'session/request_permission' && 'id' in frame) {
+      if (!isRecord(frame.params) || !Array.isArray(frame.params.options) || !isRecord(frame.params.toolCall)) {
+        throw new Error('router_permission_invalid')
+      }
+      const { sessionId, toolCall } = frame.params
+      const round = state.round()
+      if (round?.mode !== 'coord' || !round.session || sessionId !== round.session || typeof toolCall.name !== 'string' || !routerToolName.test(toolCall.name)) {
+        denied = true
+        state.deny(permissionSettled.promise)
+      }
+      return
+    }
+    if (frame.method !== 'session/update' || 'id' in frame || !isRecord(frame.params)
+      || typeof frame.params.sessionId !== 'string' || !isRecord(frame.params.update)) throw new Error('router_agent_method_forbidden')
+    const { sessionId, update } = frame.params
+    const round = state.round()
+    const same = round?.session === sessionId
+    const type = update.sessionUpdate
+    if (state.sessions.has(sessionId) && !same) return
+    if (round?.mode === 'zero_tool') {
+      if (typeof type === 'string' && sessionMetadata.has(type) && (same || round.session === undefined)) return
+      if (!same || !((type === 'agent_message_chunk' || type === 'agent_thought_chunk')
+        && isRecord(update.content) && update.content.type === 'text' && typeof update.content.text === 'string')
+        && type !== 'usage_update' && !(type === 'current_mode_update' && update.currentModeId === 'default')) {
+        throw new Error('router_zero_tool_update_forbidden')
+      }
+    }
+    if (type === 'hachimi_router_tool') throw new Error('router_update_forbidden')
+    if (type === 'current_mode_update' && update.currentModeId !== 'default') throw new Error('router_mode_forbidden')
+    if (type === 'tool_call' || type === 'tool_call_update') {
+      const id = update.toolCallId
+      const name = update.name
+      if (!same || !round || typeof id !== 'string' || (name !== undefined && (typeof name !== 'string' || !routerToolName.test(name)))
+        || (type === 'tool_call' && typeof name !== 'string') || (type === 'tool_call_update' && !round.tools.has(id))) {
+        throw new Error('router_tool_forbidden')
+      }
+      round.tools.add(id)
+      if (state.observer) observePrompt(state.observer, { kind: 'tool', id })
+    }
+  })
+  const input = scopedRouterInput(state.cwd, state.port, (frame) => {
+    if (frame.method === 'session/prompt') promptId = frame.id
+  }, state.systemPromptAppend, () => state.round()?.mode)
+  return { input, output, denied: () => denied, settle: () => permissionSettled.resolve() }
+}

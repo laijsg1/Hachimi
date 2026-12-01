@@ -1,3 +1,4 @@
+import type { ModelUsageSink } from '../model-usage-types.ts'
 import { randomBytes } from 'node:crypto'
 import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -30,6 +31,7 @@ export type RouterPlatform = {
   thought?: string
   observe?: RouterCoordObserver
   observePrompt?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['observePrompt']
+  usageSink?: ModelUsageSink
   onTiming?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['onTiming']
   onNegotiated?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['onNegotiated']
   registerProcess?: (path: string) => void
@@ -112,10 +114,10 @@ export async function verifiedGatewayRouter(options: RouterPlatform, verified: s
 function modelRouter(boundary: RouterBoundary, coord: Awaited<ReturnType<typeof createRouterCoordServer>>,
   budget: MemoryBudget, options?: ConstructorParameters<typeof RouterAcpExecutor>[2]) {
   const channel = new ModelTierChannel(new RouterAcpExecutor(boundary, budget.reserveRouterResident, options), budget.backgroundRouterAllowed)
-  const model: RouterModel = ({ userText, context, coordination, signal, onDisconnected, text }) => {
+  const model: RouterModel = ({ usage, userText, context, coordination, signal, onDisconnected, text }) => {
     if (!coordination) return Promise.resolve('failed')
     return channel.execute({
-      mode: 'coord', blocks: context ? [...context.blocks] : [{ type: 'text', text: userText }],
+      mode: 'coord', usage, blocks: context ? [...context.blocks] : [{ type: 'text', text: userText }],
       coordination, signal, onDisconnected, text,
     })
   }
@@ -129,7 +131,7 @@ function modelRouter(boundary: RouterBoundary, coord: Awaited<ReturnType<typeof 
 }
 
 export async function fixtureGatewayRouter(directory: string, launch: LaunchOptions, budget: MemoryBudget,
-  register: (path: string) => void, unregister: (path: string) => void) {
+  register: (path: string) => void, unregister: (path: string) => void, usageSink?: ModelUsageSink) {
   const cwd = await prepareRouterCwd(await realpath(directory))
   const home = join(directory, 'router-fixture-home')
   const agents = join(home, '.gemini/config/agents')
@@ -146,5 +148,5 @@ export async function fixtureGatewayRouter(directory: string, launch: LaunchOpti
       executorSocket: undefined, localScope: undefined,
     }, register, unregister),
     async cleanup() {},
-  }, coord, budget)
+  }, coord, budget, { usageSink })
 }

@@ -438,7 +438,7 @@ test('collects only heartbeat message chunks and caps the reply at 8193 characte
     },
     async close() {},
   }
-  const result = await executeTransientHeartbeatPrompt(executor, 'heartbeat-truncation', 'Check workspace reports', AbortSignal.timeout(1000))
+  const result = await executeTransientHeartbeatPrompt(executor, 'heartbeat-truncation', 'Check workspace reports', AbortSignal.timeout(1000), 'heartbeat_scan')
   expect(result).toEqual({ text: 'a'.repeat(8192) + 'b' })
 })
 

@@ -45,8 +45,8 @@ export function gatewayProactivity(ctx: Context) {
     userEnabled: () => readHeartbeatPreference(db),
     target: () => sessionId,
     defer: primary.deferHeartbeat,
-    execute(sessionId, prompt, signal) {
-      return executeTransientHeartbeatPrompt(executor, sessionId, prompt, AbortSignal.any([signal, ctx.shutdown]))
+    execute(sessionId, prompt, signal, phase) {
+      return executeTransientHeartbeatPrompt(executor, sessionId, prompt, AbortSignal.any([signal, ctx.shutdown]), phase)
     },
     publish(sessionId, text, state) {
       const message = recordHeartbeatNotice(db, sessionId, text, Date.now(), state)

@@ -1,3 +1,5 @@
+import { negotiateUsageProtocol } from './executor-usage-wire.ts'
+import { executorUsageClient } from './executor-usage-client.ts'
 import { once } from 'node:events'
 import { createConnection } from 'node:net'
 
@@ -28,8 +30,7 @@ export async function waitForExecutor(path: string) {
   }
 }
 
-export async function launchSocketExecutor(path: string, scope?: { cwd: string; reportScope: string }) {
-  const signal = AbortSignal.timeout(10_000)
+async function connectWorker(path: string, scope: { cwd: string; reportScope: string } | undefined, signal: AbortSignal) {
   const socket = await connectExecutor(path, signal)
   if (scope) {
     try {
@@ -42,6 +43,20 @@ export async function launchSocketExecutor(path: string, scope?: { cwd: string; 
       socket.destroy()
       throw error
     }
+  }
+  return socket
+}
+
+export async function launchSocketExecutor(path: string, scope?: { cwd: string; reportScope: string }) {
+  const signal = AbortSignal.timeout(10_000)
+  let socket = await connectWorker(path, scope, signal)
+  try {
+    const processId = await negotiateUsageProtocol(socket, signal)
+    return executorUsageClient(socket, processId)
+  } catch {
+    // An older service has no usage handshake. Reconnect before sending any ACP request.
+    await closeSocket(socket)
+    socket = await connectWorker(path, scope, signal)
   }
   const closed = new Promise<{ code: null; signal: null }>((resolve) => {
     socket.once('close', () => resolve({ code: null, signal: null }))
@@ -56,4 +71,14 @@ export async function launchSocketExecutor(path: string, scope?: { cwd: string; 
       await closed
     },
   }
+}
+
+export async function closeSocket(socket: ReturnType<typeof createConnection>) {
+  if (socket.closed) return
+  const closed = new Promise<void>((resolve) => socket.once('close', resolve))
+  socket.end()
+  socket.resume()
+  const timeout = setTimeout(() => socket.destroy(), 2000).unref()
+  try { await closed }
+  finally { clearTimeout(timeout) }
 }

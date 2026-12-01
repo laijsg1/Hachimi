@@ -199,7 +199,7 @@ it('streams v2 structured context, awaits tools, and drains a large result while
   const tool = vi.fn(() => { entered.resolve(); return finish.promise })
   try {
     const run = socketRouterModel(socket.path)({
-      userText: 'test', context: { blocks: [{ type: 'text', text: 'context' }], replyTo: {
+      usage: { role: 'router' as const, origin: 'router_coord' as const }, userText: 'test', context: { blocks: [{ type: 'text', text: 'context' }], replyTo: {
         id: 'quote', turnId: 'turn', role: 'assistant', previewText: 'related',
       } },
       attachmentIds: [], signal: AbortSignal.timeout(5000), text, tool,
@@ -223,7 +223,7 @@ it('rejects writable socket paths and aliases of execution sockets before openin
   const connect = vi.fn()
   const socket = await unixFixture(connect)
   const alias = join(socket.directory, 'alias')
-  const input = { userText: 'test', attachmentIds: [], signal: AbortSignal.timeout(2000), text() {}, tool() {} }
+  const input = { usage: { role: 'router' as const, origin: 'router_coord' as const }, userText: 'test', attachmentIds: [], signal: AbortSignal.timeout(2000), text() {}, tool() {} }
   try {
     await symlink(socket.path, alias)
     expect(await socketRouterModel(alias, [socket.path])(input)).toBe('failed')
@@ -254,7 +254,7 @@ it.each(['oversized line', 'oversized stream', 'disconnected tool'])('bounds soc
       return new Promise(() => {})
     })
     expect(await socketRouterModel(socket.path)({
-      userText: 'test', attachmentIds: [], signal: AbortSignal.timeout(2000), text, tool,
+      usage: { role: 'router' as const, origin: 'router_coord' as const }, userText: 'test', attachmentIds: [], signal: AbortSignal.timeout(2000), text, tool,
     })).toBe('failed')
     if (mode === 'disconnected tool') expect(tool).toHaveBeenCalledOnce()
     if (mode === 'oversized line') expect(text).not.toHaveBeenCalled()

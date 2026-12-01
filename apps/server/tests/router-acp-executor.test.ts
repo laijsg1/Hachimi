@@ -14,6 +14,8 @@ import { createMemoryBudget, gatewayReserveBytes, routerReserveBytes } from '../
 import { modelIntentVerifier, verifyRouterIntent } from '../src/services/router-intent-guard.ts'
 import { createRouterCoordServer } from '../src/services/router-coord-server.ts'
 
+const microUsage = { role: 'micro', origin: 'router_intent' } as const
+
 const fake = new URL('../../../tools/fake-agy/src/main.ts', import.meta.url)
 const worker = { id: 'router', sessionId: 'primary', userMessageId: 'user', generation: 1, runEpoch: 'epoch' }
 const poll = { timeout: 2000, interval: 10 }
@@ -62,7 +64,7 @@ async function routerFixture(spec: object, options?: Options) {
       const round = coord.issue(worker as Parameters<typeof coord.issue>[0], signal, () => true, () => [], disconnected)
       const seen: string[] = []
       try {
-        const status = await router.execute({ mode: 'coord', blocks: [{ type: 'text', text: userText }], coordination: round.server,
+        const status = await router.execute({ mode: 'coord', usage: { role: 'router', origin: 'router_coord' }, blocks: [{ type: 'text', text: userText }], coordination: round.server,
           signal, onPolicyViolation, text: (delta) => seen.push(delta), onDisconnected: () => { round.revoke(); disconnected() } })
         return { status, seen }
       } finally { round.revoke(); release() }
@@ -124,8 +126,8 @@ it('runs Hydrogen inference with an empty manifest and retires the process on to
   ] }] }, async (f) => {
     const channel = new ModelTierChannel(f.router)
     const signal = new AbortController().signal
-    expect(await channel.infer('hydrogen', 'classify intent', signal, 'foreground')).toBe('{"intent":"none"}')
-    expect(await channel.infer('hydrogen', 'unexpected tool', signal, 'foreground')).toBeUndefined()
+    expect(await channel.infer('hydrogen', 'classify intent', signal, microUsage, 'foreground')).toBe('{"intent":"none"}')
+    expect(await channel.infer('hydrogen', 'unexpected tool', signal, microUsage, 'foreground')).toBeUndefined()
     const sessions = (await f.wire()).trim().split('\n').map((line) => JSON.parse(JSON.parse(line).line))
       .filter((frame) => frame.method === 'session/new')
     expect(sessions.map(({ params }) => params)).toEqual(Array.from({ length: 2 }, () => ({
@@ -289,7 +291,7 @@ it.each([
   const timings: unknown[] = []
   await usingRouter({ ...spec, steps: [] }, async (f) => {
     const channel = new ModelTierChannel(f.router)
-    expect(await channel.infer('neon', 'fall back', new AbortController().signal)).toBe('')
+    expect(await channel.infer('neon', 'fall back', new AbortController().signal, microUsage)).toBe('')
     expect(offers).toEqual([{ model, thoughtLevel, fallback }])
     expect(timings).toEqual([{ tier: 'neon', mode: 'zero_tool', sessionSetupMs: expect.any(Number), promptMs: expect.any(Number) }])
     expect(await f.wire()).toContain('session/prompt')
@@ -302,7 +304,7 @@ it.each([
 it('keeps zero-tool inference pending when no model is reported', async () => {
   await usingRouter({ routerHideConfig: true, steps: [] }, async (f) => {
     const channel = new ModelTierChannel(f.router)
-    expect(await channel.infer('neon', 'no confirmed model', new AbortController().signal)).toBeUndefined()
+    expect(await channel.infer('neon', 'no confirmed model', new AbortController().signal, microUsage)).toBeUndefined()
     expect(await f.wire()).not.toContain('session/prompt')
     expect(f.budget.routerResidentBytes).toBe(0)
   })
@@ -316,7 +318,7 @@ it('recycles the hot process when negotiation omits offer.model instead of keepi
     expect(f.budget.routerResidentBytes).toBe(0)
 
     const channel = new ModelTierChannel(f.router)
-    expect(await channel.infer('neon', 'zero tool without model', new AbortController().signal)).toBeUndefined()
+    expect(await channel.infer('neon', 'zero tool without model', new AbortController().signal, microUsage)).toBeUndefined()
     expect(f.launches).toBe(2)
     expect(f.budget.routerResidentBytes).toBe(0)
 
@@ -338,7 +340,7 @@ it('verifies a worker target after a cold Hydrogen ACP start taking 2500ms', asy
     const channel = new ModelTierChannel(f.router)
     const control = await verifyRouterIntent({
       originUserText: 'Please stop preparing the draft', activeWorkers: [worker], referencedWorker: null,
-    }, new AbortController().signal, modelIntentVerifier(channel))
+    }, new AbortController().signal, modelIntentVerifier(channel), microUsage)
     expect(control).toMatchObject({ intent: 'stop', turnId: worker.turnId, generation: 1 })
   })
 }, 10000)
@@ -352,13 +354,13 @@ it('cancels timed-out background inference and ignores late text from its sessio
   ] }, async (f) => {
     const channel = new ModelTierChannel(f.router)
     const signal = new AbortController().signal
-    const received = await channel.infer('hydrogen', 'warm', signal)
+    const received = await channel.infer('hydrogen', 'warm', signal, microUsage)
     expect(received).toBe('')
-    expect(await channel.execute({ mode: 'zero_tool', tier: 'hydrogen', signal,
+    expect(await channel.execute({ mode: 'zero_tool', usage: microUsage, tier: 'hydrogen', signal,
       blocks: [{ type: 'text', text: 'deadline' }], text: () => { throw new Error('Unexpected text') },
     }, 'background', 500)).toBe('cancelled')
     expect(await f.wire()).toContain('session/cancel')
-    expect(await channel.infer('neon', 'fresh', signal)).toBe('fresh')
+    expect(await channel.infer('neon', 'fresh', signal, microUsage)).toBe('fresh')
     expect(f.launches).toBe(1)
   })
 })
@@ -368,7 +370,7 @@ it('rejects a permission request from a zero-tool session before any text can be
   await usingRouter({ steps: [{ type: 'permission', toolCall: { toolCallId: '1', name: 'mcp_hachimi_coord_list_workers' },
     options: offers, expect: { outcome: 'cancelled' } }] }, async (f) => {
     const channel = new ModelTierChannel(f.router)
-    expect(await channel.infer('neon', 'forbidden permission', new AbortController().signal)).toBeUndefined()
+    expect(await channel.infer('neon', 'forbidden permission', new AbortController().signal, microUsage)).toBeUndefined()
     expect(await f.wire()).toMatch(/direction":"in.*outcome.*cancelled/u)
     expect(f.budget.routerResidentBytes).toBe(0)
   })

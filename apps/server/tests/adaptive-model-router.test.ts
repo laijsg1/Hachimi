@@ -11,6 +11,8 @@ import { initializePrimary } from '../src/db/workbench-state.ts'
 import { AdaptiveModelRouter, complexityTier, seededRandom } from '../src/services/adaptive-model-router.ts'
 import { modelRoutingContext, resolveModelRoutingContext } from '../src/services/model-routing-context.ts'
 
+const classifyUsage = { role: 'micro', origin: 'routing_classify' } as const
+
 const epoch = 'test-epoch'
 function admission(db: ReturnType<typeof openDatabase>, sessionId: string, localId: string, now: number, text = 'lookup') {
   return admitPrimaryMessage(db, sessionId, { localId, text }, {
@@ -201,11 +203,11 @@ it('uses Hydrogen for a missing score and skips inference when a score of zero i
   }
   const base = { routingMode: 'auto' as const, pinnedModel: null, pinnedThoughtLevel: null }
   const request = { instruction: 'Compare Raft and Paxos', multimodal: false, desktop: false, browserEnabled: false }
-  const annotated = await resolveModelRoutingContext(channel, { ...base, complexityScore: 0 }, request)
+  const annotated = await resolveModelRoutingContext(channel, { ...base, complexityScore: 0 }, request, classifyUsage)
   expect(calls).toBe(0)
   expect(annotated.complexityScore).toBe(0)
 
-  const inferred = await resolveModelRoutingContext(channel, base, request)
+  const inferred = await resolveModelRoutingContext(channel, base, request, classifyUsage)
   expect(calls).toBe(1)
   expect(inferred.complexityScore).toBe(0.9)
 })
@@ -217,7 +219,7 @@ it('uses 0.5 when Hydrogen is unavailable, times out, or returns an invalid scor
   const invalid = { async infer() { return JSON.stringify({ complexityScore: 1.5 }) } }
   const extraField = { async infer() { return JSON.stringify({ complexityScore: 0.9, extra: true }) } }
   for (const channel of [undefined, timedOut, invalid, extraField]) {
-    expect(await resolveModelRoutingContext(channel, base, request)).toEqual({
+    expect(await resolveModelRoutingContext(channel, base, request, classifyUsage)).toEqual({
       complexityScore: 0.5, multimodal: true, desktop: true,
     })
   }

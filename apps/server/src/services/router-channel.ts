@@ -1,3 +1,4 @@
+import type { UsageContext } from '../model-usage-types.ts'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import type { ReplyToSummary, TurnV2 } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
@@ -20,6 +21,7 @@ type Reference = ReplyToSummary & { activeWorker?: { id: string; generation: num
 type RouterStatus = Awaited<ReturnType<AgentExecutor['execute']>>
 
 export type RouterModel = (input: {
+  usage: UsageContext
   userText: string
   attachmentIds: readonly string[]
   context?: { blocks: readonly ContentBlock[]; replyTo?: Reference }
@@ -74,6 +76,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
           typeof decision === 'object' ? decision : undefined, listTaskThreads(db, task.sessionId), hooks.ambient?.(task.sessionId))
         signal.throwIfAborted()
         return await model({
+          usage: { role: 'router', origin: 'router_coord', productSessionId: task.sessionId, turnId: task.id, turnGeneration: task.generation },
           userText, attachmentIds: input.attachmentIds, signal, context: { blocks, replyTo },
           coordination: issued?.server, onDisconnected: () => round.abort(), tool: tools.tool, text: (delta) => { if (tools.live()) handlers.text(delta) },
         })

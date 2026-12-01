@@ -34,7 +34,9 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     insertRouterDecision(db, task, false, Date.now())
     const source = readRouterIntentInput(db, task)
     setRouterDispatch(db, task, false, Date.now())
-    const decision = source ? await verifyRouterIntent(source, signal, hooks.verifier) : 'blocked'
+    const decision = source ? await verifyRouterIntent(source, signal, hooks.verifier, {
+      role: 'micro', origin: 'router_intent', productSessionId: task.sessionId, turnId: task.id, turnGeneration: task.generation,
+    }) : 'blocked'
     const timeout = AbortSignal.timeout(hooks.deadlineMs ?? 45_000)
     const lifetime = AbortSignal.any([signal, timeout])
     if (!lifetime.aborted) setRouterDispatch(db, task, !blocksRouterDispatch(decision), Date.now())

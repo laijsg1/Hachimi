@@ -1,11 +1,12 @@
+import { getModelUsageSummary } from './model-usage-summary.ts'
+import { gatewayExecutor } from './gateway-executor.ts'
 import { dirname, join, resolve } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { projectMessageV1 } from '@hachimi/protocol'
-import type { PermissionDecision } from '@hachimi/protocol'
+import type { ModelUsageQuery, PermissionDecision } from '@hachimi/protocol'
 import { waitForExecutor } from '../acp/executor-socket.ts'
-import { AgyAcpExecutor } from '../acp/agy-acp-executor.ts'
 import { ensureLocalAgyProfile, ensureLocalWorkbenchHome, readWorkbenchPromptBody } from '../acp/local-profile.ts'
 import { prepareProjectExecution } from '../acp/project-execution.ts'
 import { findTaskThread } from '../db/task-threads.ts'
@@ -13,14 +14,14 @@ import { createTaskThreadOrchestrator } from './task-thread-orchestrator.ts'
 import { WorkbenchError } from './workbench-error.ts'
 import { scopedWorkerArgs } from '../acp/scoped-executor.ts'
 import { waitForWorkerExit } from '../acp/worker-lifetime.ts'
+import { interruptPendingModelUsage } from '../db/model-usage.ts'
 import { openDatabase } from '../db/database.ts'
 import { deletePushToken, registerPushToken, sweepSendingDeliveries } from '../db/outbox.ts'
-import { claimGateway, getWorkerPaths, registerWorker, unregisterWorker } from '../db/runtime-state.ts'
+import { claimGateway, getWorkerPaths, unregisterWorker } from '../db/runtime-state.ts'
 import { createSession, getSession, getSnapshot, listMessages, listSessions } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
 import { sweepStaleEpoch } from '../db/turns.ts'
 import { recoverPrimaryTasks } from '../db/steering.ts'
-import { memoryRevision } from '../db/memory-items.ts'
 import { initializePrimary } from '../db/workbench-state.ts'
 import { createOutboxWorker } from '../push/outbox-worker.ts'
 import { readReport } from '../workspace/reports.ts'
@@ -38,7 +39,7 @@ import { createTurnOrchestrator } from './turn-orchestrator.ts'
 import { createPrimaryOrchestrator } from './primary-orchestrator.ts'
 import { createWorkbench } from './workbench.ts'
 import { createAttachmentStore } from './attachments.ts'
-import { memoryContext, migrateWorkspaceMemory } from './memory-migration.ts'
+import { migrateWorkspaceMemory } from './memory-migration.ts'
 import { createRouterCoordServer } from './router-coord-server.ts'
 import { fixtureGatewayRouter, verifiedGatewayRouter } from './gateway-router.ts'
 import { socketRouterModel } from './router-model-socket.ts'
@@ -110,6 +111,7 @@ export async function createGateway(options: GatewayOptions) {
     await migrateWorkspaceMemory(db, workspace)
     sweepStaleEpoch(db, runEpoch, Date.now())
     recoverPrimaryTasks(db, Date.now(), runEpoch)
+    interruptPendingModelUsage(db)
     sweepSendingDeliveries(db)
   } catch (error) {
     releaseGateway()
@@ -122,20 +124,13 @@ export async function createGateway(options: GatewayOptions) {
   const gate = createGatewayGates(options.gateDir)
   let ambient: ReturnType<typeof gatewayAmbient> | undefined
   const outbox = createOutboxWorker(db, options.apns, events.hasActiveApp, (id) => ambient?.pushLive(id) === true)
-  const executor = new AgyAcpExecutor(options.launch, (path) => registerWorker(db, path), (path) => unregisterWorker(db, path),
-    async () => [
-      ...await memoryContext(db, workspace, memoryRevision(db)),
-      { name: 'reports', text: '若任务产出报告，请保存到工作区 reports/ 下的单层文件（.md、.txt、.json、.png），并在答复中使用 [报告](reports/文件名.md) 引用。路径中的空格请编码为 %20。' },
-    ])
-  const register = (path: string) => registerWorker(db, path)
-  const unregister = (path: string) => unregisterWorker(db, path)
+  const { executor, register, unregister, usageSink, createExecutor } = gatewayExecutor(db, options.launch, workspace)
   const fake = Boolean(options.launch.fakeAgy)
   const isolated = options.isolated || fake
   const desktopAutomationEnabled = Boolean(desktop && (fake || desktopBridge))
   const routerDisabled = process.env.HACHIMI_ROUTER_MODEL_COORDINATION === 'false' || options.routerCoordinationDisabled
-  const desktopExecutor = options.desktopWorkerSocket || desktopBridge ? new AgyAcpExecutor(
-    options.desktopWorkerSocket ? { ...options.launch, executorSocket: options.desktopWorkerSocket } : options.launch,
-    register, unregister,
+  const desktopExecutor = options.desktopWorkerSocket || desktopBridge ? createExecutor(
+    { ...options.launch, ...(options.desktopWorkerSocket && { executorSocket: options.desktopWorkerSocket }) },
   ) : undefined
   const executorSockets = [options.launch.executorSocket, options.workerSocket, options.desktopWorkerSocket, options.routerAcpSocket]
     .filter((path): path is string => Boolean(path))
@@ -168,11 +163,11 @@ export async function createGateway(options: GatewayOptions) {
       socket: options.routerAcpSocket, port: options.routerCoordPort, brokerPort: Number(new URL(broker.url).port),
       reservedPorts: options.routerReservedPorts,
       model: options.routerModelPreference, thought: options.routerThoughtPreference,
-      ...options.routerDiagnostics,
+      ...options.routerDiagnostics, usageSink,
     }, options.routerFingerprint, budget) : undefined
   const useFixtureRouter = !routerDisabled && options.routerEnabled && !externalRouter
   const fixtureRouter = options.launch.fakeAgy
-    ? await fixtureGatewayRouter(directory, options.launch, budget, register, unregister).catch(async (error: unknown) => {
+    ? await fixtureGatewayRouter(directory, options.launch, budget, register, unregister, usageSink).catch(async (error: unknown) => {
       shutdown.abort()
       await broker.close()
       releaseGateway()
@@ -200,12 +195,12 @@ export async function createGateway(options: GatewayOptions) {
     db.close()
     throw error
   })
-  const scopedExecutor = options.workerSocket || options.localWorker ? new AgyAcpExecutor({
+  const scopedExecutor = options.workerSocket || options.localWorker ? createExecutor({
     ...options.launch, executorSocket: options.workerSocket, systemPromptAppend: workbenchPromptBody,
     ...(workbenchHome && {
       args: scopedWorkerArgs, home: workbenchHome, localScope: { brokerPort: Number(new URL(broker.url).port) },
     }),
-  }, register, unregister) : undefined
+  }) : undefined
   const deniedProjectPorts = [options.gatewayPort, options.opsPort, routerCoord?.port].filter((port): port is number => Boolean(port))
   const projectExecution = await prepareProjectExecution({
     base: options.launch, roots: options.projectRoots, verified: options.projectVerified, runtime: options.projectRuntime,
@@ -224,9 +219,9 @@ export async function createGateway(options: GatewayOptions) {
       join(localAgyHome ?? homedir(), '.gemini', 'antigravity-cli', 'settings.json'),
     ],
   }).catch(() => { process.stderr.write('项目执行隔离能力尚未启用\n'); return undefined })
-  const projectExecutor = projectExecution && new AgyAcpExecutor({
+  const projectExecutor = projectExecution && createExecutor({
     ...options.launch, systemPromptAppend: workbenchPromptBody ?? await readWorkbenchPromptBody(), projectLaunch: projectExecution.launch,
-  }, register, unregister)
+  })
   const workerEnabled = fake || Boolean(scopedExecutor)
   const attachmentsEnabled = Boolean(scopedExecutor && (options.attachmentsVerified ?? options.localWorker)) || (fake && !options.localWorker)
   let primary: ReturnType<typeof createPrimaryOrchestrator>
@@ -306,6 +301,7 @@ export async function createGateway(options: GatewayOptions) {
   })
   return {
     auth, agyAuth, pairing, desktop, workbench, taskThreads, broker, apps, ambient, vault: vaultOps,
+    getModelUsageSummary(query: ModelUsageQuery) { return getModelUsageSummary(db, query) },
     async workbenchCapabilities(waitForModels = true) {
       const probe = ensureConfig()
       if (waitForModels) await probe

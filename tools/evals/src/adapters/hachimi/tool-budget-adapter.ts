@@ -27,7 +27,7 @@ export function measureToolBudgetCase({ input }: ToolBudgetCase) {
 
 export async function evaluateToolBudget(channel: AmbientInference, sample: ToolBudgetCase): Promise<ToolBudgetResult> {
   const groups = buildToolGroups(sample.input.catalog)
-  const selector = hydrogenToolSelector(channel)
+  const selector = hydrogenToolSelector(channel, { role: 'micro', origin: 'broker_tool_select' })
   const signal = AbortSignal.timeout(15_000)
   const { prompt, budgetBytes } = sample.input
   let visibleCatalog: string[] = []

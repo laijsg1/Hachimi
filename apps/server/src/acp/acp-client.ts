@@ -1,3 +1,5 @@
+import type { TokenCounts } from '../model-usage-types.ts'
+import { mergeTokenCounts, projectTokenCounts } from './usage-reconciliation.ts'
 import { addAbortListener } from 'node:events'
 import { Writable } from 'node:stream'
 import type { Readable } from 'node:stream'
@@ -95,6 +97,7 @@ function observeUpdates(stream: acp.Stream, queue: ReturnType<typeof createSessi
 export function connectAcpClient(process: { stdin: Writable; stdout: Readable }, handlers: AcpHandlers) {
   let supportsPromptAppend = false
   const queue = createSessionUpdateQueue()
+  const promptUsage = new Map<string, TokenCounts>()
   const modeWaiters = new Map<string, (mode: string) => void>()
   const connection = acp.client()
     .onRequest(acp.methods.client.session.requestPermission, async ({ params, signal }) => {
@@ -110,6 +113,13 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
     })
     .connect(observeUpdates(acp.ndJsonStream(Writable.toWeb(process.stdin), acpInput(process.stdout)), queue, {
       ...handlers,
+      onUpdate(update) {
+        const usage = promptUsage.get(update.sessionId)
+        if (usage && update.type === 'usage_update') {
+          promptUsage.set(update.sessionId, mergeTokenCounts(usage, projectTokenCounts(update.usage)))
+        }
+        return handlers.onUpdate(update)
+      },
       onMode(id, mode) {
         modeWaiters.get(id)?.(mode)
         handlers.onMode?.(id, mode)
@@ -205,11 +215,19 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
       const negotiated = sessionOffer(configOptions)
       return { sessionId, modeId, modelId: negotiated.model ?? undefined, ...negotiated, initial }
     },
-    async prompt(sessionId: string, prompt: acp.ContentBlock[]) {
+    async prompt(sessionId: string, prompt: acp.ContentBlock[], onUsage?: (counts: TokenCounts) => void) {
+      if (promptUsage.has(sessionId)) throw new Error('ACP prompt already active for session')
+      if (onUsage) promptUsage.set(sessionId, projectTokenCounts(null))
       try {
         return await connection.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt })
       } finally {
-        await queue.drain(sessionId)
+        try {
+          await queue.drain(sessionId)
+          const usage = promptUsage.get(sessionId)
+          if (usage) onUsage?.(usage)
+        } finally {
+          if (onUsage) promptUsage.delete(sessionId)
+        }
       }
     },
     cancel(sessionId: string) {

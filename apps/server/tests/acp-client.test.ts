@@ -52,3 +52,45 @@ it.each([undefined, {}, capability(false), capability('true'), { 'antigravity.sy
     expect(messages.at(-1)?.params).toEqual({ cwd: '/fixture', mcpServers: [] })
   },
 )
+
+it('retains final usage on the stable SDK and drains cumulative notifications per concurrent session', async () => {
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
+  const lines = createInterface({ input: stdin })
+  const requests = new Map<string, number>()
+  const send = (frame: object) => stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n')
+  const notified: string[] = []
+  const client = connectAcpClient({ stdin, stdout }, {
+    onUpdate(update) { notified.push(update.sessionId) },
+    async onPermission() { return { outcome: 'cancelled' } },
+  })
+  try {
+    lines.on('line', (line) => {
+      const request: { id: number; params: { sessionId: string } } = JSON.parse(line)
+      const { sessionId } = request.params
+      requests.set(sessionId, request.id)
+      for (const usage of [{ size: 1024, used: 100 }, { inputTokens: request.id + 11, cachedInputTokens: 6 }, { outputTokens: 8 }]) {
+        send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'usage_update', usage } } })
+      }
+      if (requests.size !== 2) return
+      for (const [session, id] of [...requests].reverse()) {
+        send({ id, result: { stopReason: 'end_turn', usage: { inputTokens: id + 20, cachedReadTokens: session.length, outputTokens: 9 } } })
+      }
+    })
+    const sessions = ['session-a', 'longer-session-b']
+    const results = await Promise.all(sessions.map((session) => client.prompt(session, [{ type: 'text', text: session }], (counts) => {
+      expect(notified.filter((seen) => seen === session)).toHaveLength(3)
+      expect(counts).toEqual({ input: requests.get(session)! + 11, read: 6, output: 8, readConflict: false })
+    })))
+    for (const [index, session] of sessions.entries()) {
+      expect(results[index]).toMatchObject({
+        usage: { inputTokens: requests.get(session)! + 20, cachedReadTokens: session.length, outputTokens: 9 },
+      })
+    }
+  } finally {
+    client.close()
+    lines.close()
+    stdin.destroy()
+    stdout.destroy()
+  }
+})

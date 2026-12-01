@@ -1,3 +1,4 @@
+import type { UsageContext } from '../model-usage-types.ts'
 import { addAbortListener } from 'node:events'
 import { modelJsonText } from './model-json.ts'
 import type { RouterAcpExecutor, RouterRound } from './router-acp-executor.ts'
@@ -70,12 +71,12 @@ export class ModelTierChannel {
     return (await this.executeInternal(round, lane, timeoutMs)).status
   }
 
-  async inferResult(tier: ModelTier, prompt: string, signal: AbortSignal, lane: Lane = 'background', options?: InferOptions): Promise<InferResult> {
+  async inferResult(tier: ModelTier, prompt: string, signal: AbortSignal, usage: UsageContext, lane: Lane = 'background', options?: InferOptions): Promise<InferResult> {
     let text = ''
     const limit = options?.maxOutputBytes
     const output = new AbortController()
     const { status, preempted } = await this.executeInternal({
-      mode: 'zero_tool', tier, signal: limit === undefined ? signal : AbortSignal.any([signal, output.signal]),
+      mode: 'zero_tool', tier, usage, signal: limit === undefined ? signal : AbortSignal.any([signal, output.signal]),
       blocks: [{ type: 'text', text: prompt }],
       beforePrompt: options?.beforePrompt, onUsage: options?.onUsage,
       text(delta) {
@@ -90,8 +91,8 @@ export class ModelTierChannel {
     return { outcome: preempted ? 'preempted' : 'failed' }
   }
 
-  async infer(tier: ModelTier, prompt: string, signal: AbortSignal, lane: Lane = 'background', options?: InferOptions) {
-    const result = await this.inferResult(tier, prompt, signal, lane, options)
+  async infer(tier: ModelTier, prompt: string, signal: AbortSignal, usage: UsageContext, lane: Lane = 'background', options?: InferOptions) {
+    const result = await this.inferResult(tier, prompt, signal, usage, lane, options)
     return result.outcome === 'ok' ? result.text : undefined
   }
 

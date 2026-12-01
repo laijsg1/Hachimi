@@ -2,7 +2,7 @@ import { expect } from 'vitest'
 import { openDatabase } from '../../src/db/database.ts'
 
 export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 17 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 18 })
   expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 }
@@ -47,6 +47,7 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
 }
 
 export function removeModelRoutingSchema(db: ReturnType<typeof openDatabase>) {
+  db.exec('DROP TABLE usage_calls; DROP TABLE usage_attempts;')
   removeAmbientSchema(db)
   db.exec(`
     DROP TABLE model_arm_feedback;

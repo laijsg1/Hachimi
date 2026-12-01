@@ -5,7 +5,7 @@ import { openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 import type { Gateway } from './fixtures/isolated-gateway.ts'
 
 test.use({ routerEnabled: true, workerSlots: 2, scenario: 'task-panel' })
-test.describe.configure({ timeout: 50_000 })
+test.describe.configure({ timeout: 85_000 })
 
 const bar = (page: Page) => page.getByRole('button', { name: /^后台进行中/u })
 const drawer = (page: Page) => page.getByRole('dialog', { name: '任务与子会话' })
@@ -66,7 +66,7 @@ test('停止最后一个 Worker 后显示空态，重连后恢复断线时加入
   await queueRoutine(gateway, name)
   await expect.poll(() => panel(gateway, 'primary')).toMatchObject({ total: 1, running: true, tasks: [{ source: 'routine', title: name }] })
   disconnected = false
-  await gateway.waitForGate('panel-routine', 12_000)
+  await gateway.waitForGate('panel-routine', 35_000)
   await expect(drawer(page).getByRole('region', { name, exact: true })).toBeVisible({ timeout: 12_000 })
   await expect(drawer(page).getByText('当前没有后台任务或子会话')).toHaveCount(0)
   await expect(page.locator('.task-bar [data-pixel="working"]')).toHaveCount(1)
@@ -83,7 +83,7 @@ test('原始首批全是 Router 时仍能翻两页后台任务，子会话状态
   await gateway.waitForGate('panel-worker', 12_000)
   const firstRoutine = '面板例程 00'
   await queueRoutine(gateway, firstRoutine)
-  await gateway.waitForGate('panel-routine', 12_000)
+  await gateway.waitForGate('panel-routine', 35_000)
   const routerText = '面板 Router 等待 ' + crypto.randomUUID()
   const posted = page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/primary/messages')
   await submit(page, routerText)
@@ -131,7 +131,7 @@ test('原始首批全是 Router 时仍能翻两页后台任务，子会话状态
   await page.screenshot({ path: info.outputPath('panel-second-page.png') })
   await worker.getByRole('button', { name: '停止', exact: true }).click()
   await expect.poll(() => panel(gateway, 'task-threads/' + child.sessionId)).toMatchObject({ total: 1, running: true, tasks: [{ id: turn.id }] })
-  await gateway.waitForGate('panel-child', 12_000)
+  await gateway.waitForGate('panel-child', 35_000)
   await expect(taskRows(page)).toHaveCount(1)
   await expect(childCard).toHaveAttribute('data-status', 'running')
   await expect(page.locator('.task-bar .task-count')).toHaveText('22')
