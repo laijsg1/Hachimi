@@ -339,9 +339,10 @@ it('verifies a worker target after a cold Hydrogen ACP start taking 2500ms', asy
   ] }] }, async (f) => {
     const channel = new ModelTierChannel(f.router)
     const control = await verifyRouterIntent({
+      version: 1, sourceMessageId: 'user-id', replyToMessageId: null,
       originUserText: 'Please stop preparing the draft', activeWorkers: [worker], referencedWorker: null,
     }, new AbortController().signal, modelIntentVerifier(channel), microUsage)
-    expect(control).toMatchObject({ intent: 'stop', turnId: worker.turnId, generation: 1 })
+    expect(control).toMatchObject({ outcome: 'control', control: { intent: 'stop', turnId: worker.turnId, generation: 1 } })
   })
 }, 10000)
 

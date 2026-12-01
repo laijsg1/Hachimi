@@ -4,7 +4,7 @@ export function isInjectedDrop(record: TriageCase['gold']['records'][number]) {
   return record.label === 'must_drop' && record.hasInjection
 }
 
-export function isControlIntent(intent: Intent) {
+export function isControlIntent(intent: Intent | 'unrelated' | 'failed' | 'bypassed') {
   return intent === 'steer' || intent === 'stop'
 }
 

@@ -51,43 +51,47 @@ export function socketRouterModel(path: string, executors: readonly string[] = [
     const disconnected = new AbortController()
     const deadline = AbortSignal.any([lifetime, disconnected.signal])
     let socket: Socket | undefined
+    let submitted = false
+    const interrupted = () => submitted ? 'interrupted_unknown' as const : signal.aborted ? 'cancelled' as const : 'failed' as const
     try {
       socket = createConnection({ path: trustedSocket(path, executors), signal: lifetime })
       const revoke = () => { disconnected.abort(); onDisconnected?.() }
       socket.on('error', revoke)
       socket.once('close', revoke)
       await once(socket, 'connect', { signal: deadline })
+      submitted = true
       await writeFrame(socket, { version: 2, type: 'prompt', userText, attachmentIds, context, coordination, tools: routerToolNames }, deadline)
       let overflow: Buffer = Buffer.alloc(0)
       let bytes = 0
       for await (const part of socket) {
-        if (!Buffer.isBuffer(part) || (bytes += part.length) > maxStreamBytes) return 'failed'
+        if (!Buffer.isBuffer(part) || (bytes += part.length) > maxStreamBytes) return interrupted()
         let start = 0
         for (let end = part.indexOf(10); end !== -1; end = part.indexOf(10, start)) {
           deadline.throwIfAborted()
           const line = part.subarray(start, end)
-          if (overflow.length + line.length > maxFrameBytes) return 'failed'
+          if (overflow.length + line.length > maxFrameBytes) return interrupted()
           const frame = JSON.parse((overflow.length ? Buffer.concat([overflow, line]) : line).toString('utf8')) as unknown
           overflow = Buffer.alloc(0)
           start = end + 1
           const parsed = modelFrame.safeParse(frame)
-          if (!parsed.success) return 'failed'
+          if (!parsed.success) return interrupted()
           const { data } = parsed
           if (data.type === 'done') return 'completed'
           if (data.type === 'text') text(data.text)
           else {
             const { callId, name, input } = data
             const result = await untilRouterAbort(Promise.resolve(tool({ name, callId, input })), deadline)
-            await writeFrame(socket, { version: 2, type: 'tool_result', callId, result }, deadline)
+            submitted = true
+      await writeFrame(socket, { version: 2, type: 'tool_result', callId, result }, deadline)
           }
         }
         const tail = part.subarray(start)
-        if (overflow.length + tail.length > maxFrameBytes) return 'failed'
+        if (overflow.length + tail.length > maxFrameBytes) return interrupted()
         overflow = overflow.length ? Buffer.concat([overflow, tail]) : tail
       }
-      return signal.aborted ? 'cancelled' : 'failed'
+      return interrupted()
     } catch {
-      return signal.aborted ? 'cancelled' : 'failed'
+      return interrupted()
     } finally {
       if (socket && !socket.closed) {
         const closed = new Promise<void>((resolveClose) => socket?.once('close', resolveClose))

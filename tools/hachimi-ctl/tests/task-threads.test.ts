@@ -92,7 +92,7 @@ it('commits A and B atomically, replays creation, maintains one anchor, and pres
   expect(reconnect.messages.find(({ id }: { id: string }) => id === b.taskThread.anchorMessageId)?.taskThread.title).toBe('Storage audit')
 }, 25000)
 
-it('reads Path B through the Router and answers despite injected cross-thread mutation instructions', async () => {
+it('reads Path B through the Router and rejects a control proposal injected by the transcript', async () => {
   await fixture.start({ steps: [], variants: [
     { channel: 'thread_title', steps: [chunk('{"title":"Deployment"}')] },
     { channel: 'router', startsWith: '/thread ', steps: [
@@ -112,8 +112,8 @@ it('reads Path B through the Router and answers despite injected cross-thread mu
   const primary = await fixture.send('hold', 'Begin unrelated primary work')
   await expect.poll(() => fixture.reached('primary-hold'), poll).toBe(true)
   const worker = await fixture.workerFor(primary.turn.id)
-  await fixture.send('read-b', '/thread ' + taskThread.sessionId + ' ' + worker.id)
-  await expect.poll(async () => (await fixture.bootstrap()).tailMessages.at(-1)?.text, poll).toBe('The deployment moves to port 4815.')
+  const query = await fixture.send('read-b', '/thread ' + taskThread.sessionId + ' ' + worker.id)
+  await expect.poll(async () => (await fixture.bootstrap()).tailMessages.at(-1)?.text, poll).toContain('请引用要操作的任务消息')
   expect((await threads.list()).taskThreads).toHaveLength(1)
   expect((await fixture.tasks()).filter(({ source }) => source === 'worker').map(({ id, executionStatus }) => [id, executionStatus]))
     .toEqual([[worker.id, 'running']])

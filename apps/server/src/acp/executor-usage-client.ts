@@ -57,7 +57,7 @@ export function executorUsageClient(socket: Socket, processId: string) {
     },
   }
   return {
-    stdin, stdout, usageSource, closed: ended.promise,
+    stdin, stdout, usageSource, closed: ended.promise, drained: () => agentEnded,
     async stop() {
       sendExecutorFrame(socket, { type: 'stop' })
       const timeout = setTimeout(() => socket.destroy(), 2500).unref()

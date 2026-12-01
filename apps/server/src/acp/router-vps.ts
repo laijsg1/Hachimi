@@ -166,7 +166,7 @@ export async function vpsRouterBoundary(options: { path: string; executable: str
         socket.write(proxyKey + '\n')
       }
       return {
-        stdin: socket, stdout: socket, closed,
+        stdin: socket, stdout: socket, closed, drained: () => false,
         async stop() {
           socket.end()
           socket.resume()

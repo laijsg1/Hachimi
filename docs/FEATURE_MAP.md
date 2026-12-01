@@ -77,7 +77,7 @@ Task 2B 从 [prompt-kit 源码](../references/prompt-kit/components/prompt-kit/)
 
 VPS 工作台 Worker 使用独立的 `workbench.sock` 和 `hachimi-workbench` 工具白名单。全新安装在沙箱配置成功后默认启用 Worker、附件和两槽。Mac 本机模式在启动时安装同一份工具白名单并写入 CLI 沙箱权限设置。目标 VPS 签收包括 `agy 1.5.18` 的模式与配置回包、工具禁用及报告目录写入边界、图片与嵌入文本消费、usage 更新、正式套接字上多槽重叠和隔离取消。浏览器 DOM、Safari、iPhone 语音和 Phase 2 的业务 MCP Broker 由对应阶段签收。 [Antigravity ACP flags](https://antigravity.google/docs/ide/extensions/acp) · [Custom agent tool allowlists](https://antigravity.google/docs/build-plugins/)
 
-Mac 本机与标准 VPS 的 ACP 模型协调默认开启，通过平台隔离自检并登录 Antigravity 后动态可用。可设 `HACHIMI_ROUTER_MODEL_COORDINATION=false` 关闭。协调走 Neon，意图核验与记忆初筛走 Hydrogen，记忆提炼走 Neon。无在途任务时普通请求跳过前置核验，核验故障时普通对话仍可继续。已签收的 ACP 模型通道记录实际型号、思考档和降级原因，并按档位和会话模式记录首个成功回合的会话新建与换档耗时、提示推理耗时。用户可以用 `/stop <turnId> <generation>` 或 `/steer <turnId> <generation> <instruction>` 明确授权，也可通过定向 REST 操作。
+Mac 本机与标准 VPS 的 ACP 模型协调默认开启，通过平台隔离自检并登录 Antigravity 后动态可用。可设 `HACHIMI_ROUTER_MODEL_COORDINATION=false` 关闭。协调走 Neon，意图核验与记忆初筛走 Hydrogen，记忆提炼走 Neon。普通请求跳过前置核验。存在控制上下文且协调失败或桌面拟直派时，只有核验明确无关才允许兜底派工。已签收的 ACP 模型通道记录实际型号、思考档和降级原因，并按档位和会话模式记录首个成功回合的会话新建与换档耗时、提示推理耗时。停止按钮、定向 REST 与合法精确命令由网关按归属与代次提交。聊天中可发 `/stop <turnId> <generation>` 或 `/steer <turnId> <generation> <instruction>`，准入提交固定回执，命令回合不发起协调、核验或记忆初筛。
 
 VPS 部署传入 `--desktop` 并启用 `HACHIMI_WORKBENCH_DESKTOP_VERIFIED` 后，用户 Worker 自动获得浏览器 MCP 工具。普通请求优先复用已配置的隔离 Worker，兼容 `desktop: true` 与 `/desktop` 的执行器选择。VPS 可配置 `HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET` 指定桌面执行器套接字，Mac 本机模式直接启动 ACP。网关发现并冻结浏览器工具清单，列出工具时校验回合令牌，首个 `browser_*` 调用再获取桌面租约。浏览器操作无需审批卡。上游默认位于 `http://127.0.0.1:9223/mcp`，以 CDP 连接用户可见的 Chrome。回合结束或断连关闭 MCP 会话并释放租约，Chrome 标签页和登录状态跨回合保留。 [桌面执行器与模型协商回归](../apps/server/tests/desktop-executor.test.ts)
 
@@ -137,8 +137,10 @@ Phase 2A 的上游工具回包仅投影执行状态。连接器接入和字段�
 | 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
 | --- | --- | --- | --- |
 | 排队、直答与派发 | 发起简单问答或后台任务，Router 忙时仍可继续发送或刷新。 | 排队和运行提示由 bootstrap 恢复。直答预览由正式回复替换。派发的开场、Worker 与决策同事务落库，开场发布后停止 Router 预览。任务分类和复杂度通过工具结构化参数传递。 | [双视口排队与预览](../apps/web/tests/router-coordination.spec.ts)、[事务、重放和改派预算](../apps/server/tests/router-decisions.test.ts)、[快速 Worker 与超时](../apps/server/tests/primary-router.test.ts) |
-| 引用停止和改向 | 引用目标任务消息，发出明确的停止或改向请求。单个活动任务也可直接控制 | 协调前由零工具 Hydrogen 会话根据当前用户原话、引用目标身份和在途任务原始提问核验自然语言动作。网关再核对目标、代次和改向原文。歧义、改写和过期代次要求澄清。成功后即使网关被强杀，重启也只收口原决策 | [纯净意图与代次](../apps/server/tests/router-decisions.test.ts)、[隔离网关重启](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts) |
+| 引用停止和改向 | 引用目标任务消息，发出明确的停止或改向请求。单个活动任务也可直接控制 | 精确命令直接按冻结引用与代次提交。自然语言由 Router 提议控制，网关锁定本轮变更和预览，释放协调 job 后用零工具 Hydrogen 核验认证原文。目标、代次和改向摘录匹配才执行。歧义、过期或核验失败时澄清。网关重启后只收口已提交决策及未完成核验 | [纯净意图与代次](../apps/server/tests/router-decisions.test.ts)、[隔离网关重启](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts) |
 | 能力固化与协调通道 | 从主对话发送任务，或通过已授权的 Router Socket / 环回 MCP 协调 | 按网关配置给用户 Worker 挂载工作台和浏览器工具，附件读取仍受原请求约束。环回 MCP 校验单回合凭证，Socket 校验路径和权限。明确设置 `HACHIMI_ROUTER_MODEL_COORDINATION=false` 可禁用所有模型协调。旧通道静止撤权且符合准入条件时，失败后最多直派一次 | [能力绑定与关闭开关](../apps/server/tests/primary-router.test.ts)、[MCP 鉴权与 Socket 背压](../apps/server/tests/router-transports.test.ts) |
+
+自然语言控制依赖模型识别。Router 在提议前误把「停下」当作普通任务时，可能派新任务或开启子会话，原任务也可能继续执行。确定性控制使用停止按钮或精确命令。
 
 
 ## Task Threads T1 后端
@@ -173,7 +175,7 @@ VPS 的 Gateway 和 ACP 执行器使用同一组宿主路径。自定义根同�
 
 | 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
 | --- | --- | --- | --- |
-| 热 Router 对话和任务控制 | 通过平台自检并登录 Antigravity 后查看 `GET /api/v2/capabilities`，发送对话或引用在途任务并停止 | 同一进程每轮创建独立 ACP 会话。协调优先协商 Neon 和 medium，零工具意图核验优先协商 Hydrogen 和 low。达到 32 轮、空闲 15 分钟或遇协议违规及取消超时会轮换。进程存活期间预留 256 MiB，Worker 满槽且桌面接管时仍可停止目标任务 | [会话、熔断和预算](../apps/server/tests/router-acp-executor.test.ts)、[协调与停止场景](../tools/hachimi-ctl/tests/smoke-real-agy.test.ts) |
+| 热 Router 对话和任务控制 | 通过平台自检并登录 Antigravity 后查看 `GET /api/v2/capabilities`，发送对话或引用在途任务并停止 | 同一进程每轮创建独立 ACP 会话。协调优先协商 Neon 和 medium，零工具意图核验优先协商 Hydrogen 和 low。达到 32 轮、空闲 15 分钟或遇协议违规及取消超时会轮换。进程存活期间预留 256 MiB，Worker 满槽、Router 忙或桌面接管时，精确命令仍在准入提交 | [会话、熔断和预算](../apps/server/tests/router-acp-executor.test.ts)、[协调与停止场景](../tools/hachimi-ctl/tests/smoke-real-agy.test.ts) |
 | Mac 和 VPS 隔离 | Mac 本机和标准 VPS 在平台自检通过、Antigravity 登录后自动就绪。在账号页登出可撤销 Router | Mac 由 Seatbelt 锁定文件与协调端口。VPS 独立系统账号、AppArmor 和 nftables 守住文件与网络边界。登出结束热进程并删除凭据副本。平台边界或显式配置的指纹校验失败时，保留确定性派发和工作台控制 | [分平台签收步骤](./ACCEPTANCE_GUIDE.md#slice-5-router-实机签收)、[宿主边界与部署检查](../tools/hachimi-ctl/tests/router-isolation.test.ts) |
 
 ## Slice 6 数据源感知与关注雷达（数据库 v15）

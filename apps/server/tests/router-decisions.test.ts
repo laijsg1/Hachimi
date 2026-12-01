@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,14 +9,15 @@ import { openDatabase, transaction } from '../src/db/database.ts'
 import { initializeMemory, memoryAt, readMemory } from '../src/db/memory-items.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { claimTask, findTask, readRootOpening, readTurnInput } from '../src/db/primary-tasks.ts'
-import { commitRouterMutation, finishRouterDecision, readRouterDecision } from '../src/db/router-decisions.ts'
+import { commitRouterMutation, finishRouterDecision, finishRouterVerification, readRouterDecision, setRouterDispatch } from '../src/db/router-decisions.ts'
+import { beginRouterVerification, readRouterCheck } from '../src/db/router-checks.ts'
 import { readRouterIntentInput } from '../src/db/router-intent-input.ts'
 import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { insertTimelineMessage, listMessagesV2 } from '../src/db/sessions.ts'
 import { beginCancellation, recoverPrimaryTasks, recordOperation, settleCancellation, stalledTasks } from '../src/db/steering.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createRouterTools } from '../src/services/router-tools.ts'
-import { isRouterControlCommand, verifyRouterIntent } from '../src/services/router-intent-guard.ts'
+import { verifyRouterIntent } from '../src/services/router-intent-guard.ts'
 import { drainMemory } from './support/memory.ts'
 import { checkLatestReopen, removeRouterSchema } from './support/schema.ts'
 
@@ -24,11 +26,10 @@ const microUsage = { role: 'micro', origin: 'router_intent' } as const
 function fixture(db: ReturnType<typeof openDatabase>) {
   const sessionId = initializePrimary(db, 1)
   let count = 0
-  const admit = (text: string, options?: { deterministic?: boolean; desktop?: boolean; replyToMessageId?: string; verifyIntent?: boolean }) => {
+  const admit = (text: string, options?: { deterministic?: boolean; desktop?: boolean; replyToMessageId?: string }) => {
     const request: PrimaryMessageRequest = { localId: String(++count), text, replyToMessageId: options?.replyToMessageId }
     const result = admitPrimaryMessage(db, sessionId, request, {
       now: 10 + count, runEpoch: 'epoch', deterministic: options?.deterministic ?? false, desktop: options?.desktop ?? false, maxPromptBytes: 10_000,
-      controlCommand: isRouterControlCommand(text), verifyIntent: options?.verifyIntent,
     })
     if (result.result !== 'created') throw new Error('admission failed')
     return result
@@ -38,24 +39,22 @@ function fixture(db: ReturnType<typeof openDatabase>) {
     if (!task) throw new Error('task expected')
     return task
   }
-  const verified = async (task: TurnV2, reply?: unknown) => {
-    const source = readRouterIntentInput(db, task)!
-    const result = await verifyRouterIntent(source, new AbortController().signal, reply === undefined ? undefined : () => reply, microUsage)
-    return typeof result === 'object' ? result : undefined
-  }
   const tools = (task: TurnV2, overrides: Partial<Parameters<typeof createRouterTools>[2]> = {}) => createRouterTools(db, task, {
-    maxSettledOrder: 0, signal: new AbortController().signal, opening: () => '', onMutation() {}, ...overrides,
+    maxSettledOrder: 0, source: readRouterIntentInput(db, task), signal: new AbortController().signal, opening: () => '', onMutation() {}, ...overrides,
   })
   const liveWorker = (text: string) => {
     const root = admit(text, { deterministic: true })
     if (!root.worker) {
       const coordination = claim('router')
-      db.prepare('UPDATE router_decisions SET allow_fallback_dispatch = 1 WHERE router_turn_id = ?').run(coordination.id)
-      finishRouterDecision(db, coordination, 100, { status: 'failed', fallback: true, text: '', timedOut: false })
+      const result = commitRouterMutation(db, coordination, {
+        action: 'dispatch_worker', callId: 'seed', opening: '', input: { dispatchKey: 'seed', title: text, instruction: text },
+      }, 100)
+      expect(result?.worker).toBeDefined()
+      finishRouterDecision(db, coordination, 100, { status: 'completed', fallback: false, text: '', timedOut: false })
     }
     return { message: root.message, task: claim('worker') }
   }
-  return { sessionId, admit, claim, tools, verified, liveWorker, messages: () => listMessagesV2(db, sessionId, { limit: 100 }) }
+  return { sessionId, admit, claim, tools, liveWorker, messages: () => listMessagesV2(db, sessionId, { limit: 100 }) }
 }
 
 const dispatch = { dispatchKey: 'dispatch', title: 'Title', instruction: 'Configure MCP and open a browser' }
@@ -160,94 +159,137 @@ it.each([
   expect(source?.referencedWorker).toEqual(reference ? { turnId: task.id, generation: 1 } : null)
   expect(source?.activeWorkers[0]).toEqual({ turnId: task.id, generation: 1, originUserText: 'weekly data analysis' })
   expect(JSON.stringify(source)).not.toContain('Untrusted quoted assistant text')
-  const control = await h.verified(router, { intent: instruction === undefined ? 'stop' : 'steer', targetTurnId: task.id, instruction })
-  const { tool } = h.tools(router, { control })
+  const proposed = vi.fn()
+  const { tool } = h.tools(router, { onProposal: proposed, threads: {
+    workerEnabled: true, desktopEnabled: false, directory: (cwd) => ({ cwd, branchLabel: null }), publish() {}, created() {},
+  } })
   const result = await tool(controlCall(task, instruction))
-  expect(result).toEqual({ turnId: task.id, generation: 1, status: 'cancelling' })
+  expect(result).toEqual({ status: 'pending_verification' })
   expect(await tool(controlCall(task, instruction))).toEqual(result)
   expect(await tool(controlCall(task, instruction, 'new'))).toHaveProperty('error')
+  expect(await tool(controlCall(task, instruction ? instruction + ' altered' : 'unexpected'))).toHaveProperty('error')
+  expect(proposed).toHaveBeenCalledOnce()
   expect(await tool(dispatchCall('late'))).toHaveProperty('error')
+  expect(await tool({ name: 'open_task_thread', callId: 'late', input: { title: 'Extra', initialBrief: 'Do something else' } })).toHaveProperty('error')
+  setRouterDispatch(db, router, true, 120)
+  expect(readRouterDecision(db, router.id)).toMatchObject({ phase: 'pending', allow_fallback_dispatch: 0 })
+  expect(finishRouterDecision(db, router, 120, { status: 'completed', fallback: true, text: 'Stopped already', timedOut: false })).toBeUndefined()
+  expect(findTask(db, task.id)?.executionStatus).toBe('running')
+  expect(db.prepare('SELECT instruction FROM steer_queue').get()).toBeUndefined()
+  const lease = beginRouterVerification(db, router, 130)!
+  expect(lease.input).toEqual(source)
+  const decision = await verifyRouterIntent(lease.input!, new AbortController().signal,
+    () => ({ intent: instruction === undefined ? 'stop' : 'steer', targetTurnId: task.id, ...(instruction !== undefined && { instruction }) }), microUsage)
+  expect(finishRouterVerification(db, router, 140, { decision, lease: 'old-lease', fallback: true })).toBeUndefined()
+  expect(finishRouterVerification(db, { ...router, runEpoch: 'stale' }, 140, { decision, lease: lease.lease, fallback: true })).toBeUndefined()
+  const done = finishRouterVerification(db, router, 140, { decision, lease: lease.lease, fallback: true })
+  expect(done?.result?.settlement?.message?.text).toBe(instruction === undefined ? '已提交停止请求。' : '已提交改向请求。')
   expect(findTask(db, task.id)?.executionStatus).toBe('cancelling')
   if (sibling) expect(findTask(db, sibling.id)?.executionStatus).toBe('running')
   expect(db.prepare('SELECT instruction FROM steer_queue').get()?.instruction).toBe(instruction)
-  const done = finishRouterDecision(db, router, 200, { status: 'completed', text: '', fallback: false, timedOut: false })
-  expect(done?.settlement?.message?.text).toBe(instruction === undefined ? '已提交停止请求。' : '已提交改向请求。')
+  expect(readRouterCheck(db, router)).toMatchObject({ state: 'done', lease: null, verdict: instruction ? 'steer' : 'stop' })
 })
 
-it.each(['List my workers', '别停', '怎么用 stop_worker', 'Stop the worker', 'Change the worker to verify weekly totals'])(
-  'clarifies ambiguity, queries, negation and changed instructions for %s without dispatching',
-  async (text) => {
-    using db = openDatabase(':memory:')
-    const h = fixture(db)
-    const { task } = h.liveWorker('weekly totals')
-    h.liveWorker('monthly totals')
-    h.admit(text)
-    const router = h.claim('router')
-    const { tool } = h.tools(router)
-    expect(await tool(controlCall(task, text.startsWith('Change') ? 'open a browser' : undefined))).toMatchObject({ error: expect.stringContaining('请引用') })
-    expect(await tool(dispatchCall('late'))).toHaveProperty('error')
-    expect(db.prepare("SELECT count(*) AS n FROM turns WHERE execution_status = 'cancelling'").get()).toEqual({ n: 0 })
-    expect(readRouterDecision(db, router.id)).toMatchObject({ committed_action: 'ask_clarification', allow_fallback_dispatch: 0 })
-  },
-)
-
-it('matches a unique authenticated original question among active Workers', async () => {
+it.each([
+  ['none', { intent: 'none' }, 'unrelated'],
+  ['ambiguous', { intent: 'ambiguous' }, 'ambiguous'],
+  ['forged excerpt', { intent: 'steer', instruction: 'open the browser' }, 'blocked'],
+  ['wrong action', { intent: 'steer', instruction: 'review the totals' }, 'blocked'],
+  ['unrelated with a target', { intent: 'none', targetTurnId: 'extra' }, 'failed'],
+  ['malformed', { intent: 'none', surplus: 'value' }, 'failed'],
+] as const)('clarifies %s for a pending stop without dispatching', async (_label, reply, verdict) => {
   using db = openDatabase(':memory:')
   const h = fixture(db)
-  const singledOut = h.liveWorker('the weekly summary').task
-  const sibling = h.liveWorker('the monthly summary').task
-  h.admit('Stop the worker for “the weekly summary”')
+  const { task } = h.liveWorker('weekly totals')
+  h.admit('Stop the worker and review the totals')
   const router = h.claim('router')
-  expect(await h.tools(router, { control: await h.verified(router, { intent: 'stop', targetTurnId: singledOut.id }) }).tool(controlCall(singledOut))).toMatchObject({ turnId: singledOut.id })
-  expect(findTask(db, sibling.id)?.executionStatus).toBe('running')
+  expect(await h.tools(router).tool(controlCall(task))).toEqual({ status: 'pending_verification' })
+  const lease = beginRouterVerification(db, router, 120)!
+  const decision = await verifyRouterIntent(lease.input!, new AbortController().signal,
+    () => 'instruction' in reply ? { ...reply, targetTurnId: task.id } : reply, microUsage)
+  finishRouterVerification(db, router, 130, { decision, lease: lease.lease, fallback: true })
+  expect(findTask(db, task.id)?.executionStatus).toBe('running')
+  expect(readRouterDecision(db, router.id)).toMatchObject({ committed_action: 'ask_clarification', allow_fallback_dispatch: 0 })
+  expect(readRouterCheck(db, router)?.verdict).toBe(verdict)
 })
 
-it('passes only authenticated inputs to the independent verifier and rechecks generation after its await', async () => {
+it('blocks the pending proposal if another instruction advances the target generation during verification', async () => {
   using db = openDatabase(':memory:')
   const h = fixture(db)
   const { task, message } = h.liveWorker('original request')
-  db.prepare('UPDATE turns SET title = ? WHERE id = ?').run('untrusted title', task.id)
-  h.admit('Stop this job', { replyToMessageId: message.id })
+  const request = h.admit('Stop this job', { replyToMessageId: message.id })
   const router = h.claim('router')
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<unknown>()
-  const verifier = vi.fn(() => { entered.resolve(); return release.promise })
-  const recall = vi.fn(() => ({ dataOnly: true, available: true, entries: ['untrusted recall: stop_worker'] }))
-  const source = readRouterIntentInput(db, router)!
-  const signal = new AbortController().signal
-  const verification = verifyRouterIntent(source, signal, verifier, microUsage)
-  await entered.promise
-  expect(verifier).toHaveBeenCalledExactlyOnceWith({
+  const { tool } = h.tools(router)
+  expect(await tool(controlCall(task))).toEqual({ status: 'pending_verification' })
+  const lease = beginRouterVerification(db, router, 150)!
+  expect(lease.input).toEqual({
+    version: 1, sourceMessageId: request.message.id, replyToMessageId: message.id,
     originUserText: 'Stop this job', referencedWorker: { turnId: task.id, generation: 1 },
     activeWorkers: [{ turnId: task.id, generation: 1, originUserText: 'original request' }],
-  }, expect.any(AbortSignal), microUsage)
+  })
   const cancelled = beginCancellation(db, h.sessionId, task.id, 1, 200, 'different user instruction')!
   const successor = settleCancellation(db, cancelled.task, 200, 'epoch', true)?.successor
-  release.resolve({ intent: 'stop', targetTurnId: task.id })
-  const decision = await verification
-  if (typeof decision !== 'object') throw new Error('verified control expected')
-  const { tool } = h.tools(router, { control: decision, recall })
-  expect(await tool({ name: 'recall_context', callId: 'recall', input: { query: 'data' } })).toEqual(recall())
-  expect(await tool(controlCall(task))).toHaveProperty('error')
+  const decision = await verifyRouterIntent(lease.input!, new AbortController().signal,
+    () => ({ intent: 'stop', targetTurnId: task.id }), microUsage)
+  finishRouterVerification(db, router, 201, { decision, lease: lease.lease, fallback: true })
   expect(findTask(db, successor!.id)).toMatchObject({ generation: 2, executionStatus: 'queued' })
-  expect(readRouterDecision(db, router.id)).toMatchObject({ committed_action: 'ask_clarification' })
+  expect(readRouterDecision(db, router.id)?.committed_action).toBe('ask_clarification')
+  expect(readRouterCheck(db, router)?.verdict).toBe('blocked')
 })
 
-it('rejects exact control for a Router target and preserves literal steer instructions', async () => {
+it('commits exact control at admission, rejects a Router target and preserves literal steer instructions', () => {
   using db = openDatabase(':memory:')
   const h = fixture(db)
   const { task, message } = h.liveWorker('original request')
   const text = 'same  spacing\nsecond line '
-  h.admit('/steer ' + task.id + ' 1 ' + text, { replyToMessageId: message.id })
-  const router = h.claim('router')
-  const { tool } = h.tools(router, { control: await h.verified(router) })
-  expect(await tool(controlCall(task, ' “same  spacing\nsecond line。” '))).toMatchObject({ turnId: task.id })
+  const command = h.admit('/steer ' + task.id + ' 1 ' + text, { replyToMessageId: message.id })
+  expect(command.turn.executionStatus).toBe('completed')
+  expect(command.cancellation?.task.id).toBe(task.id)
+  expect(command.settlement?.message?.text).toBe('已提交改向请求。')
   expect(db.prepare('SELECT instruction FROM steer_queue').get()?.instruction).toBe(text)
-  finishRouterDecision(db, router, 200, { status: 'completed', text: '', fallback: false, timedOut: false })
-  h.admit('/stop ' + router.id + ' 1')
-  const invalid = h.claim('router')
-  expect(await h.tools(invalid).tool(controlCall(router))).toMatchObject({ error: expect.stringContaining('请引用') })
-  expect(readRouterDecision(db, invalid.id)?.committed_action).toBe('ask_clarification')
+  const invalid = h.admit('/stop ' + command.turn.id + ' 1')
+  expect(invalid.settlement?.message?.text).toContain('请引用')
+  expect(readRouterDecision(db, invalid.turn.id)?.committed_action).toBe('ask_clarification')
+  expect(db.prepare('SELECT count(*) AS count FROM memory_distillation WHERE source_user_message_id IN (?, ?)').get(command.message.id, invalid.message.id)?.count).toBe(0)
+  expect(claimTask(db, h.sessionId, 'router', 'epoch', 100)).toBeUndefined()
+})
+
+it('preserves exact control idempotency, including rollback immediately before the fixed receipt', () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const { task, message } = h.liveWorker('Read only the sources')
+  const request = { localId: randomUUID(), text: '/stop', replyToMessageId: message.id }
+  const options = { now: 110, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 10_000 }
+  const send = (input = request) => admitPrimaryMessage(db, h.sessionId, input, options)
+  db.exec(`CREATE TRIGGER fail_exact_receipt BEFORE INSERT ON messages
+    WHEN NEW.text = '已提交停止请求。' BEGIN SELECT raise(ABORT, 'receipt failure'); END`)
+  expect(() => send()).toThrow('receipt failure')
+  expect(findTask(db, task.id)?.executionStatus).toBe('running')
+  expect(h.messages().find(({ localId }) => localId === request.localId)).toBeUndefined()
+  db.exec('DROP TRIGGER fail_exact_receipt')
+  const first = send()
+  expect(first).toMatchObject({ result: 'created', turn: { executionStatus: 'completed' }, cancellation: { task: { id: task.id } } })
+  expect(send()).toEqual({ result: 'existing', message: 'message' in first && first.message, turn: 'turn' in first && first.turn })
+  expect(send({ ...request, text: '/stop ' + task.id + ' 1' })).toEqual({ result: 'conflict' })
+  expect(send({ ...request, replyToMessageId: 'other' })).toEqual({ result: 'conflict' })
+  expect(h.messages().filter(({ text }) => text === '已提交停止请求。')).toHaveLength(1)
+})
+
+it('uses the verification deadline instead of the original Router watchdog and discards an expired lease', async () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const { task } = h.liveWorker('Run a long job')
+  h.admit('Stop that job')
+  const router = h.claim('router')
+  expect(await h.tools(router).tool(controlCall(task))).toEqual({ status: 'pending_verification' })
+  const lease = beginRouterVerification(db, router, 45_100)!
+  expect(stalledTasks(db, h.sessionId, 55_100, 0)).toEqual([])
+  const decision = await verifyRouterIntent(lease.input!, new AbortController().signal,
+    () => ({ intent: 'stop', targetTurnId: task.id }), microUsage)
+  expect(finishRouterVerification(db, router, lease.deadline + 1, { decision, lease: lease.lease, fallback: true })
+    ?.result?.settlement?.message?.text).toContain('请引用')
+  expect(readRouterCheck(db, router)?.verdict).toBe('failed')
+  expect(findTask(db, task.id)?.executionStatus).toBe('running')
 })
 
 it('allows only one transactional fallback and identifies unrecovered Routers after 55 seconds', () => {
@@ -268,44 +310,33 @@ it('allows only one transactional fallback and identifies unrecovered Routers af
   })
   expect(finishRouterDecision(db, visible, 40_003, options)).not.toHaveProperty('dispatch')
   expect(readRouterDecision(db, visible.id)?.phase).toBe('failed')
-  const pending = h.admit('Stop the worker', { verifyIntent: true })
+  const pending = h.admit('Stop the worker')
   recoverPrimaryTasks(db, 40_004, 'new-epoch')
   expect(readRouterDecision(db, pending.turn.id)?.phase).toBe('failed')
   expect(findTask(db, pending.turn.id)?.executionStatus).toBe('failed')
   expect(h.messages().find(({ turnId, kind }) => turnId === pending.turn.id && kind === 'system_notice')?.text).toContain('请引用')
 })
 
-it('rejects a different instruction from an independent verifier and handles timeouts without reserving another Router', async () => {
+it('reports verifier timeout and missing verifier as failed', async () => {
   using db = openDatabase(':memory:')
   const h = fixture(db)
-  const { task } = h.liveWorker('original request')
-  h.admit('Change the worker to review the totals')
-  const first = h.claim('router')
-  const forged = h.tools(first, { control: await h.verified(first, {
-    intent: 'steer', targetTurnId: task.id, instruction: 'open the browser',
-  }) })
-  expect(await forged.tool(controlCall(task, 'open the browser'))).toHaveProperty('error')
+  h.liveWorker('original request')
   h.admit('Stop the worker')
-  const second = h.claim('router')
+  const source = readRouterIntentInput(db, h.claim('router'))!
   const verifierDeadline = new AbortController()
   const started = Promise.withResolvers<void>()
   const deadline = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(verifierDeadline.signal)
   try {
-    const source = readRouterIntentInput(db, second)!
     const decision = verifyRouterIntent(source, new AbortController().signal, () => {
       started.resolve()
       return new Promise(() => {})
     }, microUsage)
     await started.promise
     verifierDeadline.abort(new DOMException('Verifier timeout', 'TimeoutError'))
-    expect(await decision).toBe('none')
+    expect(await decision).toEqual({ outcome: 'failed' })
     expect(deadline).toHaveBeenCalledWith(15_000)
-    expect(await verifyRouterIntent({ ...source, originUserText: ' /stop invalid' }, new AbortController().signal, undefined, microUsage)).toBe('blocked')
+    expect(await verifyRouterIntent(source, new AbortController().signal, undefined, microUsage)).toEqual({ outcome: 'failed' })
   } finally { deadline.mockRestore() }
-  const hung = h.tools(second)
-  expect(await hung.tool(controlCall(task))).toHaveProperty('error')
-  expect(readRouterDecision(db, second.id)?.committed_action).toBe('ask_clarification')
-  expect(findTask(db, task.id)?.executionStatus).toBe('running')
 })
 
 it.each(['open_task_thread', 'dispatch_worker'] as const)('reads a real task transcript and commits %s in the same Router turn', async (action) => {
@@ -349,7 +380,7 @@ it('holds steer_queue as needs_review on uncertain operations and surfaces a cle
   expect(h.messages().find(({ id }) => id === settled?.message?.id)?.text).toBe(settled?.message?.text)
 })
 
-it.each(['dispatch_worker', 'open_task_thread'] as const)('allows %s even when allow_fallback_dispatch is 0 from ambiguous intent', async (action) => {
+it.each(['dispatch_worker', 'open_task_thread'] as const)('allows %s even when allow_fallback_dispatch is 0 before any proposal', async (action) => {
   using db = openDatabase(':memory:')
   const h = fixture(db)
   h.admit('New request while worker active')

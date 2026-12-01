@@ -1,3 +1,4 @@
+import { admitWorkerFixture } from './support/worker-admission.ts'
 import { expect, it } from 'vitest'
 import { openDatabase, readTransaction, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
@@ -11,7 +12,7 @@ it('counts and pages active background work in its own session and reports runni
   using db = openDatabase(':memory:')
   const primary = initializePrimary(db, 1)
   const options = { now: 2, runEpoch: 'epoch', desktop: false, maxPromptBytes: 10_000 }
-  const admit = (localId: string, deterministic: boolean, now = options.now) => admitPrimaryMessage(db, primary, { localId, text: localId }, { ...options, now, deterministic })
+  const admit = (localId: string, deterministic: boolean, now = options.now) => (deterministic ? admitWorkerFixture : admitPrimaryMessage)(db, primary, { localId, text: localId }, { ...options, now, deterministic })
   admit('completed worker', true)
   const completed = claimTask(db, primary, 'worker', options.runEpoch, options.now)!
   completeTask(db, completed, 'completed', options.now, null)

@@ -6,7 +6,8 @@ import { cancelTaskInTransaction } from './task-cancellation.ts'
 import { reconcileModelFeedback } from './model-arm-stats.ts'
 import { freezeModelRouting } from './model-routing-input.ts'
 import { findTask, insertTask, readTurnInput, storeTurnInput, terminalTask } from './primary-tasks.ts'
-import { cancelRouterDecision, finishCommittedRouter, recoverRouterDecision } from './router-decisions.ts'
+import { cancelRouterDecision, finishCommittedRouter, finishInterruptedRouterCheckInTransaction, recoverRouterDecision } from './router-decisions.ts'
+import { routerCheckWatchdogGraceMs } from './router-checks.ts'
 import { continueRoutineRun } from './routines.ts'
 import { operationReceiptFrom, turnV2From } from './rows.ts'
 import { insertTimelineMessage } from './sessions.ts'
@@ -93,6 +94,10 @@ export function settleCancellation(db: DatabaseSync, task: TurnV2, now: number, 
     if (committed) return { ...committed, successor: undefined }
     const uncertain = !drained || hasUnknownOperation(db, task)
     const watchdogReason = findTask(db, task.id)?.reason
+    if (task.source === 'router' && watchdogReason) {
+      const checked = finishInterruptedRouterCheckInTransaction(db, task, now, true)
+      if (checked) return { ...checked, successor: undefined }
+    }
     if (watchdogReason) reconcileModelFeedback(db, task.id, 'failed', now)
     const result = terminalTask(db, task, uncertain ? 'interrupted_unknown' : watchdogReason ? 'failed' : 'cancelled',
       now, uncertain ? uncertainReason : watchdogReason ?? null, undefined, true)
@@ -118,7 +123,7 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
     `).all(epoch)
     for (const row of stale) {
       const task = turnV2From(row)
-      if (task.source === 'router' && finishCommittedRouter(db, task, now)) continue
+      if (task.source === 'router' && recoverRouterDecision(db, task, now)) continue
       if (task.executionStatus === 'cancelling' && row.heartbeat_at_ms === null && !hasUnknownOperation(db, task)) {
         terminalTask(db, task, 'cancelled', now, null, undefined, true)
         if (task.source === 'router') cancelRouterDecision(db, task, now)
@@ -126,14 +131,10 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
         settleContextEntry(db, task.sessionId, task.userMessageId, now)
         continue
       }
-      if (task.source === 'router' && task.executionStatus !== 'cancelling') {
-        recoverRouterDecision(db, task, now)
-      } else {
-        const result = terminalTask(db, task, 'interrupted_unknown', now, uncertainReason, undefined, true)
-        if (task.source === 'router') cancelRouterDecision(db, task, now)
-        holdPendingSteers(db, task, now, result?.message)
-        settleContextEntry(db, task.sessionId, task.userMessageId, now)
-      }
+      const result = terminalTask(db, task, 'interrupted_unknown', now, uncertainReason, undefined, true)
+      if (task.source === 'router') cancelRouterDecision(db, task, now)
+      holdPendingSteers(db, task, now, result?.message)
+      settleContextEntry(db, task.sessionId, task.userMessageId, now)
     }
     const confirmed = db.prepare(`
       SELECT t.* FROM turns t JOIN steer_queue s ON t.id = s.target_turn_id
@@ -156,9 +157,12 @@ export function stalledTasks(db: DatabaseSync, sessionId: string, now: number, c
     SELECT t.* FROM turns t WHERE (t.session_id = ? OR EXISTS (
       SELECT 1 FROM task_threads WHERE session_id = t.session_id AND primary_session_id = ?
     )) AND t.source IN ('worker','routine','router') AND t.execution_status = 'running'
-      AND ((t.source = 'router' AND t.started_at_ms <= ?) OR t.heartbeat_at_ms <= ? OR EXISTS (
+      AND CASE WHEN t.source = 'router' THEN coalesce((
+        SELECT c.deadline_ms + ? FROM router_checks c WHERE c.router_turn_id = t.id AND c.state <> 'done'
+      ), t.started_at_ms + 55_000) <= ?
+      ELSE t.heartbeat_at_ms <= ? OR EXISTS (
         SELECT 1 FROM permission_requests p WHERE p.turn_id = t.id
         AND p.status IN ('pending','expired') AND p.expires_at_ms <= ?
-      ))
-  `).all(sessionId, sessionId, now - 55_000, cutoff, now).map(turnV2From)
+      ) END
+  `).all(sessionId, sessionId, routerCheckWatchdogGraceMs, now, cutoff, now).map(turnV2From)
 }

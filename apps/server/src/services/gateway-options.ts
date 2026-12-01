@@ -56,7 +56,6 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   routerDiagnostics?: Pick<RouterPlatform, 'observe' | 'onNegotiated'>
   routerModel?: RouterModel
   routerCoord?: RouterCoordServer
-  routerWaitForDrain?: boolean
   routerCoordinationDisabled?: boolean
   routerIntentVerifier?: RouterIntentVerifier
   routerDeadlineMs?: number

@@ -54,7 +54,10 @@ export class ModelTierChannel {
     }
     const abort = addAbortListener(signal, () => {
       const index = queue.indexOf(job)
-      if (index < 0) return
+      if (index < 0) {
+        if (this.current === job) round.onDisconnected?.()
+        return
+      }
       queue.splice(index, 1)
       job.settle('cancelled')
     })
@@ -106,9 +109,11 @@ export class ModelTierChannel {
     const job = foreground ?? this.queues.background.shift()
     if (!job) return
     this.current = job
-    this.drain = this.executor.execute(job.round).then(job.settle, () => job.settle('failed')).finally(() => {
+    // A caller may reuse the channel only after this specific job has cleared both owners.
+    this.drain = Promise.resolve().then(() => this.executor.execute(job.round)).catch(() => 'interrupted_unknown' as const).then((status) => {
       this.current = undefined
       this.drain = undefined
+      job.settle(status)
       this.pump()
     })
   }

@@ -1,5 +1,7 @@
 import { mkdir, readFile, readlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { build } from 'vite'
 import { uploadedAttachmentSchema, v2CapabilitiesSchema } from '@hachimi/protocol'
 import { expect, it } from 'vitest'
 import { readWorkbenchPromptBody } from '../../../apps/server/src/acp/local-profile.ts'
@@ -18,20 +20,34 @@ it('provisions and runs local ACP with two slots, attachments and durable unknow
     await writeFile(settings, JSON.stringify({ toolPermission: 'ask', ui: { theme: 'dark' } }))
     const scenarioPath = join(root, 'local-scenario.json')
     const dumpPath = join(root, 'local-dump.json')
-    await writeFile(executable, '#!' + process.execPath + '\nObject.assign(process.env, ' + JSON.stringify({
-      FAKE_AGY_SCENARIO: scenarioPath, FAKE_AGY_DUMP: dumpPath, FAKE_AGY_GATE_DIR: gateDir, FAKE_AGY_WIRE_LOG: dumpPath + '.wire',
-    }) + ')\nimport(' + JSON.stringify(new URL('../../fake-agy/src/main.ts', import.meta.url).href) + ')\n')
-    await writeFile(scenarioPath, JSON.stringify({ steps: [], variants: [
-      { startsWith: 'local attachment', steps: [
+    const fake = fileURLToPath(new URL('../../fake-agy/src/main.ts', import.meta.url))
+    const output = await build({ configFile: false, ssr: { noExternal: true }, logLevel: 'silent',
+      build: { ssr: true, write: false, target: 'node24', minify: false, rolldownOptions: { input: fake, output: { codeSplitting: false } } },
+    })
+    if (!('output' in output)) throw new Error('Expected single ACP fixture bundle')
+    const bundle = output.output.find((entry) => entry.type === 'chunk')
+    if (!bundle) throw new Error('Missing ACP fixture entry')
+    const code = bundle.code.startsWith('#!') ? bundle.code.slice(bundle.code.indexOf('\n') + 1) : bundle.code
+    const scenario = { steps: [], variants: [
+      { channel: 'router', startsWith: 'local operation', steps: [
+        { type: 'coord_call', name: 'dispatch_worker', callId: 'local-dispatch', input: { dispatchKey: 'operation', title: 'Local operation', instruction: 'local operation' } },
+      ] },
+      { channel: 'worker', startsWith: 'local attachment', steps: [
         { type: 'assert_blocks', image: 0, embeddedText: 1 }, gate('local-first'), chunk('Local attachment processed'),
       ] },
-      { startsWith: 'local operation', steps: [
+      { channel: 'worker', startsWith: 'local operation', steps: [
         { type: 'permission', toolCall: { toolCallId: 'local-command', kind: 'execute' },
           options: [{ kind: 'allow_always', name: 'Allow for this session', optionId: 'local-session-allow' }],
           expect: { outcome: 'selected', optionId: 'local-session-allow' } },
         { type: 'effect', name: 'local-dispatch' }, gate('local-second'),
       ] },
-    ] }))
+    ] }
+    await writeFile(scenarioPath, JSON.stringify(scenario))
+    fixture.isolation.executable = executable + '.mjs'
+    await writeFile(fixture.isolation.executable, '#!' + process.execPath + '\nif (!process.cwd().endsWith("/router-empty")) Object.assign(process.env, ' + JSON.stringify({
+      FAKE_AGY_SCENARIO: scenarioPath, FAKE_AGY_DUMP: dumpPath, FAKE_AGY_GATE_DIR: gateDir, FAKE_AGY_WIRE_LOG: dumpPath + '.wire',
+    }) + ')\nelse process.env.FAKE_AGY_SCENARIO_JSON = ' + JSON.stringify(JSON.stringify({ ...scenario,
+      variants: scenario.variants.filter(({ channel }) => channel === 'router') })) + '\n' + code, { mode: 0o700 })
     const options = {
       localMode: true, isolated: false, fakeAgy: undefined, localAgyHome: home, requireAgyProfile: true, heartbeat: false,
     } as const
@@ -53,9 +69,11 @@ it('provisions and runs local ACP with two slots, attachments and durable unknow
     expect(uploaded.status).toBe(200)
     const attachment = uploadedAttachmentSchema.parse(await uploaded.json())
     const first = await fixture.send('local-first', 'local attachment', [attachment.id])
-    await expect.poll(async () => ({
-      reached: await fixture.reached('local-first'), task: await fixture.workerFor(first.turn.id),
-    }), poll).toMatchObject({ reached: true, task: { executionStatus: 'running' } })
+    await expect.poll(async () => (await fixture.workerFor(first.turn.id)).executionStatus, poll).toBe('running')
+    await expect.poll(() => fixture.reached('local-first'), poll).toBe(true)
+    // Start the second request through the production Router while the first Worker still holds a slot.
+    await writeFile(join(settingsDir, 'antigravity-oauth-token'), 'synthetic-signed-in', { mode: 0o600 })
+    expect(v2CapabilitiesSchema.parse(await (await fixture.api('v2/capabilities')).json()).routerModelCoordinationEnabled).toBe(true)
     const second = await fixture.send('local-second', 'local operation')
     const secondWorker = await fixture.workerFor(second.turn.id)
     const approval = async () => (await fixture.bootstrap()).pendingPermissions[0]

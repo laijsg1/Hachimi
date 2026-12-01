@@ -2,6 +2,8 @@ import type { MessageV2, SessionConfig, PermissionRequest, PrimaryMessageRequest
 import type { SessionOffer } from '../acp/session-config.ts'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import type { openDatabase } from '../db/database.ts'
+import { isRouterControlCommand } from '../router-control.ts'
+import { finishInterruptedRouterCheck } from '../db/router-decisions.ts'
 import { admitPrimaryMessage } from '../db/primary-admission.ts'
 import { completeTask, findTask, readTurnInput } from '../db/primary-tasks.ts'
 import { findTaskThread } from '../db/task-threads.ts'
@@ -22,7 +24,6 @@ import { primaryAmbientContext } from './primary-context.ts'
 import { createPrimaryRouter } from './primary-router.ts'
 import { createPrimaryScheduler } from './primary-scheduler.ts'
 import type { RouterCoordServer } from './router-coord-server.ts'
-import { isRouterControlCommand } from './router-intent-guard.ts'
 import type { RouterIntentVerifier } from './router-intent-guard.ts'
 import { createPrimaryWorker, friendlyFailureReason } from './primary-worker.ts'
 import type { RouterModel } from './router-channel.ts'
@@ -59,7 +60,6 @@ type Context = {
   vault?: VaultStore
   routerModel?: RouterModel
   routerAvailable?: () => boolean
-  routerWaitForDrain?: boolean
   routerCoord?: RouterCoordServer
   routerIntentVerifier?: RouterIntentVerifier
   routerDeadlineMs?: number
@@ -143,7 +143,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     ambient,
     publish, timeline, settled, steering, events, attachments: ctx.attachments, recall: ctx.broker?.readRecall,
     coord: ctx.routerCoord, available: ctx.routerAvailable, verifier: ctx.routerIntentVerifier, deadlineMs: ctx.routerDeadlineMs, workerEnabled: ctx.workerEnabled,
-    waitForDrain: ctx.routerWaitForDrain, threads: ctx.threadHooks,
+    desktopEnabled: Boolean(ctx.desktopExecutor && ctx.desktopAutomationEnabled), threads: ctx.threadHooks,
   })
 
   function config() { return readSessionConfig(db) }
@@ -200,6 +200,11 @@ export function createPrimaryOrchestrator(ctx: Context) {
         finish(task, status, state.drained, reply, failureReason)
       }
     } catch (error) {
+      if (task.source === 'router') {
+        if (signal.aborted) { steering.finish(task, true); return }
+        const checked = finishInterruptedRouterCheck(db, task, Date.now())
+        if (checked) { settled({ ...checked, successor: undefined }); return }
+      }
       const reason = error instanceof BrokerError ? friendlyFailureReason(error.code) : undefined
       finish(task, signal.aborted ? 'cancelled' : 'failed', state.drained, undefined, reason)
     } finally {
@@ -261,13 +266,12 @@ export function createPrimaryOrchestrator(ctx: Context) {
     post(request: PrimaryMessageRequest, attachmentsEnabled: boolean) {
       shutdown.throwIfAborted()
       const desktopRequested = request.desktop === true || /^\/desktop(?:\s|$)/u.test(request.text ?? '')
-      if (desktopRequested && !ctx.desktopAutomationEnabled) throw new WorkbenchError(409, '云电脑浏览器操作尚未启用')
+      if (desktopRequested && !ctx.desktopAutomationEnabled && !isRouterControlCommand(request.text ?? '')) throw new WorkbenchError(409, '云电脑浏览器操作尚未启用')
       if (request.attachmentIds?.length && !attachmentsEnabled) throw new WorkbenchError(503, '执行器附件能力尚未启用')
       const result = admitPrimaryMessage(db, sessionId, request, {
         runEpoch: epoch, now: Date.now(), deterministic: desktopRequested || !router.enabled,
         desktop: desktopRequested, maxPromptBytes, desktopEnabled: ctx.desktopAutomationEnabled,
-        controlCommand: isRouterControlCommand(request.text ?? ''),
-        verifyIntent: Boolean(ctx.routerIntentVerifier && (ctx.routerAvailable?.() ?? true)),
+        canDispatch: ctx.workerEnabled || Boolean(ctx.desktopAutomationEnabled && ctx.desktopExecutor),
       })
       if (result.result === 'conflict') throw new WorkbenchError(409, 'localId 已用于不同的消息')
       if (result.result === 'invalid_reply_target') throw new WorkbenchError(409, 'invalid_reply_target')
@@ -276,9 +280,14 @@ export function createPrimaryOrchestrator(ctx: Context) {
       if (result.result === 'created') {
         distiller?.wake()
         timeline(result.message)
-        if ('receipt' in result && result.receipt) timeline(result.receipt)
-        publish(result.turn)
-        if ('worker' in result && result.worker) publish(result.worker)
+        if ('settlement' in result && result.settlement) {
+          if (result.cancellation) steering.apply(result.cancellation)
+          settled({ ...result.settlement, successor: undefined })
+        } else {
+          if ('receipt' in result && result.receipt) timeline(result.receipt)
+          publish(result.turn)
+          if ('worker' in result && result.worker) publish(result.worker)
+        }
       }
       return { message: result.message, turn: result.turn }
     },

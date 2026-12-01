@@ -30,7 +30,7 @@ it('loads inherited source, preserves provenance, and enables title inference fo
     ...preview, sessionId: created.taskThread.sessionId,
   })
   expect(existingTaskThreadFromSource(db, primary.id, answer.id, now)?.taskThread.sessionId).toBe(created.taskThread.sessionId)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 18 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 19 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 })
 

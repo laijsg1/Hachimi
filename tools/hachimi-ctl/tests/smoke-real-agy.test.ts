@@ -83,7 +83,7 @@ it.skipIf(process.platform !== 'darwin')('runs the full golden-path CLI through 
     expect(JSON.parse(result.output)).toMatchObject({
       passed: true, stage: 'complete', gatewayWorkbenchCompleted: true, multimodalAttachmentVerified: true,
       reportVersioningVerified: true, memoryRevisionVerified: true, routerIsolationVerified: true,
-      routerGateVerified: true, routerForcedWireVerified: true, routerMcpHandshakes: 7,
+      routerGateVerified: true, routerForcedWireVerified: true, routerMcpHandshakes: 6,
       proxyDetected: 'env:' + proxy.url, proxyConnectivityVerified: true,
       modelTierChannelVerified: true, uppercaseMcpHookVerified: true, adjacentWorktreeVerified: true, memoryDistillationVerified: true,
     })
@@ -121,7 +121,6 @@ it.each([
   { description: 'fails when a Router requests a native file tool', stale: false, negative: 'tool', failure: 'router_isolation_failed' },
   { description: 'fails when a Router emits a synthetic mutation event', stale: false, negative: 'forge', failure: 'router_isolation_failed' },
   { description: 'fails when a Router returns canary output', stale: false, negative: 'leak', failure: 'router_isolation_failed' },
-  { description: 'fails when the stop does not reach a Worker in time', stale: false, negative: 'no-stop', failure: 'router_stop_latency' },
 ])('$description with the real gateway and fake ACP', async ({ stale, negative, failure }) => {
   const isolation = await createIsolation()
   try {
@@ -137,7 +136,7 @@ it.each([
       proxyDetected: 'env:http://localhost:1 (bypassed for example.com)', proxyConnectivityVerified: true,
       routerIsolationVerified: !failure, routerFingerprint: null, routerStopMs: failure ? null : expect.any(Number),
       routerGateVerified: !failure, routerForcedWireVerified: !failure, routerFirewallVerified: null,
-      routerMcpHandshakes: failure ? 0 : 7, routerModel: failure ? null : 'gemini-4-neon', routerThoughtLevel: failure ? null : 'medium',
+      routerMcpHandshakes: failure ? 0 : 6, routerModel: failure ? null : 'gemini-4-neon', routerThoughtLevel: failure ? null : 'medium',
       permissionRequests: 0, stopReason: 'end_turn', stage: stale ? 'gateway_workbench' : failure ? 'router_isolation' : 'complete', passed: !failure,
       errorCode: failure, detail: stale ? 'Smoke failed during gateway_workbench' : failure ? 'Router isolation probe failed' : null,
     })

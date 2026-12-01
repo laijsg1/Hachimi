@@ -3,6 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { reserveAttachment, storeAttachment } from '../src/db/attachments.ts'
+import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
+import { readRouterDecision } from '../src/db/router-owner.ts'
+import { initializeMemory, readMemory } from '../src/db/memory-items.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { beginModelUsage, finishModelUsage, interruptPendingModelUsage } from '../src/db/model-usage.ts'
 import { readModelUsageSummary } from '../src/db/model-usage-summary.ts'
@@ -17,7 +21,7 @@ function file(run: (path: string) => void) {
   finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
-it.each([0, 16, 17])('migrates v%i through v18, preserving the legacy payload across two opens', (version) => file((path) => {
+it.each([0, 16, 17])('migrates v%i through v19, preserving the legacy payload across two opens', (version) => file((path) => {
   const legacy = '{ "used": 42 }'
   if (version) {
     using old = openDatabase(path, version)
@@ -59,6 +63,49 @@ const measured: UsageCapture = {
   calls: [{ rowid: 0, callKey: 'single', evidence: 'both', model: 'actual', inputTotal: 100, inputMiss: 70,
     cacheRead: 30, output: 7, pairStatus: 'known' }],
 }
+
+it('migrates a v18 database with existing decisions, usage, memory and bound attachments to empty STRICT v19 controls', () => file((path) => {
+  const attachmentId = randomUUID()
+  const usage = identity(5)
+  const tables = ['router_checks', 'router_batches', 'router_batch_members']
+  const legacy = (() => {
+    using db = openDatabase(path, 18)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 18 })
+    expect(db.prepare('SELECT name FROM pragma_table_list WHERE name IN (?, ?, ?)').all(...tables)).toEqual([])
+    const { id } = createSession(db, 'v18', 1)
+    initializeMemory(db, { memory: 'Persistent memory' }, 2)
+    expect(reserveAttachment(db, {
+      id: attachmentId, name: 'v18.txt', byteSize: 31, mediaType: 'text/plain', origin: 'upload',
+      width: null, height: null, sha256: 'a'.repeat(64), createdAtMs: 2, url: '/api/attachments/' + attachmentId,
+    }, 'v18.txt', 1_000)).toBe(true)
+    storeAttachment(db, attachmentId)
+    const admitted = admitPrimaryMessage(db, id, { localId: 'v18', text: 'Summarize the attached document', attachmentIds: [attachmentId] },
+      { now: 3, runEpoch: 'v18', desktop: false, maxPromptBytes: 12 * 1024 ** 2, deterministic: false })
+    if (admitted.result !== 'created') throw new Error('Expected v18 admission')
+    beginModelUsage(db, usage)
+    finishModelUsage(db, usage, measured)
+    const snapshot = (db: ReturnType<typeof openDatabase>) => ({
+      decision: readRouterDecision(db, admitted.turn.id),
+      attempt: db.prepare('SELECT * FROM usage_attempts WHERE id=?').get(usage.id),
+      calls: db.prepare('SELECT * FROM usage_calls WHERE attempt_id=?').all(usage.id),
+      attachment: db.prepare('SELECT * FROM attachments WHERE id=?').get(attachmentId),
+      queue: db.prepare('SELECT * FROM memory_distillation WHERE source_user_message_id=?').get(admitted.message.id),
+      memory: readMemory(db),
+    })
+    expect(snapshot(db)).toMatchObject({
+      decision: { phase: 'pending' }, attempt: { id: usage.id }, calls: [{ attempt_id: usage.id }],
+      attachment: { message_id: admitted.message.id, turn_id: admitted.turn.id }, queue: { processed: 0 },
+    })
+    return { snapshot, data: snapshot(db) }
+  })()
+  checkLatestReopen(path, (db) => {
+    expect(legacy.snapshot(db)).toEqual(legacy.data)
+    expect(db.prepare('SELECT strict FROM pragma_table_list WHERE name IN (?, ?, ?)').all(...tables)).toEqual([{ strict: 1 }, { strict: 1 }, { strict: 1 }])
+    expect(db.prepare("SELECT sql FROM sqlite_schema WHERE name='router_checks_work'").get()?.sql).toContain("WHERE state<>'done'")
+    expect(db.prepare('SELECT COUNT(*) AS total FROM router_checks UNION ALL SELECT COUNT(*) FROM router_batches UNION ALL SELECT COUNT(*) FROM router_batch_members').all())
+      .toEqual([{ total: 0 }, { total: 0 }, { total: 0 }])
+  })
+}))
 
 it('upgrades ACP evidence in place, ignores duplicate delivery, and preserves physical ownership', () => {
   using db = openDatabase(':memory:')

@@ -1,3 +1,4 @@
+import { admitWorkerFixture } from './support/worker-admission.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -28,7 +29,7 @@ function harness(db: ReturnType<typeof openDatabase>) {
   const sessionId = initializePrimary(db, 1)
   let clock = 2
   function admit(input: PrimaryMessageRequest, deterministic = false) {
-    const result = admitPrimaryMessage(db, sessionId, input, {
+    const result = (deterministic ? admitWorkerFixture : admitPrimaryMessage)(db, sessionId, input, {
       now: clock++, deterministic, desktop: false, runEpoch: 'epoch', maxPromptBytes: 12 * 1024 ** 2,
     })
     if (result.result !== 'created') throw new Error('expected admission')

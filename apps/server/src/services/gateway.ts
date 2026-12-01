@@ -243,8 +243,7 @@ export async function createGateway(options: GatewayOptions) {
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs,
     vault, memoryChannel: inference?.channel, routingChannel: foreground?.channel, memoryCredentials: [options.token, options.vaultOpsToken ?? ''],
     routerAvailable: foreground ? () => foreground.channel.available() : undefined,
-    routerWaitForDrain: Boolean(foreground) || options.routerWaitForDrain,
-    routerCoord, routerIntentVerifier: options.routerIntentVerifier ?? foreground?.verifier, routerDeadlineMs: options.routerDeadlineMs,
+    routerCoord, routerIntentVerifier: options.routerIntentVerifier ?? inference?.verifier, routerDeadlineMs: options.routerDeadlineMs,
   })
   permissionChanged = primary.permissionChanged
   const workbench = createWorkbench({

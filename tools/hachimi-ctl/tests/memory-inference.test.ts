@@ -31,28 +31,33 @@ it('skips acknowledgments with Hydrogen, then applies durable facts, contradicti
     ...forget(removal, 'current-tea'),
   ] })
   using db = openDatabase(fixture.isolation.database)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 18 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 19 })
 
-  await fixture.send('ack', '好的')
-  await fixture.send('continue', '继续')
+  async function sendMemoryText(id: string, text: string) {
+    const request = await fixture.send(id, text)
+    await expect.poll(async () => (await fixture.workerFor(request.turn.id)).executionStatus, poll).toBe('completed')
+  }
+
+  await sendMemoryText('ack', '好的')
+  await sendMemoryText('continue', '继续')
   await expect.poll(() => processed(db), poll).toBe(2)
   expect(await memory()).toMatchObject({ revision: 1, items: [] })
   const acks = await fixture.memoryPrompts()
   expect(acks).toHaveLength(2)
   expect(acks.every(({ textBlocks }) => textBlocks === 1)).toBe(true)
 
-  await fixture.send('stack', project)
-  await fixture.send('preference', preference)
+  await sendMemoryText('stack', project)
+  await sendMemoryText('preference', preference)
   await expect.poll(async () => (await memory()).revision, poll).toBe(3)
   const old = (await memory()).items.find(({ factKey }) => factKey === 'tea')!
   expect(old.content).toBe('用户喜欢乌龙茶。')
-  await fixture.send('corrected', corrected)
+  await sendMemoryText('corrected', corrected)
   await expect.poll(async () => (await memory()).revision, poll).toBe(4)
   const updated = (await memory()).items.find(({ factKey }) => factKey === 'current-tea')!
   expect(updated.content).toBe('用户喜欢焙茶。')
   expect(db.prepare('SELECT status, content, superseded_by_id FROM memory_items WHERE id = ?').get(old.id))
     .toEqual({ status: 'superseded', content: old.content, superseded_by_id: updated.id })
-  await fixture.send('forget', removal)
+  await sendMemoryText('forget', removal)
   await expect.poll(async () => (await memory()).revision, poll).toBe(5)
   expect((await memory()).items).toMatchObject([{ factKey: 'project-stack', content: stack }])
   expect(memoryAt(db, 3)).toContainEqual({ category: 'preference', factKey: 'tea', content: old.content })
@@ -63,7 +68,7 @@ it('skips acknowledgments with Hydrogen, then applies durable facts, contradicti
   expect(new Set(prompts.map(({ pid }) => pid)).size).toBe(1)
   expect(db.prepare(`
     SELECT origin, count(*) AS count FROM usage_attempts
-    WHERE product_session_id=? AND role='micro' AND outcome='completed' GROUP BY origin ORDER BY origin
+    WHERE product_session_id=? AND origin IN ('memory_triage','memory_extract') AND outcome='completed' GROUP BY origin ORDER BY origin
   `).all((await fixture.bootstrap()).session.id)).toEqual([
     { origin: 'memory_extract', count: 4 }, { origin: 'memory_triage', count: 6 },
   ])

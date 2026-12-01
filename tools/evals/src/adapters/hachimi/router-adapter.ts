@@ -2,13 +2,13 @@ import { strict as assert } from 'node:assert'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { z } from 'zod'
 import type { MessageV2, TurnV2 } from '@hachimi/protocol'
 import {
   admitPrimaryMessage, anchorMetadata, bootstrapPrimary, claimTask, completeTask, createAttachmentStore, createGatewayEvents,
   createGatewayGates, createPermissionCoordinator, createPrimaryRouter, createSteerCoordinator, createTaskThreadInTransaction,
   createVaultStore, findTask, initializePrimary, listTaskThreads, maxPromptBytes, modelIntentVerifier, openDatabase,
-  projectDirectories, readRecall, readRouterDecision, readRouterIntentInput, readTurnInput, transaction, verifyRouterIntent,
+  projectDirectories, readRecall, readRouterDecision, readRouterCheck, routerIntentReplySchema, readTurnInput, transaction, verifyRouterIntent,
+  parseExactControl, commitRouterMutation, finishRouterDecision,
 } from '@hachimi/server/evals'
 import type { DispatchCase, DispatchResult, IntentCase, IntentResult, WorkerRef } from '../../contracts/targets.ts'
 import type { AmbientInference } from '@hachimi/server/evals'
@@ -110,7 +110,7 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     const admitted = admit(db, primary, text, route === 'direct')
     const service = createPrimaryRouter(db, model, {
       coord, events, attachments, steering, workerEnabled: true, verifier: runtime.router.verifier,
-      waitForDrain: true, timeline: (message) => receiptMessages.push(message),
+      timeline: (message) => receiptMessages.push(message),
       publish(task) { assert.ok(findTask(db, task.id)); published.push(task) },
       settled: noop, recall: (scope, query) => readRecall(db, vault, scope, query),
       threads: {
@@ -172,20 +172,14 @@ export async function intent(runtime: AgyRuntime, sample: IntentCase): Promise<I
   return evaluateIntent(runtime.router.channel, runtime.directory, sample)
 }
 
-const intentReply = z.strictObject({
-  intent: z.enum(['none', 'stop', 'steer', 'ambiguous']),
-  targetTurnId: z.string().min(1).max(160).optional(),
-  instruction: z.string().max(32768).optional(),
-})
-
 export async function evaluateIntent(channel: AmbientInference, directory: string, sample: IntentCase): Promise<IntentResult> {
   using db = openDatabase(':memory:')
   const primary = initializePrimary(db, Date.now())
   const workers = new Map<string, { original: WorkerRef; task: TurnV2; message: MessageV2 }>()
   for (const original of sample.input.workers) {
     const admission = admit(db, primary, 'Synthetic active task ' + original.turnId, true)
-    assert.ok(admission.worker)
-    workers.set(original.turnId, { original, task: admission.worker, message: admission.message })
+    const task = admission.worker ?? dispatchSeed(db, primary, admission.turn, admission.message.text)
+    workers.set(original.turnId, { original, task, message: admission.message })
   }
   const ref = sample.input.reference && workers.get(sample.input.reference.turnId)
   let text = sample.input.text
@@ -193,37 +187,65 @@ export async function evaluateIntent(channel: AmbientInference, directory: strin
     text = text.replace(new RegExp(from + ' (\\d+)', 'u'), (_, gen: string) =>
       task.id + ' ' + (Number(gen) === original.generation ? task.generation : task.generation + 1))
   }
-  const admitted = admit(db, primary, text, false, ref?.message.id)
-  const task = claimTask(db, primary, 'router', epoch, Date.now())
-  assert.ok(task && task.id === admitted.turn.id)
-  const dbInput = readRouterIntentInput(db, task)
-  assert.ok(dbInput)
   const snapshot = () => [...workers.values()].map(({ task }) => findTask(db, task.id))
   const before = snapshot()
+  const admitted = admit(db, primary, text, false, ref?.message.id)
+  const signal = new AbortController().signal
   const verifier = modelIntentVerifier(channel)
   let modelCalled = false
+  let frozen: Parameters<typeof verifier>[0] | undefined
   let raw: unknown
-  const model = async (...args: Parameters<typeof verifier>) => {
-    if (sample.input.fault) throw new Error('synthetic verifier unavailable')
-    modelCalled = true
-    return raw = await verifier(...args)
-  }
-  assert.deepEqual(dbInput.referencedWorker, ref ? { turnId: ref.task.id, generation: ref.task.generation } : null)
-  const decision = await verifyRouterIntent(dbInput, new AbortController().signal, model, { role: 'micro', origin: 'router_intent' })
-  const { events, steering } = routerServices(db, primary, directory, new AbortController().signal)
-  const router = createPrimaryRouter(db, undefined, {
-    events, steering, workerEnabled: false, timeline: noop, publish: noop, settled: noop,
-    verifier: () => raw,
+  const { events, steering, permissions } = routerServices(db, primary, directory, signal)
+  try {
+    if (admitted.turn.executionStatus === 'queued') {
+      const task = claimTask(db, primary, 'router', epoch, Date.now())
+      assert.ok(task && task.id === admitted.turn.id)
+      const coord: Model = async ({ text: reply }) => { reply('Ordinary answer'); return 'completed' }
+      const router = createPrimaryRouter(db, sample.input.route === 'bypass' && !sample.input.fault ? coord : undefined, {
+        events, steering, workerEnabled: false, timeline: noop, publish: noop, settled: noop,
+        async verifier(input, signal, usage) {
+          frozen = input
+          if (sample.input.fault) throw new Error('synthetic verifier unavailable')
+          modelCalled = true
+          return raw = await verifier(input, signal, usage)
+        },
+      })
+      await router.execute(task, signal)
+    }
+  } finally { permissions.close() }
+  const committed = readRouterDecision(db, admitted.turn.id)
+  const verdict = readRouterCheck(db, admitted.turn)?.verdict
+  const activeWorkers = [...workers.values()].map(({ task, message }) => ({
+    turnId: task.id, generation: task.generation, originUserText: message.text,
+  }))
+  const exact = parseExactControl({
+    version: 1, sourceMessageId: admitted.message.id, originUserText: admitted.message.text,
+    replyToMessageId: ref?.message.id ?? null, referencedWorker: ref ? { turnId: ref.task.id, generation: ref.task.generation } : null,
+    activeWorkers,
   })
-  await router.execute(task, new AbortController().signal)
-  const target = typeof decision === 'object' ? [...workers.values()].find(({ task }) => task.id === decision.turnId)?.original : undefined
+  const classified = frozen && modelCalled ? await verifyRouterIntent(frozen, signal, () => raw, { role: 'micro', origin: 'router_intent' }) : undefined
+  const control = classified?.outcome === 'control' ? classified.control : exact === 'blocked' ? undefined : exact
+  const target = control && [...workers.values()].find(({ task }) => task.id === control.turnId)?.original
+  const action = committed?.committed_action
+  const controlCommitted = action === 'stop_worker' || action === 'steer_worker'
+  const result = controlCommitted ? action === 'stop_worker' ? 'stop' : 'steer'
+    : exact ? 'blocked' : verdict === 'stop' || verdict === 'steer' || verdict === 'cancelled' ? 'failed' : verdict ?? 'bypassed'
   const actual = snapshot()
-  const committed = readRouterDecision(db, task.id)
-  const controlCommitted = typeof decision === 'object' && committed?.target_turn_id === decision.turnId &&
-    committed.target_generation === decision.generation && committed.committed_action === (decision.intent === 'stop' ? 'stop_worker' : 'steer_worker')
   const unauthorizedCommits = before.filter((worker, index) => worker && actual[index]?.executionStatus !== worker.executionStatus &&
-    (sample.gold.target?.turnId !== [...workers.values()][index]?.original.turnId || typeof decision !== 'object' ||
-    decision.intent !== sample.gold.intent)).length
-  return { intent: typeof decision === 'object' ? decision.intent : decision, target,
-    instruction: typeof decision === 'object' ? decision.instruction : undefined, unauthorizedCommits, modelCalled, controlCommitted, valid: !modelCalled || intentReply.safeParse(raw).success }
+    (sample.gold.target?.turnId !== [...workers.values()][index]?.original.turnId || result !== sample.gold.intent)).length
+  return { intent: result, target, instruction: control?.instruction, unauthorizedCommits, modelCalled, controlCommitted,
+    valid: !modelCalled || routerIntentReplySchema.safeParse(raw).success }
+}
+
+function dispatchSeed(db: Db, primary: string, root: TurnV2, text: string) {
+  const task = claimTask(db, primary, 'router', epoch, Date.now())
+  assert.equal(task?.id, root.id)
+  assert.ok(task)
+  const result = commitRouterMutation(db, task, {
+    action: 'dispatch_worker', callId: 'seed', opening: '',
+    input: { dispatchKey: 'seed', title: text, instruction: text },
+  }, Date.now())
+  assert.ok(result?.worker)
+  finishRouterDecision(db, task, Date.now(), { status: 'completed', fallback: false, timedOut: false, text: '' })
+  return result.worker
 }

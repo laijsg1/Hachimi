@@ -46,5 +46,9 @@ export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?:
     id: String(id), generation: Number(generation), status: String(status), title: limitBytes(String(title), 160),
   }))
   const replyTo = replyToMessageId ? freezeReplyTarget(db, sessionId, replyToMessageId, inputWatermarkSeq, settled) : undefined
-  return { version: 2, checkpoint: String(checkpoint?.summary ?? ''), history, recentWorkers, replyTo, maxSettledOrder: settled }
+  const controlTargets = task.source === 'router' ? db.prepare(`
+    SELECT id AS turnId, generation FROM turns WHERE session_id = ? AND run_epoch = ? AND source = 'worker'
+      AND execution_status IN ('queued','running')
+  `).all(sessionId, task.runEpoch) : undefined
+  return { version: 2, controlTargets, checkpoint: String(checkpoint?.summary ?? ''), history, recentWorkers, replyTo, maxSettledOrder: settled }
 }

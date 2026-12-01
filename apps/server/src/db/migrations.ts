@@ -8,6 +8,7 @@ import { contextSchema } from './migration-context.ts'
 import { memoryItemsSchema } from './migration-memory-items.ts'
 import { pairingSchema } from './migration-pairing.ts'
 import { routinesSchema } from './migration-routines.ts'
+import { routerControlsSchema, routerControlsVersion } from './migration-router-controls.ts'
 import { routerSchema } from './migration-router.ts'
 import { modelRoutingV2Schema, modelRoutingV2Version } from './migration-model-routing-v2.ts'
 import { modelUsageSchema, modelUsageVersion } from './migration-model-usage.ts'
@@ -17,7 +18,7 @@ import { workbenchSchema } from './migration-workbench.ts'
 
 import { taskThreadsSchema } from './migration-task-threads.ts'
 
-export const latestVersion = modelUsageVersion
+export const latestVersion = routerControlsVersion
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -41,6 +42,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version <= 15 && target >= ambientV3Version) ambientV3Schema(db)
   if (version <= 16 && target >= modelRoutingV2Version) modelRoutingV2Schema(db)
   if (version <= 17 && target >= modelUsageVersion) modelUsageSchema(db)
+  if (version <= 18 && target >= routerControlsVersion) routerControlsSchema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

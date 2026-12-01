@@ -6,15 +6,16 @@ import { readTransaction } from '../db/database.ts'
 import { findTaskThread, readThreadForRouter } from '../db/task-threads.ts'
 import { listTasks } from '../db/primary-tasks.ts'
 import {
-  clarification, clarifyRouterDecision, commitRouterMutation, liveRouter,
+  clarification, commitRouterMutation, liveRouter, mutationKey,
 } from '../db/router-decisions.ts'
 import { maxPromptBytes } from './attachments.ts'
 import { WorkbenchError } from './workbench-error.ts'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import { recallFields } from './broker-recall.ts'
 import type { McpBroker } from './mcp-broker.ts'
-import { normalizeSteerInstruction } from './router-intent-guard.ts'
-import type { RouterControl } from './router-intent-guard.ts'
+import { registerRouterProposal } from '../db/router-checks.ts'
+import { routerDrainMs } from './router-lifetime.ts'
+import type { RouterIntentInput } from '../db/router-intent-input.ts'
 
 const dispatchInput = z.strictObject({
   dispatchKey: z.string().min(1).max(160), title: z.string().min(1).max(160).refine((value) => Boolean(value.trim())),
@@ -55,7 +56,9 @@ export type RouterTool = (call: unknown) => Promise<unknown> | unknown
 export function createRouterTools(db: ReturnType<typeof openDatabase>, task: TurnV2, options: {
   maxSettledOrder: number
   recall?: McpBroker['readRecall']
-  control?: RouterControl
+  source?: RouterIntentInput
+  coordDeadline?: number
+  onProposal?: (graceMs: number) => void
   threads?: TaskThreadHooks
   signal: AbortSignal
   opening: () => string
@@ -63,17 +66,8 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
 }) {
   const { signal } = options
   let calls = 0
-  let threadRead = false
+  let proposed = false
   const live = () => !signal.aborted && Boolean(liveRouter(db, task))
-
-  function clarify() {
-    if (live()) clarifyRouterDecision(db, task, Date.now())
-    return { error: clarification }
-  }
-
-  function denyControl() {
-    return threadRead ? { error: clarification } : clarify()
-  }
 
   function read(name: 'list_workers' | 'recall_context' | 'read_task_thread', args: unknown) {
     return readTransaction(db, () => {
@@ -83,7 +77,6 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
         if (!parsed.success) return { error: '查询参数无效' }
         const { sessionId, limit = 12 } = parsed.data
         if (!findTaskThread(db, sessionId, task.sessionId)) return { error: '子任务会话不存在' }
-        threadRead = true
         return readThreadForRouter(db, sessionId, limit)
       }
       if (name === 'recall_context') {
@@ -109,7 +102,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
     const parsed = callSchema.safeParse(call)
     if (!parsed.success) {
       if (call && typeof call === 'object' && 'name' in call && (call.name === 'stop_worker' || call.name === 'steer_worker')) {
-        return denyControl()
+        return { error: clarification }
       }
       return { error: '工具调用无效' }
     }
@@ -119,7 +112,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
       const request = openThreadInput.safeParse(args)
       if (!request.success || !options.threads?.workerEnabled) return { error: '子任务参数无效或执行不可用' }
       try {
-        const threadOptions = { ...options.threads, maxPromptBytes, allowDispatch: !options.control }
+        const threadOptions = { ...options.threads, maxPromptBytes }
         const result = commitRouterMutation(db, task, { action: name, callId, ...request.data }, Date.now(), threadOptions)
         if (!result) return { error: '子任务创建未获授权或参数冲突' }
         if (result.thread) options.onMutation(result)
@@ -133,24 +126,27 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
       const dispatch = dispatchInput.safeParse(args)
       if (!dispatch.success) return { error: '派发参数无效' }
       const result = commitRouterMutation(db, task, { action: name, callId, input: dispatch.data, opening: options.opening() },
-        Date.now(), { allowDispatch: !options.control })
+        Date.now())
       if (!result) return { error: '派发未获授权、参数冲突或附件不属于本次请求' }
       if (result.worker) options.onMutation(result)
       return result.result
     }
     const target = routerToolSchemas[name].safeParse(args)
-    if (!target.success) return denyControl()
+    if (!target.success) return { error: clarification }
     const { expectedTurnId, expectedGeneration } = target.data
     const instruction = 'instruction' in target.data && typeof target.data.instruction === 'string' ? target.data.instruction : undefined
-    const { control } = options
-    if (!control || control.intent !== (name === 'stop_worker' ? 'stop' : 'steer')
-      || control.turnId !== expectedTurnId || control.generation !== expectedGeneration
-      || normalizeSteerInstruction(control.instruction ?? '') !== normalizeSteerInstruction(instruction ?? '')) return denyControl()
-    const result = commitRouterMutation(db, task, { action: name, callId, turnId: expectedTurnId,
-      generation: expectedGeneration, instruction: control.instruction }, Date.now())
-    if (!result) return clarify()
-    if (result.cancellation) options.onMutation(result)
-    return result.result
+    const mutation = { action: name, callId, turnId: expectedTurnId, generation: expectedGeneration, instruction }
+    const now = Date.now()
+    const graceMs = Math.max(0, Math.min(2_000, (options.coordDeadline ?? Infinity) - now))
+    const result = registerRouterProposal(db, task, options.source, { ...mutation, digest: mutationKey(mutation).digest },
+      now, now + graceMs + routerDrainMs, proposed)
+    if (result === 'conflict') return { error: '本轮已有待核验提议' }
+    if (result === 'blocked') return { error: clarification }
+    if (result === 'registered') {
+      proposed = true
+      options.onProposal?.(graceMs)
+    }
+    return { status: 'pending_verification' }
   }
 
   return { live, tool }

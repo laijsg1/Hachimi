@@ -16,7 +16,7 @@ import { observePrompt } from './prompt-observer.ts'
 import type { PromptObserver } from './prompt-observer.ts'
 import { routerRoundWire } from './router-round-wire.ts'
 
-export type RouterTransport = { stdin: Writable; stdout: Readable; closed: Promise<unknown>; stop: () => Promise<void>; usageSource?: PromptUsageSource }
+export type RouterTransport = { stdin: Writable; stdout: Readable; closed: Promise<unknown>; stop: () => Promise<void>; drained?: () => boolean; usageSource?: PromptUsageSource }
 export type RouterBoundary = {
   cwd: string
   port: number
@@ -35,7 +35,7 @@ export type RouterRound = {
   onDisconnected?: () => void
   onPolicyViolation?: (reason: string) => void
 } & ({ mode: 'coord'; coordination: McpServer } | { mode: 'zero_tool' })
-type ActiveRound = RouterRound & { session?: string; tools: Set<string>; failed: boolean }
+type ActiveRound = RouterRound & { session?: string; tools: Set<string>; failed: boolean; unconfirmed?: boolean }
 type ExecutorOptions = {
   model?: string; thought?: string; maxSessions?: number; idleMs?: number; cancelMs?: number
   systemPromptAppend?: string
@@ -61,7 +61,7 @@ export class RouterAcpExecutor {
   private generation = 0
   private hot?: Process
   private round?: ActiveRound
-  private execution?: Promise<'completed' | 'cancelled' | 'failed'>
+  private execution?: Promise<'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'>
   private reset?: Promise<void>
   private idle?: ReturnType<typeof setTimeout>
   private closed = false
@@ -79,7 +79,7 @@ export class RouterAcpExecutor {
   }
 
   available() {
-    if (this.closed || this.retiring) return false
+    if (this.closed || this.retiring || this.hot?.death.signal.aborted) return false
     if (this.boundary.available()) return true
     if (this.hot || this.execution) void this.retire().catch(() => undefined)
     return false
@@ -87,6 +87,7 @@ export class RouterAcpExecutor {
 
   private stop(proc: Process) {
     clearTimeout(this.idle)
+    const round = this.hot === proc ? this.round : undefined
     proc.stop ??= Promise.resolve().then(async () => {
       if (proc.permissionSettled) {
         await Promise.race([proc.permissionSettled, delay(this.options.cancelMs ?? 750, undefined, { ref: false })])
@@ -94,6 +95,9 @@ export class RouterAcpExecutor {
       proc.death.abort()
       try {
         await proc.transport.stop()
+        await proc.transport.closed
+        await proc.finalize
+        if (round && proc.transport.drained?.() === false) round.unconfirmed = true
       } finally {
         proc.client.close()
       }
@@ -309,12 +313,12 @@ export class RouterAcpExecutor {
     if (input.signal.aborted) return Promise.resolve('cancelled' as const)
     if (this.execution || !this.available()) return Promise.resolve('failed' as const)
     clearTimeout(this.idle)
-    const round = { ...input, failed: false, tools: new Set<string>() }
+    const round: ActiveRound = { ...input, failed: false, tools: new Set<string>() }
     this.round = round
     const controller = new AbortController()
     round.signal = AbortSignal.any([input.signal, controller.signal])
     this.abort = () => { round.onDisconnected?.(); controller.abort() }
-    this.execution = this.run(round).finally(() => {
+    this.execution = this.run(round).then((status) => round.unconfirmed ? 'interrupted_unknown' as const : status).finally(() => {
       this.execution = undefined
       this.round = undefined
       this.abort = undefined

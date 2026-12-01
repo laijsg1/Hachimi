@@ -37,6 +37,7 @@ const legacyContext = z.object({
 const currentContext = legacyContext.extend({
   version: z.literal(2),
   maxSettledOrder: z.int().nonnegative(),
+  controlTargets: z.array(z.object({ turnId: z.string(), generation: z.int().positive() })).optional(),
   recentWorkers: z.array(z.object({ id: z.string(), generation: z.int(), status: z.string(), title: z.string() })),
   replyTo: replyToSummarySchema.extend({
     text: z.string(), detail: z.string(), imageIds: z.array(z.string()),
@@ -49,7 +50,7 @@ export function readFrozenContext(db: DatabaseSync, turnId: string) {
   const stored: unknown = typeof row?.context === 'string' ? JSON.parse(row.context) : null
   if (stored && typeof stored === 'object' && 'version' in stored) return currentContext.parse(stored)
   return { ...(stored ? legacyContext.parse(stored) : { checkpoint: '', history: [] }),
-    maxSettledOrder: 0, recentWorkers: [], replyTo: undefined }
+    maxSettledOrder: 0, recentWorkers: [], replyTo: undefined, controlTargets: undefined }
 }
 
 export function readTaskContext(db: DatabaseSync, task: TurnV2) {

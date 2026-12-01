@@ -3,79 +3,50 @@ import { z } from 'zod'
 import { parseModelJson } from '../acp/model-json.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { RouterIntentInput } from '../db/router-intent-input.ts'
+import { normalizeSteerInstruction, validateTarget } from '../router-control.ts'
+import type { RouterControl } from '../router-control.ts'
 import { untilRouterAbort } from './router-lifetime.ts'
 
-const outcome = z.strictObject({
-  intent: z.enum(['none', 'stop', 'steer', 'ambiguous']),
-  targetTurnId: z.string().min(1).max(160).optional(),
-  instruction: z.string().max(32768).optional(),
-})
+export { isRouterControlCommand } from '../router-control.ts'
 
-type WorkerIdentity = NonNullable<RouterIntentInput['referencedWorker']>
-export type RouterControl = WorkerIdentity & { intent: 'stop' | 'steer'; instruction?: string }
-export type RouterIntentDecision = 'none' | 'ambiguous' | 'blocked' | RouterControl
+const targetTurnId = z.string().min(1).max(160)
+export const routerIntentReplySchema = z.discriminatedUnion('intent', [
+  z.strictObject({ intent: z.literal('none') }),
+  z.strictObject({ intent: z.literal('ambiguous') }),
+  z.strictObject({ intent: z.literal('stop'), targetTurnId }),
+  z.strictObject({ intent: z.literal('steer'), targetTurnId, instruction: z.string().min(1).max(32768) }),
+])
+
+export type RouterIntentDecision =
+  | { outcome: 'control'; control: RouterControl }
+  | { outcome: 'unrelated' | 'ambiguous' | 'blocked' | 'failed' }
 export type RouterIntentVerifier = (input: RouterIntentInput, signal: AbortSignal, usage: UsageContext) => Promise<unknown> | unknown
 
-function bound(intent: RouterControl['intent'], target: WorkerIdentity, instruction?: string): RouterControl {
-  return { intent, ...target, instruction }
-}
-
-export function isRouterControlCommand(text: string) {
-  return /^\s*\/(?:stop|steer)\b/iu.test(text)
-}
-
-export function normalizeSteerInstruction(text: string) {
-  return text.replace(/^[\s"'“”‘’「」『』.,!?;:，。！？；：、]+|[\s"'“”‘’「」『』.,!?;:，。！？；：、]+$/gu, '')
-}
-
-function exact({ originUserText, referencedWorker: ref }: RouterIntentInput) {
-  const text = originUserText.trimStart()
-  const stop = /^\/stop[ \t]+(\S+)[ \t]+([1-9]\d*)[ \t]*$/u.exec(text)
-  if (stop?.[1]) return bound('stop', { turnId: stop[1], generation: Number(stop[2]) })
-  const steer = /^\/steer[ \t]+(\S+)[ \t]+([1-9]\d*)[ \t]([\s\S]+)$/u.exec(text)
-  if (steer?.[1] && steer[3]?.trim()) return bound('steer', { turnId: steer[1], generation: Number(steer[2]) }, steer[3])
-  if (ref && /^\/stop[ \t]*$/u.test(text)) return bound('stop', ref)
-  const referencedSteer = ref && /^\/steer[ \t]([\s\S]+)$/u.exec(text)
-  if (ref && referencedSteer?.[1]?.trim() && !z.uuid().safeParse(referencedSteer[1].trim().split(/\s+/u)[0]).success && !/^\s*\S+[ \t]+[+-]?\d+(?:\s|$)/u.test(referencedSteer[1])) {
-    return bound('steer', ref, referencedSteer[1])
-  }
-  if (isRouterControlCommand(text)) return 'blocked' as const
-}
-
-function matches(a: WorkerIdentity, b: WorkerIdentity) {
-  return a.turnId === b.turnId && a.generation === b.generation
-}
-
-function validateTarget(input: RouterIntentInput, control: RouterControl): RouterIntentDecision {
-  if (!input.activeWorkers.some((worker) => matches(worker, control))) return 'blocked'
-  return !input.referencedWorker || matches(input.referencedWorker, control) ? control : 'blocked'
-}
-
-export function blocksRouterDispatch(decision: RouterIntentDecision) {
-  return decision !== 'none'
-}
-
 export async function verifyRouterIntent(input: RouterIntentInput, signal: AbortSignal, verifier: RouterIntentVerifier | undefined, usage: UsageContext): Promise<RouterIntentDecision> {
-  if (signal.aborted) return 'blocked'
-  const command = exact(input)
-  if (command) return command === 'blocked' ? command : validateTarget(input, command)
-  if ((!input.referencedWorker && !input.activeWorkers.length) || !verifier) return 'none'
+  if (signal.aborted || !verifier) return { outcome: 'failed' }
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)])
   try {
     const result = await untilRouterAbort(Promise.resolve().then(() => verifier(structuredClone(input), deadline, usage)), deadline)
-    const parsed = outcome.safeParse(result)
-    if (signal.aborted) return 'blocked'
-    if (deadline.aborted || !parsed.success) return 'none'
-    const { intent, targetTurnId, instruction } = parsed.data
-    if (intent === 'none' || intent === 'ambiguous') return targetTurnId === undefined && instruction === undefined ? intent : 'blocked'
-    const target = targetTurnId && input.activeWorkers.find((worker) => worker.turnId === targetTurnId)
-    const normalized = instruction && normalizeSteerInstruction(instruction)
-    if (!target || (intent === 'steer'
-      ? !normalized || !normalizeSteerInstruction(input.originUserText).includes(normalized) : instruction !== undefined)) return 'blocked'
-    return validateTarget(input, bound(intent, { turnId: target.turnId, generation: target.generation }, instruction))
+    const parsed = routerIntentReplySchema.safeParse(result)
+    if (deadline.aborted || !parsed.success) return { outcome: 'failed' }
+    const reply = parsed.data
+    if (reply.intent === 'none' || reply.intent === 'ambiguous') return { outcome: reply.intent === 'none' ? 'unrelated' : reply.intent }
+    const target = input.activeWorkers.find((worker) => worker.turnId === reply.targetTurnId)
+    const excerpt = reply.intent === 'steer' ? authorizedExcerpt(input.originUserText, reply.instruction) : undefined
+    if (!target || (reply.intent === 'steer' && !excerpt)) return { outcome: 'blocked' }
+    const control = validateTarget(input, { intent: reply.intent, turnId: target.turnId, generation: target.generation, instruction: excerpt })
+    return control === 'blocked' ? { outcome: 'blocked' } : { outcome: 'control', control }
   } catch {
-    return signal.aborted ? 'blocked' : 'none'
+    return { outcome: 'failed' }
   }
+}
+
+function authorizedExcerpt(source: string, instruction: string) {
+  const normalized = normalizeSteerInstruction(instruction)
+  if (!normalized) return
+  if (source.includes(instruction)) return instruction
+  const offset = source.indexOf(normalized)
+  if (offset !== -1) return source.slice(offset, offset + normalized.length)
 }
 
 const verifierPrompt = [

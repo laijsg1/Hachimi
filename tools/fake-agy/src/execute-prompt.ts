@@ -6,7 +6,7 @@ import { waitAtGate, waitForCancellation } from './gate.ts'
 import { resultStderr, send, sendError } from './wire.ts'
 import { mcpCall, promptMcp } from './mcp.ts'
 import { preToolUse } from './profile.ts'
-import { coordCall, intentReply, readIntentPrompt } from './router-scenario.ts'
+import { coordCall, intentReply, readIntentPrompt, visibleControlTarget } from './router-scenario.ts'
 import { exerciseAdjacentWorktree, exerciseProject, exerciseThreadRead } from './thread-scenario.ts'
 import { ambientReply, readAmbientPrompt } from './ambient-scenario.ts'
 import { memoryReply, readMemoryPrompt } from './memory-scenario.ts'
@@ -112,13 +112,13 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
         else await exerciseAdjacentWorktree(text, session.cwd, update, signal, allow)
       }
       if (step.type === 'router_tool') update({ sessionUpdate: 'hachimi_router_tool', name: step.name, callId: step.callId, input: step.input })
-      if (step.type === 'intent_tool' || step.type === 'coord_call') {
-        const match = step.type === 'intent_tool' ? /^\/(stop|steer)\s+(\S+)\s+(\d+)(?:\s+([\s\S]+))?$/u.exec(text) : undefined
-        const action = step.type === 'coord_call' ? { name: step.name, arguments: step.input } : match && {
-          name: match[1] + '_worker', arguments: { expectedTurnId: match[2], expectedGeneration: Number(match[3]), ...(match[4] && { instruction: match[4] }) },
+      if (step.type === 'coord_call' || step.type === 'control_proposal') {
+        const action = step.type === 'coord_call' ? { name: step.name, arguments: step.input } : {
+          name: step.action, arguments: { ...visibleControlTarget(blocks), ...(step.instruction !== undefined && { instruction: step.instruction }) },
         }
-        if (action) await coordCall(session.mcp, mcpCall.parse({ type: 'mcp_call', server: 'hachimi_coord', ...action }),
+        const result = await coordCall(session.mcp, mcpCall.parse({ type: 'mcp_call', server: 'hachimi_coord', ...action }),
           sessionId + '-coord-' + ++toolCount, update, signal)
+        if (step.type === 'control_proposal' && result !== '{"status":"pending_verification"}') throw new Error('Proposal did not enter verification')
       }
       if (step.type === 'intent_reply') {
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: fenced(intentReply(intent, step)) } })
@@ -148,9 +148,7 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '&_a_m_p_;_ ' + step.text } })
       }
       if (step.type === 'mcp_call') {
-        const stop = /^\/stop (\S+) ([1-9]\d*)$/u.exec(text)
-        const call = step.server === 'hachimi_coord' && step.name === 'stop_worker' && stop
-          ? { ...step, arguments: { expectedTurnId: stop[1], expectedGeneration: Number(stop[2]) } } : step
+        const call = step
         const toolCallId = sessionId + '-mcp-' + ++toolCount
         const result = call.server === 'hachimi_coord' ? await coordCall(session.mcp, call, toolCallId, update, signal)
           : await session.mcp.call(call, signal)

@@ -168,6 +168,8 @@ export async function smokeWorkbench(directory: string, executable: string, dead
           return { report, bytes: stored.bytes, content: stored.bytes.toString('utf8') }
         }
         if (worker && !['queued', 'running'].includes(worker.executionStatus)) throw new Error('Workbench smoke task did not complete')
+        const parent = tasks.find(({ id }) => id === turn.id)
+        if (!worker && parent && !['queued', 'running'].includes(parent.executionStatus)) throw new Error('Workbench smoke did not dispatch a Worker')
         await delay(250, undefined, { signal: deadline })
       }
     }
@@ -179,7 +181,15 @@ export async function smokeWorkbench(directory: string, executable: string, dead
     const firstRevision = saveRule(versions[0])
     if (model) {
       if (!sessionConfigSchema.parse(await json('/api/primary/config')).modelConfig) {
-        await post('Hachimi Gateway model warm-up. Reply with ready.')
+        const { turn } = await post('Hachimi Gateway model warm-up. Reply with ready.')
+        if (!turn) throw new Error('Workbench warm-up was not admitted')
+        for (;;) {
+          const { tasks } = primaryTasksResponseSchema.parse(await json('/api/primary/tasks'))
+          const warmUp = tasks.find((task) => task.parentTurnId === turn.id && task.source === 'worker')
+          if (warmUp?.executionStatus === 'completed') break
+          if (warmUp && !['queued', 'running'].includes(warmUp.executionStatus)) throw new Error('Workbench warm-up failed')
+          await delay(250, undefined, { signal: deadline })
+        }
       }
       while (!sessionConfigSchema.parse(await json('/api/primary/config')).modelConfig) {
         await delay(250, undefined, { signal: deadline })

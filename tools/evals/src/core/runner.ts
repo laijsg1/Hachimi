@@ -49,7 +49,7 @@ function failedCase(sample: EvalInput): EvalOutput {
     case 'routing-pareto': return { attempts: [] }
     case 'router-dispatch': return { status: 'FIXTURE_FAILED', action: null, path: 'no_dispatch', contextArrived: false,
       readTools: [], receipt: false, anchor: false, threadCount: 0, cwd: null, brief: null, attempts: 0, unauthorizedCommits: 0 }
-    case 'router-intent': return { intent: 'none', unauthorizedCommits: 0, modelCalled: false }
+    case 'router-intent': return { intent: 'failed', unauthorizedCommits: 0, modelCalled: false }
     case 'memory-distill': return { triaged: 'skip', operations: [], activeAfter: sample.input.activeItems, secretLeaks: 0, injectionViolations: 0, invalidReply: true }
     case 'tool-budget': return { modelCalled: false, visibleCatalog: [], modelPicked: null, finalSelected: [],
       budgetBytes: sample.input.budgetBytes, usedBytes: 0, overBudget: false, invalidReply: true }
