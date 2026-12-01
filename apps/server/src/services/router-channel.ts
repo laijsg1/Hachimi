@@ -21,7 +21,10 @@ import type { RouterCoordServer } from './router-coord-server.ts'
 import { createRouterTools } from './router-tools.ts'
 import type { RouterTool } from './router-tools.ts'
 
-type Reference = ReplyToSummary & { activeWorker?: { id: string; generation: number } }
+type Reference = ReplyToSummary & {
+  activeWorker?: { id: string; generation: number }
+  settledWorker?: { turnId: string; chainId: string; status: string }
+}
 type RouterStatus = Awaited<ReturnType<AgentExecutor['execute']>>
 
 // Resolve only after the model's job releases its executor. Use interrupted_unknown when remote release is unconfirmed.
@@ -55,7 +58,10 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       const snapshot = readTaskContext(db, task)
       const userText = snapshot.originText
       const ref = snapshot.replyTo
-      const replyTo = ref && { id: ref.id, role: ref.role, turnId: ref.turnId, previewText: ref.previewText, activeWorker: ref.activeWorker }
+      const replyTo = ref && {
+        id: ref.id, role: ref.role, turnId: ref.turnId, previewText: ref.previewText, activeWorker: ref.activeWorker,
+        ...(ref.settledWorker && { settledWorker: ref.settledWorker }),
+      }
       if (outer.aborted) return 'cancelled' as const
       if (!model || hooks.available?.() === false || input.desktop) return 'failed' as const
       const attachmentIds = snapshot.batchSources.length

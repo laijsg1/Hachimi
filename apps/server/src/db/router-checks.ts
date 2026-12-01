@@ -9,7 +9,7 @@ import { readRouterIntentInputInTransaction, routerIntentInputSchema } from './r
 import type { RouterIntentInput } from './router-intent-input.ts'
 
 export type RouterProposal = {
-  action: 'stop_worker' | 'steer_worker'
+  action: 'stop_worker' | 'steer_worker' | 'append_worker'
   callId: string
   turnId: string
   generation: number
@@ -21,17 +21,17 @@ const checkRow = z.object({
   cause: z.enum(['proposal', 'fallback']),
   call_id: z.string().nullable(),
   digest: z.string().nullable(),
-  action: z.enum(['stop_worker', 'steer_worker']).nullable(),
+  action: z.enum(['stop_worker', 'steer_worker', 'append_worker']).nullable(),
   target_id: z.string().nullable(),
   target_gen: z.int().positive().nullable(),
   instruction: z.string().nullable(),
   clean_json: z.string(),
   lease: z.string().nullable(),
   deadline_ms: z.int(),
-  verdict: z.enum(['stop', 'steer', 'unrelated', 'ambiguous', 'failed', 'blocked', 'cancelled']).nullable(),
+  verdict: z.enum(['stop', 'steer', 'append', 'unrelated', 'ambiguous', 'failed', 'blocked', 'cancelled']).nullable(),
 })
 type CheckRow = z.infer<typeof checkRow>
-export type CheckVerdict = 'stop' | 'steer' | 'unrelated' | 'ambiguous' | 'failed' | 'blocked' | 'cancelled'
+export type CheckVerdict = 'stop' | 'steer' | 'append' | 'unrelated' | 'ambiguous' | 'failed' | 'blocked' | 'cancelled'
 export const routerVerificationMs = 15_000
 // Allow the foreground owner to commit its deadline result before the watchdog intervenes.
 export const routerCheckWatchdogGraceMs = 1_000

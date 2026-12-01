@@ -1,7 +1,7 @@
 import type { TurnV2 } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { beginRouterVerification } from '../db/router-checks.ts'
-import { finishRouterVerification } from '../db/router-decisions.ts'
+import { finishRouterVerification } from '../db/router-verification-commit.ts'
 import { verifyRouterIntent } from './router-intent-guard.ts'
 import type { RouterIntentDecision, RouterIntentVerifier } from './router-intent-guard.ts'
 

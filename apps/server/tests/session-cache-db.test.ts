@@ -5,14 +5,17 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
-import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
+import { claimTask, completeTask, insertTask } from '../src/db/primary-tasks.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
 import { claimWorkerBinding, recordWorkerQuiescence, rebindWorkerDelivery, startWorkerDelivery } from '../src/db/session-bindings.ts'
-import { taskChainId } from '../src/db/task-chains.ts'
+import { ensureTaskChain, taskChainId } from '../src/db/task-chains.ts'
 import { dispatchInTransaction } from '../src/db/worker-dispatches.ts'
+import { createSession } from '../src/db/sessions.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { beginModelUsage, finishModelUsage } from '../src/db/model-usage.ts'
+import { insertRouterDecision } from '../src/db/router-owner.ts'
+import { registerRouterProposal } from '../src/db/router-checks.ts'
 import { workerBindingMismatch } from '../src/services/worker-continuation.ts'
 import type { StoredBinding } from '../src/db/session-bindings.ts'
 import type { UsageAttempt, UsageCapture } from '../src/model-usage-types.ts'
@@ -171,3 +174,82 @@ it('includes the time and context threshold boundaries', () => {
   expect(workerBindingMismatch(binding, env, now + 1, limits, 100, true)).toBe('worker_idle_timeout')
   expect(workerBindingMismatch(binding, env, now, limits, 101, true)).toBe('worker_context_limit')
 })
+
+it('migrates v20 to v21 cleanly, backfills last_run_epoch, enforces partial pending index, and fixes ensureTaskChain', () => withFile((path) => {
+  let primary = ''
+  let routerId = ''
+  let originId = ''
+  let workerId = ''
+  let chainId = ''
+  let homeScope = ''
+  {
+    using db = openDatabase(path, 20)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 20 })
+    primary = initializePrimary(db, now)
+    const msg = admitPrimaryMessage(db, primary, { localId: 'v20-msg', text: 'Run task' }, { ...admit, deterministic: false, desktop: false })
+    if (msg.result !== 'created') throw new Error('expected created')
+    originId = msg.message.id
+    const router = claimTask(db, primary, 'router', epoch, now + 1001)!
+    routerId = router.id
+    insertRouterDecision(db, router, false, now + 1001)
+    const worker = insertTask(db, {
+      sessionId: primary, userMessageId: originId, parentTurnId: router.id, dispatchKey: 'dk-1',
+      source: 'worker', title: 'Task', inputWatermarkSeq: router.inputWatermarkSeq, memoryRevision: router.memoryRevision,
+      runEpoch: epoch, now: now + 1002,
+    })
+    workerId = worker.id
+    db.prepare(`INSERT INTO worker_dispatches(dispatch_key,router_turn_id,request_key,origin_user_message_id,worker_turn_id,title,instruction,attachment_ids,input_watermark_seq,created_at_ms)
+      VALUES ('dk-1',?,'dk-1',?,?,'Task','Run task','[]',?,?)`).run(routerId, originId, workerId, router.inputWatermarkSeq, now + 1002)
+    db.prepare("INSERT INTO turn_inputs(turn_id,instruction,attachment_ids,desktop,allow_workbench_tools,allow_desktop,routing_mode) VALUES (?,'Run task','[]',0,0,0,'auto')").run(workerId)
+    db.prepare("UPDATE router_decisions SET phase='committed', committed_action='dispatch_worker', target_turn_id=?, target_generation=1 WHERE router_turn_id=?")
+      .run(workerId, routerId)
+    const claimed = claimTask(db, primary, 'worker', epoch, now + 1003)!
+    chainId = taskChainId(db, claimed.id)!
+    const { lease } = claimWorkerBinding(db, claimed, 1, env, select)!
+    homeScope = lease.homeScope
+    startWorkerDelivery(db, lease, { sessionId: randomUUID(), model: 'hydrogen', thought: 'medium', providerVersion: '1.0' })
+    recordWorkerQuiescence(db, lease, { processId: randomUUID(), processGeneration: 1, modelCallMs: now + 1004, contextTokens: 50 })
+    completeTask(db, claimed, 'completed', now + 1005, null, { text: 'done', attachments: [] })
+    const another = admitPrimaryMessage(db, primary, { localId: 'v20-check', text: 'Stop that' }, { ...admit, deterministic: false, desktop: false })
+    if (another.result !== 'created') throw new Error('expected created')
+    const r2 = claimTask(db, primary, 'router', epoch, now + 2002)!
+    insertRouterDecision(db, r2, false, now + 2002)
+    registerRouterProposal(db, r2, undefined, {
+      action: 'stop_worker', callId: 'c', turnId: workerId, generation: 1, digest: 'd',
+    }, now + 2003, now + 5000, false)
+    db.exec(`INSERT INTO steer_queue(id,target_turn_id,expected_generation,instruction,status,created_at_ms,updated_at_ms)
+      VALUES ('sq-v20', '${workerId}', 1, 'old steer', 'consumed', ${now}, ${now})`)
+  }
+  checkLatestReopen(path, (db) => {
+    expect(db.prepare('SELECT strict FROM pragma_table_list WHERE name = ?').get('worker_handbacks')).toEqual({ strict: 1 })
+    expect(db.prepare('SELECT last_run_epoch FROM session_bindings WHERE home_scope = ?').get(homeScope)).toEqual({ last_run_epoch: epoch })
+    expect(db.prepare('SELECT kind FROM steer_queue WHERE id = ?').get('sq-v20')).toEqual({ kind: 'steer' })
+    expect(db.prepare('SELECT target_chain_id FROM worker_dispatches WHERE router_turn_id = ?').get(routerId)).toEqual({ target_chain_id: null })
+  })
+  using db = openDatabase(path)
+  expect(() => openDatabase(path, 20)).toThrow('不支持的数据库版本')
+  // Multiple committed/failed router_decisions for same origin are allowed, but two pending rows are rejected.
+  const extraA = insertTask(db, {
+    sessionId: primary, userMessageId: originId, source: 'router', title: 'R2',
+    inputWatermarkSeq: 1, memoryRevision: 1, runEpoch: epoch, now: now + 3000,
+  })
+  const extraB = insertTask(db, {
+    sessionId: primary, userMessageId: originId, source: 'router', title: 'R3',
+    inputWatermarkSeq: 1, memoryRevision: 1, runEpoch: epoch, now: now + 3001,
+  })
+  insertRouterDecision(db, extraA, false, now + 3000)
+  expect(() => insertRouterDecision(db, extraB, false, now + 3001)).toThrow(/UNIQUE/u)
+  db.prepare("UPDATE router_decisions SET phase = 'committed', committed_action = 'direct_reply' WHERE router_turn_id = ?").run(extraA.id)
+  insertRouterDecision(db, extraB, false, now + 3001)
+  // ensureTaskChain returns existing chain idempotently and inherits via predecessor without steer_queue.
+  const workerRow = db.prepare('SELECT id, session_id AS sessionId, source FROM turns WHERE id = ?').get(workerId) as { id: string; sessionId: string; source: 'worker' }
+  expect(ensureTaskChain(db, workerRow)).toBe(chainId)
+  const continued = insertTask(db, {
+    sessionId: primary, userMessageId: originId, source: 'worker', title: 'Followup',
+    inputWatermarkSeq: 1, memoryRevision: 1, runEpoch: epoch, now: now + 4000,
+  })
+  expect(ensureTaskChain(db, continued, workerId)).toBe(chainId)
+  expect(taskChainId(db, continued.id)).toBe(chainId)
+  const foreignSession = createSession(db, 'foreign', now + 4001)
+  expect(() => ensureTaskChain(db, { id: continued.id, sessionId: foreignSession.id, source: 'worker' })).toThrow('task_chain_primary_mismatch')
+}))

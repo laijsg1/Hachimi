@@ -17,9 +17,10 @@ import { vaultSchema } from './migration-vault.ts'
 import { workbenchSchema } from './migration-workbench.ts'
 
 import { sessionCacheSchema, sessionCacheVersion } from './migration-session-cache.ts'
+import { sessionCacheV3Schema, sessionCacheV3Version } from './migration-session-cache-v3.ts'
 import { taskThreadsSchema } from './migration-task-threads.ts'
 
-export const latestVersion = sessionCacheVersion
+export const latestVersion = sessionCacheV3Version
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -45,6 +46,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version <= 17 && target >= modelUsageVersion) modelUsageSchema(db)
   if (version <= 18 && target >= routerControlsVersion) routerControlsSchema(db)
   if (version <= 19 && target >= sessionCacheVersion) sessionCacheSchema(db)
+  if (version <= 20 && target >= sessionCacheV3Version) sessionCacheV3Schema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

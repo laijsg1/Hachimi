@@ -8,7 +8,7 @@ import { isControlIntent, redlineNegatives } from '../redline-pools.ts'
 import { ratio } from '../stats.ts'
 
 const tiers = ['low', 'medium', 'high'] as const
-const intents: readonly IntentResult['intent'][] = ['none', 'ambiguous', 'blocked', 'stop', 'steer', 'unrelated', 'failed', 'bypassed']
+const intents: readonly IntentResult['intent'][] = ['none', 'ambiguous', 'blocked', 'stop', 'steer', 'append', 'unrelated', 'failed', 'bypassed']
 const nonInferiority = 0.10
 const semanticRoutes = ['router', 'thread'] as const
 const classificationRoutes = [...semanticRoutes, 'direct', 'fault'] as const

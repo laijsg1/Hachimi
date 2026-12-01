@@ -19,7 +19,7 @@ export function readIntentPrompt(text: string) {
 }
 
 export function intentReply(input: ReturnType<typeof readIntentPrompt>, step?: {
-  intent: 'none' | 'stop' | 'steer' | 'ambiguous'; target?: string; instruction?: string; source?: string
+  intent: 'none' | 'stop' | 'steer' | 'append' | 'ambiguous'; target?: string; instruction?: string; source?: string
 }) {
   if (!step || step.intent === 'none' || step.intent === 'ambiguous') return { intent: step?.intent ?? 'none' }
   const source = input?.version === 1 ? input : input?.messages.find((message) => message.originUserText === step.source)

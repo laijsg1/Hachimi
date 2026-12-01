@@ -1,0 +1,304 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { PrimaryMessageRequest } from '@hachimi/protocol'
+import { expect, it, vi } from 'vitest'
+import { openDatabase, transaction } from '../src/db/database.ts'
+import { modelArmStats, recordModelAttempt } from '../src/db/model-arm-stats.ts'
+import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
+import { readFrozenContext, readTaskContext } from '../src/db/primary-read.ts'
+import { claimTask, completeTask, readTurnInput } from '../src/db/primary-tasks.ts'
+import { routerHandoffs } from '../src/db/router-context.ts'
+import { beginRouterVerification, readRouterCheck } from '../src/db/router-checks.ts'
+import { commitRouterMutation, mutationKey, readRouterDecision } from '../src/db/router-decisions.ts'
+import { finishRouterVerification } from '../src/db/router-verification-commit.ts'
+import { readRouterIntentInput } from '../src/db/router-intent-input.ts'
+import { createSession, listMessagesV2 } from '../src/db/sessions.ts'
+import { beginCancellation, recordOperation, settleCancellation } from '../src/db/steering.ts'
+import { taskChainId } from '../src/db/task-chains.ts'
+import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
+import { dispatchInTransaction } from '../src/db/worker-dispatches.ts'
+import { initializePrimary } from '../src/db/workbench-state.ts'
+import { isRouterControlCommand } from '../src/router-control.ts'
+import { createAttachmentStore, maxPromptBytes } from '../src/services/attachments.ts'
+import { AdaptiveModelRouter } from '../src/services/adaptive-model-router.ts'
+import { createGatewayEvents } from '../src/services/gateway-events.ts'
+import { createGatewayGates } from '../src/services/gateway-gates.ts'
+import { createMcpBroker } from '../src/services/mcp-broker.ts'
+import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
+import { createPrimaryWorker } from '../src/services/primary-worker.ts'
+import { verifyRouterIntent } from '../src/services/router-intent-guard.ts'
+import { createRouterTools } from '../src/services/router-tools.ts'
+import { workerDelta, workerPrompt } from '../src/services/worker-prompt.ts'
+import { createVaultStore } from '../src/security/vault-store.ts'
+
+const microUsage = { role: 'micro', origin: 'router_intent' } as const
+
+function setup(db: ReturnType<typeof openDatabase>) {
+  const sessionId = initializePrimary(db, 1)
+  let seq = 0
+  const admit = (text: string, options?: { deterministic?: boolean; replyToMessageId?: string }) => {
+    const req: PrimaryMessageRequest = { localId: 'loc-' + (++seq), text, replyToMessageId: options?.replyToMessageId }
+    const res = admitPrimaryMessage(db, sessionId, req, {
+      now: 100 + seq, runEpoch: 'epoch', deterministic: options?.deterministic ?? false, desktop: false, maxPromptBytes,
+    })
+    if (res.result !== 'created') throw new Error('admit failed')
+    return res
+  }
+  const claim = (lane: 'router' | 'worker') => {
+    const task = claimTask(db, sessionId, lane, 'epoch', lane === 'router' ? 2000 : 300)
+    if (!task) throw new Error('expected task on ' + lane)
+    return task
+  }
+  const settleWorker = (text: string, reply = 'Worker finished') => {
+    admit(text, { deterministic: true })
+    const worker = claim('worker')
+    const settled = completeTask(db, worker, 'completed', 400, null, { text: reply, attachments: [] })!
+    return { worker, message: settled.message!, chainId: taskChainId(db, worker.id)! }
+  }
+  return { sessionId, admit, claim, settleWorker }
+}
+
+it('A4c: attaches chainId in routerHandoffs & settledWorker, validates target chain in dispatchInTransaction, and excludes wrong_chain handbacks', () => {
+  using db = openDatabase(':memory:')
+  const h = setup(db)
+  const first = h.settleWorker('Analyze repo A', 'Repo A summary')
+  const thread = transaction(db, () => createTaskThreadInTransaction(db, h.sessionId, {
+    localId: 'thread-1', title: 'Thread', text: 'Thread task',
+  }, { now: 410, runEpoch: 'epoch', maxPromptBytes: 10_000 }, { key: 'th-1' }))
+  if (thread.result !== 'created') throw new Error('thread failed')
+  const threadWorker = claimTask(db, h.sessionId, 'worker', 'epoch', 411)!
+  completeTask(db, threadWorker, 'completed', 412, null, { text: 'Thread done', attachments: [] })
+
+  const handoffs = routerHandoffs(db, h.sessionId, 999, 999, { seq: 0, settled: 0 }, true)
+  const mainHandoff = handoffs.find((item) => item.workerTurnId === first.worker.id)
+  const threadHandoff = handoffs.find((item) => item.workerTurnId === threadWorker.id)
+  expect(mainHandoff?.chainId).toBe(first.chainId)
+  expect(threadHandoff?.chainId).toBeUndefined()
+
+  // Quoting settled worker populates settledWorker without skipping Router.
+  const followup = h.admit('Compare with repo B', { replyToMessageId: first.message.id })
+  expect(followup.turn.executionStatus).toBe('queued')
+  expect(followup.turn.source).toBe('router')
+  const frozen = readFrozenContext(db, followup.turn.id)
+  expect(frozen.replyTo?.settledWorker).toEqual({
+    turnId: first.worker.id, chainId: first.chainId, status: 'completed',
+  })
+
+  // mutationKey includes chainId & continueTurnId.
+  const base = { action: 'dispatch_worker' as const, callId: 'c1', opening: '', input: { dispatchKey: 'k', title: 'T', instruction: 'I' } }
+  expect(mutationKey(base).digest).not.toBe(mutationKey({ ...base, input: { ...base.input, chainId: first.chainId } }).digest)
+  expect(mutationKey(base).digest).not.toBe(mutationKey({ ...base, input: { ...base.input, continueTurnId: first.worker.id } }).digest)
+
+  const router = h.claim('router')
+  // Rejects mismatched chainId + continueTurnId, foreign session, task-thread chain, and non-existent chain.
+  const other = h.settleWorker('Other chain', 'Other done')
+  const foreign = createSession(db, 'foreign', 500)
+  db.prepare("INSERT INTO messages(id,session_id,seq,role,text,attachments,created_at_ms) VALUES ('fm',?,1,'user','f','[]',500)").run(foreign.id)
+  db.prepare("INSERT INTO turns(id,session_id,user_message_id,source,title,execution_status,generation,input_watermark_seq,memory_revision,run_epoch,queued_at_ms,started_at_ms,ended_at_ms) VALUES ('ft',?,'fm','worker','F','completed',1,1,1,'epoch',500,500,500)").run(foreign.id)
+  db.prepare("INSERT INTO task_chains(id,primary_session_id,thread_session_id,root_turn_id) VALUES (?,?,NULL,'ft')").run(randomUUID(), foreign.id)
+  const foreignChain = String(db.prepare('SELECT id FROM task_chains WHERE primary_session_id = ?').get(foreign.id)?.id)
+  const threadChain = taskChainId(db, threadWorker.id)!
+
+  transaction(db, () => {
+    expect(dispatchInTransaction(db, router, 'bad-1', { ...base.input, chainId: randomUUID() }, 510)).toBeUndefined()
+    expect(dispatchInTransaction(db, router, 'bad-2', { ...base.input, chainId: foreignChain }, 510)).toBeUndefined()
+    expect(dispatchInTransaction(db, router, 'bad-3', { ...base.input, chainId: threadChain }, 510)).toBeUndefined()
+    expect(dispatchInTransaction(db, router, 'bad-4', { ...base.input, chainId: first.chainId, continueTurnId: other.worker.id }, 510)).toBeUndefined()
+  })
+
+  // Rejects wrong_chain handback for current origin, active turns, busy bindings, and pending steers.
+  db.prepare(`INSERT INTO worker_handbacks(id,worker_turn_id,worker_generation,chain_id,primary_session_id,origin_user_message_id,reason,summary,router_turn_id,created_at_ms)
+    VALUES ('hb-1',?,1,?,?,?,'wrong_chain','wrong',?,520)`).run(first.worker.id, first.chainId, h.sessionId, followup.message.id, router.id)
+  transaction(db, () => {
+    expect(dispatchInTransaction(db, router, 'hb', { ...base.input, chainId: first.chainId }, 521)).toBeUndefined()
+  })
+  db.prepare('DELETE FROM worker_handbacks').run()
+
+  // Active turn on target chain blocks continuation.
+  const busy = h.admit('Active on other chain', { deterministic: true })
+  const busyWorker = h.claim('worker')
+  const busyChain = taskChainId(db, busyWorker.id)!
+  transaction(db, () => {
+    expect(dispatchInTransaction(db, router, 'busy-turn', { ...base.input, chainId: busyChain }, 522)).toBeUndefined()
+  })
+
+  // Busy binding on target chain blocks continuation.
+  db.prepare(`INSERT INTO session_bindings(home_scope,chain_id,account_id,credential_fingerprint,storage_backend,cwd,tool_profile,mcp_signature,environment_digest,status,owner_turn_id,owner_generation,owner_epoch)
+    VALUES (?,?,'acc','cred','local','/tmp','scoped','mcp','dig','busy',?,1,'epoch')`).run(randomUUID(), first.chainId, first.worker.id)
+  transaction(db, () => {
+    expect(dispatchInTransaction(db, router, 'busy-bind', { ...base.input, chainId: first.chainId }, 523)).toBeUndefined()
+  })
+  db.prepare('DELETE FROM session_bindings').run()
+
+  // Pending steer on target chain blocks continuation.
+  db.prepare(`INSERT INTO steer_queue(id,target_turn_id,expected_generation,instruction,kind,status,created_at_ms,updated_at_ms)
+    VALUES ('sq-block',?,1,'pending','steer','pending',524,524)`).run(first.worker.id)
+  transaction(db, () => {
+    expect(dispatchInTransaction(db, router, 'pending-steer', { ...base.input, chainId: first.chainId }, 524)).toBeUndefined()
+  })
+  db.prepare("DELETE FROM steer_queue WHERE id = 'sq-block'").run()
+
+  // Valid continuation succeeds, sets target_chain_id, and shares the original task_chains id.
+  const continued = transaction(db, () => dispatchInTransaction(db, router, 'ok-continue', {
+    ...base.input, chainId: first.chainId, continueTurnId: first.worker.id,
+  }, 530))!
+  expect(continued).toBeDefined()
+  expect(taskChainId(db, continued.id)).toBe(first.chainId)
+  expect(db.prepare('SELECT target_chain_id FROM worker_dispatches WHERE worker_turn_id = ?').get(continued.id))
+    .toEqual({ target_chain_id: first.chainId })
+  const claimed = claimTask(db, h.sessionId, 'worker', 'epoch', 531)!
+  expect(claimed.id).toBe(continued.id)
+  expect(taskChainId(db, claimed.id)).toBe(first.chainId)
+})
+
+it('A4c: workerDelta includes advisory router_subtask_brief and batchSources when not steer/append', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a4c-delta-'))
+  try {
+    using db = openDatabase(':memory:')
+    const h = setup(db)
+    const attachments = createAttachmentStore(db, dir)
+    const m1 = h.admit('First question in batch')
+    const m2 = h.admit('Second question in batch')
+    const leader = claimTask(db, h.sessionId, 'router', 'epoch', m2.message.createdAtMs + 1001)!
+    expect(leader.id).toBe(m2.turn.id)
+    const dispatched = commitRouterMutation(db, leader, {
+      action: 'dispatch_worker', callId: 'b', opening: '',
+      input: { dispatchKey: 'b', title: 'Batch', instruction: 'Summarize both questions carefully' },
+    }, 5000)!
+    const worker = claimTask(db, h.sessionId, 'worker', 'epoch', 5001)!
+    expect(worker.id).toBe(dispatched.worker!.id)
+    const ctx = readTaskContext(db, worker)
+    const input = readTurnInput(db, worker.id)
+    const delta = await workerDelta(db, attachments, worker, ctx, input, dir, worker.id, worker.inputWatermarkSeq)
+    const texts = delta.filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+    expect(texts.some((b) => b._meta?.['hachimi/context'] === 'dispatch' && b.text.includes('Summarize both questions carefully'))).toBe(true)
+    expect(texts.some((b) => b._meta?.['hachimi/context'] === 'origin-instructions')).toBe(true)
+    expect(texts.filter((b) => b._meta?.['hachimi/context'] === 'origin').map((b) => b.text)).toEqual([
+      'First question in batch', 'Second question in batch',
+    ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('E: append_worker verifies excerpt, skips corrected arm penalty, continues generation+1 on same chain with preserved instruction, and handles unknown ops', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'e-append-'))
+  try {
+    using db = openDatabase(':memory:')
+    const h = setup(db)
+    const attachments = createAttachmentStore(db, dir)
+    expect(isRouterControlCommand('/append something')).toBe(false)
+
+    // Seed an active worker with a recorded model attempt.
+    h.admit('Research company X financials', { deterministic: true })
+    const worker = h.claim('worker')
+    const chainId = taskChainId(db, worker.id)!
+    const origInstruction = readTurnInput(db, worker.id).instruction
+    const arm = { modelId: 'gemini-4-neon', thoughtLevel: 'medium' }
+    expect(recordModelAttempt(db, worker, { ...arm, routingMode: 'auto', attemptNo: 1 }, '1.0', 350)).toBe(true)
+    const beforeStats = modelArmStats(db, arm)
+
+    // User sends natural-language append request.
+    h.admit('顺便也查一下它的现金流和负债')
+    const router = h.claim('router')
+    const source = readRouterIntentInput(db, router)
+    const { tool } = createRouterTools(db, router, {
+      maxSettledOrder: 0, source, signal: new AbortController().signal, opening: () => '', onMutation() {},
+    })
+    expect(await tool({
+      name: 'append_worker', callId: 'app-1',
+      input: { expectedTurnId: worker.id, expectedGeneration: 1, instruction: '也查一下它的现金流和负债' },
+    })).toEqual({ status: 'pending_verification' })
+
+    const lease = beginRouterVerification(db, router, 400)!
+    // Forged excerpt is blocked; valid excerpt verifies as 'append'.
+    const forged = await verifyRouterIntent(lease.input!, new AbortController().signal,
+      () => ({ intent: 'append', targetTurnId: worker.id, instruction: 'not in message' }), microUsage)
+    expect(forged).toEqual({ outcome: 'blocked' })
+    const valid = await verifyRouterIntent(lease.input!, new AbortController().signal,
+      () => ({ intent: 'append', targetTurnId: worker.id, instruction: '也查一下它的现金流和负债' }), microUsage)
+    expect(valid).toMatchObject({ outcome: 'control', control: { intent: 'append', turnId: worker.id, generation: 1, instruction: '也查一下它的现金流和负债' } })
+
+    const done = finishRouterVerification(db, router, 410, { decision: valid, lease: lease.lease, fallback: false })
+    expect(done?.result?.settlement?.message?.text).toBe('已提交追加信息请求。')
+    expect(readRouterDecision(db, router.id)).toMatchObject({ phase: 'committed', committed_action: 'append_worker' })
+    expect(readRouterCheck(db, router)).toMatchObject({ state: 'done', verdict: 'append' })
+    expect(db.prepare('SELECT kind, instruction FROM steer_queue WHERE target_turn_id = ?').get(worker.id))
+      .toEqual({ kind: 'append', instruction: '也查一下它的现金流和负债' })
+    // append_worker must NOT apply 'corrected' penalty to model arm stats!
+    expect(modelArmStats(db, arm)).toEqual(beforeStats)
+    expect(db.prepare("SELECT count(*) AS n FROM model_arm_feedback WHERE turn_id = ? AND signal_kind = 'corrected'").get(worker.id)).toEqual({ n: 0 })
+
+    // Clean cancellation produces generation+1 successor on the same chain with preserved instruction.
+    const settled = settleCancellation(db, done!.cancellation!.task, 420, 'epoch', true)!
+    const successor = settled.successor!
+    expect(successor.generation).toBe(2)
+    expect(taskChainId(db, successor.id)).toBe(chainId)
+    expect(readTurnInput(db, successor.id).instruction).toBe(origInstruction)
+
+    const ctx = readTaskContext(db, successor)
+    expect(ctx.steer).toBeUndefined()
+    expect(ctx.append).toBe('也查一下它的现金流和负债')
+
+    // Warm delta injects only append segment (plus confirmed ops if any); cold prompt keeps origin + capsule + append.
+    const delta = await workerDelta(db, attachments, successor, ctx, readTurnInput(db, successor.id), dir, successor.id, successor.inputWatermarkSeq)
+    const deltaTexts = delta.filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+    expect(deltaTexts.some((b) => b._meta?.['hachimi/context'] === 'append' && b.text === '也查一下它的现金流和负债')).toBe(true)
+    expect(deltaTexts.some((b) => b._meta?.['hachimi/context'] === 'origin')).toBe(false)
+
+    const cold = await workerPrompt(db, dir, attachments, successor, readTurnInput(db, successor.id), successor.id, false, false, false, undefined, ctx, undefined, undefined, '{"turnId":"prev"}')
+    const coldTexts = cold.filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+    expect(coldTexts.some((b) => b._meta?.['hachimi/context'] === 'worker-handoff')).toBe(true)
+    expect(coldTexts.some((b) => b._meta?.['hachimi/context'] === 'origin' && b.text.includes('Research company X financials'))).toBe(true)
+    expect(coldTexts.some((b) => b._meta?.['hachimi/context'] === 'append' && b.text.includes('也查一下它的现金流和负债'))).toBe(true)
+
+    // primary-worker selectionMessage concatenates original + append.
+    const controller = new AbortController()
+    const events = createGatewayEvents()
+    const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), controller.signal, 60_000, () => {})
+    const keysPath = join(dir, 'vault.keys.json')
+    writeFileSync(keysPath, JSON.stringify({ currentKeyId: 'k1', keys: { k1: randomBytes(32).toString('base64') } }), { mode: 0o600 })
+    const broker = await createMcpBroker({ db, runEpoch: 'epoch', events, permissions, vault: createVaultStore(dir, keysPath) })
+    try {
+      broker.connectAccount({ id: 'acc-1', connectionId: 'conn-1', label: 'A', endpoint: 'https://example.test/mcp' }, [
+        { name: 'read_a', description: 'Read A', action: 'Read A', access: 'read', inputSchema: { type: 'object' } },
+      ], Buffer.from('tok'))
+      const pickSpy = vi.spyOn(broker, 'pickTools')
+      const primaryWorker = createPrimaryWorker({
+        db, workspace: dir, attachments, events, permissions,
+        executor: { execute: async () => 'completed', async close() {} },
+        desktopAutomationEnabled: false, fake: false, broker,
+        modelRouter: new AdaptiveModelRouter(db, () => 0.5),
+        workerBrokerAccess: () => [{ accountId: 'acc-1', grantedTools: ['read_a'] }],
+      })
+      const running = claimTask(db, h.sessionId, 'worker', 'epoch', 430)!
+      await primaryWorker.execute(running, controller.signal, { drained: true })
+      completeTask(db, running, 'completed', 440, null, { text: 'gen 2 done', attachments: [] })
+      expect(pickSpy).toHaveBeenCalledTimes(1)
+      expect(pickSpy.mock.calls[0]?.[2]).toContain('Research company X financials')
+      expect(pickSpy.mock.calls[0]?.[2]).toContain('也查一下它的现金流和负债')
+    } finally {
+      controller.abort()
+      permissions.close()
+      await broker.close()
+    }
+
+    // Unknown external write on an append-pending worker holds steer_queue as needs_review and creates no successor.
+    h.admit('Write something external', { deterministic: true })
+    const third = h.claim('worker')
+    db.prepare("UPDATE turns SET execution_status = 'running' WHERE id = ?").run(third.id)
+    recordOperation(db, third, 'op-unknown', 'POST /items', 'dispatched_unknown', 500)
+    const cancelled = beginCancellation(db, h.sessionId, third.id, 1, 510, '顺便更新备注', undefined, )!
+    // Mark as append in steer_queue to test append held path cleanly.
+    db.prepare("UPDATE steer_queue SET kind = 'append' WHERE target_turn_id = ? AND status = 'pending'").run(third.id)
+    const held = settleCancellation(db, cancelled.task, 520, 'epoch', true)!
+    expect(held.successor).toBeUndefined()
+    expect(held.heldSteerInstruction).toBe('顺便更新备注')
+    expect(db.prepare('SELECT status, kind FROM steer_queue WHERE target_turn_id = ?').get(third.id)).toEqual({ status: 'needs_review', kind: 'append' })
+    expect(listMessagesV2(db, h.sessionId, { limit: 50 }).find((m) => m.id === held.message?.id)?.text).toContain('追加信息指令')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

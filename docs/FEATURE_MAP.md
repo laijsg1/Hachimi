@@ -194,6 +194,13 @@ VPS 的 Gateway 和 ACP 执行器使用同一组宿主路径。自定义根同�
 
 Router 会话默认在最近可确认模型调用后的 60 分钟内续接，并在发送前检查预计上下文是否超过 100,000 token。通过 `HACHIMI_ROUTER_CACHE_IDLE_MS` 和 `HACHIMI_ROUTER_CACHE_CONTEXT_TOKENS` 可调整上限。空闲轮换只更新本地状态，模型调用仍由下一条请求触发。每个驻留 Router 进程预留 256 MiB。进程策略的 32 次上限只计新建会话，空闲驱逐保留合格库存。
 
+## Session-cache Slice 7A · 主线追问续链与追加信息（数据库 v21）
+
+| 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
+| --- | --- | --- | --- |
+| 主线追问续接原任务链（A4c） | 主线 Worker 结案后在主对话发送追问，或引用其回复追问 | 经 Router 统一决策（不跳过 Router）；`routerHandoffs` 与引用上下文附带 `chainId` 与 `settledWorker`。`dispatch_worker` 校验归属、非子线程、无在途回合/锁态/steer 且未被当前请求以 `wrong_chain` 退回后入同一 `task_chains`。60 分钟/200K 内走 `session/resume` + 新 `reportScope` 且零新增 `session/new`；超时退回冷启动与交接胶囊 | [A4c 与 E 单测](../apps/server/tests/a4c-append.test.ts)、[v21 迁移与链校验](../apps/server/tests/session-cache-db.test.ts)、[隔离场景](../tools/hachimi-ctl/tests/a4c-append-worker.test.ts) |
+| 运行中 Worker 追加信息（E） | Worker 运行中通过自然语言追加补充条件或新要求 | Router 提议 `append_worker` 后经独立 Hydrogen 核验原文摘录（`/stop`、`/steer` 精确命令入口不变）。提交固定回执「已提交追加信息请求。」，排空后同链 `generation + 1` 续接并保留原目标（`workerDelta` 仅注追加段，冷退路保留原目标+胶囊+追加段，不计 `corrected` 纠错惩罚），旧代 Bearer 立即 401；未知外写转 `needs_review` 并提示暂缓 | [A4c 与 E 单测](../apps/server/tests/a4c-append.test.ts)、[Router 策略与门禁](../apps/server/tests/native-tool-gates.test.ts)、[隔离场景](../tools/hachimi-ctl/tests/a4c-append-worker.test.ts) |
+
 ## Slice 6 数据源感知与关注雷达（数据库 v15）
 
 | 用户入口 | 驱动步骤 | 验收结果 |

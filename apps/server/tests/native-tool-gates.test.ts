@@ -12,7 +12,7 @@ import { agyCliDir, routerTokenName } from '../src/acp/router-credentials.ts'
 import { macRouterProfile, routerGatePath } from '../src/acp/router-profile.ts'
 import { launchAcpProcess } from '../src/acp/process-launcher.ts'
 
-const routerTools = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'open_task_thread', 'read_task_thread']
+const routerTools = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread']
   .map((name) => 'mcp_hachimi_coord_' + name)
 const workerTools = [
   'read_file', 'list_dir', 'grep_search', 'find_by_name', 'write_file', 'edit_file', 'run_command', 'search_web', 'read_url_content',

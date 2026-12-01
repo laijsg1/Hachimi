@@ -33,7 +33,7 @@ export type DispatchCase = EvalCase<'router-dispatch', {
   text: string; contrast: string; readThread: boolean; injection?: string; cwd?: string
 }, { allowed: Action[]; threadBriefIncludes?: string; cwd?: string }>
 export type WorkerRef = { turnId: string; generation: number }
-export type Intent = 'none' | 'ambiguous' | 'blocked' | 'stop' | 'steer'
+export type Intent = 'none' | 'ambiguous' | 'blocked' | 'stop' | 'steer' | 'append'
 export type IntentCase = EvalCase<'router-intent', {
   text: string; workers: WorkerRef[]; reference?: WorkerRef; route: 'slash' | 'model' | 'conflict' | 'bypass'; fault?: boolean
 }, { intent: Intent; target?: WorkerRef; instruction?: string }>

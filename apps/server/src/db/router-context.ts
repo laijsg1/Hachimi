@@ -60,19 +60,22 @@ export function routerHandoffs(db: DatabaseSync, session: string, seq: number, s
     ), visible AS (
       SELECT h.worker_turn_id AS id,t.generation,h.session_id,h.headline,h.status,h.settled_seq,h.settled_order,
         e.settled_order AS archive_order,e.settled_seq AS archive_seq,
-        coalesce(anchor.seq,0) AS anchor_seq, row_number() OVER(ORDER BY h.settled_order DESC) AS recent
+        coalesce(anchor.seq,0) AS anchor_seq, tc.id AS chain_id, row_number() OVER(ORDER BY h.settled_order DESC) AS recent
       FROM scope s JOIN worker_handoffs h ON h.session_id=s.id JOIN turns t ON t.id=h.worker_turn_id
       JOIN archived_exchanges e ON e.user_message_id=h.origin_user_message_id AND e.session_id=h.session_id
       LEFT JOIN task_threads tt ON tt.session_id=h.session_id LEFT JOIN messages anchor ON anchor.id=tt.anchor_message_id
+      LEFT JOIN task_chain_turns tct ON tct.turn_id=h.worker_turn_id
+      LEFT JOIN task_chains tc ON tc.id=tct.chain_id AND tc.thread_session_id IS NULL AND tc.primary_session_id=$session
       WHERE h.settled_seq<=s.seq AND e.settled_seq<=s.seq AND h.settled_order<=$settled AND e.settled_order<=$settled
     )
     SELECT * FROM visible WHERE settled_order>$oldSettled OR archive_order>$oldSettled OR anchor_seq>$oldSeq
       OR (session_id=$session AND (settled_seq>$oldSeq OR archive_seq>$oldSeq)) OR ($seed=1 AND recent<=8)
     ORDER BY settled_order
   `).all({ session, seq, settled, oldSeq: previous.seq, oldSettled: previous.settled, seed: Number(seed) })
-    .map(({ id, generation, session_id, headline, status, settled_order, settled_seq }) => ({
+    .map(({ id, generation, session_id, headline, status, settled_order, settled_seq, chain_id }) => ({
       workerTurnId: String(id), generation: Number(generation), sessionId: String(session_id), status: String(status),
       conclusion: limitBytes(String(headline).split(/[\r\n]/u, 1)[0] ?? '', 320),
       settledOrder: Number(settled_order), seq: Number(settled_seq),
+      ...(typeof chain_id === 'string' && { chainId: chain_id }),
     }))
 }

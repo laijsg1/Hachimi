@@ -31,7 +31,7 @@ it('skips acknowledgments with Hydrogen, then applies durable facts, contradicti
     ...forget(removal, 'current-tea'),
   ] })
   using db = openDatabase(fixture.isolation.database)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 20 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 21 })
 
   async function sendMemoryText(id: string, text: string) {
     const request = await fixture.send(id, text)

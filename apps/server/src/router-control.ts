@@ -3,7 +3,19 @@ import { intentSources } from './db/router-intent-input.ts'
 import type { RouterIntentInput, RouterIntentSource } from './db/router-intent-input.ts'
 
 type WorkerIdentity = NonNullable<RouterIntentSource['referencedWorker']>
-export type RouterControl = WorkerIdentity & { intent: 'stop' | 'steer'; instruction?: string; sourceMessageId?: string }
+export type RouterControlAction = 'stop_worker' | 'steer_worker' | 'append_worker'
+export type RouterControl = WorkerIdentity & { intent: 'stop' | 'steer' | 'append'; instruction?: string; sourceMessageId?: string }
+
+const intentToAction = { stop: 'stop_worker', steer: 'steer_worker', append: 'append_worker' } as const
+const actionToIntent = { stop_worker: 'stop', steer_worker: 'steer', append_worker: 'append' } as const
+
+export function actionForIntent(intent: RouterControl['intent']): RouterControlAction {
+  return intentToAction[intent]
+}
+
+export function intentForAction(action: RouterControlAction): RouterControl['intent'] {
+  return actionToIntent[action]
+}
 
 function bound(intent: RouterControl['intent'], target: WorkerIdentity, instruction?: string): RouterControl {
   return { intent, ...target, instruction }
@@ -52,7 +64,7 @@ export function validateTarget(input: RouterIntentInput, control: RouterControl)
   const sources = eligibleControlSources(input, control)
   const selected = input.version === 2 ? sources.find(({ sourceMessageId }) => sourceMessageId === control.sourceMessageId) : sources[0]
   if (!selected) return 'blocked' as const
-  if (control.intent === 'steer' && input.version === 2) {
+  if ((control.intent === 'steer' || control.intent === 'append') && input.version === 2) {
     const { instruction } = control
     if (!instruction || !selected.originUserText.includes(instruction)
       || sources.some((source) => source !== selected && source.originUserText.includes(instruction))) return 'blocked' as const

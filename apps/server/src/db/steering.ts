@@ -8,7 +8,7 @@ import { cancelTaskInTransaction } from './task-cancellation.ts'
 import { reconcileModelFeedback } from './model-arm-stats.ts'
 import { freezeModelRouting } from './model-routing-input.ts'
 import { findTask, insertTask, readTurnInput, storeTurnInput, terminalTask } from './primary-tasks.ts'
-import { cancelRouterDecision, finishCommittedRouter, finishInterruptedRouterCheckInTransaction, recoverRouterDecision } from './router-decisions.ts'
+import { cancelRouterDecision, finishCommittedRouter, finishInterruptedRouterCheckInTransaction, recoverRouterDecision } from './router-verification-commit.ts'
 import { routerCheckWatchdogGraceMs } from './router-checks.ts'
 import { continueRoutineRun } from './routines.ts'
 import { operationReceiptFrom, turnV2From } from './rows.ts'
@@ -55,7 +55,7 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
     source: task.source, title: task.title, inputWatermarkSeq: task.inputWatermarkSeq,
     memoryRevision: task.memoryRevision, runEpoch: epoch, now,
   })
-  storeTurnInput(db, successor, { ...input, routing: freezeModelRouting(db), instruction: row.instruction })
+  storeTurnInput(db, successor, { ...input, routing: freezeModelRouting(db), instruction: row.kind === 'append' ? input.instruction : row.instruction })
   db.prepare("UPDATE steer_queue SET status = 'consumed', successor_turn_id = ?, updated_at_ms = ? WHERE id = ?")
     .run(successor.id, now, row.id ?? null)
   ensureTaskChain(db, successor, task.id)
@@ -65,20 +65,22 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
 
 const uncertainReason = '执行已隔离，外部结果需要人工核对'
 
-function heldSteerNotice(instruction: string) {
+function heldSteerNotice(instruction: string, kind: 'steer' | 'append') {
   const clean = instruction.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim()
   const excerpt = clean.length > 200 ? clean.slice(0, 200) + '…' : clean
-  return `由于上一轮存在结果待核对的外部操作，你的改向指令「${excerpt}」已暂缓自动执行；核对后若仍需继续，可直接重发或确认。`
+  const label = kind === 'append' ? '追加信息指令' : '改向指令'
+  return `由于上一轮存在结果待核对的外部操作，你的${label}「${excerpt}」已暂缓自动执行；核对后若仍需继续，可直接重发或确认。`
 }
 
 function holdPendingSteers(db: DatabaseSync, task: TurnV2, now: number, message?: { id: string; text: string }) {
   const rows = db.prepare(`
     UPDATE steer_queue SET status = 'needs_review', updated_at_ms = ?
-    WHERE target_turn_id = ? AND status = 'pending' RETURNING instruction
+    WHERE target_turn_id = ? AND status = 'pending' RETURNING instruction, kind
   `).all(now, task.id)
-  const held = rows.map((row) => typeof row.instruction === 'string' ? row.instruction.trim() : '').filter(Boolean).at(-1)
+  const last = rows.filter((row) => typeof row.instruction === 'string' && row.instruction.trim()).at(-1)
+  const held = typeof last?.instruction === 'string' ? last.instruction.trim() : undefined
   if (!held) return
-  const notice = heldSteerNotice(held)
+  const notice = heldSteerNotice(held, last?.kind === 'append' ? 'append' : 'steer')
   if (message) {
     const combined = `${message.text}\n${notice}`
     db.prepare('UPDATE messages SET text = ? WHERE id = ?').run(combined, message.id)

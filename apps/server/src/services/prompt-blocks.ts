@@ -23,6 +23,7 @@ export function referenceBlock(replyTo: TaskContext['replyTo'], envelope: Envelo
   const reply = [
     replyTo.role + ' ' + replyTo.id, replyTo.text || replyTo.previewText, replyTo.detail,
     replyTo.activeWorker && '在途 Worker：' + replyTo.activeWorker.id + ' / ' + replyTo.activeWorker.generation,
+    replyTo.settledWorker && '已结案 Worker：' + replyTo.settledWorker.turnId + ' / chainId=' + replyTo.settledWorker.chainId + ' / ' + replyTo.settledWorker.status,
   ].filter(Boolean).join('\n')
   return [section(envelope(reply, 5 * 1024, textWireBytes), 'reply')]
 }

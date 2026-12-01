@@ -52,8 +52,8 @@ export async function workbenchFixture(apnsUrl = 'http://127.0.0.1:9') {
       const response = await api('primary/bootstrap' + query)
       return primaryBootstrapSchema.parse(await response.json())
     },
-    async send(localId: string, text?: string, attachmentIds?: string[]) {
-      const response = await api('primary/messages', 'POST', { localId, text, attachmentIds })
+    async send(localId: string, text?: string, attachmentIds?: string[], replyToMessageId?: string) {
+      const response = await api('primary/messages', 'POST', { localId, text, attachmentIds, replyToMessageId })
       expect(response.status).toBe(200)
       const parsed = primaryMessageResponseSchema.parse(await response.json())
       if (!parsed.turn) throw new Error('router turn missing')

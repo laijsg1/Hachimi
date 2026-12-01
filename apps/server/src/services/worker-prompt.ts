@@ -76,6 +76,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
     if (context.threadBrief) blocks.push(section(envelope(context.threadBrief, 8 * 1024, textWireBytes), 'thread-brief'))
     blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
     if (context.steer) blocks.push(section(context.steer, 'steer'))
+    if (context.append) blocks.push(section(context.append, 'append'))
     return checked(blocks)
   }
   blocks.push(...await attachmentBlocks(attachments, input.attachmentIds, replyImages, envelope))
@@ -92,6 +93,10 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
   const finalText = steer ?? (task.source === 'worker' && context.originText ? authenticated : original)
   blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
   blocks.push(section(finalText, context.steer ? 'steer' : 'origin'))
+  if (context.append) {
+    const appendText = [...confirmed.map((id) => '已确认成功的操作：' + id), context.append].join('\n\n')
+    blocks.push(section(appendText, 'append'))
+  }
   return checked(blocks)
 }
 
@@ -102,16 +107,25 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
     section('独立报告目录：' + workspace + '/reports/' + reportScope + '\n报告链接格式：[报告](reports/' + reportScope + '/文件名.md)', 'report-path'),
     section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'),
   ]
-  if (context.steer) {
+  if (context.steer || context.append) {
     if (context.confirmedOperations.length) blocks.push(section(envelope(context.confirmedOperations
       .map(({ id, target }) => '已确认成功的操作：' + String(target ?? id)).join('\n'), 4096), 'confirmed-operations'))
-    blocks.push(section(context.steer, 'steer'))
+    blocks.push(section((context.steer ?? context.append)!, context.steer ? 'steer' : 'append'))
   } else {
-    blocks.push(section('认证用户消息 messageId=' + task.userMessageId + ' seq=' + messageSeq, 'origin-identity'))
-    blocks.push(...referenceBlock(context.replyTo, envelope))
-    const wanted = context.replyTo ? attachmentIdsForMessage(db, context.replyTo.id) : []
-    blocks.push(...await attachmentBlocks(attachments, input.attachmentIds, context.replyTo?.imageIds.filter((id) => wanted.includes(id)) ?? [], envelope))
-    blocks.push(section(context.originText || emptyWithAttachments, 'origin'))
+    if (context.originText && input.instruction !== context.originText) {
+      blocks.push(section('<router_subtask_brief advisory="true">\n' + envelope(input.instruction, 8 * 1024)
+        + '\n</router_subtask_brief>', 'dispatch'))
+    }
+    if (context.batchSources.length) {
+      blocks.push(section('以下按序带 messageId 和 seq 的 origin 块是认证用户原文。每条引用和附件仅属于紧邻的原文。', 'origin-instructions'))
+      blocks.push(...await batchOriginBlocks(context.batchSources, attachments, envelope))
+    } else {
+      blocks.push(section('认证用户消息 messageId=' + task.userMessageId + ' seq=' + messageSeq, 'origin-identity'))
+      blocks.push(...referenceBlock(context.replyTo, envelope))
+      const wanted = context.replyTo ? attachmentIdsForMessage(db, context.replyTo.id) : []
+      blocks.push(...await attachmentBlocks(attachments, input.attachmentIds, context.replyTo?.imageIds.filter((id) => wanted.includes(id)) ?? [], envelope))
+      blocks.push(section(context.originText || emptyWithAttachments, 'origin'))
+    }
   }
   return checked(blocks)
 }

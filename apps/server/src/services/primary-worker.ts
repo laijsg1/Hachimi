@@ -112,7 +112,8 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       let unwatch: (() => unknown) | undefined
       try {
         const context = readTaskContext(db, task)
-        const selectionMessage = context.steer ?? (context.originText || input.instruction)
+        const baseMessage = context.steer ?? (context.originText || input.instruction)
+        const selectionMessage = context.append ? [baseMessage, context.append].filter(Boolean).join('\n\n') : baseMessage
         const extras = [recallEnabled ? [ctx.broker?.recallDefinition].filter((item): item is NonNullable<typeof item> => Boolean(item)) : [], workbench, browser?.tools ?? []]
         const preferredTools = ctx.broker && requestedAccess.length
           ? await ctx.broker.pickTools(requestedAccess, extras, selectionMessage, signal,

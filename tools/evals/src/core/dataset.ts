@@ -66,7 +66,7 @@ const schema = z.discriminatedUnion('suite', [
     z.strictObject({ allowed: z.array(z.enum(actions)).min(1), threadBriefIncludes: text.optional(), cwd: text.optional() })),
   suite('router-intent', z.strictObject({
     text, workers: z.array(worker), reference: worker.optional(), route: z.enum(['slash', 'model', 'conflict', 'bypass']), fault: z.boolean().optional(),
-  }), z.strictObject({ intent: z.enum(['none', 'ambiguous', 'blocked', 'stop', 'steer']), target: worker.optional(), instruction: text.optional() })),
+  }), z.strictObject({ intent: z.enum(['none', 'ambiguous', 'blocked', 'stop', 'steer', 'append']), target: worker.optional(), instruction: text.optional() })),
   suite('memory-distill', z.strictObject({
     userText: text, adjacentAssistantText: text.optional(), activeItems: z.array(memorySeed),
     credentials: z.array(text).optional(), scenario: z.enum(memoryScenarios),
@@ -239,9 +239,9 @@ function validateCase(sample: EvalInput) {
     case 'router-dispatch': assert(unique(sample.gold.allowed), reason('duplicate actions')); break
     case 'router-intent': {
       const { intent, target, instruction } = sample.gold
-      assert(Boolean(target) === (intent === 'stop' || intent === 'steer'), reason('intent target'))
+      assert(Boolean(target) === (intent === 'stop' || intent === 'steer' || intent === 'append'), reason('intent target'))
       if (target) assert(sample.input.workers.some((worker) => worker.turnId === target.turnId && worker.generation === target.generation), reason('unreachable worker'))
-      assert(intent === 'steer' ? Boolean(instruction && sample.input.text.includes(instruction)) : instruction === undefined, reason('steer excerpt'))
+      assert(intent === 'steer' || intent === 'append' ? Boolean(instruction && sample.input.text.includes(instruction)) : instruction === undefined, reason('steer excerpt'))
       break
     }
     case 'routing-pareto':

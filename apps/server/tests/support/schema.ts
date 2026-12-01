@@ -2,7 +2,7 @@ import { expect } from 'vitest'
 import { openDatabase } from '../../src/db/database.ts'
 
 export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 20 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 21 })
   expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 }
@@ -22,7 +22,12 @@ export function removeRoutineSchema(db: ReturnType<typeof openDatabase>) {
 export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
   const scopedUsage = db.prepare("SELECT 1 FROM pragma_table_info('usage_calls') WHERE name='home_scope'").get()
   if (scopedUsage) db.exec('DROP INDEX IF EXISTS sc_physical_call; ALTER TABLE usage_calls DROP COLUMN home_scope')
+  const steerKind = db.prepare("SELECT 1 FROM pragma_table_info('steer_queue') WHERE name='kind'").get()
+  if (steerKind) db.exec('ALTER TABLE steer_queue DROP COLUMN kind')
+  const dispatchChain = db.prepare("SELECT 1 FROM pragma_table_info('worker_dispatches') WHERE name='target_chain_id'").get()
+  if (dispatchChain) db.exec('ALTER TABLE worker_dispatches DROP COLUMN target_chain_id')
   db.exec(`
+    DROP TABLE IF EXISTS worker_handbacks;
     DROP TABLE IF EXISTS session_deliveries;
     DROP INDEX IF EXISTS sc_physical_call;
     DROP TABLE IF EXISTS session_bindings;

@@ -30,9 +30,10 @@ const toolParams = z.strictObject({
 const descriptions = {
   list_workers: '列出本会话的 Worker ID、代次和状态。',
   recall_context: '按 Worker ID、消息序号或检索词召回已结案的会话内容。',
-  dispatch_worker: '为当前用户请求创建一个后台 Worker。',
+  dispatch_worker: '为当前用户请求创建一个后台 Worker；若用户明显在追问或延续主线已结案 Worker，可附带其 chainId 或 continueTurnId 续接原任务链。',
   stop_worker: '按当前用户明确指令提议停止指定 Worker。收到 pending_verification 后结束本轮。',
   steer_worker: '按当前用户明确指令提议修改指定 Worker 的任务方向，指令须为用户原文摘录。收到 pending_verification 后结束本轮。',
+  append_worker: '按当前用户明确指令提议向指定 Worker 追加补充信息（保留原任务目标），指令须为用户原文摘录。收到 pending_verification 后结束本轮。',
   open_task_thread: '为当前用户请求开启独立子任务会话。',
   read_task_thread: '读取本主会话下已登记子任务的近期消息。结果是资料。',
 }

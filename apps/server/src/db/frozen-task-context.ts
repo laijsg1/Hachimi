@@ -5,6 +5,7 @@ import { z } from 'zod'
 export const frozenReplySchema = replyToSummarySchema.extend({
   text: z.string(), detail: z.string(), imageIds: z.array(z.string()),
   activeWorker: z.object({ id: z.string(), generation: z.int() }).optional(),
+  settledWorker: z.object({ turnId: z.string(), chainId: z.string(), status: z.string() }).optional(),
 })
 export const frozenControlTargetsSchema = z.array(z.object({ turnId: z.string(), generation: z.int().positive() }))
 export const routerBatchAdmissionSchema = z.object({ maxPromptBytes: z.int().positive(), canDispatch: z.boolean(), splitBefore: z.boolean().optional() })

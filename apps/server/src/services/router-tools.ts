@@ -23,6 +23,8 @@ const dispatchInput = z.strictObject({
   dispatchKey: z.string().min(1).max(160), title: z.string().min(1).max(160).refine((value) => Boolean(value.trim())),
   instruction: z.string().min(1).max(32768).refine((value) => Boolean(value.trim())),
   attachmentIds: attachmentIdsSchema.optional(), desktop: z.boolean().optional(),
+  chainId: z.uuid().optional(),
+  continueTurnId: idSchema.optional(),
   complexityScore: z.number().min(0).max(1).describe([
     '内部复杂度，仅供工具调用。按推理、调研、编码、核验的深度及相互依赖的步骤和工具操作量评分，字数不参与判断。',
     '极简单的单文件小脚本、机械整理取 0.10–0.30；方法明确、步骤有限的例行对照取 0.40–0.55。',
@@ -44,10 +46,11 @@ export const routerToolSchemas = {
   dispatch_worker: dispatchInput,
   stop_worker: cancelTurnRequestSchema,
   steer_worker: steerInput,
+  append_worker: steerInput,
   open_task_thread: openThreadInput,
   read_task_thread: readThreadInput,
 }
-export const routerToolNames = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'open_task_thread', 'read_task_thread'] as const
+export const routerToolNames = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread'] as const
 const callSchema = z.strictObject({
   name: z.enum(routerToolNames), callId: z.string().min(1).max(160), input: z.unknown(),
 })
@@ -106,7 +109,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
     if (++calls > 32) return { error: '已达到本轮工具调用上限' }
     const parsed = callSchema.safeParse(call)
     if (!parsed.success) {
-      if (call && typeof call === 'object' && 'name' in call && (call.name === 'stop_worker' || call.name === 'steer_worker')) {
+      if (call && typeof call === 'object' && 'name' in call && (call.name === 'stop_worker' || call.name === 'steer_worker' || call.name === 'append_worker')) {
         return { error: clarification }
       }
       return { error: '工具调用无效' }
@@ -137,7 +140,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
       if (!dispatch.success) return { error: '派发参数无效' }
       const result = commitRouterMutation(db, task, { action: name, callId, input: dispatch.data, opening: options.opening() },
         Date.now(), undefined, live)
-      if (!result) return { error: '派发未获授权、参数冲突或附件不属于本次请求' }
+      if (!result) return { error: '派发未获授权、目标任务链不可续接、参数冲突或附件不属于本次请求' }
       if (result.worker) options.onMutation(result)
       return result.result
     }
