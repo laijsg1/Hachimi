@@ -183,7 +183,6 @@ describe('ACP v1 over isolated stdio', () => {
 
     expect(await acp.initialize()).toMatchObject({ protocolVersion: 1, agentInfo: { name: 'fake-agy' } })
     const { sessionId } = await acp.newSession(isolation.workspace)
-    expect(sessionId).toBe('fake-session-1')
     const promptText = '整理网页资料 super-secret'
     const pending = acp.prompt(sessionId, [{ type: 'text', text: promptText }])
     void pending.catch(() => undefined)
@@ -216,11 +215,11 @@ describe('ACP v1 over isolated stdio', () => {
     ])
     expect(dumped.promptSummary).toEqual({ textBlocks: 1, textCharacters: promptText.length })
   })
-
   it('allows another session to progress while one session consumes its updates serially', async () => {
     const { promise, resolve } = Promise.withResolvers<void>()
     const blocked = Promise.withResolvers<void>()
     const updates = new Map<string, string[]>()
+    let firstId: string
     const { acp } = start(await writeScenario(['first', 'second'].map((text) => ({
       type: 'update',
       update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
@@ -228,7 +227,7 @@ describe('ACP v1 over isolated stdio', () => {
       ...noopHandlers,
       async onUpdate(update) {
         if (update.type !== 'agent_message_chunk') throw new Error('意外的通知类型')
-        if (update.sessionId === 'fake-session-1' && update.text === 'first') {
+        if (update.sessionId === firstId && update.text === 'first') {
           blocked.resolve()
           await promise
         }
@@ -237,6 +236,7 @@ describe('ACP v1 over isolated stdio', () => {
     })
     await acp.initialize()
     const first = await acp.newSession(isolation.workspace)
+    firstId = first.sessionId
     const second = await acp.newSession(isolation.workspace)
     const pending = acp.prompt(first.sessionId, input)
     void pending.catch(() => undefined)
@@ -255,13 +255,14 @@ describe('ACP v1 over isolated stdio', () => {
   it('drains pending ACP updates on an error reply while a sibling receives its own reply', async () => {
     const observed = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
+    let firstId: string
     const { acp } = start(await writeScenario([
       { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'before error' } } },
       { type: 'fault', mode: 'rate_limit' },
     ]), {
       ...noopHandlers,
       async onUpdate(update) {
-        if (update.sessionId === 'fake-session-1') {
+        if (update.sessionId === firstId) {
           observed.resolve()
           await release.promise
         }
@@ -269,6 +270,7 @@ describe('ACP v1 over isolated stdio', () => {
     })
     await acp.initialize()
     const first = await acp.newSession(isolation.workspace)
+    firstId = first.sessionId
     const sibling = await acp.newSession(isolation.workspace)
     let settled = false
     const pending = acp.prompt(first.sessionId, input).catch((error: unknown) => error).finally(() => { settled = true })
@@ -294,7 +296,9 @@ describe('ACP v1 over isolated stdio', () => {
     await writeFile(join(isolation.gateDir, 'hanging.release'), '')
     await acp.cancel(sessionId)
     expect(await prompt).toEqual({ stopReason: 'cancelled' })
-    expect(await acp.newSession(isolation.workspace)).toMatchObject({ sessionId: 'fake-session-2', modeId: 'accept-edits' })
+    const next = await acp.newSession(isolation.workspace)
+    expect(next.modeId).toBe('accept-edits')
+    expect(next.sessionId).not.toBe(sessionId)
   })
 
   it('preserves a rate-limit error and reports premature process exit', async () => {
@@ -330,19 +334,20 @@ describe('ACP v1 over isolated stdio', () => {
       request(1, 'initialize', { protocolVersion: 1 })
       expect(JSON.parse(await nextLine())).toMatchObject({ id: 1, result: { protocolVersion: 1 } })
       request(2, 'session/new', { cwd: isolation.workspace, mcpServers: [] })
-      for (const sessionUpdate of ['config_option_update', 'available_commands_update', 'session_info_update']) {
-        expect(JSON.parse(await nextLine())).toMatchObject({ method: 'session/update',
-          params: { sessionId: 'fake-session-1', update: { sessionUpdate } } })
-      }
-      expect(JSON.parse(await nextLine())).toMatchObject({
+      const updates = await Promise.all(Array.from({ length: 3 }, () => nextLine().then((line) => JSON.parse(line))))
+      const opened = JSON.parse(await nextLine())
+      const { sessionId } = opened.result as { sessionId: string }
+      expect(updates).toEqual(['config_option_update', 'available_commands_update', 'session_info_update'].map((sessionUpdate) =>
+        expect.objectContaining({ method: 'session/update', params: expect.objectContaining({ sessionId, update: expect.objectContaining({ sessionUpdate }) }) })))
+      expect(opened).toMatchObject({
         id: 2, result: {
-          sessionId: 'fake-session-1',
+          sessionId,
           modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'accept-edits' }, { id: 'plan' }] },
         },
       })
-      request(3, 'session/set_mode', { sessionId: 'fake-session-1', modeId: 'auto' })
+      request(3, 'session/set_mode', { sessionId, modeId: 'auto' })
       expect(JSON.parse(await nextLine())).toMatchObject({ id: 3, error: { code: -32602 } })
-      request(4, 'session/prompt', { sessionId: 'fake-session-1', prompt: input })
+      request(4, 'session/prompt', { sessionId, prompt: input })
       expect(await nextLine()).toBe('fake-invalid-json')
       expect(JSON.parse(await nextLine())).toEqual({
         jsonrpc: '2.0', id: 4, result: { stopReason: 'end_turn' },

@@ -1,25 +1,20 @@
 #!/usr/bin/env node
-import { writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename } from 'node:path'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
-import { dumpPrompt, parsePrompt, readScenario, recordEffect } from './scenario.ts'
-import { waitAtGate, waitForCancellation } from './gate.ts'
-import { incoming, resultStderr, send, sendError } from './wire.ts'
-import { mcpCall, mountMcp, promptMcp } from './mcp.ts'
+import { readScenario } from './scenario.ts'
+import { waitAtGate } from './gate.ts'
+import { incoming, send, sendError } from './wire.ts'
 import { authSimulation, fakeAuthenticate, fakeAuthMethods, isSignedIn, runFakeLogin, setAuthState } from './auth.ts'
-import { fakeTier, runFakeUsage } from './usage.ts'
-import { preToolUse, requireProfile } from './profile.ts'
-import { coordCall, intentReply, readIntentPrompt } from './router-scenario.ts'
-import { exerciseAdjacentWorktree, exerciseProject, exerciseThreadRead } from './thread-scenario.ts'
-import { ambientReply, readAmbientPrompt } from './ambient-scenario.ts'
-import { memoryReply, readMemoryPrompt } from './memory-scenario.ts'
-import { configOptions, modeIds, modeParams, modelParams, notifyConfig } from './acp-config.ts'
-import type { Session } from './acp-config.ts'
+import { runFakeUsage } from './usage.ts'
+import { requireProfile } from './profile.ts'
+import { configOptions, modeParams, modelParams, notifyConfig } from './acp-config.ts'
+import { createSessionStore } from './session-store.ts'
+import type { Session } from './session-store.ts'
+import { executePrompt } from './execute-prompt.ts'
 import type { RpcId } from './wire.ts'
 
 const initializeParams = z.object({ protocolVersion: z.literal(1) })
-const newSessionParams = z.object({ cwd: z.string().min(1), mcpServers: z.array(z.unknown()) })
 const sessionParams = z.object({ sessionId: z.string() })
 const promptParams = sessionParams.extend({ prompt: z.array(z.unknown()) })
 const outcomeSchema = z.object({
@@ -61,7 +56,7 @@ if (login) {
 }
 
 const scenario = await readScenario(process.env.FAKE_AGY_SCENARIO, process.env.FAKE_AGY_SCENARIO_JSON)
-const sessions = new Map<string, Session>()
+const sessions = createSessionStore(scenario, routerAgent)
 const active = new Map<string, { controller: AbortController; stuckCancel: boolean }>()
 const pending = new Map<RpcId, (result: unknown) => void>()
 let initialized = false
@@ -85,168 +80,6 @@ function requestPermission(params: unknown, signal: AbortSignal) {
     signal.addEventListener('abort', onAbort, { once: true })
     send({ method: 'session/request_permission', id, params })
   })
-}
-
-const fenced = (value: object) => '```json\n' + JSON.stringify(value) + '\n```'
-
-function untrustedAttachment(text: string) {
-  return /^<untrusted_data_([a-f0-9]{16}) data_only="true">([\s\S]*)<\/untrusted_data_\1>$/u.exec(text)?.[2]
-}
-async function prompt(id: RpcId, sessionId: string, content: unknown[], session: Session) {
-  if (active.has(sessionId)) {
-    sendError(id, -32000, 'Session already processing a prompt')
-    return
-  }
-
-  const controller = new AbortController()
-  const { signal } = controller
-  const update = (value: object) => send({ method: 'session/update', params: { sessionId, update: value } })
-  let phase: string = 'dump'
-  let toolCount = 0
-  try {
-    const { blocks, text: rawText, channel: role } = parsePrompt(content)
-    const intent = session.zeroTool ? readIntentPrompt(rawText) : undefined
-    const memory = session.zeroTool ? readMemoryPrompt(rawText) : undefined
-    const ambient = session.zeroTool ? readAmbientPrompt(rawText) : undefined
-    const channel = ambient?.channel ?? memory?.channel ?? (intent ? 'intent' : session.zeroTool && rawText.startsWith('TASK_THREAD_TITLE\n') ? 'thread_title' : role)
-    const text = memory?.userText ?? intent?.originUserText ?? rawText
-    const specialized = Boolean(intent || memory || ambient || channel === 'thread_title')
-    const execution = scenario.variants.find((variant) => (variant.channel === channel || (!variant.channel && !specialized))
-      && (!variant.ambientContains || ambient?.current.includes(variant.ambientContains))
-      && (!variant.activeMemoryKey || (memory?.channel === 'memory_extract'
-        && memory.activeItems.some(({ factKey }) => factKey === variant.activeMemoryKey)))
-      && (!variant.model || variant.model === session.model) && (!variant.startsWith || text.startsWith(variant.startsWith))) ?? scenario
-    active.set(sessionId, { controller, stuckCancel: execution.stuckCancel })
-    const dump = process.env.FAKE_AGY_DUMP
-    const dumpSuffix = memory ? '.memory' : intent ? '.intent' : ''
-    await dumpPrompt(dump ? dump + dumpSuffix : undefined, blocks, sessionId, session.cwd)
-    if ((channel === 'thread_title' || ambient) && execution === scenario) {
-      send({ id, result: { stopReason: 'end_turn' } })
-      return
-    }
-    if ((intent || memory) && execution === scenario) {
-      const reply = memory ? memoryReply(memory) : intentReply(intent)
-      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: fenced(reply) } })
-      send({ id, result: { stopReason: 'end_turn' } })
-      return
-    }
-    if (scenario.usage) update({ sessionUpdate: 'usage_update', used: 12, size: 1000, usage: { inputTokens: 10, outputTokens: 2 } })
-    const directive = channel === 'worker' ? promptMcp(text) : undefined
-    for (const step of directive ? [...execution.steps, directive] : execution.steps) {
-      phase = step.type
-      signal.throwIfAborted()
-      if (step.type === 'update') update(step.update)
-      if (step.type === 'previous_update') {
-        const previous = [...sessions.keys()].filter((key) => key !== sessionId).at(-1)
-        if (previous) send({ method: 'session/update', params: { sessionId: previous, update: step.update } })
-      }
-      if (step.type === 'ambient_reply') {
-        if (blocks.length !== 1) throw new Error('Expected one ambient input block')
-        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ambientReply(ambient, step) } })
-      }
-      if (step.type === 'memory_reply') {
-        if (!memory || blocks.length !== 1) throw new Error('Expected one memory input block')
-        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: fenced(memoryReply(memory, step)) } })
-      }
-      if (step.type === 'thread_read') await exerciseThreadRead(step, text, blocks, session.mcp, sessionId + '-thread-' + ++toolCount, update, signal)
-      if (step.type === 'project_probe' || step.type === 'adjacent_worktree') {
-        const allow = async (name: string, args: object) => {
-          if (!await preToolUse(name, args, sessionId, session.cwd, signal)) throw new Error('Project tool denied by hook')
-        }
-        if (step.type === 'project_probe') await exerciseProject(step, session.cwd, blocks, update, allow)
-        else await exerciseAdjacentWorktree(text, session.cwd, update, signal, allow)
-      }
-      if (step.type === 'router_tool') update({ sessionUpdate: 'hachimi_router_tool', name: step.name, callId: step.callId, input: step.input })
-      if (step.type === 'intent_tool' || step.type === 'coord_call') {
-        const match = step.type === 'intent_tool' ? /^\/(stop|steer)\s+(\S+)\s+(\d+)(?:\s+([\s\S]+))?$/u.exec(text) : undefined
-        const action = step.type === 'coord_call' ? { name: step.name, arguments: step.input } : match && {
-          name: match[1] + '_worker', arguments: { expectedTurnId: match[2], expectedGeneration: Number(match[3]), ...(match[4] && { instruction: match[4] }) },
-        }
-        if (action) await coordCall(session.mcp, mcpCall.parse({ type: 'mcp_call', server: 'hachimi_coord', ...action }),
-          sessionId + '-coord-' + ++toolCount, update, signal)
-      }
-      if (step.type === 'intent_reply') {
-        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: fenced(intentReply(intent, step)) } })
-      }
-      if (step.type === 'assert_blocks') {
-        const images = blocks.filter(({ type }) => type === 'image')
-        const texts = blocks.filter((block) => block.type === 'text'
-          && String(block._meta?.['hachimi/context']).startsWith('attachment:'))
-        if (images.length !== step.image || texts.length !== step.embeddedText
-          || Object.entries(step.textBlocks ?? {}).some(([name, text]) => !blocks.some((block) =>
-            block.type === 'text' && block._meta?.['hachimi/context'] === name
-            && (name.startsWith('attachment:') ? untrustedAttachment(block.text) : block.text) === text))) {
-          throw new Error('unexpected prompt blocks')
-        }
-      }
-      if (step.type === 'report') {
-        const path = join(session.cwd, step.name)
-        if (!await preToolUse('write_file', { TargetFile: path, CodeContent: step.content }, sessionId, session.cwd, signal)) {
-          throw new Error('Report tool denied by hook')
-        }
-        await writeFile(path, step.content)
-        update({ sessionUpdate: 'agent_message_chunk', content: {
-          type: 'text', text: '[' + step.label + '](reports/' + basename(session.cwd) + '/' + step.name + ')',
-        } })
-      }
-      if (step.type === 'antigravity_amp_glitch') {
-        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '&_a_m_p_;_ ' + step.text } })
-      }
-      if (step.type === 'mcp_call') {
-        const stop = /^\/stop (\S+) ([1-9]\d*)$/u.exec(text)
-        const call = step.server === 'hachimi_coord' && step.name === 'stop_worker' && stop
-          ? { ...step, arguments: { expectedTurnId: stop[1], expectedGeneration: Number(stop[2]) } } : step
-        const toolCallId = sessionId + '-mcp-' + ++toolCount
-        const result = call.server === 'hachimi_coord' ? await coordCall(session.mcp, call, toolCallId, update, signal)
-          : await session.mcp.call(call, signal)
-        if (step.capture) {
-          const name = step.name + '.txt'
-          resultStderr(result)
-          await writeFile(join(session.cwd, name), result)
-          update({ sessionUpdate: 'agent_message_chunk', content: {
-            type: 'text', text: '\n[报告](reports/' + basename(session.cwd) + '/' + name + ')\n',
-          } })
-        }
-        if (step.expectPrefix === undefined ? result !== step.expect : !result.startsWith(step.expectPrefix)) {
-          throw new Error('Unexpected MCP tool result')
-        }
-        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: result } })
-      }
-      if (step.type === 'effect') await recordEffect(process.env.FAKE_AGY_DUMP, step.name)
-      if (step.type === 'gate') await waitAtGate(process.env.FAKE_AGY_GATE_DIR, step.name, signal)
-      if (step.type === 'permission') {
-        const { outcome } = await requestPermission({
-          sessionId, toolCall: step.toolCall, options: step.options,
-        }, signal)
-        if (outcome.outcome !== step.expect.outcome
-          || (outcome.outcome === 'selected' && step.expect.outcome === 'selected' && outcome.optionId !== step.expect.optionId)) {
-          sendError(id, -32000, 'Unexpected permission outcome')
-          return
-        }
-      }
-      if (step.type === 'fault') {
-        if (step.mode === 'hang') await waitForCancellation(signal)
-        if (step.mode === 'exit') process.exit(23)
-        if (step.mode === 'invalid_json') process.stdout.write('fake-invalid-json\n')
-        if (step.mode === 'rate_limit') {
-          sendError(id, -32000, 'Rate limited', { status: 429 })
-          return
-        }
-      }
-    }
-    send({ id, result: { stopReason: execution.stopReason } })
-  } catch (error) {
-    if (signal.aborted) {
-      send({ id, result: { stopReason: 'cancelled' } })
-    } else {
-      const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
-        && /^[A-Z0-9_]+$/u.test(error.code) ? error.code : undefined
-      if ((phase === 'project_probe' || phase === 'adjacent_worktree') && error instanceof Error) return sendError(id, -32603, 'Project fixture: ' + error.message)
-      sendError(id, -32603, 'Scenario step failed (' + phase + (code ? ': ' + code : '') + ')')
-    }
-  } finally {
-    active.delete(sessionId)
-  }
 }
 
 for await (const message of incoming()) {
@@ -274,7 +107,7 @@ for await (const message of incoming()) {
     initialized = true
     send({ id, result: {
       protocolVersion: 1,
-      agentCapabilities: { ...(authSimulation ? { auth: { logout: {} } } : {}), _meta: { antigravity: { systemPrompt: { append: true } } } },
+      agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} }, ...(authSimulation ? { auth: { logout: {} } } : {}), _meta: { antigravity: { systemPrompt: { append: true } } } },
       authMethods: authSimulation ? fakeAuthMethods : [],
       agentInfo: { name: 'fake-agy', version: '1.0.0' },
     } })
@@ -299,31 +132,9 @@ for await (const message of incoming()) {
     send({ id, result: {} })
     continue
   }
-  if (method === 'session/new') {
-    if (authSimulation && !await isSignedIn()) {
-      sendError(id, -32000, 'Authentication required')
-      continue
-    }
-    const parsed = newSessionParams.safeParse(params)
-    if (!parsed.success) {
-      sendError(id, -32602, 'Invalid session parameters')
-      continue
-    }
-    const sessionId = 'fake-session-' + (sessions.size + 1)
-    const mcp = await mountMcp(parsed.data.mcpServers, sessionId, parsed.data.cwd).catch(() => undefined)
-    if (!mcp) {
-      sendError(id, -32000, 'MCP session setup failed')
-      continue
-    }
-    const session: Session = { zeroTool: routerAgent && parsed.data.mcpServers.length === 0, mode: scenario.sessionMode === 'unconfirmed' ? 'default' : scenario.sessionMode, model: 'gemini-4-hydrogen', thoughtLevel: routerAgent ? 'low' : 'medium', cwd: parsed.data.cwd, mcp, configGate: scenario.configGates[sessions.size] }
-    sessions.set(sessionId, session)
-    notifyConfig(sessionId, session, scenario, routerAgent)
-    send({ id, result: {
-      sessionId,
-      ...(scenario.sessionMode !== 'unconfirmed' && { modes: { currentModeId: session.mode, availableModes: modeIds.map((mode) => ({ id: mode, name: mode })) } }),
-      ...(!(routerAgent && scenario.routerHideConfig) && { configOptions: configOptions(session, scenario, routerAgent) }),
-      _meta: { antigravity: { tier: fakeTier }, ...(parsed.data.mcpServers.length && { 'hachimi/mcp': mcp.report }) },
-    } })
+  if (method === 'session/new' || method === 'session/load' || method === 'session/resume') {
+    if (authSimulation && !await isSignedIn()) sendError(id, -32000, 'Authentication required')
+    else await sessions.open(id, method, params, (sessionId) => active.has(sessionId))
     continue
   }
 
@@ -337,6 +148,10 @@ for await (const message of incoming()) {
     const { sessionId, modeId } = parsed.data
     const changed = session.mode !== modeId
     session.mode = modeId
+    if (changed && !active.has(sessionId)) {
+      try { await sessions.saveConfig(session) }
+      catch { sendError(id, -32603, 'Session configuration could not be saved'); continue }
+    }
     send({ id, result: {} })
     if (changed && scenario.modeConfirmation) send({ method: 'session/update', params: {
       sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId: modeId },
@@ -358,13 +173,14 @@ for await (const message of incoming()) {
       continue
     }
     const requested = parsed.data
-    function apply(target: Session) {
+    async function apply(target: Session) {
       if (scenario.acceptConfigOption) {
         if (requested.configId === 'model') {
           target.model = requested.value
           if (target.model === 'gemini-4-neon' && target.thoughtLevel === 'high') target.thoughtLevel = 'medium'
         } else target.thoughtLevel = requested.value
       }
+      if (!active.has(requested.sessionId)) await sessions.saveConfig(target)
       notifyConfig(requested.sessionId, target, scenario, routerAgent)
       send({ id, result: { configOptions: configOptions(target, scenario, routerAgent) } })
     }
@@ -372,8 +188,11 @@ for await (const message of incoming()) {
     session.configGate = undefined
     if (gate) {
       void waitAtGate(process.env.FAKE_AGY_GATE_DIR, gate, AbortSignal.timeout(10_000))
-        .then(() => apply(session), () => sendError(id, -32603, 'Config gate failed'))
-    } else apply(session)
+        .then(() => apply(session)).catch(() => sendError(id, -32603, 'Config gate or save failed'))
+    } else {
+      try { await apply(session) }
+      catch { sendError(id, -32603, 'Session configuration could not be saved') }
+    }
     continue
   }
 
@@ -384,7 +203,7 @@ for await (const message of incoming()) {
       sendError(id, -32602, 'Unknown session or invalid prompt')
       continue
     }
-    void prompt(id, parsed.data.sessionId, parsed.data.prompt, session)
+    void executePrompt({ scenario, sessions, active, requestPermission }, id, parsed.data.sessionId, parsed.data.prompt, session)
     continue
   }
 

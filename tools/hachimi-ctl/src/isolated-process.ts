@@ -208,12 +208,12 @@ export async function runIsolatedCommand(command: string, args: string[], option
 export function startIsolatedProcess(
   command: string,
   args: string[],
-  options: { env?: NodeJS.ProcessEnv; cwd?: string; onOutput?: (chunk: string) => void } = {},
+  options: { env?: NodeJS.ProcessEnv; cwd?: string; onOutput?: (chunk: string) => void; pipeInput?: boolean } = {},
 ) {
   const child = spawn(command, args, {
     env: options.env ?? { PATH: process.env.PATH, LANG: 'C' },
     cwd: options.cwd,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: [options.pipeInput ? 'pipe' : 'ignore', 'pipe', 'pipe'],
   })
   if (options.onOutput) {
     child.stdout?.on('data', (chunk: Buffer) => options.onOutput?.(chunk.toString('utf8')))

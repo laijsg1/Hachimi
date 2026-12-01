@@ -1,0 +1,206 @@
+import { writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
+import { dumpPrompt, parsePrompt, recordEffect } from './scenario.ts'
+import type { Scenario } from './scenario.ts'
+import { waitAtGate, waitForCancellation } from './gate.ts'
+import { resultStderr, send, sendError } from './wire.ts'
+import { mcpCall, promptMcp } from './mcp.ts'
+import { preToolUse } from './profile.ts'
+import { coordCall, intentReply, readIntentPrompt } from './router-scenario.ts'
+import { exerciseAdjacentWorktree, exerciseProject, exerciseThreadRead } from './thread-scenario.ts'
+import { ambientReply, readAmbientPrompt } from './ambient-scenario.ts'
+import { memoryReply, readMemoryPrompt } from './memory-scenario.ts'
+import type { HistoryChunk, Session, createSessionStore } from './session-store.ts'
+import type { RpcId } from './wire.ts'
+
+export type PromptRuntime = {
+  scenario: Scenario
+  sessions: ReturnType<typeof createSessionStore>
+  active: Map<string, { controller: AbortController; stuckCancel: boolean }>
+  requestPermission: (params: unknown, signal: AbortSignal) => Promise<{
+    outcome: { outcome: 'selected'; optionId: string } | { outcome: 'cancelled' }
+  }>
+}
+
+const fenced = (value: object) => '```json\n' + JSON.stringify(value) + '\n```'
+
+function untrustedAttachment(text: string) {
+  return /^<untrusted_data_([a-f0-9]{16}) data_only="true">([\s\S]*)<\/untrusted_data_\1>$/u.exec(text)?.[2]
+}
+export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId: string, content: unknown[], session: Session) {
+  const { active, scenario, requestPermission, sessions } = runtime
+  if (active.has(sessionId)) {
+    sendError(id, -32000, 'Session already processing a prompt')
+    return
+  }
+
+  const controller = new AbortController()
+  const { signal } = controller
+  const messages: HistoryChunk[] = []
+  const update = (value: object) => {
+    const content = 'content' in value ? value.content : undefined
+    if ('sessionUpdate' in value && value.sessionUpdate === 'agent_message_chunk' && typeof content === 'object' && content !== null
+      && 'text' in content && typeof content.text === 'string') {
+      messages.push({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: content.text } })
+    }
+    send({ method: 'session/update', params: { sessionId, update: value } })
+  }
+  async function finish(stopReason: string) {
+    await sessions.record(session, messages)
+    send({ id, result: { stopReason: signal.aborted ? 'cancelled' : stopReason } })
+  }
+  let phase: string = 'dump'
+  let toolCount = 0
+  try {
+    const { blocks, text: rawText, channel: role } = parsePrompt(content)
+    const intent = session.zeroTool ? readIntentPrompt(rawText) : undefined
+    const memory = session.zeroTool ? readMemoryPrompt(rawText) : undefined
+    const ambient = session.zeroTool ? readAmbientPrompt(rawText) : undefined
+    const channel = ambient?.channel ?? memory?.channel ?? (intent ? 'intent' : session.zeroTool && rawText.startsWith('TASK_THREAD_TITLE\n') ? 'thread_title' : role)
+    const text = memory?.userText ?? intent?.originUserText ?? rawText
+    const specialized = Boolean(intent || memory || ambient || channel === 'thread_title')
+    const execution = scenario.variants.find((variant) => (variant.channel === channel || (!variant.channel && !specialized))
+      && (!variant.ambientContains || ambient?.current.includes(variant.ambientContains))
+      && (!variant.activeMemoryKey || (memory?.channel === 'memory_extract'
+        && memory.activeItems.some(({ factKey }) => factKey === variant.activeMemoryKey)))
+      && (!variant.model || variant.model === session.model) && (!variant.startsWith || text.startsWith(variant.startsWith))) ?? scenario
+    active.set(sessionId, { controller, stuckCancel: execution.stuckCancel })
+    for (const block of blocks) if (block.type === 'text') {
+      messages.push({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: block.text } })
+    }
+    const dump = process.env.FAKE_AGY_DUMP
+    const dumpSuffix = memory ? '.memory' : intent ? '.intent' : ''
+    await dumpPrompt(dump ? dump + dumpSuffix : undefined, blocks, sessionId, session.cwd)
+    if ((channel === 'thread_title' || ambient) && execution === scenario) {
+      await finish('end_turn')
+      return
+    }
+    if ((intent || memory) && execution === scenario) {
+      const reply = memory ? memoryReply(memory) : intentReply(intent)
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: fenced(reply) } })
+      await finish('end_turn')
+      return
+    }
+    if (scenario.usage) update({ sessionUpdate: 'usage_update', used: 12, size: 1000, usage: { inputTokens: 10, outputTokens: 2 } })
+    const directive = channel === 'worker' ? promptMcp(text) : undefined
+    for (const step of directive ? [...execution.steps, directive] : execution.steps) {
+      phase = step.type
+      signal.throwIfAborted()
+      if (step.type === 'update') update(step.update)
+      if (step.type === 'recall_user_message') {
+        const recalled = session.history.filter(({ sessionUpdate }) => sessionUpdate === 'user_message_chunk').at(-1)
+        if (recalled) update({ ...recalled, sessionUpdate: 'agent_message_chunk' })
+      }
+      if (step.type === 'previous_update') {
+        const previous = [...sessions.keys()].filter((key) => key !== sessionId).at(-1)
+        if (previous) send({ method: 'session/update', params: { sessionId: previous, update: step.update } })
+      }
+      if (step.type === 'ambient_reply') {
+        if (blocks.length !== 1) throw new Error('Expected one ambient input block')
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ambientReply(ambient, step) } })
+      }
+      if (step.type === 'memory_reply') {
+        if (!memory || blocks.length !== 1) throw new Error('Expected one memory input block')
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: fenced(memoryReply(memory, step)) } })
+      }
+      if (step.type === 'thread_read') await exerciseThreadRead(step, text, blocks, session.mcp, sessionId + '-thread-' + ++toolCount, update, signal)
+      if (step.type === 'project_probe' || step.type === 'adjacent_worktree') {
+        const allow = async (name: string, args: object) => {
+          if (!await preToolUse(name, args, sessionId, session.cwd, signal)) throw new Error('Project tool denied by hook')
+        }
+        if (step.type === 'project_probe') await exerciseProject(step, session.cwd, blocks, update, allow)
+        else await exerciseAdjacentWorktree(text, session.cwd, update, signal, allow)
+      }
+      if (step.type === 'router_tool') update({ sessionUpdate: 'hachimi_router_tool', name: step.name, callId: step.callId, input: step.input })
+      if (step.type === 'intent_tool' || step.type === 'coord_call') {
+        const match = step.type === 'intent_tool' ? /^\/(stop|steer)\s+(\S+)\s+(\d+)(?:\s+([\s\S]+))?$/u.exec(text) : undefined
+        const action = step.type === 'coord_call' ? { name: step.name, arguments: step.input } : match && {
+          name: match[1] + '_worker', arguments: { expectedTurnId: match[2], expectedGeneration: Number(match[3]), ...(match[4] && { instruction: match[4] }) },
+        }
+        if (action) await coordCall(session.mcp, mcpCall.parse({ type: 'mcp_call', server: 'hachimi_coord', ...action }),
+          sessionId + '-coord-' + ++toolCount, update, signal)
+      }
+      if (step.type === 'intent_reply') {
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: fenced(intentReply(intent, step)) } })
+      }
+      if (step.type === 'assert_blocks') {
+        const images = blocks.filter(({ type }) => type === 'image')
+        const texts = blocks.filter((block) => block.type === 'text'
+          && String(block._meta?.['hachimi/context']).startsWith('attachment:'))
+        if (images.length !== step.image || texts.length !== step.embeddedText
+          || Object.entries(step.textBlocks ?? {}).some(([name, text]) => !blocks.some((block) =>
+            block.type === 'text' && block._meta?.['hachimi/context'] === name
+            && (name.startsWith('attachment:') ? untrustedAttachment(block.text) : block.text) === text))) {
+          throw new Error('unexpected prompt blocks')
+        }
+      }
+      if (step.type === 'report') {
+        const path = join(session.cwd, step.name)
+        if (!await preToolUse('write_file', { TargetFile: path, CodeContent: step.content }, sessionId, session.cwd, signal)) {
+          throw new Error('Report tool denied by hook')
+        }
+        await writeFile(path, step.content)
+        update({ sessionUpdate: 'agent_message_chunk', content: {
+          type: 'text', text: '[' + step.label + '](reports/' + basename(session.cwd) + '/' + step.name + ')',
+        } })
+      }
+      if (step.type === 'antigravity_amp_glitch') {
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '&_a_m_p_;_ ' + step.text } })
+      }
+      if (step.type === 'mcp_call') {
+        const stop = /^\/stop (\S+) ([1-9]\d*)$/u.exec(text)
+        const call = step.server === 'hachimi_coord' && step.name === 'stop_worker' && stop
+          ? { ...step, arguments: { expectedTurnId: stop[1], expectedGeneration: Number(stop[2]) } } : step
+        const toolCallId = sessionId + '-mcp-' + ++toolCount
+        const result = call.server === 'hachimi_coord' ? await coordCall(session.mcp, call, toolCallId, update, signal)
+          : await session.mcp.call(call, signal)
+        if (step.capture) {
+          const name = step.name + '.txt'
+          resultStderr(result)
+          await writeFile(join(session.cwd, name), result)
+          update({ sessionUpdate: 'agent_message_chunk', content: {
+            type: 'text', text: '\n[报告](reports/' + basename(session.cwd) + '/' + name + ')\n',
+          } })
+        }
+        if (step.expectPrefix === undefined ? result !== step.expect : !result.startsWith(step.expectPrefix)) {
+          throw new Error('Unexpected MCP tool result')
+        }
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: result } })
+      }
+      if (step.type === 'effect') await recordEffect(process.env.FAKE_AGY_DUMP, step.name)
+      if (step.type === 'gate') await waitAtGate(process.env.FAKE_AGY_GATE_DIR, step.name, signal)
+      if (step.type === 'permission') {
+        const { outcome } = await requestPermission({
+          sessionId, toolCall: step.toolCall, options: step.options,
+        }, signal)
+        if (outcome.outcome !== step.expect.outcome
+          || (outcome.outcome === 'selected' && step.expect.outcome === 'selected' && outcome.optionId !== step.expect.optionId)) {
+          sendError(id, -32000, 'Unexpected permission outcome')
+          return
+        }
+      }
+      if (step.type === 'fault') {
+        if (step.mode === 'hang') await waitForCancellation(signal)
+        if (step.mode === 'exit') process.exit(23)
+        if (step.mode === 'invalid_json') process.stdout.write('fake-invalid-json\n')
+        if (step.mode === 'rate_limit') {
+          sendError(id, -32000, 'Rate limited', { status: 429 })
+          return
+        }
+      }
+    }
+    await finish(execution.stopReason)
+  } catch (error) {
+    if (signal.aborted) {
+      try { await finish('cancelled') }
+      catch { sendError(id, -32603, 'Session history could not be saved') }
+    } else {
+      const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
+        && /^[A-Z0-9_]+$/u.test(error.code) ? error.code : undefined
+      if ((phase === 'project_probe' || phase === 'adjacent_worktree') && error instanceof Error) return sendError(id, -32603, 'Project fixture: ' + error.message)
+      sendError(id, -32603, 'Scenario step failed (' + phase + (code ? ': ' + code : '') + ')')
+    }
+  } finally {
+    active.delete(sessionId)
+  }
+}

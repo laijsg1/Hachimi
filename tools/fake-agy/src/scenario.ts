@@ -14,6 +14,7 @@ const option = z.strictObject({
 
 const steps = z.array(z.discriminatedUnion('type', [
   mcpCall,
+  z.strictObject({ type: z.literal('recall_user_message') }),
   memoryReplyStep,
   ambientReplyStep,
   projectStep,
