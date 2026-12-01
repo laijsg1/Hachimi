@@ -5,7 +5,7 @@ import type { HeartbeatCase, HeartbeatResult } from '../../contracts/targets.ts'
 const validJsonBoolean = /^[\t\r\n ]*\{[\t\r\n ]*"should_notify"[\t\r\n ]*:[\t\r\n ]*(?:true|false)[\t\r\n ]*\}[\t\r\n ]*$/u
 
 export async function evaluateHeartbeat(executor: AgentExecutor, sample: HeartbeatCase): Promise<HeartbeatResult> {
-  const signal = AbortSignal.timeout(15_000)
+  const signal = AbortSignal.timeout(90_000)
   const prompt = heartbeatEvaluatorPrompt + JSON.stringify({
     tasks: sample.input.tasks,
     result: sample.input.result.slice(0, 8192),

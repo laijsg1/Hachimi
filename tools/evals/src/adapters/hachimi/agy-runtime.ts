@@ -34,11 +34,12 @@ export async function createAgyRuntime(env: NodeJS.ProcessEnv = process.env) {
   const registered = new Set<string>()
   let router: Awaited<ReturnType<typeof verifiedGatewayRouter>>
   let worker: AgyAcpExecutor | undefined
+  let proactive: AgyAcpExecutor | undefined
   let closed = false
   async function close() {
     if (closed) return
     closed = true
-    const cleanup = await Promise.allSettled([router?.channel.close(), worker?.close()])
+    const cleanup = await Promise.allSettled([router?.channel.close(), worker?.close(), proactive?.close()])
     await router?.coord.close()
     const failed = cleanup.find((result) => result.status === 'rejected')
     if (failed || registered.size) throw new Error('Eval ACP process did not fully retire')
@@ -84,7 +85,11 @@ export async function createAgyRuntime(env: NodeJS.ProcessEnv = process.env) {
       observePrompt: (event) => recorder.observe('worker', event),
     }, register, unregister)
     worker = engine
-    return { router, worker: engine, directory, workspace, telemetry: recorder.completed, record: recorder.observe, close }
+    proactive = new AgyAcpExecutor({
+      ...options.launch, stderrLogPath: undefined,
+      observePrompt: (event) => recorder.observe('worker', event),
+    }, register, unregister)
+    return { router, worker: engine, proactive, directory, workspace, telemetry: recorder.completed, record: recorder.observe, close }
   } catch (error) {
     await close()
     if (error instanceof EnvPreflightError) throw error
@@ -97,15 +102,16 @@ export type AgyRuntime = Awaited<ReturnType<typeof createAgyRuntime>>
 export function observeWorker(
   runtime: { worker: AgentExecutor; record: AgyRuntime['record'] },
   onPrompt?: (text: string, isolated: boolean) => void,
+  executor: AgentExecutor = runtime.worker,
 ): AgentExecutor {
   return {
-    close: () => runtime.worker.close(),
+    close: () => executor.close(),
     async execute(turn) {
       runtime.record('worker', { kind: 'start', mode: 'worker' })
       onPrompt?.(turn.blocks?.flatMap((block) => block.type === 'text' ? [block.text] : []).join('\n') ?? turn.text, turn.isolated === true)
       let status: Awaited<ReturnType<AgentExecutor['execute']>> = 'failed'
       try {
-        status = await runtime.worker.execute(turn)
+        status = await executor.execute(turn)
         return status
       } finally {
         runtime.record('worker', { kind: 'end', status })
