@@ -213,7 +213,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     }
   }
 
-  const scheduler = createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget, desktop: ctx.desktop, execute })
+  const scheduler = createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget, desktop: ctx.desktop, execute, publishFollower: publish })
   const { wake } = scheduler
 
   const stopWatchdog = createWatchdog({

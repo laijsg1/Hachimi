@@ -1,14 +1,17 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { PrimaryBootstrap, TurnV2 } from '@hachimi/protocol'
-import { replyToSummarySchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import { readTransaction } from './database.ts'
+import { findRouterBatch, routerBatchSources } from './router-batches.ts'
+import { readFrozenContext } from './frozen-task-context.ts'
 import { listTasks } from './primary-tasks.ts'
 import { operationReceiptFrom } from './rows.ts'
 import { getSession, listMessagesV2, pendingForSession } from './sessions.ts'
 import { memoryAt, memoryRevision } from './memory-items.ts'
 import { listTaskThreads, recentTaskDirectories } from './task-threads.ts'
 import { readSessionConfig } from './workbench-state.ts'
+
+export { readFrozenContext } from './frozen-task-context.ts'
 
 export function bootstrapPrimary(db: DatabaseSync, sessionId: string, epoch: string, limit: number, taskLimit: number, now: number, taskThreads = false): PrimaryBootstrap {
   return readTransaction(db, () => {
@@ -30,29 +33,6 @@ export function bootstrapPrimary(db: DatabaseSync, sessionId: string, epoch: str
   })
 }
 
-const legacyContext = z.object({
-  checkpoint: z.string(),
-  history: z.array(z.object({ role: z.string(), text: z.string() })),
-})
-const currentContext = legacyContext.extend({
-  version: z.literal(2),
-  maxSettledOrder: z.int().nonnegative(),
-  controlTargets: z.array(z.object({ turnId: z.string(), generation: z.int().positive() })).optional(),
-  recentWorkers: z.array(z.object({ id: z.string(), generation: z.int(), status: z.string(), title: z.string() })),
-  replyTo: replyToSummarySchema.extend({
-    text: z.string(), detail: z.string(), imageIds: z.array(z.string()),
-    activeWorker: z.object({ id: z.string(), generation: z.int() }).optional(),
-  }).optional(),
-})
-
-export function readFrozenContext(db: DatabaseSync, turnId: string) {
-  const row = db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(turnId)
-  const stored: unknown = typeof row?.context === 'string' ? JSON.parse(row.context) : null
-  if (stored && typeof stored === 'object' && 'version' in stored) return currentContext.parse(stored)
-  return { ...(stored ? legacyContext.parse(stored) : { checkpoint: '', history: [] }),
-    maxSettledOrder: 0, recentWorkers: [], replyTo: undefined, controlTargets: undefined }
-}
-
 export function readTaskContext(db: DatabaseSync, task: TurnV2) {
   return readTransaction(db, () => {
     const snapshot = readFrozenContext(db, task.id)
@@ -67,8 +47,18 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
       SELECT s.instruction, s.target_turn_id, s.expected_generation, c.depth FROM chain c JOIN steer_queue s ON s.successor_turn_id = c.id
       WHERE s.status = 'consumed' ORDER BY c.depth DESC
     `).all(task.id)
-    const thread = db.prepare('SELECT inherited_context FROM task_threads WHERE session_id = ?').get(task.sessionId)
-    const originText = origin?.role === 'user' ? String(origin.text) : ''
+    const thread = db.prepare(`
+      SELECT th.inherited_context, th.primary_session_id, th.source_message_id, t.user_message_id AS initial_origin
+      FROM task_threads th JOIN turns t ON t.id = th.initial_turn_id WHERE th.session_id = ?
+    `).get(task.sessionId)
+    const inherited = origin?.role === 'system' && thread?.initial_origin === task.userMessageId && typeof thread.source_message_id === 'string'
+      && typeof thread.primary_session_id === 'string'
+    const sourceSession = inherited ? String(thread.primary_session_id) : task.sessionId
+    const sourceMessage = inherited ? String(thread.source_message_id) : task.userMessageId
+    const batch = findRouterBatch(db, sourceSession, sourceMessage)
+    const batchSources = batch && batch.count > 1 ? routerBatchSources(db, sourceSession, sourceMessage) : []
+    const originText = batchSources.length ? batchSources.map(({ text }) => text).join('\n\n')
+      : origin?.role === 'user' ? String(origin.text) : ''
     const currentSteer = steering.at(-1)?.depth === 0 ? steering.at(-1) : undefined
     const steer = currentSteer ? String(currentSteer.instruction) : undefined
     const confirmedOperations = currentSteer ? db.prepare(`
@@ -76,7 +66,8 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
       WHERE turn_id = ? AND generation = ? AND status = 'succeeded' ORDER BY rowid LIMIT 32
     `).all(currentSteer.target_turn_id ?? null, currentSteer.expected_generation ?? null) : []
     const previousSteers = steering.filter(({ depth }) => depth !== 0).map(({ instruction }) => String(instruction))
-    return { ...snapshot, originText,
+    return { ...snapshot, batchSources, originText,
+      ...(batch && !inherited && { maxSettledOrder: batch.maxSettledOrder }),
       threadBrief: thread && origin?.role === 'system' ? String(origin.text) : undefined,
       threadInheritance: typeof thread?.inherited_context === 'string' ? thread.inherited_context : undefined, parentInput: [originText, ...previousSteers].filter(Boolean).join('\n\n'),
       previousSteers, steer, confirmedOperations, memory: memoryAt(db, task.memoryRevision) }

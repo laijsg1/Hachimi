@@ -20,6 +20,14 @@
     },
     {
       "channel": "router",
+      "startsWith": "合并本批的第一条",
+      "steps": [
+        { "type": "gate", "name": "router-batch-held" },
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "这三条合起来只有一条答复。" } } }
+      ]
+    },
+    {
+      "channel": "router",
       "startsWith": "请核对这段访谈的原始出处",
       "steps": [
         {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "我会先查找 **David Senra** 的访谈原文，核对引文前后语境、节目发布日期和转载版本之间的差异。我会逐段确认引文的说话人和原始出处，避免把二次转载里的摘要误认为访谈原话。我会逐段确认引文的说话人和原始出处，避免把二次转载里的摘要误认为访谈原话。我会逐段确认引文的说话人和原始出处，避免把二次转载里的摘要误认为访谈原话。我会逐段确认引文的说话人和原始出处，避免把二次转载里的摘要误认为访谈原话。我会逐段确认引文的说话人和原始出处，避免把二次转载里的摘要误认为访谈原话。我会逐段确认引文的说话人和原始出处，避免把二次转载里的摘要误认为访谈原话。最后会给出可直接核对的一手链接。"}}},

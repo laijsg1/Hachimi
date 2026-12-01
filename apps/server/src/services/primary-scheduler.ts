@@ -1,11 +1,11 @@
 import type { TurnV2 } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
-import { claimTask, hasQueuedUserWorker, queuedTaskLane } from '../db/primary-tasks.ts'
+import { claimScheduledTask, hasQueuedUserWorker, queuedTaskLane } from '../db/primary-tasks.ts'
 import type { QueueLane } from '../db/primary-tasks.ts'
 import type { DesktopLease } from './desktop-lease.ts'
 import type { MemoryBudget } from './memory-budget.ts'
 
-export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget, desktop, execute }: {
+export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget, desktop, execute, publishFollower }: {
   db: ReturnType<typeof openDatabase>
   sessionId: string
   epoch: string
@@ -13,10 +13,13 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
   budget: MemoryBudget
   desktop?: DesktopLease
   execute: (task: TurnV2) => Promise<void>
+  publishFollower?: (task: TurnV2) => void
 }) {
   const jobs = new Set<Promise<void>>()
   const busyThreads = new Set<string>()
   let scheduled = false
+  let closed = false
+  let timer: ReturnType<typeof setTimeout> | undefined
   let heartbeat: { run: () => Promise<void>; settle: () => void } | undefined
 
   function launch(run: () => Promise<void>, settled: () => void, error: string) {
@@ -33,25 +36,28 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
     return budget.reserveBackgroundWorker(hasQueuedUserWorker(db, sessionId))
   }
 
-  function drain() {
+  function drain(waitUntil: (dueAt: number) => void) {
     const blocked: QueueLane[] = []
     for (;;) {
       const busy = [...busyThreads]
-      const lane = queuedTaskLane(db, sessionId, blocked, busy)
+      const now = Date.now()
+      const lane = queuedTaskLane(db, sessionId, blocked, busy, now, waitUntil)
       if (!lane) return
       const release = lane === 'router' ? budget.reserveRouter() : lane === 'worker' ? budget.reserveWorker() : reserveBackground()
       if (!release) {
         blocked.push(lane)
         continue
       }
-      let task: ReturnType<typeof claimTask>
+      let claimed: ReturnType<typeof claimScheduledTask>
       try {
-        task = claimTask(db, sessionId, lane, epoch, Date.now(), busy)
+        claimed = claimScheduledTask(db, sessionId, lane, epoch, now, busy)
       } catch (error) {
         release()
         throw error
       }
-      if (!task) { release(); return }
+      if (!claimed) { release(); blocked.push(lane); continue }
+      const { task, followers } = claimed
+      if (publishFollower) followers.forEach(publishFollower)
       if (task.sessionId !== sessionId) busyThreads.add(task.sessionId)
       launch(() => execute(task), () => {
         busyThreads.delete(task.sessionId)
@@ -73,30 +79,35 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
   }
 
   function wake() {
-    if (scheduled || shutdown.aborted) return
+    if (scheduled || closed || shutdown.aborted) return
     scheduled = true
     queueMicrotask(() => {
       scheduled = false
-      if (shutdown.aborted) return
+      if (closed || shutdown.aborted) return
+      clearTimeout(timer)
+      let earliest = Infinity
       try {
-        drain()
+        drain((dueAt) => { earliest = Math.min(earliest, dueAt) })
         drainHeartbeat()
       } catch {
         process.stderr.write('后台任务调度失败\n')
       }
+      if (Number.isFinite(earliest)) timer = setTimeout(wake, Math.max(0, earliest - Date.now())).unref()
     })
   }
 
   return {
     wake,
     async deferHeartbeat(target: string, run: (target: string) => Promise<void>) {
-      if (shutdown.aborted) return
+      if (closed || shutdown.aborted) return
       const done = Promise.withResolvers<void>()
       heartbeat = { run: () => run(target), settle: done.resolve }
       wake()
       await done.promise
     },
     async close() {
+      closed = true
+      clearTimeout(timer)
       heartbeat?.settle()
       heartbeat = undefined
       await Promise.allSettled(jobs)

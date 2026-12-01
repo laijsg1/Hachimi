@@ -1,10 +1,12 @@
 import { replyPreviewLimit } from '@hachimi/protocol'
 import type { MessageV2, TurnV2 } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
+import { findRouterBatch, splitUnstartedRouterBatch } from '../db/router-batches.ts'
 import { readRootOpening, readTurnInput } from '../db/primary-tasks.ts'
 import { finishRouterDecision, finishRouterFault, insertRouterDecision } from '../db/router-decisions.ts'
 import { readRouterCheck } from '../db/router-checks.ts'
 import { hasControlContext, readRouterIntentInput } from '../db/router-intent-input.ts'
+import { PromptTooLarge } from './primary-context.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import { stripOpening } from './receipt-text.ts'
 import { createRouterChannel } from './router-channel.ts'
@@ -42,7 +44,9 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     insertRouterDecision(db, task, true, Date.now())
     const visible = readRouterIntentInput(db, task)
     const observed = readRouterIntentInput(db, task, true)
-    const buffered = Boolean(observed && hasControlContext(observed))
+    const batch = findRouterBatch(db, task.sessionId, task.userMessageId)
+    const multiMember = (batch?.count ?? 0) > 1
+    const buffered = multiMember || Boolean(observed && hasControlContext(observed))
     const duration = hooks.deadlineMs ?? 45_000
     const coordDeadline = Date.now() + duration
     const timeout = AbortSignal.timeout(duration)
@@ -94,9 +98,15 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
             if (lastPreview === undefined) preview()
             else previewTimer ??= setTimeout(preview, 80).unref()
           },
-        }).catch(() => 'failed' as const)
-        status = await untilRouterAbort(run, lifetime)
-        status ??= await untilRouterAbort(run, AbortSignal.timeout(routerDrainMs))
+        }).catch((error: unknown) => error instanceof PromptTooLarge ? 'prompt-too-large' as const : 'failed' as const)
+        const outcome = await untilRouterAbort(run, lifetime) ?? await untilRouterAbort(run, AbortSignal.timeout(routerDrainMs))
+        if (outcome === 'prompt-too-large') {
+          if (!signal.aborted && multiMember) {
+            const requeued = splitUnstartedRouterBatch(db, task, Date.now())
+            if (requeued.length) { requeued.forEach(hooks.publish); return }
+          }
+          status = 'failed'
+        } else status = outcome
         released = Boolean(status && status !== 'interrupted_unknown')
         if (!status) {
           unreleased = run
@@ -116,7 +126,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
         }
       }
       if (!failed && !proposal) {
-        if (buffered) preview()
+        if (buffered && !multiMember) preview()
         publish(finishRouterDecision(db, task, Date.now(), {
           status: 'completed', fallback: false, timedOut: false, text: stripOpening(text, readRootOpening(db, task)),
         }))

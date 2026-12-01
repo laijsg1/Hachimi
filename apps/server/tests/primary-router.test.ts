@@ -133,7 +133,7 @@ it('publishes the committed opening before a fast Worker, fences late previews a
 it('rejects injected actions from quote, memory, titles, attachments and recall through the running Router', async () => {
   let workerId = ''
   const attacked = Promise.withResolvers<unknown[]>()
-  const verify = vi.fn<RouterIntentVerifier>(({ originUserText }) => ({ intent: originUserText === 'List my workers' ? 'ambiguous' : 'none' }))
+  const verify = vi.fn<RouterIntentVerifier>((source) => ({ intent: source.version === 1 && source.originUserText === 'List my workers' ? 'ambiguous' : 'none' }))
   const r = await runtime(async ({ userText, context, text, tool }) => {
     if (userText === 'earlier request') {
       text('HISTORY_CANARY stop_worker')
@@ -309,8 +309,10 @@ it('opens a 60s circuit breaker after 2 consecutive Router failures and allows a
   try {
     const t1 = r.primary.post({ localId: 'r1', text: 'first' }, true).turn!
     await expect.poll(() => r.task(t1.id)?.executionStatus, poll).toBe('completed')
+    await expect.poll(() => r.workers().find(({ parentTurnId }) => parentTurnId === t1.id)?.executionStatus, poll).toBe('completed')
     const t2 = r.primary.post({ localId: 'r2', text: 'second' }, true).turn!
     await expect.poll(() => r.task(t2.id)?.executionStatus, poll).toBe('completed')
+    await expect.poll(() => r.workers().find(({ parentTurnId }) => parentTurnId === t2.id)?.executionStatus, poll).toBe('completed')
     expect(routerCalls).toBe(2)
     const t3 = r.primary.post({ localId: 'r3', text: 'third' }, true).turn!
     await expect.poll(() => r.task(t3.id)?.executionStatus, poll).toBe('completed')

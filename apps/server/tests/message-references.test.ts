@@ -118,7 +118,7 @@ it('attaches referenced upload images read-only, checks combined count and bytes
     expect(send({ ...configured, localId: 'bytes', attachmentIds: [current[0]!.id] }, 6000).result).toBe('prompt_too_large')
     const attachmentIds = [note.id, current[0]!.id]
     expect(admitPrimaryMessage(db, sessionId, { localId: 'reply', ...configured, attachmentIds }, options).result).toBe('created')
-    const router = claimTask(db, sessionId, 'router', 'epoch', 3)!
+    const router = claimTask(db, sessionId, 'router', 'epoch', options.now + 1001)!
     const delegated = 'Inspect the source image'
     expect(commitRouterMutation(db, router, { action: 'dispatch_worker', callId: 'call', opening: '',
       input: { dispatchKey: 'image', title: 'Image review', instruction: delegated, attachmentIds },

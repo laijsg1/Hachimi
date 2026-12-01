@@ -25,7 +25,7 @@ function routerFixture(db: ReturnType<typeof openDatabase>) {
   admitPrimaryMessage(db, sessionId, { localId: 'first', text: 'work' }, { ...origin, deterministic: true })
   const worker = claimTask(db, sessionId, 'worker', 'epoch', 2)!
   admitPrimaryMessage(db, sessionId, { localId: 'second', text: 'Stop the worker' }, { ...origin, deterministic: false })
-  const router = claimTask(db, sessionId, 'router', 'epoch', 3)!
+  const router = claimTask(db, sessionId, 'router', 'epoch', 1002)!
   return { router, worker }
 }
 

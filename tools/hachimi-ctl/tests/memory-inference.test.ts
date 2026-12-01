@@ -108,15 +108,21 @@ it('cancels a background prompt for foreground coordination and drains cleanly o
   const blocked = memoryExtraction(source, [{ op: 'upsert', category: 'ongoing_fact', factKey: 'manager', content: '团队使用 pnpm。' }])
   await fixture.start({ steps: [], variants: [
     memoryTriage(source, 'distill'), { ...blocked, steps: [gate('memory-in-flight'), ...blocked.steps] },
+    { channel: 'router', startsWith: source, steps: [chunk('已收到偏好。')] },
     { channel: 'router', startsWith: '好的', steps: [chunk('收到。')] },
   ] }, { routerEnabled: true })
-  await fixture.send('start', source)
+  const first = await fixture.send('start', source)
+  using db = openDatabase(fixture.isolation.database)
+  await expect.poll(async () => (await fixture.tasks()).find(({ id }) => id === first.turn.id)?.executionStatus, poll).toBe('completed')
+  const pending = () => db.prepare("SELECT id FROM usage_attempts WHERE origin = 'memory_extract' AND outcome = 'pending'").get()?.id
+  await expect.poll(pending, poll).toEqual(expect.any(String))
   await expect.poll(() => fixture.reached('memory-in-flight'), poll).toBe(true)
+  const preempted = String(pending())
   await fixture.send('foreground', '好的')
   await expect.poll(async () => (await fixture.bootstrap()).tailMessages.some(({ text }) => text === '收到。'), poll).toBe(true)
+  await expect.poll(() => db.prepare('SELECT outcome FROM usage_attempts WHERE id = ?').get(preempted)?.outcome, poll).toBe('cancelled')
   await expect.poll(async () => (await fixture.memoryPrompts()).length, poll).toBeGreaterThanOrEqual(4)
 
-  using db = openDatabase(fixture.isolation.database)
   expect(processed(db)).toBe(0)
   expect((await memory()).items).toEqual([])
   expect(await fixture.stop()).toEqual({ code: 0, signal: null })

@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
 import { liveRouter, readRouterDecision } from './router-owner.ts'
-import { hasControlContext, readRouterIntentInputInTransaction } from './router-intent-input.ts'
+import { hasControlContext, intentSources, readRouterIntentInputInTransaction } from './router-intent-input.ts'
 import type { RouterIntentInput } from './router-intent-input.ts'
 import { closeRouterCheckInTransaction, hasActiveRouterCheck, readCheckInput, readRouterCheck, registerRouterFallbackInTransaction } from './router-checks.ts'
 import type { CheckVerdict, RouterProposal } from './router-checks.ts'
@@ -16,6 +16,7 @@ import { openingText } from './opening-text.ts'
 import { appendOpening, findTask, readTurnInput, terminalTask } from './primary-tasks.ts'
 import { cancelTaskInTransaction } from './task-cancellation.ts'
 import { createTaskThreadInTransaction } from './task-thread-admission.ts'
+import { findRouterBatch } from './router-batches.ts'
 import { dispatchInTransaction } from './worker-dispatches.ts'
 import type { DispatchInput } from './worker-dispatches.ts'
 
@@ -23,7 +24,7 @@ export { liveRouter, readRouterDecision } from './router-owner.ts'
 
 type Dispatch = { action: 'dispatch_worker' | 'fallback_dispatch'; callId: string; input: DispatchInput; opening: string }
 type OpenThread = { action: 'open_task_thread'; callId: string; title: string; initialBrief: string; cwd?: string }
-type Mutation = Dispatch | RouterProposal | OpenThread
+type Mutation = Dispatch | (RouterProposal & { sourceMessageId?: string }) | OpenThread
 type ThreadOptions = {
   directory: (cwd: string) => { cwd: string; branchLabel: string | null }
   desktopEnabled: boolean
@@ -33,7 +34,7 @@ type ThreadOptions = {
 type DispatchOptions = ThreadOptions | { allowDispatch?: boolean }
 type Action = Mutation['action'] | 'ask_clarification' | 'direct_reply'
 type ToolResult = { sessionId: string; anchorMessageId: string } | { workerTurnId: string } | { turnId: string; generation: number; status: 'cancelling' }
-type Recorded = { callId: string; dispatchKey?: string; digest: string; result: ToolResult }
+type Recorded = { callId: string; dispatchKey?: string; digest: string; result: ToolResult; sourceMessageId?: string }
 type Effects = {
   result: ToolResult
   thread?: Extract<ReturnType<typeof createTaskThreadInTransaction>, { result: 'created' }>
@@ -136,7 +137,8 @@ export function commitRouterMutationInTransaction(db: DatabaseSync, task: TurnV2
     const worker = dispatchInTransaction(db, live, mutation.callId, mutation.input, now)
     if (!worker) return
     const opening = Array.from(mutation.opening.trim()).slice(0, replyPreviewLimit).join('')
-    const receipt = appendOpening(db, live, opening || openingText(readTurnInput(db, live.id)), now)
+    const batch = findRouterBatch(db, live.sessionId, live.userMessageId)
+    const receipt = (batch?.count ?? 0) > 1 ? undefined : appendOpening(db, live, opening || openingText(readTurnInput(db, live.id)), now)
     const result = { workerTurnId: worker.id }
     recordDecision(db, live, mutation.action, now, worker, { ...key, result })
     return { result, worker, receipt }
@@ -144,13 +146,19 @@ export function commitRouterMutationInTransaction(db: DatabaseSync, task: TurnV2
   if (mutation.action === 'steer_worker' ? !mutation.instruction?.trim() : mutation.instruction !== undefined) return
   const target = findTask(db, mutation.turnId)
   if (!target || target.runEpoch !== live.runEpoch || !['queued', 'running'].includes(target.executionStatus)) return
-  const reference = readFrozenContext(db, live.id).replyTo?.activeWorker
-  if (reference && (reference.id !== mutation.turnId || reference.generation !== mutation.generation)) return
+  if (mutation.sourceMessageId) {
+    const input = readRouterIntentInputInTransaction(db, live)
+    if (!input || validateTarget(input, { ...mutation, intent: mutation.action === 'stop_worker' ? 'stop' : 'steer' }) === 'blocked') return
+  } else {
+    const reference = readFrozenContext(db, live.id).replyTo?.activeWorker
+    if (reference && (reference.id !== mutation.turnId || reference.generation !== mutation.generation)) return
+    if ((findRouterBatch(db, live.sessionId, live.userMessageId)?.count ?? 0) > 1) return
+  }
   const cancellation = cancelTaskInTransaction(db, live.sessionId, mutation.turnId, mutation.generation, now,
     { instruction: mutation.instruction, workerOnly: true })
   if (!cancellation) return
   const result = { turnId: cancellation.task.id, generation: cancellation.task.generation, status: 'cancelling' as const }
-  recordDecision(db, live, mutation.action, now, cancellation.task, { ...key, result })
+  recordDecision(db, live, mutation.action, now, cancellation.task, { ...key, result, sourceMessageId: mutation.sourceMessageId })
   return { result, cancellation }
 }
 
@@ -196,9 +204,11 @@ export function finishRouterDecisionInTransaction(db: DatabaseSync, task: TurnV2
   if (decision?.phase === 'pending' && options.fallback && decision.allow_fallback_dispatch === 1) {
     const { instruction, attachmentIds } = readTurnInput(db, task.id)
     const key = options.directAdmission ? 'direct' : 'fallback'
+    const batch = findRouterBatch(db, task.sessionId, task.userMessageId)
+    const brief = (batch?.count ?? 0) > 1 ? '按顺序处理本轮全部认证用户消息和各自附件。' : instruction
     const dispatch = commitRouterMutationInTransaction(db, task, {
       action: 'fallback_dispatch', callId: key, opening: '',
-      input: { dispatchKey: key, title: '后台任务', instruction, attachmentIds },
+      input: { dispatchKey: key, title: '后台任务', instruction: brief, attachmentIds },
     }, now)
     if (dispatch?.worker) return { dispatch, settlement: terminalTask(db, task, 'completed', now, null) }
   }
@@ -237,17 +247,17 @@ export function finishRouterVerification(db: DatabaseSync, task: TurnV2, now: nu
     const { decision } = options
     const clean = readCheckInput(row)
     const current = readRouterIntentInputInTransaction(db, task)
-    const sameOrigin = clean && current && clean.sourceMessageId === current.sourceMessageId
-      && clean.originUserText === current.originUserText && clean.replyToMessageId === current.replyToMessageId
-      && JSON.stringify(clean.referencedWorker) === JSON.stringify(current.referencedWorker)
+    const sameOrigin = clean && current && clean.version === current.version
+      && JSON.stringify(intentSources(clean)) === JSON.stringify(intentSources(current))
     let verdict: CheckVerdict = !clean || (options.lease && now >= row.deadline_ms) ? 'failed'
       : !sameOrigin ? 'blocked' : decision.outcome === 'control' ? decision.control.intent : decision.outcome
     const control = decision.outcome === 'control' ? decision.control : undefined
+    const source = clean && control && intentSources(clean).find((source) => clean.version === 1 || source.sourceMessageId === control.sourceMessageId)
     const action = control?.intent === 'stop' ? 'stop_worker' : 'steer_worker'
     if (verdict === 'stop' || verdict === 'steer') {
       if (!control || !current || !clean || !clean.activeWorkers.some((worker) => matchesWorker(worker, control))
         || validateTarget(current, control) === 'blocked'
-        || (control.intent === 'steer' && (!control.instruction || !clean.originUserText.includes(control.instruction)))
+        || (control.intent === 'steer' && (!control.instruction || !source?.originUserText.includes(control.instruction)))
         || (row.cause === 'proposal' && (row.action !== action || row.target_id !== control.turnId
           || row.target_gen !== control.generation
           || normalizeSteerInstruction(row.instruction ?? '') !== normalizeSteerInstruction(control.instruction ?? '')))) verdict = 'blocked'
@@ -292,6 +302,18 @@ export function recoverRouterDecision(db: DatabaseSync, task: TurnV2, now: numbe
   }
   if (finishInterruptedRouterCheckInTransaction(db, task, now)) return true
   const decision = readRouterDecision(db, task.id)
+  const batch = findRouterBatch(db, task.sessionId, task.userMessageId)
+  if (batch?.started) {
+    failDecision(db, task, now)
+    terminalTask(db, task, 'failed', now, '协调中断，请重试。')
+    return true
+  }
+  if (batch || (task.executionStatus === 'queued' && readFrozenContext(db, task.id).routerBatch && !db.prepare(
+    'SELECT 1 FROM turns WHERE id = ? AND heartbeat_at_ms IS NOT NULL',
+  ).get(task.id))) {
+    if (task.executionStatus === 'running') db.prepare("UPDATE turns SET execution_status = 'queued' WHERE id = ?").run(task.id)
+    return true
+  }
   if (decision?.phase === 'pending' && decision.allow_fallback_dispatch === 0) {
     if (task.executionStatus === 'queued') db.prepare("UPDATE turns SET execution_status = 'running' WHERE id = ?").run(task.id)
     failDecision(db, task, now)

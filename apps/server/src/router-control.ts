@@ -1,8 +1,9 @@
 import { z } from 'zod'
-import type { RouterIntentInput } from './db/router-intent-input.ts'
+import { intentSources } from './db/router-intent-input.ts'
+import type { RouterIntentInput, RouterIntentSource } from './db/router-intent-input.ts'
 
-type WorkerIdentity = NonNullable<RouterIntentInput['referencedWorker']>
-export type RouterControl = WorkerIdentity & { intent: 'stop' | 'steer'; instruction?: string }
+type WorkerIdentity = NonNullable<RouterIntentSource['referencedWorker']>
+export type RouterControl = WorkerIdentity & { intent: 'stop' | 'steer'; instruction?: string; sourceMessageId?: string }
 
 function bound(intent: RouterControl['intent'], target: WorkerIdentity, instruction?: string): RouterControl {
   return { intent, ...target, instruction }
@@ -16,7 +17,7 @@ export function normalizeSteerInstruction(text: string) {
   return text.replace(/^[\s"'“”‘’「」『』.,!?;:，。！？；：、]+|[\s"'“”‘’「」『』.,!?;:，。！？；：、]+$/gu, '')
 }
 
-function exact({ originUserText, referencedWorker: ref }: RouterIntentInput) {
+function exact({ originUserText, referencedWorker: ref }: RouterIntentSource) {
   const text = originUserText.trimStart()
   const stop = /^\/stop[ \t]+(\S+)[ \t]+([1-9]\d*)[ \t]*$/u.exec(text)
   if (stop?.[1]) return bound('stop', { turnId: stop[1], generation: Number(stop[2]) })
@@ -34,12 +35,33 @@ export function matchesWorker(a: WorkerIdentity, b: WorkerIdentity) {
   return a.turnId === b.turnId && a.generation === b.generation
 }
 
+export function eligibleControlSources(input: RouterIntentInput, target: WorkerIdentity) {
+  if (!input.activeWorkers.some((worker) => matchesWorker(worker, target))) return []
+  const sources = intentSources(input)
+  return sources.filter((source) => {
+    if (source.referencedWorker) return matchesWorker(source.referencedWorker, target)
+    if (input.version === 1) return true
+    if (source.replyToMessageId) return false
+    // An unquoted message cannot use another member's reference to disambiguate
+    // among active workers. The verifier still evaluates semantic conflicts.
+    return input.activeWorkers.length === 1 || !sources.some((other) => other.referencedWorker && matchesWorker(other.referencedWorker, target))
+  })
+}
+
 export function validateTarget(input: RouterIntentInput, control: RouterControl) {
-  if (!input.activeWorkers.some((worker) => matchesWorker(worker, control))) return 'blocked' as const
-  return !input.referencedWorker || matchesWorker(input.referencedWorker, control) ? control : 'blocked'
+  const sources = eligibleControlSources(input, control)
+  const selected = input.version === 2 ? sources.find(({ sourceMessageId }) => sourceMessageId === control.sourceMessageId) : sources[0]
+  if (!selected) return 'blocked' as const
+  if (control.intent === 'steer' && input.version === 2) {
+    const { instruction } = control
+    if (!instruction || !selected.originUserText.includes(instruction)
+      || sources.some((source) => source !== selected && source.originUserText.includes(instruction))) return 'blocked' as const
+  }
+  return control
 }
 
 export function parseExactControl(input: RouterIntentInput) {
+  if (input.version !== 1) return
   const command = exact(input)
   return command && (command === 'blocked' ? command : validateTarget(input, command))
 }

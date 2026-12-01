@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { routerBatchSchemaAvailable } from './router-batches.ts'
 import { limitBytes } from './context-text.ts'
 
 export const hotExchanges = 12
@@ -18,7 +19,14 @@ export function advanceCheckpointByExchange(db: DatabaseSync, sessionId: string,
     ) AND NOT EXISTS (SELECT 1 FROM archived_exchanges e WHERE e.user_message_id = m.id)
     ORDER BY m.seq LIMIT 1
   `).get(sessionId, watermark, hot.user_seq)
-  const cutoff = Number(blocker?.seq ?? hot.user_seq)
+  const edge = Number(blocker?.seq ?? hot.user_seq)
+  // Keep every member in the same checkpoint or hot-history partition.
+  const spanning = routerBatchSchemaAvailable(db) && db.prepare(`
+    SELECT min(m.seq) AS seq FROM router_batches b JOIN router_batch_members m USING (leader_id)
+    JOIN turns t ON t.id = b.leader_id
+    WHERE t.session_id = ? AND m.seq < ? AND b.high_seq >= ?
+  `).get(sessionId, edge, edge)
+  const cutoff = Number((spanning ? spanning.seq : null) ?? edge)
   const folded = db.prepare(`
     SELECT user_seq, user_excerpt, assistant_excerpt, attachment_summary FROM archived_exchanges
     WHERE session_id = ? AND folded_in_checkpoint = 0 AND user_seq > ? AND user_seq < ? ORDER BY user_seq

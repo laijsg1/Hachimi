@@ -8,6 +8,7 @@ import { transaction } from './database.ts'
 import { prepareMessage } from './message-admission.ts'
 import { enqueueMemoryDistillation, memoryRevision } from './memory-items.ts'
 import { findTask, insertTask, storeTurnInput } from './primary-tasks.ts'
+import { findRouterBatch } from './router-batches.ts'
 import { timelineMessageFrom } from './rows.ts'
 import { createSession, insertMessageV2, insertTimelineMessage } from './sessions.ts'
 import { findTaskThread, threadTranscript } from './task-threads.ts'
@@ -68,15 +69,16 @@ function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string,
     .get(sourceId, primaryId)
   if (!source || !canReplyToMessage({ role: String(source.role), kind: source.kind === null ? null : String(source.kind) })
     || Number(source.seq) > (upper ?? Number.MAX_SAFE_INTEGER)) return
+  const batch = source.role === 'user' ? findRouterBatch(db, primaryId, sourceId) : undefined
   const related = source.role === 'user' ? db.prepare(`
     SELECT max(m.seq) AS seq FROM messages m JOIN turns t ON t.id = m.turn_id
     WHERE t.user_message_id = ? AND m.session_id = ? AND m.seq <= ? AND m.role = 'assistant' AND (m.kind IS NULL OR m.kind <> 'receipt')
-  `).get(sourceId, primaryId, upper ?? Number.MAX_SAFE_INTEGER)?.seq : null
-  const watermark = Math.max(Number(source.seq), Number(related ?? 0))
+  `).get(batch?.rootId ?? sourceId, primaryId, upper ?? Number.MAX_SAFE_INTEGER)?.seq : null
+  const watermark = Math.min(upper ?? Number.MAX_SAFE_INTEGER, Math.max(Number(source.seq), batch?.highSeq ?? 0, Number(related ?? 0)))
   const sourceSeq = Number(source.seq)
   const preceding = threadTranscript(db, primaryId, 10, sourceSeq)
     .filter(({ role, kind }) => role !== 'system' && kind !== 'receipt')
-  const answer = watermark > sourceSeq ? threadTranscript(db, primaryId, 1, watermark) : []
+  const answer = typeof related === 'number' && related > sourceSeq ? threadTranscript(db, primaryId, 1, related) : []
   const questionSeq = source.role === 'assistant' && db.prepare(`
     SELECT m.seq FROM turns t JOIN messages m ON m.id = t.user_message_id
     WHERE t.id = ? AND m.session_id = ? AND m.seq < ? AND m.role = 'user'
@@ -85,7 +87,7 @@ function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string,
     : source.role === 'assistant' && source.kind !== 'scheduled_reminder' ? preceding.findLast(({ role }) => role === 'user') : undefined
   const messages = [...preceding, ...answer]
   if (question && !messages.some(({ id }) => id === question.id)) messages.unshift(question)
-  const chosen = (seq: number) => seq === sourceSeq || seq === watermark || seq === question?.seq
+  const chosen = (seq: number) => seq === sourceSeq || seq === related || seq === question?.seq
   const bounded = messages.map(({ id, seq, role, text, provenance }) => ({
     id, seq, role, provenance, text: limitBytes(text, chosen(seq) ? 2048 : 512),
   }))

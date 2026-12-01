@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { readFrozenContext } from './primary-read.ts'
+import { routerBatchSources } from './router-batches.ts'
 import { insertTask, readTurnInput, storeTurnInput } from './primary-tasks.ts'
 
 export type DispatchInput = {
@@ -13,10 +14,13 @@ export function dispatchInTransaction(db: DatabaseSync, router: TurnV2, callId: 
   if (router.source !== 'router' || !['queued', 'running'].includes(router.executionStatus)) return
   if (db.prepare('SELECT 1 FROM worker_dispatches WHERE router_turn_id = ?').get(router.id)) return
   const root = readTurnInput(db, router.id)
-  const imageIds = new Set(readFrozenContext(db, router.id).replyTo?.imageIds)
-  const attachmentIds = input.attachmentIds ?? []
-  const allowed = new Set([...root.attachmentIds, ...imageIds])
-  if (!attachmentIds.every((id) => allowed.has(id)) || (input.desktop === true && !root.allowDesktop)) return
+  const members = routerBatchSources(db, router.sessionId, router.userMessageId)
+  const uploads = members.length > 1 ? members.flatMap((member) => member.attachmentIds) : root.attachmentIds
+  const imageIds = new Set(members.length > 1 ? members.flatMap((member) => member.replyTo?.imageIds ?? [])
+    : readFrozenContext(db, router.id).replyTo?.imageIds)
+  const allowed = new Set([...uploads, ...imageIds])
+  if (!(input.attachmentIds ?? []).every((id) => allowed.has(id)) || (input.desktop === true && !root.allowDesktop)) return
+  const attachmentIds = members.length > 1 ? [...allowed] : input.attachmentIds ?? []
   const allowDesktop = root.allowDesktop && input.desktop !== false
   const dispatchKey = createHash('sha256').update(JSON.stringify([router.id, callId])).digest('hex')
   const task = insertTask(db, {

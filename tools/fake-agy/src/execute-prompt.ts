@@ -57,7 +57,8 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
     const memory = session.zeroTool ? readMemoryPrompt(rawText) : undefined
     const ambient = session.zeroTool ? readAmbientPrompt(rawText) : undefined
     const channel = ambient?.channel ?? memory?.channel ?? (intent ? 'intent' : session.zeroTool && rawText.startsWith('TASK_THREAD_TITLE\n') ? 'thread_title' : role)
-    const text = memory?.userText ?? intent?.originUserText ?? rawText
+    const intentText = intent?.version === 2 ? intent.messages.map(({ originUserText }) => originUserText).join('\n\n') : intent?.originUserText
+    const text = memory?.userText ?? intentText ?? rawText
     const specialized = Boolean(intent || memory || ambient || channel === 'thread_title')
     const execution = scenario.variants.find((variant) => (variant.channel === channel || (!variant.channel && !specialized))
       && (!variant.ambientContains || ambient?.current.includes(variant.ambientContains))

@@ -11,6 +11,7 @@ import { routerCheckWatchdogGraceMs } from './router-checks.ts'
 import { continueRoutineRun } from './routines.ts'
 import { operationReceiptFrom, turnV2From } from './rows.ts'
 import { insertTimelineMessage } from './sessions.ts'
+import { recordRouterBatchReply } from './context-batch-archive.ts'
 import { settleContextEntry } from './context-archive.ts'
 
 export function beginCancellation(db: DatabaseSync, sessionId: string, id: string, generation: number, now: number, instruction?: string, watchdogReason?: string) {
@@ -80,10 +81,11 @@ function holdPendingSteers(db: DatabaseSync, task: TurnV2, now: number, message?
     db.prepare('UPDATE messages SET text = ? WHERE id = ?').run(combined, message.id)
     message.text = combined
   } else {
-    insertTimelineMessage(db, {
+    const message = insertTimelineMessage(db, {
       id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'system', kind: 'system_notice',
       localId: null, createdAtMs: now, attachments: [], text: `${task.title}：${notice}`,
     })
+    recordRouterBatchReply(db, task.sessionId, task.userMessageId, message.id)
   }
   return held
 }

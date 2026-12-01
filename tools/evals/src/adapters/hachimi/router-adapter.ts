@@ -124,7 +124,7 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
       },
     })
     if (route !== 'direct') {
-      const task = claimTask(db, primary, 'router', epoch, Date.now())
+      const task = claimTask(db, primary, 'router', epoch, admitted.message.createdAtMs + 1001)
       assert.equal(task?.id, admitted.turn.id)
       assert.ok(task)
       await service.execute(task, shutdown.signal)
@@ -198,7 +198,7 @@ export async function evaluateIntent(channel: AmbientInference, directory: strin
   const { events, steering, permissions } = routerServices(db, primary, directory, signal)
   try {
     if (admitted.turn.executionStatus === 'queued') {
-      const task = claimTask(db, primary, 'router', epoch, Date.now())
+      const task = claimTask(db, primary, 'router', epoch, admitted.message.createdAtMs + 1001)
       assert.ok(task && task.id === admitted.turn.id)
       const coord: Model = async ({ text: reply }) => { reply('Ordinary answer'); return 'completed' }
       const router = createPrimaryRouter(db, sample.input.route === 'bypass' && !sample.input.fault ? coord : undefined, {
@@ -238,7 +238,7 @@ export async function evaluateIntent(channel: AmbientInference, directory: strin
 }
 
 function dispatchSeed(db: Db, primary: string, root: TurnV2, text: string) {
-  const task = claimTask(db, primary, 'router', epoch, Date.now())
+  const task = claimTask(db, primary, 'router', epoch, root.startedAtMs + 1001)
   assert.equal(task?.id, root.id)
   assert.ok(task)
   const result = commitRouterMutation(db, task, {

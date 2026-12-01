@@ -35,7 +35,7 @@ function fixture(db: ReturnType<typeof openDatabase>) {
     return result
   }
   const claim = (lane: 'router' | 'worker') => {
-    const task = claimTask(db, sessionId, lane, 'epoch', 100)
+    const task = claimTask(db, sessionId, lane, 'epoch', lane === 'router' ? 1100 : 100)
     if (!task) throw new Error('task expected')
     return task
   }
@@ -155,8 +155,9 @@ it.each([
   h.admit(text, { replyToMessageId: reference ? quoted.id : undefined })
   const router = h.claim('router')
   const source = readRouterIntentInput(db, router)
-  expect(source?.originUserText).toBe(text)
-  expect(source?.referencedWorker).toEqual(reference ? { turnId: task.id, generation: 1 } : null)
+  expect(source?.version).toBe(1)
+  expect(source?.version === 1 && source.originUserText).toBe(text)
+  expect(source?.version === 1 && source.referencedWorker).toEqual(reference ? { turnId: task.id, generation: 1 } : null)
   expect(source?.activeWorkers[0]).toEqual({ turnId: task.id, generation: 1, originUserText: 'weekly data analysis' })
   expect(JSON.stringify(source)).not.toContain('Untrusted quoted assistant text')
   const proposed = vi.fn()
@@ -283,7 +284,7 @@ it('uses the verification deadline instead of the original Router watchdog and d
   const router = h.claim('router')
   expect(await h.tools(router).tool(controlCall(task))).toEqual({ status: 'pending_verification' })
   const lease = beginRouterVerification(db, router, 45_100)!
-  expect(stalledTasks(db, h.sessionId, 55_100, 0)).toEqual([])
+  expect(stalledTasks(db, h.sessionId, task.startedAtMs + 55_000, 0)).toEqual([])
   const decision = await verifyRouterIntent(lease.input!, new AbortController().signal,
     () => ({ intent: 'stop', targetTurnId: task.id }), microUsage)
   expect(finishRouterVerification(db, router, lease.deadline + 1, { decision, lease: lease.lease, fallback: true })
@@ -297,8 +298,8 @@ it('allows only one transactional fallback and identifies unrecovered Routers af
   const h = fixture(db)
   h.admit('Read public information')
   const task = h.claim('router')
-  expect(stalledTasks(db, h.sessionId, 55_099, 0)).toEqual([])
-  expect(stalledTasks(db, h.sessionId, 55_100, 0)).toMatchObject([{ id: task.id }])
+  expect(stalledTasks(db, h.sessionId, task.startedAtMs + 54_999, 0)).toEqual([])
+  expect(stalledTasks(db, h.sessionId, task.startedAtMs + 55_000, 0)).toMatchObject([{ id: task.id }])
   const options = { status: 'failed', text: 'partial preview', fallback: true, timedOut: true } as const
   expect(finishRouterDecision(db, task, 40_000, options)?.dispatch?.worker?.source).toBe('worker')
   expect(finishRouterDecision(db, task, 40_001, options)).toBeUndefined()
@@ -311,6 +312,7 @@ it('allows only one transactional fallback and identifies unrecovered Routers af
   expect(finishRouterDecision(db, visible, 40_003, options)).not.toHaveProperty('dispatch')
   expect(readRouterDecision(db, visible.id)?.phase).toBe('failed')
   const pending = h.admit('Stop the worker')
+  db.prepare("UPDATE turn_inputs SET context = json_remove(context, '$.routerBatch') WHERE turn_id = ?").run(pending.turn.id)
   recoverPrimaryTasks(db, 40_004, 'new-epoch')
   expect(readRouterDecision(db, pending.turn.id)?.phase).toBe('failed')
   expect(findTask(db, pending.turn.id)?.executionStatus).toBe('failed')

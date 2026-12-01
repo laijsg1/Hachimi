@@ -5,6 +5,7 @@ import { bindAttachments } from './attachments.ts'
 import { transaction } from './database.ts'
 import { prepareMessage } from './message-admission.ts'
 import { findTask, insertTask, storeTurnInput } from './primary-tasks.ts'
+import { routerBatchSchemaAvailable } from './router-batches.ts'
 import { readRouterIntentInputInTransaction } from './router-intent-input.ts'
 import { readFrozenContext } from './primary-read.ts'
 import { clarifyRouterDecisionInTransaction, commitRouterMutationInTransaction, finishRouterDecisionInTransaction, finishRouterFaultInTransaction, insertRouterDecision } from './router-decisions.ts'
@@ -54,7 +55,9 @@ export function admitPrimaryMessage(db: DatabaseSync, sessionId: string, request
       id: messageId, turnId, sessionId, localId, text, role: 'user', createdAtMs: now, attachments: prepared.attachments,
     }, payloadHash, replyToMessageId)
     bindAttachments(db, attachmentIds, sessionId, messageId, turnId, now)
+    const batchable = !deterministic && !options.desktop && !isRouterControlCommand(text) && routerBatchSchemaAvailable(db)
     storeTurnInput(db, parent, {
+      routerBatch: batchable ? { maxPromptBytes: options.maxPromptBytes, canDispatch: options.canDispatch !== false } : undefined,
       instruction: text, attachmentIds, desktop: options.desktop, allowDesktop: options.desktopEnabled ?? options.desktop, replyToMessageId,
     })
     if (isRouterControlCommand(text)) {

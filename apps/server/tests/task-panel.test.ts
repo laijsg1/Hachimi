@@ -24,8 +24,8 @@ it('counts and pages active background work in its own session and reports runni
   const workers = Array.from({ length: 20 }, (_, i) => admit('queued worker ' + i, true))
   const child = transaction(db, () => createTaskThreadInTransaction(db, primary, { localId: 'child', title: 'Child', text: '独立任务' }, options, { key: 'child' }))
   if (child.result !== 'created') throw new Error('子会话创建失败')
-  for (let i = 0; i < 21; i++) admit('router ' + i, false, 4)
-  const router = claimTask(db, primary, 'router', options.runEpoch, 4)!
+  for (let i = 0; i < 21; i++) admit('router ' + i, false, 4 + i * 1001)
+  const router = claimTask(db, primary, 'router', options.runEpoch, 1005)!
   const panel = (session: string, offset = 0) => readTransaction(db, () => listTaskPanel(db, session, 20, offset, 4))
 
   const chat = bootstrapPrimary(db, primary, options.runEpoch, 50, 20, 4)

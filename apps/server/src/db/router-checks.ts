@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
-import { matchesWorker, validateTarget } from '../router-control.ts'
+import { eligibleControlSources, matchesWorker } from '../router-control.ts'
 import { transaction } from './database.ts'
 import { liveRouter, readRouterDecision } from './router-owner.ts'
 import { readRouterIntentInputInTransaction, routerIntentInputSchema } from './router-intent-input.ts'
@@ -81,7 +81,7 @@ export function registerRouterProposal(db: DatabaseSync, task: TurnV2, visible: 
       && existing.call_id === proposal.callId && existing.digest === proposal.digest ? 'replay' : 'conflict'
     if (!visible?.activeWorkers.some((worker) => matchesWorker(worker, proposal))) return 'blocked'
     const current = readRouterIntentInputInTransaction(db, task)
-    if (!current || validateTarget(current, { ...proposal, intent: proposal.action === 'stop_worker' ? 'stop' : 'steer' }) === 'blocked') return 'blocked'
+    if (!current || !eligibleControlSources(current, proposal).length) return 'blocked'
     const activeWorkers = current.activeWorkers.filter((worker) => visible.activeWorkers.some((candidate) => matchesWorker(candidate, worker)))
     insertCheck(db, task, { ...current, activeWorkers }, now, deadline, proposal)
     return 'registered'

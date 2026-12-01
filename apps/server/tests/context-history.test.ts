@@ -36,6 +36,7 @@ function harness(db: ReturnType<typeof openDatabase>) {
     return result
   }
   function claim(lane: QueueLane) {
+    if (lane === 'router') clock += 1001
     const task = claimTask(db, sessionId, lane, 'epoch', clock++)
     if (!task) throw new Error('expected queued task')
     return task

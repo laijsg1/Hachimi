@@ -4,6 +4,7 @@ import { maxSettledOrder } from './context-archive.ts'
 import { hotExchanges } from './context-checkpoint.ts'
 import { limitBytes } from './context-text.ts'
 import { threadTranscript } from './task-threads.ts'
+import { routerBatchSchemaAvailable } from './router-batches.ts'
 import { freezeReplyTarget } from './message-references.ts'
 
 export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?: string) {
@@ -12,11 +13,22 @@ export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?:
   const checkpoint = db.prepare(`
     SELECT summary FROM context_checkpoints WHERE session_id = ? AND watermark_seq <= ?
   `).get(sessionId, inputWatermarkSeq)
-  const entries = db.prepare(`
-    SELECT entry_kind, user_excerpt, assistant_excerpt, attachment_summary FROM archived_exchanges
-    WHERE session_id = ? AND settled_seq <= ? AND settled_order <= ? AND user_message_id <> ?
-      AND folded_in_checkpoint = 0 ORDER BY user_seq DESC LIMIT ?
-  `).all(sessionId, inputWatermarkSeq, settled, userMessageId, hotExchanges).reverse()
+  const columns = 'entry_kind, user_excerpt, assistant_excerpt, attachment_summary'
+  const scope = 'session_id = $session AND settled_seq <= $seq AND settled_order <= $settled AND user_message_id <> $origin AND folded_in_checkpoint = 0'
+  const bindings = { session: sessionId, seq: inputWatermarkSeq, settled, origin: userMessageId, limit: hotExchanges }
+  const entries = routerBatchSchemaAvailable(db) ? db.prepare(`
+    WITH tail AS (
+      SELECT user_message_id, b.leader_id FROM archived_exchanges e LEFT JOIN router_batch_members b ON b.message_id = e.user_message_id
+      WHERE ${scope} ORDER BY user_seq DESC LIMIT $limit
+    ), roots AS (
+      SELECT user_message_id FROM tail
+      UNION SELECT m.message_id FROM router_batch_members m WHERE m.leader_id IN (SELECT leader_id FROM tail)
+    )
+    SELECT ${columns} FROM archived_exchanges WHERE user_message_id IN (SELECT user_message_id FROM roots)
+      AND ${scope} ORDER BY user_seq
+  `).all(bindings) : db.prepare(`
+    SELECT ${columns} FROM archived_exchanges WHERE ${scope} ORDER BY user_seq DESC LIMIT $limit
+  `).all(bindings).reverse()
   const archivedHistory = entries.flatMap((entry) => {
     const user = [entry.user_excerpt, entry.attachment_summary].filter(Boolean).join(' ')
     const answer = String(entry.assistant_excerpt)

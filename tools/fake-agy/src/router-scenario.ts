@@ -2,11 +2,15 @@ import { z } from 'zod'
 import type { mountMcp, mcpCall } from './mcp.ts'
 
 const identity = z.object({ turnId: z.string(), generation: z.number() })
-const intentInput = z.strictObject({
-  version: z.literal(1), sourceMessageId: z.string(), replyToMessageId: z.string().nullable(),
+const source = z.strictObject({
+  sourceMessageId: z.string(), replyToMessageId: z.string().nullable(),
   originUserText: z.string(), referencedWorker: identity.nullable(),
-  activeWorkers: z.array(identity.extend({ originUserText: z.string() })),
 })
+const activeWorkers = z.array(identity.extend({ originUserText: z.string() }))
+const intentInput = z.discriminatedUnion('version', [
+  source.extend({ version: z.literal(1), activeWorkers }),
+  z.strictObject({ version: z.literal(2), messages: z.array(source.extend({ seq: z.number() })), activeWorkers }),
+])
 
 export function readIntentPrompt(text: string) {
   const start = 'Classify the current authenticated user message about active workers.'
@@ -15,12 +19,13 @@ export function readIntentPrompt(text: string) {
 }
 
 export function intentReply(input: ReturnType<typeof readIntentPrompt>, step?: {
-  intent: 'none' | 'stop' | 'steer' | 'ambiguous'; target?: string; instruction?: string
+  intent: 'none' | 'stop' | 'steer' | 'ambiguous'; target?: string; instruction?: string; source?: string
 }) {
   if (!step || step.intent === 'none' || step.intent === 'ambiguous') return { intent: step?.intent ?? 'none' }
+  const source = input?.version === 1 ? input : input?.messages.find((message) => message.originUserText === step.source)
   const target = step.target
-    ? input?.activeWorkers.find(({ originUserText }) => originUserText === step.target) : input?.referencedWorker ?? input?.activeWorkers[0]
-  return { intent: step.intent, targetTurnId: target?.turnId, instruction: step.instruction }
+    ? input?.activeWorkers.find(({ originUserText }) => originUserText === step.target) : source?.referencedWorker ?? input?.activeWorkers[0]
+  return { intent: step.intent, targetTurnId: target?.turnId, instruction: step.instruction, ...(input?.version === 2 && { sourceMessageId: source?.sourceMessageId }) }
 }
 
 export function visibleControlTarget(blocks: { type: string; text?: string; _meta?: Record<string, unknown> }[]) {

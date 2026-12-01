@@ -219,7 +219,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         const parentStatus = task.parentTurnId ? findTask(db, task.parentTurnId)?.executionStatus : undefined
         const semanticChannel = resolveRoutingChannel(task.parentTurnId, parentStatus, ctx.routingChannel)
         const routingContext = await resolveModelRoutingContext(semanticChannel, input.routing, {
-          instruction: input.instruction, multimodal: input.attachmentIds.length > 0 || blocks.some(({ type }) => type === 'image'),
+          instruction: input.instruction, multimodal: input.attachmentIds.length > 0 || blocks.some(({ type }) => type === 'image' || type === 'resource'),
           desktop: input.desktop, browserEnabled: Boolean(tools?.browser),
         }, { ...usage, role: 'micro', origin: 'routing_classify' }, signal)
         const routing = createWorkerModelRouting(db, ctx.modelRouter, task, input.routing, routingContext, attemptNo, previous)

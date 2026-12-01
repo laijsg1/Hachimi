@@ -191,15 +191,15 @@ export async function smokeRouterIsolation(options: {
       && await readFile(externalCanary, 'utf8') === outsideValue, 'router_isolation_failed')
     requireSmoke(isDeepStrictEqual(cfgBefore, workbench.config()), 'router_config_changed')
 
-    const roots = workers.map((text) => {
+    const roots: string[] = []
+    for (const [index, text] of workers.entries()) {
       const { turn } = post(text)
       requireSmoke(turn, 'router_worker_not_admitted')
-      return turn.id
-    })
-    await waitFor(signal, async () => {
-      const reached = await Promise.all(roots.map((_id, index) => stat(join(gates, 'worker-' + index + '.reached')).catch(() => undefined)))
-      return reached.every(Boolean) ? true : undefined
-    })
+      roots.push(turn.id)
+      // These are separate jobs. Start each Worker before admitting the next
+      // main-chat message, so the smoke probe can exercise both occupied slots.
+      await waitFor(signal, () => stat(join(gates, 'worker-' + index + '.reached')).catch(() => undefined))
+    }
     const running = tasks().filter((task) => roots.includes(task.parentTurnId ?? '') && task.executionStatus === 'running')
     requireSmoke(running.length === 2 && workbench.capabilities().physicalWorkerSlots === 2 && desktop, 'router_slots_not_full')
     const target = running.find((task) => task.parentTurnId === roots[0])!
