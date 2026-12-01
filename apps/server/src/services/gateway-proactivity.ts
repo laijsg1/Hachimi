@@ -1,10 +1,9 @@
 import type { AgentExecutor } from '../acp/agent-executor.ts'
-import { EventCollapser } from '../acp/event-collapser.ts'
 import type { openDatabase } from '../db/database.ts'
 import { readHeartbeatPreference, readHeartbeatState, recordHeartbeatNotice, saveHeartbeatState } from '../db/heartbeat.ts'
 import { getSession } from '../db/sessions.ts'
 import { createCronService } from '../proactive/cron-service.ts'
-import { createHeartbeat } from '../proactive/heartbeat.ts'
+import { createHeartbeat, executeTransientHeartbeatPrompt } from '../proactive/heartbeat.ts'
 import type { HeartbeatOptions } from '../proactive/heartbeat.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import { createHeartbeatService } from './heartbeat-service.ts'
@@ -46,20 +45,8 @@ export function gatewayProactivity(ctx: Context) {
     userEnabled: () => readHeartbeatPreference(db),
     target: () => sessionId,
     defer: primary.deferHeartbeat,
-    async execute(sessionId, prompt, signal) {
-      let providerStatus: number | undefined
-      let text = ''
-      const collapser = new EventCollapser()
-      const result = await executor.execute({
-        sessionId, text: prompt, signal: AbortSignal.any([signal, ctx.shutdown]), transient: true,
-        onProviderError(status) { providerStatus = status },
-        onUpdate(update) {
-          const event = collapser.consumeUpdate(update)
-          if (event.type === 'text' && text.length < 8193) text += event.text.slice(0, 8193 - text.length)
-        },
-        async onPermission() { return { outcome: 'cancelled' } },
-      })
-      return result === 'completed' ? { text } : { status: providerStatus }
+    execute(sessionId, prompt, signal) {
+      return executeTransientHeartbeatPrompt(executor, sessionId, prompt, AbortSignal.any([signal, ctx.shutdown]))
     },
     publish(sessionId, text, state) {
       const message = recordHeartbeatNotice(db, sessionId, text, Date.now(), state)

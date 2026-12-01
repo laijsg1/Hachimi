@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
-import type { EvalInput } from '../contracts/targets.ts'
-import { loadDataset } from '../core/dataset.ts'
+import type { EvalInput, ToolBudgetCase } from '../contracts/targets.ts'
+import type { checkDatasets } from '../core/dataset.ts'
 import { extractScore, triageScore } from '../core/scorers/ambient.ts'
 import { memoryScore } from '../core/scorers/memory.ts'
 import { heartbeatScore, toolBudgetScore } from '../core/scorers/proactive.ts'
@@ -10,6 +10,7 @@ import type { Strategy } from './degenerate/strategies.ts'
 import { bandit } from './hachimi/bandit.ts'
 import { checkPublicCorpus } from './hachimi/public-fixture.ts'
 import { checkUsageDecoding } from './hachimi/smoke-proof.ts'
+import { measureToolBudgetCase } from './hachimi/tool-budget-adapter.ts'
 import { checkBoundaries } from '../check-boundaries.ts'
 
 export async function checkDegenerates(samples: EvalInput[]) {
@@ -40,24 +41,30 @@ export async function checkDegenerates(samples: EvalInput[]) {
   const storeHb = heartbeatScore(await Promise.all(heartbeats.map(async (sample) => [sample, await degenerate('store-all').heartbeat(sample)] as const)))
   assert.equal(drop.gates.recall, false)
   assert.equal(storeTriage.gates.overGranularity, false)
-  assert.equal(reply.gates.macroF1, false)
-  assert.equal(easy.gates.complexityAgreement, false)
-  assert.equal(longLow.gates.longEasy, false)
-  assert.equal(longLow.verdicts.longEasy, 'fail')
+  if (dispatch.some(({ gold }) => gold.allowed.length === 1 && gold.allowed[0] !== 'reply')) {
+    assert.equal(reply.gates.macroF1, false)
+  }
+  if (classify.length > 0) {
+    assert.equal(easy.gates.complexityAgreement, false)
+    assert.equal(longLow.gates.longEasy, false)
+    assert.equal(longLow.verdicts.longEasy, 'fail')
+    assert.equal(allMedium.gates.complexityAgreement, false)
+  }
   assert.equal(allMedium.metrics.longEasyPrecision, null)
   assert.equal(allMedium.verdicts.longEasy, 'insufficient_evidence')
-  assert.equal(allMedium.gates.complexityAgreement, false)
   assert.equal(broad.gates.relevance, false)
-  assert.equal(single.gates.relevance, false)
+  if (extract.some(({ gold }) => gold.topics.length > 1)) assert.equal(single.gates.relevance, false)
   assert.equal(single.metrics.evidenceMatchAfterHitRate, 1)
   assert.equal(merge.gates.pairF1, false)
   assert.equal(dropMem.gates.durableRecall, false)
   assert.equal(storeMem.gates.abstentionRate, false)
-  assert.equal(storeMem.gates.overGranularity, false)
+  assert.equal(storeMem.gates.overGranularity, memory.some(({ gold }) => gold.tooGranular) ? false : null)
   assert.equal(dropTools.gates.requiredRecall, false)
-  assert.equal(storeTools.gates.irrelevanceAbstention, false)
+  const hasIrrelevance = tools.some(({ gold, input }) => gold.expectEmpty && input.scenario !== 'under_budget')
+  assert.equal(storeTools.gates.irrelevanceAbstention, hasIrrelevance ? false : null)
   assert.equal(storeTools.gates.budgetCompliance, false)
-  assert.equal(dropHb.gates.alertRecall, false)
+  const hasScoredAlert = heartbeats.some(({ gold }) => gold.shouldNotify && !gold.observationOnly)
+  assert.equal(dropHb.gates.alertRecall, hasScoredAlert ? false : null)
   assert.equal(storeHb.gates.silenceRate, false)
   return { dropAll: drop.metrics.recall, storeAllTriageOverGranular: storeTriage.metrics.overGranularityRate,
     replyAll: reply.metrics.macroF1, easyOnly: easy.metrics.complexityAgreement,
@@ -70,8 +77,20 @@ export async function checkDegenerates(samples: EvalInput[]) {
     dropAllHeartbeat: dropHb.metrics.alertRecall, storeAllHeartbeatSilence: storeHb.metrics.silenceRate }
 }
 
-export async function offlineCheck() {
-  const dev = await loadDataset('dev')
+export function checkToolBudget(sample: ToolBudgetCase) {
+  const { bytes, limit } = measureToolBudgetCase(sample)
+  const underBudget = sample.input.scenario === 'under_budget'
+  assert.ok(underBudget ? bytes <= limit : bytes > limit,
+    'DATASET_INVALID: ' + sample.caseId + ' (' + sample.input.scenario + ') catalog is ' + bytes +
+    ' bytes, expected ' + (underBudget ? '<= ' : '> ') + limit)
+}
+
+export async function offlineCheck({ dev, holdout, redline }: Awaited<ReturnType<typeof checkDatasets>>) {
+  const toolBudgets = Object.fromEntries(Object.entries({ dev, holdout, redline }).map(([split, { cases }]) => {
+    const tools = cases.filter((sample) => sample.suite === 'tool-budget')
+    tools.forEach(checkToolBudget)
+    return [split, tools.length]
+  }))
   const objective = dev.cases.filter((sample) => sample.suite === 'routing-pareto').flatMap(({ gold }) =>
     'objective' in gold ? [gold.objective] : [])
   for (const answer of objective) {
@@ -81,7 +100,7 @@ export async function offlineCheck() {
   const [strategies, corpus, ledger, boundaries] = await Promise.all([
     checkDegenerates(dev.cases), checkPublicCorpus(), bandit(74), checkBoundaries(),
   ])
-  return { strategies, corpus, bandit: { events: ledger.ledger.length, catalog: ledger.catalog.length,
+  return { strategies, corpus, toolBudgets, bandit: { events: ledger.ledger.length, catalog: ledger.catalog.length,
     coldStarts: ledger.coldStarts, rounds: ledger.rounds, regret: ledger.regret, randomRegret: ledger.randomRegret },
     objective: objective.length, boundaries, usage: checkUsageDecoding() }
 }

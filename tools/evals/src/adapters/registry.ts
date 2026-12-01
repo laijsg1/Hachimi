@@ -1,6 +1,6 @@
 import type { DispatchCase, Target, TargetSession } from '../contracts/targets.ts'
 import { degenerate, strategyNames } from './degenerate/strategies.ts'
-import { createAgyRuntime } from './hachimi/agy-runtime.ts'
+import { createAgyRuntime, observeWorker } from './hachimi/agy-runtime.ts'
 import { extract, surprise, triage } from './hachimi/ambient-adapter.ts'
 import { evaluateHeartbeat } from './hachimi/heartbeat-adapter.ts'
 import { memoryDistill } from './hachimi/memory-adapter.ts'
@@ -26,7 +26,7 @@ export async function createTarget(name: string, offlineOnly = false, dispatchCa
     intent: async (sample) => intent(await activeRuntime(), sample),
     memory: async (sample) => memoryDistill((await activeRuntime()).router.channel, sample),
     toolBudget: async (sample) => evaluateToolBudget((await activeRuntime()).router.channel, sample),
-    heartbeat: async (sample) => evaluateHeartbeat((await activeRuntime()).router.channel, sample),
+    heartbeat: async (sample) => evaluateHeartbeat(observeWorker(await activeRuntime()), sample),
   }
   return { target, telemetry: () => runtime?.telemetry ?? [], close: async () => { await runtime?.close() } }
 }

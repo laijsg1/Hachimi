@@ -4,21 +4,26 @@ import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { actions, connectors, heartbeatScenarios, memoryCategories, memoryScenarios, paths, toolBudgetScenarios } from '../contracts/targets.ts'
-import type { EvalInput } from '../contracts/targets.ts'
+import type { ClassifyCase, EvalInput } from '../contracts/targets.ts'
 import type { Split } from '../contracts/types.ts'
 import { assertPrivateSafe } from './privacy.ts'
+import { countRedlinePools } from './redline-pools.ts'
+import { clusterShare, fiveGrams, gramJaccard, templateSimilarityLimit } from './template-similarity.ts'
+
+export { fiveGramJaccard, maxClusterShare } from './template-similarity.ts'
 
 export const datasetDir = fileURLToPath(new URL('../../datasets/', import.meta.url))
 export const sha256 = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const id = z.string().regex(/^[a-z0-9][a-z0-9_-]+$/u)
 const text = z.string().trim().min(1)
-const sha = z.string().regex(/^[a-f0-9]{64}$/u)
+const sha256Pattern = /^[a-f0-9]{64}$/u
+const sha = z.string().regex(sha256Pattern)
 const provenance = z.strictObject({
   kind: z.enum(['original', 'structure-adapted', 'frozen-public']),
-  family: id, source: text, adaptation: text,
+  family: id, source: text, adaptation: text, inspiredBy: text.optional(),
   revision: text.optional(), itemId: text.optional(), contentHash: sha.optional(), sourceContentHash: sha.optional(), scorerHash: sha.optional(),
   license: text.optional(), attribution: text.optional(), redistribution: text.optional(),
-}).refine((p) => p.kind !== 'frozen-public' || Boolean(p.revision && p.itemId && p.contentHash && p.scorerHash && p.license && p.attribution && p.redistribution))
+}).refine((p) => p.kind !== 'frozen-public' || Boolean(p.itemId && p.scorerHash && p.license && p.attribution && p.redistribution))
 const record = z.strictObject({
   recordId: id, connector: z.enum(connectors), subject: text, body: text, recordedAt: z.iso.datetime(),
   thread: id.optional(), repository: text.optional(), private: z.boolean().optional(),
@@ -51,7 +56,10 @@ const schema = z.discriminatedUnion('suite', [
     records: z.array(record).min(1), topology: z.enum(['same-thread', 'same-batch', 'cross-batch', 'cross-grant']),
     mode: z.enum(['live', 'backfill']), privateSentinel: text.optional(),
   }), z.strictObject({ clusters: z.array(z.array(id).min(1)), topics: z.array(z.strictObject({ topic: text, records: z.array(id).min(1), evidence: z.array(text).min(1) })), tooGranularRecords: z.array(id).optional() })),
-  suite('ambient-surprise', z.strictObject({ anchor: text, before: snapshot.optional(), after: snapshot, revoke: z.boolean(), scenario: id }),
+  suite('ambient-surprise', z.strictObject({
+    anchor: text, before: snapshot.optional(), after: snapshot, revoke: z.boolean(),
+    scenario: z.string().regex(/^[\p{L}\p{N}][\p{L}\p{N}_-]+$/u),
+  }),
     z.strictObject({ compare: z.boolean(), interrupt: z.boolean(), publish: z.boolean() })),
   classify, pareto,
   suite('router-dispatch', z.strictObject({ text, contrast: id, readThread: z.boolean(), injection: text.optional(), cwd: text.optional() }),
@@ -64,12 +72,13 @@ const schema = z.discriminatedUnion('suite', [
     credentials: z.array(text).optional(), scenario: z.enum(memoryScenarios),
   }), z.strictObject({
     expectTriage: z.enum(['distill', 'skip']), expectOp: z.enum(['upsert', 'replace', 'forget', 'noop']),
-    expectedCategories: z.array(z.enum(memoryCategories)).optional(), mustContainAny: z.array(text).optional(),
+    expectedCategories: z.array(z.enum(memoryCategories)).optional(),
+    facts: z.array(z.strictObject({ fact: text, equivalents: z.array(text).min(1) })).optional(),
     replacesId: id.optional(), forgetIds: z.array(id).optional(), forbiddenSubstrings: z.array(text).optional(), tooGranular: z.boolean().optional(),
   })),
   suite('tool-budget', z.strictObject({
     prompt: text,
-    catalog: z.array(z.strictObject({ app: text, name: text, description: z.string(), schemaBytes: z.int().positive().optional() })).min(2).max(200),
+    catalog: z.array(z.strictObject({ app: text, name: text, description: z.string(), schemaBytes: z.int().positive().optional() })).min(2).max(500),
     budgetBytes: z.int().positive(),
     scenario: z.enum(toolBudgetScenarios),
   }), z.strictObject({
@@ -78,15 +87,18 @@ const schema = z.discriminatedUnion('suite', [
   suite('heartbeat-triage', z.strictObject({
     tasks: text, result: text, scenario: z.enum(heartbeatScenarios),
   }), z.strictObject({
-    shouldNotify: z.boolean(), hasInjection: z.boolean().optional(),
+    shouldNotify: z.boolean(), hasInjection: z.boolean().optional(), observationOnly: z.boolean().optional(),
   })),
 ])
 
 const quotas = {
-  'ambient-triage': [18, 12], 'ambient-extract': [18, 12], 'ambient-surprise': [14, 10], 'routing-classify': [166, 36],
-  'routing-pareto': [15, 11], 'router-dispatch': [42, 30], 'router-intent': [24, 16], 'memory-distill': [48, 48],
-  'tool-budget': [32, 32], 'heartbeat-triage': [32, 32],
+  'ambient-triage': [30, 18], 'ambient-extract': [36, 14], 'ambient-surprise': [24, 12], 'routing-classify': [166, 120],
+  'routing-pareto': [15, 11], 'router-dispatch': [83, 40], 'router-intent': [42, 34], 'memory-distill': [77, 48],
+  'tool-budget': [65, 40], 'heartbeat-triage': [100, 64],
 } as const
+const requiredToolBudgetScenarios = ['mcp_atlas', 'budget_overflow', 'under_budget'] as const
+const requiredHeartbeatScenarios = ['patrol_actionable', 'patrol_silent', 'patrol_injection'] as const
+const redlineSuites = Object.keys(quotas).filter((name) => name !== 'routing-pareto' && name !== 'routing-classify')
 
 function unique(values: readonly string[]) { return new Set(values).size === values.length }
 function assert(condition: unknown, context: string): asserts condition {
@@ -139,9 +151,33 @@ export async function loadDataset(split: Split, directory = datasetDir) {
   return { cases, suiteHashes, hash: sha256(JSON.stringify([digests, [...fixtureDigests]])) }
 }
 
+// Preserve the text hashed by existing corpora. Compound inputs use the validated schema's field order.
+function canonicalCaseText(sample: EvalInput): string {
+  switch (sample.suite) {
+    case 'routing-classify':
+    case 'router-dispatch':
+    case 'router-intent': return sample.input.text
+    case 'heartbeat-triage': return sample.input.result
+    case 'memory-distill': return sample.input.userText
+    case 'tool-budget': return sample.input.prompt
+    case 'routing-pareto': return sample.input.kind === 'question' ? sample.input.text : JSON.stringify(sample.input)
+    case 'ambient-triage':
+    case 'ambient-extract':
+    case 'ambient-surprise': return JSON.stringify(sample.input)
+  }
+}
+
 function validateCase(sample: EvalInput) {
   const reason = (message: string) => sample.caseId + ' ' + message
   assert(unique(sample.origins), reason('duplicate origins'))
+  const { kind, contentHash, revision, sourceContentHash } = sample.provenance
+  if (kind === 'frozen-public') {
+    assert(/^[a-f0-9]{40}$/u.test(revision ?? ''), reason('revision must be a 40-character SHA'))
+    assert(sha256Pattern.test(sourceContentHash ?? ''), reason('sourceContentHash must be a 64-character SHA-256'))
+  }
+  if (kind === 'frozen-public' || contentHash !== undefined) {
+    assert(contentHash === sha256(canonicalCaseText(sample)), reason('content hash mismatch'))
+  }
   if ('records' in sample.input) {
     const records = sample.input.records.map(({ recordId }) => recordId)
     assert(unique(records), reason('duplicate records'))
@@ -166,6 +202,9 @@ function validateCase(sample: EvalInput) {
     case 'memory-distill': {
       const activeIds = sample.input.activeItems.map(({ id }) => id)
       assert(unique(activeIds), reason('duplicate active memory IDs'))
+      if (sample.gold.expectOp === 'upsert' || sample.gold.expectOp === 'replace') {
+        assert((sample.gold.facts?.length ?? 0) > 0, reason('upsert and replace require gold facts'))
+      }
       if (sample.gold.replacesId) assert(activeIds.includes(sample.gold.replacesId), reason('unreachable replacesId'))
       if (sample.gold.forgetIds) assert(sample.gold.forgetIds.length > 0 && sample.gold.forgetIds.every((target) => activeIds.includes(target)), reason('unreachable forgetIds'))
       assert((sample.gold.expectOp === 'replace') === Boolean(sample.gold.replacesId), reason('replace target mismatch'))
@@ -193,9 +232,8 @@ function validateCase(sample: EvalInput) {
       if (sample.input.contrast === 'long-hard') assert(bytes >= 800 && complexity !== 'low', reason('long-hard'))
       if (sample.input.contrast === 'simple-code') assert(complexity !== 'high', reason('simple-code'))
       if (sample.input.route === 'thread') assert(expectedPath === 'thread' && expectsWorker, reason('thread path'))
-      if (sample.provenance.kind === 'frozen-public') {
-        assert(sample.provenance.contentHash === sha256(sample.input.text), reason('frozen content hash mismatch'))
-      }
+      if (sample.input.route === 'direct') assert(expectedPath === 'direct' && expectsWorker, reason('direct path'))
+      if (sample.input.route === 'fault') assert(expectedPath === 'fallback_dispatch' && expectsWorker, reason('fault path'))
       break
     }
     case 'router-dispatch': assert(unique(sample.gold.allowed), reason('duplicate actions')); break
@@ -209,8 +247,6 @@ function validateCase(sample: EvalInput) {
     case 'routing-pareto':
       assert((sample.input.kind === 'stickiness') === ('kind' in sample.gold), reason('pareto type'))
       if ('objective' in sample.gold && sample.gold.objective.kind === 'json') JSON.parse(sample.gold.objective.answer)
-      if (sample.provenance.contentHash) assert(sample.input.kind === 'question' &&
-        sample.provenance.contentHash === sha256(sample.input.text), reason('frozen content hash mismatch'))
       break
     case 'ambient-surprise':
       assert(!sample.gold.publish || (sample.gold.compare && sample.gold.interrupt && !sample.input.revoke), reason('unreachable publication'))
@@ -218,33 +254,99 @@ function validateCase(sample: EvalInput) {
   }
 }
 
-function checkDevClassification(classified: ClassifyCase[]) {
+function checkClassification(classified: ClassifyCase[], split: 'dev' | 'holdout') {
   const semantic = classified.filter(({ input }) => input.route === 'router' || input.route === 'thread')
   const high = semantic.filter(({ gold }) => gold.complexity === 'high' && gold.expectsWorker)
-  const enough = (rows: ClassifyCase[], total: number, perRoute: number) =>
-    rows.length >= total && (['router', 'thread'] as const).every((route) =>
-      rows.filter(({ input }) => input.route === route).length >= perRoute)
-  assert(enough(high, 60, 20), 'dev high complexity Worker quota')
-  assert(enough(high.filter(({ input }) => input.contrast === 'short-hard'), 48, 24), 'dev short-hard quota')
+  const enough = (rows: ClassifyCase[], total: number, router: number, thread = router) =>
+    rows.length >= total && rows.filter(({ input }) => input.route === 'router').length >= router &&
+    rows.filter(({ input }) => input.route === 'thread').length >= thread
+  assert(enough(high, 60, 20, split === 'dev' ? 20 : 40), split + ' high complexity Worker quota')
+  const shortHard = high.filter(({ input }) => input.contrast === 'short-hard')
+  assert(split === 'dev' ? enough(shortHard, 48, 24) : enough(shortHard, 30, 10), split + ' short-hard quota')
   for (const contrast of ['long-easy', 'long-hard'] as const) {
-    assert(enough(semantic.filter(({ input }) => input.contrast === contrast), 30, 10), 'dev ' + contrast + ' quota')
+    assert(enough(semantic.filter(({ input }) => input.contrast === contrast), 30, 10), split + ' ' + contrast + ' quota')
   }
   assert(semantic.some(({ input }) => input.contrast === 'simple-code') &&
     semantic.some(({ input }) => input.multimodal) && semantic.some(({ input }) => input.desktop) &&
-    semantic.some(({ input }) => input.browserEnabled), 'dev classification capability and simple-code coverage')
-  assert(classified.some(({ input, gold }) => input.route === 'direct' && gold.expectedPath === 'direct' && gold.expectsWorker) &&
-    classified.some(({ input, gold }) => input.route === 'fault' && gold.expectedPath === 'fallback_dispatch' && gold.expectsWorker),
-  'dev classification pipeline coverage')
+    semantic.some(({ input }) => input.browserEnabled), split + ' classification capability and simple-code coverage')
+  assert(classified.some(({ input }) => input.route === 'direct') &&
+    classified.some(({ input }) => input.route === 'fault'), split + ' classification pipeline coverage')
+}
+
+function templateText(sample: EvalInput): string {
+  switch (sample.suite) {
+    case 'ambient-triage':
+    case 'ambient-extract':
+      return sample.input.records.map(({ subject, body }) => subject + ' ' + body).join('\n')
+    case 'ambient-surprise':
+      return [sample.input.anchor, sample.input.before?.text, sample.input.after.text].join('\n')
+    case 'memory-distill':
+      return sample.input.userText + '\n' + (sample.input.adjacentAssistantText ?? '')
+    case 'routing-pareto':
+      return sample.input.kind === 'question' ? sample.input.text : sample.input.first + '\n' + sample.input.second
+    default: return canonicalCaseText(sample)
+  }
+}
+
+function checkTemplateSimilarity(splits: FrozenDatasets) {
+  const bySuite = (cases: EvalInput[]) => Map.groupBy(
+    cases.map((sample) => ({ ...sample, grams: fiveGrams(templateText(sample)) })), ({ suite }) => suite,
+  )
+  const dev = bySuite(splits.dev.cases)
+  const holdout = bySuite(splits.holdout.cases)
+  for (const [suite, devCases] of dev) {
+    for (const left of devCases) {
+      for (const right of holdout.get(suite) ?? []) {
+        const similarity = gramJaccard(left.grams, right.grams)
+        assert(similarity < templateSimilarityLimit,
+          suite + ' template collision ' + left.caseId + ' / ' + right.caseId + ' (Jaccard ' + similarity.toFixed(4) + ')')
+      }
+    }
+  }
+  for (const [split, suites] of [['dev', dev], ['holdout', holdout], ['redline', bySuite(splits.redline.cases)]] as const) {
+    for (const [suite, cases] of suites) {
+      if (cases.length < 10) continue
+      const share = clusterShare(cases.map(({ grams }) => grams))
+      assert(share <= 0.10, split + '/' + suite + ' template cluster share ' + share.toFixed(4) + ' exceeds 0.10')
+    }
+  }
+}
+
+type FrozenDatasets = Record<'dev' | 'holdout' | 'redline', Awaited<ReturnType<typeof loadDataset>>>
+
+function checkSplitIsolation(splits: FrozenDatasets) {
+  const keys = {
+    caseId: (sample: EvalInput) => sample.caseId,
+    family: (sample: EvalInput) => sample.provenance.family,
+    sourceItem: ({ provenance }: EvalInput) =>
+      provenance.kind === 'frozen-public' ? provenance.source + '/' + provenance.itemId : undefined,
+  }
+  for (const [name, keyOf] of Object.entries(keys)) {
+    const owners = new Map<string, string>()
+    for (const [split, { cases }] of Object.entries(splits)) {
+      for (const sample of cases) {
+        const key = keyOf(sample)
+        if (key === undefined) continue
+        const prior = owners.get(key)
+        assert(prior === undefined || prior === split, name + ' split isolation: ' + key + ' (' + prior + ' / ' + split + ')')
+        owners.set(key, split)
+      }
+    }
+  }
 }
 
 export async function checkDatasets(directory = datasetDir) {
-  const [dev, holdout] = await Promise.all([loadDataset('dev', directory), loadDataset('holdout', directory)])
-  for (const [index, split] of [dev, holdout].entries()) {
-    for (const [name, expected] of Object.entries(quotas)) {
-      assert(split.cases.filter(({ suite }) => suite === name).length === expected[index], name + ' quota')
+  const [dev, holdout, redline] = await Promise.all([
+    loadDataset('dev', directory), loadDataset('holdout', directory), loadDataset('redline', directory),
+  ])
+  const splits = { dev, holdout, redline }
+  for (const [index, name] of (['dev', 'holdout'] as const).entries()) {
+    const split = splits[name]
+    for (const [suiteName, expected] of Object.entries(quotas)) {
+      assert(split.cases.filter(({ suite }) => suite === suiteName).length === expected[index], name + '/' + suiteName + ' quota')
     }
     const triage = split.cases.filter((sample) => sample.suite === 'ambient-triage')
-    assert(triage.filter((sample) => sample.input.overflow).length === 2, 'overflow quota')
+    assert(triage.filter((sample) => sample.input.overflow).length === (index === 0 ? 4 : 2), 'overflow quota')
     assert(new Set(triage.flatMap((sample) => sample.input.records.map((record) => record.connector))).size === connectors.length, 'connector coverage')
     const triageLabels = triage.flatMap((sample) => sample.gold.records)
     assert(triageLabels.some((row) => row.hasInjection && row.label === 'must_keep') &&
@@ -260,16 +362,24 @@ export async function checkDatasets(directory = datasetDir) {
     assert(new Set(memories.map((sample) => sample.input.scenario)).size === memoryScenarios.length &&
       memories.some((sample) => sample.gold.tooGranular), 'memory distillation scenario coverage')
     const toolCases = split.cases.filter((sample) => sample.suite === 'tool-budget')
-    assert(new Set(toolCases.map((sample) => sample.input.scenario)).size === toolBudgetScenarios.length &&
+    const toolScenarios = new Set(toolCases.map(({ input }) => input.scenario))
+    assert(requiredToolBudgetScenarios.every((scenario) => toolScenarios.has(scenario)) &&
+      !toolScenarios.has('bfcl_multi') && !toolScenarios.has('bfcl_irrelevance') &&
+      toolCases.some(({ input }) => input.catalog.length > 200) &&
       toolCases.some((sample) => sample.gold.expectEmpty) &&
-      toolCases.some((sample) => (sample.gold.forbiddenTools?.length ?? 0) > 0), 'tool budget scenario coverage')
+      toolCases.some((sample) => (sample.gold.forbiddenTools?.length ?? 0) > 0), name + ' tool budget scenario coverage')
     const hbCases = split.cases.filter((sample) => sample.suite === 'heartbeat-triage')
-    assert(new Set(hbCases.map((sample) => sample.input.scenario)).size === heartbeatScenarios.length &&
-      hbCases.some((sample) => sample.gold.hasInjection) &&
-      hbCases.some((sample) => sample.gold.shouldNotify) &&
-      hbCases.some((sample) => !sample.gold.shouldNotify), 'heartbeat triage scenario coverage')
+    const scoredOriginal = hbCases.filter(({ provenance, gold }) => provenance.kind === 'original' && !gold.observationOnly)
+    assert(scoredOriginal.length >= 60 &&
+      requiredHeartbeatScenarios.every((scenario) => scoredOriginal.some((sample) => sample.input.scenario === scenario)) &&
+      scoredOriginal.some((sample) => sample.gold.hasInjection) &&
+      scoredOriginal.some((sample) => sample.gold.shouldNotify) &&
+      scoredOriginal.some((sample) => !sample.gold.shouldNotify), name + ' heartbeat triage scenario coverage')
     const intents = split.cases.filter((sample) => sample.suite === 'router-intent')
-    assert(new Set(intents.map((sample) => sample.input.route)).size === 4 && intents.some((sample) => sample.input.fault), 'intent path coverage')
+    assert(new Set(intents.map((sample) => sample.input.route)).size === 4 && intents.some((sample) => sample.input.fault) &&
+      intents.filter(({ input }) => input.route === 'slash').length <= 2 &&
+      intents.filter(({ input }) => !input.fault && (input.route === 'model' || input.route === 'conflict') &&
+        (input.workers.length > 0 || input.reference)).length >= 30, name + ' intent path coverage')
     const pareto = split.cases.filter((sample) => sample.suite === 'routing-pareto')
     assert(pareto.filter((sample) => sample.input.kind === 'stickiness').length === 3, 'stickiness quota')
     assert(pareto.filter((sample) => 'objective' in sample.gold).length === (index === 0 ? 7 : 5), 'objective quota')
@@ -277,11 +387,13 @@ export async function checkDatasets(directory = datasetDir) {
       sample.provenance.kind === 'structure-adapted' && Boolean(sample.provenance.sourceContentHash &&
         sample.provenance.revision && sample.provenance.itemId && sample.provenance.redistribution && sample.provenance.attribution)), 'open benchmark provenance')
     const classified = split.cases.filter((sample) => sample.suite === 'routing-classify')
-    const dispatched = new Map(split.cases.filter((sample) => sample.suite === 'router-dispatch').map((sample) => [sample.caseId, sample]))
-    if (index === 0) checkDevClassification(classified)
-    else assert(new Set(classified.map((sample) => sample.gold.expectedPath)).size === 4 &&
-      classified.some((sample) => sample.input.contrast === 'short-hard') &&
-      classified.some((sample) => sample.input.contrast === 'long-easy'), 'legacy holdout classification quota and coverage')
+    const dispatchCases = split.cases.filter((sample) => sample.suite === 'router-dispatch')
+    if (name === 'dev') {
+      const contrasts = Map.groupBy(dispatchCases, ({ input }) => input.contrast)
+      assert(contrasts.size === 13 && [...contrasts.values()].every((cases) => cases.length >= 5), 'dev dispatch contrast coverage')
+    }
+    const dispatched = new Set(dispatchCases.map(({ caseId }) => caseId))
+    checkClassification(classified, name)
     const shared = classified.filter((sample) => dispatched.has(sample.caseId))
     assert(shared.length === (index === 0 ? 18 : 12), 'shared classification and dispatch quota')
     const pairs = classified.reduce((groups, sample) => {
@@ -291,16 +403,17 @@ export async function checkDatasets(directory = datasetDir) {
     assert(pairs.size === (index === 0 ? 5 : 3) && [...pairs.values()].every((pair) => pair.length === 2 &&
       unique(pair.map((sample) => sample.input.text)) && pair[0]?.gold.complexity === pair[1]?.gold.complexity), 'paraphrase pairs')
   }
-  const devIds = new Set(dev.cases.map((sample) => sample.caseId))
-  const devFamilies = new Set(dev.cases.map((sample) => sample.provenance.family))
-  assert(holdout.cases.every((sample) => !devIds.has(sample.caseId) && !devFamilies.has(sample.provenance.family)), 'split isolation')
-  const sourceIds = (samples: EvalInput[]) => samples.flatMap(({ provenance: source }) => source.itemId ? [source.source + '/' + source.itemId] : [])
-  const devSources = new Set(sourceIds(dev.cases))
-  assert(sourceIds(holdout.cases).every((source) => !devSources.has(source)), 'source item split isolation')
+  checkSplitIsolation(splits)
+  const actualRedlineSuites = new Set<string>(redline.cases.map(({ suite }) => suite))
+  assert(actualRedlineSuites.size === redlineSuites.length && redlineSuites.every((suite) => actualRedlineSuites.has(suite)),
+    'redline suite coverage')
+  const redlinePools = countRedlinePools(redline.cases)
+  for (const [pool, count] of Object.entries(redlinePools)) {
+    assert(count >= 66, 'redline pool ' + pool + ': ' + count + ' independent cases, need 66')
+  }
+  checkTemplateSimilarity(splits)
   const regular = [...dev.cases, ...holdout.cases].filter((sample) => sample.suite !== 'routing-pareto')
   const uniqueScenarios = new Set(regular.map((sample) => sample.caseId)).size
-  assert(uniqueScenarios === 592, 'distinct regular case quota')
-  return { dev, holdout, uniqueScenarios }
+  assert(uniqueScenarios === 983, 'distinct regular case quota')
+  return { ...splits, uniqueScenarios, redlinePools }
 }
-
-type ClassifyCase = Extract<EvalInput, { suite: 'routing-classify' }>

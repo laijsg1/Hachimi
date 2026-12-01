@@ -1,7 +1,7 @@
 import type { McpToolDefinition } from '@hachimi/protocol'
-import { hydrogenToolSelector, selectBrokerTools } from '@hachimi/server/evals'
+import { hydrogenToolSelector, measureToolBudget, pickBrokerTools, selectBrokerTools } from '@hachimi/server/evals'
 import type { AmbientInference } from '@hachimi/server/evals'
-import type { ToolBudgetCase, ToolBudgetResult } from '../../contracts/targets.ts'
+import type { ToolBudgetCase, ToolBudgetResult, ToolCatalogSpec } from '../../contracts/targets.ts'
 
 function buildToolDefinition(name: string, description: string, schemaBytes?: number): McpToolDefinition {
   const properties: Record<string, unknown> = { input: { type: 'string', description: 'Primary input value' } }
@@ -11,40 +11,44 @@ function buildToolDefinition(name: string, description: string, schemaBytes?: nu
   return { name, description, inputSchema: { type: 'object', properties } }
 }
 
-export async function evaluateToolBudget(channel: AmbientInference, sample: ToolBudgetCase): Promise<ToolBudgetResult> {
+function buildToolGroups(catalog: readonly ToolCatalogSpec[]) {
   const byApp = new Map<string, McpToolDefinition[]>()
-  for (const item of sample.input.catalog) {
+  for (const item of catalog) {
     const list = byApp.get(item.app) ?? []
     list.push(buildToolDefinition(item.name, item.description, item.schemaBytes))
     byApp.set(item.app, list)
   }
-  const groups = [...byApp.entries()].map(([app, tools]) => ({ account: { id: 'eval-' + app, label: app }, tools }))
-  const catalogEntries = sample.input.catalog.map((item) => ({
-    accountId: 'eval-' + item.app,
-    accountLabel: item.app,
-    name: item.name,
-    description: item.description.slice(0, 120),
-  }))
-  const known = new Set(catalogEntries.map(({ name }) => name))
+  return [...byApp.entries()].map(([app, tools]) => ({ account: { id: 'eval-' + app, label: app }, tools }))
+}
+
+export function measureToolBudgetCase({ input }: ToolBudgetCase) {
+  return measureToolBudget(buildToolGroups(input.catalog).flatMap(({ tools }) => tools), input.budgetBytes)
+}
+
+export async function evaluateToolBudget(channel: AmbientInference, sample: ToolBudgetCase): Promise<ToolBudgetResult> {
+  const groups = buildToolGroups(sample.input.catalog)
   const selector = hydrogenToolSelector(channel)
   const signal = AbortSignal.timeout(15_000)
-  let rawPicked: readonly string[] | undefined
-  try {
-    rawPicked = await selector(sample.input.prompt, catalogEntries, signal)
-  } catch {
-    rawPicked = undefined
-  }
-  const invalidReply = rawPicked === undefined
-  const modelPicked = rawPicked === undefined ? null : [...new Set(rawPicked.filter((name) => known.has(name)))]
-  const preferred = modelPicked && modelPicked.length > 0 ? new Set(modelPicked) : undefined
-  const selection = selectBrokerTools(groups, [], sample.input.prompt, sample.input.budgetBytes, () => 0, preferred)
+  const { prompt, budgetBytes } = sample.input
+  let visibleCatalog: string[] = []
+  let validReply = false
+  const preferred = await pickBrokerTools(groups, [], prompt, budgetBytes, signal, async (message, catalog, deadline) => {
+    visibleCatalog = catalog.map(({ name }) => name)
+    const picked = await selector(message, catalog, deadline)
+    validReply = picked !== undefined && !deadline.aborted
+    return picked
+  })
+  const modelCalled = visibleCatalog.length > 0
+  const selection = selectBrokerTools(groups, [], prompt, budgetBytes, () => 0, preferred)
   const finalSelected = [...selection.selected.values()].flatMap((set) => [...set])
   return {
-    modelPicked,
+    modelCalled,
+    visibleCatalog,
+    modelPicked: validReply ? [...(preferred ?? [])] : null,
     finalSelected,
-    budgetBytes: sample.input.budgetBytes,
+    budgetBytes,
     usedBytes: selection.budget.bytes,
-    overBudget: selection.budget.bytes > sample.input.budgetBytes,
-    invalidReply,
+    overBudget: selection.budget.bytes > budgetBytes,
+    invalidReply: modelCalled && !validReply,
   }
 }

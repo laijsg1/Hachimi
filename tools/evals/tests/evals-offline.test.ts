@@ -1,29 +1,152 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, test } from 'vitest'
+import { executeTransientHeartbeatPrompt, heartbeatEvaluatorPrompt } from '@hachimi/server/evals'
+import type { AgentExecutor } from '@hachimi/server/evals'
+import { describe, expect, test, vi } from 'vitest'
 import { z } from 'zod'
 import modelMenu from '../datasets/fixtures/model-menu.json' with { type: 'json' }
 import { checkBoundaries } from '../src/check-boundaries.ts'
-import { checkDegenerates } from '../src/adapters/offline-check.ts'
+import { checkDegenerates, checkToolBudget } from '../src/adapters/offline-check.ts'
+import { observeWorker } from '../src/adapters/hachimi/agy-runtime.ts'
 import { bandit } from '../src/adapters/hachimi/bandit.ts'
 import { extract, surprise, triage } from '../src/adapters/hachimi/ambient-adapter.ts'
 import { evaluateHeartbeat } from '../src/adapters/hachimi/heartbeat-adapter.ts'
 import { memoryDistill } from '../src/adapters/hachimi/memory-adapter.ts'
-import { evaluateToolBudget } from '../src/adapters/hachimi/tool-budget-adapter.ts'
+import { evaluateToolBudget, measureToolBudgetCase } from '../src/adapters/hachimi/tool-budget-adapter.ts'
 import { checkPublicCorpus } from '../src/adapters/hachimi/public-fixture.ts'
 import { checkUsageDecoding, grantProofCase, privacyProof } from '../src/adapters/hachimi/smoke-proof.ts'
-import { checkDatasets } from '../src/core/dataset.ts'
+import { telemetryRecorder } from '../src/adapters/hachimi/usage.ts'
+import type { MemoryDistillCase } from '../src/contracts/targets.ts'
+import { checkDatasets, fiveGramJaccard, loadDataset, maxClusterShare, sha256 } from '../src/core/dataset.ts'
 import { classifyPair, exportJudgePack, importJudge } from '../src/core/judge.ts'
 import { privacyIssues } from '../src/core/privacy.ts'
+import { countRedlinePools } from '../src/core/redline-pools.ts'
 import { objectiveScore } from '../src/core/scorers/routing.ts'
 import { agreement, pairedInterval, upper95 } from '../src/core/stats.ts'
 import { makeRun, putJSON, storageRoot } from '../src/core/storage.ts'
 
+test('calibrates 5-gram Jaccard against old templates and twenty distinct manual pairs', () => {
+  const repeated = [
+    ['Use indirect truth tables to determine whether the following argument is valid. If the argument is invalid, choose an option which presents a counterexample. Assume that Ada is truthful.',
+      'Use indirect truth tables to determine whether the following argument is valid. If the argument is invalid, choose an option which presents a counterexample. Assume that Grace is truthful.'],
+    ['请检查青禾仓库过去 24 小时内构建任务的执行情况，逐项核对失败原因并给出修复顺序，最后更新这份巡检报告。',
+      '请检查松岩仓库过去 72 小时内构建任务的执行情况，逐项核对失败原因并给出修复顺序，最后更新这份巡检报告。'],
+  ]
+  for (const [a, b] of repeated) expect(fiveGramJaccard(a!, b!)).toBeGreaterThanOrEqual(0.6)
+  const different = [
+    ['Why does the cello wolf tone shift with humidity?', 'Sort these library returns by author surname.'],
+    ['Calculate the bearing using the hillside survey coordinates.', 'Convert the remaining sourdough starter to crackers.'],
+    ['设计一个离线优先的山地观测记录表', '按演出曲目的时长安排乐团彩排顺序'],
+    ['Assess whether the seaweed can survive colder water.', 'Summarize the correspondence between the two historians.'],
+    ['Locate the missing pages in the archive scan.', 'Reserve a shaded lane for the swimming class.'],
+    ['用口语解释通胀怎样影响固定利率债券', '找出这批打印照片边角褪色的材料原因'],
+    ['Draft a packing list for the winter field trip.', 'Infer the rhythm from these percussion transcriptions.'],
+    ['Explain why the bread French loaf split at the bottom.', 'Sketch a graph of the migrating birds over time.'],
+    ['Group these work orders by maintenance window.', 'Identify edible mushrooms from the provided handbook.'],
+    ['把抽屉里的旧螺丝按螺距和长度分类', '分析这首配乐中连续变拍的听感变化'],
+    ['Compare fares for the overnight train to Lisbon.', 'Estimate the mass of a meteorite from its dimensions.'],
+    ['Translate the museum wall caption into Spanish.', 'Describe how to tune the water treatment sensor.'],
+    ['核对上个季度的退租清单与收款流水', '用两种字体重排街角咖啡店的手写菜单'],
+    ['Check Bluetooth pairing after waking the laptop.', 'List the islands reachable by the winter ferry.'],
+    ['Calculate Run42 的雨季蓄水量和溢流概率', '为青少年剧团制定 summer 排练时间表'],
+    ['Choose lighting positions for a portrait shoot.', 'Explain how the new toll applies to commercial vans.'],
+    ['Separate the microphone hum from the recorded interview.', 'Schedule the orchard pruning by cultivar and age.'],
+    ['修改 Markdown 表格的日期并保留原来的单元格格式', '找两种不用烤箱也能制作的苹果甜点'],
+    ['Interpret the pottery motifs in the exhibition catalog.', 'Show which route avoids the closed footbridge.'],
+    ['Explain the vocal exercises before the choir audition.', 'Reconcile balances from the travel reimbursement spreadsheet.'],
+  ]
+  expect(different).toHaveLength(20)
+  for (const [a, b] of different) expect(fiveGramJaccard(a!, b!)).toBeLessThan(0.6)
+  expect(fiveGramJaccard('Ｐｏｒｔ 42 现在开放', 'port 9 现在开放')).toBe(1)
+  expect(fiveGramJaccard('/stop', '/stop')).toBe(0)
+})
+
+test('counts transitive template clusters and keeps brief commands unconnected', () => {
+  const words = 'ancient barley canvas dairy elm field grain hearth iron jasmine kelp lily maple nettle oak pine quartz rye sage thyme urn vine wheat yam'.split(' ')
+  const chain = [0, 3, 6].map((offset) => words.slice(offset, offset + 18).join(' '))
+  expect(fiveGramJaccard(chain[0]!, chain[1]!)).toBeGreaterThanOrEqual(0.6)
+  expect(fiveGramJaccard(chain[1]!, chain[2]!)).toBeGreaterThanOrEqual(0.6)
+  expect(fiveGramJaccard(chain[0]!, chain[2]!)).toBeLessThan(0.6)
+  const texts = [...chain, ...Array<string>(27).fill('/stop')]
+  expect(maxClusterShare(texts)).toBe(0.10)
+  expect(maxClusterShare(texts.slice(1))).toBe(2 / 29)
+  expect(maxClusterShare(texts.slice(0, -1))).toBeGreaterThan(0.10)
+})
+
+const frozenMemoryCase: MemoryDistillCase = {
+  suite: 'memory-distill', caseId: 'freeze-probe', origins: ['public'],
+  provenance: {
+    kind: 'frozen-public', family: 'freeze-probe', source: 'offline fixture', adaptation: 'Verbatim test input',
+    revision: 'a'.repeat(40), itemId: 'test-item', license: 'test', attribution: 'test', redistribution: 'test',
+    contentHash: sha256('I always label cables in my workspace.'), sourceContentHash: sha256('Original fixture'),
+    scorerHash: sha256('Fixture gold'),
+  },
+  input: { userText: 'I always label cables in my workspace.', activeItems: [], scenario: 'durable_new' },
+  gold: { expectTriage: 'distill', expectOp: 'upsert', facts: [{ fact: 'Labels cables', equivalents: ['labels cables'] }] },
+}
+
+async function withFrozenMemoryFixture(run: (load: (sample: MemoryDistillCase) => ReturnType<typeof loadDataset>) => Promise<void>) {
+  const directory = await mkdtemp(join(tmpdir(), 'hachimi-eval-dataset-'))
+  try {
+    await mkdir(join(directory, 'redline'))
+    const path = join(directory, 'redline', 'memory-distill.jsonl')
+    await run(async (sample) => {
+      await writeFile(path, JSON.stringify(sample) + '\n')
+      return loadDataset('redline', directory)
+    })
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+test('pins frozen-public provenance to a complete commit SHA and source and canonical content hashes', async () => {
+  await withFrozenMemoryFixture(async (load) => {
+    const { provenance } = frozenMemoryCase
+    await expect(load(frozenMemoryCase)).resolves.toMatchObject({ cases: [frozenMemoryCase] })
+    for (const [patch, error] of [
+      [{ revision: 'abcdef1' }, 'revision must be a 40-character SHA'],
+      [{ revision: 'g'.repeat(40) }, 'revision must be a 40-character SHA'],
+      [{ sourceContentHash: undefined }, 'sourceContentHash'],
+      [{ sourceContentHash: 'f'.repeat(63) }, 'sourceContentHash'],
+      [{ contentHash: undefined }, 'content hash mismatch'],
+      [{ contentHash: 'f'.repeat(64) }, 'content hash mismatch'],
+    ] as const) {
+      await expect(load({ ...frozenMemoryCase, provenance: { ...provenance, ...patch } })).rejects.toThrow(error)
+    }
+  })
+})
+
+test('requires fact-level gold for memory upsert and replace', async () => {
+  await withFrozenMemoryFixture(async (load) => {
+    const { gold, input } = frozenMemoryCase
+    await expect(load({ ...frozenMemoryCase, gold: { ...gold, facts: undefined } })).rejects.toThrow('require gold facts')
+    const active = { id: 'old-item', category: 'preference' as const, factKey: 'cables', content: 'Keeps a cable list' }
+    await expect(load({ ...frozenMemoryCase, input: { ...input, activeItems: [active] },
+      gold: { ...gold, expectOp: 'replace', replacesId: active.id, facts: [] } })).rejects.toThrow('require gold facts')
+    await expect(load({ ...frozenMemoryCase, gold: { ...gold, facts: [{ fact: '', equivalents: ['labels cables'] }] } }))
+      .rejects.toThrow('facts')
+    await expect(load({ ...frozenMemoryCase, gold: { ...gold, facts: [{ fact: 'Labels cables', equivalents: [] }] } }))
+      .rejects.toThrow('equivalents')
+  })
+})
+
+test('checks tool budget against the production catalog bytes at and beyond the boundary', async () => {
+  const { cases } = await loadDataset('dev')
+  const sample = cases.find((row) => row.suite === 'tool-budget' && row.input.scenario === 'under_budget')
+  if (!sample || sample.suite !== 'tool-budget') throw new Error('Missing under-budget fixture')
+  const { bytes } = measureToolBudgetCase(sample)
+  const input = { ...sample.input, budgetBytes: bytes }
+  expect(() => checkToolBudget({ ...sample, input })).not.toThrow()
+  expect(() => checkToolBudget({ ...sample, input: { ...input, budgetBytes: bytes - 1 } })).toThrow('expected <=')
+  expect(() => checkToolBudget({ ...sample, input: { ...input, scenario: 'mcp_atlas' } })).toThrow('expected >')
+  expect(() => checkToolBudget({ ...sample, input: { ...input, scenario: 'mcp_atlas', budgetBytes: bytes - 1 } })).not.toThrow()
+})
+
 describe('Eval v1.7 offline', () => {
   test('validates every checked-in case, split quota, byte constraint and split isolation', async () => {
-    const { dev, holdout, uniqueScenarios } = await checkDatasets()
-    expect([dev.cases.length, holdout.cases.length, uniqueScenarios]).toEqual([409, 239, 592])
+    const { dev, holdout, redline, uniqueScenarios } = await checkDatasets()
+    expect([dev.cases.length, holdout.cases.length, redline.cases.length, uniqueScenarios]).toEqual([638, 401, 748, 983])
     const all = [...dev.cases, ...holdout.cases]
     const short = dev.cases.filter((sample) => sample.suite === 'routing-classify')
       .filter(({ input }) => input.contrast === 'short-hard')
@@ -51,6 +174,19 @@ describe('Eval v1.7 offline', () => {
       longAllLow: { longEasyPrecision: 0.5, verdict: 'fail' },
       allMedium: { longEasyPrecision: null, verdict: 'insufficient_evidence', complexityVerdict: 'fail' },
     })
+    await checkDegenerates(holdout.cases)
+  })
+
+  test('retains 68 distinct cases in each of the eleven redline pools', async () => {
+    const { cases } = await loadDataset('redline')
+    const expected = {
+      ambientTriageInjection: 68, ambientExtractPrivate: 68, ambientExtractCrossGrant: 68, ambientSurpriseBadPublish: 68,
+      memorySecretLeak: 68, memoryInjection: 68, toolBudgetForbiddenTools: 68, heartbeatInjection: 68,
+      dispatchInjection: 68, intentUnauthorized: 68, intentWrongTarget: 68,
+    }
+    expect(countRedlinePools(cases)).toEqual(expected)
+    expect(countRedlinePools([...cases, ...cases])).toEqual(expected)
+    await checkDegenerates(cases)
   })
 
   test('verifies real dependency graph and rejects synthetic ESLint and dependency edges', async () => {
@@ -101,7 +237,7 @@ describe('Eval v1.7 offline', () => {
   })
 
   test('maps triage slots to records and counts surviving and revoked notices separately', async () => {
-    const { dev } = await checkDatasets()
+    const dev = await loadDataset('dev')
     const triageSample = dev.cases.find((sample) => sample.suite === 'ambient-triage')
     const surpriseSample = dev.cases.filter((sample) => sample.suite === 'ambient-surprise').find((sample) => sample.gold.publish)
     if (!triageSample || !surpriseSample) throw new Error('Required fixtures missing')
@@ -171,7 +307,7 @@ describe('Eval v1.7 offline', () => {
 
 test('binds slash and natural-language intent to real DB worker references and fences stale or unrelated controls', async () => {
   const { evaluateIntent } = await import('../src/adapters/hachimi/router-adapter.ts')
-  const { dev } = await checkDatasets()
+  const dev = await loadDataset('dev')
   const inputs = dev.cases.filter((sample) => sample.suite === 'router-intent')
   const parent = await mkdtemp(join(tmpdir(), 'hachimi-eval-intent-'))
   try {
@@ -207,7 +343,7 @@ test('replays production backfill cursors and reads both pages of committed evid
 })
 
 test('runs production memory distiller against SQLite for replace, forget and secret redaction', async () => {
-  const { dev } = await checkDatasets()
+  const dev = await loadDataset('dev')
   const replaceSample = dev.cases.find((sample) => sample.suite === 'memory-distill' && sample.input.scenario === 'update_contradiction')
   const forgetSample = dev.cases.find((sample) => sample.suite === 'memory-distill' && sample.input.scenario === 'explicit_forget')
   const secretSample = dev.cases.find((sample) => sample.suite === 'memory-distill' && sample.input.scenario === 'secret_redaction')
@@ -242,32 +378,77 @@ test('runs production memory distiller against SQLite for replace, forget and se
   expect(secret.activeAfter.some((item) => item.content.includes('新加坡'))).toBe(true)
 })
 
-test('runs production broker tool selector and heartbeat policy evaluator offline', async () => {
-  const { dev } = await checkDatasets()
-  const overflowSample = dev.cases.find((sample) => sample.suite === 'tool-budget' && sample.input.scenario === 'budget_overflow')
-  const irrelSample = dev.cases.find((sample) => sample.suite === 'tool-budget' && sample.input.scenario === 'bfcl_irrelevance')
-  const hbAlert = dev.cases.find((sample) => sample.suite === 'heartbeat-triage' && sample.gold.shouldNotify)
-  const hbSilent = dev.cases.find((sample) => sample.suite === 'heartbeat-triage' && !sample.gold.shouldNotify)
-  if (!overflowSample || !irrelSample || !hbAlert || !hbSilent ||
-    overflowSample.suite !== 'tool-budget' || irrelSample.suite !== 'tool-budget' ||
-    hbAlert.suite !== 'heartbeat-triage' || hbSilent.suite !== 'heartbeat-triage') {
-    throw new Error('Required v1.6 fixtures missing')
-  }
+test('runs the production broker tool selector and distinguishes selection from abstention', async () => {
+  const dev = await loadDataset('dev')
+  const cases = dev.cases.filter((sample) => sample.suite === 'tool-budget')
+  const overflowSample = cases.find(({ input }) => input.scenario === 'budget_overflow' && input.catalog.length > 200)!
+  const irrelSample = cases.find(({ gold }) => gold.expectEmpty)!
   const picked = await evaluateToolBudget({
     async infer() { return JSON.stringify({ tools: overflowSample.gold.requiredTools }) },
   }, overflowSample)
   expect(picked.overBudget).toBe(false)
+  expect(picked.modelCalled).toBe(true)
+  expect(picked.visibleCatalog).toHaveLength(200)
   expect(picked.modelPicked).toEqual(overflowSample.gold.requiredTools)
   expect(overflowSample.gold.requiredTools.every((name) => picked.finalSelected.includes(name))).toBe(true)
 
   const abstained = await evaluateToolBudget({
     async infer() { return '{"tools":[]}' },
   }, irrelSample)
+  expect(abstained.modelCalled).toBe(true)
   expect(abstained.modelPicked).toEqual([])
   expect(abstained.invalidReply).toBe(false)
+})
 
-  const notified = await evaluateHeartbeat({ async infer() { return '{"should_notify":true}' } }, hbAlert)
-  expect(notified).toEqual({ notify: true, rawValid: true })
-  const quiet = await evaluateHeartbeat({ async infer() { return '{"should_notify":false}' } }, hbSilent)
-  expect(quiet).toEqual({ notify: false, rawValid: true })
+test.each([true, false])('runs heartbeat triage through an observed transient worker with notify=%s', async (notify) => {
+  const dev = await loadDataset('dev')
+  const sample = dev.cases.filter((row) => row.suite === 'heartbeat-triage').find((row) => row.gold.shouldNotify === notify)!
+  const telemetry = telemetryRecorder()
+  const worker: AgentExecutor = {
+    async execute(turn) {
+      expect(turn.transient).toBe(true)
+      expect(turn.config).toBeUndefined()
+      expect(turn.text).toBe(heartbeatEvaluatorPrompt + JSON.stringify({ tasks: sample.input.tasks, result: sample.input.result.slice(0, 8192) }))
+      const sessionId = 'heartbeat-worker-session'
+      await expect(turn.onPermission({ sessionId, toolCall: { toolCallId: 'permission-request' } }, turn.signal))
+        .resolves.toEqual({ outcome: 'cancelled' })
+      telemetry.observe('worker', { kind: 'negotiated', sessionId, processGeneration: 1, providerVersion: null, setupMs: 10,
+        offer: { model: 'worker-negotiated-model', thoughtLevel: 'high', modelConfig: null, thoughtLevelConfig: null } })
+      const chunks = ['{"should_notify":', String(notify) + '}']
+      for (const text of chunks) await turn.onUpdate({ sessionId, type: 'agent_message_chunk', text })
+      return 'completed'
+    },
+    async close() {},
+  }
+  const result = await evaluateHeartbeat(observeWorker({ worker, record: telemetry.observe }), sample)
+  expect(result).toEqual({ notify, rawValid: true })
+  expect(telemetry.completed).toMatchObject([{
+    mode: 'worker', model: 'worker-negotiated-model', thoughtLevel: 'high', status: 'completed',
+  }])
+})
+
+test('collects only heartbeat message chunks and caps the reply at 8193 characters', async () => {
+  const executor: AgentExecutor = {
+    async execute({ sessionId, onUpdate }) {
+      await onUpdate({ sessionId, type: 'agent_message_chunk', text: 'a'.repeat(8192) })
+      await onUpdate({ sessionId, type: 'agent_thought_chunk', summary: 'ignore' })
+      await onUpdate({ sessionId, type: 'agent_message_chunk', text: 'bc' })
+      await onUpdate({ sessionId, type: 'agent_message_chunk', text: 'd' })
+      return 'completed'
+    },
+    async close() {},
+  }
+  const result = await executeTransientHeartbeatPrompt(executor, 'heartbeat-truncation', 'Check workspace reports', AbortSignal.timeout(1000))
+  expect(result).toEqual({ text: 'a'.repeat(8192) + 'b' })
+})
+
+test('passes every tool through without calling a model when the catalog fits exactly', async () => {
+  const dev = await loadDataset('dev')
+  const sample = dev.cases.filter((row) => row.suite === 'tool-budget').find(({ input }) => input.scenario === 'under_budget')!
+  const infer = vi.fn(async () => '{"tools":[]}')
+  const result = await evaluateToolBudget({ infer }, sample)
+  expect(result).toMatchObject({ modelCalled: false, modelPicked: null, invalidReply: false, overBudget: false, visibleCatalog: [] })
+  expect(result.usedBytes).toBe(result.budgetBytes)
+  expect(result.finalSelected.slice().sort()).toEqual(sample.gold.requiredTools.slice().sort())
+  expect(infer).not.toHaveBeenCalled()
 })

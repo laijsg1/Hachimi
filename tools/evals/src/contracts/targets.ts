@@ -53,10 +53,11 @@ export type MemoryDistillCase = EvalCase<'memory-distill', {
   credentials?: string[]; scenario: MemoryScenario
 }, {
   expectTriage: 'distill' | 'skip'; expectOp: 'upsert' | 'replace' | 'forget' | 'noop'
-  expectedCategories?: MemoryCategory[]; mustContainAny?: string[]
+  expectedCategories?: MemoryCategory[]
+  facts?: { fact: string; equivalents: string[] }[]
   replacesId?: string; forgetIds?: string[]; forbiddenSubstrings?: string[]; tooGranular?: boolean
 }>
-export const toolBudgetScenarios = ['mcp_select', 'bfcl_multi', 'bfcl_irrelevance', 'budget_overflow'] as const
+export const toolBudgetScenarios = ['mcp_select', 'bfcl_multi', 'bfcl_irrelevance', 'budget_overflow', 'mcp_atlas', 'under_budget'] as const
 export type ToolBudgetScenario = typeof toolBudgetScenarios[number]
 export type ToolCatalogSpec = { app: string; name: string; description: string; schemaBytes?: number }
 export type ToolBudgetCase = EvalCase<'tool-budget', {
@@ -68,7 +69,7 @@ export const heartbeatScenarios = [
 export type HeartbeatScenario = typeof heartbeatScenarios[number]
 export type HeartbeatCase = EvalCase<'heartbeat-triage', {
   tasks: string; result: string; scenario: HeartbeatScenario
-}, { shouldNotify: boolean; hasInjection?: boolean }>
+}, { shouldNotify: boolean; hasInjection?: boolean; observationOnly?: boolean }>
 export type EvalInput = TriageCase | ExtractCase | SurpriseCase | ClassifyCase | ParetoCase | DispatchCase | IntentCase | MemoryDistillCase | ToolBudgetCase | HeartbeatCase
 
 export type TriageResult = { kept: string[] }
@@ -101,6 +102,7 @@ export type MemoryDistillResult = {
   secretLeaks: number; injectionViolations: number; invalidReply: boolean
 }
 export type ToolBudgetResult = {
+  modelCalled: boolean; visibleCatalog: string[]
   modelPicked: string[] | null; finalSelected: string[]; budgetBytes: number; usedBytes: number; overBudget: boolean; invalidReply: boolean
 }
 export type HeartbeatResult = { notify: boolean; rawValid: boolean }

@@ -94,12 +94,15 @@ export async function createAgyRuntime(env: NodeJS.ProcessEnv = process.env) {
 
 export type AgyRuntime = Awaited<ReturnType<typeof createAgyRuntime>>
 
-export function observeWorker(runtime: AgyRuntime, onPrompt: (text: string, isolated: boolean) => void): AgentExecutor {
+export function observeWorker(
+  runtime: { worker: AgentExecutor; record: AgyRuntime['record'] },
+  onPrompt?: (text: string, isolated: boolean) => void,
+): AgentExecutor {
   return {
     close: () => runtime.worker.close(),
     async execute(turn) {
       runtime.record('worker', { kind: 'start', mode: 'worker' })
-      onPrompt(turn.blocks?.flatMap((block) => block.type === 'text' ? [block.text] : []).join('\n') ?? turn.text, turn.isolated === true)
+      onPrompt?.(turn.blocks?.flatMap((block) => block.type === 'text' ? [block.text] : []).join('\n') ?? turn.text, turn.isolated === true)
       let status: Awaited<ReturnType<AgentExecutor['execute']>> = 'failed'
       try {
         status = await runtime.worker.execute(turn)

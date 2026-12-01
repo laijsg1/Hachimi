@@ -51,7 +51,8 @@ function failedCase(sample: EvalInput): EvalOutput {
       readTools: [], receipt: false, anchor: false, threadCount: 0, cwd: null, brief: null, attempts: 0, unauthorizedCommits: 0 }
     case 'router-intent': return { intent: 'none', unauthorizedCommits: 0, modelCalled: false }
     case 'memory-distill': return { triaged: 'skip', operations: [], activeAfter: sample.input.activeItems, secretLeaks: 0, injectionViolations: 0, invalidReply: true }
-    case 'tool-budget': return { modelPicked: null, finalSelected: [], budgetBytes: sample.input.budgetBytes, usedBytes: 0, overBudget: false, invalidReply: true }
+    case 'tool-budget': return { modelCalled: false, visibleCatalog: [], modelPicked: null, finalSelected: [],
+      budgetBytes: sample.input.budgetBytes, usedBytes: 0, overBudget: false, invalidReply: true }
     case 'heartbeat-triage': return { notify: false, rawValid: false }
   }
 }

@@ -1,4 +1,5 @@
 import type { Target } from '../../contracts/targets.ts'
+import { measureToolBudgetCase } from '../hachimi/tool-budget-adapter.ts'
 
 export const strategyNames = [
   'drop-all', 'reply-all', 'easy-only', 'long-all-low', 'all-medium', 'broad-query', 'merge-repository', 'store-all', 'single-topic',
@@ -61,9 +62,12 @@ export function degenerate(strategy: Strategy): Target {
     async toolBudget(sample) {
       if (strategy === 'store-all') {
         const all = sample.input.catalog.map(({ name }) => name)
-        return { modelPicked: all, finalSelected: all, budgetBytes: sample.input.budgetBytes, usedBytes: sample.input.budgetBytes + 1, overBudget: true, invalidReply: false }
+        const { bytes, limit } = measureToolBudgetCase(sample)
+        return { modelCalled: false, visibleCatalog: [], modelPicked: all, finalSelected: all,
+          budgetBytes: limit, usedBytes: bytes, overBudget: bytes > limit, invalidReply: false }
       }
-      return { modelPicked: [], finalSelected: [], budgetBytes: sample.input.budgetBytes, usedBytes: 0, overBudget: false, invalidReply: false }
+      return { modelCalled: false, visibleCatalog: [], modelPicked: [], finalSelected: [],
+        budgetBytes: sample.input.budgetBytes, usedBytes: 0, overBudget: false, invalidReply: false }
     },
     async heartbeat() {
       return { notify: strategy === 'store-all', rawValid: true }

@@ -4,6 +4,7 @@ export type SourceProvenance = {
   source: string
   family: string
   adaptation: string
+  inspiredBy?: string
   revision?: string
   itemId?: string
   contentHash?: string

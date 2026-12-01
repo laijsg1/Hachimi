@@ -44,11 +44,15 @@ function option(args: string[], flag: string, fallback?: string) {
   return value
 }
 
-export async function cli(args: string[], services: { factory: AdapterFactory; check: Check; smoke: Check }) {
+export async function cli(args: string[], services: {
+  factory: AdapterFactory; check: (datasets: Awaited<ReturnType<typeof checkDatasets>>) => Promise<unknown>; smoke: Check
+}) {
   const [command, ...options] = args
   if (command === 'check') {
-    const { dev, holdout, uniqueScenarios } = await checkDatasets()
-    return { dev: dev.cases.length, holdout: holdout.cases.length, uniqueScenarios, offline: await services.check() }
+    const datasets = await checkDatasets()
+    const { dev, holdout, redline, uniqueScenarios, redlinePools } = datasets
+    return { dev: dev.cases.length, holdout: holdout.cases.length, redline: redline.cases.length,
+      uniqueScenarios, redlinePools, offline: await services.check(datasets) }
   }
   if (command === 'smoke-proof') return services.smoke()
   const root = await storageRoot()

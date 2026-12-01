@@ -33,7 +33,7 @@ function overlapScore(messageTokens: ReadonlySet<string>, accountLabel: string, 
   return score
 }
 
-function sampleCatalogEvenly(groups: readonly ToolGroup[], cap = 200): ToolCatalogEntry[] {
+export function sampleCatalogEvenly(groups: readonly ToolGroup[], cap = 200): ToolCatalogEntry[] {
   const catalog: ToolCatalogEntry[] = []
   let index = 0
   while (catalog.length < cap) {
