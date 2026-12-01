@@ -17,7 +17,7 @@ const matches = (pattern: string) => '(regex #"' + pattern + '")'
 
 export function projectSeatbeltProfile(options: {
   home: string; executable: string; roots: readonly string[]; runtime: readonly string[]
-  keychains?: string; readOnlyPaths?: readonly string[]; protectedPaths: readonly string[]; reports: string; report: string; deniedPorts: readonly number[]
+  keychains?: string; readOnlyPaths?: readonly string[]; protectedPaths: readonly string[]; reports: string; report: string; cacheRoot?: string; deniedPorts: readonly number[]
 }) {
   const { home, executable, roots, runtime, keychains, readOnlyPaths = [], protectedPaths, reports, report, deniedPorts } = options
   const osPaths = ['/System/Library', '/usr/lib', '/usr/libexec', '/usr/bin', '/bin', '/sbin', '/usr/share', '/Library/Developer/CommandLineTools',
@@ -26,7 +26,9 @@ export function projectSeatbeltProfile(options: {
     '/private/var/db/timezone', '/private/var/select', '/var/select', '/dev/null', '/dev/random', '/dev/urandom', '/dev/zero']
   const readable = [...new Set([...osPaths, ...roots, ...runtime, home, report])].map(subpath).join(' ')
   const writable = [...roots, home, report, '/private/var/db/mds'].map(subpath).join(' ')
-  const protectedFiles = protectedPaths.map(subpath).join(' ')
+  const homeException = '(require-not (require-any ' + projectPathAliases(home).map(subpath).join(' ') + '))'
+  const protectedFiles = [...protectedPaths, ...options.cacheRoot ? projectPathAliases(options.cacheRoot) : []]
+    .map((path) => '(require-all ' + subpath(path) + ' ' + homeException + ')').join(' ')
   const readOnlyAliases = [...new Set([
     ...(keychains ? projectPathAliases(keychains) : []),
     ...readOnlyPaths.flatMap((path) => projectPathAliases(path)),
@@ -36,6 +38,7 @@ export function projectSeatbeltProfile(options: {
   const hidden = [
     matches('/vault\\.enc'), matches('/\\.agents/hooks\\.json$'), matches('/\\.gemini/antigravity-cli/.*token'),
     matches('/hachimi-worker-[^/]+/worker\\.sock$'), matches('/hachimi-project-policy-[^/]+(/|$)'),
+    '(require-all ' + matches('/hachimi-project-worker-[^/]+(/|$)') + ' ' + homeException + ')',
   ]
   const machNames = ['com.apple.system.logger', 'com.apple.system.notification_center', 'com.apple.mDNSResponder',
     'com.apple.SecurityServer', 'com.apple.securityd.xpc', 'com.apple.trustd', 'com.apple.trustd.agent',
@@ -48,6 +51,7 @@ export function projectSeatbeltProfile(options: {
     '(allow signal (target same-sandbox))', '(allow sysctl-read)',
     '(allow process-fork)', '(allow process-exec ' + readable + ' ' + literal(executable) + ')',
     '(allow file-read* ' + readable + ' ' + literal(executable) + ' (regex #"^/private/var/folders/[^/]+/[^/]+/C(/|$)"))',
+    ...(readOnlyAliases ? ['(allow file-read* ' + readOnlyAliases + ')'] : []),
     '(allow file-read-metadata ' + seatbeltAncestors([...osPaths, ...roots, ...runtime, home, report, executable, '/private/var/folders', ...readOnlyPaths]).map(literal).join(' ')
       + ' (regex #"^/private/var/folders/[^/]+/[^/]+$"))',
     '(allow file-write* ' + writable + ' ' + literal('/dev/null') + ' (regex #"^/private/var/folders/[^/]+/[^/]+/C/mds(/|$)"))',

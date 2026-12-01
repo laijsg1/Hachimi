@@ -12,12 +12,27 @@ const smokeEntry = fileURLToPath(new URL('../src/smoke-real-agy.ts', import.meta
 const fakeEntry = new URL('./support/smoke-agy-fixture.ts', import.meta.url)
 const fetchFixture = fileURLToPath(new URL('./support/smoke-fetch-fixture.ts', import.meta.url))
 
+let bundledFixture: Promise<string> | undefined
+function smokeFixtureBundle() {
+  return bundledFixture ??= build({
+    configFile: false, ssr: { noExternal: true }, logLevel: 'silent',
+    build: { ssr: true, write: false, target: 'node24', minify: false,
+      rolldownOptions: { input: fileURLToPath(fakeEntry), output: { codeSplitting: false } } },
+  }).then((output) => {
+    if (!('output' in output)) throw new Error('Expected single fake-agy bundle')
+    const bundle = output.output.find((file) => file.type === 'chunk')
+    if (!bundle) throw new Error('Missing fake-agy entry')
+    return bundle.code.replace(/^#![^\n]*\n/u, '')
+  })
+}
+
 async function rawSmoke(isolation: Awaited<ReturnType<typeof createIsolation>>, options: { mode?: string; stale?: boolean; negative?: string }) {
   const { mode, stale, negative } = options
-  await writeFile(isolation.executable, '#!' + process.execPath + '\nprocess.env.HACHIMI_SMOKE_FIXTURE_WORKSPACE = '
+  isolation.executable += '.mjs'
+  await writeFile(isolation.executable, '#!' + process.execPath + '\nprocess.env.FAKE_AGY_REQUIRE_PROFILE="1"\nprocess.env.HACHIMI_SMOKE_FIXTURE_WORKSPACE = '
     + JSON.stringify(isolation.workspace) + '\nprocess.env.FAKE_AGY_STALE_REPORT = '
     + JSON.stringify(stale ? '1' : '0') + '\nprocess.env.HACHIMI_SMOKE_ROUTER_NEGATIVE = '
-    + JSON.stringify(negative ?? '') + '\nawait import(' + JSON.stringify(fakeEntry.href) + ')\n')
+    + JSON.stringify(negative ?? '') + '\n' + await smokeFixtureBundle(), { mode: 0o700 })
   const agyHome = join(isolation.root, 'workbench-agy-home')
   const result = await runIsolatedCommand(process.execPath, ['--import', fetchFixture, fixtureEntry, ...(mode ? [mode] : [])], { env: {
     ...isolation.environment, HACHIMI_AGY: isolation.executable, HACHIMI_WORKSPACE: isolation.workspace,

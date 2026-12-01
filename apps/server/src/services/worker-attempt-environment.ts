@@ -1,0 +1,71 @@
+import { realpath } from 'node:fs/promises'
+import { taskChainId } from '../db/task-chains.ts'
+import { randomUUID } from 'node:crypto'
+import { chmod, mkdir } from 'node:fs/promises'
+import { isAbsolute, join, resolve } from 'node:path'
+import type { TurnV2 } from '@hachimi/protocol'
+import type { prepareProjectExecution } from '../acp/project-execution.ts'
+import type { DesktopLease } from './desktop-lease.ts'
+import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
+import { findTaskThread, setTaskThreadDirectory } from '../db/task-threads.ts'
+import { readTurnInput } from '../db/primary-tasks.ts'
+import type { WorkerContext } from './primary-worker.ts'
+import { desktopManifest } from './worker-tools.ts'
+
+export async function prepareWorkerAttempt(ctx: WorkerContext, task: TurnV2, signal: AbortSignal, attemptNo: number, replacement = false) {
+  const { db, workspace, desktop } = ctx
+  const input = readTurnInput(db, task.id)
+  const reportScope = attemptNo === 1 && !replacement ? task.id : randomUUID()
+  const directory = join(workspace, 'reports', reportScope)
+  const desktopBridge = task.source === 'worker' && ctx.desktopAutomationEnabled ? ctx.desktopBridge : undefined
+  const browser = desktopBridge && desktop && ctx.broker
+    ? await desktopManifest(desktopBridge, desktop, signal, input.desktop) : undefined
+  const executor = input.desktop || (browser && !ctx.scopedReports) ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
+  const thread = findTaskThread(db, task.sessionId)
+  const projectExecution = thread && ctx.projectExecutor && ctx.projectExecution
+  if (thread?.cwd && !projectExecution) return { error: 'project_execution_unavailable' } as const
+  let project = projectExecution && { cwd: thread.cwd ?? projectExecution.defaultCwd, reportScope }
+  if (project && projectExecution) {
+    try {
+      project = { cwd: projectExecution.directory(project.cwd).cwd, reportScope }
+    } catch {
+      const candidates = [projectExecution.defaultCwd, projectExecution.workspace]
+        .filter((dir, index, all) => dir !== project!.cwd && all.indexOf(dir) === index)
+      let recovered: { cwd: string; reportScope: string } | undefined
+      for (const candidate of candidates) {
+        try {
+          const resolved = projectExecution.directory(candidate)
+          recovered = { cwd: resolved.cwd, reportScope }
+          if (setTaskThreadDirectory(db, task.sessionId, resolved.cwd, resolved.branchLabel, Date.now())) {
+            ctx.threadHooks?.publish(task.sessionId)
+          }
+          break
+        } catch {}
+      }
+      if (!recovered) return { error: 'invalid_project_directory' } as const
+      project = recovered
+    }
+  }
+  const activeExecutor = project ? ctx.projectExecutor! : executor
+  const chainId = task.source === 'worker' && ctx.sessionCache && activeExecutor.sessionCacheBackend ? taskChainId(db, task.id) : undefined
+  const nativeScoped = !project && activeExecutor === ctx.executor && ctx.scopedReports && Boolean(activeExecutor.sessionCacheBackend)
+  const stableDirectory = (chainId || nativeScoped) && !project ? join(await realpath(workspace), '.hachimi-worker', chainId ?? reportScope) : undefined
+  if (stableDirectory) {
+    await mkdir(stableDirectory, { recursive: true, mode: activeExecutor.sessionCacheBackend === 'socket' ? 0o770 : 0o700 })
+    if (await realpath(stableDirectory) !== stableDirectory) throw new Error('worker_stable_directory_invalid')
+    if (activeExecutor.sessionCacheBackend === 'socket') await chmod(stableDirectory, 0o2770)
+  }
+  if (chainId || nativeScoped) await mkdir(join(workspace, 'reports'), { recursive: true, mode: 0o750 })
+  const cwd = stableDirectory ?? (project ? project.cwd : executor === ctx.desktopExecutor && !ctx.fake ? workspace : directory)
+  function syncDirectory(path: string) {
+    if (!project || !projectExecution) return
+    try {
+      const work = projectExecution.repository(isAbsolute(path) ? path : resolve(project.cwd, path))
+      if (work && setTaskThreadDirectory(db, task.sessionId, work.cwd, work.branchLabel, Date.now())) ctx.threadHooks?.publish(task.sessionId)
+    } catch {}
+  }
+  if (project) syncDirectory(project.cwd)
+  if (!project && cwd === directory && (!ctx.scopedReports || executor !== ctx.executor)) await mkdir(directory, { recursive: true, mode: 0o750 })
+  signal.throwIfAborted()
+  return { input, reportScope, directory, browser, executor, thread, projectExecution, project, activeExecutor, cwd, syncDirectory, chainId, nativeScoped }
+}

@@ -1,3 +1,4 @@
+import { saveState } from '../src/db/runtime-state.ts'
 import { admitWorkerFixture } from './support/worker-admission.ts'
 import { checkLatestReopen, removeContextSchema, removeRoutineSchema } from './support/schema.ts'
 import { readFile, mkdtemp, rm } from 'node:fs/promises'
@@ -99,7 +100,10 @@ it('restores only the latest 20 unknown receipts for the primary session after r
       return task
     }
     const task = claim(session)
-    recordOperation(db, claim(other), 'other-session', 'Other', 'dispatched_unknown', 100)
+    saveState(db, 'primary_session_id', other)
+    const otherTask = claim(other)
+    saveState(db, 'primary_session_id', session)
+    recordOperation(db, otherTask, 'other-session', 'Other', 'dispatched_unknown', 100)
     expectedIds = Array.from({ length: 22 }, (_, index) => {
       const receipt = recordOperation(db, task, 'tool-' + index, 'Target', 'dispatched_unknown', 3 + Math.floor(index / 2))
       if (!receipt) throw new Error('receipt expected')

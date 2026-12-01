@@ -5,6 +5,7 @@ import { expect, it } from 'vitest'
 import { createIsolation } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { startPlaywrightMcpFixture } from '../../../tools/hachimi-ctl/tests/support/playwright-mcp.ts'
 import { chunk } from '../../../tools/hachimi-ctl/tests/support/workbench.ts'
+import { seatbeltWorkerArgs } from '../src/acp/scoped-executor.ts'
 import { createExecutorServer } from '../src/acp/executor-server.ts'
 import { desktopTarget } from '../src/services/desktop-lease.ts'
 import { createGateway } from '../src/services/gateway.ts'
@@ -20,7 +21,7 @@ async function configureAgy(isolation: Awaited<ReturnType<typeof createIsolation
   const { executable, workspace: cwd, environment, gateDir } = isolation
   await writeFile(scenarioPath, JSON.stringify(scenario))
   await writeFile(executable, '#!' + process.execPath + '\n'
-    + 'if (!' + JSON.stringify([JSON.stringify(args), JSON.stringify(['acp'])]) + '.includes(JSON.stringify(process.argv.slice(2)))) process.exit(2)\n'
+    + 'if (!' + JSON.stringify([JSON.stringify(args), JSON.stringify(seatbeltWorkerArgs), JSON.stringify(['acp'])]) + '.includes(JSON.stringify(process.argv.slice(2)))) process.exit(2)\n'
     + 'Object.assign(process.env, ' + JSON.stringify({
       FAKE_AGY_SCENARIO: scenarioPath, FAKE_AGY_DUMP: dumpPath, FAKE_AGY_GATE_DIR: gateDir, FAKE_AGY_WIRE_LOG: wireLog,
     }) + ')\n'

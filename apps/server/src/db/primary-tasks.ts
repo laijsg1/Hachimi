@@ -1,3 +1,5 @@
+import { ensureTaskChain, taskChainSchemaAvailable, unlockedTaskChain } from './task-chains.ts'
+import { settleWorkerDelivery } from './session-bindings.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { attachmentIdsSchema } from '@hachimi/protocol'
@@ -107,13 +109,19 @@ export function claimScheduledTask(db: DatabaseSync, sessionId: string, lane: Qu
     const queue = inspectRouterQueue(db, sessionId, now)
     return queue && claimRouterQueue(db, queue, epoch, now)
   })
-  const row = db.prepare(`
-    UPDATE turns SET execution_status = 'running', run_epoch = ?, started_at_ms = max(queued_at_ms, ?),
+  return transaction(db, () => {
+    const eligible = taskChainSchemaAvailable(db) ? unlockedTaskChain : '1'
+    const row = db.prepare(`
+      UPDATE turns SET execution_status = 'running', run_epoch = ?, started_at_ms = max(queued_at_ms, ?),
       heartbeat_at_ms = ?
-    WHERE id = (SELECT t.id ${queueFrom} AND ${laneSources[lane]}
+    WHERE id = (SELECT t.id ${queueFrom} AND ${eligible} AND ${laneSources[lane]}
       ORDER BY ${queueOrder} LIMIT 1) RETURNING *
   `).get(epoch, now, now, sessionId, sessionId, JSON.stringify(busyThreads))
-  return row && { task: turnV2From(row), followers: [] }
+    if (!row) return
+    const task = turnV2From(row)
+    ensureTaskChain(db, task)
+    return { task, followers: [] }
+  })
 }
 
 export function claimTask(...args: Parameters<typeof claimScheduledTask>) {
@@ -127,7 +135,7 @@ export function queuedTaskLane(db: DatabaseSync, sessionId: string, blocked: rea
   const routerId = queue?.dueAt === undefined ? queue?.head.id ?? null : null
   const sources = (['worker', 'background'] as const).filter((lane) => !blocked.includes(lane)).map((lane) => laneSources[lane])
   const row = db.prepare(`
-    SELECT t.source ${queueFrom} AND (t.id = ? ${sources.map((source) => ' OR ' + source).join('')})
+    SELECT t.source ${queueFrom} AND ${taskChainSchemaAvailable(db) ? unlockedTaskChain : '1'} AND (t.id = ? ${sources.map((source) => ' OR ' + source).join('')})
     ORDER BY ${queueOrder} LIMIT 1
   `).get(sessionId, sessionId, JSON.stringify(busyThreads), routerId)
   if (!row) return
@@ -237,6 +245,7 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
   } else if (status === 'failed') reconcileModelFeedback(db, task.id, 'failed', now)
   if (task.source === 'worker') recordWorkerHandoff(db, task.id, now, reply?.reportExtract)
   if (!deferArchive) settleContextEntry(db, task.sessionId, task.userMessageId, now)
+  settleWorkerDelivery(db, task, status)
   touchSession(db, task.sessionId, now)
   return { task: turnV2From(row), message, permissions }
 }

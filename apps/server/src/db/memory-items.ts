@@ -250,3 +250,21 @@ export function commitPendingMemory(db: DatabaseSync, snapshot: PendingMemory, o
     return { status: 'processed', memory: readMemory(db) } as const
   })
 }
+
+export function workerMemoryPrivacyRevision(db: DatabaseSync) {
+  return Number(db.prepare("SELECT coalesce(max(retired_revision),0) AS revision FROM memory_items WHERE status='forgotten'").get()?.revision)
+}
+
+export function workerMemoryAt(db: DatabaseSync, revision: number, after?: number): Fact[] {
+  const cutover = Number(readState(db, 'memory_items_start_revision'))
+  if (revision < cutover) {
+    return after === undefined && workerMemoryPrivacyRevision(db) <= cutover ? memoryAt(db, revision) : []
+  }
+  const added = after === undefined ? '' : ' AND created_revision > ?'
+  const rows = db.prepare(`
+    SELECT category,fact_key AS factKey,content FROM memory_items
+    WHERE status<>'forgotten' AND created_revision<=? AND (retired_revision IS NULL OR retired_revision>?) ${added}
+    ORDER BY category,fact_key
+  `).all(revision, revision, ...(after === undefined ? [] : [after])) as Fact[]
+  return rows.map(decodeLegacyContent)
+}

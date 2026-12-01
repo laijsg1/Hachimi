@@ -21,7 +21,7 @@ function file(run: (path: string) => void) {
   finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
-it.each([0, 16, 17])('migrates v%i through v19, preserving the legacy payload across two opens', (version) => file((path) => {
+it.each([0, 16, 17])('migrates v%i through v20, preserving the legacy payload across two opens', (version) => file((path) => {
   const legacy = '{ "used": 42 }'
   if (version) {
     using old = openDatabase(path, version)
@@ -87,7 +87,8 @@ it('migrates a v18 database with existing decisions, usage, memory and bound att
     const snapshot = (db: ReturnType<typeof openDatabase>) => ({
       decision: readRouterDecision(db, admitted.turn.id),
       attempt: db.prepare('SELECT * FROM usage_attempts WHERE id=?').get(usage.id),
-      calls: db.prepare('SELECT * FROM usage_calls WHERE attempt_id=?').all(usage.id),
+      calls: db.prepare(`SELECT id,attempt_id,process_id,acp_session_id,gen_rowid,acp_call_key,evidence,model,
+        input_total,input_miss,cache_read,output_tokens,pair_status FROM usage_calls WHERE attempt_id=?`).all(usage.id),
       attachment: db.prepare('SELECT * FROM attachments WHERE id=?').get(attachmentId),
       queue: db.prepare('SELECT * FROM memory_distillation WHERE source_user_message_id=?').get(admitted.message.id),
       memory: readMemory(db),

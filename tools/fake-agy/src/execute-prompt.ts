@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises'
+import { open, readFile, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { dumpPrompt, parsePrompt, recordEffect } from './scenario.ts'
 import type { Scenario } from './scenario.ts'
@@ -69,6 +69,10 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
     for (const block of blocks) if (block.type === 'text') {
       messages.push({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: block.text } })
     }
+    const reportBlock = blocks.find((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'report-path')
+    const report = reportBlock?.type === 'text' && /^独立报告目录：([^\n]+)\n/u.exec(reportBlock.text)?.[1]
+    const outputDirectory = report || session.cwd
+    const reportLink = 'reports/' + basename(outputDirectory) + '/'
     const dump = process.env.FAKE_AGY_DUMP
     const dumpSuffix = memory ? '.memory' : intent ? '.intent' : ''
     await dumpPrompt(dump ? dump + dumpSuffix : undefined, blocks, sessionId, session.cwd)
@@ -135,14 +139,26 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
           throw new Error('unexpected prompt blocks')
         }
       }
+      if (step.type === 'private_path') {
+        const denied = (error: unknown) => {
+          if (error instanceof Error && 'code' in error && ['EPERM', 'EACCES', 'ENOENT'].includes(String(error.code))) return true
+          throw error
+        }
+        const unreadable = await readFile(step.path).then(() => false, denied)
+        const unwritable = await open(step.path, 'r+').then(async (handle) => {
+          await handle.close()
+          return false
+        }, denied)
+        if (!unreadable || !unwritable) throw new Error('Private file is accessible')
+      }
       if (step.type === 'report') {
-        const path = join(session.cwd, step.name)
+        const path = join(outputDirectory, step.name)
         if (!await preToolUse('write_file', { TargetFile: path, CodeContent: step.content }, sessionId, session.cwd, signal)) {
           throw new Error('Report tool denied by hook')
         }
         await writeFile(path, step.content)
         update({ sessionUpdate: 'agent_message_chunk', content: {
-          type: 'text', text: '[' + step.label + '](reports/' + basename(session.cwd) + '/' + step.name + ')',
+          type: 'text', text: '[' + step.label + '](' + reportLink + step.name + ')',
         } })
       }
       if (step.type === 'antigravity_amp_glitch') {
@@ -156,9 +172,9 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
         if (step.capture) {
           const name = step.name + '.txt'
           resultStderr(result)
-          await writeFile(join(session.cwd, name), result)
+          await writeFile(join(outputDirectory, name), result)
           update({ sessionUpdate: 'agent_message_chunk', content: {
-            type: 'text', text: '\n[报告](reports/' + basename(session.cwd) + '/' + name + ')\n',
+            type: 'text', text: '\n[报告](' + reportLink + name + ')\n',
           } })
         }
         if (step.expectPrefix === undefined ? result !== step.expect : !result.startsWith(step.expectPrefix)) {

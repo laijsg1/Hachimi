@@ -41,6 +41,7 @@ export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) 
     revoke: () => void; touch: () => void; phase: 'issued' | 'initialized' | 'ready'
   }
   const grants = new Map<string, Grant>()
+  const running = new WeakMap<Grant, Set<Promise<unknown>>>()
 
   function valid(grant: Grant) {
     if (!grant.signal.aborted && live(grant.binding, grant.task)) return true
@@ -65,13 +66,18 @@ export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) 
       const touch = () => { timer.refresh() }
       timer = setTimeout(revoke, idleMs).unref()
       parent.addEventListener('abort', revoke, { once: true })
-      grants.set(key, {
+      const dispatching = new Set<Promise<unknown>>()
+      const grant: Grant = {
         id: randomUUID(),
         binding: Object.freeze('grantedTools' in binding
           ? { ...binding, grantedTools: Object.freeze([...binding.grantedTools]) } : { ...binding }),
         task: Object.freeze({ ...task }), signal: controller.signal, progress, onExternalCall, revoke, touch, phase: 'issued',
-      })
-      return { token, revoke, signal: controller.signal }
+      }
+      running.set(grant, dispatching)
+      grants.set(key, grant)
+      return { token, revoke, signal: controller.signal,
+        async drain() { await Promise.allSettled(dispatching) },
+      }
     },
     authenticate(authorization: string | undefined) {
       const token = /^Bearer ([A-Za-z0-9_-]{43})$/iu.exec(authorization ?? '')?.[1]
@@ -81,6 +87,12 @@ export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) 
       return grant
     },
     valid,
+    async track<T>(grant: Grant, result: Promise<T>) {
+      const dispatching = running.get(grant)
+      dispatching?.add(result)
+      try { return await result }
+      finally { dispatching?.delete(result) }
+    },
     revokeAll(accountId?: string) {
       for (const grant of grants.values()) if (!accountId || ('connectedAccountId' in grant.binding && grant.binding.connectedAccountId === accountId)) grant.revoke()
     },

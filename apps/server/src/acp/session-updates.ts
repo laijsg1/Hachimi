@@ -93,7 +93,7 @@ export function createSessionUpdateQueue() {
       return result
     },
     async drain(sessionId: string) {
-      await pending.get(sessionId)
+      while (pending.has(sessionId)) await pending.get(sessionId)
     },
   }
 }

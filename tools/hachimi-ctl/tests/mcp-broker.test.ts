@@ -125,8 +125,8 @@ it('drives real HTTP MCP read and approval-gated write from ACP, delivers Dot an
   expect(second.invalid).toEqual([])
 }, 15000)
 
-it('steers to a fresh ACP process and rejects the previous generation before any upstream request', async () => {
-  await start({ steps: [gate('new')], variants: [{ startsWith: 'old input', steps: [gate('old')] }] })
+it('steers on the same ACP session with a new grant and rejects the previous generation', async () => {
+  await start({ usage: true, steps: [gate('new')], variants: [{ startsWith: 'old input', steps: [gate('old')] }] })
   const { turn } = await fixture.send('first', 'old input')
   await expect.poll(() => fixture.reached('old'), wait).toBe(true)
   const worker = await fixture.workerFor(turn.id)
@@ -140,7 +140,13 @@ it('steers to a fresh ACP process and rejects the previous generation before any
   const prompts = await fixture.prompts()
   expect(prompts).toHaveLength(2)
   expect(prompts[0]?.sessionId).toBe(firstPrompt?.sessionId)
-  expect(prompts[1]?.sessionId).not.toBe(firstPrompt?.sessionId)
+  expect(prompts[1]?.sessionId).toBe(firstPrompt?.sessionId)
+  using db = openDatabase(fixture.isolation.database)
+  const members = db.prepare(`
+    SELECT m.chain_id, t.generation FROM task_chain_turns m JOIN turns t ON t.id=m.turn_id WHERE t.id IN (?,?) ORDER BY t.generation
+  `).all(before.task, after.task)
+  expect(members[0]?.chain_id).toBe(members[1]?.chain_id)
+  expect(members.map(({ generation }) => generation)).toEqual([1, 2])
   expect(new Set(prompts.map(({ pid }) => pid)).size).toBe(2)
   expect((await useGrant(before)).status).toBe(401)
   expect(calls).toEqual([])

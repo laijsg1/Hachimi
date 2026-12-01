@@ -27,6 +27,7 @@ export type UsageAttempt = {
   processId: string
   processGeneration: number
   acpSessionId: string
+  homeScope?: string
   providerVersion: string | null
   negotiatedModel: string | null
   startedAtMs: number

@@ -122,7 +122,7 @@ it.each([false, true])('removes the project HOME without an ACK with disconnect=
     await client.initialize()
     const { sessionId } = await client.newSession(fixture.scope.cwd)
     if (!('usageSource' in transport)) throw new Error('usage transport unavailable')
-    const sample = transport.usageSource.begin(randomUUID(), sessionId, true)
+    const sample = transport.usageSource.begin(randomUUID(), sessionId, 'new')
     const prompt = client.prompt(sessionId, [{ type: 'text', text: 'Test the usage acknowledgement' }]).catch(() => undefined)
     await expect.poll(fixture.reached, poll).toBe(true)
     const home = await fixture.home

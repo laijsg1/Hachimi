@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { randomInt, randomUUID } from 'node:crypto'
 import { modelUsageSummarySchema } from '@hachimi/protocol'
 import { expect, it } from 'vitest'
@@ -34,7 +35,9 @@ it('reports the same mixed Worker window through the service, authenticated HTTP
     const otherModel = 'other-' + randomUUID()
     const firstRow = randomInt(50)
     {
-      using generations = seedGeneration(fixture.isolation.environment.HOME, String(attempt.acp_session_id))
+      const binding = db.prepare('SELECT home_scope FROM session_bindings WHERE owner_turn_id=?').get(String(attempt.turn_id))
+      const home = join(fixture.isolation.root, 'session-cache', 'worker', 'run', String(binding?.home_scope), 'home')
+      using generations = seedGeneration(home, String(attempt.acp_session_id))
       generations.add(firstRow, model, 70, 30, 10, secret)
       generations.add(firstRow + 1, otherModel, 0, 0, 1, secret)
       generations.bad(firstRow + 2)

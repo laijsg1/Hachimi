@@ -1,18 +1,24 @@
+import { setupWorkerSession } from './worker-session-setup.ts'
+import type { WorkerSetup } from './agent-executor.ts'
+import type { createSessionCache } from './session-cache-home.ts'
+import type { UsageCapture } from '../model-usage-types.ts'
+import { startWorker } from './worker-process.ts'
+import type { Worker } from './worker-process.ts'
 import type { ModelUsageSink } from '../model-usage-types.ts'
-import { processPromptUsage } from './prompt-usage.ts'
 import { addAbortListener } from 'node:events'
 import { RequestError } from '@agentclientprotocol/sdk'
 import { antigravityUpdateFilter } from './antigravity-filter.ts'
-import { connectAcpClient } from './acp-client.ts'
 import type { AgentExecutor, AgentTurn } from './agent-executor.ts'
-import { launchManagedAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
 
 import { observePrompt } from './prompt-observer.ts'
 import type { PromptObserver } from './prompt-observer.ts'
 import type { ProjectLaunch } from './project-execution.ts'
 
-type ExecutorOptions = LaunchOptions & { systemPromptAppend?: string; projectLaunch?: ProjectLaunch; observePrompt?: PromptObserver; usageSink?: ModelUsageSink }
+type ExecutorOptions = LaunchOptions & {
+  systemPromptAppend?: string; projectLaunch?: ProjectLaunch; scopedLaunch?: ProjectLaunch
+  sessionCache?: ReturnType<typeof createSessionCache>; remoteCache?: boolean; observePrompt?: PromptObserver; usageSink?: ModelUsageSink
+}
 
 type Bootstrap = () => Promise<readonly { name: string; text: string }[]>
 
@@ -25,23 +31,6 @@ function providerStatus(error: unknown) {
   if (code === -32000 || code === 401 || code === 403 || code === 429) return code
 }
 
-type Worker = {
-  client: ReturnType<typeof connectAcpClient>
-  process: Awaited<ReturnType<typeof launchManagedAcpProcess>>
-  usage: ReturnType<typeof processPromptUsage>
-  seenSessions: Set<string>
-  sessions: Map<string, { id: string; model: string | null }>
-  active: Map<string, {
-    turn: AgentTurn; filter: ReturnType<typeof antigravityUpdateFilter>; signal: AbortSignal; invalidMode: AbortController
-  }>
-  generation: number
-  version: string | null
-  exited: boolean
-  detached?: boolean
-  retiring: Set<string>
-  users: Set<AgentTurn>
-  stopping?: Promise<void>
-}
 
 export class AgyAcpExecutor implements AgentExecutor {
   private readonly options: ExecutorOptions
@@ -61,6 +50,10 @@ export class AgyAcpExecutor implements AgentExecutor {
     this.bootstrap = bootstrap
   }
 
+  get sessionCacheBackend() {
+    return this.options.remoteCache ? 'socket' as const : this.options.sessionCache ? 'local' as const : undefined
+  }
+
   async execute(turn: AgentTurn) {
     if (turn.signal.aborted || this.closing) return 'cancelled'
     let cancellation: ReturnType<typeof addAbortListener> | undefined
@@ -69,17 +62,44 @@ export class AgyAcpExecutor implements AgentExecutor {
     let remoteId: string | undefined
     let prompted = false
     let ownsSession = false
-    const fresh = Boolean(turn.project) || (turn.freshProcess ?? Boolean(turn.mcpServers?.length))
+    const continuation = turn.continuation
+    const fresh = Boolean(continuation || turn.scopedReport || turn.project || this.options.localScope || this.options.executorSocket && this.options.remoteCache)
+      || (turn.freshProcess ?? Boolean(turn.mcpServers?.length))
+    let cache: Awaited<ReturnType<NonNullable<ExecutorOptions['sessionCache']>['activate']>> | undefined
+    let setup: WorkerSetup | undefined
+    let sessionConfig: Awaited<ReturnType<typeof setupWorkerSession>> | undefined
+    let usage: UsageCapture | undefined
+    let contextTokens: number | undefined
+    let modelCallMs: number | undefined
+    let promptSettled = false
+    let forceStopped = false
+    let recording: Promise<unknown> | undefined
     let cleanup: (() => Promise<void>) | undefined
     const invalidMode = new AbortController()
     const signal = AbortSignal.any([turn.signal, invalidMode.signal])
     try {
       let launch = this.options
-      if (turn.project) {
-        if (!this.options.projectLaunch) throw new Error('project_execution_unavailable')
-        const prepared = await this.options.projectLaunch(turn.project)
+      if (continuation && this.sessionCacheBackend === 'local') {
+        cache = await this.options.sessionCache!.activate(continuation.activation, Boolean(this.options.fakeAgy))
+      }
+      const scope = continuation?.activation
+      const project = turn.project ?? turn.scopedReport ?? (scope && { cwd: scope.cwd, reportScope: scope.reportScope })
+      const prepare = turn.project ? this.options.projectLaunch : project ? this.options.scopedLaunch : undefined
+      if (project && prepare) {
+        const prepared = await prepare({ ...project, runHome: cache?.home, activation: scope })
         cleanup = prepared.cleanup
         launch = prepared.options
+      } else if (turn.project) throw new Error('project_execution_unavailable')
+      else if (project) {
+        if (this.sessionCacheBackend === 'socket') {
+          launch = { ...launch, projectSocketScope: { cwd: project.cwd, reportScope: project.reportScope, activation: scope, scoped: true } }
+        } else if (scope && cache && this.options.fakeAgy) {
+          launch = { ...launch, cwd: scope.cwd, home: cache.home, workerActivation: scope }
+        } else throw new Error('session_cache_launch_unavailable')
+      }
+      if (cache && scope) {
+        const current = await this.options.sessionCache!.credential(cache.home, Boolean(this.options.fakeAgy))
+        if (current.account !== scope.account || current.credential !== scope.credential) throw new Error('worker_credential_snapshot_changed')
       }
       for (;;) {
         if (this.closing) return 'cancelled'
@@ -93,7 +113,6 @@ export class AgyAcpExecutor implements AgentExecutor {
       worker.users.add(turn)
       const { client, sessions, active } = worker
       const observer = this.options.observePrompt
-      const setupStarted = observer ? performance.now() : 0
       const dedicated = turn.transient || turn.isolated || fresh || Boolean(turn.mcpServers?.length)
       const saved = dedicated ? undefined : sessions.get(turn.sessionId)
       remoteId = saved?.id
@@ -102,23 +121,16 @@ export class AgyAcpExecutor implements AgentExecutor {
       const context = first && !dedicated ? await this.bootstrap?.() : undefined
       turn.signal.throwIfAborted()
       if (!remoteId) {
-        const { generation, version } = worker
-        const negotiated = await client.newSession(turn.cwd ?? this.options.cwd, {
-          ...turn.config, model: turn.config?.model ?? this.options.defaultModel, routeModel: turn.routeModel, providerVersion: worker.version,
-          systemPromptAppend: this.options.systemPromptAppend,
-          onSession: observer && ((sessionId) => observePrompt(observer, { kind: 'session', sessionId, processGeneration: generation, providerVersion: version })),
-          mcpServers: turn.mcpServers, signal: turn.signal, requireMode: this.options.fakeAgy ? undefined : true,
+        sessionConfig = await setupWorkerSession(worker, turn, {
+          ...this.options, fake: Boolean(this.options.fakeAgy), observer,
         })
-        remoteId = negotiated.sessionId
-        const { initial, thoughtLevel, modelConfig, thoughtLevelConfig, multimodal, desktop } = negotiated
-        model = negotiated.model
-        turn.signal.throwIfAborted()
-        if (observer) observePrompt(observer, {
-          kind: 'negotiated', sessionId: remoteId, processGeneration: worker.generation, providerVersion: worker.version,
-          offer: { model, thoughtLevel, modelConfig, thoughtLevelConfig, multimodal, desktop }, setupMs: performance.now() - setupStarted,
-        })
-        turn.onNegotiated?.({ model, thoughtLevel, modelConfig, thoughtLevelConfig, multimodal, desktop, providerVersion: worker.version }, initial)
+        setup = sessionConfig.setup
+        if (!continuation) turn.onNegotiated?.(sessionConfig.negotiated, sessionConfig.initial)
+        remoteId = setup.sessionId
+        model = setup.model
       }
+      const payload = continuation ? await continuation.blocks(setup?.path === 'resume' ? 'delta' : 'seed')
+        : turn.blocks ?? [{ type: 'text' as const, text: turn.text }]
       turn.signal.throwIfAborted()
       if (active.has(remoteId) || worker.retiring.has(remoteId)) return 'failed'
       ownsSession = true
@@ -127,13 +139,18 @@ export class AgyAcpExecutor implements AgentExecutor {
         ({ type: 'text' as const, text, _meta: { 'hachimi/context': name } }))
       const id = remoteId
       const runningWorker = worker
+      if (continuation && setup && sessionConfig) {
+        turn.onNegotiated?.(sessionConfig.negotiated, sessionConfig.initial)
+        continuation.beforePrompt(setup)
+      }
       prompted = true
       const promptStarted = observer ? performance.now() : 0
-      const freshSession = !worker.seenSessions.has(id)
-      worker.seenSessions.add(id)
-      const { run, recording } = worker.usage.prompt(client, id, [...prompt, ...(turn.blocks ?? [{ type: 'text', text: turn.text }])], {
-        context: turn.usage, fresh: freshSession, version: worker.version, model, signal,
+      const tracked = worker.usage.prompt(client, id, [...prompt, ...payload], {
+        context: turn.usage, version: worker.version, model, signal, homeScope: continuation?.activation.homeScope,
+        onCaptured(capture) { usage = capture }, beforeCollect: continuation ? turn.onDisconnected : undefined,
       })
+      const { run } = tracked
+      recording = tracked.recording
       const quiescence = run.then(() => undefined, async (error: unknown) => {
         if (!(error instanceof RequestError)) await runningWorker.process.closed
       }).finally(() => recording)
@@ -141,6 +158,7 @@ export class AgyAcpExecutor implements AgentExecutor {
       cancellation = addAbortListener(signal, () => {
         void client.cancel(id).catch(() => undefined)
         timeout = setTimeout(() => {
+          forceStopped = true
           active.delete(id)
           sessions.delete(turn.sessionId)
           if (runningWorker.users.size > 1) {
@@ -150,7 +168,7 @@ export class AgyAcpExecutor implements AgentExecutor {
             retired.resolve('cancelled')
           } else {
             runningWorker.stopping ??= runningWorker.process.stop()
-            void runningWorker.stopping.then(() => retired.resolve('cancelled'), () => retired.resolve('interrupted_unknown'))
+            void runningWorker.stopping.then(() => retired.resolve(continuation ? 'interrupted_unknown' : 'cancelled'), () => retired.resolve('interrupted_unknown'))
           }
         }, 2000).unref()
       })
@@ -160,6 +178,9 @@ export class AgyAcpExecutor implements AgentExecutor {
       })
       if (invalidMode.signal.aborted) return 'interrupted_unknown'
       if (typeof response === 'string') return response
+      promptSettled = !forceStopped && (response.stopReason === 'end_turn' || response.stopReason === 'cancelled')
+      modelCallMs = Date.now()
+      contextTokens = active.get(id)?.contextTokens
       if (first && !dedicated && !turn.signal.aborted) sessions.set(turn.sessionId, { id, model })
       if (turn.signal.aborted || response.stopReason === 'cancelled') return 'cancelled'
       return response.stopReason === 'end_turn' ? 'completed' : 'failed'
@@ -169,7 +190,7 @@ export class AgyAcpExecutor implements AgentExecutor {
       if (prompted && worker && (worker.stopping || worker.exited || !(error instanceof RequestError))) {
         if (worker.stopping && turn.signal.aborted) {
           const drained = await worker.stopping.then(() => true, () => false)
-          if (drained) return 'cancelled'
+          if (drained) return continuation ? 'interrupted_unknown' : 'cancelled'
         }
         if (!worker.exited) {
           worker.stopping ??= worker.process.stop()
@@ -186,17 +207,32 @@ export class AgyAcpExecutor implements AgentExecutor {
       cancellation?.[Symbol.dispose]()
       clearTimeout(timeout)
       try {
-        turn.onDisconnected?.()
+        await turn.onDisconnected?.()
       } finally {
         try {
-          if (fresh && worker && !worker.exited) await (worker.stopping ??= worker.process.stop())
+          if (fresh && worker && !worker.exited) {
+            if (continuation && promptSettled) await recording
+            await (worker.stopping ??= worker.process.stop(promptSettled))
+          }
           else if (worker && !worker.users.size && (worker.detached || worker.retiring.size) && !worker.stopping && !worker.exited) {
             worker.stopping = worker.process.stop()
             void worker.stopping.catch(() => undefined)
           }
         } finally {
           if (fresh) await worker?.usage.drain()
-          await cleanup?.()
+          const transportDrained = Boolean(worker?.exited && worker.process.drained?.())
+          let cached = false
+          try {
+            if (cache && (!worker || transportDrained)) cached = await cache.finish(promptSettled ? setup?.sessionId : undefined)
+            else if (continuation && transportDrained && promptSettled) {
+              cached = Boolean(await worker?.process.stored?.())
+            }
+          } finally {
+            await cleanup?.()
+            continuation?.onQuiescent({
+              setup, sent: prompted, cached, drained: worker ? transportDrained : !prompted, usage, modelCallMs, contextTokens,
+            })
+          }
         }
       }
     }
@@ -233,78 +269,14 @@ export class AgyAcpExecutor implements AgentExecutor {
   }
 
   private launch(clear?: () => void, options = this.options) {
-    const pending = this.start(options, clear)
+    const pending = startWorker(options, {
+      register: this.register, unregister: this.unregister, observer: this.options.observePrompt, usageSink: this.options.usageSink,
+      nextGeneration: () => ++this.generation, workers: this.workers, closing: () => this.closing, clear,
+    })
     this.pendingStarts.add(pending)
     const remove = () => this.pendingStarts.delete(pending)
     void pending.then(remove, remove)
     return pending
   }
 
-  private async start(options: LaunchOptions, clear?: () => void) {
-    try {
-      const process = await launchManagedAcpProcess(options, this.register, this.unregister)
-      const active: Worker['active'] = new Map()
-      const client = connectAcpClient(process, {
-        onWireUsage: this.options.observePrompt && ((sessionId, wire, decoded) => {
-          if (active.has(sessionId)) observePrompt(this.options.observePrompt, { kind: 'usage', wire, decoded })
-        }),
-        onMode(sessionId, mode) {
-          if (mode === 'accept-edits') return
-          const state = active.get(sessionId)
-          state?.turn.onDisconnected?.()
-          state?.invalidMode.abort()
-        },
-        filterUpdate(sessionId, update) {
-          const state = active.get(sessionId)
-          return state && !state.signal.aborted ? state.filter(update) : update
-        },
-        onUpdate: (update) => {
-          const state = active.get(update.sessionId)
-          if (state && this.options.observePrompt && 'toolCallId' in update) {
-            observePrompt(this.options.observePrompt, { kind: 'tool', id: update.toolCallId })
-          }
-          if (state?.signal.aborted) return state.turn.onDrainingUpdate?.(update)
-          return state?.turn.onUpdate(update)
-        },
-        async onPermission(request, signal) {
-          const state = active.get(request.sessionId)
-          if (!state || state.signal.aborted) return { outcome: 'cancelled' }
-          return state.turn.onPermission(request, AbortSignal.any([signal, state.signal]))
-        },
-      })
-      const generation = ++this.generation
-      const worker: Worker = {
-        client, process, active, sessions: new Map(), seenSessions: new Set(), exited: false, generation, version: null,
-        retiring: new Set(), users: new Set(),
-        usage: processPromptUsage(process, generation, this.options.usageSink),
-      }
-      this.workers.add(worker)
-      const onClose = () => {
-        worker.exited = true
-        for (const turn of worker.users) turn.onDisconnected?.()
-        client.close()
-        void worker.usage.drain().then(() => this.workers.delete(worker))
-        clear?.()
-      }
-      void process.closed.then(onClose, onClose)
-      try {
-        if (this.closing) throw new Error('网关正在退出')
-        const deadline = AbortSignal.timeout(10000)
-        const abort = addAbortListener(deadline, () => { void process.stop().catch(() => undefined) })
-        try {
-          const result = await client.initialize()
-          worker.version = result.agentInfo?.version ?? null
-        } finally {
-          abort[Symbol.dispose]()
-        }
-        return worker
-      } catch (error) {
-        await process.stop()
-        throw error
-      }
-    } catch (error) {
-      clear?.()
-      throw error
-    }
-  }
 }

@@ -7,8 +7,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { launchSocketExecutor } from './executor-socket.ts'
+import type { WorkerSocketScope } from './worker-cache-preface.ts'
+import type { WorkerActivation } from './worker-cache-scope.ts'
 import type { ScopedProject } from './scoped-executor.ts'
-import { scopedWorkerInput } from './scoped-executor.ts'
+import { scopedWorkerWire } from './scoped-executor.ts'
 import { loopbackNoProxy, proxyEnvironment, proxyKeys, registerMacProxyReader } from '../security/outbound-proxy.ts'
 import { openWorkerLifetime } from './worker-lifetime.ts'
 
@@ -38,8 +40,9 @@ export type LaunchOptions = {
   stderrLogPath?: string
   executorSocket?: string
   localScope?: { brokerPort?: number; workspace?: string; project?: ScopedProject }
+  workerActivation?: WorkerActivation
   projectWorker?: boolean
-  projectSocketScope?: { cwd: string; reportScope: string }
+  projectSocketScope?: WorkerSocketScope
   sandboxCommand?: { executable: string; args: readonly string[] }
   seatbeltProfile?: string
   routerProxy?: string
@@ -56,11 +59,13 @@ export function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
     env.PATH = options.projectWorker ? env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin' : '/usr/bin:/bin'
     env.TMPDIR = options.home
     if (options.projectWorker && !options.projectEnvironment) env.GIT_CONFIG_NOSYSTEM = '1'
-    delete env.FAKE_AGY_AUTH_DIR
-    delete env.FAKE_AGY_AUTH_STATE
-    delete env.FAKE_AGY_AUTH_DELAY_MS
-    delete env.FAKE_AGY_LOGIN_FRAGMENTED
-    delete env.FAKE_AGY_REQUIRE_PROFILE
+    if (!options.fakeAgy) {
+      delete env.FAKE_AGY_AUTH_DIR
+      delete env.FAKE_AGY_AUTH_STATE
+      delete env.FAKE_AGY_AUTH_DELAY_MS
+      delete env.FAKE_AGY_LOGIN_FRAGMENTED
+      delete env.FAKE_AGY_REQUIRE_PROFILE
+    }
   }
 
   Object.assign(env, options.projectEnvironment)
@@ -168,7 +173,7 @@ function captureProcess(
     stdout,
     stderr,
     closed: closed.promise,
-    async stop() {
+    async stop(_retain?: boolean) {
       if (!stopping && !reported) {
         stopping = true
         if (exit) finishStop(exit)
@@ -215,13 +220,17 @@ export async function launchManagedAcpProcess(
         else resolve()
       })
     })
-    const input = scopedWorkerInput(options.localScope && (options.localScope.workspace ?? options.cwd),
-      options.localScope?.brokerPort, options.localScope?.project)
+    const { input, output } = scopedWorkerWire(options.localScope && (options.localScope.workspace ?? options.cwd),
+      options.localScope?.brokerPort, options.localScope?.project, options.workerActivation)
     input.on('error', () => { void launched.stop().catch(() => undefined) })
     launched.stdin.on('error', () => input.destroy())
     input.pipe(launched.stdin)
+    if (output) {
+      output.on('error', () => { void launched.stop().catch(() => undefined) })
+      launched.stdout.pipe(output)
+    }
     void launched.closed.then(() => input.destroy(), () => input.destroy())
-    return { ...launched, stdin: input, usageSource }
+    return { ...launched, stdin: input, stdout: output ?? launched.stdout, usageSource, drained: () => true, stored: () => Promise.resolve(false) }
   } catch (error) {
     await launched.stop()
     throw error

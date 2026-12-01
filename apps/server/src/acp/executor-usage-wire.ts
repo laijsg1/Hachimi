@@ -22,12 +22,14 @@ const snapshotFrame = z.strictObject({
 })
 export const supervisorFrame = z.discriminatedUnion('type', [
   acpFrame, snapshotFrame, z.strictObject({ type: z.literal('ended') }),
+  z.strictObject({ type: z.literal('storage'), stored: z.boolean() }),
 ])
 export const gatewayFrame = z.discriminatedUnion('type', [
   acpFrame,
   z.strictObject({ type: z.literal('watch'), attemptId: z.uuid(), sessionId: identifier }),
   z.strictObject({ type: z.literal('ack'), attemptId: z.uuid() }),
-  z.strictObject({ type: z.literal('stop') }),
+  z.strictObject({ type: z.literal('collect'), attemptId: z.uuid() }),
+  z.strictObject({ type: z.literal('stop'), retain: z.literal(true).optional() }),
 ])
 
 async function readBytes(socket: Socket, size: number, signal: AbortSignal) {

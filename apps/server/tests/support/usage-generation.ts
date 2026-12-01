@@ -20,9 +20,9 @@ function field(tag: number, value: number | string | Buffer) {
 
 export function seedGeneration(home: string, session: string) {
   const dir = join(home, '.gemini/antigravity-cli/conversations')
-  mkdirSync(dir, { recursive: true })
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
   const db = openDatabase(join(dir, session + '.db'), 0)
-  db.exec('PRAGMA wal_autocheckpoint=0; CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)')
+  db.exec('PRAGMA wal_autocheckpoint=0; CREATE TABLE IF NOT EXISTS gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)')
   const insert = db.prepare('INSERT INTO gen_metadata VALUES (?, ?)')
   return {
     add(rowid: number, model: string, miss: number, read: number, output: number, hidden: string) {

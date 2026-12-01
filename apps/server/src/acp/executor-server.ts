@@ -1,18 +1,55 @@
 import { generationStorage } from '../db/agy-usage-counts.ts'
 import { acceptUsageProtocol } from './executor-usage-wire.ts'
 import { serveExecutorUsage } from './executor-usage-supervisor.ts'
-import { childEnvironment } from './process-launcher.ts'
+import { childEnvironment, launchAcpProcess } from './process-launcher.ts'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import type { Socket } from 'node:net'
 import type { LaunchOptions } from './process-launcher.ts'
 import type { ScopedProject } from './scoped-executor.ts'
-import { scopedWorkerInput } from './scoped-executor.ts'
-import { launchAcpProcess } from './process-launcher.ts'
+import { scopedWorkerWire } from './scoped-executor.ts'
+import { readWorkerScope, workerCacheMarker } from './worker-cache-preface.ts'
+import type { WorkerActivation } from './worker-cache-scope.ts'
+
+type Prepared = {
+  options: LaunchOptions; scope: ScopedProject
+  cleanup(): Promise<void>
+  store?(sessionId?: string): Promise<boolean>
+}
+type CacheBoundary = {
+  prepare(scope: WorkerActivation): Promise<Prepared>
+  prepareTemporary?(scope: { cwd: string; reportScope: string }): Promise<Prepared>
+  purge(homeScope?: string): Promise<void>
+}
 
 export function createExecutorServer(options: LaunchOptions, scoped = false, brokerPort?: number,
-  prepareProject?: (socket: Socket) => Promise<{ options: LaunchOptions; scope: ScopedProject; cleanup: () => Promise<void> }>) {
+  prepareProject?: (socket: Socket) => Promise<Prepared>, cache?: CacheBoundary) {
   const sockets = new Map<Socket, Promise<void>>()
+
+  async function prepare(socket: Socket, previous: Promise<void>[]) {
+    if (cache) {
+      const first: unknown = socket.read(1)
+      if (!Buffer.isBuffer(first)) throw new Error('invalid_worker_scope')
+      if (first[0] === workerCacheMarker) {
+        const request = await readWorkerScope(socket, true)
+        if ('type' in request) {
+          if (request.type === 'purge') {
+            if (!request.homeScope) await Promise.all(previous)
+            await cache.purge(request.homeScope)
+          }
+          socket.end(Buffer.from([2]))
+          return null
+        }
+        const scope = request.activation
+        if (!scope && cache.prepareTemporary) return cache.prepareTemporary(request)
+        if (!scope || scope.cwd !== request.cwd || scope.reportScope !== request.reportScope) throw new Error('invalid_worker_scope')
+        return cache.prepare(scope)
+      }
+      if (cache.prepareTemporary && !prepareProject) throw new Error('worker_scope_required')
+      socket.unshift(first)
+    }
+    return prepareProject?.(socket)
+  }
 
   async function serve(socket: Socket, previous: Promise<void>[]) {
     if (socket.destroyed) return
@@ -29,17 +66,24 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
       await Promise.race([closed, Promise.all(previous)])
       return
     }
-    const project = await prepareProject?.(socket)
+    const project = await prepare(socket, previous)
+    if (project === null) return
     try {
       if (socket.destroyed) return
       if (project) socket.write(Buffer.from([2]))
       const usage = await acceptUsageProtocol(socket)
       const launch = project?.options ?? options
+      if (launch.workerActivation && !usage) throw new Error('worker_cache_requires_usage_transport')
       const storage = usage ? generationStorage(childEnvironment(launch).HOME) : undefined
       const worker = launchAcpProcess(launch, true)
-      const input = scopedWorkerInput(scoped ? options.cwd : undefined, brokerPort, project?.scope)
+      const { input, output } = scopedWorkerWire(scoped ? options.cwd : undefined, brokerPort, project?.scope, launch.workerActivation)
+      if (output) {
+        output.on('error', () => socket.destroy())
+        worker.stdout.pipe(output)
+      }
+      const stdout = output ?? worker.stdout
       if (usage) {
-        await serveExecutorUsage(socket, worker, input, storage, disconnected.promise)
+        await serveExecutorUsage(socket, { ...worker, stdout }, input, storage, disconnected.promise, project?.store)
         return
       }
       worker.stdin.on('error', () => socket.destroy())
@@ -49,14 +93,14 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
       })
       try {
         socket.pipe(input).pipe(worker.stdin)
-        worker.stdout.pipe(socket, { end: false })
+        stdout.pipe(socket, { end: false })
         await Promise.race([disconnected.promise, worker.closed])
       } finally {
         socket.unpipe(input)
         input.destroy()
         worker.stdin.destroy()
-        worker.stdout.unpipe(socket)
-        worker.stdout.resume()
+        stdout.unpipe(socket)
+        stdout.resume()
         await worker.stop()
       }
     } finally {
@@ -72,7 +116,9 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
       process.stderr.write(`执行器连接失败 (${code})\n`)
     }).finally(() => {
       sockets.delete(socket)
-      socket.destroy()
+      if (!socket.writableEnded) socket.end(() => socket.destroy())
+      else if (socket.writableFinished) socket.destroy()
+      else socket.once('finish', () => socket.destroy())
     })
     sockets.set(socket, serving)
   })

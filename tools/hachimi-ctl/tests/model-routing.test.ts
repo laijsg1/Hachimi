@@ -132,7 +132,10 @@ it.each(['no_receipt', 'succeeded', 'dispatched_unknown'])('retries a 429 only a
     expect(actual.map(({ attempt_no }) => attempt_no)).toEqual([1, 2])
     expect(new Set(actual.map(({ model_id, thought_level }) => JSON.stringify([model_id, thought_level]))).size).toBe(2)
     const prompts = await fixture.prompts()
-    expect(new Set(prompts.map(({ cwd }) => cwd)).size).toBe(2)
+    expect(new Set(prompts.map(({ cwd }) => cwd)).size).toBe(1)
+    const scopes = db.prepare('SELECT home_scope, report_scope FROM session_bindings WHERE chain_id=(SELECT chain_id FROM task_chain_turns WHERE turn_id=?)').all(worker.id)
+    expect(new Set(scopes.map(({ home_scope }) => home_scope)).size).toBe(2)
+    expect(new Set(scopes.map(({ report_scope }) => report_scope)).size).toBe(2)
   } else {
     expect(actual).toHaveLength(1)
     expect(db.prepare('SELECT status FROM operation_receipts WHERE turn_id = ?').get(worker.id)).toEqual({ status: receipt })

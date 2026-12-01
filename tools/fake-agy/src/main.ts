@@ -184,8 +184,7 @@ for await (const message of incoming()) {
       notifyConfig(requested.sessionId, target, scenario, routerAgent)
       send({ id, result: { configOptions: configOptions(target, scenario, routerAgent) } })
     }
-    const gate = session.configGate
-    session.configGate = undefined
+    const gate = await sessions.configGate(session)
     if (gate) {
       void waitAtGate(process.env.FAKE_AGY_GATE_DIR, gate, AbortSignal.timeout(10_000))
         .then(() => apply(session)).catch(() => sendError(id, -32603, 'Config gate or save failed'))

@@ -2,7 +2,7 @@ import { expect } from 'vitest'
 import { openDatabase } from '../../src/db/database.ts'
 
 export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 19 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 20 })
   expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 }
@@ -20,7 +20,15 @@ export function removeRoutineSchema(db: ReturnType<typeof openDatabase>) {
 }
 
 export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
+  const scopedUsage = db.prepare("SELECT 1 FROM pragma_table_info('usage_calls') WHERE name='home_scope'").get()
+  if (scopedUsage) db.exec('DROP INDEX IF EXISTS sc_physical_call; ALTER TABLE usage_calls DROP COLUMN home_scope')
   db.exec(`
+    DROP TABLE IF EXISTS session_deliveries;
+    DROP INDEX IF EXISTS sc_physical_call;
+    DROP TABLE IF EXISTS session_bindings;
+    DROP TABLE IF EXISTS task_chain_turns;
+    DROP TABLE IF EXISTS task_chains;
+    DROP TABLE IF EXISTS router_sessions;
     DROP TABLE IF EXISTS router_batch_members;
     DROP TABLE IF EXISTS router_batches;
     DROP TABLE IF EXISTS router_checks;

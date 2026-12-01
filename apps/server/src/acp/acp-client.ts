@@ -27,6 +27,10 @@ type AcpHandlers = {
   onPermission: (request: acp.RequestPermissionRequest, signal: AbortSignal) => Promise<acp.RequestPermissionOutcome>
 }
 
+type ReplaySink = (message: { sessionId: string; role: 'user' | 'assistant'; text: string }) => void | Promise<void>
+
+export type SessionPath = 'new' | 'resume' | 'load' | 'hot'
+
 type AcpSessionOptions = {
   mcpServers?: readonly acp.McpServer[]; model?: string; thoughtLevel?: string; requireMode?: boolean; signal?: AbortSignal
   systemPromptAppend?: string; requireSystemPromptAppend?: boolean
@@ -56,7 +60,8 @@ function observeMode(params: unknown, onMode: NonNullable<AcpHandlers['onMode']>
 }
 
 function observeUpdates(stream: acp.Stream, queue: ReturnType<typeof createSessionUpdateQueue>,
-  { onMode, onToolUpdate, onWireUsage, filterUpdate, onUpdate }: AcpHandlers): acp.Stream {
+  { onMode, onToolUpdate, onWireUsage, filterUpdate, onUpdate }: AcpHandlers,
+  isolateUpdate: (params: unknown) => boolean): acp.Stream {
   const filter = new TransformStream<acp.AnyMessage, acp.AnyMessage>({
     transform(message, controller) {
       if ('method' in message && 'id' in message && message.method === acp.methods.client.session.requestPermission
@@ -66,6 +71,7 @@ function observeUpdates(stream: acp.Stream, queue: ReturnType<typeof createSessi
       }
       if ('method' in message && !('id' in message) && message.method === acp.methods.client.session.update) {
         let params = message.params
+        if (isolateUpdate(params)) return
         if (onWireUsage && isRecord(params) && typeof params.sessionId === 'string' &&
           isRecord(params.update) && params.update.sessionUpdate === 'usage_update') {
           const decoded = decodeSessionUpdate(params)
@@ -96,12 +102,21 @@ function observeUpdates(stream: acp.Stream, queue: ReturnType<typeof createSessi
 
 export function connectAcpClient(process: { stdin: Writable; stdout: Readable }, handlers: AcpHandlers) {
   let supportsPromptAppend = false
+  let supportsLoad = false
+  let supportsResume = false
+  let replay: { id: string; sink?: ReplaySink } | undefined
+  let restoreFailed = false
+  const isolatedSessions = new Set<string>()
+  const firstPrompt = new Map<string, Exclude<SessionPath, 'hot'>>()
   const queue = createSessionUpdateQueue()
   const promptUsage = new Map<string, TokenCounts>()
+  const prompts = new Set<string>()
   const modeWaiters = new Map<string, (mode: string) => void>()
   const connection = acp.client()
     .onRequest(acp.methods.client.session.requestPermission, async ({ params, signal }) => {
+      if (replay || restoreFailed || isolatedSessions.has(params.sessionId)) return { outcome: { outcome: 'cancelled' } }
       await queue.drain(params.sessionId)
+      if (replay || restoreFailed || isolatedSessions.has(params.sessionId)) return { outcome: { outcome: 'cancelled' } }
       const outcome = await handlers.onPermission(params, signal)
       const options = params.options?.length ? params.options : fallbackPermissionOptions
       if (outcome.outcome === 'selected' && !options.some(({ optionId, kind }) =>
@@ -124,6 +139,18 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
         modeWaiters.get(id)?.(mode)
         handlers.onMode?.(id, mode)
       },
+    }, (params) => {
+      if (!replay) return restoreFailed || isRecord(params) && typeof params.sessionId === 'string' && isolatedSessions.has(params.sessionId)
+      if (!isRecord(params) || params.sessionId !== replay.id || !isRecord(params.update)) return true
+      observeMode(params, (id, mode) => modeWaiters.get(id)?.(mode))
+      const { sessionUpdate, content } = params.update
+      const sink = replay.sink
+      if (sink && (sessionUpdate === 'user_message_chunk' || sessionUpdate === 'agent_message_chunk')
+        && isRecord(content) && content.type === 'text' && typeof content.text === 'string') {
+        const event = { sessionId: replay.id, role: sessionUpdate === 'user_message_chunk' ? 'user' as const : 'assistant' as const, text: content.text }
+        void queue.append(replay.id, () => sink(event)).catch(() => undefined)
+      }
+      return true
     }))
 
   return {
@@ -133,6 +160,8 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
         clientCapabilities: {},
       }, { cancellationSignal: signal, stopWaitingOnCancel: true })
       if (result.protocolVersion !== acp.PROTOCOL_VERSION) throw new Error('执行器未协商 ACP v1')
+      supportsLoad = result.agentCapabilities?.loadSession === true
+      supportsResume = Boolean(result.agentCapabilities?.sessionCapabilities?.resume)
       supportsPromptAppend = promptAppendCapability.safeParse(result.agentCapabilities?._meta).success
         || promptAppendCapability.safeParse(result._meta).success
       return result
@@ -150,73 +179,23 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
     logout() {
       return connection.agent.request(acp.methods.agent.logout, {})
     },
-    async newSession(cwd: string, { mcpServers = [], model, thoughtLevel, requireMode, signal, onSession, routeModel, providerVersion = null,
-      systemPromptAppend, requireSystemPromptAppend }: AcpSessionOptions = {}) {
-      const boundary = signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000)
-      if (requireSystemPromptAppend && !supportsPromptAppend) throw new Error('ACP systemPrompt.append unavailable')
-      const response = await connection.agent.request(acp.methods.agent.session.new, {
-        cwd, mcpServers: [...mcpServers],
-        ...(supportsPromptAppend && systemPromptAppend !== undefined && { _meta: { antigravity: { systemPrompt: { append: systemPromptAppend } } } }),
-      }, { cancellationSignal: boundary, stopWaitingOnCancel: true })
-      const { sessionId, modes } = response
-      onSession?.(sessionId)
-      let { configOptions } = response
-      let modeId = modes?.currentModeId ?? configOption(configOptions, 'mode')?.currentValue
-      if (requireMode !== false && modeId !== 'accept-edits' && (requireMode || modes || configOption(configOptions, 'mode'))) {
-        const confirmation = Promise.withResolvers<string>()
-        modeWaiters.set(sessionId, confirmation.resolve)
-        const deadline = AbortSignal.any([boundary, AbortSignal.timeout(2000)])
-        const abort = addAbortListener(deadline, () => confirmation.resolve('unconfirmed'))
-        try {
-          const response: unknown = await connection.agent.request(acp.methods.agent.session.setMode, { sessionId, modeId: 'accept-edits' }, { cancellationSignal: deadline, stopWaitingOnCancel: true })
-          modeId = isRecord(response) && typeof response.currentModeId === 'string' ? response.currentModeId : await confirmation.promise
-        } finally {
-          modeWaiters.delete(sessionId)
-          abort[Symbol.dispose]()
-        }
-        if (modeId !== 'accept-edits') throw new Error('ACP accept-edits mode was not confirmed')
-      }
-      const initial = sessionOffer(configOptions)
-      async function setOption(category: string, value: string) {
-        const option = configOption(configOptions, category)
-        if (value === option?.currentValue) return true
-        if (!option?.options.some((entry) => entry.value === value)) return false
-        const update = await connection.agent.request(acp.methods.agent.session.setConfigOption, {
-          sessionId, configId: option.configId, value,
-        }, { cancellationSignal: boundary, stopWaitingOnCancel: true })
-        configOptions = update.configOptions
-        return configOption(configOptions, category)?.currentValue === value
-      }
-      if (routeModel) {
-        async function select(category: string, value: string) {
-          try {
-            return await setOption(category, value)
-          } catch (error) {
-            if (!(error instanceof acp.RequestError) || error.code !== -32602) throw error
-            return false
-          }
-        }
-        await routeModel({
-          providerVersion, initial,
-          async selectModel(modelId) {
-            if (await select('model', modelId)) return sessionOffer(configOptions)
-          },
-          async confirmArm({ modelId, thoughtLevel: level }) {
-            if (!await select('model', modelId) || (level && !await select('thought_level', level))) return false
-            const actual = sessionOffer(configOptions)
-            return actual.model === modelId && (actual.thoughtLevel ?? '') === level
-          },
-        })
-      } else {
-        if (model && !await setOption('model', model)) throw new Error('ACP model unavailable')
-        if (thoughtLevel && configOption(configOptions, 'thought_level')?.options.some(({ value }) => value === thoughtLevel)
-          && !await setOption('thought_level', thoughtLevel)) throw new Error('ACP thought_level unavailable')
-      }
-      const negotiated = sessionOffer(configOptions)
-      return { sessionId, modeId, modelId: negotiated.model ?? undefined, ...negotiated, initial }
+    newSession(cwd: string, options: AcpSessionOptions = {}) {
+      if (replay || restoreFailed) return Promise.reject(new Error('ACP restoration is not usable'))
+      return setupSession('new', cwd, options)
     },
+    resumeSession(id: string, cwd: string, options: AcpSessionOptions = {}) {
+      return restore('resume', id, cwd, options)
+    },
+    loadSession(id: string, cwd: string, options: AcpSessionOptions = {}, sink?: ReplaySink) {
+      return restore('load', id, cwd, options, sink)
+    },
+    promptPath(id: string): SessionPath { return firstPrompt.get(id) ?? 'hot' },
     async prompt(sessionId: string, prompt: acp.ContentBlock[], onUsage?: (counts: TokenCounts) => void) {
-      if (promptUsage.has(sessionId)) throw new Error('ACP prompt already active for session')
+      if (replay || restoreFailed) throw new Error('ACP restoration is not usable')
+      if (prompts.has(sessionId)) throw new Error('ACP prompt already active for session')
+      prompts.add(sessionId)
+      firstPrompt.delete(sessionId)
+      isolatedSessions.delete(sessionId)
       if (onUsage) promptUsage.set(sessionId, projectTokenCounts(null))
       try {
         return await connection.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt })
@@ -226,7 +205,8 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
           const usage = promptUsage.get(sessionId)
           if (usage) onUsage?.(usage)
         } finally {
-          if (onUsage) promptUsage.delete(sessionId)
+          promptUsage.delete(sessionId)
+          prompts.delete(sessionId)
         }
       }
     },
@@ -236,5 +216,110 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
     close() {
       connection.close()
     },
+  }
+
+  async function restore(path: 'load' | 'resume', id: string, cwd: string, options: AcpSessionOptions, sink?: ReplaySink) {
+    if (replay || restoreFailed || prompts.size || (path === 'resume' ? !supportsResume : !supportsLoad)) {
+      throw new Error('ACP session/' + path + ' unavailable')
+    }
+    replay = { id, sink }
+    isolatedSessions.add(id)
+    try {
+      return await setupSession(path, cwd, options, id)
+    } catch (error) {
+      restoreFailed = true
+      throw error
+    } finally {
+      await queue.drain(id)
+      replay = undefined
+    }
+  }
+
+  async function setupSession(path: Exclude<SessionPath, 'hot'>, cwd: string, options: AcpSessionOptions, requestedId?: string) {
+    const { mcpServers = [], systemPromptAppend, requireSystemPromptAppend, signal, onSession } = options
+    const boundary = signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000)
+    if (requireSystemPromptAppend && !supportsPromptAppend) throw new Error('ACP systemPrompt.append unavailable')
+    const params = {
+      cwd, mcpServers: [...mcpServers],
+      ...(supportsPromptAppend && systemPromptAppend !== undefined && { _meta: { antigravity: { systemPrompt: { append: systemPromptAppend } } } }),
+    }
+    const request = { cancellationSignal: boundary, stopWaitingOnCancel: true }
+    const response = requestedId === undefined
+      ? await connection.agent.request(acp.methods.agent.session.new, params, request)
+      : path === 'resume'
+        ? await connection.agent.request<acp.ResumeSessionResponse>(acp.methods.agent.session.resume, { ...params, sessionId: requestedId }, request)
+        : await connection.agent.request<acp.LoadSessionResponse | void>(acp.methods.agent.session.load, { ...params, sessionId: requestedId }, request)
+    if (!response || !isRecord(response)) throw new Error('ACP session setup response invalid')
+    const returnedId = 'sessionId' in response ? response.sessionId : undefined
+    const id = returnedId ?? requestedId
+    if (typeof id !== 'string' || !id || (requestedId && id !== requestedId)) throw new Error('ACP session ID mismatch')
+    onSession?.(id)
+    const confirmed = await negotiate(id, response, options, boundary, path !== 'new')
+    firstPrompt.set(id, path)
+    return confirmed
+  }
+
+  async function negotiate(sessionId: string, response: Pick<acp.NewSessionResponse, 'configOptions' | 'modes'>,
+    { model, thoughtLevel, requireMode, routeModel, providerVersion = null }: AcpSessionOptions,
+    boundary: AbortSignal, strict: boolean) {
+    const { modes } = response
+    let { configOptions } = response
+    let modeId = modes?.currentModeId ?? configOption(configOptions, 'mode')?.currentValue
+    const expectedMode = requireMode === false ? 'default' : 'accept-edits'
+    if ((strict || requireMode !== false) && modeId !== expectedMode && (strict || requireMode || modes || configOption(configOptions, 'mode'))) {
+      const confirmation = Promise.withResolvers<string>()
+      modeWaiters.set(sessionId, confirmation.resolve)
+      const deadline = AbortSignal.any([boundary, AbortSignal.timeout(2000)])
+      const abort = addAbortListener(deadline, () => confirmation.resolve('unconfirmed'))
+      try {
+        const response: unknown = await connection.agent.request(acp.methods.agent.session.setMode, { sessionId, modeId: expectedMode }, { cancellationSignal: deadline, stopWaitingOnCancel: true })
+        modeId = isRecord(response) && typeof response.currentModeId === 'string' ? response.currentModeId : await confirmation.promise
+      } finally {
+        modeWaiters.delete(sessionId)
+        abort[Symbol.dispose]()
+      }
+      if (modeId !== expectedMode) throw new Error('ACP ' + expectedMode + ' mode was not confirmed')
+    }
+    const initial = sessionOffer(configOptions)
+    async function setOption(category: string, value: string) {
+      const option = configOption(configOptions, category)
+      if (value === option?.currentValue) return true
+      if (!option?.options.some((entry) => entry.value === value)) return false
+      const update = await connection.agent.request(acp.methods.agent.session.setConfigOption, {
+        sessionId, configId: option.configId, value,
+      }, { cancellationSignal: boundary, stopWaitingOnCancel: true })
+      configOptions = update.configOptions
+      return configOption(configOptions, category)?.currentValue === value
+    }
+    if (routeModel) {
+      async function select(category: string, value: string) {
+        try {
+          return await setOption(category, value)
+        } catch (error) {
+          if (!(error instanceof acp.RequestError) || error.code !== -32602) throw error
+          return false
+        }
+      }
+      await routeModel({
+        providerVersion, initial,
+        async selectModel(modelId) {
+          if (await select('model', modelId)) return sessionOffer(configOptions)
+        },
+        async confirmArm({ modelId, thoughtLevel: level }) {
+          if (!await select('model', modelId) || (level && !await select('thought_level', level))) return false
+          const actual = sessionOffer(configOptions)
+          return actual.model === modelId && (actual.thoughtLevel ?? '') === level
+        },
+      })
+    } else {
+      if (model && !await setOption('model', model)) throw new Error('ACP model unavailable')
+      if (thoughtLevel && (strict || configOption(configOptions, 'thought_level')?.options.some(({ value }) => value === thoughtLevel))
+        && !await setOption('thought_level', thoughtLevel)) throw new Error('ACP thought_level unavailable')
+    }
+    const negotiated = sessionOffer(configOptions)
+    if (strict && ((model && negotiated.model !== model) || (thoughtLevel !== undefined && (negotiated.thoughtLevel ?? '') !== thoughtLevel))) {
+      throw new Error('ACP restored model or thought_level was not confirmed')
+    }
+    return { sessionId, modeId, modelId: negotiated.model ?? undefined, ...negotiated, initial }
   }
 }

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { lstat, mkdir, readFile, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ensureMacLibraryLinks, ensureSymlink } from './router-credentials.ts'
+import { copyRouterToken, ensureMacLibraryLinks, routerTokenName } from './router-credentials.ts'
 import { toolHooksConfig } from './tool-hooks.ts'
 import { isRecord } from './session-updates.ts'
 
@@ -89,8 +89,18 @@ export async function ensureLocalWorkbenchHome(dataDir: string, sourceHome: stri
     if (!(await lstat(directory)).isDirectory()) throw new Error('Invalid Workbench HOME directory')
   }
   const cli = join(gemini, 'antigravity-cli')
-  const shared = resolve(sourceHome, '.gemini', 'antigravity-cli')
-  await ensureSymlink(shared, cli, home)
+  const shared = join(await realpath(sourceHome), '.gemini', 'antigravity-cli')
+  const existing = await lstat(cli).catch((error: unknown) => {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
+  })
+  if (existing?.isSymbolicLink()) await unlink(cli)
+  await mkdir(cli, { recursive: true, mode: 0o700 })
+  if (await realpath(cli) !== cli) throw new Error('Invalid Workbench credential directory')
+  await writePrivateFile(join(cli, 'settings.json'), '{"toolPermission":"proceed-in-sandbox"}\n', 0o400)
+  await copyRouterToken(join(shared, routerTokenName), join(cli, routerTokenName), 0o400).catch(async (error: unknown) => {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
+    await rm(join(cli, routerTokenName), { force: true })
+  })
   await ensureMacLibraryLinks(home, sourceHome)
   await Promise.all([
     writePrivateFile(join(agents, 'hachimi-workbench.md'), profile, 0o400),

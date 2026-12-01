@@ -1,0 +1,117 @@
+import { attachmentIdsForMessage } from '../db/attachments.ts'
+import type { ContentBlock } from '@agentclientprotocol/sdk'
+import type { TurnV2 } from '@hachimi/protocol'
+import type { openDatabase } from '../db/database.ts'
+import { readTaskContext } from '../db/primary-read.ts'
+import type { readTurnInput } from '../db/primary-tasks.ts'
+import { readCustomContext } from '../proactive/context-assembler.ts'
+import { formatCurrentLocalTime } from '../proactive/cron-schedule.ts'
+import type { AttachmentStore } from './attachments.ts'
+import { contextEnvelope } from './context-envelope.ts'
+import type { PrimaryAmbient } from './primary-context.ts'
+import { attachmentBlocks, batchOriginBlocks, checked, contextInstructions, emptyWithAttachments, historyBlocks, memoryBlocks, recallInstructions, referenceBlock, section, textWireBytes } from './prompt-blocks.ts'
+
+function workerInstructions(scopedReport: boolean, managementAllowed: boolean, browserEnabled: boolean, recallEnabled: boolean) {
+  const blocks = [section(contextInstructions
+    + '执行深度规范：遇到找源头、调研、访谈/视频/文章/播客总结、核查或复杂分析类请求时，绝不停留在单次搜索片段或二手转述。'
+    + '必须定位并打开/读取原始页面、完整文字稿、官方页面或权威一手来源（必要时调用网页抓取或云电脑浏览器打开验证），交叉核对关键事实与细节后再综合输出，并附上主要来源链接。'
+    + '连接器写入和保险库凭据调用须遵守网关确认流程。' + (scopedReport
+    ? '报告保存到本轮独立报告目录，并按给出的路径引用。'
+    : '报告保存到工作区 reports/ 下，使用 [报告](reports/文件名.md) 引用。') + (recallEnabled ? recallInstructions : ''), 'reports')]
+  if (managementAllowed) blocks.push(section(
+    '用户要求管理提醒、例程、Heartbeat 或自定义 HTTPS MCP 时，使用工作台对应工具。'
+    + '安装自定义 HTTPS MCP（含 xpoz 等服务）必须使用 add_mcp_server（支持 HTTPS URL、单服务器 JSON 或 gemini/agy/claude mcp add HTTP 命令），严禁在终端执行 gemini mcp add、agy mcp add 或 claude mcp add。'
+    + '先读取现有配置以定位更新目标。提醒、例程、Heartbeat 与 MCP 添加、测试、启停和授权可直接调用，工具成功后再告知用户。'
+    + '用 list_connected_apps 查看已连接应用及工具权限。用户可用自然语言启停这些工具或调整审批模式。按用户要求或当前任务需要，调用 grant_connected_app_tools；开启写入工具或改成免逐次确认时，工具会直接在会话中弹出权限申请卡片。只读工具的启停和写入工具的停用可直接执行。'
+    + '请勿主动索要或要求用户在聊天中粘贴密钥；仅在用户已主动提供配置或认证头时直接通过 add_mcp_server 加密保存。', 'workbench',
+  ))
+  if (browserEnabled) blocks.push(section(
+    '用户要求打开网站、登录、点击、填写表单、查看视觉内容或 JavaScript 渲染页面、截图时，主动使用云电脑 Chrome 的 Playwright MCP browser_* 工具。'
+    + '优先用 browser_navigate 打开网页，用 browser_snapshot 查看页面结构，再根据工具定义传入快照中的 ref（如 target 参数）来操作元素。'
+    + '可用 browser_click、browser_type、browser_fill_form、browser_hover、browser_press_key、'
+    + 'browser_drag、browser_handle_dialog、browser_wait_for、browser_take_screenshot 等工具连续完成多个步骤。'
+    + '当网站要求登录或输入两步验证码（2FA/TOTP）时，先调用 list_vault_logins 检查保险库中是否有匹配凭据；'
+    + '若有匹配凭据，自动使用 browser_fill_vault_login（支持单页以及先用户名再密码的两步登录流程）和 browser_fill_vault_totp 完成填写与提交；'
+    + '仅在没有匹配保险库凭据、或遇到 CAPTCHA / 硬件密钥时，才回复「请接管云电脑完成登录或验证，完成后点击交还控制，再告诉我继续。」并结束本轮。',
+    'desktop',
+  ))
+  return blocks
+}
+
+export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspace: string, attachments: AttachmentStore, task: TurnV2,
+  input: ReturnType<typeof readTurnInput>, reportScope: string | undefined, managementAllowed = false, browserEnabled = false, recallEnabled = false,
+  project?: { workspace: string; roots: readonly string[]; cwd: string }, context = readTaskContext(db, task),
+  omittedTools?: { count: number; toolkits: readonly string[] }, ambient?: PrimaryAmbient, capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>,
+  visibleMemory?: ReturnType<typeof readTaskContext>['memory']) {
+  const envelope = contextEnvelope()
+  const replyUploads = context.replyTo ? attachmentIdsForMessage(db, context.replyTo.id) : []
+  const replyImages = context.replyTo?.imageIds.filter((id) => replyUploads.includes(id)) ?? []
+  const agents = trusted ?? await readCustomContext(workspace, 'agents')
+  const blocks = [
+    ...agents.map(({ name, content }) => section(content, name)),
+    ...workerInstructions(Boolean(reportScope), managementAllowed, browserEnabled, recallEnabled),
+    ...(omittedTools && omittedTools.count > 0 ? [section(
+      `因工具上下文预算限制，已省略 ${omittedTools.count} 个未挂载连接器工具（涉及：${omittedTools.toolkits.join('、') || '已连接应用'}）；若任务确需使用被省略的工具，请告知用户。`,
+      'tool-budget',
+    )] : []),
+    ...memoryBlocks(visibleMemory ?? context.memory),
+    ...(ambient?.(task.sessionId) ?? []),
+    ...historyBlocks(context, envelope),
+  ]
+  if (capsule) blocks.push(section(envelope(capsule, 10 * 1024), 'worker-handoff'))
+  if (context.threadInheritance) blocks.push(section(envelope(context.threadInheritance, 18 * 1024, textWireBytes), 'thread-inheritance'))
+  if (context.threadBrief && !context.batchSources.length) blocks.push(section(envelope(context.threadBrief, 8 * 1024, textWireBytes), 'thread-brief'))
+  if (project) blocks.push(section('当前工作目录：' + project.cwd + '\n宿主已授权的项目根目录：\n' + project.roots.join('\n'), 'project-roots'))
+  if (reportScope) blocks.push(section('独立报告目录：' + (project?.workspace ?? workspace) + '/reports/' + reportScope + '\n报告链接格式：[报告](reports/' + reportScope + '/文件名.md)', 'report-path'))
+  if (context.confirmedOperations.length) blocks.push(section(envelope(
+    context.confirmedOperations.map(({ id, target }) => '已确认成功的操作：' + String(target ?? id)).join('\n'), 4096), 'confirmed-operations'))
+  if (context.previousSteers.length) blocks.push(section(context.previousSteers.join('\n\n'), 'previous-steer'))
+  if (!context.steer && context.originText && input.instruction !== context.originText) {
+    blocks.push(section('<router_subtask_brief advisory="true">\n' + envelope(input.instruction, 8 * 1024)
+      + '\n</router_subtask_brief>', 'dispatch'))
+  }
+  if (context.batchSources.length) {
+    blocks.push(section('以下按序带 messageId 和 seq 的 origin 块是认证用户原文。每条引用和附件仅属于紧邻的原文。', 'origin-instructions'))
+    blocks.push(...await batchOriginBlocks(context.batchSources, attachments, envelope))
+    if (context.threadBrief) blocks.push(section(envelope(context.threadBrief, 8 * 1024, textWireBytes), 'thread-brief'))
+    blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
+    if (context.steer) blocks.push(section(context.steer, 'steer'))
+    return checked(blocks)
+  }
+  blocks.push(...await attachmentBlocks(attachments, input.attachmentIds, replyImages, envelope))
+  const original = context.originText || (context.threadBrief ? '处理新建子任务，使用上方的派生简报与来源资料。' : task.source === 'worker' ? emptyWithAttachments : input.instruction)
+  const authenticated = '<authenticated_origin_user_request>\n' + original
+    .replaceAll('</authenticated_origin_user_request>', '&lt;/authenticated_origin_user_request&gt;')
+    + '\n</authenticated_origin_user_request>'
+  if (context.steer && context.originText) blocks.push(section(authenticated, 'origin'))
+  const confirmed = context.confirmedOperations.map(({ id }) => String(id)).filter((id) => /^[A-Za-z0-9_-]{1,64}$/u.test(id))
+  const steer = context.steer && [
+    ...confirmed.map((id) => '已确认成功的操作：' + id), context.steer,
+    ...(context.originText ? ['原始用户消息：\n' + original] : []),
+  ].join('\n\n')
+  const finalText = steer ?? (task.source === 'worker' && context.originText ? authenticated : original)
+  blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
+  blocks.push(section(finalText, context.steer ? 'steer' : 'origin'))
+  return checked(blocks)
+}
+
+export async function workerDelta(db: ReturnType<typeof openDatabase>, attachments: AttachmentStore, task: TurnV2, context: ReturnType<typeof readTaskContext>,
+  input: ReturnType<typeof readTurnInput>, workspace: string, reportScope: string, messageSeq: number) {
+  const envelope = contextEnvelope()
+  const blocks: ContentBlock[] = [
+    section('独立报告目录：' + workspace + '/reports/' + reportScope + '\n报告链接格式：[报告](reports/' + reportScope + '/文件名.md)', 'report-path'),
+    section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'),
+  ]
+  if (context.steer) {
+    if (context.confirmedOperations.length) blocks.push(section(envelope(context.confirmedOperations
+      .map(({ id, target }) => '已确认成功的操作：' + String(target ?? id)).join('\n'), 4096), 'confirmed-operations'))
+    blocks.push(section(context.steer, 'steer'))
+  } else {
+    blocks.push(section('认证用户消息 messageId=' + task.userMessageId + ' seq=' + messageSeq, 'origin-identity'))
+    blocks.push(...referenceBlock(context.replyTo, envelope))
+    const wanted = context.replyTo ? attachmentIdsForMessage(db, context.replyTo.id) : []
+    blocks.push(...await attachmentBlocks(attachments, input.attachmentIds, context.replyTo?.imageIds.filter((id) => wanted.includes(id)) ?? [], envelope))
+    blocks.push(section(context.originText || emptyWithAttachments, 'origin'))
+  }
+  return checked(blocks)
+}

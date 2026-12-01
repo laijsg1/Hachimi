@@ -1,3 +1,4 @@
+import { drainWorkerBinding } from './session-bindings.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { isActiveTurn } from '@hachimi/protocol'
@@ -18,6 +19,7 @@ export function cancelTaskInTransaction(db: DatabaseSync, sessionId: string, id:
   `).run(randomUUID(), id, generation, instruction, now, now)
   if (instruction && old.source === 'worker') reconcileModelFeedback(db, old.id, 'corrected', now)
   db.prepare("UPDATE turns SET execution_status = 'cancelling', reason = ? WHERE id = ?").run(watchdogReason ?? null, id)
+  drainWorkerBinding(db, old)
   const permissions = cancelPendingForTurn(db, id, now)
   const task = findTask(db, id)
   if (!task) throw new Error('取消目标不存在')

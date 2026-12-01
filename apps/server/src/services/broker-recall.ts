@@ -51,7 +51,10 @@ export function mountRecall(db: ReturnType<typeof openDatabase>, grants: ReturnT
   const server = { type: 'http', name: brokerServerName(index), url,
     headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
   } satisfies McpServer
-  return { server, revoke: grant.revoke }
+  return { server, revoke() {
+    grant.revoke()
+    return grant.drain()
+  } }
 }
 
 const outputLimit = 6 * 1024

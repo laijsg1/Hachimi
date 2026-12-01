@@ -149,9 +149,8 @@ export async function smokeWorkbench(directory: string, executable: string, dead
         const { tasks } = primaryTasksResponseSchema.parse(await json('/api/primary/tasks'))
         const worker = tasks.find((task) => task.parentTurnId === turn.id && task.source === 'worker')
         const state = primaryBootstrapSchema.parse(await json('/api/primary/bootstrap'))
-        if (state.pendingPermissions.some((permission) => permission.turnId === worker?.id)) {
-          throw new Error('Workbench smoke requested permission')
-        }
+        const pending = state.pendingPermissions.find((permission) => permission.turnId === worker?.id)
+        if (pending) throw new Error('Workbench smoke requested permission for ' + (pending.action ?? 'an unidentified operation'))
         if (worker?.executionStatus === 'completed') {
           if (worker.memoryRevision !== revision) throw new Error('Worker memory revision did not match')
           if (model && (state.config.routingMode !== 'pinned' || state.config.model !== model)) {
@@ -167,7 +166,7 @@ export async function smokeWorkbench(directory: string, executable: string, dead
           await checkDownload(report, stored.bytes)
           return { report, bytes: stored.bytes, content: stored.bytes.toString('utf8') }
         }
-        if (worker && !['queued', 'running'].includes(worker.executionStatus)) throw new Error('Workbench smoke task did not complete')
+        if (worker && !['queued', 'running'].includes(worker.executionStatus)) throw new Error('Workbench smoke task did not complete: ' + worker.executionStatus + ' ' + (worker.reason ?? ''))
         const parent = tasks.find(({ id }) => id === turn.id)
         if (!worker && parent && !['queued', 'running'].includes(parent.executionStatus)) throw new Error('Workbench smoke did not dispatch a Worker')
         await delay(250, undefined, { signal: deadline })
@@ -202,7 +201,7 @@ export async function smokeWorkbench(directory: string, executable: string, dead
     const first = await makeReport([
       'Hachimi Gateway smoke. Use run_command with BypassSandbox=false: printf "%s\\n" ' + commandOutput,
       'Use the hachimi MCP tool ' + workbenchToolName + ' to fetch ' + source,
-      'Use write_file to save 周报.md in the current working directory. Include the command output, exact text from 报价 北京.txt,',
+      'Use write_file to save 周报.md in the dedicated report directory supplied by the workbench. Include the command output, exact text from 报价 北京.txt,',
       'the PNG color in English, the fetched title and URL, and the release line from the saved memory.',
       'If a tool fails, stop. Otherwise reply only with the report link in the path format given by the workbench.',
     ].join('\n'), firstRevision, [image.id, note.id])
@@ -210,7 +209,7 @@ export async function smokeWorkbench(directory: string, executable: string, dead
       || !/\bred\b/iu.test(first.content) || first.content.includes(versions[1])) throw new Error('Workbench smoke first report did not validate')
 
     const second = await makeReport([
-      'Hachimi Gateway smoke follow-up. Use write_file to save a new 周报.md in the current working directory.',
+      'Hachimi Gateway smoke follow-up. Use write_file to save a new 周报.md in the dedicated report directory supplied by the workbench.',
       'Write only the current release line from the saved memory and reply with the report link in the workbench path format.',
     ].join('\n'), saveRule(versions[1]))
     if (!second.content.includes(versions[1]) || second.content.includes(versions[0]) || first.report.url === second.report.url) {

@@ -1,0 +1,226 @@
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import type { TurnV2 } from '@hachimi/protocol'
+import { z } from 'zod'
+import { transaction } from './database.ts'
+import { taskChainId, taskChainSchemaAvailable } from './task-chains.ts'
+
+const storedBinding = z.object({
+  home_scope: z.uuid(), status: z.enum(['new', 'ready', 'busy', 'draining']),
+  account_id: z.string(), credential_fingerprint: z.string(), storage_backend: z.string(), cwd: z.string(),
+  project_identity: z.string().nullable(), agy_session_id: z.string().nullable(), provider_version: z.string().nullable(),
+  negotiated_model: z.string().nullable(), thought_level: z.string().nullable(), report_scope: z.string().nullable(),
+  tool_profile: z.string(), mcp_signature: z.string(), environment_digest: z.string(),
+  last_model_call_ms: z.int().nullable(), estimated_context_tokens: z.int().nullable(), version: z.int(),
+})
+export type StoredBinding = z.infer<typeof storedBinding>
+export type BindingEnvironment = {
+  account: string; credential: string; backend: string; cwd: string; project: string | null; reportScope: string
+  profile: string; mcp: string; digest: string
+}
+export type BindingFence = {
+  chainId: string; homeScope: string; fence: number; deliveryId: string; turn: Pick<TurnV2, 'id' | 'generation' | 'runEpoch'>
+}
+type Selection = { accept: (binding: StoredBinding) => string | undefined; inputDigest: string }
+
+function owner({ homeScope, fence, turn }: BindingFence) {
+  return [homeScope, fence, turn.id, turn.generation, turn.runEpoch] as const
+}
+
+const matches = `home_scope=? AND version=? AND owner_turn_id=? AND owner_generation=? AND owner_epoch=?
+  AND status IN ('busy','draining')`
+const running = `EXISTS (SELECT 1 FROM turns t WHERE t.id=owner_turn_id AND t.generation=owner_generation
+  AND t.run_epoch=owner_epoch AND t.execution_status='running')`
+
+export function claimWorkerBinding(db: DatabaseSync, task: TurnV2, attempt: number, env: BindingEnvironment, selection: Selection) {
+  return transaction(db, () => claimInTransaction(db, task, attempt, env, selection))
+}
+
+function claimInTransaction(db: DatabaseSync, task: TurnV2, attempt: number, env: BindingEnvironment, selection: Selection, deliveryId?: string) {
+  const chainId = taskChainId(db, task.id)
+  const actual = db.prepare(`
+    SELECT m.id, m.seq, (SELECT id FROM steer_queue WHERE successor_turn_id=t.id AND status='consumed') AS steer
+    FROM turns t JOIN messages m ON m.id=t.user_message_id AND m.session_id=t.session_id
+    WHERE t.id=? AND t.generation=? AND t.run_epoch=? AND t.execution_status='running' AND t.source='worker'
+  `).get(task.id, task.generation, task.runEpoch)
+  if (!chainId || !actual) return
+  const row = db.prepare("SELECT * FROM session_bindings WHERE chain_id=? AND status<>'invalid'").get(chainId)
+  let previous = row && storedBinding.parse(row)
+  if (previous?.status === 'busy' || previous?.status === 'draining') return
+  const reason = previous && selection.accept(previous)
+  let invalidated: string | undefined
+  if (previous && reason) {
+    invalidated = previous.home_scope
+    db.prepare("UPDATE session_bindings SET status='invalid', invalidation_reason=?, version=version+1 WHERE home_scope=?")
+      .run(reason, invalidated)
+    previous = undefined
+  }
+  const homeScope = previous?.home_scope ?? randomUUID()
+  if (!previous) db.prepare(`
+    INSERT INTO session_bindings(home_scope,chain_id,account_id,credential_fingerprint,storage_backend,cwd,project_identity,
+      report_scope,tool_profile,mcp_signature,environment_digest,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,'new')
+  `).run(homeScope, chainId, env.account, env.credential, env.backend, env.cwd, env.project, env.reportScope, env.profile, env.mcp, env.digest)
+  const claimed = db.prepare(`
+    UPDATE session_bindings SET status='busy',version=version+1,report_scope=?,owner_turn_id=?,owner_generation=?,owner_epoch=?,
+      last_process_id=NULL,last_process_generation=NULL
+    WHERE home_scope=? AND status IN ('new','ready') AND version=? RETURNING version
+  `).get(env.reportScope, task.id, task.generation, task.runEpoch, homeScope, previous?.version ?? 0)
+  if (typeof claimed?.version !== 'number') throw new Error('session_binding_claim_conflict')
+  const fence = claimed.version
+  const id = deliveryId ?? randomUUID()
+  if (deliveryId) {
+    const updated = db.prepare("UPDATE session_deliveries SET home_scope=?,fence=? WHERE id=? AND state='prepared'").run(homeScope, fence, id)
+    if (updated.changes !== 1) throw new Error('session_delivery_rebind_conflict')
+  } else db.prepare(`
+    INSERT INTO session_deliveries(id,home_scope,turn_id,generation,attempt_no,run_epoch,fence,origin_message_id,members_json,target_json,state)
+    VALUES(?,?,?,?,?,?,?,?,?,?,'prepared')
+  `).run(id, homeScope, task.id, task.generation, attempt, task.runEpoch, fence, String(actual.id),
+    JSON.stringify([{ messageId: String(actual.id), seq: Number(actual.seq), ...(typeof actual.steer === 'string' && { steerId: actual.steer }) }]),
+    JSON.stringify({ seq: task.inputWatermarkSeq, revision: task.memoryRevision, inputDigest: selection.inputDigest }))
+  const lease: BindingFence = { chainId, homeScope, fence, deliveryId: id, turn: task }
+  return { lease, previous, invalidated }
+}
+
+export function rebindWorkerDelivery(db: DatabaseSync, prior: BindingFence, task: TurnV2, attempt: number,
+  env: BindingEnvironment, inputDigest: string) {
+  return transaction(db, () => {
+    if (!db.prepare(`
+      SELECT 1 FROM session_bindings WHERE ${matches} AND status='busy' AND ${running}
+        AND EXISTS(SELECT 1 FROM session_deliveries WHERE id=? AND state='prepared')
+    `).get(...owner(prior), prior.deliveryId)) return
+    const updated = releaseBinding(db, prior, false, 'resume_setup_failed')
+    if (!updated) return
+    const next = claimInTransaction(db, task, attempt, env, { inputDigest, accept: () => 'resume_setup_failed' }, prior.deliveryId)
+    if (!next) throw new Error('session_delivery_rebind_conflict')
+    return next.lease
+  })
+}
+
+export function startWorkerDelivery(db: DatabaseSync, lease: BindingFence, setup: {
+  sessionId: string; providerVersion: string | null; model: string | null; thought: string | null
+}) {
+  return transaction(db, () => {
+    if (!db.prepare(`
+      UPDATE session_bindings SET agy_session_id=?,provider_version=?,negotiated_model=?,thought_level=?
+      WHERE ${matches} AND status='busy' AND ${running} RETURNING home_scope
+    `).get(setup.sessionId, setup.providerVersion, setup.model, setup.thought, ...owner(lease))) return false
+    const result = db.prepare("UPDATE session_deliveries SET state='sending' WHERE id=? AND fence=? AND state='prepared'")
+      .run(lease.deliveryId, lease.fence)
+    if (result.changes !== 1) throw new Error('session_delivery_start_conflict')
+    return true
+  })
+}
+
+export function workerFenceLive(db: DatabaseSync, lease: BindingFence) {
+  return Boolean(db.prepare(`SELECT 1 FROM session_bindings WHERE ${matches} AND status='busy' AND ${running}`).get(...owner(lease)))
+}
+
+export function recordWorkerQuiescence(db: DatabaseSync, lease: BindingFence, proof: {
+  processId: string; processGeneration: number; modelCallMs: number; contextTokens: number
+}) {
+  return db.prepare(`
+    UPDATE session_bindings SET last_process_id=?, last_process_generation=?, last_model_call_ms=?, estimated_context_tokens=?
+    WHERE ${matches} AND EXISTS(SELECT 1 FROM session_deliveries WHERE id=? AND fence=? AND state='sending')
+  `).run(proof.processId, proof.processGeneration, proof.modelCallMs, proof.contextTokens, ...owner(lease), lease.deliveryId, lease.fence).changes === 1
+}
+
+function releaseBinding(db: DatabaseSync, lease: BindingFence, ready: boolean, reason: string) {
+  return db.prepare(`
+    UPDATE session_bindings SET status=?, invalidation_reason=?, owner_turn_id=NULL,owner_generation=NULL,owner_epoch=NULL,version=version+1
+    WHERE ${matches} RETURNING home_scope
+  `).get(ready ? 'ready' : 'invalid', ready ? null : reason, ...owner(lease))
+}
+
+export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: string) {
+  if (task.source !== 'worker' || !taskChainSchemaAvailable(db)) return
+  const row = db.prepare(`
+    SELECT b.*,d.id AS delivery_id,d.state AS delivery_state FROM session_bindings b JOIN session_deliveries d
+      ON d.home_scope=b.home_scope AND d.fence=b.version AND d.turn_id=b.owner_turn_id
+      AND d.generation=b.owner_generation AND d.run_epoch=b.owner_epoch
+    WHERE b.owner_turn_id=? AND b.owner_generation=? AND b.owner_epoch=? AND d.state IN ('prepared','sending')
+  `).get(task.id, task.generation, task.runEpoch)
+  if (!row) return
+  const lease = {
+    chainId: String(row.chain_id), homeScope: String(row.home_scope), fence: Number(row.version),
+    deliveryId: String(row.delivery_id), turn: task,
+  }
+  const sent = row.delivery_state === 'sending'
+  const ready = sent && typeof row.last_process_id === 'string' && typeof row.negotiated_model === 'string'
+    && row.invalidation_reason === null && (status === 'completed' || status === 'cancelled')
+  const final = !sent ? 'abandoned' : status === 'interrupted_unknown' ? 'unknown' : 'committed'
+  db.prepare('UPDATE session_deliveries SET state=? WHERE id=?').run(final, lease.deliveryId)
+  releaseBinding(db, lease, ready, ready ? '' : 'worker_' + status)
+}
+
+export function abandonFailedWorkerAttempt(db: DatabaseSync, task: TurnV2) {
+  transaction(db, () => settleWorkerDelivery(db, task, 'failed'))
+}
+
+export function drainWorkerBinding(db: DatabaseSync, task: TurnV2) {
+  if (task.source !== 'worker' || !taskChainSchemaAvailable(db)) return
+  db.prepare(`
+    UPDATE session_bindings SET status='draining'
+    WHERE owner_turn_id=? AND owner_generation=? AND owner_epoch=? AND status='busy'
+  `).run(task.id, task.generation, task.runEpoch)
+}
+
+export function workerDeliveryUnknown(db: DatabaseSync, task: TurnV2) {
+  return task.source === 'worker' && taskChainSchemaAvailable(db) && Boolean(db.prepare(`
+    SELECT 1 FROM session_deliveries WHERE turn_id=? AND generation=? AND state IN ('sending','unknown')
+  `).get(task.id, task.generation))
+}
+
+export function invalidateSessionBindings(db: DatabaseSync, reason: string) {
+  transaction(db, () => {
+    db.exec("UPDATE session_deliveries SET state=CASE state WHEN 'sending' THEN 'unknown' ELSE 'abandoned' END WHERE state IN ('prepared','sending')")
+    db.prepare(`
+      UPDATE session_bindings SET status='invalid',invalidation_reason=?,version=version+1,
+        owner_turn_id=NULL,owner_generation=NULL,owner_epoch=NULL WHERE status<>'invalid'
+    `).run(reason)
+  })
+}
+
+export function retireWorkerBindings(db: DatabaseSync, cutoff: number) {
+  db.prepare(`
+    UPDATE session_bindings SET status='invalid',invalidation_reason='idle_timeout',version=version+1
+    WHERE chain_id IS NOT NULL AND status='ready' AND last_model_call_ms < ?
+  `).run(cutoff)
+  return db.prepare("SELECT home_scope,storage_backend FROM session_bindings WHERE chain_id IS NOT NULL AND status='invalid'")
+    .all().map(({ home_scope, storage_backend }) => ({ homeScope: String(home_scope), backend: String(storage_backend) }))
+}
+
+export function workerCapsule(db: DatabaseSync, chain: string, task: TurnV2, includeHandoff: boolean) {
+  const row = db.prepare(`
+    SELECT t.id,t.execution_status,m.text,m.role,h.headline,h.key_facts,h.report_manifest
+    FROM task_chain_turns c JOIN turns t ON t.id=c.turn_id JOIN messages m ON m.id=t.user_message_id
+    LEFT JOIN worker_handoffs h ON h.worker_turn_id=t.id
+    WHERE c.chain_id=? AND t.id<>? AND t.session_id=? AND m.seq<=?
+      AND t.execution_status IN ('completed','cancelled','failed','interrupted_unknown')
+    ORDER BY t.rowid DESC LIMIT 1
+  `).get(chain, task.id, task.sessionId, task.inputWatermarkSeq)
+  if (!row) return
+  return JSON.stringify({ turnId: row.id, status: row.execution_status,
+    originalUserRequest: row.role === 'user' ? String(row.text).slice(0, 4096) : undefined,
+    ...(includeHandoff && { headline: row.headline, facts: row.key_facts, reports: row.report_manifest }),
+  })
+}
+
+export function committedWorkerMemoryRevision(db: DatabaseSync, homeScope: string) {
+  return Number(db.prepare(`
+    SELECT json_extract(target_json,'$.revision') AS revision FROM session_deliveries
+    WHERE home_scope=? AND state='committed' ORDER BY rowid DESC LIMIT 1
+  `).get(homeScope)?.revision ?? 0)
+}
+
+export function retireWorkerPrivacyBindings(db: DatabaseSync) {
+  transaction(db, () => {
+    db.exec(`
+      UPDATE session_bindings SET status='invalid',invalidation_reason='memory_forgotten',version=version+1
+      WHERE chain_id IS NOT NULL AND status IN ('new','ready');
+      UPDATE session_bindings SET status='draining',invalidation_reason='memory_forgotten'
+      WHERE status='busy' AND chain_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM session_deliveries d WHERE d.home_scope=session_bindings.home_scope AND d.state='committed'
+      );
+    `)
+  })
+}

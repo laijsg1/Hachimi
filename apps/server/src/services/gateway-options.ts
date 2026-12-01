@@ -44,6 +44,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   workerSocket?: string
   routerSocket?: string
   workerSlots?: number
+  workerSessionCache?: { idleMs?: number; contextTokens?: number }
   isolated?: boolean
   routerEnabled?: boolean
   routerVerified?: boolean
@@ -123,6 +124,10 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     if (!brokerPort || String(brokerPort) !== applied) throw new Error('broker_firewall_port_mismatch')
   }
   return {
+    workerSessionCache: {
+      idleMs: env.HACHIMI_WORKER_CACHE_IDLE_MS === undefined ? undefined : Number(env.HACHIMI_WORKER_CACHE_IDLE_MS),
+      contextTokens: env.HACHIMI_WORKER_CACHE_CONTEXT_TOKENS === undefined ? undefined : Number(env.HACHIMI_WORKER_CACHE_CONTEXT_TOKENS),
+    },
     localMode, bindHost, opsPort, gatewayPort: Number(env.HACHIMI_PORT ?? 8787), agyAuth: agyAuthOptions(env),
     vpsProvision: vpsProvisionEnabled ? vpsProvisionRunner(env, isolated) : undefined,
     localWorker, localAgyHome: env.HACHIMI_AGY_HOME,

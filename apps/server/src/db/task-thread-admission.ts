@@ -1,3 +1,4 @@
+import { ensureTaskChain } from './task-chains.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { PrimaryMessageRequest, TaskThreadCreate } from '@hachimi/protocol'
@@ -60,7 +61,9 @@ export function admitTaskThreadMessage(db: DatabaseSync, sessionId: string, requ
     }
     const prepared = prepareMessage(db, sessionId, request, options.maxPromptBytes)
     if (prepared.result !== 'valid') return prepared
-    return { result: 'created', ...insertThreadMessage(db, sessionId, thread.title, request, options, prepared) } as const
+    const result = insertThreadMessage(db, sessionId, thread.title, request, options, prepared)
+    ensureTaskChain(db, result.turn)
+    return { result: 'created', ...result } as const
   })
 }
 
@@ -155,6 +158,7 @@ export function createTaskThreadInTransaction(db: DatabaseSync, primaryId: strin
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(session.id, primaryId, anchor.id!, title, canonicalCwd ?? null, origin.branchLabel ?? null, now, now, now,
     existing.key, existing.fingerprint, request.fromMessageId ?? null, context || null, result.turn.id, Number(!request.title))
+  ensureTaskChain(db, result.turn)
   const taskThread = findTaskThread(db, session.id, primaryId, now)
   if (!taskThread) throw new Error('子任务会话创建失败')
   return { result: 'created', taskThread, anchor: timelineMessageFrom(db, anchor), ...result } as const

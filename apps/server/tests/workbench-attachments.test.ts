@@ -36,7 +36,7 @@ it('provisions only one fresh report directory for a new isolated ACP session an
     const reports = join(directory, 'reports')
     await mkdir(reports)
     const turn = join(reports, 'af4e3f8b-8d79-4708-a399-40c696c91989')
-    const input = (cwd: string, mcpServers: unknown[] = []) => JSON.stringify({ method: 'session/new', params: { cwd, mcpServers } }) + '\n'
+    const input = (cwd: string, mcpServers: unknown[] = []) => JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { cwd, mcpServers } }) + '\n'
     const stream = scopedWorkerInput(directory)
     stream.end(input(turn))
     const [bytes] = await once(stream, 'data')

@@ -1,3 +1,4 @@
+import { canonicalJson, hash } from './broker-tools.ts'
 import type { McpToolDefinition, TurnV2 } from '@hachimi/protocol'
 import type { DesktopMount } from './broker-desktop.ts'
 import { browserTool, discoverDesktopTools } from './broker-desktop-manifest.ts'
@@ -30,15 +31,19 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
   const servers = [...mounted.servers]
   const names = new Map(servers.map((server, index) => [server.name, new Set(mounted.connectorTools[index])]))
   const revokers: (() => void | Promise<void>)[] = [mounted.revoke]
+  const signature: unknown[] = [...mounted.signature]
   let browserServer: string | undefined
+  let draining: Promise<void> | undefined
   function add(mount: { server: typeof servers[number]; revoke: () => void | Promise<void> } | undefined, tools: readonly McpToolDefinition[]) {
     if (!mount) return
     servers.push(mount.server)
     names.set(mount.server.name, new Set(tools.map(({ name }) => name)))
+    signature.push([mount.server.name, tools])
     revokers.push(mount.revoke)
   }
   async function revoke() {
-    await Promise.all(revokers.map((stop) => stop()))
+    draining ??= Promise.all(revokers.map((stop) => stop())).then(() => undefined)
+    await draining
   }
   try {
     if (desktop && desktopNames?.size) {
@@ -55,7 +60,7 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
     throw error
   }
   return {
-    servers, revoke, browser: Boolean(browserServer), workbench: Boolean(workbenchNames?.size), recall: Boolean(recallNames?.size),
+    servers, revoke, signature: hash(canonicalJson(signature)), browser: Boolean(browserServer), workbench: Boolean(workbenchNames?.size), recall: Boolean(recallNames?.size),
     omittedTools: mounted.omittedCount > 0 ? { count: mounted.omittedCount, toolkits: mounted.omittedToolkits } : undefined,
     governs(tool: string) {
       const qualified = qualifiedTool(tool)

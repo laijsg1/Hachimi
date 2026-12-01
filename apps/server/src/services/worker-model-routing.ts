@@ -99,8 +99,24 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
     }
   }
 
+  function canResume(modelId: string, thoughtLevel: string) {
+    return Boolean(modelId && !previous && (routingMode !== 'pinned' || (pinnedModel === modelId
+      && (pinnedThoughtLevel === null || pinnedThoughtLevel === thoughtLevel)))
+      && modelArmStats(db, { modelId, thoughtLevel }).cooldown_until_ms <= Date.now())
+  }
+
+  function resumeRoute(modelId: string, thoughtLevel: string): SessionRouter {
+    return async ({ selectModel, confirmArm }) => {
+      if (!canResume(modelId, thoughtLevel)) throw new Error('worker_resume_model_unavailable')
+      const offer = await selectModel(modelId)
+      if (!offer || !supportsTask(offer, context) || !await confirmArm({ modelId, thoughtLevel })) {
+        throw new Error('worker_resume_arm_unconfirmed')
+      }
+    }
+  }
+
   return {
-    routeModel,
+    routeModel, canResume, resumeRoute,
     onNegotiated(value: NegotiatedConfig) {
       const { model, thoughtLevel, modelConfig, thoughtLevelConfig, providerVersion } = value
       observeCapability(db, providerVersion, value)

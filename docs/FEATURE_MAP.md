@@ -172,6 +172,16 @@ VPS 的 Gateway 和 ACP 执行器使用同一组宿主路径。自定义根同�
 | 限流与安全重试 | 等待 Worker 执行，或锁定一个当前处于冷却的模型 | 上游 ACP 429 为实际模型档位设置指数冷却，Broker 429 不进入模型账本。自动模式只在旧执行已静止、无操作回执且能确认没有外部副作用时重试一次。结果不明的操作保留待核对回执 | [自动绕行、固定锁定与重试场景](../tools/hachimi-ctl/tests/model-routing.test.ts)、[Broker 429](../tools/hachimi-ctl/tests/mcp-broker.test.ts) |
 | 交付反馈 | 完成任务、主动下载封存报告、插话改派，或紧接着引用明确要求重做或纠错 | 按实际执行尝试幂等计分，DB v17 按模型和思考档位累计反馈。引用纠错撤回已计入的干净交付奖励。下载奖励独立记录，失败、超时和空交付产生失败反馈 | [反馈回放与超时](../apps/server/tests/adaptive-model-router.test.ts)、[插话、引用和封存报告下载](../tools/hachimi-ctl/tests/model-routing.test.ts) |
 
+## Session-cache Slice 5 · Worker 任务链
+
+| 用户入口 | 驱动步骤 | 验收点 |
+|---|---|---|
+| 子会话连续发言 | 创建子会话，等待首轮结束，再发送只引用首轮随机回执的新问题。普通 scoped 和项目工作区均走同一入口。 | 同一任务链和 agy session ID，进程换代且新增 `session/new` 为零。第二轮只发本条认证原文及必要的引用、附件、时间和本轮报告路径。验证旧报告与其他链的库存不可读写。[产品场景](../tools/hachimi-ctl/tests/worker-session-cache.test.ts) |
+| 改向与停止 | 在 Worker 执行中调用任务的停止或改向入口，检查代次及旧、新 MCP 凭据。 | 排空原 prompt、Broker 调用和 G 窗口后才领取后继。同链后继为 `generation+1`，旧 bearer 返回 401。外写结果未知、取消超时或报告未封存时挂起改向。[Broker 与改向](../tools/hachimi-ctl/tests/mcp-broker.test.ts)、[故障及未知回执](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts) |
+| 缓存退路与用量 | 损坏库存后发送新消息，或在恢复后的真实提示窗口追加新的 SQLite rowid。 | setup 失败时只切一次新物理库并带交接胶囊。恢复响应允许省略 ID，G 只记窗口新增的物理行，跨进程按 `home_scope/acp_session_id/gen_rowid` 去重。socket 收到持久化 ACK 后才接收缓存库存。[本地产品场景](../tools/hachimi-ctl/tests/worker-session-cache.test.ts)、[socket 收存与 ACK](../tools/hachimi-ctl/tests/worker-session-cache-socket.test.ts)、[迁移与单写](../apps/server/tests/session-cache-db.test.ts) |
+
+普通 Worker 首轮即使用链稳定 cwd。各 attempt 使用独立报告目录。默认空闲阈值为 60 分钟，上下文阈值为 200,000 token，可通过服务配置 `HACHIMI_WORKER_CACHE_IDLE_MS` 和 `HACHIMI_WORKER_CACHE_CONTEXT_TOKENS` 调节。网关退出、启动与登录身份失效时清除库，无法验证登录身份时使用新会话。v20 同时预建 Router 长会话表，Router 的协调续接由 session-cache Slice 6 接入。
+
 ## Slice 5 Router 热驻留和平台签收
 
 | 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |

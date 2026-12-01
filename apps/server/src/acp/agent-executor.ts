@@ -1,10 +1,28 @@
-import type { UsageContext } from '../model-usage-types.ts'
+import type { WorkerActivation } from './worker-cache-scope.ts'
+import type { SessionPath } from './acp-client.ts'
+import type { UsageCapture, UsageContext } from '../model-usage-types.ts'
 import type { ContentBlock, McpServer } from '@agentclientprotocol/sdk'
 import type { PermissionDecision, SessionConfigPatch } from '@hachimi/protocol'
 import type { ProjectTurn } from './project-execution.ts'
 import type { ToolPermission } from './event-collapser.ts'
 import type { AcpSessionUpdate } from './session-updates.ts'
 import type { NegotiatedConfig, SessionOffer, SessionRouter } from './session-config.ts'
+
+export type WorkerSetup = {
+  path: SessionPath; sessionId: string; providerVersion: string | null; model: string | null; thought: string | null
+  processId: string; processGeneration: number
+}
+
+export type WorkerContinuation = {
+  activation: WorkerActivation
+  expected?: { model: string; thought: string; providerVersion: string | null; route: SessionRouter }
+  blocks(kind: 'seed' | 'delta'): Promise<ContentBlock[]>
+  onPrepared(setup: WorkerSetup): void
+  beforePrompt(setup: WorkerSetup): void
+  onQuiescent(result: {
+    setup?: WorkerSetup; sent: boolean; drained: boolean; cached: boolean; usage?: UsageCapture; modelCallMs?: number; contextTokens?: number
+  }): void
+}
 
 export type AgentTurn = {
   usage: UsageContext
@@ -15,9 +33,11 @@ export type AgentTurn = {
   freshProcess?: boolean
   cwd?: string
   project?: ProjectTurn
+  scopedReport?: { cwd: string; reportScope: string }
   blocks?: ContentBlock[]
+  continuation?: WorkerContinuation
   mcpServers?: McpServer[]
-  onDisconnected?: () => void
+  onDisconnected?: () => void | Promise<void>
   config?: SessionConfigPatch
   routeModel?: SessionRouter
   onNegotiated?: (config: NegotiatedConfig, initial: SessionOffer) => void
@@ -30,6 +50,7 @@ export type AgentTurn = {
 }
 
 export interface AgentExecutor {
+  readonly sessionCacheBackend?: 'local' | 'socket'
   execute(turn: AgentTurn): Promise<'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'>
   close(): Promise<void>
 }

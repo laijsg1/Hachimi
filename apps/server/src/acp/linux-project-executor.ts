@@ -1,50 +1,27 @@
-import { once } from 'node:events'
 import { realpathSync } from 'node:fs'
-import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import type { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { z } from 'zod'
-import { projectDirectorySchema } from '@hachimi/protocol'
 import { containsPath, projectDirectories, projectRoots } from './project-directories.ts'
 import { canonicalRuntime } from './project-seatbelt.ts'
-import { agyCliDir, copyRouterToken, routerTokenName } from './router-credentials.ts'
+import { agyCliDir, routerTokenName } from './router-credentials.ts'
 import { launchAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
 import { seatbeltWorkerArgs } from './scoped-executor.ts'
-import { toolHooksConfig } from './tool-hooks.ts'
+import { prepareWorkerHome, workerGatePath } from './worker-home-profile.ts'
+import { readWorkerScope } from './worker-cache-preface.ts'
+import type { WorkerActivation } from './worker-cache-scope.ts'
+import type { createSessionCache } from './session-cache-home.ts'
 
 const bwrap = '/usr/bin/bwrap'
-const preface = z.strictObject({ cwd: projectDirectorySchema, reportScope: z.uuid() })
-const maxPreface = 24 * 1024
-
-async function readScope(socket: Socket) {
-  const signal = AbortSignal.timeout(3000)
-  let request = Buffer.alloc(0)
-  for (;;) {
-    const part: unknown = socket.read()
-    if (Buffer.isBuffer(part)) {
-      if (request.length + part.length > maxPreface) throw new Error('invalid_project_scope')
-      request = Buffer.concat([request, part])
-      const newline = request.indexOf(10)
-      if (newline !== -1) {
-        if (newline !== request.length - 1) throw new Error('invalid_project_scope')
-        return preface.parse(JSON.parse(request.toString('utf8')))
-      }
-    }
-    if (socket.destroyed || socket.readableEnded) throw new Error('project_scope_disconnected')
-    await once(socket, 'readable', { signal })
-  }
-}
-
 const osFiles = [
   '/usr/bin', '/usr/lib', '/usr/lib64', '/usr/libexec', '/usr/share', '/usr/sbin', '/lib', '/lib64', '/bin', '/sbin',
   '/etc/ssl/certs', '/etc/pki', '/etc/hosts', '/etc/resolv.conf',
   '/etc/nsswitch.conf', '/etc/passwd', '/etc/group', '/etc/localtime', '/etc/os-release',
 ]
 const protectedPaths = ['/etc/hachimi', '/var/lib/hachimi/gateway', '/var/lib/hachimi/agent', '/var/lib/hachimi/workbench-home',
-  '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state', '/run/hachimi-acp', '/run/hachimi-router', '/proc', '/sys', '/dev', '/tmp']
+  '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state', '/run/hachimi-acp', '/run/hachimi-router', '/run/hachimi-worker-cache', '/proc', '/sys', '/dev', '/tmp']
 
 export function linuxProjectBwrapArgs(options: {
   roots: readonly string[]
@@ -53,15 +30,16 @@ export function linuxProjectBwrapArgs(options: {
   report: string
   home: string
   workerHome: string
-  cwd: string
+  cwd: string; hidden?: string
 }) {
-  const { roots, runtime, reports, report, home, workerHome, cwd } = options
+  const { roots, runtime, reports, report, home, workerHome, cwd, hidden } = options
   return [
     '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--die-with-parent', '--new-session',
     '--tmpfs', '/', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
     ...osFiles.flatMap((path) => ['--ro-bind-try', path, path]),
     ...roots.flatMap((path) => ['--bind', path, path]),
     ...runtime.flatMap((path) => ['--ro-bind', path, path]),
+    ...(hidden ? ['--tmpfs', hidden] : []),
     '--tmpfs', reports, '--bind', report, report,
     '--bind', home, workerHome,
     '--ro-bind', join(home, '.gemini/config'), join(workerHome, '.gemini/config'),
@@ -71,50 +49,59 @@ export function linuxProjectBwrapArgs(options: {
 }
 
 export function linuxProjectExecutor(base: LaunchOptions, roots?: string, extraRuntime?: string) {
+  const launch = linuxWorkerLauncher(base, roots, extraRuntime)
+  return async (socket: Socket) => {
+    const scope = await readWorkerScope(socket)
+    if ('type' in scope || scope.activation) throw new Error('invalid_project_scope')
+    return launch(scope)
+  }
+}
+
+export function linuxWorkerLauncher(base: LaunchOptions, roots?: string, extraRuntime?: string) {
   const workspace = realpathSync(base.cwd)
   const reports = join(workspace, 'reports')
-  const directories = projectDirectories(projectRoots(workspace, roots), [...protectedPaths, reports])
+  const directories = projectDirectories(projectRoots(workspace, roots), [...protectedPaths, reports, join(workspace, '.hachimi-worker')])
   if (directories.roots.some((root) => [...protectedPaths, ...osFiles].some((path) =>
     containsPath(root, path) || containsPath(path, root)))) throw new Error('invalid_project_roots')
   const agy = realpathSync(base.executable)
-  const gate = realpathSync(fileURLToPath(new URL('../../../../deploy/hachimi-workbench-gate.mjs', import.meta.url)))
-  const profile = realpathSync(fileURLToPath(new URL('../../../../deploy/hachimi-workbench.md', import.meta.url)))
+  const gate = realpathSync(workerGatePath)
   const node = realpathSync(process.execPath)
   const runtime = canonicalRuntime([agy, gate, node, ...(extraRuntime?.split(delimiter).filter(Boolean) ?? [])])
   if (runtime.some((source) => protectedPaths.some((path) => containsPath(source, path) || containsPath(path, source)))) {
     throw new Error('invalid_project_runtime')
   }
 
-  return async (socket: Socket) => {
-    const { cwd, reportScope } = await readScope(socket)
-    if (directories.directory(cwd).cwd !== cwd) throw new Error('invalid_project_directory')
+  return async ({ cwd, reportScope, activation, home: ownedHome, ordinary }: {
+    cwd: string; reportScope: string; activation?: WorkerActivation; home?: string; ordinary?: boolean
+  }) => {
+    const scoped = ordinary || activation?.mode === 'scoped'
+    const stableWorkerDirectory = join(workspace, '.hachimi-worker')
+    if (scoped && (dirname(cwd) !== stableWorkerDirectory || cwd !== join(stableWorkerDirectory, (activation?.chainId ?? reportScope)))) {
+      throw new Error('invalid_worker_directory')
+    }
+    const validate = scoped ? (requested: string) => {
+      if (requested !== cwd || realpathSync(requested) !== cwd) throw new Error('invalid_worker_directory')
+      return { cwd }
+    } : directories.directory
+    if (validate(cwd).cwd !== cwd) throw new Error('invalid_project_directory')
     const profileState = await readFile('/proc/self/attr/current', 'utf8')
     if (!profileState.includes('hachimi-executor') || !profileState.includes('(enforce)')) throw new Error('project_apparmor_unavailable')
     await access(bwrap)
     if (realpathSync(reports) !== reports) throw new Error('invalid_project_report_root')
     const report = join(reports, reportScope)
     await mkdir(report, { mode: 0o750 })
-    const home = await mkdtemp(join(tmpdir(), 'hachimi-project-worker-'))
-    const cleanup = () => rm(home, { recursive: true, force: true })
+    const home = ownedHome ?? await mkdtemp(join(tmpdir(), 'hachimi-project-worker-'))
+    const cleanup = () => ownedHome ? Promise.resolve() : rm(home, { recursive: true, force: true })
     try {
       if (realpathSync(cwd) !== cwd || realpathSync(report) !== report) throw new Error('invalid_project_worker_scope')
       const workerHome = '/tmp/worker-home'
-      const agents = join(home, '.gemini/config/agents')
-      const cli = agyCliDir(home)
-      await Promise.all([mkdir(agents, { recursive: true, mode: 0o700 }), mkdir(cli, { recursive: true, mode: 0o700 })])
-      await Promise.all([
-        copyFile(profile, join(agents, 'hachimi-workbench.md')),
-        copyRouterToken(join(agyCliDir(realpathSync(base.home ?? '/var/lib/hachimi/agent')), routerTokenName),
-          join(cli, routerTokenName), 0o400).catch((error: unknown) => {
-          if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
-        }),
-        writeFile(join(dirname(agents), 'hooks.json'), toolHooksConfig(node, gate), { flag: 'wx', mode: 0o400 }),
-        writeFile(join(cli, 'settings.json'), '{"toolPermission":"proceed-in-sandbox"}\n', { flag: 'wx', mode: 0o400 }),
-      ])
+      await prepareWorkerHome(home, base.home ?? '/var/lib/hachimi/agent')
+      const hidden = !scoped && directories.roots.some((root) => containsPath(root, stableWorkerDirectory)) ? stableWorkerDirectory : undefined
       const args = linuxProjectBwrapArgs({
-        roots: directories.roots, runtime, reports, report, home, workerHome, cwd,
+        roots: scoped ? [cwd] : directories.roots, runtime, reports, report, home, workerHome, cwd, hidden,
       })
-      const options = { ...base, cwd: workspace, home, sandboxCommand: { executable: bwrap, args: [...args, agy, ...seatbeltWorkerArgs] } }
+      const options = { ...base, cwd: workspace, home, workerActivation: activation,
+        sandboxCommand: { executable: bwrap, args: [...args, agy, ...seatbeltWorkerArgs] } }
       const probe = launchAcpProcess({ ...options, sandboxCommand: { executable: bwrap, args: [...args, '/usr/bin/true'] } }, true)
       const timer = setTimeout(() => { void probe.stop() }, 3000).unref()
       try {
@@ -122,10 +109,51 @@ export function linuxProjectExecutor(base: LaunchOptions, roots?: string, extraR
       } finally {
         clearTimeout(timer)
       }
-      return { options, cleanup, scope: { cwd, reportScope, preparedReport: true, validate: directories.directory } }
+      return { options, cleanup, scope: { cwd, reportScope, preparedReport: true, validate } }
     } catch (error) {
       await cleanup()
       throw error
     }
+  }
+}
+
+export function linuxWorkerCache(launch: ReturnType<typeof linuxWorkerLauncher>, cache: ReturnType<typeof createSessionCache>,
+  credentialHome: string, systemPromptAppend: string, mode: WorkerActivation['mode']) {
+  return {
+    purge: cache.purge,
+    ...(mode === 'scoped' && {
+      prepareTemporary(scope: { cwd: string; reportScope: string }) { return launch({ ...scope, ordinary: true }) },
+    }),
+    async prepare(input: WorkerActivation) {
+      if (input.role !== 'worker' || input.mode !== mode || input.credential !== 'remote-managed'
+        || input.systemPromptAppend !== systemPromptAppend) throw new Error('worker_activation_mismatch')
+      const { credential, reusable } = await cache.credential(credentialHome, false)
+      if (input.sessionId && !reusable) throw new Error('worker_credentials_unconfirmed')
+      const active = await cache.activate({ ...input, credential }, false)
+      let release: Promise<boolean> | undefined
+      try {
+        const prepared = await launch({ ...input, activation: input, home: active.home })
+        const snapshot = await cache.credential(active.home, false)
+        if (snapshot.credential !== credential) {
+          await prepared.cleanup()
+          throw new Error('worker_credential_snapshot_changed')
+        }
+        return {
+          ...prepared,
+          store(sessionId?: string) {
+            return release ??= cache.credential(credentialHome, false)
+              .then((current) => active.finish(current.credential === credential && reusable ? sessionId : undefined),
+                () => active.finish())
+          },
+          async cleanup() {
+            await (release ??= active.finish())
+            await prepared.cleanup()
+          },
+        }
+      } catch (error) {
+        await active.finish()
+        throw error
+      }
+    },
   }
 }

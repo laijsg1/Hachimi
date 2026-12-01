@@ -67,6 +67,7 @@ type Context = {
   defaultModel?: string
   workerEnabled: boolean
   scopedReports?: boolean
+  sessionCache?: Parameters<typeof createPrimaryWorker>[0]['sessionCache']
   fake: boolean
   deterministicRouting?: boolean
   wakeOutbox: () => void
@@ -80,7 +81,7 @@ type Context = {
 export function createPrimaryOrchestrator(ctx: Context) {
   const { db, sessionId, epoch, events, shutdown } = ctx
   const distiller = ctx.vault && ctx.memoryChannel && createMemoryDistiller(db, events, {
-    vault: ctx.vault, channel: ctx.memoryChannel, credentials: ctx.memoryCredentials, shutdown,
+    vault: ctx.vault, channel: ctx.memoryChannel, credentials: ctx.memoryCredentials, shutdown, onMemoryChanged: ctx.sessionCache?.contextChanged,
   })
   const { budget } = ctx
   let lastLegacyTurn = ''
@@ -197,6 +198,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
         && readTurnInput(db, task.id).allowDesktop)) finish(task, 'failed', true)
       else {
         const { status, reply, failureReason } = await worker.execute(task, signal, state)
+        if (task.source === 'worker' && ctx.sessionCache) await state.quiescence?.catch(() => undefined)
         finish(task, status, state.drained, reply, failureReason)
       }
     } catch (error) {
@@ -205,11 +207,13 @@ export function createPrimaryOrchestrator(ctx: Context) {
         const checked = finishInterruptedRouterCheck(db, task, Date.now())
         if (checked) { settled({ ...checked, successor: undefined }); return }
       }
+      if (task.source === 'worker' && ctx.sessionCache) await state.quiescence?.catch(() => undefined)
       const reason = error instanceof BrokerError ? friendlyFailureReason(error.code) : undefined
       finish(task, signal.aborted ? 'cancelled' : 'failed', state.drained, undefined, reason)
     } finally {
       steering.release(task)
       await state.quiescence?.catch(() => undefined)
+      await ctx.sessionCache?.prune().catch(() => { process.stderr.write('Worker 会话库存清理失败\n') })
     }
   }
 
@@ -221,7 +225,9 @@ export function createPrimaryOrchestrator(ctx: Context) {
       for (const task of stalledTasks(db, sessionId, now, now - 15 * 60 * 1000)) steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId)
       wake()
     },
-    sweep: ctx.attachments.sweep,
+    async sweep(now) {
+      await Promise.all([ctx.attachments.sweep(now), ctx.sessionCache?.prune()])
+    },
     onError: () => process.stderr.write('后台巡检失败\n'),
   })
   wake()

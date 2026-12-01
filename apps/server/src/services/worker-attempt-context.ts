@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs'
-import { basename, dirname, resolve } from 'node:path'
+import { basename, dirname, relative, resolve } from 'node:path'
 import { join } from 'node:path'
 import { containsPath } from '../acp/project-directories.ts'
 import type { ToolPermission } from '../acp/event-collapser.ts'
@@ -24,10 +24,11 @@ export function isReportEdit(toolCall: ToolPermission['toolCall'], cwd: string, 
     if (realpathSync(directory) !== root) return false
     return paths.length > 0 && paths.every((value) => {
       if (typeof value !== 'string' || !value) return false
-      let path = resolve(cwd, value)
-      if (path === directory || !containsPath(directory, path)) return false
-      while (!lstatSync(path, { throwIfNoEntry: false })) path = dirname(path)
-      return containsPath(root, realpathSync(path))
+      const candidate = resolve(cwd, value)
+      let existing = candidate
+      while (!lstatSync(existing, { throwIfNoEntry: false })) existing = dirname(existing)
+      const target = resolve(realpathSync(existing), relative(existing, candidate))
+      return target !== root && containsPath(root, target)
     })
   } catch { return false }
 }

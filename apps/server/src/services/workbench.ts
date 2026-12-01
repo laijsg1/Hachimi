@@ -26,6 +26,7 @@ export function createWorkbench(ctx: {
   desktopAutomationEnabled: boolean
   vaultStatus: () => 'ready' | 'locked' | 'unconfigured'
   events: GatewayEvents
+  onMemoryChanged?: () => void
   primary: ReturnType<typeof createPrimaryOrchestrator>
 }) {
   const { db, sessionId, primary, events } = ctx
@@ -61,6 +62,7 @@ export function createWorkbench(ctx: {
     forgetMemory(id: string) {
       const memory = forgetMemoryItem(db, id, Date.now())
       if (!memory) return readTransaction(db, () => readMemory(db))
+      ctx.onMemoryChanged?.()
       events.persistent({ type: 'memory.updated', memory })
       return memory
     },

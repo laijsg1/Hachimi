@@ -43,6 +43,7 @@ type Dependencies = {
   channel: Pick<ModelTierChannel, 'infer'> & { available?: () => boolean; inferResult?: ModelTierChannel['inferResult'] }
   vault: VaultStore
   credentials?: readonly string[]
+  onMemoryChanged?: () => void
   shutdown: AbortSignal
 }
 
@@ -122,7 +123,10 @@ export function createMemoryDistiller(db: ReturnType<typeof openDatabase>, event
         failureCounts.delete(snapshot.id)
         if (operations) {
           const { memory } = commitPendingMemory(db, snapshot, operations, Date.now())
-          if (memory) events.persistent({ type: 'memory.updated', memory })
+          if (memory) {
+            deps.onMemoryChanged?.()
+            events.persistent({ type: 'memory.updated', memory })
+          }
         }
         backoff = 1000
       } catch (error) {

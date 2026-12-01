@@ -202,7 +202,7 @@ export class RouterAcpExecutor {
     const session = round.session!
     const started = this.options.observePrompt ? performance.now() : 0
     const { run: prompt } = proc.usage.prompt(proc.client, session, blocks, {
-      context: round.usage, fresh: true, version: proc.version, model, signal,
+      context: round.usage, version: proc.version, model, signal,
     })
     if (this.options.observePrompt) void prompt.then((result) => {
       if (this.round === round) observePrompt(this.options.observePrompt, { kind: 'prompt', usage: Reflect.get(result, 'usage'), elapsedMs: performance.now() - started })

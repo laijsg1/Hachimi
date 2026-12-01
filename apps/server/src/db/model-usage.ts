@@ -45,17 +45,18 @@ function mergeSingle(physical: UsageCall, acp: UsageCall): UsageCall {
 function writeCall(db: DatabaseSync, attempt: UsageAttempt, call: UsageCall, existing?: number) {
   const values = [call.rowid, usageIdentifier(call.callKey), call.evidence, usageIdentifier(call.model), call.inputTotal,
     call.inputMiss, call.cacheRead, call.output, call.pairStatus] as const
+  const scope = attempt.homeScope === undefined ? [] : [attempt.homeScope]
   if (existing !== undefined) {
     db.prepare(`
       UPDATE usage_calls SET gen_rowid=?, acp_call_key=?, evidence=?, model=?, input_total=?,
-        input_miss=?, cache_read=?, output_tokens=?, pair_status=? WHERE id=?
-    `).run(...values, existing)
+        input_miss=?, cache_read=?, output_tokens=?, pair_status=? ${scope.length ? ' , home_scope=?' : ''} WHERE id=?
+    `).run(...values, ...scope, existing)
   } else {
     db.prepare(`
       INSERT INTO usage_calls (attempt_id,process_id,acp_session_id,gen_rowid,acp_call_key,evidence,
-        model,input_total,input_miss,cache_read,output_tokens,pair_status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(attempt.id, attempt.processId, attempt.acpSessionId, ...values)
+        model,input_total,input_miss,cache_read,output_tokens,pair_status${scope.length ? ',home_scope' : ''})
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${scope.length ? ', ?' : ''})
+    `).run(attempt.id, attempt.processId, attempt.acpSessionId, ...values, ...scope)
   }
 }
 
@@ -101,10 +102,14 @@ export function finishModelUsage(db: DatabaseSync, attempt: UsageAttempt, result
       `).run(attempt.id, JSON.stringify(matched))
     }
     let collision = false
+    const scopedRow = attempt.homeScope && db.prepare(`
+      SELECT ${callColumns} FROM usage_calls WHERE home_scope=? AND acp_session_id=? AND gen_rowid=?
+    `)
     for (const call of result.calls) {
-      const owned = call.rowid === null ? undefined : db.prepare(`
+      const owned = call.rowid === null ? undefined : ((scopedRow
+        ? scopedRow.get(attempt.homeScope!, attempt.acpSessionId, call.rowid) : undefined) ?? db.prepare(`
         SELECT ${callColumns} FROM usage_calls WHERE process_id=? AND acp_session_id=? AND gen_rowid=?
-      `).get(attempt.processId, attempt.acpSessionId, call.rowid) as StoredCall | undefined
+      `).get(attempt.processId, attempt.acpSessionId, call.rowid)) as StoredCall | undefined
       if (owned && owned.attemptId !== attempt.id) {
         collision = true
         if (bound?.rowid === null) db.prepare('DELETE FROM usage_calls WHERE id=?').run(bound.id)

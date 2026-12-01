@@ -8,11 +8,12 @@ import type { PromptUsageSource } from './prompt-usage.ts'
 
 function unavailable(): GenerationWindow { return { capture: 'unavailable', rows: [] } }
 
-export function executorUsageClient(socket: Socket, processId: string) {
-  const pending = new Map<string, ReturnType<typeof Promise.withResolvers<GenerationWindow>>>()
+export function executorUsageClient(socket: Socket, processId: string, pull = false) {
+  const pending = new Map<string, { reply: ReturnType<typeof Promise.withResolvers<GenerationWindow>>; received: boolean }>()
   const exit = { code: null, signal: null }
   const ended = Promise.withResolvers<typeof exit>()
   let agentEnded = false
+  const storage = Promise.withResolvers<boolean>()
   const stdin = encodeExecutorAcp()
   const stdout = decodeExecutorAcp(supervisorFrame, (frame) => {
     if (frame.type === 'ended') {
@@ -20,11 +21,17 @@ export function executorUsageClient(socket: Socket, processId: string) {
       ended.resolve(exit)
       return
     }
-    pending.get(frame.attemptId)?.resolve(frame.window)
+    if (frame.type === 'storage') { storage.resolve(frame.stored); return }
+    const entry = pending.get(frame.attemptId)
+    if (entry) {
+      entry.received = true
+      entry.reply.resolve(frame.window)
+    }
   })
   socket.once('close', () => {
+    storage.resolve(false)
     ended.resolve(exit)
-    for (const waiter of pending.values()) waiter.resolve(unavailable())
+    for (const { reply } of pending.values()) reply.resolve(unavailable())
     pending.clear()
     stdin.destroy()
     stdout.end()
@@ -39,10 +46,12 @@ export function executorUsageClient(socket: Socket, processId: string) {
     begin(attemptId, sessionId) {
       if (!usageIdentifier(sessionId) || socket.destroyed || pending.size >= 512) return { collect: unavailable }
       const waiter = Promise.withResolvers<GenerationWindow>()
-      pending.set(attemptId, waiter)
+      const entry = { reply: waiter, received: false }
+      pending.set(attemptId, entry)
       sendExecutorFrame(socket, { type: 'watch', attemptId, sessionId })
       return {
         async collect() {
+          if (pull && !agentEnded) sendExecutorFrame(socket, { type: 'collect', attemptId })
           const timeout = setTimeout(() => {
             pending.delete(attemptId)
             waiter.resolve(unavailable())
@@ -51,15 +60,15 @@ export function executorUsageClient(socket: Socket, processId: string) {
           finally { clearTimeout(timeout) }
         },
         acknowledge() {
-          if (pending.delete(attemptId)) sendExecutorFrame(socket, { type: 'ack', attemptId })
+          if (pending.delete(attemptId) && entry.received) sendExecutorFrame(socket, { type: 'ack', attemptId })
         },
       }
     },
   }
   return {
-    stdin, stdout, usageSource, closed: ended.promise, drained: () => agentEnded,
-    async stop() {
-      sendExecutorFrame(socket, { type: 'stop' })
+    stdin, stdout, usageSource, closed: ended.promise, stored: () => storage.promise, drained: () => agentEnded,
+    async stop(retain = false) {
+      sendExecutorFrame(socket, { type: 'stop', ...(retain && { retain: true }) })
       const timeout = setTimeout(() => socket.destroy(), 2500).unref()
       try { await ended.promise }
       finally { clearTimeout(timeout) }

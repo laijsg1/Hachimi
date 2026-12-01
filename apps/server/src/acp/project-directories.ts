@@ -69,11 +69,15 @@ export function projectDirectories(roots: readonly string[], protectedPaths: rea
         const git = stat.isDirectory() || stat.isSymbolicLink() ? canonical(dotGit)
           : canonical(resolve(current, smallFile(dotGit).replace(/^gitdir:\s*/u, '')))
         const common = join(git, 'commondir')
-        if (lstatSync(common, { throwIfNoEntry: false })) canonical(resolve(git, smallFile(common)))
+        const shared = lstatSync(common, { throwIfNoEntry: false }) ? canonical(resolve(git, smallFile(common))) : git
+        const worktreeIdentity = [git, shared].map((path) => {
+          const { dev, ino } = statSync(path, { bigint: true })
+          return [path, String(dev), String(ino)]
+        })
         const head = smallFile(join(git, 'HEAD'))
         const branchLabel = head.startsWith('ref: refs/heads/') ? head.slice(16, 176)
           : /^[a-f0-9]{40,64}$/u.test(head) ? head.slice(0, 12) : null
-        return { cwd: current, branchLabel }
+        return { cwd: current, branchLabel, worktreeIdentity }
       }
       const parent = dirname(current)
       if (parent === current) break

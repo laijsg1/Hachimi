@@ -192,12 +192,12 @@ it('isolates a stuck cancellation while a sibling keeps its approval and immutab
   await fixture.release('running-b')
   await expect.poll(async () => (await fixture.bootstrap()).pendingPermissions[0]?.turnId, poll).toBe(b.id)
   const started = await fixture.prompts()
-  expect(new Set(started.map(({ pid }) => pid)).size).toBe(1)
+  expect(new Set(started.map(({ pid }) => pid)).size).toBe(2)
   expect(new Set(started.map(({ sessionId }) => sessionId)).size).toBe(2)
   expect((await fixture.api('primary/turns/' + a.id + '/cancel', 'POST', { expectedGeneration: a.generation })).status).toBe(202)
   await expect.poll(async () => (await fixture.tasks()).find(({ id }) => id === a.id)?.executionStatus, poll).toBe('interrupted_unknown')
   await fixture.release('stuck-a')
-  await expect.poll(() => fixture.effects().catch(() => ''), poll).toBe('late-a-emitted\n')
+  expect(await fixture.effects().catch(() => '')).toBe('')
   const awaiting = (await fixture.bootstrap()).pendingPermissions[0]
   expect(awaiting?.turnId).toBe(b.id)
   expect((await fixture.api('desktop/ticket', 'POST', { deviceId: 'other', mode: 'takeover' })).status).toBe(200)
@@ -217,12 +217,11 @@ it('isolates a stuck cancellation while a sibling keeps its approval and immutab
   expect(await (await fetch(fixture.url() + alias?.url, { headers: fixture.headers })).text()).toBe('sealed original')
   const next = await fixture.send('c', 'next')
   const c = await fixture.workerFor(next.turn.id)
-  await expect.poll(async () => ({
-    status: (await fixture.tasks()).find(({ id }) => id === c.id)?.executionStatus,
-    promptReached: (await fixture.prompts()).some(({ cwd }) => cwd.endsWith(c.id)),
-  }), poll).toEqual({ status: 'completed', promptReached: true })
-  expect((await fixture.bootstrap()).tailMessages.map(({ text }) => text)).not.toContain('late A text')
   using db = openDatabase(fixture.isolation.database)
+  await expect.poll(async () => (await fixture.tasks()).find(({ id }) => id === c.id)?.executionStatus, poll).toBe('completed')
+  const cwd = db.prepare('SELECT cwd FROM session_bindings b JOIN task_chain_turns m ON b.chain_id=m.chain_id WHERE m.turn_id=?').get(c.id)?.cwd
+  expect((await fixture.prompts()).some((prompt) => prompt.cwd === cwd)).toBe(true)
+  expect((await fixture.bootstrap()).tailMessages.map(({ text }) => text)).not.toContain('late A text')
   expect(JSON.parse(String(db.prepare('SELECT usage FROM turns WHERE id = ?').get(b.id)?.usage))).toMatchObject({ used: 12, inputTokens: 10 })
 }, 15000)
 
@@ -274,7 +273,7 @@ it('uses a fresh ACP session and next generation after a confirmed stop-and-stee
   expect(await fixture.effects()).toBe('confirmed-write\n')
 }, 15000)
 
-it('moves every active sibling to interrupted_unknown when their shared process crashes', async () => {
+it('isolates a crashed task chain and allows its active sibling to complete', async () => {
   await fixture.start({
     steps: [],
     variants: [
@@ -288,9 +287,12 @@ it('moves every active sibling to interrupted_unknown when their shared process 
   await expect.poll(() => fixture.reached('crash-now'), poll).toBe(true)
   await expect.poll(() => fixture.reached('sibling-live'), poll).toBe(true)
   await fixture.release('crash-now')
-  await expect.poll(async () => (await fixture.tasks()).filter(({ id, executionStatus }) =>
-    workerIds.includes(id) && executionStatus === 'interrupted_unknown').length, poll).toBe(2)
-  expect((await fixture.bootstrap()).tailMessages.filter(({ kind }) => kind === 'system_notice')).toHaveLength(2)
+  const status = async (id: string) => (await fixture.tasks()).find((task) => task.id === id)?.executionStatus
+  await expect.poll(() => status(workerIds[0]!), poll).toBe('interrupted_unknown')
+  expect(await status(workerIds[1]!)).toBe('running')
+  await fixture.release('sibling-live')
+  await expect.poll(() => status(workerIds[1]!), poll).toBe('completed')
+  expect((await fixture.bootstrap()).tailMessages.filter(({ kind }) => kind === 'system_notice')).toHaveLength(1)
 }, 15000)
 
 it('fails a stalled worker with an expired approval and publishes a timeline notice', async () => {
@@ -308,7 +310,7 @@ it('fails a stalled worker with an expired approval and publishes a timeline not
   expect(bootstrap.tailMessages).toContainEqual(expect.objectContaining({ kind: 'system_notice', turnId: worker.id, text: expect.stringContaining('超时') }))
 }, 15000)
 
-it('reclaims a retired shared process after its last healthy sibling exits', async () => {
+it('reclaims the blocked Worker process while preserving a healthy sibling', async () => {
   await fixture.start({
     steps: [chunk('replacement complete')],
     variants: [
@@ -324,13 +326,14 @@ it('reclaims a retired shared process after its last healthy sibling exits', asy
   const originalPid = (await fixture.prompts())[0]?.pid
   expect((await fixture.api('primary/turns/' + aWorker.id + '/cancel', 'POST', { expectedGeneration: 1 })).status).toBe(202)
   await expect.poll(async () => (await fixture.workerFor(a.turn.id)).executionStatus, poll).toBe('interrupted_unknown')
+  expect(() => process.kill(originalPid!, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
   await fixture.release('last-sibling')
   await expect.poll(async () => (await fixture.workerFor(b.turn.id)).executionStatus, poll).toBe('completed')
   const next = await fixture.send('replacement', 'take the next slot')
   await expect.poll(async () => ({
     status: (await fixture.workerFor(next.turn.id)).executionStatus,
     pids: [...new Set((await fixture.prompts()).map(({ pid }) => pid))].length,
-  }), poll).toEqual({ status: 'completed', pids: 2 })
+  }), poll).toEqual({ status: 'completed', pids: 3 })
   expect((await fixture.prompts()).at(-1)?.pid).not.toBe(originalPid)
 }, 15000)
 

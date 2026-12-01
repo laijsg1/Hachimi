@@ -23,7 +23,7 @@ const stored = z.strictObject({
 
 export type HistoryChunk = z.infer<typeof chunk>
 export type Session = z.infer<typeof stored> & {
-  id: string; zeroTool: boolean; configGate?: string; mcp: Awaited<ReturnType<typeof mountMcp>>
+  id: string; zeroTool: boolean; hasConfigGate?: boolean; mcp: Awaited<ReturnType<typeof mountMcp>>
 }
 
 export function createSessionStore(scenario: Scenario, routerAgent: boolean) {
@@ -31,7 +31,6 @@ export function createSessionStore(scenario: Scenario, routerAgent: boolean) {
     .then(([home, accountHome]) => home === accountHome ? undefined : join(home, '.fake-agy', 'sessions'))
     .catch(() => undefined)
   const live = new Map<string, Session>()
-  let created = 0
   const statePath = (folder: string, id: string) => join(folder, id + '.json')
 
   function snapshot(session: Session, history = session.history) {
@@ -64,6 +63,18 @@ export function createSessionStore(scenario: Scenario, routerAgent: boolean) {
     get: (id: string) => live.get(id),
     keys: () => live.keys(),
     saveConfig: (session: Session) => save(session, session.history),
+    async configGate(session: Session) {
+      const root = process.env.FAKE_AGY_GATE_DIR
+      if (!root || !session.hasConfigGate) return
+      session.hasConfigGate = false
+      for (const name of scenario.configGates) {
+        const claimed = await writeFile(join(root, name + '.assigned'), '', { flag: 'wx', mode: 0o600 }).then(() => true, (error: unknown) => {
+          if (error instanceof Error && 'code' in error && error.code === 'EEXIST') return false
+          throw error
+        })
+        if (claimed) return name
+      }
+    },
     async record(session: Session, messages: HistoryChunk[]) {
       const reply = messages.filter(({ sessionUpdate }) => sessionUpdate === 'agent_message_chunk')
         .map(({ content }) => content.text).join('')
@@ -92,12 +103,11 @@ export function createSessionStore(scenario: Scenario, routerAgent: boolean) {
         id: sessionId, cwd, mcp, zeroTool: routerAgent && mcpServers.length === 0,
         mode: scenario.sessionMode === 'unconfirmed' ? 'default' : scenario.sessionMode,
         model: 'gemini-4-hydrogen', thoughtLevel: routerAgent ? 'low' : 'medium', history: [],
-        ...saved, configGate: restoredId ? undefined : scenario.configGates[created],
+        ...saved, ...(saved && scenario.resumeOffersNeon && { model: 'gemini-4-neon' as const }), hasConfigGate: !restoredId && !routerAgent && Boolean(scenario.configGates.length),
       }
       if (!restoredId) {
         try { await save(session, []) }
         catch { return sendError(id, -32603, 'Session could not be saved') }
-        created++
       }
       live.set(sessionId, session)
       if (method === 'session/load') {

@@ -1,3 +1,5 @@
+import { ensureTaskChain } from './task-chains.ts'
+import { workerDeliveryUnknown } from './session-bindings.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
@@ -56,6 +58,7 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
   storeTurnInput(db, successor, { ...input, routing: freezeModelRouting(db), instruction: row.instruction })
   db.prepare("UPDATE steer_queue SET status = 'consumed', successor_turn_id = ?, updated_at_ms = ? WHERE id = ?")
     .run(successor.id, now, row.id ?? null)
+  ensureTaskChain(db, successor, task.id)
   if (task.source === 'routine') continueRoutineRun(db, task.id, successor.id)
   return successor
 }
@@ -126,7 +129,7 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
     for (const row of stale) {
       const task = turnV2From(row)
       if (task.source === 'router' && recoverRouterDecision(db, task, now)) continue
-      if (task.executionStatus === 'cancelling' && row.heartbeat_at_ms === null && !hasUnknownOperation(db, task)) {
+      if (task.executionStatus === 'cancelling' && row.heartbeat_at_ms === null && !workerDeliveryUnknown(db, task) && !hasUnknownOperation(db, task)) {
         terminalTask(db, task, 'cancelled', now, null, undefined, true)
         if (task.source === 'router') cancelRouterDecision(db, task, now)
         continueSteer(db, task, now, epoch)
@@ -143,7 +146,7 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
       WHERE s.expected_generation = t.generation AND s.status = 'pending' AND t.execution_status = 'cancelled'
     `).all().map(turnV2From)
     for (const task of confirmed) {
-      if (hasUnknownOperation(db, task)) holdPendingSteers(db, task, now)
+      if (hasUnknownOperation(db, task) || workerDeliveryUnknown(db, task)) holdPendingSteers(db, task, now)
       else continueSteer(db, task, now, epoch)
       settleContextEntry(db, task.sessionId, task.userMessageId, now)
     }

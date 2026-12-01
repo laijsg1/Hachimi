@@ -1,3 +1,4 @@
+import { ensureTaskChain } from './task-chains.ts'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
@@ -37,5 +38,6 @@ export function dispatchInTransaction(db: DatabaseSync, router: TurnV2, callId: 
     ...root, routing: { ...root.routing, complexityScore: input.complexityScore }, allowDesktop, desktop: root.desktop && allowDesktop, instruction: input.instruction,
     attachmentIds: attachmentIds.filter((id) => !imageIds.has(id)),
   })
+  ensureTaskChain(db, task)
   return task
 }
