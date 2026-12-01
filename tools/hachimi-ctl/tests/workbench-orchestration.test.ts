@@ -510,7 +510,7 @@ it.each(['release', 'crash-draining', 'crash-verifying', 'forced-drain'] as cons
     const verifier = inbound.find(({ method, params }) => method === 'session/prompt' && params.prompt.some(({ text }: { text?: string }) => text?.includes('"originUserText":' + JSON.stringify(control))))
     expect(verifier).toBeDefined()
     expect(coord).toBeDefined()
-    expect(verifier.pid === coord.pid).toBe(exit !== 'forced-drain')
+    expect(verifier.pid).not.toBe(coord.pid)
     if (crash) {
       await fixture.stop('SIGKILL')
       await fixture.start(undefined, { routerEnabled: true })

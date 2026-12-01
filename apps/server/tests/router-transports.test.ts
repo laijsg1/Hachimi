@@ -122,7 +122,9 @@ it('revokes the round when an HTTP client disconnects during a pending coordinat
   const { url, headers } = issued.server
   const token = headers[0]!.value
   try {
-    await handshake(rpcClient(url, token))
+    const rpc = rpcClient(url, token)
+    await handshake(rpc)
+    expect((await rpc('tools/list')).status).toBe(200)
     const transport = request(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: token } })
     transport.on('error', () => {})
     transport.end(JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'tools/call',

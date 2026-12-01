@@ -1,5 +1,7 @@
+import { deferRouterDeliveryRelease, routerDeliveryDrained, settleRouterDelivery } from '../db/router-sessions.ts'
 import { replyPreviewLimit } from '@hachimi/protocol'
 import type { MessageV2, TurnV2 } from '@hachimi/protocol'
+import { transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
 import { findRouterBatch, splitUnstartedRouterBatch } from '../db/router-batches.ts'
 import { readRootOpening, readTurnInput } from '../db/primary-tasks.ts'
@@ -110,11 +112,17 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
         released = Boolean(status && status !== 'interrupted_unknown')
         if (!status) {
           unreleased = run
-          void run.then(() => { if (unreleased === run) unreleased = undefined })
+          deferRouterDeliveryRelease(db, task)
+          const release = () => {
+            if (unreleased === run) unreleased = undefined
+            transaction(db, () => settleRouterDelivery(db, task, 'unknown', true))
+          }
+          void run.then(release, release).catch(() => { process.stderr.write('Router 投递释放失败\n') })
         }
       }
       if (signal.aborted) { hooks.steering.finish(task, true); return }
       const proposal = readRouterCheck(db, task)
+      if (!released && proposal?.cause === 'proposal' && routerDeliveryDrained(db, task)) released = true
       const timedOut = timeout.aborted
       const failed = timedOut || status !== 'completed'
       if (!skip && !proposal) {

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +9,8 @@ import { expect, it } from 'vitest'
 import { launchAcpProcess } from '../src/acp/process-launcher.ts'
 import { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
 import { RouterAcpExecutor } from '../src/acp/router-acp-executor.ts'
+import { createSessionCache, prepareSessionCacheRoot } from '../src/acp/session-cache-home.ts'
+import type { RouterContinuation, RouterSetup } from '../src/acp/router-acp-executor.ts'
 import { readRouterPromptBody } from '../src/acp/router-profile.ts'
 import { assertRouterCwd, routerArgs, scopedRouterInput, zeroToolPrompt } from '../src/acp/scoped-router.ts'
 import { createMemoryBudget, gatewayReserveBytes, routerReserveBytes } from '../src/services/memory-budget.ts'
@@ -36,20 +39,22 @@ async function routerFixture(spec: object, options?: Options) {
   const wireLog = join(dir, 'wire')
   await writeFile(path, JSON.stringify(spec))
   const coord = await createRouterCoordServer()
+  const cache = createSessionCache(await prepareSessionCacheRoot(dir, 'router'))
   let launches = 0
   let firstOutput: Readable | undefined
   const memory = { hostMemAvailable: gatewayReserveBytes + 2000, cgroupAvailable: Infinity }
   const budget = createMemoryBudget({ probe: () => memory, startupPeakBytes: 150, steadyBytes: 150, routerBytes: 20, maxPhysicalWorkerSlots: 2 })
   const router = new RouterAcpExecutor({
     cwd, port: coord.port, available: () => true,
-    async launch() {
+    async launch(_signal, _mode, activation) {
       launches++
+      const storage = activation && await cache.activate(activation, true)
       const transport = launchAcpProcess({
-        executable: process.execPath, cwd, args: [fileURLToPath(fake), ...routerArgs],
+        executable: process.execPath, cwd, home: storage?.home, args: [fileURLToPath(fake), ...routerArgs],
         fakeAgy: { scenarioPath: path, dumpPath, gateDir: dir, wireLog },
       }, true)
       firstOutput ??= transport.stdout
-      return transport
+      return storage ? { ...transport, seal: storage.finish, drained: () => true } : transport
     },
     async cleanup() {},
   }, budget.reserveRouterResident, options)
@@ -57,15 +62,18 @@ async function routerFixture(spec: object, options?: Options) {
     dir, cwd, coord, router, budget, memory,
     get launches() { return launches },
     failFirstTransport() { firstOutput?.emit('error', new Error('late transport failure')) },
+    staleFrames(frames: object[]) {
+      for (const value of frames) firstOutput?.emit('data', Buffer.from(JSON.stringify(value) + '\n'))
+    },
     async wire() { return readFile(wireLog, 'utf8') },
-    async run(userText: string, signal = new AbortController().signal, disconnected = () => {}, onPolicyViolation?: (reason: string) => void) {
+    async run(userText: string, signal = new AbortController().signal, disconnected = () => {}, onPolicyViolation?: (reason: string) => void, continuation?: RouterContinuation) {
       const release = budget.reserveRouter()
       if (!release) throw new Error('Router contention')
       const round = coord.issue(worker as Parameters<typeof coord.issue>[0], signal, () => true, () => [], disconnected)
       const seen: string[] = []
       try {
         const status = await router.execute({ mode: 'coord', usage: { role: 'router', origin: 'router_coord' }, blocks: [{ type: 'text', text: userText }], coordination: round.server,
-          signal, onPolicyViolation, text: (delta) => seen.push(delta), onDisconnected: () => { round.revoke(); disconnected() } })
+          signal, onPolicyViolation, continuation, text: (delta) => seen.push(delta), onDisconnected: () => { round.revoke(); disconnected() } })
         return { status, seen }
       } finally { round.revoke(); release() }
     },
@@ -207,8 +215,9 @@ it('blocks authentication, cwd drift, foreign MCP, and truncated frames before f
       await expect(pipeline(Readable.from([Buffer.from(invalid)]), gate)).rejects.toThrow()
     }
     const grant = f.coord.issue(worker as Parameters<typeof f.coord.issue>[0], new AbortController().signal, () => true, () => [], () => {})
-    const valid = frame('session/new', { cwd: f.cwd, mcpServers: [grant.server] })
-    const gate = scopedRouterInput(f.cwd, f.coord.port)
+    const append = readRouterPromptBody()
+    const valid = frame('session/new', { cwd: f.cwd, mcpServers: [grant.server], _meta: { antigravity: { systemPrompt: { append } } } })
+    const gate = scopedRouterInput(f.cwd, f.coord.port, undefined, append)
     const output: Buffer[] = []
     gate.on('data', (chunk: Buffer) => output.push(chunk))
     await pipeline(Readable.from([Buffer.from(valid.slice(0, 20)), Buffer.from(valid.slice(20))]), gate)
@@ -270,7 +279,7 @@ it('validates Router append metadata at every nesting level', async () => {
       Readable.from([Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/new', params }) + '\n')]),
       scopedRouterInput(f.cwd, f.coord.port, undefined, append).resume(),
     )
-    await expect(send(base)).resolves.toBeUndefined()
+    await expect(send(base)).rejects.toThrow('router_session_forbidden')
     await expect(send({ ...base, _meta: meta })).resolves.toBeUndefined()
     for (const invalid of [null, [], {}, { ...meta, extra: true }, { antigravity: { extra: true, ...meta.antigravity } },
       { antigravity: { systemPrompt: { append, replace: 'other' } } }, { antigravity: { systemPrompt: { append: 'other' } } }]) {
@@ -359,7 +368,7 @@ it('cancels timed-out background inference and ignores late text from its sessio
     expect(received).toBe('')
     expect(await channel.execute({ mode: 'zero_tool', usage: microUsage, tier: 'hydrogen', signal,
       blocks: [{ type: 'text', text: 'deadline' }], text: () => { throw new Error('Unexpected text') },
-    }, 'background', 500)).toBe('cancelled')
+    }, 'background', 2000)).toBe('cancelled')
     expect(await f.wire()).toContain('session/cancel')
     expect(await channel.infer('neon', 'fresh', signal, microUsage)).toBe('fresh')
     expect(f.launches).toBe(1)
@@ -375,4 +384,57 @@ it('rejects a permission request from a zero-tool session before any text can be
     expect(await f.wire()).toMatch(/direction":"in.*outcome.*cancelled/u)
     expect(f.budget.routerResidentBytes).toBe(0)
   })
+})
+
+
+it('drains the old PID before same-ID resume and isolates late text, usage, tools and permission', async () => {
+  const states: string[] = []
+  await usingRouter({ usage: true, resumeOffersNeon: true, steps: [], variants: [
+    { startsWith: 'second', steps: [{ type: 'gate', name: 'resume-active' },
+      { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'current reply' } } }] },
+  ] }, async (f) => {
+    const homeScope = randomUUID()
+    const routerId = randomUUID()
+    const account = randomUUID()
+    const epoch = randomUUID()
+    let setup: RouterSetup | undefined
+    const observed: number[] = []
+    function continuation(fence: number): RouterContinuation {
+      const previous = fence === 1 ? undefined : setup
+      return {
+        scope: { format: 1, role: 'router', mode: 'coord', homeScope, routerId, account, epoch, fence,
+          credential: 'anonymous', cwd: f.cwd, sessionId: previous?.sessionId },
+        expected: previous,
+        verifyIdentity: () => Promise.resolve(true),
+        beforePrompt(value) { setup = value },
+        observeContext(tokens) { observed.push(tokens) },
+        captured() {},
+        settled(stored, drained) { states.push(stored && drained ? 'stored' : 'invalid') },
+      }
+    }
+    expect((await f.run('seed', undefined, undefined, undefined, continuation(1))).status).toBe('completed')
+    const seed = setup!
+    const firstWire = JSON.parse((await f.wire()).trim().split('\n')[0]!) as { pid: number }
+    expect(() => process.kill(firstWire.pid, 0)).toThrow()
+    const current = f.run('second', undefined, undefined, undefined, continuation(2))
+    await expect.poll(() => readFile(join(f.dir, 'resume-active.reached'), 'utf8').catch(() => undefined), poll).toBe('')
+    const update = (payload: object) => ({
+      jsonrpc: '2.0', method: 'session/update', params: { sessionId: seed.sessionId, update: payload },
+    })
+    f.staleFrames([
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'old output' } }),
+      update({ sessionUpdate: 'usage_update', used: 99, size: 100 }),
+      update({ sessionUpdate: 'tool_call', toolCallId: randomUUID(), name: 'mcp_hachimi_coord_dispatch_worker' }),
+      { jsonrpc: '2.0', id: 900, method: 'session/request_permission', params: {
+        sessionId: seed.sessionId, toolCall: { name: 'mcp_hachimi_coord_dispatch_worker' }, options: [],
+      } },
+    ])
+    await writeFile(join(f.dir, 'resume-active.release'), '')
+    expect(await current).toEqual({ status: 'completed', seen: ['current reply'] })
+    expect(setup).toMatchObject({ sessionId: seed.sessionId, model: 'gemini-4-hydrogen', thought: 'low' })
+    expect(setup?.processId).not.toBe(seed.processId)
+    expect(observed).toEqual([12, 12])
+    expect(states).toEqual(['stored', 'stored'])
+    expect(f.launches).toBe(2)
+  }, { model: 'gemini-4-hydrogen', thought: 'low' })
 })

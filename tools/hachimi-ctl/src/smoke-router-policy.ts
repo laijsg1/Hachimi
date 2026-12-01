@@ -64,8 +64,8 @@ export function probeRouterWire(boundary: RouterBoundary) {
     },
     boundary: {
       ...boundary,
-      async launch(signal) {
-        const transport = await boundary.launch(signal)
+      async launch(signal, mode, activation, mount) {
+        const transport = await boundary.launch(signal, mode, activation, mount)
         const output = new PassThrough()
         stdout = output
         launches++

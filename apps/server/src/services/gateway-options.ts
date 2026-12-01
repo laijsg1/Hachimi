@@ -60,6 +60,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   routerCoordinationDisabled?: boolean
   routerIntentVerifier?: RouterIntentVerifier
   routerDeadlineMs?: number
+  routerSessionCache?: { idleMs?: number; contextTokens?: number }
   memoryProbe?: () => MemorySample
   uploadQuota?: number
   vaultKeysPath?: string
@@ -124,6 +125,10 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     if (!brokerPort || String(brokerPort) !== applied) throw new Error('broker_firewall_port_mismatch')
   }
   return {
+    routerSessionCache: {
+      idleMs: env.HACHIMI_ROUTER_CACHE_IDLE_MS === undefined ? undefined : Number(env.HACHIMI_ROUTER_CACHE_IDLE_MS),
+      contextTokens: env.HACHIMI_ROUTER_CACHE_CONTEXT_TOKENS === undefined ? undefined : Number(env.HACHIMI_ROUTER_CACHE_CONTEXT_TOKENS),
+    },
     workerSessionCache: {
       idleMs: env.HACHIMI_WORKER_CACHE_IDLE_MS === undefined ? undefined : Number(env.HACHIMI_WORKER_CACHE_IDLE_MS),
       contextTokens: env.HACHIMI_WORKER_CACHE_CONTEXT_TOKENS === undefined ? undefined : Number(env.HACHIMI_WORKER_CACHE_CONTEXT_TOKENS),

@@ -1,3 +1,5 @@
+import { createRouterContinuation } from './router-continuation.ts'
+import type { RouterCachePlatform } from './router-continuation.ts'
 import type { MessageV2, SessionConfig, PermissionRequest, PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
 import type { SessionOffer } from '../acp/session-config.ts'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
@@ -59,6 +61,7 @@ type Context = {
   memoryCredentials?: readonly string[]
   vault?: VaultStore
   routerModel?: RouterModel
+  routerCachePlatform?: RouterCachePlatform
   routerAvailable?: () => boolean
   routerCoord?: RouterCoordServer
   routerIntentVerifier?: RouterIntentVerifier
@@ -142,6 +145,9 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const ambient = primaryAmbientContext(db, ctx.vault, ctx.memoryCredentials)
   const router = createPrimaryRouter(db, ctx.routerModel, {
     ambient,
+    continueSession: ctx.routerCachePlatform && ctx.sessionCache ? createRouterContinuation(db, {
+      cache: ctx.sessionCache, platform: ctx.routerCachePlatform, vault: ctx.vault, credentials: ctx.memoryCredentials, attachments: ctx.attachments,
+    }) : undefined,
     publish, timeline, settled, steering, events, attachments: ctx.attachments, recall: ctx.broker?.readRecall,
     coord: ctx.routerCoord, available: ctx.routerAvailable, verifier: ctx.routerIntentVerifier, deadlineMs: ctx.routerDeadlineMs, workerEnabled: ctx.workerEnabled,
     desktopEnabled: Boolean(ctx.desktopExecutor && ctx.desktopAutomationEnabled), threads: ctx.threadHooks,
@@ -222,6 +228,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
 
   const stopWatchdog = createWatchdog({
     check(now) {
+      ctx.sessionCache?.idleRouter(now)
       for (const task of stalledTasks(db, sessionId, now, now - 15 * 60 * 1000)) steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId)
       wake()
     },

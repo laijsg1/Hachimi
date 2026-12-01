@@ -138,3 +138,17 @@ export function recallContext(db: DatabaseSync, boundary: RecallBoundary, input:
   return projected.map((row) => row.kind === 'worker' && row.id !== input.workerTurnId && answeredWorkers.has(row.id)
     ? { ...row, title: '', body: '' } : row)
 }
+
+export function recallSource(db: DatabaseSync, boundary: RecallBoundary, kind: 'worker' | 'exchange', id: string) {
+  const origin = kind === 'worker' ? 'h.worker_turn_id' : 'e.user_message_id'
+  const session = kind === 'worker' ? 'h.session_id' : 'e.session_id'
+  return db.prepare(`
+    WITH scope AS (${scopes})
+    SELECT item.*, source.session_id FROM (
+      ${kind === 'worker' ? workers : exchanges} AND ${origin}=$id
+    ) item JOIN (
+      SELECT ${kind === 'worker' ? 'worker_turn_id' : 'user_message_id'} AS id, ${session} AS session_id
+      FROM ${kind === 'worker' ? 'worker_handoffs h' : 'archived_exchanges e'} WHERE ${origin}=$id
+    ) source USING(id)
+  `).get({ session: boundary.sessionId, seq: boundary.watermarkSeq, settled: boundary.maxSettledOrder, id })
+}

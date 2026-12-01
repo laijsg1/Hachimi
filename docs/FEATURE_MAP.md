@@ -182,12 +182,17 @@ VPS 的 Gateway 和 ACP 执行器使用同一组宿主路径。自定义根同�
 
 普通 Worker 首轮即使用链稳定 cwd。各 attempt 使用独立报告目录。默认空闲阈值为 60 分钟，上下文阈值为 200,000 token，可通过服务配置 `HACHIMI_WORKER_CACHE_IDLE_MS` 和 `HACHIMI_WORKER_CACHE_CONTEXT_TOKENS` 调节。网关退出、启动与登录身份失效时清除库，无法验证登录身份时使用新会话。v20 同时预建 Router 长会话表，Router 的协调续接由 session-cache Slice 6 接入。
 
-## Slice 5 Router 热驻留和平台签收
+## Session-cache Slice 6 · Router 长会话
 
 | 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
 | --- | --- | --- | --- |
-| 热 Router 对话和任务控制 | 通过平台自检并登录 Antigravity 后查看 `GET /api/v2/capabilities`，发送对话或引用在途任务并停止 | 同一进程每轮创建独立 ACP 会话。协调优先协商 Neon 和 medium，零工具意图核验优先协商 Hydrogen 和 low。达到 32 轮、空闲 15 分钟或遇协议违规及取消超时会轮换。进程存活期间预留 256 MiB，Worker 满槽、Router 忙或桌面接管时，精确命令仍在准入提交 | [会话、熔断和预算](../apps/server/tests/router-acp-executor.test.ts)、[协调与停止场景](../tools/hachimi-ctl/tests/smoke-real-agy.test.ts) |
-| Mac 和 VPS 隔离 | Mac 本机和标准 VPS 在平台自检通过、Antigravity 登录后自动就绪。在账号页登出可撤销 Router | Mac 由 Seatbelt 锁定文件与协调端口。VPS 独立系统账号、AppArmor 和 nftables 守住文件与网络边界。登出结束热进程并删除凭据副本。平台边界或显式配置的指纹校验失败时，保留确定性派发和工作台控制 | [分平台签收步骤](./ACCEPTANCE_GUIDE.md#slice-5-router-实机签收)、[宿主边界与部署检查](../tools/hachimi-ctl/tests/router-isolation.test.ts) |
+| 连续协调和微决策 | 通过 `POST /api/primary/messages` 发送十条相隔合批窗口的请求，期间创建带自动标题的子任务。 | 内建 ACP 协调为一次 `session/new` 加九次 `session/resume`。每次恢复在确认旧进程退出后启动，并重新绑定本轮 grant。零工具推理始终新建独立 HOME 和 ACP 会话。外接 RouterModel 和普通 socket 接收完整上下文。 | [十轮 ACP 与 G 逐行对账](../tools/hachimi-ctl/tests/router-session-cache.test.ts)、[门卫与轮次授权](../apps/server/tests/router-session-cache.test.ts) |
+| 输入与投递 | 上一轮派工后，在 Worker 仍运行时继续发言，或者在一秒内发送三条兼容消息。 | 续轮投递本轮原文、逐条来源及目录差分，冷轮补充未归档的先前原文。Worker 结果即时交付，结案摘要和指针随下一轮协调发送。超长原文、文本附件与召回结果可用 `recall_context` 的 `pointer + cursor` 分页。 | [在途引用和轮换](../tools/hachimi-ctl/tests/router-session-cache.test.ts)、[合批与崩溃恢复](../tools/hachimi-ctl/tests/router-batches.test.ts) |
+| 收尾与隐私 | 发送精确控制、提交自然语言控制提议、遗忘记忆，或暂停、撤销及等待雷达到期。 | 精确命令零模型调用。待核验提议先停协调再由独立 Hydrogen 核验。投递水位在业务终态事务内提交，结果不明的发送进入 `unknown`。可见性收窄后重建种子。 | [D、H 与重启](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts)、[隐私投影](../tools/hachimi-ctl/tests/router-session-privacy.test.ts) |
+| Mac 和 VPS 隔离 | Mac 本机和标准 VPS 在平台自检通过、Antigravity 登录后自动就绪。在账号页登出可撤销 Router | Mac 由 Seatbelt 锁定文件与协调端口。VPS 独立系统账号、AppArmor 和 nftables 守住文件与网络边界。启动、登出和关闭清理当前网关掌管的缓存库存和凭据副本。平台边界或显式配置的指纹校验失败时，保留确定性派发和工作台控制 | [分平台签收步骤](./ACCEPTANCE_GUIDE.md#slice-5-router-实机签收)、[宿主边界与部署检查](../tools/hachimi-ctl/tests/router-isolation.test.ts) |
+
+
+Router 会话默认在最近可确认模型调用后的 60 分钟内续接，并在发送前检查预计上下文是否超过 100,000 token。通过 `HACHIMI_ROUTER_CACHE_IDLE_MS` 和 `HACHIMI_ROUTER_CACHE_CONTEXT_TOKENS` 可调整上限。空闲轮换只更新本地状态，模型调用仍由下一条请求触发。每个驻留 Router 进程预留 256 MiB。进程策略的 32 次上限只计新建会话，空闲驱逐保留合格库存。
 
 ## Slice 6 数据源感知与关注雷达（数据库 v15）
 

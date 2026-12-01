@@ -76,24 +76,25 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
 
 
 const radarRow = z.object({
-  title: z.string(), user_context_anchor: z.string(), evidence_at_ms: z.int(), granted_read_tools: z.string(),
+  id: z.string(), title: z.string(), user_context_anchor: z.string(), evidence_at_ms: z.int(), granted_read_tools: z.string(),
   public_snapshot_json: z.string().nullable(),
 })
 const radarAnchor = z.union([z.string(), z.array(z.string()).transform((parts) => parts.join(' '))])
 
 export function readAmbientRadar(db: DatabaseSync, now: number) {
   return db.prepare(`
-    SELECT w.title, w.user_context_anchor, g.granted_read_tools, w.public_snapshot_json,
+    SELECT w.id, w.title, w.user_context_anchor, g.granted_read_tools, w.public_snapshot_json,
       coalesce((SELECT max(CASE WHEN json_valid(p.summary) THEN json_extract(p.summary, '$.evidenceAt') END)
         FROM watch_sources s JOIN ambient_spill p ON p.source_grant_id = s.source_grant_id AND p.source_object_id = s.source_object_id
         WHERE s.watch_id = w.id AND s.grant_generation = w.grant_generation), w.last_evidence_at_ms) AS evidence_at_ms
     FROM watch_items w JOIN ambient_source_grants g ON g.id = w.source_grant_id AND g.grant_generation = w.grant_generation
-    WHERE g.enabled = 1 AND w.status IN ('watching','notified') AND w.expires_at_ms > ?
+    WHERE g.enabled = 1 AND g.last_status NOT IN ('paused','revoked','stale')
+      AND w.approval_status='approved' AND w.status IN ('watching','notified') AND w.expires_at_ms > ?
     ORDER BY w.last_evidence_at_ms DESC, w.id LIMIT 12
   `).all(now).map((row) => {
     const value = radarRow.parse(row)
     const snapshot = value.public_snapshot_json && z.object({ text: z.string() }).safeParse(JSON.parse(value.public_snapshot_json)).data
-    return { title: value.title, anchor: radarAnchor.parse(JSON.parse(value.user_context_anchor)), evidenceAt: value.evidence_at_ms,
+    return { id: value.id, title: value.title, anchor: radarAnchor.parse(JSON.parse(value.user_context_anchor)), evidenceAt: value.evidence_at_ms,
       tools: z.array(z.string()).parse(JSON.parse(value.granted_read_tools)), progress: snapshot ? snapshot.text : undefined }
   })
 }

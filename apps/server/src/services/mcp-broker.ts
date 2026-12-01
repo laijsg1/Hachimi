@@ -166,7 +166,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     mountRecall(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number) {
       return mountRecall(db, grants, listener.url, task, progress, signal, index)
     },
-    readRecall(boundary: RecallBoundary, input: unknown) { return readRecall(db, vault, boundary, input) },
+    readRecall(boundary: RecallBoundary, input: unknown, router = false) { return readRecall(db, vault, boundary, input, router) },
     connectorBudget(tools: RegisteredTool[]) { return measureToolBudget(tools, toolBudget) },
     publishConnector(connector: ConnectorRuntime) {
       const { id, label, connectionId, endpoint, tools } = connector

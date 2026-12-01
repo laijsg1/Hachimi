@@ -67,6 +67,7 @@ profile hachimi-router-agy flags=(attach_disconnected) {
     owner @{PROC}/@{pid}/{cmdline,cgroup,environ,fd/,limits,maps,mountinfo,smaps,stat,statm,status,task/,task/**} r,
     /sys/fs/cgroup/system.slice/hachimi-router.service/{cpu.max,memory.max,memory.current} r,
     /var/lib/hachimi/router-empty/ r,
+    deny /run/hachimi-router/session-cache{,/**} rwklm,
     /run/hachimi-router/router-home-*/ r,
     /run/hachimi-router/router-home-*/** rwk,
     deny /run/hachimi-router/router-home-*/.gemini/config{,/**} wkl,

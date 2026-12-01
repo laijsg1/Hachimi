@@ -1,6 +1,7 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { basename, isAbsolute } from 'node:path'
 import { Transform } from 'node:stream'
+import type { RouterActivation } from './router-cache-scope.ts'
 import { isRecord } from './session-updates.ts'
 
 export const routerArgs = ['acp', '--sandbox', '--include-default-customizations=false'] as const
@@ -13,7 +14,7 @@ export const vpsRouterSocket = '/run/hachimi-acp/router.sock'
 export const vpsRouterCwd = '/var/lib/hachimi/router-empty'
 export const vpsRouterFirewall = '/run/hachimi-router-firewall'
 
-const methods = new Set(['initialize', 'session/new', 'session/prompt', 'session/cancel', 'session/set_config_option'])
+const methods = new Set(['initialize', 'session/new', 'session/resume', 'session/prompt', 'session/cancel', 'session/set_config_option'])
 const maxFrameBytes = 13 * 1024 * 1024
 
 export function assertRouterCwd(cwd: string) {
@@ -33,20 +34,25 @@ function validSessionMeta(meta: unknown, expectedPrompt: string | undefined) {
   return Object.keys(systemPrompt).length === 1 && systemPrompt.append === expectedPrompt
 }
 
-function validSession(params: unknown, cwd: string, port: number, expectedPrompt: string | undefined, mode: RouterSessionMode | 'both') {
+function validSession(params: unknown, cwd: string, port: number, expectedPrompt: string | undefined, mode: RouterSessionMode | 'both', expectedMount: unknown, resume: boolean) {
   if (!isRecord(params) || params.cwd !== cwd || !Array.isArray(params.mcpServers)) return false
+  if (Object.keys(params).length !== (resume ? 4 : 3)) return false
   if (params.mcpServers.length === 0) return mode !== 'coord' && validSessionMeta(params._meta, zeroToolPrompt)
   if (mode === 'zero_tool' || params.mcpServers.length !== 1) return false
-  if ('_meta' in params && !validSessionMeta(params._meta, expectedPrompt)) return false
+  if (!expectedPrompt?.trim() || !validSessionMeta(params._meta, expectedPrompt)) return false
   const [server] = params.mcpServers as unknown[]
-  if (!isRecord(server) || server.type !== 'http' || server.name !== 'hachimi_coord'
+  if (!isRecord(server) || Object.keys(server).length !== 4 || server.type !== 'http' || server.name !== 'hachimi_coord'
     || server.url !== 'http://127.0.0.1:' + port + '/mcp' || !Array.isArray(server.headers) || server.headers.length !== 1) return false
   const [header] = server.headers as unknown[]
-  return isRecord(header) && header.name === 'Authorization' && typeof header.value === 'string'
+  const approved = isRecord(expectedMount) && Object.keys(expectedMount).length === 4 && expectedMount.type === server.type
+    && expectedMount.name === server.name && expectedMount.url === server.url && Array.isArray(expectedMount.headers)
+    && expectedMount.headers.length === 1 ? expectedMount.headers[0] as unknown : undefined
+  return isRecord(header) && Object.keys(header).length === 2 && (expectedMount === undefined
+    || (isRecord(approved) && Object.keys(approved).length === 2 && approved.name === header.name && header.value === approved.value)) && header.name === 'Authorization' && typeof header.value === 'string'
     && /^Bearer [a-f0-9]{64}$/u.test(header.value)
 }
 
-export function routerWire(check: (frame: Record<string, unknown>) => void, flushed?: (frame: Record<string, unknown>) => void) {
+export function routerWire(check: (frame: Record<string, unknown>) => void | false, flushed?: (frame: Record<string, unknown>) => void) {
   let pending: Buffer[] = []
   let bytes = 0
   return new Transform({
@@ -62,9 +68,10 @@ export function routerWire(check: (frame: Record<string, unknown>) => void, flus
           bytes = 0
           const frame: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(line))
           if (!isRecord(frame) || frame.jsonrpc !== '2.0') throw new Error('router_frame_invalid')
-          check(frame)
-          this.push(line)
-          flushed?.(frame)
+          if (check(frame) !== false) {
+            this.push(line)
+            flushed?.(frame)
+          }
           start = end + 1
         }
         if (start < chunk.length) {
@@ -84,14 +91,24 @@ export function routerWire(check: (frame: Record<string, unknown>) => void, flus
 }
 
 export function scopedRouterInput(cwd: string, port: number, flushed?: (frame: Record<string, unknown>) => void, expectedPrompt?: string,
-  mode: RouterSessionMode | 'both' | (() => RouterSessionMode | undefined) = 'coord') {
+  mode: RouterSessionMode | 'both' | (() => RouterSessionMode | undefined) = 'coord',
+  activation?: RouterActivation, mount?: unknown, session?: () => string | undefined) {
+  let opened = false
   return routerWire((frame) => {
     if (!('method' in frame) && 'id' in frame && ('result' in frame || 'error' in frame)) return
     if (typeof frame.method !== 'string' || !methods.has(frame.method)) throw new Error('router_method_forbidden')
-    if (frame.method === 'session/new') {
+    if (frame.method === 'session/new' || frame.method === 'session/resume') {
       assertRouterCwd(cwd)
       const active = typeof mode === 'function' ? mode() : mode
-      if (!active || !validSession(frame.params, cwd, port, expectedPrompt, active)) throw new Error('router_session_forbidden')
-    }
+      const resume = frame.method === 'session/resume'
+      if (!active || ((activation || mount) && opened) || (activation && activation.cwd !== cwd)
+        || (resume && (active !== 'coord' || !activation?.sessionId || activation.role !== 'router' || activation.mode !== 'coord' || !activation.mount || !isRecord(frame.params) || frame.params.sessionId !== activation.sessionId))
+        || (!resume && activation?.sessionId)
+        || !validSession(frame.params, cwd, port, expectedPrompt, active, activation?.mount ?? mount, resume)) {
+        throw new Error('router_session_forbidden')
+      }
+      opened = true
+    } else if (frame.method !== 'initialize' && session && (!isRecord(frame.params)
+      || !session() || frame.params.sessionId !== session())) throw new Error('router_session_forbidden')
   }, flushed)
 }

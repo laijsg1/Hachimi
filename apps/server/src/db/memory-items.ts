@@ -262,8 +262,12 @@ export function workerMemoryAt(db: DatabaseSync, revision: number, after?: numbe
   }
   const added = after === undefined ? '' : ' AND created_revision > ?'
   const rows = db.prepare(`
+    WITH RECURSIVE forgotten(id) AS (
+      SELECT id FROM memory_items WHERE status='forgotten'
+      UNION SELECT m.id FROM memory_items m JOIN forgotten f ON m.superseded_by_id=f.id
+    )
     SELECT category,fact_key AS factKey,content FROM memory_items
-    WHERE status<>'forgotten' AND created_revision<=? AND (retired_revision IS NULL OR retired_revision>?) ${added}
+    WHERE id NOT IN (SELECT id FROM forgotten) AND created_revision<=? AND (retired_revision IS NULL OR retired_revision>?) ${added}
     ORDER BY category,fact_key
   `).all(revision, revision, ...(after === undefined ? [] : [after])) as Fact[]
   return rows.map(decodeLegacyContent)

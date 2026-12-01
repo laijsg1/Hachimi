@@ -1,9 +1,10 @@
+import { routerDeliveryPossiblySent, settleRouterDelivery } from './router-sessions.ts'
 import { replyPreviewLimit } from '@hachimi/protocol'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
-import { liveRouter, readRouterDecision } from './router-owner.ts'
+import { failDecision, liveRouter, readRouterDecision, recordDecision } from './router-owner.ts'
 import { hasControlContext, intentSources, readRouterIntentInputInTransaction } from './router-intent-input.ts'
 import type { RouterIntentInput } from './router-intent-input.ts'
 import { closeRouterCheckInTransaction, hasActiveRouterCheck, readCheckInput, readRouterCheck, registerRouterFallbackInTransaction } from './router-checks.ts'
@@ -20,7 +21,7 @@ import { findRouterBatch } from './router-batches.ts'
 import { dispatchInTransaction } from './worker-dispatches.ts'
 import type { DispatchInput } from './worker-dispatches.ts'
 
-export { liveRouter, readRouterDecision } from './router-owner.ts'
+export { insertRouterDecision, liveRouter, readRouterDecision } from './router-owner.ts'
 
 type Dispatch = { action: 'dispatch_worker' | 'fallback_dispatch'; callId: string; input: DispatchInput; opening: string }
 type OpenThread = { action: 'open_task_thread'; callId: string; title: string; initialBrief: string; cwd?: string }
@@ -32,7 +33,6 @@ type ThreadOptions = {
   allowDispatch?: boolean
 }
 type DispatchOptions = ThreadOptions | { allowDispatch?: boolean }
-type Action = Mutation['action'] | 'ask_clarification' | 'direct_reply'
 type ToolResult = { sessionId: string; anchorMessageId: string } | { workerTurnId: string } | { turnId: string; generation: number; status: 'cancelling' }
 type Recorded = { callId: string; dispatchKey?: string; digest: string; result: ToolResult; sourceMessageId?: string }
 type Effects = {
@@ -44,28 +44,6 @@ type Effects = {
 }
 
 export const clarification = '请引用要操作的任务消息，或确认任务 ID、代次和具体改向指令后重试。'
-
-export function insertRouterDecision(db: DatabaseSync, task: TurnV2, allowFallback: boolean, now: number) {
-  db.prepare(`
-    INSERT INTO router_decisions (router_turn_id, origin_user_message_id, allow_fallback_dispatch, updated_at_ms)
-    VALUES (?, ?, ?, ?) ON CONFLICT(router_turn_id) DO NOTHING
-  `).run(task.id, task.userMessageId, Number(allowFallback), now)
-}
-
-function recordDecision(db: DatabaseSync, task: TurnV2, action: Action, now: number, target?: TurnV2, result?: Recorded) {
-  const { changes } = db.prepare(`
-    UPDATE router_decisions SET phase = 'committed', committed_action = ?, target_turn_id = ?,
-      target_generation = ?, action_result_json = ?, updated_at_ms = ?
-    WHERE router_turn_id = ? AND origin_user_message_id = ? AND phase = 'pending'
-  `).run(action, target?.id ?? null, target?.generation ?? null, result ? JSON.stringify(result) : null,
-    now, task.id, task.userMessageId)
-  if (changes !== 1) throw new Error('Router 决策已变更')
-}
-
-function failDecision(db: DatabaseSync, task: TurnV2, now: number) {
-  db.prepare("UPDATE router_decisions SET phase = 'failed', updated_at_ms = ? WHERE router_turn_id = ? AND phase = 'pending'")
-    .run(now, task.id)
-}
 
 export function setRouterDispatch(db: DatabaseSync, task: TurnV2, allowed: boolean, now: number) {
   return transaction(db, () => {
@@ -162,8 +140,11 @@ export function commitRouterMutationInTransaction(db: DatabaseSync, task: TurnV2
   return { result, cancellation }
 }
 
-export function commitRouterMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now: number, options?: DispatchOptions) {
-  return transaction(db, () => commitRouterMutationInTransaction(db, task, mutation, now, options))
+export function commitRouterMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now: number, options?: DispatchOptions, ownsGrant?: () => boolean) {
+  return transaction(db, () => {
+    if (ownsGrant?.() === false) return
+    return commitRouterMutationInTransaction(db, task, mutation, now, options)
+  })
 }
 
 function finishCommitted(db: DatabaseSync, task: TurnV2, action: unknown, now: number, text: string) {
@@ -188,7 +169,11 @@ function canCommitFallback(db: DatabaseSync, task: TurnV2, allowed: unknown) {
 }
 
 export function finishRouterDecision(db: DatabaseSync, task: TurnV2, now: number, options: FinishOptions) {
-  return transaction(db, () => finishRouterDecisionInTransaction(db, task, now, options))
+  return transaction(db, () => {
+    const result = finishRouterDecisionInTransaction(db, task, now, options)
+    if (result?.settlement) settleRouterDelivery(db, task, result.settlement.task.executionStatus === 'completed' ? 'completed' : 'invalid')
+    return result
+  })
 }
 
 export function finishRouterDecisionInTransaction(db: DatabaseSync, task: TurnV2, now: number, options: FinishOptions) {
@@ -220,7 +205,11 @@ export function finishRouterDecisionInTransaction(db: DatabaseSync, task: TurnV2
 
 export function finishRouterFault(db: DatabaseSync, task: TurnV2, now: number, options: FinishOptions,
   observed: RouterIntentInput | undefined, released: boolean) {
-  return transaction(db, () => finishRouterFaultInTransaction(db, task, now, options, observed, released))
+  return transaction(db, () => {
+    const result = finishRouterFaultInTransaction(db, task, now, options, observed, released)
+    if (!result.verify) settleRouterDelivery(db, task, released ? 'invalid' : 'unknown')
+    return result
+  })
 }
 
 export function finishRouterFaultInTransaction(db: DatabaseSync, task: TurnV2, now: number, options: FinishOptions,
@@ -265,6 +254,8 @@ export function finishRouterVerification(db: DatabaseSync, task: TurnV2, now: nu
     if (verdict === 'unrelated' && row.cause === 'fallback' && current?.activeWorkers.some((worker) =>
       !clean?.activeWorkers.some((previous) => matchesWorker(previous, worker)))) verdict = 'blocked'
     if (!closeRouterCheckInTransaction(db, task, verdict, now, options.lease)) return
+    // D decides from a fresh, authenticated view. The earlier model history did not contain this verdict.
+    settleRouterDelivery(db, task, verdict === 'failed' && !options.lease ? 'unknown' : 'invalid')
     if (control && (verdict === 'stop' || verdict === 'steer')) {
       const committed = commitRouterMutationInTransaction(db, task, {
         action, callId: row.call_id ?? 'verified-control-fallback', ...control,
@@ -287,11 +278,14 @@ export function finishCommittedRouter(db: DatabaseSync, task: TurnV2, now: numbe
   const decision = readRouterDecision(db, task.id)
   if (decision?.phase === 'committed') {
     closeRouterCheckInTransaction(db, task, 'cancelled', now)
+    settleRouterDelivery(db, task, 'unknown')
     return finishCommitted(db, task, decision.committed_action, now, '')
   }
 }
 
 export function recoverRouterDecision(db: DatabaseSync, task: TurnV2, now: number) {
+  const possiblySent = routerDeliveryPossiblySent(db, task)
+  settleRouterDelivery(db, task, 'unknown', true)
   if (finishCommittedRouter(db, task, now)) return true
   if (task.executionStatus === 'cancelling') {
     if (!hasActiveRouterCheck(db, task.id)) return false
@@ -303,7 +297,7 @@ export function recoverRouterDecision(db: DatabaseSync, task: TurnV2, now: numbe
   if (finishInterruptedRouterCheckInTransaction(db, task, now)) return true
   const decision = readRouterDecision(db, task.id)
   const batch = findRouterBatch(db, task.sessionId, task.userMessageId)
-  if (batch?.started) {
+  if (possiblySent || batch?.started) {
     failDecision(db, task, now)
     terminalTask(db, task, 'failed', now, '协调中断，请重试。')
     return true
@@ -333,6 +327,7 @@ export function finishInterruptedRouterCheckInTransaction(db: DatabaseSync, task
     || (watchdog && owner.executionStatus !== 'cancelling')) return
   if (!closeRouterCheckInTransaction(db, task, 'failed', now)) return
   recordDecision(db, task, 'ask_clarification', now)
+  settleRouterDelivery(db, task, 'unknown')
   return finishCommitted(db, task, 'ask_clarification', now, '')
 }
 
@@ -341,6 +336,7 @@ export function finishInterruptedRouterCheck(db: DatabaseSync, task: TurnV2, now
 }
 
 export function cancelRouterDecision(db: DatabaseSync, task: TurnV2, now: number) {
+  settleRouterDelivery(db, task, 'unknown')
   closeRouterCheckInTransaction(db, task, 'cancelled', now)
   failDecision(db, task, now)
 }

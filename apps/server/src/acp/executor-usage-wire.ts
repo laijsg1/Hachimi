@@ -32,7 +32,7 @@ export const gatewayFrame = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('stop'), retain: z.literal(true).optional() }),
 ])
 
-async function readBytes(socket: Socket, size: number, signal: AbortSignal) {
+export async function readExecutorBytes(socket: Socket, size: number, signal: AbortSignal) {
   const ended = new AbortController()
   const abort = () => ended.abort()
   socket.once('end', abort).once('close', abort)
@@ -51,12 +51,12 @@ async function readBytes(socket: Socket, size: number, signal: AbortSignal) {
 }
 
 export async function acceptUsageProtocol(socket: Socket) {
-  const first = await readBytes(socket, 1, AbortSignal.timeout(10_000))
+  const first = await readExecutorBytes(socket, 1, AbortSignal.timeout(10_000))
   if (first[0] !== 0) {
     socket.unshift(first)
     return undefined
   }
-  const nonce = (await readBytes(socket, 32, AbortSignal.timeout(750))).toString('ascii')
+  const nonce = (await readExecutorBytes(socket, 32, AbortSignal.timeout(750))).toString('ascii')
   if (!/^[a-f0-9]{32}$/u.test(nonce)) throw new Error('executor_usage_version')
   const id = randomUUID()
   socket.write('usage/1 ' + nonce + ' ' + id + '\n')
@@ -67,7 +67,7 @@ export async function negotiateUsageProtocol(socket: Socket, signal: AbortSignal
   const nonce = randomBytes(16).toString('hex')
   socket.write('\0' + nonce)
   const prefix = 'usage/1 ' + nonce + ' '
-  const bytes = await readBytes(socket, prefix.length + 37, AbortSignal.any([signal, AbortSignal.timeout(750)]))
+  const bytes = await readExecutorBytes(socket, prefix.length + 37, AbortSignal.any([signal, AbortSignal.timeout(750)]))
   const line = bytes.toString('ascii')
   if (!line.startsWith(prefix) || !line.endsWith('\n')) throw new Error('executor_usage_version')
   return z.uuid().parse(line.slice(prefix.length, -1))

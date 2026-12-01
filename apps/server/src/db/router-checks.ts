@@ -73,9 +73,9 @@ function insertCheck(db: DatabaseSync, task: TurnV2, clean: RouterIntentInput, n
 }
 
 export function registerRouterProposal(db: DatabaseSync, task: TurnV2, visible: RouterIntentInput | undefined,
-  proposal: RouterProposal & { digest: string }, now: number, deadline: number, sameGrant: boolean) {
+  proposal: RouterProposal & { digest: string }, now: number, deadline: number, sameGrant: boolean, ownsGrant?: () => boolean) {
   return transaction(db, () => {
-    if (!mayCheck(db, task)) return 'blocked'
+    if (ownsGrant?.() === false || !mayCheck(db, task)) return 'blocked'
     const existing = readRouterCheck(db, task)
     if (existing) return sameGrant && existing.cause === 'proposal' && existing.state === 'draining'
       && existing.call_id === proposal.callId && existing.digest === proposal.digest ? 'replay' : 'conflict'

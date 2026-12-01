@@ -1,0 +1,46 @@
+import type { ModelUsageSink } from '../model-usage-types.ts'
+import type { GatewayOptions } from './gateway-options.ts'
+import type { GatewaySessionCache } from './gateway-session-cache.ts'
+import type { MemoryBudget } from './memory-budget.ts'
+import { createRouterCoordServer } from './router-coord-server.ts'
+import { fixtureGatewayRouter, verifiedGatewayRouter } from './gateway-router.ts'
+import { socketRouterModel } from './router-model-socket.ts'
+
+export async function gatewayRouterRuntime(config: {
+  options: GatewayOptions; directory: string; localAgyHome?: string; isolated: boolean
+  sessionCache: GatewaySessionCache; brokerPort: number; budget: MemoryBudget; usageSink: ModelUsageSink
+  register(path: string): void; unregister(path: string): void
+}) {
+  const { options, directory, localAgyHome, isolated, sessionCache, budget, usageSink, register, unregister } = config
+  const routerDisabled = process.env.HACHIMI_ROUTER_MODEL_COORDINATION === 'false' || options.routerCoordinationDisabled
+  const executorSockets = [options.launch.executorSocket, options.workerSocket, options.desktopWorkerSocket, options.routerAcpSocket]
+    .filter((path): path is string => Boolean(path))
+  const externalRouter = routerDisabled ? undefined : options.routerModel
+    ?? (options.routerSocket ? socketRouterModel(options.routerSocket, executorSockets) : undefined)
+  const realRouter = !routerDisabled && !isolated && !externalRouter && options.routerVerified && options.routerEnabled !== false
+    ? await verifiedGatewayRouter({
+      executable: options.routerAcpSocket && options.launch.executable === 'agy' ? '/usr/local/bin/agy' : options.launch.executable,
+      directory, sourceHome: localAgyHome ?? options.launch.home, registerProcess: register, unregisterProcess: unregister,
+      workerMode: options.localWorker && options.localMode ? 'local' : options.workerSocket ? 'vps' : undefined,
+      localMode: options.localMode && !isolated,
+      socket: options.routerAcpSocket, port: options.routerCoordPort, brokerPort: config.brokerPort,
+      reservedPorts: options.routerReservedPorts,
+      model: options.routerModelPreference, thought: options.routerThoughtPreference,
+      ...options.routerDiagnostics, usageSink, cache: sessionCache.router, cacheAvailable: sessionCache.routerAvailable,
+    }, options.routerFingerprint, budget) : undefined
+  if (realRouter?.boundary.purge) await sessionCache.registerRouterPurge(realRouter.boundary.purge)
+  const useFixtureRouter = !routerDisabled && options.routerEnabled && !externalRouter
+  const fixtureRouter = options.launch.fakeAgy
+    ? await fixtureGatewayRouter(directory, options.launch, budget, register, unregister, usageSink, sessionCache.router, sessionCache.routerAvailable) : undefined
+  const inference = realRouter ?? fixtureRouter
+  const foreground = realRouter ?? (useFixtureRouter ? fixtureRouter : undefined)
+  const routerModel = externalRouter ?? foreground?.model
+  const routerCoord = foreground?.coord ?? (externalRouter ? options.routerCoord ?? await createRouterCoordServer().catch(async (error: unknown) => {
+    await Promise.allSettled([inference?.channel.close(), inference?.coord.close()])
+    throw error
+  }) : undefined)
+  async function closeRouterCoord() {
+    await Promise.all([routerCoord?.close(), inference?.coord !== routerCoord && inference?.coord.close()])
+  }
+  return { executorSockets, inference, foreground, routerModel, routerCoord, closeRouterCoord }
+}

@@ -40,22 +40,27 @@ export function processPromptUsage(
   return {
     processId: source.processId,
     prompt(client: ReturnType<typeof connectAcpClient>, sessionId: string, blocks: ContentBlock[], info: {
-      context: UsageContext; homeScope?: string; onCaptured?: (capture: UsageCapture) => void; beforeCollect?: () => void | Promise<void>; version: string | null; model: string | null; signal: AbortSignal
+      context: UsageContext; beforePrompt?: () => void; homeScope?: string; onCaptured?: (capture: UsageCapture) => void; beforeCollect?: () => void | Promise<void>; version: string | null; model: string | null; signal: AbortSignal
     }) {
-      if (!sink) return { run: client.prompt(sessionId, blocks), recording: Promise.resolve() }
+      if (!sink) {
+        info.beforePrompt?.()
+        return { run: client.prompt(sessionId, blocks), recording: Promise.resolve() }
+      }
       const attempt: UsageAttempt = {
         id: randomUUID(), context: info.context, processId: source.processId, processGeneration: generation,
         acpSessionId: usageIdentifier(sessionId) ?? 'unreported', providerVersion: usageIdentifier(info.version),
         negotiatedModel: usageIdentifier(info.model), startedAtMs: Date.now(), homeScope: info.homeScope,
       }
-      try { sink.begin(attempt) }
-      catch {
-        process.stderr.write('模型用量登记失败\n')
-        return { run: client.prompt(sessionId, blocks), recording: Promise.resolve() }
-      }
       let sampling: ReturnType<PromptUsageSource['begin']> | undefined
       try { sampling = source.begin(attempt.id, sessionId, client.promptPath(sessionId)) }
       catch { process.stderr.write('模型用量基线不可用\n') }
+      info.beforePrompt?.()
+      try { sink.begin(attempt) }
+      catch {
+        process.stderr.write('模型用量登记失败\n')
+        sampling?.acknowledge?.()
+        return { run: client.prompt(sessionId, blocks), recording: Promise.resolve() }
+      }
       let notifications = projectTokenCounts(null)
       const run = client.prompt(sessionId, blocks, (usage) => { notifications = usage })
       async function finish(outcome: PromptOutcome, drained: boolean, response?: { usage: unknown }) {

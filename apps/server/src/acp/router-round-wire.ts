@@ -4,27 +4,35 @@ import { observePrompt } from './prompt-observer.ts'
 import type { PromptObserver } from './prompt-observer.ts'
 import type { RouterSessionMode } from './scoped-router.ts'
 
+import type { RouterActivation } from './router-cache-scope.ts'
+
 const sessionMetadata = new Set(['config_option_update', 'available_commands_update', 'session_info_update'])
 
 export function routerRoundWire(state: {
   cwd: string; port: number; systemPromptAppend: string; observer?: PromptObserver
   sessions: Set<string>
+  activation?: RouterActivation
   round(): { mode: RouterSessionMode; session?: string; tools: Set<string> } | undefined
   deny(settled: Promise<void>): void
 }) {
   let denied = false
   let promptId: unknown
+  let prompting = false
   const permissionSettled = Promise.withResolvers<void>()
   const output = routerWire((frame) => {
     if (!('method' in frame)) {
       if (!('id' in frame) || (!('result' in frame) && !('error' in frame))) throw new Error('router_response_invalid')
-      if (denied && frame.id === promptId) permissionSettled.resolve()
+      if (prompting && frame.id === promptId) {
+        prompting = false
+        if (denied) permissionSettled.resolve()
+      }
       return
     }
     if (frame.method === 'session/request_permission' && 'id' in frame) {
       if (!isRecord(frame.params) || !Array.isArray(frame.params.options) || !isRecord(frame.params.toolCall)) {
         throw new Error('router_permission_invalid')
       }
+      if (state.activation && !prompting) return
       const { sessionId, toolCall } = frame.params
       const round = state.round()
       if (round?.mode !== 'coord' || !round.session || sessionId !== round.session || typeof toolCall.name !== 'string' || !routerToolName.test(toolCall.name)) {
@@ -39,6 +47,7 @@ export function routerRoundWire(state: {
     const round = state.round()
     const same = round?.session === sessionId
     const type = update.sessionUpdate
+    if (state.activation && !prompting && !sessionMetadata.has(String(type)) && type !== 'current_mode_update') return false
     if (state.sessions.has(sessionId) && !same) return
     if (round?.mode === 'zero_tool') {
       if (typeof type === 'string' && sessionMetadata.has(type) && (same || round.session === undefined)) return
@@ -62,7 +71,7 @@ export function routerRoundWire(state: {
     }
   })
   const input = scopedRouterInput(state.cwd, state.port, (frame) => {
-    if (frame.method === 'session/prompt') promptId = frame.id
-  }, state.systemPromptAppend, () => state.round()?.mode)
-  return { input, output, denied: () => denied, settle: () => permissionSettled.resolve() }
+    if (frame.method === 'session/prompt') { promptId = frame.id; prompting = true }
+  }, state.systemPromptAppend, () => state.round()?.mode, state.activation, undefined, () => state.round()?.session)
+  return { input, output, prompting: () => prompting, denied: () => denied, settle: () => permissionSettled.resolve() }
 }

@@ -1,3 +1,4 @@
+import { sendRouterPreface } from './router-cache-preface.ts'
 import { closeSocket } from './executor-socket.ts'
 import { executorUsageClient } from './executor-usage-client.ts'
 import { negotiateUsageProtocol } from './executor-usage-wire.ts'
@@ -146,35 +147,32 @@ export async function vpsRouterBoundary(options: { path: string; executable: str
   const probe = await connect(AbortSignal.timeout(2000))
   probe.socket.destroy()
   await probe.closed
-  const boundary: RouterBoundary & { fingerprint: string; systemPromptAppend: string } = {
+  const boundary: RouterBoundary & { fingerprint: string; systemPromptAppend: string; purge(homeScope?: string): Promise<void> } = {
     cwd: vpsRouterCwd, port, fingerprint, systemPromptAppend: readRouterPromptBody(vpsRouterAgent),
     available() {
       try { return available() && lstatSync(vpsRouterTokenReady).isFile() }
       catch { return false }
     },
-    async launch(signal) {
-      let { socket, closed } = await connect(signal)
-      socket.write(proxyKey + '\n')
+    async launch(signal, mode, activation, mount) {
+      const { socket, closed } = await connect(signal)
       try {
-        const processId = await negotiateUsageProtocol(socket, signal)
-        return executorUsageClient(socket, processId)
-      } catch {
-        await closeSocket(socket)
-        const fallback = await connect(signal)
-        socket = fallback.socket
-        closed = fallback.closed
         socket.write(proxyKey + '\n')
+        await sendRouterPreface(socket, mode === 'coord' ? { version: 1, mode, activation, mount } : { version: 1, mode },
+          AbortSignal.any([signal, AbortSignal.timeout(5000)]))
+        const processId = await negotiateUsageProtocol(socket, signal)
+        return { ...executorUsageClient(socket, processId, Boolean(activation)), disconnected: closed }
+      } catch (error) {
+        await closeSocket(socket)
+        throw error
       }
-      return {
-        stdin: socket, stdout: socket, closed, drained: () => false,
-        async stop() {
-          socket.end()
-          socket.resume()
-          const timer = setTimeout(() => socket.destroy(), 2500).unref()
-          try { await closed }
-          finally { clearTimeout(timer) }
-        },
-      }
+    },
+    async purge(homeScope?: string) {
+      const signal = AbortSignal.timeout(5000)
+      const { socket } = await connect(signal)
+      try {
+        socket.write(proxyKey + '\n')
+        await sendRouterPreface(socket, { version: 1, mode: 'purge', homeScope }, signal)
+      } finally { await closeSocket(socket) }
     },
     async cleanup() {},
   }

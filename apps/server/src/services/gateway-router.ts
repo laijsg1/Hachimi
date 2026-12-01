@@ -8,7 +8,8 @@ import { RouterAcpExecutor } from '../acp/router-acp-executor.ts'
 import type { RouterBoundary } from '../acp/router-acp-executor.ts'
 import { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { LaunchOptions } from '../acp/process-launcher.ts'
-import { launchManagedAcpProcess } from '../acp/process-launcher.ts'
+import { localRouterTransport } from '../acp/router-local-transport.ts'
+import { createSessionCache, prepareSessionCacheRoot } from '../acp/session-cache-home.ts'
 import { defaultRouterCoordPort, vpsRouterSocket } from '../acp/scoped-router.ts'
 import { validRouterCoordPort, vpsRouterBoundary } from '../acp/router-vps.ts'
 import type { MemoryBudget } from './memory-budget.ts'
@@ -21,6 +22,8 @@ export type RouterPlatform = {
   executable: string
   directory: string
   sourceHome?: string
+  cache?: ReturnType<typeof createSessionCache>
+  cacheAvailable?: () => boolean
   workerMode?: 'local' | 'vps'
   localMode?: boolean
   socket?: string
@@ -58,22 +61,19 @@ export async function prepareRouterChannel(options: RouterPlatform, verified?: s
         ...settings, dataDir: options.directory, sourceHome: options.sourceHome ?? homedir(), deniedPorts,
       })
       await checkSeatbelt(profile.cwd, options.directory, coord.port)
-      boundary = { ...profile, port: coord.port, async launch(signal) {
-        const launch = await profile.prepare()
-        try {
-          signal.throwIfAborted()
-          return await launchManagedAcpProcess(launch, options.registerProcess ?? (() => {}), options.unregisterProcess ?? (() => {}))
-        } catch (error) {
-          await profile.cleanup()
-          throw error
-        }
-      } }
+      const cache = options.cache ?? createSessionCache(await prepareSessionCacheRoot(options.directory, 'router'))
+      boundary = { ...profile, port: coord.port, launch: localRouterTransport({
+        cache, fake: false, prepare: profile.prepare, cleanup: profile.cleanup,
+        register: options.registerProcess ?? (() => {}), unregister: options.unregisterProcess ?? (() => {}),
+      }) }
     } else {
       boundary = await vpsRouterBoundary({ ...settings, path: vpsRouterSocket })
     }
     const fingerprint = routerFingerprint([boundary.fingerprint, options.model ?? '', options.thought ?? 'medium'])
     if (verified?.trim() && verified.trim() !== fingerprint) throw new Error('router_signature_mismatch')
-    return { boundary, coord, fingerprint }
+    const available = boundary.available
+    boundary.available = () => (options.cacheAvailable?.() ?? true) && available()
+    return { boundary, coord, fingerprint, backend: mac ? 'local' as const : 'socket' as const }
   } catch (error) {
     await coord.close()
     throw error
@@ -82,10 +82,10 @@ export async function prepareRouterChannel(options: RouterPlatform, verified?: s
 
 export async function verifiedGatewayRouter(options: RouterPlatform, verified: string | undefined, budget: MemoryBudget) {
   try {
-    const { boundary, coord } = await prepareRouterChannel(options, verified)
+    const { boundary, coord, fingerprint, backend } = await prepareRouterChannel(options, verified)
     const reported = new Map<string, string>()
     const timed = new Set<string>()
-    return modelRouter(boundary, coord, budget, {
+    return { ...modelRouter(boundary, coord, budget, {
       ...options, systemPromptAppend: boundary.systemPromptAppend,
       onTiming(timing) {
         options.onTiming?.(timing)
@@ -104,7 +104,7 @@ export async function verifiedGatewayRouter(options: RouterPlatform, verified: s
         reported.set(tier, actual)
         process.stderr.write('Router ' + tier + ': ' + actual + '\n')
       },
-    })
+    }), platform: { ...boundary, fingerprint, backend } }
   } catch {
     process.stderr.write('Router ACP 隔离签收不可用\n')
     return undefined
@@ -114,11 +114,11 @@ export async function verifiedGatewayRouter(options: RouterPlatform, verified: s
 function modelRouter(boundary: RouterBoundary, coord: Awaited<ReturnType<typeof createRouterCoordServer>>,
   budget: MemoryBudget, options?: ConstructorParameters<typeof RouterAcpExecutor>[2]) {
   const channel = new ModelTierChannel(new RouterAcpExecutor(boundary, budget.reserveRouterResident, options), budget.backgroundRouterAllowed)
-  const model: RouterModel = ({ usage, userText, context, coordination, signal, onDisconnected, text }) => {
+  const model: RouterModel = ({ usage, userText, context, coordination, signal, onDisconnected, continuation, drain, text }) => {
     if (!coordination) return Promise.resolve('failed')
     return channel.execute({
       mode: 'coord', usage, blocks: context ? [...context.blocks] : [{ type: 'text', text: userText }],
-      coordination, signal, onDisconnected, text,
+      coordination, signal, onDisconnected, continuation, drain, text,
     })
   }
   const guardedCoord: typeof coord = {
@@ -127,26 +127,32 @@ function modelRouter(boundary: RouterBoundary, coord: Awaited<ReturnType<typeof 
       return coord.issue(task, signal, () => channel.coordinating && live(), tool, disconnected)
     },
   }
-  return { channel, coord: guardedCoord, model, verifier: modelIntentVerifier(channel) }
+  return { channel, coord: guardedCoord, model, boundary, verifier: modelIntentVerifier(channel) }
 }
 
 export async function fixtureGatewayRouter(directory: string, launch: LaunchOptions, budget: MemoryBudget,
-  register: (path: string) => void, unregister: (path: string) => void, usageSink?: ModelUsageSink) {
-  const cwd = await prepareRouterCwd(await realpath(directory))
-  const home = join(directory, 'router-fixture-home')
-  const agents = join(home, '.gemini/config/agents')
-  await mkdir(agents, { recursive: true, mode: 0o700 })
-  await Promise.all([
-    writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(), { mode: 0o600 }),
-    writeFile(join(agents, '../hooks.json'), routerHooksConfig(process.execPath, routerGatePath()), { mode: 0o600 }),
-  ])
+  register: (path: string) => void, unregister: (path: string) => void, usageSink?: ModelUsageSink,
+  cache?: ReturnType<typeof createSessionCache>, available = () => true) {
+  directory = await realpath(directory)
+  const cwd = await prepareRouterCwd(directory)
   const coord = await createRouterCoordServer()
-  return modelRouter({
-    cwd, port: coord.port, available: () => true,
-    launch: () => launchManagedAcpProcess({
-      ...launch, cwd, home, args: [...launch.args, '--include-default-customizations=false'],
-      executorSocket: undefined, localScope: undefined,
-    }, register, unregister),
+  const boundary: RouterBoundary = {
+    cwd, port: coord.port, available,
+    launch: localRouterTransport({
+      cache: cache ?? createSessionCache(await prepareSessionCacheRoot(directory, 'router')), fake: true, register, unregister,
+      async prepare(home) {
+        const agents = join(home, '.gemini/config/agents')
+        await mkdir(agents, { recursive: true, mode: 0o700 })
+        await Promise.all([
+          writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(), { mode: 0o600 }),
+          writeFile(join(agents, '../hooks.json'), routerHooksConfig(process.execPath, routerGatePath()), { mode: 0o600 }),
+        ])
+        return { ...launch, cwd, home, args: [...launch.args, '--include-default-customizations=false'],
+          executorSocket: undefined, localScope: undefined }
+      },
+    }),
     async cleanup() {},
-  }, coord, budget, { usageSink })
+  }
+  return { ...modelRouter(boundary, coord, budget, { usageSink }),
+    platform: { ...boundary, fingerprint: routerFingerprint([launch.executable, ...launch.args]), backend: 'local' as const } }
 }

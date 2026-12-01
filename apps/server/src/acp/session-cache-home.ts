@@ -1,10 +1,11 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { agyCliDir, privateToken, routerTokenName } from './router-credentials.ts'
 import { workerSessionId } from './worker-cache-scope.ts'
+import type { RouterCacheScope } from './router-cache-scope.ts'
 import type { WorkerActivation } from './worker-cache-scope.ts'
 
 const storedFile = z.strictObject({ name: z.string(), dev: z.string(), ino: z.string(), digest: z.string() })
@@ -52,20 +53,24 @@ function storagePaths(home: string, id: string, fake: boolean) {
   ]
 }
 
-export function createSessionCache(root: string) {
+export function createSessionCache(root: string, flatRuntime?: string) {
   const key = randomBytes(32)
   let account = randomUUID()
   const active = new Set<string>()
-  const store = join(root, 'store')
+  const store = flatRuntime ? root : join(root, 'store')
   const run = join(root, 'run')
 
   async function init() {
     await directory(root, true)
-    await Promise.all([directory(store, true), directory(run, true)])
+    if (!flatRuntime) await Promise.all([directory(store, true), directory(run, true)])
   }
 
   return {
     root,
+    async temporary() {
+      await init()
+      return mkdtemp(join(run, 'router-ephemeral-'))
+    },
     async credential(sourceHome: string | undefined, fake: boolean, authGeneration?: string) {
       if (fake) return { account, credential: createHmac('sha256', key).update(account).digest('hex'), reusable: true }
       if (sourceHome) {
@@ -105,29 +110,32 @@ export function createSessionCache(root: string) {
       }
       if (active.size) throw new Error('session_cache_active')
       account = randomUUID()
-      await Promise.all([store, run].map(async (parent) => {
+      if (flatRuntime) await Promise.all((await readdir(flatRuntime)).filter((entry) => entry.startsWith('router-home-'))
+        .map((entry) => rm(join(flatRuntime, entry), { recursive: true, force: true })))
+      await Promise.all((flatRuntime ? [store] : [store, run]).map(async (parent) => {
         await Promise.all((await readdir(parent)).map((entry) => rm(join(parent, entry), { recursive: true, force: true })))
       }))
     },
-    async activate(scope: WorkerActivation, fake: boolean) {
+    async activate(scope: WorkerActivation | RouterCacheScope, fake: boolean) {
       const id = z.uuid().parse(scope.homeScope)
+      const ownerId = scope.role === 'router' ? scope.routerId : scope.chainId
       if (active.has(id)) throw new Error('session_cache_active')
       active.add(id)
-      const runDirectory = join(run, id)
-      const home = join(runDirectory, 'home')
+      const runDirectory = flatRuntime ? join(flatRuntime, 'router-home-' + id) : join(run, id)
+      const home = flatRuntime ? runDirectory : join(runDirectory, 'home')
       const saved = join(store, id)
       let activated = false
       try {
         await init()
         await mkdir(runDirectory, { mode: 0o700 })
         activated = true
-        await mkdir(home, { mode: 0o700 })
+        if (!flatRuntime) await mkdir(home, { mode: 0o700 })
         if (scope.sessionId) {
           await directory(saved)
           const receiptPath = join(saved, 'manifest.json')
           await fileIdentity(receiptPath, 'manifest.json')
           const receipt = manifest.parse(JSON.parse(await readFile(receiptPath, 'utf8')))
-          if (receipt.homeScope !== id || receipt.chainId !== scope.chainId || receipt.sessionId !== scope.sessionId
+          if (receipt.homeScope !== id || receipt.chainId !== ownerId || receipt.sessionId !== scope.sessionId
             || receipt.epoch !== scope.epoch || receipt.account !== scope.account || receipt.credential !== scope.credential
             || receipt.fence >= scope.fence) throw new Error('session_cache_owner_mismatch')
           const expected = storagePaths(home, scope.sessionId, fake)
@@ -182,7 +190,7 @@ export function createSessionCache(root: string) {
             if (!files.some(({ name }) => name === sessionId + (fake ? '.json' : '.db'))) {
               throw new Error('session_cache_conversation_missing')
             }
-            const receipt = { format: 1, homeScope: id, chainId: scope.chainId, sessionId, epoch: scope.epoch,
+            const receipt = { format: 1, homeScope: id, chainId: ownerId, sessionId, epoch: scope.epoch,
               account: scope.account, credential: scope.credential, fence: scope.fence, files }
             await writeFile(join(saved, 'manifest.json'), JSON.stringify(receipt), { mode: 0o600, flag: 'wx' })
             return true

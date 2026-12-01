@@ -21,7 +21,7 @@ function requestId(value: unknown): RequestId | undefined {
 }
 
 export async function serveExecutorUsage(socket: Socket, child: Child, guard: Transform, storage: ReturnType<typeof generationStorage>, disconnected: Promise<unknown>,
-  finishStorage?: (sessionId?: string) => Promise<boolean>) {
+  finishStorage?: (sessionId?: string) => Promise<boolean>, openedSession?: (sessionId: string) => void) {
   const sessions = new Map<string, boolean>()
   const opening = new Map<RequestId, { path: 'new' | 'resume' | 'load'; requestedId?: string }>()
   const watches = new Map<string, string>()
@@ -110,7 +110,10 @@ export async function serveExecutorUsage(socket: Socket, child: Child, guard: Tr
       const reported = frame.result.sessionId
       const sessionId = opened.requestedId ?? usageIdentifier(reported)
       if (sessionId && (reported === undefined || reported === sessionId)) {
-        if (opened.path !== 'new' || !sessions.has(sessionId)) sessions.set(sessionId, opened.path === 'new')
+        if (opened.path !== 'new' || !sessions.has(sessionId)) {
+          sessions.set(sessionId, opened.path === 'new')
+          openedSession?.(sessionId)
+        }
       }
     }
     const promptSession = prompts.get(id)

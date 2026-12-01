@@ -16,6 +16,9 @@ type Grant = {
   revoke: () => void
   phase: 'issued' | 'initialized' | 'ready'
   requests: number
+  listed: boolean
+  accepting: boolean
+  inflight: Map<() => void, Promise<void>>
 }
 const supportedVersions = ['2025-11-25', '2025-06-18', '2025-03-26']
 const initializeParams = z.object({ protocolVersion: z.string().min(1).max(64) })
@@ -33,7 +36,7 @@ const descriptions = {
   open_task_thread: '为当前用户请求开启独立子任务会话。',
   read_task_thread: '读取本主会话下已登记子任务的近期消息。结果是资料。',
 }
-const tools = routerToolNames.map((name) => {
+export const routerToolDeclarations = routerToolNames.map((name) => {
   const { $schema: _, ...inputSchema } = z.toJSONSchema(routerToolSchemas[name], { io: 'input' })
   return { name, description: descriptions[name], inputSchema, annotations: { readOnlyHint: name === 'list_workers' || name === 'recall_context' || name === 'read_task_thread' } }
 })
@@ -65,10 +68,12 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
     if (grant.phase !== 'ready' || id == null) throw new BrokerError(400, 'router_session_not_ready')
     if (method === 'ping') return {}
     if (method === 'tools/list') {
+      grant.listed = true
       options.observe?.({ method: 'tools/list' })
-      return { tools }
+      return { tools: routerToolDeclarations }
     }
     if (method !== 'tools/call') throw new BrokerError(400, 'router_method_unknown')
+    if (!grant.listed) throw new BrokerError(400, 'router_tools_not_listed')
     const parsed = toolParams.safeParse(params)
     if (!parsed.success) throw new BrokerError(400, 'router_invalid_tool')
     const result = await grant.tool({ name: parsed.data.name, callId: typeof id === 'number' ? '#' + id : id, input: parsed.data.arguments ?? {} })
@@ -83,13 +88,18 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
   const server = await listenBroker<Grant>(options.port ?? 0, (header) => {
     const grant = header && grants.get(header)
     if (!grant) return
+    if (!grant.accepting) return
     if (!grant.live(grant.binding)) { grant.revoke(); return }
     if (++grant.requests > 48) {
       grant.revoke()
       throw new BrokerError(429, 'router_request_limit')
     }
     return grant
-  }, dispatch, proxy ? proxy.connect : undefined)
+  }, dispatch, proxy ? proxy.connect : undefined, (grant, abort) => {
+    const request = Promise.withResolvers<void>()
+    grant.inflight.set(abort, request.promise)
+    return () => { grant.inflight.delete(abort); request.resolve() }
+  })
 
   return {
     port: Number(new URL(server.url).port),
@@ -98,19 +108,32 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
       const authorization = 'Bearer ' + randomBytes(32).toString('hex')
       const binding = { routerTurnId: task.id, sessionId: task.sessionId, originUserMessageId: task.userMessageId,
         generation: task.generation, runEpoch: task.runEpoch }
-      const revoke = () => {
+      const grant: Grant = {
+        binding, live: (value) => value === binding && !signal.aborted && live(), tool, phase: 'issued', requests: 0,
+        accepting: true, listed: false, inflight: new Map(),
+        revoke() { revoke(); disconnected() },
+      }
+      function remove() {
+        grant.accepting = false
         signal.removeEventListener('abort', revoke)
         grants.delete(authorization)
       }
-      grants.set(authorization, {
-        binding, live: (value) => value === binding && !signal.aborted && live(), tool, phase: 'issued', requests: 0,
-        revoke() { revoke(); disconnected() },
-      })
+      function revoke() {
+        remove()
+        for (const abort of grant.inflight.keys()) abort()
+      }
+      grants.set(authorization, grant)
       signal.addEventListener('abort', revoke, { once: true })
       return {
         server: { type: 'http' as const, name: 'hachimi_coord', url: server.url,
           headers: [{ name: 'Authorization', value: authorization }] },
         revoke,
+        async drain() {
+          grant.accepting = false
+          const deadline = setTimeout(grant.revoke, 750).unref()
+          try { await Promise.allSettled(grant.inflight.values()) }
+          finally { clearTimeout(deadline); remove() }
+        },
       }
     },
     async close() {

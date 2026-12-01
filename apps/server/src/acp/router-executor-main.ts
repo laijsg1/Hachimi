@@ -1,3 +1,6 @@
+import { createHmac, randomBytes } from 'node:crypto'
+import { createSessionCache } from './session-cache-home.ts'
+import { acceptRouterPreface, readRouterPreface } from './router-cache-preface.ts'
 import { generationStorage } from '../db/agy-usage-counts.ts'
 import { acceptUsageProtocol } from './executor-usage-wire.ts'
 import { serveExecutorUsage } from './executor-usage-supervisor.ts'
@@ -8,7 +11,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { launchAcpProcess } from './process-launcher.ts'
 import { agyCliDir, copyRouterToken, privateToken, routerTokenName, vpsRouterCredentials } from './router-credentials.ts'
-import { readRouterAgentProfile, readRouterPromptBody, routerHooksConfig, routerProxyUrl } from './router-profile.ts'
+import { routerFileDigest, readRouterAgentProfile, readRouterPromptBody, routerHooksConfig, routerProxyUrl } from './router-profile.ts'
 import { assertVpsRouterProcess, readRouterHandshake, vpsRouterAgent, vpsRouterGate, vpsRouterIdentity } from './router-vps.ts'
 import { assertRouterCwd, defaultRouterCoordPort, routerArgs, scopedRouterInput, vpsRouterCwd } from './scoped-router.ts'
 
@@ -21,7 +24,12 @@ const identity = vpsRouterIdentity(executable, port)
 assertVpsRouterProcess(identity.uid)
 const runtime = '/run/hachimi-router'
 const credential = join(vpsRouterCredentials, routerTokenName)
+const cache = createSessionCache(join(runtime, 'session-cache'), runtime)
+await cache.purge()
 let active: Socket | undefined
+let activeCredential: string | undefined
+const credentialKey = randomBytes(32)
+const credentialDigest = () => createHmac('sha256', credentialKey).update(routerFileDigest(credential)).digest('hex')
 
 async function serve(socket: Socket, binary: string) {
   const lifetime = new AbortController()
@@ -36,46 +44,68 @@ async function serve(socket: Socket, binary: string) {
   active = socket
   let home: string | undefined
   try {
-    const usage = await acceptUsageProtocol(socket)
-    privateToken(credential, 0o027)
-    assertRouterCwd(vpsRouterCwd)
-    home = await mkdtemp(join(runtime, 'router-home-'))
-    const cli = agyCliDir(home)
-    const agents = join(home, '.gemini/config/agents')
-    await Promise.all([mkdir(cli, { recursive: true, mode: 0o700 }), mkdir(agents, { recursive: true, mode: 0o700 })])
-    await Promise.all([
-      copyRouterToken(credential, join(cli, routerTokenName), 0o400, 0o027),
-      writeFile(join(cli, 'settings.json'), '{}\n', { flag: 'wx', mode: 0o400 }),
-      writeFile(join(home, '.gemini/config/hooks.json'), routerHooksConfig(realpathSync(process.execPath), vpsRouterGate), { flag: 'wx', mode: 0o400 }),
-      writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(vpsRouterAgent), { flag: 'wx', mode: 0o400 }),
-    ])
-    lifetime.signal.throwIfAborted()
-    const storage = usage ? generationStorage(home) : undefined
-    const child = launchAcpProcess({ executable: binary, cwd: vpsRouterCwd, args: routerArgs, home, routerProxy: routerProxyUrl(port, key) }, true)
-    const input = scopedRouterInput(vpsRouterCwd, port, undefined, readRouterPromptBody(vpsRouterAgent), 'both')
-    const disconnected = new Promise<void>((resolve) => {
-      if (lifetime.signal.aborted) resolve()
-      else lifetime.signal.addEventListener('abort', () => resolve(), { once: true })
-    })
-    if (usage) {
-      await serveExecutorUsage(socket, child, input, storage, disconnected)
+    const request = await readRouterPreface(socket, AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]))
+    if (request.mode === 'purge') {
+      await cache.purge(request.homeScope)
+      active = undefined
+      acceptRouterPreface(socket)
       return
     }
-    input.on('error', disconnect)
-    child.stdin.on('error', disconnect)
-    socket.pipe(input).pipe(child.stdin)
-    child.stdout.pipe(socket, { end: false })
+    const activation = request.mode === 'coord' ? request.activation : undefined
+    const mount = request.mode === 'coord' ? request.mount : undefined
+    if (mount && mount.url !== 'http://127.0.0.1:' + port + '/mcp') throw new Error('router_mount_invalid')
+    if (activation && (activation.cwd !== vpsRouterCwd || activation.credential !== 'remote-managed'
+      || activation.mount.headers[0].value !== mount?.headers[0].value)) throw new Error('router_activation_invalid')
+    privateToken(credential, 0o027)
+    assertRouterCwd(vpsRouterCwd)
+    const credentialVersion = credentialDigest()
+    const session = activation && await cache.activate({ ...activation, credential: credentialVersion }, false)
+    home = session ? session.home : await mkdtemp(join(runtime, 'router-home-'))
     try {
-      await Promise.race([child.closed, disconnected])
+      acceptRouterPreface(socket)
+      if (!await acceptUsageProtocol(socket)) throw new Error('router_usage_transport_required')
+      const cli = agyCliDir(home)
+      const agents = join(home, '.gemini/config/agents')
+      await Promise.all([mkdir(cli, { recursive: true, mode: 0o700 }), mkdir(agents, { recursive: true, mode: 0o700 })])
+      await Promise.all([
+        copyRouterToken(credential, join(cli, routerTokenName), 0o400, 0o027),
+        writeFile(join(cli, 'settings.json'), '{}\n', { flag: 'wx', mode: 0o400 }),
+        writeFile(join(home, '.gemini/config/hooks.json'), routerHooksConfig(realpathSync(process.execPath), vpsRouterGate), { flag: 'wx', mode: 0o400 }),
+        writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(vpsRouterAgent), { flag: 'wx', mode: 0o400 }),
+      ])
+      lifetime.signal.throwIfAborted()
+      if (credentialDigest() !== credentialVersion) throw new Error('router_credential_changed')
+      activeCredential = credentialVersion
+      const storage = generationStorage(home)
+      let opened: string | undefined
+      const input = scopedRouterInput(vpsRouterCwd, port, undefined, readRouterPromptBody(vpsRouterAgent),
+        request.mode, activation, mount, () => opened)
+      const child = launchAcpProcess({ executable: binary, cwd: vpsRouterCwd, args: routerArgs, home, routerProxy: routerProxyUrl(port, key) }, true)
+      const disconnected = new Promise<void>((resolve) => {
+        if (lifetime.signal.aborted) resolve()
+        else lifetime.signal.addEventListener('abort', () => resolve(), { once: true })
+      })
+      let finished = false
+      try {
+        await serveExecutorUsage(socket, child, input, storage, disconnected, session && (async (id) => {
+          let retain = false
+          try { retain = Boolean(id) && credentialDigest() === credentialVersion }
+          catch { /* An inaccessible credential cannot keep an activated library. */ }
+          try { return await session.finish(retain ? id : undefined) }
+          finally { finished = true }
+        }), (id) => { opened = id })
+      } finally {
+        if (finished) home = undefined
+      }
     } finally {
-      socket.unpipe(input)
-      input.destroy()
-      child.stdout.unpipe(socket)
-      await child.stop()
+      if (session && home) {
+        await session.finish()
+        home = undefined
+      }
     }
   } finally {
     try { if (home) await rm(home, { recursive: true, force: true }) }
-    finally { active = undefined }
+    finally { if (active === socket) { active = undefined; activeCredential = undefined } }
   }
 }
 
@@ -90,7 +120,8 @@ const server = createServer({ allowHalfOpen: true }, (socket) => {
 const monitor = setInterval(() => {
   if (!active) return
   try {
-    if (vpsRouterIdentity(executable, port).fingerprint === identity.fingerprint) return
+    if (vpsRouterIdentity(executable, port).fingerprint === identity.fingerprint
+      && (!activeCredential || activeCredential === credentialDigest())) return
   } catch {}
   active.destroy()
 }, 1000).unref()
