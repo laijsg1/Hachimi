@@ -15,6 +15,9 @@ import { createBrokerGrants } from './broker-grants.ts'
 import { dispatchDesktop, mountDesktop } from './broker-desktop.ts'
 import { DesktopMcpRpcError } from './desktop-mcp-bridge.ts'
 import type { DesktopMount } from './broker-desktop.ts'
+import { dispatchHandback, handbackDefinition, mountHandback } from './broker-handback.ts'
+import type { HandbackContext } from './broker-handback.ts'
+import { handbackEnabled } from '../db/worker-handbacks.ts'
 import { brokerServerName, dispatchRecall, mountRecall, readRecall, recallDefinition, recallEnabled } from './broker-recall.ts'
 import type { RecallBoundary } from '../db/context-recall.ts'
 import type { BrokerGrant } from './broker-grants.ts'
@@ -65,6 +68,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       || !brokerTurnIsLive(db, task)) return false
     if ('recall' in binding) return recallEnabled(db, task) && binding.sessionId === task.sessionId
       && binding.watermarkSeq === task.inputWatermarkSeq
+    if ('handback' in binding) return handbackEnabled(db, task)
     if ('tools' in binding) return task.source === 'worker'
     if ('acquire' in binding) return task.source === 'worker'
     const account = getBrokerAccount(db, binding.connectedAccountId)
@@ -93,6 +97,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     if (grant.phase === 'ready' && id === undefined && method.startsWith('notifications/')) return
     if (grant.phase !== 'ready' || id === undefined) throw new BrokerError(400, 'broker_session_not_ready')
     if ('recall' in grant.binding) return dispatchRecall(db, vault, grant.binding, message)
+    if ('handback' in grant.binding) return dispatchHandback(db, grants, grant, grant.binding, message)
     if ('tools' in grant.binding) return dispatchWorkbench(grant, grant.binding, message, grants.valid, permissions)
     if ('acquire' in grant.binding) return dispatchDesktop(grant, grant.binding, message, grants.valid, db, vault)
     if (method === 'tools/list') {
@@ -166,6 +171,11 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     mountRecall(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number) {
       return mountRecall(db, grants, listener.url, task, progress, signal, index)
     },
+    handbackDefinition,
+    handbackEnabled(task: TurnV2) { return handbackEnabled(db, task) },
+    mountHandback(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number, context?: Partial<HandbackContext>) {
+      return mountHandback(db, grants, listener.url, task, progress, signal, index, context)
+    },
     readRecall(boundary: RecallBoundary, input: unknown, router = false) { return readRecall(db, vault, boundary, input, router) },
     connectorBudget(tools: RegisteredTool[]) { return measureToolBudget(tools, toolBudget) },
     publishConnector(connector: ConnectorRuntime) {
@@ -214,10 +224,10 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       return pickBrokerTools(resolveAccounts(requested), extraServers, message, toolBudget, signal, selectWithModel)
     },
     mount(task: TurnV2, requested: WorkerBrokerAccess, progress: TurnProgress, parent: AbortSignal, extraServers: readonly (readonly McpToolDefinition[])[] = [],
-      onExternalCall?: () => void, message = '', preferredTools?: ReadonlySet<string>) {
+      onExternalCall?: () => void, message = '', preferredTools?: ReadonlySet<string>, reservedServers = 0) {
       const accounts = resolveAccounts(requested)
       const { selected, extraTools, budget, omittedCount, omittedToolkits } = selectBrokerTools(accounts, extraServers, message, toolBudget,
-        (id, name) => recent.get(id)?.get(name) ?? 0, preferredTools)
+        (id, name) => recent.get(id)?.get(name) ?? 0, preferredTools, reservedServers)
       const lifetime = new AbortController()
       const signal = AbortSignal.any([parent, lifetime.signal])
       const servers: McpServer[] = []

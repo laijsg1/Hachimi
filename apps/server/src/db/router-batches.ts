@@ -174,7 +174,7 @@ export function claimRouterQueue(db: DatabaseSync, queue: RouterQueue, epoch: st
 
 export function startRouterBatchPrompt(db: DatabaseSync, task: TurnV2) {
   const batch = findRouterBatch(db, task.sessionId, task.userMessageId)
-  if (!batch) return true
+  if (!batch || batch.leaderId !== task.id) return true
   return db.prepare(`
     UPDATE router_batches SET prompt_started = 1 WHERE leader_id = ? AND prompt_started = 0
       AND EXISTS (SELECT 1 FROM turns WHERE id = ? AND run_epoch = ? AND generation = ? AND execution_status = 'running')

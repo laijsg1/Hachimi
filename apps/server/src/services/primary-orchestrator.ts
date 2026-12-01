@@ -28,6 +28,7 @@ import { createPrimaryScheduler } from './primary-scheduler.ts'
 import type { RouterCoordServer } from './router-coord-server.ts'
 import type { RouterIntentVerifier } from './router-intent-guard.ts'
 import { createPrimaryWorker, friendlyFailureReason } from './primary-worker.ts'
+import { settleWorkerHandback } from './worker-handback-settlement.ts'
 import type { RouterModel } from './router-channel.ts'
 import { createSteerCoordinator } from './steer-coordinator.ts'
 import type { CancellationResult } from './steer-coordinator.ts'
@@ -203,8 +204,16 @@ export function createPrimaryOrchestrator(ctx: Context) {
       else if (!ctx.workerEnabled && !(ctx.projectExecutor && findTaskThread(db, task.sessionId)) && !(task.source === 'worker' && ctx.desktopExecutor && ctx.desktopAutomationEnabled
         && readTurnInput(db, task.id).allowDesktop)) finish(task, 'failed', true)
       else {
-        const { status, reply, failureReason } = await worker.execute(task, signal, state)
+        const { status, reply, failureReason, handback } = await worker.execute(task, signal, state)
         if (task.source === 'worker' && ctx.sessionCache) await state.quiescence?.catch(() => undefined)
+        if (handback && !shutdown.aborted) {
+          if (settleWorkerHandback(db, task, handback, epoch, {
+            permissions: ctx.permissions, publish, wakeOutbox: ctx.wakeOutbox,
+          })) return
+          const fallbackStatus = hasUnknownOperation(db, task) ? 'interrupted_unknown' : 'failed'
+          finish(task, fallbackStatus, state.drained, undefined, fallbackStatus === 'failed' ? '已产生外部交互，无法退回' : undefined)
+          return
+        }
         finish(task, status, state.drained, reply, failureReason)
       }
     } catch (error) {

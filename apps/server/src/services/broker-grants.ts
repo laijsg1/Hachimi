@@ -4,6 +4,7 @@ import type { RecallBoundary } from '../db/context-recall.ts'
 import type { DesktopToolManifest } from './broker-desktop-manifest.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { WorkbenchTools } from './workbench-tools.ts'
+import type { HandbackContext } from './broker-handback.ts'
 import type { TurnProgress } from './turn-progress.ts'
 
 type TurnBinding = Readonly<{
@@ -26,9 +27,10 @@ export type DesktopBinding = TurnBinding & Readonly<{
 }>
 
 export type WorkbenchBinding = TurnBinding & Readonly<{ tools: WorkbenchTools }>
+export type HandbackBinding = TurnBinding & Readonly<{ handback: true; context: HandbackContext }>
 
 type RecallBinding = TurnBinding & Readonly<RecallBoundary & { recall: true }>
-export type BrokerBinding = ConnectorBinding | DesktopBinding | WorkbenchBinding | RecallBinding
+export type BrokerBinding = ConnectorBinding | DesktopBinding | WorkbenchBinding | RecallBinding | HandbackBinding
 
 function digest(value: string) {
   return createHash('sha256').update(value).digest('hex')
@@ -95,6 +97,9 @@ export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) 
     },
     revokeAll(accountId?: string) {
       for (const grant of grants.values()) if (!accountId || ('connectedAccountId' in grant.binding && grant.binding.connectedAccountId === accountId)) grant.revoke()
+    },
+    revokeTurnGrants(turnId: string, exceptGrantId?: string) {
+      for (const grant of grants.values()) if (grant.binding.turnId === turnId && grant.id !== exceptGrantId) grant.revoke()
     },
   }
 }

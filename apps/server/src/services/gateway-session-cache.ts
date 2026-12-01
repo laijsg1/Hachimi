@@ -12,6 +12,7 @@ import { workerGatePath, workerProfilePath } from '../acp/worker-home-profile.ts
 import { readWorkbenchPromptBody } from '../acp/local-profile.ts'
 import type { openDatabase } from '../db/database.ts'
 import { invalidateSessionBindings, retireWorkerBindings, retireWorkerPrivacyBindings } from '../db/session-bindings.ts'
+import { invalidateRouterCacheState } from '../db/session-recovery.ts'
 import type { GatewayOptions } from './gateway-options.ts'
 
 export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, directory: string, options: GatewayOptions) {
@@ -66,6 +67,12 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
   function reset(reason: string, retirement?: Promise<unknown>) {
     resetting ??= clear(reason, retirement).finally(() => { resetting = undefined })
     return resetting
+  }
+  async function resetRouter(reason: string) {
+    if (resetting) await resetting
+    invalidateRouterCacheState(db, reason)
+    remoteRouterDirty = Boolean(remoteRouterPurge)
+    await Promise.all([router.purge(), resetRemoteRouter()])
   }
 
   async function scopedLaunch(port: number, deniedPorts: readonly number[]) {
@@ -167,7 +174,7 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
         options.launch.args, readFileSync(workerGatePath, 'utf8'), readFileSync(workerProfilePath, 'utf8')]
     },
     supportsRemote(path?: string) { return Boolean(path && remote.has(path)) },
-    local, root: local.root, limits, scopedLaunch, reset,
+    local, root: local.root, limits, scopedLaunch, reset, resetRouter,
     async begin() {
       if (resetting) await resetting
       const user = Promise.withResolvers<void>()

@@ -25,6 +25,7 @@ import { BrokerError } from './broker-http.ts'
 import { resolveModelRoutingContext } from './model-routing-context.ts'
 import { createWorkerModelRouting } from './worker-model-routing.ts'
 import type { AttachmentStore } from './attachments.ts'
+import type { HandbackPayload } from './broker-handback.ts'
 import { mountWorkerTools } from './worker-tools.ts'
 import type { DesktopLease } from './desktop-lease.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
@@ -103,9 +104,13 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const workbench = ctx.broker?.workbenchDefinitions(task) ?? []
     const isolatedTools = project || ctx.scopedReports || browser || workbench.length || requestedAccess.length
     const recallEnabled = Boolean(isolatedTools && ctx.broker?.recallEnabled(task))
-    const { chunks, opening, progress, handlers, stop } = workerAttemptEvents(ctx, task, signal, stream, environment)
+    const handbackEnabled = Boolean(ctx.broker?.handbackEnabled(task))
+    const { chunks, opening, progress, handlers, suppressPreview, stop } = workerAttemptEvents(ctx, task, signal, stream, environment)
     let externalCall = false
     let retrySetup: BindingFence | undefined
+    let pendingHandback: HandbackPayload | undefined
+    let handbackTimer: ReturnType<typeof setTimeout> | undefined
+    const handbackAbort = new AbortController()
 
     async function work() {
       let tools: ReturnType<typeof mountWorkerTools> | undefined
@@ -122,10 +127,19 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         tools = ctx.broker && mountWorkerTools(ctx.broker, task, progress, signal, {
           connectors: requestedAccess, desktop: browser, workbench, recall: recallEnabled, message: selectionMessage,
           preferredTools, onExternalCall() { externalCall = true },
+          handback: handbackEnabled ? {
+            hasExternalCall: () => externalCall,
+            hasAccepted: () => Boolean(pendingHandback),
+            onAccepted(value) {
+              pendingHandback = value
+              suppressPreview()
+              handbackTimer = setTimeout(() => handbackAbort.abort(), 2000).unref()
+            },
+          } : undefined,
         })
         const seed = (capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>, visibleMemory?: ReturnType<typeof readTaskContext>['memory']) => workerPrompt(db, workspace, attachments, task, input, chainId || project || nativeScoped || cwd === directory ? reportScope : undefined,
           tools?.workbench ?? false, tools?.browser ?? false, tools?.recall ?? false,
-          project && projectExecution ? { ...projectExecution, cwd } : undefined, context, tools?.omittedTools, ctx.ambient, capsule, trusted, visibleMemory)
+          project && projectExecution ? { ...projectExecution, cwd } : undefined, context, tools?.omittedTools, ctx.ambient, capsule, trusted, visibleMemory, tools?.handback ?? false)
         const blocks = chainId ? undefined : await seed()
         signal.throwIfAborted()
         const parentStatus = task.parentTurnId ? findTask(db, task.parentTurnId)?.executionStatus : undefined
@@ -149,7 +163,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           continuation: resume ? resume.continuation : undefined,
           scopedReport: nativeScoped ? { cwd, reportScope } : undefined,
           freshProcess: Boolean(browser || requestedAccess.length),
-          sessionId: task.sessionId, text: input.instruction, blocks, signal: resume ? resume.signal : signal, isolated: true, cwd, project: project || undefined,
+          sessionId: task.sessionId, text: input.instruction, blocks, signal: AbortSignal.any([resume ? resume.signal : signal, handbackAbort.signal]), isolated: true, cwd, project: project || undefined,
           async routeModel(session) {
             ctx.seedMenus?.(session.providerVersion, session.initial)
             return routing.routeModel(session)
@@ -168,10 +182,11 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         if (resume) {
           const result = resume.outcome()
           state.drained &&= result.drained
-          if (!externalCall && status === 'failed') retrySetup = result.retrySetup
+          if (!externalCall && !pendingHandback && status === 'failed') retrySetup = result.retrySetup
         }
         return { status, routing }
       } finally {
+        clearTimeout(handbackTimer)
         unwatch?.()
         await tools?.revoke()
       }
@@ -179,9 +194,10 @@ export function createPrimaryWorker(ctx: WorkerContext) {
 
     try {
       const { status, routing } = await work()
+      const handback = !signal.aborted ? pendingHandback : undefined
       const lastDirectory = project && findTaskThread(db, task.sessionId)?.cwd
       if (lastDirectory) syncDirectory(lastDirectory)
-      const reply = status === 'completed' && !signal.aborted
+      const reply = status === 'completed' && !signal.aborted && !handback
         ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), opening), reportScope, Boolean(project || chainId || nativeScoped)) : undefined
       if (chainId && status === 'cancelled') {
         const remaining = await readdir(directory).catch((error: unknown) => {
@@ -192,7 +208,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       }
       const { limited, failureReason, execution } = routing.result()
       const retryArm = limited && status === 'failed' && input.routing.routingMode === 'auto'
-        && !externalCall && state.drained ? execution : undefined
+        && !externalCall && !handback && state.drained ? execution : undefined
       const friendlyReason = failureReason ? friendlyFailureReason(failureReason) : undefined
       if (thread && !retryArm && !retrySetup) {
         const now = Date.now()
@@ -202,7 +218,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         const updatedOutput = finalSummary ? recordTaskThreadOutput(db, task.sessionId, now, finalSummary) : false
         if (cleared || updatedOutput) ctx.threadHooks?.publish(task.sessionId)
       }
-      return { status, reply, failureReason: friendlyReason, retryArm, retrySetup }
+      return { status, reply, failureReason: friendlyReason, retryArm, retrySetup, handback }
     } catch (error) {
       if (error instanceof BrokerError && !signal.aborted) {
         const friendlyReason = friendlyFailureReason(error.code)

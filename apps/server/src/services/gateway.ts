@@ -23,8 +23,8 @@ import { claimGateway, getWorkerPaths, unregisterWorker } from '../db/runtime-st
 import { createSession, getSession, getSnapshot, listMessages, listSessions } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
 import { sweepStaleEpoch } from '../db/turns.ts'
-import { recoverPrimaryTasks } from '../db/steering.ts'
 import { initializePrimary } from '../db/workbench-state.ts'
+import { preserveWorkerCacheOnShutdown, reconcileWorkerSessionsOnStartup } from './worker-restart-recovery.ts'
 import { createOutboxWorker } from '../push/outbox-worker.ts'
 import { readReport } from '../workspace/reports.ts'
 import { createDesktopLease } from './desktop-lease.ts'
@@ -111,9 +111,10 @@ export async function createGateway(options: GatewayOptions) {
     primarySessionId = initializePrimary(db, Date.now())
     await migrateWorkspaceMemory(db, workspace)
     sweepStaleEpoch(db, runEpoch, Date.now())
-    recoverPrimaryTasks(db, Date.now(), runEpoch)
     sessionCache = await gatewaySessionCache(db, directory, options)
-    await sessionCache.reset('gateway_start')
+    await reconcileWorkerSessionsOnStartup({
+      db, sessionCache, workspace, runEpoch, fake: Boolean(options.launch.fakeAgy), restoredBackup,
+    })
     interruptPendingModelUsage(db)
     sweepSendingDeliveries(db)
   } catch (error) {
@@ -287,7 +288,15 @@ export async function createGateway(options: GatewayOptions) {
     await agyAuth.revoked(id)
   })
   return {
-    auth, agyAuth, pairing, desktop, workbench, taskThreads, broker, apps, ambient, vault: vaultOps,
+    auth, agyAuth, pairing, desktop, workbench, taskThreads, broker, apps, ambient,
+    vault: {
+      ...vaultOps,
+      resetLockedStore() {
+        const result = vaultOps.resetLockedStore()
+        void sessionCache.reset('key_loss').catch(() => undefined)
+        return result
+      },
+    },
     getModelUsageSummary(query: ModelUsageQuery) { return getModelUsageSummary(db, query) },
     async workbenchCapabilities(waitForModels = true) {
       const probe = ensureConfig()
@@ -350,7 +359,7 @@ export async function createGateway(options: GatewayOptions) {
         if (failure) throw failure.reason
       } finally {
         await Promise.all([turns.idle(), projectExecution?.close()])
-        try { await sessionCache.reset('gateway_close') }
+        try { await preserveWorkerCacheOnShutdown(sessionCache, 'gateway_close') }
         finally {
           releaseGateway()
           db.close()

@@ -66,7 +66,7 @@ export function prepareRouterDelivery(db: DatabaseSync, task: TurnV2, env: Envir
     if (!liveRouter(db, task) || readState(db, 'primary_session_id') !== task.sessionId) return
     const batch = findRouterBatch(db, task.sessionId, task.userMessageId)
     const membersJson = JSON.stringify(membersSchema.parse(members))
-    const actual = batch ? db.prepare('SELECT message_id AS messageId, seq FROM router_batch_members WHERE leader_id=? ORDER BY seq').all(task.id)
+    const actual = batch ? db.prepare('SELECT message_id AS messageId, seq FROM router_batch_members WHERE leader_id=? ORDER BY seq').all(batch.leaderId)
       : db.prepare("SELECT id AS messageId, seq FROM messages WHERE id=? AND session_id=? AND role='user'").all(task.userMessageId, task.sessionId)
     if (membersJson !== JSON.stringify(actual) || members.at(-1)?.seq !== target.seq || target.seq > task.inputWatermarkSeq
       || target.memory !== task.memoryRevision || target.settled !== (batch?.maxSettledOrder ?? readFrozenContext(db, task.id).maxSettledOrder)) {

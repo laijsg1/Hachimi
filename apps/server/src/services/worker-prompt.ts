@@ -11,13 +11,17 @@ import { contextEnvelope } from './context-envelope.ts'
 import type { PrimaryAmbient } from './primary-context.ts'
 import { attachmentBlocks, batchOriginBlocks, checked, contextInstructions, emptyWithAttachments, historyBlocks, memoryBlocks, recallInstructions, referenceBlock, section, textWireBytes } from './prompt-blocks.ts'
 
-function workerInstructions(scopedReport: boolean, managementAllowed: boolean, browserEnabled: boolean, recallEnabled: boolean) {
+function workerInstructions(scopedReport: boolean, managementAllowed: boolean, browserEnabled: boolean, recallEnabled: boolean, handbackEnabled = false) {
   const blocks = [section(contextInstructions
     + '执行深度规范：遇到找源头、调研、访谈/视频/文章/播客总结、核查或复杂分析类请求时，绝不停留在单次搜索片段或二手转述。'
     + '必须定位并打开/读取原始页面、完整文字稿、官方页面或权威一手来源（必要时调用网页抓取或云电脑浏览器打开验证），交叉核对关键事实与细节后再综合输出，并附上主要来源链接。'
     + '连接器写入和保险库凭据调用须遵守网关确认流程。' + (scopedReport
     ? '报告保存到本轮独立报告目录，并按给出的路径引用。'
     : '报告保存到工作区 reports/ 下，使用 [报告](reports/文件名.md) 引用。') + (recallEnabled ? recallInstructions : ''), 'reports')]
+  if (handbackEnabled) blocks.push(section(
+    '如发现当前请求明显属于其他任务链、上下文不匹配、超出当前工作范围或属于误派的控制指令，且尚未执行任何外部写入操作，可调用 handback_to_router 将请求退回给 Router 重新决策；调用成功后请立即结束本轮，不要向用户输出回复。',
+    'handback',
+  ))
   if (managementAllowed) blocks.push(section(
     '用户要求管理提醒、例程、Heartbeat 或自定义 HTTPS MCP 时，使用工作台对应工具。'
     + '安装自定义 HTTPS MCP（含 xpoz 等服务）必须使用 add_mcp_server（支持 HTTPS URL、单服务器 JSON 或 gemini/agy/claude mcp add HTTP 命令），严禁在终端执行 gemini mcp add、agy mcp add 或 claude mcp add。'
@@ -42,14 +46,14 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
   input: ReturnType<typeof readTurnInput>, reportScope: string | undefined, managementAllowed = false, browserEnabled = false, recallEnabled = false,
   project?: { workspace: string; roots: readonly string[]; cwd: string }, context = readTaskContext(db, task),
   omittedTools?: { count: number; toolkits: readonly string[] }, ambient?: PrimaryAmbient, capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>,
-  visibleMemory?: ReturnType<typeof readTaskContext>['memory']) {
+  visibleMemory?: ReturnType<typeof readTaskContext>['memory'], handbackEnabled = false) {
   const envelope = contextEnvelope()
   const replyUploads = context.replyTo ? attachmentIdsForMessage(db, context.replyTo.id) : []
   const replyImages = context.replyTo?.imageIds.filter((id) => replyUploads.includes(id)) ?? []
   const agents = trusted ?? await readCustomContext(workspace, 'agents')
   const blocks = [
     ...agents.map(({ name, content }) => section(content, name)),
-    ...workerInstructions(Boolean(reportScope), managementAllowed, browserEnabled, recallEnabled),
+    ...workerInstructions(Boolean(reportScope), managementAllowed, browserEnabled, recallEnabled, handbackEnabled),
     ...(omittedTools && omittedTools.count > 0 ? [section(
       `因工具上下文预算限制，已省略 ${omittedTools.count} 个未挂载连接器工具（涉及：${omittedTools.toolkits.join('、') || '已连接应用'}）；若任务确需使用被省略的工具，请告知用户。`,
       'tool-budget',

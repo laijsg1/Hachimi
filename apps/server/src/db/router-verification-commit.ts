@@ -91,14 +91,21 @@ export function recoverRouterDecision(db: DatabaseSync, task: TurnV2, now: numbe
   if (finishInterruptedRouterCheckInTransaction(db, task, now)) return true
   const decision = readRouterDecision(db, task.id)
   const batch = findRouterBatch(db, task.sessionId, task.userMessageId)
-  if (possiblySent || batch?.started) {
+  const ownBatch = batch?.leaderId === task.id ? batch : undefined
+  if (possiblySent || ownBatch?.started) {
     failDecision(db, task, now)
     terminalTask(db, task, 'failed', now, '协调中断，请重试。')
     return true
   }
-  if (batch || (task.executionStatus === 'queued' && readFrozenContext(db, task.id).routerBatch && !db.prepare(
+  if (ownBatch || (task.executionStatus === 'queued' && readFrozenContext(db, task.id).routerBatch && !db.prepare(
     'SELECT 1 FROM turns WHERE id = ? AND heartbeat_at_ms IS NOT NULL',
   ).get(task.id))) {
+    if (task.executionStatus === 'running') db.prepare("UPDATE turns SET execution_status = 'queued' WHERE id = ?").run(task.id)
+    return true
+  }
+  const isHandback = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= 21
+    && Boolean(db.prepare('SELECT 1 FROM worker_handbacks WHERE router_turn_id = ?').get(task.id))
+  if (isHandback) {
     if (task.executionStatus === 'running') db.prepare("UPDATE turns SET execution_status = 'queued' WHERE id = ?").run(task.id)
     return true
   }

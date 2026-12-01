@@ -182,7 +182,7 @@ test('生产 Web 经同源反代连接、收发消息、传输附件并渲染云
     await page.getByRole('button', { name: '发送', exact: true }).click()
     expect((await admission).status()).toBe(200)
     await expect(page.getByText('最新回合已完成', { exact: true })).toBeVisible()
-    expect(replies).toContain('最新回合已完成')
+    await expect.poll(() => replies).toContain('最新回合已完成')
 
     const fileRequest = page.waitForResponse((response) => response.url().startsWith(proxy.url + '/api/attachments/')
       && response.request().method() === 'GET')

@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
 import { transaction } from './database.ts'
+import { sessionCacheV3Version } from './migration-session-cache-v3.ts'
 import { taskChainId, taskChainSchemaAvailable } from './task-chains.ts'
 
 const storedBinding = z.object({
@@ -11,6 +12,7 @@ const storedBinding = z.object({
   project_identity: z.string().nullable(), agy_session_id: z.string().nullable(), provider_version: z.string().nullable(),
   negotiated_model: z.string().nullable(), thought_level: z.string().nullable(), report_scope: z.string().nullable(),
   tool_profile: z.string(), mcp_signature: z.string(), environment_digest: z.string(),
+  last_run_epoch: z.string().nullable().optional(),
   last_model_call_ms: z.int().nullable(), estimated_context_tokens: z.int().nullable(), version: z.int(),
 })
 export type StoredBinding = z.infer<typeof storedBinding>
@@ -125,8 +127,18 @@ export function recordWorkerQuiescence(db: DatabaseSync, lease: BindingFence, pr
 }
 
 function releaseBinding(db: DatabaseSync, lease: BindingFence, ready: boolean, reason: string) {
+  const hasLastRunEpoch = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= sessionCacheV3Version
+  if (hasLastRunEpoch) {
+    return db.prepare(`
+      UPDATE session_bindings SET status=?, invalidation_reason=?,
+        last_run_epoch=CASE WHEN ? THEN ? ELSE last_run_epoch END,
+        owner_turn_id=NULL,owner_generation=NULL,owner_epoch=NULL,version=version+1
+      WHERE ${matches} RETURNING home_scope
+    `).get(ready ? 'ready' : 'invalid', ready ? null : reason, Number(ready), lease.turn.runEpoch, ...owner(lease))
+  }
   return db.prepare(`
-    UPDATE session_bindings SET status=?, invalidation_reason=?, owner_turn_id=NULL,owner_generation=NULL,owner_epoch=NULL,version=version+1
+    UPDATE session_bindings SET status=?, invalidation_reason=?,
+      owner_turn_id=NULL,owner_generation=NULL,owner_epoch=NULL,version=version+1
     WHERE ${matches} RETURNING home_scope
   `).get(ready ? 'ready' : 'invalid', ready ? null : reason, ...owner(lease))
 }
@@ -196,6 +208,7 @@ export function workerCapsule(db: DatabaseSync, chain: string, task: TurnV2, inc
     LEFT JOIN worker_handoffs h ON h.worker_turn_id=t.id
     WHERE c.chain_id=? AND t.id<>? AND t.session_id=? AND m.seq<=?
       AND t.execution_status IN ('completed','cancelled','failed','interrupted_unknown')
+      AND coalesce(t.reason, '') <> 'handed_back_to_router'
     ORDER BY t.rowid DESC LIMIT 1
   `).get(chain, task.id, task.sessionId, task.inputWatermarkSeq)
   if (!row) return

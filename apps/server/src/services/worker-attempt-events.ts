@@ -27,6 +27,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   let preview = ''
   const opening = readRootOpening(db, task)
   let previewTimer: ReturnType<typeof setTimeout> | undefined
+  let previewSuppressed = false
   let resultBytes = 0
   let lastActivity = 0
   const reportedOperations = new Set<string>()
@@ -34,7 +35,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     ? routinePermissionLifetime(ctx.routinePermissionLifetimeMs) : ctx.permissionLifetimeMs ?? 15 * 60_000
   function publishPreview() {
     previewTimer = undefined
-    if (signal.aborted) return
+    if (signal.aborted || previewSuppressed) return
     if (opening?.startsWith(preview.trimStart())) return
     const text = stripOpening(preview, opening)
     // A fresh attempt can continue an existing prefix. Otherwise keep it visible until the final reply arrives.
@@ -44,7 +45,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     if (thread && recordTaskThreadOutput(db, task.sessionId, Date.now(), text)) ctx.threadHooks?.publish(task.sessionId)
   }
   function previewChunk(chunk: string) {
-    if (!chunk || preview.length >= replyPreviewLimit || signal.aborted) return
+    if (!chunk || preview.length >= replyPreviewLimit || signal.aborted || previewSuppressed) return
     preview = (preview + chunk).slice(0, replyPreviewLimit)
     if (stream.published === undefined) publishPreview()
     else previewTimer ??= setTimeout(publishPreview, 80).unref()
@@ -106,7 +107,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
       },
       onPermission(request, requestSignal) {
         const permissionSignal = AbortSignal.any([signal, requestSignal])
-        if (permissionSignal.aborted) return Promise.resolve({ outcome: 'cancelled' })
+        if (permissionSignal.aborted || previewSuppressed) return Promise.resolve({ outcome: 'cancelled' })
         const { toolCallId, name, title } = request.toolCall
         const identity = collapser.toolIdentity(request.sessionId, toolCallId)
         const tool = name ?? identity?.name ?? title ?? identity?.title
@@ -139,6 +140,11 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   }
   return {
     chunks, opening, progress, handlers,
+    suppressPreview() {
+      previewSuppressed = true
+      clearTimeout(previewTimer)
+      previewTimer = undefined
+    },
     stop() {
       clearTimeout(previewTimer)
       progress.stop()

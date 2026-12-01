@@ -90,7 +90,9 @@ export async function prepareWorkerContinuation(options: {
   const thought = previous?.thought_level ?? ''
   const activation = workerActivationSchema.parse({
     format: 1, role: 'worker', mode: env.profile, homeScope: lease.homeScope, chainId: lease.chainId,
-    fence: lease.fence, epoch: task.runEpoch, account: env.account, credential: env.credential,
+    fence: lease.fence, epoch: task.runEpoch,
+    ...(previous?.last_run_epoch && { expectedEpoch: previous.last_run_epoch }),
+    account: env.account, credential: env.credential,
     sessionId: candidate, cwd, reportScope, mcpServers: options.mcpServers, systemPromptAppend: cache.systemPromptAppend,
   })
   const privacySignal = new AbortController()

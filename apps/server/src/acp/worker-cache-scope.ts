@@ -9,6 +9,7 @@ const server = z.strictObject({
 export const workerActivationSchema = z.strictObject({
   format: z.literal(1), role: z.literal('worker'), mode: z.enum(['scoped', 'project']),
   homeScope: z.uuid(), chainId: z.uuid(), fence: z.int().positive(), epoch: z.uuid(),
+  expectedEpoch: z.uuid().optional(),
   account: z.uuid(), credential: z.string().regex(/^(?:remote-managed|anonymous|[a-f0-9]{64})$/u),
   sessionId: sessionId.optional(), cwd: projectDirectorySchema, reportScope: z.uuid(),
   mcpServers: z.array(server).max(32), systemPromptAppend: z.string().max(128 * 1024).optional(),

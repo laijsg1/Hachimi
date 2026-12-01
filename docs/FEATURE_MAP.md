@@ -201,6 +201,13 @@ Router 会话默认在最近可确认模型调用后的 60 分钟内续接，并
 | 主线追问续接原任务链（A4c） | 主线 Worker 结案后在主对话发送追问，或引用其回复追问 | 经 Router 统一决策（不跳过 Router）；`routerHandoffs` 与引用上下文附带 `chainId` 与 `settledWorker`。`dispatch_worker` 校验归属、非子线程、无在途回合/锁态/steer 且未被当前请求以 `wrong_chain` 退回后入同一 `task_chains`。60 分钟/200K 内走 `session/resume` + 新 `reportScope` 且零新增 `session/new`；超时退回冷启动与交接胶囊 | [A4c 与 E 单测](../apps/server/tests/a4c-append.test.ts)、[v21 迁移与链校验](../apps/server/tests/session-cache-db.test.ts)、[隔离场景](../tools/hachimi-ctl/tests/a4c-append-worker.test.ts) |
 | 运行中 Worker 追加信息（E） | Worker 运行中通过自然语言追加补充条件或新要求 | Router 提议 `append_worker` 后经独立 Hydrogen 核验原文摘录（`/stop`、`/steer` 精确命令入口不变）。提交固定回执「已提交追加信息请求。」，排空后同链 `generation + 1` 续接并保留原目标（`workerDelta` 仅注追加段，冷退路保留原目标+胶囊+追加段，不计 `corrected` 纠错惩罚），旧代 Bearer 立即 401；未知外写转 `needs_review` 并提示暂缓 | [A4c 与 E 单测](../apps/server/tests/a4c-append.test.ts)、[Router 策略与门禁](../apps/server/tests/native-tool-gates.test.ts)、[隔离场景](../tools/hachimi-ctl/tests/a4c-append-worker.test.ts) |
 
+## Session-cache Slice 7B · Worker 退回与网关重启恢复（数据库 v21）
+
+| 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
+| --- | --- | --- | --- |
+| 主线 Worker 退回 Router（N） | 主线 Worker 在未发生外部写入、无操作回执与审批记录前调用 `handback_to_router`（子会话、例程、巡检与 Router 均不挂载） | 工具免 48 KB 预算裁剪、自动放行且不记外部调用；接受后 2 秒内抑制预览/报告与用户回复，撤销其余外部授权。单事务将 `W1` 标为 `cancelled`（`handed_back_to_router`）、作废其已投递物理绑定，同 `origin_user_message_id` 至多退回一次并入队 `R_handback`（带 `<worker_handback>`、禁用兜底派发、`wrong_chain` 禁止回派原链）。已发生外写或存在未知回执时明确拒绝 | [单测与边界守卫](../apps/server/tests/handback-recovery.test.ts)、[真实网关 E2E](../tools/hachimi-ctl/tests/handback-and-restart.test.ts) |
+| 网关重启保留并恢复 Worker 缓存（O） | 网关平滑关闭后重启（新 `runEpoch`），继续向已结案任务链、子会话、未发首条 prompt 排队任务或已外写中断任务续接 | 持久化 `.cache-anchor.json`（`0600` + `O_NOFOLLOW`）并按 `last_run_epoch` / `expectedEpoch` 校验复用 `ready` Worker 缓存（仅 Router 缓存在关闭时清空，真实登录变更/锁库重置/锚点篡改时轮换并降级冷启动交接胶囊）。启动双向对账物理目录与绑定；未触达 ACP 的 `prepared` 任务自动重新入队，已触达或含未知外写的运行中任务标为 `interrupted_unknown` 且不重放 | [锚点、凭证与对账单测](../apps/server/tests/handback-recovery.test.ts)、[重启续接与篡改 E2E](../tools/hachimi-ctl/tests/handback-and-restart.test.ts) |
+
 ## Slice 6 数据源感知与关注雷达（数据库 v15）
 
 | 用户入口 | 驱动步骤 | 验收结果 |

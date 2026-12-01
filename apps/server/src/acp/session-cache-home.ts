@@ -1,77 +1,78 @@
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { createHmac } from 'node:crypto'
 import { constants } from 'node:fs'
-import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { agyCliDir, privateToken, routerTokenName } from './router-credentials.ts'
-import { workerSessionId } from './worker-cache-scope.ts'
 import type { RouterCacheScope } from './router-cache-scope.ts'
 import type { WorkerActivation } from './worker-cache-scope.ts'
-
-const storedFile = z.strictObject({ name: z.string(), dev: z.string(), ino: z.string(), digest: z.string() })
-const manifest = z.strictObject({
-  format: z.literal(1), homeScope: z.uuid(), chainId: z.uuid(), sessionId: z.string(),
-  epoch: z.uuid(), account: z.uuid(), credential: z.string(), fence: z.int(), files: z.array(storedFile),
-})
-type FileIdentity = z.infer<typeof storedFile>
-const absent = (error: unknown) => error instanceof Error && 'code' in error && error.code === 'ENOENT'
-
-async function directory(path: string, create = false) {
-  if (create) await mkdir(path, { mode: 0o700 }).catch((error: unknown) => {
-    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
-  })
-  const info = await lstat(path)
-  if (!info.isDirectory() || await realpath(path) !== path || info.uid !== process.getuid?.() || (info.mode & 0o077)) {
-    throw new Error('session_cache_directory_invalid')
-  }
-}
-
-async function fileIdentity(path: string, name: string, seal = false): Promise<FileIdentity> {
-  const expected = await lstat(path, { bigint: true })
-  if (!expected.isFile() || expected.nlink !== 1n || expected.uid !== BigInt(process.getuid?.() ?? -1)
-    || (!seal && (expected.mode & 0o077n)) || await realpath(path) !== path) throw new Error('session_cache_file_invalid')
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  try {
-    const current = await handle.stat({ bigint: true })
-    if (current.dev !== expected.dev || current.ino !== expected.ino || current.nlink !== 1n) {
-      throw new Error('session_cache_file_changed')
-    }
-    if (seal) await handle.chmod(0o600)
-    const digest = createHash('sha256')
-    for await (const bytes of handle.createReadStream({ autoClose: false })) digest.update(bytes)
-    return { name, dev: current.dev.toString(), ino: current.ino.toString(), digest: digest.digest('hex') }
-  } finally {
-    await handle.close()
-  }
-}
-
-function storagePaths(home: string, id: string, fake: boolean) {
-  const session = workerSessionId(id)
-  return [
-    { dir: join(agyCliDir(home), 'conversations'), files: [session + '.db', session + '.db-wal', session + '.db-shm', session + '.db-journal'] },
-    ...(fake ? [{ dir: join(home, '.fake-agy', 'sessions'), files: [session + '.json'] }] : []),
-  ]
-}
+import {
+  anchorFileName, directory, fileIdentity, isAbsent, loadCacheAnchor, rotateCacheAnchor,
+  storagePaths, verifyStoredManifest,
+} from './session-cache-anchor.ts'
+import type { FileIdentity } from './session-cache-anchor.ts'
 
 export function createSessionCache(root: string, flatRuntime?: string) {
-  const key = randomBytes(32)
-  let account = randomUUID()
+  let anchor: Promise<{ account: string; key: Buffer; rotated: boolean }> | undefined
   const active = new Set<string>()
   const store = flatRuntime ? root : join(root, 'store')
   const run = join(root, 'run')
 
+  async function ensureAnchor() {
+    anchor ??= loadCacheAnchor(root)
+    return anchor
+  }
+
   async function init() {
-    await directory(root, true)
+    const loaded = await ensureAnchor()
     if (!flatRuntime) await Promise.all([directory(store, true), directory(run, true)])
+    return loaded
   }
 
   return {
     root,
+    ensureAnchor: init,
     async temporary() {
       await init()
       return mkdtemp(join(run, 'router-ephemeral-'))
     },
+    async listStoreScopes() {
+      await init()
+      return (await readdir(store)).filter((entry) => entry !== anchorFileName)
+    },
+    async listRunScopes() {
+      await init()
+      return flatRuntime
+        ? (await readdir(flatRuntime)).filter((entry) => entry.startsWith('router-home-'))
+        : await readdir(run)
+    },
+    async hasRunScope(homeScope: string) {
+      const id = z.uuid().parse(homeScope)
+      return lstat(join(run, id)).then(() => true, (error: unknown) => {
+        if (isAbsent(error)) return false
+        throw error
+      })
+    },
+    async purgeRunScope(homeScope: string) {
+      await init()
+      const id = z.uuid().parse(homeScope)
+      if (active.has(id)) throw new Error('session_cache_active')
+      await rm(join(run, id), { recursive: true, force: true })
+    },
+    async verifyStoredScope(homeScope: string, expected: {
+      chainId: string; sessionId: string; epoch: string; account: string; credential: string
+    }, fake: boolean) {
+      try {
+        await init()
+        const id = z.uuid().parse(homeScope)
+        await verifyStoredManifest(join(store, id), { ...expected, homeScope: id }, fake)
+        return true
+      } catch {
+        return false
+      }
+    },
     async credential(sourceHome: string | undefined, fake: boolean, authGeneration?: string) {
+      const { account, key } = await ensureAnchor()
       if (fake) return { account, credential: createHmac('sha256', key).update(account).digest('hex'), reusable: true }
       if (sourceHome) {
         try {
@@ -89,7 +90,7 @@ export function createSessionCache(root: string, flatRuntime?: string) {
             } finally { bytes.fill(0) }
           } finally { await file.close() }
         } catch (error) {
-          if (!absent(error)) throw error
+          if (!isAbsent(error)) throw error
         }
         if (process.platform === 'darwin' && authGeneration) {
           const keychains = await lstat(join(await realpath(sourceHome), 'Library', 'Keychains')).catch(() => undefined)
@@ -109,12 +110,14 @@ export function createSessionCache(root: string, flatRuntime?: string) {
         return
       }
       if (active.size) throw new Error('session_cache_active')
-      account = randomUUID()
       if (flatRuntime) await Promise.all((await readdir(flatRuntime)).filter((entry) => entry.startsWith('router-home-'))
         .map((entry) => rm(join(flatRuntime, entry), { recursive: true, force: true })))
       await Promise.all((flatRuntime ? [store] : [store, run]).map(async (parent) => {
-        await Promise.all((await readdir(parent)).map((entry) => rm(join(parent, entry), { recursive: true, force: true })))
+        await Promise.all((await readdir(parent)).filter((entry) => entry !== anchorFileName)
+          .map((entry) => rm(join(parent, entry), { recursive: true, force: true })))
       }))
+      const fresh = await rotateCacheAnchor(root)
+      anchor = Promise.resolve({ ...fresh, rotated: false })
     },
     async activate(scope: WorkerActivation | RouterCacheScope, fake: boolean) {
       const id = z.uuid().parse(scope.homeScope)
@@ -131,28 +134,21 @@ export function createSessionCache(root: string, flatRuntime?: string) {
         activated = true
         if (!flatRuntime) await mkdir(home, { mode: 0o700 })
         if (scope.sessionId) {
-          await directory(saved)
-          const receiptPath = join(saved, 'manifest.json')
-          await fileIdentity(receiptPath, 'manifest.json')
-          const receipt = manifest.parse(JSON.parse(await readFile(receiptPath, 'utf8')))
-          if (receipt.homeScope !== id || receipt.chainId !== ownerId || receipt.sessionId !== scope.sessionId
-            || receipt.epoch !== scope.epoch || receipt.account !== scope.account || receipt.credential !== scope.credential
-            || receipt.fence >= scope.fence) throw new Error('session_cache_owner_mismatch')
+          const expectedEpoch = scope.role === 'worker' ? (scope.expectedEpoch ?? scope.epoch) : scope.epoch
+          const receipt = await verifyStoredManifest(saved, {
+            homeScope: id, chainId: ownerId, sessionId: scope.sessionId, epoch: expectedEpoch,
+            account: scope.account, credential: scope.credential, fence: scope.fence,
+          }, fake)
           const expected = storagePaths(home, scope.sessionId, fake)
-          const files = expected.flatMap(({ files }) => files)
-          if (receipt.files.some(({ name }) => !files.includes(name)) || new Set(receipt.files.map(({ name }) => name)).size !== receipt.files.length
-            || (await readdir(saved)).length !== receipt.files.length + 1) throw new Error('session_cache_manifest_invalid')
           for (const entry of receipt.files) {
             const source = join(saved, entry.name)
-            const actual = await fileIdentity(source, entry.name)
-            if (JSON.stringify(entry) !== JSON.stringify(actual)) throw new Error('session_cache_anchor_changed')
             const target = expected.find(({ files }) => files.includes(entry.name))!.dir
             await mkdir(target, { recursive: true, mode: 0o700 })
             await rename(source, join(target, entry.name))
           }
           await rm(saved, { recursive: true })
         } else if (await lstat(saved).then(() => true, (error: unknown) => {
-          if (absent(error)) return false
+          if (isAbsent(error)) return false
           throw error
         })) throw new Error('session_cache_scope_already_used')
       } catch (error) {
@@ -174,13 +170,13 @@ export function createSessionCache(root: string, flatRuntime?: string) {
               try {
                 await directory(dir)
               } catch (error) {
-                if (absent(error)) continue
+                if (isAbsent(error)) continue
                 throw error
               }
               for (const name of names) {
                 const path = join(dir, name)
                 const entry = await fileIdentity(path, name, true).catch((error: unknown) => {
-                  if (!absent(error)) throw error
+                  if (!isAbsent(error)) throw error
                 })
                 if (!entry) continue
                 await rename(path, join(saved, name))

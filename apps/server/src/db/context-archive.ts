@@ -91,6 +91,7 @@ export function manifest(json: string) {
 export function recordWorkerHandoff(db: DatabaseSync, turnId: string, now: number, reportExtract = '') {
   const task = db.prepare(`
     SELECT * FROM turns t WHERE id = ? AND source = 'worker' AND ended_at_ms IS NOT NULL
+      AND coalesce(t.reason, '') <> 'handed_back_to_router'
       AND NOT EXISTS (SELECT 1 FROM worker_handoffs h WHERE h.worker_turn_id = t.id)
   `).get(turnId)
   if (!task) return

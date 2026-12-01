@@ -9,6 +9,7 @@ import { liveRouter } from '../db/router-owner.ts'
 import { startRouterBatchPrompt } from '../db/router-batches.ts'
 import { readTaskContext } from '../db/primary-read.ts'
 import type { readTurnInput } from '../db/primary-tasks.ts'
+import { readRouterHandback } from '../db/worker-handbacks.ts'
 import type { openDatabase } from '../db/database.ts'
 import type { AttachmentStore } from './attachments.ts'
 import type { McpBroker } from './mcp-broker.ts'
@@ -91,11 +92,15 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         }
       }
 
-      if (hooks.continueSession) return hooks.continueSession(task, snapshot, outer, source?.activeWorkers ?? [], Boolean(hooks.recall),
-        ({ blocks, signal, valid, continuation, disconnect, prompting }) => run(blocks, signal, valid, continuation, disconnect, prompting))
+      const handback = readRouterHandback(db, task.id)
+      if (hooks.continueSession) {
+        const continued = await hooks.continueSession(task, snapshot, outer, source?.activeWorkers ?? [], Boolean(hooks.recall),
+          ({ blocks, signal, valid, continuation, disconnect, prompting }) => run(blocks, signal, valid, continuation, disconnect, prompting))
+        if (continued !== 'stateless') return continued
+      }
       const blocks = await routerPrompt({ ...snapshot, memory: workerMemoryAt(db, task.memoryRevision) },
         hooks.attachments, input.attachmentIds, userText, Boolean(hooks.recall),
-        source?.activeWorkers, listTaskThreads(db, task.sessionId), hooks.ambient?.(task.sessionId))
+        source?.activeWorkers, listTaskThreads(db, task.sessionId), hooks.ambient?.(task.sessionId), handback)
       if (outer.aborted) return 'cancelled' as const
       if (!startRouterBatchPrompt(db, task)) return 'interrupted_unknown' as const
       return run(blocks, outer)

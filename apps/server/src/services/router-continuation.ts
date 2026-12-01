@@ -8,6 +8,7 @@ import { confirmRouterDelivery, drainRouterDelivery, invalidateReadyRouter, prep
   routerFenceLive, settleRouterDelivery, startRouterDelivery } from '../db/router-sessions.ts'
 import type { readTaskContext } from '../db/primary-read.ts'
 import type { RouterIntentInput } from '../db/router-intent-input.ts'
+import { readRouterHandback } from '../db/worker-handbacks.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import type { AttachmentStore } from './attachments.ts'
 import type { GatewaySessionCache } from './gateway-session-cache.ts'
@@ -47,7 +48,8 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
   })
 
   return async (task: TurnV2, snapshot: ReturnType<typeof readTaskContext>, signal: AbortSignal,
-    targets: RouterIntentInput['activeWorkers'], recall: boolean, run: RouterAttempt): Promise<Status> => {
+    targets: RouterIntentInput['activeWorkers'], recall: boolean, run: RouterAttempt): Promise<Status | 'stateless'> => {
+    const handback = readRouterHandback(db, task.id)
     const lifecycle = await cache.begin()
     try {
       const lifetime = AbortSignal.any([signal, lifecycle.signal])
@@ -63,10 +65,14 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
       let coldReason: string | undefined
       for (;;) {
         const now = Date.now()
-        const { binding, target, members, material, reason, seed } = readTransaction(db, () => {
+        const plan = readTransaction(db, () => {
           const previous = readRouterSession(db, task.sessionId)
           const binding = readRouterBinding(db, task.sessionId)
           const input = projectRouterInput(db, task, snapshot, previous, now, vault, credentials)
+          const watermarkConflict = handback
+            ? previous.seq > input.target.seq || previous.settled > input.target.settled || previous.memory > input.target.memory
+            : previous.seq >= input.target.seq || previous.settled > input.target.settled || previous.memory > input.target.memory
+          if (handback && watermarkConflict) return { stateless: true as const }
           let reason = coldReason
           if (binding) {
             if (!identity.reusable || binding.account !== identity.account || binding.credential !== identity.credential) reason ??= 'router_identity_changed'
@@ -74,12 +80,13 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
             if (!previous.projection || routerPrivacyReduced(previous.projection, input.target.projection)) reason ??= 'router_privacy_changed'
             if (binding.time === undefined || now - binding.time > cache.routerLimits.idleMs) reason ??= 'router_idle_timeout'
             if (binding.tokens === undefined || binding.tokens > cache.routerLimits.contextTokens) reason ??= 'router_context_limit'
-            if (previous.seq >= input.target.seq || previous.settled > input.target.settled
-              || previous.memory > input.target.memory) reason ??= 'router_watermark_changed'
+            if (watermarkConflict) reason ??= 'router_watermark_changed'
           }
           const seed = !binding || Boolean(reason)
-          return { binding, target: input.target, members: input.members, material: input.material(seed), reason, seed }
+          return { stateless: false as const, binding, target: input.target, members: input.members, material: input.material(seed), reason, seed }
         })
+        if (plan.stateless) return 'stateless'
+        const { binding, target, members, material, reason, seed } = plan
         const lease = prepareRouterDelivery(db, task, env, members, target, binding, reason)
         if (!lease) return 'interrupted_unknown'
         const controller = new AbortController()
@@ -103,7 +110,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         let finished = false
         try {
           if (reason && binding) await cache.prune()
-          const blocks = await routerSessionPrompt({ snapshot, material, sessionId: task.sessionId, seed, attachments, controlTargets: targets, recall })
+          const blocks = await routerSessionPrompt({ snapshot, material, sessionId: task.sessionId, seed, attachments, controlTargets: targets, recall, handback })
           if (!valid()) return 'cancelled'
           const previousTokens = binding?.tokens ?? 0
           const estimatedDelta = Buffer.byteLength(JSON.stringify(blocks))

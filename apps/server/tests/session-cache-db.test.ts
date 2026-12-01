@@ -158,7 +158,7 @@ const binding: StoredBinding = {
   home_scope: randomUUID(), status: 'ready', version: 3, account_id: env.account, credential_fingerprint: env.credential, storage_backend: env.backend,
   cwd: env.cwd, project_identity: env.project, agy_session_id: randomUUID(), provider_version: '1.0', negotiated_model: 'hydrogen',
   thought_level: 'medium', report_scope: randomUUID(), tool_profile: env.profile, mcp_signature: env.mcp, environment_digest: env.digest,
-  last_model_call_ms: now - 60 * 60_000, estimated_context_tokens: 199_900,
+  last_run_epoch: null, last_model_call_ms: now - 60 * 60_000, estimated_context_tokens: 199_900,
 }
 const limits = { idleMs: 60 * 60_000, contextTokens: 200_000 }
 it.each([

@@ -117,6 +117,7 @@ export async function pickBrokerTools(
 export function selectBrokerTools(
   groups: readonly ToolGroup[], extras: readonly (readonly McpToolDefinition[])[], message: string,
   limit: number, lastUsed: (accountId: string, name: string) => number, preferredNames?: ReadonlySet<string>,
+  reservedServers = 0,
 ) {
   let bytes = 0
   function fits(tool: McpToolDefinition) {
@@ -126,7 +127,7 @@ export function selectBrokerTools(
     return true
   }
   const extraTools = extras.map((tools) => new Set(tools.filter(fits).map(({ name }) => name)))
-  const serverLimit = 32 - extraTools.filter((tools) => tools.size).length
+  const serverLimit = Math.max(0, 32 - reservedServers - extraTools.filter((tools) => tools.size).length)
   const messageTokens = keywords(message)
   const ranked = groups.flatMap(({ account, tools }) =>
     tools
