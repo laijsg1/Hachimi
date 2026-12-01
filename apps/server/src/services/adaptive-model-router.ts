@@ -1,9 +1,8 @@
-import type { TaskBucket } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { modelArmStats } from '../db/model-arm-stats.ts'
 import type { ModelArm } from '../db/model-arm-stats.ts'
 
-export type RoutingContext = { taskBucket: TaskBucket; complexityScore: number; multimodal: boolean; desktop: boolean; preferredArm?: ModelArm }
+export type RoutingContext = { complexityScore: number; multimodal: boolean; desktop: boolean; preferredArm?: ModelArm }
 export type CandidateArm = ModelArm & { multimodal?: boolean; desktop?: boolean; quotaPressure?: number; costPressure?: number }
 
 export function seededRandom(seed: number) {
@@ -33,8 +32,6 @@ export function supportsTask(arm: Pick<CandidateArm, 'multimodal' | 'desktop'>, 
   return !(context.multimodal && arm.multimodal === false) && !(context.desktop && arm.desktop === false)
 }
 
-const highComplexityBuckets = new Set<TaskBucket>(['web_research', 'deep_synthesis', 'multimodal_task', 'code_verify'])
-
 export function complexityTier(score: number): 'low' | 'medium' | 'high' {
   if (score < 0.35) return 'low'
   if (score >= 0.6) return 'high'
@@ -53,16 +50,16 @@ export function isFastModelFamily(modelId: string) {
   return /(?:hydrogen|flash|lite)/u.test(modelId.toLowerCase()) && !isOrchestratorModel(modelId)
 }
 
-function coldStartPrior(arm: CandidateArm, context: RoutingContext, complexity: number, sampleCount: number) {
+function coldStartPrior(arm: CandidateArm, complexity: number, sampleCount: number) {
   const weight = 1 / (1 + sampleCount * 0.5)
   const thought = arm.thoughtLevel.trim().toLowerCase()
   const model = arm.modelId.toLowerCase()
   const orchestrator = isOrchestratorModel(model)
   const strongFamily = isStrongModelFamily(model)
   const fastFamily = isFastModelFamily(model)
-  const highComplexity = complexity >= 0.6 || highComplexityBuckets.has(context.taskBucket)
+  const tier = complexityTier(complexity)
   let delta = 0
-  if (highComplexity) {
+  if (tier === 'high') {
     if (thought === 'medium') delta += 0.36
     else if (thought === 'high' || thought === 'deep') delta += 0.14
     else if (thought === 'max' || thought === 'xhigh') delta += 0.06
@@ -72,7 +69,7 @@ function coldStartPrior(arm: CandidateArm, context: RoutingContext, complexity: 
       else if (orchestrator) delta -= 0.22
       else if (fastFamily) delta -= 0.12
     }
-  } else if (complexity < 0.35 && context.taskBucket === 'quick_lookup') {
+  } else if (tier === 'low') {
     if (thought === 'low' || thought === 'minimal') delta += 0.3
     else if (thought === 'medium') delta += 0.18
     else if (thought === 'high' || thought === 'max' || thought === 'xhigh') delta -= 0.22
@@ -102,7 +99,7 @@ export class AdaptiveModelRouter {
     const supported = candidates.filter((arm) => supportsTask(arm, context) && (arm.quotaPressure ?? 0) < 1)
     const gemini = supported.filter((arm) => /gemini/iu.test(arm.modelId))
     const pool = gemini.length ? gemini : supported
-    const ranked = pool.map((arm) => ({ arm, stats: modelArmStats(this.db, { ...arm, taskBucket: context.taskBucket }) }))
+    const ranked = pool.map((arm) => ({ arm, stats: modelArmStats(this.db, arm) }))
     const available = ranked.filter(({ stats }) => stats.cooldown_until_ms <= now)
     if (!available.length) {
       return ranked.reduce<typeof ranked[number] | undefined>((soonest, entry) =>
@@ -119,7 +116,7 @@ export class AdaptiveModelRouter {
       const quota = Math.min(0.9, Math.max(0, arm.quotaPressure ?? 0))
       const cost = Math.min(0.9, Math.max(0, arm.costPressure ?? 0))
       const utility = (0.55 + 1.45 * c) * a / (a + b) - (1.15 - c) * Math.min(1, stats.latency_ema_ms / 60_000)
-        - (0.65 - 0.3 * c) * quota - (0.32 - 0.14 * c) * cost + sticky + coldStartPrior(arm, context, c, stats.sample_count)
+        - (0.65 - 0.3 * c) * quota - (0.32 - 0.14 * c) * cost + sticky + coldStartPrior(arm, c, stats.sample_count)
       if (utility > bestUtility) {
         best = arm
         bestUtility = utility

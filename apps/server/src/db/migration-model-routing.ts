@@ -1,10 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { taskBucketSchema } from '@hachimi/protocol'
 
 export const schemaVersion = 12
+const historicalBuckets = [
+  'quick_lookup', 'web_research', 'browser_interact', 'code_verify', 'deep_synthesis', 'multimodal_task',
+] as const
 
 export function modelRoutingSchema(db: DatabaseSync) {
-  const buckets = taskBucketSchema.options.map((bucket) => "'" + bucket + "'").join(', ')
+  const buckets = historicalBuckets.map((bucket) => "'" + bucket + "'").join(', ')
   db.exec(`
     ALTER TABLE turn_inputs ADD COLUMN routing_mode TEXT NOT NULL DEFAULT 'auto' CHECK (routing_mode IN ('auto', 'pinned'));
     ALTER TABLE turn_inputs ADD COLUMN pinned_model TEXT;

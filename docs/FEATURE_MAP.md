@@ -164,9 +164,9 @@ VPS 的 Gateway 和 ACP 执行器使用同一组宿主路径。自定义根同�
 
 | 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
 | --- | --- | --- | --- |
-| 在线选模 | 保持「自动（自适配）」并提交任务。Router 可提供任务桶与复杂度，网关可根据任务特征推断 | ACP 按模型协商实际思考档位，能力缓存按执行器版本隔离。已验证不支持图片或云电脑的模型会被排除。现有套餐用量是分组配额，路由按中性压力处理。汤普森采样结合任务桶、交付质量与延迟 | [收敛、能力及 v11→v12 迁移](../apps/server/tests/adaptive-model-router.test.ts)、[实际 ACP 候选臂](../tools/hachimi-ctl/tests/model-routing.test.ts) |
+| 在线选模 | 保持「自动（自适配）」并提交任务。Router 派发时可提供复杂度，独立线程可调用 Hydrogen 分类，缺少分数时取 0.5 | ACP 按模型协商实际思考档位，能力缓存按执行器版本隔离。已验证不支持图片或云电脑的模型会被排除。现有套餐用量是分组配额，路由按中性压力处理。汤普森采样结合复杂度、模型档位的交付质量与延迟 | [收敛与能力](../apps/server/tests/adaptive-model-router.test.ts)、[账本迁移](../apps/server/tests/migration-model-routing-v2.test.ts)、[实际 ACP 候选臂](../tools/hachimi-ctl/tests/model-routing.test.ts) |
 | 限流与安全重试 | 等待 Worker 执行，或锁定一个当前处于冷却的模型 | 上游 ACP 429 为实际模型档位设置指数冷却，Broker 429 不进入模型账本。自动模式只在旧执行已静止、无操作回执且能确认没有外部副作用时重试一次。结果不明的操作保留待核对回执 | [自动绕行、固定锁定与重试场景](../tools/hachimi-ctl/tests/model-routing.test.ts)、[Broker 429](../tools/hachimi-ctl/tests/mcp-broker.test.ts) |
-| 交付反馈 | 完成任务、主动下载封存报告、插话改派，或紧接着引用明确要求重做或纠错 | DB v12 按实际执行尝试幂等计分。引用纠错撤回已计入的干净交付奖励。下载奖励独立记录，失败、超时和空交付产生失败反馈 | [反馈回放与超时](../apps/server/tests/adaptive-model-router.test.ts)、[插话、引用和封存报告下载](../tools/hachimi-ctl/tests/model-routing.test.ts) |
+| 交付反馈 | 完成任务、主动下载封存报告、插话改派，或紧接着引用明确要求重做或纠错 | 按实际执行尝试幂等计分，DB v17 按模型和思考档位累计反馈。引用纠错撤回已计入的干净交付奖励。下载奖励独立记录，失败、超时和空交付产生失败反馈 | [反馈回放与超时](../apps/server/tests/adaptive-model-router.test.ts)、[插话、引用和封存报告下载](../tools/hachimi-ctl/tests/model-routing.test.ts) |
 
 ## Slice 5 Router 热驻留和平台签收
 

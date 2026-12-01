@@ -24,7 +24,7 @@
       "steps": [
         {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "我会先查找 **David Senra** 的访谈原文，核对引文前后语境、节目发布日期和转载版本之间的差异。我会逐段确认引文的说话人和原始出处，避免把二次转载里的摘要误认为访谈原话。我会逐段确认引文的说话人和原始出处，避免把二次转载里的摘要误认为访谈原话。我会逐段确认引文的说话人和原始出处，避免把二次转载里的摘要误认为访谈原话。我会逐段确认引文的说话人和原始出处，避免把二次转载里的摘要误认为访谈原话。我会逐段确认引文的说话人和原始出处，避免把二次转载里的摘要误认为访谈原话。我会逐段确认引文的说话人和原始出处，避免把二次转载里的摘要误认为访谈原话。最后会给出可直接核对的一手链接。"}}},
         {"type": "gate", "name": "interview-opening"},
-        {"type": "coord_call", "name": "dispatch_worker", "callId": "interview-check", "input": {"dispatchKey": "interview", "title": "核对访谈", "instruction": "核对访谈原文和链接", "taskBucket": "web_research", "complexityScore": 0.8}}
+        {"type": "coord_call", "name": "dispatch_worker", "callId": "interview-check", "input": {"dispatchKey": "interview", "title": "核对访谈", "instruction": "核对访谈原文和链接", "complexityScore": 0.8}}
       ]
     },
     {

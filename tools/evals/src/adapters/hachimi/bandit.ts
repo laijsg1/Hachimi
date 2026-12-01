@@ -17,8 +17,8 @@ const version = modelMenu.providerVersion
 const catalog = modelMenu.models
 const epoch = 'eval-bandit-epoch'
 const now = 1_800_000_000_000
-const context = { taskBucket: 'deep_synthesis', complexityScore: 0.88, desktop: false, multimodal: false } as const
-const arm = { modelId: catalog[0]!, thoughtLevel: 'high', taskBucket: context.taskBucket }
+const context = { complexityScore: 0.88, desktop: false, multimodal: false } as const
+const arm = { modelId: catalog[0]!, thoughtLevel: 'high' }
 
 function running(db: Db, sessionId: string, time: number) {
   const admitted = admitPrimaryMessage(db, sessionId, { localId: randomUUID(), text: 'Evaluate a synthetic decision.' },
@@ -142,7 +142,7 @@ export async function bandit(seed: number): Promise<BanditResult> {
     using db = openDatabase(':memory:')
     const choice = new AdaptiveModelRouter(db, policy).choose(arms, context, now)
     assert.ok(choice && arms.includes(choice))
-    assert.equal(modelArmStats(db, { ...choice, taskBucket: context.taskBucket }).sample_count, 0)
+    assert.equal(modelArmStats(db, choice).sample_count, 0)
   }
   using db = openDatabase(':memory:')
   const session = initializePrimary(db, now)
@@ -163,7 +163,7 @@ export async function bandit(seed: number): Promise<BanditResult> {
     regret += best - reward
     randomRegret += best - feasible[Math.floor(baseline() * feasible.length)]!
     const task = running(db, session, time)
-    assert.equal(recordModelAttempt(db, task, { ...choice, taskBucket: context.taskBucket, routingMode: 'auto', attemptNo: 1 }, version, time), true)
+    assert.equal(recordModelAttempt(db, task, { ...choice, routingMode: 'auto', attemptNo: 1 }, version, time), true)
     assert.equal(reconcileModelFeedback(db, task.id, reward ? 'completed' : 'failed', time + 500, 1), true)
     // Settle the same production task, leaving the event's idempotent reward intact.
     completeTask(db, task, reward ? 'completed' : 'failed', time + 500, null, reward ? { text: 'synthetic successful result', attachments: [] } : undefined)

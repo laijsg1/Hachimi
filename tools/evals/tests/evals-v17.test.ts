@@ -178,13 +178,13 @@ const routingSample: ClassifyCase = {
 }
 
 function hydrogenReply(score = 0.84) {
-  return JSON.stringify({ taskBucket: 'deep_synthesis', complexityScore: score })
+  return JSON.stringify({ complexityScore: score })
 }
 
 test.each([
-  { route: 'router', path: 'router_dispatch', tier: 'low', calls: 0 },
-  { route: 'direct', path: 'direct', tier: 'low', calls: 0 },
-  { route: 'fault', path: 'fallback_dispatch', tier: 'low', calls: 0 },
+  { route: 'router', path: 'router_dispatch', tier: 'medium', calls: 0 },
+  { route: 'direct', path: 'direct', tier: 'medium', calls: 0 },
+  { route: 'fault', path: 'fallback_dispatch', tier: 'medium', calls: 0 },
   { route: 'thread', path: 'thread', tier: 'high', calls: 1 },
 ] as const)('routes $route using the persisted Worker input and parent', async ({ route, path, tier, calls }) => {
   await withTemp(async (directory) => {

@@ -106,10 +106,6 @@ export type TaskThreadCreate = z.infer<typeof taskThreadCreateSchema>
 export const cancelTurnRequestSchema = z.strictObject({ expectedTurnId: idSchema, expectedGeneration: z.int().positive() })
 export const steerRequestSchema = cancelTurnRequestSchema.extend({ instruction: z.string().trim().min(1).max(32768) })
 export const routingModeSchema = z.enum(['auto', 'pinned'])
-export const taskBucketSchema = z.enum([
-  'quick_lookup', 'web_research', 'browser_interact', 'code_verify', 'deep_synthesis', 'multimodal_task',
-])
-export type TaskBucket = z.infer<typeof taskBucketSchema>
 export const sessionConfigPatchSchema = z.strictObject({
   model: idSchema.optional(), thoughtLevel: idSchema.optional(), routingMode: routingModeSchema.optional(),
 })

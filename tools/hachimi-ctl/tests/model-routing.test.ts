@@ -60,7 +60,7 @@ it('keeps the queued policy, persisted pin and WS intact when two ACP sessions f
   await fixture.release('config-b')
   await expect.poll(() => fixture.reached('prompt-b'), poll).toBe(true)
   expect(attempts(db, older.id)).toEqual([])
-  expect(attempts(db, newer.id)).toMatchObject([{ routing_mode: 'auto', task_bucket: 'quick_lookup' }])
+  expect(attempts(db, newer.id)).toMatchObject([{ routing_mode: 'auto' }])
   await fixture.release('config-a')
   await waitFor(older.id, 'completed')
   await fixture.release('prompt-b')
@@ -187,7 +187,7 @@ it('freezes the root policy before Router dispatch and validates a model that ca
     variants: [
       { channel: 'router', steps: [gate('before-dispatch'), {
         type: 'coord_call', name: 'dispatch_worker', callId: 'dispatch',
-        input: { dispatchKey: 'work', title: 'Background', instruction: 'research', taskBucket: 'deep_synthesis', complexityScore: 0.83 },
+        input: { dispatchKey: 'work', title: 'Background', instruction: 'research', complexityScore: 0.83 },
       }] },
       { channel: 'worker', steps: [chunk('result')] },
     ],
@@ -203,10 +203,10 @@ it('freezes the root policy before Router dispatch and validates a model that ca
   await waitFor(worker.id, 'completed')
   using db = openDatabase(fixture.isolation.database)
   expect(readTurnInput(db, worker.id).routing).toMatchObject({
-    taskBucket: 'deep_synthesis', complexityScore: 0.83, routingMode: 'pinned',
+    complexityScore: 0.83, routingMode: 'pinned',
   })
   expect(attempts(db, worker.id)).toMatchObject([{
-    task_bucket: 'deep_synthesis', model_id: 'gemini-4-carbon', thought_level: 'medium', routing_mode: 'pinned',
+    model_id: 'gemini-4-carbon', thought_level: 'medium', routing_mode: 'pinned',
   }])
   await patch({ model: 'gemini-4-carbon' })
   const desktop = await fixture.send('desktop', '/desktop open a page')

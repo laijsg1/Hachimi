@@ -16,7 +16,7 @@ import type { AmbientReader } from '../src/services/ambient-ingest.ts'
 import { PatrolWorker, publicLookup } from '../src/services/ambient-patrol.ts'
 import type { PublicLookup } from '../src/services/ambient-patrol.ts'
 import { planPublicSearch, resolvePublicQuery } from '../src/services/ambient-query.ts'
-import { checkLatestReopen, removeAmbientSchema } from './support/schema.ts'
+import { checkLatestReopen, expectLatestSchema, removeAmbientSchema } from './support/schema.ts'
 import { serveTls, tlsFixture } from './support/tls.ts'
 
 const start = Date.parse('2026-11-28T12:00:00Z')
@@ -77,10 +77,10 @@ function scheduler(db: Db, now: () => number, lookup: PublicLookup, options?: {
   return { ...run, publish }
 }
 
-it('migrates a real v12 shape with deliveries and turn routing intact and reopens v16 twice', () => databaseFile((path) => {
+it('migrates a real v12 shape with deliveries and turn routing intact and reopens v17 twice', () => databaseFile((path) => {
   let primary: string
   {
-    using db = openDatabase(path)
+    using db = openDatabase(path, 13)
     primary = initializePrimary(db, start)
     insertOutbox(db, { kind: 'heartbeat', payload: { messageId: 'old-message' }, sessionId: primary, dedupeKey: 'old-message', now: start })
     removeAmbientSchema(db)
@@ -95,7 +95,8 @@ it('migrates a real v12 shape with deliveries and turn routing intact and reopen
     expect(getDelivery(db, 'heartbeat', 'old-message')?.status).toBe('pending')
     expect(db.prepare("SELECT strict FROM pragma_table_list WHERE name IN ('watch_items','ambient_source_grants')").all())
       .toEqual([{ strict: 1 }, { strict: 1 }])
-    expect(db.prepare("SELECT name FROM pragma_table_info('turn_inputs') WHERE name = 'task_bucket'").get()?.name).toBe('task_bucket')
+    const routingColumns = db.prepare("SELECT name FROM pragma_table_info('turn_inputs') WHERE name IN ('task_bucket', 'complexity_score')").all()
+    expect(routingColumns).toEqual([{ name: 'complexity_score' }])
   })
 }))
 
@@ -250,7 +251,7 @@ it('discards a real scheduler response after its grant is revoked in flight', as
   expect(db.prepare('SELECT * FROM delivery_outbox').all()).toEqual([])
 })
 
-it.each([13, 14, 15])('preserves version %i legacy plans, snapshots, notice references and delivery through v16', (version) => databaseFile((path) => {
+it.each([13, 14, 15])('preserves version %i legacy plans, snapshots, notice references and delivery through v17', (version) => databaseFile((path) => {
   let grantId: string
   {
     using db = openDatabase(path, version)
@@ -317,9 +318,9 @@ it.each([13, 14, 15])('preserves version %i legacy plans, snapshots, notice refe
   })
 }))
 
-it('opens v16 with separate public query and private anchor and rejects forged public plans', async () => {
+it('opens v17 with separate public query and private anchor and rejects forged public plans', async () => {
   using db = openDatabase(':memory:')
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 16 })
+  expectLatestSchema(db)
   const access = grant(db)
   const plan = planPublicSearch('topic', 'sensor calibration')!
   expect(commitAmbientPage(db, access, { cursor: page.cursor, objects: [{

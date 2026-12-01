@@ -84,7 +84,7 @@ it('publishes the committed opening before a fast Worker, fences late previews a
   const r = await runtime(async ({ text, tool, context }) => {
     const router = context?.blocks.find((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'router')
     expect(router).toMatchObject({ text: expect.stringContaining('仅作为 dispatch_worker 工具调用的内部结构化参数传入') })
-    expect(router).toMatchObject({ text: expect.stringContaining('严禁在面向用户的开场白或回复中提及任务类型（如 web_research）、复杂度数值、路由元数据或内部字段名。') })
+    expect(router).toMatchObject({ text: expect.stringContaining('严禁在面向用户的开场白或回复中提及复杂度数值、路由元数据或内部字段名。') })
     expect(router).toMatchObject({ text: expect.stringContaining('0.75–0.95') })
     text(opening)
     await tool({ name: 'dispatch_worker', callId: 'dispatch', input: {

@@ -2,7 +2,7 @@ import { expect } from 'vitest'
 import { openDatabase } from '../../src/db/database.ts'
 
 export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 16 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 17 })
   expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 }
@@ -52,9 +52,9 @@ export function removeModelRoutingSchema(db: ReturnType<typeof openDatabase>) {
     DROP TABLE model_arm_feedback;
     DROP TABLE model_arm_attempts;
     DROP TABLE model_arm_stats;
+    DROP TABLE IF EXISTS model_arm_stats_v16;
     DROP TABLE model_capabilities;
     ALTER TABLE turn_inputs DROP COLUMN complexity_score;
-    ALTER TABLE turn_inputs DROP COLUMN task_bucket;
     ALTER TABLE turn_inputs DROP COLUMN pinned_thought_level;
     ALTER TABLE turn_inputs DROP COLUMN pinned_model;
     ALTER TABLE turn_inputs DROP COLUMN routing_mode;

@@ -7,7 +7,7 @@ import { createTaskThreadInTransaction, existingTaskThreadFromSource, taskThread
 import { createSession, insertTimelineMessage } from '../src/db/sessions.ts'
 import { attachmentFormat } from '../src/services/attachment-format.ts'
 
-it('loads inherited source, preserves provenance, and enables title inference for new forks at SQLite v15', () => {
+it('loads inherited source, preserves provenance, and enables title inference for new forks at SQLite v17', () => {
   using db = openDatabase(':memory:')
   const now = Date.now()
   const primary = createSession(db, '主会话', now)
@@ -30,7 +30,7 @@ it('loads inherited source, preserves provenance, and enables title inference fo
     ...preview, sessionId: created.taskThread.sessionId,
   })
   expect(existingTaskThreadFromSource(db, primary.id, answer.id, now)?.taskThread.sessionId).toBe(created.taskThread.sessionId)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 16 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 17 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 })
 

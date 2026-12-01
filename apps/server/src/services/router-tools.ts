@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { attachmentIdsSchema, cancelTurnRequestSchema, idSchema, projectDirectorySchema, taskBucketSchema } from '@hachimi/protocol'
+import { attachmentIdsSchema, cancelTurnRequestSchema, idSchema, projectDirectorySchema } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { readTransaction } from '../db/database.ts'
@@ -20,8 +20,11 @@ const dispatchInput = z.strictObject({
   dispatchKey: z.string().min(1).max(160), title: z.string().min(1).max(160).refine((value) => Boolean(value.trim())),
   instruction: z.string().min(1).max(32768).refine((value) => Boolean(value.trim())),
   attachmentIds: attachmentIdsSchema.optional(), desktop: z.boolean().optional(),
-  taskBucket: taskBucketSchema.describe('内部任务分类，仅供工具调用。').optional(),
-  complexityScore: z.number().min(0).max(1).describe('内部复杂度，仅供工具调用。研究、深度综合、多模态或代码任务取 0.75–0.95。').optional(),
+  complexityScore: z.number().min(0).max(1).describe([
+    '内部复杂度，仅供工具调用。按推理、调研、编码、核验的深度及相互依赖的步骤和工具操作量评分，字数不参与判断。',
+    '极简单的单文件小脚本、机械整理取 0.10–0.30；方法明确、步骤有限的例行对照取 0.40–0.55。',
+    '短句证明/推导、代码编写/核查/审计与验证、深度调研、架构对比或步骤很多的长调查取 0.75–0.95。',
+  ].join('')).optional(),
 })
 const steerInput = cancelTurnRequestSchema.extend({
   instruction: z.string().min(1).max(32768).refine((value) => Boolean(value.trim())),

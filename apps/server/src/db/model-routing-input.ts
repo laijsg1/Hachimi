@@ -1,13 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { taskBucketSchema } from '@hachimi/protocol'
-import type { SessionConfig, TaskBucket } from '@hachimi/protocol'
+import type { SessionConfig } from '@hachimi/protocol'
 import { readSessionConfig } from './workbench-state.ts'
 
 export type RoutingInput = {
   routingMode: SessionConfig['routingMode']
   pinnedModel: string | null
   pinnedThoughtLevel: string | null
-  taskBucket?: TaskBucket
   complexityScore?: number
 }
 
@@ -25,7 +23,6 @@ export function modelRoutingInput(row: Record<string, unknown>): RoutingInput {
     routingMode: row.routing_mode === 'pinned' ? 'pinned' : 'auto',
     pinnedModel: typeof row.pinned_model === 'string' ? row.pinned_model : null,
     pinnedThoughtLevel: typeof row.pinned_thought_level === 'string' ? row.pinned_thought_level : null,
-    taskBucket: taskBucketSchema.safeParse(row.task_bucket).data,
     complexityScore: typeof row.complexity_score === 'number' ? row.complexity_score : undefined,
   }
 }

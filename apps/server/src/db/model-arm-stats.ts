@@ -1,18 +1,17 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { SessionConfig, TaskBucket, TurnV2 } from '@hachimi/protocol'
+import type { SessionConfig, TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
 
 export type ModelArm = { modelId: string; thoughtLevel: string }
-export type BucketArm = ModelArm & { taskBucket: TaskBucket }
-export type ModelExecution = BucketArm & { routingMode: SessionConfig['routingMode']; attemptNo: number }
+export type ModelExecution = ModelArm & { routingMode: SessionConfig['routingMode']; attemptNo: number }
 type Signal = 'completed' | 'failed' | 'corrected' | 'downloaded' | 'rate_limited'
 
 const prior = { alpha: 2, beta: 1, latency_ema_ms: 15_000, sample_count: 0, cooldown_until_ms: 0, consecutive_429: 0 }
 const gamma = 0.98
-const armKey = (arm: BucketArm) => [arm.taskBucket, arm.modelId, arm.thoughtLevel] as const
+const armKey = (arm: ModelArm) => [arm.modelId, arm.thoughtLevel] as const
 
-export function modelArmStats(db: DatabaseSync, arm: BucketArm) {
-  const row = db.prepare('SELECT * FROM model_arm_stats WHERE task_bucket = ? AND model_id = ? AND thought_level = ?').get(...armKey(arm))
+export function modelArmStats(db: DatabaseSync, arm: ModelArm) {
+  const row = db.prepare('SELECT * FROM model_arm_stats WHERE model_id = ? AND thought_level = ?').get(...armKey(arm))
   if (!row) return prior
   return {
     alpha: Number(row.alpha), beta: Number(row.beta), latency_ema_ms: Number(row.latency_ema_ms),
@@ -22,8 +21,8 @@ export function modelArmStats(db: DatabaseSync, arm: BucketArm) {
 
 export function recordModelAttempt(db: DatabaseSync, task: TurnV2, execution: ModelExecution, provider: string | null, now: number) {
   return Boolean(db.prepare(`
-    INSERT INTO model_arm_attempts (turn_id, attempt_no, task_bucket, model_id, thought_level, routing_mode, provider_version, started_at_ms)
-    SELECT id, ?, ?, ?, ?, ?, ?, ? FROM turns WHERE id = ? AND generation = ? AND run_epoch = ? AND execution_status = 'running'
+    INSERT INTO model_arm_attempts (turn_id, attempt_no, model_id, thought_level, routing_mode, provider_version, started_at_ms)
+    SELECT id, ?, ?, ?, ?, ?, ? FROM turns WHERE id = ? AND generation = ? AND run_epoch = ? AND execution_status = 'running'
     ON CONFLICT DO NOTHING
   `).run(execution.attemptNo, ...armKey(execution), execution.routingMode, provider, now, task.id, task.generation, task.runEpoch).changes)
 }
@@ -33,7 +32,7 @@ export function reconcileModelFeedback(db: DatabaseSync, turnId: string, signal:
     SELECT * FROM model_arm_attempts WHERE turn_id = ? AND (? IS NULL OR attempt_no = ?) ORDER BY attempt_no DESC LIMIT 1
   `).get(turnId, attemptNo ?? null, attemptNo ?? null)
   if (!row) return false
-  const arm = { taskBucket: row.task_bucket as TaskBucket, modelId: String(row.model_id), thoughtLevel: String(row.thought_level) }
+  const arm = { modelId: String(row.model_id), thoughtLevel: String(row.thought_level) }
   const stats = modelArmStats(db, arm)
   const limited = signal === 'rate_limited'
   const reward = signal === 'completed' || signal === 'downloaded'
@@ -57,9 +56,9 @@ export function reconcileModelFeedback(db: DatabaseSync, turnId: string, signal:
   const cooldown = limited ? Math.max(stats.cooldown_until_ms, now + Math.min(900_000, 15_000 * 2 ** (consecutive - 1)))
     : stats.cooldown_until_ms
   db.prepare(`
-    INSERT INTO model_arm_stats (task_bucket, model_id, thought_level, alpha, beta, latency_ema_ms, sample_count, cooldown_until_ms, consecutive_429, updated_at_ms)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT (task_bucket, model_id, thought_level) DO UPDATE SET
+    INSERT INTO model_arm_stats (model_id, thought_level, alpha, beta, latency_ema_ms, sample_count, cooldown_until_ms, consecutive_429, updated_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (model_id, thought_level) DO UPDATE SET
       alpha = excluded.alpha, beta = excluded.beta, latency_ema_ms = excluded.latency_ema_ms,
       sample_count = excluded.sample_count, cooldown_until_ms = excluded.cooldown_until_ms,
       consecutive_429 = excluded.consecutive_429, updated_at_ms = excluded.updated_at_ms
@@ -67,26 +66,26 @@ export function reconcileModelFeedback(db: DatabaseSync, turnId: string, signal:
   return true
 }
 
-export function preferredSessionArm(db: DatabaseSync, sessionId: string, taskBucket: TaskBucket): ModelArm | undefined {
+export function preferredSessionArm(db: DatabaseSync, sessionId: string): ModelArm | undefined {
   const row = db.prepare(`
     SELECT a.model_id, a.thought_level FROM model_arm_attempts a
     JOIN turns t ON t.id = a.turn_id
-    WHERE t.session_id = ? AND a.task_bucket = ? AND t.execution_status = 'completed'
+    WHERE t.session_id = ? AND t.execution_status = 'completed'
       AND NOT EXISTS (
         SELECT 1 FROM model_arm_feedback f
         WHERE f.turn_id = a.turn_id AND f.attempt_no = a.attempt_no AND f.signal_kind IN ('corrected', 'rate_limited', 'failed')
       )
     ORDER BY a.started_at_ms DESC LIMIT 1
-  `).get(sessionId, taskBucket)
+  `).get(sessionId)
   if (!row) return
   return { modelId: String(row.model_id), thoughtLevel: String(row.thought_level) }
 }
 
-export function modelArmCostPressure(db: DatabaseSync, arm: BucketArm): number {
+export function modelArmCostPressure(db: DatabaseSync, arm: ModelArm): number {
   const rows = db.prepare(`
     SELECT t.usage FROM model_arm_attempts a
     JOIN turns t ON t.id = a.turn_id
-    WHERE a.task_bucket = ? AND a.model_id = ? AND a.thought_level = ? AND t.usage IS NOT NULL
+    WHERE a.model_id = ? AND a.thought_level = ? AND t.usage IS NOT NULL
     ORDER BY a.started_at_ms DESC LIMIT 10
   `).all(...armKey(arm))
   const costs: number[] = []

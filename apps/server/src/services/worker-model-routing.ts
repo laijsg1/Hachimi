@@ -56,7 +56,7 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
       if (thoughtLevel && !model.thoughtLevelConfig?.options.some(({ value }) => value === thoughtLevel)) {
         return unavailable('锁定思考档位不可用')
       }
-      if (modelArmStats(db, { modelId: pinnedModel, thoughtLevel, taskBucket: context.taskBucket }).cooldown_until_ms > Date.now()) {
+      if (modelArmStats(db, { modelId: pinnedModel, thoughtLevel }).cooldown_until_ms > Date.now()) {
         return unavailable('锁定模型正在限流冷却，请稍后重试')
       }
       if (!await confirmArm({ modelId: pinnedModel, thoughtLevel })) return unavailable('锁定模型或思考档位未获执行器确认')
@@ -76,15 +76,15 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
     }
     const refreshed = new Set<string>()
     const rejected = previous ? [previous] : []
-    const preferredArm = !previous ? context.preferredArm ?? preferredSessionArm(db, task.sessionId, context.taskBucket) : undefined
+    const preferredArm = !previous ? context.preferredArm ?? preferredSessionArm(db, task.sessionId) : undefined
     const routingContext = preferredArm ? { ...context, preferredArm } : context
     for (;;) {
       const candidates = [...models.values()].flatMap(arms)
         .filter((arm) => !rejected.some((prior) => sameArm(arm, prior)))
-        .map((arm) => ({ ...arm, costPressure: modelArmCostPressure(db, { ...arm, taskBucket: context.taskBucket }) }))
+        .map((arm) => ({ ...arm, costPressure: modelArmCostPressure(db, arm) }))
       const chosen = router.choose(candidates, routingContext)
       if (!chosen) return unavailable(previous ? '上游模型限流，当前没有其他可用模型配置' : '当前没有可用于此任务的模型配置')
-      if (previous && modelArmStats(db, { ...chosen, taskBucket: context.taskBucket }).cooldown_until_ms > Date.now()) {
+      if (previous && modelArmStats(db, chosen).cooldown_until_ms > Date.now()) {
         return unavailable('上游模型限流，其他模型配置也在冷却中')
       }
       const model = await observe(chosen.modelId)
@@ -105,7 +105,7 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
       const { model, thoughtLevel, modelConfig, thoughtLevelConfig, providerVersion } = value
       observeCapability(db, providerVersion, value)
       if (!model) return
-      const actual = { modelId: model, thoughtLevel: thoughtLevel ?? '', routingMode, attemptNo, taskBucket: context.taskBucket }
+      const actual = { modelId: model, thoughtLevel: thoughtLevel ?? '', routingMode, attemptNo }
       transaction(db, () => {
         if (recordModelAttempt(db, task, actual, providerVersion, Date.now())) {
           recordTaskConfig(db, task, { model, thoughtLevel, providerVersion, modelConfig, thoughtLevelConfig, routingMode, execution: actual })

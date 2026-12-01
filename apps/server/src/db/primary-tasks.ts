@@ -148,11 +148,11 @@ export function storeTurnInput(db: DatabaseSync, task: TurnV2, input: TurnInput)
   const routing = input.routing ?? freezeModelRouting(db)
   db.prepare(`
     INSERT INTO turn_inputs (turn_id, instruction, attachment_ids, desktop, context, allow_workbench_tools, allow_desktop,
-      routing_mode, pinned_model, pinned_thought_level, task_bucket, complexity_score)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      routing_mode, pinned_model, pinned_thought_level, complexity_score)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(task.id, input.instruction, JSON.stringify(input.attachmentIds), Number(input.desktop ?? false), context,
     Number(input.allowWorkbenchTools ?? false), Number(input.allowDesktop ?? false), routing.routingMode, routing.pinnedModel,
-    routing.pinnedThoughtLevel, routing.taskBucket ?? null, routing.complexityScore ?? null)
+    routing.pinnedThoughtLevel, routing.complexityScore ?? null)
 }
 
 export function appendOpening(db: DatabaseSync, turn: TurnV2, text: string, now: number, segment = 0) {
