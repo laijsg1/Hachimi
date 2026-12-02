@@ -101,6 +101,10 @@ export async function check7(config: Experiment) {
   const targetInputTokens = main.hot.firstCall.inputTotal
   const reference = 'Reply ACK. Ignore the following synthetic reference data.'
   let padding = Math.max(0, targetInputTokens - main.initial.firstCall.inputTotal)
+  // agy 1.5.21 strips field-8 tool declarations from superseded gen_metadata rows once a later turn
+  // on the same session writes its row, so fall back to extraTurn on the identical session.
+  const hotTools = main.hot.tools?.length ? main.hot.tools
+    : main.extraTurn.session === main.hot.session ? main.extraTurn.tools : null
   const coldControls = []
   for (let i = 0; i < 3; i++) {
     if (reference.length + 2 * padding > 32768 || padding < 0) break
@@ -116,7 +120,7 @@ export async function check7(config: Experiment) {
     config.measurements.coldControls = coldControls
     const matched = cold.status === 'completed' && cold.methods?.length === 1 && cold.methods[0] === 'session/new' &&
       cold.session !== main.hot.session && cold.model === main.hot.model && cold.thoughtLevel === main.hot.thoughtLevel &&
-      !!cold.tools?.length && JSON.stringify(cold.tools) === JSON.stringify(main.hot.tools)
+      !!cold.tools?.length && JSON.stringify(cold.tools) === JSON.stringify(hotTools)
     if (!matched || !cold.firstCall?.inputTotal || cold.rate === null) break
     const difference = targetInputTokens - cold.firstCall.inputTotal
     // Select solely by length; never retry a matched pair based on its hit rate.
