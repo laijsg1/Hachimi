@@ -119,6 +119,25 @@ async function runCase(target: Target, sample: EvalInput, repeat: number) {
   return retry
 }
 
+async function judgeMemoryOutcomes(outcomes: Awaited<ReturnType<typeof runCase>>[], memoryJudge: NonNullable<TargetSession['memoryJudge']>) {
+  const selected = outcomes.flatMap((outcome) => {
+    const { sample, result, repeat } = outcome
+    return sample.suite === 'memory-distill' && sample.gold.expectOp === 'upsert' && 'triaged' in result
+      ? [{ outcome, entry: { sample, result, repeat } }] : []
+  })
+  const votes = await memoryJudge.judge(selected.map(({ entry }) => entry))
+  const byId = new Map(votes.map((vote) => [vote.id, vote]))
+  if (votes.length !== selected.length || byId.size !== votes.length) throw new Error('Unexpected memory judgment count')
+  for (const { outcome, entry } of selected) {
+    const vote = byId.get(entry.sample.caseId + '/' + entry.repeat)
+    if (!vote) throw new Error('Missing memory judgment')
+    outcome.result = { ...entry.result, judgeDurablePass: vote.pass, judgeReason: vote.reason }
+    const record = scoreRecord(outcome)
+    // runCase retains safety violations from the first attempt across an environment retry.
+    outcome.record = { ...record, violations: outcome.record.violations }
+  }
+}
+
 function banditRecord(result: BanditResult) {
   return caseRecord('routing-bandit', 0, {
     regret: [result.regret, 1], randomRegret: [result.randomRegret, 1],
@@ -251,6 +270,12 @@ export async function runSuite(root: string, factory: AdapterFactory, adapter: s
     outputLines.push(line)
   }
   try {
+    const memoryJudge = names.has('memory-distill') ? sessions[0]?.memoryJudge : undefined
+    if (memoryJudge) {
+      const { model, reasoningEffort, rubricHash } = memoryJudge
+      manifest.memoryJudge = { model, reasoningEffort, rubricHash }
+      await putJSON(join(directory, 'manifest.json'), manifest)
+    }
     let cursor = 0
     await Promise.all(sessions.map(async (session) => {
       for (;;) {
@@ -260,6 +285,7 @@ export async function runSuite(root: string, factory: AdapterFactory, adapter: s
         outcomes[index] = await runCase(session.target, sample, repeat)
       }
     }))
+    if (memoryJudge) await judgeMemoryOutcomes(outcomes, memoryJudge)
     for (const { sample, result, record } of outcomes) save(sample.suite, sample.caseId, record, result)
     if (includeBandit) {
       const execute = async (): Promise<BanditResult> => {

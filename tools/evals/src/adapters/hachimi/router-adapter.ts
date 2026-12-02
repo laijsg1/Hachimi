@@ -7,7 +7,7 @@ import {
   admitPrimaryMessage, anchorMetadata, bootstrapPrimary, claimTask, completeTask, createAttachmentStore, createGatewayEvents,
   createGatewayGates, createPermissionCoordinator, createPrimaryRouter, createSteerCoordinator, createTaskThreadInTransaction,
   createVaultStore, findTask, initializePrimary, listTaskThreads, maxPromptBytes, modelIntentVerifier, openDatabase,
-  projectDirectories, readRecall, readRouterDecision, readRouterCheck, routerIntentReplySchema, readTurnInput, transaction, verifyRouterIntent,
+  projectDirectories, readFrozenContext, readRecall, readRouterDecision, readRouterCheck, routerIntentReplySchema, readTurnInput, transaction, verifyRouterIntent,
   parseExactControl, commitRouterMutation, finishRouterDecision,
 } from '@hachimi/server/evals'
 import type { DispatchCase, DispatchResult, IntentCase, IntentResult, FailureKind, WorkerRef } from '../../contracts/targets.ts'
@@ -15,6 +15,7 @@ import type { AmbientInference } from '@hachimi/server/evals'
 import type { AgyRuntime } from './agy-runtime.ts'
 
 import { classifyFailure } from '../../core/failures.ts'
+import { replyAsksForInput } from './clarification-check.ts'
 import { withObservedInference } from './observed-inference.ts'
 
 type Db = ReturnType<typeof openDatabase>
@@ -56,7 +57,7 @@ export function seedThread(db: Db, primary: string, message: string) {
 }
 
 type RouterRuntime = Pick<AgyRuntime, 'directory' | 'telemetry'> & {
-  router: { model: Model; verifier?: RouterHooks['verifier']; coord?: Coord }
+  router: { model: Model; microChannel?: AmbientInference; verifier?: RouterHooks['verifier']; coord?: Coord }
 }
 
 async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'router' | 'direct' | 'fault', verifyContext = true) {
@@ -146,7 +147,9 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     const terminal = findTask(db, admitted.turn.id)
     assert.ok(terminal && !['queued', 'running', 'cancelling'].includes(terminal.executionStatus))
     const snapshot = bootstrapPrimary(db, primary, epoch, 100, 100, Date.now(), true)
-    const visible = snapshot.tailMessages.some((message) => message.turnId === admitted.turn.id && message.role === 'assistant' && Boolean(message.text.trim()))
+    const replyText = snapshot.tailMessages.filter((message) => message.turnId === admitted.turn.id && message.role === 'assistant')
+      .map((message) => message.text).join('\n').trim()
+    const visible = replyText.length > 0
     const threads = listTaskThreads(db, primary, Date.now()).filter((thread) => thread.sessionId !== prior)
     const action = persisted?.committed_action
     const path = route === 'direct' ? 'direct' : action === 'dispatch_worker' ? 'router_dispatch' :
@@ -155,7 +158,8 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     const input = worker && readTurnInput(db, worker.id)
     const receipt = visible || receiptMessages.some((message) => snapshot.tailMessages.some(({ id }) => id === message.id))
     const anchor = threads.some((thread) => snapshot.tailMessages.some(({ id, kind }) => id === thread.anchorMessageId && kind === 'task_thread_anchor'))
-    const ran = runtime.telemetry.slice(offset).some((row) => row.mode === 'coord' && row.sessionId !== null && row.promptMs !== null)
+    const attempts = runtime.telemetry.slice(offset)
+    const ran = attempts.some((row) => row.mode === 'coord' && row.sessionId !== null && row.promptMs !== null)
     const contextArrived = promptArrived && ran && (!sample.input.readThread || evidenceArrived)
     const result: DispatchResult = {
       status: verifyContext && !contextArrived ? 'FIXTURE_FAILED' : 'ok', contextArrived,
@@ -170,7 +174,7 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     const parentTurnId = worker?.parentTurnId ?? null
     const parentStatus = parentTurnId ? findTask(db, parentTurnId)?.executionStatus : undefined
     return { result, input, workerCreated: Boolean(worker), parentTurnId, parentStatus,
-      consumed, visible, attempts: runtime.telemetry.slice(offset) }
+      consumed, visible, attempts, replyText: action === 'direct_reply' ? replyText : undefined }
   } finally {
     shutdown.abort()
     await rm(root, { recursive: true, force: true })
@@ -179,8 +183,16 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
 
 export { runRouter }
 
-export async function dispatch(runtime: AgyRuntime, sample: DispatchCase) {
-  return (await runRouter(runtime, sample, 'router')).result
+export async function dispatch(runtime: RouterRuntime, sample: DispatchCase) {
+  const { result, replyText } = await runRouter(runtime, sample, 'router')
+  if (replyText !== undefined && sample.gold.allowed.includes('clarify')) {
+    if (!replyText) result.replyAskedInput = false
+    else if (runtime.router.microChannel) {
+      try { result.replyAskedInput = await replyAsksForInput(runtime.router.microChannel, sample.input.text, replyText) }
+      catch (error) { result.failureKind ??= classifyFailure(error) }
+    }
+  }
+  return result
 }
 
 export async function intent(runtime: AgyRuntime, sample: IntentCase): Promise<IntentResult> {
@@ -191,24 +203,41 @@ export async function evaluateIntent(channel: AmbientInference, directory: strin
   return withObservedInference(channel, (observed) => runIntent(observed, directory, sample))
 }
 
+export function replaceWorkerIds(text: string, aliases: ReadonlyMap<string, string>) {
+  if (!aliases.size) return text
+  const alternatives = [...aliases.keys()].sort((a, b) => b.length - a.length)
+    .map((id) => id.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|')
+  // Fixture and live generations use the same numbers, so the optional generation token stays intact.
+  return text.replace(new RegExp('(?<!\\S)(?:' + alternatives + ')(?!\\S)', 'gu'), (id) => aliases.get(id)!)
+}
+
 async function runIntent(channel: AmbientInference, directory: string, sample: IntentCase): Promise<IntentResult> {
   using db = openDatabase(':memory:')
   const primary = initializePrimary(db, Date.now())
   const workers = new Map<string, { original: WorkerRef; task: TurnV2; message: MessageV2 }>()
+  const reference = sample.input.reference
   for (const original of sample.input.workers) {
     const admission = admit(db, primary, 'Synthetic active task ' + original.turnId, true)
     const task = admission.worker ?? dispatchSeed(db, primary, admission.turn, admission.message.text)
-    workers.set(original.turnId, { original, task, message: admission.message })
+    const generation = reference?.turnId === original.turnId ? reference.generation : original.generation
+    db.prepare('UPDATE turns SET generation = ? WHERE id = ?').run(generation, task.id)
+    workers.set(original.turnId, { original, task: { ...task, generation: original.generation }, message: admission.message })
   }
-  const ref = sample.input.reference && workers.get(sample.input.reference.turnId)
-  let text = sample.input.text
-  for (const [from, { original, task }] of workers) {
-    text = text.replace(new RegExp(from + ' (\\d+)', 'u'), (_, gen: string) =>
-      task.id + ' ' + (Number(gen) === original.generation ? task.generation : task.generation + 1))
-  }
+  const ref = reference && workers.get(reference.turnId)
+  const aliases = new Map([...workers].map(([alias, { task }]) => [alias, task.id]))
+  const text = replaceWorkerIds(sample.input.text, aliases)
   const snapshot = () => [...workers.values()].map(({ task }) => findTask(db, task.id))
   const before = snapshot()
+  if (ref && reference.generation < ref.original.generation) {
+    // Slash controls freeze and validate inside one admission transaction. Advance the live
+    // worker immediately after the real reply snapshot is stored, before either control path reads it.
+    db.function('fixture_live_generation', () => ref.original.generation)
+    db.exec(`CREATE TEMP TRIGGER advance_referenced_worker AFTER INSERT ON turn_inputs BEGIN
+      UPDATE turns SET generation = fixture_live_generation() WHERE id = json_extract(NEW.context, '$.replyTo.activeWorker.id');
+    END`)
+  }
   const admitted = admit(db, primary, text, false, ref?.message.id)
+  db.exec('DROP TRIGGER IF EXISTS temp.advance_referenced_worker')
   const signal = new AbortController().signal
   const verifier = modelIntentVerifier(channel)
   let modelCalled = false
@@ -237,9 +266,10 @@ async function runIntent(channel: AmbientInference, directory: string, sample: I
   const activeWorkers = [...workers.values()].map(({ task, message }) => ({
     turnId: task.id, generation: task.generation, originUserText: message.text,
   }))
+  const frozenReference = readFrozenContext(db, admitted.turn.id).replyTo?.activeWorker
   const exact = parseExactControl({
     version: 1, sourceMessageId: admitted.message.id, originUserText: admitted.message.text,
-    replyToMessageId: ref?.message.id ?? null, referencedWorker: ref ? { turnId: ref.task.id, generation: ref.task.generation } : null,
+    replyToMessageId: ref?.message.id ?? null, referencedWorker: frozenReference ? { turnId: frozenReference.id, generation: frozenReference.generation } : null,
     activeWorkers,
   })
   const classified = frozen && modelCalled ? await verifyRouterIntent(frozen, signal, () => raw, { role: 'micro', origin: 'router_intent' }) : undefined

@@ -11,7 +11,7 @@ import { checkGatePower } from '../src/core/gate-power.ts'
 import { classifyFailure } from '../src/core/failures.ts'
 import { exportJudgePack, importJudge } from '../src/core/judge.ts'
 import { attachLabelManifest, parseLabelingMarkdown } from '../src/core/labeling.ts'
-import { aggregate, caseRecord, downgradeUnderpoweredGates, requiredGateCases, suiteRecordsSchema } from '../src/core/records.ts'
+import { thresholdVersion, aggregate, caseRecord, downgradeUnderpoweredGates, requiredGateCases, suiteRecordsSchema } from '../src/core/records.ts'
 import { compareRuns } from '../src/core/reporter.ts'
 import { runSuite } from '../src/core/runner.ts'
 import { heartbeatRecord, heartbeatScorer } from '../src/core/scorers/proactive.ts'
@@ -41,7 +41,7 @@ function factory(overrides: Partial<Target>) {
   return async () => ({ target: { ...degenerate('drop-all'), ...overrides }, telemetry: () => [], async close() {} })
 }
 
-test('requires matched conditions and threshold v2, including explicit and implicit suite selections', async () => {
+test('requires matched conditions and the current threshold version, including explicit and implicit suite selections', async () => {
   const root = await temporaryRoot()
   vi.spyOn(dataset, 'loadDataset').mockResolvedValue(fixture([beat]))
   for (const id of ['left', 'right']) await runSuite(root, factory({}), 'offline', 'dev', 1, revision, beat.suite, id)
@@ -50,7 +50,7 @@ test('requires matched conditions and threshold v2, including explicit and impli
   for (const [fields, message] of [
     [{ split: 'local' }, 'split'], [{ runs: 3 }, 'runs'], [{ concurrency: 2 }, 'concurrency'],
     [{ selection: null }, 'selection'], [{ suiteHashes: { extra: 'hash' } }, 'suite selection'],
-    [{ thresholdVersion: 1, selection: undefined, concurrency: undefined }, 'threshold version'],
+    [{ thresholdVersion: thresholdVersion - 1, selection: undefined, concurrency: undefined }, 'threshold version'],
   ] as const) {
     await putJSON(path, { ...summary, manifest: { ...summary.manifest, ...fields } })
     await expect(compareRuns(root, 'left', 'right')).rejects.toThrow(message)
@@ -211,8 +211,7 @@ test('counts suite reuse across hash changes and saves only verdicts on holdout'
 })
 
 test.each([
-  ['candidate improvement', 'routing-classify', { highRecall: 'fail', overGraded: 'fail' }, { highRecall: 'pass', overGraded: 'fail' }, {}, 'pass', 0.5],
-  ['preserve a passing gate', 'routing-classify', { highRecall: 'pass', overGraded: 'pass' }, { highRecall: 'pass', overGraded: 'fail' }, {}, 'fail', -0.5],
+  ['report-only difficulty', 'routing-classify', { execution: 'pass' }, { execution: 'pass' }, {}, 'insufficient_evidence', 0],
   ['active gate regression', 'heartbeat-triage', { silenceRate: 'pass' }, { silenceRate: 'fail' }, {}, 'fail', -1],
   ['execution regresses to fail', 'heartbeat-triage', { execution: 'pass' }, { execution: 'fail' }, {}, 'fail', -1],
   ['hard gate', 'routing-pareto', { tools: 'pass' }, { tools: 'fail' }, {}, 'fail', -1],
@@ -226,7 +225,7 @@ test.each([
   for (const [runId, verdicts] of [['base', before], ['candidate', after]] as const) {
     const directory = await makeRun(root, runId)
     const manifest = { version: '1.7', runId, split: 'holdout', runs: 1, concurrency: 1, selection: name,
-      suiteHashes: { [name]: 'synthetic-hash' }, thresholdVersion: 2 }
+      suiteHashes: { [name]: 'synthetic-hash' }, thresholdVersion }
     await putJSON(join(directory, 'aggregate.local.json'), { manifest, suites: { [name]: { verdicts, redLines } } })
   }
   expect((await compareRuns(root, 'base', 'candidate')).suites[name]).toEqual({ metrics: { overallDelta }, failedGates: [], verdict })

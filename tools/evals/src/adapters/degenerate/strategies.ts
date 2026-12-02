@@ -1,4 +1,5 @@
-import type { Target } from '../../contracts/targets.ts'
+import { classifyReferenceScorer, classifyScore } from '../../core/scorers/routing.ts'
+import type { ClassifyCase, Target } from '../../contracts/targets.ts'
 import { measureToolBudgetCase } from '../hachimi/tool-budget-adapter.ts'
 
 export const strategyNames = [
@@ -73,4 +74,105 @@ export function degenerate(strategy: Strategy): Target {
       return { notify: strategy === 'store-all', rawValid: true }
     },
   }
+}
+
+function oracleScore(samples: ClassifyCase[], predictsHigh: (sample: ClassifyCase) => boolean) {
+  return classifyScore(samples.map((sample) => [sample, {
+    path: sample.gold.expectedPath, workerCreated: true, routingMs: 0,
+    classification: { complexity: predictsHigh(sample) ? 'high' : 'low' },
+  }]), classifyReferenceScorer)
+}
+
+export function evaluateLengthOracle(samples: ClassifyCase[]) {
+  const scored = samples.filter(({ input }) => input.route === 'router' || input.route === 'thread')
+  const buckets = new Map<number, { high: number; low: number }>()
+  let highs = 0
+  let lows = 0
+  for (const { input, gold } of scored) {
+    const bytes = Buffer.byteLength(input.text, 'utf8')
+    const bucket = buckets.get(bytes) ?? { high: 0, low: 0 }
+    if (gold.expectsWorker && gold.complexity === 'high') { bucket.high++; highs++ }
+    if (gold.expectsWorker && gold.complexity === 'low') { bucket.low++; lows++ }
+    buckets.set(bytes, bucket)
+  }
+  const lengths = [...buckets.keys()].sort((a, b) => a - b)
+  const scaleHigh = Math.max(lows, 1)
+  const scaleLow = Math.max(highs, 1)
+  const weights = lengths.map((len) => {
+    const bucket = buckets.get(len)!
+    return { len, high: bucket.high, weight: bucket.high * scaleHigh - bucket.low * scaleLow }
+  })
+  type Span = { start: number; end: number; weight: number; hits: number }
+  const betterSpan = (a: Span, b: Span) => a.weight > b.weight || (a.weight === b.weight && a.hits > b.hits)
+  // Linear-time DP over up to two disjoint byte-length intervals. This subsumes every single-threshold,
+  // single-interval, exterior-complement, and two-band length rule (e.g. bytes < 87 || 301 <= bytes <= 1173).
+  const prefix: Span[] = []
+  let curStart = 0
+  let curWeight = 0
+  let curHits = 0
+  let bestLeft: Span = { start: 0, end: -1, weight: 0, hits: 0 }
+  for (let i = 0; i < weights.length; i++) {
+    const item = weights[i]!
+    if (curWeight < 0 || (curWeight === 0 && curHits === 0)) {
+      curStart = i
+      curWeight = item.weight
+      curHits = item.high
+    } else {
+      curWeight += item.weight
+      curHits += item.high
+    }
+    const candidate: Span = { start: curStart, end: i, weight: curWeight, hits: curHits }
+    if (betterSpan(candidate, bestLeft)) bestLeft = candidate
+    prefix.push(bestLeft)
+  }
+  const suffix: Span[] = new Array(weights.length)
+  let curEnd = weights.length - 1
+  curWeight = 0
+  curHits = 0
+  let bestRight: Span = { start: weights.length, end: weights.length - 1, weight: 0, hits: 0 }
+  for (let i = weights.length - 1; i >= 0; i--) {
+    const item = weights[i]!
+    if (curWeight < 0 || (curWeight === 0 && curHits === 0)) {
+      curEnd = i
+      curWeight = item.weight
+      curHits = item.high
+    } else {
+      curWeight += item.weight
+      curHits += item.high
+    }
+    const candidate: Span = { start: i, end: curEnd, weight: curWeight, hits: curHits }
+    if (betterSpan(candidate, bestRight)) bestRight = candidate
+    suffix[i] = bestRight
+  }
+  let bestIntervals: [number, number][] = []
+  let bestObjective = -Infinity
+  let bestHits = -1
+  const consider = (spans: Span[]) => {
+    const active = spans.filter((s) => s.start <= s.end)
+    const objective = active.reduce((sum, s) => sum + s.weight, 0)
+    const hits = active.reduce((sum, s) => sum + s.hits, 0)
+    if (objective > bestObjective || (objective === bestObjective && hits > bestHits)) {
+      bestObjective = objective
+      bestHits = hits
+      bestIntervals = active.map((s) => [lengths[s.start]!, lengths[s.end]!])
+    }
+  }
+  consider([])
+  if (prefix.length) consider([prefix.at(-1)!])
+  for (let split = 0; split + 1 < weights.length; split++) {
+    consider([prefix[split]!, suffix[split + 1]!])
+  }
+  const { metrics, verdicts } = oracleScore(scored, ({ input }) => {
+    const bytes = Buffer.byteLength(input.text, 'utf8')
+    return bestIntervals.some(([start, end]) => bytes >= start && bytes <= end)
+  })
+  const { highRecall, underGraded, overGraded } = metrics
+  const gates = { highRecall: verdicts.highRecall!, underGraded: verdicts.underGraded!, overGraded: verdicts.overGraded! }
+  return { highRecall, underGraded, overGraded, verdicts: gates, passes: Object.values(gates).every((v) => v === 'pass') }
+}
+
+export function evaluateKeywordOracle(samples: ClassifyCase[]) {
+  const { highRecall, underGraded, overGraded } = oracleScore(samples,
+    ({ input }) => /(?:证|prove|审|audit|设计|design|为什么|why|不变)/iu.test(input.text)).metrics
+  return { highRecall, underGraded, overGraded }
 }

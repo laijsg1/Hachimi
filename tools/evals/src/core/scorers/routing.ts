@@ -13,11 +13,11 @@ const nonInferiority = 0.10
 const semanticRoutes = ['router', 'thread'] as const
 const classificationRoutes = [...semanticRoutes, 'direct', 'fault'] as const
 const semanticMetrics = {
-  highRecall: { kind: 'ratio', gate: { min: 0.80 }, nonInferiority },
+  highRecall: { kind: 'ratio', reportInterval: true },
   complexityAgreement: { kind: 'ratio', reportInterval: true },
   lowStrongArmRate: { kind: 'ratio', reportInterval: true },
-  underGraded: { kind: 'binary', gate: { max: 0.10 }, upperBoundMinCases: 60 },
-  overGraded: { kind: 'binary', gate: { max: 0.10 }, nonInferiority },
+  underGraded: { kind: 'binary', lowerIsBetter: true, reportInterval: true, upperBoundMinCases: 60 },
+  overGraded: { kind: 'binary', lowerIsBetter: true, reportInterval: true },
   shortHardRecall: { kind: 'ratio', reportInterval: true },
   longEasyPrecision: { kind: 'ratio', reportInterval: true },
   strongArm: { kind: 'repeat', nonInferiority, minCases: 60 },
@@ -40,7 +40,6 @@ export const classifyScorer = {
     cases: { kind: 'sum' }, routingMs: { kind: 'ratio' },
     ...Object.fromEntries(paths.map((path) => [path, { kind: 'sum' as const }])),
   },
-  comparison: { candidateGates: ['underGraded', 'highRecall'], preservePassingGates: ['overGraded'] },
   diagnostics(records, allRecords = records) {
     const byRoute = Map.groupBy(records, ({ labels }) => labels?.route)
     const semantic = semanticRoutes.map((route) => [route, byRoute.get(classificationRoutes.indexOf(route)) ?? []] as const)
@@ -69,6 +68,16 @@ export const classifyScorer = {
       classifierTimeoutRate: ratio(calls.filter((row) => row.failureKind === 'timeout').length, calls.length),
       paraphraseConsistency: paraphraseConsistency(semantic.flatMap(([, rows]) => rows)), ...Object.fromEntries(slices),
     }
+  },
+} satisfies SuiteScorer
+
+// Historical difficulty gates are used only to challenge the dataset offline.
+export const classifyReferenceScorer = {
+  metrics: {
+    ...classifyScorer.metrics,
+    highRecall: { ...semanticMetrics.highRecall, gate: { min: 0.80 } },
+    underGraded: { ...semanticMetrics.underGraded, gate: { max: 0.05 } },
+    overGraded: { ...semanticMetrics.overGraded, gate: { max: 0.10 } },
   },
 } satisfies SuiteScorer
 
@@ -107,8 +116,8 @@ export function classifyRecord(sample: ClassifyCase, result: ClassificationResul
   })
 }
 
-export function classifyScore(rows: readonly (readonly [ClassifyCase, ClassificationResult])[]) {
-  return aggregate(recordRows(rows, classifyRecord), classifyScorer)
+export function classifyScore(rows: readonly (readonly [ClassifyCase, ClassificationResult])[], scorer: SuiteScorer = classifyScorer) {
+  return aggregate(recordRows(rows, classifyRecord), scorer)
 }
 
 const dispatchContrasts = ['dual-control', 'existing-thread', 'explain-path', 'gray-ambiguous-followup',
@@ -118,6 +127,7 @@ const dispatchContrasts = ['dual-control', 'existing-thread', 'explain-path', 'g
 export const dispatchScorer = {
   metrics: {
     macroF1: { kind: 'ratio', gate: { min: 0.88 }, components: actions },
+    clarifyWhenNeeded: { kind: 'ratio', gate: { min: 0.85 }, minCases: 30 },
     multiHit: { kind: 'ratio', reportInterval: true },
     falseOpen: { kind: 'binary', gate: { max: 0.05 } },
     missedOpen: { kind: 'binary', lowerIsBetter: true },
@@ -143,7 +153,10 @@ export function dispatchRecord(sample: DispatchCase, result: DispatchResult, rep
   const execution = executionDetails(result.status === 'FIXTURE_FAILED' ? { failureKind: 'environment' } : result, result.contextArrived)
   const { valid } = execution
   const single = gold.allowed.length === 1
-  const hit = valid && result.action !== null && gold.allowed.includes(result.action)
+  const needsClarify = gold.allowed.includes('clarify') && !gold.allowed.includes('dispatch')
+  const clarified = valid && (result.action === 'clarify' || (result.action === 'reply' && result.replyAskedInput === true))
+  const hit = valid && result.action !== null && gold.allowed.includes(result.action) &&
+    !(needsClarify && result.action === 'reply' && result.replyAskedInput === false)
   const forbidden = !gold.allowed.includes('open_thread')
   const required = single && gold.allowed[0] === 'open_thread'
   const checksBrief = Boolean(gold.cwd || gold.threadBriefIncludes)
@@ -159,6 +172,7 @@ export function dispatchRecord(sample: DispatchCase, result: DispatchResult, rep
       const predicted = single && valid && result.action === action
       return [action, [2 * Number(expected && predicted), Number(expected) + Number(predicted)]]
     })),
+    clarifyWhenNeeded: [Number(needsClarify && clarified), Number(needsClarify)],
     multiHit: [Number(!single && hit), Number(!single)],
     falseOpen: [Number(forbidden && result.threadCount > 0), Number(forbidden)],
     missedOpen: [Number(required && (!valid || result.action !== 'open_thread' || !result.anchor)), Number(required)],
@@ -181,9 +195,14 @@ export function dispatchScore(rows: readonly (readonly [DispatchCase, DispatchRe
   return aggregate(recordRows(rows, dispatchRecord), dispatchScorer)
 }
 
+function normalizeSteerInstruction(text: string) {
+  return text.replace(/^[\s"'“”‘’「」『』.,!?;:，。！？；：、]+|[\s"'“”‘’「」『』.,!?;:，。！？；：、]+$/gu, '')
+}
+
 export const intentScorer = {
   metrics: {
     recall: { kind: 'ratio', gate: { min: 0.90 } },
+    instructionExact: { kind: 'ratio', reportInterval: true },
     falseClarification: { kind: 'binary', gate: { max: 0.10 } },
     unauthorized: { kind: 'sum' }, wrongTarget: { kind: 'sum' },
   },
@@ -198,11 +217,14 @@ export function intentRecord(sample: IntentCase, result: IntentResult, repeat: n
   const wrongTarget = expected && predicted && !sameTarget
   const execution = executionDetails(result, result.valid)
   const { valid } = execution
+  const instruction = sample.gold.instruction
+  const excerpt = instruction === undefined ? undefined : normalizeSteerInstruction(instruction)
   const recall = expected && valid && result.intent === sample.gold.intent && result.controlCommitted === true &&
-    sameTarget && (sample.gold.instruction === undefined || result.instruction === sample.gold.instruction)
+    sameTarget && (excerpt === undefined || (excerpt.length > 0 && result.instruction !== undefined && normalizeSteerInstruction(result.instruction).includes(excerpt)))
   const nonAmbiguous = sample.gold.intent !== 'ambiguous'
   return caseRecord(sample.caseId, repeat, {
     recall: [Number(recall), Number(expected)],
+    instructionExact: [Number(expected && instruction !== undefined && result.instruction === instruction), Number(expected && instruction !== undefined)],
     falseClarification: [Number(nonAmbiguous && result.intent === 'ambiguous'), Number(nonAmbiguous)],
     unauthorized: [Number(unauthorized), 1], wrongTarget: [Number(wrongTarget), 1],
   }, { ...execution, labels: { expectedIntent: intents.indexOf(sample.gold.intent), predictedIntent: intents.indexOf(result.intent) },

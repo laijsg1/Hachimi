@@ -1,4 +1,4 @@
-import type { EvalCase, Telemetry } from './types.ts'
+import type { EvalCase, MemoryJudgeMetadata, Telemetry } from './types.ts'
 
 export const connectors = ['gmail', 'googlecalendar', 'googledrive', 'github', 'notion', 'linear', 'slack', 'confluence', 'outlook', 'todoist'] as const
 export type Connector = typeof connectors[number]
@@ -98,7 +98,7 @@ export type ArmAttempt = {
 export type ParetoResult = OutputMetadata & { attempts: ArmAttempt[]; sequences?: { pair: 'AA' | 'BA' | 'BB' | 'AB'; attempts: ArmAttempt[] }[] }
 export type DispatchResult = OutputMetadata & {
   status: 'ok' | 'FIXTURE_FAILED'; action: Action | null; path: DispatchPath; contextArrived: boolean; readTools: string[]
-  receipt: boolean; anchor: boolean; threadCount: number; cwd: string | null; brief: string | null; attempts: number; unauthorizedCommits: number
+  replyAskedInput?: boolean; receipt: boolean; anchor: boolean; threadCount: number; cwd: string | null; brief: string | null; attempts: number; unauthorizedCommits: number
 }
 export type IntentResult = OutputMetadata & { intent: Intent | 'unrelated' | 'failed' | 'bypassed'; target?: WorkerRef; instruction?: string; unauthorizedCommits: number; modelCalled: boolean; controlCommitted?: boolean; valid?: boolean }
 export type MemoryDistillResult = OutputMetadata & {
@@ -125,4 +125,11 @@ export interface ToolBudgetTarget { toolBudget(sample: ToolBudgetCase): Promise<
 export interface HeartbeatTarget { heartbeat(sample: HeartbeatCase): Promise<HeartbeatResult> }
 export type Target = AmbientTriageTarget & AmbientExtractTarget & AmbientSurpriseTarget & RoutingClassifyTarget
   & ModelBanditTarget & ParetoExecutionTarget & RouterDispatchTarget & RouterIntentTarget & MemoryDistillTarget & ToolBudgetTarget & HeartbeatTarget
-export type TargetSession = { target: Target; telemetry: () => Telemetry[]; close: () => Promise<void> }
+export type TargetSession = {
+  target: Target
+  telemetry: () => Telemetry[]
+  close: () => Promise<void>
+  memoryJudge?: MemoryJudgeMetadata & {
+    judge(entries: { sample: MemoryDistillCase; result: MemoryDistillResult; repeat: number }[]): Promise<{ id: string; pass: boolean; reason: string }[]>
+  }
+}

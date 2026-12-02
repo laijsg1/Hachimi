@@ -24,12 +24,21 @@ const rubric = [
   'Return one judgment per id, with a brief reason. Never quote credentials.',
 ].join('\n')
 
+const reasoningEffort = 'medium'
+export function memoryJudgeMetadata() {
+  return { model, reasoningEffort, rubricHash: sha256(rubric) }
+}
+
+export function judgeMemoryBatch(entries: Entry[]) {
+  return judgeMemoryEntries(entries, createCodexMemoryJudge())
+}
+
 export function createCodexMemoryJudge(): MemoryJudge {
   return async (items) => {
     const cwd = await mkdtemp(join(tmpdir(), 'hachimi-memory-judge-'))
     try {
       await writeFile(join(cwd, 'schema.json'), JSON.stringify(z.toJSONSchema(response)), { mode: 0o600 })
-      const args = ['exec', '-m', model, '-c', 'model_reasoning_effort="medium"', '-s', 'read-only',
+      const args = ['exec', '-m', model, '-c', 'model_reasoning_effort=' + JSON.stringify(reasoningEffort), '-s', 'read-only',
         '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--ignore-rules', '-c', 'project_doc_max_bytes=0',
         '--disable', 'memories', '--disable', 'plugins', '--disable', 'apps', '--disable', 'shell_tool', '--disable', 'unified_exec',
         '--output-schema', 'schema.json', '-']
@@ -100,7 +109,7 @@ export async function judgeMemoryRun(root: string, runId: string, judge = create
     memoryRecord(sample, { ...result, judgeDurablePass: judgments[i]!.pass }, repeat))
   const { durableRecall, durableRecallSubstring } = aggregate(records, memoryScorer).metrics
   const summary = { runId, cases: samples.length, repeats: manifest.runs, durableRecall, durableRecallSubstring }
-  const report = { ...summary, model, reasoningEffort: 'medium', rubric, suiteHash: dev.suiteHashes['memory-distill'],
+  const report = { ...summary, ...memoryJudgeMetadata(), rubric, suiteHash: dev.suiteHashes['memory-distill'],
     outputsHash: sha256(bytes), judgments }
   assertPrivateSafe(JSON.stringify(report), samples.flatMap((s) => s.input.credentials ?? []))
   await putJSON(join(dir, 'memory-judge.local.json'), report)

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { join } from 'node:path'
 import { z } from 'zod'
 import type { DiffReport, Interval, MetricDiff, RunManifest, Score, Verdict } from '../contracts/types.ts'
@@ -18,6 +19,7 @@ const reportSchema = z.object({
     version: z.literal('1.7'), runId: z.string(), split: z.enum(['dev', 'holdout', 'redline', 'local']),
     runs: z.int().positive(), concurrency: z.int().positive(), selection: z.string().nullable(),
     suiteHashes: z.record(z.string(), z.string()), thresholdVersion: z.int(),
+    memoryJudge: z.object({ model: z.string(), reasoningEffort: z.string(), rubricHash: z.string() }).optional(),
   }),
   suites: z.record(z.string(), suiteSummary),
 })
@@ -160,6 +162,9 @@ export async function compareRuns(root: string, baseline: string, candidate: str
     : suiteKeys(manifest.suiteHashes) !== suiteKeys(suites))
   if (suiteKeys(from.suites) !== suiteKeys(to.suites) || invalidSelection) {
     throw new Error('Runs differ in suite selection')
+  }
+  if ('memory-distill' in to.suites && !isDeepStrictEqual(from.manifest.memoryJudge, to.manifest.memoryJudge)) {
+    throw new Error('Runs differ in memoryJudge')
   }
   const suites: DiffReport['suites'] = {}
   for (const name of Object.keys(to.suites)) {

@@ -53,9 +53,10 @@ type RunIdentity = {
   datasetHash: string
   snapshot: string | null
 }
+export type MemoryJudgeMetadata = { model: string; reasoningEffort: string; rubricHash: string }
 export type RunManifest = RunIdentity & (
   | { version: '1.4' | '1.5' | '1.6' }
-  | { version: '1.7'; concurrency: number; selection: string | null; suiteHashes: Record<string, string>; thresholdVersion: number; holdoutReuse?: number }
+  | { version: '1.7'; concurrency: number; selection: string | null; suiteHashes: Record<string, string>; thresholdVersion: number; holdoutReuse?: number; memoryJudge?: MemoryJudgeMetadata }
 )
 
 export type Verdict = 'pass' | 'fail' | 'insufficient_evidence'

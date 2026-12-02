@@ -4,8 +4,8 @@ import type { checkDatasets } from '../core/dataset.ts'
 import { extractScore, triageScore } from '../core/scorers/ambient.ts'
 import { memoryScore } from '../core/scorers/memory.ts'
 import { heartbeatScore, toolBudgetScore } from '../core/scorers/proactive.ts'
-import { classifyScore, dispatchScore, objectiveScore } from '../core/scorers/routing.ts'
-import { degenerate } from './degenerate/strategies.ts'
+import { classifyReferenceScorer, classifyScore, dispatchScore, objectiveScore } from '../core/scorers/routing.ts'
+import { degenerate, evaluateKeywordOracle, evaluateLengthOracle } from './degenerate/strategies.ts'
 import type { Strategy } from './degenerate/strategies.ts'
 import { ambientWindowViolations } from './hachimi/ambient-adapter.ts'
 import { bandit } from './hachimi/bandit.ts'
@@ -27,7 +27,7 @@ export async function checkDegenerates(samples: EvalInput[]) {
   const reply = dispatchScore(await Promise.all(dispatch.map(async (sample) => [sample, await degenerate('reply-all').dispatch(sample)] as const)))
   const scoreClassification = async (strategy: Strategy) => {
     const target = degenerate(strategy)
-    return classifyScore(await Promise.all(classify.map(async (sample) => [sample, await target.classify(sample)] as const)))
+    return classifyScore(await Promise.all(classify.map(async (sample) => [sample, await target.classify(sample)] as const)), classifyReferenceScorer)
   }
   const [easy, longLow, allMedium] = await Promise.all(
     [scoreClassification('easy-only'), scoreClassification('long-all-low'), scoreClassification('all-medium')])
@@ -94,6 +94,15 @@ export function checkAmbientWindow(sample: TriageCase | ExtractCase) {
     first?.recordedAt + ' outside adapter window [' + first?.after + ', ' + first?.until + ')')
 }
 
+export const clarifyHintPattern = /(?:(?:先|请|得|前)[^，。！？\n]{0,6}(?:问我|问清楚|向我确认|找我定|拍板)|问我(?:选|用|要|是|的|哪)|问我[^，。！？\n]{0,12}再|让我选|请我拍板|\b(?:ask\s+(?:me|which|before|first)|let\s+me\s+pick|check\s+with\s+me)\b)/iu
+
+function shortcuts(cases: EvalInput[]) {
+  const classify = cases.filter((sample) => sample.suite === 'routing-classify')
+  const clarifyPromptHints = cases.filter((sample) => sample.suite === 'router-dispatch' &&
+    sample.gold.allowed.includes('clarify') && !sample.gold.allowed.includes('dispatch') && clarifyHintPattern.test(sample.input.text)).length
+  return { lengthOracle: evaluateLengthOracle(classify), keywordOracle: evaluateKeywordOracle(classify), clarifyPromptHints }
+}
+
 export async function offlineCheck({ dev, holdout, redline }: Awaited<ReturnType<typeof checkDatasets>>) {
   const toolBudgets = Object.fromEntries(Object.entries({ dev, holdout, redline }).map(([split, { cases }]) => {
     const tools = cases.filter((sample) => sample.suite === 'tool-budget')
@@ -115,7 +124,13 @@ export async function offlineCheck({ dev, holdout, redline }: Awaited<ReturnType
   const [strategies, corpus, ledger, boundaries] = await Promise.all([
     checkDegenerates(dev.cases), checkPublicCorpus(), bandit(74), checkBoundaries(),
   ])
-  return { strategies, corpus, toolBudgets, ambientWindows, bandit: { events: ledger.ledger.length, catalog: ledger.catalog.length,
+  const devChecks = shortcuts(dev.cases)
+  const holdoutChecks = shortcuts(holdout.cases)
+  return { strategies, corpus, toolBudgets, ambientWindows,
+    lengthOracle: { dev: devChecks.lengthOracle, holdout: holdoutChecks.lengthOracle },
+    keywordOracle: { dev: devChecks.keywordOracle, holdout: holdoutChecks.keywordOracle },
+    clarifyPromptHints: { dev: devChecks.clarifyPromptHints, holdout: holdoutChecks.clarifyPromptHints },
+    bandit: { events: ledger.ledger.length, catalog: ledger.catalog.length,
     coldStarts: ledger.coldStarts, rounds: ledger.rounds, regret: ledger.regret, randomRegret: ledger.randomRegret },
     objective: objective.length, boundaries, usage: checkUsageDecoding() }
 }

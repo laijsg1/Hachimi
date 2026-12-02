@@ -15,13 +15,13 @@ import { pilotScenarios, runMultiTurnPilot } from '../src/adapters/hachimi/multi
 import { loadDataset, sha256 } from '../src/core/dataset.ts'
 import { aggregate } from '../src/core/records.ts'
 import { memoryRecord, memoryScorer } from '../src/core/scorers/memory.ts'
-import { classifyRecord, classifyScore, classifyScorer } from '../src/core/scorers/routing.ts'
+import { classifyRecord, classifyReferenceScorer, classifyScore, classifyScorer } from '../src/core/scorers/routing.ts'
 import { makeRun, putJSON, storageRoot } from '../src/core/storage.ts'
 
 test('degenerate predictions fail high recall and long-text undergrading, while medium predictions only populate reports', async () => {
   const samples = (await loadDataset('dev')).cases.filter((row) => row.suite === 'routing-classify')
   for (const strategy of ['all-medium', 'long-all-low'] as const) {
-    const score = classifyScore(await Promise.all(samples.map(async (s) => [s, await degenerate(strategy).classify(s)] as const)))
+    const score = classifyScore(await Promise.all(samples.map(async (s) => [s, await degenerate(strategy).classify(s)] as const)), classifyReferenceScorer)
     if (strategy === 'all-medium') {
       expect(score.metrics.highRecall).toBe(0)
       expect(score.gates.highRecall).toBe(false)

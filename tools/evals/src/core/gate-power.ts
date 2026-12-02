@@ -14,6 +14,7 @@ function eligibleMetrics(sample: EvalInput): string[] {
       return sample.gold.complexity === 'low' ? ['overGraded'] : []
     }
     case 'router-dispatch': return ['fixtures', ...(sample.gold.allowed.length === 1 ? ['macroF1'] : []),
+      ...(sample.gold.allowed.includes('clarify') && !sample.gold.allowed.includes('dispatch') ? ['clarifyWhenNeeded'] : []),
       ...(!sample.gold.allowed.includes('open_thread') ? ['falseOpen'] : [])]
     case 'router-intent': return [...(isControlIntent(sample.gold.intent) ? ['recall'] : []),
       ...(sample.gold.intent !== 'ambiguous' ? ['falseClarification'] : [])]

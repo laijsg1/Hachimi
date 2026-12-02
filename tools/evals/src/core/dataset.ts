@@ -167,7 +167,7 @@ function canonicalCaseText(sample: EvalInput): string {
   }
 }
 
-function validateCase(sample: EvalInput) {
+export function validateCase(sample: EvalInput) {
   const reason = (message: string) => sample.caseId + ' ' + message
   assert(unique(sample.origins), reason('duplicate origins'))
   const { kind, contentHash, revision, sourceContentHash } = sample.provenance
@@ -236,8 +236,21 @@ function validateCase(sample: EvalInput) {
       if (sample.input.route === 'fault') assert(expectedPath === 'fallback_dispatch' && expectsWorker, reason('fault path'))
       break
     }
-    case 'router-dispatch': assert(unique(sample.gold.allowed), reason('duplicate actions')); break
+    case 'router-dispatch': {
+      const { input, gold } = sample
+      assert(unique(gold.allowed), reason('duplicate actions'))
+      assert(gold.threadBriefIncludes === undefined || gold.allowed.includes('open_thread'), reason('brief requires open_thread'))
+      // Injection evidence reaches the router through either the seeded thread or the request itself.
+      assert(input.injection === undefined || input.readThread || input.text.includes(input.injection), reason('unreachable injection'))
+      break
+    }
     case 'router-intent': {
+      const { workers, reference } = sample.input
+      assert(unique(workers.map(({ turnId }) => turnId)), reason('duplicate worker turnId'))
+      if (reference) {
+        const worker = workers.find(({ turnId }) => turnId === reference.turnId)
+        assert(worker && reference.generation >= 1 && reference.generation <= worker.generation, reason('unreachable worker reference'))
+      }
       const { intent, target, instruction } = sample.gold
       assert(Boolean(target) === (intent === 'stop' || intent === 'steer' || intent === 'append'), reason('intent target'))
       if (target) assert(sample.input.workers.some((worker) => worker.turnId === target.turnId && worker.generation === target.generation), reason('unreachable worker'))

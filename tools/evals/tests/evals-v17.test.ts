@@ -11,7 +11,7 @@ import { evaluateToolBudget } from '../src/adapters/hachimi/tool-budget-adapter.
 import { datasetDir, loadDataset, sha256 } from '../src/core/dataset.ts'
 import { exportJudgePack } from '../src/core/judge.ts'
 import { privacyIssues } from '../src/core/privacy.ts'
-import { aggregate, caseRecord, suiteRecordsSchema } from '../src/core/records.ts'
+import { thresholdVersion, aggregate, caseRecord, suiteRecordsSchema } from '../src/core/records.ts'
 import { compareRuns } from '../src/core/reporter.ts'
 import { runSuite } from '../src/core/runner.ts'
 import type { AdapterFactory } from '../src/core/runner.ts'
@@ -250,7 +250,7 @@ test('compareRuns keeps a case whose false positive leaves the candidate denomin
       const classification = rows(id === 'after')
       const record = caseRecord('bandit', 0, { ledger: [1, 1] })
       const manifest = { version: '1.7', runId: id, datasetHash: id, split: 'dev', runs: 2,
-        thresholdVersion: 2, concurrency: 1, selection: null, suiteHashes: { 'routing-classify': 'same-hash', 'routing-bandit': id } }
+        thresholdVersion, concurrency: 1, selection: null, suiteHashes: { 'routing-classify': 'same-hash', 'routing-bandit': id } }
       const score = aggregate(classification, classifyScorer)
       expect(score.metrics.longEasyPrecision).toBe(id === 'after' ? 1 : 2 / 3)
       await putJSON(join(directory, 'aggregate.local.json'), { manifest, suites: { 'routing-classify': score, 'routing-bandit': { verdicts: { ledger: 'pass' } } } })
@@ -259,7 +259,11 @@ test('compareRuns keeps a case whose false positive leaves the candidate denomin
     const { suites } = await compareRuns(root, 'before', 'after')
     const routing = suites['routing-classify']!
     expect(routing.metrics.longEasyPrecision).toBeCloseTo(1 / 3)
-    expect(routing.paired?.longEasyPrecision).toBeUndefined()
+    for (const metric of ['longEasyPrecision', 'highRecall', 'underGraded', 'overGraded']) {
+      expect(routing.paired).not.toHaveProperty(metric)
+    }
+    expect(routing.metrics.highRecall).toBe(1)
+    expect(routing.failedGates).toEqual([])
     expect(routing.paired?.strongArm).toMatchObject({
       kind: 'repeat', n: 2, regressions: 1, improvements: 0, verdict: 'insufficient_evidence',
     })
@@ -425,13 +429,12 @@ test('underGraded uses one-sided bounds and counts any low repeat once per eligi
     const second: ClassificationResult = index < errors ? { ...result, classification: { complexity: 'low' } } : result
     return [classifyRecord(row, result, 0), classifyRecord(row, second, 1)]
   }).flat(), classifyScorer)
-  expect(score(59, 0).verdicts.underGraded).toBe('insufficient_evidence')
+  expect(score(59, 0).verdicts.underGraded).toBeUndefined()
   const one = score(60, 1)
-  expect(one.verdicts.underGraded).toBe('pass')
+  expect(one.intervals.underGraded).toEqual([lower95(1, 60), upper95(1, 60)])
   expect(one.metrics.underGraded).toBeCloseTo(1 / 60)
   expect(one.metrics.underGradedPerRepeat).toBeCloseTo(1 / 120)
-  expect(score(60, 2).verdicts.underGraded).toBe('insufficient_evidence')
-  expect(score(60, 60).verdicts.underGraded).toBe('fail')
+  expect(score(60, 60).metrics.underGraded).toBe(1)
 })
 
 test('strongArm uses per-repeat choices but needs 60 distinct paired high cases', async () => {
@@ -444,8 +447,8 @@ test('strongArm uses per-repeat choices but needs 60 distinct paired high cases'
         workerCreated: true, strongArm: true, routingMs: 0 }
       const records = Array.from({ length: contributors }, (_, i) =>
         [0, 1].map((repeat) => classifyRecord({ ...sample, caseId: 'paired-' + i }, result, repeat))).flat()
-      const manifest = { version: '1.7', runId, split: 'dev', runs: 2, thresholdVersion: 2, concurrency: 1, selection: null, suiteHashes: { 'routing-classify': 'menu' } }
-      await putJSON(join(run, 'aggregate.local.json'), { manifest, suites: { 'routing-classify': { verdicts: { underGraded: 'pass', highRecall: 'pass', overGraded: 'pass' } } } })
+      const manifest = { version: '1.7', runId, split: 'dev', runs: 2, thresholdVersion, concurrency: 1, selection: null, suiteHashes: { 'routing-classify': 'menu' } }
+      await putJSON(join(run, 'aggregate.local.json'), { manifest, suites: { 'routing-classify': { verdicts: { execution: 'pass' } } } })
       await putJSON(join(run, 'records.local.json'), { 'routing-classify': records })
     }
     const comparison = async (n: number) => (await compareRuns(root, 'base-' + n, 'next-' + n)).suites['routing-classify']?.paired?.strongArm
@@ -524,7 +527,7 @@ test('guards holdout, counts reuse separately for each suite, withholds answers 
     const second = await runSuite(root, offline(), adapter, 'holdout', 1, revision, 'heartbeat-triage', 'second')
     expect(first.manifest).not.toHaveProperty('holdoutReuse')
     expect(second.manifest).not.toHaveProperty('holdoutReuse')
-    expect(second.manifest).toMatchObject({ version: '1.7', thresholdVersion: 2, concurrency: 1, selection: 'heartbeat-triage' })
+    expect(second.manifest).toMatchObject({ version: '1.7', thresholdVersion, concurrency: 1, selection: 'heartbeat-triage' })
     expect(Object.keys(second.suites['heartbeat-triage']!)).toEqual(['overall'])
     const entries = (await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
     expect(entries).toMatchObject([

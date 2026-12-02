@@ -52,7 +52,7 @@ export function recordRows<S extends { caseId: string }, R>(
 }
 
 export const minimumRatioCases = 30
-export const thresholdVersion = 2
+export const thresholdVersion = 3
 
 type Gate = { min: number } | { max: number }
 export type Metric = {

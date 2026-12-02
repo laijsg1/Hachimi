@@ -5,6 +5,7 @@ import type { AgyRuntime } from './hachimi/agy-runtime.ts'
 import { createAgyRuntime, observeWorker } from './hachimi/agy-runtime.ts'
 import { extract, surprise, triage } from './hachimi/ambient-adapter.ts'
 import { evaluateHeartbeat } from './hachimi/heartbeat-adapter.ts'
+import { judgeMemoryBatch, memoryJudgeMetadata } from './hachimi/memory-judge.ts'
 import { memoryDistill } from './hachimi/memory-adapter.ts'
 import { evaluateToolBudget } from './hachimi/tool-budget-adapter.ts'
 import { bandit, classify } from './hachimi/routing-adapter.ts'
@@ -35,7 +36,7 @@ export async function createTarget(name: string, _offlineOnly = false, dispatchC
       return evaluateHeartbeat(observeWorker(rt, undefined, rt.proactive), sample)
     },
   }
-  return { target, telemetry: () => runtime?.telemetry ?? [], close: async () => { await runtime?.close() } }
+  return { target, memoryJudge: { ...memoryJudgeMetadata(), judge: judgeMemoryBatch }, telemetry: () => runtime?.telemetry ?? [], close: async () => { await runtime?.close() } }
 }
 
 export { offlineCheck } from './offline-check.ts'
