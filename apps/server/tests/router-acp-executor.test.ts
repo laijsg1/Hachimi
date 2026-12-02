@@ -638,8 +638,7 @@ it('reuses a single resident coord process across turns with 0 restarts, 1 sessi
   } finally { await f.close() }
 })
 
-it('runs idle /compact when context >= threshold, skips /compact when < threshold, and records router_compact usage', async () => {
-  // Case A: < threshold -> skips /compact, stops & seals directly.
+it('skips idle /compact when context < threshold and seals for resume', async () => {
   const low = await residentFixture({
     usage: true,
     steps: [{ type: 'update', update: { sessionUpdate: 'usage_update', used: 40, size: 1000, usage: { inputTokens: 30, outputTokens: 10 } } }],
@@ -663,8 +662,9 @@ it('runs idle /compact when context >= threshold, skips /compact when < threshol
     expect((await low.runTurn('resumed without compact', makeCont(2))).status).toBe('completed')
     expect(low.coordLaunches).toBe(2)
   } finally { await low.close() }
+})
 
-  // Case B: >= threshold -> runs /compact, updates contextTokens via onCompacted, records router_compact usage, seals & resumes.
+it('runs idle /compact when context >= threshold, records router_compact usage, and seals for resume', async () => {
   const high = await residentFixture({
     usage: true,
     steps: [{ type: 'update', update: { sessionUpdate: 'usage_update', used: 150, size: 1000, usage: { inputTokens: 140, outputTokens: 10 } } }],
