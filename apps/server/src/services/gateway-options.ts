@@ -21,6 +21,7 @@ import type { GatewayAppsOptions } from './gateway-apps.ts'
 import type { WorkerBrokerAccess } from './mcp-broker.ts'
 import type { TurnV2 } from '@hachimi/protocol'
 import { createOutboundHttp } from '../security/outbound-http.ts'
+import { defaultRouterReserveMiB } from './memory-budget.ts'
 import type { MemorySample } from './memory-budget.ts'
 import { vpsProvisionRunner } from './vps-provision.ts'
 import type { VpsProvisionRunner } from './vps-provision.ts'
@@ -126,7 +127,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     if (!brokerPort || String(brokerPort) !== applied) throw new Error('broker_firewall_port_mismatch')
   }
   return {
-    routerResidentReserveMiB: Number(env.HACHIMI_ROUTER_RESIDENT_RESERVE_MIB ?? 256),
+    routerResidentReserveMiB: Number(env.HACHIMI_ROUTER_RESIDENT_RESERVE_MIB ?? defaultRouterReserveMiB),
     routerSessionCache: {
       idleMs: env.HACHIMI_ROUTER_CACHE_IDLE_MS === undefined ? undefined : Number(env.HACHIMI_ROUTER_CACHE_IDLE_MS),
       compactTimeoutMs: Number(env.HACHIMI_ROUTER_COMPACT_TIMEOUT_MS ?? 30_000),

@@ -150,7 +150,10 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
           void run.then(release, release).catch(() => { process.stderr.write('Router 投递释放失败\n') })
         }
       }
-      if (signal.aborted) { hooks.steering.finish(task, released, cancelled); return }
+      if (signal.aborted) {
+        hooks.steering.finish(task, released || routerDeliveryDrained(db, task), released ? cancelled : undefined)
+        return
+      }
       const proposal = readRouterCheck(db, task)
       if (!released && proposal?.cause === 'proposal' && routerDeliveryDrained(db, task)) released = true
       const timedOut = timeout.aborted

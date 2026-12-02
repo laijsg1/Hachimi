@@ -51,7 +51,7 @@ import { gatewayApps } from './gateway-apps.ts'
 import { createWorkbenchTools } from './workbench-tools.ts'
 import { createMcpBroker } from './mcp-broker.ts'
 import type { PermissionRequest } from '@hachimi/protocol'
-import { createMemoryBudget, sampleProcessRssBytes } from './memory-budget.ts'
+import { createMemoryBudget, defaultRouterReserveMiB, sampleProcessRssBytes } from './memory-budget.ts'
 import type { MemorySample } from './memory-budget.ts'
 
 import type { GatewayOptions } from './gateway-options.ts'
@@ -140,7 +140,7 @@ export async function createGateway(options: GatewayOptions) {
   const activeRouterPids = new Set<number>()
   const budget = createMemoryBudget({ maxPhysicalWorkerSlots: options.workerSlots ?? (options.localWorker ? 2 : undefined),
     probe: options.memoryProbe ?? (isolated ? () => testMemory : undefined),
-    routerBytes: (options.routerResidentReserveMiB ?? 256) * 1024 ** 2,
+    routerBytes: (options.routerResidentReserveMiB ?? defaultRouterReserveMiB) * 1024 ** 2,
     activeRouterRss: isolated || options.memoryProbe ? undefined : () => sampleProcessRssBytes([...activeRouterPids]),
     activeWorkerRss: isolated ? undefined : () => sampleProcessRssBytes([...activeWorkerPids]),
   })

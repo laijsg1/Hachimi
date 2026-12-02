@@ -195,7 +195,7 @@ it('isolates a stuck cancellation while a sibling keeps its approval and immutab
   expect(new Set(started.map(({ pid }) => pid)).size).toBe(2)
   expect(new Set(started.map(({ sessionId }) => sessionId)).size).toBe(2)
   expect((await fixture.api('primary/turns/' + a.id + '/cancel', 'POST', { expectedGeneration: a.generation })).status).toBe(202)
-  await expect.poll(async () => (await fixture.tasks()).find(({ id }) => id === a.id)?.executionStatus, poll).toBe('interrupted_unknown')
+  await expect.poll(async () => (await fixture.tasks()).find(({ id }) => id === a.id)?.executionStatus, poll).toBe('cancelled')
   await fixture.release('stuck-a')
   expect(await fixture.effects().catch(() => '')).toBe('')
   const awaiting = (await fixture.bootstrap()).pendingPermissions[0]
@@ -325,7 +325,7 @@ it('reclaims the blocked Worker process while preserving a healthy sibling', asy
   await expect.poll(() => fixture.reached('last-sibling'), poll).toBe(true)
   const originalPid = (await fixture.prompts())[0]?.pid
   expect((await fixture.api('primary/turns/' + aWorker.id + '/cancel', 'POST', { expectedGeneration: 1 })).status).toBe(202)
-  await expect.poll(async () => (await fixture.workerFor(a.turn.id)).executionStatus, poll).toBe('interrupted_unknown')
+  await expect.poll(async () => (await fixture.workerFor(a.turn.id)).executionStatus, poll).toBe('cancelled')
   expect(() => process.kill(originalPid!, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
   await fixture.release('last-sibling')
   await expect.poll(async () => (await fixture.workerFor(b.turn.id)).executionStatus, poll).toBe('completed')

@@ -6,6 +6,7 @@ import { formatCurrentLocalTime } from '../proactive/cron-schedule.ts'
 import type { AttachmentStore } from './attachments.ts'
 import { contextEnvelope } from './context-envelope.ts'
 import { limitBytes } from '../db/context-text.ts'
+import { memoryIdentity, routerSeedMemory } from '../router-seed-memory.ts'
 import type { projectRouterInput } from './router-projection.ts'
 import { messagePointer, pointerBlock, routerPreviewBytes } from './router-readback.ts'
 import type { RouterIntentInput } from '../db/router-intent-input.ts'
@@ -36,7 +37,7 @@ export async function routerPrompt(context: ReturnType<typeof readTaskContext>, 
   const { batchSources } = context
   return checked([
     section(routerInstructions(recallEnabled, Boolean(batchSources.length)), 'router'),
-    ...memoryBlocks(context.memory),
+    ...routerMemoryBlocks(routerSeedMemory(context.memory), envelope),
     ...ambient,
     ...historyBlocks(context, envelope),
     ...(threadDirectory ? [section(envelope(threadDirectory, 12 * 1024, textWireBytes), 'task-threads')] : []),
@@ -59,16 +60,29 @@ function routerInstructions(recallEnabled: boolean, batch: boolean) {
 type Material = ReturnType<ReturnType<typeof projectRouterInput>['material']>
 type Snapshot = ReturnType<typeof readTaskContext>
 type Envelope = ReturnType<typeof contextEnvelope>
+function dataBlock(envelope: Envelope, name: string, rows: unknown, bytes?: number) {
+  const text = JSON.stringify(rows)
+  return section(envelope(text, bytes ?? 6 * Buffer.byteLength(text) + 256, textWireBytes), name)
+}
+
+function routerMemoryBlocks({ memory, memoryIndex }: Pick<Material, 'memory' | 'memoryIndex'>, envelope: Envelope) {
+  const blocks = memory.flatMap((fact) => [
+    dataBlock(envelope, 'memory-identity', memoryIdentity(fact)), ...memoryBlocks([fact]),
+  ])
+  if (memoryIndex.length) {
+    blocks.push(dataBlock(envelope, 'memory-index', memoryIndex))
+    blocks.push(section('如需索引中某条记忆的正文，调用 recall_context，传入 { pointer: { kind: "memory", category, factKey } }，也可直接传入 { category, factKey }（适用于长键）。', 'router'))
+  }
+  return blocks
+}
+
 export async function routerSessionPrompt(input: {
   snapshot: Snapshot; material: Material; sessionId: string; seed: boolean; cancelledNotice?: boolean; attachments?: AttachmentStore
   controlTargets: RouterIntentInput['activeWorkers']; recall: boolean; handback?: WorkerHandbackRecord
 }) {
   const { snapshot, material, sessionId, seed, attachments, controlTargets, recall, handback } = input
   const envelope = contextEnvelope()
-  const data = (name: string, rows: unknown, bytes?: number) => {
-    const text = JSON.stringify(rows)
-    return section(envelope(text, bytes ?? 6 * Buffer.byteLength(text) + 256, textWireBytes), name)
-  }
+  const data = (name: string, rows: unknown, bytes?: number) => dataBlock(envelope, name, rows, bytes)
   const batch = material.current.length > 1
   const instructions = seed
     ? routerInstructions(recall, batch)
@@ -76,10 +90,7 @@ export async function routerSessionPrompt(input: {
   const blocks: ContentBlock[] = [section(instructions, 'router')]
   if (input.cancelledNotice) blocks.push(section('上一轮已被用户停止。已停止批次中的所有消息仅作历史背景；只有本轮认证 origin 可以授权新的控制操作。', 'router'))
   if (seed) blocks.push(...historyBlocks({ ...snapshot, recentWorkers: [], replyTo: undefined }, envelope))
-  for (const fact of material.memory) {
-    blocks.push(data('memory-identity', { category: fact.category, factKey: fact.factKey }))
-    blocks.push(...memoryBlocks([fact]))
-  }
+  blocks.push(...routerMemoryBlocks(material, envelope))
   if (material.removedMemory.length) blocks.push(data('memory-removed', material.removedMemory))
   const workers = material.tasks.filter((task) => !('cwd' in task))
   const threads = material.tasks.filter((task) => 'cwd' in task)

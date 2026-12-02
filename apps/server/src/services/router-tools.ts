@@ -9,7 +9,7 @@ import {
   clarification, commitRouterMutation, droppedStopNotice, liveRouter, mutationKey, noteDroppedStopAfterDispatch,
 } from '../db/router-decisions.ts'
 import type { AttachmentStore } from './attachments.ts'
-import { createRouterReadback, routerReadbackInput } from './router-readback.ts'
+import { createRouterReadback, routerMemoryLookup, routerReadbackInput } from './router-readback.ts'
 import { maxPromptBytes } from './attachments.ts'
 import { WorkbenchError } from './workbench-error.ts'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
@@ -42,7 +42,7 @@ const openThreadInput = z.strictObject({
 const readThreadInput = z.strictObject({ sessionId: idSchema, limit: z.int().min(1).max(30).optional() })
 export const routerToolSchemas = {
   list_workers: z.strictObject({}),
-  recall_context: recallFields.extend(routerReadbackInput.partial().shape),
+  recall_context: recallFields.extend(routerReadbackInput.partial().shape).extend(routerMemoryLookup.partial().shape),
   dispatch_worker: dispatchInput,
   stop_worker: cancelTurnRequestSchema,
   steer_worker: steerInput,
@@ -75,7 +75,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
   let calls = 0
   let proposed = false
   const live = () => !signal.aborted && (options.valid?.() ?? true) && Boolean(liveRouter(db, task))
-  const boundary = { sessionId: task.sessionId, watermarkSeq: task.inputWatermarkSeq, maxSettledOrder: options.maxSettledOrder }
+  const boundary = { memoryRevision: task.memoryRevision, sessionId: task.sessionId, watermarkSeq: task.inputWatermarkSeq, maxSettledOrder: options.maxSettledOrder }
   const readback = createRouterReadback(db, boundary, live, options.attachments, task.id)
 
   function read(name: 'list_workers' | 'recall_context' | 'read_task_thread', args: unknown) {
@@ -116,10 +116,16 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
       return { error: '工具调用无效' }
     }
     const { name, callId, input: args } = parsed.data
+    if (name === 'recall_context' && args && typeof args === 'object' && ('category' in args || 'factKey' in args)) {
+      const request = routerMemoryLookup.safeParse(args)
+      if (!request.success) return { error: '读取参数无效' }
+      const { cursor, category, factKey } = request.data
+      return readback.read({ pointer: { kind: 'memory', category, factKey }, cursor })
+    }
     if (name === 'recall_context' && args && typeof args === 'object' && 'pointer' in args) {
       const request = routerReadbackInput.safeParse(args)
       if (!request.success) return { error: '读取参数无效' }
-      if (request.data.pointer.kind === 'bypassed' || request.data.pointer.kind === 'message' || request.data.pointer.kind === 'attachment') return readback.read(request.data)
+      if (request.data.pointer.kind !== 'worker' && request.data.pointer.kind !== 'exchange') return readback.read(request.data)
     }
     if (name === 'list_workers' || name === 'recall_context' || name === 'read_task_thread') return read(name, args)
     if (name === 'open_task_thread') {

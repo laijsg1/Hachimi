@@ -172,7 +172,8 @@ export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: str
     && row.invalidation_reason === null && (status === 'completed' || status === 'cancelled')
   const final = !sent ? 'abandoned' : status === 'interrupted_unknown' ? 'unknown' : 'committed'
   db.prepare('UPDATE session_deliveries SET state=? WHERE id=?').run(final, lease.deliveryId)
-  releaseBinding(db, lease, ready, String(row.invalidation_reason ?? ('worker_' + status)))
+  const reason = row.status === 'draining' && sent && status === 'cancelled' && !ready ? 'worker_cancel_unsettled' : 'worker_' + status
+  releaseBinding(db, lease, ready, String(row.invalidation_reason ?? reason))
 }
 
 export function abandonFailedWorkerAttempt(db: DatabaseSync, task: TurnV2) {

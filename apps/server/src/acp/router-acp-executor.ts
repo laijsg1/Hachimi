@@ -75,6 +75,7 @@ export type ActiveRound = RouterRound & { session?: string; tools: Set<string>; 
 export type RouterExecutorOptions = {
   allowRouter?: () => Promise<boolean>
   model?: string; thought?: string; maxSessions?: number; idleMs?: number; cancelMs?: number
+  modelRetryDelaysMs?: readonly number[]
   compactThresholdTokens?: number; compactInstructions?: string; compactTimeoutMs?: number
   coord?: Pick<RouterCoordServer, 'openConnection'>
   systemPromptAppend?: string
@@ -127,7 +128,7 @@ export class RouterAcpExecutor {
     const round = this.hot === proc ? this.round : undefined
     proc.stop ??= Promise.resolve().then(async () => {
       if (proc.permissionSettled) {
-        await Promise.race([proc.permissionSettled, delay(this.options.cancelMs ?? 750, undefined, { ref: false })])
+        await Promise.race([proc.permissionSettled, delay(this.options.cancelMs ?? 3000, undefined, { ref: false })])
       }
       proc.death.abort()
       try {
@@ -221,7 +222,9 @@ export class RouterAcpExecutor {
       }
       if (!proc.death.signal.aborted && !round.failed) {
         void proc.client.cancel(session).catch(() => undefined)
-        const settled = await Promise.race([prompt.catch(() => undefined), delay(this.options.cancelMs ?? 750)])
+        const grace = Promise.withResolvers<undefined>()
+        const timer = setTimeout(() => grace.resolve(undefined), this.options.cancelMs ?? 3000).unref()
+        const settled = await Promise.race([prompt.catch(() => undefined), grace.promise]).finally(() => clearTimeout(timer))
         if (settled?.stopReason) { round.terminal = true; round.cancelledReply = settled.stopReason === 'cancelled' }
         else await this.stop(proc)
       } else await this.stop(proc)
@@ -269,6 +272,7 @@ export class RouterAcpExecutor {
       })
       return { proc, offer: proc.coordOffer, signal }
     }
+    const modelRetryDelays = this.options.modelRetryDelaysMs ?? [250, 600, 1200]
     for (let retry = 0; ; retry++) {
       await this.reset
       round.signal.throwIfAborted()
@@ -314,13 +318,15 @@ export class RouterAcpExecutor {
         const offer = previous
           ? await proc.client.resumeSession(previous, this.boundary.cwd, config)
           : await proc.client.newSession(this.boundary.cwd, config)
-        if (round.mode === 'coord' && round.continuation && !previous && !offer.model && retry < 2) {
+        const retryDelay = modelRetryDelays[retry]
+        if (continuation && !previous && !offer.model && retry < 3 && retryDelay !== undefined) {
           proc.retain = undefined
           proc.coordContinuation = undefined // No prompt was sent on this cold negotiation attempt.
           round.session = undefined
           fallback.length = 0
           await this.stop(proc)
           await this.reset
+          await delay(retryDelay, undefined, { signal: round.signal })
           continue
         }
         if (previous && (offer.model !== expected?.model || offer.thoughtLevel !== expected.thought)) {
@@ -374,7 +380,7 @@ export class RouterAcpExecutor {
       })
       this.options.onNegotiated?.({ ...offer, modeId: offer.modeId, mode: round.mode, tier, fallback })
       if (!offer.model) recycle = true
-      if (round.mode === 'zero_tool' && !offer.model) throw new Error('router_model_unreported')
+      if ((round.mode === 'zero_tool' || continuation) && !offer.model) throw new Error('router_model_unreported')
       signal.throwIfAborted()
       if (continuation && !await continuation.verifyIdentity()) throw new Error('router_credential_changed')
       if (round.mode === 'coord' && !round.compact && proc.coordConnection && round.turnLease) {

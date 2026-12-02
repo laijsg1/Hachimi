@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { attachmentIdsForMessage } from './attachments.ts'
+import { transaction } from './database.ts'
 import { limitBytes } from './context-text.ts'
 import { listTaskThreads } from './task-threads.ts'
 
@@ -54,12 +55,24 @@ export function routerBypassedMessages(
 export function updateRouterCompactedBinding(
   db: DatabaseSync, homeScope: string, routerId: string, fence: number, contextTokens: number | null, modelCallMs: number,
 ) {
-  db.prepare(`
-    UPDATE session_bindings
-    SET estimated_context_tokens = coalesce(?, estimated_context_tokens),
-        last_model_call_ms = ?
-    WHERE home_scope = ? AND router_id = ? AND ((status='busy' AND version=?) OR (status='ready' AND version=?))
-  `).run(contextTokens, modelCallMs, homeScope, routerId, fence, fence + 1)
+  transaction(db, () => {
+    const updated = db.prepare(`
+      UPDATE session_bindings SET estimated_context_tokens=coalesce(?, estimated_context_tokens), last_model_call_ms=?
+      WHERE home_scope=? AND router_id=? AND ((status='busy' AND version=?) OR (status='ready' AND version=?))
+      RETURNING status
+    `).get(contextTokens, modelCallMs, homeScope, routerId, fence, fence + 1)
+    if (!updated) return
+    db.prepare(`
+      UPDATE router_sessions SET projection_json=json_set(projection_json,
+        '$.tasks',json('{}'),'$.ambient',json('{}'),'$.memoryIndexPending',json('true')) WHERE primary_session_id=?
+    `).run(routerId)
+    // A confirmed prompt may still be waiting for its business settlement.
+    // Keep all exposure digests in its target until that settlement succeeds.
+    if (updated.status === 'busy') db.prepare(`
+      UPDATE session_deliveries SET target_json=json_set(target_json,'$.projection.memoryIndexPending',json('true'))
+      WHERE home_scope=? AND fence=? AND state='sending'
+    `).run(homeScope, fence)
+  })
 }
 
 export function routerCurrentOrigin(db: DatabaseSync, task: TurnV2) {

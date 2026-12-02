@@ -12,7 +12,7 @@ import { taskChainSchemaAvailable } from './task-chains.ts'
 
 const digests = z.record(z.string(), z.string())
 export const routerProjection = z.strictObject({
-  privacy: z.int(), vault: z.boolean(), radar: digests, tasks: digests, memory: digests, ambient: digests,
+  privacy: z.int(), vault: z.boolean(), radar: digests, tasks: digests, memory: digests, ambient: digests, memoryIndexPending: z.boolean().optional(),
 })
 const targetSchema = z.strictObject({
   seq: z.int().nonnegative(), settled: z.int().nonnegative(), memory: z.int().nonnegative(), ambient: z.int().nonnegative(),
@@ -170,11 +170,12 @@ export function settleRouterDelivery(db: DatabaseSync, task: TurnV2, outcome: 'c
   let committed = false
   if (sending && outcome === 'completed' && row.status === 'busy' && typeof row.last_process_id === 'string' && typeof row.last_process_generation === 'number') {
     const target = targetSchema.parse(JSON.parse(String(row.target_json)))
+    const projection = target.projection.memoryIndexPending ? { ...target.projection, tasks: {}, ambient: {} } : target.projection
     committed = db.prepare(`
       UPDATE router_sessions SET last_consumed_seq=?,settled_order=?,memory_revision=?,ambient_revision=?,
         active_tasks_digest=?,projection_json=? WHERE primary_session_id=? AND last_consumed_seq=? AND settled_order=?
           AND memory_revision=? AND ambient_revision=?
-    `).run(target.seq, target.settled, target.memory, target.ambient, target.tasksDigest, JSON.stringify(target.projection),
+    `).run(target.seq, target.settled, target.memory, target.ambient, target.tasksDigest, JSON.stringify(projection),
       task.sessionId, target.previousSeq, target.previousSettled, target.previousMemory, target.previousAmbient).changes === 1
     if (!committed) throw new Error('router_watermark_conflict')
   }

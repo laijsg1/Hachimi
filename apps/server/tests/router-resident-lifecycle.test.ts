@@ -7,7 +7,11 @@ import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import type { BrokerRpc } from '../src/services/broker-http.ts'
 import * as broker from '../src/services/broker-http.ts'
 import { createRouterCoordServer } from '../src/services/router-coord-server.ts'
-import { findTask } from '../src/db/primary-tasks.ts'
+import { readRouterCheck } from '../src/db/router-checks.ts'
+import type { RouterTool } from '../src/services/router-tools.ts'
+import type { RouterIntentVerifier } from '../src/services/router-intent-guard.ts'
+import { admitWorkerFixture } from './support/worker-admission.ts'
+import { claimTask, findTask } from '../src/db/primary-tasks.ts'
 import { readRouterBinding, readRouterSession, routerStorageResult } from '../src/db/router-sessions.ts'
 import { stalledTasks } from '../src/db/steering.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
@@ -17,9 +21,10 @@ import { createPrimaryRouter } from '../src/services/primary-router.ts'
 import { createSteerCoordinator } from '../src/services/steer-coordinator.ts'
 import { scheduledRouter } from './support/scheduled-router.ts'
 
-async function fixture(idleMs = 60_000, tokens = 40_000, compactTimeoutMs = 30_000) {
+async function fixture(idleMs = 60_000, tokens = 40_000, compactTimeoutMs = 30_000,
+  options: NonNullable<Parameters<typeof scheduledRouter>[1]> & { verifier?: RouterIntentVerifier } = {}) {
   const scheduler = fc.sample(fc.scheduler(), { numRuns: 1, seed: 104 })[0]!
-  const h = await scheduledRouter(scheduler, { idleMs, cancelMs: 25, tokens, compactTimeoutMs })
+  const h = await scheduledRouter(scheduler, { idleMs, cancelMs: 25, tokens, compactTimeoutMs, ...options })
   const events = createGatewayEvents()
   const permissions = createPermissionCoordinator(h.db, h.epoch, events, createGatewayGates(), new AbortController().signal, 60_000, () => {})
   const steering = createSteerCoordinator({ db: h.db, sessionId: h.sessionId, epoch: h.epoch, permissions,
@@ -34,9 +39,13 @@ async function fixture(idleMs = 60_000, tokens = 40_000, compactTimeoutMs = 30_0
     await pauses.get('confirmed')?.()
     return result
   }
-  const primary = createPrimaryRouter(h.db, (input) => channel.execute({ ...input, mode: 'coord', blocks: [...input.context!.blocks] }), {
+  let tool: RouterTool | undefined
+  const primary = createPrimaryRouter(h.db, (input) => {
+    tool = input.tool
+    return channel.execute({ ...input, mode: 'coord', blocks: [...input.context!.blocks] })
+  }, {
     events, steering, coord: h.coord, publish() {}, settled() {}, timeline() {}, preparationMs: 35_000,
-    workerEnabled: false, continueSession: dispatch,
+    workerEnabled: false, continueSession: dispatch, verifier: options.verifier,
   })
   function start(text: string = randomUUID()) {
     const task = h.admit(Date.now(), text)
@@ -57,7 +66,7 @@ async function fixture(idleMs = 60_000, tokens = 40_000, compactTimeoutMs = 30_0
     pauses.set(phase, () => { entered.resolve(); return resume.promise })
     return { entered: entered.promise, release() { pauses.delete(phase); resume.resolve() } }
   }
-  return { ...h, scheduler, turn, start, pause, close: async () => { permissions.close(); await h.close() } }
+  return { ...h, scheduler, turn, start, pause, call: (request: unknown) => tool!(request), close: async () => { permissions.close(); await h.close() } }
 }
 
 it.each(['ordinary', 'new memory', 'timeout'] as const)('settles a user cancellation with its original prompt and fence (%s)', async (mode) => {
@@ -78,6 +87,9 @@ it.each(['ordinary', 'new memory', 'timeout'] as const)('settles a user cancella
     expect(second.stop()?.executionStatus).toBe('cancelling')
     await h.scheduler.waitFor(second.done)
     gate.release()
+    expect(findTask(h.db, second.task.id)?.executionStatus).toBe('cancelled')
+    if (mode === 'timeout') expect(h.db.prepare('SELECT status,invalidation_reason FROM session_bindings WHERE home_scope=?').get(first.homeScope))
+      .toEqual({ status: 'invalid', invalidation_reason: 'router_prompt_unconfirmed_drained' })
     expect(readRouterSession(h.db, h.sessionId)).toEqual(previous)
     expect(h.db.prepare('SELECT state FROM session_deliveries WHERE turn_id=?').get(second.task.id)?.state)
       .toBe(mode === 'timeout' ? 'unknown' : 'cancelled')
@@ -95,9 +107,112 @@ it.each(['ordinary', 'new memory', 'timeout'] as const)('settles a user cancella
     } else {
       expect(readRouterBinding(h.db, h.sessionId)).toBeUndefined()
       expect(h.seals).toEqual([undefined])
+      await h.cache.prune()
+      expect(h.db.prepare('SELECT purged_at_ms FROM session_bindings WHERE home_scope=?').get(first.homeScope)?.purged_at_ms)
+        .toEqual(expect.any(Number))
       expect((await h.turn()).homeScope).not.toBe(first.homeScope)
     }
   } finally { await h.close() }
+})
+
+it.each([true, false])('verifies a proposed stop only after a forced drain has a physical receipt (%s)', async (drained) => {
+  const verifier = vi.fn<RouterIntentVerifier>(({ activeWorkers }) => ({ intent: 'stop', targetTurnId: activeWorkers[0]?.turnId }))
+  const h = await fixture(undefined, undefined, undefined, { transportDrained: drained, verifier })
+  try {
+    admitWorkerFixture(h.db, h.sessionId, { localId: randomUUID(), text: randomUUID() }, {
+      now: Date.now(), runEpoch: h.epoch, deterministic: true, desktop: false, maxPromptBytes: 1_000_000,
+    })
+    const worker = claimTask(h.db, h.sessionId, 'worker', h.epoch, Date.now())!
+    const gate = h.blockPrompt(true)
+    const turn = h.start('Please stop that job')
+    await h.scheduler.waitFor(gate.started)
+    expect(await h.call({ name: 'stop_worker', callId: randomUUID(), input: {
+      expectedTurnId: worker.id, expectedGeneration: worker.generation,
+    } })).toEqual({ status: 'pending_verification' })
+    expect(verifier).not.toHaveBeenCalled()
+    await h.scheduler.waitFor(turn.done)
+    gate.release()
+    expect(verifier).toHaveBeenCalledTimes(Number(drained))
+    expect(readRouterCheck(h.db, turn.task)?.verdict).toBe(drained ? 'stop' : 'failed')
+    expect(findTask(h.db, worker.id)?.executionStatus).toBe(drained ? 'cancelling' : 'running')
+  } finally { await h.close() }
+})
+
+it('keeps a resumed Router when its original prompt acknowledges cancellation after two seconds', async () => {
+  const received = Promise.withResolvers<void>()
+  const acknowledge = Promise.withResolvers<void>()
+  const h = await fixture(undefined, undefined, undefined, { cancelMs: undefined, beforeCancelReply() {
+    received.resolve()
+    return acknowledge.promise
+  } })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const previous = await h.turn()
+    const gate = h.blockPrompt()
+    const turn = h.start()
+    await h.scheduler.waitFor(gate.started)
+    turn.stop()
+    await h.scheduler.waitFor(received.promise)
+    await vi.advanceTimersByTimeAsync(2000)
+    acknowledge.resolve()
+    await h.scheduler.waitFor(turn.done)
+    gate.release()
+    expect(findTask(h.db, turn.task.id)?.executionStatus).toBe('cancelled')
+    expect(readRouterBinding(h.db, h.sessionId)?.cancelledNotice).toBe(true)
+    expect((await h.turn()).processId).toBe(previous.processId)
+    expect(h.seals).toEqual([])
+  } finally { acknowledge.resolve(); vi.useRealTimers(); await h.close() }
+})
+
+it.each([true, false])('negotiates up to four cold sessions before sending any origin (model recovers=%s)', async (recover) => {
+  const attempts: number[] = []
+  const delays = [5, 10, 20]
+  const h = await fixture(undefined, undefined, undefined, { modelRetryDelaysMs: delays, modelReported() {
+    attempts.push(performance.now())
+    return recover && attempts.length === 4
+  } })
+  try {
+    const turn = h.start()
+    await h.scheduler.waitFor(turn.done)
+    expect(attempts).toHaveLength(4)
+    delays.forEach((delay, i) => expect(attempts[i + 1]! - attempts[i]!).toBeGreaterThanOrEqual(delay - 1))
+    expect(h.methods.filter((m) => m === 'session/prompt')).toHaveLength(recover ? 1 : 0)
+    expect(findTask(h.db, turn.task.id)?.executionStatus).toBe(recover ? 'completed' : 'failed')
+  } finally { await h.close() }
+})
+
+it('cancels during cold model backoff before another session opens', async () => {
+  const first = Promise.withResolvers<void>()
+  const h = await fixture(undefined, undefined, undefined, { modelRetryDelaysMs: [60_000], modelReported() {
+    first.resolve()
+    return false
+  } })
+  try {
+    const turn = h.start()
+    await h.scheduler.waitFor(first.promise)
+    await h.scheduler.waitFor(h.step('unreported session closed'))
+    turn.stop()
+    await h.scheduler.waitFor(turn.done)
+    expect(findTask(h.db, turn.task.id)?.executionStatus).toBe('cancelled')
+    expect(h.methods.filter((m) => m === 'session/new')).toHaveLength(1)
+    expect(h.methods).not.toContain('session/prompt')
+  } finally { await h.close() }
+})
+
+it.each([true, false])('checks Worker headroom at idle expiry before compacting (headroom=%s)', async (headroom) => {
+  const h = await fixture(1000)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const first = await h.turn()
+    const worker = h.budget.reserveWorker()!
+    h.sample.hostMemAvailable = headroom ? Infinity : 0
+    await vi.advanceTimersByTimeAsync(1000)
+    await h.scheduler.waitFor(h.router.retire())
+    expect(h.prompts.filter((p) => p.includes('/compact'))).toHaveLength(Number(headroom))
+    expect(h.seals).toEqual([first.sessionId])
+    expect(readRouterBinding(h.db, h.sessionId)?.storageConfirmed).toBe(true)
+    worker()
+  } finally { vi.useRealTimers(); await h.close() }
 })
 
 it.each(['privacy', 'identity', 'policy'] as const)('invalidates a compacting process with the actual %s reason', async (loss) => {

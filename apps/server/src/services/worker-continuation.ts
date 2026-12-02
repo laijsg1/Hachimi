@@ -149,6 +149,7 @@ export async function prepareWorkerContinuation(options: {
     beforePrompt(setup) {
       executionSignal.throwIfAborted()
       if (!startWorkerDelivery(db, lease, setup)) throw new Error('worker_delivery_fence_lost')
+      drained = false
     },
     onQuiescent(result) {
       unwatch?.()

@@ -3,7 +3,8 @@ import { attachmentIdsSchema } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
 import { getAttachment } from './attachments.ts'
-import { memoryAt } from './memory-items.ts'
+import { memoryIdentity, routerSeedMemory } from '../router-seed-memory.ts'
+import { workerMemoryAt } from './memory-items.ts'
 import { routerControlsVersion } from './migration-router-controls.ts'
 import { frozenControlTargetsSchema, frozenReplySchema, routerBatchAdmissionSchema } from './frozen-task-context.ts'
 import type { z } from 'zod'
@@ -117,8 +118,10 @@ export function inspectRouterQueue(db: DatabaseSync, sessionId: string, now: num
   `).all(sessionId, head.seq, memberLimit)
   const members: BatchMember[] = []
   const allIds = new Set<string>()
-  let bytes = routerContextBytes + memoryAt(db, Number(head.memory_revision))
-    .reduce((size, { content }) => size + 6 * Buffer.byteLength(content) + 256, 0)
+  const { memory, memoryIndex } = routerSeedMemory(workerMemoryAt(db, Number(head.memory_revision)))
+  const identities = [...memory.map(memoryIdentity), ...memoryIndex]
+  let bytes = routerContextBytes + 6 * Buffer.byteLength(JSON.stringify(identities))
+    + memory.reduce((size, { content }) => size + 6 * Buffer.byteLength(content) + 256, 0)
   let reference: string | undefined
   for (const row of origins) {
     const id = String(row.id)

@@ -17,7 +17,8 @@ import { createMemoryBudget } from '../../src/services/memory-budget.ts'
 
 export const usage = { role: 'router', origin: 'router_coord' } as const
 
-export async function scheduledRouter(s: fc.Scheduler, options: { idleMs?: number; cancelMs?: number; tokens?: number; compactTimeoutMs?: number } = {}) {
+export async function scheduledRouter(s: fc.Scheduler, options: { idleMs?: number; cancelMs?: number; tokens?: number; compactTimeoutMs?: number
+  transportDrained?: boolean; modelReported?: () => boolean; modelRetryDelaysMs?: readonly number[]; beforeCancelReply?: () => Promise<void> } = {}) {
   const db = openDatabase(':memory:')
   const sessionId = initializePrimary(db, 1)
   const epoch = randomUUID()
@@ -38,7 +39,8 @@ export async function scheduledRouter(s: fc.Scheduler, options: { idleMs?: numbe
   const tokens = options.tokens ?? 40_000
   const port = 18077
   const step = (name: string) => s.schedule(Promise.resolve(), name)
-  const budget = createMemoryBudget({ probe: () => ({ hostMemAvailable: Infinity, cgroupAvailable: Infinity }) })
+  const sample = { hostMemAvailable: Infinity, cgroupAvailable: Infinity }
+  const budget = createMemoryBudget({ probe: () => sample })
   const coord = { port, close: async () => {}, issue: () => { throw new Error('unexpected legacy grant') }, openConnection: () => ({
     live: true, lateCalls: 0, server: { type: 'http' as const, name: 'hachimi_coord', url: 'http://127.0.0.1:' + port + '/mcp',
       headers: [{ name: 'Authorization', value: 'Bearer ' + randomBytes(32).toString('hex') }] },
@@ -68,25 +70,26 @@ export async function scheduledRouter(s: fc.Scheduler, options: { idleMs?: numbe
           void Promise.race([Promise.resolve(promptGate).then(() => step('prompt terminal')).then(() => 'end_turn'), interrupted.promise])
             .then((stopReason) => send({ id: frame.id, result: { stopReason, usage: { inputTokens: tokens, outputTokens: 1, totalTokens: tokens + 1 } } }))
         } else if (frame.method === 'session/cancel') {
-          cancelPrompt?.()
+          const reply = cancelPrompt
+          void Promise.resolve(options.beforeCancelReply?.()).then(() => reply?.())
         } else if (frame.method === 'initialize') {
           send({ id: frame.id, result: { protocolVersion: 1, agentCapabilities: {
             sessionCapabilities: { resume: {} }, _meta: { antigravity: { systemPrompt: { append: true } } },
           } } })
         } else {
-          const options = [['model', 'gemini-4-neon'], ['effort', 'medium']].map(([name, value]) => ({
+          const configOptions = [['model', 'gemini-4-neon'], ['effort', 'medium']].map(([name, value]) => ({
             type: 'select', id: name, name, currentValue: value, options: [{ value, name: value }],
           }))
           send({ id: frame.id, result: { sessionId: frame.params.sessionId ?? id,
-            modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'default' }] }, configOptions: options } })
+            modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'default' }] }, configOptions: frame.method === 'session/new' && options.modelReported?.() === false ? [] : configOptions } })
         }
         done()
       } })
-      return { stdin, stdout, usageSource: { processId: randomUUID(), begin: () => ({ collect: () => ({ capture: 'read',
+      return { stdin, stdout, drained: () => options.transportDrained !== false, usageSource: { processId: randomUUID(), begin: () => ({ collect: () => ({ capture: 'read',
         rows: [{ rowid: 1, model: 'gemini-4-neon', inputMiss: tokens, cacheRead: 0, output: 1, bad: false }] }) }) }, closed: exit.promise.then(() => step('exit callback')), stop: async () => { exit.resolve() },
         seal: async (session) => { await step('seal'); seals.push(session); return Boolean(session) } }
     },
-  }, budget.reserveRouterResident, { idleMs: options.idleMs ?? 15, cancelMs: options.cancelMs, compactTimeoutMs: options.compactTimeoutMs, usageSink: { begin() {}, finish() {} }, coord })
+  }, budget.reserveRouterResident, { idleMs: options.idleMs ?? 15, cancelMs: options.cancelMs, modelRetryDelaysMs: options.modelRetryDelaysMs, compactTimeoutMs: options.compactTimeoutMs, usageSink: { begin() {}, finish() {} }, coord })
   const platform = { holdResident: router.holdResident.bind(router), hasResident: router.hasResident.bind(router), cwd, backend: 'local' as const, fingerprint: 'test', available: () => true }
   const continueSession = createRouterContinuation(db, { cache, platform })
   const dispatch: typeof continueSession = (task, snapshot, signal, targets, recall, run, takeHold, cancelled) =>
@@ -100,7 +103,7 @@ export async function scheduledRouter(s: fc.Scheduler, options: { idleMs?: numbe
       return run(input)
     }, takeHold, cancelled)
   return {
-    dir, db, sessionId, platform, identity, epoch, budget, coord, methods, seals, router, cache, dispatch, verifyStarted, step, prompts,
+    dir, db, sessionId, platform, identity, epoch, budget, sample, coord, methods, seals, router, cache, dispatch, verifyStarted, step, prompts,
     crash: () => crash(),
     blockPrompt(stuck = false) {
       const gate = Promise.withResolvers<void>()

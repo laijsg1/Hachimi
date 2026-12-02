@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { idSchema } from '@hachimi/protocol'
+import { idSchema, memoryItemSchema } from '@hachimi/protocol'
+import { workerMemoryAt } from '../db/memory-items.ts'
 import { limitBytes } from '../db/context-text.ts'
 import { routerBypassedPage, routerAttachmentSource, routerMessageSource, routerThreadWatermarks } from '../db/router-readback.ts'
 import type { RecallBoundary } from '../db/context-recall.ts'
@@ -11,12 +12,16 @@ import { section, textWireBytes } from './prompt-blocks.ts'
 
 const source = { sessionId: idSchema, id: idSchema, seq: z.int().nonnegative(), version: z.string().min(1).max(128) }
 const pointerSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('memory'), category: memoryItemSchema.shape.category, factKey: idSchema.max(160) }),
   z.strictObject({ kind: z.literal('bypassed'), sessionId: idSchema, fromSeq: z.int().positive(), watermark: z.int().positive() }),
   z.strictObject({ ...source, kind: z.literal('message') }),
   z.strictObject({ ...source, kind: z.literal('attachment'), messageId: idSchema }),
   z.strictObject({ ...source, kind: z.enum(['worker', 'exchange']), settledOrder: z.int().positive() }),
 ])
-export const routerReadbackInput = z.strictObject({ pointer: pointerSchema, cursor: z.int().nonnegative().optional() })
+const cursorSchema = z.int().nonnegative().optional()
+export const routerReadbackInput = z.strictObject({ pointer: pointerSchema, cursor: cursorSchema })
+// Existing protocol facts can have keys longer than the compact pointer format.
+export const routerMemoryLookup = memoryItemSchema.pick({ category: true, factKey: true }).extend({ cursor: cursorSchema })
 export type RouterPointer = z.infer<typeof pointerSchema>
 export type RouterReadbackInput = z.infer<typeof routerReadbackInput>
 const envelopeBytes = 4096
@@ -41,7 +46,7 @@ export function routerPage(text: string, cursor: number, pointer: RouterPointer)
   }
 }
 
-export function createRouterReadback(db: ReturnType<typeof openDatabase>, boundary: RecallBoundary, live: () => boolean,
+export function createRouterReadback(db: ReturnType<typeof openDatabase>, boundary: RecallBoundary & { memoryRevision: number }, live: () => boolean,
   attachments?: AttachmentStore, turnId?: string) {
   const threads = routerThreadWatermarks(db, boundary.sessionId, boundary.watermarkSeq)
   const unavailable = { error: '来源不在本轮授权范围内或已变更' }
@@ -49,6 +54,11 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
     threads,
     async read({ pointer, cursor = 0 }: RouterReadbackInput) {
       if (!live()) return unavailable
+      if (pointer.kind === 'memory') {
+        const item = workerMemoryAt(db, boundary.memoryRevision)
+          .find(({ category, factKey }) => category === pointer.category && factKey === pointer.factKey)
+        return item ? routerPage(item.content, cursor, pointer) : unavailable
+      }
       if (pointer.kind === 'bypassed') {
         const rows = turnId && routerBypassedPage(db, boundary, turnId, pointer, cursor)
         if (!rows) return unavailable

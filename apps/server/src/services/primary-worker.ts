@@ -177,13 +177,16 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             state.quiescence = quiescence
           },
           ...handlers(() => tools),
+        }).catch((error: unknown) => {
+          if (resume && !resume.outcome().drained) return 'interrupted_unknown' as const
+          throw error
         })
         if (resume) {
           const result = resume.outcome()
           state.drained &&= result.drained
           if (!externalCall && !pendingHandback && status === 'failed') retrySetup = result.retrySetup
         }
-        return { status, routing }
+        return { status: resume && !state.drained ? 'interrupted_unknown' as const : status, routing }
       } finally {
         clearTimeout(handbackTimer)
         unwatch?.()

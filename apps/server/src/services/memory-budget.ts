@@ -6,7 +6,8 @@ import { sampleDarwinProcessRssBytes } from '../acp/process-launcher.ts'
 
 const MiB = 1024 * 1024
 export const gatewayReserveBytes = 512 * MiB
-export const routerReserveBytes = 256 * MiB
+export const defaultRouterReserveMiB = 288
+export const routerReserveBytes = defaultRouterReserveMiB * MiB
 export const workerStartupPeakBytes = 256 * MiB
 export const workerSteadyBytes = 384 * MiB
 

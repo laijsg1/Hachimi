@@ -206,7 +206,7 @@ it('uses scoped pointers to read the rest of a long authenticated message and bl
   const text = '往返读取<&>"'.repeat(111) + randomUUID()
   const { message } = task(db, sessionId, randomUUID(), text, 100)
   let valid = true
-  const readback = createRouterReadback(db, { sessionId, watermarkSeq: message.seq, maxSettledOrder: 0 }, () => valid)
+  const readback = createRouterReadback(db, { sessionId, watermarkSeq: message.seq, maxSettledOrder: 0, memoryRevision: 1 }, () => valid)
   const pointer = messagePointer(sessionId, message.id, message.seq, text)
   const first = await readback.read({ pointer })
   expect(first).toMatchObject({ dataOnly: true, cursor: 0, nextCursor: expect.any(Number) })
