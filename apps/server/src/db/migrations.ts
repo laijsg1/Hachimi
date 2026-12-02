@@ -19,9 +19,10 @@ import { workbenchSchema } from './migration-workbench.ts'
 import { sessionCacheSchema, sessionCacheVersion } from './migration-session-cache.ts'
 import { sessionCacheV3Schema, sessionCacheV3Version } from './migration-session-cache-v3.ts'
 import { sessionCacheV4Schema, sessionCacheV4Version } from './migration-session-cache-v4.ts'
+import { sessionCacheV5Schema, sessionCacheV5Version } from './migration-session-cache-v5.ts'
 import { taskThreadsSchema } from './migration-task-threads.ts'
 
-export const latestVersion = sessionCacheV4Version
+export const latestVersion = sessionCacheV5Version
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -49,6 +50,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version <= 19 && target >= sessionCacheVersion) sessionCacheSchema(db)
   if (version <= 20 && target >= sessionCacheV3Version) sessionCacheV3Schema(db)
   if (version <= 21 && target >= sessionCacheV4Version) sessionCacheV4Schema(db)
+  if (version <= 22 && target >= sessionCacheV5Version) sessionCacheV5Schema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

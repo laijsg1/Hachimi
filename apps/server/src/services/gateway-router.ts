@@ -32,6 +32,7 @@ export type RouterPlatform = {
   reservedPorts?: readonly number[]
   model?: string
   thought?: string
+  compactTimeoutMs?: number
   idleMs?: number
   compactThresholdTokens?: number
   compactInstructions?: string
@@ -40,6 +41,7 @@ export type RouterPlatform = {
   usageSink?: ModelUsageSink
   onTiming?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['onTiming']
   onNegotiated?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['onNegotiated']
+  trackRouterPid?: (pid: number) => () => void
   registerProcess?: (path: string) => void
   unregisterProcess?: (path: string) => void
 }
@@ -66,7 +68,7 @@ export async function prepareRouterChannel(options: RouterPlatform, verified?: s
       await checkSeatbelt(profile.cwd, options.directory, coord.port)
       const cache = options.cache ?? createSessionCache(await prepareSessionCacheRoot(options.directory, 'router'))
       boundary = { ...profile, port: coord.port, launch: localRouterTransport({
-        cache, fake: false, prepare: profile.prepare, cleanup: profile.cleanup,
+        cache, fake: false, prepare: async (home, mode) => ({ ...await profile.prepare(home, mode), trackWorkerPid: options.trackRouterPid }), cleanup: profile.cleanup,
         register: options.registerProcess ?? (() => {}), unregister: options.unregisterProcess ?? (() => {}),
       }), cleanup: async () => {} }
     } else {
@@ -155,13 +157,15 @@ function modelRouter(boundary: RouterBoundary, coord: Awaited<ReturnType<typeof 
     })
   }
   return {
+    holdResident: coordExecutor.holdResident.bind(coordExecutor),
+    hasResident: coordExecutor.hasResident.bind(coordExecutor),
     channel: coordChannel,
     microChannel,
     coord: guardedCoord,
     model,
     boundary,
     verifier: modelIntentVerifier(microChannel),
-    invalidate: (homeScope?: string) => coordExecutor.invalidate(homeScope),
+    invalidate: (homeScope?: string, reason?: string) => coordExecutor.invalidate(homeScope, reason),
     retire: async () => { await Promise.all([coordChannel.retire(), microChannel.retire()]) },
     close: async () => { await Promise.all([coordChannel.close(), microChannel.close()]) },
   }
@@ -170,7 +174,7 @@ function modelRouter(boundary: RouterBoundary, coord: Awaited<ReturnType<typeof 
 export async function fixtureGatewayRouter(directory: string, launch: LaunchOptions, budget: MemoryBudget,
   register: (path: string) => void, unregister: (path: string) => void, usageSink?: ModelUsageSink,
   cache?: ReturnType<typeof createSessionCache>, available = () => true,
-  cacheOptions?: Pick<RouterPlatform, 'idleMs' | 'compactThresholdTokens' | 'compactInstructions'>) {
+  cacheOptions?: Pick<RouterPlatform, 'idleMs' | 'compactTimeoutMs' | 'compactThresholdTokens' | 'compactInstructions'>) {
   directory = await realpath(directory)
   const cwd = await prepareRouterCwd(directory)
   const coord = await createRouterCoordServer()

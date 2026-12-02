@@ -41,6 +41,9 @@ export function readRouterBinding(db: DatabaseSync, sessionId: string) {
   if (!row) return
   return {
     homeScope: String(row.home_scope), version: Number(row.version), status: String(row.status),
+    storageConfirmed: row.storage_confirmed === 1, cancelledNotice: row.cancelled_notice === 1,
+    processId: typeof row.last_process_id === 'string' ? row.last_process_id : undefined,
+    processGeneration: typeof row.last_process_generation === 'number' ? row.last_process_generation : undefined,
     sessionId: typeof row.agy_session_id === 'string' ? row.agy_session_id : undefined,
     model: typeof row.negotiated_model === 'string' ? row.negotiated_model : null,
     thought: typeof row.thought_level === 'string' ? row.thought_level : null,
@@ -87,8 +90,8 @@ export function prepareRouterDelivery(db: DatabaseSync, task: TurnV2, env: Envir
         tool_profile,mcp_signature,environment_digest,status) VALUES(?,?,?,?,?,?,'router_coord',?,?,'new')
     `).run(homeScope, task.sessionId, env.account, env.credential, env.backend, env.cwd, env.mcp, env.digest)
     const claimed = db.prepare(`
-      UPDATE session_bindings SET status='busy',version=version+1,owner_turn_id=?,owner_generation=?,owner_epoch=?,
-        last_process_id=NULL,last_process_generation=NULL
+      UPDATE session_bindings SET status='busy',storage_confirmed=0,version=version+1,owner_turn_id=?,owner_generation=?,owner_epoch=?,
+        last_process_id=CASE WHEN storage_confirmed=0 THEN last_process_id END,last_process_generation=NULL
       WHERE home_scope=? AND version=? AND status IN ('new','ready') RETURNING version
     `).get(task.id, task.generation, task.runEpoch, homeScope, reuse?.version ?? 0)
     if (typeof claimed?.version !== 'number') throw new Error('router_binding_claim_conflict')
@@ -102,16 +105,21 @@ export function prepareRouterDelivery(db: DatabaseSync, task: TurnV2, env: Envir
   })
 }
 
+export function activateRouterProcess(db: DatabaseSync, lease: Lease, processId: string) {
+  return db.prepare(`UPDATE session_bindings SET last_process_id=?,storage_confirmed=0
+    WHERE ${fence} AND status='busy' AND ${running}`).run(processId, ...owner(lease)).changes === 1
+}
+
 export function startRouterDelivery(db: DatabaseSync, lease: Lease, setup: {
-  sessionId: string; providerVersion: string | null; model: string | null; thought: string | null
+  sessionId: string; providerVersion: string | null; model: string | null; thought: string | null; processId?: string; processGeneration?: number
 }) {
   return transaction(db, () => {
     if (db.prepare('SELECT 1 FROM session_bindings WHERE router_id IS NOT NULL AND agy_session_id=? AND home_scope<>?')
       .get(setup.sessionId, lease.homeScope)) return false
     if (!db.prepare(`
-      UPDATE session_bindings SET agy_session_id=?,provider_version=?,negotiated_model=?,thought_level=?
+      UPDATE session_bindings SET agy_session_id=?,provider_version=?,negotiated_model=?,thought_level=?,last_process_id=?
       WHERE ${fence} AND status='busy' AND ${running} RETURNING home_scope
-    `).get(setup.sessionId, setup.providerVersion, setup.model, setup.thought, ...owner(lease))) return false
+    `).get(setup.sessionId, setup.providerVersion, setup.model, setup.thought, setup.processId ?? null, ...owner(lease))) return false
     if (db.prepare("UPDATE session_deliveries SET state='sending' WHERE id=? AND fence=? AND state='prepared'")
       .run(lease.deliveryId, lease.fence).changes !== 1 || !startRouterBatchPrompt(db, lease.task)) throw new Error('router_delivery_start_conflict')
     return true
@@ -136,7 +144,7 @@ export function drainRouterDelivery(db: DatabaseSync, lease: Lease, reason: stri
 export function settleRouterDelivery(db: DatabaseSync, task: TurnV2, outcome: 'completed' | 'invalid' | 'unknown' | 'abandoned', transportFinished = false) {
   if (!taskChainSchemaAvailable(db)) return
   const row = db.prepare(`
-    SELECT b.home_scope,b.version,b.status,b.last_process_id,b.invalidation_reason,b.negotiated_model,
+    SELECT b.home_scope,b.version,b.status,b.last_process_id,b.last_process_generation,b.invalidation_reason,b.negotiated_model,
       d.id,d.state,d.target_json FROM session_bindings b JOIN session_deliveries d
         ON d.home_scope=b.home_scope AND d.fence=b.version AND d.turn_id=b.owner_turn_id
         AND d.generation=b.owner_generation AND d.run_epoch=b.owner_epoch
@@ -145,7 +153,7 @@ export function settleRouterDelivery(db: DatabaseSync, task: TurnV2, outcome: 'c
   if (!row || (row.invalidation_reason === 'router_transport_draining' && !transportFinished)) return
   const sending = row.state === 'sending'
   let committed = false
-  if (sending && outcome === 'completed' && row.status === 'busy' && typeof row.last_process_id === 'string') {
+  if (sending && outcome === 'completed' && row.status === 'busy' && typeof row.last_process_id === 'string' && typeof row.last_process_generation === 'number') {
     const target = targetSchema.parse(JSON.parse(String(row.target_json)))
     committed = db.prepare(`
       UPDATE router_sessions SET last_consumed_seq=?,settled_order=?,memory_revision=?,ambient_revision=?,
@@ -161,9 +169,9 @@ export function settleRouterDelivery(db: DatabaseSync, task: TurnV2, outcome: 'c
     .run(state, String(row.id), Number(row.version), String(row.state))
   if (delivery.changes !== 1) throw new Error('router_delivery_settle_conflict')
   const released = db.prepare(`
-    UPDATE session_bindings SET status=?,invalidation_reason=?,version=version+1,owner_turn_id=NULL,owner_generation=NULL,owner_epoch=NULL
+    UPDATE session_bindings SET status=?,invalidation_reason=?,cancelled_notice=CASE WHEN ? THEN 0 ELSE cancelled_notice END,version=version+1,owner_turn_id=NULL,owner_generation=NULL,owner_epoch=NULL
     WHERE ${fence}
-  `).run(ready ? 'ready' : 'invalid', ready ? null : String(row.invalidation_reason ?? 'router_' + outcome),
+  `).run(ready ? 'ready' : 'invalid', ready ? null : String(row.invalidation_reason ?? 'router_' + outcome), Number(committed),
     String(row.home_scope), Number(row.version), task.id, task.generation, task.runEpoch)
   if (released.changes !== 1) throw new Error('router_binding_release_conflict')
 }
@@ -174,21 +182,12 @@ export function routerDeliveryPossiblySent(db: DatabaseSync, task: TurnV2) {
   `).get(task.id, task.generation))
 }
 
-export function expireRouterBindings(db: DatabaseSync, cutoff: number, contextTokens: number) {
-  return db.prepare(`
-    UPDATE session_bindings SET status='invalid',version=version+1,
-      invalidation_reason=CASE WHEN last_model_call_ms<? THEN 'router_idle_timeout' ELSE 'router_context_limit' END
-    WHERE router_id IS NOT NULL AND status='ready' AND (last_model_call_ms<? OR estimated_context_tokens>?)
-  `).run(cutoff, cutoff, contextTokens).changes
-}
-
 export function invalidRouterScopes(db: DatabaseSync) {
   const skipPurged = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= sessionCacheV4Version
     ? ' AND purged_at_ms IS NULL' : ''
   return db.prepare(`SELECT home_scope,storage_backend FROM session_bindings WHERE router_id IS NOT NULL AND status='invalid'${skipPurged}`)
     .all().map((row) => ({ homeScope: String(row.home_scope), backend: String(row.storage_backend) }))
 }
-
 
 export function invalidateReadyRouter(db: DatabaseSync, session: string, reason: string) {
   db.prepare(`
@@ -197,7 +196,6 @@ export function invalidateReadyRouter(db: DatabaseSync, session: string, reason:
   `).run(reason, session)
 }
 
-
 export function routerDeliveryDrained(db: DatabaseSync, task: TurnV2) {
   return taskChainSchemaAvailable(db) && Boolean(db.prepare(`
     SELECT 1 FROM session_bindings WHERE router_id=? AND owner_turn_id=? AND owner_generation=? AND owner_epoch=?
@@ -205,11 +203,68 @@ export function routerDeliveryDrained(db: DatabaseSync, task: TurnV2) {
   `).get(task.sessionId, task.id, task.generation, task.runEpoch))
 }
 
-
 export function deferRouterDeliveryRelease(db: DatabaseSync, task: TurnV2) {
   if (!taskChainSchemaAvailable(db)) return
   db.prepare(`
     UPDATE session_bindings SET status='draining',invalidation_reason='router_transport_draining'
     WHERE router_id=? AND owner_turn_id=? AND owner_generation=? AND owner_epoch=? AND status IN ('busy','draining')
   `).run(task.sessionId, task.id, task.generation, task.runEpoch)
+}
+
+// Settlement increments the claim fence exactly once. A later claim or another
+// physical process must never publish (or revoke) this generation's receipt.
+export function routerStorageResult(db: DatabaseSync, lease: Lease, processId: string, generation: number, stored: boolean) {
+  const matching = `home_scope=? AND (last_process_generation IS NULL OR last_process_generation=?) AND last_process_id=?
+    AND ((version=? AND status='busy') OR (version=? AND status='ready'))`
+  const args = [lease.homeScope, generation, processId, lease.fence, lease.fence + 1] as const
+  if (stored) db.prepare(`UPDATE session_bindings SET storage_confirmed=1 WHERE ${matching}`).run(...args)
+  else db.prepare(`
+    UPDATE session_bindings SET invalidation_reason='router_storage_unconfirmed',
+      version=version+CASE WHEN status='ready' THEN 1 ELSE 0 END,
+      status=CASE WHEN status='ready' THEN 'invalid' ELSE 'draining' END
+    WHERE storage_confirmed=0 AND (${matching} OR (
+      home_scope=? AND last_process_id=? AND version=? AND status='busy'
+      AND EXISTS(SELECT 1 FROM session_deliveries d WHERE d.home_scope=session_bindings.home_scope
+        AND d.fence=session_bindings.version AND d.state='prepared')
+    ))
+  `).run(...args, lease.homeScope, processId, lease.fence + 2)
+}
+
+export function invalidateRouterGeneration(db: DatabaseSync, lease: Lease, reason: string) {
+  drainRouterDelivery(db, lease, reason)
+  db.prepare(`UPDATE session_bindings SET status='invalid',invalidation_reason=?,version=version+1
+    WHERE home_scope=? AND version=? AND status='ready'`).run(reason, lease.homeScope, lease.fence + 1)
+}
+
+export type RouterCancellationProof = {
+  source: 'user_cancel'; lease: RouterLease; processId: string; processGeneration: number
+  live(): boolean
+  discard(): Promise<void>
+}
+
+export function settleCancelledRouter(db: DatabaseSync, task: TurnV2, proof: RouterCancellationProof, allowKeep: boolean) {
+  const { lease } = proof
+  if (lease.task.id !== task.id || lease.task.generation !== task.generation || lease.task.runEpoch !== task.runEpoch) return
+  const row = db.prepare(`SELECT b.status,b.invalidation_reason,d.target_json FROM session_bindings b
+    JOIN session_deliveries d ON d.id=? AND d.home_scope=b.home_scope AND d.fence=b.version
+    WHERE b.${fence} AND b.last_process_id=? AND d.state='sending'`)
+    .get(lease.deliveryId, ...owner(lease), proof.processId)
+  if (!row || row.invalidation_reason === 'router_transport_draining') return
+  const previous = readRouterSession(db, task.sessionId)
+  const target = targetSchema.parse(JSON.parse(String(row.target_json)))
+  const base = previous.projection
+  const exposed = target.projection
+  const keep = allowKeep && proof.source === 'user_cancel' && row.status === 'busy' && !row.invalidation_reason && proof.live() && base
+    && previous.seq === target.previousSeq && previous.memory === target.previousMemory
+    && previous.ambient === target.previousAmbient && previous.settled === target.previousSettled
+    && base.privacy === exposed.privacy && (!exposed.vault || base.vault)
+    && (['radar','ambient','memory','tasks'] as const).every((group) =>
+      Object.entries(exposed[group]).every(([id, digest]) => base[group][id] === digest))
+    && !db.prepare("SELECT 1 FROM router_checks WHERE router_turn_id=? AND state<>'done'").get(task.id)
+    && db.prepare("SELECT phase FROM router_decisions WHERE router_turn_id=?").get(task.id)?.phase === 'pending'
+  db.prepare("UPDATE session_deliveries SET state='cancelled' WHERE id=?").run(lease.deliveryId)
+  db.prepare(`UPDATE session_bindings SET status=?,cancelled_notice=CASE WHEN ? THEN 1 ELSE cancelled_notice END,invalidation_reason=?,last_process_generation=?,
+    version=version+1,owner_turn_id=NULL,owner_generation=NULL,owner_epoch=NULL WHERE ${fence}`)
+    .run(keep ? 'ready' : 'invalid', Number(Boolean(keep)), keep ? null : row.invalidation_reason ?? 'router_cancelled',
+      proof.processGeneration, ...owner(lease))
 }

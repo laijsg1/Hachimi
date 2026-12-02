@@ -17,7 +17,7 @@ export function createSteerCoordinator(ctx: {
   function apply(result: NonNullable<ReturnType<typeof beginCancellation>>) {
     for (const permission of result.permissions) ctx.permissions.publish(permission)
     ctx.publish(result.task)
-    active.get(result.task.id)?.abort()
+    active.get(result.task.id)?.abort(result.task.reason ? 'watchdog' : 'user_cancel')
     if (result.queued) {
       const settled = settleCancellation(ctx.db, result.task, Date.now(), ctx.epoch, true)
       if (settled) ctx.settled(settled)
@@ -33,8 +33,8 @@ export function createSteerCoordinator(ctx: {
       return result && apply(result)
     },
     apply,
-    finish(task: TurnV2, drained: boolean) {
-      const result = settleCancellation(ctx.db, task, Date.now(), ctx.epoch, drained)
+    finish(task: TurnV2, drained: boolean, proof?: Parameters<typeof settleCancellation>[5]) {
+      const result = settleCancellation(ctx.db, task, Date.now(), ctx.epoch, drained, proof)
       if (result) ctx.settled(result)
     },
   }

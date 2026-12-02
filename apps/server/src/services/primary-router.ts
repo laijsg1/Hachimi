@@ -1,4 +1,5 @@
-import { deferRouterDeliveryRelease, routerDeliveryDrained, settleRouterDelivery } from '../db/router-sessions.ts'
+import type { RouterCancellationProof } from '../db/router-sessions.ts'
+import { readRouterBinding, deferRouterDeliveryRelease, routerDeliveryDrained, settleRouterDelivery } from '../db/router-sessions.ts'
 import { replyPreviewLimit } from '@hachimi/protocol'
 import type { MessageV2, TurnV2 } from '@hachimi/protocol'
 import { transaction } from '../db/database.ts'
@@ -25,6 +26,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     settled: (result: CancellationResult) => void
     steering: ReturnType<typeof createSteerCoordinator>
     verifier?: RouterIntentVerifier
+    preparationMs?: number
     deadlineMs?: number
     workerEnabled: boolean
     desktopEnabled?: boolean
@@ -50,8 +52,14 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     const multiMember = (batch?.count ?? 0) > 1
     const buffered = multiMember || Boolean(observed && hasControlContext(observed))
     const duration = hooks.deadlineMs ?? 45_000
-    const coordDeadline = Date.now() + duration
-    const timeout = AbortSignal.timeout(duration)
+    const clock = new AbortController()
+    const timeout = clock.signal
+    const expire = () => clock.abort('watchdog')
+    let phaseTimer = setTimeout(expire, hooks.preparationMs ?? duration).unref()
+    let executionDeadline: number | undefined
+    let releaseHold: (() => void) | undefined
+    let deferred = false
+    let cancelled: RouterCancellationProof | undefined
     const cancelCoord = new AbortController()
     const lifetime = AbortSignal.any([signal, timeout, cancelCoord.signal])
     const canFallback = hooks.workerEnabled || Boolean(input.allowDesktop && hooks.desktopEnabled)
@@ -60,6 +68,17 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     let previewTimer: ReturnType<typeof setTimeout> | undefined
     let proposalTimer: ReturnType<typeof setTimeout> | undefined
     let lastPreview: string | undefined
+
+    async function finishHold() {
+      try {
+        if (cancelled) {
+          const kept = readRouterBinding(db, task.sessionId)
+          if (!kept?.cancelledNotice || kept.homeScope !== cancelled.lease.homeScope || kept.version !== cancelled.lease.fence + 1) {
+            await cancelled.discard()
+          }
+        }
+      } finally { releaseHold?.() }
+    }
 
     function preview() {
       previewTimer = undefined
@@ -76,15 +95,24 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
       let released = !unreleased
       if (!skip) {
         const run = router.execute(task, input, lifetime, visible, {
-          coordDeadline,
-          disconnected: () => cancelCoord.abort(),
+          startExecution() {
+            if (executionDeadline === undefined) {
+              clearTimeout(phaseTimer)
+              phaseTimer = setTimeout(expire, duration).unref()
+              executionDeadline = Date.now() + duration
+            }
+            return executionDeadline
+          },
+          onCancellation(proof) { cancelled = proof },
+          takeHold(release) { releaseHold = release },
+          disconnected: () => cancelCoord.abort('transport_disconnected'),
           opening: () => text,
           onProposal(graceMs) {
             locked = true
             text = ''
             clearTimeout(previewTimer)
-            if (graceMs === 0) cancelCoord.abort()
-            else proposalTimer = setTimeout(() => cancelCoord.abort(), graceMs).unref()
+            if (graceMs === 0) cancelCoord.abort('proposal_abort')
+            else proposalTimer = setTimeout(() => cancelCoord.abort('proposal_abort'), graceMs).unref()
           },
           onMutation(result) {
             locked = true
@@ -111,16 +139,18 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
         } else status = outcome
         released = Boolean(status && status !== 'interrupted_unknown')
         if (!status) {
+          deferred = true
           unreleased = run
           deferRouterDeliveryRelease(db, task)
-          const release = () => {
+          const release = async () => {
             if (unreleased === run) unreleased = undefined
-            transaction(db, () => settleRouterDelivery(db, task, 'unknown', true))
+            try { transaction(db, () => settleRouterDelivery(db, task, 'unknown', true)) }
+            finally { await finishHold() }
           }
           void run.then(release, release).catch(() => { process.stderr.write('Router 投递释放失败\n') })
         }
       }
-      if (signal.aborted) { hooks.steering.finish(task, true); return }
+      if (signal.aborted) { hooks.steering.finish(task, released, cancelled); return }
       const proposal = readRouterCheck(db, task)
       if (!released && proposal?.cause === 'proposal' && routerDeliveryDrained(db, task)) released = true
       const timedOut = timeout.aborted
@@ -152,6 +182,8 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     } finally {
       clearTimeout(previewTimer)
       clearTimeout(proposalTimer)
+      clearTimeout(phaseTimer)
+      if (!deferred) await finishHold()
     }
   }
 

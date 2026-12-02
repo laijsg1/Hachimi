@@ -43,3 +43,55 @@ it('P1-4: caps activeWorkerRss credit at slots * workerBytes so a 1,400 MiB Work
   expect(replacement).toBeTypeOf('function')
   replacement?.()
 })
+
+it('reclaims only idle unheld residents of the requested role in last-use order', () => {
+  const budget = createMemoryBudget({ probe: () => ({ hostMemAvailable: Infinity, cgroupAvailable: Infinity }) })
+  const evicted: string[] = []
+  const a = budget.reserveRouterResident(() => { evicted.push('a') }, { role: 'coord' })!
+  const b = budget.reserveRouterResident(() => { evicted.push('b') }, { role: 'coord' })!
+  a.touch()
+  expect(budget.evictResident('micro')).toBe(false)
+  expect(budget.evictResident('coord')).toBe(true)
+  expect(evicted).toEqual(['b'])
+  a.hold(true)
+  expect(budget.evictResident('coord')).toBe(false)
+  a.hold(false)
+  for (const state of ['active', 'starting', 'retiring'] as const) {
+    a.update(state)
+    expect(budget.evictResident('coord')).toBe(false)
+  }
+  a.update('idle')
+  expect(budget.evictResident('coord')).toBe(true)
+  expect(evicted).toEqual(['b', 'a'])
+  a()
+  b()
+})
+
+it('protects the coord being reused and resamples after physical release with capped resident RSS', () => {
+  let free = 200
+  let rss = 0
+  let wakes = 0
+  const retired: string[] = []
+  const budget = createMemoryBudget({ probe: () => ({ hostMemAvailable: gatewayReserveBytes + free, cgroupAvailable: Infinity }),
+    routerBytes: 100, activeRouterRss: () => rss })
+  budget.onResidentReleased(() => { wakes++ })
+  const first = budget.reserveRouterResident(() => { retired.push('reuse') }, { role: 'coord', routerId: 'reuse' })!
+  const other = budget.reserveRouterResident(() => { retired.push('other') }, { role: 'coord', routerId: 'other' })!
+  free = 10
+  expect(budget.reserveRouter('reuse')).toBeUndefined()
+  expect(retired).toEqual(['other'])
+  expect(wakes).toBe(0)
+  free = 1000
+  expect(budget.reserveRouter('reuse')).toBeUndefined()
+  other()
+  free = 10
+  expect(wakes).toBe(1)
+  rss = 120
+  expect(budget.reserveRouter('reuse')).toBeUndefined()
+  free = 25
+  const release = budget.reserveRouter('reuse')
+  expect(release).toBeTypeOf('function')
+  expect(retired).toEqual(['other'])
+  release?.()
+  first()
+})

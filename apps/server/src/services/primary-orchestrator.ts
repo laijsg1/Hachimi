@@ -144,8 +144,10 @@ export function createPrimaryOrchestrator(ctx: Context) {
 
   const steering = createSteerCoordinator({ db, sessionId, epoch, permissions: ctx.permissions, publish, settled })
   const ambient = primaryAmbientContext(db, ctx.vault, ctx.memoryCredentials)
+  const routerPreparationMs = ctx.routerCachePlatform ? (ctx.sessionCache?.routerLimits.compactTimeoutMs ?? 30_000) + 5000 : undefined
   const router = createPrimaryRouter(db, ctx.routerModel, {
     ambient,
+    preparationMs: routerPreparationMs,
     continueSession: ctx.routerCachePlatform && ctx.sessionCache ? createRouterContinuation(db, {
       cache: ctx.sessionCache, platform: ctx.routerCachePlatform, vault: ctx.vault, credentials: ctx.memoryCredentials, attachments: ctx.attachments,
     }) : undefined,
@@ -237,8 +239,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
 
   const stopWatchdog = createWatchdog({
     check(now) {
-      ctx.sessionCache?.idleRouter(now)
-      for (const task of stalledTasks(db, sessionId, now, now - 15 * 60 * 1000)) steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId)
+      for (const task of stalledTasks(db, sessionId, now, now - 15 * 60 * 1000, routerPreparationMs)) steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId)
       wake()
     },
     async sweep(now) {

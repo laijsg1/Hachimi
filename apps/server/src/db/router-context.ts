@@ -25,7 +25,11 @@ export function routerBypassedMessages(
 ) {
   if (currentSeq <= previousSeq) return []
   return db.prepare(`
-    SELECT m.id, m.seq, m.role, m.text, m.reply_to_message_id FROM messages m
+    SELECT m.id, m.seq, m.role, m.text, m.reply_to_message_id, EXISTS(
+      SELECT 1 FROM session_bindings b JOIN session_deliveries d ON d.home_scope=b.home_scope,
+        json_each(d.members_json) member
+      WHERE b.router_id=m.session_id AND d.state='cancelled' AND json_extract(member.value,'$.messageId')=m.id
+    ) AS stopped FROM messages m
     WHERE m.session_id=? AND m.role IN ('user','assistant') AND m.seq>? AND m.seq<=?
       AND m.id NOT IN (SELECT value FROM json_each(?))
     ORDER BY m.seq
@@ -33,28 +37,21 @@ export function routerBypassedMessages(
     const messageId = String(row.id)
     const role = String(row.role) as 'user' | 'assistant'
     return {
-      messageId, seq: Number(row.seq), role, text: String(row.text), replyTo: row.reply_to_message_id,
+      messageId, seq: Number(row.seq), role, ...(row.stopped === 1 && { stopped: true }), text: String(row.text), replyTo: row.reply_to_message_id,
       attachmentIds: role === 'user' ? attachmentIdsForMessage(db, messageId) : [],
     }
   })
 }
 
-export function invalidateReadyRouterScope(db: DatabaseSync, homeScope: string, routerId: string, reason: string) {
-  db.prepare(`
-    UPDATE session_bindings SET status='invalid', invalidation_reason=?, version=version+1
-    WHERE home_scope=? AND router_id=? AND status='ready'
-  `).run(reason, homeScope, routerId)
-}
-
 export function updateRouterCompactedBinding(
-  db: DatabaseSync, homeScope: string, routerId: string, contextTokens: number | null, modelCallMs: number,
+  db: DatabaseSync, homeScope: string, routerId: string, fence: number, contextTokens: number | null, modelCallMs: number,
 ) {
   db.prepare(`
     UPDATE session_bindings
     SET estimated_context_tokens = coalesce(?, estimated_context_tokens),
         last_model_call_ms = ?
-    WHERE home_scope = ? AND router_id = ? AND status IN ('ready', 'busy')
-  `).run(contextTokens, modelCallMs, homeScope, routerId)
+    WHERE home_scope = ? AND router_id = ? AND ((status='busy' AND version=?) OR (status='ready' AND version=?))
+  `).run(contextTokens, modelCallMs, homeScope, routerId, fence, fence + 1)
 }
 
 export function routerCurrentOrigin(db: DatabaseSync, task: TurnV2) {

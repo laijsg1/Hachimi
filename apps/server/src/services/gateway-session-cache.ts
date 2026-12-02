@@ -15,6 +15,7 @@ import type { openDatabase } from '../db/database.ts'
 import { sessionCacheV4Version } from '../db/migration-session-cache-v4.ts'
 import { canRemoveChainWorkdir, finishPurgedBinding, invalidateSessionBindings, retireWorkerBindings, retireWorkerPrivacyBindings } from '../db/session-bindings.ts'
 import { invalidateRouterCacheState } from '../db/session-recovery.ts'
+import { untilRouterAbort } from './router-lifetime.ts'
 import type { GatewayOptions } from './gateway-options.ts'
 import { removeWorkerReportDir } from './worker-attempt-environment.ts'
 
@@ -45,11 +46,11 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
   installRouterAmbientRevision(db)
   const routerLimits = {
     idleMs: options.routerSessionCache?.idleMs ?? 30 * 60_000,
-    contextTokens: options.routerSessionCache?.contextTokens ?? 100_000,
+    compactTimeoutMs: options.routerSessionCache?.compactTimeoutMs ?? 30_000,
     compactThresholdTokens: options.routerSessionCache?.compactThresholdTokens ?? 30_000,
     compactInstructions: options.routerSessionCache?.compactInstructions,
   }
-  if (![routerLimits.idleMs, routerLimits.contextTokens, routerLimits.compactThresholdTokens].every((value) => Number.isSafeInteger(value) && value > 0)) {
+  if (![routerLimits.idleMs, routerLimits.compactTimeoutMs, routerLimits.compactThresholdTokens].every((value) => Number.isSafeInteger(value) && value > 0)) {
     throw new Error('router_session_cache_limits_invalid')
   }
   const limits = { idleMs: options.workerSessionCache?.idleMs ?? 60 * 60_000, contextTokens: options.workerSessionCache?.contextTokens ?? 200_000 }
@@ -60,14 +61,14 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
   let recheckRouterPrivacy: ((sessionId: string) => void) | undefined
   let remoteRouterDirty = false
   let remoteRouterPurge: ((scope?: string) => Promise<void>) | undefined
-  const routerWatches = new Map<string, () => void>()
-  const routerInvalidators = new Set<(homeScope?: string) => Promise<void>>()
+  const routerWatches = new Map<string, Set<() => void>>()
+  const routerInvalidators = new Set<(homeScope?: string, reason?: string) => Promise<void>>()
   const restores = new Map<string, () => void>()
   let authGeneration: (() => string | undefined) | undefined
   let resetting: Promise<void> | undefined
 
-  async function invalidateResidents(homeScope?: string) {
-    await Promise.allSettled([...routerInvalidators].map((invalidate) => invalidate(homeScope)))
+  async function invalidateResidents(homeScope?: string, reason?: string) {
+    await Promise.allSettled([...routerInvalidators].map((invalidate) => invalidate(homeScope, reason)))
   }
 
   async function runBounded(tasks: readonly (() => Promise<void>)[], concurrency = 4) {
@@ -148,8 +149,8 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
   }
 
   async function clear(reason: string, retirement?: Promise<unknown>) {
-    epoch.abort()
-    await Promise.all([retirement, invalidateResidents(), ...users])
+    epoch.abort('policy_invalidation')
+    await Promise.all([retirement, invalidateResidents(undefined, reason === 'agy_auth_changed' ? 'router_identity_changed' : reason), ...users])
     invalidateSessionBindings(db, reason)
     remoteRouterDirty = Boolean(remoteRouterPurge)
     await Promise.all([local.purge(), router.purge(), resetRemoteRouter(), ...[...remote].map(async (path) => {
@@ -188,7 +189,7 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
   }
   async function resetRouter(reason: string) {
     if (resetting) await resetting
-    await invalidateResidents()
+    await invalidateResidents(undefined, reason)
     invalidateRouterCacheState(db, reason)
     remoteRouterDirty = Boolean(remoteRouterPurge)
     await Promise.all([router.purge(), resetRemoteRouter()])
@@ -243,13 +244,12 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
   }
 
   function checkRouterPrivacy() {
-    if (!recheckRouterPrivacy) return
     for (const row of db.prepare("SELECT router_id, home_scope FROM session_bindings WHERE router_id IS NOT NULL AND status='ready'").all()) {
-      recheckRouterPrivacy(String(row.router_id))
+      recheckRouterPrivacy?.(String(row.router_id))
       const stillReady = db.prepare("SELECT 1 FROM session_bindings WHERE home_scope=? AND status='ready'").get(String(row.home_scope))
       if (!stillReady) void invalidateResidents(String(row.home_scope))
     }
-    for (const recheck of routerWatches.values()) recheck()
+    for (const watchers of routerWatches.values()) for (const recheck of [...watchers]) recheck()
   }
 
   return {
@@ -260,19 +260,23 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
       remoteRouterDirty = true
       await resetRemoteRouter()
     },
-    registerRouterInvalidator(invalidate: (homeScope?: string) => Promise<void>) {
+    registerRouterInvalidator(invalidate: (homeScope?: string, reason?: string) => Promise<void>) {
       routerInvalidators.add(invalidate)
       return () => routerInvalidators.delete(invalidate)
     },
-    idleRouter(_now: number) {},
     async allowRouter(backend: 'socket' | 'local') {
       if (backend !== 'socket' || !remoteRouterDirty) return true
       await resetRemoteRouter()
       return !remoteRouterDirty
     },
     watchRouter(homeScope: string, recheck: () => void) {
-      routerWatches.set(homeScope, recheck)
-      return () => routerWatches.delete(homeScope)
+      const watchers = routerWatches.get(homeScope) ?? new Set<() => void>()
+      watchers.add(recheck)
+      routerWatches.set(homeScope, watchers)
+      return () => {
+        watchers.delete(recheck)
+        if (!watchers.size && routerWatches.get(homeScope) === watchers) routerWatches.delete(homeScope)
+      }
     },
     registerRouterPrivacy(recheck: (sessionId: string) => void) { recheckRouterPrivacy = recheck },
     ambientChanged() {
@@ -300,8 +304,9 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
     },
     supportsRemote(path?: string) { return Boolean(path && remote.has(path)) },
     local, root: local.root, limits, scopedLaunch, reset, resetRouter,
-    async begin() {
-      if (resetting) await resetting
+    async begin(signal?: AbortSignal) {
+      if (resetting) await (signal ? untilRouterAbort(resetting, signal) : resetting)
+      signal?.throwIfAborted()
       const user = Promise.withResolvers<void>()
       users.add(user.promise)
       return {

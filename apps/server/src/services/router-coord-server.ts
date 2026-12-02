@@ -27,6 +27,7 @@ type TurnLease = {
   live: () => boolean
   tool: RouterTool
   requests: number
+  quotaExceeded: boolean
   accepting: boolean
   inflight: Set<Promise<void>>
   cleanupAbort: () => void
@@ -134,7 +135,12 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
         isError: true,
       }
     }
-    if (++lease.requests > 48) throw new BrokerError(429, 'router_request_limit')
+    if (lease.quotaExceeded || ++lease.requests > 48) {
+      lease.quotaExceeded = true
+      return { isError: true, content: [{ type: 'text', text: JSON.stringify({
+        error: 'router_request_limit', message: '本轮协调调用次数已达上限',
+      }) }] }
+    }
     const inflight = Promise.withResolvers<void>()
     lease.inflight.add(inflight.promise)
     try {
@@ -226,7 +232,7 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
           }
           const onAbort = () => { lease.accepting = false }
           const lease: TurnLease = {
-            binding, signal, live, tool, requests: 0, accepting: true, inflight: new Set(),
+            binding, signal, live, tool, requests: 0, quotaExceeded: false, accepting: true, inflight: new Set(),
             cleanupAbort: () => signal.removeEventListener('abort', onAbort),
           }
           signal.addEventListener('abort', onAbort, { once: true })

@@ -255,7 +255,14 @@ it('enforces two-layer coord auth: connection-level methods work unleased, unlea
       expect(res.status).toBe(200)
       expect((await res.json() as { result: { isError?: boolean } }).result.isError).not.toBe(true)
     }
-    expect((await post('tools/call', { name: 'list_workers', arguments: {} })).status).toBe(429)
+    for (const n of [49, 50]) {
+      const res = await post('tools/call', { name: 'list_workers', arguments: {} })
+      expect(res.status, String(n)).toBe(200)
+      expect((await res.json()).result).toEqual({ isError: true, content: [{ type: 'text', text: JSON.stringify({
+        error: 'router_request_limit', message: '本轮协调调用次数已达上限',
+      }) }] })
+      expect(conn.lateCalls).toBe(1)
+    }
     expect(await lease1.drain()).toBe(true)
     expect(conn.live).toBe(true)
 
@@ -419,7 +426,7 @@ it('R7: does not cold-rotate on large image attachments, high token count, or lo
     const id = await cache.credential(undefined, true)
     const fakeCache = {
       router: cache,
-      routerLimits: { idleMs: 1000, contextTokens: 10_000, compactThresholdTokens: 30_000 },
+      routerLimits: { idleMs: 1000, compactThresholdTokens: 30_000 },
       routerAvailable: () => true,
       begin: async () => ({ signal: new AbortController().signal, release() {} }),
       allowRouter: async () => true,
@@ -450,6 +457,7 @@ it('R7: does not cold-rotate on large image attachments, high token count, or lo
       c.beforePrompt({ sessionId: 'agy-r7', providerVersion: '1.0', model: 'neon', thought: 'medium', processId: 'p1', processGeneration: 1 })
       c.observeContext(95_000)
       c.captured({ outcome: 'completed', capture: 'read', expectedCalls: 1, basis: 'inclusive', acp: { input: 95_000, output: 100, read: 0, readConflict: false }, calls: [{ rowid: 1, callKey: 'k', model: 'neon', inputTotal: 95_000, inputMiss: 95_000, cacheRead: 0, output: 100, pairStatus: 'known', evidence: 'both' }] })
+      c.storageResult?.(true)
       c.settled(true, true)
       return 'completed'
     })
@@ -477,6 +485,7 @@ it('R7: does not cold-rotate on large image attachments, high token count, or lo
       c.beforePrompt({ sessionId: 'agy-r7', providerVersion: '1.0', model: 'neon', thought: 'medium', processId: 'p2', processGeneration: 2 })
       c.observeContext(96_000)
       c.captured({ outcome: 'completed', capture: 'read', expectedCalls: 1, basis: 'inclusive', acp: { input: 96_000, output: 100, read: 0, readConflict: false }, calls: [{ rowid: 2, callKey: 'k2', model: 'neon', inputTotal: 96_000, inputMiss: 1000, cacheRead: 95_000, output: 100, pairStatus: 'known', evidence: 'both' }] })
+      c.storageResult?.(true)
       c.settled(true, true)
       return 'completed'
     })
