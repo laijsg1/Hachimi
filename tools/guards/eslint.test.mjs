@@ -3,7 +3,10 @@ import { beforeAll, describe, expect, it } from 'vitest'
 
 const eslint = new ESLint()
 const product = 'apps/web/src/product/probe.tsx'
+const serverService = 'apps/server/src/services/probe.ts'
+const serverDb = 'apps/server/src/db/probe.ts'
 const scenario = 'tools/hachimi-ctl/tests/probe.test.ts'
+const scenarioSupport = 'tools/hachimi-ctl/tests/support/probe.ts'
 const sdk = '@agentclientprotocol/sdk'
 const child = 'node:child_process'
 const comment = (text) => '/' + '* ' + text + ' *' + '/\n'
@@ -58,6 +61,18 @@ describe('ESLint trust rules', () => {
     [scenario, 'import * as timers from "timers/promises"', 'hachimi/no-fixed-wait'],
     [scenario, 'await scheduler.wait(50)', 'hachimi/no-fixed-wait'],
     [scenario, 'Atomics.wait(view, 0, 0, 50)', 'hachimi/no-fixed-wait'],
+    [serverService, 'export const opts = { systemPromptAppend: "x " + Date.now() }', 'hachimi/no-prompt-cache-breaker'],
+    [serverService, 'declare const randomUUID: () => string; export const opts = { systemPrompt: { append: randomUUID() } }', 'hachimi/no-prompt-cache-breaker'],
+    [serverService, 'declare const randomUUID: () => string; declare const url: string; export const mcp = { type: "http", name: "coord_" + randomUUID(), url }', 'hachimi/no-prompt-cache-breaker'],
+    [serverService, 'declare const task: { id: string }; declare const url: string; export const mcp = { type: "http", name: "coord_" + task.id, url }', 'hachimi/no-prompt-cache-breaker'],
+    [serverService, 'export const envKey = "AGY_CLI_AUTO_COMPACT_OVERRIDE"', 'hachimi/no-prompt-cache-breaker'],
+    [serverService, 'declare const client: { newSession(cwd: string): Promise<void> }; export const run = (cwd: string) => client.newSession(cwd)', 'hachimi/no-prompt-cache-breaker'],
+    [serverService, 'const conn = { get live() { return true }, id: 1 }; export const bad = { ...conn }', 'hachimi/no-spread-live-getters'],
+    [serverDb, 'declare const db: { prepare(sql: string): { all(): unknown[] } }; const rows = db.prepare("UPDATE steer_queue SET status = 1 RETURNING instruction").all(); export const x = rows.at(-1)', 'hachimi/no-unordered-sql-returning'],
+    [serverDb, 'declare const db: { prepare(sql: string): { all(): unknown[] } }; export const x = db.prepare("DELETE FROM t RETURNING id").all()[0]', 'hachimi/no-unordered-sql-returning'],
+    [serverDb, 'declare const db: { prepare(sql: string): { all(): Array<{ id: string }> } }; const rows = db.prepare("UPDATE t SET x = 1 RETURNING id").all(); export const x = rows.filter(Boolean).at(-1)', 'hachimi/no-unordered-sql-returning'],
+    [serverService, 'declare function cleanWorkerDirs(dir: string): Promise<void>; declare function finishPurgedBinding(db: unknown, scope: string, now: number): void; declare const db: unknown; export async function run(dir: string, scope: string, now: number) { await cleanWorkerDirs(dir).catch(() => undefined); finishPurgedBinding(db, scope, now) }', 'hachimi/no-swallowed-cleanup-before-commit'],
+    [serverService, 'declare function rm(dir: string): Promise<void>; declare const db: { prepare(sql: string): { run(): void } }; export async function run(dir: string) { await rm(dir).catch(() => {}); db.prepare("DELETE FROM t").run() }', 'hachimi/no-swallowed-cleanup-before-commit'],
   ])('rejects %s with %s as %s', async (filename, source, ruleId) => {
     expect(await lint(filename, source)).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId })]))
   })
@@ -77,6 +92,22 @@ describe('ESLint trust rules', () => {
     ['tools/hachimi-ctl/src/isolated-process.ts', 'import { spawn } from "' + child + '"'],
     ['apps/server/src/db/probe.ts', 'import { DatabaseSync } from "node:sqlite"'],
     ['apps/composio-broker/src/db/probe.ts', 'import { DatabaseSync } from "node:sqlite"'],
+    [scenarioSupport, 'export async function pollPort() { await new Promise((resolve) => setTimeout(resolve, 100)) }'],
+    [serverService, 'declare function readBody(): string; export const opts = { systemPromptAppend: readBody() }'],
+    [serverService, 'declare const url: string; declare const count: number; export const servers = [{ type: "http", name: "hachimi_coord", url }, { type: "http", name: "hachimi_" + count, url }]'],
+    ['apps/server/src/acp/router-acp-executor.ts', 'declare const client: { newSession(cwd: string): Promise<void> }; export const run = (cwd: string) => client.newSession(cwd)'],
+    [serverService, 'const data = { live: true, id: 1 }; export const ok = { ...data }'],
+    [serverService, 'const conn = { get live() { return true }, id: 1 }; export const ok = { get live() { return conn.live }, id: conn.id }'],
+    [serverDb, 'declare const db: { prepare(sql: string): { get(id: number): unknown } }; export const row = db.prepare("UPDATE t SET x = 1 WHERE id = ? RETURNING *").get(1)'],
+    [serverDb, 'declare const db: { prepare(sql: string): { all(): Array<{ id: string }> } }; const rows = db.prepare("UPDATE t SET x = 1 RETURNING id").all(); export const ids = rows.map((r) => r.id)'],
+    [serverDb, 'declare const db: { prepare(sql: string): { all(): Array<{ id: string }> } }; const rows = db.prepare("DELETE FROM t RETURNING id").all(); export const first = rows.sort((a, b) => a.id.localeCompare(b.id)).at(0)'],
+    [serverService, 'declare function cleanWorkerDirs(dir: string): Promise<void>; declare function finishPurgedBinding(db: unknown, scope: string, now: number): void; declare const db: unknown; export async function run(dir: string, scope: string, now: number) { try { await cleanWorkerDirs(dir); finishPurgedBinding(db, scope, now) } catch {} }'],
+    [serverService, 'declare function cleanWorkerDirs(dir: string): Promise<void>; declare function rm(dir: string): Promise<void>; declare function finishPurgedBinding(db: unknown, scope: string, now: number): void; declare const db: unknown; export async function run(dir: string, scope: string, now: number) { try { await cleanWorkerDirs(dir) } finally { await rm(dir).catch(() => undefined); finishPurgedBinding(db, scope, now) } }'],
+    ['apps/server/src/acp/probe.ts', 'declare const options: { cleanup?(home: string): Promise<void> }; declare const session: { finish(id: string): Promise<boolean> }; export async function seal(home: string, id: string) { await options.cleanup?.(home).catch(() => undefined); return session.finish(id) }'],
+    [serverService, comment('eslint-disable-next-line hachimi/no-prompt-cache-breaker -- 测试探针验证豁免生效') + 'export const envKey = "AGY_CLI_AUTO_COMPACT_OVERRIDE"'],
+    [serverService, 'const conn = { get live() { return true }, id: 1 };\n' + comment('eslint-disable-next-line hachimi/no-spread-live-getters -- 测试探针验证豁免生效') + 'export const ok = { ...conn }'],
+    [serverDb, 'declare const db: { prepare(sql: string): { all(): unknown[] } }; const rows = db.prepare("DELETE FROM t RETURNING id").all();\n' + comment('eslint-disable-next-line hachimi/no-unordered-sql-returning -- 测试探针验证豁免生效') + 'export const x = rows.at(-1)'],
+    [serverService, 'declare function cleanWorkerDirs(dir: string): Promise<void>; declare function finishPurgedBinding(db: unknown, scope: string, now: number): void; declare const db: unknown; export async function run(dir: string, scope: string, now: number) {\n' + comment('eslint-disable-next-line hachimi/no-swallowed-cleanup-before-commit -- 测试探针验证豁免生效') + 'await cleanWorkerDirs(dir).catch(() => undefined); finishPurgedBinding(db, scope, now) }'],
   ])('accepts allowed source for %s', async (filename, source) => {
     expect(await lint(filename, source)).toEqual([])
   })

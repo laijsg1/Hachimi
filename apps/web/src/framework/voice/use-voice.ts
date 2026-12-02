@@ -95,5 +95,14 @@ export function useVoice(route: number, onTranscript: (text: string) => void) {
     setSpeakingId(id)
   }
 
-  return { ...controller, ...state, speakingId, speak: controller.speak ? speak : undefined }
+  return {
+    supported: controller.supported,
+    get captureGeneration() { return controller.captureGeneration },
+    start: controller.start,
+    cancel: controller.cancel,
+    stopSpeaking: controller.stopSpeaking,
+    ...state,
+    speakingId,
+    speak: controller.speak ? speak : undefined,
+  }
 }

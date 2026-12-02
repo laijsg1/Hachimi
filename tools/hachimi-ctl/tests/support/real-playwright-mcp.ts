@@ -169,7 +169,6 @@ export async function startRealPlaywrightMcp() {
       break
     } catch {
       await new Promise((resolve) => {
-        /* eslint-disable-next-line hachimi/no-fixed-wait -- poll local MCP HTTP port until listening */
         setTimeout(resolve, 100)
       })
     }

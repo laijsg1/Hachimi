@@ -74,6 +74,7 @@ export default [
             'apps/server/src/acp/probe.ts',
             'apps/server/src/http/probe.ts',
             'apps/server/src/db/probe.ts',
+            'apps/server/src/services/probe.ts',
             'apps/composio-broker/src/probe.ts',
             'apps/composio-broker/src/db/probe.ts',
             'packages/protocol/src/probe.ts',
@@ -85,6 +86,7 @@ export default [
     },
     rules: {
       '@typescript-eslint/no-floating-promises': ['error', { ignoreVoid: true, ignoreIIFE: true }],
+      'hachimi/no-spread-live-getters': 'error',
     },
   },
   {
@@ -100,6 +102,18 @@ export default [
   {
     files: ['apps/composio-broker/src/db/**/*.ts'],
     rules: { 'no-restricted-imports': ['error', { patterns: ['better-sqlite3', 'better-sqlite3/*', 'bun:sqlite'] }] },
+  },
+  {
+    files: ['apps/server/src/**/*.ts'],
+    rules: { 'hachimi/no-prompt-cache-breaker': 'error' },
+  },
+  {
+    files: ['apps/server/src/db/**/*.ts', 'apps/composio-broker/src/db/**/*.ts'],
+    rules: { 'hachimi/no-unordered-sql-returning': 'error' },
+  },
+  {
+    files: ['apps/server/src/services/**/*.ts', 'apps/server/src/acp/**/*.ts'],
+    rules: { 'hachimi/no-swallowed-cleanup-before-commit': 'error' },
   },
   {
     files: [web + '/' + sourceFiles],
@@ -118,6 +132,7 @@ export default [
       '**/{test,tests,__tests__}/**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}',
       '**/*.{test,spec}.{js,jsx,mjs,cjs,ts,tsx,mts,cts}',
     ],
+    ignores: ['**/tests/support/**'],
     rules: { 'hachimi/no-fixed-wait': 'error' },
   },
   ...evalBoundaryRules,
