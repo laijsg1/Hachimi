@@ -54,7 +54,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   routerReservedPorts?: number[]
   routerModelPreference?: string
   routerThoughtPreference?: string
-  routerDiagnostics?: Pick<RouterPlatform, 'observe' | 'onNegotiated'>
+  routerDiagnostics?: Pick<RouterPlatform, 'observe' | 'onNegotiated' | 'observePrompt' | 'onTiming'>
   routerModel?: RouterModel
   routerCoord?: RouterCoordServer
   routerCoordinationDisabled?: boolean

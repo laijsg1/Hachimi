@@ -42,7 +42,7 @@ export function claimProbeTurn(db: ReturnType<typeof openDatabase>, lane: 'route
   admitPrimaryMessage(db, sessionId, { localId: randomUUID(), text: 'Synthetic stage-zero coordination' }, {
     now, runEpoch, desktop: false, maxPromptBytes: 10_000, deterministic: lane === 'worker',
   })
-  const task = claimTask(db, sessionId, lane, runEpoch, now)
+  const task = claimTask(db, sessionId, lane, runEpoch, now + 2000)
   if (!task) throw new Error('Probe turn could not be claimed')
   return task
 }

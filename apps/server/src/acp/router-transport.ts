@@ -50,7 +50,7 @@ export async function startRouterTransport(state: {
   let proc!: RouterProcess
   const coordConnection = opening.mode === 'coord' && state.openConnection
     ? state.openConnection(opening.continuation?.scope.routerId ?? opening.usage.productSessionId ?? 'coord', () => {
-      if (state.process() === proc) {
+      if (state.process() === proc && !proc.stop) {
         state.failRound()
         void state.stop(proc).catch(() => undefined)
       }

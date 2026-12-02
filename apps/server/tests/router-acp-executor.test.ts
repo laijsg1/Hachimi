@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +13,7 @@ import { launchAcpProcess } from '../src/acp/process-launcher.ts'
 import { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
 import { RouterAcpExecutor } from '../src/acp/router-acp-executor.ts'
 import { createSessionCache, prepareSessionCacheRoot } from '../src/acp/session-cache-home.ts'
+import type { PromptObservation } from '../src/acp/prompt-observer.ts'
 import type { RouterContinuation, RouterSetup } from '../src/acp/router-acp-executor.ts'
 import { readRouterPromptBody } from '../src/acp/router-profile.ts'
 import { assertRouterCwd, routerArgs, scopedRouterInput, zeroToolPrompt } from '../src/acp/scoped-router.ts'
@@ -796,5 +798,70 @@ it('runs separate micro executor concurrently with resident Router without resta
     expect((await f.runTurn('coord 2', makeCont())).status).toBe('completed')
     expect(f.coordLaunches).toBe(1)
     expect(setups[1]?.processId).toBe(setups[0]?.processId)
+  } finally { await f.close() }
+})
+
+it('retries cold coord session/new when offer.model is unreported, avoids prompting, and keeps the recovered resident alive', async () => {
+  const observations: PromptObservation[] = []
+  const negotiated: (string | null)[] = []
+  const reply = { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'recovered' } } }
+  let fixtureDir = ''
+  const f = await residentFixture({ routerHideConfig: true, usage: true, steps: [reply] }, {
+    model: 'gemini-4-neon',
+    thought: 'medium',
+    observePrompt(event) {
+      observations.push(event)
+      if (event.kind === 'session' && event.processGeneration === 1) {
+        writeFileSync(join(fixtureDir, 'fixture.json'), JSON.stringify({ routerHideConfig: false, usage: true, steps: [reply] }))
+      }
+    },
+    onNegotiated: (offer) => negotiated.push(offer.model),
+  })
+  fixtureDir = f.dir
+  try {
+    const homeScope = randomUUID()
+    const routerId = randomUUID()
+    const account = randomUUID()
+    const epoch = randomUUID()
+    const setups: RouterSetup[] = []
+    let fence = 0
+    const makeCont = (): RouterContinuation => {
+      const prev = setups.at(-1)
+      return {
+        scope: { format: 1, role: 'router', mode: 'coord', homeScope, routerId, account, epoch, fence: ++fence,
+          credential: 'anonymous', cwd: f.cwd, sessionId: prev?.sessionId },
+        expected: prev, verifyIdentity: () => Promise.resolve(true),
+        beforePrompt: (s) => setups.push(s), observeContext() {}, captured() {}, settled() {},
+      }
+    }
+
+    const first = await f.runTurn('cold turn', makeCont())
+    expect(first).toEqual({ status: 'completed', seen: ['recovered'] })
+    expect(f.coordLaunches).toBe(2)
+    expect(negotiated).toEqual(['gemini-4-neon'])
+    expect(f.budget.routerResidentBytes).toBe(20)
+    expect(setups).toHaveLength(1)
+    expect(observations.filter((e) => e.kind === 'session')).toMatchObject([
+      { kind: 'session', mode: 'coord', processGeneration: 1, path: 'new' },
+      { kind: 'session', mode: 'coord', processGeneration: 2, path: 'new' },
+    ])
+    expect(observations.filter((e) => e.kind === 'negotiated')).toMatchObject([
+      { kind: 'negotiated', mode: 'coord', processGeneration: 2, offer: { model: 'gemini-4-neon' } },
+    ])
+
+    const frames = await f.wireFrames()
+    const inFrames = frames.filter((e) => e.direction === 'in')
+    expect(inFrames.filter((e) => e.frame.method === 'session/new')).toHaveLength(2)
+    const prompts = inFrames.filter((e) => e.frame.method === 'session/prompt')
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]?.frame.params).toMatchObject({ sessionId: setups[0]?.sessionId })
+
+    const second = await f.runTurn('warm turn', makeCont())
+    expect(second).toEqual({ status: 'completed', seen: ['recovered'] })
+    expect(f.coordLaunches).toBe(2)
+    expect(setups[1]?.processId).toBe(setups[0]?.processId)
+    expect(observations.filter((e) => e.kind === 'session').at(-1)).toMatchObject({
+      kind: 'session', mode: 'coord', processGeneration: 2, path: 'hot',
+    })
   } finally { await f.close() }
 })

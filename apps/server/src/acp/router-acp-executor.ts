@@ -240,7 +240,7 @@ export class RouterAcpExecutor {
       signal.throwIfAborted()
       round.session = proc.coordOffer.sessionId
       if (this.options.observePrompt) observePrompt(this.options.observePrompt, {
-        kind: 'session', sessionId: proc.coordOffer.sessionId, processGeneration: proc.generation, providerVersion: proc.version,
+        kind: 'session', mode: round.mode, sessionId: proc.coordOffer.sessionId, processGeneration: proc.generation, providerVersion: proc.version, path: 'hot',
       })
       return { proc, offer: proc.coordOffer, signal }
     }
@@ -277,13 +277,21 @@ export class RouterAcpExecutor {
             proc.sessions.add(id)
             this.opened.add(id)
             if (this.options.observePrompt) observePrompt(this.options.observePrompt, {
-              kind: 'session', sessionId: id, processGeneration: proc.generation, providerVersion: proc.version,
+              kind: 'session', mode: round.mode, sessionId: id, processGeneration: proc.generation, providerVersion: proc.version, path: previous ? 'resume' : 'new',
             })
           },
         }
         const offer = previous
           ? await proc.client.resumeSession(previous, this.boundary.cwd, config)
           : await proc.client.newSession(this.boundary.cwd, config)
+        if (round.mode === 'coord' && round.continuation && !previous && !offer.model && retry < 2) {
+          proc.retain = undefined
+          round.session = undefined
+          fallback.length = 0
+          await this.stop(proc)
+          await this.reset
+          continue
+        }
         if (previous && (offer.model !== expected?.model || offer.thoughtLevel !== expected.thought)) {
           throw new Error('router_resume_model_changed')
         }
@@ -325,7 +333,7 @@ export class RouterAcpExecutor {
         proc.coordOffer = { ...offer, modeId: 'default' }
       }
       if (this.options.observePrompt) observePrompt(this.options.observePrompt, {
-        kind: 'negotiated', sessionId: offer.sessionId, processGeneration: proc.generation, providerVersion: proc.version,
+        kind: 'negotiated', mode: round.mode, sessionId: offer.sessionId, processGeneration: proc.generation, providerVersion: proc.version,
         offer: { ...offer }, setupMs: sessionSetupMs,
       })
       this.options.onNegotiated?.({ ...offer, modeId: offer.modeId, mode: round.mode, tier, fallback })

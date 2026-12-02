@@ -143,11 +143,14 @@ export async function prepareWorkerContinuation(options: {
       unwatch?.()
       drained = result.drained
       retrySetup = Boolean(candidate && !result.sent && result.drained && !signal.aborted)
-      if (!result.cached || !result.setup || !result.modelCallMs || !identity.reusable || workerMemoryPrivacyRevision(db) !== privacy) return
+      if (!result.cached || !result.drained || !result.setup || !identity.reusable || workerMemoryPrivacyRevision(db) !== privacy) return
+      const resumedFallback = Boolean(previous && result.setup.path === 'resume')
+      const modelCallMs = result.modelCallMs ?? (resumedFallback ? (previous!.last_model_call_ms ?? Date.now()) : undefined)
       const physical = result.usage?.calls.filter(({ rowid, inputTotal, output }) => rowid !== null && inputTotal !== null && output !== null).at(-1)
-      const contextTokens = result.contextTokens ?? (physical ? physical.inputTotal! + physical.output! : undefined)
-      if (contextTokens === undefined || !Number.isSafeInteger(contextTokens)) return
-      recordWorkerQuiescence(db, lease, { ...result.setup, modelCallMs: result.modelCallMs, contextTokens })
+      const contextTokens = result.contextTokens ?? (physical ? physical.inputTotal! + physical.output!
+        : (resumedFallback && previous!.estimated_context_tokens !== null ? previous!.estimated_context_tokens + estimatedDelta : undefined))
+      if (!modelCallMs || contextTokens === undefined || !Number.isSafeInteger(contextTokens)) return
+      recordWorkerQuiescence(db, lease, { ...result.setup, modelCallMs, contextTokens })
     },
   }
   return { continuation, signal: executionSignal, unwatch, outcome: () => ({ drained, retrySetup: retrySetup ? lease : undefined }) }
