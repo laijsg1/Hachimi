@@ -1,14 +1,16 @@
 import fc from 'fast-check'
 import { expect, it } from 'vitest'
 import type { Message } from '@hachimi/protocol'
-import { openDatabase } from '../src/db/database.ts'
+import { cloneDatabase, createTemplateDatabase } from '../src/db/database.ts'
 import { createSession, listMessages, listSessions } from '../src/db/sessions.ts'
 import { beginTurnWithUserMessage, completeTurnTransaction } from '../src/db/turns.ts'
+
+const template = createTemplateDatabase()
 
 it('allocates contiguous per-session sequence numbers and preserves localId receipts on retries', () => {
   const send = fc.record({ session: fc.constantFrom(0, 1), id: fc.integer({ min: 1, max: 12 }), text: fc.string(), complete: fc.boolean() })
   fc.assert(fc.property(fc.array(send, { minLength: 1, maxLength: 45 }), fc.integer({ min: 1, max: 9 }), (sends, pageSize) => {
-    using db = openDatabase(':memory:')
+    using db = cloneDatabase(template)
     const sessions = [createSession(db, '一', 10000), createSession(db, '二', 10000)]
     const model = new Map<string, Message[]>()
     for (const [index, send] of sends.entries()) {
