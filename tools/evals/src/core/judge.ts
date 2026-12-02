@@ -8,6 +8,7 @@ import { assertPrivateSafe, shareable } from './privacy.ts'
 import { putJSON, readJSON, safeId } from './storage.ts'
 import { agreement } from './stats.ts'
 
+const judgeManifest = z.object({ runId: z.string(), split: z.enum(['dev', 'local']) })
 const dimension = z.enum(['anchor', 'insight', 'delivery', 'memory'])
 const answerSchema = z.strictObject({
   caseId: z.string(), dimension, question: z.string().min(1), facts: z.array(z.string()),
@@ -59,9 +60,9 @@ export function classifyPair(ab: z.infer<typeof vote>, ba: z.infer<typeof vote>)
 
 export async function exportJudgePack(root: string, runId: string, answers?: SealedAnswer[], sentinels: readonly string[] = []) {
   const manifestPath = join(root, 'runs', safeId(runId), 'manifest.json')
-  const manifest = z.object({ runId: z.literal(runId), split: z.enum(['dev', 'local']) }).safeParse(
+  const manifest = judgeManifest.safeParse(
     await readJSON(manifestPath).catch(() => undefined))
-  if (!manifest.success) throw new Error('JUDGE_EXPORT_REQUIRES_DEV_OR_LOCAL_MANIFEST')
+  if (!manifest.success || manifest.data.runId !== runId) throw new Error('JUDGE_EXPORT_REQUIRES_DEV_OR_LOCAL_MANIFEST')
   const source = answers ?? sealedAnswersSchema.parse(await readJSON(join(root, 'cache', runId + '.answers.json')))
   const packId = randomUUID()
   const rubricHash = sha256(JSON.stringify([rubricVersion, rubrics]))
@@ -98,7 +99,10 @@ export async function exportJudgePack(root: string, runId: string, answers?: Sea
 
 export async function importJudge(root: string, input: unknown, calibration?: unknown) {
   const result = resultSchema.parse(input)
-  const mapping = mapSchema.parse(await readJSON(join(root, 'runs', safeId(result.runId), 'judge-' + result.packId + '.local.json')))
+  const directory = join(root, 'runs', safeId(result.runId))
+  const manifest = judgeManifest.parse(await readJSON(join(directory, 'manifest.json')))
+  if (manifest.runId !== result.runId) throw new Error('JUDGE_BINDING_MISMATCH')
+  const mapping = mapSchema.parse(await readJSON(join(directory, 'judge-' + result.packId + '.local.json')))
   if (mapping.packId !== result.packId || mapping.runId !== result.runId || mapping.rubricHash !== result.rubricHash ||
     result.judgments.length !== mapping.rows.length) throw new Error('JUDGE_BINDING_MISMATCH')
   const packBytes = await readFile(join(root, 'judge-packs', result.packId + '.json'))
@@ -156,7 +160,7 @@ export async function importJudge(root: string, input: unknown, calibration?: un
     absolute: score, pairwise: pairScore, independent,
     passes: independent && coveredDimensions.size >= 3 && absolute.length === 2 * votes.length && score.passes && pairScore.passes,
   }
-  await putJSON(join(root, 'runs', result.runId, 'judge-' + result.packId + '.result.json'), report, true)
+  await putJSON(join(directory, 'judge-' + result.packId + '.result.json'), report, true)
   return report
 }
 const pilotSchema = z.strictObject({ rubricHash: z.string(), caseIds: z.array(z.string()) })

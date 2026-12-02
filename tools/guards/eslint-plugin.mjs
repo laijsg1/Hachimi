@@ -1,7 +1,7 @@
 import { resolve, relative, sep } from 'node:path'
 import ts from 'typescript'
 import {
-  acpSdk, childProcess, classifyDirective, exemptionHint, productTransport,
+  acpSdk, childProcess, classifyDirective, exemptionHint, holdoutDetailOutputMessage, productTransport,
   spawnMessage, sqlite, sqliteMessage, transportMessage, webBoundaryMessage,
 } from './policy.mjs'
 
@@ -593,12 +593,249 @@ const noSwallowedCleanupBeforeCommit = advisoryRule(
   }),
 )
 
+const fileWriters = new Set(['putJSON', 'writeFile', 'appendFile', 'writeFileSync', 'appendFileSync', 'createWriteStream'])
+const holdoutFiles = new Set(['holdout-access.log', 'manifest.json', 'report.json', 'aggregate.local.json'])
+const detailFile = /^(?:records(?:\.local)?\.json|telemetry\.local\.json|outputs(?:\.local)?\.jsonl|.*\.answers\.json|memory-judge\.local\.json|judge-.*)$/u
+const detailKeys = new Set(['records', 'intervals', 'diagnostics', 'outputs', 'outputLines', 'rawOutput', 'judgments',
+  'pareto', 'cases', 'samples', 'outcomes', 'rows', 'metrics'])
+const nonHoldoutSplits = new Set(['dev', 'local', 'redline'])
+
+function expressionName(expr) {
+  if (expr?.type === 'Identifier') return expr.name
+  if (expr?.type === 'MemberExpression' && (!expr.computed || expr.property.type === 'Literal')) return propertyName(expr.property)
+}
+
+function binding(context, id) {
+  for (let scope = context.sourceCode.getScope(id); scope; scope = scope.upper) {
+    const variable = scope.set.get(id.name)
+    if (variable) return variable.defs[0]
+  }
+}
+
+function constValue(context, id) {
+  if (id?.type !== 'Identifier') return
+  const def = binding(context, id)
+  if (def?.parent?.kind === 'const' && def.node.id.type === 'Identifier') return def.node.init
+}
+
+// Preserve unknown path components so a known directory or prefix cannot authorize a dynamic basename.
+function artifactPath(context, node, seen = new Set()) {
+  const expr = unwrapTypeExpr(node)
+  if (!expr || seen.has(expr)) return '\0'
+  const next = (part) => artifactPath(context, part, new Set(seen).add(expr))
+  if (expr.type === 'Literal' && typeof expr.value === 'string') return expr.value
+  if (expr.type === 'Identifier') return next(constValue(context, expr))
+  if (expr.type === 'TemplateLiteral') return expr.quasis.map((q, i) =>
+    q.value.cooked + (i < expr.expressions.length ? next(expr.expressions[i]) : '')).join('')
+  if (expr.type === 'BinaryExpression' && expr.operator === '+') return next(expr.left) + next(expr.right)
+  if (expr.type === 'CallExpression' && ['join', 'resolve'].includes(expressionName(expr.callee))) return expr.arguments.map(next).join('/')
+  return '\0'
+}
+
+// Prove which split can reach a branch. For disjunctions both alternatives must imply the restriction.
+function provesSplit(test, holdout, truth = true) {
+  if (test.type === 'UnaryExpression' && test.operator === '!') return provesSplit(test.argument, holdout, !truth)
+  if (test.type === 'LogicalExpression' && ['&&', '||'].includes(test.operator)) {
+    const left = provesSplit(test.left, holdout, truth)
+    const right = provesSplit(test.right, holdout, truth)
+    return (test.operator === '&&') === truth ? left || right : left && right
+  }
+  if (test.type === 'CallExpression' && expressionName(test.callee) === 'includes' &&
+    test.callee.object?.type === 'ArrayExpression' && expressionName(test.arguments[0]) === 'split') {
+    const values = test.callee.object.elements.map((item) => item?.value)
+    return values.length > 0 && truth && values.every((value) => holdout ? value === 'holdout' : nonHoldoutSplits.has(value))
+  }
+  if (test.type !== 'BinaryExpression' || !['===', '!=='].includes(test.operator)) return false
+  const literal = expressionName(test.left) === 'split' ? test.right : expressionName(test.right) === 'split' ? test.left : null
+  const equal = (test.operator === '===') === truth
+  return literal?.value === 'holdout' ? equal === holdout : !holdout && equal && nonHoldoutSplits.has(literal?.value)
+}
+
+function exits(node) {
+  return node?.type === 'ReturnStatement' || node?.type === 'ThrowStatement' ||
+    (node?.type === 'BlockStatement' && node.body.some(exits))
+}
+
+function schemaExcludesHoldout(context, schema) {
+  const object = constValue(context, schema) ?? schema
+  if (object?.type !== 'CallExpression' || !['object', 'strictObject'].includes(expressionName(object.callee)) ||
+    object.callee.object?.name !== 'z') return false
+  const properties = object.arguments[0]?.properties
+  if (!properties || properties.some((prop) => !staticPropertyName(prop))) return false
+  const validator = properties.findLast((prop) => staticPropertyName(prop) === 'split')?.value
+  if (validator?.type !== 'CallExpression' || validator.callee.object?.name !== 'z') return false
+  const [arg] = validator.arguments
+  if (expressionName(validator.callee) === 'literal') return nonHoldoutSplits.has(arg?.value)
+  return expressionName(validator.callee) === 'enum' && arg?.type === 'ArrayExpression' && arg.elements.length > 0 &&
+    arg.elements.every((item) => nonHoldoutSplits.has(item?.value))
+}
+
+function validatesManifest(context, statement, preceding) {
+  const parse = (node, method) => node?.type === 'CallExpression' && expressionName(node.callee) === method &&
+    schemaExcludesHoldout(context, node.callee.object)
+  if (statement.type === 'ExpressionStatement') return parse(statement.expression, 'parse')
+  if (statement.type !== 'VariableDeclaration') return false
+  return statement.declarations.some(({ init, id }) => {
+    if (parse(init, 'parse')) return true
+    if (statement.kind !== 'const' || !parse(init, 'safeParse')) return false
+    function checksFailure(test) {
+      if (test.type === 'LogicalExpression' && test.operator === '||') return checksFailure(test.left) || checksFailure(test.right)
+      return test.type === 'UnaryExpression' && test.operator === '!' && expressionName(test.argument) === 'success' &&
+        test.argument.object?.name === id.name
+    }
+    return preceding.some((stmt) => stmt.range[0] > statement.range[0] && stmt.type === 'IfStatement' &&
+      checksFailure(stmt.test) && exits(stmt.consequent))
+  })
+}
+
+function splitContext(context, node, checkValidation = false) {
+  let holdout = false
+  let nonHoldout = false
+  let acceptsSplit = false
+  function branch(test, truth) {
+    holdout ||= provesSplit(test, true, truth)
+    nonHoldout ||= provesSplit(test, false, truth)
+  }
+  for (let child = node, parent = child.parent; parent; child = parent, parent = parent.parent) {
+    if (parent.params?.some((param) => param.name === 'split')) acceptsSplit = true
+    if (parent.type === 'IfStatement' || parent.type === 'ConditionalExpression') {
+      if (child !== parent.test) branch(parent.test, child === parent.consequent)
+    } else if (parent.type === 'LogicalExpression' && child === parent.right && ['&&', '||'].includes(parent.operator)) {
+      branch(parent.left, parent.operator === '&&')
+    } else if (parent.type === 'BlockStatement' || parent.type === 'Program') {
+      const preceding = parent.body.slice(0, parent.body.indexOf(child))
+      for (const stmt of preceding) {
+        if (stmt.type === 'IfStatement' && exits(stmt.consequent)) branch(stmt.test, false)
+        if (checkValidation && !nonHoldout) nonHoldout = validatesManifest(context, stmt, preceding)
+      }
+    }
+  }
+  return { holdout, nonHoldout, acceptsSplit }
+}
+
+function forbiddenDetail(context, prop) {
+  const key = prop.computed ? artifactPath(context, prop.key) : staticPropertyName(prop)
+  if (!detailKeys.has(key)) return false
+  const value = unwrapTypeExpr(prop.value)
+  return key !== 'metrics' || value.type !== 'ObjectExpression' || value.properties.length !== 1 ||
+    staticPropertyName(value.properties[0]) !== 'overallDelta'
+}
+
+// A safe filename or a redacted spread must not mask a raw value elsewhere in the payload.
+function rawDetail(context, node, seen = new Set()) {
+  const expr = unwrapTypeExpr(node)
+  if (!expr || seen.has(expr)) return false
+  const next = (part) => rawDetail(context, part, new Set(seen).add(expr))
+  if (expr.type === 'Identifier') {
+    return detailKeys.has(expr.name) || ['scores', 'score'].includes(expr.name) || next(constValue(context, expr))
+  }
+  if (expr.type === 'MemberExpression') return detailKeys.has(expressionName(expr))
+  if (expr.type === 'ObjectExpression') return expr.properties.some((prop) =>
+    prop.type === 'SpreadElement' ? next(prop.argument) : forbiddenDetail(context, prop) || next(prop.value))
+  if (expr.type === 'ArrayExpression') return expr.elements.some(next)
+  if (expr.type === 'CallExpression' && ['assign', 'stringify'].includes(expressionName(expr.callee))) return expr.arguments.some(next)
+  return false
+}
+
+// Follow the value reaching the write, including const aliases and returns from local builders.
+function redactedSummary(context, node, selected = false, seen = new Set()) {
+  const expr = unwrapTypeExpr(node)
+  if (!expr || seen.has(expr)) return false
+  if (selected && rawDetail(context, expr)) return false
+  const visited = new Set(seen).add(expr)
+  const next = (part, inHoldout = selected) => redactedSummary(context, part, inHoldout, visited)
+  if (expr.type === 'Identifier') return next(constValue(context, expr))
+  if (expr.type === 'ConditionalExpression') {
+    for (const [truth, arm] of [[true, expr.consequent], [false, expr.alternate]]) {
+      if (provesSplit(expr.test, true, truth) && provesSplit(expr.test, false, !truth)) return next(arm, true)
+    }
+  }
+  if (expr.type === 'CallExpression') {
+    if (expressionName(expr.callee) === 'stringify') return next(expr.arguments[0])
+    const def = expr.callee.type === 'Identifier' && binding(context, expr.callee)
+    if (def?.node?.imported?.name === 'report' && relative(context.cwd,
+      resolve(context.filename, '..', def.parent.source.value)) === 'tools/evals/src/core/reporter.ts') {
+      return !rawDetail(context, expr.arguments[0]) && !rawDetail(context, expr.arguments[3])
+    }
+    const fn = def?.node?.type === 'FunctionDeclaration' ? def.node : constValue(context, expr.callee) ?? expr.callee
+    if (/Function/u.test(fn.type)) return redactedReturns(context, fn, selected, visited)
+    // A holdout arm may project the scores, e.g. mapVerdicts(scores).
+    return selected
+  }
+  if (expr.type === 'ObjectExpression') {
+    let projected = selected
+    for (const prop of expr.properties) {
+      if (prop.type === 'SpreadElement') {
+        const value = prop.argument
+        if (value.type === 'LogicalExpression' && value.operator === '&&' && provesSplit(value.left, false)) continue
+        if (!next(value)) return false
+        projected = true
+      } else if (staticPropertyName(prop) === 'suites') {
+        if (!next(prop.value)) return false
+        projected = true
+      } else if (['manifest', 'telemetry'].includes(staticPropertyName(prop))) {
+        if (rawDetail(context, prop.value)) return false
+      } else if (!selected || forbiddenDetail(context, prop) || !next(prop.value)) return false
+    }
+    return projected
+  }
+  return selected && (expr.type === 'Literal' ||
+    (expr.type === 'MemberExpression' && ['verdicts', 'overall'].includes(expressionName(expr))))
+}
+
+function redactedReturns(context, fn, selected = false, seen = new Set()) {
+  if (!fn.body) return false
+  if (fn.body.type !== 'BlockStatement') return redactedSummary(context, fn.body, selected, seen)
+  let hasResult = false
+  const leaks = hasDescendant(fn.body, (stmt) => {
+    if (stmt.type !== 'ReturnStatement') return false
+    const { holdout, nonHoldout } = splitContext(context, stmt)
+    if (nonHoldout && !holdout) return false
+    hasResult = true
+    return !redactedSummary(context, stmt.argument, selected || holdout, seen)
+  }, true)
+  return hasResult && !leaks
+}
+
+const noHoldoutDetailOutput = rule(holdoutDetailOutputMessage, (context, report) => ({
+  CallExpression(node) {
+    if (!fileWriters.has(expressionName(node.callee))) return
+    const filename = artifactPath(context, node.arguments[0]).split('/').at(-1)
+    const detail = detailFile.test(filename)
+    const summary = ['aggregate.local.json', 'report.json'].includes(filename)
+    const { holdout, nonHoldout, acceptsSplit } = splitContext(context, node, true)
+    if ((holdout || (acceptsSplit && !nonHoldout)) && !holdoutFiles.has(filename)) return report(node)
+    if (detail && !nonHoldout) return report(node)
+    if (holdoutFiles.has(filename) && !summary && (holdout || !nonHoldout) && rawDetail(context, node.arguments[1])) return report(node)
+    if (summary && (holdout || !nonHoldout) &&
+      !redactedSummary(context, node.arguments[1], holdout)) report(node)
+  },
+  Property(node) {
+    if (forbiddenDetail(context, node) && splitContext(context, node).holdout) report(node)
+  },
+  ExportNamedDeclaration(node) {
+    if (relativePath(context) !== 'tools/evals/src/core/reporter.ts') return
+    const decl = node.declaration
+    const check = (fn) => {
+      if (!fn || !/Function/u.test(fn.type) || !redactedReturns(context, fn)) report(node)
+    }
+    if (decl?.id?.name === 'report') check(decl)
+    for (const variable of decl?.declarations ?? []) {
+      if (variable.id.name === 'report') check(variable.init)
+    }
+    for (const spec of node.specifiers) {
+      if (spec.exported.name === 'report') check(constValue(context, spec.local) ?? binding(context, spec.local)?.node)
+    }
+  },
+}))
+
 export default {
   rules: {
     'no-redline-directives': {
       meta: { type: 'problem', schema: [] },
       create: (context) => redlineDirectives(context),
     },
+    'no-holdout-detail-output': noHoldoutDetailOutput,
     'no-product-effect': productEffects(),
     'no-web-platform': webPlatform,
     'no-product-transport': noProductTransport,

@@ -7,18 +7,28 @@ import { suiteScorers } from './scorers/suites.ts'
 import { bootstrap, pairedBinary, pairedLowerIsBetter } from './stats.ts'
 import { readJSON, safeId } from './storage.ts'
 
+const verdictSchema = z.enum(['pass', 'fail', 'insufficient_evidence'])
+const suiteSummary = z.object({
+  verdicts: z.record(z.string(), verdictSchema),
+  redLines: z.record(z.string(), z.union([verdictSchema, z.object({ verdict: verdictSchema }).transform((line) => line.verdict)])).optional(),
+})
+
 const reportSchema = z.object({
   manifest: z.object({
     version: z.literal('1.7'), runId: z.string(), split: z.enum(['dev', 'holdout', 'redline', 'local']),
     runs: z.int().positive(), concurrency: z.int().positive(), selection: z.string().nullable(),
     suiteHashes: z.record(z.string(), z.string()), thresholdVersion: z.int(),
   }),
-  suites: z.record(z.string(), z.object({ verdicts: z.record(z.string(), z.enum(['pass', 'fail', 'insufficient_evidence'])) })),
+  suites: z.record(z.string(), suiteSummary),
 })
 
-export function overallScore(score: Score) {
-  const values = Object.values(score.verdicts)
+function overallFromVerdicts(verdicts: Score['verdicts']) {
+  const values = Object.values(verdicts)
   return values.length ? values.filter((value) => value === 'pass').length / values.length : null
+}
+
+export function overallScore(score: Score) {
+  return overallFromVerdicts(score.verdicts)
 }
 
 export function report<T extends RunManifest>(manifest: T, scores: Record<string, Score>, diagnostics: unknown[], coverage: unknown) {
@@ -108,6 +118,25 @@ function compareBinary(cases: MatchedCases, name: string, metric: Metric, kind: 
   return { ...result, kind, verdict: comparisonVerdict(bounds, metric, enough) }
 }
 
+function compareHoldoutSuite(from: z.infer<typeof suiteSummary>, to: z.infer<typeof suiteSummary>, scorer?: SuiteScorer): DiffReport['suites'][string] {
+  const a = overallFromVerdicts(from.verdicts)
+  const b = overallFromVerdicts(to.verdicts)
+  const overallDelta = a === null || b === null ? null : b - a
+  const redLineFailed = Object.entries(to.redLines ?? {}).some(([gate, verdict]) => verdict === 'fail' || to.verdicts[gate] === 'fail')
+  const executionInsufficient = [from, to].some((suite) => suite.verdicts.execution === 'insufficient_evidence')
+  const hardFailure = Object.entries(scorer?.metrics ?? {}).some(([metric, spec]) =>
+    spec.kind === 'hard' && to.verdicts[spec.gateName ?? metric] === 'fail')
+  const gates = scorer?.comparison
+    ? [...scorer.comparison.candidateGates, ...scorer.comparison.preservePassingGates.filter((gate) => from.verdicts[gate] === 'pass')]
+    : Object.keys(to.verdicts).filter((gate) => gate !== 'execution' ||
+      (from.verdicts[gate] === 'pass' && to.verdicts[gate] === 'fail'))
+  const comparisons = gates.flatMap((gate) => to.verdicts[gate] ?? [])
+  const verdict = redLineFailed ? 'fail' : executionInsufficient ? 'insufficient_evidence' :
+    hardFailure || comparisons.includes('fail') ? 'fail' :
+    comparisons.length && comparisons.every((value) => value === 'pass') ? 'pass' : 'insufficient_evidence'
+  return { metrics: { overallDelta }, failedGates: [], verdict }
+}
+
 export async function compareRuns(root: string, baseline: string, candidate: string): Promise<DiffReport> {
   async function load(id: string) {
     const directory = join(root, 'runs', safeId(id))
@@ -116,7 +145,8 @@ export async function compareRuns(root: string, baseline: string, candidate: str
       throw new Error('Runs do not use the supported threshold version ' + thresholdVersion)
     }
     const summary = reportSchema.parse(raw)
-    const records = suiteRecordsSchema.parse(await readJSON(join(directory, 'records.local.json')))
+    const records = summary.manifest.split !== 'holdout'
+      ? suiteRecordsSchema.parse(await readJSON(join(directory, 'records.local.json'))) : undefined
     return { ...summary, records }
   }
 
@@ -125,20 +155,29 @@ export async function compareRuns(root: string, baseline: string, candidate: str
     if (from.manifest[key] !== to.manifest[key]) throw new Error('Runs differ in ' + key)
   }
   const suiteKeys = (suites: object) => JSON.stringify(Object.keys(suites).sort())
-  if (suiteKeys(from.suites) !== suiteKeys(to.suites) || [from, to].some((run) => suiteKeys(run.manifest.suiteHashes) !== suiteKeys(run.suites))) {
+  const invalidSelection = [from, to].some(({ manifest, suites }) => manifest.split === 'holdout'
+    ? Object.keys(manifest.suiteHashes).some((suite) => !Object.hasOwn(suites, suite))
+    : suiteKeys(manifest.suiteHashes) !== suiteKeys(suites))
+  if (suiteKeys(from.suites) !== suiteKeys(to.suites) || invalidSelection) {
     throw new Error('Runs differ in suite selection')
   }
   const suites: DiffReport['suites'] = {}
   for (const name of Object.keys(to.suites)) {
-    const before = from.records[name]
-    const after = to.records[name]
-    const baseScorer = suiteScorers[name]
-    const pairs = before && after ? matchCases(before, after, name === 'routing-bandit' ? 1 : to.manifest.runs) : null
     const hash = from.manifest.suiteHashes[name]
-    const reason = !hash || hash !== to.manifest.suiteHashes[name] ? 'suite_hash_mismatch' :
-      !baseScorer || !pairs ? 'records_mismatch' : undefined
-    if (reason || !before || !after || !baseScorer || !pairs) {
-      suites[name] = { metrics: {}, failedGates: [], verdict: 'insufficient_evidence', reason: reason ?? 'records_mismatch' }
+    if (!hash || hash !== to.manifest.suiteHashes[name]) {
+      suites[name] = { metrics: {}, failedGates: [], verdict: 'insufficient_evidence', reason: 'suite_hash_mismatch' }
+      continue
+    }
+    const baseScorer = suiteScorers[name]
+    if (to.manifest.split === 'holdout') {
+      suites[name] = compareHoldoutSuite(from.suites[name]!, to.suites[name]!, baseScorer)
+      continue
+    }
+    const before = from.records?.[name]
+    const after = to.records?.[name]
+    const pairs = before && after ? matchCases(before, after, name === 'routing-bandit' ? 1 : to.manifest.runs) : null
+    if (!before || !after || !baseScorer || !pairs) {
+      suites[name] = { metrics: {}, failedGates: [], verdict: 'insufficient_evidence', reason: 'records_mismatch' }
       continue
     }
 
@@ -176,13 +215,7 @@ export async function compareRuns(root: string, baseline: string, candidate: str
       hardFailures || comparisons.includes('fail') ? 'fail' :
       comparisons.length && comparisons.every((item) => item === 'pass') ? 'pass' : 'insufficient_evidence'
 
-    if (to.manifest.split === 'holdout') {
-      const a = overallScore(previous)
-      const b = overallScore(score)
-      suites[name] = { metrics: { overallDelta: a === null || b === null ? null : b - a }, failedGates: [], verdict }
-    } else {
-      suites[name] = { metrics, paired, failedGates, verdict }
-    }
+    suites[name] = { metrics, paired, failedGates, verdict }
   }
   return { baseline: from.manifest.runId, candidate: to.manifest.runId, suites }
 }

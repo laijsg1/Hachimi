@@ -135,5 +135,6 @@ export default [
     ignores: ['**/tests/support/**'],
     rules: { 'hachimi/no-fixed-wait': 'error' },
   },
+  { files: ['tools/evals/src/' + sourceFiles], rules: { 'hachimi/no-holdout-detail-output': 'error' } },
   ...evalBoundaryRules,
 ]

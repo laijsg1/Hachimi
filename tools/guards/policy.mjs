@@ -20,10 +20,11 @@ export const spawnMessage = '禁止私自 spawn 子进程。生产启动走 acp/
 export const sqliteMessage = '禁止绕过 db/ 目录直接执行 SQL。'
 export const webBoundaryMessage = '前端禁止引用服务端或原始 ACP SDK。请通过 packages/protocol 传输折叠后的事件。'
 export const transportMessage = '业务组件禁止直连 WebSocket/Capacitor/Tauri/noVNC 或网络，请使用 framework/ 封装接口。'
+export const holdoutDetailOutputMessage = '留出集（holdout）运行严禁输出逐题明细、原始输出、遥测或未脱敏指标；明细落盘必须显式排除 holdout，且 summary/aggregate 必须对 holdout 脱敏。'
 export const exemptionHint = ' 若确属合理例外，请用带明确理由的 eslint-disable-next-line 豁免，不要编写绕弯代码。'
 
 const redLines = new Set([
-  'hachimi/no-redline-directives', 'hachimi/no-spawn',
+  'hachimi/no-redline-directives', 'hachimi/no-holdout-detail-output', 'hachimi/no-spawn',
   'hachimi/no-sqlite', 'hachimi/no-web-server', 'hachimi/no-product-transport',
   '@typescript-eslint/no-explicit-any', '@typescript-eslint/ban-ts-comment',
   '@eslint-community/eslint-comments/require-description',

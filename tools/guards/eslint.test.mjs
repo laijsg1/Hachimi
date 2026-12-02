@@ -123,3 +123,77 @@ describe('ESLint trust rules', () => {
     expect(await eslint.isPathIgnored('apps/server/src/entity.generated.ts')).toBe(true)
   })
 })
+
+describe('holdout output red line', () => {
+  const probe = 'tools/evals/src/core/probe.ts'
+  const ruleId = 'hachimi/no-holdout-detail-output'
+  it.each([
+    "putJSON(join(dir, 'records.local.json'), records)",
+    "fs.writeFile(resolve(dir, 'telemetry.local.json'), rows)",
+    "const p = join(dir, 'outputs.local.jsonl'); fs.createWriteStream(p)",
+    "const suffix = '.answers.json'; fs.appendFileSync(id + suffix, body)",
+    "if (split === 'holdout') putJSON(join(dir, 'records.local.json'), records)",
+    "if (manifest.split === 'holdout') fs.writeFileSync(join(dir, 'extra.json'), body)",
+    "if (split !== 'holdout') run(); else fs.appendFile(join(dir, 'manifest.json', filename), body)",
+    "manifest.split !== 'holdout' ? ok : writeFile(`report.json${suffix}`, rows)",
+    "if (split === 'dev' || ready) putJSON('records.json', records)",
+    "if (split === 'holdout') { if (split === 'dev') writeFile('outputs.jsonl', body) }",
+    "const p = 'manifest.json'; { const p = 'telemetry.local.json'; putJSON(p, rows) }",
+    "const schema = z.object({ split: z.literal('dev') }); putJSON('memory-judge.local.json', body)",
+    "z.object({ split: z.enum(['dev', 'holdout']) }).parse(raw); putJSON('memory-judge.local.json', body)",
+    "z.object({ split: z.literal('dev') }).safeParse(raw); putJSON('memory-judge.local.json', body)",
+    "if (ready) z.object({ split: z.literal('dev') }).parse(raw); putJSON('memory-judge.local.json', body)",
+    "z.object({ split: z.literal('dev') }).parse(raw); if (split === 'holdout') putJSON('judge-' + id, body)",
+    ...['records', 'intervals', 'diagnostics', 'outputs', 'outputLines', 'rawOutput', 'judgments', 'pareto',
+      'cases', 'samples', 'outcomes', 'rows', 'metrics'].map((key) => "const result = manifest.split === 'holdout' ? { " + key + ": score." + key + " } : score"),
+    "if (split === 'holdout') result = { metrics: { overallDelta, ...score.metrics } }",
+    "putJSON(join(dir, 'aggregate.local.json'), { manifest, suites: scores })",
+    "putJSON(join(dir, 'report.json'), records)",
+    "const suites = split === 'holdout' ? scores : scores; putJSON('aggregate.local.json', { manifest, suites })",
+    "const summary = { suites: split === 'holdout' ? project(scores) : scores, diagnostics }; putJSON('report.json', summary)",
+    "function runSuite(split) { putJSON(join(dir, unknownName), rows) }",
+    "const key = 'intervals'; if (split === 'holdout') obj = { [key]: score.intervals }",
+    "const summary = split === 'holdout' ? { manifest, suites: scores } : scores; putJSON('report.json', summary)",
+    "import { report } from './reporter.ts'; const copy = rows; putJSON('report.json', { ...report(manifest, scores), telemetry: copy })",
+    "import { report } from './reporter.ts'; putJSON('report.json', report(manifest, scores, diagnostics, rows))",
+    "if (split === 'holdout') putJSON('manifest.json', records)",
+    "const suites = split === 'holdout' ? Object.assign({}, scores) : scores; putJSON('aggregate.local.json', { suites })",
+    "function report() { return scores }; putJSON('report.json', report())",
+  ])('rejects %s', async (source) => {
+    expect(await lint(probe, source)).toContainEqual(expect.objectContaining({ ruleId }))
+  })
+
+  it.each([
+    "if (split !== 'holdout') await putJSON(join(dir, 'records.local.json'), records)",
+    "if (split !== 'holdout' && safeTelemetry) await putJSON(join(dir, 'telemetry.local.json'), rows)",
+    "if (split === 'dev') await writeFile(join(dir, 'outputs.local.jsonl'), body)",
+    "if (split === 'dev' || split === 'local') await putJSON(join(root, 'cache', id + '.answers.json'), answers)",
+    "const p = resolve(dir, 'records.json'); !(manifest.split === 'holdout') && fs.writeFileSync(p, body)",
+    "['dev', 'local'].includes(split) ? fs.appendFile(`judge-${id}`, body) : skip()",
+    "if (split === 'redline') fs.createWriteStream('outputs.jsonl')",
+    "function save() { if (split === 'holdout') return; putJSON('records.local.json', records) }",
+    "function save() { if (split !== 'dev') throw Error(); putJSON('outputs.local.jsonl', rows) }",
+    "function save() { if (split !== 'dev' && split !== 'local') { return }; putJSON('judge-' + id, body) }",
+    "const suites = split === 'holdout' ? mapVerdicts(scores) : scores; await putJSON(join(dir, 'aggregate.local.json'), { manifest, suites })",
+    "function save(raw) { const manifest = z.object({ split: z.literal('dev') }).parse(raw); putJSON('memory-judge.local.json', result) }",
+    "if (to.manifest.split === 'holdout') { suites[name] = { metrics: { overallDelta: 0 }, failedGates: [], verdict: 'pass' } }",
+    "const p = join(dir, 'holdout-access.log'); if (manifest.split === 'holdout') fs.appendFile(p, entry)",
+    "const suites = (() => { if (split === 'holdout') return project(scores); return scores })(); putJSON('report.json', { manifest, suites })",
+    "import { report } from './reporter.ts'; const summary = report(manifest, scores, diagnostics, counts); putJSON('report.json', summary)",
+  ])('accepts %s', async (source) => {
+    expect(await lint(probe, source)).toEqual([])
+  })
+
+  it.each([
+    "export function report(manifest, scores) { if (debug) return scores; return manifest.split === 'holdout' ? project(scores) : scores }",
+    "export const report = (manifest, scores) => scores",
+  ])('requires the shared reporter to redact every holdout return: %s', async (source) => {
+    const file = 'tools/evals/src/core/reporter.ts'
+    expect(await lint(file, source)).toContainEqual(expect.objectContaining({ ruleId }))
+  })
+
+  it('rejects a reasoned directive that disables the rule', async () => {
+    const source = comment('eslint-disable-next-line ' + ruleId + ' -- bypass') + "putJSON('records.json', records)"
+    expect(await lint(probe, source)).toContainEqual(expect.objectContaining({ ruleId: 'hachimi/no-redline-directives' }))
+  })
+})

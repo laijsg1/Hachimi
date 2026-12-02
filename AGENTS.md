@@ -12,4 +12,4 @@
 - 代码只做 UI 容器、状态同步与底线安全（密钥隔离、不可逆外部写确认）；语义理解、记忆提炼、意图判断、目录与 worktree 管理等交由模型自主完成（`Neon` 与 `Hydrogen` 结合：复杂语境理解、提炼与洞察用 `Neon`，简单分类与微核验交给 `Hydrogen`；不为省 Token 写正则规则、前置藏工具或拍平裁剪工具输出）。
 - 交互保持唯一助理心智、跨会话自动感知与零手动维护负担，不限制用户工作流，桌面弹性布局与 iOS 原生手感同步设计。
 - 严禁为迁就安全测试写出「静态玩具白名单、只写不可用空壳、封死先读后派、默认关闭门禁或测试专属特权开关」：功能须零额外环境变量开箱即用，测试夹具须复用生产默认启动配置，并以源码未出现的动态输入与真实手势链验证泛化能力。
-- 评测留出集隔离（硬约束）：严禁任何负责开发、调优或排障的 Agent 读取、搜索、打印或分析 `tools/evals/datasets/holdout/` 题目内容，亦严禁查看 `holdout` 运行产出的 `records.local.json` 与逐题明细；`holdout` 仅允许通过 `pnpm eval:run --split holdout` 与 `pnpm eval:compare` 消费汇总门禁判定，严禁针对 `holdout` 调参或改提示词。
+- 评测留出集隔离（硬约束）：严禁任何负责开发、调优或排障的 Agent 读取、搜索、打印或分析 `tools/evals/datasets/holdout/` 题目内容，亦严禁查看 `holdout` 运行产出的 `records.local.json` 与逐题明细；`holdout` 仅允许通过 `pnpm eval:run --split holdout` 与 `pnpm eval:compare` 消费汇总门禁判定，严禁针对 `holdout` 调参或改提示词。`holdout` 运行仅落盘汇总判定，禁止写入 `records.local.json`、`telemetry.local.json`、`outputs.local.jsonl` 等明细，由 ESLint 红线规则 `hachimi/no-holdout-detail-output` 强制执行。

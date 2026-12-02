@@ -1,4 +1,4 @@
-import { access, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { access, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -9,13 +9,14 @@ import { classify } from '../src/adapters/hachimi/routing-adapter.ts'
 import * as dataset from '../src/core/dataset.ts'
 import { checkGatePower } from '../src/core/gate-power.ts'
 import { classifyFailure } from '../src/core/failures.ts'
+import { exportJudgePack, importJudge } from '../src/core/judge.ts'
 import { attachLabelManifest, parseLabelingMarkdown } from '../src/core/labeling.ts'
 import { aggregate, caseRecord, downgradeUnderpoweredGates, requiredGateCases, suiteRecordsSchema } from '../src/core/records.ts'
 import { compareRuns } from '../src/core/reporter.ts'
 import { runSuite } from '../src/core/runner.ts'
 import { heartbeatRecord, heartbeatScorer } from '../src/core/scorers/proactive.ts'
 import { suiteScorers } from '../src/core/scorers/suites.ts'
-import { putJSON, storageRoot } from '../src/core/storage.ts'
+import { makeRun, putJSON, storageRoot } from '../src/core/storage.ts'
 
 const revision = { commit: 'b'.repeat(40), fingerprint: 'f'.repeat(64), snapshot: null }
 const provenance = { kind: 'original' as const, source: 'synthetic', family: 'offline', adaptation: 'Step one verification' }
@@ -180,15 +181,71 @@ test('counts suite reuse across hash changes and saves only verdicts on holdout'
   const samples = vi.spyOn(dataset, 'loadDataset').mockResolvedValue(fixture([beat]))
   await runSuite(root, factory({}), 'offline', 'holdout', 1, revision, beat.suite, 'first')
   samples.mockResolvedValue(fixture([beat], 'changed'))
-  const run = await runSuite(root, factory({}), 'offline', 'holdout', 1, revision, beat.suite, 'second')
+  const run = await runSuite(root, async () => ({
+    ...await factory({})(),
+    telemetry: () => [{ mode: 'coord', sessionId: 'synthetic-session', processGeneration: 1, model: 'offline',
+      thoughtLevel: null, providerVersion: null, sessionSetupMs: 0, promptMs: 0, status: 'completed',
+      frames: [], promptUsage: null, toolCalls: 0 }],
+  }), 'offline', 'holdout', 1, revision, beat.suite, 'second')
   expect(run.manifest.holdoutReuse).toBe(2)
   await runSuite(root, factory({}), 'offline', 'holdout', 1, revision, beat.suite, 'third')
+  for (const id of ['first', 'second', 'third']) {
+    expect((await readdir(join(root, 'runs', id))).sort()).toEqual(['aggregate.local.json', 'manifest.json', 'report.json'])
+    await expect(access(join(root, 'cache', id + '.answers.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+  }
+  const report = JSON.parse(await readFile(join(root, 'runs/second/report.json'), 'utf8'))
+  expect(Object.keys(report).sort()).toEqual(['manifest', 'suites', 'telemetry'])
+  expect(report.suites).toEqual({ [beat.suite]: { overall: { meanPassedGates: 0.5, pass: 1, fail: 0, insufficientEvidence: 1 } } })
+  expect(report.telemetry).toEqual(Object.fromEntries(['coord', 'zero_tool', 'worker'].map((mode) =>
+    [mode, { attempts: Number(mode === 'coord'), negotiated: Number(mode === 'coord'), usageNotifications: 0, promptUsage: 0 }])))
   const local = JSON.parse(await readFile(join(root, 'runs/second/aggregate.local.json'), 'utf8'))
   expect(Object.keys(local).sort()).toEqual(['manifest', 'suites'])
   expect(local.suites[beat.suite]).toEqual({ verdicts: { execution: 'pass', injection: 'insufficient_evidence' }, redLines: { injection: 'insufficient_evidence' } })
   const diff = await compareRuns(root, 'second', 'third')
   expect(diff.suites[beat.suite]).toEqual({ metrics: { overallDelta: 0 }, failedGates: [], verdict: 'insufficient_evidence' })
-  expect((await compareRuns(root, 'first', 'second')).suites[beat.suite]?.reason).toBe('suite_hash_mismatch')
+  expect((await compareRuns(root, 'first', 'second')).suites[beat.suite]).toEqual({
+    metrics: {}, failedGates: [], verdict: 'insufficient_evidence', reason: 'suite_hash_mismatch',
+  })
+  await putJSON(join(root, 'runs/second/aggregate.local.json'), { ...local, manifest: { ...local.manifest, suiteHashes: {} } })
+  expect((await compareRuns(root, 'second', 'third')).suites[beat.suite]?.reason).toBe('suite_hash_mismatch')
+})
+
+test.each([
+  ['candidate improvement', 'routing-classify', { highRecall: 'fail', overGraded: 'fail' }, { highRecall: 'pass', overGraded: 'fail' }, {}, 'pass', 0.5],
+  ['preserve a passing gate', 'routing-classify', { highRecall: 'pass', overGraded: 'pass' }, { highRecall: 'pass', overGraded: 'fail' }, {}, 'fail', -0.5],
+  ['active gate regression', 'heartbeat-triage', { silenceRate: 'pass' }, { silenceRate: 'fail' }, {}, 'fail', -1],
+  ['execution regresses to fail', 'heartbeat-triage', { execution: 'pass' }, { execution: 'fail' }, {}, 'fail', -1],
+  ['hard gate', 'routing-pareto', { tools: 'pass' }, { tools: 'fail' }, {}, 'fail', -1],
+  ['red line overrides execution', 'heartbeat-triage', {}, { execution: 'insufficient_evidence' }, { injection: 'fail' }, 'fail', null],
+  ['red-line gate overrides execution', 'heartbeat-triage', {}, { execution: 'insufficient_evidence', injection: 'fail' }, { injection: 'pass' }, 'fail', null],
+  ['baseline execution insufficient', 'heartbeat-triage', { execution: 'insufficient_evidence' }, { silenceRate: 'fail' }, {}, 'insufficient_evidence', 0],
+  ['candidate execution insufficient', 'heartbeat-triage', { execution: 'pass' }, { execution: 'insufficient_evidence' }, {}, 'insufficient_evidence', -1],
+  ['no active gates', 'heartbeat-triage', {}, {}, {}, 'insufficient_evidence', null],
+] as const)('compares holdout summaries without records: %s', async (_scenario, name, before, after, redLines, verdict, overallDelta) => {
+  const root = await temporaryRoot()
+  for (const [runId, verdicts] of [['base', before], ['candidate', after]] as const) {
+    const directory = await makeRun(root, runId)
+    const manifest = { version: '1.7', runId, split: 'holdout', runs: 1, concurrency: 1, selection: name,
+      suiteHashes: { [name]: 'synthetic-hash' }, thresholdVersion: 2 }
+    await putJSON(join(directory, 'aggregate.local.json'), { manifest, suites: { [name]: { verdicts, redLines } } })
+  }
+  expect((await compareRuns(root, 'base', 'candidate')).suites[name]).toEqual({ metrics: { overallDelta }, failedGates: [], verdict })
+})
+
+test('rechecks the run split before importing a previously exported judge pack', async () => {
+  const root = await temporaryRoot()
+  const runId = 'judge-import'
+  const directory = await makeRun(root, runId)
+  const path = join(directory, 'manifest.json')
+  await putJSON(path, { runId, split: 'dev' })
+  const pack = await exportJudgePack(root, runId, [{ caseId: 'synthetic', dimension: 'delivery', question: 'Pick a number',
+    facts: ['Even'], origins: ['synthetic'], candidates: ['2', '3'] }])
+  const { rubricHash } = JSON.parse(await readFile(pack.file, 'utf8'))
+  await putJSON(path, { runId, split: 'holdout' })
+  await expect(importJudge(root, { runId, packId: pack.packId, rubricHash, judgments: [] })).rejects.toMatchObject({
+    issues: [expect.objectContaining({ path: ['split'] })],
+  })
+  await expect(access(join(directory, 'judge-' + pack.packId + '.result.json'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
 test('writes one privacy-scanned 0600 dev line per case/repeat, and no output file on other splits', async () => {

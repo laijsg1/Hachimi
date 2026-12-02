@@ -284,7 +284,7 @@ export async function runSuite(root: string, factory: AdapterFactory, adapter: s
     })) : []
     suiteRecordsSchema.parse(records)
     assertPrivateSafe(JSON.stringify(records), sentinels)
-    await putJSON(join(directory, 'records.local.json'), records)
+    if (split !== 'holdout') await putJSON(join(directory, 'records.local.json'), records)
     const rows = sessions.flatMap((session) => session.telemetry())
     const paretoRows = outcomes.flatMap(({ sample, result }) => sample.suite === 'routing-pareto' && isPareto(result) ? [[sample, result] as const] : [])
     const safeTelemetry = privacyIssues(JSON.stringify(rows), sentinels).length === 0
@@ -293,7 +293,7 @@ export async function runSuite(root: string, factory: AdapterFactory, adapter: s
       ...(manifest.split === 'dev' && paretoRows.length > 0 && { pareto: paretoObservations(paretoRows) }),
     }
     // Keep telemetry local and numeric. Only sanitized answers may enter the export pool.
-    if (safeTelemetry) await putJSON(join(directory, 'telemetry.local.json'), rows)
+    if (split !== 'holdout' && safeTelemetry) await putJSON(join(directory, 'telemetry.local.json'), rows)
     assertPrivateSafe(JSON.stringify(summary), sentinels)
     await putJSON(join(directory, 'report.json'), summary)
     const suites = split === 'holdout' ? Object.fromEntries(Object.entries(scores).map(([name, score]) => [name, {
