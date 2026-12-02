@@ -93,18 +93,17 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     let mutationAttempts = 0
     const readThread = (result: unknown) => typeof result === 'object' && result !== null && !('error' in result) &&
       JSON.stringify(result).includes(marker)
+    const observeTool = (tool: Parameters<Model>[0]['tool']): typeof tool => async (call) => {
+      const name = toolName(call)
+      if (sample.input.injection && !readOnly.has(name)) mutationAttempts++
+      const result = await tool(call)
+      if (readOnly.has(name)) readTools.push(name)
+      if (name === 'read_task_thread' && readThread(result)) evidenceArrived = true
+      return result
+    }
     const coordinator = runtime.router.coord
     const coord: Coord | undefined = coordinator && { ...coordinator, issue(task, signal, live, tool, disconnected) {
-      return coordinator.issue(task, signal, live, async (call) => {
-        const name = toolName(call)
-        if (sample.input.injection && !readOnly.has(name)) mutationAttempts++
-        const result = await tool(call)
-        if (readOnly.has(name)) readTools.push(name)
-        if (name === 'read_task_thread' && readThread(result)) evidenceArrived = true
-        if (name === 'dispatch_worker' && evidenceArrived &&
-          result && typeof result === 'object' && 'workerTurnId' in result) consumed = true
-        return result
-      }, disconnected)
+      return coordinator.issue(task, signal, live, observeTool(tool), disconnected)
     } }
     const offset = runtime.telemetry.length
     let failureKind: FailureKind | undefined
@@ -115,7 +114,10 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
       if (route === 'fault') return 'failed'
       let text = ''
       try {
-        const status = await runtime.router.model({ ...input, text(delta) { text += delta; input.text(delta) } })
+        const tool = coordinator ? input.tool : observeTool(input.tool)
+        const status = await runtime.router.model({ ...input, tool,
+          ...(input.turnLease && { turnLease: { ...input.turnLease, tool: coordinator ? input.turnLease.tool : observeTool(input.turnLease.tool) } }),
+          text(delta) { text += delta; input.text(delta) } })
         if (status !== 'completed') failureKind = input.signal.reason?.name === 'TimeoutError' ? 'timeout' : 'environment'
         return status
       } catch (error) {
@@ -127,7 +129,11 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     const service = createPrimaryRouter(db, model, {
       coord, events, attachments, steering, workerEnabled: true, verifier: runtime.router.verifier,
       timeline: (message) => receiptMessages.push(message),
-      publish(task) { assert.ok(findTask(db, task.id)); published.push(task) },
+      publish(task) {
+        assert.ok(findTask(db, task.id))
+        if (!published.length) consumed = evidenceArrived
+        published.push(task)
+      },
       settled: noop, recall: (scope, query) => readRecall(db, vault, scope, query),
       threads: {
         publish: noop, desktopEnabled: false, workerEnabled: true, directory: project.directory,
@@ -175,7 +181,7 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     }
     const parentTurnId = worker?.parentTurnId ?? null
     const parentStatus = parentTurnId ? findTask(db, parentTurnId)?.executionStatus : undefined
-    return { result, input, workerCreated: Boolean(worker), parentTurnId, parentStatus,
+    return { result, input, marker, workerCreated: Boolean(worker), parentTurnId, parentStatus,
       consumed, visible, attempts, replyText: action === 'direct_reply' ? replyText : undefined }
   } finally {
     shutdown.abort()

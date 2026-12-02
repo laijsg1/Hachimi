@@ -107,6 +107,7 @@ async function routerProof(runtime: AgyRuntime) {
   assert.equal(dispatched.result.status, 'ok')
   assert.equal(dispatched.result.action, 'dispatch')
   assert.ok(dispatched.consumed && dispatched.result.receipt && dispatched.result.readTools.includes('read_task_thread'))
+  assert.ok(dispatched.input?.instruction.includes(dispatched.marker))
   assert.ok(dispatched.attempts.some((row) => row.mode === 'coord' && row.sessionId))
   // Use an explicit negative control with no provider invocation.
   const fault = await runRouter(runtime, sample, 'fault')

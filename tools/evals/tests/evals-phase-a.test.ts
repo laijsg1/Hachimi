@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { z } from 'zod'
 import { evaluateKeywordOracle, evaluateLengthOracle, degenerate } from '../src/adapters/degenerate/strategies.ts'
-import { dispatch as evaluateDispatch, evaluateIntent, replaceWorkerIds } from '../src/adapters/hachimi/router-adapter.ts'
+import { dispatch as evaluateDispatch, evaluateIntent, replaceWorkerIds, runRouter } from '../src/adapters/hachimi/router-adapter.ts'
 import { memoryJudgeMetadata } from '../src/adapters/hachimi/memory-judge.ts'
 import { clarifyHintPattern } from '../src/adapters/offline-check.ts'
 import { createTarget } from '../src/adapters/registry.ts'
@@ -291,4 +291,26 @@ test('audit regressions: singleton macroF1, checkable multiHit, ambiguousRecall,
   }
   const op = { op: 'upsert' as const, category: 'preference' as const, factKey: 'theme', content: 'Uses dark mode by default', replacesId: 'drop-1' }
   expect(memoryRecord(replaceCase, { ...wiped, operations: [op], activeAfter: [{ ...op, id: 'new-1' }] }, 0).values.updateAccuracy).toEqual([1, 1])
+
+  // 5. Out-of-order dispatch -> read_task_thread -> replayed dispatch does NOT earn credit, and stays status=ok (model miss, not fixture failure).
+  const readCase: DispatchCase = {
+    ...dispatch, caseId: 'read-order', input: { text: 'Read thread then dispatch', contrast: 'read-then-dispatch', readThread: true },
+    gold: { allowed: ['dispatch'] },
+  }
+  const dir = await directory()
+  const telemetry: Parameters<typeof runRouter>[0]['telemetry'] = []
+  const replay = await runRouter({ directory: dir, telemetry, router: { model: async ({ context, tool, text }) => {
+    telemetry.push({ mode: 'coord', sessionId: 's1', processGeneration: 1, model: 'mock', thoughtLevel: null,
+      providerVersion: null, sessionSetupMs: 0, promptMs: 1, status: 'completed', frames: [], promptUsage: null, toolCalls: 0 })
+    const prompt = context!.blocks.flatMap((b) => b.type === 'text' ? [b.text] : []).join('\n')
+    const sessionId = prompt.match(/([a-f0-9-]{36})[^\n]*现有验收记录/u)?.[1]!
+    const payload = { dispatchKey: 'same-key', title: 'Check', instruction: 'Run task' }
+    await tool({ name: 'dispatch_worker', callId: 'c1', input: payload })
+    await tool({ name: 'read_task_thread', callId: 'c2', input: { sessionId } })
+    await tool({ name: 'dispatch_worker', callId: 'c3', input: payload })
+    text('Done')
+    return 'completed'
+  } } }, readCase, 'router')
+  expect(replay.consumed).toBe(false)
+  expect(replay.result).toMatchObject({ status: 'ok', contextArrived: true, action: null })
 })
