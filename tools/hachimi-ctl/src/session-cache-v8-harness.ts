@@ -1,50 +1,29 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { realpathSync } from 'node:fs'
-import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { agyCliDir, routerTokenName } from '../../../apps/server/src/acp/router-credentials.ts'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   isActiveTurn, primaryMessageResponseSchema, primaryTasksResponseSchema,
 } from '@hachimi/protocol'
 import type { MessageV2, TurnV2 } from '@hachimi/protocol'
-import { connectAcpClient } from '../../../apps/server/src/acp/acp-client.ts'
-import { launchAcpProcess } from '../../../apps/server/src/acp/process-launcher.ts'
 import type { PromptObservation } from '../../../apps/server/src/acp/prompt-observer.ts'
-import { agyCliDir } from '../../../apps/server/src/acp/router-credentials.ts'
-import {
-  macRouterProfile, prepareRouterCwd, readRouterAgentProfile, readRouterPromptBody,
-  routerGatePath, routerHooksConfig,
-} from '../../../apps/server/src/acp/router-profile.ts'
-import { routerLaunchArgs, routerToolName, zeroToolAgentName } from '../../../apps/server/src/acp/scoped-router.ts'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
 import { readRouterDecision } from '../../../apps/server/src/db/router-decisions.ts'
 import { createRestHandler } from '../../../apps/server/src/http/rest.ts'
 import { createGateway, gatewayOptions } from '../../../apps/server/src/services/gateway.ts'
 import type { RouterPlatform } from '../../../apps/server/src/services/gateway-router.ts'
-import { createRouterCoordServer } from '../../../apps/server/src/services/router-coord-server.ts'
-import type { RouterCoordObserver } from '../../../apps/server/src/services/router-coord-server.ts'
-import { createRouterTools } from '../../../apps/server/src/services/router-tools.ts'
-import { runIsolatedCommand } from './isolated-process.ts'
-import { claimProbeTurn } from './session-cache-router.ts'
+import { observeLauncher } from './session-cache-v8-wire.ts'
+import { cleanupExperiment, snapshotDatabase } from './session-cache-v8-evidence.ts'
+import type { Experiment } from './session-cache-v8-evidence.ts'
 import type { Runtime } from './session-cache-runtime.ts'
 
 export type CheckStatus = '通过' | '失败' | '无法判定'
 export type ObservedRouterSession = { path?: 'new' | 'resume' | 'load' | 'hot'; sessionId: string; processGeneration: number }
-
-export function parsePositiveInt(raw: string | undefined, fallback: number, min = 0, max = 600_000) {
-  if (raw === undefined) return fallback
-  const value = Number(raw)
-  return Number.isSafeInteger(value) && value >= min && value <= max ? value : fallback
-}
-
-export function round(value: number | null | undefined, digits = 2) {
-  if (value === null || value === undefined || !Number.isFinite(value)) return null
-  const factor = 10 ** digits
-  return Math.round(value * factor) / factor
-}
 
 export function percentile(values: readonly number[], p: number) {
   if (values.length === 0) return null
@@ -72,29 +51,9 @@ export function safeError(error: unknown, runtime: Runtime, extraRoots: readonly
   return sanitizeText(message, runtime, extraRoots)
 }
 
-export class TagRegistry {
-  private readonly items = new Map<string, string>()
-  private readonly prefix: string
-
-  constructor(prefix: string) {
-    this.prefix = prefix
-  }
-
-  tag(id: string | null | undefined) {
-    if (!id) return null
-    let label = this.items.get(id)
-    if (!label) {
-      label = this.prefix + '-' + (this.items.size + 1)
-      this.items.set(id, label)
-    }
-    return label
-  }
-
-  count() { return this.items.size }
-}
-
 type UsageCallRow = {
   id: number
+  rowid: number | null
   evidence: string
   model: string | null
   inputTotal: number | null
@@ -146,10 +105,11 @@ export function readAttemptUsage(dbPath: string, query: { turnId?: string; origi
   if (!attempt) return undefined
   const attemptId = String(attempt.id)
   const calls = db.prepare(`
-    SELECT id, evidence, model, input_total, input_miss, cache_read, output_tokens, pair_status
+    SELECT id, gen_rowid, evidence, model, input_total, input_miss, cache_read, output_tokens, pair_status
     FROM usage_calls WHERE attempt_id = ? ORDER BY coalesce(gen_rowid, 0) ASC, id ASC
   `).all(attemptId).map((row) => ({
     id: Number(row.id),
+    rowid: typeof row.gen_rowid === 'number' ? row.gen_rowid : null,
     evidence: String(row.evidence),
     model: typeof row.model === 'string' ? row.model : null,
     inputTotal: typeof row.input_total === 'number' ? row.input_total : null,
@@ -179,40 +139,19 @@ export async function waitFor<T>(signal: AbortSignal, read: () => T | undefined 
   for (;;) {
     signal.throwIfAborted()
     const value = await read()
-    if (value !== undefined) return value
+    signal.throwIfAborted()
+    if (value) return value
     await delay(intervalMs, undefined, { signal })
   }
 }
 
-export async function findAgyPids(executable: string, signal: AbortSignal, mode: 'coord' | 'any' = 'coord') {
-  const res = await runIsolatedCommand('/bin/ps', ['-axo', 'pid=,args='], { signal })
-  if (res.exitCode !== 0) return []
-  const pids: number[] = []
-  for (const line of res.output.split('\n')) {
-    const match = /^\s*(\d+)\s+(.+)$/u.exec(line)
-    if (!match) continue
-    const pid = Number(match[1])
-    const args = match[2]!
-    if (!Number.isSafeInteger(pid) || pid <= 0 || !args.includes(executable)) continue
-    if (mode === 'coord') {
-      if (args.includes('--agent ' + zeroToolAgentName)) continue
-      if (process.platform === 'darwin' && args.includes('--sandbox')) continue
-    }
-    pids.push(pid)
-  }
-  return pids
-}
-
-export async function startV8Gateway(config: {
-  parentDir: string
-  runtime: Runtime
-  signal: AbortSignal
+export async function startV8Gateway(config: Experiment & {
   idleMs?: number
   compactThresholdTokens?: number
   projectRoots?: string
 }) {
   const dir = await realpath(await mkdtemp(join(config.parentDir, 'gw-')))
-  const dataDir = join(dir, 'data')
+  const dataDir = await mkdtemp(join(config.runtime.root, 'gateway-data-'))
   const workspace = join(dir, 'workspace')
   const dbPath = join(dataDir, 'gateway.sqlite')
   const vaultKeysPath = join(dataDir, 'vault.keys.json')
@@ -226,6 +165,7 @@ export async function startV8Gateway(config: {
   const promptEvents: { at: number; event: PromptObservation }[] = []
   const negotiatedOffers: { tier: string; mode: string; model: string | null; thoughtLevel: string | null }[] = []
 
+  config.measurements['offers-' + basename(config.evidenceDir)] = negotiatedOffers
   const routerDiagnostics: Pick<RouterPlatform, 'observe' | 'onNegotiated' | 'observePrompt' | 'onTiming'> = {
     observe(event) {
       coordCalls.push({
@@ -242,6 +182,14 @@ export async function startV8Gateway(config: {
     },
   }
 
+  const authSource = await config.runtime.home(basename(dataDir) + '/source-home')
+  if (process.platform === 'darwin' && !existsSync(join(agyCliDir(authSource), routerTokenName)) &&
+      existsSync(join(authSource, 'Library/Keychains'))) {
+    // Keychain-only identity checks lstat(Keychains). Resolve its parent as
+    // in the real source HOME. The launcher only mounts Keychains/Preferences.
+    await rm(join(authSource, 'Library'), { recursive: true })
+    await symlink(join(config.runtime.source, 'Library'), join(authSource, 'Library'))
+  }
   const settings = gatewayOptions({
     PATH: process.env.PATH,
     LANG: 'C',
@@ -258,7 +206,7 @@ export async function startV8Gateway(config: {
     HACHIMI_AUTH_TOKEN: token,
     HACHIMI_WORKSPACE: workspace,
     HACHIMI_AGY: config.runtime.executable,
-    HACHIMI_AGY_HOME: config.runtime.source,
+    HACHIMI_AGY_HOME: authSource,
     HACHIMI_LOCAL_MODE: '1',
     HACHIMI_PORT: '0',
     HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED: 'true',
@@ -273,39 +221,59 @@ export async function startV8Gateway(config: {
     ...(process.env.HACHIMI_ROUTER_THOUGHT_LEVEL && { HACHIMI_ROUTER_THOUGHT_LEVEL: process.env.HACHIMI_ROUTER_THOUGHT_LEVEL }),
   })
 
+  const trace = observeLauncher(dataDir)
   const gateway = await createGateway({
     ...settings,
     attachmentsVerified: true,
     projectVerified: true,
     routerDiagnostics,
+  }).catch(async error => {
+    try { if (existsSync(dbPath)) await snapshotDatabase(dbPath, config.evidenceDir) }
+    finally {
+      trace.close()
+      await cleanupExperiment(dir, dataDir, config.keep)
+    }
+    throw error
   })
-  const http = createServer(createRestHandler(gateway))
+  const received = new Map<string, number>()
+  const handler = createRestHandler(gateway)
+  const http = createServer((req, res) => {
+    const id = req.headers['x-v8-request-id']
+    if (typeof id === 'string') received.set(id, performance.now())
+    void handler(req, res)
+  })
 
-  const previewAt = new Map<string, number>()
+  const visibleAt = new Map<string, number>()
   const terminalTasks = new Map<string, TurnV2>()
   const assistantMessagesByTurn = new Map<string, { message: MessageV2; at: number }>()
   const subscription = gateway.subscribe((frame) => {
     if (frame.version !== 2) return
     const now = performance.now()
-    if (frame.type === 'reply.preview' && !previewAt.has(frame.turnId)) {
-      previewAt.set(frame.turnId, now)
+    if (frame.type === 'reply.preview' && frame.text.trim() && !visibleAt.has(frame.turnId)) {
+      visibleAt.set(frame.turnId, now)
     } else if (frame.type === 'task.updated' && !isActiveTurn(frame.task.executionStatus)) {
       terminalTasks.set(frame.task.id, frame.task)
     } else if (frame.type === 'message.created' && frame.message.role === 'assistant' && frame.message.turnId) {
+      if (frame.message.text.trim() && !visibleAt.has(frame.message.turnId)) visibleAt.set(frame.message.turnId, now)
       assistantMessagesByTurn.set(frame.message.turnId, { message: frame.message, at: now })
     }
   }, 'active', () => true, 2, true)
 
   let origin = ''
-  async function requestJson(path: string, init?: RequestInit) {
+  async function requestRaw(path: string, init?: RequestInit) {
     const response = await fetch(origin + path, {
       ...init,
       headers: { Authorization: 'Bearer ' + token, ...init?.headers },
       signal: config.signal,
     })
     const text = await response.text()
-    if (!response.ok) throw new Error(`HTTP ${response.status} on ${path}: ${text.slice(0, 200)}`)
-    return text ? (JSON.parse(text) as unknown) : null
+    return { status: response.status, body: text }
+  }
+
+  async function requestJson(path: string, init?: RequestInit) {
+    const { status, body } = await requestRaw(path, init)
+    if (status < 200 || status >= 300) throw new Error(`HTTP ${status} on ${path}: ${body.slice(0, 200)}`)
+    return body ? (JSON.parse(body) as unknown) : null
   }
 
   try {
@@ -316,13 +284,7 @@ export async function startV8Gateway(config: {
     origin = 'http://127.0.0.1:' + addr.port
     await requestJson('/api/v2/capabilities?waitForModels=1')
   } catch (error) {
-    subscription.close()
-    await new Promise<void>((resolve) => {
-      http.close(() => resolve())
-      http.closeAllConnections()
-    }).catch(() => undefined)
-    await gateway.close().catch(() => undefined)
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+    await close()
     throw error
   }
 
@@ -330,12 +292,13 @@ export async function startV8Gateway(config: {
     const eventOffset = promptEvents.length
     const coordOffset = coordCalls.length
     const startedMs = Date.now()
-    const t0 = performance.now()
+    const localId = randomUUID()
     const parsed = primaryMessageResponseSchema.parse(await requestJson('/api/primary/messages', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ localId: randomUUID(), text }),
+      headers: { 'Content-Type': 'application/json', 'x-v8-request-id': localId },
+      body: JSON.stringify({ localId, text }),
     }))
+    const t0 = received.get(localId)!
     const turn = parsed.turn
     if (!turn) throw new Error('primary_turn_not_admitted')
     const settledTask = await waitFor(config.signal, async () => {
@@ -347,11 +310,11 @@ export async function startV8Gateway(config: {
     }, 100)
     const finishedAt = performance.now()
     const usage = await waitFor(AbortSignal.any([config.signal, AbortSignal.timeout(5_000)]), () => {
-      const recordUsage = readAttemptUsage(dbPath, { turnId: turn.id })
+      const recordUsage = readAttemptUsage(dbPath, { turnId: turn.id, origin: 'router_coord' })
       return recordUsage && recordUsage.outcome !== 'pending' ? recordUsage : undefined
-    }, 50).catch(() => readAttemptUsage(dbPath, { turnId: turn.id }))
+    }, 50).catch(() => readAttemptUsage(dbPath, { turnId: turn.id, origin: 'router_coord' }))
 
-    const firstPreview = previewAt.get(turn.id)
+    const firstVisible = visibleAt.get(turn.id)
     const assistant = assistantMessagesByTurn.get(turn.id)
     const replyText = assistant?.message.text ?? (() => {
       using db = openDatabase(dbPath)
@@ -371,22 +334,16 @@ export async function startV8Gateway(config: {
       using db = openDatabase(dbPath)
       return readRouterDecision(db, turn.id)
     })()
-    const firstAt = firstPreview ?? assistant?.at ?? finishedAt
-    const endToEndTtftMs = firstAt - t0
-    const routerTtftMs = coordStartEntry ? firstAt - coordStartEntry.at : endToEndTtftMs
-    const batchingWaitMs = coordStartEntry ? coordStartEntry.at - t0 : null
-
+    const wire = trace.prompts.find(p => p.sessionId === usage?.acpSessionId && !p.compact && p.startedAt >= t0)
+    const acpMs = wire?.firstTextAt == null ? null : wire.firstTextAt - t0
+    const visibleMs = firstVisible === undefined ? null : firstVisible - t0
     return {
-      turn: settledTask,
-      message: parsed.message,
-      startedMs,
-      ttftMs: routerTtftMs,
-      routerTtftMs,
-      endToEndTtftMs,
-      batchingWaitMs,
-      hasReplyPreview: firstPreview !== undefined,
+      turn: settledTask, message: parsed.message, startedMs, receivedAt: t0, wire,
+      acpMs, visibleMs, offer: negotiatedEvent?.offer,
+      batchingWaitMs: coordStartEntry ? coordStartEntry.at - t0 : null,
       totalMs: finishedAt - t0,
       sessionSetupMs: negotiatedEvent?.setupMs ?? null,
+      negotiatedAt: rawTurnEvents.find(entry => entry.event === negotiatedEvent)?.at ?? null,
       sessionEvents: sessionEvents as ObservedRouterSession[],
       coordCalls: turnCoordCalls,
       decision: typeof decision?.committed_action === 'string' ? decision.committed_action : null,
@@ -396,200 +353,48 @@ export async function startV8Gateway(config: {
   }
 
   async function close() {
-    subscription.close()
-    try {
-      await new Promise<void>((resolve) => {
-        http.close(() => resolve())
-        http.closeAllConnections()
-      })
-    } finally {
-      await gateway.close()
-      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+    try { await snapshotDatabase(dbPath, config.evidenceDir) }
+    finally {
+      try {
+        subscription.close()
+        await new Promise<void>((resolve) => {
+          http.close(() => resolve())
+          http.closeAllConnections()
+        })
+        await gateway.close()
+      } finally {
+        trace.close()
+        await cleanupExperiment(dir, dataDir, config.keep)
+      }
     }
   }
 
   return {
-    dir, dbPath, gateway, requestJson, postPrimaryTurn, promptEvents, coordCalls, negotiatedOffers,
-    terminalTasks, assistantMessagesByTurn, close,
+    dir, dataDir, dbPath, gateway, requestRaw, requestJson, postPrimaryTurn, promptEvents, coordCalls, negotiatedOffers,
+    terminalTasks, assistantMessagesByTurn, received, trace, close,
   }
 }
+export type Gateway = Awaited<ReturnType<typeof startV8Gateway>>
 
-export async function runBaselinePerTurnResume(options: {
-  parentDir: string
-  runtime: Runtime
-  prompts: readonly string[]
-  model: string | null
-  thoughtLevel: string | null
-  signal: AbortSignal
-}) {
-  const dir = await realpath(await mkdtemp(join(options.parentDir, 'baseline-')))
-  const key = randomBytes(32).toString('hex')
-  const macMode = process.platform === 'darwin'
-  const coordEvents: { event: Parameters<RouterCoordObserver>[0]; at: number }[] = []
-  const coord = await createRouterCoordServer({
-    proxyKey: key,
-    localMode: macMode,
-    observe: (event) => coordEvents.push({ event, at: performance.now() }),
-  })
-  const mac = macMode ? await macRouterProfile({
-    dataDir: dir, sourceHome: options.runtime.source, executable: options.runtime.executable,
-    port: coord.port, proxyKey: key,
-  }) : undefined
-  const cwd = mac?.cwd ?? await prepareRouterCwd(dir)
-  const routerBody = readRouterPromptBody()
-  let sessionId: string | undefined
-  let previousHome: string | undefined
-  let negotiatedModel = options.model ?? undefined
-  let negotiatedThought = options.thoughtLevel && options.thoughtLevel.length > 0 ? options.thoughtLevel : undefined
+export async function withGateway<T>(config: Parameters<typeof startV8Gateway>[0], run: (gw: Gateway) => Promise<T>) {
+  const gw = await startV8Gateway(config)
+  try { return await run(gw) }
+  finally { await gw.close() }
+}
 
-  const turns: {
-    turnIndex: number
-    processStartMs: number
-    resumeAndMcpMs: number
-    mcpFirstRequestOffsetMs: number | null
-    mcpToolsListedOffsetMs: number | null
-    sessionSetupMs: number
-    ttftMs: number
-    totalMs: number
-    replyLen: number
-    toolsCalled: string[]
-    resumed: boolean
-  }[] = []
+export const jsonPost = (body: object): RequestInit => ({
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+})
 
-  try {
-    for (let index = 0; index < options.prompts.length; index++) {
-      process.stderr.write(`[V8] Check 1 baseline turn ${index + 1}/${options.prompts.length}\n`)
-      for (let attempt = 0; attempt < (index === 0 ? 2 : 1); attempt++) {
-        using memDb = openDatabase(':memory:')
-        const task = claimProbeTurn(memDb, 'router')
-        const turnController = new AbortController()
-        const turnSignal = AbortSignal.any([options.signal, turnController.signal])
-        const tools = createRouterTools(memDb, task, {
-          signal: turnSignal, maxSettledOrder: 0, opening: () => '', onMutation: () => {},
-        })
-        const issued = coord.issue(task, turnSignal, tools.live, tools.tool, () => turnController.abort())
-        const turnHome = join(dir, 'turn-' + index + (attempt > 0 ? '-retry-' + attempt : ''))
-        if (!macMode) {
-          const baseHome = await options.runtime.home('baseline-linux-' + index + '-' + attempt)
-          await mkdir(join(baseHome, '.gemini/config/agents'), { recursive: true, mode: 0o700 })
-          await writeFile(join(baseHome, '.gemini/config/agents/hachimi-router.md'), readRouterAgentProfile(), { mode: 0o400 })
-          await writeFile(join(baseHome, '.gemini/config/hooks.json'), routerHooksConfig(realpathSync(process.execPath), routerGatePath()), { mode: 0o400 })
-          await cp(baseHome, turnHome, { recursive: true })
-        }
-        if (previousHome && sessionId) {
-          const prevConv = join(agyCliDir(previousHome), 'conversations')
-          const nextConv = join(agyCliDir(turnHome), 'conversations')
-          await mkdir(nextConv, { recursive: true, mode: 0o700 })
-          for (const suffix of ['.db', '.db-wal', '.db-shm']) {
-            const src = join(prevConv, sessionId + suffix)
-            await cp(src, join(nextConv, sessionId + suffix)).catch((error: unknown) => {
-              if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
-            })
-          }
-        }
-        const launch = mac ? await mac.prepare(turnHome, 'coord') : {
-          executable: options.runtime.executable,
-          args: routerLaunchArgs('coord'),
-          cwd,
-          home: turnHome,
-        }
-
-        const coordOffset = coordEvents.length
-        let firstChunkAt: number | undefined
-        let replyText = ''
-        const t0 = performance.now()
-        const child = launchAcpProcess(launch, process.platform === 'linux')
-        const client = connectAcpClient(child, {
-          onUpdate(update) {
-            if (update.type === 'agent_message_chunk' && update.text.length > 0) {
-              firstChunkAt ??= performance.now()
-              replyText += update.text
-            }
-          },
-          async onPermission(request) {
-            const option = request.options.find(({ kind }) => kind === 'allow_once')
-            if (option && typeof request.toolCall.name === 'string' && routerToolName.test(request.toolCall.name)) {
-              return { outcome: 'selected', optionId: option.optionId }
-            }
-            return { outcome: 'cancelled' }
-          },
-        })
-        let retried = false
-        try {
-          await client.initialize(AbortSignal.any([turnSignal, AbortSignal.timeout(15_000)]))
-          const initDoneAt = performance.now()
-          const setupConfig = {
-            signal: turnSignal,
-            requireMode: false,
-            mcpServers: [issued.server],
-            systemPromptAppend: routerBody,
-            requireSystemPromptAppend: true,
-            model: negotiatedModel,
-            thoughtLevel: negotiatedThought,
-          }
-          const offer = sessionId
-            ? await client.resumeSession(sessionId, cwd, setupConfig)
-            : await client.newSession(cwd, setupConfig)
-          if (index === 0 && attempt === 0 && !offer.model) {
-            process.stderr.write('[V8] Check 1 baseline turn 1 unreported model, retrying once...\n')
-            retried = true
-            continue
-          }
-          sessionId ??= offer.sessionId
-          if (index === 0) {
-            negotiatedModel ??= offer.model ?? undefined
-            if (!negotiatedThought && offer.thoughtLevel) negotiatedThought = offer.thoughtLevel
-          }
-          const sessionReadyAt = performance.now()
-          const promptRes = await client.prompt(sessionId, [{ type: 'text', text: options.prompts[index]! }])
-          if (promptRes.stopReason !== 'end_turn') throw new Error('baseline_stop_reason_' + promptRes.stopReason)
-          const endAt = performance.now()
-          const turnCoord = coordEvents.slice(coordOffset)
-          const mcpFirstAt = turnCoord.find(({ event }) => event.method === 'initialize' || event.method === 'tools/list')?.at
-          const mcpListedAt = turnCoord.find(({ event }) => event.method === 'tools/list')?.at
-          const setupEnd = mcpListedAt !== undefined ? Math.max(sessionReadyAt, mcpListedAt) : sessionReadyAt
-          turns.push({
-            turnIndex: index + 1,
-            processStartMs: round(initDoneAt - t0) ?? 0,
-            resumeAndMcpMs: round(setupEnd - initDoneAt) ?? 0,
-            mcpFirstRequestOffsetMs: mcpFirstAt !== undefined ? round(mcpFirstAt - initDoneAt) : null,
-            mcpToolsListedOffsetMs: mcpListedAt !== undefined ? round(mcpListedAt - initDoneAt) : null,
-            sessionSetupMs: round(setupEnd - t0) ?? 0,
-            ttftMs: round((firstChunkAt ?? endAt) - t0) ?? 0,
-            totalMs: round(endAt - t0) ?? 0,
-            replyLen: replyText.length,
-            toolsCalled: turnCoord.flatMap(({ event }) => event.method === 'tools/call' ? [event.name] : []),
-            resumed: index > 0,
-          })
-          previousHome = turnHome
-        } finally {
-          turnController.abort()
-          await issued.drain().catch(() => undefined)
-          client.close()
-          await child.stop().catch(() => undefined)
-        }
-        if (!retried) break
-      }
-    }
-    const turns2to10Ttft = turns.slice(1).map((t) => t.ttftMs)
-    const turns2to10Setup = turns.slice(1).map((t) => t.sessionSetupMs)
-    const turns2to10ProcessStart = turns.slice(1).map((t) => t.processStartMs)
-    const turns2to10ResumeMcp = turns.slice(1).map((t) => t.resumeAndMcpMs)
-    return {
-      status: turns.length === options.prompts.length ? 'ok' : 'partial',
-      model: negotiatedModel ?? null,
-      thoughtLevel: negotiatedThought ?? null,
-      turns,
-      turns2to10: {
-        ttftMs: { p50: round(percentile(turns2to10Ttft, 0.5)), p95: round(percentile(turns2to10Ttft, 0.95)) },
-        sessionSetupMs: { p50: round(percentile(turns2to10Setup, 0.5)), p95: round(percentile(turns2to10Setup, 0.95)) },
-        processStartMs: { p50: round(percentile(turns2to10ProcessStart, 0.5)), p95: round(percentile(turns2to10ProcessStart, 0.95)) },
-        resumeAndMcpMs: { p50: round(percentile(turns2to10ResumeMcp, 0.5)), p95: round(percentile(turns2to10ResumeMcp, 0.95)) },
-      },
-    }
-  } finally {
-    await mac?.cleanup().catch(() => undefined)
-    await coord.close().catch(() => undefined)
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
-  }
+// End polling as soon as the operation settles. Join both requests before
+// closing their gateway, including on timeout or an HTTP rejection.
+export async function duringPrompt<T, U, V>(signal: AbortSignal, operation: Promise<T>,
+  observe: () => U | undefined, act: (observed: U) => Promise<V>): Promise<[T, V]> {
+  const done = new AbortController()
+  const watched = operation.finally(() => done.abort(new Error('v8_prompt_window_closed')))
+  const inFlight = waitFor(AbortSignal.any([signal, done.signal]), observe, 10).then(act)
+  const [first, second] = await Promise.allSettled([watched, inFlight])
+  if (first.status === 'rejected') throw first.reason
+  if (second.status === 'rejected') throw second.reason
+  return [first.value, second.value]
 }

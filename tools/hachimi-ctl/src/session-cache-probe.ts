@@ -17,7 +17,7 @@ if (import.meta.main) {
   try {
     const result = await runtime.command(['--version'], runtime.cwd)
     version = result.exitCode === 0 ? result.output : '未提供'
-    const data = await probes[name as keyof typeof probes](runtime)
+    const data = name === 'V8' ? await probeV8(runtime, version) : await probes[name as keyof typeof probes](runtime)
     process.stdout.write(JSON.stringify({ name, start, version, platform: [process.platform, process.arch, release()],
       requestedModel: proofModel, missingUsage: '未提供', ...data }, null, 2) + '\n')
   } catch (error) {

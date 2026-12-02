@@ -88,19 +88,24 @@ export async function openSession(rpc: Rpc, params: Frame, model = proofModel) {
   const session = await rpc.request('session/new', params)
   if (typeof session.sessionId !== 'string') throw new Error('Missing ACP session ID')
   const sessionId = session.sessionId
-  const { negotiated } = await confirmModel(rpc, sessionId, session, model)
-  return { sessionId, negotiated, pid: rpc.pid }
+  const { negotiated, thoughtLevel } = await confirmModel(rpc, sessionId, session, model)
+  return { sessionId, negotiated, thoughtLevel, pid: rpc.pid }
 }
 
 export async function confirmModel(rpc: Rpc, sessionId: string, session: Frame, model = proofModel) {
   const option = list(session.configOptions).find((option) => option.category === 'model' || option.id === 'model')
   const initial = option?.currentValue ?? record(session.models).currentModelId ?? null
-  if (initial === model) return { initial, negotiated: model }
+  const thought = (frame: Frame) => {
+    const value = list(frame.configOptions).find(o => o.category === 'thought_level' ||
+      ['effort', 'thinking-mode', 'thought_level'].includes(String(o.id)))?.currentValue
+    return typeof value === 'string' ? value : null
+  }
+  if (initial === model) return { initial, negotiated: model, thoughtLevel: thought(session) }
   if (typeof option?.id !== 'string') throw new Error('ACP model configuration unavailable')
   const response = await rpc.request('session/set_config_option', { sessionId, configId: option.id, value: model })
   const negotiated = list(response.configOptions).find(({ id }) => id === option.id)?.currentValue
   if (negotiated !== model) throw new Error('ACP requested model was not confirmed')
-  return { initial, negotiated }
+  return { initial, negotiated, thoughtLevel: thought(response) }
 }
 
 export const promptRequest = (rpc: Rpc, sessionId: string, text: string, timeout?: number) =>
