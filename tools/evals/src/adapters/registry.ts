@@ -1,3 +1,4 @@
+import { runMultiTurnPilot } from './hachimi/multi-turn-pilot.ts'
 import type { DispatchCase, Target, TargetSession } from '../contracts/targets.ts'
 import { degenerate, strategyNames } from './degenerate/strategies.ts'
 import type { AgyRuntime } from './hachimi/agy-runtime.ts'
@@ -39,3 +40,11 @@ export async function createTarget(name: string, _offlineOnly = false, dispatchC
 
 export { offlineCheck } from './offline-check.ts'
 export { smokeProof } from './hachimi/smoke-proof.ts'
+
+export { judgeMemoryRun } from './hachimi/memory-judge.ts'
+
+export async function runResidentPilot(limit: number) {
+  const runtime = await createAgyRuntime()
+  try { return await runMultiTurnPilot(runtime, limit) }
+  finally { await runtime.close() }
+}

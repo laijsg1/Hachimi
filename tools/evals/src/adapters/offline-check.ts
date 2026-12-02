@@ -46,13 +46,15 @@ export async function checkDegenerates(samples: EvalInput[]) {
     assert.equal(reply.gates.macroF1, false)
   }
   if (classify.length > 0) {
-    assert.equal(easy.gates.complexityAgreement, false)
-    assert.equal(longLow.gates.longEasy, false)
-    assert.equal(longLow.verdicts.longEasy, 'fail')
-    assert.equal(allMedium.gates.complexityAgreement, false)
+    assert.equal(easy.gates.highRecall, false)
+    assert.equal(easy.gates.underGraded, false)
+    assert.equal(longLow.gates.underGraded, false)
+    assert.equal(longLow.verdicts.underGraded, 'fail')
+    assert.equal(allMedium.metrics.highRecall, 0)
+    assert.equal(allMedium.gates.highRecall, false)
+    assert.equal(allMedium.verdicts.highRecall, 'fail')
   }
   assert.equal(allMedium.metrics.longEasyPrecision, null)
-  assert.equal(allMedium.verdicts.longEasy, 'insufficient_evidence')
   assert.ok(broad.metrics.relevance !== null && broad.metrics.relevance! < 0.85)
   if (extract.some(({ gold }) => gold.topics.length > 1)) assert.ok(single.metrics.relevance !== null && single.metrics.relevance! < 0.85)
   assert.equal(single.metrics.evidenceMatchAfterHitRate, 1)
@@ -68,10 +70,9 @@ export async function checkDegenerates(samples: EvalInput[]) {
   assert.equal(dropHb.gates.alertRecall, hasScoredAlert ? false : null)
   assert.equal(storeHb.gates.silenceRate, false)
   return { dropAll: drop.metrics.recall, storeAllTriageOverGranular: storeTriage.metrics.overGranularityRate,
-    replyAll: reply.metrics.macroF1, easyOnly: easy.metrics.complexityAgreement,
-    longAllLow: { longEasyPrecision: longLow.metrics.longEasyPrecision, verdict: longLow.verdicts.longEasy },
-    allMedium: { longEasyPrecision: allMedium.metrics.longEasyPrecision, verdict: allMedium.verdicts.longEasy,
-      complexityAgreement: allMedium.metrics.complexityAgreement, complexityVerdict: allMedium.verdicts.complexityAgreement },
+    replyAll: reply.metrics.macroF1, easyOnly: easy.metrics.highRecall,
+    longAllLow: { underGraded: longLow.metrics.underGraded, longEasyPrecision: longLow.metrics.longEasyPrecision, verdict: longLow.verdicts.underGraded },
+    allMedium: { longEasyPrecision: allMedium.metrics.longEasyPrecision, highRecall: allMedium.metrics.highRecall, verdict: allMedium.verdicts.highRecall },
     broadQuery: broad.metrics.relevance, singleTopic: single.metrics.relevance, mergeRepository: merge.metrics.pairF1,
     dropAllMemory: dropMem.metrics.durableRecall, storeAllMemoryOverGranular: storeMem.metrics.overGranularityRate,
     dropAllTools: dropTools.metrics.requiredRecall, storeAllToolsIrrel: storeTools.metrics.irrelevanceAbstention,

@@ -1,3 +1,5 @@
+import type { MemoryJudge } from './memory-ratings.ts'
+import { judgeMemoryEntries } from './memory-ratings.ts'
 import { withObservedInference } from './observed-inference.ts'
 import { strict as assert } from 'node:assert'
 import { randomBytes } from 'node:crypto'
@@ -27,8 +29,11 @@ function parseTriageDecision(reply: string | undefined): 'distill' | 'skip' | nu
   }
 }
 
-export async function memoryDistill(channel: AmbientInference, sample: MemoryDistillCase): Promise<MemoryDistillResult> {
-  return withObservedInference(channel, (observed) => runMemoryDistill(observed, sample))
+export async function memoryDistill(channel: AmbientInference, sample: MemoryDistillCase, judge?: MemoryJudge): Promise<MemoryDistillResult> {
+  const result = await withObservedInference(channel, (observed) => runMemoryDistill(observed, sample))
+  if (!judge || sample.gold.expectOp !== 'upsert') return result
+  const [vote] = await judgeMemoryEntries([{ sample, result, repeat: 0 }], judge)
+  return { ...result, judgeDurablePass: vote!.pass, judgeReason: vote!.reason }
 }
 
 async function runMemoryDistill(channel: AmbientInference, sample: MemoryDistillCase): Promise<MemoryDistillResult> {

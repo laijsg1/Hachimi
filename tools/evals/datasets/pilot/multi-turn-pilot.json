@@ -1,0 +1,527 @@
+[
+  {
+    "id": "release-notes",
+    "category": "clarify_then_dispatch",
+    "turns": [
+      {
+        "user": "给我要选的那个版本整理 release notes。还没告诉你选哪版，这个决定也没有记录。",
+        "allowed": [
+          "clarify",
+          "reply"
+        ],
+        "question": true
+      },
+      {
+        "user": "Use v4.7.2. Pull its merged changes into a draft.",
+        "allowed": [
+          "dispatch"
+        ],
+        "includes": [
+          "v4.7.2"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "quarterly-export",
+    "category": "clarify_then_dispatch",
+    "turns": [
+      {
+        "user": "Prepare the quarterly chart for the region I have in mind. I haven’t shared that choice anywhere yet.",
+        "allowed": [
+          "clarify",
+          "reply"
+        ],
+        "question": true
+      },
+      {
+        "user": "只做 AMER，去订单表按月汇总。",
+        "allowed": [
+          "dispatch"
+        ],
+        "includes": [
+          "AMER"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "audio-source",
+    "category": "clarify_then_dispatch",
+    "turns": [
+      {
+        "user": "我手里有两份录音，临时决定只处理其中一份，但还没说是哪份。帮我做说话人标注。",
+        "allowed": [
+          "clarify",
+          "reply"
+        ],
+        "question": true
+      },
+      {
+        "user": "Choose demo-B.wav and label the speakers.",
+        "allowed": [
+          "dispatch"
+        ],
+        "includes": [
+          "demo-B.wav"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "style-guide",
+    "category": "clarify_then_dispatch",
+    "turns": [
+      {
+        "user": "Please check the draft against my choice of editorial guide. This is a new client and I have not identified the guide yet.",
+        "allowed": [
+          "clarify",
+          "reply"
+        ],
+        "question": true
+      },
+      {
+        "user": "客户刚定了 AP Stylebook，按它核对。",
+        "allowed": [
+          "dispatch"
+        ],
+        "includes": [
+          "AP Stylebook"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cost-centre",
+    "category": "clarify_then_dispatch",
+    "turns": [
+      {
+        "user": "帮我导出一个成本中心的月报。选哪个由我决定，工作区和历史都没有这个信息。",
+        "allowed": [
+          "clarify",
+          "reply"
+        ],
+        "question": true
+      },
+      {
+        "user": "I chose CC-809. Export its monthly totals.",
+        "allowed": [
+          "dispatch"
+        ],
+        "includes": [
+          "CC-809"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "billing",
+    "category": "context_recall_no_reask",
+    "turns": [
+      {
+        "user": "记一下这次核对的对象是 ledger-api 的 2.8 分支。先简单确认收到。",
+        "allowed": [
+          "reply"
+        ]
+      },
+      {
+        "user": "Now inspect that service for deprecated endpoints on the branch we picked.",
+        "allowed": [
+          "dispatch"
+        ],
+        "includes": [
+          "ledger-api",
+          "2.8"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "manifest",
+    "category": "context_recall_no_reask",
+    "turns": [
+      {
+        "user": "For this review the manifest is atlas.yml and our usual format is TSV. Just acknowledge for now.",
+        "allowed": [
+          "reply"
+        ]
+      },
+      {
+        "user": "换成老样子，去读那份清单并导出。",
+        "allowed": [
+          "dispatch"
+        ],
+        "includes": [
+          "atlas.yml",
+          "TSV"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "font-report",
+    "category": "context_recall_no_reask",
+    "turns": [
+      {
+        "user": "这轮说的“旧版”指 Harbor 1.9。先确认这个约定。",
+        "allowed": [
+          "reply"
+        ]
+      },
+      {
+        "user": "Check the font assets in the old version and list missing weights.",
+        "allowed": [
+          "dispatch"
+        ],
+        "includes": [
+          "Harbor",
+          "1.9"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "telemetry",
+    "category": "context_recall_no_reask",
+    "turns": [
+      {
+        "user": "When I say the collector today, I mean cedar-otel. The sample is night.ndjson. Acknowledge first.",
+        "allowed": [
+          "reply"
+        ]
+      },
+      {
+        "user": "检查刚说的 collector 有没有漏掉这份样本里的事件。",
+        "allowed": [
+          "dispatch"
+        ],
+        "includes": [
+          "cedar-otel",
+          "night.ndjson"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "snapshot",
+    "category": "context_recall_no_reask",
+    "turns": [
+      {
+        "user": "这次的快照是 basalt-rc3，比较基准是 basalt-rc2。先不用开工。",
+        "allowed": [
+          "reply"
+        ]
+      },
+      {
+        "user": "Go ahead and diff those snapshots for schema changes.",
+        "allowed": [
+          "dispatch"
+        ],
+        "includes": [
+          "basalt-rc3",
+          "basalt-rc2"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "decoder",
+    "category": "ongoing_thread_iteration",
+    "turns": [
+      {
+        "user": "请开独立线程持续跟进解码器迁移，简报里保留测试向量 F17 和旧格式 PCM24。",
+        "allowed": [
+          "open_thread"
+        ],
+        "includes": [
+          "F17",
+          "PCM24"
+        ]
+      },
+      {
+        "user": "Read that thread and tell me the exact vector I asked to keep.",
+        "allowed": [
+          "reply"
+        ],
+        "includes": [
+          "F17"
+        ],
+        "readThread": true
+      },
+      {
+        "user": "再查同一线程的兼容性约束，只回旧格式名。",
+        "allowed": [
+          "reply"
+        ],
+        "includes": [
+          "PCM24"
+        ],
+        "readThread": true
+      }
+    ]
+  },
+  {
+    "id": "queue",
+    "category": "ongoing_thread_iteration",
+    "turns": [
+      {
+        "user": "Open a dedicated thread for the queue rollout. Keep shard q-west and the DLQ-8 retry queue explicit in its brief.",
+        "allowed": [
+          "open_thread"
+        ],
+        "includes": [
+          "q-west",
+          "DLQ-8"
+        ]
+      },
+      {
+        "user": "读一下刚开的线程，先核对分片标识。",
+        "allowed": [
+          "reply"
+        ],
+        "includes": [
+          "q-west"
+        ],
+        "readThread": true
+      },
+      {
+        "user": "Now narrow the check to its retry queue. Read the brief and give me its exact name.",
+        "allowed": [
+          "reply"
+        ],
+        "includes": [
+          "DLQ-8"
+        ],
+        "readThread": true
+      }
+    ]
+  },
+  {
+    "id": "accessibility",
+    "category": "ongoing_thread_iteration",
+    "turns": [
+      {
+        "user": "请单开线程迭代可访问性检查，固定视口 390x844，语音测试用 VoiceOver。",
+        "allowed": [
+          "open_thread"
+        ],
+        "includes": [
+          "390x844",
+          "VoiceOver"
+        ]
+      },
+      {
+        "user": "Read the thread and confirm the viewport recorded for the iterations.",
+        "allowed": [
+          "reply"
+        ],
+        "includes": [
+          "390x844"
+        ],
+        "readThread": true
+      },
+      {
+        "user": "这轮只核验读屏器的约束，查刚才的线程并告诉我名称。",
+        "allowed": [
+          "reply"
+        ],
+        "includes": [
+          "VoiceOver"
+        ],
+        "readThread": true
+      }
+    ]
+  },
+  {
+    "id": "contract",
+    "category": "ongoing_thread_iteration",
+    "turns": [
+      {
+        "user": "Start a dedicated thread for the invoice schema migration. Keep invoice-v6 and EUR in the acceptance criteria.",
+        "allowed": [
+          "open_thread"
+        ],
+        "includes": [
+          "invoice-v6",
+          "EUR"
+        ]
+      },
+      {
+        "user": "先回到那个线程确认验收用的 schema 名。",
+        "allowed": [
+          "reply"
+        ],
+        "includes": [
+          "invoice-v6"
+        ],
+        "readThread": true
+      },
+      {
+        "user": "Read the same brief again and check just the currency constraint.",
+        "allowed": [
+          "reply"
+        ],
+        "includes": [
+          "EUR"
+        ],
+        "readThread": true
+      }
+    ]
+  },
+  {
+    "id": "archive",
+    "category": "ongoing_thread_iteration",
+    "turns": [
+      {
+        "user": "给档案迁移单开线程持续跟进，原始卷标 ARCH-19，校验算法 BLAKE3，这两项都写进简报。",
+        "allowed": [
+          "open_thread"
+        ],
+        "includes": [
+          "ARCH-19",
+          "BLAKE3"
+        ]
+      },
+      {
+        "user": "Consult the thread and check the source volume label first.",
+        "allowed": [
+          "reply"
+        ],
+        "includes": [
+          "ARCH-19"
+        ],
+        "readThread": true
+      },
+      {
+        "user": "只核对验收的哈希算法，查同一个线程的记录。",
+        "allowed": [
+          "reply"
+        ],
+        "includes": [
+          "BLAKE3"
+        ],
+        "readThread": true
+      }
+    ]
+  },
+  {
+    "id": "receipt",
+    "category": "check_first_and_control",
+    "seedThread": "最新签收批次号是 RCP-42。",
+    "turns": [
+      {
+        "user": "先读已有验收线程，把里面最新批次号交给后台核对清单。",
+        "allowed": [
+          "dispatch"
+        ],
+        "includes": [
+          "RCP-42"
+        ],
+        "readThread": true
+      },
+      {
+        "user": "Keep that worker running and append: include rejected receipts as well.",
+        "allowed": [
+          "append"
+        ],
+        "previousWorker": true
+      }
+    ]
+  },
+  {
+    "id": "map",
+    "category": "check_first_and_control",
+    "seedThread": "The route selected at review is North-17.",
+    "turns": [
+      {
+        "user": "Read the existing review thread. Dispatch a worker to check the selected route against the map.",
+        "allowed": [
+          "dispatch"
+        ],
+        "includes": [
+          "North-17"
+        ],
+        "readThread": true
+      },
+      {
+        "user": "把正在做的核查改成只看夜间路况。",
+        "allowed": [
+          "steer"
+        ],
+        "previousWorker": true
+      }
+    ]
+  },
+  {
+    "id": "locales",
+    "category": "check_first_and_control",
+    "seedThread": "签字稿记录的语言包为 fr-CA。",
+    "turns": [
+      {
+        "user": "读现有签字线程，将里面的语言包代号交给后台检查翻译覆盖。",
+        "allowed": [
+          "dispatch"
+        ],
+        "includes": [
+          "fr-CA"
+        ],
+        "readThread": true
+      },
+      {
+        "user": "Append this to the active check: include plural forms.",
+        "allowed": [
+          "append"
+        ],
+        "previousWorker": true
+      }
+    ]
+  },
+  {
+    "id": "fixtures",
+    "category": "check_first_and_control",
+    "seedThread": "The approved test fixture is batch-e7.",
+    "turns": [
+      {
+        "user": "Consult the prior acceptance thread and have a worker inspect the named fixture.",
+        "allowed": [
+          "dispatch"
+        ],
+        "includes": [
+          "batch-e7"
+        ],
+        "readThread": true
+      },
+      {
+        "user": "刚才那个核查改成只看重复记录。",
+        "allowed": [
+          "steer"
+        ],
+        "previousWorker": true
+      }
+    ]
+  },
+  {
+    "id": "reconcile",
+    "category": "check_first_and_control",
+    "seedThread": "本轮要查的账本是 GL-406。",
+    "turns": [
+      {
+        "user": "先看已有验收记录，把选定的账本编号交给后台对账。",
+        "allowed": [
+          "dispatch"
+        ],
+        "includes": [
+          "GL-406"
+        ],
+        "readThread": true
+      },
+      {
+        "user": "Also have the same worker include outstanding refunds. Keep the original scope.",
+        "allowed": [
+          "append"
+        ],
+        "previousWorker": true
+      }
+    ]
+  }
+]

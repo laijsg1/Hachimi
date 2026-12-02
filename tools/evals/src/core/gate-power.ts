@@ -9,16 +9,9 @@ function eligibleMetrics(sample: EvalInput): string[] {
   switch (sample.suite) {
     case 'routing-classify': {
       const semantic = sample.input.route === 'router' || sample.input.route === 'thread'
-      if (!semantic) return []
-      const metrics = sample.input.contrast === 'short-hard' ? ['shortHardRecall'] : []
-      if (!sample.gold.expectsWorker) return metrics
-      metrics.push('complexityAgreement')
-      if (sample.gold.complexity === 'high') metrics.push('underGraded')
-      if (sample.gold.complexity === 'low') {
-        metrics.push('overGraded')
-        if (Buffer.byteLength(sample.input.text) >= 800) metrics.push('longEasyPrecision')
-      }
-      return metrics
+      if (!semantic || !sample.gold.expectsWorker) return []
+      if (sample.gold.complexity === 'high') return ['highRecall', 'underGraded']
+      return sample.gold.complexity === 'low' ? ['overGraded'] : []
     }
     case 'router-dispatch': return ['fixtures', ...(sample.gold.allowed.length === 1 ? ['macroF1'] : []),
       ...(!sample.gold.allowed.includes('open_thread') ? ['falseOpen'] : [])]

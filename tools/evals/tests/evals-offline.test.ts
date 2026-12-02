@@ -189,7 +189,7 @@ describe('Eval v1.7 offline', () => {
       dropAll: 0, broadQuery: 0, dropAllMemory: 0, storeAllTriageOverGranular: 1, storeAllMemoryOverGranular: 1,
       dropAllTools: 0, storeAllToolsIrrel: 0, dropAllHeartbeat: 0, storeAllHeartbeatSilence: 0,
       longAllLow: { longEasyPrecision: 34 / 66, verdict: 'fail' },
-      allMedium: { longEasyPrecision: null, verdict: 'insufficient_evidence', complexityVerdict: 'fail' },
+      allMedium: { longEasyPrecision: null, highRecall: 0, verdict: 'fail' },
     })
     await checkDegenerates(holdout.cases)
   })

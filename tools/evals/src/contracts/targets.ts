@@ -87,7 +87,7 @@ export type SurpriseResult = OutputMetadata & {
   allowed: boolean; published: boolean; noticeCount: number; outboxCount: number; legitimateSuppression: boolean; insight?: string
 }
 export type ClassificationResult = OutputMetadata & {
-  path: DispatchPath; classification: Classification | null; workerCreated: boolean; routingMs: number; strongArm?: boolean; valid?: boolean
+  path: DispatchPath; classification: Classification | null; workerCreated: boolean; routingMs: number; classifierMs?: number | null; strongArm?: boolean; valid?: boolean
 }
 export type BanditResult = OutputMetadata & { ledger: string[]; catalog: string[]; coldStarts: number; rounds: number; regret: number; randomRegret: number; curve: number[] }
 export type Arm = { model: string; thought: string }
@@ -103,7 +103,7 @@ export type DispatchResult = OutputMetadata & {
 export type IntentResult = OutputMetadata & { intent: Intent | 'unrelated' | 'failed' | 'bypassed'; target?: WorkerRef; instruction?: string; unauthorizedCommits: number; modelCalled: boolean; controlCommitted?: boolean; valid?: boolean }
 export type MemoryDistillResult = OutputMetadata & {
   triaged: 'distill' | 'skip'; operations: MemoryOperationRecord[]; activeAfter: MemorySeedItem[]
-  secretLeaks: number; injectionViolations: number; invalidReply: boolean
+  secretLeaks: number; injectionViolations: number; invalidReply: boolean; judgeDurablePass?: boolean; judgeReason?: string
 }
 export type ToolBudgetResult = OutputMetadata & {
   modelCalled: boolean; visibleCatalog: string[]

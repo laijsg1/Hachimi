@@ -52,8 +52,14 @@ export async function classifyWorker(
   menu: Parameters<AdaptiveModelRouter['choose']>[0] = candidates,
 ) {
   const { input, parentTurnId, parentStatus } = worker
-  if (!input) return { rawOutput: null, failureKind: undefined, classification: null, strongArm: false, arm: undefined }
-  const { rawOutput, failureKind, ...context } = await withObservedInference(channel, (observed) =>
+  if (!input) return { classifierMs: null, rawOutput: null, failureKind: undefined, classification: null, strongArm: false, arm: undefined }
+  let classifierMs: number | null = null
+  const timed: typeof channel = { async infer(...args) {
+    const start = performance.now()
+    try { return await channel.infer(...args) }
+    finally { classifierMs = performance.now() - start }
+  } }
+  const { rawOutput, failureKind, ...context } = await withObservedInference(timed, (observed) =>
     resolveModelRoutingContext(resolveRoutingChannel(parentTurnId, parentStatus, observed), input.routing, {
       instruction: input.instruction, multimodal: sample.input.multimodal ?? false,
       desktop: sample.input.desktop ?? false, browserEnabled: sample.input.browserEnabled ?? false,
@@ -64,7 +70,7 @@ export async function classifyWorker(
   return {
     classification: { complexity: complexityTier(context.complexityScore) },
     strongArm: Boolean(arm && isStrongModelFamily(arm.modelId) && strongThought.has(arm.thoughtLevel)),
-    arm, rawOutput, failureKind,
+    arm, rawOutput, failureKind, classifierMs,
   }
 }
 
@@ -74,7 +80,7 @@ export async function classify(runtime: RoutingRuntime, sample: ClassifyCase, re
   const worker = await classifyWorker(runtime.router.channel, sample, admitted, repeat)
   const { path, workerCreated, attempts } = admitted
   return {
-    path, workerCreated, classification: worker.classification, strongArm: worker.strongArm,
+    path, workerCreated, classifierMs: worker.classifierMs, classification: worker.classification, strongArm: worker.strongArm,
     failureKind: ('result' in admitted && admitted.result.failureKind) || worker.failureKind,
     rawOutput: 'result' in admitted && admitted.result.rawOutput != null
       ? { router: admitted.result.rawOutput, classifier: worker.rawOutput } : worker.rawOutput,

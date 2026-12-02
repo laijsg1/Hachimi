@@ -70,7 +70,7 @@ export type Metric = {
 export type SuiteScorer = {
   metrics: Record<string, Metric>
   redLines?: readonly RedLineName[]
-  diagnostics?: (records: CaseRecord[]) => Score['metrics']
+  diagnostics?: (records: CaseRecord[], allRecords?: CaseRecord[]) => Score['metrics']
   comparison?: { candidateGates: readonly string[]; preservePassingGates: readonly string[] }
 }
 
@@ -204,7 +204,7 @@ export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
   const environmentFailures = records.length - eligible.length
   const timeoutFailures = eligible.filter((row) => row.failureKind === 'timeout').length
   const environmentFailureRate = ratio(environmentFailures, records.length)
-  Object.assign(score.metrics, scorer.diagnostics?.(eligible), {
+  Object.assign(score.metrics, scorer.diagnostics?.(eligible, records), {
     execution: ratio(records.length - score.metrics.executionFailures, records.length),
     environmentFailures, environmentFailureRate, timeoutFailures, timeoutRate: ratio(timeoutFailures, records.length),
     invalidOutputFailures: eligible.filter((row) => row.failureKind === 'invalid_output').length,

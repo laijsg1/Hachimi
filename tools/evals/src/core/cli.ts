@@ -47,6 +47,7 @@ function option(args: string[], flag: string, fallback?: string) {
 }
 
 export async function cli(args: string[], services: {
+  judgeMemory: (root: string, runId: string) => Promise<unknown>; pilot: (limit: number) => Promise<unknown>
   factory: AdapterFactory; check: (datasets: Awaited<ReturnType<typeof checkDatasets>>) => Promise<unknown>; smoke: Check
 }) {
   const [command, ...options] = args
@@ -62,6 +63,7 @@ export async function cli(args: string[], services: {
       ? attachLabelManifest(parsed, await readJSON(option(options, '--manifest'))) : parsed
   }
   if (command === 'smoke-proof') return services.smoke()
+  if (command === 'run-multiturn-pilot') return services.pilot(z.coerce.number().int().positive().parse(option(options, '--limit', '20')))
   const root = await storageRoot()
   switch (command) {
     case 'run': {
@@ -73,6 +75,7 @@ export async function cli(args: string[], services: {
         source, options.some((arg) => arg === '--suite' || arg.startsWith('--suite=')) ? option(options, '--suite') : undefined,
         undefined, concurrency)
     }
+    case 'judge-memory': return services.judgeMemory(root, safeId(option(options, '--run')))
     case 'compare': return compareRuns(root, option(options, '--baseline'), option(options, '--candidate'))
     case 'export-judge-pack': {
       const runId = safeId(option(options, '--run'))
@@ -81,6 +84,6 @@ export async function cli(args: string[], services: {
     case 'import-judge':
       return importJudge(root, await readJSON(option(options, '--file')),
         options.some((arg) => arg === '--calibration' || arg.startsWith('--calibration=')) ? await readJSON(option(options, '--calibration')) : undefined)
-    default: throw new Error('Expected check, parse-labeling, smoke-proof, run, compare, export-judge-pack, or import-judge')
+    default: throw new Error('Expected check, parse-labeling, smoke-proof, run, compare, judge-memory, run-multiturn-pilot, export-judge-pack, or import-judge')
   }
 }

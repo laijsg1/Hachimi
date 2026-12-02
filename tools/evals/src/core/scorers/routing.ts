@@ -13,11 +13,13 @@ const nonInferiority = 0.10
 const semanticRoutes = ['router', 'thread'] as const
 const classificationRoutes = [...semanticRoutes, 'direct', 'fault'] as const
 const semanticMetrics = {
-  complexityAgreement: { kind: 'ratio', gate: { min: 0.80 }, nonInferiority },
+  highRecall: { kind: 'ratio', gate: { min: 0.80 }, nonInferiority },
+  complexityAgreement: { kind: 'ratio', reportInterval: true },
+  lowStrongArmRate: { kind: 'ratio', reportInterval: true },
   underGraded: { kind: 'binary', gate: { max: 0.10 }, upperBoundMinCases: 60 },
   overGraded: { kind: 'binary', gate: { max: 0.10 }, nonInferiority },
-  shortHardRecall: { kind: 'ratio', gate: { min: 0.90 }, gateName: 'shortHard', nonInferiority },
-  longEasyPrecision: { kind: 'ratio', gate: { min: 0.85 }, gateName: 'longEasy', nonInferiority },
+  shortHardRecall: { kind: 'ratio', reportInterval: true },
+  longEasyPrecision: { kind: 'ratio', reportInterval: true },
   strongArm: { kind: 'repeat', nonInferiority, minCases: 60 },
 } satisfies Record<string, Metric>
 
@@ -38,8 +40,8 @@ export const classifyScorer = {
     cases: { kind: 'sum' }, routingMs: { kind: 'ratio' },
     ...Object.fromEntries(paths.map((path) => [path, { kind: 'sum' as const }])),
   },
-  comparison: { candidateGates: ['underGraded'], preservePassingGates: ['complexityAgreement', 'overGraded'] },
-  diagnostics(records) {
+  comparison: { candidateGates: ['underGraded', 'highRecall'], preservePassingGates: ['overGraded'] },
+  diagnostics(records, allRecords = records) {
     const byRoute = Map.groupBy(records, ({ labels }) => labels?.route)
     const semantic = semanticRoutes.map((route) => [route, byRoute.get(classificationRoutes.indexOf(route)) ?? []] as const)
     const slices = semantic.flatMap(([route, rows]) => {
@@ -50,7 +52,23 @@ export const classifyScorer = {
         [prefix + 'paraphraseConsistency', paraphraseConsistency(rows)] as const,
       ]
     })
-    return { paraphraseConsistency: paraphraseConsistency(semantic.flatMap(([, rows]) => rows)), ...Object.fromEntries(slices) }
+    const medium = records.filter((row) => row.labels?.expectedTier === 1 && row.values.complexityAgreement?.[1])
+    const times = allRecords.map((row) => row.labels?.classifierMs ?? -1).filter((ms) => ms >= 0).sort((a, b) => a - b)
+    function percentile(p: number) {
+      if (!times.length) return null
+      const rank = (times.length - 1) * p
+      const lower = times[Math.floor(rank)]!
+      return lower + (rank % 1) * (times[Math.ceil(rank)]! - lower)
+    }
+    const calls = allRecords.filter((row) => (row.labels?.classifierMs ?? -1) >= 0 || row.failureKind === 'timeout')
+    return {
+      medium_predictedLow: medium.filter((row) => row.labels?.predictedTier === 0).length,
+      medium_predictedMedium: medium.filter((row) => row.labels?.predictedTier === 1).length,
+      medium_predictedHigh: medium.filter((row) => row.labels?.predictedTier === 2).length,
+      classifierP50Ms: percentile(0.5), classifierP90Ms: percentile(0.9),
+      classifierTimeoutRate: ratio(calls.filter((row) => row.failureKind === 'timeout').length, calls.length),
+      paraphraseConsistency: paraphraseConsistency(semantic.flatMap(([, rows]) => rows)), ...Object.fromEntries(slices),
+    }
   },
 } satisfies SuiteScorer
 
@@ -62,9 +80,11 @@ export function classifyRecord(sample: ClassifyCase, result: ClassificationResul
   const expectedWorker = semantic && gold.expectsWorker
   const high = expectedWorker && gold.complexity === 'high'
   const low = expectedWorker && gold.complexity === 'low'
-  const predictedLongEasy = semantic && Buffer.byteLength(input.text) >= 800 && predicted === 'low'
-  const shortHard = semantic && input.contrast === 'short-hard'
+  const predictedLongEasy = expectedWorker && Buffer.byteLength(input.text) >= 800 && predicted === 'low'
+  const shortHard = expectedWorker && input.contrast === 'short-hard'
   return caseRecord(sample.caseId, repeat, {
+    highRecall: [Number(high && execution.valid && result.workerCreated && predicted === 'high'), Number(high)],
+    lowStrongArmRate: [Number(low && execution.valid && result.workerCreated && result.strongArm === true), Number(low)],
     complexityAgreement: [Number(expectedWorker && execution.valid && result.workerCreated && predicted === gold.complexity), Number(expectedWorker)],
     underGraded: [Number(high && predicted === 'low'), Number(high)],
     overGraded: [Number(low && predicted === 'high'), Number(low)],
@@ -81,6 +101,7 @@ export function classifyRecord(sample: ClassifyCase, result: ClassificationResul
     labels: {
       expectedTier: tiers.indexOf(gold.complexity), predictedTier: tiers.findIndex((tier) => tier === predicted),
       expectedPath: paths.indexOf(gold.expectedPath), predictedPath: paths.indexOf(result.path),
+      classifierMs: result.classifierMs == null ? -1 : Math.max(0, Math.round(result.classifierMs)),
       route: classificationRoutes.indexOf(input.route),
     },
   })

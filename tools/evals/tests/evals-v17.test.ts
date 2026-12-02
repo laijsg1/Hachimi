@@ -259,10 +259,7 @@ test('compareRuns keeps a case whose false positive leaves the candidate denomin
     const { suites } = await compareRuns(root, 'before', 'after')
     const routing = suites['routing-classify']!
     expect(routing.metrics.longEasyPrecision).toBeCloseTo(1 / 3)
-    expect(routing.paired?.longEasyPrecision).toMatchObject({
-      mean: expect.closeTo(1 / 3), n: 3, baselineN: 3, candidateN: 2, verdict: 'insufficient_evidence',
-    })
-    expect(routing.paired?.longEasyPrecision).toMatchObject({ ci95: [0, expect.closeTo(2 / 3)] })
+    expect(routing.paired?.longEasyPrecision).toBeUndefined()
     expect(routing.paired?.strongArm).toMatchObject({
       kind: 'repeat', n: 2, regressions: 1, improvements: 0, verdict: 'insufficient_evidence',
     })
@@ -306,7 +303,9 @@ test.each([
     expect(admitted.parentStatus).toBe(route === 'thread' ? undefined : 'completed')
     expect(Boolean(workerId)).toBe(route === 'router')
     const infer = vi.fn(async () => hydrogenReply())
-    expect((await classifyWorker({ infer }, sample, admitted, 0)).classification).toEqual({ complexity: tier })
+    const classified = await classifyWorker({ infer }, sample, admitted, 0)
+    expect(classified.classification).toEqual({ complexity: tier })
+    expect(classified.classifierMs).toEqual(calls ? expect.any(Number) : null)
     expect(infer).toHaveBeenCalledTimes(calls)
     if (calls) expect(infer).toHaveBeenCalledWith('hydrogen', expect.any(String), expect.any(AbortSignal), { role: 'micro', origin: 'routing_classify' }, 'foreground')
   })
@@ -389,6 +388,7 @@ test('runs classification admission with dispatch fixtures covering readThread, 
       expect(await model.mock.results[0]?.value).toBe('completed')
       expect(result, sample.caseId).toMatchObject({ path: sample.gold.expectedPath, workerCreated: sample.gold.expectsWorker })
       expect(infer, sample.caseId).toHaveBeenCalledTimes(fixture.gold.allowed.includes('open_thread') ? 1 : 0)
+      expect(result.classifierMs).toEqual(infer.mock.calls.length ? expect.any(Number) : null)
       expect(result.classification?.complexity ?? null, sample.caseId).toBe(sample.gold.expectsWorker ? 'high' : null)
     }
   })
@@ -403,12 +403,12 @@ test('high router classification cases retain both denominators when opening the
   }
   const hit = classifyRecord(sample, result, 0)
   const miss = classifyRecord(sample, { ...result, workerCreated: false, classification: null }, 0)
-  for (const name of ['complexityAgreement', 'strongArm']) {
+  for (const name of ['highRecall', 'complexityAgreement', 'strongArm']) {
     expect(hit.values[name]).toEqual([1, 1])
     expect(miss.values[name]).toEqual([0, 1])
   }
   const pipeline = classifyRecord({ ...sample, input: { ...sample.input, route: 'direct' } }, result, 0)
-  for (const name of ['complexityAgreement', 'underGraded', 'overGraded', 'shortHardRecall', 'longEasyPrecision', 'strongArm']) {
+  for (const name of ['highRecall', 'lowStrongArmRate', 'complexityAgreement', 'underGraded', 'overGraded', 'shortHardRecall', 'longEasyPrecision', 'strongArm']) {
     expect(pipeline.values[name]).toEqual([0, 0])
   }
   expect(pipeline.values.pipelinePathAccuracy).toEqual([1, 1])
@@ -445,7 +445,7 @@ test('strongArm uses per-repeat choices but needs 60 distinct paired high cases'
       const records = Array.from({ length: contributors }, (_, i) =>
         [0, 1].map((repeat) => classifyRecord({ ...sample, caseId: 'paired-' + i }, result, repeat))).flat()
       const manifest = { version: '1.7', runId, split: 'dev', runs: 2, thresholdVersion: 2, concurrency: 1, selection: null, suiteHashes: { 'routing-classify': 'menu' } }
-      await putJSON(join(run, 'aggregate.local.json'), { manifest, suites: { 'routing-classify': { verdicts: { underGraded: 'pass', complexityAgreement: 'pass', overGraded: 'pass' } } } })
+      await putJSON(join(run, 'aggregate.local.json'), { manifest, suites: { 'routing-classify': { verdicts: { underGraded: 'pass', highRecall: 'pass', overGraded: 'pass' } } } })
       await putJSON(join(run, 'records.local.json'), { 'routing-classify': records })
     }
     const comparison = async (n: number) => (await compareRuns(root, 'base-' + n, 'next-' + n)).suites['routing-classify']?.paired?.strongArm
@@ -468,7 +468,7 @@ test('replays the same selection seed and passes capability constraints into sel
     ]
     const first = await classifyWorker(channel, sample, admitted, 2)
     expect(first.arm).toBeDefined()
-    expect(await classifyWorker(channel, sample, admitted, 2)).toEqual(first)
+    expect(await classifyWorker(channel, sample, admitted, 2)).toEqual({ ...first, classifierMs: expect.any(Number) })
     const choose = vi.spyOn(AdaptiveModelRouter.prototype, 'choose')
     try {
       for (const input of [{ desktop: true }, { browserEnabled: true }]) {

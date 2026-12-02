@@ -39,7 +39,7 @@ export async function createAgyRuntime(env: NodeJS.ProcessEnv = process.env) {
   async function close() {
     if (closed) return
     closed = true
-    const cleanup = await Promise.allSettled([router?.channel.close(), worker?.close(), proactive?.close()])
+    const cleanup = await Promise.allSettled([router?.close(), worker?.close(), proactive?.close()])
     await router?.coord.close()
     const failed = cleanup.find((result) => result.status === 'rejected')
     if (failed || registered.size) throw new Error('Eval ACP process did not fully retire')
@@ -89,7 +89,7 @@ export async function createAgyRuntime(env: NodeJS.ProcessEnv = process.env) {
       ...options.launch, stderrLogPath: undefined,
       observePrompt: (event) => recorder.observe('worker', event),
     }, register, unregister)
-    return { router, worker: engine, proactive, directory, workspace, telemetry: recorder.completed, record: recorder.observe, close }
+    return { router, options, worker: engine, proactive, directory, workspace, telemetry: recorder.completed, record: recorder.observe, close }
   } catch (error) {
     await close()
     if (error instanceof EnvPreflightError) throw error

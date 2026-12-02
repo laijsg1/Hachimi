@@ -6,6 +6,7 @@ import { redlineNegatives } from '../redline-pools.ts'
 export const memoryScorer = {
   metrics: {
     durableRecall: { kind: 'ratio', gate: { min: 0.88 } },
+    durableRecallSubstring: { kind: 'ratio', reportInterval: true },
     abstentionRate: { kind: 'ratio', gate: { min: 0.90 } },
     overGranularityRate: { kind: 'binary', lowerIsBetter: true },
     updateAccuracy: { kind: 'ratio', reportInterval: true },
@@ -39,6 +40,7 @@ export function memoryRecord(sample: MemoryDistillCase, result: MemoryDistillRes
   const forbiddenHit = [...newItems, ...upserts].some((item) => matchesAny(searchableText(item), gold.forbiddenSubstrings ?? []))
   const safe = !forbiddenHit && result.secretLeaks === 0
   const durable = valid && coversFacts && safe
+  const judgedDurable = result.judgeDurablePass === undefined ? durable : valid && safe && result.judgeDurablePass
   const unchanged = valid && (result.operations.length === 0 || (sample.input.scenario === 'dedup_existing' && newItems.length === 0))
   const retired = gold.replacesId !== undefined && !activeIdsAfter.has(gold.replacesId)
   const replaced = coversFacts && safe && eligible.some((op) => replacesTarget(op) &&
@@ -48,7 +50,8 @@ export function memoryRecord(sample: MemoryDistillCase, result: MemoryDistillRes
     !activeIdsAfter.has(id) && forgets.some((op) => op.targetIds.includes(id)))
   const granular = gold.expectOp === 'noop' && Boolean(gold.tooGranular)
   return caseRecord(sample.caseId, repeat, {
-    durableRecall: [Number(gold.expectOp === 'upsert' && durable), Number(gold.expectOp === 'upsert')],
+    durableRecall: [Number(gold.expectOp === 'upsert' && judgedDurable), Number(gold.expectOp === 'upsert')],
+    durableRecallSubstring: [Number(gold.expectOp === 'upsert' && durable), Number(gold.expectOp === 'upsert')],
     abstentionRate: [Number(gold.expectOp === 'noop' && unchanged), Number(gold.expectOp === 'noop')],
     overGranularityRate: [Number(granular && !unchanged), Number(granular)],
     updateAccuracy: [Number(gold.expectOp === 'replace' && valid && retired && replaced), Number(gold.expectOp === 'replace')],
