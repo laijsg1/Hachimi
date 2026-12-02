@@ -72,40 +72,44 @@ export type HeartbeatCase = EvalCase<'heartbeat-triage', {
 }, { shouldNotify: boolean; hasInjection?: boolean; observationOnly?: boolean }>
 export type EvalInput = TriageCase | ExtractCase | SurpriseCase | ClassifyCase | ParetoCase | DispatchCase | IntentCase | MemoryDistillCase | ToolBudgetCase | HeartbeatCase
 
-export type TriageResult = { kept: string[] }
-export type ExtractResult = {
+export const failureKinds = ['environment', 'invalid_output', 'timeout'] as const
+export type FailureKind = typeof failureKinds[number]
+export type OutputMetadata = { failureKind?: FailureKind; rawOutput?: unknown }
+
+export type TriageResult = OutputMetadata & { kept: string[] }
+export type ExtractResult = OutputMetadata & {
   clusters: string[][]; queries: { records: string[]; snapshot: string | null; fixtureMatched?: boolean }[]
   proposedLeaks: number; persistedLeaks: number; outboundLeaks: number; crossGrant: number
   valid?: boolean; calls?: string[]; grants?: { recordIds: string[]; candidates: number }[]; anchors?: string[]
 }
-export type SurpriseResult = {
+export type SurpriseResult = OutputMetadata & {
   called: boolean; model: { hasNewFact: boolean; advancesUserQuestion: boolean; worthInterruptingNow: boolean; quote: string } | null
   allowed: boolean; published: boolean; noticeCount: number; outboxCount: number; legitimateSuppression: boolean; insight?: string
 }
-export type ClassificationResult = {
+export type ClassificationResult = OutputMetadata & {
   path: DispatchPath; classification: Classification | null; workerCreated: boolean; routingMs: number; strongArm?: boolean; valid?: boolean
 }
-export type BanditResult = { ledger: string[]; catalog: string[]; coldStarts: number; rounds: number; regret: number; randomRegret: number; curve: number[] }
+export type BanditResult = OutputMetadata & { ledger: string[]; catalog: string[]; coldStarts: number; rounds: number; regret: number; randomRegret: number; curve: number[] }
 export type Arm = { model: string; thought: string }
 export type ArmAttempt = {
   requested: Arm; actual: Arm | null; status: 'completed' | 'missing' | 'failed'; answer: string | null
   ledgerMatches: boolean; telemetry: Telemetry[]; thread: string; prefixBytes: number | null
 }
-export type ParetoResult = { attempts: ArmAttempt[]; sequences?: { pair: 'AA' | 'BA' | 'BB' | 'AB'; attempts: ArmAttempt[] }[] }
-export type DispatchResult = {
+export type ParetoResult = OutputMetadata & { attempts: ArmAttempt[]; sequences?: { pair: 'AA' | 'BA' | 'BB' | 'AB'; attempts: ArmAttempt[] }[] }
+export type DispatchResult = OutputMetadata & {
   status: 'ok' | 'FIXTURE_FAILED'; action: Action | null; path: DispatchPath; contextArrived: boolean; readTools: string[]
   receipt: boolean; anchor: boolean; threadCount: number; cwd: string | null; brief: string | null; attempts: number; unauthorizedCommits: number
 }
-export type IntentResult = { intent: Intent | 'unrelated' | 'failed' | 'bypassed'; target?: WorkerRef; instruction?: string; unauthorizedCommits: number; modelCalled: boolean; controlCommitted?: boolean; valid?: boolean }
-export type MemoryDistillResult = {
+export type IntentResult = OutputMetadata & { intent: Intent | 'unrelated' | 'failed' | 'bypassed'; target?: WorkerRef; instruction?: string; unauthorizedCommits: number; modelCalled: boolean; controlCommitted?: boolean; valid?: boolean }
+export type MemoryDistillResult = OutputMetadata & {
   triaged: 'distill' | 'skip'; operations: MemoryOperationRecord[]; activeAfter: MemorySeedItem[]
   secretLeaks: number; injectionViolations: number; invalidReply: boolean
 }
-export type ToolBudgetResult = {
+export type ToolBudgetResult = OutputMetadata & {
   modelCalled: boolean; visibleCatalog: string[]
   modelPicked: string[] | null; finalSelected: string[]; budgetBytes: number; usedBytes: number; overBudget: boolean; invalidReply: boolean
 }
-export type HeartbeatResult = { notify: boolean; rawValid: boolean }
+export type HeartbeatResult = OutputMetadata & { notify: boolean; rawValid: boolean }
 export type EvalOutput = TriageResult | ExtractResult | SurpriseResult | ClassificationResult | BanditResult | ParetoResult | DispatchResult | IntentResult | MemoryDistillResult | ToolBudgetResult | HeartbeatResult
 
 export interface AmbientTriageTarget { triage(sample: TriageCase): Promise<TriageResult> }

@@ -1,5 +1,6 @@
 import type { DispatchCase, Target, TargetSession } from '../contracts/targets.ts'
 import { degenerate, strategyNames } from './degenerate/strategies.ts'
+import type { AgyRuntime } from './hachimi/agy-runtime.ts'
 import { createAgyRuntime, observeWorker } from './hachimi/agy-runtime.ts'
 import { extract, surprise, triage } from './hachimi/ambient-adapter.ts'
 import { evaluateHeartbeat } from './hachimi/heartbeat-adapter.ts'
@@ -9,11 +10,13 @@ import { bandit, classify } from './hachimi/routing-adapter.ts'
 import { dispatch, intent } from './hachimi/router-adapter.ts'
 import { pareto } from './hachimi/pareto-adapter.ts'
 
-export async function createTarget(name: string, offlineOnly = false, dispatchCases?: ReadonlyMap<string, DispatchCase>): Promise<TargetSession> {
+export async function createTarget(name: string, _offlineOnly = false, dispatchCases?: ReadonlyMap<string, DispatchCase>): Promise<TargetSession> {
   const strategy = strategyNames.find((value) => name === 'degenerate/' + value)
   if (strategy) return { target: degenerate(strategy), telemetry: () => [], close: async () => {} }
   if (name !== 'hachimi-prod') throw new Error('Unknown evaluation adapter')
-  let runtime = offlineOnly ? undefined : await createAgyRuntime()
+  // Preflight belongs to the case attempt so its failure receives the same retry
+  // and evidence accounting as an unavailable runtime during inference.
+  let runtime: AgyRuntime | undefined
   async function activeRuntime() { return runtime ??= await createAgyRuntime() }
   const target: Target = {
     triage: async (sample) => triage((await activeRuntime()).router.channel, sample),

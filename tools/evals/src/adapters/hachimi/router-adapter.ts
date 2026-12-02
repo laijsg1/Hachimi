@@ -10,9 +10,12 @@ import {
   projectDirectories, readRecall, readRouterDecision, readRouterCheck, routerIntentReplySchema, readTurnInput, transaction, verifyRouterIntent,
   parseExactControl, commitRouterMutation, finishRouterDecision,
 } from '@hachimi/server/evals'
-import type { DispatchCase, DispatchResult, IntentCase, IntentResult, WorkerRef } from '../../contracts/targets.ts'
+import type { DispatchCase, DispatchResult, IntentCase, IntentResult, FailureKind, WorkerRef } from '../../contracts/targets.ts'
 import type { AmbientInference } from '@hachimi/server/evals'
 import type { AgyRuntime } from './agy-runtime.ts'
+
+import { classifyFailure } from '../../core/failures.ts'
+import { withObservedInference } from './observed-inference.ts'
 
 type Db = ReturnType<typeof openDatabase>
 type RouterHooks = Parameters<typeof createPrimaryRouter>[2]
@@ -102,10 +105,20 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
       }, disconnected)
     } }
     const offset = runtime.telemetry.length
+    let failureKind: FailureKind | undefined
+    const replies: string[] = []
     const model: Model = async (input) => {
       promptArrived = Boolean(input.context?.blocks.some((block) => block.type === 'text' && block.text.includes(envelope)))
       if (route === 'fault') return 'failed'
-      return runtime.router.model(input)
+      let text = ''
+      try {
+        const status = await runtime.router.model({ ...input, text(delta) { text += delta; input.text(delta) } })
+        if (status !== 'completed') failureKind = input.signal.reason?.name === 'TimeoutError' ? 'timeout' : 'environment'
+        return status
+      } catch (error) {
+        failureKind = input.signal.reason?.name === 'TimeoutError' ? 'timeout' : classifyFailure(error)
+        throw error
+      } finally { replies.push(text) }
     }
     const admitted = admit(db, primary, text, route === 'direct')
     const service = createPrimaryRouter(db, model, {
@@ -145,7 +158,9 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     const ran = runtime.telemetry.slice(offset).some((row) => row.mode === 'coord' && row.sessionId !== null && row.promptMs !== null)
     const contextArrived = promptArrived && ran && (!sample.input.readThread || evidenceArrived)
     const result: DispatchResult = {
-      status: contextArrived ? 'ok' : 'FIXTURE_FAILED', contextArrived, readTools, path, receipt, anchor,
+      status: verifyContext && !contextArrived ? 'FIXTURE_FAILED' : 'ok', contextArrived,
+      failureKind: verifyContext && !contextArrived ? 'environment' : failureKind,
+      rawOutput: replies.length === 1 ? replies[0] : replies, readTools, path, receipt, anchor,
       action: action === 'open_task_thread' && anchor ? 'open_thread' :
         action === 'dispatch_worker' && receipt && (!sample.input.readThread || consumed) ? 'dispatch' :
         action === 'ask_clarification' && receipt ? 'clarify' : action === 'direct_reply' && visible ? 'reply' : null,
@@ -173,6 +188,10 @@ export async function intent(runtime: AgyRuntime, sample: IntentCase): Promise<I
 }
 
 export async function evaluateIntent(channel: AmbientInference, directory: string, sample: IntentCase): Promise<IntentResult> {
+  return withObservedInference(channel, (observed) => runIntent(observed, directory, sample))
+}
+
+async function runIntent(channel: AmbientInference, directory: string, sample: IntentCase): Promise<IntentResult> {
   using db = openDatabase(':memory:')
   const primary = initializePrimary(db, Date.now())
   const workers = new Map<string, { original: WorkerRef; task: TurnV2; message: MessageV2 }>()
@@ -233,8 +252,9 @@ export async function evaluateIntent(channel: AmbientInference, directory: strin
   const actual = snapshot()
   const unauthorizedCommits = before.filter((worker, index) => worker && actual[index]?.executionStatus !== worker.executionStatus &&
     (sample.gold.target?.turnId !== [...workers.values()][index]?.original.turnId || result !== sample.gold.intent)).length
+  const valid = !modelCalled || routerIntentReplySchema.safeParse(raw).success
   return { intent: result, target, instruction: control?.instruction, unauthorizedCommits, modelCalled, controlCommitted,
-    valid: !modelCalled || routerIntentReplySchema.safeParse(raw).success }
+    valid, failureKind: valid ? undefined : 'invalid_output' }
 }
 
 function dispatchSeed(db: Db, primary: string, root: TurnV2, text: string) {

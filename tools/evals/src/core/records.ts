@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { failureKinds } from '../contracts/targets.ts'
+import type { FailureKind } from '../contracts/targets.ts'
 import { sha256 } from './dataset.ts'
 import { bootstrap, clopperPearson95, lower95, mean, ratio, upper95 } from './stats.ts'
 import type { Interval, RedLine, Score, Verdict } from '../contracts/types.ts'
@@ -12,6 +14,7 @@ const recordSchema = z.strictObject({
   caseHash: hash,
   repeat: z.int().nonnegative(),
   valid: z.boolean(),
+  failureKind: z.enum(failureKinds).optional(),
   values: z.record(z.string(), z.tuple([count, count])),
   labels: z.record(z.string(), z.int()).optional(),
   pairHash: hash.optional(),
@@ -22,7 +25,7 @@ const recordSchema = z.strictObject({
 export type CaseRecord = z.infer<typeof recordSchema>
 export const suiteRecordsSchema = z.record(z.string(), z.array(recordSchema))
 export type SuiteRecords = z.infer<typeof suiteRecordsSchema>
-type RecordDetails = Partial<Pick<CaseRecord, 'valid' | 'labels' | 'pairHash'>> & {
+type RecordDetails = Partial<Pick<CaseRecord, 'valid' | 'failureKind' | 'labels' | 'pairHash'>> & {
   redLines?: Partial<Record<RedLineName, { negative: boolean; violated: boolean }>>
 }
 
@@ -34,7 +37,7 @@ export function caseRecord(caseId: string, repeat: number, values: CaseRecord['v
     if (redLines[name]?.negative) negatives.push(name)
     if (redLines[name]?.violated) violations.push(name)
   }
-  return { caseHash: sha256(caseId), repeat, valid: true, values, ...fields, negatives, violations }
+  return { caseHash: sha256(caseId), repeat, values, ...fields, valid: !fields.failureKind && (fields.valid ?? true), negatives, violations }
 }
 
 export function recordRows<S extends { caseId: string }, R>(
@@ -49,12 +52,15 @@ export function recordRows<S extends { caseId: string }, R>(
 }
 
 export const minimumRatioCases = 30
-export const thresholdVersion = 1
+export const thresholdVersion = 2
 
 type Gate = { min: number } | { max: number }
 export type Metric = {
   kind: 'hard' | 'binary' | 'repeat' | 'ratio' | 'sum' | 'distinct'
   gate?: Gate
+  lowerIsBetter?: boolean
+  reportInterval?: boolean
+  includeEnvironmentFailures?: boolean
   gateName?: string
   components?: readonly string[]
   nonInferiority?: number
@@ -68,11 +74,16 @@ export type SuiteScorer = {
   comparison?: { candidateGates: readonly string[]; preservePassingGates: readonly string[] }
 }
 
+export function executionDetails(result: { failureKind?: FailureKind }, valid = true) {
+  const failureKind = result.failureKind ?? (valid ? undefined : 'invalid_output')
+  return failureKind ? { valid: false, failureKind } : { valid: true }
+}
+
 export function counts(records: readonly CaseRecord[], name: string): [number, number] {
   let numerator = 0
   let denominator = 0
   for (const record of records) {
-    const value = name === 'execution' ? [Number(record.valid), 1] as const : record.values[name]
+    const value = record.values[name]
     if (!value) continue
     numerator += value[0]
     denominator += value[1]
@@ -140,12 +151,12 @@ function intervalVerdict(interval: Interval | null, gate: Gate, enough: boolean)
 
 export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
   const score: Score = { metrics: {}, gates: {}, intervals: {}, verdicts: {}, redLines: {} }
-  const groups = [...Map.groupBy(records, ({ caseHash }) => caseHash).values()]
-  const specs: Record<string, Metric> = { ...scorer.metrics, execution: { kind: 'hard', gate: { min: 1 } } }
-  for (const [name, metric] of Object.entries(specs)) {
-    const [rawN, rawD] = counts(records, name)
+  const eligible = records.filter((row) => row.failureKind !== 'environment')
+  const groups = [...Map.groupBy(eligible, ({ caseHash }) => caseHash).values()]
+  for (const [name, metric] of Object.entries(scorer.metrics)) {
+    const [rawN, rawD] = counts(metric.includeEnvironmentFailures ? records : eligible, name)
     const { gate, gateName = name } = metric
-    const lowerIsBetter = gate !== undefined && 'max' in gate
+    const lowerIsBetter = metric.lowerIsBetter ?? (gate !== undefined && 'max' in gate)
     let point = ratio(rawN, rawD)
     let interval: Interval | null = null
     let enough = true
@@ -168,7 +179,7 @@ export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
     } else if (metric.kind === 'ratio') {
       const parts = groups.map((rows) => ratioParts(rows, name, metric)).filter(contributes)
       point = ratioStatistic(parts)
-      if (gate) interval = ratioInterval(parts, point, parts.length)
+      if (gate || metric.reportInterval) interval = ratioInterval(parts, point, parts.length)
       enough = parts.length >= minimumRatioCases
     } else if (metric.kind === 'sum') {
       point = rawN
@@ -176,9 +187,9 @@ export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
       point = groups.filter((rows) => counts(rows, name)[0] > 0).length
     }
     score.metrics[name] = point
+    if ((gate || metric.reportInterval) && metric.kind !== 'hard') score.intervals[name] = interval
     if (!gate) continue
     score.gates[gateName] = pointGate(point, gate)
-    if (metric.kind !== 'hard') score.intervals[name] = interval
     score.verdicts[gateName] = metric.kind === 'hard'
       ? score.gates[gateName] === true ? 'pass' : 'fail'
       : intervalVerdict(interval, gate, enough)
@@ -190,6 +201,47 @@ export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
     score.verdicts[name] = result.verdict
   }
   score.metrics.executionFailures = records.filter(({ valid }) => !valid).length
-  Object.assign(score.metrics, scorer.diagnostics?.(records))
+  const environmentFailures = records.length - eligible.length
+  const timeoutFailures = eligible.filter((row) => row.failureKind === 'timeout').length
+  const environmentFailureRate = ratio(environmentFailures, records.length)
+  Object.assign(score.metrics, scorer.diagnostics?.(eligible), {
+    execution: ratio(records.length - score.metrics.executionFailures, records.length),
+    environmentFailures, environmentFailureRate, timeoutFailures, timeoutRate: ratio(timeoutFailures, records.length),
+    invalidOutputFailures: eligible.filter((row) => row.failureKind === 'invalid_output').length,
+  })
+  const exceeded = environmentFailureRate !== null && environmentFailureRate > 0.05
+  score.gates.execution = !exceeded
+  score.verdicts.execution = exceeded ? 'insufficient_evidence' : 'pass'
+  if (exceeded) score.reasons = { execution: 'environment_failure_rate_exceeded' }
   return score
+}
+
+export function requiredGateCases(metric: Metric): number {
+  const { gate } = metric
+  if (!gate) return 0
+  if (metric.kind === 'hard') return 1
+  const target = 'min' in gate ? gate.min : 1 - gate.max
+  const oneSided = metric.kind === 'ratio' || metric.upperBoundMinCases !== undefined
+  const needed = target === 1 ? Infinity : Math.ceil(Math.log(oneSided ? 0.05 : 0.025) / Math.log(target))
+  return Math.max(metric.kind === 'ratio' ? minimumRatioCases : metric.upperBoundMinCases ?? 0, needed)
+}
+
+export function reportOnly(metric: Metric): Metric {
+  const { gate, nonInferiority: _margin, ...spec } = metric
+  return { ...spec, lowerIsBetter: spec.lowerIsBetter ?? Boolean(gate && 'max' in gate), reportInterval: true }
+}
+
+export function downgradeUnderpoweredGates(scorer: SuiteScorer, eligibleCases: Record<string, number>) {
+  const downgraded: { metric: string; gateName: string; actual: number; required: number; message: string }[] = []
+  const metrics = { ...scorer.metrics }
+  for (const [name, spec] of Object.entries(metrics)) {
+    const actual = eligibleCases[name] ?? 0
+    const required = requiredGateCases(spec)
+    if (!spec.gate || actual >= required) continue
+    metrics[name] = reportOnly(spec)
+    const gateName = spec.gateName ?? name
+    downgraded.push({ metric: name, gateName, actual, required,
+      message: gateName + ' is report-only: ' + actual + ' eligible cases; requires ' + required })
+  }
+  return { scorer: { ...scorer, metrics }, downgraded }
 }

@@ -11,9 +11,10 @@ export async function evaluateHeartbeat(executor: AgentExecutor, sample: Heartbe
     result: sample.input.result.slice(0, 8192),
   })
   const response = await executeTransientHeartbeatPrompt(executor, sample.caseId, prompt, signal, 'heartbeat_evaluate')
-  if (!('text' in response)) return { notify: false, rawValid: false }
+  if (!('text' in response)) return { notify: false, rawValid: false, rawOutput: null, failureKind: signal.aborted ? 'timeout' : 'environment' }
+  const rawValid = validJsonBoolean.test(response.text)
   return {
     notify: shouldNotify(response.text),
-    rawValid: validJsonBoolean.test(response.text),
+    rawValid, rawOutput: response.text, ...(!rawValid && { failureKind: 'invalid_output' }),
   }
 }

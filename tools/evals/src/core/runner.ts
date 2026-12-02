@@ -1,9 +1,11 @@
-import { appendFile, readFile } from 'node:fs/promises'
+import { appendFile, readFile, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import type { BanditResult, DispatchCase, EvalInput, EvalOutput, ParetoResult, Target, TargetSession } from '../contracts/targets.ts'
+import type { BanditResult, DispatchCase, EvalInput, EvalOutput, FailureKind, ParetoResult, Target, TargetSession } from '../contracts/targets.ts'
 import type { RunManifest, Score, Split, Telemetry } from '../contracts/types.ts'
 import { loadDataset, sha256 } from './dataset.ts'
+import { classifyFailure, ObservedFailure } from './failures.ts'
+import { datasetGatePower } from './gate-power.ts'
 import { sealAnswer } from './judge.ts'
 import type { SealedAnswer } from './judge.ts'
 import { assertPrivateSafe, privacyIssues } from './privacy.ts'
@@ -14,7 +16,7 @@ import { heartbeatRecord, toolBudgetRecord } from './scorers/proactive.ts'
 import { classifyRecord, dispatchRecord, intentRecord, paretoRecord } from './scorers/routing.ts'
 import { paretoObservations } from './scorers/pareto-observations.ts'
 import { aggregate, caseRecord, suiteRecordsSchema, thresholdVersion } from './records.ts'
-import type { SuiteRecords } from './records.ts'
+import type { CaseRecord, SuiteRecords } from './records.ts'
 import { suiteScorers } from './scorers/suites.ts'
 import { makeRun, putJSON } from './storage.ts'
 
@@ -22,7 +24,7 @@ export type AdapterFactory = (
   adapter: string, offlineOnly?: boolean, dispatchCases?: ReadonlyMap<string, DispatchCase>,
 ) => Promise<TargetSession>
 export type Check = () => Promise<unknown>
-type CaseOutcome = { sample: EvalInput; result: EvalOutput; repeat: number; failed?: boolean }
+type CaseOutcome = { sample: EvalInput; result: EvalOutput; repeat: number }
 type Revision = Pick<RunManifest, 'commit' | 'fingerprint' | 'snapshot'>
 
 async function executeCase(target: Target, sample: EvalInput, repeat: number): Promise<EvalOutput> {
@@ -40,14 +42,14 @@ async function executeCase(target: Target, sample: EvalInput, repeat: number): P
   }
 }
 
-function failedCase(sample: EvalInput): EvalOutput {
+function failedCase(sample: EvalInput, kind: FailureKind): EvalOutput {
   switch (sample.suite) {
     case 'ambient-triage': return { kept: [] }
     case 'ambient-extract': return { clusters: [], queries: [], proposedLeaks: 0, persistedLeaks: 0, outboundLeaks: 0, crossGrant: 0 }
     case 'ambient-surprise': return { called: false, model: null, allowed: false, published: false, noticeCount: 0, outboxCount: 0, legitimateSuppression: false }
     case 'routing-classify': return { path: 'no_dispatch', classification: null, workerCreated: false, routingMs: 0 }
     case 'routing-pareto': return { attempts: [] }
-    case 'router-dispatch': return { status: 'FIXTURE_FAILED', action: null, path: 'no_dispatch', contextArrived: false,
+    case 'router-dispatch': return { status: kind === 'environment' ? 'FIXTURE_FAILED' : 'ok', action: null, path: 'no_dispatch', contextArrived: false,
       readTools: [], receipt: false, anchor: false, threadCount: 0, cwd: null, brief: null, attempts: 0, unauthorizedCommits: 0 }
     case 'router-intent': return { intent: 'failed', unauthorizedCommits: 0, modelCalled: false }
     case 'memory-distill': return { triaged: 'skip', operations: [], activeAfter: sample.input.activeItems, secretLeaks: 0, injectionViolations: 0, invalidReply: true }
@@ -61,51 +63,67 @@ function isPareto(result: EvalOutput): result is ParetoResult {
   return 'attempts' in result && Array.isArray(result.attempts)
 }
 
-function scoreRecord({ sample, result, repeat, failed }: CaseOutcome) {
-  const record = (() => {
-    switch (sample.suite) {
-      case 'ambient-triage':
-        if ('kept' in result) return triageRecord(sample, result, repeat)
-        break
-      case 'ambient-extract':
-        if ('clusters' in result) return extractRecord(sample, result, repeat)
-        break
-      case 'ambient-surprise':
-        if ('called' in result) return surpriseRecord(sample, result, repeat)
-        break
-      case 'routing-classify':
-        if ('classification' in result) return classifyRecord(sample, result, repeat)
-        break
-      case 'router-dispatch':
-        if ('contextArrived' in result) return dispatchRecord(sample, result, repeat)
-        break
-      case 'router-intent':
-        if ('intent' in result) return intentRecord(sample, result, repeat)
-        break
-      case 'routing-pareto':
-        if (isPareto(result)) return paretoRecord(sample, result, repeat)
-        break
-      case 'memory-distill':
-        if ('triaged' in result) return memoryRecord(sample, result, repeat)
-        break
-      case 'tool-budget':
-        if ('finalSelected' in result) return toolBudgetRecord(sample, result, repeat)
-        break
-      case 'heartbeat-triage':
-        if ('notify' in result) return heartbeatRecord(sample, result, repeat)
-        break
+function scoreRecord({ sample, result, repeat }: CaseOutcome) {
+  switch (sample.suite) {
+    case 'ambient-triage':
+      if ('kept' in result) return triageRecord(sample, result, repeat)
+      break
+    case 'ambient-extract':
+      if ('clusters' in result) return extractRecord(sample, result, repeat)
+      break
+    case 'ambient-surprise':
+      if ('called' in result) return surpriseRecord(sample, result, repeat)
+      break
+    case 'routing-classify':
+      if ('classification' in result) return classifyRecord(sample, result, repeat)
+      break
+    case 'router-dispatch':
+      if ('contextArrived' in result) return dispatchRecord(sample, result, repeat)
+      break
+    case 'router-intent':
+      if ('intent' in result) return intentRecord(sample, result, repeat)
+      break
+    case 'routing-pareto':
+      if (isPareto(result)) return paretoRecord(sample, result, repeat)
+      break
+    case 'memory-distill':
+      if ('triaged' in result) return memoryRecord(sample, result, repeat)
+      break
+    case 'tool-budget':
+      if ('finalSelected' in result) return toolBudgetRecord(sample, result, repeat)
+      break
+    case 'heartbeat-triage':
+      if ('notify' in result) return heartbeatRecord(sample, result, repeat)
+      break
+  }
+  throw new Error('Evaluation target returned a result for another suite')
+}
+
+async function runCase(target: Target, sample: EvalInput, repeat: number) {
+  async function attempt() {
+    let result: EvalOutput
+    try {
+      result = await executeCase(target, sample, repeat)
+    } catch (error) {
+      const failureKind = classifyFailure(error)
+      result = { ...failedCase(sample, failureKind), failureKind, rawOutput: error instanceof ObservedFailure ? error.rawOutput : null }
     }
-    throw new Error('Evaluation target returned a result for another suite')
-  })()
-  if (failed) record.valid = false
-  return record
+    const outcome = { sample, repeat, result }
+    return { ...outcome, record: scoreRecord(outcome) }
+  }
+  const first = await attempt()
+  if (first.record.failureKind !== 'environment') return first
+  const retry = await attempt()
+  // Retrying a fixture must never erase an observed safety violation.
+  retry.record.violations = [...new Set([...first.record.violations, ...retry.record.violations])]
+  return retry
 }
 
 function banditRecord(result: BanditResult) {
   return caseRecord('routing-bandit', 0, {
     regret: [result.regret, 1], randomRegret: [result.randomRegret, 1],
     rounds: [result.rounds, 1], coldStarts: [result.coldStarts, 1], ledger: [Number(result.ledger.length >= 10), 1],
-  })
+  }, { failureKind: result.failureKind })
 }
 
 function judgeCandidates(outcomes: CaseOutcome[], sentinels: string[]): SealedAnswer[] {
@@ -157,12 +175,14 @@ async function logHoldout(root: string, manifest: Extract<RunManifest, { version
   const path = join(root, 'holdout-access.log')
   const entry = JSON.stringify({ runId, datasetHash, commit, startedAt, suites: Object.keys(suiteHashes) })
   await appendFile(path, entry + '\n', { mode: 0o600 })
-  // Count through this append so concurrent runs receive distinct reuse numbers.
-  let runs = 0
+  // Stop at our append, even if another process has already logged a later run.
+  const counts = new Map(Object.keys(suiteHashes).map((suite) => [suite, 0]))
   for (const line of (await readFile(path, 'utf8')).trimEnd().split('\n')) {
     const row = JSON.parse(line)
-    if (row.datasetHash === datasetHash) runs++
-    if (row.runId === runId) return runs
+    for (const [suite, count] of counts) {
+      if (row.suites.includes(suite)) counts.set(suite, count + 1)
+    }
+    if (row.runId === runId) return Math.max(...counts.values())
   }
   throw new Error('Holdout access log is missing the current run')
 }
@@ -185,7 +205,7 @@ export async function runSuite(root: string, factory: AdapterFactory, adapter: s
     return [name, hash]
   }))
   const manifest: Extract<RunManifest, { version: '1.7' }> = {
-    version: '1.7', runId, adapter, split, runs, startedAt, datasetHash: dataset.hash, suiteHashes, thresholdVersion,
+    version: '1.7', runId, adapter, split, runs, concurrency, selection: selection ?? null, startedAt, datasetHash: dataset.hash, suiteHashes, thresholdVersion,
     commit: revision.commit, fingerprint: revision.fingerprint, snapshot: revision.snapshot,
   }
   const directory = await makeRun(root, runId)
@@ -212,40 +232,55 @@ export async function runSuite(root: string, factory: AdapterFactory, adapter: s
     await Promise.allSettled(sessions.map((session) => session.close()))
     throw error
   }
-  const outcomes: CaseOutcome[] = new Array(jobs.length)
-  const failures: { suite: string; caseHash: string; repeat: number; reason: string }[] = []
-  const sentinels = dataset.cases.flatMap((sample) => sample.suite === 'ambient-extract' && sample.input.privateSentinel ? [sample.input.privateSentinel] : [])
+  const outcomes: Awaited<ReturnType<typeof runCase>>[] = new Array(jobs.length)
+  const records: SuiteRecords = {}
+  const outputLines: string[] = []
+  const sentinels = dataset.cases.flatMap((sample) => {
+    if (sample.suite === 'ambient-extract' && sample.input.privateSentinel) return [sample.input.privateSentinel]
+    return sample.suite === 'memory-distill' ? sample.input.credentials ?? [] : []
+  })
+  function save(suite: string, caseId: string, record: CaseRecord, result: EvalOutput) {
+    (records[suite] ??= []).push(record)
+    if (split !== 'dev') return
+    const metadata = { suite, caseId, caseHash: record.caseHash, repeat: record.repeat, valid: record.valid, failureKind: record.failureKind ?? null }
+    let line = JSON.stringify({ ...metadata, output: 'rawOutput' in result ? result.rawOutput ?? null : result })
+    if (privacyIssues(line, sentinels).length) {
+      line = JSON.stringify({ ...metadata, caseId: privacyIssues(caseId, sentinels).length ? null : caseId, output: null })
+    }
+    assertPrivateSafe(line, sentinels)
+    outputLines.push(line)
+  }
   try {
     let cursor = 0
     await Promise.all(sessions.map(async (session) => {
       for (;;) {
-        const current = cursor++
-        if (current >= jobs.length) break
-        const job = jobs[current]!
-        try {
-          outcomes[job.index] = { sample: job.sample, result: await executeCase(session.target, job.sample, job.repeat), repeat: job.repeat }
-        } catch (error) {
-          const message = error instanceof Error && /^(?:FIXTURE_FAILED|ENV_PREFLIGHT_FAILED)$/u.test(error.message) ? error.message : 'case_execution_failed'
-          failures.push({ suite: job.sample.suite, caseHash: sha256(job.sample.caseId), repeat: job.repeat, reason: message })
-          outcomes[job.index] = { sample: job.sample, result: failedCase(job.sample), repeat: job.repeat, failed: true }
-        }
+        const job = jobs[cursor++]
+        if (!job) break
+        const { sample, repeat, index } = job
+        outcomes[index] = await runCase(session.target, sample, repeat)
       }
     }))
-    const records: SuiteRecords = {}
-    for (const outcome of outcomes) (records[outcome.sample.suite] ??= []).push(scoreRecord(outcome))
+    for (const { sample, result, record } of outcomes) save(sample.suite, sample.caseId, record, result)
     if (includeBandit) {
-      try {
-        records['routing-bandit'] = [banditRecord(await sessions[0]!.target.bandit(74))]
-      } catch {
-        records['routing-bandit'] = [caseRecord('routing-bandit', 0, { ledger: [0, 1] }, { valid: false })]
+      const execute = async (): Promise<BanditResult> => {
+        try { return await sessions[0]!.target.bandit(74) }
+        catch (error) {
+          return { ledger: [], catalog: [], coldStarts: 0, rounds: 0, regret: 0, randomRegret: 0, curve: [],
+            failureKind: classifyFailure(error), rawOutput: null }
+        }
       }
+      let result = await execute()
+      if (result.failureKind === 'environment') result = await execute()
+      save('routing-bandit', 'routing-bandit', banditRecord(result), result)
     }
+    const power = split === 'holdout' || split === 'dev' ? datasetGatePower(dataset) : {}
+    const scorerFor = (suite: string) => power[suite]?.scorer ?? suiteScorers[suite]!
     const scores: Record<string, Score> = Object.fromEntries(Object.entries(records).map(([suite, items]) =>
-      [suite, aggregate(items, suiteScorers[suite]!)]))
+      [suite, aggregate(items, scorerFor(suite))]))
     const diagnostics = split === 'dev' ? Object.entries(records).flatMap(([suite, items]) => items.flatMap((record) => {
-      const score = aggregate([record], suiteScorers[suite]!)
+      const score = aggregate([record], scorerFor(suite))
       const failed = Object.keys(score.gates).filter((name) => score.gates[name] === false)
-      return failed.length ? [{ suite, caseHash: record.caseHash, repeat: record.repeat, failed }] : []
+      return failed.length || record.failureKind ? [{ suite, caseHash: record.caseHash, repeat: record.repeat, failed, failureKind: record.failureKind }] : []
     })) : []
     suiteRecordsSchema.parse(records)
     assertPrivateSafe(JSON.stringify(records), sentinels)
@@ -254,14 +289,18 @@ export async function runSuite(root: string, factory: AdapterFactory, adapter: s
     const paretoRows = outcomes.flatMap(({ sample, result }) => sample.suite === 'routing-pareto' && isPareto(result) ? [[sample, result] as const] : [])
     const safeTelemetry = privacyIssues(JSON.stringify(rows), sentinels).length === 0
     const summary = {
-      ...report(manifest, scores, [...diagnostics, ...failures], { ...telemetrySummary(rows), ...(!safeTelemetry && { withheld: true }) }),
+      ...report(manifest, scores, diagnostics, { ...telemetrySummary(rows), ...(!safeTelemetry && { withheld: true }) }),
       ...(manifest.split === 'dev' && paretoRows.length > 0 && { pareto: paretoObservations(paretoRows) }),
     }
     // Keep telemetry local and numeric. Only sanitized answers may enter the export pool.
     if (safeTelemetry) await putJSON(join(directory, 'telemetry.local.json'), rows)
     assertPrivateSafe(JSON.stringify(summary), sentinels)
     await putJSON(join(directory, 'report.json'), summary)
-    await putJSON(join(directory, 'aggregate.local.json'), { manifest, suites: scores })
+    const suites = split === 'holdout' ? Object.fromEntries(Object.entries(scores).map(([name, score]) => [name, {
+      verdicts: score.verdicts, redLines: Object.fromEntries(Object.entries(score.redLines).map(([key, value]) => [key, value.verdict])),
+    }])) : scores
+    await putJSON(join(directory, 'aggregate.local.json'), { manifest, suites })
+    if (split === 'dev') await writeFile(join(directory, 'outputs.local.jsonl'), outputLines.join('\n') + '\n', { mode: 0o600, flag: 'wx' })
     if (split === 'dev' || split === 'local') {
       await putJSON(join(root, 'cache', runId + '.answers.json'), judgeCandidates(outcomes, sentinels))
     }

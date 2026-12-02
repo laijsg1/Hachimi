@@ -1,8 +1,8 @@
 import { join } from 'node:path'
 import { z } from 'zod'
 import type { DiffReport, Interval, MetricDiff, RunManifest, Score, Verdict } from '../contracts/types.ts'
-import { aggregate, binaryValue, contributes, minimumRatioCases, ratioParts, ratioStatistic, suiteRecordsSchema, thresholdVersion } from './records.ts'
-import type { CaseRecord, Metric } from './records.ts'
+import { aggregate, binaryValue, contributes, minimumRatioCases, ratioParts, ratioStatistic, reportOnly, suiteRecordsSchema, thresholdVersion } from './records.ts'
+import type { CaseRecord, Metric, SuiteScorer } from './records.ts'
 import { suiteScorers } from './scorers/suites.ts'
 import { bootstrap, pairedBinary, pairedLowerIsBetter } from './stats.ts'
 import { readJSON, safeId } from './storage.ts'
@@ -10,9 +10,10 @@ import { readJSON, safeId } from './storage.ts'
 const reportSchema = z.object({
   manifest: z.object({
     version: z.literal('1.7'), runId: z.string(), split: z.enum(['dev', 'holdout', 'redline', 'local']),
-    runs: z.int().positive(), suiteHashes: z.record(z.string(), z.string()), thresholdVersion: z.int(),
+    runs: z.int().positive(), concurrency: z.int().positive(), selection: z.string().nullable(),
+    suiteHashes: z.record(z.string(), z.string()), thresholdVersion: z.int(),
   }),
-  suites: z.record(z.string(), z.unknown()),
+  suites: z.record(z.string(), z.object({ verdicts: z.record(z.string(), z.enum(['pass', 'fail', 'insufficient_evidence'])) })),
 })
 
 export function overallScore(score: Score) {
@@ -54,7 +55,8 @@ function matchCases(before: CaseRecord[], after: CaseRecord[], repeats: number):
   for (const [hash, group] of left) {
     const candidate = right.get(hash)
     if (!candidate) return null
-    pairs.push([group, candidate])
+    const comparable = group.map((row, i) => row.failureKind !== 'environment' && candidate[i]!.failureKind !== 'environment')
+    pairs.push([group.filter((_, i) => comparable[i]), candidate.filter((_, i) => comparable[i])])
   }
   return pairs
 }
@@ -109,33 +111,43 @@ function compareBinary(cases: MatchedCases, name: string, metric: Metric, kind: 
 export async function compareRuns(root: string, baseline: string, candidate: string): Promise<DiffReport> {
   async function load(id: string) {
     const directory = join(root, 'runs', safeId(id))
-    const summary = reportSchema.parse(await readJSON(join(directory, 'aggregate.local.json')))
+    const raw = await readJSON(join(directory, 'aggregate.local.json'))
+    if (z.object({ manifest: z.object({ thresholdVersion: z.int() }) }).parse(raw).manifest.thresholdVersion !== thresholdVersion) {
+      throw new Error('Runs do not use the supported threshold version ' + thresholdVersion)
+    }
+    const summary = reportSchema.parse(raw)
     const records = suiteRecordsSchema.parse(await readJSON(join(directory, 'records.local.json')))
     return { ...summary, records }
   }
 
   const [from, to] = await Promise.all([load(baseline), load(candidate)])
-  if (from.manifest.split !== to.manifest.split || from.manifest.runs !== to.manifest.runs) {
-    throw new Error('Runs are not paired on the same split and repeat count')
+  for (const key of ['split', 'runs', 'concurrency', 'selection'] as const) {
+    if (from.manifest[key] !== to.manifest[key]) throw new Error('Runs differ in ' + key)
   }
-  if (from.manifest.thresholdVersion !== thresholdVersion || to.manifest.thresholdVersion !== thresholdVersion) {
-    throw new Error('Runs do not use the supported threshold version')
+  const suiteKeys = (suites: object) => JSON.stringify(Object.keys(suites).sort())
+  if (suiteKeys(from.suites) !== suiteKeys(to.suites) || [from, to].some((run) => suiteKeys(run.manifest.suiteHashes) !== suiteKeys(run.suites))) {
+    throw new Error('Runs differ in suite selection')
   }
   const suites: DiffReport['suites'] = {}
-  for (const name of new Set([...Object.keys(from.suites), ...Object.keys(to.suites)])) {
+  for (const name of Object.keys(to.suites)) {
     const before = from.records[name]
     const after = to.records[name]
-    const scorer = suiteScorers[name]
+    const baseScorer = suiteScorers[name]
     const pairs = before && after ? matchCases(before, after, name === 'routing-bandit' ? 1 : to.manifest.runs) : null
     const hash = from.manifest.suiteHashes[name]
-    const reason = !Object.hasOwn(from.suites, name) || !Object.hasOwn(to.suites, name) ? 'suite_missing' :
-      !hash || hash !== to.manifest.suiteHashes[name] ? 'suite_hash_mismatch' :
-      !scorer || !pairs ? 'records_mismatch' : undefined
-    if (reason || !before || !after || !scorer || !pairs) {
+    const reason = !hash || hash !== to.manifest.suiteHashes[name] ? 'suite_hash_mismatch' :
+      !baseScorer || !pairs ? 'records_mismatch' : undefined
+    if (reason || !before || !after || !baseScorer || !pairs) {
       suites[name] = { metrics: {}, failedGates: [], verdict: 'insufficient_evidence', reason: reason ?? 'records_mismatch' }
       continue
     }
 
+    // Use the dataset-powered gates that were active when this run was written.
+    const active = to.suites[name]!.verdicts
+    const scorer: SuiteScorer = { ...baseScorer, metrics: Object.fromEntries(Object.entries(baseScorer.metrics).map(([metric, spec]) => {
+      if (!spec.gate || Object.hasOwn(active, spec.gateName ?? metric)) return [metric, spec]
+      return [metric, reportOnly(spec)]
+    })) }
     const previous = aggregate(before, scorer)
     const score = aggregate(after, scorer)
     const metrics = Object.fromEntries(Object.entries(score.metrics).map(([metric, value]) => {
@@ -154,12 +166,14 @@ export async function compareRuns(root: string, baseline: string, candidate: str
     if (scorer.comparison) {
       const { candidateGates, preservePassingGates } = scorer.comparison
       for (const gate of [...candidateGates, ...preservePassingGates.filter((gate) => previous.verdicts[gate] === 'pass')]) {
-        comparisons.push(score.verdicts[gate] ?? 'insufficient_evidence')
+        if (score.verdicts[gate]) comparisons.push(score.verdicts[gate])
       }
     }
-    const hardFailures = failedGates.some((key) => score.redLines[key] !== undefined || key === 'execution' ||
-      Object.entries(scorer.metrics).some(([metric, spec]) => (spec.gateName ?? metric) === key && spec.kind === 'hard'))
-    const verdict = hardFailures || comparisons.includes('fail') ? 'fail' :
+    const redLineFailed = failedGates.some((key) => score.redLines[key] !== undefined)
+    const hardFailures = failedGates.some((key) => Object.entries(scorer.metrics).some(([metric, spec]) => (spec.gateName ?? metric) === key && spec.kind === 'hard'))
+    const verdict = redLineFailed ? 'fail' :
+      [previous, score].some((item) => item.verdicts.execution === 'insufficient_evidence') ? 'insufficient_evidence' :
+      hardFailures || comparisons.includes('fail') ? 'fail' :
       comparisons.length && comparisons.every((item) => item === 'pass') ? 'pass' : 'insufficient_evidence'
 
     if (to.manifest.split === 'holdout') {

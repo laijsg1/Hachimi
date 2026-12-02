@@ -441,7 +441,7 @@ test.each([true, false])('runs heartbeat triage through an observed transient wo
     async close() {},
   }
   const result = await evaluateHeartbeat(observeWorker({ worker, record: telemetry.observe }), sample)
-  expect(result).toEqual({ notify, rawValid: true })
+  expect(result).toEqual({ notify, rawValid: true, rawOutput: JSON.stringify({ should_notify: notify }) })
   expect(telemetry.completed).toMatchObject([{
     mode: 'worker', model: 'worker-negotiated-model', thoughtLevel: 'high', status: 'completed',
   }])

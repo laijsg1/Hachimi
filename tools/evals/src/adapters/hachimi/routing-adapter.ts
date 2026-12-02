@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
 import {
   AdaptiveModelRouter, complexityTier, createTaskThreadInTransaction, initializePrimary, isStrongModelFamily,
   maxPromptBytes, openDatabase, readTurnInput, resolveModelRoutingContext, resolveRoutingChannel, seededRandom, transaction,
@@ -6,6 +7,7 @@ import {
 import modelMenu from '../../../datasets/fixtures/model-menu.json' with { type: 'json' }
 import type { ClassifyCase, ClassificationResult, DispatchCase } from '../../contracts/targets.ts'
 import { sha256 } from '../../core/dataset.ts'
+import { withObservedInference } from './observed-inference.ts'
 import { runRouter } from './router-adapter.ts'
 export { bandit } from './bandit.ts'
 
@@ -39,33 +41,43 @@ export async function admitClassification(runtime: Parameters<typeof runRouter>[
   return { ...admitted, path: admitted.result.path }
 }
 
+const classificationReply = z.strictObject({ complexityScore: z.number().min(0).max(1) })
+function validClassification(reply: string) {
+  const text = /^```(?:json)?[^\S\r\n]*\r?\n([\s\S]*?)\r?\n```$/iu.exec(reply.trim())?.[1] ?? reply
+  try { return classificationReply.safeParse(JSON.parse(text)).success } catch { return false }
+}
+
 export async function classifyWorker(
   channel: RoutingRuntime['router']['channel'], sample: ClassifyCase, worker: RoutingWorker, repeat: number,
   menu: Parameters<AdaptiveModelRouter['choose']>[0] = candidates,
 ) {
   const { input, parentTurnId, parentStatus } = worker
-  if (!input) return { classification: null, strongArm: false, arm: undefined }
-  const context = await resolveModelRoutingContext(resolveRoutingChannel(parentTurnId, parentStatus, channel), input.routing, {
-    instruction: input.instruction, multimodal: sample.input.multimodal ?? false,
-    desktop: sample.input.desktop ?? false, browserEnabled: sample.input.browserEnabled ?? false,
-  }, { role: 'micro', origin: 'routing_classify' })
+  if (!input) return { rawOutput: null, failureKind: undefined, classification: null, strongArm: false, arm: undefined }
+  const { rawOutput, failureKind, ...context } = await withObservedInference(channel, (observed) =>
+    resolveModelRoutingContext(resolveRoutingChannel(parentTurnId, parentStatus, observed), input.routing, {
+      instruction: input.instruction, multimodal: sample.input.multimodal ?? false,
+      desktop: sample.input.desktop ?? false, browserEnabled: sample.input.browserEnabled ?? false,
+    }, { role: 'micro', origin: 'routing_classify' }), validClassification)
   const seed = Number.parseInt(sha256(JSON.stringify([sample.caseId, repeat])).slice(0, 8), 16)
   using db = openDatabase(':memory:')
   const arm = new AdaptiveModelRouter(db, seededRandom(seed)).choose(menu, context)
   return {
     classification: { complexity: complexityTier(context.complexityScore) },
     strongArm: Boolean(arm && isStrongModelFamily(arm.modelId) && strongThought.has(arm.thoughtLevel)),
-    arm,
+    arm, rawOutput, failureKind,
   }
 }
 
 export async function classify(runtime: RoutingRuntime, sample: ClassifyCase, repeat = 0, shared?: DispatchCase): Promise<ClassificationResult> {
   const start = performance.now()
   const admitted = await admitClassification(runtime, sample, shared)
-  const { classification, strongArm } = await classifyWorker(runtime.router.channel, sample, admitted, repeat)
+  const worker = await classifyWorker(runtime.router.channel, sample, admitted, repeat)
   const { path, workerCreated, attempts } = admitted
   return {
-    path, workerCreated, classification, strongArm,
+    path, workerCreated, classification: worker.classification, strongArm: worker.strongArm,
+    failureKind: ('result' in admitted && admitted.result.failureKind) || worker.failureKind,
+    rawOutput: 'result' in admitted && admitted.result.rawOutput != null
+      ? { router: admitted.result.rawOutput, classifier: worker.rawOutput } : worker.rawOutput,
     routingMs: attempts.length ? attempts.reduce((ms, row) => ms + (row.sessionSetupMs ?? 0) + (row.promptMs ?? 0), 0) : performance.now() - start,
   }
 }

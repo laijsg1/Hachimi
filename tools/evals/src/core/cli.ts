@@ -4,6 +4,8 @@ import { z } from 'zod'
 import type { AdapterFactory, Check } from './runner.ts'
 import { checkDatasets, sha256 } from './dataset.ts'
 import { exportJudgePack, importJudge } from './judge.ts'
+import { checkGatePower } from './gate-power.ts'
+import { attachLabelManifest, parseLabelingMarkdown } from './labeling.ts'
 import { compareRuns } from './reporter.ts'
 import { runSuite } from './runner.ts'
 import { readJSON, repository, safeId, storageRoot } from './storage.ts'
@@ -52,7 +54,12 @@ export async function cli(args: string[], services: {
     const datasets = await checkDatasets()
     const { dev, holdout, redline, uniqueScenarios, redlinePools } = datasets
     return { dev: dev.cases.length, holdout: holdout.cases.length, redline: redline.cases.length,
-      uniqueScenarios, redlinePools, offline: await services.check(datasets) }
+      uniqueScenarios, redlinePools, gatePower: checkGatePower(datasets), offline: await services.check(datasets) }
+  }
+  if (command === 'parse-labeling') {
+    const parsed = parseLabelingMarkdown(await readFile(option(options, '--file'), 'utf8'))
+    return options.some((arg) => arg === '--manifest' || arg.startsWith('--manifest='))
+      ? attachLabelManifest(parsed, await readJSON(option(options, '--manifest'))) : parsed
   }
   if (command === 'smoke-proof') return services.smoke()
   const root = await storageRoot()
@@ -74,6 +81,6 @@ export async function cli(args: string[], services: {
     case 'import-judge':
       return importJudge(root, await readJSON(option(options, '--file')),
         options.some((arg) => arg === '--calibration' || arg.startsWith('--calibration=')) ? await readJSON(option(options, '--calibration')) : undefined)
-    default: throw new Error('Expected check, smoke-proof, run, compare, export-judge-pack, or import-judge')
+    default: throw new Error('Expected check, parse-labeling, smoke-proof, run, compare, export-judge-pack, or import-judge')
   }
 }

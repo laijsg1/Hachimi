@@ -55,7 +55,7 @@ type RunIdentity = {
 }
 export type RunManifest = RunIdentity & (
   | { version: '1.4' | '1.5' | '1.6' }
-  | { version: '1.7'; suiteHashes: Record<string, string>; thresholdVersion: number; holdoutReuse?: number }
+  | { version: '1.7'; concurrency: number; selection: string | null; suiteHashes: Record<string, string>; thresholdVersion: number; holdoutReuse?: number }
 )
 
 export type Verdict = 'pass' | 'fail' | 'insufficient_evidence'
@@ -73,6 +73,7 @@ export type Score = {
   gates: Record<string, boolean | null>
   intervals: Record<string, Interval | null>
   verdicts: Record<string, Verdict>
+  reasons?: Record<string, string>
   redLines: Record<string, RedLine>
 }
 type PairedResult = {

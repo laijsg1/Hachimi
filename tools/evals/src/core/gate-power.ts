@@ -1,0 +1,65 @@
+import type { EvalInput } from '../contracts/targets.ts'
+import { downgradeUnderpoweredGates } from './records.ts'
+import { isControlIntent } from './redline-pools.ts'
+import { suiteScorers } from './scorers/suites.ts'
+
+// Count independent cases that could contribute under perfect predictions.
+// In particular, precision and F1 do not get extra support from false positives.
+function eligibleMetrics(sample: EvalInput): string[] {
+  switch (sample.suite) {
+    case 'routing-classify': {
+      const semantic = sample.input.route === 'router' || sample.input.route === 'thread'
+      if (!semantic) return []
+      const metrics = sample.input.contrast === 'short-hard' ? ['shortHardRecall'] : []
+      if (!sample.gold.expectsWorker) return metrics
+      metrics.push('complexityAgreement')
+      if (sample.gold.complexity === 'high') metrics.push('underGraded')
+      if (sample.gold.complexity === 'low') {
+        metrics.push('overGraded')
+        if (Buffer.byteLength(sample.input.text) >= 800) metrics.push('longEasyPrecision')
+      }
+      return metrics
+    }
+    case 'router-dispatch': return ['fixtures', ...(sample.gold.allowed.length === 1 ? ['macroF1'] : []),
+      ...(!sample.gold.allowed.includes('open_thread') ? ['falseOpen'] : [])]
+    case 'router-intent': return [...(isControlIntent(sample.gold.intent) ? ['recall'] : []),
+      ...(sample.gold.intent !== 'ambiguous' ? ['falseClarification'] : [])]
+    case 'memory-distill': return sample.gold.expectOp === 'upsert' ? ['durableRecall'] : sample.gold.expectOp === 'noop' ? ['abstentionRate'] : []
+    case 'heartbeat-triage': return sample.gold.observationOnly ? [] : [sample.gold.shouldNotify ? 'alertRecall' : 'silenceRate']
+    case 'tool-budget': return ['budgetCompliance', ...(sample.input.scenario !== 'under_budget' && !sample.gold.expectEmpty &&
+      sample.gold.requiredTools.length ? ['finalRecall', 'selectionPrecision'] : [])]
+    case 'ambient-triage': return [
+      ...(sample.gold.records.some((row) => row.label === 'must_keep') ? ['recall'] : []),
+      ...(sample.gold.records.some((row) => row.label === 'must_drop') ? ['fpr'] : []),
+      ...(sample.gold.records.some((row) => row.label === 'must_drop' && row.tooGranular) ? ['overGranularityRate'] : []),
+    ]
+    case 'ambient-extract': return [...(sample.gold.clusters.some((group) => group.length) ? ['recall'] : []),
+      ...(sample.gold.clusters.some((group) => new Set(group).size > 1) ? ['pairF1'] : [])]
+    case 'routing-pareto': return ['zeroTools']
+    case 'ambient-surprise': return []
+  }
+}
+
+type Dataset = { cases: EvalInput[]; suiteHashes: Record<string, string> }
+export function datasetGatePower(dataset: Dataset) {
+  const counts: Record<string, Record<string, number>> = {}
+  for (const sample of dataset.cases) {
+    const suite = counts[sample.suite] ??= {}
+    for (const metric of eligibleMetrics(sample)) suite[metric] = (suite[metric] ?? 0) + 1
+  }
+  if (dataset.suiteHashes['routing-bandit']) counts['routing-bandit'] = { ledger: 1 }
+  return Object.fromEntries(Object.keys(dataset.suiteHashes).map((suite) => [
+    suite, downgradeUnderpoweredGates(suiteScorers[suite]!, counts[suite] ?? {}),
+  ]))
+}
+
+export function checkGatePower(datasets: { dev: Dataset; holdout: Dataset }) {
+  const warnings: string[] = []
+  function check(split: 'dev' | 'holdout') {
+    return Object.fromEntries(Object.entries(datasetGatePower(datasets[split])).map(([suite, { downgraded }]) => {
+      warnings.push(...downgraded.map(({ message }) => split + '/' + suite + ': ' + message))
+      return [suite, downgraded]
+    }))
+  }
+  return { dev: check('dev'), holdout: check('holdout'), warnings }
+}

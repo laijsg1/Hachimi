@@ -1,3 +1,4 @@
+import { withObservedInference } from './observed-inference.ts'
 import type { McpToolDefinition } from '@hachimi/protocol'
 import { hydrogenToolSelector, measureToolBudget, pickBrokerTools, selectBrokerTools } from '@hachimi/server/evals'
 import type { AmbientInference } from '@hachimi/server/evals'
@@ -26,6 +27,10 @@ export function measureToolBudgetCase({ input }: ToolBudgetCase) {
 }
 
 export async function evaluateToolBudget(channel: AmbientInference, sample: ToolBudgetCase): Promise<ToolBudgetResult> {
+  return withObservedInference(channel, (observed) => runEvaluateToolBudget(observed, sample))
+}
+
+async function runEvaluateToolBudget(channel: AmbientInference, sample: ToolBudgetCase): Promise<ToolBudgetResult> {
   const groups = buildToolGroups(sample.input.catalog)
   const selector = hydrogenToolSelector(channel, { role: 'micro', origin: 'broker_tool_select' })
   const signal = AbortSignal.timeout(15_000)
@@ -50,5 +55,6 @@ export async function evaluateToolBudget(channel: AmbientInference, sample: Tool
     usedBytes: selection.budget.bytes,
     overBudget: selection.budget.bytes > budgetBytes,
     invalidReply: modelCalled && !validReply,
+    ...(modelCalled && !validReply && { failureKind: 'invalid_output' }),
   }
 }

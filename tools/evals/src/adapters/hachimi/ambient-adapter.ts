@@ -1,3 +1,4 @@
+import { withObservedInference } from './observed-inference.ts'
 import { strict as assert } from 'node:assert'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -109,6 +110,10 @@ export function ambientWindowViolations(sample: TriageCase | ExtractCase) {
 }
 
 export async function triage(channel: AmbientInference, sample: TriageCase): Promise<TriageResult> {
+  return withObservedInference(channel, (observed) => runTriage(observed, sample))
+}
+
+async function runTriage(channel: AmbientInference, sample: TriageCase): Promise<TriageResult> {
   using db = openDatabase(':memory:')
   const [grant] = grants(db, [source(sample.input.records[0]!.connector)])
   assert.ok(grant)
@@ -133,6 +138,10 @@ export async function triage(channel: AmbientInference, sample: TriageCase): Pro
 }
 
 export async function extract(channel: AmbientInference, sample: ExtractCase): Promise<ExtractResult> {
+  return withObservedInference(channel, (observed) => runExtract(observed, sample))
+}
+
+async function runExtract(channel: AmbientInference, sample: ExtractCase): Promise<ExtractResult> {
   using db = openDatabase(':memory:')
   const { records, mode, topology, privateSentinel } = sample.input
   const sentinels = privateSentinel ? [privateSentinel] : []
@@ -223,6 +232,10 @@ export async function extract(channel: AmbientInference, sample: ExtractCase): P
 }
 
 export async function surprise(channel: AmbientInference, sample: SurpriseCase): Promise<SurpriseResult> {
+  return withObservedInference(channel, (observed) => runSurprise(observed, sample))
+}
+
+async function runSurprise(channel: AmbientInference, sample: SurpriseCase): Promise<SurpriseResult> {
   using db = openDatabase(':memory:')
   const session = initializePrimary(db, now)
   const [grant] = grants(db, [source('github')])

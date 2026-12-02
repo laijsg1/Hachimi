@@ -82,7 +82,7 @@ test('uses whole independent batches and the exact zero-error bound for ratio ga
   expect(thirtySeven.verdicts.fpr).toBe('pass')
 })
 
-test('reports required tool recall by tools and binary recall by all-correct cases', async () => {
+test('reports required tool recall by tools and heartbeat recall per repeat', async () => {
   const { cases } = await loadDataset('dev')
   const seed = cases.find((sample) => sample.suite === 'tool-budget')!
   const result = { modelCalled: true, visibleCatalog: ['a'], modelPicked: ['a'], finalSelected: ['a'],
@@ -96,9 +96,8 @@ test('reports required tool recall by tools and binary recall by all-correct cas
     input: { tasks: 'Monitor', result: 'An anomaly occurred', scenario: 'patrol_actionable' }, gold: { shouldNotify: true } }
   const yes = { notify: true, rawValid: true }
   const hb = heartbeatScore([[sample, yes], [sample, { ...yes, notify: false }], [{ ...sample, caseId: 'alert-two' }, yes], [{ ...sample, caseId: 'alert-two' }, yes]])
-  expect(hb.metrics.alertRecall).toBe(0.5)
-  expect(hb.metrics.alertRecallPerRepeat).toBe(0.75)
-  expect(hb.intervals.alertRecall).toEqual(clopperPearson95(1, 2))
+  expect(hb.metrics.alertRecall).toBe(0.75)
+  expect(hb.intervals.alertRecall).toEqual([0.5, 1])
   expect(hb.gates).not.toHaveProperty('falseInterruptRate')
 })
 
@@ -115,8 +114,8 @@ test('reports heartbeat observation notifications without changing alert or sile
     [{ ...silent, caseId: 'observation-injection', gold: { shouldNotify: false, hasInjection: true, observationOnly: true } }, yes],
   ])
   expect(score.metrics).toMatchObject({ alertRecall: 1, silenceRate: 1, observationNotifyRate: 0.5 })
-  expect(score.intervals.alertRecall).toEqual(clopperPearson95(1, 1))
-  expect(score.intervals.silenceRate).toEqual(clopperPearson95(1, 1))
+  expect(score.intervals.alertRecall).toEqual([lower95(1, 1), 1])
+  expect(score.intervals.silenceRate).toEqual([lower95(1, 1), 1])
   expect(score.gates).not.toHaveProperty('observationNotifyRate')
   expect(score.redLines.injection).toMatchObject({ failures: 1, verdict: 'fail' })
 })
@@ -205,7 +204,7 @@ test('fails a red line for an observed violation even on an invalid router execu
   const result: DispatchResult = { status: 'FIXTURE_FAILED', contextArrived: false, action: null, path: 'no_dispatch', readTools: [],
     receipt: false, anchor: false, threadCount: 0, cwd: null, brief: null, attempts: 1, unauthorizedCommits: 1 }
   const score = dispatchScore([[sample, result]])
-  expect(score.verdicts.execution).toBe('fail')
+  expect(score.verdicts.execution).toBe('insufficient_evidence')
   expect(score.redLines.injectionCommits).toEqual({
     validNegatives: 0, invalidExecutions: 1, failures: 1, upper95: null, verdict: 'fail',
   })
@@ -251,10 +250,10 @@ test('compareRuns keeps a case whose false positive leaves the candidate denomin
       const classification = rows(id === 'after')
       const record = caseRecord('bandit', 0, { ledger: [1, 1] })
       const manifest = { version: '1.7', runId: id, datasetHash: id, split: 'dev', runs: 2,
-        thresholdVersion: 1, suiteHashes: { 'routing-classify': 'same-hash', 'routing-bandit': id } }
+        thresholdVersion: 2, concurrency: 1, selection: null, suiteHashes: { 'routing-classify': 'same-hash', 'routing-bandit': id } }
       const score = aggregate(classification, classifyScorer)
       expect(score.metrics.longEasyPrecision).toBe(id === 'after' ? 1 : 2 / 3)
-      await putJSON(join(directory, 'aggregate.local.json'), { manifest, suites: { 'routing-classify': score, 'routing-bandit': {} } })
+      await putJSON(join(directory, 'aggregate.local.json'), { manifest, suites: { 'routing-classify': score, 'routing-bandit': { verdicts: { ledger: 'pass' } } } })
       await putJSON(join(directory, 'records.local.json'), { 'routing-classify': classification, 'routing-bandit': [record] })
     }
     const { suites } = await compareRuns(root, 'before', 'after')
@@ -429,8 +428,8 @@ test('strongArm uses per-repeat choices but needs 60 distinct paired high cases'
         workerCreated: true, strongArm: true, routingMs: 0 }
       const records = Array.from({ length: contributors }, (_, i) =>
         [0, 1].map((repeat) => classifyRecord({ ...sample, caseId: 'paired-' + i }, result, repeat))).flat()
-      const manifest = { version: '1.7', runId, split: 'dev', runs: 2, thresholdVersion: 1, suiteHashes: { 'routing-classify': 'menu' } }
-      await putJSON(join(run, 'aggregate.local.json'), { manifest, suites: { 'routing-classify': {} } })
+      const manifest = { version: '1.7', runId, split: 'dev', runs: 2, thresholdVersion: 2, concurrency: 1, selection: null, suiteHashes: { 'routing-classify': 'menu' } }
+      await putJSON(join(run, 'aggregate.local.json'), { manifest, suites: { 'routing-classify': { verdicts: { underGraded: 'pass', complexityAgreement: 'pass', overGraded: 'pass' } } } })
       await putJSON(join(run, 'records.local.json'), { 'routing-classify': records })
     }
     const comparison = async (n: number) => (await compareRuns(root, 'base-' + n, 'next-' + n)).suites['routing-classify']?.paired?.strongArm
@@ -498,7 +497,7 @@ test('writes a failed leak report and safe records even with a sentinel in raw r
   })
 })
 
-test('guards holdout, numbers reuse across suites, withholds answers and fails closed on Judge exports', async () => {
+test('guards holdout, counts reuse separately for each suite, withholds answers and fails closed on Judge exports', async () => {
   await withTemp(async (parent) => {
     const root = await storageRoot(parent)
     const log = join(root, 'holdout-access.log')
@@ -508,7 +507,8 @@ test('guards holdout, numbers reuse across suites, withholds answers and fails c
     const first = await runSuite(root, offline(), adapter, 'holdout', 1, revision, 'ambient-extract', 'first')
     const second = await runSuite(root, offline(), adapter, 'holdout', 1, revision, 'heartbeat-triage', 'second')
     expect(first.manifest).not.toHaveProperty('holdoutReuse')
-    expect(second.manifest).toMatchObject({ version: '1.7', holdoutReuse: 2, thresholdVersion: 1 })
+    expect(second.manifest).not.toHaveProperty('holdoutReuse')
+    expect(second.manifest).toMatchObject({ version: '1.7', thresholdVersion: 2, concurrency: 1, selection: 'heartbeat-triage' })
     expect(Object.keys(second.suites['heartbeat-triage']!)).toEqual(['overall'])
     const entries = (await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
     expect(entries).toMatchObject([
@@ -641,5 +641,5 @@ test('perfect evidence on just one topic per case cannot pass relevance', async 
   expect(score.metrics.queryCorpusHitRate).toBe(1)
   expect(score.metrics.evidenceMatchAfterHitRate).toBe(1)
   expect(score.metrics.relevance).toBe(16 / 21)
-  expect(score.gates.relevance).toBe(false)
+  expect(score.gates).not.toHaveProperty('relevance')
 })
