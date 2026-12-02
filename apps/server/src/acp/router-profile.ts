@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { launchAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
 import { agyCliDir, copyRouterToken, ensureMacLibraryLinks, privateToken, routerTokenName } from './router-credentials.ts'
-import { assertRouterCwd, routerArgs } from './scoped-router.ts'
+import { assertRouterCwd, routerLaunchArgs, zeroToolAgentName } from './scoped-router.ts'
+import type { RouterSessionMode } from './scoped-router.ts'
 
 import { seatbeltAncestors } from './project-seatbelt.ts'
 import { toolHooksConfig } from './tool-hooks.ts'
@@ -15,7 +16,6 @@ export { toolHooksConfig as routerHooksConfig }
 
 export const routerAgentProfile = new URL('../../../../deploy/hachimi-router.md', import.meta.url)
 export const routerGatePath = () => realpathSync(fileURLToPath(new URL('../../../../deploy/hachimi-router-gate.mjs', import.meta.url)))
-const macRouterArgs = routerArgs.filter((arg) => arg !== '--sandbox')
 const frontmatter = /^---\n([\s\S]*?)\n---\n/u
 const seatbelt = '/usr/bin/sandbox-exec'
 const seatbeltSystem = '/System/Library/Sandbox/Profiles/system.sb'
@@ -24,6 +24,17 @@ const fields = [
   'mainAgent: true', 'subagent: false', 'excludeDefaultComponents: true', 'inheritMcp: false',
   'inheritCustomizations: false', 'commandExecutionPolicy: "sandbox"', 'tools: []',
 ]
+
+export function zeroToolAgentProfile() {
+  return [
+    '---',
+    'name: ' + zeroToolAgentName,
+    'description: Text-only inference for Hachimi without tools.',
+    ...fields,
+    '---',
+    '',
+  ].join('\n')
+}
 
 export function readRouterAgentProfile(path: string | URL = routerAgentProfile) {
   const profile = readFileSync(path, 'utf8')
@@ -137,8 +148,8 @@ export async function macRouterProfile(options: {
     accessSync(seatbelt, constants.X_OK)
     accessSync(executable, constants.X_OK)
     return routerFingerprint([executable, routerFileDigest(executable), routerFileDigest(seatbelt), routerFileDigest(seatbeltSystem),
-      routerFileDigest(seatbeltDyld), readRouterAgentProfile(), routerSeatbeltProfile(executable, 'router-empty', 'router-home', 0),
-      macRouterArgs.join(' '), hooks, routerFileDigest(routerGatePath())])
+      routerFileDigest(seatbeltDyld), readRouterAgentProfile(), zeroToolAgentProfile(), routerSeatbeltProfile(executable, 'router-empty', 'router-home', 0),
+      routerLaunchArgs('coord', { mac: true }).join(' '), routerLaunchArgs('zero_tool', { mac: true }).join(' '), hooks, routerFileDigest(routerGatePath())])
   }
 
   const initial = fingerprint()
@@ -174,6 +185,7 @@ export async function macRouterProfile(options: {
         && readFileSync(hooksPath(), 'utf8') === hooks
         && readFileSync(join(agyCliDir(home), 'settings.json'), 'utf8') === '{}\n'
         && readFileSync(join(home, '.gemini/config/agents/hachimi-router.md'), 'utf8') === readRouterAgentProfile()
+        && readFileSync(join(home, '.gemini/config/agents/' + zeroToolAgentName + '.md'), 'utf8') === zeroToolAgentProfile()
       ))
     } catch {
       return false
@@ -182,7 +194,7 @@ export async function macRouterProfile(options: {
 
   return {
     cwd, fingerprint: initial, available,
-    async prepare(cacheHome?: string): Promise<LaunchOptions> {
+    async prepare(cacheHome?: string, mode: RouterSessionMode = 'coord'): Promise<LaunchOptions> {
       if (!available()) throw new Error('router_profile_unavailable')
       const credential = credentialState()
       if (!credential) throw new Error('router_profile_unavailable')
@@ -197,13 +209,14 @@ export async function macRouterProfile(options: {
           ensureMacLibraryLinks(home, resolvedSourceHome),
           writeFile(join(cli, 'settings.json'), '{}\n', { flag: 'wx', mode: 0o400 }),
           writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(), { flag: 'wx', mode: 0o400 }),
+          writeFile(join(agents, zeroToolAgentName + '.md'), zeroToolAgentProfile(), { flag: 'wx', mode: 0o400 }),
           writeFile(hooksPath(), hooks, { flag: 'wx', mode: 0o400 }),
           writeFile(policyPath(), profile(), { flag: 'wx', mode: 0o400 }),
         ])
         await chmod(home, 0o700)
         activeToken = credential.id
         if (!available()) throw new Error('router_profile_changed')
-        return { executable, args: macRouterArgs, cwd, home, seatbeltProfile: policyPath(), routerProxy: routerProxyUrl(port, proxyKey) }
+        return { executable, args: routerLaunchArgs(mode, { mac: true }), cwd, home, seatbeltProfile: policyPath(), routerProxy: routerProxyUrl(port, proxyKey) }
       } catch (error) {
         activeToken = undefined
         if (!cacheHome) await cleanup()

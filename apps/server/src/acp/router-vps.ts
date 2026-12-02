@@ -9,8 +9,8 @@ import { dirname } from 'node:path'
 import type { Socket } from 'node:net'
 import { vpsRouterTokenReady } from './router-credentials.ts'
 import type { RouterBoundary } from './router-acp-executor.ts'
-import { readRouterAgentProfile, readRouterPromptBody, routerFileDigest, routerFingerprint, routerHooksConfig } from './router-profile.ts'
-import { assertRouterCwd, defaultRouterCoordPort, routerArgs, vpsRouterCwd, vpsRouterFirewall, vpsRouterSocket } from './scoped-router.ts'
+import { readRouterAgentProfile, readRouterPromptBody, routerFileDigest, routerFingerprint, routerHooksConfig, zeroToolAgentProfile } from './router-profile.ts'
+import { assertRouterCwd, defaultRouterCoordPort, routerLaunchArgs, vpsRouterCwd, vpsRouterFirewall, vpsRouterSocket } from './scoped-router.ts'
 
 export const vpsRouterAgent = '/etc/hachimi/router/hachimi-router.md'
 export const vpsRouterGate = '/etc/hachimi/router/tool-gate.mjs'
@@ -65,8 +65,8 @@ export function vpsRouterIdentity(executable: string, port = defaultRouterCoordP
   return {
     uid: Number(receipt[1]),
     fingerprint: routerFingerprint([executable, routerFileDigest(rootFile(executable)), readRouterAgentProfile(rootFile(vpsRouterAgent)),
-      ...receipt, ...policy, optionalRootFileDigest('/etc/apparmor.d/local/hachimi-agy'),
-      shell, routerHooksConfig(node, vpsRouterGate), routerArgs.join(' ')]),
+      zeroToolAgentProfile(), ...receipt, ...policy, optionalRootFileDigest('/etc/apparmor.d/local/hachimi-agy'),
+      shell, routerHooksConfig(node, vpsRouterGate), routerLaunchArgs('coord').join(' '), routerLaunchArgs('zero_tool').join(' ')]),
   }
 }
 

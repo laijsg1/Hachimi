@@ -40,10 +40,10 @@ try {
   const customizations = values['include-default-customizations']
   if (customizations !== undefined && !['true', 'false'].includes(customizations)) throw new Error('Invalid default-customizations flag')
   const scoped = customizations === 'false'
-  routerAgent = values.agent === 'hachimi-router' || (scoped && basename(process.cwd()) === 'router-empty')
+  routerAgent = values.agent === 'hachimi-router' || values.agent === 'hachimi-zero-tool' || (scoped && basename(process.cwd()) === 'router-empty')
   login = authSimulation && values.login === true
   if (values.login && !login) throw new Error('Auth simulation disabled')
-  if (values.agent && !['hachimi-workbench', 'hachimi-router'].includes(values.agent)) throw new Error('Unsupported agent')
+  if (values.agent && !['hachimi-workbench', 'hachimi-router', 'hachimi-zero-tool'].includes(values.agent)) throw new Error('Unsupported agent')
   if ((scoped || values.agent) && process.env.FAKE_AGY_REQUIRE_PROFILE === '1') await requireProfile(routerAgent, scoped)
 } catch (error) {
   process.stderr.write((error instanceof Error ? error.message : 'Invalid ACP command') + '\n')

@@ -87,7 +87,11 @@ it('keeps inclusive usage at 30%, leaves unknown ACP-only baselines unallocated,
   expect(reconcileUsage({ ...input, singleCallKey: 'single',
     final: projectTokenCounts({ inputTokens: 100, cachedReadTokens: 30, cachedInputTokens: 31 }),
   }).calls[0]?.pairStatus).toBe('conflict')
-  expect(agyInputBasis('1.5.21', { inputTokens: 100, cachedReadTokens: 30 })).toBe('unknown')
+  expect(agyInputBasis('1.5.20', { inputTokens: 100, cachedReadTokens: 30 })).toBe('miss_only')
+  expect(agyInputBasis('1.5.21', { inputTokens: 100, cachedReadTokens: 30 })).toBe('miss_only')
+  expect(agyInputBasis('1.5.19', { inputTokens: 100, cachedReadTokens: 30 })).toBe('unknown')
+  expect(agyInputBasis('1.6.0', { inputTokens: 100, cachedReadTokens: 30 })).toBe('unknown')
+  expect(agyInputBasis('1.5.21', { inputTokens: 100, cachedReadTokens: 30, cachedInputTokens: 30 })).toBe('unknown')
 })
 
 it('does not infer a zero-call window from missing rows when ACP reported tokens', () => {

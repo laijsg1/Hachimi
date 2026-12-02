@@ -83,7 +83,7 @@ export class RouterAcpExecutor {
   }
 
   available() {
-    if (this.closed || this.retiring || this.hot?.death.signal.aborted) return false
+    if (this.closed || this.retiring) return false
     if (this.boundary.available()) return true
     if (this.hot || this.execution) void this.retire().catch(() => undefined)
     return false
@@ -181,7 +181,11 @@ export class RouterAcpExecutor {
     for (let retry = 0; ; retry++) {
       await this.reset
       round.signal.throwIfAborted()
-      if (this.hot && (this.hot.mode !== round.mode || (round.mode === 'coord' && round.continuation))) await this.stop(this.hot)
+      if (this.hot && (this.hot.death.signal.aborted || this.hot.stop || this.hot.mode !== round.mode || (round.mode === 'coord' && round.continuation))) {
+        await this.stop(this.hot)
+        await this.reset
+        round.signal.throwIfAborted()
+      }
       const proc = this.hot ?? await this.start(round)
       const signal = AbortSignal.any([round.signal, proc.death.signal])
       signal.throwIfAborted()

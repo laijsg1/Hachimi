@@ -20,9 +20,14 @@ export function mergeTokenCounts(previous: TokenCounts, next: TokenCounts): Toke
   }
 }
 
+function verifiedMissOnlyAgyVersion(version: string | null) {
+  const match = version?.match(/^1\.5\.(\d+)$/u)
+  return Boolean(match && Number(match[1]) >= 20)
+}
+
 export function agyInputBasis(version: string | null, resultUsage: unknown): InputBasis {
-  return version === '1.5.20' && isRecord(resultUsage) && tokenCount(resultUsage.inputTokens) !== null
-    && tokenCount(resultUsage.cachedReadTokens) !== null ? 'miss_only' : 'unknown'
+  return verifiedMissOnlyAgyVersion(version) && isRecord(resultUsage) && tokenCount(resultUsage.inputTokens) !== null
+    && tokenCount(resultUsage.cachedReadTokens) !== null && resultUsage.cachedInputTokens === undefined ? 'miss_only' : 'unknown'
 }
 
 export function reconcileUsage({

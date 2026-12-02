@@ -438,3 +438,62 @@ it('drains the old PID before same-ID resume and isolates late text, usage, tool
     expect(f.launches).toBe(2)
   }, { model: 'gemini-4-hydrogen', thought: 'low' })
 })
+
+it('stays available and queues foreground coord while a dying zero_tool process is still stopping', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-router-teardown-')))
+  const cwd = join(dir, 'router-empty')
+  await mkdir(cwd, { mode: 0o555 })
+  const path = join(dir, 'fixture.json')
+  await writeFile(path, JSON.stringify({ steps: [], variants: [
+    { startsWith: 'slow-bg', steps: [{ type: 'gate', name: 'bg' }] },
+  ] }))
+  const coord = await createRouterCoordServer()
+  const memory = { hostMemAvailable: gatewayReserveBytes + 2000, cgroupAvailable: Infinity }
+  const budget = createMemoryBudget({ probe: () => memory, startupPeakBytes: 150, steadyBytes: 150, routerBytes: 20, maxPhysicalWorkerSlots: 2 })
+  const stopping = Promise.withResolvers<void>()
+  const releaseStop = Promise.withResolvers<void>()
+  let launches = 0
+  const router = new RouterAcpExecutor({
+    cwd, port: coord.port, available: () => true,
+    async launch() {
+      const current = ++launches
+      const transport = launchAcpProcess({
+        executable: process.execPath, cwd, args: [fileURLToPath(fake), ...routerArgs],
+        fakeAgy: { scenarioPath: path, dumpPath: join(dir, 'dump'), gateDir: dir },
+      }, true)
+      if (current > 1) return transport
+      return {
+        ...transport,
+        async stop() {
+          stopping.resolve()
+          await releaseStop.promise
+          await transport.stop()
+        },
+      }
+    },
+    async cleanup() {},
+  }, budget.reserveRouterResident, { idleMs: 25 })
+  const channel = new ModelTierChannel(router)
+  try {
+    const signal = new AbortController().signal
+    expect(await channel.infer('hydrogen', 'warm', signal, microUsage)).toBe('')
+    await stopping.promise
+    // Idle stop has aborted proc.death while transport.closed has not resolved yet.
+    expect(router.available()).toBe(true)
+    expect(channel.available()).toBe(true)
+    const round = coord.issue(worker as Parameters<typeof coord.issue>[0], signal, () => true, () => [], () => {})
+    const fg = channel.execute({
+      mode: 'coord', usage: { role: 'router', origin: 'router_coord' },
+      blocks: [{ type: 'text', text: 'after idle teardown' }],
+      coordination: round.server, signal, text: () => {},
+    }, 'foreground')
+    releaseStop.resolve()
+    expect(await fg).toBe('completed')
+    round.revoke()
+    expect(launches).toBe(2)
+  } finally {
+    releaseStop.resolve()
+    await Promise.all([channel.close(), coord.close()])
+    await rm(dir, { recursive: true, force: true })
+  }
+})

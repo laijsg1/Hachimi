@@ -11,9 +11,9 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { launchAcpProcess } from './process-launcher.ts'
 import { agyCliDir, copyRouterToken, privateToken, routerTokenName, vpsRouterCredentials } from './router-credentials.ts'
-import { routerFileDigest, readRouterAgentProfile, readRouterPromptBody, routerHooksConfig, routerProxyUrl } from './router-profile.ts'
+import { routerFileDigest, readRouterAgentProfile, readRouterPromptBody, routerHooksConfig, routerProxyUrl, zeroToolAgentProfile } from './router-profile.ts'
 import { assertVpsRouterProcess, readRouterHandshake, vpsRouterAgent, vpsRouterGate, vpsRouterIdentity } from './router-vps.ts'
-import { assertRouterCwd, defaultRouterCoordPort, routerArgs, scopedRouterInput, vpsRouterCwd } from './scoped-router.ts'
+import { assertRouterCwd, defaultRouterCoordPort, routerLaunchArgs, scopedRouterInput, vpsRouterCwd, zeroToolAgentName } from './scoped-router.ts'
 
 const executable = process.env.HACHIMI_AGY
 const port = Number(process.env.HACHIMI_ROUTER_COORD_PORT ?? defaultRouterCoordPort)
@@ -72,6 +72,7 @@ async function serve(socket: Socket, binary: string) {
         writeFile(join(cli, 'settings.json'), '{}\n', { flag: 'wx', mode: 0o400 }),
         writeFile(join(home, '.gemini/config/hooks.json'), routerHooksConfig(realpathSync(process.execPath), vpsRouterGate), { flag: 'wx', mode: 0o400 }),
         writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(vpsRouterAgent), { flag: 'wx', mode: 0o400 }),
+        writeFile(join(agents, zeroToolAgentName + '.md'), zeroToolAgentProfile(), { flag: 'wx', mode: 0o400 }),
       ])
       lifetime.signal.throwIfAborted()
       if (credentialDigest() !== credentialVersion) throw new Error('router_credential_changed')
@@ -80,7 +81,7 @@ async function serve(socket: Socket, binary: string) {
       let opened: string | undefined
       const input = scopedRouterInput(vpsRouterCwd, port, undefined, readRouterPromptBody(vpsRouterAgent),
         request.mode, activation, mount, () => opened)
-      const child = launchAcpProcess({ executable: binary, cwd: vpsRouterCwd, args: routerArgs, home, routerProxy: routerProxyUrl(port, key) }, true)
+      const child = launchAcpProcess({ executable: binary, cwd: vpsRouterCwd, args: routerLaunchArgs(request.mode), home, routerProxy: routerProxyUrl(port, key) }, true)
       const disconnected = new Promise<void>((resolve) => {
         if (lifetime.signal.aborted) resolve()
         else lifetime.signal.addEventListener('abort', () => resolve(), { once: true })

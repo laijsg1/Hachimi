@@ -3,14 +3,14 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { routerFingerprint, checkSeatbelt, macRouterProfile, prepareRouterCwd, readRouterAgentProfile, routerGatePath, routerHooksConfig } from '../acp/router-profile.ts'
+import { routerFingerprint, checkSeatbelt, macRouterProfile, prepareRouterCwd, readRouterAgentProfile, routerGatePath, routerHooksConfig, zeroToolAgentProfile } from '../acp/router-profile.ts'
 import { RouterAcpExecutor } from '../acp/router-acp-executor.ts'
 import type { RouterBoundary } from '../acp/router-acp-executor.ts'
 import { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { LaunchOptions } from '../acp/process-launcher.ts'
 import { localRouterTransport } from '../acp/router-local-transport.ts'
 import { createSessionCache, prepareSessionCacheRoot } from '../acp/session-cache-home.ts'
-import { defaultRouterCoordPort, vpsRouterSocket } from '../acp/scoped-router.ts'
+import { defaultRouterCoordPort, vpsRouterSocket, zeroToolAgentArgs, zeroToolAgentName } from '../acp/scoped-router.ts'
 import { validRouterCoordPort, vpsRouterBoundary } from '../acp/router-vps.ts'
 import type { MemoryBudget } from './memory-budget.ts'
 import { createRouterCoordServer } from './router-coord-server.ts'
@@ -140,14 +140,15 @@ export async function fixtureGatewayRouter(directory: string, launch: LaunchOpti
     cwd, port: coord.port, available,
     launch: localRouterTransport({
       cache: cache ?? createSessionCache(await prepareSessionCacheRoot(directory, 'router')), fake: true, register, unregister,
-      async prepare(home) {
+      async prepare(home, mode) {
         const agents = join(home, '.gemini/config/agents')
         await mkdir(agents, { recursive: true, mode: 0o700 })
         await Promise.all([
           writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(), { mode: 0o600 }),
+          writeFile(join(agents, zeroToolAgentName + '.md'), zeroToolAgentProfile(), { mode: 0o600 }),
           writeFile(join(agents, '../hooks.json'), routerHooksConfig(process.execPath, routerGatePath()), { mode: 0o600 }),
         ])
-        return { ...launch, cwd, home, args: [...launch.args, '--include-default-customizations=false'],
+        return { ...launch, cwd, home, args: [...launch.args, '--include-default-customizations=false', ...(mode === 'zero_tool' ? zeroToolAgentArgs : [])],
           executorSocket: undefined, localScope: undefined }
       },
     }),
