@@ -2,7 +2,7 @@
 import { basename } from 'node:path'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
-import { readScenario } from './scenario.ts'
+import { readScenario, type Scenario } from './scenario.ts'
 import { waitAtGate } from './gate.ts'
 import { incoming, send, sendError } from './wire.ts'
 import { authSimulation, fakeAuthenticate, fakeAuthMethods, isSignedIn, runFakeLogin, setAuthState } from './auth.ts'
@@ -25,9 +25,16 @@ const outcomeSchema = z.object({
 })
 
 type PermissionResponse = z.infer<typeof outcomeSchema>
+let scenario: Scenario
 let login = false
 let routerAgent = false
+let zeroToolAgent = false
 try {
+  if (process.argv.length === 3 && process.argv[2] === '--version') {
+    const config = await readScenario(process.env.FAKE_AGY_SCENARIO, process.env.FAKE_AGY_SCENARIO_JSON, false)
+    process.stdout.write(config.version + '\n')
+    process.exit(0)
+  }
   if (['-p', '--print'].includes(process.argv[2] ?? '')) process.exit(await runFakeUsage(process.argv.slice(2)))
   if (process.argv[2] !== 'acp') throw new Error('Expected acp subcommand')
   if (process.argv.slice(3).some((arg) => /^--?mode(?:=|$)/u.test(arg))) {
@@ -40,11 +47,13 @@ try {
   const customizations = values['include-default-customizations']
   if (customizations !== undefined && !['true', 'false'].includes(customizations)) throw new Error('Invalid default-customizations flag')
   const scoped = customizations === 'false'
+  zeroToolAgent = values.agent === 'hachimi-zero-tool'
   routerAgent = values.agent === 'hachimi-router' || values.agent === 'hachimi-zero-tool' || (scoped && basename(process.cwd()) === 'router-empty')
   login = authSimulation && values.login === true
   if (values.login && !login) throw new Error('Auth simulation disabled')
   if (values.agent && !['hachimi-workbench', 'hachimi-router', 'hachimi-zero-tool'].includes(values.agent)) throw new Error('Unsupported agent')
-  if ((scoped || values.agent) && process.env.FAKE_AGY_REQUIRE_PROFILE === '1') await requireProfile(routerAgent, scoped)
+  scenario = login ? await readScenario(undefined) : await readScenario(process.env.FAKE_AGY_SCENARIO, process.env.FAKE_AGY_SCENARIO_JSON)
+  if (scoped || values.agent) await requireProfile(routerAgent, scoped, values.agent, scenario.version !== '1.0.0')
 } catch (error) {
   process.stderr.write((error instanceof Error ? error.message : 'Invalid ACP command') + '\n')
   process.exit(1)
@@ -55,12 +64,11 @@ if (login) {
   process.exit(await runFakeLogin())
 }
 
-const scenario = await readScenario(process.env.FAKE_AGY_SCENARIO, process.env.FAKE_AGY_SCENARIO_JSON)
 async function refreshScenario() {
   if (!process.env.FAKE_AGY_SCENARIO) return
-  Object.assign(scenario, await readScenario(process.env.FAKE_AGY_SCENARIO, process.env.FAKE_AGY_SCENARIO_JSON, false))
+  scenario = await readScenario(process.env.FAKE_AGY_SCENARIO, process.env.FAKE_AGY_SCENARIO_JSON, false)
 }
-const sessions = createSessionStore(scenario, routerAgent)
+const sessions = createSessionStore(() => scenario, routerAgent, zeroToolAgent)
 const active = new Map<string, { controller: AbortController; stuckCancel: boolean }>()
 const pending = new Map<RpcId, (result: unknown) => void>()
 let initialized = false
@@ -113,7 +121,7 @@ for await (const message of incoming()) {
       protocolVersion: 1,
       agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} }, ...(authSimulation ? { auth: { logout: {} } } : {}), _meta: { antigravity: { systemPrompt: { append: true } } } },
       authMethods: authSimulation ? fakeAuthMethods : [],
-      agentInfo: { name: 'fake-agy', version: '1.0.0' },
+      agentInfo: { name: 'fake-agy', version: scenario.version },
     } })
     continue
   }
@@ -167,7 +175,7 @@ for await (const message of incoming()) {
   if (method === 'session/set_config_option') {
     const parsed = modelParams.safeParse(params)
     const session = parsed.success ? sessions.get(parsed.data.sessionId) : undefined
-    if (!parsed.success || !session) {
+    if (!parsed.success || !session || session.model === null) {
       sendError(id, -32602, 'Unknown session or model')
       continue
     }

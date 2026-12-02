@@ -47,3 +47,21 @@ export async function runFakeUsage(args: string[]) {
   })
   return signedIn ? 0 : 1
 }
+
+// The cached prefix is the previous context, including the previous answer.
+export function promptTokens(previous: number, cumulative: boolean, compact: boolean, basis?: 'inclusive' | 'miss_only') {
+  if (compact && !cumulative && !basis) {
+    return { used: 5, counts: { miss: 5, read: 0, output: 1 }, usage: { inputTokens: 5, outputTokens: 1 } }
+  }
+  const used = compact ? Math.floor(previous / 2) : (cumulative ? previous : 0) + 12
+  const output = compact ? Math.min(1, used) : 2
+  const read = cumulative && !compact ? previous : 0
+  const miss = used - output - read
+  const usage = {
+    inputTokens: basis === 'miss_only' ? miss : miss + read, outputTokens: output,
+    ...(basis && { totalTokens: used }),
+    ...(basis === 'miss_only' && { cachedReadTokens: read }),
+    ...(basis === 'inclusive' && { cachedInputTokens: read }),
+  }
+  return { used, counts: { miss, read, output }, usage }
+}

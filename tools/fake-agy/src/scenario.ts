@@ -14,6 +14,7 @@ const option = z.strictObject({
 
 const steps = z.array(z.discriminatedUnion('type', [
   mcpCall,
+  z.strictObject({ type: z.literal('manage_task'), arguments: z.record(z.string(), z.unknown()) }),
   z.strictObject({ type: z.literal('recall_user_message') }),
   memoryReplyStep,
   ambientReplyStep,
@@ -48,7 +49,11 @@ const steps = z.array(z.discriminatedUnion('type', [
 ]))
 
 const stopReason = z.enum(['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled']).default('end_turn')
-const execution = z.strictObject({ steps, stopReason, stuckCancel: z.boolean().default(false) })
+const execution = z.strictObject({
+  steps, stopReason, stuckCancel: z.boolean().default(false),
+  cancelDelayMs: z.int().nonnegative().optional(), ignoreCancel: z.boolean().optional(),
+  omitUsageOnCancel: z.boolean().optional(), usageAfterSteps: z.int().nonnegative().optional(),
+})
 export const scenarioSchema = execution.extend({
   variants: z.array(execution.extend({ startsWith: z.string().optional(), activeMemoryKey: z.string().optional(), model: z.string().optional(), ambientContains: z.string().optional(), channel: z.enum([...ambientChannel.options, 'router', 'worker', 'intent', 'memory_triage', 'memory_extract', 'thread_title']).optional() })).default([]),
   modeConfirmation: z.boolean().default(true),
@@ -60,6 +65,14 @@ export const scenarioSchema = execution.extend({
   routerModelMenu: z.array(z.string()).optional(),
   routerNeonMedium: z.boolean().default(true),
   usage: z.boolean().default(false),
+  version: z.string().regex(/^\d+\.\d+\.\d+$/u).optional(),
+  usageBasis: z.enum(['inclusive', 'miss_only']).optional(),
+  writeGenMetadata: z.boolean().default(false),
+  cumulativeUsage: z.boolean().optional(),
+  compactGate: z.string().regex(/^[a-z0-9_-]+$/iu).optional(),
+  hideConfigAttempts: z.int().nonnegative().default(0),
+  disableMcpOnHttpError: z.boolean().optional(),
+  mcpNameSuffix: z.boolean().default(false),
   fiveHourRemainingFraction: z.number().min(0).max(1).optional(),
   startupDelayMs: z.number().int().min(0).max(10_000).default(0),
 })
@@ -68,6 +81,12 @@ export type Scenario = z.output<typeof scenarioSchema>
 
 export async function readScenario(path: string | undefined, inline?: string, wait = true) {
   const scenario = scenarioSchema.parse(inline ? JSON.parse(inline) : path ? JSON.parse(await readFile(path, 'utf8')) : { steps: [] })
+  scenario.version ??= scenario.usageBasis === 'miss_only' || scenario.writeGenMetadata ? '1.5.21' : '1.0.0'
+  const modern = ['1.5.20', '1.5.21'].includes(scenario.version)
+  if (modern) scenario.usageBasis ??= 'miss_only'
+  scenario.cumulativeUsage ??= modern || Boolean(scenario.usageBasis)
+  scenario.disableMcpOnHttpError ??= modern
+  if (scenario.usageBasis || scenario.writeGenMetadata || scenario.cumulativeUsage) scenario.usage = true
   if (wait && scenario.startupDelayMs) await new Promise<void>((resolve) => setTimeout(resolve, scenario.startupDelayMs))
   return scenario
 }

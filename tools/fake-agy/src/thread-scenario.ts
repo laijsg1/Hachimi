@@ -3,9 +3,8 @@ import { connect } from 'node:net'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { runIsolatedCommand } from '../../hachimi-ctl/src/isolated-process.ts'
-import { mcpCall } from './mcp.ts'
+import { mcpCall, emitMcpCall } from './mcp.ts'
 import type { mountMcp } from './mcp.ts'
-import { coordCall } from './router-scenario.ts'
 import type { PromptBlocks } from './scenario.ts'
 
 export const threadReadStep = z.strictObject({
@@ -51,7 +50,7 @@ export async function exerciseThreadRead(step: z.output<typeof threadReadStep>, 
   if (directory?.type !== 'text' || !directory.text.includes(sessionId ?? 'missing') || !directory.text.includes('data_only="true"')) {
     throw new Error('Expected untrusted task directory')
   }
-  const call = (name: string, args: Record<string, unknown>, suffix = '') => coordCall(mcp,
+  const call = (name: string, args: Record<string, unknown>, suffix = '') => emitMcpCall(mcp,
     mcpCall.parse({ type: 'mcp_call', server: 'hachimi_coord', name, arguments: args }), callId + suffix, update, signal)
   const transcript = z.object({ dataOnly: z.literal(true), sessionId: z.string(), messages: z.array(z.object({
     text: z.string(), role: z.string(),

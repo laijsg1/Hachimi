@@ -15,6 +15,7 @@ export const modelParams = z.discriminatedUnion('configId', [
 
 
 export function configOptions(session: Session, scenario: Scenario, routerAgent: boolean) {
+  if (session.model === null) return []
   return [
     { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: session.model,
       options: modelIds.filter((id) => !routerAgent || !scenario.routerModelMenu || scenario.routerModelMenu.includes(id)).map((value) => ({ value, name: value,

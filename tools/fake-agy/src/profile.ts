@@ -19,8 +19,31 @@ async function requireWorkbenchProfile(home: string) {
   }
 }
 
-export async function requireProfile(router: boolean, scoped: boolean) {
+async function checkRouterProfile(home: string, agent: string, required: boolean) {
+  const path = join(home, '.gemini/config/agents', agent + '.md')
+  const profile = await readFile(path, 'utf8').catch((error: unknown) => {
+    if (!required && error instanceof Error && 'code' in error && error.code === 'ENOENT') return
+    throw error
+  })
+  if (profile === undefined) return
+  const metadata = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(profile)?.[1]
+  // Hachimi stages flat frontmatter. Only fields inside its delimiters count.
+  const fields = new Map<string, string>()
+  for (const line of metadata?.split(/\r?\n/u) ?? []) {
+    const match = /^([a-zA-Z]+):[ \t]+(.+)$/u.exec(line)
+    if (!match || fields.has(match[1]!)) throw new Error('Malformed ' + agent + ' profile')
+    fields.set(match[1]!, match[2]!.trim())
+  }
+  if (fields.get('name') !== agent || fields.get('mainAgent') !== 'true' || fields.get('tools') !== '[]') {
+    throw new Error('Expected mainAgent: true and tools: [] in ' + agent + ' profile')
+  }
+}
+
+export async function requireProfile(router: boolean, scoped: boolean, agent: string | undefined, versioned: boolean) {
   const home = homedir()
+  const required = process.env.FAKE_AGY_REQUIRE_PROFILE === '1'
+  if (router && agent) await checkRouterProfile(home, agent, required || versioned)
+  if (!required) return
   if (scoped) {
     const hooks = await readFile(join(home, '.gemini/config/hooks.json'), 'utf8').catch((error) => {
       if (error.code !== 'ENOENT') throw error
@@ -32,12 +55,12 @@ export async function requireProfile(router: boolean, scoped: boolean) {
       ]) }) }).parse(JSON.parse(hooks))
       const gate = router ? /(?:hachimi-router-gate|router\/tool-gate)\.mjs/u : /(?:hachimi-workbench-gate|profiles\/tool-gate)\.mjs/u
       if (!gate.test(config.hooks.PreToolUse[0].hooks[0].command)) throw new Error('Expected the role-specific tool gate')
+      if (router && !agent) await checkRouterProfile(home, 'hachimi-router', false)
       return
     }
   }
   if (!router) return requireWorkbenchProfile(home)
-  const profile = await readFile(join(home, '.gemini/config/agents/hachimi-router.md'), 'utf8')
-  if (!/^tools: \[\]$/mu.test(profile)) throw new Error('Expected hachimi-router profile')
+  if (!agent) await checkRouterProfile(home, 'hachimi-router', true)
 }
 
 const hookConfiguration = z.object({

@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import type { mountMcp, mcpCall } from './mcp.ts'
 
 const identity = z.object({ turnId: z.string(), generation: z.number() })
 const source = z.strictObject({
@@ -33,12 +32,4 @@ export function visibleControlTarget(blocks: { type: string; text?: string; _met
   const target = text && z.array(identity).nonempty().parse(JSON.parse(text))[0]
   if (!target) throw new Error('Missing visible Worker target')
   return { expectedTurnId: target.turnId, expectedGeneration: target.generation }
-}
-
-export async function coordCall(mcp: Awaited<ReturnType<typeof mountMcp>>, call: z.output<typeof mcpCall>,
-  toolCallId: string, update: (value: object) => void, signal: AbortSignal) {
-  update({ sessionUpdate: 'tool_call', toolCallId, title: call.name, name: 'mcp_hachimi_coord_' + call.name, status: 'in_progress' })
-  const result = await mcp.call(call, signal)
-  update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' })
-  return result
 }

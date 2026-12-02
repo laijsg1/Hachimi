@@ -1,12 +1,14 @@
 import { open, readFile, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { promptTokens } from './usage.ts'
 import { dumpPrompt, parsePrompt, recordEffect } from './scenario.ts'
 import type { Scenario } from './scenario.ts'
 import { waitAtGate, waitForCancellation } from './gate.ts'
 import { resultStderr, send, sendError } from './wire.ts'
-import { mcpCall, promptMcp } from './mcp.ts'
+import { emitMcpCall, mcpCall, promptMcp } from './mcp.ts'
 import { preToolUse } from './profile.ts'
-import { coordCall, intentReply, readIntentPrompt, visibleControlTarget } from './router-scenario.ts'
+import { intentReply, readIntentPrompt, visibleControlTarget } from './router-scenario.ts'
 import { exerciseAdjacentWorktree, exerciseProject, exerciseThreadRead } from './thread-scenario.ts'
 import { ambientReply, readAmbientPrompt } from './ambient-scenario.ts'
 import { memoryReply, readMemoryPrompt } from './memory-scenario.ts'
@@ -36,6 +38,7 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
 
   const controller = new AbortController()
   const { signal } = controller
+  const model = session.model
   const messages: HistoryChunk[] = []
   const update = (value: object) => {
     const content = 'content' in value ? value.content : undefined
@@ -45,9 +48,23 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
     }
     send({ method: 'session/update', params: { sessionId, update: value } })
   }
+  let tokens: ReturnType<typeof promptTokens> | undefined
+  let usageSent = false
+  let cancelDelayMs = 0
+  function reportUsage() {
+    if (!tokens || usageSent || !model) return
+    session.writeGeneration?.(model, tokens.counts, session.zeroToolAgent ? ['manage_task'] : session.mcp.report.visible)
+    session.used = tokens.used
+    usageSent = true
+    update({ sessionUpdate: 'usage_update', used: tokens.used, size: 1000, usage: tokens.usage })
+  }
   async function finish(stopReason: string) {
+    const cancelled = signal.aborted || stopReason === 'cancelled'
+    if (!cancelled) reportUsage()
     await sessions.record(session, messages)
-    send({ id, result: { stopReason: signal.aborted ? 'cancelled' : stopReason } })
+    if (cancelled && cancelDelayMs) await delay(cancelDelayMs)
+    send({ id, result: { stopReason: cancelled ? 'cancelled' : stopReason,
+      ...(tokens && usageSent && scenario.usageBasis && { usage: tokens.usage }) } })
   }
   let phase: string = 'dump'
   let toolCount = 0
@@ -65,7 +82,10 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
       && (!variant.activeMemoryKey || (memory?.channel === 'memory_extract'
         && memory.activeItems.some(({ factKey }) => factKey === variant.activeMemoryKey)))
       && (!variant.model || variant.model === session.model) && (!variant.startsWith || text.startsWith(variant.startsWith))) ?? scenario
-    active.set(sessionId, { controller, stuckCancel: execution.stuckCancel })
+    cancelDelayMs = execution.cancelDelayMs ?? scenario.cancelDelayMs ?? 0
+    const omitUsageOnCancel = execution.omitUsageOnCancel ?? scenario.omitUsageOnCancel ?? false
+    const usageAfterSteps = execution.usageAfterSteps ?? scenario.usageAfterSteps ?? 0
+    active.set(sessionId, { controller, stuckCancel: execution.stuckCancel || (execution.ignoreCancel ?? scenario.ignoreCancel ?? false) })
     for (const block of blocks) if (block.type === 'text') {
       messages.push({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: block.text } })
     }
@@ -76,13 +96,26 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
     const dump = process.env.FAKE_AGY_DUMP
     const dumpSuffix = memory ? '.memory' : intent ? '.intent' : ''
     await dumpPrompt(dump ? dump + dumpSuffix : undefined, blocks, sessionId, session.cwd)
+    if (!model) {
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ failed to construct executor: plan model not specified' } })
+      await finish('end_turn')
+      return
+    }
+    const compactCommand = /^\/compact(?:\s|$)/u.test(rawText)
+    const compact = compactCommand && execution === scenario
+    if (compactCommand && scenario.compactGate) await waitAtGate(process.env.FAKE_AGY_GATE_DIR, scenario.compactGate, signal)
+    signal.throwIfAborted()
+    const defaultInference = specialized && execution === scenario
+    if (scenario.usage && (!defaultInference || scenario.usageBasis || scenario.writeGenMetadata || scenario.cumulativeUsage)) {
+      tokens = promptTokens(session.used, scenario.cumulativeUsage === true, compact, scenario.usageBasis)
+      if (!omitUsageOnCancel && usageAfterSteps === 0) reportUsage()
+    }
     if ((channel === 'thread_title' || ambient) && execution === scenario) {
       await finish('end_turn')
       return
     }
-    if (rawText.startsWith('/compact') && execution === scenario) {
+    if (compact) {
       session.history = []
-      if (scenario.usage) update({ sessionUpdate: 'usage_update', used: 5, size: 1000, usage: { inputTokens: 5, outputTokens: 1 } })
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Compacted.' } })
       await finish('end_turn')
       return
@@ -93,12 +126,27 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
       await finish('end_turn')
       return
     }
-    if (scenario.usage) update({ sessionUpdate: 'usage_update', used: 12, size: 1000, usage: { inputTokens: 10, outputTokens: 2 } })
     const directive = channel === 'worker' ? promptMcp(text) : undefined
-    for (const step of directive ? [...execution.steps, directive] : execution.steps) {
+    const steps = directive ? [...execution.steps, directive] : execution.steps
+    for (const [index, step] of steps.entries()) {
       phase = step.type
       signal.throwIfAborted()
-      if (step.type === 'update') update(step.update)
+      if (session.zeroToolAgent && ['project_probe', 'adjacent_worktree', 'thread_read', 'router_tool', 'coord_call',
+        'control_proposal', 'private_path', 'report', 'mcp_call', 'permission'].includes(step.type)) {
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Tool unavailable in text-only inference.' } })
+        await finish('end_turn')
+        return
+      }
+      if (step.type === 'manage_task') {
+        const allowed = await preToolUse('manage_task', step.arguments, sessionId, session.cwd, signal)
+        update({ sessionUpdate: 'tool_call', toolCallId: sessionId + '-task-' + ++toolCount,
+          name: 'manage_task', status: allowed ? 'completed' : 'failed' })
+      }
+      if (step.type === 'update') {
+        if (scenario.cumulativeUsage && step.update.sessionUpdate === 'usage_update'
+          && typeof step.update.used === 'number' && Number.isSafeInteger(step.update.used) && step.update.used >= 0) session.used = step.update.used
+        update(step.update)
+      }
       if (step.type === 'recall_user_message') {
         const recalled = session.history.filter(({ sessionUpdate }) => sessionUpdate === 'user_message_chunk').at(-1)
         if (recalled) update({ ...recalled, sessionUpdate: 'agent_message_chunk' })
@@ -128,7 +176,7 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
         const action = step.type === 'coord_call' ? { name: step.name, arguments: step.input } : {
           name: step.action, arguments: { ...visibleControlTarget(blocks), ...(step.instruction !== undefined && { instruction: step.instruction }) },
         }
-        const result = await coordCall(session.mcp, mcpCall.parse({ type: 'mcp_call', server: 'hachimi_coord', ...action }),
+        const result = await emitMcpCall(session.mcp, mcpCall.parse({ type: 'mcp_call', server: 'hachimi_coord', ...action }),
           sessionId + '-coord-' + ++toolCount, update, signal)
         if (step.type === 'control_proposal' && result !== '{"status":"pending_verification"}') throw new Error('Proposal did not enter verification')
       }
@@ -174,7 +222,8 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
       if (step.type === 'mcp_call') {
         const call = step
         const toolCallId = sessionId + '-mcp-' + ++toolCount
-        const result = call.server === 'hachimi_coord' ? await coordCall(session.mcp, call, toolCallId, update, signal)
+        const emitToolEvents = call.server === 'hachimi_coord' || scenario.disableMcpOnHttpError || scenario.mcpNameSuffix
+        const result = emitToolEvents ? await emitMcpCall(session.mcp, call, toolCallId, update, signal)
           : await session.mcp.call(call, signal)
         if (step.capture) {
           const name = step.name + '.txt'
@@ -184,7 +233,9 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
             type: 'text', text: '\n[报告](' + reportLink + name + ')\n',
           } })
         }
-        if (step.expectPrefix === undefined ? result !== step.expect : !result.startsWith(step.expectPrefix)) {
+        // Scripted steps assert their fixtures. A live /mcp directive returns the tool's own result.
+        if ((step !== directive || !scenario.disableMcpOnHttpError)
+          && (step.expectPrefix === undefined ? result !== step.expect : !result.startsWith(step.expectPrefix))) {
           throw new Error('Unexpected MCP tool result')
         }
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: result } })
@@ -210,6 +261,7 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
           return
         }
       }
+      if (!omitUsageOnCancel && index + 1 === usageAfterSteps) reportUsage()
     }
     await finish(execution.stopReason)
   } catch (error) {
