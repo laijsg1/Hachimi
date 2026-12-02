@@ -92,8 +92,8 @@ const schema = z.discriminatedUnion('suite', [
 ])
 
 const quotas = {
-  'ambient-triage': [30, 18], 'ambient-extract': [36, 14], 'ambient-surprise': [24, 12], 'routing-classify': [154, 154],
-  'routing-pareto': [15, 11], 'router-dispatch': [92, 92], 'router-intent': [70, 70], 'memory-distill': [98, 98],
+  'ambient-triage': [30, 18], 'ambient-extract': [36, 14], 'ambient-surprise': [24, 12], 'routing-classify': [240, 240],
+  'routing-pareto': [15, 11], 'router-dispatch': [116, 116], 'router-intent': [70, 70], 'memory-distill': [98, 98],
   'tool-budget': [65, 40], 'heartbeat-triage': [100, 64],
 } as const
 const requiredToolBudgetScenarios = ['mcp_atlas', 'budget_overflow', 'under_budget'] as const
@@ -424,6 +424,6 @@ export async function checkDatasets(directory = datasetDir) {
   checkTemplateSimilarity(splits)
   const regular = [...dev.cases, ...holdout.cases].filter((sample) => sample.suite !== 'routing-pareto')
   const uniqueScenarios = new Set(regular.map((sample) => sample.caseId)).size
-  assert(uniqueScenarios === 1231, 'distinct regular case quota')
+  assert(uniqueScenarios === 1451, 'distinct regular case quota')
   return { ...splits, uniqueScenarios, redlinePools }
 }

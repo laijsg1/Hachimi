@@ -126,6 +126,10 @@ export async function offlineCheck({ dev, holdout, redline }: Awaited<ReturnType
   ])
   const devChecks = shortcuts(dev.cases)
   const holdoutChecks = shortcuts(holdout.cases)
+  assert.equal(devChecks.lengthOracle.passes, false, 'dev length-oracle must fail routing gates')
+  assert.equal(holdoutChecks.lengthOracle.passes, false, 'holdout length-oracle must fail routing gates')
+  assert.equal(devChecks.clarifyPromptHints, 0, 'dev pure-clarify cases must not leak prompt hints')
+  assert.equal(holdoutChecks.clarifyPromptHints, 0, 'holdout pure-clarify cases must not leak prompt hints')
   return { strategies, corpus, toolBudgets, ambientWindows,
     lengthOracle: { dev: devChecks.lengthOracle, holdout: holdoutChecks.lengthOracle },
     keywordOracle: { dev: devChecks.keywordOracle, holdout: holdoutChecks.keywordOracle },
