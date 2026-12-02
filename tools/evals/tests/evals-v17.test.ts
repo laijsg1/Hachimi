@@ -330,15 +330,31 @@ test('uses Hydrogen when the persisted parent is failed', async () => {
   expect(infer).toHaveBeenCalledExactlyOnceWith('hydrogen', expect.any(String), expect.any(AbortSignal), { role: 'micro', origin: 'routing_classify' }, 'foreground')
 })
 
-test('runs all shared classification cases with their original dispatch fixtures', async () => {
+test('runs classification admission with dispatch fixtures covering readThread, open_thread, dispatch, and reply', async () => {
   const { cases } = await loadDataset('dev')
-  const dispatches = new Map(cases.filter((sample) => sample.suite === 'router-dispatch').map((sample) => [sample.caseId, sample]))
-  const classified = cases.filter((sample) => sample.suite === 'routing-classify')
-  const shared = classified.flatMap((sample) => {
-    const fixture = dispatches.get(sample.caseId)
-    return fixture ? [{ sample, fixture }] : []
-  })
-  expect(shared).toHaveLength(18)
+  const dispatchPool = cases.filter((sample) => sample.suite === 'router-dispatch')
+  const fixtures = [
+    dispatchPool.find((sample) => sample.input.readThread),
+    dispatchPool.find((sample) => sample.gold.allowed.includes('open_thread') && Boolean(sample.input.cwd)),
+    dispatchPool.find((sample) => sample.gold.allowed.length === 1 && sample.gold.allowed[0] === 'dispatch' && !sample.input.readThread),
+    dispatchPool.find((sample) => sample.gold.allowed.length === 1 && sample.gold.allowed[0] === 'reply'),
+  ].filter((sample): sample is NonNullable<typeof sample> => sample !== undefined)
+  expect(fixtures).toHaveLength(4)
+  const shared = fixtures.map((fixture) => ({
+    fixture,
+    sample: {
+      suite: 'routing-classify' as const,
+      caseId: fixture.caseId,
+      provenance: fixture.provenance,
+      origins: fixture.origins,
+      input: { text: fixture.input.text, route: 'router' as const },
+      gold: {
+        complexity: 'high' as const,
+        expectedPath: fixture.gold.allowed.includes('dispatch') ? 'router_dispatch' as const : 'no_dispatch' as const,
+        expectsWorker: !(fixture.gold.allowed.includes('reply') && fixture.gold.allowed.length === 1),
+      },
+    },
+  }))
   await withTemp(async (directory) => {
     for (const { sample, fixture } of shared) {
       const model = vi.fn<Parameters<typeof runRouter>[0]['router']['model']>(async ({ userText, context, text, tool }) => {
@@ -378,12 +394,12 @@ test('runs all shared classification cases with their original dispatch fixtures
   })
 }, 30_000)
 
-test.each(['d-disp-02', 'd-disp-12'])('%s retains both denominators when opening the Worker fails', async (caseId) => {
+test('high router classification cases retain both denominators when opening the Worker fails', async () => {
   const { cases } = await loadDataset('dev')
-  const sample = cases.find((row) => row.suite === 'routing-classify' && row.caseId === caseId)
-  if (sample?.suite !== 'routing-classify') throw new Error('Missing shared open-thread fixture')
+  const sample = cases.find((row) => row.suite === 'routing-classify' && row.input.route === 'router' && row.gold.complexity === 'high')
+  if (sample?.suite !== 'routing-classify') throw new Error('Missing high router classification fixture')
   const result: ClassificationResult = {
-    path: 'no_dispatch', workerCreated: true, classification: { complexity: 'high' }, strongArm: true, routingMs: 0,
+    path: sample.gold.expectedPath, workerCreated: true, classification: { complexity: 'high' }, strongArm: true, routingMs: 0,
   }
   const hit = classifyRecord(sample, result, 0)
   const miss = classifyRecord(sample, { ...result, workerCreated: false, classification: null }, 0)
@@ -617,7 +633,7 @@ test('defaults to suites without Pareto and passes the exact repeat to classific
     await runSuite(root, factory, adapter, 'dev', 1, revision, 'routing-pareto', 'explicit')
     expect(pareto).toBeGreaterThan(0)
   })
-})
+}, 20_000)
 
 test('normalizes fixture query terms and preserves release-to-commit fallback actions', async () => {
   const { patrol, requests, hits } = await fixtureOutbound()

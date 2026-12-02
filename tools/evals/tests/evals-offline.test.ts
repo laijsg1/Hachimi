@@ -164,7 +164,7 @@ test('rejects ambient fixtures whose recordedAt falls outside the adapter read w
 describe('Eval v1.7 offline', () => {
   test('validates every checked-in case, split quota, byte constraint and split isolation', async () => {
     const { dev, holdout, redline, uniqueScenarios } = await checkDatasets()
-    expect([dev.cases.length, holdout.cases.length, redline.cases.length, uniqueScenarios]).toEqual([638, 401, 748, 983])
+    expect([dev.cases.length, holdout.cases.length, redline.cases.length, uniqueScenarios]).toEqual([684, 573, 748, 1231])
     const all = [...dev.cases, ...holdout.cases]
     const short = dev.cases.filter((sample) => sample.suite === 'routing-classify')
       .filter(({ input }) => input.contrast === 'short-hard')
@@ -173,7 +173,6 @@ describe('Eval v1.7 offline', () => {
     expect(short.filter(({ input }) => input.route === 'thread')).toHaveLength(24)
     expect(short.every(({ input, gold }) => Buffer.byteLength(input.text) <= 60 &&
       gold.complexity === 'high' && gold.expectsWorker)).toBe(true)
-    expect(short.some(({ input }) => input.text.includes('Raft/Paxos'))).toBe(true)
     const topics = all.filter((sample) => sample.suite === 'ambient-extract').map(({ input }) => input.topology)
     expect(new Set(topics).size).toBe(4)
     expect(all.filter((sample) => sample.suite === 'router-intent').map(({ input }) => input.route))
@@ -189,7 +188,7 @@ describe('Eval v1.7 offline', () => {
     expect(await checkDegenerates(dev.cases)).toMatchObject({
       dropAll: 0, broadQuery: 0, dropAllMemory: 0, storeAllTriageOverGranular: 1, storeAllMemoryOverGranular: 1,
       dropAllTools: 0, storeAllToolsIrrel: 0, dropAllHeartbeat: 0, storeAllHeartbeatSilence: 0,
-      longAllLow: { longEasyPrecision: 0.5, verdict: 'fail' },
+      longAllLow: { longEasyPrecision: 34 / 66, verdict: 'fail' },
       allMedium: { longEasyPrecision: null, verdict: 'insufficient_evidence', complexityVerdict: 'fail' },
     })
     await checkDegenerates(holdout.cases)

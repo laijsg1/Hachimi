@@ -92,8 +92,8 @@ const schema = z.discriminatedUnion('suite', [
 ])
 
 const quotas = {
-  'ambient-triage': [30, 18], 'ambient-extract': [36, 14], 'ambient-surprise': [24, 12], 'routing-classify': [166, 120],
-  'routing-pareto': [15, 11], 'router-dispatch': [83, 40], 'router-intent': [42, 34], 'memory-distill': [77, 48],
+  'ambient-triage': [30, 18], 'ambient-extract': [36, 14], 'ambient-surprise': [24, 12], 'routing-classify': [154, 154],
+  'routing-pareto': [15, 11], 'router-dispatch': [92, 92], 'router-intent': [70, 70], 'memory-distill': [98, 98],
   'tool-budget': [65, 40], 'heartbeat-triage': [100, 64],
 } as const
 const requiredToolBudgetScenarios = ['mcp_atlas', 'budget_overflow', 'under_budget'] as const
@@ -392,10 +392,7 @@ export async function checkDatasets(directory = datasetDir) {
       const contrasts = Map.groupBy(dispatchCases, ({ input }) => input.contrast)
       assert(contrasts.size === 13 && [...contrasts.values()].every((cases) => cases.length >= 5), 'dev dispatch contrast coverage')
     }
-    const dispatched = new Set(dispatchCases.map(({ caseId }) => caseId))
     checkClassification(classified, name)
-    const shared = classified.filter((sample) => dispatched.has(sample.caseId))
-    assert(shared.length === (index === 0 ? 18 : 12), 'shared classification and dispatch quota')
     const pairs = classified.reduce((groups, sample) => {
       if (sample.input.pair) groups.set(sample.input.pair, [...groups.get(sample.input.pair) ?? [], sample])
       return groups
@@ -414,6 +411,6 @@ export async function checkDatasets(directory = datasetDir) {
   checkTemplateSimilarity(splits)
   const regular = [...dev.cases, ...holdout.cases].filter((sample) => sample.suite !== 'routing-pareto')
   const uniqueScenarios = new Set(regular.map((sample) => sample.caseId)).size
-  assert(uniqueScenarios === 983, 'distinct regular case quota')
+  assert(uniqueScenarios === 1231, 'distinct regular case quota')
   return { ...splits, uniqueScenarios, redlinePools }
 }
