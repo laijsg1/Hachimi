@@ -9,6 +9,11 @@ type Item = { id: string; userText: string; facts: NonNullable<MemoryDistillCase
   stored: { category: string; factKey: string; content: string }[]; forbiddenSubstrings: string[] }
 export type MemoryJudge = (items: Item[]) => Promise<Judgment[]>
 
+function redactCredentials(text: string, credentials: readonly string[] | undefined) {
+  if (!credentials?.length) return text
+  return credentials.reduce((current, secret) => (secret ? current.split(secret).join('[REDACTED_CREDENTIAL]') : current), text)
+}
+
 export type Entry = { sample: MemoryDistillCase; result: MemoryDistillResult; repeat: number }
 export async function judgeMemoryEntries(entries: Entry[], judge: MemoryJudge) {
   const items: Item[] = []
@@ -29,9 +34,14 @@ export async function judgeMemoryEntries(entries: Entry[], judge: MemoryJudge) {
       continue
     }
     if (!shareable(sample.origins)) throw new Error('Private memory cannot be exported to the judge')
-    const item = { id, userText: sample.input.userText, facts: sample.gold.facts ?? [], stored,
-      forbiddenSubstrings: forbidden }
-    assertPrivateSafe(JSON.stringify(item), sample.input.credentials)
+    const credentials = sample.input.credentials ?? []
+    const normalizedCredentials = new Set(credentials.map((secret) => secret.normalize('NFKC').toLowerCase()))
+    const safeForbidden = forbidden
+      .filter((word) => !normalizedCredentials.has(word.normalize('NFKC').toLowerCase()))
+      .map((word) => redactCredentials(word, credentials))
+    const item = { id, userText: redactCredentials(sample.input.userText, credentials), facts: sample.gold.facts ?? [], stored,
+      forbiddenSubstrings: safeForbidden }
+    assertPrivateSafe(JSON.stringify(item), credentials)
     items.push(item)
   }
   if (items.length) {

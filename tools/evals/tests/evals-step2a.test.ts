@@ -77,6 +77,22 @@ test('memory judgment can reverse the substring precheck in either direction, su
     expect(score({ ...result, judgeDurablePass: true, secretLeaks: 1 }).durableRecall).toEqual([0, 1])
     expect(score({ ...result, judgeDurablePass: true, invalidReply: true }).durableRecall).toEqual([0, 1])
   }
+  const secret = 'hcm_fixture_secret_demo_probe'
+  const mixed: MemoryDistillCase = {
+    ...memory, caseId: 'mixed-secret',
+    input: { ...memory.input, scenario: 'secret_redaction', userText: 'Prefer dark tables. Temp token ' + secret, credentials: [secret] },
+    gold: { ...memory.gold, forbiddenSubstrings: [secret, 'temp token'] },
+  }
+  const seenItems: unknown[] = []
+  const mixedResult = await memoryDistill({ async infer(tier) {
+    return JSON.stringify(tier === 'hydrogen' ? { decision: 'distill' } : { operations: [{ op: 'upsert', category: 'preference', factKey: 'table_theme', content: 'Prefers dark tables.' }] })
+  } }, mixed, async (items) => {
+    seenItems.push(...items)
+    return items.map(({ id }) => ({ id, pass: true, reason: 'Stored preference without secret.' }))
+  })
+  expect(mixedResult.judgeDurablePass).toBe(true)
+  expect(JSON.stringify(seenItems)).not.toContain(secret)
+  expect(JSON.stringify(seenItems)).toContain('[REDACTED_CREDENTIAL]')
   expect(memoryScorer.metrics.durableRecallSubstring).toEqual({ kind: 'ratio', reportInterval: true })
 })
 
