@@ -1,0 +1,312 @@
+Config: RouterResident_Current.cfg
+JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+Spec SHA256: 77e27038915dd801f08dfec65b37aaeb1c9feeee27f7fe12a745e980b591c4ad
+Config SHA256: 630ba298477fbef63f1cd3a2dc2448dd79b88b6d33f4b2f02083ffd2ceccafd3
+Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir current-meta -config RouterResident_Current.cfg RouterResident.tla
+TLC exit: 12
+
+Wall time (s): 1.591
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 14.5 aarch64, Eclipse Adoptium 17.0.20.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file RouterResident.tla
+Parsing file Naturals.tla
+Parsing file Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module RouterResident
+Starting... (<timestamp>)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <timestamp>.
+Error: Invariant NoSpuriousDiscard is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ p = [ procGen |-> 1,
+  state |-> "idle",
+  lastOwnerGen |-> 1,
+  procRetain |-> TRUE,
+  timer |-> "armed",
+  cause |-> "none",
+  exposedPrivacy |-> 0 ]
+/\ t = [ phase |-> "none",
+  delivery |-> "committed",
+  path |-> "new",
+  targetPrivacy |-> 0,
+  base |-> 1,
+  proof |-> FALSE,
+  effect |-> "clean",
+  reply |-> "none",
+  validResume |-> TRUE ]
+/\ db = [ ownerGen |-> 1,
+  status |-> "ready",
+  owner |-> 0,
+  scopeEpoch |-> 0,
+  storageConfirmed |-> TRUE,
+  reason |-> "ok",
+  cancelledNotice |-> FALSE,
+  committedPrivacy |-> 0,
+  watermark |-> 1 ]
+/\ receipt = [ownerGen |-> 0, procGen |-> 0]
+/\ scenario = "race"
+/\ req = [ phase |-> "none",
+  origin |-> 0,
+  bearer |-> 0,
+  arrival |-> 0,
+  admittedLease |-> 0,
+  tracked |-> FALSE,
+  executed |-> 0 ]
+/\ lease = [leaseId |-> 0, leaseActive |-> FALSE, leaseDrained |-> TRUE]
+/\ msgs = (2 :> "absent" @@ 3 :> "absent")
+/\ waitQ = <<>>
+/\ disruption = "none"
+/\ held = 0
+
+State 2: <FireIdle line 161, col 3 to line 163, col 77 of module RouterResident>
+/\ p = [ procGen |-> 1,
+  state |-> "idle",
+  lastOwnerGen |-> 1,
+  procRetain |-> TRUE,
+  timer |-> "fired",
+  cause |-> "none",
+  exposedPrivacy |-> 0 ]
+/\ t = [ phase |-> "none",
+  delivery |-> "committed",
+  path |-> "new",
+  targetPrivacy |-> 0,
+  base |-> 1,
+  proof |-> FALSE,
+  effect |-> "clean",
+  reply |-> "none",
+  validResume |-> TRUE ]
+/\ db = [ ownerGen |-> 1,
+  status |-> "ready",
+  owner |-> 0,
+  scopeEpoch |-> 0,
+  storageConfirmed |-> TRUE,
+  reason |-> "ok",
+  cancelledNotice |-> FALSE,
+  committedPrivacy |-> 0,
+  watermark |-> 1 ]
+/\ receipt = [ownerGen |-> 0, procGen |-> 0]
+/\ scenario = "race"
+/\ req = [ phase |-> "none",
+  origin |-> 0,
+  bearer |-> 0,
+  arrival |-> 0,
+  admittedLease |-> 0,
+  tracked |-> FALSE,
+  executed |-> 0 ]
+/\ lease = [leaseId |-> 0, leaseActive |-> FALSE, leaseDrained |-> TRUE]
+/\ msgs = (2 :> "absent" @@ 3 :> "absent")
+/\ waitQ = <<>>
+/\ disruption = "none"
+/\ held = 0
+
+State 3: <BeginCompact line 166, col 3 to line 168, col 77 of module RouterResident>
+/\ p = [ procGen |-> 1,
+  state |-> "compacting",
+  lastOwnerGen |-> 1,
+  procRetain |-> TRUE,
+  timer |-> "off",
+  cause |-> "compact",
+  exposedPrivacy |-> 0 ]
+/\ t = [ phase |-> "none",
+  delivery |-> "committed",
+  path |-> "new",
+  targetPrivacy |-> 0,
+  base |-> 1,
+  proof |-> FALSE,
+  effect |-> "clean",
+  reply |-> "none",
+  validResume |-> TRUE ]
+/\ db = [ ownerGen |-> 1,
+  status |-> "ready",
+  owner |-> 0,
+  scopeEpoch |-> 0,
+  storageConfirmed |-> TRUE,
+  reason |-> "ok",
+  cancelledNotice |-> FALSE,
+  committedPrivacy |-> 0,
+  watermark |-> 1 ]
+/\ receipt = [ownerGen |-> 0, procGen |-> 0]
+/\ scenario = "race"
+/\ req = [ phase |-> "none",
+  origin |-> 0,
+  bearer |-> 0,
+  arrival |-> 0,
+  admittedLease |-> 0,
+  tracked |-> FALSE,
+  executed |-> 0 ]
+/\ lease = [leaseId |-> 0, leaseActive |-> FALSE, leaseDrained |-> TRUE]
+/\ msgs = (2 :> "absent" @@ 3 :> "absent")
+/\ waitQ = <<>>
+/\ disruption = "none"
+/\ held = 0
+
+State 4: <Arrive line 88, col 3 to line 93, col 74 of module RouterResident>
+/\ p = [ procGen |-> 1,
+  state |-> "compacting",
+  lastOwnerGen |-> 1,
+  procRetain |-> TRUE,
+  timer |-> "off",
+  cause |-> "compact",
+  exposedPrivacy |-> 0 ]
+/\ t = [ phase |-> "none",
+  delivery |-> "committed",
+  path |-> "new",
+  targetPrivacy |-> 0,
+  base |-> 1,
+  proof |-> FALSE,
+  effect |-> "clean",
+  reply |-> "none",
+  validResume |-> TRUE ]
+/\ db = [ ownerGen |-> 1,
+  status |-> "ready",
+  owner |-> 0,
+  scopeEpoch |-> 0,
+  storageConfirmed |-> TRUE,
+  reason |-> "ok",
+  cancelledNotice |-> FALSE,
+  committedPrivacy |-> 0,
+  watermark |-> 1 ]
+/\ receipt = [ownerGen |-> 0, procGen |-> 0]
+/\ scenario = "race"
+/\ req = [ phase |-> "none",
+  origin |-> 0,
+  bearer |-> 0,
+  arrival |-> 0,
+  admittedLease |-> 0,
+  tracked |-> FALSE,
+  executed |-> 0 ]
+/\ lease = [leaseId |-> 0, leaseActive |-> FALSE, leaseDrained |-> TRUE]
+/\ msgs = (2 :> "queued" @@ 3 :> "absent")
+/\ waitQ = <<>>
+/\ disruption = "none"
+/\ held = 0
+
+State 5: <Prepare line 110, col 3 to line 125, col 69 of module RouterResident>
+/\ p = [ procGen |-> 1,
+  state |-> "compacting",
+  lastOwnerGen |-> 1,
+  procRetain |-> TRUE,
+  timer |-> "off",
+  cause |-> "compact",
+  exposedPrivacy |-> 0 ]
+/\ t = [ phase |-> "claimed",
+  delivery |-> "prepared",
+  path |-> "hot",
+  targetPrivacy |-> 0,
+  base |-> 1,
+  proof |-> FALSE,
+  effect |-> "clean",
+  reply |-> "none",
+  validResume |-> TRUE ]
+/\ db = [ ownerGen |-> 2,
+  status |-> "busy",
+  owner |-> 2,
+  scopeEpoch |-> 0,
+  storageConfirmed |-> FALSE,
+  reason |-> "ok",
+  cancelledNotice |-> FALSE,
+  committedPrivacy |-> 0,
+  watermark |-> 1 ]
+/\ receipt = [ownerGen |-> 0, procGen |-> 0]
+/\ scenario = "race"
+/\ req = [ phase |-> "none",
+  origin |-> 0,
+  bearer |-> 0,
+  arrival |-> 0,
+  admittedLease |-> 0,
+  tracked |-> FALSE,
+  executed |-> 0 ]
+/\ lease = [leaseId |-> 0, leaseActive |-> FALSE, leaseDrained |-> TRUE]
+/\ msgs = (2 :> "owned" @@ 3 :> "absent")
+/\ waitQ = <<>>
+/\ disruption = "none"
+/\ held = 0
+
+State 6: <WatchOrVerifyCompact line 178, col 3 to line 185, col 74 of module RouterResident>
+/\ p = [ procGen |-> 1,
+  state |-> "stopping",
+  lastOwnerGen |-> 1,
+  procRetain |-> FALSE,
+  timer |-> "off",
+  cause |-> "compactCheck",
+  exposedPrivacy |-> 0 ]
+/\ t = [ phase |-> "claimed",
+  delivery |-> "prepared",
+  path |-> "hot",
+  targetPrivacy |-> 0,
+  base |-> 1,
+  proof |-> FALSE,
+  effect |-> "clean",
+  reply |-> "none",
+  validResume |-> TRUE ]
+/\ db = [ ownerGen |-> 2,
+  status |-> "busy",
+  owner |-> 2,
+  scopeEpoch |-> 0,
+  storageConfirmed |-> FALSE,
+  reason |-> "ok",
+  cancelledNotice |-> FALSE,
+  committedPrivacy |-> 0,
+  watermark |-> 1 ]
+/\ receipt = [ownerGen |-> 0, procGen |-> 0]
+/\ scenario = "race"
+/\ req = [ phase |-> "none",
+  origin |-> 0,
+  bearer |-> 0,
+  arrival |-> 0,
+  admittedLease |-> 0,
+  tracked |-> FALSE,
+  executed |-> 0 ]
+/\ lease = [leaseId |-> 0, leaseActive |-> FALSE, leaseDrained |-> TRUE]
+/\ msgs = (2 :> "owned" @@ 3 :> "absent")
+/\ waitQ = <<>>
+/\ disruption = "none"
+/\ held = 0
+
+State 7: <FinishStop line 199, col 3 to line 202, col 77 of module RouterResident>
+/\ p = [ procGen |-> 1,
+  state |-> "none",
+  lastOwnerGen |-> 1,
+  procRetain |-> FALSE,
+  timer |-> "off",
+  cause |-> "compactCheck",
+  exposedPrivacy |-> 0 ]
+/\ t = [ phase |-> "claimed",
+  delivery |-> "prepared",
+  path |-> "hot",
+  targetPrivacy |-> 0,
+  base |-> 1,
+  proof |-> FALSE,
+  effect |-> "clean",
+  reply |-> "none",
+  validResume |-> TRUE ]
+/\ db = [ ownerGen |-> 2,
+  status |-> "busy",
+  owner |-> 2,
+  scopeEpoch |-> 0,
+  storageConfirmed |-> FALSE,
+  reason |-> "ok",
+  cancelledNotice |-> FALSE,
+  committedPrivacy |-> 0,
+  watermark |-> 1 ]
+/\ receipt = [ownerGen |-> 0, procGen |-> 0]
+/\ scenario = "race"
+/\ req = [ phase |-> "none",
+  origin |-> 0,
+  bearer |-> 0,
+  arrival |-> 0,
+  admittedLease |-> 0,
+  tracked |-> FALSE,
+  executed |-> 0 ]
+/\ lease = [leaseId |-> 0, leaseActive |-> FALSE, leaseDrained |-> TRUE]
+/\ msgs = (2 :> "owned" @@ 3 :> "absent")
+/\ waitQ = <<>>
+/\ disruption = "none"
+/\ held = 0
+
+226 states generated, 58 distinct states found, 16 states left on queue.
+The depth of the complete state graph search is 7.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 7 and the 95th percentile is 7).
+Finished in 01s at (<timestamp>)

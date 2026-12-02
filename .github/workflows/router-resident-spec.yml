@@ -1,0 +1,44 @@
+name: Router resident specification
+
+on:
+  push:
+    paths:
+      - 'docs/spec/**'
+      - 'tools/spec/**'
+      - 'apps/server/src/acp/router-*'
+      - 'apps/server/src/db/router-*'
+      - 'apps/server/src/services/router-continuation.ts'
+      - 'apps/server/src/services/primary-router.ts'
+      - 'apps/server/src/services/memory-budget.ts'
+      - 'apps/server/src/acp/model-tier-channel.ts'
+  pull_request:
+    paths:
+      - 'docs/spec/**'
+      - 'tools/spec/**'
+      - 'apps/server/src/acp/router-*'
+      - 'apps/server/src/db/router-*'
+      - 'apps/server/src/services/router-continuation.ts'
+      - 'apps/server/src/services/primary-router.ts'
+      - 'apps/server/src/services/memory-budget.ts'
+      - 'apps/server/src/acp/model-tier-channel.ts'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Download TLC 2.19
+        run: |
+          TLA2TOOLS_JAR="$HOME/.local/share/tla2tools/tla2tools.jar"
+          mkdir -p "$(dirname "$TLA2TOOLS_JAR")"
+          curl --fail --location --retry 3 --output "$TLA2TOOLS_JAR" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $TLA2TOOLS_JAR" | sha256sum --check
+      - run: bash tools/spec/check-router-resident.sh
