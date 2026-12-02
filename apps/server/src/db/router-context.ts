@@ -21,15 +21,15 @@ export function routerOrigins(db: DatabaseSync, task: TurnV2, seq: number, settl
 }
 
 export function routerBypassedMessages(
-  db: DatabaseSync, sessionId: string, previousSeq: number, minCurrentSeq: number, members: readonly string[],
+  db: DatabaseSync, sessionId: string, previousSeq: number, currentSeq: number, members: readonly string[],
 ) {
-  if (minCurrentSeq <= previousSeq + 1) return []
+  if (currentSeq <= previousSeq) return []
   return db.prepare(`
     SELECT m.id, m.seq, m.role, m.text, m.reply_to_message_id FROM messages m
-    WHERE m.session_id=? AND m.role IN ('user','assistant') AND m.seq>? AND m.seq<?
+    WHERE m.session_id=? AND m.role IN ('user','assistant') AND m.seq>? AND m.seq<=?
       AND m.id NOT IN (SELECT value FROM json_each(?))
     ORDER BY m.seq
-  `).all(sessionId, previousSeq, minCurrentSeq, JSON.stringify(members)).map((row) => {
+  `).all(sessionId, previousSeq, currentSeq, JSON.stringify(members)).map((row) => {
     const messageId = String(row.id)
     const role = String(row.role) as 'user' | 'assistant'
     return {
@@ -37,6 +37,13 @@ export function routerBypassedMessages(
       attachmentIds: role === 'user' ? attachmentIdsForMessage(db, messageId) : [],
     }
   })
+}
+
+export function invalidateReadyRouterScope(db: DatabaseSync, homeScope: string, routerId: string, reason: string) {
+  db.prepare(`
+    UPDATE session_bindings SET status='invalid', invalidation_reason=?, version=version+1
+    WHERE home_scope=? AND router_id=? AND status='ready'
+  `).run(reason, homeScope, routerId)
 }
 
 export function updateRouterCompactedBinding(

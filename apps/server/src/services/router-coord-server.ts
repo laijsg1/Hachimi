@@ -42,7 +42,13 @@ type Connection = {
   turn?: TurnLease
   revoke: () => void
 }
-type AuthEntry = Grant | Connection
+type AdmittedConnection = {
+  kind: 'connection'
+  connection: Connection
+  admittedLease: TurnLease | undefined
+  revoke: () => void
+}
+type AuthEntry = Grant | AdmittedConnection
 const supportedVersions = ['2025-11-25', '2025-06-18', '2025-03-26']
 const initializeParams = z.object({ protocolVersion: z.string().min(1).max(64) })
 const toolParams = z.strictObject({
@@ -116,12 +122,13 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
         ...(isError ? { isError: true } : {}),
       }
     }
-    if (!entry.accepting) throw new BrokerError(401, 'router_grant_invalid')
-    const meta = handleConnectionMeta(entry, rpc)
+    if (!entry.connection.accepting) throw new BrokerError(401, 'router_grant_invalid')
+    const { connection, admittedLease } = entry
+    const meta = handleConnectionMeta(connection, rpc)
     if (meta.handled) return meta.result
-    const lease = entry.turn
-    if (!lease || !lease.accepting || !lease.live() || lease.signal.aborted) {
-      entry.lateCalls++
+    const lease = admittedLease
+    if (!lease || connection.turn !== lease || !lease.accepting || !lease.live() || lease.signal.aborted) {
+      connection.lateCalls++
       return {
         content: [{ type: 'text', text: JSON.stringify({ error: 'router_turn_inactive' }) }],
         isError: true,
@@ -147,7 +154,7 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
   const server = await listenBroker<AuthEntry>(options.port ?? 0, (header) => {
     if (!header) return
     const conn = connections.get(header)
-    if (conn) return conn.accepting ? conn : undefined
+    if (conn) return conn.accepting ? { kind: 'connection', connection: conn, admittedLease: conn.turn, revoke: conn.revoke } : undefined
     const grant = grants.get(header)
     if (!grant) return
     if (!grant.accepting) return
@@ -159,8 +166,19 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
     return grant
   }, dispatch, proxy ? proxy.connect : undefined, (entry, abort) => {
     const request = Promise.withResolvers<void>()
-    entry.inflight.set(abort, request.promise)
-    return () => { entry.inflight.delete(abort); request.resolve() }
+    if (entry.kind === 'grant') {
+      entry.inflight.set(abort, request.promise)
+      return () => { entry.inflight.delete(abort); request.resolve() }
+    }
+    const { connection, admittedLease } = entry
+    connection.inflight.set(abort, request.promise)
+    const leaseInflight = admittedLease?.accepting ? request.promise : undefined
+    if (leaseInflight) admittedLease!.inflight.add(leaseInflight)
+    return () => {
+      connection.inflight.delete(abort)
+      if (leaseInflight) admittedLease!.inflight.delete(leaseInflight)
+      request.resolve()
+    }
   })
 
   return {

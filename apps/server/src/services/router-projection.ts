@@ -66,12 +66,11 @@ export function projectRouterInput(db: ReturnType<typeof openDatabase>, task: Tu
   function material(seed: boolean) {
     const before = seed ? undefined : previous.projection
     const memberIds = members.map(({ messageId }) => messageId)
-    const minCurrentSeq = Math.min(...members.map(({ seq: memberSeq }) => memberSeq))
     return {
       current,
       background: seed
         ? routerOrigins(db, task, seq, settled, memberIds)
-        : routerBypassedMessages(db, task.sessionId, previous.seq, minCurrentSeq, memberIds),
+        : routerBypassedMessages(db, task.sessionId, previous.seq, seq, memberIds),
       tasks: changed(tasks, ({ id }) => id, before?.tasks ?? {}, projection.tasks),
       removedTasks: removed(before?.tasks ?? {}, projection.tasks),
       memory: changed(memory, memoryKey, before?.memory ?? {}, projection.memory),

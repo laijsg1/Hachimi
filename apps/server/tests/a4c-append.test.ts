@@ -386,6 +386,41 @@ it('R6: queues rapid double-append and append-then-steer while target is in canc
     const cold2Texts = cold2.filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
     expect(cold2Texts.some((b) => b._meta?.['hachimi/context'] === 'steer' && b.text.includes('Switch primary focus to Q4'))).toBe(true)
     expect(cold2Texts.some((b) => b._meta?.['hachimi/context'] === 'append' && b.text.includes('Keep this extra check'))).toBe(true)
+    const w2Claimed = claimTask(db, h.sessionId, 'worker', 'epoch', 720)!
+    completeTask(db, w2Claimed, 'completed', 730, null, { text: 'w2 complete', attachments: [] })
+
+    // Case 3 (P1-9): stacked append + steer held on uncertain external op surfaces ALL instructions in order.
+    h.admit('Run external write task', { deterministic: true })
+    const w3 = h.claim('worker')
+    recordOperation(db, w3, 'op-uncertain-1', 'POST /items', 'dispatched_unknown', 800)
+
+    const req5 = h.admit('Append extra metric')
+    const r5 = h.claim('router')
+    const heldApp = commitRouterMutation(db, r5, {
+      action: 'append_worker', callId: 'c-app-held', turnId: w3.id, generation: 1,
+      instruction: 'Append extra metric', sourceMessageId: req5.message.id,
+    }, 810)!
+    expect(heldApp.cancellation?.task.executionStatus).toBe('cancelling')
+
+    const req6 = h.admit('Redirect to Q4')
+    const r6 = h.claim('router')
+    const heldStr = commitRouterMutation(db, r6, {
+      action: 'steer_worker', callId: 'c-str-held', turnId: w3.id, generation: 1,
+      instruction: 'Redirect to Q4', sourceMessageId: req6.message.id,
+    }, 815)!
+    expect(heldStr.cancellation?.task.executionStatus).toBe('cancelling')
+
+    const heldResult = settleCancellation(db, heldStr.cancellation!.task, 820, 'epoch', true)!
+    expect(heldResult.successor).toBeUndefined()
+    expect(heldResult.heldSteerInstruction).toBe('Append extra metric\n\nRedirect to Q4')
+    expect(db.prepare('SELECT kind, instruction, status FROM steer_queue WHERE target_turn_id = ? ORDER BY created_at_ms ASC, rowid ASC').all(w3.id)).toEqual([
+      { kind: 'append', instruction: 'Append extra metric', status: 'needs_review' },
+      { kind: 'steer', instruction: 'Redirect to Q4', status: 'needs_review' },
+    ])
+    const noticeText = listMessagesV2(db, h.sessionId, { limit: 100 }).find((m) => m.id === heldResult.message?.id)?.text ?? ''
+    expect(noticeText).toContain('追加信息指令「Append extra metric」')
+    expect(noticeText).toContain('改向指令「Redirect to Q4」')
+    expect(noticeText.indexOf('Append extra metric')).toBeLessThan(noticeText.indexOf('Redirect to Q4'))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

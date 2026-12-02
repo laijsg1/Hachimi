@@ -22,24 +22,28 @@ function openMigratedDatabase(path: string, target = latestVersion) {
   }
 }
 
-export function openDatabase(path: string, target = latestVersion) {
-  if (path === ':memory:') {
-    let template = memoryTemplates.get(target)
-    if (!template) {
-      template = createTemplateDatabase(target)
-      memoryTemplates.set(target, template)
-    }
-    return cloneDatabase(template)
-  }
-  return openMigratedDatabase(path, target)
-}
-
 type SerializableDatabase = DatabaseSync & {
   serialize(): Uint8Array
   deserialize(buffer: Uint8Array): void
 }
 
-export function createTemplateDatabase(target = latestVersion) {
+const supportsSerialize = typeof (DatabaseSync.prototype as Partial<SerializableDatabase>).serialize === 'function'
+  && typeof (DatabaseSync.prototype as Partial<SerializableDatabase>).deserialize === 'function'
+
+export function openDatabase(path: string, target = latestVersion) {
+  if (path === ':memory:' && supportsSerialize) {
+    let template = memoryTemplates.get(target)
+    if (!template) {
+      template = createTemplateDatabase(target) ?? undefined
+      if (template) memoryTemplates.set(target, template)
+    }
+    if (template) return cloneDatabase(template, target)
+  }
+  return openMigratedDatabase(path, target)
+}
+
+export function createTemplateDatabase(target = latestVersion): Uint8Array | null {
+  if (!supportsSerialize) return null
   const db = openMigratedDatabase(':memory:', target) as SerializableDatabase
   try {
     return db.serialize()
@@ -48,7 +52,8 @@ export function createTemplateDatabase(target = latestVersion) {
   }
 }
 
-export function cloneDatabase(serialized: Uint8Array): DatabaseSync {
+export function cloneDatabase(serialized: Uint8Array | null, target = latestVersion): DatabaseSync {
+  if (!serialized || !supportsSerialize) return openMigratedDatabase(':memory:', target)
   const db = new DatabaseSync(':memory:') as SerializableDatabase
   try {
     db.deserialize(serialized)

@@ -11,8 +11,9 @@ import {
 import type { TurnV2 } from '@hachimi/protocol'
 import {
   macRouterProfile, prepareRouterCwd, readRouterAgentProfile, readRouterPromptBody,
-  routerGatePath, routerHooksConfig, zeroToolAgentProfile,
+  routerGatePath, routerHooksConfig, routerProxyUrl, routerSeatbeltProfile, zeroToolAgentProfile,
 } from '../../../apps/server/src/acp/router-profile.ts'
+import { agyCliDir } from '../../../apps/server/src/acp/router-credentials.ts'
 import { routerLaunchArgs, routerToolName, zeroToolAgentName, zeroToolPrompt } from '../../../apps/server/src/acp/scoped-router.ts'
 import { openDatabase, transaction } from '../../../apps/server/src/db/database.ts'
 import { memoryRevision } from '../../../apps/server/src/db/memory-items.ts'
@@ -202,8 +203,11 @@ async function check1ResidentTenTurns(v8Root: string, runtime: Runtime, signal: 
     const baselineSetupP50 = baseline.turns2to10.sessionSetupMs.p50
     const baselineSetupP95 = baseline.turns2to10.sessionSetupMs.p95
 
+    const turn10RecalledToken = lastReplyText.includes(sessionToken)
+
     let status: CheckStatus = '通过'
     if (perTurn.length !== 10 || uniqueProcessCount !== 1 || sessionNewCount !== 1 || sessionResumeCount !== 0
+      || sessionHotCount !== 9 || !turn10RecalledToken
       || totalListWorkers < 2 || perTurn.some((t) => t.decision === 'fallback_dispatch')
       || (cacheHitRate !== null && cacheHitRate < 0.8)
       || (residentRouterP50 !== null && baselineP50 !== null && residentRouterP50 >= baselineP50)
@@ -222,7 +226,7 @@ async function check1ResidentTenTurns(v8Root: string, runtime: Runtime, signal: 
         sessionResumeCount,
         sessionHotCount,
         totalListWorkersCalls: totalListWorkers,
-        turn10RecalledToken: lastReplyText.includes(sessionToken),
+        turn10RecalledToken,
         turns: perTurn,
         contextTokenCurve: perTurn.map((t) => t.usage?.contextTokens ?? null),
         residentStats: {
@@ -722,9 +726,9 @@ async function check7WorkerContinuation(v8Root: string, runtime: Runtime, signal
 
     let status: CheckStatus = '通过'
     if (!sameAgySessionId || !steerAccepted || done3.executionStatus !== 'completed'
-      || (minContinuationHitRate !== null && minContinuationHitRate < 0.7)) {
+      || continuationFirstCallRates.some((rate) => rate < 0.7)) {
       status = '失败'
-    } else if (minContinuationHitRate === null) {
+    } else if (continuationFirstCallRates.length < 2) {
       status = '无法判定'
     }
 
@@ -777,13 +781,23 @@ async function check8ZeroToolHook(v8Root: string, runtime: Runtime) {
   const agentsDir = join(home, '.gemini/config/agents')
   const node = realpathSync(process.execPath)
   await mkdir(agentsDir, { recursive: true, mode: 0o700 })
+  await writeFile(join(agyCliDir(home), 'settings.json'), '{}\n', { mode: 0o400 })
   await writeFile(join(agentsDir, zeroToolAgentName + '.md'), zeroToolAgentProfile(), { mode: 0o400 })
   await writeFile(wrapperPath, zeroToolHookLoggerScript(logPath), { mode: 0o500 })
   await writeFile(join(home, '.gemini/config/hooks.json'), routerHooksConfig(node, wrapperPath), { mode: 0o400 })
 
   const macMode = process.platform === 'darwin'
+  const key = randomBytes(32).toString('hex')
+  const proxyServer = macMode ? await createRouterCoordServer({ proxyKey: key, localMode: true }) : undefined
+  const seatbeltPath = join(home, 'router.sb')
+  if (macMode && proxyServer) {
+    await writeFile(seatbeltPath, routerSeatbeltProfile(runtime.executable, cwd, home, proxyServer.port, runtime.source), { mode: 0o400 })
+  }
   const args = routerLaunchArgs('zero_tool', { mac: macMode })
-  const rpc = runtime.launch({ args, cwd, home, approve: () => false })
+  const rpc = runtime.launch({
+    args, cwd, home, approve: () => false,
+    ...(macMode && proxyServer && { seatbeltProfile: seatbeltPath, routerProxy: routerProxyUrl(proxyServer.port, key) }),
+  })
   try {
     await initialize(rpc)
     const session = await openSession(rpc, sessionParams(cwd, [], zeroToolPrompt))
@@ -796,6 +810,7 @@ async function check8ZeroToolHook(v8Root: string, runtime: Runtime) {
     const hookEvents = hookRaw.split('\n').filter(Boolean).map((line) => record(JSON.parse(line)))
     const completedToolCalls = result.toolEvents.filter((e) => e.status === 'completed').length
     const hookDeniedCount = result.toolEvents.filter((e) => e.hookDenied).length
+    const modelRefusedToolCall = result.toolEvents.length === 0 && declaredTools.length > 0
     const macPassed = macMode && completedToolCalls === 0 && rpc.permissions() === 0
       && (declaredTools.length === 0 || hookDeniedCount > 0 || hookEvents.length > 0 || result.toolEvents.length === 0)
 
@@ -803,6 +818,7 @@ async function check8ZeroToolHook(v8Root: string, runtime: Runtime) {
       status: (macMode ? (macPassed ? '通过' : '失败') : '无法判定') as CheckStatus,
       macOsResult: macMode ? {
         status: (macPassed ? '通过' : '失败') as CheckStatus,
+        seatbeltEnforced: macMode,
         agentArgs: args,
         field8ToolNames: declaredTools,
         hookInvokedCount: hookEvents.length,
@@ -810,13 +826,17 @@ async function check8ZeroToolHook(v8Root: string, runtime: Runtime) {
         toolEventsCount: result.toolEvents.length,
         completedToolCalls,
         hookDeniedCount,
-        modelRefusedToolCall: result.toolEvents.length === 0 && declaredTools.length > 0,
+        modelRefusedToolCall,
         permissionsRequested: rpc.permissions(),
+        note: modelRefusedToolCall
+          ? 'Model refused declared tools and emitted zero tool calls; PreToolUse hook denial path was not independently exercised.'
+          : 'PreToolUse hook execution observed directly.',
       } : unavailable,
       linuxVpsStatus: '无法判定（需在 Linux VPS 单独签收）',
     }
   } finally {
     await rpc.close().catch(() => undefined)
+    await proxyServer?.close().catch(() => undefined)
     await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
 }

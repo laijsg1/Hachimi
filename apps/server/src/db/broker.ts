@@ -27,7 +27,17 @@ export function saveBrokerAccount(db: DatabaseSync, entry: {
     VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'connected')
     ON CONFLICT(id) DO UPDATE SET connection_id = excluded.connection_id, label = excluded.label, endpoint = excluded.endpoint,
       record_id = excluded.record_id, binding_hash = excluded.binding_hash, record_version = excluded.record_version,
-      credential_version = broker_accounts.credential_version + 1, status = 'connected'
+      credential_version = CASE
+        WHEN broker_accounts.status <> 'connected'
+          OR broker_accounts.connection_id <> excluded.connection_id
+          OR broker_accounts.endpoint <> excluded.endpoint
+          OR broker_accounts.record_id <> excluded.record_id
+          OR broker_accounts.binding_hash <> excluded.binding_hash
+          OR broker_accounts.record_version <> excluded.record_version
+        THEN broker_accounts.credential_version + 1
+        ELSE broker_accounts.credential_version
+      END,
+      status = 'connected'
     RETURNING *
   `).get(entry.id, entry.connectionId, entry.label, entry.endpoint, entry.recordId, entry.bindingHash, entry.recordVersion))
 }

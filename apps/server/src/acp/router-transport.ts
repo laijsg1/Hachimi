@@ -48,15 +48,15 @@ export async function startRouterTransport(state: {
   const { boundary, options, systemPromptAppend } = state
   const { signal } = opening
   let proc!: RouterProcess
-  const coordConnection = opening.mode === 'coord' && state.openConnection
+  const coordConnection = opening.mode === 'coord' && opening.turnLease && state.openConnection
     ? state.openConnection(opening.continuation?.scope.routerId ?? opening.usage.productSessionId ?? 'coord', () => {
-      if (state.process() === proc && !proc.stop) {
+      if (proc && state.process() === proc && !proc.stop) {
         state.failRound()
         void state.stop(proc).catch(() => undefined)
       }
     })
     : undefined
-  const mount = coordConnection?.server ?? (opening.mode === 'coord' ? opening.coordination : undefined)
+  const mount = opening.mode === 'coord' ? (opening.turnLease ? coordConnection?.server : opening.coordination) : undefined
   const activation = opening.mode === 'coord' && opening.continuation && mount
     ? { ...opening.continuation.scope, mount } : undefined
   const owner = () => state.current()
@@ -73,8 +73,8 @@ export async function startRouterTransport(state: {
     assertRouterCwd(boundary.cwd)
     transport = await boundary.launch(signal, opening.mode, activation, mount)
   } catch (error) {
-    coordConnection?.revoke()
-    release()
+    try { coordConnection?.revoke() }
+    finally { release() }
     throw error
   }
   const death = new AbortController()

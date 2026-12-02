@@ -26,21 +26,31 @@ const runtime = '/run/hachimi-router'
 const credential = join(vpsRouterCredentials, routerTokenName)
 const cache = createSessionCache(join(runtime, 'session-cache'), runtime)
 await cache.purge()
-type ActiveSlot = { socket: Socket; credential?: string }
+type ActiveSlot = { socket: Socket; credential?: string; done: Promise<void> }
 const rawMicroLimit = Number(process.env.HACHIMI_ROUTER_VPS_MICRO_LIMIT)
 const microLimit = Number.isSafeInteger(rawMicroLimit) && rawMicroLimit > 0 ? rawMicroLimit : 2
 const coordSlots = new Map<string, ActiveSlot>()
 const microSlots = new Set<ActiveSlot>()
+const activeScopes = new Map<string, Set<Promise<void>>>()
 const pendingPurges = new Map<string, Promise<void>>()
 let globalPurge: Promise<void> = Promise.resolve()
+let purging = false
 const credentialKey = randomBytes(32)
 const credentialDigest = () => createHmac('sha256', credentialKey).update(routerFileDigest(credential)).digest('hex')
 
 async function enqueuePurge(homeScope?: string) {
   if (!homeScope) {
     const run = globalPurge.catch(() => undefined).then(async () => {
-      await Promise.allSettled(pendingPurges.values())
-      await cache.purge()
+      purging = true
+      try {
+        await Promise.allSettled([
+          ...pendingPurges.values(),
+          ...[...coordSlots.values(), ...microSlots].map((slot) => slot.done),
+        ])
+        await cache.purge()
+      } finally {
+        purging = false
+      }
     })
     globalPurge = run
     await run
@@ -52,7 +62,11 @@ async function enqueuePurge(homeScope?: string) {
     await existing
     return
   }
-  const run = cache.purge(homeScope).finally(() => { pendingPurges.delete(homeScope) })
+  const run = (async () => {
+    const scopes = activeScopes.get(homeScope)
+    if (scopes?.size) await Promise.allSettled(scopes)
+    await cache.purge(homeScope)
+  })().finally(() => { pendingPurges.delete(homeScope) })
   pendingPurges.set(homeScope, run)
   await run
 }
@@ -72,17 +86,42 @@ async function serve(socket: Socket, binary: string) {
     acceptRouterPreface(socket)
     return
   }
-  const slot: ActiveSlot = { socket }
+  const activationScope = request.mode === 'coord' ? request.activation?.homeScope : undefined
+  while (purging || (activationScope && pendingPurges.has(activationScope))) {
+    await (purging ? globalPurge : pendingPurges.get(activationScope!))?.catch(() => undefined)
+  }
+  lifetime.signal.throwIfAborted()
+  const slotDone = Promise.withResolvers<void>()
+  const slot: ActiveSlot = { socket, done: slotDone.promise }
   let releaseSlot: () => void
   if (request.mode === 'coord') {
     const slotKey = request.activation?.routerId ?? '__default__'
     if (coordSlots.has(slotKey)) throw new Error('router_vps_busy')
     coordSlots.set(slotKey, slot)
-    releaseSlot = () => { if (coordSlots.get(slotKey) === slot) coordSlots.delete(slotKey) }
+    if (activationScope) {
+      let scopeSet = activeScopes.get(activationScope)
+      if (!scopeSet) {
+        scopeSet = new Set()
+        activeScopes.set(activationScope, scopeSet)
+      }
+      scopeSet.add(slotDone.promise)
+    }
+    releaseSlot = () => {
+      if (coordSlots.get(slotKey) === slot) coordSlots.delete(slotKey)
+      if (activationScope) {
+        const scopeSet = activeScopes.get(activationScope)
+        scopeSet?.delete(slotDone.promise)
+        if (scopeSet?.size === 0) activeScopes.delete(activationScope)
+      }
+      slotDone.resolve()
+    }
   } else {
     if (microSlots.size >= microLimit) throw new Error('router_vps_busy')
     microSlots.add(slot)
-    releaseSlot = () => { microSlots.delete(slot) }
+    releaseSlot = () => {
+      microSlots.delete(slot)
+      slotDone.resolve()
+    }
   }
   let home: string | undefined
   try {

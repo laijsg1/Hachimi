@@ -60,6 +60,12 @@ export function createRouterResident(state: {
     state.setRound(compactRound)
     const interrupted = Promise.withResolvers<undefined>()
     const listen = addAbortListener(boundary, () => interrupted.resolve(undefined))
+    const stopWatch = continuation.watchCompact?.(() => {
+      if (compacting?.proc === proc) compacting.invalidated = true
+      continuation.invalidateBinding?.('router_privacy_changed')
+      proc.retain = undefined
+      controller.abort()
+    })
     try {
       const { run: prompt } = proc.usage.prompt(proc.client, sessionId, compactRound.blocks, {
         context: compactRound.usage,
@@ -94,6 +100,7 @@ export function createRouterResident(state: {
       const invalidated = compacting?.invalidated ?? false
       proc.retain = !invalidated && !compactRound.failed && !proc.death.signal.aborted ? sessionId : undefined
     } finally {
+      stopWatch?.()
       listen[Symbol.dispose]()
       state.setRound(undefined)
       if (compacting?.invalidated) proc.retain = undefined
@@ -110,11 +117,25 @@ export function createRouterResident(state: {
       return
     }
     const controller = new AbortController()
-    const promise = runCompact(proc, controller)
-    const entry = { proc, controller, invalidated: false, promise }
+    const entry = { proc, controller, invalidated: false, promise: undefined as unknown as Promise<void> }
+    entry.promise = (async () => {
+      if (proc.coordContinuation?.verifyCompact && !await proc.coordContinuation.verifyCompact().catch(() => false)) {
+        entry.invalidated = true
+        proc.coordContinuation.invalidateBinding?.('router_privacy_changed')
+        proc.retain = undefined
+        await state.stop(proc).catch(() => undefined)
+        return
+      }
+      if (entry.invalidated || controller.signal.aborted || proc.death.signal.aborted || proc.stop) {
+        proc.retain = undefined
+        await state.stop(proc).catch(() => undefined)
+        return
+      }
+      await runCompact(proc, controller)
+    })()
     compacting = entry
     try {
-      await promise
+      await entry.promise
     } finally {
       if (compacting === entry) compacting = undefined
     }

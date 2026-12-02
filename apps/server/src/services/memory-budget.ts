@@ -80,7 +80,8 @@ export function createMemoryBudget(options: {
   }
 
   function effectiveAvailable() {
-    return availableBytes() + Math.max(0, activeWorkerRss())
+    const creditedWorkerRss = Math.min(Math.max(0, activeWorkerRss()), slots * workerBytes)
+    return availableBytes() + creditedWorkerRss
   }
 
   function routerReserve(count = Math.max(1, residents.size)) {

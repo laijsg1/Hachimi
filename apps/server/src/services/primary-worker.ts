@@ -198,7 +198,8 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       if (lastDirectory) syncDirectory(lastDirectory)
       const reply = status === 'completed' && !signal.aborted && !handback
         ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), opening), reportScope, Boolean(project || chainId || nativeScoped)) : undefined
-      if (status === 'cancelled' && (chainId || project || nativeScoped || cwd === directory)) {
+      if ((status === 'cancelled' || (status === 'interrupted_unknown' && signal.aborted && state.drained))
+        && (chainId || project || nativeScoped || cwd === directory)) {
         await sealPartialWorkerReports(db, workspace, attachments, task, reportScope)
       }
       const { limited, failureReason, execution } = routing.result()

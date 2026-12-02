@@ -61,6 +61,9 @@ export type RouterContinuation = {
   captured(capture: UsageCapture): void
   settled(stored: boolean, drained: boolean): void
   onCompacted?: (info: { contextTokens: number | null; modelCallMs: number }) => void
+  verifyCompact?: () => Promise<boolean>
+  watchCompact?: (invalidate: () => void) => () => void
+  invalidateBinding?: (reason: string) => void
 }
 export type ActiveRound = RouterRound & { session?: string; tools: Set<string>; failed: boolean; sent?: boolean; terminal?: boolean; unconfirmed?: boolean; observedContext?: boolean }
 export type RouterExecutorOptions = {
@@ -247,7 +250,8 @@ export class RouterAcpExecutor {
     for (let retry = 0; ; retry++) {
       await this.reset
       round.signal.throwIfAborted()
-      if (this.hot && (this.hot.death.signal.aborted || this.hot.stop || this.hot.mode !== round.mode || (round.mode === 'coord' && round.continuation))) {
+      if (this.hot && (this.hot.death.signal.aborted || this.hot.stop || this.hot.mode !== round.mode
+        || (round.mode === 'coord' && (round.continuation || Boolean(this.hot.coordConnection) !== Boolean(round.turnLease))))) {
         if (this.hot.mode === 'coord' && this.hot.coordScope && round.mode === 'coord' && (!round.continuation || !round.continuation.scope.sessionId)) {
           this.hot.retain = undefined
         }
@@ -263,7 +267,7 @@ export class RouterAcpExecutor {
         const previous = continuation?.scope.sessionId
         const expected = continuation?.expected
         if (previous && (!expected || expected.providerVersion !== proc.version)) throw new Error('router_resume_provider_changed')
-        const mcpServer = round.mode === 'coord' ? (proc.coordConnection?.server ?? round.coordination) : undefined
+        const mcpServer = round.mode === 'coord' ? (round.turnLease ? proc.coordConnection?.server : round.coordination) : undefined
         if (round.mode === 'coord' && !mcpServer) throw new Error('router_coord_server_missing')
         const config = {
           signal, requireMode: false, mcpServers: mcpServer ? [mcpServer] : [],

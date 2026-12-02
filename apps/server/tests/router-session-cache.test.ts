@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { Agent, request } from 'node:http'
+// eslint-disable-next-line hachimi/no-fixed-wait -- observe that lease.drain() stays pending while a partial HTTP request is mid-body before finishing EOF
+import { setTimeout as delay } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -282,6 +284,61 @@ it('enforces two-layer coord auth: connection-level methods work unleased, unlea
     gate.resolve()
     await pendingCall
     expect(disconnected).toBe(0)
+
+    // P0-1: HTTP admission binds turn lease before body parsing; drain() waits for body parsing,
+    // and requests admitted between turns cannot hijack a newly attached Turn B lease.
+    const partialCall = (bodyTail: string, onHeadersFlushed: () => Promise<void> | void) => {
+      const responseReady = Promise.withResolvers<{ status: number | undefined; body: string }>()
+      const req = request(conn.server.url, {
+        method: 'POST',
+        headers: { authorization: token, 'content-type': 'application/json' },
+      }, (res) => {
+        let body = ''
+        res.setEncoding('utf8').on('data', (chunk: string) => { body += chunk })
+        res.on('end', () => responseReady.resolve({ status: res.statusCode, body }))
+      })
+      req.write('{"jsonrpc":"2.0","id":99,')
+      return {
+        finish: async () => {
+          await onHeadersFlushed()
+          req.end(bodyTail)
+          return responseReady.promise
+        },
+      }
+    }
+
+    // 1) Admitted during Turn A: Turn A's drain() waits for the request while it is still parsing its body.
+    let toolACalled = 0
+    const leaseA = conn.attachTurn(t1, new AbortController().signal, () => true, () => { toolACalled++; return [] })
+    let drainSettled = false
+    let drainPromise!: Promise<boolean>
+    const slowA = partialCall('"method":"tools/call","params":{"name":"list_workers","arguments":{}}}', async () => {
+      await delay(25)
+      drainPromise = leaseA.drain().then((clean) => { drainSettled = true; return clean })
+      await delay(25)
+      expect(drainSettled).toBe(false)
+    })
+    const resA = await slowA.finish()
+    expect(await drainPromise).toBe(true)
+    expect(resA.status).toBe(200)
+    expect(JSON.parse((JSON.parse(resA.body) as { result: { content: { text: string }[] } }).result.content[0]!.text))
+      .toEqual({ error: 'router_turn_inactive' })
+    expect(toolACalled).toBe(0)
+
+    // 2) Admitted between turns, body finishes after Turn B attaches: must NOT run Turn B's tool.
+    let toolBCalled = 0
+    let leaseB!: ReturnType<typeof conn.attachTurn>
+    const slowBetween = partialCall('"method":"tools/call","params":{"name":"list_workers","arguments":{}}}', async () => {
+      await delay(25)
+      leaseB = conn.attachTurn(t2, new AbortController().signal, () => true, () => { toolBCalled++; return [] })
+    })
+    const resB = await slowBetween.finish()
+    expect(resB.status).toBe(200)
+    const jsonB = JSON.parse(resB.body) as { result: { isError?: boolean; content: { text: string }[] } }
+    expect(jsonB.result.isError).toBe(true)
+    expect(JSON.parse(jsonB.result.content[0]!.text)).toEqual({ error: 'router_turn_inactive' })
+    expect(toolBCalled).toBe(0)
+    expect(await leaseB.drain()).toBe(true)
   } finally {
     conn.revoke()
     expect(disconnected).toBe(1)
@@ -429,4 +486,49 @@ it('R7: does not cold-rotate on large image attachments, high token count, or lo
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+it('P1-8: backfills intervening messages up to batch leader seq without duplicating batched user origins', () => {
+  using db = openDatabase(':memory:')
+  const sessionId = initializePrimary(db, 1)
+  const epoch = randomUUID()
+  const seed = admitPrimaryMessage(db, sessionId, { localId: 'p18-1', text: 'First turn' }, {
+    runEpoch: epoch, now: 100, deterministic: false, desktop: false, maxPromptBytes: 12 * 1024 * 1024,
+  })
+  if (seed.result !== 'created') throw new Error('expected seed')
+  const t1 = claimTask(db, sessionId, 'router', epoch, 2000)!
+  insertRouterDecision(db, t1, true, 2000)
+  const env = { account: randomUUID(), credential: 'anonymous', backend: 'local', cwd: '/tmp/router-empty', digest: 'policy', mcp: 'coord' }
+  const target1 = {
+    seq: seed.message.seq, settled: 0, memory: t1.memoryRevision, ambient: 0,
+    previousSeq: 0, previousSettled: 0, previousMemory: 0, previousAmbient: 0,
+    inputDigest: 'in1', tasksDigest: 'tk1',
+    projection: { privacy: 0, vault: false, radar: {}, tasks: {}, memory: {}, ambient: {} },
+  }
+  const lease1 = prepareRouterDelivery(db, t1, env, [{ messageId: seed.message.id, seq: seed.message.seq }], target1, undefined)!
+  expect(startRouterDelivery(db, lease1, { sessionId: 's1', providerVersion: '1.0', model: 'neon', thought: 'medium' })).toBe(true)
+  expect(confirmRouterDelivery(db, lease1, { processId: 'p1', processGeneration: 1, modelCallMs: 2001, contextTokens: 100 })).toBe(true)
+  finishRouterDecision(db, t1, 2002, { status: 'completed', text: 'reply 1', fallback: false, timedOut: false })
+
+  // Batch member 1 at seq N, intervening assistant message at seq N+1, batch member 2 (leader) at seq N+2.
+  const b1 = admitPrimaryMessage(db, sessionId, { localId: 'p18-b1', text: 'Batch head' }, {
+    runEpoch: epoch, now: 4000, deterministic: false, desktop: false, maxPromptBytes: 12 * 1024 * 1024,
+  })
+  insertTimelineMessage(db, {
+    id: randomUUID(), sessionId, turnId: null, localId: null, role: 'assistant',
+    text: 'Intervening worker reply at N+1', attachments: [], createdAtMs: 4050,
+  })
+  const b2 = admitPrimaryMessage(db, sessionId, { localId: 'p18-b2', text: 'Batch tail' }, {
+    runEpoch: epoch, now: 4100, deterministic: false, desktop: false, maxPromptBytes: 12 * 1024 * 1024,
+  })
+  if (b1.result !== 'created' || b2.result !== 'created') throw new Error('expected batch')
+  const claimed = claimScheduledTask(db, sessionId, 'router', epoch, 6000)!
+  const previous = readRouterSession(db, sessionId)
+  const snapshot = readTaskContext(db, claimed.task)
+  const material = projectRouterInput(db, claimed.task, snapshot, previous, 6000).material(false)
+
+  expect(material.background.map((entry) => entry.text)).toEqual([
+    'reply 1',
+    'Intervening worker reply at N+1',
+  ])
 })

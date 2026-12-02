@@ -7,7 +7,7 @@ import type { openDatabase } from '../db/database.ts'
 import { confirmRouterDelivery, drainRouterDelivery, invalidateReadyRouter, prepareRouterDelivery, readRouterBinding, readRouterSession,
   routerFenceLive, settleRouterDelivery, startRouterDelivery } from '../db/router-sessions.ts'
 import type { readTaskContext } from '../db/primary-read.ts'
-import { updateRouterCompactedBinding } from '../db/router-context.ts'
+import { invalidateReadyRouterScope, updateRouterCompactedBinding } from '../db/router-context.ts'
 import type { RouterIntentInput } from '../db/router-intent-input.ts'
 import { readRouterHandback } from '../db/worker-handbacks.ts'
 import type { VaultStore } from '../security/vault-store.ts'
@@ -149,6 +149,45 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
               settled(value, released) { stored = value; drained = released },
               onCompacted(info) {
                 updateRouterCompactedBinding(db, lease.homeScope, task.sessionId, info.contextTokens, info.modelCallMs)
+              },
+              async verifyCompact() {
+                if (!platform.available() || !await verifyIdentity()) return false
+                const currentBinding = readRouterBinding(db, task.sessionId)
+                return Boolean(currentBinding && currentBinding.homeScope === lease.homeScope
+                  && currentBinding.status === 'ready' && privacyCurrent())
+              },
+              watchCompact(onInvalid) {
+                let disposed = false
+                let compactTimer: ReturnType<typeof setInterval> | undefined
+                let compactExpiry: ReturnType<typeof setTimeout> | undefined
+                let unwatch: (() => void) | undefined
+                const stop = () => {
+                  if (disposed) return
+                  disposed = true
+                  clearInterval(compactTimer)
+                  clearTimeout(compactExpiry)
+                  unwatch?.()
+                }
+                const check = () => {
+                  if (disposed) return
+                  const currentBinding = readRouterBinding(db, task.sessionId)
+                  if (currentBinding?.homeScope === lease.homeScope && currentBinding.status === 'ready'
+                    && privacyCurrent() && platform.available()) return
+                  stop()
+                  onInvalid()
+                }
+                unwatch = cache.watchRouter(lease.homeScope, () => { check() })
+                const activeExpires = routerPrivacy(db, vault, Date.now()).permissions
+                  .filter(({ watch }) => Object.hasOwn(target.projection.radar, watch)).map(({ expiry }) => expiry)
+                const activeExpiresIn = Math.min(...activeExpires) - Date.now()
+                if (activeExpiresIn >= 0 && activeExpiresIn <= 0x7fff_ffff) {
+                  compactExpiry = setTimeout(() => { check() }, activeExpiresIn + 1).unref()
+                }
+                compactTimer = setInterval(() => { check() }, 250).unref()
+                return stop
+              },
+              invalidateBinding(reason) {
+                invalidateReadyRouterScope(db, lease.homeScope, task.sessionId, reason)
               },
             },
           })

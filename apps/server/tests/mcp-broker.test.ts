@@ -491,3 +491,46 @@ it('R13: keeps mcpSignature stable across different selected tool subsets and in
   await rotated.revoke()
   progress.stop()
 })
+
+it('P1-10: keeps credential_version stable on tool-grant widening via publishConnector and increments on disconnect/endpoint/connection changes', async () => {
+  const f = await fixture()
+  const baseTool = {
+    name: 'read_one', description: 'Read one', inputSchema: { type: 'object' as const },
+    action: 'Read one', access: 'read' as const, transport: 'mcp' as const, outputFields: {},
+  }
+  const extraTool = {
+    name: 'read_two', description: 'Read two', inputSchema: { type: 'object' as const },
+    action: 'Read two', access: 'read' as const, transport: 'mcp' as const, outputFields: {},
+  }
+  f.broker.publishConnector({
+    id: 'conn-stable', connectionId: 'cred-1', label: 'App', endpoint: 'https://app.example.test',
+    tools: [baseTool],
+    async execute() { return { ok: true, data: {} } },
+  })
+  expect(getBrokerAccount(f.db, 'conn-stable')?.credential_version).toBe(1)
+
+  // Widening tool grants on an already-connected app keeps credential_version = 1.
+  f.broker.publishConnector({
+    id: 'conn-stable', connectionId: 'cred-1', label: 'App', endpoint: 'https://app.example.test',
+    tools: [baseTool, extraTool],
+    async execute() { return { ok: true, data: {} } },
+  })
+  expect(getBrokerAccount(f.db, 'conn-stable')?.credential_version).toBe(1)
+
+  // Changing connectionId / endpoint or disconnecting & reconnecting increments credential_version.
+  f.broker.publishConnector({
+    id: 'conn-stable', connectionId: 'cred-2', label: 'App', endpoint: 'https://app.example.test',
+    tools: [baseTool, extraTool],
+    async execute() { return { ok: true, data: {} } },
+  })
+  expect(getBrokerAccount(f.db, 'conn-stable')?.credential_version).toBe(2)
+
+  f.broker.disconnectAccount('conn-stable')
+  expect(getBrokerAccount(f.db, 'conn-stable')?.credential_version).toBe(3)
+  f.broker.publishConnector({
+    id: 'conn-stable', connectionId: 'cred-2', label: 'App', endpoint: 'https://app.example.test',
+    tools: [baseTool, extraTool],
+    async execute() { return { ok: true, data: {} } },
+  })
+  expect(getBrokerAccount(f.db, 'conn-stable')?.credential_version).toBe(4)
+})

@@ -68,10 +68,10 @@ function claimInTransaction(db: DatabaseSync, task: TurnV2, attempt: number, env
       report_scope,tool_profile,mcp_signature,environment_digest,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,'new')
   `).run(homeScope, chainId, env.account, env.credential, env.backend, env.cwd, env.project, env.reportScope, env.profile, env.mcp, env.digest)
   const claimed = db.prepare(`
-    UPDATE session_bindings SET status='busy',version=version+1,report_scope=?,owner_turn_id=?,owner_generation=?,owner_epoch=?,
+    UPDATE session_bindings SET status='busy',version=version+1,report_scope=?,mcp_signature=?,owner_turn_id=?,owner_generation=?,owner_epoch=?,
       last_process_id=NULL,last_process_generation=NULL
     WHERE home_scope=? AND status IN ('new','ready') AND version=? RETURNING version
-  `).get(env.reportScope, task.id, task.generation, task.runEpoch, homeScope, previous?.version ?? 0)
+  `).get(env.reportScope, env.mcp, task.id, task.generation, task.runEpoch, homeScope, previous?.version ?? 0)
   if (typeof claimed?.version !== 'number') throw new Error('session_binding_claim_conflict')
   const fence = claimed.version
   const id = deliveryId ?? randomUUID()

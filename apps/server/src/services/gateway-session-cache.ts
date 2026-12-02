@@ -3,6 +3,7 @@ import { installRouterAmbientRevision } from '../db/router-ambient.ts'
 import { workerMemoryPrivacyRevision } from '../db/memory-items.ts'
 import { workerCacheSocket } from '../acp/executor-socket.ts'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { lstat, readdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -108,6 +109,44 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
     }
   }
 
+  async function sweepWorkerRootDirs() {
+    const workspaceRoot = await realpath(options.launch.cwd).catch(() => undefined)
+    if (!workspaceRoot) return
+    const workerRoot = join(workspaceRoot, '.hachimi-worker')
+    const rootStat = await lstat(workerRoot).catch((error: unknown) => {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (!rootStat?.isDirectory()) return
+    const entries = await readdir(workerRoot).catch((error: unknown) => {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [] as string[]
+      throw error
+    })
+    const liveScopes = new Set<string>()
+    for (const row of db.prepare("SELECT chain_id FROM session_bindings WHERE chain_id IS NOT NULL AND status<>'invalid'").all()) {
+      liveScopes.add(String(row.chain_id))
+    }
+    for (const row of db.prepare("SELECT id FROM turns WHERE execution_status IN ('running','cancelling')").all()) {
+      liveScopes.add(String(row.id))
+    }
+    for (const row of db.prepare(`
+      SELECT c.chain_id FROM task_chain_turns c JOIN turns t ON t.id=c.turn_id
+      WHERE t.execution_status IN ('running','cancelling')
+    `).all()) {
+      liveScopes.add(String(row.chain_id))
+    }
+    let sweepError: unknown
+    for (const entry of entries) {
+      if (liveScopes.has(entry)) continue
+      try {
+        await removeWorkerReportDir(options.launch.cwd, entry)
+      } catch (error) {
+        sweepError ??= error
+      }
+    }
+    if (sweepError) throw sweepError
+  }
+
   async function clear(reason: string, retirement?: Promise<unknown>) {
     epoch.abort()
     await Promise.all([retirement, invalidateResidents(), ...users])
@@ -121,14 +160,25 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
     const unpurged = db.prepare(
       `SELECT home_scope, chain_id, report_scope, cwd FROM session_bindings WHERE status='invalid'${hasPurgedAtMs ? ' AND purged_at_ms IS NULL' : ''}`,
     ).all()
+    let cleanupError: unknown
     for (const row of unpurged) {
       const homeScope = String(row.home_scope)
       const chainId = typeof row.chain_id === 'string' ? row.chain_id : null
       const reportScope = typeof row.report_scope === 'string' ? row.report_scope : null
       const cwd = String(row.cwd)
-      await cleanWorkerDirs(reportScope, cwd, chainId, true).catch(() => undefined)
-      finishPurgedBinding(db, homeScope, clearNow)
+      try {
+        await cleanWorkerDirs(reportScope, cwd, chainId, true)
+        finishPurgedBinding(db, homeScope, clearNow)
+      } catch (error) {
+        cleanupError ??= error
+      }
     }
+    try {
+      await sweepWorkerRootDirs()
+    } catch (error) {
+      cleanupError ??= error
+    }
+    if (cleanupError) throw cleanupError
     removed.clear()
     epoch = new AbortController()
   }

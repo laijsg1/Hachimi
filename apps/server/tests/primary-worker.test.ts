@@ -458,3 +458,62 @@ it('R5: keeps drained = true when cancelling a chain worker with draft report fi
     await rm(dataDir, { recursive: true, force: true })
   }
 })
+
+it('P1-7: seals local partial reports when a cancelled cached worker resolves as interrupted_unknown with drained = true', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'hachimi-worker-p1-7-'))
+  const dataDir = await mkdtemp(join(tmpdir(), 'hachimi-data-p1-7-'))
+  try {
+    using db = openDatabase(join(dataDir, 'test.sqlite'))
+    const now = Date.now()
+    const epoch = randomUUID()
+    const sessionId = initializePrimary(db, now)
+    admitPrimaryMessage(db, sessionId, { localId: 'p1-7-1', text: 'Write long analysis' }, {
+      now, runEpoch: epoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+    })
+    const gen1 = claimTask(db, sessionId, 'worker', epoch, now + 1)!
+    const events = createGatewayEvents()
+    const controller = new AbortController()
+    const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(), controller.signal, 100_000, () => {})
+    const attachments = createAttachmentStore(db, dataDir)
+    const sessionCache = await gatewaySessionCache(db, dataDir, {
+      ...gatewayOptions({ HACHIMI_DATABASE: join(dataDir, 'test.sqlite'), HACHIMI_AUTH_TOKEN: 'tok' }),
+      dataDir,
+      launch: { executable: 'agy', args: [], cwd: workspace, fakeAgy: { scenarioPath: 's', dumpPath: 'd', gateDir: dataDir } },
+    })
+    const worker = createPrimaryWorker({
+      db, events, permissions, workspace, fake: true, desktopAutomationEnabled: false, attachments, sessionCache,
+      modelRouter: new AdaptiveModelRouter(db),
+      executor: {
+        sessionCacheBackend: 'local',
+        async execute(turn) {
+          const reportDir = join(workspace, 'reports', turn.continuation!.activation.reportScope)
+          await mkdir(reportDir, { recursive: true })
+          await writeFile(join(reportDir, 'draft.md'), '# Partial report before force stop')
+          controller.abort()
+          return 'interrupted_unknown'
+        },
+        async close() {},
+      },
+    })
+    const state = { drained: true }
+    try {
+      const res = await worker.execute(gen1, controller.signal, state)
+      expect(res.status).toBe('interrupted_unknown')
+      expect(state.drained).toBe(true)
+
+      completeTask(db, gen1, 'interrupted_unknown', now + 2, '执行中断，外部结果待核对')
+      expect(db.prepare("SELECT name, origin FROM attachments WHERE turn_id = ? AND stored = 1").all(gen1.id)).toEqual([
+        { name: 'draft.md', origin: 'report' },
+      ])
+      expect(db.prepare('SELECT status, report_manifest FROM worker_handoffs WHERE worker_turn_id = ?').get(gen1.id)).toEqual({
+        status: 'interrupted_unknown',
+        report_manifest: JSON.stringify([{ name: 'draft.md', mediaType: 'text/markdown; charset=utf-8' }]),
+      })
+    } finally {
+      permissions.close()
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})
