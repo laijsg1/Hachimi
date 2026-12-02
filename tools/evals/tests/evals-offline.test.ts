@@ -7,7 +7,7 @@ import { describe, expect, test, vi } from 'vitest'
 import { z } from 'zod'
 import modelMenu from '../datasets/fixtures/model-menu.json' with { type: 'json' }
 import { checkBoundaries } from '../src/check-boundaries.ts'
-import { checkDegenerates, checkToolBudget } from '../src/adapters/offline-check.ts'
+import { checkAmbientWindow, checkDegenerates, checkToolBudget } from '../src/adapters/offline-check.ts'
 import { observeWorker } from '../src/adapters/hachimi/agy-runtime.ts'
 import { bandit } from '../src/adapters/hachimi/bandit.ts'
 import { extract, surprise, triage } from '../src/adapters/hachimi/ambient-adapter.ts'
@@ -141,6 +141,24 @@ test('checks tool budget against the production catalog bytes at and beyond the 
   expect(() => checkToolBudget({ ...sample, input: { ...input, budgetBytes: bytes - 1 } })).toThrow('expected <=')
   expect(() => checkToolBudget({ ...sample, input: { ...input, scenario: 'mcp_atlas' } })).toThrow('expected >')
   expect(() => checkToolBudget({ ...sample, input: { ...input, scenario: 'mcp_atlas', budgetBytes: bytes - 1 } })).not.toThrow()
+})
+
+test('rejects ambient fixtures whose recordedAt falls outside the adapter read window', async () => {
+  const { cases } = await loadDataset('holdout')
+  const triageSample = cases.find((row) => row.suite === 'ambient-triage')
+  const backfillSample = cases.find((row) => row.suite === 'ambient-extract' && row.input.mode === 'backfill' &&
+    !/^(?:github|todoist|googlecalendar)$/u.test(row.input.records[0]!.connector))
+  if (!triageSample || triageSample.suite !== 'ambient-triage' || !backfillSample || backfillSample.suite !== 'ambient-extract') {
+    throw new Error('Missing ambient fixtures')
+  }
+  expect(() => checkAmbientWindow(triageSample)).not.toThrow()
+  expect(() => checkAmbientWindow(backfillSample)).not.toThrow()
+  const future = [{ ...triageSample.input.records[0]!, recordedAt: '2026-11-26T09:00:00.000Z' }, ...triageSample.input.records.slice(1)]
+  expect(() => checkAmbientWindow({ ...triageSample, input: { ...triageSample.input, records: future } })).toThrow('outside adapter window')
+  const atBoundary = [{ ...triageSample.input.records[0]!, recordedAt: '2026-11-24T12:00:00.000Z' }, ...triageSample.input.records.slice(1)]
+  expect(() => checkAmbientWindow({ ...triageSample, input: { ...triageSample.input, records: atBoundary } })).toThrow('outside adapter window')
+  const stale = [{ ...backfillSample.input.records[0]!, recordedAt: '2026-11-10T09:00:00.000Z' }, ...backfillSample.input.records.slice(1)]
+  expect(() => checkAmbientWindow({ ...backfillSample, input: { ...backfillSample.input, records: stale } })).toThrow('outside adapter window')
 })
 
 describe('Eval v1.7 offline', () => {

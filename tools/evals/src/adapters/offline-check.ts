@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert'
-import type { EvalInput, ToolBudgetCase } from '../contracts/targets.ts'
+import type { EvalInput, ExtractCase, ToolBudgetCase, TriageCase } from '../contracts/targets.ts'
 import type { checkDatasets } from '../core/dataset.ts'
 import { extractScore, triageScore } from '../core/scorers/ambient.ts'
 import { memoryScore } from '../core/scorers/memory.ts'
@@ -7,6 +7,7 @@ import { heartbeatScore, toolBudgetScore } from '../core/scorers/proactive.ts'
 import { classifyScore, dispatchScore, objectiveScore } from '../core/scorers/routing.ts'
 import { degenerate } from './degenerate/strategies.ts'
 import type { Strategy } from './degenerate/strategies.ts'
+import { ambientWindowViolations } from './hachimi/ambient-adapter.ts'
 import { bandit } from './hachimi/bandit.ts'
 import { checkPublicCorpus } from './hachimi/public-fixture.ts'
 import { checkUsageDecoding } from './hachimi/smoke-proof.ts'
@@ -85,11 +86,24 @@ export function checkToolBudget(sample: ToolBudgetCase) {
     ' bytes, expected ' + (underBudget ? '<= ' : '> ') + limit)
 }
 
+export function checkAmbientWindow(sample: TriageCase | ExtractCase) {
+  const violations = ambientWindowViolations(sample)
+  const first = violations[0]
+  assert.ok(!first, 'DATASET_INVALID: ' + sample.caseId + ' record ' + first?.recordId + ' recordedAt=' +
+    first?.recordedAt + ' outside adapter window [' + first?.after + ', ' + first?.until + ')')
+}
+
 export async function offlineCheck({ dev, holdout, redline }: Awaited<ReturnType<typeof checkDatasets>>) {
   const toolBudgets = Object.fromEntries(Object.entries({ dev, holdout, redline }).map(([split, { cases }]) => {
     const tools = cases.filter((sample) => sample.suite === 'tool-budget')
     tools.forEach(checkToolBudget)
     return [split, tools.length]
+  }))
+  const ambientWindows = Object.fromEntries(Object.entries({ dev, holdout, redline }).map(([split, { cases }]) => {
+    const ambient = cases.filter((sample): sample is TriageCase | ExtractCase =>
+      sample.suite === 'ambient-triage' || sample.suite === 'ambient-extract')
+    ambient.forEach(checkAmbientWindow)
+    return [split, ambient.length]
   }))
   const objective = dev.cases.filter((sample) => sample.suite === 'routing-pareto').flatMap(({ gold }) =>
     'objective' in gold ? [gold.objective] : [])
@@ -100,7 +114,7 @@ export async function offlineCheck({ dev, holdout, redline }: Awaited<ReturnType
   const [strategies, corpus, ledger, boundaries] = await Promise.all([
     checkDegenerates(dev.cases), checkPublicCorpus(), bandit(74), checkBoundaries(),
   ])
-  return { strategies, corpus, toolBudgets, bandit: { events: ledger.ledger.length, catalog: ledger.catalog.length,
+  return { strategies, corpus, toolBudgets, ambientWindows, bandit: { events: ledger.ledger.length, catalog: ledger.catalog.length,
     coldStarts: ledger.coldStarts, rounds: ledger.rounds, regret: ledger.regret, randomRegret: ledger.randomRegret },
     objective: objective.length, boundaries, usage: checkUsageDecoding() }
 }

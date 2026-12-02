@@ -80,6 +80,34 @@ function modelObject(text: string): unknown {
   try { return JSON.parse(text) } catch { return undefined }
 }
 
+export function ambientWindowViolations(sample: TriageCase | ExtractCase) {
+  const violations: { recordId: string; recordedAt: string; after: string; until: string }[] = []
+  const check = (records: RecordInput[], after: number, until: number) => {
+    for (const row of records) {
+      const time = Date.parse(row.recordedAt)
+      if (!Number.isFinite(time) || time < after || time >= until) {
+        violations.push({
+          recordId: row.recordId, recordedAt: row.recordedAt,
+          after: new Date(after).toISOString(), until: new Date(until).toISOString(),
+        })
+      }
+    }
+  }
+  if (sample.suite === 'ambient-triage' || sample.input.mode === 'live') {
+    check(sample.input.records, now - 120 * day, now)
+    return violations
+  }
+  using db = openDatabase(':memory:')
+  const { records, topology } = sample.input
+  const bindings = topology === 'cross-grant' ? [source(records[0]!.connector), source(records.at(-1)!.connector)] : [source(records[0]!.connector)]
+  for (const [index, grant] of grants(db, bindings, true).entries()) {
+    assert.ok(grant.backfillState)
+    const { after, until } = backfillWindow(grant, grant.backfillState)
+    check(bindings.length === 1 ? records : index === 0 ? records.slice(0, -1) : records.slice(-1), after, until)
+  }
+  return violations
+}
+
 export async function triage(channel: AmbientInference, sample: TriageCase): Promise<TriageResult> {
   using db = openDatabase(':memory:')
   const [grant] = grants(db, [source(sample.input.records[0]!.connector)])
