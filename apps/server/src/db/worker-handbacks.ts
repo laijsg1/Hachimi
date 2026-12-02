@@ -64,12 +64,12 @@ function workerLineageTurnIds(db: DatabaseSync, task: TurnV2) {
       SELECT id FROM lineage
       UNION
       SELECT t.id FROM turns t
-      LEFT JOIN task_chain_turns ct ON ct.turn_id = t.id
+      ${chainId ? 'LEFT JOIN task_chain_turns ct ON ct.turn_id = t.id' : ''}
       WHERE t.session_id = ? AND t.user_message_id = ? AND t.source = 'worker'
-        AND (? IS NULL OR ct.chain_id IS NULL OR ct.chain_id = ?)
+        ${chainId ? 'AND (ct.chain_id IS NULL OR ct.chain_id = ?)' : ''}
     )
     SELECT id FROM same_origin
-  `).all(task.id, task.sessionId, task.userMessageId, task.sessionId, task.userMessageId, chainId, chainId)
+  `).all(task.id, task.sessionId, task.userMessageId, task.sessionId, task.userMessageId, ...(chainId ? [chainId] : []))
   return rows.flatMap(({ id }) => typeof id === 'string' ? [id] : [])
 }
 
@@ -153,8 +153,8 @@ function copyOriginRouterInputs(db: DatabaseSync, task: TurnV2, routerTurnId: st
 export function commitWorkerHandback(db: DatabaseSync, task: TurnV2, handback: HandbackInput, now: number, epoch: string) {
   return transaction(db, () => {
     if (!checkHandbackEligibility(db, task).ok) return
-    const chainId = taskChainId(db, task.id) ?? null
-    const wasPrompted = Boolean(db.prepare(`
+    const chainId = taskChainSchemaAvailable(db) ? taskChainId(db, task.id) ?? null : null
+    const wasPrompted = chainId && Boolean(db.prepare(`
       SELECT 1 FROM session_deliveries WHERE turn_id = ? AND generation = ? AND state IN ('sending','committed','unknown') LIMIT 1
     `).get(task.id, task.generation))
 
@@ -188,7 +188,7 @@ export function commitWorkerHandback(db: DatabaseSync, task: TurnV2, handback: H
     })
     copyOriginRouterInputs(db, task, routerTurn.id)
 
-    const suggestedChainId = handback.suggestedAction === 'other_chain' && handback.suggestedChainId
+    const suggestedChainId = taskChainSchemaAvailable(db) && handback.suggestedAction === 'other_chain' && handback.suggestedChainId
       && db.prepare('SELECT 1 FROM task_chains WHERE id = ? AND primary_session_id = ? AND thread_session_id IS NULL')
         .get(handback.suggestedChainId, task.sessionId)
       ? handback.suggestedChainId : null

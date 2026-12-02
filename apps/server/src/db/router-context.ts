@@ -30,15 +30,23 @@ export function routerBypassedMessages(
         json_each(d.members_json) member
       WHERE b.router_id=m.session_id AND d.state='cancelled' AND json_extract(member.value,'$.messageId')=m.id
     ) AS stopped FROM messages m
-    WHERE m.session_id=? AND m.role IN ('user','assistant') AND m.seq>? AND m.seq<=?
+    WHERE m.session_id=? AND m.role='user' AND m.seq>? AND m.seq<=?
       AND m.id NOT IN (SELECT value FROM json_each(?))
-    ORDER BY m.seq
+      AND NOT EXISTS (
+        SELECT 1 FROM session_bindings b JOIN session_deliveries d ON d.home_scope=b.home_scope,
+          json_each(d.members_json) member
+        WHERE b.router_id=m.session_id AND d.state='committed' AND member.value ->> '$.messageId'=m.id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM router_batch_members member JOIN turns leader ON leader.id=member.leader_id
+        WHERE member.message_id=m.id AND leader.execution_status='completed'
+      )
+    ORDER BY m.seq LIMIT 21
   `).all(sessionId, previousSeq, currentSeq, JSON.stringify(members)).map((row) => {
     const messageId = String(row.id)
-    const role = String(row.role) as 'user' | 'assistant'
     return {
-      messageId, seq: Number(row.seq), role, ...(row.stopped === 1 && { stopped: true }), text: String(row.text), replyTo: row.reply_to_message_id,
-      attachmentIds: role === 'user' ? attachmentIdsForMessage(db, messageId) : [],
+      messageId, seq: Number(row.seq), role: 'user' as const, ...(row.stopped === 1 && { stopped: true }), text: String(row.text), replyTo: row.reply_to_message_id,
+      attachmentIds: attachmentIdsForMessage(db, messageId),
     }
   })
 }

@@ -5,18 +5,18 @@ import { workerCacheSocket } from '../acp/executor-socket.ts'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { lstat, readdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { prepareProjectExecution } from '../acp/project-execution.ts'
 import { createSessionCache, prepareSessionCacheRoot } from '../acp/session-cache-home.ts'
 import { workerGatePath, workerProfilePath } from '../acp/worker-home-profile.ts'
 import { readWorkbenchPromptBody } from '../acp/local-profile.ts'
 import type { openDatabase } from '../db/database.ts'
-import { sessionCacheV4Version } from '../db/migration-session-cache-v4.ts'
 import { canRemoveChainWorkdir, finishPurgedBinding, invalidateSessionBindings, retireWorkerBindings, retireWorkerPrivacyBindings } from '../db/session-bindings.ts'
 import { invalidateRouterCacheState } from '../db/session-recovery.ts'
 import { untilRouterAbort } from './router-lifetime.ts'
 import type { GatewayOptions } from './gateway-options.ts'
+import { BrokerError } from './broker-http.ts'
 import { removeWorkerReportDir } from './worker-attempt-environment.ts'
 
 const removableChainReasons = new Set([
@@ -24,6 +24,8 @@ const removableChainReasons = new Set([
   'worker_idle_timeout',
   'memory_forgotten',
   'worker_privacy_changed',
+  'worker_account_changed',
+  'worker_permissions_changed',
   'agy_auth_changed',
   'key_loss',
   'worker_reset',
@@ -60,11 +62,16 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
   const users = new Set<Promise<void>>()
   let recheckRouterPrivacy: ((sessionId: string) => void) | undefined
   let remoteRouterDirty = false
+  let purgeGeneration = 0
+  let purgeFlight: Promise<void> | undefined
+  let retryAfter = 0
+  let failures = 0
   let remoteRouterPurge: ((scope?: string) => Promise<void>) | undefined
   const routerWatches = new Map<string, Set<() => void>>()
   const routerInvalidators = new Set<(homeScope?: string, reason?: string) => Promise<void>>()
   const restores = new Map<string, () => void>()
   let authGeneration: (() => string | undefined) | undefined
+  let pruning: Promise<void> | undefined
   let resetting: Promise<void> | undefined
 
   async function invalidateResidents(homeScope?: string, reason?: string) {
@@ -82,43 +89,98 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
     }))
   }
 
-  async function resetRemoteRouter() {
-    if (!remoteRouterPurge || !remoteRouterDirty) return
-    try {
-      await remoteRouterPurge()
-      remoteRouterDirty = false
-    } catch {
+  function markRouterDirty() {
+    if (!remoteRouterPurge) return
+    ++purgeGeneration
+    remoteRouterDirty = true
+  }
+
+  function resetRemoteRouter() {
+    if (purgeFlight) return purgeFlight
+    if (!remoteRouterPurge || !remoteRouterDirty || Date.now() < retryAfter) return Promise.resolve()
+    const generation = purgeGeneration
+    const purge = remoteRouterPurge
+    purgeFlight = Promise.resolve().then(() => purge()).then(() => {
+      if (generation === purgeGeneration) remoteRouterDirty = false
+      failures = 0
+      retryAfter = 0
+    }, () => {
+      retryAfter = Date.now() + [5000, 15_000, 60_000][Math.min(failures++, 2)]!
       process.stderr.write('Router 远端库存尚待清理\n')
+    }).finally(() => { purgeFlight = undefined })
+    return purgeFlight
+  }
+
+  const chainLocks = new Map<string, Promise<void>>()
+  async function withChainDirLock<T>(chainId: string, fn: () => Promise<T>) {
+    const predecessor = chainLocks.get(chainId)
+    const gate = Promise.withResolvers<void>()
+    chainLocks.set(chainId, gate.promise)
+    try {
+      await predecessor
+      return await fn()
+    } finally {
+      gate.resolve()
+      if (chainLocks.get(chainId) === gate.promise) chainLocks.delete(chainId)
     }
   }
 
-  async function cleanWorkerDirs(
-    reportScope: string | null,
-    cwd: string,
-    chainId: string | null,
-    removeChainDir: boolean,
-  ) {
-    if (reportScope && reportScope !== chainId) {
-      await removeWorkerReportDir(options.launch.cwd, reportScope)
+  async function cleanWorkerDirs(row: Record<string, unknown>, removeChainDir: boolean) {
+    const chain = typeof row.chain_id === 'string' ? row.chain_id : undefined
+    if (!chain) return
+    const reports = new Set<string>()
+    if (typeof row.report_scope === 'string') reports.add(row.report_scope)
+    for (const { scope } of db.prepare(`
+      SELECT coalesce(json_extract(target_json,'$.reportScope'), CASE WHEN attempt_no=1 THEN turn_id END) AS scope
+      FROM session_deliveries WHERE home_scope=?
+    `).all(String(row.home_scope))) if (typeof scope === 'string') reports.add(scope)
+    for (const scope of reports) {
+      if (scope !== chain) await removeWorkerReportDir(options.launch.cwd, scope)
     }
-    if (!removeChainDir) return
-    let workspaceRoot: string | undefined
-    try { workspaceRoot = realpathSync(options.launch.cwd) }
-    catch { return }
-    if (dirname(cwd) === join(workspaceRoot, '.hachimi-worker')) {
-      await removeWorkerReportDir(options.launch.cwd, basename(cwd))
+    if (removeChainDir && row.tool_profile !== 'project' && row.project_identity == null) {
+      await removeWorkerReportDir(options.launch.cwd, chain)
     }
+  }
+
+  function pendingChainDirs(chainId: string) {
+    return db.prepare(`SELECT * FROM session_bindings WHERE chain_id=? AND status='invalid'
+      AND purged_at_ms IS NULL AND workdir_purged_at_ms IS NULL AND invalidation_reason IN
+      ('memory_forgotten','worker_privacy_changed','worker_account_changed','worker_permissions_changed','agy_auth_changed','key_loss','backup_restore')
+    `).all(chainId)
+  }
+
+  async function prepareChainDir<T>(chainId: string, turnId: string, ensure: () => Promise<void>, claim: () => T | undefined): Promise<T> {
+    for (;;) {
+      await cleanPendingChain(chainId, turnId)
+      await ensure()
+      // A privacy notification can invalidate a binding while filesystem operations are pending.
+      if (pendingChainDirs(chainId).length) continue
+      const result = claim()
+      if (result !== undefined) return result
+    }
+  }
+
+  async function cleanPendingChain(chainId: string, turnId: string) {
+    const rows = pendingChainDirs(chainId)
+    if (!rows.length) return
+    try {
+      if (!canRemoveChainWorkdir(db, chainId, turnId)) throw new Error('worker_chain_busy')
+      for (const row of rows) {
+        await cleanWorkerDirs(row, true)
+        db.prepare('UPDATE session_bindings SET workdir_purged_at_ms=? WHERE home_scope=?').run(Date.now(), String(row.home_scope))
+      }
+    } catch { throw new BrokerError(503, '上一会话的草稿尚未清理') }
   }
 
   async function sweepWorkerRootDirs() {
-    const workspaceRoot = await realpath(options.launch.cwd).catch(() => undefined)
-    if (!workspaceRoot) return
+    const workspaceRoot = await realpath(options.launch.cwd)
     const workerRoot = join(workspaceRoot, '.hachimi-worker')
     const rootStat = await lstat(workerRoot).catch((error: unknown) => {
       if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
       throw error
     })
-    if (!rootStat?.isDirectory()) return
+    if (!rootStat) return
+    if (!rootStat.isDirectory()) throw new Error('worker_directory_invalid')
     const entries = await readdir(workerRoot).catch((error: unknown) => {
       if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [] as string[]
       throw error
@@ -136,11 +198,17 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
     `).all()) {
       liveScopes.add(String(row.chain_id))
     }
+    for (const { cwd } of db.prepare(`
+      SELECT cwd FROM task_threads WHERE cwd IS NOT NULL
+      UNION SELECT cwd FROM session_bindings WHERE tool_profile='project' OR project_identity IS NOT NULL
+    `).all()) {
+      if (typeof cwd === 'string' && cwd.startsWith(workerRoot + sep)) liveScopes.add(cwd.slice(workerRoot.length + 1).split(sep)[0]!)
+    }
     let sweepError: unknown
     for (const entry of entries) {
       if (liveScopes.has(entry)) continue
       try {
-        await removeWorkerReportDir(options.launch.cwd, entry)
+        await withChainDirLock(entry, () => removeWorkerReportDir(options.launch.cwd, entry))
       } catch (error) {
         sweepError ??= error
       }
@@ -150,26 +218,46 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
 
   async function clear(reason: string, retirement?: Promise<unknown>) {
     epoch.abort('policy_invalidation')
-    await Promise.all([retirement, invalidateResidents(undefined, reason === 'agy_auth_changed' ? 'router_identity_changed' : reason), ...users])
     invalidateSessionBindings(db, reason)
-    remoteRouterDirty = Boolean(remoteRouterPurge)
-    await Promise.all([local.purge(), router.purge(), resetRemoteRouter(), ...[...remote].map(async (path) => {
-      if (!await workerCacheSocket(path, 'purge')) throw new Error('worker_cache_remote_purge_failed')
-    })])
+    markRouterDirty()
+    const retired = await Promise.allSettled([retirement, pruning, invalidateResidents(undefined, reason === 'agy_auth_changed' ? 'router_identity_changed' : reason), ...users])
+    for (const result of retired) if (result.status === 'rejected') throw result.reason
+    const unpurged = db.prepare("SELECT * FROM session_bindings WHERE status='invalid' AND purged_at_ms IS NULL").all()
+    const socketFor = (profile: unknown) => profile === 'project' ? options.projectSocket : options.workerSocket
+    const workerSockets = new Set(remote)
+    for (const row of unpurged) {
+      const path = socketFor(row.tool_profile)
+      if (path && row.chain_id && row.storage_backend === 'socket' && row.home_purged_at_ms === null) workerSockets.add(path)
+    }
+    const confirmedSockets = new Set<string>()
+    const [workerHome, routerHome, , ...workerRemote] = await Promise.allSettled([local.purge(), router.purge(), resetRemoteRouter(),
+      ...[...workerSockets].map(async (path) => {
+        if (!await workerCacheSocket(path, 'purge')) throw new Error('worker_cache_remote_purge_failed')
+        confirmedSockets.add(path)
+        remote.add(path)
+      })])
     const clearNow = Date.now()
-    const hasPurgedAtMs = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= sessionCacheV4Version
-    const unpurged = db.prepare(
-      `SELECT home_scope, chain_id, report_scope, cwd FROM session_bindings WHERE status='invalid'${hasPurgedAtMs ? ' AND purged_at_ms IS NULL' : ''}`,
-    ).all()
     let cleanupError: unknown
+    for (const result of [workerHome, routerHome, ...workerRemote]) {
+      if (result.status === 'rejected') cleanupError ??= result.reason
+    }
     for (const row of unpurged) {
       const homeScope = String(row.home_scope)
       const chainId = typeof row.chain_id === 'string' ? row.chain_id : null
-      const reportScope = typeof row.report_scope === 'string' ? row.report_scope : null
-      const cwd = String(row.cwd)
       try {
-        await cleanWorkerDirs(reportScope, cwd, chainId, true)
-        finishPurgedBinding(db, homeScope, clearNow)
+        await withChainDirLock(chainId ?? homeScope, async () => {
+          const localResult = chainId ? workerHome : routerHome
+          const confirmed = row.storage_backend === 'socket' ? (chainId ? confirmedSockets.has(socketFor(row.tool_profile) ?? '') : Boolean(remoteRouterPurge) && !remoteRouterDirty) : localResult.status === 'fulfilled'
+          if (confirmed && row.home_purged_at_ms === null) {
+            db.prepare('UPDATE session_bindings SET home_purged_at_ms=? WHERE home_scope=?').run(clearNow, homeScope)
+          }
+          if (row.workdir_purged_at_ms === null) {
+            await cleanWorkerDirs(row, true)
+            db.prepare('UPDATE session_bindings SET workdir_purged_at_ms=? WHERE home_scope=?').run(clearNow, homeScope)
+          }
+          if (row.home_purged_at_ms !== null || confirmed) finishPurgedBinding(db, homeScope, clearNow)
+          else if (chainId) throw new Error('worker_cache_home_purge_failed')
+        })
       } catch (error) {
         cleanupError ??= error
       }
@@ -181,17 +269,16 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
     }
     if (cleanupError) throw cleanupError
     removed.clear()
-    epoch = new AbortController()
   }
   function reset(reason: string, retirement?: Promise<unknown>) {
-    resetting ??= clear(reason, retirement).finally(() => { resetting = undefined })
+    resetting ??= clear(reason, retirement).finally(() => { epoch = new AbortController(); resetting = undefined })
     return resetting
   }
   async function resetRouter(reason: string) {
     if (resetting) await resetting
+    markRouterDirty()
     await invalidateResidents(undefined, reason)
     invalidateRouterCacheState(db, reason)
-    remoteRouterDirty = Boolean(remoteRouterPurge)
     await Promise.all([router.purge(), resetRemoteRouter()])
   }
 
@@ -212,10 +299,15 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
     return prepared?.launch
   }
 
-  async function prune() {
-    if (resetting) return
-    const now = Date.now()
+  function prune() {
+    if (resetting) return Promise.resolve()
     checkRouterPrivacy()
+    pruning ??= pruneOnce().finally(() => { pruning = undefined })
+    return pruning
+  }
+
+  async function pruneOnce() {
+    const now = Date.now()
     const tasks: (() => Promise<void>)[] = [
       ...invalidRouterScopes(db).filter(({ homeScope }) => !removed.has(homeScope) && !routerWatches.has(homeScope))
         .map(({ homeScope, backend }) => async () => {
@@ -224,21 +316,32 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
             if (!remoteRouterPurge || remoteRouterDirty) return
             await remoteRouterPurge(homeScope)
           } else await router.purge(homeScope)
-          finishPurgedBinding(db, homeScope, now)
-          removed.add(homeScope)
+          if (finishPurgedBinding(db, homeScope, now)) removed.add(homeScope)
         }),
       ...retireWorkerBindings(db, now - limits.idleMs).filter(({ homeScope }) => !removed.has(homeScope))
-        .map(({ homeScope, backend, reportScope, cwd, chainId, invalidationReason }) => async () => {
-          if (backend === 'local') await local.purge(homeScope)
-          else {
-            const socket = remote.values().next().value
-            if (!socket || !await workerCacheSocket(socket, 'purge', homeScope)) throw new Error('worker_cache_remote_purge_failed')
+        .map(({ homeScope, backend, chainId }) => () => withChainDirLock(chainId ?? homeScope, async () => {
+          const row = db.prepare("SELECT * FROM session_bindings WHERE home_scope=? AND status='invalid' AND purged_at_ms IS NULL").get(homeScope)
+          if (!row) return
+          if (row.home_purged_at_ms === null) {
+            try {
+              if (backend === 'local') await local.purge(homeScope)
+              else {
+                const path = row.tool_profile === 'project' ? options.projectSocket : options.workerSocket
+                if (!path || !await workerCacheSocket(path, 'purge', homeScope)) throw new Error('worker_cache_remote_purge_failed')
+              }
+              db.prepare('UPDATE session_bindings SET home_purged_at_ms=? WHERE home_scope=?').run(now, homeScope)
+            } catch {
+              // Keep the HOME receipt pending. The directory can still be cleaned independently.
+            }
           }
-          const removeChainDir = Boolean(invalidationReason && removableChainReasons.has(invalidationReason) && canRemoveChainWorkdir(db, chainId))
-          await cleanWorkerDirs(reportScope, cwd, chainId, removeChainDir)
-          finishPurgedBinding(db, homeScope, now)
-          removed.add(homeScope)
-        }),
+          if (row.workdir_purged_at_ms === null) {
+            const removeChain = removableChainReasons.has(String(row.invalidation_reason))
+            if (removeChain && !canRemoveChainWorkdir(db, chainId)) return
+            await cleanWorkerDirs(row, removeChain)
+            db.prepare('UPDATE session_bindings SET workdir_purged_at_ms=? WHERE home_scope=?').run(now, homeScope)
+          }
+          if (finishPurgedBinding(db, homeScope, now)) removed.add(homeScope)
+        })),
     ]
     await runBounded(tasks, 4)
   }
@@ -253,11 +356,11 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
   }
 
   return {
-    router, routerLimits,
+    router, routerLimits, withChainDirLock, prepareChainDir,
     routerAvailable() { return !resetting && !epoch.signal.aborted },
     async registerRouterPurge(purge: (scope?: string) => Promise<void>) {
       remoteRouterPurge = purge
-      remoteRouterDirty = true
+      markRouterDirty()
       await resetRemoteRouter()
     },
     registerRouterInvalidator(invalidate: (homeScope?: string, reason?: string) => Promise<void>) {
@@ -265,6 +368,7 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
       return () => routerInvalidators.delete(invalidate)
     },
     async allowRouter(backend: 'socket' | 'local') {
+      if (epoch.signal.aborted) return false
       if (backend !== 'socket' || !remoteRouterDirty) return true
       await resetRemoteRouter()
       return !remoteRouterDirty

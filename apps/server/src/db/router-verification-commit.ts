@@ -9,6 +9,7 @@ import { actionForIntent, matchesWorker, normalizeSteerInstruction, validateTarg
 import type { RouterControl } from '../router-control.ts'
 import { routerDeliveryPossiblySent, settleRouterDelivery } from './router-sessions.ts'
 import { readFrozenContext } from './primary-read.ts'
+import { workerStopWatermark } from './task-cancellation.ts'
 import { findTask, terminalTask } from './primary-tasks.ts'
 import { findRouterBatch } from './router-batches.ts'
 import {
@@ -44,6 +45,10 @@ export function finishRouterVerification(db: DatabaseSync, task: TurnV2, now: nu
         || (row.cause === 'proposal' && (row.action !== action || row.target_id !== control.turnId
           || row.target_gen !== control.generation
           || normalizeSteerInstruction(row.instruction ?? '') !== normalizeSteerInstruction(control.instruction ?? '')))) verdict = 'blocked'
+    }
+    if ((verdict === 'steer' || verdict === 'append') && control && source) {
+      const origin = db.prepare('SELECT seq FROM messages WHERE id=? AND session_id=?').get(source.sourceMessageId, task.sessionId)
+      if (!origin || Number(origin.seq) <= workerStopWatermark(db, control.turnId)) verdict = 'blocked'
     }
     if (verdict === 'unrelated' && row.cause === 'fallback' && current?.activeWorkers.some((worker) =>
       !clean?.activeWorkers.some((previous) => matchesWorker(previous, worker)))) verdict = 'blocked'

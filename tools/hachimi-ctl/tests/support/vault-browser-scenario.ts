@@ -14,7 +14,7 @@ const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
 const wait = { timeout: 12_000 }
 
 function call(name: string, args: object, expect: string, capture = false) {
-  return { type: 'mcp_call', server: 'hachimi', name, arguments: args, expect, capture }
+  return { type: 'mcp_call', server: 'hachimi_desktop', name, arguments: args, expect, capture }
 }
 
 export async function auditVaultBrowser() {

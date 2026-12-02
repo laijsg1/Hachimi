@@ -27,7 +27,7 @@ type Reference = ReplyToSummary & {
   activeWorker?: { id: string; generation: number }
   settledWorker?: { turnId: string; chainId: string; status: string }
 }
-type RouterStatus = Awaited<ReturnType<AgentExecutor['execute']>>
+type RouterStatus = 'router_vps_purging' | Awaited<ReturnType<AgentExecutor['execute']>>
 
 // Resolve only after the model's job releases its executor. Use interrupted_unknown when remote release is unconfirmed.
 export type RouterModel = (input: {

@@ -10,7 +10,7 @@ export const httpMcpServer = z.object({
 })
 
 export const mcpCall = z.strictObject({
-  type: z.literal('mcp_call'), server: z.string(), name: z.string(),
+  type: z.literal('mcp_call'), server: z.string().optional(), name: z.string(),
   arguments: z.record(z.string(), z.unknown()).default({}),
   expect: z.string().default('broker_succeeded'),
   expectPrefix: z.string().optional(),
@@ -154,7 +154,8 @@ export async function mountMcp(input: unknown[], sessionId: string, cwd = proces
       return text.replace(/\bBearer[ \t]+[^\s"'<>]+/giu, 'Bearer [redacted]')
     },
     async call(step: z.output<typeof mcpCall>, signal: AbortSignal) {
-      const tool = tools.find((entry) => entry.server === step.server && entry.tool.name === step.name)
+      const matches = tools.filter((entry) => (step.server ? entry.server === step.server : entry.server !== 'hachimi_coord') && entry.tool.name === step.name)
+      const tool = matches.length === 1 ? matches[0] : undefined
       if (!tool) return 'mcp_tool_unavailable'
       if (hidden.has(tool.name)) return 'mcp_tool_dropped_1530'
       if (!await preToolUse(tool.name, step.arguments, sessionId, cwd, signal)) return 'tool_hook_denied'

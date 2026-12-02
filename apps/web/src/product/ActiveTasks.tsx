@@ -39,10 +39,11 @@ function TaskCapsule({ task, connected, dots, titles, onAction, now }: Interacti
   const elapsed = Math.max(0, now - task.startedAtMs, dot?.status === 'working' ? dot.elapsedMs : 0)
   const seconds = Math.floor(elapsed / 1000)
   const time = seconds >= 60 ? Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒' : seconds + ' 秒'
-  const disabled = !connected || busy || task.executionStatus === 'cancelling'
+  const disabled = !connected || busy || (task.source !== 'worker' && task.executionStatus === 'cancelling')
 
+  const steerDisabled = disabled || task.executionStatus === 'cancelling'
   async function act(text?: string) {
-    if (disabled || text === '') return
+    if (disabled || (text !== undefined && steerDisabled) || text === '') return
     setBusy(true)
     try {
       if (await onAction(task, text)) {
@@ -62,7 +63,7 @@ function TaskCapsule({ task, connected, dots, titles, onAction, now }: Interacti
           <Button type="button" variant="ghost" size="sm" disabled={disabled}
             onClick={() => void act()}><Square aria-hidden="true" />停止</Button>
           <Button type="button" variant="ghost" size="sm" aria-expanded={steering}
-            disabled={disabled || !['worker', 'routine'].includes(task.source)}
+            disabled={steerDisabled || !['worker', 'routine'].includes(task.source)}
             onClick={() => setSteering(!steering)}><CornerDownLeft aria-hidden="true" />插话</Button>
         </div>
       </div>
@@ -72,9 +73,9 @@ function TaskCapsule({ task, connected, dots, titles, onAction, now }: Interacti
       {steering && (
         <form className="flex gap-1" onSubmit={(event) => { event.preventDefault(); void act(instruction.trim()) }}>
           <input className="dot-field flex-1" aria-label="插话内容" placeholder="告诉这个任务接下来做什么"
-            value={instruction} dir="auto" maxLength={32768} disabled={disabled}
+            value={instruction} dir="auto" maxLength={32768} disabled={steerDisabled}
             onChange={(event) => setInstruction(event.currentTarget.value)} />
-          <Button type="submit" className="self-center rounded-full" disabled={disabled || !instruction.trim()}>提交插话</Button>
+          <Button type="submit" className="self-center rounded-full" disabled={steerDisabled || !instruction.trim()}>提交插话</Button>
         </form>
       )}
     </section>

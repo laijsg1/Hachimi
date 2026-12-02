@@ -15,12 +15,13 @@ const safeScopeSegment = /^[A-Za-z0-9_-]{1,128}$/u
 
 export async function removeWorkerReportDir(workspace: string, reportScope: string | null | undefined) {
   if (!reportScope || !safeScopeSegment.test(reportScope)) return
-  const root = await realpath(workspace).catch(() => undefined)
-  if (!root) return
-  const workerRoot = join(root, '.hachimi-worker')
-  const workerStat = await lstat(workerRoot).catch(() => undefined)
-  if (!workerStat?.isDirectory()) return
-  await rm(join(workerRoot, reportScope), { recursive: true, force: true })
+  try {
+    const root = join(await realpath(workspace), '.hachimi-worker')
+    if (!(await lstat(root)).isDirectory()) throw new Error('worker_directory_invalid')
+    await rm(join(root, reportScope), { recursive: true, force: true })
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
+  }
 }
 
 export async function prepareWorkerAttempt(ctx: WorkerContext, task: TurnV2, signal: AbortSignal, attemptNo: number, replacement = false) {
@@ -61,11 +62,20 @@ export async function prepareWorkerAttempt(ctx: WorkerContext, task: TurnV2, sig
   const chainId = task.source === 'worker' && ctx.sessionCache && activeExecutor.sessionCacheBackend ? taskChainId(db, task.id) : undefined
   const nativeScoped = !project && activeExecutor === ctx.executor && ctx.scopedReports && Boolean(activeExecutor.sessionCacheBackend)
   const stableDirectory = (chainId || nativeScoped) && !project ? join(await realpath(workspace), '.hachimi-worker', chainId ?? reportScope) : undefined
-  if (stableDirectory) {
+  async function ensureDirectory() {
+    if (!stableDirectory) return
     await mkdir(stableDirectory, { recursive: true, mode: activeExecutor.sessionCacheBackend === 'socket' ? 0o770 : 0o700 })
     if (await realpath(stableDirectory) !== stableDirectory) throw new Error('worker_stable_directory_invalid')
     if (activeExecutor.sessionCacheBackend === 'socket') await chmod(stableDirectory, 0o2770)
   }
+  if (chainId && ctx.sessionCache) {
+    try {
+      await ctx.sessionCache.withChainDirLock(chainId, () => ctx.sessionCache!.prepareChainDir(chainId, task.id, ensureDirectory, () => true))
+    } catch (error) {
+      if (error instanceof Error && error.message === '上一会话的草稿尚未清理') return { error: error.message } as const
+      throw error
+    }
+  } else await ensureDirectory()
   if (chainId || nativeScoped) await mkdir(join(workspace, 'reports'), { recursive: true, mode: 0o750 })
   const cwd = stableDirectory ?? (project ? project.cwd : executor === ctx.desktopExecutor && !ctx.fake ? workspace : directory)
   function syncDirectory(path: string) {
@@ -86,5 +96,5 @@ export async function prepareWorkerAttempt(ctx: WorkerContext, task: TurnV2, sig
     await cleanup().catch(() => undefined)
     throw error
   }
-  return { input, reportScope, directory, browser, executor, thread, projectExecution, project, activeExecutor, cwd, syncDirectory, chainId, nativeScoped, cleanup }
+  return { input, reportScope, directory, browser, executor, thread, projectExecution, project, activeExecutor, cwd, syncDirectory, chainId, nativeScoped, cleanup, ensureDirectory }
 }

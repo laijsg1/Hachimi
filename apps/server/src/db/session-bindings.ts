@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { transaction } from './database.ts'
 import { sessionCacheV3Version } from './migration-session-cache-v3.ts'
 import { sessionCacheV4Version } from './migration-session-cache-v4.ts'
+import { sessionCacheV5Version } from './migration-session-cache-v5.ts'
 import { taskChainId, taskChainSchemaAvailable } from './task-chains.ts'
 
 function hasPurgedAtMs(db: DatabaseSync) {
@@ -38,6 +39,11 @@ const matches = `home_scope=? AND version=? AND owner_turn_id=? AND owner_genera
   AND status IN ('busy','draining')`
 const running = `EXISTS (SELECT 1 FROM turns t WHERE t.id=owner_turn_id AND t.generation=owner_generation
   AND t.run_epoch=owner_epoch AND t.execution_status='running')`
+
+export function readyWorkerBinding(db: DatabaseSync, chainId: string) {
+  const row = db.prepare("SELECT * FROM session_bindings WHERE chain_id=? AND status IN ('new','ready')").get(chainId)
+  return row && storedBinding.parse(row)
+}
 
 export function claimWorkerBinding(db: DatabaseSync, task: TurnV2, attempt: number, env: BindingEnvironment, selection: Selection) {
   return transaction(db, () => claimInTransaction(db, task, attempt, env, selection))
@@ -76,14 +82,14 @@ function claimInTransaction(db: DatabaseSync, task: TurnV2, attempt: number, env
   const fence = claimed.version
   const id = deliveryId ?? randomUUID()
   if (deliveryId) {
-    const updated = db.prepare("UPDATE session_deliveries SET home_scope=?,fence=? WHERE id=? AND state='prepared'").run(homeScope, fence, id)
+    const updated = db.prepare("UPDATE session_deliveries SET home_scope=?,fence=?,target_json=json_set(target_json,'$.reportScope',?) WHERE id=? AND state='prepared'").run(homeScope, fence, env.reportScope, id)
     if (updated.changes !== 1) throw new Error('session_delivery_rebind_conflict')
   } else db.prepare(`
     INSERT INTO session_deliveries(id,home_scope,turn_id,generation,attempt_no,run_epoch,fence,origin_message_id,members_json,target_json,state)
     VALUES(?,?,?,?,?,?,?,?,?,?,'prepared')
   `).run(id, homeScope, task.id, task.generation, attempt, task.runEpoch, fence, String(actual.id),
     JSON.stringify([{ messageId: String(actual.id), seq: Number(actual.seq), ...(typeof actual.steer === 'string' && { steerId: actual.steer }) }]),
-    JSON.stringify({ seq: task.inputWatermarkSeq, revision: task.memoryRevision, inputDigest: selection.inputDigest }))
+    JSON.stringify({ seq: task.inputWatermarkSeq, revision: task.memoryRevision, inputDigest: selection.inputDigest, reportScope: env.reportScope }))
   const lease: BindingFence = { chainId, homeScope, fence, deliveryId: id, turn: task }
   return { lease, previous, invalidated }
 }
@@ -166,7 +172,7 @@ export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: str
     && row.invalidation_reason === null && (status === 'completed' || status === 'cancelled')
   const final = !sent ? 'abandoned' : status === 'interrupted_unknown' ? 'unknown' : 'committed'
   db.prepare('UPDATE session_deliveries SET state=? WHERE id=?').run(final, lease.deliveryId)
-  releaseBinding(db, lease, ready, ready ? '' : 'worker_' + status)
+  releaseBinding(db, lease, ready, String(row.invalidation_reason ?? ('worker_' + status)))
 }
 
 export function abandonFailedWorkerAttempt(db: DatabaseSync, task: TurnV2) {
@@ -191,7 +197,7 @@ export function invalidateSessionBindings(db: DatabaseSync, reason: string) {
   transaction(db, () => {
     db.exec("UPDATE session_deliveries SET state=CASE state WHEN 'sending' THEN 'unknown' ELSE 'abandoned' END WHERE state IN ('prepared','sending')")
     db.prepare(`
-      UPDATE session_bindings SET status='invalid',invalidation_reason=?,version=version+1,
+      UPDATE session_bindings SET status='invalid',invalidation_reason=COALESCE(invalidation_reason,?),version=version+1,
         owner_turn_id=NULL,owner_generation=NULL,owner_epoch=NULL WHERE status<>'invalid'
     `).run(reason)
   })
@@ -216,12 +222,13 @@ export function retireWorkerBindings(db: DatabaseSync, cutoff: number) {
   }))
 }
 
-export function canRemoveChainWorkdir(db: DatabaseSync, chainId: string | null): boolean {
+export function canRemoveChainWorkdir(db: DatabaseSync, chainId: string | null, excludeTurnId?: string): boolean {
   if (!chainId || !taskChainSchemaAvailable(db)) return false
   const hasActiveTurn = Boolean(db.prepare(`
     SELECT 1 FROM task_chain_turns c JOIN turns t ON t.id=c.turn_id
-    WHERE c.chain_id=? AND t.execution_status IN ('queued','running','cancelling') LIMIT 1
-  `).get(chainId))
+    WHERE c.chain_id=? AND ((? IS NULL AND t.execution_status='queued')
+      OR (t.id IS NOT ? AND t.execution_status IN ('running','cancelling'))) LIMIT 1
+  `).get(chainId, excludeTurnId ?? null, excludeTurnId ?? null))
   if (hasActiveTurn) return false
   const hasLiveBinding = Boolean(db.prepare(`
     SELECT 1 FROM session_bindings WHERE chain_id=? AND status<>'invalid' LIMIT 1
@@ -232,6 +239,10 @@ export function canRemoveChainWorkdir(db: DatabaseSync, chainId: string | null):
 export function finishPurgedBinding(db: DatabaseSync, homeScope: string, now: number) {
   if (!taskChainSchemaAvailable(db)) return false
   return transaction(db, () => {
+    if (Number(db.prepare('PRAGMA user_version').get()?.user_version) >= sessionCacheV5Version && db.prepare(`
+      SELECT 1 FROM session_bindings WHERE home_scope=? AND chain_id IS NOT NULL
+        AND (home_purged_at_ms IS NULL OR workdir_purged_at_ms IS NULL)
+    `).get(homeScope)) return false
     const referenced = Boolean(
       db.prepare('SELECT 1 FROM session_deliveries WHERE home_scope=? LIMIT 1').get(homeScope)
       || db.prepare('SELECT 1 FROM usage_calls WHERE home_scope=? LIMIT 1').get(homeScope),
@@ -270,14 +281,15 @@ export function committedWorkerMemoryRevision(db: DatabaseSync, homeScope: strin
 }
 
 export function retireWorkerPrivacyBindings(db: DatabaseSync) {
-  transaction(db, () => {
-    db.exec(`
-      UPDATE session_bindings SET status='invalid',invalidation_reason='memory_forgotten',version=version+1
-      WHERE chain_id IS NOT NULL AND status IN ('new','ready');
-      UPDATE session_bindings SET status='draining',invalidation_reason='memory_forgotten'
-      WHERE status='busy' AND chain_id IS NOT NULL AND EXISTS (
-        SELECT 1 FROM session_deliveries d WHERE d.home_scope=session_bindings.home_scope AND d.state='committed'
-      );
-    `)
-  })
+  db.exec(`
+    UPDATE session_bindings
+    SET version=version+CASE WHEN status IN ('new','ready') THEN 1 ELSE 0 END,
+      status=CASE WHEN status IN ('new','ready') THEN 'invalid' ELSE 'draining' END,
+      invalidation_reason=CASE WHEN invalidation_reason IN
+        ('memory_forgotten','worker_privacy_changed','agy_auth_changed','key_loss','backup_restore')
+        THEN invalidation_reason ELSE 'memory_forgotten' END
+    WHERE chain_id IS NOT NULL AND (status IN ('new','ready','draining') OR (status='busy' AND EXISTS(
+      SELECT 1 FROM session_deliveries d WHERE d.home_scope=session_bindings.home_scope AND d.state IN ('sending','committed')
+    )))
+  `)
 }

@@ -43,7 +43,7 @@ try {
     console.log(`attempts=${scope.attempts} overallPairCoverage=${percent(scope.overallPairCoverage)}`)
     for (const group of groups) {
       const label = [group.role ?? '*', group.model ?? '*'].join(' / ')
-      console.log(`${label}: cacheHitRate=${percent(group.cacheHitRate)} cacheHitRateLowerBound=${percent(group.cacheHitRateLowerBound)} pairCoverage=${percent(group.pairCoverage)} (${group.measuredCalls}/${group.observedCalls})`)
+      console.log(`${label}: cacheHitRate=${percent(group.cacheHitRate)} cacheHitRateLowerBound=${group.cacheHitRateLowerBound == null ? '无法给出' : percent(group.cacheHitRateLowerBound)} pairCoverage=${percent(group.pairCoverage)} (${group.measuredCalls}/${group.observedCalls})`)
     }
   } else {
     console.log(JSON.stringify(result.data, null, 2))

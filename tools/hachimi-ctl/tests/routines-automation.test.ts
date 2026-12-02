@@ -174,7 +174,7 @@ it('creates, updates and deletes local automation through worker tools without a
   const { id: reminderId } = await created.json()
   const { id: routineId } = await createRoutine('old routine')
   await fixture.stop()
-  const tool = (name: string, args: object, expectPrefix?: string) => ({ type: 'mcp_call', server: 'hachimi',
+  const tool = (name: string, args: object, expectPrefix?: string) => ({ type: 'mcp_call', server: 'hachimi_workbench',
     name, arguments: args, expectPrefix: expectPrefix ?? '{' })
   await fixture.start({ steps: [
     tool('create_reminder', { ...schedule, message: 'new reminder' }),

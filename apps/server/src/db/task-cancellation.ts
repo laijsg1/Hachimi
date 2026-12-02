@@ -6,27 +6,36 @@ import { reconcileModelFeedback } from './model-arm-stats.ts'
 import { cancelPendingForTurn } from './permissions.ts'
 import { findTask } from './primary-tasks.ts'
 
+export function workerStopWatermark(db: DatabaseSync, turnId: string) {
+  const row = db.prepare("SELECT json_extract(context,'$.workerStopSeq') AS seq FROM turn_inputs WHERE turn_id=?").get(turnId)
+  return Number(row?.seq ?? 0)
+}
+
 export function cancelTaskInTransaction(db: DatabaseSync, sessionId: string, id: string, generation: number, now: number,
-  options: { instruction?: string; kind?: 'steer' | 'append'; watchdogReason?: string; workerOnly?: boolean }) {
+  options: { instruction?: string; sourceMessageSeq?: number; kind?: 'steer' | 'append'; watchdogReason?: string; workerOnly?: boolean }) {
   const { instruction, kind = 'steer', watchdogReason, workerOnly } = options
   const old = findTask(db, id)
   if (!old || old.sessionId !== sessionId || !isActiveTurn(old.executionStatus)
     || old.generation !== generation || !['worker', 'router', 'routine'].includes(old.source)) return
   if ((workerOnly && old.source !== 'worker') || (instruction && old.source === 'router')) return
-  if (old.executionStatus === 'cancelling') {
-    if (old.source !== 'worker' || !instruction) return
+  const seq = options.sourceMessageSeq ?? null
+  if (instruction && seq !== null && seq <= workerStopWatermark(db, id)) return
+  if (old.executionStatus === 'cancelling' && old.source !== 'worker') return
+  if (instruction) {
     db.prepare(`
-      INSERT INTO steer_queue(id, target_turn_id, expected_generation, instruction, kind, status, created_at_ms, updated_at_ms)
-      VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
-    `).run(randomUUID(), id, generation, instruction, kind, now, now)
-    if (kind === 'steer') reconcileModelFeedback(db, old.id, 'corrected', now)
-    return { task: old, permissions: [], queued: false }
+      INSERT INTO steer_queue(id,target_turn_id,expected_generation,instruction,kind,status,created_at_ms,updated_at_ms,source_message_seq)
+      VALUES (?,?,?,?,?,'pending',?,?,?)
+    `).run(randomUUID(), id, generation, instruction, kind, now, now, seq)
+  } else if (old.source === 'worker' && !watchdogReason) {
+    db.prepare(`UPDATE steer_queue SET status='cancelled', updated_at_ms=?
+      WHERE target_turn_id=? AND expected_generation=? AND status='pending'`).run(now, id, generation)
+    // Manual stops cover every source already admitted at the time of the click.
+    const watermark = seq ?? Number(db.prepare('SELECT max(seq) AS seq FROM messages WHERE session_id=?').get(sessionId)?.seq)
+    db.prepare(`UPDATE turn_inputs SET context=json_set(coalesce(context,'{"checkpoint":"","history":[]}'),'$.workerStopSeq',
+      max(coalesce(json_extract(context,'$.workerStopSeq'),0),?)) WHERE turn_id=?`).run(watermark, id)
   }
-  if (instruction) db.prepare(`
-    INSERT INTO steer_queue(id, target_turn_id, expected_generation, instruction, kind, status, created_at_ms, updated_at_ms)
-    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
-  `).run(randomUUID(), id, generation, instruction, kind, now, now)
   if (instruction && kind === 'steer' && old.source === 'worker') reconcileModelFeedback(db, old.id, 'corrected', now)
+  if (old.executionStatus === 'cancelling') return { task: old, permissions: [], queued: false }
   db.prepare("UPDATE turns SET execution_status = 'cancelling', reason = ? WHERE id = ?").run(watchdogReason ?? null, id)
   drainWorkerBinding(db, old)
   const permissions = cancelPendingForTurn(db, id, now)

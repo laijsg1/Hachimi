@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
-export function brokerCall(name: string, expected: string, args: object = {}, server = 'hachimi') {
+export function brokerCall(name: string, expected: string, args: object = {}, server?: string) {
   return { type: 'mcp_call', server, name, expect: expected, arguments: args }
 }
 

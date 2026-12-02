@@ -16,6 +16,7 @@ import { openDatabase, transaction } from '../../../apps/server/src/db/database.
 import { memoryRevision } from '../../../apps/server/src/db/memory-items.ts'
 import { saveState } from '../../../apps/server/src/db/runtime-state.ts'
 import { createRestHandler } from '../../../apps/server/src/http/rest.ts'
+import { connectorServerName } from '../../../apps/server/src/services/broker-tools.ts'
 import { createGateway } from '../../../apps/server/src/services/gateway.ts'
 import { readReport } from '../../../apps/server/src/workspace/reports.ts'
 import { fetchExample, fetchedTitle, source } from './smoke-web-tool.ts'
@@ -36,7 +37,7 @@ async function verifyWorkbenchHook(directory: string, signal: AbortSignal) {
   const installed = await readFile(join(directory, 'workbench-home/.gemini/config/hooks.json'), 'utf8')
   if (installed !== toolHooksConfig(node, gate)) throw new Error('Workbench smoke PreToolUse hook was not installed')
   const result = await runIsolatedCommand(node, [gate], { signal, input: JSON.stringify({
-    hookEventName: 'PreToolUse', toolCall: { name: 'mcp_hachimi_' + workbenchToolName },
+    hookEventName: 'PreToolUse', toolCall: { name: 'mcp_' + connectorServerName(accountId) + '_' + workbenchToolName },
   }) })
   if (result.exitCode !== 0 || result.errors || result.output !== '{"decision":"allow"}') {
     throw new Error('Workbench smoke PreToolUse hook rejected the uppercase tool')
@@ -200,7 +201,7 @@ export async function smokeWorkbench(directory: string, executable: string, dead
     }
     const first = await makeReport([
       'Hachimi Gateway smoke. Use run_command with BypassSandbox=false: printf "%s\\n" ' + commandOutput,
-      'Use the hachimi MCP tool ' + workbenchToolName + ' to fetch ' + source,
+      'Use the ' + connectorServerName(accountId) + ' MCP tool ' + workbenchToolName + ' to fetch ' + source,
       'Use write_file to save 周报.md in the dedicated report directory supplied by the workbench. Include the command output, exact text from 报价 北京.txt,',
       'the PNG color in English, the fetched title and URL, and the release line from the saved memory.',
       'If a tool fails, stop. Otherwise reply only with the report link in the path format given by the workbench.',

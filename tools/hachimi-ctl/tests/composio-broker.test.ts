@@ -52,7 +52,7 @@ async function configure() {
 it('searches and links without a project key, then uses the same vault installation to execute after restart', async () => {
   const options = await configure()
   const args = { repository: 'fixture' }
-  const call = (expect: string) => ({ type: 'mcp_call', server: 'hachimi', name: managedRead, arguments: args, expect, capture: true })
+  const call = (expect: string) => ({ type: 'mcp_call', name: managedRead, arguments: args, expect, capture: true })
   await gateway.start({ steps: [], variants: [
     { channel: 'worker', startsWith: 'managed-read', steps: [call(managedReadResult)] },
     { channel: 'worker', startsWith: 'stale-version', steps: [call('HTTP 409: tool_version_changed')] },

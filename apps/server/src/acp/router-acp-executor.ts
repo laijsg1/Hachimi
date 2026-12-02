@@ -73,6 +73,7 @@ export type RouterContinuation = {
 }
 export type ActiveRound = RouterRound & { session?: string; tools: Set<string>; failed: boolean; sent?: boolean; terminal?: boolean; unconfirmed?: boolean; cancelledReply?: boolean; owned?: RouterProcess; observedContext?: boolean }
 export type RouterExecutorOptions = {
+  allowRouter?: () => Promise<boolean>
   model?: string; thought?: string; maxSessions?: number; idleMs?: number; cancelMs?: number
   compactThresholdTokens?: number; compactInstructions?: string; compactTimeoutMs?: number
   coord?: Pick<RouterCoordServer, 'openConnection'>
@@ -86,7 +87,7 @@ export class RouterAcpExecutor {
   private generation = 0
   private hot?: RouterProcess
   private round?: ActiveRound
-  private execution?: Promise<'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'>
+  private execution?: Promise<'router_vps_purging' | 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'>
   private reset?: Promise<void>
   private closed = false
   private opened = new Set<string>()
@@ -343,6 +344,7 @@ export class RouterAcpExecutor {
     const continuation = round.mode === 'coord' ? round.continuation : undefined
     if (this.options.observePrompt) observePrompt(this.options.observePrompt, { kind: 'start', mode: round.mode })
     try {
+      if (this.options.allowRouter && !await this.options.allowRouter()) return 'router_vps_purging' as const
       await this.resident.waitForCompaction(round.signal)
       round.signal.throwIfAborted()
       this.round = round
@@ -393,6 +395,7 @@ export class RouterAcpExecutor {
       })
       return status
     } catch (error) {
+      if (!round.sent && error instanceof Error && error.message === 'router_vps_purging') return 'router_vps_purging' as const
       if (error instanceof RequestError) round.terminal = true
       observedStatus = round.signal.aborted || round.failed ? 'cancelled' : 'failed'
       return observedStatus

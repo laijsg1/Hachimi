@@ -5,7 +5,7 @@ import { readRouterPromptBody } from '../acp/router-profile.ts'
 import { readTransaction, transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
 import { activateRouterProcess, confirmRouterDelivery, drainRouterDelivery, invalidateReadyRouter, prepareRouterDelivery, readRouterBinding, readRouterSession,
-  invalidateRouterGeneration, routerStorageResult, routerFenceLive, settleRouterDelivery, startRouterDelivery } from '../db/router-sessions.ts'
+  restoreUnstartedRouter, invalidateRouterGeneration, routerStorageResult, routerFenceLive, settleRouterDelivery, startRouterDelivery } from '../db/router-sessions.ts'
 import type { RouterCancellationProof } from '../db/router-sessions.ts'
 import type { readTaskContext } from '../db/primary-read.ts'
 import { updateRouterCompactedBinding } from '../db/router-context.ts'
@@ -25,7 +25,7 @@ export type RouterCachePlatform = {
   cwd: string; backend: 'local' | 'socket'; fingerprint: string; available(): boolean; systemPromptAppend?: string
 }
 
-type Status = 'completed' | 'failed' | 'cancelled' | 'interrupted_unknown'
+type Status = 'router_vps_purging' | 'completed' | 'failed' | 'cancelled' | 'interrupted_unknown'
 type RouterAttempt = (input: {
   signal: AbortSignal
   blocks: ContentBlock[]
@@ -67,7 +67,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         takeHold(releaseHold)
         releaseHold = undefined
       }
-      if (!await untilRouterAbort(cache.allowRouter(backend), lifetime)) return 'failed'
+      if (!await untilRouterAbort(cache.allowRouter(backend), lifetime)) return 'router_vps_purging'
       const identity = await untilRouterAbort(cache.identity(backend), lifetime)
       if (!identity) return 'cancelled'
       const { account, credential, reusable } = identity
@@ -257,6 +257,12 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
               return 'interrupted_unknown'
             }
             if (status === 'interrupted_unknown' && drained) drainRouterDelivery(db, lease, 'router_prompt_unconfirmed_drained')
+            return status
+          }
+          if (status === 'router_vps_purging') {
+            if (storedBinding && valid()) {
+              finished = restoreUnstartedRouter(db, lease, storedBinding)
+            }
             return status
           }
           if (seed || lifetime.aborted || status === 'interrupted_unknown' || !privacyCurrent()) return status

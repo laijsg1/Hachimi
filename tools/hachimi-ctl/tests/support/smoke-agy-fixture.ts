@@ -84,7 +84,7 @@ const variants = workbench ? [
       'attachment:报价 北京.txt': '北京报价 8600 元\n',
       'memory:ongoing_fact': '<user_fact data_only="true">周报发布行：ORION-551 周三</user_fact>',
     } },
-    { type: 'mcp_call', server: 'hachimi', name: 'GMAIL_FETCH_EMAILS', expect: '{"title":"Example Domain","source":"https://example.com/"}' },
+    { type: 'mcp_call', name: 'GMAIL_FETCH_EMAILS', expect: '{"title":"Example Domain","source":"https://example.com/"}' },
     { type: 'report', name: '周报.md',
       content: '# Example Domain\nhttps://example.com/\nhachimi-gateway-command-ok\n北京报价 8600 元\nred\nORION-551 周三\n' },
   ] },

@@ -97,12 +97,12 @@ export function requeueUntouchedWorker(db: DatabaseSync, task: TurnV2, runEpoch:
     if (dbUnsafe) return false
     if (taskChainSchemaAvailable(db)) {
       db.prepare("UPDATE session_deliveries SET state = 'abandoned' WHERE turn_id = ? AND state = 'prepared'").run(task.id)
-      const bindings = db.prepare('SELECT home_scope, agy_session_id, negotiated_model, last_run_epoch FROM session_bindings WHERE owner_turn_id = ?').all(task.id)
+      const bindings = db.prepare('SELECT home_scope, agy_session_id, negotiated_model, last_run_epoch, invalidation_reason FROM session_bindings WHERE owner_turn_id = ?').all(task.id)
       for (const b of bindings) {
-        const canKeepReady = typeof b.agy_session_id === 'string' && typeof b.negotiated_model === 'string' && typeof b.last_run_epoch === 'string'
+        const canKeepReady = b.invalidation_reason === null && typeof b.agy_session_id === 'string' && typeof b.negotiated_model === 'string' && typeof b.last_run_epoch === 'string'
         db.prepare(`
           UPDATE session_bindings
-          SET status = ?, invalidation_reason = ?, report_scope = NULL,
+          SET status = ?, invalidation_reason = coalesce(invalidation_reason, ?), report_scope = CASE WHEN invalidation_reason IS NOT NULL THEN report_scope END,
             owner_turn_id = NULL, owner_generation = NULL, owner_epoch = NULL, version = version + 1
           WHERE home_scope = ?
         `).run(canKeepReady ? 'ready' : 'invalid', canKeepReady ? null : 'worker_requeued_pre_prompt', String(b.home_scope))
@@ -124,7 +124,7 @@ export function invalidateWorkerScopes(db: DatabaseSync, homeScopes: readonly st
       db.prepare("UPDATE session_deliveries SET state = CASE state WHEN 'sending' THEN 'unknown' ELSE 'abandoned' END WHERE home_scope = ? AND state IN ('prepared', 'sending')").run(scope)
       db.prepare(`
         UPDATE session_bindings
-        SET status = 'invalid', invalidation_reason = ?, version = version + 1,
+        SET status = 'invalid', invalidation_reason = coalesce(invalidation_reason, ?), version = version + 1,
           owner_turn_id = NULL, owner_generation = NULL, owner_epoch = NULL
         WHERE home_scope = ? AND status <> 'invalid'
       `).run(reason, scope)
@@ -156,7 +156,7 @@ export function invalidateWorkerBinding(db: DatabaseSync, homeScope: string, rea
   if (!taskChainSchemaAvailable(db)) return
   db.prepare(`
     UPDATE session_bindings
-    SET status = 'invalid', invalidation_reason = ?, version = version + 1,
+    SET status = 'invalid', invalidation_reason = coalesce(invalidation_reason, ?), version = version + 1,
       owner_turn_id = NULL, owner_generation = NULL, owner_epoch = NULL
     WHERE home_scope = ? AND status <> 'invalid'
   `).run(reason, homeScope)
@@ -173,7 +173,7 @@ export function invalidateNonReadyWorkerBindings(db: DatabaseSync, reason: strin
     `)
     db.prepare(`
       UPDATE session_bindings
-      SET status = 'invalid', invalidation_reason = ?, version = version + 1,
+      SET status = 'invalid', invalidation_reason = coalesce(invalidation_reason, ?), version = version + 1,
         owner_turn_id = NULL, owner_generation = NULL, owner_epoch = NULL
       WHERE chain_id IS NOT NULL AND status IN ('new', 'busy', 'draining')
     `).run(reason)

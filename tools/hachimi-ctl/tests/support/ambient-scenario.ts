@@ -34,7 +34,7 @@ export async function auditAmbientScenario() {
     const launch = { ...options, onOutput: (chunk: string) => { output += chunk } }
     await fixture.start({ steps: [], variants: [{
       channel: 'worker', startsWith: 'exercise connector', steps: [{
-        type: 'mcp_call', server: 'hachimi', name: 'read_record', expect: projectedRead, capture: true,
+        type: 'mcp_call', name: 'read_record', expect: projectedRead, capture: true,
       }],
     }, ...ambientVariants(samples)] }, launch)
     using db = openDatabase(database)

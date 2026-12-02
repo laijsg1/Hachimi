@@ -68,7 +68,7 @@ it.each(['direct', 'unix socket'] as const)('runs two %s desktop turns from the 
       variants: ['missing', 'browser'].map((report) => ({
         startsWith: 'Browse ' + report,
         steps: [
-          { type: 'mcp_call', server: 'hachimi', name: 'browser_navigate', arguments: { url: 'http://example.test/' }, expect: '已打开测试网页' },
+          { type: 'mcp_call', server: 'hachimi_desktop', name: 'browser_navigate', arguments: { url: 'http://example.test/' }, expect: '已打开测试网页' },
           chunk(' [可选报告](reports/' + report + '.md)'),
         ],
       })),
@@ -114,7 +114,7 @@ it.each(['direct', 'unix socket'] as const)('runs two %s desktop turns from the 
     expect((await gateway.workbench.attachments.read(replies[1]!.attachments![0]!.id))?.bytes.toString()).toBe('Browser report')
     const servers = (await agy.requests()).filter(({ method }) => method === 'session/new')
       .flatMap(({ params }) => params?.mcpServers ?? [])
-    expect(servers.map(({ name }) => name)).toEqual(['hachimi', 'hachimi_1', 'hachimi_2', 'hachimi_3', 'hachimi', 'hachimi_1', 'hachimi_2', 'hachimi_3'])
+    expect(servers.map(({ name }) => name)).toEqual(['hachimi_desktop', 'hachimi_workbench', 'hachimi', 'hachimi_handback', 'hachimi_desktop', 'hachimi_workbench', 'hachimi', 'hachimi_handback'])
     expect(new Set(servers.map(({ headers }) => headers[0]?.value)).size).toBe(8)
     for (const { url, headers } of servers) {
       const result = await fetch(url, { method: 'POST', headers: Object.fromEntries(headers.map(({ name, value }) => [name, value])) })

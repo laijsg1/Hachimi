@@ -43,6 +43,10 @@ export function hash(value: string) {
   return createHash('sha256').update(value).digest('hex')
 }
 
+export function connectorServerName(accountId: string) {
+  return 'hachimi_c_' + hash(accountId).slice(0, 12)
+}
+
 const connectorCapabilitySchema = z.strictObject({
   connectionId: z.string(),
   credentialVersion: z.number().int(),
@@ -50,7 +54,9 @@ const connectorCapabilitySchema = z.strictObject({
 })
 
 export const mcpCapabilitySignatureSchema = z.strictObject({
-  v: z.literal(1),
+  v: z.literal(2),
+  serverNames: z.record(z.string(), z.string()),
+  handback: z.boolean().optional(),
   connectors: z.record(z.string(), connectorCapabilitySchema),
   desktop: z.record(z.string(), z.string()).optional(),
   workbench: z.record(z.string(), z.string()).optional(),
@@ -71,7 +77,6 @@ export function formatMcpCapabilitySignature(signature: McpCapabilitySignature) 
 }
 
 export function mcpAuthorizationTightened(previousRaw: string, currentRaw: string) {
-  if (previousRaw === currentRaw) return false
   let previousJson: unknown
   let currentJson: unknown
   try {
@@ -85,6 +90,10 @@ export function mcpAuthorizationTightened(previousRaw: string, currentRaw: strin
   if (!previous.success || !current.success) return true
   const prev = previous.data
   const next = current.data
+  if (prev.handback && !next.handback) return true
+  for (const [name, id] of Object.entries(prev.serverNames)) {
+    if (Object.hasOwn(next.serverNames, name) && next.serverNames[name] !== id) return true
+  }
   for (const [accountId, prevAcct] of Object.entries(prev.connectors)) {
     const nextAcct = next.connectors[accountId]
     if (!nextAcct || nextAcct.connectionId !== prevAcct.connectionId

@@ -32,10 +32,9 @@ const test = base.extend<{
     const isolation = await createIsolation()
     const scenarioPath = join(isolation.root, 'scenario.json')
     const options = await appsGateway(isolation.root, provider.url, callback)
-    const composioServer = managedBroker ? 'hachimi' : 'hachimi_1'
     const variants = [
       { startsWith: '接入自定义 MCP', steps: [{
-        ...brokerCall('add_mcp_server', '', { text: provider.endpoint }),
+        ...brokerCall('add_mcp_server', '', { text: provider.endpoint }, 'hachimi_workbench'),
         expectPrefix: '{"id":',
       }] },
       { startsWith: 'track', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk',
@@ -43,8 +42,8 @@ const test = base.extend<{
       { startsWith: '读取远程记录', steps: [brokerCall('read_record', projectedRead)] },
       { startsWith: '拒绝写入远程记录', steps: [brokerCall('write_record', 'HTTP 403', { name: 'rejected' })] },
       { startsWith: '批准写入远程记录', steps: [brokerCall('write_record', projectedWrite, { name: 'approved' })] },
-      { startsWith: '读取 GitHub 仓库', steps: [brokerCall(managedRead, managedBroker ? managedReadResult : projectedRead, { repository: 'fixture' }, composioServer)] },
-      { startsWith: '创建 GitHub 议题', steps: [brokerCall(managedWrite, managedBroker ? managedWriteResult : projectedWrite, { repository: 'fixture' }, composioServer)] },
+      { startsWith: '读取 GitHub 仓库', steps: [brokerCall(managedRead, managedBroker ? managedReadResult : projectedRead, { repository: 'fixture' })] },
+      { startsWith: '创建 GitHub 议题', steps: [brokerCall(managedWrite, managedBroker ? managedWriteResult : projectedWrite, { repository: 'fixture' })] },
     ]
     function writeScenario(extra: typeof variants = []) {
       return writeFile(scenarioPath, JSON.stringify({ steps: [], variants: [...variants, ...extra].map((variant) => ({ channel: 'worker', ...variant })) }))
@@ -53,7 +52,7 @@ const test = base.extend<{
     function enableWriteFor(id: string) {
       return writeScenario([{ startsWith: '请允许 GitHub 创建议题', steps: [{
         ...brokerCall('grant_connected_app_tools', '', { id, grants: { tools: [{ name: managedWrite, granted: true }] } },
-          managedBroker ? 'hachimi_1' : 'hachimi_2'),
+          'hachimi_workbench'),
         expectPrefix: '{"id":',
       }] }])
     }

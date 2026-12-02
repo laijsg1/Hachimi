@@ -49,7 +49,7 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
   const rows = db.prepare(`
     SELECT rowid, id, instruction, kind FROM steer_queue
     WHERE target_turn_id = ? AND expected_generation = ? AND status = 'pending'
-    ORDER BY created_at_ms ASC, rowid ASC
+    ORDER BY COALESCE(source_message_seq, 9223372036854775807) ASC, created_at_ms ASC, rowid ASC
   `).all(task.id, task.generation).filter((row) => typeof row.instruction === 'string')
   if (!rows.length) return
   db.prepare(`
@@ -96,7 +96,7 @@ function holdPendingSteers(db: DatabaseSync, task: TurnV2, now: number, message?
   const rows = db.prepare(`
     SELECT instruction, kind FROM steer_queue
     WHERE target_turn_id = ? AND status = 'pending'
-    ORDER BY created_at_ms ASC, rowid ASC
+    ORDER BY COALESCE(source_message_seq, 9223372036854775807) ASC, created_at_ms ASC, rowid ASC
   `).all(task.id)
   if (rows.length) {
     db.prepare(`

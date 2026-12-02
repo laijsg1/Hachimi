@@ -31,7 +31,7 @@ export async function gatewayRouterRuntime(config: {
       idleMs: options.routerSessionCache?.idleMs,
       compactThresholdTokens: options.routerSessionCache?.compactThresholdTokens,
       compactInstructions: options.routerSessionCache?.compactInstructions,
-      ...options.routerDiagnostics, usageSink, cache: sessionCache.router, cacheAvailable: sessionCache.routerAvailable,
+      ...options.routerDiagnostics, allowRouter: () => sessionCache.allowRouter(options.routerAcpSocket ? 'socket' : 'local'), usageSink, cache: sessionCache.router, cacheAvailable: sessionCache.routerAvailable,
     }, options.routerFingerprint, budget) : undefined
   if (realRouter?.boundary.purge) await sessionCache.registerRouterPurge(realRouter.boundary.purge)
   const useFixtureRouter = !routerDisabled && options.routerEnabled && !externalRouter

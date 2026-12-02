@@ -66,11 +66,14 @@ export function projectRouterInput(db: ReturnType<typeof openDatabase>, task: Tu
   function material(seed: boolean) {
     const before = seed ? undefined : previous.projection
     const memberIds = members.map(({ messageId }) => messageId)
+    const bypassed = seed ? [] : routerBypassedMessages(db, task.sessionId, previous.seq, seq, memberIds)
+    const omitted = bypassed[20]
     return {
       current,
+      omitted: omitted && { kind: 'bypassed' as const, sessionId: task.sessionId, fromSeq: omitted.seq, watermark: seq },
       background: seed
         ? routerOrigins(db, task, seq, settled, memberIds)
-        : routerBypassedMessages(db, task.sessionId, previous.seq, seq, memberIds),
+        : bypassed.slice(0, 20),
       tasks: changed(tasks, ({ id }) => id, before?.tasks ?? {}, projection.tasks),
       removedTasks: removed(before?.tasks ?? {}, projection.tasks),
       memory: changed(memory, memoryKey, before?.memory ?? {}, projection.memory),

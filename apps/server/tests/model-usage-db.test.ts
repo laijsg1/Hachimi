@@ -100,7 +100,7 @@ it('migrates a v18 database with existing decisions, usage, memory and bound att
     return { snapshot, data: snapshot(db) }
   })()
   checkLatestReopen(path, (db) => {
-    expect(legacy.snapshot(db)).toEqual(legacy.data)
+    expect(legacy.snapshot(db)).toEqual({ ...legacy.data, attachment: { ...legacy.data.attachment, report_scope: null } })
     expect(db.prepare('SELECT strict FROM pragma_table_list WHERE name IN (?, ?, ?)').all(...tables)).toEqual([{ strict: 1 }, { strict: 1 }, { strict: 1 }])
     expect(db.prepare("SELECT sql FROM sqlite_schema WHERE name='router_checks_work'").get()?.sql).toContain("WHERE state<>'done'")
     expect(db.prepare('SELECT COUNT(*) AS total FROM router_checks UNION ALL SELECT COUNT(*) FROM router_batches UNION ALL SELECT COUNT(*) FROM router_batch_members').all())
@@ -165,23 +165,23 @@ it('computes cacheHitRateLowerBound across unmeasured known-input, null-input, z
     { rowid: 0, callKey: null, evidence: 'gen', model: 'm-conflict', inputTotal: 100, inputMiss: 40, cacheRead: 60, output: 5, pairStatus: 'known' },
     { rowid: 1, callKey: null, evidence: 'gen', model: 'm-conflict', inputTotal: 200, inputMiss: 200, cacheRead: 0, output: 5, pairStatus: 'conflict' },
   ])
-  // Known + unmeasured with NULL input_total and input_miss -> scales by pairCoverage.
+  // Known + unmeasured with NULL input_total and input_miss -> no finite denominator.
   record(3, [
     { rowid: 0, callKey: null, evidence: 'gen', model: 'm-null', inputTotal: 100, inputMiss: 40, cacheRead: 60, output: 5, pairStatus: 'known' },
     { rowid: 1, callKey: null, evidence: 'gen', model: 'm-null', inputTotal: null, inputMiss: null, cacheRead: null, output: null, pairStatus: 'unknown' },
   ])
-  // Mixed: known-input unmeasured + null-input unmeasured -> denominator + pairCoverage scaling.
+  // Mixed: known-input unmeasured + null-input unmeasured -> unknown denominator.
   record(4, [
     { rowid: 0, callKey: null, evidence: 'gen', model: 'm-mixed', inputTotal: 100, inputMiss: 40, cacheRead: 60, output: 5, pairStatus: 'known' },
     { rowid: 1, callKey: null, evidence: 'gen', model: 'm-mixed', inputTotal: null, inputMiss: 100, cacheRead: null, output: 5, pairStatus: 'unknown' },
     { rowid: 2, callKey: null, evidence: 'gen', model: 'm-mixed', inputTotal: null, inputMiss: null, cacheRead: null, output: null, pairStatus: 'unknown' },
   ])
-  // Zero cache read -> lower bound is 0.
+  // Unknown denominator even with zero measured cache read.
   record(5, [
     { rowid: 0, callKey: null, evidence: 'gen', model: 'm-zero', inputTotal: 100, inputMiss: 100, cacheRead: 0, output: 5, pairStatus: 'known' },
     { rowid: 1, callKey: null, evidence: 'gen', model: 'm-zero', inputTotal: null, inputMiss: null, cacheRead: null, output: null, pairStatus: 'unknown' },
   ])
-  // Only unknown calls -> both cacheHitRate and cacheHitRateLowerBound are null.
+  // Only unmeasured calls with known input -> lower bound is zero.
   record(6, [
     { rowid: 0, callKey: null, evidence: 'gen', model: 'm-unmeasured', inputTotal: null, inputMiss: 50, cacheRead: null, output: 5, pairStatus: 'unknown' },
   ])
@@ -191,10 +191,10 @@ it('computes cacheHitRateLowerBound across unmeasured known-input, null-input, z
 
   expect(byModel.get('m-miss')).toMatchObject({ pairCoverage: 0.5, cacheHitRate: 0.6, cacheHitRateLowerBound: 0.3 })
   expect(byModel.get('m-conflict')).toMatchObject({ pairCoverage: 0.5, cacheHitRate: 0.6, cacheHitRateLowerBound: 0.2 })
-  expect(byModel.get('m-null')).toMatchObject({ pairCoverage: 0.5, cacheHitRate: 0.6, cacheHitRateLowerBound: 0.3 })
-  expect(byModel.get('m-mixed')).toMatchObject({ pairCoverage: 1 / 3, cacheHitRate: 0.6, cacheHitRateLowerBound: (60 / 200) * (1 / 3) })
-  expect(byModel.get('m-zero')).toMatchObject({ pairCoverage: 0.5, cacheHitRate: 0, cacheHitRateLowerBound: 0 })
-  expect(byModel.get('m-unmeasured')).toMatchObject({ pairCoverage: 0, cacheHitRate: null, cacheHitRateLowerBound: null })
+  expect(byModel.get('m-null')).toMatchObject({ pairCoverage: 0.5, cacheHitRate: 0.6, cacheHitRateLowerBound: null })
+  expect(byModel.get('m-mixed')).toMatchObject({ pairCoverage: 1 / 3, cacheHitRate: 0.6, cacheHitRateLowerBound: null })
+  expect(byModel.get('m-zero')).toMatchObject({ pairCoverage: 0.5, cacheHitRate: 0, cacheHitRateLowerBound: null })
+  expect(byModel.get('m-unmeasured')).toMatchObject({ pairCoverage: 0, cacheHitRate: null, cacheHitRateLowerBound: 0 })
 
   for (const group of summary.groups) {
     if (group.cacheHitRate !== null && group.cacheHitRateLowerBound !== null) {

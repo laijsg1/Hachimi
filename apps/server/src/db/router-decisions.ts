@@ -146,18 +146,23 @@ export function commitRouterMutationInTransaction(db: DatabaseSync, task: TurnV2
   }
   if (mutation.action === 'stop_worker' ? mutation.instruction !== undefined : !mutation.instruction?.trim()) return
   const target = findTask(db, mutation.turnId)
-  const allowedStatuses = mutation.action === 'stop_worker' ? ['queued', 'running'] : ['queued', 'running', 'cancelling']
+  const allowedStatuses = ['queued', 'running', 'cancelling']
   if (!target || target.runEpoch !== live.runEpoch || !allowedStatuses.includes(target.executionStatus)) return
+  let sourceId = live.userMessageId
   if (mutation.sourceMessageId) {
     const input = readRouterIntentInputInTransaction(db, live)
     if (!input || validateTarget(input, { ...mutation, intent: intentForAction(mutation.action) }) === 'blocked') return
+    if (input.version === 2) sourceId = mutation.sourceMessageId
   } else {
     const reference = readFrozenContext(db, live.id).replyTo?.activeWorker
     if (reference && (reference.id !== mutation.turnId || reference.generation !== mutation.generation)) return
     if ((findRouterBatch(db, live.sessionId, live.userMessageId)?.count ?? 0) > 1) return
   }
+  const source = db.prepare("SELECT seq FROM messages WHERE id=? AND session_id=? AND role='user'")
+    .get(sourceId, live.sessionId)
+  if (!source) return
   const cancellation = cancelTaskInTransaction(db, live.sessionId, mutation.turnId, mutation.generation, now,
-    { instruction: mutation.instruction, kind: mutation.action === 'append_worker' ? 'append' : 'steer', workerOnly: true })
+    { sourceMessageSeq: Number(source.seq), instruction: mutation.instruction, kind: mutation.action === 'append_worker' ? 'append' : 'steer', workerOnly: true })
   if (!cancellation) return
   const result = { turnId: cancellation.task.id, generation: cancellation.task.generation, status: 'cancelling' as const }
   recordDecision(db, live, mutation.action, now, cancellation.task, { ...key, result, sourceMessageId: mutation.sourceMessageId })
@@ -191,7 +196,7 @@ export function finishCommitted(db: DatabaseSync, task: TurnV2, action: unknown,
 
 type FinishOptions = {
   status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'; text: string; fallback: boolean; timedOut: boolean
-  directAdmission?: boolean
+  unavailable?: boolean; directAdmission?: boolean
 }
 
 function canCommitFallback(db: DatabaseSync, task: TurnV2, allowed: unknown) {
@@ -232,7 +237,7 @@ export function finishRouterDecisionInTransaction(db: DatabaseSync, task: TurnV2
     if (dispatch?.worker) return { dispatch, settlement: terminalTask(db, task, 'completed', now, null) }
   }
   failDecision(db, task, now)
-  const reason = decision?.allow_fallback_dispatch === 0 ? clarification
+  const reason = options.unavailable ? 'Router 暂不可用，请重试。' : decision?.allow_fallback_dispatch === 0 ? clarification
     : options.timedOut ? '协调超时，请重试。' : '协调未能完成，请重试。'
   return { settlement: terminalTask(db, task, options.status === 'cancelled' && !options.timedOut ? 'cancelled' : 'failed', now, reason) }
 }

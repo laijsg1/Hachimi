@@ -105,6 +105,20 @@ export function prepareRouterDelivery(db: DatabaseSync, task: TurnV2, env: Envir
   })
 }
 
+export function restoreUnstartedRouter(db: DatabaseSync, lease: Lease, previous: NonNullable<ReturnType<typeof readRouterBinding>>) {
+  return transaction(db, () => {
+    if (!routerFenceLive(db, lease) || previous.homeScope !== lease.homeScope || previous.version + 1 !== lease.fence) return false
+    const result = db.prepare("UPDATE session_deliveries SET state='abandoned' WHERE id=? AND state='prepared' AND fence=?")
+      .run(lease.deliveryId, lease.fence)
+    if (!result.changes) return false
+    db.prepare(`
+      UPDATE session_bindings SET status='ready', storage_confirmed=?, last_process_id=?, last_process_generation=?,
+        owner_turn_id=NULL, owner_generation=NULL, owner_epoch=NULL, version=version+1 WHERE ${fence}
+    `).run(Number(previous.storageConfirmed), previous.processId ?? null, previous.processGeneration ?? null, ...owner(lease))
+    return true
+  })
+}
+
 export function activateRouterProcess(db: DatabaseSync, lease: Lease, processId: string) {
   return db.prepare(`UPDATE session_bindings SET last_process_id=?,storage_confirmed=0
     WHERE ${fence} AND status='busy' AND ${running}`).run(processId, ...owner(lease)).changes === 1
@@ -137,8 +151,9 @@ export function confirmRouterDelivery(db: DatabaseSync, lease: Lease, proof: {
 }
 
 export function drainRouterDelivery(db: DatabaseSync, lease: Lease, reason: string) {
-  db.prepare(`UPDATE session_bindings SET status='draining',invalidation_reason=? WHERE ${fence} AND status='busy'`)
-    .run(reason, ...owner(lease))
+  db.prepare(`UPDATE session_bindings SET status='draining',invalidation_reason=? WHERE ${fence}
+    AND (status='busy' OR (status='draining' AND invalidation_reason='router_storage_unconfirmed' AND ?='router_prompt_unconfirmed_drained'))`)
+    .run(reason, ...owner(lease), reason)
 }
 
 export function settleRouterDelivery(db: DatabaseSync, task: TurnV2, outcome: 'completed' | 'invalid' | 'unknown' | 'abandoned', transportFinished = false) {

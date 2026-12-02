@@ -10,13 +10,15 @@ import { runIsolatedCommand } from '../../../tools/hachimi-ctl/src/isolated-proc
 import { toolHooksConfig } from '../src/acp/tool-hooks.ts'
 import { agyCliDir, routerTokenName } from '../src/acp/router-credentials.ts'
 import { macRouterProfile, routerGatePath } from '../src/acp/router-profile.ts'
+import { connectorServerName } from '../src/services/broker-tools.ts'
 import { launchAcpProcess } from '../src/acp/process-launcher.ts'
 
 const routerTools = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread']
   .map((name) => 'mcp_hachimi_coord_' + name)
 const workerTools = [
   'read_file', 'list_dir', 'grep_search', 'find_by_name', 'write_file', 'edit_file', 'run_command', 'search_web', 'read_url_content',
-  'mcp_hachimi_fetch_example', 'mcp_hachimi_GMAIL_FETCH_EMAILS', 'mcp_hachimi_2_cloud-fetch-v3', 'mcp_hachimi_2_read_data', 'mcp_hachimi_12_browser_tool',
+  'mcp_hachimi_recall_context', 'mcp_hachimi_workbench_list_automation', 'mcp_hachimi_c_6aa6c6cfda23_cloud-fetch-v3',
+  'mcp_hachimi_desktop_eabba221_browser_tool', 'mcp_hachimi_handback_handback_to_router',
 ]
 const denied = ['list_resources', 'read_resource', 'list_directory', 'view_file', 'manage_task', 'swarm', 'define_subagent',
   'invoke_subagent', 'manage_subagents', 'send_message', 'run_workflow', 'schedule', 'ask_question']
@@ -174,11 +176,12 @@ it('fake-agy executes the configured hook before forwarding each MCP tool', asyn
       import { mcpCall, mountMcp } from ${JSON.stringify(fakeMcp)}
       const base = { type: 'http', url: process.argv[1], headers: [] }
       const signal = AbortSignal.timeout(3500)
-      const mount = await mountMcp([{ ...base, name: 'hachimi' }, { ...base, name: 'hachimi_coord' }], 'session')
-      for (const [server, name] of [['hachimi', 'GMAIL_FETCH_EMAILS'], ['hachimi', process.argv[2]], ['hachimi_coord', process.argv[2]]]) {
+      const account = process.argv[3]
+      const mount = await mountMcp([{ ...base, name: account }, { ...base, name: 'hachimi_coord' }], 'session')
+      for (const [server, name] of [[account, 'GMAIL_FETCH_EMAILS'], [account, process.argv[2]], ['hachimi_coord', process.argv[2]]]) {
         console.log(await mount.call(mcpCall.parse({ type: 'mcp_call', server, name }), signal))
       }
-    `, 'http://127.0.0.1:' + address.port + '/mcp', dynamic], { cwd: directory, env: { HOME: directory } })
+    `, 'http://127.0.0.1:' + address.port + '/mcp', dynamic, connectorServerName(randomUUID())], { cwd: directory, env: { HOME: directory } })
     expect(result.exitCode, result.errors).toBe(0)
     expect(result.output.split('\n')).toEqual(['called', 'called', 'tool_hook_denied'])
     expect(executed).toEqual(['GMAIL_FETCH_EMAILS', dynamic])

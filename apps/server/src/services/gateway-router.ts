@@ -23,6 +23,7 @@ export type RouterPlatform = {
   directory: string
   sourceHome?: string
   cache?: ReturnType<typeof createSessionCache>
+  allowRouter?: () => Promise<boolean>
   cacheAvailable?: () => boolean
   workerMode?: 'local' | 'vps'
   localMode?: boolean

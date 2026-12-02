@@ -16,6 +16,7 @@ import { finishRouterVerification } from '../src/db/router-verification-commit.t
 import { readRouterIntentInput } from '../src/db/router-intent-input.ts'
 import { createSession, listMessagesV2 } from '../src/db/sessions.ts'
 import { beginCancellation, recordOperation, settleCancellation } from '../src/db/steering.ts'
+import { cancelTaskInTransaction } from '../src/db/task-cancellation.ts'
 import { taskChainId } from '../src/db/task-chains.ts'
 import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { dispatchInTransaction } from '../src/db/worker-dispatches.ts'
@@ -424,4 +425,49 @@ it('R6: queues rapid double-append and append-then-steer while target is in canc
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+it.each([true, false])('orders verified controls by user sequence and fences a late steer after stop (stop=%s)', (stop) => {
+  using db = openDatabase(':memory:')
+  const h = setup(db)
+  h.admit('work', { deterministic: true })
+  const worker = h.claim('worker')
+  const first = h.admit('first').message
+  const second = h.admit('second').message
+  const change = (instruction: string, sourceMessageSeq: number) => transaction(db, () =>
+    cancelTaskInTransaction(db, h.sessionId, worker.id, worker.generation, 3, { instruction, sourceMessageSeq }))
+  expect(change(second.text, second.seq)).toBeDefined()
+  expect(change(first.text, first.seq)).toBeDefined()
+  if (stop) {
+    for (let i = 0; i < 2; i++) expect(beginCancellation(db, h.sessionId, worker.id, worker.generation, 4)).toBeDefined()
+    expect(change('late verification', second.seq)).toBeUndefined()
+    expect(db.prepare("SELECT count(*) AS n FROM steer_queue WHERE status='cancelled'").get()?.n).toBe(2)
+  }
+  const end = settleCancellation(db, worker, 5, 'epoch', true)
+  if (stop) expect(end?.successor).toBeUndefined()
+  else {
+    expect(readTurnInput(db, end!.successor!.id).instruction).toBe(second.text)
+    expect(readTaskContext(db, end!.successor!).steer).toBe(second.text)
+  }
+})
+
+it('settles an earlier steer verification as blocked after a manual stop', async () => {
+  using db = openDatabase(':memory:')
+  const h = setup(db)
+  h.admit('original work', { deterministic: true })
+  const worker = h.claim('worker')
+  const instruction = randomUUID()
+  h.admit(instruction)
+  const router = h.claim('router')
+  const { tool } = createRouterTools(db, router, { maxSettledOrder: 0, source: readRouterIntentInput(db, router),
+    signal: new AbortController().signal, opening: () => '', onMutation() {} })
+  expect(await tool({ name: 'steer_worker', callId: randomUUID(),
+    input: { expectedTurnId: worker.id, expectedGeneration: 1, instruction } })).toEqual({ status: 'pending_verification' })
+  const job = beginRouterVerification(db, router, 400)!
+  beginCancellation(db, h.sessionId, worker.id, 1, 401)
+  const result = finishRouterVerification(db, router, 402, { lease: job.lease, fallback: false,
+    decision: { outcome: 'control', control: { intent: 'steer', turnId: worker.id, generation: 1, instruction } } })
+  expect(result?.result?.settlement).toBeDefined()
+  expect(readRouterCheck(db, router)).toMatchObject({ state: 'done', verdict: 'blocked' })
+  expect(settleCancellation(db, worker, 403, 'epoch', true)?.successor).toBeUndefined()
 })

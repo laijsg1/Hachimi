@@ -37,7 +37,7 @@ async function start(scenario: object) {
 }
 
 function call(name: string, expectText: string, args?: object, capture = false) {
-  return { type: 'mcp_call', server: 'hachimi', name, expect: expectText, arguments: args, capture }
+  return { type: 'mcp_call', name, expect: expectText, arguments: args, capture }
 }
 
 async function json(path: string, method: string, body?: object, status = 200) {
@@ -242,7 +242,7 @@ it('configures custom MCP and reads a public URL from the main worker without Do
   await start({ steps: [] })
   const draft = mcpAppSchema.parse(await json('apps/mcp', 'POST', { text: upstream.endpoint }, 201))
   await fixture.stop()
-  const local = (name: string, args: object) => ({ type: 'mcp_call', server: 'hachimi', name, arguments: args, expectPrefix: '{' })
+  const local = (name: string, args: object) => ({ type: 'mcp_call', server: 'hachimi_workbench', name, arguments: args, expectPrefix: '{' })
   await start({ steps: [
     local('add_mcp_server', { text: upstream.endpoint }),
     local('test_mcp_server', { id: draft.id }),
@@ -278,7 +278,7 @@ it('default-grants unseen Composio reads and mounts the relevant tools above a 4
     call(read, projectedWrite),
     call(filler.at(-1)!.slug, 'mcp_tool_unavailable'),
     call(remove, projectedWrite),
-    { ...call(send, projectedWrite), server: 'hachimi_1' },
+    call(send, projectedWrite),
   ] })
   expect((await fixture.api('apps/composio/key', 'POST', { key: sampleKey })).status).toBe(204)
   for (const [toolkit, name] of [['linear', read], ['gmail', send], ['calendar', otherReads[0]], ['notion', otherReads[1]]] as const) {

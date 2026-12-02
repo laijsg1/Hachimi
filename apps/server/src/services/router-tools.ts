@@ -76,7 +76,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
   let proposed = false
   const live = () => !signal.aborted && (options.valid?.() ?? true) && Boolean(liveRouter(db, task))
   const boundary = { sessionId: task.sessionId, watermarkSeq: task.inputWatermarkSeq, maxSettledOrder: options.maxSettledOrder }
-  const readback = createRouterReadback(db, boundary, live, options.attachments)
+  const readback = createRouterReadback(db, boundary, live, options.attachments, task.id)
 
   function read(name: 'list_workers' | 'recall_context' | 'read_task_thread', args: unknown) {
     return readTransaction(db, () => {
@@ -119,7 +119,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
     if (name === 'recall_context' && args && typeof args === 'object' && 'pointer' in args) {
       const request = routerReadbackInput.safeParse(args)
       if (!request.success) return { error: '读取参数无效' }
-      if (request.data.pointer.kind === 'message' || request.data.pointer.kind === 'attachment') return readback.read(request.data)
+      if (request.data.pointer.kind === 'bypassed' || request.data.pointer.kind === 'message' || request.data.pointer.kind === 'attachment') return readback.read(request.data)
     }
     if (name === 'list_workers' || name === 'recall_context' || name === 'read_task_thread') return read(name, args)
     if (name === 'open_task_thread') {

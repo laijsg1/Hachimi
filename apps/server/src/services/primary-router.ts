@@ -155,7 +155,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
       if (!released && proposal?.cause === 'proposal' && routerDeliveryDrained(db, task)) released = true
       const timedOut = timeout.aborted
       const failed = timedOut || status !== 'completed'
-      if (!skip && !proposal) {
+      if (!skip && !proposal && status !== 'router_vps_purging') {
         if (failed) {
           if (++consecutiveFailures >= 2) openUntilMs = Date.now() + 60_000
         } else {
@@ -171,7 +171,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
         return
       }
       const fault = finishRouterFault(db, task, Date.now(), {
-        status: timedOut ? 'failed' : status ?? 'failed', fallback: canFallback, timedOut, text: '',
+        status: timedOut || status === 'router_vps_purging' ? 'failed' : status ?? 'failed', fallback: canFallback, timedOut, unavailable: status === 'router_vps_purging', text: '',
       }, observed, released)
       if (fault.verify) {
         const verified = await runRouterVerification(db, task, signal, released, canFallback, hooks.verifier)

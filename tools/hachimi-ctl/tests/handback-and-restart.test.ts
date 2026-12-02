@@ -57,7 +57,7 @@ it('N e2e: primary Worker hands back wrong_chain without user reply, R_handback 
         gate('before-handback'),
         chunk('SHOULD_NOT_PUBLISH_TO_USER'),
         {
-          type: 'mcp_call', server: 'hachimi_2', name: 'handback_to_router',
+          type: 'mcp_call', server: 'hachimi_handback', name: 'handback_to_router',
           arguments: { reason: 'wrong_chain', summary: 'Belongs to another task', suggestedAction: 'new_chain' },
           expectPrefix: '{"ok":true',
         },
@@ -131,9 +131,9 @@ it('N blocked after external write: Worker with an operation_receipt cannot hand
           { type: 'coord_call', name: 'dispatch_worker', callId: 'dw', input: { dispatchKey: 'dw', title: 'Write work', instruction: workPrompt } },
         ] },
         { channel: 'worker', startsWith: workPrompt, steps: [
-          { type: 'mcp_call', server: 'hachimi', name: 'write', arguments: { value: 'mutated' }, expect: 'broker_succeeded' },
+          { type: 'mcp_call', server: 'hachimi_c_55b47e1bd772', name: 'write', arguments: { value: 'mutated' }, expect: 'broker_succeeded' },
           {
-            type: 'mcp_call', server: 'hachimi_3', name: 'handback_to_router',
+            type: 'mcp_call', server: 'hachimi_handback', name: 'handback_to_router',
             arguments: { reason: 'wrong_scope', summary: 'Attempt after write' },
             expectPrefix: '{"ok":false',
           },

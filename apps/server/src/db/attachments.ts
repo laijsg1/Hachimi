@@ -3,7 +3,9 @@ import { uploadedAttachmentSchema } from '@hachimi/protocol'
 import type { UploadedAttachment } from '@hachimi/protocol'
 import { transaction } from './database.ts'
 
-export function reserveAttachment(db: DatabaseSync, file: UploadedAttachment, storagePath: string, quota: number) {
+export type PartialReportOwner = { sessionId: string; turnId: string; reportScope: string }
+
+export function reserveAttachment(db: DatabaseSync, file: UploadedAttachment, storagePath: string, quota: number, owner?: PartialReportOwner) {
   return transaction(db, () => {
     const used = Number(db.prepare('SELECT coalesce(sum(byte_size), 0) AS used FROM attachments').get()?.used)
     if (file.byteSize + used > quota) return false
@@ -11,6 +13,8 @@ export function reserveAttachment(db: DatabaseSync, file: UploadedAttachment, st
       INSERT INTO attachments(id, origin, name, media_type, byte_size, width, height, sha256, storage_path, created_at_ms, stored)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
     `).run(file.id, file.origin, file.name, file.mediaType, file.byteSize, file.width, file.height, file.sha256, storagePath, file.createdAtMs)
+    if (owner) db.prepare('UPDATE attachments SET session_id=?, turn_id=?, report_scope=? WHERE id=?')
+      .run(owner.sessionId, owner.turnId, owner.reportScope, file.id)
     return true
   })
 }
@@ -58,8 +62,17 @@ export function attachmentIdsForMessage(db: DatabaseSync, messageId: string) {
 
 export function claimOrphanAttachments(db: DatabaseSync, cutoff: number) {
   return db.prepare(`
+    WITH RECURSIVE protected_turn(id) AS (
+      SELECT id FROM turns WHERE execution_status IN ('queued','running','cancelling')
+      UNION SELECT target_turn_id FROM steer_queue WHERE status IN ('pending','dispatching','needs_review')
+      UNION SELECT s.target_turn_id FROM steer_queue s JOIN protected_turn t ON s.successor_turn_id=t.id
+        WHERE s.status='consumed'
+    )
     UPDATE attachments SET stored = 0
-    WHERE message_id IS NULL AND turn_id IS NULL AND origin = 'upload' AND created_at_ms <= ?
+    WHERE message_id IS NULL AND created_at_ms <= ? AND (
+      (turn_id IS NULL AND origin='upload') OR
+      (origin='report' AND NOT EXISTS(SELECT 1 FROM protected_turn WHERE id=attachments.turn_id))
+    )
     RETURNING id, storage_path
   `).all(cutoff).flatMap(({ id, storage_path }) =>
     typeof id === 'string' && typeof storage_path === 'string' ? [{ id, path: storage_path }] : [])

@@ -119,9 +119,8 @@ function summarizeCalls(calls: readonly UsageCallRow[]) {
   const cacheHitRate = inputTotal && inputTotal > 0 ? (cacheRead ?? 0) / inputTotal : null
   const unmeasuredKnownInput = unmeasured.reduce((sum, c) => sum + (c.inputTotal ?? c.inputMiss ?? 0), 0)
   const unmeasuredNullInput = unmeasured.filter((c) => c.inputTotal === null && c.inputMiss === null).length
-  const baseLower = cacheHitRate === null ? null : (cacheRead ?? 0) / ((inputTotal ?? 0) + unmeasuredKnownInput)
-  const cacheHitRateLowerBound = baseLower === null ? null
-    : unmeasuredNullInput > 0 ? baseLower * (pairCoverage ?? 0) : baseLower
+  const denominator = (inputTotal ?? 0) + unmeasuredKnownInput
+  const cacheHitRateLowerBound = unmeasuredNullInput === 0 && denominator > 0 ? (cacheRead ?? 0) / denominator : null
   const lastPhysical = calls.findLast((c) => c.inputTotal !== null && c.outputTokens !== null)
   const contextTokens = lastPhysical ? (lastPhysical.inputTotal ?? 0) + (lastPhysical.outputTokens ?? 0) : null
   return {

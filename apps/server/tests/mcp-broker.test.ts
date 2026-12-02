@@ -21,8 +21,8 @@ import { createMcpBroker } from '../src/services/mcp-broker.ts'
 import { selectBrokerTools, selectToolsWithHydrogen } from '../src/services/broker-tool-budget.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createTurnProgress } from '../src/services/turn-progress.ts'
-import { mcpAuthorizationTightened } from '../src/services/broker-tools.ts'
-import { mountWorkerTools } from '../src/services/worker-tools.ts'
+import { connectorServerName, mcpAuthorizationTightened } from '../src/services/broker-tools.ts'
+import { mountedWorkerTool, mountWorkerTools } from '../src/services/worker-tools.ts'
 import { serveTls, tlsFixture } from './support/tls.ts'
 
 const allow: PermissionDecision = { outcome: 'selected', optionId: 'allow_once' }
@@ -410,21 +410,22 @@ it('R13: keeps mcpSignature stable across different selected tool subsets and in
   await m1.revoke()
   await m2.revoke()
 
-  // mountWorkerTools also produces stable signature regardless of selection or handback state.
+  // mountWorkerTools also produces stable signature regardless of budget selection for the same authorization.
   const progress = createTurnProgress(projectTurnV1(f.task), createGatewayEvents())
   const wt1 = mountWorkerTools(f.broker, f.task, progress, f.controller.signal, {
     connectors: [{ accountId: 'acct', grantedTools: names }],
     workbench: [],
     recall: true,
     message: 'List monthly reports',
-    onExternalCall() {},
     handback: { hasExternalCall: () => false, hasAccepted: () => false, onAccepted() {} },
+    onExternalCall() {},
   })
   const wt2 = mountWorkerTools(f.broker, f.task, progress, f.controller.signal, {
     connectors: [{ accountId: 'acct', grantedTools: names }],
     workbench: [],
     recall: true,
     message: 'Search quarterly reconciliations',
+    handback: { hasExternalCall: () => false, hasAccepted: () => false, onAccepted() {} },
     onExternalCall() {},
   })
   expect(wt1.signature).toBe(wt2.signature)
@@ -436,6 +437,7 @@ it('R13: keeps mcpSignature stable across different selected tool subsets and in
     workbench: [],
     recall: true,
     message: 'List monthly reports',
+    handback: { hasExternalCall: () => false, hasAccepted: () => false, onAccepted() {} },
     onExternalCall() {},
   })
   expect(mcpAuthorizationTightened(wt1.signature, tightenedTool.signature)).toBe(true)
@@ -445,13 +447,14 @@ it('R13: keeps mcpSignature stable across different selected tool subsets and in
     workbench: [],
     recall: false,
     message: 'List monthly reports',
+    handback: { hasExternalCall: () => false, hasAccepted: () => false, onAccepted() {} },
     onExternalCall() {},
   })
   expect(mcpAuthorizationTightened(wt1.signature, tightenedRecall.signature)).toBe(true)
 
   // Expanding authorization (adding a second connector) preserves compatibility when prior capabilities remain intact.
   f.broker.publishConnector({
-    id: 'extra-conn', connectionId: 'c-extra', label: 'Extra', endpoint: 'https://extra.example.test',
+    id: 'extra-conn', connectionId: 'fixture', label: 'Second account', endpoint: String(getBrokerAccount(f.db, 'acct')!.endpoint),
     tools: [{ name: 'extra_read', description: 'Extra', inputSchema: { type: 'object' }, action: 'Read', access: 'read', transport: 'mcp', outputFields: {} }],
     async execute() { return { ok: true, data: {} } },
   })
@@ -463,8 +466,21 @@ it('R13: keeps mcpSignature stable across different selected tool subsets and in
     workbench: [],
     recall: true,
     message: 'List monthly reports',
+    handback: { hasExternalCall: () => false, hasAccepted: () => false, onAccepted() {} },
     onExternalCall() {},
   })
+  const selectedB = f.broker.mount(f.task, [{ accountId: 'extra-conn', grantedTools: ['extra_read'] }], progress, f.controller.signal)
+  const a = connectorServerName('acct')
+  const b = connectorServerName('extra-conn')
+  const both = f.broker.mount(f.task, [{ accountId: 'acct', grantedTools: [names[0]!] },
+    { accountId: 'extra-conn', grantedTools: ['extra_read'] }], progress, f.controller.signal)
+  expect(both.servers.map(({ name }) => name).toSorted()).toEqual([a, b].sort())
+  await both.revoke()
+  expect(a).not.toBe(b)
+  expect(wt1.servers.map(({ name }) => name)).toContain(a)
+  expect(selectedB.servers.map(({ name }) => name)).toEqual([b])
+  expect(JSON.parse(expanded.signature).serverNames).toEqual({ [a]: 'acct', [b]: 'extra-conn' })
+  await selectedB.revoke()
   expect(mcpAuthorizationTightened(wt1.signature, expanded.signature)).toBe(false)
   // Removing the newly added account from a binding that originally had it is tightening.
   expect(mcpAuthorizationTightened(expanded.signature, wt1.signature)).toBe(true)
@@ -479,6 +495,7 @@ it('R13: keeps mcpSignature stable across different selected tool subsets and in
     workbench: [],
     recall: true,
     message: 'List monthly reports',
+    handback: { hasExternalCall: () => false, hasAccepted: () => false, onAccepted() {} },
     onExternalCall() {},
   })
   expect(mcpAuthorizationTightened(wt1.signature, rotated.signature)).toBe(true)
@@ -533,4 +550,16 @@ it('P1-10: keeps credential_version stable on tool-grant widening via publishCon
     async execute() { return { ok: true, data: {} } },
   })
   expect(getBrokerAccount(f.db, 'conn-stable')?.credential_version).toBe(4)
+})
+
+it('governs only one mounted worker tool under its stable or decorated name', () => {
+  const account = connectorServerName(randomUUID())
+  expect(account).toMatch(/^hachimi_c_[0-9a-f]{12}$/u)
+  const tools = new Map([['hachimi', new Set(['recall_context'])], [account, new Set(['lookup'])],
+    ['hachimi_desktop', new Set(['browser_click', 'deadbeef_browser_click'])]])
+  expect(mountedWorkerTool(tools, 'mcp_' + account + '_12345678_lookup')).toBe(true)
+  expect(mountedWorkerTool(tools, 'mcp_hachimi_recall_context')).toBe(true)
+  expect(mountedWorkerTool(tools, 'mcp_hachimi_desktop_deadbeef_browser_click')).toBe(false)
+  expect(mountedWorkerTool(tools, 'mcp_hachimi_coord_lookup')).toBe(false)
+  expect(mountedWorkerTool(tools, 'mcp_' + account + '_recall_context')).toBe(false)
 })

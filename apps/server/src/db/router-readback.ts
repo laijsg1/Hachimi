@@ -1,6 +1,20 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { RecallBoundary } from './context-recall.ts'
+import { routerBypassedMessages } from './router-context.ts'
 import { isRecallSession } from './context-recall.ts'
+
+export function routerBypassedPage(db: DatabaseSync, boundary: RecallBoundary, turnId: string,
+  pointer: { sessionId: string; watermark: number; fromSeq: number }, offset: number) {
+  if (pointer.sessionId !== boundary.sessionId || pointer.watermark !== boundary.watermarkSeq || !isRecallSession(db, boundary.sessionId)) return
+  const delivery = db.prepare(`SELECT d.members_json, d.target_json FROM session_deliveries d JOIN session_bindings b ON b.home_scope=d.home_scope
+    WHERE b.router_id=? AND b.owner_turn_id=? AND b.version=d.fence AND d.turn_id=? AND d.state='sending'`)
+    .get(boundary.sessionId, turnId, turnId)
+  if (!delivery) return
+  const target = JSON.parse(String(delivery.target_json)) as { previousSeq: number; seq: number }
+  if (pointer.fromSeq <= target.previousSeq || pointer.fromSeq > target.seq || target.seq !== pointer.watermark) return
+  const members = JSON.parse(String(delivery.members_json)) as { messageId: string }[]
+  return routerBypassedMessages(db, boundary.sessionId, Math.max(pointer.fromSeq - 1, offset), target.seq, members.map(({ messageId }) => messageId))
+}
 
 export function routerMessageSource(db: DatabaseSync, boundary: RecallBoundary,
   pointer: { sessionId: string; id: string; seq: number }, threadWatermark?: number) {

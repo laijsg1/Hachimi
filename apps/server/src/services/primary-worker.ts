@@ -200,7 +200,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), opening), reportScope, Boolean(project || chainId || nativeScoped)) : undefined
       if ((status === 'cancelled' || (status === 'interrupted_unknown' && signal.aborted && state.drained))
         && (chainId || project || nativeScoped || cwd === directory)) {
-        await sealPartialWorkerReports(db, workspace, attachments, task, reportScope)
+        await sealPartialWorkerReports(db, workspace, attachments, task, reportScope, !chainId && !project && !nativeScoped && cwd === directory)
       }
       const { limited, failureReason, execution } = routing.result()
       const retryArm = limited && status === 'failed' && input.routing.routingMode === 'auto'
@@ -231,12 +231,16 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       }
       throw error
     } finally {
-      stop()
+      const cleanup = stop(state.drained ? undefined : state.quiescence).catch(() => {
+        process.stderr.write('Worker 临时目录清理失败\n')
+      })
+      if (state.drained) await cleanup
+      else state.quiescence = cleanup
     }
   }
 
   async function execute(task: TurnV2, signal: AbortSignal, state: WorkerState) {
-    const cacheUser = task.source === 'worker' ? await ctx.sessionCache?.begin() : undefined
+    const cacheUser = await ctx.sessionCache?.begin(signal)
     const lifetime = cacheUser ? AbortSignal.any([signal, cacheUser.signal]) : signal
     const stream: { published?: string } = {}
     try {
@@ -248,7 +252,8 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       abandonFailedWorkerAttempt(db, task)
       return await executeAttempt(task, lifetime, state, 2, stream, first.retryArm)
     } finally {
-      cacheUser?.release()
+      if (!state.drained && state.quiescence) void state.quiescence.finally(() => cacheUser?.release()).catch(() => undefined)
+      else cacheUser?.release()
     }
   }
 

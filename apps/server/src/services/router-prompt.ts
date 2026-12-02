@@ -93,12 +93,13 @@ export async function routerSessionPrompt(input: {
     blocks.push(data('worker-settled', { workerTurnId, generation, status, conclusion, ...(chainId && { chainId }) }))
     blocks.push(section(JSON.stringify({ tool: 'recall_context', workerTurnId, sessionId: owner, seq, settledOrder }), 'worker-recall'))
   }
+  if (material.omitted) blocks.push(pointerBlock(material.omitted))
   for (const prior of material.background) {
     const { text, messageId, seq, replyTo, attachmentIds } = prior
     const role = 'role' in prior ? prior.role : undefined
-    blocks.push(section(JSON.stringify({ messageId, seq, ...(role ? { role } : {}), replyTo, attachmentIds, status: 'stopped' in prior && prior.stopped ? '背景、已被用户停止' : role === 'assistant' ? '背景、已回复' : '背景、已受理' }), 'background-identity'))
+    blocks.push(section(JSON.stringify({ messageId, seq, ...(role ? { role } : {}), replyTo, attachmentIds, status: 'stopped' in prior && prior.stopped ? '背景、已被用户停止' : '背景、已受理' }), 'background-identity'))
     blocks.push(section(envelope(text, routerPreviewBytes, textWireBytes), 'background-origin'))
-    if (role !== 'assistant' && textWireBytes(text) * 5 + 128 > routerPreviewBytes) blocks.push(pointerBlock(messagePointer(sessionId, messageId, seq, text)))
+    if (textWireBytes(text) * 5 + 128 > routerPreviewBytes) blocks.push(pointerBlock(messagePointer(sessionId, messageId, seq, text)))
   }
   blocks.push(section(JSON.stringify(controlTargets.map(({ turnId, generation }) => ({ turnId, generation }))), 'control-targets'))
   if (handback) blocks.push(handbackBlock(handback, envelope))

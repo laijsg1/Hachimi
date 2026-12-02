@@ -197,7 +197,7 @@ it('preserves broker errors around discovery and ready notifications', async () 
 it('mounts lazily on the existing broker without a vault, preserves tool content, and closes on revoke', async () => {
   const f = await brokerFixture()
   expect(f.broker.vaultStatus().status).toBe('unconfigured')
-  expect(f.mounted.server).toMatchObject({ name: 'hachimi_2', url: f.broker.url })
+  expect(f.mounted.server).toMatchObject({ name: 'hachimi_desktop', url: f.broker.url })
   expect(f.mcp.requests).toHaveLength(0)
   expect((await f.send('tools/list', undefined, 'Bearer invalid')).status).toBe(401)
   expect(f.mcp.requests).toHaveLength(0)

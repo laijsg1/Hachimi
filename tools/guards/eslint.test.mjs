@@ -6,7 +6,6 @@ const product = 'apps/web/src/product/probe.tsx'
 const serverService = 'apps/server/src/services/probe.ts'
 const serverDb = 'apps/server/src/db/probe.ts'
 const scenario = 'tools/hachimi-ctl/tests/probe.test.ts'
-const scenarioSupport = 'tools/hachimi-ctl/tests/support/probe.ts'
 const sdk = '@agentclientprotocol/sdk'
 const child = 'node:child_process'
 const comment = (text) => '/' + '* ' + text + ' *' + '/\n'
@@ -92,7 +91,6 @@ describe('ESLint trust rules', () => {
     ['tools/hachimi-ctl/src/isolated-process.ts', 'import { spawn } from "' + child + '"'],
     ['apps/server/src/db/probe.ts', 'import { DatabaseSync } from "node:sqlite"'],
     ['apps/composio-broker/src/db/probe.ts', 'import { DatabaseSync } from "node:sqlite"'],
-    [scenarioSupport, 'export async function pollPort() { await new Promise((resolve) => setTimeout(resolve, 100)) }'],
     [serverService, 'declare function readBody(): string; export const opts = { systemPromptAppend: readBody() }'],
     [serverService, 'declare const url: string; declare const count: number; export const servers = [{ type: "http", name: "hachimi_coord", url }, { type: "http", name: "hachimi_" + count, url }]'],
     ['apps/server/src/acp/router-acp-executor.ts', 'declare const client: { newSession(cwd: string): Promise<void> }; export const run = (cwd: string) => client.newSession(cwd)'],

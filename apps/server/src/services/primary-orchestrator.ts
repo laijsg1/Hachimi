@@ -207,7 +207,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
         && readTurnInput(db, task.id).allowDesktop)) finish(task, 'failed', true)
       else {
         const { status, reply, failureReason, handback } = await worker.execute(task, signal, state)
-        if (task.source === 'worker' && ctx.sessionCache) await state.quiescence?.catch(() => undefined)
+        if (ctx.sessionCache) await state.quiescence?.catch(() => undefined)
         if (handback && !shutdown.aborted) {
           if (settleWorkerHandback(db, task, handback, epoch, {
             permissions: ctx.permissions, publish, wakeOutbox: ctx.wakeOutbox,
@@ -224,7 +224,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
         const checked = finishInterruptedRouterCheck(db, task, Date.now())
         if (checked) { settled({ ...checked, successor: undefined }); return }
       }
-      if (task.source === 'worker' && ctx.sessionCache) await state.quiescence?.catch(() => undefined)
+      if (ctx.sessionCache) await state.quiescence?.catch(() => undefined)
       const reason = error instanceof BrokerError ? friendlyFailureReason(error.code) : undefined
       finish(task, signal.aborted ? 'cancelled' : 'failed', state.drained, undefined, reason)
     } finally {
@@ -234,7 +234,9 @@ export function createPrimaryOrchestrator(ctx: Context) {
     }
   }
 
-  const scheduler = createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget, desktop: ctx.desktop, execute, publishFollower: publish })
+  const scheduler = createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget, desktop: ctx.desktop, execute, publishFollower: publish,
+    reserveRouter: () => budget.reserveRouter(router.enabled ? sessionId : undefined, router.enabled ? 'coord' : 'micro'),
+  })
   const { wake } = scheduler
 
   const stopWatchdog = createWatchdog({

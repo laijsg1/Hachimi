@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { UploadedAttachment } from '@hachimi/protocol'
+import type { PartialReportOwner } from '../db/attachments.ts'
 import { claimOrphanAttachments, forgetAttachment, getAttachment, reserveAttachment, storeAttachment } from '../db/attachments.ts'
 import type { openDatabase } from '../db/database.ts'
 import { attachmentFormat } from './attachment-format.ts'
@@ -19,7 +20,7 @@ export function createAttachmentStore(db: ReturnType<typeof openDatabase>, dataD
   let inflightBytes = 0
 
   async function persist(name: string, bytes: Buffer, format: Pick<UploadedAttachment, 'mediaType' | 'width' | 'height'>,
-    origin: UploadedAttachment['origin'], signal?: AbortSignal) {
+    origin: UploadedAttachment['origin'], signal?: AbortSignal, owner?: PartialReportOwner) {
     signal?.throwIfAborted()
     const id = randomUUID()
     const path = join(directory, id)
@@ -27,7 +28,7 @@ export function createAttachmentStore(db: ReturnType<typeof openDatabase>, dataD
       id, name, byteSize: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
       createdAtMs: Date.now(), origin, url: '/api/attachments/' + id, ...format,
     }
-    if (!reserveAttachment(db, file, path, quota)) throw new WorkbenchError(507, '附件存储空间不足')
+    if (!reserveAttachment(db, file, path, quota, owner)) throw new WorkbenchError(507, '附件存储空间不足')
     reservations.add(id)
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 })
@@ -63,8 +64,8 @@ export function createAttachmentStore(db: ReturnType<typeof openDatabase>, dataD
       if (!name.trim() || name.length > 180 || /[\u0000-\u001f\u007f/\\]/u.test(name)) throw new WorkbenchError(400, '文件名无效')
       return persist(name, bytes, attachmentFormat(bytes, declared), 'upload', signal)
     },
-    seal(name: string, bytes: Buffer, mediaType: string) {
-      return persist(name, bytes, { mediaType, width: null, height: null }, 'report')
+    seal(name: string, bytes: Buffer, mediaType: string, owner?: PartialReportOwner) {
+      return persist(name, bytes, { mediaType, width: null, height: null }, 'report', undefined, owner)
     },
     async read(id: string) {
       const stored = getAttachment(db, id)
@@ -80,11 +81,15 @@ export function createAttachmentStore(db: ReturnType<typeof openDatabase>, dataD
       return { file: stored.file, bytes }
     },
     async sweep(now = Date.now()) {
+      let failure: unknown
       for (const { id, path } of claimOrphanAttachments(db, now - dayMs)) {
         if (reservations.has(id)) continue
-        await rm(path, { force: true })
-        forgetAttachment(db, id)
+        try {
+          await rm(path, { force: true })
+          forgetAttachment(db, id)
+        } catch (error) { failure ??= error }
       }
+      if (failure) throw failure
     },
   }
 }
