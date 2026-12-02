@@ -106,7 +106,7 @@ export async function check7(config: Experiment) {
   const hotTools = main.hot.tools?.length ? main.hot.tools
     : main.extraTurn.session === main.hot.session ? main.extraTurn.tools : null
   const coldControls = []
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 5; i++) {
     if (reference.length + 2 * padding > 32768 || padding < 0) break
     const coldText = reference + ' x'.repeat(padding)
     const cold = await withGateway({ ...config, projectRoots, evidenceDir: join(config.evidenceDir, 'cold-' + (i + 1)) }, async gw => {
@@ -123,8 +123,8 @@ export async function check7(config: Experiment) {
       !!cold.tools?.length && JSON.stringify(cold.tools) === JSON.stringify(hotTools)
     if (!matched || !cold.firstCall?.inputTotal || cold.rate === null) break
     const difference = targetInputTokens - cold.firstCall.inputTotal
-    // Select solely by length; never retry a matched pair based on its hit rate.
-    if (difference === 0) return { status: judgeWorker(main.continuity, true, main.hot.rate, cold.rate),
+    // Select solely by length (within ±32 tokens for UUID/timestamp BPE jitter); never retry a matched pair based on its hit rate.
+    if (Math.abs(difference) <= 32) return { status: judgeWorker(main.continuity, true, main.hot.rate, cold.rate),
       main, coldControls, targetInputTokens, matched: true }
     padding += difference
   }
