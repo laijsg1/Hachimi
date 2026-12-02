@@ -11,7 +11,7 @@ import { claimWorkerBinding, committedWorkerMemoryRevision, rebindWorkerDelivery
 import type { BindingFence, BindingEnvironment, StoredBinding } from '../db/session-bindings.ts'
 import { readCustomContext } from '../proactive/context-assembler.ts'
 import type { RoutingContext } from './adaptive-model-router.ts'
-import { hash, canonicalJson } from './broker-tools.ts'
+import { hash, canonicalJson, mcpAuthorizationTightened } from './broker-tools.ts'
 import type { GatewaySessionCache } from './gateway-session-cache.ts'
 import type { prepareWorkerAttempt } from './worker-attempt-environment.ts'
 import type { createWorkerModelRouting } from './worker-model-routing.ts'
@@ -29,9 +29,9 @@ export function workerBindingMismatch(previous: StoredBinding, env: BindingEnvir
   if (!reusable || previous.account_id !== env.account || previous.credential_fingerprint !== env.credential) return 'worker_account_changed'
   if (previous.storage_backend !== env.backend || previous.tool_profile !== env.profile) return 'worker_profile_changed'
   if (previous.cwd !== env.cwd || previous.project_identity !== env.project) return 'worker_directory_changed'
-  if (previous.mcp_signature !== env.mcp || previous.environment_digest !== env.digest) return 'worker_permissions_changed'
+  if (mcpAuthorizationTightened(previous.mcp_signature, env.mcp) || previous.environment_digest !== env.digest) return 'worker_permissions_changed'
   if (previous.status !== 'ready' || !previous.agy_session_id || !previous.negotiated_model) return 'worker_session_unconfirmed'
-  if (previous.report_scope === env.reportScope || !previous.report_scope) return 'worker_report_scope_invalid'
+  if (!env.reportScope || previous.report_scope === env.reportScope || previous.report_scope === '') return 'worker_report_scope_invalid'
   if (previous.last_model_call_ms === null || previous.last_model_call_ms > now || now - previous.last_model_call_ms > limits.idleMs) return 'worker_idle_timeout'
   if (previous.estimated_context_tokens === null || previous.estimated_context_tokens + estimatedDelta > limits.contextTokens) return 'worker_context_limit'
 }
@@ -70,7 +70,10 @@ export async function prepareWorkerContinuation(options: {
   const now = Date.now()
   let incompatible: string | undefined
   signal.throwIfAborted()
-  const claimed = replaces ? undefined : claimWorkerBinding(db, task, attempt, env, {
+  const maxAttempt = Number(db.prepare('SELECT coalesce(max(attempt_no), 0) AS n FROM session_deliveries WHERE turn_id = ? AND generation = ?')
+    .get(task.id, task.generation)?.n ?? 0)
+  const deliveryAttempt = Math.max(attempt, maxAttempt + 1)
+  const claimed = replaces ? undefined : claimWorkerBinding(db, task, deliveryAttempt, env, {
     inputDigest,
     accept(binding) {
       incompatible = unavailableUploads ? 'worker_attachment_scope_changed' : workerBindingMismatch(binding, env, now, cache.limits, estimatedDelta, identity.reusable)
@@ -79,7 +82,7 @@ export async function prepareWorkerContinuation(options: {
     },
   })
   const previous = claimed?.previous
-  const lease = replaces ? rebindWorkerDelivery(db, replaces, task, attempt, env, inputDigest) : claimed?.lease
+  const lease = replaces ? rebindWorkerDelivery(db, replaces, task, deliveryAttempt, env, inputDigest) : claimed?.lease
   if (!lease) throw new Error('worker_session_claim_conflict')
   if (backend === 'local') {
     const discard = replaces?.homeScope ?? claimed?.invalidated

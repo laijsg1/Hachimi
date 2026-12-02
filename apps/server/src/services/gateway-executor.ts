@@ -10,6 +10,11 @@ import { memoryContext } from './memory-migration.ts'
 export function gatewayExecutor(db: ReturnType<typeof openDatabase>, launch: LaunchOptions, workspace: string) {
   const register = (path: string) => registerWorker(db, path)
   const unregister = (path: string) => unregisterWorker(db, path)
+  const activeWorkerPids = new Set<number>()
+  const trackWorkerPid = (pid: number) => {
+    activeWorkerPids.add(pid)
+    return () => { activeWorkerPids.delete(pid) }
+  }
   const usageSink: ModelUsageSink = {
     begin(attempt) { beginModelUsage(db, attempt) },
     finish(attempt, capture) {
@@ -17,11 +22,11 @@ export function gatewayExecutor(db: ReturnType<typeof openDatabase>, launch: Lau
     },
   }
   const createExecutor = (options: ConstructorParameters<typeof AgyAcpExecutor>[0], bootstrap?: ConstructorParameters<typeof AgyAcpExecutor>[3]) =>
-    new AgyAcpExecutor({ ...options, usageSink }, register, unregister, bootstrap)
+    new AgyAcpExecutor({ trackWorkerPid, ...options, usageSink }, register, unregister, bootstrap)
   const executor = createExecutor(launch,
     async () => [
       ...await memoryContext(db, workspace, memoryRevision(db)),
       { name: 'reports', text: '若任务产出报告，请保存到工作区 reports/ 下的单层文件（.md、.txt、.json、.png），并在答复中使用 [报告](reports/文件名.md) 引用。路径中的空格请编码为 %20。' },
     ])
-  return { executor, register, unregister, usageSink, createExecutor }
+  return { executor, register, unregister, usageSink, createExecutor, activeWorkerPids }
 }

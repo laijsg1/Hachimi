@@ -26,17 +26,21 @@ export async function gatewayRouterRuntime(config: {
       socket: options.routerAcpSocket, port: options.routerCoordPort, brokerPort: config.brokerPort,
       reservedPorts: options.routerReservedPorts,
       model: options.routerModelPreference, thought: options.routerThoughtPreference,
+      idleMs: options.routerSessionCache?.idleMs,
+      compactThresholdTokens: options.routerSessionCache?.compactThresholdTokens,
+      compactInstructions: options.routerSessionCache?.compactInstructions,
       ...options.routerDiagnostics, usageSink, cache: sessionCache.router, cacheAvailable: sessionCache.routerAvailable,
     }, options.routerFingerprint, budget) : undefined
   if (realRouter?.boundary.purge) await sessionCache.registerRouterPurge(realRouter.boundary.purge)
   const useFixtureRouter = !routerDisabled && options.routerEnabled && !externalRouter
   const fixtureRouter = options.launch.fakeAgy
-    ? await fixtureGatewayRouter(directory, options.launch, budget, register, unregister, usageSink, sessionCache.router, sessionCache.routerAvailable) : undefined
+    ? await fixtureGatewayRouter(directory, options.launch, budget, register, unregister, usageSink, sessionCache.router, sessionCache.routerAvailable, options.routerSessionCache) : undefined
   const inference = realRouter ?? fixtureRouter
   const foreground = realRouter ?? (useFixtureRouter ? fixtureRouter : undefined)
+  if (foreground?.invalidate) sessionCache.registerRouterInvalidator(foreground.invalidate)
   const routerModel = externalRouter ?? foreground?.model
   const routerCoord = foreground?.coord ?? (externalRouter ? options.routerCoord ?? await createRouterCoordServer().catch(async (error: unknown) => {
-    await Promise.allSettled([inference?.channel.close(), inference?.coord.close()])
+    await Promise.allSettled([inference?.close(), inference?.coord.close()])
     throw error
   }) : undefined)
   async function closeRouterCoord() {

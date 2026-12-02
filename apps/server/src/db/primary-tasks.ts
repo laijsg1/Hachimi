@@ -100,8 +100,10 @@ const queueFrom = `
     ))
 `
 
-export function hasQueuedUserWorker(db: DatabaseSync, sessionId: string) {
-  return Boolean(db.prepare(`SELECT 1 ${queueTables} WHERE ${queueScope} AND ${laneSources.worker} LIMIT 1`).get(sessionId, sessionId))
+export function hasQueuedUserWorker(db: DatabaseSync, sessionId: string, busyThreads: readonly string[] = []) {
+  const eligible = taskChainSchemaAvailable(db) ? unlockedTaskChain : '1'
+  return Boolean(db.prepare(`SELECT 1 ${queueFrom} AND ${eligible} AND ${laneSources.worker} LIMIT 1`)
+    .get(sessionId, sessionId, JSON.stringify(busyThreads)))
 }
 
 export function claimScheduledTask(db: DatabaseSync, sessionId: string, lane: QueueLane, epoch: string, now: number, busyThreads: readonly string[] = []) {

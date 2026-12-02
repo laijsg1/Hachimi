@@ -20,6 +20,32 @@ export function openDatabase(path: string, target = latestVersion) {
   }
 }
 
+type SerializableDatabase = DatabaseSync & {
+  serialize(): Uint8Array
+  deserialize(buffer: Uint8Array): void
+}
+
+export function createTemplateDatabase(target = latestVersion) {
+  const db = openDatabase(':memory:', target) as SerializableDatabase
+  try {
+    return db.serialize()
+  } finally {
+    db.close()
+  }
+}
+
+export function cloneDatabase(serialized: Uint8Array): DatabaseSync {
+  const db = new DatabaseSync(':memory:') as SerializableDatabase
+  try {
+    db.deserialize(serialized)
+    db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;')
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
 export function transaction<Result>(db: DatabaseSync, write: () => Result): Result {
   return inTransaction(db, 'BEGIN IMMEDIATE', write)
 }

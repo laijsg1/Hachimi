@@ -2,7 +2,7 @@ import { expect } from 'vitest'
 import { openDatabase } from '../../src/db/database.ts'
 
 export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 21 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 22 })
   expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 }

@@ -1,4 +1,4 @@
-import { canonicalJson, hash } from './broker-tools.ts'
+import { formatMcpCapabilitySignature, toolCapabilityMap } from './broker-tools.ts'
 import type { McpToolDefinition, TurnV2 } from '@hachimi/protocol'
 import type { DesktopMount } from './broker-desktop.ts'
 import { browserTool, discoverDesktopTools } from './broker-desktop-manifest.ts'
@@ -33,7 +33,13 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
   const servers = [...mounted.servers]
   const names = new Map(servers.map((server, index) => [server.name, new Set(mounted.connectorTools[index])]))
   const revokers: (() => void | Promise<void>)[] = [mounted.revoke]
-  const signature: unknown[] = [...mounted.signature]
+  const signature = formatMcpCapabilitySignature({
+    v: 1,
+    connectors: mounted.capabilities,
+    ...(desktop?.tools.length ? { desktop: toolCapabilityMap(desktop.tools) } : {}),
+    ...(workbench.length ? { workbench: toolCapabilityMap(workbench) } : {}),
+    ...(recall ? { recall: true } : {}),
+  })
   let browserServer: string | undefined
   let handbackMount: ReturnType<McpBroker['mountHandback']>
   let draining: Promise<void> | undefined
@@ -41,7 +47,6 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
     if (!mount) return
     servers.push(mount.server)
     names.set(mount.server.name, new Set(tools.map(({ name }) => name)))
-    signature.push([mount.server.name, tools])
     revokers.push(mount.revoke)
   }
   async function revoke() {
@@ -67,7 +72,7 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
     throw error
   }
   return {
-    servers, revoke, signature: hash(canonicalJson(signature)), browser: Boolean(browserServer),
+    servers, revoke, signature, browser: Boolean(browserServer),
     workbench: Boolean(workbenchNames?.size), recall: Boolean(recallNames?.size), handback: Boolean(handbackMount),
     omittedTools: mounted.omittedCount > 0 ? { count: mounted.omittedCount, toolkits: mounted.omittedToolkits } : undefined,
     governs(tool: string) {

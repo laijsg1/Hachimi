@@ -26,10 +26,36 @@ const runtime = '/run/hachimi-router'
 const credential = join(vpsRouterCredentials, routerTokenName)
 const cache = createSessionCache(join(runtime, 'session-cache'), runtime)
 await cache.purge()
-let active: Socket | undefined
-let activeCredential: string | undefined
+type ActiveSlot = { socket: Socket; credential?: string }
+const rawMicroLimit = Number(process.env.HACHIMI_ROUTER_VPS_MICRO_LIMIT)
+const microLimit = Number.isSafeInteger(rawMicroLimit) && rawMicroLimit > 0 ? rawMicroLimit : 2
+const coordSlots = new Map<string, ActiveSlot>()
+const microSlots = new Set<ActiveSlot>()
+const pendingPurges = new Map<string, Promise<void>>()
+let globalPurge: Promise<void> = Promise.resolve()
 const credentialKey = randomBytes(32)
 const credentialDigest = () => createHmac('sha256', credentialKey).update(routerFileDigest(credential)).digest('hex')
+
+async function enqueuePurge(homeScope?: string) {
+  if (!homeScope) {
+    const run = globalPurge.catch(() => undefined).then(async () => {
+      await Promise.allSettled(pendingPurges.values())
+      await cache.purge()
+    })
+    globalPurge = run
+    await run
+    return
+  }
+  await globalPurge.catch(() => undefined)
+  const existing = pendingPurges.get(homeScope)
+  if (existing) {
+    await existing
+    return
+  }
+  const run = cache.purge(homeScope).finally(() => { pendingPurges.delete(homeScope) })
+  pendingPurges.set(homeScope, run)
+  await run
+}
 
 async function serve(socket: Socket, binary: string) {
   const lifetime = new AbortController()
@@ -40,17 +66,26 @@ async function serve(socket: Socket, binary: string) {
   }
   socket.write(identity.fingerprint + '\n')
   const key = await readRouterHandshake(socket, AbortSignal.any([lifetime.signal, AbortSignal.timeout(2000)]))
-  if (active) throw new Error('router_vps_busy')
-  active = socket
+  const request = await readRouterPreface(socket, AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]))
+  if (request.mode === 'purge') {
+    await enqueuePurge(request.homeScope)
+    acceptRouterPreface(socket)
+    return
+  }
+  const slot: ActiveSlot = { socket }
+  let releaseSlot: () => void
+  if (request.mode === 'coord') {
+    const slotKey = request.activation?.routerId ?? '__default__'
+    if (coordSlots.has(slotKey)) throw new Error('router_vps_busy')
+    coordSlots.set(slotKey, slot)
+    releaseSlot = () => { if (coordSlots.get(slotKey) === slot) coordSlots.delete(slotKey) }
+  } else {
+    if (microSlots.size >= microLimit) throw new Error('router_vps_busy')
+    microSlots.add(slot)
+    releaseSlot = () => { microSlots.delete(slot) }
+  }
   let home: string | undefined
   try {
-    const request = await readRouterPreface(socket, AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]))
-    if (request.mode === 'purge') {
-      await cache.purge(request.homeScope)
-      active = undefined
-      acceptRouterPreface(socket)
-      return
-    }
     const activation = request.mode === 'coord' ? request.activation : undefined
     const mount = request.mode === 'coord' ? request.mount : undefined
     if (mount && mount.url !== 'http://127.0.0.1:' + port + '/mcp') throw new Error('router_mount_invalid')
@@ -76,7 +111,7 @@ async function serve(socket: Socket, binary: string) {
       ])
       lifetime.signal.throwIfAborted()
       if (credentialDigest() !== credentialVersion) throw new Error('router_credential_changed')
-      activeCredential = credentialVersion
+      slot.credential = credentialVersion
       const storage = generationStorage(home)
       let opened: string | undefined
       const input = scopedRouterInput(vpsRouterCwd, port, undefined, readRouterPromptBody(vpsRouterAgent),
@@ -106,7 +141,7 @@ async function serve(socket: Socket, binary: string) {
     }
   } finally {
     try { if (home) await rm(home, { recursive: true, force: true }) }
-    finally { if (active === socket) { active = undefined; activeCredential = undefined } }
+    finally { releaseSlot() }
   }
 }
 
@@ -119,12 +154,20 @@ const server = createServer({ allowHalfOpen: true }, (socket) => {
   })
 })
 const monitor = setInterval(() => {
-  if (!active) return
+  const activeSlots = [...coordSlots.values(), ...microSlots]
+  if (activeSlots.length === 0) return
   try {
-    if (vpsRouterIdentity(executable, port).fingerprint === identity.fingerprint
-      && (!activeCredential || activeCredential === credentialDigest())) return
-  } catch {}
-  active.destroy()
+    if (vpsRouterIdentity(executable, port).fingerprint !== identity.fingerprint) {
+      for (const slot of activeSlots) slot.socket.destroy()
+      return
+    }
+    const digest = activeSlots.some((slot) => slot.credential) ? credentialDigest() : undefined
+    for (const slot of activeSlots) {
+      if (slot.credential && slot.credential !== digest) slot.socket.destroy()
+    }
+  } catch {
+    for (const slot of activeSlots) slot.socket.destroy()
+  }
 }, 1000).unref()
 
 function close() {

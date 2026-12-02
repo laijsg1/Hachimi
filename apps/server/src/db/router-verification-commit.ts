@@ -63,7 +63,10 @@ export function finishRouterVerification(db: DatabaseSync, task: TurnV2, now: nu
       db.prepare('UPDATE router_decisions SET allow_fallback_dispatch = 1 WHERE router_turn_id = ?').run(task.id)
       return { result: finishRouterDecisionInTransaction(db, task, now, { ...verifiedFinish, fallback: true }) }
     }
-    clarifyRouterDecisionInTransaction(db, task, now)
+    const clarificationReply = row.cause === 'fallback' && verdict === 'failed'
+      ? '协调未能完成，请重试或使用停止按钮'
+      : undefined
+    clarifyRouterDecisionInTransaction(db, task, now, clarificationReply)
     return { result: finishRouterDecisionInTransaction(db, task, now, verifiedFinish) }
   })
 }
@@ -73,7 +76,7 @@ export function finishCommittedRouter(db: DatabaseSync, task: TurnV2, now: numbe
   if (decision?.phase === 'committed') {
     closeRouterCheckInTransaction(db, task, 'cancelled', now)
     settleRouterDelivery(db, task, 'unknown')
-    return finishCommitted(db, task, decision.committed_action, now, '')
+    return finishCommitted(db, task, decision.committed_action, now, '', decision.action_result_json)
   }
 }
 

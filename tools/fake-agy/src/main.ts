@@ -56,6 +56,10 @@ if (login) {
 }
 
 const scenario = await readScenario(process.env.FAKE_AGY_SCENARIO, process.env.FAKE_AGY_SCENARIO_JSON)
+async function refreshScenario() {
+  if (!process.env.FAKE_AGY_SCENARIO) return
+  Object.assign(scenario, await readScenario(process.env.FAKE_AGY_SCENARIO, process.env.FAKE_AGY_SCENARIO_JSON, false))
+}
 const sessions = createSessionStore(scenario, routerAgent)
 const active = new Map<string, { controller: AbortController; stuckCancel: boolean }>()
 const pending = new Map<RpcId, (result: unknown) => void>()
@@ -133,6 +137,7 @@ for await (const message of incoming()) {
     continue
   }
   if (method === 'session/new' || method === 'session/load' || method === 'session/resume') {
+    await refreshScenario()
     if (authSimulation && !await isSignedIn()) sendError(id, -32000, 'Authentication required')
     else await sessions.open(id, method, params, (sessionId) => active.has(sessionId))
     continue
@@ -196,6 +201,7 @@ for await (const message of incoming()) {
   }
 
   if (method === 'session/prompt') {
+    await refreshScenario()
     const parsed = promptParams.safeParse(params)
     const session = parsed.success ? sessions.get(parsed.data.sessionId) : undefined
     if (!parsed.success || !session) {

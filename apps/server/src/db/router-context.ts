@@ -20,6 +20,36 @@ export function routerOrigins(db: DatabaseSync, task: TurnV2, seq: number, settl
   })
 }
 
+export function routerBypassedMessages(
+  db: DatabaseSync, sessionId: string, previousSeq: number, minCurrentSeq: number, members: readonly string[],
+) {
+  if (minCurrentSeq <= previousSeq + 1) return []
+  return db.prepare(`
+    SELECT m.id, m.seq, m.role, m.text, m.reply_to_message_id FROM messages m
+    WHERE m.session_id=? AND m.role IN ('user','assistant') AND m.seq>? AND m.seq<?
+      AND m.id NOT IN (SELECT value FROM json_each(?))
+    ORDER BY m.seq
+  `).all(sessionId, previousSeq, minCurrentSeq, JSON.stringify(members)).map((row) => {
+    const messageId = String(row.id)
+    const role = String(row.role) as 'user' | 'assistant'
+    return {
+      messageId, seq: Number(row.seq), role, text: String(row.text), replyTo: row.reply_to_message_id,
+      attachmentIds: role === 'user' ? attachmentIdsForMessage(db, messageId) : [],
+    }
+  })
+}
+
+export function updateRouterCompactedBinding(
+  db: DatabaseSync, homeScope: string, routerId: string, contextTokens: number | null, modelCallMs: number,
+) {
+  db.prepare(`
+    UPDATE session_bindings
+    SET estimated_context_tokens = coalesce(?, estimated_context_tokens),
+        last_model_call_ms = ?
+    WHERE home_scope = ? AND router_id = ? AND status IN ('ready', 'busy')
+  `).run(contextTokens, modelCallMs, homeScope, routerId)
+}
+
 export function routerCurrentOrigin(db: DatabaseSync, task: TurnV2) {
   const row = db.prepare(`
     SELECT id,seq,text,reply_to_message_id FROM messages WHERE id=? AND session_id=? AND role='user' AND seq<=?

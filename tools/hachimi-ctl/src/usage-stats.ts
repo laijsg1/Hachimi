@@ -9,8 +9,13 @@ const options = {
   origin: { type: 'string' },
   model: { type: 'string' },
   'group-by': { type: 'string' },
+  summary: { type: 'boolean' },
 } as const
-const help = 'HACHIMI_AUTH_TOKEN=<token> pnpm --filter @hachimi/ctl usage-stats --url <gateway> --from-ms <ms> --to-ms <ms> [--role <role>] [--origin <origin>] [--model <id>] [--group-by <role|model|role,model>]'
+const help = 'HACHIMI_AUTH_TOKEN=<token> pnpm --filter @hachimi/ctl usage-stats --url <gateway> --from-ms <ms> --to-ms <ms> [--role <role>] [--origin <origin>] [--model <id>] [--group-by <role|model|role,model>] [--summary]'
+
+function percent(value: number | null | undefined) {
+  return typeof value === 'number' ? (value * 100).toFixed(2) + '%' : 'N/A'
+}
 
 try {
   const { values, tokens } = parseArgs({ options, tokens: true })
@@ -33,7 +38,16 @@ try {
   if (!response.ok) throw new Error('模型用量查询失败 (HTTP ' + response.status + ')')
   const result = modelUsageSummarySchema.safeParse(await response.json())
   if (!result.success) throw new Error('模型用量网关响应无效')
-  console.log(JSON.stringify(result.data, null, 2))
+  if (values.summary) {
+    const { scope, groups } = result.data
+    console.log(`attempts=${scope.attempts} overallPairCoverage=${percent(scope.overallPairCoverage)}`)
+    for (const group of groups) {
+      const label = [group.role ?? '*', group.model ?? '*'].join(' / ')
+      console.log(`${label}: cacheHitRate=${percent(group.cacheHitRate)} cacheHitRateLowerBound=${percent(group.cacheHitRateLowerBound)} pairCoverage=${percent(group.pairCoverage)} (${group.measuredCalls}/${group.observedCalls})`)
+    }
+  } else {
+    console.log(JSON.stringify(result.data, null, 2))
+  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : '模型用量查询失败')
   process.exitCode = 1

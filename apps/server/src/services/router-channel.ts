@@ -35,9 +35,10 @@ export type RouterModel = (input: {
   attachmentIds: readonly string[]
   context?: { blocks: readonly ContentBlock[]; replyTo?: Reference }
   coordination?: ReturnType<RouterCoordServer['issue']>['server']
+  turnLease?: { task: TurnV2; live: () => boolean; tool: RouterTool }
   signal: AbortSignal
   continuation?: RouterContinuation
-  drain?: () => Promise<void>
+  drain?: () => Promise<boolean | void>
   onDisconnected?: () => void
   text: (text: string) => void
   tool: RouterTool
@@ -78,12 +79,15 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
           valid: () => grantLive() && (prompting?.() ?? true), attachments: hooks.attachments,
         })
         const disconnected = () => { round.abort(); if (disconnect) disconnect(); else handlers.disconnected() }
-        const issued = hooks.coord?.issue(task, signal, grantLive, tools.tool, disconnected)
+        const useTwoLayer = Boolean(continuation && hooks.coord?.openConnection)
+        const issued = useTwoLayer ? undefined : hooks.coord?.issue(task, signal, grantLive, tools.tool, disconnected)
         try {
           return await model!({
             usage: { role: 'router', origin: 'router_coord', productSessionId: task.sessionId, turnId: task.id, turnGeneration: task.generation },
             userText, attachmentIds, signal, context: { blocks, replyTo }, continuation, drain: issued?.drain,
-            coordination: issued?.server, onDisconnected: () => { issued?.revoke(); disconnected() },
+            coordination: issued?.server,
+            ...(useTwoLayer && { turnLease: { task, live: grantLive, tool: tools.tool } }),
+            onDisconnected: () => { issued?.revoke(); disconnected() },
             tool: tools.tool, text: (delta) => { if (tools.live()) handlers.text(delta) },
           }).catch(() => 'interrupted_unknown' as const)
         } finally {

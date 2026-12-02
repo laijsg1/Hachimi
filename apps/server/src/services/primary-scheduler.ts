@@ -32,8 +32,8 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
     jobs.add(job)
   }
 
-  function reserveBackground() {
-    return budget.reserveBackgroundWorker(hasQueuedUserWorker(db, sessionId))
+  function reserveBackground(busy: readonly string[] = [...busyThreads]) {
+    return budget.reserveBackgroundWorker(hasQueuedUserWorker(db, sessionId, busy))
   }
 
   function drain(waitUntil: (dueAt: number) => void) {
@@ -43,7 +43,7 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
       const now = Date.now()
       const lane = queuedTaskLane(db, sessionId, blocked, busy, now, waitUntil)
       if (!lane) return
-      const release = lane === 'router' ? budget.reserveRouter() : lane === 'worker' ? budget.reserveWorker() : reserveBackground()
+      const release = lane === 'router' ? budget.reserveRouter() : lane === 'worker' ? budget.reserveWorker() : reserveBackground(busy)
       if (!release) {
         blocked.push(lane)
         continue
@@ -67,7 +67,7 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
   }
 
   function drainHeartbeat() {
-    if (!heartbeat || queuedTaskLane(db, sessionId)) return
+    if (!heartbeat || queuedTaskLane(db, sessionId, [], [...busyThreads])) return
     const release = reserveBackground()
     if (!release) return
     const { run, settle } = heartbeat

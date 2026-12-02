@@ -89,9 +89,52 @@ it('keeps inclusive usage at 30%, leaves unknown ACP-only baselines unallocated,
   }).calls[0]?.pairStatus).toBe('conflict')
   expect(agyInputBasis('1.5.20', { inputTokens: 100, cachedReadTokens: 30 })).toBe('miss_only')
   expect(agyInputBasis('1.5.21', { inputTokens: 100, cachedReadTokens: 30 })).toBe('miss_only')
+  expect(agyInputBasis('1.5.22', { inputTokens: 100, cachedReadTokens: 30 })).toBe('unknown')
   expect(agyInputBasis('1.5.19', { inputTokens: 100, cachedReadTokens: 30 })).toBe('unknown')
   expect(agyInputBasis('1.6.0', { inputTokens: 100, cachedReadTokens: 30 })).toBe('unknown')
   expect(agyInputBasis('1.5.21', { inputTokens: 100, cachedReadTokens: 30, cachedInputTokens: 30 })).toBe('unknown')
+})
+
+it('reconciles unverified 1.5.22 physical rows when miss_only matches final, while keeping mismatched or ACP-only unknown', () => {
+  const usage = { inputTokens: 13839, cachedReadTokens: 9502, outputTokens: 340 }
+  const basis = agyInputBasis('1.5.22', usage)
+  expect(basis).toBe('unknown')
+  const matched = reconcileUsage({
+    window: { capture: 'read', rows: [
+      { rowid: 0, model: 'gemini-4-hydrogen', inputMiss: 11551, output: 147, cacheRead: null, bad: false },
+      { rowid: 1, model: 'gemini-4-hydrogen', inputMiss: 2288, output: 193, cacheRead: 9502, bad: false },
+    ] },
+    notifications: projectTokenCounts(null), final: projectTokenCounts(usage),
+    basis, drained: true, outcome: 'completed',
+  })
+  expect(matched.expectedCalls).toBe(2)
+  expect(matched.calls).toEqual([
+    { rowid: 0, callKey: null, evidence: 'both', model: 'gemini-4-hydrogen', inputMiss: 11551, cacheRead: 0, output: 147, inputTotal: 11551, pairStatus: 'known' },
+    { rowid: 1, callKey: null, evidence: 'gen', model: 'gemini-4-hydrogen', inputMiss: 2288, cacheRead: 9502, output: 193, inputTotal: 11790, pairStatus: 'known' },
+  ])
+
+  const mismatched = reconcileUsage({
+    window: { capture: 'read', rows: [
+      { rowid: 0, model: 'gemini-4-hydrogen', inputMiss: 100, output: 10, cacheRead: null, bad: false },
+      { rowid: 1, model: 'gemini-4-hydrogen', inputMiss: 200, output: 20, cacheRead: 50, bad: false },
+    ] },
+    notifications: projectTokenCounts(null),
+    final: projectTokenCounts({ inputTokens: 350, cachedReadTokens: 50, outputTokens: 30 }),
+    basis, drained: true, outcome: 'completed',
+  })
+  expect(mismatched.calls).toMatchObject([
+    { pairStatus: 'unknown', cacheRead: null, inputTotal: null },
+    { pairStatus: 'known', cacheRead: 50, inputTotal: 250 },
+  ])
+
+  const acpOnly = reconcileUsage({
+    window: { capture: 'missing', rows: [] },
+    notifications: projectTokenCounts(null), final: projectTokenCounts(usage),
+    basis, drained: true, outcome: 'completed', singleCallKey: 'single',
+  })
+  expect(acpOnly.calls).toMatchObject([
+    { evidence: 'acp', inputMiss: null, inputTotal: null, cacheRead: 9502, pairStatus: 'unknown' },
+  ])
 })
 
 it('does not infer a zero-call window from missing rows when ACP reported tokens', () => {

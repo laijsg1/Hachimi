@@ -9,7 +9,7 @@ export function localRouterTransport(options: {
   cache: ReturnType<typeof createSessionCache>
   fake: boolean
   prepare(home: string, mode: RouterRound['mode']): Promise<LaunchOptions>
-  cleanup?(): Promise<void>
+  cleanup?(home?: string): Promise<void>
   register(path: string): void
   unregister(path: string): void
 }): RouterBoundary['launch'] {
@@ -17,7 +17,10 @@ export function localRouterTransport(options: {
     const { cache, fake } = options
     const session = activation && mode === 'coord' ? await cache.activate(routerActivationSchema.parse(activation), fake) : undefined
     const home = session?.home ?? await cache.temporary()
-    const seal = (id?: string) => session ? session.finish(id) : rm(home, { recursive: true, force: true }).then(() => false)
+    const seal = async (id?: string) => {
+      await options.cleanup?.(home).catch(() => undefined)
+      return session ? session.finish(id) : rm(home, { recursive: true, force: true }).then(() => false)
+    }
     try {
       const launch = await options.prepare(home, mode)
       signal.throwIfAborted()
@@ -25,7 +28,7 @@ export function localRouterTransport(options: {
       return { ...transport, seal }
     } catch (error) {
       try { await seal() }
-      finally { await options.cleanup?.() }
+      finally { await options.cleanup?.(home) }
       throw error
     }
   }

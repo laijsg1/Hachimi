@@ -10,7 +10,7 @@ import { recallContext } from '../src/db/context-recall.ts'
 import { recordCronRun, saveCronJob } from '../src/db/cron.ts'
 import { recordHeartbeatNotice } from '../src/db/heartbeat.ts'
 import { commitRouterMutation } from '../src/db/router-decisions.ts'
-import { openDatabase, transaction } from '../src/db/database.ts'
+import { cloneDatabase, createTemplateDatabase, openDatabase, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readFrozenContext, readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
@@ -24,6 +24,8 @@ import { initializeMemory, readMemory } from '../src/db/memory-items.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { drainMemory } from './support/memory.ts'
 import { checkLatestReopen, removeContextSchema } from './support/schema.ts'
+
+const templateDb = createTemplateDatabase()
 
 function harness(db: ReturnType<typeof openDatabase>) {
   const sessionId = initializePrimary(db, 1)
@@ -69,7 +71,7 @@ function harness(db: ReturnType<typeof openDatabase>) {
 }
 
 it('archives B immediately, stops before live A, folds through silent cancellation, and keeps the queued read frozen', () => {
-  using db = openDatabase(':memory:')
+  using db = cloneDatabase(templateDb)
   const h = harness(db)
   const prefix = h.direct('prefix')
   const first = h.admit({ localId: 'a', text: 'Delayed alpha' }, true)
@@ -105,7 +107,7 @@ it('archives B immediately, stops before live A, folds through silent cancellati
 })
 
 it('freezes context and memory across dispatch and authenticated steering, indexing each terminal generation', () => {
-  using db = openDatabase(':memory:')
+  using db = cloneDatabase(templateDb)
   const h = harness(db)
   initializeMemory(db, { memory: 'initial' }, 1)
   const root = h.admit({ localId: 'root', text: 'origin' })
@@ -141,7 +143,7 @@ it('freezes context and memory across dispatch and authenticated steering, index
 it('archives interleaved direct, worker, cancelled and steered chains exactly once and keeps a contiguous checkpoint', () => {
   fc.assert(fc.property(fc.array(fc.tuple(fc.constantFrom('direct', 'worker', 'cancel', 'steer'), fc.nat(50)),
     { minLength: 50, maxLength: 50 }), (schedule) => {
-    using db = openDatabase(':memory:')
+    using db = cloneDatabase(templateDb)
     const h = harness(db)
     const active: { action: string; task: TurnV2 }[] = []
     const roots = new Map<string, { seq: number; settled: boolean }>()
@@ -236,7 +238,7 @@ it('upgrades v8 in place, preserves queued v1 and NULL snapshots and backfills s
 })
 
 it('archives reminder, heartbeat, routine and v1 completion in their own kinds with factual speakers', () => {
-  using db = openDatabase(':memory:')
+  using db = cloneDatabase(templateDb)
   const h = harness(db)
   const { sessionId } = h
   saveCronJob(db, { id: 'cron', sessionId, expression: '* * * * *', timeZone: 'UTC', message: 'reminder',
@@ -265,7 +267,7 @@ it('archives reminder, heartbeat, routine and v1 completion in their own kinds w
 })
 
 it('recalls across closed primary and child archives using each session watermark and the frozen settlement order', () => {
-  using db = openDatabase(':memory:')
+  using db = cloneDatabase(templateDb)
   const h = harness(db)
   const primary = h.direct('PrimaryArchiveMarker')
   const branch = (localId: string, fromMessageId?: string) => {

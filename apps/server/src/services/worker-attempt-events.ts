@@ -19,7 +19,7 @@ const writeKinds = new Set<ToolKind>(['execute', 'edit', 'delete', 'move', 'othe
 const maxResultBytes = 1024 * 1024
 
 export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: AbortSignal, stream: { published?: string },
-  { cwd, directory, thread, project, syncDirectory, nativeScoped }: Exclude<Awaited<ReturnType<typeof prepareWorkerAttempt>>, { error: string }>) {
+  { cwd, directory, thread, project, syncDirectory, nativeScoped, cleanup }: Exclude<Awaited<ReturnType<typeof prepareWorkerAttempt>>, { error: string }>) {
   const { db } = ctx
   const collapser = new EventCollapser()
   const progress = createTurnProgress(projectTurnV1(task), ctx.events, 2)
@@ -148,6 +148,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     stop() {
       clearTimeout(previewTimer)
       progress.stop()
+      void cleanup?.().catch(() => undefined)
     },
   }
 }

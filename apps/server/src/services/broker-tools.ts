@@ -43,6 +43,66 @@ export function hash(value: string) {
   return createHash('sha256').update(value).digest('hex')
 }
 
+const connectorCapabilitySchema = z.strictObject({
+  connectionId: z.string(),
+  credentialVersion: z.number().int(),
+  tools: z.record(z.string(), z.string()),
+})
+
+export const mcpCapabilitySignatureSchema = z.strictObject({
+  v: z.literal(1),
+  connectors: z.record(z.string(), connectorCapabilitySchema),
+  desktop: z.record(z.string(), z.string()).optional(),
+  workbench: z.record(z.string(), z.string()).optional(),
+  recall: z.boolean().optional(),
+})
+
+export type McpCapabilitySignature = z.infer<typeof mcpCapabilitySignatureSchema>
+
+export function toolCapabilityMap(tools: readonly ({ name: string } & Record<string, unknown>)[]) {
+  return Object.fromEntries(
+    [...tools].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+      .map((tool) => [tool.name, hash(canonicalJson(tool))]),
+  )
+}
+
+export function formatMcpCapabilitySignature(signature: McpCapabilitySignature) {
+  return canonicalJson(signature)
+}
+
+export function mcpAuthorizationTightened(previousRaw: string, currentRaw: string) {
+  if (previousRaw === currentRaw) return false
+  let previousJson: unknown
+  let currentJson: unknown
+  try {
+    previousJson = JSON.parse(previousRaw)
+    currentJson = JSON.parse(currentRaw)
+  } catch {
+    return true
+  }
+  const previous = mcpCapabilitySignatureSchema.safeParse(previousJson)
+  const current = mcpCapabilitySignatureSchema.safeParse(currentJson)
+  if (!previous.success || !current.success) return true
+  const prev = previous.data
+  const next = current.data
+  for (const [accountId, prevAcct] of Object.entries(prev.connectors)) {
+    const nextAcct = next.connectors[accountId]
+    if (!nextAcct || nextAcct.connectionId !== prevAcct.connectionId
+      || nextAcct.credentialVersion !== prevAcct.credentialVersion) return true
+    for (const [name, digest] of Object.entries(prevAcct.tools)) {
+      if (nextAcct.tools[name] !== digest) return true
+    }
+  }
+  for (const [name, digest] of Object.entries(prev.desktop ?? {})) {
+    if (next.desktop?.[name] !== digest) return true
+  }
+  for (const [name, digest] of Object.entries(prev.workbench ?? {})) {
+    if (next.workbench?.[name] !== digest) return true
+  }
+  if (prev.recall && !next.recall) return true
+  return false
+}
+
 export function freezeCall(params: unknown) {
   const parsed = canonicalSchema.safeParse(params)
   if (!parsed.success) throw new BrokerError(400, 'broker_params_invalid')

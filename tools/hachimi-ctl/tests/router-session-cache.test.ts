@@ -8,6 +8,7 @@ import { openDatabase } from '../../../apps/server/src/db/database.ts'
 import { zeroToolPrompt } from '../../../apps/server/src/acp/scoped-router.ts'
 import { seedGeneration } from '../../../apps/server/tests/support/usage-generation.ts'
 import { chunk, gate, workbenchFixture } from './support/workbench.ts'
+import { remember } from './support/memory-scenarios.ts'
 
 const poll = { timeout: 8000, interval: 25 }
 type Frame = {
@@ -32,7 +33,7 @@ const coordSetups = (frames: Frame[]) => frames.filter(({ direction, method, par
 const coordPrompts = (frames: Frame[]) => frames.filter(({ direction, method, params }) =>
   direction === 'in' && method === 'session/prompt' && params?.prompt?.some(({ _meta }) => _meta?.['hachimi/context'] === 'router'))
 
-it('delivers ten distinct coord turns as 1 new + 9 resumes across PIDs and reconciles every new physical usage row', async () => {
+it('delivers ten distinct coord turns in a single resident process (1 new + 0 resumes) and reconciles every new physical usage row', async () => {
   const fixture = await workbenchFixture()
   try {
     const wire = join(fixture.isolation.root, 'router.jsonl')
@@ -98,9 +99,9 @@ it('delivers ten distinct coord turns as 1 new + 9 resumes across PIDs and recon
     const frames = await transcript(wire)
     const setups = coordSetups(frames)
     const prompts = coordPrompts(frames)
-    expect(setups.map(({ method }) => method)).toEqual(['session/new', ...Array(9).fill('session/resume')])
+    expect(setups.map(({ method }) => method)).toEqual(['session/new'])
     expect(prompts).toHaveLength(10)
-    expect(new Set(prompts.map(({ pid }) => pid)).size).toBe(10)
+    expect(new Set(prompts.map(({ pid }) => pid)).size).toBe(1)
     expect(new Set(prompts.map(({ params }) => params?.sessionId)).size).toBe(1)
     expect(prompts[1]?.params?.prompt).not.toEqual(expect.arrayContaining([expect.objectContaining({ text: messages[0] })]))
     const workerUpdates = prompts.flatMap(({ params }) => params?.prompt ?? []).filter(({ _meta }) => _meta?.['hachimi/context'] === 'worker-settled')
@@ -111,7 +112,7 @@ it('delivers ten distinct coord turns as 1 new + 9 resumes across PIDs and recon
     expect(micro.every(({ params, pid }) => params?.mcpServers?.length === 0 && !prompts.some((frame) => frame.pid === pid))).toBe(true)
     const attempts = db.prepare("SELECT id,turn_id,acp_session_id,process_id FROM usage_attempts WHERE role='router' AND origin='router_coord' ORDER BY rowid").all()
     expect(attempts.map(({ turn_id }) => turn_id)).toEqual(ids)
-    expect(new Set(attempts.map(({ process_id }) => process_id)).size).toBe(10)
+    expect(new Set(attempts.map(({ process_id }) => process_id)).size).toBe(1)
     expect(new Set(attempts.map(({ acp_session_id }) => acp_session_id)).size).toBe(1)
     const calls = db.prepare(`
       SELECT c.home_scope,c.gen_rowid,c.input_total,c.cache_read,c.output_tokens FROM usage_calls c
@@ -128,48 +129,74 @@ it('delivers ten distinct coord turns as 1 new + 9 resumes across PIDs and recon
 
 const firstRow = randomInt(1000, 10000)
 
-it('rotates cold on time, token budget and missing storage, and seeds prior unsettled user text', async () => {
+it('compacts on idle and resumes the same session regardless of age or tokens, then rotates cold on missing storage or privacy invalidation', async () => {
   const fixture = await workbenchFixture()
   try {
     const wire = join(fixture.isolation.root, 'rotate.jsonl')
+    const fact = '平时我喜欢乌龙茶。'
     const held = 'Long worker request ' + randomUUID()
     await fixture.start({ usage: true, steps: [chunk('Router returned')], variants: [
+      ...remember(fact, 'preference', 'tea', '用户喜欢乌龙茶。'),
       { channel: 'router', startsWith: held, steps: [dispatch] },
       { channel: 'worker', startsWith: held, steps: [gate('hold-for-cold-seed'), chunk('Finished')] },
-    ] }, { routerEnabled: true, fakeWireLog: wire })
+    ] }, { routerEnabled: true, fakeWireLog: wire, routerCacheIdleMs: 1500, routerCompactThresholdTokens: 5 })
     using db = openDatabase(fixture.isolation.database)
     async function send(text: string) {
       const round = await fixture.send(randomUUID(), text)
       await expect.poll(() => db.prepare('SELECT state FROM session_deliveries WHERE turn_id=? ORDER BY attempt_no DESC LIMIT 1')
         .get(round.turn.id)?.state, poll).toBe('committed')
     }
-    const ready = () => db.prepare("SELECT home_scope,agy_session_id,last_model_call_ms FROM session_bindings WHERE router_id IS NOT NULL AND status='ready'").get()!
+    const ready = () => db.prepare("SELECT home_scope,agy_session_id,last_model_call_ms,estimated_context_tokens FROM session_bindings WHERE router_id IS NOT NULL AND status='ready'").get()
+    const compactCount = () => db.prepare("SELECT count(*) AS count FROM usage_attempts WHERE role='router' AND origin='router_compact' AND outcome='completed'").get()?.count
+    const runHomeMissing = (homeScope: string) => stat(join(fixture.isolation.root, 'session-cache/router/run', homeScope, 'home')).then(() => false, () => true)
+
+    await send(fact)
     await send(held)
     await expect.poll(() => fixture.reached('hold-for-cold-seed'), poll).toBe(true)
-    const first = ready()
-    db.prepare('UPDATE session_bindings SET last_model_call_ms=? WHERE home_scope=?').run(Date.now() - 60 * 60_000 - 1, String(first.home_scope))
-    await send('Rebuild the seed for prior active work')
-    const second = ready()
-    expect(second.agy_session_id).not.toBe(first.agy_session_id)
-    expect(coordPrompts(await transcript(wire))[1]?.params?.prompt).toContainEqual(expect.objectContaining({
+    const first = ready()!
+    expect(first).toBeDefined()
+
+    // Idle timeout compacts the resident session and seals it for subsequent resume.
+    await expect.poll(compactCount, poll).toBe(1)
+    await expect.poll(() => runHomeMissing(String(first.home_scope)), poll).toBe(true)
+    expect(ready()?.estimated_context_tokens).toBe(5)
+    const memoryRow = async () => db.prepare("SELECT id FROM memory_items WHERE fact_key='tea' AND status='active'").get() as { id: string } | undefined
+    await expect.poll(memoryRow, poll).toMatchObject({ id: expect.any(String) })
+    const teaId = (await memoryRow())!.id
+
+    // R7: old last_model_call_ms and >100k estimated_context_tokens do NOT trigger cold rotation; session/resume restores same agy_session_id.
+    db.prepare('UPDATE session_bindings SET last_model_call_ms=?, estimated_context_tokens=150000 WHERE home_scope=?')
+      .run(Date.now() - 60 * 60_000 - 1, String(first.home_scope))
+    await send('Resume after idle compact despite age and token count')
+    const second = ready()!
+    expect(second.agy_session_id).toBe(first.agy_session_id)
+
+    // Wait for second idle compact + seal, then remove stored session file -> cold fallback seeds prior active work.
+    await expect.poll(compactCount, poll).toBe(2)
+    await expect.poll(() => runHomeMissing(String(second.home_scope)), poll).toBe(true)
+    const inventory = join(fixture.isolation.root, 'session-cache/router/store', String(second.home_scope))
+    await stat(inventory)
+    await rm(join(inventory, String(second.agy_session_id) + '.json'))
+    await send('Cold fallback after missing storage')
+    const third = ready()!
+    expect(third.agy_session_id).not.toBe(second.agy_session_id)
+    const framesBeforeForget = await transcript(wire)
+    expect(coordPrompts(framesBeforeForget).at(-1)?.params?.prompt).toContainEqual(expect.objectContaining({
       text: expect.stringContaining(held), _meta: { 'hachimi/context': 'background-origin' },
     }))
-    db.prepare('UPDATE session_bindings SET estimated_context_tokens=100001 WHERE home_scope=?').run(String(second.home_scope))
-    await send('Rotate after context growth')
-    const third = ready()
-    expect(third.agy_session_id).not.toBe(second.agy_session_id)
-    const inventory = join(fixture.isolation.root, 'session-cache/router/store', String(third.home_scope))
-    await stat(inventory)
-    await rm(join(inventory, String(third.agy_session_id) + '.json'))
-    await send('Cold fallback after a damaged library')
-    expect(ready().agy_session_id).not.toBe(third.agy_session_id)
+
+    // Privacy invalidation (forgetting a memory item) invalidates the ready binding and rotates cold on next turn.
+    expect((await fixture.api('memory/items/' + teaId, 'DELETE')).status).toBe(200)
+    expect(ready()).toBeUndefined()
+    await send('Cold fallback after privacy invalidation')
+    const fourth = ready()!
+    expect(fourth.agy_session_id).not.toBe(third.agy_session_id)
+
     const frames = await transcript(wire)
-    expect(coordSetups(frames).map(({ method }) => method)).toEqual(Array(4).fill('session/new'))
-    expect(coordPrompts(frames)).toHaveLength(4)
-    expect(db.prepare(`
-      SELECT d.state FROM session_deliveries d JOIN session_bindings b USING(home_scope)
-      WHERE b.router_id IS NOT NULL ORDER BY d.rowid
-    `).all().map(({ state }) => state)).toEqual(['committed','committed','committed','abandoned','committed'])
+    expect(coordSetups(frames).map(({ method }) => method)).toEqual(['session/new', 'session/resume', 'session/new', 'session/new'])
+    const compactPrompts = frames.filter(({ direction, method, params }) => direction === 'in' && method === 'session/prompt'
+      && params?.prompt?.some(({ text }) => text.startsWith('/compact ')))
+    expect(compactPrompts.length).toBeGreaterThanOrEqual(2)
     await fixture.release('hold-for-cold-seed')
   } finally { await fixture.close() }
 }, 30_000)

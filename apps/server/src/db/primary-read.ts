@@ -45,7 +45,7 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
         SELECT t.parent_turn_id, c.depth + 1 FROM turns t JOIN chain c ON c.id = t.id WHERE c.depth < 8
       )
       SELECT s.instruction, s.kind, s.target_turn_id, s.expected_generation, c.depth FROM chain c JOIN steer_queue s ON s.successor_turn_id = c.id
-      WHERE s.status = 'consumed' ORDER BY c.depth DESC
+      WHERE s.status = 'consumed' ORDER BY c.depth DESC, s.created_at_ms ASC, s.rowid ASC
     `).all(task.id)
     const thread = db.prepare(`
       SELECT th.inherited_context, th.primary_session_id, th.source_message_id, t.user_message_id AS initial_origin
@@ -59,20 +59,29 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
     const batchSources = batch && batch.count > 1 ? routerBatchSources(db, sourceSession, sourceMessage) : []
     const originText = batchSources.length ? batchSources.map(({ text }) => text).join('\n\n')
       : origin?.role === 'user' ? String(origin.text) : ''
-    const currentControl = steering.at(-1)?.depth === 0 ? steering.at(-1) : undefined
-    const controlKind = currentControl ? (currentControl.kind === 'append' ? 'append' as const : 'steer' as const) : undefined
-    const steer = controlKind === 'steer' ? String(currentControl!.instruction) : undefined
-    const append = controlKind === 'append' ? String(currentControl!.instruction) : undefined
+    const currentRows = steering.filter(({ depth }) => depth === 0)
+    const lastSteer = currentRows.filter(({ kind }) => kind !== 'append').at(-1)
+    const appendRows = currentRows.filter(({ kind }) => kind === 'append')
+    const steer = lastSteer ? String(lastSteer.instruction) : undefined
+    const append = appendRows.length ? appendRows.map(({ instruction }) => String(instruction)).join('\n\n') : undefined
+    const currentControl = lastSteer ?? currentRows.at(-1)
     const confirmedOperations = currentControl ? db.prepare(`
       SELECT tool_call_id AS id, target_summary AS target FROM operation_receipts
       WHERE turn_id = ? AND generation = ? AND status = 'succeeded' ORDER BY rowid LIMIT 32
     `).all(currentControl.target_turn_id ?? null, currentControl.expected_generation ?? null) : []
+    const priorTurnIds = [...new Set(steering.map(({ target_turn_id }) => typeof target_turn_id === 'string' ? target_turn_id : '').filter(Boolean))]
+    const partialReports = priorTurnIds.length ? [...new Set(db.prepare(`
+      SELECT a.name FROM attachments a
+      JOIN json_each(?) t ON t.value = a.turn_id
+      WHERE a.session_id = ? AND a.origin = 'report' AND a.stored = 1
+      ORDER BY a.rowid
+    `).all(JSON.stringify(priorTurnIds), task.sessionId).map(({ name }) => String(name)))] : []
     const previousSteers = steering.filter(({ depth }) => depth !== 0).map(({ instruction }) => String(instruction))
     return { ...snapshot, batchSources, originText,
       ...(batch && !inherited && { maxSettledOrder: batch.maxSettledOrder }),
       threadBrief: thread && origin?.role === 'system' ? String(origin.text) : undefined,
       threadInheritance: typeof thread?.inherited_context === 'string' ? thread.inherited_context : undefined, parentInput: [originText, ...previousSteers].filter(Boolean).join('\n\n'),
-      previousSteers, steer, append, confirmedOperations, memory: memoryAt(db, task.memoryRevision) }
+      previousSteers, steer, append, confirmedOperations, partialReports, memory: memoryAt(db, task.memoryRevision) }
   })
 }
 

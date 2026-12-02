@@ -6,7 +6,7 @@ import { readTransaction } from '../db/database.ts'
 import { findTaskThread, readThreadForRouter } from '../db/task-threads.ts'
 import { listTasks } from '../db/primary-tasks.ts'
 import {
-  clarification, commitRouterMutation, liveRouter, mutationKey,
+  clarification, commitRouterMutation, droppedStopNotice, liveRouter, mutationKey, noteDroppedStopAfterDispatch,
 } from '../db/router-decisions.ts'
 import type { AttachmentStore } from './attachments.ts'
 import { createRouterReadback, routerReadbackInput } from './router-readback.ts'
@@ -110,6 +110,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
     const parsed = callSchema.safeParse(call)
     if (!parsed.success) {
       if (call && typeof call === 'object' && 'name' in call && (call.name === 'stop_worker' || call.name === 'steer_worker' || call.name === 'append_worker')) {
+        if (call.name === 'stop_worker' && noteDroppedStopAfterDispatch(db, task, Date.now())) return { error: droppedStopNotice }
         return { error: clarification }
       }
       return { error: '工具调用无效' }
@@ -145,7 +146,10 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
       return result.result
     }
     const target = routerToolSchemas[name].safeParse(args)
-    if (!target.success) return { error: clarification }
+    if (!target.success) {
+      if (name === 'stop_worker' && noteDroppedStopAfterDispatch(db, task, Date.now())) return { error: droppedStopNotice }
+      return { error: clarification }
+    }
     const { expectedTurnId, expectedGeneration } = target.data
     const instruction = 'instruction' in target.data && typeof target.data.instruction === 'string' ? target.data.instruction : undefined
     const mutation = { action: name, callId, turnId: expectedTurnId, generation: expectedGeneration, instruction }
@@ -154,7 +158,10 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
     const result = registerRouterProposal(db, task, options.source, { ...mutation, digest: mutationKey(mutation).digest },
       now, now + graceMs + routerDrainMs, proposed, live)
     if (result === 'conflict') return { error: '本轮已有待核验提议' }
-    if (result === 'blocked') return { error: clarification }
+    if (result === 'blocked') {
+      if (name === 'stop_worker' && noteDroppedStopAfterDispatch(db, task, now)) return { error: droppedStopNotice }
+      return { error: clarification }
+    }
     if (result === 'registered') {
       proposed = true
       options.onProposal?.(graceMs)

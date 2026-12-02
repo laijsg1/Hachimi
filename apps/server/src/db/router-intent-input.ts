@@ -45,7 +45,7 @@ export function readRouterIntentInputInTransaction(db: DatabaseSync, task: TurnV
   const workers = db.prepare(`
     SELECT t.id, t.generation, m.id AS origin_id, m.text FROM turns t JOIN messages m ON m.id = t.user_message_id
     WHERE t.session_id = ? AND t.run_epoch = ? AND t.source = 'worker'
-      AND (t.execution_status IN ('queued','running') OR EXISTS (
+      AND (t.execution_status IN ('queued','running','cancelling') OR EXISTS (
         SELECT 1 FROM json_each(?) j WHERE j.value ->> '$.id' = t.id AND j.value ->> '$.generation' = t.generation
       ))
       AND m.session_id = t.session_id AND m.role = 'user' ORDER BY t.rowid

@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { transaction } from './database.ts'
 import { findRouterBatch, startRouterBatchPrompt } from './router-batches.ts'
 import { readFrozenContext } from './frozen-task-context.ts'
+import { sessionCacheV4Version } from './migration-session-cache-v4.ts'
 import { liveRouter } from './router-owner.ts'
 import { readState } from './runtime-state.ts'
 import { taskChainSchemaAvailable } from './task-chains.ts'
@@ -182,7 +183,9 @@ export function expireRouterBindings(db: DatabaseSync, cutoff: number, contextTo
 }
 
 export function invalidRouterScopes(db: DatabaseSync) {
-  return db.prepare("SELECT home_scope,storage_backend FROM session_bindings WHERE router_id IS NOT NULL AND status='invalid'")
+  const skipPurged = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= sessionCacheV4Version
+    ? ' AND purged_at_ms IS NULL' : ''
+  return db.prepare(`SELECT home_scope,storage_backend FROM session_bindings WHERE router_id IS NOT NULL AND status='invalid'${skipPurged}`)
     .all().map((row) => ({ homeScope: String(row.home_scope), backend: String(row.storage_backend) }))
 }
 

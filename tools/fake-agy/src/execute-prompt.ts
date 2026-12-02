@@ -80,6 +80,13 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
       await finish('end_turn')
       return
     }
+    if (rawText.startsWith('/compact') && execution === scenario) {
+      session.history = []
+      if (scenario.usage) update({ sessionUpdate: 'usage_update', used: 5, size: 1000, usage: { inputTokens: 5, outputTokens: 1 } })
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Compacted.' } })
+      await finish('end_turn')
+      return
+    }
     if ((intent || memory) && execution === scenario) {
       const reply = memory ? memoryReply(memory) : intentReply(intent)
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: fenced(reply) } })

@@ -20,13 +20,11 @@ export function mergeTokenCounts(previous: TokenCounts, next: TokenCounts): Toke
   }
 }
 
-function verifiedMissOnlyAgyVersion(version: string | null) {
-  const match = version?.match(/^1\.5\.(\d+)$/u)
-  return Boolean(match && Number(match[1]) >= 20)
-}
+const verifiedMissOnlyAgyVersions = new Set(['1.5.20', '1.5.21'])
 
 export function agyInputBasis(version: string | null, resultUsage: unknown): InputBasis {
-  return verifiedMissOnlyAgyVersion(version) && isRecord(resultUsage) && tokenCount(resultUsage.inputTokens) !== null
+  return version !== null && verifiedMissOnlyAgyVersions.has(version)
+    && isRecord(resultUsage) && tokenCount(resultUsage.inputTokens) !== null
     && tokenCount(resultUsage.cachedReadTokens) !== null && resultUsage.cachedInputTokens === undefined ? 'miss_only' : 'unknown'
 }
 
@@ -47,11 +45,16 @@ export function reconcileUsage({
     cacheRead: row.cacheRead, output: row.output, inputTotal: null, pairStatus: 'unknown',
   }))
   let conflict = complete && final?.readConflict === true
-  if (complete && calls.length && final && (calls.length === 1 || basis !== 'unknown')) {
-    const comparable = calls.length === 1 ? acp : final
-    conflict = compareGeneration(calls, comparable, basis)
-    if (!conflict && !window.rows.some(({ bad }) => bad) && (calls.length === 1 || confirmsCallSet(calls, final, basis))) {
-      fillCacheRead(calls, comparable.read)
+  if (complete && calls.length && final) {
+    if (calls.length === 1 || basis !== 'unknown') {
+      const comparable = calls.length === 1 ? acp : final
+      conflict = compareGeneration(calls, comparable, basis)
+      if (!conflict && !window.rows.some(({ bad }) => bad) && (calls.length === 1 || confirmsCallSet(calls, final, basis))) {
+        fillCacheRead(calls, comparable.read)
+      }
+    } else if (!window.rows.some(({ bad }) => bad) && final.read !== null
+      && confirmsCallSet(calls, final, 'miss_only') && !compareGeneration(calls, final, 'miss_only')) {
+      fillCacheRead(calls, final.read)
     }
   } else if (!physical && single) {
     const miss = basis === 'inclusive' && acp.input !== null && acp.read !== null

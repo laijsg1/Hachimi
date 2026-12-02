@@ -102,7 +102,8 @@ export function requeueUntouchedWorker(db: DatabaseSync, task: TurnV2, runEpoch:
         const canKeepReady = typeof b.agy_session_id === 'string' && typeof b.negotiated_model === 'string' && typeof b.last_run_epoch === 'string'
         db.prepare(`
           UPDATE session_bindings
-          SET status = ?, invalidation_reason = ?, owner_turn_id = NULL, owner_generation = NULL, owner_epoch = NULL, version = version + 1
+          SET status = ?, invalidation_reason = ?, report_scope = NULL,
+            owner_turn_id = NULL, owner_generation = NULL, owner_epoch = NULL, version = version + 1
           WHERE home_scope = ?
         `).run(canKeepReady ? 'ready' : 'invalid', canKeepReady ? null : 'worker_requeued_pre_prompt', String(b.home_scope))
       }

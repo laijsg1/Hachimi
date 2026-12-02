@@ -1,4 +1,3 @@
-import { readdir } from 'node:fs/promises'
 import type { readCustomContext } from '../proactive/context-assembler.ts'
 import { abandonFailedWorkerAttempt } from '../db/session-bindings.ts'
 import type { BindingFence } from '../db/session-bindings.ts'
@@ -35,7 +34,7 @@ import type { PermissionCoordinator } from './permission-coordinator.ts'
 import type { PrimaryAmbient } from './primary-context.ts'
 import { workerDelta, workerPrompt } from './worker-prompt.ts'
 import { stripOpening } from './receipt-text.ts'
-import { sealWorkerReports } from './report-sealing.ts'
+import { sealPartialWorkerReports, sealWorkerReports } from './report-sealing.ts'
 
 export type WorkerContext = {
   ambient?: PrimaryAmbient
@@ -199,12 +198,8 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       if (lastDirectory) syncDirectory(lastDirectory)
       const reply = status === 'completed' && !signal.aborted && !handback
         ? await sealWorkerReports(workspace, attachments, task, stripOpening(chunks.join(''), opening), reportScope, Boolean(project || chainId || nativeScoped)) : undefined
-      if (chainId && status === 'cancelled') {
-        const remaining = await readdir(directory).catch((error: unknown) => {
-          if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
-          return []
-        })
-        if (remaining.length) state.drained = false
+      if (status === 'cancelled' && (chainId || project || nativeScoped || cwd === directory)) {
+        await sealPartialWorkerReports(db, workspace, attachments, task, reportScope)
       }
       const { limited, failureReason, execution } = routing.result()
       const retryArm = limited && status === 'failed' && input.routing.routingMode === 'auto'

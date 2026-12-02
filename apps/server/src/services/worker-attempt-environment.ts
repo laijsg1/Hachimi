@@ -1,7 +1,6 @@
-import { realpath } from 'node:fs/promises'
+import { chmod, lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { taskChainId } from '../db/task-chains.ts'
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { prepareProjectExecution } from '../acp/project-execution.ts'
@@ -11,6 +10,18 @@ import { findTaskThread, setTaskThreadDirectory } from '../db/task-threads.ts'
 import { readTurnInput } from '../db/primary-tasks.ts'
 import type { WorkerContext } from './primary-worker.ts'
 import { desktopManifest } from './worker-tools.ts'
+
+const safeScopeSegment = /^[A-Za-z0-9_-]{1,128}$/u
+
+export async function removeWorkerReportDir(workspace: string, reportScope: string | null | undefined) {
+  if (!reportScope || !safeScopeSegment.test(reportScope)) return
+  const root = await realpath(workspace).catch(() => undefined)
+  if (!root) return
+  const workerRoot = join(root, '.hachimi-worker')
+  const workerStat = await lstat(workerRoot).catch(() => undefined)
+  if (!workerStat?.isDirectory()) return
+  await rm(join(workerRoot, reportScope), { recursive: true, force: true })
+}
 
 export async function prepareWorkerAttempt(ctx: WorkerContext, task: TurnV2, signal: AbortSignal, attemptNo: number, replacement = false) {
   const { db, workspace, desktop } = ctx
@@ -64,8 +75,16 @@ export async function prepareWorkerAttempt(ctx: WorkerContext, task: TurnV2, sig
       if (work && setTaskThreadDirectory(db, task.sessionId, work.cwd, work.branchLabel, Date.now())) ctx.threadHooks?.publish(task.sessionId)
     } catch {}
   }
-  if (project) syncDirectory(project.cwd)
-  if (!project && cwd === directory && (!ctx.scopedReports || executor !== ctx.executor)) await mkdir(directory, { recursive: true, mode: 0o750 })
-  signal.throwIfAborted()
-  return { input, reportScope, directory, browser, executor, thread, projectExecution, project, activeExecutor, cwd, syncDirectory, chainId, nativeScoped }
+  async function cleanup() {
+    if (!chainId && nativeScoped && !project) await removeWorkerReportDir(workspace, reportScope)
+  }
+  try {
+    if (project) syncDirectory(project.cwd)
+    if (!project && cwd === directory && (!ctx.scopedReports || executor !== ctx.executor)) await mkdir(directory, { recursive: true, mode: 0o750 })
+    signal.throwIfAborted()
+  } catch (error) {
+    await cleanup().catch(() => undefined)
+    throw error
+  }
+  return { input, reportScope, directory, browser, executor, thread, projectExecution, project, activeExecutor, cwd, syncDirectory, chainId, nativeScoped, cleanup }
 }

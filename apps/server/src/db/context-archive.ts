@@ -102,7 +102,11 @@ export function recordWorkerHandoff(db: DatabaseSync, turnId: string, now: numbe
   `).get(sessionId, turnId)
   const facts = String(response?.text ?? task.reason ?? '')
   const headline = facts.trim().split(/\r?\n/u, 1)[0] || String(task.title)
-  const reports = manifest(String(response?.attachments ?? '[]'))
+  const sealedPartial = !response ? db.prepare(`
+    SELECT name, media_type AS mediaType FROM attachments
+    WHERE turn_id = ? AND origin = 'report' AND stored = 1 ORDER BY rowid
+  `).all(turnId).map(({ name, mediaType }) => ({ name: String(name), mediaType: String(mediaType) })) : []
+  const reports = response ? manifest(String(response.attachments ?? '[]')) : sealedPartial
   const reportManifest = JSON.stringify(reports)
   const settledSeq = Number(db.prepare(`
     SELECT max(seq) AS seq FROM messages WHERE session_id = ? AND (id = ? OR turn_id = ?)

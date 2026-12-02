@@ -11,8 +11,17 @@ export function cancelTaskInTransaction(db: DatabaseSync, sessionId: string, id:
   const { instruction, kind = 'steer', watchdogReason, workerOnly } = options
   const old = findTask(db, id)
   if (!old || old.sessionId !== sessionId || !isActiveTurn(old.executionStatus)
-    || old.executionStatus === 'cancelling' || old.generation !== generation || !['worker', 'router', 'routine'].includes(old.source)) return
+    || old.generation !== generation || !['worker', 'router', 'routine'].includes(old.source)) return
   if ((workerOnly && old.source !== 'worker') || (instruction && old.source === 'router')) return
+  if (old.executionStatus === 'cancelling') {
+    if (old.source !== 'worker' || !instruction) return
+    db.prepare(`
+      INSERT INTO steer_queue(id, target_turn_id, expected_generation, instruction, kind, status, created_at_ms, updated_at_ms)
+      VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
+    `).run(randomUUID(), id, generation, instruction, kind, now, now)
+    if (kind === 'steer') reconcileModelFeedback(db, old.id, 'corrected', now)
+    return { task: old, permissions: [], queued: false }
+  }
   if (instruction) db.prepare(`
     INSERT INTO steer_queue(id, target_turn_id, expected_generation, instruction, kind, status, created_at_ms, updated_at_ms)
     VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)

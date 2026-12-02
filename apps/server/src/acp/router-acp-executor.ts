@@ -1,4 +1,7 @@
+import type { TurnV2 } from '@hachimi/protocol'
 import type { ModelUsageSink, UsageContext } from '../model-usage-types.ts'
+import type { RouterCoordConnection, RouterCoordServer } from '../services/router-coord-server.ts'
+import type { RouterTool } from '../services/router-tools.ts'
 import type { PromptUsageSource } from './prompt-usage.ts'
 import { addAbortListener } from 'node:events'
 import type { Readable, Writable } from 'node:stream'
@@ -14,6 +17,7 @@ import { observePrompt } from './prompt-observer.ts'
 import type { PromptObserver } from './prompt-observer.ts'
 import { startRouterTransport } from './router-transport.ts'
 import type { RouterProcess } from './router-transport.ts'
+import { createRouterResident } from './router-resident.ts'
 import type { RouterActivation, RouterCacheScope } from './router-cache-scope.ts'
 import type { UsageCapture } from '../model-usage-types.ts'
 
@@ -26,6 +30,11 @@ export type RouterBoundary = {
   cleanup: () => Promise<void>
   purge?: (homeScope?: string) => Promise<void>
 }
+export type RouterTurnLease = {
+  task: TurnV2
+  live: () => boolean
+  tool: RouterTool
+}
 export type RouterRound = {
   usage: UsageContext
   signal: AbortSignal
@@ -34,10 +43,11 @@ export type RouterRound = {
   text: (delta: string) => void
   onUsage?: (usage: Readonly<Record<string, number>>) => void
   beforePrompt?: () => void
-  drain?: () => Promise<void>
+  drain?: () => Promise<boolean | void>
   onDisconnected?: () => void
   onPolicyViolation?: (reason: string) => void
-} & ({ mode: 'coord'; coordination: McpServer; continuation?: RouterContinuation } | { mode: 'zero_tool' })
+  compact?: boolean
+} & ({ mode: 'coord'; coordination?: McpServer; turnLease?: RouterTurnLease; continuation?: RouterContinuation } | { mode: 'zero_tool' })
 export type RouterSetup = {
   sessionId: string; providerVersion: string | null; model: string | null; thought: string | null
   processId: string; processGeneration: number
@@ -50,10 +60,13 @@ export type RouterContinuation = {
   observeContext(tokens: number): void
   captured(capture: UsageCapture): void
   settled(stored: boolean, drained: boolean): void
+  onCompacted?: (info: { contextTokens: number | null; modelCallMs: number }) => void
 }
-export type ActiveRound = RouterRound & { session?: string; tools: Set<string>; failed: boolean; sent?: boolean; terminal?: boolean; unconfirmed?: boolean }
+export type ActiveRound = RouterRound & { session?: string; tools: Set<string>; failed: boolean; sent?: boolean; terminal?: boolean; unconfirmed?: boolean; observedContext?: boolean }
 export type RouterExecutorOptions = {
   model?: string; thought?: string; maxSessions?: number; idleMs?: number; cancelMs?: number
+  compactThresholdTokens?: number; compactInstructions?: string; compactTimeoutMs?: number
+  coord?: Pick<RouterCoordServer, 'openConnection'>
   systemPromptAppend?: string
   observePrompt?: PromptObserver
   usageSink?: ModelUsageSink
@@ -69,17 +82,25 @@ export class RouterAcpExecutor {
   private idle?: ReturnType<typeof setTimeout>
   private closed = false
   private opened = new Set<string>()
+  private readonly resident: ReturnType<typeof createRouterResident>
 
   private readonly boundary: RouterBoundary
-  private readonly reserve: (evict: () => void) => (() => void) | undefined
+  private readonly reserve: (evict: () => void, options?: { role?: 'coord' | 'micro' }) => (() => void) | undefined
   private readonly options: RouterExecutorOptions
   private readonly systemPromptAppend: string
 
-  constructor(boundary: RouterBoundary, reserve: (evict: () => void) => (() => void) | undefined, options: RouterExecutorOptions = {}) {
+  constructor(boundary: RouterBoundary, reserve: (evict: () => void, options?: { role?: 'coord' | 'micro' }) => (() => void) | undefined, options: RouterExecutorOptions = {}) {
     this.boundary = boundary
     this.reserve = reserve
     this.options = options
     this.systemPromptAppend = options.systemPromptAppend ?? readRouterPromptBody()
+    this.resident = createRouterResident({
+      options: this.options,
+      getHot: () => this.hot,
+      hasExecution: () => Boolean(this.execution),
+      setRound: (round) => { this.round = round },
+      stop: (proc) => this.stop(proc),
+    })
   }
 
   available() {
@@ -91,6 +112,7 @@ export class RouterAcpExecutor {
 
   private stop(proc: RouterProcess) {
     clearTimeout(this.idle)
+    this.resident.clearIdle()
     const round = this.hot === proc ? this.round : undefined
     proc.stop ??= Promise.resolve().then(async () => {
       if (proc.permissionSettled) {
@@ -121,11 +143,14 @@ export class RouterAcpExecutor {
   private start(round: ActiveRound) {
     return startRouterTransport({
       boundary: this.boundary, options: this.options, systemPromptAppend: this.systemPromptAppend, reserve: this.reserve,
+      openConnection: this.options.coord ? (sessionId, disconnected) => this.options.coord!.openConnection(sessionId, disconnected) : undefined,
       generation: ++this.generation, current: () => this.round, process: () => this.hot,
       attached: (proc) => { this.hot = proc },
       exited: (proc) => {
+        for (const id of proc.sessions) this.opened.delete(id)
         if (this.hot !== proc) return
         clearTimeout(this.idle)
+        this.resident.clearIdle()
         this.hot = undefined
         this.reset = proc.finalize?.finally(() => { this.reset = undefined })
       },
@@ -138,9 +163,19 @@ export class RouterAcpExecutor {
     const session = round.session!
     const started = this.options.observePrompt ? performance.now() : 0
     const continuation = round.mode === 'coord' ? round.continuation : undefined
+    const previousTokens = proc.coordContextTokens
     const { run: prompt } = proc.usage.prompt(proc.client, session, blocks, {
       context: round.usage,
-      homeScope: continuation?.scope.homeScope, onCaptured: continuation?.captured,
+      homeScope: continuation?.scope.homeScope,
+      onCaptured(capture) {
+        if (capture.outcome === 'completed' && proc.coordContextTokens === previousTokens) {
+          const physical = capture.calls.at(-1)
+          if (physical && physical.rowid !== null && physical.inputTotal !== null && physical.output !== null) {
+            proc.coordContextTokens = physical.inputTotal + physical.output
+          }
+        }
+        continuation?.captured(capture)
+      },
       beforePrompt() {
         signal.throwIfAborted()
         proc.death.signal.throwIfAborted()
@@ -177,11 +212,45 @@ export class RouterAcpExecutor {
     }
   }
 
+  private canReuseResidentCoord(proc: RouterProcess | undefined, round: ActiveRound): proc is RouterProcess & {
+    coordOffer: NonNullable<RouterProcess['coordOffer']>
+  } {
+    if (!proc || proc.death.signal.aborted || proc.stop || proc.mode !== 'coord') return false
+    if (round.mode !== 'coord' || !round.continuation) return false
+    if (proc.coordConnection && !proc.coordConnection.live) return false
+    if (!proc.coordConnection && round.coordination) return false
+    const { scope, expected } = round.continuation
+    if (!scope.sessionId || !proc.coordScope || !proc.coordOffer) return false
+    if (!proc.sessions.has(scope.sessionId)) return false
+    if (proc.coordScope.homeScope !== scope.homeScope
+      || proc.coordScope.routerId !== scope.routerId
+      || proc.coordScope.account !== scope.account
+      || proc.coordScope.credential !== scope.credential
+      || proc.coordScope.cwd !== scope.cwd) return false
+    if (!expected || expected.providerVersion !== proc.version
+      || expected.model !== proc.coordOffer.model
+      || expected.thought !== proc.coordOffer.thoughtLevel) return false
+    return true
+  }
+
   private async openSession(round: ActiveRound, preferences: ReturnType<typeof routerTierPreferences>, fallback: RouterFallback[]) {
+    if (this.canReuseResidentCoord(this.hot, round)) {
+      const proc = this.hot
+      const signal = AbortSignal.any([round.signal, proc.death.signal])
+      signal.throwIfAborted()
+      round.session = proc.coordOffer.sessionId
+      if (this.options.observePrompt) observePrompt(this.options.observePrompt, {
+        kind: 'session', sessionId: proc.coordOffer.sessionId, processGeneration: proc.generation, providerVersion: proc.version,
+      })
+      return { proc, offer: proc.coordOffer, signal }
+    }
     for (let retry = 0; ; retry++) {
       await this.reset
       round.signal.throwIfAborted()
       if (this.hot && (this.hot.death.signal.aborted || this.hot.stop || this.hot.mode !== round.mode || (round.mode === 'coord' && round.continuation))) {
+        if (this.hot.mode === 'coord' && this.hot.coordScope && round.mode === 'coord' && (!round.continuation || !round.continuation.scope.sessionId)) {
+          this.hot.retain = undefined
+        }
         await this.stop(this.hot)
         await this.reset
         round.signal.throwIfAborted()
@@ -194,8 +263,10 @@ export class RouterAcpExecutor {
         const previous = continuation?.scope.sessionId
         const expected = continuation?.expected
         if (previous && (!expected || expected.providerVersion !== proc.version)) throw new Error('router_resume_provider_changed')
+        const mcpServer = round.mode === 'coord' ? (proc.coordConnection?.server ?? round.coordination) : undefined
+        if (round.mode === 'coord' && !mcpServer) throw new Error('router_coord_server_missing')
         const config = {
-          signal, requireMode: false, mcpServers: round.mode === 'coord' ? [round.coordination] : [],
+          signal, requireMode: false, mcpServers: mcpServer ? [mcpServer] : [],
           systemPromptAppend: round.mode === 'coord' ? this.systemPromptAppend : zeroToolPrompt, requireSystemPromptAppend: true,
           routeModel: previous ? undefined : negotiateRouterModel(preferences, fallback),
           model: previous ? expected?.model ?? undefined : undefined,
@@ -203,7 +274,8 @@ export class RouterAcpExecutor {
           onSession: (id: string) => {
             if (!id || (!previous && this.opened.has(id))) throw new Error('router_session_reused')
             round.session = id
-            if (!previous) { proc.sessions.add(id); this.opened.add(id) }
+            proc.sessions.add(id)
+            this.opened.add(id)
             if (this.options.observePrompt) observePrompt(this.options.observePrompt, {
               kind: 'session', sessionId: id, processGeneration: proc.generation, providerVersion: proc.version,
             })
@@ -229,9 +301,13 @@ export class RouterAcpExecutor {
     let status: 'completed' | 'cancelled' | 'failed' = 'failed'
     let observedStatus: 'cancelled' | 'failed' | undefined
     let recycle = false
+    let turnLease: ReturnType<RouterCoordConnection['attachTurn']> | undefined
     const continuation = round.mode === 'coord' ? round.continuation : undefined
     if (this.options.observePrompt) observePrompt(this.options.observePrompt, { kind: 'start', mode: round.mode })
     try {
+      await this.resident.waitForCompaction(round.signal)
+      round.signal.throwIfAborted()
+      this.round = round
       const tier = round.tier ?? 'neon'
       const preferences = routerTierPreferences(tier, round.mode === 'coord' ? this.options : undefined)
       const fallback: RouterFallback[] = []
@@ -244,6 +320,10 @@ export class RouterAcpExecutor {
         this.failRound('router_mode_forbidden')
         throw new Error('router_mode_forbidden')
       }
+      if (continuation && proc.coordConnection) {
+        proc.coordScope = continuation.scope
+        proc.coordOffer = { ...offer, modeId: 'default' }
+      }
       if (this.options.observePrompt) observePrompt(this.options.observePrompt, {
         kind: 'negotiated', sessionId: offer.sessionId, processGeneration: proc.generation, providerVersion: proc.version,
         offer: { ...offer }, setupMs: sessionSetupMs,
@@ -253,6 +333,14 @@ export class RouterAcpExecutor {
       if (round.mode === 'zero_tool' && !offer.model) throw new Error('router_model_unreported')
       signal.throwIfAborted()
       if (continuation && !await continuation.verifyIdentity()) throw new Error('router_credential_changed')
+      if (round.mode === 'coord' && !round.compact && proc.coordConnection && round.turnLease) {
+        turnLease = proc.coordConnection.attachTurn(
+          round.turnLease.task,
+          signal,
+          round.turnLease.live,
+          round.turnLease.tool,
+        )
+      }
       const promptStarted = performance.now()
       status = await this.prompt(proc, round, {
         sessionId: offer.sessionId, model: offer.model, thought: offer.thoughtLevel, providerVersion: proc.version,
@@ -268,16 +356,36 @@ export class RouterAcpExecutor {
       return observedStatus
     } finally {
       if (this.options.observePrompt) observePrompt(this.options.observePrompt, { kind: 'end', status: observedStatus ?? status })
+      const leaseDrained = turnLease ? await turnLease.drain() : true
       await round.drain?.()
       proc ??= this.hot
       if (!proc) await this.reset
       if (proc && continuation) {
-        proc.retain = status === 'completed' && !round.signal.aborted && !round.failed ? round.session : undefined
-        let stored = false
-        try {
-          await this.stop(proc)
-          stored = proc.stopped === true && (proc.stored ?? await proc.transport.stored?.() ?? false)
-        } finally { continuation.settled(stored && Boolean(proc.retain), proc.stopped === true) }
+        const healthyResident = Boolean(
+          proc.coordConnection?.live
+          && status === 'completed'
+          && !round.signal.aborted
+          && !round.failed
+          && !proc.death.signal.aborted
+          && !proc.stop
+          && leaseDrained
+          && !recycle
+          && round.session,
+        )
+        if (healthyResident) {
+          proc.retain = round.session
+          proc.coordContinuation = continuation
+          proc.coordProductSessionId = round.usage.productSessionId ?? continuation.scope.routerId
+          this.resident.scheduleIdle(proc)
+          continuation.settled(true, true)
+        } else {
+          proc.retain = status === 'completed' && !round.signal.aborted && !round.failed && leaseDrained && !proc.coordConnection ? round.session : undefined
+          let stored = false
+          try {
+            await this.stop(proc)
+            stored = leaseDrained && proc.stopped === true && (proc.stored ?? await proc.transport.stored?.() ?? false)
+          } finally { continuation.settled(stored && Boolean(proc.retain), proc.stopped === true && leaseDrained) }
+        }
       } else if (proc && (recycle || round.failed || status === 'failed' || proc.death.signal.aborted || proc.sessions.size >= (this.options.maxSessions ?? 32))) {
         await this.stop(proc)
       } else if (proc?.sessions.size) {
@@ -291,14 +399,14 @@ export class RouterAcpExecutor {
     if (input.signal.aborted) return Promise.resolve('cancelled' as const)
     if (this.execution || !this.available()) return Promise.resolve('failed' as const)
     clearTimeout(this.idle)
+    this.resident.clearIdle()
     const round: ActiveRound = { ...input, failed: false, tools: new Set<string>() }
-    this.round = round
     const controller = new AbortController()
     round.signal = AbortSignal.any([input.signal, controller.signal])
     this.abort = () => { round.onDisconnected?.(); controller.abort() }
     this.execution = this.run(round).then((status) => round.unconfirmed || (round.mode === 'coord' && round.continuation && round.sent && !round.terminal) ? 'interrupted_unknown' as const : status).finally(() => {
       this.execution = undefined
-      this.round = undefined
+      if (this.round === round) this.round = undefined
       this.abort = undefined
     })
     return this.execution
@@ -308,11 +416,15 @@ export class RouterAcpExecutor {
 
   private retiring?: Promise<void>
 
+  invalidate(homeScope?: string) {
+    return this.resident.invalidate(homeScope)
+  }
+
   retire() {
     this.abort?.()
     this.retiring ??= Promise.resolve().then(async () => {
       try {
-        if (this.hot) await this.stop(this.hot)
+        await this.resident.retire()
       } finally {
         await this.execution?.catch(() => undefined)
         await this.reset

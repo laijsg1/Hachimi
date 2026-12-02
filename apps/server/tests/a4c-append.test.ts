@@ -302,3 +302,91 @@ it('E: append_worker verifies excerpt, skips corrected arm penalty, continues ge
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('R6: queues rapid double-append and append-then-steer while target is in cancelling and delivers all in order', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'r6-cancelling-queue-'))
+  try {
+    using db = openDatabase(':memory:')
+    const h = setup(db)
+    const attachments = createAttachmentStore(db, dir)
+
+    // Case 1: rapid double-append via Router mutations while target is in cancelling.
+    h.admit('Original research task', { deterministic: true })
+    const w1 = h.claim('worker')
+    const origInstruction = readTurnInput(db, w1.id).instruction
+
+    const req1 = h.admit('First append item')
+    const r1 = h.claim('router')
+    const first = commitRouterMutation(db, r1, {
+      action: 'append_worker', callId: 'c-app-1', turnId: w1.id, generation: 1,
+      instruction: 'First append item', sourceMessageId: req1.message.id,
+    }, 600)
+    expect(first?.cancellation?.task.executionStatus).toBe('cancelling')
+    expect(first?.result).toEqual({ turnId: w1.id, generation: 1, status: 'cancelling' })
+
+    const req2 = h.admit('Second append item')
+    const r2 = h.claim('router')
+    const second = commitRouterMutation(db, r2, {
+      action: 'append_worker', callId: 'c-app-2', turnId: w1.id, generation: 1,
+      instruction: 'Second append item', sourceMessageId: req2.message.id,
+    }, 605)
+    expect(second?.cancellation?.task.executionStatus).toBe('cancelling')
+    expect(second?.cancellation?.permissions).toEqual([])
+    expect(second?.result).toEqual({ turnId: w1.id, generation: 1, status: 'cancelling' })
+
+    const settled1 = settleCancellation(db, first!.cancellation!.task, 610, 'epoch', true)!
+    const gen2 = settled1.successor!
+    expect(gen2.generation).toBe(2)
+    expect(readTurnInput(db, gen2.id).instruction).toBe(origInstruction)
+
+    const ctx1 = readTaskContext(db, gen2)
+    expect(ctx1.steer).toBeUndefined()
+    expect(ctx1.append).toBe('First append item\n\nSecond append item')
+    const delta1 = await workerDelta(db, attachments, gen2, ctx1, readTurnInput(db, gen2.id), dir, gen2.id, gen2.inputWatermarkSeq)
+    const delta1Texts = delta1.filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+    expect(delta1Texts.some((b) => b._meta?.['hachimi/context'] === 'append' && b.text === 'First append item\n\nSecond append item')).toBe(true)
+    const gen2Claimed = claimTask(db, h.sessionId, 'worker', 'epoch', 620)!
+    completeTask(db, gen2Claimed, 'completed', 630, null, { text: 'gen2 complete', attachments: [] })
+
+    // Case 2: append-then-steer while target is in cancelling.
+    h.admit('Another worker task', { deterministic: true })
+    const w2 = h.claim('worker')
+    const req3 = h.admit('Keep this extra check')
+    const r3 = h.claim('router')
+    const app = commitRouterMutation(db, r3, {
+      action: 'append_worker', callId: 'c-app-3', turnId: w2.id, generation: 1,
+      instruction: 'Keep this extra check', sourceMessageId: req3.message.id,
+    }, 700)
+    expect(app?.cancellation?.task.executionStatus).toBe('cancelling')
+
+    const req4 = h.admit('Switch primary focus to Q4')
+    const r4 = h.claim('router')
+    const str = commitRouterMutation(db, r4, {
+      action: 'steer_worker', callId: 'c-str-1', turnId: w2.id, generation: 1,
+      instruction: 'Switch primary focus to Q4', sourceMessageId: req4.message.id,
+    }, 705)
+    expect(str?.cancellation?.task.executionStatus).toBe('cancelling')
+    expect(str?.cancellation?.permissions).toEqual([])
+
+    const settled2 = settleCancellation(db, str!.cancellation!.task, 710, 'epoch', true)!
+    const w2Gen2 = settled2.successor!
+    expect(w2Gen2.generation).toBe(2)
+    expect(readTurnInput(db, w2Gen2.id).instruction).toBe('Switch primary focus to Q4')
+
+    const ctx2 = readTaskContext(db, w2Gen2)
+    expect(ctx2.steer).toBe('Switch primary focus to Q4')
+    expect(ctx2.append).toBe('Keep this extra check')
+
+    const delta2 = await workerDelta(db, attachments, w2Gen2, ctx2, readTurnInput(db, w2Gen2.id), dir, w2Gen2.id, w2Gen2.inputWatermarkSeq)
+    const delta2Texts = delta2.filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+    expect(delta2Texts.some((b) => b._meta?.['hachimi/context'] === 'steer' && b.text === 'Switch primary focus to Q4')).toBe(true)
+    expect(delta2Texts.some((b) => b._meta?.['hachimi/context'] === 'append' && b.text === 'Keep this extra check')).toBe(true)
+
+    const cold2 = await workerPrompt(db, dir, attachments, w2Gen2, readTurnInput(db, w2Gen2.id), w2Gen2.id, false, false, false, undefined, ctx2)
+    const cold2Texts = cold2.filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+    expect(cold2Texts.some((b) => b._meta?.['hachimi/context'] === 'steer' && b.text.includes('Switch primary focus to Q4'))).toBe(true)
+    expect(cold2Texts.some((b) => b._meta?.['hachimi/context'] === 'append' && b.text.includes('Keep this extra check'))).toBe(true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -43,6 +43,7 @@ type Effects = {
 }
 
 export const clarification = '请引用要操作的任务消息，或确认任务 ID、代次和具体改向指令后重试。'
+export const droppedStopNotice = '停止没有执行，请用停止按钮'
 
 export function setRouterDispatch(db: DatabaseSync, task: TurnV2, allowed: boolean, now: number) {
   return transaction(db, () => {
@@ -56,10 +57,32 @@ export function clarifyRouterDecision(db: DatabaseSync, task: TurnV2, now: numbe
   return transaction(db, () => clarifyRouterDecisionInTransaction(db, task, now))
 }
 
-export function clarifyRouterDecisionInTransaction(db: DatabaseSync, task: TurnV2, now: number) {
+export function clarifyRouterDecisionInTransaction(db: DatabaseSync, task: TurnV2, now: number, reply?: string) {
   if (!liveRouter(db, task) || hasActiveRouterCheck(db, task.id) || readRouterDecision(db, task.id)?.phase !== 'pending') return
   db.prepare('UPDATE router_decisions SET allow_fallback_dispatch = 0 WHERE router_turn_id = ?').run(task.id)
-  recordDecision(db, task, 'ask_clarification', now)
+  recordDecision(db, task, 'ask_clarification', now, undefined, reply ? { reply } : undefined)
+}
+
+function parseActionResult(json: unknown): Record<string, unknown> | undefined {
+  if (typeof json !== 'string') return
+  try {
+    const parsed: unknown = JSON.parse(json)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined
+  } catch { return }
+}
+
+export function noteDroppedStopAfterDispatch(db: DatabaseSync, task: TurnV2, now: number) {
+  return transaction(db, () => {
+    if (!liveRouter(db, task)) return false
+    const decision = readRouterDecision(db, task.id)
+    if (decision?.origin_user_message_id !== task.userMessageId || decision.phase !== 'committed') return false
+    if (decision.committed_action !== 'dispatch_worker' && decision.committed_action !== 'open_task_thread') return false
+    const current = parseActionResult(decision.action_result_json) ?? {}
+    if (current.droppedStop === true) return true
+    db.prepare("UPDATE router_decisions SET action_result_json = ?, updated_at_ms = ? WHERE router_turn_id = ? AND phase = 'committed'")
+      .run(JSON.stringify({ ...current, droppedStop: true }), now, task.id)
+    return true
+  })
 }
 
 export function mutationKey(mutation: Mutation) {
@@ -123,7 +146,8 @@ export function commitRouterMutationInTransaction(db: DatabaseSync, task: TurnV2
   }
   if (mutation.action === 'stop_worker' ? mutation.instruction !== undefined : !mutation.instruction?.trim()) return
   const target = findTask(db, mutation.turnId)
-  if (!target || target.runEpoch !== live.runEpoch || !['queued', 'running'].includes(target.executionStatus)) return
+  const allowedStatuses = mutation.action === 'stop_worker' ? ['queued', 'running'] : ['queued', 'running', 'cancelling']
+  if (!target || target.runEpoch !== live.runEpoch || !allowedStatuses.includes(target.executionStatus)) return
   if (mutation.sourceMessageId) {
     const input = readRouterIntentInputInTransaction(db, live)
     if (!input || validateTarget(input, { ...mutation, intent: intentForAction(mutation.action) }) === 'blocked') return
@@ -154,9 +178,14 @@ const controlReceipts: Readonly<Record<string, string>> = {
   ask_clarification: clarification,
 }
 
-export function finishCommitted(db: DatabaseSync, task: TurnV2, action: unknown, now: number, text: string) {
-  const reply = typeof action === 'string' && Object.hasOwn(controlReceipts, action) ? controlReceipts[action]!
-    : action === 'open_task_thread' ? text.trim() : ''
+export function finishCommitted(db: DatabaseSync, task: TurnV2, action: unknown, now: number, text: string, actionResultJson?: unknown) {
+  const metadata = parseActionResult(actionResultJson)
+  const stopNotice = metadata?.droppedStop === true ? droppedStopNotice : ''
+  const customClarification = typeof metadata?.reply === 'string' && metadata.reply ? metadata.reply : undefined
+  const reply = action === 'ask_clarification' ? (customClarification ?? clarification)
+    : typeof action === 'string' && Object.hasOwn(controlReceipts, action) ? controlReceipts[action]!
+    : action === 'open_task_thread' ? [text.trim(), stopNotice].filter(Boolean).join('\n')
+    : stopNotice
   return terminalTask(db, task, 'completed', now, null, reply ? { text: reply, attachments: [] } : undefined)
 }
 
@@ -185,7 +214,7 @@ export function finishRouterDecisionInTransaction(db: DatabaseSync, task: TurnV2
   if (!liveRouter(db, task) || hasActiveRouterCheck(db, task.id)) return
   const decision = readRouterDecision(db, task.id)
   if (decision?.phase === 'committed') {
-    return { settlement: finishCommitted(db, task, decision.committed_action, now, options.text) }
+    return { settlement: finishCommitted(db, task, decision.committed_action, now, options.text, decision.action_result_json) }
   }
   if (decision?.phase === 'pending' && options.status === 'completed' && options.text.trim()) {
     recordDecision(db, task, 'direct_reply', now)

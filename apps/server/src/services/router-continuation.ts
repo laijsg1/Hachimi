@@ -7,6 +7,7 @@ import type { openDatabase } from '../db/database.ts'
 import { confirmRouterDelivery, drainRouterDelivery, invalidateReadyRouter, prepareRouterDelivery, readRouterBinding, readRouterSession,
   routerFenceLive, settleRouterDelivery, startRouterDelivery } from '../db/router-sessions.ts'
 import type { readTaskContext } from '../db/primary-read.ts'
+import { updateRouterCompactedBinding } from '../db/router-context.ts'
 import type { RouterIntentInput } from '../db/router-intent-input.ts'
 import { readRouterHandback } from '../db/worker-handbacks.ts'
 import type { VaultStore } from '../security/vault-store.ts'
@@ -78,8 +79,6 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
             if (!identity.reusable || binding.account !== identity.account || binding.credential !== identity.credential) reason ??= 'router_identity_changed'
             if (binding.digest !== digest || binding.mcp !== mcp || binding.cwd !== cwd || binding.backend !== backend) reason ??= 'router_environment_changed'
             if (!previous.projection || routerPrivacyReduced(previous.projection, input.target.projection)) reason ??= 'router_privacy_changed'
-            if (binding.time === undefined || now - binding.time > cache.routerLimits.idleMs) reason ??= 'router_idle_timeout'
-            if (binding.tokens === undefined || binding.tokens > cache.routerLimits.contextTokens) reason ??= 'router_context_limit'
             if (watermarkConflict) reason ??= 'router_watermark_changed'
           }
           const seed = !binding || Boolean(reason)
@@ -112,12 +111,6 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
           if (reason && binding) await cache.prune()
           const blocks = await routerSessionPrompt({ snapshot, material, sessionId: task.sessionId, seed, attachments, controlTargets: targets, recall, handback })
           if (!valid()) return 'cancelled'
-          const previousTokens = binding?.tokens ?? 0
-          const estimatedDelta = Buffer.byteLength(JSON.stringify(blocks))
-          if (!seed && previousTokens + estimatedDelta > cache.routerLimits.contextTokens) {
-            coldReason = 'router_context_limit'
-            continue
-          }
           const storedBinding = seed ? undefined : binding
           const expected = storedBinding && { providerVersion: storedBinding.providerVersion, model: storedBinding.model, thought: storedBinding.thought }
           let setup: RouterSetup | undefined
@@ -141,9 +134,6 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
               expected, verifyIdentity,
               observeContext(tokens) { measuredContext = tokens },
               beforePrompt(value) {
-                if (storedBinding?.time !== undefined && Date.now() - storedBinding.time > cache.routerLimits.idleMs) {
-                  throw new Error('router_idle_timeout')
-                }
                 if (!valid() || !startRouterDelivery(db, lease, value)) throw new Error('router_delivery_owner_changed')
                 setup = value
                 sent = true
@@ -157,6 +147,9 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
                 if (capture.calls.length || capture.acp.input !== null) callMs = Date.now()
               },
               settled(value, released) { stored = value; drained = released },
+              onCompacted(info) {
+                updateRouterCompactedBinding(db, lease.homeScope, task.sessionId, info.contextTokens, info.modelCallMs)
+              },
             },
           })
           if (sent) {

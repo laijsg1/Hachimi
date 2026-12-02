@@ -67,9 +67,18 @@ it('reports the same mixed Worker window through the service, authenticated HTTP
     const byModel = getModelUsageSummary(db, query)
     expect(byModel.scope).toMatchObject({ attempts: 3, unknownCountAttempts: 1, knownExpectedCalls: 4, overallPairCoverage: null })
     expect(byModel.groups).toEqual(expect.arrayContaining([
-      expect.objectContaining({ model, observedCalls: 2, measuredCalls: 1, conflictPairs: 1, cacheHitRate: 0.3 }),
-      expect.objectContaining({ model: otherModel, measuredInputTokens: 0, measuredCacheReadTokens: 0, cacheHitRate: null }),
-      expect.objectContaining({ model: null, observedCalls: 1, unknownPairs: 1, measuredInputTokens: null }),
+      expect.objectContaining({
+        model, observedCalls: 2, measuredCalls: 1, conflictPairs: 1, pairCoverage: 0.5,
+        cacheHitRate: 0.3, cacheHitRateLowerBound: 30 / 1150,
+      }),
+      expect.objectContaining({
+        model: otherModel, measuredInputTokens: 0, measuredCacheReadTokens: 0, pairCoverage: 1,
+        cacheHitRate: null, cacheHitRateLowerBound: null,
+      }),
+      expect.objectContaining({
+        model: null, observedCalls: 1, unknownPairs: 1, pairCoverage: 0, measuredInputTokens: null,
+        cacheHitRate: null, cacheHitRateLowerBound: null,
+      }),
     ]))
     const path = 'v2/model-usage?' + new URLSearchParams({ fromMs: String(fromMs), toMs: String(toMs), role: 'worker' })
     expect((await fetch(fixture.url() + '/api/' + path)).status).toBe(401)
@@ -87,6 +96,13 @@ it('reports the same mixed Worker window through the service, authenticated HTTP
     })
     expect(cli.exitCode, cli.errors).toBe(0)
     expect(JSON.parse(cli.output)).toEqual(byModel)
+    const summaryCli = await runIsolatedCommand('pnpm', ['--silent', '--filter', '@hachimi/ctl', 'usage-stats',
+      '--url', fixture.url(), '--from-ms', String(fromMs), '--to-ms', String(toMs), '--role', 'worker', '--summary'], {
+      env: { ...process.env, HACHIMI_AUTH_TOKEN: fixture.headers.authorization.slice('Bearer '.length) },
+    })
+    expect(summaryCli.exitCode, summaryCli.errors).toBe(0)
+    expect(summaryCli.output).toContain('cacheHitRateLowerBound=')
+    expect(summaryCli.output).toContain('pairCoverage=')
     const stored = JSON.stringify([
       db.prepare('SELECT * FROM usage_attempts').all(), db.prepare('SELECT * FROM usage_calls').all(),
     ])

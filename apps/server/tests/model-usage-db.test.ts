@@ -138,13 +138,69 @@ it('keeps attempt coverage independent of per-model filtering and recovers pendi
   const query = { fromMs: 1, toMs: 3, model: 'actual', groupBy: 'role,model' as const }
   expect(readModelUsageSummary(db, query)).toMatchObject({
     scope: { attempts: 2, knownCountAttempts: 1, pendingAttempts: 1, expectedCalls: null, overallPairCoverage: null },
-    groups: [{ observedCalls: 1, measuredCalls: 1, cacheHitRate: 0.3 }],
+    groups: [{ observedCalls: 1, measuredCalls: 1, pairCoverage: 1, cacheHitRate: 0.3, cacheHitRateLowerBound: 0.3 }],
   })
   interruptPendingModelUsage(db)
   expect(db.prepare('SELECT outcome,capture FROM usage_attempts WHERE id=?').get(b.id))
     .toEqual({ outcome: 'interrupted_unknown', capture: 'unavailable' })
   expect(readModelUsageSummary(db, { ...query, fromMs: 3, toMs: 4 }))
     .toMatchObject({ scope: { attempts: 0, expectedCalls: 0, overallPairCoverage: null }, groups: [] })
+})
+
+it('computes cacheHitRateLowerBound across unmeasured known-input, null-input, zero-read and all-unmeasured calls', () => {
+  using db = openDatabase(':memory:')
+  const record = (startedAtMs: number, calls: UsageCapture['calls']) => {
+    const attempt = identity(startedAtMs)
+    beginModelUsage(db, attempt)
+    finishModelUsage(db, attempt, { ...measured, calls })
+  }
+
+  // Known + unmeasured with input_miss only -> lower bound assumes 0 cache read on unmeasured call.
+  record(1, [
+    { rowid: 0, callKey: null, evidence: 'gen', model: 'm-miss', inputTotal: 100, inputMiss: 40, cacheRead: 60, output: 5, pairStatus: 'known' },
+    { rowid: 1, callKey: null, evidence: 'gen', model: 'm-miss', inputTotal: null, inputMiss: 100, cacheRead: null, output: 5, pairStatus: 'unknown' },
+  ])
+  // Known + conflict with input_total -> uses input_total in denominator.
+  record(2, [
+    { rowid: 0, callKey: null, evidence: 'gen', model: 'm-conflict', inputTotal: 100, inputMiss: 40, cacheRead: 60, output: 5, pairStatus: 'known' },
+    { rowid: 1, callKey: null, evidence: 'gen', model: 'm-conflict', inputTotal: 200, inputMiss: 200, cacheRead: 0, output: 5, pairStatus: 'conflict' },
+  ])
+  // Known + unmeasured with NULL input_total and input_miss -> scales by pairCoverage.
+  record(3, [
+    { rowid: 0, callKey: null, evidence: 'gen', model: 'm-null', inputTotal: 100, inputMiss: 40, cacheRead: 60, output: 5, pairStatus: 'known' },
+    { rowid: 1, callKey: null, evidence: 'gen', model: 'm-null', inputTotal: null, inputMiss: null, cacheRead: null, output: null, pairStatus: 'unknown' },
+  ])
+  // Mixed: known-input unmeasured + null-input unmeasured -> denominator + pairCoverage scaling.
+  record(4, [
+    { rowid: 0, callKey: null, evidence: 'gen', model: 'm-mixed', inputTotal: 100, inputMiss: 40, cacheRead: 60, output: 5, pairStatus: 'known' },
+    { rowid: 1, callKey: null, evidence: 'gen', model: 'm-mixed', inputTotal: null, inputMiss: 100, cacheRead: null, output: 5, pairStatus: 'unknown' },
+    { rowid: 2, callKey: null, evidence: 'gen', model: 'm-mixed', inputTotal: null, inputMiss: null, cacheRead: null, output: null, pairStatus: 'unknown' },
+  ])
+  // Zero cache read -> lower bound is 0.
+  record(5, [
+    { rowid: 0, callKey: null, evidence: 'gen', model: 'm-zero', inputTotal: 100, inputMiss: 100, cacheRead: 0, output: 5, pairStatus: 'known' },
+    { rowid: 1, callKey: null, evidence: 'gen', model: 'm-zero', inputTotal: null, inputMiss: null, cacheRead: null, output: null, pairStatus: 'unknown' },
+  ])
+  // Only unknown calls -> both cacheHitRate and cacheHitRateLowerBound are null.
+  record(6, [
+    { rowid: 0, callKey: null, evidence: 'gen', model: 'm-unmeasured', inputTotal: null, inputMiss: 50, cacheRead: null, output: 5, pairStatus: 'unknown' },
+  ])
+
+  const summary = readModelUsageSummary(db, { fromMs: 1, toMs: 10, groupBy: 'model' })
+  const byModel = new Map(summary.groups.map((group) => [group.model, group]))
+
+  expect(byModel.get('m-miss')).toMatchObject({ pairCoverage: 0.5, cacheHitRate: 0.6, cacheHitRateLowerBound: 0.3 })
+  expect(byModel.get('m-conflict')).toMatchObject({ pairCoverage: 0.5, cacheHitRate: 0.6, cacheHitRateLowerBound: 0.2 })
+  expect(byModel.get('m-null')).toMatchObject({ pairCoverage: 0.5, cacheHitRate: 0.6, cacheHitRateLowerBound: 0.3 })
+  expect(byModel.get('m-mixed')).toMatchObject({ pairCoverage: 1 / 3, cacheHitRate: 0.6, cacheHitRateLowerBound: (60 / 200) * (1 / 3) })
+  expect(byModel.get('m-zero')).toMatchObject({ pairCoverage: 0.5, cacheHitRate: 0, cacheHitRateLowerBound: 0 })
+  expect(byModel.get('m-unmeasured')).toMatchObject({ pairCoverage: 0, cacheHitRate: null, cacheHitRateLowerBound: null })
+
+  for (const group of summary.groups) {
+    if (group.cacheHitRate !== null && group.cacheHitRateLowerBound !== null) {
+      expect(group.cacheHitRateLowerBound).toBeLessThanOrEqual(group.cacheHitRate)
+    }
+  }
 })
 
 it.each([false, true])('reconciles proved single-call evidence in either arrival order (ACP first=%s)', (acpFirst) => {

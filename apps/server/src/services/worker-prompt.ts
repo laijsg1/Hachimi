@@ -69,6 +69,9 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
   if (reportScope) blocks.push(section('独立报告目录：' + (project?.workspace ?? workspace) + '/reports/' + reportScope + '\n报告链接格式：[报告](reports/' + reportScope + '/文件名.md)', 'report-path'))
   if (context.confirmedOperations.length) blocks.push(section(envelope(
     context.confirmedOperations.map(({ id, target }) => '已确认成功的操作：' + String(target ?? id)).join('\n'), 4096), 'confirmed-operations'))
+  if (context.partialReports.length) blocks.push(section(envelope(
+    '上一轮已写入并封存的本地报告草稿（属于已完成的本地产出，无需从头重写）：\n'
+      + context.partialReports.map((name) => '- ' + name).join('\n'), 4096), 'partial-reports'))
   if (context.previousSteers.length) blocks.push(section(context.previousSteers.join('\n\n'), 'previous-steer'))
   if (!context.steer && context.originText && input.instruction !== context.originText) {
     blocks.push(section('<router_subtask_brief advisory="true">\n' + envelope(input.instruction, 8 * 1024)
@@ -111,10 +114,14 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
     section('独立报告目录：' + workspace + '/reports/' + reportScope + '\n报告链接格式：[报告](reports/' + reportScope + '/文件名.md)', 'report-path'),
     section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'),
   ]
+  if (context.partialReports.length) blocks.push(section(envelope(
+    '上一轮已写入并封存的本地报告草稿（属于已完成的本地产出，无需从头重写）：\n'
+      + context.partialReports.map((name) => '- ' + name).join('\n'), 4096), 'partial-reports'))
   if (context.steer || context.append) {
     if (context.confirmedOperations.length) blocks.push(section(envelope(context.confirmedOperations
       .map(({ id, target }) => '已确认成功的操作：' + String(target ?? id)).join('\n'), 4096), 'confirmed-operations'))
-    blocks.push(section((context.steer ?? context.append)!, context.steer ? 'steer' : 'append'))
+    if (context.steer) blocks.push(section(context.steer, 'steer'))
+    if (context.append) blocks.push(section(context.append, 'append'))
   } else {
     if (context.originText && input.instruction !== context.originText) {
       blocks.push(section('<router_subtask_brief advisory="true">\n' + envelope(input.instruction, 8 * 1024)

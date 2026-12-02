@@ -110,6 +110,23 @@ it.skipIf(process.platform !== 'darwin')('mounts the native Router hook at login
       expect(zeroLaunch.args).not.toContain('--sandbox')
       expect(zeroLaunch.args).toContain('--agent')
       expect(zeroLaunch.args).toContain('hachimi-zero-tool')
+      await router.cleanup()
+
+      // Concurrent coord + zero_tool homes: cleaning up homeB leaves homeA intact and available() === true.
+      const homeA = join(directory, 'home-a')
+      const homeB = join(directory, 'home-b')
+      await mkdir(homeA, { mode: 0o700 })
+      await mkdir(homeB, { mode: 0o700 })
+      const launchA = await router.prepare(homeA, 'coord')
+      const launchB = await router.prepare(homeB, 'zero_tool')
+      expect(launchA.home).toBe(homeA)
+      expect(launchB.home).toBe(homeB)
+      expect(router.available()).toBe(true)
+      await router.cleanup(homeB)
+      await rm(homeB, { recursive: true, force: true })
+      expect(router.available()).toBe(true)
+      expect(await readFile(join(homeA, 'router.sb'), 'utf8')).toContain(homeA)
+      await router.cleanup(homeA)
     } finally { await router.cleanup() }
     await rm(join(cli, routerTokenName))
     await mkdir(join(sourceHome, 'Library/Keychains'), { recursive: true })

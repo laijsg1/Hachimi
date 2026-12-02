@@ -14,10 +14,11 @@ import { createPermissionWithOutbox, resolvePermissionAtomic } from '../src/db/p
 import { startRouterBatchPrompt } from '../src/db/router-batches.ts'
 import { readRouterDecision } from '../src/db/router-decisions.ts'
 import { claimWorkerBinding, recordWorkerQuiescence, startWorkerDelivery } from '../src/db/session-bindings.ts'
+import { settleCancellation } from '../src/db/steering.ts'
 import { beginCancellation, recordOperation } from '../src/db/steering.ts'
 import { taskChainId } from '../src/db/task-chains.ts'
 import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
-import { commitWorkerHandback, handbackEnabled, readRouterHandback } from '../src/db/worker-handbacks.ts'
+import { checkHandbackEligibility, commitWorkerHandback, handbackEnabled, readRouterHandback } from '../src/db/worker-handbacks.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { insertTimelineMessage } from '../src/db/sessions.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
@@ -698,5 +699,99 @@ it('O: invalidates Worker cache when antigravity-oauth-token changes across rest
     expect(await cache3.local.listStoreScopes()).toEqual([])
   } finally {
     rmSync(gwDir, { recursive: true, force: true })
+  }
+})
+
+it('R3: rejects handback_to_router in gen 2 when gen 1 recorded connector operations, approvals, or permissions', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'handback-r3-'))
+  try {
+    using db = openDatabase(':memory:')
+    const runEpoch = randomUUID()
+    const h = setupDb(db, runEpoch)
+    const events = createGatewayEvents()
+    const ac = new AbortController()
+    const permissions = createPermissionCoordinator(db, runEpoch, events, createGatewayGates(), ac.signal, 60_000, () => {})
+    const keysPath = join(dir, 'vault.keys.json')
+    writeFileSync(keysPath, JSON.stringify({ currentKeyId: 'k1', keys: { k1: randomBytes(32).toString('base64') } }), { mode: 0o600 })
+    const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault: createVaultStore(dir, keysPath) })
+    try {
+      broker.connectAccount({ id: 'acc-1', connectionId: 'conn-1', label: 'App', endpoint: 'https://example.test/mcp' }, [
+        { name: 'write_item', description: 'Write item', action: 'Write', access: 'write', inputSchema: { type: 'object' } },
+      ], Buffer.from('tok'))
+
+      h.admit('Write connector record', { deterministic: true })
+      const gen1 = h.claim('worker', 3000)
+      const chainId = taskChainId(db, gen1.id)!
+      recordOperation(db, gen1, 'op-gen1', 'POST /items', 'dispatched_unknown', 3010)
+      recordOperation(db, gen1, 'op-gen1', 'POST /items', 'succeeded', 3011)
+
+      const cancelling = beginCancellation(db, h.sessionId, gen1.id, gen1.generation, 3020, 'Adjust the write')!
+      const gen2Queued = settleCancellation(db, cancelling.task, 3025, runEpoch, true)!.successor!
+      const gen2 = claimTask(db, h.sessionId, 'worker', runEpoch, 3030)!
+      expect(gen2.id).toBe(gen2Queued.id)
+      expect(gen2.generation).toBe(2)
+
+      // Gen 2 must NOT be eligible for handback, must NOT mount handback_to_router, and commitWorkerHandback must NOT re-dispatch.
+      expect(handbackEnabled(db, gen2)).toBe(false)
+      expect(checkHandbackEligibility(db, gen2)).toEqual({ ok: false, error: 'external_operation_already_recorded' })
+      expect(broker.mountHandback(gen2, createTurnProgress(projectTurnV1(gen2), events, 2), ac.signal, 0)).toBeUndefined()
+      const mounted = mountWorkerTools(broker, gen2, createTurnProgress(projectTurnV1(gen2), events, 2), ac.signal, {
+        connectors: [{ accountId: 'acc-1', grantedTools: ['write_item'] }],
+        workbench: [],
+        recall: false,
+        message: 'Adjust the write',
+        onExternalCall() {},
+        handback: { hasExternalCall: () => false, hasAccepted: () => false, onAccepted() {} },
+      })
+      expect(mounted.handback).toBe(false)
+      await mounted.revoke()
+
+      const turnsBefore = db.prepare('SELECT count(*) AS n FROM turns').get()
+      expect(commitWorkerHandback(db, gen2, { reason: 'wrong_chain', summary: 'Should not hand back' }, 3035, runEpoch)).toBeUndefined()
+      expect(db.prepare('SELECT count(*) AS n FROM turns').get()).toEqual(turnsBefore)
+      expect(db.prepare('SELECT count(*) AS n FROM worker_handbacks').get()).toEqual({ n: 0 })
+      expect(findTask(db, gen2.id)?.executionStatus).toBe('running')
+
+      // Also check broker_approvals and approved permission_requests on gen 1 block gen 2 handback.
+      db.prepare('DELETE FROM operation_receipts WHERE turn_id = ?').run(gen1.id)
+      db.prepare("UPDATE turns SET execution_status = 'running', ended_at_ms = NULL WHERE id = ?").run(gen1.id)
+      const perm = createPermissionWithOutbox(db, {
+        id: randomUUID(), sessionId: h.sessionId, turnId: gen1.id, toolCallId: 'tc-gen1',
+        action: 'Write', targetSummary: 'Target', options: [{ optionId: 'allow_once', kind: 'allow_once' }],
+        status: 'pending', createdAtMs: 3040, expiresAtMs: 99_999, runEpoch,
+      })!
+      db.prepare("UPDATE turns SET execution_status = 'cancelled', ended_at_ms = started_at_ms WHERE id = ?").run(gen1.id)
+      db.prepare(`INSERT INTO broker_approvals(permission_id,turn_id,generation,account_id,tool_name,canonical_params_hash,credential_version,grant_id)
+        VALUES (?, ?, 1, 'acc-1', 'write_item', 'hash', 1, 'g1')`).run(perm.id, gen1.id)
+      expect(handbackEnabled(db, gen2)).toBe(false)
+      expect(checkHandbackEligibility(db, gen2)).toEqual({ ok: false, error: 'broker_approval_already_recorded' })
+
+      db.prepare('DELETE FROM broker_approvals WHERE turn_id = ?').run(gen1.id)
+      resolvePermissionAtomic(db, perm.id, { outcome: 'selected', optionId: 'allow_once' }, 3045, runEpoch)
+      expect(handbackEnabled(db, gen2)).toBe(false)
+      expect(checkHandbackEligibility(db, gen2)).toEqual({ ok: false, error: 'approved_permission_already_recorded' })
+
+      // A separate user message later dispatched onto the SAME chainId (with no external ops of its own) CAN still hand back.
+      completeTask(db, gen2, 'completed', 3050, null, { text: 'done', attachments: [] })
+      h.admit('Follow-up message that belongs elsewhere')
+      const router = h.claim('router', 5000)
+      const followWorker = insertTask(db, {
+        sessionId: h.sessionId, userMessageId: router.userMessageId, parentTurnId: router.id, dispatchKey: 'dk-follow',
+        source: 'worker', title: 'Follow', inputWatermarkSeq: router.inputWatermarkSeq, memoryRevision: router.memoryRevision,
+        runEpoch, now: 5001,
+      })
+      db.prepare("INSERT INTO turn_inputs(turn_id,instruction,attachment_ids,desktop,context,allow_workbench_tools,allow_desktop,routing_mode) VALUES (?,'Follow','[]',0,NULL,0,0,'auto')").run(followWorker.id)
+      db.prepare('INSERT INTO task_chain_turns(turn_id, chain_id) VALUES (?, ?)').run(followWorker.id, chainId)
+      const claimedFollow = claimTask(db, h.sessionId, 'worker', runEpoch, 5002)!
+      expect(claimedFollow.id).toBe(followWorker.id)
+      expect(handbackEnabled(db, claimedFollow)).toBe(true)
+      expect(checkHandbackEligibility(db, claimedFollow)).toEqual({ ok: true })
+    } finally {
+      ac.abort()
+      permissions.close()
+      await broker.close()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })

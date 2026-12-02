@@ -476,6 +476,11 @@ it.each([
     expect(r.task(target.id)?.executionStatus).toBe('running')
     expect(r.workers().filter(({ parentTurnId }) => parentTurnId === next.id)).toHaveLength(Number(fallback))
     expect(readRouterDecision(r.db, next.id)?.committed_action).toBe(fallback ? 'fallback_dispatch' : 'ask_clarification')
+    if (verdict === 'failed') {
+      expect(r.messages().at(-1)?.text).toBe('协调未能完成，请重试或使用停止按钮')
+    } else if (verdict === 'ambiguous') {
+      expect(r.messages().at(-1)?.text).toContain('请引用')
+    }
   } finally { await r.close() }
 })
 
@@ -503,4 +508,45 @@ it.each(['completed during coord', 'appeared during coord'] as const)('checks a 
     expect(readRouterDecision(r.db, next.id)?.committed_action).toBe('ask_clarification')
     expect(r.workers()).toHaveLength(1)
   } finally { gate.resolve(); await r.close() }
+})
+
+it('notifies the user when a Router turn dispatches a worker and then attempts stop_worker', async () => {
+  const stopResult = Promise.withResolvers<unknown>()
+  const r = await runtime(async ({ tool }) => {
+    const workers = await tool({ name: 'list_workers', callId: 'list', input: {} }) as { turnId: string; generation: number }[]
+    const dispatched = await tool({
+      name: 'dispatch_worker', callId: 'dispatch',
+      input: { dispatchKey: 'new-job', title: 'New job', instruction: 'Handle new job' },
+    })
+    expect(dispatched).toHaveProperty('workerTurnId')
+    stopResult.resolve(await tool({
+      name: 'stop_worker', callId: 'stop-after',
+      input: { expectedTurnId: workers[0]!.turnId, expectedGeneration: workers[0]!.generation },
+    }))
+    return 'completed'
+  })
+  const workerGate = Promise.withResolvers<void>()
+  r.main.mockImplementation(async (turn) => {
+    if (turn.text.includes('Existing active job')) {
+      await workerGate.promise
+      return turn.signal.aborted ? 'cancelled' : 'completed'
+    }
+    return 'completed'
+  })
+  try {
+    admitPrimaryMessage(r.db, r.sessionId, { localId: 'seed', text: 'Existing active job' }, {
+      now: Date.now(), runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 10_000,
+    })
+    await expect.poll(() => r.workers()[0]?.executionStatus, poll).toBe('running')
+    const existing = r.workers()[0]!
+    const turn = r.primary.post({ localId: 'both', text: 'Start a new job and stop the old one' }, true).turn!
+    expect(await stopResult.promise).toEqual({ error: '停止没有执行，请用停止按钮' })
+    await expect.poll(() => r.task(turn.id)?.executionStatus, poll).toBe('completed')
+    expect(r.task(existing.id)?.executionStatus).toBe('running')
+    expect(r.messages().filter(({ turnId, role }) => turnId === turn.id && role === 'assistant').map(({ text }) => text))
+      .toContain('停止没有执行，请用停止按钮')
+  } finally {
+    workerGate.resolve()
+    await r.close()
+  }
 })

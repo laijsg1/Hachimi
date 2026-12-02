@@ -1,9 +1,12 @@
+import type { RouterCoordConnection } from '../services/router-coord-server.ts'
+import type { RouterCacheScope } from './router-cache-scope.ts'
+import type { SessionOffer } from './session-config.ts'
 import { connectAcpClient } from './acp-client.ts'
 import { processPromptUsage } from './prompt-usage.ts'
 import { observePrompt } from './prompt-observer.ts'
 import { routerRoundWire } from './router-round-wire.ts'
 import { assertRouterCwd, routerToolName } from './scoped-router.ts'
-import type { ActiveRound, RouterBoundary, RouterExecutorOptions, RouterRound, RouterTransport } from './router-acp-executor.ts'
+import type { ActiveRound, RouterBoundary, RouterContinuation, RouterExecutorOptions, RouterRound, RouterTransport } from './router-acp-executor.ts'
 
 export type RouterProcess = {
   transport: RouterTransport
@@ -20,13 +23,20 @@ export type RouterProcess = {
   stopped?: boolean
   stored?: boolean
   stop?: Promise<void>
+  coordConnection?: RouterCoordConnection
+  coordScope?: RouterCacheScope
+  coordOffer?: SessionOffer & { sessionId: string; modeId: 'default' }
+  coordContextTokens?: number
+  coordContinuation?: RouterContinuation
+  coordProductSessionId?: string
 }
 
 export async function startRouterTransport(state: {
   boundary: RouterBoundary
   options: RouterExecutorOptions
   systemPromptAppend: string
-  reserve: (evict: () => void) => (() => void) | undefined
+  reserve: (evict: () => void, options?: { role?: 'coord' | 'micro' }) => (() => void) | undefined
+  openConnection?: (sessionId: string, disconnected: () => void) => RouterCoordConnection
   generation: number
   current: () => ActiveRound | undefined
   process: () => RouterProcess | undefined
@@ -37,21 +47,37 @@ export async function startRouterTransport(state: {
 }, opening: ActiveRound) {
   const { boundary, options, systemPromptAppend } = state
   const { signal } = opening
-  const activation = opening.mode === 'coord' && opening.continuation
-    ? { ...opening.continuation.scope, mount: opening.coordination } : undefined
-  const owner = () => activation ? opening : state.current()
-  const release = state.reserve(() => { const proc = state.process(); if (!state.current() && proc) void state.stop(proc).catch(() => undefined) })
-  if (!release) throw new Error('router_memory_unavailable')
+  let proc!: RouterProcess
+  const coordConnection = opening.mode === 'coord' && state.openConnection
+    ? state.openConnection(opening.continuation?.scope.routerId ?? opening.usage.productSessionId ?? 'coord', () => {
+      if (state.process() === proc) {
+        state.failRound()
+        void state.stop(proc).catch(() => undefined)
+      }
+    })
+    : undefined
+  const mount = coordConnection?.server ?? (opening.mode === 'coord' ? opening.coordination : undefined)
+  const activation = opening.mode === 'coord' && opening.continuation && mount
+    ? { ...opening.continuation.scope, mount } : undefined
+  const owner = () => state.current()
+  const release = state.reserve(() => {
+    const current = state.process()
+    if (!state.current() && current) void state.stop(current).catch(() => undefined)
+  }, { role: opening.mode === 'coord' ? 'coord' : 'micro' })
+  if (!release) {
+    coordConnection?.revoke()
+    throw new Error('router_memory_unavailable')
+  }
   let transport: RouterTransport
   try {
     assertRouterCwd(boundary.cwd)
-    transport = await boundary.launch(signal, opening.mode, activation, opening.mode === 'coord' ? opening.coordination : undefined)
+    transport = await boundary.launch(signal, opening.mode, activation, mount)
   } catch (error) {
+    coordConnection?.revoke()
     release()
     throw error
   }
   const death = new AbortController()
-  let proc: RouterProcess
   const fail = () => {
     if (state.process() !== proc) return
     state.failRound()
@@ -77,9 +103,10 @@ export async function startRouterTransport(state: {
         if (update.type === 'agent_message_chunk') round.text(update.text)
         if (update.type === 'usage_update') {
           round.onUsage?.(update.usage)
-          if (round.mode === 'coord' && round.continuation) {
-            const { used, size } = update.usage
-            if (used && size && Number.isSafeInteger(used) && used <= size) round.continuation.observeContext(used)
+          const { used, size } = update.usage
+          if (used && size && Number.isSafeInteger(used) && used <= size) {
+            proc.coordContextTokens = used
+            if (round.mode === 'coord' && round.continuation) round.continuation.observeContext(used)
           }
         }
       }
@@ -87,7 +114,8 @@ export async function startRouterTransport(state: {
     onPermission: async (request) => {
       const round = owner()
       const option = request.options.find(({ kind }) => kind === 'allow_once')
-      if (state.process() === proc && (!activation || prompting()) && round?.mode === 'coord' && round.session === request.sessionId && !round.failed && !round.signal.aborted && !denied()
+      if (state.process() === proc && (!activation || prompting()) && round?.mode === 'coord' && !round.compact
+        && round.session === request.sessionId && !round.failed && !round.signal.aborted && !denied()
         && option && typeof request.toolCall.name === 'string' && routerToolName.test(request.toolCall.name)) {
         return { outcome: 'selected', optionId: option.optionId }
       }
@@ -96,7 +124,7 @@ export async function startRouterTransport(state: {
   })
   const generation = state.generation
   proc = { client, transport, sessions, death, generation, version: null, mode: opening.mode,
-    usage: processPromptUsage(transport, generation, options.usageSink) }
+    coordConnection, usage: processPromptUsage(transport, generation, options.usageSink) }
   state.attached(proc)
   output.on('error', (error: Error) => {
     if (state.process() !== proc) return
@@ -111,6 +139,7 @@ export async function startRouterTransport(state: {
     if (state.process() === proc && !proc.stop) owner()?.onDisconnected?.()
     settle()
     death.abort()
+    proc.coordConnection?.revoke()
     client.close()
     input.destroy()
     output.destroy()

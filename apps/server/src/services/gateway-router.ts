@@ -32,6 +32,9 @@ export type RouterPlatform = {
   reservedPorts?: readonly number[]
   model?: string
   thought?: string
+  idleMs?: number
+  compactThresholdTokens?: number
+  compactInstructions?: string
   observe?: RouterCoordObserver
   observePrompt?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['observePrompt']
   usageSink?: ModelUsageSink
@@ -65,7 +68,7 @@ export async function prepareRouterChannel(options: RouterPlatform, verified?: s
       boundary = { ...profile, port: coord.port, launch: localRouterTransport({
         cache, fake: false, prepare: profile.prepare, cleanup: profile.cleanup,
         register: options.registerProcess ?? (() => {}), unregister: options.unregisterProcess ?? (() => {}),
-      }) }
+      }), cleanup: async () => {} }
     } else {
       boundary = await vpsRouterBoundary({ ...settings, path: vpsRouterSocket })
     }
@@ -113,26 +116,61 @@ export async function verifiedGatewayRouter(options: RouterPlatform, verified: s
 
 function modelRouter(boundary: RouterBoundary, coord: Awaited<ReturnType<typeof createRouterCoordServer>>,
   budget: MemoryBudget, options?: ConstructorParameters<typeof RouterAcpExecutor>[2]) {
-  const channel = new ModelTierChannel(new RouterAcpExecutor(boundary, budget.reserveRouterResident, options), budget.backgroundRouterAllowed)
-  const model: RouterModel = ({ usage, userText, context, coordination, signal, onDisconnected, continuation, drain, text }) => {
-    if (!coordination) return Promise.resolve('failed')
-    return channel.execute({
-      mode: 'coord', usage, blocks: context ? [...context.blocks] : [{ type: 'text', text: userText }],
-      coordination, signal, onDisconnected, continuation, drain, text,
-    })
-  }
+  let coordChannel!: ModelTierChannel
   const guardedCoord: typeof coord = {
     ...coord,
     issue(task, signal, live, tool, disconnected) {
-      return coord.issue(task, signal, () => channel.coordinating && live(), tool, disconnected)
+      return coord.issue(task, signal, () => coordChannel.coordinating && live(), tool, disconnected)
+    },
+    openConnection(sessionId, disconnected) {
+      const conn = coord.openConnection(sessionId, disconnected)
+      return {
+        server: conn.server,
+        get live() { return conn.live },
+        get lateCalls() { return conn.lateCalls },
+        revoke: conn.revoke,
+        attachTurn(task, signal, live, tool) {
+          return conn.attachTurn(task, signal, () => coordChannel.coordinating && live(), tool)
+        },
+      }
     },
   }
-  return { channel, coord: guardedCoord, model, boundary, verifier: modelIntentVerifier(channel) }
+  const coordExecutor = new RouterAcpExecutor(boundary, budget.reserveRouterResident, {
+    ...options,
+    coord: guardedCoord,
+    idleMs: options?.idleMs ?? 30 * 60_000,
+  })
+  const microExecutor = new RouterAcpExecutor(boundary, budget.reserveRouterResident, {
+    ...options,
+    coord: undefined,
+    idleMs: 15 * 60_000,
+  })
+  coordChannel = new ModelTierChannel(coordExecutor, budget.backgroundRouterAllowed)
+  const microChannel = new ModelTierChannel(microExecutor, budget.backgroundRouterAllowed)
+  const model: RouterModel = ({ usage, userText, context, coordination, turnLease, signal, onDisconnected, continuation, drain, text }) => {
+    if (!coordination && !turnLease) return Promise.resolve('failed')
+    return coordChannel.execute({
+      mode: 'coord', usage, blocks: context ? [...context.blocks] : [{ type: 'text', text: userText }],
+      coordination, turnLease, signal, onDisconnected, continuation, drain, text,
+    })
+  }
+  return {
+    channel: coordChannel,
+    microChannel,
+    coord: guardedCoord,
+    model,
+    boundary,
+    verifier: modelIntentVerifier(microChannel),
+    invalidate: (homeScope?: string) => coordExecutor.invalidate(homeScope),
+    retire: async () => { await Promise.all([coordChannel.retire(), microChannel.retire()]) },
+    close: async () => { await Promise.all([coordChannel.close(), microChannel.close()]) },
+  }
 }
 
 export async function fixtureGatewayRouter(directory: string, launch: LaunchOptions, budget: MemoryBudget,
   register: (path: string) => void, unregister: (path: string) => void, usageSink?: ModelUsageSink,
-  cache?: ReturnType<typeof createSessionCache>, available = () => true) {
+  cache?: ReturnType<typeof createSessionCache>, available = () => true,
+  cacheOptions?: Pick<RouterPlatform, 'idleMs' | 'compactThresholdTokens' | 'compactInstructions'>) {
   directory = await realpath(directory)
   const cwd = await prepareRouterCwd(directory)
   const coord = await createRouterCoordServer()
@@ -154,6 +192,6 @@ export async function fixtureGatewayRouter(directory: string, launch: LaunchOpti
     }),
     async cleanup() {},
   }
-  return { ...modelRouter(boundary, coord, budget, { usageSink }),
+  return { ...modelRouter(boundary, coord, budget, { usageSink, ...cacheOptions }),
     platform: { ...boundary, fingerprint: routerFingerprint([launch.executable, ...launch.args]), backend: 'local' as const } }
 }

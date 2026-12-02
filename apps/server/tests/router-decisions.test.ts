@@ -416,3 +416,41 @@ it('holds steer_queue as needs_review on uncertain operations and surfaces a cle
   expect(settled?.message?.text).toContain('已暂缓自动执行')
   expect(h.messages().find(({ id }) => id === settled?.message?.id)?.text).toBe(settled?.message?.text)
 })
+
+it('uses the fallback failed clarification copy when fallback verification fails', async () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  h.liveWorker('Analyze existing repo')
+  const routerTurn = h.admit('Start an unrelated analysis').turn
+  const router = claimTask(db, h.sessionId, 'router', 'epoch', 1100)!
+  expect(router.id).toBe(routerTurn.id)
+  const input = readRouterIntentInput(db, router)!
+  transaction(db, () => {
+    db.prepare(`
+      INSERT INTO router_checks (router_turn_id, session_id, origin_id, generation, run_epoch, cause, clean_json, state, deadline_ms, updated_ms)
+      VALUES (?, ?, ?, ?, ?, 'fallback', ?, 'draining', 2000, 1100)
+    `).run(router.id, router.sessionId, router.userMessageId, router.generation, router.runEpoch, JSON.stringify(input))
+  })
+  const lease = beginRouterVerification(db, router, 1110)!
+  const done = finishRouterVerification(db, router, 1120, { decision: { outcome: 'failed' }, lease: lease.lease, fallback: true })
+  expect(done?.result?.settlement?.message?.text).toBe('协调未能完成，请重试或使用停止按钮')
+  expect(readRouterDecision(db, router.id)?.committed_action).toBe('ask_clarification')
+  expect(readRouterCheck(db, router)?.verdict).toBe('failed')
+})
+
+it('records a dropped stop notice when a Router turn dispatches a worker and then tries to stop', async () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const { task } = h.liveWorker('Existing job')
+  h.admit('Start a new job and stop the old one')
+  const router = h.claim('router')
+  const { tool } = h.tools(router, { opening: () => '已派发新任务。' })
+  const dispatched = await tool(dispatchCall('dispatch-first')) as { workerTurnId: string }
+  expect(dispatched.workerTurnId).toBeTruthy()
+  const stopped = await tool(controlCall(task, undefined, 'stop-after-dispatch'))
+  expect(stopped).toEqual({ error: '停止没有执行，请用停止按钮' })
+  expect(findTask(db, task.id)?.executionStatus).toBe('running')
+  expect(findTask(db, dispatched.workerTurnId)?.executionStatus).toBe('queued')
+  const settled = finishRouterDecision(db, router, 1200, { status: 'completed', fallback: false, timedOut: false, text: '' })
+  expect(settled?.settlement?.message?.text).toBe('停止没有执行，请用停止按钮')
+})

@@ -10,6 +10,7 @@ import { createRouterHttpsProxy } from './router-https-proxy.ts'
 
 type Binding = { routerTurnId: string; sessionId: string; originUserMessageId: string; generation: number; runEpoch: string }
 type Grant = {
+  kind: 'grant'
   binding: Binding
   live: (binding: Binding) => boolean
   tool: RouterTool
@@ -20,6 +21,28 @@ type Grant = {
   accepting: boolean
   inflight: Map<() => void, Promise<void>>
 }
+type TurnLease = {
+  binding: Binding
+  signal: AbortSignal
+  live: () => boolean
+  tool: RouterTool
+  requests: number
+  accepting: boolean
+  inflight: Set<Promise<void>>
+  cleanupAbort: () => void
+}
+type Connection = {
+  kind: 'connection'
+  sessionId: string
+  phase: 'issued' | 'initialized' | 'ready'
+  listed: boolean
+  accepting: boolean
+  lateCalls: number
+  inflight: Map<() => void, Promise<void>>
+  turn?: TurnLease
+  revoke: () => void
+}
+type AuthEntry = Grant | Connection
 const supportedVersions = ['2025-11-25', '2025-06-18', '2025-03-26']
 const initializeParams = z.object({ protocolVersion: z.string().min(1).max(64) })
 const toolParams = z.strictObject({
@@ -48,46 +71,84 @@ export type RouterCoordObserver = (event: RouterCoordEvent) => void
 export async function createRouterCoordServer(options: { port?: number; proxyKey?: string; localMode?: boolean; observe?: RouterCoordObserver } = {}) {
   const proxy = options.proxyKey && createRouterHttpsProxy(options.proxyKey, options.localMode)
   const grants = new Map<string, Grant>()
+  const connections = new Map<string, Connection>()
 
-  async function dispatch(grant: Grant, { method, id, params }: BrokerRpc) {
-    if (!grant.live(grant.binding)) throw new BrokerError(401, 'router_grant_invalid')
+  function handleConnectionMeta(entry: { phase: 'issued' | 'initialized' | 'ready'; listed: boolean }, { method, id, params }: BrokerRpc) {
     if (method === 'server/discover' && id != null) throw new DesktopMcpRpcError({ code: -32601, message: 'Method not found' })
-    if (method === 'initialize' && id != null && grant.phase === 'issued') {
+    if (method === 'initialize' && id != null && entry.phase === 'issued') {
       const { success, data } = initializeParams.safeParse(params)
       if (!success) throw new BrokerError(400, 'router_invalid_initialize')
-      grant.phase = 'initialized'
+      entry.phase = 'initialized'
       options.observe?.({ method: 'initialize' })
       const protocolVersion = supportedVersions.includes(data.protocolVersion) ? data.protocolVersion : supportedVersions[0]
-      return { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'hachimi_coord', version: '1' } }
+      return { handled: true as const, result: { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'hachimi_coord', version: '1' } } }
     }
-    if (method === 'notifications/initialized' && id === undefined && grant.phase === 'initialized') {
-      grant.phase = 'ready'
-      return
+    if (method === 'notifications/initialized' && id === undefined && entry.phase === 'initialized') {
+      entry.phase = 'ready'
+      return { handled: true as const, result: undefined }
     }
     if (['resources/list', 'resources/read', 'prompts/list', 'prompts/get'].includes(method)) throw new BrokerError(400, 'router_method_unknown')
-    if (grant.phase === 'ready' && id === undefined && method.startsWith('notifications/')) return
-    if (grant.phase !== 'ready' || id == null) throw new BrokerError(400, 'router_session_not_ready')
-    if (method === 'ping') return {}
+    if (entry.phase !== 'issued' && id === undefined && method.startsWith('notifications/')) return { handled: true as const, result: undefined }
+    if (entry.phase !== 'ready' || id == null) throw new BrokerError(400, 'router_session_not_ready')
+    if (method === 'ping') return { handled: true as const, result: {} }
     if (method === 'tools/list') {
-      grant.listed = true
+      entry.listed = true
       options.observe?.({ method: 'tools/list' })
-      return { tools: routerToolDeclarations }
+      return { handled: true as const, result: { tools: routerToolDeclarations } }
     }
     if (method !== 'tools/call') throw new BrokerError(400, 'router_method_unknown')
-    if (!grant.listed) throw new BrokerError(400, 'router_tools_not_listed')
+    if (!entry.listed) throw new BrokerError(400, 'router_tools_not_listed')
     const parsed = toolParams.safeParse(params)
     if (!parsed.success) throw new BrokerError(400, 'router_invalid_tool')
-    const result = await grant.tool({ name: parsed.data.name, callId: typeof id === 'number' ? '#' + id : id, input: parsed.data.arguments ?? {} })
-    const isError = Boolean(result && typeof result === 'object' && 'error' in result)
-    options.observe?.({ method: 'tools/call', name: parsed.data.name, ok: !isError, turnId: grant.binding.routerTurnId })
-    return {
-      content: [{ type: 'text', text: JSON.stringify(result ?? null) }],
-      ...(isError ? { isError: true } : {}),
+    return { handled: false as const, call: parsed.data, id }
+  }
+
+  async function dispatch(entry: AuthEntry, rpc: BrokerRpc) {
+    if (entry.kind === 'grant') {
+      if (!entry.live(entry.binding)) throw new BrokerError(401, 'router_grant_invalid')
+      const meta = handleConnectionMeta(entry, rpc)
+      if (meta.handled) return meta.result
+      const result = await entry.tool({ name: meta.call.name, callId: typeof meta.id === 'number' ? '#' + meta.id : meta.id, input: meta.call.arguments ?? {} })
+      const isError = Boolean(result && typeof result === 'object' && 'error' in result)
+      options.observe?.({ method: 'tools/call', name: meta.call.name, ok: !isError, turnId: entry.binding.routerTurnId })
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result ?? null) }],
+        ...(isError ? { isError: true } : {}),
+      }
+    }
+    if (!entry.accepting) throw new BrokerError(401, 'router_grant_invalid')
+    const meta = handleConnectionMeta(entry, rpc)
+    if (meta.handled) return meta.result
+    const lease = entry.turn
+    if (!lease || !lease.accepting || !lease.live() || lease.signal.aborted) {
+      entry.lateCalls++
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ error: 'router_turn_inactive' }) }],
+        isError: true,
+      }
+    }
+    if (++lease.requests > 48) throw new BrokerError(429, 'router_request_limit')
+    const inflight = Promise.withResolvers<void>()
+    lease.inflight.add(inflight.promise)
+    try {
+      const result = await lease.tool({ name: meta.call.name, callId: typeof meta.id === 'number' ? '#' + meta.id : meta.id, input: meta.call.arguments ?? {} })
+      const isError = Boolean(result && typeof result === 'object' && 'error' in result)
+      options.observe?.({ method: 'tools/call', name: meta.call.name, ok: !isError, turnId: lease.binding.routerTurnId })
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result ?? null) }],
+        ...(isError ? { isError: true } : {}),
+      }
+    } finally {
+      lease.inflight.delete(inflight.promise)
+      inflight.resolve()
     }
   }
 
-  const server = await listenBroker<Grant>(options.port ?? 0, (header) => {
-    const grant = header && grants.get(header)
+  const server = await listenBroker<AuthEntry>(options.port ?? 0, (header) => {
+    if (!header) return
+    const conn = connections.get(header)
+    if (conn) return conn.accepting ? conn : undefined
+    const grant = grants.get(header)
     if (!grant) return
     if (!grant.accepting) return
     if (!grant.live(grant.binding)) { grant.revoke(); return }
@@ -96,21 +157,96 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
       throw new BrokerError(429, 'router_request_limit')
     }
     return grant
-  }, dispatch, proxy ? proxy.connect : undefined, (grant, abort) => {
+  }, dispatch, proxy ? proxy.connect : undefined, (entry, abort) => {
     const request = Promise.withResolvers<void>()
-    grant.inflight.set(abort, request.promise)
-    return () => { grant.inflight.delete(abort); request.resolve() }
+    entry.inflight.set(abort, request.promise)
+    return () => { entry.inflight.delete(abort); request.resolve() }
   })
 
   return {
     port: Number(new URL(server.url).port),
+    openConnection(sessionId: string, disconnected: () => void) {
+      const authorization = 'Bearer ' + randomBytes(32).toString('hex')
+      const conn: Connection = {
+        kind: 'connection', sessionId, phase: 'issued', listed: false, accepting: true,
+        lateCalls: 0, inflight: new Map(), revoke,
+      }
+      function remove() {
+        conn.accepting = false
+        if (conn.turn) {
+          conn.turn.accepting = false
+          conn.turn.cleanupAbort()
+          conn.turn = undefined
+        }
+        connections.delete(authorization)
+      }
+      function revoke() {
+        if (!conn.accepting && !connections.has(authorization)) return
+        remove()
+        for (const abort of conn.inflight.keys()) abort()
+        disconnected()
+      }
+      connections.set(authorization, conn)
+      return {
+        server: {
+          type: 'http' as const, name: 'hachimi_coord', url: server.url,
+          headers: [{ name: 'Authorization', value: authorization }],
+        },
+        get live() { return conn.accepting },
+        get lateCalls() { return conn.lateCalls },
+        attachTurn(task: TurnV2, signal: AbortSignal, live: () => boolean, tool: RouterTool) {
+          signal.throwIfAborted()
+          if (!conn.accepting) throw new Error('router_connection_closed')
+          if (conn.turn) {
+            conn.turn.accepting = false
+            conn.turn.cleanupAbort()
+            conn.turn = undefined
+          }
+          const binding: Binding = {
+            routerTurnId: task.id, sessionId: task.sessionId, originUserMessageId: task.userMessageId,
+            generation: task.generation, runEpoch: task.runEpoch,
+          }
+          const onAbort = () => { lease.accepting = false }
+          const lease: TurnLease = {
+            binding, signal, live, tool, requests: 0, accepting: true, inflight: new Set(),
+            cleanupAbort: () => signal.removeEventListener('abort', onAbort),
+          }
+          signal.addEventListener('abort', onAbort, { once: true })
+          conn.turn = lease
+          function detach() {
+            lease.accepting = false
+            lease.cleanupAbort()
+            if (conn.turn === lease) conn.turn = undefined
+          }
+          async function drain() {
+            lease.accepting = false
+            let timedOut = false
+            let timer: ReturnType<typeof setTimeout> | undefined
+            if (lease.inflight.size > 0) {
+              await Promise.race([
+                Promise.allSettled(lease.inflight),
+                new Promise<void>((resolve) => {
+                  timer = setTimeout(() => { timedOut = true; resolve() }, 750).unref()
+                }),
+              ])
+              clearTimeout(timer)
+            }
+            const clean = !timedOut && lease.inflight.size === 0
+            detach()
+            return clean
+          }
+          return { detach, drain }
+        },
+        revoke,
+      }
+    },
     issue(task: TurnV2, signal: AbortSignal, live: () => boolean, tool: RouterTool, disconnected: () => void) {
       signal.throwIfAborted()
       const authorization = 'Bearer ' + randomBytes(32).toString('hex')
       const binding = { routerTurnId: task.id, sessionId: task.sessionId, originUserMessageId: task.userMessageId,
         generation: task.generation, runEpoch: task.runEpoch }
       const grant: Grant = {
-        binding, live: (value) => value === binding && !signal.aborted && live(), tool, phase: 'issued', requests: 0,
+        kind: 'grant', binding, live: (value) => value === binding && !signal.aborted && live(), tool, phase: 'issued', requests: 0,
         accepting: true, listed: false, inflight: new Map(),
         revoke() { revoke(); disconnected() },
       }
@@ -139,6 +275,7 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
     },
     async close() {
       for (const grant of grants.values()) grant.revoke()
+      for (const conn of connections.values()) conn.revoke()
       if (proxy) proxy.close()
       await server.close()
     },
@@ -146,3 +283,4 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
 }
 
 export type RouterCoordServer = Awaited<ReturnType<typeof createRouterCoordServer>>
+export type RouterCoordConnection = ReturnType<RouterCoordServer['openConnection']>

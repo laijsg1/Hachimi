@@ -48,6 +48,8 @@ export type IsolatedServerOptions = {
   workerSlots?: number
   workerMemoryBytes?: number
   routerEnabled?: boolean
+  routerCacheIdleMs?: number
+  routerCompactThresholdTokens?: number
   vaultKeysPath?: string
   uploadQuotaBytes?: number
   heartbeat?: false | { intervalMs: number; activeHours?: string; dailyLimit?: number }
@@ -117,6 +119,8 @@ export async function startIsolatedServer(
     HACHIMI_TEST_UPLOAD_QUOTA_BYTES: options.uploadQuotaBytes?.toString(),
     HACHIMI_VAULT_KEYS_PATH: options.vaultKeysPath,
     HACHIMI_ROUTER_MODEL_COORDINATION: options.routerEnabled?.toString(),
+    HACHIMI_ROUTER_CACHE_IDLE_MS: options.routerCacheIdleMs?.toString(),
+    HACHIMI_ROUTER_COMPACT_THRESHOLD_TOKENS: options.routerCompactThresholdTokens?.toString(),
     HACHIMI_TEST_GATE_DIR: options.gateDir,
     HACHIMI_TEST_PERMISSION_TTL_MS: options.permissionLifetimeMs?.toString(),
     HACHIMI_TEST_ROUTINE_PERMISSION_TTL_MS: options.routinePermissionLifetimeMs?.toString(),

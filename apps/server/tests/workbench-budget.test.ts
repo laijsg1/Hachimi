@@ -86,3 +86,61 @@ it('removes only opening amp artefacts and resets on tool and image boundaries i
   a({ sessionUpdate: 'agent_message_chunk', content: { type: 'image' } })
   expect(a(chunk('&_a_m_p_;_ image'))).toEqual(chunk('image'))
 })
+
+it('coexists multiple Router residents under budget, prioritizes evicting micro over coord, and avoids R8a RSS double-deduction', () => {
+  const sample = { hostMemAvailable: gatewayReserveBytes + 140, cgroupAvailable: Infinity }
+  let workerRss = 0
+  const budget = createMemoryBudget({
+    maxPhysicalWorkerSlots: 2,
+    startupPeakBytes: 20,
+    steadyBytes: 30,
+    routerBytes: 10,
+    probe: () => sample,
+    activeWorkerRss: () => workerRss,
+  })
+  const coordEvict = () => { coordRelease?.() }
+  const microEvict = () => { microRelease?.() }
+  let coordRelease = budget.reserveRouterResident(coordEvict, { role: 'coord' })
+  let microRelease = budget.reserveRouterResident(microEvict, { role: 'micro' })
+  expect(coordRelease).toBeTypeOf('function')
+  expect(microRelease).toBeTypeOf('function')
+  expect(budget.routerResidentBytes).toBe(20)
+
+  // Under R8a: 1 background worker occupies slot 1 (using 35 bytes of OS RSS, dropping hostMemAvailable from 140 to 105).
+  // Without activeWorkerRss, available=105 - routerReserve=20 = 85 -> remaining = 85 - 50 = 35 < 50 (false rejection!).
+  // With activeWorkerRss=35, effectiveAvailable=140 -> workerLimit=120 -> remaining=70 >= 50 -> slot 2 succeeds!
+  const bg = budget.reserveBackgroundWorker(false)
+  expect(bg).toBeTypeOf('function')
+  sample.hostMemAvailable = gatewayReserveBytes + 105
+  workerRss = 35
+  const fg = budget.reserveWorker()
+  expect(fg).toBeTypeOf('function')
+
+  // Without activeWorkerRss at the same reduced sample, slot 2 would be rejected.
+  const withoutRss = createMemoryBudget({
+    maxPhysicalWorkerSlots: 2,
+    startupPeakBytes: 20,
+    steadyBytes: 30,
+    routerBytes: 10,
+    probe: () => sample,
+  })
+  const bgNoRss = withoutRss.reserveBackgroundWorker(false)
+  expect(bgNoRss).toBeTypeOf('function')
+  expect(withoutRss.reserveWorker()).toBeUndefined()
+  bgNoRss?.()
+
+  fg?.()
+  bg?.()
+  workerRss = 0
+
+  // Under tight budget where only 1 resident fits (slots=0, available=15), micro cannot evict coord, while reserveRouter evicts micro first.
+  sample.hostMemAvailable = gatewayReserveBytes + 15
+  expect(budget.reserveRouterResident(() => {}, { role: 'micro' })).toBeUndefined()
+  expect(coordRelease).toBeTypeOf('function')
+  const round = budget.reserveRouter()
+  expect(round).toBeTypeOf('function')
+  expect(budget.routerResidentBytes).toBe(10)
+  round?.()
+  coordRelease?.()
+  expect(budget.routerResidentBytes).toBe(0)
+})

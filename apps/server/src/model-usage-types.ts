@@ -5,7 +5,7 @@ export type MicroOrigin =
   | 'ambient_triage' | 'ambient_extract' | 'ambient_compare'
 
 export type UsageContext = ({
-  role: 'router'; origin: 'router_coord'
+  role: 'router'; origin: 'router_coord' | 'router_compact'
 } | {
   role: 'worker'; origin: 'primary_worker' | 'legacy_turn'
 } | {

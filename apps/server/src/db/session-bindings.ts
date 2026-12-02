@@ -4,7 +4,12 @@ import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
 import { transaction } from './database.ts'
 import { sessionCacheV3Version } from './migration-session-cache-v3.ts'
+import { sessionCacheV4Version } from './migration-session-cache-v4.ts'
 import { taskChainId, taskChainSchemaAvailable } from './task-chains.ts'
+
+function hasPurgedAtMs(db: DatabaseSync) {
+  return Number(db.prepare('PRAGMA user_version').get()?.user_version) >= sessionCacheV4Version
+}
 
 const storedBinding = z.object({
   home_scope: z.uuid(), status: z.enum(['new', 'ready', 'busy', 'draining']),
@@ -197,8 +202,47 @@ export function retireWorkerBindings(db: DatabaseSync, cutoff: number) {
     UPDATE session_bindings SET status='invalid',invalidation_reason='idle_timeout',version=version+1
     WHERE chain_id IS NOT NULL AND status='ready' AND last_model_call_ms < ?
   `).run(cutoff)
-  return db.prepare("SELECT home_scope,storage_backend FROM session_bindings WHERE chain_id IS NOT NULL AND status='invalid'")
-    .all().map(({ home_scope, storage_backend }) => ({ homeScope: String(home_scope), backend: String(storage_backend) }))
+  const skipPurged = hasPurgedAtMs(db) ? ' AND purged_at_ms IS NULL' : ''
+  return db.prepare(`
+    SELECT home_scope,storage_backend,report_scope,cwd,chain_id,invalidation_reason FROM session_bindings
+    WHERE chain_id IS NOT NULL AND status='invalid'${skipPurged}
+  `).all().map(({ home_scope, storage_backend, report_scope, cwd, chain_id, invalidation_reason }) => ({
+    homeScope: String(home_scope),
+    backend: String(storage_backend),
+    reportScope: typeof report_scope === 'string' ? report_scope : null,
+    cwd: String(cwd),
+    chainId: typeof chain_id === 'string' ? chain_id : null,
+    invalidationReason: typeof invalidation_reason === 'string' ? invalidation_reason : null,
+  }))
+}
+
+export function canRemoveChainWorkdir(db: DatabaseSync, chainId: string | null): boolean {
+  if (!chainId || !taskChainSchemaAvailable(db)) return false
+  const hasActiveTurn = Boolean(db.prepare(`
+    SELECT 1 FROM task_chain_turns c JOIN turns t ON t.id=c.turn_id
+    WHERE c.chain_id=? AND t.execution_status IN ('queued','running','cancelling') LIMIT 1
+  `).get(chainId))
+  if (hasActiveTurn) return false
+  const hasLiveBinding = Boolean(db.prepare(`
+    SELECT 1 FROM session_bindings WHERE chain_id=? AND status<>'invalid' LIMIT 1
+  `).get(chainId))
+  return !hasLiveBinding
+}
+
+export function finishPurgedBinding(db: DatabaseSync, homeScope: string, now: number) {
+  if (!taskChainSchemaAvailable(db)) return false
+  return transaction(db, () => {
+    const referenced = Boolean(
+      db.prepare('SELECT 1 FROM session_deliveries WHERE home_scope=? LIMIT 1').get(homeScope)
+      || db.prepare('SELECT 1 FROM usage_calls WHERE home_scope=? LIMIT 1').get(homeScope),
+    )
+    if (!referenced) {
+      return db.prepare("DELETE FROM session_bindings WHERE home_scope=? AND status='invalid'").run(homeScope).changes === 1
+    }
+    if (!hasPurgedAtMs(db)) return false
+    return db.prepare("UPDATE session_bindings SET purged_at_ms=? WHERE home_scope=? AND status='invalid' AND purged_at_ms IS NULL")
+      .run(now, homeScope).changes === 1
+  })
 }
 
 export function workerCapsule(db: DatabaseSync, chain: string, task: TurnV2, includeHandoff: boolean) {

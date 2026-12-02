@@ -1,11 +1,14 @@
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { AgentExecutor } from '../src/acp/agent-executor.ts'
-import { openDatabase } from '../src/db/database.ts'
+import { openDatabase, transaction } from '../src/db/database.ts'
 import { bootstrapPrimary } from '../src/db/primary-read.ts'
 import { findTask, listTaskPanel } from '../src/db/primary-tasks.ts'
+import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
+import { ensureTaskChain } from '../src/db/task-chains.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createRoutineScheduler } from '../src/proactive/routines.ts'
 import { createAttachmentStore } from '../src/services/attachments.ts'
@@ -34,6 +37,7 @@ async function setup(execute: AgentExecutor['execute'], slots: number) {
   })
   const routines = createRoutineScheduler(db, sessionId, epoch, { admitted({ task }) { if (task) primary.publishRoutine(task) }, changed() {} })
   return {
+    db, sessionId, epoch,
     primary,
     approvals: () => bootstrapPrimary(db, sessionId, epoch, 20, 20, Date.now()).pendingPermissions,
     enqueueRoutine(name: string) {
@@ -120,6 +124,32 @@ it('shares the background reservation with a heartbeat and admits the queued use
   } finally {
     userGate.resolve()
     heartbeatGate.resolve()
+    await runtime.close()
+  }
+})
+
+it('runs a queued routine on a single slot when a queued user worker is locked by a draining chain', async () => {
+  const starts: string[] = []
+  const runtime = await setup(async ({ text }) => {
+    starts.push(text)
+    return 'completed'
+  }, 1)
+  try {
+    const now = Date.now()
+    const created = transaction(runtime.db, () => createTaskThreadInTransaction(runtime.db, runtime.sessionId, {
+      localId: 'locked-thread', text: 'locked worker',
+    }, { now, runEpoch: runtime.epoch, maxPromptBytes: 100_000 }, { key: 'locked-k' }))
+    if (created.result !== 'created') throw new Error('expected thread')
+    const chainId = ensureTaskChain(runtime.db, created.turn)!
+    runtime.db.prepare(`
+      INSERT INTO session_bindings(home_scope,chain_id,account_id,credential_fingerprint,storage_backend,cwd,tool_profile,mcp_signature,environment_digest,status,owner_turn_id,owner_generation,owner_epoch)
+      VALUES (?,?,'acc','cred','local','/tmp','scoped','mcp','dig','draining',?,1,?)
+    `).run(randomUUID(), chainId, created.turn.id, runtime.epoch)
+    const routine = runtime.enqueueRoutine('unblocked routine')
+    await expect.poll(() => routine().executionStatus, poll).toBe('completed')
+    expect(starts).toEqual(['unblocked routine'])
+    expect(findTask(runtime.db, created.turn.id)?.executionStatus).toBe('queued')
+  } finally {
     await runtime.close()
   }
 })

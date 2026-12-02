@@ -44,20 +44,27 @@ export function hasUnknownOperation(db: DatabaseSync, task: TurnV2) {
 }
 
 function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: string) {
-  const row = db.prepare(`
-    UPDATE steer_queue SET status = 'dispatching', updated_at_ms = ? WHERE target_turn_id = ?
-      AND expected_generation = ? AND status = 'pending' RETURNING *
-  `).get(now, task.id, task.generation)
-  if (!row || typeof row.instruction !== 'string') return
+  const rows = db.prepare(`
+    SELECT rowid, id, instruction, kind FROM steer_queue
+    WHERE target_turn_id = ? AND expected_generation = ? AND status = 'pending'
+    ORDER BY created_at_ms ASC, rowid ASC
+  `).all(task.id, task.generation).filter((row) => typeof row.instruction === 'string')
+  if (!rows.length) return
+  db.prepare(`
+    UPDATE steer_queue SET status = 'dispatching', updated_at_ms = ?
+    WHERE target_turn_id = ? AND expected_generation = ? AND status = 'pending'
+  `).run(now, task.id, task.generation)
   const input = readTurnInput(db, task.id)
+  const lastSteer = rows.filter((row) => row.kind !== 'append').at(-1)
+  const nextInstruction = lastSteer ? String(lastSteer.instruction) : input.instruction
   const successor = insertTask(db, {
     sessionId: task.sessionId, userMessageId: task.userMessageId, parentTurnId: task.id, generation: task.generation + 1,
     source: task.source, title: task.title, inputWatermarkSeq: task.inputWatermarkSeq,
     memoryRevision: task.memoryRevision, runEpoch: epoch, now,
   })
-  storeTurnInput(db, successor, { ...input, routing: freezeModelRouting(db), instruction: row.kind === 'append' ? input.instruction : row.instruction })
-  db.prepare("UPDATE steer_queue SET status = 'consumed', successor_turn_id = ?, updated_at_ms = ? WHERE id = ?")
-    .run(successor.id, now, row.id ?? null)
+  storeTurnInput(db, successor, { ...input, routing: freezeModelRouting(db), instruction: nextInstruction })
+  const consume = db.prepare("UPDATE steer_queue SET status = 'consumed', successor_turn_id = ?, updated_at_ms = ? WHERE id = ?")
+  for (const row of rows) consume.run(successor.id, now, row.id ?? null)
   ensureTaskChain(db, successor, task.id)
   if (task.source === 'routine') continueRoutineRun(db, task.id, successor.id)
   return successor
@@ -144,7 +151,7 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
       settleContextEntry(db, task.sessionId, task.userMessageId, now)
     }
     const confirmed = db.prepare(`
-      SELECT t.* FROM turns t JOIN steer_queue s ON t.id = s.target_turn_id
+      SELECT DISTINCT t.* FROM turns t JOIN steer_queue s ON t.id = s.target_turn_id
       WHERE s.expected_generation = t.generation AND s.status = 'pending' AND t.execution_status = 'cancelled'
     `).all().map(turnV2From)
     for (const task of confirmed) {

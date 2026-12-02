@@ -66,9 +66,9 @@ export const scenarioSchema = execution.extend({
 
 export type Scenario = z.output<typeof scenarioSchema>
 
-export async function readScenario(path: string | undefined, inline?: string) {
+export async function readScenario(path: string | undefined, inline?: string, wait = true) {
   const scenario = scenarioSchema.parse(inline ? JSON.parse(inline) : path ? JSON.parse(await readFile(path, 'utf8')) : { steps: [] })
-  if (scenario.startupDelayMs) await new Promise<void>((resolve) => setTimeout(resolve, scenario.startupDelayMs))
+  if (wait && scenario.startupDelayMs) await new Promise<void>((resolve) => setTimeout(resolve, scenario.startupDelayMs))
   return scenario
 }
 

@@ -12,7 +12,7 @@ export function routerRoundWire(state: {
   cwd: string; port: number; systemPromptAppend: string; observer?: PromptObserver
   sessions: Set<string>
   activation?: RouterActivation
-  round(): { mode: RouterSessionMode; session?: string; tools: Set<string> } | undefined
+  round(): { mode: RouterSessionMode; session?: string; tools: Set<string>; compact?: boolean } | undefined
   deny(settled: Promise<void>): void
 }) {
   let denied = false
@@ -35,7 +35,7 @@ export function routerRoundWire(state: {
       if (state.activation && !prompting) return
       const { sessionId, toolCall } = frame.params
       const round = state.round()
-      if (round?.mode !== 'coord' || !round.session || sessionId !== round.session || typeof toolCall.name !== 'string' || !routerToolName.test(toolCall.name)) {
+      if (round?.mode !== 'coord' || round.compact || !round.session || sessionId !== round.session || typeof toolCall.name !== 'string' || !routerToolName.test(toolCall.name)) {
         denied = true
         state.deny(permissionSettled.promise)
       }
@@ -62,7 +62,7 @@ export function routerRoundWire(state: {
     if (type === 'tool_call' || type === 'tool_call_update') {
       const id = update.toolCallId
       const name = update.name
-      if (!same || !round || typeof id !== 'string' || (name !== undefined && (typeof name !== 'string' || !routerToolName.test(name)))
+      if (!same || !round || round.compact || typeof id !== 'string' || (name !== undefined && (typeof name !== 'string' || !routerToolName.test(name)))
         || (type === 'tool_call' && typeof name !== 'string') || (type === 'tool_call_update' && !round.tools.has(id))) {
         throw new Error('router_tool_forbidden')
       }

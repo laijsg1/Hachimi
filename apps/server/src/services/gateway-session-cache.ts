@@ -1,19 +1,33 @@
-import { expireRouterBindings, invalidRouterScopes } from '../db/router-sessions.ts'
+import { invalidRouterScopes } from '../db/router-sessions.ts'
 import { installRouterAmbientRevision } from '../db/router-ambient.ts'
 import { workerMemoryPrivacyRevision } from '../db/memory-items.ts'
 import { workerCacheSocket } from '../acp/executor-socket.ts'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { prepareProjectExecution } from '../acp/project-execution.ts'
 import { createSessionCache, prepareSessionCacheRoot } from '../acp/session-cache-home.ts'
 import { workerGatePath, workerProfilePath } from '../acp/worker-home-profile.ts'
 import { readWorkbenchPromptBody } from '../acp/local-profile.ts'
 import type { openDatabase } from '../db/database.ts'
-import { invalidateSessionBindings, retireWorkerBindings, retireWorkerPrivacyBindings } from '../db/session-bindings.ts'
+import { sessionCacheV4Version } from '../db/migration-session-cache-v4.ts'
+import { canRemoveChainWorkdir, finishPurgedBinding, invalidateSessionBindings, retireWorkerBindings, retireWorkerPrivacyBindings } from '../db/session-bindings.ts'
 import { invalidateRouterCacheState } from '../db/session-recovery.ts'
 import type { GatewayOptions } from './gateway-options.ts'
+import { removeWorkerReportDir } from './worker-attempt-environment.ts'
+
+const removableChainReasons = new Set([
+  'idle_timeout',
+  'worker_idle_timeout',
+  'memory_forgotten',
+  'worker_privacy_changed',
+  'agy_auth_changed',
+  'key_loss',
+  'worker_reset',
+  'backup_restore',
+  'anchor_corrupted',
+])
 
 export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, directory: string, options: GatewayOptions) {
   const local = createSessionCache(await prepareSessionCacheRoot(directory, 'worker'))
@@ -28,8 +42,15 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
   const sourceHome = options.localAgyHome ?? options.launch.home ?? homedir()
   const fake = Boolean(options.launch.fakeAgy)
   installRouterAmbientRevision(db)
-  const routerLimits = { idleMs: options.routerSessionCache?.idleMs ?? 60 * 60_000, contextTokens: options.routerSessionCache?.contextTokens ?? 100_000 }
-  if (!Object.values(routerLimits).every((value) => Number.isSafeInteger(value) && value > 0)) throw new Error('router_session_cache_limits_invalid')
+  const routerLimits = {
+    idleMs: options.routerSessionCache?.idleMs ?? 30 * 60_000,
+    contextTokens: options.routerSessionCache?.contextTokens ?? 100_000,
+    compactThresholdTokens: options.routerSessionCache?.compactThresholdTokens ?? 30_000,
+    compactInstructions: options.routerSessionCache?.compactInstructions,
+  }
+  if (![routerLimits.idleMs, routerLimits.contextTokens, routerLimits.compactThresholdTokens].every((value) => Number.isSafeInteger(value) && value > 0)) {
+    throw new Error('router_session_cache_limits_invalid')
+  }
   const limits = { idleMs: options.workerSessionCache?.idleMs ?? 60 * 60_000, contextTokens: options.workerSessionCache?.contextTokens ?? 200_000 }
   if (!Object.values(limits).every((value) => Number.isSafeInteger(value) && value > 0)) throw new Error('worker_session_cache_limits_invalid')
   let privacy = workerMemoryPrivacyRevision(db)
@@ -39,9 +60,25 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
   let remoteRouterDirty = false
   let remoteRouterPurge: ((scope?: string) => Promise<void>) | undefined
   const routerWatches = new Map<string, () => void>()
+  const routerInvalidators = new Set<(homeScope?: string) => Promise<void>>()
   const restores = new Map<string, () => void>()
   let authGeneration: (() => string | undefined) | undefined
   let resetting: Promise<void> | undefined
+
+  async function invalidateResidents(homeScope?: string) {
+    await Promise.allSettled([...routerInvalidators].map((invalidate) => invalidate(homeScope)))
+  }
+
+  async function runBounded(tasks: readonly (() => Promise<void>)[], concurrency = 4) {
+    if (tasks.length === 0) return
+    let index = 0
+    await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, async () => {
+      while (index < tasks.length) {
+        const task = tasks[index++]!
+        await task().catch(() => undefined)
+      }
+    }))
+  }
 
   async function resetRemoteRouter() {
     if (!remoteRouterPurge || !remoteRouterDirty) return
@@ -53,14 +90,45 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
     }
   }
 
+  async function cleanWorkerDirs(
+    reportScope: string | null,
+    cwd: string,
+    chainId: string | null,
+    removeChainDir: boolean,
+  ) {
+    if (reportScope && reportScope !== chainId) {
+      await removeWorkerReportDir(options.launch.cwd, reportScope)
+    }
+    if (!removeChainDir) return
+    let workspaceRoot: string | undefined
+    try { workspaceRoot = realpathSync(options.launch.cwd) }
+    catch { return }
+    if (dirname(cwd) === join(workspaceRoot, '.hachimi-worker')) {
+      await removeWorkerReportDir(options.launch.cwd, basename(cwd))
+    }
+  }
+
   async function clear(reason: string, retirement?: Promise<unknown>) {
     epoch.abort()
-    await Promise.all([retirement, ...users])
+    await Promise.all([retirement, invalidateResidents(), ...users])
     invalidateSessionBindings(db, reason)
     remoteRouterDirty = Boolean(remoteRouterPurge)
     await Promise.all([local.purge(), router.purge(), resetRemoteRouter(), ...[...remote].map(async (path) => {
       if (!await workerCacheSocket(path, 'purge')) throw new Error('worker_cache_remote_purge_failed')
     })])
+    const clearNow = Date.now()
+    const hasPurgedAtMs = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= sessionCacheV4Version
+    const unpurged = db.prepare(
+      `SELECT home_scope, chain_id, report_scope, cwd FROM session_bindings WHERE status='invalid'${hasPurgedAtMs ? ' AND purged_at_ms IS NULL' : ''}`,
+    ).all()
+    for (const row of unpurged) {
+      const homeScope = String(row.home_scope)
+      const chainId = typeof row.chain_id === 'string' ? row.chain_id : null
+      const reportScope = typeof row.report_scope === 'string' ? row.report_scope : null
+      const cwd = String(row.cwd)
+      await cleanWorkerDirs(reportScope, cwd, chainId, true).catch(() => undefined)
+      finishPurgedBinding(db, homeScope, clearNow)
+    }
     removed.clear()
     epoch = new AbortController()
   }
@@ -70,6 +138,7 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
   }
   async function resetRouter(reason: string) {
     if (resetting) await resetting
+    await invalidateResidents()
     invalidateRouterCacheState(db, reason)
     remoteRouterDirty = Boolean(remoteRouterPurge)
     await Promise.all([router.purge(), resetRemoteRouter()])
@@ -96,32 +165,39 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
     if (resetting) return
     const now = Date.now()
     checkRouterPrivacy()
-    expireRouterBindings(db, now - routerLimits.idleMs, routerLimits.contextTokens)
-    await Promise.all([
+    const tasks: (() => Promise<void>)[] = [
       ...invalidRouterScopes(db).filter(({ homeScope }) => !removed.has(homeScope) && !routerWatches.has(homeScope))
-        .map(async ({ homeScope, backend }) => {
+        .map(({ homeScope, backend }) => async () => {
+          await invalidateResidents(homeScope)
           if (backend === 'socket') {
             if (!remoteRouterPurge || remoteRouterDirty) return
             await remoteRouterPurge(homeScope)
           } else await router.purge(homeScope)
+          finishPurgedBinding(db, homeScope, now)
           removed.add(homeScope)
         }),
       ...retireWorkerBindings(db, now - limits.idleMs).filter(({ homeScope }) => !removed.has(homeScope))
-        .map(async ({ homeScope, backend }) => {
+        .map(({ homeScope, backend, reportScope, cwd, chainId, invalidationReason }) => async () => {
           if (backend === 'local') await local.purge(homeScope)
           else {
             const socket = remote.values().next().value
             if (!socket || !await workerCacheSocket(socket, 'purge', homeScope)) throw new Error('worker_cache_remote_purge_failed')
           }
+          const removeChainDir = Boolean(invalidationReason && removableChainReasons.has(invalidationReason) && canRemoveChainWorkdir(db, chainId))
+          await cleanWorkerDirs(reportScope, cwd, chainId, removeChainDir)
+          finishPurgedBinding(db, homeScope, now)
           removed.add(homeScope)
         }),
-    ])
+    ]
+    await runBounded(tasks, 4)
   }
 
   function checkRouterPrivacy() {
     if (!recheckRouterPrivacy) return
-    for (const row of db.prepare("SELECT router_id FROM session_bindings WHERE router_id IS NOT NULL AND status='ready'").all()) {
+    for (const row of db.prepare("SELECT router_id, home_scope FROM session_bindings WHERE router_id IS NOT NULL AND status='ready'").all()) {
       recheckRouterPrivacy(String(row.router_id))
+      const stillReady = db.prepare("SELECT 1 FROM session_bindings WHERE home_scope=? AND status='ready'").get(String(row.home_scope))
+      if (!stillReady) void invalidateResidents(String(row.home_scope))
     }
     for (const recheck of routerWatches.values()) recheck()
   }
@@ -134,12 +210,11 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
       remoteRouterDirty = true
       await resetRemoteRouter()
     },
-    idleRouter(now: number) {
-      if (resetting) return
-      if (expireRouterBindings(db, now - routerLimits.idleMs, routerLimits.contextTokens)) {
-        void prune().catch(() => { process.stderr.write('Router 会话库存清理失败\n') })
-      }
+    registerRouterInvalidator(invalidate: (homeScope?: string) => Promise<void>) {
+      routerInvalidators.add(invalidate)
+      return () => routerInvalidators.delete(invalidate)
     },
+    idleRouter(_now: number) {},
     async allowRouter(backend: 'socket' | 'local') {
       if (backend !== 'socket' || !remoteRouterDirty) return true
       await resetRemoteRouter()

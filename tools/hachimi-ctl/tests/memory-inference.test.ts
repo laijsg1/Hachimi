@@ -31,7 +31,7 @@ it('skips acknowledgments with Hydrogen, then applies durable facts, contradicti
     ...forget(removal, 'current-tea'),
   ] })
   using db = openDatabase(fixture.isolation.database)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 21 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 22 })
 
   async function sendMemoryText(id: string, text: string) {
     const request = await fixture.send(id, text)
@@ -103,7 +103,7 @@ it('redacts Vault and gateway credentials before both ACP prompts and again befo
   for (const value of [secret, inputBearer, replayBearer, gatewayToken, deviceToken]) expect(rows).not.toContain(value)
 }, 15000)
 
-it('cancels a background prompt for foreground coordination and drains cleanly on gateway shutdown', async () => {
+it('runs foreground coordination alongside a concurrent background micro prompt and drains cleanly on gateway shutdown', async () => {
   const source = '我们的团队一直用 pnpm。'
   const blocked = memoryExtraction(source, [{ op: 'upsert', category: 'ongoing_fact', factKey: 'manager', content: '团队使用 pnpm。' }])
   await fixture.start({ steps: [], variants: [
@@ -117,15 +117,15 @@ it('cancels a background prompt for foreground coordination and drains cleanly o
   const pending = () => db.prepare("SELECT id FROM usage_attempts WHERE origin = 'memory_extract' AND outcome = 'pending'").get()?.id
   await expect.poll(pending, poll).toEqual(expect.any(String))
   await expect.poll(() => fixture.reached('memory-in-flight'), poll).toBe(true)
-  const preempted = String(pending())
+  const concurrent = String(pending())
   await fixture.send('foreground', '好的')
   await expect.poll(async () => (await fixture.bootstrap()).tailMessages.some(({ text }) => text === '收到。'), poll).toBe(true)
-  await expect.poll(() => db.prepare('SELECT outcome FROM usage_attempts WHERE id = ?').get(preempted)?.outcome, poll).toBe('cancelled')
-  await expect.poll(async () => (await fixture.memoryPrompts()).length, poll).toBeGreaterThanOrEqual(4)
+  expect(db.prepare('SELECT outcome FROM usage_attempts WHERE id = ?').get(concurrent)?.outcome).toBe('pending')
 
   expect(processed(db)).toBe(0)
   expect((await memory()).items).toEqual([])
   expect(await fixture.stop()).toEqual({ code: 0, signal: null })
+  expect(db.prepare('SELECT outcome FROM usage_attempts WHERE id = ?').get(concurrent)?.outcome).toBe('cancelled')
   expect(processed(db)).toBe(0)
 
   await fixture.start({ steps: [], variants: [memoryTriage(source, 'distill'), blocked] })

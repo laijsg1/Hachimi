@@ -6,7 +6,7 @@ import { insertTask } from './primary-tasks.ts'
 import { readState } from './runtime-state.ts'
 import { sessionCacheV3Version } from './migration-session-cache-v3.ts'
 import { turnV2From } from './rows.ts'
-import { taskChainId } from './task-chains.ts'
+import { taskChainId, taskChainSchemaAvailable } from './task-chains.ts'
 import { cancelPendingForTurn } from './permissions.ts'
 import { settleWorkerDelivery } from './session-bindings.ts'
 import { touchSession } from './sessions.ts'
@@ -47,9 +47,58 @@ export function isPrimaryWorkerTurn(db: DatabaseSync, task: TurnV2) {
   return !db.prepare('SELECT 1 FROM task_threads WHERE session_id = ?').get(task.sessionId)
 }
 
+function workerLineageTurnIds(db: DatabaseSync, task: TurnV2) {
+  const chainId = taskChainSchemaAvailable(db) ? (taskChainId(db, task.id) ?? null) : null
+  const rows = db.prepare(`
+    WITH RECURSIVE lineage(id) AS (
+      SELECT ?
+      UNION
+      SELECT t.parent_turn_id FROM turns t JOIN lineage l ON t.id = l.id
+      WHERE t.parent_turn_id IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM turns p WHERE p.id = t.parent_turn_id AND p.source = 'worker'
+            AND p.session_id = ? AND p.user_message_id = ?
+        )
+    ),
+    same_origin(id) AS (
+      SELECT id FROM lineage
+      UNION
+      SELECT t.id FROM turns t
+      LEFT JOIN task_chain_turns ct ON ct.turn_id = t.id
+      WHERE t.session_id = ? AND t.user_message_id = ? AND t.source = 'worker'
+        AND (? IS NULL OR ct.chain_id IS NULL OR ct.chain_id = ?)
+    )
+    SELECT id FROM same_origin
+  `).all(task.id, task.sessionId, task.userMessageId, task.sessionId, task.userMessageId, chainId, chainId)
+  return rows.flatMap(({ id }) => typeof id === 'string' ? [id] : [])
+}
+
+function sideEffectRejection(db: DatabaseSync, turnIds: readonly string[]): HandbackEligibility | undefined {
+  if (!turnIds.length) return
+  const idsJson = JSON.stringify(turnIds)
+  const receipt = db.prepare(`
+    SELECT status FROM operation_receipts
+    WHERE turn_id IN (SELECT value FROM json_each(?))
+    ORDER BY CASE status WHEN 'dispatched_unknown' THEN 0 ELSE 1 END, rowid DESC LIMIT 1
+  `).get(idsJson)
+  if (receipt) {
+    return receipt.status === 'dispatched_unknown'
+      ? { ok: false, error: 'unknown_external_operation', requiresReview: true }
+      : { ok: false, error: 'external_operation_already_recorded' }
+  }
+  if (db.prepare('SELECT 1 FROM broker_approvals WHERE turn_id IN (SELECT value FROM json_each(?)) LIMIT 1').get(idsJson)) {
+    return { ok: false, error: 'broker_approval_already_recorded' }
+  }
+  if (db.prepare("SELECT 1 FROM permission_requests WHERE turn_id IN (SELECT value FROM json_each(?)) AND status = 'approved' LIMIT 1").get(idsJson)) {
+    return { ok: false, error: 'approved_permission_already_recorded' }
+  }
+}
+
 export function handbackEnabled(db: DatabaseSync, task: TurnV2) {
   if (!isPrimaryWorkerTurn(db, task)) return false
-  return !db.prepare('SELECT 1 FROM worker_handbacks WHERE origin_user_message_id = ?').get(task.userMessageId)
+  if (db.prepare('SELECT 1 FROM worker_handbacks WHERE origin_user_message_id = ?').get(task.userMessageId)) return false
+  const priorTurnIds = workerLineageTurnIds(db, task).filter((id) => id !== task.id)
+  return !sideEffectRejection(db, priorTurnIds)
 }
 
 export type HandbackEligibility =
@@ -65,22 +114,7 @@ export function checkHandbackEligibility(db: DatabaseSync, task: TurnV2): Handba
   if (db.prepare('SELECT 1 FROM worker_handbacks WHERE origin_user_message_id = ?').get(task.userMessageId)) {
     return { ok: false, error: 'already_handed_back' }
   }
-  const receipt = db.prepare(`
-    SELECT status FROM operation_receipts WHERE turn_id = ?
-    ORDER BY CASE status WHEN 'dispatched_unknown' THEN 0 ELSE 1 END, rowid DESC LIMIT 1
-  `).get(task.id)
-  if (receipt) {
-    return receipt.status === 'dispatched_unknown'
-      ? { ok: false, error: 'unknown_external_operation', requiresReview: true }
-      : { ok: false, error: 'external_operation_already_recorded' }
-  }
-  if (db.prepare('SELECT 1 FROM broker_approvals WHERE turn_id = ? LIMIT 1').get(task.id)) {
-    return { ok: false, error: 'broker_approval_already_recorded' }
-  }
-  if (db.prepare("SELECT 1 FROM permission_requests WHERE turn_id = ? AND status = 'approved' LIMIT 1").get(task.id)) {
-    return { ok: false, error: 'approved_permission_already_recorded' }
-  }
-  return { ok: true }
+  return sideEffectRejection(db, workerLineageTurnIds(db, task)) ?? { ok: true }
 }
 
 function copyOriginRouterInputs(db: DatabaseSync, task: TurnV2, routerTurnId: string) {

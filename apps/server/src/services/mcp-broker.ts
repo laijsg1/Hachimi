@@ -27,8 +27,8 @@ import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import { defaultBrokerToolBudget, measureToolBudget, pickBrokerTools, selectBrokerTools } from './broker-tool-budget.ts'
 import type { SelectToolsWithModel } from './broker-tool-budget.ts'
-import { brokerToolSchema, canonicalJson, hash, toolDefinition } from './broker-tools.ts'
-import type { BrokerTool, RegisteredTool } from './broker-tools.ts'
+import { brokerToolSchema, canonicalJson, formatMcpCapabilitySignature, hash, toolCapabilityMap, toolDefinition } from './broker-tools.ts'
+import type { BrokerTool, McpCapabilitySignature, RegisteredTool } from './broker-tools.ts'
 import type { ConnectorRuntime } from './connector-runtime.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
@@ -233,7 +233,15 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       const servers: McpServer[] = []
       const connectorTools: string[][] = []
       const issued: ReturnType<typeof grants.issue>[] = []
-      const signature: unknown[] = []
+      const capabilities: McpCapabilitySignature['connectors'] = Object.fromEntries(
+        [...accounts]
+          .sort((a, b) => a.account.id < b.account.id ? -1 : a.account.id > b.account.id ? 1 : 0)
+          .map(({ account, grantedTools }) => [account.id, {
+            connectionId: account.connection_id,
+            credentialVersion: account.credential_version,
+            tools: toolCapabilityMap(grantedTools.map((name) => catalog.get(account.id)!.get(name)!)),
+          }]),
+      )
       try {
         for (const { account, grantedTools } of accounts) {
           const names = selected.get(account.id)
@@ -247,13 +255,13 @@ export async function createMcpBroker(ctx: BrokerOptions) {
             headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }] })
           issued.push(grant)
           connectorTools.push(available)
-          signature.push([account.id, account.connection_id, account.credential_version, available.map((name) => catalog.get(account.id)?.get(name))])
         }
       } catch (error) {
         lifetime.abort()
         throw error
       }
-      return { servers, connectorTools, extraTools, budget, omittedCount, omittedToolkits, signature,
+      const signature = formatMcpCapabilitySignature({ v: 1, connectors: capabilities })
+      return { servers, connectorTools, extraTools, budget, omittedCount, omittedToolkits, signature, capabilities,
         async revoke() {
           lifetime.abort()
           await Promise.all(issued.map((grant) => grant.drain()))

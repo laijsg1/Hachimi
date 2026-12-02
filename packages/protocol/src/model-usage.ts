@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 export const modelUsageRoleSchema = z.enum(['router', 'worker', 'micro'])
-const routerOrigin = z.literal('router_coord')
+const routerOrigin = z.enum(['router_coord', 'router_compact'])
 const workerOrigin = z.enum(['primary_worker', 'legacy_turn'])
 const microOrigin = z.enum([
   'router_intent', 'routing_classify', 'broker_tool_select', 'memory_triage', 'memory_extract',
@@ -58,6 +58,7 @@ export const modelUsageSummarySchema = z.strictObject({
     measuredInputTokens: tokens,
     measuredCacheReadTokens: tokens,
     cacheHitRate: fraction,
+    cacheHitRateLowerBound: fraction.optional(),
   })),
 })
 

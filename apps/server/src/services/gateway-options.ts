@@ -60,7 +60,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   routerCoordinationDisabled?: boolean
   routerIntentVerifier?: RouterIntentVerifier
   routerDeadlineMs?: number
-  routerSessionCache?: { idleMs?: number; contextTokens?: number }
+  routerSessionCache?: { idleMs?: number; contextTokens?: number; compactThresholdTokens?: number; compactInstructions?: string }
   memoryProbe?: () => MemorySample
   uploadQuota?: number
   vaultKeysPath?: string
@@ -128,6 +128,8 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     routerSessionCache: {
       idleMs: env.HACHIMI_ROUTER_CACHE_IDLE_MS === undefined ? undefined : Number(env.HACHIMI_ROUTER_CACHE_IDLE_MS),
       contextTokens: env.HACHIMI_ROUTER_CACHE_CONTEXT_TOKENS === undefined ? undefined : Number(env.HACHIMI_ROUTER_CACHE_CONTEXT_TOKENS),
+      compactThresholdTokens: env.HACHIMI_ROUTER_COMPACT_THRESHOLD_TOKENS === undefined ? undefined : Number(env.HACHIMI_ROUTER_COMPACT_THRESHOLD_TOKENS),
+      compactInstructions: env.HACHIMI_ROUTER_COMPACT_INSTRUCTIONS,
     },
     workerSessionCache: {
       idleMs: env.HACHIMI_WORKER_CACHE_IDLE_MS === undefined ? undefined : Number(env.HACHIMI_WORKER_CACHE_IDLE_MS),
