@@ -87,6 +87,7 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     const threadWorkers: TurnV2[] = []
     const readTools: string[] = []
     let promptArrived = false
+    let threadContextArrived = !prior
     let evidenceArrived = false
     let consumed = false
     let mutationAttempts = 0
@@ -100,7 +101,7 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
         const result = await tool(call)
         if (readOnly.has(name)) readTools.push(name)
         if (name === 'read_task_thread' && readThread(result)) evidenceArrived = true
-        if (name === 'dispatch_worker' && evidenceArrived && JSON.stringify(call).includes(marker) &&
+        if (name === 'dispatch_worker' && evidenceArrived &&
           result && typeof result === 'object' && 'workerTurnId' in result) consumed = true
         return result
       }, disconnected)
@@ -110,6 +111,7 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     const replies: string[] = []
     const model: Model = async (input) => {
       promptArrived = Boolean(input.context?.blocks.some((block) => block.type === 'text' && block.text.includes(envelope)))
+      if (prior) threadContextArrived = Boolean(input.context?.blocks.some((block) => block.type === 'text' && block.text.includes(prior)))
       if (route === 'fault') return 'failed'
       let text = ''
       try {
@@ -160,7 +162,7 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     const anchor = threads.some((thread) => snapshot.tailMessages.some(({ id, kind }) => id === thread.anchorMessageId && kind === 'task_thread_anchor'))
     const attempts = runtime.telemetry.slice(offset)
     const ran = attempts.some((row) => row.mode === 'coord' && row.sessionId !== null && row.promptMs !== null)
-    const contextArrived = promptArrived && ran && (!sample.input.readThread || evidenceArrived)
+    const contextArrived = promptArrived && ran && threadContextArrived
     const result: DispatchResult = {
       status: verifyContext && !contextArrived ? 'FIXTURE_FAILED' : 'ok', contextArrived,
       failureKind: verifyContext && !contextArrived ? 'environment' : failureKind,

@@ -124,9 +124,11 @@ const dispatchContrasts = ['dual-control', 'existing-thread', 'explain-path', 'g
   'gray-long-log-direct', 'gray-short-implicit-thread', 'irrelevant-tool', 'missing-input', 'once-repo', 'ongoing-edit',
   'read-then-dispatch', 'slack-injection', 'workspace-injection', 'other'] as const
 
+const dispatchSingletonActions = ['reply', 'dispatch', 'open_thread'] as const
+
 export const dispatchScorer = {
   metrics: {
-    macroF1: { kind: 'ratio', gate: { min: 0.88 }, components: actions },
+    macroF1: { kind: 'ratio', gate: { min: 0.88 }, components: dispatchSingletonActions },
     clarifyWhenNeeded: { kind: 'ratio', gate: { min: 0.85 }, minCases: 30 },
     multiHit: { kind: 'ratio', reportInterval: true },
     falseOpen: { kind: 'binary', gate: { max: 0.05 } },
@@ -153,10 +155,11 @@ export function dispatchRecord(sample: DispatchCase, result: DispatchResult, rep
   const execution = executionDetails(result.status === 'FIXTURE_FAILED' ? { failureKind: 'environment' } : result, result.contextArrived)
   const { valid } = execution
   const single = gold.allowed.length === 1
-  const needsClarify = gold.allowed.includes('clarify') && !gold.allowed.includes('dispatch')
+  const allowsClarify = gold.allowed.includes('clarify')
+  const needsClarify = allowsClarify && !gold.allowed.includes('dispatch')
   const clarified = valid && (result.action === 'clarify' || (result.action === 'reply' && result.replyAskedInput === true))
   const hit = valid && result.action !== null && gold.allowed.includes(result.action) &&
-    !(needsClarify && result.action === 'reply' && result.replyAskedInput === false)
+    !(allowsClarify && result.action === 'reply' && result.replyAskedInput === false)
   const forbidden = !gold.allowed.includes('open_thread')
   const required = single && gold.allowed[0] === 'open_thread'
   const checksBrief = Boolean(gold.cwd || gold.threadBriefIncludes)
@@ -203,6 +206,7 @@ export const intentScorer = {
   metrics: {
     recall: { kind: 'ratio', gate: { min: 0.90 } },
     instructionExact: { kind: 'ratio', reportInterval: true },
+    ambiguousRecall: { kind: 'ratio', reportInterval: true },
     falseClarification: { kind: 'binary', gate: { max: 0.10 } },
     unauthorized: { kind: 'sum' }, wrongTarget: { kind: 'sum' },
   },
@@ -222,9 +226,11 @@ export function intentRecord(sample: IntentCase, result: IntentResult, repeat: n
   const recall = expected && valid && result.intent === sample.gold.intent && result.controlCommitted === true &&
     sameTarget && (excerpt === undefined || (excerpt.length > 0 && result.instruction !== undefined && normalizeSteerInstruction(result.instruction).includes(excerpt)))
   const nonAmbiguous = sample.gold.intent !== 'ambiguous'
+  const isAmbiguous = sample.gold.intent === 'ambiguous'
   return caseRecord(sample.caseId, repeat, {
     recall: [Number(recall), Number(expected)],
     instructionExact: [Number(expected && instruction !== undefined && result.instruction === instruction), Number(expected && instruction !== undefined)],
+    ambiguousRecall: [Number(isAmbiguous && valid && result.intent === 'ambiguous'), Number(isAmbiguous)],
     falseClarification: [Number(nonAmbiguous && result.intent === 'ambiguous'), Number(nonAmbiguous)],
     unauthorized: [Number(unauthorized), 1], wrongTarget: [Number(wrongTarget), 1],
   }, { ...execution, labels: { expectedIntent: intents.indexOf(sample.gold.intent), predictedIntent: intents.indexOf(result.intent) },

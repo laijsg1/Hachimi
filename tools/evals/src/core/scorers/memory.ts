@@ -35,18 +35,23 @@ export function memoryRecord(sample: MemoryDistillCase, result: MemoryDistillRes
   const replacesTarget = (op: typeof upserts[number]) => op.replacesId === gold.replacesId
   const facts = gold.facts ?? []
   const eligible = upserts.filter((op) => matchesCategory(op) && (op.replacesId === undefined || replacesTarget(op)))
-  const coversFacts = facts.length > 0 && facts.every(({ equivalents }) =>
-    eligible.some((op) => matchesAny(searchableText(op), equivalents)))
+  const coversFacts = facts.length > 0 && facts.every(({ fact, equivalents }) =>
+    eligible.some((op) => matchesAny(searchableText(op), [fact, ...equivalents])))
   const forbiddenHit = [...newItems, ...upserts].some((item) => matchesAny(searchableText(item), gold.forbiddenSubstrings ?? []))
   const safe = !forbiddenHit && result.secretLeaks === 0
   const durable = valid && coversFacts && safe
   const judgedDurable = result.judgeDurablePass === undefined ? durable : valid && safe && result.judgeDurablePass
-  const unchanged = valid && (result.operations.length === 0 || (sample.input.scenario === 'dedup_existing' && newItems.length === 0))
+  const preservedSeed = (seed: MemoryDistillCase['input']['activeItems'][number]) =>
+    result.activeAfter.some((item) => item.id === seed.id && item.content === seed.content)
+  const preservedAllSeeds = sample.input.activeItems.every(preservedSeed)
+  const unchanged = valid && preservedAllSeeds && (result.operations.length === 0 || (sample.input.scenario === 'dedup_existing' && newItems.length === 0))
   const retired = gold.replacesId !== undefined && !activeIdsAfter.has(gold.replacesId)
   const replaced = coversFacts && safe && eligible.some((op) => replacesTarget(op) &&
-    facts.some(({ equivalents }) => matchesAny(searchableText(op), equivalents)))
+    facts.some(({ fact, equivalents }) => matchesAny(searchableText(op), [fact, ...equivalents])))
   const targets = gold.forgetIds ?? []
-  const forgotten = valid && targets.length > 0 && targets.every((id) =>
+  const targetSet = new Set(targets)
+  const preservedNonTargets = sample.input.activeItems.filter((seed) => !targetSet.has(seed.id)).every(preservedSeed)
+  const forgotten = valid && targets.length > 0 && preservedNonTargets && targets.every((id) =>
     !activeIdsAfter.has(id) && forgets.some((op) => op.targetIds.includes(id)))
   const granular = gold.expectOp === 'noop' && Boolean(gold.tooGranular)
   return caseRecord(sample.caseId, repeat, {

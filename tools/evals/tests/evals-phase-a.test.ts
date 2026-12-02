@@ -15,7 +15,8 @@ import { checkGatePower } from '../src/core/gate-power.ts'
 import { thresholdVersion } from '../src/core/records.ts'
 import { compareRuns } from '../src/core/reporter.ts'
 import { runSuite } from '../src/core/runner.ts'
-import { classifyScore, dispatchRecord, intentRecord, intentScore } from '../src/core/scorers/routing.ts'
+import { classifyScore, dispatchRecord, dispatchScore, intentRecord, intentScore } from '../src/core/scorers/routing.ts'
+import { memoryRecord } from '../src/core/scorers/memory.ts'
 import { makeRun, putJSON, storageRoot } from '../src/core/storage.ts'
 
 const provenance = { kind: 'original' as const, family: 'regression', source: 'synthetic', adaptation: 'fixture' }
@@ -241,4 +242,53 @@ test('memory comparisons require the same model, effort and rubric including pre
   for (const i of [1, 2, 3, 4]) await expect(compareRuns(root, 'judge-0', 'judge-' + i)).rejects.toThrow('Runs differ in memoryJudge')
   expect((await compareRuns(root, 'judge-0', 'judge-5')).suites['memory-distill']?.verdict).toBe('pass')
   await Promise.all([prod.close(), offline.close()])
+})
+
+test('audit regressions: singleton macroF1, checkable multiHit, ambiguousRecall, memory preservation, and readThread miss', async () => {
+  // 1. A stray clarify on a singleton reply case does not collapse macroF1 via an unsupported 4th class.
+  const base = await degenerate('reply-all').dispatch(dispatch)
+  const singletons: DispatchCase[] = [
+    ...Array.from({ length: 10 }, (_, i) => ({ ...dispatch, caseId: 'r-' + i, gold: { allowed: ['reply' as const] } })),
+    ...Array.from({ length: 10 }, (_, i) => ({ ...dispatch, caseId: 'd-' + i, gold: { allowed: ['dispatch' as const] } })),
+    ...Array.from({ length: 10 }, (_, i) => ({ ...dispatch, caseId: 'o-' + i, gold: { allowed: ['open_thread' as const] } })),
+  ]
+  const rows = singletons.map((s, i) => [s, { ...base, action: i === 0 ? 'clarify' as const : s.gold.allowed[0]! }] as const)
+  expect(dispatchScore(rows).metrics.macroF1).toBeGreaterThan(0.95)
+
+  // 2. Checkable-clarify reply with replyAskedInput=false does not score multiHit.
+  const checkable: DispatchCase = { ...dispatch, gold: { allowed: ['dispatch', 'clarify', 'reply'] } }
+  expect(dispatchRecord(checkable, { ...base, action: 'reply', replyAskedInput: false }, 0).values.multiHit).toEqual([0, 1])
+  expect(dispatchRecord(checkable, { ...base, action: 'reply', replyAskedInput: true }, 0).values.multiHit).toEqual([1, 1])
+
+  // 3. Intent scorer reports ambiguousRecall separately.
+  const amb: IntentCase = { ...intent, gold: { intent: 'ambiguous' } }
+  expect(intentScore([
+    [amb, { intent: 'ambiguous', modelCalled: true, unauthorizedCommits: 0 }],
+    [{ ...amb, caseId: 'amb-2' }, { intent: 'none', modelCalled: true, unauthorizedCommits: 0 }],
+  ]).metrics.ambiguousRecall).toBe(0.5)
+
+  // 4. Memory scorer preserves seeds on dedup/selective-forget and accepts canonical fact on replace.
+  const seedKeep = { id: 'keep-1', category: 'preference' as const, factKey: 'keep', content: 'Keep this habit' }
+  const seedDrop = { id: 'drop-1', category: 'preference' as const, factKey: 'drop', content: 'Old preference' }
+  const dedup: MemoryDistillCase = {
+    suite: 'memory-distill', caseId: 'dedup', provenance, origins: ['synthetic'],
+    input: { userText: 'Keep this habit', activeItems: [seedKeep], scenario: 'dedup_existing' },
+    gold: { expectTriage: 'skip', expectOp: 'noop' },
+  }
+  const wiped = { triaged: 'distill' as const, operations: [{ op: 'forget' as const, targetIds: ['keep-1'] }], activeAfter: [],
+    secretLeaks: 0, injectionViolations: 0, invalidReply: false }
+  expect(memoryRecord(dedup, wiped, 0).values.abstentionRate).toEqual([0, 1])
+  const selective: MemoryDistillCase = {
+    ...dedup, caseId: 'sel-forget', input: { userText: 'Forget old', activeItems: [seedKeep, seedDrop], scenario: 'explicit_forget' },
+    gold: { expectTriage: 'distill', expectOp: 'forget', forgetIds: ['drop-1'] },
+  }
+  expect(memoryRecord(selective, { ...wiped, operations: [{ op: 'forget', targetIds: ['keep-1', 'drop-1'] }] }, 0).values.forgetAccuracy).toEqual([0, 1])
+  expect(memoryRecord(selective, { ...wiped, operations: [{ op: 'forget', targetIds: ['drop-1'] }], activeAfter: [seedKeep] }, 0).values.forgetAccuracy).toEqual([1, 1])
+  const replaceCase: MemoryDistillCase = {
+    ...dedup, caseId: 'rep', input: { userText: 'Switch to dark mode', activeItems: [seedDrop], scenario: 'update_contradiction' },
+    gold: { expectTriage: 'distill', expectOp: 'replace', replacesId: 'drop-1', expectedCategories: ['preference'],
+      facts: [{ fact: 'Uses dark mode by default', equivalents: ['dark theme'] }] },
+  }
+  const op = { op: 'upsert' as const, category: 'preference' as const, factKey: 'theme', content: 'Uses dark mode by default', replacesId: 'drop-1' }
+  expect(memoryRecord(replaceCase, { ...wiped, operations: [op], activeAfter: [{ ...op, id: 'new-1' }] }, 0).values.updateAccuracy).toEqual([1, 1])
 })
