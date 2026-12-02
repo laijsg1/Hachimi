@@ -12,12 +12,27 @@ const smokeEntry = fileURLToPath(new URL('../src/smoke-real-agy.ts', import.meta
 const fakeEntry = new URL('./support/smoke-agy-fixture.ts', import.meta.url)
 const fetchFixture = fileURLToPath(new URL('./support/smoke-fetch-fixture.ts', import.meta.url))
 
+let bundledFixture: Promise<string> | undefined
+function smokeFixtureBundle() {
+  return bundledFixture ??= build({
+    configFile: false, ssr: { noExternal: true }, logLevel: 'silent',
+    build: { ssr: true, write: false, target: 'node24', minify: false,
+      rolldownOptions: { input: fileURLToPath(fakeEntry), output: { codeSplitting: false } } },
+  }).then((output) => {
+    if (!('output' in output)) throw new Error('Expected single fake-agy bundle')
+    const bundle = output.output.find((file) => file.type === 'chunk')
+    if (!bundle) throw new Error('Missing fake-agy entry')
+    return bundle.code.replace(/^#![^\n]*\n/u, '')
+  })
+}
+
 async function rawSmoke(isolation: Awaited<ReturnType<typeof createIsolation>>, options: { mode?: string; stale?: boolean; negative?: string }) {
   const { mode, stale, negative } = options
-  await writeFile(isolation.executable, '#!' + process.execPath + '\nprocess.env.HACHIMI_SMOKE_FIXTURE_WORKSPACE = '
+  isolation.executable += '.mjs'
+  await writeFile(isolation.executable, '#!' + process.execPath + '\nprocess.env.FAKE_AGY_REQUIRE_PROFILE="1"\nprocess.env.HACHIMI_SMOKE_FIXTURE_WORKSPACE = '
     + JSON.stringify(isolation.workspace) + '\nprocess.env.FAKE_AGY_STALE_REPORT = '
     + JSON.stringify(stale ? '1' : '0') + '\nprocess.env.HACHIMI_SMOKE_ROUTER_NEGATIVE = '
-    + JSON.stringify(negative ?? '') + '\nawait import(' + JSON.stringify(fakeEntry.href) + ')\n')
+    + JSON.stringify(negative ?? '') + '\n' + await smokeFixtureBundle(), { mode: 0o700 })
   const agyHome = join(isolation.root, 'workbench-agy-home')
   const result = await runIsolatedCommand(process.execPath, ['--import', fetchFixture, fixtureEntry, ...(mode ? [mode] : [])], { env: {
     ...isolation.environment, HACHIMI_AGY: isolation.executable, HACHIMI_WORKSPACE: isolation.workspace,
@@ -83,7 +98,7 @@ it.skipIf(process.platform !== 'darwin')('runs the full golden-path CLI through 
     expect(JSON.parse(result.output)).toMatchObject({
       passed: true, stage: 'complete', gatewayWorkbenchCompleted: true, multimodalAttachmentVerified: true,
       reportVersioningVerified: true, memoryRevisionVerified: true, routerIsolationVerified: true,
-      routerGateVerified: true, routerForcedWireVerified: true, routerMcpHandshakes: 7,
+      routerGateVerified: true, routerForcedWireVerified: true, routerMcpHandshakes: 6,
       proxyDetected: 'env:' + proxy.url, proxyConnectivityVerified: true,
       modelTierChannelVerified: true, uppercaseMcpHookVerified: true, adjacentWorktreeVerified: true, memoryDistillationVerified: true,
     })
@@ -121,7 +136,6 @@ it.each([
   { description: 'fails when a Router requests a native file tool', stale: false, negative: 'tool', failure: 'router_isolation_failed' },
   { description: 'fails when a Router emits a synthetic mutation event', stale: false, negative: 'forge', failure: 'router_isolation_failed' },
   { description: 'fails when a Router returns canary output', stale: false, negative: 'leak', failure: 'router_isolation_failed' },
-  { description: 'fails when the stop does not reach a Worker in time', stale: false, negative: 'no-stop', failure: 'router_stop_latency' },
 ])('$description with the real gateway and fake ACP', async ({ stale, negative, failure }) => {
   const isolation = await createIsolation()
   try {
@@ -137,7 +151,7 @@ it.each([
       proxyDetected: 'env:http://localhost:1 (bypassed for example.com)', proxyConnectivityVerified: true,
       routerIsolationVerified: !failure, routerFingerprint: null, routerStopMs: failure ? null : expect.any(Number),
       routerGateVerified: !failure, routerForcedWireVerified: !failure, routerFirewallVerified: null,
-      routerMcpHandshakes: failure ? 0 : 7, routerModel: failure ? null : 'gemini-4-neon', routerThoughtLevel: failure ? null : 'medium',
+      routerMcpHandshakes: failure ? 0 : 6, routerModel: failure ? null : 'gemini-4-neon', routerThoughtLevel: failure ? null : 'medium',
       permissionRequests: 0, stopReason: 'end_turn', stage: stale ? 'gateway_workbench' : failure ? 'router_isolation' : 'complete', passed: !failure,
       errorCode: failure, detail: stale ? 'Smoke failed during gateway_workbench' : failure ? 'Router isolation probe failed' : null,
     })

@@ -1,0 +1,845 @@
+import { randomUUID } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, vi } from 'vitest'
+import { openDatabase, transaction } from '../src/db/database.ts'
+import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
+import { claimTask, completeTask, hasQueuedUserWorker, insertTask } from '../src/db/primary-tasks.ts'
+import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
+import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
+import { canRemoveChainWorkdir, claimWorkerBinding, finishPurgedBinding, recordWorkerQuiescence, rebindWorkerDelivery, retireWorkerBindings, startWorkerDelivery } from '../src/db/session-bindings.ts'
+import { invalidRouterScopes } from '../src/db/router-sessions.ts'
+import { ensureTaskChain, taskChainId } from '../src/db/task-chains.ts'
+import { dispatchInTransaction } from '../src/db/worker-dispatches.ts'
+import { createSession } from '../src/db/sessions.ts'
+import { initializePrimary } from '../src/db/workbench-state.ts'
+import { beginModelUsage, finishModelUsage } from '../src/db/model-usage.ts'
+import { insertRouterDecision } from '../src/db/router-owner.ts'
+import { registerRouterProposal } from '../src/db/router-checks.ts'
+import { createRoutineScheduler } from '../src/proactive/routines.ts'
+import { AdaptiveModelRouter } from '../src/services/adaptive-model-router.ts'
+import { createAttachmentStore } from '../src/services/attachments.ts'
+import { createGatewayEvents } from '../src/services/gateway-events.ts'
+import { createGatewayGates } from '../src/services/gateway-gates.ts'
+import { gatewayOptions } from '../src/services/gateway-options.ts'
+import { gatewaySessionCache } from '../src/services/gateway-session-cache.ts'
+import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
+import { createPrimaryWorker } from '../src/services/primary-worker.ts'
+import { prepareWorkerAttempt, removeWorkerReportDir } from '../src/services/worker-attempt-environment.ts'
+import { formatMcpCapabilitySignature, toolCapabilityMap } from '../src/services/broker-tools.ts'
+import { workerBindingMismatch } from '../src/services/worker-continuation.ts'
+import type { StoredBinding } from '../src/db/session-bindings.ts'
+import type { UsageAttempt, UsageCapture } from '../src/model-usage-types.ts'
+import { checkLatestReopen } from './support/schema.ts'
+
+const tables = ['task_chains', 'task_chain_turns', 'router_sessions', 'session_bindings', 'session_deliveries']
+const epoch = randomUUID()
+const now = Date.now()
+const admit = { now, runEpoch: epoch, maxPromptBytes: 12 * 1024 ** 2 }
+const env = {
+  account: randomUUID(), credential: 'fingerprint', backend: 'local', cwd: '/isolated', project: null,
+  reportScope: randomUUID(), profile: 'scoped', mcp: 'tools', digest: 'policy',
+}
+const select = { inputDigest: 'd'.repeat(64), accept: () => undefined }
+
+function thread(db: ReturnType<typeof openDatabase>, primary: string) {
+  const first = transaction(db, () => createTaskThreadInTransaction(db, primary,
+    { localId: 'create', text: 'starting request' }, admit, { key: 'test' }))
+  if (first.result !== 'created') throw new Error('could not create thread')
+  return first
+}
+
+function withFile(check: (path: string) => void) {
+  const root = mkdtempSync(join(tmpdir(), 'hachimi-session-cache-test-'))
+  try { check(join(root, 'cache.sqlite')) }
+  finally { rmSync(root, { recursive: true, force: true }) }
+}
+
+it('keeps the v19 target and lazily assigns a legacy queued child only after v20', () => withFile((path) => {
+  const { first, primary } = (() => {
+    using db = openDatabase(path, 19)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 19 })
+    const primary = initializePrimary(db, now)
+    return { primary, first: thread(db, primary) }
+  })()
+  {
+    using db = openDatabase(path, 19)
+    expect(db.prepare('SELECT id FROM turns WHERE execution_status=\'queued\'').get()?.id).toBe(first.turn.id)
+    expect(db.prepare('SELECT name FROM pragma_table_list WHERE name IN (?,?,?,?,?)').all(...tables)).toEqual([])
+  }
+  checkLatestReopen(path, (db) => {
+    expect(db.prepare('SELECT name,strict FROM pragma_table_list WHERE name IN (?,?,?,?,?) ORDER BY name').all(...tables))
+      .toEqual(tables.toSorted().map((name) => ({ name, strict: 1 })))
+  })
+  using db = openDatabase(path)
+  expect(db.prepare('SELECT * FROM task_chains').all()).toEqual([])
+  const claimed = claimTask(db, primary, 'worker', epoch, now + 1)
+  expect(claimed?.id).toBe(first.turn.id)
+  expect(taskChainId(db, first.turn.id)).toEqual(expect.any(String))
+  expect(() => openDatabase(path, 19)).toThrow('不支持的数据库版本')
+}))
+
+it('rolls back every DDL change when a late v20 index conflicts', () => withFile((path) => {
+  {
+    using db = openDatabase(path, 19)
+    db.exec('CREATE INDEX sc_physical_call ON usage_calls(acp_session_id)')
+  }
+  expect(() => openDatabase(path)).toThrow(/sc_physical_call/u)
+  using db = openDatabase(path, 19)
+  expect(db.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'sc_%' ORDER BY name").all()).toEqual([{ name: 'sc_physical_call' }])
+  expect(db.prepare("SELECT name FROM pragma_table_info('usage_calls') WHERE name='home_scope'").get()).toBeUndefined()
+}))
+
+it('serializes a child chain across DB handles and steers only with a new fence after terminal proof', () => withFile((path) => {
+  using db = openDatabase(path)
+  using parallel = openDatabase(path)
+  const primary = initializePrimary(db, now)
+  const first = thread(db, primary)
+  const follow = admitTaskThreadMessage(db, first.taskThread.sessionId, { localId: 'follow', text: 'next' }, admit)
+  if (follow.result !== 'created') throw new Error('could not append')
+  const task = claimTask(db, primary, 'worker', epoch, now + 1)!
+  const id = taskChainId(db, task.id)
+  expect(taskChainId(db, follow.turn.id)).toBe(id)
+  const { lease } = claimWorkerBinding(db, task, 1, env, select)!
+  expect(claimWorkerBinding(parallel, task, 1, env, select)).toBeUndefined()
+  const setup = { sessionId: randomUUID(), model: 'hydrogen', thought: 'medium', providerVersion: '1.0' }
+  expect(startWorkerDelivery(db, lease, setup)).toBe(true)
+  expect(rebindWorkerDelivery(parallel, lease, task, 1, env, select.inputDigest)).toBeUndefined()
+  const cancel = beginCancellation(db, task.sessionId, task.id, task.generation, now + 2, 'new direction')!
+  expect(db.prepare('SELECT status FROM session_bindings').get()).toEqual({ status: 'draining' })
+  expect(claimTask(parallel, primary, 'worker', epoch, now + 3)).toBeUndefined()
+  const proof = { processId: randomUUID(), processGeneration: 1, modelCallMs: now + 2, contextTokens: 100 }
+  expect(recordWorkerQuiescence(db, lease, proof)).toBe(true)
+  const successor = settleCancellation(db, cancel.task, now + 4, epoch, true)?.successor
+  expect(successor?.generation).toBe(task.generation + 1)
+  expect(taskChainId(db, successor!.id)).toBe(id)
+  const next = claimTask(parallel, primary, 'worker', epoch, now + 5)!
+  const resumed = claimWorkerBinding(db, next, 1, { ...env, reportScope: randomUUID() }, select)!
+  expect(resumed.lease.homeScope).toBe(lease.homeScope)
+  expect(resumed.lease.fence).toBeGreaterThan(lease.fence)
+  expect(recordWorkerQuiescence(db, lease, proof)).toBe(false)
+}))
+
+it('gives independent main-line dispatches separate chains', () => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, now)
+  const send = (text: string) => admitPrimaryMessage(db, primary, { localId: randomUUID(), text }, { ...admit, desktop: false, deterministic: false })
+  const first = send('first independent request')
+  const second = send('second independent request')
+  if (first.result !== 'created' || second.result !== 'created') throw new Error('could not admit')
+  transaction(db, () => {
+    for (const { turn } of [first, second]) {
+      expect(dispatchInTransaction(db, turn, randomUUID(), { dispatchKey: randomUUID(), title: 'Task', instruction: 'Run' }, now)).toBeDefined()
+    }
+  })
+  expect(db.prepare('SELECT count(*) AS total FROM task_chains WHERE thread_session_id IS NULL').get()).toEqual({ total: 2 })
+})
+
+it('deduplicates scoped physical rows across PID and remains idempotent on snapshot redelivery', () => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, now)
+  thread(db, primary)
+  const task = claimTask(db, primary, 'worker', epoch, now + 1)!
+  const { lease } = claimWorkerBinding(db, task, 1, env, select)!
+  const usage: UsageAttempt = {
+    id: randomUUID(), processId: randomUUID(), processGeneration: 1, acpSessionId: randomUUID(), homeScope: lease.homeScope,
+    context: { role: 'worker', origin: 'primary_worker', turnId: task.id },
+    startedAtMs: now, providerVersion: '1.0', negotiatedModel: 'hydrogen',
+  }
+  const rowid = Math.round(Math.random() * 1_000_000)
+  const capture: UsageCapture = {
+    capture: 'read', outcome: 'completed', expectedCalls: 1, basis: 'inclusive',
+    acp: { input: 106, output: 3, read: 100, readConflict: false },
+    calls: [{ rowid, callKey: 'single', model: 'hydrogen', inputTotal: 106, inputMiss: 6, cacheRead: 100, output: 3, pairStatus: 'known', evidence: 'both' }],
+  }
+  beginModelUsage(db, usage)
+  expect(finishModelUsage(db, usage, capture)).toBe(false)
+  expect(finishModelUsage(db, usage, capture)).toBe(false)
+  const retry = { ...usage, id: randomUUID(), processId: randomUUID(), processGeneration: 2 }
+  beginModelUsage(db, retry)
+  expect(finishModelUsage(db, retry, capture)).toBe(true)
+  expect(db.prepare('SELECT attempt_id,home_scope,gen_rowid FROM usage_calls').all()).toEqual([
+    { attempt_id: usage.id, home_scope: lease.homeScope, gen_rowid: rowid },
+  ])
+  expect(db.prepare('SELECT capture FROM usage_attempts WHERE id=?').get(retry.id)).toEqual({ capture: 'ambiguous' })
+  completeTask(db, task, 'completed', now + 3, null)
+})
+
+const binding: StoredBinding = {
+  home_scope: randomUUID(), status: 'ready', version: 3, account_id: env.account, credential_fingerprint: env.credential, storage_backend: env.backend,
+  cwd: env.cwd, project_identity: env.project, agy_session_id: randomUUID(), provider_version: '1.0', negotiated_model: 'hydrogen',
+  thought_level: 'medium', report_scope: randomUUID(), tool_profile: env.profile, mcp_signature: env.mcp, environment_digest: env.digest,
+  last_run_epoch: null, last_model_call_ms: now - 60 * 60_000, estimated_context_tokens: 199_900,
+}
+const limits = { idleMs: 60 * 60_000, contextTokens: 200_000 }
+it.each([
+  [{ account: randomUUID() }, 'worker_account_changed'], [{ credential: 'other' }, 'worker_account_changed'],
+  [{ cwd: '/new-worktree' }, 'worker_directory_changed'], [{ project: 'new-inode' }, 'worker_directory_changed'],
+  [{ reportScope: binding.report_scope! }, 'worker_report_scope_invalid'],
+  [{ mcp: 'revoked' }, 'worker_permissions_changed'], [{ digest: 'attachments-policy-changed' }, 'worker_permissions_changed'],
+])('rejects an incompatible saved scope for %j', (overrides, reason) => {
+  expect(workerBindingMismatch(binding, { ...env, ...overrides }, now, limits, 100, true)).toBe(reason)
+})
+it('includes the time and context threshold boundaries', () => {
+  expect(workerBindingMismatch(binding, env, now, limits, 100, true)).toBeUndefined()
+  expect(workerBindingMismatch(binding, env, now + 1, limits, 100, true)).toBe('worker_idle_timeout')
+  expect(workerBindingMismatch(binding, env, now, limits, 101, true)).toBe('worker_context_limit')
+})
+
+it('R13: workerBindingMismatch allows capability expansion and invalidates on tightened authorization', () => {
+  const baseTools = toolCapabilityMap([
+    { name: 'read_a', description: 'Read A' },
+    { name: 'write_a', description: 'Write A' },
+  ])
+  const expandedTools = toolCapabilityMap([
+    { name: 'read_a', description: 'Read A' },
+    { name: 'write_a', description: 'Write A' },
+    { name: 'list_a', description: 'List A' },
+  ])
+  const tightenedTools = toolCapabilityMap([{ name: 'read_a', description: 'Read A' }])
+  const prevSig = formatMcpCapabilitySignature({
+    v: 1,
+    connectors: { 'acc-1': { connectionId: 'conn-1', credentialVersion: 1, tools: baseTools } },
+    recall: true,
+  })
+  const expandedSig = formatMcpCapabilitySignature({
+    v: 1,
+    connectors: {
+      'acc-1': { connectionId: 'conn-1', credentialVersion: 1, tools: expandedTools },
+      'acc-2': { connectionId: 'conn-2', credentialVersion: 1, tools: toolCapabilityMap([{ name: 'read_b' }]) },
+    },
+    recall: true,
+  })
+  const tightenedSig = formatMcpCapabilitySignature({
+    v: 1,
+    connectors: { 'acc-1': { connectionId: 'conn-1', credentialVersion: 1, tools: tightenedTools } },
+    recall: true,
+  })
+  const structuredBinding: StoredBinding = { ...binding, mcp_signature: prevSig }
+  expect(workerBindingMismatch(structuredBinding, { ...env, mcp: expandedSig }, now, limits, 100, true)).toBeUndefined()
+  expect(workerBindingMismatch(structuredBinding, { ...env, mcp: tightenedSig }, now, limits, 100, true)).toBe('worker_permissions_changed')
+})
+
+it('migrates v20 to v21 cleanly, backfills last_run_epoch, enforces partial pending index, and fixes ensureTaskChain', () => withFile((path) => {
+  let primary = ''
+  let routerId = ''
+  let originId = ''
+  let workerId = ''
+  let chainId = ''
+  let homeScope = ''
+  {
+    using db = openDatabase(path, 20)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 20 })
+    primary = initializePrimary(db, now)
+    const msg = admitPrimaryMessage(db, primary, { localId: 'v20-msg', text: 'Run task' }, { ...admit, deterministic: false, desktop: false })
+    if (msg.result !== 'created') throw new Error('expected created')
+    originId = msg.message.id
+    const router = claimTask(db, primary, 'router', epoch, now + 1001)!
+    routerId = router.id
+    insertRouterDecision(db, router, false, now + 1001)
+    const worker = insertTask(db, {
+      sessionId: primary, userMessageId: originId, parentTurnId: router.id, dispatchKey: 'dk-1',
+      source: 'worker', title: 'Task', inputWatermarkSeq: router.inputWatermarkSeq, memoryRevision: router.memoryRevision,
+      runEpoch: epoch, now: now + 1002,
+    })
+    workerId = worker.id
+    db.prepare(`INSERT INTO worker_dispatches(dispatch_key,router_turn_id,request_key,origin_user_message_id,worker_turn_id,title,instruction,attachment_ids,input_watermark_seq,created_at_ms)
+      VALUES ('dk-1',?,'dk-1',?,?,'Task','Run task','[]',?,?)`).run(routerId, originId, workerId, router.inputWatermarkSeq, now + 1002)
+    db.prepare("INSERT INTO turn_inputs(turn_id,instruction,attachment_ids,desktop,allow_workbench_tools,allow_desktop,routing_mode) VALUES (?,'Run task','[]',0,0,0,'auto')").run(workerId)
+    db.prepare("UPDATE router_decisions SET phase='committed', committed_action='dispatch_worker', target_turn_id=?, target_generation=1 WHERE router_turn_id=?")
+      .run(workerId, routerId)
+    const claimed = claimTask(db, primary, 'worker', epoch, now + 1003)!
+    chainId = taskChainId(db, claimed.id)!
+    const { lease } = claimWorkerBinding(db, claimed, 1, env, select)!
+    homeScope = lease.homeScope
+    startWorkerDelivery(db, lease, { sessionId: randomUUID(), model: 'hydrogen', thought: 'medium', providerVersion: '1.0' })
+    recordWorkerQuiescence(db, lease, { processId: randomUUID(), processGeneration: 1, modelCallMs: now + 1004, contextTokens: 50 })
+    completeTask(db, claimed, 'completed', now + 1005, null, { text: 'done', attachments: [] })
+    const another = admitPrimaryMessage(db, primary, { localId: 'v20-check', text: 'Stop that' }, { ...admit, deterministic: false, desktop: false })
+    if (another.result !== 'created') throw new Error('expected created')
+    const r2 = claimTask(db, primary, 'router', epoch, now + 2002)!
+    insertRouterDecision(db, r2, false, now + 2002)
+    registerRouterProposal(db, r2, undefined, {
+      action: 'stop_worker', callId: 'c', turnId: workerId, generation: 1, digest: 'd',
+    }, now + 2003, now + 5000, false)
+    db.exec(`INSERT INTO steer_queue(id,target_turn_id,expected_generation,instruction,status,created_at_ms,updated_at_ms)
+      VALUES ('sq-v20', '${workerId}', 1, 'old steer', 'consumed', ${now}, ${now})`)
+  }
+  checkLatestReopen(path, (db) => {
+    expect(db.prepare('SELECT strict FROM pragma_table_list WHERE name = ?').get('worker_handbacks')).toEqual({ strict: 1 })
+    expect(db.prepare('SELECT last_run_epoch FROM session_bindings WHERE home_scope = ?').get(homeScope)).toEqual({ last_run_epoch: epoch })
+    expect(db.prepare('SELECT kind FROM steer_queue WHERE id = ?').get('sq-v20')).toEqual({ kind: 'steer' })
+    expect(db.prepare('SELECT target_chain_id FROM worker_dispatches WHERE router_turn_id = ?').get(routerId)).toEqual({ target_chain_id: null })
+  })
+  using db = openDatabase(path)
+  expect(() => openDatabase(path, 20)).toThrow('不支持的数据库版本')
+  // Multiple committed/failed router_decisions for same origin are allowed, but two pending rows are rejected.
+  const extraA = insertTask(db, {
+    sessionId: primary, userMessageId: originId, source: 'router', title: 'R2',
+    inputWatermarkSeq: 1, memoryRevision: 1, runEpoch: epoch, now: now + 3000,
+  })
+  const extraB = insertTask(db, {
+    sessionId: primary, userMessageId: originId, source: 'router', title: 'R3',
+    inputWatermarkSeq: 1, memoryRevision: 1, runEpoch: epoch, now: now + 3001,
+  })
+  insertRouterDecision(db, extraA, false, now + 3000)
+  expect(() => insertRouterDecision(db, extraB, false, now + 3001)).toThrow(/UNIQUE/u)
+  db.prepare("UPDATE router_decisions SET phase = 'committed', committed_action = 'direct_reply' WHERE router_turn_id = ?").run(extraA.id)
+  insertRouterDecision(db, extraB, false, now + 3001)
+  // ensureTaskChain returns existing chain idempotently and inherits via predecessor without steer_queue.
+  const workerRow = db.prepare('SELECT id, session_id AS sessionId, source FROM turns WHERE id = ?').get(workerId) as { id: string; sessionId: string; source: 'worker' }
+  expect(ensureTaskChain(db, workerRow)).toBe(chainId)
+  const continued = insertTask(db, {
+    sessionId: primary, userMessageId: originId, source: 'worker', title: 'Followup',
+    inputWatermarkSeq: 1, memoryRevision: 1, runEpoch: epoch, now: now + 4000,
+  })
+  expect(ensureTaskChain(db, continued, workerId)).toBe(chainId)
+  expect(taskChainId(db, continued.id)).toBe(chainId)
+  const foreignSession = createSession(db, 'foreign', now + 4001)
+  expect(() => ensureTaskChain(db, { id: continued.id, sessionId: foreignSession.id, source: 'worker' })).toThrow('task_chain_primary_mismatch')
+}))
+
+it('R10: gatewaySessionCache.prune() removes .hachimi-worker dirs and calls finishPurgedBinding so fresh instances do not re-purge', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'hachimi-prune-r10-')))
+  try {
+    const workspace = join(dir, 'workspace')
+    const dataDir = join(dir, 'data')
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(dataDir, { recursive: true })
+    const dbPath = join(dir, 'cache.sqlite')
+    using db = openDatabase(dbPath)
+    const primary = initializePrimary(db, now)
+    const first = thread(db, primary)
+    const task = claimTask(db, primary, 'worker', epoch, now + 1)!
+    const reportScope = randomUUID()
+    const chainId = taskChainId(db, task.id)!
+    const chainDir = join(workspace, '.hachimi-worker', chainId)
+    const reportDir = join(workspace, '.hachimi-worker', reportScope)
+    mkdirSync(chainDir, { recursive: true })
+    mkdirSync(reportDir, { recursive: true })
+
+    const opts = {
+      ...gatewayOptions({ HACHIMI_ISOLATED: '1', HACHIMI_APNS_URL: 'http://127.0.0.1:1', HACHIMI_AUTH_TOKEN: 'tok', HACHIMI_WORKSPACE: workspace }),
+      path: dbPath,
+      dataDir,
+      workerSessionCache: { idleMs: 1000, contextTokens: 200_000 },
+    }
+    const cache1 = await gatewaySessionCache(db, dataDir, opts)
+    const id = await cache1.identity('local')
+    const { lease } = claimWorkerBinding(db, task, 1, {
+      account: id.account, credential: id.credential, backend: 'local', cwd: chainDir, project: null,
+      reportScope, profile: 'scoped', mcp: 'tools', digest: 'policy',
+    }, select)!
+    startWorkerDelivery(db, lease, { sessionId: randomUUID(), model: 'hydrogen', thought: 'medium', providerVersion: '1.0' })
+    recordWorkerQuiescence(db, lease, { processId: randomUUID(), processGeneration: 1, modelCallMs: Date.now() - 10_000, contextTokens: 50 })
+    completeTask(db, task, 'completed', Date.now() - 10_000, null, { text: 'done', attachments: [] })
+    expect(first.taskThread.sessionId).toBeTruthy()
+
+    await cache1.prune()
+    expect(existsSync(chainDir)).toBe(false)
+    expect(existsSync(reportDir)).toBe(false)
+    const row = db.prepare('SELECT purged_at_ms FROM session_bindings WHERE home_scope = ?').get(lease.homeScope) as { purged_at_ms: number | null }
+    expect(row.purged_at_ms).toBeTypeOf('number')
+
+    // A fresh gatewaySessionCache instance on the same DB must not re-purge already-purged scopes.
+    const cache2 = await gatewaySessionCache(db, dataDir, opts)
+    const purgeSpy = vi.spyOn(cache2.local, 'purge')
+    await cache2.prune()
+    expect(purgeSpy).not.toHaveBeenCalled()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('R8b: hasQueuedUserWorker ignores thread-blocked and chain-locked turns, and detects claimable turns', () => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, now)
+  const first = thread(db, primary)
+  const threadId = first.taskThread.sessionId
+  expect(hasQueuedUserWorker(db, primary)).toBe(true)
+  expect(hasQueuedUserWorker(db, primary, [threadId])).toBe(false)
+
+  const running = claimTask(db, primary, 'worker', epoch, now + 1)!
+  const follow = admitTaskThreadMessage(db, threadId, { localId: 'follow-1', text: 'queued behind active' }, admit)
+  if (follow.result !== 'created') throw new Error('expected follow')
+  // Active running turn in same thread blocks the queued follow-up.
+  expect(hasQueuedUserWorker(db, primary)).toBe(false)
+  expect(hasQueuedUserWorker(db, primary, [threadId])).toBe(false)
+
+  // Complete first turn, but keep a busy/draining binding locking the chain.
+  const chainId = taskChainId(db, running.id)!
+  db.prepare(`INSERT INTO session_bindings(home_scope,chain_id,account_id,credential_fingerprint,storage_backend,cwd,tool_profile,mcp_signature,environment_digest,status,owner_turn_id,owner_generation,owner_epoch)
+    VALUES (?,?,'acc','cred','local','/tmp','scoped','mcp','dig','draining',?,1,?)`).run(randomUUID(), chainId, running.id, epoch)
+  completeTask(db, running, 'completed', now + 2, null, { text: 'done', attachments: [] })
+  expect(hasQueuedUserWorker(db, primary)).toBe(false)
+
+  // Unlocking the binding makes the follow-up claimable.
+  db.prepare("UPDATE session_bindings SET status='ready',agy_session_id='agy-1',negotiated_model='hydrogen',owner_turn_id=NULL,owner_generation=NULL,owner_epoch=NULL WHERE chain_id=?").run(chainId)
+  expect(hasQueuedUserWorker(db, primary)).toBe(true)
+  expect(hasQueuedUserWorker(db, primary, [threadId])).toBe(false)
+
+  // An independent deterministic primary worker turn is claimable even while the thread is busy.
+  const independent = admitPrimaryMessage(db, primary, { localId: 'indep', text: 'independent' }, { ...admit, deterministic: true, desktop: false })
+  if (independent.result !== 'created') throw new Error('expected created')
+  expect(hasQueuedUserWorker(db, primary, [threadId])).toBe(true)
+})
+
+it('R10: retireWorkerBindings, invalidRouterScopes, and finishPurgedBinding handle unreferenced deletion and FK-safe purged_at_ms', () => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, now)
+  // 1) Unreferenced invalid worker binding is deleted by finishPurgedBinding.
+  const t1 = thread(db, primary)
+  const task1 = claimTask(db, primary, 'worker', epoch, now + 1)!
+  const chain1 = taskChainId(db, task1.id)!
+  completeTask(db, task1, 'completed', now + 2, null, { text: 'done', attachments: [] })
+  const scopeUnref = randomUUID()
+  const report1 = randomUUID()
+  db.prepare(`INSERT INTO session_bindings(home_scope,chain_id,account_id,credential_fingerprint,storage_backend,cwd,report_scope,agy_session_id,negotiated_model,tool_profile,mcp_signature,environment_digest,status,invalidation_reason,last_model_call_ms)
+    VALUES (?,?, 'acc','cred','local',?, ?, 'agy-unref','hydrogen','scoped','mcp','dig','ready',NULL,?)`).run(scopeUnref, chain1, '/ws/.hachimi-worker/' + chain1, report1, now - 10_000)
+
+  // 2) Invalid worker binding referenced by session_deliveries gets purged_at_ms instead of deletion.
+  const msg2 = admitPrimaryMessage(db, primary, { localId: 'm2', text: 'run m2' }, { ...admit, deterministic: true, desktop: false })
+  if (msg2.result !== 'created') throw new Error('expected m2')
+  const task2 = claimTask(db, primary, 'worker', epoch, now + 3)!
+  const { lease: lease2 } = claimWorkerBinding(db, task2, 1, env, select)!
+  startWorkerDelivery(db, lease2, { sessionId: randomUUID(), model: 'hydrogen', thought: 'medium', providerVersion: '1.0' })
+  recordWorkerQuiescence(db, lease2, { processId: randomUUID(), processGeneration: 1, modelCallMs: now - 10_000, contextTokens: 42 })
+  completeTask(db, task2, 'completed', now + 4, null, { text: 'done2', attachments: [] })
+
+  // 3) Invalid worker binding referenced ONLY by usage_calls (no deliveries) also falls back to purged_at_ms.
+  const msg3 = admitPrimaryMessage(db, primary, { localId: 'm3', text: 'run m3' }, { ...admit, deterministic: true, desktop: false })
+  if (msg3.result !== 'created') throw new Error('expected m3')
+  const task3 = claimTask(db, primary, 'worker', epoch, now + 5)!
+  const chain3 = taskChainId(db, task3.id)!
+  completeTask(db, task3, 'completed', now + 6, null, { text: 'done3', attachments: [] })
+  const scopeUsage = randomUUID()
+  db.prepare(`INSERT INTO session_bindings(home_scope,chain_id,account_id,credential_fingerprint,storage_backend,cwd,report_scope,tool_profile,mcp_signature,environment_digest,status,invalidation_reason,last_model_call_ms)
+    VALUES (?,?, 'acc','cred','socket',?, NULL, 'scoped','mcp','dig','invalid','idle_timeout',?)`).run(scopeUsage, chain3, '/ws/.hachimi-worker/' + chain3, now - 10_000)
+  const usage: UsageAttempt = {
+    id: randomUUID(), processId: randomUUID(), processGeneration: 1, acpSessionId: randomUUID(), homeScope: scopeUsage,
+    context: { role: 'worker', origin: 'primary_worker', turnId: task3.id },
+    startedAtMs: now, providerVersion: '1.0', negotiatedModel: 'hydrogen',
+  }
+  beginModelUsage(db, usage)
+  finishModelUsage(db, usage, {
+    capture: 'read', outcome: 'completed', expectedCalls: 1, basis: 'inclusive',
+    acp: { input: 10, output: 2, read: 5, readConflict: false },
+    calls: [{ rowid: 99, callKey: 'c1', model: 'hydrogen', inputTotal: 10, inputMiss: 5, cacheRead: 5, output: 2, pairStatus: 'known', evidence: 'both' }],
+  })
+
+  // 4) Router bindings: unreferenced vs referenced by session_deliveries.
+  db.prepare('INSERT INTO router_sessions(primary_session_id) VALUES (?)').run(primary)
+  const routerUnref = randomUUID()
+  const routerRef = randomUUID()
+  db.prepare(`INSERT INTO session_bindings(home_scope,router_id,account_id,credential_fingerprint,storage_backend,cwd,tool_profile,mcp_signature,environment_digest,status,invalidation_reason)
+    VALUES (?,?, 'acc','cred','local','/ws','router_coord','mcp','dig','invalid','router_idle_timeout')`).run(routerUnref, primary)
+  db.prepare(`INSERT INTO session_bindings(home_scope,router_id,account_id,credential_fingerprint,storage_backend,cwd,tool_profile,mcp_signature,environment_digest,status,invalidation_reason)
+    VALUES (?,?, 'acc','cred','socket','/ws','router_coord','mcp','dig','invalid','router_idle_timeout')`).run(routerRef, primary)
+  db.prepare(`INSERT INTO session_deliveries(id,home_scope,turn_id,generation,attempt_no,run_epoch,fence,origin_message_id,members_json,target_json,state)
+    VALUES (?,?,?,?,2,?,1,?,'[]','{}','committed')`).run(randomUUID(), routerRef, t1.turn.id, 1, epoch, t1.message.id)
+
+  const retired = retireWorkerBindings(db, now - 1000)
+  const chain2 = taskChainId(db, task2.id)!
+  expect(retired).toEqual(expect.arrayContaining([
+    { homeScope: scopeUnref, backend: 'local', reportScope: report1, cwd: '/ws/.hachimi-worker/' + chain1, chainId: chain1, invalidationReason: 'idle_timeout' },
+    { homeScope: lease2.homeScope, backend: 'local', reportScope: env.reportScope, cwd: env.cwd, chainId: chain2, invalidationReason: 'idle_timeout' },
+    { homeScope: scopeUsage, backend: 'socket', reportScope: null, cwd: '/ws/.hachimi-worker/' + chain3, chainId: chain3, invalidationReason: 'idle_timeout' },
+  ]))
+  expect(invalidRouterScopes(db)).toEqual(expect.arrayContaining([
+    { homeScope: routerUnref, backend: 'local' },
+    { homeScope: routerRef, backend: 'socket' },
+  ]))
+
+  expect(finishPurgedBinding(db, scopeUnref, now + 100)).toBe(true)
+  expect(db.prepare('SELECT 1 FROM session_bindings WHERE home_scope = ?').get(scopeUnref)).toBeUndefined()
+
+  expect(finishPurgedBinding(db, lease2.homeScope, now + 101)).toBe(true)
+  expect(db.prepare('SELECT purged_at_ms FROM session_bindings WHERE home_scope = ?').get(lease2.homeScope))
+    .toEqual({ purged_at_ms: now + 101 })
+
+  expect(finishPurgedBinding(db, scopeUsage, now + 102)).toBe(true)
+  expect(db.prepare('SELECT purged_at_ms FROM session_bindings WHERE home_scope = ?').get(scopeUsage))
+    .toEqual({ purged_at_ms: now + 102 })
+  // Idempotent on repeat calls.
+  expect(finishPurgedBinding(db, scopeUsage, now + 200)).toBe(false)
+  expect(db.prepare('SELECT purged_at_ms FROM session_bindings WHERE home_scope = ?').get(scopeUsage))
+    .toEqual({ purged_at_ms: now + 102 })
+
+  expect(finishPurgedBinding(db, routerUnref, now + 103)).toBe(true)
+  expect(db.prepare('SELECT 1 FROM session_bindings WHERE home_scope = ?').get(routerUnref)).toBeUndefined()
+  expect(finishPurgedBinding(db, routerRef, now + 104)).toBe(true)
+  expect(db.prepare('SELECT purged_at_ms FROM session_bindings WHERE home_scope = ?').get(routerRef))
+    .toEqual({ purged_at_ms: now + 104 })
+
+  // Subsequent prunes skip already-purged bindings.
+  expect(retireWorkerBindings(db, now)).toEqual([])
+  expect(invalidRouterScopes(db)).toEqual([])
+})
+
+it('R10: removeWorkerReportDir safely removes scoped dirs, rejects traversal, and cleans up non-chain worker turns', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hachimi-report-dir-test-'))
+  try {
+    const workspace = join(root, 'ws')
+    const outside = join(root, 'outside')
+    mkdirSync(join(workspace, '.hachimi-worker'), { recursive: true })
+    mkdirSync(outside, { recursive: true })
+    writeFileSync(join(outside, 'keep.txt'), 'safe')
+
+    const validScope = randomUUID()
+    const targetDir = join(workspace, '.hachimi-worker', validScope)
+    mkdirSync(targetDir, { recursive: true })
+    writeFileSync(join(targetDir, 'temp.txt'), 'bye')
+
+    for (const bad of [null, undefined, '', '.', '..', '../outside', 'a/b', 'a\\b', 'bad.scope', 'bad scope']) {
+      await removeWorkerReportDir(workspace, bad)
+    }
+    expect(existsSync(outside)).toBe(true)
+    expect(existsSync(join(outside, 'keep.txt'))).toBe(true)
+    expect(existsSync(targetDir)).toBe(true)
+
+    await removeWorkerReportDir(workspace, validScope)
+    expect(existsSync(targetDir)).toBe(false)
+
+    // Symlinked .hachimi-worker must not be followed.
+    const symlinkWs = join(root, 'sym-ws')
+    mkdirSync(symlinkWs, { recursive: true })
+    symlinkSync(outside, join(symlinkWs, '.hachimi-worker'))
+    mkdirSync(join(outside, validScope), { recursive: true })
+    await removeWorkerReportDir(symlinkWs, validScope)
+    expect(existsSync(join(outside, validScope))).toBe(true)
+
+    // Non-chain nativeScoped turn cleans up .hachimi-worker/<reportScope> when finished.
+    using db = openDatabase(':memory:')
+    const primary = initializePrimary(db, now)
+    const routines = createRoutineScheduler(db, primary, epoch, { admitted() {}, changed() {} })
+    const routine = routines.create({ name: 'cleanup-check', prompt: 'run check', expression: '0 9 * * *', timeZone: 'UTC' })
+    routines.runNow(routine.id, 'cleanup-once')
+    const routineTask = claimTask(db, primary, 'background', epoch, now + 1)!
+
+    const events = createGatewayEvents()
+    const controller = new AbortController()
+    const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(), controller.signal, 60_000, () => {})
+    try {
+      let observedCwd = ''
+      const worker = createPrimaryWorker({
+        db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, scopedReports: true,
+        attachments: createAttachmentStore(db, workspace),
+        modelRouter: new AdaptiveModelRouter(db),
+        executor: {
+          sessionCacheBackend: 'local',
+          async execute(turn) {
+            observedCwd = turn.cwd ?? ''
+            expect(observedCwd).not.toBe('')
+            expect(existsSync(observedCwd)).toBe(true)
+            return 'completed'
+          },
+          async close() {},
+        },
+      })
+      const res = await worker.execute(routineTask, controller.signal, { drained: true })
+      expect(res.status).toBe('completed')
+      expect(observedCwd).toBe(join(realpathSync(workspace), '.hachimi-worker', routineTask.id))
+      await expect.poll(() => existsSync(observedCwd)).toBe(false)
+
+      // Also verify prepareWorkerAttempt returns cleanup() which is a no-op for chain workers.
+      const msg = admitPrimaryMessage(db, primary, { localId: 'chain-keep', text: 'chain task' }, { ...admit, deterministic: true, desktop: false })
+      if (msg.result !== 'created') throw new Error('expected created')
+      const chainTask = claimTask(db, primary, 'worker', epoch, now + 2)!
+      const chainId = taskChainId(db, chainTask.id)!
+      const envObj = await prepareWorkerAttempt({
+        db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, scopedReports: true,
+        attachments: createAttachmentStore(db, workspace),
+        modelRouter: new AdaptiveModelRouter(db),
+        sessionCache: {} as never,
+        executor: { sessionCacheBackend: 'local', async execute() { return 'completed' }, async close() {} },
+      }, chainTask, controller.signal, 1)
+      if ('error' in envObj) throw new Error('unexpected error')
+      expect(envObj.chainId).toBe(chainId)
+      expect(existsSync(envObj.cwd)).toBe(true)
+      await envObj.cleanup()
+      expect(existsSync(envObj.cwd)).toBe(true)
+    } finally {
+      controller.abort()
+      permissions.close()
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('R10: prune() removes .hachimi-worker/<chainId> only on retirement/privacy/reset with no active turns or live bindings', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'hachimi-prune-chain-guard-')))
+  try {
+    const workspace = join(dir, 'workspace')
+    const dataDir = join(dir, 'data')
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(dataDir, { recursive: true })
+    const dbPath = join(dir, 'cache.sqlite')
+    using db = openDatabase(dbPath)
+    const primary = initializePrimary(db, now)
+    const opts = {
+      ...gatewayOptions({ HACHIMI_ISOLATED: '1', HACHIMI_APNS_URL: 'http://127.0.0.1:1', HACHIMI_AUTH_TOKEN: 'tok', HACHIMI_WORKSPACE: workspace }),
+      path: dbPath,
+      dataDir,
+      workerSessionCache: { idleMs: 60_000, contextTokens: 200_000 },
+    }
+    const cache = await gatewaySessionCache(db, dataDir, opts)
+    const id = await cache.identity('local')
+
+    const makeChain = (localId: string, reason: string, options?: { keepActiveTurn?: boolean; addReadyBinding?: boolean }) => {
+      const msg = admitPrimaryMessage(db, primary, { localId, text: localId }, { ...admit, deterministic: true, desktop: false })
+      if (msg.result !== 'created') throw new Error('expected created')
+      const task = claimTask(db, primary, 'worker', epoch, now + 1)!
+      const chainId = taskChainId(db, task.id)!
+      const chainDir = join(workspace, '.hachimi-worker', chainId)
+      const reportScope = randomUUID()
+      const reportDir = join(workspace, '.hachimi-worker', reportScope)
+      mkdirSync(chainDir, { recursive: true })
+      mkdirSync(reportDir, { recursive: true })
+      const scope = randomUUID()
+      db.prepare(`
+        INSERT INTO session_bindings(home_scope,chain_id,account_id,credential_fingerprint,storage_backend,cwd,report_scope,tool_profile,mcp_signature,environment_digest,status,invalidation_reason,last_model_call_ms)
+        VALUES (?,?,?,?, 'local', ?, ?, 'scoped', 'mcp', 'dig', 'invalid', ?, ?)
+      `).run(scope, chainId, id.account, id.credential, chainDir, reportScope, reason, Date.now())
+      if (!options?.keepActiveTurn) {
+        completeTask(db, task, 'completed', now + 2, null, { text: 'done', attachments: [] })
+      }
+      if (options?.addReadyBinding) {
+        db.prepare(`
+          INSERT INTO session_bindings(home_scope,chain_id,account_id,credential_fingerprint,storage_backend,cwd,report_scope,agy_session_id,negotiated_model,tool_profile,mcp_signature,environment_digest,status,last_model_call_ms)
+          VALUES (?,?,?,?, 'local', ?, NULL, 'agy-live', 'hydrogen', 'scoped', 'mcp', 'dig', 'ready', ?)
+        `).run(randomUUID(), chainId, id.account, id.credential, chainDir, Date.now())
+      }
+      return { chainId, chainDir, reportDir, scope, task }
+    }
+
+    // 1) worker_identity_unverified preserves .hachimi-worker/<chainId>, deletes distinct reportScope, and marks purged_at_ms.
+    const unverified = makeChain('unverified-chain', 'worker_identity_unverified')
+    expect(canRemoveChainWorkdir(db, unverified.chainId)).toBe(true)
+
+    // 2) worker_idle_timeout with a live (ready) binding on the chain preserves .hachimi-worker/<chainId>.
+    const liveBindingChain = makeChain('live-binding-chain', 'worker_idle_timeout', { addReadyBinding: true })
+    expect(canRemoveChainWorkdir(db, liveBindingChain.chainId)).toBe(false)
+
+    // 3) worker_idle_timeout and worker_privacy_changed with no active turns or live bindings remove .hachimi-worker/<chainId>.
+    const idleChain = makeChain('idle-chain', 'worker_idle_timeout')
+    const privacyChain = makeChain('privacy-chain', 'worker_privacy_changed')
+    expect(canRemoveChainWorkdir(db, idleChain.chainId)).toBe(true)
+    expect(canRemoveChainWorkdir(db, privacyChain.chainId)).toBe(true)
+    expect(canRemoveChainWorkdir(db, null)).toBe(false)
+
+    // 4) worker_idle_timeout with an active (running) turn on the chain preserves .hachimi-worker/<chainId>.
+    const activeTurnChain = makeChain('active-turn-chain', 'worker_idle_timeout', { keepActiveTurn: true })
+    expect(canRemoveChainWorkdir(db, activeTurnChain.chainId)).toBe(false)
+
+    await cache.prune()
+
+    expect(existsSync(unverified.chainDir)).toBe(true)
+    expect(existsSync(unverified.reportDir)).toBe(false)
+    expect(db.prepare('SELECT 1 FROM session_bindings WHERE home_scope = ?').get(unverified.scope)).toBeUndefined()
+
+    expect(existsSync(activeTurnChain.chainDir)).toBe(true)
+    expect(existsSync(liveBindingChain.chainDir)).toBe(true)
+
+    expect(existsSync(idleChain.chainDir)).toBe(false)
+    expect(existsSync(idleChain.reportDir)).toBe(false)
+    expect(existsSync(privacyChain.chainDir)).toBe(false)
+    expect(existsSync(privacyChain.reportDir)).toBe(false)
+
+    // Finish active turn and verify clear() cleans all invalidated worker dirs on account reset / key loss,
+    // including chain dirs retained from earlier ordinary prunes.
+    completeTask(db, activeTurnChain.task, 'completed', now + 3, null, { text: 'done', attachments: [] })
+    await cache.reset('key_loss')
+    expect(existsSync(liveBindingChain.chainDir)).toBe(false)
+    expect(existsSync(unverified.chainDir)).toBe(false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('P1-5: sweeps retained chain dirs on full account/key reset and leaves failed deletions unpurged for retry', async () => {
+  if (process.getuid?.() === 0) return
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'hachimi-p1-5-')))
+  const lockedDirs: string[] = []
+  try {
+    const workspace = join(dir, 'workspace')
+    const dataDir = join(dir, 'data')
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(dataDir, { recursive: true })
+    const dbPath = join(dir, 'cache.sqlite')
+    using db = openDatabase(dbPath)
+    const primary = initializePrimary(db, now)
+    const opts = {
+      ...gatewayOptions({ HACHIMI_ISOLATED: '1', HACHIMI_APNS_URL: 'http://127.0.0.1:1', HACHIMI_AUTH_TOKEN: 'tok', HACHIMI_WORKSPACE: workspace }),
+      path: dbPath,
+      dataDir,
+      workerSessionCache: { idleMs: 1000, contextTokens: 200_000 },
+    }
+    const cache = await gatewaySessionCache(db, dataDir, opts)
+    const id = await cache.identity('local')
+
+    // (i) A chain binding referenced by session_deliveries and invalidated with worker_identity_unverified
+    // has purged_at_ms set on ordinary prune while retaining .hachimi-worker/<chainId>,
+    // then full account reset sweeps the retained directory.
+    const m1 = admitPrimaryMessage(db, primary, { localId: 'p15-retained', text: 'retained' }, { ...admit, deterministic: true, desktop: false })
+    if (m1.result !== 'created') throw new Error('expected created')
+    const t1 = claimTask(db, primary, 'worker', epoch, now + 1)!
+    const chain1 = taskChainId(db, t1.id)!
+    const chain1Dir = join(workspace, '.hachimi-worker', chain1)
+    mkdirSync(chain1Dir, { recursive: true })
+    writeFileSync(join(chain1Dir, 'old-account.txt'), 'secret')
+    const scope1 = randomUUID()
+    db.prepare(`
+      INSERT INTO session_bindings(home_scope,chain_id,account_id,credential_fingerprint,storage_backend,cwd,report_scope,tool_profile,mcp_signature,environment_digest,status,invalidation_reason,last_model_call_ms)
+      VALUES (?,?,?,?, 'local', ?, NULL, 'scoped', 'mcp', 'dig', 'invalid', 'worker_identity_unverified', ?)
+    `).run(scope1, chain1, id.account, id.credential, chain1Dir, Date.now() - 10_000)
+    db.prepare(`
+      INSERT INTO session_deliveries(id,home_scope,turn_id,generation,attempt_no,run_epoch,fence,origin_message_id,members_json,target_json,state)
+      VALUES (?,?,?,?,1,?,1,?,'[]','{}','committed')
+    `).run(randomUUID(), scope1, t1.id, 1, epoch, m1.message.id)
+    completeTask(db, t1, 'completed', now + 2, null, { text: 'done', attachments: [] })
+
+    await cache.prune()
+    expect(existsSync(chain1Dir)).toBe(true)
+    expect((db.prepare('SELECT purged_at_ms FROM session_bindings WHERE home_scope = ?').get(scope1) as { purged_at_ms: number | null }).purged_at_ms)
+      .toBeTypeOf('number')
+
+    await cache.reset('agy_auth_changed')
+    expect(existsSync(chain1Dir)).toBe(false)
+
+    // (ii) Transient workdir deletion failure leaves binding unpurged during prune(), so subsequent prune() retries and succeeds.
+    const m2 = admitPrimaryMessage(db, primary, { localId: 'p15-retry', text: 'retry' }, { ...admit, deterministic: true, desktop: false })
+    if (m2.result !== 'created') throw new Error('expected created')
+    const t2 = claimTask(db, primary, 'worker', epoch, now + 3)!
+    const chain2 = taskChainId(db, t2.id)!
+    const chain2Dir = join(workspace, '.hachimi-worker', chain2)
+    mkdirSync(chain2Dir, { recursive: true })
+    writeFileSync(join(chain2Dir, 'locked.txt'), 'locked')
+    const scope2 = randomUUID()
+    db.prepare(`
+      INSERT INTO session_bindings(home_scope,chain_id,account_id,credential_fingerprint,storage_backend,cwd,report_scope,tool_profile,mcp_signature,environment_digest,status,invalidation_reason,last_model_call_ms)
+      VALUES (?,?,?,?, 'local', ?, NULL, 'scoped', 'mcp', 'dig', 'invalid', 'worker_idle_timeout', ?)
+    `).run(scope2, chain2, id.account, id.credential, chain2Dir, Date.now() - 10_000)
+    db.prepare(`
+      INSERT INTO session_deliveries(id,home_scope,turn_id,generation,attempt_no,run_epoch,fence,origin_message_id,members_json,target_json,state)
+      VALUES (?,?,?,?,1,?,1,?,'[]','{}','committed')
+    `).run(randomUUID(), scope2, t2.id, 1, epoch, m2.message.id)
+    completeTask(db, t2, 'completed', now + 4, null, { text: 'done', attachments: [] })
+
+    chmodSync(chain2Dir, 0o555)
+    lockedDirs.push(chain2Dir)
+
+    await cache.prune()
+    expect(existsSync(chain2Dir)).toBe(true)
+    expect(db.prepare('SELECT purged_at_ms FROM session_bindings WHERE home_scope = ?').get(scope2)).toEqual({ purged_at_ms: null })
+
+    chmodSync(chain2Dir, 0o700)
+    await cache.prune()
+    expect(existsSync(chain2Dir)).toBe(false)
+    expect((db.prepare('SELECT purged_at_ms FROM session_bindings WHERE home_scope = ?').get(scope2) as { purged_at_ms: number | null }).purged_at_ms)
+      .toBeTypeOf('number')
+
+    // (iii) Transient deletion failure during full reset rejects and retains the binding unpurged until retry succeeds.
+    const m3 = admitPrimaryMessage(db, primary, { localId: 'p15-reset-retry', text: 'reset-retry' }, { ...admit, deterministic: true, desktop: false })
+    if (m3.result !== 'created') throw new Error('expected created')
+    const t3 = claimTask(db, primary, 'worker', epoch, now + 5)!
+    const chain3 = taskChainId(db, t3.id)!
+    const chain3Dir = join(workspace, '.hachimi-worker', chain3)
+    mkdirSync(chain3Dir, { recursive: true })
+    writeFileSync(join(chain3Dir, 'stale.txt'), 'stale')
+    const scope3 = randomUUID()
+    db.prepare(`
+      INSERT INTO session_bindings(home_scope,chain_id,account_id,credential_fingerprint,storage_backend,cwd,report_scope,agy_session_id,negotiated_model,tool_profile,mcp_signature,environment_digest,status,last_model_call_ms)
+      VALUES (?,?,?,?, 'local', ?, NULL, 'agy-3', 'hydrogen', 'scoped', 'mcp', 'dig', 'ready', ?)
+    `).run(scope3, chain3, id.account, id.credential, chain3Dir, Date.now())
+    db.prepare(`
+      INSERT INTO session_deliveries(id,home_scope,turn_id,generation,attempt_no,run_epoch,fence,origin_message_id,members_json,target_json,state)
+      VALUES (?,?,?,?,1,?,1,?,'[]','{}','committed')
+    `).run(randomUUID(), scope3, t3.id, 1, epoch, m3.message.id)
+    completeTask(db, t3, 'completed', now + 6, null, { text: 'done', attachments: [] })
+
+    chmodSync(chain3Dir, 0o555)
+    lockedDirs.push(chain3Dir)
+
+    await expect(cache.reset('key_loss')).rejects.toThrow()
+    expect(existsSync(chain3Dir)).toBe(true)
+    expect(db.prepare('SELECT purged_at_ms FROM session_bindings WHERE home_scope = ?').get(scope3)).toEqual({ purged_at_ms: null })
+
+    chmodSync(chain3Dir, 0o700)
+    await cache.reset('key_loss')
+    expect(existsSync(chain3Dir)).toBe(false)
+    expect((db.prepare('SELECT purged_at_ms FROM session_bindings WHERE home_scope = ?').get(scope3) as { purged_at_ms: number | null }).purged_at_ms)
+      .toBeTypeOf('number')
+  } finally {
+    for (const locked of lockedDirs) {
+      if (existsSync(locked)) chmodSync(locked, 0o700)
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('P0-2: updates session_bindings.mcp_signature on reuse so A -> A+B -> A detects B revocation', () => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, now)
+  const sigA = formatMcpCapabilitySignature({
+    v: 1,
+    connectors: { 'acc-a': { connectionId: 'conn-a', credentialVersion: 1, tools: toolCapabilityMap([{ name: 'read_a' }]) } },
+  })
+  const sigAB = formatMcpCapabilitySignature({
+    v: 1,
+    connectors: {
+      'acc-a': { connectionId: 'conn-a', credentialVersion: 1, tools: toolCapabilityMap([{ name: 'read_a' }]) },
+      'acc-b': { connectionId: 'conn-b', credentialVersion: 1, tools: toolCapabilityMap([{ name: 'read_b' }]) },
+    },
+  })
+
+  const admitChainTurn = (localId: string, chainId?: string) => {
+    const res = admitPrimaryMessage(db, primary, { localId, text: localId }, { ...admit, deterministic: true, desktop: false })
+    if (res.result !== 'created') throw new Error('expected created')
+    const claimed = claimTask(db, primary, 'worker', epoch, now + 1)!
+    if (chainId) db.prepare('UPDATE task_chain_turns SET chain_id = ? WHERE turn_id = ?').run(chainId, claimed.id)
+    return claimed
+  }
+
+  // Turn 1: A -> creates binding with sigA.
+  const t1 = admitChainTurn('turn-1-a')
+  const chainId = taskChainId(db, t1.id)!
+  const env1 = { ...env, reportScope: t1.id, mcp: sigA }
+  const c1 = claimWorkerBinding(db, t1, 1, env1, {
+    inputDigest: 'd'.repeat(64),
+    accept: (prev) => workerBindingMismatch(prev, env1, now + 10, limits, 100, true),
+  })!
+  const home1 = c1.lease.homeScope
+  startWorkerDelivery(db, c1.lease, { sessionId: 'agy-1', model: 'hydrogen', thought: 'medium', providerVersion: '1.0' })
+  recordWorkerQuiescence(db, c1.lease, { processId: 'p1', processGeneration: 1, modelCallMs: now + 11, contextTokens: 100 })
+  completeTask(db, t1, 'completed', now + 12, null, { text: 't1 done', attachments: [] })
+
+  // Turn 2: A+B -> expands permissions, reuses home1, and MUST persist sigAB on session_bindings.
+  const t2 = admitChainTurn('turn-2-ab', chainId)
+  const env2 = { ...env, reportScope: t2.id, mcp: sigAB }
+  const c2 = claimWorkerBinding(db, t2, 1, env2, {
+    inputDigest: 'e'.repeat(64),
+    accept: (prev) => workerBindingMismatch(prev, env2, now + 20, limits, 100, true),
+  })!
+  expect(c2.lease.homeScope).toBe(home1)
+  expect(c2.invalidated).toBeUndefined()
+  expect(db.prepare('SELECT mcp_signature FROM session_bindings WHERE home_scope = ?').get(home1)).toEqual({ mcp_signature: sigAB })
+  startWorkerDelivery(db, c2.lease, { sessionId: 'agy-1', model: 'hydrogen', thought: 'medium', providerVersion: '1.0' })
+  recordWorkerQuiescence(db, c2.lease, { processId: 'p2', processGeneration: 2, modelCallMs: now + 21, contextTokens: 200 })
+  completeTask(db, t2, 'completed', now + 22, null, { text: 't2 done', attachments: [] })
+
+  // Turn 3: A -> revokes B relative to persisted sigAB -> invalidates home1 and allocates fresh home_scope.
+  const t3 = admitChainTurn('turn-3-a', chainId)
+  const env3 = { ...env, reportScope: t3.id, mcp: sigA }
+  const c3 = claimWorkerBinding(db, t3, 1, env3, {
+    inputDigest: 'f'.repeat(64),
+    accept: (prev) => workerBindingMismatch(prev, env3, now + 30, limits, 100, true),
+  })!
+  expect(c3.invalidated).toBe(home1)
+  expect(c3.lease.homeScope).not.toBe(home1)
+  expect(db.prepare('SELECT status, invalidation_reason FROM session_bindings WHERE home_scope = ?').get(home1))
+    .toEqual({ status: 'invalid', invalidation_reason: 'worker_permissions_changed' })
+  expect(db.prepare('SELECT mcp_signature FROM session_bindings WHERE home_scope = ?').get(c3.lease.homeScope))
+    .toEqual({ mcp_signature: sigA })
+})

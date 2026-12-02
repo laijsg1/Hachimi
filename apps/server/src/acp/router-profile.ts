@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { launchAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
 import { agyCliDir, copyRouterToken, ensureMacLibraryLinks, privateToken, routerTokenName } from './router-credentials.ts'
-import { assertRouterCwd, routerArgs } from './scoped-router.ts'
+import { assertRouterCwd, routerLaunchArgs, zeroToolAgentName } from './scoped-router.ts'
+import type { RouterSessionMode } from './scoped-router.ts'
 
 import { seatbeltAncestors } from './project-seatbelt.ts'
 import { toolHooksConfig } from './tool-hooks.ts'
@@ -15,7 +16,6 @@ export { toolHooksConfig as routerHooksConfig }
 
 export const routerAgentProfile = new URL('../../../../deploy/hachimi-router.md', import.meta.url)
 export const routerGatePath = () => realpathSync(fileURLToPath(new URL('../../../../deploy/hachimi-router-gate.mjs', import.meta.url)))
-const macRouterArgs = routerArgs.filter((arg) => arg !== '--sandbox')
 const frontmatter = /^---\n([\s\S]*?)\n---\n/u
 const seatbelt = '/usr/bin/sandbox-exec'
 const seatbeltSystem = '/System/Library/Sandbox/Profiles/system.sb'
@@ -24,6 +24,17 @@ const fields = [
   'mainAgent: true', 'subagent: false', 'excludeDefaultComponents: true', 'inheritMcp: false',
   'inheritCustomizations: false', 'commandExecutionPolicy: "sandbox"', 'tools: []',
 ]
+
+export function zeroToolAgentProfile() {
+  return [
+    '---',
+    'name: ' + zeroToolAgentName,
+    'description: Text-only inference for Hachimi without tools.',
+    ...fields,
+    '---',
+    '',
+  ].join('\n')
+}
 
 export function readRouterAgentProfile(path: string | URL = routerAgentProfile) {
   const profile = readFileSync(path, 'utf8')
@@ -120,15 +131,12 @@ export async function macRouterProfile(options: {
   const resolvedSourceHome = realpathSync(options.sourceHome)
   const executable = realpathSync(options.executable)
   const cwd = await prepareRouterCwd(data)
-  const home = join(data, 'router-home')
+  const temporary = join(data, 'router-home')
   const source = join(agyCliDir(resolvedSourceHome), routerTokenName)
   const keychainsSource = join(resolvedSourceHome, 'Library/Keychains')
   const jetskiStateSource = join(agyCliDir(resolvedSourceHome), 'jetski_state.pbtxt')
-  const policyPath = join(home, 'router.sb')
-  const hooksPath = join(home, '.gemini/config/hooks.json')
   const hooks = toolHooksConfig(realpathSync(process.execPath), routerGatePath())
-  const profile = routerSeatbeltProfile(executable, cwd, home, port, resolvedSourceHome, deniedPorts)
-  const cleanup = () => rm(home, { recursive: true, force: true })
+  const cleanup = () => rm(temporary, { recursive: true, force: true })
   await cleanup()
 
   function fingerprint() {
@@ -136,12 +144,12 @@ export async function macRouterProfile(options: {
     accessSync(seatbelt, constants.X_OK)
     accessSync(executable, constants.X_OK)
     return routerFingerprint([executable, routerFileDigest(executable), routerFileDigest(seatbelt), routerFileDigest(seatbeltSystem),
-      routerFileDigest(seatbeltDyld), readRouterAgentProfile(), routerSeatbeltProfile(executable, 'router-empty', 'router-home', 0),
-      macRouterArgs.join(' '), hooks, routerFileDigest(routerGatePath())])
+      routerFileDigest(seatbeltDyld), readRouterAgentProfile(), zeroToolAgentProfile(), routerSeatbeltProfile(executable, 'router-empty', 'router-home', 0),
+      routerLaunchArgs('coord', { mac: true }).join(' '), routerLaunchArgs('zero_tool', { mac: true }).join(' '), hooks, routerFileDigest(routerGatePath())])
   }
 
   const initial = fingerprint()
-  let activeToken: string | undefined
+  const activeHomes = new Map<string, { credentialId: string; policy: string; managed: boolean }>()
 
   function credentialState() {
     try {
@@ -163,17 +171,24 @@ export async function macRouterProfile(options: {
     }
   }
 
+  function verifyHome(dir: string, entry: { policy: string }) {
+    const info = lstatSync(dir)
+    return info.isDirectory() && (info.mode & 0o777) === 0o700
+      && readFileSync(join(dir, 'router.sb'), 'utf8') === entry.policy
+      && readFileSync(join(dir, '.gemini/config/hooks.json'), 'utf8') === hooks
+      && readFileSync(join(agyCliDir(dir), 'settings.json'), 'utf8') === '{}\n'
+      && readFileSync(join(dir, '.gemini/config/agents/hachimi-router.md'), 'utf8') === readRouterAgentProfile()
+      && readFileSync(join(dir, '.gemini/config/agents/' + zeroToolAgentName + '.md'), 'utf8') === zeroToolAgentProfile()
+  }
+
   function available() {
     try {
       const credential = credentialState()
-      return Boolean(credential) && fingerprint() === initial && (!activeToken || (
-        activeToken === credential!.id
-        && lstatSync(home).isDirectory() && (lstatSync(home).mode & 0o777) === 0o700
-        && readFileSync(policyPath, 'utf8') === profile
-        && readFileSync(hooksPath, 'utf8') === hooks
-        && readFileSync(join(agyCliDir(home), 'settings.json'), 'utf8') === '{}\n'
-        && readFileSync(join(home, '.gemini/config/agents/hachimi-router.md'), 'utf8') === readRouterAgentProfile()
-      ))
+      if (!credential || fingerprint() !== initial) return false
+      for (const [dir, entry] of activeHomes) {
+        if (entry.credentialId !== credential.id || !verifyHome(dir, entry)) return false
+      }
+      return true
     } catch {
       return false
     }
@@ -181,36 +196,48 @@ export async function macRouterProfile(options: {
 
   return {
     cwd, fingerprint: initial, available,
-    async prepare(): Promise<LaunchOptions> {
+    async prepare(cacheHome?: string, mode: RouterSessionMode = 'coord'): Promise<LaunchOptions> {
       if (!available()) throw new Error('router_profile_unavailable')
       const credential = credentialState()
       if (!credential) throw new Error('router_profile_unavailable')
-      const cli = agyCliDir(home)
-      const agents = join(home, '.gemini/config/agents')
+      const targetHome = cacheHome ?? temporary
+      const targetPolicy = routerSeatbeltProfile(executable, cwd, targetHome, port, resolvedSourceHome, deniedPorts)
+      const targetPolicyPath = join(targetHome, 'router.sb')
+      const targetHooksPath = join(targetHome, '.gemini/config/hooks.json')
+      const cli = agyCliDir(targetHome)
+      const agents = join(targetHome, '.gemini/config/agents')
       try {
-        await mkdir(home, { mode: 0o700 })
+        if (!cacheHome) await mkdir(targetHome, { mode: 0o700 })
         await Promise.all([mkdir(cli, { recursive: true, mode: 0o700 }), mkdir(agents, { recursive: true, mode: 0o700 })])
         await Promise.all([
           ...(credential.kind === 'file' ? [copyRouterToken(source, join(cli, routerTokenName), 0o400)] : []),
-          ensureMacLibraryLinks(home, resolvedSourceHome),
+          ensureMacLibraryLinks(targetHome, resolvedSourceHome),
           writeFile(join(cli, 'settings.json'), '{}\n', { flag: 'wx', mode: 0o400 }),
           writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(), { flag: 'wx', mode: 0o400 }),
-          writeFile(hooksPath, hooks, { flag: 'wx', mode: 0o400 }),
-          writeFile(policyPath, profile, { flag: 'wx', mode: 0o400 }),
+          writeFile(join(agents, zeroToolAgentName + '.md'), zeroToolAgentProfile(), { flag: 'wx', mode: 0o400 }),
+          writeFile(targetHooksPath, hooks, { flag: 'wx', mode: 0o400 }),
+          writeFile(targetPolicyPath, targetPolicy, { flag: 'wx', mode: 0o400 }),
         ])
-        await chmod(home, 0o700)
-        activeToken = credential.id
+        await chmod(targetHome, 0o700)
+        activeHomes.set(targetHome, { credentialId: credential.id, policy: targetPolicy, managed: !cacheHome })
         if (!available()) throw new Error('router_profile_changed')
-        return { executable, args: macRouterArgs, cwd, home, seatbeltProfile: policyPath, routerProxy: routerProxyUrl(port, proxyKey) }
+        return { executable, args: routerLaunchArgs(mode, { mac: true }), cwd, home: targetHome, seatbeltProfile: targetPolicyPath, routerProxy: routerProxyUrl(port, proxyKey) }
       } catch (error) {
-        activeToken = undefined
-        await cleanup()
+        activeHomes.delete(targetHome)
+        if (!cacheHome) await rm(targetHome, { recursive: true, force: true })
         throw error
       }
     },
-    async cleanup() {
-      activeToken = undefined
-      await cleanup()
+    async cleanup(targetHome?: string) {
+      if (targetHome !== undefined) {
+        const entry = activeHomes.get(targetHome)
+        activeHomes.delete(targetHome)
+        if (entry?.managed) await rm(targetHome, { recursive: true, force: true })
+        return
+      }
+      const managedDirs = [...activeHomes.entries()].filter(([, entry]) => entry.managed).map(([dir]) => dir)
+      activeHomes.clear()
+      await Promise.all([cleanup(), ...managedDirs.map((dir) => rm(dir, { recursive: true, force: true }))])
     },
   }
 }

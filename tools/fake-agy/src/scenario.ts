@@ -14,6 +14,7 @@ const option = z.strictObject({
 
 const steps = z.array(z.discriminatedUnion('type', [
   mcpCall,
+  z.strictObject({ type: z.literal('recall_user_message') }),
   memoryReplyStep,
   ambientReplyStep,
   projectStep,
@@ -30,14 +31,15 @@ const steps = z.array(z.discriminatedUnion('type', [
       z.strictObject({ outcome: z.literal('cancelled') }),
     ]),
   }),
+  z.strictObject({ type: z.literal('private_path'), path: z.string().startsWith('/') }),
   z.strictObject({ type: z.literal('gate'), name: z.string().regex(/^[a-z0-9_-]+$/iu) }),
   z.strictObject({ type: z.literal('effect'), name: z.string().regex(/^[a-z0-9_-]+$/iu) }),
   z.strictObject({ type: z.literal('fault'), mode: z.enum(['hang', 'exit', 'invalid_json', 'rate_limit']) }),
   z.strictObject({ type: z.literal('report'), name: z.string().regex(/^[\p{L}\p{N}_-]+\.(?:md|json|txt)$/iu), content: z.string(), label: z.string().min(1).default('报告') }),
   z.strictObject({ type: z.literal('router_tool'), name: z.string(), callId: z.string(), input: z.unknown() }),
-  z.strictObject({ type: z.literal('intent_tool'), callId: z.string() }),
+  z.strictObject({ type: z.literal('control_proposal'), action: z.enum(['stop_worker', 'steer_worker', 'append_worker']), instruction: z.string().optional() }),
   z.strictObject({ type: z.literal('coord_call'), name: z.string(), callId: z.string(), input: z.record(z.string(), z.unknown()) }),
-  z.strictObject({ type: z.literal('intent_reply'), intent: z.enum(['none', 'stop', 'steer', 'ambiguous']), target: z.string().optional(), instruction: z.string().optional() }),
+  z.strictObject({ type: z.literal('intent_reply'), intent: z.enum(['none', 'stop', 'steer', 'append', 'ambiguous']), target: z.string().optional(), source: z.string().optional(), instruction: z.string().optional() }),
   z.strictObject({ type: z.literal('antigravity_amp_glitch'), text: z.string() }),
   z.strictObject({
     type: z.literal('assert_blocks'), image: z.number().int().nonnegative(), embeddedText: z.number().int().nonnegative(),
@@ -53,6 +55,7 @@ export const scenarioSchema = execution.extend({
   sessionMode: z.enum(['default', 'accept-edits', 'plan', 'unconfirmed']).default('default'),
   configGates: z.array(z.string().regex(/^[a-z0-9_-]+$/iu)).default([]),
   acceptConfigOption: z.boolean().default(true),
+  resumeOffersNeon: z.boolean().default(false),
   routerHideConfig: z.boolean().default(false),
   routerModelMenu: z.array(z.string()).optional(),
   routerNeonMedium: z.boolean().default(true),
@@ -63,9 +66,9 @@ export const scenarioSchema = execution.extend({
 
 export type Scenario = z.output<typeof scenarioSchema>
 
-export async function readScenario(path: string | undefined, inline?: string) {
+export async function readScenario(path: string | undefined, inline?: string, wait = true) {
   const scenario = scenarioSchema.parse(inline ? JSON.parse(inline) : path ? JSON.parse(await readFile(path, 'utf8')) : { steps: [] })
-  if (scenario.startupDelayMs) await new Promise<void>((resolve) => setTimeout(resolve, scenario.startupDelayMs))
+  if (wait && scenario.startupDelayMs) await new Promise<void>((resolve) => setTimeout(resolve, scenario.startupDelayMs))
   return scenario
 }
 
@@ -78,7 +81,12 @@ export type PromptBlocks = z.infer<typeof promptSchema>
 
 export function parsePrompt(prompt: unknown) {
   const blocks = promptSchema.parse(prompt)
-  const content = blocks.findLast((block) => block.type === 'text')?.text ?? ''
+  const origins = blocks.flatMap((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'origin'
+    && typeof block._meta.messageId === 'string' ? [block.text] : [])
+  const texts = blocks.filter((block) => block.type === 'text')
+  const steer = texts.findLast((block) => block._meta?.['hachimi/context'] === 'steer' || block._meta?.['hachimi/context'] === 'append')
+  const last = texts.at(-1)
+  const content = origins.length ? steer?.text ?? origins.join('\n\n') : last?.text ?? ''
   const text = /^<authenticated_origin_user_request>\n([\s\S]*)\n<\/authenticated_origin_user_request>$/u.exec(content)?.[1]
     ?.replaceAll('&lt;/authenticated_origin_user_request&gt;', '</authenticated_origin_user_request>') ?? content
   const channel = blocks.some((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'router')

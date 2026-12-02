@@ -1,3 +1,4 @@
+import { admitWorkerFixture } from './support/worker-admission.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,10 +10,11 @@ import { recallContext } from '../src/db/context-recall.ts'
 import { recordCronRun, saveCronJob } from '../src/db/cron.ts'
 import { recordHeartbeatNotice } from '../src/db/heartbeat.ts'
 import { commitRouterMutation } from '../src/db/router-decisions.ts'
-import { openDatabase, transaction } from '../src/db/database.ts'
+import { cloneDatabase, createTemplateDatabase, openDatabase, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readFrozenContext, readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
+import type { QueueLane } from '../src/db/primary-tasks.ts'
 import { admitRoutine } from '../src/db/routine-admission.ts'
 import { saveRoutine } from '../src/db/routines.ts'
 import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
@@ -23,17 +25,20 @@ import { initializePrimary } from '../src/db/workbench-state.ts'
 import { drainMemory } from './support/memory.ts'
 import { checkLatestReopen, removeContextSchema } from './support/schema.ts'
 
+const templateDb = createTemplateDatabase()
+
 function harness(db: ReturnType<typeof openDatabase>) {
   const sessionId = initializePrimary(db, 1)
   let clock = 2
   function admit(input: PrimaryMessageRequest, deterministic = false) {
-    const result = admitPrimaryMessage(db, sessionId, input, {
+    const result = (deterministic ? admitWorkerFixture : admitPrimaryMessage)(db, sessionId, input, {
       now: clock++, deterministic, desktop: false, runEpoch: 'epoch', maxPromptBytes: 12 * 1024 ** 2,
     })
     if (result.result !== 'created') throw new Error('expected admission')
     return result
   }
-  function claim(lane: 'router' | 'worker') {
+  function claim(lane: QueueLane) {
+    if (lane === 'router') clock += 1001
     const task = claimTask(db, sessionId, lane, 'epoch', clock++)
     if (!task) throw new Error('expected queued task')
     return task
@@ -66,7 +71,7 @@ function harness(db: ReturnType<typeof openDatabase>) {
 }
 
 it('archives B immediately, stops before live A, folds through silent cancellation, and keeps the queued read frozen', () => {
-  using db = openDatabase(':memory:')
+  using db = cloneDatabase(templateDb)
   const h = harness(db)
   const prefix = h.direct('prefix')
   const first = h.admit({ localId: 'a', text: 'Delayed alpha' }, true)
@@ -102,7 +107,7 @@ it('archives B immediately, stops before live A, folds through silent cancellati
 })
 
 it('freezes context and memory across dispatch and authenticated steering, indexing each terminal generation', () => {
-  using db = openDatabase(':memory:')
+  using db = cloneDatabase(templateDb)
   const h = harness(db)
   initializeMemory(db, { memory: 'initial' }, 1)
   const root = h.admit({ localId: 'root', text: 'origin' })
@@ -138,7 +143,7 @@ it('freezes context and memory across dispatch and authenticated steering, index
 it('archives interleaved direct, worker, cancelled and steered chains exactly once and keeps a contiguous checkpoint', () => {
   fc.assert(fc.property(fc.array(fc.tuple(fc.constantFrom('direct', 'worker', 'cancel', 'steer'), fc.nat(50)),
     { minLength: 50, maxLength: 50 }), (schedule) => {
-    using db = openDatabase(':memory:')
+    using db = cloneDatabase(templateDb)
     const h = harness(db)
     const active: { action: string; task: TurnV2 }[] = []
     const roots = new Map<string, { seq: number; settled: boolean }>()
@@ -233,7 +238,7 @@ it('upgrades v8 in place, preserves queued v1 and NULL snapshots and backfills s
 })
 
 it('archives reminder, heartbeat, routine and v1 completion in their own kinds with factual speakers', () => {
-  using db = openDatabase(':memory:')
+  using db = cloneDatabase(templateDb)
   const h = harness(db)
   const { sessionId } = h
   saveCronJob(db, { id: 'cron', sessionId, expression: '* * * * *', timeZone: 'UTC', message: 'reminder',
@@ -248,7 +253,7 @@ it('archives reminder, heartbeat, routine and v1 completion in their own kinds w
     deletedAtMs: null, lastRunAtMs: null, lastStatus: null })
   const routine = admitRoutine(db, sessionId, 'routine', { kind: 'manual', key: 'manual' }, 'epoch', 4)?.task
   expect(routine?.message.role).toBe('system')
-  h.finish(h.claim('worker'), 'routine outcome')
+  h.finish(h.claim('background'), 'routine outcome')
   const legacy = beginTurnWithUserMessage(db, { sessionId, localId: 'legacy', text: 'legacy question', runEpoch: 'epoch', now: 5 })
   if (!legacy.turn) throw new Error('legacy turn expected')
   completeTurnTransaction(db, { turn: legacy.turn, status: 'completed', now: 6, reason: null,
@@ -262,7 +267,7 @@ it('archives reminder, heartbeat, routine and v1 completion in their own kinds w
 })
 
 it('recalls across closed primary and child archives using each session watermark and the frozen settlement order', () => {
-  using db = openDatabase(':memory:')
+  using db = cloneDatabase(templateDb)
   const h = harness(db)
   const primary = h.direct('PrimaryArchiveMarker')
   const branch = (localId: string, fromMessageId?: string) => {

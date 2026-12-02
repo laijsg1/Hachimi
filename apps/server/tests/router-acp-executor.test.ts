@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -5,14 +7,22 @@ import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { pipeline } from 'node:stream/promises'
 import { expect, it } from 'vitest'
+import type { UsageAttempt, UsageCapture } from '../src/model-usage-types.ts'
+import type { TurnV2 } from '@hachimi/protocol'
 import { launchAcpProcess } from '../src/acp/process-launcher.ts'
 import { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
 import { RouterAcpExecutor } from '../src/acp/router-acp-executor.ts'
+import { createSessionCache, prepareSessionCacheRoot } from '../src/acp/session-cache-home.ts'
+import type { PromptObservation } from '../src/acp/prompt-observer.ts'
+import type { RouterContinuation, RouterSetup } from '../src/acp/router-acp-executor.ts'
 import { readRouterPromptBody } from '../src/acp/router-profile.ts'
 import { assertRouterCwd, routerArgs, scopedRouterInput, zeroToolPrompt } from '../src/acp/scoped-router.ts'
 import { createMemoryBudget, gatewayReserveBytes, routerReserveBytes } from '../src/services/memory-budget.ts'
 import { modelIntentVerifier, verifyRouterIntent } from '../src/services/router-intent-guard.ts'
 import { createRouterCoordServer } from '../src/services/router-coord-server.ts'
+import type { RouterTool } from '../src/services/router-tools.ts'
+
+const microUsage = { role: 'micro', origin: 'router_intent' } as const
 
 const fake = new URL('../../../tools/fake-agy/src/main.ts', import.meta.url)
 const worker = { id: 'router', sessionId: 'primary', userMessageId: 'user', generation: 1, runEpoch: 'epoch' }
@@ -34,20 +44,22 @@ async function routerFixture(spec: object, options?: Options) {
   const wireLog = join(dir, 'wire')
   await writeFile(path, JSON.stringify(spec))
   const coord = await createRouterCoordServer()
+  const cache = createSessionCache(await prepareSessionCacheRoot(dir, 'router'))
   let launches = 0
   let firstOutput: Readable | undefined
   const memory = { hostMemAvailable: gatewayReserveBytes + 2000, cgroupAvailable: Infinity }
   const budget = createMemoryBudget({ probe: () => memory, startupPeakBytes: 150, steadyBytes: 150, routerBytes: 20, maxPhysicalWorkerSlots: 2 })
   const router = new RouterAcpExecutor({
     cwd, port: coord.port, available: () => true,
-    async launch() {
+    async launch(_signal, _mode, activation) {
       launches++
+      const storage = activation && await cache.activate(activation, true)
       const transport = launchAcpProcess({
-        executable: process.execPath, cwd, args: [fileURLToPath(fake), ...routerArgs],
+        executable: process.execPath, cwd, home: storage?.home, args: [fileURLToPath(fake), ...routerArgs],
         fakeAgy: { scenarioPath: path, dumpPath, gateDir: dir, wireLog },
       }, true)
       firstOutput ??= transport.stdout
-      return transport
+      return storage ? { ...transport, seal: storage.finish, drained: () => true } : transport
     },
     async cleanup() {},
   }, budget.reserveRouterResident, options)
@@ -55,15 +67,18 @@ async function routerFixture(spec: object, options?: Options) {
     dir, cwd, coord, router, budget, memory,
     get launches() { return launches },
     failFirstTransport() { firstOutput?.emit('error', new Error('late transport failure')) },
+    staleFrames(frames: object[]) {
+      for (const value of frames) firstOutput?.emit('data', Buffer.from(JSON.stringify(value) + '\n'))
+    },
     async wire() { return readFile(wireLog, 'utf8') },
-    async run(userText: string, signal = new AbortController().signal, disconnected = () => {}, onPolicyViolation?: (reason: string) => void) {
+    async run(userText: string, signal = new AbortController().signal, disconnected = () => {}, onPolicyViolation?: (reason: string) => void, continuation?: RouterContinuation) {
       const release = budget.reserveRouter()
       if (!release) throw new Error('Router contention')
       const round = coord.issue(worker as Parameters<typeof coord.issue>[0], signal, () => true, () => [], disconnected)
       const seen: string[] = []
       try {
-        const status = await router.execute({ mode: 'coord', blocks: [{ type: 'text', text: userText }], coordination: round.server,
-          signal, onPolicyViolation, text: (delta) => seen.push(delta), onDisconnected: () => { round.revoke(); disconnected() } })
+        const status = await router.execute({ mode: 'coord', usage: { role: 'router', origin: 'router_coord' }, blocks: [{ type: 'text', text: userText }], coordination: round.server,
+          signal, onPolicyViolation, continuation, text: (delta) => seen.push(delta), onDisconnected: () => { round.revoke(); disconnected() } })
         return { status, seen }
       } finally { round.revoke(); release() }
     },
@@ -124,8 +139,8 @@ it('runs Hydrogen inference with an empty manifest and retires the process on to
   ] }] }, async (f) => {
     const channel = new ModelTierChannel(f.router)
     const signal = new AbortController().signal
-    expect(await channel.infer('hydrogen', 'classify intent', signal, 'foreground')).toBe('{"intent":"none"}')
-    expect(await channel.infer('hydrogen', 'unexpected tool', signal, 'foreground')).toBeUndefined()
+    expect(await channel.infer('hydrogen', 'classify intent', signal, microUsage, 'foreground')).toBe('{"intent":"none"}')
+    expect(await channel.infer('hydrogen', 'unexpected tool', signal, microUsage, 'foreground')).toBeUndefined()
     const sessions = (await f.wire()).trim().split('\n').map((line) => JSON.parse(JSON.parse(line).line))
       .filter((frame) => frame.method === 'session/new')
     expect(sessions.map(({ params }) => params)).toEqual(Array.from({ length: 2 }, () => ({
@@ -205,8 +220,9 @@ it('blocks authentication, cwd drift, foreign MCP, and truncated frames before f
       await expect(pipeline(Readable.from([Buffer.from(invalid)]), gate)).rejects.toThrow()
     }
     const grant = f.coord.issue(worker as Parameters<typeof f.coord.issue>[0], new AbortController().signal, () => true, () => [], () => {})
-    const valid = frame('session/new', { cwd: f.cwd, mcpServers: [grant.server] })
-    const gate = scopedRouterInput(f.cwd, f.coord.port)
+    const append = readRouterPromptBody()
+    const valid = frame('session/new', { cwd: f.cwd, mcpServers: [grant.server], _meta: { antigravity: { systemPrompt: { append } } } })
+    const gate = scopedRouterInput(f.cwd, f.coord.port, undefined, append)
     const output: Buffer[] = []
     gate.on('data', (chunk: Buffer) => output.push(chunk))
     await pipeline(Readable.from([Buffer.from(valid.slice(0, 20)), Buffer.from(valid.slice(20))]), gate)
@@ -268,7 +284,7 @@ it('validates Router append metadata at every nesting level', async () => {
       Readable.from([Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/new', params }) + '\n')]),
       scopedRouterInput(f.cwd, f.coord.port, undefined, append).resume(),
     )
-    await expect(send(base)).resolves.toBeUndefined()
+    await expect(send(base)).rejects.toThrow('router_session_forbidden')
     await expect(send({ ...base, _meta: meta })).resolves.toBeUndefined()
     for (const invalid of [null, [], {}, { ...meta, extra: true }, { antigravity: { extra: true, ...meta.antigravity } },
       { antigravity: { systemPrompt: { append, replace: 'other' } } }, { antigravity: { systemPrompt: { append: 'other' } } }]) {
@@ -289,7 +305,7 @@ it.each([
   const timings: unknown[] = []
   await usingRouter({ ...spec, steps: [] }, async (f) => {
     const channel = new ModelTierChannel(f.router)
-    expect(await channel.infer('neon', 'fall back', new AbortController().signal)).toBe('')
+    expect(await channel.infer('neon', 'fall back', new AbortController().signal, microUsage)).toBe('')
     expect(offers).toEqual([{ model, thoughtLevel, fallback }])
     expect(timings).toEqual([{ tier: 'neon', mode: 'zero_tool', sessionSetupMs: expect.any(Number), promptMs: expect.any(Number) }])
     expect(await f.wire()).toContain('session/prompt')
@@ -302,7 +318,7 @@ it.each([
 it('keeps zero-tool inference pending when no model is reported', async () => {
   await usingRouter({ routerHideConfig: true, steps: [] }, async (f) => {
     const channel = new ModelTierChannel(f.router)
-    expect(await channel.infer('neon', 'no confirmed model', new AbortController().signal)).toBeUndefined()
+    expect(await channel.infer('neon', 'no confirmed model', new AbortController().signal, microUsage)).toBeUndefined()
     expect(await f.wire()).not.toContain('session/prompt')
     expect(f.budget.routerResidentBytes).toBe(0)
   })
@@ -316,7 +332,7 @@ it('recycles the hot process when negotiation omits offer.model instead of keepi
     expect(f.budget.routerResidentBytes).toBe(0)
 
     const channel = new ModelTierChannel(f.router)
-    expect(await channel.infer('neon', 'zero tool without model', new AbortController().signal)).toBeUndefined()
+    expect(await channel.infer('neon', 'zero tool without model', new AbortController().signal, microUsage)).toBeUndefined()
     expect(f.launches).toBe(2)
     expect(f.budget.routerResidentBytes).toBe(0)
 
@@ -337,9 +353,10 @@ it('verifies a worker target after a cold Hydrogen ACP start taking 2500ms', asy
   ] }] }, async (f) => {
     const channel = new ModelTierChannel(f.router)
     const control = await verifyRouterIntent({
+      version: 1, sourceMessageId: 'user-id', replyToMessageId: null,
       originUserText: 'Please stop preparing the draft', activeWorkers: [worker], referencedWorker: null,
-    }, new AbortController().signal, modelIntentVerifier(channel))
-    expect(control).toMatchObject({ intent: 'stop', turnId: worker.turnId, generation: 1 })
+    }, new AbortController().signal, modelIntentVerifier(channel), microUsage)
+    expect(control).toMatchObject({ outcome: 'control', control: { intent: 'stop', turnId: worker.turnId, generation: 1 } })
   })
 }, 10000)
 
@@ -352,13 +369,13 @@ it('cancels timed-out background inference and ignores late text from its sessio
   ] }, async (f) => {
     const channel = new ModelTierChannel(f.router)
     const signal = new AbortController().signal
-    const received = await channel.infer('hydrogen', 'warm', signal)
+    const received = await channel.infer('hydrogen', 'warm', signal, microUsage)
     expect(received).toBe('')
-    expect(await channel.execute({ mode: 'zero_tool', tier: 'hydrogen', signal,
+    expect(await channel.execute({ mode: 'zero_tool', usage: microUsage, tier: 'hydrogen', signal,
       blocks: [{ type: 'text', text: 'deadline' }], text: () => { throw new Error('Unexpected text') },
-    }, 'background', 500)).toBe('cancelled')
+    }, 'background', 2000)).toBe('cancelled')
     expect(await f.wire()).toContain('session/cancel')
-    expect(await channel.infer('neon', 'fresh', signal)).toBe('fresh')
+    expect(await channel.infer('neon', 'fresh', signal, microUsage)).toBe('fresh')
     expect(f.launches).toBe(1)
   })
 })
@@ -368,8 +385,662 @@ it('rejects a permission request from a zero-tool session before any text can be
   await usingRouter({ steps: [{ type: 'permission', toolCall: { toolCallId: '1', name: 'mcp_hachimi_coord_list_workers' },
     options: offers, expect: { outcome: 'cancelled' } }] }, async (f) => {
     const channel = new ModelTierChannel(f.router)
-    expect(await channel.infer('neon', 'forbidden permission', new AbortController().signal)).toBeUndefined()
+    expect(await channel.infer('neon', 'forbidden permission', new AbortController().signal, microUsage)).toBeUndefined()
     expect(await f.wire()).toMatch(/direction":"in.*outcome.*cancelled/u)
     expect(f.budget.routerResidentBytes).toBe(0)
   })
+})
+
+
+it('drains the old PID before same-ID resume and isolates late text, usage, tools and permission', async () => {
+  const states: string[] = []
+  await usingRouter({ usage: true, resumeOffersNeon: true, steps: [], variants: [
+    { startsWith: 'second', steps: [{ type: 'gate', name: 'resume-active' },
+      { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'current reply' } } }] },
+  ] }, async (f) => {
+    const homeScope = randomUUID()
+    const routerId = randomUUID()
+    const account = randomUUID()
+    const epoch = randomUUID()
+    let setup: RouterSetup | undefined
+    const observed: number[] = []
+    function continuation(fence: number): RouterContinuation {
+      const previous = fence === 1 ? undefined : setup
+      return {
+        scope: { format: 1, role: 'router', mode: 'coord', homeScope, routerId, account, epoch, fence,
+          credential: 'anonymous', cwd: f.cwd, sessionId: previous?.sessionId },
+        expected: previous,
+        verifyIdentity: () => Promise.resolve(true),
+        beforePrompt(value) { setup = value },
+        observeContext(tokens) { observed.push(tokens) },
+        captured() {},
+        settled(stored, drained) { states.push(stored && drained ? 'stored' : 'invalid') },
+      }
+    }
+    expect((await f.run('seed', undefined, undefined, undefined, continuation(1))).status).toBe('completed')
+    const seed = setup!
+    const firstWire = JSON.parse((await f.wire()).trim().split('\n')[0]!) as { pid: number }
+    expect(() => process.kill(firstWire.pid, 0)).toThrow()
+    const current = f.run('second', undefined, undefined, undefined, continuation(2))
+    await expect.poll(() => readFile(join(f.dir, 'resume-active.reached'), 'utf8').catch(() => undefined), poll).toBe('')
+    const update = (payload: object) => ({
+      jsonrpc: '2.0', method: 'session/update', params: { sessionId: seed.sessionId, update: payload },
+    })
+    f.staleFrames([
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'old output' } }),
+      update({ sessionUpdate: 'usage_update', used: 99, size: 100 }),
+      update({ sessionUpdate: 'tool_call', toolCallId: randomUUID(), name: 'mcp_hachimi_coord_dispatch_worker' }),
+      { jsonrpc: '2.0', id: 900, method: 'session/request_permission', params: {
+        sessionId: seed.sessionId, toolCall: { name: 'mcp_hachimi_coord_dispatch_worker' }, options: [],
+      } },
+    ])
+    await writeFile(join(f.dir, 'resume-active.release'), '')
+    expect(await current).toEqual({ status: 'completed', seen: ['current reply'] })
+    expect(setup).toMatchObject({ sessionId: seed.sessionId, model: 'gemini-4-hydrogen', thought: 'low' })
+    expect(setup?.processId).not.toBe(seed.processId)
+    expect(observed).toEqual([12, 12])
+    expect(states).toEqual(['stored', 'stored'])
+    expect(f.launches).toBe(2)
+  }, { model: 'gemini-4-hydrogen', thought: 'low' })
+})
+
+it('stays available and queues foreground coord while a dying zero_tool process is still stopping', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-router-teardown-')))
+  const cwd = join(dir, 'router-empty')
+  await mkdir(cwd, { mode: 0o555 })
+  const path = join(dir, 'fixture.json')
+  await writeFile(path, JSON.stringify({ steps: [], variants: [
+    { startsWith: 'slow-bg', steps: [{ type: 'gate', name: 'bg' }] },
+  ] }))
+  const coord = await createRouterCoordServer()
+  const memory = { hostMemAvailable: gatewayReserveBytes + 2000, cgroupAvailable: Infinity }
+  const budget = createMemoryBudget({ probe: () => memory, startupPeakBytes: 150, steadyBytes: 150, routerBytes: 20, maxPhysicalWorkerSlots: 2 })
+  const stopping = Promise.withResolvers<void>()
+  const releaseStop = Promise.withResolvers<void>()
+  let launches = 0
+  const router = new RouterAcpExecutor({
+    cwd, port: coord.port, available: () => true,
+    async launch() {
+      const current = ++launches
+      const transport = launchAcpProcess({
+        executable: process.execPath, cwd, args: [fileURLToPath(fake), ...routerArgs],
+        fakeAgy: { scenarioPath: path, dumpPath: join(dir, 'dump'), gateDir: dir },
+      }, true)
+      if (current > 1) return transport
+      return {
+        ...transport,
+        async stop() {
+          stopping.resolve()
+          await releaseStop.promise
+          await transport.stop()
+        },
+      }
+    },
+    async cleanup() {},
+  }, budget.reserveRouterResident, { idleMs: 25 })
+  const channel = new ModelTierChannel(router)
+  try {
+    const signal = new AbortController().signal
+    expect(await channel.infer('hydrogen', 'warm', signal, microUsage)).toBe('')
+    await stopping.promise
+    // Idle stop has aborted proc.death while transport.closed has not resolved yet.
+    expect(router.available()).toBe(true)
+    expect(channel.available()).toBe(true)
+    const round = coord.issue(worker as Parameters<typeof coord.issue>[0], signal, () => true, () => [], () => {})
+    const fg = channel.execute({
+      mode: 'coord', usage: { role: 'router', origin: 'router_coord' },
+      blocks: [{ type: 'text', text: 'after idle teardown' }],
+      coordination: round.server, signal, text: () => {},
+    }, 'foreground')
+    releaseStop.resolve()
+    expect(await fg).toBe('completed')
+    round.revoke()
+    expect(launches).toBe(2)
+  } finally {
+    releaseStop.resolve()
+    await Promise.all([channel.close(), coord.close()])
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+async function residentFixture(spec: object, options: Options = {}) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-resident-test-')))
+  const cwd = join(dir, 'router-empty')
+  await mkdir(cwd, { mode: 0o555 })
+  const path = join(dir, 'fixture.json')
+  const dumpPath = join(dir, 'dump')
+  const wireLog = join(dir, 'wire')
+  await writeFile(path, JSON.stringify(spec))
+  const coord = await createRouterCoordServer()
+  const cache = createSessionCache(await prepareSessionCacheRoot(dir, 'router'))
+  let launches = 0
+  let coordLaunches = 0
+  let microLaunches = 0
+  const usageRecords: { attempt: UsageAttempt; capture?: UsageCapture }[] = []
+  const usageSink = {
+    begin(attempt: UsageAttempt) { usageRecords.push({ attempt }) },
+    finish(attempt: UsageAttempt, capture: UsageCapture) {
+      const entry = usageRecords.find((item) => item.attempt.id === attempt.id)
+      if (entry) entry.capture = capture
+    },
+  }
+  const memory = { hostMemAvailable: gatewayReserveBytes + 2000, cgroupAvailable: Infinity }
+  const budget = createMemoryBudget({ probe: () => memory, startupPeakBytes: 150, steadyBytes: 150, routerBytes: 20, maxPhysicalWorkerSlots: 2 })
+  const boundary = {
+    cwd, port: coord.port, available: () => true,
+    async launch(_signal: AbortSignal, mode: 'coord' | 'zero_tool', activation?: Parameters<NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[0]['launch']>>[2]) {
+      launches++
+      if (mode === 'coord') coordLaunches++
+      else microLaunches++
+      const storage = activation && await cache.activate(activation, true)
+      const transport = launchAcpProcess({
+        executable: process.execPath, cwd, home: storage?.home,
+        args: [fileURLToPath(fake), ...routerArgs, ...(mode === 'zero_tool' ? ['--agent', 'hachimi-zero-tool'] : [])],
+        fakeAgy: { scenarioPath: path, dumpPath, gateDir: dir, wireLog },
+      }, true)
+      return storage ? { ...transport, seal: storage.finish, drained: () => true } : transport
+    },
+    async cleanup() {},
+  }
+  const router = new RouterAcpExecutor(boundary, budget.reserveRouterResident, { coord, usageSink, ...options })
+  const micro = new RouterAcpExecutor(boundary, budget.reserveRouterResident, { usageSink })
+  const microChannel = new ModelTierChannel(micro)
+  return {
+    dir, cwd, coord, cache, budget, router, micro, microChannel, usageRecords,
+    get launches() { return launches },
+    get coordLaunches() { return coordLaunches },
+    get microLaunches() { return microLaunches },
+    async wireFrames() {
+      const raw = await readFile(wireLog, 'utf8')
+      return raw.trim().split('\n').map((line) => JSON.parse(line) as { pid: number; direction: string; line: string })
+        .map((entry) => ({ ...entry, frame: JSON.parse(entry.line) as Record<string, unknown> }))
+    },
+    async runTurn(userText: string, continuation: RouterContinuation, tool: RouterTool = () => ([]), signal = new AbortController().signal) {
+      const release = budget.reserveRouter()
+      if (!release) throw new Error('Router contention')
+      const seen: string[] = []
+      const turn = {
+        id: randomUUID(), sessionId: continuation.scope.routerId, userMessageId: randomUUID(),
+        source: 'router', title: 'Router', executionStatus: 'running', generation: 1,
+        inputWatermarkSeq: 1, memoryRevision: 1, runEpoch: continuation.scope.epoch, startedAtMs: Date.now(),
+        parentTurnId: null, dispatchKey: null, endedAtMs: null, reason: null, hasPendingApproval: false,
+      } satisfies TurnV2
+      try {
+        const status = await router.execute({
+          mode: 'coord',
+          usage: { role: 'router', origin: 'router_coord', productSessionId: continuation.scope.routerId, turnId: turn.id, turnGeneration: 1 },
+          blocks: [{ type: 'text', text: userText }],
+          turnLease: { task: turn, live: () => !signal.aborted, tool },
+          continuation,
+          signal,
+          text: (delta) => seen.push(delta),
+        })
+        return { status, seen }
+      } finally { release() }
+    },
+    async close() {
+      await Promise.all([router.close(), microChannel.close(), coord.close()])
+      await rm(dir, { recursive: true, force: true })
+    },
+  }
+}
+
+it('reuses a single resident coord process across turns with 0 restarts, 1 session/new, and clears opened on exit', async () => {
+  const f = await residentFixture({
+    usage: true,
+    steps: [{ type: 'coord_call', name: 'list_workers', callId: 'c1', input: {} }, { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } } }],
+  }, { model: 'gemini-4-neon', thought: 'medium' })
+  try {
+    const homeScope = randomUUID()
+    const routerId = randomUUID()
+    const account = randomUUID()
+    const epoch = randomUUID()
+    const setups: RouterSetup[] = []
+    const toolCalls: string[] = []
+    let fence = 0
+    const nextContinuation = (): RouterContinuation => {
+      const prev = setups.at(-1)
+      return {
+        scope: { format: 1, role: 'router', mode: 'coord', homeScope, routerId, account, epoch, fence: ++fence,
+          credential: 'anonymous', cwd: f.cwd, sessionId: prev?.sessionId },
+        expected: prev,
+        verifyIdentity: () => Promise.resolve(true),
+        beforePrompt: (s) => setups.push(s),
+        observeContext() {},
+        captured() {},
+        settled(stored, drained) { expect(stored && drained).toBe(true) },
+      }
+    }
+
+    for (let i = 0; i < 3; i++) {
+      const res = await f.runTurn('turn ' + i, nextContinuation(), (call) => { toolCalls.push((call as { name: string }).name); return [] })
+      expect(res).toEqual({ status: 'completed', seen: ['ok'] })
+    }
+    expect(f.coordLaunches).toBe(1)
+    expect(setups).toHaveLength(3)
+    expect(new Set(setups.map((s) => s.processId)).size).toBe(1)
+    expect(new Set(setups.map((s) => s.sessionId)).size).toBe(1)
+    expect(toolCalls).toEqual(['list_workers', 'list_workers', 'list_workers'])
+
+    const inFrames = (await f.wireFrames()).filter((e) => e.direction === 'in').map((e) => e.frame.method)
+    expect(inFrames.filter((m) => m === 'session/new')).toHaveLength(1)
+    expect(inFrames.filter((m) => m === 'session/resume')).toHaveLength(0)
+    expect(inFrames.filter((m) => m === 'session/prompt')).toHaveLength(3)
+
+    // Retiring seals and clears opened; next turn launches once and resumes cleanly.
+    await f.router.retire()
+    expect(await f.cache.listStoreScopes()).toContain(homeScope)
+    const afterRetire = await f.runTurn('turn after retire', nextContinuation(), (call) => { toolCalls.push((call as { name: string }).name); return [] })
+    expect(afterRetire).toEqual({ status: 'completed', seen: ['ok'] })
+    expect(f.coordLaunches).toBe(2)
+    expect(setups[3]?.sessionId).toBe(setups[0]?.sessionId)
+    expect(setups[3]?.processId).not.toBe(setups[0]?.processId)
+  } finally { await f.close() }
+})
+
+it('skips idle /compact when context < threshold and seals for resume', async () => {
+  const low = await residentFixture({
+    usage: true,
+    steps: [{ type: 'update', update: { sessionUpdate: 'usage_update', used: 40, size: 1000, usage: { inputTokens: 30, outputTokens: 10 } } }],
+  }, { model: 'gemini-4-neon', thought: 'medium', idleMs: 60, compactThresholdTokens: 100 })
+  try {
+    const homeScope = randomUUID()
+    const routerId = randomUUID()
+    const account = randomUUID()
+    const epoch = randomUUID()
+    let setup: RouterSetup | undefined
+    const makeCont = (fence: number): RouterContinuation => ({
+      scope: { format: 1, role: 'router', mode: 'coord', homeScope, routerId, account, epoch, fence,
+        credential: 'anonymous', cwd: low.cwd, sessionId: setup?.sessionId },
+      expected: setup, verifyIdentity: () => Promise.resolve(true),
+      beforePrompt: (s) => { setup = s }, observeContext() {}, captured() {}, settled() {},
+    })
+    expect((await low.runTurn('low tokens', makeCont(1))).status).toBe('completed')
+    await expect.poll(() => low.budget.routerResidentBytes, poll).toBe(0)
+    expect(low.usageRecords.some((r) => r.attempt.context.origin === 'router_compact')).toBe(false)
+    expect(await low.cache.listStoreScopes()).toContain(homeScope)
+    expect((await low.runTurn('resumed without compact', makeCont(2))).status).toBe('completed')
+    expect(low.coordLaunches).toBe(2)
+  } finally { await low.close() }
+})
+
+it('runs idle /compact when context >= threshold, records router_compact usage, and seals for resume', async () => {
+  const high = await residentFixture({
+    usage: true,
+    steps: [{ type: 'update', update: { sessionUpdate: 'usage_update', used: 150, size: 1000, usage: { inputTokens: 140, outputTokens: 10 } } }],
+  }, { model: 'gemini-4-neon', thought: 'medium', idleMs: 60, compactThresholdTokens: 100 })
+  try {
+    const homeScope = randomUUID()
+    const routerId = randomUUID()
+    const account = randomUUID()
+    const epoch = randomUUID()
+    let setup: RouterSetup | undefined
+    const compacted: { contextTokens: number | null; modelCallMs: number }[] = []
+    const makeCont = (fence: number): RouterContinuation => ({
+      scope: { format: 1, role: 'router', mode: 'coord', homeScope, routerId, account, epoch, fence,
+        credential: 'anonymous', cwd: high.cwd, sessionId: setup?.sessionId },
+      expected: setup, verifyIdentity: () => Promise.resolve(true),
+      beforePrompt: (s) => { setup = s }, observeContext() {}, captured() {}, settled() {},
+      onCompacted: (info) => compacted.push(info),
+    })
+    expect((await high.runTurn('high tokens', makeCont(1))).status).toBe('completed')
+    await expect.poll(() => high.budget.routerResidentBytes, poll).toBe(0)
+    expect(compacted).toHaveLength(1)
+    expect(compacted[0]?.contextTokens).toBe(5)
+    expect(high.usageRecords.filter((r) => r.attempt.context.origin === 'router_compact')).toHaveLength(1)
+    expect(await high.cache.listStoreScopes()).toContain(homeScope)
+    expect((await high.runTurn('after compact', makeCont(2))).status).toBe('completed')
+    expect(high.coordLaunches).toBe(2)
+    const prompts = (await high.wireFrames()).filter((e) => e.direction === 'in' && e.frame.method === 'session/prompt')
+    expect(prompts).toHaveLength(3)
+    const resumeFrames = (await high.wireFrames()).filter((e) => e.direction === 'in' && e.frame.method === 'session/resume')
+    expect(resumeFrames).toHaveLength(1)
+  } finally { await high.close() }
+})
+
+it('waits for in-flight /compact without cancelling it when a user message arrives, and aborts /compact without sealing on invalidation', async () => {
+  // Part 1: user message waits for /compact to finish, then resumes cleanly.
+  const f1 = await residentFixture({
+    usage: true,
+    steps: [{ type: 'update', update: { sessionUpdate: 'usage_update', used: 200, size: 1000 } }],
+    variants: [{ startsWith: '/compact', steps: [
+      { type: 'gate', name: 'compact-hold' },
+      { type: 'update', update: { sessionUpdate: 'usage_update', used: 10, size: 1000 } },
+      { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Compacted.' } } },
+    ] }],
+  }, { model: 'gemini-4-neon', thought: 'medium', idleMs: 40, compactThresholdTokens: 100 })
+  try {
+    const homeScope = randomUUID()
+    const routerId = randomUUID()
+    const account = randomUUID()
+    const epoch = randomUUID()
+    let setup: RouterSetup | undefined
+    const compacted: (number | null)[] = []
+    const makeCont = (fence: number): RouterContinuation => ({
+      scope: { format: 1, role: 'router', mode: 'coord', homeScope, routerId, account, epoch, fence,
+        credential: 'anonymous', cwd: f1.cwd, sessionId: setup?.sessionId },
+      expected: setup, verifyIdentity: () => Promise.resolve(true),
+      beforePrompt: (s) => { setup = s }, observeContext() {}, captured() {}, settled() {},
+      onCompacted: ({ contextTokens }) => compacted.push(contextTokens),
+    })
+    expect((await f1.runTurn('seed', makeCont(1))).status).toBe('completed')
+    await expect.poll(() => readFile(join(f1.dir, 'compact-hold.reached'), 'utf8').catch(() => undefined), poll).toBe('')
+    // New user message arrives mid-compaction: must wait without cancelling /compact.
+    const nextTurn = f1.runTurn('next while compacting', makeCont(2))
+    await writeFile(join(f1.dir, 'compact-hold.release'), '')
+    expect((await nextTurn).status).toBe('completed')
+    expect(compacted).toEqual([10])
+    expect(f1.coordLaunches).toBe(2)
+  } finally { await f1.close() }
+
+  // Part 2: invalidation aborts /compact without sealing.
+  const f2 = await residentFixture({
+    usage: true,
+    steps: [{ type: 'update', update: { sessionUpdate: 'usage_update', used: 200, size: 1000 } }],
+    variants: [{ startsWith: '/compact', steps: [{ type: 'gate', name: 'compact-inv' }] }],
+  }, { model: 'gemini-4-neon', thought: 'medium', idleMs: 40, compactThresholdTokens: 100 })
+  try {
+    const homeScope = randomUUID()
+    const routerId = randomUUID()
+    const account = randomUUID()
+    const epoch = randomUUID()
+    let setup: RouterSetup | undefined
+    const makeCont = (fence: number): RouterContinuation => ({
+      scope: { format: 1, role: 'router', mode: 'coord', homeScope, routerId, account, epoch, fence,
+        credential: 'anonymous', cwd: f2.cwd, sessionId: setup?.sessionId },
+      expected: setup, verifyIdentity: () => Promise.resolve(true),
+      beforePrompt: (s) => { setup = s }, observeContext() {}, captured() {}, settled() {},
+    })
+    expect((await f2.runTurn('seed', makeCont(1))).status).toBe('completed')
+    await expect.poll(() => readFile(join(f2.dir, 'compact-inv.reached'), 'utf8').catch(() => undefined), poll).toBe('')
+    await f2.router.invalidate(homeScope)
+    expect(f2.budget.routerResidentBytes).toBe(0)
+    expect(await f2.cache.listStoreScopes()).not.toContain(homeScope)
+  } finally { await f2.close() }
+})
+
+it('runs separate micro executor concurrently with resident Router without restarting or evicting coord', async () => {
+  const f = await residentFixture({
+    steps: [],
+    variants: [{ channel: 'intent', steps: [
+      { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '```json\n{"intent":"none"}\n```' } } },
+    ] }],
+  }, { model: 'gemini-4-neon', thought: 'medium' })
+  try {
+    const homeScope = randomUUID()
+    const routerId = randomUUID()
+    const account = randomUUID()
+    const epoch = randomUUID()
+    const setups: RouterSetup[] = []
+    let fence = 0
+    const makeCont = (): RouterContinuation => {
+      const prev = setups.at(-1)
+      return {
+        scope: { format: 1, role: 'router', mode: 'coord', homeScope, routerId, account, epoch, fence: ++fence,
+          credential: 'anonymous', cwd: f.cwd, sessionId: prev?.sessionId },
+        expected: prev, verifyIdentity: () => Promise.resolve(true),
+        beforePrompt: (s) => setups.push(s), observeContext() {}, captured() {}, settled() {},
+      }
+    }
+    expect((await f.runTurn('coord 1', makeCont())).status).toBe('completed')
+    expect(f.coordLaunches).toBe(1)
+    expect(f.budget.routerResidentBytes).toBe(20)
+
+    const verdict = await verifyRouterIntent({
+      version: 1, sourceMessageId: 'u1', replyToMessageId: null,
+      originUserText: 'hello world', activeWorkers: [{ turnId: 'w1', generation: 1, originUserText: 'work' }], referencedWorker: null,
+    }, new AbortController().signal, modelIntentVerifier(f.microChannel), microUsage)
+    expect(verdict).toEqual({ outcome: 'unrelated' })
+    expect(f.microLaunches).toBe(1)
+    expect(f.coordLaunches).toBe(1)
+    expect(f.budget.routerResidentBytes).toBe(40)
+
+    expect((await f.runTurn('coord 2', makeCont())).status).toBe('completed')
+    expect(f.coordLaunches).toBe(1)
+    expect(setups[1]?.processId).toBe(setups[0]?.processId)
+  } finally { await f.close() }
+})
+
+it('retries cold coord session/new when offer.model is unreported, avoids prompting, and keeps the recovered resident alive', async () => {
+  const observations: PromptObservation[] = []
+  const negotiated: (string | null)[] = []
+  const reply = { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'recovered' } } }
+  let fixtureDir = ''
+  const f = await residentFixture({ routerHideConfig: true, usage: true, steps: [reply] }, {
+    model: 'gemini-4-neon',
+    thought: 'medium',
+    observePrompt(event) {
+      observations.push(event)
+      if (event.kind === 'session' && event.processGeneration === 1) {
+        writeFileSync(join(fixtureDir, 'fixture.json'), JSON.stringify({ routerHideConfig: false, usage: true, steps: [reply] }))
+      }
+    },
+    onNegotiated: (offer) => negotiated.push(offer.model),
+  })
+  fixtureDir = f.dir
+  try {
+    const homeScope = randomUUID()
+    const routerId = randomUUID()
+    const account = randomUUID()
+    const epoch = randomUUID()
+    const setups: RouterSetup[] = []
+    let fence = 0
+    const makeCont = (): RouterContinuation => {
+      const prev = setups.at(-1)
+      return {
+        scope: { format: 1, role: 'router', mode: 'coord', homeScope, routerId, account, epoch, fence: ++fence,
+          credential: 'anonymous', cwd: f.cwd, sessionId: prev?.sessionId },
+        expected: prev, verifyIdentity: () => Promise.resolve(true),
+        beforePrompt: (s) => setups.push(s), observeContext() {}, captured() {}, settled() {},
+      }
+    }
+
+    const first = await f.runTurn('cold turn', makeCont())
+    expect(first).toEqual({ status: 'completed', seen: ['recovered'] })
+    expect(f.coordLaunches).toBe(2)
+    expect(negotiated).toEqual(['gemini-4-neon'])
+    expect(f.budget.routerResidentBytes).toBe(20)
+    expect(setups).toHaveLength(1)
+    expect(observations.filter((e) => e.kind === 'session')).toMatchObject([
+      { kind: 'session', mode: 'coord', processGeneration: 1, path: 'new' },
+      { kind: 'session', mode: 'coord', processGeneration: 2, path: 'new' },
+    ])
+    expect(observations.filter((e) => e.kind === 'negotiated')).toMatchObject([
+      { kind: 'negotiated', mode: 'coord', processGeneration: 2, offer: { model: 'gemini-4-neon' } },
+    ])
+
+    const frames = await f.wireFrames()
+    const inFrames = frames.filter((e) => e.direction === 'in')
+    expect(inFrames.filter((e) => e.frame.method === 'session/new')).toHaveLength(2)
+    const prompts = inFrames.filter((e) => e.frame.method === 'session/prompt')
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]?.frame.params).toMatchObject({ sessionId: setups[0]?.sessionId })
+
+    const second = await f.runTurn('warm turn', makeCont())
+    expect(second).toEqual({ status: 'completed', seen: ['recovered'] })
+    expect(f.coordLaunches).toBe(2)
+    expect(setups[1]?.processId).toBe(setups[0]?.processId)
+    expect(observations.filter((e) => e.kind === 'session').at(-1)).toMatchObject({
+      kind: 'session', mode: 'coord', processGeneration: 2, path: 'hot',
+    })
+  } finally { await f.close() }
+})
+
+it('P0-3: skips or aborts idle /compact without sealing when verifyCompact or watchCompact invalidates privacy/binding', async () => {
+  // Case A: verifyCompact returns false at idle timeout -> no /compact, binding invalidated, not sealed.
+  const f1 = await residentFixture({
+    usage: true,
+    steps: [{ type: 'update', update: { sessionUpdate: 'usage_update', used: 200, size: 1000 } }],
+    variants: [{ startsWith: '/compact', steps: [{ type: 'effect', name: 'should-not-compact' }] }],
+  }, { model: 'gemini-4-neon', thought: 'medium', idleMs: 60, compactThresholdTokens: 100 })
+  try {
+    const homeScope = randomUUID()
+    const routerId = randomUUID()
+    const invalidated: string[] = []
+    let setup: RouterSetup | undefined
+    const cont: RouterContinuation = {
+      scope: { format: 1, role: 'router', mode: 'coord', homeScope, routerId, account: randomUUID(), epoch: randomUUID(), fence: 1,
+        credential: 'anonymous', cwd: f1.cwd },
+      verifyIdentity: () => Promise.resolve(true),
+      beforePrompt: (s) => { setup = s }, observeContext() {}, captured() {}, settled() {},
+      verifyCompact: () => Promise.resolve(false),
+      invalidateBinding: (reason) => invalidated.push(reason),
+    }
+    expect((await f1.runTurn('turn before privacy change', cont)).status).toBe('completed')
+    expect(setup).toBeDefined()
+    await expect.poll(() => f1.budget.routerResidentBytes, poll).toBe(0)
+    expect(invalidated).toEqual(['router_privacy_changed'])
+    expect(f1.usageRecords.some((r) => r.attempt.context.origin === 'router_compact')).toBe(false)
+    expect(await f1.cache.listStoreScopes()).not.toContain(homeScope)
+    expect((await f1.wireFrames()).some((e) => e.direction === 'in' && e.frame.method === 'session/prompt'
+      && JSON.stringify(e.frame.params).includes('/compact'))).toBe(false)
+  } finally { await f1.close() }
+
+  // Case B: watchCompact triggers mid-/compact -> aborts /compact without sealing and invalidates binding.
+  const f2 = await residentFixture({
+    usage: true,
+    steps: [{ type: 'update', update: { sessionUpdate: 'usage_update', used: 200, size: 1000 } }],
+    variants: [{ startsWith: '/compact', steps: [
+      { type: 'gate', name: 'compact-watch-hold' },
+      { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Compacted.' } } },
+    ] }],
+  }, { model: 'gemini-4-neon', thought: 'medium', idleMs: 40, compactThresholdTokens: 100 })
+  try {
+    const homeScope = randomUUID()
+    const routerId = randomUUID()
+    const invalidated: string[] = []
+    let triggerInvalid!: () => void
+    const cont: RouterContinuation = {
+      scope: { format: 1, role: 'router', mode: 'coord', homeScope, routerId, account: randomUUID(), epoch: randomUUID(), fence: 1,
+        credential: 'anonymous', cwd: f2.cwd },
+      verifyIdentity: () => Promise.resolve(true),
+      beforePrompt() {}, observeContext() {}, captured() {}, settled() {},
+      verifyCompact: () => Promise.resolve(true),
+      watchCompact: (invalidate) => { triggerInvalid = invalidate; return () => {} },
+      invalidateBinding: (reason) => invalidated.push(reason),
+    }
+    expect((await f2.runTurn('turn before mid-compact expiry', cont)).status).toBe('completed')
+    await expect.poll(() => readFile(join(f2.dir, 'compact-watch-hold.reached'), 'utf8').catch(() => undefined), poll).toBe('')
+    triggerInvalid()
+    await expect.poll(() => f2.budget.routerResidentBytes, poll).toBe(0)
+    expect(invalidated).toEqual(['router_privacy_changed'])
+    expect(await f2.cache.listStoreScopes()).not.toContain(homeScope)
+  } finally { await f2.close() }
+})
+
+it('P0-5: runs stateless handback fallback with its issued coordination grant after a resident coord turn', async () => {
+  const f = await residentFixture({
+    usage: true,
+    steps: [{ type: 'coord_call', name: 'list_workers', callId: 'c1', input: {} },
+      { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } } }],
+  }, { model: 'gemini-4-neon', thought: 'medium' })
+  try {
+    const homeScope = randomUUID()
+    const routerId = randomUUID()
+    const cont: RouterContinuation = {
+      scope: { format: 1, role: 'router', mode: 'coord', homeScope, routerId, account: randomUUID(), epoch: randomUUID(), fence: 1,
+        credential: 'anonymous', cwd: f.cwd },
+      verifyIdentity: () => Promise.resolve(true),
+      beforePrompt() {}, observeContext() {}, captured() {}, settled() {},
+    }
+    const residentTools: string[] = []
+    expect(await f.runTurn('resident turn', cont, (call) => { residentTools.push((call as { name: string }).name); return [] }))
+      .toEqual({ status: 'completed', seen: ['ok'] })
+    expect(residentTools).toEqual(['list_workers'])
+
+    // Now run a stateless coord turn using one-shot coord.issue() without turnLease.
+    const release = f.budget.reserveRouter()!
+    const statelessSignal = new AbortController().signal
+    const statelessTools: string[] = []
+    const statelessTurn = {
+      id: randomUUID(), sessionId: routerId, userMessageId: randomUUID(),
+      source: 'router', title: 'Router', executionStatus: 'running', generation: 1,
+      inputWatermarkSeq: 1, memoryRevision: 1, runEpoch: randomUUID(), startedAtMs: Date.now(),
+      parentTurnId: null, dispatchKey: null, endedAtMs: null, reason: null, hasPendingApproval: false,
+    } satisfies TurnV2
+    const grant = f.coord.issue(statelessTurn, statelessSignal, () => true, (call) => {
+      statelessTools.push((call as { name: string }).name)
+      return []
+    }, () => {})
+    const seen: string[] = []
+    try {
+      const status = await f.router.execute({
+        mode: 'coord',
+        usage: { role: 'router', origin: 'router_coord', productSessionId: routerId, turnId: statelessTurn.id, turnGeneration: 1 },
+        blocks: [{ type: 'text', text: 'stateless handback turn' }],
+        coordination: grant.server,
+        signal: statelessSignal,
+        text: (delta) => seen.push(delta),
+      })
+      expect(status).toBe('completed')
+      expect(seen).toEqual(['ok'])
+      expect(statelessTools).toEqual(['list_workers'])
+      expect(f.coordLaunches).toBe(2)
+    } finally {
+      grant.revoke()
+      release()
+    }
+  } finally { await f.close() }
+})
+
+it('P1-1: releases memory reservation cleanly when boundary.launch fails on a cold coord start', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-p11-test-')))
+  const cwd = join(dir, 'router-empty')
+  await mkdir(cwd, { mode: 0o555 })
+  const path = join(dir, 'fixture.json')
+  await writeFile(path, JSON.stringify({ usage: true, steps: [] }))
+  const coord = await createRouterCoordServer()
+  const budget = createMemoryBudget({ probe: () => ({ hostMemAvailable: gatewayReserveBytes + 2000, cgroupAvailable: Infinity }),
+    startupPeakBytes: 150, steadyBytes: 150, routerBytes: 20, maxPhysicalWorkerSlots: 2 })
+  let failNext = true
+  const router = new RouterAcpExecutor({
+    cwd, port: coord.port, available: () => true,
+    async launch() {
+      if (failNext) {
+        failNext = false
+        throw new Error('launch_boom')
+      }
+      return launchAcpProcess({
+        executable: process.execPath, cwd, args: [fileURLToPath(fake), ...routerArgs],
+        fakeAgy: { scenarioPath: path, dumpPath: join(dir, 'dump'), gateDir: dir },
+      }, true)
+    },
+    async cleanup() {},
+  }, budget.reserveRouterResident, { coord })
+  try {
+    const turn = {
+      id: randomUUID(), sessionId: randomUUID(), userMessageId: randomUUID(),
+      source: 'router', title: 'Router', executionStatus: 'running', generation: 1,
+      inputWatermarkSeq: 1, memoryRevision: 1, runEpoch: randomUUID(), startedAtMs: Date.now(),
+      parentTurnId: null, dispatchKey: null, endedAtMs: null, reason: null, hasPendingApproval: false,
+    } satisfies TurnV2
+    const release1 = budget.reserveRouter()!
+    const status1 = await router.execute({
+      mode: 'coord',
+      usage: { role: 'router', origin: 'router_coord', productSessionId: turn.sessionId, turnId: turn.id, turnGeneration: 1 },
+      blocks: [{ type: 'text', text: 'first fails' }],
+      turnLease: { task: turn, live: () => true, tool: () => [] },
+      signal: new AbortController().signal,
+      text() {},
+    })
+    release1()
+    expect(status1).toBe('failed')
+    expect(budget.routerResidentBytes).toBe(0)
+
+    const release2 = budget.reserveRouter()!
+    const status2 = await router.execute({
+      mode: 'coord',
+      usage: { role: 'router', origin: 'router_coord', productSessionId: turn.sessionId, turnId: turn.id, turnGeneration: 1 },
+      blocks: [{ type: 'text', text: 'second succeeds' }],
+      turnLease: { task: turn, live: () => true, tool: () => [] },
+      signal: new AbortController().signal,
+      text() {},
+    })
+    release2()
+    expect(status2).toBe('completed')
+    expect(budget.routerResidentBytes).toBe(20)
+  } finally {
+    await Promise.all([router.close(), coord.close()])
+    await rm(dir, { recursive: true, force: true })
+  }
 })

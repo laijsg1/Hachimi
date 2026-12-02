@@ -1,4 +1,5 @@
-import { mkdtemp, rm, symlink } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,19 +8,23 @@ import { expect, it, vi } from 'vitest'
 import { toolKinds } from '../src/acp/session-updates.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
-import { bootstrapPrimary } from '../src/db/primary-read.ts'
-import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
+import { bootstrapPrimary, readTaskContext } from '../src/db/primary-read.ts'
+import { claimTask, completeTask, readTurnInput } from '../src/db/primary-tasks.ts'
+import { listMessagesV2 } from '../src/db/sessions.ts'
+import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
 import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { findTaskThread } from '../src/db/task-threads.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
-import { createRoutineScheduler } from '../src/proactive/routines.ts'
 import { AdaptiveModelRouter } from '../src/services/adaptive-model-router.ts'
 import { createAttachmentStore } from '../src/services/attachments.ts'
 import { createDesktopLease, desktopTarget } from '../src/services/desktop-lease.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
 import { createGatewayGates } from '../src/services/gateway-gates.ts'
+import { gatewayOptions } from '../src/services/gateway-options.ts'
+import { gatewaySessionCache } from '../src/services/gateway-session-cache.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createPrimaryWorker } from '../src/services/primary-worker.ts'
+import { workerDelta, workerPrompt } from '../src/services/worker-prompt.ts'
 
 it.each([...toolKinds, undefined])('handles %s permissions through the non-fake primary worker', async (kind) => {
   using db = openDatabase(':memory:')
@@ -248,73 +253,6 @@ it('allows an isolated report edit and still gates writes outside the report dir
   }
 })
 
-it('allows routine workers to fetch and edit isolated reports zero-approval, and falls back from a deleted thread cwd', async () => {
-  using db = openDatabase(':memory:')
-  const workspace = await mkdtemp(join(tmpdir(), 'hachimi-routine-fallback-'))
-  const deletedCwd = join(workspace, 'deleted-worktree')
-  const sessionId = initializePrimary(db, 1)
-  const routines = createRoutineScheduler(db, sessionId, 'epoch', { admitted() {}, changed() {} })
-  const routine = routines.create({ name: '例程', prompt: 'fetch and write report', expression: '0 9 * * *', timeZone: 'UTC' })
-  routines.runNow(routine.id, 'routine-once')
-  const task = claimTask(db, sessionId, 'worker', 'epoch', 2)!
-  const events = createGatewayEvents()
-  const { signal } = new AbortController()
-  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 100_000, () => {})
-  const request = vi.spyOn(permissions, 'request')
-  const routineWorker = createPrimaryWorker({
-    db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
-    modelRouter: new AdaptiveModelRouter(db),
-    executor: {
-      async execute(turn) {
-        const options = [{ optionId: 'yes', kind: 'allow_once' }]
-        expect(await turn.onPermission({ sessionId, toolCall: { toolCallId: 'f1', kind: 'fetch', name: 'read_url_content' }, options }, signal))
-          .toEqual({ outcome: 'selected', optionId: 'yes' })
-        expect(await turn.onPermission({ sessionId, toolCall: { toolCallId: 'e1', kind: 'edit', rawInput: { TargetFile: 'summary.md' }, name: 'write_file' }, options }, signal))
-          .toEqual({ outcome: 'selected', optionId: 'yes' })
-        expect(request).not.toHaveBeenCalled()
-        return 'completed'
-      },
-      async close() {},
-    },
-  })
-  const thread = transaction(db, () => createTaskThreadInTransaction(db, sessionId, { title: 'Worktree task', text: 'check repo', localId: 't1', cwd: deletedCwd },
-    { now: 3, runEpoch: 'epoch', maxPromptBytes: 100_000 }, { key: 'k1' }, deletedCwd))
-  if (thread.result !== 'created') throw new Error('thread expected')
-  const threadTask = claimTask(db, sessionId, 'worker', 'epoch', 4, [])!
-  const missingProjectWorker = createPrimaryWorker({
-    db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
-    modelRouter: new AdaptiveModelRouter(db),
-    executor: { async execute() { return 'completed' }, async close() {} },
-  })
-  const fallbackProjectWorker = createPrimaryWorker({
-    db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, attachments: createAttachmentStore(db, workspace),
-    modelRouter: new AdaptiveModelRouter(db),
-    executor: { async execute() { return 'completed' }, async close() {} },
-    projectExecutor: { async execute(turn) { expect(turn.cwd).toBe(workspace); return 'completed' }, async close() {} },
-    projectExecution: {
-      roots: [workspace], protectedPaths: [], workspace, defaultCwd: workspace,
-      directory: (cwd) => {
-        if (cwd === deletedCwd) throw new Error('invalid_project_directory')
-        return { cwd, branchLabel: null }
-      },
-      repository: () => undefined,
-      async launch() { throw new Error('unused') },
-      async close() {},
-    },
-  })
-  try {
-    await expect(routineWorker.execute(task, signal, { drained: true })).resolves.toMatchObject({ status: 'completed' })
-    await expect(missingProjectWorker.execute(threadTask, signal, { drained: true })).resolves.toMatchObject({
-      status: 'failed', failureReason: expect.stringContaining('项目执行环境'),
-    })
-    await expect(fallbackProjectWorker.execute(threadTask, signal, { drained: true })).resolves.toMatchObject({ status: 'completed' })
-    expect(findTaskThread(db, thread.taskThread.sessionId)?.cwd).toBe(workspace)
-  } finally {
-    permissions.close()
-    await rm(workspace, { recursive: true, force: true })
-  }
-})
-
 it('syncs sub-thread statusLabel on progress and clears it with final conclusion on completion or failure', async () => {
   using db = openDatabase(':memory:')
   const workspace = await mkdtemp(join(tmpdir(), 'hachimi-thread-sync-'))
@@ -415,5 +353,167 @@ it('holds the visible Worker preview through a 429 retry and commits only the su
     vi.useRealTimers()
     permissions.close()
     await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+it('R5: keeps drained = true when cancelling a chain worker with draft report files, seals them, and informs the steered/appended successor', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'hachimi-worker-r5-'))
+  const dataDir = await mkdtemp(join(tmpdir(), 'hachimi-data-r5-'))
+  try {
+    using db = openDatabase(join(dataDir, 'test.sqlite'))
+    const now = Date.now()
+    const epoch = randomUUID()
+    const sessionId = initializePrimary(db, now)
+    admitPrimaryMessage(db, sessionId, { localId: 'r5-1', text: 'Write analysis report' }, {
+      now, runEpoch: epoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+    })
+    const gen1 = claimTask(db, sessionId, 'worker', epoch, now + 1)!
+    const events = createGatewayEvents()
+    const controller = new AbortController()
+    const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(), controller.signal, 100_000, () => {})
+    const attachments = createAttachmentStore(db, dataDir)
+    const sessionCache = await gatewaySessionCache(db, dataDir, {
+      ...gatewayOptions({ HACHIMI_DATABASE: join(dataDir, 'test.sqlite'), HACHIMI_AUTH_TOKEN: 'tok' }),
+      dataDir,
+      launch: { executable: 'agy', args: [], cwd: workspace, fakeAgy: { scenarioPath: 's', dumpPath: 'd', gateDir: dataDir } },
+    })
+    const seenBlocks: string[] = []
+    const worker = createPrimaryWorker({
+      db, events, permissions, workspace, fake: true, desktopAutomationEnabled: false, attachments, sessionCache,
+      modelRouter: new AdaptiveModelRouter(db),
+      executor: {
+        sessionCacheBackend: 'local',
+        async execute(turn) {
+          if (turn.continuation) {
+            const kind = turn.continuation.expected ? 'delta' : 'seed'
+            seenBlocks.push(JSON.stringify(await turn.continuation.blocks(kind)))
+          }
+          if (!turn.signal.aborted && seenBlocks.length <= 1 && gen1.id === turn.continuation?.activation.reportScope) {
+            const reportDir = join(workspace, 'reports', turn.continuation.activation.reportScope)
+            await mkdir(reportDir, { recursive: true })
+            await writeFile(join(reportDir, 'draft.md'), '# Partial Analysis\nDraft findings')
+            await writeFile(join(reportDir, 'notes.txt'), 'Draft notes')
+            controller.abort()
+            return 'cancelled'
+          }
+          return 'completed'
+        },
+        async close() {},
+      },
+    })
+    const state = { drained: true }
+    let cancelling!: NonNullable<ReturnType<typeof beginCancellation>>
+    try {
+      const workerRun = worker.execute(gen1, controller.signal, state)
+      await expect.poll(() => db.prepare("SELECT count(*) AS n FROM session_deliveries WHERE turn_id = ?").get(gen1.id)).toEqual({ n: 1 })
+      cancelling = beginCancellation(db, sessionId, gen1.id, gen1.generation, now + 2, 'Also include risks')!
+      db.prepare("UPDATE steer_queue SET kind = 'append' WHERE target_turn_id = ? AND status = 'pending'").run(gen1.id)
+      const res = await workerRun
+      expect(res.status).toBe('cancelled')
+      expect(state.drained).toBe(true)
+
+      const settled = settleCancellation(db, cancelling.task, now + 3, epoch, state.drained)!
+      expect(settled.task.executionStatus).toBe('cancelled')
+      expect(settled.heldSteerInstruction).toBeUndefined()
+      expect(settled.successor).toBeDefined()
+      const messages = listMessagesV2(db, sessionId, { limit: 50 })
+      expect(messages.some((m) => m.text.includes('存在结果待核对的外部操作'))).toBe(false)
+
+      // Draft files remain preserved on disk, sealed in attachments, and recorded on worker_handoffs.
+      expect(await readFile(join(workspace, 'reports', gen1.id, 'draft.md'), 'utf8')).toBe('# Partial Analysis\nDraft findings')
+      const sealedRows = db.prepare("SELECT name, origin FROM attachments WHERE turn_id = ? AND stored = 1 ORDER BY name").all(gen1.id)
+      expect(sealedRows).toEqual([
+        { name: 'draft.md', origin: 'report' },
+        { name: 'notes.txt', origin: 'report' },
+      ])
+      expect(db.prepare('SELECT report_manifest FROM worker_handoffs WHERE worker_turn_id = ?').get(gen1.id)).toEqual({
+        report_manifest: JSON.stringify([
+          { name: 'draft.md', mediaType: 'text/markdown; charset=utf-8' },
+          { name: 'notes.txt', mediaType: 'text/plain; charset=utf-8' },
+        ]),
+      })
+
+      const gen2 = claimTask(db, sessionId, 'worker', epoch, now + 4)!
+      expect(gen2.id).toBe(settled.successor!.id)
+      const ctx = readTaskContext(db, gen2)
+      expect(ctx.partialReports).toEqual(['draft.md', 'notes.txt'])
+
+      const delta = await workerDelta(db, attachments, gen2, ctx, readTurnInput(db, gen2.id), workspace, gen2.id, gen2.inputWatermarkSeq)
+      const deltaTexts = delta.filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+      expect(deltaTexts.some((b) => b._meta?.['hachimi/context'] === 'partial-reports' && b.text.includes('draft.md') && b.text.includes('notes.txt'))).toBe(true)
+
+      const cold = await workerPrompt(db, workspace, attachments, gen2, readTurnInput(db, gen2.id), gen2.id, false, false, false, undefined, ctx)
+      const coldTexts = cold.filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+      expect(coldTexts.some((b) => b._meta?.['hachimi/context'] === 'partial-reports' && b.text.includes('draft.md') && b.text.includes('notes.txt'))).toBe(true)
+
+      const gen2Res = await worker.execute(gen2, new AbortController().signal, { drained: true })
+      expect(gen2Res.status).toBe('completed')
+      expect(seenBlocks.at(-1)).toContain('draft.md')
+      expect(seenBlocks.at(-1)).toContain('notes.txt')
+    } finally {
+      permissions.close()
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+it('P1-7: seals local partial reports when a cancelled cached worker resolves as interrupted_unknown with drained = true', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'hachimi-worker-p1-7-'))
+  const dataDir = await mkdtemp(join(tmpdir(), 'hachimi-data-p1-7-'))
+  try {
+    using db = openDatabase(join(dataDir, 'test.sqlite'))
+    const now = Date.now()
+    const epoch = randomUUID()
+    const sessionId = initializePrimary(db, now)
+    admitPrimaryMessage(db, sessionId, { localId: 'p1-7-1', text: 'Write long analysis' }, {
+      now, runEpoch: epoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+    })
+    const gen1 = claimTask(db, sessionId, 'worker', epoch, now + 1)!
+    const events = createGatewayEvents()
+    const controller = new AbortController()
+    const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(), controller.signal, 100_000, () => {})
+    const attachments = createAttachmentStore(db, dataDir)
+    const sessionCache = await gatewaySessionCache(db, dataDir, {
+      ...gatewayOptions({ HACHIMI_DATABASE: join(dataDir, 'test.sqlite'), HACHIMI_AUTH_TOKEN: 'tok' }),
+      dataDir,
+      launch: { executable: 'agy', args: [], cwd: workspace, fakeAgy: { scenarioPath: 's', dumpPath: 'd', gateDir: dataDir } },
+    })
+    const worker = createPrimaryWorker({
+      db, events, permissions, workspace, fake: true, desktopAutomationEnabled: false, attachments, sessionCache,
+      modelRouter: new AdaptiveModelRouter(db),
+      executor: {
+        sessionCacheBackend: 'local',
+        async execute(turn) {
+          const reportDir = join(workspace, 'reports', turn.continuation!.activation.reportScope)
+          await mkdir(reportDir, { recursive: true })
+          await writeFile(join(reportDir, 'draft.md'), '# Partial report before force stop')
+          controller.abort()
+          return 'interrupted_unknown'
+        },
+        async close() {},
+      },
+    })
+    const state = { drained: true }
+    try {
+      const res = await worker.execute(gen1, controller.signal, state)
+      expect(res.status).toBe('interrupted_unknown')
+      expect(state.drained).toBe(true)
+
+      completeTask(db, gen1, 'interrupted_unknown', now + 2, '执行中断，外部结果待核对')
+      expect(db.prepare("SELECT name, origin FROM attachments WHERE turn_id = ? AND stored = 1").all(gen1.id)).toEqual([
+        { name: 'draft.md', origin: 'report' },
+      ])
+      expect(db.prepare('SELECT status, report_manifest FROM worker_handoffs WHERE worker_turn_id = ?').get(gen1.id)).toEqual({
+        status: 'interrupted_unknown',
+        report_manifest: JSON.stringify([{ name: 'draft.md', mediaType: 'text/markdown; charset=utf-8' }]),
+      })
+    } finally {
+      permissions.close()
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
   }
 })

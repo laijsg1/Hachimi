@@ -116,7 +116,7 @@ export async function auditVaultBrowser() {
     await expect.poll(() => JSON.stringify(apns.requests), wait).toContain('"kind":"done"')
     using db = openDatabase(database)
     expect(db.prepare('SELECT count(*) AS total FROM permission_requests').get()).toEqual({ total: 0 })
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 17 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 22 })
     const wirePath = join(root, 'agy-acp-wire.jsonl')
     const wire = await readFile(wirePath, 'utf8')
     const prompts = wire.trim().split('\n').map((line) => JSON.parse(JSON.parse(line).line))

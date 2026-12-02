@@ -5,7 +5,7 @@ import { readTransaction, transaction } from '../db/database.ts'
 import { recordReportDownload } from '../db/model-arm-stats.ts'
 import { readModelCapability } from '../db/model-capabilities.ts'
 import { bootstrapPrimary } from '../db/primary-read.ts'
-import { listTasks } from '../db/primary-tasks.ts'
+import { listTaskPanel, listTasks } from '../db/primary-tasks.ts'
 import { listMessagesV2 } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
 import { forgetMemoryItem } from '../db/memory-forget.ts'
@@ -26,6 +26,7 @@ export function createWorkbench(ctx: {
   desktopAutomationEnabled: boolean
   vaultStatus: () => 'ready' | 'locked' | 'unconfigured'
   events: GatewayEvents
+  onMemoryChanged?: () => void
   primary: ReturnType<typeof createPrimaryOrchestrator>
 }) {
   const { db, sessionId, primary, events } = ctx
@@ -50,7 +51,9 @@ export function createWorkbench(ctx: {
       const messages = listMessagesV2(db, sessionId, page)
       return taskThreads ? messages : messages.map(projectTaskThreadMessage)
     },
-    tasks(limit: number, offset: number) { return readTransaction(db, () => listTasks(db, sessionId, limit, offset, true)) },
+    tasks(limit: number, offset: number, panel = false) {
+      return readTransaction(db, () => panel ? listTaskPanel(db, sessionId, limit, offset) : listTasks(db, sessionId, limit, offset, true))
+    },
     post(request: PrimaryMessageRequest) {
       return primary.post(request, ctx.attachmentsEnabled)
     },
@@ -59,6 +62,7 @@ export function createWorkbench(ctx: {
     forgetMemory(id: string) {
       const memory = forgetMemoryItem(db, id, Date.now())
       if (!memory) return readTransaction(db, () => readMemory(db))
+      ctx.onMemoryChanged?.()
       events.persistent({ type: 'memory.updated', memory })
       return memory
     },

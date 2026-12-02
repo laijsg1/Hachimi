@@ -19,7 +19,7 @@ await runRealSmoke((options) => smokeRouterIsolation({
     await writeFile(join(config, 'hooks.json'), routerHooksConfig(process.execPath, gate), { mode: 0o400 })
     const coord = await createRouterCoordServer({ observe })
     return {
-      coord, fingerprint: 'synthetic',
+      coord, fingerprint: 'synthetic', backend: 'local',
       boundary: {
         cwd, port: coord.port, fingerprint: 'synthetic', available: () => true,
         async launch(signal) {

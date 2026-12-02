@@ -1,3 +1,4 @@
+import type { UsageContext } from '../model-usage-types.ts'
 import { addAbortListener } from 'node:events'
 import { modelJsonText } from './model-json.ts'
 import type { RouterAcpExecutor, RouterRound } from './router-acp-executor.ts'
@@ -53,7 +54,10 @@ export class ModelTierChannel {
     }
     const abort = addAbortListener(signal, () => {
       const index = queue.indexOf(job)
-      if (index < 0) return
+      if (index < 0) {
+        if (this.current === job) round.onDisconnected?.()
+        return
+      }
       queue.splice(index, 1)
       job.settle('cancelled')
     })
@@ -70,12 +74,12 @@ export class ModelTierChannel {
     return (await this.executeInternal(round, lane, timeoutMs)).status
   }
 
-  async inferResult(tier: ModelTier, prompt: string, signal: AbortSignal, lane: Lane = 'background', options?: InferOptions): Promise<InferResult> {
+  async inferResult(tier: ModelTier, prompt: string, signal: AbortSignal, usage: UsageContext, lane: Lane = 'background', options?: InferOptions): Promise<InferResult> {
     let text = ''
     const limit = options?.maxOutputBytes
     const output = new AbortController()
     const { status, preempted } = await this.executeInternal({
-      mode: 'zero_tool', tier, signal: limit === undefined ? signal : AbortSignal.any([signal, output.signal]),
+      mode: 'zero_tool', tier, usage, signal: limit === undefined ? signal : AbortSignal.any([signal, output.signal]),
       blocks: [{ type: 'text', text: prompt }],
       beforePrompt: options?.beforePrompt, onUsage: options?.onUsage,
       text(delta) {
@@ -90,8 +94,8 @@ export class ModelTierChannel {
     return { outcome: preempted ? 'preempted' : 'failed' }
   }
 
-  async infer(tier: ModelTier, prompt: string, signal: AbortSignal, lane: Lane = 'background', options?: InferOptions) {
-    const result = await this.inferResult(tier, prompt, signal, lane, options)
+  async infer(tier: ModelTier, prompt: string, signal: AbortSignal, usage: UsageContext, lane: Lane = 'background', options?: InferOptions) {
+    const result = await this.inferResult(tier, prompt, signal, usage, lane, options)
     return result.outcome === 'ok' ? result.text : undefined
   }
 
@@ -105,9 +109,11 @@ export class ModelTierChannel {
     const job = foreground ?? this.queues.background.shift()
     if (!job) return
     this.current = job
-    this.drain = this.executor.execute(job.round).then(job.settle, () => job.settle('failed')).finally(() => {
+    // A caller may reuse the channel only after this specific job has cleared both owners.
+    this.drain = Promise.resolve().then(() => this.executor.execute(job.round)).catch(() => 'interrupted_unknown' as const).then((status) => {
       this.current = undefined
       this.drain = undefined
+      job.settle(status)
       this.pump()
     })
   }

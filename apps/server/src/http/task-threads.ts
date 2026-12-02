@@ -40,7 +40,7 @@ export async function taskThreadRoute(request: IncomingMessage, response: Server
   }
   if (method === 'GET' && endpoint === 'tasks') {
     return sendJson(response, 200, taskThreads.tasks(id, integer(searchParams, 'limit', 1, 100) ?? 20,
-      integer(searchParams, 'offset', 0, Number.MAX_SAFE_INTEGER) ?? 0))
+      integer(searchParams, 'offset', 0, Number.MAX_SAFE_INTEGER) ?? 0, searchParams.get('view') === 'panel'))
   }
   if (method === 'GET' && endpoint === 'messages') return sendJson(response, 200, { messages: taskThreads.messages(id, page(searchParams)) })
   if (method === 'POST' && endpoint === 'messages') {

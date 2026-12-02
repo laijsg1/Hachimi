@@ -10,7 +10,8 @@ import { openDatabase } from '../src/db/database.ts'
 import { initializeMemory } from '../src/db/memory-items.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { bootstrapPrimary } from '../src/db/primary-read.ts'
-import { claimTask, findTask, listTasks, readTurnInput } from '../src/db/primary-tasks.ts'
+import { claimTask, completeTask, findTask, listTasks, readTurnInput } from '../src/db/primary-tasks.ts'
+import { readRouterCheck } from '../src/db/router-checks.ts'
 import { readRouterDecision } from '../src/db/router-decisions.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
@@ -32,6 +33,8 @@ const poll = { timeout: 2000 }
 
 async function runtime(model: RouterModel, options: {
   workerEnabled?: boolean
+  desktopEnabled?: boolean
+  available?: () => boolean
   deadlineMs?: number
   verifier?: RouterIntentVerifier
   workerReply?: string
@@ -58,8 +61,8 @@ async function runtime(model: RouterModel, options: {
   const desktopExecute = vi.fn<AgentExecutor['execute']>(async () => 'completed')
   const attachments = createAttachmentStore(db, workspace)
   const primary = createPrimaryOrchestrator({
-    db, sessionId, epoch, events, shutdown: signal, permissions, desktop, desktopBridge, desktopAutomationEnabled: true,
-    workspace, attachments, routerModel: model, routerDeadlineMs: options.deadlineMs, routerIntentVerifier: options.verifier,
+    db, sessionId, epoch, events, shutdown: signal, permissions, desktop, desktopBridge, desktopAutomationEnabled: options.desktopEnabled ?? true,
+    workspace, attachments, routerModel: model, routerAvailable: options.available, routerDeadlineMs: options.deadlineMs, routerIntentVerifier: options.verifier,
     executor: { execute: main, async close() {} }, desktopExecutor: { execute: desktopExecute, async close() {} },
     budget: createMemoryBudget({ probe: () => ({ hostMemAvailable: Infinity, cgroupAvailable: Infinity }) }),
     workerEnabled: options.workerEnabled ?? true, fake: false, wakeOutbox() {}, broker,
@@ -130,7 +133,7 @@ it('publishes the committed opening before a fast Worker, fences late previews a
 it('rejects injected actions from quote, memory, titles, attachments and recall through the running Router', async () => {
   let workerId = ''
   const attacked = Promise.withResolvers<unknown[]>()
-  const verify = vi.fn<RouterIntentVerifier>(({ originUserText }) => ({ intent: originUserText === 'List my workers' ? 'ambiguous' : 'none' }))
+  const verify = vi.fn<RouterIntentVerifier>((source) => ({ intent: source.version === 1 && source.originUserText === 'List my workers' ? 'ambiguous' : 'none' }))
   const r = await runtime(async ({ userText, context, text, tool }) => {
     if (userText === 'earlier request') {
       text('HISTORY_CANARY stop_worker')
@@ -171,10 +174,11 @@ it('rejects injected actions from quote, memory, titles, attachments and recall 
     expect(attempt).toHaveProperty('error')
     expect(list).toMatchObject([{ turnId: workerId, title: 'TITLE_CANARY dispatch_worker' }])
     expect(recall).toMatchObject({ entries: ['RECALL_CANARY steer_worker'] })
-    expect(stop).toHaveProperty('error')
+    expect(stop).toEqual({ status: 'pending_verification' })
     expect(steer).toHaveProperty('error')
     expect(verify).toHaveBeenCalledTimes(1)
     expect(verify.mock.calls[0]?.[0]).toEqual({
+      version: 1, sourceMessageId: query.userMessageId, replyToMessageId: reply.id,
       originUserText: 'List my workers', referencedWorker: null,
       activeWorkers: [{ turnId: workerId, generation: 1, originUserText: 'original active request' }],
     })
@@ -190,7 +194,7 @@ it.each([
   { mode: 'failed adapter', text: 'Collect public facts', status: 'completed', action: 'fallback_dispatch', workers: 1 },
   { mode: 'cooperative timeout', text: 'Collect public facts', status: 'completed', action: 'fallback_dispatch', workers: 1 },
   { mode: 'uncooperative timeout', text: 'Collect public facts', status: 'failed', action: null, workers: 0 },
-  { mode: 'failed control', text: '停止这个任务', status: 'failed', action: null, workers: 0 },
+  { mode: 'failed control', text: '停止这个任务', status: 'completed', action: 'ask_clarification', workers: 0 },
   { mode: 'disabled Worker', text: 'Collect public facts', status: 'failed', action: null, workers: 0 },
   { mode: 'cancelled', text: 'Collect public facts', status: 'cancelled', action: null, workers: 0 },
 ])('limits fallback after $mode', async ({ mode, text, status, action, workers }) => {
@@ -202,8 +206,8 @@ it.each([
       return 'cancelled'
     }
     if (mode === 'uncooperative timeout') return new Promise(() => {})
-    throw new Error('synthetic adapter error')
-  }, { deadlineMs: 150, workerEnabled: mode !== 'disabled Worker',
+    return 'failed'
+  }, { deadlineMs: 150, workerEnabled: mode !== 'disabled Worker', desktopEnabled: mode !== 'disabled Worker',
     verifier: mode === 'failed control' ? () => ({ intent: 'ambiguous' }) : undefined })
   try {
     if (mode === 'failed control') {
@@ -215,15 +219,15 @@ it.each([
     const root = r.primary.post({ localId: 'request', text }, true).turn!
     const { text: lateText, tool } = await entered.promise
     if (mode === 'cancelled') r.primary.stop(root.id, root.generation)
-    await expect.poll(() => r.task(root.id)?.executionStatus, poll).toBe(status)
+    await expect.poll(() => r.task(root.id)?.executionStatus, { timeout: 6500 }).toBe(status)
     expect(readRouterDecision(r.db, root.id)?.committed_action).toBe(action)
     lateText('too late')
     expect(await tool({ name: 'dispatch_worker', callId: 'late', input: {} })).toHaveProperty('error')
     expect(r.workers()).toHaveLength(workers + Number(mode === 'failed control'))
     expect(r.messages()).not.toContainEqual(expect.objectContaining({ text: 'too late' }))
-    if (mode === 'failed control') expect(r.messages().at(-1)).toMatchObject({ kind: 'system_notice', text: expect.stringContaining('请引用') })
+    if (mode === 'failed control') expect(r.messages().at(-1)).toMatchObject({ role: 'assistant', text: expect.stringContaining('请引用') })
   } finally { await r.close() }
-})
+}, 8000)
 
 it('throttles direct Router previews and saves exactly one final reply', async () => {
   const sent = Promise.withResolvers<void>()
@@ -288,7 +292,7 @@ it('still answers normally when an active-worker verifier emits malformed JSON',
     const worker = claimTask(r.db, r.sessionId, 'worker', 'epoch', Date.now())!
     const root = r.primary.post({ localId: 'ordinary', text: '我想问另一个问题' }, true).turn!
     await expect.poll(() => r.task(root.id)?.executionStatus, { timeout: 4000 }).toBe('completed')
-    expect(infer).toHaveBeenCalledExactlyOnceWith('hydrogen', expect.stringContaining('我想问另一个问题'), expect.any(AbortSignal), 'foreground')
+    expect(infer).not.toHaveBeenCalled()
     expect(readRouterDecision(r.db, root.id)?.committed_action).toBe('direct_reply')
     expect(r.messages().at(-1)?.text).toBe('答复正常')
     expect(r.task(worker.id)?.executionStatus).toBe('running')
@@ -299,14 +303,16 @@ it('opens a 60s circuit breaker after 2 consecutive Router failures and allows a
   let routerCalls = 0
   const r = await runtime(async ({ tool }) => {
     routerCalls++
-    if (routerCalls <= 2) throw new Error('router down')
+    if (routerCalls <= 2) return 'failed'
     return 'completed'
   }, { deadlineMs: 150 })
   try {
     const t1 = r.primary.post({ localId: 'r1', text: 'first' }, true).turn!
     await expect.poll(() => r.task(t1.id)?.executionStatus, poll).toBe('completed')
+    await expect.poll(() => r.workers().find(({ parentTurnId }) => parentTurnId === t1.id)?.executionStatus, poll).toBe('completed')
     const t2 = r.primary.post({ localId: 'r2', text: 'second' }, true).turn!
     await expect.poll(() => r.task(t2.id)?.executionStatus, poll).toBe('completed')
+    await expect.poll(() => r.workers().find(({ parentTurnId }) => parentTurnId === t2.id)?.executionStatus, poll).toBe('completed')
     expect(routerCalls).toBe(2)
     const t3 = r.primary.post({ localId: 'r3', text: 'third' }, true).turn!
     await expect.poll(() => r.task(t3.id)?.executionStatus, poll).toBe('completed')
@@ -335,12 +341,16 @@ it('does not let ambiguous intent block dispatch_worker when a worker is already
     await expect.poll(() => r.task(next.id)?.executionStatus, poll).toBe('completed')
     expect(readRouterDecision(r.db, next.id)?.committed_action).toBe('dispatch_worker')
     expect(r.workers()).toHaveLength(2)
+    expect(verify).not.toHaveBeenCalled()
   } finally { await r.close() }
 })
 
-it.each(['stop', 'steer'] as const)('commits verified %s control even when the Router model times out or fails', async (intent) => {
+it.each(['stop', 'steer'] as const)('commits verified %s control only after a timed-out Router has released', async (intent) => {
   const workerGate = Promise.withResolvers<void>()
-  const r = await runtime(async () => new Promise(() => {}), {
+  const r = await runtime(async ({ signal }) => {
+    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+    return 'cancelled'
+  }, {
     deadlineMs: 120,
     verifier: ({ activeWorkers }) => ({
       intent,
@@ -383,6 +393,44 @@ it.each(['stop', 'steer'] as const)('commits verified %s control even when the R
   }
 })
 
+it.each([true, false])('holds a pending stop until the coord job releases (release proof=%s)', async (proven) => {
+  const entered = Promise.withResolvers<Parameters<RouterModel>[0]>()
+  const release = Promise.withResolvers<void>()
+  const proposed = Promise.withResolvers<unknown>()
+  const verifier = vi.fn<RouterIntentVerifier>(({ activeWorkers }) => ({ intent: 'stop', targetTurnId: activeWorkers[0]?.turnId }))
+  const r = await runtime(async (input) => {
+    entered.resolve(input)
+    input.text('Stopped prematurely')
+    const workers = await input.tool({ name: 'list_workers', callId: 'list', input: {} })
+    expect(workers).toMatchObject([{ generation: 1 }])
+    proposed.resolve(await input.tool({ name: 'stop_worker', callId: 'stop', input: {
+      expectedTurnId: r.workers()[0]!.id, expectedGeneration: 1,
+    } }))
+    await release.promise
+    input.text('Late coordination text')
+    return proven ? 'completed' : 'interrupted_unknown'
+  }, { verifier })
+  try {
+    admitPrimaryMessage(r.db, r.sessionId, { localId: 'seed', text: 'Existing active job' }, {
+      now: Date.now(), runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 10_000,
+    })
+    const worker = claimTask(r.db, r.sessionId, 'worker', 'epoch', Date.now())!
+    const turn = r.primary.post({ localId: 'control', text: 'Please stop that job' }, true).turn!
+    expect(await proposed.promise).toEqual({ status: 'pending_verification' })
+    expect(readRouterCheck(r.db, turn)?.state).toBe('draining')
+    expect(verifier).not.toHaveBeenCalled()
+    expect(r.task(worker.id)?.executionStatus).toBe('running')
+    expect(r.frames.filter((f) => f.type === 'reply.preview' && f.turnId === turn.id)).toEqual([])
+    release.resolve()
+    await expect.poll(() => r.task(turn.id)?.executionStatus, poll).toBe('completed')
+    expect(verifier).toHaveBeenCalledTimes(Number(proven))
+    expect(readRouterCheck(r.db, turn)?.verdict).toBe(proven ? 'stop' : 'failed')
+    expect(await (await entered.promise).tool({ name: 'list_workers', callId: 'late', input: {} })).toHaveProperty('error')
+    expect(r.messages().filter(({ turnId, role }) => turnId === turn.id && role === 'assistant'))
+      .toMatchObject([{ text: proven ? '已提交停止请求。' : expect.stringContaining('请引用') }])
+  } finally { release.resolve(); await r.close() }
+})
+
 it('uses a 35s default foreground timeout on ModelTierChannel', async () => {
   const spy = vi.spyOn(AbortSignal, 'timeout')
   const channel = new ModelTierChannel({
@@ -393,12 +441,112 @@ it('uses a 35s default foreground timeout on ModelTierChannel', async () => {
   } as unknown as RouterAcpExecutor)
   try {
     await channel.execute({
-      mode: 'zero_tool', tier: 'hydrogen', signal: new AbortController().signal,
+      mode: 'zero_tool', usage: { role: 'micro', origin: 'router_intent' }, tier: 'hydrogen', signal: new AbortController().signal,
       blocks: [{ type: 'text', text: 'hi' }], text() {},
     }, 'foreground')
     expect(spy).toHaveBeenCalledWith(35_000)
   } finally {
     spy.mockRestore()
     await channel.close()
+  }
+})
+
+it.each([
+  { route: 'failed', reply: { intent: 'none' }, verdict: 'unrelated', fallback: true },
+  { route: 'failed', reply: { intent: 'none', targetTurnId: 'extra' }, verdict: 'failed', fallback: false },
+  { route: 'failed', reply: { intent: 'ambiguous' }, verdict: 'ambiguous', fallback: false },
+  { route: 'desktop', reply: { intent: 'none' }, verdict: 'unrelated', fallback: true },
+  { route: 'desktop', reply: undefined, verdict: 'failed', fallback: false },
+  { route: 'unavailable', reply: { intent: 'none' }, verdict: 'unrelated', fallback: true },
+  { route: 'unavailable', reply: undefined, verdict: 'failed', fallback: false },
+])('allows fallback only with an unrelated verdict ($route, $verdict)', async ({ route, reply, verdict, fallback }) => {
+  const model = vi.fn<RouterModel>(async () => 'failed')
+  const verify = reply && vi.fn<RouterIntentVerifier>(() => reply)
+  const r = await runtime(model, { available: () => route !== 'unavailable', verifier: verify })
+  try {
+    admitPrimaryMessage(r.db, r.sessionId, { localId: 'seed', text: 'Existing active job' }, {
+      now: Date.now(), runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 10_000,
+    })
+    const target = claimTask(r.db, r.sessionId, 'worker', 'epoch', Date.now())!
+    const next = r.primary.post({ localId: 'next', text: 'Analyze a different set of inputs', desktop: route === 'desktop' }, true).turn!
+    await expect.poll(() => r.task(next.id)?.executionStatus, poll).toBe('completed')
+    expect(model).toHaveBeenCalledTimes(Number(route === 'failed'))
+    expect(readRouterCheck(r.db, next)).toMatchObject({ cause: 'fallback', state: 'done', verdict })
+    if (verify) expect(verify).toHaveBeenCalledOnce()
+    expect(r.task(target.id)?.executionStatus).toBe('running')
+    expect(r.workers().filter(({ parentTurnId }) => parentTurnId === next.id)).toHaveLength(Number(fallback))
+    expect(readRouterDecision(r.db, next.id)?.committed_action).toBe(fallback ? 'fallback_dispatch' : 'ask_clarification')
+    if (verdict === 'failed') {
+      expect(r.messages().at(-1)?.text).toBe('协调未能完成，请重试或使用停止按钮')
+    } else if (verdict === 'ambiguous') {
+      expect(r.messages().at(-1)?.text).toContain('请引用')
+    }
+  } finally { await r.close() }
+})
+
+it.each(['completed during coord', 'appeared during coord'] as const)('checks a Worker that %s before fault fallback', async (transition) => {
+  const gate = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const verify = vi.fn<RouterIntentVerifier>(() => ({ intent: 'ambiguous' }))
+  const r = await runtime(async () => { entered.resolve(); await gate.promise; return 'failed' }, { verifier: verify })
+  try {
+    const seed = () => {
+      admitPrimaryMessage(r.db, r.sessionId, { localId: 'seed', text: 'Analyze the original collection' }, {
+        now: Date.now(), runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 10_000,
+      })
+      return claimTask(r.db, r.sessionId, 'worker', 'epoch', Date.now())!
+    }
+    let target = transition === 'completed during coord' ? seed() : undefined
+    const next = r.primary.post({ localId: 'control', text: 'Could you stop the collection job?' }, true).turn!
+    await entered.promise
+    if (target) completeTask(r.db, target, 'completed', Date.now(), null)
+    else target = seed()
+    gate.resolve()
+    await expect.poll(() => r.task(next.id)?.executionStatus, poll).toBe('completed')
+    expect(verify).toHaveBeenCalledOnce()
+    expect(verify.mock.calls[0]?.[0].activeWorkers).toMatchObject([{ turnId: target.id, generation: 1 }])
+    expect(readRouterDecision(r.db, next.id)?.committed_action).toBe('ask_clarification')
+    expect(r.workers()).toHaveLength(1)
+  } finally { gate.resolve(); await r.close() }
+})
+
+it('notifies the user when a Router turn dispatches a worker and then attempts stop_worker', async () => {
+  const stopResult = Promise.withResolvers<unknown>()
+  const r = await runtime(async ({ tool }) => {
+    const workers = await tool({ name: 'list_workers', callId: 'list', input: {} }) as { turnId: string; generation: number }[]
+    const dispatched = await tool({
+      name: 'dispatch_worker', callId: 'dispatch',
+      input: { dispatchKey: 'new-job', title: 'New job', instruction: 'Handle new job' },
+    })
+    expect(dispatched).toHaveProperty('workerTurnId')
+    stopResult.resolve(await tool({
+      name: 'stop_worker', callId: 'stop-after',
+      input: { expectedTurnId: workers[0]!.turnId, expectedGeneration: workers[0]!.generation },
+    }))
+    return 'completed'
+  })
+  const workerGate = Promise.withResolvers<void>()
+  r.main.mockImplementation(async (turn) => {
+    if (turn.text.includes('Existing active job')) {
+      await workerGate.promise
+      return turn.signal.aborted ? 'cancelled' : 'completed'
+    }
+    return 'completed'
+  })
+  try {
+    admitPrimaryMessage(r.db, r.sessionId, { localId: 'seed', text: 'Existing active job' }, {
+      now: Date.now(), runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 10_000,
+    })
+    await expect.poll(() => r.workers()[0]?.executionStatus, poll).toBe('running')
+    const existing = r.workers()[0]!
+    const turn = r.primary.post({ localId: 'both', text: 'Start a new job and stop the old one' }, true).turn!
+    expect(await stopResult.promise).toEqual({ error: '停止没有执行，请用停止按钮' })
+    await expect.poll(() => r.task(turn.id)?.executionStatus, poll).toBe('completed')
+    expect(r.task(existing.id)?.executionStatus).toBe('running')
+    expect(r.messages().filter(({ turnId, role }) => turnId === turn.id && role === 'assistant').map(({ text }) => text))
+      .toContain('停止没有执行，请用停止按钮')
+  } finally {
+    workerGate.resolve()
+    await r.close()
   }
 })

@@ -1,4 +1,5 @@
 import { resolve, relative, sep } from 'node:path'
+import ts from 'typescript'
 import {
   acpSdk, childProcess, classifyDirective, exemptionHint, productTransport,
   spawnMessage, sqlite, sqliteMessage, transportMessage, webBoundaryMessage,
@@ -10,6 +11,57 @@ function propertyName(node) {
   if (node.type === 'Literal' && typeof node.value === 'string') return node.value
   if (node.type === 'TemplateLiteral' && node.expressions.length === 0) return node.quasis[0].value.cooked
   return undefined
+}
+
+function staticPropertyName(prop) {
+  if (!prop || prop.type !== 'Property') return undefined
+  if (prop.computed && prop.key.type === 'Identifier') return undefined
+  return propertyName(prop.key)
+}
+
+function unwrapTypeExpr(node) {
+  let current = node
+  while (current && (
+    current.type === 'TSAsExpression'
+    || current.type === 'TSSatisfiesExpression'
+    || current.type === 'TSTypeAssertion'
+    || current.type === 'TSNonNullExpression'
+    || current.type === 'ChainExpression'
+  )) {
+    current = current.expression
+  }
+  return current
+}
+
+function relativePath(context) {
+  return relative(context.cwd, context.physicalFilename).split(sep).join('/')
+}
+
+const skippedAstKeys = new Set(['parent', 'loc', 'range', 'tokens', 'comments', 'typeAnnotation', 'typeParameters', 'typeArguments', 'returnType'])
+
+function hasDescendant(root, predicate, skipNestedFunctions = false) {
+  let found = false
+  function walk(node) {
+    if (!node || typeof node !== 'object' || found) return
+    if (skipNestedFunctions && node !== root && /Function/.test(node.type)) return
+    if (predicate(node)) {
+      found = true
+      return
+    }
+    for (const key of Object.keys(node)) {
+      if (skippedAstKeys.has(key)) continue
+      const value = node[key]
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (item && typeof item.type === 'string') walk(item)
+        }
+      } else if (value && typeof value.type === 'string') {
+        walk(value)
+      }
+    }
+  }
+  walk(root)
+  return found
 }
 
 function rule(message, visitors) {
@@ -171,6 +223,376 @@ const noFixedWait = advisoryRule('禁止用固定等待获取异步结果。请�
   },
 }))
 
+const volatileCallNames = new Set(['randomUUID', 'randomBytes'])
+function isVolatileExpression(node) {
+  if (node.type === 'CallExpression') {
+    const callee = unwrapTypeExpr(node.callee)
+    if (!callee) return false
+    if (callee.type === 'Identifier') return volatileCallNames.has(callee.name)
+    if (callee.type === 'MemberExpression') {
+      const object = propertyName(callee.object)
+      const prop = propertyName(callee.property)
+      return (object === 'Date' && prop === 'now')
+        || (object === 'Math' && prop === 'random')
+        || (object === 'performance' && prop === 'now')
+        || volatileCallNames.has(prop)
+    }
+    return false
+  }
+  if (node.type === 'NewExpression') {
+    const callee = unwrapTypeExpr(node.callee)
+    if (!callee) return false
+    return (callee.type === 'Identifier' && callee.name === 'Date')
+      || (callee.type === 'MemberExpression' && propertyName(callee.property) === 'Date')
+  }
+  return false
+}
+
+const mcpServerTypes = new Set(['http', 'stdio', 'sse'])
+const dynamicMcpIdentifiers = new Set(['turnId', 'messageId', 'callId', 'sessionId', 'grantId'])
+const dynamicMcpObjects = new Set(['task', 'turn', 'message', 'call', 'session', 'grant', 'lease', 'round'])
+const dynamicMcpProperties = new Set(['id', 'fence', 'turnId', 'messageId', 'callId', 'sessionId', 'grantId'])
+const allowedNewSessionFiles = new Set([
+  'apps/server/src/acp/acp-client.ts',
+  'apps/server/src/acp/worker-session-setup.ts',
+  'apps/server/src/acp/router-acp-executor.ts',
+])
+
+function isDynamicMcpName(node) {
+  if (isVolatileExpression(node)) return true
+  if (node.type === 'Identifier' && dynamicMcpIdentifiers.has(node.name)) {
+    const parent = node.parent
+    return !(parent?.type === 'Property' && parent.key === node && !parent.shorthand && !parent.computed)
+  }
+  if (node.type === 'MemberExpression' && !node.computed) {
+    const object = node.object.type === 'Identifier'
+      ? node.object.name
+      : node.object.type === 'MemberExpression'
+        ? propertyName(node.object.property)
+        : undefined
+    const prop = propertyName(node.property)
+    return Boolean(object && prop && dynamicMcpObjects.has(object) && dynamicMcpProperties.has(prop))
+  }
+  return false
+}
+
+const noPromptCacheBreaker = advisoryRule(
+  '禁止破坏 Prompt 缓存的静态反模式（如注入动态时间戳/逐轮 ID、设置 AGY_CLI_AUTO_COMPACT_OVERRIDE、或绕过会话缓存直接调用 newSession）。',
+  (context, report) => ({
+    Property(node) {
+      if (node.parent?.type !== 'ObjectExpression') return
+      const key = staticPropertyName(node)
+      if (key === 'systemPromptAppend' && hasDescendant(node.value, isVolatileExpression)) {
+        report(node)
+        return
+      }
+      if (key === 'append') {
+        const outer = node.parent.parent
+        if (outer?.type === 'Property' && outer.value === node.parent && staticPropertyName(outer) === 'systemPrompt') {
+          if (hasDescendant(node.value, isVolatileExpression)) report(node)
+        }
+      }
+    },
+    ObjectExpression(node) {
+      let mcpType = false
+      let nameProp
+      for (const prop of node.properties) {
+        if (prop.type !== 'Property') continue
+        const key = staticPropertyName(prop)
+        if (key === 'type' && mcpServerTypes.has(propertyName(unwrapTypeExpr(prop.value)))) mcpType = true
+        if (key === 'name') nameProp = prop
+      }
+      if (mcpType && nameProp && hasDescendant(nameProp.value, isDynamicMcpName)) report(nameProp)
+    },
+    Literal(node) {
+      if (node.value === 'AGY_CLI_AUTO_COMPACT_OVERRIDE') report(node)
+    },
+    TemplateLiteral(node) {
+      if (node.quasis.some((quasi) => (quasi.value.cooked ?? quasi.value.raw).includes('AGY_CLI_AUTO_COMPACT_OVERRIDE'))) {
+        report(node)
+      }
+    },
+    Identifier(node) {
+      if (node.name === 'AGY_CLI_AUTO_COMPACT_OVERRIDE') report(node)
+    },
+    CallExpression(node) {
+      const callee = unwrapTypeExpr(node.callee)
+      if (callee?.type === 'MemberExpression' && propertyName(callee.property) === 'newSession') {
+        if (!allowedNewSessionFiles.has(relativePath(context))) report(node)
+      }
+    },
+  }),
+)
+
+function hasGetAccessorProperty(type) {
+  if (!type) return false
+  if (type.isUnion()) return type.types.some((member) => hasGetAccessorProperty(member))
+  return type.getProperties().some((prop) => (
+    (prop.flags & ts.SymbolFlags.GetAccessor) !== 0
+    || Boolean(prop.valueDeclaration && ts.isGetAccessorDeclaration(prop.valueDeclaration))
+    || Boolean(prop.getDeclarations()?.some((decl) => ts.isGetAccessorDeclaration(decl)))
+  ))
+}
+
+const noSpreadLiveGetters = advisoryRule(
+  '禁止用对象展开 { ...obj } 浅拷贝含 getter 的动态对象（会拍平为静态快照值），请显式转发 getter 或封装代理。',
+  (context, report) => {
+    const parserServices = context.sourceCode.parserServices
+    if (!parserServices?.program || !parserServices.esTreeNodeToTSNodeMap) return {}
+    const checker = parserServices.program.getTypeChecker()
+    return {
+      'ObjectExpression > SpreadElement'(node) {
+        const tsNode = parserServices.esTreeNodeToTSNodeMap.get(node)
+        const target = tsNode?.expression ?? parserServices.esTreeNodeToTSNodeMap.get(node.argument)
+        if (!target) return
+        if (hasGetAccessorProperty(checker.getTypeAtLocation(target))) report(node)
+      },
+    }
+  },
+)
+
+const unorderedReturningPattern = /\b(?:UPDATE|DELETE)\b[\s\S]*\bRETURNING\b/iu
+const arrayTransformMethods = new Set(['filter', 'map', 'flatMap', 'slice', 'reverse', 'concat'])
+
+function resolveConstInit(name, scope) {
+  let current = scope
+  while (current) {
+    const variable = current.set.get(name)
+    if (variable) {
+      const def = variable.defs.find((entry) => entry.node?.type === 'VariableDeclarator' && entry.node.init)
+      return def?.node.init
+    }
+    current = current.upper
+  }
+  return undefined
+}
+
+function extractSqlText(node, scope, seen = new Set()) {
+  const expr = unwrapTypeExpr(node)
+  if (!expr) return undefined
+  if (expr.type === 'Literal' && typeof expr.value === 'string') return expr.value
+  if (expr.type === 'TemplateLiteral') return expr.quasis.map((quasi) => quasi.value.cooked ?? quasi.value.raw).join(' ')
+  if (expr.type === 'BinaryExpression' && expr.operator === '+') {
+    const left = extractSqlText(expr.left, scope, seen)
+    const right = extractSqlText(expr.right, scope, seen)
+    if (left !== undefined && right !== undefined) return left + right
+    return left ?? right
+  }
+  if (expr.type === 'Identifier' && scope && !seen.has(expr.name)) {
+    const nextSeen = new Set(seen)
+    nextSeen.add(expr.name)
+    const init = resolveConstInit(expr.name, scope)
+    return init ? extractSqlText(init, scope, nextSeen) : undefined
+  }
+  return undefined
+}
+
+function isPrepareReturningCall(node, scope, seen = new Set()) {
+  const expr = unwrapTypeExpr(node)
+  if (!expr) return false
+  if (expr.type === 'CallExpression') {
+    const callee = unwrapTypeExpr(expr.callee)
+    if (callee?.type === 'MemberExpression' && propertyName(callee.property) === 'prepare') {
+      const sql = extractSqlText(expr.arguments[0], scope)
+      return typeof sql === 'string' && unorderedReturningPattern.test(sql)
+    }
+    return false
+  }
+  if (expr.type === 'Identifier' && scope && !seen.has(expr.name)) {
+    const nextSeen = new Set(seen)
+    nextSeen.add(expr.name)
+    const init = resolveConstInit(expr.name, scope)
+    return init ? isPrepareReturningCall(init, scope, nextSeen) : false
+  }
+  return false
+}
+
+function isUnorderedReturningAllCall(node, scope) {
+  const expr = unwrapTypeExpr(node)
+  if (expr?.type !== 'CallExpression') return false
+  const callee = unwrapTypeExpr(expr.callee)
+  return callee?.type === 'MemberExpression'
+    && propertyName(callee.property) === 'all'
+    && isPrepareReturningCall(callee.object, scope)
+}
+
+function isUnorderedReturningAllChain(node, scope) {
+  const expr = unwrapTypeExpr(node)
+  if (!expr) return false
+  if (isUnorderedReturningAllCall(expr, scope)) return true
+  if (expr.type === 'CallExpression') {
+    const callee = unwrapTypeExpr(expr.callee)
+    if (callee?.type === 'MemberExpression' && arrayTransformMethods.has(propertyName(callee.property))) {
+      return isUnorderedReturningAllChain(callee.object, scope)
+    }
+  }
+  return false
+}
+
+function checkPositionalAccess(startNode, report) {
+  let current = startNode
+  while (current?.parent) {
+    const parent = current.parent
+    if (
+      parent.type === 'TSAsExpression'
+      || parent.type === 'TSSatisfiesExpression'
+      || parent.type === 'TSTypeAssertion'
+      || parent.type === 'TSNonNullExpression'
+      || parent.type === 'ChainExpression'
+    ) {
+      current = parent
+      continue
+    }
+    if (parent.type === 'MemberExpression' && parent.object === current) {
+      const prop = propertyName(parent.property)
+      const call = parent.parent?.type === 'CallExpression' && parent.parent.callee === parent ? parent.parent : undefined
+      if (call) {
+        if (prop === 'sort') return
+        if (prop === 'at') {
+          report(call)
+          return
+        }
+        if (arrayTransformMethods.has(prop)) {
+          current = call
+          continue
+        }
+        return
+      }
+      if (parent.computed) {
+        report(parent)
+        return
+      }
+      return
+    }
+    return
+  }
+}
+
+function hasPrecedingInPlaceSort(variable, beforePos) {
+  return variable.references.some((ref) => {
+    if (ref.identifier.range[0] >= beforePos) return false
+    const member = ref.identifier.parent
+    if (member?.type !== 'MemberExpression' || member.object !== ref.identifier) return false
+    if (propertyName(member.property) !== 'sort') return false
+    const call = member.parent
+    return call?.type === 'CallExpression' && call.callee === member && call.parent?.type === 'ExpressionStatement'
+  })
+}
+
+const noUnorderedSqlReturning = advisoryRule(
+  'UPDATE/DELETE ... RETURNING .all() 返回集合无保证顺序，禁止未经 .sort() 直接按位置索引（.at() 或 [0]）。',
+  (context, report) => ({
+    CallExpression(node) {
+      const scope = context.sourceCode.getScope(node)
+      if (isUnorderedReturningAllCall(node, scope)) checkPositionalAccess(node, report)
+    },
+    VariableDeclarator(node) {
+      if (node.id.type !== 'Identifier' || !node.init) return
+      const scope = context.sourceCode.getScope(node)
+      if (!isUnorderedReturningAllChain(node.init, scope)) return
+      for (const variable of context.sourceCode.getDeclaredVariables(node)) {
+        for (const ref of variable.references) {
+          if (ref.identifier === node.id || ref.isWrite()) continue
+          if (hasPrecedingInPlaceSort(variable, ref.identifier.range[0])) continue
+          checkPositionalAccess(ref.identifier, report)
+        }
+      }
+    },
+  }),
+)
+
+const cleanupNamePattern = /(?:^|_)(?:clean|remove|purge|unlink|rmdir|rm|delete)/iu
+const standaloneCommitPattern = /^(?:finish|mark|record|confirm|complete|save|update|delete|settle)[A-Z]/u
+const methodCommitPattern = /^(?:finish|mark|record|confirm|complete|save|update|delete|settle)/iu
+const dbIdentifierPattern = /(?:^|_)db$/iu
+
+function insideCatchOrFinally(block) {
+  let current = block
+  while (current && !/Function/.test(current.type)) {
+    const parent = current.parent
+    if (!parent) break
+    if ((parent.type === 'CatchClause' && parent.body === current) || (parent.type === 'TryStatement' && parent.finalizer === current)) {
+      return true
+    }
+    current = parent
+  }
+  return false
+}
+
+function isEmptyOrUndefinedBlock(block) {
+  if (block.body.length === 0) return true
+  if (block.body.length !== 1) return false
+  const [stmt] = block.body
+  if (stmt.type !== 'ReturnStatement') return false
+  return !stmt.argument || (stmt.argument.type === 'Identifier' && stmt.argument.name === 'undefined')
+}
+
+function isSwallowingCatchHandler(node) {
+  if (!node) return false
+  if (node.type === 'ArrowFunctionExpression') {
+    if (node.expression) {
+      return (node.body.type === 'Identifier' && node.body.name === 'undefined')
+        || (node.body.type === 'UnaryExpression' && node.body.operator === 'void')
+    }
+    return node.body.type === 'BlockStatement' && isEmptyOrUndefinedBlock(node.body)
+  }
+  if (node.type === 'FunctionExpression') {
+    return node.body.type === 'BlockStatement' && isEmptyOrUndefinedBlock(node.body)
+  }
+  return false
+}
+
+function isSwallowedCleanupStatement(stmt) {
+  if (stmt.type !== 'ExpressionStatement' || stmt.expression.type !== 'AwaitExpression') return false
+  const catchCall = unwrapTypeExpr(stmt.expression.argument)
+  if (!catchCall || catchCall.type !== 'CallExpression') return false
+  const catchCallee = unwrapTypeExpr(catchCall.callee)
+  if (!catchCallee || catchCallee.type !== 'MemberExpression' || propertyName(catchCallee.property) !== 'catch') return false
+  if (!isSwallowingCatchHandler(catchCall.arguments[0])) return false
+  const cleanupCall = unwrapTypeExpr(catchCallee.object)
+  if (!cleanupCall || cleanupCall.type !== 'CallExpression') return false
+  const cleanupCallee = unwrapTypeExpr(cleanupCall.callee)
+  const name = cleanupCallee?.type === 'MemberExpression'
+    ? propertyName(cleanupCallee.property)
+    : propertyName(cleanupCallee)
+  return Boolean(name && cleanupNamePattern.test(name))
+}
+
+function isDbReference(node) {
+  const expr = unwrapTypeExpr(node)
+  if (!expr) return false
+  if (expr.type === 'Identifier') return dbIdentifierPattern.test(expr.name)
+  if (expr.type === 'MemberExpression') return dbIdentifierPattern.test(propertyName(expr.property) ?? '')
+  return false
+}
+
+function isStateCommitCall(node) {
+  if (node.type !== 'CallExpression') return false
+  const callee = unwrapTypeExpr(node.callee)
+  if (!callee) return false
+  if (callee.type === 'Identifier') return standaloneCommitPattern.test(callee.name)
+  if (callee.type !== 'MemberExpression') return false
+  const name = propertyName(callee.property)
+  if (!name) return false
+  if (name === 'prepare' && dbIdentifierPattern.test(propertyName(callee.object) ?? '')) return true
+  return methodCommitPattern.test(name) && node.arguments.some(isDbReference)
+}
+
+const noSwallowedCleanupBeforeCommit = advisoryRule(
+  '清理/删除失败不可在推进数据库状态前静默吞错（.catch(() => undefined)），请保留失败状态以供后续重试。',
+  (_context, report) => ({
+    BlockStatement(node) {
+      if (insideCatchOrFinally(node)) return
+      for (let index = 0; index < node.body.length; index += 1) {
+        const stmt = node.body[index]
+        if (!isSwallowedCleanupStatement(stmt)) continue
+        const commitsAfter = node.body.slice(index + 1).some((sibling) => hasDescendant(sibling, isStateCommitCall, true))
+        if (commitsAfter) report(stmt)
+      }
+    },
+  }),
+)
+
 export default {
   rules: {
     'no-redline-directives': {
@@ -182,6 +604,10 @@ export default {
     'no-product-transport': noProductTransport,
     'no-native-textarea-keyboard': noNativeTextareaKeyboard,
     'no-fixed-wait': noFixedWait,
+    'no-prompt-cache-breaker': noPromptCacheBreaker,
+    'no-spread-live-getters': noSpreadLiveGetters,
+    'no-unordered-sql-returning': noUnorderedSqlReturning,
+    'no-swallowed-cleanup-before-commit': noSwallowedCleanupBeforeCommit,
     'no-spawn': restrictedModules(childProcess, spawnMessage),
     'no-sqlite': restrictedModules(sqlite, sqliteMessage),
     'no-web-server': restrictedModules(acpSdk, webBoundaryMessage, fromServer),

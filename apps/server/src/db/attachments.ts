@@ -58,7 +58,8 @@ export function attachmentIdsForMessage(db: DatabaseSync, messageId: string) {
 
 export function claimOrphanAttachments(db: DatabaseSync, cutoff: number) {
   return db.prepare(`
-    UPDATE attachments SET stored = 0 WHERE message_id IS NULL AND created_at_ms <= ?
+    UPDATE attachments SET stored = 0
+    WHERE message_id IS NULL AND turn_id IS NULL AND origin = 'upload' AND created_at_ms <= ?
     RETURNING id, storage_path
   `).all(cutoff).flatMap(({ id, storage_path }) =>
     typeof id === 'string' && typeof storage_path === 'string' ? [{ id, path: storage_path }] : [])

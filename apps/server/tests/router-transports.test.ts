@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { openDatabase } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
+import { readRouterIntentInput } from '../src/db/router-intent-input.ts'
 import { claimTask, findTask } from '../src/db/primary-tasks.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createRouterCoordServer } from '../src/services/router-coord-server.ts'
@@ -24,7 +25,7 @@ function routerFixture(db: ReturnType<typeof openDatabase>) {
   admitPrimaryMessage(db, sessionId, { localId: 'first', text: 'work' }, { ...origin, deterministic: true })
   const worker = claimTask(db, sessionId, 'worker', 'epoch', 2)!
   admitPrimaryMessage(db, sessionId, { localId: 'second', text: 'Stop the worker' }, { ...origin, deterministic: false })
-  const router = claimTask(db, sessionId, 'router', 'epoch', 3)!
+  const router = claimTask(db, sessionId, 'router', 'epoch', 1002)!
   return { router, worker }
 }
 
@@ -50,7 +51,7 @@ it('requires exact loopback headers and a live round, then fences single-use con
   const signal = controller.signal
   const applied = vi.fn()
   const tools = createRouterTools(db, router, { signal, maxSettledOrder: 0, onMutation: applied, opening: () => '',
-    control: { intent: 'stop', turnId: worker.id, generation: worker.generation } })
+    source: readRouterIntentInput(db, router), onProposal: applied })
   const issued = server.issue(router, signal, tools.live, tools.tool, () => controller.abort())
   const token = issued.server.headers[0]!.value
   const rpc = rpcClient(issued.server.url, token)
@@ -83,7 +84,7 @@ it('requires exact loopback headers and a live round, then fences single-use con
     expect((await rpc('notifications/roots/list_changed', {}, null)).status).toBe(202)
     const listed = await (await rpc('tools/list')).json()
     expect(listed.result.tools.map(({ name }: { name: string }) => name)).toEqual([
-      'list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'open_task_thread', 'read_task_thread',
+      'list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread',
     ])
     expect(listed.result.tools).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: 'open_task_thread', annotations: { readOnlyHint: false } }),
@@ -93,11 +94,11 @@ it('requires exact loopback headers and a live round, then fences single-use con
     const first = await (await rpc('tools/call', call, 101)).json()
     const replay = await (await rpc('tools/call', call, 101)).json()
     expect(replay).toEqual(first)
-    expect(JSON.parse(first.result.content[0].text)).toMatchObject({ turnId: worker.id, generation: 1, status: 'cancelling' })
+    expect(JSON.parse(first.result.content[0].text)).toEqual({ status: 'pending_verification' })
     const conflict = await (await rpc('tools/call', { ...call, arguments: { ...call.arguments, expectedGeneration: 2 } }, 101)).json()
     expect(conflict.result.isError).toBe(true)
     expect(applied).toHaveBeenCalledTimes(1)
-    expect(findTask(db, worker.id)?.executionStatus).toBe('cancelling')
+    expect(findTask(db, worker.id)?.executionStatus).toBe('running')
     db.prepare("UPDATE turns SET run_epoch = 'changed' WHERE id = ?").run(router.id)
     expect((await rpc('tools/call', call, 101)).status).toBe(401)
     expect(controller.signal.aborted).toBe(true)
@@ -121,7 +122,9 @@ it('revokes the round when an HTTP client disconnects during a pending coordinat
   const { url, headers } = issued.server
   const token = headers[0]!.value
   try {
-    await handshake(rpcClient(url, token))
+    const rpc = rpcClient(url, token)
+    await handshake(rpc)
+    expect((await rpc('tools/list')).status).toBe(200)
     const transport = request(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: token } })
     transport.on('error', () => {})
     transport.end(JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'tools/call',
@@ -199,7 +202,7 @@ it('streams v2 structured context, awaits tools, and drains a large result while
   const tool = vi.fn(() => { entered.resolve(); return finish.promise })
   try {
     const run = socketRouterModel(socket.path)({
-      userText: 'test', context: { blocks: [{ type: 'text', text: 'context' }], replyTo: {
+      usage: { role: 'router' as const, origin: 'router_coord' as const }, userText: 'test', context: { blocks: [{ type: 'text', text: 'context' }], replyTo: {
         id: 'quote', turnId: 'turn', role: 'assistant', previewText: 'related',
       } },
       attachmentIds: [], signal: AbortSignal.timeout(5000), text, tool,
@@ -223,7 +226,7 @@ it('rejects writable socket paths and aliases of execution sockets before openin
   const connect = vi.fn()
   const socket = await unixFixture(connect)
   const alias = join(socket.directory, 'alias')
-  const input = { userText: 'test', attachmentIds: [], signal: AbortSignal.timeout(2000), text() {}, tool() {} }
+  const input = { usage: { role: 'router' as const, origin: 'router_coord' as const }, userText: 'test', attachmentIds: [], signal: AbortSignal.timeout(2000), text() {}, tool() {} }
   try {
     await symlink(socket.path, alias)
     expect(await socketRouterModel(alias, [socket.path])(input)).toBe('failed')
@@ -254,8 +257,8 @@ it.each(['oversized line', 'oversized stream', 'disconnected tool'])('bounds soc
       return new Promise(() => {})
     })
     expect(await socketRouterModel(socket.path)({
-      userText: 'test', attachmentIds: [], signal: AbortSignal.timeout(2000), text, tool,
-    })).toBe('failed')
+      usage: { role: 'router' as const, origin: 'router_coord' as const }, userText: 'test', attachmentIds: [], signal: AbortSignal.timeout(2000), text, tool,
+    })).toBe('interrupted_unknown')
     if (mode === 'disconnected tool') expect(tool).toHaveBeenCalledOnce()
     if (mode === 'oversized line') expect(text).not.toHaveBeenCalled()
   } finally { await socket.close() }

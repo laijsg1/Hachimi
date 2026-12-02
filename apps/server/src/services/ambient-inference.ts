@@ -1,3 +1,4 @@
+import type { UsageContext } from '../model-usage-types.ts'
 import type { ZodType } from 'zod'
 import { parseModelJson } from '../acp/model-json.ts'
 import type { AmbientBudget } from '../db/ambient-backfill.ts'
@@ -6,14 +7,14 @@ import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 export type AmbientInference = Pick<ModelTierChannel, 'infer'>
 
 export async function inferAmbient<T>(channel: AmbientInference | undefined, tier: 'hydrogen' | 'neon', instructions: string,
-  input: unknown, schema: ZodType<T>, signal: AbortSignal,
+  input: unknown, schema: ZodType<T>, signal: AbortSignal, usageContext: UsageContext,
   budget?: { maximum: number; fence: () => void; reserve?: (delta: AmbientBudget) => void; usage: AmbientBudget; onUsage?: (usage: Readonly<Record<string, number>>) => void },
 ): Promise<T> {
   const prompt = instructions + '\n' + JSON.stringify(input)
   budget?.fence()
   budget?.reserve?.({ ...budget.usage, inputBytes: Buffer.byteLength(prompt), outputBytes: budget.maximum })
   let usage: Readonly<Record<string, number>> | undefined
-  const reply = await channel?.infer(tier, prompt, signal, 'background', budget && {
+  const reply = await channel?.infer(tier, prompt, signal, usageContext, 'background', budget && {
     beforePrompt: budget.fence, maxOutputBytes: budget.maximum, onUsage: (reported) => { usage = { ...usage, ...reported } },
   }).finally(() => { if (usage) budget?.onUsage?.(usage) })
   signal.throwIfAborted()

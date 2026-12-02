@@ -12,7 +12,7 @@ import { agyCliDir, routerTokenName } from '../src/acp/router-credentials.ts'
 import { macRouterProfile, routerGatePath } from '../src/acp/router-profile.ts'
 import { launchAcpProcess } from '../src/acp/process-launcher.ts'
 
-const routerTools = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'open_task_thread', 'read_task_thread']
+const routerTools = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread']
   .map((name) => 'mcp_hachimi_coord_' + name)
 const workerTools = [
   'read_file', 'list_dir', 'grep_search', 'find_by_name', 'write_file', 'edit_file', 'run_command', 'search_web', 'read_url_content',
@@ -100,6 +100,33 @@ it.skipIf(process.platform !== 'darwin')('mounts the native Router hook at login
       const hooks = JSON.parse(await readFile(join(launch.home!, '.gemini/config/hooks.json'), 'utf8'))
       expect(hooks).toMatchObject({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: expect.stringContaining(routerGatePath()) }] }] } })
       expect(launch.args).not.toContain('--sandbox')
+      expect(launch.args).not.toContain('--agent')
+      const zeroToolProfile = await readFile(join(launch.home!, '.gemini/config/agents/hachimi-zero-tool.md'), 'utf8')
+      expect(zeroToolProfile).toContain('excludeDefaultComponents: true')
+      expect(zeroToolProfile).toContain('tools: []')
+      expect(zeroToolProfile.endsWith('\n---\n')).toBe(true)
+      await router.cleanup()
+      const zeroLaunch = await router.prepare(undefined, 'zero_tool')
+      expect(zeroLaunch.args).not.toContain('--sandbox')
+      expect(zeroLaunch.args).toContain('--agent')
+      expect(zeroLaunch.args).toContain('hachimi-zero-tool')
+      await router.cleanup()
+
+      // Concurrent coord + zero_tool homes: cleaning up homeB leaves homeA intact and available() === true.
+      const homeA = join(directory, 'home-a')
+      const homeB = join(directory, 'home-b')
+      await mkdir(homeA, { mode: 0o700 })
+      await mkdir(homeB, { mode: 0o700 })
+      const launchA = await router.prepare(homeA, 'coord')
+      const launchB = await router.prepare(homeB, 'zero_tool')
+      expect(launchA.home).toBe(homeA)
+      expect(launchB.home).toBe(homeB)
+      expect(router.available()).toBe(true)
+      await router.cleanup(homeB)
+      await rm(homeB, { recursive: true, force: true })
+      expect(router.available()).toBe(true)
+      expect(await readFile(join(homeA, 'router.sb'), 'utf8')).toContain(homeA)
+      await router.cleanup(homeA)
     } finally { await router.cleanup() }
     await rm(join(cli, routerTokenName))
     await mkdir(join(sourceHome, 'Library/Keychains'), { recursive: true })

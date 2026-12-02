@@ -1,8 +1,11 @@
+import { ensureTaskChain, taskChainSchemaAvailable, unlockedTaskChain } from './task-chains.ts'
+import { settleWorkerDelivery } from './session-bindings.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { attachmentIdsSchema } from '@hachimi/protocol'
 import type { Attachment, SessionConfig, TurnSource, TurnV2 } from '@hachimi/protocol'
 import { bindAttachments } from './attachments.ts'
+import { recordRouterBatchReply } from './context-batch-archive.ts'
 import { freezeHistory } from './context-history.ts'
 import { recordWorkerHandoff, settleContextEntry } from './context-archive.ts'
 import { transaction } from './database.ts'
@@ -12,6 +15,8 @@ import { freezeModelRouting, modelRoutingInput } from './model-routing-input.ts'
 import type { RoutingInput } from './model-routing-input.ts'
 import { insertOutbox } from './outbox.ts'
 import { cancelPendingForTurn } from './permissions.ts'
+import { claimRouterQueue, inspectRouterQueue } from './router-batches.ts'
+import type { RouterBatchAdmission } from './router-batches.ts'
 import { turnV2From } from './rows.ts'
 import { insertTimelineMessage, touchSession } from './sessions.ts'
 
@@ -56,19 +61,35 @@ export function listTasks(db: DatabaseSync, sessionId: string, limit: number, of
   const sources = onlyWorkers ? "t.source = 'worker'" : "t.source IN ('worker','router','routine','heartbeat')"
   const filter = 't.session_id = ? AND ' + sources + (includeRecent ? '' : ' AND ' + active)
   const count = Number(db.prepare('SELECT count(*) AS total FROM turns t WHERE ' + filter).get(sessionId)?.total)
-  const tasks = db.prepare('SELECT ' + taskFields + ' FROM turns t WHERE ' + filter
-    + ' ORDER BY (' + active + ') DESC, queued_at_ms DESC, t.rowid DESC LIMIT ? OFFSET ?')
-    .all(now, sessionId, limit, offset).map(turnV2From)
-  return { tasks, total: count }
+  return { tasks: taskPage(db, sessionId, filter, limit, offset, now), total: count }
 }
 
-type QueueLane = 'router' | 'worker' | 'foreground'
+export function listTaskPanel(db: DatabaseSync, sessionId: string, limit: number, offset: number, now = Date.now()) {
+  const filter = "t.session_id = ? AND t.source IN ('worker','routine','heartbeat') AND " + active
+  const count = db.prepare("SELECT count(*) AS total, max(t.execution_status = 'running') AS running FROM turns t WHERE " + filter).get(sessionId)
+  return { tasks: taskPage(db, sessionId, filter, limit, offset, now), total: Number(count?.total), running: count?.running === 1 }
+}
+
+function taskPage(db: DatabaseSync, sessionId: string, filter: string, limit: number, offset: number, now: number) {
+  return db.prepare('SELECT ' + taskFields + ' FROM turns t WHERE ' + filter
+    + ' ORDER BY (' + active + ') DESC, queued_at_ms DESC, t.rowid DESC LIMIT ? OFFSET ?')
+    .all(now, sessionId, limit, offset).map(turnV2From)
+}
+
+export type QueueLane = 'router' | 'worker' | 'background'
+const laneSources: Record<QueueLane, string> = {
+  router: "t.source = 'router'",
+  worker: "t.source IN ('user','worker')",
+  background: "t.source IN ('routine','heartbeat')",
+}
 const queueOrder = "CASE source WHEN 'routine' THEN 1 WHEN 'heartbeat' THEN 2 ELSE 0 END, queued_at_ms, t.rowid"
 
+const queueTables = 'FROM turns t LEFT JOIN task_threads tt ON tt.session_id = t.session_id'
+const queueScope = "(t.session_id = ? OR tt.primary_session_id = ?) AND t.execution_status = 'queued'"
 const queueFrom = `
-  FROM turns t LEFT JOIN task_threads tt ON tt.session_id = t.session_id
+  ${queueTables}
   LEFT JOIN messages thread_origin ON thread_origin.id = t.user_message_id AND tt.session_id IS NOT NULL
-  WHERE (t.session_id = ? OR tt.primary_session_id = ?) AND t.execution_status = 'queued'
+  WHERE ${queueScope}
     AND (tt.session_id IS NULL OR t.session_id NOT IN (SELECT value FROM json_each(?)))
     AND (tt.session_id IS NULL OR NOT EXISTS (
       SELECT 1 FROM turns prior JOIN messages m ON m.id = prior.user_message_id
@@ -79,31 +100,49 @@ const queueFrom = `
     ))
 `
 
-function queueFilter(lane: QueueLane) {
-  if (lane === 'router') return "source = 'router'"
-  if (lane === 'foreground') return "source IN ('user', 'worker')"
-  return "source <> 'router'"
+export function hasQueuedUserWorker(db: DatabaseSync, sessionId: string, busyThreads: readonly string[] = []) {
+  const eligible = taskChainSchemaAvailable(db) ? unlockedTaskChain : '1'
+  return Boolean(db.prepare(`SELECT 1 ${queueFrom} AND ${eligible} AND ${laneSources.worker} LIMIT 1`)
+    .get(sessionId, sessionId, JSON.stringify(busyThreads)))
 }
 
-export function claimTask(db: DatabaseSync, sessionId: string, lane: QueueLane, epoch: string, now: number, busyThreads: readonly string[] = []) {
-  const row = db.prepare(`
-    UPDATE turns SET execution_status = 'running', run_epoch = ?, started_at_ms = max(queued_at_ms, ?),
+export function claimScheduledTask(db: DatabaseSync, sessionId: string, lane: QueueLane, epoch: string, now: number, busyThreads: readonly string[] = []) {
+  if (lane === 'router') return transaction(db, () => {
+    const queue = inspectRouterQueue(db, sessionId, now)
+    return queue && claimRouterQueue(db, queue, epoch, now)
+  })
+  return transaction(db, () => {
+    const eligible = taskChainSchemaAvailable(db) ? unlockedTaskChain : '1'
+    const row = db.prepare(`
+      UPDATE turns SET execution_status = 'running', run_epoch = ?, started_at_ms = max(queued_at_ms, ?),
       heartbeat_at_ms = ?
-    WHERE id = (SELECT t.id ${queueFrom} AND ${queueFilter(lane)}
+    WHERE id = (SELECT t.id ${queueFrom} AND ${eligible} AND ${laneSources[lane]}
       ORDER BY ${queueOrder} LIMIT 1) RETURNING *
   `).get(epoch, now, now, sessionId, sessionId, JSON.stringify(busyThreads))
-  return row && turnV2From(row)
+    if (!row) return
+    const task = turnV2From(row)
+    ensureTaskChain(db, task)
+    return { task, followers: [] }
+  })
 }
 
-export function queuedTaskLane(db: DatabaseSync, sessionId: string, blocked = { worker: false, router: false }, busyThreads: readonly string[] = []): QueueLane | undefined {
-  if (blocked.worker && blocked.router) return
-  const sources = blocked.worker ? queueFilter('router') : blocked.router ? queueFilter('foreground') : '1'
+export function claimTask(...args: Parameters<typeof claimScheduledTask>) {
+  return claimScheduledTask(...args)?.task
+}
+
+export function queuedTaskLane(db: DatabaseSync, sessionId: string, blocked: readonly QueueLane[] = [],
+  busyThreads: readonly string[] = [], now = Date.now(), waitUntil?: (dueAt: number) => void): QueueLane | undefined {
+  const queue = blocked.includes('router') ? undefined : inspectRouterQueue(db, sessionId, now)
+  if (queue?.dueAt !== undefined) waitUntil?.(queue.dueAt)
+  const routerId = queue?.dueAt === undefined ? queue?.head.id ?? null : null
+  const sources = (['worker', 'background'] as const).filter((lane) => !blocked.includes(lane)).map((lane) => laneSources[lane])
   const row = db.prepare(`
-    SELECT t.source ${queueFrom} AND ${sources}
+    SELECT t.source ${queueFrom} AND ${taskChainSchemaAvailable(db) ? unlockedTaskChain : '1'} AND (t.id = ? ${sources.map((source) => ' OR ' + source).join('')})
     ORDER BY ${queueOrder} LIMIT 1
-  `).get(sessionId, sessionId, JSON.stringify(busyThreads))
+  `).get(sessionId, sessionId, JSON.stringify(busyThreads), routerId)
   if (!row) return
-  return row.source === 'router' ? 'router' : blocked.router ? 'foreground' : 'worker'
+  if (row.source === 'router') return 'router'
+  return row.source === 'routine' || row.source === 'heartbeat' ? 'background' : 'worker'
 }
 
 export function taskActivity(db: DatabaseSync, task: TurnV2, now: number) {
@@ -139,12 +178,13 @@ type TurnInput = {
   allowWorkbenchTools?: boolean
   replyToMessageId?: string
   routing?: RoutingInput
+  routerBatch?: RouterBatchAdmission
 }
 
 export function storeTurnInput(db: DatabaseSync, task: TurnV2, input: TurnInput) {
   const context = task.parentTurnId
     ? db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(task.parentTurnId)?.context ?? null
-    : JSON.stringify(freezeHistory(db, task, input.replyToMessageId))
+    : JSON.stringify({ ...freezeHistory(db, task, input.replyToMessageId), routerBatch: input.routerBatch })
   const routing = input.routing ?? freezeModelRouting(db)
   db.prepare(`
     INSERT INTO turn_inputs (turn_id, instruction, attachment_ids, desktop, context, allow_workbench_tools, allow_desktop,
@@ -194,6 +234,7 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
     id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'system', kind: 'system_notice',
     localId: null, createdAtMs: now, attachments: [], text: task.title + '：' + reason,
   }) : undefined
+  if (message) recordRouterBatchReply(db, task.sessionId, task.userMessageId, message.id)
   if (message && reply) {
     bindAttachments(db, reply.attachments.map(({ id }) => id), task.sessionId, message.id, task.id, now)
     const dispatched = task.source === 'router' && db.prepare('SELECT 1 FROM worker_dispatches WHERE router_turn_id = ?').get(task.id)
@@ -206,6 +247,7 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
   } else if (status === 'failed') reconcileModelFeedback(db, task.id, 'failed', now)
   if (task.source === 'worker') recordWorkerHandoff(db, task.id, now, reply?.reportExtract)
   if (!deferArchive) settleContextEntry(db, task.sessionId, task.userMessageId, now)
+  settleWorkerDelivery(db, task, status)
   touchSession(db, task.sessionId, now)
   return { task: turnV2From(row), message, permissions }
 }

@@ -1,3 +1,7 @@
+import { sendRouterPreface } from './router-cache-preface.ts'
+import { closeSocket } from './executor-socket.ts'
+import { executorUsageClient } from './executor-usage-client.ts'
+import { negotiateUsageProtocol } from './executor-usage-wire.ts'
 import { accessSync, constants, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { once } from 'node:events'
 import { createConnection } from 'node:net'
@@ -5,8 +9,8 @@ import { dirname } from 'node:path'
 import type { Socket } from 'node:net'
 import { vpsRouterTokenReady } from './router-credentials.ts'
 import type { RouterBoundary } from './router-acp-executor.ts'
-import { readRouterAgentProfile, readRouterPromptBody, routerFileDigest, routerFingerprint, routerHooksConfig } from './router-profile.ts'
-import { assertRouterCwd, defaultRouterCoordPort, routerArgs, vpsRouterCwd, vpsRouterFirewall, vpsRouterSocket } from './scoped-router.ts'
+import { readRouterAgentProfile, readRouterPromptBody, routerFileDigest, routerFingerprint, routerHooksConfig, zeroToolAgentProfile } from './router-profile.ts'
+import { assertRouterCwd, defaultRouterCoordPort, routerLaunchArgs, vpsRouterCwd, vpsRouterFirewall, vpsRouterSocket } from './scoped-router.ts'
 
 export const vpsRouterAgent = '/etc/hachimi/router/hachimi-router.md'
 export const vpsRouterGate = '/etc/hachimi/router/tool-gate.mjs'
@@ -61,8 +65,8 @@ export function vpsRouterIdentity(executable: string, port = defaultRouterCoordP
   return {
     uid: Number(receipt[1]),
     fingerprint: routerFingerprint([executable, routerFileDigest(rootFile(executable)), readRouterAgentProfile(rootFile(vpsRouterAgent)),
-      ...receipt, ...policy, optionalRootFileDigest('/etc/apparmor.d/local/hachimi-agy'),
-      shell, routerHooksConfig(node, vpsRouterGate), routerArgs.join(' ')]),
+      zeroToolAgentProfile(), ...receipt, ...policy, optionalRootFileDigest('/etc/apparmor.d/local/hachimi-agy'),
+      shell, routerHooksConfig(node, vpsRouterGate), routerLaunchArgs('coord').join(' '), routerLaunchArgs('zero_tool').join(' ')]),
   }
 }
 
@@ -143,25 +147,32 @@ export async function vpsRouterBoundary(options: { path: string; executable: str
   const probe = await connect(AbortSignal.timeout(2000))
   probe.socket.destroy()
   await probe.closed
-  const boundary: RouterBoundary & { fingerprint: string; systemPromptAppend: string } = {
+  const boundary: RouterBoundary & { fingerprint: string; systemPromptAppend: string; purge(homeScope?: string): Promise<void> } = {
     cwd: vpsRouterCwd, port, fingerprint, systemPromptAppend: readRouterPromptBody(vpsRouterAgent),
     available() {
       try { return available() && lstatSync(vpsRouterTokenReady).isFile() }
       catch { return false }
     },
-    async launch(signal) {
+    async launch(signal, mode, activation, mount) {
       const { socket, closed } = await connect(signal)
-      socket.write(proxyKey + '\n')
-      return {
-        stdin: socket, stdout: socket, closed,
-        async stop() {
-          socket.end()
-          socket.resume()
-          const timer = setTimeout(() => socket.destroy(), 2500).unref()
-          try { await closed }
-          finally { clearTimeout(timer) }
-        },
+      try {
+        socket.write(proxyKey + '\n')
+        await sendRouterPreface(socket, mode === 'coord' ? { version: 1, mode, activation, mount } : { version: 1, mode },
+          AbortSignal.any([signal, AbortSignal.timeout(5000)]))
+        const processId = await negotiateUsageProtocol(socket, signal)
+        return { ...executorUsageClient(socket, processId, Boolean(activation)), disconnected: closed }
+      } catch (error) {
+        await closeSocket(socket)
+        throw error
       }
+    },
+    async purge(homeScope?: string) {
+      const signal = AbortSignal.timeout(5000)
+      const { socket } = await connect(signal)
+      try {
+        socket.write(proxyKey + '\n')
+        await sendRouterPreface(socket, { version: 1, mode: 'purge', homeScope }, signal)
+      } finally { await closeSocket(socket) }
     },
     async cleanup() {},
   }

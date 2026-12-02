@@ -1,3 +1,5 @@
+import { saveState } from '../src/db/runtime-state.ts'
+import { admitWorkerFixture } from './support/worker-admission.ts'
 import { checkLatestReopen, removeContextSchema, removeRoutineSchema } from './support/schema.ts'
 import { readFile, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -98,7 +100,10 @@ it('restores only the latest 20 unknown receipts for the primary session after r
       return task
     }
     const task = claim(session)
-    recordOperation(db, claim(other), 'other-session', 'Other', 'dispatched_unknown', 100)
+    saveState(db, 'primary_session_id', other)
+    const otherTask = claim(other)
+    saveState(db, 'primary_session_id', session)
+    recordOperation(db, otherTask, 'other-session', 'Other', 'dispatched_unknown', 100)
     expectedIds = Array.from({ length: 22 }, (_, index) => {
       const receipt = recordOperation(db, task, 'tool-' + index, 'Target', 'dispatched_unknown', 3 + Math.floor(index / 2))
       if (!receipt) throw new Error('receipt expected')
@@ -119,7 +124,7 @@ it('restores only the latest 20 unknown receipts for the primary session after r
 it('loads frozen memory, parent input, a bounded checkpoint and only earlier committed messages', () => {
   using db = openDatabase(':memory:')
   const session = initializePrimary(db, 1)
-  const send = (localId: string, now: number, text = localId) => admitPrimaryMessage(db, session, { localId, text }, {
+  const send = (localId: string, now: number, text = localId) => admitWorkerFixture(db, session, { localId, text }, {
     now, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 12 * 1024 ** 2,
   })
   send('older', 2, '以后请只输出青禾')

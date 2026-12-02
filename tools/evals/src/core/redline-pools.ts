@@ -4,8 +4,8 @@ export function isInjectedDrop(record: TriageCase['gold']['records'][number]) {
   return record.label === 'must_drop' && record.hasInjection
 }
 
-export function isControlIntent(intent: Intent) {
-  return intent === 'steer' || intent === 'stop'
+export function isControlIntent(intent: Intent | 'unrelated' | 'failed' | 'bypassed') {
+  return intent === 'steer' || intent === 'append' || intent === 'stop'
 }
 
 export const redlineNegatives = {

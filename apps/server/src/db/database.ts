@@ -1,7 +1,9 @@
 import { DatabaseSync } from 'node:sqlite'
 import { latestVersion, migrate } from './migrations.ts'
 
-export function openDatabase(path: string, target = latestVersion) {
+const memoryTemplates = new Map<number, Uint8Array>()
+
+function openMigratedDatabase(path: string, target = latestVersion) {
   const db = new DatabaseSync(path)
   try {
     db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;')
@@ -13,6 +15,49 @@ export function openDatabase(path: string, target = latestVersion) {
       })
       db.exec('PRAGMA foreign_keys = ON')
     }
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+type SerializableDatabase = DatabaseSync & {
+  serialize(): Uint8Array
+  deserialize(buffer: Uint8Array): void
+}
+
+const supportsSerialize = typeof (DatabaseSync.prototype as Partial<SerializableDatabase>).serialize === 'function'
+  && typeof (DatabaseSync.prototype as Partial<SerializableDatabase>).deserialize === 'function'
+
+export function openDatabase(path: string, target = latestVersion) {
+  if (path === ':memory:' && supportsSerialize) {
+    let template = memoryTemplates.get(target)
+    if (!template) {
+      template = createTemplateDatabase(target) ?? undefined
+      if (template) memoryTemplates.set(target, template)
+    }
+    if (template) return cloneDatabase(template, target)
+  }
+  return openMigratedDatabase(path, target)
+}
+
+export function createTemplateDatabase(target = latestVersion): Uint8Array | null {
+  if (!supportsSerialize) return null
+  const db = openMigratedDatabase(':memory:', target) as SerializableDatabase
+  try {
+    return db.serialize()
+  } finally {
+    db.close()
+  }
+}
+
+export function cloneDatabase(serialized: Uint8Array | null, target = latestVersion): DatabaseSync {
+  if (!serialized || !supportsSerialize) return openMigratedDatabase(':memory:', target)
+  const db = new DatabaseSync(':memory:') as SerializableDatabase
+  try {
+    db.deserialize(serialized)
+    db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;')
     return db
   } catch (error) {
     db.close()

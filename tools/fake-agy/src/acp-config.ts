@@ -1,19 +1,18 @@
 import { z } from 'zod'
-import type { mountMcp } from './mcp.ts'
+import type { Session } from './session-store.ts'
 import type { Scenario } from './scenario.ts'
 import { send } from './wire.ts'
 
 export const modeIds = ['default', 'accept-edits', 'plan'] as const
 const sessionParams = z.object({ sessionId: z.string() })
 export const modeParams = sessionParams.extend({ modeId: z.enum(modeIds) })
-const modelIds = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'claude-sonnet-4-6', 'gemini-4-neon', 'gemini-4-carbon'] as const
-const thoughtLevels = ['low', 'medium', 'high'] as const
+export const modelIds = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'claude-sonnet-4-6', 'gemini-4-neon', 'gemini-4-carbon'] as const
+export const thoughtLevels = ['low', 'medium', 'high'] as const
 export const modelParams = z.discriminatedUnion('configId', [
   sessionParams.extend({ configId: z.literal('model'), value: z.enum(modelIds) }),
   sessionParams.extend({ configId: z.enum(['thinking-mode', 'effort']), value: z.enum(thoughtLevels) }),
 ])
 
-export type Session = { configGate?: string; zeroTool: boolean; mode: typeof modeIds[number]; model: typeof modelIds[number]; thoughtLevel: typeof thoughtLevels[number]; cwd: string; mcp: Awaited<ReturnType<typeof mountMcp>> }
 
 export function configOptions(session: Session, scenario: Scenario, routerAgent: boolean) {
   return [

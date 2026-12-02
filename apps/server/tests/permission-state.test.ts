@@ -1,15 +1,17 @@
 import fc from 'fast-check'
 import { expect, it } from 'vitest'
 import type { PermissionRequest } from '@hachimi/protocol'
-import { openDatabase } from '../src/db/database.ts'
+import { cloneDatabase, createTemplateDatabase } from '../src/db/database.ts'
 import { createPermissionWithOutbox, expireOverduePermissions, getPermission, resolvePermissionAtomic } from '../src/db/permissions.ts'
 import { createSession, getSnapshot } from '../src/db/sessions.ts'
 import { beginTurnWithUserMessage, completeTurnTransaction, interruptedReason, sweepStaleEpoch } from '../src/db/turns.ts'
 
+const template = createTemplateDatabase()
+
 it('matches expiry, cancellation, single-winner and restart transitions across generated operations', () => {
   const operation = fc.constantFrom('allow', 'reject', 'withdraw', 'advance', 'expire', 'stop', 'restart', 'stale', 'invalid')
   fc.assert(fc.property(fc.array(operation, { minLength: 1, maxLength: 45 }), (operations) => {
-    using db = openDatabase(':memory:')
+    using db = cloneDatabase(template)
     const session = createSession(db, '审批', 100)
     const started = beginTurnWithUserMessage(db, { sessionId: session.id, localId: 'one', text: '查阅', runEpoch: 'old', now: 100 })
     if (!started.turn) throw new Error('未创建任务')

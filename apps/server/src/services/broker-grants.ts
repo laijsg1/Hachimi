@@ -4,6 +4,7 @@ import type { RecallBoundary } from '../db/context-recall.ts'
 import type { DesktopToolManifest } from './broker-desktop-manifest.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { WorkbenchTools } from './workbench-tools.ts'
+import type { HandbackContext } from './broker-handback.ts'
 import type { TurnProgress } from './turn-progress.ts'
 
 type TurnBinding = Readonly<{
@@ -26,9 +27,10 @@ export type DesktopBinding = TurnBinding & Readonly<{
 }>
 
 export type WorkbenchBinding = TurnBinding & Readonly<{ tools: WorkbenchTools }>
+export type HandbackBinding = TurnBinding & Readonly<{ handback: true; context: HandbackContext }>
 
 type RecallBinding = TurnBinding & Readonly<RecallBoundary & { recall: true }>
-export type BrokerBinding = ConnectorBinding | DesktopBinding | WorkbenchBinding | RecallBinding
+export type BrokerBinding = ConnectorBinding | DesktopBinding | WorkbenchBinding | RecallBinding | HandbackBinding
 
 function digest(value: string) {
   return createHash('sha256').update(value).digest('hex')
@@ -41,6 +43,7 @@ export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) 
     revoke: () => void; touch: () => void; phase: 'issued' | 'initialized' | 'ready'
   }
   const grants = new Map<string, Grant>()
+  const running = new WeakMap<Grant, Set<Promise<unknown>>>()
 
   function valid(grant: Grant) {
     if (!grant.signal.aborted && live(grant.binding, grant.task)) return true
@@ -65,13 +68,18 @@ export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) 
       const touch = () => { timer.refresh() }
       timer = setTimeout(revoke, idleMs).unref()
       parent.addEventListener('abort', revoke, { once: true })
-      grants.set(key, {
+      const dispatching = new Set<Promise<unknown>>()
+      const grant: Grant = {
         id: randomUUID(),
         binding: Object.freeze('grantedTools' in binding
           ? { ...binding, grantedTools: Object.freeze([...binding.grantedTools]) } : { ...binding }),
         task: Object.freeze({ ...task }), signal: controller.signal, progress, onExternalCall, revoke, touch, phase: 'issued',
-      })
-      return { token, revoke, signal: controller.signal }
+      }
+      running.set(grant, dispatching)
+      grants.set(key, grant)
+      return { token, revoke, signal: controller.signal,
+        async drain() { await Promise.allSettled(dispatching) },
+      }
     },
     authenticate(authorization: string | undefined) {
       const token = /^Bearer ([A-Za-z0-9_-]{43})$/iu.exec(authorization ?? '')?.[1]
@@ -81,8 +89,17 @@ export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) 
       return grant
     },
     valid,
+    async track<T>(grant: Grant, result: Promise<T>) {
+      const dispatching = running.get(grant)
+      dispatching?.add(result)
+      try { return await result }
+      finally { dispatching?.delete(result) }
+    },
     revokeAll(accountId?: string) {
       for (const grant of grants.values()) if (!accountId || ('connectedAccountId' in grant.binding && grant.binding.connectedAccountId === accountId)) grant.revoke()
+    },
+    revokeTurnGrants(turnId: string, exceptGrantId?: string) {
+      for (const grant of grants.values()) if (grant.binding.turnId === turnId && grant.id !== exceptGrantId) grant.revoke()
     },
   }
 }

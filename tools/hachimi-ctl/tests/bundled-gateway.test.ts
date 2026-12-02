@@ -31,10 +31,10 @@ it('starts the bundled desktop gateway, provisions local ACP, seals a report and
   await requireBundle()
   const fixture = await workbenchFixture()
   try {
-    const { executable, workspace, root: scratch } = fixture.isolation
+    const { workspace, root: scratch } = fixture.isolation
     const home = join(scratch, 'local-agy-home')
-    await writeFile(executable, '#!' + process.execPath + '\nprocess.env.FAKE_AGY_SCENARIO = '
-      + JSON.stringify(fileURLToPath(scenario)) + '\nawait import(' + JSON.stringify(fakeAgy.href) + ')\n')
+    fixture.isolation.executable += '.mjs'
+    await fixtureExecutable(fixture.isolation.executable, JSON.parse(await readFile(scenario, 'utf8')))
     const instance = await fixture.start(undefined, {
       serverEntry: entry, isolated: false, fakeAgy: undefined, localMode: true,
       localAgyHome: home, requireAgyProfile: true, heartbeat: false,
@@ -81,7 +81,7 @@ it('starts the bundled desktop gateway, provisions local ACP, seals a report and
   }
 }, 30000)
 
-async function fixtureExecutable(executable: string, spec: object, diagnostics: string) {
+async function fixtureExecutable(executable: string, spec: object, diagnostics?: string) {
   const output = await build({
     root, configFile: false, ssr: { noExternal: true },
     build: { ssr: true, write: false, target: 'node24', minify: false,
@@ -91,7 +91,7 @@ async function fixtureExecutable(executable: string, spec: object, diagnostics: 
   const file = output.output.find((item) => item.type === 'chunk')
   if (!file || file.type !== 'chunk') throw new Error('fake-agy executable was not built')
   const prelude = 'process.env.FAKE_AGY_SCENARIO_JSON = ' + JSON.stringify(JSON.stringify(spec)) + '\n'
-    + 'if (!process.cwd().endsWith("/router-empty")) process.env.FAKE_AGY_WIRE_LOG = ' + JSON.stringify(diagnostics) + '\n'
+    + (diagnostics ? 'if (!process.cwd().endsWith("/router-empty")) process.env.FAKE_AGY_WIRE_LOG = ' + JSON.stringify(diagnostics) + '\n' : '')
   await writeFile(executable, '#!' + process.execPath + '\n' + prelude + file.code.replace(/^#![^\n]*\n/u, ''), { mode: 0o700 })
 }
 

@@ -285,6 +285,10 @@ button:not(:disabled) {
   padding-right: env(safe-area-inset-right);
 }
 
+.dot-drawer[data-swipe-to-close] {
+  position: fixed;
+}
+
 .dot-drawer::backdrop {
   position: fixed;
   inset: 0;

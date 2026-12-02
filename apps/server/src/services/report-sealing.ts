@@ -1,5 +1,7 @@
-import { extname } from 'node:path'
+import { readdir } from 'node:fs/promises'
+import { extname, join } from 'node:path'
 import type { Attachment, TurnV2 } from '@hachimi/protocol'
+import type { openDatabase } from '../db/database.ts'
 import { limitBytes } from '../db/context-text.ts'
 import { attachmentLink } from '../db/message-admission.ts'
 import { readReport } from '../workspace/reports.ts'
@@ -49,4 +51,31 @@ export async function sealWorkerReports(workspace: string, store: AttachmentStor
     const attachment = checked.get(path)
     return attachment ? '[' + label + '](' + attachment.url + ')' : reportPath(path)?.explicit ? label : link
   }), attachments, reportExtract: extracts.join('\n') }
+}
+
+export async function sealPartialWorkerReports(
+  db: ReturnType<typeof openDatabase>,
+  workspace: string,
+  store: AttachmentStore,
+  turn: TurnV2,
+  reportScope = turn.id,
+) {
+  const entries = await readdir(join(workspace, 'reports', reportScope), { withFileTypes: true }).catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
+    throw error
+  })
+  const names = entries.filter((entry) => entry.isFile()).map(({ name }) => name).sort((a, b) => a.localeCompare(b))
+  const sealedNames: string[] = []
+  const existing = db.prepare("SELECT 1 FROM attachments WHERE turn_id = ? AND origin = 'report' AND name = ? AND stored = 1 LIMIT 1")
+  const attach = db.prepare('UPDATE attachments SET session_id = ?, turn_id = ? WHERE id = ?')
+  for (const name of names) {
+    const report = await readReport(workspace, name, reportScope)
+    if (!report) continue
+    if (!existing.get(turn.id, name)) {
+      const saved = await store.seal(name, report.bytes, report.mediaType)
+      attach.run(turn.sessionId, turn.id, saved.id)
+    }
+    sealedNames.push(name)
+  }
+  return sealedNames
 }

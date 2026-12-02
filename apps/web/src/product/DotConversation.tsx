@@ -6,6 +6,7 @@ import { useAppViewport } from '../framework/components/viewport.ts'
 import { useAgyAuth } from '../framework/sync/use-agy-auth.ts'
 import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
 import { useDesktopScreen } from '../framework/sync/use-desktop-screen.ts'
+import { useTaskPage } from '../framework/sync/use-task-page.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { ActiveTasks } from './ActiveTasks.tsx'
 import { CloudDesktopPane } from './CloudDesktopPane.tsx'
@@ -40,10 +41,13 @@ function Workbench({ view, drawer, setDrawer }: {
   const layout = useTaskPane()
   const [taskDrawerOpen, setTaskDrawerOpen] = useState(false)
   const connected = status === 'connected'
+  const taskPage = useTaskPage()
+  const { reset } = taskPage
   const activeThreads = view.taskThreads.filter(isActiveTaskThread)
-  const activeCount = view.activeTasksTotal + activeThreads.length
-  const running = view.activeTasks.some((task) => task.executionStatus === 'running') || activeThreads.some((thread) => thread.status === 'running')
+  const activeCount = taskPage.total + activeThreads.length
+  const running = taskPage.running || activeThreads.some((thread) => thread.status === 'running')
   const openTasks = useCallback(() => setTaskDrawerOpen(true), [])
+  const closeTasks = useCallback(() => { setTaskDrawerOpen(false); reset() }, [reset])
   const agyAuth = useAgyAuth(view.connection, connected)
   const agyStatus = agyAuth.status
   const agyLoginNeeded = connected && agyStatus?.state === 'signed_out' && agyStatus.canManage
@@ -118,7 +122,7 @@ function Workbench({ view, drawer, setDrawer }: {
             </div>
           </header>
           <SessionConversation key={view.session?.id ?? 'primary'} gateway={view} state={view} visible={!solo || !desktop}
-            notices={notices} taskDrawerOpen={taskDrawerOpen} onTaskDrawerOpenChange={setTaskDrawerOpen} />
+            notices={notices} taskPage={taskDrawerOpen ? taskPage : undefined} onCloseTasks={closeTasks} />
         </main>
         {selected && desktop && mode === 'balanced' && (
           <div className="task-splitter" role="separator" tabIndex={0} aria-label="调整子会话宽度"

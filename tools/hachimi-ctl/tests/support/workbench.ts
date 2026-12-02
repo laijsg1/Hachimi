@@ -52,8 +52,8 @@ export async function workbenchFixture(apnsUrl = 'http://127.0.0.1:9') {
       const response = await api('primary/bootstrap' + query)
       return primaryBootstrapSchema.parse(await response.json())
     },
-    async send(localId: string, text?: string, attachmentIds?: string[]) {
-      const response = await api('primary/messages', 'POST', { localId, text, attachmentIds })
+    async send(localId: string, text?: string, attachmentIds?: string[], replyToMessageId?: string) {
+      const response = await api('primary/messages', 'POST', { localId, text, attachmentIds, replyToMessageId })
       expect(response.status).toBe(200)
       const parsed = primaryMessageResponseSchema.parse(await response.json())
       if (!parsed.turn) throw new Error('router turn missing')
@@ -61,8 +61,11 @@ export async function workbenchFixture(apnsUrl = 'http://127.0.0.1:9') {
     },
     tasks,
     async workerFor(router: string) {
-      const matches = (await tasks()).filter((task) => task.parentTurnId === router && task.source === 'worker')
-      expect(matches).toHaveLength(1)
+      let matches: Awaited<ReturnType<typeof tasks>> = []
+      await expect.poll(async () => {
+        matches = (await tasks()).filter((task) => task.parentTurnId === router && task.source === 'worker')
+        return matches.length
+      }, { timeout: 7000 }).toBe(1)
       const [worker] = matches
       if (!worker) throw new Error('worker missing')
       return worker

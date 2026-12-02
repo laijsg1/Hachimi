@@ -38,6 +38,7 @@ export function ambientHoursFromEnvironment(env: NodeJS.ProcessEnv): ActiveHours
 type Context = {
   db: AmbientDatabase; events: GatewayEvents; outbound: OutboundHttp; vault: VaultStore; sessionId: string
   composio: ReturnType<typeof createApps>['composio']; signal: AbortSignal; wake: () => void
+  onChanged?: () => void
   quota: () => Promise<AgyUsageResponse | undefined>; options?: GatewayAmbientOptions; channel?: AmbientInference; credentials: readonly string[]
 }
 
@@ -56,7 +57,10 @@ export function gatewayAmbient(ctx: Context) {
   const scrub = <T>(use: (redact: (text: string) => string) => T) =>
     withRedactor(vault, use, { allowUnconfigured: true, credentials: ctx.credentials })
   const connector = ambientConnectorPort(vault, composio.ambientAccounts, () => audit('read_denied'), ctx.credentials)
-  const changed = () => events.persistent({ type: 'ambient.updated' })
+  const changed = () => {
+    ctx.onChanged?.()
+    events.persistent({ type: 'ambient.updated' })
+  }
   function publish(message: MessageV2) {
     events.persistent({ type: 'message.created', message })
     const session = getSession(db, sessionId)

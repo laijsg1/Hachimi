@@ -1,20 +1,30 @@
+import { settleRouterDelivery } from './router-sessions.ts'
 import { replyPreviewLimit } from '@hachimi/protocol'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
+import { failDecision, liveRouter, readRouterDecision, recordDecision } from './router-owner.ts'
+import { hasControlContext, readRouterIntentInputInTransaction } from './router-intent-input.ts'
+import type { RouterIntentInput } from './router-intent-input.ts'
+import { hasActiveRouterCheck, readRouterCheck, registerRouterFallbackInTransaction } from './router-checks.ts'
+import type { RouterProposal } from './router-checks.ts'
+import { intentForAction, validateTarget } from '../router-control.ts'
+
 import { readFrozenContext } from './primary-read.ts'
 import { openingText } from './opening-text.ts'
 import { appendOpening, findTask, readTurnInput, terminalTask } from './primary-tasks.ts'
 import { cancelTaskInTransaction } from './task-cancellation.ts'
 import { createTaskThreadInTransaction } from './task-thread-admission.ts'
+import { findRouterBatch } from './router-batches.ts'
 import { dispatchInTransaction } from './worker-dispatches.ts'
 import type { DispatchInput } from './worker-dispatches.ts'
 
+export { insertRouterDecision, liveRouter, readRouterDecision } from './router-owner.ts'
+
 type Dispatch = { action: 'dispatch_worker' | 'fallback_dispatch'; callId: string; input: DispatchInput; opening: string }
-type Control = { action: 'stop_worker' | 'steer_worker'; callId: string; turnId: string; generation: number; instruction?: string }
 type OpenThread = { action: 'open_task_thread'; callId: string; title: string; initialBrief: string; cwd?: string }
-type Mutation = Dispatch | Control | OpenThread
+type Mutation = Dispatch | (RouterProposal & { sourceMessageId?: string }) | OpenThread
 type ThreadOptions = {
   directory: (cwd: string) => { cwd: string; branchLabel: string | null }
   desktopEnabled: boolean
@@ -22,9 +32,8 @@ type ThreadOptions = {
   allowDispatch?: boolean
 }
 type DispatchOptions = ThreadOptions | { allowDispatch?: boolean }
-type Action = Mutation['action'] | 'ask_clarification' | 'direct_reply'
 type ToolResult = { sessionId: string; anchorMessageId: string } | { workerTurnId: string } | { turnId: string; generation: number; status: 'cancelling' }
-type Recorded = { callId: string; dispatchKey?: string; digest: string; result: ToolResult }
+type Recorded = { callId: string; dispatchKey?: string; digest: string; result: ToolResult; sourceMessageId?: string }
 type Effects = {
   result: ToolResult
   thread?: Extract<ReturnType<typeof createTaskThreadInTransaction>, { result: 'created' }>
@@ -34,61 +43,54 @@ type Effects = {
 }
 
 export const clarification = '请引用要操作的任务消息，或确认任务 ID、代次和具体改向指令后重试。'
-
-export function readRouterDecision(db: DatabaseSync, routerId: string) {
-  return db.prepare('SELECT * FROM router_decisions WHERE router_turn_id = ?').get(routerId)
-}
-
-export function liveRouter(db: DatabaseSync, task: TurnV2) {
-  const live = findTask(db, task.id)
-  return live?.source === 'router' && live.executionStatus === 'running' && live.sessionId === task.sessionId
-    && live.userMessageId === task.userMessageId && live.generation === task.generation && live.runEpoch === task.runEpoch
-    ? live : undefined
-}
-
-export function insertRouterDecision(db: DatabaseSync, task: TurnV2, allowFallback: boolean, now: number) {
-  db.prepare(`
-    INSERT INTO router_decisions (router_turn_id, origin_user_message_id, allow_fallback_dispatch, updated_at_ms)
-    VALUES (?, ?, ?, ?) ON CONFLICT(router_turn_id) DO NOTHING
-  `).run(task.id, task.userMessageId, Number(allowFallback), now)
-}
-
-function recordDecision(db: DatabaseSync, task: TurnV2, action: Action, now: number, target?: TurnV2, result?: Recorded) {
-  const { changes } = db.prepare(`
-    UPDATE router_decisions SET phase = 'committed', committed_action = ?, target_turn_id = ?,
-      target_generation = ?, action_result_json = ?, updated_at_ms = ?
-    WHERE router_turn_id = ? AND origin_user_message_id = ? AND phase = 'pending'
-  `).run(action, target?.id ?? null, target?.generation ?? null, result ? JSON.stringify(result) : null,
-    now, task.id, task.userMessageId)
-  if (changes !== 1) throw new Error('Router 决策已变更')
-}
-
-function failDecision(db: DatabaseSync, task: TurnV2, now: number) {
-  db.prepare("UPDATE router_decisions SET phase = 'failed', updated_at_ms = ? WHERE router_turn_id = ? AND phase = 'pending'")
-    .run(now, task.id)
-}
+export const droppedStopNotice = '停止没有执行，请用停止按钮'
 
 export function setRouterDispatch(db: DatabaseSync, task: TurnV2, allowed: boolean, now: number) {
   return transaction(db, () => {
-    if (!liveRouter(db, task)) return
+    if (!liveRouter(db, task) || hasActiveRouterCheck(db, task.id)) return
     db.prepare("UPDATE router_decisions SET allow_fallback_dispatch = ?, updated_at_ms = ? WHERE router_turn_id = ? AND origin_user_message_id = ? AND phase = 'pending'")
       .run(Number(allowed), now, task.id, task.userMessageId)
   })
 }
 
 export function clarifyRouterDecision(db: DatabaseSync, task: TurnV2, now: number) {
+  return transaction(db, () => clarifyRouterDecisionInTransaction(db, task, now))
+}
+
+export function clarifyRouterDecisionInTransaction(db: DatabaseSync, task: TurnV2, now: number, reply?: string) {
+  if (!liveRouter(db, task) || hasActiveRouterCheck(db, task.id) || readRouterDecision(db, task.id)?.phase !== 'pending') return
+  db.prepare('UPDATE router_decisions SET allow_fallback_dispatch = 0 WHERE router_turn_id = ?').run(task.id)
+  recordDecision(db, task, 'ask_clarification', now, undefined, reply ? { reply } : undefined)
+}
+
+function parseActionResult(json: unknown): Record<string, unknown> | undefined {
+  if (typeof json !== 'string') return
+  try {
+    const parsed: unknown = JSON.parse(json)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined
+  } catch { return }
+}
+
+export function noteDroppedStopAfterDispatch(db: DatabaseSync, task: TurnV2, now: number) {
   return transaction(db, () => {
-    if (!liveRouter(db, task) || readRouterDecision(db, task.id)?.phase !== 'pending') return
-    db.prepare('UPDATE router_decisions SET allow_fallback_dispatch = 0 WHERE router_turn_id = ?').run(task.id)
-    recordDecision(db, task, 'ask_clarification', now)
+    if (!liveRouter(db, task)) return false
+    const decision = readRouterDecision(db, task.id)
+    if (decision?.origin_user_message_id !== task.userMessageId || decision.phase !== 'committed') return false
+    if (decision.committed_action !== 'dispatch_worker' && decision.committed_action !== 'open_task_thread') return false
+    const current = parseActionResult(decision.action_result_json) ?? {}
+    if (current.droppedStop === true) return true
+    db.prepare("UPDATE router_decisions SET action_result_json = ?, updated_at_ms = ? WHERE router_turn_id = ? AND phase = 'committed'")
+      .run(JSON.stringify({ ...current, droppedStop: true }), now, task.id)
+    return true
   })
 }
 
-function mutationKey(mutation: Mutation) {
+export function mutationKey(mutation: Mutation) {
   const { action, callId } = mutation
   const dispatchKey = action === 'open_task_thread' ? action : 'input' in mutation ? mutation.input.dispatchKey : undefined
   const parameters = mutation.action === 'open_task_thread' ? [mutation.title, mutation.initialBrief, mutation.cwd ?? null] : 'input' in mutation
-    ? [mutation.input.title, mutation.input.instruction, mutation.input.attachmentIds ?? null, mutation.input.desktop ?? null]
+    ? [mutation.input.title, mutation.input.instruction, mutation.input.attachmentIds ?? null, mutation.input.desktop ?? null,
+      mutation.input.chainId ?? null, mutation.input.continueTurnId ?? null]
     : [mutation.turnId, mutation.generation, mutation.instruction ?? null]
   const digest = createHash('sha256').update(JSON.stringify([action, dispatchKey, parameters])).digest('hex')
   return { callId, dispatchKey, digest }
@@ -107,11 +109,12 @@ function hasAssistantMessage(db: DatabaseSync, task: TurnV2) {
   return Boolean(db.prepare("SELECT 1 FROM messages WHERE turn_id = ? AND role = 'assistant'").get(task.id))
 }
 
-function commitMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now: number, options?: DispatchOptions): Effects | undefined {
+export function commitRouterMutationInTransaction(db: DatabaseSync, task: TurnV2, mutation: Mutation, now: number, options?: DispatchOptions): Effects | undefined {
   const live = liveRouter(db, task)
-  if (!live) return
+  if (!live || hasActiveRouterCheck(db, task.id)) return
   const decision = readRouterDecision(db, task.id)
-  if (decision?.phase !== 'pending') return replay(decision, mutation)
+  if (decision?.origin_user_message_id !== live.userMessageId) return
+  if (decision.phase !== 'pending') return replay(decision, mutation)
   const key = mutationKey(mutation)
   const threads = options && 'directory' in options ? options : undefined
   if (mutation.action === 'open_task_thread') {
@@ -131,85 +134,125 @@ function commitMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now:
   }
   if ('input' in mutation) {
     if (options?.allowDispatch === false) return
-    if (mutation.action === 'fallback_dispatch' && (decision.allow_fallback_dispatch !== 1 || hasAssistantMessage(db, task))) return
+    if (mutation.action === 'fallback_dispatch' && !canCommitFallback(db, task, decision.allow_fallback_dispatch)) return
     const worker = dispatchInTransaction(db, live, mutation.callId, mutation.input, now)
     if (!worker) return
     const opening = Array.from(mutation.opening.trim()).slice(0, replyPreviewLimit).join('')
-    const receipt = appendOpening(db, live, opening || openingText(readTurnInput(db, live.id)), now)
+    const batch = findRouterBatch(db, live.sessionId, live.userMessageId)
+    const receipt = (batch?.count ?? 0) > 1 ? undefined : appendOpening(db, live, opening || openingText(readTurnInput(db, live.id)), now)
     const result = { workerTurnId: worker.id }
     recordDecision(db, live, mutation.action, now, worker, { ...key, result })
     return { result, worker, receipt }
   }
-  if ((mutation.action === 'steer_worker') !== Boolean(mutation.instruction?.trim())) return
+  if (mutation.action === 'stop_worker' ? mutation.instruction !== undefined : !mutation.instruction?.trim()) return
   const target = findTask(db, mutation.turnId)
-  if (!target || target.runEpoch !== live.runEpoch || !['queued', 'running'].includes(target.executionStatus)) return
-  const reference = readFrozenContext(db, live.id).replyTo?.activeWorker
-  if (reference && (reference.id !== mutation.turnId || reference.generation !== mutation.generation)) return
+  const allowedStatuses = mutation.action === 'stop_worker' ? ['queued', 'running'] : ['queued', 'running', 'cancelling']
+  if (!target || target.runEpoch !== live.runEpoch || !allowedStatuses.includes(target.executionStatus)) return
+  if (mutation.sourceMessageId) {
+    const input = readRouterIntentInputInTransaction(db, live)
+    if (!input || validateTarget(input, { ...mutation, intent: intentForAction(mutation.action) }) === 'blocked') return
+  } else {
+    const reference = readFrozenContext(db, live.id).replyTo?.activeWorker
+    if (reference && (reference.id !== mutation.turnId || reference.generation !== mutation.generation)) return
+    if ((findRouterBatch(db, live.sessionId, live.userMessageId)?.count ?? 0) > 1) return
+  }
   const cancellation = cancelTaskInTransaction(db, live.sessionId, mutation.turnId, mutation.generation, now,
-    { instruction: mutation.instruction, workerOnly: true })
+    { instruction: mutation.instruction, kind: mutation.action === 'append_worker' ? 'append' : 'steer', workerOnly: true })
   if (!cancellation) return
   const result = { turnId: cancellation.task.id, generation: cancellation.task.generation, status: 'cancelling' as const }
-  recordDecision(db, live, mutation.action, now, cancellation.task, { ...key, result })
+  recordDecision(db, live, mutation.action, now, cancellation.task, { ...key, result, sourceMessageId: mutation.sourceMessageId })
   return { result, cancellation }
 }
 
-export function commitRouterMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now: number, options?: DispatchOptions) {
-  return transaction(db, () => commitMutation(db, task, mutation, now, options))
-}
-
-function finishCommitted(db: DatabaseSync, task: TurnV2, action: unknown, now: number, text: string) {
-  const reply = action === 'stop_worker' ? text.trim() || '已提交停止请求。'
-    : action === 'steer_worker' ? text.trim() || '已提交改向请求。'
-      : action === 'ask_clarification' ? clarification : action === 'open_task_thread' ? text.trim() : ''
-  return terminalTask(db, task, 'completed', now, null, reply ? { text: reply, attachments: [] } : undefined)
-}
-
-export function finishRouterDecision(db: DatabaseSync, task: TurnV2, now: number, options: {
-  status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'; text: string; fallback: boolean; timedOut: boolean
-}) {
+export function commitRouterMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now: number, options?: DispatchOptions, ownsGrant?: () => boolean) {
   return transaction(db, () => {
-    if (!liveRouter(db, task)) return
-    const decision = readRouterDecision(db, task.id)
-    if (decision?.phase === 'committed') {
-      return { settlement: finishCommitted(db, task, decision.committed_action, now, options.text) }
-    }
-    if (decision?.phase === 'pending' && options.status === 'completed' && options.text.trim()) {
-      recordDecision(db, task, 'direct_reply', now)
-      return { settlement: terminalTask(db, task, 'completed', now, null, { text: options.text, attachments: [] }) }
-    }
-    if (decision?.phase === 'pending' && options.fallback && decision.allow_fallback_dispatch === 1) {
-      const { instruction, attachmentIds } = readTurnInput(db, task.id)
-      const dispatch = commitMutation(db, task, {
-        action: 'fallback_dispatch', callId: 'fallback', opening: '',
-        input: { dispatchKey: 'fallback', title: '后台任务', instruction, attachmentIds },
-      }, now)
-      if (dispatch?.worker) return { dispatch, settlement: terminalTask(db, task, 'completed', now, null) }
-    }
-    failDecision(db, task, now)
-    const reason = decision?.allow_fallback_dispatch === 0 ? clarification
-      : options.timedOut ? '协调超时，请重试。' : '协调未能完成，请重试。'
-    return { settlement: terminalTask(db, task, options.status === 'cancelled' && !options.timedOut ? 'cancelled' : 'failed', now, reason) }
+    if (ownsGrant?.() === false) return
+    return commitRouterMutationInTransaction(db, task, mutation, now, options)
   })
 }
 
-export function finishCommittedRouter(db: DatabaseSync, task: TurnV2, now: number) {
-  const decision = readRouterDecision(db, task.id)
-  if (decision?.phase === 'committed') return finishCommitted(db, task, decision.committed_action, now, '')
+const controlReceipts: Readonly<Record<string, string>> = {
+  stop_worker: '已提交停止请求。',
+  steer_worker: '已提交改向请求。',
+  append_worker: '已提交追加信息请求。',
+  ask_clarification: clarification,
 }
 
-export function recoverRouterDecision(db: DatabaseSync, task: TurnV2, now: number) {
+export function finishCommitted(db: DatabaseSync, task: TurnV2, action: unknown, now: number, text: string, actionResultJson?: unknown) {
+  const metadata = parseActionResult(actionResultJson)
+  const stopNotice = metadata?.droppedStop === true ? droppedStopNotice : ''
+  const customClarification = typeof metadata?.reply === 'string' && metadata.reply ? metadata.reply : undefined
+  const reply = action === 'ask_clarification' ? (customClarification ?? clarification)
+    : typeof action === 'string' && Object.hasOwn(controlReceipts, action) ? controlReceipts[action]!
+    : action === 'open_task_thread' ? [text.trim(), stopNotice].filter(Boolean).join('\n')
+    : stopNotice
+  return terminalTask(db, task, 'completed', now, null, reply ? { text: reply, attachments: [] } : undefined)
+}
+
+type FinishOptions = {
+  status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'; text: string; fallback: boolean; timedOut: boolean
+  directAdmission?: boolean
+}
+
+function canCommitFallback(db: DatabaseSync, task: TurnV2, allowed: unknown) {
+  if (allowed !== 1 || hasAssistantMessage(db, task)) return false
+  const check = readRouterCheck(db, task)
+  if (check) return check.state === 'done' && check.cause === 'fallback' && check.verdict === 'unrelated'
+  const input = readRouterIntentInputInTransaction(db, task, [], true)
+  return input && !hasControlContext(input)
+}
+
+export function finishRouterDecision(db: DatabaseSync, task: TurnV2, now: number, options: FinishOptions) {
+  return transaction(db, () => {
+    const result = finishRouterDecisionInTransaction(db, task, now, options)
+    if (result?.settlement) settleRouterDelivery(db, task, result.settlement.task.executionStatus === 'completed' ? 'completed' : 'invalid')
+    return result
+  })
+}
+
+export function finishRouterDecisionInTransaction(db: DatabaseSync, task: TurnV2, now: number, options: FinishOptions) {
+  if (!liveRouter(db, task) || hasActiveRouterCheck(db, task.id)) return
   const decision = readRouterDecision(db, task.id)
-  if (decision?.phase === 'pending' && decision.allow_fallback_dispatch === 0) {
-    if (task.executionStatus === 'queued') db.prepare("UPDATE turns SET execution_status = 'running' WHERE id = ?").run(task.id)
-    failDecision(db, task, now)
-    terminalTask(db, task, 'failed', now, clarification)
-  } else if (task.executionStatus === 'running') {
-    if (!decision && db.prepare('SELECT 1 FROM worker_dispatches WHERE router_turn_id = ?').get(task.id)) {
-      terminalTask(db, task, 'completed', now, null)
-    } else db.prepare("UPDATE turns SET execution_status = 'queued' WHERE id = ?").run(task.id)
+  if (decision?.phase === 'committed') {
+    return { settlement: finishCommitted(db, task, decision.committed_action, now, options.text, decision.action_result_json) }
   }
+  if (decision?.phase === 'pending' && options.status === 'completed' && options.text.trim()) {
+    recordDecision(db, task, 'direct_reply', now)
+    return { settlement: terminalTask(db, task, 'completed', now, null, { text: options.text, attachments: [] }) }
+  }
+  if (decision?.phase === 'pending' && options.fallback && decision.allow_fallback_dispatch === 1) {
+    const { instruction, attachmentIds } = readTurnInput(db, task.id)
+    const key = options.directAdmission ? 'direct' : 'fallback'
+    const batch = findRouterBatch(db, task.sessionId, task.userMessageId)
+    const brief = (batch?.count ?? 0) > 1 ? '按顺序处理本轮全部认证用户消息和各自附件。' : instruction
+    const dispatch = commitRouterMutationInTransaction(db, task, {
+      action: 'fallback_dispatch', callId: key, opening: '',
+      input: { dispatchKey: key, title: '后台任务', instruction: brief, attachmentIds },
+    }, now)
+    if (dispatch?.worker) return { dispatch, settlement: terminalTask(db, task, 'completed', now, null) }
+  }
+  failDecision(db, task, now)
+  const reason = decision?.allow_fallback_dispatch === 0 ? clarification
+    : options.timedOut ? '协调超时，请重试。' : '协调未能完成，请重试。'
+  return { settlement: terminalTask(db, task, options.status === 'cancelled' && !options.timedOut ? 'cancelled' : 'failed', now, reason) }
 }
 
-export function cancelRouterDecision(db: DatabaseSync, task: TurnV2, now: number) {
-  failDecision(db, task, now)
+export function finishRouterFault(db: DatabaseSync, task: TurnV2, now: number, options: FinishOptions,
+  observed: RouterIntentInput | undefined, released: boolean) {
+  return transaction(db, () => {
+    const result = finishRouterFaultInTransaction(db, task, now, options, observed, released)
+    if (!result.verify) settleRouterDelivery(db, task, released ? 'invalid' : 'unknown')
+    return result
+  })
+}
+
+export function finishRouterFaultInTransaction(db: DatabaseSync, task: TurnV2, now: number, options: FinishOptions,
+  observed: RouterIntentInput | undefined, released: boolean) {
+  if (!liveRouter(db, task) || readRouterDecision(db, task.id)?.phase !== 'pending') {
+    return { result: finishRouterDecisionInTransaction(db, task, now, options) }
+  }
+  if (hasActiveRouterCheck(db, task.id)) return { verify: true }
+  const source = readRouterIntentInputInTransaction(db, task, observed?.activeWorkers, true)
+  if (source && hasControlContext(source) && registerRouterFallbackInTransaction(db, task, source, now)) return { verify: true }
+  return { result: finishRouterDecisionInTransaction(db, task, now, { ...options, fallback: released && options.fallback }) }
 }

@@ -1,0 +1,125 @@
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { homedir, userInfo } from 'node:os'
+import { join } from 'node:path'
+import { z } from 'zod'
+import { configOptions, modeIds, modelIds, notifyConfig, thoughtLevels } from './acp-config.ts'
+import { mountMcp } from './mcp.ts'
+import type { Scenario } from './scenario.ts'
+import { fakeTier } from './usage.ts'
+import { send, sendError } from './wire.ts'
+import type { RpcId } from './wire.ts'
+
+const newParams = z.object({ cwd: z.string().min(1), mcpServers: z.array(z.unknown()) })
+const restoreParams = newParams.extend({ sessionId: z.uuid() })
+const chunk = z.object({
+  sessionUpdate: z.enum(['user_message_chunk', 'agent_message_chunk']),
+  content: z.object({ type: z.literal('text'), text: z.string() }),
+})
+const stored = z.strictObject({
+  cwd: z.string(), mode: z.enum(modeIds), model: z.enum(modelIds), thoughtLevel: z.enum(thoughtLevels),
+  history: z.array(chunk),
+})
+
+export type HistoryChunk = z.infer<typeof chunk>
+export type Session = z.infer<typeof stored> & {
+  id: string; zeroTool: boolean; hasConfigGate?: boolean; mcp: Awaited<ReturnType<typeof mountMcp>>
+}
+
+export function createSessionStore(scenario: Scenario, routerAgent: boolean) {
+  const directory = Promise.all([realpath(homedir()), realpath(userInfo().homedir)])
+    .then(([home, accountHome]) => home === accountHome ? undefined : join(home, '.fake-agy', 'sessions'))
+    .catch(() => undefined)
+  const live = new Map<string, Session>()
+  const statePath = (folder: string, id: string) => join(folder, id + '.json')
+
+  function snapshot(session: Session, history = session.history) {
+    const { cwd, mode, model, thoughtLevel } = session
+    return { cwd, mode, model, thoughtLevel, history }
+  }
+
+  async function save(session: Session, history: HistoryChunk[]) {
+    const folder = await directory
+    if (!folder) return
+    const temporary = join(folder, randomUUID() + '.tmp')
+    await mkdir(folder, { recursive: true, mode: 0o700 })
+    try {
+      await writeFile(temporary, JSON.stringify(snapshot(session, history)), { flag: 'wx', mode: 0o600 })
+      await rename(temporary, statePath(folder, session.id))
+    } finally {
+      await rm(temporary, { force: true })
+    }
+  }
+
+  async function restore(id: string) {
+    const session = live.get(id)
+    if (session) return snapshot(session)
+    const folder = await directory
+    if (folder) return readFile(statePath(folder, id), 'utf8')
+      .then((text) => stored.parse(JSON.parse(text))).catch(() => undefined)
+  }
+
+  return {
+    get: (id: string) => live.get(id),
+    keys: () => live.keys(),
+    saveConfig: (session: Session) => save(session, session.history),
+    async configGate(session: Session) {
+      const root = process.env.FAKE_AGY_GATE_DIR
+      if (!root || !session.hasConfigGate) return
+      session.hasConfigGate = false
+      for (const name of scenario.configGates) {
+        const claimed = await writeFile(join(root, name + '.assigned'), '', { flag: 'wx', mode: 0o600 }).then(() => true, (error: unknown) => {
+          if (error instanceof Error && 'code' in error && error.code === 'EEXIST') return false
+          throw error
+        })
+        if (claimed) return name
+      }
+    },
+    async record(session: Session, messages: HistoryChunk[]) {
+      const reply = messages.filter(({ sessionUpdate }) => sessionUpdate === 'agent_message_chunk')
+        .map(({ content }) => content.text).join('')
+      const history = [...session.history, ...[
+        ...messages.filter(({ sessionUpdate }) => sessionUpdate === 'user_message_chunk'),
+        ...(reply ? [{ sessionUpdate: 'agent_message_chunk' as const, content: { type: 'text' as const, text: reply } }] : []),
+      ].map(({ sessionUpdate, content }) => ({
+        sessionUpdate, content: { type: content.type, text: session.mcp.redact(content.text) },
+      }))]
+      await save(session, history)
+      session.history = history
+    },
+    async open(id: RpcId, method: 'session/new' | 'session/load' | 'session/resume', params: unknown, busy: (id: string) => boolean) {
+      const parsed = (method === 'session/new' ? newParams : restoreParams).safeParse(params)
+      if (!parsed.success) return sendError(id, -32602, 'Invalid session parameters')
+      const { cwd, mcpServers } = parsed.data
+      const restoredId = 'sessionId' in parsed.data ? String(parsed.data.sessionId) : undefined
+      if (restoredId && busy(restoredId)) return sendError(id, -32000, 'Session already processing a prompt')
+      const saved = restoredId ? await restore(restoredId) : undefined
+      if (restoredId && !saved) return sendError(id, -32002, 'Unknown session')
+      if (saved && saved.cwd !== cwd) return sendError(id, -32602, 'Session cwd changed')
+      const sessionId = restoredId ?? randomUUID()
+      const mcp = await mountMcp(mcpServers, sessionId, cwd).catch(() => undefined)
+      if (!mcp) return sendError(id, -32000, 'MCP session setup failed')
+      const session: Session = {
+        id: sessionId, cwd, mcp, zeroTool: routerAgent && mcpServers.length === 0,
+        mode: scenario.sessionMode === 'unconfirmed' ? 'default' : scenario.sessionMode,
+        model: 'gemini-4-hydrogen', thoughtLevel: routerAgent ? 'low' : 'medium', history: [],
+        ...saved, ...(saved && scenario.resumeOffersNeon && { model: 'gemini-4-neon' as const }), hasConfigGate: !restoredId && !routerAgent && Boolean(scenario.configGates.length),
+      }
+      if (!restoredId) {
+        try { await save(session, []) }
+        catch { return sendError(id, -32603, 'Session could not be saved') }
+      }
+      live.set(sessionId, session)
+      if (method === 'session/load') {
+        for (const update of session.history) send({ method: 'session/update', params: { sessionId, update } })
+      }
+      notifyConfig(sessionId, session, scenario, routerAgent)
+      send({ id, result: {
+        ...(!restoredId && { sessionId }),
+        ...(scenario.sessionMode !== 'unconfirmed' && { modes: { currentModeId: session.mode, availableModes: modeIds.map((mode) => ({ id: mode, name: mode })) } }),
+        ...(!(routerAgent && scenario.routerHideConfig) && { configOptions: configOptions(session, scenario, routerAgent) }),
+        _meta: { antigravity: { tier: fakeTier }, ...(mcpServers.length && { 'hachimi/mcp': mcp.report }) },
+      } })
+    },
+  }
+}

@@ -4,7 +4,7 @@ import type { DotState, MessageV2, TaskThread, TurnV2 } from '@hachimi/protocol'
 import { Drawer } from '../framework/components/Drawer.tsx'
 import { useElapsed } from '../framework/components/use-elapsed.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
-import { useTaskPage } from '../framework/sync/use-task-page.ts'
+import type { useTaskPage } from '../framework/sync/use-task-page.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { repoName, taskThreadStatus } from './TaskThreadAnchorCard.tsx'
 import { isActiveTaskThread, ThreadGroups } from './TaskThreadNavigation.tsx'
@@ -107,20 +107,19 @@ function SubThreadCapsule({ thread, onView }: { thread: TaskThread; onView: () =
   )
 }
 
-export function TaskDrawer({ onClose, interaction, messages, sessionId, taskThreads = [], selectedThread }: {
+export function TaskDrawer({ page, onClose, interaction, messages, taskThreads = [], selectedThread }: {
+  page: ReturnType<typeof useTaskPage>
   onClose: () => void
-  sessionId?: string
   interaction: Omit<Interactions, 'titles'>
   messages: ReadonlyMap<string, MessageV2>
   taskThreads?: readonly TaskThread[]
   selectedThread?: string
 }) {
-  const page = useTaskPage(sessionId)
   const now = useElapsed(Boolean(page.tasks?.length))
   const titles = new Map(page.tasks?.map((task) => [task.id, taskTitle(task, messages)]))
-  const activeThreads = sessionId ? [] : taskThreads.filter(isActiveTaskThread)
-  const recentThreads = sessionId ? [] : taskThreads.filter((thread) => !isActiveTaskThread(thread))
-  const empty = page.tasks?.length === 0 && activeThreads.length === 0 && recentThreads.length === 0
+  const activeThreads = taskThreads.filter(isActiveTaskThread)
+  const recentThreads = taskThreads.filter((thread) => !isActiveTaskThread(thread))
+  const empty = page.tasks !== null && page.total === 0 && taskThreads.length === 0
   return (
     <Drawer title="任务与子会话" side="right" swipeToClose onClose={onClose}>
       <div className="space-y-4 px-4 pb-4">

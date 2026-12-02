@@ -173,7 +173,7 @@ export class IngestWorker {
       if (usage.inputTokens !== undefined) stats.inputTokens = (stats.inputTokens ?? 0) + usage.inputTokens
       if (usage.outputTokens !== undefined) stats.outputTokens = (stats.outputTokens ?? 0) + usage.outputTokens
     }
-    const { keep } = await inferAmbient(channel, 'hydrogen', triagePrompt, { items: meta }, triage, signal,
+    const { keep } = await inferAmbient(channel, 'hydrogen', triagePrompt, { items: meta }, triage, signal, { role: 'micro', origin: 'ambient_triage' },
       { maximum: 512, fence, reserve, usage: { hydrogenBatches: 1 }, onUsage })
     fence()
     const selected = new Set(keep)
@@ -193,7 +193,7 @@ export class IngestWorker {
         id, title: projectAmbientText(title, redact), anchor: projectAmbientText(anchor, redact),
       })),
     ] as const)
-    const { watches } = await inferAmbient(channel, 'neon', extractionPrompt, { items, activeMemory, existingWatches }, extraction, signal,
+    const { watches } = await inferAmbient(channel, 'neon', extractionPrompt, { items, activeMemory, existingWatches }, extraction, signal, { role: 'micro', origin: 'ambient_extract' },
       { maximum: 512 + keep.length * 2700, fence, reserve, usage: { neonItems: keep.length }, onUsage })
     fence()
     if (new Set(watches.map(({ slot }) => slot)).size !== watches.length || watches.some(({ slot }) => !selected.has(slot))) {

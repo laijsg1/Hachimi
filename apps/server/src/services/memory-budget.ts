@@ -2,6 +2,7 @@ import { addAbortListener } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { freemem } from 'node:os'
 import { dirname, join } from 'node:path'
+import { sampleDarwinProcessRssBytes } from '../acp/process-launcher.ts'
 
 const MiB = 1024 * 1024
 export const gatewayReserveBytes = 512 * MiB
@@ -41,19 +42,34 @@ export function probeMemory(): MemorySample {
   return { hostMemAvailable: kilobytes ? Number(kilobytes) * 1024 : freemem(), cgroupAvailable: cgroupAvailable() }
 }
 
+export function sampleProcessRssBytes(pids: readonly number[]): number {
+  const valid = pids.filter((pid) => Number.isSafeInteger(pid) && pid > 0)
+  if (valid.length === 0) return 0
+  if (process.platform === 'linux') {
+    let total = 0
+    for (const pid of valid) {
+      const kb = read(`/proc/${pid}/status`)?.match(/^VmRSS:\s+(\d+)\s+kB$/mu)?.[1]
+      if (kb) total += Number(kb) * 1024
+    }
+    return total
+  }
+  return sampleDarwinProcessRssBytes(valid)
+}
+
 export function createMemoryBudget(options: {
   probe?: () => MemorySample
+  activeWorkerRss?: () => number
   maxPhysicalWorkerSlots?: number
   startupPeakBytes?: number
   steadyBytes?: number
   routerBytes?: number
 } = {}) {
-  const { probe = probeMemory, maxPhysicalWorkerSlots = 1, startupPeakBytes = workerStartupPeakBytes,
+  const { probe = probeMemory, activeWorkerRss = () => 0, maxPhysicalWorkerSlots = 1, startupPeakBytes = workerStartupPeakBytes,
     steadyBytes = workerSteadyBytes, routerBytes = routerReserveBytes } = options
-  let reserved = 0
   let slots = 0
+  let backgroundSlots = 0
   let routerActive = false
-  let resident: { evict: () => void } | undefined
+  const residents = new Set<{ evict: () => void; role: 'coord' | 'micro' }>()
   let exclusive = false
   const workerBytes = startupPeakBytes + steadyBytes
   const waiters = new Set<() => void>()
@@ -63,22 +79,64 @@ export function createMemoryBudget(options: {
     return Math.max(0, Math.min(sample.hostMemAvailable, sample.cgroupAvailable) - gatewayReserveBytes)
   }
 
-  function reserveWorker() {
-    if (exclusive || slots >= maxPhysicalWorkerSlots || reserved + workerBytes > availableBytes() - (resident ? 0 : routerBytes)) return
+  function effectiveAvailable() {
+    const creditedWorkerRss = Math.min(Math.max(0, activeWorkerRss()), slots * workerBytes)
+    return availableBytes() + creditedWorkerRss
+  }
+
+  function routerReserve(count = Math.max(1, residents.size)) {
+    return count * routerBytes
+  }
+
+  function routerFits(count = Math.max(1, residents.size)) {
+    return slots * workerBytes + routerReserve(count) <= effectiveAvailable()
+  }
+
+  function evictResident(preferredRole?: 'micro' | 'coord') {
+    let target: { evict: () => void; role: 'coord' | 'micro' } | undefined
+    if (preferredRole) {
+      for (const entry of residents) {
+        if (entry.role === preferredRole) { target = entry; break }
+      }
+    }
+    target ??= residents.values().next().value
+    target?.evict()
+    return target !== undefined
+  }
+
+  function reserveWorker(background = false, userQueued = false) {
+    if (exclusive || slots >= maxPhysicalWorkerSlots) return
+    const available = effectiveAvailable()
+    const workerLimit = available - routerReserve()
+    const remaining = workerLimit - slots * workerBytes
+    if (remaining < workerBytes) {
+      if (residents.size > 1 && available - routerReserve(residents.size - 1) - slots * workerBytes >= workerBytes) {
+        evictResident('micro')
+      }
+      return
+    }
+    if (background) {
+      const capacity = Math.min(maxPhysicalWorkerSlots, Math.floor(workerLimit / workerBytes))
+      const borrowing = capacity === 1 && slots === 0 && !userQueued && waiters.size === 0
+      const hasSpare = backgroundSlots < capacity - 1 && remaining >= 2 * workerBytes
+      if (!borrowing && !hasSpare) return
+      backgroundSlots++
+    }
     slots += 1
-    reserved += workerBytes
     let released = false
     return () => {
       if (released) return
       released = true
       slots -= 1
-      reserved -= workerBytes
+      if (background) backgroundSlots--
       for (const wake of waiters) wake()
     }
   }
 
   return {
-    maxPhysicalWorkerSlots, availableBytes, reserveWorker,
+    maxPhysicalWorkerSlots, availableBytes,
+    reserveWorker: () => reserveWorker(),
+    reserveBackgroundWorker: (userQueued: boolean) => reserveWorker(true, userQueued),
     isIdle: () => !exclusive && !slots && !routerActive,
     async acquireWorker(signal: AbortSignal) {
       while (!signal.aborted) {
@@ -111,10 +169,11 @@ export function createMemoryBudget(options: {
     },
     reserveRouter() {
       if (exclusive || routerActive) return
-      if (reserved + (resident ? 0 : routerBytes) > availableBytes()) {
-        resident?.evict()
+      if (!routerFits(1)) {
+        evictResident('micro')
         return
       }
+      if (!routerFits()) evictResident('micro')
       routerActive = true
       let released = false
       return () => {
@@ -124,21 +183,33 @@ export function createMemoryBudget(options: {
       }
     },
     backgroundRouterAllowed() {
-      return !exclusive && !routerActive && reserved + (resident ? 0 : routerBytes) <= availableBytes()
+      return !exclusive && !routerActive && routerFits()
     },
-    reserveRouterResident(evict: () => void) {
-      if (exclusive || resident || reserved + routerBytes > availableBytes()) return
-      const entry = { evict }
-      resident = entry
-      reserved += routerBytes
+    reserveRouterResident(evict: () => void, options?: { role?: 'coord' | 'micro' }) {
+      if (exclusive) return
+      const role = options?.role ?? 'micro'
+      if (!routerFits(residents.size + 1)) {
+        if (role === 'coord' && routerFits(1)) {
+          let evictedMicro = false
+          for (const entry of residents) {
+            if (entry.role === 'micro') {
+              entry.evict()
+              evictedMicro = true
+            }
+          }
+          if (!evictedMicro && residents.size > 0) return
+        } else {
+          return
+        }
+      }
+      const entry = { evict, role }
+      residents.add(entry)
       return () => {
-        if (resident !== entry) return
-        resident = undefined
-        reserved -= routerBytes
+        if (!residents.delete(entry)) return
         for (const wake of waiters) wake()
       }
     },
-    get routerResidentBytes() { return resident ? routerBytes : 0 },
+    get routerResidentBytes() { return residents.size * routerBytes },
   }
 }
 

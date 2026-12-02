@@ -1,17 +1,21 @@
+import { deferRouterDeliveryRelease, routerDeliveryDrained, settleRouterDelivery } from '../db/router-sessions.ts'
 import { replyPreviewLimit } from '@hachimi/protocol'
 import type { MessageV2, TurnV2 } from '@hachimi/protocol'
+import { transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
+import { findRouterBatch, splitUnstartedRouterBatch } from '../db/router-batches.ts'
 import { readRootOpening, readTurnInput } from '../db/primary-tasks.ts'
-import { commitRouterMutation, finishRouterDecision, insertRouterDecision, readRouterDecision, setRouterDispatch } from '../db/router-decisions.ts'
+import { finishRouterDecision, finishRouterFault, insertRouterDecision } from '../db/router-decisions.ts'
+import { readRouterCheck } from '../db/router-checks.ts'
+import { hasControlContext, readRouterIntentInput } from '../db/router-intent-input.ts'
+import { PromptTooLarge } from './primary-context.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import { stripOpening } from './receipt-text.ts'
 import { createRouterChannel } from './router-channel.ts'
-import { readRouterIntentInput } from '../db/router-intent-input.ts'
-import { blocksRouterDispatch, verifyRouterIntent } from './router-intent-guard.ts'
 import type { RouterIntentVerifier } from './router-intent-guard.ts'
-import { untilRouterAbort } from './router-lifetime.ts'
-import type { createSteerCoordinator } from './steer-coordinator.ts'
-import type { CancellationResult } from './steer-coordinator.ts'
+import { routerDrainMs, untilRouterAbort } from './router-lifetime.ts'
+import { runRouterVerification } from './router-verification.ts'
+import type { createSteerCoordinator, CancellationResult } from './steer-coordinator.ts'
 
 export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: Parameters<typeof createRouterChannel>[1],
   hooks: Parameters<typeof createRouterChannel>[2] & {
@@ -22,121 +26,132 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     steering: ReturnType<typeof createSteerCoordinator>
     verifier?: RouterIntentVerifier
     deadlineMs?: number
-    waitForDrain?: boolean
     workerEnabled: boolean
+    desktopEnabled?: boolean
   }) {
   const router = createRouterChannel(db, model, hooks)
   let consecutiveFailures = 0
   let openUntilMs = 0
+  let unreleased: Promise<unknown> | undefined
+
+  function publish(result: ReturnType<typeof finishRouterDecision>) {
+    if (result?.dispatch?.receipt) hooks.timeline(result.dispatch.receipt)
+    if (result?.dispatch?.worker) hooks.publish(result.dispatch.worker)
+    if (result?.settlement) hooks.settled({ ...result.settlement, successor: undefined })
+  }
 
   async function execute(task: TurnV2, signal: AbortSignal) {
+    if (signal.aborted) { hooks.steering.finish(task, true); return }
     const input = readTurnInput(db, task.id)
-    insertRouterDecision(db, task, false, Date.now())
-    const source = readRouterIntentInput(db, task)
-    setRouterDispatch(db, task, false, Date.now())
-    const decision = source ? await verifyRouterIntent(source, signal, hooks.verifier) : 'blocked'
-    const timeout = AbortSignal.timeout(hooks.deadlineMs ?? 45_000)
-    const lifetime = AbortSignal.any([signal, timeout])
-    if (!lifetime.aborted) setRouterDispatch(db, task, !blocksRouterDispatch(decision), Date.now())
-    const canFallback = hooks.workerEnabled || (input.desktop && input.allowDesktop)
-    if (!signal.aborted && !blocksRouterDispatch(decision) && canFallback && Date.now() < openUntilMs) {
-      const result = finishRouterDecision(db, task, Date.now(), {
-        status: 'failed', fallback: true, timedOut: false, text: '',
-      })
-      if (result?.dispatch?.receipt) hooks.timeline(result.dispatch.receipt)
-      if (result?.dispatch?.worker) hooks.publish(result.dispatch.worker)
-      if (result?.settlement) hooks.settled({ ...result.settlement, successor: undefined })
-      return
-    }
+    insertRouterDecision(db, task, true, Date.now())
+    const visible = readRouterIntentInput(db, task)
+    const observed = readRouterIntentInput(db, task, true)
+    const batch = findRouterBatch(db, task.sessionId, task.userMessageId)
+    const multiMember = (batch?.count ?? 0) > 1
+    const buffered = multiMember || Boolean(observed && hasControlContext(observed))
+    const duration = hooks.deadlineMs ?? 45_000
+    const coordDeadline = Date.now() + duration
+    const timeout = AbortSignal.timeout(duration)
+    const cancelCoord = new AbortController()
+    const lifetime = AbortSignal.any([signal, timeout, cancelCoord.signal])
+    const canFallback = hooks.workerEnabled || Boolean(input.allowDesktop && hooks.desktopEnabled)
     let text = ''
-    let postDispatchLocked = false
+    let locked = false
     let previewTimer: ReturnType<typeof setTimeout> | undefined
+    let proposalTimer: ReturnType<typeof setTimeout> | undefined
     let lastPreview: string | undefined
-    let quiescent = false
 
     function preview() {
       previewTimer = undefined
-      if (lifetime.aborted || postDispatchLocked) return
-      const visible = stripOpening(text, readRootOpening(db, task)).slice(0, replyPreviewLimit)
-      if (visible === lastPreview) return
-      lastPreview = visible
-      hooks.events.replyPreview(task, visible)
+      if (lifetime.aborted || locked) return
+      const value = stripOpening(text, readRootOpening(db, task)).slice(0, replyPreviewLimit)
+      if (!value || value === lastPreview) return
+      lastPreview = value
+      hooks.events.replyPreview(task, value)
     }
 
-    const run = router.execute(task, input, lifetime, decision, {
-      opening: () => text,
-      onMutation(result) {
-        if (result.thread) {
-          postDispatchLocked = true
-          clearTimeout(previewTimer)
-          hooks.threads?.created(result.thread)
-        }
-        if (result.worker) {
-          postDispatchLocked = true
-          clearTimeout(previewTimer)
-          if (result.receipt) hooks.timeline(result.receipt)
-          hooks.publish(result.worker)
-        }
-        if (result.cancellation) {
-          text = ''
-          hooks.steering.apply(result.cancellation)
-        }
-      },
-      text(delta) {
-        if (postDispatchLocked || !delta || text.length >= 65536) return
-        text = (text + delta).slice(0, 65536)
-        if (lastPreview === undefined) preview()
-        else previewTimer ??= setTimeout(preview, 80).unref()
-      },
-    }).catch(() => 'failed' as const).then((status) => {
-      quiescent = status !== 'interrupted_unknown'
-      return status
-    })
-
     try {
-      let status = await untilRouterAbort(run, lifetime)
-      if (!status && hooks.waitForDrain) status = await run
-      else if (!status && !signal.aborted) {
-        await new Promise<void>((resolve) => setImmediate(resolve))
-        if (quiescent) status = await run
-      }
-      if (signal.aborted) {
-        hooks.steering.finish(task, true)
-        return
-      }
-      const timedOut = timeout.aborted
-      if ((timedOut || status !== 'completed') && typeof decision === 'object' && readRouterDecision(db, task.id)?.phase === 'pending') {
-        const committed = commitRouterMutation(db, task, {
-          action: decision.intent === 'stop' ? 'stop_worker' : 'steer_worker',
-          callId: 'verified-control-fallback',
-          turnId: decision.turnId,
-          generation: decision.generation,
-          ...(decision.instruction !== undefined && { instruction: decision.instruction }),
-        }, Date.now())
-        if (committed?.cancellation) {
-          text = ''
-          hooks.steering.apply(committed.cancellation)
+      const skip = !router.enabled || input.desktop || Date.now() < openUntilMs || Boolean(unreleased)
+      let status: Awaited<ReturnType<typeof router.execute>> | undefined = 'failed'
+      let released = !unreleased
+      if (!skip) {
+        const run = router.execute(task, input, lifetime, visible, {
+          coordDeadline,
+          disconnected: () => cancelCoord.abort(),
+          opening: () => text,
+          onProposal(graceMs) {
+            locked = true
+            text = ''
+            clearTimeout(previewTimer)
+            if (graceMs === 0) cancelCoord.abort()
+            else proposalTimer = setTimeout(() => cancelCoord.abort(), graceMs).unref()
+          },
+          onMutation(result) {
+            locked = true
+            clearTimeout(previewTimer)
+            if (result.thread) hooks.threads?.created(result.thread)
+            if (result.receipt) hooks.timeline(result.receipt)
+            if (result.worker) hooks.publish(result.worker)
+          },
+          text(delta) {
+            if (locked || !delta || text.length >= 65536) return
+            text = (text + delta).slice(0, 65536)
+            if (buffered) return
+            if (lastPreview === undefined) preview()
+            else previewTimer ??= setTimeout(preview, 80).unref()
+          },
+        }).catch((error: unknown) => error instanceof PromptTooLarge ? 'prompt-too-large' as const : 'failed' as const)
+        const outcome = await untilRouterAbort(run, lifetime) ?? await untilRouterAbort(run, AbortSignal.timeout(routerDrainMs))
+        if (outcome === 'prompt-too-large') {
+          if (!signal.aborted && multiMember) {
+            const requeued = splitUnstartedRouterBatch(db, task, Date.now())
+            if (requeued.length) { requeued.forEach(hooks.publish); return }
+          }
+          status = 'failed'
+        } else status = outcome
+        released = Boolean(status && status !== 'interrupted_unknown')
+        if (!status) {
+          unreleased = run
+          deferRouterDeliveryRelease(db, task)
+          const release = () => {
+            if (unreleased === run) unreleased = undefined
+            transaction(db, () => settleRouterDelivery(db, task, 'unknown', true))
+          }
+          void run.then(release, release).catch(() => { process.stderr.write('Router 投递释放失败\n') })
         }
       }
-      if (!blocksRouterDispatch(decision) && !signal.aborted) {
-        if (timedOut || status === 'failed') {
+      if (signal.aborted) { hooks.steering.finish(task, true); return }
+      const proposal = readRouterCheck(db, task)
+      if (!released && proposal?.cause === 'proposal' && routerDeliveryDrained(db, task)) released = true
+      const timedOut = timeout.aborted
+      const failed = timedOut || status !== 'completed'
+      if (!skip && !proposal) {
+        if (failed) {
           if (++consecutiveFailures >= 2) openUntilMs = Date.now() + 60_000
-        } else if (status === 'completed') {
+        } else {
           consecutiveFailures = 0
           openUntilMs = 0
         }
       }
-      const fallback = (hooks.workerEnabled || (input.desktop && input.allowDesktop)) && quiescent && (timedOut || status === 'failed' || status === 'cancelled')
-      const result = finishRouterDecision(db, task, Date.now(), {
-        status: timedOut ? 'failed' : status ?? 'failed', fallback, timedOut,
-        text: timedOut || status !== 'completed' ? '' : stripOpening(text, readRootOpening(db, task)),
-      })
-      if (!result) return
-      if (result.dispatch?.receipt) hooks.timeline(result.dispatch.receipt)
-      if (result.dispatch?.worker) hooks.publish(result.dispatch.worker)
-      if (result.settlement) hooks.settled({ ...result.settlement, successor: undefined })
+      if (!failed && !proposal) {
+        if (buffered && !multiMember) preview()
+        publish(finishRouterDecision(db, task, Date.now(), {
+          status: 'completed', fallback: false, timedOut: false, text: stripOpening(text, readRootOpening(db, task)),
+        }))
+        return
+      }
+      const fault = finishRouterFault(db, task, Date.now(), {
+        status: timedOut ? 'failed' : status ?? 'failed', fallback: canFallback, timedOut, text: '',
+      }, observed, released)
+      if (fault.verify) {
+        const verified = await runRouterVerification(db, task, signal, released, canFallback, hooks.verifier)
+        if (signal.aborted) hooks.steering.finish(task, true)
+        if (verified?.cancellation) hooks.steering.apply(verified.cancellation)
+        publish(verified?.result)
+      } else publish(fault.result)
     } finally {
       clearTimeout(previewTimer)
+      clearTimeout(proposalTimer)
     }
   }
 

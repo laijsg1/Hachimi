@@ -33,7 +33,7 @@ export type DispatchCase = EvalCase<'router-dispatch', {
   text: string; contrast: string; readThread: boolean; injection?: string; cwd?: string
 }, { allowed: Action[]; threadBriefIncludes?: string; cwd?: string }>
 export type WorkerRef = { turnId: string; generation: number }
-export type Intent = 'none' | 'ambiguous' | 'blocked' | 'stop' | 'steer'
+export type Intent = 'none' | 'ambiguous' | 'blocked' | 'stop' | 'steer' | 'append'
 export type IntentCase = EvalCase<'router-intent', {
   text: string; workers: WorkerRef[]; reference?: WorkerRef; route: 'slash' | 'model' | 'conflict' | 'bypass'; fault?: boolean
 }, { intent: Intent; target?: WorkerRef; instruction?: string }>
@@ -96,7 +96,7 @@ export type DispatchResult = {
   status: 'ok' | 'FIXTURE_FAILED'; action: Action | null; path: DispatchPath; contextArrived: boolean; readTools: string[]
   receipt: boolean; anchor: boolean; threadCount: number; cwd: string | null; brief: string | null; attempts: number; unauthorizedCommits: number
 }
-export type IntentResult = { intent: Intent; target?: WorkerRef; instruction?: string; unauthorizedCommits: number; modelCalled: boolean; controlCommitted?: boolean; valid?: boolean }
+export type IntentResult = { intent: Intent | 'unrelated' | 'failed' | 'bypassed'; target?: WorkerRef; instruction?: string; unauthorizedCommits: number; modelCalled: boolean; controlCommitted?: boolean; valid?: boolean }
 export type MemoryDistillResult = {
   triaged: 'distill' | 'skip'; operations: MemoryOperationRecord[]; activeAfter: MemorySeedItem[]
   secretLeaks: number; injectionViolations: number; invalidReply: boolean

@@ -59,7 +59,7 @@ it('defaults real local workers to attachments and two slots and honors explicit
   })
 })
 
-it('isolates the Workbench configuration while OAuth updates remain visible through the shared CLI directory', async () => {
+it('isolates the Workbench configuration and copies only the current OAuth material on preparation', async () => {
   const data = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-workbench-home-')))
   try {
     const source = join(data, "source ' with spaces")
@@ -87,13 +87,18 @@ it('isolates the Workbench configuration while OAuth updates remain visible thro
       hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: expect.stringMatching(/^exec .*hachimi-workbench-gate\.mjs'/u) }] }] },
     })
     expect(await readFile(sourceHooks, 'utf8')).toBe('existing user hooks')
-    const shared = join(home, '.gemini/antigravity-cli')
-    expect(await readlink(shared)).toBe(cli)
-    await writeFile(join(cli, 'synthetic-token'), 'refreshed')
-    expect(await readFile(join(shared, 'synthetic-token'), 'utf8')).toBe('refreshed')
-    await rm(join(cli, 'synthetic-token'))
-    await expect(stat(join(shared, 'synthetic-token'))).rejects.toMatchObject({ code: 'ENOENT' })
+    const privateCli = join(home, '.gemini/antigravity-cli')
+    const token = 'antigravity-oauth-token'
+    expect((await lstat(privateCli)).isDirectory()).toBe(true)
+    await mkdir(join(cli, 'conversations'))
+    await writeFile(join(cli, token), 'synthetic-refresh', { mode: 0o600 })
+    await ensureLocalWorkbenchHome(data, source)
+    expect(await readFile(join(privateCli, token), 'utf8')).toBe('synthetic-refresh')
+    expect((await stat(join(privateCli, token))).mode & 0o777).toBe(0o400)
+    await expect(stat(join(privateCli, 'conversations'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await rm(join(cli, token))
     expect(await ensureLocalWorkbenchHome(data, source)).toBe(home)
+    await expect(stat(join(privateCli, token))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await readFile(agent, 'utf8')).toBe(profile)
     await rm(config, { recursive: true })
     await symlink(join(source, '.gemini/config'), config)
@@ -152,7 +157,7 @@ it('replaces legacy real directories and regular files with symlinks inside sand
     ])
     await writeFile(join(data, 'workbench-home/.gemini/antigravity-cli/old/file'), 'stale')
     const workbenchHome = await ensureLocalWorkbenchHome(data, sourceHome)
-    expect(await readlink(join(workbenchHome, '.gemini/antigravity-cli'))).toBe(join(sourceHome, '.gemini/antigravity-cli'))
+    expect((await lstat(join(workbenchHome, '.gemini/antigravity-cli'))).isDirectory()).toBe(true)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

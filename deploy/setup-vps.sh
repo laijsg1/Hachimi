@@ -266,6 +266,7 @@ getent group hachimi-workspace >/dev/null || groupadd --system hachimi-workspace
 install -d -m 0755 /var/lib/hachimi /etc/hachimi /opt/hachimi
 install -d -o hachimi-agent -g hachimi-workspace -m 2750 /var/lib/hachimi/workspace
 install -d -o hachimi-agent -g hachimi-workspace -m 2750 /var/lib/hachimi/workspace/reports
+install -d -o hachimi-gw -g hachimi-workspace -m 2770 /var/lib/hachimi/workspace/.hachimi-worker
 install -d -o root -g hachimi-gw -m 0750 /etc/hachimi/gateway
 install -d -o root -g hachimi-agent -m 0750 /etc/hachimi/agent
 install -d -o hachimi-gw -g hachimi-gw -m 0700 /var/lib/hachimi/gateway/backups

@@ -1,7 +1,7 @@
 import type { McpServer } from '@agentclientprotocol/sdk'
 import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
-import { isRecallSession, recallContext, recallQueryTokens } from '../db/context-recall.ts'
+import { isRecallSession, recallContext, recallQueryTokens, recallSource } from '../db/context-recall.ts'
 import type { RecallBoundary } from '../db/context-recall.ts'
 import type { openDatabase } from '../db/database.ts'
 import { readFrozenContext } from '../db/primary-read.ts'
@@ -11,6 +11,9 @@ import type { createBrokerGrants } from './broker-grants.ts'
 import { BrokerError } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import { cleanValue, withRedactor } from './connector-redaction.ts'
+import { routerPage, routerReadbackInput } from './router-readback.ts'
+import type { RouterPointer } from './router-readback.ts'
+import { routerDigest } from './router-projection.ts'
 import { contextEnvelope } from './context-envelope.ts'
 import type { TurnProgress } from './turn-progress.ts'
 
@@ -51,7 +54,10 @@ export function mountRecall(db: ReturnType<typeof openDatabase>, grants: ReturnT
   const server = { type: 'http', name: brokerServerName(index), url,
     headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
   } satisfies McpServer
-  return { server, revoke: grant.revoke }
+  return { server, revoke() {
+    grant.revoke()
+    return grant.drain()
+  } }
 }
 
 const outputLimit = 6 * 1024
@@ -74,14 +80,15 @@ function nearMatch(text: string, tokens: readonly string[], budget: number) {
 }
 
 function projectedRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore, boundary: RecallBoundary,
-  input: z.output<typeof recallInput>) {
+  input: z.output<typeof recallInput>, router = false) {
   if (vault.status().status !== 'ready') return locked
   const envelope = contextEnvelope()
   return withRedactor(vault, (redact) => {
     const rows = recallContext(db, boundary, input).map((row) =>
       cleanValue({ ...row, reports: JSON.parse(String(row.reports)) }, redact) as Record<string, unknown>)
     const tokens = recallQueryTokens(input.query ?? '').map((token) => token.toLowerCase()).sort((a, b) => b.length - a.length)
-    const payload = { dataOnly: true, available: true, entries: [] as string[] }
+    const pointers: { truncated: true; pointer: RouterPointer }[] = []
+    const payload = { dataOnly: true, available: true, entries: [] as string[], ...(router && { pointers }) }
     for (const [index, row] of rows.entries()) {
       const { extract, ...summary } = row
       const budget = Math.floor((outputLimit - wireBytes(payload) - 8) / (rows.length - index))
@@ -94,16 +101,46 @@ function projectedRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore,
       if (typeof extract === 'string' && extract) lines.push('report_extract: ' + nearMatch(extract, tokens, Math.floor(budget / 3)))
       const entry = envelope(lines.join('\n'), budget, entryBytes)
       if (entry) payload.entries.push(entry)
+      if (router && (row.kind === 'worker' || row.kind === 'exchange') && typeof row.id === 'string') {
+        const source = recallSource(db, boundary, row.kind, row.id)
+        if (source) {
+          const body = recallSourceText(source, redact)
+          const pointer: RouterPointer = { kind: row.kind, sessionId: String(source.session_id), id: row.id, seq: Number(source.seq),
+            settledOrder: Number(source.settled_order), version: routerDigest(body) }
+          pointers.push({ truncated: true, pointer })
+        }
+      }
     }
     return payload
   })
 }
 
-export function readRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore, boundary: RecallBoundary, params: unknown) {
+function recallSourceText(source: Record<string, unknown>, redact: (text: string) => string) {
+  return JSON.stringify(cleanValue({
+    title: source.title, body: source.body, attachments: source.attachments, reports: JSON.parse(String(source.reports)),
+    extract: source.extract,
+  }, redact))
+}
+
+export function readRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore, boundary: RecallBoundary, params: unknown, router = false) {
+  if (router && params && typeof params === 'object' && 'pointer' in params) {
+    const { pointer, cursor = 0 } = routerReadbackInput.parse(params)
+    if (pointer.kind !== 'worker' && pointer.kind !== 'exchange') throw new BrokerError(400, 'broker_params_invalid')
+    if (vault.status().status !== 'ready') return locked
+    const source = recallSource(db, boundary, pointer.kind, pointer.id)
+    if (!source || source.session_id !== pointer.sessionId || source.seq !== pointer.seq || source.settled_order !== pointer.settledOrder) {
+      throw new BrokerError(403, 'broker_recall_denied')
+    }
+    return withRedactor(vault, (redact) => {
+      const body = recallSourceText(source, redact)
+      if (routerDigest(body) !== pointer.version) throw new BrokerError(403, 'broker_recall_denied')
+      return routerPage(body, cursor, pointer)
+    })
+  }
   const parsed = recallInput.safeParse(params)
   if (!parsed.success) throw new BrokerError(400, 'broker_params_invalid')
   try {
-    return projectedRecall(db, vault, boundary, parsed.data)
+    return projectedRecall(db, vault, boundary, parsed.data, router)
   } catch {
     if (vault.status().status !== 'ready') return locked
     throw new BrokerError(500, 'broker_recall_failed')

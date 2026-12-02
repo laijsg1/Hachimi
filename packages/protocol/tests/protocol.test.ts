@@ -1,5 +1,5 @@
 import {
-  createReminderSchema, cronJobSchema, dotStateSchema, messageSchema, permissionDecisionSchema, permissionRequestSchema,
+  createReminderSchema, cronJobSchema, dotStateSchema, messageSchema, modelUsageSummarySchema, permissionDecisionSchema, permissionRequestSchema,
   primaryMessageRequestSchema, replyPreview, sessionSchema, sessionSnapshotSchema, turnSchema, updateReminderSchema, wsFrameSchema, wsTicketSchema,
 } from '../src/index.ts'
 
@@ -124,5 +124,28 @@ describe('replyPreview', () => {
     expect(replyPreview('> [!TIP]\n> **安全与隐私合规**：上线前核对权限边界')).toBe(
       '安全与隐私合规：上线前核对权限边界',
     )
+  })
+})
+
+describe('modelUsageSummarySchema', () => {
+  const baseScope = {
+    fromMs: 0, toMs: 100, role: null, origin: null, model: null, groupBy: 'role,model' as const,
+    attemptsBeforeModelFilter: true as const, attempts: 1, knownCountAttempts: 1, unknownCountAttempts: 0,
+    pendingAttempts: 0, attemptCountCoverage: 1, knownExpectedCalls: 2, expectedCalls: 2, overallPairCoverage: 0.5,
+  }
+  const baseGroup = {
+    role: 'worker' as const, model: 'gemini-4-neon', observedCalls: 2, measuredCalls: 1,
+    unknownPairs: 1, conflictPairs: 0, pairCoverage: 0.5,
+    measuredInputTokens: 100, measuredCacheReadTokens: 30, cacheHitRate: 0.3,
+  }
+
+  it('accepts optional or nullable cacheHitRateLowerBound and rejects out-of-range fractions', () => {
+    expect(modelUsageSummarySchema.parse({ scope: baseScope, groups: [baseGroup] })).toMatchObject({ groups: [baseGroup] })
+    expect(modelUsageSummarySchema.parse({ scope: baseScope, groups: [{ ...baseGroup, cacheHitRateLowerBound: 0.15 }] }))
+      .toMatchObject({ groups: [{ cacheHitRateLowerBound: 0.15 }] })
+    expect(modelUsageSummarySchema.parse({ scope: baseScope, groups: [{ ...baseGroup, cacheHitRateLowerBound: null }] }))
+      .toMatchObject({ groups: [{ cacheHitRateLowerBound: null }] })
+    expect(modelUsageSummarySchema.safeParse({ scope: baseScope, groups: [{ ...baseGroup, cacheHitRateLowerBound: -0.01 }] }).success).toBe(false)
+    expect(modelUsageSummarySchema.safeParse({ scope: baseScope, groups: [{ ...baseGroup, cacheHitRateLowerBound: 1.01 }] }).success).toBe(false)
   })
 })

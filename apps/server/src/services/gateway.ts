@@ -1,11 +1,14 @@
+import { gatewaySessionCache } from './gateway-session-cache.ts'
+import type { GatewaySessionCache } from './gateway-session-cache.ts'
+import { getModelUsageSummary } from './model-usage-summary.ts'
+import { gatewayExecutor } from './gateway-executor.ts'
 import { dirname, join, resolve } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { projectMessageV1 } from '@hachimi/protocol'
-import type { PermissionDecision } from '@hachimi/protocol'
+import type { ModelUsageQuery, PermissionDecision } from '@hachimi/protocol'
 import { waitForExecutor } from '../acp/executor-socket.ts'
-import { AgyAcpExecutor } from '../acp/agy-acp-executor.ts'
 import { ensureLocalAgyProfile, ensureLocalWorkbenchHome, readWorkbenchPromptBody } from '../acp/local-profile.ts'
 import { prepareProjectExecution } from '../acp/project-execution.ts'
 import { findTaskThread } from '../db/task-threads.ts'
@@ -13,15 +16,15 @@ import { createTaskThreadOrchestrator } from './task-thread-orchestrator.ts'
 import { WorkbenchError } from './workbench-error.ts'
 import { scopedWorkerArgs } from '../acp/scoped-executor.ts'
 import { waitForWorkerExit } from '../acp/worker-lifetime.ts'
+import { interruptPendingModelUsage } from '../db/model-usage.ts'
 import { openDatabase } from '../db/database.ts'
 import { deletePushToken, registerPushToken, sweepSendingDeliveries } from '../db/outbox.ts'
-import { claimGateway, getWorkerPaths, registerWorker, unregisterWorker } from '../db/runtime-state.ts'
+import { claimGateway, getWorkerPaths, unregisterWorker } from '../db/runtime-state.ts'
 import { createSession, getSession, getSnapshot, listMessages, listSessions } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
 import { sweepStaleEpoch } from '../db/turns.ts'
-import { recoverPrimaryTasks } from '../db/steering.ts'
-import { memoryRevision } from '../db/memory-items.ts'
 import { initializePrimary } from '../db/workbench-state.ts'
+import { preserveWorkerCacheOnShutdown, reconcileWorkerSessionsOnStartup } from './worker-restart-recovery.ts'
 import { createOutboxWorker } from '../push/outbox-worker.ts'
 import { readReport } from '../workspace/reports.ts'
 import { createDesktopLease } from './desktop-lease.ts'
@@ -38,10 +41,8 @@ import { createTurnOrchestrator } from './turn-orchestrator.ts'
 import { createPrimaryOrchestrator } from './primary-orchestrator.ts'
 import { createWorkbench } from './workbench.ts'
 import { createAttachmentStore } from './attachments.ts'
-import { memoryContext, migrateWorkspaceMemory } from './memory-migration.ts'
-import { createRouterCoordServer } from './router-coord-server.ts'
-import { fixtureGatewayRouter, verifiedGatewayRouter } from './gateway-router.ts'
-import { socketRouterModel } from './router-model-socket.ts'
+import { migrateWorkspaceMemory } from './memory-migration.ts'
+import { gatewayRouterRuntime } from './gateway-router-runtime.ts'
 import { readCompletedVaultRestore, vaultStartup } from '../security/vault-maintenance.ts'
 import { createVaultStore } from '../security/vault-store.ts'
 import { createOutboundHttp } from '../security/outbound-http.ts'
@@ -50,7 +51,7 @@ import { gatewayApps } from './gateway-apps.ts'
 import { createWorkbenchTools } from './workbench-tools.ts'
 import { createMcpBroker } from './mcp-broker.ts'
 import type { PermissionRequest } from '@hachimi/protocol'
-import { createMemoryBudget } from './memory-budget.ts'
+import { createMemoryBudget, sampleProcessRssBytes } from './memory-budget.ts'
 import type { MemorySample } from './memory-budget.ts'
 
 import type { GatewayOptions } from './gateway-options.ts'
@@ -90,6 +91,7 @@ export async function createGateway(options: GatewayOptions) {
   const workspace = resolve(options.launch.cwd)
   const localAgyHome = options.localAgyHome ? resolve(options.localAgyHome) : undefined
   let primarySessionId: string
+  let sessionCache: GatewaySessionCache
   let workbenchHome: string | undefined
   let workbenchPromptBody: string | undefined
   try {
@@ -97,7 +99,7 @@ export async function createGateway(options: GatewayOptions) {
       await waitForWorkerExit(path)
       unregisterWorker(db, path)
     }))
-    await Promise.all([options.launch.executorSocket, options.workerSocket, options.desktopWorkerSocket]
+    await Promise.all([options.launch.executorSocket, options.workerSocket, options.desktopWorkerSocket, options.projectSocket]
       .flatMap((path) => path ? [waitForExecutor(path)] : []))
     if (options.localWorker) {
       const sourceHome = localAgyHome ?? options.launch.home ?? homedir()
@@ -109,7 +111,11 @@ export async function createGateway(options: GatewayOptions) {
     primarySessionId = initializePrimary(db, Date.now())
     await migrateWorkspaceMemory(db, workspace)
     sweepStaleEpoch(db, runEpoch, Date.now())
-    recoverPrimaryTasks(db, Date.now(), runEpoch)
+    sessionCache = await gatewaySessionCache(db, directory, options)
+    await reconcileWorkerSessionsOnStartup({
+      db, sessionCache, workspace, runEpoch, fake: Boolean(options.launch.fakeAgy), restoredBackup,
+    })
+    interruptPendingModelUsage(db)
     sweepSendingDeliveries(db)
   } catch (error) {
     releaseGateway()
@@ -122,29 +128,18 @@ export async function createGateway(options: GatewayOptions) {
   const gate = createGatewayGates(options.gateDir)
   let ambient: ReturnType<typeof gatewayAmbient> | undefined
   const outbox = createOutboxWorker(db, options.apns, events.hasActiveApp, (id) => ambient?.pushLive(id) === true)
-  const executor = new AgyAcpExecutor(options.launch, (path) => registerWorker(db, path), (path) => unregisterWorker(db, path),
-    async () => [
-      ...await memoryContext(db, workspace, memoryRevision(db)),
-      { name: 'reports', text: '若任务产出报告，请保存到工作区 reports/ 下的单层文件（.md、.txt、.json、.png），并在答复中使用 [报告](reports/文件名.md) 引用。路径中的空格请编码为 %20。' },
-    ])
-  const register = (path: string) => registerWorker(db, path)
-  const unregister = (path: string) => unregisterWorker(db, path)
+  const { executor, register, unregister, usageSink, createExecutor, activeWorkerPids } = gatewayExecutor(db, options.launch, workspace)
   const fake = Boolean(options.launch.fakeAgy)
   const isolated = options.isolated || fake
   const desktopAutomationEnabled = Boolean(desktop && (fake || desktopBridge))
-  const routerDisabled = process.env.HACHIMI_ROUTER_MODEL_COORDINATION === 'false' || options.routerCoordinationDisabled
-  const desktopExecutor = options.desktopWorkerSocket || desktopBridge ? new AgyAcpExecutor(
-    options.desktopWorkerSocket ? { ...options.launch, executorSocket: options.desktopWorkerSocket } : options.launch,
-    register, unregister,
+  const desktopExecutor = options.desktopWorkerSocket || desktopBridge ? createExecutor(
+    { ...options.launch, ...(options.desktopWorkerSocket && { executorSocket: options.desktopWorkerSocket }) },
   ) : undefined
-  const executorSockets = [options.launch.executorSocket, options.workerSocket, options.desktopWorkerSocket, options.routerAcpSocket]
-    .filter((path): path is string => Boolean(path))
-  const externalRouter = routerDisabled ? undefined : options.routerModel
-    ?? (options.routerSocket ? socketRouterModel(options.routerSocket, executorSockets) : undefined)
   const attachments = createAttachmentStore(db, resolve(options.dataDir ?? dirname(options.path)), options.uploadQuota)
   const testMemory: MemorySample = { hostMemAvailable: 16 * 1024 ** 3, cgroupAvailable: Infinity }
   const budget = createMemoryBudget({ maxPhysicalWorkerSlots: options.workerSlots ?? (options.localWorker ? 2 : undefined),
     probe: options.memoryProbe ?? (isolated ? () => testMemory : undefined),
+    activeWorkerRss: isolated ? undefined : () => sampleProcessRssBytes([...activeWorkerPids]),
   })
   let permissionChanged: ((permission: PermissionRequest) => void) | undefined
   const permissions = createPermissionCoordinator(db, runEpoch, events, gate, shutdown.signal,
@@ -159,63 +154,50 @@ export async function createGateway(options: GatewayOptions) {
     db.close()
     throw error
   })
-  const realRouter = !routerDisabled && !isolated && !externalRouter && options.routerVerified && options.routerEnabled !== false
-    ? await verifiedGatewayRouter({
-      executable: options.routerAcpSocket && options.launch.executable === 'agy' ? '/usr/local/bin/agy' : options.launch.executable,
-      directory, sourceHome: localAgyHome ?? options.launch.home, registerProcess: register, unregisterProcess: unregister,
-      workerMode: options.localWorker && options.localMode ? 'local' : options.workerSocket ? 'vps' : undefined,
-      localMode: options.localMode && !isolated,
-      socket: options.routerAcpSocket, port: options.routerCoordPort, brokerPort: Number(new URL(broker.url).port),
-      reservedPorts: options.routerReservedPorts,
-      model: options.routerModelPreference, thought: options.routerThoughtPreference,
-      ...options.routerDiagnostics,
-    }, options.routerFingerprint, budget) : undefined
-  const useFixtureRouter = !routerDisabled && options.routerEnabled && !externalRouter
-  const fixtureRouter = options.launch.fakeAgy
-    ? await fixtureGatewayRouter(directory, options.launch, budget, register, unregister).catch(async (error: unknown) => {
-      shutdown.abort()
-      await broker.close()
-      releaseGateway()
-      db.close()
-      throw error
-    }) : undefined
-  const inference = realRouter ?? fixtureRouter
-  const foreground = realRouter ?? (useFixtureRouter ? fixtureRouter : undefined)
-  const routerModel = externalRouter ?? foreground?.model
-  const routerCoord = foreground?.coord ?? (externalRouter ? options.routerCoord ?? await createRouterCoordServer().catch(async (error: unknown) => {
+  const { executorSockets, inference, foreground, routerModel, routerCoord, closeRouterCoord } = await gatewayRouterRuntime({
+    options, directory, localAgyHome, isolated: Boolean(isolated), sessionCache, brokerPort: Number(new URL(broker.url).port),
+    budget, usageSink, register, unregister,
+  }).catch(async (error: unknown) => {
     shutdown.abort()
-    await Promise.all([broker.close(), inference?.channel.close(), inference?.coord.close()])
-    releaseGateway()
-    db.close()
-    throw error
-  }) : undefined)
-  async function closeRouterCoord() {
-    await Promise.all([routerCoord?.close(), inference?.coord !== routerCoord && inference?.coord.close()])
-  }
-  const { apps, vaultOps } = await Promise.resolve().then(() =>
-    gatewayApps({ db, vault, broker, outbound, events }, directory, options)).catch(async (error: unknown) => {
-    shutdown.abort()
-    await Promise.all([broker.close(), inference?.channel.close(), closeRouterCoord()])
+    await broker.close()
     releaseGateway()
     db.close()
     throw error
   })
-  const scopedExecutor = options.workerSocket || options.localWorker ? new AgyAcpExecutor({
+  const { apps, vaultOps } = await Promise.resolve().then(() =>
+    gatewayApps({ db, vault, broker, outbound, events }, directory, options)).catch(async (error: unknown) => {
+    shutdown.abort()
+    await Promise.all([broker.close(), inference?.close(), closeRouterCoord()])
+    releaseGateway()
+    db.close()
+    throw error
+  })
+  const brokerPort = Number(new URL(broker.url).port)
+  const deniedProjectPorts = [options.gatewayPort, options.opsPort, routerCoord?.port].filter((port): port is number => Boolean(port))
+  const scopedLaunch = await sessionCache.scopedLaunch(brokerPort, deniedProjectPorts).catch(async (error: unknown) => {
+    shutdown.abort()
+    await Promise.allSettled([broker.close(), inference?.close(), closeRouterCoord(), outbox.close()])
+    releaseGateway()
+    db.close()
+    throw error
+  })
+  const scopedExecutor = options.workerSocket || options.localWorker || fake ? createExecutor({
     ...options.launch, executorSocket: options.workerSocket, systemPromptAppend: workbenchPromptBody,
+    scopedLaunch, remoteCache: sessionCache.supportsRemote(options.workerSocket), sessionCache: !options.workerSocket && (scopedLaunch || fake) ? sessionCache.local : undefined,
     ...(workbenchHome && {
       args: scopedWorkerArgs, home: workbenchHome, localScope: { brokerPort: Number(new URL(broker.url).port) },
     }),
-  }, register, unregister) : undefined
-  const deniedProjectPorts = [options.gatewayPort, options.opsPort, routerCoord?.port].filter((port): port is number => Boolean(port))
+  }) : undefined
   const projectExecution = await prepareProjectExecution({
     base: options.launch, roots: options.projectRoots, verified: options.projectVerified, runtime: options.projectRuntime,
     writableRuntime: options.projectRuntimeWrites, remoteSocket: options.projectSocket,
     localMode: options.localMode && !isolated,
     credentialHome: options.localWorker ? localAgyHome ?? options.launch.home ?? homedir() : undefined,
-    brokerPort: Number(new URL(broker.url).port),
+    brokerPort, cacheRoot: sessionCache.root,
     deniedPorts: deniedProjectPorts,
     protectedPaths: [
-      directory, resolve(options.path), resolve(options.path) + '-wal', resolve(options.path) + '-shm',
+      directory, join(workspace, '.hachimi-worker'), join(localAgyHome ?? homedir(), '.gemini', 'antigravity-cli', 'conversations'),
+      resolve(options.path), resolve(options.path) + '-wal', resolve(options.path) + '-shm',
       ...[options.vaultKeysPath, ...executorSockets, options.routerSocket, options.projectSocket].filter((path): path is string => Boolean(path)),
       '/etc/hachimi', '/var/lib/hachimi/gateway', '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state',
       '/run/hachimi-acp', '/run/hachimi-router',
@@ -224,16 +206,17 @@ export async function createGateway(options: GatewayOptions) {
       join(localAgyHome ?? homedir(), '.gemini', 'antigravity-cli', 'settings.json'),
     ],
   }).catch(() => { process.stderr.write('项目执行隔离能力尚未启用\n'); return undefined })
-  const projectExecutor = projectExecution && new AgyAcpExecutor({
+  const projectExecutor = projectExecution && createExecutor({
     ...options.launch, systemPromptAppend: workbenchPromptBody ?? await readWorkbenchPromptBody(), projectLaunch: projectExecution.launch,
-  }, register, unregister)
+    sessionCache: options.projectSocket ? undefined : sessionCache.local, remoteCache: sessionCache.supportsRemote(options.projectSocket),
+  })
   const workerEnabled = fake || Boolean(scopedExecutor)
   const attachmentsEnabled = Boolean(scopedExecutor && (options.attachmentsVerified ?? options.localWorker)) || (fake && !options.localWorker)
   let primary: ReturnType<typeof createPrimaryOrchestrator>
   const taskThreads = createTaskThreadOrchestrator({
     db, sessionId: primarySessionId, epoch: runEpoch, events, shutdown: shutdown.signal, attachmentsEnabled,
     workerEnabled: workerEnabled || Boolean(projectExecutor), desktopEnabled: desktopAutomationEnabled,
-    channel: inference?.channel, projectDirectory: projectExecution?.directory,
+    channel: inference?.microChannel, projectDirectory: projectExecution?.directory,
     timeline: (message) => primary.threadAnchor(message),
     admitted: (result) => primary.threadAdmitted(result),
     stop: (...args) => primary.stop(...args),
@@ -244,16 +227,15 @@ export async function createGateway(options: GatewayOptions) {
   primary = createPrimaryOrchestrator({
     db, sessionId: primarySessionId, epoch: runEpoch, events, permissions, shutdown: shutdown.signal, desktop, desktopBridge, desktopAutomationEnabled, workspace, defaultModel: options.launch.defaultModel,
     attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled, threadHooks: taskThreads.hooks, projectExecution, projectExecutor,
-    budget, fake, deterministicRouting: isolated, scopedReports: Boolean(scopedExecutor), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
+    budget, fake, sessionCache, deterministicRouting: isolated, scopedReports: Boolean(options.workerSocket || options.localWorker), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs,
-    vault, memoryChannel: inference?.channel, routingChannel: foreground?.channel, memoryCredentials: [options.token, options.vaultOpsToken ?? ''],
-    routerAvailable: foreground ? () => foreground.channel.available() : undefined,
-    routerWaitForDrain: Boolean(foreground) || options.routerWaitForDrain,
-    routerCoord, routerIntentVerifier: options.routerIntentVerifier ?? foreground?.verifier, routerDeadlineMs: options.routerDeadlineMs,
+    vault, memoryChannel: inference?.microChannel, routingChannel: foreground?.microChannel, memoryCredentials: [options.token, options.vaultOpsToken ?? ''],
+    routerCachePlatform: foreground?.platform, routerAvailable: foreground ? () => foreground.channel.available() : undefined,
+    routerCoord, routerIntentVerifier: options.routerIntentVerifier ?? inference?.verifier, routerDeadlineMs: options.routerDeadlineMs,
   })
   permissionChanged = primary.permissionChanged
   const workbench = createWorkbench({
-    db, sessionId: primarySessionId, epoch: runEpoch, events, attachments, primary,
+    db, sessionId: primarySessionId, epoch: runEpoch, events, attachments, primary, onMemoryChanged: sessionCache.contextChanged,
     vaultStatus: () => broker.vaultStatus().status, desktopEnabled: Boolean(desktop), desktopAutomationEnabled,
     attachmentsEnabled,
   })
@@ -266,7 +248,7 @@ export async function createGateway(options: GatewayOptions) {
     broker.setWorkbenchTools(createWorkbenchTools(proactive, apps, primarySessionId, events))
   } catch (error) {
     shutdown.abort()
-    await Promise.all([broker.close(), primary.close(), inference?.channel.close(), closeRouterCoord(), projectExecution?.close()])
+    await Promise.all([broker.close(), primary.close(), inference?.close(), closeRouterCoord(), projectExecution?.close()])
     releaseGateway()
     db.close()
     throw error
@@ -275,21 +257,23 @@ export async function createGateway(options: GatewayOptions) {
   const agyAuth = createAgyAuth(options.agyAuth ?? {}, options.launch, options.localMode === true, {
     budget, wake: primary.wake, active: auth.active,
     onConfig(config) { primary.seedConfig(config); taskThreads.resumeTitles() },
-    revokeRouter: inference && (() => inference.channel.retire()),
+    revokeRouter: inference && (() => inference.retire()),
     async reset() {
-      await Promise.all([inference?.channel.retire(), executor.retire(), scopedExecutor?.retire(), desktopExecutor?.retire(), projectExecutor?.retire()])
+      const retirement = Promise.all([inference?.retire(), executor.retire(), scopedExecutor?.retire(), desktopExecutor?.retire(), projectExecutor?.retire()])
+      await sessionCache.reset('agy_auth_changed', retirement)
     },
   })
+  sessionCache.setAuthGeneration(agyAuth.signedInGeneration)
   try {
     ambient = gatewayAmbient({ db, events, vault, outbound, sessionId: primarySessionId, composio: apps.composio,
-      signal: shutdown.signal, wake: outbox.wake, quota: agyAuth.ambientUsage, channel: inference?.channel,
+      signal: shutdown.signal, wake: outbox.wake, quota: agyAuth.ambientUsage, channel: inference?.microChannel,
       credentials: [options.token, options.vaultOpsToken ?? ''],
-      options: { ...options.ambient, activeHours: options.ambient?.activeHours ?? options.heartbeat?.activeHours },
+      onChanged: sessionCache.ambientChanged, options: { ...options.ambient, activeHours: options.ambient?.activeHours ?? options.heartbeat?.activeHours },
     })
     outbox.wake()
   } catch (error) {
     shutdown.abort()
-    await Promise.allSettled([agyAuth.close(), proactive.close(), outbox.close(), primary.close(), broker.close(), inference?.channel.close(), closeRouterCoord(), projectExecution?.close()])
+    await Promise.allSettled([agyAuth.close(), proactive.close(), outbox.close(), primary.close(), broker.close(), inference?.close(), closeRouterCoord(), projectExecution?.close()])
     releaseGateway()
     db.close()
     throw error
@@ -305,7 +289,16 @@ export async function createGateway(options: GatewayOptions) {
     await agyAuth.revoked(id)
   })
   return {
-    auth, agyAuth, pairing, desktop, workbench, taskThreads, broker, apps, ambient, vault: vaultOps,
+    auth, agyAuth, pairing, desktop, workbench, taskThreads, broker, apps, ambient,
+    vault: {
+      ...vaultOps,
+      resetLockedStore() {
+        const result = vaultOps.resetLockedStore()
+        void sessionCache.reset('key_loss').catch(() => undefined)
+        return result
+      },
+    },
+    getModelUsageSummary(query: ModelUsageQuery) { return getModelUsageSummary(db, query) },
     async workbenchCapabilities(waitForModels = true) {
       const probe = ensureConfig()
       if (waitForModels) await probe
@@ -362,13 +355,16 @@ export async function createGateway(options: GatewayOptions) {
       shutdown.abort()
       permissions.close()
       try {
-        const results = await Promise.allSettled([agyAuth.close(), proactive.close(), ambient.close(), outbox.close(), executor.close(), scopedExecutor?.close(), desktopExecutor?.close(), projectExecutor?.close(), primary.close(), taskThreads.close(), broker.close(), inference?.channel.close(), closeRouterCoord()])
+        const results = await Promise.allSettled([agyAuth.close(), proactive.close(), ambient.close(), outbox.close(), executor.close(), scopedExecutor?.close(), desktopExecutor?.close(), projectExecutor?.close(), primary.close(), taskThreads.close(), broker.close(), inference?.close(), closeRouterCoord()])
         const failure = results.find((result) => result.status === 'rejected')
         if (failure) throw failure.reason
       } finally {
         await Promise.all([turns.idle(), projectExecution?.close()])
-        releaseGateway()
-        db.close()
+        try { await preserveWorkerCacheOnShutdown(sessionCache, 'gateway_close') }
+        finally {
+          releaseGateway()
+          db.close()
+        }
       }
     },
   }

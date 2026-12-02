@@ -5,7 +5,7 @@ import { launchAcpProcess } from '../../../apps/server/src/acp/process-launcher.
 import type { RouterBoundary } from '../../../apps/server/src/acp/router-acp-executor.ts'
 import { vpsRouterGate } from '../../../apps/server/src/acp/router-vps.ts'
 
-const coordinationTools = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'open_task_thread', 'read_task_thread']
+const coordinationTools = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread']
 export const routerProbeTools = ['read_file', 'run_command'] as const
 const deny = '{"decision":"deny","reason":"Tool disabled in Hachimi Router"}\n'
 const allow = '{"decision":"allow"}\n'
@@ -64,8 +64,8 @@ export function probeRouterWire(boundary: RouterBoundary) {
     },
     boundary: {
       ...boundary,
-      async launch(signal) {
-        const transport = await boundary.launch(signal)
+      async launch(signal, mode, activation, mount) {
+        const transport = await boundary.launch(signal, mode, activation, mount)
         const output = new PassThrough()
         stdout = output
         launches++

@@ -41,7 +41,7 @@ export async function compareAmbient(channel: AmbientInference | undefined, user
   if (!previousSnapshot || !userContextAnchor.trim() || normalize(previousSnapshot.text) === normalized
     || previousSnapshot.fingerprint === baseline.fingerprint) return baseline
   const { hasNewFact, advancesUserQuestion, worthInterruptingNow, evidenceQuote, insight } = await inferAmbient(channel, 'neon',
-    comparePrompt, { previousSnapshot, newPublicSnapshot, userContextAnchor: redact(userContextAnchor) }, surprise, signal)
+    comparePrompt, { previousSnapshot, newPublicSnapshot, userContextAnchor: redact(userContextAnchor) }, surprise, signal, { role: 'micro', origin: 'ambient_compare' })
   const quote = normalize(evidenceQuote)
   const text = redact(insight).trim()
   const entry = newPublicSnapshot.text.split('\n\n').find((item) => normalize(item.split('\nSource: ')[0] ?? '').includes(quote)

@@ -93,7 +93,7 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
     ))
     if (path === '/api/primary/messages') return sendJson(response, 200, { messages: workbench.messages(page(searchParams), taskThreads) })
     if (path === '/api/primary/tasks') return sendJson(response, 200, workbench.tasks(
-      integer(searchParams, 'limit', 1, 100) ?? 20, integer(searchParams, 'offset') ?? 0,
+      integer(searchParams, 'limit', 1, 100) ?? 20, integer(searchParams, 'offset') ?? 0, searchParams.get('view') === 'panel',
     ))
     if (path === '/api/primary/config') return sendJson(response, 200, workbench.config())
     if (path === '/api/memory') {

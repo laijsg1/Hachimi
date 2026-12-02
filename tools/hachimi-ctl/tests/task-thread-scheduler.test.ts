@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest'
+import { routineRunSchema, routineSchema } from '@hachimi/protocol'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
+import { gatewayReserveBytes, routerReserveBytes, workerStartupPeakBytes, workerSteadyBytes } from '../../../apps/server/src/services/memory-budget.ts'
 import { chunk, gate, workbenchFixture } from './support/workbench.ts'
 import { threadApi } from './support/task-threads.ts'
 
@@ -9,6 +11,55 @@ const permission = {
   options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }],
   expect: { outcome: 'selected', optionId: 'allow' },
 }
+
+const oneWorkerMemory = gatewayReserveBytes + routerReserveBytes + workerStartupPeakBytes + workerSteadyBytes
+
+it.each([
+  { label: 'single physical slot', workerSlots: 1, immediate: false },
+  { label: 'two slots with one-worker memory', workerSlots: 2, workerMemoryBytes: oneWorkerMemory, immediate: false },
+  { label: 'two effective slots', workerSlots: 2, immediate: true },
+])('prioritizes an active child conversation over routines with $label', async ({ workerSlots, workerMemoryBytes, immediate }) => {
+  const fixture = await workbenchFixture()
+  try {
+    await fixture.start({ steps: [], variants: [
+      { startsWith: 'First routine', steps: [permission, gate('approval-drain'), chunk('First routine finished')] },
+      { startsWith: 'Second routine', steps: [gate('second-routine'), chunk('Second routine finished')] },
+      { startsWith: 'Human request', steps: [gate('user-task'), chunk('User task finished')] },
+    ] }, { workerSlots, workerMemoryBytes })
+    async function queueRoutine(name: string) {
+      const routine = routineSchema.parse(await (await fixture.api('routines', 'POST', {
+        name, prompt: name, expression: '0 9 * * *', timeZone: 'UTC',
+      })).json())
+      return routineRunSchema.parse(await (await fixture.api('routines/' + routine.id + '/run-now', 'POST', { idempotencyKey: name })).json())
+    }
+    const first = await queueRoutine('First routine')
+    await expect.poll(async () => (await fixture.bootstrap()).pendingPermissions.length, poll).toBe(1)
+    const second = await queueRoutine('Second routine')
+    const threads = threadApi(fixture)
+    const user = await threads.create({ localId: 'human', title: 'Human task', text: 'Human request' })
+    const child = () => threads.bootstrap(user.taskThread.sessionId)
+    if (immediate) await expect.poll(() => fixture.reached('user-task'), poll).toBe(true)
+    else expect((await child()).taskThread.status).toBe('queued')
+    const state = async (id: string | null) => (await fixture.tasks()).find((task) => task.id === id)?.executionStatus
+    expect(await state(first.turnId)).toBe('running')
+    expect(await state(second.turnId)).toBe('queued')
+    const pending = (await fixture.bootstrap()).pendingPermissions[0]!
+    expect((await fixture.api('permissions/' + pending.id + '/resolve', 'POST', { outcome: 'selected', optionId: 'allow' })).status).toBe(200)
+    await expect.poll(() => fixture.reached('approval-drain'), poll).toBe(true)
+    expect(await state(first.turnId)).toBe('running')
+    expect(await state(second.turnId)).toBe('queued')
+    expect(await fixture.reached('user-task')).toBe(immediate)
+    await fixture.release('approval-drain')
+    await expect.poll(() => fixture.reached('user-task'), poll).toBe(true)
+    if (!immediate) expect(await state(second.turnId)).toBe('queued')
+    await fixture.release('user-task')
+    await expect.poll(() => fixture.reached('second-routine'), poll).toBe(true)
+    await fixture.release('second-routine')
+    await expect.poll(() => state(second.turnId), poll).toBe('completed')
+  } finally {
+    await fixture.close()
+  }
+}, 16000)
 
 it.each([1, 2])('shares %i slots across Primary and threads, keeps per-thread order and binds cancellation', async (slots) => {
   const fixture = await workbenchFixture()

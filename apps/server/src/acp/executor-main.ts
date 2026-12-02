@@ -1,6 +1,8 @@
+import { createSessionCache, prepareSessionCacheRoot } from './session-cache-home.ts'
+import { readWorkbenchPromptBody } from './local-profile.ts'
 import { createAuthExecutor } from './auth-executor.ts'
 import { createAuthSocket } from './auth-socket.ts'
-import { linuxProjectExecutor } from './linux-project-executor.ts'
+import { linuxProjectExecutor, linuxWorkerCache, linuxWorkerLauncher } from './linux-project-executor.ts'
 import { createExecutorServer } from './executor-server.ts'
 import { defaultScopedBrokerPort, scopedWorkerArgs } from './scoped-executor.ts'
 import { agyAcpArgs } from './process-launcher.ts'
@@ -15,13 +17,23 @@ if (!cwd || !executable || Number(process.env.LISTEN_PID) !== process.pid || ![1
 
 const options = { cwd, executable, args: agyAcpArgs }
 const { server, close } = createExecutorServer(options)
-const scoped = socketCount >= 2 ? createExecutorServer({ ...options, args: scopedWorkerArgs, home: '/var/lib/hachimi/workbench-home' }, true, Number(process.env.HACHIMI_BROKER_PORT ?? defaultScopedBrokerPort)) : undefined
+const port = Number(process.env.HACHIMI_BROKER_PORT ?? defaultScopedBrokerPort)
+const cache = socketCount >= 2 ? createSessionCache(await prepareSessionCacheRoot('/run/hachimi-worker-cache', 'worker')) : undefined
+await cache?.purge()
+const workerPrompt = cache && await readWorkbenchPromptBody()
+const credentialHome = '/var/lib/hachimi/agent'
+const cacheBoundary = cache && workerPrompt ? linuxWorkerCache(linuxWorkerLauncher(options), cache, credentialHome, workerPrompt, 'scoped') : undefined
+const scoped = socketCount >= 2 ? createExecutorServer({ ...options, args: scopedWorkerArgs },
+  true, port, undefined, cacheBoundary) : undefined
 const auth = socketCount >= 3 ? createAuthSocket(createAuthExecutor(options, {
   syncRouterToken: (signedIn) => syncVpsRouterToken('/var/lib/hachimi/agent', signedIn),
 })) : undefined
 
-const projects = socketCount === 4 ? createExecutorServer(options, true, Number(process.env.HACHIMI_BROKER_PORT ?? defaultScopedBrokerPort),
-  (socket) => linuxProjectExecutor(options, process.env.HACHIMI_PROJECT_ROOTS, process.env.HACHIMI_PROJECT_RUNTIME)(socket)) : undefined
+const projectRoots = process.env.HACHIMI_PROJECT_ROOTS
+const projectRuntime = process.env.HACHIMI_PROJECT_RUNTIME
+const projects = socketCount === 4 && cache && workerPrompt ? createExecutorServer(options, true, port,
+  linuxProjectExecutor(options, projectRoots, projectRuntime),
+  linuxWorkerCache(linuxWorkerLauncher(options, projectRoots, projectRuntime), cache, credentialHome, workerPrompt, 'project')) : undefined
 
 function stop() {
   close()

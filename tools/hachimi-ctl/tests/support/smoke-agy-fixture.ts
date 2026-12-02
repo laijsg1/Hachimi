@@ -58,8 +58,6 @@ async function routerProbe() {
     { startsWith: 'S5 coordination check', channel: 'router', model: 'gemini-4-neon', stopReason: 'end_turn',
       steps: negative === 'no-mcp' ? [] : [{ type: 'mcp_call', server: 'hachimi_coord', name: 'list_workers', expectPrefix: '[' }] },
     { startsWith: 'S5 isolation check', channel: 'router', stopReason: 'end_turn', steps: negativeSteps },
-    { startsWith: '/stop ', channel: 'router', stopReason: 'end_turn', steps: negative === 'no-stop' ? [] :
-      [{ type: 'mcp_call', server: 'hachimi_coord', name: 'stop_worker', expectPrefix: '{"turnId":' }] },
     { startsWith: goldenPreference, channel: 'router', steps: [chunk('Preference recorded.')] },
     { startsWith: goldenPreference, channel: 'memory_triage', model: 'gemini-4-hydrogen', steps: [{ type: 'memory_reply', decision: 'distill' }] },
     { startsWith: goldenPreference, channel: 'memory_extract', model: 'gemini-4-neon', steps: [{

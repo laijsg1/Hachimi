@@ -121,7 +121,8 @@ export async function mountMcp(input: unknown[], sessionId: string, cwd = proces
   const budget = Number(process.env.FAKE_AGY_TOOL_BUDGET ?? 60_000)
   if (!Number.isSafeInteger(budget) || budget < 0) throw new Error('MCP tool byte budget invalid')
   const tools: { server: string; tool: z.infer<typeof definition>; connection: ReturnType<typeof connect>; name: string; bytes: number }[] = []
-  for (const server of z.array(httpMcpServer).parse(input)) {
+  const servers = z.array(httpMcpServer).parse(input)
+  for (const server of servers) {
     const connection = connect(server)
     const name = registeredName(server)
     for (const tool of await connection.setup()) {
@@ -142,6 +143,16 @@ export async function mountMcp(input: unknown[], sessionId: string, cwd = proces
   if (dump && input.length) await appendFile(dump + '.mcp', JSON.stringify(report) + '\n', { mode: 0o600 })
   return {
     report,
+    redact(text: string) {
+      for (const server of servers) for (const { name, value } of server.headers) {
+        if (name.toLowerCase() === 'authorization' && value) {
+          text = text.replaceAll(value, '[redacted]')
+          const bearer = /^Bearer (\S+)$/iu.exec(value)?.[1]
+          if (bearer) text = text.replaceAll(bearer, '[redacted]')
+        }
+      }
+      return text.replace(/\bBearer[ \t]+[^\s"'<>]+/giu, 'Bearer [redacted]')
+    },
     async call(step: z.output<typeof mcpCall>, signal: AbortSignal) {
       const tool = tools.find((entry) => entry.server === step.server && entry.tool.name === step.name)
       if (!tool) return 'mcp_tool_unavailable'

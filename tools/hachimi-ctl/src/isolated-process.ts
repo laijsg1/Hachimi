@@ -48,6 +48,8 @@ export type IsolatedServerOptions = {
   workerSlots?: number
   workerMemoryBytes?: number
   routerEnabled?: boolean
+  routerCacheIdleMs?: number
+  routerCompactThresholdTokens?: number
   vaultKeysPath?: string
   uploadQuotaBytes?: number
   heartbeat?: false | { intervalMs: number; activeHours?: string; dailyLimit?: number }
@@ -73,6 +75,9 @@ export async function startIsolatedServer(
   const localApnsUrl = validateLocalApnsUrl(apnsUrl)
   const authToken = options.authToken ?? randomBytes(32).toString('base64url')
   const heartbeat = options.heartbeat || undefined
+  const authScenario = options.auth && !options.fakeAgy ? join(isolation.root, 'auth-scenario.json') : undefined
+  if (authScenario) await writeFile(authScenario, JSON.stringify({ steps: [] }))
+  const fakeAgy = options.fakeAgy ?? (authScenario ? { scenarioPath: authScenario, dumpPath: join(isolation.root, 'auth-dump.json'), gateDir: isolation.gateDir } : undefined)
   const env: NodeJS.ProcessEnv = {
     ...isolation.environment,
     HACHIMI_ISOLATED: options.isolated === false ? undefined : '1',
@@ -114,14 +119,16 @@ export async function startIsolatedServer(
     HACHIMI_TEST_UPLOAD_QUOTA_BYTES: options.uploadQuotaBytes?.toString(),
     HACHIMI_VAULT_KEYS_PATH: options.vaultKeysPath,
     HACHIMI_ROUTER_MODEL_COORDINATION: options.routerEnabled?.toString(),
+    HACHIMI_ROUTER_CACHE_IDLE_MS: options.routerCacheIdleMs?.toString(),
+    HACHIMI_ROUTER_COMPACT_THRESHOLD_TOKENS: options.routerCompactThresholdTokens?.toString(),
     HACHIMI_TEST_GATE_DIR: options.gateDir,
     HACHIMI_TEST_PERMISSION_TTL_MS: options.permissionLifetimeMs?.toString(),
     HACHIMI_TEST_ROUTINE_PERMISSION_TTL_MS: options.routinePermissionLifetimeMs?.toString(),
     FAKE_AGY_TOOL_BUDGET: options.fakeToolBudget?.toString(),
     FAKE_AGY_WIRE_LOG: options.fakeWireLog,
-    FAKE_AGY_SCENARIO: options.fakeAgy?.scenarioPath,
-    FAKE_AGY_DUMP: options.fakeAgy?.dumpPath,
-    FAKE_AGY_GATE_DIR: options.fakeAgy?.gateDir ?? isolation.gateDir,
+    FAKE_AGY_SCENARIO: fakeAgy?.scenarioPath,
+    FAKE_AGY_DUMP: fakeAgy?.dumpPath,
+    FAKE_AGY_GATE_DIR: fakeAgy?.gateDir ?? isolation.gateDir,
     HACHIMI_COMPOSIO_BROKER_URL: options.composioBrokerUrl,
     HACHIMI_APNS_URL: options.isolated === false ? undefined : localApnsUrl,
     HACHIMI_HEARTBEAT_ENABLED: options.heartbeat === false ? 'false' : heartbeat ? 'true' : undefined,
@@ -208,12 +215,12 @@ export async function runIsolatedCommand(command: string, args: string[], option
 export function startIsolatedProcess(
   command: string,
   args: string[],
-  options: { env?: NodeJS.ProcessEnv; cwd?: string; onOutput?: (chunk: string) => void } = {},
+  options: { env?: NodeJS.ProcessEnv; cwd?: string; onOutput?: (chunk: string) => void; pipeInput?: boolean } = {},
 ) {
   const child = spawn(command, args, {
     env: options.env ?? { PATH: process.env.PATH, LANG: 'C' },
     cwd: options.cwd,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: [options.pipeInput ? 'pipe' : 'ignore', 'pipe', 'pipe'],
   })
   if (options.onOutput) {
     child.stdout?.on('data', (chunk: Buffer) => options.onOutput?.(chunk.toString('utf8')))

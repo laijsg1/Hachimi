@@ -15,7 +15,7 @@ const docKey = { response_style: 'soul', user_profile: 'user', preference: 'user
 
 type Fact = Pick<MemoryItem, 'category' | 'factKey' | 'content'>
 export type MemoryOperation = ({ op: 'upsert'; replacesId?: string } & Fact) | { op: 'forget'; targetIds: string[] }
-type PendingMemory = { id: number; source: string; text: string; adjacentAssistantText: string; revision: number; items: MemoryItem[] }
+type PendingMemory = { id: number; source: string; productSessionId?: string; text: string; adjacentAssistantText: string; revision: number; items: MemoryItem[] }
 
 function splitLegacyContent(content: string) {
   if (!content.trim()) return []
@@ -131,7 +131,7 @@ export function enqueueMemoryDistillation(db: DatabaseSync, messageId: string) {
 export function readPendingMemory(db: DatabaseSync): PendingMemory | undefined {
   return readTransaction(db, () => {
     const row = db.prepare(`
-      SELECT queue.id, queue.source_user_message_id AS source, message.text, (
+      SELECT queue.id, queue.source_user_message_id AS source, message.text, message.session_id, (
         SELECT CASE WHEN prior.role = 'assistant' THEN substr(prior.text, 1, 1024) END
         FROM messages prior WHERE prior.session_id = message.session_id AND prior.seq < message.seq
         ORDER BY prior.seq DESC LIMIT 1
@@ -141,7 +141,8 @@ export function readPendingMemory(db: DatabaseSync): PendingMemory | undefined {
       WHERE queue.processed = 0 ORDER BY queue.id LIMIT 1
     `).get()
     if (typeof row?.id !== 'number' || typeof row.source !== 'string') return
-    return { id: row.id, source: row.source, text: typeof row.text === 'string' ? row.text : '',
+    return { id: row.id, source: row.source,
+      ...(typeof row.session_id === 'string' && { productSessionId: row.session_id }), text: typeof row.text === 'string' ? row.text : '',
       adjacentAssistantText: limitBytes(String(row.adjacent_assistant ?? ''), 1024),
       revision: memoryRevision(db), items: activeMemoryItems(db) }
   })
@@ -248,4 +249,26 @@ export function commitPendingMemory(db: DatabaseSync, snapshot: PendingMemory, o
     saveState(db, 'memory_revision', String(next))
     return { status: 'processed', memory: readMemory(db) } as const
   })
+}
+
+export function workerMemoryPrivacyRevision(db: DatabaseSync) {
+  return Number(db.prepare("SELECT coalesce(max(retired_revision),0) AS revision FROM memory_items WHERE status='forgotten'").get()?.revision)
+}
+
+export function workerMemoryAt(db: DatabaseSync, revision: number, after?: number): Fact[] {
+  const cutover = Number(readState(db, 'memory_items_start_revision'))
+  if (revision < cutover) {
+    return after === undefined && workerMemoryPrivacyRevision(db) <= cutover ? memoryAt(db, revision) : []
+  }
+  const added = after === undefined ? '' : ' AND created_revision > ?'
+  const rows = db.prepare(`
+    WITH RECURSIVE forgotten(id) AS (
+      SELECT id FROM memory_items WHERE status='forgotten'
+      UNION SELECT m.id FROM memory_items m JOIN forgotten f ON m.superseded_by_id=f.id
+    )
+    SELECT category,fact_key AS factKey,content FROM memory_items
+    WHERE id NOT IN (SELECT id FROM forgotten) AND created_revision<=? AND (retired_revision IS NULL OR retired_revision>?) ${added}
+    ORDER BY category,fact_key
+  `).all(revision, revision, ...(after === undefined ? [] : [after])) as Fact[]
+  return rows.map(decodeLegacyContent)
 }

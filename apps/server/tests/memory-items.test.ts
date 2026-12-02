@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { openDatabase } from '../src/db/database.ts'
 import { initializeMemory, memoryAt, readMemory, readPendingMemory, recordInvalidMemoryReply } from '../src/db/memory-items.ts'
-import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
+import { admitWorkerFixture } from './support/worker-admission.ts'
 import { readTaskContext } from '../src/db/primary-read.ts'
 import { createSession, insertTimelineMessage } from '../src/db/sessions.ts'
 import { saveState } from '../src/db/runtime-state.ts'
@@ -16,7 +16,7 @@ const options = { now: 5, runEpoch: 'epoch', deterministic: true, desktop: false
 type DB = ReturnType<typeof openDatabase>
 
 function admit(db: DB, session: string, localId: string, text: string) {
-  const result = admitPrimaryMessage(db, session, { localId, text }, options)
+  const result = admitWorkerFixture(db, session, { localId, text }, options)
   if (result.result !== 'created' || !result.worker) throw new Error('worker expected')
   return result.worker
 }

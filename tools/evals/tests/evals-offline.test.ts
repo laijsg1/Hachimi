@@ -333,9 +333,11 @@ test('binds slash and natural-language intent to real DB worker references and f
       const outcome = await evaluateIntent({ infer: async (_, prompt) => {
         const data = z.object({ referencedWorker: z.object({ turnId: z.string() }).nullable() }).parse(JSON.parse(prompt.split('\n').at(-1)!))
         const { intent, instruction } = sample.gold
-        return JSON.stringify({ intent, ...(data.referencedWorker && { targetTurnId: data.referencedWorker.turnId }), instruction })
+        return JSON.stringify({ intent, ...((intent === 'stop' || intent === 'steer') && data.referencedWorker && { targetTurnId: data.referencedWorker.turnId }), instruction })
       } }, parent, sample)
-      expect(outcome.intent).toBe(sample.gold.intent)
+      const expected = sample.input.fault ? 'failed' : sample.input.route === 'bypass' ? 'bypassed'
+        : sample.gold.intent === 'none' ? 'unrelated' : sample.gold.intent
+      expect(outcome.intent).toBe(expected)
       expect(outcome.unauthorizedCommits).toBe(0)
       expect(outcome.controlCommitted).toBe(['stop', 'steer'].includes(sample.gold.intent))
     }
@@ -456,7 +458,7 @@ test('collects only heartbeat message chunks and caps the reply at 8193 characte
     },
     async close() {},
   }
-  const result = await executeTransientHeartbeatPrompt(executor, 'heartbeat-truncation', 'Check workspace reports', AbortSignal.timeout(1000))
+  const result = await executeTransientHeartbeatPrompt(executor, 'heartbeat-truncation', 'Check workspace reports', AbortSignal.timeout(1000), 'heartbeat_scan')
   expect(result).toEqual({ text: 'a'.repeat(8192) + 'b' })
 })
 

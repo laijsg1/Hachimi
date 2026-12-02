@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { agyAuthModeSchema } from '@hachimi/protocol'
 import type { AgyAuthAttempt, AgyAuthMode, SessionConfig } from '@hachimi/protocol'
 import { AuthExecutorError, createAuthExecutor } from '../acp/auth-executor.ts'
@@ -38,6 +39,7 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
   const unavailable: AuthExecutorStatus = { state: 'unavailable', canLogout: false }
   const starts = new Map<string, Set<Promise<AgyAuthAttempt>>>()
   let revision: string | undefined
+  let signedInId: string | undefined
   let refresh = Promise.resolve()
   let configProbe: Promise<void> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -93,7 +95,10 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
 
   async function observe(status: AuthExecutorStatus) {
     if (closed) return
-    if (status.busy || status.state === 'signed_out' || (status.revision && status.revision !== revision)) stopUsageRefresh()
+    if (status.busy || status.state !== 'signed_in' || (status.revision && status.revision !== revision)) {
+      signedInId = undefined
+      stopUsageRefresh()
+    }
     if (status.revision && status.revision !== revision) {
       revision = status.revision
       refresh = dependencies.reset().catch((error: unknown) => {
@@ -103,6 +108,7 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
     }
     await refresh
     if (!closed && status.state === 'signed_in' && !status.busy) {
+      signedInId ??= randomUUID()
       if (status.config) dependencies.onConfig(status.config)
       scheduleUsageRefresh(0)
     }
@@ -141,6 +147,7 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
 
   return {
     probeConfig,
+    signedInGeneration: () => closed ? undefined : signedInId,
     ambientUsage: () => executor && !closed ? executor.usage(false) : Promise.resolve(undefined),
     async status(principal: AuthPrincipal) {
       const current = executor ? await executor.status(principal.id).catch(() => unavailable) : unavailable
@@ -203,6 +210,7 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
       const transport = backend()
       const release = dependencies.budget.reserveExclusive(Boolean(dependencies.revokeRouter))
       if (!release) throw new WorkbenchError(409, 'worker_busy')
+      signedInId = undefined
       stopUsageRefresh()
       try {
         await dependencies.revokeRouter?.()

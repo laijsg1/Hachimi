@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { transaction } from './database.ts'
 import { limitBytes } from './context-text.ts'
@@ -119,10 +120,10 @@ export function recordTaskThreadOutput(db: DatabaseSync, sessionId: string, now:
   `).run(text?.slice(0, 1024) ?? null, now, now, sessionId, text ?? null, now).changes)
 }
 
-export function threadTranscript(db: DatabaseSync, sessionId: string, limit: number, watermark?: number) {
+export function threadTranscript(db: DatabaseSync, sessionId: string, limit: number, watermark?: number, full = false) {
   const thread = db.prepare('SELECT creation_key, initial_turn_id, source_message_id FROM task_threads WHERE session_id = ?').get(sessionId)
   return db.prepare(`
-    SELECT id, seq, role, substr(text, 1, 16384) AS text, kind, turn_id, reply_to_message_id FROM messages
+    SELECT id, seq, role, ${full ? 'text' : 'substr(text, 1, 16384)'} AS text, kind, turn_id, reply_to_message_id FROM messages
     WHERE session_id = ? AND seq <= ? ORDER BY seq DESC LIMIT ?
   `).all(sessionId, watermark ?? Number.MAX_SAFE_INTEGER, limit).reverse().map((row) => ({
     id: String(row.id), sessionId, seq: Number(row.seq), role: String(row.role), text: String(row.text),
@@ -135,16 +136,20 @@ export function threadTranscript(db: DatabaseSync, sessionId: string, limit: num
   }))
 }
 
-export function readThreadForRouter(db: DatabaseSync, sessionId: string, limit: number) {
-  const rows = threadTranscript(db, sessionId, limit)
-  const messages: typeof rows = []
+export function readThreadForRouter(db: DatabaseSync, sessionId: string, limit: number, watermark?: number, pointers = false) {
+  const rows = threadTranscript(db, sessionId, limit, watermark, pointers)
+  const messages: ((typeof rows)[number] & { pointer?: object; truncated?: true })[] = []
   const page = { dataOnly: true, source: 'task_thread', sessionId, watermarkSeq: rows.at(-1)?.seq ?? 0, messages }
   for (const row of rows.reverse()) {
-    if (Buffer.byteLength(JSON.stringify({ ...page, messages: [row, ...messages] })) > 16 * 1024) {
+    const preview = pointers && Buffer.byteLength(row.text) > 2304 ? {
+      ...row, text: limitBytes(row.text, 2304), truncated: true as const,
+      pointer: { kind: 'message', sessionId, id: row.id, seq: row.seq, version: createHash('sha256').update(JSON.stringify(row.text)).digest('hex') },
+    } : row
+    if (Buffer.byteLength(JSON.stringify({ ...page, messages: [preview, ...messages] })) > 16 * 1024) {
       if (!messages.length) messages.unshift({ ...row, text: limitBytes(row.text, 2304) })
       break
     }
-    messages.unshift(row)
+    messages.unshift(preview)
   }
   return page
 }

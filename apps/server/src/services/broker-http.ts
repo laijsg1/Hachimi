@@ -47,7 +47,8 @@ async function readRpc(request: IncomingMessage) {
 }
 
 export async function listenBroker<Grant extends { revoke: () => void }>(port: number, authenticate: (value: string | undefined) => Grant | undefined,
-  dispatch: (grant: Grant, message: BrokerRpc) => Promise<unknown>, connect?: (request: IncomingMessage, socket: Duplex, head: Buffer) => void) {
+  dispatch: (grant: Grant, message: BrokerRpc) => Promise<unknown>, connect?: (request: IncomingMessage, socket: Duplex, head: Buffer) => void,
+  track?: (grant: Grant, abort: () => void) => () => void) {
   let authority: string
   const active = new Set<Promise<void>>()
   async function handle(request: IncomingMessage, response: ServerResponse) {
@@ -62,6 +63,9 @@ export async function listenBroker<Grant extends { revoke: () => void }>(port: n
     }
     if (request.method !== 'POST') throw new BrokerError(405, 'broker_method')
     if (request.headers.expect !== undefined) throw new BrokerError(417, 'broker_expectation')
+    const done = track?.(grant, () => request.destroy())
+    const flushed = done && Promise.withResolvers<void>()
+    if (flushed) response.once('finish', flushed.resolve).once('close', flushed.resolve)
     let id: BrokerRpc['id']
     const disconnect = () => { if (!response.writableFinished) grant.revoke() }
     response.once('close', disconnect)
@@ -74,6 +78,9 @@ export async function listenBroker<Grant extends { revoke: () => void }>(port: n
       send(response, 200, { jsonrpc: '2.0', id, result })
     } catch (error) {
       fail(request, response, error, id)
+    } finally {
+      if (flushed) await flushed.promise
+      done?.()
     }
   }
 

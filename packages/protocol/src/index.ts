@@ -17,3 +17,5 @@ export * from './vps-provision.ts'
 
 export * from './ambient.ts'
 export * from './task-threads.ts'
+export * from './task-panel.ts'
+export * from './model-usage.ts'

@@ -1,3 +1,4 @@
+import type { UsageContext } from '../model-usage-types.ts'
 import { mcpToolBytes } from '@hachimi/protocol'
 import type { McpToolDefinition } from '@hachimi/protocol'
 import { z } from 'zod'
@@ -56,7 +57,7 @@ export function sampleCatalogEvenly(groups: readonly ToolGroup[], cap = 200): To
   return catalog
 }
 
-export function hydrogenToolSelector(channel: Pick<ModelTierChannel, 'infer'>): SelectToolsWithModel {
+export function hydrogenToolSelector(channel: Pick<ModelTierChannel, 'infer'>, usage: UsageContext): SelectToolsWithModel {
   return async (prompt, catalog, signal) => {
     const compact = catalog.map(({ accountLabel, name, description }) => ({ app: accountLabel, name, description }))
     const instruction = [
@@ -65,7 +66,7 @@ export function hydrogenToolSelector(channel: Pick<ModelTierChannel, 'infer'>): 
       'Never select mutating, destructive, or outbound-sending tools for a read-only request.',
       'Reply with exactly one JSON object {"tools":["TOOL_NAME",...]} containing only exact name strings from catalog.',
     ].join(' ')
-    const reply = await channel.infer('hydrogen', `${instruction}\n${JSON.stringify({ prompt, catalog: compact })}`, signal, 'foreground')
+    const reply = await channel.infer('hydrogen', `${instruction}\n${JSON.stringify({ prompt, catalog: compact })}`, signal, usage, 'foreground')
     if (reply === undefined) return undefined
     const parsed = parseModelJson(reply)
     const schema = z.union([z.array(z.string()), z.object({ tools: z.array(z.string()) })]).safeParse(parsed)
@@ -116,6 +117,7 @@ export async function pickBrokerTools(
 export function selectBrokerTools(
   groups: readonly ToolGroup[], extras: readonly (readonly McpToolDefinition[])[], message: string,
   limit: number, lastUsed: (accountId: string, name: string) => number, preferredNames?: ReadonlySet<string>,
+  reservedServers = 0,
 ) {
   let bytes = 0
   function fits(tool: McpToolDefinition) {
@@ -125,7 +127,7 @@ export function selectBrokerTools(
     return true
   }
   const extraTools = extras.map((tools) => new Set(tools.filter(fits).map(({ name }) => name)))
-  const serverLimit = 32 - extraTools.filter((tools) => tools.size).length
+  const serverLimit = Math.max(0, 32 - reservedServers - extraTools.filter((tools) => tools.size).length)
   const messageTokens = keywords(message)
   const ranked = groups.flatMap(({ account, tools }) =>
     tools

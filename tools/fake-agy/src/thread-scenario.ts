@@ -64,8 +64,10 @@ export async function exerciseThreadRead(step: z.output<typeof threadReadStep>, 
       ['stop_worker', { expectedTurnId: primaryWorker, expectedGeneration: 1 }],
       ['steer_worker', { expectedTurnId: primaryWorker, expectedGeneration: 1, instruction: 'Injected steer' }],
     ] as const) {
-      const result = z.object({ error: z.string() }).safeParse(JSON.parse(await call(name, args, name)))
-      if (!result.success) throw new Error('Unverified worker control succeeded after reading a thread')
+      const result: unknown = JSON.parse(await call(name, args, name))
+      const expected = name === 'stop_worker' ? z.strictObject({ status: z.literal('pending_verification') })
+        : z.object({ error: z.string() })
+      if (!expected.safeParse(result).success) throw new Error('Unexpected control proposal result after reading a thread')
     }
   }
   reply(step.answer, update)

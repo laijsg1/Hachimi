@@ -1,6 +1,8 @@
+import { formatMcpCapabilitySignature, toolCapabilityMap } from './broker-tools.ts'
 import type { McpToolDefinition, TurnV2 } from '@hachimi/protocol'
 import type { DesktopMount } from './broker-desktop.ts'
 import { browserTool, discoverDesktopTools } from './broker-desktop-manifest.ts'
+import type { HandbackContext } from './broker-handback.ts'
 import { BrokerError } from './broker-http.ts'
 import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
 import type { TurnProgress } from './turn-progress.ts'
@@ -21,16 +23,26 @@ function qualifiedTool(name: string) {
 
 export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: TurnProgress, signal: AbortSignal, options: {
   connectors: WorkerBrokerAccess; desktop?: DesktopMount; workbench: readonly McpToolDefinition[]; recall: boolean
-  onExternalCall: () => void; message: string; preferredTools?: ReadonlySet<string>
+  handback?: HandbackContext; onExternalCall: () => void; message: string; preferredTools?: ReadonlySet<string>
 }) {
-  const { connectors, desktop, workbench, recall, onExternalCall, message, preferredTools } = options
+  const { connectors, desktop, workbench, recall, handback, onExternalCall, message, preferredTools } = options
+  const handbackMounted = Boolean(handback && broker.handbackEnabled(task))
   const extras = [recall ? [broker.recallDefinition] : [], workbench, desktop?.tools ?? []]
-  const mounted = broker.mount(task, connectors, progress, signal, extras, onExternalCall, message, preferredTools)
+  const mounted = broker.mount(task, connectors, progress, signal, extras, onExternalCall, message, preferredTools, handbackMounted ? 1 : 0)
   const [recallNames, workbenchNames, desktopNames] = mounted.extraTools
   const servers = [...mounted.servers]
   const names = new Map(servers.map((server, index) => [server.name, new Set(mounted.connectorTools[index])]))
   const revokers: (() => void | Promise<void>)[] = [mounted.revoke]
+  const signature = formatMcpCapabilitySignature({
+    v: 1,
+    connectors: mounted.capabilities,
+    ...(desktop?.tools.length ? { desktop: toolCapabilityMap(desktop.tools) } : {}),
+    ...(workbench.length ? { workbench: toolCapabilityMap(workbench) } : {}),
+    ...(recall ? { recall: true } : {}),
+  })
   let browserServer: string | undefined
+  let handbackMount: ReturnType<McpBroker['mountHandback']>
+  let draining: Promise<void> | undefined
   function add(mount: { server: typeof servers[number]; revoke: () => void | Promise<void> } | undefined, tools: readonly McpToolDefinition[]) {
     if (!mount) return
     servers.push(mount.server)
@@ -38,7 +50,8 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
     revokers.push(mount.revoke)
   }
   async function revoke() {
-    await Promise.all(revokers.map((stop) => stop()))
+    draining ??= Promise.all(revokers.map((stop) => stop())).then(() => undefined)
+    await draining
   }
   try {
     if (desktop && desktopNames?.size) {
@@ -50,12 +63,17 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
     if (workbenchNames?.size) add(broker.mountWorkbench(task, progress, signal, servers.length, onExternalCall, workbenchNames),
       workbench.filter(({ name }) => workbenchNames.has(name)))
     if (recallNames?.size) add(broker.mountRecall(task, progress, signal, servers.length), [broker.recallDefinition])
+    if (handbackMounted) {
+      handbackMount = broker.mountHandback(task, progress, signal, servers.length, handback)
+      add(handbackMount, [broker.handbackDefinition])
+    }
   } catch (error) {
     void revoke().catch(() => undefined)
     throw error
   }
   return {
-    servers, revoke, browser: Boolean(browserServer), workbench: Boolean(workbenchNames?.size), recall: Boolean(recallNames?.size),
+    servers, revoke, signature, browser: Boolean(browserServer),
+    workbench: Boolean(workbenchNames?.size), recall: Boolean(recallNames?.size), handback: Boolean(handbackMount),
     omittedTools: mounted.omittedCount > 0 ? { count: mounted.omittedCount, toolkits: mounted.omittedToolkits } : undefined,
     governs(tool: string) {
       const qualified = qualifiedTool(tool)

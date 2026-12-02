@@ -40,12 +40,18 @@ const exchangeSource = 'FROM archived_exchanges e JOIN messages m ON m.id = e.us
 const exchangeFields = `
   'exchange' AS kind, e.user_message_id AS id, e.user_seq AS seq, e.settled_order,
   e.entry_kind AS category, e.user_excerpt AS title, e.assistant_excerpt AS body,
-  e.attachment_summary AS attachments, e.report_names AS reports, '' AS extract
+  e.attachment_summary AS attachments, e.report_names AS reports, '' AS extract,
+  (SELECT leader.user_message_id FROM router_batch_members b JOIN turns leader ON leader.id = b.leader_id
+    WHERE b.message_id = e.user_message_id AND EXISTS (
+      SELECT 1 FROM router_batch_members other WHERE other.leader_id = b.leader_id AND other.message_id <> b.message_id
+    )) AS batch_root,
+  e.worker_turn_id AS worker_turn_id
 `
 const workerFields = `
   'worker' AS kind, h.worker_turn_id AS id, h.settled_seq AS seq, h.settled_order,
   h.status AS category, h.headline AS title, h.key_facts AS body,
-  '' AS attachments, h.report_manifest AS reports, h.report_extract AS extract
+  '' AS attachments, h.report_manifest AS reports, h.report_extract AS extract,
+  NULL AS batch_root, NULL AS worker_turn_id
 `
 const exchanges = 'SELECT ' + exchangeFields + exchangeSource + ' WHERE ' + exchangeScope
 const workers = `
@@ -110,5 +116,39 @@ export function recallContext(db: DatabaseSync, boundary: RecallBoundary, input:
     SELECT * FROM (${exchanges} UNION ALL ${workers})
     ORDER BY abs(seq - $around), seq DESC, settled_order DESC LIMIT 8
   `).all({ ...bindings, around: input.aroundSeq }))
-  return [...results.values()].slice(0, 8)
+  const rows = [...results.values()].slice(0, 8)
+  const rootsInResults = new Set(rows.map(({ id }) => id))
+  const answeredWorkers = new Set<unknown>()
+  const projected = rows.map(({ batch_root, worker_turn_id, ...row }) => {
+    if (typeof batch_root !== 'string') return row
+    const leader = db.prepare(`
+      SELECT b.reply_id, e.user_seq, e.assistant_excerpt, e.report_names
+      FROM router_batch_members m JOIN router_batches b USING (leader_id)
+      JOIN archived_exchanges e ON e.user_message_id = m.message_id
+      WHERE m.message_id = ? AND e.settled_order <= ?
+    `).get(batch_root, boundary.maxSettledOrder)
+    if (!leader) return row
+    const includeReply = !rootsInResults.has(batch_root)
+    if ((includeReply || row.id === batch_root) && leader.assistant_excerpt) answeredWorkers.add(worker_turn_id)
+    rootsInResults.add(batch_root)
+    return { ...row, ...(includeReply && { body: leader.assistant_excerpt, reports: leader.report_names }),
+      ...(row.id !== batch_root && { batchLeaderSeq: leader.user_seq }), ...(typeof leader.reply_id === 'string' && { replyId: leader.reply_id }),
+      ...(typeof worker_turn_id === 'string' && { workerTurnId: worker_turn_id }) }
+  })
+  return projected.map((row) => row.kind === 'worker' && row.id !== input.workerTurnId && answeredWorkers.has(row.id)
+    ? { ...row, title: '', body: '' } : row)
+}
+
+export function recallSource(db: DatabaseSync, boundary: RecallBoundary, kind: 'worker' | 'exchange', id: string) {
+  const origin = kind === 'worker' ? 'h.worker_turn_id' : 'e.user_message_id'
+  const session = kind === 'worker' ? 'h.session_id' : 'e.session_id'
+  return db.prepare(`
+    WITH scope AS (${scopes})
+    SELECT item.*, source.session_id FROM (
+      ${kind === 'worker' ? workers : exchanges} AND ${origin}=$id
+    ) item JOIN (
+      SELECT ${kind === 'worker' ? 'worker_turn_id' : 'user_message_id'} AS id, ${session} AS session_id
+      FROM ${kind === 'worker' ? 'worker_handoffs h' : 'archived_exchanges e'} WHERE ${origin}=$id
+    ) source USING(id)
+  `).get({ session: boundary.sessionId, seq: boundary.watermarkSeq, settled: boundary.maxSettledOrder, id })
 }

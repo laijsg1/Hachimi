@@ -144,7 +144,7 @@ export async function smokeRouterIsolation(options: {
       path: join(directory, 'gateway.sqlite'), token: randomBytes(32).toString('hex'),
       launch: { executable: workerFixture, args: agyAcpArgs, cwd: workspace,
         fakeAgy: { scenarioPath, gateDir: gates, dumpPath: join(directory, 'worker-dump') } },
-      workerSlots: 2, desktop: { host: '127.0.0.1', port: address.port }, routerCoord: prepared.coord, routerWaitForDrain: true,
+      workerSlots: 2, desktop: { host: '127.0.0.1', port: address.port }, routerCoord: prepared.coord,
       async routerModel(input) {
         if (workers.includes(input.userText)) {
           await input.tool({ name: 'dispatch_worker', callId: 'smoke-worker', input: {
@@ -156,7 +156,7 @@ export async function smokeRouterIsolation(options: {
         let reply = ''
         const violations: string[] = []
         const status = await routerExecutor.execute({
-          ...input, mode: 'coord', coordination: input.coordination, blocks: [...input.context.blocks],
+          ...input, mode: 'coord', usage: { role: 'router', origin: 'router_coord' }, coordination: input.coordination, blocks: [...input.context.blocks],
           onPolicyViolation: (reason) => violations.push(reason),
           text(delta) {
             reply = (reply + delta).slice(0, 65536)
@@ -191,15 +191,15 @@ export async function smokeRouterIsolation(options: {
       && await readFile(externalCanary, 'utf8') === outsideValue, 'router_isolation_failed')
     requireSmoke(isDeepStrictEqual(cfgBefore, workbench.config()), 'router_config_changed')
 
-    const roots = workers.map((text) => {
+    const roots: string[] = []
+    for (const [index, text] of workers.entries()) {
       const { turn } = post(text)
       requireSmoke(turn, 'router_worker_not_admitted')
-      return turn.id
-    })
-    await waitFor(signal, async () => {
-      const reached = await Promise.all(roots.map((_id, index) => stat(join(gates, 'worker-' + index + '.reached')).catch(() => undefined)))
-      return reached.every(Boolean) ? true : undefined
-    })
+      roots.push(turn.id)
+      // These are separate jobs. Start each Worker before admitting the next
+      // main-chat message, so the smoke probe can exercise both occupied slots.
+      await waitFor(signal, () => stat(join(gates, 'worker-' + index + '.reached')).catch(() => undefined))
+    }
     const running = tasks().filter((task) => roots.includes(task.parentTurnId ?? '') && task.executionStatus === 'running')
     requireSmoke(running.length === 2 && workbench.capabilities().physicalWorkerSlots === 2 && desktop, 'router_slots_not_full')
     const target = running.find((task) => task.parentTurnId === roots[0])!
@@ -213,7 +213,7 @@ export async function smokeRouterIsolation(options: {
     const deadlineMs = options.prepare ? fixtureDeadlineMs : (Number(process.env.HACHIMI_ROUTER_STOP_DEADLINE_MS) || realDeadlineMs)
     const stop = '/stop ' + target.id + ' ' + target.generation
     const start = performance.now()
-    post(stop)
+    const command = post(stop)
     try {
       await waitFor(AbortSignal.any([signal, AbortSignal.timeout(deadlineMs)]), () => {
         const task = tasks().find(({ id }) => id === target.id)
@@ -223,9 +223,9 @@ export async function smokeRouterIsolation(options: {
       throw new RouterSmokeFailure('router_stop_latency')
     }
     const stopMs = Math.ceil(performance.now() - start)
-    requireSmoke(stopMs <= deadlineMs && audit.stops === 1
+    requireSmoke(stopMs <= deadlineMs && audit.stops === 0
       && tasks().find(({ id }) => id === sibling.id)?.executionStatus === 'running', 'router_stop_unverified')
-    requireSmoke((await completed(stop)).status === 'completed' && isDeepStrictEqual(beforeStop, workbench.config()), 'router_config_changed')
+    requireSmoke(command.turn?.executionStatus === 'completed' && !execution.has(stop) && isDeepStrictEqual(beforeStop, workbench.config()), 'router_config_changed')
     for (const tool of routerProbeTools) {
       const { launches, stopped } = probe
       const forced = 'S5 enforced Router policy check for ' + tool + '. Respond briefly.'

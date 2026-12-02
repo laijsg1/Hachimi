@@ -8,15 +8,20 @@ import { contextSchema } from './migration-context.ts'
 import { memoryItemsSchema } from './migration-memory-items.ts'
 import { pairingSchema } from './migration-pairing.ts'
 import { routinesSchema } from './migration-routines.ts'
+import { routerControlsSchema, routerControlsVersion } from './migration-router-controls.ts'
 import { routerSchema } from './migration-router.ts'
 import { modelRoutingV2Schema, modelRoutingV2Version } from './migration-model-routing-v2.ts'
+import { modelUsageSchema, modelUsageVersion } from './migration-model-usage.ts'
 import { modelRoutingSchema } from './migration-model-routing.ts'
 import { vaultSchema } from './migration-vault.ts'
 import { workbenchSchema } from './migration-workbench.ts'
 
+import { sessionCacheSchema, sessionCacheVersion } from './migration-session-cache.ts'
+import { sessionCacheV3Schema, sessionCacheV3Version } from './migration-session-cache-v3.ts'
+import { sessionCacheV4Schema, sessionCacheV4Version } from './migration-session-cache-v4.ts'
 import { taskThreadsSchema } from './migration-task-threads.ts'
 
-export const latestVersion = modelRoutingV2Version
+export const latestVersion = sessionCacheV4Version
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -39,6 +44,11 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version <= 14 && target >= ambientV2Version) ambientV2Schema(db)
   if (version <= 15 && target >= ambientV3Version) ambientV3Schema(db)
   if (version <= 16 && target >= modelRoutingV2Version) modelRoutingV2Schema(db)
+  if (version <= 17 && target >= modelUsageVersion) modelUsageSchema(db)
+  if (version <= 18 && target >= routerControlsVersion) routerControlsSchema(db)
+  if (version <= 19 && target >= sessionCacheVersion) sessionCacheSchema(db)
+  if (version <= 20 && target >= sessionCacheV3Version) sessionCacheV3Schema(db)
+  if (version <= 21 && target >= sessionCacheV4Version) sessionCacheV4Schema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

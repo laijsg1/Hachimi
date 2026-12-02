@@ -1,0 +1,157 @@
+import { taskChainId, chainHasUnavailableUploads } from '../db/task-chains.ts'
+import { workerMemoryAt, workerMemoryPrivacyRevision } from '../db/memory-items.ts'
+import { memoryBlocks } from './prompt-blocks.ts'
+import { statSync } from 'node:fs'
+import type { ContentBlock, McpServer } from '@agentclientprotocol/sdk'
+import type { TurnV2 } from '@hachimi/protocol'
+import type { WorkerContinuation } from '../acp/agent-executor.ts'
+import { workerActivationSchema } from '../acp/worker-cache-scope.ts'
+import type { openDatabase } from '../db/database.ts'
+import { claimWorkerBinding, committedWorkerMemoryRevision, rebindWorkerDelivery, recordWorkerQuiescence, startWorkerDelivery, workerCapsule, workerFenceLive } from '../db/session-bindings.ts'
+import type { BindingFence, BindingEnvironment, StoredBinding } from '../db/session-bindings.ts'
+import { readCustomContext } from '../proactive/context-assembler.ts'
+import type { RoutingContext } from './adaptive-model-router.ts'
+import { hash, canonicalJson, mcpAuthorizationTightened } from './broker-tools.ts'
+import type { GatewaySessionCache } from './gateway-session-cache.ts'
+import type { prepareWorkerAttempt } from './worker-attempt-environment.ts'
+import type { createWorkerModelRouting } from './worker-model-routing.ts'
+
+type Environment = Exclude<Awaited<ReturnType<typeof prepareWorkerAttempt>>, { error: string }>
+const digest = (value: unknown) => hash(canonicalJson(JSON.parse(JSON.stringify(value))))
+
+function directoryIdentity(path: string) {
+  const { dev, ino } = statSync(path, { bigint: true })
+  return [path, String(dev), String(ino)]
+}
+
+export function workerBindingMismatch(previous: StoredBinding, env: BindingEnvironment, now: number,
+  limits: GatewaySessionCache['limits'], estimatedDelta: number, reusable: boolean) {
+  if (!reusable || previous.account_id !== env.account || previous.credential_fingerprint !== env.credential) return 'worker_account_changed'
+  if (previous.storage_backend !== env.backend || previous.tool_profile !== env.profile) return 'worker_profile_changed'
+  if (previous.cwd !== env.cwd || previous.project_identity !== env.project) return 'worker_directory_changed'
+  if (mcpAuthorizationTightened(previous.mcp_signature, env.mcp) || previous.environment_digest !== env.digest) return 'worker_permissions_changed'
+  if (previous.status !== 'ready' || !previous.agy_session_id || !previous.negotiated_model) return 'worker_session_unconfirmed'
+  if (!env.reportScope || previous.report_scope === env.reportScope || previous.report_scope === '') return 'worker_report_scope_invalid'
+  if (previous.last_model_call_ms === null || previous.last_model_call_ms > now || now - previous.last_model_call_ms > limits.idleMs) return 'worker_idle_timeout'
+  if (previous.estimated_context_tokens === null || previous.estimated_context_tokens + estimatedDelta > limits.contextTokens) return 'worker_context_limit'
+}
+
+function originSequence(db: ReturnType<typeof openDatabase>, task: TurnV2) {
+  return Number(db.prepare('SELECT seq FROM messages WHERE id=? AND session_id=?').get(task.userMessageId, task.sessionId)?.seq)
+}
+
+export async function prepareWorkerContinuation(options: {
+  db: ReturnType<typeof openDatabase>; cache: GatewaySessionCache; task: TurnV2; attempt: number; environment: Environment
+  routing: ReturnType<typeof createWorkerModelRouting>; routingContext: RoutingContext; mcpServers: McpServer[]; mcpSignature?: string
+  delta: () => Promise<ContentBlock[]>; seed: (capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>,
+    visibleMemory?: ReturnType<typeof workerMemoryAt>) => Promise<ContentBlock[]>
+  deltaText: string; signal: AbortSignal; revoke: () => void; replaces?: BindingFence; workspace: string
+}) {
+  const { db, cache, task, attempt, environment, routing, signal, replaces } = options
+  const { cwd, reportScope, activeExecutor, project, projectExecution, input } = environment
+  const backend = activeExecutor.sessionCacheBackend
+  if (!backend) throw new Error('worker_cache_backend_unavailable')
+  const chain = taskChainId(db, task.id)
+  if (!chain) throw new Error('worker_task_chain_missing')
+  const unavailableUploads = chainHasUnavailableUploads(db, chain, task)
+  const identity = await cache.identity(backend)
+  const trusted = await readCustomContext(options.workspace, 'agents')
+  const privacy = workerMemoryPrivacyRevision(db)
+  const env: BindingEnvironment = {
+    ...identity, backend, cwd, reportScope, profile: project ? 'project' : 'scoped',
+    project: project && projectExecution ? digest([
+      directoryIdentity(cwd), projectExecution.repository(cwd), projectExecution.roots.map(directoryIdentity),
+    ]) : null,
+    mcp: options.mcpSignature ?? digest([]),
+    digest: digest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend, privacy, input.desktop, input.allowDesktop, input.allowWorkbenchTools]),
+  }
+  const inputDigest = digest([task.userMessageId, originSequence(db, task), options.deltaText, input.attachmentIds])
+  const estimatedDelta = Buffer.byteLength(options.deltaText)
+  const now = Date.now()
+  let incompatible: string | undefined
+  signal.throwIfAborted()
+  const maxAttempt = Number(db.prepare('SELECT coalesce(max(attempt_no), 0) AS n FROM session_deliveries WHERE turn_id = ? AND generation = ?')
+    .get(task.id, task.generation)?.n ?? 0)
+  const deliveryAttempt = Math.max(attempt, maxAttempt + 1)
+  const claimed = replaces ? undefined : claimWorkerBinding(db, task, deliveryAttempt, env, {
+    inputDigest,
+    accept(binding) {
+      incompatible = unavailableUploads ? 'worker_attachment_scope_changed' : workerBindingMismatch(binding, env, now, cache.limits, estimatedDelta, identity.reusable)
+        ?? (!routing.canResume(binding.negotiated_model ?? '', binding.thought_level ?? '') ? 'worker_model_changed' : undefined)
+      return incompatible
+    },
+  })
+  const previous = claimed?.previous
+  const lease = replaces ? rebindWorkerDelivery(db, replaces, task, deliveryAttempt, env, inputDigest) : claimed?.lease
+  if (!lease) throw new Error('worker_session_claim_conflict')
+  if (backend === 'local') {
+    const discard = replaces?.homeScope ?? claimed?.invalidated
+    if (discard) await cache.local.purge(discard)
+  }
+  const candidate = previous?.agy_session_id ?? undefined
+  const model = previous?.negotiated_model
+  const thought = previous?.thought_level ?? ''
+  const activation = workerActivationSchema.parse({
+    format: 1, role: 'worker', mode: env.profile, homeScope: lease.homeScope, chainId: lease.chainId,
+    fence: lease.fence, epoch: task.runEpoch,
+    ...(previous?.last_run_epoch && { expectedEpoch: previous.last_run_epoch }),
+    account: env.account, credential: env.credential,
+    sessionId: candidate, cwd, reportScope, mcpServers: options.mcpServers, systemPromptAppend: cache.systemPromptAppend,
+  })
+  const privacySignal = new AbortController()
+  const unwatch = candidate ? cache.watchResume(lease.homeScope, () => {
+    options.revoke()
+    privacySignal.abort()
+  }) : undefined
+  const executionSignal = AbortSignal.any([signal, privacySignal.signal])
+  let retrySetup = false
+  let drained = true
+  const continuation: WorkerContinuation = {
+    activation,
+    expected: candidate && model ? { model, thought, providerVersion: previous.provider_version, route: routing.resumeRoute(model, thought) } : undefined,
+    async verifyIdentity() {
+      const current = await cache.identity(backend)
+      return current.account === env.account && current.credential === env.credential
+    },
+    async blocks(kind) {
+      const capsule = () => workerCapsule(db, lease.chainId, task,
+        !['worker_account_changed', 'worker_permissions_changed', 'worker_profile_changed', 'worker_attachment_scope_changed'].includes(incompatible ?? ''))
+      const currentPrivacy = workerMemoryPrivacyRevision(db)
+      const seed = () => options.seed(capsule(), trusted, workerMemoryAt(db, task.memoryRevision))
+      let blocks = kind === 'seed'
+        ? await seed()
+        : [...memoryBlocks(workerMemoryAt(db, task.memoryRevision, committedWorkerMemoryRevision(db, lease.homeScope))),
+          ...await options.delta()]
+      if (kind === 'delta' && (previous?.estimated_context_tokens == null
+        || previous.estimated_context_tokens + Buffer.byteLength(JSON.stringify(blocks)) > cache.limits.contextTokens)) {
+        throw new Error('worker_delta_context_limit')
+      }
+      if (kind === 'seed' && workerMemoryPrivacyRevision(db) !== currentPrivacy) blocks = await seed()
+      const current = await cache.identity(backend)
+      if (current.account !== env.account || current.credential !== env.credential
+        || kind === 'delta' && workerMemoryPrivacyRevision(db) !== privacy) throw new Error('worker_identity_changed')
+      return blocks
+    },
+    onPrepared() {
+      if (!workerFenceLive(db, lease)) throw new Error('worker_session_fence_lost')
+    },
+    beforePrompt(setup) {
+      executionSignal.throwIfAborted()
+      if (!startWorkerDelivery(db, lease, setup)) throw new Error('worker_delivery_fence_lost')
+    },
+    onQuiescent(result) {
+      unwatch?.()
+      drained = result.drained
+      retrySetup = Boolean(candidate && !result.sent && result.drained && !signal.aborted)
+      if (!result.cached || !result.drained || !result.setup || !identity.reusable || workerMemoryPrivacyRevision(db) !== privacy) return
+      const resumedFallback = Boolean(previous && result.setup.path === 'resume')
+      const modelCallMs = result.modelCallMs ?? (resumedFallback ? (previous!.last_model_call_ms ?? Date.now()) : undefined)
+      const physical = result.usage?.calls.filter(({ rowid, inputTotal, output }) => rowid !== null && inputTotal !== null && output !== null).at(-1)
+      const contextTokens = result.contextTokens ?? (physical ? physical.inputTotal! + physical.output!
+        : (resumedFallback && previous!.estimated_context_tokens !== null ? previous!.estimated_context_tokens + estimatedDelta : undefined))
+      if (!modelCallMs || contextTokens === undefined || !Number.isSafeInteger(contextTokens)) return
+      recordWorkerQuiescence(db, lease, { ...result.setup, modelCallMs, contextTokens })
+    },
+  }
+  return { continuation, signal: executionSignal, unwatch, outcome: () => ({ drained, retrySetup: retrySetup ? lease : undefined }) }
+}

@@ -66,7 +66,7 @@ it.each([
       expect(observed.map(({ scheduledAtMs }) => scheduledAtMs)).toEqual(elapsed)
       expect(reminderTimes).toEqual(elapsed)
       if (elapsed.includes(instant)) {
-        const task = claimTask(database, sessionId, 'worker', 'epoch', instant)
+        const task = claimTask(database, sessionId, 'background', 'epoch', instant)
         expect(task?.source).toBe('routine')
         if (task) completeTask(database, task, 'completed', instant, null)
       }
@@ -148,7 +148,7 @@ it('coalesces <=24h downtime into one catch-up, skips >24h backlog, advances bus
     expect(scheduler.list().find(({ id }) => id === routine.id)).toMatchObject({
       nextRunAtMs: at + 3 * hour,
     })
-    const initialTask = claimTask(database, sessionId, 'worker', 'epoch', Date.now())
+    const initialTask = claimTask(database, sessionId, 'background', 'epoch', Date.now())
     if (initialTask) completeTask(database, initialTask, 'completed', Date.now(), null)
     scheduler.update(ancient.id, { enabled: false })
     admitted.mockClear()
@@ -161,7 +161,7 @@ it('coalesces <=24h downtime into one catch-up, skips >24h backlog, advances bus
     expect(first).toMatchObject({ status: 'queued', idempotencyKey: 'once' })
     expect(scheduler.runNow(routine.id, 'once')).toEqual(first)
     expect(scheduler.runNow(routine.id, 'second')).toMatchObject({ status: 'skipped', skipReason: 'routine_busy', turnId: null })
-    const task = claimTask(database, sessionId, 'worker', 'epoch', Date.now())
+    const task = claimTask(database, sessionId, 'background', 'epoch', Date.now())
     if (!task) throw new Error('缺少例程任务')
     expect(task).toMatchObject({ source: 'routine', title: routine.name, memoryRevision: 1 })
     expect(readTurnInput(database, task.id).instruction).toBe(routine.prompt)
@@ -231,8 +231,9 @@ it('claims queued user, router and worker turns before routines and heartbeat, F
     })
     return id
   }))
-  expect(queuedTaskLane(database, sessionId, { worker: true, router: false })).toBe('router')
-  expect(queuedTaskLane(database, sessionId, { worker: false, router: true })).toBe('foreground')
+  expect(queuedTaskLane(database, sessionId, ['worker'])).toBe('router')
+  expect(queuedTaskLane(database, sessionId, ['router'])).toBe('worker')
+  expect(queuedTaskLane(database, sessionId, ['router', 'worker'])).toBe('background')
   expect(ids.map(() => {
     const lane = queuedTaskLane(database, sessionId)
     return lane && claimTask(database, sessionId, lane, 'epoch', at)?.id
@@ -252,7 +253,8 @@ it('keeps the run attached to a known-clean steer successor and recovers an inte
   if (!cancelling) throw new Error('缺少取消记录')
   const successor = settleCancellation(database, cancelling.task, at, 'epoch', true)
   expect(successor).toMatchObject({ task: { executionStatus: 'cancelled' }, successor: { source: 'routine', generation: 2 } })
-  const next = claimTask(database, sessionId, 'worker', 'epoch', at)
+  expect(claimTask(database, sessionId, 'worker', 'epoch', at)).toBeUndefined()
+  const next = claimTask(database, sessionId, 'background', 'epoch', at)
   expect(scheduler.runNow(routine.id, 'once')).toMatchObject({ id: run.id, turnId: next?.id, status: 'running' })
   recoverPrimaryTasks(database, at + minute, 'new-epoch')
   expect(scheduler.list()[0]).toMatchObject({ lastStatus: 'interrupted_unknown', recentRuns: [{ id: run.id, status: 'interrupted_unknown' }] })

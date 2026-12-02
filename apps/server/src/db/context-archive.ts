@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { archiveRouterBatch } from './context-batch-archive.ts'
+import { findRouterBatch } from './router-batches.ts'
 import { advanceCheckpointByExchange } from './context-checkpoint.ts'
 import { indexRecall } from './context-recall.ts'
 import { limitBytes } from './context-text.ts'
@@ -21,7 +23,10 @@ function nextSettledOrder(db: DatabaseSync) {
 type EntryKind = 'exchange' | 'reminder' | 'heartbeat' | 'routine' | 'legacy'
 
 export function settleContextEntry(db: DatabaseSync, sessionId: string, rootId: string, now: number, kind?: EntryKind) {
-  if (archiveEntry(db, sessionId, rootId, now, kind)) advanceCheckpointByExchange(db, sessionId, now)
+  const batch = findRouterBatch(db, sessionId, rootId)
+  const archived = batch ? archiveRouterBatch(db, batch, sessionId, now)
+    : archiveEntry(db, sessionId, rootId, now, kind)
+  if (archived) advanceCheckpointByExchange(db, sessionId, now)
 }
 
 export function archiveEntry(db: DatabaseSync, sessionId: string, rootId: string, now: number, kind?: EntryKind) {
@@ -58,23 +63,35 @@ export function archiveEntry(db: DatabaseSync, sessionId: string, rootId: string
     ))
   `).get(sessionId, rootId, rootId)?.seq)
   const title = root.role === 'system' ? String(root.text) : ''
+  writeArchiveEntry(db, { rootId, sessionId, userSeq: Number(root.seq), settledSeq, entryKind, now, title,
+    userText, anchors, assistant: assistant || title, workerId: typeof worker?.id === 'string' ? worker.id : null, reportNames })
+  return true
+}
+
+type ArchiveEntry = {
+  rootId: string; sessionId: string; userSeq: number; settledSeq: number; entryKind: EntryKind; now: number
+  title?: string; userText: string; anchors: string; assistant: string; workerId: string | null; reportNames: string[]
+}
+
+export function writeArchiveEntry(db: DatabaseSync, entry: ArchiveEntry) {
+  const { rootId, sessionId, userSeq, settledSeq, entryKind, now, title, userText, anchors, assistant, workerId, reportNames } = entry
   db.prepare(`
     INSERT INTO archived_exchanges(user_message_id, session_id, user_seq, settled_seq, settled_order, entry_kind,
       user_excerpt, attachment_summary, assistant_excerpt, worker_turn_id, report_names, settled_at_ms)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-  `).run(rootId, sessionId, root.seq ?? 0, settledSeq, nextSettledOrder(db), entryKind, userText, anchors,
-    assistant || title, worker?.id ?? null, JSON.stringify(reportNames), now)
-  indexRecall(db, 'exchange', rootId, sessionId, settledSeq, userText || title, [assistant || title, anchors].join('\n'))
-  return true
+  `).run(rootId, sessionId, userSeq, settledSeq, nextSettledOrder(db), entryKind, userText, anchors,
+    assistant, workerId, JSON.stringify(reportNames), now)
+  indexRecall(db, 'exchange', rootId, sessionId, settledSeq, userText || title || '', [assistant, anchors].join('\n'))
 }
 
-function manifest(json: string) {
+export function manifest(json: string) {
   return (JSON.parse(json) as { name: string; mediaType: string }[]).map(({ name, mediaType }) => ({ name, mediaType }))
 }
 
 export function recordWorkerHandoff(db: DatabaseSync, turnId: string, now: number, reportExtract = '') {
   const task = db.prepare(`
     SELECT * FROM turns t WHERE id = ? AND source = 'worker' AND ended_at_ms IS NOT NULL
+      AND coalesce(t.reason, '') <> 'handed_back_to_router'
       AND NOT EXISTS (SELECT 1 FROM worker_handoffs h WHERE h.worker_turn_id = t.id)
   `).get(turnId)
   if (!task) return
@@ -85,7 +102,11 @@ export function recordWorkerHandoff(db: DatabaseSync, turnId: string, now: numbe
   `).get(sessionId, turnId)
   const facts = String(response?.text ?? task.reason ?? '')
   const headline = facts.trim().split(/\r?\n/u, 1)[0] || String(task.title)
-  const reports = manifest(String(response?.attachments ?? '[]'))
+  const sealedPartial = !response ? db.prepare(`
+    SELECT name, media_type AS mediaType FROM attachments
+    WHERE turn_id = ? AND origin = 'report' AND stored = 1 ORDER BY rowid
+  `).all(turnId).map(({ name, mediaType }) => ({ name: String(name), mediaType: String(mediaType) })) : []
+  const reports = response ? manifest(String(response.attachments ?? '[]')) : sealedPartial
   const reportManifest = JSON.stringify(reports)
   const settledSeq = Number(db.prepare(`
     SELECT max(seq) AS seq FROM messages WHERE session_id = ? AND (id = ? OR turn_id = ?)

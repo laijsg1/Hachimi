@@ -1,7 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { canReplyToMessage, replyPreview, replyToSummarySchema } from '@hachimi/protocol'
 import { attachmentFromRow } from './attachments.ts'
+import { findRouterBatch } from './router-batches.ts'
 import { limitBytes } from './context-text.ts'
+import { taskChainSchemaAvailable } from './task-chains.ts'
 
 export function findReplyTarget(db: DatabaseSync, sessionId: string, id: string) {
   const row = db.prepare('SELECT * FROM messages WHERE session_id = ? AND id = ?').get(sessionId, id)
@@ -41,23 +43,40 @@ export function freezeReplyTarget(db: DatabaseSync, sessionId: string, id: strin
   if (!target || !summary) return
   const root = target.role === 'user' ? id : target.turn_id && db.prepare('SELECT user_message_id FROM turns WHERE id = ? AND session_id = ?')
     .get(target.turn_id, sessionId)?.user_message_id
+  const batch = typeof root === 'string' ? findRouterBatch(db, sessionId, root) : undefined
   const settled = db.prepare(`
     SELECT user_excerpt, assistant_excerpt, attachment_summary, worker_turn_id FROM archived_exchanges
     WHERE session_id = ? AND user_message_id = ? AND settled_seq <= ? AND settled_order <= ?
   `).get(sessionId, root ?? id, watermarkSeq, maxSettledOrder)
+  const shared = batch && root !== batch.rootId && db.prepare(`
+    SELECT assistant_excerpt FROM archived_exchanges WHERE session_id = ? AND user_message_id = ?
+      AND settled_seq <= ? AND settled_order <= ?
+  `).get(sessionId, batch.rootId, watermarkSeq, maxSettledOrder)
   const handoff = settled?.worker_turn_id && db.prepare(`
-    SELECT headline, key_facts, report_manifest FROM worker_handoffs
+    SELECT status, headline, key_facts, report_manifest FROM worker_handoffs
     WHERE session_id = ? AND worker_turn_id = ? AND settled_seq <= ? AND settled_order <= ?
   `).get(sessionId, settled.worker_turn_id, watermarkSeq, maxSettledOrder)
   const active = root && target.kind !== 'scheduled_reminder' && db.prepare(`
     SELECT id, generation FROM turns WHERE session_id = ? AND user_message_id = ? AND source = 'worker'
       AND execution_status IN ('queued','running','cancelling') ORDER BY generation DESC, rowid DESC LIMIT 1
-  `).get(sessionId, root)
-  const detail = [settled?.user_excerpt, settled?.attachment_summary, settled?.assistant_excerpt,
-    handoff && handoff.headline, handoff && handoff.key_facts, handoff && handoff.report_manifest].filter(Boolean).join('\n')
+  `).get(sessionId, batch?.rootId ?? root)
+  const settledChain = !active && target.kind !== 'scheduled_reminder' && typeof settled?.worker_turn_id === 'string' && handoff && taskChainSchemaAvailable(db)
+    ? db.prepare(`
+      SELECT c.id AS chain_id FROM task_chain_turns m JOIN task_chains c ON c.id = m.chain_id
+      WHERE m.turn_id = ? AND c.primary_session_id = ? AND c.thread_session_id IS NULL
+    `).get(settled.worker_turn_id, sessionId)
+    : undefined
+  const assistant = String(settled?.assistant_excerpt || (shared && shared.assistant_excerpt) || '')
+  const facts = [handoff && handoff.headline, handoff && handoff.key_facts]
+    .filter((value) => !batch || typeof value === 'string' && !assistant.includes(value))
+  const parts = [settled?.user_excerpt, settled?.attachment_summary, assistant, ...facts, handoff && handoff.report_manifest]
+  const detail = (batch ? [...new Set(parts)] : parts).filter(Boolean).join('\n')
   return {
     ...summary, text: limitBytes(String(target.text), 2048), detail: limitBytes(detail, 3072),
     imageIds: replyImages(db, sessionId, id).map(({ id: imageId }) => imageId),
     ...(active && { activeWorker: { id: String(active.id), generation: Number(active.generation) } }),
+    ...(typeof settledChain?.chain_id === 'string' && typeof settled?.worker_turn_id === 'string' && handoff && {
+      settledWorker: { turnId: String(settled.worker_turn_id), chainId: settledChain.chain_id, status: String(handoff.status) },
+    }),
   }
 }

@@ -50,7 +50,10 @@ export function mountDesktop(grants: ReturnType<typeof createBrokerGrants>, url:
     type: 'http', name: existingCount === 0 ? 'hachimi' : 'hachimi_' + existingCount, url,
     headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
   } satisfies McpServer
-  return { server, revoke() { grant.revoke(); return close() } }
+  return { server, async revoke() {
+    grant.revoke()
+    await Promise.all([close(), grant.drain()])
+  } }
 }
 
 function blockedByLease(lease: 'manual' | 'busy') {

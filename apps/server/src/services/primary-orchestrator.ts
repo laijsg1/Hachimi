@@ -1,9 +1,13 @@
+import { createRouterContinuation } from './router-continuation.ts'
+import type { RouterCachePlatform } from './router-continuation.ts'
 import type { MessageV2, SessionConfig, PermissionRequest, PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
 import type { SessionOffer } from '../acp/session-config.ts'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import type { openDatabase } from '../db/database.ts'
+import { isRouterControlCommand } from '../router-control.ts'
+import { finishInterruptedRouterCheck } from '../db/router-verification-commit.ts'
 import { admitPrimaryMessage } from '../db/primary-admission.ts'
-import { claimTask, completeTask, findTask, queuedTaskLane, readTurnInput } from '../db/primary-tasks.ts'
+import { completeTask, findTask, readTurnInput } from '../db/primary-tasks.ts'
 import { findTaskThread } from '../db/task-threads.ts'
 import { routineIdForTurn } from '../db/routines.ts'
 import { getSession, getSnapshot } from '../db/sessions.ts'
@@ -20,10 +24,11 @@ import type { MemoryBudget } from './memory-budget.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
 import { primaryAmbientContext } from './primary-context.ts'
 import { createPrimaryRouter } from './primary-router.ts'
+import { createPrimaryScheduler } from './primary-scheduler.ts'
 import type { RouterCoordServer } from './router-coord-server.ts'
-import { isRouterControlCommand } from './router-intent-guard.ts'
 import type { RouterIntentVerifier } from './router-intent-guard.ts'
 import { createPrimaryWorker, friendlyFailureReason } from './primary-worker.ts'
+import { settleWorkerHandback } from './worker-handback-settlement.ts'
 import type { RouterModel } from './router-channel.ts'
 import { createSteerCoordinator } from './steer-coordinator.ts'
 import type { CancellationResult } from './steer-coordinator.ts'
@@ -57,8 +62,8 @@ type Context = {
   memoryCredentials?: readonly string[]
   vault?: VaultStore
   routerModel?: RouterModel
+  routerCachePlatform?: RouterCachePlatform
   routerAvailable?: () => boolean
-  routerWaitForDrain?: boolean
   routerCoord?: RouterCoordServer
   routerIntentVerifier?: RouterIntentVerifier
   routerDeadlineMs?: number
@@ -66,6 +71,7 @@ type Context = {
   defaultModel?: string
   workerEnabled: boolean
   scopedReports?: boolean
+  sessionCache?: Parameters<typeof createPrimaryWorker>[0]['sessionCache']
   fake: boolean
   deterministicRouting?: boolean
   wakeOutbox: () => void
@@ -79,13 +85,9 @@ type Context = {
 export function createPrimaryOrchestrator(ctx: Context) {
   const { db, sessionId, epoch, events, shutdown } = ctx
   const distiller = ctx.vault && ctx.memoryChannel && createMemoryDistiller(db, events, {
-    vault: ctx.vault, channel: ctx.memoryChannel, credentials: ctx.memoryCredentials, shutdown,
+    vault: ctx.vault, channel: ctx.memoryChannel, credentials: ctx.memoryCredentials, shutdown, onMemoryChanged: ctx.sessionCache?.contextChanged,
   })
-  const jobs = new Set<Promise<void>>()
-  const busyThreads = new Set<string>()
   const { budget } = ctx
-  let scheduled = false
-  let heartbeat: { run: () => Promise<void>; settle: () => void } | undefined
   let lastLegacyTurn = ''
   let lastSessionUpdate = -1
 
@@ -144,9 +146,12 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const ambient = primaryAmbientContext(db, ctx.vault, ctx.memoryCredentials)
   const router = createPrimaryRouter(db, ctx.routerModel, {
     ambient,
+    continueSession: ctx.routerCachePlatform && ctx.sessionCache ? createRouterContinuation(db, {
+      cache: ctx.sessionCache, platform: ctx.routerCachePlatform, vault: ctx.vault, credentials: ctx.memoryCredentials, attachments: ctx.attachments,
+    }) : undefined,
     publish, timeline, settled, steering, events, attachments: ctx.attachments, recall: ctx.broker?.readRecall,
     coord: ctx.routerCoord, available: ctx.routerAvailable, verifier: ctx.routerIntentVerifier, deadlineMs: ctx.routerDeadlineMs, workerEnabled: ctx.workerEnabled,
-    waitForDrain: ctx.routerWaitForDrain, threads: ctx.threadHooks,
+    desktopEnabled: Boolean(ctx.desktopExecutor && ctx.desktopAutomationEnabled), threads: ctx.threadHooks,
   })
 
   function config() { return readSessionConfig(db) }
@@ -188,94 +193,57 @@ export function createPrimaryOrchestrator(ctx: Context) {
     if (result) settled({ ...result, successor: undefined })
   }
 
-  function launch(task: TurnV2, release: () => void) {
+  async function execute(task: TurnV2) {
     const controller = new AbortController()
     const signal = AbortSignal.any([shutdown, controller.signal])
     steering.track(task, controller)
-    if (task.sessionId !== sessionId) busyThreads.add(task.sessionId)
     publish(task)
     const state: { drained: boolean; quiescence?: Promise<unknown> } = { drained: true }
-    const run = async () => {
-      try {
-        if (task.source === 'router') await router.execute(task, signal)
-        else if (!ctx.workerEnabled && !(ctx.projectExecutor && findTaskThread(db, task.sessionId)) && !(task.source === 'worker' && ctx.desktopExecutor && ctx.desktopAutomationEnabled
-          && readTurnInput(db, task.id).allowDesktop)) finish(task, 'failed', true)
-        else {
-          const { status, reply, failureReason } = await worker.execute(task, signal, state)
-          finish(task, status, state.drained, reply, failureReason)
+    try {
+      if (task.source === 'router') await router.execute(task, signal)
+      else if (!ctx.workerEnabled && !(ctx.projectExecutor && findTaskThread(db, task.sessionId)) && !(task.source === 'worker' && ctx.desktopExecutor && ctx.desktopAutomationEnabled
+        && readTurnInput(db, task.id).allowDesktop)) finish(task, 'failed', true)
+      else {
+        const { status, reply, failureReason, handback } = await worker.execute(task, signal, state)
+        if (task.source === 'worker' && ctx.sessionCache) await state.quiescence?.catch(() => undefined)
+        if (handback && !shutdown.aborted) {
+          if (settleWorkerHandback(db, task, handback, epoch, {
+            permissions: ctx.permissions, publish, wakeOutbox: ctx.wakeOutbox,
+          })) return
+          const fallbackStatus = hasUnknownOperation(db, task) ? 'interrupted_unknown' : 'failed'
+          finish(task, fallbackStatus, state.drained, undefined, fallbackStatus === 'failed' ? '已产生外部交互，无法退回' : undefined)
+          return
         }
-      } catch (error) {
-        const reason = error instanceof BrokerError ? friendlyFailureReason(error.code) : undefined
-        finish(task, signal.aborted ? 'cancelled' : 'failed', state.drained, undefined, reason)
-      } finally {
-        steering.release(task)
-        await state.quiescence?.catch(() => undefined)
-        busyThreads.delete(task.sessionId)
-        release()
-        wake()
+        finish(task, status, state.drained, reply, failureReason)
       }
-    }
-    const promise = run().catch(() => { if (!shutdown.aborted) process.stderr.write('后台任务处理失败\n') })
-      .finally(() => jobs.delete(promise))
-    jobs.add(promise)
-  }
-
-  function drain() {
-    const blocked = { worker: false, router: false }
-    for (;;) {
-      const busy = [...busyThreads]
-      const lane = queuedTaskLane(db, sessionId, blocked, busy)
-      if (!lane) return
-      const channel = lane === 'router' ? 'router' : 'worker'
-      const release = channel === 'router' ? budget.reserveRouter() : budget.reserveWorker()
-      if (!release) {
-        blocked[channel] = true
-        continue
+    } catch (error) {
+      if (task.source === 'router') {
+        if (signal.aborted) { steering.finish(task, true); return }
+        const checked = finishInterruptedRouterCheck(db, task, Date.now())
+        if (checked) { settled({ ...checked, successor: undefined }); return }
       }
-      const task = claimTask(db, sessionId, lane, epoch, Date.now(), busy)
-      if (task) launch(task, release)
-      else { release(); return }
+      if (task.source === 'worker' && ctx.sessionCache) await state.quiescence?.catch(() => undefined)
+      const reason = error instanceof BrokerError ? friendlyFailureReason(error.code) : undefined
+      finish(task, signal.aborted ? 'cancelled' : 'failed', state.drained, undefined, reason)
+    } finally {
+      steering.release(task)
+      await state.quiescence?.catch(() => undefined)
+      await ctx.sessionCache?.prune().catch(() => { process.stderr.write('Worker 会话库存清理失败\n') })
     }
   }
 
-  function drainHeartbeat() {
-    if (!heartbeat || queuedTaskLane(db, sessionId)) return
-    const release = budget.reserveWorker()
-    if (!release) return
-    const { run, settle } = heartbeat
-    heartbeat = undefined
-    const job = Promise.resolve().then(() => ctx.desktop ? ctx.desktop.runAgent(shutdown, run) : run())
-      .catch(() => { if (!shutdown.aborted) process.stderr.write('Heartbeat 巡检处理失败\n') })
-      .finally(() => {
-        jobs.delete(job)
-        release()
-        settle()
-        wake()
-      })
-    jobs.add(job)
-  }
-
-  function wake() {
-    if (scheduled || shutdown.aborted) return
-    scheduled = true
-    queueMicrotask(() => {
-      scheduled = false
-      if (shutdown.aborted) return
-      try {
-        drain()
-        drainHeartbeat()
-      } catch {
-        process.stderr.write('后台任务调度失败\n')
-      }
-    })
-  }
+  const scheduler = createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget, desktop: ctx.desktop, execute, publishFollower: publish })
+  const { wake } = scheduler
 
   const stopWatchdog = createWatchdog({
     check(now) {
+      ctx.sessionCache?.idleRouter(now)
       for (const task of stalledTasks(db, sessionId, now, now - 15 * 60 * 1000)) steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId)
       wake()
     },
-    sweep: ctx.attachments.sweep,
+    async sweep(now) {
+      await Promise.all([ctx.attachments.sweep(now), ctx.sessionCache?.prune()])
+    },
     onError: () => process.stderr.write('后台巡检失败\n'),
   })
   wake()
@@ -316,23 +284,16 @@ export function createPrimaryOrchestrator(ctx: Context) {
       timeline(message)
       publish(turn)
     },
-    async deferHeartbeat(target: string, run: (target: string) => Promise<void>) {
-      if (shutdown.aborted) return
-      const done = Promise.withResolvers<void>()
-      heartbeat = { run: () => run(target), settle: done.resolve }
-      wake()
-      await done.promise
-    },
+    deferHeartbeat: scheduler.deferHeartbeat,
     post(request: PrimaryMessageRequest, attachmentsEnabled: boolean) {
       shutdown.throwIfAborted()
       const desktopRequested = request.desktop === true || /^\/desktop(?:\s|$)/u.test(request.text ?? '')
-      if (desktopRequested && !ctx.desktopAutomationEnabled) throw new WorkbenchError(409, '云电脑浏览器操作尚未启用')
+      if (desktopRequested && !ctx.desktopAutomationEnabled && !isRouterControlCommand(request.text ?? '')) throw new WorkbenchError(409, '云电脑浏览器操作尚未启用')
       if (request.attachmentIds?.length && !attachmentsEnabled) throw new WorkbenchError(503, '执行器附件能力尚未启用')
       const result = admitPrimaryMessage(db, sessionId, request, {
         runEpoch: epoch, now: Date.now(), deterministic: desktopRequested || !router.enabled,
         desktop: desktopRequested, maxPromptBytes, desktopEnabled: ctx.desktopAutomationEnabled,
-        controlCommand: isRouterControlCommand(request.text ?? ''),
-        verifyIntent: Boolean(ctx.routerIntentVerifier && (ctx.routerAvailable?.() ?? true)),
+        canDispatch: ctx.workerEnabled || Boolean(ctx.desktopAutomationEnabled && ctx.desktopExecutor),
       })
       if (result.result === 'conflict') throw new WorkbenchError(409, 'localId 已用于不同的消息')
       if (result.result === 'invalid_reply_target') throw new WorkbenchError(409, 'invalid_reply_target')
@@ -341,9 +302,14 @@ export function createPrimaryOrchestrator(ctx: Context) {
       if (result.result === 'created') {
         distiller?.wake()
         timeline(result.message)
-        if ('receipt' in result && result.receipt) timeline(result.receipt)
-        publish(result.turn)
-        if ('worker' in result && result.worker) publish(result.worker)
+        if ('settlement' in result && result.settlement) {
+          if (result.cancellation) steering.apply(result.cancellation)
+          settled({ ...result.settlement, successor: undefined })
+        } else {
+          if ('receipt' in result && result.receipt) timeline(result.receipt)
+          publish(result.turn)
+          if ('worker' in result && result.worker) publish(result.worker)
+        }
       }
       return { message: result.message, turn: result.turn }
     },
@@ -353,9 +319,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       return task
     },
     async close() {
-      heartbeat?.settle()
-      heartbeat = undefined
-      await Promise.all([stopWatchdog(), distiller && distiller.close(), Promise.allSettled(jobs)])
+      await Promise.all([stopWatchdog(), distiller && distiller.close(), scheduler.close()])
     },
   }
 }

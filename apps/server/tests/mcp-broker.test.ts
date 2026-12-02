@@ -21,6 +21,8 @@ import { createMcpBroker } from '../src/services/mcp-broker.ts'
 import { selectBrokerTools, selectToolsWithHydrogen } from '../src/services/broker-tool-budget.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createTurnProgress } from '../src/services/turn-progress.ts'
+import { mcpAuthorizationTightened } from '../src/services/broker-tools.ts'
+import { mountWorkerTools } from '../src/services/worker-tools.ts'
 import { serveTls, tlsFixture } from './support/tls.ts'
 
 const allow: PermissionDecision = { outcome: 'selected', optionId: 'allow_once' }
@@ -389,4 +391,146 @@ it('selects from 220 tools including a novel third-party app via Hydrogen even s
   )
   expect(fallback.selected.get('kaleido')?.has('KALEIDO_SYNC_LEDGER')).toBe(true)
   expect((fallback.selected.get('kaleido')?.size ?? 0)).toBeGreaterThan(5)
+})
+
+it('R13: keeps mcpSignature stable across different selected tool subsets and invalidates only when authorization tightens', async () => {
+  const f = await fixture()
+  const names = ['list_monthly_reports', 'search_quarterly_reconciliations']
+  f.broker.registerTools('acct', names.map((name) => ({
+    name, description: 'λ'.repeat(12_100), action: name, access: 'read', inputSchema: { type: 'object' },
+  })))
+
+  // Different per-turn selected tool subsets with identical authorized grant produce identical signature.
+  const m1 = f.mount(names, [], 'List monthly reports')
+  const m2 = f.mount(names, [], 'Search quarterly reconciliations')
+  expect(m1.connectorTools).toEqual([['list_monthly_reports']])
+  expect(m2.connectorTools).toEqual([['search_quarterly_reconciliations']])
+  expect(m1.signature).toBe(m2.signature)
+  expect(mcpAuthorizationTightened(m1.signature, m2.signature)).toBe(false)
+  await m1.revoke()
+  await m2.revoke()
+
+  // mountWorkerTools also produces stable signature regardless of selection or handback state.
+  const progress = createTurnProgress(projectTurnV1(f.task), createGatewayEvents())
+  const wt1 = mountWorkerTools(f.broker, f.task, progress, f.controller.signal, {
+    connectors: [{ accountId: 'acct', grantedTools: names }],
+    workbench: [],
+    recall: true,
+    message: 'List monthly reports',
+    onExternalCall() {},
+    handback: { hasExternalCall: () => false, hasAccepted: () => false, onAccepted() {} },
+  })
+  const wt2 = mountWorkerTools(f.broker, f.task, progress, f.controller.signal, {
+    connectors: [{ accountId: 'acct', grantedTools: names }],
+    workbench: [],
+    recall: true,
+    message: 'Search quarterly reconciliations',
+    onExternalCall() {},
+  })
+  expect(wt1.signature).toBe(wt2.signature)
+  expect(mcpAuthorizationTightened(wt1.signature, wt2.signature)).toBe(false)
+
+  // Tightening authorization (revoking a tool or disabling recall or rotating credential) invalidates reuse.
+  const tightenedTool = mountWorkerTools(f.broker, f.task, progress, f.controller.signal, {
+    connectors: [{ accountId: 'acct', grantedTools: ['list_monthly_reports'] }],
+    workbench: [],
+    recall: true,
+    message: 'List monthly reports',
+    onExternalCall() {},
+  })
+  expect(mcpAuthorizationTightened(wt1.signature, tightenedTool.signature)).toBe(true)
+
+  const tightenedRecall = mountWorkerTools(f.broker, f.task, progress, f.controller.signal, {
+    connectors: [{ accountId: 'acct', grantedTools: names }],
+    workbench: [],
+    recall: false,
+    message: 'List monthly reports',
+    onExternalCall() {},
+  })
+  expect(mcpAuthorizationTightened(wt1.signature, tightenedRecall.signature)).toBe(true)
+
+  // Expanding authorization (adding a second connector) preserves compatibility when prior capabilities remain intact.
+  f.broker.publishConnector({
+    id: 'extra-conn', connectionId: 'c-extra', label: 'Extra', endpoint: 'https://extra.example.test',
+    tools: [{ name: 'extra_read', description: 'Extra', inputSchema: { type: 'object' }, action: 'Read', access: 'read', transport: 'mcp', outputFields: {} }],
+    async execute() { return { ok: true, data: {} } },
+  })
+  const expanded = mountWorkerTools(f.broker, f.task, progress, f.controller.signal, {
+    connectors: [
+      { accountId: 'acct', grantedTools: names },
+      { accountId: 'extra-conn', grantedTools: ['extra_read'] },
+    ],
+    workbench: [],
+    recall: true,
+    message: 'List monthly reports',
+    onExternalCall() {},
+  })
+  expect(mcpAuthorizationTightened(wt1.signature, expanded.signature)).toBe(false)
+  // Removing the newly added account from a binding that originally had it is tightening.
+  expect(mcpAuthorizationTightened(expanded.signature, wt1.signature)).toBe(true)
+
+  // Rotating credential version tightens/changes existing authorization -> invalidated.
+  f.connect('rotated-secret')
+  f.broker.registerTools('acct', names.map((name) => ({
+    name, description: 'λ'.repeat(12_100), action: name, access: 'read', inputSchema: { type: 'object' },
+  })))
+  const rotated = mountWorkerTools(f.broker, f.task, progress, f.controller.signal, {
+    connectors: [{ accountId: 'acct', grantedTools: names }],
+    workbench: [],
+    recall: true,
+    message: 'List monthly reports',
+    onExternalCall() {},
+  })
+  expect(mcpAuthorizationTightened(wt1.signature, rotated.signature)).toBe(true)
+
+  await wt1.revoke()
+  await wt2.revoke()
+  await tightenedTool.revoke()
+  await tightenedRecall.revoke()
+  await expanded.revoke()
+  await rotated.revoke()
+  progress.stop()
+})
+
+it('P1-10: keeps credential_version stable on tool-grant widening via publishConnector and increments on disconnect/endpoint/connection changes', async () => {
+  const f = await fixture()
+  const baseTool = {
+    name: 'read_one', description: 'Read one', inputSchema: { type: 'object' as const },
+    action: 'Read one', access: 'read' as const, transport: 'mcp' as const, outputFields: {},
+  }
+  const extraTool = {
+    name: 'read_two', description: 'Read two', inputSchema: { type: 'object' as const },
+    action: 'Read two', access: 'read' as const, transport: 'mcp' as const, outputFields: {},
+  }
+  f.broker.publishConnector({
+    id: 'conn-stable', connectionId: 'cred-1', label: 'App', endpoint: 'https://app.example.test',
+    tools: [baseTool],
+    async execute() { return { ok: true, data: {} } },
+  })
+  expect(getBrokerAccount(f.db, 'conn-stable')?.credential_version).toBe(1)
+
+  // Widening tool grants on an already-connected app keeps credential_version = 1.
+  f.broker.publishConnector({
+    id: 'conn-stable', connectionId: 'cred-1', label: 'App', endpoint: 'https://app.example.test',
+    tools: [baseTool, extraTool],
+    async execute() { return { ok: true, data: {} } },
+  })
+  expect(getBrokerAccount(f.db, 'conn-stable')?.credential_version).toBe(1)
+
+  // Changing connectionId / endpoint or disconnecting & reconnecting increments credential_version.
+  f.broker.publishConnector({
+    id: 'conn-stable', connectionId: 'cred-2', label: 'App', endpoint: 'https://app.example.test',
+    tools: [baseTool, extraTool],
+    async execute() { return { ok: true, data: {} } },
+  })
+  expect(getBrokerAccount(f.db, 'conn-stable')?.credential_version).toBe(2)
+
+  f.broker.disconnectAccount('conn-stable')
+  expect(getBrokerAccount(f.db, 'conn-stable')?.credential_version).toBe(3)
+  f.broker.publishConnector({
+    id: 'conn-stable', connectionId: 'cred-2', label: 'App', endpoint: 'https://app.example.test',
+    tools: [baseTool, extraTool],
+    async execute() { return { ok: true, data: {} } },
+  })
+  expect(getBrokerAccount(f.db, 'conn-stable')?.credential_version).toBe(4)
 })

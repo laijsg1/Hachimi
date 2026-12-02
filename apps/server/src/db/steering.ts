@@ -1,3 +1,5 @@
+import { ensureTaskChain } from './task-chains.ts'
+import { workerDeliveryUnknown } from './session-bindings.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
@@ -6,10 +8,12 @@ import { cancelTaskInTransaction } from './task-cancellation.ts'
 import { reconcileModelFeedback } from './model-arm-stats.ts'
 import { freezeModelRouting } from './model-routing-input.ts'
 import { findTask, insertTask, readTurnInput, storeTurnInput, terminalTask } from './primary-tasks.ts'
-import { cancelRouterDecision, finishCommittedRouter, recoverRouterDecision } from './router-decisions.ts'
+import { cancelRouterDecision, finishCommittedRouter, finishInterruptedRouterCheckInTransaction, recoverRouterDecision } from './router-verification-commit.ts'
+import { routerCheckWatchdogGraceMs } from './router-checks.ts'
 import { continueRoutineRun } from './routines.ts'
 import { operationReceiptFrom, turnV2From } from './rows.ts'
 import { insertTimelineMessage } from './sessions.ts'
+import { recordRouterBatchReply } from './context-batch-archive.ts'
 import { settleContextEntry } from './context-archive.ts'
 
 export function beginCancellation(db: DatabaseSync, sessionId: string, id: string, generation: number, now: number, instruction?: string, watchdogReason?: string) {
@@ -40,51 +44,82 @@ export function hasUnknownOperation(db: DatabaseSync, task: TurnV2) {
 }
 
 function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: string) {
-  const row = db.prepare(`
-    UPDATE steer_queue SET status = 'dispatching', updated_at_ms = ? WHERE target_turn_id = ?
-      AND expected_generation = ? AND status = 'pending' RETURNING *
-  `).get(now, task.id, task.generation)
-  if (!row || typeof row.instruction !== 'string') return
+  const rows = db.prepare(`
+    SELECT rowid, id, instruction, kind FROM steer_queue
+    WHERE target_turn_id = ? AND expected_generation = ? AND status = 'pending'
+    ORDER BY created_at_ms ASC, rowid ASC
+  `).all(task.id, task.generation).filter((row) => typeof row.instruction === 'string')
+  if (!rows.length) return
+  db.prepare(`
+    UPDATE steer_queue SET status = 'dispatching', updated_at_ms = ?
+    WHERE target_turn_id = ? AND expected_generation = ? AND status = 'pending'
+  `).run(now, task.id, task.generation)
   const input = readTurnInput(db, task.id)
+  const lastSteer = rows.filter((row) => row.kind !== 'append').at(-1)
+  const nextInstruction = lastSteer ? String(lastSteer.instruction) : input.instruction
   const successor = insertTask(db, {
     sessionId: task.sessionId, userMessageId: task.userMessageId, parentTurnId: task.id, generation: task.generation + 1,
     source: task.source, title: task.title, inputWatermarkSeq: task.inputWatermarkSeq,
     memoryRevision: task.memoryRevision, runEpoch: epoch, now,
   })
-  storeTurnInput(db, successor, { ...input, routing: freezeModelRouting(db), instruction: row.instruction })
-  db.prepare("UPDATE steer_queue SET status = 'consumed', successor_turn_id = ?, updated_at_ms = ? WHERE id = ?")
-    .run(successor.id, now, row.id ?? null)
+  storeTurnInput(db, successor, { ...input, routing: freezeModelRouting(db), instruction: nextInstruction })
+  const consume = db.prepare("UPDATE steer_queue SET status = 'consumed', successor_turn_id = ?, updated_at_ms = ? WHERE id = ?")
+  for (const row of rows) consume.run(successor.id, now, row.id ?? null)
+  ensureTaskChain(db, successor, task.id)
   if (task.source === 'routine') continueRoutineRun(db, task.id, successor.id)
   return successor
 }
 
 const uncertainReason = '执行已隔离，外部结果需要人工核对'
 
-function heldSteerNotice(instruction: string) {
+function formatSteerExcerpt(instruction: string) {
   const clean = instruction.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim()
-  const excerpt = clean.length > 200 ? clean.slice(0, 200) + '…' : clean
-  return `由于上一轮存在结果待核对的外部操作，你的改向指令「${excerpt}」已暂缓自动执行；核对后若仍需继续，可直接重发或确认。`
+  return clean.length > 200 ? clean.slice(0, 200) + '…' : clean
+}
+
+function heldSteerNotices(items: readonly { instruction: string; kind: 'steer' | 'append' }[]) {
+  if (items.length === 1) {
+    const [{ instruction, kind }] = items as [{ instruction: string; kind: 'steer' | 'append' }]
+    const label = kind === 'append' ? '追加信息指令' : '改向指令'
+    return `由于上一轮存在结果待核对的外部操作，你的${label}「${formatSteerExcerpt(instruction)}」已暂缓自动执行；核对后若仍需继续，可直接重发或确认。`
+  }
+  const details = items.map(({ instruction, kind }, index) => {
+    const label = kind === 'append' ? '追加信息指令' : '改向指令'
+    return `${index + 1}. ${label}「${formatSteerExcerpt(instruction)}」`
+  }).join('；')
+  return `由于上一轮存在结果待核对的外部操作，你提交的以下指令已暂缓自动执行：${details}；核对后若仍需继续，可直接重发或确认。`
 }
 
 function holdPendingSteers(db: DatabaseSync, task: TurnV2, now: number, message?: { id: string; text: string }) {
   const rows = db.prepare(`
-    UPDATE steer_queue SET status = 'needs_review', updated_at_ms = ?
-    WHERE target_turn_id = ? AND status = 'pending' RETURNING instruction
-  `).all(now, task.id)
-  const held = rows.map((row) => typeof row.instruction === 'string' ? row.instruction.trim() : '').filter(Boolean).at(-1)
-  if (!held) return
-  const notice = heldSteerNotice(held)
+    SELECT instruction, kind FROM steer_queue
+    WHERE target_turn_id = ? AND status = 'pending'
+    ORDER BY created_at_ms ASC, rowid ASC
+  `).all(task.id)
+  if (rows.length) {
+    db.prepare(`
+      UPDATE steer_queue SET status = 'needs_review', updated_at_ms = ?
+      WHERE target_turn_id = ? AND status = 'pending'
+    `).run(now, task.id)
+  }
+  const items = rows.flatMap((row) => {
+    const instruction = typeof row.instruction === 'string' ? row.instruction.trim() : ''
+    return instruction ? [{ instruction, kind: row.kind === 'append' ? 'append' as const : 'steer' as const }] : []
+  })
+  if (!items.length) return
+  const notice = heldSteerNotices(items)
   if (message) {
     const combined = `${message.text}\n${notice}`
     db.prepare('UPDATE messages SET text = ? WHERE id = ?').run(combined, message.id)
     message.text = combined
   } else {
-    insertTimelineMessage(db, {
+    const noticeMessage = insertTimelineMessage(db, {
       id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'system', kind: 'system_notice',
       localId: null, createdAtMs: now, attachments: [], text: `${task.title}：${notice}`,
     })
+    recordRouterBatchReply(db, task.sessionId, task.userMessageId, noticeMessage.id)
   }
-  return held
+  return items.length === 1 ? items[0]!.instruction : items.map(({ instruction }) => instruction).join('\n\n')
 }
 
 export function settleCancellation(db: DatabaseSync, task: TurnV2, now: number, epoch: string, drained: boolean) {
@@ -93,6 +128,10 @@ export function settleCancellation(db: DatabaseSync, task: TurnV2, now: number, 
     if (committed) return { ...committed, successor: undefined }
     const uncertain = !drained || hasUnknownOperation(db, task)
     const watchdogReason = findTask(db, task.id)?.reason
+    if (task.source === 'router' && watchdogReason) {
+      const checked = finishInterruptedRouterCheckInTransaction(db, task, now, true)
+      if (checked) return { ...checked, successor: undefined }
+    }
     if (watchdogReason) reconcileModelFeedback(db, task.id, 'failed', now)
     const result = terminalTask(db, task, uncertain ? 'interrupted_unknown' : watchdogReason ? 'failed' : 'cancelled',
       now, uncertain ? uncertainReason : watchdogReason ?? null, undefined, true)
@@ -118,29 +157,25 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
     `).all(epoch)
     for (const row of stale) {
       const task = turnV2From(row)
-      if (task.source === 'router' && finishCommittedRouter(db, task, now)) continue
-      if (task.executionStatus === 'cancelling' && row.heartbeat_at_ms === null && !hasUnknownOperation(db, task)) {
+      if (task.source === 'router' && recoverRouterDecision(db, task, now)) continue
+      if (task.executionStatus === 'cancelling' && row.heartbeat_at_ms === null && !workerDeliveryUnknown(db, task) && !hasUnknownOperation(db, task)) {
         terminalTask(db, task, 'cancelled', now, null, undefined, true)
         if (task.source === 'router') cancelRouterDecision(db, task, now)
         continueSteer(db, task, now, epoch)
         settleContextEntry(db, task.sessionId, task.userMessageId, now)
         continue
       }
-      if (task.source === 'router' && task.executionStatus !== 'cancelling') {
-        recoverRouterDecision(db, task, now)
-      } else {
-        const result = terminalTask(db, task, 'interrupted_unknown', now, uncertainReason, undefined, true)
-        if (task.source === 'router') cancelRouterDecision(db, task, now)
-        holdPendingSteers(db, task, now, result?.message)
-        settleContextEntry(db, task.sessionId, task.userMessageId, now)
-      }
+      const result = terminalTask(db, task, 'interrupted_unknown', now, uncertainReason, undefined, true)
+      if (task.source === 'router') cancelRouterDecision(db, task, now)
+      holdPendingSteers(db, task, now, result?.message)
+      settleContextEntry(db, task.sessionId, task.userMessageId, now)
     }
     const confirmed = db.prepare(`
-      SELECT t.* FROM turns t JOIN steer_queue s ON t.id = s.target_turn_id
+      SELECT DISTINCT t.* FROM turns t JOIN steer_queue s ON t.id = s.target_turn_id
       WHERE s.expected_generation = t.generation AND s.status = 'pending' AND t.execution_status = 'cancelled'
     `).all().map(turnV2From)
     for (const task of confirmed) {
-      if (hasUnknownOperation(db, task)) holdPendingSteers(db, task, now)
+      if (hasUnknownOperation(db, task) || workerDeliveryUnknown(db, task)) holdPendingSteers(db, task, now)
       else continueSteer(db, task, now, epoch)
       settleContextEntry(db, task.sessionId, task.userMessageId, now)
     }
@@ -156,9 +191,12 @@ export function stalledTasks(db: DatabaseSync, sessionId: string, now: number, c
     SELECT t.* FROM turns t WHERE (t.session_id = ? OR EXISTS (
       SELECT 1 FROM task_threads WHERE session_id = t.session_id AND primary_session_id = ?
     )) AND t.source IN ('worker','routine','router') AND t.execution_status = 'running'
-      AND ((t.source = 'router' AND t.started_at_ms <= ?) OR t.heartbeat_at_ms <= ? OR EXISTS (
+      AND CASE WHEN t.source = 'router' THEN coalesce((
+        SELECT c.deadline_ms + ? FROM router_checks c WHERE c.router_turn_id = t.id AND c.state <> 'done'
+      ), t.started_at_ms + 55_000) <= ?
+      ELSE t.heartbeat_at_ms <= ? OR EXISTS (
         SELECT 1 FROM permission_requests p WHERE p.turn_id = t.id
         AND p.status IN ('pending','expired') AND p.expires_at_ms <= ?
-      ))
-  `).all(sessionId, sessionId, now - 55_000, cutoff, now).map(turnV2From)
+      ) END
+  `).all(sessionId, sessionId, routerCheckWatchdogGraceMs, now, cutoff, now).map(turnV2From)
 }

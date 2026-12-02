@@ -44,6 +44,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   workerSocket?: string
   routerSocket?: string
   workerSlots?: number
+  workerSessionCache?: { idleMs?: number; contextTokens?: number }
   isolated?: boolean
   routerEnabled?: boolean
   routerVerified?: boolean
@@ -53,13 +54,13 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   routerReservedPorts?: number[]
   routerModelPreference?: string
   routerThoughtPreference?: string
-  routerDiagnostics?: Pick<RouterPlatform, 'observe' | 'onNegotiated'>
+  routerDiagnostics?: Pick<RouterPlatform, 'observe' | 'onNegotiated' | 'observePrompt' | 'onTiming'>
   routerModel?: RouterModel
   routerCoord?: RouterCoordServer
-  routerWaitForDrain?: boolean
   routerCoordinationDisabled?: boolean
   routerIntentVerifier?: RouterIntentVerifier
   routerDeadlineMs?: number
+  routerSessionCache?: { idleMs?: number; contextTokens?: number; compactThresholdTokens?: number; compactInstructions?: string }
   memoryProbe?: () => MemorySample
   uploadQuota?: number
   vaultKeysPath?: string
@@ -124,6 +125,16 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     if (!brokerPort || String(brokerPort) !== applied) throw new Error('broker_firewall_port_mismatch')
   }
   return {
+    routerSessionCache: {
+      idleMs: env.HACHIMI_ROUTER_CACHE_IDLE_MS === undefined ? undefined : Number(env.HACHIMI_ROUTER_CACHE_IDLE_MS),
+      contextTokens: env.HACHIMI_ROUTER_CACHE_CONTEXT_TOKENS === undefined ? undefined : Number(env.HACHIMI_ROUTER_CACHE_CONTEXT_TOKENS),
+      compactThresholdTokens: env.HACHIMI_ROUTER_COMPACT_THRESHOLD_TOKENS === undefined ? undefined : Number(env.HACHIMI_ROUTER_COMPACT_THRESHOLD_TOKENS),
+      compactInstructions: env.HACHIMI_ROUTER_COMPACT_INSTRUCTIONS,
+    },
+    workerSessionCache: {
+      idleMs: env.HACHIMI_WORKER_CACHE_IDLE_MS === undefined ? undefined : Number(env.HACHIMI_WORKER_CACHE_IDLE_MS),
+      contextTokens: env.HACHIMI_WORKER_CACHE_CONTEXT_TOKENS === undefined ? undefined : Number(env.HACHIMI_WORKER_CACHE_CONTEXT_TOKENS),
+    },
     localMode, bindHost, opsPort, gatewayPort: Number(env.HACHIMI_PORT ?? 8787), agyAuth: agyAuthOptions(env),
     vpsProvision: vpsProvisionEnabled ? vpsProvisionRunner(env, isolated) : undefined,
     localWorker, localAgyHome: env.HACHIMI_AGY_HOME,

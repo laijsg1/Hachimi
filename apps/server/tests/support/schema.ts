@@ -2,7 +2,7 @@ import { expect } from 'vitest'
 import { openDatabase } from '../../src/db/database.ts'
 
 export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 17 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 22 })
   expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 }
@@ -20,7 +20,23 @@ export function removeRoutineSchema(db: ReturnType<typeof openDatabase>) {
 }
 
 export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
+  const scopedUsage = db.prepare("SELECT 1 FROM pragma_table_info('usage_calls') WHERE name='home_scope'").get()
+  if (scopedUsage) db.exec('DROP INDEX IF EXISTS sc_physical_call; ALTER TABLE usage_calls DROP COLUMN home_scope')
+  const steerKind = db.prepare("SELECT 1 FROM pragma_table_info('steer_queue') WHERE name='kind'").get()
+  if (steerKind) db.exec('ALTER TABLE steer_queue DROP COLUMN kind')
+  const dispatchChain = db.prepare("SELECT 1 FROM pragma_table_info('worker_dispatches') WHERE name='target_chain_id'").get()
+  if (dispatchChain) db.exec('ALTER TABLE worker_dispatches DROP COLUMN target_chain_id')
   db.exec(`
+    DROP TABLE IF EXISTS worker_handbacks;
+    DROP TABLE IF EXISTS session_deliveries;
+    DROP INDEX IF EXISTS sc_physical_call;
+    DROP TABLE IF EXISTS session_bindings;
+    DROP TABLE IF EXISTS task_chain_turns;
+    DROP TABLE IF EXISTS task_chains;
+    DROP TABLE IF EXISTS router_sessions;
+    DROP TABLE IF EXISTS router_batch_members;
+    DROP TABLE IF EXISTS router_batches;
+    DROP TABLE IF EXISTS router_checks;
     DROP TRIGGER IF EXISTS task_threads_message;
     DROP TRIGGER IF EXISTS task_threads_turn;
     DROP TRIGGER IF EXISTS task_threads_permission_insert;
@@ -47,6 +63,7 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
 }
 
 export function removeModelRoutingSchema(db: ReturnType<typeof openDatabase>) {
+  db.exec('DROP TABLE usage_calls; DROP TABLE usage_attempts;')
   removeAmbientSchema(db)
   db.exec(`
     DROP TABLE model_arm_feedback;

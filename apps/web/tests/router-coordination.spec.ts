@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test'
-import { primaryBootstrapSchema } from '@hachimi/protocol'
+import type { WebSocketRoute } from '@playwright/test'
+import { primaryBootstrapSchema, primaryMessageResponseSchema } from '@hachimi/protocol'
 import { openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 test.use({ routerEnabled: true, scenario: 'router-coordination' })
@@ -14,7 +15,9 @@ test('刷新后重建 Router 排队提示，最终直答替换流式预览', asy
   await composer.fill('第二条请求')
   await send.click()
   const waiting = page.getByText('已收到，正在处理…', { exact: true })
+  const taskBar = page.getByRole('button', { name: /^后台进行中/u })
   await expect(waiting).toHaveCount(2)
+  await expect(taskBar).toHaveCount(0)
   const queued = primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap')).json())
   const second = queued.tailMessages.find(({ text }) => text === '第二条请求')!
   expect(queued.activeTasks).toContainEqual(expect.objectContaining({ id: second.turnId, executionStatus: 'queued' }))
@@ -22,12 +25,14 @@ test('刷新后重建 Router 排队提示，最终直答替换流式预览', asy
   await page.reload()
   await waitForConnected(page)
   await expect(waiting).toHaveCount(2)
+  await expect(taskBar).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('router-after-reload.png') })
   await gateway.release('router-first-held')
   await gateway.waitForGate('router-second-preview', 10_000)
   const preview = page.getByRole('status', { name: '助手正在回复' })
   await expect(preview).toHaveText('预览已经送达')
   await expect(waiting).toHaveCount(0)
+  await expect(taskBar).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('router-streaming-preview.png') })
   await gateway.release('router-second-preview')
   await expect(preview).toHaveCount(0)
@@ -57,4 +62,77 @@ test('超过 240 字的 Markdown 开场白在流式和正式气泡之间保持�
   await expect(messages.getByText('访谈原文已核对。', { exact: true })).toBeVisible({ timeout: 12_000 })
   await expect(messages).not.toContainText(/web_research|taskBucket|complexityScore|0\.8/u)
   await page.screenshot({ path: info.outputPath('opening-and-answer.png') })
+})
+
+test('窗口内三次发送，刷新和重连后仍然只有一轮和一条答复', async ({ browser, page, gateway }, info) => {
+  let disconnected = false
+  let wire: WebSocketRoute | undefined
+  await page.routeWebSocket('**/ws?*', async (socket) => {
+    if (disconnected) await socket.close({ code: 1001 })
+    else {
+      wire = socket
+      socket.connectToServer()
+    }
+  })
+  await openDot(page, gateway)
+  const peerContext = await browser.newContext({
+    baseURL: info.project.use.baseURL,
+    viewport: info.project.name.includes('iPhone') ? { width: 1280, height: 800 } : { width: 390, height: 844 },
+  })
+  try {
+    const peer = await peerContext.newPage()
+    await openDot(peer, gateway)
+    const peerMessages = peer.getByRole('list', { name: '消息' })
+    const composer = page.getByRole('textbox', { name: '任务' })
+    const send = page.getByRole('button', { name: '发送', exact: true })
+    const inputs = ['合并本批的第一条', '第二条补充说明', '第三条保留来源']
+    const admitted = []
+    for (const text of inputs) {
+      const response = page.waitForResponse((value) => value.request().method() === 'POST' && new URL(value.url()).pathname === '/api/primary/messages')
+      await composer.fill(text)
+      await send.click()
+      admitted.push(primaryMessageResponseSchema.parse(await (await response).json()))
+    }
+    expect(admitted.map(({ turn }) => turn?.executionStatus)).toEqual(['queued', 'queued', 'queued'])
+    expect(Date.now() - admitted[0]!.message.createdAtMs).toBeLessThanOrEqual(1000)
+    await page.reload()
+    await waitForConnected(page)
+    await gateway.waitForGate('router-batch-held', 10_000)
+    const waiting = page.getByText('已收到，正在处理…', { exact: true })
+    const messages = page.getByRole('list', { name: '消息' })
+    const taskBar = page.getByRole('button', { name: /^后台进行中/u })
+    await expect(waiting).toHaveCount(1)
+    await expect(taskBar).toHaveCount(0)
+    for (const text of inputs) await expect(messages.getByText(text, { exact: true })).toHaveCount(1)
+    const pending = primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap')).json())
+    const user = pending.tailMessages.filter(({ role }) => role === 'user')
+    expect(user.map(({ text }) => text)).toEqual(inputs)
+    expect(user[2]!.createdAtMs - user[0]!.createdAtMs).toBeLessThanOrEqual(1000)
+    expect(pending.activeTasks).toMatchObject([{ id: user[2]!.turnId, source: 'router', executionStatus: 'running' }])
+    await info.attach('batch-admitted-and-claimed', { body: JSON.stringify({ admitted, pending }, null, 2), contentType: 'application/json' })
+    await page.screenshot({ path: info.outputPath('batch-three-origins-one-active.png') })
+
+    disconnected = true
+    await wire!.close({ code: 1001 })
+    await expect(page.locator('[data-pixel="sync"]')).toBeVisible()
+    await gateway.release('router-batch-held')
+    await expect.poll(async () => primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap')).json())
+      .tailMessages.filter(({ role }) => role === 'assistant').length).toBe(1)
+    const reply = '这三条合起来只有一条答复。'
+    await expect(peerMessages.getByText(reply, { exact: true })).toHaveCount(1)
+    for (const text of inputs) await expect(peerMessages.getByText(text, { exact: true })).toHaveCount(1)
+    await peer.screenshot({ path: info.outputPath('batch-peer-live-final.png') })
+    disconnected = false
+    await waitForConnected(page)
+    await expect(waiting).toHaveCount(0)
+    await expect(messages.getByText(reply, { exact: true })).toHaveCount(1)
+    await expect(page.getByRole('status', { name: '助手正在回复' })).toHaveCount(0)
+    const done = primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap')).json())
+    expect(done.activeTasks).toEqual([])
+    expect(done.tailMessages.filter(({ role }) => role === 'assistant')).toMatchObject([{ turnId: user[2]!.turnId, text: reply }])
+    await info.attach('batch-after-reconnect', { body: JSON.stringify(done, null, 2), contentType: 'application/json' })
+    await page.screenshot({ path: info.outputPath('batch-reconnected-final.png') })
+  } finally {
+    await peerContext.close()
+  }
 })

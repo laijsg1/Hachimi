@@ -1,3 +1,4 @@
+import { localPromptUsage } from './prompt-usage.ts'
 import { execFileSync, spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
@@ -6,8 +7,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { launchSocketExecutor } from './executor-socket.ts'
+import type { WorkerSocketScope } from './worker-cache-preface.ts'
+import type { WorkerActivation } from './worker-cache-scope.ts'
 import type { ScopedProject } from './scoped-executor.ts'
-import { scopedWorkerInput } from './scoped-executor.ts'
+import { scopedWorkerWire } from './scoped-executor.ts'
 import { loopbackNoProxy, proxyEnvironment, proxyKeys, registerMacProxyReader } from '../security/outbound-proxy.ts'
 import { openWorkerLifetime } from './worker-lifetime.ts'
 
@@ -37,11 +40,13 @@ export type LaunchOptions = {
   stderrLogPath?: string
   executorSocket?: string
   localScope?: { brokerPort?: number; workspace?: string; project?: ScopedProject }
+  workerActivation?: WorkerActivation
   projectWorker?: boolean
-  projectSocketScope?: { cwd: string; reportScope: string }
+  projectSocketScope?: WorkerSocketScope
   sandboxCommand?: { executable: string; args: readonly string[] }
   seatbeltProfile?: string
   routerProxy?: string
+  trackWorkerPid?: (pid: number) => () => void
 }
 
 export function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
@@ -55,11 +60,13 @@ export function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
     env.PATH = options.projectWorker ? env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin' : '/usr/bin:/bin'
     env.TMPDIR = options.home
     if (options.projectWorker && !options.projectEnvironment) env.GIT_CONFIG_NOSYSTEM = '1'
-    delete env.FAKE_AGY_AUTH_DIR
-    delete env.FAKE_AGY_AUTH_STATE
-    delete env.FAKE_AGY_AUTH_DELAY_MS
-    delete env.FAKE_AGY_LOGIN_FRAGMENTED
-    delete env.FAKE_AGY_REQUIRE_PROFILE
+    if (!options.fakeAgy) {
+      delete env.FAKE_AGY_AUTH_DIR
+      delete env.FAKE_AGY_AUTH_STATE
+      delete env.FAKE_AGY_AUTH_DELAY_MS
+      delete env.FAKE_AGY_LOGIN_FRAGMENTED
+      delete env.FAKE_AGY_REQUIRE_PROFILE
+    }
   }
 
   Object.assign(env, options.projectEnvironment)
@@ -167,7 +174,7 @@ function captureProcess(
     stdout,
     stderr,
     closed: closed.promise,
-    async stop() {
+    async stop(_retain?: boolean) {
       if (!stopping && !reported) {
         stopping = true
         if (exit) finishStop(exit)
@@ -184,14 +191,28 @@ export async function launchManagedAcpProcess(
   if (options.executorSocket) return launchSocketExecutor(options.executorSocket, options.projectSocketScope)
   const directory = await mkdtemp(join(tmpdir(), 'hachimi-worker-'))
   const path = join(directory, 'worker.sock')
+  const environment = childEnvironment(options)
+  const usageSource = localPromptUsage(environment.HOME)
   const supervisor = spawn(process.execPath, [fileURLToPath(import.meta.url), path], {
     cwd: options.cwd,
-    env: childEnvironment(options),
+    env: environment,
     stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
   })
   const launched = captureProcess(supervisor, options.stderrLogPath, () => { if (supervisor.connected) supervisor.disconnect() })
   let registered = false
+  let untrackPid: (() => void) | undefined
+  const onSupervisorMessage = (message: unknown) => {
+    if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'worker_pid'
+      && 'pid' in message && typeof message.pid === 'number') {
+      untrackPid?.()
+      untrackPid = options.trackWorkerPid?.(message.pid)
+    }
+  }
+  supervisor.on('message', onSupervisorMessage)
   void launched.closed.finally(async () => {
+    supervisor.off('message', onSupervisorMessage)
+    untrackPid?.()
+    untrackPid = undefined
     if (registered) unregister(path)
     await rmdir(directory).catch((error: unknown) => {
       if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error
@@ -212,13 +233,17 @@ export async function launchManagedAcpProcess(
         else resolve()
       })
     })
-    const input = scopedWorkerInput(options.localScope && (options.localScope.workspace ?? options.cwd),
-      options.localScope?.brokerPort, options.localScope?.project)
+    const { input, output } = scopedWorkerWire(options.localScope && (options.localScope.workspace ?? options.cwd),
+      options.localScope?.brokerPort, options.localScope?.project, options.workerActivation)
     input.on('error', () => { void launched.stop().catch(() => undefined) })
     launched.stdin.on('error', () => input.destroy())
     input.pipe(launched.stdin)
+    if (output) {
+      output.on('error', () => { void launched.stop().catch(() => undefined) })
+      launched.stdout.pipe(output)
+    }
     void launched.closed.then(() => input.destroy(), () => input.destroy())
-    return { ...launched, stdin: input }
+    return { ...launched, stdin: input, stdout: output ?? launched.stdout, usageSource, drained: () => true, stored: () => Promise.resolve(false) }
   } catch (error) {
     await launched.stop()
     throw error
@@ -246,6 +271,7 @@ async function superviseWorker(path: string) {
       detached: true,
       stdio: ['inherit', 'inherit', 'inherit'],
     })
+    if (child.pid && process.connected) process.send?.({ type: 'worker_pid', pid: child.pid })
     const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
     const stopGroup = () => stopProcessGroup(child.pid)
     stopWorker = stopGroup
@@ -268,4 +294,20 @@ if (process.send && process.argv[1] === fileURLToPath(import.meta.url) && proces
 
 export function launchProvisionProcess(program: string, args: readonly string[], signal: AbortSignal) {
   return spawn(program, args, { signal, shell: false, stdio: ['pipe', 'pipe', 'ignore'] })
+}
+
+export function sampleDarwinProcessRssBytes(pids: readonly number[]): number {
+  const valid = pids.filter((pid) => Number.isSafeInteger(pid) && pid > 0)
+  if (valid.length === 0) return 0
+  try {
+    const out = execFileSync('/bin/ps', ['-o', 'rss=', '-p', valid.join(',')], { encoding: 'utf8', timeout: 500 })
+    let total = 0
+    for (const line of out.split('\n')) {
+      const kb = Number(line.trim())
+      if (Number.isFinite(kb) && kb > 0) total += kb * 1024
+    }
+    return total
+  } catch {
+    return 0
+  }
 }

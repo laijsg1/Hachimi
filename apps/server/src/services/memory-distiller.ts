@@ -1,3 +1,4 @@
+import type { UsageContext } from '../model-usage-types.ts'
 import { addAbortListener } from 'node:events'
 import { memoryCategorySchema, memoryItemSchema } from '@hachimi/protocol'
 import { z } from 'zod'
@@ -42,6 +43,7 @@ type Dependencies = {
   channel: Pick<ModelTierChannel, 'infer'> & { available?: () => boolean; inferResult?: ModelTierChannel['inferResult'] }
   vault: VaultStore
   credentials?: readonly string[]
+  onMemoryChanged?: () => void
   shutdown: AbortSignal
 }
 
@@ -54,13 +56,13 @@ function decode<T>(schema: z.ZodType<T>, reply: string | undefined) {
   catch { throw new InvalidMemoryReply('memory_model_output_invalid') }
 }
 
-async function runInfer(channel: Dependencies['channel'], tier: 'hydrogen' | 'neon', prompt: string, shutdown: AbortSignal) {
+async function runInfer(channel: Dependencies['channel'], tier: 'hydrogen' | 'neon', prompt: string, shutdown: AbortSignal, usage: UsageContext) {
   if (channel.inferResult) {
-    const result = await channel.inferResult(tier, prompt, shutdown, 'background')
+    const result = await channel.inferResult(tier, prompt, shutdown, usage, 'background')
     if (result.outcome === 'preempted') throw new DeferredMemoryInfer()
     return result.outcome === 'ok' ? result.text : undefined
   }
-  return channel.infer(tier, prompt, shutdown, 'background')
+  return channel.infer(tier, prompt, shutdown, usage, 'background')
 }
 
 export async function distillPendingMemory(snapshot: NonNullable<ReturnType<typeof readPendingMemory>>, deps: Dependencies) {
@@ -70,7 +72,7 @@ export async function distillPendingMemory(snapshot: NonNullable<ReturnType<type
   const context = withRedactor(vault, (redact) => ({
     userText: redact(snapshot.text), adjacentAssistantText: redact(snapshot.adjacentAssistantText),
   }), redaction)
-  const triage = decode(triageSchema, await runInfer(channel, 'hydrogen', triagePrompt + '\n' + JSON.stringify(context), shutdown))
+  const triage = decode(triageSchema, await runInfer(channel, 'hydrogen', triagePrompt + '\n' + JSON.stringify(context), shutdown, { role: 'micro', origin: 'memory_triage', productSessionId: snapshot.productSessionId }))
   shutdown.throwIfAborted()
   if (triage.decision === 'skip') return []
   const input = withRedactor(vault, (redact) => ({
@@ -79,7 +81,7 @@ export async function distillPendingMemory(snapshot: NonNullable<ReturnType<type
       id, category, factKey: redact(factKey), content: redact(content),
     })),
   }), redaction)
-  const reply = decode(extractionSchema, await runInfer(channel, 'neon', extractionPrompt + '\n' + JSON.stringify(input), shutdown))
+  const reply = decode(extractionSchema, await runInfer(channel, 'neon', extractionPrompt + '\n' + JSON.stringify(input), shutdown, { role: 'micro', origin: 'memory_extract', productSessionId: snapshot.productSessionId }))
   return withRedactor(vault, (redact) => reply.operations.map((op) => {
     if (op.op === 'forget') return op
     const checked = operationSchema.safeParse({ ...op, factKey: redact(op.factKey), content: redact(op.content) })
@@ -121,7 +123,10 @@ export function createMemoryDistiller(db: ReturnType<typeof openDatabase>, event
         failureCounts.delete(snapshot.id)
         if (operations) {
           const { memory } = commitPendingMemory(db, snapshot, operations, Date.now())
-          if (memory) events.persistent({ type: 'memory.updated', memory })
+          if (memory) {
+            deps.onMemoryChanged?.()
+            events.persistent({ type: 'memory.updated', memory })
+          }
         }
         backoff = 1000
       } catch (error) {
