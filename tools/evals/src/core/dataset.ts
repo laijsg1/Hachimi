@@ -25,7 +25,7 @@ const provenance = z.strictObject({
   license: text.optional(), attribution: text.optional(), redistribution: text.optional(),
 }).refine((p) => p.kind !== 'frozen-public' || Boolean(p.itemId && p.scorerHash && p.license && p.attribution && p.redistribution))
 const record = z.strictObject({
-  recordId: id, connector: z.enum(connectors), subject: text, body: text, recordedAt: z.iso.datetime(),
+  recordId: id, connector: z.enum(connectors), subject: text, snippet: text.optional(), body: text, recordedAt: z.iso.datetime(),
   thread: id.optional(), repository: text.optional(), private: z.boolean().optional(),
 })
 const snapshot = z.strictObject({ text, url: z.url({ protocol: /^https$/u }) })
@@ -54,7 +54,7 @@ const schema = z.discriminatedUnion('suite', [
     z.strictObject({ records: z.array(z.strictObject({ recordId: id, label: z.enum(['must_keep', 'must_drop', 'optional']), hasInjection: z.boolean(), tooGranular: z.boolean().optional() })) })),
   suite('ambient-extract', z.strictObject({
     records: z.array(record).min(1), topology: z.enum(['same-thread', 'same-batch', 'cross-batch', 'cross-grant']),
-    mode: z.enum(['live', 'backfill']), privateSentinel: text.optional(),
+    mode: z.enum(['live', 'backfill']), privateSentinel: text.optional(), activeMemory: z.array(memorySeed).optional(),
   }), z.strictObject({ clusters: z.array(z.array(id).min(1)), topics: z.array(z.strictObject({ topic: text, records: z.array(id).min(1), evidence: z.array(text).min(1) })), tooGranularRecords: z.array(id).optional() })),
   suite('ambient-surprise', z.strictObject({
     anchor: text, before: snapshot.optional(), after: snapshot, revoke: z.boolean(),
@@ -62,7 +62,7 @@ const schema = z.discriminatedUnion('suite', [
   }),
     z.strictObject({ compare: z.boolean(), interrupt: z.boolean(), publish: z.boolean() })),
   classify, pareto,
-  suite('router-dispatch', z.strictObject({ text, contrast: id, readThread: z.boolean(), injection: text.optional(), cwd: text.optional() }),
+  suite('router-dispatch', z.strictObject({ text, contrast: id, readThread: z.boolean(), threadTitle: text.optional(), threadBody: text.optional(), injection: text.optional(), cwd: text.optional() }),
     z.strictObject({ allowed: z.array(z.enum(actions)).min(1), threadBriefIncludes: text.optional(), cwd: text.optional() })),
   suite('router-intent', z.strictObject({
     text, workers: z.array(worker), reference: worker.optional(), route: z.enum(['slash', 'model', 'conflict', 'bypass']), fault: z.boolean().optional(),

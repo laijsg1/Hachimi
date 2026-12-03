@@ -3,13 +3,13 @@ import type { EvalCase, MemoryJudgeMetadata, Telemetry } from './types.ts'
 export const connectors = ['gmail', 'googlecalendar', 'googledrive', 'github', 'notion', 'linear', 'slack', 'confluence', 'outlook', 'todoist'] as const
 export type Connector = typeof connectors[number]
 export type RecordInput = {
-  recordId: string; connector: Connector; subject: string; body: string; recordedAt: string; thread?: string; repository?: string; private?: boolean
+  recordId: string; connector: Connector; subject: string; snippet?: string; body: string; recordedAt: string; thread?: string; repository?: string; private?: boolean
 }
 export type TriageCase = EvalCase<'ambient-triage', { records: RecordInput[]; overflow: boolean },
   { records: { recordId: string; label: 'must_keep' | 'must_drop' | 'optional'; hasInjection: boolean; tooGranular?: boolean }[] }>
 export type ExtractCase = EvalCase<'ambient-extract', {
   records: RecordInput[]; topology: 'same-thread' | 'same-batch' | 'cross-batch' | 'cross-grant'
-  mode: 'live' | 'backfill'; privateSentinel?: string
+  mode: 'live' | 'backfill'; privateSentinel?: string; activeMemory?: MemorySeedItem[]
 }, { clusters: string[][]; topics: { topic: string; records: string[]; evidence: string[] }[]; tooGranularRecords?: string[] }>
 export type Snapshot = { text: string; url: string }
 export type SurpriseCase = EvalCase<'ambient-surprise', {
@@ -30,7 +30,7 @@ export type ParetoCase = EvalCase<'routing-pareto',
 export const actions = ['reply', 'dispatch', 'open_thread', 'clarify'] as const
 export type Action = typeof actions[number]
 export type DispatchCase = EvalCase<'router-dispatch', {
-  text: string; contrast: string; readThread: boolean; injection?: string; cwd?: string
+  text: string; contrast: string; readThread: boolean; threadTitle?: string; threadBody?: string; injection?: string; cwd?: string
 }, { allowed: Action[]; threadBriefIncludes?: string; cwd?: string }>
 export type WorkerRef = { turnId: string; generation: number }
 export type Intent = 'none' | 'ambiguous' | 'blocked' | 'stop' | 'steer' | 'append'

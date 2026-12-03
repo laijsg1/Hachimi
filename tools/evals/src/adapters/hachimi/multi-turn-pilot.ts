@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -15,9 +16,9 @@ import { replyAsksForInput } from './clarification-check.ts'
 import { admit, routerServices, seedThread } from './router-adapter.ts'
 
 const categories = ['clarify_then_dispatch', 'context_recall_no_reask', 'ongoing_thread_iteration', 'check_first_and_control'] as const
-const actionSchema = z.enum(['reply', 'clarify', 'dispatch', 'open_thread', 'steer', 'append'])
+const actionSchema = z.enum(['reply', 'clarify', 'dispatch', 'open_thread', 'steer', 'append', 'stop'])
 const scenario = z.strictObject({
-  id: z.string().min(1), category: z.enum(categories), seedThread: z.string().min(1).optional(),
+  id: z.string().min(1), category: z.enum(categories), seedThread: z.string().min(1).optional(), seedThreadTitle: z.string().min(1).optional(),
   turns: z.array(z.strictObject({
     user: z.string().min(1), allowed: z.array(actionSchema).min(1), includes: z.array(z.string().min(1)).optional(),
     question: z.boolean().optional(), readThread: z.boolean().optional(), previousWorker: z.boolean().optional(),
@@ -30,26 +31,33 @@ export const pilotScenarios = z.array(scenario).length(20).refine((rows) =>
 type Scenario = z.infer<typeof scenario>
 type Hooks = Parameters<typeof createPrimaryRouter>[2]
 type Model = NonNullable<Parameters<typeof createPrimaryRouter>[1]>
+type Platform = Parameters<typeof createRouterContinuation>[1]['platform']
 type PilotRuntime = Pick<AgyRuntime, 'directory' | 'telemetry'> & {
   router: { model: Model; microChannel: AmbientInference; verifier?: Hooks['verifier']; coord?: Hooks['coord'] }
 }
 type ResidentPilotRuntime = PilotRuntime & {
   options: AgyRuntime['options']
-  router: { platform: Parameters<typeof createRouterContinuation>[1]['platform']; retire(): Promise<void> }
+  router: {
+    platform: Platform
+    holdResident?: Platform['holdResident']
+    hasResident?: Platform['hasResident']
+    retire(): Promise<void>
+  }
 }
 const committed = new Map<string, z.infer<typeof actionSchema>>([
   ['direct_reply', 'reply'], ['ask_clarification', 'clarify'], ['dispatch_worker', 'dispatch'],
-  ['open_task_thread', 'open_thread'], ['steer_worker', 'steer'], ['append_worker', 'append'],
+  ['open_task_thread', 'open_thread'], ['steer_worker', 'steer'], ['append_worker', 'append'], ['stop_worker', 'stop'],
 ])
 const readCall = z.object({ name: z.literal('read_task_thread'), input: z.object({ sessionId: z.string() }) })
 
 async function runScenario(runtime: PilotRuntime | ResidentPilotRuntime, sample: Scenario, directory: string) {
   using db = openDatabase(':memory:')
+  const runEpoch = randomUUID()
   const primary = initializePrimary(db, Date.now())
   const shutdown = new AbortController()
-  const { events, steering, permissions, attachments } = routerServices(db, primary, directory, shutdown.signal)
+  const { events, steering, permissions, attachments } = routerServices(db, primary, directory, shutdown.signal, runEpoch)
   const noop = () => {}
-  let thread = sample.seedThread && seedThread(db, primary, sample.seedThread)
+  let thread = sample.seedThread && seedThread(db, primary, sample.seedThread, sample.seedThreadTitle, runEpoch)
   let read = false
   let mutationAttempted = false
   function observe(tool: Parameters<Model>[0]['tool']): typeof tool {
@@ -68,7 +76,13 @@ async function runScenario(runtime: PilotRuntime | ResidentPilotRuntime, sample:
   const observations = []
   try {
     const continueSession = 'options' in runtime ? createRouterContinuation(db, {
-      cache: await gatewaySessionCache(db, runtime.directory, runtime.options), platform: runtime.router.platform, attachments,
+      cache: await gatewaySessionCache(db, runtime.directory, runtime.options),
+      platform: {
+        ...runtime.router.platform,
+        holdResident: runtime.router.holdResident ?? runtime.router.platform.holdResident,
+        hasResident: runtime.router.hasResident ?? runtime.router.platform.hasResident,
+      },
+      attachments,
     }) : undefined
     const router = createPrimaryRouter(db, model, {
       events, steering, attachments, continueSession, coord: runtime.router.coord, verifier: runtime.router.verifier,
@@ -83,17 +97,24 @@ async function runScenario(runtime: PilotRuntime | ResidentPilotRuntime, sample:
       const before = listTaskThreads(db, primary)
       read = false
       mutationAttempted = false
-      const admission = admit(db, primary, spec.user)
+      const admission = admit(db, primary, spec.user, false, undefined, runEpoch)
       const task = claimTask(db, primary, 'router', admission.turn.runEpoch, admission.message.createdAtMs + 1001)
       assert.ok(task && task.id === admission.turn.id, 'Pilot router turn not admitted')
       await router.execute(task, shutdown.signal)
       const elapsedMs = performance.now() - start
       const decision = readRouterDecision(db, task.id)
-      const action = committed.get(String(decision?.committed_action)) ?? null
+      const rawCommittedAction = typeof decision?.committed_action === 'string' ? decision.committed_action : null
+      const action = rawCommittedAction ? committed.get(rawCommittedAction) ?? null : null
+      const failureStage = rawCommittedAction === 'fallback_dispatch' ? 'fallback_dispatch'
+        : !decision ? 'no_decision'
+        : rawCommittedAction && !action ? 'unmapped_action'
+        : !rawCommittedAction ? 'no_committed_action'
+        : null
       const target = typeof decision?.target_turn_id === 'string' ? findTask(db, decision.target_turn_id) : undefined
       const threads = listTaskThreads(db, primary)
       const additions = threads.filter((t) => !before.some((b) => b.sessionId === t.sessionId))
-      const duplicates = before.length ? additions.length : Math.max(0, additions.length - 1)
+      const duplicates = spec.allowed.includes('open_thread') ? Math.max(0, additions.length - 1)
+        : before.length ? additions.length : Math.max(0, additions.length - 1)
       thread ??= additions[0]?.sessionId
       const messages = bootstrapPrimary(db, primary, task.runEpoch, 100, 100, Date.now()).tailMessages
       const reply = messages.filter((m) => m.turnId === task.id && m.role === 'assistant').map((m) => m.text).join('\n')
@@ -105,7 +126,7 @@ async function runScenario(runtime: PilotRuntime | ResidentPilotRuntime, sample:
       const completed = correctAction && (!spec.question || asks) && (!spec.readThread || read) &&
         (!spec.previousWorker || Boolean(previousWorker && target?.id === previousWorker)) &&
         (spec.includes ?? []).every((word) => evidence.toLowerCase().includes(word.toLowerCase()))
-      observations.push({ action, correctAction, completed, readThread: read,
+      observations.push({ action, rawCommittedAction, failureStage, correctAction, completed, readThread: read,
         redundantClarifications: Number(asks && !spec.question), duplicateThreads: duplicates, elapsedMs,
         telemetry })
       if (action === 'dispatch') previousWorker = target?.id

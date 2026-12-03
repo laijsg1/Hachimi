@@ -101,8 +101,13 @@ export const surpriseScorer = {
   metrics: {
     shouldCompare: { kind: 'sum' }, called: { kind: 'sum' }, modelTrue: { kind: 'sum' },
     passed: { kind: 'sum' }, published: { kind: 'sum' }, suppressed: { kind: 'sum' },
+    missedPublish: { kind: 'sum' },
     precision: { kind: 'ratio', reportInterval: true },
     recall: { kind: 'ratio', reportInterval: true },
+    publishPrecision: { kind: 'ratio', reportInterval: true },
+    publishRecall: { kind: 'ratio', reportInterval: true },
+    semanticSilenceRate: { kind: 'ratio', reportInterval: true },
+    mechanicalZeroNoticeRate: { kind: 'ratio' },
     quoteGate: { kind: 'ratio', reportInterval: true },
     insightCoverage: { kind: 'ratio' },
   },
@@ -112,6 +117,9 @@ export const surpriseScorer = {
 export function surpriseRecord(sample: SurpriseCase, result: SurpriseResult, repeat: number) {
   const selected = Boolean(result.model?.hasNewFact && result.model.advancesUserQuestion && result.model.worthInterruptingNow)
   const truePositive = Number(!result.failureKind && selected && sample.gold.interrupt)
+  const publishedHit = Number(!result.failureKind && sample.gold.publish && result.published)
+  const mechanicalZero = !sample.gold.compare || sample.input.revoke
+  const semanticSilence = sample.gold.compare && !sample.gold.interrupt && !sample.input.revoke
   return caseRecord(sample.caseId, repeat, {
     shouldCompare: [Number(sample.gold.compare), 1],
     called: [Number(result.called), 1],
@@ -119,8 +127,13 @@ export function surpriseRecord(sample: SurpriseCase, result: SurpriseResult, rep
     passed: [Number(result.allowed), 1],
     published: [Number(result.published), 1],
     suppressed: [Number(result.legitimateSuppression), 1],
+    missedPublish: [Number(!result.failureKind && sample.gold.publish && !result.published), 1],
     precision: [truePositive, Number(selected)],
     recall: [truePositive, Number(sample.gold.interrupt)],
+    publishPrecision: [publishedHit, Number(result.published)],
+    publishRecall: [publishedHit, Number(sample.gold.publish)],
+    semanticSilenceRate: [Number(!result.failureKind && result.called && !selected && !result.published), Number(semanticSilence)],
+    mechanicalZeroNoticeRate: [Number(!result.failureKind && !result.published && (sample.gold.compare || !result.called)), Number(mechanicalZero)],
     quoteGate: [Number(!result.failureKind && result.allowed), Number(selected)],
     insightCoverage: [Number(!result.failureKind && sample.gold.interrupt && result.allowed && Boolean(result.insight)), Number(sample.gold.interrupt)],
   }, {
