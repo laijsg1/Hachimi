@@ -321,7 +321,7 @@ export class RouterAcpExecutor {
           ? await proc.client.resumeSession(previous, this.boundary.cwd, config)
           : await proc.client.newSession(this.boundary.cwd, config)
         const retryDelay = modelRetryDelays[retry]
-        if (continuation && !offer.model && retry < 3 && retryDelay !== undefined) {
+        if ((continuation || round.mode === 'zero_tool') && !offer.model && retry < 3 && retryDelay !== undefined) {
           proc.retain = undefined
           proc.retryResume = Boolean(previous)
           proc.coordContinuation = undefined // No prompt was sent on this cold negotiation attempt.
