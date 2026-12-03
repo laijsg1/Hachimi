@@ -9,7 +9,7 @@ import { routerRadarPermissions } from '../../../apps/server/src/db/router-ambie
 import type { Experiment } from './session-cache-v8-evidence.ts'
 import { duringPrompt, jsonPost, readAttemptUsage, withGateway } from './session-cache-v8-harness.ts'
 import type { Gateway } from './session-cache-v8-harness.ts'
-import { binding } from './session-cache-v8-router.ts'
+import { binding, routerPath } from './session-cache-v8-router.ts'
 
 function scopeReceipt(gw: Gateway, scope: string) {
   using db = openDatabase(gw.dbPath)
@@ -86,7 +86,8 @@ export function checkPrivacy(config: Experiment, cancelledExposure: boolean) {
     const exposed = exposure.text.includes(marker)
     const inspected = next.wire !== undefined
     const cleanInput = inspected && !next.wire!.text.includes(marker)
-    const cold = next.sessionEvents.length === 1 && next.sessionEvents[0]?.path === 'new'
+    const nextPath = routerPath(next.sessionEvents, next.usage?.processGeneration, next.negotiatedGenerations)
+    const cold = nextPath.length === 1 && nextPath[0] === 'new'
     const exited = exposure.process.exitedAt !== null && next.wire && exposure.process.exitedAt <= next.wire.startedAt
     const passed = revoked && (cancelledExposure ? cancel?.status === 202 && cancelled && !first.wire.text.includes(marker) :
       first.replyText.includes('MEMORY_PRESENT') && cleanup.reason === 'router_privacy_changed') &&
