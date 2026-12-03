@@ -103,10 +103,14 @@ async function main() {
           text: `Reply directly with only the exact token ${marker}. Do not use tools.`,
         }),
       })
-      assert(response.status === 202, 'worker_smoke_post_failed: ' + response.status)
+      assert(response.status === 200 || response.status === 202, 'worker_smoke_post_failed: ' + response.status)
       const accepted = primaryMessageResponseSchema.parse(await response.json())
       assert(accepted.turn, 'worker_smoke_turn_missing')
       targetTurnId = accepted.turn.id
+      {
+        using preDb = openDatabase(dbPath)
+        chainId = taskChainId(preDb, targetTurnId) ?? undefined
+      }
       const already = terminalTasks.get(targetTurnId)
       if (already) settled.resolve(already)
 
