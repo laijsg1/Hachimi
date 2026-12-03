@@ -29,7 +29,7 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-ReadWritePaths=/var/lib/hachimi/gateway
+ReadWritePaths=/var/lib/hachimi/gateway /var/lib/hachimi/workspace/.hachimi-worker
 
 [Install]
 WantedBy=multi-user.target

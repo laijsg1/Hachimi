@@ -66,7 +66,12 @@ export async function prepareWorkerAttempt(ctx: WorkerContext, task: TurnV2, sig
     if (!stableDirectory) return
     await mkdir(stableDirectory, { recursive: true, mode: activeExecutor.sessionCacheBackend === 'socket' ? 0o770 : 0o700 })
     if (await realpath(stableDirectory) !== stableDirectory) throw new Error('worker_stable_directory_invalid')
-    if (activeExecutor.sessionCacheBackend === 'socket') await chmod(stableDirectory, 0o2770)
+    if (activeExecutor.sessionCacheBackend === 'socket') {
+      await chmod(stableDirectory, 0o2770).catch((error: unknown) => {
+        if (error instanceof Error && 'code' in error && error.code === 'EPERM') return chmod(stableDirectory, 0o770)
+        throw error
+      })
+    }
   }
   if (chainId && ctx.sessionCache) {
     try {
