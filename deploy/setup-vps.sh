@@ -276,10 +276,12 @@ fi
 
 umask 022
 if [[ "$source_dir" != /opt/hachimi ]]; then
-    rsync -a --delete --chown=root:root --exclude=node_modules --exclude=dist --exclude=target --exclude=ios/App/App/public \
+    rsync -a --delete --chown=root:root --chmod=go-w --exclude=node_modules --exclude=dist --exclude=target --exclude=ios/App/App/public \
         --exclude='.env*' --exclude=xcuserdata \
         "$source_dir"/{apps,packages,tools,deploy,docs,package.json,pnpm-lock.yaml,pnpm-workspace.yaml,tsconfig.json,tsconfig.base.json} /opt/hachimi/
 fi
+chmod 0755 /opt/hachimi
+chmod -R go-w /opt/hachimi/deploy
 (
     cd /opt/hachimi
     pnpm install --frozen-lockfile

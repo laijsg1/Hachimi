@@ -8,7 +8,7 @@ exec 9>/run/lock/hachimi-desktop-provision.lock
 flock -n 9 || exit 45
 source_dir=$(mktemp -d)
 trap 'rm -rf -- "$source_dir"' EXIT
-tar -xzf - --no-same-owner -C "$source_dir"
+tar -xzf - --no-same-owner --no-same-permissions -C "$source_dir"
 cd "$source_dir"
 apt-get update
 apt-get install -y ca-certificates curl xz-utils
