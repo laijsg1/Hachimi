@@ -20,6 +20,32 @@ grep -Fq 'ProtectSystem=strict' deploy/systemd/hachimi-worker-smoke.service
 grep -Fq 'RestrictSUIDSGID=true' deploy/systemd/hachimi-worker-smoke.service
 grep -Fq 'ReadWritePaths=/var/lib/hachimi/workspace/.hachimi-worker' deploy/systemd/hachimi-worker-smoke.service
 
+check_systemd_readwrite_paths() {
+    local pair user unit rw_line dir allowed covered
+    for pair in hachimi-gw:deploy/systemd/hachimi-gw.service hachimi-agent:deploy/systemd/hachimi-agent.service; do
+        user=${pair%%:*}
+        unit=${pair#*:}
+        grep -Fxq 'ProtectSystem=strict' "$unit"
+        rw_line=$(awk -F= '/^ReadWritePaths=/ { sub(/^ReadWritePaths=/, ""); print }' "$unit")
+        test -n "$rw_line"
+        while IFS= read -r dir; do
+            covered=0
+            for allowed in $rw_line; do
+                allowed=${allowed#-}
+                if [[ "$dir" == "$allowed" || "$dir" == "$allowed/"* ]]; then
+                    covered=1
+                    break
+                fi
+            done
+            if (( ! covered )); then
+                printf 'Missing ReadWritePaths entry in %s for %s dir %s\n' "$unit" "$user" "$dir" >&2
+                exit 1
+            fi
+        done < <(awk -v u="$user" '$1 == "install" && $2 == "-d" && $3 == "-o" && $4 == u { print $NF }' deploy/setup-vps.sh)
+    done
+}
+check_systemd_readwrite_paths
+
 source deploy/setup-vps.sh
 
 expect_setup() {
