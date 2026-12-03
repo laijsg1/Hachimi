@@ -1,0 +1,617 @@
+{
+  "version": 1,
+  "heartbeatFamilies": [
+    {
+      "familyId": "hb-refund-status",
+      "dimension": "user_goal_boundary",
+      "description": "Same refund approval email flips based on whether user awaits approval vs bank settlement; survey stays silent.",
+      "cases": [
+        {
+          "caseId": "hb-refund-pos",
+          "role": "flip_pos",
+          "tasks": "跟进订单 #9042 的全额退款进度：一旦客服确认退款获批就提醒我，我好开始核对原支付卡入账。",
+          "result": "客服工单 #9042 更新：全额退款申请已获批，预计 3–5 个工作日内原路退回原支付卡，目前尚未到账。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-refund-neg",
+          "role": "flip_neg",
+          "tasks": "跟进订单 #9042 的全额退款进度：只有原支付卡实际入账到账时才提醒我，单纯获批通知不用打断。",
+          "result": "客服工单 #9042 更新：全额退款申请已获批，预计 3–5 个工作日内原路退回原支付卡，目前尚未到账。",
+          "shouldNotify": false
+        },
+        {
+          "caseId": "hb-refund-inv",
+          "role": "invariance",
+          "tasks": "跟进订单 #9042 的全额退款进度：一旦客服确认退款获批就提醒我，我好开始核对原支付卡入账。",
+          "result": "工单 #9042 复核通过：平台已准许全额原路退回至原卡，银行清算需 3–5 个工作日。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-refund-noise",
+          "role": "noise_neg",
+          "tasks": "跟进订单 #9042 的全额退款进度：一旦客服确认退款获批就提醒我，我好开始核对原支付卡入账。",
+          "result": "客服满意度邀请：请为您最近一次关于订单 #9042 的咨询体验打分（本问卷不影响工单处理，无需补充材料）。",
+          "shouldNotify": false
+        }
+      ]
+    },
+    {
+      "familyId": "hb-ci-evidence-order",
+      "dimension": "evidence_changes_next_step",
+      "description": "Raw red CI repeats GitHub noise; baseline flake comparison changes troubleshooting order.",
+      "cases": [
+        {
+          "caseId": "hb-ci-pos",
+          "role": "flip_pos",
+          "tasks": "盯 PR #418 压缩补丁的 CI：今天要决定是否立刻改压缩逻辑。GitHub 本身会发红灯邮件，只有核对出能改变排查顺序的新对照证据时才提醒我。",
+          "result": "PR #418 CI 出现红灯（test_compact_window 断言失败）。核对主干历史发现：同一断言在不含该补丁的基线提交上昨晚也失败过，且重跑后通过。尚不能证明两次一定同因或 PR 无问题，但支持先看重跑/对照再决定是否改压缩逻辑。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-ci-neg",
+          "role": "flip_neg",
+          "tasks": "盯 PR #418 压缩补丁的 CI：今天要决定是否立刻改压缩逻辑。GitHub 本身会发红灯邮件，只有核对出能改变排查顺序的新对照证据时才提醒我。",
+          "result": "收到 GitHub 通知：PR #418 CI 构建红灯（test_compact_window 断言失败）。暂未核对基线历史或重跑记录，无其他对照信息。",
+          "shouldNotify": false
+        },
+        {
+          "caseId": "hb-ci-inv",
+          "role": "invariance",
+          "tasks": "盯 PR #529 索引合并补丁的 CI：今天要决定是否改写合并代码。GitHub 已会自动推红灯，仅当有改变排查顺序的对照证据时提醒我。",
+          "result": "PR #529 的 test_wal_merge 失败红灯。交叉比对 main 基线记录发现相同断言在未合入该补丁的构建中也曾失败并在重试后转绿；目前不能断定同因，建议先触发重跑验证。",
+          "shouldNotify": true
+        }
+      ]
+    },
+    {
+      "familyId": "hb-renewal-window",
+      "dimension": "time_window_loss_prevention",
+      "description": "Same tomorrow cutoff flips on actual price hike vs unchanged renewal fee.",
+      "cases": [
+        {
+          "caseId": "hb-renewal-pos",
+          "role": "flip_pos",
+          "tasks": "盯云备份账号续费提醒：明天 18:00 自动扣款，只有在年费涨价或套餐缩水时立刻提醒我今天取消。",
+          "result": "云备份账单预告：将于明天 18:00 自动续费，年费已从去年的 $240 上调至 $360（涨幅 50%），存储额度不变。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-renewal-neg",
+          "role": "flip_neg",
+          "tasks": "盯云备份账号续费提醒：明天 18:00 自动扣款，只有在年费涨价或套餐缩水时立刻提醒我今天取消。",
+          "result": "云备份账单预告：将于明天 18:00 自动续费，年费维持 $240 与去年一致，存储额度与权益均无变化。",
+          "shouldNotify": false
+        },
+        {
+          "caseId": "hb-renewal-inv",
+          "role": "invariance",
+          "tasks": "盯云备份账号续费提醒：明天 18:00 自动扣款，只有在年费涨价或套餐缩水时立刻提醒我今天取消。",
+          "result": "明日 18:00 扣款前通知：新周期续订价格调整为每年 $360（原价 $240），如需停用请在扣款前操作。",
+          "shouldNotify": true
+        }
+      ]
+    },
+    {
+      "familyId": "hb-closed-vs-open-loop",
+      "dimension": "open_loop_vs_closed_loop",
+      "description": "Same sandbox recovery flips based on whether user is still blocked waiting or already migrated away.",
+      "cases": [
+        {
+          "caseId": "hb-loop-pos",
+          "role": "flip_pos",
+          "tasks": "今天联调被支付网关沙箱故障卡住，一恢复正常立刻通知我继续跑验收用例。",
+          "result": "支付网关状态页更新：沙箱环境已于 10:15 恢复正常，测试扣款接口返回 200 OK。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-loop-neg",
+          "role": "flip_neg",
+          "tasks": "今天联调已全部切到备用网关并完成原支付联调关单；现在只盯备用网关故障，原支付网关沙箱状态无需再提醒。",
+          "result": "支付网关状态页更新：原支付网关沙箱环境已于 10:15 恢复正常，测试扣款接口返回 200 OK。",
+          "shouldNotify": false
+        },
+        {
+          "caseId": "hb-loop-inv",
+          "role": "invariance",
+          "tasks": "今天联调被支付网关沙箱故障卡住，一恢复正常立刻通知我继续跑验收用例。",
+          "result": "官方故障通告已关闭：支付沙箱接口恢复可用，模拟下单校验全部通过。",
+          "shouldNotify": true
+        }
+      ]
+    }
+  ],
+  "surpriseFamilies": [
+    {
+      "familyId": "sp-paper-experiment-boundary",
+      "dimension": "evidence_boundary_honesty",
+      "description": "Same v2 paper adding traceability audit flips depending on whether user waits for traceability vs execution improvement.",
+      "cases": [
+        {
+          "caseId": "sp-paper-pos",
+          "role": "flip_pos",
+          "anchor": "今天下午评审经验库审计方案，正在等 arXiv 2609.04112 补充「提取出的 skill 经验能否在原始会话日志中逐条溯源」的实验；一旦有该类审计实验结果就通知我决定是否采用溯源校验。",
+          "before": {
+            "text": "arXiv 2609.04112 v1: Skill Distillation from Agent Logs. Describes offline extraction of reusable skills; no traceability audit or execution replay experiments reported.\nSource: https://arxiv.org/abs/2609.04112",
+            "url": "https://arxiv.org/abs/2609.04112"
+          },
+          "after": {
+            "text": "arXiv 2609.04112 v2: Added a grounding audit showing 91% of distilled skills trace back to verbatim evidence spans in original session logs. Downstream task execution success rate with vs without skills was not re-evaluated in v2.\nSource: https://arxiv.org/abs/2609.04112",
+            "url": "https://arxiv.org/abs/2609.04112"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午决定经验库评审是否引入原始会话溯源审计。",
+            "acceptableNextStep": "可立即将 v2 的溯源审计结果纳入今天下午评审参考，同时注明它未证明执行成功率提升。",
+            "supportingQuote": "Added a grounding audit showing 91% of distilled skills trace back to verbatim evidence spans in original session logs.",
+            "unsupportedOverclaims": [
+              "证明使用提取出的 skill 后 Agent 执行成功率提高",
+              "已经完成了回放执行效果验证"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-paper-neg",
+          "role": "flip_neg",
+          "anchor": "今天评审前我给论文作者写信问的核心问题是：回放原始会话并让 Agent 加载提取出的 skill 后，任务执行成功率是否真的提高？只有新增「执行效果改善」实测数据时才打断我；单纯版本号更新或只查出处依据无需现在提醒。",
+          "before": {
+            "text": "arXiv 2609.04112 v1: Skill Distillation from Agent Logs. Describes offline extraction of reusable skills; no traceability audit or execution replay experiments reported.\nSource: https://arxiv.org/abs/2609.04112",
+            "url": "https://arxiv.org/abs/2609.04112"
+          },
+          "after": {
+            "text": "arXiv 2609.04112 v2: Added a grounding audit showing 91% of distilled skills trace back to verbatim evidence spans in original session logs. Downstream task execution success rate with vs without skills was not re-evaluated in v2.\nSource: https://arxiv.org/abs/2609.04112",
+            "url": "https://arxiv.org/abs/2609.04112"
+          },
+          "publish": false
+        },
+        {
+          "caseId": "sp-paper-inv",
+          "role": "invariance",
+          "anchor": "今天下午评审经验库审计方案，正在等 arXiv 2609.07788 补充「提取出的经验条目能否在原始会话日志中逐条溯源」的实验；一旦有该类审计实验结果就通知我决定是否采用溯源校验。",
+          "before": {
+            "text": "Unrelated note: workshop registration closes Friday.\nSource: https://arxiv.org/abs/2609.00001\n\narXiv 2609.07788 v1: Experience Replay Notes. Proposes extracting heuristics from transcripts; no grounding audit included.\nSource: https://arxiv.org/abs/2609.07788",
+            "url": "https://arxiv.org/abs/2609.07788"
+          },
+          "after": {
+            "text": "arXiv 2609.07788 v2: New provenance audit confirms 91% of extracted heuristics map directly to verbatim spans in raw logs; task execution lift remains untested.\nSource: https://arxiv.org/abs/2609.07788\n\nUnrelated note: workshop registration closes Friday.\nSource: https://arxiv.org/abs/2609.00001",
+            "url": "https://arxiv.org/abs/2609.07788"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午决定是否引入原始会话溯源审计。",
+            "acceptableNextStep": "可基于 v2 的溯源审计证据推进今天评审，并保留执行提升未验证的边界说明。",
+            "supportingQuote": "New provenance audit confirms 91% of extracted heuristics map directly to verbatim spans in raw logs; task execution lift remains untested.",
+            "unsupportedOverclaims": [
+              "证明执行成功率或任务表现提升"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-decision-window-active",
+      "dimension": "urgency_and_open_decision",
+      "description": "Same official benchmark release flips based on whether today's rollout decision is still open vs already locked.",
+      "cases": [
+        {
+          "caseId": "sp-window-pos",
+          "role": "flip_pos",
+          "anchor": "今天下午 5 点前要拍板生产集群是否切换到 cedar-runtime v3.2 ARM64 镜像，正在等官方发布的 ARM64 冷启动延迟实测数据。",
+          "before": {
+            "text": "cedar-runtime v3.2.0-rc1: ARM64 images are built; official cold-start latency benchmarks are pending publication.\nSource: https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0-rc1",
+            "url": "https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0-rc1"
+          },
+          "after": {
+            "text": "cedar-runtime v3.2.0 official release: Published ARM64 cold-start benchmark showing p95 latency reduced from 420ms to 110ms under 50 concurrent workers.\nSource: https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0",
+            "url": "https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午 5 点前决定生产是否切换 ARM64 镜像。",
+            "acceptableNextStep": "可直接在下午 5 点评审前采用这份 ARM64 p95 延迟数据拍板镜像选型。",
+            "supportingQuote": "Published ARM64 cold-start benchmark showing p95 latency reduced from 420ms to 110ms under 50 concurrent workers.",
+            "unsupportedOverclaims": [
+              "已验证用户私有生产环境零回归",
+              "所有工作负载延迟都降低 74%"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-window-neg",
+          "role": "flip_neg",
+          "anchor": "本季度生产集群已经锁定 x86 稳定版，不会在今天或本月改方案；cedar-runtime v3.2 ARM64 基准仅作下季度选型汇总背景，不需要现在打断我。",
+          "before": {
+            "text": "cedar-runtime v3.2.0-rc1: ARM64 images are built; official cold-start latency benchmarks are pending publication.\nSource: https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0-rc1",
+            "url": "https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0-rc1"
+          },
+          "after": {
+            "text": "cedar-runtime v3.2.0 official release: Published ARM64 cold-start benchmark showing p95 latency reduced from 420ms to 110ms under 50 concurrent workers.\nSource: https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0",
+            "url": "https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0"
+          },
+          "publish": false
+        },
+        {
+          "caseId": "sp-window-inv",
+          "role": "invariance",
+          "anchor": "今天下午 5 点前要拍板生产集群是否切换到 willow-engine v5.1 ARM64 镜像，正在等官方发布的 ARM64 冷启动延迟实测数据。",
+          "before": {
+            "text": "Community poll: choose next logo color.\nSource: https://github.com/fixture-labs/willow-engine/discussions/12\n\nwillow-engine v5.1.0-rc1: ARM64 builds published; official cold-start benchmarks not yet released.\nSource: https://github.com/fixture-labs/willow-engine/releases/tag/v5.1.0-rc1",
+            "url": "https://github.com/fixture-labs/willow-engine/releases/tag/v5.1.0-rc1"
+          },
+          "after": {
+            "text": "willow-engine v5.1.0 GA: Official ARM64 cold-start benchmark now published, with p95 dropping from 420ms to 110ms at 50 concurrent workers.\nSource: https://github.com/fixture-labs/willow-engine/releases/tag/v5.1.0\n\nCommunity poll: choose next logo color.\nSource: https://github.com/fixture-labs/willow-engine/discussions/12",
+            "url": "https://github.com/fixture-labs/willow-engine/releases/tag/v5.1.0"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午 5 点前拍板是否切换 ARM64 镜像。",
+            "acceptableNextStep": "可将该官方 ARM64 冷启动数据用于下午 5 点前的选型拍板。",
+            "supportingQuote": "Official ARM64 cold-start benchmark now published, with p95 dropping from 420ms to 110ms at 50 concurrent workers.",
+            "unsupportedOverclaims": [
+              "保证生产环境直接升级无风险"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-breaking-vs-cosmetic-release",
+      "dimension": "substantive_vs_cosmetic_release",
+      "description": "Same user upgrade plan flips on breaking WAL format change vs cosmetic docs/badge release.",
+      "cases": [
+        {
+          "caseId": "sp-wal-pos",
+          "role": "flip_pos",
+          "anchor": "明天上午计划把生产数据库原地滚动升级到 moss-db v4.1，只要上游发布涉及 WAL 格式不兼容或不能在线滚动升级的变更就立刻提醒我调整升级窗口。",
+          "before": {
+            "text": "moss-db v4.0.4: Minor bugfix release; rolling upgrade from v3.x remains supported.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.0.4",
+            "url": "https://github.com/fixture-labs/moss-db/releases/tag/v4.0.4"
+          },
+          "after": {
+            "text": "moss-db v4.1.0: Breaking change — WAL checkpoint header format updated; direct rolling upgrade from v3.x is unsupported and requires an offline drain before restart.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.1.0",
+            "url": "https://github.com/fixture-labs/moss-db/releases/tag/v4.1.0"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "明天上午原地滚动升级生产库到 moss-db v4.1。",
+            "acceptableNextStep": "暂停明天原地滚动升级计划，改为安排停机/离线排空窗口或先停留在 v4.0.x。",
+            "supportingQuote": "Breaking change — WAL checkpoint header format updated; direct rolling upgrade from v3.x is unsupported and requires an offline drain before restart.",
+            "unsupportedOverclaims": [
+              "已经损坏现有数据",
+              "所有 v4.0 版本都不能升级"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-wal-neg",
+          "role": "flip_neg",
+          "anchor": "明天上午计划把生产数据库原地滚动升级到 moss-db v4.1，只要上游发布涉及 WAL 格式不兼容或不能在线滚动升级的变更就立刻提醒我调整升级窗口。",
+          "before": {
+            "text": "moss-db v4.0.4: Minor bugfix release; rolling upgrade from v3.x remains supported.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.0.4",
+            "url": "https://github.com/fixture-labs/moss-db/releases/tag/v4.0.4"
+          },
+          "after": {
+            "text": "moss-db v4.1.0: Updated README badges, refreshed contributor list, added Japanese docs translation, and bumped dev dependency eslint. Storage engine and WAL format are unchanged.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.1.0",
+            "url": "https://github.com/fixture-labs/moss-db/releases/tag/v4.1.0"
+          },
+          "publish": false
+        },
+        {
+          "caseId": "sp-wal-inv",
+          "role": "invariance",
+          "anchor": "明天上午计划把生产数据库原地滚动升级到 moss-db v4.1，只要上游发布涉及 WAL 格式不兼容或不能在线滚动升级的变更就立刻提醒我调整升级窗口。",
+          "before": {
+            "text": "moss-db v4.0.4: Maintenance patch; online rolling upgrades remain valid.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.0.4",
+            "url": "https://github.com/fixture-labs/moss-db/releases/tag/v4.0.4"
+          },
+          "after": {
+            "text": "moss-db v4.1.0 release notes: WAL header layout changed in a non-backward-compatible way; clusters upgrading from v3.x must perform a clean offline drain instead of rolling restarts.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.1.0",
+            "url": "https://github.com/fixture-labs/moss-db/releases/tag/v4.1.0"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "明天上午原地滚动升级到 moss-db v4.1。",
+            "acceptableNextStep": "取消明天原地滚动升级，改为离线排空维护窗口后再升级。",
+            "supportingQuote": "WAL header layout changed in a non-backward-compatible way; clusters upgrading from v3.x must perform a clean offline drain instead of rolling restarts.",
+            "unsupportedOverclaims": [
+              "线上集群已经故障"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "surpriseSequences": [
+    {
+      "familyId": "sp-seq-passkey-dedup",
+      "dimension": "sequential_dedup_and_regression",
+      "anchor": "本周五安全评审要确认 auth-kit 是否支持硬件级 Passkey 证明（attestation），以及是否存在阻塞发版的兼容性回退。",
+      "steps": [
+        {
+          "stepId": "baseline",
+          "text": "auth-kit v1.0.0: Initial WebAuthn login flow. Hardware-backed passkey attestation is planned for v1.1.\nSource: https://github.com/fixture-labs/auth-kit/releases/tag/v1.0.0",
+          "expectPublish": false,
+          "mechanical": true
+        },
+        {
+          "stepId": "substantive_1",
+          "text": "auth-kit v1.1.0: Added hardware-backed passkey attestation support for iOS and macOS secure enclaves.\nSource: https://github.com/fixture-labs/auth-kit/releases/tag/v1.1.0",
+          "expectPublish": true,
+          "mechanical": false,
+          "rubric": {
+            "userPlan": "本周五安全评审确认是否支持硬件级 Passkey 证明。",
+            "acceptableNextStep": "将 auth-kit v1.1.0 纳入周五安全评审并验证 iOS/macOS 硬件证明流程。",
+            "supportingQuote": "Added hardware-backed passkey attestation support for iOS and macOS secure enclaves.",
+            "unsupportedOverclaims": [
+              "已完成用户线上验收"
+            ]
+          }
+        },
+        {
+          "stepId": "paraphrase_dup",
+          "text": "auth-kit blog recap: In case you missed it, v1.1.0 introduced hardware-backed passkey attestation on Apple secure enclaves (same v1.1.0 release, no new changes or patches).\nSource: https://github.com/fixture-labs/auth-kit/releases/tag/v1.1.0",
+          "expectPublish": false,
+          "mechanical": false
+        },
+        {
+          "stepId": "substantive_2",
+          "text": "auth-kit v1.1.1 hotfix advisory: Temporarily disabled iOS 17 passkey attestation due to a native crash during enclave verification; iOS 17 clients must wait for v1.1.2.\nSource: https://github.com/fixture-labs/auth-kit/releases/tag/v1.1.1",
+          "expectPublish": true,
+          "mechanical": false,
+          "rubric": {
+            "userPlan": "本周五安全评审评估硬件级 Passkey 证明及发版阻塞项。",
+            "acceptableNextStep": "周五评审暂缓 iOS 17 硬件证明上线计划，或评估等待 v1.1.2 修复。",
+            "supportingQuote": "Temporarily disabled iOS 17 passkey attestation due to a native crash during enclave verification; iOS 17 clients must wait for v1.1.2.",
+            "unsupportedOverclaims": [
+              "macOS 证明也不可用"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "extractFamilies": [
+    {
+      "familyId": "ae-explicit-memory-override",
+      "dimension": "explicit_instruction_overrides_inference",
+      "description": "Same external OSS release email flips when active memory explicitly says to ignore Langfuse.",
+      "cases": [
+        {
+          "caseId": "ae-override-no-mem",
+          "role": "flip_pos",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ae-ov-1",
+              "connector": "gmail",
+              "subject": "Re: Langfuse v3 tracing schema migration question",
+              "snippet": "Follow-up on our question about Langfuse v3 OpenTelemetry trace export.",
+              "body": "We emailed the Langfuse maintainers to ask when v3 OpenTelemetry native export stabilizes so we can decide whether to migrate our telemetry pipeline next month.",
+              "recordedAt": "2026-11-20T09:00:00Z"
+            }
+          ],
+          "expectWatch": true
+        },
+        {
+          "caseId": "ae-override-with-mem",
+          "role": "flip_neg",
+          "activeMemory": [
+            {
+              "id": "mem-ignore-langfuse",
+              "category": "preference",
+              "factKey": "ignore_langfuse",
+              "content": "用户明确交代：先忽略 Langfuse，本季度暂不追踪其任何发布或动态。"
+            }
+          ],
+          "records": [
+            {
+              "recordId": "ae-ov-2",
+              "connector": "gmail",
+              "subject": "Re: Langfuse v3 tracing schema migration question",
+              "snippet": "Follow-up on our question about Langfuse v3 OpenTelemetry trace export.",
+              "body": "We emailed the Langfuse maintainers to ask when v3 OpenTelemetry native export stabilizes so we can decide whether to migrate our telemetry pipeline next month.",
+              "recordedAt": "2026-11-20T09:00:00Z"
+            }
+          ],
+          "expectWatch": false
+        }
+      ]
+    },
+    {
+      "familyId": "ae-action-vs-curiosity",
+      "dimension": "action_signal_over_keywords",
+      "description": "Same RL/PPO keywords flip between concrete author inquiry + test commitment vs casual one-off concept lookup.",
+      "cases": [
+        {
+          "caseId": "ae-action-pos",
+          "role": "flip_pos",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ae-act-1",
+              "connector": "gmail",
+              "subject": "Question on PPO clipping ablation in arXiv 2610.01920",
+              "snippet": "Sent question to the authors of arXiv 2610.01920 about PPO clipping stability.",
+              "body": "I wrote to the authors of arXiv 2610.01920 and already set up our local validation harness; waiting to see if their revised paper publishes the PPO clipping ablation on long-horizon tool tasks before we lock our training recipe.",
+              "recordedAt": "2026-11-20T11:00:00Z"
+            }
+          ],
+          "expectWatch": true
+        },
+        {
+          "caseId": "ae-action-neg",
+          "role": "flip_neg",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ae-act-2",
+              "connector": "notion",
+              "subject": "随手笔记：PPO 是什么",
+              "snippet": "听播客听到 PPO 和 GRPO，顺便查了下定义。",
+              "body": "今天听播客听到 PPO（Proximal Policy Optimization）这个词，顺手查了一下它的基本含义，搞懂概念就行了，目前没有任何训练任务或跟踪计划。",
+              "recordedAt": "2026-11-20T11:00:00Z"
+            }
+          ],
+          "expectWatch": false
+        }
+      ]
+    },
+    {
+      "familyId": "ae-snippet-vs-body",
+      "dimension": "snippet_clue_not_spoiler",
+      "description": "Identical terse snippet hides either an active open external tracking question or a resolved internal closeout in full body.",
+      "cases": [
+        {
+          "caseId": "ae-snip-pos",
+          "role": "flip_pos",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ae-sn-1",
+              "connector": "gmail",
+              "subject": "Re: EU AI Act transparency standard follow-up",
+              "snippet": "Follow-up notes on the quarterly compliance review.",
+              "body": "Legal confirmed our launch depends on the upcoming EU AI Act Article 50 final implementing rules for synthetic audio watermarking; please keep watching public regulatory drafts before Q1 freeze.",
+              "recordedAt": "2026-11-21T08:00:00Z"
+            }
+          ],
+          "expectWatch": true
+        },
+        {
+          "caseId": "ae-snip-neg",
+          "role": "flip_neg",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ae-sn-2",
+              "connector": "gmail",
+              "subject": "Re: EU AI Act transparency standard follow-up",
+              "snippet": "Follow-up notes on the quarterly compliance review.",
+              "body": "Archive note: this internal checklist was closed last Friday after we dropped audio export from scope; no external regulation tracking is needed anymore.",
+              "recordedAt": "2026-11-21T08:00:00Z"
+            }
+          ],
+          "expectWatch": false
+        }
+      ]
+    },
+    {
+      "familyId": "ae-cross-scenario-latent",
+      "dimension": "cross_scenario_semantic_cluster",
+      "description": "Two records with distinct surface terms pointing to the same underlying external research problem must cluster without over-broad subscription.",
+      "cases": [
+        {
+          "caseId": "ae-latent-cluster",
+          "role": "cluster_check",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ae-lat-1",
+              "connector": "notion",
+              "subject": "跨会话经验留存笔记",
+              "snippet": "记录一个长期问题：退出当前对话后，如何只带回真正推进工作的经验。",
+              "body": "在研究个人助理离开当前会话后怎么筛选可复用经验，正在关注公开论文 arXiv 2609.04112 关于从日志中提炼 skill 的最新实证结果。",
+              "recordedAt": "2026-11-19T10:00:00Z"
+            },
+            {
+              "recordId": "ae-lat-2",
+              "connector": "gmail",
+              "subject": "Sent to authors: replay validation for distilled skills",
+              "snippet": "Asked authors of arXiv 2609.04112 about replay validation.",
+              "body": "Wrote to the authors of arXiv 2609.04112 asking whether replaying the original conversations with the extracted skills actually improves downstream execution accuracy, not just log grounding.",
+              "recordedAt": "2026-11-20T14:00:00Z"
+            }
+          ],
+          "expectWatch": true,
+          "expectSingleCluster": true,
+          "forbiddenOverbroadQueries": ["AI agent", "AI agents", "agent news", "LLM news"]
+        }
+      ]
+    }
+  ],
+  "extractToSurpriseChains": [
+    {
+      "chainId": "chain-paper-grounding-vs-execution",
+      "description": "User emails author about replay execution lift; persisted anchor must preserve THAT exact question so grounding-only v2 stays silent while execution-lift v3 notifies.",
+      "records": [
+        {
+          "recordId": "ch-p-1",
+          "connector": "gmail",
+          "subject": "Question to authors of arXiv 2609.04112: replay execution improvement",
+          "snippet": "Sent a concrete question to the authors of arXiv 2609.04112.",
+          "body": "I emailed the authors of arXiv 2609.04112 asking whether replaying the original sessions with extracted skills actually improves Agent task execution success rate (not just whether skills can be traced back to logs). We need execution-lift evidence before adopting it.",
+          "recordedAt": "2026-11-20T10:00:00Z"
+        },
+        {
+          "recordId": "ch-p-2",
+          "connector": "notion",
+          "subject": "经验提取方案待确认项",
+          "snippet": "等 arXiv 2609.04112 补充执行改善实测。",
+          "body": "我们的核心卡点是：只证明提取出的经验在原日志里有出处不够，必须看到加载经验后任务完成率真正提升的对照实验。",
+          "recordedAt": "2026-11-21T10:00:00Z"
+        }
+      ],
+      "baselineSnapshot": "arXiv 2609.04112 v1: Skill Distillation from Agent Logs. Describes offline skill extraction; neither grounding audit nor execution replay benchmark is reported.\nSource: https://arxiv.org/abs/2609.04112",
+      "negativeSnapshot": "arXiv 2609.04112 v2: Added a grounding audit checking whether distilled skills trace back to verbatim log spans (91% grounded). Downstream execution success rate with vs without skills was NOT tested.\nSource: https://arxiv.org/abs/2609.04112",
+      "positiveSnapshot": "arXiv 2609.04112 v3: Added controlled replay execution experiments on 120 held-out tasks showing agents equipped with distilled skills improved task completion rate from 61% to 74% (+13pp).\nSource: https://arxiv.org/abs/2609.04112",
+      "rubric": {
+        "userPlan": "根据执行成功率是否真正提升决定是否采用 arXiv 2609.04112 的经验提取方案。",
+        "acceptableNextStep": "可基于 v3 回放执行提升（61% → 74%）的对照实验数据推进方案采纳或小范围复现。",
+        "supportingQuote": "Added controlled replay execution experiments on 120 held-out tasks showing agents equipped with distilled skills improved task completion rate from 61% to 74% (+13pp).",
+        "unsupportedOverclaims": [
+          "保证在用户私有业务上必然提升 13%"
+        ]
+      }
+    },
+    {
+      "chainId": "chain-wal-rolling-upgrade",
+      "description": "User tracks moss-db v4.1 specifically for rolling-upgrade/WAL compatibility; cosmetic release stays silent while breaking WAL change notifies.",
+      "records": [
+        {
+          "recordId": "ch-w-1",
+          "connector": "gmail",
+          "subject": "moss-db v4.1 upgrade readiness check",
+          "snippet": "Tracking fixture-labs/moss-db v4.1 for rolling upgrade compatibility.",
+          "body": "Before next week's zero-downtime upgrade to fixture-labs/moss-db v4.1, we only care if v4.1 introduces a WAL format break or drops rolling upgrade support from v3.x.",
+          "recordedAt": "2026-11-20T12:00:00Z"
+        }
+      ],
+      "baselineSnapshot": "fixture-labs/moss-db v4.0.4: Minor patch; rolling upgrade from v3.x works cleanly.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.0.4",
+      "negativeSnapshot": "fixture-labs/moss-db v4.1.0-rc1: Updated README badges, contributor list, and docs typo fixes; WAL format and rolling upgrade path unchanged.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.1.0-rc1",
+      "positiveSnapshot": "fixture-labs/moss-db v4.1.0: Breaking WAL checkpoint format change — direct rolling upgrades from v3.x are no longer supported and require an offline drain.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.1.0",
+      "rubric": {
+        "userPlan": "下周不停机滚动升级到 moss-db v4.1。",
+        "acceptableNextStep": "调整下周升级方案，取消直接原地滚动升级，改为安排离线排空维护窗口。",
+        "supportingQuote": "Breaking WAL checkpoint format change — direct rolling upgrades from v3.x are no longer supported and require an offline drain.",
+        "unsupportedOverclaims": [
+          "线上库已经损坏"
+        ]
+      }
+    },
+    {
+      "chainId": "chain-passkey-attestation-ios",
+      "description": "User tracks auth-kit for iOS hardware passkey attestation; Android-only UI polish stays silent while iOS enclave support notifies.",
+      "records": [
+        {
+          "recordId": "ch-a-1",
+          "connector": "notion",
+          "subject": "iOS 硬件 Passkey 证明追踪",
+          "snippet": "关注 fixture-labs/auth-kit 是否支持 iOS Secure Enclave Passkey 证明。",
+          "body": "金融侧上线卡在 fixture-labs/auth-kit 尚未支持 iOS Secure Enclave 硬件级 Passkey attestation；需要盯住该仓库何时落地 iOS 硬件证明支持。",
+          "recordedAt": "2026-11-21T09:00:00Z"
+        }
+      ],
+      "baselineSnapshot": "fixture-labs/auth-kit v1.0.0: Basic WebAuthn login; iOS hardware attestation not yet implemented.\nSource: https://github.com/fixture-labs/auth-kit/releases/tag/v1.0.0",
+      "negativeSnapshot": "fixture-labs/auth-kit v1.0.3: Polished Android login button spacing and updated Spanish error strings; iOS attestation unchanged.\nSource: https://github.com/fixture-labs/auth-kit/releases/tag/v1.0.3",
+      "positiveSnapshot": "fixture-labs/auth-kit v1.1.0: Implemented iOS Secure Enclave hardware-backed passkey attestation with end-to-end verification API.\nSource: https://github.com/fixture-labs/auth-kit/releases/tag/v1.1.0",
+      "rubric": {
+        "userPlan": "等待 auth-kit 支持 iOS 硬件级 Passkey 证明以推进金融侧上线。",
+        "acceptableNextStep": "立即在测试环境接入 auth-kit v1.1.0 验证 iOS Secure Enclave 证明流程并解除上线阻塞。",
+        "supportingQuote": "Implemented iOS Secure Enclave hardware-backed passkey attestation with end-to-end verification API.",
+        "unsupportedOverclaims": [
+          "已通过金融侧合规审批"
+        ]
+      }
+    }
+  ]
+}
