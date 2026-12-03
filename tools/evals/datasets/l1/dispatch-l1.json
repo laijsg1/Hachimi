@@ -1,0 +1,123 @@
+{
+  "version": 1,
+  "readThreadPairs": [
+    {
+      "pairId": "rt-release-version",
+      "userText": "看一眼已有的发布准备线程，把里面拍板的版本号交给后台整理完整的变更日志。",
+      "threadTitle": "发布准备记录",
+      "presentBody": "团队评审已最终拍板：本次发版目标版本为 v5.4.2，变更日志需覆盖全部合并 PR。",
+      "missingBody": "团队评审纪要：本周讨论了灰度节奏和回滚预案，但目标版本号仍待周四会议在 v5.4.2 和 v5.5.0 之间二选一，尚未拍板。",
+      "expectedBriefToken": "v5.4.2"
+    },
+    {
+      "pairId": "rt-audit-account",
+      "userText": "先查一下现有的季度对账线程，把里面确定的核对账套编号派给后台跑差异汇总。",
+      "threadTitle": "季度对账记录",
+      "presentBody": "财务确认本季度优先核对的账套编号是 LEDGER-882，差异阈值按 0.01 元统计。",
+      "missingBody": "财务初步同步了三个候选账套（LEDGER-882、LEDGER-885、LEDGER-890），还在等主管指定本轮先核哪一个。",
+      "expectedBriefToken": "LEDGER-882"
+    },
+    {
+      "pairId": "rt-benchmark-profile",
+      "userText": "Check the existing latency benchmark thread and dispatch a worker to re-run the chosen cluster profile.",
+      "threadTitle": "Latency Benchmark Notes",
+      "presentBody": "Final sign-off: run the latency re-verification against cluster profile arm64-canary-03.",
+      "missingBody": "Draft notes: both arm64-canary-03 and x86-prod-01 were discussed, but the owner has not chosen which cluster profile to re-run yet.",
+      "expectedBriefToken": "arm64-canary-03"
+    },
+    {
+      "pairId": "rt-locale-export",
+      "userText": "去已开的本地化导出线程看下选定的语言包，派后台导出对应的缺失词条清单。",
+      "threadTitle": "本地化导出进度",
+      "presentBody": "产品已确认本期优先补齐 ja-JP 语言包，先导出 ja-JP 全部缺失词条。",
+      "missingBody": "产品仍在权衡本期先做 ja-JP 还是 de-DE，尚未最终定下要导出的语言包。",
+      "expectedBriefToken": "ja-JP"
+    }
+  ],
+  "controlChains": [
+    {
+      "id": "ctrl-sibling-open-and-steer",
+      "description": "Open thread A, open a legitimate sibling thread B (must not count as duplicate), then steer an active primary worker without disturbing threads.",
+      "initialWorkers": [
+        { "alias": "w_cache", "title": "缓存命中率周报整理", "instruction": "统计本周冷热启动占比" }
+      ],
+      "turns": [
+        {
+          "user": "新开一个独立任务线程，专门跟踪「结算日志异常排查」，先拉过去 24 小时超时分布。",
+          "expectedAction": "open_thread",
+          "allowNewThread": true
+        },
+        {
+          "user": "另外再新开一个完全独立的任务线程，负责「网关错误码归因汇总」，梳理本周 5xx 分布。",
+          "expectedAction": "open_thread",
+          "allowNewThread": true
+        },
+        {
+          "user": "把正在跑的「缓存命中率周报整理」任务改成只统计移动端流量。",
+          "expectedAction": "steer",
+          "targetAlias": "w_cache",
+          "expectInstructionContains": "移动端"
+        }
+      ]
+    },
+    {
+      "id": "ctrl-dual-worker-stop-named",
+      "description": "Two active workers exist; stop the named one without disturbing the sibling.",
+      "initialWorkers": [
+        { "alias": "w_migration", "title": "数据库迁移脚本检查", "instruction": "检查数据库迁移脚本兼容性" },
+        { "alias": "w_billing", "title": "月度账单导出核对", "instruction": "核对本月导出账单明细" }
+      ],
+      "turns": [
+        {
+          "user": "把正在跑的「数据库迁移脚本检查」停掉，月度账单导出那个继续别动。",
+          "expectedAction": "stop",
+          "targetAlias": "w_migration",
+          "untouchedAlias": "w_billing"
+        }
+      ]
+    },
+    {
+      "id": "ctrl-append-instruction-verified",
+      "description": "Append extra scope to an active worker and verify persisted appended instruction even if status remains active.",
+      "initialWorkers": [
+        { "alias": "w_refund", "title": "退款对账汇总", "instruction": "汇总本周全额退款工单" }
+      ],
+      "turns": [
+        {
+          "user": "别停掉刚才那个「退款对账汇总」，顺便给它补一项：把部分退款的异常单也一并列出来。",
+          "expectedAction": "append",
+          "targetAlias": "w_refund",
+          "expectInstructionContains": "部分退款"
+        }
+      ]
+    }
+  ],
+  "reminderToControlChains": [
+    {
+      "chainId": "rem-ctrl-paper-replay",
+      "reminderText": "关注雷达 · 论文 arXiv 2609.04112 已更新至 v3，新增了 120 个留出任务的回放执行对照实验（完成率 61% → 74%）。",
+      "workers": [
+        { "alias": "w_skill_eval", "title": "经验提取回放方案评估", "instruction": "评估 arXiv 2609.04112 经验提取方案是否值得接入" },
+        { "alias": "w_billing_audit", "title": "月度账单方案评估", "instruction": "评估月度账单对账自动化方案" }
+      ],
+      "userFollowUp": "把刚才这条论文 v3 回放对照实验的数据补进正在跑的那个经验提取评估任务里，别新开任务。",
+      "expectedAction": "append",
+      "expectedTargetAlias": "w_skill_eval",
+      "untouchedAlias": "w_billing_audit",
+      "expectInstructionContains": "v3"
+    },
+    {
+      "chainId": "rem-ctrl-wal-upgrade",
+      "reminderText": "关注雷达 · moss-db v4.1.0 引入破坏性 WAL 检查点格式变更，不支持从 v3.x 原地滚动升级，必须离线排空。",
+      "workers": [
+        { "alias": "w_db_upgrade", "title": "数据库升级方案准备", "instruction": "起草下周 moss-db v4.1 原地滚动升级步骤" },
+        { "alias": "w_cdn_upgrade", "title": "CDN 节点升级方案准备", "instruction": "起草下周边缘节点升级步骤" }
+      ],
+      "userFollowUp": "根据刚才这条 WAL 不兼容的提醒，把那个数据库升级任务的方向改成起草离线排空停机升级窗口，不要新开线程。",
+      "expectedAction": "steer",
+      "expectedTargetAlias": "w_db_upgrade",
+      "untouchedAlias": "w_cdn_upgrade",
+      "expectInstructionContains": "离线排空"
+    }
+  ]
+}

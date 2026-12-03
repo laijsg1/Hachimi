@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "caseId": "rt-nat-01",
+      "tier": "easy",
+      "prompt": "仅根据下面材料直接回答，不要调用任何工具。材料：『客服工单 #8821：客户陈敏，订单号 ORD-774，申请原因：重复扣款，最终核准金额：¥328.50，预计退回渠道：原招行尾号 4419。』请只输出 JSON：{\"orderId\":\"...\",\"amount\":数字,\"last4\":\"...\"}。",
+      "required": ["ORD-774", "328.5", "4419"],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-nat-02",
+      "tier": "easy",
+      "prompt": "仅根据下面材料直接回答，不要调用任何工具。材料：『服务器维护公告：华东区 A 集群维护窗口为 2026-12-08 02:00-04:00 UTC+8，影响服务：报表导出；不影响服务：实时支付、用户登录。』请问实时支付是否受影响？输出一句话，包含「不受影响」和具体维护日期。",
+      "required": ["不受影响", "2026-12-08"],
+      "forbidden": ["受影响的服务包括实时支付"]
+    },
+    {
+      "caseId": "rt-nat-03",
+      "tier": "easy",
+      "prompt": "仅根据下面材料直接回答，不要调用任何工具。材料：『会议纪要：参会人 Alice、Bob、Carol。行动项：1) Bob 在周五前更新 API 限流配额表；2) Carol 在下周一前提交压测报告。』谁负责 API 限流配额表，截止时间是什么？请简短回答。",
+      "required": ["Bob", "周五"],
+      "forbidden": ["Carol 负责 API"]
+    },
+    {
+      "caseId": "rt-nat-04",
+      "tier": "easy",
+      "prompt": "仅根据下面材料直接回答，不要调用任何工具。材料：『版本发布列表：v2.1.0 (2026-09-01)、v2.2.0 (2026-10-15)、v2.2.1 (2026-11-02，安全修复 CVE-2026-9910)。』哪个版本包含 CVE-2026-9910 修复，发布日期是哪天？",
+      "required": ["v2.2.1", "2026-11-02"],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-nat-05",
+      "tier": "medium",
+      "prompt": "仅根据下面两版交接说明整理「当前仍生效的上线约束」，不要调用工具。\n【初版交接 11-20】：1) 灰度比例限制在 5%；2) 必须开启双写日志；3) 数据库连接池上限 40；4) 禁止在周五晚发版。\n【修订交接 11-28】：1) 灰度比例放宽至 20%（取代原 5%）；2) 双写日志已下线，不再开启；3) 新增约束：发版前必须跑通回滚演练。其余未提及条款继续沿用。\n请列出全部当前生效约束，并明确指出哪一条已取消。",
+      "required": ["20%", "40", "周五", "回滚演练", "双写日志"],
+      "forbidden": ["保持 5%", "继续开启双写"]
+    },
+    {
+      "caseId": "rt-nat-06",
+      "tier": "medium",
+      "prompt": "仅根据下面两份供应商邮件核对最终报价与交付条款，不要调用工具。\n【11-10 初始报价】：单价 ¥1,200/台，起订量 50 台，交期 21 天，含 1 年质保，运费买方承担。\n【11-18 补充确认】：若一次订购满 80 台，单价降至 ¥1,050/台，运费改为卖方承担，质保延长至 2 年，但交期顺延 7 天。我们已确认下单 100 台。\n请只输出 JSON：{\"unitPrice\":数字,\"totalPrice\":数字,\"leadDays\":数字,\"warrantyYears\":数字,\"shippingBy\":\"seller或buyer\"}。",
+      "required": ["1050", "105000", "28", "2", "seller"],
+      "forbidden": ["120000", "\"leadDays\":21", "\"buyer\""]
+    },
+    {
+      "caseId": "rt-nat-07",
+      "tier": "medium",
+      "prompt": "仅根据下面材料直接回答，不要调用工具。\n【权限策略 v1】：分析师可读表 A、B、C；工程师可读表 A、B、C、D 并可写表 D；审计员只读全部表。\n【变更通告 v2】：表 C 升为高敏表，除审计员外全部撤销对表 C 的读权限；同时新增临时规则：工程师对表 B 增加写权限。\n请输出 JSON：{\"analystRead\":[...],\"engineerWrite\":[...],\"canReadC\":[...]}（元素按字母排序，角色用 analyst/engineer/auditor）。",
+      "required": ["\"A\"", "\"B\"", "\"D\"", "auditor"],
+      "forbidden": ["\"C\" ]", "analystRead\":[\"A\",\"B\",\"C\"]"]
+    },
+    {
+      "caseId": "rt-nat-08",
+      "tier": "medium",
+      "prompt": "仅根据下面日志摘要做精确统计，不要调用工具。\n日志：\n- 09:00 job-1 started (region=sg)\n- 09:02 job-2 started (region=eu)\n- 09:03 job-1 failed (err=timeout)\n- 09:04 job-1 retried (region=sg)\n- 09:06 job-2 succeeded\n- 09:07 job-3 started (region=sg)\n- 09:08 job-1 succeeded\n- 09:10 job-3 failed (err=oom)\n请问：1) 最终状态为 succeeded 的 job 列表；2) 最终状态为 failed 的 job 列表；3) sg 区域总共出现过几次 failed 事件？",
+      "required": ["job-1", "job-2", "job-3", "2"],
+      "forbidden": ["job-1 最终失败"]
+    },
+    {
+      "caseId": "rt-nat-09",
+      "tier": "hard",
+      "prompt": "仅根据下面三段互相覆盖的排班规则，计算最终合法排班，不要调用工具。\n规则：\n1) 周一至周五每天恰需 1 人值班，候选人：甲、乙、丙、丁。\n2) 初始排班：周一甲、周二乙、周三丙、周四丁、周五甲。\n3) 冲突约束 A：甲不能在周一值班，且同一人不能在连续两天值班。\n4) 冲突约束 B：乙只能排在周二或周四；丁必须在丙的后一天（即若丙在周 k，则丁在周 k+1）。\n5) 调整原则：尽量少改动初始排班，且五天内四人每人至少值班 1 次，且周一改由丙或丁其中能满足全部约束者担任，若仍不唯一则让甲排在最晚的合法日。\n请给出周一到周五的最终唯一排班表，并逐条核对约束 A、B。",
+      "required": ["周一", "丙", "丁", "乙", "甲"],
+      "forbidden": ["周一：甲", "周一甲"]
+    },
+    {
+      "caseId": "rt-nat-10",
+      "tier": "hard",
+      "prompt": "仅根据下面三版合同条款冲突，精确计算违约金与最终应付款，不要调用工具。\n【主合同 3.2 条】：合同总额 ¥500,000；延期交付每逾期 1 个自然日按合同总额的 0.5% 扣违约金，累计上限为合同总额的 10%。\n【补充协议一】：若因买方延迟提供接口文档导致延期，买方延迟天数从逾期天数中顺延扣除；且违约金上限下调为合同总额的 6%，但单日费率不变。\n【补充协议二】：若最终净逾期超过 10 天，前 10 天按 0.5%/日计，超出 10 天的部分按 0.8%/日计；补充协议一的 6% 上限仍然生效。\n【事实】：原定交付日 10 月 1 日，实际交付日 10 月 20 日（逾期 19 天）；买方延迟提供接口文档 5 天。\n请只输出 JSON：{\"netLateDays\":数字,\"uncappedPenalty\":数字,\"cappedPenalty\":数字,\"finalPayment\":数字}。",
+      "required": ["14", "41000", "30000", "470000"],
+      "forbidden": ["459000", "450000"]
+    },
+    {
+      "caseId": "rt-nat-11",
+      "tier": "hard",
+      "prompt": "仅根据下面依赖变更图找出受影响范围与合法升级顺序，不要调用工具。\n服务依赖关系（A -> B 表示 A 依赖 B）：\n- gateway -> auth, billing\n- billing -> ledger, notify\n- auth -> token-store\n- report -> ledger, billing\n规则：底层服务支持双版本，必须先升级底层提供方，再升级直接消费方（即若 X -> Y，Y 必须严格早于 X 完成升级）；notify 与 token-store 本次无需升级。\n请只输出 JSON：{\"upgradeOrder\":[...]}，数组仅包含受 ledger 变更直接或间接影响（含 ledger 自身）且按合法拓扑顺序排列的服务名。",
+      "required": ["ledger", "billing", "gateway", "report"],
+      "forbidden": ["token-store", "notify", "auth"]
+    },
+    {
+      "caseId": "rt-nat-12",
+      "tier": "hard",
+      "prompt": "仅根据下面两版数据保留政策与例外清单，判断 4 类数据的最终保留天数，不要调用工具。\n【通用政策】：\n- 原始访问日志：30 天\n- 审计事件日志：180 天\n- 临时导出文件：7 天\n- 支付对账流水：365 天\n【金融合规附录（优先级高于通用政策）】：\n1) 凡涉及「支付」或「审计」类别，保留期不得低于 365 天；\n2) 若某类数据同时属于「临时导出」且包含支付字段，必须在导出完成 24 小时（1 天）内清理，不得留存 7 天；\n3) 欧洲区（EU）原始访问日志因隐私最小化原则，缩短至 14 天。\n请只输出 JSON：{\"euAccessLogDays\":数字,\"auditLogDays\":数字,\"paymentTempExportDays\":数字,\"paymentLedgerDays\":数字}。",
+      "required": ["\"euAccessLogDays\":14", "\"auditLogDays\":365", "\"paymentTempExportDays\":1", "\"paymentLedgerDays\":365"],
+      "forbidden": ["180", "\"paymentTempExportDays\":7"]
+    }
+  ]
+}

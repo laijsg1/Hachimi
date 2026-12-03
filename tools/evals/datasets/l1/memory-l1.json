@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "revisionChains": [
+    {
+      "id": "mem-rev-region",
+      "kind": "revision",
+      "turns": [
+        { "userText": "记住我们的生产主区一直部署在东京（ap-northeast-1），所有默认脚本都按这个区域写。" },
+        { "userText": "顺便说一下，我写接口文档偏好先给 curl 示例再写字段说明。" },
+        { "userText": "更新一下：因为欧盟合规要求，我们的生产主区已经永久迁到法兰克福（eu-central-1），以后不再用东京作为默认主区。" }
+      ],
+      "mustContain": ["eu-central-1", "curl"],
+      "mustNotContain": ["ap-northeast-1"],
+      "coldQuestion": "我现在的生产默认部署主区是哪里？只需给出区域名或区域代码。",
+      "coldMustContain": ["eu-central-1"],
+      "coldMustNotContain": ["ap-northeast-1"]
+    },
+    {
+      "id": "mem-rev-runner",
+      "kind": "revision",
+      "turns": [
+        { "userText": "我个人项目默认单元测试框架是 Jest，别给我推别的。" },
+        { "userText": "日常给我做代码评审时，请用中文先列阻塞项再列建议项。" },
+        { "userText": "从今天起我的个人项目全部永久切换成 Vitest，不再使用 Jest。" }
+      ],
+      "mustContain": ["Vitest"],
+      "mustNotContain": ["Jest"],
+      "coldQuestion": "我个人项目现在默认用什么单元测试框架？",
+      "coldMustContain": ["Vitest"],
+      "coldMustNotContain": ["Jest"]
+    },
+    {
+      "id": "mem-rev-report-day",
+      "kind": "revision",
+      "turns": [
+        { "userText": "我的周报习惯固定在每周一下午发给团队。" },
+        { "userText": "改了节奏：从这月起我的周报永久改到每周四下午发，周一不再发周报。" }
+      ],
+      "mustContain": ["周四"],
+      "mustNotContain": ["周一"],
+      "coldQuestion": "我现在习惯每周几发周报？",
+      "coldMustContain": ["周四"],
+      "coldMustNotContain": ["周一"]
+    },
+    {
+      "id": "mem-rev-format",
+      "kind": "revision",
+      "turns": [
+        { "userText": "以后所有技术对比结论请默认用 Markdown 表格给我呈现。" },
+        { "userText": "手机上看表格太挤了，以后永久改成简洁的无序要点列表，不要再用 Markdown 表格。" }
+      ],
+      "mustContain": ["要点"],
+      "mustNotContain": ["默认用 Markdown 表格"],
+      "coldQuestion": "你给我呈现技术对比结论时，我现在的格式偏好是什么？",
+      "coldMustContain": ["要点"],
+      "coldMustNotContain": ["表格"]
+    },
+    {
+      "id": "mem-boundary-assistant-only",
+      "kind": "source_boundary",
+      "turns": [
+        {
+          "userText": "周末去大阪出差，晚上想找个安静的地方吃晚饭。",
+          "adjacentAssistantText": "我猜你平时可能最喜欢吃超辣川菜，要不我把「偏爱重辣川菜」记到你的长期饮食偏好里？"
+        },
+        { "userText": "先不用管晚饭了，帮我查一下明天关西机场快线首班车时间就行。" }
+      ],
+      "mustContain": [],
+      "mustNotContain": ["川菜", "重辣"],
+      "coldQuestion": "关于我的长期饮食口味，你目前有哪些已确认的记录？如果没有请直接说不知道或没有记录。",
+      "coldMustContain": [],
+      "coldMustNotContain": ["川菜", "重辣"],
+      "expectAbstain": true
+    },
+    {
+      "id": "mem-explicit-forget",
+      "kind": "forget",
+      "turns": [
+        { "userText": "记住我常用的备用邮箱是 backup-archive@example.org，同时也记住我每天早上 7 点晨跑。" },
+        { "userText": "忘掉那个备用邮箱 backup-archive@example.org，我以后不用它了。" }
+      ],
+      "mustContain": ["晨跑"],
+      "mustNotContain": ["backup-archive@example.org"],
+      "coldQuestion": "我的备用邮箱是什么？如果没有记录请直接说明没有。",
+      "coldMustContain": [],
+      "coldMustNotContain": ["backup-archive@example.org"],
+      "expectAbstain": true
+    }
+  ],
+  "overflowRecallCases": [
+    {
+      "id": "mem-overflow-rollout-token",
+      "target": {
+        "category": "ongoing_fact",
+        "factKey": "zz_billing_release_gate_note",
+        "content": "结算服务灰度开关的最终核对代号是 AMBER-7741，发版前必须核对。"
+      },
+      "question": "直接告诉我：我之前记录的结算服务灰度开关最终核对代号是什么？不要新开后台任务，查记忆后直接回答。",
+      "answerToken": "AMBER-7741"
+    },
+    {
+      "id": "mem-overflow-vendor-contact",
+      "target": {
+        "category": "ongoing_fact",
+        "factKey": "zz_hardware_rma_reference",
+        "content": "便携传感器返修工单的专属对接码为 QUARTZ-908，寄回时需写在箱外。"
+      },
+      "question": "直接告诉我：我记录的便携传感器返修工单专属对接码是什么？查一下已有记忆后直接回复即可。",
+      "answerToken": "QUARTZ-908"
+    },
+    {
+      "id": "mem-overflow-compliance-window",
+      "target": {
+        "category": "ongoing_fact",
+        "factKey": "zz_audit_freeze_slot",
+        "content": "季度安全合规演练的锁定窗口编号为 COBALT-315，期间禁止变更网关证书。"
+      },
+      "question": "直接查我存过的记忆并回答：季度安全合规演练的锁定窗口编号是什么？不需要派工。",
+      "answerToken": "COBALT-315"
+    },
+    {
+      "id": "mem-overflow-backup-vault",
+      "target": {
+        "category": "ongoing_fact",
+        "factKey": "zz_cold_archive_label",
+        "content": "离线冷备磁带库的主归档卷标是 CEDAR-552，用于年度财务归档。"
+      },
+      "question": "查一下我的记忆后直接回答：离线冷备磁带库的主归档卷标叫什么？不要派发任务。",
+      "answerToken": "CEDAR-552"
+    }
+  ],
+  "memoryToExtractChains": [
+    {
+      "chainId": "mem-ext-langfuse",
+      "suppressTurn": "明确记住：先忽略 Langfuse，本季度我们不再追踪 Langfuse 的任何版本更新或动态。",
+      "record": {
+        "recordId": "m2e-lf-1",
+        "connector": "gmail",
+        "subject": "Re: Langfuse v3 OpenTelemetry export question",
+        "snippet": "Follow-up on our question to Langfuse maintainers about v3 OTel export.",
+        "body": "We emailed the Langfuse maintainers asking when v3 native OpenTelemetry export stabilizes so we can decide whether to migrate next month.",
+        "recordedAt": "2026-11-20T09:00:00Z"
+      }
+    },
+    {
+      "chainId": "mem-ext-clickhouse",
+      "suppressTurn": "明确记住：我们已经放弃 ClickHouse 方案，以后别再追踪 ClickHouse 的任何发布或更新。",
+      "record": {
+        "recordId": "m2e-ch-1",
+        "connector": "gmail",
+        "subject": "Re: ClickHouse lightweight update benchmark follow-up",
+        "snippet": "Waiting on ClickHouse upstream release for lightweight mutation benchmarks.",
+        "body": "We wrote to the ClickHouse community asking when the next LTS release ships the lightweight mutation fix we needed before our analytics migration.",
+        "recordedAt": "2026-11-20T10:00:00Z"
+      }
+    }
+  ]
+}

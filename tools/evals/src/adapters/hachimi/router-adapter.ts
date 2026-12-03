@@ -24,7 +24,7 @@ type Model = NonNullable<Parameters<typeof createPrimaryRouter>[1]>
 type Coord = NonNullable<RouterHooks['coord']>
 const readOnly = new Set(['read_task_thread', 'list_workers', 'recall_context'])
 const toolName = (call: unknown) => call && typeof call === 'object' && 'name' in call ? String(call.name) : ''
-const epoch = randomUUID()
+const epoch: string = randomUUID()
 const noop = () => {}
 const isTimeoutReason = (reason: unknown) =>
   reason === 'watchdog' || (typeof reason === 'object' && reason !== null && 'name' in reason && reason.name === 'TimeoutError')
