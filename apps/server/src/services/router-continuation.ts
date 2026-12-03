@@ -121,6 +121,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         const revoke = cache.watchRouter(lease.homeScope, () => { valid() })
         let timer: ReturnType<typeof setInterval> | undefined
         let expiry: ReturnType<typeof setTimeout> | undefined
+        let resumeModelUnreported = false
         let sent = false
         let finished = false
         try {
@@ -165,6 +166,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
                   live: () => !seed && identity.reusable && live() && !compactInvalidation(), discard })
                 return !seed && !compactInvalidation()
               },
+              onResumeModelUnreported() { resumeModelUnreported = true },
               activated(processId, processGeneration) {
                 if (!activateRouterProcess(db, lease, processId)) throw new Error('router_delivery_owner_changed')
                 process = { processId, processGeneration }
@@ -265,7 +267,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
             }
             return status
           }
-          if (seed || lifetime.aborted || status === 'interrupted_unknown' || !privacyCurrent()) return status
+          if (seed || resumeModelUnreported || lifetime.aborted || status === 'interrupted_unknown' || !privacyCurrent()) return status
           coldReason = 'router_resume_setup_failed'
         } finally {
           clearInterval(timer)

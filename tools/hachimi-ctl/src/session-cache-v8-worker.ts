@@ -21,8 +21,7 @@ async function createThread(gw: Gateway, cwd: string, text: string) {
 function measurement(gw: Gateway, turn: TurnV2, marker: string) {
   using db = openDatabase(gw.dbPath)
   const usage = readAttemptUsage(gw.dbPath, { turnId: turn.id, role: 'worker' })
-  const wire = gw.trace.prompts.find(p => p.sessionId === usage?.acpSessionId && p.text.includes(marker) &&
-    performance.timeOrigin + p.startedAt >= (usage?.startedAtMs ?? Infinity) - 10)
+  const wire = gw.trace.prompts.findLast(p => p.sessionId === usage?.acpSessionId && p.text.includes(marker))
   const chainId = taskChainId(db, turn.id)
   const binding = db.prepare('SELECT home_scope,thought_level FROM session_bindings WHERE chain_id=? AND agy_session_id=? ORDER BY rowid DESC LIMIT 1')
     .get(chainId ?? '', usage?.acpSessionId ?? '')

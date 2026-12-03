@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { agyCliDir, privateToken, routerTokenName } from './router-credentials.ts'
@@ -127,6 +127,7 @@ export function createSessionCache(root: string, flatRuntime?: string) {
       const runDirectory = flatRuntime ? join(flatRuntime, 'router-home-' + id) : join(run, id)
       const home = flatRuntime ? runDirectory : join(runDirectory, 'home')
       const saved = join(store, id)
+      const resumedRouter = scope.role === 'router' && Boolean(scope.sessionId)
       let activated = false
       try {
         await init()
@@ -144,9 +145,13 @@ export function createSessionCache(root: string, flatRuntime?: string) {
             const source = join(saved, entry.name)
             const target = expected.find(({ files }) => files.includes(entry.name))!.dir
             await mkdir(target, { recursive: true, mode: 0o700 })
-            await rename(source, join(target, entry.name))
+            const destination = join(target, entry.name)
+            // Keep the verified checkpoint (including its inode identities and prior fence)
+            // independent of mutations made by a cold router during negotiation.
+            if (resumedRouter) await copyFile(source, destination, constants.COPYFILE_FICLONE)
+            else await rename(source, destination)
           }
-          await rm(saved, { recursive: true })
+          if (!resumedRouter) await rm(saved, { recursive: true })
         } else if (await lstat(saved).then(() => true, (error: unknown) => {
           if (isAbsent(error)) return false
           throw error
@@ -160,8 +165,12 @@ export function createSessionCache(root: string, flatRuntime?: string) {
 
       return {
         home,
-        async finish(sessionId?: string) {
+        async finish(sessionId?: string, preservePrevious = false) {
           try {
+            if (resumedRouter) {
+              if (!sessionId && preservePrevious) return true
+              await rm(saved, { recursive: true })
+            }
             if (!sessionId) return false
             const paths = storagePaths(home, sessionId, fake)
             await mkdir(saved, { mode: 0o700 })

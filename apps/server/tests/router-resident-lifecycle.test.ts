@@ -181,6 +181,21 @@ it.each([true, false])('negotiates up to four cold sessions before sending any o
   } finally { await h.close() }
 })
 
+it('keeps an exhausted resume from starting a new router delivery', async () => {
+  let reported = true
+  const h = await fixture(60_000, 100, undefined, { modelRetryDelaysMs: [], modelReported: () => reported })
+  try {
+    await h.turn()
+    await h.scheduler.waitFor(h.router.retire())
+    const offset = h.methods.length
+    reported = false
+    const turn = h.start()
+    await h.scheduler.waitFor(turn.done)
+    expect(h.methods.slice(offset)).toEqual(['initialize', 'session/resume'])
+    expect(findTask(h.db, turn.task.id)?.executionStatus).toBe('failed')
+  } finally { await h.close() }
+})
+
 it('cancels during cold model backoff before another session opens', async () => {
   const first = Promise.withResolvers<void>()
   const h = await fixture(undefined, undefined, undefined, { modelRetryDelaysMs: [60_000], modelReported() {

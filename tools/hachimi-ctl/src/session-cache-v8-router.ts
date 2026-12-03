@@ -6,7 +6,7 @@ import { readRouterBinding } from '../../../apps/server/src/db/router-sessions.t
 import { gatewayReserveBytes, routerReserveBytes, workerSteadyBytes, workerStartupPeakBytes, sampleProcessRssBytes } from '../../../apps/server/src/services/memory-budget.ts'
 import type { Experiment } from './session-cache-v8-evidence.ts'
 import { withGateway, percentile, readAttemptUsage, waitFor } from './session-cache-v8-harness.ts'
-import type { Gateway } from './session-cache-v8-harness.ts'
+import type { Gateway, ObservedRouterSession } from './session-cache-v8-harness.ts'
 import { declarations } from './session-cache-v8-wire.ts'
 import { hitRate, judgeCompact, judgeRouter, judgeRss, latency, rssWindowMs, type RouterSample } from './session-cache-v8-verdicts.ts'
 
@@ -20,6 +20,15 @@ function measuredContext(turn: Awaited<ReturnType<Gateway['postPrimaryTurn']>>) 
     ? last.inputTotal + last.outputTokens : null
   return { wireUsed: turn.wire?.used ?? null, physical }
 }
+export function routerPath(events: ObservedRouterSession[], generation: number | undefined, negotiated: number[]) {
+  const target = events.findIndex(e => e.processGeneration === generation)
+  return events.filter((e, i) => {
+    const next = events[i + 1]
+    const retry = i < target && next && e.processGeneration < next.processGeneration && !negotiated.includes(e.processGeneration)
+      && e.path === next.path && (e.path === 'new' || (e.path === 'resume' && e.sessionId === next.sessionId))
+    return !retry
+  }).map(e => e.path)
+}
 export async function check1(config: Experiment, gaps: number[]) {
   const token = 'V8-RESIDENT-' + randomBytes(6).toString('hex')
   const prompts = [
@@ -31,7 +40,7 @@ export async function check1(config: Experiment, gaps: number[]) {
   ].map(p => p + ' Reply directly without dispatching a worker.')
   async function arm(name: string, idleMs: number) {
     return withGateway({ ...config, evidenceDir: join(config.evidenceDir, name), idleMs }, async gw => {
-      const turns: (RouterSample & { receivedAt: number; usage: ReturnType<typeof readAttemptUsage> | null; setupMs: number | null; batchingWaitMs: number | null; processStartMs: number | null; resumeAndMcpMs: number | null; totalMs: number })[] = []
+      const turns: (RouterSample & { receivedAt: number; usage: ReturnType<typeof readAttemptUsage> | null; rawSessionEvents: ObservedRouterSession[]; setupMs: number | null; batchingWaitMs: number | null; processStartMs: number | null; resumeAndMcpMs: number | null; totalMs: number })[] = []
       config.measurements[name] = turns
       let recalled = false
       for (const [index,prompt] of prompts.entries()) {
@@ -39,8 +48,10 @@ export async function check1(config: Experiment, gaps: number[]) {
         const t = await gw.postPrimaryTurn(prompt)
         const b = binding(gw, t.turn.sessionId)
         const u = t.usage
-        const toolSets = t.wire && b && u ? declarations(t.wire.process.home,
-          join(gw.dataDir, 'session-cache/router/store', b.homeScope), u.acpSessionId, u.calls.map(c => c.rowid)) : null
+        // agy strips field-8 declarations from superseded generation rows.
+        const lastRowId = u?.calls.at(-1)?.rowid
+        const toolSets = t.wire && b && u && lastRowId != null ? declarations(t.wire.process.home,
+          join(gw.dataDir, 'session-cache/router/store', b.homeScope), u.acpSessionId, [lastRowId]) : null
         const proc = t.wire?.process
         const initialized = proc?.initializedAt
         const listedAt = t.coordCalls.find(c => c.method === 'tools/list')?.at
@@ -48,7 +59,8 @@ export async function check1(config: Experiment, gaps: number[]) {
         turns.push({
           acpMs: t.acpMs, visibleMs: t.visibleMs, receivedAt: t.receivedAt, model: t.offer?.model ?? null,
           thought: t.offer?.thoughtLevel ?? null, declarations: toolSets, pid: t.wire?.process.pid ?? null,
-          path: t.sessionEvents.map(e => e.path), session: u?.acpSessionId ?? null, homeScope: b?.homeScope ?? null,
+          path: routerPath(t.sessionEvents, u?.processGeneration, t.negotiatedGenerations), rawSessionEvents: t.sessionEvents,
+          session: u?.acpSessionId ?? null, homeScope: b?.homeScope ?? null,
           batchingWaitMs: t.batchingWaitMs, processStartMs: fresh ? initialized - proc.startedAt : null,
           resumeAndMcpMs: fresh && t.negotiatedAt !== null ? Math.max(listedAt ?? 0, t.negotiatedAt) - initialized : null,
           usage: u ?? null, cacheRead: u?.pairCoverage === 1 ? u.cacheRead : null,

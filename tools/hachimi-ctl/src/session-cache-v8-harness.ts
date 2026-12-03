@@ -327,8 +327,9 @@ export async function startV8Gateway(config: Experiment & {
     const isCoordEvent = (event: PromptObservation) => !('mode' in event) || event.mode === undefined || event.mode === 'coord'
     const sessionEvents = turnEvents.filter((event): event is Extract<PromptObservation, { kind: 'session' }> =>
       event.kind === 'session' && isCoordEvent(event))
-    const negotiatedEvent = turnEvents.find((event): event is Extract<PromptObservation, { kind: 'negotiated' }> =>
+    const negotiatedEvents = turnEvents.filter((event): event is Extract<PromptObservation, { kind: 'negotiated' }> =>
       event.kind === 'negotiated' && isCoordEvent(event))
+    const negotiatedEvent = negotiatedEvents[0]
     const turnCoordCalls = coordCalls.slice(coordOffset)
     const decision = (() => {
       using db = openDatabase(dbPath)
@@ -345,6 +346,7 @@ export async function startV8Gateway(config: Experiment & {
       sessionSetupMs: negotiatedEvent?.setupMs ?? null,
       negotiatedAt: rawTurnEvents.find(entry => entry.event === negotiatedEvent)?.at ?? null,
       sessionEvents: sessionEvents as ObservedRouterSession[],
+      negotiatedGenerations: negotiatedEvents.map(e => e.processGeneration),
       coordCalls: turnCoordCalls,
       decision: typeof decision?.committed_action === 'string' ? decision.committed_action : null,
       replyText,

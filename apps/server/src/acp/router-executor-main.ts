@@ -109,11 +109,11 @@ async function serve(socket: Socket, binary: string) {
         await serveExecutorUsage(socket, { ...child, async stop() {
           if (!slot.retired) return child.stop()
           await child.closed
-        } }, input, storage, disconnected, session && (async (id) => {
+        } }, input, storage, disconnected, session && (async (id, preservePrevious) => {
           let retain = false
-          try { retain = !slot.retired && Boolean(id) && credentialDigest() === credentialVersion }
+          try { retain = !slot.retired && Boolean(id || preservePrevious) && credentialDigest() === credentialVersion }
           catch { /* An inaccessible credential cannot keep an activated library. */ }
-          try { return await session.finish(retain ? id : undefined) }
+          try { return await session.finish(retain ? id : undefined, retain && preservePrevious) }
           finally { finished = true }
         }), (id) => { opened = id })
       } finally {

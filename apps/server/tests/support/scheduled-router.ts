@@ -81,7 +81,7 @@ export async function scheduledRouter(s: fc.Scheduler, options: { idleMs?: numbe
             type: 'select', id: name, name, currentValue: value, options: [{ value, name: value }],
           }))
           send({ id: frame.id, result: { sessionId: frame.params.sessionId ?? id,
-            modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'default' }] }, configOptions: frame.method === 'session/new' && options.modelReported?.() === false ? [] : configOptions } })
+            modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'default' }] }, configOptions: options.modelReported?.() === false ? [] : configOptions } })
         }
         done()
       } })

@@ -17,9 +17,9 @@ export function localRouterTransport(options: {
     const { cache, fake } = options
     const session = activation && mode === 'coord' ? await cache.activate(routerActivationSchema.parse(activation), fake) : undefined
     const home = session?.home ?? await cache.temporary()
-    const seal = async (id?: string) => {
+    const seal = async (id?: string, preservePrevious?: boolean) => {
       await options.cleanup?.(home).catch(() => undefined)
-      return session ? session.finish(id) : rm(home, { recursive: true, force: true }).then(() => false)
+      return session ? session.finish(id, preservePrevious) : rm(home, { recursive: true, force: true }).then(() => false)
     }
     try {
       const launch = await options.prepare(home, mode)

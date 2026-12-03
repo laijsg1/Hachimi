@@ -21,7 +21,7 @@ import { createRouterResident } from './router-resident.ts'
 import type { RouterActivation, RouterCacheScope } from './router-cache-scope.ts'
 import type { UsageCapture } from '../model-usage-types.ts'
 
-export type RouterTransport = { stdin: Writable; stdout: Readable; closed: Promise<unknown>; stop: (retain?: boolean) => Promise<void>; stored?: () => Promise<boolean>; disconnected?: Promise<void>; seal?: (sessionId?: string) => Promise<boolean>; drained?: () => boolean; usageSource?: PromptUsageSource }
+export type RouterTransport = { stdin: Writable; stdout: Readable; closed: Promise<unknown>; stop: (retain?: boolean) => Promise<void>; stored?: () => Promise<boolean>; disconnected?: Promise<void>; seal?: (sessionId?: string, preservePrevious?: boolean) => Promise<boolean>; drained?: () => boolean; usageSource?: PromptUsageSource }
 export type RouterBoundary = {
   cwd: string
   port: number
@@ -64,6 +64,7 @@ export type RouterContinuation = {
   onCompacted?: (info: { contextTokens: number | null; modelCallMs: number }) => void
   cancelled?(live: () => boolean, discard: () => Promise<void>): boolean
   activated?(processId: string, generation: number): void
+  onResumeModelUnreported?(): void
   storageConfirmed?: boolean
   storageResult?(stored: boolean): void
   compactInvalidation?(): string | undefined
@@ -132,7 +133,7 @@ export class RouterAcpExecutor {
       }
       proc.death.abort()
       try {
-        await proc.transport.stop(Boolean(proc.retain))
+        await proc.transport.stop(Boolean(proc.retain || proc.retryResume))
         await proc.transport.closed
         await proc.finalize
         proc.stopped = proc.transport.drained?.() !== false
@@ -303,6 +304,7 @@ export class RouterAcpExecutor {
           signal, requireMode: false, mcpServers: mcpServer ? [mcpServer] : [],
           systemPromptAppend: round.mode === 'coord' ? this.systemPromptAppend : zeroToolPrompt, requireSystemPromptAppend: true,
           routeModel: previous ? undefined : negotiateRouterModel(preferences, fallback),
+          allowUnreportedModel: Boolean(previous),
           model: previous ? expected?.model ?? undefined : undefined,
           thoughtLevel: previous ? expected?.thought ?? undefined : undefined,
           onSession: (id: string) => {
@@ -319,15 +321,21 @@ export class RouterAcpExecutor {
           ? await proc.client.resumeSession(previous, this.boundary.cwd, config)
           : await proc.client.newSession(this.boundary.cwd, config)
         const retryDelay = modelRetryDelays[retry]
-        if (continuation && !previous && !offer.model && retry < 3 && retryDelay !== undefined) {
+        if (continuation && !offer.model && retry < 3 && retryDelay !== undefined) {
           proc.retain = undefined
+          proc.retryResume = Boolean(previous)
           proc.coordContinuation = undefined // No prompt was sent on this cold negotiation attempt.
           round.session = undefined
           fallback.length = 0
           await this.stop(proc)
           await this.reset
+          if (previous && !proc.stored) throw new Error('router_storage_unconfirmed')
           await delay(retryDelay, undefined, { signal: round.signal })
           continue
+        }
+        if (previous && !offer.model) {
+          continuation.onResumeModelUnreported?.()
+          throw new Error('router_model_unreported')
         }
         if (previous && (offer.model !== expected?.model || offer.thoughtLevel !== expected.thought)) {
           throw new Error('router_resume_model_changed')

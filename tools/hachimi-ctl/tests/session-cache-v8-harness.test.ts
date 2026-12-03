@@ -13,6 +13,8 @@ import { agyCliDir, routerTokenName } from '../../../apps/server/src/acp/router-
 import { initializePrimary } from '../../../apps/server/src/db/workbench-state.ts'
 import { probeProductionGate } from '../src/session-cache-v8-gates.ts'
 import { makeRuntime, sessionFile } from '../src/session-cache-runtime.ts'
+import { routerPath } from '../src/session-cache-v8-router.ts'
+import type { ObservedRouterSession } from '../src/session-cache-v8-harness.ts'
 import { waitFor } from '../src/session-cache-v8-harness.ts'
 import { observeLauncher, declarations } from '../src/session-cache-v8-wire.ts'
 import { schedule, globalTimeout, judgeRouter, judgeCompact, judgeParallel, judgeRss, judgeWorker, workerContinued, classifyHook, overall,
@@ -23,6 +25,21 @@ it('polls through all falsy predicate values and observes abort', async () => {
   await expect(waitFor(AbortSignal.timeout(2000), () => values.shift(), 0)).resolves.toBe('observed')
   const controller = new AbortController()
   await expect(waitFor(controller.signal, () => { controller.abort(new Error('deadline')); return false }, 0)).rejects.toThrow()
+})
+
+it('collapses only same-path cold attempts before the measured negotiation', () => {
+  const paths = (...values: ObservedRouterSession['path'][]) => values.map((path, i) =>
+    ({ path, sessionId: path === 'new' ? randomUUID() : 'prior', processGeneration: i + 1 }))
+  expect(routerPath(paths('resume', 'resume'), 2, [2])).toEqual(['resume'])
+  expect(routerPath(paths('new', 'new'), 2, [2])).toEqual(['new'])
+  expect(routerPath(paths('resume', 'resume', 'new', 'new'), 4, [4])).toEqual(['resume', 'new'])
+  expect(routerPath(paths('hot', 'new'), 2, [2])).toEqual(['hot', 'new'])
+  expect(routerPath(paths('new', 'new'), 2, [1, 2])).toEqual(['new', 'new'])
+  expect(routerPath(paths('new', 'new'), undefined, [])).toEqual(['new', 'new'])
+  expect(routerPath(paths('new', 'new', 'new'), 2, [2])).toEqual(['new', 'new'])
+  const resumed = paths('resume', 'resume')
+  resumed[1]!.sessionId = randomUUID()
+  expect(routerPath(resumed, 2, [2])).toEqual(['resume', 'resume'])
 })
 
 it('draws nine inclusive gaps and budgets both arms plus the full RSS window', () => {

@@ -27,6 +27,7 @@ export type RouterProcess = {
   usage: ReturnType<typeof processPromptUsage>
   finalize?: Promise<void>
   permissionSettled?: Promise<void>
+  retryResume?: boolean
   retain?: string
   stopped?: boolean
   storageDeadline?: AbortSignal
@@ -162,8 +163,10 @@ export async function startRouterTransport(state: {
     output.destroy()
     proc.finalize ??= proc.usage.drain().then(async () => {
       try {
-        const retain = proc.stop && transport.drained?.() !== false ? proc.retain : undefined
-        proc.stored = transport.seal ? await transport.seal(retain) : Boolean(retain && await transport.stored?.())
+        const drained = proc.stop && transport.drained?.() !== false
+        const retain = drained ? proc.retain : undefined
+        const preservePrevious = Boolean(drained && proc.retryResume)
+        proc.stored = transport.seal ? await transport.seal(retain, preservePrevious) : Boolean((retain || preservePrevious) && await transport.stored?.())
       } finally {
         if (proc.stop && proc.coordContinuation) {
           const cont = proc.coordContinuation
