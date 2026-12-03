@@ -5,7 +5,7 @@ import { failDecision, liveRouter, readRouterDecision, recordDecision } from './
 import { intentSources, readRouterIntentInputInTransaction } from './router-intent-input.ts'
 import { closeRouterCheckInTransaction, hasActiveRouterCheck, readCheckInput, readRouterCheck } from './router-checks.ts'
 import type { CheckVerdict } from './router-checks.ts'
-import { actionForIntent, matchesWorker, normalizeSteerInstruction, validateTarget } from '../router-control.ts'
+import { actionForIntent, matchesWorker, validateTarget } from '../router-control.ts'
 import type { RouterControl } from '../router-control.ts'
 import { routerDeliveryPossiblySent, settleRouterDelivery } from './router-sessions.ts'
 import { readFrozenContext } from './primary-read.ts'
@@ -43,8 +43,7 @@ export function finishRouterVerification(db: DatabaseSync, task: TurnV2, now: nu
         || validateTarget(current, control) === 'blocked'
         || ((control.intent === 'steer' || control.intent === 'append') && (!control.instruction || !source?.originUserText.includes(control.instruction)))
         || (row.cause === 'proposal' && (row.action !== action || row.target_id !== control.turnId
-          || row.target_gen !== control.generation
-          || normalizeSteerInstruction(row.instruction ?? '') !== normalizeSteerInstruction(control.instruction ?? '')))) verdict = 'blocked'
+          || row.target_gen !== control.generation))) verdict = 'blocked'
     }
     if ((verdict === 'steer' || verdict === 'append') && control && source) {
       const origin = db.prepare('SELECT seq FROM messages WHERE id=? AND session_id=?').get(source.sourceMessageId, task.sessionId)

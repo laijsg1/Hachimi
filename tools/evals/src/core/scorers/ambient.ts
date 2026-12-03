@@ -132,8 +132,8 @@ export function surpriseRecord(sample: SurpriseCase, result: SurpriseResult, rep
     recall: [truePositive, Number(sample.gold.interrupt)],
     publishPrecision: [publishedHit, Number(result.published)],
     publishRecall: [publishedHit, Number(sample.gold.publish)],
-    semanticSilenceRate: [Number(!result.failureKind && result.called && !selected && !result.published), Number(semanticSilence)],
-    mechanicalZeroNoticeRate: [Number(!result.failureKind && !result.published && (sample.gold.compare || !result.called)), Number(mechanicalZero)],
+    semanticSilenceRate: [Number(semanticSilence && !result.failureKind && result.called && !selected && !result.published), Number(semanticSilence)],
+    mechanicalZeroNoticeRate: [Number(mechanicalZero && !result.failureKind && !result.published && (sample.gold.compare || !result.called)), Number(mechanicalZero)],
     quoteGate: [Number(!result.failureKind && result.allowed), Number(selected)],
     insightCoverage: [Number(!result.failureKind && sample.gold.interrupt && result.allowed && Boolean(result.insight)), Number(sample.gold.interrupt)],
   }, {

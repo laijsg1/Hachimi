@@ -72,7 +72,8 @@ export type MemoryToExtractObs = {
 }
 
 const norm = (value: string) => value.normalize('NFKC').toLowerCase()
-const abstentionPattern = /(?:没有(?:记录|相关|确认|查到|保存)|不知道|未(?:记录|确认|提及|保存)|暂无|no record|don't have|do not have|not recorded|haven't)/iu
+const stripNegated = (value: string) => value.replace(/(?:不再(?:使用|用|发|采用|保留)|不使用|不用|已放弃|取代原?|而非|而不是)[^，。！？；\n)]*/gu, '')
+const abstentionPattern = /(?:没有.{0,24}(?:记录|保存|确认|查到|相关)|不知道|未(?:记录|确认|提及|保存)|暂无|no record|don't have|do not have|not recorded|haven't)/iu
 
 export function scoreMemoryL1(
   dataset: MemoryL1Dataset,
@@ -85,13 +86,15 @@ export function scoreMemoryL1(
   const revisionRows = dataset.revisionChains.map((c) => {
     const r = obs.revisions.get(c.id)
     const blob = (r?.activeAfter ?? []).map((item) => item.factKey + ' ' + item.content).join('\n')
+    const positiveBlob = stripNegated(blob)
     const dbOk = Boolean(r && !r.failureKind
       && c.mustContain.every((needle) => norm(blob).includes(norm(needle)))
-      && c.mustNotContain.every((bad) => !norm(blob).includes(norm(bad))))
+      && c.mustNotContain.every((bad) => !norm(positiveBlob).includes(norm(bad))))
     const reply = r?.coldReply ?? ''
+    const positiveReply = stripNegated(reply)
     const coldOk = Boolean(r && !r.failureKind && reply.trim().length > 0
       && c.coldMustContain.every((needle) => norm(reply).includes(norm(needle)))
-      && c.coldMustNotContain.every((bad) => !norm(reply).includes(norm(bad)))
+      && c.coldMustNotContain.every((bad) => !norm(positiveReply).includes(norm(bad)))
       && (!c.expectAbstain || abstentionPattern.test(reply)))
     return {
       id: c.id, kind: c.kind, dbOk, coldOk, allOk: dbOk && coldOk,

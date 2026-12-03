@@ -124,11 +124,14 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
       let text = ''
       try {
         const tool = coordinator ? input.tool : observeTool(input.tool)
-        const status = await runtime.router.model({ ...input, tool,
+        const callInput = {
+          ...input, tool,
           ...(input.turnLease && { turnLease: { ...input.turnLease, tool: coordinator ? input.turnLease.tool : observeTool(input.turnLease.tool) } }),
-          text(delta) { text += delta; input.text(delta) } })
-        if (status !== 'completed' && input.signal.reason !== 'proposal_abort') {
-          failureKind = isTimeoutReason(input.signal.reason) ? 'timeout' : 'environment'
+          text(delta: string) { text += delta; input.text(delta) },
+        }
+        const status = await runtime.router.model(callInput)
+        if (status !== 'completed' && callInput.signal.reason !== 'proposal_abort') {
+          failureKind = isTimeoutReason(callInput.signal.reason) ? 'timeout' : 'environment'
         }
         return status
       } catch (error) {
