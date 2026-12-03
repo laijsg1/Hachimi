@@ -163,11 +163,15 @@ function buildOverflowFiller() {
   const items: { id: string; category: MemoryCategory; factKey: string; content: string }[] = []
   let bytes = 0
   let idx = 0
-  while (bytes < routerSeedMemoryFullTextBytes + 3072) {
+  while (bytes < routerSeedMemoryFullTextBytes) {
     const content = `背景偏好条目 #${idx}：日常文档整理采用标准段落结构，保持术语一致并附带日期戳记，当前归档分区编号为 ARCH-${String(idx).padStart(4, '0')}，仅用于冷启动正文配额填充测试。`
     items.push({ id: `filler-${idx}`, category: 'preference', factKey: `aa_filler_${String(idx).padStart(3, '0')}`, content })
     bytes += Buffer.byteLength(content)
     idx++
+  }
+  // Add small padding items so remaining budget after higher-priority items is < 10 bytes.
+  for (let p = 0; p < 30; p++) {
+    items.push({ id: `pad-${p}`, category: 'preference', factKey: `az_pad_${String(p).padStart(2, '0')}`, content: '填充短项01' })
   }
   return items
 }
