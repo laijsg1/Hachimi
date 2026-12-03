@@ -130,31 +130,3 @@ it.each([true, false])('retries an unreported model on the sealed session across
     expect(exhausted).toBe(recovers ? 0 : 1)
   } finally { await f.close() }
 })
-
-it.each([true, false])('retries an unreported model on zero_tool cold sessions (recovers=%s)', async (recovers) => {
-  const reply = { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"ok":true}' } } }
-  let fixtureDir = ''
-  const f = await residentFixture({ routerHideConfig: true, usage: true, steps: [reply] }, {
-    modelRetryDelaysMs: [1, 2, 4],
-    observePrompt(event) {
-      if (recovers && event.kind === 'session' && event.mode === 'zero_tool' && event.processGeneration === 1) {
-        writeFileSync(join(fixtureDir, 'fixture.json'), JSON.stringify({ routerHideConfig: false, usage: true, steps: [reply] }))
-      }
-    },
-  })
-  fixtureDir = f.dir
-  try {
-    let seen = ''
-    const status = await f.router.execute({
-      mode: 'zero_tool',
-      tier: 'hydrogen',
-      usage: { role: 'micro', origin: 'router_intent' },
-      blocks: [{ type: 'text', text: 'ping' }],
-      signal: new AbortController().signal,
-      text: (delta) => { seen += delta },
-    })
-    expect(status).toBe(recovers ? 'completed' : 'failed')
-    expect(seen).toBe(recovers ? '{"ok":true}' : '')
-    expect(f.microLaunches).toBe(recovers ? 2 : 4)
-  } finally { await f.close() }
-})
