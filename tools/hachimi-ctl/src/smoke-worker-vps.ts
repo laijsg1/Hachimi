@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { primaryMessageResponseSchema, type TurnV2 } from '@hachimi/protocol'
+import { taskThreadSchema, turnV2Schema, type TurnV2 } from '@hachimi/protocol'
 import { workerCacheSocket } from '../../../apps/server/src/acp/executor-socket.ts'
 import { vpsRouterIdentity } from '../../../apps/server/src/acp/router-vps.ts'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
@@ -36,6 +36,7 @@ async function main() {
   const marker = 'VPS-SMOKE-' + randomBytes(6).toString('hex')
   let chainId: string | undefined
   let homeScope: string | undefined
+  let targetTurnId: string | undefined
 
   try {
     await mkdir(dataDir, { recursive: true, mode: 0o700 })
@@ -61,7 +62,7 @@ async function main() {
       HACHIMI_WORKBENCH_WORKER_VERIFIED: 'true',
       HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED: 'true',
       HACHIMI_WORKBENCH_MULTISLOT_VERIFIED: 'true',
-      HACHIMI_PROJECT_EXECUTION_VERIFIED: 'true',
+      HACHIMI_PROJECT_EXECUTION_VERIFIED: 'false',
       HACHIMI_MAX_WORKER_SLOTS: '2',
       HACHIMI_ROUTER_MODEL_COORDINATION: 'false',
       HACHIMI_ROUTER_VERIFIED: 'false',
@@ -75,7 +76,6 @@ async function main() {
     const settled = Promise.withResolvers<TurnV2>()
     const terminalTasks = new Map<string, TurnV2>()
     const replies = new Map<string, string>()
-    let targetTurnId: string | undefined
     const subscription = gateway.subscribe((frame) => {
       if (frame.version !== 2) return
       if (frame.type === 'message.created' && frame.message.role === 'assistant' && frame.message.turnId) {
@@ -95,18 +95,20 @@ async function main() {
     const baseUrl = `http://127.0.0.1:${address.port}`
 
     try {
-      const response = await fetch(baseUrl + '/api/primary/messages', {
+      const response = await fetch(baseUrl + '/api/task-threads', {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
         body: JSON.stringify({
+          title: 'VPS Worker Smoke',
           localId: randomUUID(),
           text: `Reply directly with only the exact token ${marker}. Do not use tools.`,
         }),
       })
-      assert(response.status === 200 || response.status === 202, 'worker_smoke_post_failed: ' + response.status)
-      const accepted = primaryMessageResponseSchema.parse(await response.json())
-      assert(accepted.turn, 'worker_smoke_turn_missing')
-      targetTurnId = accepted.turn.id
+      assert(response.status === 200 || response.status === 201 || response.status === 202, 'worker_smoke_post_failed: ' + response.status)
+      const payload = await response.json() as { taskThread?: unknown; turn?: unknown }
+      taskThreadSchema.parse(payload.taskThread)
+      const acceptedTurn = turnV2Schema.parse(payload.turn)
+      targetTurnId = acceptedTurn.id
       {
         using preDb = openDatabase(dbPath)
         chainId = taskChainId(preDb, targetTurnId) ?? undefined
@@ -153,6 +155,7 @@ async function main() {
   } finally {
     if (homeScope) await workerCacheSocket(workbenchSocket, 'purge', homeScope).catch(() => undefined)
     if (chainId) await removeWorkerReportDir(workspace, chainId).catch(() => undefined)
+    if (targetTurnId && targetTurnId !== chainId) await removeWorkerReportDir(workspace, targetTurnId).catch(() => undefined)
     await rm(root, { recursive: true, force: true }).catch(() => undefined)
   }
 }
