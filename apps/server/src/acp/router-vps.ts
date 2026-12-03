@@ -158,7 +158,7 @@ export async function vpsRouterBoundary(options: { path: string; executable: str
       try {
         socket.write(proxyKey + '\n')
         await sendRouterPreface(socket, mode === 'coord' ? { version: 1, mode, activation, mount } : { version: 1, mode },
-          AbortSignal.any([signal, AbortSignal.timeout(5000)]))
+          AbortSignal.any([signal, AbortSignal.timeout(15_000)]))
         const processId = await negotiateUsageProtocol(socket, signal)
         return { ...executorUsageClient(socket, processId, Boolean(activation)), disconnected: closed }
       } catch (error) {
@@ -167,12 +167,15 @@ export async function vpsRouterBoundary(options: { path: string; executable: str
       }
     },
     async purge(homeScope?: string) {
-      const signal = AbortSignal.timeout(5000)
+      const signal = AbortSignal.timeout(15_000)
       const { socket } = await connect(signal)
       try {
         socket.write(proxyKey + '\n')
         await sendRouterPreface(socket, { version: 1, mode: 'purge', homeScope }, signal)
-      } finally { await closeSocket(socket) }
+      } finally {
+        if (signal.aborted) socket.destroy()
+        else await closeSocket(socket)
+      }
     },
     async cleanup() {},
   }

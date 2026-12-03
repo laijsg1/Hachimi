@@ -27,6 +27,7 @@ type TurnLease = {
   live: () => boolean
   tool: RouterTool
   requests: number
+  quotaExceeded: boolean
   accepting: boolean
   inflight: Set<Promise<void>>
   cleanupAbort: () => void
@@ -58,7 +59,7 @@ const toolParams = z.strictObject({
 })
 const descriptions = {
   list_workers: '列出本会话的 Worker ID、代次和状态。',
-  recall_context: '按 Worker ID、消息序号或检索词召回已结案的会话内容。',
+  recall_context: '按 Worker ID、消息序号或检索词召回已结案的会话内容，也可按 memory-index 中的 category 和 factKey 用 memory 指针分页读取记忆。',
   dispatch_worker: '为当前用户请求创建一个后台 Worker；若用户明显在追问或延续主线已结案 Worker，可附带其 chainId 或 continueTurnId 续接原任务链。',
   stop_worker: '按当前用户明确指令提议停止指定 Worker。收到 pending_verification 后结束本轮。',
   steer_worker: '按当前用户明确指令提议修改指定 Worker 的任务方向，指令须为用户原文摘录。收到 pending_verification 后结束本轮。',
@@ -134,7 +135,12 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
         isError: true,
       }
     }
-    if (++lease.requests > 48) throw new BrokerError(429, 'router_request_limit')
+    if (lease.quotaExceeded || ++lease.requests > 48) {
+      lease.quotaExceeded = true
+      return { isError: true, content: [{ type: 'text', text: JSON.stringify({
+        error: 'router_request_limit', message: '本轮协调调用次数已达上限',
+      }) }] }
+    }
     const inflight = Promise.withResolvers<void>()
     lease.inflight.add(inflight.promise)
     try {
@@ -226,7 +232,7 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
           }
           const onAbort = () => { lease.accepting = false }
           const lease: TurnLease = {
-            binding, signal, live, tool, requests: 0, accepting: true, inflight: new Set(),
+            binding, signal, live, tool, requests: 0, quotaExceeded: false, accepting: true, inflight: new Set(),
             cleanupAbort: () => signal.removeEventListener('abort', onAbort),
           }
           signal.addEventListener('abort', onAbort, { once: true })

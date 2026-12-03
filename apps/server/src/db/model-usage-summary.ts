@@ -47,10 +47,8 @@ export function readModelUsageSummary(db: DatabaseSync, query: ModelUsageQuery):
       const cacheHitRate = ratio(measuredCacheReadTokens ?? 0, measuredInputTokens ?? 0)
       const unmeasuredKnownInput = Number(row.unmeasured_known_input)
       const unmeasuredNullInput = Number(row.unmeasured_null_input)
-      const baseLowerBound = cacheHitRate === null ? null
+      const cacheHitRateLowerBound = unmeasuredNullInput > 0 ? null
         : ratio(measuredCacheReadTokens ?? 0, (measuredInputTokens ?? 0) + unmeasuredKnownInput)
-      const cacheHitRateLowerBound = baseLowerBound === null ? null
-        : unmeasuredNullInput > 0 ? baseLowerBound * (pairCoverage ?? 0) : baseLowerBound
       return {
         role: row.grouped_role as UsageContext['role'] | null,
         model: typeof row.grouped_model === 'string' ? row.grouped_model : null,

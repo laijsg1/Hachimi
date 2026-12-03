@@ -8,8 +8,16 @@ import { routerRoundWire } from './router-round-wire.ts'
 import { assertRouterCwd, routerToolName } from './scoped-router.ts'
 import type { ActiveRound, RouterBoundary, RouterContinuation, RouterExecutorOptions, RouterRound, RouterTransport } from './router-acp-executor.ts'
 
+export type RouterReservation = (() => void) & {
+  update?(state: 'starting' | 'active' | 'idle' | 'retiring'): void
+  hold?(held: boolean): void
+  touch?(): void
+  canCompact?(): boolean
+}
+
 export type RouterProcess = {
   transport: RouterTransport
+  reservation?: RouterReservation
   generation: number
   mode: RouterRound['mode']
   version: string | null
@@ -19,8 +27,10 @@ export type RouterProcess = {
   usage: ReturnType<typeof processPromptUsage>
   finalize?: Promise<void>
   permissionSettled?: Promise<void>
+  retryResume?: boolean
   retain?: string
   stopped?: boolean
+  storageDeadline?: AbortSignal
   stored?: boolean
   stop?: Promise<void>
   coordConnection?: RouterCoordConnection
@@ -35,13 +45,14 @@ export async function startRouterTransport(state: {
   boundary: RouterBoundary
   options: RouterExecutorOptions
   systemPromptAppend: string
-  reserve: (evict: () => void, options?: { role?: 'coord' | 'micro' }) => (() => void) | undefined
+  reserve: (evict: () => void, options?: { role?: 'coord' | 'micro'; starting?: boolean; routerId?: string }) => RouterReservation | undefined
   openConnection?: (sessionId: string, disconnected: () => void) => RouterCoordConnection
   generation: number
   current: () => ActiveRound | undefined
   process: () => RouterProcess | undefined
   attached: (proc: RouterProcess) => void
   exited: (proc: RouterProcess) => void
+  evict: (proc: RouterProcess) => void
   stop: (proc: RouterProcess) => Promise<void>
   failRound: (reason?: string) => void
 }, opening: ActiveRound) {
@@ -51,8 +62,7 @@ export async function startRouterTransport(state: {
   const coordConnection = opening.mode === 'coord' && opening.turnLease && state.openConnection
     ? state.openConnection(opening.continuation?.scope.routerId ?? opening.usage.productSessionId ?? 'coord', () => {
       if (proc && state.process() === proc && !proc.stop) {
-        state.failRound()
-        void state.stop(proc).catch(() => undefined)
+        fail()
       }
     })
     : undefined
@@ -61,9 +71,9 @@ export async function startRouterTransport(state: {
     ? { ...opening.continuation.scope, mount } : undefined
   const owner = () => state.current()
   const release = state.reserve(() => {
-    const current = state.process()
-    if (!state.current() && current) void state.stop(current).catch(() => undefined)
-  }, { role: opening.mode === 'coord' ? 'coord' : 'micro' })
+    if (proc && state.process() === proc) state.evict(proc)
+  }, { starting: true, routerId: opening.mode === 'coord' ? opening.continuation?.scope.routerId ?? opening.usage.productSessionId : undefined,
+    role: opening.mode === 'coord' ? 'coord' : 'micro' })
   if (!release) {
     coordConnection?.revoke()
     throw new Error('router_memory_unavailable')
@@ -80,6 +90,10 @@ export async function startRouterTransport(state: {
   const death = new AbortController()
   const fail = () => {
     if (state.process() !== proc) return
+    if (!proc.stop) {
+      proc.retain = undefined
+      proc.coordContinuation?.storageResult?.(false)
+    }
     state.failRound()
     void state.stop(proc).catch(() => undefined)
   }
@@ -123,7 +137,7 @@ export async function startRouterTransport(state: {
     },
   })
   const generation = state.generation
-  proc = { client, transport, sessions, death, generation, version: null, mode: opening.mode,
+  proc = { client, transport, reservation: release, sessions, death, generation, version: null, mode: opening.mode,
     coordConnection, usage: processPromptUsage(transport, generation, options.usageSink) }
   state.attached(proc)
   output.on('error', (error: Error) => {
@@ -136,7 +150,11 @@ export async function startRouterTransport(state: {
   input.pipe(transport.stdin, { end: false })
   transport.stdout.pipe(output)
   const exited = () => {
-    if (state.process() === proc && !proc.stop) owner()?.onDisconnected?.()
+    if (!proc.stop) {
+      proc.retain = undefined
+      proc.coordContinuation?.storageResult?.(false)
+      if (state.process() === proc) owner()?.onDisconnected?.()
+    }
     settle()
     death.abort()
     proc.coordConnection?.revoke()
@@ -145,15 +163,39 @@ export async function startRouterTransport(state: {
     output.destroy()
     proc.finalize ??= proc.usage.drain().then(async () => {
       try {
-        if (transport.seal) proc.stored = await transport.seal(proc.stop && transport.drained?.() !== false ? proc.retain : undefined)
-      } finally { await boundary.cleanup() }
+        const drained = proc.stop && transport.drained?.() !== false
+        const retain = drained ? proc.retain : undefined
+        const preservePrevious = Boolean(drained && proc.retryResume)
+        proc.stored = transport.seal ? await transport.seal(retain, preservePrevious) : Boolean((retain || preservePrevious) && await transport.stored?.())
+      } finally {
+        if (proc.stop && proc.coordContinuation) {
+          const cont = proc.coordContinuation
+          if (proc.retain && proc.stored && cont.verifyCompact) {
+            const timeout = proc.storageDeadline ?? AbortSignal.timeout(options.compactTimeoutMs ?? 30_000)
+            const invalid = Promise.withResolvers<false>()
+            const expire = () => invalid.resolve(false)
+            if (timeout.aborted) expire()
+            else timeout.addEventListener('abort', expire, { once: true })
+            try {
+              const valid = await Promise.race([cont.verifyCompact().catch(() => false), invalid.promise])
+              if (valid !== true) {
+                cont.invalidateBinding?.(typeof valid === 'string' ? valid : 'router_storage_unconfirmed')
+                proc.stored = false
+              }
+            } finally { timeout.removeEventListener('abort', expire) }
+          }
+          cont.storageResult?.(Boolean(proc.retain && proc.stored))
+        }
+        await boundary.cleanup()
+      }
       await transport.disconnected
     }).finally(release)
     state.exited(proc)
     return proc.finalize
   }
   void transport.closed.then(exited, exited).catch(() => undefined)
-  if (signal.aborted) signal.throwIfAborted()
+  signal.throwIfAborted()
+  if (opening.mode === 'coord') opening.continuation?.activated?.(proc.usage.processId, proc.generation)
   const initialized = await client.initialize(AbortSignal.any([signal, death.signal, AbortSignal.timeout(10_000)]))
   proc.version = initialized.agentInfo?.version ?? null
   return proc

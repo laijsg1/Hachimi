@@ -29,7 +29,12 @@ export async function sendRouterPreface(socket: Socket, input: unknown, signal: 
   header.writeUInt16BE(value.length, 1)
   socket.write(Buffer.concat([header, value]))
   const accepted = await readExecutorBytes(socket, 1, signal)
+  if (accepted[0] === 5) throw new Error('router_vps_busy')
+  if (accepted[0] === 6) throw new Error('router_vps_purging')
   if (accepted[0] !== marker) throw new Error('router_preface_rejected')
 }
 
-export function acceptRouterPreface(socket: Socket) { socket.write(Buffer.from([marker])) }
+export function acceptRouterPreface(socket: Socket, status: 'accepted' | 'busy' | 'purging' = 'accepted') {
+  return new Promise<void>((resolve, reject) => socket.write(Buffer.from([{ accepted: marker, busy: 5, purging: 6 }[status]]),
+    (error) => error ? reject(error) : resolve()))
+}

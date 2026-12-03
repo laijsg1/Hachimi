@@ -6,11 +6,12 @@ import { expect, it } from 'vitest'
 import { scopedWorkerInput } from '../src/acp/scoped-executor.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
-import { claimTask } from '../src/db/primary-tasks.ts'
+import { beginCancellation, recoverPrimaryTasks, settleCancellation } from '../src/db/steering.ts'
+import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { attachmentFormat } from '../src/services/attachment-format.ts'
 import { createAttachmentStore, maxPromptBytes } from '../src/services/attachments.ts'
-import { sealPartialWorkerReports } from '../src/services/report-sealing.ts'
+import { sealPartialWorkerReports, sealWorkerReports } from '../src/services/report-sealing.ts'
 
 it('holds disk quota across concurrent writes, reclaims expired orphans, and preserves newly stored files', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'hachimi-attachment-quota-'))
@@ -87,7 +88,7 @@ it('P1-6: sweep removes expired unbound uploads while preserving sealed partial 
     await mkdir(reportDir, { recursive: true })
     await writeFile(join(reportDir, 'draft.md'), '# Partial draft\nKept past 24h')
     const sealedNames = await sealPartialWorkerReports(db, directory, store, task, task.id)
-    expect(sealedNames).toEqual(['draft.md'])
+    expect(sealedNames.map(({ name }) => name)).toEqual(['draft.md'])
     const partialRow = db.prepare("SELECT id, origin, turn_id, message_id, created_at_ms FROM attachments WHERE turn_id = ? AND origin = 'report'").get(task.id) as {
       id: string; origin: string; turn_id: string; message_id: string | null; created_at_ms: number
     }
@@ -101,4 +102,85 @@ it('P1-6: sweep removes expired unbound uploads while preserving sealed partial 
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+it.each([false, true])('binds limited partial reports to one cancellation notice (steered=%s)', async (steer) => {
+  const directory = await mkdtemp(join(tmpdir(), 'partial-notice-'))
+  try {
+    using db = openDatabase(':memory:')
+    const store = createAttachmentStore(db, directory)
+    const session = initializePrimary(db, 1)
+    admitPrimaryMessage(db, session, { localId: 'input', text: 'report' }, {
+      now: 1, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes,
+    })
+    const turn = claimTask(db, session, 'worker', 'epoch', 2)!
+    const reportDir = join(directory, 'reports', turn.id)
+    await mkdir(reportDir, { recursive: true })
+    const large = Buffer.alloc(8 * 1024 * 1024)
+    for (let i = 0; i < 20; ++i) await writeFile(join(reportDir, i + '.md'), steer ? large : 'draft')
+    for (const name of ['0-private.json', '0-private.txt']) await writeFile(join(reportDir, name), 'shared cwd')
+    const links = Array.from({ length: 20 }, (_, i) => `[draft](reports/${i}.md)`).join(' ')
+    const completed = await sealWorkerReports(directory, store, turn, links)
+    expect(completed.attachments).toHaveLength(steer ? 4 : 8)
+    expect(completed.omitted).toBe(steer ? 16 : 12)
+    const [files, concurrent] = await Promise.all([sealPartialWorkerReports(db, directory, store, turn, turn.id, true),
+      sealPartialWorkerReports(db, directory, store, turn, turn.id, true)])
+    expect(concurrent).toEqual(files)
+    expect(files).toHaveLength(steer ? 4 : 8)
+    expect(files.every(({ name }) => name.endsWith('.md'))).toBe(true)
+    expect(await sealPartialWorkerReports(db, directory, store, turn, turn.id, true)).toEqual(files)
+    const total = db.prepare('SELECT sum(byte_size) AS total FROM attachments WHERE report_scope=?').get(turn.id)?.total
+    expect(total).toBe(steer ? 32 * 1024 * 1024 : 8 * 5)
+    beginCancellation(db, session, turn.id, turn.generation, 3, steer ? 'new direction' : undefined)
+    const result = settleCancellation(db, turn, 4, 'epoch', true)
+    expect(result?.message).toMatchObject({ role: 'system', kind: 'system_notice', attachments: files,
+      text: expect.stringContaining(steer ? '已改向' : '已停止') })
+    expect(db.prepare('SELECT count(*) AS n FROM attachments WHERE turn_id=? AND message_id=?').get(turn.id, result!.message!.id)?.n).toBe(files.length)
+    expect(db.prepare("SELECT 1 FROM delivery_outbox WHERE kind='done'").get()).toBeUndefined()
+    expect(settleCancellation(db, turn, 5, 'epoch', true)).toBeUndefined()
+    if (steer) {
+      const other = await store.seal('draft.md', Buffer.from('earlier attempt'), 'text/markdown', { turnId: turn.id, sessionId: session, reportScope: 'earlier' })
+      const expiry = Date.now() + 86_400_001
+      await store.sweep(expiry)
+      expect(await store.read(other.id)).toBeDefined()
+      const next = claimTask(db, session, 'worker', 'epoch', 6)!
+      completeTask(db, next, 'completed', 7, null)
+      await store.sweep(expiry)
+      expect(await store.read(other.id)).toBeUndefined()
+      expect(db.prepare('SELECT 1 FROM attachments WHERE id=?').get(other.id)).toBeUndefined()
+      expect(await store.read(files[0]!.id)).toBeDefined()
+    }
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+it('binds reports from distinct attempts with identical names when recovering cancellation', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'recover-reports-'))
+  const path = join(directory, 'cache.sqlite')
+  try {
+    const ids: string[] = []
+    {
+      using db = openDatabase(path)
+      const session = initializePrimary(db, 1)
+      admitPrimaryMessage(db, session, { localId: 'input', text: 'report' }, {
+        now: 1, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes,
+      })
+      const turn = claimTask(db, session, 'worker', 'epoch', 2)!
+      const store = createAttachmentStore(db, directory)
+      for (const scope of [turn.id, 'retry']) {
+        const root = join(directory, 'reports', scope)
+        await mkdir(root, { recursive: true })
+        await writeFile(join(root, 'draft.md'), scope)
+        const [file] = await sealPartialWorkerReports(db, directory, store, turn, scope)
+        ids.push(file!.id)
+      }
+      beginCancellation(db, session, turn.id, turn.generation, 3)
+    }
+    using db = openDatabase(path)
+    recoverPrimaryTasks(db, 4, 'restart')
+    const notices = db.prepare("SELECT id,attachments FROM messages WHERE kind='system_notice'").all()
+    expect(notices).toHaveLength(1)
+    expect(JSON.parse(String(notices[0]!.attachments)).map((file: { id: string }) => file.id)).toEqual(ids)
+    expect(new Set(ids).size).toBe(2)
+    expect(db.prepare('SELECT message_id FROM attachments').all()).toEqual(ids.map(() => ({ message_id: notices[0]!.id })))
+  } finally { await rm(directory, { recursive: true, force: true }) }
 })

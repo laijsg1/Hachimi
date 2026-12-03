@@ -192,7 +192,9 @@ VPS 的 Gateway 和 ACP 执行器使用同一组宿主路径。自定义根同�
 | Mac 和 VPS 隔离 | Mac 本机和标准 VPS 在平台自检通过、Antigravity 登录后自动就绪。在账号页登出可撤销 Router | Mac 由 Seatbelt 锁定文件与协调端口。VPS 独立系统账号、AppArmor 和 nftables 守住文件与网络边界。启动、登出和关闭清理当前网关掌管的缓存库存和凭据副本。平台边界或显式配置的指纹校验失败时，保留确定性派发和工作台控制 | [分平台签收步骤](./ACCEPTANCE_GUIDE.md#slice-5-router-实机签收)、[宿主边界与部署检查](../tools/hachimi-ctl/tests/router-isolation.test.ts) |
 
 
-Router 会话默认在最近可确认模型调用后的 60 分钟内续接，并在发送前检查预计上下文是否超过 100,000 token。通过 `HACHIMI_ROUTER_CACHE_IDLE_MS` 和 `HACHIMI_ROUTER_CACHE_CONTEXT_TOKENS` 可调整上限。空闲轮换只更新本地状态，模型调用仍由下一条请求触发。每个驻留 Router 进程预留 256 MiB。进程策略的 32 次上限只计新建会话，空闲驱逐保留合格库存。
+Router 默认连续闲置 30 分钟后收存。实测上下文达到 30,000 token 且有内存余量时先执行 `/compact`。新消息会等待进行中的收存，再从已确认的库存续接。可用 `HACHIMI_ROUTER_CACHE_IDLE_MS`、`HACHIMI_ROUTER_COMPACT_THRESHOLD_TOKENS` 和 `HACHIMI_ROUTER_COMPACT_TIMEOUT_MS` 调整计时和阈值。每个进程默认预留 288 MiB，可用 `HACHIMI_ROUTER_RESIDENT_RESERVE_MIB` 调整。用户停止已续接的回合且没有新增受限资料、已提交操作或待核验提案时，保留已排空的健康进程。下一条消息带有停止标注，沿用上次成功提交的水位。
+
+Router 冷启动按回应风格、个人资料、偏好和进行中事项的顺序装入最多 12 KiB 的记忆正文，其余条目列入 `memory-index`。压缩成功后的下一轮刷新 Worker、子会话目录和环境雷达，记忆只补发变化的正文和未变化条目的索引。索引条目可用 `recall_context` 按分类和事实键分页读取。刷新在本轮成功提交后生效。[记忆投影与召回测试](../apps/server/tests/router-memory.test.ts)
 
 ## Session-cache Slice 7A · 主线追问续链与追加信息（数据库 v21）
 

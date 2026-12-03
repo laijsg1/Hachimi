@@ -5,12 +5,14 @@ import type { QueueLane } from '../db/primary-tasks.ts'
 import type { DesktopLease } from './desktop-lease.ts'
 import type { MemoryBudget } from './memory-budget.ts'
 
-export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget, desktop, execute, publishFollower }: {
+export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget, reserveRouter = () => budget.reserveRouter(sessionId),
+  desktop, execute, publishFollower }: {
   db: ReturnType<typeof openDatabase>
   sessionId: string
   epoch: string
   shutdown: AbortSignal
   budget: MemoryBudget
+  reserveRouter?: () => ReturnType<MemoryBudget['reserveRouter']>
   desktop?: DesktopLease
   execute: (task: TurnV2) => Promise<void>
   publishFollower?: (task: TurnV2) => void
@@ -43,7 +45,7 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
       const now = Date.now()
       const lane = queuedTaskLane(db, sessionId, blocked, busy, now, waitUntil)
       if (!lane) return
-      const release = lane === 'router' ? budget.reserveRouter() : lane === 'worker' ? budget.reserveWorker() : reserveBackground(busy)
+      const release = lane === 'router' ? reserveRouter() : lane === 'worker' ? budget.reserveWorker() : reserveBackground(busy)
       if (!release) {
         blocked.push(lane)
         continue
@@ -96,6 +98,7 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
     })
   }
 
+  const unsubscribe = budget.onResidentReleased(wake)
   return {
     wake,
     async deferHeartbeat(target: string, run: (target: string) => Promise<void>) {
@@ -107,6 +110,7 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
     },
     async close() {
       closed = true
+      unsubscribe()
       clearTimeout(timer)
       heartbeat?.settle()
       heartbeat = undefined

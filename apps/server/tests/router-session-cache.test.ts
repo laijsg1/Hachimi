@@ -206,7 +206,7 @@ it('uses scoped pointers to read the rest of a long authenticated message and bl
   const text = '往返读取<&>"'.repeat(111) + randomUUID()
   const { message } = task(db, sessionId, randomUUID(), text, 100)
   let valid = true
-  const readback = createRouterReadback(db, { sessionId, watermarkSeq: message.seq, maxSettledOrder: 0 }, () => valid)
+  const readback = createRouterReadback(db, { sessionId, watermarkSeq: message.seq, maxSettledOrder: 0, memoryRevision: 1 }, () => valid)
   const pointer = messagePointer(sessionId, message.id, message.seq, text)
   const first = await readback.read({ pointer })
   expect(first).toMatchObject({ dataOnly: true, cursor: 0, nextCursor: expect.any(Number) })
@@ -255,7 +255,14 @@ it('enforces two-layer coord auth: connection-level methods work unleased, unlea
       expect(res.status).toBe(200)
       expect((await res.json() as { result: { isError?: boolean } }).result.isError).not.toBe(true)
     }
-    expect((await post('tools/call', { name: 'list_workers', arguments: {} })).status).toBe(429)
+    for (const n of [49, 50]) {
+      const res = await post('tools/call', { name: 'list_workers', arguments: {} })
+      expect(res.status, String(n)).toBe(200)
+      expect((await res.json()).result).toEqual({ isError: true, content: [{ type: 'text', text: JSON.stringify({
+        error: 'router_request_limit', message: '本轮协调调用次数已达上限',
+      }) }] })
+      expect(conn.lateCalls).toBe(1)
+    }
     expect(await lease1.drain()).toBe(true)
     expect(conn.live).toBe(true)
 
@@ -346,7 +353,7 @@ it('enforces two-layer coord auth: connection-level methods work unleased, unlea
   }
 })
 
-it('R11+R12: includes bypassed user/assistant messages in non-seed delta and appends batch instructions on non-seed batches', async () => {
+it('R11+R12: includes unconsumed user messages in non-seed delta and appends batch instructions on non-seed batches', async () => {
   using db = openDatabase(':memory:')
   const sessionId = initializePrimary(db, 1)
   const epoch = randomUUID()
@@ -378,6 +385,10 @@ it('R11+R12: includes bypassed user/assistant messages in non-seed delta and app
     text: 'Opened settings on desktop.', attachments: [], createdAtMs: 3100,
   })
 
+  const extra = Array.from({ length: 42 }, () => randomUUID())
+  for (const text of extra) insertTimelineMessage(db, { id: randomUUID(), sessionId, role: 'user', text, turnId: null,
+    localId: null, attachments: [], createdAtMs: 3200 })
+
   // Next batch of 2 messages going to Router on non-seed turn.
   const b1 = admitPrimaryMessage(db, sessionId, { localId: 'm3', text: 'Batch item A' }, {
     runEpoch: epoch, now: 4000, deterministic: false, desktop: false, maxPromptBytes: 12 * 1024 * 1024,
@@ -393,10 +404,7 @@ it('R11+R12: includes bypassed user/assistant messages in non-seed delta and app
   const material = projected.material(false)
 
   expect(material.background.map((entry) => entry.text)).toEqual([
-    'reply 1',
-    '/desktop open settings',
-    '好的，我来处理一下。',
-    'Opened settings on desktop.',
+    '/desktop open settings', ...extra.slice(0, 19),
   ])
   const blocks = await routerSessionPrompt({
     snapshot, material, sessionId, seed: false, controlTargets: [], recall: false,
@@ -404,7 +412,22 @@ it('R11+R12: includes bypassed user/assistant messages in non-seed delta and app
   const texts = blocks.filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text').map((b) => b.text)
   expect(texts[0]).toContain('下面按顺序给出多条认证 origin 消息')
   expect(texts.join('\n')).toContain('/desktop open settings')
-  expect(texts.join('\n')).toContain('Opened settings on desktop.')
+  expect(texts.join('\n')).not.toContain('Opened settings on desktop.')
+  expect(texts.join('\n')).toContain('bypassed')
+  insertRouterDecision(db, claimed.task, true, 6000)
+  const lease = prepareRouterDelivery(db, claimed.task, env, projected.members, projected.target, readRouterBinding(db, sessionId))!
+  expect(startRouterDelivery(db, lease, { sessionId: 's1', providerVersion: '1.0', model: 'neon', thought: 'medium' })).toBe(true)
+  const { tool } = createRouterTools(db, claimed.task, { signal: new AbortController().signal, maxSettledOrder: snapshot.maxSettledOrder,
+    opening: () => '', onMutation() {} })
+  const read = (pointer: typeof material.omitted, cursor?: number) => tool({ name: 'recall_context', callId: randomUUID(), input: { pointer, cursor } })
+  const pointer = material.omitted!
+  const page = await read(pointer) as { entries: { seq: number }[]; nextCursor: number }
+  expect(page.entries).toHaveLength(20)
+  expect(page.entries[0]!.seq).toBe(pointer.fromSeq)
+  const tail = await read(pointer, page.nextCursor)
+  expect(tail).toMatchObject({ nextCursor: null, entries: extra.slice(-3).map((text) => ({ text: expect.stringContaining(text) })) })
+  expect(await read({ ...pointer, sessionId: randomUUID() })).toHaveProperty('error')
+  expect(await read({ ...pointer, watermark: pointer.watermark + 1 })).toHaveProperty('error')
 })
 
 it('R7: does not cold-rotate on large image attachments, high token count, or long idle gap', async () => {
@@ -419,7 +442,7 @@ it('R7: does not cold-rotate on large image attachments, high token count, or lo
     const id = await cache.credential(undefined, true)
     const fakeCache = {
       router: cache,
-      routerLimits: { idleMs: 1000, contextTokens: 10_000, compactThresholdTokens: 30_000 },
+      routerLimits: { idleMs: 1000, compactThresholdTokens: 30_000 },
       routerAvailable: () => true,
       begin: async () => ({ signal: new AbortController().signal, release() {} }),
       allowRouter: async () => true,
@@ -450,6 +473,7 @@ it('R7: does not cold-rotate on large image attachments, high token count, or lo
       c.beforePrompt({ sessionId: 'agy-r7', providerVersion: '1.0', model: 'neon', thought: 'medium', processId: 'p1', processGeneration: 1 })
       c.observeContext(95_000)
       c.captured({ outcome: 'completed', capture: 'read', expectedCalls: 1, basis: 'inclusive', acp: { input: 95_000, output: 100, read: 0, readConflict: false }, calls: [{ rowid: 1, callKey: 'k', model: 'neon', inputTotal: 95_000, inputMiss: 95_000, cacheRead: 0, output: 100, pairStatus: 'known', evidence: 'both' }] })
+      c.storageResult?.(true)
       c.settled(true, true)
       return 'completed'
     })
@@ -471,12 +495,20 @@ it('R7: does not cold-rotate on large image attachments, high token count, or lo
     const t2 = claimTask(db, sessionId, 'router', epoch, 502_000)!
     insertRouterDecision(db, t2, true, 502_000)
 
+    const before = readRouterBinding(db, sessionId)!
+    const checkpoint = readRouterSession(db, sessionId)
+    expect(await continuation(t2, readTaskContext(db, t2), new AbortController().signal, [], false,
+      async () => 'router_vps_purging')).toBe('router_vps_purging')
+    expect(readRouterBinding(db, sessionId)).toMatchObject({ homeScope: before.homeScope, status: 'ready',
+      storageConfirmed: before.storageConfirmed, sessionId: before.sessionId, processId: before.processId })
+    expect(readRouterSession(db, sessionId)).toEqual(checkpoint)
     let resumedId: string | undefined
     await continuation(t2, readTaskContext(db, t2), new AbortController().signal, [], false, async ({ continuation: c }) => {
       resumedId = c.scope.sessionId
       c.beforePrompt({ sessionId: 'agy-r7', providerVersion: '1.0', model: 'neon', thought: 'medium', processId: 'p2', processGeneration: 2 })
       c.observeContext(96_000)
       c.captured({ outcome: 'completed', capture: 'read', expectedCalls: 1, basis: 'inclusive', acp: { input: 96_000, output: 100, read: 0, readConflict: false }, calls: [{ rowid: 2, callKey: 'k2', model: 'neon', inputTotal: 96_000, inputMiss: 1000, cacheRead: 95_000, output: 100, pairStatus: 'known', evidence: 'both' }] })
+      c.storageResult?.(true)
       c.settled(true, true)
       return 'completed'
     })
@@ -527,8 +559,5 @@ it('P1-8: backfills intervening messages up to batch leader seq without duplicat
   const snapshot = readTaskContext(db, claimed.task)
   const material = projectRouterInput(db, claimed.task, snapshot, previous, 6000).material(false)
 
-  expect(material.background.map((entry) => entry.text)).toEqual([
-    'reply 1',
-    'Intervening worker reply at N+1',
-  ])
+  expect(material.background.map((entry) => entry.text)).toEqual([])
 })

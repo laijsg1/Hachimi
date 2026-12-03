@@ -45,7 +45,7 @@ export function TaskThreadPane({ entry, view, desktop, mode, constrained, setMod
   const showToolbar = Boolean(statusKey || activeTask || (desktop && !constrained))
 
   async function stopActive() {
-    if (!activeTask || !connected || stopping || activeTask.executionStatus === 'cancelling') return
+    if (!activeTask || !connected || stopping || (activeTask.source !== 'worker' && activeTask.executionStatus === 'cancelling')) return
     setStopping(true)
     try { await conversationActions.stop(activeTask) } finally { setStopping(false) }
   }
@@ -92,7 +92,7 @@ export function TaskThreadPane({ entry, view, desktop, mode, constrained, setMod
           <div className="task-pane-modes">
             {activeTask && (
               <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 rounded-full px-2.5 text-xs"
-                disabled={!connected || stopping || activeTask.executionStatus === 'cancelling'}
+                disabled={!connected || stopping || (activeTask.source !== 'worker' && activeTask.executionStatus === 'cancelling')}
                 onClick={() => void stopActive()}>
                 <Square size={12} aria-hidden="true" /><span>停止</span>
               </Button>

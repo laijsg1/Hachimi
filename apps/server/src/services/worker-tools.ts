@@ -17,8 +17,18 @@ export async function desktopManifest(bridge: DesktopMount['bridge'], lease: Des
   if (required) throw new BrokerError(502, 'desktop_mcp_upstream_unavailable')
 }
 
-function qualifiedTool(name: string) {
-  return /^(?:mcp_)?(hachimi(?:_[1-9]\d*)?)(?:_[a-f0-9]{8})?[_./:]([A-Za-z0-9_-]+)$/u.exec(name)
+export function mountedWorkerTool(names: ReadonlyMap<string, ReadonlySet<string>>, tool: string) {
+  const qualified = tool.replace(/^mcp_/u, '')
+  if (/^hachimi_coord[_./:]/u.test(qualified)) return false
+  let matches = 0
+  for (const [server, tools] of names) {
+    if (!qualified.startsWith(server)) continue
+    const rest = qualified.slice(server.length)
+    if (/^[_./:]/u.test(rest) && tools.has(rest.slice(1))) matches++
+    const decorated = /^_[a-f0-9]{8}[_./:](.+)$/u.exec(rest)
+    if (decorated?.[1] && tools.has(decorated[1])) matches++
+  }
+  return matches === 1
 }
 
 export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: TurnProgress, signal: AbortSignal, options: {
@@ -34,7 +44,7 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
   const names = new Map(servers.map((server, index) => [server.name, new Set(mounted.connectorTools[index])]))
   const revokers: (() => void | Promise<void>)[] = [mounted.revoke]
   const signature = formatMcpCapabilitySignature({
-    v: 1,
+    v: 2, serverNames: mounted.serverNames, handback: handbackMounted,
     connectors: mounted.capabilities,
     ...(desktop?.tools.length ? { desktop: toolCapabilityMap(desktop.tools) } : {}),
     ...(workbench.length ? { workbench: toolCapabilityMap(workbench) } : {}),
@@ -76,9 +86,9 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
     workbench: Boolean(workbenchNames?.size), recall: Boolean(recallNames?.size), handback: Boolean(handbackMount),
     omittedTools: mounted.omittedCount > 0 ? { count: mounted.omittedCount, toolkits: mounted.omittedToolkits } : undefined,
     governs(tool: string) {
-      const qualified = qualifiedTool(tool)
-      if (qualified?.[1] && qualified[2]) return names.get(qualified[1])?.has(qualified[2]) ?? false
-      return Boolean(browserServer && (browserTool.test(tool) || tool === 'list_vault_logins') && names.get(browserServer)?.has(tool))
+      if (tool.startsWith('mcp_') || tool.startsWith('hachimi')) return mountedWorkerTool(names, tool)
+      return Boolean(browserServer && (browserTool.test(tool) || tool === 'list_vault_logins') && names.get(browserServer)?.has(tool)
+        && [...names.values()].filter((mounted) => mounted.has(tool)).length === 1)
     },
   }
 }

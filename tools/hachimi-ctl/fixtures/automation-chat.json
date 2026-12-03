@@ -6,7 +6,7 @@
       "startsWith": "每周核对公开报告",
       "steps": [{
         "type": "mcp_call",
-        "server": "hachimi",
+        "server": "hachimi_workbench",
         "name": "create_routine",
         "arguments": {
           "name": "核对公开报告",
@@ -22,7 +22,7 @@
       "startsWith": "巡检时核对公开公告",
       "steps": [{
         "type": "mcp_call",
-        "server": "hachimi",
+        "server": "hachimi_workbench",
         "name": "set_heartbeat_tasks",
         "arguments": { "tasks": ["核对公开公告"] },
         "expectPrefix": "{"
@@ -33,7 +33,7 @@
       "startsWith": "取消公开公告巡检",
       "steps": [{
         "type": "mcp_call",
-        "server": "hachimi",
+        "server": "hachimi_workbench",
         "name": "set_heartbeat_tasks",
         "arguments": { "tasks": [] },
         "expectPrefix": "{"

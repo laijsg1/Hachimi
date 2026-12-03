@@ -6,7 +6,6 @@ const product = 'apps/web/src/product/probe.tsx'
 const serverService = 'apps/server/src/services/probe.ts'
 const serverDb = 'apps/server/src/db/probe.ts'
 const scenario = 'tools/hachimi-ctl/tests/probe.test.ts'
-const scenarioSupport = 'tools/hachimi-ctl/tests/support/probe.ts'
 const sdk = '@agentclientprotocol/sdk'
 const child = 'node:child_process'
 const comment = (text) => '/' + '* ' + text + ' *' + '/\n'
@@ -65,6 +64,8 @@ describe('ESLint trust rules', () => {
     [serverService, 'declare const randomUUID: () => string; export const opts = { systemPrompt: { append: randomUUID() } }', 'hachimi/no-prompt-cache-breaker'],
     [serverService, 'declare const randomUUID: () => string; declare const url: string; export const mcp = { type: "http", name: "coord_" + randomUUID(), url }', 'hachimi/no-prompt-cache-breaker'],
     [serverService, 'declare const task: { id: string }; declare const url: string; export const mcp = { type: "http", name: "coord_" + task.id, url }', 'hachimi/no-prompt-cache-breaker'],
+    [serverService, 'declare const count: number; declare const url: string; export const mcp = { type: "http", name: "hachimi_" + count, url }', 'hachimi/no-prompt-cache-breaker'],
+    [serverService, 'declare const servers: unknown[]; declare const url: string; export const mcp = { type: "http", name: "hachimi_" + servers.length, url }', 'hachimi/no-prompt-cache-breaker'],
     [serverService, 'export const envKey = "AGY_CLI_AUTO_COMPACT_OVERRIDE"', 'hachimi/no-prompt-cache-breaker'],
     [serverService, 'declare const client: { newSession(cwd: string): Promise<void> }; export const run = (cwd: string) => client.newSession(cwd)', 'hachimi/no-prompt-cache-breaker'],
     [serverService, 'const conn = { get live() { return true }, id: 1 }; export const bad = { ...conn }', 'hachimi/no-spread-live-getters'],
@@ -92,9 +93,8 @@ describe('ESLint trust rules', () => {
     ['tools/hachimi-ctl/src/isolated-process.ts', 'import { spawn } from "' + child + '"'],
     ['apps/server/src/db/probe.ts', 'import { DatabaseSync } from "node:sqlite"'],
     ['apps/composio-broker/src/db/probe.ts', 'import { DatabaseSync } from "node:sqlite"'],
-    [scenarioSupport, 'export async function pollPort() { await new Promise((resolve) => setTimeout(resolve, 100)) }'],
     [serverService, 'declare function readBody(): string; export const opts = { systemPromptAppend: readBody() }'],
-    [serverService, 'declare const url: string; declare const count: number; export const servers = [{ type: "http", name: "hachimi_coord", url }, { type: "http", name: "hachimi_" + count, url }]'],
+    [serverService, 'declare const url: string; declare const digest: string; export const servers = [{ type: "http", name: "hachimi_coord", url }, { type: "http", name: "hachimi_c_" + digest, url }]'],
     ['apps/server/src/acp/router-acp-executor.ts', 'declare const client: { newSession(cwd: string): Promise<void> }; export const run = (cwd: string) => client.newSession(cwd)'],
     [serverService, 'const data = { live: true, id: 1 }; export const ok = { ...data }'],
     [serverService, 'const conn = { get live() { return true }, id: 1 }; export const ok = { get live() { return conn.live }, id: conn.id }'],

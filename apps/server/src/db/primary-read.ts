@@ -45,7 +45,7 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
         SELECT t.parent_turn_id, c.depth + 1 FROM turns t JOIN chain c ON c.id = t.id WHERE c.depth < 8
       )
       SELECT s.instruction, s.kind, s.target_turn_id, s.expected_generation, c.depth FROM chain c JOIN steer_queue s ON s.successor_turn_id = c.id
-      WHERE s.status = 'consumed' ORDER BY c.depth DESC, s.created_at_ms ASC, s.rowid ASC
+      WHERE s.status = 'consumed' ORDER BY c.depth DESC, COALESCE(s.source_message_seq, 9223372036854775807) ASC, s.created_at_ms ASC, s.rowid ASC
     `).all(task.id)
     const thread = db.prepare(`
       SELECT th.inherited_context, th.primary_session_id, th.source_message_id, t.user_message_id AS initial_origin

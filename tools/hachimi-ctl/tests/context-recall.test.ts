@@ -45,7 +45,7 @@ it.each([false, true])('recalls a sealed report from a scoped Worker with connec
   const keys = join(root, 'vault.keys.json')
   const capture = join(root, 'recall-grant.json')
   const config = join(root, 'recall-fixture.json')
-  const recallServer = combined ? 'hachimi_3' : 'hachimi_1'
+  const recallServer = 'hachimi'
   const call = (server: string, query: string, expectPrefix = dataPrefix) => ({
     type: 'mcp_call', server, name: 'recall_context', arguments: { query }, expectPrefix,
   })
@@ -57,8 +57,8 @@ it.each([false, true])('recalls a sealed report from a scoped Worker with connec
       { startsWith: 'Recall source', steps: [
         gate('recall-ready'), call(recallServer, 'modelzx9'), call(recallServer, '模型'), call(recallServer, '"'),
         ...(combined ? [
-          { type: 'mcp_call', server: 'hachimi', name: 'read', expect: 'broker_succeeded' },
-          { type: 'mcp_call', server: 'hachimi_1', name: 'browser_navigate', expect: '已打开测试网页',
+          { type: 'mcp_call', server: 'hachimi_c_c7f88714a8ea', name: 'read', expect: 'broker_succeeded' },
+          { type: 'mcp_call', server: 'hachimi_desktop', name: 'browser_navigate', expect: '已打开测试网页',
             arguments: { url: 'http://example.test/' } },
         ] : []),
       ] },

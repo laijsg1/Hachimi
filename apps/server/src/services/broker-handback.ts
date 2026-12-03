@@ -7,7 +7,6 @@ import type { HandbackInput } from '../db/worker-handbacks.ts'
 import type { BrokerGrant, createBrokerGrants, HandbackBinding } from './broker-grants.ts'
 import { BrokerError } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
-import { brokerServerName } from './broker-recall.ts'
 import type { TurnProgress } from './turn-progress.ts'
 
 export type HandbackPayload = HandbackInput
@@ -45,7 +44,7 @@ export function mountHandback(
   task: TurnV2,
   progress: TurnProgress,
   signal: AbortSignal,
-  index: number,
+  _index: number,
   context: Partial<HandbackContext> = {},
 ) {
   if (!handbackEnabled(db, task)) return
@@ -59,7 +58,7 @@ export function mountHandback(
     handback: true, context: fullContext,
   }, task, progress, signal)
   const server = {
-    type: 'http', name: brokerServerName(index), url,
+    type: 'http', name: 'hachimi_handback', url,
     headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
   } satisfies McpServer
   return {

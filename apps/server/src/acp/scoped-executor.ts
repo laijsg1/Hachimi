@@ -22,7 +22,7 @@ function brokerServers(servers: unknown[], brokerPort: number | undefined) {
   const names = new Set<string>()
   for (const server of servers) {
     if (!isRecord(server) || Object.keys(server).length !== 4 || server.type !== 'http' || typeof server.name !== 'string'
-      || !/^hachimi(?:_[1-9]\d*)?$/u.test(server.name) || names.has(server.name)
+      || !/^hachimi(?:_(?:workbench|desktop|handback|c_[a-f0-9]{12}))?$/u.test(server.name) || names.has(server.name)
       || server.url !== 'http://127.0.0.1:' + brokerPort + '/mcp'
       || !Array.isArray(server.headers) || server.headers.length !== 1) return false
     const [header] = server.headers as unknown[]

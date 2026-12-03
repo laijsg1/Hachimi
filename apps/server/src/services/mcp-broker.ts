@@ -18,7 +18,7 @@ import type { DesktopMount } from './broker-desktop.ts'
 import { dispatchHandback, handbackDefinition, mountHandback } from './broker-handback.ts'
 import type { HandbackContext } from './broker-handback.ts'
 import { handbackEnabled } from '../db/worker-handbacks.ts'
-import { brokerServerName, dispatchRecall, mountRecall, readRecall, recallDefinition, recallEnabled } from './broker-recall.ts'
+import { dispatchRecall, mountRecall, readRecall, recallDefinition, recallEnabled } from './broker-recall.ts'
 import type { RecallBoundary } from '../db/context-recall.ts'
 import type { BrokerGrant } from './broker-grants.ts'
 import { dispatchWorkbench } from './broker-workbench.ts'
@@ -27,7 +27,7 @@ import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import { defaultBrokerToolBudget, measureToolBudget, pickBrokerTools, selectBrokerTools } from './broker-tool-budget.ts'
 import type { SelectToolsWithModel } from './broker-tool-budget.ts'
-import { brokerToolSchema, canonicalJson, formatMcpCapabilitySignature, hash, toolCapabilityMap, toolDefinition } from './broker-tools.ts'
+import { connectorServerName, brokerToolSchema, canonicalJson, formatMcpCapabilitySignature, hash, toolCapabilityMap, toolDefinition } from './broker-tools.ts'
 import type { BrokerTool, McpCapabilitySignature, RegisteredTool } from './broker-tools.ts'
 import type { ConnectorRuntime } from './connector-runtime.ts'
 import type { GatewayEvents } from './gateway-events.ts'
@@ -153,12 +153,12 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     workbenchDefinitions(task: TurnV2) {
       return task.source === 'worker' && workbenchTools ? [...workbenchTools.values()].map(({ definition }) => definition) : []
     },
-    mountWorkbench(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number, onExternalCall: () => void, names: ReadonlySet<string>) {
+    mountWorkbench(task: TurnV2, progress: TurnProgress, signal: AbortSignal, _index: number, onExternalCall: () => void, names: ReadonlySet<string>) {
       if (!workbenchTools || task.source !== 'worker') return
       const grant = grants.issue({
         turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, tools: new Map([...workbenchTools].filter(([name]) => names.has(name))),
       }, task, progress, signal, onExternalCall)
-      const server = { type: 'http', name: brokerServerName(index), url: listener.url,
+      const server = { type: 'http', name: 'hachimi_workbench', url: listener.url,
         headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
       } satisfies McpServer
       return { server, revoke() {
@@ -242,6 +242,8 @@ export async function createMcpBroker(ctx: BrokerOptions) {
             tools: toolCapabilityMap(grantedTools.map((name) => catalog.get(account.id)!.get(name)!)),
           }]),
       )
+      const serverNames = Object.fromEntries(accounts.map(({ account }) => [connectorServerName(account.id), account.id]))
+      if (Object.keys(serverNames).length !== accounts.length) throw new BrokerError(409, 'connector_server_name_conflict')
       try {
         for (const { account, grantedTools } of accounts) {
           const names = selected.get(account.id)
@@ -251,7 +253,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
             runEpoch: task.runEpoch, turnId: task.id, executionGeneration: task.generation, connectionId: account.connection_id,
             connectedAccountId: account.id, credentialVersion: account.credential_version, grantedTools: available,
           }, task, progress, signal, onExternalCall)
-          servers.push({ type: 'http', name: brokerServerName(servers.length), url: listener.url,
+          servers.push({ type: 'http', name: connectorServerName(account.id), url: listener.url,
             headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }] })
           issued.push(grant)
           connectorTools.push(available)
@@ -260,8 +262,8 @@ export async function createMcpBroker(ctx: BrokerOptions) {
         lifetime.abort()
         throw error
       }
-      const signature = formatMcpCapabilitySignature({ v: 1, connectors: capabilities })
-      return { servers, connectorTools, extraTools, budget, omittedCount, omittedToolkits, signature, capabilities,
+      const signature = formatMcpCapabilitySignature({ v: 2, connectors: capabilities, serverNames })
+      return { servers, connectorTools, extraTools, budget, omittedCount, omittedToolkits, signature, capabilities, serverNames,
         async revoke() {
           lifetime.abort()
           await Promise.all(issued.map((grant) => grant.drain()))

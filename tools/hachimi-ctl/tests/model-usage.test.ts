@@ -101,7 +101,7 @@ it('reports the same mixed Worker window through the service, authenticated HTTP
       env: { ...process.env, HACHIMI_AUTH_TOKEN: fixture.headers.authorization.slice('Bearer '.length) },
     })
     expect(summaryCli.exitCode, summaryCli.errors).toBe(0)
-    expect(summaryCli.output).toContain('cacheHitRateLowerBound=')
+    expect(summaryCli.output).toContain('cacheHitRateLowerBound=无法给出')
     expect(summaryCli.output).toContain('pairCoverage=')
     const stored = JSON.stringify([
       db.prepare('SELECT * FROM usage_attempts').all(), db.prepare('SELECT * FROM usage_calls').all(),

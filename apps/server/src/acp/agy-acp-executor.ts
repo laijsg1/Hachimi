@@ -16,6 +16,7 @@ import type { PromptObserver } from './prompt-observer.ts'
 import type { ProjectLaunch } from './project-execution.ts'
 
 type ExecutorOptions = LaunchOptions & {
+  cancelMs?: number
   systemPromptAppend?: string; projectLaunch?: ProjectLaunch; scopedLaunch?: ProjectLaunch
   sessionCache?: ReturnType<typeof createSessionCache>; remoteCache?: boolean; observePrompt?: PromptObserver; usageSink?: ModelUsageSink
 }
@@ -77,6 +78,7 @@ export class AgyAcpExecutor implements AgentExecutor {
     let cleanup: (() => Promise<void>) | undefined
     const invalidMode = new AbortController()
     const signal = AbortSignal.any([turn.signal, invalidMode.signal])
+    const retired = Promise.withResolvers<'cancelled' | 'interrupted_unknown'>()
     try {
       let launch = this.options
       if (continuation && this.sessionCacheBackend === 'local') {
@@ -157,7 +159,6 @@ export class AgyAcpExecutor implements AgentExecutor {
       const quiescence = run.then(() => undefined, async (error: unknown) => {
         if (!(error instanceof RequestError)) await runningWorker.process.closed
       }).finally(() => recording)
-      const retired = Promise.withResolvers<'cancelled' | 'interrupted_unknown'>()
       cancellation = addAbortListener(signal, () => {
         void client.cancel(id).catch(() => undefined)
         timeout = setTimeout(() => {
@@ -171,9 +172,14 @@ export class AgyAcpExecutor implements AgentExecutor {
             retired.resolve('cancelled')
           } else {
             runningWorker.stopping ??= runningWorker.process.stop()
-            void runningWorker.stopping.then(() => retired.resolve(continuation ? 'interrupted_unknown' : 'cancelled'), () => retired.resolve('interrupted_unknown'))
+            void runningWorker.stopping.then(() => {
+              const drained = runningWorker.process.drained?.()
+              const cancelled = turn.signal.aborted && !invalidMode.signal.aborted && drained !== false
+                && (!continuation || (turn.signal.reason === 'user_cancel' && runningWorker.exited && drained === true))
+              retired.resolve(cancelled ? 'cancelled' : 'interrupted_unknown')
+            }, () => retired.resolve('interrupted_unknown'))
           }
-        }, 2000).unref()
+        }, this.options.cancelMs ?? 5000).unref()
       })
       const response = await Promise.race([run, retired.promise])
       if (observer && typeof response !== 'string') observePrompt(observer, {
@@ -181,7 +187,8 @@ export class AgyAcpExecutor implements AgentExecutor {
       })
       if (invalidMode.signal.aborted) return 'interrupted_unknown'
       if (typeof response === 'string') return response
-      promptSettled = !forceStopped && (response.stopReason === 'end_turn' || response.stopReason === 'cancelled')
+      if (forceStopped) return await retired.promise
+      promptSettled = response.stopReason === 'end_turn' || response.stopReason === 'cancelled'
       modelCallMs = Date.now()
       contextTokens = active.get(id)?.contextTokens
       if (first && !dedicated && !turn.signal.aborted) sessions.set(turn.sessionId, { id, model })
@@ -191,9 +198,10 @@ export class AgyAcpExecutor implements AgentExecutor {
       const status = providerStatus(error)
       if (status !== undefined && (!turn.routeModel || status !== 429 || prompted)) turn.onProviderError?.(status)
       if (prompted && worker && (worker.stopping || worker.exited || !(error instanceof RequestError))) {
-        if (worker.stopping && turn.signal.aborted) {
-          const drained = await worker.stopping.then(() => true, () => false)
-          if (drained) return continuation ? 'interrupted_unknown' : 'cancelled'
+        if (forceStopped) return invalidMode.signal.aborted ? 'interrupted_unknown' : await retired.promise
+        if (worker.stopping && turn.signal.aborted && !continuation && !invalidMode.signal.aborted) {
+          const drained = await worker.stopping.then(() => worker?.process.drained?.() !== false, () => false)
+          if (drained) return 'cancelled'
         }
         if (!worker.exited) {
           worker.stopping ??= worker.process.stop()
@@ -215,7 +223,8 @@ export class AgyAcpExecutor implements AgentExecutor {
         try {
           if (fresh && worker && !worker.exited) {
             if (continuation && promptSettled) await recording
-            await (worker.stopping ??= worker.process.stop(promptSettled))
+            if (forceStopped && worker.stopping) await worker.stopping.catch(() => undefined)
+            else await (worker.stopping ??= worker.process.stop(promptSettled))
           }
           else if (worker && !worker.users.size && (worker.detached || worker.retiring.size) && !worker.stopping && !worker.exited) {
             worker.stopping = worker.process.stop()

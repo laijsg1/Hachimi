@@ -1,3 +1,5 @@
+import { settleCancelledRouter } from './router-sessions.ts'
+import type { RouterCancellationProof } from './router-sessions.ts'
 import { ensureTaskChain } from './task-chains.ts'
 import { workerDeliveryUnknown } from './session-bindings.ts'
 import { randomUUID } from 'node:crypto'
@@ -47,7 +49,7 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
   const rows = db.prepare(`
     SELECT rowid, id, instruction, kind FROM steer_queue
     WHERE target_turn_id = ? AND expected_generation = ? AND status = 'pending'
-    ORDER BY created_at_ms ASC, rowid ASC
+    ORDER BY COALESCE(source_message_seq, 9223372036854775807) ASC, created_at_ms ASC, rowid ASC
   `).all(task.id, task.generation).filter((row) => typeof row.instruction === 'string')
   if (!rows.length) return
   db.prepare(`
@@ -94,7 +96,7 @@ function holdPendingSteers(db: DatabaseSync, task: TurnV2, now: number, message?
   const rows = db.prepare(`
     SELECT instruction, kind FROM steer_queue
     WHERE target_turn_id = ? AND status = 'pending'
-    ORDER BY created_at_ms ASC, rowid ASC
+    ORDER BY COALESCE(source_message_seq, 9223372036854775807) ASC, created_at_ms ASC, rowid ASC
   `).all(task.id)
   if (rows.length) {
     db.prepare(`
@@ -122,7 +124,7 @@ function holdPendingSteers(db: DatabaseSync, task: TurnV2, now: number, message?
   return items.length === 1 ? items[0]!.instruction : items.map(({ instruction }) => instruction).join('\n\n')
 }
 
-export function settleCancellation(db: DatabaseSync, task: TurnV2, now: number, epoch: string, drained: boolean) {
+export function settleCancellation(db: DatabaseSync, task: TurnV2, now: number, epoch: string, drained: boolean, proof?: RouterCancellationProof) {
   return transaction(db, () => {
     const committed = task.source === 'router' && finishCommittedRouter(db, task, now)
     if (committed) return { ...committed, successor: undefined }
@@ -136,7 +138,10 @@ export function settleCancellation(db: DatabaseSync, task: TurnV2, now: number, 
     const result = terminalTask(db, task, uncertain ? 'interrupted_unknown' : watchdogReason ? 'failed' : 'cancelled',
       now, uncertain ? uncertainReason : watchdogReason ?? null, undefined, true)
     if (!result) return
-    if (task.source === 'router') cancelRouterDecision(db, task, now)
+    if (task.source === 'router') {
+      if (proof) settleCancelledRouter(db, task, proof, !uncertain && !watchdogReason)
+      cancelRouterDecision(db, task, now)
+    }
     const heldSteerInstruction = uncertain ? holdPendingSteers(db, task, now, result.message) : undefined
     const successor = uncertain ? undefined : continueSteer(db, task, now, epoch)
     settleContextEntry(db, task.sessionId, task.userMessageId, now)
@@ -186,17 +191,17 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
   })
 }
 
-export function stalledTasks(db: DatabaseSync, sessionId: string, now: number, cutoff: number) {
+export function stalledTasks(db: DatabaseSync, sessionId: string, now: number, cutoff: number, preparationMs = 0) {
   return db.prepare(`
     SELECT t.* FROM turns t WHERE (t.session_id = ? OR EXISTS (
       SELECT 1 FROM task_threads WHERE session_id = t.session_id AND primary_session_id = ?
     )) AND t.source IN ('worker','routine','router') AND t.execution_status = 'running'
       AND CASE WHEN t.source = 'router' THEN coalesce((
         SELECT c.deadline_ms + ? FROM router_checks c WHERE c.router_turn_id = t.id AND c.state <> 'done'
-      ), t.started_at_ms + 55_000) <= ?
+      ), t.started_at_ms + 55_000 + ?) <= ?
       ELSE t.heartbeat_at_ms <= ? OR EXISTS (
         SELECT 1 FROM permission_requests p WHERE p.turn_id = t.id
         AND p.status IN ('pending','expired') AND p.expires_at_ms <= ?
       ) END
-  `).all(sessionId, sessionId, routerCheckWatchdogGraceMs, now, cutoff, now).map(turnV2From)
+  `).all(sessionId, sessionId, routerCheckWatchdogGraceMs, preparationMs, now, cutoff, now).map(turnV2From)
 }

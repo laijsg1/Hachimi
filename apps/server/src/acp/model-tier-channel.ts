@@ -45,7 +45,8 @@ export class ModelTierChannel {
     if (lane === 'background' && round.mode !== 'zero_tool') return Promise.resolve({ status: 'failed', preempted: false })
     if (lane === 'background' && !this.backgroundAllowed()) return Promise.resolve({ status: 'cancelled', preempted: true })
     const controller = new AbortController()
-    const signal = AbortSignal.any([round.signal, controller.signal, AbortSignal.timeout(timeoutMs)])
+    const deadline = addAbortListener(AbortSignal.timeout(timeoutMs), () => controller.abort('watchdog'))
+    const signal = AbortSignal.any([round.signal, controller.signal])
     const result = Promise.withResolvers<{ status: Status; preempted: boolean }>()
     const queue = this.queues[lane]
     const job: Job = {
@@ -55,7 +56,7 @@ export class ModelTierChannel {
     const abort = addAbortListener(signal, () => {
       const index = queue.indexOf(job)
       if (index < 0) {
-        if (this.current === job) round.onDisconnected?.()
+        if (this.current === job && !round.signal.aborted) round.onDisconnected?.()
         return
       }
       queue.splice(index, 1)
@@ -67,7 +68,7 @@ export class ModelTierChannel {
       this.current.controller.abort()
     }
     this.pump()
-    return result.promise.finally(() => abort[Symbol.dispose]())
+    return result.promise.finally(() => { deadline[Symbol.dispose](); abort[Symbol.dispose]() })
   }
 
   async execute(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? 35_000 : 30_000): Promise<Status> {
@@ -120,7 +121,7 @@ export class ModelTierChannel {
 
   retire() {
     this.retirement ??= Promise.resolve().then(async () => {
-      this.current?.controller.abort()
+      this.current?.controller.abort('shutdown')
       for (const queue of Object.values(this.queues)) {
         for (const job of queue.splice(0)) job.settle('cancelled')
       }

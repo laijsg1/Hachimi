@@ -132,7 +132,6 @@ export default [
       '**/{test,tests,__tests__}/**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}',
       '**/*.{test,spec}.{js,jsx,mjs,cjs,ts,tsx,mts,cts}',
     ],
-    ignores: ['**/tests/support/**'],
     rules: { 'hachimi/no-fixed-wait': 'error' },
   },
   { files: ['tools/evals/src/' + sourceFiles], rules: { 'hachimi/no-holdout-detail-output': 'error' } },

@@ -116,10 +116,11 @@ export function launchAcpProcess(options: LaunchOptions, processGroup = false) {
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   if (processGroup) child.once('exit', () => stopProcessGroup(child.pid))
-  return captureProcess(child, options.stderrLogPath, () => {
+  const captured = captureProcess(child, options.stderrLogPath, () => {
     if (processGroup) stopProcessGroup(child.pid)
     else child.kill('SIGKILL')
   })
+  return { ...captured, terminate() { child.kill('SIGTERM') } }
 }
 
 function captureProcess(

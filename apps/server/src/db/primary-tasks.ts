@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { attachmentIdsSchema } from '@hachimi/protocol'
 import type { Attachment, SessionConfig, TurnSource, TurnV2 } from '@hachimi/protocol'
-import { bindAttachments } from './attachments.ts'
+import { attachmentFromRow, bindAttachments } from './attachments.ts'
+import { attachmentLink } from './message-admission.ts'
 import { recordRouterBatchReply } from './context-batch-archive.ts'
 import { freezeHistory } from './context-history.ts'
 import { recordWorkerHandoff, settleContextEntry } from './context-archive.ts'
@@ -17,7 +18,7 @@ import { insertOutbox } from './outbox.ts'
 import { cancelPendingForTurn } from './permissions.ts'
 import { claimRouterQueue, inspectRouterQueue } from './router-batches.ts'
 import type { RouterBatchAdmission } from './router-batches.ts'
-import { turnV2From } from './rows.ts'
+import { timelineMessageFrom, turnV2From } from './rows.ts'
 import { insertTimelineMessage, touchSession } from './sessions.ts'
 
 const taskFields = `t.*, EXISTS (
@@ -216,6 +217,20 @@ export function readRootOpening(db: DatabaseSync, task: TurnV2) {
   return typeof row?.text === 'string' ? row.text : undefined
 }
 
+function systemNotice(db: DatabaseSync, task: TurnV2, now: number, reason: string, attachments: Attachment[]) {
+  const previous = db.prepare("SELECT * FROM messages WHERE session_id=? AND turn_id=? AND kind='system_notice' ORDER BY seq LIMIT 1")
+    .get(task.sessionId, task.id)
+  const text = task.title + '：' + reason
+  if (!previous) return insertTimelineMessage(db, {
+    id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'system', kind: 'system_notice',
+    localId: null, createdAtMs: now, attachments, text,
+  })
+  const notice = timelineMessageFrom(db, previous)
+  const files = [...notice.attachments, ...attachments]
+  db.prepare('UPDATE messages SET text=?, attachments=? WHERE id=?').run(text, JSON.stringify(files), notice.id)
+  return { ...notice, text, attachments: files }
+}
+
 export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown',
   now: number, reason: string | null, reply?: { text: string; attachments: Attachment[]; reportExtract?: string }, deferArchive = false) {
   const row = db.prepare(`
@@ -227,14 +242,18 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
   `).get(status, reason, now, task.id, task.generation, task.runEpoch, status)
   if (!row) return
   const permissions = cancelPendingForTurn(db, task.id, now)
+  const cancelledWorker = !reply && task.source === 'worker' && (status === 'cancelled' || deferArchive)
+  const partial = cancelledWorker ? db.prepare(`SELECT * FROM attachments WHERE turn_id=? AND session_id=?
+    AND origin='report' AND stored=1 AND message_id IS NULL ORDER BY rowid`).all(task.id, task.sessionId)
+    .map((attachment) => attachmentLink(attachmentFromRow(attachment))) : []
+  const redirected = cancelledWorker && db.prepare("SELECT 1 FROM steer_queue WHERE target_turn_id=? AND expected_generation=? AND status='pending'").get(task.id, task.generation)
+  const notice = reason ?? (cancelledWorker ? redirected ? '已改向' : '已停止' : undefined)
   const message = reply ? insertTimelineMessage(db, {
     id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'assistant',
     ...(['worker', 'routine'].includes(task.source) && { kind: 'worker_result' }), localId: null, createdAtMs: now, text: reply.text, attachments: reply.attachments,
-  }) : reason && (status === 'failed' || status === 'interrupted_unknown') ? insertTimelineMessage(db, {
-    id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'system', kind: 'system_notice',
-    localId: null, createdAtMs: now, attachments: [], text: task.title + '：' + reason,
-  }) : undefined
-  if (message) recordRouterBatchReply(db, task.sessionId, task.userMessageId, message.id)
+  }) : notice && (cancelledWorker || status === 'failed' || status === 'interrupted_unknown') ? systemNotice(db, task, now, notice, partial) : undefined
+  if (message && !(redirected && status === 'cancelled')) recordRouterBatchReply(db, task.sessionId, task.userMessageId, message.id)
+  if (message && partial.length) bindAttachments(db, partial.map(({ id }) => id), task.sessionId, message.id, task.id, now)
   if (message && reply) {
     bindAttachments(db, reply.attachments.map(({ id }) => id), task.sessionId, message.id, task.id, now)
     const dispatched = task.source === 'router' && db.prepare('SELECT 1 FROM worker_dispatches WHERE router_turn_id = ?').get(task.id)

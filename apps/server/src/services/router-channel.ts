@@ -15,6 +15,7 @@ import type { AttachmentStore } from './attachments.ts'
 import type { McpBroker } from './mcp-broker.ts'
 import type { PrimaryAmbient } from './primary-context.ts'
 import { routerPrompt } from './router-prompt.ts'
+import type { RouterCancellationProof } from '../db/router-sessions.ts'
 import type { RouterContinuation } from '../acp/router-acp-executor.ts'
 import type { createRouterContinuation } from './router-continuation.ts'
 import { workerMemoryAt } from '../db/memory-items.ts'
@@ -26,7 +27,7 @@ type Reference = ReplyToSummary & {
   activeWorker?: { id: string; generation: number }
   settledWorker?: { turnId: string; chainId: string; status: string }
 }
-type RouterStatus = Awaited<ReturnType<AgentExecutor['execute']>>
+type RouterStatus = 'router_vps_purging' | Awaited<ReturnType<AgentExecutor['execute']>>
 
 // Resolve only after the model's job releases its executor. Use interrupted_unknown when remote release is unconfirmed.
 export type RouterModel = (input: {
@@ -56,7 +57,10 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
   return {
     get enabled() { return Boolean(model && (hooks.available?.() ?? true)) },
     async execute(task: TurnV2, input: ReturnType<typeof readTurnInput>, outer: AbortSignal, source: RouterIntentInput | undefined,
-      handlers: Pick<Parameters<typeof createRouterTools>[2], 'opening' | 'onMutation' | 'onProposal' | 'coordDeadline'> & { text: (delta: string) => void; disconnected: () => void }) {
+      handlers: Pick<Parameters<typeof createRouterTools>[2], 'opening' | 'onMutation' | 'onProposal' | 'coordDeadline'> & {
+        text(delta: string): void; disconnected(): void; startExecution?(): number
+        takeHold?(release: () => void): void; onCancellation?(proof: RouterCancellationProof): void
+      }) {
       const snapshot = readTaskContext(db, task)
       const userText = snapshot.originText
       const ref = snapshot.replyTo
@@ -71,14 +75,15 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
 
       async function run(blocks: readonly ContentBlock[], scopedSignal: AbortSignal, valid?: () => boolean,
         continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean) {
+        const coordDeadline = handlers.startExecution?.() ?? handlers.coordDeadline
         const round = new AbortController()
         const signal = AbortSignal.any([scopedSignal, round.signal])
         const grantLive = () => !signal.aborted && (valid?.() ?? true) && Boolean(liveRouter(db, task))
         const tools = createRouterTools(db, task, {
-          ...handlers, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, source,
+          ...handlers, coordDeadline, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, source,
           valid: () => grantLive() && (prompting?.() ?? true), attachments: hooks.attachments,
         })
-        const disconnected = () => { round.abort(); if (disconnect) disconnect(); else handlers.disconnected() }
+        const disconnected = () => { round.abort('transport_disconnected'); if (disconnect) disconnect(); else handlers.disconnected() }
         const useTwoLayer = Boolean(continuation && hooks.coord?.openConnection)
         const issued = useTwoLayer ? undefined : hooks.coord?.issue(task, signal, grantLive, tools.tool, disconnected)
         try {
@@ -99,7 +104,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       const handback = readRouterHandback(db, task.id)
       if (hooks.continueSession) {
         const continued = await hooks.continueSession(task, snapshot, outer, source?.activeWorkers ?? [], Boolean(hooks.recall),
-          ({ blocks, signal, valid, continuation, disconnect, prompting }) => run(blocks, signal, valid, continuation, disconnect, prompting))
+          ({ blocks, signal, valid, continuation, disconnect, prompting }) => run(blocks, signal, valid, continuation, disconnect, prompting), handlers.takeHold, handlers.onCancellation)
         if (continued !== 'stateless') return continued
       }
       const blocks = await routerPrompt({ ...snapshot, memory: workerMemoryAt(db, task.memoryRevision) },

@@ -145,10 +145,10 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
       clearTimeout(previewTimer)
       previewTimer = undefined
     },
-    stop() {
+    async stop(quiescence?: Promise<unknown>) {
       clearTimeout(previewTimer)
       progress.stop()
-      void cleanup?.().catch(() => undefined)
+      try { await quiescence } finally { await cleanup() }
     },
   }
 }

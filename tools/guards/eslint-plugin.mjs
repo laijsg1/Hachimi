@@ -249,7 +249,7 @@ function isVolatileExpression(node) {
 }
 
 const mcpServerTypes = new Set(['http', 'stdio', 'sse'])
-const dynamicMcpIdentifiers = new Set(['turnId', 'messageId', 'callId', 'sessionId', 'grantId'])
+const dynamicMcpIdentifiers = new Set(['turnId', 'messageId', 'callId', 'sessionId', 'grantId', 'index', 'idx', 'count', 'existingCount'])
 const dynamicMcpObjects = new Set(['task', 'turn', 'message', 'call', 'session', 'grant', 'lease', 'round'])
 const dynamicMcpProperties = new Set(['id', 'fence', 'turnId', 'messageId', 'callId', 'sessionId', 'grantId'])
 const allowedNewSessionFiles = new Set([
@@ -265,12 +265,13 @@ function isDynamicMcpName(node) {
     return !(parent?.type === 'Property' && parent.key === node && !parent.shorthand && !parent.computed)
   }
   if (node.type === 'MemberExpression' && !node.computed) {
+    const prop = propertyName(node.property)
+    if (prop === 'length') return true
     const object = node.object.type === 'Identifier'
       ? node.object.name
       : node.object.type === 'MemberExpression'
         ? propertyName(node.object.property)
         : undefined
-    const prop = propertyName(node.property)
     return Boolean(object && prop && dynamicMcpObjects.has(object) && dynamicMcpProperties.has(prop))
   }
   return false

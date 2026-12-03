@@ -126,7 +126,8 @@ it('keeps takeover available when a legacy desktop request fails before any brow
   try {
     await expect(worker.execute(task, signal, state)).rejects.toThrow('worker failed while draining')
     expect(state.drained).toBe(false)
-    expect(state.quiescence).toBe(quiescence.promise)
+    expect(state.quiescence).toBeDefined()
+    expect(await Promise.race([state.quiescence!.then(() => 'settled'), Promise.resolve('draining')])).toBe('draining')
     expect(desktop.issue('human', 'takeover')).toBeDefined()
   } finally {
     quiescence.resolve()

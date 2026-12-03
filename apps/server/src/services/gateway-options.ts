@@ -21,6 +21,7 @@ import type { GatewayAppsOptions } from './gateway-apps.ts'
 import type { WorkerBrokerAccess } from './mcp-broker.ts'
 import type { TurnV2 } from '@hachimi/protocol'
 import { createOutboundHttp } from '../security/outbound-http.ts'
+import { defaultRouterReserveMiB } from './memory-budget.ts'
 import type { MemorySample } from './memory-budget.ts'
 import { vpsProvisionRunner } from './vps-provision.ts'
 import type { VpsProvisionRunner } from './vps-provision.ts'
@@ -60,7 +61,8 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   routerCoordinationDisabled?: boolean
   routerIntentVerifier?: RouterIntentVerifier
   routerDeadlineMs?: number
-  routerSessionCache?: { idleMs?: number; contextTokens?: number; compactThresholdTokens?: number; compactInstructions?: string }
+  routerResidentReserveMiB?: number
+  routerSessionCache?: { idleMs?: number; compactTimeoutMs?: number; compactThresholdTokens?: number; compactInstructions?: string }
   memoryProbe?: () => MemorySample
   uploadQuota?: number
   vaultKeysPath?: string
@@ -125,9 +127,10 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     if (!brokerPort || String(brokerPort) !== applied) throw new Error('broker_firewall_port_mismatch')
   }
   return {
+    routerResidentReserveMiB: Number(env.HACHIMI_ROUTER_RESIDENT_RESERVE_MIB ?? defaultRouterReserveMiB),
     routerSessionCache: {
       idleMs: env.HACHIMI_ROUTER_CACHE_IDLE_MS === undefined ? undefined : Number(env.HACHIMI_ROUTER_CACHE_IDLE_MS),
-      contextTokens: env.HACHIMI_ROUTER_CACHE_CONTEXT_TOKENS === undefined ? undefined : Number(env.HACHIMI_ROUTER_CACHE_CONTEXT_TOKENS),
+      compactTimeoutMs: Number(env.HACHIMI_ROUTER_COMPACT_TIMEOUT_MS ?? 30_000),
       compactThresholdTokens: env.HACHIMI_ROUTER_COMPACT_THRESHOLD_TOKENS === undefined ? undefined : Number(env.HACHIMI_ROUTER_COMPACT_THRESHOLD_TOKENS),
       compactInstructions: env.HACHIMI_ROUTER_COMPACT_INSTRUCTIONS,
     },

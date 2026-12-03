@@ -70,7 +70,7 @@ function harness(db: ReturnType<typeof openDatabase>) {
   return { sessionId, admit, claim, finish, direct, cancel, archived, watermark, snapshotJson }
 }
 
-it('archives B immediately, stops before live A, folds through silent cancellation, and keeps the queued read frozen', () => {
+it('archives B immediately, stops before live A, folds through a cancellation notice, and keeps the queued read frozen', () => {
   using db = cloneDatabase(templateDb)
   const h = harness(db)
   const prefix = h.direct('prefix')
@@ -89,10 +89,11 @@ it('archives B immediately, stops before live A, folds through silent cancellati
   expect(recallContext(db, olderView, { workerTurnId: b.id })).toMatchObject([{ body: '已结案模型 beta' }])
   const before = db.prepare('SELECT max(seq) AS seq FROM messages').get()?.seq
   h.cancel(a)
-  expect(db.prepare('SELECT max(seq) AS seq FROM messages').get()?.seq).toBe(before)
+  const notice = db.prepare('SELECT seq,kind FROM messages ORDER BY seq DESC LIMIT 1').get()
+  expect(notice).toEqual({ seq: Number(before) + 1, kind: 'system_notice' })
   const archivedA = h.archived().find(({ user_message_id }) => user_message_id === first.message.id)
   expect(archivedA).toMatchObject({ folded_in_checkpoint: 1, settled_seq: expect.any(Number) })
-  expect(Number(archivedA?.settled_seq)).toBeLessThanOrEqual(olderView.watermarkSeq)
+  expect(archivedA?.settled_seq).toBe(notice?.seq)
   expect(Number(archivedA?.settled_order)).toBeGreaterThan(olderView.maxSettledOrder)
   expect(h.watermark()).toBe(second.message.seq + 2)
   const oldWorker = h.claim('worker')
@@ -102,7 +103,7 @@ it('archives B immediately, stops before live A, folds through silent cancellati
     expect(recallContext(db, olderView, input).map(({ id }) => id)).not.toEqual(expect.arrayContaining([a.id]))
     expect(recallContext(db, olderView, input).map(({ id }) => id)).not.toEqual(expect.arrayContaining([first.message.id]))
   }
-  expect(recallContext(db, { ...olderView, maxSettledOrder: maxSettledOrder(db) }, { workerTurnId: a.id }))
+  expect(recallContext(db, { ...olderView, watermarkSeq: Number(notice?.seq), maxSettledOrder: maxSettledOrder(db) }, { workerTurnId: a.id }))
     .toMatchObject([{ id: a.id, category: 'cancelled' }])
 })
 

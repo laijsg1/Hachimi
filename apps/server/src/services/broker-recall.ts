@@ -37,21 +37,19 @@ export const recallDefinition = {
   annotations: { readOnlyHint: true },
 }
 
-export const brokerServerName = (index: number) => index === 0 ? 'hachimi' : 'hachimi_' + index
-
 export function recallEnabled(db: ReturnType<typeof openDatabase>, task: TurnV2) {
   return task.source === 'worker' && isRecallSession(db, task.sessionId)
 }
 
 export function mountRecall(db: ReturnType<typeof openDatabase>, grants: ReturnType<typeof createBrokerGrants>, url: string, task: TurnV2,
-  progress: TurnProgress, signal: AbortSignal, index: number) {
+  progress: TurnProgress, signal: AbortSignal, _index: number) {
   if (!recallEnabled(db, task)) return
   const snapshot = readFrozenContext(db, task.id)
   const grant = grants.issue({
     turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, recall: true,
     sessionId: task.sessionId, watermarkSeq: task.inputWatermarkSeq, maxSettledOrder: snapshot.maxSettledOrder,
   }, task, progress, signal)
-  const server = { type: 'http', name: brokerServerName(index), url,
+  const server = { type: 'http', name: 'hachimi', url,
     headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
   } satisfies McpServer
   return { server, revoke() {

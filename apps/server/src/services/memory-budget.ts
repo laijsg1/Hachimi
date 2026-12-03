@@ -6,7 +6,8 @@ import { sampleDarwinProcessRssBytes } from '../acp/process-launcher.ts'
 
 const MiB = 1024 * 1024
 export const gatewayReserveBytes = 512 * MiB
-export const routerReserveBytes = 256 * MiB
+export const defaultRouterReserveMiB = 288
+export const routerReserveBytes = defaultRouterReserveMiB * MiB
 export const workerStartupPeakBytes = 256 * MiB
 export const workerSteadyBytes = 384 * MiB
 
@@ -56,8 +57,13 @@ export function sampleProcessRssBytes(pids: readonly number[]): number {
   return sampleDarwinProcessRssBytes(valid)
 }
 
+type ResidentRole = 'coord' | 'micro'
+type ResidentState = 'starting' | 'active' | 'idle' | 'retiring'
+type Resident = { routerId?: string; evict: () => void; role: ResidentRole; state: ResidentState; held: boolean; lastUsedAt: number }
+
 export function createMemoryBudget(options: {
   probe?: () => MemorySample
+  activeRouterRss?: () => number
   activeWorkerRss?: () => number
   maxPhysicalWorkerSlots?: number
   startupPeakBytes?: number
@@ -69,7 +75,10 @@ export function createMemoryBudget(options: {
   let slots = 0
   let backgroundSlots = 0
   let routerActive = false
-  const residents = new Set<{ evict: () => void; role: 'coord' | 'micro' }>()
+  const residents = new Set<Resident>()
+  const evictions = new Set<Resident>()
+  const listeners = new Set<() => void>()
+  if (!Number.isSafeInteger(routerBytes) || routerBytes < 1) throw new Error('router_reserve_invalid')
   let exclusive = false
   const workerBytes = startupPeakBytes + steadyBytes
   const waiters = new Set<() => void>()
@@ -81,7 +90,9 @@ export function createMemoryBudget(options: {
 
   function effectiveAvailable() {
     const creditedWorkerRss = Math.min(Math.max(0, activeWorkerRss()), slots * workerBytes)
-    return availableBytes() + creditedWorkerRss
+    // Keep one quarter of each Router reservation free for growth during a turn.
+    const creditedRouterRss = Math.min(Math.max(0, options.activeRouterRss?.() ?? 0), residents.size * routerBytes * 0.75)
+    return availableBytes() + creditedWorkerRss + creditedRouterRss
   }
 
   function routerReserve(count = Math.max(1, residents.size)) {
@@ -92,20 +103,22 @@ export function createMemoryBudget(options: {
     return slots * workerBytes + routerReserve(count) <= effectiveAvailable()
   }
 
-  function evictResident(preferredRole?: 'micro' | 'coord') {
-    let target: { evict: () => void; role: 'coord' | 'micro' } | undefined
-    if (preferredRole) {
-      for (const entry of residents) {
-        if (entry.role === preferredRole) { target = entry; break }
-      }
+  function evictResident(role: ResidentRole, exclude?: () => void) {
+    if (routerActive) return false
+    let target: Resident | undefined
+    for (const entry of residents) {
+      if (entry.role === role && entry.state === 'idle' && !entry.held && entry.evict !== exclude
+        && (!target || entry.lastUsedAt < target.lastUsedAt)) target = entry
     }
-    target ??= residents.values().next().value
-    target?.evict()
-    return target !== undefined
+    if (!target) return false
+    target.state = 'retiring'
+    evictions.add(target)
+    target.evict()
+    return true
   }
 
   function reserveWorker(background = false, userQueued = false) {
-    if (exclusive || slots >= maxPhysicalWorkerSlots) return
+    if (exclusive || evictions.size || slots >= maxPhysicalWorkerSlots) return
     const available = effectiveAvailable()
     const workerLimit = available - routerReserve()
     const remaining = workerLimit - slots * workerBytes
@@ -167,13 +180,14 @@ export function createMemoryBudget(options: {
         for (const wake of waiters) wake()
       }
     },
-    reserveRouter() {
-      if (exclusive || routerActive) return
-      if (!routerFits(1)) {
-        evictResident('micro')
-        return
+    reserveRouter(routerId?: string, role: ResidentRole = 'coord') {
+      if (exclusive || routerActive || evictions.size) return
+      const reuse = [...residents].find((entry) => entry.role === role && (!routerId || entry.routerId === routerId))
+      const required = () => residents.size + Number(!reuse)
+      if (!routerFits(required())) {
+        const retiring = evictResident('micro', reuse?.evict) || (routerId && evictResident('coord', reuse?.evict))
+        if (!retiring || evictions.size || !routerFits(required())) return
       }
-      if (!routerFits()) evictResident('micro')
       routerActive = true
       let released = false
       return () => {
@@ -183,31 +197,36 @@ export function createMemoryBudget(options: {
       }
     },
     backgroundRouterAllowed() {
-      return !exclusive && !routerActive && routerFits()
+      const hasMicro = [...residents].some((entry) => entry.role === 'micro')
+      const needed = Math.max(2, residents.size + Number(!hasMicro))
+      return !exclusive && !routerActive && !evictions.size && routerFits(needed)
     },
-    reserveRouterResident(evict: () => void, options?: { role?: 'coord' | 'micro' }) {
-      if (exclusive) return
+    evictResident,
+    onResidentReleased(listener: () => void) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    reserveRouterResident(evict: () => void, options?: { role?: ResidentRole; starting?: boolean; routerId?: string }) {
+      if (exclusive || evictions.size) return
       const role = options?.role ?? 'micro'
       if (!routerFits(residents.size + 1)) {
-        if (role === 'coord' && routerFits(1)) {
-          let evictedMicro = false
-          for (const entry of residents) {
-            if (entry.role === 'micro') {
-              entry.evict()
-              evictedMicro = true
-            }
-          }
-          if (!evictedMicro && residents.size > 0) return
-        } else {
-          return
-        }
+        if (role !== 'coord' || routerActive) return
+        if (!evictResident('micro')) evictResident('coord', evict)
+        if (evictions.size || !routerFits(residents.size + 1)) return
       }
-      const entry = { evict, role }
+      const entry: Resident = { evict, role, routerId: options?.routerId, state: options?.starting ? 'starting' : 'idle', held: false, lastUsedAt: performance.now() }
       residents.add(entry)
-      return () => {
+      return Object.assign(() => {
         if (!residents.delete(entry)) return
+        evictions.delete(entry)
         for (const wake of waiters) wake()
-      }
+        for (const wake of listeners) wake()
+      }, {
+        update(state: ResidentState) { entry.state = state },
+        touch() { entry.lastUsedAt = performance.now() },
+        hold(held: boolean) { entry.held = held },
+        canCompact: () => routerFits(),
+      })
     },
     get routerResidentBytes() { return residents.size * routerBytes },
   }

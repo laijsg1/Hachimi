@@ -199,7 +199,10 @@ test('resident continuation binds the second router prompt to the first provider
   try {
     const result = await runMultiTurnPilot({ directory, telemetry: [], options: gatewayOptions({ HACHIMI_WORKSPACE: directory }),
       router: {
-        platform: { backend: 'socket', cwd: directory, fingerprint: 'offline-provider', available: () => true },
+        platform: {
+          backend: 'socket', cwd: directory, fingerprint: 'offline-provider', available: () => true,
+          hasResident: (homeScope, processId) => scopes.some((s) => s.homeScope === homeScope) && processId === 'one',
+        },
         retire: async () => {}, microChannel: { async infer() { return '{"asksClarification":true}' } },
         async model({ continuation, text, tool, userText }) {
           if (!continuation) throw new Error('Missing resident continuation')

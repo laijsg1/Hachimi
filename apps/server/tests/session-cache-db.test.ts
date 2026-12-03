@@ -8,7 +8,7 @@ import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db
 import { claimTask, completeTask, hasQueuedUserWorker, insertTask } from '../src/db/primary-tasks.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
-import { canRemoveChainWorkdir, claimWorkerBinding, finishPurgedBinding, recordWorkerQuiescence, rebindWorkerDelivery, retireWorkerBindings, startWorkerDelivery } from '../src/db/session-bindings.ts'
+import { canRemoveChainWorkdir, claimWorkerBinding, finishPurgedBinding, recordWorkerQuiescence, rebindWorkerDelivery, retireWorkerBindings, retireWorkerPrivacyBindings, startWorkerDelivery } from '../src/db/session-bindings.ts'
 import { invalidRouterScopes } from '../src/db/router-sessions.ts'
 import { ensureTaskChain, taskChainId } from '../src/db/task-chains.ts'
 import { dispatchInTransaction } from '../src/db/worker-dispatches.ts'
@@ -39,7 +39,7 @@ const now = Date.now()
 const admit = { now, runEpoch: epoch, maxPromptBytes: 12 * 1024 ** 2 }
 const env = {
   account: randomUUID(), credential: 'fingerprint', backend: 'local', cwd: '/isolated', project: null,
-  reportScope: randomUUID(), profile: 'scoped', mcp: 'tools', digest: 'policy',
+  reportScope: randomUUID(), profile: 'scoped', mcp: formatMcpCapabilitySignature({ v: 2, connectors: {}, serverNames: {} }), digest: 'policy',
 }
 const select = { inputDigest: 'd'.repeat(64), accept: () => undefined }
 
@@ -199,12 +199,12 @@ it('R13: workerBindingMismatch allows capability expansion and invalidates on ti
   ])
   const tightenedTools = toolCapabilityMap([{ name: 'read_a', description: 'Read A' }])
   const prevSig = formatMcpCapabilitySignature({
-    v: 1,
+    v: 2, serverNames: {},
     connectors: { 'acc-1': { connectionId: 'conn-1', credentialVersion: 1, tools: baseTools } },
     recall: true,
   })
   const expandedSig = formatMcpCapabilitySignature({
-    v: 1,
+    v: 2, serverNames: {},
     connectors: {
       'acc-1': { connectionId: 'conn-1', credentialVersion: 1, tools: expandedTools },
       'acc-2': { connectionId: 'conn-2', credentialVersion: 1, tools: toolCapabilityMap([{ name: 'read_b' }]) },
@@ -212,10 +212,16 @@ it('R13: workerBindingMismatch allows capability expansion and invalidates on ti
     recall: true,
   })
   const tightenedSig = formatMcpCapabilitySignature({
-    v: 1,
+    v: 2, serverNames: {},
     connectors: { 'acc-1': { connectionId: 'conn-1', credentialVersion: 1, tools: tightenedTools } },
     recall: true,
   })
+  const old = JSON.parse(prevSig)
+  for (const [prior, current] of [
+    [{ ...old, v: 1 }, old], [{ ...old, handback: true }, old],
+    [{ ...old, serverNames: { stable: 'account-a' } }, { ...old, serverNames: { stable: 'account-b' } }],
+  ]) expect(workerBindingMismatch({ ...binding, mcp_signature: JSON.stringify(prior) }, { ...env, mcp: JSON.stringify(current) },
+    now, limits, 100, true)).toBe('worker_permissions_changed')
   const structuredBinding: StoredBinding = { ...binding, mcp_signature: prevSig }
   expect(workerBindingMismatch(structuredBinding, { ...env, mcp: expandedSig }, now, limits, 100, true)).toBeUndefined()
   expect(workerBindingMismatch(structuredBinding, { ...env, mcp: tightenedSig }, now, limits, 100, true)).toBe('worker_permissions_changed')
@@ -451,6 +457,10 @@ it('R10: retireWorkerBindings, invalidRouterScopes, and finishPurgedBinding hand
     { homeScope: routerRef, backend: 'socket' },
   ]))
 
+  expect(finishPurgedBinding(db, scopeUnref, now)).toBe(false)
+  db.exec("UPDATE session_bindings SET workdir_purged_at_ms=1 WHERE chain_id IS NOT NULL")
+  expect(finishPurgedBinding(db, scopeUnref, now)).toBe(false)
+  db.exec("UPDATE session_bindings SET home_purged_at_ms=1 WHERE chain_id IS NOT NULL")
   expect(finishPurgedBinding(db, scopeUnref, now + 100)).toBe(true)
   expect(db.prepare('SELECT 1 FROM session_bindings WHERE home_scope = ?').get(scopeUnref)).toBeUndefined()
 
@@ -506,7 +516,7 @@ it('R10: removeWorkerReportDir safely removes scoped dirs, rejects traversal, an
     mkdirSync(symlinkWs, { recursive: true })
     symlinkSync(outside, join(symlinkWs, '.hachimi-worker'))
     mkdirSync(join(outside, validScope), { recursive: true })
-    await removeWorkerReportDir(symlinkWs, validScope)
+    await expect(removeWorkerReportDir(symlinkWs, validScope)).rejects.toThrow('worker_directory_invalid')
     expect(existsSync(join(outside, validScope))).toBe(true)
 
     // Non-chain nativeScoped turn cleans up .hachimi-worker/<reportScope> when finished.
@@ -522,9 +532,11 @@ it('R10: removeWorkerReportDir safely removes scoped dirs, rejects traversal, an
     const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(), controller.signal, 60_000, () => {})
     try {
       let observedCwd = ''
+      const gate = Promise.withResolvers<void>()
+      const cache = await gatewaySessionCache(db, root, { path: ':memory:', token: 'test', launch: { cwd: workspace, executable: process.execPath, args: [] } })
       const worker = createPrimaryWorker({
         db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, scopedReports: true,
-        attachments: createAttachmentStore(db, workspace),
+        attachments: createAttachmentStore(db, workspace), sessionCache: cache,
         modelRouter: new AdaptiveModelRouter(db),
         executor: {
           sessionCacheBackend: 'local',
@@ -532,13 +544,18 @@ it('R10: removeWorkerReportDir safely removes scoped dirs, rejects traversal, an
             observedCwd = turn.cwd ?? ''
             expect(observedCwd).not.toBe('')
             expect(existsSync(observedCwd)).toBe(true)
-            return 'completed'
+            turn.onIsolated?.(gate.promise)
+            return 'interrupted_unknown'
           },
           async close() {},
         },
       })
       const res = await worker.execute(routineTask, controller.signal, { drained: true })
-      expect(res.status).toBe('completed')
+      expect(res.status).toBe('interrupted_unknown')
+      const clearing = cache.reset('key_loss')
+      expect(existsSync(observedCwd)).toBe(true)
+      gate.resolve()
+      await clearing
       expect(observedCwd).toBe(join(realpathSync(workspace), '.hachimi-worker', routineTask.id))
       await expect.poll(() => existsSync(observedCwd)).toBe(false)
 
@@ -551,7 +568,9 @@ it('R10: removeWorkerReportDir safely removes scoped dirs, rejects traversal, an
         db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false, scopedReports: true,
         attachments: createAttachmentStore(db, workspace),
         modelRouter: new AdaptiveModelRouter(db),
-        sessionCache: {} as never,
+        sessionCache: await gatewaySessionCache(db, root, {
+          path: ':memory:', token: 'test', launch: { cwd: workspace, executable: process.execPath, args: [] },
+        }),
         executor: { sessionCacheBackend: 'local', async execute() { return 'completed' }, async close() {} },
       }, chainTask, controller.signal, 1)
       if ('error' in envObj) throw new Error('unexpected error')
@@ -783,11 +802,11 @@ it('P0-2: updates session_bindings.mcp_signature on reuse so A -> A+B -> A detec
   using db = openDatabase(':memory:')
   const primary = initializePrimary(db, now)
   const sigA = formatMcpCapabilitySignature({
-    v: 1,
+    v: 2, serverNames: {},
     connectors: { 'acc-a': { connectionId: 'conn-a', credentialVersion: 1, tools: toolCapabilityMap([{ name: 'read_a' }]) } },
   })
   const sigAB = formatMcpCapabilitySignature({
-    v: 1,
+    v: 2, serverNames: {},
     connectors: {
       'acc-a': { connectionId: 'conn-a', credentialVersion: 1, tools: toolCapabilityMap([{ name: 'read_a' }]) },
       'acc-b': { connectionId: 'conn-b', credentialVersion: 1, tools: toolCapabilityMap([{ name: 'read_b' }]) },
@@ -842,4 +861,64 @@ it('P0-2: updates session_bindings.mcp_signature on reuse so A -> A+B -> A detec
     .toEqual({ status: 'invalid', invalidation_reason: 'worker_permissions_changed' })
   expect(db.prepare('SELECT mcp_signature FROM session_bindings WHERE home_scope = ?').get(c3.lease.homeScope))
     .toEqual({ mcp_signature: sigA })
+})
+
+it('clears a forgotten first attempt before a queued worker starts and independently retries HOME after reopening', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'forgotten-chain-')))
+  const path = join(root, 'cache.sqlite')
+  try {
+    const opts = { path, token: 'test', launch: { cwd: root, executable: process.execPath, args: [] } }
+    const setup = (() => {
+      using db = openDatabase(path)
+      const primary = initializePrimary(db, now)
+      const first = thread(db, primary)
+      const task = claimTask(db, primary, 'worker', epoch, now)!
+      const queued = admitTaskThreadMessage(db, first.taskThread.sessionId, { localId: 'next', text: 'new attempt' }, admit)
+      expect(queued.result).toBe('created')
+      const { lease } = claimWorkerBinding(db, task, 1, { ...env, reportScope: task.id }, select)!
+      const chainDir = join(root, '.hachimi-worker', lease.chainId)
+      const attemptDir = join(root, '.hachimi-worker', task.id)
+      const reportDir = join(root, 'reports', task.id)
+      for (const dir of [chainDir, attemptDir, reportDir]) {
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, 'old.md'), 'forgotten')
+      }
+      retireWorkerPrivacyBindings(db)
+      expect(db.prepare('SELECT status,invalidation_reason FROM session_bindings').get())
+        .toEqual({ status: 'busy', invalidation_reason: null })
+      expect(startWorkerDelivery(db, lease, { sessionId: randomUUID(), model: 'hydrogen', thought: 'medium', providerVersion: '1.0' })).toBe(true)
+      retireWorkerPrivacyBindings(db)
+      expect(db.prepare('SELECT status,invalidation_reason FROM session_bindings').get())
+        .toEqual({ status: 'draining', invalidation_reason: 'memory_forgotten' })
+      beginCancellation(db, task.sessionId, task.id, task.generation, now + 1)
+      settleCancellation(db, task, now + 2, epoch, true)
+      return { primary, lease, chainDir, attemptDir, reportDir }
+    })()
+    using db = openDatabase(path)
+    const { primary, lease, chainDir, attemptDir, reportDir } = setup
+    const cache = await gatewaySessionCache(db, root, opts)
+    const home = vi.spyOn(cache.local, 'purge').mockRejectedValueOnce(new Error('inventory unavailable'))
+    const next = claimTask(db, primary, 'worker', epoch, now + 3)!
+    const events = createGatewayEvents()
+    const signal = new AbortController().signal
+    const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(), signal, 60_000, () => {})
+    try {
+      const [prepared] = await Promise.all([prepareWorkerAttempt({
+        db, permissions, events, workspace: root, fake: true, scopedReports: true, desktopAutomationEnabled: false,
+        sessionCache: cache, attachments: createAttachmentStore(db, root), modelRouter: new AdaptiveModelRouter(db),
+        executor: { sessionCacheBackend: 'local', async execute() { return 'completed' }, async close() {} },
+      }, next, signal, 1), cache.prune()])
+      expect(prepared.cwd).toBe(chainDir)
+      expect(existsSync(join(chainDir, 'old.md'))).toBe(false)
+      expect(existsSync(attemptDir)).toBe(false)
+      expect(existsSync(join(reportDir, 'old.md'))).toBe(true)
+      writeFileSync(join(chainDir, 'new.md'), 'new attempt')
+      const receipt = () => db.prepare('SELECT invalidation_reason,home_purged_at_ms,workdir_purged_at_ms,purged_at_ms FROM session_bindings WHERE home_scope=?').get(lease.homeScope)
+      expect(receipt()).toMatchObject({ invalidation_reason: 'memory_forgotten', home_purged_at_ms: null, workdir_purged_at_ms: expect.any(Number), purged_at_ms: null })
+      expect(home).toHaveBeenCalledWith(lease.homeScope)
+      await cache.prune()
+      expect(receipt()).toMatchObject({ home_purged_at_ms: expect.any(Number), purged_at_ms: expect.any(Number) })
+      expect(existsSync(join(chainDir, 'new.md'))).toBe(true)
+    } finally { permissions.close() }
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })

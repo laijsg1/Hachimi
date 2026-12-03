@@ -44,7 +44,7 @@ afterEach(async () => {
 })
 
 function call(args: object, expected: string, capture = false) {
-  return { type: 'mcp_call', server: 'hachimi', name: 'vault_op_update_record', arguments: args, expect: expected, capture }
+  return { type: 'mcp_call', name: 'vault_op_update_record', arguments: args, expect: expected, capture }
 }
 
 async function pending() {
@@ -61,7 +61,7 @@ async function rpcFromWire(wirePath: string) {
   const wire = await readFile(wirePath, 'utf8')
   const records: { method?: string; params?: { mcpServers?: { name: string; url: string; headers: { name: string; value: string }[] }[] } }[] =
     wire.trim().split('\n').map((record) => JSON.parse(JSON.parse(record).line))
-  const server = records.filter(({ method }) => method === 'session/new').flatMap(({ params }) => params?.mcpServers ?? []).findLast(({ name }) => name === 'hachimi')!
+  const server = records.filter(({ method }) => method === 'session/new').flatMap(({ params }) => params?.mcpServers ?? []).findLast(({ name }) => name.startsWith('hachimi_c_'))!
   const headers = Object.fromEntries(server.headers.map(({ name, value }) => [name, value]))
   return (url = server.url) => fetch(url, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }), signal: AbortSignal.timeout(5000),
@@ -193,7 +193,7 @@ it('runs a fixed authenticated HTTPS operation through Dot approval, projects ou
 
 it('executes the granted GET directly and waits for exactly one confirmation before POST', async () => {
   const options = await appsGateway(fixture.isolation.root, upstream.url)
-  const invoke = (name: string) => ({ type: 'mcp_call', server: 'hachimi', name: 'vault_op_' + name, expect: projected })
+  const invoke = (name: string) => ({ type: 'mcp_call', name: 'vault_op_' + name, expect: projected })
   await fixture.start({ steps: [], variants: [
     { channel: 'worker', startsWith: 'read vault', steps: [invoke('read_record')] },
     { channel: 'worker', startsWith: 'write vault', steps: [invoke('create_record')] },

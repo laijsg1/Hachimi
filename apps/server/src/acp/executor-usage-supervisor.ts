@@ -21,7 +21,7 @@ function requestId(value: unknown): RequestId | undefined {
 }
 
 export async function serveExecutorUsage(socket: Socket, child: Child, guard: Transform, storage: ReturnType<typeof generationStorage>, disconnected: Promise<unknown>,
-  finishStorage?: (sessionId?: string) => Promise<boolean>, openedSession?: (sessionId: string) => void) {
+  finishStorage?: (sessionId?: string, preservePrevious?: boolean) => Promise<boolean>, openedSession?: (sessionId: string) => void) {
   const sessions = new Map<string, boolean>()
   const opening = new Map<RequestId, { path: 'new' | 'resume' | 'load'; requestedId?: string }>()
   const watches = new Map<string, string>()
@@ -33,6 +33,7 @@ export async function serveExecutorUsage(socket: Socket, child: Child, guard: Tr
   const stop = Promise.withResolvers<void>()
   const prompts = new Map<RequestId, string>()
   let settledId: string | undefined
+  let prompted = false
   let retain = false
 
   function publish(sample: Sampling, window: GenerationWindow) {
@@ -87,6 +88,7 @@ export async function serveExecutorUsage(socket: Socket, child: Child, guard: Tr
     }
     if (frame.method !== 'session/prompt' || !isRecord(frame.params) || typeof frame.params.sessionId !== 'string') return
     const sessionId = frame.params.sessionId
+    prompted = true
     if (finishStorage) { prompts.set(id, sessionId); settledId = undefined }
     const attemptId = watches.get(sessionId)
     const fresh = sessions.get(sessionId)
@@ -156,7 +158,8 @@ export async function serveExecutorUsage(socket: Socket, child: Child, guard: Tr
       socket.unpipe(input)
       input.destroy()
       if (finishStorage) {
-        const stored = await finishStorage(exited && retain && unacknowledged.size === 0 ? settledId : undefined)
+        const keep = exited && retain && unacknowledged.size === 0
+        const stored = await finishStorage(keep ? settledId : undefined, keep && !prompted)
         sendExecutorFrame(socket, { type: 'storage', stored })
       }
     }

@@ -17,7 +17,7 @@ import { fillVaultBrowser, listVaultLogins, scrubDesktopReply } from './vault-br
 export type DesktopMount = { bridge: DesktopMcpBridge; lease: DesktopLease; tools: DesktopToolManifest }
 
 export function mountDesktop(grants: ReturnType<typeof createBrokerGrants>, url: string, task: TurnV2,
-  { bridge, lease: desktop, tools }: DesktopMount, progress: TurnProgress, parent: AbortSignal, existingCount: number,
+  { bridge, lease: desktop, tools }: DesktopMount, progress: TurnProgress, parent: AbortSignal, _existingCount: number,
   onExternalCall?: () => void) {
   let session: ReturnType<DesktopMcpBridge['openSession']> | undefined
   let release: (() => void) | undefined
@@ -47,7 +47,7 @@ export function mountDesktop(grants: ReturnType<typeof createBrokerGrants>, url:
   }, task, progress, parent, onExternalCall)
   grant.signal.addEventListener('abort', () => { void close() }, { once: true })
   const server = {
-    type: 'http', name: existingCount === 0 ? 'hachimi' : 'hachimi_' + existingCount, url,
+    type: 'http', name: 'hachimi_desktop', url,
     headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
   } satisfies McpServer
   return { server, async revoke() {

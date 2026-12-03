@@ -7,7 +7,7 @@
       "startsWith": "测试手动接管时打开网站",
       "channel": "worker",
       "steps": [
-        { "type": "mcp_call", "server": "hachimi", "name": "browser_navigate", "arguments": { "url": "https://example.test/" }, "expect": "用户正在手动控制云电脑。请等待用户交还控制后再使用浏览器。" }
+        { "type": "mcp_call", "server": "hachimi_desktop", "name": "browser_navigate", "arguments": { "url": "https://example.test/" }, "expect": "用户正在手动控制云电脑。请等待用户交还控制后再使用浏览器。" }
       ]
     },
     {
@@ -17,16 +17,16 @@
         { "type": "gate", "name": "desktop-browser-before-call" },
         {
           "type": "permission",
-          "toolCall": { "toolCallId": "navigate", "name": "mcp_hachimi_browser_navigate", "kind": "other" },
+          "toolCall": { "toolCallId": "navigate", "name": "mcp_hachimi_desktop_browser_navigate", "kind": "other" },
           "options": [
             { "optionId": "browser-once", "kind": "allow_once", "name": "允许一次" },
             { "optionId": "browser-deny", "kind": "reject_once", "name": "拒绝" }
           ],
           "expect": { "outcome": "selected", "optionId": "browser-once" }
         },
-        { "type": "mcp_call", "server": "hachimi", "name": "browser_navigate", "arguments": { "url": "http://example.test/form" }, "expect": "已打开测试网页" },
-        { "type": "mcp_call", "server": "hachimi", "name": "browser_snapshot", "expect": "button 提交 [ref=e3]" },
-        { "type": "mcp_call", "server": "hachimi", "name": "browser_type", "arguments": { "target": "e2", "text": "测试内容" }, "expect": "已填写测试内容" },
+        { "type": "mcp_call", "server": "hachimi_desktop", "name": "browser_navigate", "arguments": { "url": "http://example.test/form" }, "expect": "已打开测试网页" },
+        { "type": "mcp_call", "server": "hachimi_desktop", "name": "browser_snapshot", "expect": "button 提交 [ref=e3]" },
+        { "type": "mcp_call", "server": "hachimi_desktop", "name": "browser_type", "arguments": { "target": "e2", "text": "测试内容" }, "expect": "已填写测试内容" },
         { "type": "gate", "name": "desktop-browser-continue" },
         {
           "type": "permission",
@@ -37,7 +37,7 @@
           ],
           "expect": { "outcome": "selected", "optionId": "browser-once" }
         },
-        { "type": "mcp_call", "server": "hachimi", "name": "browser_click", "arguments": { "target": "e3" }, "expect": "网页操作完成" }
+        { "type": "mcp_call", "server": "hachimi_desktop", "name": "browser_click", "arguments": { "target": "e3" }, "expect": "网页操作完成" }
       ]
     },
     {

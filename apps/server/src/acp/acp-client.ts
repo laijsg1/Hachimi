@@ -33,7 +33,7 @@ export type SessionPath = 'new' | 'resume' | 'load' | 'hot'
 
 type AcpSessionOptions = {
   mcpServers?: readonly acp.McpServer[]; model?: string; thoughtLevel?: string; requireMode?: boolean; signal?: AbortSignal
-  systemPromptAppend?: string; requireSystemPromptAppend?: boolean
+  systemPromptAppend?: string; requireSystemPromptAppend?: boolean; allowUnreportedModel?: boolean
   onSession?: (sessionId: string) => void; routeModel?: SessionRouter; providerVersion?: string | null
 }
 
@@ -260,7 +260,7 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
   }
 
   async function negotiate(sessionId: string, response: Pick<acp.NewSessionResponse, 'configOptions' | 'modes'>,
-    { model, thoughtLevel, requireMode, routeModel, providerVersion = null }: AcpSessionOptions,
+    { model, thoughtLevel, requireMode, routeModel, allowUnreportedModel, providerVersion = null }: AcpSessionOptions,
     boundary: AbortSignal, strict: boolean) {
     const { modes } = response
     let { configOptions } = response
@@ -281,6 +281,7 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
       if (modeId !== expectedMode) throw new Error('ACP ' + expectedMode + ' mode was not confirmed')
     }
     const initial = sessionOffer(configOptions)
+    if (strict && allowUnreportedModel && !initial.model) return { sessionId, modeId, modelId: undefined, ...initial, initial }
     async function setOption(category: string, value: string) {
       const option = configOption(configOptions, category)
       if (value === option?.currentValue) return true

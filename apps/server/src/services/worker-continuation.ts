@@ -7,11 +7,11 @@ import type { TurnV2 } from '@hachimi/protocol'
 import type { WorkerContinuation } from '../acp/agent-executor.ts'
 import { workerActivationSchema } from '../acp/worker-cache-scope.ts'
 import type { openDatabase } from '../db/database.ts'
-import { claimWorkerBinding, committedWorkerMemoryRevision, rebindWorkerDelivery, recordWorkerQuiescence, startWorkerDelivery, workerCapsule, workerFenceLive } from '../db/session-bindings.ts'
+import { claimWorkerBinding, readyWorkerBinding, committedWorkerMemoryRevision, rebindWorkerDelivery, recordWorkerQuiescence, startWorkerDelivery, workerCapsule, workerFenceLive } from '../db/session-bindings.ts'
 import type { BindingFence, BindingEnvironment, StoredBinding } from '../db/session-bindings.ts'
 import { readCustomContext } from '../proactive/context-assembler.ts'
 import type { RoutingContext } from './adaptive-model-router.ts'
-import { hash, canonicalJson, mcpAuthorizationTightened } from './broker-tools.ts'
+import { formatMcpCapabilitySignature, hash, canonicalJson, mcpAuthorizationTightened } from './broker-tools.ts'
 import type { GatewaySessionCache } from './gateway-session-cache.ts'
 import type { prepareWorkerAttempt } from './worker-attempt-environment.ts'
 import type { createWorkerModelRouting } from './worker-model-routing.ts'
@@ -56,34 +56,45 @@ export async function prepareWorkerContinuation(options: {
   const unavailableUploads = chainHasUnavailableUploads(db, chain, task)
   const identity = await cache.identity(backend)
   const trusted = await readCustomContext(options.workspace, 'agents')
-  const privacy = workerMemoryPrivacyRevision(db)
-  const env: BindingEnvironment = {
-    ...identity, backend, cwd, reportScope, profile: project ? 'project' : 'scoped',
-    project: project && projectExecution ? digest([
-      directoryIdentity(cwd), projectExecution.repository(cwd), projectExecution.roots.map(directoryIdentity),
-    ]) : null,
-    mcp: options.mcpSignature ?? digest([]),
-    digest: digest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend, privacy, input.desktop, input.allowDesktop, input.allowWorkbenchTools]),
-  }
-  const inputDigest = digest([task.userMessageId, originSequence(db, task), options.deltaText, input.attachmentIds])
-  const estimatedDelta = Buffer.byteLength(options.deltaText)
-  const now = Date.now()
   let incompatible: string | undefined
-  signal.throwIfAborted()
-  const maxAttempt = Number(db.prepare('SELECT coalesce(max(attempt_no), 0) AS n FROM session_deliveries WHERE turn_id = ? AND generation = ?')
-    .get(task.id, task.generation)?.n ?? 0)
-  const deliveryAttempt = Math.max(attempt, maxAttempt + 1)
-  const claimed = replaces ? undefined : claimWorkerBinding(db, task, deliveryAttempt, env, {
-    inputDigest,
-    accept(binding) {
-      incompatible = unavailableUploads ? 'worker_attachment_scope_changed' : workerBindingMismatch(binding, env, now, cache.limits, estimatedDelta, identity.reusable)
-        ?? (!routing.canResume(binding.negotiated_model ?? '', binding.thought_level ?? '') ? 'worker_model_changed' : undefined)
-      return incompatible
-    },
-  })
-  const previous = claimed?.previous
-  const lease = replaces ? rebindWorkerDelivery(db, replaces, task, deliveryAttempt, env, inputDigest) : claimed?.lease
-  if (!lease) throw new Error('worker_session_claim_conflict')
+  const { claimed, previous, lease, env, privacy, estimatedDelta } = await cache.withChainDirLock(chain,
+    () => cache.prepareChainDir(chain, task.id, environment.ensureDirectory, () => {
+      const privacy = workerMemoryPrivacyRevision(db)
+      const environmentDigest = digest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend, privacy, input.desktop, input.allowDesktop, input.allowWorkbenchTools])
+      const env: BindingEnvironment = {
+        ...identity, backend, cwd, reportScope, profile: project ? 'project' : 'scoped',
+        project: project && projectExecution ? digest([
+          directoryIdentity(cwd), projectExecution.repository(cwd), projectExecution.roots.map(directoryIdentity),
+        ]) : null,
+        mcp: options.mcpSignature ?? formatMcpCapabilitySignature({ v: 2, connectors: {}, serverNames: {} }),
+        digest: environmentDigest,
+      }
+      const inputDigest = digest([task.userMessageId, originSequence(db, task), options.deltaText, input.attachmentIds])
+      const estimatedDelta = Buffer.byteLength(options.deltaText)
+      const now = Date.now()
+      signal.throwIfAborted()
+      const maxAttempt = Number(db.prepare('SELECT coalesce(max(attempt_no), 0) AS n FROM session_deliveries WHERE turn_id = ? AND generation = ?')
+        .get(task.id, task.generation)?.n ?? 0)
+      const deliveryAttempt = Math.max(attempt, maxAttempt + 1)
+      function mismatch(binding: StoredBinding) {
+        return workerBindingMismatch(binding, env, now, cache.limits, estimatedDelta, identity.reusable)
+          ?? (unavailableUploads ? 'worker_attachment_scope_changed' : undefined)
+          ?? (!routing.canResume(binding.negotiated_model ?? '', binding.thought_level ?? '') ? 'worker_model_changed' : undefined)
+      }
+      const candidate = readyWorkerBinding(db, chain)
+      if (candidate) incompatible = mismatch(candidate)
+      if (candidate && (incompatible === 'worker_account_changed' || incompatible === 'worker_permissions_changed')) {
+        db.prepare("UPDATE session_bindings SET status='invalid',invalidation_reason=?,version=version+1 WHERE home_scope=? AND version=?")
+          .run(incompatible, candidate.home_scope, candidate.version)
+        return undefined
+      }
+      signal.throwIfAborted()
+      const claimed = replaces ? undefined : claimWorkerBinding(db, task, deliveryAttempt, env, { inputDigest, accept: mismatch })
+      const previous = claimed?.previous
+      const lease = replaces ? rebindWorkerDelivery(db, replaces, task, deliveryAttempt, env, inputDigest) : claimed?.lease
+      if (!lease) throw new Error('worker_session_claim_conflict')
+      return { claimed, previous, lease, env, privacy, estimatedDelta }
+    }))
   if (backend === 'local') {
     const discard = replaces?.homeScope ?? claimed?.invalidated
     if (discard) await cache.local.purge(discard)
@@ -138,6 +149,7 @@ export async function prepareWorkerContinuation(options: {
     beforePrompt(setup) {
       executionSignal.throwIfAborted()
       if (!startWorkerDelivery(db, lease, setup)) throw new Error('worker_delivery_fence_lost')
+      drained = false
     },
     onQuiescent(result) {
       unwatch?.()
