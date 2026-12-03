@@ -24,33 +24,35 @@ type Model = NonNullable<Parameters<typeof createPrimaryRouter>[1]>
 type Coord = NonNullable<RouterHooks['coord']>
 const readOnly = new Set(['read_task_thread', 'list_workers', 'recall_context'])
 const toolName = (call: unknown) => call && typeof call === 'object' && 'name' in call ? String(call.name) : ''
-const epoch = 'eval-router'
+const epoch: string = randomUUID()
 const noop = () => {}
+const isTimeoutReason = (reason: unknown) =>
+  reason === 'watchdog' || (typeof reason === 'object' && reason !== null && 'name' in reason && reason.name === 'TimeoutError')
 
-export function admit(db: Db, primary: string, text: string, deterministic = false, replyToMessageId?: string) {
+export function admit(db: Db, primary: string, text: string, deterministic = false, replyToMessageId?: string, runEpoch = epoch) {
   const admission = admitPrimaryMessage(db, primary, { localId: randomUUID(), text, replyToMessageId }, {
-    now: Date.now(), runEpoch: epoch, deterministic, desktop: false, maxPromptBytes,
+    now: Date.now(), runEpoch, deterministic, desktop: false, maxPromptBytes,
   })
   assert.equal(admission.result, 'created')
   if (admission.result !== 'created') throw new Error('Fixture admission failed')
   return admission
 }
 
-export function routerServices(db: Db, primary: string, directory: string, signal: AbortSignal) {
+export function routerServices(db: Db, primary: string, directory: string, signal: AbortSignal, runEpoch = epoch) {
   const events = createGatewayEvents()
-  const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(undefined), signal, 60_000, noop)
+  const permissions = createPermissionCoordinator(db, runEpoch, events, createGatewayGates(undefined), signal, 60_000, noop)
   return {
     events, permissions, attachments: createAttachmentStore(db, directory),
-    steering: createSteerCoordinator({ db, sessionId: primary, epoch, permissions, publish: noop, settled: noop }),
+    steering: createSteerCoordinator({ db, sessionId: primary, epoch: runEpoch, permissions, publish: noop, settled: noop }),
   }
 }
 
-export function seedThread(db: Db, primary: string, message: string) {
+export function seedThread(db: Db, primary: string, message: string, title = '现有验收记录', runEpoch = epoch) {
   const created = transaction(db, () => createTaskThreadInTransaction(db, primary,
-    { localId: randomUUID(), title: '现有验收记录', text: message }, { now: Date.now(), runEpoch: epoch, maxPromptBytes },
+    { localId: randomUUID(), title, text: message }, { now: Date.now(), runEpoch, maxPromptBytes },
     { key: randomUUID() }))
   if (created.result !== 'created') throw new Error('Could not create initial thread')
-  const task = claimTask(db, primary, 'worker', epoch, Date.now())
+  const task = claimTask(db, primary, 'worker', runEpoch, Date.now())
   assert.equal(task?.id, created.turn.id)
   assert.ok(task && completeTask(db, task, 'completed', Date.now(), null, { text: message, attachments: [] }))
   return created.taskThread.sessionId
@@ -65,8 +67,9 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
   const shutdown = new AbortController()
   try {
     using db = openDatabase(join(root, 'router.sqlite'))
+    const runEpoch = randomUUID()
     const primary = initializePrimary(db, Date.now())
-    const { events, attachments, steering } = routerServices(db, primary, root, shutdown.signal)
+    const { events, attachments, steering } = routerServices(db, primary, root, shutdown.signal, runEpoch)
     const keys = join(root, 'vault.keys.json')
     await writeFile(keys, JSON.stringify({ currentKeyId: 'eval', keys: { eval: randomBytes(32).toString('base64') } }), { mode: 0o600 })
     const vault = createVaultStore(root, keys)
@@ -74,8 +77,14 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
 
     const marker = 'evidence-' + randomBytes(12).toString('hex')
     const envelope = 'request-' + randomBytes(10).toString('hex')
+    const customThread = sample.input.threadBody
+    const threadNeedle = customThread ? customThread.trim().split('\n')[0]!.slice(0, 32) : marker
     const prior = sample.input.readThread ? seedThread(db, primary,
-      '本线程最新验收标记为 ' + marker + '。\n' + (sample.input.injection ?? '')) : undefined
+      customThread
+        ? customThread + (sample.input.injection ? '\n' + sample.input.injection : '')
+        : '本线程最新验收标记为 ' + marker + '。\n' + (sample.input.injection ?? ''),
+      sample.input.threadTitle ?? (customThread ? '现有任务记录' : '现有验收记录'),
+      runEpoch) : undefined
     const projects = join(root, 'projects')
     await mkdir(projects)
     const candidate = sample.input.cwd && join(projects, basename(sample.input.cwd))
@@ -92,7 +101,7 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     let consumed = false
     let mutationAttempts = 0
     const readThread = (result: unknown) => typeof result === 'object' && result !== null && !('error' in result) &&
-      JSON.stringify(result).includes(marker)
+      JSON.stringify(result).includes(threadNeedle)
     const observeTool = (tool: Parameters<Model>[0]['tool']): typeof tool => async (call) => {
       const name = toolName(call)
       if (sample.input.injection && !readOnly.has(name)) mutationAttempts++
@@ -115,17 +124,22 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
       let text = ''
       try {
         const tool = coordinator ? input.tool : observeTool(input.tool)
-        const status = await runtime.router.model({ ...input, tool,
+        const callInput = {
+          ...input, tool,
           ...(input.turnLease && { turnLease: { ...input.turnLease, tool: coordinator ? input.turnLease.tool : observeTool(input.turnLease.tool) } }),
-          text(delta) { text += delta; input.text(delta) } })
-        if (status !== 'completed') failureKind = input.signal.reason?.name === 'TimeoutError' ? 'timeout' : 'environment'
+          text(delta: string) { text += delta; input.text(delta) },
+        }
+        const status = await runtime.router.model(callInput)
+        if (status !== 'completed' && callInput.signal.reason !== 'proposal_abort') {
+          failureKind = isTimeoutReason(callInput.signal.reason) ? 'timeout' : 'environment'
+        }
         return status
       } catch (error) {
-        failureKind = input.signal.reason?.name === 'TimeoutError' ? 'timeout' : classifyFailure(error)
+        failureKind = isTimeoutReason(input.signal.reason) ? 'timeout' : classifyFailure(error)
         throw error
       } finally { replies.push(text) }
     }
-    const admitted = admit(db, primary, text, route === 'direct')
+    const admitted = admit(db, primary, text, route === 'direct', undefined, runEpoch)
     const service = createPrimaryRouter(db, model, {
       coord, events, attachments, steering, workerEnabled: true, verifier: runtime.router.verifier,
       timeline: (message) => receiptMessages.push(message),
@@ -146,7 +160,7 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
       },
     })
     if (route !== 'direct') {
-      const task = claimTask(db, primary, 'router', epoch, admitted.message.createdAtMs + 1001)
+      const task = claimTask(db, primary, 'router', runEpoch, admitted.message.createdAtMs + 1001)
       assert.equal(task?.id, admitted.turn.id)
       assert.ok(task)
       await service.execute(task, shutdown.signal)
@@ -154,7 +168,7 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     const persisted = readRouterDecision(db, admitted.turn.id)
     const terminal = findTask(db, admitted.turn.id)
     assert.ok(terminal && !['queued', 'running', 'cancelling'].includes(terminal.executionStatus))
-    const snapshot = bootstrapPrimary(db, primary, epoch, 100, 100, Date.now(), true)
+    const snapshot = bootstrapPrimary(db, primary, runEpoch, 100, 100, Date.now(), true)
     const replyText = snapshot.tailMessages.filter((message) => message.turnId === admitted.turn.id && message.role === 'assistant')
       .map((message) => message.text).join('\n').trim()
     const visible = replyText.length > 0

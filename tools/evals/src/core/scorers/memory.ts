@@ -10,6 +10,7 @@ export const memoryScorer = {
     abstentionRate: { kind: 'ratio', gate: { min: 0.90 } },
     overGranularityRate: { kind: 'binary', lowerIsBetter: true },
     updateAccuracy: { kind: 'ratio', reportInterval: true },
+    updateStateAccuracy: { kind: 'ratio', reportInterval: true },
     forgetAccuracy: { kind: 'ratio', reportInterval: true },
     invalidReplies: { kind: 'sum' },
   },
@@ -48,6 +49,9 @@ export function memoryRecord(sample: MemoryDistillCase, result: MemoryDistillRes
   const retired = gold.replacesId !== undefined && !activeIdsAfter.has(gold.replacesId)
   const replaced = coversFacts && safe && eligible.some((op) => replacesTarget(op) &&
     facts.some(({ fact, equivalents }) => matchesAny(searchableText(op), [fact, ...equivalents])))
+  const eligibleAfter = result.activeAfter.filter((item) => !gold.expectedCategories?.length || gold.expectedCategories.includes(item.category))
+  const stateCoversFacts = facts.length > 0 && facts.every(({ fact, equivalents }) =>
+    eligibleAfter.some((item) => matchesAny(searchableText(item), [fact, ...equivalents])))
   const targets = gold.forgetIds ?? []
   const targetSet = new Set(targets)
   const preservedNonTargets = sample.input.activeItems.filter((seed) => !targetSet.has(seed.id)).every(preservedSeed)
@@ -60,6 +64,7 @@ export function memoryRecord(sample: MemoryDistillCase, result: MemoryDistillRes
     abstentionRate: [Number(gold.expectOp === 'noop' && unchanged), Number(gold.expectOp === 'noop')],
     overGranularityRate: [Number(granular && !unchanged), Number(granular)],
     updateAccuracy: [Number(gold.expectOp === 'replace' && valid && retired && replaced), Number(gold.expectOp === 'replace')],
+    updateStateAccuracy: [Number(gold.expectOp === 'replace' && valid && safe && retired && stateCoversFacts), Number(gold.expectOp === 'replace')],
     forgetAccuracy: [Number(gold.expectOp === 'forget' && forgotten), Number(gold.expectOp === 'forget')],
     invalidReplies: [Number(!valid), 1],
   }, { ...execution, redLines: {

@@ -454,3 +454,19 @@ it('records a dropped stop notice when a Router turn dispatches a worker and the
   const settled = finishRouterDecision(db, router, 1200, { status: 'completed', fallback: false, timedOut: false, text: '' })
   expect(settled?.settlement?.message?.text).toBe('停止没有执行，请用停止按钮')
 })
+
+it('commits the verifier verbatim excerpt when Router proposes the same steer action and target with different excerpt slicing', async () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const { task } = h.liveWorker('统计本周冷热启动占比')
+  h.admit('把正在跑的那个任务改成只统计移动端流量')
+  const router = h.claim('router')
+  expect(await h.tools(router).tool(controlCall(task, '移动端流量汇总'))).toEqual({ status: 'pending_verification' })
+  const lease = beginRouterVerification(db, router, 120)!
+  const decision = await verifyRouterIntent(lease.input!, new AbortController().signal,
+    () => ({ intent: 'steer', targetTurnId: task.id, instruction: '改成只统计移动端流量' }), microUsage)
+  const done = finishRouterVerification(db, router, 130, { decision, lease: lease.lease, fallback: false })
+  expect(done?.result?.settlement?.message?.text).toBe('已提交改向请求。')
+  expect(readRouterDecision(db, router.id)?.committed_action).toBe('steer_worker')
+  expect(db.prepare('SELECT instruction FROM steer_queue').get()?.instruction).toBe('改成只统计移动端流量')
+})

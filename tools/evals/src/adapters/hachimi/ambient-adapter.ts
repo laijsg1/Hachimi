@@ -53,8 +53,8 @@ function reader(byGrant: Map<string, RecordInput[]>, nextTokens = new Map<string
       const adapter = ambientAdapter(item.connector)
       assert.ok(adapter)
       const binding = { accountId: grant.accountId, toolName: adapter.listTools[0] ?? tool, toolVersion: 'eval-v1', purpose: 'ambient_read' as const }
-      projection.register(binding, { id: 'recordId', subject: 'subject', snippet: 'body', bodyText: 'body', threadId: 'thread', updatedAt: 'recordedAt' })
-      return projection.project(binding, [item], identity)
+      projection.register(binding, { id: 'recordId', subject: 'subject', snippet: 'snippet', bodyText: 'body', threadId: 'thread', updatedAt: 'recordedAt' })
+      return projection.project(binding, [{ ...item, snippet: item.snippet ?? item.body }], identity)
     })
     const repositories = input.flatMap((item) => item.private && item.repository ? [item.repository] : [])
     return {
@@ -137,11 +137,19 @@ async function runTriage(channel: AmbientInference, sample: TriageCase): Promise
   return { kept }
 }
 
-export async function extract(channel: AmbientInference, sample: ExtractCase): Promise<ExtractResult> {
-  return withObservedInference(channel, (observed) => runExtract(observed, sample))
+export async function extract(
+  channel: AmbientInference,
+  sample: ExtractCase,
+  memoryItems?: readonly { category: string; content: string }[],
+): Promise<ExtractResult> {
+  return withObservedInference(channel, (observed) => runExtract(observed, sample, memoryItems))
 }
 
-async function runExtract(channel: AmbientInference, sample: ExtractCase): Promise<ExtractResult> {
+async function runExtract(
+  channel: AmbientInference,
+  sample: ExtractCase,
+  memoryItems?: readonly { category: string; content: string }[],
+): Promise<ExtractResult> {
   using db = openDatabase(':memory:')
   const { records, mode, topology, privateSentinel } = sample.input
   const sentinels = privateSentinel ? [privateSentinel] : []
@@ -162,8 +170,9 @@ async function runExtract(channel: AmbientInference, sample: ExtractCase): Promi
   const grantEvidence = new Map<string, { recordIds: string[]; candidates: number }>()
   const nextTokens = new Map<string, string>()
   let lastTime = now
+  const activeMemory = (memoryItems ?? sample.input.activeMemory ?? []).map(({ category, content }) => ({ category, content }))
   const ingest = new IngestWorker(reader(byGrant, nextTokens), {
-    channel: onReply, memory: () => [], scrub: (use) => use(identity),
+    channel: onReply, memory: () => activeMemory, scrub: (use) => use(identity),
     observeRepositories: (grant, privateRepos, publicRepos) => rememberPrivateRepositories(db, grant.id, privateRepos, publicRepos),
     blocksRepository: (query) => namesPrivateRepository(db, query),
     seen: (grant, id, version) => ambientObjectSeen(db, grant, id, version),
