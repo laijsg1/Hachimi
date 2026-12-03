@@ -17,6 +17,8 @@ import { insertMessage } from './sessions.ts'
 export const watchInterval = 1_800_000
 const watchLifetime = 30 * 86_400_000
 const claimLifetime = 60_000
+const watchLimitPerGrant = 15
+const watchLimitTotal = 30
 
 type Question = Pick<WatchItem, 'kind' | 'title' | 'entityKind' | 'entityId' | 'queryTemplate' | 'resolvedPublicQuery' | 'publicSearchQuery' | 'approvalStatus'>
   & { userContextAnchor: string }
@@ -151,7 +153,7 @@ function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObjec
 
 function capWatches(db: DatabaseSync, grant: AmbientGrant, now: number) {
   const active = "status IN ('watching','notified') AND expires_at_ms > ?"
-  for (const [limit, scope, args] of [[15, 'AND source_grant_id = ? AND grant_generation = ?', [grant.id, grant.grantGeneration]], [30, '', []]] as const) {
+  for (const [limit, scope, args] of [[watchLimitPerGrant, 'AND source_grant_id = ? AND grant_generation = ?', [grant.id, grant.grantGeneration]], [watchLimitTotal, '', []]] as const) {
     db.prepare(`
       UPDATE watch_items SET status = 'dismissed', title = '', user_context_anchor = '[]', public_snapshot_json = NULL,
         claim_token = NULL, claim_until_ms = NULL, updated_at_ms = ? WHERE id IN (
@@ -226,6 +228,50 @@ function liveWatchGrant(db: DatabaseSync, watchId: string, now: number, enabled 
     WHERE w.id = ? AND w.status IN ('watching','notified') AND w.expires_at_ms > ? AND (g.enabled OR ? = 0)
   `).get(watchId, now, Number(enabled))
   if (typeof row?.source_grant_id === 'string') return getAmbientGrant(db, row.source_grant_id)
+}
+
+type WatchTarget = Pick<WatchItem, 'title' | 'entityKind' | 'entityId' | 'queryTemplate' | 'resolvedPublicQuery' | 'publicSearchQuery'>
+
+export function createAmbientWatch(db: DatabaseSync, grant: AmbientGrant, target: WatchTarget, now: number) {
+  return transaction(db, () => {
+    if (!currentAmbientGrant(db, grant)) return
+    const watches = ambientWatches(db, now)
+    if (watches.length >= watchLimitTotal || watches.filter((watch) => watch.sourceGrantId === grant.id).length >= watchLimitPerGrant) return
+    const result = writeObject(db, grant, {
+      id: 'workbench:' + randomUUID(), version: 'manual', summary: target.title,
+      question: { ...target, kind: 'unanswered_question', userContextAnchor: target.title, approvalStatus: 'approved' },
+    }, now, new Map())
+    if (!result) return
+    const row = db.prepare('SELECT * FROM watch_items WHERE id = ?').get(result.id)
+    if (row) return watchView(row)
+  })
+}
+
+export function updateAmbientWatch(db: DatabaseSync, id: string, now: number, title?: string, query?: Omit<WatchTarget, 'title'>) {
+  return transaction(db, () => {
+    if (!liveWatchGrant(db, id, now)) return
+    const current = db.prepare('SELECT * FROM watch_items WHERE id = ?').get(id)
+    if (!current) return
+    const watch = watchView(current)
+    const requery = query && (query.entityKind !== watch.entityKind || query.entityId !== watch.entityId
+      || query.queryTemplate !== watch.queryTemplate || query.resolvedPublicQuery !== watch.resolvedPublicQuery
+      || query.publicSearchQuery !== watch.publicSearchQuery)
+    const anchor = title !== undefined && String(current.source_object_id).startsWith('workbench:')
+      ? JSON.stringify(title) : null
+    if (requery) {
+      db.prepare('DELETE FROM ambient_notices WHERE watch_id = ?').run(id)
+      db.prepare(`
+        UPDATE watch_items SET entity_kind = ?, entity_id = ?, query_template = ?, resolved_public_query = ?,
+          public_search_query = ?, status = 'watching', next_check_at_ms = ?, last_checked_at_ms = NULL,
+          last_fingerprint = NULL, public_snapshot_json = NULL WHERE id = ?
+      `).run(query.entityKind, query.entityId, query.queryTemplate, query.resolvedPublicQuery, query.publicSearchQuery ?? null, now, id)
+    }
+    const row = db.prepare(`
+      UPDATE watch_items SET title = coalesce(?, title), user_context_anchor = coalesce(?, user_context_anchor),
+        claim_token = NULL, claim_until_ms = NULL, updated_at_ms = ? WHERE id = ? RETURNING *
+    `).get(title ?? null, anchor, now, id)
+    if (row) return watchView(row)
+  })
 }
 
 export function approvalGrant(db: DatabaseSync, id: string, now: number) {

@@ -84,7 +84,7 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
   return {
     servers, revoke, signature, browser: Boolean(browserServer),
     workbench: Boolean(workbenchNames?.size), recall: Boolean(recallNames?.size), handback: Boolean(handbackMount),
-    omittedTools: mounted.omittedCount > 0 ? { count: mounted.omittedCount, toolkits: mounted.omittedToolkits } : undefined,
+    omittedTools: mounted.discovery ? { count: mounted.omittedCount, toolkits: mounted.omittedToolkits } : undefined,
     governs(tool: string) {
       if (tool.startsWith('mcp_') || tool.startsWith('hachimi')) return mountedWorkerTool(names, tool)
       return Boolean(browserServer && (browserTool.test(tool) || tool === 'list_vault_logins') && names.get(browserServer)?.has(tool)

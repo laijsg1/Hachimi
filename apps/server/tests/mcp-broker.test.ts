@@ -17,6 +17,7 @@ import { beginTurnWithUserMessage } from '../src/db/turns.ts'
 import { createOutboundHttp } from '../src/security/outbound-http.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
+import { discoveryDefinitions, discoveryServerName } from '../src/services/broker-discovery.ts'
 import { createMcpBroker } from '../src/services/mcp-broker.ts'
 import { selectBrokerTools, selectToolsWithHydrogen } from '../src/services/broker-tool-budget.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
@@ -75,9 +76,9 @@ async function fixture(options: { idleMs?: number; budget?: number; hang?: boole
     ], Buffer.from(secret))
   }
   connect()
-  function mount(selected = ['read', 'write'], extraServers: readonly (readonly McpToolDefinition[])[] = [], message = '') {
+  function mount(selected = ['read', 'write'], extraServers: readonly (readonly McpToolDefinition[])[] = [], message = '', serverName = connectorServerName('acct')) {
     const mounted = broker.mount(task, [{ accountId: 'acct', grantedTools: selected }], progress, controller.signal, extraServers, undefined, message)
-    const server = mounted.servers[0]
+    const server = mounted.servers.find(({ name }) => name === serverName)
     if (!server || !('headers' in server)) throw new Error('missing HTTP server')
     const authorization = server.headers[0]!.value
     let id = 0
@@ -273,7 +274,7 @@ it('mounts only the best matching definition and uses recency to break ties on l
     name, description: 'λ'.repeat(12_100), action: name, access: 'read', inputSchema: { type: 'object' },
   })))
   const relevant = f.mount(names, [], 'Search quarterly reconciliations')
-  expect(relevant.connectorTools).toEqual([[names[1]]])
+  expect(relevant.connectorTools.at(-1)).toEqual([names[1]])
   expect(relevant.budget.bytes).toBeLessThanOrEqual(48_000)
   await f.initialize(relevant)
   const list = await relevant.send('tools/list')
@@ -281,8 +282,83 @@ it('mounts only the best matching definition and uses recency to break ties on l
   expect((await relevant.send('tools/call', { name: names[0] })).status).toBe(403)
   expect((await relevant.send('tools/call', { name: names[1] })).status).toBe(200)
   expect(f.upstreamCalls).toHaveLength(1)
-  expect(f.mount(names).connectorTools).toEqual([[names[1]]])
-  expect(f.mount(names, [], 'List monthly reports').connectorTools).toEqual([[names[0]]])
+  expect(f.mount(names).connectorTools.at(-1)).toEqual([names[1]])
+  expect(f.mount(names, [], 'List monthly reports').connectorTools.at(-1)).toEqual([names[0]])
+})
+
+it('discovers a fully omitted schema and enforces scoped grants and approvals through the discovery server', async () => {
+  const f = await fixture()
+  const name = 'update_' + randomBytes(8).toString('hex')
+  const description = 'λ'.repeat(24_100)
+  const inputSchema = { type: 'object' as const, properties: { item: { type: 'string', description: sentinel } }, required: ['item'] }
+  f.broker.registerTools('acct', [
+    { name, description, inputSchema, action: 'Update record', access: 'write' },
+    { name: 'not_granted', description: 'Not granted', inputSchema, action: 'Update record', access: 'write' },
+  ])
+  const grant = f.mount([name], [], '', discoveryServerName)
+  expect(grant.connectorTools).toEqual([discoveryDefinitions.map(({ name }) => name)])
+  expect(grant.budget.bytes).toBeLessThanOrEqual(48_000)
+  await f.initialize(grant)
+  async function send(name: string, args: Record<string, unknown>) {
+    return grant.send('tools/call', { name, arguments: args })
+  }
+  const catalog = await send('list_connector_tools', { query: name })
+  expect(await catalog.json()).toMatchObject({ result: { structuredContent: { tools: [{ tool_name: name, account_id: 'acct', access: 'write' }] } } })
+  const full = await send('get_connector_tool', { account_id: 'acct', tool_name: name })
+  const fullText = await full.text()
+  expect(fullText).not.toContain(sentinel)
+  expect(JSON.parse(fullText)).toMatchObject({ result: { structuredContent: { description,
+    inputSchema: { properties: { item: { type: 'string', description: '[已隐藏]' } }, required: ['item'] } },
+  } })
+  const ungranted = { account_id: 'acct', tool_name: 'not_granted' }
+  expect((await send('get_connector_tool', ungranted)).status).toBe(403)
+  expect((await send('call_connector_tool', ungranted)).status).toBe(403)
+  const target = { account_id: 'acct', tool_name: name, arguments: { item: 'dynamic item' } }
+  const pending = send('call_connector_tool', target)
+  const approval = await f.permission()
+  expect(f.upstreamCalls).toEqual([])
+  expect((await f.permissions.resolve(approval.id, allow)).result).toBe('resolved')
+  expect((await pending).status).toBe(200)
+  expect(f.upstreamCalls.map(({ body }) => JSON.parse(body).params)).toEqual([{ name, arguments: { item: 'dynamic item' } }])
+  expect((await send('call_connector_tool', target)).status).toBe(409)
+  const interrupted = send('call_connector_tool', { ...target, arguments: { item: 'interrupted' } })
+  await expect.poll(() => f.db.prepare('SELECT count(*) as n FROM broker_approvals').get()?.n).toBe(2)
+  f.broker.disconnectAccount('acct')
+  expect((await interrupted).status).toBe(401)
+  expect((await send('get_connector_tool', { account_id: 'acct', tool_name: name })).status).toBe(403)
+  expect((await send('call_connector_tool', target)).status).toBe(403)
+  expect(f.upstreamCalls).toHaveLength(1)
+  await grant.revoke()
+  expect((await grant.send('tools/list')).status).toBe(401)
+})
+
+it('pages through the entire authorized discovery catalog beyond the initial selector sample', async () => {
+  const f = await fixture()
+  const names = Array.from({ length: 208 }, () => 'list_' + randomBytes(8).toString('hex'))
+  f.broker.registerTools('acct', names.map((name) => ({
+    name, description: 'Read ' + 'λ'.repeat(150), access: 'read', action: 'Read record', inputSchema: { type: 'object' },
+  })))
+  const grant = f.mount(names, [], '', discoveryServerName)
+  await f.initialize(grant)
+  const actual: string[] = []
+  const readPage = async (args: Record<string, unknown>) => {
+    const response = await grant.send('tools/call', { name: 'list_connector_tools', arguments: args })
+    expect(response.status).toBe(200)
+    const body: { result: { structuredContent: { tools: { tool_name: string }[]; next_cursor?: number } } } = await response.json()
+    return body.result.structuredContent
+  }
+  for (let cursor = 0, pageCount = 0; pageCount < 9; pageCount++) {
+    const page = await readPage({ cursor })
+    expect(page.tools).toHaveLength(Math.min(25, names.length - actual.length))
+    actual.push(...page.tools.map(({ tool_name }) => tool_name))
+    if (page.next_cursor === undefined) break
+    expect(page.next_cursor).toBeGreaterThan(cursor)
+    cursor = page.next_cursor
+  }
+  expect(actual).toEqual(names)
+  const last = names.at(-1)
+  expect(await readPage({ query: last })).toMatchObject({ tools: [{ tool_name: last }] })
+  expect(f.upstreamCalls).toEqual([])
 })
 
 it('counts the desktop manifest in the same budget as connector grants', async () => {
@@ -403,8 +479,8 @@ it('R13: keeps mcpSignature stable across different selected tool subsets and in
   // Different per-turn selected tool subsets with identical authorized grant produce identical signature.
   const m1 = f.mount(names, [], 'List monthly reports')
   const m2 = f.mount(names, [], 'Search quarterly reconciliations')
-  expect(m1.connectorTools).toEqual([['list_monthly_reports']])
-  expect(m2.connectorTools).toEqual([['search_quarterly_reconciliations']])
+  expect(m1.connectorTools.at(-1)).toEqual(['list_monthly_reports'])
+  expect(m2.connectorTools.at(-1)).toEqual(['search_quarterly_reconciliations'])
   expect(m1.signature).toBe(m2.signature)
   expect(mcpAuthorizationTightened(m1.signature, m2.signature)).toBe(false)
   await m1.revoke()

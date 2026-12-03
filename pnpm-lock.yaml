@@ -59,6 +59,9 @@ importers:
       cron-parser:
         specifier: 5.4.0
         version: 5.4.0
+      sax:
+        specifier: 1.6.1
+        version: 1.6.1
       ws:
         specifier: 8.23.0
         version: 8.23.0

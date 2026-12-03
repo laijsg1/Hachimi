@@ -210,16 +210,28 @@ it('survives SIGKILL after dispatch with an unknown receipt and rejects replay a
   expect(calls).toHaveLength(1)
 }, 15000)
 
-it('drops an oversized tool at mount and starts ACP with the tools that fit', async () => {
-  await start({ steps: [read, { ...read, name: 'large', expect: 'mcp_tool_unavailable' }] }, { overBudget: true })
+it('discovers the schema and invokes an oversized connector tool through the ACP tool gate', async () => {
+  const target = { account_id: 'fixture-account', tool_name: 'large' }
+  const value = randomBytes(12).toString('hex')
+  await start({ steps: [
+    read,
+    { ...read, name: 'large', expect: 'mcp_tool_unavailable' },
+    { type: 'mcp_call', name: 'list_connector_tools', arguments: { query: 'large' },
+      expectPrefix: '{"tools":[{"account_id":"fixture-account","account_label":"Isolated account","tool_name":"large"' },
+    { type: 'mcp_call', name: 'get_connector_tool', arguments: target, expectPrefix: '{"name":"large","description":' },
+    { type: 'mcp_call', name: 'call_connector_tool', arguments: { ...target, arguments: { value } } },
+  ] }, { overBudget: true })
   const { turn } = await fixture.send('over', 'Tool list too large')
   await expect.poll(async () => (await fixture.workerFor(turn.id)).executionStatus, wait).toBe('completed')
   const report = JSON.parse(await readFile(join(fixture.isolation.root, 'dump.json.mcp'), 'utf8'))
   expect(report.bytes).toBeLessThanOrEqual(48_000)
   expect(report.visible).not.toContain('mcp_hachimi_c_55b47e1bd772_large')
   expect(report.visible).toContain('mcp_hachimi_c_55b47e1bd772_read')
-  expect(calls.map(({ name }) => name)).toEqual(['read'])
-})
+  for (const name of ['list_connector_tools', 'get_connector_tool', 'call_connector_tool']) {
+    expect(report.visible.some((tool: string) => tool.endsWith('_' + name))).toBe(true)
+  }
+  expect(calls.map(({ name, arguments: args }) => [name, args])).toEqual([['read', {}], ['large', { value }]])
+}, 15000)
 
 it('models the real largest-first #1530 tool drop in fake-agy over HTTP', async () => {
   await start({ steps: [{ ...write, expect: 'mcp_tool_dropped_1530' }, read] }, { fakeToolBudget: 100 })

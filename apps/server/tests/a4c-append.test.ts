@@ -173,6 +173,13 @@ it('A4c: workerDelta includes advisory router_subtask_brief and batchSources whe
     const ctx = readTaskContext(db, worker)
     const input = readTurnInput(db, worker.id)
     const delta = await workerDelta(db, attachments, worker, ctx, input, dir, worker.id, worker.inputWatermarkSeq)
+    const cold = await workerPrompt(db, dir, attachments, worker, input, worker.id)
+    for (const prompt of [cold, delta]) {
+      const instructions = prompt.filter((block) => block.type === 'text').map((block) => block.text).join('\n')
+      expect(instructions).toContain('默认把完整答复、关键证据及来源链接直接写在对话中')
+      expect(instructions).toContain('仅在认证用户原文或本轮用户追加指令明确要求文件')
+      expect(instructions).toContain('优先用原生 search_web 搜索、read_url_content 直接读取')
+    }
     const texts = delta.filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
     expect(texts.some((b) => b._meta?.['hachimi/context'] === 'dispatch' && b.text.includes('Summarize both questions carefully'))).toBe(true)
     expect(texts.some((b) => b._meta?.['hachimi/context'] === 'origin-instructions')).toBe(true)

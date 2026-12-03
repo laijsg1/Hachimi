@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
@@ -37,7 +37,7 @@ async function setup(execute: AgentExecutor['execute'], slots: number) {
   })
   const routines = createRoutineScheduler(db, sessionId, epoch, { admitted({ task }) { if (task) primary.publishRoutine(task) }, changed() {} })
   return {
-    db, sessionId, epoch,
+    db, sessionId, epoch, events,
     primary,
     approvals: () => bootstrapPrimary(db, sessionId, epoch, 20, 20, Date.now()).pendingPermissions,
     enqueueRoutine(name: string) {
@@ -56,6 +56,55 @@ async function setup(execute: AgentExecutor['execute'], slots: number) {
     },
   }
 }
+
+it.each(['pending', 'resolved', 'interrupted'] as const)('settles the Worker independently of its tool receipt (%s)', async (mode) => {
+  const callId = randomUUID()
+  const reply = '交付结果'
+  const runtime = await setup(async (turn) => {
+    const operation = { sessionId: turn.sessionId, toolCallId: callId }
+    await turn.onUpdate({ ...operation, type: 'tool_call', kind: 'execute', status: 'in_progress' })
+    if (mode === 'resolved') {
+      await turn.onUpdate({ ...operation, type: 'tool_call_update', kind: 'read', status: 'completed' })
+    }
+    await writeFile(join(turn.cwd!, 'receipt-result.md'), 'reported contents')
+    await turn.onUpdate({ sessionId: turn.sessionId, type: 'agent_message_chunk', text: `${reply}\n[报告](reports/receipt-result.md)` })
+    return mode === 'interrupted' ? 'interrupted_unknown' : 'completed'
+  }, 1)
+  const messages: string[] = []
+  const previews: string[] = []
+  const subscription = runtime.events.subscribe((frame) => {
+    if (frame.type === 'message.created') messages.push(frame.message.id)
+    if (frame.type === 'reply.preview') previews.push(frame.text)
+  }, 'active', () => true, 2)
+  try {
+    const { message } = runtime.primary.post({ localId: randomUUID(), text: '生成报告' }, false)
+    await expect.poll(() => runtime.db.prepare("SELECT execution_status FROM turns WHERE user_message_id=? AND source='worker'")
+      .get(message.id)?.execution_status, poll)
+      .toBe(mode === 'interrupted' ? 'interrupted_unknown' : 'completed')
+    const snapshot = bootstrapPrimary(runtime.db, runtime.sessionId, runtime.epoch, 20, 20, Date.now())
+    const result = snapshot.tailMessages.find(({ kind }) => kind === 'worker_result')
+    const notice = snapshot.tailMessages.find(({ kind }) => kind === 'system_notice')
+    expect(snapshot.pendingReceipts).toEqual(mode === 'resolved' ? [] : [expect.objectContaining({ toolCallId: callId })])
+    expect(previews.join('')).toContain(reply)
+    if (mode === 'interrupted') {
+      expect(result).toBeUndefined()
+      expect(notice?.text).toContain('执行中断')
+    } else {
+      expect(result?.text).toMatch(/^交付结果\n\[报告\]\(\/api\/attachments\//u)
+      expect(result?.attachments).toEqual([expect.objectContaining({ name: 'receipt-result.md' })])
+      expect(messages).toContain(result?.id)
+      if (mode === 'pending') {
+        expect(notice?.text).toContain('有 1 项已发起的工具操作结果待核对')
+        expect(notice?.text).toContain('请先在操作目标处确认实际结果')
+        expect(notice?.text).not.toContain(callId)
+        expect(messages).toContain(notice?.id)
+      } else expect(notice).toBeUndefined()
+    }
+  } finally {
+    subscription.close()
+    await runtime.close()
+  }
+})
 
 it('holds a cancelled routine’s slot through isolated quiescence after cancelling its pending approval', async () => {
   const quiescence = Promise.withResolvers<void>()

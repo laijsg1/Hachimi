@@ -117,7 +117,13 @@ it.each([1, 2])('shares %i slots across Primary and threads, keeps per-thread or
     await fixture.release('next-a')
     await expect.poll(async () => (await threads.bootstrap(aId)).taskThread.status, poll).toBe('completed')
     expect((await fixture.bootstrap('?taskThreads=1')).tailMessages.filter(({ kind }) => kind === 'task_thread_anchor')).toHaveLength(2)
-    expect((await threads.messages(aId)).map(({ seq }) => seq)).toEqual([1, 2, 3, 4])
+    const messages = await threads.messages(aId)
+    expect(messages.map(({ seq }) => seq)).toEqual([1, 2, 3, 4, 5])
+    expect(messages.slice(2)).toMatchObject([
+      { turnId: a.turn?.id, kind: 'worker_result', text: 'Approval resolved' },
+      { turnId: a.turn?.id, kind: 'system_notice', text: expect.stringContaining('有 1 项已发起的工具操作结果待核对') },
+      { turnId: follow.turn?.id, kind: 'worker_result', text: 'A followup complete' },
+    ])
   } finally {
     await fixture.close()
   }

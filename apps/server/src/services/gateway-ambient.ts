@@ -15,7 +15,7 @@ import { compareAmbient } from './ambient-comparison.ts'
 import type { AmbientInference } from './ambient-inference.ts'
 import { ambientConnectorPort } from './ambient-composio.ts'
 import { publishPendingInvites, writeBackfillSummary } from './ambient-timeline.ts'
-import { projectAmbientText } from './ambient-public-data.ts'
+import { projectAmbientText, safeSearchText } from './ambient-public-data.ts'
 import { IngestWorker } from './ambient-ingest.ts'
 import { ambientOnboarding } from './ambient-onboarding.ts'
 import { PatrolWorker, publicLookup } from './ambient-patrol.ts'
@@ -70,7 +70,8 @@ export function gatewayAmbient(ctx: Context) {
     const messages = publishPendingInvites(db, sessionId, now())
     messages.forEach(publish)
     return messages.length > 0
-  })
+  }, (text) => safeSearchText(text) && !namesPrivateRepository(db, text)
+    && scrub((redact) => projectAmbientText(text, redact) === text))
   const scheduler = createAmbientScheduler({
     db, sessionId, now, activeHours, pollEveryMs: ctx.options?.pollEveryMs, signal: ctx.signal, quota: ctx.quota, live: (grant) => Boolean(connector.match(grant)),
     ingest: ctx.channel && new IngestWorker(connector.read, { channel: ctx.channel, memory: () => activeMemoryItems(db), scrub,

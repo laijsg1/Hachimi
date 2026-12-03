@@ -7,7 +7,7 @@ import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { claimTask, completeTask, hasQueuedUserWorker, insertTask } from '../src/db/primary-tasks.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
-import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
+import { beginCancellation, recordOperation, settleCancellation } from '../src/db/steering.ts'
 import { canRemoveChainWorkdir, claimWorkerBinding, finishPurgedBinding, recordWorkerQuiescence, rebindWorkerDelivery, retireWorkerBindings, retireWorkerPrivacyBindings, startWorkerDelivery } from '../src/db/session-bindings.ts'
 import { invalidRouterScopes } from '../src/db/router-sessions.ts'
 import { ensureTaskChain, taskChainId } from '../src/db/task-chains.ts'
@@ -120,6 +120,30 @@ it('serializes a child chain across DB handles and steers only with a new fence 
   expect(resumed.lease.fence).toBeGreaterThan(lease.fence)
   expect(recordWorkerQuiescence(db, lease, proof)).toBe(false)
 }))
+
+it('commits delivery for a completed Worker with an unresolved operation and gives the next task a fresh binding', () => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, now)
+  const first = thread(db, primary)
+  const task = claimTask(db, primary, 'worker', epoch, now + 1)!
+  const { lease } = claimWorkerBinding(db, task, 1, env, select)!
+  expect(startWorkerDelivery(db, lease, { sessionId: randomUUID(), model: 'hydrogen', thought: 'medium', providerVersion: '1.0' })).toBe(true)
+  expect(recordWorkerQuiescence(db, lease, { processId: randomUUID(), processGeneration: 1, modelCallMs: now + 2, contextTokens: 100 })).toBe(true)
+  expect(recordOperation(db, task, randomUUID(), null, 'dispatched_unknown', now + 2)).toBeDefined()
+  const notice = '已发起的工具操作结果待核对'
+  completeTask(db, task, 'completed', now + 3, notice, { text: '交付结果', attachments: [] })
+  expect(db.prepare('SELECT state FROM session_deliveries WHERE id=?').get(lease.deliveryId)?.state).toBe('committed')
+  expect(db.prepare('SELECT status, invalidation_reason FROM session_bindings WHERE home_scope=?').get(lease.homeScope))
+    .toEqual({ status: 'invalid', invalidation_reason: 'worker_operation_unconfirmed' })
+  expect(db.prepare('SELECT status, key_facts FROM worker_handoffs WHERE worker_turn_id=?').get(task.id))
+    .toEqual({ status: 'completed', key_facts: `${notice}\n交付结果` })
+  const follow = admitTaskThreadMessage(db, first.taskThread.sessionId, { localId: randomUUID(), text: 'next' }, admit)
+  expect(follow.result).toBe('created')
+  const next = claimTask(db, primary, 'worker', epoch, now + 4)!
+  const successor = claimWorkerBinding(db, next, 1, { ...env, reportScope: randomUUID() }, select)!
+  expect(successor.lease.chainId).toBe(lease.chainId)
+  expect(successor.lease.homeScope).not.toBe(lease.homeScope)
+})
 
 it('gives independent main-line dispatches separate chains', () => {
   using db = openDatabase(':memory:')

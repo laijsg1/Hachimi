@@ -5,6 +5,7 @@ import type { BrokerGrant, WorkbenchBinding } from './broker-grants.ts'
 import { BrokerError } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
+import { recordWebTool } from './web-tool-trace.ts'
 import { WorkbenchError } from './workbench-error.ts'
 
 const call = z.strictObject({
@@ -37,10 +38,14 @@ export async function dispatchWorkbench(grant: BrokerGrant, { tools }: Workbench
   }
   if (!valid(grant)) throw new BrokerError(401, 'broker_grant_invalid')
   if (tool.access !== 'read') grant.onExternalCall()
+  const webRead = tool.definition.name === 'read_public_url' ? randomUUID() : undefined
+  if (webRead) recordWebTool(grant.task, 'read_public_url', 'started', webRead)
   try {
-    const value = await run()
+    const value = await run(grant.signal)
+    if (webRead) recordWebTool(grant.task, 'read_public_url', 'completed', webRead)
     return { content: [{ type: 'text', text: JSON.stringify(value ?? { ok: true }) }] }
   } catch (error) {
+    if (webRead) recordWebTool(grant.task, 'read_public_url', 'failed', webRead)
     if (error instanceof WorkbenchError) return { content: [{ type: 'text', text: error.message }], isError: true }
     throw error
   }

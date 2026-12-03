@@ -101,6 +101,8 @@ export function recordWorkerHandoff(db: DatabaseSync, turnId: string, now: numbe
       AND (kind IS NULL OR kind = 'worker_result') ORDER BY seq DESC LIMIT 1
   `).get(sessionId, turnId)
   const facts = String(response?.text ?? task.reason ?? '')
+  const completionNotice = task.execution_status === 'completed' && typeof task.reason === 'string' ? task.reason : undefined
+  const keyFacts = completionNotice && response ? `${completionNotice}\n${facts}` : facts
   const headline = facts.trim().split(/\r?\n/u, 1)[0] || String(task.title)
   const sealedPartial = !response ? db.prepare(`
     SELECT name, media_type AS mediaType FROM attachments
@@ -117,6 +119,6 @@ export function recordWorkerHandoff(db: DatabaseSync, turnId: string, now: numbe
     INSERT INTO worker_handoffs(worker_turn_id, session_id, origin_user_message_id, settled_seq, settled_order,
       status, headline, key_facts, report_manifest, report_extract, created_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?)
   `).run(turnId, sessionId, task.user_message_id ?? null, settledSeq, nextSettledOrder(db), status ?? null,
-    headline, facts, reportManifest, extract, now)
-  indexRecall(db, 'worker', turnId, sessionId, settledSeq, headline, [facts, ...reports.map(({ name }) => name), extract].join('\n'))
+    headline, keyFacts, reportManifest, extract, now)
+  indexRecall(db, 'worker', turnId, sessionId, settledSeq, headline, [keyFacts, ...reports.map(({ name }) => name), extract].join('\n'))
 }

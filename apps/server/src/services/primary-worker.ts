@@ -152,7 +152,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           db, cache: ctx.sessionCache, task, attempt: attemptNo, environment, routing, routingContext,
           mcpServers: tools?.servers ?? [], mcpSignature: tools?.signature, signal, workspace, replaces,
           revoke: () => { void tools?.revoke().catch(() => undefined) },
-          delta: () => workerDelta(db, attachments, task, context, input, workspace, reportScope, task.inputWatermarkSeq),
+          delta: () => workerDelta(db, attachments, task, context, input, workspace, reportScope, task.inputWatermarkSeq, tools?.omittedTools),
           seed, deltaText: selectionMessage,
         })
         unwatch = resume ? resume.unwatch : undefined

@@ -3,11 +3,14 @@ import {
   mcpDraftRequestSchema, updateReminderSchema, updateRoutineSchema,
 } from '@hachimi/protocol'
 import { z } from 'zod'
+import type { ambientOnboarding } from './ambient-onboarding.ts'
+import { publicEntityKind } from './ambient-query.ts'
 import type { createApps } from './apps.ts'
 import { BrokerError } from './broker-http.ts'
 import { parseMcpDraft } from './mcp-draft-parser.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { gatewayProactivity } from './gateway-proactivity.ts'
+import type { createPublicPageReader } from './public-page-reader.ts'
 
 type ToolAccess = 'read' | 'local' | 'approval'
 export type ApprovalPresentation = { action: string; targetSummary: string }
@@ -15,13 +18,15 @@ export type ApprovalPresentation = { action: string; targetSummary: string }
 type WorkbenchTool = {
   access: ToolAccess
   definition: { name: string; description: string; inputSchema: object; annotations: { readOnlyHint: boolean } }
-  prepare(args: unknown): { input: unknown; describeApproval?: () => ApprovalPresentation | undefined; run: () => unknown }
+  prepare(args: unknown): { input: unknown; describeApproval?: () => ApprovalPresentation | undefined; run: (signal?: AbortSignal) => unknown }
 }
 
 export type WorkbenchTools = ReadonlyMap<string, WorkbenchTool>
 
 const empty = z.strictObject({})
 const id = z.strictObject({ id: appIdSchema })
+const radarTitle = z.string().trim().min(1).max(160)
+const radarSearch = z.strictObject({ entityKind: publicEntityKind, query: z.string().trim().min(2).max(200) })
 const remoteMcp = mcpDraftRequestSchema.refine(({ text }) => {
   try {
     parseMcpDraft(text)
@@ -54,13 +59,13 @@ function tool<T extends z.ZodType>(
   name: string,
   description: string,
   schema: T,
-  run: (input: z.output<T>) => unknown,
+  run: (input: z.output<T>, signal?: AbortSignal) => unknown,
   access: ToolAccess = 'local',
   describeApproval?: (input: z.output<T>) => ApprovalPresentation,
 ) {
   return defineTool(name, description, schema, access, (input) => ({
     ...(describeApproval && { describeApproval: () => describeApproval(input) }),
-    run: () => run(input),
+    run: (signal) => run(input, signal),
   }))
 }
 
@@ -70,7 +75,8 @@ function reminderResult(result: ReturnType<ReturnType<typeof gatewayProactivity>
 }
 
 export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnType<typeof gatewayProactivity>,
-  { mcp, composio }: ReturnType<typeof createApps>, sessionId: string, events: GatewayEvents): WorkbenchTools {
+  { mcp, composio }: ReturnType<typeof createApps>, sessionId: string, events: GatewayEvents, ambient: ReturnType<typeof ambientOnboarding>,
+  readPublicPage: ReturnType<typeof createPublicPageReader>): WorkbenchTools {
   const sessionReminders = () => reminders.list().filter((job) => job.sessionId === sessionId)
   function reminder(id: string) {
     if (!sessionReminders().some((job) => job.id === id)) throw new BrokerError(404, 'workbench_reminder_missing')
@@ -82,6 +88,9 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
     return value
   }
   const definitions = [
+    tool('read_public_url', '直接读取公开 HTTPS 网页的标题和正文文本。在原生 read_url_content 不可用时，普通网页查阅优先使用此工具。结果含 nextOffsetBytes 时，可传回 offsetBytes 继续读取。PDF、视觉或交互内容请用浏览器。', z.strictObject({
+      url: z.string().trim().min(1).max(4096), offsetBytes: z.int().nonnegative().optional(),
+    }), ({ url, offsetBytes }, signal) => readPublicPage(url, offsetBytes, signal), 'read'),
     tool('list_automation', '查看主会话的提醒、例程和巡检配置及 ID。', empty, async () => ({
       reminders: sessionReminders(), routines: routines.list().map(({ recentRuns: _, ...routine }) => routine), heartbeat: await heartbeat.status(), heartbeatTasks: await heartbeat.tasks(),
     }), 'read'),
@@ -99,6 +108,18 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
     tool('set_heartbeat_tasks', '替换巡检任务清单。先查看现有任务并保留用户未要求修改的任务。空数组清空任务。', z.strictObject({
       tasks: z.array(z.string().trim().min(1).max(160).regex(/^[^\r\n]+$/u)).max(20),
     }), ({ tasks }) => heartbeat.setTasks(tasks)),
+    tool('list_radar_watches', '列出关注雷达的当前关注项（含 ID、主题、状态和查询）及来源授权。用 ID 精确定位用户要修改或取消的单项。', empty, ambient.list, 'read'),
+    tool('create_radar_watch', '在已启用的来源授权下创建公开关注项。先用 list_radar_watches 确认 sourceGrantId。仅提交用户要追踪的公开主题、论文编号或公开仓库，不提交私有资料。', z.strictObject({
+      sourceGrantId: appIdSchema, title: radarTitle, search: radarSearch,
+    }), ({ sourceGrantId, title, search }) => ambient.createWatch(sourceGrantId, title, search)),
+    tool('update_radar_watch', '按 ID 修改单个关注项的标题或公开查询。先用 list_radar_watches 定位目标。修改查询将重新建立公开进展基线。', id.extend({
+      changes: z.strictObject({ title: radarTitle.optional(), search: radarSearch.optional() }).refine((value) => Object.keys(value).length > 0),
+    }), ({ id, changes }) => ambient.updateWatch(id, changes)),
+    tool('approve_radar_watch', '批准旧版待批关注项。仅在用户明确要求时使用，传入 list_radar_watches 返回的 ID 和原公开查询。', id.extend({
+      resolvedPublicQuery: z.string().max(4096),
+    }), ({ id, resolvedPublicQuery }) => { ambient.watch(id, resolvedPublicQuery); return { approved: true } }),
+    tool('delete_radar_watch', '按 ID 取消指定关注项的追踪和未来通知。先用 list_radar_watches 定位目标。', id,
+      ({ id }) => { ambient.watch(id); return { removed: true } }),
     tool('list_connected_apps', '查看已连接应用的账号 ID、工具分类、授权状态和当前审批模式。', empty, composio.listConnected, 'read'),
     defineTool('grant_connected_app_tools',
       '为已连接应用调整工具权限。先用 list_connected_apps 获取账号 ID 和工具名。granted 控制启停，access 可选（write 表示执行前确认，read 表示免逐次确认）。启用写入工具或改为免逐次确认时，网关会向用户申请授权。',

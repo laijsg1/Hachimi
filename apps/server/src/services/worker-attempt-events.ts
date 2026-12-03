@@ -6,6 +6,7 @@ import { EventCollapser, fallbackPermissionOptions } from '../acp/event-collapse
 import type { ToolKind } from '../acp/session-updates.ts'
 import { routinePermissionLifetime } from './background-approval.ts'
 import { stripOpening } from './receipt-text.ts'
+import { createWebToolTrace } from './web-tool-trace.ts'
 import { createTurnProgress } from './turn-progress.ts'
 import { isReportEdit } from './worker-attempt-context.ts'
 import { findTaskThread, recordTaskThreadOutput, setTaskThreadStatusLabel } from '../db/task-threads.ts'
@@ -22,6 +23,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   { cwd, directory, thread, project, syncDirectory, nativeScoped, cleanup }: Exclude<Awaited<ReturnType<typeof prepareWorkerAttempt>>, { error: string }>) {
   const { db } = ctx
   const collapser = new EventCollapser()
+  const traceWebTool = createWebToolTrace(task, collapser)
   const progress = createTurnProgress(projectTurnV1(task), ctx.events, 2)
   const chunks: string[] = []
   let preview = ''
@@ -58,7 +60,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   function observeOperation(update: Parameters<Parameters<AgentExecutor['execute']>[0]['onUpdate']>[0]) {
     if (!('toolCallId' in update)) return
     const { toolCallId: id, status } = update
-    if (!writeKinds.has(collapser.toolKind(update.sessionId, id))) return
+    if (!reportedOperations.has(id) && !writeKinds.has(collapser.toolKind(update.sessionId, id))) return
     if (status === 'in_progress' || status === 'completed' || status === 'failed') {
       if (!reportedOperations.has(id)) {
         reportedOperations.add(id)
@@ -73,6 +75,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     return {
       onDrainingUpdate(update) {
         collapser.consumeUpdate(update)
+        traceWebTool(update)
         observeOperation(update)
       },
       onUpdate(update) {
@@ -88,6 +91,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
           const directory = collapser.toolIdentity(update.sessionId, update.toolCallId)?.workPath
           syncDirectory(directory ?? findTaskThread(db, task.sessionId)?.cwd ?? project.cwd)
         }
+        traceWebTool(update)
         observeOperation(update)
         if (event.type === 'text') {
           if (resultBytes < maxResultBytes) {

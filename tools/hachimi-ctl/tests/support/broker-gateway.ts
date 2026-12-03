@@ -28,7 +28,7 @@ try {
       { name: 'read', description: 'Read one record', action: 'Read record', access: 'read', inputSchema: { type: 'object' } },
       { name: 'write', description: 'Write a fixture record', action: 'Update record', access: 'vault',
         inputSchema: { type: 'object', properties: { value: {} } } },
-      { name: 'large', description: 'λ'.repeat(25_000), action: 'Read record', access: 'read', inputSchema: { type: 'object' } },
+      { name: 'large', description: 'λ'.repeat(25_000), action: 'Read record', access: 'read', inputSchema: { type: 'object', properties: { value: { type: 'string' } } } },
     ], Buffer.from(fixture.token))
   }
   if (!fixture.provision) {

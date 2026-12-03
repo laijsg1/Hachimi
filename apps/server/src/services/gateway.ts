@@ -48,6 +48,7 @@ import { createVaultStore } from '../security/vault-store.ts'
 import { createOutboundHttp } from '../security/outbound-http.ts'
 import { gatewayAmbient } from './gateway-ambient.ts'
 import { gatewayApps } from './gateway-apps.ts'
+import { createPublicPageReader } from './public-page-reader.ts'
 import { createWorkbenchTools } from './workbench-tools.ts'
 import { createMcpBroker } from './mcp-broker.ts'
 import type { PermissionRequest } from '@hachimi/protocol'
@@ -249,7 +250,6 @@ export async function createGateway(options: GatewayOptions) {
       db, events, executor, primary, workspace, sessionId: primarySessionId, runEpoch, wake: outbox.wake, shutdown: shutdown.signal,
       remindersEnabled: options.remindersEnabled ?? true, heartbeatOptions: options.heartbeat, resetHeartbeat: options.resetHeartbeat ?? false,
     })
-    broker.setWorkbenchTools(createWorkbenchTools(proactive, apps, primarySessionId, events))
   } catch (error) {
     shutdown.abort('shutdown')
     await Promise.all([broker.close(), primary.close(), closeRouter(), projectExecution?.close()])
@@ -274,6 +274,8 @@ export async function createGateway(options: GatewayOptions) {
       credentials: [options.token, options.vaultOpsToken ?? ''],
       onChanged: sessionCache.ambientChanged, options: { ...options.ambient, activeHours: options.ambient?.activeHours ?? options.heartbeat?.activeHours },
     })
+    broker.setWorkbenchTools(createWorkbenchTools(proactive, apps, primarySessionId, events, ambient,
+      createPublicPageReader(outbound, vault, [options.token, options.vaultOpsToken ?? ''])))
     outbox.wake()
   } catch (error) {
     shutdown.abort('shutdown')

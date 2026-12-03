@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { projectTurnV1 } from '@hachimi/protocol'
+import { ambientResponseSchema, projectTurnV1, watchItemSchema } from '@hachimi/protocol'
+import { ambientClaimLive, claimAmbientWatch } from '../src/db/ambient-watch.ts'
 import { listAppRecords } from '../src/db/apps.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { findOauth } from '../src/db/oauth-transactions.ts'
@@ -13,13 +14,16 @@ import { claimTask } from '../src/db/primary-tasks.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createOutboundHttp } from '../src/security/outbound-http.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
+import { ambientOnboarding } from '../src/services/ambient-onboarding.ts'
 import { createApps } from '../src/services/apps.ts'
 import { createAppsOauth } from '../src/services/apps-oauth.ts'
 import { dispatchWorkbench } from '../src/services/broker-workbench.ts'
+import { gatewayAmbient } from '../src/services/gateway-ambient.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
 import { createMcpBroker } from '../src/services/mcp-broker.ts'
 import { parseMcpDraft } from '../src/services/mcp-draft-parser.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
+import { createPublicPageReader } from '../src/services/public-page-reader.ts'
 import { createTurnProgress } from '../src/services/turn-progress.ts'
 import { createWorkbenchTools } from '../src/services/workbench-tools.ts'
 import { appsUpstream, canary, redirectUri, sampleKey, trialRead, trialWrite } from '../../../tools/hachimi-ctl/tests/support/apps-upstream.ts'
@@ -57,7 +61,7 @@ async function fixture() {
   const permissions = createPermissionCoordinator(db, runEpoch, events, async () => {}, lifetime.signal, 60_000, () => {})
   const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault, outbound })
   cleanups.push(() => { lifetime.abort(); return broker.close() })
-  return { ...createApps({ db, vault, broker, outbound }, redirectUri, upstream.url), db, upstream, broker, directory, events, permissions, lifetime, runEpoch }
+  return { ...createApps({ db, vault, broker, outbound }, redirectUri, upstream.url), db, upstream, broker, directory, events, permissions, lifetime, runEpoch, vault, outbound }
 }
 
 it.each([
@@ -311,7 +315,8 @@ it('parses gemini/agy/claude mcp add HTTP commands, rejects stdio/env variants, 
     now: 2, runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
   })
   const task = claimTask(db, sessionId, 'worker', runEpoch, 2)!
-  const tools = createWorkbenchTools(stubProactivity, apps, sessionId, events)
+  const tools = createWorkbenchTools(stubProactivity, apps, sessionId, events,
+    ambientOnboarding(db, () => [], () => undefined, Date.now, '全天', () => {}, () => false, () => true), createPublicPageReader(outbound, vault, []))
   const addResult = await tools.get('add_mcp_server')!.prepare({
     text: `claude mcp add --transport http xpoz ${upstream.endpoint} --header "Authorization: Bearer ${canary}"`,
   }).run() as { id: string; hasCredential: boolean; status: string }
@@ -345,7 +350,7 @@ it('parses gemini/agy/claude mcp add HTTP commands, rejects stdio/env variants, 
 
 it('changes connected app grants through the workbench with a scoped confirmation only for added write access', async () => {
   const apps = await fixture()
-  const { composio, upstream, db, events, permissions, lifetime, runEpoch } = apps
+  const { composio, upstream, db, events, permissions, lifetime, runEpoch, outbound, vault } = apps
   composio.setKey(sampleKey)
   const read = 'NOTION_LOOKUP_TICKET_' + randomUUID()
   const write = 'NOTION_UPDATE_TICKET_' + randomUUID()
@@ -360,7 +365,8 @@ it('changes connected app grants through the workbench with a scoped confirmatio
     now: 2, runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
   })
   const task = claimTask(db, sessionId, 'worker', runEpoch, 2)!
-  const tools = createWorkbenchTools(stubProactivity, apps, sessionId, events)
+  const tools = createWorkbenchTools(stubProactivity, apps, sessionId, events,
+    ambientOnboarding(db, () => [], () => undefined, Date.now, '全天', () => {}, () => false, () => true), createPublicPageReader(outbound, vault, []))
   const progress = createTurnProgress(projectTurnV1(task), events)
   const grant = {
     id: 'g1', token: 't', phase: 'ready' as const, task, progress,
@@ -427,4 +433,68 @@ it('changes connected app grants through the workbench with a scoped confirmatio
     subscription.close()
     progress.stop()
   }
+})
+
+
+it('manages an individual radar watch through Workbench using a live source grant', async () => {
+  const apps = await fixture()
+  const { composio, upstream, db, events, permissions, lifetime, runEpoch, vault, outbound } = apps
+  const sessionId = initializePrimary(db, 1)
+  const ambient = gatewayAmbient({
+    db, events, vault, outbound, sessionId, composio, signal: lifetime.signal,
+    wake: () => {}, quota: async () => undefined, credentials: [canary], options: { now: () => 100 },
+  })
+  cleanups.push(ambient.close)
+  composio.setKey(sampleKey)
+  const { id: gmailId } = composio.create({ label: 'Radar Gmail', toolkit: 'gmail' })
+  await composio.connect(gmailId)
+  await apps.complete(upstream.composioCallback().href)
+
+  admitPrimaryMessage(db, sessionId, { localId: 'watch', text: '关注公开进展' }, {
+    now: 2, runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+  })
+  const task = claimTask(db, sessionId, 'worker', runEpoch, 2)!
+  const tools = createWorkbenchTools(stubProactivity, apps, sessionId, events, ambient, createPublicPageReader(outbound, vault, []))
+  const binding = { turnId: task.id, runEpoch, executionGeneration: task.generation, tools }
+  const grant = {
+    id: 'g1', token: 't', phase: 'ready' as const, task, binding,
+    progress: createTurnProgress(projectTurnV1(task), events), signal: lifetime.signal,
+    onExternalCall: vi.fn(), revoke() {}, touch() {},
+  }
+  const approval = vi.spyOn(permissions, 'request')
+  const call = async (name: string, args: object = {}) => {
+    const result = await dispatchWorkbench(grant, binding, {
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
+    }, () => true, permissions)
+    const content = result.content?.[0]?.text
+    if (!content) throw new Error('Workbench tool result expected')
+    return result.isError ? content : JSON.parse(content) as unknown
+  }
+  const listed = async () => ambientResponseSchema.parse(await call('list_radar_watches'))
+  const [source] = (await listed()).grants
+  expect(source).toMatchObject({ accountId: gmailId, enabled: false })
+  const query = 'Compiler news ' + randomBytes(5).toString('hex')
+  const search = { entityKind: 'news', query }
+  const draft = { sourceGrantId: source!.id, title: query, search }
+  expect(await call('create_radar_watch', draft)).toContain('启用的感知授权')
+  ambient.grant(source!.id, { action: 'approve', grantGeneration: source!.grantGeneration })
+  expect(await call('create_radar_watch', { ...draft, search: { ...search, query: canary } })).toContain('不能包含私有内容')
+  const watch = watchItemSchema.parse(await call('create_radar_watch', draft))
+  expect((await listed()).watches).toEqual([watch])
+  const original = claimAmbientWatch(db, 100, 1)!
+  expect(original.watch.id).toBe(watch.id)
+  const newQuery = 'Compiler paper ' + randomBytes(5).toString('hex')
+  const updated = await call('update_radar_watch', { id: watch.id, changes: { title: newQuery, search: { entityKind: 'paper', query: newQuery } } })
+  expect(updated).toMatchObject({ id: watch.id, publicSearchQuery: newQuery, title: newQuery, lastCheckedAtMs: null })
+  expect(ambientClaimLive(db, original, 100)).toBe(false)
+  const current = claimAmbientWatch(db, 100, 1)!
+  expect(await call('delete_radar_watch', { id: watch.id })).toEqual({ removed: true })
+  expect(ambientClaimLive(db, current, 100)).toBe(false)
+  expect((await listed()).watches).toEqual([])
+  const [liveSource] = (await listed()).grants
+  const remaining = watchItemSchema.parse(await call('create_radar_watch', draft))
+  ambient.grant(source!.id, { action: 'revoke', grantGeneration: liveSource!.grantGeneration })
+  expect(await call('update_radar_watch', { id: remaining.id, changes: { title: 'New title' } })).toContain('已变更')
+  expect((await listed()).watches).toEqual([])
+  expect(approval).not.toHaveBeenCalled()
 })

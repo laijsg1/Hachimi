@@ -8,6 +8,8 @@ import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AssistantMarkdown } from './AssistantMarkdown.tsx'
 import { PixelArt } from './pixel-art/PixelArt.tsx'
+import { threadRows } from './thread-rows.ts'
+import type { ThreadPreview } from './thread-rows.ts'
 import { ThreadMessage } from './ThreadMessage.tsx'
 
 export type WelcomeNoticeProps = {
@@ -86,7 +88,7 @@ export function DotThread({
   onFork?: (id: string) => void
   messages: readonly MessageV2[]
   activeTasks: readonly TurnV2[]
-  replyPreviews: Readonly<Record<string, { text: string }>>
+  replyPreviews: Readonly<Record<string, ThreadPreview>>
   version: number
   children: ReactNode
   oldest: number
@@ -111,6 +113,8 @@ export function DotThread({
   const waiting = activeTasks.filter(({ id, source, executionStatus }) =>
     (source === 'router' || (sessionId && source === 'worker')) && (executionStatus === 'queued' || executionStatus === 'running')
     && !responded.has(id) && !replyPreviews[id]?.text)
+  const rows = threadRows(messages, viewingHistory ? {} : replyPreviews, viewingHistory ? [] : waiting)
+  let previousMessage: MessageV2 | undefined
   return (
     <div className="dot-thread flex min-h-0 flex-1 flex-col">
       {viewingHistory && (
@@ -131,9 +135,20 @@ export function DotThread({
             </div>
           )}
           <ol aria-label="消息" className="thread-list">
-            {messages.map((message, index) => {
-              const previous = messages[index - 1]
-              const gap = !previous || message.createdAtMs - previous.createdAtMs > 10 * 60_000
+            {rows.map((row, index) => {
+              if ('turnId' in row) return <li key={'live-' + row.turnId} className="thread-message">
+                {row.title && <span className="text-xs text-muted-foreground">{row.title}</span>}
+                {row.text ? <div role="status" aria-label="助手正在回复" className="thread-bubble" dir="auto">
+                  <AssistantMarkdown text={row.text} />
+                </div> : <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+                  {sessionId && <PixelArt name="working" />}已收到，正在处理…
+                </p>}
+              </li>
+              const { message } = row
+              const prior = rows[index - 1]
+              const previous = prior && 'message' in prior ? prior.message : undefined
+              const gap = !previousMessage || Math.abs(message.createdAtMs - previousMessage.createdAtMs) > 10 * 60_000
+              previousMessage = message
               const instant = gap ? new Date(message.createdAtMs) : undefined
               const divider = instant && Number.isFinite(instant.getTime()) ? instant : undefined
               const grouped = !divider && previous?.role === message.role && previous.kind === message.kind
@@ -149,18 +164,6 @@ export function DotThread({
               )
             })}
           </ol>
-          {!viewingHistory && Object.entries(replyPreviews).map(([turnId, { text }]) => text && (
-            <div key={turnId} className="thread-message mt-3">
-              <div role="status" aria-label="助手正在回复" className="thread-bubble" dir="auto">
-                <AssistantMarkdown text={text} />
-              </div>
-            </div>
-          ))}
-          {!viewingHistory && waiting.map(({ id }) => (
-            <p key={id} role="status" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
-              {sessionId && <PixelArt name="working" />}已收到，正在处理…
-            </p>
-          ))}
           {children}
         </div>
         {welcomeReturn && (

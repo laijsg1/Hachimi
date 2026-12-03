@@ -1,9 +1,24 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { MessageV2 } from '@hachimi/protocol'
 import { canReplyToMessage, replyPreview, replyToSummarySchema } from '@hachimi/protocol'
 import { attachmentFromRow } from './attachments.ts'
 import { findRouterBatch } from './router-batches.ts'
 import { limitBytes } from './context-text.ts'
 import { taskChainSchemaAvailable } from './task-chains.ts'
+
+// Older and live messages use the same turn relationship, including after reconnect.
+export function interleavedOrigin(db: DatabaseSync, message: MessageV2) {
+  if (!message.turnId || (message.role !== 'assistant' && message.kind !== 'system_notice')) return
+  const origin = db.prepare(`
+    SELECT o.id FROM turns t JOIN messages o ON o.id = t.user_message_id
+    WHERE t.id = ? AND o.session_id = ? AND o.role = 'user' AND EXISTS (
+      SELECT 1 FROM messages newer WHERE newer.session_id = o.session_id AND newer.role = 'user'
+        AND newer.seq > o.seq AND newer.seq < ?
+    )
+  `).get(message.turnId, message.sessionId, message.seq)
+  if (typeof origin?.id !== 'string') return
+  return origin.id
+}
 
 export function findReplyTarget(db: DatabaseSync, sessionId: string, id: string) {
   const row = db.prepare('SELECT * FROM messages WHERE session_id = ? AND id = ?').get(sessionId, id)
