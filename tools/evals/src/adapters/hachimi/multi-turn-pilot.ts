@@ -121,12 +121,17 @@ async function runScenario(runtime: PilotRuntime | ResidentPilotRuntime, sample:
       const evidence = (action === 'dispatch' || action === 'open_thread') && target ? readTurnInput(db, target.id).instruction : reply
       // Snapshot product usage before the observation-only micro judge runs.
       const telemetry = runtime.telemetry.slice(offset)
-      const asks = action === 'clarify' || (action === 'reply' && await replyAsksForInput(runtime.router.microChannel, spec.user, reply))
+      let clarificationCheckFailed = false
+      let asks = action === 'clarify'
+      if (!asks && action === 'reply') {
+        try { asks = await replyAsksForInput(runtime.router.microChannel, spec.user, reply) }
+        catch { clarificationCheckFailed = true }
+      }
       const correctAction = action !== null && spec.allowed.includes(action)
-      const completed = correctAction && (!spec.question || asks) && (!spec.readThread || read) &&
+      const completed = !clarificationCheckFailed && correctAction && (!spec.question || asks) && (!spec.readThread || read) &&
         (!spec.previousWorker || Boolean(previousWorker && target?.id === previousWorker)) &&
         (spec.includes ?? []).every((word) => evidence.toLowerCase().includes(word.toLowerCase()))
-      observations.push({ action, rawCommittedAction, failureStage, correctAction, completed, readThread: read,
+      observations.push({ action, rawCommittedAction, failureStage, clarificationCheckFailed, correctAction, completed, readThread: read,
         redundantClarifications: Number(asks && !spec.question), duplicateThreads: duplicates, elapsedMs,
         telemetry })
       if (action === 'dispatch') previousWorker = target?.id
