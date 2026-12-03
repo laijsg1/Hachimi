@@ -13,6 +13,12 @@ grep -Fq -- '--no-same-permissions' deploy/provision-vps-remote.sh
 grep -Fq -- '--chmod=go-w' deploy/setup-vps.sh
 grep -Fq 'chmod -R go-w /opt/hachimi/deploy' deploy/setup-vps.sh
 grep -Fq '/var/lib/hachimi/workspace/.hachimi-worker' deploy/systemd/hachimi-gw.service
+grep -Fq 'hachimi-worker-smoke.service' deploy/setup-vps.sh
+grep -Fq 'User=hachimi-gw' deploy/systemd/hachimi-worker-smoke.service
+grep -Fq 'SupplementaryGroups=hachimi-workspace' deploy/systemd/hachimi-worker-smoke.service
+grep -Fq 'ProtectSystem=strict' deploy/systemd/hachimi-worker-smoke.service
+grep -Fq 'RestrictSUIDSGID=true' deploy/systemd/hachimi-worker-smoke.service
+grep -Fq 'ReadWritePaths=/var/lib/hachimi/workspace/.hachimi-worker' deploy/systemd/hachimi-worker-smoke.service
 
 source deploy/setup-vps.sh
 

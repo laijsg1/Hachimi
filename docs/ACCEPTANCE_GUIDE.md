@@ -119,7 +119,7 @@ HACHIMI_RUN_REAL_SMOKE=1 pnpm smoke:agy
 1. 选一台已有旧版 Workbench 的验收 VPS。使用现有备份脚本留存 SQLite 和保险库成对快照，记录服务状态、SQLite 版本 15、可访问的会话与报告以及显式配置。
 2. 在目标版本执行原入口对应的 `deploy/setup-vps.sh`。对照原部署选择域名、`--tailscale` 或 `--tailscale --funnel`，并保留原有桌面选项。升级后再次运行同一命令，核对两次均成功且 `hachimi-gw`、Caddy、执行器 socket 保持可用。若手工从 macOS 打包或 `rsync` 同步代码到 `/opt/hachimi`（未走 `setup-vps.sh`），须执行 `sudo chmod 0755 /opt/hachimi && sudo chmod -R go-w /opt/hachimi && sudo chmod +x /opt/hachimi/deploy/*.sh`，避免组写位（`0775`/`0664`）触发 `router-vps.ts` `rootFile()` 的 `router_deployment_file_invalid` 拒绝签收。
 3. 用 `stat` 核对 `/var/lib/hachimi/workbench-home` 为 `root:hachimi-agent 0750`，用 `readlink` 和 `test -e` 检查 `.gemini/config/hooks.json`、`.gemini/config/agents/hachimi-workbench.md`、`.gemini/antigravity-cli` 的目标可达。已有目录在升级时也应补齐。Tailscale 模式在环境文件原先缺省时应回填 `https://<node>.<tailnet>.ts.net/mcp-oauth/callback`。
-4. 核对公开 HTTPS `/health`、设备连接、原会话及报告、SQLite `PRAGMA user_version`。运行 `hachimi-smoke.service` 与 `hachimi-router-smoke.service` 完成 VPS 两类隔离验收。Router 诊断需要独占协调端口，使用下述步骤安排签收。通过正式网关提交一次先读后派、创建相邻工作树和保存长期偏好的任务，核对真实任务结果。
+4. 核对公开 HTTPS `/health`、设备连接、原会话及报告、SQLite `PRAGMA user_version`。运行 `sudo systemctl start hachimi-worker-smoke.service`（在 `hachimi-gw` 同等 systemd 沙箱与独立 `PrivateTmp` 数据库下验证 `vpsRouterIdentity`、`.hachimi-worker` 建目录及 `workbench.sock` 真实 Worker 闭环，零污染生产数据），并按需运行 `hachimi-smoke.service` 与 `hachimi-router-smoke.service` 完成 VPS 隔离验收。Router 诊断需要独占协调端口，使用下述步骤安排签收。通过正式网关提交一次先读后派、创建相邻工作树和保存长期偏好的任务，核对真实任务结果。
 
 ## Slice 5 Router 实机签收
 

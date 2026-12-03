@@ -1,0 +1,29 @@
+[Unit]
+Description=One-shot isolated VPS Hachimi Worker regression under gateway sandbox
+Requires=hachimi-agent.socket hachimi-broker-firewall.service hachimi-router-policy.service
+After=hachimi-agent.socket hachimi-broker-firewall.service hachimi-router-policy.service
+
+[Service]
+Type=oneshot
+User=hachimi-gw
+Group=hachimi-gw
+SupplementaryGroups=hachimi-workspace
+WorkingDirectory=/tmp
+Environment=PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8
+EnvironmentFile=/etc/hachimi/agent.env
+ExecStart=/usr/bin/env node --disable-warning=ExperimentalWarning /opt/hachimi/tools/hachimi-ctl/src/smoke-worker-vps.ts
+TimeoutStartSec=150s
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ReadWritePaths=/var/lib/hachimi/workspace/.hachimi-worker

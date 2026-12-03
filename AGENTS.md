@@ -14,3 +14,4 @@
 - 严禁为迁就安全测试写出「静态玩具白名单、只写不可用空壳、封死先读后派、默认关闭门禁或测试专属特权开关」：功能须零额外环境变量开箱即用，测试夹具须复用生产默认启动配置，并以源码未出现的动态输入与真实手势链验证泛化能力。
 - 评测留出集隔离（硬约束）：严禁任何负责开发、调优或排障的 Agent 读取、搜索、打印或分析 `tools/evals/datasets/holdout/` 题目内容，亦严禁查看 `holdout` 运行产出的 `records.local.json` 与逐题明细；`holdout` 仅允许通过 `pnpm eval:run --split holdout` 与 `pnpm eval:compare` 消费汇总门禁判定，严禁针对 `holdout` 调参或改提示词。`holdout` 运行仅落盘汇总判定，禁止写入 `records.local.json`、`telemetry.local.json`、`outputs.local.jsonl` 等明细，由 ESLint 红线规则 `hachimi/no-holdout-detail-output` 强制执行。
 - `agy` CLI 版本稳定约束：不要随意升级本地或部署环境的 `agy` 版本（当前已实测基线为 `1.5.21`），避免引入未知的 ACP / 缓存协议回归；仅在明确获批并完成实测回归后再变更版本。
+- VPS 隔离环境真实回归约束：凡改动涉及 `deploy/`、systemd/AppArmor 沙箱、Worker/Router 执行器或持久化目录权限，部署 VPS 后必须在 VPS 隔离环境下执行真实回归（`sudo systemctl start hachimi-worker-smoke.service` + `pnpm smoke:vps`），验证 `hachimi-gw` 真实沙箱下的 `vpsRouterIdentity`、`.hachimi-worker` 建目录与 `workbench.sock` 真实 Worker 闭环（零污染生产数据库），不得仅凭 macOS 本机测试签收 Linux VPS 变更。
