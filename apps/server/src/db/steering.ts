@@ -66,7 +66,12 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
   `).run(now, task.id, task.generation)
   const input = readTurnInput(db, task.id)
   const lastSteer = rows.filter((row) => row.kind !== 'append').at(-1)
-  const nextInstruction = lastSteer ? String(lastSteer.instruction) : input.instruction
+  const isCompactSource = input.operationKind === 'compact'
+  const nextInstruction = lastSteer
+    ? String(lastSteer.instruction)
+    : isCompactSource
+      ? rows.map((row) => String(row.instruction)).join('\n')
+      : input.instruction
   const successor = insertTask(db, {
     sessionId: task.sessionId, userMessageId: task.userMessageId, parentTurnId: task.id, generation: task.generation + 1,
     source: task.source, title: task.title, inputWatermarkSeq: task.inputWatermarkSeq,
@@ -80,7 +85,12 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
     pinnedModel: typeof thread.pinned_model === 'string' ? thread.pinned_model : null,
     pinnedThoughtLevel: typeof thread.pinned_thought_level === 'string' ? thread.pinned_thought_level : null,
   } : freezeModelRouting(db)
-  storeTurnInput(db, successor, { ...input, routing, instruction: nextInstruction })
+  storeTurnInput(db, successor, {
+    ...input,
+    routing,
+    instruction: nextInstruction,
+    ...(isCompactSource && { operationKind: 'message' as const }),
+  })
   const consume = db.prepare("UPDATE steer_queue SET status = 'consumed', successor_turn_id = ?, updated_at_ms = ? WHERE id = ?")
   for (const row of rows) consume.run(successor.id, now, row.id ?? null)
   ensureTaskChain(db, successor, task.id)

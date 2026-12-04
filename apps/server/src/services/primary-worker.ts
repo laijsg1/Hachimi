@@ -1,7 +1,7 @@
 import { formatMcpCapabilitySignature, mcpAuthorizationTightened } from './broker-tools.ts'
 import { workerMemoryPrivacyRevision } from '../db/memory-items.ts'
 import type { readCustomContext } from '../proactive/context-assembler.ts'
-import { abandonFailedWorkerAttempt, invalidateChainBindings } from '../db/session-bindings.ts'
+import { abandonFailedWorkerAttempt, coldWorkerCapsule, invalidateChainBindings } from '../db/session-bindings.ts'
 import type { BindingFence } from '../db/session-bindings.ts'
 import type { GatewaySessionCache } from './gateway-session-cache.ts'
 import { prepareCompactContinuation, prepareWorkerContinuation } from './worker-continuation.ts'
@@ -314,7 +314,13 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           let committedSummary = ''
           let committedWatermarkSeq = history.previousWatermarkSeq
           let committed = false
+          let privacyReset = false
           for (const chunk of chunks.slice(0, maxColdChunks)) {
+            if (workerMemoryPrivacyRevision(db) !== expectedPrivacyRevision) {
+              clearTaskThreadCompaction(db, task.sessionId)
+              privacyReset = true
+              break
+            }
             const prompt = [
               'THREAD_COMPACT_SUMMARY',
               '请将下面的子任务对话历史压缩为简洁、信息密度高的续接摘要，供后续会话继续执行使用。',
@@ -325,8 +331,19 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             ].filter(Boolean).join('\n\n')
             const summary = (await ctx.memoryChannel.infer('hydrogen', prompt, signal, {
               role: 'micro', origin: 'memory_extract', productSessionId: task.sessionId,
+            }, 'background', {
+              beforePrompt() {
+                if (workerMemoryPrivacyRevision(db) !== expectedPrivacyRevision) {
+                  throw new Error('memory_privacy_changed')
+                }
+              },
             }).catch(() => undefined))?.trim()
             if (signal.aborted) return { status: 'cancelled' as const }
+            if (workerMemoryPrivacyRevision(db) !== expectedPrivacyRevision) {
+              clearTaskThreadCompaction(db, task.sessionId)
+              privacyReset = true
+              break
+            }
             if (!summary) break
             rollingSummary = summary
             if (chunk.completedSeq !== null) {
@@ -335,12 +352,12 @@ export function createPrimaryWorker(ctx: WorkerContext) {
               committed = true
             }
           }
-          if (committed && committedSummary
+          if (!privacyReset && committed && committedSummary
             && saveTaskThreadCompaction(db, task.sessionId, committedSummary, committedWatermarkSeq, expectedPrivacyRevision, Date.now())) {
             if (thread && setTaskThreadStatusLabel(db, task.sessionId, null, Date.now())) ctx.threadHooks?.publish(task.sessionId)
             return { status: 'completed' as const, compactNotice: '已完成上下文压缩，后续对话将基于精简上下文继续' }
           }
-          if (committed && committedSummary) clearTaskThreadCompaction(db, task.sessionId)
+          if (!privacyReset && committed && committedSummary) clearTaskThreadCompaction(db, task.sessionId)
         }
       }
       if (privacyViolation) clearTaskThreadCompaction(db, task.sessionId)
@@ -399,7 +416,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           tools?.workbench ?? false, tools?.browser ?? false, tools?.recall ?? false,
           project && projectExecution ? { ...projectExecution, cwd } : undefined, context, tools?.omittedTools, ctx.ambient, capsule, trusted, visibleMemory, tools?.handback ?? false, tools?.readPublicUrl ?? false)
         const compaction = !chainId ? readValidTaskThreadCompaction(db, task.sessionId, task.inputWatermarkSeq) : undefined
-        const coldCapsule = compaction ? JSON.stringify({ compactSummary: compaction.summary }) : undefined
+        const coldCapsule = !chainId ? coldWorkerCapsule(db, task, compaction) : undefined
         const blocks = chainId ? undefined : await seed(coldCapsule)
         signal.throwIfAborted()
         const parentStatus = task.parentTurnId ? findTask(db, task.parentTurnId)?.executionStatus : undefined

@@ -16,6 +16,11 @@ export type StagedUploadRecord = {
   createdAtMs: number
 }
 
+export type DownloadOwner =
+  | { scopeId: string; grantGen: number }
+  | 'main'
+  | 'quarantined'
+
 export type ScopedDownloadRecord = {
   id: string
   guid: string
@@ -72,7 +77,8 @@ export class DesktopFileHandoff {
   private readonly uploads = new Map<string, StagedUploadRecord>()
   private readonly downloadsById = new Map<string, ScopedDownloadRecord>()
   private readonly downloadIdByGuid = new Map<string, string>()
-  private readonly mainDownloadByGuid = new Map<string, { suggestedFilename: string; createdAtMs: number }>()
+  private readonly mainDownloadByGuid = new Map<string, { suggestedFilename: string; createdAtMs: number; updatedAtMs: number }>()
+  private readonly quarantinedDownloadByGuid = new Map<string, { createdAtMs: number; updatedAtMs: number }>()
   private readonly sweepTimer: ReturnType<typeof setInterval>
 
   constructor(options: {
@@ -145,13 +151,21 @@ export class DesktopFileHandoff {
     guid: string
     url: string
     suggestedFilename: string
-    owner: { scopeId: string; grantGen: number } | null
+    owner: DownloadOwner
   }): ScopedDownloadRecord | null {
-    if (!params.owner || params.owner.scopeId === 'main') {
+    if (params.owner === 'main' || (typeof params.owner === 'object' && params.owner.scopeId === 'main')) {
+      const now = Date.now()
       this.mainDownloadByGuid.set(params.guid, {
         suggestedFilename: sanitizeFilename(params.suggestedFilename),
-        createdAtMs: Date.now(),
+        createdAtMs: now,
+        updatedAtMs: now,
       })
+      return null
+    }
+    if (params.owner === 'quarantined') {
+      // Unattributed downloads must never enter humanDownloadsDir.
+      const now = Date.now()
+      this.quarantinedDownloadByGuid.set(params.guid, { createdAtMs: now, updatedAtMs: now })
       return null
     }
     const id = crypto.randomUUID()
@@ -197,9 +211,26 @@ export class DesktopFileHandoff {
       return
     }
 
+    const quarantinedEntry = this.quarantinedDownloadByGuid.get(params.guid)
+    if (quarantinedEntry) {
+      const stagedPath = path.join(this.downloadsStagingDir, params.guid)
+      quarantinedEntry.updatedAtMs = Date.now()
+      if (params.state === 'completed' || params.state === 'canceled') {
+        this.quarantinedDownloadByGuid.delete(params.guid)
+        await fs.unlink(stagedPath).catch(() => undefined)
+      }
+      return
+    }
+
     const mainEntry = this.mainDownloadByGuid.get(params.guid)
-    if (!mainEntry) return
     const stagedPath = path.join(this.downloadsStagingDir, params.guid)
+    if (!mainEntry) {
+      if (params.state === 'completed' || params.state === 'canceled') {
+        await fs.unlink(stagedPath).catch(() => undefined)
+      }
+      return
+    }
+    mainEntry.updatedAtMs = Date.now()
     if (params.state === 'completed') {
       await moveFileUnique(stagedPath, this.humanDownloadsDir, mainEntry.suggestedFilename)
       this.mainDownloadByGuid.delete(params.guid)
@@ -262,8 +293,13 @@ export class DesktopFileHandoff {
       removals.push(fs.unlink(download.filePath).catch(() => undefined))
     }
     for (const [guid, mainEntry] of this.mainDownloadByGuid.entries()) {
-      if (mainEntry.createdAtMs >= cutoff) continue
+      if (mainEntry.updatedAtMs >= cutoff) continue
       this.mainDownloadByGuid.delete(guid)
+    }
+    for (const [guid, entry] of this.quarantinedDownloadByGuid.entries()) {
+      if (entry.updatedAtMs >= cutoff) continue
+      this.quarantinedDownloadByGuid.delete(guid)
+      removals.push(fs.unlink(path.join(this.downloadsStagingDir, guid)).catch(() => undefined))
     }
     await Promise.all(removals)
   }
@@ -277,10 +313,14 @@ export class DesktopFileHandoff {
     for (const download of this.downloadsById.values()) {
       removals.push(fs.unlink(download.filePath).catch(() => undefined))
     }
+    for (const guid of this.quarantinedDownloadByGuid.keys()) {
+      removals.push(fs.unlink(path.join(this.downloadsStagingDir, guid)).catch(() => undefined))
+    }
     this.uploads.clear()
     this.downloadsById.clear()
     this.downloadIdByGuid.clear()
     this.mainDownloadByGuid.clear()
+    this.quarantinedDownloadByGuid.clear()
     await Promise.all(removals)
   }
 }

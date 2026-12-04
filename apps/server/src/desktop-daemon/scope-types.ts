@@ -13,6 +13,38 @@ export class DesktopDaemonError extends Error {
   }
 }
 
+/** Returns true only for http:, https:, or exact about:blank URLs. */
+export function isAllowedWorkerUrl(rawUrl: string): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return false
+  }
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    return true
+  }
+  return parsed.href === 'about:blank'
+}
+
+/** Validates that a Worker target URL uses http:, https:, or exact about:blank. */
+export function assertAllowedWorkerUrl(rawUrl: string): URL {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    throw new DesktopDaemonError('forbidden_url_scheme', 403, `Invalid URL: ${rawUrl}`)
+  }
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.href === 'about:blank') {
+    return parsed
+  }
+  throw new DesktopDaemonError(
+    'forbidden_url_scheme',
+    403,
+    `URL scheme "${parsed.protocol}" is not allowed in worker scope`,
+  )
+}
+
 export type ConsoleEntry = {
   type: string
   text: string
@@ -45,6 +77,7 @@ export type TrackedTarget = {
   cdp: CDPSession
   scopeId: string
   mainFrameId: string
+  frameIds: Set<string>
   loaderId: string
   docContextId: string
   docEpoch: number

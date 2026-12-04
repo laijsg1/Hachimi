@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
 import { transaction } from './database.ts'
@@ -319,9 +319,122 @@ export function finishPurgedBinding(db: DatabaseSync, homeScope: string, now: nu
   })
 }
 
+const unresolvedOperationWarning =
+  '存在尚未核对结果的外部写入操作（dispatched_unknown）。在确认实际执行结果并完成核对前，严禁盲目重放或重复发起这些外部写入。'
+
+function hasOperationReceiptsTable(db: DatabaseSync) {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='operation_receipts'").get())
+}
+
+function isTaskThreadSession(db: DatabaseSync, sessionId: string) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='task_threads'").get()) return false
+  return Boolean(db.prepare('SELECT 1 FROM task_threads WHERE session_id = ?').get(sessionId))
+}
+
+const maxCapsuleBytes = 9 * 1024
+const maxUnresolvedReceipts = 10
+
+function formatUnresolvedOperations(rows: Record<string, SQLOutputValue>[]) {
+  return rows.map((receipt) => ({
+    id: String(receipt.id),
+    turnId: String(receipt.turn_id),
+    generation: Number(receipt.generation),
+    toolCallId: String(receipt.tool_call_id),
+    targetSummary: typeof receipt.target_summary === 'string' ? receipt.target_summary.slice(0, 120) : null,
+    status: 'dispatched_unknown' as const,
+    createdAtMs: Number(receipt.created_at_ms),
+    updatedAtMs: Number(receipt.updated_at_ms),
+  }))
+}
+
+function unresolvedChainOperations(db: DatabaseSync, chain: string, task: TurnV2) {
+  if (!hasOperationReceiptsTable(db)) return { total: 0, operations: [] as ReturnType<typeof formatUnresolvedOperations> }
+  const total = Number(db.prepare(`
+    SELECT count(*) AS count
+    FROM task_chain_turns c
+    JOIN turns t ON t.id = c.turn_id
+    JOIN messages m ON m.id = t.user_message_id
+    JOIN operation_receipts r ON r.turn_id = t.id AND r.generation = t.generation
+    WHERE c.chain_id = ? AND t.id <> ? AND t.session_id = ? AND m.seq <= ?
+      AND r.status = 'dispatched_unknown'
+  `).get(chain, task.id, task.sessionId, task.inputWatermarkSeq)?.count ?? 0)
+  if (!total) return { total: 0, operations: [] as ReturnType<typeof formatUnresolvedOperations> }
+  const rows = db.prepare(`
+    SELECT r.id, r.turn_id, r.generation, r.tool_call_id, r.target_summary, r.status, r.created_at_ms, r.updated_at_ms
+    FROM task_chain_turns c
+    JOIN turns t ON t.id = c.turn_id
+    JOIN messages m ON m.id = t.user_message_id
+    JOIN operation_receipts r ON r.turn_id = t.id AND r.generation = t.generation
+    WHERE c.chain_id = ? AND t.id <> ? AND t.session_id = ? AND m.seq <= ?
+      AND r.status = 'dispatched_unknown'
+    ORDER BY r.updated_at_ms DESC, r.rowid DESC LIMIT ?
+  `).all(chain, task.id, task.sessionId, task.inputWatermarkSeq, maxUnresolvedReceipts)
+  return { total, operations: formatUnresolvedOperations(rows) }
+}
+
+function unresolvedSessionOperations(db: DatabaseSync, task: TurnV2) {
+  if (!hasOperationReceiptsTable(db)) return { total: 0, operations: [] as ReturnType<typeof formatUnresolvedOperations> }
+  const total = Number(db.prepare(`
+    SELECT count(*) AS count
+    FROM turns t
+    JOIN messages m ON m.id = t.user_message_id
+    JOIN operation_receipts r ON r.turn_id = t.id AND r.generation = t.generation
+    WHERE t.session_id = ? AND t.id <> ? AND m.seq <= ?
+      AND r.status = 'dispatched_unknown'
+  `).get(task.sessionId, task.id, task.inputWatermarkSeq)?.count ?? 0)
+  if (!total) return { total: 0, operations: [] as ReturnType<typeof formatUnresolvedOperations> }
+  const rows = db.prepare(`
+    SELECT r.id, r.turn_id, r.generation, r.tool_call_id, r.target_summary, r.status, r.created_at_ms, r.updated_at_ms
+    FROM turns t
+    JOIN messages m ON m.id = t.user_message_id
+    JOIN operation_receipts r ON r.turn_id = t.id AND r.generation = t.generation
+    WHERE t.session_id = ? AND t.id <> ? AND m.seq <= ?
+      AND r.status = 'dispatched_unknown'
+    ORDER BY r.updated_at_ms DESC, r.rowid DESC LIMIT ?
+  `).all(task.sessionId, task.id, task.inputWatermarkSeq, maxUnresolvedReceipts)
+  return { total, operations: formatUnresolvedOperations(rows) }
+}
+
+function unresolvedOperationsPayload(result: { total: number; operations: ReturnType<typeof formatUnresolvedOperations> }) {
+  return result.operations.length > 0 ? {
+    unresolvedExternalOperationsWarning: unresolvedOperationWarning,
+    unresolvedExternalOperations: result.operations,
+    ...(result.total > result.operations.length && { unresolvedExternalOperationsTotal: result.total }),
+  } : undefined
+}
+
+function serializeCapsuleWithBudget(
+  base: Record<string, unknown>,
+  compactSummary?: string,
+) {
+  if (compactSummary === undefined) return JSON.stringify(base)
+  const candidate = JSON.stringify({ ...base, compactSummary })
+  if (Buffer.byteLength(candidate) <= maxCapsuleBytes) return candidate
+  const overhead = Buffer.byteLength(JSON.stringify({ ...base, compactSummary: '' }))
+  const remaining = Math.max(256, maxCapsuleBytes - overhead - 32)
+  let trimmed = compactSummary
+  while (trimmed.length > 0 && Buffer.byteLength(JSON.stringify(trimmed)) > remaining) {
+    trimmed = trimmed.slice(0, Math.floor(trimmed.length * 0.85))
+  }
+  return JSON.stringify({ ...base, compactSummary: trimmed + '…' })
+}
+
+export function coldWorkerCapsule(
+  db: DatabaseSync,
+  task: TurnV2,
+  compaction?: ReturnType<typeof readValidTaskThreadCompaction>,
+) {
+  const unresolvedPayload = isTaskThreadSession(db, task.sessionId)
+    ? unresolvedOperationsPayload(unresolvedSessionOperations(db, task))
+    : undefined
+  if (!compaction && !unresolvedPayload) return undefined
+  return serializeCapsuleWithBudget({ ...unresolvedPayload }, compaction?.summary)
+}
+
 export function workerCapsule(db: DatabaseSync, chain: string, task: TurnV2, includeHandoff: boolean) {
   const hasV24 = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= taskThreadsV2Version
   const compaction = includeHandoff ? readValidTaskThreadCompaction(db, task.sessionId, task.inputWatermarkSeq) : undefined
+  const unresolvedPayload = unresolvedOperationsPayload(unresolvedChainOperations(db, chain, task))
   const row = db.prepare(`
     SELECT t.id,t.execution_status,m.seq,m.text,m.role,h.headline,h.key_facts,h.report_manifest
     FROM task_chain_turns c JOIN turns t ON t.id=c.turn_id JOIN messages m ON m.id=t.user_message_id
@@ -334,16 +447,21 @@ export function workerCapsule(db: DatabaseSync, chain: string, task: TurnV2, inc
     ORDER BY t.rowid DESC LIMIT 1
   `).get(chain, task.id, task.sessionId, task.inputWatermarkSeq)
   const freshAfterCompaction = row && (!compaction || Number(row.seq) > compaction.watermarkSeq)
-  if (!row && !compaction) return
-  if (compaction && !freshAfterCompaction) {
-    return JSON.stringify({ compactSummary: compaction.summary })
+  if (!row && !compaction) {
+    return unresolvedPayload ? JSON.stringify(unresolvedPayload) : undefined
   }
-  return JSON.stringify({
-    ...(compaction && { compactSummary: compaction.summary }),
-    turnId: row!.id, status: row!.execution_status,
-    originalUserRequest: row!.role === 'user' ? String(row!.text).slice(0, 4096) : undefined,
-    ...(includeHandoff && { headline: row!.headline, facts: row!.key_facts, reports: row!.report_manifest }),
-  })
+  if (compaction && !freshAfterCompaction) {
+    return serializeCapsuleWithBudget({ ...unresolvedPayload }, compaction.summary)
+  }
+  if (!row) {
+    return serializeCapsuleWithBudget({ ...unresolvedPayload }, compaction?.summary)
+  }
+  return serializeCapsuleWithBudget({
+    ...unresolvedPayload,
+    turnId: row.id, status: row.execution_status,
+    originalUserRequest: row.role === 'user' ? String(row.text).slice(0, 4096) : undefined,
+    ...(includeHandoff && { headline: row.headline, facts: row.key_facts, reports: row.report_manifest }),
+  }, compaction?.summary)
 }
 
 export function committedWorkerMemoryRevision(db: DatabaseSync, homeScope: string) {

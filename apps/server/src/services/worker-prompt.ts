@@ -125,7 +125,13 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
     ? [...new Set([...context.inheritedAttachmentIds, ...input.attachmentIds])]
     : input.attachmentIds
   blocks.push(...await attachmentBlocks(attachments, mergedAttachmentIds, replyImages, envelope))
-  const original = context.originText || (context.threadBrief ? '处理新建子任务，使用上方的派生简报与来源资料。' : task.source === 'worker' ? emptyWithAttachments : input.instruction)
+  const hasAttachments = mergedAttachmentIds.length > 0 || replyImages.length > 0
+  const original = context.originText
+    || (context.threadBrief
+      ? '处理新建子任务，使用上方的派生简报与来源资料。'
+      : task.source === 'worker' && hasAttachments
+        ? emptyWithAttachments
+        : input.instruction)
   const authenticated = '<authenticated_origin_user_request>\n' + original
     .replaceAll('</authenticated_origin_user_request>', '&lt;/authenticated_origin_user_request&gt;')
     + '\n</authenticated_origin_user_request>'

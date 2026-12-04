@@ -21,6 +21,12 @@ const recordSchema = mcpAppSchema.omit({ hasCredential: true }).extend({
 })
 type McpRecord = z.infer<typeof recordSchema>
 
+function resetRelaxedOverride(tool: McpRecord['tools'][number]) {
+  return tool.classifiedAccess === 'read' && tool.access === 'write'
+    ? { access: 'write' as const, approvalOverride: tool.approvalOverride ?? ('write' as const) }
+    : { access: tool.classifiedAccess, approvalOverride: undefined }
+}
+
 export function createMcpApps(ctx: ConnectorContext) {
   const { db, vault, broker, outbound, oauth, credentials, registry } = ctx
   const records = new Map(listAppRecords(db, 'mcp').map((value) => {
@@ -97,7 +103,7 @@ export function createMcpApps(ctx: ConnectorContext) {
         const migrated: McpRecord = shouldRecover
           ? {
             ...record,
-            tools: record.tools.map((tool) => ({ ...tool, granted: true, access: tool.classifiedAccess, approvalOverride: undefined })),
+            tools: record.tools.map((tool) => ({ ...tool, granted: true, ...resetRelaxedOverride(tool) })),
             revision: record.revision + 1,
             autoGrantMigrated: true,
           }
@@ -176,9 +182,9 @@ export function createMcpApps(ctx: ConnectorContext) {
       if (!disabling && !enabling && metadata.label === prior.label) return view(prior)
       if (disabling) invalidate(prior)
       const tools = disabling
-        ? prior.tools.map((tool) => ({ ...tool, granted: false, access: tool.classifiedAccess, approvalOverride: undefined }))
+        ? prior.tools.map((tool) => ({ ...tool, granted: false, ...resetRelaxedOverride(tool) }))
         : enabling
-          ? prior.tools.map((tool) => (tool.schemaChanged ? tool : { ...tool, granted: true, access: tool.classifiedAccess, approvalOverride: undefined }))
+          ? prior.tools.map((tool) => (tool.schemaChanged ? tool : { ...tool, granted: true, ...resetRelaxedOverride(tool) }))
           : prior.tools
       return save({ ...prior, ...metadata, enabled, revision, tools })
     },

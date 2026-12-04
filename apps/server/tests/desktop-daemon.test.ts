@@ -196,7 +196,7 @@ describe('desktop-daemon security, file handoff & control invariants', () => {
       guid: 'guid-main-1',
       url: 'https://example.test/human.pdf',
       suggestedFilename: 'human.pdf',
-      owner: null,
+      owner: 'main',
     })
     expect(mainDl).toBeNull()
     await fs.writeFile(path.join(files.downloadsStagingDir, 'guid-main-1'), Buffer.from('human-pdf-bytes'))

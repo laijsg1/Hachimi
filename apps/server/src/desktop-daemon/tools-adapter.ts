@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { DesktopDaemonError, type DesktopScopeController, type ScopeRecord, type TrackedTarget } from './scope-controller.ts'
+import { assertAllowedWorkerUrl, isAllowedWorkerUrl } from './scope-types.ts'
 
 export type McpToolDefinition = {
   name: string
@@ -278,11 +279,17 @@ function textResult(text: string, isError = false): McpToolResult {
   return { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) }
 }
 
+export type DesktopToolsAdapterOptions = {
+  evaluateTimeoutMs?: number
+}
+
 export class DesktopToolsAdapter {
   private readonly controller: DesktopScopeController
+  private readonly evaluateTimeoutMs: number
 
-  constructor(controller: DesktopScopeController) {
+  constructor(controller: DesktopScopeController, options: DesktopToolsAdapterOptions = {}) {
     this.controller = controller
+    this.evaluateTimeoutMs = options.evaluateTimeoutMs ?? 15_000
   }
 
   listTools(): readonly McpToolDefinition[] {
@@ -317,13 +324,155 @@ export class DesktopToolsAdapter {
     return target.page.getByRef(nativeRef)
   }
 
+  private async assertWorkerTargetUrl(target: TrackedTarget): Promise<void> {
+    const scope = this.controller.getScope(target.scopeId)
+    if (scope?.kind === 'main') return
+    const currentUrl = target.page.url()
+    if (isAllowedWorkerUrl(currentUrl)) return
+    let scheme = 'unknown'
+    try {
+      scheme = new URL(currentUrl).protocol
+    } catch {
+      // Keep generic label so raw invalid/data URLs are never echoed back.
+    }
+    target.lastSnapshot = null
+    await target.page.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: 5_000 }).catch(() => undefined)
+    throw new DesktopDaemonError(
+      'forbidden_url_scheme',
+      403,
+      `URL scheme "${scheme}" is not allowed in worker scope`,
+    )
+  }
+
+  private abortErrorFor(signal: AbortSignal): DesktopDaemonError {
+    if (signal.reason instanceof DesktopDaemonError) return signal.reason
+    if (this.controller.isFenced()) {
+      return new DesktopDaemonError('desktop_fenced_for_human_takeover', 423, undefined, true)
+    }
+    return new DesktopDaemonError('request_aborted', 499, undefined, true)
+  }
+
+  private abortableSleep(ms: number, opSignal: AbortSignal): Promise<void> {
+    if (ms <= 0) return Promise.resolve()
+    if (opSignal.aborted) return Promise.reject(this.abortErrorFor(opSignal))
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer)
+        reject(this.abortErrorFor(opSignal))
+      }
+      const timer = setTimeout(() => {
+        opSignal.removeEventListener('abort', onAbort)
+        resolve()
+      }, ms)
+      opSignal.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+
+  private async raceWithAbort<T>(promise: Promise<T>, opSignal: AbortSignal): Promise<T> {
+    if (opSignal.aborted) {
+      promise.catch(() => undefined)
+      throw this.abortErrorFor(opSignal)
+    }
+    return new Promise<T>((resolve, reject) => {
+      let settled = false
+      const onAbort = () => {
+        if (settled) return
+        settled = true
+        promise.catch(() => undefined)
+        reject(this.abortErrorFor(opSignal))
+      }
+      opSignal.addEventListener('abort', onAbort, { once: true })
+      promise.then(
+        (value) => {
+          if (settled) return
+          settled = true
+          opSignal.removeEventListener('abort', onAbort)
+          resolve(value)
+        },
+        (error: unknown) => {
+          if (settled) return
+          settled = true
+          opSignal.removeEventListener('abort', onAbort)
+          reject(error)
+        },
+      )
+    })
+  }
+
+  private async runBoundedEvaluate<T>(
+    target: TrackedTarget,
+    opSignal: AbortSignal,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    if (opSignal.aborted) {
+      throw this.abortErrorFor(opSignal)
+    }
+    const evalPromise = run()
+    // Ensure a late rejection after Runtime.terminateExecution never triggers an unhandled rejection.
+    evalPromise.catch(() => undefined)
+
+    const terminateExecution = async () => {
+      await Promise.race([
+        target.cdp.send('Runtime.terminateExecution').catch(() => undefined),
+        new Promise<void>((resolve) => setTimeout(resolve, 1_500)),
+      ])
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      let settled = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        opSignal.removeEventListener('abort', onAbort)
+      }
+      const onAbort = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        void terminateExecution().finally(() => {
+          reject(this.abortErrorFor(opSignal))
+        })
+      }
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        cleanup()
+        void terminateExecution().finally(() => {
+          reject(new DesktopDaemonError(
+            'evaluate_timeout',
+            504,
+            `browser_evaluate timed out after ${this.evaluateTimeoutMs}ms`,
+            true,
+          ))
+        })
+      }, this.evaluateTimeoutMs)
+
+      opSignal.addEventListener('abort', onAbort, { once: true })
+      evalPromise.then(
+        (value) => {
+          if (settled) return
+          settled = true
+          cleanup()
+          resolve(value)
+        },
+        (error: unknown) => {
+          if (settled) return
+          settled = true
+          cleanup()
+          reject(error)
+        },
+      )
+    })
+  }
+
   private async capturePageSummary(target: TrackedTarget): Promise<string> {
+    await this.assertWorkerTargetUrl(target)
     const title = await target.page.title().catch(() => '')
     const url = target.page.url()
     return `Page URL: ${url}\nPage Title: ${title}`
   }
 
   private async captureSnapshot(target: TrackedTarget): Promise<string> {
+    await this.assertWorkerTargetUrl(target)
     const refs = new Map<string, string>()
     const snapshot = {
       refs,
@@ -366,7 +515,7 @@ export class DesktopToolsAdapter {
       throw new DesktopDaemonError('tool_not_allowed', 403, `Tool ${params.name} is not allowed`)
     }
 
-    return this.controller.runInScope(params.scopeId, params.grantGen, params.signal, async (scope) => {
+    return this.controller.runInScope(params.scopeId, params.grantGen, params.signal, async (scope, opSignal) => {
       const rawArgs = params.args ?? {}
 
       if (params.name === 'browser_tabs') {
@@ -374,8 +523,12 @@ export class DesktopToolsAdapter {
         const list = this.orderedScopeTargets(scope)
         if (input.action === 'list') {
           const lines = await Promise.all(list.map(async (t, idx) => {
-            const title = await t.page.title().catch(() => '')
             const marker = t.targetId === scope.activeTargetId ? ' (current)' : ''
+            if (scope.kind === 'worker' && !isAllowedWorkerUrl(t.page.url())) {
+              void t.page.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: 5_000 }).catch(() => undefined)
+              return `${idx}: [] (about:blank)${marker}`
+            }
+            const title = await t.page.title().catch(() => '')
             return `${idx}: [${title}] (${t.page.url()})${marker}`
           }))
           return textResult(lines.length ? lines.join('\n') : 'No open tabs in this scope.')
@@ -438,9 +591,17 @@ export class DesktopToolsAdapter {
 
       if (params.name === 'browser_navigate') {
         const input = navigateSchema.parse(rawArgs)
+        assertAllowedWorkerUrl(input.url)
         await target.page.goto(input.url, { waitUntil: 'domcontentloaded', timeout: 30_000 })
         return textResult(await this.captureSnapshot(target))
       }
+
+      if (params.name === 'browser_close') {
+        await target.page.close()
+        return textResult('Closed current page.')
+      }
+
+      await this.assertWorkerTargetUrl(target)
 
       if (params.name === 'browser_navigate_back') {
         await target.page.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => null)
@@ -519,13 +680,19 @@ export class DesktopToolsAdapter {
       if (params.name === 'browser_wait_for') {
         const input = waitForSchema.parse(rawArgs)
         if (input.text) {
-          await target.page.getByText(input.text).first().waitFor({ state: 'visible', timeout: 25_000 })
+          await this.raceWithAbort(
+            target.page.getByText(input.text).first().waitFor({ state: 'visible', timeout: 25_000 }),
+            opSignal,
+          )
         }
         if (input.textGone) {
-          await target.page.getByText(input.textGone).first().waitFor({ state: 'hidden', timeout: 25_000 })
+          await this.raceWithAbort(
+            target.page.getByText(input.textGone).first().waitFor({ state: 'hidden', timeout: 25_000 }),
+            opSignal,
+          )
         }
         if (input.time) {
-          await new Promise<void>((resolve) => setTimeout(resolve, Math.round(input.time! * 1000)))
+          await this.abortableSleep(Math.round(input.time * 1000), opSignal)
         }
         return textResult(await this.captureSnapshot(target))
       }
@@ -548,24 +715,33 @@ export class DesktopToolsAdapter {
 
       if (params.name === 'browser_evaluate') {
         const input = evaluateSchema.parse(rawArgs)
-        let result: unknown
-        if (input.ref) {
-          result = await this.locatorFor(scope, target, input.ref).evaluate((element, source) => {
-            const fn = (0, eval)(`(${source})`) as (node: Element) => unknown
-            return fn(element)
-          }, input.function)
-        } else {
-          result = await target.page.evaluate((src: string) => {
-            const evaluated = (0, eval)(`(${src})`)
-            return typeof evaluated === 'function' ? evaluated() : evaluated
-          }, input.function)
-        }
+        const result = await (async () => {
+          if (input.ref) {
+            const handle = await this.raceWithAbort(
+              this.locatorFor(scope, target, input.ref).elementHandle({ timeout: this.evaluateTimeoutMs }),
+              opSignal,
+            )
+            if (!handle) {
+              throw new DesktopDaemonError('element_not_found', 404, `Element ref ${input.ref} not found`)
+            }
+            try {
+              if (opSignal.aborted) throw this.abortErrorFor(opSignal)
+              return await this.runBoundedEvaluate(target, opSignal, () =>
+                handle.evaluate((element, source) => {
+                  const fn = (0, eval)(`(${source})`) as (node: Element) => unknown
+                  return fn(element as Element)
+                }, input.function))
+            } finally {
+              await handle.dispose().catch(() => undefined)
+            }
+          }
+          return this.runBoundedEvaluate(target, opSignal, () =>
+            target.page.evaluate((src: string) => {
+              const evaluated = (0, eval)(`(${src})`)
+              return typeof evaluated === 'function' ? evaluated() : evaluated
+            }, input.function))
+        })()
         return textResult(`### Result\n${JSON.stringify(result ?? null)}`)
-      }
-
-      if (params.name === 'browser_close') {
-        await target.page.close()
-        return textResult('Closed current page.')
       }
 
       if (params.name === 'browser_resize') {

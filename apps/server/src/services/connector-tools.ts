@@ -58,8 +58,10 @@ export function syncConnectorTools(input: unknown[], prior: StoredTool[], redact
     const changed = Boolean(old && old.definitionHash !== definitionHash)
     if (next.has(name)) throw new BrokerError(502, 'apps_duplicate_tools')
     const preserve = old && (toolkit !== undefined || !changed)
+    const hardened = Boolean(old && (old.approvalOverride === 'write' || (old.classifiedAccess === 'read' && old.access === 'write')))
     const approvalOverride = preserve
-      ? old.approvalOverride ?? (old.access !== old.classifiedAccess ? old.access : undefined) : undefined
+      ? old.approvalOverride ?? (old.access !== old.classifiedAccess ? old.access : undefined)
+      : hardened ? 'write' : undefined
     next.set(name, {
       name, description: description?.trim().slice(0, 4096) || name, inputSchema, inputSchemaHash, definitionHash,
       outputFields: fields, classifiedAccess, version, approvalOverride, annotations,

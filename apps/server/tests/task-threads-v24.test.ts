@@ -15,9 +15,10 @@ import { readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask, findTask, insertTask, readTurnInput } from '../src/db/primary-tasks.ts'
 import { commitRouterMutation, readRouterDecision } from '../src/db/router-decisions.ts'
 import { saveState } from '../src/db/runtime-state.ts'
-import { claimWorkerBinding, committedWorkerMemoryRevision, recordWorkerQuiescence, startWorkerDelivery, workerCapsule } from '../src/db/session-bindings.ts'
+import { claimWorkerBinding, coldWorkerCapsule, committedWorkerMemoryRevision, recordWorkerQuiescence, startWorkerDelivery, workerCapsule } from '../src/db/session-bindings.ts'
 import { createSession, insertTimelineMessage } from '../src/db/sessions.ts'
-import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
+import { beginCancellation, recordOperation, settleCancellation } from '../src/db/steering.ts'
+import { cancelTaskInTransaction } from '../src/db/task-cancellation.ts'
 import {
   admitTaskThreadCompact, admitTaskThreadMessage, createTaskThreadInTransaction,
   existingTaskThreadFromSource, startTaskThreadInTransaction,
@@ -1099,6 +1100,243 @@ it('H6, M2 & M6: projects taskThreads=1 vs taskThreads=2, passes attachment-only
       providerVersion: '1.0', multimodal: true, desktop: false,
     })
     expect(onCapChanged).toHaveBeenCalledTimes(1)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('steering an active /compact turn queues a message-kind successor and executes the replacement instruction instead of compacting', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'hachimi-steer-compact-'))
+  try {
+    using db = openDatabase(join(dir, 'db.sqlite'))
+    const primary = initializePrimary(db, now)
+    const epoch = randomUUID()
+    const events = createGatewayEvents()
+    const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(), new AbortController().signal, 60_000, () => {})
+    const attachments = createAttachmentStore(db, dir)
+    try {
+      const created = transaction(db, () => createTaskThreadInTransaction(db, primary, {
+        localId: 'sc-1', title: 'Steer compact', text: 'Initial task',
+      }, { now, runEpoch: epoch, maxPromptBytes }, { key: 'client:sc-1' }))
+      if (created.result !== 'created') throw new Error('expected created')
+      const threadId = created.taskThread.sessionId
+      const t1 = claimTask(db, primary, 'worker', epoch, now + 1)!
+      completeTask(db, t1, 'completed', now + 2, null, { text: 'Initial answer.', attachments: [] })
+
+      const compactReq = admitTaskThreadCompact(db, primary, threadId, { localId: 'sc-compact', instructions: 'Keep API surface' }, {
+        now: now + 3, runEpoch: epoch,
+      })
+      if (compactReq.result !== 'created') throw new Error('expected compact')
+      const compactTask = claimTask(db, primary, 'worker', epoch, now + 4)!
+      expect(readTurnInput(db, compactTask.id).operationKind).toBe('compact')
+
+      const cancelling = beginCancellation(db, threadId, compactTask.id, compactTask.generation, now + 5, 'Implement feature X instead')!
+      const settled = settleCancellation(db, cancelling.task, now + 6, epoch, true)!
+      const successor = settled.successor!
+      expect(successor).toBeDefined()
+      expect(successor.generation).toBe(compactTask.generation + 1)
+      expect(readTurnInput(db, successor.id)).toMatchObject({
+        operationKind: 'message',
+        instruction: 'Implement feature X instead',
+      })
+
+      const executed: Array<{ text: string; blocksText: string }> = []
+      const worker = createPrimaryWorker({
+        db, events, permissions, workspace: dir, fake: false, desktopAutomationEnabled: false,
+        attachments, modelRouter: new AdaptiveModelRouter(db),
+        memoryChannel: {
+          available: () => true,
+          async infer() { throw new Error('steered successor must not run cold compaction') },
+        } as unknown as NonNullable<Parameters<typeof createPrimaryWorker>[0]['memoryChannel']>,
+        executor: {
+          async execute(turn) {
+            const blocksText = (turn.blocks ?? []).map((b) => (b.type === 'text' ? b.text : '')).join('\n')
+            executed.push({ text: turn.text, blocksText })
+            await turn.onUpdate({ type: 'agent_message_chunk', sessionId: turn.sessionId, text: 'Feature X implemented.' })
+            return 'completed'
+          },
+          async close() {},
+        },
+      })
+
+      const runningSuccessor = claimTask(db, primary, 'worker', epoch, now + 7)!
+      expect(runningSuccessor.id).toBe(successor.id)
+      const outcome = await worker.execute(runningSuccessor, new AbortController().signal, { drained: true })
+      expect(outcome.status).toBe('completed')
+      expect(outcome.compactNotice).toBeUndefined()
+      expect(executed).toHaveLength(1)
+      expect(executed[0]?.text).toBe('Implement feature X instead')
+      expect(executed[0]?.blocksText).toContain('Implement feature X instead')
+      const completed = completeTask(db, runningSuccessor, 'completed', now + 8, null, outcome.reply)
+      expect(completed?.message).toMatchObject({ role: 'assistant', kind: 'worker_result', text: 'Feature X implemented.' })
+
+      // Append-only queue on a /compact turn also switches operationKind to 'message' and uses queued instruction instead of compact prompt
+      const compactReq2 = admitTaskThreadCompact(db, primary, threadId, { localId: 'sc-compact-2', instructions: 'Compact only' }, {
+        now: now + 9, runEpoch: epoch,
+      })
+      if (compactReq2.result !== 'created') throw new Error('expected compact 2')
+      const compactTask2 = claimTask(db, primary, 'worker', epoch, now + 10)!
+      const appendCancel = transaction(db, () => cancelTaskInTransaction(db, threadId, compactTask2.id, compactTask2.generation, now + 11, {
+        instruction: 'Also verify README links', kind: 'append',
+      }))!
+      const appendSettled = settleCancellation(db, appendCancel.task, now + 12, epoch, true)!
+      const appendSuccessor = appendSettled.successor!
+      expect(readTurnInput(db, appendSuccessor.id)).toMatchObject({
+        operationKind: 'message',
+        instruction: 'Also verify README links',
+      })
+      const runningAppendSuccessor = claimTask(db, primary, 'worker', epoch, now + 13)!
+      const appendOutcome = await worker.execute(runningAppendSuccessor, new AbortController().signal, { drained: true })
+      expect(appendOutcome.status).toBe('completed')
+      expect(executed).toHaveLength(2)
+      expect(executed[1]?.text).toBe('Also verify README links')
+      expect(executed[1]?.blocksText).toContain('Also verify README links')
+      expect(executed[1]?.blocksText).not.toContain('Compact only')
+    } finally {
+      permissions.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('cold /compact re-checks memory privacy revision before each chunk and aborts before chunk 2 without invoking infer', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'hachimi-compact-multichunk-privacy-'))
+  try {
+    using db = openDatabase(join(dir, 'db.sqlite'))
+    const primary = initializePrimary(db, now)
+    const epoch = randomUUID()
+    const events = createGatewayEvents()
+    const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(), new AbortController().signal, 60_000, () => {})
+    const attachments = createAttachmentStore(db, dir)
+    try {
+      importLegacyMemory(db, [{ key: 'user', content: 'Sensitive memory to forget during chunk 1', revision: 1, updatedAtMs: now }], 1)
+      const [item] = readMemory(db).items
+      const created = transaction(db, () => createTaskThreadInTransaction(db, primary, {
+        localId: 'mc-1', title: 'Multi-chunk race', text: 'First big message: ' + 'B'.repeat(28 * 1024),
+      }, { now, runEpoch: epoch, maxPromptBytes }, { key: 'client:mc-1' }))
+      if (created.result !== 'created') throw new Error('expected created')
+      const threadId = created.taskThread.sessionId
+      const t1 = claimTask(db, primary, 'worker', epoch, now + 1)!
+      completeTask(db, t1, 'completed', now + 2, null, { text: 'Second big reply: ' + 'C'.repeat(18 * 1024), attachments: [] })
+
+      const compactReq = admitTaskThreadCompact(db, primary, threadId, { localId: 'mc-compact' }, { now: now + 3, runEpoch: epoch })
+      if (compactReq.result !== 'created') throw new Error('expected compact')
+      const compactTask = claimTask(db, primary, 'worker', epoch, now + 4)!
+
+      let inferCalls = 0
+      const worker = createPrimaryWorker({
+        db, events, permissions, workspace: dir, fake: false, desktopAutomationEnabled: false,
+        attachments, modelRouter: new AdaptiveModelRouter(db),
+        memoryChannel: {
+          available: () => true,
+          async infer() {
+            inferCalls++
+            if (inferCalls === 1) {
+              forgetMemoryItem(db, item!.id, now + 5)
+            }
+            return `Chunk ${inferCalls} summary with sensitive memory`
+          },
+        } as unknown as NonNullable<Parameters<typeof createPrimaryWorker>[0]['memoryChannel']>,
+        executor: { async execute() { throw new Error('unused') }, async close() {} },
+      })
+      const outcome = await worker.execute(compactTask, new AbortController().signal, { drained: true })
+      expect(outcome).toEqual({
+        status: 'completed',
+        compactNotice: '当前会话缓存已重置，下次对话将自动以精简上下文启动',
+      })
+      expect(inferCalls).toBe(1)
+      expect(db.prepare('SELECT count(*) AS n FROM task_thread_compactions WHERE session_id = ?').get(threadId)?.n).toBe(0)
+      expect(readValidTaskThreadCompaction(db, threadId)).toBeUndefined()
+    } finally {
+      permissions.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('preserves unresolved dispatched_unknown operation warnings in workerCapsule across cold compaction and omits them once reconciled', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'hachimi-compact-unknown-ops-'))
+  try {
+    using db = openDatabase(join(dir, 'db.sqlite'))
+    const primary = initializePrimary(db, now)
+    const epoch = randomUUID()
+    const events = createGatewayEvents()
+    const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(), new AbortController().signal, 60_000, () => {})
+    const attachments = createAttachmentStore(db, dir)
+    try {
+      const created = transaction(db, () => createTaskThreadInTransaction(db, primary, {
+        localId: 'uo-1', title: 'External write warning', text: 'Create remote invoice #42',
+      }, { now, runEpoch: epoch, maxPromptBytes }, { key: 'client:uo-1' }))
+      if (created.result !== 'created') throw new Error('expected created')
+      const threadId = created.taskThread.sessionId
+      const t1 = claimTask(db, primary, 'worker', epoch, now + 1)!
+      const receipt = recordOperation(db, t1, 'tool-invoice-42', 'POST /invoices #42', 'dispatched_unknown', now + 2)
+      expect(receipt).toBeDefined()
+      completeTask(db, t1, 'completed', now + 3, '有 1 项已发起的工具操作结果待核对。请先在操作目标处确认实际结果，再决定是否重做。', {
+        text: '已尝试创建账单 #42，外部结果待核对。', attachments: [],
+      })
+
+      const compactReq = admitTaskThreadCompact(db, primary, threadId, { localId: 'uo-compact' }, { now: now + 4, runEpoch: epoch })
+      if (compactReq.result !== 'created') throw new Error('expected compact')
+      const compactTask = claimTask(db, primary, 'worker', epoch, now + 5)!
+      const worker = createPrimaryWorker({
+        db, events, permissions, workspace: dir, fake: false, desktopAutomationEnabled: false,
+        attachments, modelRouter: new AdaptiveModelRouter(db),
+        memoryChannel: {
+          available: () => true,
+          async infer() { return '精简摘要：已尝试处理账单 #42。' },
+        } as unknown as NonNullable<Parameters<typeof createPrimaryWorker>[0]['memoryChannel']>,
+        executor: { async execute() { throw new Error('unused') }, async close() {} },
+      })
+      const compactOutcome = await worker.execute(compactTask, new AbortController().signal, { drained: true })
+      expect(compactOutcome.status).toBe('completed')
+      expect(compactOutcome.compactNotice).toBe('已完成上下文压缩，后续对话将基于精简上下文继续')
+      completeTask(db, compactTask, 'completed', now + 6, null, undefined, false, compactOutcome.compactNotice)
+
+      const nextMsg = admitTaskThreadMessage(db, threadId, { localId: 'uo-next', text: 'Continue checking order status' }, {
+        now: now + 7, runEpoch: epoch, maxPromptBytes,
+      })
+      if (nextMsg.result !== 'created') throw new Error('expected nextMsg')
+      const t2 = claimTask(db, primary, 'worker', epoch, now + 8)!
+      const chainId = String(db.prepare('SELECT chain_id FROM task_chain_turns WHERE turn_id = ?').get(t2.id)?.chain_id)
+
+      // 1) Compacted branch (!freshAfterCompaction) keeps unresolvedExternalOperations
+      const compactedCapsule = JSON.parse(workerCapsule(db, chainId, t2, true)!) as Record<string, unknown>
+      expect(compactedCapsule.compactSummary).toBe('精简摘要：已尝试处理账单 #42。')
+      expect(compactedCapsule.unresolvedExternalOperationsWarning).toEqual(expect.stringContaining('dispatched_unknown'))
+      expect(compactedCapsule.unresolvedExternalOperations).toEqual([
+        expect.objectContaining({
+          id: receipt!.id,
+          turnId: t1.id,
+          toolCallId: 'tool-invoice-42',
+          targetSummary: 'POST /invoices #42',
+          status: 'dispatched_unknown',
+        }),
+      ])
+
+      // 2) coldWorkerCapsule (used when !chainId) also keeps unresolvedExternalOperations
+      const coldCapsule = JSON.parse(coldWorkerCapsule(db, t2, readValidTaskThreadCompaction(db, threadId, t2.inputWatermarkSeq))!) as Record<string, unknown>
+      expect(coldCapsule.compactSummary).toBe('精简摘要：已尝试处理账单 #42。')
+      expect(coldCapsule.unresolvedExternalOperations).toHaveLength(1)
+
+      // 3) Even when includeHandoff = false and !compaction, unresolvedExternalOperations is still emitted
+      const noHandoffCapsule = JSON.parse(workerCapsule(db, chainId, t2, false)!) as Record<string, unknown>
+      expect(noHandoffCapsule.compactSummary).toBeUndefined()
+      expect(noHandoffCapsule.unresolvedExternalOperations).toHaveLength(1)
+
+      // 4) Once reconciled (status updated away from dispatched_unknown), unresolvedExternalOperations is omitted
+      recordOperation(db, t1, 'tool-invoice-42', null, 'succeeded', now + 9)
+      const reconciledCapsule = JSON.parse(workerCapsule(db, chainId, t2, true)!) as Record<string, unknown>
+      expect(reconciledCapsule.compactSummary).toBe('精简摘要：已尝试处理账单 #42。')
+      expect(reconciledCapsule).not.toHaveProperty('unresolvedExternalOperations')
+      expect(reconciledCapsule).not.toHaveProperty('unresolvedExternalOperationsWarning')
+      const reconciledCold = JSON.parse(coldWorkerCapsule(db, t2, readValidTaskThreadCompaction(db, threadId, t2.inputWatermarkSeq))!) as Record<string, unknown>
+      expect(reconciledCold).not.toHaveProperty('unresolvedExternalOperations')
+    } finally {
+      permissions.close()
+    }
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

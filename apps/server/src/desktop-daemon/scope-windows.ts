@@ -1,11 +1,40 @@
 import crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { BrowserContext, CDPSession, ConsoleMessage, Dialog, FileChooser, Page, Request } from 'playwright-core'
-import { DesktopDaemonError, type DaemonControlEvent, type DesktopViewSnapshot, type ScopeRecord, type TrackedTarget } from './scope-types.ts'
+import {
+  assertAllowedWorkerUrl, DesktopDaemonError, isAllowedWorkerUrl, type DaemonControlEvent,
+  type DesktopViewSnapshot, type ScopeRecord, type TrackedTarget,
+} from './scope-types.ts'
 import { createX11Client, type X11WindowController } from './x11-client.ts'
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+type FrameTreeNode = {
+  frame: { id: string; url?: string }
+  childFrames?: FrameTreeNode[]
+}
+
+function collectFrameIds(node: FrameTreeNode | undefined, into: Set<string>) {
+  if (!node) return
+  if (node.frame?.id) into.add(node.frame.id)
+  if (Array.isArray(node.childFrames)) {
+    for (const child of node.childFrames) collectFrameIds(child, into)
+  }
+}
+
+function isAllowedWorkerSubframeUrl(rawUrl: string): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return false
+  }
+  if (parsed.protocol === 'about:') {
+    return parsed.href === 'about:blank' || parsed.href === 'about:srcdoc'
+  }
+  return ['http:', 'https:', 'data:', 'blob:'].includes(parsed.protocol)
 }
 
 async function waitForCondition(
@@ -170,6 +199,7 @@ export class ScopeWindows {
     cdp: CDPSession,
     targetId: string,
     scopeId: string,
+    options: { skipInitialUrlGuard?: boolean } = {},
   ): Promise<TrackedTarget> {
     const browserCdp = this.browserCdp
     if (!browserCdp) throw new DesktopDaemonError('cdp_disconnected', 503)
@@ -180,6 +210,8 @@ export class ScopeWindows {
     const frameTree = await cdp.send('Page.getFrameTree').catch(() => null)
     const mainFrameId = frameTree?.frameTree.frame.id ?? targetId
     const loaderId = frameTree?.frameTree.frame.loaderId ?? ''
+    const frameIds = new Set<string>([mainFrameId])
+    collectFrameIds(frameTree?.frameTree as FrameTreeNode | undefined, frameIds)
 
     const previous = this.targets.get(targetId)
     const moved = previous && previous.cdpWindowId !== windowId
@@ -198,6 +230,7 @@ export class ScopeWindows {
       cdp,
       scopeId: scope.scopeId,
       mainFrameId,
+      frameIds,
       loaderId,
       docContextId: '',
       docEpoch: 1,
@@ -208,7 +241,9 @@ export class ScopeWindows {
 
     this.targets.set(targetId, tracked)
     this.targetByPage.set(page, tracked)
-    this.targetByFrameId.set(mainFrameId, targetId)
+    for (const frameId of tracked.frameIds) {
+      this.targetByFrameId.set(frameId, targetId)
+    }
     scope.targetIds.add(targetId)
     scope.windowIds.add(windowId)
     if (!scope.activeTargetId || scope.kind === 'worker') {
@@ -216,6 +251,25 @@ export class ScopeWindows {
     }
     const existingXid = this.cdpWindowToXid.get(windowId)
     if (existingXid !== undefined) scope.xids.add(existingXid)
+
+    const bounceWorkerToBlank = async () => {
+      tracked.lastSnapshot = null
+      try {
+        await cdp.send('Page.navigate', { url: 'about:blank' })
+      } catch {
+        if (typeof page.goto === 'function') {
+          await page.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: 5_000 }).catch(() => undefined)
+        }
+      }
+    }
+
+    const enforceWorkerFrameUrl = (frameUrl: string | undefined) => {
+      if (!frameUrl) return
+      const ownerScope = this.scopes.get(tracked.scopeId)
+      if (ownerScope?.kind !== 'worker') return
+      if (isAllowedWorkerUrl(frameUrl)) return
+      void bounceWorkerToBlank()
+    }
 
     cdp.on('Runtime.executionContextCreated', (event: {
       context: { id: number; uniqueId?: string; auxData?: { isDefault?: boolean; frameId?: string } }
@@ -225,23 +279,78 @@ export class ScopeWindows {
       }
     })
 
+    cdp.on('Page.frameAttached', (event: { frameId: string }) => {
+      if (this.targets.get(targetId) !== tracked) return
+      tracked.frameIds.add(event.frameId)
+      this.targetByFrameId.set(event.frameId, tracked.targetId)
+    })
+
+    cdp.on('Page.frameDetached', (event: { frameId: string; reason?: string }) => {
+      if (event.reason === 'swap' || event.frameId === tracked.mainFrameId) return
+      tracked.frameIds.delete(event.frameId)
+      if (this.targetByFrameId.get(event.frameId) === tracked.targetId) {
+        this.targetByFrameId.delete(event.frameId)
+      }
+    })
+
     cdp.on('Page.frameNavigated', (event: {
-      frame: { id: string; parentId?: string; loaderId: string }
+      frame: { id: string; parentId?: string; loaderId: string; url?: string }
     }) => {
+      if (this.targets.get(targetId) !== tracked) return
       if (event.frame.parentId) {
+        tracked.frameIds.add(event.frame.id)
+        this.targetByFrameId.set(event.frame.id, tracked.targetId)
         tracked.lastSnapshot = null
         return
       }
-      this.targetByFrameId.delete(tracked.mainFrameId)
+      if (this.targetByFrameId.get(tracked.mainFrameId) === tracked.targetId) {
+        this.targetByFrameId.delete(tracked.mainFrameId)
+      }
+      tracked.frameIds.delete(tracked.mainFrameId)
       tracked.mainFrameId = event.frame.id
+      tracked.frameIds.add(tracked.mainFrameId)
       tracked.loaderId = event.frame.loaderId
       tracked.docEpoch += 1
       tracked.lastSnapshot = null
       this.targetByFrameId.set(tracked.mainFrameId, tracked.targetId)
       const ownerScope = this.scopes.get(tracked.scopeId)
       if (ownerScope) ownerScope.laneRevision += 1
+      enforceWorkerFrameUrl(event.frame.url)
       this.emitViewsChanged()
     })
+
+    if (scope.kind === 'worker') {
+      if (typeof page.route === 'function') {
+        await page.route('**/*', async (route) => {
+          const req = route.request()
+          if (req.isNavigationRequest()) {
+            const frame = req.frame()
+            const allowed = frame.parentFrame() === null
+              ? isAllowedWorkerUrl(req.url())
+              : isAllowedWorkerSubframeUrl(req.url())
+            if (!allowed) {
+              await route.abort('blockedbyclient').catch(() => undefined)
+              return
+            }
+          }
+          await route.fallback().catch(() => undefined)
+        }).catch(() => undefined)
+      }
+
+      page.on('framenavigated', (frame) => {
+        if (this.targets.get(targetId) !== tracked) return
+        if (typeof page.mainFrame === 'function' && frame === page.mainFrame()) {
+          enforceWorkerFrameUrl(frame.url())
+        }
+      })
+
+      if (!options.skipInitialUrlGuard) {
+        const currentUrl = frameTree?.frameTree.frame.url || (typeof page.url === 'function' ? page.url() : '')
+        if (currentUrl && !isAllowedWorkerUrl(currentUrl)) {
+          await bounceWorkerToBlank()
+        }
+      }
+    }
 
     await cdp.send('Runtime.enable')
 
@@ -300,7 +409,14 @@ export class ScopeWindows {
     const tracked = this.targets.get(targetId)
     if (!tracked) return
     this.targets.delete(targetId)
-    this.targetByFrameId.delete(tracked.mainFrameId)
+    for (const frameId of tracked.frameIds) {
+      if (this.targetByFrameId.get(frameId) === targetId) {
+        this.targetByFrameId.delete(frameId)
+      }
+    }
+    if (this.targetByFrameId.get(tracked.mainFrameId) === targetId) {
+      this.targetByFrameId.delete(tracked.mainFrameId)
+    }
     const scope = this.scopes.get(tracked.scopeId)
     if (scope) {
       scope.targetIds.delete(targetId)
@@ -351,6 +467,9 @@ export class ScopeWindows {
   }
 
   async createWorkerWindow(scope: ScopeRecord, initialUrl?: string): Promise<TrackedTarget> {
+    if (initialUrl !== undefined) {
+      assertAllowedWorkerUrl(initialUrl)
+    }
     return this.runSerializedWindowCreate(async () => {
       const browserCdp = this.browserCdp
       const context = this.context
@@ -387,12 +506,11 @@ export class ScopeWindows {
           }
         }
 
-        const tracked = await this.registerPageTarget(page, cdp, targetId, scope.scopeId)
+        const tracked = await this.registerPageTarget(page, cdp, targetId, scope.scopeId, { skipInitialUrlGuard: true })
         scope.activeTargetId = tracked.targetId
         scope.lastActiveAtMs = Date.now()
-        if (initialUrl && initialUrl !== 'about:blank') {
-          await page.goto(initialUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 })
-        }
+        const destination = initialUrl && initialUrl !== 'about:blank' ? initialUrl : 'about:blank'
+        await page.goto(destination, { waitUntil: 'domcontentloaded', timeout: 30_000 })
         this.emitViewsChanged()
         return tracked
       } finally {
@@ -475,6 +593,10 @@ export class ScopeWindows {
         .map((id) => this.targets.get(id))
         .filter((t): t is TrackedTarget => Boolean(t && !t.page.isClosed()))
       const active = (scope.activeTargetId ? this.targets.get(scope.activeTargetId) : undefined) ?? liveTargets[0]
+      const rawUrl = active ? active.page.url() : ''
+      const activeUrl = scope.kind === 'worker' && rawUrl && !isAllowedWorkerUrl(rawUrl)
+        ? 'about:blank'
+        : rawUrl
       views.push({
         scopeId: scope.scopeId,
         label: scope.label,
@@ -482,7 +604,7 @@ export class ScopeWindows {
         ownerId: scope.ownerId,
         incarnation: scope.incarnation,
         tabCount: liveTargets.length,
-        activeUrl: active ? active.page.url() : '',
+        activeUrl,
         activeTitle: '',
         needsAttention: scope.needsAttention,
         windowAlive: scope.kind === 'main' ? this.cdpState === 'connected' : liveTargets.length > 0,

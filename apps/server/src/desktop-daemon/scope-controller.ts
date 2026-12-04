@@ -9,10 +9,14 @@ import {
 import { ScopeWindows } from './scope-windows.ts'
 
 export {
-  DesktopDaemonError, type ConsoleEntry, type DaemonControlEvent, type DaemonStatusSnapshot, type DesktopViewSnapshot,
-  type NetworkEntry, type ScopeActivateRequest, type ScopeRecord, type ScopeRevokeRequest, type TargetSnapshotState,
-  type TrackedTarget,
+  assertAllowedWorkerUrl, DesktopDaemonError, isAllowedWorkerUrl, type ConsoleEntry, type DaemonControlEvent,
+  type DaemonStatusSnapshot, type DesktopViewSnapshot, type NetworkEntry, type ScopeActivateRequest, type ScopeRecord,
+  type ScopeRevokeRequest, type TargetSnapshotState, type TrackedTarget,
 } from './scope-types.ts'
+
+type ActiveOperation = ReturnType<typeof Promise.withResolvers<void>> & {
+  abort: AbortController
+}
 
 function stableFingerprint(value: Record<string, unknown>): string {
   return JSON.stringify(value, Object.keys(value).sort())
@@ -36,7 +40,7 @@ export class DesktopScopeController extends ScopeWindows {
   private takeoverGen = 0
   private totalInFlightOps = 0
 
-  private readonly activeOperations = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>()
+  private readonly activeOperations = new Map<string, ActiveOperation>()
   private readonly revokedGrants = new Map<string, number>()
 
   private readonly fenceWaiters = new Set<() => void>()
@@ -166,9 +170,11 @@ export class DesktopScopeController extends ScopeWindows {
       const targetId = this.targetByFrameId.get(event.frameId)
       const tracked = targetId ? this.targets.get(targetId) : undefined
       const scope = tracked ? this.scopes.get(tracked.scopeId) : undefined
-      const owner = scope && scope.kind === 'worker'
+      const owner = scope?.kind === 'worker'
         ? { scopeId: scope.scopeId, grantGen: scope.grantGen }
-        : null
+        : scope?.kind === 'main'
+          ? 'main'
+          : 'quarantined'
       this.files.recordDownloadStart({
         guid: event.guid,
         url: event.url,
@@ -238,6 +244,10 @@ export class DesktopScopeController extends ScopeWindows {
     this.daemonFenceOwner = 0
     this.daemonFenceEpoch = 0
     this.daemonFenceCtrlEp = 0
+    const disconnectReason = new DesktopDaemonError('cdp_disconnected', 503, 'Desktop browser CDP disconnected', true)
+    for (const op of this.activeOperations.values()) {
+      op.abort.abort(disconnectReason)
+    }
     this.notifyFenceWaiters()
     this.emitEvent({ type: 'cdp_disconnected', browserEpoch: this.browserEpoch })
     this.scheduleReconnect()
@@ -325,6 +335,9 @@ export class DesktopScopeController extends ScopeWindows {
     }
     const operation = this.activeOperations.get(req.scopeId)
     if (operation) {
+      operation.abort.abort(
+        new DesktopDaemonError('scope_grant_revoked', 403, 'Scope grant revoked while operation was running'),
+      )
       await operation.promise
       return this.revokeScope(req)
     }
@@ -394,7 +407,7 @@ export class DesktopScopeController extends ScopeWindows {
     scopeId: string,
     grantGen: number,
     signal: AbortSignal,
-    fn: (scope: ScopeRecord) => Promise<T>,
+    fn: (scope: ScopeRecord, opSignal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     const scope = this.assertScopeGrant(scopeId, grantGen)
 
@@ -406,10 +419,11 @@ export class DesktopScopeController extends ScopeWindows {
 
     await prev
     try {
-      await this.waitForAdmission(scope, grantGen, signal)
+      const opAbortSignal = await this.waitForAdmission(scope, grantGen, signal)
+      const opSignal = AbortSignal.any([signal, opAbortSignal])
       scope.lastActiveAtMs = Date.now()
       try {
-        return await fn(scope)
+        return await fn(scope, opSignal)
       } finally {
         scope.inFlightOps -= 1
         this.totalInFlightOps -= 1
@@ -423,7 +437,7 @@ export class DesktopScopeController extends ScopeWindows {
     }
   }
 
-  private async waitForAdmission(scope: ScopeRecord, grantGen: number, signal: AbortSignal): Promise<void> {
+  private async waitForAdmission(scope: ScopeRecord, grantGen: number, signal: AbortSignal): Promise<AbortSignal> {
     for (;;) {
       if (signal.aborted) {
         throw new DesktopDaemonError(
@@ -440,10 +454,11 @@ export class DesktopScopeController extends ScopeWindows {
         throw new DesktopDaemonError('cdp_disconnected', 503, 'Desktop browser CDP is reconnecting', true)
       }
       if (this.daemonFence === 'open') {
+        const abort = new AbortController()
         scope.inFlightOps += 1
-        this.activeOperations.set(scope.scopeId, Promise.withResolvers<void>())
+        this.activeOperations.set(scope.scopeId, { ...Promise.withResolvers<void>(), abort })
         this.totalInFlightOps += 1
-        return
+        return abort.signal
       }
 
       await new Promise<void>((resolve) => {
@@ -528,7 +543,7 @@ export class DesktopScopeController extends ScopeWindows {
       const succession = req.controllerEpoch > this.controllerEpoch
       const generation = this.takeoverGen
       if (!succession && req.expectedTakeoverGen !== generation) throw new DesktopDaemonError('recovery_generation_mismatch', 409)
-      if (!await this.waitForWorkersDrain(10_000)) throw new DesktopDaemonError('worker_drain_timeout', 503)
+      if (!await this.waitForWorkersDrain(10_000, false)) throw new DesktopDaemonError('worker_drain_timeout', 503)
       if (generation !== this.takeoverGen) throw new DesktopDaemonError('recovery_generation_mismatch', 409)
       this.controlSeq = Math.max(succession ? 0 : this.controlSeq, req.retireThroughSeq ?? 0)
       this.controllerEpoch = req.controllerEpoch
@@ -571,7 +586,7 @@ export class DesktopScopeController extends ScopeWindows {
       this.daemonFenceCtrlEp = req.controllerEpoch
       this.takeoverGen += 1
 
-      const drained = await this.waitForWorkersDrain(req.drainTimeoutMs ?? 10_000)
+      const drained = await this.waitForWorkersDrain(req.drainTimeoutMs ?? 10_000, true)
       if (this.daemonFenceOwner !== req.leaseId) throw new DesktopDaemonError('fence_owner_mismatch', 409)
       if (!drained) {
         this.daemonFence = 'open'
@@ -711,16 +726,41 @@ export class DesktopScopeController extends ScopeWindows {
     return scope
   }
 
-  private async waitForWorkersDrain(timeoutMs: number): Promise<boolean> {
+  private async waitForWorkersDrain(timeoutMs: number, abortOnGraceTimeout: boolean): Promise<boolean> {
     if (this.totalInFlightOps === 0) return true
+    const graceMs = Math.min(1_000, Math.floor(timeoutMs / 2))
     return new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
+      let settled = false
+      let graceTimer: ReturnType<typeof setTimeout> | null = null
+      const onDrain = () => {
+        if (settled) return
+        settled = true
+        if (graceTimer) clearTimeout(graceTimer)
+        clearTimeout(deadlineTimer)
+        this.drainWaiters.delete(onDrain)
+        resolve(true)
+      }
+      const deadlineTimer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        if (graceTimer) clearTimeout(graceTimer)
         this.drainWaiters.delete(onDrain)
         resolve(this.totalInFlightOps === 0)
       }, timeoutMs)
-      const onDrain = () => {
-        clearTimeout(timer)
-        resolve(true)
+      if (abortOnGraceTimeout && graceMs < timeoutMs) {
+        graceTimer = setTimeout(() => {
+          graceTimer = null
+          if (settled || this.totalInFlightOps === 0) return
+          const reason = new DesktopDaemonError(
+            'desktop_fenced_for_human_takeover',
+            423,
+            'Worker operation aborted for human takeover',
+            true,
+          )
+          for (const op of this.activeOperations.values()) {
+            op.abort.abort(reason)
+          }
+        }, graceMs)
       }
       this.drainWaiters.add(onDrain)
     })
@@ -732,6 +772,10 @@ export class DesktopScopeController extends ScopeWindows {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
+    }
+    const closeReason = new DesktopDaemonError('cdp_disconnected', 503, 'Desktop daemon closing', true)
+    for (const op of this.activeOperations.values()) {
+      op.abort.abort(closeReason)
     }
     this.notifyFenceWaiters()
     this.notifyDrainWaiters()

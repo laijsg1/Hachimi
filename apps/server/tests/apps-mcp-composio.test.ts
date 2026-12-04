@@ -726,3 +726,73 @@ it('recovers legacy enabled MCP servers on startup and enforces approval for gra
     progress.stop()
   }
 })
+
+it('preserves user-hardened read->write MCP overrides across disable/enable, test, and legacy auto-grant migration while resetting write->read waivers', async () => {
+  const { db, vault } = storage()
+  const upstream = await appsUpstream()
+  cleanups.push(upstream.close)
+  const outbound = createOutboundHttp({ resolve: async () => ['127.0.0.1'], testLoopback: { hostname: 'mcp.test', ca: tlsFixture.cert } })
+  const events = createGatewayEvents()
+  const lifetime = new AbortController()
+  const runEpoch = randomUUID()
+  const permissions = createPermissionCoordinator(db, runEpoch, events, async () => {}, lifetime.signal, 60_000, () => {})
+  const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault, outbound })
+  cleanups.push(() => { lifetime.abort(); return broker.close() })
+
+  const apps = createApps({ db, vault, broker, outbound }, redirectUri, upstream.url)
+  const server = apps.mcp.create({ text: upstream.endpoint })
+  await apps.mcp.test(server.id)
+  apps.mcp.patch(server.id, { enabled: true })
+
+  // User hardens read_record (read -> write) and relaxes write_record (write -> read)
+  apps.mcp.grant(server.id, {
+    tools: [
+      { name: 'read_record', granted: true, access: 'write' },
+      { name: 'write_record', granted: true, access: 'read' },
+    ],
+  })
+  expect(apps.mcp.list().servers[0]?.tools.find(({ name }) => name === 'read_record')).toMatchObject({ granted: true, access: 'write' })
+  expect(apps.mcp.list().servers[0]?.tools.find(({ name }) => name === 'write_record')).toMatchObject({ granted: true, access: 'read' })
+
+  // Disabling + re-enabling resets write -> read waiver back to write, but preserves read -> write hardening
+  const disabled = apps.mcp.patch(server.id, { enabled: false })
+  expect(disabled.tools.find(({ name }) => name === 'read_record')).toMatchObject({ granted: false, access: 'write' })
+  expect(disabled.tools.find(({ name }) => name === 'write_record')).toMatchObject({ granted: false, access: 'write' })
+  const reenabled = apps.mcp.patch(server.id, { enabled: true })
+  expect(reenabled.tools.find(({ name }) => name === 'read_record')).toMatchObject({ granted: true, access: 'write' })
+  expect(reenabled.tools.find(({ name }) => name === 'write_record')).toMatchObject({ granted: true, access: 'write' })
+
+  // Unchanged test() and schemaChanged test() preserve read -> write hardening
+  await apps.mcp.test(server.id)
+  expect(apps.mcp.list().servers[0]?.tools.find(({ name }) => name === 'read_record')).toMatchObject({ granted: true, access: 'write' })
+  upstream.policy.schema++
+  await apps.mcp.test(server.id)
+  expect(apps.mcp.list().servers[0]?.tools.find(({ name }) => name === 'read_record')).toMatchObject({
+    granted: false, schemaChanged: true, access: 'write',
+  })
+  apps.mcp.grant(server.id, { tools: [{ name: 'read_record', granted: true }] })
+  expect(apps.mcp.list().servers[0]?.tools.find(({ name }) => name === 'read_record')).toMatchObject({
+    granted: true, schemaChanged: false, access: 'write',
+  })
+
+  // Legacy autoGrantMigrated recovery preserves read -> write hardening while resetting write -> read waivers
+  apps.mcp.grant(server.id, {
+    tools: [
+      { name: 'read_record', granted: false, access: 'write' },
+      { name: 'write_record', granted: false, access: 'read' },
+      { name: 'error_record', granted: false },
+      { name: 'redirect_record', granted: false },
+    ],
+  })
+  const [stored] = listAppRecords(db, 'mcp') as Array<Record<string, unknown>>
+  const { autoGrantMigrated: _omitted, ...legacyWithoutMarker } = stored!
+  saveAppRecord(db, 'mcp', server.id, legacyWithoutMarker)
+
+  const recovered = createApps({ db, vault, broker, outbound }, redirectUri, upstream.url)
+  const recoveredTools = recovered.mcp.list().servers[0]?.tools
+  expect(recoveredTools?.find(({ name }) => name === 'read_record')).toMatchObject({ granted: true, access: 'write' })
+  expect(recoveredTools?.find(({ name }) => name === 'write_record')).toMatchObject({ granted: true, access: 'write' })
+  const [migratedRecord] = listAppRecords(db, 'mcp') as Array<{ tools: Array<{ name: string; approvalOverride?: string }> }>
+  expect(migratedRecord?.tools.find(({ name }) => name === 'read_record')?.approvalOverride).toBe('write')
+  expect(migratedRecord?.tools.find(({ name }) => name === 'write_record')?.approvalOverride).toBeUndefined()
+})
