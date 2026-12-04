@@ -221,8 +221,9 @@ test('真实双模黄金路径 E2E（配对、流式回复与记忆遗忘、真�
     if (activeTarget.repoDir) {
       const worktreeName = `e2e-wt-${runTag}`
       const branchName = `feat/e2e-${runTag}`
-      const lastAssistant = primary.locator('article[data-variant="assistant"]').last()
-      await lastAssistant.locator('.thread-bubble').focus()
+      const lastAssistant = primary.locator('article[data-variant="assistant"]:not([data-kind="receipt"])').last()
+      await expect(lastAssistant).toBeVisible({ timeout: 90_000 })
+      await lastAssistant.hover()
       await lastAssistant.getByRole('button', { name: '转入子会话' }).click()
       const pane = page.locator('#task-thread-pane')
       await expect(pane).toBeVisible()
@@ -286,7 +287,7 @@ test('真实双模黄金路径 E2E（配对、流式回复与记忆遗忘、真�
     await expect(heartbeatSwitch).toHaveJSProperty('checked', beforeChecked)
 
     await openSettingsTab(page, '应用')
-    await expect(page.getByRole('dialog').first().getByText(/自定义 MCP 服务器|Composio 应用/u).first()).toBeVisible()
+    await expect(page.getByRole('dialog').first().getByText(/连接应用|自定义 MCP/u).first()).toBeVisible()
     await openSettingsTab(page, '保险库')
     await expect(page.getByRole('dialog').first().getByText(/登录凭据|API 凭据/u).first()).toBeVisible()
     await closeDialog(page)
