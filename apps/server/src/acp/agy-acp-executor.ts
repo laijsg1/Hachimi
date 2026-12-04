@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { setupWorkerSession } from './worker-session-setup.ts'
 import type { WorkerSetup } from './agent-executor.ts'
 import type { createSessionCache } from './session-cache-home.ts'
@@ -56,6 +57,18 @@ export class AgyAcpExecutor implements AgentExecutor {
   }
 
   async execute(turn: AgentTurn) {
+    if (turn.invocationId || !this.options.observePrompt) return this.run(turn)
+    const invocationId = randomUUID()
+    const observer = this.options.observePrompt
+    observePrompt(observer, { kind: 'start', mode: 'worker', invocationId })
+    let status: Awaited<ReturnType<AgentExecutor['execute']>> = 'failed'
+    try {
+      status = await this.run({ ...turn, invocationId })
+      return status
+    } finally { observePrompt(observer, { kind: 'end', status, invocationId }) }
+  }
+
+  private async run(turn: AgentTurn): ReturnType<AgentExecutor['execute']> {
     if (turn.signal.aborted || this.closing) return 'cancelled'
     let cancellation: ReturnType<typeof addAbortListener> | undefined
     let timeout: ReturnType<typeof setTimeout> | undefined
@@ -134,6 +147,10 @@ export class AgyAcpExecutor implements AgentExecutor {
         remoteId = setup.sessionId
         model = setup.model
       }
+      if (saved && remoteId && observer) observePrompt(observer, {
+        kind: 'session', invocationId: turn.invocationId, sessionId: remoteId,
+        processGeneration: worker.generation, providerVersion: worker.version, path: 'hot',
+      })
       const payload = continuation ? await continuation.blocks(setup?.path === 'resume' ? 'delta' : 'seed')
         : turn.blocks ?? [{ type: 'text' as const, text: turn.text }]
       turn.signal.throwIfAborted()
@@ -183,7 +200,7 @@ export class AgyAcpExecutor implements AgentExecutor {
       })
       const response = await Promise.race([run, retired.promise])
       if (observer && typeof response !== 'string') observePrompt(observer, {
-        kind: 'prompt', usage: Reflect.get(response, 'usage'), elapsedMs: performance.now() - promptStarted,
+        kind: 'prompt', invocationId: turn.invocationId, usage: Reflect.get(response, 'usage'), elapsedMs: performance.now() - promptStarted,
       })
       if (invalidMode.signal.aborted) return 'interrupted_unknown'
       if (typeof response === 'string') return response

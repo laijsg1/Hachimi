@@ -26,6 +26,7 @@ export type WorkerContinuation = {
 }
 
 export type AgentTurn = {
+  invocationId?: string
   usage: UsageContext
   sessionId: string
   text: string

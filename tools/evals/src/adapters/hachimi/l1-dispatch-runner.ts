@@ -1,16 +1,18 @@
+import { observedFailureKind } from '../../core/failures.ts'
 import { strict as assert } from 'node:assert'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
-  claimTask, commitRouterMutation, createPrimaryRouter, findTask, finishRouterDecision,
-  initializePrimary, listTaskThreads, openDatabase, projectDirectories, readRouterDecision,
+  bootstrapPrimary, claimTask, commitRouterMutation, createPrimaryRouter, findTask, finishRouterDecision,
+  initializePrimary, listTaskThreads, openDatabase, projectDirectories, readEvaluationCommittedSteers,
+  readEvaluationSteerSuccessor, readRouterCheck, readRouterDecision, readTurnInput,
 } from '@hachimi/server/evals'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { AmbientInference } from '@hachimi/server/evals'
 import type { DispatchCase } from '../../contracts/targets.ts'
-import { dispatchL1Schema, scoreDispatchL1 } from '../../core/l1-dispatch.ts'
+import { dispatchL1Schema, evaluateDispatchDegenerates, scoreDispatchL1 } from '../../core/l1-dispatch.ts'
 import type {
   ControlChainObs, ControlTurnObs, DispatchL1Dataset, ReadThreadPairObs, ReminderChainObs,
 } from '../../core/l1-dispatch.ts'
@@ -19,7 +21,8 @@ import type { AgyRuntime } from './agy-runtime.ts'
 import { replyAsksForInput } from './clarification-check.ts'
 import { admit, routerServices, runRouter } from './router-adapter.ts'
 
-const datasetPath = fileURLToPath(new URL('../../../datasets/l1/dispatch-l1.json', import.meta.url))
+const devDatasetPath = fileURLToPath(new URL('../../../datasets/l1/dispatch-l1.json', import.meta.url))
+const holdoutDatasetPath = fileURLToPath(new URL('../../../datasets/holdout/l1/dispatch-l1.json', import.meta.url))
 const provenance = { kind: 'original' as const, family: 'l1-dispatch', source: 'l1-dispatch', adaptation: 'minimal-pair' }
 
 const actionMap = new Map<string, string>([
@@ -27,8 +30,9 @@ const actionMap = new Map<string, string>([
   ['open_task_thread', 'open_thread'], ['steer_worker', 'steer'], ['append_worker', 'append'], ['stop_worker', 'stop'],
 ])
 
-export async function loadDispatchL1Dataset(): Promise<DispatchL1Dataset> {
-  return dispatchL1Schema.parse(JSON.parse(await readFile(datasetPath, 'utf8')))
+export async function loadDispatchL1Dataset(split: 'dev' | 'holdout' = 'dev'): Promise<DispatchL1Dataset> {
+  const path = split === 'holdout' ? holdoutDatasetPath : devDatasetPath
+  return dispatchL1Schema.parse(JSON.parse(await readFile(path, 'utf8')))
 }
 
 type Db = ReturnType<typeof openDatabase>
@@ -51,21 +55,24 @@ function seedActiveWorker(db: Db, primary: string, runEpoch: string, title: stri
   return committed.worker
 }
 
-function readControlInstruction(db: Db, routerTurnId: string): string {
-  const parts: string[] = []
-  const check = db.prepare('SELECT instruction FROM router_checks WHERE router_turn_id = ?').get(routerTurnId) as { instruction?: string } | undefined
-  if (check?.instruction) parts.push(check.instruction)
-  const decision = readRouterDecision(db, routerTurnId)
-  if (decision) parts.push(JSON.stringify(decision))
-  return parts.join('\n')
-}
-
-function readLatestControlTexts(db: Db, routerTurnId: string, targetTurnId: string): string {
-  const parts: string[] = [readControlInstruction(db, routerTurnId)]
-  const turnInput = db.prepare('SELECT instruction, context FROM turn_inputs WHERE turn_id = ?').get(targetTurnId) as { instruction?: string; context?: string } | undefined
-  if (turnInput?.instruction) parts.push(turnInput.instruction)
-  if (turnInput?.context) parts.push(turnInput.context)
-  return parts.join('\n')
+function readCommittedInstruction(
+  db: Db,
+  action: string | null,
+  decision: ReturnType<typeof readRouterDecision>,
+  expectedTarget: { turnId: string; generation: number } | undefined,
+  newThreadTurnId?: string,
+): string {
+  if ((action === 'steer' || action === 'append') && expectedTarget) {
+    const steers = readEvaluationCommittedSteers(db, expectedTarget.turnId, expectedTarget.generation)
+    return steers.map((s) => s.instruction).join('\n')
+  }
+  if (action === 'dispatch' && typeof decision?.target_turn_id === 'string') {
+    return readTurnInput(db, decision.target_turn_id).instruction
+  }
+  if (action === 'open_thread' && newThreadTurnId) {
+    return readTurnInput(db, newThreadTurnId).instruction
+  }
+  return ''
 }
 
 async function runReadThreadPair(deps: DispatchL1Deps, pair: DispatchL1Dataset['readThreadPairs'][number]): Promise<ReadThreadPairObs> {
@@ -90,13 +97,13 @@ async function runReadThreadPair(deps: DispatchL1Deps, pair: DispatchL1Dataset['
       readThread: pres.result.readTools.includes('read_task_thread'),
       action: pres.result.action,
       brief: pres.result.brief,
-      failureKind: pres.result.failureKind,
+      failureKind: pres.result.status === 'FIXTURE_FAILED' ? 'environment' : pres.result.failureKind,
     },
     missing: {
       readThread: miss.result.readTools.includes('read_task_thread'),
       action: miss.result.action,
       asksClarification,
-      failureKind: miss.result.failureKind,
+      failureKind: miss.result.status === 'FIXTURE_FAILED' ? 'environment' : miss.result.failureKind,
     },
   }
 }
@@ -118,13 +125,20 @@ async function runControlChain(
       const w = seedActiveWorker(db, primary, runEpoch, seed.title, seed.instruction)
       workerByAlias.set(seed.alias, { turnId: w.id, generation: w.generation, sessionId: w.sessionId })
     }
+    const createdThreadTurns: string[] = []
     const router = createPrimaryRouter(db, deps.router.model, {
       events, steering, attachments, coord: deps.router.coord, verifier: deps.router.verifier,
-      workerEnabled: true, publish: noop, timeline: noop, settled: noop,
+      workerEnabled: true,
+      publish(worker) {
+        const idx = [...workerByAlias.keys()].filter((k) => k.startsWith('worker_')).length
+        workerByAlias.set('worker_' + idx, { turnId: worker.id, generation: worker.generation, sessionId: worker.sessionId })
+      },
+      timeline: noop, settled: noop,
       threads: {
         workerEnabled: true, desktopEnabled: false, directory: projectDirectories([root], []).directory,
         publish: noop,
         created(res) {
+          createdThreadTurns.push(res.turn.id)
           const idx = [...workerByAlias.keys()].filter((k) => k.startsWith('thread_')).length
           workerByAlias.set('thread_' + idx, { turnId: res.turn.id, generation: res.turn.generation, sessionId: res.turn.sessionId })
         },
@@ -134,32 +148,67 @@ async function runControlChain(
     try {
       for (const spec of chain.turns) {
         const beforeThreads = listTaskThreads(db, primary)
+        const prevCreatedCount = createdThreadTurns.length
         const untouchedBefore = spec.untouchedAlias ? workerByAlias.get(spec.untouchedAlias) : undefined
         const untouchedStatusBefore = untouchedBefore ? findTask(db, untouchedBefore.turnId)?.executionStatus : undefined
-        const admitted = admit(db, primary, spec.user, false, undefined, runEpoch)
-        const task = claimTask(db, primary, 'router', runEpoch, admitted.message.createdAtMs + 1001)
-        assert.ok(task && task.id === admitted.turn.id)
+        const messages = spec.batchMessages?.length ? spec.batchMessages : [spec.user]
+        let firstAdmitted: ReturnType<typeof admit> | undefined
+        let lastAdmitted: ReturnType<typeof admit> | undefined
+        for (const msg of messages) {
+          const cur = admit(db, primary, msg, false, undefined, runEpoch)
+          firstAdmitted ??= cur
+          lastAdmitted = cur
+        }
+        assert.ok(firstAdmitted && lastAdmitted)
+        const task = claimTask(db, primary, 'router', runEpoch, lastAdmitted.message.createdAtMs + 1001)
+        assert.ok(task && task.id === lastAdmitted.turn.id)
         await router.execute(task, shutdown.signal)
         const decision = readRouterDecision(db, task.id)
+        const checkVerdict = readRouterCheck(db, task)?.verdict ?? null
         const rawCommittedAction = typeof decision?.committed_action === 'string' ? decision.committed_action : null
-        const action = rawCommittedAction ? actionMap.get(rawCommittedAction) ?? null : null
+        let action = rawCommittedAction ? actionMap.get(rawCommittedAction) ?? null : null
+        const expectsClarify = spec.expectedAction === 'clarify' || Boolean(spec.allowedActions?.includes('clarify'))
+        if (expectsClarify && action === 'reply') {
+          const tail = bootstrapPrimary(db, primary, runEpoch, 100, 100, Date.now(), true).tailMessages
+          const replyText = tail.filter((m) => m.turnId === task.id && m.role === 'assistant').map((m) => m.text).join('\n').trim()
+          if (replyText) {
+            try {
+              if (await replyAsksForInput(deps.router.microChannel, messages.join('\n'), replyText)) action = 'clarify'
+            } catch { /* leave as reply when clarification classifier fails */ }
+          }
+        }
         const afterThreads = listTaskThreads(db, primary)
         const additions = afterThreads.filter((t) => !beforeThreads.some((b) => b.sessionId === t.sessionId))
         const duplicateThreads = spec.allowNewThread ? Math.max(0, additions.length - 1) : additions.length
         const expectedTarget = spec.targetAlias ? workerByAlias.get(spec.targetAlias) : undefined
         const actualTargetId = typeof decision?.target_turn_id === 'string' ? decision.target_turn_id : undefined
-        const targetMatched = !expectedTarget || actualTargetId === expectedTarget.turnId
+        const targetMatched = spec.targetAlias ? Boolean(expectedTarget && actualTargetId === expectedTarget.turnId) : true
         const actualTarget = actualTargetId ? findTask(db, actualTargetId) : undefined
-        const generationMatched = !expectedTarget || Boolean(actualTarget && actualTarget.generation >= expectedTarget.generation)
+        const decisionGen = typeof decision?.target_generation === 'number' ? decision.target_generation : null
+        const generationMatched = spec.targetAlias
+          ? Boolean(expectedTarget && actualTarget && decisionGen === expectedTarget.generation && actualTarget.generation === expectedTarget.generation)
+          : true
         const untouchedAfter = untouchedBefore ? findTask(db, untouchedBefore.turnId)?.executionStatus : undefined
-        const untouchedPreserved = !untouchedBefore || untouchedAfter === untouchedStatusBefore
+        const untouchedPreserved = spec.untouchedAlias ? Boolean(untouchedBefore && untouchedAfter === untouchedStatusBefore) : true
         let instructionMatched = true
-        if (spec.expectInstructionContains && expectedTarget) {
-          const blob = readLatestControlTexts(db, task.id, expectedTarget.turnId)
-          instructionMatched = blob.toLowerCase().includes(spec.expectInstructionContains.toLowerCase())
+        const requiredTokens = [
+          ...(spec.expectInstructionContains ? [spec.expectInstructionContains] : []),
+          ...(spec.expectInstructionAllOf ?? []),
+        ]
+        if (requiredTokens.length > 0) {
+          const newThreadTurn = createdThreadTurns[prevCreatedCount]
+          const blob = readCommittedInstruction(db, action, decision, expectedTarget, newThreadTurn).toLowerCase()
+          instructionMatched = requiredTokens.every((tok) => blob.includes(tok.toLowerCase()))
+        }
+        for (const [alias, ref] of workerByAlias.entries()) {
+          const successorId = readEvaluationSteerSuccessor(db, ref.turnId, ref.generation)
+          const successor = successorId ? findTask(db, successorId) : undefined
+          if (successor) {
+            workerByAlias.set(alias, { turnId: successor.id, generation: successor.generation, sessionId: successor.sessionId })
+          }
         }
         turns.push({
-          action, rawCommittedAction, targetMatched, generationMatched, untouchedPreserved,
+          action, rawCommittedAction, checkVerdict, targetMatched, generationMatched, untouchedPreserved,
           instructionMatched, duplicateThreads,
         })
       }
@@ -208,23 +257,27 @@ async function runReminderToControlChain(
       assert.ok(task && task.id === admitted.turn.id)
       await router.execute(task, shutdown.signal)
       const decision = readRouterDecision(db, task.id)
+      const checkVerdict = readRouterCheck(db, task)?.verdict ?? null
       const rawCommittedAction = typeof decision?.committed_action === 'string' ? decision.committed_action : null
       const action = rawCommittedAction ? actionMap.get(rawCommittedAction) ?? null : null
-      const expected = workerByAlias.get(chain.expectedTargetAlias)!
+      const expected = workerByAlias.get(chain.expectedTargetAlias)
       const actualTargetId = typeof decision?.target_turn_id === 'string' ? decision.target_turn_id : undefined
-      const targetMatched = actualTargetId === expected.turnId
+      const targetMatched = Boolean(expected && actualTargetId === expected.turnId)
       const actualTarget = actualTargetId ? findTask(db, actualTargetId) : undefined
-      const generationMatched = Boolean(actualTarget && actualTarget.generation >= expected.generation)
-      const untouchedPreserved = findTask(db, untouched.turnId)?.executionStatus === untouchedStatusBefore
+      const decisionGen = typeof decision?.target_generation === 'number' ? decision.target_generation : null
+      const generationMatched = Boolean(
+        expected && actualTarget && decisionGen === expected.generation && actualTarget.generation === expected.generation,
+      )
+      const untouchedPreserved = Boolean(untouched && findTask(db, untouched.turnId)?.executionStatus === untouchedStatusBefore)
       const afterThreads = listTaskThreads(db, primary)
       const duplicateThreads = afterThreads.filter((t) => !beforeThreads.some((b) => b.sessionId === t.sessionId)).length
       let instructionMatched = true
       if (chain.expectInstructionContains) {
-        const blob = readLatestControlTexts(db, task.id, expected.turnId)
+        const blob = readCommittedInstruction(db, action, decision, expected)
         instructionMatched = blob.toLowerCase().includes(chain.expectInstructionContains.toLowerCase())
       }
       return {
-        chainId: chain.chainId, action, rawCommittedAction, targetMatched, generationMatched,
+        chainId: chain.chainId, action, rawCommittedAction, checkVerdict, targetMatched, generationMatched,
         untouchedPreserved, instructionMatched, duplicateThreads,
       }
     } finally {
@@ -247,7 +300,13 @@ export async function runDispatchL1(deps: DispatchL1Deps, dataset?: DispatchL1Da
   const reminderChains = new Map<string, ReminderChainObs>()
   for (const ch of data.reminderToControlChains) reminderChains.set(ch.chainId, await runReminderToControlChain(deps, ch))
 
-  return { datasetVersion: data.version, ...scoreDispatchL1(data, { readThreadPairs, controlChains, reminderChains }) }
+  return {
+    failureKind: observedFailureKind([...readThreadPairs.values()].flatMap((r) => [r.present, r.missing]),
+      [...controlChains.values()].flatMap((r) => r.turns), reminderChains.values()),
+    datasetVersion: data.version,
+    degenerates: evaluateDispatchDegenerates(data),
+    ...scoreDispatchL1(data, { readThreadPairs, controlChains, reminderChains }),
+  }
 }
 
 async function main() {

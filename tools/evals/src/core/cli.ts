@@ -5,6 +5,7 @@ import type { AdapterFactory, Check } from './runner.ts'
 import { checkDatasets, sha256 } from './dataset.ts'
 import { exportJudgePack, importJudge } from './judge.ts'
 import { checkGatePower } from './gate-power.ts'
+import { checkL1Datasets } from './l1-check.ts'
 import { attachLabelManifest, parseLabelingMarkdown } from './labeling.ts'
 import { compareRuns } from './reporter.ts'
 import { runSuite } from './runner.ts'
@@ -46,16 +47,27 @@ function option(args: string[], flag: string, fallback?: string) {
   return value
 }
 
+function improvementMetrics(args: string[]) {
+  const flag = '--require-improvement'
+  return args.flatMap((arg, index) => {
+    if (arg !== flag && !arg.startsWith(flag + '=')) return []
+    const value = arg === flag ? args[index + 1] : arg.slice(flag.length + 1)
+    const metrics = value?.split(',').map((name) => name.trim())
+    if (!metrics || metrics.some((name) => !name || name.startsWith('--'))) throw new Error('Missing option ' + flag)
+    return metrics
+  })
+}
+
 export async function cli(args: string[], services: {
   judgeMemory: (root: string, runId: string) => Promise<unknown>; pilot: (limit: number) => Promise<unknown>
   factory: AdapterFactory; check: (datasets: Awaited<ReturnType<typeof checkDatasets>>) => Promise<unknown>; smoke: Check
 }) {
   const [command, ...options] = args
   if (command === 'check') {
-    const datasets = await checkDatasets()
+    const [datasets, l1] = await Promise.all([checkDatasets(), checkL1Datasets()])
     const { dev, holdout, redline, uniqueScenarios, redlinePools } = datasets
     return { dev: dev.cases.length, holdout: holdout.cases.length, redline: redline.cases.length,
-      uniqueScenarios, redlinePools, gatePower: checkGatePower(datasets), offline: await services.check(datasets) }
+      uniqueScenarios, redlinePools, gatePower: checkGatePower(datasets), l1, offline: await services.check(datasets) }
   }
   if (command === 'parse-labeling') {
     const parsed = parseLabelingMarkdown(await readFile(option(options, '--file'), 'utf8'))
@@ -76,7 +88,8 @@ export async function cli(args: string[], services: {
         undefined, concurrency)
     }
     case 'judge-memory': return services.judgeMemory(root, safeId(option(options, '--run')))
-    case 'compare': return compareRuns(root, option(options, '--baseline'), option(options, '--candidate'))
+    case 'compare': return compareRuns(root, option(options, '--baseline'), option(options, '--candidate'),
+      { requireImprovement: improvementMetrics(options) })
     case 'export-judge-pack': {
       const runId = safeId(option(options, '--run'))
       return exportJudgePack(root, runId)

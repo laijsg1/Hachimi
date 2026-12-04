@@ -17,7 +17,7 @@ export async function setupWorkerSession(worker: Worker, turn: AgentTurn, option
     thoughtLevel: candidate ? expected?.thought : turn.config?.thoughtLevel,
     routeModel: candidate ? expected?.route : turn.routeModel,
     providerVersion: version, systemPromptAppend,
-    onSession: observer && ((sessionId: string) => observePrompt(observer, { kind: 'session', sessionId, processGeneration: generation, providerVersion: version })),
+    onSession: observer && ((sessionId: string) => observePrompt(observer, { kind: 'session', invocationId: turn.invocationId, sessionId, processGeneration: generation, providerVersion: version })),
     mcpServers: turn.mcpServers, signal: turn.signal, requireMode: options.fake ? undefined : true,
   }
   const cwd = turn.cwd ?? options.cwd
@@ -26,7 +26,7 @@ export async function setupWorkerSession(worker: Worker, turn: AgentTurn, option
   const offer = { model, thoughtLevel, modelConfig, thoughtLevelConfig, multimodal, desktop }
   turn.signal.throwIfAborted()
   if (observer) observePrompt(observer, {
-    kind: 'negotiated', sessionId, processGeneration: generation, providerVersion: version,
+    kind: 'negotiated', invocationId: turn.invocationId, sessionId, processGeneration: generation, providerVersion: version,
     offer, setupMs: performance.now() - setupStarted,
   })
   const setup: WorkerSetup = {

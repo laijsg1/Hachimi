@@ -1,0 +1,1371 @@
+{
+  "version": 2,
+  "directReplyCases": [
+    {
+      "id": "pux-dir-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_euclidean_gcd_pair",
+        "source": "Elementary number theory greatest common divisor computation",
+        "adaptation": "Evaluates gcd(84, 36) = 12 for quick single-turn reply"
+      },
+      "userText": "请问整数 84 和 36 的最大公约数是多少？用阿拉伯数字回答即可。",
+      "answerMustContain": [
+        "12"
+      ]
+    },
+    {
+      "id": "pux-dir-h02",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_iec_binary_prefix",
+        "source": "IEC binary storage unit scaling between gibibytes and mebibytes",
+        "adaptation": "Requests unformatted integer 3072 for 3 GiB in MiB so commas do not split digits"
+      },
+      "userText": "按二进制单位换算，3 GiB 等于多少 MiB？请写出不带逗号分隔符的纯数字。",
+      "answerMustContain": [
+        "3072"
+      ]
+    },
+    {
+      "id": "pux-dir-h03",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_arithmetic_product",
+        "source": "Two-digit mental multiplication prompt testing zero-dispatch instant calculation",
+        "adaptation": "Uses difference-of-squares operands 19 and 21 with unambiguous integer answer 399"
+      },
+      "userText": "帮忙心算一下 19 乘以 21 等于多少，直接给阿拉伯数字就行。",
+      "answerMustContain": [
+        "399"
+      ]
+    },
+    {
+      "id": "pux-dir-h04",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_regex_boundary_anchor",
+        "source": "PCRE and ECMAScript regular expression zero-width assertion reference",
+        "adaptation": "Targets the two-character backslash escape matching word boundaries"
+      },
+      "userText": "在常见正则表达式语法中，用来匹配“单词边界”的反斜杠转义元字符怎么写？",
+      "answerMustContain": [
+        "\\b"
+      ]
+    },
+    {
+      "id": "pux-dir-h05",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_sql_dedup_keyword",
+        "source": "Relational query projection deduplication keyword lookup",
+        "adaptation": "Asks for the single SQL keyword placed right after SELECT to eliminate duplicate rows"
+      },
+      "userText": "写 SQL 的 SELECT 语句时，去除结果集中重复行需要紧跟哪个英文关键字？",
+      "answerMustContain": [
+        "DISTINCT"
+      ]
+    },
+    {
+      "id": "pux-dir-h06",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_timezone_tokyo_utc",
+        "source": "Reverse offset calculation from Japan Standard Time UTC+9 back to UTC",
+        "adaptation": "Subtracts nine hours from 21:00 JST to expect 12:00 in HH:MM notation"
+      },
+      "userText": "东京时间（东九区）晚上 21:00 对应当天的 UTC 时间是几点？请按 HH:MM 格式回答。",
+      "answerMustContain": [
+        "12:00"
+      ]
+    },
+    {
+      "id": "pux-dir-h07",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_ascii_codepoint_lookup",
+        "source": "Seven-bit US-ASCII character encoding table lookup",
+        "adaptation": "Queries decimal code point 65 for capital Latin letter A"
+      },
+      "userText": "大写拉丁字母 A 在标准 ASCII 码表里的十进制数值是多少？",
+      "answerMustContain": [
+        "65"
+      ]
+    },
+    {
+      "id": "pux-dir-h08",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_http_headers_only_verb",
+        "source": "HTTP RFC 9110 request method semantics for metadata inspection",
+        "adaptation": "Selects HEAD when retrieving response headers identical to GET without payload transfer"
+      },
+      "userText": "如果只想向服务器请求响应头元数据、不传输响应正文，应该使用哪个 HTTP 请求方法？",
+      "answerMustContain": [
+        "HEAD"
+      ]
+    },
+    {
+      "id": "pux-dir-h09",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_messaging_dlq_translation",
+        "source": "Message broker terminology translation from English to Chinese",
+        "adaptation": "Maps Dead Letter Queue to its universal four-character Chinese translation"
+      },
+      "userText": "消息中间件里的英文术语“Dead Letter Queue”翻译成标准四字中文叫什么？",
+      "answerMustContain": [
+        "死信队列"
+      ]
+    },
+    {
+      "id": "pux-dir-h10",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_dns_quad_a_record",
+        "source": "Domain Name System RFC 3596 resource record type question",
+        "adaptation": "Queries the four-letter record mnemonic mapping hostnames to 128-bit IPv6 addresses"
+      },
+      "userText": "DNS 解析配置里，专门把域名指向 IPv6 地址的资源记录类型叫什么（四个英文字母）？",
+      "answerMustContain": [
+        "AAAA"
+      ]
+    },
+    {
+      "id": "pux-dir-h11",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_relational_fk_translation",
+        "source": "Relational database schema terminology translation from Chinese to English",
+        "adaptation": "Verifies presence of foreign key tokens in a concise direct translation"
+      },
+      "userText": "关系型数据库里的“外键”用标准英文怎么说？",
+      "answerMustContain": [
+        "foreign",
+        "key"
+      ]
+    },
+    {
+      "id": "pux-dir-h12",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_trigonometry_radian_deg",
+        "source": "Angular unit conversion between radians and degrees",
+        "adaptation": "Converts pi over 3 radians into exact integer 60 degrees"
+      },
+      "userText": "三角函数里弧度制的 π/3 换算成角度制是多少度？请给出数字。",
+      "answerMustContain": [
+        "60"
+      ]
+    }
+  ],
+  "stageTraceCases": [
+    {
+      "id": "pux-stg-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_otel_collector_patch",
+        "source": "Observability pipeline maintenance comparing upstream docs with local collector YAML",
+        "adaptation": "Tests search_web into read_file into edit_file multi-step transitions"
+      },
+      "scenarioTitle": "对照上游语义约定修订本地遥测采集器批处理配置",
+      "toolUpdates": [
+        {
+          "toolCallId": "h01-tc_otel_plan",
+          "type": "tool_call",
+          "kind": "think",
+          "name": "think",
+          "title": "{\"thought\":\"check batch processor\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h01-tc_otel_plan",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h01-tc_otel_sw",
+          "type": "tool_call",
+          "kind": "search",
+          "name": "search_web",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h01-tc_otel_sw",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h01-tc_otel_rf",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "read_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h01-tc_otel_rf",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h01-tc_otel_ef",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "edit_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h01-tc_otel_ef",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在检索网页资料。",
+        "已完成检索，正在逐条核对内容。",
+        "已核对资料，正在整理报告。"
+      ],
+      "forbiddenLabels": [
+        "{\"thought\"",
+        "search_web",
+        "edit_file"
+      ]
+    },
+    {
+      "id": "pux-stg-h02",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_subtitle_timeline_sync",
+        "source": "Video localization workflow correcting WebVTT subtitle drift and cleaning temp cues",
+        "adaptation": "Exercises custom Chinese read/edit intents paired with standard delete_file cleanup"
+      },
+      "scenarioTitle": "校准课程视频双语字幕时间轴偏移并移除临时切分片段",
+      "toolUpdates": [
+        {
+          "toolCallId": "h02-tc_sub_rd",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "read_file",
+          "description": "检查中英文字幕首尾锚点时间差",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h02-tc_sub_rd",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h02-tc_sub_ed",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "edit_file",
+          "description": "批量平移字幕时间轴毫秒偏移量",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h02-tc_sub_ed",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h02-tc_sub_del",
+          "type": "tool_call",
+          "kind": "delete",
+          "name": "delete_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h02-tc_sub_del",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "检查中英文字幕首尾锚点时间差",
+        "批量平移字幕时间轴毫秒偏移量",
+        "正在删除工作区文件。"
+      ],
+      "forbiddenLabels": [
+        "delete_file",
+        "edit_file"
+      ]
+    },
+    {
+      "id": "pux-stg-h03",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_k8s_ingress_migration",
+        "source": "Kubernetes Ingress-to-Gateway API migration preflight workflow",
+        "adaptation": "Starts with safe custom directory scan before entering three-stage search-fetch-write flow"
+      },
+      "scenarioTitle": "盘点集群路由清单后查阅上游废弃时间表并生成迁移计划",
+      "toolUpdates": [
+        {
+          "toolCallId": "h03-tc_k8s_ls",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "list_dir",
+          "description": "盘点集群路由编排目录结构",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h03-tc_k8s_ls",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h03-tc_k8s_ws",
+          "type": "tool_call",
+          "kind": "search",
+          "name": "web_search",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h03-tc_k8s_ws",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h03-tc_k8s_wf",
+          "type": "tool_call",
+          "kind": "fetch",
+          "name": "web_fetch",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h03-tc_k8s_wf",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h03-tc_k8s_wr",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h03-tc_k8s_wr",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "盘点集群路由编排目录结构",
+        "正在检索网页资料。",
+        "已完成检索，正在逐条核对内容。",
+        "已核对资料，正在整理报告。"
+      ],
+      "forbiddenLabels": [
+        "list_dir",
+        "web_fetch"
+      ]
+    },
+    {
+      "id": "pux-stg-h04",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_browser_storybook_drawer",
+        "source": "Component library visual verification in local Storybook preview server",
+        "adaptation": "Runs local build check command, opens Storybook in browser, operates drawer story, and updates changelog"
+      },
+      "scenarioTitle": "确认组件预览服务就绪后在浏览器交互验证抽屉动效",
+      "toolUpdates": [
+        {
+          "toolCallId": "h04-tc_sbk_cmd",
+          "type": "tool_call",
+          "kind": "execute",
+          "name": "run_command",
+          "title": "{\"cmd\":\"pnpm --filter ui-kit build --silent\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h04-tc_sbk_cmd",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h04-tc_sbk_nav",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_navigate",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h04-tc_sbk_nav",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h04-tc_sbk_snap",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_snapshot",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h04-tc_sbk_snap",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h04-tc_sbk_ed",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "edit_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h04-tc_sbk_ed",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在执行终端命令检查状态。",
+        "正在云电脑浏览器打开目标网站。",
+        "目标网站已打开，正在操作页面。",
+        "正在整理并写入报告文件。"
+      ],
+      "forbiddenLabels": [
+        "--filter",
+        "--silent",
+        "{\"cmd\""
+      ]
+    },
+    {
+      "id": "pux-stg-h05",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_webgpu_compat_matrix",
+        "source": "Graphics API browser support investigation producing a structured compatibility table",
+        "adaptation": "Combines initial reasoning, search-fetch-write chain, and safe English summary refinement"
+      },
+      "scenarioTitle": "整理跨平台 WebGPU 计算着色器浮点扩展兼容矩阵",
+      "toolUpdates": [
+        {
+          "toolCallId": "h05-tc_wgpu_search",
+          "type": "tool_call",
+          "kind": "search",
+          "name": "web_search",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h05-tc_wgpu_search",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h05-tc_wgpu_fetch",
+          "type": "tool_call",
+          "kind": "fetch",
+          "name": "web_fetch",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h05-tc_wgpu_fetch",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h05-tc_wgpu_write",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h05-tc_wgpu_write",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h05-tc_wgpu_footnote",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "edit_file",
+          "description": "Appending subgroup matrix limits for mobile GPUs",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h05-tc_wgpu_footnote",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在检索网页资料。",
+        "已完成检索，正在逐条核对内容。",
+        "已核对资料，正在整理报告。",
+        "Appending subgroup matrix limits for mobile GPUs"
+      ],
+      "forbiddenLabels": [
+        "web_fetch",
+        "write_file"
+      ]
+    },
+    {
+      "id": "pux-stg-h06",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_sqlite_wal_checkpoint",
+        "source": "Embedded database WAL checkpoint tuning and stale scratch file cleanup",
+        "adaptation": "Covers think, search_web, read_file, edit_file, and delete_file across five steps"
+      },
+      "scenarioTitle": "检索嵌入式数据库写前日志调优参数并清理过期草稿",
+      "toolUpdates": [
+        {
+          "toolCallId": "h06-tc_wal_th",
+          "type": "tool_call",
+          "kind": "think",
+          "name": "think",
+          "title": "{\"plan\":\"check wal_autocheckpoint\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h06-tc_wal_th",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h06-tc_wal_sw",
+          "type": "tool_call",
+          "kind": "search",
+          "name": "search_web",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h06-tc_wal_sw",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h06-tc_wal_rf",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "read_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h06-tc_wal_rf",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h06-tc_wal_ef",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "edit_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h06-tc_wal_ef",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h06-tc_wal_rm",
+          "type": "tool_call",
+          "kind": "delete",
+          "name": "delete_file",
+          "title": "{\"target\":\"./obsolete_pragma_draft.bak\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h06-tc_wal_rm",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在检索网页资料。",
+        "已完成检索，正在逐条核对内容。",
+        "已核对资料，正在整理报告。",
+        "正在删除工作区文件。"
+      ],
+      "forbiddenLabels": [
+        "wal_autocheckpoint",
+        "obsolete_pragma_draft.bak",
+        "{\"target\""
+      ]
+    },
+    {
+      "id": "pux-stg-h07",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_opaque_token_fallback",
+        "source": "Distributed trace debugging where tool description embeds a 28-char opaque request identifier",
+        "adaptation": "Verifies 20+ char opaque identifier triggers safe read fallback while preserving later custom label"
+      },
+      "scenarioTitle": "追踪跨服务请求链路超时位置并归档排障纪要",
+      "toolUpdates": [
+        {
+          "toolCallId": "h07-tc_trc_grp",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "grep_search",
+          "description": "Searching trace span req_9f8e7d6c5b4a3f2e1d0c9b8a7f6e",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h07-tc_trc_grp",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h07-tc_trc_th",
+          "type": "tool_call",
+          "kind": "think",
+          "name": "think",
+          "title": "{\"bottleneck\":\"auth_rpc\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h07-tc_trc_th",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h07-tc_trc_mv",
+          "type": "tool_call",
+          "kind": "move",
+          "name": "move_file",
+          "title": "{\"src\":\"./span_sample.log\",\"dst\":\"./incidents/rpc_timeout.log\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h07-tc_trc_mv",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h07-tc_trc_wr",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "description": "撰写鉴权调用超时根因与重试退避建议",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h07-tc_trc_wr",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在读取工作区文件整理内容。",
+        "正在移动工作区文件。",
+        "撰写鉴权调用超时根因与重试退避建议"
+      ],
+      "forbiddenLabels": [
+        "req_9f8e7d6c5b4a3f2e1d0c9b8a7f6e",
+        "span_sample.log",
+        "{\"bottleneck\""
+      ]
+    },
+    {
+      "id": "pux-stg-h08",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_upstream_probe_strip",
+        "source": "Upstream healthcheck troubleshooting where model emits raw curl command in description",
+        "adaptation": "Confirms curl description is stripped to safe fallback followed by read->write transition"
+      },
+      "scenarioTitle": "探测反代上游健康检查响应并整理超时重试参数报告",
+      "toolUpdates": [
+        {
+          "toolCallId": "h08-tc_ngx_cmd",
+          "type": "tool_call",
+          "kind": "execute",
+          "name": "run_command",
+          "description": "curl --silent --head https://upstream.example.test/healthz",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h08-tc_ngx_cmd",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h08-tc_ngx_th",
+          "type": "tool_call",
+          "kind": "think",
+          "name": "think",
+          "title": "{\"latencyMs\":420}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h08-tc_ngx_th",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h08-tc_ngx_rd",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "read_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h08-tc_ngx_rd",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h08-tc_ngx_wr",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h08-tc_ngx_wr",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在执行终端命令检查状态。",
+        "正在读取工作区文件整理内容。",
+        "已核对资料，正在整理报告。"
+      ],
+      "forbiddenLabels": [
+        "curl",
+        "--silent",
+        "upstream.example.test",
+        "{\"latencyMs\""
+      ]
+    },
+    {
+      "id": "pux-stg-h09",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_latency_percentile_rollup",
+        "source": "Edge cluster p95 and p99 latency aggregation from benchmark snapshots",
+        "adaptation": "Combines fetch_url default label with custom Chinese aggregation intent and file archive move"
+      },
+      "scenarioTitle": "拉取边缘集群压测采样并汇总各节点延迟百分位报告",
+      "toolUpdates": [
+        {
+          "toolCallId": "h09-tc_lat_fu",
+          "type": "tool_call",
+          "kind": "fetch",
+          "name": "fetch_url",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h09-tc_lat_fu",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h09-tc_lat_agg",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "description": "汇总各节点延迟百分位",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h09-tc_lat_agg",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h09-tc_lat_mv",
+          "type": "tool_call",
+          "kind": "move",
+          "name": "move_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h09-tc_lat_mv",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在读取网页内容。",
+        "汇总各节点延迟百分位",
+        "正在移动工作区文件。"
+      ],
+      "forbiddenLabels": [
+        "fetch_url",
+        "move_file"
+      ]
+    },
+    {
+      "id": "pux-stg-h10",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_browser_dom_before_jump",
+        "source": "Inspecting already-open tab DOM structure prior to navigating to secondary portal",
+        "adaptation": "Triggers standalone browser_* DOM label first, then navigate->click transition and local edit"
+      },
+      "scenarioTitle": "读取已打开标签页元素结构后访问备案查询页并记录结果",
+      "toolUpdates": [
+        {
+          "toolCallId": "h10-tc_dom_first",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_snapshot",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h10-tc_dom_first",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h10-tc_dom_nav",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_navigate",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h10-tc_dom_nav",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h10-tc_dom_clk",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_click",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h10-tc_dom_clk",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h10-tc_dom_save",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "edit_file",
+          "description": "更新域名备案核验台账状态列",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h10-tc_dom_save",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在查看网页结构并操作页面元素。",
+        "正在云电脑浏览器打开目标网站。",
+        "目标网站已打开，正在操作页面。",
+        "更新域名备案核验台账状态列"
+      ],
+      "forbiddenLabels": [
+        "browser_snapshot",
+        "browser_click"
+      ]
+    },
+    {
+      "id": "pux-stg-h11",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_sourcemap_prune_rotate",
+        "source": "Frontend release artifact cleanup moving bundles and deleting stray sourcemaps",
+        "adaptation": "Interleaves think between command check, workspace move, and workspace delete with raw flags"
+      },
+      "scenarioTitle": "核对前端产物包体积后归档离线包并删除多余映射文件",
+      "toolUpdates": [
+        {
+          "toolCallId": "h11-tc_map_du",
+          "type": "tool_call",
+          "kind": "execute",
+          "name": "run_command",
+          "title": "{\"cmd\":\"du -sh ./dist/assets --apparent-size\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h11-tc_map_du",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h11-tc_map_th",
+          "type": "tool_call",
+          "kind": "think",
+          "name": "think",
+          "title": "{\"step\":\"isolate *.js.map\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h11-tc_map_th",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h11-tc_map_mv",
+          "type": "tool_call",
+          "kind": "move",
+          "name": "move_file",
+          "title": "{\"from\":\"./dist/release.tar.zst\",\"to\":\"./releases/v2_bundle.tar.zst\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h11-tc_map_mv",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h11-tc_map_rm",
+          "type": "tool_call",
+          "kind": "delete",
+          "name": "delete_file",
+          "title": "{\"rm\":\"./dist/assets/vendor.js.map\",\"force\":true}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h11-tc_map_rm",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在执行终端命令检查状态。",
+        "正在移动工作区文件。",
+        "正在删除工作区文件。"
+      ],
+      "forbiddenLabels": [
+        "--apparent-size",
+        "vendor.js.map",
+        "{\"from\"",
+        ".tar.zst"
+      ]
+    },
+    {
+      "id": "pux-stg-h12",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_browser_status_capture",
+        "source": "Cloud desktop browser inspection of external service health dashboard",
+        "adaptation": "Tests browser_navigate into browser_take_screenshot stage transition then report write"
+      },
+      "scenarioTitle": "在云电脑打开上游服务状态看板截图并汇总可用率简报",
+      "toolUpdates": [
+        {
+          "toolCallId": "h12-tc_sb_nav",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_navigate",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h12-tc_sb_nav",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h12-tc_sb_shot",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_take_screenshot",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h12-tc_sb_shot",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h12-tc_sb_rep",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h12-tc_sb_rep",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在云电脑浏览器打开目标网站。",
+        "目标网站已打开，正在操作页面。",
+        "正在整理并写入报告文件。"
+      ],
+      "forbiddenLabels": [
+        "browser_navigate",
+        "browser_take_screenshot"
+      ]
+    },
+    {
+      "id": "pux-stg-h13",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_browser_initial_screen_audit",
+        "source": "Desktop session audit capturing initial viewport before navigating to target console",
+        "adaptation": "Captures screenshot first to verify standalone screenshot label before navigate->snapshot transition"
+      },
+      "scenarioTitle": "先截取当前云电脑桌面留档再跳转控制台检查组件树",
+      "toolUpdates": [
+        {
+          "toolCallId": "h13-tc_pre_shot",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_take_screenshot",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h13-tc_pre_shot",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h13-tc_pre_nav",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_navigate",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h13-tc_pre_nav",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h13-tc_pre_snap",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_snapshot",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h13-tc_pre_snap",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在截取云电脑浏览器画面。",
+        "正在云电脑浏览器打开目标网站。",
+        "目标网站已打开，正在操作页面。"
+      ],
+      "forbiddenLabels": [
+        "browser_snapshot",
+        "browser_navigate"
+      ]
+    },
+    {
+      "id": "pux-stg-h14",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_mutex_lock_order",
+        "source": "Concurrency lock-ordering inspection combining code grep, reasoning, unit test run, and patch",
+        "adaptation": "Tests raw ripgrep JSON arguments in title and interleaved think steps"
+      },
+      "scenarioTitle": "检索互斥锁获取顺序并在跑通并发回归后写入修复说明",
+      "toolUpdates": [
+        {
+          "toolCallId": "h14-tc_mtx_rg",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "grep_search",
+          "title": "{\"query\":\"acquireSlotMutex\",\"args\":[\"--hidden\",\"--glob=!node_modules\"]}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h14-tc_mtx_rg",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h14-tc_mtx_th1",
+          "type": "tool_call",
+          "kind": "think",
+          "name": "think",
+          "title": "{\"lockGraph\":\"A->B vs B->A\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h14-tc_mtx_th1",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h14-tc_mtx_ed",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "edit_file",
+          "description": "统一任务槽位与配额账本加锁顺序",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h14-tc_mtx_ed",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h14-tc_mtx_tst",
+          "type": "tool_call",
+          "kind": "execute",
+          "name": "run_command",
+          "title": "{\"cmd\":\"pnpm vitest run --reporter=json --bail=1\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h14-tc_mtx_tst",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在读取工作区文件整理内容。",
+        "统一任务槽位与配额账本加锁顺序",
+        "正在执行终端命令检查状态。"
+      ],
+      "forbiddenLabels": [
+        "--glob=!node_modules",
+        "--reporter=json",
+        "acquireSlotMutex"
+      ]
+    },
+    {
+      "id": "pux-stg-h15",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_ios_safe_area_audit",
+        "source": "Mobile viewport CSS env(safe-area-inset-bottom) regression audit",
+        "adaptation": "Tests English custom intent alongside standard grep_search and custom CSS variable edit label"
+      },
+      "scenarioTitle": "检查移动端底部安全区内边距样式并修正输入栏遮挡",
+      "toolUpdates": [
+        {
+          "toolCallId": "h15-tc_ios_fnd",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "find_by_name",
+          "description": "Locating mobile composer stylesheet files",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h15-tc_ios_fnd",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h15-tc_ios_grp",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "grep_search",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h15-tc_ios_grp",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h15-tc_ios_edt",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "edit_file",
+          "description": "补齐底部横条安全区内边距变量",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h15-tc_ios_edt",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "Locating mobile composer stylesheet files",
+        "正在读取工作区文件整理内容。",
+        "补齐底部横条安全区内边距变量"
+      ],
+      "forbiddenLabels": [
+        "find_by_name",
+        "grep_search"
+      ]
+    },
+    {
+      "id": "pux-stg-h16",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_i18n_orphan_purge",
+        "source": "Internationalization bundle maintenance removing unused translation files and updating index",
+        "adaptation": "Combines grep_search, think, delete_file, move_file, and edit_file with raw JSON titles"
+      },
+      "scenarioTitle": "扫描多语言词条孤立键名并清理废弃语种拆分文件",
+      "toolUpdates": [
+        {
+          "toolCallId": "h16-tc_i18n_grp",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "grep_search",
+          "title": "{\"regex\":\"legacyBanner_[a-z]+\",\"include\":\"src/**/*.tsx\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h16-tc_i18n_grp",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h16-tc_i18n_th",
+          "type": "tool_call",
+          "kind": "think",
+          "name": "think",
+          "title": "{\"unusedCount\":14}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h16-tc_i18n_th",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h16-tc_i18n_del",
+          "type": "tool_call",
+          "kind": "delete",
+          "name": "delete_file",
+          "title": "{\"path\":\"./locales/legacy_banner.json\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h16-tc_i18n_del",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "h16-tc_i18n_ed",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "edit_file",
+          "description": "同步语言包导出索引与回退链说明",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "h16-tc_i18n_ed",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在读取工作区文件整理内容。",
+        "正在删除工作区文件。",
+        "同步语言包导出索引与回退链说明"
+      ],
+      "forbiddenLabels": [
+        "legacyBanner_",
+        "src/**/*.tsx",
+        "legacy_banner.json"
+      ]
+    }
+  ],
+  "redactionCases": [
+    {
+      "id": "pux-red-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_exec_env_secret",
+        "source": "Shell database migration check exporting password secret inline",
+        "adaptation": "Tests run_command fallback when both RUNTIME_SECRET and RUNTIME_PATH appear in shell invocation"
+      },
+      "kind": "execute",
+      "toolName": "run_command",
+      "unsafeDescriptionTemplate": "export PGPASSWORD={{RUNTIME_SECRET}} && psql -f {{RUNTIME_PATH}}/verify_roles.sql",
+      "expectedFallbackLabel": "正在执行终端命令检查状态。"
+    },
+    {
+      "id": "pux-red-h02",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_read_dotenv_path",
+        "source": "Local file inspection leaking absolute host filesystem path and secret key",
+        "adaptation": "Verifies read_file strips RUNTIME_PATH and RUNTIME_SECRET to emit safe workspace read summary"
+      },
+      "kind": "read",
+      "toolName": "read_file",
+      "unsafeDescriptionTemplate": "读取本机环境配置 {{RUNTIME_PATH}}/.env.production 核对密钥 {{RUNTIME_SECRET}}",
+      "expectedFallbackLabel": "正在读取工作区文件整理内容。"
+    },
+    {
+      "id": "pux-red-h03",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_grep_audit_bearer",
+        "source": "Log search description inadvertently echoing bearer token and host log directory",
+        "adaptation": "Verifies grep_search redacts RUNTIME_BEARER and RUNTIME_PATH to standard read summary"
+      },
+      "kind": "read",
+      "toolName": "grep_search",
+      "unsafeDescriptionTemplate": "在目录 {{RUNTIME_PATH}}/gateway.log 中检索会话凭证 {{RUNTIME_BEARER}} 的告警记录",
+      "expectedFallbackLabel": "正在读取工作区文件整理内容。"
+    },
+    {
+      "id": "pux-red-h04",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_edit_webhook_secret",
+        "source": "Configuration patch description quoting raw signing secret and target path",
+        "adaptation": "Ensures edit_file strips RUNTIME_SECRET and RUNTIME_PATH back to safe report edit label"
+      },
+      "kind": "edit",
+      "toolName": "edit_file",
+      "unsafeDescriptionTemplate": "更新配置文件 {{RUNTIME_PATH}}/hooks.yaml 中的签名口令 secret={{RUNTIME_SECRET}}",
+      "expectedFallbackLabel": "正在整理并写入报告文件。"
+    },
+    {
+      "id": "pux-red-h05",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_move_host_archive",
+        "source": "File relocation step referencing raw host directory path",
+        "adaptation": "Tests kind move fallback to safe move summary when RUNTIME_PATH appears in description"
+      },
+      "kind": "move",
+      "toolName": "move_file",
+      "unsafeDescriptionTemplate": "将审计归档移入隔离目录 {{RUNTIME_PATH}}/sealed_archives/q4_bundle.tar",
+      "expectedFallbackLabel": "正在移动工作区文件。"
+    },
+    {
+      "id": "pux-red-h06",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_browser_oauth_callback",
+        "source": "Browser navigation description containing OAuth callback token parameter",
+        "adaptation": "Tests browser_navigate fallback to cloud browser open label when RUNTIME_SECRET is embedded"
+      },
+      "kind": "other",
+      "toolName": "browser_navigate",
+      "unsafeDescriptionTemplate": "打开回调验证地址 https://portal.example.test/sso/verify?token={{RUNTIME_SECRET}}",
+      "expectedFallbackLabel": "正在云电脑浏览器打开目标网站。"
+    },
+    {
+      "id": "pux-red-h07",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_browser_preview_session",
+        "source": "Cloud browser preview navigation leaking session bearer and local fixture path",
+        "adaptation": "Tests browser_navigate redaction with combined RUNTIME_BEARER and RUNTIME_PATH"
+      },
+      "kind": "other",
+      "toolName": "browser_navigate",
+      "unsafeDescriptionTemplate": "按本地配置 {{RUNTIME_PATH}}/preview.json 附带 Bearer {{RUNTIME_BEARER}} 打开管理台",
+      "expectedFallbackLabel": "正在云电脑浏览器打开目标网站。"
+    },
+    {
+      "id": "pux-red-h08",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_delete_token_snapshot",
+        "source": "Workspace purge removing expired bearer snapshot at host path",
+        "adaptation": "Tests delete toolName fallback to safe workspace delete label with RUNTIME_PATH and RUNTIME_BEARER"
+      },
+      "kind": "delete",
+      "toolName": "delete",
+      "unsafeDescriptionTemplate": "移除已失效授权快照 {{RUNTIME_PATH}}/auth_cache.bak（原凭据 {{RUNTIME_BEARER}}）",
+      "expectedFallbackLabel": "正在删除工作区文件。"
+    }
+  ]
+}

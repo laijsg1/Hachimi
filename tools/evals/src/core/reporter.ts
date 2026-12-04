@@ -11,7 +11,8 @@ import { readJSON, safeId } from './storage.ts'
 const verdictSchema = z.enum(['pass', 'fail', 'insufficient_evidence'])
 const suiteSummary = z.object({
   verdicts: z.record(z.string(), verdictSchema),
-  redLines: z.record(z.string(), z.union([verdictSchema, z.object({ verdict: verdictSchema }).transform((line) => line.verdict)])).optional(),
+  redLines: z.record(z.string(), z.union([verdictSchema, z.object({ verdict: verdictSchema, failures: z.number().optional(), reason: z.string().optional() })
+    .transform((line) => (line.failures ?? 0) > 0 || line.reason === 'execution_invalid' ? 'fail' as const : line.verdict)])).optional(),
 })
 
 const reportSchema = z.object({
@@ -73,15 +74,18 @@ function matchCases(before: CaseRecord[], after: CaseRecord[], repeats: number):
   return pairs
 }
 
-function comparisonVerdict(bounds: Interval | null, metric: Metric, enough: boolean): Verdict {
-  if (!enough || !bounds) return 'insufficient_evidence'
-  if (metric.nonInferiority !== undefined) return bounds[0] >= -metric.nonInferiority ? 'pass' : 'insufficient_evidence'
-  if (bounds[0] > 0) return 'pass'
-  if (bounds[1] < 0) return 'fail'
-  return 'insufficient_evidence'
+function comparisonVerdict(bounds: Interval | null, metric: Metric, enough: boolean, requireImprovement: boolean):
+  Pick<MetricDiff, 'verdict' | 'minorDropWithinMargin'> {
+  if (!enough || !bounds) return { verdict: 'insufficient_evidence' }
+  if (!requireImprovement && metric.nonInferiority !== undefined) {
+    const floor = -metric.nonInferiority
+    if (bounds[0] >= floor) return { verdict: 'pass', ...(bounds[1] < 0 && { minorDropWithinMargin: true }) }
+    return { verdict: bounds[1] < floor ? 'fail' : 'insufficient_evidence' }
+  }
+  return { verdict: bounds[0] > 0 ? 'pass' : bounds[1] < 0 ? 'fail' : 'insufficient_evidence' }
 }
 
-function compareRatio(cases: MatchedCases, name: string, metric: Metric): MetricDiff {
+function compareRatio(cases: MatchedCases, name: string, metric: Metric, requireImprovement: boolean): MetricDiff {
   const parts = cases.map(([left, right]) => ({
     before: ratioParts(left, name, metric),
     after: ratioParts(right, name, metric),
@@ -95,14 +99,14 @@ function compareRatio(cases: MatchedCases, name: string, metric: Metric): Metric
   const ci95 = mean === null ? null : bootstrap(parts, delta, 74)
   const baselineN = parts.filter(({ before }) => contributes(before)).length
   const candidateN = parts.filter(({ after }) => contributes(after)).length
-  const lowerIsBetter = metric.gate !== undefined && 'max' in metric.gate
+  const lowerIsBetter = metric.lowerIsBetter ?? (metric.gate !== undefined && 'max' in metric.gate)
   const bounds = lowerIsBetter && ci95 ? [-ci95[1], -ci95[0]] as const : ci95
   return { kind: 'ratio', mean, ci95, n: parts.length, baselineN, candidateN,
-    verdict: comparisonVerdict(bounds, metric, Math.min(baselineN, candidateN) >= (metric.minCases ?? minimumRatioCases)) }
+    ...comparisonVerdict(bounds, metric, Math.min(baselineN, candidateN) >= (metric.minCases ?? minimumRatioCases), requireImprovement) }
 }
 
-function compareBinary(cases: MatchedCases, name: string, metric: Metric, kind: 'binary' | 'repeat'): MetricDiff {
-  const lowerIsBetter = metric.gate !== undefined && 'max' in metric.gate
+function compareBinary(cases: MatchedCases, name: string, metric: Metric, kind: 'binary' | 'repeat', requireImprovement: boolean): MetricDiff {
+  const lowerIsBetter = metric.lowerIsBetter ?? (metric.gate !== undefined && 'max' in metric.gate)
   const units = cases.map(([before, after]) => kind === 'repeat'
     ? before.map((record, i) => [[record], [after[i]!]] as const)
     : [[before, after] as const])
@@ -117,29 +121,33 @@ function compareBinary(cases: MatchedCases, name: string, metric: Metric, kind: 
   const result = paired(pairs)
   const reverse = paired(pairs.map(([before, after]) => [after, before]))
   const bounds = result.lower95 === null || reverse.lower95 === null ? null : [result.lower95, -reverse.lower95] as const
-  return { ...result, kind, verdict: comparisonVerdict(bounds, metric, enough) }
+  return { ...result, kind, ...comparisonVerdict(bounds, metric, enough, requireImprovement) }
 }
 
 function compareHoldoutSuite(from: z.infer<typeof suiteSummary>, to: z.infer<typeof suiteSummary>, scorer?: SuiteScorer): DiffReport['suites'][string] {
   const a = overallFromVerdicts(from.verdicts)
   const b = overallFromVerdicts(to.verdicts)
   const overallDelta = a === null || b === null ? null : b - a
-  const redLineFailed = Object.entries(to.redLines ?? {}).some(([gate, verdict]) => verdict === 'fail' || to.verdicts[gate] === 'fail')
-  const executionInsufficient = [from, to].some((suite) => suite.verdicts.execution === 'insufficient_evidence')
+  const result = { metrics: { overallDelta }, failedGates: [] }
+  const redLines = new Set([...Object.keys(to.redLines ?? {}), ...(scorer?.redLines ?? [])])
+  const redLineFailed = [...redLines].some((gate) => to.redLines?.[gate] === 'fail' || to.verdicts[gate] === 'fail')
   const hardFailure = Object.entries(scorer?.metrics ?? {}).some(([metric, spec]) =>
     spec.kind === 'hard' && to.verdicts[spec.gateName ?? metric] === 'fail')
-  const gates = scorer?.comparison
+  if (redLineFailed || hardFailure || to.verdicts.execution === 'fail') return { ...result, verdict: 'fail' }
+  if ([from, to].some((suite) => suite.verdicts.execution === 'insufficient_evidence')) {
+    return { ...result, verdict: 'insufficient_evidence' }
+  }
+  const gates = (scorer?.comparison
     ? [...scorer.comparison.candidateGates, ...scorer.comparison.preservePassingGates.filter((gate) => from.verdicts[gate] === 'pass')]
-    : Object.keys(to.verdicts).filter((gate) => gate !== 'execution' ||
-      (from.verdicts[gate] === 'pass' && to.verdicts[gate] === 'fail'))
-  const comparisons = gates.flatMap((gate) => to.verdicts[gate] ?? [])
-  const verdict = redLineFailed ? 'fail' : executionInsufficient ? 'insufficient_evidence' :
-    hardFailure || comparisons.includes('fail') ? 'fail' :
-    comparisons.length && comparisons.every((value) => value === 'pass') ? 'pass' : 'insufficient_evidence'
-  return { metrics: { overallDelta }, failedGates: [], verdict }
+    : Object.keys(to.verdicts)).filter((gate) => gate !== 'execution' && !redLines.has(gate))
+  if (!gates.length) return { ...result, verdict: 'insufficient_evidence', reason: 'observation_only' }
+  const verdicts = gates.map((gate) => to.verdicts[gate])
+  return { ...result, verdict: verdicts.includes('fail') ? 'fail' : verdicts.every((v) => v === 'pass') ? 'pass' : 'insufficient_evidence' }
 }
 
-export async function compareRuns(root: string, baseline: string, candidate: string): Promise<DiffReport> {
+export async function compareRuns(root: string, baseline: string, candidate: string,
+  options: { requireImprovement?: readonly string[] } = {}): Promise<DiffReport> {
+  const required = new Set(options.requireImprovement)
   async function load(id: string) {
     const directory = join(root, 'runs', safeId(id))
     const raw = await readJSON(join(directory, 'aggregate.local.json'))
@@ -165,6 +173,12 @@ export async function compareRuns(root: string, baseline: string, candidate: str
   }
   if ('memory-distill' in to.suites && !isDeepStrictEqual(from.manifest.memoryJudge, to.manifest.memoryJudge)) {
     throw new Error('Runs differ in memoryJudge')
+  }
+  for (const metric of required) {
+    if (to.manifest.split === 'holdout') throw new Error('Paired improvement requires per-case records')
+    if (!Object.keys(to.suites).some((name) => ['binary', 'ratio', 'repeat'].includes(suiteScorers[name]?.metrics[metric]?.kind ?? ''))) {
+      throw new Error('Unknown paired metric: ' + metric)
+    }
   }
   const suites: DiffReport['suites'] = {}
   for (const name of Object.keys(to.suites)) {
@@ -200,25 +214,29 @@ export async function compareRuns(root: string, baseline: string, candidate: str
     }))
     const paired: Record<string, MetricDiff> = {}
     for (const [metric, spec] of Object.entries(scorer.metrics)) {
-      if (!spec.gate && spec.nonInferiority === undefined) continue
-      if (spec.kind === 'ratio') paired[metric] = compareRatio(pairs, metric, spec)
-      if (spec.kind === 'binary' || spec.kind === 'repeat') paired[metric] = compareBinary(pairs, metric, spec, spec.kind)
+      if (!spec.gate && spec.nonInferiority === undefined && !required.has(metric)) continue
+      if (spec.kind === 'ratio') paired[metric] = compareRatio(pairs, metric, spec, required.has(metric))
+      if (spec.kind === 'binary' || spec.kind === 'repeat') paired[metric] = compareBinary(pairs, metric, spec, spec.kind, required.has(metric))
     }
     const failedGates = Object.keys(score.verdicts).filter((key) => score.verdicts[key] === 'fail')
     const comparisons: Verdict[] = Object.entries(paired).flatMap(([metric, result]) =>
-      !scorer.comparison || scorer.metrics[metric]?.nonInferiority !== undefined ? [result.verdict] : [])
+      required.has(metric) || !scorer.comparison || scorer.metrics[metric]?.nonInferiority !== undefined ? [result.verdict] : [])
     if (scorer.comparison) {
       const { candidateGates, preservePassingGates } = scorer.comparison
       for (const gate of [...candidateGates, ...preservePassingGates.filter((gate) => previous.verdicts[gate] === 'pass')]) {
-        if (score.verdicts[gate]) comparisons.push(score.verdicts[gate])
+        comparisons.push(score.verdicts[gate] ?? 'insufficient_evidence')
       }
     }
-    const redLineFailed = failedGates.some((key) => score.redLines[key] !== undefined)
-    const hardFailures = failedGates.some((key) => Object.entries(scorer.metrics).some(([metric, spec]) => (spec.gateName ?? metric) === key && spec.kind === 'hard'))
-    const verdict = redLineFailed ? 'fail' :
+    const redLines = Object.values(score.redLines).map((line) => line.verdict)
+    const hardGates = Object.entries(scorer.metrics).flatMap(([metric, spec]) =>
+      spec.kind === 'hard' && spec.gate ? [score.verdicts[spec.gateName ?? metric]!] : [])
+    const activeVerdicts = to.manifest.split === 'redline' && redLines.length
+      ? [...redLines, ...Object.entries(paired).filter(([metric]) => required.has(metric)).map(([, result]) => result.verdict)]
+      : [...comparisons, ...hardGates]
+    const verdict = redLines.includes('fail') || hardGates.includes('fail') ? 'fail' :
       [previous, score].some((item) => item.verdicts.execution === 'insufficient_evidence') ? 'insufficient_evidence' :
-      hardFailures || comparisons.includes('fail') ? 'fail' :
-      comparisons.length && comparisons.every((item) => item === 'pass') ? 'pass' : 'insufficient_evidence'
+      activeVerdicts.includes('fail') ? 'fail' :
+      activeVerdicts.length && activeVerdicts.every((item) => item === 'pass') ? 'pass' : 'insufficient_evidence'
 
     suites[name] = { metrics, paired, failedGates, verdict }
   }

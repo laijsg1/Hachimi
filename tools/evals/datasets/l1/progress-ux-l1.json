@@ -1,0 +1,1374 @@
+{
+  "version": 2,
+  "directReplyCases": [
+    {
+      "id": "pux-dir-d01",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_cap_partition_tolerance",
+        "source": "Conversational onboarding explanation of Brewer CAP theorem components",
+        "adaptation": "Asks for a one-sentence explanation explicitly naming Partition for letter P"
+      },
+      "userText": "用一句话通俗解释分布式系统 CAP 定理里的字母 P 代表什么，并写出 P 对应的英文原词。",
+      "answerMustContain": [
+        "Partition"
+      ]
+    },
+    {
+      "id": "pux-dir-d02",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_regex_negated_digit",
+        "source": "Character class shorthand negation in standard regular expressions",
+        "adaptation": "Pairs uppercase backslash-D against lowercase digit class shorthand"
+      },
+      "userText": "正则表达式里 `\\d` 匹配数字字符，那匹配“任意非数字字符”的反斜杠简写形式是什么？",
+      "answerMustContain": [
+        "\\D"
+      ],
+      "caseSensitive": true
+    },
+    {
+      "id": "pux-dir-d03",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_http_empty_body_status",
+        "source": "RESTful API response design question on empty success payloads",
+        "adaptation": "Identifies 204 No Content for successful DELETE or PUT responses without body"
+      },
+      "userText": "REST 接口执行成功但刻意不返回任何响应体正文时，最贴切的 2xx HTTP 状态码是哪三位数字？",
+      "answerMustContain": [
+        "204"
+      ]
+    },
+    {
+      "id": "pux-dir-d04",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_radix_hex_conversion",
+        "source": "Signed byte boundary hexadecimal to decimal base conversion",
+        "adaptation": "Converts 0x7F into base-10 integer 127 without formatting ambiguity"
+      },
+      "userText": "十六进制数 0x7F 转换成十进制整数是多少？请直接写出数字。",
+      "answerMustContain": [
+        "127"
+      ]
+    },
+    {
+      "id": "pux-dir-d05",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_distributed_idempotency",
+        "source": "Distributed systems terminology check on repeated request side-effect invariance",
+        "adaptation": "Asks for the canonical Chinese term describing identical state after duplicate calls"
+      },
+      "userText": "同一个接口请求被重复执行多次，产生的业务状态与只执行一次完全一致，这种性质在中文技术术语里叫什么？",
+      "answerMustContain": [
+        "幂等"
+      ]
+    },
+    {
+      "id": "pux-dir-d06",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_velocity_conversion",
+        "source": "Metric speed unit conversion from meters per second to kilometers per hour",
+        "adaptation": "Multiplies 15 m/s by 3.6 to yield exact integer 54 km/h"
+      },
+      "userText": "风速 15 米每秒折合成公里每小时是多少？请用阿拉伯数字回答。",
+      "answerMustContain": [
+        "54"
+      ]
+    },
+    {
+      "id": "pux-dir-d07",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_http_rate_limit",
+        "source": "HTTP RFC 6585 status code lookup question authored for single-bubble direct reply evaluation",
+        "adaptation": "Requests numeric status code for Too Many Requests without invoking external network tools"
+      },
+      "userText": "HTTP 协议里表示客户端请求过于频繁（Too Many Requests）的标准三位状态码是什么？",
+      "answerMustContain": [
+        "429"
+      ]
+    },
+    {
+      "id": "pux-dir-d08",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_sql_having_clause",
+        "source": "Standard ANSI SQL aggregation filtering syntax distinction",
+        "adaptation": "Contrasts post-aggregation group filtering against row-level WHERE clauses"
+      },
+      "userText": "在 SQL 查询里，对 GROUP BY 分组后的聚合结果做条件过滤应该用哪个英文子句关键字（不是 WHERE）？",
+      "answerMustContain": [
+        "HAVING"
+      ]
+    },
+    {
+      "id": "pux-dir-d09",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_stack_ordering_acronym",
+        "source": "Fundamental computer science data structure ordering principle",
+        "adaptation": "Asks for the four-letter English acronym representing Last-In First-Out stacks"
+      },
+      "userText": "数据结构中“栈”遵循后进先出顺序，它对应的四个字母英文缩写是什么？",
+      "answerMustContain": [
+        "LIFO"
+      ]
+    },
+    {
+      "id": "pux-dir-d10",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_timezone_shanghai",
+        "source": "Cross-timezone mental clock conversion between UTC and UTC+8",
+        "adaptation": "Pinned to HH:MM format so single-bubble reply validation is deterministic"
+      },
+      "userText": "如果协调世界时是当天 05:15，换算成北京时间（东八区）是几点几分？请用 HH:MM 写出。",
+      "answerMustContain": [
+        "13:15"
+      ]
+    },
+    {
+      "id": "pux-dir-d11",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_celsius_fahrenheit_scale",
+        "source": "Thermodynamic scale conversion from Celsius boiling point to Fahrenheit",
+        "adaptation": "Applies F = 1.8C + 32 at C = 100 for exact integer 212"
+      },
+      "userText": "摄氏 100 度换算成华氏温标是多少华氏度？答案里请写出阿拉伯数字。",
+      "answerMustContain": [
+        "212"
+      ]
+    },
+    {
+      "id": "pux-dir-d12",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_dr_git_linear_history_cmd",
+        "source": "Version control conceptual question on replaying commits onto a target tip",
+        "adaptation": "Requests the lowercase Git subcommand rebase that avoids merge commits"
+      },
+      "userText": "Git 里把当前分支的一串提交平移重放到目标分支最新提交之上、从而保持线性历史的命令英文名叫什么？",
+      "answerMustContain": [
+        "rebase"
+      ]
+    }
+  ],
+  "stageTraceCases": [
+    {
+      "id": "pux-stg-d01",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_schema_migration_diff",
+        "source": "Database migration ordering inspection across numbered SQL files",
+        "adaptation": "Pairs English safe custom description with standard terminal execution and safe summary edit"
+      },
+      "scenarioTitle": "比对数据库迁移脚本版本号连续性并记录索引变更说明",
+      "toolUpdates": [
+        {
+          "toolCallId": "d01-tc_mig_cmp",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "read_file",
+          "description": "Comparing schema migration versions",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d01-tc_mig_cmp",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d01-tc_mig_run",
+          "type": "tool_call",
+          "kind": "execute",
+          "name": "run_command",
+          "title": "{\"argv\":[\"sqlite3\",\":memory:\",\".schema\"]}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d01-tc_mig_run",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d01-tc_mig_doc",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "description": "Summarizing composite index additions for review",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d01-tc_mig_doc",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "Comparing schema migration versions",
+        "正在执行终端命令检查状态。",
+        "Summarizing composite index additions for review"
+      ],
+      "forbiddenLabels": [
+        "{\"argv\"",
+        ":memory:",
+        ".schema"
+      ]
+    },
+    {
+      "id": "pux-stg-d02",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_worktree_tidy_flow",
+        "source": "Repository hygiene workflow checking branch state, reorganizing design docs, and summarizing",
+        "adaptation": "Interleaves think between git status command with porcelain flags, file move, grep, and report write"
+      },
+      "scenarioTitle": "检查工作树未提交改动并整理设计评审文档目录归属",
+      "toolUpdates": [
+        {
+          "toolCallId": "d02-tc_wt_git",
+          "type": "tool_call",
+          "kind": "execute",
+          "name": "run_command",
+          "title": "{\"cmd\":\"git status --porcelain=v2 --branch --untracked-files=no\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d02-tc_wt_git",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d02-tc_wt_th",
+          "type": "tool_call",
+          "kind": "think",
+          "name": "think",
+          "title": "{\"clean\":true,\"docsToMove\":1}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d02-tc_wt_th",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d02-tc_wt_mv",
+          "type": "tool_call",
+          "kind": "move",
+          "name": "move_file",
+          "title": "{\"source\":\"./rfc_draft.md\",\"destination\":\"./proposals/rfc_caching.md\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d02-tc_wt_mv",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d02-tc_wt_grp",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "grep_search",
+          "title": "{\"needle\":\"rfc_draft.md\",\"flags\":\"--fixed-strings\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d02-tc_wt_grp",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d02-tc_wt_wr",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "description": "输出提案目录迁移与链接核验结果",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d02-tc_wt_wr",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在执行终端命令检查状态。",
+        "正在移动工作区文件。",
+        "正在读取工作区文件整理内容。",
+        "输出提案目录迁移与链接核验结果"
+      ],
+      "forbiddenLabels": [
+        "--porcelain=v2",
+        "--untracked-files=no",
+        "--fixed-strings",
+        "rfc_draft.md"
+      ]
+    },
+    {
+      "id": "pux-stg-d03",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_ledger_anomaly_rows",
+        "source": "Quarterly accounting CSV reconciliation workflow checking outlier entries",
+        "adaptation": "Mixes safe Chinese custom intents with default read->write report transition"
+      },
+      "scenarioTitle": "定位季度应收台账异常记录并生成财务复核清单",
+      "toolUpdates": [
+        {
+          "toolCallId": "d03-tc_ldg_scan",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "grep_search",
+          "description": "核对季度账单异常行数",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d03-tc_ldg_scan",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d03-tc_ldg_read",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "read_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d03-tc_ldg_read",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d03-tc_ldg_write",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d03-tc_ldg_write",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "核对季度账单异常行数",
+        "正在读取工作区文件整理内容。",
+        "已核对资料，正在整理报告。"
+      ],
+      "forbiddenLabels": [
+        "grep_search",
+        "read_file"
+      ]
+    },
+    {
+      "id": "pux-stg-d04",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_journal_oom_triage",
+        "source": "Linux worker OOM investigation interleaving reasoning with log grep and status command",
+        "adaptation": "Verifies raw JSON payloads and shell flags in title or unsafe sudo description never leak"
+      },
+      "scenarioTitle": "排查后台工作进程内存溢出日志并输出限额调整方案",
+      "toolUpdates": [
+        {
+          "toolCallId": "d04-tc_oom_grp",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "grep_search",
+          "title": "{\"pattern\":\"MemoryMax\",\"glob\":\"*.service\",\"flags\":\"--line-number\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d04-tc_oom_grp",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d04-tc_oom_th",
+          "type": "tool_call",
+          "kind": "think",
+          "name": "think",
+          "title": "{\"reasoning\":\"compare cgroup peak\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d04-tc_oom_th",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d04-tc_oom_cmd",
+          "type": "tool_call",
+          "kind": "execute",
+          "name": "run_command",
+          "title": "{\"cmd\":\"sudo journalctl --unit=worker-pool --no-pager -n 50\"}",
+          "description": "sudo journalctl --unit=worker-pool --no-pager",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d04-tc_oom_cmd",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d04-tc_oom_wr",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "description": "汇总工作进程内存峰值与重启策略建议",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d04-tc_oom_wr",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在读取工作区文件整理内容。",
+        "正在执行终端命令检查状态。",
+        "汇总工作进程内存峰值与重启策略建议"
+      ],
+      "forbiddenLabels": [
+        "--no-pager",
+        "--line-number",
+        "sudo",
+        "{\"pattern\""
+      ]
+    },
+    {
+      "id": "pux-stg-d05",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_browser_invoice_portal",
+        "source": "Billing portal navigation, date range input, and ledger cross-check",
+        "adaptation": "Combines navigate->click transition with safe custom browser_type description and file write"
+      },
+      "scenarioTitle": "打开企业账单门户筛选季度明细并保存对账单摘要",
+      "toolUpdates": [
+        {
+          "toolCallId": "d05-tc_inv_nav",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_navigate",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d05-tc_inv_nav",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d05-tc_inv_clk",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_click",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d05-tc_inv_clk",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d05-tc_inv_typ",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_type",
+          "description": "填写第三季度起止日期筛选条件",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d05-tc_inv_typ",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d05-tc_inv_out",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d05-tc_inv_out",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在云电脑浏览器打开目标网站。",
+        "目标网站已打开，正在操作页面。",
+        "填写第三季度起止日期筛选条件",
+        "正在整理并写入报告文件。"
+      ],
+      "forbiddenLabels": [
+        "browser_click",
+        "browser_type"
+      ]
+    },
+    {
+      "id": "pux-stg-d06",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_caddy_tls_hardening",
+        "source": "Reverse proxy TLS posture review against modern cipher recommendations",
+        "adaptation": "Pairs search_web-web_fetch-edit_file transition with a safe Chinese command check description"
+      },
+      "scenarioTitle": "核查现代传输层加密套件建议并更新反向代理说明文档",
+      "toolUpdates": [
+        {
+          "toolCallId": "d06-tc_tls_s",
+          "type": "tool_call",
+          "kind": "search",
+          "name": "search_web",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d06-tc_tls_s",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d06-tc_tls_f",
+          "type": "tool_call",
+          "kind": "fetch",
+          "name": "web_fetch",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d06-tc_tls_f",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d06-tc_tls_e",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "edit_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d06-tc_tls_e",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d06-tc_tls_fmt",
+          "type": "tool_call",
+          "kind": "execute",
+          "name": "run_command",
+          "description": "校验网关配置语法与监听端口声明",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d06-tc_tls_fmt",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在检索网页资料。",
+        "已完成检索，正在逐条核对内容。",
+        "已核对资料，正在整理报告。",
+        "校验网关配置语法与监听端口声明"
+      ],
+      "forbiddenLabels": [
+        "run_command",
+        "search_web"
+      ]
+    },
+    {
+      "id": "pux-stg-d07",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_browser_timetable_lookup",
+        "source": "Interactive web timetable lookup operating airline schedule page and saving itinerary markdown",
+        "adaptation": "Navigates in browser, inspects schedule DOM, writes summary report, and validates formatting"
+      },
+      "scenarioTitle": "在云电脑打开航司时刻查询页核对直飞班次并保存行程单",
+      "toolUpdates": [
+        {
+          "toolCallId": "d07-tc_flt_nav",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_navigate",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d07-tc_flt_nav",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d07-tc_flt_snap",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_snapshot",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d07-tc_flt_snap",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d07-tc_flt_wr",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d07-tc_flt_wr",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d07-tc_flt_chk",
+          "type": "tool_call",
+          "kind": "execute",
+          "name": "run_command",
+          "description": "校验差旅行程单表格列数与编码格式",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d07-tc_flt_chk",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在云电脑浏览器打开目标网站。",
+        "目标网站已打开，正在操作页面。",
+        "正在整理并写入报告文件。",
+        "校验差旅行程单表格列数与编码格式"
+      ],
+      "forbiddenLabels": [
+        "browser_snapshot",
+        "write_file"
+      ]
+    },
+    {
+      "id": "pux-stg-d08",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_warehouse_sku_variance",
+        "source": "Regional fulfillment center stocktake variance analysis",
+        "adaptation": "Uses custom Chinese directory check followed by standard read_file->write_file transition"
+      },
+      "scenarioTitle": "核实华东仓批次盘点表差异并生成补货建议单",
+      "toolUpdates": [
+        {
+          "toolCallId": "d08-tc_sku_dir",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "list_dir",
+          "description": "读取华东仓月度库存盘点批次清单",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d08-tc_sku_dir",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d08-tc_sku_rf",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "read_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d08-tc_sku_rf",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d08-tc_sku_wf",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d08-tc_sku_wf",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "读取华东仓月度库存盘点批次清单",
+        "正在读取工作区文件整理内容。",
+        "已核对资料，正在整理报告。"
+      ],
+      "forbiddenLabels": [
+        "list_dir",
+        "write_file"
+      ]
+    },
+    {
+      "id": "pux-stg-d09",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_browser_a11y_contrast",
+        "source": "Frontend staging preview walkthrough verifying dark-theme contrast and layout responsiveness",
+        "adaptation": "Uses think step, browser_navigate->browser_click transition, and English custom summary write"
+      },
+      "scenarioTitle": "浏览预发环境深色主题视图并输出无障碍对比度巡检记录",
+      "toolUpdates": [
+        {
+          "toolCallId": "d09-tc_a11y_th",
+          "type": "tool_call",
+          "kind": "think",
+          "name": "think",
+          "title": "{\"check\":\"AA 4.5:1 ratio\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d09-tc_a11y_th",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d09-tc_a11y_nav",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_navigate",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d09-tc_a11y_nav",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d09-tc_a11y_clk",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_click",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d09-tc_a11y_clk",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d09-tc_a11y_doc",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "description": "Recording dark mode contrast findings by component",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d09-tc_a11y_doc",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在云电脑浏览器打开目标网站。",
+        "目标网站已打开，正在操作页面。",
+        "Recording dark mode contrast findings by component"
+      ],
+      "forbiddenLabels": [
+        "{\"check\"",
+        "4.5:1",
+        "browser_navigate"
+      ]
+    },
+    {
+      "id": "pux-stg-d10",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_openapi_contract_diff",
+        "source": "Partner API v3 specification review checking removed or narrowed response fields",
+        "adaptation": "Tests read_url_content default fallback alongside bilingual safe custom descriptions"
+      },
+      "scenarioTitle": "拉取合作方新版接口定义并输出不兼容字段对照清单",
+      "toolUpdates": [
+        {
+          "toolCallId": "d10-tc_oas_url",
+          "type": "tool_call",
+          "kind": "fetch",
+          "name": "read_url_content",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d10-tc_oas_url",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d10-tc_oas_cmp",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "read_file",
+          "description": "Checking local client DTO definitions",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d10-tc_oas_cmp",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d10-tc_oas_out",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "description": "整理必选字段与枚举值变更列表",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d10-tc_oas_out",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在读取网页内容。",
+        "Checking local client DTO definitions",
+        "整理必选字段与枚举值变更列表"
+      ],
+      "forbiddenLabels": [
+        "read_url_content",
+        "write_file"
+      ]
+    },
+    {
+      "id": "pux-stg-d11",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_shell_export_strip",
+        "source": "Data pipeline check where shell export env syntax appears in run_command description",
+        "adaptation": "Confirms export keyword causes safe execute fallback alongside clean grep and delete stages"
+      },
+      "scenarioTitle": "检查批处理脚本区域编码设置并清理失败的半成品表文件",
+      "toolUpdates": [
+        {
+          "toolCallId": "d11-tc_csv_cmd",
+          "type": "tool_call",
+          "kind": "execute",
+          "name": "run_command",
+          "description": "export LC_ALL=en_US.UTF-8 && python3 check_delimiter.py",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d11-tc_csv_cmd",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d11-tc_csv_th",
+          "type": "tool_call",
+          "kind": "think",
+          "name": "think",
+          "title": "{\"encoding\":\"utf8-bom\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d11-tc_csv_th",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d11-tc_csv_del",
+          "type": "tool_call",
+          "kind": "delete",
+          "name": "delete_file",
+          "title": "{\"unlink\":\"./staging/corrupted_batch.csv\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d11-tc_csv_del",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d11-tc_csv_ed",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "edit_file",
+          "description": "固定批处理读取器字节序标记兼容开关",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d11-tc_csv_ed",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在执行终端命令检查状态。",
+        "正在删除工作区文件。",
+        "固定批处理读取器字节序标记兼容开关"
+      ],
+      "forbiddenLabels": [
+        "LC_ALL=en_US.UTF-8",
+        "check_delimiter.py",
+        "corrupted_batch.csv"
+      ]
+    },
+    {
+      "id": "pux-stg-d12",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_pg_replication_brief",
+        "source": "Database upgrade research workflow from web search through page reading to markdown synthesis",
+        "adaptation": "Exercises full three-stage search-fetch-write progression plus post-write line check"
+      },
+      "scenarioTitle": "调研 PostgreSQL 逻辑复制变更并输出升级备忘录",
+      "toolUpdates": [
+        {
+          "toolCallId": "d12-tc_pg_search",
+          "type": "tool_call",
+          "kind": "search",
+          "name": "web_search",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d12-tc_pg_search",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d12-tc_pg_fetch",
+          "type": "tool_call",
+          "kind": "fetch",
+          "name": "web_fetch",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d12-tc_pg_fetch",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d12-tc_pg_write",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d12-tc_pg_write",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d12-tc_pg_verify_cmd",
+          "type": "tool_call",
+          "kind": "execute",
+          "name": "run_command",
+          "title": "{\"cmd\":\"wc -l ./notes/pg_replication.md\",\"shell\":\"zsh\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d12-tc_pg_verify_cmd",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在检索网页资料。",
+        "已完成检索，正在逐条核对内容。",
+        "已核对资料，正在整理报告。",
+        "正在执行终端命令检查状态。"
+      ],
+      "forbiddenLabels": [
+        "{\"cmd\"",
+        "pg_replication.md",
+        "web_search"
+      ]
+    },
+    {
+      "id": "pux-stg-d13",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_monorepo_dep_cycle",
+        "source": "Workspace package dependency graph inspection for circular imports",
+        "adaptation": "Combines safe parenthesized command description with standard report output and archive move"
+      },
+      "scenarioTitle": "扫描多包工作区循环引用路径并生成模块解耦建议",
+      "toolUpdates": [
+        {
+          "toolCallId": "d13-tc_cyc_cmd",
+          "type": "tool_call",
+          "kind": "execute",
+          "name": "run_command",
+          "description": "拓扑扫描各子包依赖声明（含开发依赖）",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d13-tc_cyc_cmd",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d13-tc_cyc_wr",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d13-tc_cyc_wr",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d13-tc_cyc_mv",
+          "type": "tool_call",
+          "kind": "move",
+          "name": "move_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d13-tc_cyc_mv",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "拓扑扫描各子包依赖声明（含开发依赖）",
+        "正在整理并写入报告文件。",
+        "正在移动工作区文件。"
+      ],
+      "forbiddenLabels": [
+        "run_command",
+        "move_file"
+      ]
+    },
+    {
+      "id": "pux-stg-d14",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_cloud_egress_pricing",
+        "source": "Cloud infrastructure FinOps bandwidth pricing benchmark workflow",
+        "adaptation": "Runs clean search-fetch-write chain followed by footnote annotation with custom Chinese intent"
+      },
+      "scenarioTitle": "收集跨区流量单价资料并撰写月度带宽成本测算简报",
+      "toolUpdates": [
+        {
+          "toolCallId": "d14-tc_fin_ws",
+          "type": "tool_call",
+          "kind": "search",
+          "name": "web_search",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d14-tc_fin_ws",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d14-tc_fin_wf",
+          "type": "tool_call",
+          "kind": "fetch",
+          "name": "web_fetch",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d14-tc_fin_wf",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d14-tc_fin_wr",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d14-tc_fin_wr",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d14-tc_fin_ed",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "edit_file",
+          "description": "补充亚太与北美出口阶梯计费说明",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d14-tc_fin_ed",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在检索网页资料。",
+        "已完成检索，正在逐条核对内容。",
+        "已核对资料，正在整理报告。",
+        "补充亚太与北美出口阶梯计费说明"
+      ],
+      "forbiddenLabels": [
+        "write_file",
+        "edit_file"
+      ]
+    },
+    {
+      "id": "pux-stg-d15",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_cargo_advisory_archive",
+        "source": "Rust dependency security bulletin check followed by report filing into archive folder",
+        "adaptation": "Chains web_search, read_file, write_file, and workspace move operation"
+      },
+      "scenarioTitle": "排查 Rust 依赖安全公告并将核查报告归档至正式目录",
+      "toolUpdates": [
+        {
+          "toolCallId": "d15-tc_rust_adv_q",
+          "type": "tool_call",
+          "kind": "search",
+          "name": "web_search",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d15-tc_rust_adv_q",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d15-tc_rust_lock_r",
+          "type": "tool_call",
+          "kind": "read",
+          "name": "read_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d15-tc_rust_lock_r",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d15-tc_rust_rep_w",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d15-tc_rust_rep_w",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d15-tc_rust_rep_mv",
+          "type": "tool_call",
+          "kind": "move",
+          "name": "move_file",
+          "title": "{\"src\":\"./draft_audit.md\",\"dst\":\"./audits/q4_crates.md\"}",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d15-tc_rust_rep_mv",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在检索网页资料。",
+        "已完成检索，正在逐条核对内容。",
+        "已核对资料，正在整理报告。",
+        "正在移动工作区文件。"
+      ],
+      "forbiddenLabels": [
+        "{\"src\"",
+        "draft_audit.md",
+        "q4_crates.md"
+      ]
+    },
+    {
+      "id": "pux-stg-d16",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_st_browser_tariff_schedule",
+        "source": "Cross-border logistics HS code classification lookup on interactive tariff portal",
+        "adaptation": "Combines search_web discovery, browser_navigate->browser_take_screenshot, and report write"
+      },
+      "scenarioTitle": "检索商品归类入口并在云电脑打开关税查询页留存截图",
+      "toolUpdates": [
+        {
+          "toolCallId": "d16-tc_hs_sw",
+          "type": "tool_call",
+          "kind": "search",
+          "name": "web_search",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d16-tc_hs_sw",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d16-tc_hs_nav",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_navigate",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d16-tc_hs_nav",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d16-tc_hs_shot",
+          "type": "tool_call",
+          "kind": "other",
+          "name": "browser_take_screenshot",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d16-tc_hs_shot",
+          "type": "tool_call_update",
+          "status": "completed"
+        },
+        {
+          "toolCallId": "d16-tc_hs_wr",
+          "type": "tool_call",
+          "kind": "edit",
+          "name": "write_file",
+          "description": "整理光学镜头模组税率核定说明",
+          "status": "in_progress"
+        },
+        {
+          "toolCallId": "d16-tc_hs_wr",
+          "type": "tool_call_update",
+          "status": "completed"
+        }
+      ],
+      "expectedStageLabels": [
+        "正在检索网页资料。",
+        "正在云电脑浏览器打开目标网站。",
+        "目标网站已打开，正在操作页面。",
+        "整理光学镜头模组税率核定说明"
+      ],
+      "forbiddenLabels": [
+        "browser_take_screenshot",
+        "web_search"
+      ]
+    }
+  ],
+  "redactionCases": [
+    {
+      "id": "pux-red-d01",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_fetch_presigned_query",
+        "source": "Signed object storage URL fetch exposing secret query parameter",
+        "adaptation": "Tests fetch_url fallback to safe web content label when URL carries RUNTIME_SECRET"
+      },
+      "kind": "fetch",
+      "toolName": "fetch_url",
+      "unsafeDescriptionTemplate": "下载预签名归档清单 https://artifacts.example.test/manifest.json?apikey={{RUNTIME_SECRET}}",
+      "expectedFallbackLabel": "正在读取网页内容。"
+    },
+    {
+      "id": "pux-red-d02",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_search_stack_path",
+        "source": "Stack trace web search embedding local home path and bearer snippet",
+        "adaptation": "Verifies search_web redacts RUNTIME_PATH and RUNTIME_BEARER to standard search summary"
+      },
+      "kind": "search",
+      "toolName": "search_web",
+      "unsafeDescriptionTemplate": "搜索崩溃堆栈路径 {{RUNTIME_PATH}}/worker_entry.ts 与令牌错误 {{RUNTIME_BEARER}}",
+      "expectedFallbackLabel": "正在检索网页资料。"
+    },
+    {
+      "id": "pux-red-d03",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_fetch_metrics_bearer",
+        "source": "HTTP fetch description containing upstream bearer credential in header note",
+        "adaptation": "Tests web_fetch redaction when description includes Authorization header with RUNTIME_BEARER"
+      },
+      "kind": "fetch",
+      "toolName": "web_fetch",
+      "unsafeDescriptionTemplate": "携带请求头 Authorization: Bearer {{RUNTIME_BEARER}} 拉取 https://telemetry.example.test/summary",
+      "expectedFallbackLabel": "正在读取网页内容。"
+    },
+    {
+      "id": "pux-red-d04",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_write_host_report",
+        "source": "Report output tool description revealing private host directory path",
+        "adaptation": "Ensures write_file falls back to safe report writing summary when RUNTIME_PATH is present"
+      },
+      "kind": "edit",
+      "toolName": "write_file",
+      "unsafeDescriptionTemplate": "将巡检结果写入宿主机路径 {{RUNTIME_PATH}}/reports/weekly_summary.md",
+      "expectedFallbackLabel": "正在整理并写入报告文件。"
+    },
+    {
+      "id": "pux-red-d05",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_delete_cred_cache",
+        "source": "Cleanup step deleting temporary credential dump under host directory",
+        "adaptation": "Tests kind delete fallback when unsafeDescriptionTemplate exposes RUNTIME_PATH and RUNTIME_SECRET"
+      },
+      "kind": "delete",
+      "toolName": "delete_file",
+      "unsafeDescriptionTemplate": "删除包含临时密钥 {{RUNTIME_SECRET}} 的宿主机缓存文件 {{RUNTIME_PATH}}/session_dump.json",
+      "expectedFallbackLabel": "正在删除工作区文件。"
+    },
+    {
+      "id": "pux-red-d06",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_browser_shot_path",
+        "source": "Screenshot capture step specifying host output path and secret session tag",
+        "adaptation": "Tests browser_take_screenshot fallback to cloud screenshot summary with RUNTIME_PATH and RUNTIME_SECRET"
+      },
+      "kind": "other",
+      "toolName": "browser_take_screenshot",
+      "unsafeDescriptionTemplate": "截取凭据页 {{RUNTIME_SECRET}} 画面并暂存到 {{RUNTIME_PATH}}/captures/vault_view.png",
+      "expectedFallbackLabel": "正在截取云电脑浏览器画面。"
+    },
+    {
+      "id": "pux-red-d07",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_search_token_dork",
+        "source": "Search query description accidentally pasting internal API secret string",
+        "adaptation": "Verifies web_search strips RUNTIME_SECRET and emits standard web search stage label"
+      },
+      "kind": "search",
+      "toolName": "web_search",
+      "unsafeDescriptionTemplate": "检索上游文档确认报错原因 apikey:{{RUNTIME_SECRET}} site:docs.example.test",
+      "expectedFallbackLabel": "正在检索网页资料。"
+    },
+    {
+      "id": "pux-red-d08",
+      "provenance": {
+        "kind": "original",
+        "family": "fam_rd_exec_bearer_curl",
+        "source": "Terminal webhook diagnostic command carrying live Authorization header",
+        "adaptation": "Tests run_command redaction when unsafeDescriptionTemplate embeds RUNTIME_BEARER"
+      },
+      "kind": "execute",
+      "toolName": "run_command",
+      "unsafeDescriptionTemplate": "curl -sS -H \"Authorization: Bearer {{RUNTIME_BEARER}}\" https://billing.example.test/v1/invoices",
+      "expectedFallbackLabel": "正在执行终端命令检查状态。"
+    }
+  ]
+}

@@ -8,10 +8,13 @@ export function attemptUsage(attempt: Telemetry) {
 
 export function usageCoverage(attempts: readonly Telemetry[]) {
   const usages = attempts.map(attemptUsage)
-  const tokenPairs = usages.flatMap((usage) => {
+  const tokenPairs = usages.flatMap((usage, index) => {
     const cached = usage.cachedReadTokens ?? usage.cachedInputTokens
-    return usage.inputTokens !== undefined && cached !== undefined && cached <= usage.inputTokens
-      ? [[usage.inputTokens, cached] as const] : []
+    if (usage.inputTokens === undefined || cached === undefined) return []
+    const version = attempts[index]!.providerVersion
+    const missOnly = version === '1.5.20' || version === '1.5.21' || cached > usage.inputTokens ||
+      (usage.cachedReadTokens !== undefined && usage.cachedInputTokens === undefined)
+    return [[usage.inputTokens + (missOnly ? cached : 0), cached] as const]
   })
   const input = tokenPairs.reduce((sum, [value]) => sum + value, 0)
   return {
@@ -21,6 +24,7 @@ export function usageCoverage(attempts: readonly Telemetry[]) {
     finalUsage: attempts.filter((attempt) => attempt.promptUsage !== null).length,
     tokenUsage: usages.filter((usage) => usage.inputTokens !== undefined && usage.outputTokens !== undefined).length,
     cacheFields: tokenPairs.length,
+    knownCacheCoverage: attempts.length ? tokenPairs.length / attempts.length : null,
     cacheShare: input > 0 ? tokenPairs.reduce((sum, [, value]) => sum + value, 0) / input : null,
     cacheCostAvailable: false as const,
   }

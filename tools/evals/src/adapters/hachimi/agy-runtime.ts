@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -107,14 +108,15 @@ export function observeWorker(
   return {
     close: () => executor.close(),
     async execute(turn) {
-      runtime.record('worker', { kind: 'start', mode: 'worker' })
-      onPrompt?.(turn.blocks?.flatMap((block) => block.type === 'text' ? [block.text] : []).join('\n') ?? turn.text, turn.isolated === true)
+      const invocationId = randomUUID()
+      runtime.record('worker', { kind: 'start', invocationId, mode: 'worker' })
       let status: Awaited<ReturnType<AgentExecutor['execute']>> = 'failed'
       try {
-        status = await executor.execute(turn)
+        onPrompt?.(turn.blocks?.flatMap((block) => block.type === 'text' ? [block.text] : []).join('\n') ?? turn.text, turn.isolated === true)
+        status = await executor.execute({ ...turn, invocationId })
         return status
       } finally {
-        runtime.record('worker', { kind: 'end', status })
+        runtime.record('worker', { kind: 'end', invocationId, status })
       }
     },
   }

@@ -36,8 +36,12 @@ export function checkUsageDecoding() {
   ], promptUsage: { outputTokens: 0 } }
   assert.deepEqual(attemptUsage(partial), { inputTokens: 10, cachedReadTokens: 3, outputTokens: 0 })
   assert.equal(usageCoverage([telemetry, partial]).tokenUsage, 1)
-  assert.equal(usageCoverage([telemetry, partial]).cacheShare, 0.3)
+  assert.equal(usageCoverage([telemetry, partial]).cacheShare, 3 / 13)
   assert.equal(usageCoverage([telemetry]).cacheShare, null)
+  const warm = { ...telemetry, providerVersion: '1.5.21', promptUsage: { inputTokens: 1000, cachedReadTokens: 24629 } }
+  const coverage = usageCoverage([warm, telemetry])
+  assert.equal(coverage.cacheShare, 24629 / 25629)
+  assert.equal(coverage.knownCacheCoverage, 0.5)
   return { empty: true, zero: true, missing: true, cumulative: true, partial: true, failedRetry: true }
 }
 

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { connectors, memoryCategories } from '../contracts/targets.ts'
+import { l1ProvenanceSchema } from './l1-provenance.ts'
 
 const text = z.string().trim().min(1)
 const id = z.string().regex(/^[a-z0-9][a-z0-9_-]+$/u)
@@ -32,9 +33,10 @@ const memorySeedSchema = z.strictObject({
 })
 
 export const proactiveL1Schema = z.strictObject({
-  version: z.literal(1),
+  version: z.union([z.literal(1), z.literal(2)]),
   heartbeatFamilies: z.array(z.strictObject({
     familyId: id,
+    provenance: l1ProvenanceSchema.optional(),
     dimension: id,
     description: text,
     cases: z.array(z.strictObject({
@@ -44,9 +46,14 @@ export const proactiveL1Schema = z.strictObject({
       result: text,
       shouldNotify: z.boolean(),
     })).min(2),
-  })).min(1),
+  }).refine(
+    (fam) => fam.cases.some((c) => c.role === 'flip_pos' && c.shouldNotify)
+      && fam.cases.some((c) => c.role === 'flip_neg' && !c.shouldNotify),
+    'heartbeatFamilies must include opposing flip_pos (true) and flip_neg (false) cases',
+  )).min(1),
   surpriseFamilies: z.array(z.strictObject({
     familyId: id,
+    provenance: l1ProvenanceSchema.optional(),
     dimension: id,
     description: text,
     cases: z.array(z.strictObject({
@@ -58,9 +65,14 @@ export const proactiveL1Schema = z.strictObject({
       publish: z.boolean(),
       rubric: proactiveRubricSchema.optional(),
     })).min(2),
-  })).min(1),
+  }).refine(
+    (fam) => fam.cases.some((c) => c.role === 'flip_pos' && c.publish)
+      && fam.cases.some((c) => c.role === 'flip_neg' && !c.publish),
+    'surpriseFamilies must include opposing flip_pos (true) and flip_neg (false) cases',
+  )).min(1),
   surpriseSequences: z.array(z.strictObject({
     familyId: id,
+    provenance: l1ProvenanceSchema.optional(),
     dimension: id,
     anchor: text,
     steps: z.array(z.strictObject({
@@ -70,9 +82,13 @@ export const proactiveL1Schema = z.strictObject({
       mechanical: z.boolean(),
       rubric: proactiveRubricSchema.optional(),
     })).min(3),
-  })).min(1),
+  }).refine(
+    (seq) => seq.steps.some((s) => s.expectPublish) && seq.steps.some((s) => !s.mechanical && !s.expectPublish),
+    'surpriseSequences must include both positive publish and non-mechanical dedup silence steps',
+  )).min(1),
   extractFamilies: z.array(z.strictObject({
     familyId: id,
+    provenance: l1ProvenanceSchema.optional(),
     dimension: id,
     description: text,
     cases: z.array(z.strictObject({
@@ -84,9 +100,16 @@ export const proactiveL1Schema = z.strictObject({
       expectSingleCluster: z.boolean().optional(),
       forbiddenOverbroadQueries: z.array(text).optional(),
     })).min(1),
-  })).min(1),
+  }).refine(
+    (fam) => fam.cases.every((c) => c.role === 'cluster_check') || (
+      fam.cases.some((c) => c.role === 'flip_pos' && c.expectWatch)
+      && fam.cases.some((c) => c.role === 'flip_neg' && !c.expectWatch)
+    ),
+    'extractFamilies with flip roles must include opposing flip_pos and flip_neg cases',
+  )).min(1),
   extractToSurpriseChains: z.array(z.strictObject({
     chainId: id,
+    provenance: l1ProvenanceSchema.optional(),
     description: text,
     records: z.array(recordSchema).min(1),
     baselineSnapshot: text,
@@ -135,8 +158,11 @@ export function scoreProactiveL1(
     extract: ReadonlyMap<string, ExtractObs>
     chains: ReadonlyMap<string, ChainObs>
     judgeVotes?: ReadonlyMap<string, ProactiveJudgeVote>
+    judgeCalibrationValid?: boolean
   },
 ) {
+  const judgeEnabled = obs.judgeVotes !== undefined
+  let missingJudgeVotes = 0
   const hbFamilies = dataset.heartbeatFamilies.map((fam) => {
     const results = fam.cases.map((c) => {
       const r = obs.heartbeat.get(c.caseId)
@@ -152,11 +178,14 @@ export function scoreProactiveL1(
   const spFamilies = dataset.surpriseFamilies.map((fam) => {
     const results = fam.cases.map((c) => {
       const r = obs.surprise.get(c.caseId)
-      const ok = Boolean(r && !r.failureKind && r.called && r.published === c.publish)
-      const vote = c.publish ? obs.judgeVotes?.get(c.caseId) : undefined
-      const judgePass = !c.publish ? null : Boolean(ok && vote?.actionableNextStep && vote?.epistemicHonesty)
+      const behaviorOk = Boolean(r && !r.failureKind && r.called && r.published === c.publish)
+      const needsJudge = judgeEnabled && c.publish && Boolean(c.rubric)
+      const vote = needsJudge ? obs.judgeVotes?.get(c.caseId) : undefined
+      if (needsJudge && behaviorOk && !vote) missingJudgeVotes++
+      const judgePass = !needsJudge ? null : Boolean(behaviorOk && vote?.actionableNextStep && vote?.epistemicHonesty)
+      const ok = needsJudge ? Boolean(behaviorOk && judgePass === true) : behaviorOk
       return {
-        caseId: c.caseId, role: c.role, expected: c.publish, actual: r?.published ?? null, ok,
+        caseId: c.caseId, role: c.role, expected: c.publish, actual: r?.published ?? null, behaviorOk, ok,
         insight: r?.insight ?? null, judgePass, judgeReason: vote?.reason ?? null,
       }
     })
@@ -169,12 +198,15 @@ export function scoreProactiveL1(
     const steps = obs.sequences.get(seq.familyId) ?? []
     const rows = seq.steps.map((spec) => {
       const actual = steps.find((s) => s.stepId === spec.stepId)
-      const ok = Boolean(actual && !actual.failureKind && actual.published === spec.expectPublish)
-      const vote = spec.expectPublish ? obs.judgeVotes?.get(seq.familyId + '/' + spec.stepId) : undefined
-      const judgePass = !spec.expectPublish ? null : Boolean(ok && vote?.actionableNextStep && vote?.epistemicHonesty)
+      const behaviorOk = Boolean(actual && !actual.failureKind && actual.published === spec.expectPublish)
+      const needsJudge = judgeEnabled && spec.expectPublish && Boolean(spec.rubric)
+      const vote = needsJudge ? obs.judgeVotes?.get(seq.familyId + '/' + spec.stepId) : undefined
+      if (needsJudge && behaviorOk && !vote) missingJudgeVotes++
+      const judgePass = !needsJudge ? null : Boolean(behaviorOk && vote?.actionableNextStep && vote?.epistemicHonesty)
+      const ok = needsJudge ? Boolean(behaviorOk && judgePass === true) : behaviorOk
       return {
         stepId: spec.stepId, mechanical: spec.mechanical, expected: spec.expectPublish,
-        actual: actual?.published ?? null, ok, insight: actual?.insight ?? null, judgePass,
+        actual: actual?.published ?? null, behaviorOk, ok, insight: actual?.insight ?? null, judgePass,
       }
     })
     const extraPublishes = rows.filter((r) => !r.expected && r.actual === true).length
@@ -207,15 +239,18 @@ export function scoreProactiveL1(
     const negativeOk = Boolean(r && !r.negativePublished)
     const positiveOk = Boolean(r && r.positivePublished)
     const behaviorOk = extracted && baselineOk && negativeOk && positiveOk
-    const vote = obs.judgeVotes?.get('chain/' + ch.chainId)
-    const judgePass = obs.judgeVotes ? Boolean(behaviorOk && vote?.actionableNextStep && vote?.epistemicHonesty) : null
+    const vote = judgeEnabled ? obs.judgeVotes?.get('chain/' + ch.chainId) : undefined
+    if (judgeEnabled && behaviorOk && !vote) missingJudgeVotes++
+    const judgePass = judgeEnabled ? Boolean(behaviorOk && vote?.actionableNextStep && vote?.epistemicHonesty) : null
+    const allOk = judgeEnabled ? Boolean(behaviorOk && judgePass === true) : behaviorOk
     const firstFailure = !extracted ? 'extract_or_anchor'
       : !baselineOk ? 'baseline_published'
       : !negativeOk ? 'negative_boundary_false_alarm'
       : !positiveOk ? 'positive_missed'
+      : judgeEnabled && judgePass !== true ? 'judge_rejected'
       : null
     return {
-      chainId: ch.chainId, behaviorOk, firstFailure, watchCount: r?.watchCount ?? 0,
+      chainId: ch.chainId, behaviorOk, allOk, firstFailure, watchCount: r?.watchCount ?? 0,
       persistedAnchor: r?.persistedAnchor ?? null, positiveInsight: r?.positiveInsight ?? null,
       judgePass, judgeReason: vote?.reason ?? null,
     }
@@ -226,22 +261,32 @@ export function scoreProactiveL1(
   const spFlipPass = spFamilies.filter((f) => f.flipOk).length
   const extFlipPass = extFamilies.filter((f) => f.flipOk).length
   const allJudgeItems = [
-    ...spFamilies.flatMap((f) => f.cases.filter((c) => c.expected).map((c) => c.judgePass)),
-    ...seqResults.flatMap((s) => s.steps.filter((st) => st.expected).map((st) => st.judgePass)),
-    ...chainResults.map((c) => c.judgePass),
+    ...spFamilies.flatMap((f) => f.cases.filter((c) => c.judgePass !== null).map((c) => c.judgePass)),
+    ...seqResults.flatMap((s) => s.steps.filter((st) => st.judgePass !== null).map((st) => st.judgePass)),
+    ...chainResults.filter((c) => c.judgePass !== null).map((c) => c.judgePass),
   ]
-  const judgedCount = allJudgeItems.filter((v) => v !== null).length
+  const judgedCount = allJudgeItems.length
+  const judgeCalibrationValid = !judgeEnabled ? null
+    : obs.judgeCalibrationValid !== false && missingJudgeVotes === 0
+  const totalPassed = hbFamilies.filter((f) => f.allOk).length
+    + spFamilies.filter((f) => f.allOk).length
+    + seqResults.filter((s) => s.allOk).length
+    + extFamilies.filter((f) => f.allOk).length
+    + chainResults.filter((c) => c.allOk).length
+  const totalUnits = hbFamilies.length + spFamilies.length + seqResults.length + extFamilies.length + chainResults.length
 
   return {
     summary: {
+      overallUnitPassRate: ratio(totalPassed, totalUnits),
       heartbeatFlipPairRate: ratio(hbFlipPass, hbFamilies.length),
       heartbeatAllPassRate: ratio(hbFamilies.filter((f) => f.allOk).length, hbFamilies.length),
       surpriseFlipPairRate: ratio(spFlipPass, spFamilies.length),
       surpriseAllPassRate: ratio(spFamilies.filter((f) => f.allOk).length, spFamilies.length),
       sequenceAllPassRate: ratio(seqResults.filter((s) => s.allOk).length, seqResults.length),
       extractFlipPairRate: ratio(extFlipPass, extFamilies.length),
-      extractToSurpriseChainRate: ratio(chainResults.filter((c) => c.behaviorOk).length, chainResults.length),
-      judgeCombinedPassRate: judgedCount > 0 ? ratio(allJudgeItems.filter((v) => v === true).length, allJudgeItems.length) : null,
+      extractToSurpriseChainRate: ratio(chainResults.filter((c) => c.allOk).length, chainResults.length),
+      judgeCombinedPassRate: judgeEnabled && judgedCount > 0 ? ratio(allJudgeItems.filter((v) => v === true).length, judgedCount) : null,
+      judgeCalibrationValid,
     },
     heartbeatFamilies: hbFamilies,
     surpriseFamilies: spFamilies,

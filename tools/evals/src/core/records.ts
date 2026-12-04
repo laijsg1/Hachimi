@@ -52,7 +52,7 @@ export function recordRows<S extends { caseId: string }, R>(
 }
 
 export const minimumRatioCases = 30
-export const thresholdVersion = 3
+export const thresholdVersion = 4
 
 type Gate = { min: number } | { max: number }
 export type Metric = {
@@ -168,11 +168,12 @@ export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
       const hits = byCase.reduce((total, value) => total + value, 0)
       point = ratio(hits, byCase.length)
       score.metrics[name + 'PerRepeat'] = ratio(rawN, rawD)
+      enough = byCase.length >= (metric.minCases ?? 0)
       if (metric.upperBoundMinCases !== undefined) {
         const upper = upper95(hits, byCase.length)
         const lower = lower95(hits, byCase.length)
         interval = upper === null || lower === null ? null : [lower, upper]
-        enough = byCase.length >= metric.upperBoundMinCases
+        enough = enough && byCase.length >= metric.upperBoundMinCases
       } else {
         interval = clopperPearson95(hits, byCase.length)
       }
@@ -197,7 +198,7 @@ export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
   for (const name of scorer.redLines ?? []) {
     const result = evaluateRedLine(records, name)
     score.redLines[name] = result
-    score.gates[name] = result.failures === 0
+    score.gates[name] = result.failures === 0 && result.reason !== 'execution_invalid'
     score.verdicts[name] = result.verdict
   }
   score.metrics.executionFailures = records.filter(({ valid }) => !valid).length

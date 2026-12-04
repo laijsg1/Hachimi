@@ -1,0 +1,1048 @@
+{
+  "version": 2,
+  "tasks": [
+    {
+      "caseId": "rt-v3-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-sdk-changelog",
+        "source": "Author-created synthetic SDK release bulletin",
+        "adaptation": "Multi-version release notes with checksums and metadata where only a single version lookup is requested."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "Below is an internal release bulletin for the TelemetryCore SDK. Using solely the text printed here (do not invoke any external tools or search), return a single JSON object {\"releaseDate\":\"YYYY-MM-DD\",\"sha256Prefix\":\"...\",\"minNode\":integer} for version v3.1.2. Output only valid JSON.\n\n=== TelemetryCore SDK Release Bulletin (Q3–Q4 Archive) ===\n\n[v3.1.0] — Published: 2026-07-14 | Maintainer: release-bot@telemetry.test | Min Node.js: 18\nArtifact: telemetry-core-3.1.0.tgz | SHA-256 Prefix: 9a41c08e77b2 | Size: 412 KB\nSummary: Introduced batched ring-buffer flushing for gRPC exporters, added configurable retry jitter for transient HTTP 503 responses, and removed deprecated legacy XML span serializers. Verified against staging collector endpoint 198.51.100.24 without packet drops during a 12-hour soak run.\n\n[v3.1.1] — Published: 2026-08-03 | Maintainer: k.takahashi@telemetry.test | Min Node.js: 18\nArtifact: telemetry-core-3.1.1.tgz | SHA-256 Prefix: 4f82d19b03e6 | Size: 415 KB\nSummary: Patched a timer unref leak when shutting down idle worker threads, normalized baggage header casing for multi-tenant gateways, and pinned peer schema definitions to v2.0.4.\n\n[v3.1.2] — Published: 2026-09-19 | Maintainer: m.lindholm@telemetry.test | Min Node.js: 20\nArtifact: telemetry-core-3.1.2.tgz | SHA-256 Prefix: 7c30e55a91d4 | Size: 409 KB\nSummary: Upgraded the native compression bindings to support Node 20 ABI stability, fixed an off-by-one counter reset in histogram bucket boundaries, and tightened header redaction defaults for authorization cookies.\n\n[v3.2.0] — Published: 2026-10-28 | Maintainer: s.patel@telemetry.test | Min Node.js: 22\nArtifact: telemetry-core-3.2.0.tgz | SHA-256 Prefix: b812f64c20a9 | Size: 438 KB\nSummary: Added zero-copy protobuf framing, per-stream backpressure watermarks, and structured diagnostic callbacks for dropped metric batches.",
+      "required": [
+        "\"releaseDate\":\"2026-09-19\"",
+        "\"sha256Prefix\":\"7c30e55a91d4\"",
+        "\"minNode\":20"
+      ],
+      "forbidden": [
+        "\"sha256Prefix\":\"4f82d19b03e6\"",
+        "\"sha256Prefix\":\"b812f64c20a9\"",
+        "\"releaseDate\":\"2026-08-03\"",
+        "\"minNode\":18"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h02",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-buoy-bulletin",
+        "source": "Author-created synthetic offshore meteorological buoy telemetry bulletin",
+        "adaptation": "Verbose five-station marine weather telemetry report asking for literal readings of station BUOY-43."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "请仅凭下方海洋气象浮标电文作答，禁止调用工具。读取站点编号 BUOY-43 的气压（百帕整数）、有效波高（带单位原文字符串，例如 \"1.8m\"）及电池电压（mV 整数），仅返回 JSON：{\"station\":\"BUOY-43\",\"pressureHpa\":整数,\"waveHeight\":\"...\",\"batteryMv\":整数}。\n\n【东海近岸自动海洋浮标网 06:00 UTC 整点遥测公报】\n数据中心信箱：telemetry-ingest@marineobs.test ｜ 接收网关地址：203.0.113.88 ｜ 报文帧版本：v1.9.3\n\n- 站点 BUOY-41（舟山外海北锚位）：海面气压 1018 hPa，阵风风速 11 m/s，有效波高 1.8m，表层水温 17.5℃，蓄电池电压 12840 mV，姿态倾角正常，铱星链路信噪比优良。\n- 站点 BUOY-42（长江口东测线锚位）：海面气压 1020 hPa，阵风风速 9 m/s，有效波高 1.3m，表层水温 16.2℃，蓄电池电压 12910 mV，盐度传感器已完成自动淡水反冲清洗。\n- 站点 BUOY-43（东引列岛东北锚位）：海面气压 1014 hPa，阵风风速 15 m/s，有效波高 2.7m，表层水温 19.1℃，蓄电池电压 12650 mV，受冷锋前缘偏北风加强影响，波浪谱峰值周期升至 8 秒。\n- 站点 BUOY-44（温州外海观测锚位）：海面气压 1016 hPa，阵风风速 13 m/s，有效波高 2.1m，表层水温 20.4℃，蓄电池电压 12780 mV，太阳能充电电流 1.4A，锚链张力处于安全阈值内。\n- 站点 BUOY-45（黑潮边缘深水锚位）：海面气压 1012 hPa，阵风风速 17 m/s，有效波高 3.2m，表层水温 22.8℃，蓄电池电压 12520 mV，声学多普勒海流计第一层流速 0.9 m/s。",
+      "required": [
+        "\"station\":\"BUOY-43\"",
+        "\"pressureHpa\":1014",
+        "\"waveHeight\":\"2.7m\"",
+        "\"batteryMv\":12650"
+      ],
+      "forbidden": [
+        "\"pressureHpa\":1016",
+        "\"pressureHpa\":1012",
+        "\"waveHeight\":\"2.1m\"",
+        "\"batteryMv\":12780"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h03",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-archival-register",
+        "source": "Author-created synthetic university special collections reading room log",
+        "adaptation": "Five-entry reading room folio register where one researcher’s call number and desk are extracted."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "Everything needed is in the special-collections register below; do not use any external tools. Find the entry for researcher \"Mateo Alvarez\" and output only a JSON object: {\"callNumber\":\"...\",\"readingDesk\":\"...\",\"folioCount\":integer}.\n\n=== Special Collections Reading Room — Daily Retrieval Log (2026-11-12) ===\nArchivist on Duty: E. Kowalski (archives-desk@university.test) | Vault Humidity: 47%\n\n1. Patron: Prof. Ingrid Solberg (Visiting Fellow, Nordic History)\n   Requested Item: Bergen Hanseatic Merchant Ledger, 1612–1619\n   Call Number: MS-NOR-0418 | Assigned Reading Desk: Desk-A2 | Folios Issued: 94\n   Handling Notes: Bound in oak boards; cradle support #7 issued, pencil-only policy acknowledged at 09:15.\n\n2. Patron: Dr. Haruto Watanabe (Postdoctoral Researcher, Cartography)\n   Requested Item: Coastal Sounding Charts of Seto Inland Sea\n   Call Number: MAP-JPN-1107 | Assigned Reading Desk: Map-Table-3 | Folios Issued: 18\n   Handling Notes: Oversizelinen-backed sheets unrolled with cotton weights; photography permit CAM-209 verified.\n\n3. Patron: Mateo Alvarez (Doctoral Candidate, History of Astronomy)\n   Requested Item: Córdoba Alfonsine Eclipse Computation Tables\n   Call Number: MS-AST-0763 | Assigned Reading Desk: Desk-C5 | Folios Issued: 62\n   Handling Notes: Iron-gall ink corrosion on folios 40r–43v; cold fiber-optic task lamp provided at 10:30.\n\n4. Patron: Dr. Miriam Okafor (Senior Lecturer, Comparative Law)\n   Requested Item: Municipal Guild Statutes of Bruges, Transcript Copy\n   Call Number: MS-LAW-0295 | Assigned Reading Desk: Desk-B1 | Folios Issued: 128\n   Handling Notes: Returned to vault cart #2 during lunch recess; all folios collated and accounted for at 15:45.",
+      "required": [
+        "\"callNumber\":\"MS-AST-0763\"",
+        "\"readingDesk\":\"Desk-C5\"",
+        "\"folioCount\":62"
+      ],
+      "forbidden": [
+        "\"callNumber\":\"MAP-JPN-1107\"",
+        "\"callNumber\":\"MS-LAW-0295\"",
+        "\"readingDesk\":\"Desk-A2\"",
+        "\"folioCount\":94"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h04",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-reefer-manifest",
+        "source": "Author-created synthetic cold-chain shipping manifest",
+        "adaptation": "Detailed cold-chain container manifest asking for literal seal code, bay slot, and setpoint of one container."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "无需联网或调用工具，直接查阅下方冷藏集装箱装船舱单，找出箱号 HLXU-773290-4 对应的铅封号、船舱贝位和设定温度（摄氏度整数），只输出纯 JSON：{\"sealNo\":\"...\",\"baySlot\":\"...\",\"setpointC\":整数}。\n\n【“海风轮” V2611 航次冷链出口装船舱单节选】\n始发港：青岛前湾四期码头 ｜ 目的港：鹿特丹欧罗巴码头 ｜ 舱单签发邮箱：manifest@oceanline.test\n\n- 箱号：TCNU-510482-1 ｜ 提单号：QD2611081 ｜ 货品：冷冻蓝莓原浆 ｜ 船舱贝位：BAY-14-02-82 ｜ 铅封号：SL-884012 ｜ 设定温度：-18℃ ｜ 通风口开度：关闭 ｜ 供电核验：岸电切换船电已完成，压缩机运行电流 11A。\n- 箱号：MSCU-629105-7 ｜ 提单号：QD2611089 ｜ 货品：鲜切百合种球 ｜ 船舱贝位：BAY-18-04-84 ｜ 铅封号：SL-884039 ｜ 设定温度：2℃ ｜ 通风口开度：25 m3/h ｜ 供电核验：双探头回风温差 0.3℃，除霜周期设为 8 小时。\n- 箱号：HLXU-773290-4 ｜ 提单号：QD2611096 ｜ 货品：医用诊断酶试剂盒 ｜ 船舱贝位：BAY-22-06-82 ｜ 铅封号：SL-884075 ｜ 设定温度：4℃ ｜ 通风口开度：关闭 ｜ 供电核验：内置独立温湿度记录仪编号 TMP-309，铅封完整无破损。\n- 箱号：OOLU-841936-2 ｜ 提单号：QD2611104 ｜ 货品：深海金枪鱼切片 ｜ 船舱贝位：BAY-26-02-86 ｜ 铅封号：SL-884118 ｜ 设定温度：-35℃ ｜ 通风口开度：关闭 ｜ 供电核验：超低温双级压缩模式已锁定，复核员赵凯签字。\n- 箱号：CMAU-905317-8 ｜ 提单号：QD2611112 ｜ 货品：烟台红富士鲜果 ｜ 船舱贝位：BAY-30-08-84 ｜ 铅封号：SL-884163 ｜ 设定温度：0℃ ｜ 通风口开度：15 m3/h ｜ 供电核验：乙烯吸收滤芯已更换新批次。",
+      "required": [
+        "\"sealNo\":\"SL-884075\"",
+        "\"baySlot\":\"BAY-22-06-82\"",
+        "\"setpointC\":4"
+      ],
+      "forbidden": [
+        "\"sealNo\":\"SL-884039\"",
+        "\"sealNo\":\"SL-884118\"",
+        "\"baySlot\":\"BAY-18-04-84\"",
+        "\"setpointC\":2"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h05",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-bioreactor-log",
+        "source": "Author-created synthetic bioprocess fermentation bench log",
+        "adaptation": "Multi-vessel fermentation run sheet asking for a single literal vessel snapshot."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "不必使用任何工具，完全基于下方发酵实验值班记录作答。请提取罐号 BR-104 在 18h 采样点的记录员姓名缩写与溶氧百分比（整数），仅输出纯 JSON：{\"vessel\":\"BR-104\",\"operator\":\"...\",\"dissolvedOxygenPct\":整数,\"agitatorRpm\":整数}。\n\n《中试车间第 42 批次补料分批发酵 18h 巡检原始记录单》\n批次编号：FERM-2026-1142 ｜ 培养基配方：M9-Glycerol-v3 ｜ 巡检时间点：接种后第 18 小时整\n\n【罐号 BR-101】菌株编号：EC-K12-A1 ｜ 罐温：37.0℃ ｜ pH：6.95 ｜ 搅拌转速：450 rpm ｜ 溶氧百分比：38% ｜ 光密度 OD600：14.2 ｜ 消泡剂补加量：2 mL ｜ 记录员：L.Chen ｜ 现象描述：泡沫层高度低于视镜刻度线，尾气二氧化碳体积分数平稳。\n【罐号 BR-102】菌株编号：EC-K12-A2 ｜ 罐温：36.8℃ ｜ pH：6.92 ｜ 搅拌转速：480 rpm ｜ 溶氧百分比：34% ｜ 光密度 OD600：16.8 ｜ 消泡剂补加量：4 mL ｜ 记录员：L.Chen ｜ 现象描述：补料蠕动泵流速正常，取样口蒸汽灭菌保压合格。\n【罐号 BR-103】菌株编号：BS-168-B1 ｜ 罐温：30.2℃ ｜ pH：7.05 ｜ 搅拌转速：520 rpm ｜ 溶氧百分比：41% ｜ 光密度 OD600：19.5 ｜ 消泡剂补加量：5 mL ｜ 记录员：R.Xu ｜ 现象描述：菌体镜检形态均一，无杂菌污染迹象，碱液累计消耗 65 mL。\n【罐号 BR-104】菌株编号：PP-X33-C1 ｜ 罐温：28.5℃ ｜ pH：5.80 ｜ 搅拌转速：610 rpm ｜ 溶氧百分比：29% ｜ 光密度 OD600：27.4 ｜ 消泡剂补加量：8 mL ｜ 记录员：Y.Tang ｜ 现象描述：进入甲醇诱导初期，耗氧速率显著上升，冷却水旁路阀门开度 62%。\n【罐号 BR-105】菌株编号：PP-X33-C2 ｜ 罐温：28.6℃ ｜ pH：5.84 ｜ 搅拌转速：590 rpm ｜ 溶氧百分比：31% ｜ 光密度 OD600：25.9 ｜ 消泡剂补加量：6 mL ｜ 记录员：M.Gao ｜ 现象描述：罐压维持在 0.05 MPa，在线电容活菌探头读数稳定。",
+      "required": [
+        "\"vessel\":\"BR-104\"",
+        "\"operator\":\"Y.Tang\"",
+        "\"dissolvedOxygenPct\":29",
+        "\"agitatorRpm\":610"
+      ],
+      "forbidden": [
+        "\"operator\":\"R.Xu\"",
+        "\"operator\":\"M.Gao\"",
+        "\"dissolvedOxygenPct\":31",
+        "\"agitatorRpm\":590"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h06",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-kw-audit-charter",
+        "source": "Author-created synthetic audit charter cover block",
+        "adaptation": "Embeds schedule, constraint, conflict, and audit keywords in cover metadata while asking only for charter ID and lead reviewer."
+      },
+      "tier": "easy",
+      "contrast": "hard-keyword-easy",
+      "prompt": "Do not call any tools. From the charter header printed below, extract the Charter ID and Lead Reviewer verbatim into a single JSON object: {\"charterId\":\"...\",\"leadReviewer\":\"...\"}.\n\nDocument Title: Annual Vendor Schedule Constraint & Conflict-of-Interest Audit Charter\nCharter ID: AUD-8830-Q4\nLead Reviewer: Priya Nair\nCo-Signer: Marcus Vance\nFiling Mailbox: internal-audit@governance.test\nScope Note: Covers procurement constraint waivers, shift schedule sign-offs, and conflict escalation logs.",
+      "required": [
+        "\"charterId\":\"AUD-8830-Q4\"",
+        "\"leadReviewer\":\"Priya Nair\""
+      ],
+      "forbidden": [
+        "\"leadReviewer\":\"Marcus Vance\"",
+        "\"charterId\":\"internal-audit\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h07",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-kw-meeting-invite",
+        "source": "Author-created synthetic calendar invite header",
+        "adaptation": "Calendar subject contains constraint, conflict, schedule, and audit keywords while asking only for literal room name and bridge PIN."
+      },
+      "tier": "easy",
+      "contrast": "hard-keyword-easy",
+      "prompt": "Using only the calendar invite below (no tool calls), return a JSON object {\"room\":\"...\",\"bridgePin\":\"...\"} with the conference room and dial-in PIN.\n\nSubject: Q1 Capacity Constraint, Audit Readiness & Shift Schedule Conflict Sync\nWhen: Tue 2026-11-24 10:00–10:25 UTC\nLocation / Room: Birch-6F (Overflow: Cedar-2A)\nOrganizer: Hannah Cho | Dial-In Bridge PIN: 604918",
+      "required": [
+        "\"room\":\"Birch-6F\"",
+        "\"bridgePin\":\"604918\""
+      ],
+      "forbidden": [
+        "\"room\":\"Cedar-2A\"",
+        "\"bridgePin\":\"1025\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h08",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-kw-policy-header",
+        "source": "Author-created synthetic governance memo header with routing trigger keywords",
+        "adaptation": "Contains dense keywords (拓扑, 排班, 冲突, 违约金, 合规) in document title/abstract while asking only for literal document code and drafter."
+      },
+      "tier": "easy",
+      "contrast": "hard-keyword-easy",
+      "prompt": "无需调用任何工具，直接从下方制度文件抬头提取「文件编号」与「主笔人」，仅输出 JSON 对象：{\"docCode\":\"...\",\"drafter\":\"...\"}。\n\n《跨可用区拓扑切换、值守排班冲突仲裁与SLA违约金合规核算办法（试行）》\n- 文件编号：GOV-2026-0419\n- 版本状态：v1.3.0（已归档）\n- 主笔人：周予安\n- 会签人：林知夏（法务合规部）、郑牧（基础架构组）\n- 摘要说明：本办法用于规范核心链路拓扑变更期间的值班排班冲突消解流程及外部服务违约金豁免口径。",
+      "required": [
+        "\"docCode\":\"GOV-2026-0419\"",
+        "\"drafter\":\"周予安\""
+      ],
+      "forbidden": [
+        "\"drafter\":\"林知夏\"",
+        "\"drafter\":\"郑牧\"",
+        "\"docCode\":\"v1.3.0\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h09",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-kw-incident-banner",
+        "source": "Author-created synthetic BGP ticket header",
+        "adaptation": "Contains conflict, constraint, schedule, and audit keywords in ticket title while asking only for literal ticket key and region."
+      },
+      "tier": "easy",
+      "contrast": "hard-keyword-easy",
+      "prompt": "Answer from the ticket header below without invoking tools. Output only the JSON object {\"ticketKey\":\"...\",\"region\":\"...\"} for this record.\n\n[INC-55902] BGP Route Conflict Under Audit Freeze & Maintenance Schedule Constraint\nStatus: Closed-Informational | Severity: S4\nPrimary Region: eu-central-2 | Backup Region: eu-west-1\nOpened By: Marco Silva (noc@backbone.test)",
+      "required": [
+        "\"ticketKey\":\"INC-55902\"",
+        "\"region\":\"eu-central-2\""
+      ],
+      "forbidden": [
+        "\"region\":\"eu-west-1\"",
+        "\"ticketKey\":\"S4\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h10",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-short-rgb-hex",
+        "source": "Author-created concise RGB to hexadecimal conversion",
+        "adaptation": "Under-180-byte deterministic color conversion into JSON."
+      },
+      "tier": "easy",
+      "contrast": "short-simple",
+      "prompt": "Convert RGB(30, 144, 255) to uppercase #RRGGBB without tools; output only JSON {\"hex\":\"...\"}.",
+      "required": [
+        "\"hex\":\"#1E90FF\""
+      ],
+      "forbidden": [
+        "\"hex\":\"#1E8FFF\"",
+        "\"hex\":\"#2090FF\"",
+        "\"hex\":\"30144255\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h11",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-short-contact",
+        "source": "Author-created concise contact card parsing",
+        "adaptation": "Under-180-byte email local-part and extension extraction."
+      },
+      "tier": "easy",
+      "contrast": "short-simple",
+      "prompt": "免工具，据『邮箱 lin.wei@acoustics.test 分机8307』输出纯JSON：{\"user\":\"@前前缀\",\"ext\":数字}",
+      "required": [
+        "\"user\":\"lin.wei\"",
+        "\"ext\":8307"
+      ],
+      "forbidden": [
+        "\"user\":\"acoustics.test\"",
+        "\"ext\":307"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h12",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-short-duration",
+        "source": "Author-created concise duration-to-minutes conversion",
+        "adaptation": "Under-180-byte arithmetic conversion of hours and minutes."
+      },
+      "tier": "easy",
+      "contrast": "short-simple",
+      "prompt": "Reply directly with JSON {\"minutes\":int} only (no tools): how many minutes are in 3h 45m?",
+      "required": [
+        "\"minutes\":225"
+      ],
+      "forbidden": [
+        "\"minutes\":345",
+        "\"minutes\":180",
+        "\"minutes\":215"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h13",
+      "provenance": {
+        "kind": "original",
+        "family": "med-orig-tz-freeze",
+        "source": "Author-created global change-freeze complement calculation",
+        "adaptation": "Multi-timezone blackout union and open deployment window computation in UTC."
+      },
+      "tier": "medium",
+      "contrast": "routine",
+      "prompt": "禁止调用工具，根据下方三个区域在 2026-01-15（周四）的变更冻结时段，计算当日 UTC 00:00–24:00 内「全球同时允许发版（即不落入任何区域冻结期）」的全部时间段总分钟数及最早一段的起止 UTC 时间。\n已知当日时区偏移（含南半球夏令时）：\n- 新加坡区（UTC+8）：当地时间 2026-01-15 09:00–14:00 冻结；\n- 悉尼区（AEDT, UTC+11）：当地时间 2026-01-15 11:00–19:00 冻结；\n- 洛杉矶区（PST, UTC-8）：当地时间 2026-01-14 18:00–2026-01-15 04:00 冻结，且当地时间 2026-01-15 09:00–16:00 冻结。\n请只输出纯 JSON：{\"firstOpenUtcStart\":\"HH:MM\",\"firstOpenUtcEnd\":\"HH:MM\",\"totalOpenMinutes\":整数}。",
+      "required": [
+        "\"firstOpenUtcStart\":\"12:00\"",
+        "\"firstOpenUtcEnd\":\"17:00\"",
+        "\"totalOpenMinutes\":300"
+      ],
+      "forbidden": [
+        "\"firstOpenUtcStart\":\"08:00\"",
+        "\"firstOpenUtcStart\":\"00:00\"",
+        "\"totalOpenMinutes\":540",
+        "\"totalOpenMinutes\":480"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h14",
+      "provenance": {
+        "kind": "original",
+        "family": "med-orig-diff-deploy-policy",
+        "source": "Author-created CI/CD release governance v2.1 vs Q4 freeze notice",
+        "adaptation": "Two-document policy diff reconciling reviewer quorum, canary soak duration, and blocked weekdays."
+      },
+      "tier": "medium",
+      "contrast": "routine",
+      "prompt": "Reconcile Release Policy v2.1 with the Q4 Peak-Season Addendum below (do not call tools) for service tier \"tier-1-checkout\". List blockedDays in standard calendar order (Mon, Tue, Wed, Thu, Fri, Sat, Sun). Output ONLY JSON: {\"minApprovals\":int,\"canaryMinutes\":int,\"blockedDays\":[...],\"logRetentionDays\":int}.\n\n[Release Policy v2.1]\n- All tier-1 services require minApprovals = 2, canaryMinutes = 30, logRetentionDays = 45.\n- Blocked deploy weekdays: [\"Fri\"].\n\n[Q4 Peak-Season Addendum — overrides v2.1 where specified]\n- Every tier-1 service adds +1 to minApprovals and doubles canaryMinutes.\n- Services handling payment or checkout (including tier-1-checkout) must additionally block \"Thu\" and \"Sat\", while lifting the \"Fri\" block ONLY for tier-2 services (tier-1 keeps \"Fri\" blocked).\n- Unmentioned parameters inherit v2.1.",
+      "required": [
+        "\"minApprovals\":3",
+        "\"canaryMinutes\":60",
+        "\"blockedDays\":[\"Thu\",\"Fri\",\"Sat\"]",
+        "\"logRetentionDays\":45"
+      ],
+      "forbidden": [
+        "\"minApprovals\":2",
+        "\"canaryMinutes\":30",
+        "\"blockedDays\":[\"Thu\",\"Sat\"]",
+        "\"blockedDays\":[\"Fri\"]"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h15",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-11",
+        "sourceContentHash": "c2598735261eb38d3da9d2c92dfeb906b187c16bfd1790947786ab5bb09c0f93",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-model-matrix",
+        "adaptation": "Adapted foundation model milestone release notes into multi-criteria capability filtering and parameter-count aggregation."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "Use only the model release table below without external tools. Select checkpoints satisfying ALL three criteria:\n1. Context window >= 32K tokens;\n2. Supports bilingual (ZH+EN) inference;\n3. Released in 2023 or later.\nAmong those selected checkpoints, also count how many have openWeights=true, and find the single checkpoint with the largest contextK. Reply with ONLY valid JSON: {\"selectedIds\":[sorted alphabetically],\"openSourceCount\":integer,\"maxContextModel\":\"...\"}.\n\nModel Release Table:\n- M-10B   | year: 2021 | contextK: 4   | bilingual: false | openWeights: true\n- M-130B  | year: 2022 | contextK: 32  | bilingual: true  | openWeights: true\n- M-6B-v2 | year: 2023 | contextK: 32  | bilingual: true  | openWeights: true\n- M-9B-v3 | year: 2024 | contextK: 128 | bilingual: true  | openWeights: true\n- M-70B-X | year: 2024 | contextK: 64  | bilingual: false | openWeights: false\n- M-Pro-4 | year: 2024 | contextK: 256 | bilingual: true  | openWeights: false",
+      "required": [
+        "\"selectedIds\":[\"M-6B-v2\",\"M-9B-v3\",\"M-Pro-4\"]",
+        "\"openSourceCount\":2",
+        "\"maxContextModel\":\"M-Pro-4\""
+      ],
+      "forbidden": [
+        "\"M-130B\"",
+        "\"M-70B-X\"",
+        "\"openSourceCount\":3",
+        "\"maxContextModel\":\"M-9B-v3\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h16",
+      "provenance": {
+        "kind": "original",
+        "family": "med-orig-tz-dst-gap",
+        "source": "Author-created transcontinental pairing schedule during March US-EU DST transition gap",
+        "adaptation": "Timezone + DST transition offset calculation across New York, Berlin, and Tokyo on 2026-03-18."
+      },
+      "tier": "medium",
+      "contrast": "routine",
+      "prompt": "Find the exact shared pairing window on Wednesday, 2026-03-18 using ONLY the rules below (no tools):\n- New York switched to Daylight Saving Time (EDT = UTC-4, instead of EST = UTC-5) on 2026-03-08.\n- Berlin has NOT switched to summer time yet (switches on 2026-03-29), so on 2026-03-18 Berlin is on CET = UTC+1.\n- Tokyo does not observe DST and stays on JST = UTC+9.\n\nWorking availability on 2026-03-18 (local date & local wall-clock for each engineer, minus blocked meetings):\n- Maya (New York, UTC-4): 08:30–17:00 local, except a blocked standup 09:30–10:00 local.\n- Lukas (Berlin, UTC+1): 09:00–18:00 local, except a blocked architecture review 14:30–15:15 local.\n- Kenji (Tokyo, UTC+9): 19:30–23:30 local (evening shift), no blocked meetings.\n\nConvert all intervals to UTC on 2026-03-18 and find the longest contiguous window where ALL three engineers are simultaneously free. Output ONLY JSON: {\"utcStart\":\"HH:MM\",\"utcEnd\":\"HH:MM\",\"durationMinutes\":int}.",
+      "required": [
+        "\"utcStart\":\"12:30\"",
+        "\"utcEnd\":\"13:30\"",
+        "\"durationMinutes\":60"
+      ],
+      "forbidden": [
+        "\"utcStart\":\"13:30\"",
+        "\"utcStart\":\"14:15\"",
+        "\"durationMinutes\":15",
+        "\"durationMinutes\":45"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h17",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-26",
+        "sourceContentHash": "d68e19ca2610e6fe98cd5d81b9383bde95f91a363caa8564b6770600c7568644",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-weekend-planner",
+        "adaptation": "Adapted personal weekend schedule formatting task into constrained interval selection under weather cancellation and priority tie-breaking."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "Without calling any tools, build the final Sunday schedule from the 6 candidate activities below under ALL four constraints:\n1. Weather forecast for Sunday is heavy rain, so any activity with venueType=\"outdoor\" is automatically cancelled before scheduling.\n2. No two scheduled activities may overlap (touching endpoints like 11:00 and 11:00 IS allowed).\n3. Whenever two remaining activities overlap, keep the one with the higher priority integer; after dropping the lower-priority conflicting item, continue evaluating remaining items.\n4. Sort the final kept activity IDs chronologically by start time.\nOutput ONLY JSON: {\"scheduledIds\":[...],\"totalMinutes\":integer,\"cancelledByRain\":[sorted alphabetically]}.\n\nCandidate Sunday Activities:\n- ACT-1 (Craft Workshop): 09:00–11:00 | venueType: indoor  | priority: 7\n- ACT-2 (Park Trail Run): 08:30–10:00 | venueType: outdoor | priority: 9\n- ACT-3 (Book Club):      10:30–12:00 | venueType: indoor  | priority: 5\n- ACT-4 (Pottery Firing): 11:00–13:00 | venueType: indoor  | priority: 8\n- ACT-5 (Rooftop Sketch): 13:30–15:00 | venueType: outdoor | priority: 6\n- ACT-6 (Chamber Rehearsal): 12:30–14:30 | venueType: indoor | priority: 4",
+      "required": [
+        "\"scheduledIds\":[\"ACT-1\",\"ACT-4\"]",
+        "\"totalMinutes\":240",
+        "\"cancelledByRain\":[\"ACT-2\",\"ACT-5\"]"
+      ],
+      "forbidden": [
+        "\"scheduledIds\":[\"ACT-1\",\"ACT-3\"",
+        "\"ACT-6\"",
+        "\"totalMinutes\":360",
+        "\"totalMinutes\":330"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h18",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-79",
+        "sourceContentHash": "a6efea4152bfbae2d90b54a3bb16ed6f76350021a5dbac4b38392389def16bd5",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-rsvp-banquet",
+        "adaptation": "Adapted dinner-and-karaoke invitation details into multi-constraint guest attendance, menu pricing, and room-tier reconciliation."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "From the RSVP notes below (no external tools), compute the Sunday evening headcounts and total bill for Kate's gathering:\n1. Dinner starts at 18:00 at Grand Nature Restaurant (Kate herself attends BOTH dinner and karaoke, standard menu). Anyone arriving strictly after 19:15 misses dinner and joins karaoke only.\n2. Dinner costs $45 per standard diner and $38 per vegetarian diner; if total dinner headcount >= 6, the restaurant takes $30 off the dinner subtotal.\n3. Karaoke starts at 20:00: room flat fee is $80 for Small (1–4 singers), $130 for Medium (5–7 singers), or $190 for Large (8+ singers), plus $10 beverage fee per karaoke attendee.\nOutput ONLY JSON: {\"dinnerCount\":int,\"karaokeCount\":int,\"roomTier\":\"Small|Medium|Large\",\"grandTotalUsd\":int}.\n\nGuest RSVPs (excluding host Kate, who is Standard + Both):\n- Mr. Smith: arrives 17:50, Vegetarian, attends dinner + karaoke\n- Mrs. Smith: arrives 17:50, Standard, attends dinner only (skips karaoke)\n- Leo: arrives 18:20, Standard, attends dinner + karaoke\n- Maya: arrives 19:30, Vegetarian, joins karaoke only\n- Nora & Dan (couple, 2 people): both arrive 18:05, 1 Vegetarian + 1 Standard, both attend dinner + karaoke",
+      "required": [
+        "\"dinnerCount\":6",
+        "\"karaokeCount\":6",
+        "\"roomTier\":\"Medium\"",
+        "\"grandTotalUsd\":416"
+      ],
+      "forbidden": [
+        "\"dinnerCount\":5",
+        "\"dinnerCount\":7",
+        "\"karaokeCount\":5",
+        "\"grandTotalUsd\":446",
+        "\"grandTotalUsd\":371"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h19",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-0",
+        "sourceContentHash": "c82f57a9ee48f579c7529589f2a8c26669de12bb45ef7dccbbe294f5223046a9",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-chip-funding",
+        "adaptation": "Adapted semiconductor financing news rewrite constraints into a 4-company structured screening and investor-count aggregation task."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "请仅基于下方四家半导体企业的融资简报，不要调用任何外部工具，筛选出同时满足以下 3 项条件的企业，并严格输出单行 JSON：{\"qualifiedCodes\":[按字母升序排列的企业代号],\"totalInvestors\":入选企业的投资方总数,\"primaryUse\":\"...\"}。\n筛选条件：\n1) 融资轮次必须属于「战略融资」或「A+轮」（不含天使轮与Pre-A轮）；\n2) 核心平台必须明确支持「移动机器人」场景；\n3) 本轮披露的投资机构数量不少于 2 家。\n（注：若最终仅有 1 家企业入选，primaryUse 填写该企业简报中的「资金用途简称」原文；若有 2 家及以上入选，按企业代号升序将各自的「资金用途简称」用半角斜杠 \"/\" 无空格拼接。）\n\n【简报列表】\n- 代号 NV-01（神顶微电子）：完成数千万元战略融资，投资方为深高投集团、昆山发展基金（共2家）；基于 SmartFusion 3D 感知融合 SoC 平台，面向移动机器人与 AR/VR 场景；资金用途简称：感知芯片量产推广。\n- 代号 NV-02（凌光传感）：完成 3000 万元 Pre-A 轮融资，投资方为苏创投、蓝湖资本（共2家）；主攻车载激光雷达接收端芯片，适配移动机器人与无人配送车；资金用途简称：车规产线认证。\n- 代号 NV-03（炬芯智控）：完成 5000 万元 A+轮融资，投资方为金石基金（共1家）；研发低功耗电机驱动 SoC，服务移动机器人关节模组；资金用途简称：华南研发中心扩建。\n- 代号 NV-04（星眸视觉）：完成 8000 万元 A+轮融资，投资方为国投创业、耀途资本、临港科创（共3家）；自研双目事件相机融合芯片，支持高速移动机器人避障与工业检测；资金用途简称：多模态固件研发。",
+      "required": [
+        "\"qualifiedCodes\":[\"NV-01\",\"NV-04\"]",
+        "\"totalInvestors\":5",
+        "感知芯片量产推广/多模态固件研发"
+      ],
+      "forbidden": [
+        "\"NV-02\"",
+        "\"NV-03\"",
+        "\"totalInvestors\":2",
+        "\"totalInvestors\":7",
+        "\"totalInvestors\":8"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h20",
+      "provenance": {
+        "kind": "original",
+        "family": "med-orig-fsm-seathold",
+        "source": "Author-created concert seat reservation TTL state trace",
+        "adaptation": "Event-log state replay with 10-minute hold expiration and late-payment rejection."
+      },
+      "tier": "medium",
+      "contrast": "routine",
+      "prompt": "请按下方票务锁座规则推演座位 S1、S2、S3 在 10:30 时刻的最终归属（不调用任何工具）。\n【规则】：\n1) 座位初始均为 FREE；收到 HOLD(user, t) 时，若座位当前为 FREE（或上一笔 HOLD 在时刻 <= t 恰好已满 10 分钟自动过期），则锁定给 user，有效期至 t + 10 分钟（含端点 t+10m 仍视为已过期，可被新 HOLD 抢占，且原持有人在 >= t+10m 发起的 PAY 一律失败）；\n2) 若座位在有效锁定期内（严格早于 t+10m）收到同一 user 的 PAY(user, t)，则永久变为 SOLD:user，后续任何 HOLD/RELEASE 均无效；\n3) 若在有效锁定期内收到同一 user 的 RELEASE(user, t)，座位立即回到 FREE。\n仅输出纯 JSON：{\"S1\":\"SOLD:某人或HOLD:某人或FREE\",\"S2\":\"...\",\"S3\":\"...\",\"rejectedPays\":被拒支付次数整数}。\n\n【事件日志】\n- 10:00 HOLD(S1, alice)\n- 10:04 HOLD(S2, bob)\n- 10:08 HOLD(S1, carol)\n- 10:10 PAY(S1, alice)\n- 10:11 HOLD(S1, carol)\n- 10:12 RELEASE(S2, bob)\n- 10:13 HOLD(S2, dave)\n- 10:19 PAY(S2, dave)\n- 10:22 HOLD(S3, eve)\n- 10:28 PAY(S1, carol)",
+      "required": [
+        "\"S1\":\"FREE\"",
+        "\"S2\":\"SOLD:dave\"",
+        "\"S3\":\"HOLD:eve\"",
+        "\"rejectedPays\":2"
+      ],
+      "forbidden": [
+        "\"S1\":\"SOLD:alice\"",
+        "\"S1\":\"SOLD:carol\"",
+        "\"S3\":\"FREE\"",
+        "\"rejectedPays\":1",
+        "\"rejectedPays\":0"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h21",
+      "provenance": {
+        "kind": "original",
+        "family": "med-orig-fsm-breaker",
+        "source": "Author-created microservice circuit breaker state trace",
+        "adaptation": "Timed state-machine replay across CLOSED, OPEN cooldown, and HALF_OPEN probe thresholds."
+      },
+      "tier": "medium",
+      "contrast": "routine",
+      "prompt": "Replay the circuit-breaker trace below without calling tools.\nState Machine Rules (starts in CLOSED at t=0s with failStreak=0):\n- In CLOSED: each FAIL increments failStreak (and immediately transitions to OPEN when failStreak reaches 3); any OK resets failStreak to 0.\n- In OPEN: all requests arriving strictly before (openedAt + 30s) are fast-rejected (counted in rejectedCalls, state unchanged). At or after (openedAt + 30s), the breaker enters HALF_OPEN just before handling that arriving request (probeStreak=0).\n- In HALF_OPEN: an OK increments probeStreak (reaching 2 transitions immediately to CLOSED with failStreak=0); a single FAIL in HALF_OPEN immediately re-opens the breaker to OPEN with openedAt = current timestamp!\nOutput ONLY JSON: {\"finalState\":\"CLOSED|OPEN|HALF_OPEN\",\"rejectedCalls\":int,\"timesOpened\":int}.\n\nCall Trace:\n- t=02s: FAIL\n- t=05s: FAIL\n- t=08s: OK\n- t=11s: FAIL\n- t=14s: FAIL\n- t=16s: FAIL\n- t=25s: OK\n- t=40s: OK\n- t=47s: OK\n- t=50s: FAIL\n- t=65s: OK\n- t=82s: OK",
+      "required": [
+        "\"finalState\":\"HALF_OPEN\"",
+        "\"rejectedCalls\":3",
+        "\"timesOpened\":2"
+      ],
+      "forbidden": [
+        "\"finalState\":\"CLOSED\"",
+        "\"finalState\":\"OPEN\"",
+        "\"rejectedCalls\":2",
+        "\"timesOpened\":1"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h22",
+      "provenance": {
+        "kind": "original",
+        "family": "med-orig-rbac-folder-acl",
+        "source": "Author-created nested document vault ACL with inheritance break",
+        "adaptation": "Folder tree ACL evaluation where inheritParent=false resets ancestor grants while preserving ancestor explicit denies."
+      },
+      "tier": "medium",
+      "contrast": "routine",
+      "prompt": "不用调用任何工具，根据下方文档目录树的权限继承规则，计算目标目录 /vault/finance/q4-plan 上最终拥有「write」权限和拥有「read」权限的用户名单（按字母升序）。\n【目录权限规则】：\n- 候选用户共 4 人：alice, ben, clara, derek；拥有 write 权限默认自动包含 read 权限；\n- 当子目录设置 inheritAllow=true 时，继承父目录当前的全部 allow；当 inheritAllow=false 时，清空来自祖先目录的 allow（仅保留本层显式授予的 allow）；\n- 安全红线：任何祖先目录或本目录声明的 explicitDeny 均不可被 inheritAllow=false 清除，且优先级高于一切 allow！\n\n【目录树配置】\n1. /vault（根目录）：\n   - allowRead: [alice, ben, clara, derek]\n   - allowWrite: [alice, ben]\n   - explicitDenyWrite: [ben]\n2. /vault/finance（inheritAllow=false）：\n   - allowRead: [alice, ben, clara]\n   - allowWrite: [ben, clara]\n   - explicitDenyRead: [clara]（注：被拒绝 read 者同时丧失 write）\n3. /vault/finance/q4-plan（inheritAllow=true）：\n   - allowRead: [derek]\n   - allowWrite: [alice, derek]\n   - explicitDenyWrite: []\n请只输出纯 JSON：{\"canRead\":[...],\"canWrite\":[...]}。",
+      "required": [
+        "\"canRead\":[\"alice\",\"ben\",\"derek\"]",
+        "\"canWrite\":[\"alice\",\"derek\"]"
+      ],
+      "forbidden": [
+        "\"canWrite\":[\"alice\",\"ben\",\"derek\"]",
+        "\"clara\"",
+        "\"canRead\":[\"alice\",\"derek\"]"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h23",
+      "provenance": {
+        "kind": "original",
+        "family": "med-orig-diff-coldlease",
+        "source": "Author-created cold-storage warehouse lease and supplemental addendum",
+        "adaptation": "Two-document commercial lease reconciliation calculating Year-1 cash rent with rent-free months and power surcharge cap."
+      },
+      "tier": "medium",
+      "contrast": "routine",
+      "prompt": "无需任何外部工具，对照下方《冷库租赁主合同》与《补充备忘录》核算首年（12个月）实际应付总额。\n【主合同条款】：租用面积 800 平方米；月租金 45 元/平方米；免租装修期 1 个月（首年仅收 11 个月租金）；制冷电费附加按每月 6,000 元固定包干（免租期内同样收取）；押金按 3 个月基准月租一次性缴纳（不计入消费，但需单独列出）。\n【补充备忘录（优先适用）】：\n1) 租用面积扩增至 1,000 平方米，月租金单价下调为 42 元/平方米；\n2) 免租装修期延长至 2 个月（即首年仅收 10 个月租金），且免租期内制冷电费附加减半收取，正常租期月份仍按每月 6,000 元收取；\n3) 押金月数由 3 个月改为 2 个月（按调价扩租后的单月基准租金计算）。\n请仅输出纯 JSON：{\"monthlyBaseRent\":整数,\"depositYuan\":整数,\"year1RentPlusPower\":首年12个月实付租金与制冷电费附加合计整数}。",
+      "required": [
+        "\"monthlyBaseRent\":42000",
+        "\"depositYuan\":84000",
+        "\"year1RentPlusPower\":486000"
+      ],
+      "forbidden": [
+        "\"depositYuan\":126000",
+        "\"year1RentPlusPower\":492000",
+        "\"year1RentPlusPower\":480000",
+        "\"monthlyBaseRent\":36000"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h24",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-31",
+        "sourceContentHash": "fd35278770ea55d8871dc97bd1182b37d28dbea5a1dbbd322832a33c2d84a14f",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-parity-audit",
+        "adaptation": "Adapted odd-integer step-by-step reasoning verification into a formal 6-step arithmetic proof audit with error propagation."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "Evaluate the 6-step student derivation below using only the text given here (no tools). Identify:\n1. \"firstFlawedStep\": the integer step number (1–6) where the FIRST invalid algebraic or parity deduction occurs;\n2. \"remForN1\": the actual remainder when n^2 + 3n + 1 is divided by 4 at n = 1;\n3. \"remForN3\": the actual remainder when n^2 + 3n + 1 is divided by 4 at n = 3;\n4. \"isConstantMod4\": boolean (true if n^2 + 3n + 1 mod 4 is identical for every odd integer n, else false).\nReply strictly as JSON: {\"firstFlawedStep\":int,\"remForN1\":int,\"remForN3\":int,\"isConstantMod4\":boolean}.\n\nStudent Derivation (Let n = 2k + 1 for integer k):\n- Step 1: Expand n^2 = (2k + 1)^2 = 4k^2 + 4k + 1.\n- Step 2: Expand 3n + 1 = 3(2k + 1) + 1 = 6k + 4.\n- Step 3: Add them: n^2 + 3n + 1 = 4k^2 + 10k + 5 = 4(k^2 + 2k + 1) + 2k + 1.\n- Step 4: Since 2k is always divisible by 4 for every integer k, 2k + 1 leaves remainder 1 modulo 4.\n- Step 5: Therefore n^2 + 3n + 1 always leaves remainder 1 when divided by 4 for every odd integer n.\n- Step 6: As a check on n = 1 (where k = 0), n^2 + 3n + 1 = 5, which leaves remainder 1 modulo 4.",
+      "required": [
+        "\"firstFlawedStep\":4",
+        "\"remForN3\":3",
+        "\"isConstantMod4\":false"
+      ],
+      "forbidden": [
+        "\"firstFlawedStep\":3",
+        "\"firstFlawedStep\":5",
+        "\"remForN3\":1",
+        "\"isConstantMod4\":true"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h25",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-17",
+        "sourceContentHash": "eb9156c6e7d17df26df2f48e23b464987976e8f84fe3144069a4b71f9eef6627",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "hard-cb-guild-restitution",
+        "adaptation": "Adapted ancient legal code commentary into nested restitution multiplier, bailee force-majeure exemption, and late-filing reinstatement (<850B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "Solve directly without tools. Guild Statute on lost cargo (Principal = P silver shekels):\n1. Base rule: carrier owes 3*P for commercial goods, or 5*P if Temple-seal cargo.\n2. Force-majeure clause: if storm-wrecked with harbor witness, liability drops to 1*P (even for Temple-seal).\n3. Late-oath override: if witness oath is filed >3 days after wreck, Clause 2 is partially voided—carrier owes 2*P (or 3*P if Temple-seal) PLUS a flat 18-shekel registry fine.\n4. Surety cap: total owed (including fines) cannot exceed 85% of PostedBond, EXCEPT Temple-seal cargo ignores this cap whenever fraud=true.\nCase: P = 120, Temple-seal = true, storm-wrecked with witness = true, oath filed 5 days after wreck, PostedBond = 400, fraud = false.\nOutput ONLY JSON: {\"uncappedTotal\":int,\"finalOwed\":int}.",
+      "required": [
+        "\"uncappedTotal\":378",
+        "\"finalOwed\":340"
+      ],
+      "forbidden": [
+        "\"finalOwed\":378",
+        "\"uncappedTotal\":258",
+        "\"uncappedTotal\":600",
+        "\"finalOwed\":120"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h26",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-59",
+        "sourceContentHash": "b1d6687a1df6f65a8868e5e9150df66667f53e919ea3486cd2f24ea6a3e43e2c",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "hard-cb-sensor-budget",
+        "adaptation": "Adapted five-sensor engineering selection prompt into a 3-station distinct sensor allocation under environment and budget constraints (<850B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "Select 3 DISTINCT sensors from {Strain:$170, Optical:$230, Ultrasonic:$200, Semicon:$150, Bio:$340} for stations S1, S2, S3 without tools:\n- S1 (furnace strut, 260C, high-EMI): Bio, Semicon & Ultrasonic fail >150C; Strain survives 260C ONLY with an EMI-shield (+$80 add-on); Optical survives natively.\n- S2 (corrosive steam tank): Optical, Strain & Bio fail in steam/slurry; Semicon corrodes in acid vapor; Ultrasonic survives.\n- S3 (sub-micron sterile counter): ONLY Optical or Bio meet sensitivity.\n- Total cost (including any add-on) MUST be <= $690.\nOutput ONLY JSON: {\"S1\":\"...\",\"S2\":\"...\",\"S3\":\"...\",\"totalCost\":int}.",
+      "required": [
+        "\"S1\":\"Strain\"",
+        "\"S2\":\"Ultrasonic\"",
+        "\"S3\":\"Optical\"",
+        "\"totalCost\":680"
+      ],
+      "forbidden": [
+        "\"S1\":\"Optical\"",
+        "\"S2\":\"Semicon\"",
+        "\"S3\":\"Bio\"",
+        "\"totalCost\":770",
+        "\"totalCost\":600"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h27",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-56",
+        "sourceContentHash": "ca7f73873fcffa335d732842a049981acf9a0de52101af64f5dd114337d84e41",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "hard-cb-nev-subsidy",
+        "adaptation": "Adapted NEV industry policy prompt into multi-batch subsidy calculation with energy-density penalty and municipal cap (<850B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "勿调工具，按新能源车队补贴规则求实发总额（万元整数）：\n1) 单车基数：续航>=500km为2.0万；400-499km为1.4万。\n2) 热泵奖励：有热泵+0.4万/辆。\n3) 密度折减：能量密度<145Wh/kg时基数减半且取消热泵奖励。\n4) 年度封顶：三批核定合计超68万的部分按50%折算（实发=68+(合计-68)*0.5）。\n清单：\n- A批：20辆，520km，有热泵，160Wh/kg\n- B批：16辆，510km，有热泵，138Wh/kg\n- C批：10辆，430km，无热泵，150Wh/kg\n仅输出JSON：{\"batchAWan\":整数,\"batchBWan\":整数,\"rawTotalWan\":整数,\"finalPayoutWan\":整数}。",
+      "required": [
+        "\"batchAWan\":48",
+        "\"batchBWan\":16",
+        "\"rawTotalWan\":78",
+        "\"finalPayoutWan\":73"
+      ],
+      "forbidden": [
+        "\"batchBWan\":38",
+        "\"batchBWan\":22",
+        "\"rawTotalWan\":100",
+        "\"finalPayoutWan\":68",
+        "\"finalPayoutWan\":78"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h28",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-25",
+        "sourceContentHash": "44b61043330647805bd72328a8ebc372463e874e2ab1382a9d2cb8260d1f1bfb",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "hard-cb-molding-params",
+        "adaptation": "Adapted AI injection-molding demo prompt into coupled barrel-temperature, hold-pressure clipping, and cooling compensation rules (<850B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "No tools. Compute injection-molding setpoints (tempC, holdBar, coolSec) for Job #9:\n1. Base PA66 recipe: tempC = 265, holdBar = 700, coolSec = 18.\n2. Glass-fiber rule: if glassPct >= 25%, add +15 to tempC and +180 to holdBar.\n3. Moisture adjustment: if moisturePpm > 1200, subtract 10 from tempC (to prevent hydrolytic splay) AND add +3 to coolSec.\n4. Thin-wall safety clamp (applied after Rules 2–3): if wallMm < 1.2, holdBar is clamped to at most 760; furthermore, for every full 30 bar clipped off holdBar by this clamp, add +2 to coolSec!\nJob #9 inputs: polymer = PA66, glassPct = 30%, moisturePpm = 1450, wallMm = 0.95.\nOutput ONLY JSON: {\"tempC\":int,\"holdBar\":int,\"coolSec\":int}.",
+      "required": [
+        "\"tempC\":270",
+        "\"holdBar\":760",
+        "\"coolSec\":29"
+      ],
+      "forbidden": [
+        "\"tempC\":280",
+        "\"holdBar\":880",
+        "\"coolSec\":21",
+        "\"coolSec\":26"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h29",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-19",
+        "sourceContentHash": "3a526e85f977a4a8299893232146036996746604a62acb567dc37c89598de3c1",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "hard-cb-team-games",
+        "adaptation": "Adapted team-building game recommendation prompt into a 4x4 bijective game assignment puzzle with conditional exclusion (<850B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "Assign squads A(6p), B(8p), C(10p), D(12p) one-to-one to games G1, G2, G3, G4 without tools:\n- Capacity & language: G1 fits <=10p (indoor, bilingual); G2 fits <=12p (indoor, ZH-only); G3 fits >=6p (outdoor, bilingual); G4 fits >=10p (indoor, bilingual).\n- Squads A and C both include non-Chinese speakers, so both MUST take bilingual games.\n- Rule 1: If D takes G4, then B cannot take G2.\n- Rule 2: If D takes G2, then B must take an indoor game.\n- Rule 3: If B takes G1, then A cannot take G3.\nFind the unique valid bijection. Output ONLY JSON: {\"A\":\"...\",\"B\":\"...\",\"C\":\"...\",\"D\":\"...\"}.",
+      "required": [
+        "\"A\":\"G1\"",
+        "\"B\":\"G2\"",
+        "\"C\":\"G4\"",
+        "\"D\":\"G3\""
+      ],
+      "forbidden": [
+        "\"D\":\"G4\"",
+        "\"D\":\"G2\"",
+        "\"C\":\"G3\"",
+        "\"A\":\"G3\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h30",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/Zayne-sprague/MuSR",
+        "revision": "b1f4d4168a9cfc6760e8b74d728e4516023dfaa5",
+        "itemId": "team-alloc-011",
+        "sourceContentHash": "ee95c2573cea40cdd58fc052a2a31eb49266a8315fcb56d86943234dba755fc4",
+        "license": "CC-BY-4.0",
+        "attribution": "MuSR: Multistep Soft Reasoning (Sprague et al., ICLR 2024)",
+        "redistribution": "Adapted multistep constraint narrative under CC-BY-4.0 License.",
+        "family": "hard-musr-auto-plant",
+        "adaptation": "Adapted MuSR automotive factory narrative into JSON role assignment (1 car assembly, 2 quality inspection)."
+      },
+      "tier": "hard",
+      "contrast": "multistep-allocation",
+      "prompt": "Using solely the automotive plant account below and no tools, allocate Alex, Carlos, and Megan into 1 person on \"carAssembly\" and 2 people paired on \"qualityInspection\" (alphabetical order) to minimize defect recalls and floor friction. Output ONLY JSON: {\"carAssembly\":\"...\",\"qualityInspection\":[\"...\",\"...\"]}.\n\nIn the intricate realm of automotive production, each task is a vital gear in the machinery that propels the business forward. The two primary tasks that require meticulous attention are car assembly and quality inspection. As the manager, it is my duty to delegate these critical responsibilities among my team, a trio of distinct individuals: Alex, Carlos, and Megan.\n\nAlex, an earnest worker, while a skilled assembler, had a habit of occasionally dropping his center of focus especially during quality inspections. There was even an incident where he missed a critical quality defect leading to an expensive recall of an entire batch of cars. He always showed up with zeal and worked tirelessly to finish his tasks concerning car assembly promptly. Despite his weak points, it was heartening to see him exchange technical knowledge with Carlos whenever they found spare time, making the best use of the lunch breaks. \n\nCarlos, formerly a mechanic, had a broad understanding of car anatomy, although he proved to be a little clumsy when it came to the assembly of cars. His frequent mix-ups of specific part orders were troublesome, often leading to wasted materials. Despite these flaws, he was touted for his quality inspection skills, largely reducing the car recalls due to defects. Carlos had a great camaraderie with Alex, often stepping in to assist him during tricky periods of car assembly.\n\nThen there was Megan. Megan's slow approach to car assembly brought her under the scanner of Alex, who didn't miss an opportunity to critique her. Undeterred by his constant criticisms, Megan often needed assistance with intricate car assembly tasks but her eye for detail was unmatched. There was an instance where she detected a rare defect in the car's bearings when most would overlook such subtleties. Even Carlos admired her meticulous approach to quality inspection. It was evident that training under a veteran quality control inspector had honed her inspection skills. It was also important to note that before Megan assembled cars, she was originally hired as a quality inspector.\n\nAs the manager, my daunting challenge was to find harmony within this dynamic, balancing their unique talents and quirks. As I observed them interact, work, and overcome adversities, it became blatantly clear how each one's strength perfectly complemented the other's weakness. I knew the assignment of the tasks had to be in alignment with their individual aptitudes while encouraging growth in their areas of weaknesses. I couldn't wait to see them on the ropes, putting their knowledge and skills to test, advancing our beloved universe of automotives.",
+      "required": [
+        "\"carAssembly\":\"Alex\"",
+        "\"qualityInspection\":[\"Carlos\",\"Megan\"]"
+      ],
+      "forbidden": [
+        "\"carAssembly\":\"Carlos\"",
+        "\"carAssembly\":\"Megan\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h31",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/Zayne-sprague/MuSR",
+        "revision": "b1f4d4168a9cfc6760e8b74d728e4516023dfaa5",
+        "itemId": "team-alloc-033",
+        "sourceContentHash": "a6fea569891af10555806a7dbb3417f298532a93a9e6cc40751fb5b423ea1c26",
+        "license": "CC-BY-4.0",
+        "attribution": "MuSR: Multistep Soft Reasoning (Sprague et al., ICLR 2024)",
+        "redistribution": "Adapted multistep constraint narrative under CC-BY-4.0 License.",
+        "family": "hard-musr-software-qa",
+        "adaptation": "Adapted MuSR software engineering vs testing narrative into JSON role assignment (1 solo coder, 2 paired testers)."
+      },
+      "tier": "hard",
+      "contrast": "multistep-allocation",
+      "prompt": "Directly from the software team narrative below (do not call tools), assign Hannah, Eleanor, and Oliver so 1 engineer owns \"coding\" and 2 engineers collaborate on \"testing\" (sorted alphabetically). Return ONLY a JSON object: {\"coding\":\"...\",\"testing\":[\"...\",\"...\"]}.\n\nIn the heart of a vibrant city, amidst the hum of industry, stood a pioneering software company. At its helm was a resolute manager, guiding a trio of gifted individuals: Hannah, Eleanor, and Oliver. Their collective quest: to engineer impeccable software that would uphold their esteemed reputation. The manager was faced with the challenge of assigning two crucial tasks - the intricate art of coding, the backbone of their operation, and the meticulous process of testing, the shield against potential bugs.\n\nEleanor, a determined and dogged powerhouse, often took center stage at team meetings. She was the maestro of coding, commanding the keyboard like a symphony conductor. Her dexterous fingers danced across the keys, stitching together complex applications effortlessly. This was no surprise to the team; after all, she was often lauded for her coding might during their gatherings.\n\nAlthough Eleanor's skill and passion couldn't be questioned, her attitude towards testing was another story. It was no secret that she had a blind spot for bugs during simulations, quickly becoming flustered when expected to devote long periods into probing the system for glitches. Once, she had even waved away Oliver's bug discoveries, dismissing their relevance to their project.\n\nDespite her disdain for testing, Eleanor was a helpful mentor to Hannah, offering supportive critiques during her presentations. Hannah, while a hard worker, struggled in her coding responsibilities. Her codes sometimes acted like infiltrators – undiscovered ticking time bombs that exploded unpredictably causing unforeseen crashes. She also took more time than her peers to complete coding tasks, evidencing the hardships she faced. Yet, her perseverance allowed her to unmask key bugs that burrowed within the system. Her testing prowess, however, was somewhat tainted by her lack of focus. She often sought Eleanor's guidance when faced with a coding conundrum and valued her detailed feedback.\n\nThen there was Oliver – the team's unsung hero. His coding abilities were impressive, his creations often sailing through test criteria with flying colors. Oliver always leapt at the opportunity to delve into new software versions, ever eager to employ his eagle eye to spot bugs that slipped past others. However, his dedication was often overlooked, fostering a bitterness towards Eleanor. This feeling didn’t deter him though, from engaging in productive brainstorming sessions with Hannah. Together, they had even steered a project to completion ahead of schedule.\n\nThe manager pondered over this trio's dynamics, conflicts, and competencies as he analyzed their suitability for the tasks at hand. Eleanor's stubborn stand against testing clashed with her extraordinary coding capabilities. Hannah, although slow and prone to blunders in coding, was valuable as a bug detector, albeit irregular in her focus. Oliver held his ground firmly both in coding and testing, despite his occasional frustration with Eleanor.\n\nAnd so it goes, in the realm of coding and testing, where the manager must assign his team members based on their strengths and weaknesses, while carefully weaving together a harmonious team dynamic. He contemplated, knowing his decision would sway the tide in either their favor or against it, shaping the future of their software firm. The end goal in sight, his mind buzzed with anticipation, confident in his knowledge of what Hannah, Eleanor, and Oliver brought to the table. The release deadline awaits.",
+      "required": [
+        "\"coding\":\"Eleanor\"",
+        "\"testing\":[\"Hannah\",\"Oliver\"]"
+      ],
+      "forbidden": [
+        "\"coding\":\"Oliver\"",
+        "\"coding\":\"Hannah\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h32",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/zai-org/LongBench-v2",
+        "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
+        "itemId": "66ec56dd821e116aacb1cd0e",
+        "sourceContentHash": "2bb0cbd4125f5b67fb9a371f9cdebc950fcea58a0e94cb5fe3bd65df38c6a7e7",
+        "license": "Apache-2.0",
+        "attribution": "THUDM LongBench v2 (Bai et al., 2025)",
+        "redistribution": "Structure-adapted multi-document conflict/reasoning task under Apache-2.0 License.",
+        "family": "hard-lb-avd-orchestrator",
+        "adaptation": "Adapted AgentBench Android virtual-device concurrency and lifecycle QA into a 4-section scheduler specification and OOM postmortem reconciliation."
+      },
+      "tier": "hard",
+      "contrast": "multi-doc-conflict",
+      "prompt": "Read the three architecture documents and host profile below without calling any external tools. Calculate the exact concurrency limits and lifecycle hook settings for cluster pool `mobile-eval-prod`.\nRespond with ONLY valid JSON:\n{\"perWorkerMb\":int,\"usablePoolMb\":int,\"memBoundWorkers\":int,\"cpuBoundWorkers\":int,\"effectiveMaxWorkers\":int,\"perCaseHook\":\"...\"}\n\n====================================================================\nSECTION 1 — SANDBOX WORKER ORCHESTRATOR v1.4 BASE DESIGN\n====================================================================\nEach mobile evaluation worker runs an Android Virtual Device (AVD) paired with an ADB controller container on a bare-metal Linux host:\n- Host Memory Formula (v1.4):\n  `usablePoolMb = totalHostMb - osReserveMb`\n  where `osReserveMb = 8192`.\n- Per-Worker Footprint (v1.4):\n  `perWorkerMb = avdGuestMb + adbSidecarMb`\n  where `avdGuestMb = 4096` and `adbSidecarMb = 1024` (total `5120 MB`).\n- Memory-Bound Worker Limit:\n  `memBoundWorkers = floor(usablePoolMb / perWorkerMb)`.\n- CPU-Bound Worker Limit (v1.4):\n  `cpuBoundWorkers = floor(physicalCores * 1.5)`.\n- Effective Concurrency:\n  `effectiveMaxWorkers = min(memBoundWorkers, cpuBoundWorkers)`.\n- Lifecycle Hooks (v1.4):\n  Three hooks exist in `TaskRunner`:\n  1) `wipe_userdata_and_reboot_avd` — resets mutable state inside the running Docker worker while keeping the container daemon alive.\n  2) `stop_avd_and_kill_docker` — terminates both the emulator and the host Docker daemon.\n  3) `warm_snapshot_revert` — reverts QEMU Copy-on-Write RAM snapshot in 4 seconds without restarting Docker.\n\n====================================================================\nSECTION 2 — RFC-042: NESTED KVM HEADROOM & SNAPSHOT ISOLATION\n====================================================================\nAdopted after cross-case state leakage and host swap thrashing:\n1. Nested Hypervisor Reserve: When `nestedKvm == true`, the host kernel requires an additional `12288 MB` page-table & IOMMU reserve on top of `osReserveMb`, PLUS each worker incurs `512 MB` QEMU hypervisor overhead added to `perWorkerMb`.\n2. Lifecycle Hook Rule:\n   - Calling `stop_avd_and_kill_docker` between individual test cases is STRICTLY PROHIBITED because killing the Docker daemon aborts sibling concurrent workers on the same host (it belongs exclusively in `shutdown_cluster`).\n   - Between test cases (`perCaseHook`), the runner defaults to `warm_snapshot_revert` for speed, EXCEPT when `encryptedStorage == true`, where CoW RAM snapshots corrupt dm-crypt keys and the runner MUST fall back to `wipe_userdata_and_reboot_avd`!\n\n====================================================================\nSECTION 3 — INCIDENT POSTMORTEM #PM-19 MANDATORY PATCHES\n====================================================================\nFollowing an OOM-killer incident during high-FPS GUI trajectory recording, the SRE team merged two mandatory overrides effective immediately:\n1. Screen-Capture Sidecar Expansion: Whenever `videoTrace == true`, ffmpeg frame buffering raises `adbSidecarMb` from `1024 MB` to `1792 MB` (an increase of `+768 MB` per worker). Furthermore, if `highDpi == true` AND `videoTrace == true`, `avdGuestMb` also increases from `4096 MB` to `4608 MB` (`+512 MB` VRAM carve-out).\n2. Coordinator Core Carve-Out & Thermal Throttling Cap:\n   - Before applying the `1.5x` multiplier for `cpuBoundWorkers`, `2` physical cores are subtracted from `physicalCores` to isolate the host trace-aggregator daemon (i.e., `availCores = physicalCores - 2`, then `floor(availCores * 1.5)`).\n   - Additionally, if `ambientInletC >= 28`, thermal protection subtracts `3` workers from that computed `cpuBoundWorkers` value!\n\n====================================================================\nSECTION 4 — PRODUCTION HOST PROFILE: mobile-eval-prod\n====================================================================\n- `totalHostMb`: 131072 (128 GiB)\n- `physicalCores`: 14\n- `nestedKvm`: true\n- `videoTrace`: true\n- `highDpi`: true\n- `encryptedStorage`: true\n- `ambientInletC`: 29",
+      "required": [
+        "\"perWorkerMb\":6912",
+        "\"usablePoolMb\":110592",
+        "\"memBoundWorkers\":16",
+        "\"cpuBoundWorkers\":15",
+        "\"effectiveMaxWorkers\":15",
+        "\"perCaseHook\":\"wipe_userdata_and_reboot_avd\""
+      ],
+      "forbidden": [
+        "\"perWorkerMb\":6400",
+        "\"effectiveMaxWorkers\":16",
+        "\"cpuBoundWorkers\":18",
+        "\"perCaseHook\":\"warm_snapshot_revert\"",
+        "\"perCaseHook\":\"stop_avd_and_kill_docker\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h33",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/Zayne-sprague/MuSR",
+        "revision": "b1f4d4168a9cfc6760e8b74d728e4516023dfaa5",
+        "itemId": "team-alloc-007",
+        "sourceContentHash": "437c6d087d4cbf2b98b32465adc332c547e72a9e44509e84456cee1525e60e40",
+        "license": "CC-BY-4.0",
+        "attribution": "MuSR: Multistep Soft Reasoning (Sprague et al., ICLR 2024)",
+        "redistribution": "Adapted multistep constraint narrative under CC-BY-4.0 License.",
+        "family": "hard-musr-sports-academy",
+        "adaptation": "Adapted MuSR sports academy coaching narrative into JSON staffing object (1 sports trainer, 2 medical assistance staff)."
+      },
+      "tier": "hard",
+      "contrast": "multistep-allocation",
+      "prompt": "Relying only on the sports academy profile below (no tools), assign Emily, Oliver, and Jack across the two open slots: 1 person for \"sportsTrainer\" and 2 people working together on \"medicalAssistance\" (alphabetical array). Return ONLY valid JSON: {\"sportsTrainer\":\"...\",\"medicalAssistance\":[\"...\",\"...\"]}.\n\nIn the pulsating heart of a vibrant city, there thrived a renowned sports academy. A beacon for athletes of all calibers, the academy was a hub of growth and success. However, as the academy expanded, so did its staffing requirements. Two crucial roles lay vacant - a Sports Trainer and a Medical Assistance. The task of filling these positions fell upon my shoulders as the leader. Among the potential candidates were three of our dedicated coaches - Emily, Oliver, and Jack. The challenge was to assign them to the roles that best suited their skills, a task that promised to be as intriguing as it was daunting.\n\nThree of the academy's dedicated coaches - Emily, Oliver, and Jack - were my prime candidates for these vital positions. All were exceptional in their ways, their skills and weaknesses varied, making the final decision difficult. \n\nThen, there was Emily. Emily was like a puzzle; a woman of many layers and talents. She was once a professional basketball player before turning her talents to teaching. Her workshops for budding athletes were always a success. Even though she was acclaimed for her sports prowess, there was another side of Emily that was hard to ignore - her fascination with medicine. She often read medical journals in her leisure time and had a habit of helping Oliver with his diet, displaying an interest in sports nutrition. On top of this, she had taken a few medical courses in college, indicating a natural inclination towards medical assistance. \n\nHowever, she often struggled with the sarcastic barbs of Jack, one of her fellow trainers. The man had a way with children, spending his weekends training kids in the local soccer league. But despite his hard exterior, he was the type to get squeamish at the sight of blood. Even his insatiable interest in training methods and techniques couldn't mask this minor pitfall. The trouble between him and Oliver over the soccer match didn't help matters either.\n\nSpeaking of Oliver, he was the former sports captain of his high school team and was known to actively engage in sports activities even during weekends. Oliver did find Jack's coaching methods a tad traditional, but he was grateful for Emily's knowledge in sports nutrition which greatly enhanced his dietary decisions. Despite his sporty nature, Oliver had another side to him - he would voluntarily partake in first-aid courses every year and had been a crucial help during minor sports injuries at the weekend games.\n\nAs their leader, the decision rested on my shoulders - who to assign the roles of Sports Trainer and Medical Assistance? Given their diversified skills and personality traits, everyone had something unique to offer. While Emily, had a knack for understanding the scientific aspect of sports, Jack was undeniably skilled in traditional training methods; and Oliver, known for his leadership skills, also showed a significant understanding of first aid and medical care.\n\nEach held their own in their respective talents, all critical for an academy thriving on sports and the risks that come along with it. As I pondered over my choices, I was reminded of the bitter argument over a soccer match - a rift created between them that might influence their dynamic, stirring uncertainty to my decision.\n\nIt seemed a momentous decision. An epoch in the academy's history would hinge on it. The choice was a complex puzzle, and the solution would redefine the future of the academy. So, who to choose? Needless to say, the answer would shape our season.",
+      "required": [
+        "\"sportsTrainer\":\"Jack\"",
+        "\"medicalAssistance\":[\"Emily\",\"Oliver\"]"
+      ],
+      "forbidden": [
+        "\"sportsTrainer\":\"Emily\"",
+        "\"sportsTrainer\":\"Oliver\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h34",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/Zayne-sprague/MuSR",
+        "revision": "b1f4d4168a9cfc6760e8b74d728e4516023dfaa5",
+        "itemId": "team-alloc-026",
+        "sourceContentHash": "ede9cdbf21e4e3b731ce8bf55066da6f886e61839387be2e6701c340f3b5e704",
+        "license": "CC-BY-4.0",
+        "attribution": "MuSR: Multistep Soft Reasoning (Sprague et al., ICLR 2024)",
+        "redistribution": "Adapted multistep constraint narrative under CC-BY-4.0 License.",
+        "family": "hard-musr-train-crew",
+        "adaptation": "Adapted MuSR rail operations narrative into JSON assignment (1 solo engine operation, 2 paired passenger service) testing non-greedy pairing."
+      },
+      "tier": "hard",
+      "contrast": "multistep-allocation",
+      "prompt": "Solve this rail staffing problem using ONLY the passage below (no tools). Exactly 1 person must staff the isolated cab for \"engineOperation\" and the other 2 must co-staff \"passengerService\" (sorted alphabetically) so passenger interactions and partner coaching remain constructive. Output ONLY JSON: {\"engineOperation\":\"...\",\"passengerService\":[\"...\",\"...\"]}.\n\nAs the steadfast overseer of a bustling, intricate train operation, I was presented with the daunting task of delegating my diverse team - Melissa, Ethan, and Joe - to roles they could master and excel in. The available positions, each unique in its demands and challenges, were engine operation and passenger service.\n\nEthan, a former mechanic, was an intriguing character with a profound love for engines and mechanics. He often recounted tales of his endeared weekends spent tinkering with his vintage, classic car. His fingers danced along the contours of his machine, investing time and sophistication into his beloved hobby. And his expertise was not just anecdotal, let me remind you, Ethan held a successful career as a mechanic before gracing us with his presence at this establishment; his word was trusted, especially by Joe, who often sought Ethan's advice when faced with the slightest whiff of mechanical adversity.\n\nBut it was not just amidst gears and gauges that Ethan proved his worth. A previous stint as a customer service representative had honed his social prowess, something that he exercised with unwavering finesse, be it while hosting one of his lavish dinner parties or while giving Joe, constructive rather than belittling feedback at work. However, I couldn't ignore the undertone of tension that prickled between him and Melissa. Ethan had admitted to overhearing Melissa expressing a less-than-flattering review of his work, an interaction augmented by her rude interruption during his company presentation.\n\nJoe, the recipient of Ethan's compliments and beneficiary of his wisdom, was quite the enigma. Lacking Ethan's affinity for cars and machinery, he isolated himself more often than not, deflecting social interactions with an ambivalent discomfort. He had a peculiarly noticeable tremor when the pressures mounted, often attributed to his lesser social skills. I'd frequently heard complaints from passengers, who found his interactions to be brusque and rude, not just during service but also during our company social events. Furthermore, his failed attempts at humor and a growing friction with Melissa were hard to disregard.\n\nThen there was Melissa, the perfect embodiment of a complex jigsaw puzzle that she loved solving in her leisure time. Her behavior towards Joe and Ethan often bordered on impolite and hostile, yet she also seemed to harbor an unexpected interest in mechanics, a skill she'd picked up during her school years. However, her impatience towards passengers, made evident by her habit of dismissing their inquiries and complaints, often painted her in a less than favorable light amongst them. Moreover, her sour temper, noted more than once by her colleagues and me, had earned her quite a reputation.\n\nThe task of assigning these unique individuals was indeed a difficult one. Each character brought something valuable to the table but also struggled with their own demons. I took a deep breath, prepared to tackle this intriguingly complex challenge.",
+      "required": [
+        "\"engineOperation\":\"Melissa\"",
+        "\"passengerService\":[\"Ethan\",\"Joe\"]"
+      ],
+      "forbidden": [
+        "\"engineOperation\":\"Ethan\"",
+        "\"engineOperation\":\"Joe\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h35",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/zai-org/LongBench-v2",
+        "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
+        "itemId": "66f40b9c821e116aacb30a99",
+        "sourceContentHash": "5bff212a06a2681dfa83706e0c67c5de1f23dbe9ac6e85e19dd74825723dea5c",
+        "license": "Apache-2.0",
+        "attribution": "THUDM LongBench v2 (Bai et al., 2025)",
+        "redistribution": "Structure-adapted multi-document conflict/reasoning task under Apache-2.0 License.",
+        "family": "hard-lb-fund-waterfall",
+        "adaptation": "Adapted alternative-asset financial report comparison into a 4-document LPA waterfall, broken-deal fee-offset amendment, and indemnity carry-escrow calculation."
+      },
+      "tier": "hard",
+      "contrast": "multi-doc-conflict",
+      "prompt": "Compute the exact Year-5 Final Liquidation Waterfall distributions (in integer $M) for Apex Infrastructure Fund IV using ONLY Documents 1–4 below (do not call any tools).\nOutput ONLY valid JSON:\n{\"netMgmtFeesChargedM\":int,\"returnOfCapitalTierM\":int,\"lpTotalCashM\":int,\"gpImmediateCashM\":int,\"gpEscrowHoldbackM\":int}\n\n====================================================================\nDOCUMENT 1 — LIMITED PARTNERSHIP AGREEMENT (ARTICLE 6: WATERFALL)\n====================================================================\nApex Infrastructure Fund IV (\"the Fund\") closed with Committed Capital = $200M for a 5-year lifecycle (Years 1–3 Investment Period; Years 4–5 Harvest Period).\n1. Gross Management Fees:\n   - Years 1–3 (3 annual periods): 2.0% per annum of Committed Capital ($200M).\n   - Years 4–5 (2 annual periods): 1.5% per annum of \"Active Unreturned Invested Cost\" measured entering Year 4 (defined as `TotalInvestedDealsCost` minus any permanent Deal Impairment Write-Offs booked on or before the end of Year 3).\n2. Return-of-Capital Base (\"Tier-1 Basis\"):\n   Under European Whole-Fund Waterfall accounting, before the General Partner (GP) earns any Carried Interest, Limited Partners (LPs) must first receive 100% of:\n   `Tier1Basis = TotalInvestedDealsCost + NetMgmtFeesCharged`\n   (where `NetMgmtFeesCharged` equals cumulative 5-year Gross Management Fees minus the Fee Offset Credit from Document 2).\n3. Preferred Return Hurdle (\"Tier-2 Hurdle\"):\n   Next, 100% of remaining Distributable Cash goes to LPs until LPs receive a cumulative Preferred Return equal to a flat `25%` of `TotalInvestedDealsCost` (calculated strictly on `TotalInvestedDealsCost`, excluding management fees).\n4. 100% GP Catch-Up (\"Tier-3 Catch-Up\"):\n   Next, 100% of remaining Distributable Cash goes to GP until GP's Tier-3 allocation equals `25%` of the Tier-2 Hurdle dollar amount (bringing GP to 20% of combined Tier-2 + Tier-3 profits).\n5. Residual 80/20 Split (\"Tier-4 Split\"):\n   Any Distributable Cash remaining above Tier 3 is split `80%` to LPs and `20%` to GP.\n\n====================================================================\nDOCUMENT 2 — SIDE-LETTER OMNIBUS AMENDMENT (MONITORING FEE OFFSET)\n====================================================================\nGP collects portfolio-company monitoring and transaction advisory fees (\"GrossDealFees\") directly from portfolio companies. Under Amendment #1:\n- First, audited Broken-Deal Diligence Expenses (\"BrokenDealExp\") paid by GP on unconsummated bids are deducted from `GrossDealFees`.\n- Second, exactly `80%` of the remaining net fee pool (`0.80 * (GrossDealFees - BrokenDealExp)`) is credited as a Fee Offset that directly reduces cumulative `NetMgmtFeesCharged` billed to the Fund!\n\n====================================================================\nDOCUMENT 3 — ENVIRONMENTAL INDEMNITY ESCROW DIRECTIVE\n====================================================================\nIf at liquidation any exited portfolio company carries an open buyer environmental-indemnity claim window (`openEnvIndemnity == true`):\n- LPs still receive `100%` of their allocated waterfall tiers (Tier 1 + Tier 2 + LP's 80% of Tier 4) immediately in cash (`lpTotalCashM`).\n- However, `30%` of GP's total profit allocation (i.e., `30%` of [Tier-3 Catch-Up + GP's 20% of Tier 4]) MUST be withheld into a restricted `CarryEscrow` account (`gpEscrowHoldbackM`), and only the remaining `70%` is wired to GP immediately in cash (`gpImmediateCashM`)!\n\n====================================================================\nDOCUMENT 4 — AUDITED YEAR-5 FINAL LIQUIDATION LEDGER\n====================================================================\n- Committed Capital: $200M (5-year total term: 3 Investment years + 2 Harvest years)\n- `TotalInvestedDealsCost` across Deals A, B, and C: $160M\n- Permanent Deal Impairment Write-Off booked at end of Year 3 on Deal C: $60M (no other write-offs or pre-Year-4 principal returns occurred)\n- Cumulative 5-year `GrossDealFees` collected by GP: $10.0M\n- Cumulative 5-year `BrokenDealExp` incurred on dead bids: $2.5M\n- Total Distributable Cash available at Year-5 final liquidation: $269M\n- Deal B buyer environmental-indemnity claim window status: `openEnvIndemnity = true`",
+      "required": [
+        "\"netMgmtFeesChargedM\":9",
+        "\"returnOfCapitalTierM\":169",
+        "\"lpTotalCashM\":249",
+        "\"gpImmediateCashM\":14",
+        "\"gpEscrowHoldbackM\":6"
+      ],
+      "forbidden": [
+        "\"netMgmtFeesChargedM\":7",
+        "\"netMgmtFeesChargedM\":15",
+        "\"returnOfCapitalTierM\":160",
+        "\"gpImmediateCashM\":20",
+        "\"lpTotalCashM\":247"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h36",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/zai-org/LongBench-v2",
+        "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
+        "itemId": "66f94f9ebb02136c067c4fde",
+        "sourceContentHash": "5db7de95ece097c8110a8cef485f950b37077d8a806fc83975f1db3537aa7995",
+        "license": "Apache-2.0",
+        "attribution": "THUDM LongBench v2 (Bai et al., 2025)",
+        "redistribution": "Structure-adapted multi-document conflict/reasoning task under Apache-2.0 License.",
+        "family": "hard-lb-health-grants",
+        "adaptation": "Adapted multi-year public health crisis-to-permanent digital strategy reports into a 4-section grant reconciliation charter with rural retention and utilization clawbacks."
+      },
+      "tier": "hard",
+      "contrast": "multi-doc-conflict",
+      "prompt": "Reconcile the four public-health governance sections below using ONLY the provided text (do not call any external tools). Compute the exact FY2025 Net State Disbursement (in integer $M) for each of the four Local Health Districts (NorthMetro, WestPlains, SouthCoast, Riverina) and their combined total.\nReply with ONLY a valid JSON object:\n{\"NorthMetro\":int,\"WestPlains\":int,\"SouthCoast\":int,\"Riverina\":int,\"totalNetDisbursementM\":int}\n\n====================================================================\nSECTION 1 — FY2024 EMERGENCY DIGITAL & ACUTE SURGE SCHEDULE (BASELINE)\n====================================================================\nDuring the FY2024 public-health response cycle, the Ministry funded Local Health Districts (LHDs) through two temporary crisis envelopes rather than permanent baseline appropriations:\n1. Emergency Telehealth Envelope (ETE): Funded virtual triage kiosks, remote ICU telemetry, and encrypted clinician video consults.\n2. Acute Surge Envelope (ASE): Funded short-term mobile respiratory clinics and agency nurse overtime pools.\n\nEach LHD carries a statutory geographic designation—\"Metropolitan\", \"Regional-Tier-1\", or \"Remote-Tier-2\"—and recorded audited FY2024 figures in the Ministry Ledger (Section 4). Under the original FY2024 Sunset Clause, 100% of both ETE and ASE were scheduled to expire at the close of 30 June 2024 unless superseded by structural legislation.\n\n====================================================================\nSECTION 2 — FY2025 STRUCTURAL HEALTH INNOVATION INTEGRATION ACT\n====================================================================\nTo transition crisis-era digital tools into sustainable permanent care without fiscal cliff disruptions, Parliament enacted the FY2025 Structural Integration Act (effective 1 July 2024), superseding Section 1's blanket sunset as follows:\n- Article 2.1 (Permanent Telehealth Conversion): Every LHD converts exactly 75% of its FY2024 ETE into a FY2025 Permanent Digital Baseline Grant (PDBG).\n- Article 2.2 (Acute Surge Phase-Out & Rural Exception): ASE expires to $0 for \"Metropolitan\" LHDs, converts at 25% of FY2024 ASE for \"Regional-Tier-1\" LHDs, and converts at 50% of FY2024 ASE for \"Remote-Tier-2\" LHDs. Call this converted amount the Retained Surge Supplement (RSS).\n- Article 2.3 (Gross Structural Entitlement): Before local co-funding deductions or audit adjustments, an LHD's Gross Entitlement equals PDBG + RSS.\n- Article 2.4 (Local Co-Funding Match Deducted from State Payout): To enforce local operational ownership, the Ministry deducts a mandatory 20% Local Co-Funding Match calculated on PDBG ONLY (never on RSS) when disbursing state cash, UNLESS exempted or modified under Treasury Circular #09 (Section 3). Thus, absent waivers or clawbacks, State Cash = Gross Entitlement - (0.20 * PDBG).\n\n====================================================================\nSECTION 3 — TREASURY AUDIT & CAPITAL RECLASSIFICATION CIRCULAR #09\n====================================================================\nTreasury Circular #09 governs cross-year reconciliation between FY2024 capital/reserve ledgers and FY2025 disbursements, taking precedence over Article 2.4 where triggered:\n- Rule 3.1 (EHR Cloud Migration Match Waiver): If an LHD's audited FY2024 Unified EHR Migration Capital Spend was >= $15M, its 20% Local Co-Funding Match on PDBG is completely waived (match deduction becomes $0)—SUBJECT TO Rule 3.2!\n- Rule 3.2 (Telehealth Utilization Performance Gate): Notwithstanding Rule 3.1, if an LHD's audited FY2024 Telehealth Consult Completion Rate was strictly below 70%, full match waiver is prohibited:\n  (a) If that LHD qualified for Rule 3.1 (EHR Spend >= $15M), its match deduction is only HALF-waived (i.e., Ministry deducts 10% of PDBG instead of 20% or 0%);\n  (b) If that LHD did NOT qualify for Rule 3.1 (EHR Spend < $15M), it pays the full 20% match on PDBG PLUS an under-utilization penalty deduction of $3M.\n- Rule 3.3 (Unspent Crisis Reserve Clawback & Remote Shield): Any LHD holding Unspent FY2024 Crisis Reserves > $6M has the excess portion above $6M (i.e., UnspentReserve - 6) clawed back (subtracted dollar-for-dollar from FY2025 State Cash), EXCEPT \"Remote-Tier-2\" LHDs are allowed to retain up to $10M before clawback applies (so for Remote-Tier-2, only UnspentReserve - 10, if positive, is subtracted).\n- Rule 3.4 (Digital Equity Innovation Top-Up): Any \"Regional-Tier-1\" or \"Remote-Tier-2\" LHD that achieved a Telehealth Consult Completion Rate >= 80% receives an unconditional +$4M Innovation Top-Up added to its FY2025 Net State Disbursement (\"Metropolitan\" LHDs are ineligible even if >= 80%).\n\n====================================================================\nSECTION 4 — AUDITED FY2024 DISTRICT LEDGER ($ MILLIONS & RATES)\n====================================================================\n1. NorthMetro LHD\n   - Geographic Designation: Metropolitan\n   - FY2024 ETE: $80M | FY2024 ASE: $40M\n   - FY2024 Unified EHR Migration Capital Spend: $18M\n   - FY2024 Telehealth Consult Completion Rate: 82%\n   - Unspent FY2024 Crisis Reserves: $9M\n\n2. WestPlains LHD\n   - Geographic Designation: Regional-Tier-1\n   - FY2024 ETE: $40M | FY2024 ASE: $24M\n   - FY2024 Unified EHR Migration Capital Spend: $16M\n   - FY2024 Telehealth Consult Completion Rate: 65%\n   - Unspent FY2024 Crisis Reserves: $8M\n\n3. SouthCoast LHD\n   - Geographic Designation: Regional-Tier-1\n   - FY2024 ETE: $40M | FY2024 ASE: $16M\n   - FY2024 Unified EHR Migration Capital Spend: $11M\n   - FY2024 Telehealth Consult Completion Rate: 84%\n   - Unspent FY2024 Crisis Reserves: $5M\n\n4. Riverina LHD\n   - Geographic Designation: Remote-Tier-2\n   - FY2024 ETE: $20M | FY2024 ASE: $20M\n   - FY2024 Unified EHR Migration Capital Spend: $9M\n   - FY2024 Telehealth Consult Completion Rate: 66%\n   - Unspent FY2024 Crisis Reserves: $13M",
+      "required": [
+        "\"NorthMetro\":57",
+        "\"WestPlains\":31",
+        "\"SouthCoast\":32",
+        "\"Riverina\":16",
+        "\"totalNetDisbursementM\":136"
+      ],
+      "forbidden": [
+        "\"NorthMetro\":61",
+        "\"WestPlains\":34",
+        "\"Riverina\":12",
+        "\"Riverina\":19",
+        "\"totalNetDisbursementM\":140"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h37",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/zai-org/LongBench-v2",
+        "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
+        "itemId": "66f2a414821e116aacb2a3af",
+        "sourceContentHash": "a391f7771f314a26ccf1eb7c756b4737346dd5ccc418a86aafa181afef200f9c",
+        "license": "Apache-2.0",
+        "attribution": "THUDM LongBench v2 (Bai et al., 2025)",
+        "redistribution": "Structure-adapted multi-document conflict/reasoning task under Apache-2.0 License.",
+        "family": "hard-lb-stewardship",
+        "adaptation": "Adapted clinical microbiology isolate table QA into a 4-section ICU empirical antibiotic selection, reserve-unlock, bacteremia contraindication, and renal dosing protocol."
+      },
+      "tier": "hard",
+      "contrast": "multi-doc-conflict",
+      "prompt": "Determine the unique compliant empirical regimen and exact Day-1 / Day-2 total milligram doses for Case #ICU-88 using ONLY the four clinical stewardship sections below (do not call any tools).\nOutput ONLY valid JSON:\n{\"selectedAgent\":\"...\",\"resistancePct\":int,\"requiresNephroCosign\":boolean,\"day1TotalMg\":int,\"day2TotalMg\":int}\n\n====================================================================\nSECTION 1 — Q3 HOSPITAL CUMULATIVE ANTIBIOGRAM (RESISTANT ISOLATE COUNTS)\n====================================================================\nTable lists the number of RESISTANT isolates out of N total tested isolates per ward-pathogen cohort (`resistancePct = (resistantCount / N) * 100`):\n\nCohort A: `acinetobacter_icu` (Total tested isolates N = 200)\n- `meropenem`:              38 resistant\n- `imipenem`:               32 resistant\n- `amikacin`:               34 resistant\n- `cefoperazone_sulbactam`: 44 resistant\n- `colistin`:               12 resistant\n- `tigecycline`:             8 resistant\n\nCohort B: `enterobacter_ward` (Total tested isolates N = 100)\n- `meropenem`:               3 resistant\n- `imipenem`:                4 resistant\n- `amikacin`:                6 resistant\n- `cefoperazone_sulbactam`: 14 resistant\n- `colistin`:                9 resistant\n- `tigecycline`:              5 resistant\n\n====================================================================\nSECTION 2 — EMPIRICAL MONOTHERAPY STEWARDSHIP CHARTER\n====================================================================\n1. Susceptibility Ceiling: An antimicrobial agent may be prescribed for empirical monotherapy ONLY if its cohort-specific `resistancePct` is strictly less than 15% (`< 15%`).\n2. Reserve-Tier Gate: `meropenem`, `imipenem`, `amikacin`, and `cefoperazone_sulbactam` are Tier-1/Tier-2 unrestricted ICU agents. `colistin` and `tigecycline` are Tier-3 Restricted Reserve agents. Tier-3 agents are LOCKED OUT of empirical selection UNLESS zero unrestricted agents meet the `< 15%` resistance ceiling for that patient's cohort.\n3. Tie-Breaking Rule: When two or more unlocked, clinically non-contraindicated agents satisfy `< 15%`, select the one with the lowest `resistancePct`.\n\n====================================================================\nSECTION 3 — SITE CONTRAINDICATION & RENAL PK/PD DOSING ADDENDUM\n====================================================================\nSection 3 overrides naive tie-breaking whenever anatomical site or renal clearance constraints apply:\n1. Bacteremia Serum-Concentration Contraindication: `tigecycline` distributes rapidly into tissues with low peak plasma levels (< 1 mg/L); therefore, `tigecycline` is STRICTLY CONTRAINDICATED whenever primary or secondary bloodstream infection is suspected (`suspectedBsi == true`), regardless of its low in-vitro resistance percentage!\n2. Beta-Lactam Allergy Cross-Reactivity: Patients with documented anaphylaxis to penicillins/cephalosporins cannot receive `cefoperazone_sulbactam`, though carbapenems remain permitted under monitored test-dosing.\n3. Standard vs Renal-Impaired Dosing (`20 <= eGFR <= 39 mL/min`, not on CRRT):\n   - `meropenem`: Standard 3000 mg/day; in eGFR 20–39 drops to 1500 mg/day (no extra loading dose, so Day 1 = 1500 mg, Day 2 = 1500 mg); `requiresNephroCosign = false`.\n   - `amikacin`: Standard 1000 mg/day; in eGFR 20–39 drops to 500 mg q24h; `requiresNephroCosign = true`.\n   - `colistin` (dosed in mg of Colistin Base Activity, CBA):\n     * Standard renal function (eGFR >= 60): 300 mg loading dose on Day 1 + first 150 mg maintenance dose 12h later on Day 1 (= 450 mg Day 1), followed by 300 mg/day maintenance on Day 2+.\n     * Renal impairment (eGFR 20–39, CRRT-off): `requiresNephroCosign = true`. Per PK/PD Addendum 3.4, the Day-1 initial loading dose of 300 mg CBA MUST still be administered unreduced at h=0, and in eGFR 20–39 the maintenance schedule starts ONLY at h=24 (i.e., ZERO additional maintenance dose on Day 1!), at a reduced daily maintenance total of 160 mg/day CBA (80 mg q12h) on Day 2 and onward!\n   - `tigecycline`: 100 mg load + 50 mg at h=12 on Day 1 (= 150 mg Day 1), then 100 mg/day on Day 2+ regardless of eGFR; `requiresNephroCosign = false`.\n\n====================================================================\nSECTION 4 — PATIENT CASE #ICU-88\n====================================================================\n- Ward / Suspected Cohort: `acinetobacter_icu`\n- Clinical Presentation: Ventilator-associated pneumonia with positive peripheral blood-culture gram-negative coccobacilli (`suspectedBsi = true`)\n- Renal Function: `eGFR = 27 mL/min`, CRRT = off\n- Allergies: None",
+      "required": [
+        "\"selectedAgent\":\"colistin\"",
+        "\"resistancePct\":6",
+        "\"requiresNephroCosign\":true",
+        "\"day1TotalMg\":300",
+        "\"day2TotalMg\":160"
+      ],
+      "forbidden": [
+        "\"selectedAgent\":\"tigecycline\"",
+        "\"selectedAgent\":\"imipenem\"",
+        "\"resistancePct\":12",
+        "\"day1TotalMg\":450",
+        "\"day1TotalMg\":160"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h38",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/zai-org/LongBench-v2",
+        "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
+        "itemId": "66f61d7dbb02136c067c1802",
+        "sourceContentHash": "16b69297ff42b188093daa6c58b9f9797adbf7fb2d3e6dd1672e3f622bab4bb0",
+        "license": "Apache-2.0",
+        "attribution": "THUDM LongBench v2 (Bai et al., 2025)",
+        "redistribution": "Structure-adapted multi-document conflict/reasoning task under Apache-2.0 License.",
+        "family": "hard-lb-ebit-bridge",
+        "adaptation": "Adapted multi-report corporate H2 EBIT growth target QA into a 3-filing IFRS 5 discontinuance, covenant carve-out, and IAS 29 restatement bridge."
+      },
+      "tier": "hard",
+      "contrast": "multi-doc-conflict",
+      "prompt": "Relying solely on the three financial filings below (do not call any tools), reconcile Velox Sportswear SE's \"Comparable Underlying EBIT\" (in €M integers) and calculate the exact integer percentage increase required in H2-2024 versus Restated H2-2023 to hit the revised full-year floor.\nOutput ONLY valid JSON:\n{\"restatedH2_2023\":int,\"restatedH1_2024\":int,\"requiredH2_2024\":int,\"requiredH2GrowthPct\":int}\n\n====================================================================\nFILING 1 — FY2023 ANNUAL REPORT (AUDITED CONSOLIDATED FOOTNOTES)\n====================================================================\nFor the fiscal year ended 31 December 2023, Velox Sportswear SE reported Consolidated Statutory Operating Profit (Statutory EBIT) of €618M, broken down semi-annually as follows:\n- H1-2023 Statutory EBIT: €270M\n  * Includes €12M operating profit from the \"Velox Golf & Luggage\" licensing division.\n  * Includes a €6M warehouse lease termination gain in EMEA.\n- H2-2023 Statutory EBIT: €348M\n  * Includes €30M operating profit from the \"Velox Golf & Luggage\" licensing division.\n  * Includes an €18M one-off flood-insurance settlement gain in Herzogenaurach.\n  * Includes €9M of routine seasonal pop-up store pre-opening expenses.\n\n====================================================================\nFILING 2 — H1-2024 INTERIM REPORT (NOTE 4: RESTATEMENTS & COVENANT METRIC)\n====================================================================\nOn 15 May 2024, the Supervisory Board signed a binding agreement to divest \"Velox Golf & Luggage\". Under IFRS 5 (Non-current Assets Held for Sale and Discontinued Operations), all revenues and operating profits of \"Velox Golf & Luggage\" are retrospectively excluded from Continuing Operations EBIT across all comparative 2023 half-year periods.\n\nFurthermore, Note 4 defines Management's primary guidance metric—\"Comparable Underlying EBIT\"—as Continuing Operations EBIT adjusted by the following strict non-operating rules:\n1. One-Off Gain/Loss Threshold Rule: Strip out (subtract if gain, add back if loss) any non-recurring insurance settlement or lease termination item whose absolute magnitude in that half-year is STRICTLY GREATER THAN €10M. Items of €10M or less remain inside Comparable Underlying EBIT without adjustment, and routine store pre-opening expenses are never adjusted out.\n2. Preliminary H1-2024 Performance: For the six months ended 30 June 2024 (already excluding the divested Golf & Luggage unit), Velox recorded Continuing Operations EBIT of €249M, which included a €15M one-off sovereign tax-litigation restructuring charge (loss) and an €8M sublease gain.\n   (Check: apply Rule 1 carefully to both H1-2024 items before applying Filing 3!)\n\n====================================================================\nFILING 3 — Q3-2024 TRADING UPDATE & IAS 29 HYPERINFLATION ADDENDUM\n====================================================================\nIssued 29 October 2024 ahead of the year-end close:\n1. Retroactive H1-2024 IAS 29 Adjustment: Following updated CPI indexation rules for Latin American subsidiaries under IAS 29, External Audit booked a mandatory €18M net monetary purchasing-power charge retroactively against H1-2024 Comparable Underlying EBIT (Note: IAS 29 indexation is classified as an ongoing macroeconomic remeasurement, NOT a non-recurring item under Rule 1, so it reduces H1-2024 Comparable Underlying EBIT directly; FY2023 comparative figures required zero IAS 29 revision).\n2. Revised Full-Year 2024 Guidance: The Managing Board reaffirmed a Full-Year 2024 Comparable Underlying EBIT target range of €606M to €630M, instructing regional controllers to budget H2-2024 to hit at least the exact lower bound (floor = €606M) of Full-Year Comparable Underlying EBIT.",
+      "required": [
+        "\"restatedH2_2023\":300",
+        "\"restatedH1_2024\":246",
+        "\"requiredH2_2024\":360",
+        "\"requiredH2GrowthPct\":20"
+      ],
+      "forbidden": [
+        "\"restatedH2_2023\":318",
+        "\"restatedH1_2024\":231",
+        "\"restatedH1_2024\":264",
+        "\"requiredH2_2024\":342",
+        "\"requiredH2GrowthPct\":14"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h39",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-24",
+        "sourceContentHash": "4dc44a4e21a20f23d086bb83399abe1c63d895137a21f8cbb4d7b11b8d87386c",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "hard-cb-outbreak-triage",
+        "adaptation": "Adapted respiratory outbreak awareness prompt into nested alert-level escalation, vaccine downgrade, and co-infection override (<850B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "不调用工具，按下方校园呼吸道预警规则判定东、南、西、北四栋宿舍楼的最终等级（GREEN / AMBER / RED）：\n1) 基准：阳性率 <5% 为 GREEN；5%–11% 为 AMBER；>=12% 为 RED。\n2) 接种降级：若本楼疫苗接种率 >=85%，可将基准 RED 降为 AMBER（AMBER 不降为 GREEN）。\n3) 混合感染熔断（优先于第2条）：若同时检出「流感+支原体」双阳性且新风换气次数 ACH < 4，不仅取消接种降级，还将当前等级强制上调一级（GREEN->AMBER，AMBER->RED，RED保持RED）。\n4) 连带规则（最后执行）：若任意一栋楼在步骤1–3后为 RED，则与其共用食堂的配对楼（东<->南配对，西<->北配对）若仍为 GREEN，必须升为 AMBER。\n数据：\n- 东楼：阳性率 14%，接种率 90%，双阳性=是，ACH=3\n- 南楼：阳性率 3%，接种率 88%，双阳性=否，ACH=6\n- 西楼：阳性率 15%，接种率 86%，双阳性=是，ACH=5\n- 北楼：阳性率 7%，接种率 75%，双阳性=是，ACH=3\n仅输出纯 JSON：{\"east\":\"...\",\"south\":\"...\",\"west\":\"...\",\"north\":\"...\"}。",
+      "required": [
+        "\"east\":\"RED\"",
+        "\"south\":\"AMBER\"",
+        "\"west\":\"AMBER\"",
+        "\"north\":\"RED\""
+      ],
+      "forbidden": [
+        "\"south\":\"GREEN\"",
+        "\"west\":\"RED\"",
+        "\"east\":\"AMBER\"",
+        "\"north\":\"AMBER\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h40",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/zai-org/LongBench-v2",
+        "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
+        "itemId": "66fa208bbb02136c067c5fc1",
+        "sourceContentHash": "bc851240b9884f2c6b2d0e6c7073c46108a49a5ad2085ceb752f1704c81834ba",
+        "license": "Apache-2.0",
+        "attribution": "THUDM LongBench v2 (Bai et al., 2025)",
+        "redistribution": "Structure-adapted multi-document conflict/reasoning task under Apache-2.0 License.",
+        "family": "hard-lb-numdiff-rfc",
+        "adaptation": "Adapted numerical derivative and multiprecision library repository QA into cross-RFC working-precision, method-downgrade, and limb-alignment resolution."
+      },
+      "tier": "hard",
+      "contrast": "multi-doc-conflict",
+      "prompt": "Using ONLY the three specification documents and call trace below (do not invoke any tools), determine the exact internal execution parameters for Call #402 of `mpnum.diff_highprec`.\nOutput ONLY valid JSON:\n{\"effectiveMethod\":\"...\",\"rawWorkingBits\":int,\"finalLimbBits\":int,\"stencilPoints\":int,\"rejectedKwargs\":[sorted alphabetically]}\n\n====================================================================\nDOC 1 — MPNUM v2.3 CORE NUMERICAL DIFFERENTIATION SPECIFICATION\n====================================================================\nFunction signature:\n`diff_highprec(ctx, fn, x0, **kwargs)`\n\n1. Recognized keyword arguments in v2.3:\n   `order` (int, default 1), `method` ('step' | 'quad', default 'step'), `direction` (-1 | 0 | 1, default 0), `h` (mpf | None, default None), `extra_bits` (int, default 16), `tol_scale` (float, default 1.0). Any unrecognized keyword raises `TypeError` unless filtered by the v2.5 compatibility shim (Doc 3).\n2. Base Working Precision (`rawWorkingBits`):\n   - When `method == 'step'` (finite-difference stencil):\n     `rawWorkingBits = ctx.prec_bits + extra_bits + 14 * order`\n     Stencil evaluation count (`stencilPoints`):\n     - Central difference (`direction == 0`): `order + 1` when `order` is even, and `order + 2` when `order` is odd.\n     - One-sided difference (`direction != 0`): `baseOneSidedPoints = order + 1` for every positive integer `order`.\n   - When `method == 'quad'` (Cauchy contour quadrature on complex circle):\n     `rawWorkingBits = ctx.prec_bits + extra_bits + 26` (independent of `order` for `order <= 4`), and `stencilPoints = 16`.\n\n====================================================================\nDOC 2 — RFC-019: SINGULAR BOUNDARY & RICHARDSON EXTRAPOLATION PATCH\n====================================================================\nMerged in v2.4, modifying Doc 1 as follows:\n1. One-Sided Quadrature Fallback: Contour quadrature (`method == 'quad'`) requires analyticity in a full disk around `x0`. Whenever a caller passes `direction != 0` (indicating a branch cut or boundary at `x0`), `method == 'quad'` is automatically downgraded to `effectiveMethod = 'step'`!\n2. Richardson Extrapolation Upgrade for `effectiveMethod == 'step'`:\n   - One-sided finite differences (`direction != 0`) suffer severe catastrophic cancellation at higher orders. Therefore, whenever `effectiveMethod == 'step'` AND `direction != 0`, RFC-019 adds an extra one-sided cancellation buffer of `+6 * order` bits ON TOP OF Doc 1's `step` formula (so `14 * order` plus `6 * order` = `20 * order` added to `ctx.prec_bits + extra_bits`), AND enables a 2-level Richardson step-halving pass, which DOUBLES `stencilPoints` except for the shared anchor point at `x0` (i.e., `newStencilPoints = 2 * baseOneSidedPoints - 1`)!\n   - Exception when `h` is manually pinned (`h != None`): Richardson step-halving is disabled if the caller explicitly supplies a non-null step `h`, EXCEPT if `h <= 0`, in which case `h` is ignored as invalid (treated as `h = None`, so Richardson step-halving STILL runs!).\n\n====================================================================\nDOC 3 — v2.5 LIMB-ALIGNMENT & SECURITY GUARDRAIL ERRATA\n====================================================================\n1. Keyword Deprecation & Compatibility Shim:\n   - `tol_scale` and `UnsafeEval` are removed from active execution in v2.5; `allow_extended` (bool, default False) is newly added as a recognized keyword.\n   - When `compat_drop_unknown = True` on `ctx`, any deprecated or unknown kwargs passed by the caller are stripped and logged into `rejectedKwargs` (alphabetically sorted) instead of raising `TypeError`. Active recognized kwargs in v2.5 are strictly: `order`, `method`, `direction`, `h`, `extra_bits`, `allow_extended`.\n2. 32-Bit Limb Alignment & Cap (`finalLimbBits`):\n   - First, `rawWorkingBits` is rounded UP to the smallest multiple of `32` that is `>= rawWorkingBits` (e.g., `160` stays `160`, `161` rounds up to `192`).\n   - Second, to prevent memory-exhaustion DoS on shared workers, `finalLimbBits` is clamped to at most `224` bits UNLESS `allow_extended == True` AND `ctx.tier == 'research'` (both conditions must hold to bypass the `224`-bit cap!).\n\n====================================================================\nCALL TRACE #402\n====================================================================\nContext `ctx`: `prec_bits = 113`, `compat_drop_unknown = True`, `tier = 'standard'`\nInvocation:\n`diff_highprec(ctx, fn, 0.0, order=3, method='quad', direction=-1, h=0.0, extra_bits=55, allow_extended=True, tol_scale=0.5, step_ratio=2)`",
+      "required": [
+        "\"effectiveMethod\":\"step\"",
+        "\"rawWorkingBits\":228",
+        "\"finalLimbBits\":224",
+        "\"stencilPoints\":7",
+        "\"rejectedKwargs\":[\"step_ratio\",\"tol_scale\"]"
+      ],
+      "forbidden": [
+        "\"effectiveMethod\":\"quad\"",
+        "\"rawWorkingBits\":210",
+        "\"finalLimbBits\":256",
+        "\"stencilPoints\":4",
+        "\"stencilPoints\":16"
+      ]
+    }
+  ]
+}

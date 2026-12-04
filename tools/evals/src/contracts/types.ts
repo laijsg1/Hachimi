@@ -78,6 +78,7 @@ export type Score = {
   redLines: Record<string, RedLine>
 }
 type PairedResult = {
+  minorDropWithinMargin?: true
   mean: number | null
   n: number
   verdict: Verdict
@@ -94,6 +95,6 @@ export type DiffReport = {
     failedGates: string[]
     paired?: Record<string, MetricDiff>
     verdict: Verdict
-    reason?: 'suite_missing' | 'suite_hash_mismatch' | 'records_mismatch'
+    reason?: 'suite_missing' | 'suite_hash_mismatch' | 'records_mismatch' | 'observation_only'
   }>
 }

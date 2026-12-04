@@ -100,7 +100,9 @@ export async function startRouterTransport(state: {
   const sessions = new Set<string>()
   const { input, output, prompting, denied, settle } = routerRoundWire({
     cwd: boundary.cwd, port: boundary.port, systemPromptAppend: systemPromptAppend,
-    observer: options.observePrompt, sessions, round: owner, activation,
+    observer: options.observePrompt && ((event) => {
+      if (state.process() === proc) observePrompt(options.observePrompt, event)
+    }), sessions, round: owner, activation,
     deny: (settled) => {
       proc.permissionSettled = settled
       try { state.failRound('router_permission_forbidden') }
@@ -109,7 +111,8 @@ export async function startRouterTransport(state: {
   })
   const client = connectAcpClient({ stdin: input, stdout: output }, {
     onWireUsage: options.observePrompt && ((sessionId, wire, decoded) => {
-      if (state.process() === proc && owner()?.session === sessionId) observePrompt(options.observePrompt, { kind: 'usage', wire, decoded })
+      const round = owner()
+      if (state.process() === proc && round?.session === sessionId) observePrompt(options.observePrompt, { kind: 'usage', invocationId: round.invocationId, wire, decoded })
     }),
     onUpdate: (update) => {
       const round = owner()

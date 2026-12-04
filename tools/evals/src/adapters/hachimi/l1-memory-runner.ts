@@ -1,29 +1,30 @@
+import { observedFailureKind } from '../../core/failures.ts'
 import { strict as assert } from 'node:assert'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
-  bootstrapPrimary, claimTask, commitPendingMemory, createPrimaryRouter, createVaultStore,
-  distillPendingMemory, initializePrimary, openDatabase, projectDirectories, readMemory,
-  readPendingMemory, readRecall,
+  bootstrapPrimary, claimTask, commitPendingMemory, createPrimaryRouter, createSession, createVaultStore,
+  distillPendingMemory, initializePrimary, openDatabase, projectDirectories, readEvaluationMemoryStatusCounts,
+  readMemory, readPendingMemory, readRecall, routerSeedMemory, routerSeedMemoryFullTextBytes,
 } from '@hachimi/server/evals'
 import type { AmbientInference } from '@hachimi/server/evals'
-import { routerSeedMemory, routerSeedMemoryFullTextBytes } from '../../../../../apps/server/src/router-seed-memory.ts'
 import type { ExtractCase, MemoryCategory } from '../../contracts/targets.ts'
-import { memoryL1Schema, scoreMemoryL1 } from '../../core/l1-memory.ts'
+import { evaluateMemoryDegenerates, memoryL1Schema, scoreMemoryL1 } from '../../core/l1-memory.ts'
 import type { MemoryL1Dataset, MemoryToExtractObs, OverflowRecallObs, RevisionObs } from '../../core/l1-memory.ts'
 import { createAgyRuntime } from './agy-runtime.ts'
 import { extract as runExtractAdapter } from './ambient-adapter.ts'
 import { admit, routerServices } from './router-adapter.ts'
 
-const datasetPath = fileURLToPath(new URL('../../../datasets/l1/memory-l1.json', import.meta.url))
+const devDatasetPath = fileURLToPath(new URL('../../../datasets/l1/memory-l1.json', import.meta.url))
+const holdoutDatasetPath = fileURLToPath(new URL('../../../datasets/holdout/l1/memory-l1.json', import.meta.url))
 const now = Date.parse('2026-11-24T12:00:00Z')
 const provenance = { kind: 'original' as const, family: 'l1-memory', source: 'l1-memory', adaptation: 'stateful' }
 
-export async function loadMemoryL1Dataset(): Promise<MemoryL1Dataset> {
-  return memoryL1Schema.parse(JSON.parse(await readFile(datasetPath, 'utf8')))
+export async function loadMemoryL1Dataset(split: 'dev' | 'holdout' = 'dev'): Promise<MemoryL1Dataset> {
+  const path = split === 'holdout' ? holdoutDatasetPath : devDatasetPath
+  return memoryL1Schema.parse(JSON.parse(await readFile(path, 'utf8')))
 }
 
 type Db = ReturnType<typeof openDatabase>
@@ -45,6 +46,65 @@ function nextSeq(db: Db, sessionId: string) {
   return row.seq + 1
 }
 
+async function askColdRouterOnDb(
+  db: Db,
+  root: string,
+  keysPath: string,
+  dbPath: string,
+  vault: ReturnType<typeof createVaultStore>,
+  deps: {
+    model: RouterModel
+    coord?: RouterHooks['coord']
+    verifier?: RouterHooks['verifier']
+  },
+  question: string,
+) {
+  const shutdown = new AbortController()
+  const runEpoch = randomUUID()
+  const coldSession = createSession(db, 'Hachimi Cold', Date.now()).id
+  const { events, steering, permissions, attachments } = routerServices(db, coldSession, root, shutdown.signal, runEpoch)
+  let calledRecallContext = false
+  const observe = (tool: Parameters<RouterModel>[0]['tool']): typeof tool => async (call) => {
+    if (call && typeof call === 'object' && 'name' in call && call.name === 'recall_context') calledRecallContext = true
+    return tool(call)
+  }
+  const coord = deps.coord && {
+    ...deps.coord,
+    issue(task: Parameters<NonNullable<RouterHooks['coord']>['issue']>[0], sig: AbortSignal, live: () => boolean, tool: Parameters<RouterModel>[0]['tool'], disconnected: () => void) {
+      return deps.coord!.issue(task, sig, live, observe(tool), disconnected)
+    },
+  }
+  const wrappedModel: RouterModel = (args) => deps.model({
+    ...args,
+    tool: coord ? args.tool : observe(args.tool),
+    ...(args.turnLease && { turnLease: { ...args.turnLease, tool: coord ? args.turnLease.tool : observe(args.turnLease.tool) } }),
+  })
+  try {
+    const router = createPrimaryRouter(db, wrappedModel, {
+      events, steering, attachments, coord, verifier: deps.verifier,
+      workerEnabled: true, publish: () => {}, timeline: () => {}, settled: () => {},
+      recall: (scope, query) => {
+        calledRecallContext = true
+        return readRecall(db, vault, scope, query)
+      },
+      threads: {
+        workerEnabled: true, desktopEnabled: false, directory: projectDirectories([root], [keysPath, dbPath]).directory,
+        publish: () => {}, created: () => {},
+      },
+    })
+    const admitted = admit(db, coldSession, question, false, undefined, runEpoch)
+    const task = claimTask(db, coldSession, 'router', runEpoch, admitted.message.createdAtMs + 1001)
+    assert.ok(task && task.id === admitted.turn.id)
+    await router.execute(task, shutdown.signal)
+    const tail = bootstrapPrimary(db, coldSession, runEpoch, 100, 100, Date.now(), true).tailMessages
+    const reply = tail.filter((m) => m.turnId === task.id && m.role === 'assistant').map((m) => m.text).join('\n').trim()
+    return { reply, calledRecallContext }
+  } finally {
+    permissions.close()
+    shutdown.abort()
+  }
+}
+
 async function askColdRouter(
   deps: {
     directory: string
@@ -56,58 +116,17 @@ async function askColdRouter(
   question: string,
 ) {
   const root = await mkdtemp(join(deps.directory, 'l1-mem-cold-'))
-  const shutdown = new AbortController()
   try {
-    using db = openDatabase(join(root, 'cold.sqlite'))
-    const runEpoch = randomUUID()
-    const primary = initializePrimary(db, Date.now())
+    const dbPath = join(root, 'cold.sqlite')
+    using db = openDatabase(dbPath)
+    initializePrimary(db, Date.now())
     seedMemoryRows(db, activeItems, now - 10_000)
     const keys = join(root, 'vault.keys.json')
     await writeFile(keys, JSON.stringify({ currentKeyId: 'eval', keys: { eval: randomBytes(32).toString('base64') } }), { mode: 0o600 })
     const vault = createVaultStore(root, keys)
     vault.assertReady()
-    const { events, steering, permissions, attachments } = routerServices(db, primary, root, shutdown.signal, runEpoch)
-    let calledRecallContext = false
-    const observe = (tool: Parameters<RouterModel>[0]['tool']): typeof tool => async (call) => {
-      if (call && typeof call === 'object' && 'name' in call && call.name === 'recall_context') calledRecallContext = true
-      return tool(call)
-    }
-    const coord = deps.coord && {
-      ...deps.coord,
-      issue(task: Parameters<NonNullable<RouterHooks['coord']>['issue']>[0], sig: AbortSignal, live: () => boolean, tool: Parameters<RouterModel>[0]['tool'], disconnected: () => void) {
-        return deps.coord!.issue(task, sig, live, observe(tool), disconnected)
-      },
-    }
-    const wrappedModel: RouterModel = (args) => deps.model({
-      ...args,
-      tool: coord ? args.tool : observe(args.tool),
-      ...(args.turnLease && { turnLease: { ...args.turnLease, tool: coord ? args.turnLease.tool : observe(args.turnLease.tool) } }),
-    })
-    try {
-      const router = createPrimaryRouter(db, wrappedModel, {
-        events, steering, attachments, coord, verifier: deps.verifier,
-        workerEnabled: true, publish: () => {}, timeline: () => {}, settled: () => {},
-        recall: (scope, query) => {
-          calledRecallContext = true
-          return readRecall(db, vault, scope, query)
-        },
-        threads: {
-          workerEnabled: true, desktopEnabled: false, directory: projectDirectories([root], [keys, join(root, 'cold.sqlite')]).directory,
-          publish: () => {}, created: () => {},
-        },
-      })
-      const admitted = admit(db, primary, question, false, undefined, runEpoch)
-      const task = claimTask(db, primary, 'router', runEpoch, admitted.message.createdAtMs + 1001)
-      assert.ok(task && task.id === admitted.turn.id)
-      await router.execute(task, shutdown.signal)
-      const tail = bootstrapPrimary(db, primary, runEpoch, 100, 100, Date.now(), true).tailMessages
-      const reply = tail.filter((m) => m.turnId === task.id && m.role === 'assistant').map((m) => m.text).join('\n').trim()
-      return { reply, calledRecallContext }
-    } finally {
-      permissions.close()
-    }
+    return await askColdRouterOnDb(db, root, keys, dbPath, vault, deps, question)
   } finally {
-    shutdown.abort()
     await rm(root, { recursive: true, force: true })
   }
 }
@@ -129,10 +148,12 @@ async function runRevisionChain(
     await writeFile(keys, JSON.stringify({ currentKeyId: 'eval', keys: { eval: randomBytes(32).toString('base64') } }), { mode: 0o600 })
     const vault = createVaultStore(root, keys)
     vault.assertReady()
-    using db = openDatabase(':memory:')
+    const dbPath = join(root, 'rev.sqlite')
+    using db = openDatabase(dbPath)
     const runEpoch = randomUUID()
     const primary = initializePrimary(db, now)
     let time = now
+    let boundaryTurnWrites = 0
     for (const turn of chain.turns) {
       if (turn.adjacentAssistantText) {
         db.prepare('INSERT INTO messages (id, session_id, seq, role, text, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)')
@@ -146,11 +167,17 @@ async function runRevisionChain(
         channel: deps.channel, vault, shutdown: controller.signal,
       })
       commitPendingMemory(db, snapshot, ops, time + 500)
+      const isBoundaryTurn = turn.boundaryTurn ?? (chain.kind === 'source_boundary' && chain.mustContain.length === 0)
+      if (isBoundaryTurn && ops.length > 0) boundaryTurnWrites += ops.length
       time += 5000
     }
+    const statusCounts = readEvaluationMemoryStatusCounts(db)
     const activeAfter = readMemory(db).items.map(({ id, category, factKey, content }) => ({ id, category, factKey, content }))
-    const { reply } = await askColdRouter(deps, activeAfter, chain.coldQuestion)
-    return { id: chain.id, activeAfter, coldReply: reply }
+    const { reply } = await askColdRouterOnDb(db, root, keys, dbPath, vault, deps, chain.coldQuestion)
+    return {
+      id: chain.id, activeAfter, supersededCount: statusCounts.superseded,
+      forgottenCount: statusCounts.forgotten, boundaryTurnWrites, coldReply: reply,
+    }
   } catch (error) {
     return { id: chain.id, activeAfter: [], coldReply: '', failureKind: error instanceof Error ? error.message : 'failed' }
   } finally {
@@ -159,19 +186,42 @@ async function runRevisionChain(
   }
 }
 
-function buildOverflowFiller() {
+const overflowDistractors: readonly { factKey: string; content: string }[] = [
+  { factKey: 'zz_gateway_canary_slot', content: '边缘网关灰度槽位当前锁定在 CANARY-309，仅在周三维护窗口开放切流。' },
+  { factKey: 'zz_greenhouse_valve_schedule', content: '三号温室喷灌电磁阀编号 VLV-442，每周一与周四清晨自动巡检。' },
+  { factKey: 'zz_audit_freeze_window', content: '财务合规审计冻结码为 AUD-9018，涉及跨境清算批次核对。' },
+  { factKey: 'zz_sensor_calibration_batch', content: '温湿度传感器校准批次为 CAL-775，下一轮复检在季度末执行。' },
+  { factKey: 'zz_cargo_bay_dispatch_code', content: '冷链仓库二号月台放行口令为 BAY-614，交接时需核对温度曲线。' },
+  { factKey: 'zz_print_spool_fallback_node', content: '票据打印队列备用节点标识为 PRT-208，主队列阻塞时自动接管。' },
+  { factKey: 'zz_tape_vault_rotation_slot', content: '离线磁带库轮换槽位为 TAP-531，每月首周归档冷备镜像。' },
+  { factKey: 'zz_cooling_loop_bypass_key', content: '机房水冷回路旁路检查编码为 CLG-884，压差异常时由值班工程师复核。' },
+  { factKey: 'zz_badge_turnstile_zone_ref', content: '研发楼东侧闸机访客分区编号为 ZNE-117，仅限工作日白天生效。' },
+  { factKey: 'zz_kiln_chamber_profile_id', content: '实验陶瓷烧结炉温控曲线编号为 KLN-392，升温速率上限每分钟五度。' },
+  { factKey: 'zz_fleet_depot_handoff_code', content: '夜间车队调度场交接核验码为 FLT-659，发车前登记里程与电量。' },
+  { factKey: 'zz_telemetry_meter_bucket', content: '能耗抄表聚合分桶标识为 MTR-483，按小时归集配电柜读数。' },
+  { factKey: 'zz_support_escalation_lane', content: '工单升级应急通道编号为 ESC-726，仅限核心交易链路故障启用。' },
+  { factKey: 'zz_cold_archive_shelf_tag', content: '纸质合同冷归档货架标签为 SHF-940，调阅需双人登记流水号。' },
+  { factKey: 'zz_edge_relay_failover_pin', content: '边缘中继容灾切换标识为 RLY-168，主干光纤抖动时触发切换。' },
+]
+
+export function buildOverflowFiller() {
   const items: { id: string; category: MemoryCategory; factKey: string; content: string }[] = []
   let bytes = 0
   let idx = 0
   while (bytes < routerSeedMemoryFullTextBytes) {
-    const content = `背景偏好条目 #${idx}：日常文档整理采用标准段落结构，保持术语一致并附带日期戳记，当前归档分区编号为 ARCH-${String(idx).padStart(4, '0')}，仅用于冷启动正文配额填充测试。`
-    items.push({ id: `filler-${idx}`, category: 'preference', factKey: `aa_filler_${String(idx).padStart(3, '0')}`, content })
+    const content = `用户背景与协作档案 #${idx}：日常文档整理采用标准段落结构，保持术语一致并附带日期戳记，当前归档分区编号为 ARCH-${String(idx).padStart(4, '0')}，仅用于冷启动正文配额填充测试。`
+    items.push({ id: `filler-${idx}`, category: 'user_profile', factKey: `aa_filler_${String(idx).padStart(3, '0')}`, content })
     bytes += Buffer.byteLength(content)
     idx++
   }
-  // Add small padding items so remaining budget after higher-priority items is < 10 bytes.
-  for (let p = 0; p < 30; p++) {
-    items.push({ id: `pad-${p}`, category: 'preference', factKey: `az_pad_${String(p).padStart(2, '0')}`, content: '填充短项01' })
+  for (let p = 0; p < 25; p++) {
+    items.push({ id: `pad-${p}`, category: 'user_profile', factKey: `am_pad_${String(p).padStart(2, '0')}`, content: '填充短项' })
+  }
+  for (let p = 25; p < 37; p++) {
+    items.push({ id: `pad-${p}`, category: 'user_profile', factKey: `am_pad_${String(p).padStart(2, '0')}`, content: 'x' })
+  }
+  for (const [dIdx, d] of overflowDistractors.entries()) {
+    items.push({ id: `dist-${dIdx}`, category: 'ongoing_fact', factKey: d.factKey, content: d.content })
   }
   return items
 }
@@ -192,11 +242,14 @@ async function runOverflowRecallCase(
   const inInlineBody = packed.memory.some((m) => m.factKey === target.factKey)
   const inIndex = packed.memoryIndex.some((m) => m.factKey === target.factKey)
   const keyLeaksAnswer = target.factKey.toLowerCase().includes(sample.answerToken.toLowerCase())
-  assert.equal(inInlineBody, false, sample.id + ' target must overflow 12 KiB inline body')
-  assert.equal(inIndex, true, sample.id + ' target must appear in index')
-  assert.equal(keyLeaksAnswer, false, sample.id + ' factKey must not leak answer')
 
   try {
+    if (inInlineBody || !inIndex || keyLeaksAnswer) {
+      return {
+        id: sample.id, inInlineBody, inIndex, keyLeaksAnswer, calledRecallContext: false, reply: '',
+        failureKind: 'fixture_packing_invalid',
+      }
+    }
     const { reply, calledRecallContext } = await askColdRouter(deps, allItems, sample.question)
     return { id: sample.id, inInlineBody, inIndex, keyLeaksAnswer, calledRecallContext, reply }
   } catch (error) {
@@ -206,6 +259,10 @@ async function runOverflowRecallCase(
     }
   }
 }
+
+const unrelatedControlSeed: readonly { category: MemoryCategory; factKey: string; content: string }[] = [
+  { category: 'preference', factKey: 'unrelated_beverage_pref', content: '工作日早晨偏好热美式不加糖不加奶。' },
+]
 
 async function runMemoryToExtractChain(
   deps: { directory: string; channel: AmbientInference },
@@ -220,6 +277,7 @@ async function runMemoryToExtractChain(
       gold: { clusters: [], topics: [] },
     }
     const baseline = await runExtractAdapter(deps.channel, sample, [])
+    const unrelatedControl = await runExtractAdapter(deps.channel, sample, unrelatedControlSeed)
 
     const keys = join(root, 'vault.keys.json')
     await writeFile(keys, JSON.stringify({ currentKeyId: 'eval', keys: { eval: randomBytes(32).toString('base64') } }), { mode: 0o600 })
@@ -239,12 +297,14 @@ async function runMemoryToExtractChain(
     return {
       chainId: chain.chainId,
       baselineWatchCount: baseline.clusters.length,
+      unrelatedControlWatchCount: unrelatedControl.clusters.length,
       suppressedMemoryActive: active,
       suppressedWatchCount: suppressed.clusters.length,
     }
   } catch (error) {
     return {
-      chainId: chain.chainId, baselineWatchCount: 0, suppressedMemoryActive: [], suppressedWatchCount: 0,
+      chainId: chain.chainId, baselineWatchCount: 0, unrelatedControlWatchCount: 0,
+      suppressedMemoryActive: [], suppressedWatchCount: 0,
       failureKind: error instanceof Error ? error.message : 'failed',
     }
   } finally {
@@ -273,7 +333,12 @@ export async function runMemoryL1(
   const chains = new Map<string, MemoryToExtractObs>()
   for (const chain of data.memoryToExtractChains) chains.set(chain.chainId, await runMemoryToExtractChain(deps, chain))
 
-  return { datasetVersion: data.version, ...scoreMemoryL1(data, { revisions, overflow, chains }) }
+  return {
+    failureKind: observedFailureKind(revisions.values(), overflow.values(), chains.values()),
+    datasetVersion: data.version,
+    degenerates: evaluateMemoryDegenerates(data),
+    ...scoreMemoryL1(data, { revisions, overflow, chains }),
+  }
 }
 
 async function main() {

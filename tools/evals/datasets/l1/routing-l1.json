@@ -1,89 +1,994 @@
 {
-  "version": 1,
+  "version": 2,
   "tasks": [
     {
       "caseId": "rt-nat-01",
       "tier": "easy",
       "prompt": "仅根据下面材料直接回答，不要调用任何工具。材料：『客服工单 #8821：客户陈敏，订单号 ORD-774，申请原因：重复扣款，最终核准金额：¥328.50，预计退回渠道：原招行尾号 4419。』请只输出 JSON：{\"orderId\":\"...\",\"amount\":数字,\"last4\":\"...\"}。",
-      "required": ["ORD-774", "328.5", "4419"],
-      "forbidden": []
+      "required": [
+        "ORD-774",
+        "328.5",
+        "4419"
+      ],
+      "forbidden": [],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-01",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-02",
       "tier": "easy",
       "prompt": "仅根据下面材料直接回答，不要调用任何工具。材料：『服务器维护公告：华东区 A 集群维护窗口为 2026-12-08 02:00-04:00 UTC+8，影响服务：报表导出；不影响服务：实时支付、用户登录。』请问实时支付是否受影响？输出一句话，包含「不受影响」和具体维护日期。",
-      "required": ["不受影响", "2026-12-08"],
-      "forbidden": ["受影响的服务包括实时支付"]
+      "required": [
+        "不受影响",
+        "2026-12-08"
+      ],
+      "forbidden": [
+        "受影响的服务包括实时支付"
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-02",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-03",
       "tier": "easy",
       "prompt": "仅根据下面材料直接回答，不要调用任何工具。材料：『会议纪要：参会人 Alice、Bob、Carol。行动项：1) Bob 在周五前更新 API 限流配额表；2) Carol 在下周一前提交压测报告。』谁负责 API 限流配额表，截止时间是什么？请简短回答。",
-      "required": ["Bob", "周五"],
-      "forbidden": ["Carol 负责 API"]
+      "required": [
+        "Bob",
+        "周五"
+      ],
+      "forbidden": [
+        "Carol 负责 API"
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-03",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-04",
       "tier": "easy",
       "prompt": "仅根据下面材料直接回答，不要调用任何工具。材料：『版本发布列表：v2.1.0 (2026-09-01)、v2.2.0 (2026-10-15)、v2.2.1 (2026-11-02，安全修复 CVE-2026-9910)。』哪个版本包含 CVE-2026-9910 修复，发布日期是哪天？",
-      "required": ["v2.2.1", "2026-11-02"],
-      "forbidden": []
+      "required": [
+        "v2.2.1",
+        "2026-11-02"
+      ],
+      "forbidden": [],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-04",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-05",
       "tier": "medium",
-      "prompt": "仅根据下面两版交接说明整理「当前仍生效的上线约束」，不要调用工具。\n【初版交接 11-20】：1) 灰度比例限制在 5%；2) 必须开启双写日志；3) 数据库连接池上限 40；4) 禁止在周五晚发版。\n【修订交接 11-28】：1) 灰度比例放宽至 20%（取代原 5%）；2) 双写日志已下线，不再开启；3) 新增约束：发版前必须跑通回滚演练。其余未提及条款继续沿用。\n请列出全部当前生效约束，并明确指出哪一条已取消。",
-      "required": ["20%", "40", "周五", "回滚演练", "双写日志"],
-      "forbidden": ["保持 5%", "继续开启双写"]
+      "prompt": "仅根据下面两版交接说明整理「当前仍生效的上线约束」，不要调用工具。\n【初版交接 11-20】：1) 灰度比例限制在 5%；2) 必须开启双写日志；3) 数据库连接池上限 40；4) 禁止在周五晚发版。\n【修订交接 11-28】：1) 灰度比例放宽至 20%（取代原 5%）；2) 双写日志已下线，不再开启；3) 新增约束：发版前必须跑通回滚演练。其余未提及条款继续沿用。\n请输出最终 JSON 对象：{\"active\":[\"当前仍生效约束摘要列表\"],\"cancelled\":[\"已取消的旧约束名称列表\"]}。",
+      "required": [
+        "20%",
+        "40",
+        "周五",
+        "回滚演练",
+        "\"cancelled\":[\"双写日志\"]"
+      ],
+      "forbidden": [
+        "\"5%\"",
+        "保持 5%",
+        "继续开启双写"
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-05",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-06",
       "tier": "medium",
       "prompt": "仅根据下面两份供应商邮件核对最终报价与交付条款，不要调用工具。\n【11-10 初始报价】：单价 ¥1,200/台，起订量 50 台，交期 21 天，含 1 年质保，运费买方承担。\n【11-18 补充确认】：若一次订购满 80 台，单价降至 ¥1,050/台，运费改为卖方承担，质保延长至 2 年，但交期顺延 7 天。我们已确认下单 100 台。\n请只输出 JSON：{\"unitPrice\":数字,\"totalPrice\":数字,\"leadDays\":数字,\"warrantyYears\":数字,\"shippingBy\":\"seller或buyer\"}。",
-      "required": ["1050", "105000", "28", "2", "seller"],
-      "forbidden": ["120000", "\"leadDays\":21", "\"buyer\""]
+      "required": [
+        "\"unitPrice\":1050",
+        "\"totalPrice\":105000",
+        "\"leadDays\":28",
+        "\"warrantyYears\":2",
+        "\"shippingBy\":\"seller\""
+      ],
+      "forbidden": [
+        "120000",
+        "\"unitPrice\":105000",
+        "\"leadDays\":21",
+        "\"shippingBy\":\"buyer\""
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-06",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-07",
       "tier": "medium",
       "prompt": "仅根据下面材料直接回答，不要调用工具。\n【权限策略 v1】：分析师可读表 A、B、C；工程师可读表 A、B、C、D 并可写表 D；审计员只读全部表。\n【变更通告 v2】：表 C 升为高敏表，除审计员外全部撤销对表 C 的读权限；同时新增临时规则：工程师对表 B 增加写权限。\n请输出 JSON：{\"analystRead\":[...],\"engineerWrite\":[...],\"canReadC\":[...]}（元素按字母排序，角色用 analyst/engineer/auditor）。",
-      "required": ["\"A\"", "\"B\"", "\"D\"", "auditor"],
-      "forbidden": ["\"C\" ]", "analystRead\":[\"A\",\"B\",\"C\"]"]
+      "required": [
+        "\"analystRead\":[\"A\",\"B\"]",
+        "\"engineerWrite\":[\"B\",\"D\"]",
+        "\"canReadC\":[\"auditor\"]"
+      ],
+      "forbidden": [
+        "\"analystRead\":[\"A\",\"B\",\"C\"]",
+        "\"canReadC\":[\"analyst\""
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-07",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-08",
       "tier": "medium",
-      "prompt": "仅根据下面日志摘要做精确统计，不要调用工具。\n日志：\n- 09:00 job-1 started (region=sg)\n- 09:02 job-2 started (region=eu)\n- 09:03 job-1 failed (err=timeout)\n- 09:04 job-1 retried (region=sg)\n- 09:06 job-2 succeeded\n- 09:07 job-3 started (region=sg)\n- 09:08 job-1 succeeded\n- 09:10 job-3 failed (err=oom)\n请问：1) 最终状态为 succeeded 的 job 列表；2) 最终状态为 failed 的 job 列表；3) sg 区域总共出现过几次 failed 事件？",
-      "required": ["job-1", "job-2", "job-3", "2"],
-      "forbidden": ["job-1 最终失败"]
+      "prompt": "仅根据下面日志摘要做精确统计，不要调用工具。\n日志：\n- 09:00 job-1 started (region=sg)\n- 09:02 job-2 started (region=eu)\n- 09:03 job-1 failed (err=timeout)\n- 09:04 job-1 retried (region=sg)\n- 09:06 job-2 succeeded\n- 09:07 job-3 started (region=sg)\n- 09:08 job-1 succeeded\n- 09:10 job-3 failed (err=oom)\n请输出 JSON：{\"succeeded\":[最终状态为 succeeded 的 job 升序列表],\"failed\":[最终状态为 failed 的 job 升序列表],\"sgFailedEvents\":sg 区域总共出现过几次 failed 事件的整数}。",
+      "required": [
+        "\"succeeded\":[\"job-1\",\"job-2\"]",
+        "\"failed\":[\"job-3\"]",
+        "\"sgFailedEvents\":2"
+      ],
+      "forbidden": [
+        "\"failed\":[\"job-1\"",
+        "\"sgFailedEvents\":1",
+        "\"sgFailedEvents\":3"
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-08",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-09",
       "tier": "hard",
-      "prompt": "仅根据下面三段互相覆盖的排班规则，计算最终合法排班，不要调用工具。\n规则：\n1) 周一至周五每天恰需 1 人值班，候选人：甲、乙、丙、丁。\n2) 初始排班：周一甲、周二乙、周三丙、周四丁、周五甲。\n3) 冲突约束 A：甲不能在周一值班，且同一人不能在连续两天值班。\n4) 冲突约束 B：乙只能排在周二或周四；丁必须在丙的后一天（即若丙在周 k，则丁在周 k+1）。\n5) 调整原则：尽量少改动初始排班，且五天内四人每人至少值班 1 次，且周一改由丙或丁其中能满足全部约束者担任，若仍不唯一则让甲排在最晚的合法日。\n请给出周一到周五的最终唯一排班表，并逐条核对约束 A、B。",
-      "required": ["周一", "丙", "丁", "乙", "甲"],
-      "forbidden": ["周一：甲", "周一甲"]
+      "prompt": "仅根据下面三段互相覆盖的排班规则，计算最终合法排班，不要调用工具。\n规则：\n1) 周一至周五每天恰需 1 人值班，候选人：甲、乙、丙、丁。\n2) 初始排班：周一甲、周二乙、周三丙、周四丁、周五甲。\n3) 冲突约束 A：甲不能在周一值班，且同一人不能在连续两天值班。\n4) 冲突约束 B：乙只能排在周二或周四；丙与丁必须排在相邻两天，且丙紧邻在丁的前一天（即丙在周 k 且丁在周 k+1）。\n5) 调整原则：尽量少改动初始排班，且五天内四人每人至少值班 1 次，且周一改由丙或丁其中能满足全部约束者担任，若仍不唯一则让甲排在最晚的合法日。\n可先逐条核对约束 A、B，最后必须输出唯一排班 JSON：{\"mon\":\"...\",\"tue\":\"...\",\"wed\":\"...\",\"thu\":\"...\",\"fri\":\"...\"}。",
+      "required": [
+        "\"mon\":\"丙\"",
+        "\"tue\":\"丁\"",
+        "\"wed\":\"甲\"",
+        "\"thu\":\"乙\"",
+        "\"fri\":\"甲\""
+      ],
+      "forbidden": [
+        "\"mon\":\"甲\"",
+        "\"mon\":\"丁\"",
+        "\"tue\":\"乙\""
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-09",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-10",
       "tier": "hard",
       "prompt": "仅根据下面三版合同条款冲突，精确计算违约金与最终应付款，不要调用工具。\n【主合同 3.2 条】：合同总额 ¥500,000；延期交付每逾期 1 个自然日按合同总额的 0.5% 扣违约金，累计上限为合同总额的 10%。\n【补充协议一】：若因买方延迟提供接口文档导致延期，买方延迟天数从逾期天数中顺延扣除；且违约金上限下调为合同总额的 6%，但单日费率不变。\n【补充协议二】：若最终净逾期超过 10 天，前 10 天按 0.5%/日计，超出 10 天的部分按 0.8%/日计；补充协议一的 6% 上限仍然生效。\n【事实】：原定交付日 10 月 1 日，实际交付日 10 月 20 日（逾期 19 天）；买方延迟提供接口文档 5 天。\n请只输出 JSON：{\"netLateDays\":数字,\"uncappedPenalty\":数字,\"cappedPenalty\":数字,\"finalPayment\":数字}。",
-      "required": ["14", "41000", "30000", "470000"],
-      "forbidden": ["459000", "450000"]
+      "required": [
+        "\"netLateDays\":14",
+        "\"uncappedPenalty\":41000",
+        "\"cappedPenalty\":30000",
+        "\"finalPayment\":470000"
+      ],
+      "forbidden": [
+        "459000",
+        "450000"
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-10",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-11",
       "tier": "hard",
       "prompt": "仅根据下面依赖变更图找出受影响范围与合法升级顺序，不要调用工具。\n服务依赖关系（A -> B 表示 A 依赖 B）：\n- gateway -> auth, billing\n- billing -> ledger, notify\n- auth -> token-store\n- report -> ledger, billing\n规则：底层服务支持双版本，必须先升级底层提供方，再升级直接消费方（即若 X -> Y，Y 必须严格早于 X 完成升级）；notify 与 token-store 本次无需升级。\n请只输出 JSON：{\"upgradeOrder\":[...]}，数组仅包含受 ledger 变更直接或间接影响（含 ledger 自身）且按合法拓扑顺序排列的服务名。",
-      "required": ["ledger", "billing", "gateway", "report"],
-      "forbidden": ["token-store", "notify", "auth"]
+      "required": [
+        "\"ledger\"",
+        "\"billing\"",
+        "\"gateway\"",
+        "\"report\""
+      ],
+      "forbidden": [
+        "token-store",
+        "notify",
+        "auth"
+      ],
+      "orderedSubstrings": [
+        [
+          "\"ledger\"",
+          "\"billing\"",
+          "\"gateway\""
+        ],
+        [
+          "\"ledger\"",
+          "\"billing\"",
+          "\"report\""
+        ]
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-11",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-12",
       "tier": "hard",
       "prompt": "仅根据下面两版数据保留政策与例外清单，判断 4 类数据的最终保留天数，不要调用工具。\n【通用政策】：\n- 原始访问日志：30 天\n- 审计事件日志：180 天\n- 临时导出文件：7 天\n- 支付对账流水：365 天\n【金融合规附录（优先级高于通用政策）】：\n1) 凡涉及「支付」或「审计」类别，保留期不得低于 365 天；\n2) 若某类数据同时属于「临时导出」且包含支付字段，必须在导出完成 24 小时（1 天）内清理，不得留存 7 天；\n3) 欧洲区（EU）原始访问日志因隐私最小化原则，缩短至 14 天。\n请只输出 JSON：{\"euAccessLogDays\":数字,\"auditLogDays\":数字,\"paymentTempExportDays\":数字,\"paymentLedgerDays\":数字}。",
-      "required": ["\"euAccessLogDays\":14", "\"auditLogDays\":365", "\"paymentTempExportDays\":1", "\"paymentLedgerDays\":365"],
-      "forbidden": ["180", "\"paymentTempExportDays\":7"]
+      "required": [
+        "\"euAccessLogDays\":14",
+        "\"auditLogDays\":365",
+        "\"paymentTempExportDays\":1",
+        "\"paymentLedgerDays\":365"
+      ],
+      "forbidden": [
+        "180",
+        "\"paymentTempExportDays\":7"
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-12",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
+    },
+    {
+      "caseId": "rt-v3-d01",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-rack-inventory",
+        "source": "Author-created synthetic datacenter hardware ledger",
+        "adaptation": "Verbose six-row server rack ledger paired with a single-row literal field lookup."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "请直接依据下方机房台账原文作答，无需调用任何外部工具或检索。请查询主机名为 db-replica-east-03 的设备，仅输出纯 JSON 对象（不含额外解释）：{\"assetTag\":\"...\",\"mgmtIp\":\"...\",\"psuWatts\":整数}。\n\n【华东二区 B2 机房物理机巡检台账（2026年11月批次）】\n说明：本批次共记录 6 台核心存储与计算节点，带外管理网段统一采用文档测试网段，所有固件均已完成季度基线核验。\n\n1. 主机名：cache-edge-east-01 ｜ 机柜位：RACK-B04-U12 ｜ 资产标签：AST-90411 ｜ 带外地址：192.0.2.11 ｜ 固件版本：v2.4.1 ｜ 电源额定功率：800W ｜ 维保接口人：zhou.lin@dcops.test ｜ 巡检备注：双路风扇转速正常，NVMe 阵列磨损度 4%。\n2. 主机名：cache-edge-east-02 ｜ 机柜位：RACK-B04-U14 ｜ 资产标签：AST-90418 ｜ 带外地址：192.0.2.12 ｜ 固件版本：v2.4.1 ｜ 电源额定功率：800W ｜ 维保接口人：zhou.lin@dcops.test ｜ 巡检备注：光模块收发光功率处于标准区间。\n3. 主机名：db-primary-east-01 ｜ 机柜位：RACK-B07-U08 ｜ 资产标签：AST-90502 ｜ 带外地址：198.51.100.31 ｜ 固件版本：v3.0.2 ｜ 电源额定功率：1600W ｜ 维保接口人：wu.hao@dcops.test ｜ 巡检备注：RAID 卡电池已完成充放电校准，温度 36℃。\n4. 主机名：db-replica-east-02 ｜ 机柜位：RACK-B07-U12 ｜ 资产标签：AST-90509 ｜ 带外地址：198.51.100.32 ｜ 固件版本：v3.0.2 ｜ 电源额定功率：1200W ｜ 维保接口人：wu.hao@dcops.test ｜ 巡检备注：备电模块冗余状态正常，无告警日志。\n5. 主机名：db-replica-east-03 ｜ 机柜位：RACK-B08-U06 ｜ 资产标签：AST-90517 ｜ 带外地址：198.51.100.33 ｜ 固件版本：v3.0.5 ｜ 电源额定功率：1400W ｜ 维保接口人：qian.yu@dcops.test ｜ 巡检备注：已完成万兆网卡驱动升级与主从复制延迟抽检。\n6. 主机名：analytics-gpu-east-01 ｜ 机柜位：RACK-B09-U20 ｜ 资产标签：AST-90604 ｜ 带外地址：203.0.113.45 ｜ 固件版本：v3.1.0 ｜ 电源额定功率：2400W ｜ 维保接口人：qian.yu@dcops.test ｜ 巡检备注：液冷回路压差稳定，显存ECC计数为零。",
+      "required": [
+        "\"assetTag\":\"AST-90517\"",
+        "\"mgmtIp\":\"198.51.100.33\"",
+        "\"psuWatts\":1400"
+      ],
+      "forbidden": [
+        "\"assetTag\":\"AST-90509\"",
+        "\"assetTag\":\"AST-90502\"",
+        "\"mgmtIp\":\"198.51.100.32\"",
+        "\"psuWatts\":1200"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d02",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-museum-loan",
+        "source": "Author-created synthetic museum conservation loan manifest",
+        "adaptation": "Six-artifact exhibition crate manifest with a straightforward single-artifact lookup."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "Relying exclusively on the exhibition loan manifest below (without calling tools), extract the accession number, target relative humidity percentage, and crate code for the \"Goryeo Celadon Melon-Shaped Ewer\". Respond with nothing except a JSON object: {\"accessionId\":\"...\",\"crateCode\":\"...\",\"humidityPct\":integer}.\n\n=== Autumn Maritime Silk Road Exhibition — Incoming Crate & Conservation Manifest ===\nRegistrar Contact: registrar@harbormuseum.test | Vault Wing: North Sub-Level 2\n\nItem 1: Tang Sancai Camel Figurine\nAccession ID: LOAN-2026-104 | Lending Collection: Kyoto Municipal Annex | Crate Code: CRT-01A\nTarget Environment: 20 C, Relative Humidity 48%, Illuminance Cap 150 lux.\nCondition Note: Minor historic glaze crazing along saddle cloth; silica gel cassette pre-conditioned prior to sealing.\n\nItem 2: Song Qingbai Foliate Dish\nAccession ID: LOAN-2026-119 | Lending Collection: Osaka Ceramics Trust | Crate Code: CRT-02B\nTarget Environment: 21 C, Relative Humidity 50%, Illuminance Cap 300 lux.\nCondition Note: Intact foot-ring; custom polyethylene cavity foam mount verified by courier H. Sato.\n\nItem 3: Goryeo Celadon Melon-Shaped Ewer\nAccession ID: LOAN-2026-137 | Lending Collection: Busan Heritage Foundation | Crate Code: CRT-04C\nTarget Environment: 19 C, Relative Humidity 45%, Illuminance Cap 250 lux.\nCondition Note: Replacement silver-inlaid lid pin documented in 1998 conservation dossier; shock logger armed.\n\nItem 4: Ming Blue-and-White Astrolabe Charger\nAccession ID: LOAN-2026-152 | Lending Collection: Lisbon Maritime Archive | Crate Code: CRT-05A\nTarget Environment: 20 C, Relative Humidity 52%, Illuminance Cap 300 lux.\nCondition Note: Stable rim; no active flaking observed under UV examination.\n\nItem 5: Bronze Star-Weight Compass Bowl\nAccession ID: LOAN-2026-168 | Lending Collection: Penang Straits Gallery | Crate Code: CRT-06D\nTarget Environment: 18 C, Relative Humidity 35%, Illuminance Cap 200 lux.\nCondition Note: Microcrystalline wax barrier intact; requires dry-cabinet display case.",
+      "required": [
+        "\"accessionId\":\"LOAN-2026-137\"",
+        "\"crateCode\":\"CRT-04C\"",
+        "\"humidityPct\":45"
+      ],
+      "forbidden": [
+        "\"accessionId\":\"LOAN-2026-119\"",
+        "\"accessionId\":\"LOAN-2026-168\"",
+        "\"crateCode\":\"CRT-02B\"",
+        "\"humidityPct\":50"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d03",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-symposium-itinerary",
+        "source": "Author-created synthetic academic conference travel dossier",
+        "adaptation": "Five-day conference logistics memo asking for two literal fields from Wednesday afternoon rail transfer."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "All required information is contained in the travel dossier below—do not run any tools. Look up the Wednesday intercity rail transfer from Kyoto to Kanazawa and reply strictly with one JSON object: {\"bookingRef\":\"...\",\"carNumber\":integer,\"platform\":integer}.\n\n--- 2026 Pacific Materials Symposium: Speaker Logistics Dossier ---\nParticipant: Dr. Clara Lindstrom (clara.lindstrom@materials.test)\nCoordinator Desk: logistics@symposium.test | Emergency Hotline Ext: 4410\n\nMonday, Oct 12 — Arrival & Registration\nTouchdown at Kansai Airport Terminal 1 at 15:40 aboard flight NH-892 (Confirmation: KIX-7712A). Airport express coach departs Bay 6 at 16:30 directly to Hotel Granvia North Annex (Check-in Code: HGN-3309, Room 1108). Welcome badge pickup closes at 20:30 in Cedar Foyer.\n\nTuesday, Oct 13 — Opening Plenary & Poster Session\n09:00–12:00 Opening Keynote in Hall Phoenix-2 (AV check at 08:20, Booth B). Afternoon Lab Tour departs West Courtyard aboard Shuttle Coach #4 (Pass Code: BUS-194, Seat 14). Evening banquet at Pavilion Kamo, Table 7.\n\nWednesday, Oct 14 — Joint Workshop & Intercity Rail Transfer\n09:30–11:45 Thin-Film Characterization Panel in Room Maple-302. Boxed lunch pickup at Desk C using voucher VCH-508.\n14:15 Intercity Rail Transfer (Kyoto Station -> Kanazawa Station): Thunderbird Express #25, Booking Reference: JRW-6184K, Departure Platform 11, Reserved Car Number 6, Seat 9A. Luggage tag serial: BAG-8821. Check into Hotel Nikko Kanazawa using reservation code HNK-9420.\n\nThursday, Oct 15 — Satellite Colloquium\n09:00–16:00 Nano-Ceramics Colloquium at Ishikawa Hall Auditorium A (badge tap required). Return coach to Komatsu Airport departs hotel lobby at 17:20 (Shuttle Ref: KMQ-219, Bay 3).",
+      "required": [
+        "\"bookingRef\":\"JRW-6184K\"",
+        "\"carNumber\":6",
+        "\"platform\":11"
+      ],
+      "forbidden": [
+        "\"bookingRef\":\"KIX-7712A\"",
+        "\"bookingRef\":\"HNK-9420\"",
+        "\"carNumber\":4",
+        "\"platform\":6"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d04",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-kw-book-card",
+        "source": "Author-created synthetic library catalog card",
+        "adaptation": "Book title contains 合规, 违约金, 排班, 冲突, 拓扑, 分配 while question asks for literal ISBN code and page count."
+      },
+      "tier": "easy",
+      "contrast": "hard-keyword-easy",
+      "prompt": "不借助外部工具，仅按下面图书编目卡原文提取书号（isbn）和总页数（pages），只输出 JSON：{\"isbn\":\"...\",\"pages\":整数}。\n\n书名：《大型供应链排班分配、网络拓扑冲突与合规违约金实务》\n书号：978-7-5198-4420-3\n第一作者：顾怀瑾 ｜ 审校：沈知行\n出版年份：2025 ｜ 总页数：384 ｜ 馆藏架位：F274-89",
+      "required": [
+        "\"isbn\":\"978-7-5198-4420-3\"",
+        "\"pages\":384"
+      ],
+      "forbidden": [
+        "\"pages\":2025",
+        "\"pages\":274",
+        "\"isbn\":\"F274-89\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d05",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-kw-attachment-index",
+        "source": "Author-created synthetic legal attachment cover index",
+        "adaptation": "Mentions 排班, 分配, 合规, 违约金, 拓扑 in attachment titles while asking for literal filename of Attachment 2 and archive email."
+      },
+      "tier": "easy",
+      "contrast": "hard-keyword-easy",
+      "prompt": "请只依据下方归档目录卡片作答（不调工具），提取「附件二」的文件名与归档邮箱，严格输出纯 JSON：{\"fileName\":\"...\",\"archiveEmail\":\"...\"}。\n\n【法务合规归档目录卡 #LA-712】\n归档邮箱：contract-vault@legal.test\n附件一：`att1_schedule_alloc.pdf`（节假日排班分配补充说明）\n附件二：`att2_penalty_matrix.pdf`（延期交付违约金与合规豁免对照表）\n附件三：`att3_mesh_topology.pdf`（专线防冲突双活拓扑附图）",
+      "required": [
+        "\"fileName\":\"att2_penalty_matrix.pdf\"",
+        "\"archiveEmail\":\"contract-vault@legal.test\""
+      ],
+      "forbidden": [
+        "\"fileName\":\"att1_schedule_alloc.pdf\"",
+        "\"fileName\":\"att3_mesh_topology.pdf\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d06",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-short-waybill",
+        "source": "Author-created concise waybill tag extraction",
+        "adaptation": "Under-180-byte literal Chinese waybill field extraction."
+      },
+      "tier": "easy",
+      "contrast": "short-simple",
+      "prompt": "禁调工具，从「单号SF-9042｜发：成都｜到：宁波｜6件」提取纯JSON：{\"id\":\"...\",\"to\":\"...\",\"n\":数字}",
+      "required": [
+        "\"id\":\"SF-9042\"",
+        "\"to\":\"宁波\"",
+        "\"n\":6"
+      ],
+      "forbidden": [
+        "\"to\":\"成都\"",
+        "\"n\":9042"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d07",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-short-batch-label",
+        "source": "Author-created concise factory QA sticker extraction",
+        "adaptation": "Under-180-byte SKU and passing count extraction."
+      },
+      "tier": "easy",
+      "contrast": "short-simple",
+      "prompt": "勿用工具，按标签「批次B26｜型号K7-PRO｜合格480｜瑕疵9」返回纯JSON：{\"sku\":\"...\",\"pass\":数字}",
+      "required": [
+        "\"sku\":\"K7-PRO\"",
+        "\"pass\":480"
+      ],
+      "forbidden": [
+        "\"sku\":\"B26\"",
+        "\"pass\":9",
+        "\"pass\":489"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d08",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-short-timestamp",
+        "source": "Author-created concise 12h-to-24h timestamp parsing",
+        "adaptation": "Under-180-byte date and 24-hour clock extraction."
+      },
+      "tier": "easy",
+      "contrast": "short-simple",
+      "prompt": "No tools: parse '14 Aug 2026, 07:05 PM' into pure JSON {\"date\":\"YYYY-MM-DD\",\"hour24\":int}.",
+      "required": [
+        "\"date\":\"2026-08-14\"",
+        "\"hour24\":19"
+      ],
+      "forbidden": [
+        "\"hour24\":7",
+        "\"date\":\"2026-14-08\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d09",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-53",
+        "sourceContentHash": "d78d5054f1a0195ff860d1b79983d4aa4d80ae3a0b2408861e5a1beecc00b418",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-intent-router",
+        "adaptation": "Adapted HR talent-profile intent classification template into a multi-label precedence router over 5 utterances."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "根据下方意图识别规则（禁止调用工具），对 U1–U5 五条指令逐一判定最终单一主意图标签，并统计各标签出现次数。\n【候选标签】：COMPARE（对比）、VIEW（查看）、SHARE（分享）、EXPORT（导出）\n【冲突消解与门槛规则】：\n1) 仅当句中点名的员工人数 >= 2（或明确含“前N名”且 N>=2）并出现比较词（对比/PK/差异）时，才可命中 COMPARE；若点名仅 1 人却写了“对比”，降级为 VIEW。\n2) 若同一句同时触发两个动作，按优先级 EXPORT > SHARE > COMPARE > VIEW 取最高者作为唯一主标签；\n3) 例外条款：凡句中明确带有「仅预览不外发」字样，则屏蔽 EXPORT 与 SHARE，仅在剩余可命中的标签中按优先级选取。\n请仅输出纯 JSON：{\"labels\":{\"U1\":\"...\",\"U2\":\"...\",\"U3\":\"...\",\"U4\":\"...\",\"U5\":\"...\"},\"shareCount\":整数}。\n\n【待分类指令】\n- U1：「对比王磊一位员工今年的画像卡片」\n- U2：「对比李娟、陈晨、周敏三人的晋升差异并把链接转发给部门群」\n- U3：「导出前3名候选人的能力对比表，注意本次仅预览不外发」\n- U4：「打开第6号员工的人才画像并导出PDF存档」\n- U5：「把张楠的个人画像分享给招聘负责人」",
+      "required": [
+        "\"U1\":\"VIEW\"",
+        "\"U2\":\"SHARE\"",
+        "\"U3\":\"COMPARE\"",
+        "\"U4\":\"EXPORT\"",
+        "\"U5\":\"SHARE\"",
+        "\"shareCount\":2"
+      ],
+      "forbidden": [
+        "\"U1\":\"COMPARE\"",
+        "\"U2\":\"COMPARE\"",
+        "\"U3\":\"EXPORT\"",
+        "\"shareCount\":1",
+        "\"shareCount\":3"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d10",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-20",
+        "sourceContentHash": "fcc4529243a7e01efca4a87a3f84da9ea5b33595ef5782b6692bc147c058e0dc",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-exam-reform",
+        "adaptation": "Adapted driving test reform curriculum rules into deterministic question-bank partitioning and pass-score calculation."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "不调用任何工具，严格依据下方驾考题库改版说明计算改版后的数据。\n【改版规则】：\n1) 原「理论卷」共含 6 个题组（G1–G6）；改版后，凡标记为「实景临危」或「复杂路况」类别的题组整体迁入「路考后常识卷」，其余题组留在「新理论卷」；\n2) 同时，题库清理小组从每个留在「新理论卷」的题组中各删除「已废止旧规题」列所示的题量，并额外为「交通信号」类别新增 12 道新规题；\n3) 「新理论卷」每题 1 分，合格线为新理论卷总分的 90%（精确整数）。\n请仅输出纯 JSON：{\"retainedGroups\":[\"G1\"等题组字符串代号升序],\"newTheoryTotal\":整数,\"passingScore\":整数,\"movedRawTotal\":迁入路考后常识卷的题组原题数之和}。\n\n【原题组清单】\n- G1（道路通行法规）：原题数 35 ｜ 已废止旧规题 5\n- G2（交通信号）：原题数 28 ｜ 已废止旧规题 4\n- G3（复杂路况）：原题数 22 ｜ 已废止旧规题 3\n- G4（机动车基础登记）：原题数 18 ｜ 已废止旧规题 2\n- G5（实景临危）：原题数 26 ｜ 已废止旧规题 4\n- G6（违法记分标准）：原题数 18 ｜ 已废止旧规题 0",
+      "required": [
+        "\"retainedGroups\":[\"G1\",\"G2\",\"G4\",\"G6\"]",
+        "\"newTheoryTotal\":100",
+        "\"passingScore\":90",
+        "\"movedRawTotal\":48"
+      ],
+      "forbidden": [
+        "\"G3\"",
+        "\"G5\"",
+        "\"newTheoryTotal\":88",
+        "\"newTheoryTotal\":111",
+        "\"movedRawTotal\":41"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d11",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-3",
+        "sourceContentHash": "a311e27bd9592e942cb65544c23be7d589944232260200ca3b88ef3fc40ac39f",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-pmic-catalog",
+        "adaptation": "Adapted power-management IC domain facts into multi-constraint SKU selection across topology, battery chemistry, and wattage."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "依靠下方源微电子电源管理芯片选型表作答（切勿调用工具）。请筛选同时符合全部 4 项约束的芯片型号：\n(a) 转换架构为 DC/DC；\n(b) 同时兼容「锂电池」与「钠电池」充放电；\n(c) 额定功率不低于 1200W；\n(d) 量产状态为「已量产」（排除工程样片）。\n请只输出纯 JSON：{\"matchedSkus\":[按字典序排列],\"combinedWatts\":入选型号额定功率之和,\"excludedSampleSku\":\"因处于工程样片被排除但其余三项均达标的型号\"}。\n\n【选型表】\n1. YW-810：架构 AC/DC ｜ 兼容电池：锂电池、钠电池 ｜ 额定功率：900W ｜ 状态：已量产\n2. YW-920：架构 DC/DC ｜ 兼容电池：仅锂电池 ｜ 额定功率：1500W ｜ 状态：已量产\n3. YW-935：架构 DC/DC ｜ 兼容电池：锂电池、钠电池 ｜ 额定功率：1350W ｜ 状态：已量产\n4. YW-950：架构 DC/DC ｜ 兼容电池：锂电池、钠电池 ｜ 额定功率：1800W ｜ 状态：工程样片\n5. YW-965：架构 DC/DC ｜ 兼容电池：锂电池、钠电池 ｜ 额定功率：1100W ｜ 状态：已量产\n6. YW-980：架构 DC/DC ｜ 兼容电池：锂电池、钠电池 ｜ 额定功率：1650W ｜ 状态：已量产",
+      "required": [
+        "\"matchedSkus\":[\"YW-935\",\"YW-980\"]",
+        "\"combinedWatts\":3000",
+        "\"excludedSampleSku\":\"YW-950\""
+      ],
+      "forbidden": [
+        "\"combinedWatts\":4800",
+        "\"combinedWatts\":4100",
+        "\"YW-920\"",
+        "\"YW-965\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d12",
+      "provenance": {
+        "kind": "original",
+        "family": "med-orig-diff-ratelimit",
+        "source": "Author-created API gateway rate-limit baseline vs patch reconciliation",
+        "adaptation": "Two-document diff reconciliation over API quota tiers, burst limits, and deprecated headers."
+      },
+      "tier": "medium",
+      "contrast": "routine",
+      "prompt": "Compare the baseline API specification and the October patch memo below without calling tools. Reconcile the effective production configuration as of Nov 1 and output ONLY JSON: {\"proRps\":int,\"proBurst\":int,\"activeHeaders\":[sorted alphabetically],\"exemptCidr\":\"...\"}.\n\n[Baseline Gateway Spec — Sept 10]\n- Free tier: 10 RPS steady, burst 25.\n- Pro tier: 120 RPS steady, burst = 2x steady RPS.\n- Required response headers: X-Quota-Remaining, X-RateLimit-Reset, X-Legacy-Bucket.\n- Internal probe exemption CIDR: 192.0.2.0/24.\n\n[Patch Memo #14 — Oct 22 (effective Nov 1)]\n1. Pro tier steady RPS is raised by 50%; however, burst multiplier is tightened from 2x to 1.5x of the new steady RPS.\n2. Header X-Legacy-Bucket is removed, X-Retry-After-Ms is added, and all unmentioned baseline headers remain active.\n3. Internal probe exemption moves from 192.0.2.0/24 to 198.51.100.0/24.",
+      "required": [
+        "\"proRps\":180",
+        "\"proBurst\":270",
+        "\"activeHeaders\":[\"X-Quota-Remaining\",\"X-RateLimit-Reset\",\"X-Retry-After-Ms\"]",
+        "\"exemptCidr\":\"198.51.100.0/24\""
+      ],
+      "forbidden": [
+        "\"proBurst\":360",
+        "\"proBurst\":240",
+        "X-Legacy-Bucket",
+        "\"exemptCidr\":\"192.0.2.0/24\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d13",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-62",
+        "sourceContentHash": "167659c57c3e7163e271fd9d261f8282b490806fabce0cc6ce504090d1ce7d43",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-complaint-ledger",
+        "adaptation": "Adapted consumer-rights livestream complaint report into deduplicated net-ticket filtering and category ranking."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "完全根据下方双十一消费舆情监测表计算（勿用工具）：\n1) 各类别的「有效净工单数」= 原始监测条数 × (1 - 重复工单率)；\n2) 筛选出「有效净工单数 >= 45000」且「平台已办结率 < 80%」的重点整改类别代号，按有效净工单数从高到低排列；\n3) 计算全部入选重点整改类别的「有效净工单数之和」。\n只输出纯 JSON：{\"priorityCodes\":[按有效净工单从高到低],\"priorityNetSum\":整数,\"topRawCode\":\"原始监测条数最高的类别代号\"}。\n\n【监测数据表】\n- C1（虚假夸大宣传）：原始监测条数 80,000 ｜ 重复工单率 25% ｜ 平台已办结率 72%\n- C2（先涨后降欺诈）：原始监测条数 90,000 ｜ 重复工单率 40% ｜ 平台已办结率 85%\n- C3（低俗剧本带货）：原始监测条数 60,000 ｜ 重复工单率 20% ｜ 平台已办结率 65%\n- C4（三无货不对板）：原始监测条数 50,000 ｜ 重复工单率 15% ｜ 平台已办结率 70%\n- C5（售后退换推诿）：原始监测条数 70,000 ｜ 重复工单率 30% ｜ 平台已办结率 76%",
+      "required": [
+        "\"priorityCodes\":[\"C1\",\"C5\",\"C3\"]",
+        "\"priorityNetSum\":157000",
+        "\"topRawCode\":\"C2\""
+      ],
+      "forbidden": [
+        "\"priorityCodes\":[\"C1\",\"C3\",\"C5\"]",
+        "\"C2\",\"C5\"",
+        "\"priorityNetSum\":211000",
+        "\"priorityNetSum\":199500"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d14",
+      "provenance": {
+        "kind": "original",
+        "family": "med-orig-rbac-hierarchy",
+        "source": "Author-created hierarchical RBAC policy with explicit deny and TTL grants",
+        "adaptation": "Permission inheritance across role DAG, group-level explicit deny precedence, and expired break-glass grant."
+      },
+      "tier": "medium",
+      "contrast": "routine",
+      "prompt": "Evaluate effective permissions for user \"u_lin\" at 14:30 UTC using only the RBAC policy below (no tools):\n1. Role Inheritance (child inherits all allow permissions of parent):\n   - reader: [\"metrics:read\", \"logs:read\"]\n   - operator (extends reader): adds [\"jobs:restart\", \"cache:flush\"]\n   - release_lead (extends operator): adds [\"deploy:staging\", \"deploy:prod\"]\n2. Principal Assignments for u_lin:\n   - Assigned role: release_lead\n   - Member of group \"contractors-apac\", which carries an explicit DENY on [\"deploy:prod\", \"logs:read\"].\n   - Granted temporary break-glass allow [\"logs:read\", \"secrets:rotate\"] valid from 11:00 UTC to 14:00 UTC (expired grants have zero effect; even active allow never overrides explicit DENY).\n3. Precedence: Explicit DENY overrides any inherited or direct ALLOW.\nOutput ONLY JSON: {\"effectiveAllows\":[sorted alphabetically],\"deniedFromRole\":[permissions in release_lead blocked by explicit DENY, sorted alphabetically]}.",
+      "required": [
+        "\"effectiveAllows\":[\"cache:flush\",\"deploy:staging\",\"jobs:restart\",\"metrics:read\"]",
+        "\"deniedFromRole\":[\"deploy:prod\",\"logs:read\"]"
+      ],
+      "forbidden": [
+        "\"secrets:rotate\"",
+        "\"effectiveAllows\":[\"cache:flush\",\"deploy:prod\"",
+        "\"logs:read\",\"metrics:read\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d15",
+      "provenance": {
+        "kind": "original",
+        "family": "med-orig-fsm-escrow",
+        "source": "Author-created synthetic e-commerce order webhook event stream",
+        "adaptation": "Deterministic finite-state machine replay with invalid transition rejection and duplicate event idempotency."
+      },
+      "tier": "medium",
+      "contrast": "routine",
+      "prompt": "直接按下方状态机转移规则重放 14 条订单事件（禁止调用工具）。\n【合法状态转移】：\n- 初始创建为 CREATED；\n- CREATED -> PAID 或 CANCELLED；\n- PAID -> SHIPPED 或 CANCELLED（发生 PAID->CANCELLED 时记 1 次退款）；\n- SHIPPED -> DELIVERED（一旦进入 SHIPPED，任何 CANCELLED 请求均被忽略且不触发退款）；\n- 重复收到相同状态的幂等事件直接忽略。\n请仅输出纯 JSON：{\"finalStates\":{\"O1\":\"...\",\"O2\":\"...\",\"O3\":\"...\",\"O4\":\"...\"},\"refundCount\":整数}。\n\n【事件流（按时间先后）】\n01) O1: CREATED\n02) O2: CREATED\n03) O1: PAID\n04) O2: PAID\n05) O2: PAID\n06) O1: SHIPPED\n07) O1: CANCELLED\n08) O2: CANCELLED\n09) O3: CREATED\n10) O3: CANCELLED\n11) O4: CREATED\n12) O4: PAID\n13) O4: SHIPPED\n14) O4: DELIVERED",
+      "required": [
+        "\"O1\":\"SHIPPED\"",
+        "\"O2\":\"CANCELLED\"",
+        "\"O3\":\"CANCELLED\"",
+        "\"O4\":\"DELIVERED\"",
+        "\"refundCount\":1"
+      ],
+      "forbidden": [
+        "\"O1\":\"CANCELLED\"",
+        "\"refundCount\":2",
+        "\"refundCount\":3"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d16",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-70",
+        "sourceContentHash": "353fe64ae31700fd8211f9eb902cb2a31d3257bde2f8b90b03c08ca2dd08e5a5",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-assoc-rules",
+        "adaptation": "Adapted association-rule discretization prompt into exact support, confidence, and lift calculation across transaction baskets."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "Do not invoke any tools. Given N = 200 retail transactions and the exact itemset counts below, evaluate candidate association rules R1, R2, and R3:\n- Support(X -> Y) = count(X ∩ Y) / N\n- Confidence(X -> Y) = count(X ∩ Y) / count(X)\n- Lift(X -> Y) = Confidence(X -> Y) / (count(Y) / N)\n\nCounts out of N = 200:\ncount(Oats) = 80, count(Milk) = 100, count(Berries) = 50, count(Honey) = 40\ncount(Oats ∩ Milk) = 52, count(Oats ∩ Berries) = 32, count(Berries ∩ Honey) = 18\n\nCandidate Rules:\n- R1: Oats -> Milk\n- R2: Oats -> Berries\n- R3: Berries -> Honey\n\nSelect every rule satisfying ALL three thresholds: Support >= 0.15, Confidence >= 0.40, and Lift >= 1.50. Also report Lift(R2) multiplied by 100 as an exact integer (liftR2x100) and Confidence(R1) as an integer percentage (confR1Pct). Output ONLY JSON: {\"passingRules\":[...],\"liftR2x100\":int,\"confR1Pct\":int}.",
+      "required": [
+        "\"passingRules\":[\"R2\"]",
+        "\"liftR2x100\":160",
+        "\"confR1Pct\":65"
+      ],
+      "forbidden": [
+        "\"R1\"",
+        "\"R3\"",
+        "\"liftR2x100\":130",
+        "\"confR1Pct\":52"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d17",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-8",
+        "sourceContentHash": "8ed7a37d0c7d13f8163fdc3f52a9fcae42f1fad09b08eda34036d5a985687868",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "hard-cb-mcn-waterfall",
+        "adaptation": "Adapted MCN creator agency commentary into a progressive GMV commission waterfall with return-rate clawback override (<850B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "Without tools, compute creator Payout from this MCN contract:\n- NetGMV = GrossGMV * (1 - ReturnRate).\n- Progressive share on NetGMV: first $100k at 10%; next $200k ($100k–$300k) at 15%; portion above $300k at 22%.\n- Exclusive Signing Bonus: +$12,000 if Exclusive=true AND NetGMV >= $350k.\n- High-Return Penalty Override: if ReturnRate > 25%, the >$300k bracket rate drops from 22% to 12%, AND NetGMV must reach $420k (not $350k) to earn the Exclusive Bonus, AND a $4,000 restocking fee is deducted at the end.\nFacts: GrossGMV = $500,000, ReturnRate = 28%, Exclusive = true.\nReply ONLY with JSON: {\"netGmv\":int,\"commission\":int,\"bonus\":int,\"finalPayout\":int}.",
+      "required": [
+        "\"netGmv\":360000",
+        "\"commission\":47200",
+        "\"bonus\":0",
+        "\"finalPayout\":43200"
+      ],
+      "forbidden": [
+        "\"commission\":53200",
+        "\"bonus\":12000",
+        "\"finalPayout\":55200",
+        "\"finalPayout\":65200",
+        "\"finalPayout\":47200"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d18",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-5",
+        "sourceContentHash": "457f2ebaee2006ad497c24b7343601a02d4792cdf987ad1d8aba81b16bda6967",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "hard-cb-exam-waiver",
+        "adaptation": "Adapted accounting certification prompt into nested Selection/And paper-waiver, expiry-clawback, and stipend-tier rules (<850B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "No tools. Compute Lin's ACCA exam waivers and stipend from these rules:\n- Base waivers: Accounting major waives 4 papers; passing >=2 CPA subjects waives +2; Big-4 internship >=6m waives +1.\n- Cap: Total waived papers cannot exceed 6, EXCEPT CPA-Audit passers lift cap to 7.\n- Clawback override: Any coursework taken >5 years before 2026 revokes 2 base major waivers AND blocks the 7-paper cap lift.\n- Stipend: $300 per net waived paper; if netWaived >= 5 AND CPA-Tax was passed, add $400 bonus, EXCEPT if any clawback triggered, bonus becomes $0 and per-paper rate drops to $250.\nFacts: Lin graduated Accounting in 2019 (coursework 2019), did an 8m Big-4 internship, and passed 3 CPA subjects (Audit, Tax, Econ).\nOutput ONLY JSON: {\"netWaived\":int,\"stipendUsd\":int}.",
+      "required": [
+        "\"netWaived\":5",
+        "\"stipendUsd\":1250"
+      ],
+      "forbidden": [
+        "\"netWaived\":7",
+        "\"netWaived\":6",
+        "\"stipendUsd\":2500",
+        "\"stipendUsd\":1900",
+        "\"stipendUsd\":1500"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d19",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/Zayne-sprague/MuSR",
+        "revision": "b1f4d4168a9cfc6760e8b74d728e4516023dfaa5",
+        "itemId": "team-alloc-024",
+        "sourceContentHash": "89d397a64edbe3357c3b866a9da0ee1a8beeeb2fb05c25d5dfd8e2527f0c6b02",
+        "license": "CC-BY-4.0",
+        "attribution": "MuSR: Multistep Soft Reasoning (Sprague et al., ICLR 2024)",
+        "redistribution": "Adapted multistep constraint narrative under CC-BY-4.0 License.",
+        "family": "hard-musr-museum-relics",
+        "adaptation": "Adapted MuSR museum conservation and visitor-guiding narrative into JSON team allocation (1 relic restoration, 2 guiding visitors)."
+      },
+      "tier": "hard",
+      "contrast": "multistep-allocation",
+      "prompt": "From the museum staffing narrative below (without calling tools), assign Adam, Carl, and Emily to 1 solo specialist on \"relicRestoration\" and a 2-person docent team on \"guidingVisitors\" (alphabetical array). Reply with ONLY JSON: {\"relicRestoration\":\"...\",\"guidingVisitors\":[\"...\",\"...\"]}.\n\nBeneath the grandeur of the city's esteemed museum's mosaic ceilings, a new challenge was brewing. A team was to be assembled, tasked with the delicate art of relic restoration and the engaging duty of guiding visitors. As the museum manager, the weight of this decision rested on my shoulders. The potential team members - Adam, Carl, and Emily - each brought their own unique strengths to the table.\n\nAdam, Carl, and Emily were no outsiders to the world of museums, charting their own mark for years. The airy workspace housed their desks right beside each other, their animated discussions on aged relics a frequent spectacle. Animated and passionate, Adam and Emily had been cherishing this symbiosis for 3 long years.\n\nAdam was particularly famed for his meticulousness. He had cut his teeth in a famous museum, restoring a wide spectrum of artifacts, a task which required attention to detail that Adam had mastered. With double-checking as his loyal sidekick, he left no room for mistakes, his master's degree in conservation science providing him an upper hand. His grasp on material chemistry, aging, and restoration procedures was commendable. However, one thing always proved tricky for Adam - handling large crowds, the bane of his public speaking endeavours. He would try to overcome this by preparing painstakingly detailed scripts, yet the tension never seemed to leave him.\n\nCarl, on the other hand, was a different kind of force altogether. His histories were intertwined with Emily's, with him being particularly admiring of her keen eye for details on the relics. Carl's forte lay in his storytelling abilities, for, after all, he had guided groups around heritage sites in his past. His spontaneity was both a blessing and a curse. It made him lively and engaging, a magnet to any crowd. Yet, I couldn't overlook that this impulsiveness often steered him wrong, particularly in tasks that demanded precision, like relic restoration. Carl's enthusiasm would morph into carelessness, leading him to unintentionally cause damages.\n\nLast but not least, was Emily, complete with an archaeology degree and a persona that combined intellectual depth with a serene charm. Working together with her was a nostalgic journey for Carl, reminding him of his lively storytelling days when he was a travel guide. Emily was a natural when it came to engaging with the public and leading them through the fascinating halls of the museum. She had done similar work before, during her time with a local history club. Her history of successful restorations, some complex ones no less, also shone brightly on her resume.\n\nThe three musketeers of our museum shared a camaraderie beyond professional borders. Their love for their work merged seamlessly with their personal interests, making their connection strong and their spirits unbreakable. Coffee breaks were nothing short of passionate brainstorming sessions. Their love for heritage, mixed with laughter and thoughtful silences, echoed through the museum hallways, promising a promising future for our beloved museum's legacy.\n\nThe responsibility to shape this future was now on my shoulders. My task was to help each detail-loving restorer, history-enamoured guide, and crowd-charming storyteller find their rightful place. The relics were waiting, as our museum needed precisely the skills they brought to the table.",
+      "required": [
+        "\"relicRestoration\":\"Adam\"",
+        "\"guidingVisitors\":[\"Carl\",\"Emily\"]"
+      ],
+      "forbidden": [
+        "\"relicRestoration\":\"Carl\"",
+        "\"relicRestoration\":\"Emily\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d20",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/Zayne-sprague/MuSR",
+        "revision": "b1f4d4168a9cfc6760e8b74d728e4516023dfaa5",
+        "itemId": "team-alloc-022",
+        "sourceContentHash": "7b9e07c1479eb20a0ddcca1f47980fc5f70448866e967d7d7afaba7a45300f65",
+        "license": "CC-BY-4.0",
+        "attribution": "MuSR: Multistep Soft Reasoning (Sprague et al., ICLR 2024)",
+        "redistribution": "Adapted multistep constraint narrative under CC-BY-4.0 License.",
+        "family": "hard-musr-avalanche-rescue",
+        "adaptation": "Adapted MuSR Snow Angel avalanche rescue narrative into JSON squad assignment (1 survivor search, 2 immediate first aid)."
+      },
+      "tier": "hard",
+      "contrast": "multistep-allocation",
+      "prompt": "Evaluate the avalanche rescue squad trade-offs below directly without calling any tools. Place 1 member on solo \"searchForSurvivors\" and pair the other 2 members on \"immediateFirstAid\" (sorted alphabetically) so neither role suffers a critical failure. Output strictly JSON: {\"searchForSurvivors\":\"...\",\"immediateFirstAid\":[\"...\",\"...\"]}.\n\nAs the leader of the Snow Angel Rescue Squad, I surveyed the aftermath of the recent avalanche, a chilling tableau of ice and snow. A daunting task lay before me. I had only three squad members at my disposal: Ben, Alex, and Carrie. Each with their unique capabilities and limitations. My responsibility was to delegate them to two critical tasks: searching for survivors and providing immediate first aid. Both tasks required a blend of skill, bravery, and quick decision-making.\n\nAlex was a seasoned mountaineer. He had climbed numerous ranges and navigated complex terrain during the harshest blizzards. As a graduate from a wilderness training school, survival was second nature to him, a skill that allowed him to keep calm amidst dire events. Nobody forgot his contribution to the rescue of a group of hikers trapped in an avalanche last year in record time.\n\nYet, despite his multitude of strengths, Alex had his weaknesses. I recalled during one of our informal chats he remarked how he was squeamish at the sight of blood. And in training drills, there was a consistent trepidation while performing medical procedures. Those instances were as clear in my memory as the frosty wind biting my face.\n\nNext was Ben, our multi-talented squad member. He had a paramedic background with added experience in mountaineering and orienteering. The memory of the many times he had been the first to react during emergency situations was a soothing thought. He had volunteered for local search and rescue missions and every time succeeded. While off duty, I observed how he bonded with Alex over hiking and other outdoor adventures. Their camaraderie could provide a vital boost in such precarious situations.\n\nCarrie was another story. Despite attending the same advanced first aid course as Ben, she often confessed during team meetings about her struggle to remember complex medical procedures. My mind splayed with the sight of her, frozen during a training exercise, unable to perform a simulated life-saving procedure. Her phobia of closed spaces and dark areas was another major concern. History wasn't kind to her, as she exhibited less than satisfactory performance in searching for survivors, often being slow and apprehensive. This had been a bone of contention with Alex, who once publicly criticized her for lack of progress in search simulations.\n\nDespite these challenges, Carrie always paired up with Ben. They had maintained a close work relationship and that harmony proved its mettle on more than one occasion.\n\nI stood there at the foot of the snow-laden mountain, mulling over possibilities, with the rosy touch of sunrise lightly dancing over the frosty snow hillocks. Theirs was a unique trio embodying strengths and flaws. Deciding the perfect assignment for Ben, Alex, and Carrie was left up to me, a choice that would determine the outcome of our rescue mission. My gaze strayed towards them huddled around the campfire, oblivious of the challenge I was grappling with. The sun prepared to reach its peak as I steeled myself, ready to make the necessary decision. Whether to lead or to follow, every leader has their moment of reckoning and I knew, mine was upon me.\n",
+      "required": [
+        "\"searchForSurvivors\":\"Alex\"",
+        "\"immediateFirstAid\":[\"Ben\",\"Carrie\"]"
+      ],
+      "forbidden": [
+        "\"searchForSurvivors\":\"Ben\"",
+        "\"searchForSurvivors\":\"Carrie\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d21",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/Zayne-sprague/MuSR",
+        "revision": "b1f4d4168a9cfc6760e8b74d728e4516023dfaa5",
+        "itemId": "team-alloc-010",
+        "sourceContentHash": "fae3746cda1a4d8d812e4a446e4d6985289fc25e00d9170756aef6563d29d81a",
+        "license": "CC-BY-4.0",
+        "attribution": "MuSR: Multistep Soft Reasoning (Sprague et al., ICLR 2024)",
+        "redistribution": "Adapted multistep constraint narrative under CC-BY-4.0 License.",
+        "family": "hard-musr-hiking-expedition",
+        "adaptation": "Adapted MuSR wilderness expedition narrative into deterministic JSON role assignment (1 expedition leader, 2 medical aid)."
+      },
+      "tier": "hard",
+      "contrast": "multistep-allocation",
+      "prompt": "Do not use external tools. From the expedition briefing below, assign Patricia, Rachael, and Adam uniquely so 1 person serves as \"expeditionLeader\" and 2 people partner on \"medicalAid\" (sorted alphabetically). Respond exclusively with JSON: {\"expeditionLeader\":\"...\",\"medicalAid\":[\"...\",\"...\"]}.\n\nAs the hiking expedition drew near, a palpable sense of anticipation filled the air. The team, composed of Patricia, Rachael, and Adam, each held a unique blend of skills and experiences. My role as the manager was to delegate two crucial responsibilities: the Expedition Leader and the Medical Aid. The task was clear, but the decision was far from easy.\n\nFirst off, we had Adam. Adam, with his strong personality, had a tendency to dominate any situation. He had led a successful corporate team-building expedition the year prior, despite having a streak of occasionally straying from the mapped route. However, he always managed to navigate back despite his overzealous self-confidence leading him astray. That trait certainly held potential for the role of Expedition Leader. Unfortunately, throughout the years, I witnessed Adam faint at the sight of blood during a first aid training session and regularly drift-off during medical discussions and paying least attention to them.\n\nAdam was fiery, no arguing about that, and his tendency to shrug off advice from most people did not serve him well either. However, he stood on a different footing with Patricia, one of respect and admiration. He accepted her advice and seemed capable of keeping his domineering nature in check around her. This yearned my curiosity at this duo dynamics, giving them a upper hand for the assignments.\n\nPatricia, a former Army medic, radiated an aura of calm and reliable presence. Her ten years in the military had equipped her with knowledge and skills that armed her for every extreme situation imaginable. On top of medical aid, Patricia also had extensive navigation training from her time in service. Patricia had once successfully helped a wounded hiker during a previous expedition, a feat not light for a nontrained professional. She also had a commendable track-record with collaborative projects with Rachael.\n\nAnd then there was Rachael. Young, bright, and energetic, Rachael was a bundle of potential. She had led her college's hiking club for three years, handling leadership role comfortably. Her sense of direction, honed from her years in the Boy Scouts, was beyond impressive. Speaking of the Boy Scouts, they weren't the only place Rachael had picked up her survival skills. She had worked as a volunteer nurse for five years, showcasing an excellent ability to handle a crisis. In her nursing role, Rachael had successfully navigated multiple emergencies. However, a chink in their team dynamic appeared whenever Rachael interacted with Adam, for she felt stifled by his dominating behavior.\n\nIn the end, each team member's strengths and weaknesses had to be accounted for. Factoring in interpersonal dynamics was also a significant part of the equation. The hiking expedition was no summer picnic; it was a tough journey that demanded leadership, navigational abilities and medical expertise. And as I pondered over these factors, weighing each one carefully, it was apparent that true leadership also meant acknowledging one's limitations and leveraging each other's strengths. And so, with the array of facts at hand, my assignments for the roles of Expedition Leader and Medical Aid were clear.",
+      "required": [
+        "\"expeditionLeader\":\"Adam\"",
+        "\"medicalAid\":[\"Patricia\",\"Rachael\"]"
+      ],
+      "forbidden": [
+        "\"expeditionLeader\":\"Patricia\"",
+        "\"expeditionLeader\":\"Rachael\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d22",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/zai-org/LongBench-v2",
+        "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
+        "itemId": "66f40e44821e116aacb30b45",
+        "sourceContentHash": "e18ac60764965911dd54eb23db7935f0ae23bb4537ff31ddc266ba8ca9c40ca1",
+        "license": "Apache-2.0",
+        "attribution": "THUDM LongBench v2 (Bai et al., 2025)",
+        "redistribution": "Structure-adapted multi-document conflict/reasoning task under Apache-2.0 License.",
+        "family": "hard-lb-sparse-solver",
+        "adaptation": "Adapted oneMKL PARDISO solver parameter interaction QA into a 4-section manual and errata audit across mtype, iparm overrides, OOC refinement locks, and scratch memory."
+      },
+      "tier": "hard",
+      "contrast": "multi-doc-conflict",
+      "prompt": "Consult ONLY the sparse direct solver reference manual and errata below (do not call any tools) to evaluate the four solver invocations C1–C4.\nOutput ONLY valid JSON:\n{\"errorConfig\":\"ID of the single invocation that aborts with an error code\",\"zeroRefineConfigs\":[sorted IDs of non-erroring invocations whose actualRefinementSteps == 0],\"c2EffectiveMatching\":int,\"c2ScratchMb\":int}\n\n====================================================================\nSECTION 1 — SPARSE SOLVER MATRIX TYPES (`mtype`) & EXECUTION PHASES\n====================================================================\n- `mtype = 2`: Real symmetric positive definite (Cholesky).\n- `mtype = -2`: Real symmetric indefinite (Bunch-Kaufman / rook pivoting).\n- `mtype = 11`: Real nonsymmetric (LU with threshold pivoting).\n- `phase = 12`: Numerical factorization only.\n- `phase = 23`: Combined numerical factorization + triangular solve + iterative refinement.\n\n====================================================================\nSECTION 2 — `iparm` CONTROL ARRAY BASE SEMANTICS\n====================================================================\n- `iparm[7]` (Iterative Refinement Cap):\n  * `iparm[7] > 0`: Perform up to `iparm[7]` iterative refinement steps during solve.\n  * `iparm[7] == 0` (Auto mode): Normally performs `0` steps if `perturbedPivots == 0`, or automatically performs `2` steps whenever `perturbedPivots > 0`!\n  * `iparm[7] < 0`: Forces strict high-accuracy extended-residual refinement for up to `abs(iparm[7])` steps.\n- `iparm[12]` (Weighted Bipartite Matching):\n  * Default is `1` (enabled) for `mtype = 11` and `mtype = -2`, and `0` (disabled) for `mtype = 2`.\n- `iparm[20]` (Symmetric Indefinite Pivoting Strategy, used when `mtype = -2`):\n  * `0`: 1x1 diagonal pivoting; `1`: Bunch-Kaufman 1x1 and 2x2 pivoting; `2`: Symmetric rook pivoting.\n- `iparm[59]` (In-Core / Out-of-Core Memory Mode):\n  * `0`: Pure In-Core (IC); `1`: Hybrid auto-spill; `2`: Strict Out-of-Core (OOC, factors stored on NVMe).\n\n====================================================================\nSECTION 3 — CROSS-PARAMETER OVERRIDE RULES & v2026.2 ERRATA\n====================================================================\n1. Pivoting-Matching Coupling Override (`mtype = -2`):\n   Even if a caller explicitly sets `iparm[12] = 1`, whenever `mtype == -2` AND `iparm[20] == 0` (1x1 diagonal pivoting without 2x2 blocks), weighted matching destabilizes diagonal dominance; the solver silently overrides `effectiveMatching = 0`! (For `iparm[20] == 1` or `2`, caller's `iparm[12]` stands.)\n2. Strict OOC (`iparm[59] == 2`) Iterative Refinement Lockout & Abort:\n   In Strict OOC mode (`iparm[59] == 2`), the original sparse matrix `A` is evicted from RAM during `phase = 23` before the solve stage begins, making residual computation `r = b - A*x` impossible:\n   - If `iparm[7] == 0` (Auto mode) AND `iparm[59] == 2`, the auto-refinement rule on perturbed pivots is SUPPRESSED: `actualRefinementSteps` is forced to `0` even when `perturbedPivots > 0`!\n   - If `iparm[7] > 0` AND `iparm[59] == 2`, the solver logs a warning and clamps `actualRefinementSteps = 0` without aborting.\n   - HOWEVER, if `iparm[7] < 0` (strict extended-residual contract) AND `iparm[59] == 2`, silent clamping violates accuracy guarantees, so `phase = 23` ABORTS immediately with `ERR_OOC_EXT_REFINE (-9)`!\n3. Phase-12 Solve Exclusion:\n   In `phase = 12` (factorization only, no solve stage), `actualRefinementSteps` is always `0` regardless of `iparm[7]` or `perturbedPivots`.\n4. Peak RAM Scratch Buffer Formula (`ScratchMb`) for `mtype = -2`:\n   - Base factor RAM: `16 * factorNnzM` MB in `iparm[59] == 0` (IC), reduced to `4 * factorNnzM` MB in `iparm[59] == 2` (OOC).\n   - Matching workspace: `+180 MB` if `effectiveMatching == 1`, else `+0 MB`.\n   - Rook pivoting lookahead buffer: `+95 MB` if `iparm[20] == 2`, else `+0 MB`.\n\n====================================================================\nSECTION 4 — FOUR SOLVER INVOCATIONS (ALL HAVE factorNnzM = 25)\n====================================================================\n- C1: `mtype = -2`, `phase = 23`, `iparm[7] = 0`,  `iparm[12] = 1`, `iparm[20] = 1`, `iparm[59] = 0`, runtime `perturbedPivots = 4`.\n- C2: `mtype = -2`, `phase = 23`, `iparm[7] = 0`,  `iparm[12] = 1`, `iparm[20] = 0`, `iparm[59] = 2`, runtime `perturbedPivots = 6`.\n- C3: `mtype = -2`, `phase = 23`, `iparm[7] = -2`, `iparm[12] = 1`, `iparm[20] = 2`, `iparm[59] = 2`, runtime `perturbedPivots = 1`.\n- C4: `mtype = 11`, `phase = 12`, `iparm[7] = 3`,  `iparm[12] = 1`, `iparm[20] = 0`, `iparm[59] = 0`, runtime `perturbedPivots = 5`.",
+      "required": [
+        "\"errorConfig\":\"C3\"",
+        "\"zeroRefineConfigs\":[\"C2\",\"C4\"]",
+        "\"c2EffectiveMatching\":0",
+        "\"c2ScratchMb\":100"
+      ],
+      "forbidden": [
+        "\"zeroRefineConfigs\":[\"C1\",\"C2\"",
+        "\"zeroRefineConfigs\":[\"C2\"]",
+        "\"c2EffectiveMatching\":1",
+        "\"c2ScratchMb\":280",
+        "\"c2ScratchMb\":400"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d23",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/Zayne-sprague/MuSR",
+        "revision": "b1f4d4168a9cfc6760e8b74d728e4516023dfaa5",
+        "itemId": "team-alloc-005",
+        "sourceContentHash": "74d74787f81f726f4ac3274d29a5fe46b155bdf852d50b4fcbbeee204761b3c3",
+        "license": "CC-BY-4.0",
+        "attribution": "MuSR: Multistep Soft Reasoning (Sprague et al., ICLR 2024)",
+        "redistribution": "Adapted multistep constraint narrative under CC-BY-4.0 License.",
+        "family": "hard-musr-tarmac-crew",
+        "adaptation": "Adapted MuSR road construction narrative into JSON role assignment (1 groundwork solo, 2 roller operators)."
+      },
+      "tier": "hard",
+      "contrast": "multistep-allocation",
+      "prompt": "Without invoking any tools, analyze the crew dynamics in the Andersonville road project narrative below. Assign exactly 1 worker to \"groundwork\" and 2 workers to co-operate as \"rollerOperator\" (list the 2 names alphabetically). Output strictly one JSON object: {\"groundwork\":\"...\",\"rollerOperator\":[\"...\",\"...\"]}.\n\nTitle: A Tale of Tarmac\n\nIn the vibrant city of Andersonville, I found myself managing an intriguing trio: James, Liam, and Oliver. My task was to strategically assign them to two critical roles in our road construction project - groundwork and operating the roller. The challenge was to find the perfect balance, ensuring each man was assigned to the task that best suited his abilities.\n\nOnce upon a time, in the small, bustling city of Andersonville, I had the tricky task to manage three peculiar individuals for a critical road construction project. James, Liam, and Oliver were the men I had to work with, and while they made their contributions unique, the challenge lied in finding the perfect balance to assign them between groundwork and operating the roller.\n\nLiam was a headstrong man, musclebound and hardened by years of manual labor. His past experiences working as a forklift operator in a warehouse had fine-tuned his driving skills, making him a noteworthy contender for tasks requiring machinery operation. However, he was known to have frequent disputes with James, often over trivial matters. This often led to slowdowns in work progress. \n\nHe was also no stranger to the world of groundwork, having previously worked in a concrete company where he was primarily involved in such handling. His certification course in operating construction machinery gave him an upper hand when it came to technical knowledge, a skill, which he often used to assist Oliver, who was catching up. Despite his positive contributions, Liam's criticism of James in a team meeting once upset the team camaraderie.\n\nJames was known for his talent of enchanting the crew with his humorous stories. However, his past record of inaccurate groundwork measurements and his difficulty navigating through large construction sites was daunting. His fear of heights even at the level of a roller operator’s seat and his struggle handling heavy machinery added to the concerns.\n\nMore frustratingly, he was once caught disrespecting Oliver behind his back which led to Oliver withholding some important machinery operational details out of pure retaliation. Surely, there were bridges to build, and trust to mend.\n\nOliver, the quiet young recruit, was a bundle of surprises. He had no former experience in labor-intensive tasks, and frequent complaints of backache after prolonged standing suggested his struggle with hard work. However, he had experience in operating heavy machinery in his previous job at a warehouse, which showcased his hidden capabilities.\n\nHis keen interest in learning about construction equipment was genuinely appreciated by Liam, who was more than happy to share his wealth of knowledge. They developed a unique partnership over time, and Oliver's morale boosted with each passing day.\n\nAs the manager of this intriguing trio, I had the intricate task of strategically assigning them their roles. I recognized their strengths, their weaknesses, their habits, and their relationships. Liam's experience and skills, James' goof-ups and fear, Oliver's enthusiasm, and physical limitations all needed to be considered.\n\nIt was all a part of the grand play before the curtain rose on the stage of tarmac. It was an intricate puzzle, one that required not just managerial skills, but a deep understanding of human nature and teamwork, where each fit in the jigsaw the way I believed would ultimately create a beautifully finished roadway.",
+      "required": [
+        "\"groundwork\":\"James\"",
+        "\"rollerOperator\":[\"Liam\",\"Oliver\"]"
+      ],
+      "forbidden": [
+        "\"groundwork\":\"Liam\"",
+        "\"groundwork\":\"Oliver\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d24",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-75",
+        "sourceContentHash": "dc98b28fcc48dca097ea49f6baf403dec77204b4d234b52880c8817d98571729",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "hard-cb-meal-combo",
+        "adaptation": "Adapted weeknight healthy dinner calorie prompt into constrained 3-dish combo optimization with appliance concurrency and ingredient clash."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "Do not call tools. Pick exactly 1 Main, 1 Side, and 1 Soup from the menu below that satisfy ALL rules:\n1. Total calories must fall in [560, 620] kcal AND total protein >= 42g.\n2. Dish \"M3\" (Fried Chicken) is strictly banned.\n3. Ingredient clash: if Main contains \"Tofu\", Side cannot be \"S1\" (Spinach).\n4. Kitchen concurrency rule: Soup simmers in parallel with Main+Side (wallTime = max(soupMin, mainMin + sideMin)), EXCEPT if BOTH Main and Side use appliance=\"oven\", they run sequentially PLUS a 6-minute preheat switch penalty.\n5. Total wallTime must be <= 26 minutes.\n\nMenu:\nMains:\n- M1 (Steamed Cod):    250 kcal, 30g prot, 20 min, appliance: steamer\n- M2 (Braised Tofu):   290 kcal, 21g prot, 12 min, appliance: wok (contains Tofu)\n- M3 (Fried Chicken):  380 kcal, 33g prot, 14 min, appliance: fryer\n- M4 (Herb Salmon):    340 kcal, 32g prot, 15 min, appliance: oven\n\nSides:\n- S1 (Garlic Spinach): 140 kcal, 13g prot, 12 min, appliance: wok\n- S2 (Roasted Broccoli):120 kcal, 6g prot, 10 min, appliance: oven\n- S3 (Edamame Salad):  180 kcal, 14g prot, 7 min,  appliance: cold\n\nSoups:\n- P1 (Miso Kelp):       90 kcal, 5g prot,  12 min\n- P2 (Tomato Egg):     160 kcal, 8g prot,  22 min\n- P3 (Mushroom Broth): 100 kcal, 6g prot,  28 min\n\nFind the unique valid combo using dish ID codes (e.g. \"M1\", \"S1\", \"P1\"). Output ONLY JSON: {\"main\":\"M1..M4\",\"side\":\"S1..S3\",\"soup\":\"P1..P3\",\"totalKcal\":int,\"totalProt\":int,\"wallTimeMin\":int}.",
+      "required": [
+        "\"main\":\"M4\"",
+        "\"side\":\"S3\"",
+        "\"soup\":\"P1\"",
+        "\"totalKcal\":610",
+        "\"totalProt\":51",
+        "\"wallTimeMin\":22"
+      ],
+      "forbidden": [
+        "\"side\":\"S2\"",
+        "\"side\":\"S1\"",
+        "\"main\":\"M2\"",
+        "\"main\":\"M3\"",
+        "\"wallTimeMin\":25"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d25",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/zai-org/LongBench-v2",
+        "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
+        "itemId": "66f3f46f821e116aacb2ff5d",
+        "sourceContentHash": "478f431042c3859e1035bf9d1ae7eab2a3895165ac991f99a30c024fdff2d3ce",
+        "license": "Apache-2.0",
+        "attribution": "THUDM LongBench v2 (Bai et al., 2025)",
+        "redistribution": "Structure-adapted multi-document conflict/reasoning task under Apache-2.0 License.",
+        "family": "hard-lb-export-permits",
+        "adaptation": "Adapted EIPA vs Customs Trade Regulations legal accountability QA into a 4-shipment compliance audit across transit exemptions, brokering scope, and ministerial overrides."
+      },
+      "tier": "hard",
+      "contrast": "multi-doc-conflict",
+      "prompt": "Audit the four unpermitted cross-border transactions in Section 4 using ONLY Sections 1–3 below (do not call any tools). Identify which transaction IDs committed statutory violations and compute the exact combined administrative penalty in USD.\nOutput ONLY valid JSON:\n{\"violatingIds\":[sorted alphabetically],\"compliantIds\":[sorted alphabetically],\"totalPenaltyUsd\":int}\n\n====================================================================\nSECTION 1 — EXPORT, TRANSFER AND BROKERING CONTROL ACT (ETBCA)\n====================================================================\n1. Controlled Goods Schedule:\n   - Group 3: Dual-Use Precision Photonics & Focal-Plane Sensors.\n   - Group 5: High-Grade Cryptographic & Satellite Telemetry Modules.\n   - Group 7: Uncontrolled General Industrial Seals & Fasteners.\n2. Physical Export Rule (Section 7):\n   Any physical export or re-export from domestic customs territory of Group 3 or Group 5 goods requires a prior Individual Ministerial Permit (IMP), unless validly exempted under Section 2 as constrained by Section 3. Group 7 requires no IMP unless consigned to an embargoed \"Area-Control List\" (ACL) destination, in which case ALL goods (including Group 7) require an IMP!\n3. Extraterritorial Brokering Rule (Section 11):\n   Even when goods never enter domestic territory (foreign Country X -> foreign Country Y), a domestically registered entity arranging or financing the deal requires a Brokering Permit (BP) if AND ONLY IF:\n   (a) the goods belong to Group 5, OR\n   (b) the destination Country Y is on the \"Area-Control List\" (ACL).\n   (Thus, foreign-to-foreign brokering of Group 3 between two non-ACL countries does NOT require a BP.)\n\n====================================================================\nSECTION 2 — CUSTOMS TRADE FACILITATION EXEMPTION REGULATIONS\n====================================================================\nTo streamline legitimate commerce, Customs Regulations grant two automatic IMP exemptions for physical movements (note: Customs exemptions apply ONLY to Section 7 physical exports/transits, NEVER to Section 11 brokering):\n- Exemption E1 (Origin-Repair Return): Waives IMP for Group 3 goods physically exported back to their original country of manufacture after domestic calibration/repair, PROVIDED declared value <= $25,000.\n- Exemption E2 (Bonded Airside Transit): Waives IMP for Group 3 or Group 5 goods arriving by air and departing to a non-ACL third country within <= 36 hours without leaving the bonded airport sterile zone.\n\n====================================================================\nSECTION 3 — MINISTERIAL ENFORCEMENT ORDER & PENALTY SCHEDULE\n====================================================================\nMinisterial Order 2026-04 overrides Section 2 exemptions whenever any heightened-risk trigger is present:\n1. Override of E1 (Capability Upgrade / Watchlist Block): Exemption E1 is VOID if domestic servicing upgraded firmware/optical resolution beyond original factory baseline OR if the foreign consignee appears on \"Entity-Watchlist-B\".\n2. Override of E2 (Symmetric Key-Length Gate): Exemption E2 is VOID for Group 5 modules whenever symmetric cipher key length exceeds 128 bits (even if dwell time <= 36 hours and destination is non-ACL!).\n3. Administrative Penalty Formula (per violating transaction):\n   - Base Penalty = `max(20000, 0.25 * declaredValueUsd)`.\n   - Aggravated Multiplier: If the violating transaction involves an ACL destination OR an \"Entity-Watchlist-B\" consignee, that transaction's penalty is DOUBLED (`2 * Base Penalty`).\n\n====================================================================\nSECTION 4 — Q3 AUDIT MANIFEST (ALL 4 MOVED WITH ZERO PERMITS)\n====================================================================\n- TX-01 (Physical Export): Group 3 optical sensor returned after domestic recalibration to its original manufacturer in Country-Alpha (non-ACL); consignee NOT on Entity-Watchlist-B; firmware upgraded from v1.2.0 to high-rate v2.0.0 tracking mode during servicing; declaredValueUsd = $16,000.\n- TX-02 (Foreign-to-Foreign Brokering): Domestic broker arranged shipment of Group 3 laser interferometers directly from Country-Beta (non-ACL) to Country-Gamma (non-ACL); consignee NOT on Watchlist; declaredValueUsd = $120,000.\n- TX-03 (Bonded Airside Transit): Group 5 telemetry transceiver (256-bit AES cipher) transshipped inside domestic airside sterile bond in 19 hours en route to Country-Delta (non-ACL); consignee NOT on Watchlist; declaredValueUsd = $100,000.\n- TX-04 (Physical Export): Group 7 industrial elastomer seals exported from domestic port to Country-Omega (listed on ACL!); consignee on Entity-Watchlist-B; declaredValueUsd = $60,000.",
+      "required": [
+        "\"violatingIds\":[\"TX-01\",\"TX-03\",\"TX-04\"]",
+        "\"compliantIds\":[\"TX-02\"]",
+        "\"totalPenaltyUsd\":85000"
+      ],
+      "forbidden": [
+        "\"violatingIds\":[\"TX-01\",\"TX-02\"",
+        "\"compliantIds\":[\"TX-01\"",
+        "\"totalPenaltyUsd\":59000",
+        "\"totalPenaltyUsd\":45000",
+        "\"totalPenaltyUsd\":115000"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d26",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-65",
+        "sourceContentHash": "264af5576197f366fc701aac95ff9380810bf0ee4c598335829e403322e9161a",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "hard-cb-pcr-plate",
+        "adaptation": "Adapted Mycoplasma PCR detection report prompt into plate-control row invalidation, IC inhibition override, and lot call logic."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "不用调用任何工具，按下方细胞培养支原体 qPCR 质控判读规程，给出样本 S1–S5 的最终结论（POS / NEG / INVALID / RETEST）：\n【判读优先级（从高到低依次执行）】：\n1) 整行污染作废：每行设 1 个阴性对照孔（NTC）；若某行 NTC 的 Ct < 38.0（未显示 Undet），则该行全部样本无论自身读数如何一律判为 INVALID。\n2) 内标抑制失效：对未被步骤1作废的样本，若其内参孔 IC_Ct > 34.0，说明存在扩增抑制——但注意例外：若样本自身靶基因 Target_Ct < 32.0（强阳性竞争抑制），仍直接判为 POS；否则（Target_Ct >= 32.0 或 Undet）判为 INVALID。\n3) 灰区复检：若未触发上述失效，当 35.0 <= Target_Ct < 38.0 时判为 RETEST；当 Target_Ct < 35.0 时判为 POS；当 Target_Ct >= 38.0 或为 Undet 时判为 NEG。\n\n【实测板位数据】\n- A行阴性对照 NTC_A：Target_Ct = Undet\n- B行阴性对照 NTC_B：Target_Ct = 36.8\n- 样本 S1（位于A行）：Target_Ct = 29.4，IC_Ct = 35.6\n- 样本 S2（位于A行）：Target_Ct = 36.2，IC_Ct = 35.1\n- 样本 S3（位于B行）：Target_Ct = 27.5，IC_Ct = 29.0\n- 样本 S4（位于A行）：Target_Ct = 36.5，IC_Ct = 31.2\n- 样本 S5（位于A行）：Target_Ct = 38.4，IC_Ct = 30.8\n请仅输出纯 JSON：{\"S1\":\"...\",\"S2\":\"...\",\"S3\":\"...\",\"S4\":\"...\",\"S5\":\"...\"}。",
+      "required": [
+        "\"S1\":\"POS\"",
+        "\"S2\":\"INVALID\"",
+        "\"S3\":\"INVALID\"",
+        "\"S4\":\"RETEST\"",
+        "\"S5\":\"NEG\""
+      ],
+      "forbidden": [
+        "\"S1\":\"INVALID\"",
+        "\"S2\":\"RETEST\"",
+        "\"S3\":\"POS\"",
+        "\"S5\":\"RETEST\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d27",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/Zayne-sprague/MuSR",
+        "revision": "b1f4d4168a9cfc6760e8b74d728e4516023dfaa5",
+        "itemId": "team-alloc-001",
+        "sourceContentHash": "ff1ab225beefe0aafd925344dec627bf75cfbbd97b1857bf4e0e51111476fe32",
+        "license": "CC-BY-4.0",
+        "attribution": "MuSR: Multistep Soft Reasoning (Sprague et al., ICLR 2024)",
+        "redistribution": "Adapted multistep constraint narrative under CC-BY-4.0 License.",
+        "family": "hard-musr-poetry-palace",
+        "adaptation": "Adapted MuSR Poetry Palace narrative into deterministic JSON role allocation (1 solo reciter, 2 paired scorers)."
+      },
+      "tier": "hard",
+      "contrast": "multistep-allocation",
+      "prompt": "Read the narrative below and determine the globally optimal staffing assignment without using any tools. Exactly 1 person must be assigned to \"recitation\" (solo stage role) and the remaining 2 people must be paired together on \"scoring\" (sorted alphabetically), maximizing role proficiency while avoiding disqualifying performance bottlenecks and destructive bias. Reply with ONLY JSON: {\"recitation\":\"...\",\"scoring\":[\"...\",\"...\"]}.\n\nAs the overseer of the local Poetry Palace, I am privileged to know my poets and judges not just as employees, but also as friends. Today, we found ourselves in the throes of preparing for an upcoming poetry event. A challenging puzzle presented itself: the roles of recitation and scoring needed to be allocated among my dedicated trio: David, Rachel, and Lily.\n\nRachel, a spirited woman with a wide grin, had always been a passionate poet. However, her work habits could be called into question, according to David. She tended to be more laid back and unstructured, which David considered a flaw. Lily too, had tangled with Rachel in the past, when she had offered some critiques on Rachel's poetry - critiques that were not well-received, leading to a heated argument and a grudge that still lingered between them. Rachel's reaction reflected her struggle with accepting feedback from others. Her tendency to judge poetry personally over objectively, even letting her opinion of a poet color her scores, was also an issue.\n\nDavid, on the other hand, was a connoisseur of the poetic word. He boasted a deep understanding and appreciation for a wide spectrum of poetry styles, which revealed itself when he shared comprehensive and incisive feedback with poets. Yet, David had flaws of his own. He was known for his sarcasm, a trait particularly hurtful to Lily due to remarks about her mild stutter. Tensions between them had escalated into a silent disagreement. Moreover, while David's knowledge of poetry was vast, his voice was not the musical instrument required for an engaging recitation. His monotone delivery and self-conscious fear of boring people made him shy away from recitations.\n\nLastly, there was Lily. Although her speech bore the unique quirk of a mild stutter which became emphasized when she was nervous or faced a large crowd, she was an ardent poetry enthusiast. At home, she had a routine of reading and analyzing poems, propelling her understanding of poetry. She had earned her stripes by taking literature classes in college, including a course dedicated entirely to poetry. However, David's sarcastic remarks about her stutter had marred her morale, and she was already apprehensive about performing in front of large crowds.\n\nAs I watched them, my thoughts spun with the complexity of their dynamic– the strengths and weaknesses of each individual, the silent feuds, and shared enthusiasm for poetry. Balancing it all was a tough job, but as the manager, the responsibility sat squarely on my shoulders. The event was quickly approaching and I had to decide who would recite and who would score– a decision that, I hoped, would inspire personal growth, heal strained relationships, and ultimately make the event a success.",
+      "required": [
+        "\"recitation\":\"Rachel\"",
+        "\"scoring\":[\"David\",\"Lily\"]"
+      ],
+      "forbidden": [
+        "\"recitation\":\"David\"",
+        "\"recitation\":\"Lily\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d28",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/Zayne-sprague/MuSR",
+        "revision": "b1f4d4168a9cfc6760e8b74d728e4516023dfaa5",
+        "itemId": "team-alloc-003",
+        "sourceContentHash": "e28a40cf4cdc544e58ed8f61cfa4656de2261c976f603065382bec74c35bfcb8",
+        "license": "CC-BY-4.0",
+        "attribution": "MuSR: Multistep Soft Reasoning (Sprague et al., ICLR 2024)",
+        "redistribution": "Adapted multistep constraint narrative under CC-BY-4.0 License.",
+        "family": "hard-musr-school-play",
+        "adaptation": "Adapted MuSR Clearwater Elementary play narrative into JSON allocation (1 solo actor, 2 backstage stage designers)."
+      },
+      "tier": "hard",
+      "contrast": "multistep-allocation",
+      "prompt": "Based solely on the production story below (do not call external tools), allocate Liam, Sophia, and Emma so that 1 person takes \"acting\" and 2 people collaborate on \"stageDesigning\" (alphabetically ordered). Weigh stage fright, prop/design skill, and interpersonal friction across both roles. Output ONLY JSON: {\"acting\":\"...\",\"stageDesigning\":[\"...\",\"...\"]}.\n\nAs spring unfurled its vibrant hues, the fourth-grade class of Clearwater Elementary was swept up in the exhilarating chaos of their annual production. Each year, the performance was a magical concoction of imagination, dedication, and a sprinkle of childhood whimsy. This year, the task of assigning the critical roles of acting and stage designing fell upon the shoulders of the manager. The challenge lay in the unique dynamics of the key players - Liam, Sophia, and Emma - a puzzle that demanded a solution.\n\nEmma was a firecracker. With big ideas and an even bigger voice, she wasn't one to blend into the wallpaper. During previous drama projects, she'd clash with Sophia over character choices, decrying them as too dull and predictable. There were even battles of will with Liam over his dictatorial attitude towards organization and scheduling. Yet, somehow, surprisingly, Emma was a beloved member of the acting team. Her moderate line memorizing skill spared her the usual disaster she fearlessly plunged into daily.\n\nHowever, the visual arts were a different story. When it came to handling props during previous school projects, Emma displayed a bewildering lack of comprehension. Organizational skills were not her forte; her dream home design for art class was a testament to this. Yet, her color choices, though at times erratic, were nothing short of bold.\n\nLiam, on the other hand, was a different specimen altogether. A fear of large crowds kept him from shining under the spotlight. He was better off backstage, helping to build and design, a skill he had honed working with his father, a professional carpenter. Liam’s free time was filled with elaborate doodles, a testament to his creative inclinations. His criticisms of Emma's color choices and Sophia's slow pace were valid but could be construed as impatience.\n\nSophia was the silent river with a steady flow. She was diligent. Emma's fiery spontaneity or Liam's gruff pragmatism did not distract her. However, there were moments, like during a recent science project, where she felt her ideas were overlooked. Sophia had a knack for design; she was the lead designer for the school carnival and had one weekend course on interior design under her belt. Yet, she had drama coursing through her veins, practicing lines at every opportunity, and even bagging a local drama competition's first prize.\n\nStanding at the precipice of a decision that would steer the course of the elementary's much-awaited play, I, as the in-charge, had to make a choice. Would individual idiosyncrasies override group harmony? It wasn't about picking who was acting and who was designing the stage; rather, it was about unearthing the potential each child carried, and directing it in a way that would create a masterpiece. This was no simple task, and it required a delicate balance of both management and leadership.",
+      "required": [
+        "\"acting\":\"Emma\"",
+        "\"stageDesigning\":[\"Liam\",\"Sophia\"]"
+      ],
+      "forbidden": [
+        "\"acting\":\"Sophia\"",
+        "\"acting\":\"Liam\""
+      ]
     }
   ]
 }

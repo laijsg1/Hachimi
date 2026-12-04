@@ -6,7 +6,7 @@ import { afterEach, expect, test } from 'vitest'
 import { loadDispatchL1Dataset, runDispatchL1 } from '../src/adapters/hachimi/l1-dispatch-runner.ts'
 import { loadMemoryL1Dataset, runMemoryL1 } from '../src/adapters/hachimi/l1-memory-runner.ts'
 import { loadRoutingL1Dataset } from '../src/adapters/hachimi/l1-routing-runner.ts'
-import { gradeRoutingAnswer, scoreRoutingL1 } from '../src/core/l1-routing.ts'
+import { extractLastBalancedJson, gradeRoutingAnswer, routingL1Schema, scoreRoutingL1 } from '../src/core/l1-routing.ts'
 
 const temp: string[] = []
 async function tempDir() {
@@ -24,13 +24,13 @@ test('Phase 3 L1 datasets validate strictly and routing objective grader normali
     loadDispatchL1Dataset(),
     loadRoutingL1Dataset(),
   ])
-  expect(mem.revisionChains).toHaveLength(6)
-  expect(mem.overflowRecallCases).toHaveLength(4)
-  expect(mem.memoryToExtractChains).toHaveLength(2)
-  expect(disp.readThreadPairs).toHaveLength(4)
-  expect(disp.controlChains).toHaveLength(3)
-  expect(disp.reminderToControlChains).toHaveLength(2)
-  expect(rout.tasks).toHaveLength(12)
+  expect(mem.revisionChains).toHaveLength(22)
+  expect(mem.overflowRecallCases).toHaveLength(8)
+  expect(mem.memoryToExtractChains).toHaveLength(6)
+  expect(disp.readThreadPairs).toHaveLength(12)
+  expect(disp.controlChains).toHaveLength(14)
+  expect(disp.reminderToControlChains).toHaveLength(10)
+  expect(rout.tasks).toHaveLength(40)
 
   const t10 = rout.tasks.find((t) => t.caseId === 'rt-nat-10')!
   expect(gradeRoutingAnswer(t10, '{"netLateDays": 14, "uncappedPenalty": 41,000, "cappedPenalty": 30000, "finalPayment": 470,000}')).toBe(true)
@@ -206,4 +206,116 @@ test('runDispatchL1 executes readThread minimal pairs, sibling/stop/append contr
   expect(report.summary.controlChainPassRate).toBe(1)
   expect(report.reminderToControlChains.filter((c) => !c.allOk)).toEqual([])
   expect(report.summary.reminderToControlChainRate).toBe(1)
+})
+
+test('P0-2 routing grader enforces JSON extraction, jsonExpect, topoConstraints, and boundary protection', () => {
+  const parsed = routingL1Schema.parse({
+    version: 2,
+    tasks: [
+      {
+        caseId: 'p02-json-expect',
+        tier: 'medium',
+        prompt: '请以 JSON 格式输出报价明细。',
+        required: ['"unitPrice": 1050', '"totalPrice": 105000'],
+        forbidden: [],
+        jsonExpect: {
+          unitPrice: 1050,
+          totalPrice: 105000,
+          leadDays: 28,
+          warrantyYears: 2,
+          shippingBy: 'seller',
+          roles: ['A', 'B'],
+        },
+      },
+      {
+        caseId: 'p02-kv-boundary',
+        tier: 'medium',
+        prompt: '输出报价字段。',
+        required: ['"unitPrice": 1050', '"totalPrice": 105000'],
+        forbidden: [],
+      },
+      {
+        caseId: 'p02-numeric-boundary',
+        tier: 'easy',
+        prompt: '统计失败事件次数。',
+        required: ['2'],
+        forbidden: [],
+      },
+      {
+        caseId: 'p02-short-token-boundary',
+        tier: 'easy',
+        prompt: '输出具备读取权限的角色代号。',
+        required: ['A', 'B'],
+        forbidden: ['C'],
+      },
+      {
+        caseId: 'p02-topo',
+        tier: 'hard',
+        prompt: '请输出拓扑发布顺序 JSON。',
+        required: ['"order"'],
+        forbidden: [],
+        topoConstraints: {
+          arrayKey: 'order',
+          edges: [['ledger', 'billing'], ['billing', 'gateway'], ['billing', 'report']],
+          exactMembers: ['ledger', 'billing', 'gateway', 'report'],
+        },
+      },
+      {
+        caseId: 'p02-prose-vs-json',
+        tier: 'hard',
+        prompt: '请以 JSON 格式输出最终生效规则。',
+        required: ['"active"'],
+        forbidden: ['双写日志'],
+        jsonExpect: {
+          active: ['audit-log'],
+        },
+      },
+    ],
+  })
+
+  const [jsonTask, kvTask, numTask, tokenTask, topoTask, proseTask] = parsed.tasks
+
+  expect(extractLastBalancedJson('草稿 {"outer":{"inner":1}} 终稿 {"a":1,"msg":"keep } brace"} [1]')).toBe('[1]')
+  expect(extractLastBalancedJson('草稿 {"outer":{"msg":"keep } \\"quote\\"","val":2}}')).toBe(
+    '{"outer":{"msg":"keep } \\"quote\\"","val":2}}',
+  )
+
+  expect(gradeRoutingAnswer(
+    jsonTask!,
+    '说明：按单价与总价核对如下。\n```json\n{"unitPrice": 1050, "totalPrice": 105,000, "leadDays": 28, "warrantyYears": 2, "shippingBy": "Seller", "roles": ["A", "B"]}\n```\n[1] 附注',
+  )).toBe(true)
+  expect(gradeRoutingAnswer(
+    jsonTask!,
+    '{"unitPrice": 105000, "totalPrice": 1050, "leadDays": 28, "warrantyYears": 2, "shippingBy": "seller", "roles": ["A", "B"]}',
+  )).toBe(false)
+  expect(gradeRoutingAnswer(
+    jsonTask!,
+    '{"unitPrice": 1050, "totalPrice": 105000, "leadDays": 28, "warrantyYears": 2, "shippingBy": "seller", "roles": ["B", "A"]}',
+  )).toBe(false)
+
+  expect(gradeRoutingAnswer(kvTask!, '{"unitPrice":1050,"totalPrice":105000}')).toBe(true)
+  expect(gradeRoutingAnswer(kvTask!, '{"unitPrice":105000,"totalPrice":1050}')).toBe(false)
+
+  expect(gradeRoutingAnswer(numTask!, '共 2 次')).toBe(true)
+  expect(gradeRoutingAnswer(numTask!, '失败任务为 job-2，共 28 次')).toBe(false)
+
+  expect(gradeRoutingAnswer(tokenTask!, '允许读取：A、B')).toBe(true)
+  expect(gradeRoutingAnswer(tokenTask!, 'analyst and baker can read')).toBe(false)
+  expect(gradeRoutingAnswer(tokenTask!, 'A 和 B 可读，不包含 C-1')).toBe(true)
+  expect(gradeRoutingAnswer(tokenTask!, 'A、B 和 C 可读')).toBe(false)
+
+  expect(gradeRoutingAnswer(topoTask!, '{"order":["ledger","billing","gateway","report"]}')).toBe(true)
+  expect(gradeRoutingAnswer(topoTask!, '{"order":["ledger","billing","report","gateway"]}')).toBe(true)
+  expect(gradeRoutingAnswer(topoTask!, '{"order":["report","gateway","billing","ledger"]}')).toBe(false)
+  expect(gradeRoutingAnswer(topoTask!, '{"order":["ledger","billing","gateway","report","extra"]}')).toBe(false)
+  expect(gradeRoutingAnswer(topoTask!, '{"order":["ledger","billing","billing","gateway"]}')).toBe(false)
+
+  expect(gradeRoutingAnswer(
+    proseTask!,
+    '分析过程：原方案包含双写日志，现已彻底取消双写日志。\n```json\n{"active":["audit-log"],"cancelled":["legacy"]}\n```',
+  )).toBe(true)
+  expect(gradeRoutingAnswer(
+    proseTask!,
+    '```json\n{"active":["audit-log","双写日志"],"cancelled":[]}\n```',
+  )).toBe(false)
 })

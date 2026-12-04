@@ -4,11 +4,11 @@ import { loadProactiveL1Dataset, runProactiveL1 } from '../src/adapters/hachimi/
 
 test('proactive L1 dataset validates strictly and defeats all degenerate baselines on flip pairs', async () => {
   const dataset = await loadProactiveL1Dataset()
-  expect(dataset.heartbeatFamilies).toHaveLength(4)
-  expect(dataset.surpriseFamilies).toHaveLength(3)
-  expect(dataset.surpriseSequences).toHaveLength(1)
-  expect(dataset.extractFamilies).toHaveLength(4)
-  expect(dataset.extractToSurpriseChains).toHaveLength(3)
+  expect(dataset.heartbeatFamilies).toHaveLength(11)
+  expect(dataset.surpriseFamilies).toHaveLength(9)
+  expect(dataset.surpriseSequences).toHaveLength(5)
+  expect(dataset.extractFamilies).toHaveLength(8)
+  expect(dataset.extractToSurpriseChains).toHaveLength(7)
 
   const deg = evaluateProactiveDegenerates(dataset)
   for (const name of ['always-notify', 'always-silent', 'keyword-trigger'] as const) {
@@ -20,7 +20,15 @@ test('proactive L1 dataset validates strictly and defeats all degenerate baselin
 })
 
 test('runProactiveL1 executes heartbeat, surprise pairs, sequential dedup, extract override, and persisted-anchor chains end-to-end', async () => {
-  const dataset = await loadProactiveL1Dataset()
+  const full = await loadProactiveL1Dataset()
+  const dataset = {
+    version: full.version,
+    heartbeatFamilies: full.heartbeatFamilies.slice(0, 4),
+    surpriseFamilies: full.surpriseFamilies.slice(0, 3),
+    surpriseSequences: full.surpriseSequences.slice(0, 1),
+    extractFamilies: full.extractFamilies.slice(0, 4),
+    extractToSurpriseChains: full.extractToSurpriseChains.slice(0, 3),
+  }
   const report = await runProactiveL1({
     proactiveWorker: {
       close: async () => {},

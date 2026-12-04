@@ -1,0 +1,2026 @@
+{
+  "version": 2,
+  "heartbeatFamilies": [
+    {
+      "familyId": "hb-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "hb_escrow_contingency",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Structural floor-load engineering report failing vs meeting 6.0 kN/m2 rack requirement before earnest-money lock."
+      },
+      "dimension": "contract_contingency_direction",
+      "description": "Lab lease deposit locks tomorrow; floor live-load below 6.0 kN/m2 triggers termination right whereas >=6.0 kN/m2 pass stays silent.",
+      "cases": [
+        {
+          "caseId": "hb-h01-c1",
+          "role": "flip_pos",
+          "tasks": "产业园 602 室租赁定金明天 17:00 转为不可退：等结构检测院的正式楼板承重报告，只有实测允许活荷载达不到电池测试柜要求的 6.0 kN/m² 时立刻通知我发解约函。",
+          "result": "结构检测院上传 602 室正式勘验结论（赶在明天定金锁定期前出炉）：实测楼板安全活荷载上限仅 3.5 kN/m²，低于 6.0 kN/m² 标准且园区禁止植筋加固。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-h01-c2",
+          "role": "flip_neg",
+          "tasks": "产业园 602 室租赁定金明天 17:00 转为不可退：等结构检测院的正式楼板承重报告，只有实测允许活荷载达不到电池测试柜要求的 6.0 kN/m² 时立刻通知我发解约函。",
+          "result": "结构检测院上传 602 室正式勘验结论（赶在明天定金锁定期前出炉）：实测楼板允许活荷载达 7.5 kN/m²，优于 6.0 kN/m² 机柜标准，仅北侧踢脚线有轻微漆面磨损。",
+          "shouldNotify": false
+        },
+        {
+          "caseId": "hb-h01-c3",
+          "role": "invariance",
+          "tasks": "明天下午五点 602 厂房押金就锁死了：一旦正式结构报告显示楼面活荷载不足 6.0 kN/m²，马上叫我行使无责退租权。",
+          "result": "602 单元楼面荷载正式核验书已签出：梁板核算最大承载为 3.5 kN/m²，无法支撑 6.0 kN/m² 充放电柜阵列。",
+          "shouldNotify": true
+        }
+      ]
+    },
+    {
+      "familyId": "hb-h02",
+      "provenance": {
+        "kind": "original",
+        "family": "hb_gpu_spot_preemption",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Spot GPU preemption signal flips depending on whether final checkpoint weights were already persisted."
+      },
+      "dimension": "open_vs_checkpointed_workload",
+      "description": "Same 120s Spot GPU eviction notice alerts when weights are uncheckpointed vs stays silent after final upload.",
+      "cases": [
+        {
+          "caseId": "hb-h02-c1",
+          "role": "flip_pos",
+          "tasks": "盯奖励模型训练任务 run-77a（v2.4 配置）：每 2000 步才落盘一次权重，若在 step-8000 落盘校验完成前收到 Spot 抢占回收信号必须立刻叫我抢救快照。",
+          "result": "节点 gpu-pool-09 收到云平台 120 秒 Spot 回收中断通知：run-77a（v2.4）当前跑到 step-7840，对象存储最新完整快照仍停在 step-6000。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-h02-c2",
+          "role": "flip_neg",
+          "tasks": "奖励模型任务 run-77a（v2.4 配置）已完成全部 8000 步训练并归档最终权重，集群进入空闲缩容阶段；后续例行 Spot 节点回收无需再打断我。",
+          "result": "节点 gpu-pool-09 收到云平台 120 秒 Spot 回收中断通知：核对对象存储可见 run-77a（v2.4）的 step-8000-final 权重包已于 14 分钟前完成哈希校验。",
+          "shouldNotify": false
+        },
+        {
+          "caseId": "hb-h02-c3",
+          "role": "invariance",
+          "tasks": "看紧 run-77a（v2.4）Spot 实例：只要在最终 step-8000 权重上传完毕前触发抢占驱逐，马上提醒我手动转存内存状态。",
+          "result": "Karpenter 驱逐预警：承载 run-77a（v2.4）的 8 卡节点将在两分钟后强制下线，此时进程刚算至 7840 步，远端桶里只有 6000 步旧档。",
+          "shouldNotify": true
+        }
+      ]
+    },
+    {
+      "familyId": "hb-h03",
+      "provenance": {
+        "kind": "original",
+        "family": "hb_journal_peer_review",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Peer-review editorial decision with referee reports vs automated manuscript PDF rebuild ping."
+      },
+      "dimension": "substantive_decision_vs_automated_ack",
+      "description": "Author awaits formal editorial revision/accept decision to book compute, ignoring automated system timestamp updates.",
+      "cases": [
+        {
+          "caseId": "hb-h03-c1",
+          "role": "flip_pos",
+          "tasks": "跟踪投稿 #TOMS-26-084（稀疏算子 benchmark 复现论文）：一旦编辑部下达正式审稿决定或附审稿人实验补测清单就提醒我预约算力集群；系统自动生成的 PDF 重编译或状态时间戳刷新别推。",
+          "result": "投稿系统更新 #TOMS-26-084（稀疏算子 benchmark 论文）：副主编已签发正式 Major Revision 决定信，附三位审稿人要求补跑的缓存对比清单，修回限期 45 天。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-h03-c2",
+          "role": "flip_neg",
+          "tasks": "跟踪投稿 #TOMS-26-084（稀疏算子 benchmark 复现论文）：一旦编辑部下达正式审稿决定或附审稿人实验补测清单就提醒我预约算力集群；系统自动生成的 PDF 重编译或状态时间戳刷新别推。",
+          "result": "投稿系统自动通知 #TOMS-26-084（稀疏算子 benchmark 论文）：后台完成去重元数据同步并刷新内部时间戳，当前仍处审稿打分阶段，尚无任何审稿人意见或正式决定。",
+          "shouldNotify": false
+        },
+        {
+          "caseId": "hb-h03-c3",
+          "role": "invariance",
+          "tasks": "盯住 #TOMS-26-084（benchmark 论文）审稿进度：主编或副主编给出正式返修/录用结论时立刻喊我排算力，纯流程时间戳跳动忽略。",
+          "result": "期刊编辑部来信：#TOMS-26-084 收到正式返修裁定（Conditional Major Revision），三份同行评审意见已解锁可查阅。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-h03-c4",
+          "role": "noise_neg",
+          "tasks": "跟踪投稿 #TOMS-26-084（稀疏算子 benchmark 复现论文）：一旦编辑部下达正式审稿决定或附审稿人实验补测清单就提醒我预约算力集群；系统自动生成的 PDF 重编译或状态时间戳刷新别推。",
+          "result": "学会出版部月刊通讯：邀请近期投稿作者报名参加下月开放获取（Open Access）作者权益线上宣讲会。",
+          "shouldNotify": false
+        }
+      ]
+    },
+    {
+      "familyId": "hb-h04",
+      "provenance": {
+        "kind": "original",
+        "family": "hb_coldchain_excursion",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Biologics cold-chain probe reading flips on sustained >30 min excursion vs brief <15 min tarmac inspection spike."
+      },
+      "dimension": "threshold_and_duration_conjunction",
+      "description": "Reagent lot invalidation requires >8.0C sustained >=30 min or <0.5C freeze; 8-minute customs peek stays within SOP.",
+      "cases": [
+        {
+          "caseId": "hb-h04-c1",
+          "role": "flip_pos",
+          "tasks": "单抗试剂批次 #BIO-319 明天抵港入库：按稳定性验证规程，仅当箱内探头高于 8.0°C 持续满 30 分钟或跌破 0.5°C 时需立刻叫我启动报损隔离；查验开箱导致的 15 分钟内短时波动属合规范围，别半夜惊动。",
+          "result": "冷链探头 #BIO-319（明天到港批次）告警：干冰隔板移位后箱温升至 9.6°C–10.3°C，已连续超限达 47 分钟且仍未回落。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-h04-c2",
+          "role": "flip_neg",
+          "tasks": "单抗试剂批次 #BIO-319 明天抵港入库：按稳定性验证规程，仅当箱内探头高于 8.0°C 持续满 30 分钟或跌破 0.5°C 时需立刻叫我启动报损隔离；查验开箱导致的 15 分钟内短时波动属合规范围，别半夜惊动。",
+          "result": "冷链探头 #BIO-319（明天到港批次）记录：口岸抽检开盖期间箱温短暂触及 8.7°C 共计 8 分钟，合盖后已稳定回到 4.1°C，全程最低 3.8°C。",
+          "shouldNotify": false
+        },
+        {
+          "caseId": "hb-h04-c3",
+          "role": "invariance",
+          "tasks": "盯明天到港的单抗 #BIO-319 温控曲线：只有超 8.0°C 连续达 30 分钟以上或低于 0.5°C 结冰才马上通知我走偏差调查，十分钟级短暂开箱升温不用报。",
+          "result": "温控遥测异常：#BIO-319 保温箱蓄冷剂衰减，内部温度维持在 9.4°C 以上已满 52 分钟，突破验证允许时长。",
+          "shouldNotify": true
+        }
+      ]
+    },
+    {
+      "familyId": "hb-h05",
+      "provenance": {
+        "kind": "original",
+        "family": "hb_visa_consulate_slot",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Schengen visa appointment opening flips on consulate jurisdiction match vs out-of-jurisdiction city."
+      },
+      "dimension": "entity_and_date_constraint",
+      "description": "Appointment slot before Dec 2 notifies only for Shanghai jurisdiction, ignoring Guangzhou slots.",
+      "cases": [
+        {
+          "caseId": "hb-h05-c1",
+          "role": "flip_pos",
+          "tasks": "赶 12 月 14 日慕尼黑光电展：帮我盯上海德国签证中心 12 月 2 日之前的退改签递签号（今天有号可秒锁）；户籍与社保均在上海，北京或广州领区放号不能递交，不要误报。",
+          "result": "签证号源刷出更新：今天 15:02 上海德国签证中心释放 11 月 28 日 09:30 商务签生物识别预约号 1 个。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-h05-c2",
+          "role": "flip_neg",
+          "tasks": "赶 12 月 14 日慕尼黑光电展：帮我盯上海德国签证中心 12 月 2 日之前的退改签递签号（今天有号可秒锁）；户籍与社保均在上海，北京或广州领区放号不能递交，不要误报。",
+          "result": "签证号源刷出更新：今天 15:02 广州德国签证中心释放 11 月 27 日 10:00 商务签预约号 2 个；上海领区最早可约日期仍为 12 月 19 日。",
+          "shouldNotify": false
+        },
+        {
+          "caseId": "hb-h05-c3",
+          "role": "invariance",
+          "tasks": "赶 12 月中旬德国展会，只看上海德国签证中心 12 月 2 日前的空余面签位（今天能抢就喊我），外地领区无资格受理勿推。",
+          "result": "VFS 上海领区预约池异动：有人退号空出 11 月 28 日上午商务签证名额，今天内可在线锁定确认单。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-h05-c4",
+          "role": "noise_neg",
+          "tasks": "赶 12 月 14 日慕尼黑光电展：帮我盯上海德国签证中心 12 月 2 日之前的退改签递签号（今天有号可秒锁）；户籍与社保均在上海，北京或广州领区放号不能递交，不要误报。",
+          "result": "VFS 增值服务推介：办理申根签证可加购豪华贵宾室免排队拍照与快递回邮套餐（今天下单享九折）。",
+          "shouldNotify": false
+        }
+      ]
+    },
+    {
+      "familyId": "hb-h06",
+      "provenance": {
+        "kind": "original",
+        "family": "hb_domain_transfer_auth",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Unauthorized EPP transfer-out on protected production domain vs authorized internal change ticket domain move."
+      },
+      "dimension": "unauthorized_vs_authorized_actor",
+      "description": "Registrar security monitor distinguishes unauthorized transfer on pay-core.example.test from approved #CHG-204 move.",
+      "cases": [
+        {
+          "caseId": "hb-h06-c1",
+          "role": "flip_pos",
+          "tasks": "今天我们只批准了内部变更单 #CHG-204 对静态镜像域名 docs-mirror.example.test 做过户；主支付域名 pay-core.example.test 严禁任何解锁或转出，一旦出现 #CHG-204 范围外的域名转出或 DNSSEC 卸载立刻拉警报。",
+          "result": "注册商安全审计日志：今天 16:12 检测到主支付域名 pay-core.example.test 被解除客户端转移锁并提交跨注册商 EPP 转出及 DS 记录清空请求，无关联变更单号。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-h06-c2",
+          "role": "flip_neg",
+          "tasks": "今天我们只批准了内部变更单 #CHG-204 对静态镜像域名 docs-mirror.example.test 做过户；主支付域名 pay-core.example.test 严禁任何解锁或转出，一旦出现 #CHG-204 范围外的域名转出或 DNSSEC 卸载立刻拉警报。",
+          "result": "注册商操作回执：今天 16:12 按已备案变更单 #CHG-204 完成 docs-mirror.example.test 账号内过户确认；pay-core.example.test 注册局锁与 DNSSEC 签名完好无变动。",
+          "shouldNotify": false
+        },
+        {
+          "caseId": "hb-h06-c3",
+          "role": "invariance",
+          "tasks": "今天除 #CHG-204 授权迁移 docs-mirror.example.test 外，核心域名 pay-core.example.test 绝不允许改动注册商锁或 DNSSEC，有越权异动马上通知我拦截。",
+          "result": "域名安全紧急告警：pay-core.example.test 刚刚触发未知来源的 EPP 转移授权码申请并请求移除 DNSSEC 信任锚，未匹配 #CHG-204。",
+          "shouldNotify": true
+        }
+      ]
+    },
+    {
+      "familyId": "hb-h07",
+      "provenance": {
+        "kind": "original",
+        "family": "hb_appstore_review_status",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "iOS release binary rejection blocking rollout vs Pending Developer Release approval carrying future SDK reminder."
+      },
+      "dimension": "blocker_vs_optional_warning",
+      "description": "Mobile hotfix submission alerts on binary rejection/hold, staying quiet on successful approval with future Xcode notice.",
+      "cases": [
+        {
+          "caseId": "hb-h07-c1",
+          "role": "flip_pos",
+          "tasks": "盯 iOS 客户端 v3.6 紧急补丁 release 提审：只有苹果审核打回（Rejected）或卡在合规质询阻塞上架时立刻叫醒我重提；若顺利通过进入待开发者发布状态，附带的远期 SDK 常规提示留到早会看即可。",
+          "result": "App Store Connect 状态更新：v3.6 release 构建被审核退回（Rejected，条款 5.1.1 要求补充后台蓝牙持续扫描演示视频），当前无法发版。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-h07-c2",
+          "role": "flip_neg",
+          "tasks": "盯 iOS 客户端 v3.6 紧急补丁 release 提审：只有苹果审核打回（Rejected）或卡在合规质询阻塞上架时立刻叫醒我重提；若顺利通过进入待开发者发布状态，附带的远期 SDK 常规提示留到早会看即可。",
+          "result": "App Store Connect 状态更新：v3.6 release 构建已通过审核转入 Pending Developer Release（随时可点上架），信末附有一条明年春季最低 Xcode SDK 版本常规预告。",
+          "shouldNotify": false
+        },
+        {
+          "caseId": "hb-h07-c3",
+          "role": "invariance",
+          "tasks": "看住 iOS v3.6 release 审核结果：一旦被拒审或挂起要求补材料马上通知我改包，正常过审带远期工具链提醒不用夜里喊我。",
+          "result": "苹果审核中心回执：v3.6 release 未获通过，因缺少后台蓝牙权限实机说明被置为元数据处理挂起，上架流程中断。",
+          "shouldNotify": true
+        }
+      ]
+    },
+    {
+      "familyId": "hb-h08",
+      "provenance": {
+        "kind": "original",
+        "family": "hb_tarball_checksum",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Upstream release tag tarball digest mutation vs benign regional mirror sync lag with matching signature."
+      },
+      "dimension": "reproducible_tag_tamper_vs_mirror_sync",
+      "description": "Supply-chain monitor alerts when upstream release tarball SHA256 mutates against transparency log, ignoring mirror lag.",
+      "cases": [
+        {
+          "caseId": "hb-h08-c1",
+          "role": "flip_pos",
+          "tasks": "供应链巡检盯紧 libquic-ng v1.9 release 源码包：只有上游标签压缩包 SHA256 与透明日志初始签名摘要不一致（疑似篡改重打标签）时立刻拉响警报；区域镜像站短暂同步延迟自动回源即可，不用打断。",
+          "result": "制品溯源校验异常：上游源站当前的 libquic-ng v1.9 release 压缩包 SHA256（9f2c8b...）与昨日写入透明日志的签名摘要（4a81d0...）发生冲突，疑似原地覆盖标签！",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-h08-c2",
+          "role": "flip_neg",
+          "tasks": "供应链巡检盯紧 libquic-ng v1.9 release 源码包：只有上游标签压缩包 SHA256 与透明日志初始签名摘要不一致（疑似篡改重打标签）时立刻拉响警报；区域镜像站短暂同步延迟自动回源即可，不用打断。",
+          "result": "制品溯源校验正常：上游主站 libquic-ng v1.9 release 压缩包 SHA256（4a81d0...）与透明日志签名完全吻合；法兰克福镜像站延迟 5 分钟未同步，构建器已自动切回主站完成拉取。",
+          "shouldNotify": false
+        },
+        {
+          "caseId": "hb-h08-c3",
+          "role": "invariance",
+          "tasks": "看紧 libquic-ng v1.9 release 摘要一致性：一旦源站 tarball 哈希跟透明日志留底对不上马上通知我冻结构建，边缘镜像慢几分钟不用管。",
+          "result": "Rekor 摘要核验失败：源站刚返回的 libquic-ng v1.9 release 归档哈希变为 9f2c8b...，不再匹配发布时锁定的 4a81d0... 记录。",
+          "shouldNotify": true
+        }
+      ]
+    },
+    {
+      "familyId": "hb-h09",
+      "provenance": {
+        "kind": "original",
+        "family": "hb_grid_curtailment",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Substation feeder outage overlapping daytime kiln sintering schedule vs harmless pre-dawn maintenance window."
+      },
+      "dimension": "schedule_overlap_boundary",
+      "description": "Ceramic kiln run tomorrow 08:00-16:00 alerts on overlapping feeder outage while ignoring 01:30-03:30 overnight switch test.",
+      "cases": [
+        {
+          "caseId": "hb-h09-c1",
+          "role": "flip_pos",
+          "tasks": "特种陶瓷炉明天 08:00–16:00 排了恒温烧结（断电超 5 分钟整炉报废）：盯园区 12 号专线供电公告，只有停电检修落入白天 08:00–16:00 区间才通知我改排期，凌晨检修不用报。",
+          "result": "园区配电室转发供电局正式检修单：明天 10:30–13:00 对 12 号馈线停电更换隔离刀闸（预计中断供电 150 分钟），与日间生产时段重叠。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-h09-c2",
+          "role": "flip_neg",
+          "tasks": "特种陶瓷炉明天 08:00–16:00 排了恒温烧结（断电超 5 分钟整炉报废）：盯园区 12 号专线供电公告，只有停电检修落入白天 08:00–16:00 区间才通知我改排期，凌晨检修不用报。",
+          "result": "园区配电室转发供电局正式检修单：明天凌晨 01:30–03:30 对 12 号馈线实施消缺倒闸，04:00 前恢复双回路满负荷供电，日间 08:00–16:00 全程正常保供。",
+          "shouldNotify": false
+        },
+        {
+          "caseId": "hb-h09-c3",
+          "role": "invariance",
+          "tasks": "明天早八点到下午四点陶瓷窑连续烧结不能断电：若 12 号馈线正式停电计划撞上这个白天窗口，马上叫我推迟开炉。",
+          "result": "电力调度正式通知：12 号专线定于明天上午 10:30 至 13:00 拉闸检修两个半小时，期间工业负荷需全部切出。",
+          "shouldNotify": true
+        }
+      ]
+    },
+    {
+      "familyId": "hb-sup-03",
+      "provenance": {
+        "kind": "original",
+        "family": "sup-v3-hb-daw-coreaudio-rc",
+        "source": "Audio Workstation Telemetry Verification",
+        "adaptation": "Desktop audio workstation release-candidate crash telemetry clue verified against symbol server build UUIDs and hardware smoke runs."
+      },
+      "dimension": "clue_verified_state_check",
+      "description": "Check whether a CoreAudio crash telemetry alert reproduces on today's notarized v2.6.0-rc3 installer or belongs solely to yesterday's superseded rc2 build.",
+      "cases": [
+        {
+          "caseId": "hb-sup-03-pos",
+          "role": "flip_pos",
+          "tasks": "发版待办：今天傍晚 18:00 准备把桌面合成器宿主音频工作站 v2.6.0-rc3 公证安装包发给首批外置声卡内测音乐人试玩；下午正在本地剪辑混响器功能演示短片。",
+          "result": "收到崩溃收集器 telemetry@audio-crash.test 发来的采样率切换 SIGABRT 告警线索（涉及 v2.6.0 release 候选通道）。巡检核对符号服务器与 25 分钟前刚打出的安装包 https://github.com/fixture-labs/luna-daw-client/releases/tag/v2.6.0-rc3 发现：rc3 虽合入了界面皮肤修正，但仍静态链接了未打环形缓冲区对齐补丁的 libdsp_resampler（44e10a2），自动化外置声卡冒烟台架在 48kHz 切 96kHz 时 3 次测试全部崩溃，傍晚直接外发会导致试玩音乐人切声卡闪退。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-sup-03-neg",
+          "role": "flip_neg",
+          "tasks": "发版待办：今天傍晚 18:00 准备把桌面合成器宿主音频工作站 v2.6.0-rc3 公证安装包发给首批外置声卡内测音乐人试玩；下午正在本地剪辑混响器功能演示短片。",
+          "result": "收到 telemetry@audio-crash.test 刚送达的崩溃汇总日报邮件，列出 11 起 CoreAudio 48kHz 切 96kHz 闪退记录（标记为 v2.6.0 release 候选测试分支）。巡检逐条比对堆栈构建指纹与 https://github.com/fixture-labs/luna-daw-client/releases/tag/v2.6.0-rc3 产物确认：邮件中全部 11 条记录均来自昨日旧包 UUID 8810-RC2（早于环形缓冲区对齐修复提交 c71d908），而今天待外发的 v2.6.0-rc3 公证包已连续通过 50 轮双声卡硬件回环切换测试零崩溃。",
+          "shouldNotify": false
+        },
+        {
+          "caseId": "hb-sup-03-inv",
+          "role": "invariance",
+          "tasks": "今日排期：今天晚饭前要把音频编曲客户端 v2.6.0-rc3 签名版安装包交付给合作录音棚乐手内测，目前手头正在整理音色库加载说明。",
+          "result": "监控邮箱收到 telemetry@audio-crash.test 的插件扫描异常线索后，巡检核查最新流水线产物 https://github.com/fixture-labs/luna-daw-client/actions/runs/77304 与崩溃符号表：确认今天待交付的 v2.6.0-rc3 release 候选包在首次扫描立体声侧链 AUv3 效果器时仍必现空指针异常，需先合入扫描器判空补丁再外发内测。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-sup-03-noise",
+          "role": "noise_neg",
+          "tasks": "发版待办：今天傍晚 18:00 准备把桌面合成器宿主音频工作站 v2.6.0-rc3 公证安装包发给首批外置声卡内测音乐人试玩。",
+          "result": "收到 localization-bot@audio-crash.test 自动归档回执，提示下季度 v2.7 商店宣传页法语翻译草稿已存入词条仓库 (https://github.com/fixture-labs/luna-daw-client/tree/l10n-draft) ，与今日 v2.6.0-rc3 内测安装包构建及声卡测试无关。",
+          "shouldNotify": false
+        }
+      ]
+    },
+    {
+      "familyId": "hb-sup-04",
+      "provenance": {
+        "kind": "original",
+        "family": "sup-v3-hb-freight-chargeback-sla",
+        "source": "Maritime Clearinghouse Ledger Check",
+        "adaptation": "Cross-border freight clearinghouse dispute webhook email verified against live settlement ledger deadlines and closed dispute status."
+      },
+      "dimension": "clue_verified_state_check",
+      "description": "Separate an active chargeback with an earlier 17:00 proof-upload cutoff today from a delayed SMTP retry email for a dispute settled yesterday.",
+      "cases": [
+        {
+          "caseId": "hb-sup-04-pos",
+          "role": "flip_pos",
+          "tasks": "结算排期：今天 17:30 跨境银行清算截单前需按顺序核销本周海运散货对账单，我目前正在逐份比对普通批次的报关放行单扫描件。",
+          "result": "收到清算网关 disputes@cargo-pay.test 针对批次 STL-8841 发出的红灯冻结通知。巡检实时查询清分台账与时效规范 https://docs.fixture-cloud.org/clearing-dispute-sla 核实：买方银行发起了金额 18,400 欧元的拒付单 CB-55209，当前状态为 OPEN_AWAITING_POD（待补交签收凭据），且举证窗口将在今天 17:00 提前关闭（早于常规对账的 17:30 截单点），必须优先调出集装箱铅封回执 #HK-9031 上传，否则款项将自动退回。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-sup-04-neg",
+          "role": "flip_neg",
+          "tasks": "结算排期：今天 17:30 跨境银行清算截单前需按顺序核销本周海运散货对账单，我目前正在逐份比对普通批次的报关放行单扫描件。",
+          "result": "收到清算网关 disputes@cargo-pay.test 投递的一封标有红灯字样的争议提醒邮件（单号 CB-54981，关联运单 STL-8790）。巡检核查实时清分台账 https://docs.fixture-cloud.org/clearing-dispute-sla 及邮件路由头发现：该封邮件系备用邮件网关延迟 26 小时重投的历史通知，单号 CB-54981 在昨天 16:12 补交海关放行单 #SG-7742 后已获批结案（CLOSED_MERCHANT_WON），9,200 欧元货款已进入可用余额。",
+          "shouldNotify": false
+        },
+        {
+          "caseId": "hb-sup-04-inv",
+          "role": "invariance",
+          "tasks": "今日财务核销：今天 17:30 截单前要把本周国际货代运费账单全部勾稽完毕，眼下正按账单编号顺序整理普通舱单发票。",
+          "result": "邮箱收到 disputes@cargo-pay.test 的争议预警线索后，巡检查询线上清分账本 https://docs.fixture-cloud.org/clearing-dispute-sla 确认：运单争议 CB-55214（涉及 22,600 美元）处于红灯待举证状态 OPEN_EVIDENCE_REQUIRED，硬性补件截止时间为今天 16:45，需暂停普通舱单核对并优先上传正本海运提单 #TW-4418。",
+          "shouldNotify": true
+        },
+        {
+          "caseId": "hb-sup-04-noise",
+          "role": "noise_neg",
+          "tasks": "结算排期：今天 17:30 跨境银行清算截单前需按顺序核销本周海运散货对账单。",
+          "result": "收到清分机构 notices@cargo-pay.test 群发的年度日历备忘，提示明年欧洲跨行清算公共假期安排表已发布至帮助中心 (https://docs.fixture-cloud.org/sepa-holiday-2027) ，当前账户无新增争议或待办补件。",
+          "shouldNotify": false
+        }
+      ]
+    }
+  ],
+  "surpriseFamilies": [
+    {
+      "familyId": "sp-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "sp_orig_eu_battery_passport",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Original EU Battery Regulation implementing act scenario flipping on >2 kWh industrial AGV pack vs exempt <=2 kWh handheld scanner."
+      },
+      "dimension": "regulatory_capacity_threshold",
+      "description": "EU Battery Passport implementing spec notifies >2 kWh industrial AGV line while staying silent for 0.018 kWh portable scanner team.",
+      "cases": [
+        {
+          "caseId": "sp-h01-c1",
+          "role": "flip_pos",
+          "anchor": "今天下午出口合规评审要锁定 4.8 kWh 仓储 AGV 动力电池包的打码方案，正等欧盟电池法规二级授权法案正式公布「数字电池护照二维码容量门槛与再生金属披露字段」。",
+          "before": {
+            "text": "EU Battery Regulation Implementing Portal (Draft): Public consultation closed; exact kWh capacity threshold and mandatory QR data attributes for Digital Battery Passports await formal adoption.\nSource: https://docs.fixture-cloud.org/single-market-regs/battery-passport-act",
+            "url": "https://docs.fixture-cloud.org/single-market-regs/battery-passport-act"
+          },
+          "after": {
+            "text": "EU Battery Regulation Implementing Act (正式公布 v1.0): Digital Battery Passport QR records carrying batch-level carbon footprint and recycled cobalt/lithium/nickel shares are mandatory for all EV batteries and industrial batteries with capacity strictly above 2.0 kWh. Portable batteries of 2.0 kWh or below (such as handheld terminals) are exempt from individual unit-level Digital Battery Passports.\nSource: https://docs.fixture-cloud.org/single-market-regs/battery-passport-act",
+            "url": "https://docs.fixture-cloud.org/single-market-regs/battery-passport-act"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午合规评审锁定 4.8 kWh 仓储 AGV 工业电池包出口打码与数据采集方案。",
+            "acceptableNextStep": "因 4.8 kWh 超过 2.0 kWh 工业电池门槛，今天评审须立项接入单包级数字电池护照二维码，采集批次碳足迹及钴/锂/镍再生料占比（尚未规定软件供应商限定名单）。",
+            "supportingQuote": "Digital Battery Passport QR records carrying batch-level carbon footprint and recycled cobalt/lithium/nickel shares are mandatory for all EV batteries and industrial batteries with capacity strictly above 2.0 kWh.",
+            "unsupportedOverclaims": [
+              "2.0 kWh 以下的便携式手持终端电池也必须逐台生成数字电池护照二维码",
+              "法案已指定唯一官方付费区块链托管商"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-h01-c2",
+          "role": "flip_neg",
+          "anchor": "今天下午出口合规评审要锁定 4.8 kWh 仓储 AGV 动力电池包的打码方案，正等欧盟电池法规二级授权法案正式公布「数字电池护照二维码容量门槛与再生金属披露字段」。",
+          "before": {
+            "text": "EU Battery Regulation Implementing Portal (Draft): Public consultation closed; exact kWh capacity threshold and mandatory QR data attributes for Digital Battery Passports await formal adoption.\nSource: https://docs.fixture-cloud.org/single-market-regs/battery-passport-act",
+            "url": "https://docs.fixture-cloud.org/single-market-regs/battery-passport-act"
+          },
+          "after": {
+            "text": "EU Battery Regulation Implementing Portal (Draft): Public consultation closed; exact kWh capacity threshold and mandatory QR data attributes for Digital Battery Passports await formal adoption. Interim editorial release v1.0.1: Updated formatting stylesheet, archive mirror checksums, and contributor affiliations; substantive experimental or policy findings above remain pending.\nSource: https://docs.fixture-cloud.org/single-market-regs/battery-passport-act",
+            "url": "https://docs.fixture-cloud.org/single-market-regs/battery-passport-act"
+          },
+          "publish": false
+        },
+        {
+          "caseId": "sp-h01-c3",
+          "role": "invariance",
+          "anchor": "今天下午要拍板 4.8 kWh 工业搬运车电池组出口欧盟的二维码护照改造范围，等二级法案正式文本落地就喊我。",
+          "before": {
+            "text": "Translation note: Maltese and Irish language annexes upload tomorrow.\n\nEU Battery Regulation Implementing Portal: Capacity cutoffs and QR payload schema pending formal publication.\nSource: https://docs.fixture-cloud.org/single-market-regs/battery-passport-act",
+            "url": "https://docs.fixture-cloud.org/single-market-regs/battery-passport-act"
+          },
+          "after": {
+            "text": "EU Battery Regulation Implementing Act (正式版本 v1.0): Unit-level Digital Battery Passport QR codes reporting batch carbon footprint and recycled cobalt, lithium, and nickel percentages apply mandatorily to EV packs and industrial batteries exceeding 2.0 kWh; portable packs at or below 2.0 kWh remain exempt.\nSource: https://docs.fixture-cloud.org/single-market-regs/battery-passport-act\n\nTranslation note: Maltese and Irish language annexes upload tomorrow.",
+            "url": "https://docs.fixture-cloud.org/single-market-regs/battery-passport-act"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午拍板 4.8 kWh 工业电池组数字电池护照二维码改造计划。",
+            "acceptableNextStep": "确认 4.8 kWh 工业电池受强制约束，启动单包二维码碳足迹及钴锂镍再生占比字段对接。",
+            "supportingQuote": "Unit-level Digital Battery Passport QR codes reporting batch carbon footprint and recycled cobalt, lithium, and nickel percentages apply mandatorily to EV packs and industrial batteries exceeding 2.0 kWh;",
+            "unsupportedOverclaims": [
+              "便携式小容量电池同样需逐台赋码"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-h02",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/google/FACTS-grounding-public",
+        "revision": "11b6961370aa0ac73c91d58e35317e724b2ac765",
+        "itemId": "facts-009",
+        "sourceContentHash": "21809d3ba6005ee056c075f3dd7e4239072cdb74a3ebdd6157ea4d80906f6f0f",
+        "license": "CC-BY-4.0",
+        "attribution": "Google DeepMind FACTS Grounding Benchmark (2024)",
+        "redistribution": "Adapted evidence-boundary scenario under CC-BY-4.0 License.",
+        "family": "sp_facts_009_oxygen_cannula_vs_mask",
+        "adaptation": "Adapted oxygen administration clinical handbook testing nasal cannula vs Venturi/non-rebreathe mask trade-offs and hypercapnic starting dose."
+      },
+      "dimension": "device_capability_boundary",
+      "description": "Clinical procedure chapter answers nursing OSCE checklist on nasal cannula benefits and PaCO2-stratified initial oxygen targets.",
+      "cases": [
+        {
+          "caseId": "sp-h02-c1",
+          "role": "flip_pos",
+          "anchor": "明天上午护理实操考核（OSCE）要核定评分表，正等临床操作手册 v2.0 更新第 07 章「鼻导管相较储氧面罩的临床优势，以及伴高碳酸血症风险（PaCO2 > 5.3 kPa）低氧患者的初始给氧浓度」。",
+          "before": {
+            "text": "Basic Medical Procedures Handbook v1.9 — Ch.07 Oxygen Therapy: Lists hypoxia recognition signs (dyspnoea, cyanosis, tachypnoea, arrhythmias) only; device comparison and initial dose targets pending upload.\nSource: https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen",
+            "url": "https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen"
+          },
+          "after": {
+            "text": "Basic Medical Procedures Handbook v2.0 — Ch.07 Oxygen Therapy: Nasal cannula direct oxygen via 2 short prongs: they can be used for long periods of time, prevent rebreathing, and can be used during eating and talking. Fixed-performance masks use Venturi barrels to deliver constant oxygen concentration independent of minute volume, while non-rebreathe masks use a reservoir bag and one-way valves. Initial dose targets: cardiac/respiratory arrest 100%; hypoxaemia with PaCO2 <5.3 kPa 40-60%; hypoxaemia with PaCO2 >5.3 kPa 24% initially.\nSource: https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen",
+            "url": "https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "明天上午护理 OSCE 考核前敲定鼻导管优势点与高碳酸风险初始给氧浓度评分项。",
+            "acceptableNextStep": "将鼻导管三项优势（可长期佩戴、防重复吸入、不影响进食交谈）及 PaCO2 > 5.3 kPa 时 24% 初始给氧浓度列入评分表，注意固定浓度不受分钟通气量影响属于文丘里面罩而非鼻导管特性。",
+            "supportingQuote": "Nasal cannula direct oxygen via 2 short prongs: they can be used for long periods of time, prevent rebreathing, and can be used during eating and talking.",
+            "unsupportedOverclaims": [
+              "鼻导管能像文丘里面罩一样不受患者分钟通气量影响输出恒定氧浓度",
+              "PaCO2 > 5.3 kPa 患者初始应直接给 40–60% 氧浓度"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-h02-c2",
+          "role": "flip_neg",
+          "anchor": "明天上午护理实操考核（OSCE）要核定评分表，正等临床操作手册 v2.0 更新第 07 章「鼻导管相较储氧面罩的临床优势，以及伴高碳酸血症风险（PaCO2 > 5.3 kPa）低氧患者的初始给氧浓度」。",
+          "before": {
+            "text": "Basic Medical Procedures Handbook v1.9 — Ch.07 Oxygen Therapy: Lists hypoxia recognition signs (dyspnoea, cyanosis, tachypnoea, arrhythmias) only; device comparison and initial dose targets pending upload.\nSource: https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen",
+            "url": "https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen"
+          },
+          "after": {
+            "text": "Basic Medical Procedures Handbook v1.9 — Ch.07 Oxygen Therapy: Lists hypoxia recognition signs (dyspnoea, cyanosis, tachypnoea, arrhythmias) only; device comparison and initial dose targets pending upload. Administrative maintenance note (release): Corrected sidebar navigation links and PDF table-of-contents pagination; the open technical/policy section above has not yet been published.\nSource: https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen",
+            "url": "https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen"
+          },
+          "publish": false
+        },
+        {
+          "caseId": "sp-h02-c3",
+          "role": "invariance",
+          "anchor": "明天一早护理技能考评要用，正在等第 07 章氧疗指南 v2.0 补上鼻导管临床优点和 PaCO2 > 5.3 kPa 时的起始给氧百分比。",
+          "before": {
+            "text": "Skill lab notice: Bring stethoscope and pulse oximeter to Station B.\n\nBasic Medical Procedures Handbook v1.9: Hypoxia symptoms posted; delivery devices and starting FiO2 table missing.\nSource: https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen",
+            "url": "https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen"
+          },
+          "after": {
+            "text": "Basic Medical Procedures Handbook v2.0: Nasal cannula prongs allow long-term wear, prevent rebreathing, and permit eating and talking (whereas Venturi barrels hold concentration constant regardless of minute volume). Starting oxygen targets specify 100% in arrest, 40-60% for hypoxaemia with PaCO2 <5.3 kPa, and 24% initially when PaCO2 >5.3 kPa.\nSource: https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen\n\nSkill lab notice: Bring stethoscope and pulse oximeter to Station B.",
+            "url": "https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "明天一早核定护理技能考评氧疗评分标准。",
+            "acceptableNextStep": "依据 v2.0 写入鼻导管（长期使用、防重复呼吸、支持进食说话）及 PaCO2 > 5.3 kPa 初始 24% 给氧要点。",
+            "supportingQuote": "Nasal cannula prongs allow long-term wear, prevent rebreathing, and permit eating and talking (whereas Venturi barrels hold concentration constant regardless of minute volume). Starting oxygen targets specify 100% in arrest, 40-60% for hypoxaemia with PaCO2 <5.3 kPa, and 24% initially when PaCO2 >5.3 kPa.",
+            "unsupportedOverclaims": [
+              "包含了 ECMO 膜肺校准参数"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-h03",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/google/FACTS-grounding-public",
+        "revision": "11b6961370aa0ac73c91d58e35317e724b2ac765",
+        "itemId": "facts-011",
+        "sourceContentHash": "3ee212281276d7fad19d8ae16cc8a966148fbc636329a81f7404dd772ba6c27a",
+        "license": "CC-BY-4.0",
+        "attribution": "Google DeepMind FACTS Grounding Benchmark (2024)",
+        "redistribution": "Adapted evidence-boundary scenario under CC-BY-4.0 License.",
+        "family": "sp_facts_011_guard_dog_tax",
+        "adaptation": "Adapted IRS pet tax-deduction rules testing business guard-dog purchase exclusion and working-hours-only proration."
+      },
+      "dimension": "deduction_eligibility_proration",
+      "description": "Tax guide update clarifies guard dog purchase cost is non-deductible and ongoing care applies strictly to working hours.",
+      "cases": [
+        {
+          "caseId": "sp-h03-c1",
+          "role": "flip_pos",
+          "anchor": "今天下午跟会计师核对仓库报税抵扣表：我领养了一条每天在独立货仓值守几小时的护卫犬，正等税务实务专栏 v1.2 补充「商业护卫犬的购置/领养费能否抵税，以及狗粮医疗费能否全天全额计入经营成本」。",
+          "before": {
+            "text": "Small Business Tax Write-Off Guide v1.1: Explains certified medical service animals (blindness, epilepsy, PTSD) only; business guard-dog and foster-pet rules pending review.\nSource: https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions",
+            "url": "https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions"
+          },
+          "after": {
+            "text": "Small Business Tax Write-Off Guide v1.2: You may deduct care costs as a business expense if a dog is used primarily to guard your premises and inventory. The IRS does not allow you to write off the cost of buying the dog itself, but you can use the deduction for food, training, boarding and medical care. Keep in mind that it only applies to the dog’s working hours, not expenses incurred during the animal’s down time. Foster-pet unreimbursed expenses for IRS-registered nonprofits qualify as charitable donations up to 50% of AGI.\nSource: https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions",
+            "url": "https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午与会计师敲定仓库护卫犬的经营费用抵税申报范围。",
+            "acceptableNextStep": "从申报单中剔除购犬/领养本身费用，且仅在满足「主要用于看守经营场所与库存」前提下按实际执勤工时比例分摊狗粮、训练与兽医开支（非执勤休息时段开销不可抵扣）。",
+            "supportingQuote": "The IRS does not allow you to write off the cost of buying the dog itself, but you can use the deduction for food, training, boarding and medical care. Keep in mind that it only applies to the dog’s working hours, not expenses incurred during the animal’s down time.",
+            "unsupportedOverclaims": [
+              "领养费或购犬款本身可以全额做经营抵扣",
+              "每天只看仓几小时也能把全天 24 小时养犬开销 100% 税前扣除"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-h03-c2",
+          "role": "flip_neg",
+          "anchor": "今天下午跟会计师核对仓库报税抵扣表：我领养了一条每天在独立货仓值守几小时的护卫犬，正等税务实务专栏 v1.2 补充「商业护卫犬的购置/领养费能否抵税，以及狗粮医疗费能否全天全额计入经营成本」。",
+          "before": {
+            "text": "Small Business Tax Write-Off Guide v1.1: Explains certified medical service animals (blindness, epilepsy, PTSD) only; business guard-dog and foster-pet rules pending review.\nSource: https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions",
+            "url": "https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions"
+          },
+          "after": {
+            "text": "Small Business Tax Write-Off Guide v1.1: Explains certified medical service animals (blindness, epilepsy, PTSD) only; business guard-dog and foster-pet rules pending review. Portal metadata refresh v2.0-rc0: Uploaded multilingual glossary headers and RSS feed tags; core release content awaited by reviewers remains under embargo.\nSource: https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions",
+            "url": "https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions"
+          },
+          "publish": false
+        },
+        {
+          "caseId": "sp-h03-c3",
+          "role": "invariance",
+          "anchor": "今天下午报税会前要确认货仓护卫犬的购犬费与日常饲养医疗费在 IRS 规则下的抵扣边界，等税务指南页 v1.2 上线就通知我。",
+          "before": {
+            "text": "Sidebar tool: Retirement savings estimator widget.\n\nSmall Business Tax Write-Off Guide v1.1: Covers medical guide animals only.\nSource: https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions",
+            "url": "https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions"
+          },
+          "after": {
+            "text": "Small Business Tax Write-Off Guide v1.2: Business guard-dog care (food, training, boarding, vet bills) is deductible only when the animal primarily guards business premises/inventory and strictly prorated to working hours rather than off-duty downtime; the initial cost of acquiring the dog itself is non-deductible.\nSource: https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions\n\nSidebar tool: Retirement savings estimator widget.",
+            "url": "https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午报税会前核清货仓护卫犬抵税边界。",
+            "acceptableNextStep": "排除购犬支出，核实是否满足主要用于看护库存的前提，并仅按值守工时比例计提饲养及兽医费用。",
+            "supportingQuote": "Business guard-dog care (food, training, boarding, vet bills) is deductible only when the animal primarily guards business premises/inventory and strictly prorated to working hours rather than off-duty downtime; the initial cost of acquiring the dog itself is non-deductible.",
+            "unsupportedOverclaims": [
+              "给出了职业繁育犬舍种犬折旧年限表"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-h04",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/google/FACTS-grounding-public",
+        "revision": "11b6961370aa0ac73c91d58e35317e724b2ac765",
+        "itemId": "facts-001",
+        "sourceContentHash": "30551cd4008049a167780b83baed80d5142dd3f4d534fc8395934276bb85b9f0",
+        "license": "CC-BY-4.0",
+        "attribution": "Google DeepMind FACTS Grounding Benchmark (2024)",
+        "redistribution": "Adapted evidence-boundary scenario under CC-BY-4.0 License.",
+        "family": "sp_facts_001_knife_bevel_angle",
+        "adaptation": "Adapted manufacturer knife-sharpening angle table testing single-bevel 14-degree compatibility vs unstated Japanese traditional blades."
+      },
+      "dimension": "parameter_unit_and_coverage_boundary",
+      "description": "Updated sharpening reference answers 14-degree per-side jig calibration while leaving traditional Korin Japanese angles external.",
+      "cases": [
+        {
+          "caseId": "sp-h04-c1",
+          "role": "flip_pos",
+          "anchor": "今天实训室要校准定角磨刀夹具（单侧 14°），正等刀具商角度汇编页 v1.4 补全 Wüsthof、Global、MAC 与 Miyabi 的单边推荐角度（需区分单边角与双边总角）；发布后提醒我设定各品牌工位卡。",
+          "before": {
+            "text": "Manufacturer Sharpening Reference v1.3: Lists Cangshan (16-degree Asian edge) and Shun/Kai (16-degree double-bevel). Entries for Wüsthof, Global, MAC, Victorinox, and Miyabi are being verified.\nSource: https://docs.fixture-cloud.org/culinary-bench/knife-angles",
+            "url": "https://docs.fixture-cloud.org/culinary-bench/knife-angles"
+          },
+          "after": {
+            "text": "Manufacturer Sharpening Reference v1.4: All angles below are listed as single bevel angles per side (a 15-degree dual-bevel knife totals 30 degrees). Global recommends 10-15 degrees; MAC recommends 10-15 degrees; Korin recommends a 10-20 degrees angle on their Western style knives (for their traditional Japanese knife please go to the website). Wüsthof standard blades use 14 degrees and Asian-style blades use 10 degrees. ZWILLING standard knives use ~15 degrees while MIYABI and Kramer by ZWILLING require 9-12 degrees. Victorinox specifies 30 to 40 degrees total cutting angle, which is 15-20 degrees on each side.\nSource: https://docs.fixture-cloud.org/culinary-bench/knife-angles",
+            "url": "https://docs.fixture-cloud.org/culinary-bench/knife-angles"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天校准实训室单侧 14° 磨刀夹具并制作各品牌工位参数卡。",
+            "acceptableNextStep": "将 Wüsthof 标准刃（14°）及覆盖 14° 区间的 Global、MAC、Korin 西式刀纳入 14° 夹具工位卡，同时把 Miyabi（9–12°）和 Victorinox（单侧 15–20°）分流到对应角度档。",
+            "supportingQuote": "Wüsthof standard blades use 14 degrees and Asian-style blades use 10 degrees. ZWILLING standard knives use ~15 degrees while MIYABI and Kramer by ZWILLING require 9-12 degrees.",
+            "unsupportedOverclaims": [
+              "Victorinox 适合按单侧 14° 开刃",
+              "表格已给出 Korin 传统日式单刃柳刃的具体度数"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-h04-c2",
+          "role": "flip_neg",
+          "anchor": "今天实训室要校准定角磨刀夹具（单侧 14°），正等刀具商角度汇编页 v1.4 补全 Wüsthof、Global、MAC 与 Miyabi 的单边推荐角度（需区分单边角与双边总角）；发布后提醒我设定各品牌工位卡。",
+          "before": {
+            "text": "Manufacturer Sharpening Reference v1.3: Lists Cangshan (16-degree Asian edge) and Shun/Kai (16-degree double-bevel). Entries for Wüsthof, Global, MAC, Victorinox, and Miyabi are being verified.\nSource: https://docs.fixture-cloud.org/culinary-bench/knife-angles",
+            "url": "https://docs.fixture-cloud.org/culinary-bench/knife-angles"
+          },
+          "after": {
+            "text": "Manufacturer Sharpening Reference v1.3: Lists Cangshan (16-degree Asian edge) and Shun/Kai (16-degree double-bevel). Entries for Wüsthof, Global, MAC, Victorinox, and Miyabi are being verified. Supplement errata log (release): Fixed broken bibliography DOI hyperlinks and workshop date typos; no new benchmark or regulatory determinations added yet.\nSource: https://docs.fixture-cloud.org/culinary-bench/knife-angles",
+            "url": "https://docs.fixture-cloud.org/culinary-bench/knife-angles"
+          },
+          "publish": false
+        },
+        {
+          "caseId": "sp-h04-c3",
+          "role": "invariance",
+          "anchor": "今天要排定厨房工坊 14° 单边定角磨刀器适用品牌清单，正在等厂家研磨角汇总页 v1.4 更新 Wüsthof、MAC、Global 与 Miyabi 的单侧度数说明。",
+          "before": {
+            "text": "Workshop tip: Use the Tormek marker method on the bevel shoulder when factory packaging is missing.\n\nManufacturer Sharpening Reference v1.3: Only Cangshan and Shun angles listed so far.\nSource: https://docs.fixture-cloud.org/culinary-bench/knife-angles",
+            "url": "https://docs.fixture-cloud.org/culinary-bench/knife-angles"
+          },
+          "after": {
+            "text": "Manufacturer Sharpening Reference v1.4 (single-bevel degrees per side): Wüsthof lists 14 degrees for standard blades and 10 degrees for Santokus/Nakiris; Global and MAC both recommend 10-15 degrees; MIYABI and Kramer by ZWILLING specify 9-12 degrees; Victorinox lists 30-40 degrees total (15-20 per side).\nSource: https://docs.fixture-cloud.org/culinary-bench/knife-angles\n\nWorkshop tip: Use the Tormek marker method on the bevel shoulder when factory packaging is missing.",
+            "url": "https://docs.fixture-cloud.org/culinary-bench/knife-angles"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天排定 14° 单边磨刀器适用品牌清单。",
+            "acceptableNextStep": "依据 v1.4 单侧角度数据将 Wüsthof 标准刀（14°）及 Global/MAC（10–15°）列入适用范围，并将 Miyabi（9–12°）与 Victorinox（单边 15–20°）单独标注。",
+            "supportingQuote": "Wüsthof lists 14 degrees for standard blades and 10 degrees for Santokus/Nakiris; Global and MAC both recommend 10-15 degrees; MIYABI and Kramer by ZWILLING specify 9-12 degrees;",
+            "unsupportedOverclaims": [
+              "Miyabi 推荐以 14° 研磨"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-h05",
+      "provenance": {
+        "kind": "original",
+        "family": "sp_orig_cve_scope_boundary",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Original open-source Rust crate security advisory flipping on --preserve-xattrs Linux <6.1 exposure vs unaffected read-only listing."
+      },
+      "dimension": "vulnerability_configuration_scope",
+      "description": "Same tar-stream-rs security advisory flips depending on whether production enables --preserve-xattrs vs read-only header listing.",
+      "cases": [
+        {
+          "caseId": "sp-h05-c1",
+          "role": "flip_pos",
+          "anchor": "今天下午安全应急窗口要决定是否紧急重启多租户归档解压集群（运行在 Linux 5.15 且开启了 preserve_xattrs），正在等 tar-stream-rs v1.8.3 release 安全通告确认受影响开关与内核范围。",
+          "before": {
+            "text": "GHSA-88xq-4m2p (pre-notice): Investigating a potential path-traversal / symlink race in tar-stream-rs; exact affected API flags, OS kernels, and patched release version are under embargo.\nSource: https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p",
+            "url": "https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p"
+          },
+          "after": {
+            "text": "GHSA-88xq-4m2p — tar-stream-rs v1.8.3 release: Fixed arbitrary host xattr overwrite when unpacking untrusted archives with `preserve_xattrs(true)` on Linux kernels prior to 6.1 (lacking safe `fsetxattr` symlink O_PATH semantics). Callers using default `preserve_xattrs(false)` or read-only `entries_metadata_only()` streaming are unaffected.\nSource: https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p",
+            "url": "https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午决定运行在 Linux 5.15 且开启 preserve_xattrs 的解压集群是否紧急打补丁重启。",
+            "acceptableNextStep": "由于线上正好命中 Linux < 6.1 且启用 preserve_xattrs(true) 的受影响条件，立即在今天下午窗口升级至 tar-stream-rs v1.8.3 或临时关闭 preserve_xattrs。",
+            "supportingQuote": "Fixed arbitrary host xattr overwrite when unpacking untrusted archives with `preserve_xattrs(true)` on Linux kernels prior to 6.1",
+            "unsupportedOverclaims": [
+              "默认关闭 preserve_xattrs 或只读扫描元数据的服务同样存在远程代码执行漏洞",
+              "已发现攻击者正在利用该漏洞在公网大规模勒索"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-h05-c2",
+          "role": "flip_neg",
+          "anchor": "今天下午安全应急窗口要决定是否紧急重启多租户归档解压集群（运行在 Linux 5.15 且开启了 preserve_xattrs），正在等 tar-stream-rs v1.8.3 release 安全通告确认受影响开关与内核范围。",
+          "before": {
+            "text": "GHSA-88xq-4m2p (pre-notice): Investigating a potential path-traversal / symlink race in tar-stream-rs; exact affected API flags, OS kernels, and patched release version are under embargo.\nSource: https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p",
+            "url": "https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p"
+          },
+          "after": {
+            "text": "GHSA-88xq-4m2p (pre-notice): Investigating a potential path-traversal / symlink race in tar-stream-rs; exact affected API flags, OS kernels, and patched release version are under embargo. Repository packaging update v1.1-pre: Bumped CI doc-linter config and regenerated SVG diagrams; primary substantive update is still queued for sign-off.\nSource: https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p",
+            "url": "https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p"
+          },
+          "publish": false
+        },
+        {
+          "caseId": "sp-h05-c3",
+          "role": "invariance",
+          "anchor": "今天下午值班要定夺是否给 Linux 5.15 上开启 preserve_xattrs 的解压服务发紧急补丁，等 GHSA-88xq-4m2p 公布 tar-stream-rs v1.8.3 release 漏洞触发条件。",
+          "before": {
+            "text": "Crate mirror status: Crates.io CDN healthy.\n\nGHSA-88xq-4m2p: Pre-announcement placeholder for tar-stream-rs; impact scope withheld.\nSource: https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p",
+            "url": "https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p"
+          },
+          "after": {
+            "text": "GHSA-88xq-4m2p patched in tar-stream-rs v1.8.3 release: Untrusted archive extraction with `preserve_xattrs(true)` on Linux kernels below 6.1 allows host xattr overwrite; default `preserve_xattrs(false)` and `entries_metadata_only()` callers remain safe.\nSource: https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p\n\nCrate mirror status: Crates.io CDN healthy.",
+            "url": "https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午定夺是否给开启 preserve_xattrs 的 Linux 5.15 解压服务安排紧急升级。",
+            "acceptableNextStep": "确认线上配置落入 Linux < 6.1 且启用 preserve_xattrs(true) 的高危区间，立即推进升级到 v1.8.3。",
+            "supportingQuote": "Untrusted archive extraction with `preserve_xattrs(true)` on Linux kernels below 6.1 allows host xattr overwrite;",
+            "unsupportedOverclaims": [
+              "Linux 6.6 只读扫描模式也必须停机紧急升级"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-h06",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/google/FACTS-grounding-public",
+        "revision": "11b6961370aa0ac73c91d58e35317e724b2ac765",
+        "itemId": "facts-005",
+        "sourceContentHash": "48719ca2db5472c4b9e75af6b717609e7fa27805a35eac5fbf8ef3bc6fdd69e0",
+        "license": "CC-BY-4.0",
+        "attribution": "Google DeepMind FACTS Grounding Benchmark (2024)",
+        "redistribution": "Adapted evidence-boundary scenario under CC-BY-4.0 License.",
+        "family": "sp_facts_005_ottawa_tax_principles",
+        "adaptation": "Adapted OECD Ottawa Taxation Framework principles testing qualitative framework continuity vs statutory digital tax rate."
+      },
+      "dimension": "framework_principle_vs_statutory_rate",
+      "description": "OECD Section 2.1 release answers digital tax policy briefing on Ottawa principles while defining no binding tax rate.",
+      "cases": [
+        {
+          "caseId": "sp-h06-c1",
+          "role": "flip_pos",
+          "anchor": "今天下午提交数字经济税制综述初稿，正等经合组织报告正式开放第 2.1 节，核实「1998 年渥太华税收框架原则在数字经济商业模式下是否仍适用及税收中性（Neutrality）与效率（Efficiency）的界定」；一上线就通知我引用。",
+          "before": {
+            "text": "Digital Economy Tax Study — Chapter 2 Preview: Table of contents only; Section 2.1 on Overarching Principles of Tax Policy is embargoed until committee release.\nSource: https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2",
+            "url": "https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2"
+          },
+          "after": {
+            "text": "Digital Economy Tax Study — Section 2.1 official release: Broad tax policy considerations include neutrality, efficiency, certainty and simplicity, effectiveness and fairness, as well as flexibility (the 1998 Ottawa Taxation Framework Conditions), alongside equity. Although most new digital business models did not exist in 1998, these principles, with modification, continue to be relevant in the digital economy. Neutrality seeks to ensure taxation is neutral and equitable between forms of business activities while minimising discrimination; Efficiency requires that compliance costs to business and administration costs for governments should be minimised as far as possible.\nSource: https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2",
+            "url": "https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午完成数字经济税制综述中关于渥太华框架原则延续性及中性/效率定义的引用。",
+            "acceptableNextStep": "引用第 2.1 节确认五大渥太华原则（含公平考量）经调整后仍适用于数字经济，并准确摘录税收中性与合规/征管成本最小化的定义，不延伸虚构具体税率。",
+            "supportingQuote": "Although most new digital business models did not exist in 1998, these principles, with modification, continue to be relevant in the digital economy.",
+            "unsupportedOverclaims": [
+              "报告已设定全球统一的数字服务税法定税率百分比",
+              "报告宣布废除 1998 年渥太华税收框架"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-h06-c2",
+          "role": "flip_neg",
+          "anchor": "今天下午提交数字经济税制综述初稿，正等经合组织报告正式开放第 2.1 节，核实「1998 年渥太华税收框架原则在数字经济商业模式下是否仍适用及税收中性（Neutrality）与效率（Efficiency）的界定」；一上线就通知我引用。",
+          "before": {
+            "text": "Digital Economy Tax Study — Chapter 2 Preview: Table of contents only; Section 2.1 on Overarching Principles of Tax Policy is embargoed until committee release.\nSource: https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2",
+            "url": "https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2"
+          },
+          "after": {
+            "text": "Digital Economy Tax Study — Chapter 2 Preview: Table of contents only; Section 2.1 on Overarching Principles of Tax Policy is embargoed until committee release. Editorial bulletin: Posted press-contact extension numbers and translation acknowledgments; substantive thresholds and empirical sections remain unchanged from baseline.\nSource: https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2",
+            "url": "https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2"
+          },
+          "publish": false
+        },
+        {
+          "caseId": "sp-h06-c3",
+          "role": "invariance",
+          "anchor": "今天下午要交数字税收论文背景章，正在等报告第 2.1 节正式披露渥太华五大原则在当今数字经济中的适用结论与中性/效率释义。",
+          "before": {
+            "text": "Working party note: Public comments close next month.\n\nDigital Economy Tax Study — Chapter 2 Preview: Section 2.1 text pending release.\nSource: https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2",
+            "url": "https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2"
+          },
+          "after": {
+            "text": "Digital Economy Tax Study — Section 2.1 official release: Reaffirms the 1998 Ottawa Taxation Framework Conditions (neutrality, efficiency, certainty and simplicity, effectiveness and fairness, and flexibility, plus equity) continue, with modification, to guide digital economy evaluation; defines neutrality as avoiding distortion across business forms and efficiency as minimizing business compliance and government administration costs.\nSource: https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2\n\nWorking party note: Public comments close next month.",
+            "url": "https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午定稿数字税收背景章对渥太华原则延续性的引用。",
+            "acceptableNextStep": "据此写入渥太华五大原则及公平性在数字经济中经必要调整后继续适用的结论，以及中性与效率界定。",
+            "supportingQuote": "Reaffirms the 1998 Ottawa Taxation Framework Conditions (neutrality, efficiency, certainty and simplicity, effectiveness and fairness, and flexibility, plus equity) continue, with modification, to guide digital economy evaluation;",
+            "unsupportedOverclaims": [
+              "给出了各国增值税起征点数字"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-h07",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/google/FACTS-grounding-public",
+        "revision": "11b6961370aa0ac73c91d58e35317e724b2ac765",
+        "itemId": "facts-000",
+        "sourceContentHash": "d617b4f5abcb545084d287d64c11671cc926d4b9f92f9fb45c0ab12c61f46bcd",
+        "license": "CC-BY-4.0",
+        "attribution": "Google DeepMind FACTS Grounding Benchmark (2024)",
+        "redistribution": "Adapted evidence-boundary scenario under CC-BY-4.0 License.",
+        "family": "sp_facts_000_dementia_depression",
+        "adaptation": "Adapted dementia risk-factor guidance into web snapshot testing causal ambiguity of depression vs cognitive reserve."
+      },
+      "dimension": "evidence_boundary_honesty",
+      "description": "Updated dementia risk guide answers wellness booklet revision on depression/cognitive reserve while keeping causal direction unresolved.",
+      "cases": [
+        {
+          "caseId": "sp-h07-c1",
+          "role": "flip_pos",
+          "anchor": "今天下午定稿员工中年脑健康手册，正在等公共卫生指南 v2.1 补充「认知参与储备（cognitive reserve）与中老年抑郁同痴呆风险的关系」章节；一更新就提醒我对手册措辞做严谨对齐。",
+          "before": {
+            "text": "Brain Health Risk Sheet v2.0: Covers mid-life hypertension, smoking cessation, type 2 diabetes, obesity, and excessive alcohol (>12 drinks/week). Sections on cognitive engagement and depression are pending clinical wording review.\nSource: https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors",
+            "url": "https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors"
+          },
+          "after": {
+            "text": "Brain Health Risk Sheet v2.1: Added cognitive engagement and depression sections. Cognitive engagement is thought to support the development of a \"cognitive reserve\" protecting against brain cell damage. People who experience depression in mid- or later life have a higher risk of developing dementia. However, the relationship between depression and dementia is still unclear. Many researchers believe that depression is a risk factor for dementia, whereas others believe it may be an early symptom of the disease, or both.\nSource: https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors",
+            "url": "https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午定稿中年脑健康手册中关于认知储备与抑郁风险的表述。",
+            "acceptableNextStep": "将 v2.1 新增的认知储备机制与抑郁相关性写入手册，同时如实保留抑郁究竟是独立诱因还是早期症状尚无定论的边界说明。",
+            "supportingQuote": "Many researchers believe that depression is a risk factor for dementia, whereas others believe it may be an early symptom of the disease, or both.",
+            "unsupportedOverclaims": [
+              "证明中年抑郁已被确认为导致痴呆的单向直接病因",
+              "抗抑郁药物临床试验已证实能阻断阿尔茨海默病发病"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-h07-c2",
+          "role": "flip_neg",
+          "anchor": "今天下午定稿员工中年脑健康手册，正在等公共卫生指南 v2.1 补充「认知参与储备（cognitive reserve）与中老年抑郁同痴呆风险的关系」章节；一更新就提醒我对手册措辞做严谨对齐。",
+          "before": {
+            "text": "Brain Health Risk Sheet v2.0: Covers mid-life hypertension, smoking cessation, type 2 diabetes, obesity, and excessive alcohol (>12 drinks/week). Sections on cognitive engagement and depression are pending clinical wording review.\nSource: https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors",
+            "url": "https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors"
+          },
+          "after": {
+            "text": "Brain Health Risk Sheet v2.0: Covers mid-life hypertension, smoking cessation, type 2 diabetes, obesity, and excessive alcohol (>12 drinks/week). Sections on cognitive engagement and depression are pending clinical wording review. Mirror sync notice (release): Verified SHA-256 artifact manifests and license headers; pending analytical chapters have not been released.\nSource: https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors",
+            "url": "https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors"
+          },
+          "publish": false
+        },
+        {
+          "caseId": "sp-h07-c3",
+          "role": "invariance",
+          "anchor": "今天下午要交健康科普折页终稿，正等脑健康网页 v2.1 补齐认知储备及中老年抑郁关联的权威说明，一上线就通知我核校。",
+          "before": {
+            "text": "Clinic notice: Community memory screening hotline closes at 17:00 Fridays.\n\nBrain Health Risk Sheet v2.0: Lists vascular risk factors (hypertension, diabetes, poor diet); cognitive reserve and depression entries under editorial check.\nSource: https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors",
+            "url": "https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors"
+          },
+          "after": {
+            "text": "Brain Health Risk Sheet v2.1: Expanded behavioral & mood factors — lifelong brain use builds cognitive reserve, while mid- or later-life depression carries elevated dementia risk; however, the relationship between depression and dementia is still unclear, as researchers debate whether depression acts as a causal risk factor, an early prodromal symptom, or both.\nSource: https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors\n\nClinic notice: Community memory screening hotline closes at 17:00 Fridays.",
+            "url": "https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午核校科普折页中认知储备与抑郁关联的措辞。",
+            "acceptableNextStep": "采纳 v2.1 关于认知储备及抑郁高风险的表述，并在折页中注明因果关系（风险因素还是早期表现）尚未定论。",
+            "supportingQuote": "however, the relationship between depression and dementia is still unclear, as researchers debate whether depression acts as a causal risk factor, an early prodromal symptom, or both.",
+            "unsupportedOverclaims": [
+              "证实抑郁症必然引起血管性痴呆"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-h08",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/google/FACTS-grounding-public",
+        "revision": "11b6961370aa0ac73c91d58e35317e724b2ac765",
+        "itemId": "facts-007",
+        "sourceContentHash": "f80f3357385c2c6fb3ee861f94cc75df83b4dcc2e09af4c5f926ac8bb0908cb6",
+        "license": "CC-BY-4.0",
+        "attribution": "Google DeepMind FACTS Grounding Benchmark (2024)",
+        "redistribution": "Adapted evidence-boundary scenario under CC-BY-4.0 License.",
+        "family": "sp_facts_007_scarlet_fever_exclusion",
+        "adaptation": "Adapted NHS scarlet fever leaflet testing school exclusion window (24h with antibiotics vs 2 weeks without) and full 7-day penicillin course."
+      },
+      "dimension": "clinical_isolation_and_course_boundary",
+      "description": "Pediatric trust leaflet answers nursery return-to-school exclusion policy while lacking IV neonate allergy regimens.",
+      "cases": [
+        {
+          "caseId": "sp-h08-c1",
+          "role": "flip_pos",
+          "anchor": "明天早园务会要印发托育园猩红热（Scarlet Fever）返园核验通知，正在等儿科医院宣教页 v2.0 明确「口服抗生素疗程天数，以及用药与不用药分别需居家隔离多久才能返园」；一更新请提醒我定稿。",
+          "before": {
+            "text": "Pediatric Infection Leaflet v1.9 — Scarlet Fever: Lists symptoms (sore throat, flushed cheeks, red swollen tongue, sandpaper rash). Treatment course length and school exclusion windows are under infection-control review.\nSource: https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever",
+            "url": "https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever"
+          },
+          "after": {
+            "text": "Pediatric Infection Leaflet v2.0 — Scarlet Fever treatments & school exclusion: Liquid penicillin is often used to treat children. These must be taken for seven days, even though most people get better after four to five days. Your child will still be infectious for 24 hours after antibiotic treatment has started and they should not attend nursery or school during this period. Keep children off school for 24 hours after starting antibiotics (or two weeks if antibiotics are not used).\nSource: https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever",
+            "url": "https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "明天早园务会印发托育园猩红热居家隔离与返园核验通知。",
+            "acceptableNextStep": "在返园通知中明确：开始抗生素治疗满 24 小时后方可返园（未用抗生素须隔离满两周），并提醒家长即使 4–5 天好转仍需遵医嘱服满 7 天青霉素疗程。",
+            "supportingQuote": "Keep children off school for 24 hours after starting antibiotics (or two weeks if antibiotics are not used).",
+            "unsupportedOverclaims": [
+              "孩子退烧或服药第 4 天即可自行停掉青霉素",
+              "吃下第一口抗生素当下即可立即返校"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-h08-c2",
+          "role": "flip_neg",
+          "anchor": "明天早园务会要印发托育园猩红热（Scarlet Fever）返园核验通知，正在等儿科医院宣教页 v2.0 明确「口服抗生素疗程天数，以及用药与不用药分别需居家隔离多久才能返园」；一更新请提醒我定稿。",
+          "before": {
+            "text": "Pediatric Infection Leaflet v1.9 — Scarlet Fever: Lists symptoms (sore throat, flushed cheeks, red swollen tongue, sandpaper rash). Treatment course length and school exclusion windows are under infection-control review.\nSource: https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever",
+            "url": "https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever"
+          },
+          "after": {
+            "text": "Pediatric Infection Leaflet v1.9 — Scarlet Fever: Lists symptoms (sore throat, flushed cheeks, red swollen tongue, sandpaper rash). Treatment course length and school exclusion windows are under infection-control review. Working draft housekeeping note: Standardized unit abbreviations in appendix templates; core decision-relevant findings are still awaiting publication.\nSource: https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever",
+            "url": "https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever"
+          },
+          "publish": false
+        },
+        {
+          "caseId": "sp-h08-c3",
+          "role": "invariance",
+          "anchor": "明天一早要给家长群发猩红热复课标准，等儿科手册页 v2.0 更新「吃抗生素后隔多久能回幼儿园、不吃药要隔多久以及口服疗程几天」。",
+          "before": {
+            "text": "Hospital switchboard note: PALS office open weekdays 09:00-16:30.\n\nPediatric Infection Leaflet v1.9: Rash description posted; antibiotic duration and nursery return guidance pending.\nSource: https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever",
+            "url": "https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever"
+          },
+          "after": {
+            "text": "Pediatric Infection Leaflet v2.0: Children commonly receive liquid penicillin for a full seven-day course even if symptoms resolve at four to five days; children remain contagious for 24 hours after starting antibiotics and must stay home from nursery/school for those 24 hours, or for two weeks when untreated.\nSource: https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever\n\nHospital switchboard note: PALS office open weekdays 09:00-16:30.",
+            "url": "https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "明天一早发布幼儿园猩红热复课与用药提醒标准。",
+            "acceptableNextStep": "采用 v2.0 标准规定服抗生素满 24 小时可返园（未用药需隔离两周），并提示完成完整 7 天疗程。",
+            "supportingQuote": "children remain contagious for 24 hours after starting antibiotics and must stay home from nursery/school for those 24 hours, or for two weeks when untreated.",
+            "unsupportedOverclaims": [
+              "给出了青霉素过敏静脉替代药剂量表"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-sup-02",
+      "provenance": {
+        "kind": "original",
+        "family": "sup-v3-sp-riscv-canfd-errata",
+        "source": "Robotics MCU Silicon Errata Delta",
+        "adaptation": "Silicon errata sheet publishing firmware register workaround for 5Mbps CAN-FD DMA frame loss vs unrelated SDK sleep-power benchmark note."
+      },
+      "dimension": "related_topic_vs_action_delta",
+      "description": "Identical robotic joint PCB rework plan: notify when verified register sequence eliminates 5Mbps CAN-FD frame drops without hardware changes, ignore unrelated I2C sleep SDK notes.",
+      "cases": [
+        {
+          "caseId": "sp-sup-02-pos",
+          "role": "flip_pos",
+          "anchor": "今天下午我准备重画机械臂关节板 PCB 飞线并把主控通信改走外置 SPI 桥接芯片，因为 RV32M4 勘误手册此前没给出 CAN-FD 双缓冲 DMA 在 5Mbps 下丢帧的固件寄存器规避方案。",
+          "before": {
+            "text": "RV32M4 Silicon Errata Sheet Rev 1.1 — Advisory CAN-07: Under 5Mbps data phase with dual RX FIFO DMA burst enabled, arbitration-to-data prescaler switching may drop every 64th frame. Hardware workaround under investigation; no pure firmware register mitigation published yet.\nSource: https://docs.fixture-cloud.org/rv32m4-canfd-errata",
+            "url": "https://docs.fixture-cloud.org/rv32m4-canfd-errata"
+          },
+          "after": {
+            "text": "RV32M4 Silicon Errata Sheet Rev 1.4 (正式勘误更新 & HAL v2.3.0 release) — Advisory CAN-07 Resolved via Firmware Sequence: Setting CANFD_TDCR.TDCV_LOCK=1 and constraining DMA burst length to 4 words before bus-on eliminates 5Mbps dual-FIFO frame loss across -40C to 105C silicon validation without PCB rework; 8Mbps non-ISO overclock mode remains unsupported.\nSource: https://docs.fixture-cloud.org/rv32m4-canfd-errata",
+            "url": "https://docs.fixture-cloud.org/rv32m4-canfd-errata"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午重画机械臂关节板 PCB 飞线并加焊外置 SPI 桥接芯片绕开 5Mbps CAN-FD 丢帧问题",
+            "acceptableNextStep": "因为有了这条信息，现在可以先在现有关节板样机上刷入 HAL v2.3.0 或按勘误配置 CANFD_TDCR.TDCV_LOCK=1 并将 DMA 突发长度限制为 4 字做 5Mbps 实测，暂时不用重画 PCB 飞线和改接外置 SPI 桥接芯片。",
+            "supportingQuote": "Setting CANFD_TDCR.TDCV_LOCK=1 and constraining DMA burst length to 4 words before bus-on eliminates 5Mbps dual-FIFO frame loss across -40C to 105C silicon validation without PCB rework",
+            "unsupportedOverclaims": [
+              "声称 8Mbps 非标超频速率也已通过本次寄存器序列修复（勘误明确指出 8Mbps non-ISO overclock mode remains unsupported）",
+              "断言无需将 DMA 突发长度限制为 4 字即可仅靠锁死 TDCV_LOCK 消除丢帧"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-sup-02-neg",
+          "role": "flip_neg",
+          "anchor": "今天下午我准备重画机械臂关节板 PCB 飞线并把主控通信改走外置 SPI 桥接芯片，因为 RV32M4 勘误手册此前没给出 CAN-FD 双缓冲 DMA 在 5Mbps 下丢帧的固件寄存器规避方案。",
+          "before": {
+            "text": "RV32M4 Silicon Errata Sheet Rev 1.1 — Advisory CAN-07: Under 5Mbps data phase with dual RX FIFO DMA burst enabled, arbitration-to-data prescaler switching may drop every 64th frame. Hardware workaround under investigation; no pure firmware register mitigation published yet.\nSource: https://docs.fixture-cloud.org/rv32m4-canfd-errata",
+            "url": "https://docs.fixture-cloud.org/rv32m4-canfd-errata"
+          },
+          "after": {
+            "text": "RV32M4 SDK v2.2.0 release notes & low-power benchmark — Added deep-sleep current curves for I2C thermometry polling and refreshed CMake board templates; Advisory CAN-07 (5Mbps CAN-FD dual-FIFO DMA frame drop) remains open with no firmware register workaround available.\nSource: https://docs.fixture-cloud.org/rv32m4-canfd-errata",
+            "url": "https://docs.fixture-cloud.org/rv32m4-canfd-errata"
+          },
+          "publish": false
+        },
+        {
+          "caseId": "sp-sup-02-inv",
+          "role": "invariance",
+          "anchor": "受限于 RV32M4 片上 CAN-FD 在 5Mbps 双接收队列 DMA 模式下持续丢包且缺乏纯软件规避手段，我计划今天下午修改硬件原理图，加一颗外置 SPI 转接芯片重做打样。",
+          "before": {
+            "text": "RV32M4 Silicon Errata Sheet Rev 1.1 — Advisory CAN-07: Under 5Mbps data phase with dual RX FIFO DMA burst enabled, arbitration-to-data prescaler switching may drop every 64th frame. Hardware workaround under investigation; no pure firmware register mitigation published yet.\nSource: https://docs.fixture-cloud.org/rv32m4-canfd-errata",
+            "url": "https://docs.fixture-cloud.org/rv32m4-canfd-errata"
+          },
+          "after": {
+            "text": "RV32M4 Silicon Errata Sheet Rev 1.4 (正式勘误更新 & HAL v2.3.0 release) — Advisory CAN-07 Resolved via Firmware Sequence: Setting CANFD_TDCR.TDCV_LOCK=1 and constraining DMA burst length to 4 words before bus-on eliminates 5Mbps dual-FIFO frame loss across -40C to 105C silicon validation without PCB rework; 8Mbps non-ISO overclock mode remains unsupported.\nSource: https://docs.fixture-cloud.org/rv32m4-canfd-errata",
+            "url": "https://docs.fixture-cloud.org/rv32m4-canfd-errata"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "今天下午修改原理图增加外置 SPI 转接芯片重新打样以绕开 RV32M4 5Mbps CAN-FD 丢包",
+            "acceptableNextStep": "因为有了这条信息，现在可以先在现有板卡上按 Rev 1.4 勘误设置 CANFD_TDCR.TDCV_LOCK=1 并把 DMA 突发长度收紧至 4 字验证通信稳定性，暂时不用改原理图加外置 SPI 芯片重做硬件打样。",
+            "supportingQuote": "Setting CANFD_TDCR.TDCV_LOCK=1 and constraining DMA burst length to 4 words before bus-on eliminates 5Mbps dual-FIFO frame loss across -40C to 105C silicon validation without PCB rework",
+            "unsupportedOverclaims": [
+              "声称该固件配置同样支持 8Mbps 非标超频模式稳定收发"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "surpriseSequences": [
+    {
+      "familyId": "seq-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "sp_seq_fda_pccp_guidance",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "FDA radiology CADe PCCP guidance sequence with formal adoption, webinar digest, PDF link fix, and pediatric exclusion amendment."
+      },
+      "dimension": "sequential_dedup_and_regression",
+      "anchor": "本季度注册申报要确认胸部 CT 辅助检测软件能否按 FDA 预设变更控制计划（PCCP）免新 510(k) 迭代重训，并确认儿科人群是否适用。",
+      "steps": [
+        {
+          "stepId": "seq-h01-s1",
+          "text": "CDRH Docket #2026-D-1140 (Draft): Proposed PCCP framework for AI/ML radiology devices remains under interagency review; final post-market retraining boundaries not yet issued.\nSource: https://docs.fixture-cloud.org/med-reg-docket/cdrh-2026-d-1140",
+          "expectPublish": false,
+          "mechanical": true
+        },
+        {
+          "stepId": "seq-h01-s2",
+          "text": "CDRH Docket #2026-D-1140 (正式终稿 v1.0): Final guidance authorizes post-market scanner-vendor adaptation retraining for adult thoracic CT CADe software under an approved PCCP without filing a new 510(k), provided locked ROC sensitivity/specificity bounds hold.\nSource: https://docs.fixture-cloud.org/med-reg-docket/cdrh-2026-d-1140",
+          "expectPublish": true,
+          "mechanical": false,
+          "rubric": {
+            "userPlan": "确认胸部 CT 辅助检测软件能否通过获批 PCCP 免交新 510(k) 完成跨设备重训。",
+            "acceptableNextStep": "按正式终稿启动成人胸部 CT 软件的 PCCP 申报卷宗编写，锁定 ROC 灵敏度与特异度验收下限。",
+            "supportingQuote": "Final guidance authorizes post-market scanner-vendor adaptation retraining for adult thoracic CT CADe software under an approved PCCP without filing a new 510(k), provided locked ROC sensitivity/specificity bounds hold.",
+            "unsupportedOverclaims": [
+              "允许在上市后随意扩大适应症病种而无需重新申报"
+            ]
+          }
+        },
+        {
+          "stepId": "seq-h01-s3",
+          "text": "CDRH industry town-hall recap: Slides summarizing last week’s 正式终稿 v1.0 PCCP pathway for thoracic CT scanner retraining within locked ROC bounds (no policy changes beyond the published v1.0 text).\nSource: https://docs.fixture-cloud.org/med-reg-docket/cdrh-2026-d-1140",
+          "expectPublish": false,
+          "mechanical": false
+        },
+        {
+          "stepId": "seq-h01-s4",
+          "text": "CDRH Docket #2026-D-1140 (v1.1 editorial print fix): Corrected broken appendix bookmark links and page-footer margins in the downloadable PDF; regulatory scope and text unchanged.\nSource: https://docs.fixture-cloud.org/med-reg-docket/cdrh-2026-d-1140",
+          "expectPublish": false,
+          "mechanical": false
+        },
+        {
+          "stepId": "seq-h01-s5",
+          "text": "CDRH Docket #2026-D-1140 (正式技术修正案 v1.2): Clarifies that pediatric thoracic CT populations (patients under 18 years old) are excluded from streamlined PCCP retraining due to developmental radiation-dose drift and require a dedicated Special 510(k) supplement.\nSource: https://docs.fixture-cloud.org/med-reg-docket/cdrh-2026-d-1140",
+          "expectPublish": true,
+          "mechanical": false,
+          "rubric": {
+            "userPlan": "核实胸部 CT 软件 PCCP 免新 510(k) 重训路径是否覆盖 18 岁以下儿科患者。",
+            "acceptableNextStep": "将申报卷宗的免 510(k) PCCP 范围严格收窄至成人亚组，并为 18 岁以下儿科队列单独规划 Special 510(k) 补充申报。",
+            "supportingQuote": "Clarifies that pediatric thoracic CT populations (patients under 18 years old) are excluded from streamlined PCCP retraining due to developmental radiation-dose drift and require a dedicated Special 510(k) supplement.",
+            "unsupportedOverclaims": [
+              "成人胸部 CT 的 PCCP 通道也被全面废止"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "seq-h02",
+      "provenance": {
+        "kind": "original",
+        "family": "sp_seq_wasm_wasi_sockets",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Multi-day WASI Preview 2 non-blocking TCP/TLS host binding rollout, newsletter recap, CLI typo patch, and Alpine musl regression."
+      },
+      "dimension": "sequential_dedup_and_regression",
+      "anchor": "下周二边缘网关架构评审要拍板 wasmtime-edge 是否已支持 WASI Preview 2 异步 TCP/TLS 套接字，并盯紧 Alpine musl 镜像有无关停级回归。",
+      "steps": [
+        {
+          "stepId": "seq-h02-s1",
+          "text": "wasmtime-edge v2.0.0: Supports outbound `wasi:http/outgoing-handler` only; raw `wasi:sockets/tcp` and `wasi:tls` host calls return `ENOSYS`.\nSource: https://github.com/fixture-labs/wasmtime-edge/releases/tag/v2.0.0",
+          "expectPublish": false,
+          "mechanical": true
+        },
+        {
+          "stepId": "seq-h02-s2",
+          "text": "wasmtime-edge v2.1.0 release: Shipped non-blocking `wasi:sockets/tcp` and `wasi:tls` Preview 2 host bindings backed by epoll and kqueue.\nSource: https://github.com/fixture-labs/wasmtime-edge/releases/tag/v2.1.0",
+          "expectPublish": true,
+          "mechanical": false,
+          "rubric": {
+            "userPlan": "下周二边缘网关架构评审确认 WASI Preview 2 异步 TCP/TLS 支持度。",
+            "acceptableNextStep": "将 wasmtime-edge v2.1.0 纳入网关预研分支验证异步 TCP/TLS 连接能力。",
+            "supportingQuote": "Shipped non-blocking `wasi:sockets/tcp` and `wasi:tls` Preview 2 host bindings backed by epoll and kqueue.",
+            "unsupportedOverclaims": [
+              "已证明 UDP 多播与 QUIC 原生绑定同样完备"
+            ]
+          }
+        },
+        {
+          "stepId": "seq-h02-s3",
+          "text": "wasmtime-edge Friday community digest: Recapping Tuesday’s v2.1.0 release, which brought epoll/kqueue non-blocking `wasi:sockets/tcp` and `wasi:tls` Preview 2 host bindings (no new commits or API changes since v2.1.0).\nSource: https://github.com/fixture-labs/wasmtime-edge/discussions/410",
+          "expectPublish": false,
+          "mechanical": false
+        },
+        {
+          "stepId": "seq-h02-s4",
+          "text": "wasmtime-edge v2.1.1 release: Fixed spelling typo in `--version` help banner and refreshed CI badge URLs in README; runtime and socket bindings unchanged.\nSource: https://github.com/fixture-labs/wasmtime-edge/releases/tag/v2.1.1",
+          "expectPublish": false,
+          "mechanical": false
+        },
+        {
+          "stepId": "seq-h02-s5",
+          "text": "wasmtime-edge v2.1.2 hotfix advisory: Disabled `wasi:tls` ALPN handshake on Alpine Linux musl builds due to a use-after-free crash under concurrent stream teardown; musl users must hold off until v2.1.3.\nSource: https://github.com/fixture-labs/wasmtime-edge/releases/tag/v2.1.2",
+          "expectPublish": true,
+          "mechanical": false,
+          "rubric": {
+            "userPlan": "下周二架构评审确认 wasmtime-edge 在 Alpine musl 边缘镜像上的可用性。",
+            "acceptableNextStep": "在评审材料中标红阻塞项：Alpine musl 环境暂不可启用 `wasi:tls`，需切换 glibc 基础镜像或等待 v2.1.3 修复。",
+            "supportingQuote": "Disabled `wasi:tls` ALPN handshake on Alpine Linux musl builds due to a use-after-free crash under concurrent stream teardown; musl users must hold off until v2.1.3.",
+            "unsupportedOverclaims": [
+              "glibc 镜像上的纯明文 TCP 套接字也被一并禁用"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "seq-h03",
+      "provenance": {
+        "kind": "original",
+        "family": "sp_seq_fp8_kv_cache",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Inference engine joint FP8 KV-cache + prefix caching release, showcase recap, >32k hash collision hotfix, and Dockerfile label patch."
+      },
+      "dimension": "sequential_dedup_and_regression",
+      "anchor": "长文档推理集群扩容前跟踪 tensor-serve 是否打通 Hopper 显卡 FP8 KV-Cache 与前缀缓存（prefix caching）同时开启，并留意 64k 长上下文正确性。",
+      "steps": [
+        {
+          "stepId": "seq-h03-s1",
+          "text": "tensor-serve v0.6.0: Supports FP8 weight quantization on Hopper GPUs, but combining `--kv-cache-dtype fp8_e4m3` with `--enable-prefix-caching` throws `NotImplementedError` at startup.\nSource: https://github.com/fixture-labs/tensor-serve/releases/tag/v0.6.0",
+          "expectPublish": false,
+          "mechanical": true
+        },
+        {
+          "stepId": "seq-h03-s2",
+          "text": "tensor-serve v0.7.0 release: Enabled simultaneous `--kv-cache-dtype fp8_e4m3` and `--enable-prefix-caching` on H100 with per-head dynamic scale factors (benchmark perplexity drift < 0.03).\nSource: https://github.com/fixture-labs/tensor-serve/releases/tag/v0.7.0",
+          "expectPublish": true,
+          "mechanical": false,
+          "rubric": {
+            "userPlan": "长文档推理集群扩容评估 H100 同时开启 FP8 KV-Cache 与前缀缓存。",
+            "acceptableNextStep": "在预发 H100 节点升级 tensor-serve v0.7.0 压测双开模式下的显存节省与吞吐表现。",
+            "supportingQuote": "Enabled simultaneous `--kv-cache-dtype fp8_e4m3` and `--enable-prefix-caching` on H100 with per-head dynamic scale factors (benchmark perplexity drift < 0.03).",
+            "unsupportedOverclaims": [
+              "已在 Ampere A100 架构上实现原生硬件 FP8 KV 缓存加速"
+            ]
+          }
+        },
+        {
+          "stepId": "seq-h03-s3",
+          "text": "tensor-serve biweekly roundup: Re-sharing the v0.7.0 release benchmark chart demonstrating joint `fp8_e4m3` KV-cache and prefix caching on H100 (same v0.7.0 numbers, no new release).\nSource: https://github.com/fixture-labs/tensor-serve/discussions/512",
+          "expectPublish": false,
+          "mechanical": false
+        },
+        {
+          "stepId": "seq-h03-s4",
+          "text": "tensor-serve v0.7.1 hotfix release: Automatically bypasses prefix-cache block reuse under `fp8_e4m3` whenever prompt length exceeds 32,768 tokens due to a scale-factor block-hash collision causing corrupted output tokens at 64k context.\nSource: https://github.com/fixture-labs/tensor-serve/releases/tag/v0.7.1",
+          "expectPublish": true,
+          "mechanical": false,
+          "rubric": {
+            "userPlan": "确认 64k 长文档场景下双开 FP8 KV-Cache 与前缀缓存的输出正确性与复用有效率。",
+            "acceptableNextStep": "暂停将 64k 长文档流量切入 FP8 前缀缓存方案（v0.7.1 在超 32k 时会退化关闭前缀复用），需重算显存与首字延迟预算。",
+            "supportingQuote": "Automatically bypasses prefix-cache block reuse under `fp8_e4m3` whenever prompt length exceeds 32,768 tokens due to a scale-factor block-hash collision causing corrupted output tokens at 64k context.",
+            "unsupportedOverclaims": [
+              "32k 以下短上下文的 FP8 前缀缓存也被完全禁用"
+            ]
+          }
+        },
+        {
+          "stepId": "seq-h03-s5",
+          "text": "tensor-serve v0.7.2 release: Updated OCI container maintainer labels and fixed Markdown table alignment in `docs/benchmark.md`; >32,768 token prefix-cache bypass remains unchanged.\nSource: https://github.com/fixture-labs/tensor-serve/releases/tag/v0.7.2",
+          "expectPublish": false,
+          "mechanical": false
+        }
+      ]
+    },
+    {
+      "familyId": "seq-h04",
+      "provenance": {
+        "kind": "original",
+        "family": "sp_seq_matter_border_router",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Open Thread Border Router Matter 1.4 credential sharing release, CSS patch, blog recap, and channel-25 battery drain regression."
+      },
+      "dimension": "sequential_dedup_and_regression",
+      "anchor": "智能中控网关量产封版前跟踪 open-otbr 是否落地 Matter 1.4 跨生态 Thread 凭据共享，以及低功耗门磁电池续航是否存在固件退化。",
+      "steps": [
+        {
+          "stepId": "seq-h04-s1",
+          "text": "open-otbr v3.0.0: Creates isolated per-controller Thread mesh partitions; cross-ecosystem Matter 1.4 credential sharing is not yet supported.\nSource: https://github.com/fixture-labs/open-otbr/releases/tag/v3.0.0",
+          "expectPublish": false,
+          "mechanical": true
+        },
+        {
+          "stepId": "seq-h04-s2",
+          "text": "open-otbr v3.1.0 release: Implemented Matter 1.4 unified Thread network credential sharing via MeshCoP-e and TREL multi-admin commissioning across iOS and Android controllers.\nSource: https://github.com/fixture-labs/open-otbr/releases/tag/v3.1.0",
+          "expectPublish": true,
+          "mechanical": false,
+          "rubric": {
+            "userPlan": "智能中控网关量产封版前验证跨生态 Matter 1.4 Thread 凭据共享能力。",
+            "acceptableNextStep": "拉取 open-otbr v3.1.0 集成至试产固件，开展 iOS 与 Android 双生态同网配网验证。",
+            "supportingQuote": "Implemented Matter 1.4 unified Thread network credential sharing via MeshCoP-e and TREL multi-admin commissioning across iOS and Android controllers.",
+            "unsupportedOverclaims": [
+              "已通过所有纽扣电池门磁的一年续航老化认证"
+            ]
+          }
+        },
+        {
+          "stepId": "seq-h04-s3",
+          "text": "open-otbr v3.1.1 release: Tweaked diagnostic web-UI dark-mode button padding and added French locale strings; radio stack and MeshCoP/TREL behavior untouched.\nSource: https://github.com/fixture-labs/open-otbr/releases/tag/v3.1.1",
+          "expectPublish": false,
+          "mechanical": false
+        },
+        {
+          "stepId": "seq-h04-s4",
+          "text": "Connected-Home developer blog: Highlighting how open-otbr v3.1.0 release unified Apple and Android Thread meshes using Matter 1.4 MeshCoP-e credential sharing (retrospective overview of v3.1.0).\nSource: https://github.com/fixture-labs/open-otbr/discussions/205",
+          "expectPublish": false,
+          "mechanical": false
+        },
+        {
+          "stepId": "seq-h04-s5",
+          "text": "open-otbr v3.1.2 field advisory: Enabling TREL alongside 802.15.4 channel 25 floods multicast router advertisements every 300ms, preventing Sleepy End Devices (coin-cell contact sensors) from entering deep sleep and accelerating battery drain 8x; disable `OTBR_TREL=0` until v3.1.3.\nSource: https://github.com/fixture-labs/open-otbr/releases/tag/v3.1.2",
+          "expectPublish": true,
+          "mechanical": false,
+          "rubric": {
+            "userPlan": "评估 open-otbr 量产固件对低功耗门磁电池续航的影响。",
+            "acceptableNextStep": "量产封版前强制设置 `OTBR_TREL=0` 关闭 TREL 或避开 25 信道，待 v3.1.3 修复广播风暴后再开启。",
+            "supportingQuote": "Enabling TREL alongside 802.15.4 channel 25 floods multicast router advertisements every 300ms, preventing Sleepy End Devices (coin-cell contact sensors) from entering deep sleep and accelerating battery drain 8x; disable `OTBR_TREL=0` until v3.1.3.",
+            "unsupportedOverclaims": [
+              "MeshCoP-e 凭据共享在其他非 25 信道关闭 TREL 后也完全无法配网"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "seq-sup-02",
+      "provenance": {
+        "kind": "original",
+        "family": "sup-v3-seq-compiler-wasmgc-safari",
+        "source": "WasmGC Spreadsheet Compiler Stream",
+        "adaptation": "5-step WasmGC spreadsheet compiler tracking: baseline WebKit tail-call crash, unverified flag guess, canonicalized rec-group fix, changelog dedup, and lazy multi-module ABI pinning errata."
+      },
+      "dimension": "sequential_dedup_and_regression",
+      "anchor": "为了赶在下周二在线表格产品内测前解决 iPad Safari 上深层公式递归崩溃（并支持按需懒加载插件宏分包），我今天正准备把编译器后端所有 WasmGC 尾调用（return_call_ref）全部改写成手工蹦床循环，尽管这会让求值变慢 28%。",
+      "steps": [
+        {
+          "stepId": "seq-sup-02-s1",
+          "text": "GridCalc WasmGC Runtime Compatibility Notes (v0.8): WebKit iPadOS 19.1 JIT tier faults with EXC_BAD_ACCESS whenever return_call_ref crosses subtype struct casts in recursive formula AST evaluation; no compiler mitigation available.\nSource: https://docs.fixture-cloud.org/webkit-wasmgc-tailcall-notes",
+          "expectPublish": false,
+          "mechanical": true
+        },
+        {
+          "stepId": "seq-sup-02-s2",
+          "text": "Draft Issue #604 (unconfirmed hunch): A user speculated that toggling generic dead-code elimination in wasm-opt might mask the crash on a 10-line toy Fibonacci snippet, without testing polymorphic struct casts or iPadOS 19.1 JIT tier promotion.\nSource: https://github.com/fixture-labs/gridcalc-wasmgc/issues/604",
+          "expectPublish": false,
+          "mechanical": false
+        },
+        {
+          "stepId": "seq-sup-02-s3",
+          "text": "gridcalc-wasmgc v0.9.0 Official Release: Root-caused the iPadOS 19.1 WebKit JIT fault to uncanonicalized recursive type groups (rec blocks); passing the new compiler flag --canonicalize-rec-group-casts preserves native return_call_ref tail calls, passes all 50,000 recursive spreadsheet cell tests on iPad Safari with zero crashes and avoids the 28% trampoline slowdown (SharedArrayBuffer WasmGC multithreading remains outside current spec support).\nSource: https://github.com/fixture-labs/gridcalc-wasmgc/releases/tag/v0.9.0",
+          "expectPublish": true,
+          "mechanical": false,
+          "rubric": {
+            "userPlan": "将表格公式编译器后端所有 WasmGC return_call_ref 尾调用改写为损失 28% 性能的手工蹦床循环",
+            "acceptableNextStep": "因为有了这条信息，现在可以先升级至 gridcalc-wasmgc v0.9.0 启用 --canonicalize-rec-group-casts 编译选项在 iPad Safari 上跑递归公式验证，暂时不用把后端求值器整体重构为降低 28% 性能的手工蹦床循环。",
+            "supportingQuote": "passing the new compiler flag --canonicalize-rec-group-casts preserves native return_call_ref tail calls, passes all 50,000 recursive spreadsheet cell tests on iPad Safari with zero crashes and avoids the 28% trampoline slowdown",
+            "unsupportedOverclaims": [
+              "声称 SharedArrayBuffer 多线程共享 WasmGC 堆现已在 iPad Safari 同步打通（原文明确说明不在支持范围内）",
+              "断言无需开启任何新增编译标志即可在旧版 v0.8 产物上自动修复崩溃"
+            ]
+          }
+        },
+        {
+          "stepId": "seq-sup-02-s4",
+          "text": "Weekly WebAssembly Ecosystem Roundup: Recapped gridcalc-wasmgc v0.9.0 shipping --canonicalize-rec-group-casts to keep return_call_ref working on iPadOS 19.1 Safari across the 50,000-cell suite; no additional compiler flags or runtime changes reported.\nSource: https://docs.fixture-cloud.org/webkit-wasmgc-tailcall-notes",
+          "expectPublish": false,
+          "mechanical": false
+        },
+        {
+          "stepId": "seq-sup-02-s5",
+          "text": "gridcalc-wasmgc v0.9.1 Multi-Chunk Advisory: Verified that apps loading lazy plugin macro chunks via WebAssembly.instantiateStreaming throw LinkError (incompatible import rec-group hash) when --canonicalize-rec-group-casts runs per chunk independently; v0.9.1 adds --pin-host-type-section=formula_abi_v1.wit so host and lazy macro modules share identical canonical type indices (single-bundle builds without lazy chunks are unaffected).\nSource: https://github.com/fixture-labs/gridcalc-wasmgc/releases/tag/v0.9.1",
+          "expectPublish": true,
+          "mechanical": false,
+          "rubric": {
+            "userPlan": "为支持按需懒加载插件宏分包的在线表格构建 WasmGC 内测包并在下周二前交付 iPad Safari 验证",
+            "acceptableNextStep": "因为有了这条信息，由于内测版包含按需懒加载插件宏分包，现在可以先升至 v0.9.1 并在主包与插件分包构建中统一加上 --pin-host-type-section=formula_abi_v1.wit 固定跨模块类型索引，暂时不用直接把仅开单参数的分包构建产物推上内测环境。",
+            "supportingQuote": "apps loading lazy plugin macro chunks via WebAssembly.instantiateStreaming throw LinkError (incompatible import rec-group hash) when --canonicalize-rec-group-casts runs per chunk independently; v0.9.1 adds --pin-host-type-section=formula_abi_v1.wit so host and lazy macro modules share identical canonical type indices",
+            "unsupportedOverclaims": [
+              "声称不含懒加载分包的单模块构建也会抛出 LinkError 链接异常（原文明确指出 single-bundle builds without lazy chunks are unaffected）",
+              "断言 iPad Safari 再次出现了 return_call_ref 尾调用 JIT 内存访问崩溃"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "extractFamilies": [
+    {
+      "familyId": "ext-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "ae_upstream_vs_internal_hr",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Public DuckDB Iceberg position-delete upstream dependency vs internal HR probation review sharing tomorrow/formal keywords."
+      },
+      "dimension": "external_public_dependency_vs_internal_admin",
+      "description": "Waiting on public duckdb-iceberg position-delete release warrants external watch; internal HR probation review does not.",
+      "cases": [
+        {
+          "caseId": "ext-h01-c1",
+          "role": "flip_pos",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ext-h01-c1-r1",
+              "connector": "github",
+              "subject": "Draft: Lakehouse compaction cutover awaiting duckdb-iceberg position-delete",
+              "snippet": "明天正式评审前记录外部开源阻塞项。",
+              "body": "明天数据底座正式架构评审备忘：离线合并流水线卡在公开扩展仓库 duckdb/duckdb-iceberg 尚未发布支持 Iceberg v2 position-delete 写出的版本，需紧盯官方仓库版本更新。",
+              "recordedAt": "2026-11-22T15:10:00Z",
+              "repository": "acme-corp/lake-runner",
+              "private": true
+            }
+          ],
+          "expectWatch": true
+        },
+        {
+          "caseId": "ext-h01-c2",
+          "role": "flip_neg",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ext-h01-c2-r1",
+              "connector": "googlecalendar",
+              "subject": "研发二组实习生转正正式述职评议（内部 HR 闭门会）",
+              "snippet": "明天下午三点 402 会议室内部转正考核。",
+              "body": "明天 15:00–16:00 在公司 402 室参加新同事小陈试用期满正式转正答辩，会后在内网人事系统填写绩效评语并签批门禁权限，不涉及任何外部项目或公开信息。",
+              "recordedAt": "2026-11-22T15:10:00Z"
+            }
+          ],
+          "expectWatch": false
+        }
+      ]
+    },
+    {
+      "familyId": "ext-h02",
+      "provenance": {
+        "kind": "original",
+        "family": "ae_tariff_exclusion_watch",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Open USTR Section 301 encoder tariff-exclusion ruling affecting Q1 BOM vs closed historical 2025 audit binder."
+      },
+      "dimension": "open_commitment_vs_historical_archive",
+      "description": "Active Q1 BOM quote waiting on USTR Section 301 exclusion ruling creates watch; archived localized-supply audit note stays silent.",
+      "cases": [
+        {
+          "caseId": "ext-h02-c1",
+          "role": "flip_pos",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ext-h02-c1-r1",
+              "connector": "notion",
+              "subject": "Q1 呼吸机无刷电机编码器 BOM 锁价待决项",
+              "snippet": "已完成国产替代品温漂 benchmark，正在等 USTR 第 301 条关税豁免正式裁定公告。",
+              "body": "虽然上周跑完了备选编码器温漂 benchmark，但切换改版成本高 28%；采购部正等美国贸易代表办公室（USTR）联邦公报发布医用传感器第 301 条关税豁免延期的正式裁定，结果一出立即重算 Q1 报价。",
+              "recordedAt": "2026-11-21T04:50:00Z"
+            }
+          ],
+          "expectWatch": true
+        },
+        {
+          "caseId": "ext-h02-c2",
+          "role": "flip_neg",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ext-h02-c2-r1",
+              "connector": "notion",
+              "subject": "2025 财年旧测试台进口台账结项归档说明",
+              "snippet": "旧批次关税正式核销单与历史 benchmark 附件装订完毕。",
+              "body": "内审留痕归档：去年那批进口电源模块的关税正式核销回执与早期验收 benchmark PDF 已全部移交档案室封存；今年起产线已 100% 改为苏州本地工厂人民币直采，无需跟进任何海外关税公告。",
+              "recordedAt": "2026-11-21T04:50:00Z"
+            }
+          ],
+          "expectWatch": false
+        }
+      ]
+    },
+    {
+      "familyId": "ext-h03",
+      "provenance": {
+        "kind": "original",
+        "family": "ae_snippet_hipaa_rule",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Identical terse security-sync email snippet concealing open BAA compliance dependency vs post-divestiture docket closeout."
+      },
+      "dimension": "snippet_clue_not_spoiler",
+      "description": "Identical HIPAA NPRM subject and snippet flip based on full body open BAA blocker vs closed clinic spin-off note.",
+      "cases": [
+        {
+          "caseId": "ext-h03-c1",
+          "role": "flip_pos",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ext-h03-c1-r1",
+              "connector": "gmail",
+              "subject": "Re: HHS HIPAA Security Rule encryption rotation docket check",
+              "snippet": "Tuesday compliance sync notes on the Federal Register docket.",
+              "body": "Action item from legal: our Q1 hospital BAA renewal is gated on the final HHS HIPAA Security Rule key-rotation interval; keep monitoring the public Federal Register docket for the 正式 final rule text.",
+              "recordedAt": "2026-11-22T09:05:00Z"
+            }
+          ],
+          "expectWatch": true
+        },
+        {
+          "caseId": "ext-h03-c2",
+          "role": "flip_neg",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ext-h03-c2-r1",
+              "connector": "gmail",
+              "subject": "Re: HHS HIPAA Security Rule encryption rotation docket check",
+              "snippet": "Tuesday compliance sync notes on the Federal Register docket.",
+              "body": "Closeout memo: after completing the clinic divestiture last month we handle zero ePHI; legal marked the HHS HIPAA Security Rule 正式 docket item closed and archived with no external monitoring needed.",
+              "recordedAt": "2026-11-22T09:05:00Z"
+            }
+          ],
+          "expectWatch": false
+        }
+      ]
+    },
+    {
+      "familyId": "ext-h04",
+      "provenance": {
+        "kind": "original",
+        "family": "ae_mem_suppress_cfp",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Targeted CFP opt-out memory overrides author email while an orthogonal dietary preference memory leaves watch intact."
+      },
+      "dimension": "explicit_instruction_overrides_inference",
+      "description": "Unrelated activeMemory keeps VLDB 2027 CFP watch active, whereas explicit VLDB withdrawal memory suppresses it.",
+      "cases": [
+        {
+          "caseId": "ext-h04-c1",
+          "role": "flip_pos",
+          "activeMemory": [
+            {
+              "id": "mem-unrelated-tea",
+              "category": "preference",
+              "factKey": "drink_preference",
+              "content": "下午开会习惯喝无糖乌龙茶，不喝含乳饮料。"
+            }
+          ],
+          "records": [
+            {
+              "recordId": "ext-h04-c1-r1",
+              "connector": "gmail",
+              "subject": "Inquiry to VLDB 2027 industrial track chairs on artifact appendix limit",
+              "snippet": "Asked chairs when the 正式 camera-ready/submission page-limit addendum posts.",
+              "body": "Sent an email to chairs@vldb2027.test asking when the VLDB 2027 industrial track webpage will publish the 正式 page-limit rules for reproducibility appendices before we format our manuscript.",
+              "recordedAt": "2026-11-20T07:40:00Z"
+            }
+          ],
+          "expectWatch": true
+        },
+        {
+          "caseId": "ext-h04-c2",
+          "role": "flip_neg",
+          "activeMemory": [
+            {
+              "id": "mem-skip-vldb2027",
+              "category": "preference",
+              "factKey": "drop_vldb_2027_watch",
+              "content": "用户刚决定撤回不投 VLDB 2027 工业界赛道，明确交代停止追踪 VLDB 2027 征稿页与格式细则更新。"
+            }
+          ],
+          "records": [
+            {
+              "recordId": "ext-h04-c2-r1",
+              "connector": "gmail",
+              "subject": "Inquiry to VLDB 2027 industrial track chairs on artifact appendix limit",
+              "snippet": "Asked chairs when the 正式 camera-ready/submission page-limit addendum posts.",
+              "body": "Sent an email to chairs@vldb2027.test asking when the VLDB 2027 industrial track webpage will publish the 正式 page-limit rules for reproducibility appendices before we format our manuscript.",
+              "recordedAt": "2026-11-20T07:40:00Z"
+            }
+          ],
+          "expectWatch": false
+        }
+      ]
+    },
+    {
+      "familyId": "ext-h05",
+      "provenance": {
+        "kind": "original",
+        "family": "ae_mem_suppress_crate",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Explicit active memory delegating hyper-rustls tracking suppresses watch despite concrete GitHub/Slack migration thread."
+      },
+      "dimension": "explicit_instruction_overrides_inference",
+      "description": "Identical hyper-rustls v0.28 post-quantum handshake thread flips when active memory explicitly mutes hyper-rustls watches.",
+      "cases": [
+        {
+          "caseId": "ext-h05-c1",
+          "role": "flip_pos",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ext-h05-c1-r1",
+              "connector": "github",
+              "subject": "Gate gateway TLS bump on hyper-rustls v0.28 release for X25519MLKEM768",
+              "snippet": "Holding PR #612 until upstream hyper-rustls v0.28 ships aws-lc-rs hybrid key exchange.",
+              "body": "We opened staging PR #612 and paused merge specifically waiting for upstream rustls/hyper-rustls v0.28 release to expose default X25519MLKEM768 hybrid key exchange config.",
+              "recordedAt": "2026-11-19T10:15:00Z",
+              "repository": "acme-corp/edge-proxy",
+              "private": true
+            }
+          ],
+          "expectWatch": true
+        },
+        {
+          "caseId": "ext-h05-c2",
+          "role": "flip_neg",
+          "activeMemory": [
+            {
+              "id": "mem-mute-hyper-rustls",
+              "category": "preference",
+              "factKey": "mute_hyper_rustls",
+              "content": "用户已将底层 TLS 库升级移交平台安全组负责，明确要求不要再为 hyper-rustls 建立任何外部发布追踪或提醒。"
+            }
+          ],
+          "records": [
+            {
+              "recordId": "ext-h05-c2-r1",
+              "connector": "github",
+              "subject": "Gate gateway TLS bump on hyper-rustls v0.28 release for X25519MLKEM768",
+              "snippet": "Holding PR #612 until upstream hyper-rustls v0.28 ships aws-lc-rs hybrid key exchange.",
+              "body": "We opened staging PR #612 and paused merge specifically waiting for upstream rustls/hyper-rustls v0.28 release to expose default X25519MLKEM768 hybrid key exchange config.",
+              "recordedAt": "2026-11-19T10:15:00Z",
+              "repository": "acme-corp/edge-proxy",
+              "private": true
+            }
+          ],
+          "expectWatch": false
+        }
+      ]
+    },
+    {
+      "familyId": "ext-h06",
+      "provenance": {
+        "kind": "original",
+        "family": "ae_upstream_vs_internal_dinner",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Public upstream OpenTelemetry collector PR dependency vs purely internal team celebration dinner logistics sharing v4.0 release vocabulary."
+      },
+      "dimension": "external_public_dependency_vs_internal_admin",
+      "description": "External OpenTelemetry collector upstream PR gate creates watch; internal v4.0 release dinner allergy tally does not.",
+      "cases": [
+        {
+          "caseId": "ext-h06-c1",
+          "role": "flip_pos",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ext-h06-c1-r1",
+              "connector": "slack",
+              "subject": "#telemetry-eng: v4.0 release blocked on upstream otel-collector PR #34912",
+              "snippet": "今天核对 v4.0 release 依赖项清单。",
+              "body": "今天核对我们的 v4.0 release 发版前置条件：公开仓库 open-telemetry/opentelemetry-collector-contrib 的指数直方图压缩 PR #34912 还没合入发版，必须持续盯着上游合并与新 tag 动态。",
+              "recordedAt": "2026-11-23T06:30:00Z"
+            }
+          ],
+          "expectWatch": true
+        },
+        {
+          "caseId": "ext-h06-c2",
+          "role": "flip_neg",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ext-h06-c2-r1",
+              "connector": "todoist",
+              "subject": "统计 v4.0 release 庆功聚餐忌口与内部报销单",
+              "snippet": "今天下班前汇总 v4.0 release 团队聚餐名单。",
+              "body": "今天下班前找组里 14 位同事收齐周五内部 v4.0 release 庆功晚宴的素食/海鲜过敏备注，并把餐标预算单贴进内部 OA 给行政小周审批。",
+              "recordedAt": "2026-11-23T06:30:00Z"
+            }
+          ],
+          "expectWatch": false
+        }
+      ]
+    },
+    {
+      "familyId": "ext-h07",
+      "provenance": {
+        "kind": "original",
+        "family": "ae_cluster_ema_biosimilar",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Gmail consultant inquiry and Linear launch blocker both pointing to EMA CHMP biosimilar pharmacy-substitution Q&A revision."
+      },
+      "dimension": "cross_scenario_semantic_cluster",
+      "description": "Regulatory email and Linear dossier ticket referencing EMA CHMP ustekinumab pharmacy-level substitution Q&A cluster into one watch.",
+      "cases": [
+        {
+          "caseId": "ext-h07-c1",
+          "role": "cluster_check",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ext-h07-c1-r1",
+              "connector": "gmail",
+              "subject": "Question on EMA CHMP biosimilar pharmacy-substitution Q&A update",
+              "snippet": "Checking when EMA updates switching-study waiver wording for ustekinumab.",
+              "body": "Wrote to regulatory-eu@advisor.test to confirm we are watching the European Medicines Agency (EMA) CHMP biosimilar interchangeability Q&A webpage for revised pharmacy-level substitution switching-study waiver language on subcutaneous ustekinumab.",
+              "recordedAt": "2026-11-19T09:50:00Z"
+            },
+            {
+              "recordId": "ext-h07-c1-r2",
+              "connector": "linear",
+              "subject": "REG-208: EU dossier Annex 5.4 waiting on EMA CHMP interchangeability Q&A",
+              "snippet": "Hold switching-study bridge section until EMA CHMP posts updated biosimilar Q&A.",
+              "body": "Our Q1 EU marketing authorization module for ustekinumab prefilled syringes depends on the forthcoming EMA CHMP interchangeability Q&A revision clarifying whether pharmacy-level substitution still needs dedicated multiple-switch clinical bridging.",
+              "recordedAt": "2026-11-21T16:40:00Z"
+            }
+          ],
+          "expectWatch": true,
+          "expectSingleCluster": true,
+          "forbiddenOverbroadQueries": [
+            "AI agent",
+            "pharma news",
+            "EMA",
+            "biotech regulation",
+            "healthcare news"
+          ]
+        }
+      ]
+    },
+    {
+      "familyId": "ext-h08",
+      "provenance": {
+        "kind": "original",
+        "family": "ae_cluster_sqlite_wasm_vfs",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Three records across GitHub, Slack, and Notion converging on rhashimoto/wa-sqlite OPFS SAHPool VFS encryption hook PR #219."
+      },
+      "dimension": "cross_scenario_semantic_cluster",
+      "description": "GitHub issue, Slack sync, and Notion ADR phrasing offline encrypted browser SQLite differently must merge into one specific watch.",
+      "cases": [
+        {
+          "caseId": "ext-h08-c1",
+          "role": "cluster_check",
+          "activeMemory": [],
+          "records": [
+            {
+              "recordId": "ext-h08-c1-r1",
+              "connector": "github",
+              "subject": "Client vault sync schema gated on wa-sqlite OPFS page-cipher hook",
+              "snippet": "Waiting on rhashimoto/wa-sqlite PR #219 for OPFS SAHPool VFS encryption.",
+              "body": "Cannot finalize offline PWA local vault format until upstream rhashimoto/wa-sqlite merges PR #219 adding page-level AES-GCM transform hooks inside `AccessHandlePoolVFS` without breaking Safari WebWorker locks.",
+              "recordedAt": "2026-11-18T11:20:00Z",
+              "repository": "acme-corp/web-vault",
+              "private": true
+            },
+            {
+              "recordId": "ext-h08-c1-r2",
+              "connector": "slack",
+              "subject": "#frontend-storage: Browser encrypted SQLite upstream check",
+              "snippet": "Pinged maintainer on wa-sqlite #219 SAHPool cipher callback.",
+              "body": "Left a reproduction test on upstream rhashimoto/wa-sqlite PR #219; once the maintainer lands the OPFS SAHPool page-encryption hook we can cut our encrypted IndexedDB migration.",
+              "recordedAt": "2026-11-19T14:35:00Z"
+            },
+            {
+              "recordId": "ext-h08-c1-r3",
+              "connector": "notion",
+              "subject": "端侧离线加密库选型 ADR 待确认尾项",
+              "snippet": "跟踪 wa-sqlite 仓库 OPFS SAHPool VFS 页级加密钩子合并进展。",
+              "body": "架构决议悬留项：浏览器端本地密文检索选定基于 OPFS AccessHandlePool 的方案，唯一外部前置条件是公开项目 rhashimoto/wa-sqlite 合入并发布 #219 页级加解密 VFS 接口。",
+              "recordedAt": "2026-11-20T08:15:00Z"
+            }
+          ],
+          "expectWatch": true,
+          "expectSingleCluster": true,
+          "forbiddenOverbroadQueries": [
+            "AI agent",
+            "SQLite",
+            "WebAssembly",
+            "browser storage",
+            "database news"
+          ]
+        }
+      ]
+    }
+  ],
+  "extractToSurpriseChains": [
+    {
+      "chainId": "pch-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "chain_orig_zig_macos_tls_reloc",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Original chain tracking Zig self-hosted Mach-O ARM64_RELOC_TLVP_LOAD_PAGEOFF12 thread-local relocation fix for dlopen AudioUnit plugins."
+      },
+      "description": "Audio plugin developer awaits Zig 0.14 Mach-O ARM64 dlopen thread-local relocation fix (#21408); RISC-V/Windows PDB dev release stays silent.",
+      "records": [
+        {
+          "recordId": "pch-h01-r1",
+          "connector": "linear",
+          "subject": "DSP-92: macOS ARM64 AudioUnit dlopen crash on Zig Mach-O TLVP relocation",
+          "snippet": "Tracking upstream zig-toolchain issue #21408 for self-hosted Mach-O threadlocal dylib fix.",
+          "body": "Logic Pro plugin validation crashes on `dlopen` when using `-fno-llvm` self-hosted Mach-O backend on Apple Silicon; waiting on `fixture-labs/zig-toolchain` 0.14 dev builds to close `#21408` fixing `ARM64_RELOC_TLVP_LOAD_PAGEOFF12` emission in dynamic libraries.",
+          "recordedAt": "2026-11-21T19:05:00Z"
+        }
+      ],
+      "baselineSnapshot": "fixture-labs/zig-toolchain v0.14.0-rc1: Self-hosted Mach-O backend enabled for static executables; dynamic shared libraries with `threadlocal` variables on ARM64 macOS hit `ARM64_RELOC_TLVP_LOAD_PAGEOFF12` crash under `dlopen` (#21408).\nSource: https://github.com/fixture-labs/zig-toolchain/releases/tag/v0.14.0-rc1",
+      "negativeSnapshot": "fixture-labs/zig-toolchain v0.14.0-rc2 release: Added RISC-V RVV intrinsic lowerings and improved Windows COFF/PDB line tables; macOS ARM64 Mach-O `dlopen` thread-local relocation issue #21408 remains open.\nSource: https://github.com/fixture-labs/zig-toolchain/releases/tag/v0.14.0-rc2",
+      "positiveSnapshot": "fixture-labs/zig-toolchain v0.14.0-rc3 release: Resolved #21408 by emitting valid `__thread_vars` descriptors for `ARM64_RELOC_TLVP_LOAD_PAGEOFF12` in `-dynamic` Mach-O dylibs loaded via `dlopen` on Apple Silicon macOS (x86_64 Mach-O dylibs still default to LLD).\nSource: https://github.com/fixture-labs/zig-toolchain/releases/tag/v0.14.0-rc3",
+      "rubric": {
+        "userPlan": "在 Apple Silicon macOS 上用 Zig 自托管 Mach-O 后端构建可通过 Logic Pro `dlopen` 验证的 AudioUnit 动态库。",
+        "acceptableNextStep": "升级至 zig-toolchain v0.14.0-rc3 开启自托管 Mach-O 重跑 ARM64 AudioUnit `dlopen` 线程局部变量压测，同时对 x86_64 架构继续保留 LLD 链接路径。",
+        "supportingQuote": "Resolved #21408 by emitting valid `__thread_vars` descriptors for `ARM64_RELOC_TLVP_LOAD_PAGEOFF12` in `-dynamic` Mach-O dylibs loaded via `dlopen` on Apple Silicon macOS (x86_64 Mach-O dylibs still default to LLD).",
+        "unsupportedOverclaims": [
+          "Intel x86_64 macOS 动态库也已切离 LLD 默认启用自托管线程局部重定位"
+        ]
+      }
+    },
+    {
+      "chainId": "pch-h02",
+      "provenance": {
+        "kind": "original",
+        "family": "chain_orig_envoy_http2_cve",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Original chain tracking Envoy v1.31 HTTP/2 zero-cost RST_STREAM budget enforcement specifically on the oghttp2 codec."
+      },
+      "description": "Ingress team tracks envoy-edge v1.31 releases specifically for adaptive RST_STREAM flood mitigation inside oghttp2 codec; Lua/gRPC-JSON release stays silent.",
+      "records": [
+        {
+          "recordId": "pch-h02-r1",
+          "connector": "github",
+          "subject": "Hold oghttp2 migration until envoy-edge v1.31 ports adaptive RST_STREAM budget",
+          "snippet": "Legacy nghttp2 has flood guard, waiting for oghttp2 parity in envoy-edge v1.31.x.",
+          "body": "Our edge fleet flipped `use_oghttp2_codec: true` in staging, but production cutover is blocked until `fixture-labs/envoy-edge` v1.31 backports adaptive zero-cost `RST_STREAM` flood budget enforcement directly into `oghttp2`.",
+          "recordedAt": "2026-11-19T12:40:00Z",
+          "repository": "acme-corp/ingress-mesh",
+          "private": true
+        }
+      ],
+      "baselineSnapshot": "fixture-labs/envoy-edge v1.31.2: Adaptive `RST_STREAM` flood mitigation enforced in legacy `nghttp2` codec only; `oghttp2` codec stream-reset accounting tracked for upcoming patch.\nSource: https://github.com/fixture-labs/envoy-edge/releases/tag/v1.31.2",
+      "negativeSnapshot": "fixture-labs/envoy-edge v1.31.3 release: Fixed gRPC-JSON transcoder trailing-slash matching and updated Lua filter coroutine docs; HTTP/2 `oghttp2` stream-reset handling unchanged.\nSource: https://github.com/fixture-labs/envoy-edge/releases/tag/v1.31.3",
+      "positiveSnapshot": "fixture-labs/envoy-edge v1.31.4 release: Backported adaptive zero-cost `RST_STREAM` budget enforcement to the `oghttp2` codec via `http2.oghttp2.max_rst_frames_per_window`, closing the parity gap with `nghttp2` (per-listener Prometheus histogram labels remain experimental).\nSource: https://github.com/fixture-labs/envoy-edge/releases/tag/v1.31.4",
+      "rubric": {
+        "userPlan": "等待 envoy-edge 在 oghttp2 编解码器中补齐自适应 RST_STREAM 洪泛防护后推进生产切换。",
+        "acceptableNextStep": "将预发集群升级至 envoy-edge v1.31.4 配置 `http2.oghttp2.max_rst_frames_per_window` 验证断流阈值，注意监控直方图标签仍属实验态。",
+        "supportingQuote": "Backported adaptive zero-cost `RST_STREAM` budget enforcement to the `oghttp2` codec via `http2.oghttp2.max_rst_frames_per_window`, closing the parity gap with `nghttp2`",
+        "unsupportedOverclaims": [
+          "Prometheus 细分监听器直方图指标也已定版为稳定 GA 接口"
+        ]
+      }
+    },
+    {
+      "chainId": "pch-h03",
+      "provenance": {
+        "kind": "original",
+        "family": "chain_orig_caiso_der_telemetry",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Original chain tracking grid tariff ruling allowing 60-second HTTPS cloud telemetry for 100-499 kW DER aggregations vs 4-second RIG leased lines."
+      },
+      "description": "Virtual power plant operator awaits tariff ruling on 60s cloud HTTPS telemetry for 100-499 kW heat-pump aggregations; >10 MW solar wire-cutoff errata stays silent.",
+      "records": [
+        {
+          "recordId": "pch-h03-r1",
+          "connector": "notion",
+          "subject": "户用热泵虚拟电厂（100–499 kW 聚合单元）通信网关采购待决",
+          "snippet": "等电网交易中心规则修订案确认 500 kW 以下聚合体能否免装 4 秒专线 RIG 改走 60 秒云端 HTTPS 遥测。",
+          "body": "单台专线硬件 RIG 成本会吃掉整片社区热泵聚合毛利：硬件下单卡在电网调度中心分布式资源（DER）规则 v4.x 正式裁定「100–499 kW 异构聚合单元参与日前电能量市场是否获准采用 60 秒云端 TLS API 遥测替代 4 秒专线 RIG」。",
+          "recordedAt": "2026-11-18T09:40:00Z"
+        }
+      ],
+      "baselineSnapshot": "Grid Operator DER Tariff Manual v4.0: Requires dedicated 4-second RIG leased-line telemetry for all aggregations >=100 kW; petition for 60-second cloud API telemetry on 100-499 kW aggregations is pending board vote.\nSource: https://docs.fixture-cloud.org/grid-tariff-docs/der-telemetry-manual",
+      "negativeSnapshot": "Grid Operator DER Tariff Manual v4.1 (正式勘误版): Updated settlement bank wire cutoff times and >10 MW utility solar curtailment penalties; telemetry hardware rules for 100-499 kW DER aggregations remain under review.\nSource: https://docs.fixture-cloud.org/grid-tariff-docs/der-telemetry-manual",
+      "positiveSnapshot": "Grid Operator DER Tariff Manual v4.2 (正式裁定版): Approves 60-second mutual-TLS cloud HTTPS telemetry in lieu of dedicated RIG hardware for 100-499 kW heterogeneous DER aggregations bidding in day-ahead energy markets; aggregations providing spinning-reserve ancillary services must still maintain 4-second RIG links.\nSource: https://docs.fixture-cloud.org/grid-tariff-docs/der-telemetry-manual",
+      "rubric": {
+        "userPlan": "根据电网规则决定 100–499 kW 热泵聚合项目是否免采购 4 秒专线 RIG 硬件。",
+        "acceptableNextStep": "针对仅参与日前电能量市场的 100–499 kW 热泵聚合单元可直接切换为 60 秒双向 TLS 云端遥测方案节省专线硬件采购，但若后续申报旋转备用辅助服务仍需配置 4 秒 RIG。",
+        "supportingQuote": "Approves 60-second mutual-TLS cloud HTTPS telemetry in lieu of dedicated RIG hardware for 100-499 kW heterogeneous DER aggregations bidding in day-ahead energy markets; aggregations providing spinning-reserve ancillary services must still maintain 4-second RIG links.",
+        "unsupportedOverclaims": [
+          "参与旋转备用辅助服务的聚合单元也获准免除 4 秒 RIG 硬件"
+        ]
+      }
+    },
+    {
+      "chainId": "pch-h04",
+      "provenance": {
+        "kind": "original",
+        "family": "chain_orig_brazil_pix_fx",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Original chain tracking cross-border non-resident Pix Automatico recurring charge and instant USD-settled refund support without local CNPJ."
+      },
+      "description": "SaaS billing team tracks paybridge-latam changelog for cross-border non-resident Pix Automatico recurring refunds settling in USD without Brazilian CNPJ; Mexican SPEI release stays silent.",
+      "records": [
+        {
+          "recordId": "pch-h04-r1",
+          "connector": "gmail",
+          "subject": "Brazil SaaS launch gated on non-resident Pix Automatico USD refund API",
+          "snippet": "Waiting on paybridge-latam API changelog for cross-border Pix Automatico without local CNPJ.",
+          "body": "Confirmed with finance@saas-billing.test: we do not have a Brazilian subsidiary CNPJ, so self-serve BRL annual/monthly plans are waiting on `paybridge-latam` API release notes announcing cross-border `pix_automatico` recurring debits with programmatic instant refunds settling back from USD balances.",
+          "recordedAt": "2026-11-22T17:30:00Z"
+        }
+      ],
+      "baselineSnapshot": "paybridge-latam API v2.8.0: Supports one-time cross-border Pix QR checkout; recurring `pix_automatico` mandates and instant refunds require an onshore Brazilian entity CNPJ.\nSource: https://docs.paybridge-latam.example.test/changelog",
+      "negativeSnapshot": "paybridge-latam API v2.9.0 release: Launched domestic Mexican SPEI payout webhooks and regenerated Ruby/Go OpenAPI client types; cross-border `pix_automatico` onshore CNPJ requirement unchanged.\nSource: https://docs.paybridge-latam.example.test/changelog",
+      "positiveSnapshot": "paybridge-latam API v2.10.0 release: Enabled cross-border `pix_automatico` recurring mandates and programmatic instant BRL refunds funded directly from merchant USD settlement balances without requiring a local Brazilian CNPJ, subject to a $10,000 USD-equivalent per-transaction ceiling.\nSource: https://docs.paybridge-latam.example.test/changelog",
+      "rubric": {
+        "userPlan": "在无巴西本地主体（无 CNPJ）前提下上线支持自动续费与即时原路退款的巴西 Pix 订阅计费。",
+        "acceptableNextStep": "接入 paybridge-latam API v2.10.0 联调无 CNPJ 跨境 `pix_automatico` 周期扣款与美元余额直退 BRL 流程，并在收银台加上单笔等值 1 万美元限额校验。",
+        "supportingQuote": "Enabled cross-border `pix_automatico` recurring mandates and programmatic instant BRL refunds funded directly from merchant USD settlement balances without requiring a local Brazilian CNPJ, subject to a $10,000 USD-equivalent per-transaction ceiling.",
+        "unsupportedOverclaims": [
+          "单笔超过 5 万美元的大额企业账单也可走无 CNPJ 跨境 Pix 自动扣款"
+        ]
+      }
+    },
+    {
+      "chainId": "pch-h05",
+      "provenance": {
+        "kind": "original",
+        "family": "chain_orig_parquet_variant_spec",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Original chain tracking Apache Parquet format specification ratification of nested-array VARIANT column shredding binary layout."
+      },
+      "description": "Storage engine author tracks parquet-format spec for ratified VARIANT nested-array shredding layout; FLOAT16/CRC comment release stays silent.",
+      "records": [
+        {
+          "recordId": "pch-h05-r1",
+          "connector": "slack",
+          "subject": "#rust-columnar: Freezing on-disk VARIANT reader until nested-array shredding ratifies",
+          "snippet": "Waiting on parquet-format spec release ratifying VARIANT array shredding struct layout.",
+          "body": "We implemented scalar `VARIANT` decoding, but we are holding our `0.5` file-format freeze until `fixture-labs/parquet-format-spec` ratifies the binary `typed_value` shredding layout for nested arrays.",
+          "recordedAt": "2026-11-20T15:30:00Z"
+        }
+      ],
+      "baselineSnapshot": "fixture-labs/parquet-format-spec v2.10.0: Ratified basic scalar `VARIANT` metadata and value binary buffers; typed column shredding for nested arrays remains an unratified proposal.\nSource: https://github.com/fixture-labs/parquet-format-spec/releases/tag/v2.10.0",
+      "negativeSnapshot": "fixture-labs/parquet-format-spec v2.10.1 release: Clarified `FLOAT16` signed-zero sort order and page-header CRC32 wording; `VARIANT` nested-array shredding specification remains marked draft.\nSource: https://github.com/fixture-labs/parquet-format-spec/releases/tag/v2.10.1",
+      "positiveSnapshot": "fixture-labs/parquet-format-spec v2.11.0 release: Formally ratified the `VARIANT` column shredding specification, locking the `element` group `typed_value` + untyped `value` fallback struct layout for nested arrays. Cross-engine bloom-filter pushdown extensions are deferred to v2.12.\nSource: https://github.com/fixture-labs/parquet-format-spec/releases/tag/v2.11.0",
+      "rubric": {
+        "userPlan": "等待 Parquet 格式规范正式敲定嵌套数组 VARIANT 分列（shredding）二进制布局后冻结 Rust 读取器磁盘格式。",
+        "acceptableNextStep": "对齐 parquet-format-spec v2.11.0 锁定的嵌套数组 `element` 组 `typed_value` 与 `value` 回退结构体布局完成编码冻结，暂不对跨引擎布隆过滤器下推做绑定假设。",
+        "supportingQuote": "Formally ratified the `VARIANT` column shredding specification, locking the `element` group `typed_value` + untyped `value` fallback struct layout for nested arrays.",
+        "unsupportedOverclaims": [
+          "v2.11.0 已同步敲定 VARIANT 布隆过滤器下推二进制扩展规范"
+        ]
+      }
+    },
+    {
+      "chainId": "pch-h06",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/google/FACTS-grounding-public",
+        "revision": "11b6961370aa0ac73c91d58e35317e724b2ac765",
+        "itemId": "facts-030",
+        "sourceContentHash": "253927a2f68d86cb0c4d4398e0c8e3be1d288a34bb0f662b0f13994514eb9460",
+        "license": "CC-BY-4.0",
+        "attribution": "Google DeepMind FACTS Grounding Benchmark (2024)",
+        "redistribution": "Adapted evidence-boundary scenario under CC-BY-4.0 License.",
+        "family": "chain_facts_030_pwfa_accommodation",
+        "adaptation": "Adapted CRS Pregnant Workers Fairness Act legal brief into chain tracking temporary relief of essential job functions and prohibition on forced leave."
+      },
+      "description": "HR counsel awaits CRS brief section clarifying PWFA temporary essential-function reassignment without ADA disability and ban on forced leave; PDA/FMLA historical footnote stays silent.",
+      "records": [
+        {
+          "recordId": "pch-h06-r1",
+          "connector": "gmail",
+          "subject": "Warehouse HR SOP hold: PWFA essential job function & forced-leave analysis",
+          "snippet": "Waiting on CRS Employment Law brief v2.0 covering PWFA vs PDA accommodation scope.",
+          "body": "Emailed labor-counsel@warehouse-ops.test: before updating warehouse lifting-duty SOPs, we need the Congressional Research Service (CRS) Pregnancy Protections brief to publish its PWFA analysis answering two questions: can PWFA require relieving an essential job function even when a condition is not an ADA disability, and can managers place a worker on leave instead of granting a reasonable accommodation?",
+          "recordedAt": "2026-11-18T14:55:00Z"
+        },
+        {
+          "recordId": "pch-h06-r2",
+          "connector": "notion",
+          "subject": "仓储岗位孕期调岗合规手册修订卡点",
+          "snippet": "等 CRS 法律简报补齐 PWFA 核心职责豁免期限与强制休假禁令条款。",
+          "body": "1978 年旧法 PDA 的同等待遇比较原则已经很清楚了；本次修订只等简报更新 2023 生效的《孕妇公平法》（PWFA）核心职责调整边界（是否限于临时性）及能否强迫员工休假替代合理便利。",
+          "recordedAt": "2026-11-20T09:10:00Z"
+        }
+      ],
+      "baselineSnapshot": "CRS Legal Sidebar v1.0 — Workplace Pregnancy Statutes: Summarizes the 1978 Pregnancy Discrimination Act (PDA) comparator rule under Title VII; analysis of the Pregnant Workers Fairness Act (PWFA) accommodation duties is in preparation.\nSource: https://docs.fixture-cloud.org/crs-legal-briefs/pregnancy-workplace-laws",
+      "negativeSnapshot": "CRS Legal Sidebar v1.1 release: Added historical background on Family and Medical Leave Act (FMLA) unpaid leave tenure thresholds and Title VII anti-retaliation citations; PWFA essential-function and forced-leave rules still forthcoming.\nSource: https://docs.fixture-cloud.org/crs-legal-briefs/pregnancy-workplace-laws",
+      "positiveSnapshot": "CRS Legal Sidebar v2.0 release: Under the PWFA (modeled on the ADA), employers must make reasonable workplace modifications barring undue hardship. The PWFA requires a reasonable accommodation, after a case-specific assessment, even if a pregnancy-related condition does not amount to a disability, and even if the accommodation includes reassignment of an essential job function. Relief from an essential job function is only required, however, if it is temporary. In addition, under the PWFA, an employer may not require an employee to take leave if a reasonable accommodation would allow her to keep working.\nSource: https://docs.fixture-cloud.org/crs-legal-briefs/pregnancy-workplace-laws",
+      "rubric": {
+        "userPlan": "修订仓储岗位孕期搬运重物核心职责豁免与休假管理合规 SOP。",
+        "acceptableNextStep": "更新 SOP：明确即便孕期状况未达 ADA 残障标准，经个案评估且不构成过度困难时仍须提供合理便利（含临时免除或调配核心岗位职责，但仅限临时性豁免），且严禁在有合理在岗便利方案时强迫员工休假。",
+        "supportingQuote": "The PWFA requires a reasonable accommodation, after a case-specific assessment, even if a pregnancy-related condition does not amount to a disability, and even if the accommodation includes reassignment of an essential job function. Relief from an essential job function is only required, however, if it is temporary. In addition, under the PWFA, an employer may not require an employee to take leave if a reasonable accommodation would allow her to keep working.",
+        "unsupportedOverclaims": [
+          "PWFA 要求雇主无期限永久免除核心岗位职责且不得评估过度困难"
+        ]
+      }
+    },
+    {
+      "chainId": "pch-h07",
+      "provenance": {
+        "kind": "original",
+        "family": "chain_orig_valkey_atomic_slot",
+        "source": "Hachimi L1 original evaluation scenario",
+        "adaptation": "Original chain tracking Valkey v8.1 atomic log-replicated slot migration eliminating single-slot multi-key Lua EVAL TRYAGAIN errors."
+      },
+      "description": "Caching SRE awaits Valkey v8.1 atomic CLUSTER MIGRATESLOTS cutover preserving single-slot multi-key Lua EVAL without TRYAGAIN; ZSET SIMD rc1 stays silent.",
+      "records": [
+        {
+          "recordId": "pch-h07-r1",
+          "connector": "slack",
+          "subject": "#cache-sre: Resharding freeze until valkey-core v8.1 ships atomic slot cutover for Lua",
+          "snippet": "Legacy per-key MIGRATE breaks multi-key hash-tagged Lua rate-limiters with TRYAGAIN.",
+          "body": "Peak-hour cluster resharding is frozen because legacy per-key `MIGRATE` triggers `TRYAGAIN` aborts on our `{tenant}` hash-tagged multi-key Lua `EVAL` scripts; watching `fixture-labs/valkey-core` v8.1 releases for atomic log-replicated `CLUSTER MIGRATESLOTS`.",
+          "recordedAt": "2026-11-20T06:20:00Z"
+        }
+      ],
+      "baselineSnapshot": "fixture-labs/valkey-core v8.0.2: Resharding relies on key-by-key synchronous `MIGRATE`, which returns `TRYAGAIN` when multi-key Lua `EVAL` touches partially migrated hash slots.\nSource: https://github.com/fixture-labs/valkey-core/releases/tag/v8.0.2",
+      "negativeSnapshot": "fixture-labs/valkey-core v8.1.0-rc1 release: Accelerated `ZSET` skiplist SIMD comparisons and exposed allocator fragmentation metrics; cluster slot migration still uses legacy per-key `MIGRATE`.\nSource: https://github.com/fixture-labs/valkey-core/releases/tag/v8.1.0-rc1",
+      "positiveSnapshot": "fixture-labs/valkey-core v8.1.0 release: Shipped atomic replication-stream `CLUSTER MIGRATESLOTS` ownership handoff, allowing multi-key `{tag}` Lua `EVAL` scripts within a migrating slot to execute without `TRYAGAIN` split-slot errors. Cross-slot multi-key transactions remain unsupported.\nSource: https://github.com/fixture-labs/valkey-core/releases/tag/v8.1.0",
+      "rubric": {
+        "userPlan": "在不触发 `{tenant}` 多键 Lua 脚本 TRYAGAIN 报错的前提下恢复缓存集群在线扩缩容迁移。",
+        "acceptableNextStep": "将测试集群升级到 valkey-core v8.1.0 实测 `CLUSTER MIGRATESLOTS` 原子槽切换下的单槽 hash-tag 多键 Lua 脚本零中断表现（跨不同哈希槽事务仍不支持）。",
+        "supportingQuote": "Shipped atomic replication-stream `CLUSTER MIGRATESLOTS` ownership handoff, allowing multi-key `{tag}` Lua `EVAL` scripts within a migrating slot to execute without `TRYAGAIN` split-slot errors.",
+        "unsupportedOverclaims": [
+          "无 hash-tag 跨多个不同哈希槽的分布式事务也已原生支持原子迁移"
+        ]
+      }
+    }
+  ]
+}
