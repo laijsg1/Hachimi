@@ -12,13 +12,18 @@ import type { PrimaryAmbient } from './primary-context.ts'
 import { attachmentBlocks, batchOriginBlocks, checked, contextInstructions, emptyWithAttachments, historyBlocks, memoryBlocks, recallInstructions, referenceBlock, section, textWireBytes } from './prompt-blocks.ts'
 
 const researchDelivery = '研究、查阅、核查和总结默认把完整答复、关键证据及来源链接直接写在对话中。仅在认证用户原文或本轮用户追加指令明确要求文件、附件、下载或保存时，才生成可交付文件；Router 子任务简报和先前回合的文件不代表本轮用户要求。'
-const researchTools = '普通公网资料优先用原生 search_web 搜索、read_url_content 直接读取已知或搜到的一手来源。对于普通网页查阅，从用户提供的 URL 开始，首次读取调用原生 read_url_content；没有已知 URL 时，先调用原生 search_web，再用 read_url_content 打开一手来源。如果本轮没有原生 read_url_content，使用工作台 read_public_url 直接读取公开 HTTPS 网页。直接读取取不到足够内容、页面需要视觉或动态交互、或用户明确要求浏览器时，使用云电脑 Chrome 的 browser_* 工具。'
+function researchTools(readPublicUrl: boolean, browserEnabled: boolean) {
+  return '普通公网资料优先用原生 search_web 搜索、read_url_content 直接读取已知或搜到的一手来源。对于普通网页查阅，从用户提供的 URL 开始，首次读取调用原生 read_url_content；没有已知 URL 时，先调用原生 search_web，再用 read_url_content 打开一手来源。'
+    + (readPublicUrl ? '如果本轮没有原生 read_url_content，使用工作台 read_public_url 直接读取公开 HTTPS 网页。' : '')
+    + (browserEnabled ? '直接读取取不到足够内容、页面需要视觉或动态交互、或用户明确要求浏览器时，使用云电脑 Chrome 的 browser_* 工具。' : '')
+}
 
-type OmittedTools = { count: number; toolkits: readonly string[] }
+type OmittedTools = { count: number; toolkits: readonly string[]; discovery?: boolean }
 
 function toolBudget(omittedTools?: OmittedTools) {
   return omittedTools && omittedTools.count > 0 ? [section(
-    `因工具上下文预算限制，已省略 ${omittedTools.count} 个未挂载连接器工具（涉及：${omittedTools.toolkits.join('、') || '已连接应用'}）；如需使用这些工具，按需调用 list_connector_tools 查找，通过 get_connector_tool 获取输入结构，再用 call_connector_tool 调用。`,
+    `因工具上下文预算限制，已省略 ${omittedTools.count} 个未挂载连接器工具（涉及：${omittedTools.toolkits.join('、') || '已连接应用'}）。`
+      + (omittedTools.discovery ? '如需使用这些工具，按需调用 list_connector_tools 查找，通过 get_connector_tool 获取输入结构，再用 call_connector_tool 调用。' : '若任务确需使用被省略的工具，请告知用户。'),
     'tool-budget',
   )] : []
 }
@@ -27,11 +32,11 @@ function reportPath(workspace: string, scope: string) {
   return section('独立报告目录：' + workspace + '/reports/' + scope + '\n报告链接格式：[报告](reports/' + scope + '/文件名.md)', 'report-path')
 }
 
-function workerInstructions(scopedReport: boolean, managementAllowed: boolean, browserEnabled: boolean, recallEnabled: boolean, handbackEnabled = false) {
+function workerInstructions(scopedReport: boolean, managementAllowed: boolean, browserEnabled: boolean, recallEnabled: boolean, handbackEnabled = false, readPublicUrl = false) {
   const blocks = [section(contextInstructions
     + '执行深度规范：遇到找源头、调研、访谈/视频/文章/播客总结、核查或复杂分析类请求时，绝不停留在单次搜索片段或二手转述。'
     + '必须定位并打开/读取原始页面、完整文字稿、官方页面或权威一手来源，交叉核对关键事实与细节后再综合输出，并附上主要来源链接。'
-    + researchTools + researchDelivery
+    + researchTools(readPublicUrl, browserEnabled) + researchDelivery
     + '连接器写入和保险库凭据调用须遵守网关确认流程。' + (scopedReport
     ? '如需生成文件，将报告保存到本轮独立报告目录，并按给出的路径引用。'
     : '如需生成文件，将报告保存到工作区 reports/ 下，使用 [报告](reports/文件名.md) 引用。') + (recallEnabled ? recallInstructions : ''), 'reports')]
@@ -64,14 +69,14 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
   input: ReturnType<typeof readTurnInput>, reportScope: string | undefined, managementAllowed = false, browserEnabled = false, recallEnabled = false,
   project?: { workspace: string; roots: readonly string[]; cwd: string }, context = readTaskContext(db, task),
   omittedTools?: OmittedTools, ambient?: PrimaryAmbient, capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>,
-  visibleMemory?: ReturnType<typeof readTaskContext>['memory'], handbackEnabled = false) {
+  visibleMemory?: ReturnType<typeof readTaskContext>['memory'], handbackEnabled = false, readPublicUrl = false) {
   const envelope = contextEnvelope()
   const replyUploads = context.replyTo ? attachmentIdsForMessage(db, context.replyTo.id) : []
   const replyImages = context.replyTo?.imageIds.filter((id) => replyUploads.includes(id)) ?? []
   const agents = trusted ?? await readCustomContext(workspace, 'agents')
   const blocks = [
     ...agents.map(({ name, content }) => section(content, name)),
-    ...workerInstructions(Boolean(reportScope), managementAllowed, browserEnabled, recallEnabled, handbackEnabled),
+    ...workerInstructions(Boolean(reportScope), managementAllowed, browserEnabled, recallEnabled, handbackEnabled, readPublicUrl),
     ...toolBudget(omittedTools),
     ...memoryBlocks(visibleMemory ?? context.memory),
     ...(ambient?.(task.sessionId) ?? []),
@@ -123,11 +128,11 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
 }
 
 export async function workerDelta(db: ReturnType<typeof openDatabase>, attachments: AttachmentStore, task: TurnV2, context: ReturnType<typeof readTaskContext>,
-  input: ReturnType<typeof readTurnInput>, workspace: string, reportScope: string, messageSeq: number, omittedTools?: OmittedTools) {
+  input: ReturnType<typeof readTurnInput>, workspace: string, reportScope: string, messageSeq: number, omittedTools?: OmittedTools, readPublicUrl = false, browserEnabled = false) {
   const envelope = contextEnvelope()
   const blocks: ContentBlock[] = [
     reportPath(workspace, reportScope),
-    section(researchTools + researchDelivery, 'research-tools'),
+    section(researchTools(readPublicUrl, browserEnabled) + researchDelivery, 'research-tools'),
     ...toolBudget(omittedTools),
     section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'),
   ]

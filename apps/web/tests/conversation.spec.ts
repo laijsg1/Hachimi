@@ -209,35 +209,48 @@ test.describe('审批结果与任务回包', () => {
     await page.screenshot({ path: info.outputPath('approval-rejected.png') })
   })
 
-  test('并发请求的预览和终稿留在原请求下，刷新后顺序一致', async ({ page, gateway }, info) => {
+  test('并发请求的预览和终稿按时间顺序展示并标注原请求，刷新后顺序一致', async ({ page, gateway }, info) => {
     await openDot(page, gateway)
     const first = '流式调研 ' + info.testId.slice(-6)
     const second = '查询历史后继续 ' + info.testId.slice(-6)
     await sendTask(page, first)
     await gateway.waitForGate('stream-first')
-    const live = page.getByRole('status', { name: '助手正在回复' })
-    await expect(live).toHaveText('第一段调研摘要')
+    const partial = '第一段调研摘要'
+    const live = page.getByRole('status', { name: '助手正在回复' }).filter({ hasText: partial })
+    await expect(live).toHaveText(partial)
+    await expect(live).toHaveAccessibleDescription('')
     await sendTask(page, second)
     const list = messages(page)
-    const later = list.locator('[data-variant="user"]').getByText(second, { exact: true })
-    const above = async (label: string) => {
-      const row = list.getByText(label, { exact: true }).first()
-      await expect(row).toBeVisible()
-      const a = await row.boundingBox()
-      const b = await later.boundingBox()
-      expect(a!.y).toBeLessThan(b!.y)
-    }
-    await above('第一段调研摘要')
+    await expect(list.locator('[data-variant="user"]')).toHaveText([first, second])
+    const preview = page.locator('.thread-list ~ .thread-message').filter({ has: live })
+    await expect(preview.getByLabel('引用的消息')).toHaveText(first)
+    await expect(preview.getByLabel('引用的消息')).toBeVisible()
+    await expect(live).toHaveAccessibleDescription(first)
+    await expect(live).toHaveText(partial)
     await expect(list.locator('time')).toHaveCount(1)
     await page.screenshot({ path: info.outputPath('concurrent-preview.png') })
     await gateway.release('stream-first')
-    await gateway.release('stream-second')
+    await gateway.waitForGate('stream-second')
     const final = '第一段调研摘要，第二段结论。'
+    await expect(live).toHaveText(final)
+    await gateway.release('stream-second')
     await expect(live).toHaveCount(0)
-    await above(final)
+    await expect(list.getByText('最新回合已完成', { exact: true })).toBeVisible()
+    const rows = list.getByRole('listitem')
+    const later = rows.filter({ has: page.locator('[data-variant="user"]').getByText(second, { exact: true }) })
+    const reply = rows.filter({ has: page.getByText(final, { exact: true }) })
+    async function checkFinalTimeline() {
+      await expect(later).toBeVisible()
+      await expect(reply.getByLabel('引用的消息')).toHaveText(first)
+      await expect(later.or(reply).last()).toContainText(final)
+      const seqs = await rows.evaluateAll((items) => items.map((item) => Number(item.getAttribute('data-message-seq'))))
+      expect(seqs).toEqual([...new Set(seqs)].sort((a, b) => a - b))
+      return seqs
+    }
+    const originalSeqs = await checkFinalTimeline()
     await page.reload()
     await waitForConnected(page)
-    await above(final)
+    expect(await checkFinalTimeline()).toEqual(originalSeqs)
     await page.screenshot({ path: info.outputPath('concurrent-restored.png') })
   })
 

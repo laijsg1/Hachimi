@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mcpToolBytes, projectTurnV1 } from '@hachimi/protocol'
 import type { McpToolDefinition, PermissionDecision } from '@hachimi/protocol'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { browserTools } from '../../../tools/hachimi-ctl/tests/support/playwright-mcp.ts'
 import { getBrokerAccount } from '../src/db/broker.ts'
 import { openDatabase } from '../src/db/database.ts'
@@ -17,8 +17,9 @@ import { beginTurnWithUserMessage } from '../src/db/turns.ts'
 import { createOutboundHttp } from '../src/security/outbound-http.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
-import { discoveryDefinitions, discoveryServerName } from '../src/services/broker-discovery.ts'
-import { createMcpBroker } from '../src/services/mcp-broker.ts'
+import { createBrokerGrants } from '../src/services/broker-grants.ts'
+import { createConnectorDiscovery, discoveryDefinitions, discoveryServerName } from '../src/services/broker-discovery.ts'
+import { createMcpBroker, selectWithDiscovery } from '../src/services/mcp-broker.ts'
 import { selectBrokerTools, selectToolsWithHydrogen } from '../src/services/broker-tool-budget.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createTurnProgress } from '../src/services/turn-progress.ts'
@@ -361,6 +362,67 @@ it('pages through the entire authorized discovery catalog beyond the initial sel
   expect(f.upstreamCalls).toEqual([])
 })
 
+it.each(['complete', 'partial', 'slots', 'direct'] as const)('keeps workbench and desktop ahead of discovery (%s)', (mode) => {
+  const inputSchema = { type: 'object' as const }
+  const workbench = { name: 'read_public_url', description: 'Read ' + 'x'.repeat(400), inputSchema }
+  const desktop = { name: 'browser_snapshot', description: 'Inspect ' + 'y'.repeat(400), inputSchema }
+  const extras = [[workbench], [desktop]]
+  const extraBytes = mcpToolBytes(workbench) + mcpToolBytes(desktop)
+  const discoveryBytes = discoveryDefinitions.reduce((sum, tool) => sum + mcpToolBytes(tool), 0)
+  const read = { name: 'read', description: 'Read', inputSchema }
+  const limit = extraBytes + (mode === 'partial' ? mcpToolBytes(discoveryDefinitions[0]!) : discoveryBytes + mcpToolBytes(read))
+  const groups = [{ account: { id: 'acct', label: 'Account' }, tools: mode === 'direct' ? [read] : [
+    read, { name: 'large', description: 'z'.repeat(limit), inputSchema },
+  ] }]
+  const reserved = mode === 'slots' ? 30 : 0
+  const select = vi.fn((extras: readonly (readonly McpToolDefinition[])[]) => selectBrokerTools(groups, extras, '', limit, () => 0, undefined, reserved))
+  const mount = selectWithDiscovery(extras, reserved, select)
+  expect(select).toHaveBeenCalledTimes(mode === 'direct' ? 1 : 2)
+  expect(mount.extraTools).toEqual([new Set([workbench.name]), new Set([desktop.name])])
+  expect(mount.discovery).toBe(mode === 'complete')
+  expect(mount.selected).toEqual(mode === 'slots' ? new Map() : new Map([['acct', new Set(['read'])]]))
+  expect(mount.omittedCount).toBe(mode === 'direct' ? 0 : mode === 'slots' ? 2 : 1)
+  expect(mount.omittedToolkits).toEqual(mode === 'direct' ? [] : ['Account'])
+  expect(mount.budget).toEqual({ limit, bytes: extraBytes + (mode === 'slots' ? 0 : mcpToolBytes(read))
+    + (mode === 'complete' ? discoveryBytes : 0) })
+})
+
+it('keeps the discovery cursor stable across revoked grants and omits a revoked trailing page', async () => {
+  using db = openDatabase(':memory:')
+  const now = Date.now()
+  const session = createSession(db, 'Discovery paging', now)
+  const runEpoch = randomUUID()
+  const { turn } = beginTurnWithUserMessage(db, { sessionId: session.id, localId: 'page', text: 'list', runEpoch, now })
+  const task = findTask(db, turn!.id)!
+  const progress = createTurnProgress(projectTurnV1(task), createGatewayEvents())
+  cleanups.push(progress.stop)
+  const grants = createBrokerGrants(() => true)
+  cleanups.push(() => grants.revokeAll())
+  const entries: Parameters<typeof createConnectorDiscovery>[0] = []
+  const accounts = [randomUUID(), randomUUID(), randomUUID()]
+  for (const accountId of accounts) {
+    const grantedTools = ['unrelated', ...Array.from({ length: 25 }, (_, i) => 'visible_' + i)]
+    const { grant } = grants.issue({ runEpoch, turnId: task.id, executionGeneration: task.generation,
+      connectionId: accountId, connectedAccountId: accountId, credentialVersion: 1, grantedTools }, task, progress, new AbortController().signal)
+    for (const name of grantedTools) entries.push({ grant, accountId, accountLabel: accountId,
+      tool: { name, description: 'Read', action: 'Read', access: 'read', inputSchema: { type: 'object' }, transport: 'mcp' } })
+  }
+  const valid = vi.fn(grants.valid)
+  const dispatch = createConnectorDiscovery(entries, { valid, invoke: vi.fn(), requireVault: vi.fn(), redact: (use) => use((text) => text) })
+  const list = (cursor: number) => dispatch({ method: 'tools/call', params: { name: 'list_connector_tools', arguments: { query: 'visible', cursor } },
+    jsonrpc: '2.0', id: 1 })
+  const expected = (accountId: string) => Array.from({ length: 25 }, (_, i) => ({ account_id: accountId, tool_name: 'visible_' + i }))
+  expect(await list(0)).toMatchObject({ structuredContent: { tools: expected(accounts[0]!), next_cursor: 27 } })
+  expect(valid).toHaveBeenCalledTimes(2)
+  grants.revokeAll(accounts[0]!)
+  grants.revokeAll(accounts[2]!)
+  valid.mockClear()
+  const last = await list(27)
+  expect(last).toMatchObject({ structuredContent: { tools: expected(accounts[1]!) } })
+  expect(last).not.toHaveProperty('structuredContent.next_cursor')
+  expect(valid).toHaveBeenCalledTimes(2)
+})
+
 it('counts the desktop manifest in the same budget as connector grants', async () => {
   const [navigate, snapshot] = browserTools
   const desktopBytes = mcpToolBytes(navigate!)
@@ -372,6 +434,10 @@ it('counts the desktop manifest in the same budget as connector grants', async (
   expect(trimmed.budget.bytes).toBeLessThanOrEqual(limit)
   expect(trimmed.extraTools).toEqual([new Set([navigate!.name])])
   expect(trimmed.connectorTools).toEqual([['read']])
+  const partial = f.mount(['read', 'write'], [[navigate!]])
+  expect(partial).toMatchObject({ discovery: false, omittedCount: 1, omittedToolkits: ['Actual connected account'] })
+  expect(partial.servers.map(({ name }) => name)).toEqual([connectorServerName('acct')])
+  expect(partial.connectorTools).toEqual([['read']])
   expect(f.upstreamCalls).toEqual([])
 })
 

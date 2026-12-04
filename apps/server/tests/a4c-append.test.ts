@@ -191,6 +191,40 @@ it('A4c: workerDelta includes advisory router_subtask_brief and batchSources whe
   }
 })
 
+it.each([
+  { readPublicUrl: false, browser: false, discovery: undefined },
+  { readPublicUrl: true, browser: false, discovery: false },
+  { readPublicUrl: false, browser: true, discovery: true },
+  { readPublicUrl: true, browser: true, discovery: true },
+])('describes only mounted research and discovery tools in cold and warm prompts (%o)', async ({ readPublicUrl, browser, discovery }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hachimi-research-prompt-'))
+  try {
+    using db = openDatabase(':memory:')
+    const h = setup(db)
+    h.admit('Research a public project', { deterministic: true })
+    const worker = h.claim('worker')
+    const input = readTurnInput(db, worker.id)
+    const context = readTaskContext(db, worker)
+    const attachments = createAttachmentStore(db, dir)
+    const omitted = { count: 3, toolkits: ['Research'], discovery }
+    const cold = await workerPrompt(db, dir, attachments, worker, input, worker.id, false, browser, false,
+      undefined, context, omitted, undefined, undefined, undefined, undefined, false, readPublicUrl)
+    const warm = await workerDelta(db, attachments, worker, context, input, dir, worker.id, worker.inputWatermarkSeq, omitted, readPublicUrl, browser)
+    for (const blocks of [cold, warm]) {
+      const text = blocks.filter((block) => block.type === 'text').map((block) => block.text).join('\n')
+      expect(text.includes('read_public_url')).toBe(readPublicUrl)
+      expect(text.includes('browser_')).toBe(browser)
+      expect(text).toContain('已省略 3 个未挂载连接器工具（涉及：Research）')
+      for (const tool of ['list_connector_tools', 'get_connector_tool', 'call_connector_tool']) {
+        expect(text.includes(tool)).toBe(Boolean(discovery))
+      }
+      expect(text.includes('若任务确需使用被省略的工具，请告知用户。')).toBe(!discovery)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 it('E: append_worker verifies excerpt, skips corrected arm penalty, continues generation+1 on same chain with preserved instruction, and handles unknown ops', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'e-append-'))
   try {

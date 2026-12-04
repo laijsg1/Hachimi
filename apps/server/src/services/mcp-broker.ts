@@ -49,6 +49,20 @@ const accountInput = z.strictObject({
 })
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26']
 
+type ExtraServers = readonly (readonly McpToolDefinition[])[]
+
+export function selectWithDiscovery(extraServers: ExtraServers, reservedServers: number, select: (extras: ExtraServers) => ReturnType<typeof selectBrokerTools>) {
+  const direct = select(extraServers)
+  if (direct.omittedCount > 0) {
+    const candidate = select([...extraServers, discoveryDefinitions])
+    if (candidate.extraTools.at(-1)?.size === discoveryDefinitions.length
+      && reservedServers + candidate.extraTools.filter((set) => set.size > 0).length <= 32) {
+      return { ...candidate, extraTools: candidate.extraTools.slice(0, -1), discovery: true }
+    }
+  }
+  return { ...direct, discovery: false }
+}
+
 export async function createMcpBroker(ctx: BrokerOptions) {
   const { db, permissions, vault } = ctx
   const outbound = ctx.outbound ?? createOutboundHttp()
@@ -223,20 +237,16 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       connectors.delete(id)
       recent.delete(id)
     },
-    pickTools(requested: WorkerBrokerAccess, extraServers: readonly (readonly McpToolDefinition[])[],
+    pickTools(requested: WorkerBrokerAccess, extraServers: ExtraServers,
       message: string, signal: AbortSignal, selectWithModel?: SelectToolsWithModel) {
       return pickBrokerTools(resolveAccounts(requested), extraServers, message, toolBudget, signal, selectWithModel)
     },
-    mount(task: TurnV2, requested: WorkerBrokerAccess, progress: TurnProgress, parent: AbortSignal, extraServers: readonly (readonly McpToolDefinition[])[] = [],
+    mount(task: TurnV2, requested: WorkerBrokerAccess, progress: TurnProgress, parent: AbortSignal, extraServers: ExtraServers = [],
       onExternalCall?: () => void, message = '', preferredTools?: ReadonlySet<string>, reservedServers = 0) {
       const accounts = resolveAccounts(requested)
-      const select = (extras: readonly (readonly McpToolDefinition[])[]) => selectBrokerTools(accounts, extras, message, toolBudget,
+      const select = (extras: ExtraServers) => selectBrokerTools(accounts, extras, message, toolBudget,
         (id, name) => recent.get(id)?.get(name) ?? 0, preferredTools, reservedServers)
-      const direct = select(extraServers)
-      const discovery = direct.omittedCount > 0 && reservedServers < 32
-        && measureToolBudget(discoveryDefinitions, toolBudget).bytes <= toolBudget
-      const { selected, extraTools, budget, omittedCount, omittedToolkits } = discovery
-        ? select([discoveryDefinitions, ...extraServers]) : direct
+      const { selected, extraTools, budget, omittedCount, omittedToolkits, discovery } = selectWithDiscovery(extraServers, reservedServers, select)
       const lifetime = new AbortController()
       const signal = AbortSignal.any([parent, lifetime.signal])
       const servers: McpServer[] = []
@@ -293,7 +303,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
         throw error
       }
       const signature = formatMcpCapabilitySignature({ v: 2, connectors: capabilities, serverNames })
-      return { servers, connectorTools, extraTools: discovery ? extraTools.slice(1) : extraTools,
+      return { servers, connectorTools, extraTools,
         budget, omittedCount, omittedToolkits, discovery, signature, capabilities, serverNames,
         async revoke() {
           lifetime.abort()

@@ -105,6 +105,7 @@ test.describe('像素任务状态', () => {
     await expect(thread.getByText(/下午三点从河边出发/)).toBeVisible()
     await gateway.release('books')
     const bookReply = thread.getByRole('listitem').filter({ hasText: '桥边有一家书店' })
+    await expect(bookReply).toHaveAttribute('data-grouped', 'true')
     await expect(bookReply.getByLabel('引用的消息')).toContainText('找一家沿途的书店')
     await expect(bar.locator('.task-count')).toHaveText('2')
     await expect(bar.locator('[data-pixel="loading"]')).toHaveCount(0)

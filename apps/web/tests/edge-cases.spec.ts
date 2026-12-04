@@ -251,11 +251,7 @@ test('03 / 08：离线幂等补拉，普通设备在线撤销与重新配对', a
     expect(workers).toEqual([expect.objectContaining({ executionStatus: 'completed' })])
     expect(await gateway.effects()).toBe('edge-retry\n')
     const expected = await orderedTimeline(peer)
-    const visibleSeqs = expected.map(([seq]) => Number(seq))
-    expect([...visibleSeqs].sort((a, b) => a - b)).toEqual(persisted.map(({ seq }) => seq))
-    const firstResult = persisted.find((message) => message.turnId === workers[0]!.id && message.kind === 'worker_result')!
-    const secondRequest = persisted.find((message) => message.role === 'user' && message.text === '另一标签页消息 #2')!
-    expect(visibleSeqs.indexOf(firstResult.seq)).toBeLessThan(visibleSeqs.indexOf(secondRequest.seq))
+    expect(expected.map(([seq]) => seq)).toEqual(persisted.map(({ seq }) => seq))
     await expect.poll(() => orderedTimeline(page)).toEqual(expected)
     await peer.close()
   })

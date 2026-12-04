@@ -69,16 +69,18 @@ export function createConnectorDiscovery(entries: Entry[], options: {
       const { query, cursor = 0 } = parse(searchInput, args)
       const needle = query?.trim().toLowerCase() ?? ''
       return redact((scrub) => {
-        const matching = needle ? entries.filter(({ accountId, accountLabel, tool }) =>
-          scrub([accountId, accountLabel, tool.name, tool.description].join(' ')).toLowerCase().includes(needle)) : entries
+        const live = new Map<BrokerGrant, boolean>()
         const page = []
         let next = cursor
-        while (next < matching.length && page.length < 25) {
-          const { accountId, accountLabel, grant, tool } = matching[next++]!
-          if (valid(grant)) page.push({ account_id: accountId, account_label: accountLabel, tool_name: tool.name,
+        for (; next < entries.length; next++) {
+          const { accountId, accountLabel, grant, tool } = entries[next]!
+          if (!live.has(grant)) live.set(grant, valid(grant))
+          if (!live.get(grant) || (needle && !scrub([accountId, accountLabel, tool.name, tool.description].join(' ')).toLowerCase().includes(needle))) continue
+          if (page.length === 25) break
+          page.push({ account_id: accountId, account_label: accountLabel, tool_name: tool.name,
             description: scrub(tool.description).slice(0, 240), access: tool.access })
         }
-        return result({ tools: page, ...(next < matching.length && { next_cursor: next }) }, scrub)
+        return result({ tools: page, ...(next < entries.length && { next_cursor: next }) }, scrub)
       })
     }
     if (call.name !== 'get_connector_tool' && call.name !== 'call_connector_tool') throw new BrokerError(403, 'broker_tool_denied')

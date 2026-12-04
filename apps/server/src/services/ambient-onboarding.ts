@@ -48,10 +48,11 @@ export function ambientOnboarding(db: AmbientDatabase, list: Parameters<typeof a
       const grant = getAmbientGrant(db, sourceGrantId)
       if (!grant?.enabled || !live(grant)) throw new WorkbenchError(409, '关注来源需要已有且启用的感知授权')
       validateTitle(title)
-      const watch = createAmbientWatch(db, grant, { title, ...publicSearch(search) }, now())
-      if (!watch) throw new WorkbenchError(409, '关注项目已达上限，请先取消不需要的关注项目')
+      const result = createAmbientWatch(db, grant, { title, ...publicSearch(search) }, now())
+      if (result.status === 'stale') return staleWatch()
+      if (result.status === 'limit') throw new WorkbenchError(409, '关注项目已达上限，请先取消不需要的关注项目')
       changed()
-      return watch
+      return result.watch
     },
     updateWatch(id: string, changes: { title?: string; search?: Search }) {
       reconcile()

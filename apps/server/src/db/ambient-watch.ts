@@ -48,8 +48,8 @@ export function ambientWatches(db: DatabaseSync, now: number) {
   `).all(now).map(watchView)
 }
 
-function writeSourceMapping(db: DatabaseSync, grant: AmbientGrant, object: AmbientObject, watchId: string, now: number) {
-  db.prepare(`
+function writeSourceMapping(db: DatabaseSync, grant: AmbientGrant, object: Pick<AmbientObject, 'id' | 'version'>, watchId: string, now: number) {
+  return db.prepare(`
     INSERT INTO watch_sources VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(source_grant_id, source_object_id) DO UPDATE SET watch_id = excluded.watch_id,
       source_object_version = excluded.source_object_version, grant_generation = excluded.grant_generation, updated_at_ms = excluded.updated_at_ms
@@ -95,6 +95,13 @@ function mergeWatch(db: DatabaseSync, grant: AmbientGrant, object: AmbientObject
   return true
 }
 
+const insertWatchItem = `
+    INSERT INTO watch_items (id, source_grant_id, source_object_id, source_object_version, grant_generation, kind, title,
+      user_context_anchor, entity_kind, entity_id, query_template, resolved_public_query, public_search_query, approval_status, check_interval_ms,
+      next_check_at_ms, status, expires_at_ms, created_at_ms, updated_at_ms, last_evidence_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'watching', ?, ?, ?, ?)
+`
+
 function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObject, now: number, batchWatches: Map<string, string>) {
   if (ambientObjectSeen(db, grant, object.id, object.version)
     || (object.legacyObjectId && ambientObjectSeen(db, grant, object.legacyObjectId, object.version))) return
@@ -126,10 +133,7 @@ function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObjec
   const previous = db.prepare('SELECT id, grant_generation FROM watch_items WHERE source_grant_id = ? AND source_object_id = ?')
     .get(grant.id, object.id)
   const row = db.prepare(`
-    INSERT INTO watch_items (id, source_grant_id, source_object_id, source_object_version, grant_generation, kind, title,
-      user_context_anchor, entity_kind, entity_id, query_template, resolved_public_query, public_search_query, approval_status, check_interval_ms,
-      next_check_at_ms, status, expires_at_ms, created_at_ms, updated_at_ms, last_evidence_at_ms)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'watching', ?, ?, ?, ?)
+    ${insertWatchItem}
     ON CONFLICT(source_grant_id, source_object_id) DO UPDATE SET
       source_object_version = excluded.source_object_version, grant_generation = excluded.grant_generation,
       kind = excluded.kind, title = excluded.title, user_context_anchor = excluded.user_context_anchor,
@@ -234,17 +238,35 @@ type WatchTarget = Pick<WatchItem, 'title' | 'entityKind' | 'entityId' | 'queryT
 
 export function createAmbientWatch(db: DatabaseSync, grant: AmbientGrant, target: WatchTarget, now: number) {
   return transaction(db, () => {
-    if (!currentAmbientGrant(db, grant)) return
+    if (!currentAmbientGrant(db, grant)) return { status: 'stale' } as const
     const watches = ambientWatches(db, now)
-    if (watches.length >= watchLimitTotal || watches.filter((watch) => watch.sourceGrantId === grant.id).length >= watchLimitPerGrant) return
-    const result = writeObject(db, grant, {
-      id: 'workbench:' + randomUUID(), version: 'manual', summary: target.title,
-      question: { ...target, kind: 'unanswered_question', userContextAnchor: target.title, approvalStatus: 'approved' },
-    }, now, new Map())
-    if (!result) return
-    const row = db.prepare('SELECT * FROM watch_items WHERE id = ?').get(result.id)
-    if (row) return watchView(row)
+    if (watches.length >= watchLimitTotal || watches.filter((watch) => watch.sourceGrantId === grant.id).length >= watchLimitPerGrant) {
+      return { status: 'limit' } as const
+    }
+    const id = randomUUID()
+    const object = { id: 'workbench:' + id, version: 'manual' }
+    const row = db.prepare(insertWatchItem + ' RETURNING *').get(id, grant.id, object.id, object.version, grant.grantGeneration,
+      'unanswered_question', target.title, JSON.stringify(target.title), target.entityKind, target.entityId, target.queryTemplate,
+      target.resolvedPublicQuery, target.publicSearchQuery ?? null, 'approved', watchInterval, now, now + watchLifetime, now, now, now)
+    if (!row || writeSourceMapping(db, grant, object, id, now).changes !== 1) throw new Error('ambient_watch_insert_failed')
+    return { status: 'created', watch: watchView(row) } as const
   })
+}
+
+function deleteManualSpill(db: DatabaseSync, watchId: string) {
+  db.prepare(`
+    DELETE FROM ambient_spill WHERE (source_grant_id, source_object_id, grant_generation) IN (
+      SELECT source_grant_id, source_object_id, grant_generation FROM watch_items WHERE id = ? AND source_object_id GLOB 'workbench:*'
+    )
+  `).run(watchId)
+}
+
+function renamedAnchor(anchor: string, previous: string, title: string) {
+  if (anchor === previous) return title
+  // mergeWatch prepends newer evidence, so the original title can already have been clipped off.
+  if (anchor.endsWith('\n' + previous)) return anchor.slice(0, -previous.length) + title
+  if (anchor.startsWith(previous + '\n')) return title + anchor.slice(previous.length)
+  return title + '\n' + anchor
 }
 
 export function updateAmbientWatch(db: DatabaseSync, id: string, now: number, title?: string, query?: Omit<WatchTarget, 'title'>) {
@@ -256,8 +278,11 @@ export function updateAmbientWatch(db: DatabaseSync, id: string, now: number, ti
     const requery = query && (query.entityKind !== watch.entityKind || query.entityId !== watch.entityId
       || query.queryTemplate !== watch.queryTemplate || query.resolvedPublicQuery !== watch.resolvedPublicQuery
       || query.publicSearchQuery !== watch.publicSearchQuery)
-    const anchor = title !== undefined && String(current.source_object_id).startsWith('workbench:')
-      ? JSON.stringify(title) : null
+    let anchor: string | null = null
+    if (title !== undefined && String(current.source_object_id).startsWith('workbench:')) {
+      deleteManualSpill(db, id)
+      anchor = JSON.stringify(renamedAnchor(anchorSchema.parse(JSON.parse(String(current.user_context_anchor))), watch.title, title))
+    }
     if (requery) {
       db.prepare('DELETE FROM ambient_notices WHERE watch_id = ?').run(id)
       db.prepare(`
@@ -282,6 +307,7 @@ export function changeWatch(db: DatabaseSync, id: string, now: number, publicQue
   return transaction(db, () => {
     if (!liveWatchGrant(db, id, now, publicQuery !== undefined)) return false
     if (publicQuery === undefined) {
+      deleteManualSpill(db, id)
       return db.prepare(`
         UPDATE watch_items SET status = 'dismissed', title = '', user_context_anchor = '[]', public_snapshot_json = NULL, claim_token = NULL, claim_until_ms = NULL, updated_at_ms = ? WHERE id = ?
       `).run(now, id).changes === 1

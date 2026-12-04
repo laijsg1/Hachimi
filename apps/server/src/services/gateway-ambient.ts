@@ -15,7 +15,7 @@ import { compareAmbient } from './ambient-comparison.ts'
 import type { AmbientInference } from './ambient-inference.ts'
 import { ambientConnectorPort } from './ambient-composio.ts'
 import { publishPendingInvites, writeBackfillSummary } from './ambient-timeline.ts'
-import { projectAmbientText, safeSearchText } from './ambient-public-data.ts'
+import { cleanPublicUrl, projectAmbientText, safeSearchText } from './ambient-public-data.ts'
 import { IngestWorker } from './ambient-ingest.ts'
 import { ambientOnboarding } from './ambient-onboarding.ts'
 import { PatrolWorker, publicLookup } from './ambient-patrol.ts'
@@ -37,7 +37,7 @@ export function ambientHoursFromEnvironment(env: NodeJS.ProcessEnv): ActiveHours
 
 type Context = {
   db: AmbientDatabase; events: GatewayEvents; outbound: OutboundHttp; vault: VaultStore; sessionId: string
-  composio: ReturnType<typeof createApps>['composio']; signal: AbortSignal; wake: () => void
+  composio: Pick<ReturnType<typeof createApps>['composio'], 'ambientAccounts' | 'observeAmbient'>; signal: AbortSignal; wake: () => void
   onChanged?: () => void
   quota: () => Promise<AgyUsageResponse | undefined>; options?: GatewayAmbientOptions; channel?: AmbientInference; credentials: readonly string[]
 }
@@ -66,12 +66,29 @@ export function gatewayAmbient(ctx: Context) {
     const session = getSession(db, sessionId)
     if (session) events.persistent({ type: 'session.updated', session })
   }
+  function allowPublic(text: string) {
+    return scrub((redact) => {
+      const safe = (value: string) => !value.includes('[链接已隐藏]') && safeSearchText(value)
+        && redact(value) === value && !namesPrivateRepository(db, value)
+      if (!safe(text) || projectAmbientText(text, redact).includes('[链接已隐藏]')) return false
+      for (const [raw] of text.matchAll(/(?:https?:\/\/|www\.)[^\s<>"'|（）【】「」『』，。！？；：、]*/giu)) {
+        const clean = cleanPublicUrl(raw.replace(/[)\]}]+$/u, ''))
+        if (!clean || /[?#]/u.test(raw)) return false
+        try {
+          if (!safe(decodeURIComponent(clean))) return false
+        } catch (error) {
+          if (error instanceof URIError) return false
+          throw error
+        }
+      }
+      return true
+    })
+  }
   const onboarding = ambientOnboarding(db, composio.ambientAccounts, connector.match, now, hoursLabel(activeHours), changed, () => {
     const messages = publishPendingInvites(db, sessionId, now())
     messages.forEach(publish)
     return messages.length > 0
-  }, (text) => safeSearchText(text) && !namesPrivateRepository(db, text)
-    && scrub((redact) => projectAmbientText(text, redact) === text))
+  }, allowPublic)
   const scheduler = createAmbientScheduler({
     db, sessionId, now, activeHours, pollEveryMs: ctx.options?.pollEveryMs, signal: ctx.signal, quota: ctx.quota, live: (grant) => Boolean(connector.match(grant)),
     ingest: ctx.channel && new IngestWorker(connector.read, { channel: ctx.channel, memory: () => activeMemoryItems(db), scrub,

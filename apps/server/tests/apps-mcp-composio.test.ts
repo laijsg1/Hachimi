@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ambientResponseSchema, projectTurnV1, watchItemSchema } from '@hachimi/protocol'
-import { ambientClaimLive, claimAmbientWatch } from '../src/db/ambient-watch.ts'
+import { getAmbientGrant } from '../src/db/ambient.ts'
+import { rememberPrivateRepositories } from '../src/db/ambient-repositories.ts'
+import { readAmbientRadar } from '../src/db/primary-read.ts'
+import { ambientClaimLive, claimAmbientWatch, commitAmbientPage, createAmbientWatch } from '../src/db/ambient-watch.ts'
 import { listAppRecords } from '../src/db/apps.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { findOauth } from '../src/db/oauth-transactions.ts'
@@ -14,6 +17,9 @@ import { claimTask } from '../src/db/primary-tasks.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createOutboundHttp } from '../src/security/outbound-http.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
+import { bindAmbientComposio } from '../src/services/ambient-composio.ts'
+import { planPublicSearch } from '../src/services/ambient-query.ts'
+import { syncConnectorTools } from '../src/services/connector-tools.ts'
 import { ambientOnboarding } from '../src/services/ambient-onboarding.ts'
 import { createApps } from '../src/services/apps.ts'
 import { createAppsOauth } from '../src/services/apps-oauth.ts'
@@ -497,4 +503,76 @@ it('manages an individual radar watch through Workbench using a live source gran
   expect(await call('update_radar_watch', { id: remaining.id, changes: { title: 'New title' } })).toContain('已变更')
   expect((await listed()).watches).toEqual([])
   expect(approval).not.toHaveBeenCalled()
+})
+
+function radarFixture() {
+  const { db, vault } = storage()
+  const now = 100
+  const source = bindAmbientComposio({
+    id: randomUUID(), toolkit: 'gmail', label: 'Mail', connectedAccountId: randomUUID(),
+    tools: syncConnectorTools([{ name: 'GMAIL_FETCH_EMAILS', version: '20251103_00', inputSchema: { type: 'object' },
+      annotations: { readOnlyHint: true } }], [], (value) => value),
+  }, vi.fn())!
+  const ambient = gatewayAmbient({ db, vault, sessionId: initializePrimary(db, now), events: createGatewayEvents(),
+    outbound: vi.fn(), signal: new AbortController().signal, composio: { ambientAccounts: () => [source], observeAmbient() {} },
+    quota: async () => undefined, wake() {}, credentials: [canary], options: { now: () => now } })
+  cleanups.push(ambient.close)
+  const [invite] = ambient.list().grants
+  ambient.grant(invite!.id, { action: 'approve', grantGeneration: invite!.grantGeneration })
+  return { ambient, db, now, grant: getAmbientGrant(db, invite!.id)! }
+}
+
+it('accepts a normalized public URL in a radar title while rejecting private content', () => {
+  const { db, ambient, grant } = radarFixture()
+  const repo = 'private-' + randomBytes(5).toString('hex')
+  rememberPrivateRepositories(db, grant.id, ['org/' + repo], [])
+  const create = (title: string) => ambient.createWatch(grant.id, title, { entityKind: 'news', query: 'Rust compiler' })
+  const title = 'Updates from www.rust-lang.org'
+  expect(create(title).title).toBe(title)
+  for (const privateText of ['https://example.com/?token=secret', 'https://example.com/wiki/X(Y)?token=secret', 'www.rust-lang.org/#draft', '[链接已隐藏]',
+    'https://host.internal/', 'https://[::1]/', 'https://docs.google.com/document', 'me@example.com', repo, canary,
+    'www.example.com/' + [...canary].map((c) => '%' + c.charCodeAt(0).toString(16)).join('')]) {
+    expect(() => create('Updates from ' + privateText)).toThrow('关注标题不能包含私有内容')
+  }
+  expect(ambient.list().watches).toHaveLength(1)
+})
+
+it('keeps manual titles out of evidence and retains merged sources across rename and dismissal', () => {
+  const { db, ambient, grant, now } = radarFixture()
+  const title = '{"topic":"compiler","evidenceAt":"not a timestamp"}'
+  const watch = ambient.createWatch(grant.id, title, { entityKind: 'news', query: 'Compiler development' })
+  expect(readAmbientRadar(db, now)).toMatchObject([{ id: watch.id, anchor: title, evidenceAt: now }])
+  expect(db.prepare('SELECT * FROM ambient_spill').all()).toEqual([])
+  const legacy = db.prepare(`
+    INSERT INTO ambient_spill SELECT source_grant_id, source_object_id, source_object_version, grant_generation, ?, ?
+      FROM watch_items WHERE id = ?
+  `)
+  const evidence = 'New compiler evidence ' + randomUUID()
+  const objectId = randomUUID()
+  expect(commitAmbientPage(db, grant, { cursor: 'next', objects: [{ id: objectId, version: '1', summary: evidence, evidenceAt: now - 1,
+    mergeIntoWatchId: watch.id, question: { ...watch, userContextAnchor: evidence } }] }, now)).toBe(true)
+  legacy.run(title, now, watch.id)
+  const renamed = 'Compiler progress'
+  ambient.updateWatch(watch.id, { title: renamed })
+  expect(readAmbientRadar(db, now)).toMatchObject([{ id: watch.id, anchor: evidence + '\n' + renamed, evidenceAt: now - 1 }])
+  const spill = db.prepare('SELECT source_object_id FROM ambient_spill')
+  expect(spill.all()).toEqual([{ source_object_id: objectId }])
+  legacy.run(renamed, now, watch.id)
+  ambient.watch(watch.id)
+  expect(spill.all()).toEqual([{ source_object_id: objectId }])
+  expect(readAmbientRadar(db, now)).toEqual([])
+})
+
+it('rolls back failed manual watch inserts and distinguishes a full grant from a stale one', () => {
+  const { ambient, db, grant, now } = radarFixture()
+  const target = { title: 'Compiler', ...planPublicSearch('news', 'Compiler releases')! }
+  db.exec('CREATE TRIGGER ignore_mapping BEFORE INSERT ON watch_sources BEGIN SELECT RAISE(IGNORE); END')
+  expect(() => createAmbientWatch(db, grant, target, now)).toThrow('ambient_watch_insert_failed')
+  expect(db.prepare('SELECT id FROM watch_items').all()).toEqual([])
+  db.exec('DROP TRIGGER ignore_mapping')
+  for (let i = 0; i < 15; i++) expect(createAmbientWatch(db, grant, target, now).status).toBe('created')
+  expect(createAmbientWatch(db, grant, target, now)).toEqual({ status: 'limit' })
+  expect(() => ambient.createWatch(grant.id, target.title, { entityKind: 'news', query: target.entityId })).toThrow('关注项目已达上限')
+  ambient.grant(grant.id, { action: 'revoke', grantGeneration: grant.grantGeneration })
+  expect(createAmbientWatch(db, grant, target, now)).toEqual({ status: 'stale' })
 })
