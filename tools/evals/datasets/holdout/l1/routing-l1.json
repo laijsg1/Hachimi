@@ -474,301 +474,120 @@
       ]
     },
     {
-      "caseId": "rt-v3-h21",
+      "caseId": "rt-v3-hm01",
       "provenance": {
         "kind": "original",
-        "family": "med-orig-fsm-breaker",
-        "source": "Author-created microservice circuit breaker state trace",
-        "adaptation": "Timed state-machine replay across CLOSED, OPEN cooldown, and HALF_OPEN probe thresholds."
+        "family": "hld-v31-med-linecard-wirelength",
+        "source": "Solver-verified 6-linecard linear arrangement puzzle",
+        "adaptation": "1D minimum linear wirelength placement under adjacency exclusion."
       },
       "tier": "medium",
-      "contrast": "routine",
-      "prompt": "Replay the circuit-breaker trace below without calling tools.\nState Machine Rules (starts in CLOSED at t=0s with failStreak=0):\n- In CLOSED: each FAIL increments failStreak (and immediately transitions to OPEN when failStreak reaches 3); any OK resets failStreak to 0.\n- In OPEN: all requests arriving strictly before (openedAt + 30s) are fast-rejected (counted in rejectedCalls, state unchanged). At or after (openedAt + 30s), the breaker enters HALF_OPEN just before handling that arriving request (probeStreak=0).\n- In HALF_OPEN: an OK increments probeStreak (reaching 2 transitions immediately to CLOSED with failStreak=0); a single FAIL in HALF_OPEN immediately re-opens the breaker to OPEN with openedAt = current timestamp!\nOutput ONLY JSON: {\"finalState\":\"CLOSED|OPEN|HALF_OPEN\",\"rejectedCalls\":int,\"timesOpened\":int}.\n\nCall Trace:\n- t=02s: FAIL\n- t=05s: FAIL\n- t=08s: OK\n- t=11s: FAIL\n- t=14s: FAIL\n- t=16s: FAIL\n- t=25s: OK\n- t=40s: OK\n- t=47s: OK\n- t=50s: FAIL\n- t=65s: OK\n- t=82s: OK",
+      "contrast": "multi-constraint",
+      "prompt": "不调用工具。将 N1–N6 六块业务线卡装入水平机框槽位 1..6（每槽一块），最小化跳线加权距离和 sum(w * |pos(u) - pos(v)|)：\n流量权重：N1-N3:8, N4-N6:8, N3-N5:7, N2-N5:6, N2-N4:5, N1-N2:4, N5-N6:4, N1-N6:2。\n约束：N1 固定在槽位 1；pos(N2) < pos(N4)；N3 与 N6 禁止相邻。\n仅输出纯 JSON（按槽位 1..6）：{\"linecards\":[\"N1\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"minCableScore\":int}。",
+      "jsonExpect": {
+        "linecards": [
+          "N1",
+          "N3",
+          "N5",
+          "N2",
+          "N6",
+          "N4"
+        ],
+        "minCableScore": 67
+      },
       "required": [
-        "\"finalState\":\"HALF_OPEN\"",
-        "\"rejectedCalls\":3",
-        "\"timesOpened\":2"
+        "\"linecards\":[\"N1\",\"N3\",\"N5\",\"N2\",\"N6\",\"N4\"]",
+        "\"minCableScore\":67"
       ],
-      "forbidden": [
-        "\"finalState\":\"CLOSED\"",
-        "\"finalState\":\"OPEN\"",
-        "\"rejectedCalls\":2",
-        "\"timesOpened\":1"
-      ]
+      "forbidden": []
     },
     {
-      "caseId": "rt-v3-h22",
+      "caseId": "rt-v3-hm02",
       "provenance": {
         "kind": "original",
-        "family": "med-orig-rbac-folder-acl",
-        "source": "Author-created nested document vault ACL with inheritance break",
-        "adaptation": "Folder tree ACL evaluation where inheritParent=false resets ancestor grants while preserving ancestor explicit denies."
+        "family": "hld-v31-med-lru-writeback-trace",
+        "source": "Deterministic 3-way LRU write-back cache trace",
+        "adaptation": "10-access write-allocate LRU state and dirty eviction cycle trace."
       },
       "tier": "medium",
-      "contrast": "routine",
-      "prompt": "不用调用任何工具，根据下方文档目录树的权限继承规则，计算目标目录 /vault/finance/q4-plan 上最终拥有「write」权限和拥有「read」权限的用户名单（按字母升序）。\n【目录权限规则】：\n- 候选用户共 4 人：alice, ben, clara, derek；拥有 write 权限默认自动包含 read 权限；\n- 当子目录设置 inheritAllow=true 时，继承父目录当前的全部 allow；当 inheritAllow=false 时，清空来自祖先目录的 allow（仅保留本层显式授予的 allow）；\n- 安全红线：任何祖先目录或本目录声明的 explicitDeny 均不可被 inheritAllow=false 清除，且优先级高于一切 allow！\n\n【目录树配置】\n1. /vault（根目录）：\n   - allowRead: [alice, ben, clara, derek]\n   - allowWrite: [alice, ben]\n   - explicitDenyWrite: [ben]\n2. /vault/finance（inheritAllow=false）：\n   - allowRead: [alice, ben, clara]\n   - allowWrite: [ben, clara]\n   - explicitDenyRead: [clara]（注：被拒绝 read 者同时丧失 write）\n3. /vault/finance/q4-plan（inheritAllow=true）：\n   - allowRead: [derek]\n   - allowWrite: [alice, derek]\n   - explicitDenyWrite: []\n请只输出纯 JSON：{\"canRead\":[...],\"canWrite\":[...]}。",
+      "contrast": "multi-constraint",
+      "prompt": "No tools. Simulate an empty 3-line fully-associative LRU write-back, write-allocate cache across 10 operations:\n1:(R,P), 2:(W,Q), 3:(W,R), 4:(R,P), 5:(W,S), 6:(R,Q), 7:(W,T), 8:(R,S), 9:(W,P), 10:(R,R).\nRules: Hit = 1 cycle (updates MRU; W marks line dirty). Miss = 10 cycles fetch (if full, evict LRU first: clean eviction +0 cycles, dirty eviction +6 cycles write-back; W miss inserts line dirty, R miss clean).\nOutput ONLY JSON: {\"mruOrder\":[\"...\",\"...\",\"...\"],\"hitCount\":int,\"dirtyWritebacks\":int,\"totalCycles\":int}.",
+      "jsonExpect": {
+        "mruOrder": [
+          "R",
+          "P",
+          "S"
+        ],
+        "hitCount": 2,
+        "dirtyWritebacks": 3,
+        "totalCycles": 100
+      },
       "required": [
-        "\"canRead\":[\"alice\",\"ben\",\"derek\"]",
-        "\"canWrite\":[\"alice\",\"derek\"]"
+        "\"mruOrder\":[\"R\",\"P\",\"S\"]",
+        "\"hitCount\":2",
+        "\"dirtyWritebacks\":3",
+        "\"totalCycles\":100"
       ],
-      "forbidden": [
-        "\"canWrite\":[\"alice\",\"ben\",\"derek\"]",
-        "\"clara\"",
-        "\"canRead\":[\"alice\",\"derek\"]"
-      ]
+      "forbidden": []
     },
     {
-      "caseId": "rt-v3-h23",
+      "caseId": "rt-v3-hm03",
       "provenance": {
         "kind": "original",
-        "family": "med-orig-diff-coldlease",
-        "source": "Author-created cold-storage warehouse lease and supplemental addendum",
-        "adaptation": "Two-document commercial lease reconciliation calculating Year-1 cash rent with rent-free months and power surcharge cap."
-      },
-      "tier": "medium",
-      "contrast": "routine",
-      "prompt": "无需任何外部工具，对照下方《冷库租赁主合同》与《补充备忘录》核算首年（12个月）实际应付总额。\n【主合同条款】：租用面积 800 平方米；月租金 45 元/平方米；免租装修期 1 个月（首年仅收 11 个月租金）；制冷电费附加按每月 6,000 元固定包干（免租期内同样收取）；押金按 3 个月基准月租一次性缴纳（不计入消费，但需单独列出）。\n【补充备忘录（优先适用）】：\n1) 租用面积扩增至 1,000 平方米，月租金单价下调为 42 元/平方米；\n2) 免租装修期延长至 2 个月（即首年仅收 10 个月租金），且免租期内制冷电费附加减半收取，正常租期月份仍按每月 6,000 元收取；\n3) 押金月数由 3 个月改为 2 个月（按调价扩租后的单月基准租金计算）。\n请仅输出纯 JSON：{\"monthlyBaseRent\":整数,\"depositYuan\":整数,\"year1RentPlusPower\":首年12个月实付租金与制冷电费附加合计整数}。",
-      "required": [
-        "\"monthlyBaseRent\":42000",
-        "\"depositYuan\":84000",
-        "\"year1RentPlusPower\":486000"
-      ],
-      "forbidden": [
-        "\"depositYuan\":126000",
-        "\"year1RentPlusPower\":492000",
-        "\"year1RentPlusPower\":480000",
-        "\"monthlyBaseRent\":36000"
-      ]
-    },
-    {
-      "caseId": "rt-v3-h24",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://github.com/thu-coai/ComplexBench",
-        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
-        "itemId": "cb-31",
-        "sourceContentHash": "fd35278770ea55d8871dc97bd1182b37d28dbea5a1dbbd322832a33c2d84a14f",
-        "license": "CC-BY-4.0",
-        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
-        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
-        "family": "med-cb-parity-audit",
-        "adaptation": "Adapted odd-integer step-by-step reasoning verification into a formal 6-step arithmetic proof audit with error propagation."
+        "family": "hld-v31-med-dualcap-module-knapsack",
+        "source": "Solver-verified dual-resource GPU module selection puzzle",
+        "adaptation": "7-module VRAM+bandwidth knapsack with prerequisite, exclusion, and pairwise synergy."
       },
       "tier": "medium",
       "contrast": "multi-constraint",
-      "prompt": "Evaluate the 6-step student derivation below using only the text given here (no tools). Identify:\n1. \"firstFlawedStep\": the integer step number (1–6) where the FIRST invalid algebraic or parity deduction occurs;\n2. \"remForN1\": the actual remainder when n^2 + 3n + 1 is divided by 4 at n = 1;\n3. \"remForN3\": the actual remainder when n^2 + 3n + 1 is divided by 4 at n = 3;\n4. \"isConstantMod4\": boolean (true if n^2 + 3n + 1 mod 4 is identical for every odd integer n, else false).\nReply strictly as JSON: {\"firstFlawedStep\":int,\"remForN1\":int,\"remForN3\":int,\"isConstantMod4\":boolean}.\n\nStudent Derivation (Let n = 2k + 1 for integer k):\n- Step 1: Expand n^2 = (2k + 1)^2 = 4k^2 + 4k + 1.\n- Step 2: Expand 3n + 1 = 3(2k + 1) + 1 = 6k + 4.\n- Step 3: Add them: n^2 + 3n + 1 = 4k^2 + 10k + 5 = 4(k^2 + 2k + 1) + 2k + 1.\n- Step 4: Since 2k is always divisible by 4 for every integer k, 2k + 1 leaves remainder 1 modulo 4.\n- Step 5: Therefore n^2 + 3n + 1 always leaves remainder 1 when divided by 4 for every odd integer n.\n- Step 6: As a check on n = 1 (where k = 0), n^2 + 3n + 1 = 5, which leaves remainder 1 modulo 4.",
+      "prompt": "勿调用工具。在显存上限 <= 25GB 且总线带宽上限 <= 17Gbps 下从 E1–E7 选取子集最大化净吞吐分 maxScore：\n- E1:(8G,5Gbps,分25) ｜ E2:(7G,6Gbps,分22) ｜ E3:(9G,6Gbps,分29) ｜ E4:(6G,4Gbps,分18)\n- E5:(10G,7Gbps,分32) ｜ E6:(5G,4Gbps,分16) ｜ E7:(6G,5Gbps,分21)\n耦合约束：选 E5 必须同选 E4；E1 与 E3 互斥；同选 E3 与 E7 额外 +9 分；同选 E2 与 E6 扣 6 分。\n仅输出纯 JSON：{\"modules\":[升序],\"usedVram\":int,\"usedBw\":int,\"maxScore\":int}。",
+      "jsonExpect": {
+        "modules": [
+          "E2",
+          "E3",
+          "E7"
+        ],
+        "usedVram": 22,
+        "usedBw": 17,
+        "maxScore": 81
+      },
       "required": [
-        "\"firstFlawedStep\":4",
-        "\"remForN3\":3",
-        "\"isConstantMod4\":false"
+        "\"modules\":[\"E2\",\"E3\",\"E7\"]",
+        "\"usedVram\":22",
+        "\"usedBw\":17",
+        "\"maxScore\":81"
       ],
-      "forbidden": [
-        "\"firstFlawedStep\":3",
-        "\"firstFlawedStep\":5",
-        "\"remForN3\":1",
-        "\"isConstantMod4\":true"
-      ]
+      "forbidden": []
     },
     {
-      "caseId": "rt-v3-h25",
+      "caseId": "rt-v3-hm04",
       "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://github.com/thu-coai/ComplexBench",
-        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
-        "itemId": "cb-17",
-        "sourceContentHash": "eb9156c6e7d17df26df2f48e23b464987976e8f84fe3144069a4b71f9eef6627",
-        "license": "CC-BY-4.0",
-        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
-        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
-        "family": "hard-cb-guild-restitution",
-        "adaptation": "Adapted ancient legal code commentary into nested restitution multiplier, bailee force-majeure exemption, and late-filing reinstatement (<850B)."
+        "kind": "original",
+        "family": "hld-v31-med-microwave-channel-span",
+        "source": "Solver-verified 6-link microwave frequency assignment puzzle",
+        "adaptation": "Frequency guard-band coloring minimizing 5*maxChannel + channel sum."
       },
-      "tier": "hard",
+      "tier": "medium",
       "contrast": "multi-constraint",
-      "prompt": "Solve directly without tools. Guild Statute on lost cargo (Principal = P silver shekels):\n1. Base rule: carrier owes 3*P for commercial goods, or 5*P if Temple-seal cargo.\n2. Force-majeure clause: if storm-wrecked with harbor witness, liability drops to 1*P (even for Temple-seal).\n3. Late-oath override: if witness oath is filed >3 days after wreck, Clause 2 is partially voided—carrier owes 2*P (or 3*P if Temple-seal) PLUS a flat 18-shekel registry fine.\n4. Surety cap: total owed (including fines) cannot exceed 85% of PostedBond, EXCEPT Temple-seal cargo ignores this cap whenever fraud=true.\nCase: P = 120, Temple-seal = true, storm-wrecked with witness = true, oath filed 5 days after wreck, PostedBond = 400, fraud = false.\nOutput ONLY JSON: {\"uncappedTotal\":int,\"finalOwed\":int}.",
-      "required": [
-        "\"uncappedTotal\":378",
-        "\"finalOwed\":340"
-      ],
-      "forbidden": [
-        "\"finalOwed\":378",
-        "\"uncappedTotal\":258",
-        "\"uncappedTotal\":600",
-        "\"finalOwed\":120"
-      ]
-    },
-    {
-      "caseId": "rt-v3-h26",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://github.com/thu-coai/ComplexBench",
-        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
-        "itemId": "cb-59",
-        "sourceContentHash": "b1d6687a1df6f65a8868e5e9150df66667f53e919ea3486cd2f24ea6a3e43e2c",
-        "license": "CC-BY-4.0",
-        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
-        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
-        "family": "hard-cb-sensor-budget",
-        "adaptation": "Adapted five-sensor engineering selection prompt into a 3-station distinct sensor allocation under environment and budget constraints (<850B)."
+      "prompt": "Without tools, assign positive integer channels (>= 1) to 6 microwave links R1..R6 to MINIMIZE spectrum score = 5 * maxChannel + (R1+R2+R3+R4+R5+R6):\n- Guard bands: |R1-R2|>=3, |R2-R3|>=3, |R4-R5|>=3, |R5-R6|>=3, |R1-R4|>=2, |R3-R5|>=2, |R2-R6|>=2.\n- Band plan: R1 must be even and strictly less than R4 (R1 < R4); neither R4 nor R6 may use channel 1; repeater pair requires R2 == R5.\nOutput ONLY JSON: {\"channels\":{\"R1\":int,\"R2\":int,\"R3\":int,\"R4\":int,\"R5\":int,\"R6\":int},\"maxChannel\":int,\"spectrumScore\":int}.",
+      "jsonExpect": {
+        "channels": {
+          "R1": 4,
+          "R2": 1,
+          "R3": 4,
+          "R4": 6,
+          "R5": 1,
+          "R6": 4
+        },
+        "maxChannel": 6,
+        "spectrumScore": 50
       },
-      "tier": "hard",
-      "contrast": "multi-constraint",
-      "prompt": "Select 3 DISTINCT sensors from {Strain:$170, Optical:$230, Ultrasonic:$200, Semicon:$150, Bio:$340} for stations S1, S2, S3 without tools:\n- S1 (furnace strut, 260C, high-EMI): Bio, Semicon & Ultrasonic fail >150C; Strain survives 260C ONLY with an EMI-shield (+$80 add-on); Optical survives natively.\n- S2 (corrosive steam tank): Optical, Strain & Bio fail in steam/slurry; Semicon corrodes in acid vapor; Ultrasonic survives.\n- S3 (sub-micron sterile counter): ONLY Optical or Bio meet sensitivity.\n- Total cost (including any add-on) MUST be <= $690.\nOutput ONLY JSON: {\"S1\":\"...\",\"S2\":\"...\",\"S3\":\"...\",\"totalCost\":int}.",
       "required": [
-        "\"S1\":\"Strain\"",
-        "\"S2\":\"Ultrasonic\"",
-        "\"S3\":\"Optical\"",
-        "\"totalCost\":680"
+        "\"channels\":{\"R1\":4,\"R2\":1,\"R3\":4,\"R4\":6,\"R5\":1,\"R6\":4}",
+        "\"maxChannel\":6",
+        "\"spectrumScore\":50"
       ],
-      "forbidden": [
-        "\"S1\":\"Optical\"",
-        "\"S2\":\"Semicon\"",
-        "\"S3\":\"Bio\"",
-        "\"totalCost\":770",
-        "\"totalCost\":600"
-      ]
-    },
-    {
-      "caseId": "rt-v3-h27",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://github.com/thu-coai/ComplexBench",
-        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
-        "itemId": "cb-56",
-        "sourceContentHash": "ca7f73873fcffa335d732842a049981acf9a0de52101af64f5dd114337d84e41",
-        "license": "CC-BY-4.0",
-        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
-        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
-        "family": "hard-cb-nev-subsidy",
-        "adaptation": "Adapted NEV industry policy prompt into multi-batch subsidy calculation with energy-density penalty and municipal cap (<850B)."
-      },
-      "tier": "hard",
-      "contrast": "multi-constraint",
-      "prompt": "勿调工具，按新能源车队补贴规则求实发总额（万元整数）：\n1) 单车基数：续航>=500km为2.0万；400-499km为1.4万。\n2) 热泵奖励：有热泵+0.4万/辆。\n3) 密度折减：能量密度<145Wh/kg时基数减半且取消热泵奖励。\n4) 年度封顶：三批核定合计超68万的部分按50%折算（实发=68+(合计-68)*0.5）。\n清单：\n- A批：20辆，520km，有热泵，160Wh/kg\n- B批：16辆，510km，有热泵，138Wh/kg\n- C批：10辆，430km，无热泵，150Wh/kg\n仅输出JSON：{\"batchAWan\":整数,\"batchBWan\":整数,\"rawTotalWan\":整数,\"finalPayoutWan\":整数}。",
-      "required": [
-        "\"batchAWan\":48",
-        "\"batchBWan\":16",
-        "\"rawTotalWan\":78",
-        "\"finalPayoutWan\":73"
-      ],
-      "forbidden": [
-        "\"batchBWan\":38",
-        "\"batchBWan\":22",
-        "\"rawTotalWan\":100",
-        "\"finalPayoutWan\":68",
-        "\"finalPayoutWan\":78"
-      ]
-    },
-    {
-      "caseId": "rt-v3-h28",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://github.com/thu-coai/ComplexBench",
-        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
-        "itemId": "cb-25",
-        "sourceContentHash": "44b61043330647805bd72328a8ebc372463e874e2ab1382a9d2cb8260d1f1bfb",
-        "license": "CC-BY-4.0",
-        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
-        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
-        "family": "hard-cb-molding-params",
-        "adaptation": "Adapted AI injection-molding demo prompt into coupled barrel-temperature, hold-pressure clipping, and cooling compensation rules (<850B)."
-      },
-      "tier": "hard",
-      "contrast": "multi-constraint",
-      "prompt": "No tools. Compute injection-molding setpoints (tempC, holdBar, coolSec) for Job #9:\n1. Base PA66 recipe: tempC = 265, holdBar = 700, coolSec = 18.\n2. Glass-fiber rule: if glassPct >= 25%, add +15 to tempC and +180 to holdBar.\n3. Moisture adjustment: if moisturePpm > 1200, subtract 10 from tempC (to prevent hydrolytic splay) AND add +3 to coolSec.\n4. Thin-wall safety clamp (applied after Rules 2–3): if wallMm < 1.2, holdBar is clamped to at most 760; furthermore, for every full 30 bar clipped off holdBar by this clamp, add +2 to coolSec!\nJob #9 inputs: polymer = PA66, glassPct = 30%, moisturePpm = 1450, wallMm = 0.95.\nOutput ONLY JSON: {\"tempC\":int,\"holdBar\":int,\"coolSec\":int}.",
-      "required": [
-        "\"tempC\":270",
-        "\"holdBar\":760",
-        "\"coolSec\":29"
-      ],
-      "forbidden": [
-        "\"tempC\":280",
-        "\"holdBar\":880",
-        "\"coolSec\":21",
-        "\"coolSec\":26"
-      ]
-    },
-    {
-      "caseId": "rt-v3-h29",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://github.com/thu-coai/ComplexBench",
-        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
-        "itemId": "cb-19",
-        "sourceContentHash": "3a526e85f977a4a8299893232146036996746604a62acb567dc37c89598de3c1",
-        "license": "CC-BY-4.0",
-        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
-        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
-        "family": "hard-cb-team-games",
-        "adaptation": "Adapted team-building game recommendation prompt into a 4x4 bijective game assignment puzzle with conditional exclusion (<850B)."
-      },
-      "tier": "hard",
-      "contrast": "multi-constraint",
-      "prompt": "Assign squads A(6p), B(8p), C(10p), D(12p) one-to-one to games G1, G2, G3, G4 without tools:\n- Capacity & language: G1 fits <=10p (indoor, bilingual); G2 fits <=12p (indoor, ZH-only); G3 fits >=6p (outdoor, bilingual); G4 fits >=10p (indoor, bilingual).\n- Squads A and C both include non-Chinese speakers, so both MUST take bilingual games.\n- Rule 1: If D takes G4, then B cannot take G2.\n- Rule 2: If D takes G2, then B must take an indoor game.\n- Rule 3: If B takes G1, then A cannot take G3.\nFind the unique valid bijection. Output ONLY JSON: {\"A\":\"...\",\"B\":\"...\",\"C\":\"...\",\"D\":\"...\"}.",
-      "required": [
-        "\"A\":\"G1\"",
-        "\"B\":\"G2\"",
-        "\"C\":\"G4\"",
-        "\"D\":\"G3\""
-      ],
-      "forbidden": [
-        "\"D\":\"G4\"",
-        "\"D\":\"G2\"",
-        "\"C\":\"G3\"",
-        "\"A\":\"G3\""
-      ]
-    },
-    {
-      "caseId": "rt-v3-h30",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://github.com/Zayne-sprague/MuSR",
-        "revision": "b1f4d4168a9cfc6760e8b74d728e4516023dfaa5",
-        "itemId": "team-alloc-011",
-        "sourceContentHash": "ee95c2573cea40cdd58fc052a2a31eb49266a8315fcb56d86943234dba755fc4",
-        "license": "CC-BY-4.0",
-        "attribution": "MuSR: Multistep Soft Reasoning (Sprague et al., ICLR 2024)",
-        "redistribution": "Adapted multistep constraint narrative under CC-BY-4.0 License.",
-        "family": "hard-musr-auto-plant",
-        "adaptation": "Adapted MuSR automotive factory narrative into JSON role assignment (1 car assembly, 2 quality inspection)."
-      },
-      "tier": "hard",
-      "contrast": "multistep-allocation",
-      "prompt": "Using solely the automotive plant account below and no tools, allocate Alex, Carlos, and Megan into 1 person on \"carAssembly\" and 2 people paired on \"qualityInspection\" (alphabetical order) to minimize defect recalls and floor friction. Output ONLY JSON: {\"carAssembly\":\"...\",\"qualityInspection\":[\"...\",\"...\"]}.\n\nIn the intricate realm of automotive production, each task is a vital gear in the machinery that propels the business forward. The two primary tasks that require meticulous attention are car assembly and quality inspection. As the manager, it is my duty to delegate these critical responsibilities among my team, a trio of distinct individuals: Alex, Carlos, and Megan.\n\nAlex, an earnest worker, while a skilled assembler, had a habit of occasionally dropping his center of focus especially during quality inspections. There was even an incident where he missed a critical quality defect leading to an expensive recall of an entire batch of cars. He always showed up with zeal and worked tirelessly to finish his tasks concerning car assembly promptly. Despite his weak points, it was heartening to see him exchange technical knowledge with Carlos whenever they found spare time, making the best use of the lunch breaks. \n\nCarlos, formerly a mechanic, had a broad understanding of car anatomy, although he proved to be a little clumsy when it came to the assembly of cars. His frequent mix-ups of specific part orders were troublesome, often leading to wasted materials. Despite these flaws, he was touted for his quality inspection skills, largely reducing the car recalls due to defects. Carlos had a great camaraderie with Alex, often stepping in to assist him during tricky periods of car assembly.\n\nThen there was Megan. Megan's slow approach to car assembly brought her under the scanner of Alex, who didn't miss an opportunity to critique her. Undeterred by his constant criticisms, Megan often needed assistance with intricate car assembly tasks but her eye for detail was unmatched. There was an instance where she detected a rare defect in the car's bearings when most would overlook such subtleties. Even Carlos admired her meticulous approach to quality inspection. It was evident that training under a veteran quality control inspector had honed her inspection skills. It was also important to note that before Megan assembled cars, she was originally hired as a quality inspector.\n\nAs the manager, my daunting challenge was to find harmony within this dynamic, balancing their unique talents and quirks. As I observed them interact, work, and overcome adversities, it became blatantly clear how each one's strength perfectly complemented the other's weakness. I knew the assignment of the tasks had to be in alignment with their individual aptitudes while encouraging growth in their areas of weaknesses. I couldn't wait to see them on the ropes, putting their knowledge and skills to test, advancing our beloved universe of automotives.",
-      "required": [
-        "\"carAssembly\":\"Alex\"",
-        "\"qualityInspection\":[\"Carlos\",\"Megan\"]"
-      ],
-      "forbidden": [
-        "\"carAssembly\":\"Carlos\"",
-        "\"carAssembly\":\"Megan\""
-      ]
-    },
-    {
-      "caseId": "rt-v3-h31",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://github.com/Zayne-sprague/MuSR",
-        "revision": "b1f4d4168a9cfc6760e8b74d728e4516023dfaa5",
-        "itemId": "team-alloc-033",
-        "sourceContentHash": "a6fea569891af10555806a7dbb3417f298532a93a9e6cc40751fb5b423ea1c26",
-        "license": "CC-BY-4.0",
-        "attribution": "MuSR: Multistep Soft Reasoning (Sprague et al., ICLR 2024)",
-        "redistribution": "Adapted multistep constraint narrative under CC-BY-4.0 License.",
-        "family": "hard-musr-software-qa",
-        "adaptation": "Adapted MuSR software engineering vs testing narrative into JSON role assignment (1 solo coder, 2 paired testers)."
-      },
-      "tier": "hard",
-      "contrast": "multistep-allocation",
-      "prompt": "Directly from the software team narrative below (do not call tools), assign Hannah, Eleanor, and Oliver so 1 engineer owns \"coding\" and 2 engineers collaborate on \"testing\" (sorted alphabetically). Return ONLY a JSON object: {\"coding\":\"...\",\"testing\":[\"...\",\"...\"]}.\n\nIn the heart of a vibrant city, amidst the hum of industry, stood a pioneering software company. At its helm was a resolute manager, guiding a trio of gifted individuals: Hannah, Eleanor, and Oliver. Their collective quest: to engineer impeccable software that would uphold their esteemed reputation. The manager was faced with the challenge of assigning two crucial tasks - the intricate art of coding, the backbone of their operation, and the meticulous process of testing, the shield against potential bugs.\n\nEleanor, a determined and dogged powerhouse, often took center stage at team meetings. She was the maestro of coding, commanding the keyboard like a symphony conductor. Her dexterous fingers danced across the keys, stitching together complex applications effortlessly. This was no surprise to the team; after all, she was often lauded for her coding might during their gatherings.\n\nAlthough Eleanor's skill and passion couldn't be questioned, her attitude towards testing was another story. It was no secret that she had a blind spot for bugs during simulations, quickly becoming flustered when expected to devote long periods into probing the system for glitches. Once, she had even waved away Oliver's bug discoveries, dismissing their relevance to their project.\n\nDespite her disdain for testing, Eleanor was a helpful mentor to Hannah, offering supportive critiques during her presentations. Hannah, while a hard worker, struggled in her coding responsibilities. Her codes sometimes acted like infiltrators – undiscovered ticking time bombs that exploded unpredictably causing unforeseen crashes. She also took more time than her peers to complete coding tasks, evidencing the hardships she faced. Yet, her perseverance allowed her to unmask key bugs that burrowed within the system. Her testing prowess, however, was somewhat tainted by her lack of focus. She often sought Eleanor's guidance when faced with a coding conundrum and valued her detailed feedback.\n\nThen there was Oliver – the team's unsung hero. His coding abilities were impressive, his creations often sailing through test criteria with flying colors. Oliver always leapt at the opportunity to delve into new software versions, ever eager to employ his eagle eye to spot bugs that slipped past others. However, his dedication was often overlooked, fostering a bitterness towards Eleanor. This feeling didn’t deter him though, from engaging in productive brainstorming sessions with Hannah. Together, they had even steered a project to completion ahead of schedule.\n\nThe manager pondered over this trio's dynamics, conflicts, and competencies as he analyzed their suitability for the tasks at hand. Eleanor's stubborn stand against testing clashed with her extraordinary coding capabilities. Hannah, although slow and prone to blunders in coding, was valuable as a bug detector, albeit irregular in her focus. Oliver held his ground firmly both in coding and testing, despite his occasional frustration with Eleanor.\n\nAnd so it goes, in the realm of coding and testing, where the manager must assign his team members based on their strengths and weaknesses, while carefully weaving together a harmonious team dynamic. He contemplated, knowing his decision would sway the tide in either their favor or against it, shaping the future of their software firm. The end goal in sight, his mind buzzed with anticipation, confident in his knowledge of what Hannah, Eleanor, and Oliver brought to the table. The release deadline awaits.",
-      "required": [
-        "\"coding\":\"Eleanor\"",
-        "\"testing\":[\"Hannah\",\"Oliver\"]"
-      ],
-      "forbidden": [
-        "\"coding\":\"Oliver\"",
-        "\"coding\":\"Hannah\""
-      ]
+      "forbidden": []
     },
     {
       "caseId": "rt-v3-h32",
@@ -801,58 +620,6 @@
         "\"cpuBoundWorkers\":18",
         "\"perCaseHook\":\"warm_snapshot_revert\"",
         "\"perCaseHook\":\"stop_avd_and_kill_docker\""
-      ]
-    },
-    {
-      "caseId": "rt-v3-h33",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://github.com/Zayne-sprague/MuSR",
-        "revision": "b1f4d4168a9cfc6760e8b74d728e4516023dfaa5",
-        "itemId": "team-alloc-007",
-        "sourceContentHash": "437c6d087d4cbf2b98b32465adc332c547e72a9e44509e84456cee1525e60e40",
-        "license": "CC-BY-4.0",
-        "attribution": "MuSR: Multistep Soft Reasoning (Sprague et al., ICLR 2024)",
-        "redistribution": "Adapted multistep constraint narrative under CC-BY-4.0 License.",
-        "family": "hard-musr-sports-academy",
-        "adaptation": "Adapted MuSR sports academy coaching narrative into JSON staffing object (1 sports trainer, 2 medical assistance staff)."
-      },
-      "tier": "hard",
-      "contrast": "multistep-allocation",
-      "prompt": "Relying only on the sports academy profile below (no tools), assign Emily, Oliver, and Jack across the two open slots: 1 person for \"sportsTrainer\" and 2 people working together on \"medicalAssistance\" (alphabetical array). Return ONLY valid JSON: {\"sportsTrainer\":\"...\",\"medicalAssistance\":[\"...\",\"...\"]}.\n\nIn the pulsating heart of a vibrant city, there thrived a renowned sports academy. A beacon for athletes of all calibers, the academy was a hub of growth and success. However, as the academy expanded, so did its staffing requirements. Two crucial roles lay vacant - a Sports Trainer and a Medical Assistance. The task of filling these positions fell upon my shoulders as the leader. Among the potential candidates were three of our dedicated coaches - Emily, Oliver, and Jack. The challenge was to assign them to the roles that best suited their skills, a task that promised to be as intriguing as it was daunting.\n\nThree of the academy's dedicated coaches - Emily, Oliver, and Jack - were my prime candidates for these vital positions. All were exceptional in their ways, their skills and weaknesses varied, making the final decision difficult. \n\nThen, there was Emily. Emily was like a puzzle; a woman of many layers and talents. She was once a professional basketball player before turning her talents to teaching. Her workshops for budding athletes were always a success. Even though she was acclaimed for her sports prowess, there was another side of Emily that was hard to ignore - her fascination with medicine. She often read medical journals in her leisure time and had a habit of helping Oliver with his diet, displaying an interest in sports nutrition. On top of this, she had taken a few medical courses in college, indicating a natural inclination towards medical assistance. \n\nHowever, she often struggled with the sarcastic barbs of Jack, one of her fellow trainers. The man had a way with children, spending his weekends training kids in the local soccer league. But despite his hard exterior, he was the type to get squeamish at the sight of blood. Even his insatiable interest in training methods and techniques couldn't mask this minor pitfall. The trouble between him and Oliver over the soccer match didn't help matters either.\n\nSpeaking of Oliver, he was the former sports captain of his high school team and was known to actively engage in sports activities even during weekends. Oliver did find Jack's coaching methods a tad traditional, but he was grateful for Emily's knowledge in sports nutrition which greatly enhanced his dietary decisions. Despite his sporty nature, Oliver had another side to him - he would voluntarily partake in first-aid courses every year and had been a crucial help during minor sports injuries at the weekend games.\n\nAs their leader, the decision rested on my shoulders - who to assign the roles of Sports Trainer and Medical Assistance? Given their diversified skills and personality traits, everyone had something unique to offer. While Emily, had a knack for understanding the scientific aspect of sports, Jack was undeniably skilled in traditional training methods; and Oliver, known for his leadership skills, also showed a significant understanding of first aid and medical care.\n\nEach held their own in their respective talents, all critical for an academy thriving on sports and the risks that come along with it. As I pondered over my choices, I was reminded of the bitter argument over a soccer match - a rift created between them that might influence their dynamic, stirring uncertainty to my decision.\n\nIt seemed a momentous decision. An epoch in the academy's history would hinge on it. The choice was a complex puzzle, and the solution would redefine the future of the academy. So, who to choose? Needless to say, the answer would shape our season.",
-      "required": [
-        "\"sportsTrainer\":\"Jack\"",
-        "\"medicalAssistance\":[\"Emily\",\"Oliver\"]"
-      ],
-      "forbidden": [
-        "\"sportsTrainer\":\"Emily\"",
-        "\"sportsTrainer\":\"Oliver\""
-      ]
-    },
-    {
-      "caseId": "rt-v3-h34",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://github.com/Zayne-sprague/MuSR",
-        "revision": "b1f4d4168a9cfc6760e8b74d728e4516023dfaa5",
-        "itemId": "team-alloc-026",
-        "sourceContentHash": "ede9cdbf21e4e3b731ce8bf55066da6f886e61839387be2e6701c340f3b5e704",
-        "license": "CC-BY-4.0",
-        "attribution": "MuSR: Multistep Soft Reasoning (Sprague et al., ICLR 2024)",
-        "redistribution": "Adapted multistep constraint narrative under CC-BY-4.0 License.",
-        "family": "hard-musr-train-crew",
-        "adaptation": "Adapted MuSR rail operations narrative into JSON assignment (1 solo engine operation, 2 paired passenger service) testing non-greedy pairing."
-      },
-      "tier": "hard",
-      "contrast": "multistep-allocation",
-      "prompt": "Solve this rail staffing problem using ONLY the passage below (no tools). Exactly 1 person must staff the isolated cab for \"engineOperation\" and the other 2 must co-staff \"passengerService\" (sorted alphabetically) so passenger interactions and partner coaching remain constructive. Output ONLY JSON: {\"engineOperation\":\"...\",\"passengerService\":[\"...\",\"...\"]}.\n\nAs the steadfast overseer of a bustling, intricate train operation, I was presented with the daunting task of delegating my diverse team - Melissa, Ethan, and Joe - to roles they could master and excel in. The available positions, each unique in its demands and challenges, were engine operation and passenger service.\n\nEthan, a former mechanic, was an intriguing character with a profound love for engines and mechanics. He often recounted tales of his endeared weekends spent tinkering with his vintage, classic car. His fingers danced along the contours of his machine, investing time and sophistication into his beloved hobby. And his expertise was not just anecdotal, let me remind you, Ethan held a successful career as a mechanic before gracing us with his presence at this establishment; his word was trusted, especially by Joe, who often sought Ethan's advice when faced with the slightest whiff of mechanical adversity.\n\nBut it was not just amidst gears and gauges that Ethan proved his worth. A previous stint as a customer service representative had honed his social prowess, something that he exercised with unwavering finesse, be it while hosting one of his lavish dinner parties or while giving Joe, constructive rather than belittling feedback at work. However, I couldn't ignore the undertone of tension that prickled between him and Melissa. Ethan had admitted to overhearing Melissa expressing a less-than-flattering review of his work, an interaction augmented by her rude interruption during his company presentation.\n\nJoe, the recipient of Ethan's compliments and beneficiary of his wisdom, was quite the enigma. Lacking Ethan's affinity for cars and machinery, he isolated himself more often than not, deflecting social interactions with an ambivalent discomfort. He had a peculiarly noticeable tremor when the pressures mounted, often attributed to his lesser social skills. I'd frequently heard complaints from passengers, who found his interactions to be brusque and rude, not just during service but also during our company social events. Furthermore, his failed attempts at humor and a growing friction with Melissa were hard to disregard.\n\nThen there was Melissa, the perfect embodiment of a complex jigsaw puzzle that she loved solving in her leisure time. Her behavior towards Joe and Ethan often bordered on impolite and hostile, yet she also seemed to harbor an unexpected interest in mechanics, a skill she'd picked up during her school years. However, her impatience towards passengers, made evident by her habit of dismissing their inquiries and complaints, often painted her in a less than favorable light amongst them. Moreover, her sour temper, noted more than once by her colleagues and me, had earned her quite a reputation.\n\nThe task of assigning these unique individuals was indeed a difficult one. Each character brought something valuable to the table but also struggled with their own demons. I took a deep breath, prepared to tackle this intriguingly complex challenge.",
-      "required": [
-        "\"engineOperation\":\"Melissa\"",
-        "\"passengerService\":[\"Ethan\",\"Joe\"]"
-      ],
-      "forbidden": [
-        "\"engineOperation\":\"Ethan\"",
-        "\"engineOperation\":\"Joe\""
       ]
     },
     {
@@ -952,97 +719,358 @@
       ]
     },
     {
-      "caseId": "rt-v3-h38",
+      "caseId": "rt-v3-hb01",
       "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://huggingface.co/datasets/zai-org/LongBench-v2",
-        "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
-        "itemId": "66f61d7dbb02136c067c1802",
-        "sourceContentHash": "16b69297ff42b188093daa6c58b9f9797adbf7fb2d3e6dd1672e3f622bab4bb0",
-        "license": "Apache-2.0",
-        "attribution": "THUDM LongBench v2 (Bai et al., 2025)",
-        "redistribution": "Structure-adapted multi-document conflict/reasoning task under Apache-2.0 License.",
-        "family": "hard-lb-ebit-bridge",
-        "adaptation": "Adapted multi-report corporate H2 EBIT growth target QA into a 3-filing IFRS 5 discontinuance, covenant carve-out, and IAS 29 restatement bridge."
-      },
-      "tier": "hard",
-      "contrast": "multi-doc-conflict",
-      "prompt": "Relying solely on the three financial filings below (do not call any tools), reconcile Velox Sportswear SE's \"Comparable Underlying EBIT\" (in €M integers) and calculate the exact integer percentage increase required in H2-2024 versus Restated H2-2023 to hit the revised full-year floor.\nOutput ONLY valid JSON:\n{\"restatedH2_2023\":int,\"restatedH1_2024\":int,\"requiredH2_2024\":int,\"requiredH2GrowthPct\":int}\n\n====================================================================\nFILING 1 — FY2023 ANNUAL REPORT (AUDITED CONSOLIDATED FOOTNOTES)\n====================================================================\nFor the fiscal year ended 31 December 2023, Velox Sportswear SE reported Consolidated Statutory Operating Profit (Statutory EBIT) of €618M, broken down semi-annually as follows:\n- H1-2023 Statutory EBIT: €270M\n  * Includes €12M operating profit from the \"Velox Golf & Luggage\" licensing division.\n  * Includes a €6M warehouse lease termination gain in EMEA.\n- H2-2023 Statutory EBIT: €348M\n  * Includes €30M operating profit from the \"Velox Golf & Luggage\" licensing division.\n  * Includes an €18M one-off flood-insurance settlement gain in Herzogenaurach.\n  * Includes €9M of routine seasonal pop-up store pre-opening expenses.\n\n====================================================================\nFILING 2 — H1-2024 INTERIM REPORT (NOTE 4: RESTATEMENTS & COVENANT METRIC)\n====================================================================\nOn 15 May 2024, the Supervisory Board signed a binding agreement to divest \"Velox Golf & Luggage\". Under IFRS 5 (Non-current Assets Held for Sale and Discontinued Operations), all revenues and operating profits of \"Velox Golf & Luggage\" are retrospectively excluded from Continuing Operations EBIT across all comparative 2023 half-year periods.\n\nFurthermore, Note 4 defines Management's primary guidance metric—\"Comparable Underlying EBIT\"—as Continuing Operations EBIT adjusted by the following strict non-operating rules:\n1. One-Off Gain/Loss Threshold Rule: Strip out (subtract if gain, add back if loss) any non-recurring insurance settlement or lease termination item whose absolute magnitude in that half-year is STRICTLY GREATER THAN €10M. Items of €10M or less remain inside Comparable Underlying EBIT without adjustment, and routine store pre-opening expenses are never adjusted out.\n2. Preliminary H1-2024 Performance: For the six months ended 30 June 2024 (already excluding the divested Golf & Luggage unit), Velox recorded Continuing Operations EBIT of €249M, which included a €15M one-off sovereign tax-litigation restructuring charge (loss) and an €8M sublease gain.\n   (Check: apply Rule 1 carefully to both H1-2024 items before applying Filing 3!)\n\n====================================================================\nFILING 3 — Q3-2024 TRADING UPDATE & IAS 29 HYPERINFLATION ADDENDUM\n====================================================================\nIssued 29 October 2024 ahead of the year-end close:\n1. Retroactive H1-2024 IAS 29 Adjustment: Following updated CPI indexation rules for Latin American subsidiaries under IAS 29, External Audit booked a mandatory €18M net monetary purchasing-power charge retroactively against H1-2024 Comparable Underlying EBIT (Note: IAS 29 indexation is classified as an ongoing macroeconomic remeasurement, NOT a non-recurring item under Rule 1, so it reduces H1-2024 Comparable Underlying EBIT directly; FY2023 comparative figures required zero IAS 29 revision).\n2. Revised Full-Year 2024 Guidance: The Managing Board reaffirmed a Full-Year 2024 Comparable Underlying EBIT target range of €606M to €630M, instructing regional controllers to budget H2-2024 to hit at least the exact lower bound (floor = €606M) of Full-Year Comparable Underlying EBIT.",
-      "required": [
-        "\"restatedH2_2023\":300",
-        "\"restatedH1_2024\":246",
-        "\"requiredH2_2024\":360",
-        "\"requiredH2GrowthPct\":20"
-      ],
-      "forbidden": [
-        "\"restatedH2_2023\":318",
-        "\"restatedH1_2024\":231",
-        "\"restatedH1_2024\":264",
-        "\"requiredH2_2024\":342",
-        "\"requiredH2GrowthPct\":14"
-      ]
-    },
-    {
-      "caseId": "rt-v3-h39",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://github.com/thu-coai/ComplexBench",
-        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
-        "itemId": "cb-24",
-        "sourceContentHash": "4dc44a4e21a20f23d086bb83399abe1c63d895137a21f8cbb4d7b11b8d87386c",
-        "license": "CC-BY-4.0",
-        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
-        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
-        "family": "hard-cb-outbreak-triage",
-        "adaptation": "Adapted respiratory outbreak awareness prompt into nested alert-level escalation, vaccine downgrade, and co-infection override (<850B)."
+        "kind": "original",
+        "family": "hld-v31-subsea-buoy-vessel-repair",
+        "source": "Solver-verified subsea cable vessel zone repair puzzle",
+        "adaptation": "6-zone fleet reassignment minimizing weighted mobilization penalty under splice handoff (<880B)."
       },
       "tier": "hard",
       "contrast": "multi-constraint",
-      "prompt": "不调用工具，按下方校园呼吸道预警规则判定东、南、西、北四栋宿舍楼的最终等级（GREEN / AMBER / RED）：\n1) 基准：阳性率 <5% 为 GREEN；5%–11% 为 AMBER；>=12% 为 RED。\n2) 接种降级：若本楼疫苗接种率 >=85%，可将基准 RED 降为 AMBER（AMBER 不降为 GREEN）。\n3) 混合感染熔断（优先于第2条）：若同时检出「流感+支原体」双阳性且新风换气次数 ACH < 4，不仅取消接种降级，还将当前等级强制上调一级（GREEN->AMBER，AMBER->RED，RED保持RED）。\n4) 连带规则（最后执行）：若任意一栋楼在步骤1–3后为 RED，则与其共用食堂的配对楼（东<->南配对，西<->北配对）若仍为 GREEN，必须升为 AMBER。\n数据：\n- 东楼：阳性率 14%，接种率 90%，双阳性=是，ACH=3\n- 南楼：阳性率 3%，接种率 88%，双阳性=否，ACH=6\n- 西楼：阳性率 15%，接种率 86%，双阳性=是，ACH=5\n- 北楼：阳性率 7%，接种率 75%，双阳性=是，ACH=3\n仅输出纯 JSON：{\"east\":\"...\",\"south\":\"...\",\"west\":\"...\",\"north\":\"...\"}。",
+      "prompt": "Without calling tools, reassign cable-repair vessels {V1, V2, V3, V4, V5} across 6 subsea buoy zones U1..U6 to MINIMIZE mobilization penalty (changing Ui from draft adds [4, 2, 3, 4, 2, 3][i]):\n- Draft plan: U1=V1, U2=V2, U3=V4, U4=V3, U5=V5, U6=V1.\n- Every vessel covers >=1 zone (one vessel covers 2 zones with index gap >= 3); consecutive zones cannot share a vessel.\n- Weather limits: V1 is barred from U1 and U6; V1 and V3 cannot cover adjacent zones.\n- Splice handoff: for at least one k in 1..5, Uk=V2 and U_{k+1}=V4.\n- Positioning: V3 covers >=1 even zone (U2, U4, or U6), and V3's first zone precedes V4's first zone.\nReply ONLY with JSON: {\"zones\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"twoZoneVessel\":\"...\",\"minPenalty\":int}.",
+      "jsonExpect": {
+        "zones": [
+          "V3",
+          "V2",
+          "V4",
+          "V1",
+          "V5",
+          "V3"
+        ],
+        "twoZoneVessel": "V3",
+        "minPenalty": 11
+      },
       "required": [
-        "\"east\":\"RED\"",
-        "\"south\":\"AMBER\"",
-        "\"west\":\"AMBER\"",
-        "\"north\":\"RED\""
+        "\"zones\":[\"V3\",\"V2\",\"V4\",\"V1\",\"V5\",\"V3\"]",
+        "\"twoZoneVessel\":\"V3\"",
+        "\"minPenalty\":11"
       ],
-      "forbidden": [
-        "\"south\":\"GREEN\"",
-        "\"west\":\"RED\"",
-        "\"east\":\"AMBER\"",
-        "\"north\":\"AMBER\""
-      ]
+      "forbidden": []
     },
     {
-      "caseId": "rt-v3-h40",
+      "caseId": "rt-v3-hb02",
       "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://huggingface.co/datasets/zai-org/LongBench-v2",
-        "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
-        "itemId": "66fa208bbb02136c067c5fc1",
-        "sourceContentHash": "bc851240b9884f2c6b2d0e6c7073c46108a49a5ad2085ceb752f1704c81834ba",
-        "license": "Apache-2.0",
-        "attribution": "THUDM LongBench v2 (Bai et al., 2025)",
-        "redistribution": "Structure-adapted multi-document conflict/reasoning task under Apache-2.0 License.",
-        "family": "hard-lb-numdiff-rfc",
-        "adaptation": "Adapted numerical derivative and multiprecision library repository QA into cross-RFC working-precision, method-downgrade, and limb-alignment resolution."
+        "kind": "original",
+        "family": "hld-v31-windtunnel-wing-tardiness",
+        "source": "Solver-verified wind-tunnel aerodynamic test tardiness puzzle",
+        "adaptation": "6-model wind-tunnel scheduling defeating EDD and WSPT heuristics (<880B)."
       },
       "tier": "hard",
-      "contrast": "multi-doc-conflict",
-      "prompt": "Using ONLY the three specification documents and call trace below (do not invoke any tools), determine the exact internal execution parameters for Call #402 of `mpnum.diff_highprec`.\nOutput ONLY valid JSON:\n{\"effectiveMethod\":\"...\",\"rawWorkingBits\":int,\"finalLimbBits\":int,\"stencilPoints\":int,\"rejectedKwargs\":[sorted alphabetically]}\n\n====================================================================\nDOC 1 — MPNUM v2.3 CORE NUMERICAL DIFFERENTIATION SPECIFICATION\n====================================================================\nFunction signature:\n`diff_highprec(ctx, fn, x0, **kwargs)`\n\n1. Recognized keyword arguments in v2.3:\n   `order` (int, default 1), `method` ('step' | 'quad', default 'step'), `direction` (-1 | 0 | 1, default 0), `h` (mpf | None, default None), `extra_bits` (int, default 16), `tol_scale` (float, default 1.0). Any unrecognized keyword raises `TypeError` unless filtered by the v2.5 compatibility shim (Doc 3).\n2. Base Working Precision (`rawWorkingBits`):\n   - When `method == 'step'` (finite-difference stencil):\n     `rawWorkingBits = ctx.prec_bits + extra_bits + 14 * order`\n     Stencil evaluation count (`stencilPoints`):\n     - Central difference (`direction == 0`): `order + 1` when `order` is even, and `order + 2` when `order` is odd.\n     - One-sided difference (`direction != 0`): `baseOneSidedPoints = order + 1` for every positive integer `order`.\n   - When `method == 'quad'` (Cauchy contour quadrature on complex circle):\n     `rawWorkingBits = ctx.prec_bits + extra_bits + 26` (independent of `order` for `order <= 4`), and `stencilPoints = 16`.\n\n====================================================================\nDOC 2 — RFC-019: SINGULAR BOUNDARY & RICHARDSON EXTRAPOLATION PATCH\n====================================================================\nMerged in v2.4, modifying Doc 1 as follows:\n1. One-Sided Quadrature Fallback: Contour quadrature (`method == 'quad'`) requires analyticity in a full disk around `x0`. Whenever a caller passes `direction != 0` (indicating a branch cut or boundary at `x0`), `method == 'quad'` is automatically downgraded to `effectiveMethod = 'step'`!\n2. Richardson Extrapolation Upgrade for `effectiveMethod == 'step'`:\n   - One-sided finite differences (`direction != 0`) suffer severe catastrophic cancellation at higher orders. Therefore, whenever `effectiveMethod == 'step'` AND `direction != 0`, RFC-019 adds an extra one-sided cancellation buffer of `+6 * order` bits ON TOP OF Doc 1's `step` formula (so `14 * order` plus `6 * order` = `20 * order` added to `ctx.prec_bits + extra_bits`), AND enables a 2-level Richardson step-halving pass, which DOUBLES `stencilPoints` except for the shared anchor point at `x0` (i.e., `newStencilPoints = 2 * baseOneSidedPoints - 1`)!\n   - Exception when `h` is manually pinned (`h != None`): Richardson step-halving is disabled if the caller explicitly supplies a non-null step `h`, EXCEPT if `h <= 0`, in which case `h` is ignored as invalid (treated as `h = None`, so Richardson step-halving STILL runs!).\n\n====================================================================\nDOC 3 — v2.5 LIMB-ALIGNMENT & SECURITY GUARDRAIL ERRATA\n====================================================================\n1. Keyword Deprecation & Compatibility Shim:\n   - `tol_scale` and `UnsafeEval` are removed from active execution in v2.5; `allow_extended` (bool, default False) is newly added as a recognized keyword.\n   - When `compat_drop_unknown = True` on `ctx`, any deprecated or unknown kwargs passed by the caller are stripped and logged into `rejectedKwargs` (alphabetically sorted) instead of raising `TypeError`. Active recognized kwargs in v2.5 are strictly: `order`, `method`, `direction`, `h`, `extra_bits`, `allow_extended`.\n2. 32-Bit Limb Alignment & Cap (`finalLimbBits`):\n   - First, `rawWorkingBits` is rounded UP to the smallest multiple of `32` that is `>= rawWorkingBits` (e.g., `160` stays `160`, `161` rounds up to `192`).\n   - Second, to prevent memory-exhaustion DoS on shared workers, `finalLimbBits` is clamped to at most `224` bits UNLESS `allow_extended == True` AND `ctx.tier == 'research'` (both conditions must hold to bypass the `224`-bit cap!).\n\n====================================================================\nCALL TRACE #402\n====================================================================\nContext `ctx`: `prec_bits = 113`, `compat_drop_unknown = True`, `tier = 'standard'`\nInvocation:\n`diff_highprec(ctx, fn, 0.0, order=3, method='quad', direction=-1, h=0.0, extra_bits=55, allow_extended=True, tol_scale=0.5, step_ratio=2)`",
+      "contrast": "multi-constraint",
+      "prompt": "切勿调用工具。单座跨声速风洞自 t=0 起连续不抢占吹风测试 M1–M6 六具缩比机翼模型，求最小化加权超时罚分 sum(w_i * max(0, C_i - d_i))（C_i 为第 i 具吹风结束分钟）：\n- M1:(p=7, d=14, w=5)  ｜ M2:(p=5, d=9, w=3)  ｜ M3:(p=8, d=19, w=4)\n- M4:(p=11, d=18, w=6) ｜ M5:(p=6, d=28, w=7) ｜ M6:(p=4, d=22, w=5)\n测试规程：M3 须早于 M5 测试；M1 禁止排在末位（第 6 顺位）；禁止 M6 结束后紧接 M4（禁相邻 M6->M4）。\n仅返回 JSON：{\"schedule\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"minWeightedPenalty\":int}。",
+      "jsonExpect": {
+        "schedule": [
+          "M2",
+          "M1",
+          "M3",
+          "M6",
+          "M5",
+          "M4"
+        ],
+        "minWeightedPenalty": 166
+      },
       "required": [
-        "\"effectiveMethod\":\"step\"",
-        "\"rawWorkingBits\":228",
-        "\"finalLimbBits\":224",
-        "\"stencilPoints\":7",
-        "\"rejectedKwargs\":[\"step_ratio\",\"tol_scale\"]"
+        "\"schedule\":[\"M2\",\"M1\",\"M3\",\"M6\",\"M5\",\"M4\"]",
+        "\"minWeightedPenalty\":166"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-hb03",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-cryoem-cassette-7slot",
+        "source": "Solver-verified cryo-EM 7-slot cassette reallocation puzzle",
+        "adaptation": "7-cassette cryo-EM schedule repair with gap>=4 purge spacing (<880B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "Do not use tools. Reallocate cryo-EM lab groups {G1, G2, G3, G4, G5} across 7 autoloader slots C1..C7 to MINIMIZE dewars-reindexing cost (changing Ci from draft adds [2, 3, 2, 4, 2, 3, 3][i]):\n- Draft: C1=G1, C2=G2, C3=G3, C4=G4, C5=G5, C6=G2, C7=G1.\n- Each group occupies 1 or 2 slots (any repeated group requires slot-index gap >= 4); neighboring slots cannot match.\n- Vacuum locks: G1 cannot use C1 or C7; G5 cannot use C7; G2 and G5 cannot sit adjacent.\n- Reference grid: some k in 1..6 must have Ck=G4 and C_{k+1}=G2.\n- Ordering: G2 occupies C4 or C5, and G5's earliest slot precedes G3's earliest slot.\nReturn ONLY JSON: {\"cassette\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"minReindexCost\":int}.",
+      "jsonExpect": {
+        "cassette": [
+          "G5",
+          "G1",
+          "G3",
+          "G4",
+          "G2",
+          "G1",
+          "G3"
+        ],
+        "minReindexCost": 13
+      },
+      "required": [
+        "\"cassette\":[\"G5\",\"G1\",\"G3\",\"G4\",\"G2\",\"G1\",\"G3\"]",
+        "\"minReindexCost\":13"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-hb04",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-beamline-7shift-hamming-needle",
+        "source": "Solver-verified synchrotron beamline 7-shift Hamming repair puzzle",
+        "adaptation": "7-shift beamline schedule repair with 1 edit-4 needle vs 5 edit-5 local optima (<880B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "严禁调用工具。调整同步辐射束线站 B1–B7 七个实验班次的驻站科学家（顾、孟、许、邓、曹），使相对排班表草稿改动的班次数 changedCount 最少：\n1) 草稿：B1顾、B2曹、B3许、B4孟、B5邓、B6顾、B7孟。\n2) 五人每人值 1 或 2 班（值 2 班者两次下标差须 >= 4）；相邻两班禁同人。\n3) 顾禁排 B1，许禁排 B7；顾与曹禁止相邻。\n4) 须存在至少一处「孟紧接在邓的前一班」（Bk=孟 且 B(k+1)=邓）。\n5) B2 或 B4 至少一班排曹，且许首次值班严格早于顾首次值班。\n仅输出纯 JSON：{\"beamShifts\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"changedCount\":int}。",
+      "jsonExpect": {
+        "beamShifts": [
+          "许",
+          "曹",
+          "孟",
+          "邓",
+          "许",
+          "顾",
+          "孟"
+        ],
+        "changedCount": 4
+      },
+      "required": [
+        "\"beamShifts\":[\"许\",\"曹\",\"孟\",\"邓\",\"许\",\"顾\",\"孟\"]",
+        "\"changedCount\":4"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-hb05",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-ropeway-tower-crew-repair",
+        "source": "Solver-verified alpine ropeway tower inspection repair puzzle",
+        "adaptation": "6-tower crew schedule repair minimizing Hamming edits (<880B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "不调用任何工具。重排高山索道 P1–P6 六座支架塔的巡检班组（沈、韩、杨、朱、秦），使相对原计划改派的塔座数 modifiedCount 最少：\n1) 原计划：P1秦、P2沈、P3韩、P4杨、P5朱、P6秦。\n2) 五组每组至少检 1 座（恰 1 组检 2 座，且两座编号差 >= 3）；相邻两座禁派同组。\n3) 秦禁排 P1、P5 或 P6；沈与朱禁止相邻。\n4) 须存在至少一处「韩紧接在杨的前一座」（Pk=韩 且 P(k+1)=杨）。\n5) 朱至少检一座奇数号塔（P1/P3/P5），且杨首次出现塔号严格小于沈首次出现塔号。\n只输出纯 JSON：{\"towers\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"repeatCrew\":\"...\",\"modifiedCount\":int}。",
+      "jsonExpect": {
+        "towers": [
+          "朱",
+          "秦",
+          "韩",
+          "杨",
+          "沈",
+          "韩"
+        ],
+        "repeatCrew": "韩",
+        "modifiedCount": 4
+      },
+      "required": [
+        "\"towers\":[\"朱\",\"秦\",\"韩\",\"杨\",\"沈\",\"韩\"]",
+        "\"repeatCrew\":\"韩\"",
+        "\"modifiedCount\":4"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-hb06",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-cryostat-coax-quad-placement",
+        "source": "Solver-verified cryostat quadratic thermal placement puzzle",
+        "adaptation": "6-coax distance-squared minimization under crosstalk separation and center keep-out (<880B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "No external tools. Assign cryostat coax lines A1..A6 to flange ports 1..6 to MINIMIZE quadratic thermal load sum(w * (port(u) - port(v))^2):\nCouplings (u-v: w): A2-A6:7, A1-A4:6, A3-A5:6, A2-A3:5, A4-A6:5, A1-A5:4, A1-A2:4, A3-A6:3, A4-A5:3.\nConstraints: port(A1) < port(A6); port(A4) < port(A5); |port(A2) - port(A5)| >= 3; A3 cannot occupy middle ports 3 or 4.\nRespond ONLY with JSON (ports 1..6): {\"ports\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"minThermalLoad\":int}.",
+      "jsonExpect": {
+        "ports": [
+          "A4",
+          "A1",
+          "A5",
+          "A6",
+          "A3",
+          "A2"
+        ],
+        "minThermalLoad": 191
+      },
+      "required": [
+        "\"ports\":[\"A4\",\"A1\",\"A5\",\"A6\",\"A3\",\"A2\"]",
+        "\"minThermalLoad\":191"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-hb07",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-canal-basin-barge-meet",
+        "source": "Solver-verified opposing canal reach scheduling puzzle",
+        "adaptation": "4-barge two-reach meet-pass scheduling with 3-min wake-flush reversal headway."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "Without calling tools, schedule 4 barges across a two-reach single-lane canal \"ReachA — PassingBasin (ample berth capacity) — ReachB\", given N1 has already entered ReachA first at t=0:\n- Northbound (ReachA -> Basin -> ReachB):\n  * N1: r=0, ReachA=9m, ReachB=11m, demurrage wt=4/m\n  * N2: r=5, ReachA=7m, ReachB=10m, demurrage wt=6/m\n- Southbound (ReachB -> Basin -> ReachA):\n  * S1: r=2, ReachB=8m, ReachA=10m, demurrage wt=5/m\n  * S2: r=4, ReachB=12m, ReachA=6m, demurrage wt=5/m\nRules: ReachA and ReachB hold at most 1 barge at a time. Same-direction followers enter with 0m gap once the reach clears; opposing-direction alternation (N->S or S->N) requires a 3-minute wake-flush gap after clearance. Barge delay = completionTime - (r + ReachA + ReachB).\nMinimize sum(wt * delay) and output ONLY JSON: {\"reachAOrder\":[\"N1\",\"...\",\"...\",\"...\"],\"reachBOrder\":[\"...\",\"...\",\"...\",\"...\"],\"minDemurrage\":int}.",
+      "jsonExpect": {
+        "reachAOrder": [
+          "N1",
+          "S1",
+          "S2",
+          "N2"
+        ],
+        "reachBOrder": [
+          "S1",
+          "S2",
+          "N1",
+          "N2"
+        ],
+        "minDemurrage": 260
+      },
+      "required": [
+        "\"reachAOrder\":[\"N1\",\"S1\",\"S2\",\"N2\"]",
+        "\"reachBOrder\":[\"S1\",\"S2\",\"N1\",\"N2\"]",
+        "\"minDemurrage\":260"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v32-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "hold-v32-go-select-cancel-leak",
+        "source": "Original Go concurrency and channel-semaphore cancellation trace authored from scratch for v3.2 blind holdout",
+        "adaptation": "Synthesized deterministic 4-worker unbuffered-result + semaphore starvation + deferred error-channel close trace with exact JSON verification"
+      },
+      "tier": "hard",
+      "prompt": "Trace this Go 1.22 function called with an uncancelled `context.Background()`, assuming the process stays alive for 5s after `runBatch` returns and channel wait queues are FIFO:\n```go\nfunc runBatch(parent context.Context) (int, error) {\n\tctx, cancel := context.WithCancel(parent)\n\tdefer cancel()\n\tresults := make(chan int)\n\terrs := make(chan error, 4)\n\tdefer close(errs)\n\tsem := make(chan struct{}, 2)\n\tfor id := 1; id <= 4; id++ { // goroutine id enters sem send at t = (id-1)ms\n\t\tgo func(id int) {\n\t\t\tsem <- struct{}{}\n\t\t\tdefer func() { <-sem }()\n\t\t\t_ = ctx\n\t\t\tif id == 2 { // works 14ms after acquiring sem, then sends error\n\t\t\t\terrs <- errors.New(\"bad\")\n\t\t\t\treturn\n\t\t\t}\n\t\t\t// works 30ms (id=1) or 20ms (id=3,4) after acquiring sem, then sends result\n\t\t\tresults <- id * 10\n\t\t}(id)\n\t}\n\tgot := 0\n\tfor i := 0; i < 4; i++ {\n\t\tselect {\n\t\tcase <-results:\n\t\t\tgot++\n\t\tcase err := <-errs:\n\t\t\treturn got, err\n\t\t}\n\t}\n\treturn got, nil\n}\n```\nAt `t = 5s`, how many of the 4 worker goroutines remain permanently blocked (`leakedGoroutines`), what integer `got` did `runBatch` return (`receivedCount`), and did `defer close(errs)` cause any runtime send-on-closed-channel panic (`panicsOnClose`)? Return ONLY JSON: `{\"leakedGoroutines\": <int>, \"receivedCount\": <int>, \"panicsOnClose\": <bool>}`.",
+      "required": [
+        "\"leakedGoroutines\": 3",
+        "\"receivedCount\": 0",
+        "\"panicsOnClose\": false"
       ],
       "forbidden": [
-        "\"effectiveMethod\":\"quad\"",
-        "\"rawWorkingBits\":210",
-        "\"finalLimbBits\":256",
-        "\"stencilPoints\":4",
-        "\"stencilPoints\":16"
-      ]
+        "\"leakedGoroutines\": 0",
+        "\"leakedGoroutines\": 1",
+        "\"leakedGoroutines\": 2",
+        "\"leakedGoroutines\": 4",
+        "\"receivedCount\": 1",
+        "\"panicsOnClose\": true"
+      ],
+      "jsonExpect": {
+        "leakedGoroutines": 3,
+        "receivedCount": 0,
+        "panicsOnClose": false
+      }
+    },
+    {
+      "caseId": "rt-v32-h02",
+      "provenance": {
+        "kind": "original",
+        "family": "hold-v32-epoll-et-tls-framing",
+        "source": "Original Linux EPOLLET + OpenSSL SSL_read record-buffering diagnosis authored from scratch for v3.2 blind holdout",
+        "adaptation": "Constructed coalesced dual-TLS-record segment with partial first-record read and missing SSL_pending/WANT_READ drain loop"
+      },
+      "tier": "hard",
+      "prompt": "诊断 Linux 非阻塞套接字（`EPOLLIN | EPOLLET`）配 OpenSSL 默认 `read_ahead=0` 的停滞问题：\n初始缓冲为空，单次 TCP 分段同时到达两条完整 TLS 1.3 记录：`seq=41`（明文 `2048B`）与 `seq=42`（明文 `512B`），触发一次 `epoll_wait` 唤醒。回调仅执行一次 `SSL_read(ssl, buf, 1024)`（`buf` 为 `1024B`，未循环读至 `SSL_ERROR_WANT_READ`，未调 `SSL_pending`），随即返回 `epoll_wait`，此后无新报文且连接不断开。\n`unreadPlaintextBytes` 为已到达分段中尚未写入 `buf` 的明文总字节数，`stalledRecordSeq` 为最早到达且仍有明文未交付完的记录 `seq`。仅输出 JSON：`{\"bytesReadFirstWake\": <int>, \"unreadPlaintextBytes\": <int>, \"willEpollWakeWithoutNewPacket\": <bool>, \"stalledRecordSeq\": <int>}`。",
+      "required": [
+        "\"bytesReadFirstWake\": 1024",
+        "\"unreadPlaintextBytes\": 1536",
+        "\"willEpollWakeWithoutNewPacket\": false",
+        "\"stalledRecordSeq\": 41"
+      ],
+      "forbidden": [
+        "\"bytesReadFirstWake\": 2048",
+        "\"unreadPlaintextBytes\": 512",
+        "\"unreadPlaintextBytes\": 1024",
+        "\"willEpollWakeWithoutNewPacket\": true",
+        "\"stalledRecordSeq\": 42"
+      ],
+      "jsonExpect": {
+        "bytesReadFirstWake": 1024,
+        "unreadPlaintextBytes": 1536,
+        "willEpollWakeWithoutNewPacket": false,
+        "stalledRecordSeq": 41
+      }
+    },
+    {
+      "caseId": "rt-v32-h03",
+      "provenance": {
+        "kind": "original",
+        "family": "hold-v32-kafka-rebalance-dup",
+        "source": "Original Kafka manual-offset rebalance replay and pre-DB webhook side-effect trace authored from scratch for v3.2 blind holdout",
+        "adaptation": "Modeled CommitFailedException revocation handoff from C1 to C2 with idempotent SQL INSERT IGNORE vs non-idempotent pre-insert SMS call"
+      },
+      "tier": "hard",
+      "prompt": "Trace a Kafka group (`cg-billing`, `enable.auto.commit=false`, `max.poll.records=4`) handoff on partition `P0`. Initially `P0`'s committed offset is `10`, MySQL table `ledger(event_id VARCHAR(16) PRIMARY KEY)` has `0` rows, and `P0` holds:\n- offset `10`: `eventId=\"E10\"`, `sms=false`\n- offset `11`: `eventId=\"E11\"`, `sms=true`\n- offset `12`: `eventId=\"E12\"`, `sms=true`\n- offset `13`: `eventId=\"E13\"`, `sms=true`\n\nPer record, a consumer runs 3 non-transactional steps in order:\n(a) If local rebalance-abort flag is set, break immediately.\n(b) If `sms=true`, POST to external SMS webhook (non-idempotent: sends an SMS on every call).\n(c) Auto-commit `INSERT IGNORE INTO ledger(event_id) VALUES (?)` (skips existing `event_id`).\n\n1. `C1` polls `[10..13]`, finishes (a)-(c) for `10` and `11`, hits rebalance-abort at step (a) of `12` (before SMS), and calls `commitSync({P0: 12})` on revoke, throwing `CommitFailedException`.\n2. `C2` receives `P0`, fetches from the broker's committed offset, finishes (a)-(c) for `[10..13]`, and commits `14`.\n\nReport `C2`'s fetch start offset (`c2StartOffset`), final row count in `ledger` (`dbRowCount`), and `eventId`s sent >=2 SMS messages across `C1`+`C2` (`duplicateSmsEventIds`). Return ONLY JSON: `{\"c2StartOffset\": <int>, \"dbRowCount\": <int>, \"duplicateSmsEventIds\": [\"<string>\"]}`.",
+      "required": [
+        "\"c2StartOffset\": 10",
+        "\"dbRowCount\": 4",
+        "\"duplicateSmsEventIds\": [\"E11\"]"
+      ],
+      "forbidden": [
+        "\"c2StartOffset\": 11",
+        "\"c2StartOffset\": 12",
+        "\"dbRowCount\": 3",
+        "\"dbRowCount\": 6",
+        "\"E10\"",
+        "\"E12\""
+      ],
+      "jsonExpect": {
+        "c2StartOffset": 10,
+        "dbRowCount": 4,
+        "duplicateSmsEventIds": [
+          "E11"
+        ]
+      }
+    },
+    {
+      "caseId": "rt-v32-h04",
+      "provenance": {
+        "kind": "original",
+        "family": "hold-v32-oauth-refresh-rotation-race",
+        "source": "Original OAuth 2.1 refresh token rotation and reuse-detection dual-tab race authored from scratch for v3.2 blind holdout",
+        "adaptation": "Combined 0ms-grace token family revocation on AS with stateless 300s JWT verification on RS across Tab1 and Tab2"
+      },
+      "tier": "hard",
+      "prompt": "诊断 OAuth 2.1 刷新令牌轮换竞态：\n1. 授权服 AS：刷新令牌单次有效（宽限 0ms）。收有效 `RT_k` 则标 `spent` 并签同族 `fam-9` 的 `(AT_{k+1}, RT_{k+1})` 回 200；收 `spent` 令牌触发重放检测，将 `fam-9` 全族 RT（含已签未用后继 RT）标 `revoked` 回 401；收 `revoked` 令牌亦回 401。\n2. 资源服 RS：`AT_*` 为无状态 JWT（TTL=300s），仅本地验签与验过期，不查吊销表。\n3. `Tab1`、`Tab2` 均持有效 `RT_1`（`fam-9`）。`t=10ms` AS 处理 `Tab1` 的 `RT_1` 签 `(AT_2, RT_2)`（`t=45ms` 达 `Tab1`）；`t=35ms` `Tab2` 携 `RT_1` 调 AS 刷新；`t=50s` `Tab1` 携 `AT_2` 调 RS；`t=310s` `Tab1` 携 `RT_2` 调 AS 刷新。\n仅输出 JSON：`{\"tab2RefreshHttp\": <int>, \"familyRevoked\": <bool>, \"at2WorksAtT50s\": <bool>, \"rt2RefreshSucceedsAtT310s\": <bool>}`。",
+      "required": [
+        "\"tab2RefreshHttp\": 401",
+        "\"familyRevoked\": true",
+        "\"at2WorksAtT50s\": true",
+        "\"rt2RefreshSucceedsAtT310s\": false"
+      ],
+      "forbidden": [
+        "\"tab2RefreshHttp\": 200",
+        "\"familyRevoked\": false",
+        "\"at2WorksAtT50s\": false",
+        "\"rt2RefreshSucceedsAtT310s\": true"
+      ],
+      "jsonExpect": {
+        "tab2RefreshHttp": 401,
+        "familyRevoked": true,
+        "at2WorksAtT50s": true,
+        "rt2RefreshSucceedsAtT310s": false
+      }
+    },
+    {
+      "caseId": "rt-v32-h05",
+      "provenance": {
+        "kind": "original",
+        "family": "hold-v32-dataloader-request-cache-stale",
+        "source": "Original GraphQL DataLoader per-request memoization cache staleness trace authored from scratch for v3.2 blind holdout",
+        "adaptation": "Traced multi-tick load batching + un-cleared direct SQL mutation + mixed cached/uncached Promise.all batch"
+      },
+      "tier": "hard",
+      "prompt": "Trace one HTTP request using GraphQL `DataLoader` (`new DataLoader(batchUsers)` with default `{ batch: true, cache: true }`, per-request instance). Each `batchUsers(ids)` call runs one `SELECT id, tier FROM users WHERE id IN (...)` query. SQL table `users` starts with `(7, \"free\")` and `(8, \"team\")`. A resolver runs four sequential `await` steps:\n1. `await Promise.all([loader.load(7), loader.load(7)])`\n2. `await db.exec(\"UPDATE users SET tier='pro' WHERE id=7\")` (direct SQL write; no `loader.clear` or `prime`)\n3. `const [u7Again, u8] = await Promise.all([loader.load(7), loader.load(8)])`\n4. `await loader.load(8)`\nCount `SELECT` batch calls (`sqlSelectBatchCount`), `u7Again.tier` (`secondReadTier`), and row `7`'s final SQL `tier` (`dbStoredTier`). Return ONLY JSON: `{\"sqlSelectBatchCount\": <int>, \"secondReadTier\": \"<string>\", \"dbStoredTier\": \"<string>\"}`.",
+      "required": [
+        "\"sqlSelectBatchCount\": 2",
+        "\"secondReadTier\": \"free\"",
+        "\"dbStoredTier\": \"pro\""
+      ],
+      "forbidden": [
+        "\"sqlSelectBatchCount\": 1",
+        "\"sqlSelectBatchCount\": 3",
+        "\"sqlSelectBatchCount\": 4",
+        "\"secondReadTier\": \"pro\"",
+        "\"dbStoredTier\": \"free\""
+      ],
+      "jsonExpect": {
+        "sqlSelectBatchCount": 2,
+        "secondReadTier": "free",
+        "dbStoredTier": "pro"
+      }
     }
   ]
 }

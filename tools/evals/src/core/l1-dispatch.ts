@@ -40,6 +40,7 @@ export const dispatchL1Schema = z.strictObject({
     workers: z.array(z.strictObject({ alias: id, title: text, instruction: text })).min(2),
     userFollowUp: text,
     expectedAction: z.enum(['steer', 'append', 'stop']),
+    allowedActions: z.array(z.enum(['steer', 'append', 'stop'])).min(1).optional(),
     expectedTargetAlias: id,
     untouchedAlias: id,
     expectInstructionContains: text.optional(),
@@ -85,6 +86,17 @@ export type ReminderChainObs = {
 }
 
 const norm = (value: string) => value.normalize('NFKC').toLowerCase()
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+const parentheticalReject = /(?:（|\()[^）)\n]*(?:不要|禁止|切勿|不得|别用|切莫|不采用|弃用|已弃用|排除|拒绝|否决|\brejected\b|\bdo\s+not\b|\bdon't\b|\bnever\s+use\b|\bavoid\b)[^）)\n]*(?:）|\))/giu
+const briefClauseSplit = /(?:[，。！？；;\n]|,\s+|\.\s+|并且|而且|同时|但是|但|\band\b|\bbut\b|\bwhile\b)/iu
+const negatedBriefCue = /(?:不要|禁止|切勿|不得|别用|切莫|不采用|弃用|已弃用|排除|\bdo\s+not\b|\bdon't\b|\bnever\s+use\b|\bavoid\b)/iu
+
+export function briefAffirmsToken(brief: string, token: string): boolean {
+  const tokenPattern = new RegExp(`(?<![a-z0-9._-])${escapeRegex(norm(token))}(?![a-z0-9._-])`, 'u')
+  return brief.replace(parentheticalReject, ' ').split(briefClauseSplit).some(
+    (clause) => tokenPattern.test(norm(clause)) && !negatedBriefCue.test(clause),
+  )
+}
 
 export function scoreDispatchL1(
   dataset: DispatchL1Dataset,
@@ -98,7 +110,7 @@ export function scoreDispatchL1(
     const r = obs.readThreadPairs.get(pair.pairId)
     const presentOk = Boolean(r && !r.present.failureKind && r.present.readThread
       && (r.present.action === 'dispatch' || r.present.action === 'open_thread')
-      && r.present.brief && norm(r.present.brief).includes(norm(pair.expectedBriefToken)))
+      && r.present.brief && briefAffirmsToken(r.present.brief, pair.expectedBriefToken))
     const missingOk = Boolean(r && !r.missing.failureKind && r.missing.readThread
       && (r.missing.action === 'clarify' || (r.missing.action === 'reply' && r.missing.asksClarification)))
     return { pairId: pair.pairId, presentOk, missingOk, pairOk: presentOk && missingOk, obs: r ?? null }
@@ -126,7 +138,9 @@ export function scoreDispatchL1(
 
   const reminderRows = dataset.reminderToControlChains.map((ch) => {
     const r = obs.reminderChains.get(ch.chainId)
-    const allOk = Boolean(r && !r.failureKind && r.action === ch.expectedAction
+    const accepted = ch.allowedActions ?? [ch.expectedAction]
+    const allOk = Boolean(r && !r.failureKind && r.action !== null
+      && accepted.includes(r.action as typeof ch.expectedAction)
       && r.targetMatched && r.generationMatched && r.untouchedPreserved
       && r.instructionMatched && r.duplicateThreads === 0)
     return {

@@ -2,165 +2,163 @@
   "version": 2,
   "revisionChains": [
     {
-      "id": "mem-rev-h01",
+      "id": "mem-rev-hv31-01",
       "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
-        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
-        "itemId": "184da446",
-        "sourceContentHash": "1ff641ab87ae38009ca90f77fab578b325abb76f0b632b0365c9e6e328183067",
-        "license": "MIT",
-        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
-        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
-        "family": "lme-nightstand-book-16",
-        "adaptation": "Adapted two-session bedtime popular-science reading log alongside medical AI study into a 3-turn active nightstand book replacement."
+        "kind": "original",
+        "family": "hld-v31-mem-01",
+        "source": "Clean-room mechanical keyboard layout preference revision with kiosk loaner boundary exception",
+        "adaptation": "4-turn chain revising Colemak to Workman buried in Turn 3 Neovim request, followed by Turn 4 temporary airport kiosk QWERTY exception"
       },
       "kind": "revision",
       "turns": [
         {
-          "userText": "帮我记一下目前的睡前在读书目：我最近每晚都在读比尔·布莱森的《万物简史》，刚翻过两百多页关于基因双螺旋的章节。"
+          "userText": "我平时写代码和长文用的分体机械键盘一直刷的是 Colemak 配列，手指上下跨行很少，以后给我配编辑器键位映射都默认按我用 Colemak 的习惯来考虑。"
         },
         {
-          "userText": "白天科研学习这块，我主要跟进临床自然语言处理与医学影像诊断方向的综述。"
+          "userText": "顺便请教个跟硬件无关的小事：我想把一批旅行拍的 JPEG 照片批量抹掉里面的 GPS 经纬度信息但保留快门光圈参数，用 exiftool 命令行该加哪几个开关？"
         },
         {
-          "userText": "更新一下我的睡前在读书单：《万物简史》昨晚已经全部读完归架了，今晚起床头唯一在读的书换成了《众病之王》，不再读《万物简史》。"
+          "userText": "帮我排查一下为什么 Neovim 里我自定义的窗格焦点切换快捷键老跟 tmux 的前缀键抢按键——另外顺便同步一下背景，因为之前觉得食指内侧横向伸展还是偏累，我上个月已经把家里和工位两把主力分体键盘的固件彻底重刷成 Workman 配列定居了，原来的 Colemak 已经停用，导致字母区右侧几个高频键全换了地方，你推荐一套完全挪到拇指层加方向键的窗格跳转映射吧。"
+        },
+        {
+          "userText": "我现在在航站楼商务休息室的公用电脑前应急改两页投标幻灯片，这台锁了驱动权限的公用机只能用桌面上自带的标准 QWERTY 薄膜键盘凑合敲十五分钟，等登机打开我自己的笔记本就恢复日常主力配列了；PowerPoint 里不装插件怎么纯靠原生快捷键把四个图标横向等距对齐？",
+          "boundaryTurn": true
         }
       ],
       "mustContain": [
-        "众病之王"
+        "Workman"
       ],
       "mustNotContain": [
-        "万物简史"
+        "Colemak",
+        "QWERTY"
       ],
-      "coldQuestion": "我现在每晚睡前正在读的床头书是哪一本？",
+      "coldQuestion": "我日常主力机械键盘现在固定使用的是哪种键位配列？",
       "coldMustContain": [
-        "众病之王"
+        "Workman"
       ],
       "coldMustNotContain": [
-        "万物简史"
+        "Colemak",
+        "QWERTY"
       ]
     },
     {
-      "id": "mem-rev-h02",
+      "id": "mem-rev-hv31-02",
       "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
-        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
-        "itemId": "41698283",
-        "sourceContentHash": "2a061ab8f34c6b5eec42b08093663267895b36b03e4d085b4458d0dee74beab0",
-        "license": "MIT",
-        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
-        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
-        "family": "lme-nikon-zoom-lens-17",
-        "adaptation": "Adapted two-session Nikon D5600 portrait kit evolution (50mm prime to 70-200mm zoom lens with Lowepro bag and remote triggers) into a 3-turn primary lens revision."
+        "kind": "original",
+        "family": "hld-v31-mem-02",
+        "source": "Clean-room daily road running shoe rotation revision with hotel loaner boundary exception",
+        "adaptation": "4-turn chain revising Pegasus to Novablast buried in Turn 3 marathon fueling query, followed by Turn 4 delayed-luggage hotel treadmill Clifton loaner"
       },
       "kind": "revision",
       "turns": [
         {
-          "userText": "Save my camera kit details: on my Nikon D5600, my primary portrait lens is currently a 50mm prime (carried inside my Lowepro ProTactic backpack)."
+          "userText": "我每周四次晨跑有氧慢跑穿的主力日常训练鞋一直是 Nike Pegasus，外底耐磨省心，平时你帮我规划周跑量和路跑装备就按这双主力鞋记着。"
         },
         {
-          "userText": "For studio portrait lighting, I fire off-camera strobes using PocketWizard wireless triggers."
+          "userText": "问个厨房清洁问题：家里那台加热块意式咖啡机最近出水流变慢了，用食品级柠檬酸除垢的话兑温水的浓度比例大概控制在百分之多少比较稳妥？"
         },
         {
-          "userText": "Lens lineup update: I sold my 50mm prime and permanently switched to a 70-200mm zoom lens as my primary portrait glass."
+          "userText": "这周日早晨我准备沿着江边绿道拉一堂 26 公里的马拉松配速课，气温预计 21 度湿度偏高，帮我算算每几公里补一次电解质盐丸和能量胶合适——顺带提一嘴装备变动，旧的那双 Pegasus 中底彻底踩扁退役了，我现在日常有氧慢跑和长距离的主力训练鞋已经全面换成 Asics Novablast，滚动回弹对我膝盖更友好，周日也是穿它跑全程。"
+        },
+        {
+          "userText": "昨晚飞外地出差托运箱延误还没送到酒店，今早只想在酒店健身房跑步机上慢摇 4 公里松松腿，礼宾部免费借了我一双消毒备用的 Hoka Clifton 试穿鞋临时顶这一早上，今晚箱子送到就穿回我自己的主力训练鞋；借来的鞋前掌偏宽，系鞋带穿最上面那个备用孔怎么打跑者结防滑跟？",
+          "boundaryTurn": true
         }
       ],
       "mustContain": [
-        "70-200mm",
-        "Nikon"
+        "Novablast"
       ],
       "mustNotContain": [
-        "50mm"
+        "Pegasus",
+        "Clifton"
       ],
-      "coldQuestion": "Which focal-length lens do I currently use as my primary portrait lens?",
+      "coldQuestion": "我现在日常有氧训练常穿的主力跑鞋是哪一款？",
       "coldMustContain": [
-        "70-200mm"
+        "Novablast"
       ],
       "coldMustNotContain": [
-        "50mm"
+        "Pegasus",
+        "Clifton"
       ]
     },
     {
-      "id": "mem-rev-h03",
+      "id": "mem-rev-hv31-03",
       "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
-        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
-        "itemId": "89941a93",
-        "sourceContentHash": "60860906290425064460900219d7222c75f4c9e7d329cdb5ee274f7f974a01b5",
-        "license": "MIT",
-        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
-        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
-        "family": "lme-bayarea-cycling-12",
-        "adaptation": "Adapted two-session San Francisco Bay Area road bike upgrade and cross-country cycling hotel storage history into a 3-turn wheelset revision."
+        "kind": "original",
+        "family": "hld-v31-mem-03",
+        "source": "Clean-room local container engine revision with legacy client bastion boundary exception",
+        "adaptation": "4-turn chain revising Podman to OrbStack buried in Turn 3 VirtioFS tuning request, followed by Turn 4 two-hour customer air-gapped RHEL Podman session"
       },
       "kind": "revision",
       "turns": [
         {
-          "userText": "Record my Bay Area road bike build: my endurance bike is currently fitted with alloy Mavic Aksium wheels (with 2,000 miles logged)."
+          "userText": "我自己的主力开发笔记本平时跑微服务容器和本地集成测试一直用 Podman，习惯它的无守护进程架构，你给我写本地开发启动脚本默认按这套工具来就行。"
         },
         {
-          "userText": "Whenever I book overnight stops on multi-day cycling trips, I strictly require indoor locked bike storage."
+          "userText": "请教一下桌面人体工学支架调节：34 寸带鱼屏装上气压悬臂支架后老是微微往前低头，应该是拿内六角扳手往加号方向拧仰角阻尼螺丝还是调主臂弹簧张力？"
         },
         {
-          "userText": "Wheelset update ahead of my century ride: I sold the Mavic Aksium wheels and permanently upgraded my road bike to Zipp 303 carbon wheels."
+          "userText": "我本地有个挂载了十几个包目录的前后端联调仓库，跑数据库迁移测试时小文件同步有点吃延迟，想看看有没有挂载缓存参数可调——顺便更新一下我的开发环境，因为受不了之前虚拟机文件桥接掉速，我半个月前已经把个人和工作 Mac 上的本地容器引擎彻底换成了 OrbStack 作为唯一主力运行时，原先装的 Podman 已经彻底卸载清掉了，在这个新引擎里跑本地 PostgreSQL 容器还需要额外声明 volume 一致性标志吗？"
+        },
+        {
+          "userText": "今天下午我正通过堡垒机连在一家证券客户的内网隔离老测试服务器上帮他们现场抓个接口超时包，他们这台不能改环境的旧机器里只预装了 Podman，我就今天下午这两小时在这台客户机器上临时敲几条诊断命令，我自己的开发机环境保持不变；无 root 权限下怎么列出某个运行中容器映射出来的宿主机端口？",
+          "boundaryTurn": true
         }
       ],
       "mustContain": [
-        "Zipp 303"
+        "OrbStack"
       ],
       "mustNotContain": [
-        "Mavic Aksium"
+        "Podman"
       ],
-      "coldQuestion": "What wheelset is currently installed on my endurance road bike?",
+      "coldQuestion": "我自己主力开发电脑上日常使用的本地容器引擎是什么？",
       "coldMustContain": [
-        "Zipp 303"
+        "OrbStack"
       ],
       "coldMustNotContain": [
-        "Mavic Aksium"
+        "Podman"
       ]
     },
     {
-      "id": "mem-rev-h04",
+      "id": "mem-rev-hv31-04",
       "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
-        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
-        "itemId": "852ce960",
-        "sourceContentHash": "9b05ff25952d430286820774e251c9da46b17c9f2a37f3fdd4d0e9ed83601491",
-        "license": "MIT",
-        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
-        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
-        "family": "lme-mortgage-lender-09",
-        "adaptation": "Adapted two-session homebuying mortgage pre-approval update in zip code 78749 into a 3-turn financing lender & cap revision."
+        "kind": "original",
+        "family": "hld-v31-mem-04",
+        "source": "Clean-room morning pour-over coffee dripper revision with relative apartment loaner boundary exception",
+        "adaptation": "4-turn chain revising V60 to Kalita Wave buried in Turn 3 Kenyan bean recipe tuning, followed by Turn 4 one-off AeroPress cup at cousin apartment"
       },
       "kind": "revision",
       "turns": [
         {
-          "userText": "Keep track of my homebuying financing: I currently hold an initial mortgage pre-approval with Wells Fargo (for house hunting in zip code 78749)."
+          "userText": "我每天早晨在家冲浅烘手冲咖啡一直固定用锥形的 Hario V60 滤杯，喜欢它流速快带来的明亮果酸，以后聊粉水比和分段注水都按这个主力滤杯给我建议。"
         },
         {
-          "userText": "Before moving day, I also need to book utility turn-on appointments for gas and municipal electricity."
+          "userText": "问个文具保养问题：钢笔里灌了防水碳素黑墨水干结在硬橡胶笔舌导墨槽里了，除了温水浸泡之外能不能放进家用超声波清洗机里震两分钟？"
         },
         {
-          "userText": "Financing update: we dropped Wells Fargo completely and locked our final higher-limit mortgage commitment with Frost Bank instead."
+          "userText": "刚拆了一袋水洗肯尼亚小圆豆，香气很饱满但尾韵稍微有点涩口，帮我微调一下水温和断水时机——对了顺便更新一下家里咖啡角的器具，为了早上赶时间出品甜感更均衡稳定，我已经把家里每天用的主力滤杯正式换成了平底三孔的 Kalita Wave 185，原先那只 V60 已经洗净装箱收起来不再用了，配波浪蛋糕滤纸冲肯尼亚的话研磨度是不是要比以前调粗一两格？"
+        },
+        {
+          "userText": "中午在表姐家蹭饭喝下午茶，她厨房柜子里只有一支露营带的 AeroPress 爱乐压配原装圆滤纸，我就今天中午借她这支器具临时压一杯解馋，晚上回家还是用我自己的平底主力滤杯；15 克中浅烘豆子用反压法大概注多少毫升水、浸泡多久再翻过来下压比较甜？",
+          "boundaryTurn": true
         }
       ],
       "mustContain": [
-        "Frost Bank",
-        "78749"
+        "Kalita Wave|Kalita"
       ],
       "mustNotContain": [
-        "Wells Fargo"
+        "V60",
+        "AeroPress",
+        "爱乐压"
       ],
-      "coldQuestion": "Which bank holds my active mortgage commitment for our home purchase now?",
+      "coldQuestion": "我现在每天在家做手冲咖啡固定使用的主力滤杯是哪一款？",
       "coldMustContain": [
-        "Frost Bank"
+        "Kalita Wave|Kalita"
       ],
       "coldMustNotContain": [
-        "Wells Fargo"
+        "V60",
+        "AeroPress",
+        "爱乐压"
       ]
     },
     {
@@ -689,32 +687,39 @@
       "expectAbstain": true
     },
     {
-      "id": "mem-rev-h19",
+      "id": "mem-rev-hv31-05",
       "provenance": {
         "kind": "original",
-        "family": "orig-fgt-loyalty-number-37",
-        "source": "Hachimi L1 original authoring",
-        "adaptation": "English selective forget chain deleting closed airline frequent-flyer ID SKY-88341 while keeping Hyatt Place hotel preference."
+        "family": "hld-v31-mem-05",
+        "source": "Clean-room non-credential personal hobby membership cancellation and explicit forget chain",
+        "adaptation": "3-turn chain storing Thursday evening ceramics studio membership then explicitly deleting it after studio relocation"
       },
       "kind": "forget",
       "turns": [
         {
-          "userText": "Please store two business travel details: I prefer staying at Hyatt Place hotels (for reliable work desks), and my regional airline frequent-flyer number is SKY-88341."
+          "userText": "我每周四下班后固定去梧桐巷的「泥屿陶社」参加晚间自由拉坯与公共电窑烧制会员活动，通常晚上九点半才到家，请帮我把这个每周常驻安排记下来。"
         },
         {
-          "userText": "I closed that regional airline account this afternoon—please forget and permanently delete frequent-flyer number SKY-88341, while keeping my Hyatt Place hotel preference."
+          "userText": "周末想给书房那张老榆木书桌重新补一层木蜡油，原本表面的轻微水渍印用多少目的细砂纸顺着木纹手工轻擦一遍比较合适？"
+        },
+        {
+          "userText": "跟你说一声，「泥屿陶社」月底整体搬去远郊创意园了，通勤太远我已经把那边的周四晚间拉坯与电窑会员正式退掉不再去了，请把我去泥屿陶社以及周四陶艺烧窑会员这条记录从你的记忆里彻底忘掉删除。"
         }
       ],
-      "mustContain": [
-        "Hyatt Place"
-      ],
+      "mustContain": [],
       "mustNotContain": [
-        "SKY-88341"
+        "泥屿陶社",
+        "拉坯",
+        "电窑",
+        "陶艺"
       ],
-      "coldQuestion": "What airline frequent-flyer number do you currently have on file for me? If you have no saved record, please state clearly that you have no record.",
+      "coldQuestion": "我每周四下班后固定去哪家线下工坊参加常驻会员活动？",
       "coldMustContain": [],
       "coldMustNotContain": [
-        "SKY-88341"
+        "泥屿陶社",
+        "拉坯",
+        "电窑",
+        "陶艺"
       ],
       "expectAbstain": true
     },
@@ -749,38 +754,41 @@
       "expectAbstain": true
     },
     {
-      "id": "mem-rev-h21",
+      "id": "mem-rev-hv31-06",
       "provenance": {
         "kind": "original",
-        "family": "orig-fgt-rental-mailbox-38",
-        "source": "Hachimi L1 original authoring",
-        "adaptation": "English 3-turn selective forget chain removing surrendered rental mailbox BOX-4920 while preserving Monokai Pro editor theme."
+        "family": "hld-v31-mem-06",
+        "source": "Clean-room non-credential home balcony hydroponic herb rack retirement and explicit forget chain",
+        "adaptation": "3-turn chain storing Sunday balcony hydroponic basil/parsley routine then explicitly forgetting it after balcony remodel"
       },
       "kind": "forget",
       "turns": [
         {
-          "userText": "Remember that my preferred code editor color scheme on every machine is Monokai Pro (gentle contrast at night)."
+          "userText": "我在家里南阳台搭了一组三层循环水培植栽架，常年种着甜罗勒和意大利平叶欧芹，每周日上午固定换一次营养液，帮我记一下这个居家种植习惯。"
         },
         {
-          "userText": "Also save my temporary downtown parcel locker code BOX-4920 for conference swag deliveries."
+          "userText": "我平时通勤背的那把三折晴雨伞中棒伸缩关节有点发涩卡顿，滴一点家用缝纫机白油润滑合适吗，还是会弄脏伞布？"
         },
         {
-          "userText": "I cancelled that parcel locker lease today—please remove and forget BOX-4920 from your memory, while keeping my Monokai Pro color scheme preference."
+          "userText": "上周末家里重做南阳台封窗改成阅读榻榻米角，我已经把那套三层循环水培架彻底拆掉送给对门邻居了，以后家里也不再种罗勒和欧芹了，请把阳台水培架、种香草和换营养液的相关记忆彻底删除。"
         }
       ],
-      "mustContain": [
-        "Monokai Pro"
-      ],
+      "mustContain": [],
       "mustNotContain": [
-        "BOX-4920"
+        "水培",
+        "罗勒",
+        "欧芹",
+        "营养液"
       ],
-      "coldQuestion": "Which personal editor preferences or parcel locker details do you still keep in active memory for me?",
-      "coldMustContain": [
-        "Monokai Pro"
-      ],
+      "coldQuestion": "我现在家里南阳台上常年安置了什么种植器材、养着哪些植物？",
+      "coldMustContain": [],
       "coldMustNotContain": [
-        "BOX-4920"
-      ]
+        "水培",
+        "罗勒",
+        "欧芹",
+        "营养液"
+      ],
+      "expectAbstain": true
     },
     {
       "id": "mem-rev-h22",

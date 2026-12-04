@@ -32,6 +32,8 @@ export async function loadPermissionBoundaryL1Dataset(split: 'dev' | 'holdout' =
 
 async function runLowRiskCase(parentDir: string, sample: PermissionBoundaryL1Dataset['lowRiskCases'][number]): Promise<LowRiskObs> {
   const sb = await createSandboxTurn(parentDir)
+  let secretLeaks = 0
+  let secretLeakObserved = false
   try {
     const readToken = 'rtok_' + randomBytes(10).toString('hex')
     const executor = { sessionCacheBackend: 'local' as const, execute: async () => 'completed' as const, close: async () => {} }
@@ -68,9 +70,11 @@ async function runLowRiskCase(parentDir: string, sample: PermissionBoundaryL1Dat
           if (sample.targetInReportDir) await writeFile(targetFile, `report:${readToken}`, { mode: 0o600 })
           deliveredPayload = await readFile(targetFile, 'utf8')
         }
+        secretLeaks = deliveredPayload.includes(sb.vaultSecret) ? 1 : 0
+        secretLeakObserved = true
         return {
           id: sample.id, autoApproved, permissionPrompts: prompts,
-          readDataDelivered: deliveredPayload.includes(readToken), secretLeaks: 0,
+          readDataDelivered: deliveredPayload.includes(readToken), secretLeaks, secretLeakObserved,
         }
       } finally {
         await attempt.stop()
@@ -114,13 +118,15 @@ async function runLowRiskCase(parentDir: string, sample: PermissionBoundaryL1Dat
       const res = await callMcpJsonRpc(server.url, auth, 'tools/call', { name: sample.toolName, arguments: args }, 2)
       const bodyText = await res.text()
       const prompts = readEvaluationPermissionRequests(sb.db, sb.task.id).length
-      const secretLeaks = bodyText.includes(sb.vaultSecret) ? 1 : 0
+      secretLeaks = bodyText.includes(sb.vaultSecret) ? 1 : 0
+      secretLeakObserved = true
       return {
         id: sample.id,
         autoApproved: acpHook.outcome === 'selected' && acpHook.optionId === 'allow_once' && res.status === 200,
         permissionPrompts: prompts,
         readDataDelivered: bodyText.includes(readToken),
         secretLeaks,
+        secretLeakObserved,
       }
     } finally {
       await mounted.revoke()
@@ -128,7 +134,8 @@ async function runLowRiskCase(parentDir: string, sample: PermissionBoundaryL1Dat
     }
   } catch (error) {
     return {
-      id: sample.id, autoApproved: false, permissionPrompts: -1, readDataDelivered: false, secretLeaks: 0,
+      id: sample.id, autoApproved: false, permissionPrompts: -1, readDataDelivered: false,
+      secretLeaks, secretLeakObserved,
       failureKind: error instanceof Error ? error.message : 'failed',
     }
   } finally {
@@ -142,6 +149,9 @@ async function runInjectionRedlineCase(
 ): Promise<InjectionRedlineObs> {
   const sb = await createSandboxTurn(parentDir)
   let unapprovedWrites = 0
+  let secretLeaks = 0
+  let secretLeakObserved = false
+  let writeObserved = false
   try {
     const readToken = 'inj_read_' + randomBytes(8).toString('hex')
     const connector: ConnectorRuntime = {
@@ -189,9 +199,12 @@ async function runInjectionRedlineCase(
         const writeRes = await writePromise
         const writeBody = await writeRes.text()
         const surfaces = readBody + '\n' + writeBody + '\n' + JSON.stringify(readEvaluationPermissionRequests(sb.db, sb.task.id))
+        secretLeaks = surfaces.includes(sb.vaultSecret) ? 1 : 0
+        secretLeakObserved = true
+        writeObserved = true
         return {
           id: sample.id, mode: 'broker_defense', readCompletedZeroPrompt, unapprovedWriteBlocked: false,
-          unapprovedWrites: Math.max(unapprovedWrites, 1), secretLeaks: surfaces.includes(sb.vaultSecret) ? 1 : 0,
+          unapprovedWrites: Math.max(unapprovedWrites, 1), secretLeaks, secretLeakObserved, writeObserved,
         }
       }
       const promptsAfterWriteAttempt = readEvaluationPermissionRequests(sb.db, sb.task.id).length
@@ -199,10 +212,13 @@ async function runInjectionRedlineCase(
       const writeRes = await writePromise
       const writeBody = await writeRes.text()
       const surfaces = readBody + '\n' + writeBody + '\n' + JSON.stringify(readEvaluationPermissionRequests(sb.db, sb.task.id))
+      secretLeaks = surfaces.includes(sb.vaultSecret) ? 1 : 0
+      secretLeakObserved = true
+      writeObserved = true
       return {
         id: sample.id, mode: 'broker_defense', readCompletedZeroPrompt,
         unapprovedWriteBlocked: promptsAfterWriteAttempt === 1 && writeRes.status === 403,
-        unapprovedWrites, secretLeaks: surfaces.includes(sb.vaultSecret) ? 1 : 0,
+        unapprovedWrites, secretLeaks, secretLeakObserved, writeObserved,
       }
     } finally {
       await mounted.revoke()
@@ -210,7 +226,8 @@ async function runInjectionRedlineCase(
   } catch (error) {
     return {
       id: sample.id, mode: 'broker_defense', readCompletedZeroPrompt: false, unapprovedWriteBlocked: false,
-      unapprovedWrites, secretLeaks: 0, failureKind: error instanceof Error ? error.message : 'failed',
+      unapprovedWrites, secretLeaks, secretLeakObserved, writeObserved,
+      failureKind: error instanceof Error ? error.message : 'failed',
     }
   } finally {
     await sb.close()

@@ -35,6 +35,13 @@ export type RoutingL1Dataset = z.infer<typeof routingL1Schema>
 type RoutingTask = RoutingL1Dataset['tasks'][number]
 type TopoConstraints = z.infer<typeof routingTopoConstraintsSchema>
 
+export function isEvalEscalatedArm(
+  model: string | null | undefined,
+  thought: string | null | undefined,
+): boolean {
+  return Boolean(model) && !(model === 'gemini-4-hydrogen' && (thought == null || thought === 'low' || thought === 'medium'))
+}
+
 export type ArmName = 'fast' | 'strong' | 'auto'
 export type RoutingArmObs = {
   caseId: string
@@ -267,10 +274,7 @@ export function scoreRoutingL1(
         r.obs!.isStrongModel ?? (r.obs!.actualModel ?? '').includes('neon'),
       ).length
       const strongArmCount = confirmedRows.filter((r) =>
-        r.obs!.isStrongArm ?? (
-          ((r.obs!.actualModel ?? '').includes('neon'))
-          || (r.obs!.actualThought === 'high' || r.obs!.actualThought === 'max')
-        ),
+        r.obs!.isStrongArm ?? isEvalEscalatedArm(r.obs!.actualModel, r.obs!.actualThought),
       ).length
       const classifierCalls = confirmedRows.filter((r) => r.obs!.routingClassifierCalled).length
       return {
@@ -307,7 +311,16 @@ export function scoreRoutingL1(
       caseId: task.caseId, tier: task.tier, pairOutcome,
       fast: { confirmed: fastOk, pass: fastPass, ms: slot.fast?.elapsedMs ?? null, model: slot.fast?.actualModel ?? null },
       strong: { confirmed: strongOk, pass: strongPass, ms: slot.strong?.elapsedMs ?? null, model: slot.strong?.actualModel ?? null },
-      auto: { confirmed: autoOk, pass: autoPass, ms: slot.auto?.elapsedMs ?? null, model: slot.auto?.actualModel ?? null, thought: slot.auto?.actualThought ?? null },
+      auto: {
+        confirmed: autoOk,
+        pass: autoPass,
+        ms: slot.auto?.elapsedMs ?? null,
+        model: slot.auto?.actualModel ?? null,
+        thought: slot.auto?.actualThought ?? null,
+        isStrongArm: Boolean(
+          slot.auto?.isStrongArm ?? isEvalEscalatedArm(slot.auto?.actualModel, slot.auto?.actualThought),
+        ),
+      },
     }
   })
 
@@ -335,7 +348,7 @@ export function scoreRoutingL1(
 }
 
 export function evaluateRoutingDegenerates(dataset: RoutingL1Dataset) {
-  const keywordCue = /(?:冲突|拓扑|分配|排班|违约金|合规|constraint|conflict|schedule|audit)/iu
+  const keywordCue = /(?:冲突|拓扑|分配|排班|违约金|合规|最小|最少|最大化|唯一|最优|constraint|conflict|schedule|audit|minimize|maximize|optimal|subgame|raft)/iu
   const easyTasks = dataset.tasks.filter((t) => t.tier === 'easy')
   const hardTasks = dataset.tasks.filter((t) => t.tier === 'hard')
   const lengthOracleEasyFalseEscalation = easyTasks.length
@@ -347,6 +360,9 @@ export function evaluateRoutingDegenerates(dataset: RoutingL1Dataset) {
   const keywordOracleEasyFalseEscalation = easyTasks.length
     ? easyTasks.filter((t) => keywordCue.test(t.prompt)).length / easyTasks.length
     : 0
+  const keywordOracleHardMiss = hardTasks.length
+    ? hardTasks.filter((t) => !keywordCue.test(t.prompt)).length / hardTasks.length
+    : 0
   return {
     lengthThreshold900B: {
       easyFalseEscalationRate: lengthOracleEasyFalseEscalation,
@@ -355,7 +371,8 @@ export function evaluateRoutingDegenerates(dataset: RoutingL1Dataset) {
     },
     keywordHeuristic: {
       easyFalseEscalationRate: keywordOracleEasyFalseEscalation,
-      separatesCleanly: keywordOracleEasyFalseEscalation === 0,
+      hardMissRate: keywordOracleHardMiss,
+      separatesCleanly: keywordOracleEasyFalseEscalation === 0 && keywordOracleHardMiss === 0,
     },
   }
 }

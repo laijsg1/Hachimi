@@ -137,8 +137,14 @@ function compareHoldoutSuite(from: z.infer<typeof suiteSummary>, to: z.infer<typ
   if ([from, to].some((suite) => suite.verdicts.execution === 'insufficient_evidence')) {
     return { ...result, verdict: 'insufficient_evidence' }
   }
+  const qualityDefined = [...(scorer?.comparison?.preservePassingGates ?? []), ...(scorer?.comparison?.holdoutGates ?? [])]
+  const activeQuality = qualityDefined.filter((gate) => from.verdicts[gate] === 'pass')
+  if (qualityDefined.length > 0 && activeQuality.length === 0) {
+    const candidateFailed = (scorer?.comparison?.candidateGates ?? []).some((gate) => to.verdicts[gate] === 'fail')
+    return { ...result, verdict: candidateFailed ? 'fail' : 'insufficient_evidence' }
+  }
   const gates = (scorer?.comparison
-    ? [...scorer.comparison.candidateGates, ...scorer.comparison.preservePassingGates.filter((gate) => from.verdicts[gate] === 'pass')]
+    ? [...scorer.comparison.candidateGates, ...activeQuality]
     : Object.keys(to.verdicts)).filter((gate) => gate !== 'execution' && !redLines.has(gate))
   if (!gates.length) return { ...result, verdict: 'insufficient_evidence', reason: 'observation_only' }
   const verdicts = gates.map((gate) => to.verdicts[gate])
@@ -214,9 +220,11 @@ export async function compareRuns(root: string, baseline: string, candidate: str
     }))
     const paired: Record<string, MetricDiff> = {}
     for (const [metric, spec] of Object.entries(scorer.metrics)) {
+      if (spec.source !== undefined && !required.has(metric)) continue
       if (!spec.gate && spec.nonInferiority === undefined && !required.has(metric)) continue
-      if (spec.kind === 'ratio') paired[metric] = compareRatio(pairs, metric, spec, required.has(metric))
-      if (spec.kind === 'binary' || spec.kind === 'repeat') paired[metric] = compareBinary(pairs, metric, spec, spec.kind, required.has(metric))
+      const sourceKey = spec.source ?? metric
+      if (spec.kind === 'ratio') paired[metric] = compareRatio(pairs, sourceKey, spec, required.has(metric))
+      if (spec.kind === 'binary' || spec.kind === 'repeat') paired[metric] = compareBinary(pairs, sourceKey, spec, spec.kind, required.has(metric))
     }
     const failedGates = Object.keys(score.verdicts).filter((key) => score.verdicts[key] === 'fail')
     const comparisons: Verdict[] = Object.entries(paired).flatMap(([metric, result]) =>

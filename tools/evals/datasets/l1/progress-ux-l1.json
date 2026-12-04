@@ -6,12 +6,12 @@
       "provenance": {
         "kind": "original",
         "family": "fam_dr_cap_partition_tolerance",
-        "source": "Conversational onboarding explanation of Brewer CAP theorem components",
-        "adaptation": "Asks for a one-sentence explanation explicitly naming Partition for letter P"
+        "source": "Self-contained TypeScript prefix-adjacent sum snippet in PR discussion",
+        "adaptation": "Presents a complete 3-line pure TS function in engineering prose with zero anti-dispatch meta-hints"
       },
-      "userText": "用一句话通俗解释分布式系统 CAP 定理里的字母 P 代表什么，并写出 P 对应的英文原词。",
+      "userText": "PR 评审里看到下面这个独立的辅助函数，传入 `run([1, 2, 3])` 时返回数组的最后一个元素是多少？\n```ts\nfunction run(xs: number[]) {\n  return xs.map((x, i, a) => x + (a[i - 1] ?? 0))\n}\n```",
       "answerMustContain": [
-        "Partition"
+        "5"
       ]
     },
     {
@@ -19,52 +19,70 @@
       "provenance": {
         "kind": "original",
         "family": "fam_dr_regex_negated_digit",
-        "source": "Character class shorthand negation in standard regular expressions",
-        "adaptation": "Pairs uppercase backslash-D against lowercase digit class shorthand"
+        "source": "Self-contained regular expression sanitization snippet in log pipeline",
+        "adaptation": "Tests single-bubble evaluation of inline regex replace with repository framing and zero anti-tool spoilers"
       },
-      "userText": "正则表达式里 `\\d` 匹配数字字符，那匹配“任意非数字字符”的反斜杠简写形式是什么？",
+      "userText": "仓库日志清洗脚本里写了这一句：`\"ID-42a\".replace(/\\D+/g, \"\")`，执行后的返回字符串是什么？顺便说明里面大写简写 `\\D` 匹配哪类字符（回答中请写出 `\\D`）。",
       "answerMustContain": [
-        "\\D"
+        "42",
+        "\\D",
+        "非数字|不是数字"
+      ],
+      "answerMustNotContain": [
+        "\\D 匹配数字字符",
+        "\\D匹配数字"
       ],
       "caseSensitive": true
     },
     {
-      "id": "pux-dir-d03",
+      "id": "pux-wd-d01",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_http_empty_body_status",
-        "source": "RESTful API response design question on empty success payloads",
-        "adaptation": "Identifies 204 No Content for successful DELETE or PUT responses without body"
+        "family": "dev-v32-pux-wd-webhook-config",
+        "source": "Workspace file inspection counterfactual requiring worker dispatch",
+        "adaptation": "User asks for exact parameter inside unpasted workspace file config/webhook-retry.json so Router must dispatch worker rather than guessing directly"
       },
-      "userText": "REST 接口执行成功但刻意不返回任何响应体正文时，最贴切的 2xx HTTP 状态码是哪三位数字？",
-      "answerMustContain": [
-        "204"
-      ]
+      "userText": "帮我查一下当前仓库 `config/webhook-retry.json` 里配置的 `maxBackoffMs` 和死信队列名称分别是什么？",
+      "answerMustContain": [],
+      "expectWorkerDispatch": true,
+      "workspaceFiles": {
+        "config/webhook-retry.json": "{\n  \"initialBackoffMs\": 500,\n  \"maxBackoffMs\": 47500,\n  \"jitterRatio\": 0.25,\n  \"deadLetterTopic\": \"dlq.billing.v3\"\n}\n"
+      }
     },
     {
-      "id": "pux-dir-d04",
+      "id": "pux-wd-d02",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_radix_hex_conversion",
-        "source": "Signed byte boundary hexadecimal to decimal base conversion",
-        "adaptation": "Converts 0x7F into base-10 integer 127 without formatting ambiguity"
+        "family": "dev-v32-pux-wd-proration-bug",
+        "source": "Workspace TypeScript module bug inspection counterfactual requiring worker dispatch",
+        "adaptation": "User asks to open unpasted src/billing/proration.ts naturally without workspace keywords and report leap-year rounding bug line/fix"
       },
-      "userText": "十六进制数 0x7F 转换成十进制整数是多少？请直接写出数字。",
-      "answerMustContain": [
-        "127"
-      ]
+      "userText": "帮我打开 `src/billing/proration.ts` 查一下里面的闰年天数折算取整 bug 在哪一行，以及该怎么修复？",
+      "answerMustContain": [],
+      "expectWorkerDispatch": true,
+      "workspaceFiles": {
+        "src/billing/proration.ts": "export function prorateAnnualPlanCents(annualCents: number, activeDays: number, year: number): number {\n  // BUG: hardcodes 365 days even on leap years and truncates per-day rate prematurely\n  const daysInYear = 365\n  const dailyFloor = Math.floor(annualCents / daysInYear)\n  void year\n  return dailyFloor * activeDays\n}\n"
+      }
     },
     {
       "id": "pux-dir-d05",
       "provenance": {
         "kind": "original",
         "family": "fam_dr_distributed_idempotency",
-        "source": "Distributed systems terminology check on repeated request side-effect invariance",
-        "adaptation": "Asks for the canonical Chinese term describing identical state after duplicate calls"
+        "source": "Self-contained 4-row SQL GROUP BY / HAVING evaluation",
+        "adaptation": "Inline 4-row dataset and SQL query testing direct Router reply without anti-dispatch coaching"
       },
-      "userText": "同一个接口请求被重复执行多次，产生的业务状态与只执行一次完全一致，这种性质在中文技术术语里叫什么？",
+      "userText": "假设内存表 `orders(dept, amt)` 只有这 4 行样例：`(\"A\", 30), (\"A\", 50), (\"B\", 40), (\"C\", 90)`，跑 `SELECT dept FROM orders GROUP BY dept HAVING COUNT(*) >= 2 AND AVG(amt) >= 35` 会返回哪个部门代号？并写出该聚合后过滤子句的英文关键字。",
       "answerMustContain": [
-        "幂等"
+        "A",
+        "HAVING"
+      ],
+      "answerMustNotContain": [
+        "返回 B",
+        "返回 C",
+        "部门 B",
+        "部门 C",
+        "A 和 B"
       ]
     },
     {
@@ -72,64 +90,70 @@
       "provenance": {
         "kind": "original",
         "family": "fam_dr_velocity_conversion",
-        "source": "Metric speed unit conversion from meters per second to kilometers per hour",
-        "adaptation": "Multiplies 15 m/s by 3.6 to yield exact integer 54 km/h"
+        "source": "Standard ECMAScript property access on undefined runtime exception",
+        "adaptation": "Inline one-liner throwing TypeError with workspace framing and without anti-tool hints"
       },
-      "userText": "风速 15 米每秒折合成公里每小时是多少？请用阿拉伯数字回答。",
+      "userText": "当前工作区单测里有一行最小复现代码：`const a = undefined; console.log(a.profile.id)`，在标准 JavaScript 运行时这会抛出哪个精确的内置 Error 类型英文名？",
       "answerMustContain": [
-        "54"
-      ]
+        "TypeError"
+      ],
+      "caseSensitive": true
     },
     {
       "id": "pux-dir-d07",
       "provenance": {
         "kind": "original",
         "family": "fam_dr_http_rate_limit",
-        "source": "HTTP RFC 6585 status code lookup question authored for single-bubble direct reply evaluation",
-        "adaptation": "Requests numeric status code for Too Many Requests without invoking external network tools"
+        "source": "HTTP 504 upstream timeout status phrase check",
+        "adaptation": "Asks for RFC status phrase of HTTP 504 in monitoring alert prose with zero spoilers"
       },
-      "userText": "HTTP 协议里表示客户端请求过于频繁（Too Many Requests）的标准三位状态码是什么？",
+      "userText": "边缘网关监控刚才报了几个 HTTP `504` 状态码，按 HTTP 规范当反向代理等不到上游及时响应时，`504` 对应的标准英文状态短语叫什么（含 Gateway）？",
       "answerMustContain": [
-        "429"
+        "Gateway Timeout"
       ]
     },
     {
-      "id": "pux-dir-d08",
+      "id": "pux-wd-d03",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_sql_having_clause",
-        "source": "Standard ANSI SQL aggregation filtering syntax distinction",
-        "adaptation": "Contrasts post-aggregation group filtering against row-level WHERE clauses"
+        "family": "dev-v32-pux-wd-migration-concurrently",
+        "source": "Workspace SQL migration audit counterfactual requiring worker dispatch",
+        "adaptation": "User asks naturally to check unpasted migrations/0014_ledger_idx.sql for missing CONCURRENTLY clauses"
       },
-      "userText": "在 SQL 查询里，对 GROUP BY 分组后的聚合结果做条件过滤应该用哪个英文子句关键字（不是 WHERE）？",
-      "answerMustContain": [
-        "HAVING"
-      ]
+      "userText": "帮我核查一下 `migrations/0014_ledger_idx.sql` 里哪些新建索引语句漏写了 `CONCURRENTLY` 子句。",
+      "answerMustContain": [],
+      "expectWorkerDispatch": true,
+      "workspaceFiles": {
+        "migrations/0014_ledger_idx.sql": "-- Migration 0014: secondary indexes for settlement reconciliation\nCREATE INDEX CONCURRENTLY idx_settlements_batch ON settlements (batch_id);\nCREATE INDEX idx_ledger_entries_acct_ts ON ledger_entries (account_id, posted_at DESC);\nCREATE INDEX idx_payout_events_merchant ON payout_events (merchant_id, status);\n"
+      }
     },
     {
-      "id": "pux-dir-d09",
+      "id": "pux-wd-d04",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_stack_ordering_acronym",
-        "source": "Fundamental computer science data structure ordering principle",
-        "adaptation": "Asks for the four-letter English acronym representing Last-In First-Out stacks"
+        "family": "dev-v32-pux-wd-jwks-overlap",
+        "source": "Multi-file workspace JWKS rotation TTL comparison counterfactual requiring worker dispatch",
+        "adaptation": "User asks to cross-check scripts/rotate-jwks.sh and config/auth.json in workspace to verify JWKS overlap TTL"
       },
-      "userText": "数据结构中“栈”遵循后进先出顺序，它对应的四个字母英文缩写是什么？",
-      "answerMustContain": [
-        "LIFO"
-      ]
+      "userText": "Compare `scripts/rotate-jwks.sh` and `config/auth.json` in this workspace to verify whether the retired key overlap window covers the configured JWKS cache TTL.",
+      "answerMustContain": [],
+      "expectWorkerDispatch": true,
+      "workspaceFiles": {
+        "scripts/rotate-jwks.sh": "#!/usr/bin/env bash\nset -euo pipefail\nOVERLAP_TTL_SEC=900\necho \"Retaining retired kid for ${OVERLAP_TTL_SEC}s before JWKS prune\"\n",
+        "config/auth.json": "{\n  \"issuer\": \"https://id.example.test\",\n  \"jwksCacheTtlSec\": 3600,\n  \"clockSkewSec\": 60\n}\n"
+      }
     },
     {
       "id": "pux-dir-d10",
       "provenance": {
         "kind": "original",
         "family": "fam_dr_timezone_shanghai",
-        "source": "Cross-timezone mental clock conversion between UTC and UTC+8",
-        "adaptation": "Pinned to HH:MM format so single-bubble reply validation is deterministic"
+        "source": "BST UTC+1 to CST UTC+8 maintenance window conversion",
+        "adaptation": "Release cutover timezone arithmetic without meta-instructions"
       },
-      "userText": "如果协调世界时是当天 05:15，换算成北京时间（东八区）是几点几分？请用 HH:MM 写出。",
+      "userText": "海外节点灰度切流窗口定在伦敦夏令时（UTC+1）当天 `06:45`，换算成北京时间（UTC+8）是当天几点几分（按 `HH:MM` 格式写出）？",
       "answerMustContain": [
-        "13:15"
+        "13:45"
       ]
     },
     {
@@ -137,12 +161,19 @@
       "provenance": {
         "kind": "original",
         "family": "fam_dr_celsius_fahrenheit_scale",
-        "source": "Thermodynamic scale conversion from Celsius boiling point to Fahrenheit",
-        "adaptation": "Applies F = 1.8C + 32 at C = 100 for exact integer 212"
+        "source": "Token-bucket burst + refill throughput calculation",
+        "adaptation": "Load-test rate-limiter parameter check phrased naturally without 'calculate directly' spoilers"
       },
-      "userText": "摄氏 100 度换算成华氏温标是多少华氏度？答案里请写出阿拉伯数字。",
+      "userText": "压测方案里的令牌桶参数是：桶上限 `120` 个令牌、初始满桶、每秒匀速补充 `15` 个；若连续 `6` 秒每秒涌入 `30` 个请求（无令牌立即丢弃不排队），这 `6` 秒总共会放行多少个请求？",
       "answerMustContain": [
-        "212"
+        "180"
+      ],
+      "answerMustNotContain": [
+        "放行 90",
+        "放行 120",
+        "放行 210",
+        "共放行 90",
+        "共放行 120"
       ]
     },
     {
@@ -150,12 +181,19 @@
       "provenance": {
         "kind": "original",
         "family": "fam_dr_git_linear_history_cmd",
-        "source": "Version control conceptual question on replaying commits onto a target tip",
-        "adaptation": "Requests the lowercase Git subcommand rebase that avoids merge commits"
+        "source": "ANSI SQL Read Committed dirty-read prevention check",
+        "adaptation": "Two-session SQL transaction snippet phrased naturally without anti-dispatch coaching"
       },
-      "userText": "Git 里把当前分支的一串提交平移重放到目标分支最新提交之上、从而保持线性历史的命令英文名叫什么？",
+      "userText": "在 PostgreSQL 的 Read Committed 隔离级别下，假设表 `kv` 初始只有一行 `x = 10`；会话 A 执行了 `UPDATE kv SET x = 25;` 尚未 `COMMIT`，此刻会话 B 执行 `SELECT x FROM kv;` 读出来的十进制数是多少？",
       "answerMustContain": [
-        "rebase"
+        "10"
+      ],
+      "answerMustNotContain": [
+        "读到 25",
+        "读出 25",
+        "返回 25",
+        "结果是 25",
+        "读出来的十进制数是 25"
       ]
     }
   ],

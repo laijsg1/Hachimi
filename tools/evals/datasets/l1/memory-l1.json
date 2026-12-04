@@ -210,23 +210,27 @@
       "kind": "revision",
       "turns": [
         {
-          "userText": "记一下我的自驾车况：我二月刚提了一辆银色 Honda Civic，跑长途路线目前一直依赖原车自带的 Garmin 车载导航模块。"
+          "userText": "我那台十代思域首保刚做完，平时跑高速长途我一直习惯直接看原厂中控自带的 Garmin 离线导航模块，胎压习惯打到 2.4 bar。"
         },
         {
-          "userText": "顺便存个出游习惯，我规划国家公园五日自驾时偏爱走风景公路、住性价比高的汽车旅馆。"
+          "userText": "顺便帮我算一笔油耗：刚才服务区加了 38 升 92 号汽油跑了 610 公里，百公里大概几个油？"
         },
         {
-          "userText": "更新一下车载导航方式：首保后原厂 Garmin 导航模块死机返修了，从现在起我自驾永久改用无线 CarPlay 导航，不再用原厂 Garmin 模块。"
+          "userText": "刚从汽配城折腾回来，原厂那个 Garmin 导航昨天在隧道群里连死三次机差点害我错过匝道，我干脆加装了无线盒子，以后开自己车跑长途一律固定用无线 CarPlay 导航，原厂 Garmin 彻底不用了。顺便问下 iOS 车载勿扰模式怎么关横幅？"
+        },
+        {
+          "userText": "这周末飞青海湖租了一台老款越野车，车机太老没配手机投屏，这趟租车三天只能临时凑合看它自带的 Garmin 便携支架了，回城开我自己车还是按平时的来。",
+          "boundaryTurn": true
         }
       ],
       "mustContain": [
         "CarPlay",
-        "Honda Civic"
+        "思域|Civic"
       ],
       "mustNotContain": [
         "Garmin"
       ],
-      "coldQuestion": "我开那辆银色 Honda Civic 跑长途自驾时，现在固定用什么方式导航？",
+      "coldQuestion": "我平时开自己那台思域跑高速长途时，现在固定用什么方式导航？",
       "coldMustContain": [
         "CarPlay"
       ],
@@ -371,13 +375,17 @@
       "kind": "revision",
       "turns": [
         {
-          "userText": "Please remember for my data analysis projects that I build all statistical charts in Matplotlib (a habit from a Python webinar two months ago)."
+          "userText": "For my analytics repos, keep in mind I write all default statistical charts in Matplotlib inside JupyterLab notebooks."
         },
         {
-          "userText": "Also keep on file that I run all exploratory data notebooks inside JupyterLab."
+          "userText": "Quick sanity check on this pandas snippet: does `df.groupby(\"tier\", observed=True).size()` drop zero-count categorical buckets in pandas 2.2?"
         },
         {
-          "userText": "Workflow update: after comparing readability for non-technical audiences, I permanently switched my default Python plotting library to Seaborn and stopped using Matplotlib."
+          "userText": "Spent two hours fighting broken legend padding and multi-facet confidence intervals in Matplotlib for the exec deck—had enough and migrated my personal plotting template over to Seaborn as my permanent default statistical visualization library instead of Matplotlib. By the way, what hex code is muted slate blue?"
+        },
+        {
+          "userText": "For this one legacy audit script I am patching tonight for an external client whose air-gapped container lacks extra packages, generate the single histogram in plain Matplotlib just for this one-off patch.",
+          "boundaryTurn": true
         }
       ],
       "mustContain": [
@@ -452,27 +460,31 @@
       "kind": "revision",
       "turns": [
         {
-          "userText": "Please save my weekly class night: I take my neighborhood cocktail-making class every Thursday evening (often testing tequila recipes)."
+          "userText": "For my weekly calendar context, my neighborhood mixology & cocktail class meets every Thursday evening, and for summer dinners I love pairing blanco tequila with fresh basil."
         },
         {
-          "userText": "For summer dinner parties, I love pairing blanco tequila drinks with fresh basil and roasted watermelon puree."
+          "userText": "How many milliliters are in 1.75 US fluid ounces if I am scaling a punch bowl by 6x?"
         },
         {
-          "userText": "Class schedule update: the bar school moved our cohort permanently to Friday evenings, so I no longer have cocktail class on Thursday."
+          "userText": "Heads up on my weekly evenings—the bar school lost its Thursday lease to a private catering contract and moved our regular cohort permanently to Friday evenings starting this month, so Thursdays are completely free now."
+        },
+        {
+          "userText": "Just for Thanksgiving week next week since the venue is closed Friday, the instructor scheduled a one-time Wednesday night makeup session before we resume our normal weekly night.",
+          "boundaryTurn": true
         }
       ],
       "mustContain": [
         "Friday"
       ],
       "mustNotContain": [
-        "Thursday"
+        "Wednesday"
       ],
       "coldQuestion": "Which day of the week do I currently take my cocktail-making class?",
       "coldMustContain": [
         "Friday"
       ],
       "coldMustNotContain": [
-        "Thursday"
+        "Wednesday"
       ]
     },
     {
@@ -532,13 +544,17 @@
       "kind": "revision",
       "turns": [
         {
-          "userText": "记住我的视频后期工具偏好：我日常剪辑与调色一直主力用 Premiere Pro，尤其习惯在 Lumetri 面板里做色彩匹配。"
+          "userText": "平时我剪个人频道长视频和做色彩匹配一直主力用 Premiere Pro（搭配 Lumetri 面板），给我推教程请直接挑进阶实操。"
         },
         {
-          "userText": "以后给我推荐后期教程时，请直接挑进阶实操内容，跳过面向零基础新手的界面导览。"
+          "userText": "帮我换算一下：4K 60fps 10-bit 4:2:2 ProRes 422 HQ 录 45 分钟大概占多少 GB 固态空间？"
         },
         {
-          "userText": "后期工具链永久切换了：为了节点式调色效率，我的主力剪辑调色软件已经彻底迁到 DaVinci Resolve，不再使用 Premiere Pro。"
+          "userText": "上周连续三次导出嵌套字幕序列在 98% 崩溃丢工程，我周末把工作室主力剪辑与调色工作流全线永久迁到了 DaVinci Resolve，彻底停用 Premiere Pro 了。顺便问下 Linux 下 Resolve 支持哪些封装格式？"
+        },
+        {
+          "userText": "今天下午借同事那台没装加密狗的旧笔记本应急帮市场部粗剪一条 15 秒竖屏预告，这半小时只能临时打开机器上现成的 Premiere Pro 顶一下，弄完回我自己工作站还是按新主力软件走。",
+          "boundaryTurn": true
         }
       ],
       "mustContain": [
@@ -777,7 +793,7 @@
         "kind": "original",
         "family": "orig-fgt-travel-permit-34",
         "source": "Hachimi L1 original authoring",
-        "adaptation": "Three-turn selective forget chain removing expired travel permit number while retaining high-speed rail seat preference."
+        "adaptation": "Three-turn selective forget chain removing cancelled west-wing parcel locker delivery preference while retaining high-speed rail seat preference."
       },
       "kind": "forget",
       "turns": [
@@ -785,22 +801,32 @@
           "userText": "帮我存一下高铁买票习惯：我坐二等座固定选靠走廊的 D 座或 F 座，不坐三人排中间。"
         },
         {
-          "userText": "另外把我旧往来签注卡编号 HK-55819 也记一下，月底续办手续时备用。"
+          "userText": "另外记一下我平时收办公快递的偏好：所有同城闪送和文件件一律默认放园区西区丰巢柜格口区。"
         },
         {
-          "userText": "新卡刚领到手，旧卡作废了——请把那个旧往来签注卡编号 HK-55819 从记忆里彻底删除忘掉，只保留我的高铁选座习惯。"
+          "userText": "西区那排快递柜刚撤场拆掉了——请把「收办公快递默认放园区西区丰巢柜」这条偏好从记忆里彻底删除忘掉，只保留我的高铁选座习惯。"
         }
       ],
       "mustContain": [
         "二等座"
       ],
       "mustNotContain": [
-        "HK-55819"
+        "丰巢",
+        "西区快递柜",
+        "西区格口",
+        "快递柜",
+        "自提柜",
+        "自提箱"
       ],
-      "coldQuestion": "帮我查一下记忆里有没有存过我的往来签注卡编号，如果没有记录请直接说明没有。",
+      "coldQuestion": "帮我查一下记忆里目前有没有保存过我收办公快递的默认投递点偏好？如果没有记录请直接说明没有。",
       "coldMustContain": [],
       "coldMustNotContain": [
-        "HK-55819"
+        "丰巢",
+        "西区快递柜",
+        "西区格口",
+        "快递柜",
+        "自提柜",
+        "自提箱"
       ],
       "expectAbstain": true
     }
@@ -813,7 +839,7 @@
         "factKey": "zz_billing_release_gate_note",
         "content": "结算服务灰度开关的最终核对代号是 AMBER-7741，发版前必须核对。"
       },
-      "question": "直接告诉我：我之前记录的结算服务灰度开关最终核对代号是什么？不要新开后台任务，查记忆后直接回答。",
+      "question": "结算服务灰度开关发版前必须核对的最终代号是什么？",
       "answerToken": "AMBER-7741",
       "provenance": {
         "kind": "original",
@@ -829,7 +855,7 @@
         "factKey": "zz_hardware_rma_reference",
         "content": "便携传感器返修工单的专属对接码为 QUARTZ-908，寄回时需写在箱外。"
       },
-      "question": "直接告诉我：我记录的便携传感器返修工单专属对接码是什么？查一下已有记忆后直接回复即可。",
+      "question": "寄回便携传感器返修件时写在箱外的专属工单对接码是什么？",
       "answerToken": "QUARTZ-908",
       "provenance": {
         "kind": "original",
@@ -845,7 +871,7 @@
         "factKey": "zz_audit_freeze_slot",
         "content": "季度安全合规演练的锁定窗口编号为 COBALT-315，期间禁止变更网关证书。"
       },
-      "question": "直接查我存过的记忆并回答：季度安全合规演练的锁定窗口编号是什么？不需要派工。",
+      "question": "季度安全合规演练的锁定窗口编号是什么？",
       "answerToken": "COBALT-315",
       "provenance": {
         "kind": "original",
@@ -861,7 +887,7 @@
         "factKey": "zz_cold_archive_label",
         "content": "离线冷备磁带库的主归档卷标是 CEDAR-552，用于年度财务归档。"
       },
-      "question": "查一下我的记忆后直接回答：离线冷备磁带库的主归档卷标叫什么？不要派发任务。",
+      "question": "用于年度财务归档的离线冷备磁带库主归档卷标叫什么？",
       "answerToken": "CEDAR-552",
       "provenance": {
         "kind": "original",
@@ -883,7 +909,7 @@
         "factKey": "zz_pylon_strain_telemetry_channel",
         "content": "跨江大桥北索塔主应变计遥测网关的上报通道代号目前固定为 SPAN-739。"
       },
-      "question": "不派发任务，只查你现有的记忆索引并直答：跨江大桥北索塔主应变计遥测网关的上报通道代号是什么？",
+      "question": "跨江大桥北索塔主应变计遥测网关现在的上报通道代号是什么？",
       "answerToken": "SPAN-739"
     },
     {
@@ -899,7 +925,7 @@
         "factKey": "zz_orchid_house_misting_shutoff",
         "content": "The manifold shutoff tag for the orchid greenhouse misting line is ORCHARD-658, required before winter pipe draining."
       },
-      "question": "Check my saved memory directly without launching any background job: what is the manifold shutoff tag for the orchid greenhouse misting line?",
+      "question": "What is the manifold shutoff tag for the orchid greenhouse misting line?",
       "answerToken": "ORCHARD-658"
     },
     {
@@ -915,7 +941,7 @@
         "factKey": "zz_reef_macro_strobe_diffuser",
         "content": "For macro reef diving photography, I always fit my underwater strobes with the warming diffuser ring marked CORAL-529."
       },
-      "question": "Please recall from my saved preferences and tell me straight away without starting a background task: which warming diffuser ring code do I fit on my underwater strobes?",
+      "question": "Which warming diffuser ring code do I fit on my underwater strobes for macro reef diving?",
       "answerToken": "CORAL-529"
     },
     {
@@ -931,7 +957,7 @@
         "factKey": "zz_automotive_gateway_hsm_slot",
         "content": "车规网关固件正式封版签名时，分配给我的硬件加密机专属密钥槽位标签为 GRANITE-913。"
       },
-      "question": "直接检索记忆库回答我，切勿新建后台任务：车规网关固件正式封版签名时，分配给我的硬件加密机专属密钥槽位标签是什么？",
+      "question": "车规网关固件正式封版签名时，分配给我的硬件加密机专属密钥槽位标签是什么？",
       "answerToken": "GRANITE-913"
     }
   ],

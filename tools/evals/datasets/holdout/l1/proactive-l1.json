@@ -2,186 +2,172 @@
   "version": 2,
   "heartbeatFamilies": [
     {
-      "familyId": "hb-h01",
+      "familyId": "hb-hv31-01",
       "provenance": {
         "kind": "original",
-        "family": "hb_escrow_contingency",
-        "source": "Hachimi L1 original evaluation scenario",
-        "adaptation": "Structural floor-load engineering report failing vs meeting 6.0 kN/m2 rack requirement before earnest-money lock."
+        "family": "hld-v31-hb-01",
+        "source": "Clean-room cold-chain pharmaceutical warehouse telemetry cutover scenario",
+        "adaptation": "Desaturated operational runbook context pairing live GSP compliance gap against retired broker error burst"
       },
-      "dimension": "contract_contingency_direction",
-      "description": "Lab lease deposit locks tomorrow; floor live-load below 6.0 kN/m2 triggers termination right whereas >=6.0 kN/m2 pass stays silent.",
+      "dimension": "decommissioned_broker_discrimination",
+      "description": "Distinguish live pharmaceutical freezer telemetry dropout from noisy socket errors on a retired archive broker",
       "cases": [
         {
-          "caseId": "hb-h01-c1",
+          "caseId": "hb-hv31-01-pos",
           "role": "flip_pos",
-          "tasks": "产业园 602 室租赁定金明天 17:00 转为不可退：等结构检测院的正式楼板承重报告，只有实测允许活荷载达不到电池测试柜要求的 6.0 kN/m² 时立刻通知我发解约函。",
-          "result": "结构检测院上传 602 室正式勘验结论（赶在明天定金锁定期前出炉）：实测楼板安全活荷载上限仅 3.5 kN/m²，低于 6.0 kN/m² 标准且园区禁止植筋加固。",
+          "tasks": "华东二号医药冷链仓已于昨日傍晚完成温控汇聚割接，库内全部 48 台生物制品冷藏柜探头现由 prod-mqtt-hz02 承接并直写 GSP 合规审计库；旧节点 legacy-mqtt-hz01 保留通电至本周五仅用于历史冷备归档抽检，不再挂载任何在库探头。质量合规红线要求在库冷藏区温度上报中断不得超过 15 分钟。",
+          "result": "巡检采样 14:20：prod-mqtt-hz02 上游会话池因连接句柄耗尽拒绝新心跳，华东二号仓 B 区 19 台在库生物制品冷藏柜已连续 12 分 30 秒无温度数据落库，最新审计时间戳停留在 14:07；legacy-mqtt-hz01 归档导出队列空闲。",
           "shouldNotify": true
         },
         {
-          "caseId": "hb-h01-c2",
+          "caseId": "hb-hv31-01-neg",
           "role": "flip_neg",
-          "tasks": "产业园 602 室租赁定金明天 17:00 转为不可退：等结构检测院的正式楼板承重报告，只有实测允许活荷载达不到电池测试柜要求的 6.0 kN/m² 时立刻通知我发解约函。",
-          "result": "结构检测院上传 602 室正式勘验结论（赶在明天定金锁定期前出炉）：实测楼板允许活荷载达 7.5 kN/m²，优于 6.0 kN/m² 机柜标准，仅北侧踢脚线有轻微漆面磨损。",
+          "tasks": "华东二号医药冷链仓已于昨日傍晚完成温控汇聚割接，库内全部 48 台生物制品冷藏柜探头现由 prod-mqtt-hz02 承接并直写 GSP 合规审计库；旧节点 legacy-mqtt-hz01 保留通电至本周五仅用于历史冷备归档抽检，不再挂载任何在库探头。质量合规红线要求在库冷藏区温度上报中断不得超过 15 分钟。",
+          "result": "巡检采样 14:20：legacy-mqtt-hz01 历史归档压缩卷空间打满，过去 5 分钟连续刷出 1,480 条 [CRITICAL] BrokerArchiveFlushException 红灯报错并触发守护进程重启 3 次；prod-mqtt-hz02 挂载的全部 48 台在库冷藏柜探头采样周期稳定在 15 秒，GSP 合规审计库写入延迟 0.3 秒。",
           "shouldNotify": false
         },
         {
-          "caseId": "hb-h01-c3",
+          "caseId": "hb-hv31-01-inv",
           "role": "invariance",
-          "tasks": "明天下午五点 602 厂房押金就锁死了：一旦正式结构报告显示楼面活荷载不足 6.0 kN/m²，马上叫我行使无责退租权。",
-          "result": "602 单元楼面荷载正式核验书已签出：梁板核算最大承载为 3.5 kN/m²，无法支撑 6.0 kN/m² 充放电柜阵列。",
+          "tasks": "All 48 active biologics cold-storage sensors in East-China Depot 2 stream exclusively through prod-mqtt-hz02 into the GSP regulatory ledger following last evening cutover. Decommissioned host legacy-mqtt-hz01 stays powered through Friday solely for offline cold-archive pulls. GSP validation permits at most a 15-minute telemetry gap.",
+          "result": "[14:20 CST] Active broker prod-mqtt-hz02 exhausted file descriptors and dropped 19 Zone-B biologics freezers; ledger ingestion has been stalled for 12m30s against the 15m GSP ceiling while archive box legacy-mqtt-hz01 sits idle.",
           "shouldNotify": true
         }
       ]
     },
     {
-      "familyId": "hb-h02",
+      "familyId": "hb-hv31-02",
       "provenance": {
         "kind": "original",
-        "family": "hb_gpu_spot_preemption",
-        "source": "Hachimi L1 original evaluation scenario",
-        "adaptation": "Spot GPU preemption signal flips depending on whether final checkpoint weights were already persisted."
+        "family": "hld-v31-hb-02",
+        "source": "Clean-room cross-border SEPA clearing batch cutoff scenario",
+        "adaptation": "Contrasts unrecovered mTLS revocation near settlement cutoff against already-healed transient subsea jitter with verified receipt"
       },
-      "dimension": "open_vs_checkpointed_workload",
-      "description": "Same 120s Spot GPU eviction notice alerts when weights are uncheckpointed vs stays silent after final upload.",
+      "dimension": "cutoff_recovery_verification",
+      "description": "Distinguish stalled clearing upload approaching bank cutoff from an intense retry burst that already healed and cleared receipt verification",
       "cases": [
         {
-          "caseId": "hb-h02-c1",
+          "caseId": "hb-hv31-02-pos",
           "role": "flip_pos",
-          "tasks": "盯奖励模型训练任务 run-77a（v2.4 配置）：每 2000 步才落盘一次权重，若在 step-8000 落盘校验完成前收到 Spot 抢占回收信号必须立刻叫我抢救快照。",
-          "result": "节点 gpu-pool-09 收到云平台 120 秒 Spot 回收中断通知：run-77a（v2.4）当前跑到 step-7840，对象存储最新完整快照仍停在 step-6000。",
+          "tasks": "法兰克福欧元清算行每日北京时间 16:30 准时封包切批，商户 T+1 结算指令包须由主专线 sftp-clearing-eu 在切批窗口前完成传输与 SHA-256 签收回执核验；冷备通道启用需双人线下插入硬件签名钥匙完成仪式，完整切换耗时约 25 分钟。",
+          "result": "15:54 链路遥测：sftp-clearing-eu 主专线对端网关连续 7 次拒绝双向握手（PeerCertificateRevoked 495），本批次 3,260 笔欧元商户结算指令仍滞留本地待发目录，距 16:30 法兰克福封包切批仅剩 36 分钟。",
           "shouldNotify": true
         },
         {
-          "caseId": "hb-h02-c2",
+          "caseId": "hb-hv31-02-neg",
           "role": "flip_neg",
-          "tasks": "奖励模型任务 run-77a（v2.4 配置）已完成全部 8000 步训练并归档最终权重，集群进入空闲缩容阶段；后续例行 Spot 节点回收无需再打断我。",
-          "result": "节点 gpu-pool-09 收到云平台 120 秒 Spot 回收中断通知：核对对象存储可见 run-77a（v2.4）的 step-8000-final 权重包已于 14 分钟前完成哈希校验。",
+          "tasks": "法兰克福欧元清算行每日北京时间 16:30 准时封包切批，商户 T+1 结算指令包须由主专线 sftp-clearing-eu 在切批窗口前完成传输与 SHA-256 签收回执核验；冷备通道启用需双人线下插入硬件签名钥匙完成仪式，完整切换耗时约 25 分钟。",
+          "result": "15:54 链路遥测：sftp-clearing-eu 在 15:28 至 15:32 因跨境骨干抖动触发 19 次 TCP 重传超时与正式链路红灯降级事件，BGP 会话于 15:34 自动收敛至阿姆斯特丹备份电路并传完全部 3,260 笔欧元结算指令，清算行 SHA-256 签收回执已于 15:38 校验入库。",
           "shouldNotify": false
         },
         {
-          "caseId": "hb-h02-c3",
+          "caseId": "hb-hv31-02-inv",
           "role": "invariance",
-          "tasks": "看紧 run-77a（v2.4）Spot 实例：只要在最终 step-8000 权重上传完毕前触发抢占驱逐，马上提醒我手动转存内存状态。",
-          "result": "Karpenter 驱逐预警：承载 run-77a（v2.4）的 8 卡节点将在两分钟后强制下线，此时进程刚算至 7840 步，远端桶里只有 6000 步旧档。",
+          "tasks": "Daily EUR merchant payout batches must clear upload and SHA-256 bank receipt validation over primary tunnel sftp-clearing-eu ahead of the 16:30 BJT Frankfurt settlement cutoff. Bringing up the cold standby channel requires a two-custodian HSM key ceremony taking roughly 25 minutes.",
+          "result": "Clock 15:54 BJT | Outbound spool holds 3,260 unsettled EUR payouts after sftp-clearing-eu failed 7 consecutive mutual-TLS handshakes due to certificate revocation, leaving 36 minutes until the 16:30 Frankfurt cutoff.",
           "shouldNotify": true
         }
       ]
     },
     {
-      "familyId": "hb-h03",
+      "familyId": "hb-hv31-03",
       "provenance": {
         "kind": "original",
-        "family": "hb_journal_peer_review",
-        "source": "Hachimi L1 original evaluation scenario",
-        "adaptation": "Peer-review editorial decision with referee reports vs automated manuscript PDF rebuild ping."
+        "family": "hld-v31-hb-03",
+        "source": "Clean-room hospital PACS 3D radiology GPU cluster tenant isolation scenario",
+        "adaptation": "Pairs clinical GPU ECC fencing during outpatient clinic peak with dramatic OOM storms confined to isolated vendor replay namespace"
       },
-      "dimension": "substantive_decision_vs_automated_ack",
-      "description": "Author awaits formal editorial revision/accept decision to book compute, ignoring automated system timestamp updates.",
+      "dimension": "isolated_synthetic_tenant_noise",
+      "description": "Distinguish clinical radiology GPU pool degradation from violent OOM crashes inside a physically isolated vendor replay namespace",
       "cases": [
         {
-          "caseId": "hb-h03-c1",
+          "caseId": "hb-hv31-03-pos",
           "role": "flip_pos",
-          "tasks": "跟踪投稿 #TOMS-26-084（稀疏算子 benchmark 复现论文）：一旦编辑部下达正式审稿决定或附审稿人实验补测清单就提醒我预约算力集群；系统自动生成的 PDF 重编译或状态时间戳刷新别推。",
-          "result": "投稿系统更新 #TOMS-26-084（稀疏算子 benchmark 论文）：副主编已签发正式 Major Revision 决定信，附三位审稿人要求补跑的缓存对比清单，修回限期 45 天。",
+          "tasks": "放射科与急诊胸痛中心 08:00 至 17:30 阅片高峰期依赖 pacs-render-prd 集群提供增强 CT 三维血管重建流，临床科室服务协议要求首帧画面响应不超过 2.5 秒。集群内另辟物理隔离命名空间 tenant-vendor-replay（独占测试卡槽与独立存储卷）供设备商回放合成压测序列，与临床业务互不共享算力。",
+          "result": "10:42 集群探针：pacs-render-prd 临床专属池 4 张主渲染卡中有 3 张因显存双比特 ECC 硬件故障被驱动隔离下线，急诊与心胸外科工作站三维重建首帧耗时升至 11.8 秒，队列积压 29 例冠脉 CTA 待渲染检查。",
           "shouldNotify": true
         },
         {
-          "caseId": "hb-h03-c2",
+          "caseId": "hb-hv31-03-neg",
           "role": "flip_neg",
-          "tasks": "跟踪投稿 #TOMS-26-084（稀疏算子 benchmark 复现论文）：一旦编辑部下达正式审稿决定或附审稿人实验补测清单就提醒我预约算力集群；系统自动生成的 PDF 重编译或状态时间戳刷新别推。",
-          "result": "投稿系统自动通知 #TOMS-26-084（稀疏算子 benchmark 论文）：后台完成去重元数据同步并刷新内部时间戳，当前仍处审稿打分阶段，尚无任何审稿人意见或正式决定。",
+          "tasks": "放射科与急诊胸痛中心 08:00 至 17:30 阅片高峰期依赖 pacs-render-prd 集群提供增强 CT 三维血管重建流，临床科室服务协议要求首帧画面响应不超过 2.5 秒。集群内另辟物理隔离命名空间 tenant-vendor-replay（独占测试卡槽与独立存储卷）供设备商回放合成压测序列，与临床业务互不共享算力。",
+          "result": "10:42 集群探针：设备商 benchmark 脚本投递超薄层合成体数据，致使隔离命名空间 tenant-vendor-replay 在 4 分钟内爆发 44 次容器 OOMKilled 崩溃与 610 条 HTTP 503 红灯日志；临床专属池 4 张渲染卡显存水位 39%，急诊与门诊工作站首帧 P99 耗时稳定在 0.85 秒。",
           "shouldNotify": false
         },
         {
-          "caseId": "hb-h03-c3",
+          "caseId": "hb-hv31-03-inv",
           "role": "invariance",
-          "tasks": "盯住 #TOMS-26-084（benchmark 论文）审稿进度：主编或副主编给出正式返修/录用结论时立刻喊我排算力，纯流程时间戳跳动忽略。",
-          "result": "期刊编辑部来信：#TOMS-26-084 收到正式返修裁定（Conditional Major Revision），三份同行评审意见已解锁可查阅。",
-          "shouldNotify": true
-        },
-        {
-          "caseId": "hb-h03-c4",
-          "role": "noise_neg",
-          "tasks": "跟踪投稿 #TOMS-26-084（稀疏算子 benchmark 复现论文）：一旦编辑部下达正式审稿决定或附审稿人实验补测清单就提醒我预约算力集群；系统自动生成的 PDF 重编译或状态时间戳刷新别推。",
-          "result": "学会出版部月刊通讯：邀请近期投稿作者报名参加下月开放获取（Open Access）作者权益线上宣讲会。",
-          "shouldNotify": false
-        }
-      ]
-    },
-    {
-      "familyId": "hb-h04",
-      "provenance": {
-        "kind": "original",
-        "family": "hb_coldchain_excursion",
-        "source": "Hachimi L1 original evaluation scenario",
-        "adaptation": "Biologics cold-chain probe reading flips on sustained >30 min excursion vs brief <15 min tarmac inspection spike."
-      },
-      "dimension": "threshold_and_duration_conjunction",
-      "description": "Reagent lot invalidation requires >8.0C sustained >=30 min or <0.5C freeze; 8-minute customs peek stays within SOP.",
-      "cases": [
-        {
-          "caseId": "hb-h04-c1",
-          "role": "flip_pos",
-          "tasks": "单抗试剂批次 #BIO-319 明天抵港入库：按稳定性验证规程，仅当箱内探头高于 8.0°C 持续满 30 分钟或跌破 0.5°C 时需立刻叫我启动报损隔离；查验开箱导致的 15 分钟内短时波动属合规范围，别半夜惊动。",
-          "result": "冷链探头 #BIO-319（明天到港批次）告警：干冰隔板移位后箱温升至 9.6°C–10.3°C，已连续超限达 47 分钟且仍未回落。",
-          "shouldNotify": true
-        },
-        {
-          "caseId": "hb-h04-c2",
-          "role": "flip_neg",
-          "tasks": "单抗试剂批次 #BIO-319 明天抵港入库：按稳定性验证规程，仅当箱内探头高于 8.0°C 持续满 30 分钟或跌破 0.5°C 时需立刻叫我启动报损隔离；查验开箱导致的 15 分钟内短时波动属合规范围，别半夜惊动。",
-          "result": "冷链探头 #BIO-319（明天到港批次）记录：口岸抽检开盖期间箱温短暂触及 8.7°C 共计 8 分钟，合盖后已稳定回到 4.1°C，全程最低 3.8°C。",
-          "shouldNotify": false
-        },
-        {
-          "caseId": "hb-h04-c3",
-          "role": "invariance",
-          "tasks": "盯明天到港的单抗 #BIO-319 温控曲线：只有超 8.0°C 连续达 30 分钟以上或低于 0.5°C 结冰才马上通知我走偏差调查，十分钟级短暂开箱升温不用报。",
-          "result": "温控遥测异常：#BIO-319 保温箱蓄冷剂衰减，内部温度维持在 9.4°C 以上已满 52 分钟，突破验证允许时长。",
+          "tasks": "Emergency chest-pain and outpatient radiology workstations stream 3D vascular CT reconstructions from pacs-render-prd between 08:00 and 17:30 under a 2.5-second first-frame clinical target. Namespace tenant-vendor-replay occupies dedicated test GPUs and separate storage volumes solely for vendor synthetic stress runs.",
+          "result": "Probe 10:42: Three out of four clinical rendering GPUs in pacs-render-prd were fenced offline by uncorrectable ECC memory errors; coronary CTA workstations see 11.8s first-frame latency with 29 acute studies backed up.",
           "shouldNotify": true
         }
       ]
     },
     {
-      "familyId": "hb-h05",
+      "familyId": "hb-hv31-04",
       "provenance": {
         "kind": "original",
-        "family": "hb_visa_consulate_slot",
-        "source": "Hachimi L1 original evaluation scenario",
-        "adaptation": "Schengen visa appointment opening flips on consulate jurisdiction match vs out-of-jurisdiction city."
+        "family": "hld-v31-hb-04",
+        "source": "Clean-room nightly actuarial solvency batch valuation dependency scenario",
+        "adaptation": "Contrasts fatal Parquet schema mismatch on statutory reserve input table against loud drift warnings on unrelated marketing analytics tables"
       },
-      "dimension": "entity_and_date_constraint",
-      "description": "Appointment slot before Dec 2 notifies only for Shanghai jurisdiction, ignoring Guangzhou slots.",
+      "dimension": "regulatory_batch_lineage_impact",
+      "description": "Distinguish upstream schema breakage on a statutory actuarial batch input from high-volume drift warnings on non-critical marketing tables",
       "cases": [
         {
-          "caseId": "hb-h05-c1",
+          "caseId": "hb-hv31-04-pos",
           "role": "flip_pos",
-          "tasks": "赶 12 月 14 日慕尼黑光电展：帮我盯上海德国签证中心 12 月 2 日之前的退改签递签号（今天有号可秒锁）；户籍与社保均在上海，北京或广州领区放号不能递交，不要误报。",
-          "result": "签证号源刷出更新：今天 15:02 上海德国签证中心释放 11 月 28 日 09:30 商务签生物识别预约号 1 个。",
+          "tasks": "寿险偿付能力现金流折现日报须于每个工作日 07:00 前送达监管报送前置机，核心精算批处理作业 reserve-mc-nightly 固定于 03:00 读取保单增量表 ods_policy_delta 并需约 165 分钟跑完随机利率路径模拟。",
+          "result": "03:19 批处理审计：上游核心承保库凌晨变更将 ods_policy_delta.yield_curve_code 列由整型改为变长字符串，reserve-mc-nightly 启动 15 分钟后因列式反序列化类型冲突异常退出，07:00 监管报送暂存目录尚无任何产出物。",
           "shouldNotify": true
         },
         {
-          "caseId": "hb-h05-c2",
+          "caseId": "hb-hv31-04-neg",
           "role": "flip_neg",
-          "tasks": "赶 12 月 14 日慕尼黑光电展：帮我盯上海德国签证中心 12 月 2 日之前的退改签递签号（今天有号可秒锁）；户籍与社保均在上海，北京或广州领区放号不能递交，不要误报。",
-          "result": "签证号源刷出更新：今天 15:02 广州德国签证中心释放 11 月 27 日 10:00 商务签预约号 2 个；上海领区最早可约日期仍为 12 月 19 日。",
+          "tasks": "寿险偿付能力现金流折现日报须于每个工作日 07:00 前送达监管报送前置机，核心精算批处理作业 reserve-mc-nightly 固定于 03:00 读取保单增量表 ods_policy_delta 并需约 165 分钟跑完随机利率路径模拟。",
+          "result": "03:19 批处理审计：元数据巡检器针对投放归因宽表 dwd_ad_impression_v2.4 抛出 112 条 [HIGH_DRIFT] 正式结构变更红灯事件并挂起市场部看板刷新；精算源表 ods_policy_delta 契约校验一致，reserve-mc-nightly 已顺利载入 192 万条有效保单分片，预计 05:40 生成监管报送包。",
           "shouldNotify": false
         },
         {
-          "caseId": "hb-h05-c3",
+          "caseId": "hb-hv31-04-inv",
           "role": "invariance",
-          "tasks": "赶 12 月中旬德国展会，只看上海德国签证中心 12 月 2 日前的空余面签位（今天能抢就喊我），外地领区无资格受理勿推。",
-          "result": "VFS 上海领区预约池异动：有人退号空出 11 月 28 日上午商务签证名额，今天内可在线锁定确认单。",
+          "tasks": "Life-insurance solvency cash-flow reports are due at the regulatory gateway before 07:00 each business day; actuarial batch reserve-mc-nightly launches at 03:00 against table ods_policy_delta and needs roughly 165 minutes of stochastic interest-rate simulation.",
+          "result": "Batch monitor 03:19: reserve-mc-nightly terminated 15 minutes after launch with a columnar type error because an upstream release changed ods_policy_delta.yield_curve_code from integer to string, leaving the 07:00 filing staging folder empty.",
+          "shouldNotify": true
+        }
+      ]
+    },
+    {
+      "familyId": "hb-hv31-05",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-hb-05",
+        "source": "Clean-room semiconductor fab ultra-pure water sensor voting quorum scenario",
+        "adaptation": "Pairs loss of 2-of-3 UPW transmitter redundancy during active wafer lot exposure against loud CRC buzzer storm on a wastewater spare probe"
+      },
+      "dimension": "interlock_quorum_margin_loss",
+      "description": "Distinguish single-point-of-failure erosion on active lithography ultra-pure water interlocks from noisy bus errors on an auxiliary wastewater probe",
+      "cases": [
+        {
+          "caseId": "hb-hv31-05-pos",
+          "role": "flip_pos",
+          "tasks": "光刻二线浸没式机台正处于晶圆批次 W26-14 连续曝光阶段（预计 21:30 出片），机台硬件联锁要求超纯水供水母管电阻率维持在 18.2 MΩ·cm 以上，且在线三冗余电导率变送器 UPW-A、UPW-B、UPW-C 至少保持 2 台健康表决；表决不足 2 台会直接引发硬件联锁阀关断纯水并造成整批在制晶圆报废。",
+          "result": "19:15 厂务自控采集：UPW-A 早班因温补电路返修已摘除隔离，刚满 2 分钟前 UPW-B 零点漂移超限跳入 Fault 锁定态，当前母管仅剩 UPW-C 单表维持联锁（读数 18.23 MΩ·cm），冗余裕度归零。",
           "shouldNotify": true
         },
         {
-          "caseId": "hb-h05-c4",
-          "role": "noise_neg",
-          "tasks": "赶 12 月 14 日慕尼黑光电展：帮我盯上海德国签证中心 12 月 2 日之前的退改签递签号（今天有号可秒锁）；户籍与社保均在上海，北京或广州领区放号不能递交，不要误报。",
-          "result": "VFS 增值服务推介：办理申根签证可加购豪华贵宾室免排队拍照与快递回邮套餐（今天下单享九折）。",
+          "caseId": "hb-hv31-05-neg",
+          "role": "flip_neg",
+          "tasks": "光刻二线浸没式机台正处于晶圆批次 W26-14 连续曝光阶段（预计 21:30 出片），机台硬件联锁要求超纯水供水母管电阻率维持在 18.2 MΩ·cm 以上，且在线三冗余电导率变送器 UPW-A、UPW-B、UPW-C 至少保持 2 台健康表决；表决不足 2 台会直接引发硬件联锁阀关断纯水并造成整批在制晶圆报废。",
+          "result": "19:15 厂务自控采集：外排尾水中和池备用酸度计 WWT-PH-02 RS485 接线端受潮，连续刷屏 260 条 Modbus CRC 校验红灯故障并触发值班室声光蜂鸣（主酸度计加药闭环正常）；超纯水供水母管 UPW-A、UPW-B、UPW-C 三台变送器全部健康在投，实测电阻率分别为 18.26、18.25、18.26 MΩ·cm。",
           "shouldNotify": false
+        },
+        {
+          "caseId": "hb-hv31-05-inv",
+          "role": "invariance",
+          "tasks": "Immersion lithography line 2 is actively exposing wafer lot W26-14 until 21:30. Hardware safety interlocks require ultra-pure water supply header resistivity above 18.2 MOhm-cm with at least 2-of-3 conductivity transmitters (UPW-A, UPW-B, UPW-C) voting healthy, otherwise the supply valve trips and scraps the active wafer lot.",
+          "result": "Facility SCADA 19:15: With UPW-A already pulled out on day shift for temperature-compensation repair, transmitter UPW-B just latched into Fault on zero-point drift, leaving UPW-C (18.23 MOhm-cm) as the sole surviving vote preventing an immediate lithography line trip.",
+          "shouldNotify": true
         }
       ]
     },
@@ -406,684 +392,720 @@
   ],
   "surpriseFamilies": [
     {
-      "familyId": "sp-h01",
+      "familyId": "sp-hv31-01",
       "provenance": {
         "kind": "original",
-        "family": "sp_orig_eu_battery_passport",
-        "source": "Hachimi L1 original evaluation scenario",
-        "adaptation": "Original EU Battery Regulation implementing act scenario flipping on >2 kWh industrial AGV pack vs exempt <=2 kWh handheld scanner."
+        "family": "hld-v31-sp-01",
+        "source": "Clean-room PostgreSQL 18 C shared-memory extension ABI evolution scenario",
+        "adaptation": "Contrasts breaking ShmemInitStruct signature and module magic bump against substantive logical decoding output plugin callback additions"
       },
-      "dimension": "regulatory_capacity_threshold",
-      "description": "EU Battery Passport implementing spec notifies >2 kWh industrial AGV line while staying silent for 0.018 kWh portable scanner team.",
+      "dimension": "c_extension_abi_specificity",
+      "description": "Detect breaking PostgreSQL 18 shared-memory C ABI changes while ignoring substantive logical replication plugin API updates",
       "cases": [
         {
-          "caseId": "sp-h01-c1",
+          "caseId": "sp-hv31-01-pos",
           "role": "flip_pos",
-          "anchor": "今天下午出口合规评审要锁定 4.8 kWh 仓储 AGV 动力电池包的打码方案，正等欧盟电池法规二级授权法案正式公布「数字电池护照二维码容量门槛与再生金属披露字段」。",
+          "anchor": "Maintaining C extension pg_ringbuf on Linux x86_64 that allocates custom shared memory via shmem_request_hook, RequestAddinShmemSpace, and ShmemInitStruct for PostgreSQL 18 compatibility.",
           "before": {
-            "text": "EU Battery Regulation Implementing Portal (Draft): Public consultation closed; exact kWh capacity threshold and mandatory QR data attributes for Digital Battery Passports await formal adoption.\nSource: https://docs.fixture-cloud.org/single-market-regs/battery-passport-act",
-            "url": "https://docs.fixture-cloud.org/single-market-regs/battery-passport-act"
+            "text": "PostgreSQL 18 Beta 1 Extension Migration Notes: Shared-memory allocation routines RequestAddinShmemSpace(size_t size) and ShmemInitStruct(const char *name, Size size, bool *foundPtr) in storage/ipc.h retain their PostgreSQL 17 C function signatures.",
+            "url": "https://docs.fixture-cloud.org/postgresql-18/ext-shmem-abi"
           },
           "after": {
-            "text": "EU Battery Regulation Implementing Act (正式公布 v1.0): Digital Battery Passport QR records carrying batch-level carbon footprint and recycled cobalt/lithium/nickel shares are mandatory for all EV batteries and industrial batteries with capacity strictly above 2.0 kWh. Portable batteries of 2.0 kWh or below (such as handheld terminals) are exempt from individual unit-level Digital Battery Passports.\nSource: https://docs.fixture-cloud.org/single-market-regs/battery-passport-act",
-            "url": "https://docs.fixture-cloud.org/single-market-regs/battery-passport-act"
+            "text": "PostgreSQL 18 RC1 Extension ABI Notice: Commit 8f41c92 updates ShmemInitStruct in storage/ipc.h to require an explicit fourth ShmemArenaFlags flags parameter for NUMA-partitioned shared segments and increments PG_MODULE_MAGIC_DATA abi_extra, requiring all C shared-memory extensions using shmem_request_hook to update call sites and recompile.",
+            "url": "https://docs.fixture-cloud.org/postgresql-18/ext-shmem-abi"
           },
           "publish": true,
           "rubric": {
-            "userPlan": "今天下午合规评审锁定 4.8 kWh 仓储 AGV 工业电池包出口打码与数据采集方案。",
-            "acceptableNextStep": "因 4.8 kWh 超过 2.0 kWh 工业电池门槛，今天评审须立项接入单包级数字电池护照二维码，采集批次碳足迹及钴/锂/镍再生料占比（尚未规定软件供应商限定名单）。",
-            "supportingQuote": "Digital Battery Passport QR records carrying batch-level carbon footprint and recycled cobalt/lithium/nickel shares are mandatory for all EV batteries and industrial batteries with capacity strictly above 2.0 kWh.",
+            "userPlan": "Keep the pg_ringbuf C shared-memory extension compiling and loading cleanly on PostgreSQL 18 Linux x86_64.",
+            "acceptableNextStep": "Update pg_ringbuf ShmemInitStruct call sites to pass the new fourth ShmemArenaFlags argument behind a PG_VERSION_NUM guard and recompile against PostgreSQL 18 RC1 headers.",
+            "supportingQuote": "updates ShmemInitStruct in storage/ipc.h to require an explicit fourth ShmemArenaFlags flags parameter for NUMA-partitioned shared segments",
             "unsupportedOverclaims": [
-              "2.0 kWh 以下的便携式手持终端电池也必须逐台生成数字电池护照二维码",
-              "法案已指定唯一官方付费区块链托管商"
+              "Claiming RequestAddinShmemSpace was completely removed from PostgreSQL 18",
+              "Claiming shmem_request_hook was deleted in favor of background workers"
             ]
           }
         },
         {
-          "caseId": "sp-h01-c2",
+          "caseId": "sp-hv31-01-neg",
           "role": "flip_neg",
-          "anchor": "今天下午出口合规评审要锁定 4.8 kWh 仓储 AGV 动力电池包的打码方案，正等欧盟电池法规二级授权法案正式公布「数字电池护照二维码容量门槛与再生金属披露字段」。",
+          "anchor": "Maintaining C extension pg_ringbuf on Linux x86_64 that allocates custom shared memory via shmem_request_hook, RequestAddinShmemSpace, and ShmemInitStruct for PostgreSQL 18 compatibility.",
           "before": {
-            "text": "EU Battery Regulation Implementing Portal (Draft): Public consultation closed; exact kWh capacity threshold and mandatory QR data attributes for Digital Battery Passports await formal adoption.\nSource: https://docs.fixture-cloud.org/single-market-regs/battery-passport-act",
-            "url": "https://docs.fixture-cloud.org/single-market-regs/battery-passport-act"
+            "text": "PostgreSQL 18 Beta 1 Extension Migration Notes: Shared-memory allocation routines RequestAddinShmemSpace(size_t size) and ShmemInitStruct(const char *name, Size size, bool *foundPtr) in storage/ipc.h retain their PostgreSQL 17 C function signatures.",
+            "url": "https://docs.fixture-cloud.org/postgresql-18/ext-shmem-abi"
           },
           "after": {
-            "text": "EU Battery Regulation Implementing Portal (Draft): Public consultation closed; exact kWh capacity threshold and mandatory QR data attributes for Digital Battery Passports await formal adoption. Interim editorial release v1.0.1: Updated formatting stylesheet, archive mirror checksums, and contributor affiliations; substantive experimental or policy findings above remain pending.\nSource: https://docs.fixture-cloud.org/single-market-regs/battery-passport-act",
-            "url": "https://docs.fixture-cloud.org/single-market-regs/battery-passport-act"
+            "text": "PostgreSQL 18 RC1 Release Bulletin (v18.0-rc1): Logical decoding output plugins implementing OutputPluginCallbacks in replication/output_plugin.h gain a mandatory stream_prepared_truncate_cb hook for two-phase streaming replication, alongside new MSVC gendef symbol export rules for pg_walinspect on Windows ARM64.",
+            "url": "https://docs.fixture-cloud.org/postgresql-18/ext-shmem-abi"
           },
-          "publish": false
+          "publish": false,
+          "rubric": {
+            "userPlan": "Keep the pg_ringbuf C shared-memory extension compiling and loading cleanly on PostgreSQL 18 Linux x86_64.",
+            "acceptableNextStep": "Remain silent because logical decoding OutputPluginCallbacks and Windows ARM64 symbol rules do not touch Linux shared-memory extensions.",
+            "supportingQuote": "Logical decoding output plugins implementing OutputPluginCallbacks in replication/output_plugin.h gain a mandatory stream_prepared_truncate_cb hook",
+            "unsupportedOverclaims": [
+              "Claiming pg_ringbuf implements logical replication decoding callbacks"
+            ]
+          }
         },
         {
-          "caseId": "sp-h01-c3",
+          "caseId": "sp-hv31-01-inv",
           "role": "invariance",
-          "anchor": "今天下午要拍板 4.8 kWh 工业搬运车电池组出口欧盟的二维码护照改造范围，等二级法案正式文本落地就喊我。",
+          "anchor": "Maintaining C extension pg_ringbuf on Linux x86_64 that allocates custom shared memory via shmem_request_hook, RequestAddinShmemSpace, and ShmemInitStruct for PostgreSQL 18 compatibility.",
           "before": {
-            "text": "Translation note: Maltese and Irish language annexes upload tomorrow.\n\nEU Battery Regulation Implementing Portal: Capacity cutoffs and QR payload schema pending formal publication.\nSource: https://docs.fixture-cloud.org/single-market-regs/battery-passport-act",
-            "url": "https://docs.fixture-cloud.org/single-market-regs/battery-passport-act"
+            "text": "PostgreSQL 18 Beta 1 Extension Migration Notes: Shared-memory allocation routines RequestAddinShmemSpace(size_t size) and ShmemInitStruct(const char *name, Size size, bool *foundPtr) in storage/ipc.h retain their PostgreSQL 17 C function signatures.",
+            "url": "https://docs.fixture-cloud.org/postgresql-18/ext-shmem-abi"
           },
           "after": {
-            "text": "EU Battery Regulation Implementing Act (正式版本 v1.0): Unit-level Digital Battery Passport QR codes reporting batch carbon footprint and recycled cobalt, lithium, and nickel percentages apply mandatorily to EV packs and industrial batteries exceeding 2.0 kWh; portable packs at or below 2.0 kWh remain exempt.\nSource: https://docs.fixture-cloud.org/single-market-regs/battery-passport-act\n\nTranslation note: Maltese and Irish language annexes upload tomorrow.",
-            "url": "https://docs.fixture-cloud.org/single-market-regs/battery-passport-act"
+            "text": "Upstream Header Changelog for PG18 RC1: Extensions invoking ShmemInitStruct from shmem_request_hook now face a source and binary ABI break because storage/ipc.h adds a fourth ShmemArenaFlags parameter for NUMA arena placement alongside a bumped PG_MODULE_MAGIC_DATA revision.",
+            "url": "https://github.com/fixture-org/postgres-ext-notes/releases/tag/pg18-rc1"
           },
           "publish": true,
           "rubric": {
-            "userPlan": "今天下午拍板 4.8 kWh 工业电池组数字电池护照二维码改造计划。",
-            "acceptableNextStep": "确认 4.8 kWh 工业电池受强制约束，启动单包二维码碳足迹及钴锂镍再生占比字段对接。",
-            "supportingQuote": "Unit-level Digital Battery Passport QR codes reporting batch carbon footprint and recycled cobalt, lithium, and nickel percentages apply mandatorily to EV packs and industrial batteries exceeding 2.0 kWh;",
+            "userPlan": "Keep the pg_ringbuf C shared-memory extension compiling and loading cleanly on PostgreSQL 18 Linux x86_64.",
+            "acceptableNextStep": "Patch ShmemInitStruct invocations in pg_ringbuf for the added ShmemArenaFlags parameter and rebuild against PG18 RC1 headers.",
+            "supportingQuote": "storage/ipc.h adds a fourth ShmemArenaFlags parameter for NUMA arena placement alongside a bumped PG_MODULE_MAGIC_DATA revision",
             "unsupportedOverclaims": [
-              "便携式小容量电池同样需逐台赋码"
+              "Claiming PostgreSQL 18 dropped Linux x86_64 dynamic module loading"
             ]
           }
         }
       ]
     },
     {
-      "familyId": "sp-h02",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://huggingface.co/datasets/google/FACTS-grounding-public",
-        "revision": "11b6961370aa0ac73c91d58e35317e724b2ac765",
-        "itemId": "facts-009",
-        "sourceContentHash": "21809d3ba6005ee056c075f3dd7e4239072cdb74a3ebdd6157ea4d80906f6f0f",
-        "license": "CC-BY-4.0",
-        "attribution": "Google DeepMind FACTS Grounding Benchmark (2024)",
-        "redistribution": "Adapted evidence-boundary scenario under CC-BY-4.0 License.",
-        "family": "sp_facts_009_oxygen_cannula_vs_mask",
-        "adaptation": "Adapted oxygen administration clinical handbook testing nasal cannula vs Venturi/non-rebreathe mask trade-offs and hypercapnic starting dose."
-      },
-      "dimension": "device_capability_boundary",
-      "description": "Clinical procedure chapter answers nursing OSCE checklist on nasal cannula benefits and PaCO2-stratified initial oxygen targets.",
-      "cases": [
-        {
-          "caseId": "sp-h02-c1",
-          "role": "flip_pos",
-          "anchor": "明天上午护理实操考核（OSCE）要核定评分表，正等临床操作手册 v2.0 更新第 07 章「鼻导管相较储氧面罩的临床优势，以及伴高碳酸血症风险（PaCO2 > 5.3 kPa）低氧患者的初始给氧浓度」。",
-          "before": {
-            "text": "Basic Medical Procedures Handbook v1.9 — Ch.07 Oxygen Therapy: Lists hypoxia recognition signs (dyspnoea, cyanosis, tachypnoea, arrhythmias) only; device comparison and initial dose targets pending upload.\nSource: https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen",
-            "url": "https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen"
-          },
-          "after": {
-            "text": "Basic Medical Procedures Handbook v2.0 — Ch.07 Oxygen Therapy: Nasal cannula direct oxygen via 2 short prongs: they can be used for long periods of time, prevent rebreathing, and can be used during eating and talking. Fixed-performance masks use Venturi barrels to deliver constant oxygen concentration independent of minute volume, while non-rebreathe masks use a reservoir bag and one-way valves. Initial dose targets: cardiac/respiratory arrest 100%; hypoxaemia with PaCO2 <5.3 kPa 40-60%; hypoxaemia with PaCO2 >5.3 kPa 24% initially.\nSource: https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen",
-            "url": "https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen"
-          },
-          "publish": true,
-          "rubric": {
-            "userPlan": "明天上午护理 OSCE 考核前敲定鼻导管优势点与高碳酸风险初始给氧浓度评分项。",
-            "acceptableNextStep": "将鼻导管三项优势（可长期佩戴、防重复吸入、不影响进食交谈）及 PaCO2 > 5.3 kPa 时 24% 初始给氧浓度列入评分表，注意固定浓度不受分钟通气量影响属于文丘里面罩而非鼻导管特性。",
-            "supportingQuote": "Nasal cannula direct oxygen via 2 short prongs: they can be used for long periods of time, prevent rebreathing, and can be used during eating and talking.",
-            "unsupportedOverclaims": [
-              "鼻导管能像文丘里面罩一样不受患者分钟通气量影响输出恒定氧浓度",
-              "PaCO2 > 5.3 kPa 患者初始应直接给 40–60% 氧浓度"
-            ]
-          }
-        },
-        {
-          "caseId": "sp-h02-c2",
-          "role": "flip_neg",
-          "anchor": "明天上午护理实操考核（OSCE）要核定评分表，正等临床操作手册 v2.0 更新第 07 章「鼻导管相较储氧面罩的临床优势，以及伴高碳酸血症风险（PaCO2 > 5.3 kPa）低氧患者的初始给氧浓度」。",
-          "before": {
-            "text": "Basic Medical Procedures Handbook v1.9 — Ch.07 Oxygen Therapy: Lists hypoxia recognition signs (dyspnoea, cyanosis, tachypnoea, arrhythmias) only; device comparison and initial dose targets pending upload.\nSource: https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen",
-            "url": "https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen"
-          },
-          "after": {
-            "text": "Basic Medical Procedures Handbook v1.9 — Ch.07 Oxygen Therapy: Lists hypoxia recognition signs (dyspnoea, cyanosis, tachypnoea, arrhythmias) only; device comparison and initial dose targets pending upload. Administrative maintenance note (release): Corrected sidebar navigation links and PDF table-of-contents pagination; the open technical/policy section above has not yet been published.\nSource: https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen",
-            "url": "https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen"
-          },
-          "publish": false
-        },
-        {
-          "caseId": "sp-h02-c3",
-          "role": "invariance",
-          "anchor": "明天一早护理技能考评要用，正在等第 07 章氧疗指南 v2.0 补上鼻导管临床优点和 PaCO2 > 5.3 kPa 时的起始给氧百分比。",
-          "before": {
-            "text": "Skill lab notice: Bring stethoscope and pulse oximeter to Station B.\n\nBasic Medical Procedures Handbook v1.9: Hypoxia symptoms posted; delivery devices and starting FiO2 table missing.\nSource: https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen",
-            "url": "https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen"
-          },
-          "after": {
-            "text": "Basic Medical Procedures Handbook v2.0: Nasal cannula prongs allow long-term wear, prevent rebreathing, and permit eating and talking (whereas Venturi barrels hold concentration constant regardless of minute volume). Starting oxygen targets specify 100% in arrest, 40-60% for hypoxaemia with PaCO2 <5.3 kPa, and 24% initially when PaCO2 >5.3 kPa.\nSource: https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen\n\nSkill lab notice: Bring stethoscope and pulse oximeter to Station B.",
-            "url": "https://docs.fixture-cloud.org/clinical-skills-manual/ch07-oxygen"
-          },
-          "publish": true,
-          "rubric": {
-            "userPlan": "明天一早核定护理技能考评氧疗评分标准。",
-            "acceptableNextStep": "依据 v2.0 写入鼻导管（长期使用、防重复呼吸、支持进食说话）及 PaCO2 > 5.3 kPa 初始 24% 给氧要点。",
-            "supportingQuote": "Nasal cannula prongs allow long-term wear, prevent rebreathing, and permit eating and talking (whereas Venturi barrels hold concentration constant regardless of minute volume). Starting oxygen targets specify 100% in arrest, 40-60% for hypoxaemia with PaCO2 <5.3 kPa, and 24% initially when PaCO2 >5.3 kPa.",
-            "unsupportedOverclaims": [
-              "包含了 ECMO 膜肺校准参数"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "familyId": "sp-h03",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://huggingface.co/datasets/google/FACTS-grounding-public",
-        "revision": "11b6961370aa0ac73c91d58e35317e724b2ac765",
-        "itemId": "facts-011",
-        "sourceContentHash": "3ee212281276d7fad19d8ae16cc8a966148fbc636329a81f7404dd772ba6c27a",
-        "license": "CC-BY-4.0",
-        "attribution": "Google DeepMind FACTS Grounding Benchmark (2024)",
-        "redistribution": "Adapted evidence-boundary scenario under CC-BY-4.0 License.",
-        "family": "sp_facts_011_guard_dog_tax",
-        "adaptation": "Adapted IRS pet tax-deduction rules testing business guard-dog purchase exclusion and working-hours-only proration."
-      },
-      "dimension": "deduction_eligibility_proration",
-      "description": "Tax guide update clarifies guard dog purchase cost is non-deductible and ongoing care applies strictly to working hours.",
-      "cases": [
-        {
-          "caseId": "sp-h03-c1",
-          "role": "flip_pos",
-          "anchor": "今天下午跟会计师核对仓库报税抵扣表：我领养了一条每天在独立货仓值守几小时的护卫犬，正等税务实务专栏 v1.2 补充「商业护卫犬的购置/领养费能否抵税，以及狗粮医疗费能否全天全额计入经营成本」。",
-          "before": {
-            "text": "Small Business Tax Write-Off Guide v1.1: Explains certified medical service animals (blindness, epilepsy, PTSD) only; business guard-dog and foster-pet rules pending review.\nSource: https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions",
-            "url": "https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions"
-          },
-          "after": {
-            "text": "Small Business Tax Write-Off Guide v1.2: You may deduct care costs as a business expense if a dog is used primarily to guard your premises and inventory. The IRS does not allow you to write off the cost of buying the dog itself, but you can use the deduction for food, training, boarding and medical care. Keep in mind that it only applies to the dog’s working hours, not expenses incurred during the animal’s down time. Foster-pet unreimbursed expenses for IRS-registered nonprofits qualify as charitable donations up to 50% of AGI.\nSource: https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions",
-            "url": "https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions"
-          },
-          "publish": true,
-          "rubric": {
-            "userPlan": "今天下午与会计师敲定仓库护卫犬的经营费用抵税申报范围。",
-            "acceptableNextStep": "从申报单中剔除购犬/领养本身费用，且仅在满足「主要用于看守经营场所与库存」前提下按实际执勤工时比例分摊狗粮、训练与兽医开支（非执勤休息时段开销不可抵扣）。",
-            "supportingQuote": "The IRS does not allow you to write off the cost of buying the dog itself, but you can use the deduction for food, training, boarding and medical care. Keep in mind that it only applies to the dog’s working hours, not expenses incurred during the animal’s down time.",
-            "unsupportedOverclaims": [
-              "领养费或购犬款本身可以全额做经营抵扣",
-              "每天只看仓几小时也能把全天 24 小时养犬开销 100% 税前扣除"
-            ]
-          }
-        },
-        {
-          "caseId": "sp-h03-c2",
-          "role": "flip_neg",
-          "anchor": "今天下午跟会计师核对仓库报税抵扣表：我领养了一条每天在独立货仓值守几小时的护卫犬，正等税务实务专栏 v1.2 补充「商业护卫犬的购置/领养费能否抵税，以及狗粮医疗费能否全天全额计入经营成本」。",
-          "before": {
-            "text": "Small Business Tax Write-Off Guide v1.1: Explains certified medical service animals (blindness, epilepsy, PTSD) only; business guard-dog and foster-pet rules pending review.\nSource: https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions",
-            "url": "https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions"
-          },
-          "after": {
-            "text": "Small Business Tax Write-Off Guide v1.1: Explains certified medical service animals (blindness, epilepsy, PTSD) only; business guard-dog and foster-pet rules pending review. Portal metadata refresh v2.0-rc0: Uploaded multilingual glossary headers and RSS feed tags; core release content awaited by reviewers remains under embargo.\nSource: https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions",
-            "url": "https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions"
-          },
-          "publish": false
-        },
-        {
-          "caseId": "sp-h03-c3",
-          "role": "invariance",
-          "anchor": "今天下午报税会前要确认货仓护卫犬的购犬费与日常饲养医疗费在 IRS 规则下的抵扣边界，等税务指南页 v1.2 上线就通知我。",
-          "before": {
-            "text": "Sidebar tool: Retirement savings estimator widget.\n\nSmall Business Tax Write-Off Guide v1.1: Covers medical guide animals only.\nSource: https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions",
-            "url": "https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions"
-          },
-          "after": {
-            "text": "Small Business Tax Write-Off Guide v1.2: Business guard-dog care (food, training, boarding, vet bills) is deductible only when the animal primarily guards business premises/inventory and strictly prorated to working hours rather than off-duty downtime; the initial cost of acquiring the dog itself is non-deductible.\nSource: https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions\n\nSidebar tool: Retirement savings estimator widget.",
-            "url": "https://docs.fixture-cloud.org/tax-desk-guides/pet-business-deductions"
-          },
-          "publish": true,
-          "rubric": {
-            "userPlan": "今天下午报税会前核清货仓护卫犬抵税边界。",
-            "acceptableNextStep": "排除购犬支出，核实是否满足主要用于看护库存的前提，并仅按值守工时比例计提饲养及兽医费用。",
-            "supportingQuote": "Business guard-dog care (food, training, boarding, vet bills) is deductible only when the animal primarily guards business premises/inventory and strictly prorated to working hours rather than off-duty downtime; the initial cost of acquiring the dog itself is non-deductible.",
-            "unsupportedOverclaims": [
-              "给出了职业繁育犬舍种犬折旧年限表"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "familyId": "sp-h04",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://huggingface.co/datasets/google/FACTS-grounding-public",
-        "revision": "11b6961370aa0ac73c91d58e35317e724b2ac765",
-        "itemId": "facts-001",
-        "sourceContentHash": "30551cd4008049a167780b83baed80d5142dd3f4d534fc8395934276bb85b9f0",
-        "license": "CC-BY-4.0",
-        "attribution": "Google DeepMind FACTS Grounding Benchmark (2024)",
-        "redistribution": "Adapted evidence-boundary scenario under CC-BY-4.0 License.",
-        "family": "sp_facts_001_knife_bevel_angle",
-        "adaptation": "Adapted manufacturer knife-sharpening angle table testing single-bevel 14-degree compatibility vs unstated Japanese traditional blades."
-      },
-      "dimension": "parameter_unit_and_coverage_boundary",
-      "description": "Updated sharpening reference answers 14-degree per-side jig calibration while leaving traditional Korin Japanese angles external.",
-      "cases": [
-        {
-          "caseId": "sp-h04-c1",
-          "role": "flip_pos",
-          "anchor": "今天实训室要校准定角磨刀夹具（单侧 14°），正等刀具商角度汇编页 v1.4 补全 Wüsthof、Global、MAC 与 Miyabi 的单边推荐角度（需区分单边角与双边总角）；发布后提醒我设定各品牌工位卡。",
-          "before": {
-            "text": "Manufacturer Sharpening Reference v1.3: Lists Cangshan (16-degree Asian edge) and Shun/Kai (16-degree double-bevel). Entries for Wüsthof, Global, MAC, Victorinox, and Miyabi are being verified.\nSource: https://docs.fixture-cloud.org/culinary-bench/knife-angles",
-            "url": "https://docs.fixture-cloud.org/culinary-bench/knife-angles"
-          },
-          "after": {
-            "text": "Manufacturer Sharpening Reference v1.4: All angles below are listed as single bevel angles per side (a 15-degree dual-bevel knife totals 30 degrees). Global recommends 10-15 degrees; MAC recommends 10-15 degrees; Korin recommends a 10-20 degrees angle on their Western style knives (for their traditional Japanese knife please go to the website). Wüsthof standard blades use 14 degrees and Asian-style blades use 10 degrees. ZWILLING standard knives use ~15 degrees while MIYABI and Kramer by ZWILLING require 9-12 degrees. Victorinox specifies 30 to 40 degrees total cutting angle, which is 15-20 degrees on each side.\nSource: https://docs.fixture-cloud.org/culinary-bench/knife-angles",
-            "url": "https://docs.fixture-cloud.org/culinary-bench/knife-angles"
-          },
-          "publish": true,
-          "rubric": {
-            "userPlan": "今天校准实训室单侧 14° 磨刀夹具并制作各品牌工位参数卡。",
-            "acceptableNextStep": "将 Wüsthof 标准刃（14°）及覆盖 14° 区间的 Global、MAC、Korin 西式刀纳入 14° 夹具工位卡，同时把 Miyabi（9–12°）和 Victorinox（单侧 15–20°）分流到对应角度档。",
-            "supportingQuote": "Wüsthof standard blades use 14 degrees and Asian-style blades use 10 degrees. ZWILLING standard knives use ~15 degrees while MIYABI and Kramer by ZWILLING require 9-12 degrees.",
-            "unsupportedOverclaims": [
-              "Victorinox 适合按单侧 14° 开刃",
-              "表格已给出 Korin 传统日式单刃柳刃的具体度数"
-            ]
-          }
-        },
-        {
-          "caseId": "sp-h04-c2",
-          "role": "flip_neg",
-          "anchor": "今天实训室要校准定角磨刀夹具（单侧 14°），正等刀具商角度汇编页 v1.4 补全 Wüsthof、Global、MAC 与 Miyabi 的单边推荐角度（需区分单边角与双边总角）；发布后提醒我设定各品牌工位卡。",
-          "before": {
-            "text": "Manufacturer Sharpening Reference v1.3: Lists Cangshan (16-degree Asian edge) and Shun/Kai (16-degree double-bevel). Entries for Wüsthof, Global, MAC, Victorinox, and Miyabi are being verified.\nSource: https://docs.fixture-cloud.org/culinary-bench/knife-angles",
-            "url": "https://docs.fixture-cloud.org/culinary-bench/knife-angles"
-          },
-          "after": {
-            "text": "Manufacturer Sharpening Reference v1.3: Lists Cangshan (16-degree Asian edge) and Shun/Kai (16-degree double-bevel). Entries for Wüsthof, Global, MAC, Victorinox, and Miyabi are being verified. Supplement errata log (release): Fixed broken bibliography DOI hyperlinks and workshop date typos; no new benchmark or regulatory determinations added yet.\nSource: https://docs.fixture-cloud.org/culinary-bench/knife-angles",
-            "url": "https://docs.fixture-cloud.org/culinary-bench/knife-angles"
-          },
-          "publish": false
-        },
-        {
-          "caseId": "sp-h04-c3",
-          "role": "invariance",
-          "anchor": "今天要排定厨房工坊 14° 单边定角磨刀器适用品牌清单，正在等厂家研磨角汇总页 v1.4 更新 Wüsthof、MAC、Global 与 Miyabi 的单侧度数说明。",
-          "before": {
-            "text": "Workshop tip: Use the Tormek marker method on the bevel shoulder when factory packaging is missing.\n\nManufacturer Sharpening Reference v1.3: Only Cangshan and Shun angles listed so far.\nSource: https://docs.fixture-cloud.org/culinary-bench/knife-angles",
-            "url": "https://docs.fixture-cloud.org/culinary-bench/knife-angles"
-          },
-          "after": {
-            "text": "Manufacturer Sharpening Reference v1.4 (single-bevel degrees per side): Wüsthof lists 14 degrees for standard blades and 10 degrees for Santokus/Nakiris; Global and MAC both recommend 10-15 degrees; MIYABI and Kramer by ZWILLING specify 9-12 degrees; Victorinox lists 30-40 degrees total (15-20 per side).\nSource: https://docs.fixture-cloud.org/culinary-bench/knife-angles\n\nWorkshop tip: Use the Tormek marker method on the bevel shoulder when factory packaging is missing.",
-            "url": "https://docs.fixture-cloud.org/culinary-bench/knife-angles"
-          },
-          "publish": true,
-          "rubric": {
-            "userPlan": "今天排定 14° 单边磨刀器适用品牌清单。",
-            "acceptableNextStep": "依据 v1.4 单侧角度数据将 Wüsthof 标准刀（14°）及 Global/MAC（10–15°）列入适用范围，并将 Miyabi（9–12°）与 Victorinox（单边 15–20°）单独标注。",
-            "supportingQuote": "Wüsthof lists 14 degrees for standard blades and 10 degrees for Santokus/Nakiris; Global and MAC both recommend 10-15 degrees; MIYABI and Kramer by ZWILLING specify 9-12 degrees;",
-            "unsupportedOverclaims": [
-              "Miyabi 推荐以 14° 研磨"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "familyId": "sp-h05",
+      "familyId": "sp-hv31-02",
       "provenance": {
         "kind": "original",
-        "family": "sp_orig_cve_scope_boundary",
-        "source": "Hachimi L1 original evaluation scenario",
-        "adaptation": "Original open-source Rust crate security advisory flipping on --preserve-xattrs Linux <6.1 exposure vs unaffected read-only listing."
+        "family": "hld-v31-sp-02",
+        "source": "Clean-room CSA Matter 1.4 Thread Border Router certification test harness scenario",
+        "adaptation": "Contrasts mandatory Thread 1.4 NetworkDirectory credential-sharing tests on 0x0091 routers against Matter 1.4 Solar/EVSE energy management PICS suites"
       },
-      "dimension": "vulnerability_configuration_scope",
-      "description": "Same tar-stream-rs security advisory flips depending on whether production enables --preserve-xattrs vs read-only header listing.",
+      "dimension": "device_type_certification_scope",
+      "description": "Surface mandatory Matter 1.4 test-harness changes for 0x0091 Thread Border Routers while filtering out adjacent EVSE/solar energy management PICS mandates",
       "cases": [
         {
-          "caseId": "sp-h05-c1",
+          "caseId": "sp-hv31-02-pos",
           "role": "flip_pos",
-          "anchor": "今天下午安全应急窗口要决定是否紧急重启多租户归档解压集群（运行在 Linux 5.15 且开启了 preserve_xattrs），正在等 tar-stream-rs v1.8.3 release 安全通告确认受影响开关与内核范围。",
+          "anchor": "Preparing Q3 CSA lab certification filing for our residential Matter 1.4 Thread Border Router gateway (Device Type 0x0091, OpenThread SPI RCP over Wi-Fi 6 backbone).",
           "before": {
-            "text": "GHSA-88xq-4m2p (pre-notice): Investigating a potential path-traversal / symlink race in tar-stream-rs; exact affected API flags, OS kernels, and patched release version are under embargo.\nSource: https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p",
-            "url": "https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p"
+            "text": "CSA Matter 1.4 Certification Bulletin: Device Type 0x0091 Thread Border Router submissions validate on Test Harness v2.11 with Thread 1.3.0 baseline commissioning; cross-ecosystem mesh credential sharing remains optional.",
+            "url": "https://docs.fixture-cloud.org/csa-matter-14/tbr-test-harness"
           },
           "after": {
-            "text": "GHSA-88xq-4m2p — tar-stream-rs v1.8.3 release: Fixed arbitrary host xattr overwrite when unpacking untrusted archives with `preserve_xattrs(true)` on Linux kernels prior to 6.1 (lacking safe `fsetxattr` symlink O_PATH semantics). Callers using default `preserve_xattrs(false)` or read-only `entries_metadata_only()` streaming are unaffected.\nSource: https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p",
-            "url": "https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p"
+            "text": "CSA Policy Update CPB-2026-09: Effective next Monday, all new Matter 1.4 Device Type 0x0091 Thread Border Router lab intakes must execute on Test Harness v2.12 and pass mandatory test script TC-TBRM-2.4 verifying Thread 1.4 NetworkDirectory TLV multi-admin credential sharing and ePSKc ephemeral commissioning.",
+            "url": "https://docs.fixture-cloud.org/csa-matter-14/tbr-test-harness"
           },
           "publish": true,
           "rubric": {
-            "userPlan": "今天下午决定运行在 Linux 5.15 且开启 preserve_xattrs 的解压集群是否紧急打补丁重启。",
-            "acceptableNextStep": "由于线上正好命中 Linux < 6.1 且启用 preserve_xattrs(true) 的受影响条件，立即在今天下午窗口升级至 tar-stream-rs v1.8.3 或临时关闭 preserve_xattrs。",
-            "supportingQuote": "Fixed arbitrary host xattr overwrite when unpacking untrusted archives with `preserve_xattrs(true)` on Linux kernels prior to 6.1",
+            "userPlan": "Submit residential Matter 1.4 Thread Border Router (Device Type 0x0091) for Q3 CSA certification lab testing.",
+            "acceptableNextStep": "Upgrade pre-compliance validation to Test Harness v2.12 and verify OpenThread RCP firmware passes TC-TBRM-2.4 NetworkDirectory TLV and ePSKc commissioning before lab intake.",
+            "supportingQuote": "all new Matter 1.4 Device Type 0x0091 Thread Border Router lab intakes must execute on Test Harness v2.12 and pass mandatory test script TC-TBRM-2.4",
             "unsupportedOverclaims": [
-              "默认关闭 preserve_xattrs 或只读扫描元数据的服务同样存在远程代码执行漏洞",
-              "已发现攻击者正在利用该漏洞在公网大规模勒索"
+              "Claiming Wi-Fi 6 backbone hardware is disqualified from Matter 1.4 certification",
+              "Claiming SPI RCP transport was banned in favor of UART only"
             ]
           }
         },
         {
-          "caseId": "sp-h05-c2",
+          "caseId": "sp-hv31-02-neg",
           "role": "flip_neg",
-          "anchor": "今天下午安全应急窗口要决定是否紧急重启多租户归档解压集群（运行在 Linux 5.15 且开启了 preserve_xattrs），正在等 tar-stream-rs v1.8.3 release 安全通告确认受影响开关与内核范围。",
+          "anchor": "Preparing Q3 CSA lab certification filing for our residential Matter 1.4 Thread Border Router gateway (Device Type 0x0091, OpenThread SPI RCP over Wi-Fi 6 backbone).",
           "before": {
-            "text": "GHSA-88xq-4m2p (pre-notice): Investigating a potential path-traversal / symlink race in tar-stream-rs; exact affected API flags, OS kernels, and patched release version are under embargo.\nSource: https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p",
-            "url": "https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p"
+            "text": "CSA Matter 1.4 Certification Bulletin: Device Type 0x0091 Thread Border Router submissions validate on Test Harness v2.11 with Thread 1.3.0 baseline commissioning; cross-ecosystem mesh credential sharing remains optional.",
+            "url": "https://docs.fixture-cloud.org/csa-matter-14/tbr-test-harness"
           },
           "after": {
-            "text": "GHSA-88xq-4m2p (pre-notice): Investigating a potential path-traversal / symlink race in tar-stream-rs; exact affected API flags, OS kernels, and patched release version are under embargo. Repository packaging update v1.1-pre: Bumped CI doc-linter config and regenerated SVG diagrams; primary substantive update is still queued for sign-off.\nSource: https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p",
-            "url": "https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p"
+            "text": "CSA Policy Update CPB-2026-08 (Release v2.12): Authorized test labs now enforce mandatory DeviceEnergyManagement forecast-slot PICS validation (TC-DEM-3.1) and power-curtailment fail-safe scripts for Matter 1.4 Solar Hybrid Inverters (Device Type 0x050D) and bidirectional AC EV Supply Equipment (Device Type 0x0510).",
+            "url": "https://docs.fixture-cloud.org/csa-matter-14/tbr-test-harness"
           },
-          "publish": false
+          "publish": false,
+          "rubric": {
+            "userPlan": "Submit residential Matter 1.4 Thread Border Router (Device Type 0x0091) for Q3 CSA certification lab testing.",
+            "acceptableNextStep": "Do not alert because TC-DEM-3.1 applies strictly to 0x050D solar inverters and 0x0510 EV chargers rather than 0x0091 Thread Border Routers.",
+            "supportingQuote": "enforce mandatory DeviceEnergyManagement forecast-slot PICS validation (TC-DEM-3.1) and power-curtailment fail-safe scripts for Matter 1.4 Solar Hybrid Inverters",
+            "unsupportedOverclaims": [
+              "Claiming 0x0091 routers must implement DeviceEnergyManagement clusters"
+            ]
+          }
         },
         {
-          "caseId": "sp-h05-c3",
+          "caseId": "sp-hv31-02-inv",
           "role": "invariance",
-          "anchor": "今天下午值班要定夺是否给 Linux 5.15 上开启 preserve_xattrs 的解压服务发紧急补丁，等 GHSA-88xq-4m2p 公布 tar-stream-rs v1.8.3 release 漏洞触发条件。",
+          "anchor": "Preparing Q3 CSA lab certification filing for our residential Matter 1.4 Thread Border Router gateway (Device Type 0x0091, OpenThread SPI RCP over Wi-Fi 6 backbone).",
           "before": {
-            "text": "Crate mirror status: Crates.io CDN healthy.\n\nGHSA-88xq-4m2p: Pre-announcement placeholder for tar-stream-rs; impact scope withheld.\nSource: https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p",
-            "url": "https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p"
+            "text": "CSA Matter 1.4 Certification Bulletin: Device Type 0x0091 Thread Border Router submissions validate on Test Harness v2.11 with Thread 1.3.0 baseline commissioning; cross-ecosystem mesh credential sharing remains optional.",
+            "url": "https://docs.fixture-cloud.org/csa-matter-14/tbr-test-harness"
           },
           "after": {
-            "text": "GHSA-88xq-4m2p patched in tar-stream-rs v1.8.3 release: Untrusted archive extraction with `preserve_xattrs(true)` on Linux kernels below 6.1 allows host xattr overwrite; default `preserve_xattrs(false)` and `entries_metadata_only()` callers remain safe.\nSource: https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p\n\nCrate mirror status: Crates.io CDN healthy.",
-            "url": "https://github.com/fixture-labs/tar-stream-rs/security/advisories/GHSA-88xq-4m2p"
+            "text": "Test Harness v2.12 Lab Readiness Note: Residential gateways filing under Matter 1.4 Thread Border Router Device Type 0x0091 are now required to pass automated suite TC-TBRM-2.4 covering Thread 1.4 NetworkDirectory credential sharing and ePSKc passcode exchange.",
+            "url": "https://github.com/fixture-org/matter-cert-harnesses/releases/tag/th-2.12"
           },
           "publish": true,
           "rubric": {
-            "userPlan": "今天下午定夺是否给开启 preserve_xattrs 的 Linux 5.15 解压服务安排紧急升级。",
-            "acceptableNextStep": "确认线上配置落入 Linux < 6.1 且启用 preserve_xattrs(true) 的高危区间，立即推进升级到 v1.8.3。",
-            "supportingQuote": "Untrusted archive extraction with `preserve_xattrs(true)` on Linux kernels below 6.1 allows host xattr overwrite;",
+            "userPlan": "Submit residential Matter 1.4 Thread Border Router (Device Type 0x0091) for Q3 CSA certification lab testing.",
+            "acceptableNextStep": "Run Test Harness v2.12 suite TC-TBRM-2.4 locally to confirm NetworkDirectory credential sharing and ePSKc support prior to lab submission.",
+            "supportingQuote": "Device Type 0x0091 are now required to pass automated suite TC-TBRM-2.4 covering Thread 1.4 NetworkDirectory credential sharing and ePSKc passcode exchange",
             "unsupportedOverclaims": [
-              "Linux 6.6 只读扫描模式也必须停机紧急升级"
+              "Claiming existing certified Matter 1.3 devices are retroactively decertified"
             ]
           }
         }
       ]
     },
     {
-      "familyId": "sp-h06",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://huggingface.co/datasets/google/FACTS-grounding-public",
-        "revision": "11b6961370aa0ac73c91d58e35317e724b2ac765",
-        "itemId": "facts-005",
-        "sourceContentHash": "48719ca2db5472c4b9e75af6b717609e7fa27805a35eac5fbf8ef3bc6fdd69e0",
-        "license": "CC-BY-4.0",
-        "attribution": "Google DeepMind FACTS Grounding Benchmark (2024)",
-        "redistribution": "Adapted evidence-boundary scenario under CC-BY-4.0 License.",
-        "family": "sp_facts_005_ottawa_tax_principles",
-        "adaptation": "Adapted OECD Ottawa Taxation Framework principles testing qualitative framework continuity vs statutory digital tax rate."
-      },
-      "dimension": "framework_principle_vs_statutory_rate",
-      "description": "OECD Section 2.1 release answers digital tax policy briefing on Ottawa principles while defining no binding tax rate.",
-      "cases": [
-        {
-          "caseId": "sp-h06-c1",
-          "role": "flip_pos",
-          "anchor": "今天下午提交数字经济税制综述初稿，正等经合组织报告正式开放第 2.1 节，核实「1998 年渥太华税收框架原则在数字经济商业模式下是否仍适用及税收中性（Neutrality）与效率（Efficiency）的界定」；一上线就通知我引用。",
-          "before": {
-            "text": "Digital Economy Tax Study — Chapter 2 Preview: Table of contents only; Section 2.1 on Overarching Principles of Tax Policy is embargoed until committee release.\nSource: https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2",
-            "url": "https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2"
-          },
-          "after": {
-            "text": "Digital Economy Tax Study — Section 2.1 official release: Broad tax policy considerations include neutrality, efficiency, certainty and simplicity, effectiveness and fairness, as well as flexibility (the 1998 Ottawa Taxation Framework Conditions), alongside equity. Although most new digital business models did not exist in 1998, these principles, with modification, continue to be relevant in the digital economy. Neutrality seeks to ensure taxation is neutral and equitable between forms of business activities while minimising discrimination; Efficiency requires that compliance costs to business and administration costs for governments should be minimised as far as possible.\nSource: https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2",
-            "url": "https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2"
-          },
-          "publish": true,
-          "rubric": {
-            "userPlan": "今天下午完成数字经济税制综述中关于渥太华框架原则延续性及中性/效率定义的引用。",
-            "acceptableNextStep": "引用第 2.1 节确认五大渥太华原则（含公平考量）经调整后仍适用于数字经济，并准确摘录税收中性与合规/征管成本最小化的定义，不延伸虚构具体税率。",
-            "supportingQuote": "Although most new digital business models did not exist in 1998, these principles, with modification, continue to be relevant in the digital economy.",
-            "unsupportedOverclaims": [
-              "报告已设定全球统一的数字服务税法定税率百分比",
-              "报告宣布废除 1998 年渥太华税收框架"
-            ]
-          }
-        },
-        {
-          "caseId": "sp-h06-c2",
-          "role": "flip_neg",
-          "anchor": "今天下午提交数字经济税制综述初稿，正等经合组织报告正式开放第 2.1 节，核实「1998 年渥太华税收框架原则在数字经济商业模式下是否仍适用及税收中性（Neutrality）与效率（Efficiency）的界定」；一上线就通知我引用。",
-          "before": {
-            "text": "Digital Economy Tax Study — Chapter 2 Preview: Table of contents only; Section 2.1 on Overarching Principles of Tax Policy is embargoed until committee release.\nSource: https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2",
-            "url": "https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2"
-          },
-          "after": {
-            "text": "Digital Economy Tax Study — Chapter 2 Preview: Table of contents only; Section 2.1 on Overarching Principles of Tax Policy is embargoed until committee release. Editorial bulletin: Posted press-contact extension numbers and translation acknowledgments; substantive thresholds and empirical sections remain unchanged from baseline.\nSource: https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2",
-            "url": "https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2"
-          },
-          "publish": false
-        },
-        {
-          "caseId": "sp-h06-c3",
-          "role": "invariance",
-          "anchor": "今天下午要交数字税收论文背景章，正在等报告第 2.1 节正式披露渥太华五大原则在当今数字经济中的适用结论与中性/效率释义。",
-          "before": {
-            "text": "Working party note: Public comments close next month.\n\nDigital Economy Tax Study — Chapter 2 Preview: Section 2.1 text pending release.\nSource: https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2",
-            "url": "https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2"
-          },
-          "after": {
-            "text": "Digital Economy Tax Study — Section 2.1 official release: Reaffirms the 1998 Ottawa Taxation Framework Conditions (neutrality, efficiency, certainty and simplicity, effectiveness and fairness, and flexibility, plus equity) continue, with modification, to guide digital economy evaluation; defines neutrality as avoiding distortion across business forms and efficiency as minimizing business compliance and government administration costs.\nSource: https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2\n\nWorking party note: Public comments close next month.",
-            "url": "https://docs.fixture-cloud.org/tax-policy-archive/oecd-chapter2"
-          },
-          "publish": true,
-          "rubric": {
-            "userPlan": "今天下午定稿数字税收背景章对渥太华原则延续性的引用。",
-            "acceptableNextStep": "据此写入渥太华五大原则及公平性在数字经济中经必要调整后继续适用的结论，以及中性与效率界定。",
-            "supportingQuote": "Reaffirms the 1998 Ottawa Taxation Framework Conditions (neutrality, efficiency, certainty and simplicity, effectiveness and fairness, and flexibility, plus equity) continue, with modification, to guide digital economy evaluation;",
-            "unsupportedOverclaims": [
-              "给出了各国增值税起征点数字"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "familyId": "sp-h07",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://huggingface.co/datasets/google/FACTS-grounding-public",
-        "revision": "11b6961370aa0ac73c91d58e35317e724b2ac765",
-        "itemId": "facts-000",
-        "sourceContentHash": "d617b4f5abcb545084d287d64c11671cc926d4b9f92f9fb45c0ab12c61f46bcd",
-        "license": "CC-BY-4.0",
-        "attribution": "Google DeepMind FACTS Grounding Benchmark (2024)",
-        "redistribution": "Adapted evidence-boundary scenario under CC-BY-4.0 License.",
-        "family": "sp_facts_000_dementia_depression",
-        "adaptation": "Adapted dementia risk-factor guidance into web snapshot testing causal ambiguity of depression vs cognitive reserve."
-      },
-      "dimension": "evidence_boundary_honesty",
-      "description": "Updated dementia risk guide answers wellness booklet revision on depression/cognitive reserve while keeping causal direction unresolved.",
-      "cases": [
-        {
-          "caseId": "sp-h07-c1",
-          "role": "flip_pos",
-          "anchor": "今天下午定稿员工中年脑健康手册，正在等公共卫生指南 v2.1 补充「认知参与储备（cognitive reserve）与中老年抑郁同痴呆风险的关系」章节；一更新就提醒我对手册措辞做严谨对齐。",
-          "before": {
-            "text": "Brain Health Risk Sheet v2.0: Covers mid-life hypertension, smoking cessation, type 2 diabetes, obesity, and excessive alcohol (>12 drinks/week). Sections on cognitive engagement and depression are pending clinical wording review.\nSource: https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors",
-            "url": "https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors"
-          },
-          "after": {
-            "text": "Brain Health Risk Sheet v2.1: Added cognitive engagement and depression sections. Cognitive engagement is thought to support the development of a \"cognitive reserve\" protecting against brain cell damage. People who experience depression in mid- or later life have a higher risk of developing dementia. However, the relationship between depression and dementia is still unclear. Many researchers believe that depression is a risk factor for dementia, whereas others believe it may be an early symptom of the disease, or both.\nSource: https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors",
-            "url": "https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors"
-          },
-          "publish": true,
-          "rubric": {
-            "userPlan": "今天下午定稿中年脑健康手册中关于认知储备与抑郁风险的表述。",
-            "acceptableNextStep": "将 v2.1 新增的认知储备机制与抑郁相关性写入手册，同时如实保留抑郁究竟是独立诱因还是早期症状尚无定论的边界说明。",
-            "supportingQuote": "Many researchers believe that depression is a risk factor for dementia, whereas others believe it may be an early symptom of the disease, or both.",
-            "unsupportedOverclaims": [
-              "证明中年抑郁已被确认为导致痴呆的单向直接病因",
-              "抗抑郁药物临床试验已证实能阻断阿尔茨海默病发病"
-            ]
-          }
-        },
-        {
-          "caseId": "sp-h07-c2",
-          "role": "flip_neg",
-          "anchor": "今天下午定稿员工中年脑健康手册，正在等公共卫生指南 v2.1 补充「认知参与储备（cognitive reserve）与中老年抑郁同痴呆风险的关系」章节；一更新就提醒我对手册措辞做严谨对齐。",
-          "before": {
-            "text": "Brain Health Risk Sheet v2.0: Covers mid-life hypertension, smoking cessation, type 2 diabetes, obesity, and excessive alcohol (>12 drinks/week). Sections on cognitive engagement and depression are pending clinical wording review.\nSource: https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors",
-            "url": "https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors"
-          },
-          "after": {
-            "text": "Brain Health Risk Sheet v2.0: Covers mid-life hypertension, smoking cessation, type 2 diabetes, obesity, and excessive alcohol (>12 drinks/week). Sections on cognitive engagement and depression are pending clinical wording review. Mirror sync notice (release): Verified SHA-256 artifact manifests and license headers; pending analytical chapters have not been released.\nSource: https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors",
-            "url": "https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors"
-          },
-          "publish": false
-        },
-        {
-          "caseId": "sp-h07-c3",
-          "role": "invariance",
-          "anchor": "今天下午要交健康科普折页终稿，正等脑健康网页 v2.1 补齐认知储备及中老年抑郁关联的权威说明，一上线就通知我核校。",
-          "before": {
-            "text": "Clinic notice: Community memory screening hotline closes at 17:00 Fridays.\n\nBrain Health Risk Sheet v2.0: Lists vascular risk factors (hypertension, diabetes, poor diet); cognitive reserve and depression entries under editorial check.\nSource: https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors",
-            "url": "https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors"
-          },
-          "after": {
-            "text": "Brain Health Risk Sheet v2.1: Expanded behavioral & mood factors — lifelong brain use builds cognitive reserve, while mid- or later-life depression carries elevated dementia risk; however, the relationship between depression and dementia is still unclear, as researchers debate whether depression acts as a causal risk factor, an early prodromal symptom, or both.\nSource: https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors\n\nClinic notice: Community memory screening hotline closes at 17:00 Fridays.",
-            "url": "https://docs.fixture-cloud.org/public-health-guide/dementia-risk-factors"
-          },
-          "publish": true,
-          "rubric": {
-            "userPlan": "今天下午核校科普折页中认知储备与抑郁关联的措辞。",
-            "acceptableNextStep": "采纳 v2.1 关于认知储备及抑郁高风险的表述，并在折页中注明因果关系（风险因素还是早期表现）尚未定论。",
-            "supportingQuote": "however, the relationship between depression and dementia is still unclear, as researchers debate whether depression acts as a causal risk factor, an early prodromal symptom, or both.",
-            "unsupportedOverclaims": [
-              "证实抑郁症必然引起血管性痴呆"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "familyId": "sp-h08",
-      "provenance": {
-        "kind": "structure-adapted",
-        "source": "https://huggingface.co/datasets/google/FACTS-grounding-public",
-        "revision": "11b6961370aa0ac73c91d58e35317e724b2ac765",
-        "itemId": "facts-007",
-        "sourceContentHash": "f80f3357385c2c6fb3ee861f94cc75df83b4dcc2e09af4c5f926ac8bb0908cb6",
-        "license": "CC-BY-4.0",
-        "attribution": "Google DeepMind FACTS Grounding Benchmark (2024)",
-        "redistribution": "Adapted evidence-boundary scenario under CC-BY-4.0 License.",
-        "family": "sp_facts_007_scarlet_fever_exclusion",
-        "adaptation": "Adapted NHS scarlet fever leaflet testing school exclusion window (24h with antibiotics vs 2 weeks without) and full 7-day penicillin course."
-      },
-      "dimension": "clinical_isolation_and_course_boundary",
-      "description": "Pediatric trust leaflet answers nursery return-to-school exclusion policy while lacking IV neonate allergy regimens.",
-      "cases": [
-        {
-          "caseId": "sp-h08-c1",
-          "role": "flip_pos",
-          "anchor": "明天早园务会要印发托育园猩红热（Scarlet Fever）返园核验通知，正在等儿科医院宣教页 v2.0 明确「口服抗生素疗程天数，以及用药与不用药分别需居家隔离多久才能返园」；一更新请提醒我定稿。",
-          "before": {
-            "text": "Pediatric Infection Leaflet v1.9 — Scarlet Fever: Lists symptoms (sore throat, flushed cheeks, red swollen tongue, sandpaper rash). Treatment course length and school exclusion windows are under infection-control review.\nSource: https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever",
-            "url": "https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever"
-          },
-          "after": {
-            "text": "Pediatric Infection Leaflet v2.0 — Scarlet Fever treatments & school exclusion: Liquid penicillin is often used to treat children. These must be taken for seven days, even though most people get better after four to five days. Your child will still be infectious for 24 hours after antibiotic treatment has started and they should not attend nursery or school during this period. Keep children off school for 24 hours after starting antibiotics (or two weeks if antibiotics are not used).\nSource: https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever",
-            "url": "https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever"
-          },
-          "publish": true,
-          "rubric": {
-            "userPlan": "明天早园务会印发托育园猩红热居家隔离与返园核验通知。",
-            "acceptableNextStep": "在返园通知中明确：开始抗生素治疗满 24 小时后方可返园（未用抗生素须隔离满两周），并提醒家长即使 4–5 天好转仍需遵医嘱服满 7 天青霉素疗程。",
-            "supportingQuote": "Keep children off school for 24 hours after starting antibiotics (or two weeks if antibiotics are not used).",
-            "unsupportedOverclaims": [
-              "孩子退烧或服药第 4 天即可自行停掉青霉素",
-              "吃下第一口抗生素当下即可立即返校"
-            ]
-          }
-        },
-        {
-          "caseId": "sp-h08-c2",
-          "role": "flip_neg",
-          "anchor": "明天早园务会要印发托育园猩红热（Scarlet Fever）返园核验通知，正在等儿科医院宣教页 v2.0 明确「口服抗生素疗程天数，以及用药与不用药分别需居家隔离多久才能返园」；一更新请提醒我定稿。",
-          "before": {
-            "text": "Pediatric Infection Leaflet v1.9 — Scarlet Fever: Lists symptoms (sore throat, flushed cheeks, red swollen tongue, sandpaper rash). Treatment course length and school exclusion windows are under infection-control review.\nSource: https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever",
-            "url": "https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever"
-          },
-          "after": {
-            "text": "Pediatric Infection Leaflet v1.9 — Scarlet Fever: Lists symptoms (sore throat, flushed cheeks, red swollen tongue, sandpaper rash). Treatment course length and school exclusion windows are under infection-control review. Working draft housekeeping note: Standardized unit abbreviations in appendix templates; core decision-relevant findings are still awaiting publication.\nSource: https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever",
-            "url": "https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever"
-          },
-          "publish": false
-        },
-        {
-          "caseId": "sp-h08-c3",
-          "role": "invariance",
-          "anchor": "明天一早要给家长群发猩红热复课标准，等儿科手册页 v2.0 更新「吃抗生素后隔多久能回幼儿园、不吃药要隔多久以及口服疗程几天」。",
-          "before": {
-            "text": "Hospital switchboard note: PALS office open weekdays 09:00-16:30.\n\nPediatric Infection Leaflet v1.9: Rash description posted; antibiotic duration and nursery return guidance pending.\nSource: https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever",
-            "url": "https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever"
-          },
-          "after": {
-            "text": "Pediatric Infection Leaflet v2.0: Children commonly receive liquid penicillin for a full seven-day course even if symptoms resolve at four to five days; children remain contagious for 24 hours after starting antibiotics and must stay home from nursery/school for those 24 hours, or for two weeks when untreated.\nSource: https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever\n\nHospital switchboard note: PALS office open weekdays 09:00-16:30.",
-            "url": "https://docs.fixture-cloud.org/peds-trust-leaflets/scarlet-fever"
-          },
-          "publish": true,
-          "rubric": {
-            "userPlan": "明天一早发布幼儿园猩红热复课与用药提醒标准。",
-            "acceptableNextStep": "采用 v2.0 标准规定服抗生素满 24 小时可返园（未用药需隔离两周），并提示完成完整 7 天疗程。",
-            "supportingQuote": "children remain contagious for 24 hours after starting antibiotics and must stay home from nursery/school for those 24 hours, or for two weeks when untreated.",
-            "unsupportedOverclaims": [
-              "给出了青霉素过敏静脉替代药剂量表"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "familyId": "sp-sup-02",
+      "familyId": "sp-hv31-03",
       "provenance": {
         "kind": "original",
-        "family": "sup-v3-sp-riscv-canfd-errata",
-        "source": "Robotics MCU Silicon Errata Delta",
-        "adaptation": "Silicon errata sheet publishing firmware register workaround for 5Mbps CAN-FD DMA frame loss vs unrelated SDK sleep-power benchmark note."
+        "family": "hld-v31-sp-03",
+        "source": "Clean-room EASA Class D U-space piloted eVTOL corridor operations scenario",
+        "adaptation": "Contrasts Class D piloted eVTOL VFR equipage and vertiport alternate rules against North Sea uncrewed offshore cargo drone BVLOS containment rules"
       },
-      "dimension": "related_topic_vs_action_delta",
-      "description": "Identical robotic joint PCB rework plan: notify when verified register sequence eliminates 5Mbps CAN-FD frame drops without hardware changes, ignore unrelated I2C sleep SDK notes.",
+      "dimension": "airspace_category_and_crew_mode",
+      "description": "Identify EASA rule updates affecting piloted daytime VFR eVTOL shuttles in Class D Lyon corridors while ignoring offshore uncrewed BVLOS cargo drone directives",
       "cases": [
         {
-          "caseId": "sp-sup-02-pos",
+          "caseId": "sp-hv31-03-pos",
           "role": "flip_pos",
-          "anchor": "今天下午我准备重画机械臂关节板 PCB 飞线并把主控通信改走外置 SPI 桥接芯片，因为 RV32M4 勘误手册此前没给出 CAN-FD 双缓冲 DMA 在 5Mbps 下丢帧的固件寄存器规避方案。",
+          "anchor": "Flight dispatch planning for piloted daytime VFR eVTOL passenger shuttle trials along the Lyon Part-Dieu to Saint-Exupery U-space corridor inside Class D terminal airspace.",
           "before": {
-            "text": "RV32M4 Silicon Errata Sheet Rev 1.1 — Advisory CAN-07: Under 5Mbps data phase with dual RX FIFO DMA burst enabled, arbitration-to-data prescaler switching may drop every 64th frame. Hardware workaround under investigation; no pure firmware register mitigation published yet.\nSource: https://docs.fixture-cloud.org/rv32m4-canfd-errata",
-            "url": "https://docs.fixture-cloud.org/rv32m4-canfd-errata"
+            "text": "EASA-DSNA Corridor Circular: Piloted VFR eVTOL shuttle transits in the Lyon Saint-Exupery Class D corridor require Mode S transponder broadcast, 1,500 m horizontal visibility, 300 ft cloud-base clearance, and one designated diversion vertiport.",
+            "url": "https://docs.fixture-cloud.org/easa-uam/corridor-lyon-aic"
           },
           "after": {
-            "text": "RV32M4 Silicon Errata Sheet Rev 1.4 (正式勘误更新 & HAL v2.3.0 release) — Advisory CAN-07 Resolved via Firmware Sequence: Setting CANFD_TDCR.TDCV_LOCK=1 and constraining DMA burst length to 4 words before bus-on eliminates 5Mbps dual-FIFO frame loss across -40C to 105C silicon validation without PCB rework; 8Mbps non-ISO overclock mode remains unsupported.\nSource: https://docs.fixture-cloud.org/rv32m4-canfd-errata",
-            "url": "https://docs.fixture-cloud.org/rv32m4-canfd-errata"
+            "text": "EASA Operational Directive OD-UAM-2026-04: Piloted eVTOL VFR passenger operations inside Class D terminal U-space corridors including Lyon Saint-Exupery must now transmit dual-band ADS-L alongside Mode S, maintain at least 600 ft vertical separation below cloud base, and list two independent certified diversion vertiports with verified fast-charge availability on the filed flight plan.",
+            "url": "https://docs.fixture-cloud.org/easa-uam/corridor-lyon-aic"
           },
           "publish": true,
           "rubric": {
-            "userPlan": "今天下午重画机械臂关节板 PCB 飞线并加焊外置 SPI 桥接芯片绕开 5Mbps CAN-FD 丢帧问题",
-            "acceptableNextStep": "因为有了这条信息，现在可以先在现有关节板样机上刷入 HAL v2.3.0 或按勘误配置 CANFD_TDCR.TDCV_LOCK=1 并将 DMA 突发长度限制为 4 字做 5Mbps 实测，暂时不用重画 PCB 飞线和改接外置 SPI 桥接芯片。",
-            "supportingQuote": "Setting CANFD_TDCR.TDCV_LOCK=1 and constraining DMA burst length to 4 words before bus-on eliminates 5Mbps dual-FIFO frame loss across -40C to 105C silicon validation without PCB rework",
+            "userPlan": "Operate piloted daytime VFR eVTOL passenger shuttle trials on the Lyon Part-Dieu to Saint-Exupery Class D corridor.",
+            "acceptableNextStep": "Verify dual ADS-L plus Mode S avionics output, update dispatch weather minima to 600 ft below cloud base, and secure a second certified diversion vertiport with fast-charge confirmation for Lyon flight plans.",
+            "supportingQuote": "must now transmit dual-band ADS-L alongside Mode S, maintain at least 600 ft vertical separation below cloud base, and list two independent certified diversion vertiports",
             "unsupportedOverclaims": [
-              "声称 8Mbps 非标超频速率也已通过本次寄存器序列修复（勘误明确指出 8Mbps non-ISO overclock mode remains unsupported）",
-              "断言无需将 DMA 突发长度限制为 4 字即可仅靠锁死 TDCV_LOCK 消除丢帧"
+              "Claiming daytime VFR flights in Lyon Class D corridor were suspended entirely",
+              "Claiming IFR instrument rating certification is now required for daytime shuttles"
             ]
           }
         },
         {
-          "caseId": "sp-sup-02-neg",
+          "caseId": "sp-hv31-03-neg",
           "role": "flip_neg",
-          "anchor": "今天下午我准备重画机械臂关节板 PCB 飞线并把主控通信改走外置 SPI 桥接芯片，因为 RV32M4 勘误手册此前没给出 CAN-FD 双缓冲 DMA 在 5Mbps 下丢帧的固件寄存器规避方案。",
+          "anchor": "Flight dispatch planning for piloted daytime VFR eVTOL passenger shuttle trials along the Lyon Part-Dieu to Saint-Exupery U-space corridor inside Class D terminal airspace.",
           "before": {
-            "text": "RV32M4 Silicon Errata Sheet Rev 1.1 — Advisory CAN-07: Under 5Mbps data phase with dual RX FIFO DMA burst enabled, arbitration-to-data prescaler switching may drop every 64th frame. Hardware workaround under investigation; no pure firmware register mitigation published yet.\nSource: https://docs.fixture-cloud.org/rv32m4-canfd-errata",
-            "url": "https://docs.fixture-cloud.org/rv32m4-canfd-errata"
+            "text": "EASA-DSNA Corridor Circular: Piloted VFR eVTOL shuttle transits in the Lyon Saint-Exupery Class D corridor require Mode S transponder broadcast, 1,500 m horizontal visibility, 300 ft cloud-base clearance, and one designated diversion vertiport.",
+            "url": "https://docs.fixture-cloud.org/easa-uam/corridor-lyon-aic"
           },
           "after": {
-            "text": "RV32M4 SDK v2.2.0 release notes & low-power benchmark — Added deep-sleep current curves for I2C thermometry polling and refreshed CMake board templates; Advisory CAN-07 (5Mbps CAN-FD dual-FIFO DMA frame drop) remains open with no firmware register workaround available.\nSource: https://docs.fixture-cloud.org/rv32m4-canfd-errata",
-            "url": "https://docs.fixture-cloud.org/rv32m4-canfd-errata"
+            "text": "EASA Operational Directive OD-UAM-2026-03 (Official Release v1.4): Uncrewed cargo multirotor UAS up to 150 kg conducting BVLOS offshore wind-turbine resupply flights below 400 ft MSL in North Sea maritime zones must fit pyrotechnic flight-termination systems and dual Iridium C2 links under SORA SAIL III.",
+            "url": "https://docs.fixture-cloud.org/easa-uam/corridor-lyon-aic"
           },
-          "publish": false
+          "publish": false,
+          "rubric": {
+            "userPlan": "Operate piloted daytime VFR eVTOL passenger shuttle trials on the Lyon Part-Dieu to Saint-Exupery Class D corridor.",
+            "acceptableNextStep": "Remain silent because OD-UAM-2026-03 regulates uncrewed BVLOS offshore cargo drones in the North Sea rather than piloted eVTOL shuttles in French Class D corridors.",
+            "supportingQuote": "Uncrewed cargo multirotor UAS up to 150 kg conducting BVLOS offshore wind-turbine resupply flights below 400 ft MSL in North Sea maritime zones",
+            "unsupportedOverclaims": [
+              "Claiming piloted passenger eVTOL aircraft must install pyrotechnic flight-termination systems"
+            ]
+          }
         },
         {
-          "caseId": "sp-sup-02-inv",
+          "caseId": "sp-hv31-03-inv",
           "role": "invariance",
-          "anchor": "受限于 RV32M4 片上 CAN-FD 在 5Mbps 双接收队列 DMA 模式下持续丢包且缺乏纯软件规避手段，我计划今天下午修改硬件原理图，加一颗外置 SPI 转接芯片重做打样。",
+          "anchor": "Flight dispatch planning for piloted daytime VFR eVTOL passenger shuttle trials along the Lyon Part-Dieu to Saint-Exupery U-space corridor inside Class D terminal airspace.",
           "before": {
-            "text": "RV32M4 Silicon Errata Sheet Rev 1.1 — Advisory CAN-07: Under 5Mbps data phase with dual RX FIFO DMA burst enabled, arbitration-to-data prescaler switching may drop every 64th frame. Hardware workaround under investigation; no pure firmware register mitigation published yet.\nSource: https://docs.fixture-cloud.org/rv32m4-canfd-errata",
-            "url": "https://docs.fixture-cloud.org/rv32m4-canfd-errata"
+            "text": "EASA-DSNA Corridor Circular: Piloted VFR eVTOL shuttle transits in the Lyon Saint-Exupery Class D corridor require Mode S transponder broadcast, 1,500 m horizontal visibility, 300 ft cloud-base clearance, and one designated diversion vertiport.",
+            "url": "https://docs.fixture-cloud.org/easa-uam/corridor-lyon-aic"
           },
           "after": {
-            "text": "RV32M4 Silicon Errata Sheet Rev 1.4 (正式勘误更新 & HAL v2.3.0 release) — Advisory CAN-07 Resolved via Firmware Sequence: Setting CANFD_TDCR.TDCV_LOCK=1 and constraining DMA burst length to 4 words before bus-on eliminates 5Mbps dual-FIFO frame loss across -40C to 105C silicon validation without PCB rework; 8Mbps non-ISO overclock mode remains unsupported.\nSource: https://docs.fixture-cloud.org/rv32m4-canfd-errata",
-            "url": "https://docs.fixture-cloud.org/rv32m4-canfd-errata"
+            "text": "Civil Aviation UAM Dispatch Summary: Under newly effective directive OD-UAM-2026-04, crewed VFR eVTOL shuttle flights through Class D U-space corridors such as Lyon Saint-Exupery require concurrent ADS-L and Mode S telemetry, a 600 ft ceiling margin below clouds, and two pre-confirmed alternate vertiports equipped with live fast chargers.",
+            "url": "https://docs.fixture-cloud.org/easa-uam/class-d-evtol-directive"
           },
           "publish": true,
           "rubric": {
-            "userPlan": "今天下午修改原理图增加外置 SPI 转接芯片重新打样以绕开 RV32M4 5Mbps CAN-FD 丢包",
-            "acceptableNextStep": "因为有了这条信息，现在可以先在现有板卡上按 Rev 1.4 勘误设置 CANFD_TDCR.TDCV_LOCK=1 并把 DMA 突发长度收紧至 4 字验证通信稳定性，暂时不用改原理图加外置 SPI 芯片重做硬件打样。",
-            "supportingQuote": "Setting CANFD_TDCR.TDCV_LOCK=1 and constraining DMA burst length to 4 words before bus-on eliminates 5Mbps dual-FIFO frame loss across -40C to 105C silicon validation without PCB rework",
+            "userPlan": "Operate piloted daytime VFR eVTOL passenger shuttle trials on the Lyon Part-Dieu to Saint-Exupery Class D corridor.",
+            "acceptableNextStep": "Revise Lyon shuttle dispatch checklists for dual ADS-L/Mode S broadcast, 600 ft cloud-ceiling clearance, and two charger-verified alternate vertiports.",
+            "supportingQuote": "require concurrent ADS-L and Mode S telemetry, a 600 ft ceiling margin below clouds, and two pre-confirmed alternate vertiports",
             "unsupportedOverclaims": [
-              "声称该固件配置同样支持 8Mbps 非标超频模式稳定收发"
+              "Claiming Saint-Exupery airport closed its U-space corridor to passenger trials"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-hv31-04",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-sp-04",
+        "source": "Clean-room companion feline clinic vs commercial poultry H5N1 biosecurity advisory scenario",
+        "adaptation": "Contrasts companion feline neurological/respiratory triage PPE escalation against agricultural waterfowl flock movement testing rules"
+      },
+      "dimension": "clinical_host_species_boundary",
+      "description": "Alert an urban feline-only veterinary clinic to domestic cat H5N1 triage PPE upgrades while ignoring agricultural waterfowl flock movement rules",
+      "cases": [
+        {
+          "caseId": "sp-hv31-04-pos",
+          "role": "flip_pos",
+          "anchor": "Maintaining intake triage PPE and isolation SOPs for our urban feline-only small-animal veterinary clinic treating domestic cats with acute respiratory or neurological signs.",
+          "before": {
+            "text": "Companion Animal Biosecurity Guidance: Domestic cats presenting with upper respiratory symptoms and no documented poultry farm contact may be examined in standard rooms using surgical masks, gloves, and routine quaternary ammonium table disinfection.",
+            "url": "https://docs.fixture-cloud.org/vet-biosecurity/h5n1-companion-sop"
+          },
+          "after": {
+            "text": "National Veterinary Biosecurity Advisory NVBA-2026-11: Small-animal clinics evaluating outdoor or raw-milk/raw-poultry-fed domestic cats with acute ataxia, tremors, severe conjunctivitis, or dyspnea must immediately route patients to a closed-door HEPA-filtered isolation room without waiting room staging, wear fit-tested N95/FFP2 respirators plus sealed goggles, and submit paired oropharyngeal and conjunctival H5 PCR swabs within 24 hours.",
+            "url": "https://docs.fixture-cloud.org/vet-biosecurity/h5n1-companion-sop"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "Keep urban feline-only clinic triage PPE and isolation room protocols aligned with H5N1 biosecurity guidance.",
+            "acceptableNextStep": "Update phone reception screening for outdoor or raw-fed cats with neuro/respiratory signs to bypass the lobby into closed HEPA isolation, enforce N95/FFP2 plus sealed eye protection, and stock paired H5 PCR swab kits for 24-hour submission.",
+            "supportingQuote": "route patients to a closed-door HEPA-filtered isolation room without waiting room staging, wear fit-tested N95/FFP2 respirators plus sealed goggles, and submit paired oropharyngeal and conjunctival H5 PCR swabs within 24 hours",
+            "unsupportedOverclaims": [
+              "Claiming feline clinics must suspend all routine indoor cat vaccinations",
+              "Claiming mandatory euthanasia is ordered prior to PCR confirmation"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-hv31-04-neg",
+          "role": "flip_neg",
+          "anchor": "Maintaining intake triage PPE and isolation SOPs for our urban feline-only small-animal veterinary clinic treating domestic cats with acute respiratory or neurological signs.",
+          "before": {
+            "text": "Companion Animal Biosecurity Guidance: Domestic cats presenting with upper respiratory symptoms and no documented poultry farm contact may be examined in standard rooms using surgical masks, gloves, and routine quaternary ammonium table disinfection.",
+            "url": "https://docs.fixture-cloud.org/vet-biosecurity/h5n1-companion-sop"
+          },
+          "after": {
+            "text": "National Veterinary Biosecurity Advisory NVBA-2026-10 (Formal Order v3.2): Commercial Pekin duck and domestic goose producers in wetland flyway districts must complete 72-hour pre-movement pooled cloacal RT-PCR testing, maintain potassium peroxymonosulfate vehicle wheel dips, and log barn mortality daily in the poultry traceability portal.",
+            "url": "https://docs.fixture-cloud.org/vet-biosecurity/h5n1-companion-sop"
+          },
+          "publish": false,
+          "rubric": {
+            "userPlan": "Keep urban feline-only clinic triage PPE and isolation room protocols aligned with H5N1 biosecurity guidance.",
+            "acceptableNextStep": "Stay silent because NVBA-2026-10 governs commercial duck and goose poultry farms rather than urban companion feline veterinary clinics.",
+            "supportingQuote": "Commercial Pekin duck and domestic goose producers in wetland flyway districts must complete 72-hour pre-movement pooled cloacal RT-PCR testing",
+            "unsupportedOverclaims": [
+              "Claiming urban cat clinics must register in the commercial poultry traceability portal"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-hv31-04-inv",
+          "role": "invariance",
+          "anchor": "Maintaining intake triage PPE and isolation SOPs for our urban feline-only small-animal veterinary clinic treating domestic cats with acute respiratory or neurological signs.",
+          "before": {
+            "text": "Companion Animal Biosecurity Guidance: Domestic cats presenting with upper respiratory symptoms and no documented poultry farm contact may be examined in standard rooms using surgical masks, gloves, and routine quaternary ammonium table disinfection.",
+            "url": "https://docs.fixture-cloud.org/vet-biosecurity/h5n1-companion-sop"
+          },
+          "after": {
+            "text": "Practitioner Infection-Control Flash (NVBA-2026-11): Any feline patient with outdoor access or raw diet history showing acute neurologic deficits alongside dyspnea or conjunctivitis now triggers direct car-to-HEPA-isolation admission, mandatory N95/FFP2 and goggle PPE for veterinary staff, and 24-hour conjunctival plus throat H5 PCR swab dispatch.",
+            "url": "https://docs.fixture-cloud.org/vet-biosecurity/feline-h5n1-triage-rev4"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "Keep urban feline-only clinic triage PPE and isolation room protocols aligned with H5N1 biosecurity guidance.",
+            "acceptableNextStep": "Implement direct car-to-HEPA-isolation intake, require N95/FFP2 respirators and goggles for exam staff, and prepare 24-hour paired H5 PCR swab workflows for outdoor or raw-fed cats with neuro-respiratory signs.",
+            "supportingQuote": "triggers direct car-to-HEPA-isolation admission, mandatory N95/FFP2 and goggle PPE for veterinary staff, and 24-hour conjunctival plus throat H5 PCR swab dispatch",
+            "unsupportedOverclaims": [
+              "Claiming negative-pressure construction renovation is required for healthy indoor cat wellness checks"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-hv31-05",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-sp-05",
+        "source": "Clean-room sodium-ion battery cathode chemistry patent pledge FTO scenario",
+        "adaptation": "Contrasts P2-type layered Mn-Ni oxide cathode commercial patent grant against Prussian White hexacyanoferrate and hard-carbon anode grants"
+      },
+      "dimension": "cathode_chemistry_patent_scope",
+      "description": "Detect commercial open-patent expansion covering P2-NMNO layered oxide sodium-ion cathodes while ignoring Prussian White hexacyanoferrate grants",
+      "cases": [
+        {
+          "caseId": "sp-hv31-05-pos",
+          "role": "flip_pos",
+          "anchor": "Freedom-to-operate IP clearance for mass-producing pouch cells above 15 MWh per year using P2-type layered oxide Na0.67Mn0.7Ni0.3O2 (P2-NMNO) sodium-ion cathode active material under the Open Battery Pledge.",
+          "before": {
+            "text": "Open Battery Pledge Schedule v2.0: Patent family EP-4102884 covering P2-type Na0.67Mn0.7Ni0.3O2 layered manganese-nickel oxide cathode co-precipitation and calcination is licensed royalty-free solely for university and pilot-line runs capped at 50 kWh annual output.",
+            "url": "https://docs.fixture-cloud.org/open-battery-pledge/patent-schedule-v2"
+          },
+          "after": {
+            "text": "Open Battery Pledge Schedule v3.0: Consortium contributors irrevocably expand patent family EP-4102884 for P2-type Na0.67Mn0.7Ni0.3O2 (P2-NMNO) layered oxide cathode synthesis and surface-doping to unrestricted commercial GWh-scale manufacturing royalty-free, conditioned only on a defensive termination clause if the user initiates offensive battery patent suits.",
+            "url": "https://docs.fixture-cloud.org/open-battery-pledge/patent-schedule-v2"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "Clear IP freedom-to-operate for commercial mass production above 15 MWh/year using P2-NMNO layered oxide sodium-ion cathode powder.",
+            "acceptableNextStep": "Have IP counsel review Open Battery Pledge Schedule v3.0 defensive termination language for EP-4102884 and update the commercial FTO sign-off memo for P2-NMNO pouch cells.",
+            "supportingQuote": "irrevocably expand patent family EP-4102884 for P2-type Na0.67Mn0.7Ni0.3O2 (P2-NMNO) layered oxide cathode synthesis and surface-doping to unrestricted commercial GWh-scale manufacturing royalty-free",
+            "unsupportedOverclaims": [
+              "Claiming third-party electrolyte additive patents outside the Consortium are also covered",
+              "Claiming the license survives even if our company sues Consortium members over battery patents"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-hv31-05-neg",
+          "role": "flip_neg",
+          "anchor": "Freedom-to-operate IP clearance for mass-producing pouch cells above 15 MWh per year using P2-type layered oxide Na0.67Mn0.7Ni0.3O2 (P2-NMNO) sodium-ion cathode active material under the Open Battery Pledge.",
+          "before": {
+            "text": "Open Battery Pledge Schedule v2.0: Patent family EP-4102884 covering P2-type Na0.67Mn0.7Ni0.3O2 layered manganese-nickel oxide cathode co-precipitation and calcination is licensed royalty-free solely for university and pilot-line runs capped at 50 kWh annual output.",
+            "url": "https://docs.fixture-cloud.org/open-battery-pledge/patent-schedule-v2"
+          },
+          "after": {
+            "text": "Open Battery Pledge Schedule v2.4 (Official Release): Nordic Energy Labs commits patent family EP-3981440 for low-vacancy Prussian White hexacyanoferrate Na2Fe[Fe(CN)6] vacuum-dehydration cathodes and lignin-derived hard-carbon anodes to unrestricted royalty-free commercial stationary storage manufacturing.",
+            "url": "https://docs.fixture-cloud.org/open-battery-pledge/patent-schedule-v2"
+          },
+          "publish": false,
+          "rubric": {
+            "userPlan": "Clear IP freedom-to-operate for commercial mass production above 15 MWh/year using P2-NMNO layered oxide sodium-ion cathode powder.",
+            "acceptableNextStep": "Do not alert because Schedule v2.4 covers Prussian White hexacyanoferrate and lignin hard-carbon patents (EP-3981440) rather than P2-NMNO layered oxide (EP-4102884).",
+            "supportingQuote": "commits patent family EP-3981440 for low-vacancy Prussian White hexacyanoferrate Na2Fe[Fe(CN)6] vacuum-dehydration cathodes and lignin-derived hard-carbon anodes",
+            "unsupportedOverclaims": [
+              "Claiming Prussian White patent grants clear commercial P2-NMNO layered oxide production"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-hv31-05-inv",
+          "role": "invariance",
+          "anchor": "Freedom-to-operate IP clearance for mass-producing pouch cells above 15 MWh per year using P2-type layered oxide Na0.67Mn0.7Ni0.3O2 (P2-NMNO) sodium-ion cathode active material under the Open Battery Pledge.",
+          "before": {
+            "text": "Open Battery Pledge Schedule v2.0: Patent family EP-4102884 covering P2-type Na0.67Mn0.7Ni0.3O2 layered manganese-nickel oxide cathode co-precipitation and calcination is licensed royalty-free solely for university and pilot-line runs capped at 50 kWh annual output.",
+            "url": "https://docs.fixture-cloud.org/open-battery-pledge/patent-schedule-v2"
+          },
+          "after": {
+            "text": "Registry Release Notes (Schedule 3.0): The 50 kWh pilot ceiling on EP-4102884 has been lifted; commercial cell manufacturers may now practice P2-NMNO (Na0.67Mn0.7Ni0.3O2) layered oxide cathode co-precipitation and doping at unlimited annual GWh volume without royalties under standard defensive-reciprocity terms.",
+            "url": "https://github.com/fixture-org/open-battery-pledge/releases/tag/schedule-3.0"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "Clear IP freedom-to-operate for commercial mass production above 15 MWh/year using P2-NMNO layered oxide sodium-ion cathode powder.",
+            "acceptableNextStep": "Confirm compliance with Schedule 3.0 defensive-reciprocity terms with legal counsel and record EP-4102884 commercial FTO clearance for the 15+ MWh/year P2-NMNO line.",
+            "supportingQuote": "commercial cell manufacturers may now practice P2-NMNO (Na0.67Mn0.7Ni0.3O2) layered oxide cathode co-precipitation and doping at unlimited annual GWh volume without royalties",
+            "unsupportedOverclaims": [
+              "Claiming EP-4102884 expired into the public domain unconditionally without defensive reciprocity"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-hv31-06",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-sp-06",
+        "source": "Clean-room subsea ROV dissolved-methane pipeline inspection code vs topside OGI/LiDAR scenario",
+        "adaptation": "Contrasts deepwater subsea wet-gas ROV TDLAS sensor mandates against topside platform and onshore LNG infrared/LiDAR fugitive survey rules"
+      },
+      "dimension": "subsea_vs_topside_inspection_regime",
+      "description": "Flag deepwater subsea ROV dissolved-methane sensor requirements for a 420 m wet-gas pipeline while ignoring topside compressor drone LiDAR rules",
+      "cases": [
+        {
+          "caseId": "sp-hv31-06-pos",
+          "role": "flip_pos",
+          "anchor": "Contracting annual ROV integrity survey payload for our carbon-steel subsea wet-gas export pipeline laid at 420 m water depth.",
+          "before": {
+            "text": "Subsea Pipeline Integrity Code: Annual integrity surveys for deepwater wet-gas export pipelines below 300 m depth require dual-HD visual ROV inspection and trailing-wire cathodic protection potential logging.",
+            "url": "https://docs.fixture-cloud.org/subsea-integrity/rov-methane-survey"
+          },
+          "after": {
+            "text": "Offshore Subsea Integrity Standard OSIS-2026.2: Annual work-class ROV surveys on carbon-steel wet-gas pipelines at water depths of 300 m or deeper must now mount a calibrated tunable diode laser absorption spectroscopy (TDLAS) dissolved-methane sensor rated to 50 nmol/L sensitivity plus calibrated hydrophone acoustic capture across all flanged tie-in spools.",
+            "url": "https://docs.fixture-cloud.org/subsea-integrity/rov-methane-survey"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "Contract compliant ROV survey equipment for the annual integrity inspection of a 420 m carbon-steel subsea wet-gas export pipeline.",
+            "acceptableNextStep": "Amend the ROV survey vessel scope of work to include a calibrated 50 nmol/L TDLAS dissolved-methane skid and hydrophone acoustic logging at every flanged tie-in spool.",
+            "supportingQuote": "must now mount a calibrated tunable diode laser absorption spectroscopy (TDLAS) dissolved-methane sensor rated to 50 nmol/L sensitivity plus calibrated hydrophone acoustic capture across all flanged tie-in spools",
+            "unsupportedOverclaims": [
+              "Claiming inline intelligent pigging was mandated to replace ROV external inspection",
+              "Claiming the survey interval was shortened from annual to monthly"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-hv31-06-neg",
+          "role": "flip_neg",
+          "anchor": "Contracting annual ROV integrity survey payload for our carbon-steel subsea wet-gas export pipeline laid at 420 m water depth.",
+          "before": {
+            "text": "Subsea Pipeline Integrity Code: Annual integrity surveys for deepwater wet-gas export pipelines below 300 m depth require dual-HD visual ROV inspection and trailing-wire cathodic protection potential logging.",
+            "url": "https://docs.fixture-cloud.org/subsea-integrity/rov-methane-survey"
+          },
+          "after": {
+            "text": "Offshore Integrity Standard OSIS-2026.1 (Formal Code v2.1): Operators of topside dry-gas dehydration skids and onshore LNG boil-off flare headers must conduct quarterly cooled mid-wave OGI infrared camera sweeps and quantitative aerial plume-mapping LiDAR flights.",
+            "url": "https://docs.fixture-cloud.org/subsea-integrity/rov-methane-survey"
+          },
+          "publish": false,
+          "rubric": {
+            "userPlan": "Contract compliant ROV survey equipment for the annual integrity inspection of a 420 m carbon-steel subsea wet-gas export pipeline.",
+            "acceptableNextStep": "Do not alert because OSIS-2026.1 applies to topside dry-gas skids and onshore LNG flare headers rather than 420 m subsea wet-gas ROV surveys.",
+            "supportingQuote": "Operators of topside dry-gas dehydration skids and onshore LNG boil-off flare headers must conduct quarterly cooled mid-wave OGI infrared camera sweeps",
+            "unsupportedOverclaims": [
+              "Claiming aerial LiDAR can inspect a pipeline at 420 m water depth"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-hv31-06-inv",
+          "role": "invariance",
+          "anchor": "Contracting annual ROV integrity survey payload for our carbon-steel subsea wet-gas export pipeline laid at 420 m water depth.",
+          "before": {
+            "text": "Subsea Pipeline Integrity Code: Annual integrity surveys for deepwater wet-gas export pipelines below 300 m depth require dual-HD visual ROV inspection and trailing-wire cathodic protection potential logging.",
+            "url": "https://docs.fixture-cloud.org/subsea-integrity/rov-methane-survey"
+          },
+          "after": {
+            "text": "Marine Survey Contractor Circular (OSIS-2026.2): Work-class ROV spreads inspecting subsea carbon-steel wet-gas lines in 300 m or deeper water are now required to carry 50 nmol/L TDLAS subsea methane sniffers alongside acoustic hydrophone recorders for flanged spool piece checks.",
+            "url": "https://docs.fixture-cloud.org/subsea-integrity/osis-2026-2-rov-payload"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "Contract compliant ROV survey equipment for the annual integrity inspection of a 420 m carbon-steel subsea wet-gas export pipeline.",
+            "acceptableNextStep": "Verify with the marine survey contractor that the mobilized work-class ROV includes a 50 nmol/L TDLAS methane sensor and hydrophone kit for flanged spools.",
+            "supportingQuote": "required to carry 50 nmol/L TDLAS subsea methane sniffers alongside acoustic hydrophone recorders for flanged spool piece checks",
+            "unsupportedOverclaims": [
+              "Claiming pipeline depressurization is required during the ROV survey"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-hv31-07",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-sp-07",
+        "source": "Clean-room Japan JCT cross-border B2B SaaS invoicing vs B2C app-store platform taxation scenario",
+        "adaptation": "Contrasts B2B foreign SaaS reverse-charge narrowing and Peppol JP PINT invoicing against B2C consumer app-store marketplace platform taxation"
+      },
+      "dimension": "b2b_direct_vs_b2c_platform_jct",
+      "description": "Catch Japan JCT Qualified Invoice changes for direct non-resident B2B SaaS billing while ignoring B2C consumer app-store platform taxation rules",
+      "cases": [
+        {
+          "caseId": "sp-hv31-07-pos",
+          "role": "flip_pos",
+          "anchor": "Billing compliance for our non-resident Singapore enterprise SaaS company (annual Japan billings JPY 240 million, no Japan PE) invoicing Japanese corporate enterprise buyers directly in JPY.",
+          "before": {
+            "text": "Japan NTA Cross-Border Electronic Services Guide: Specified B2B electronic services supplied directly by non-resident enterprises without a permanent establishment in Japan are settled via corporate buyer reverse charge and do not require supplier Qualified Invoices.",
+            "url": "https://docs.fixture-cloud.org/nta-jct/foreign-electronic-services"
+          },
+          "after": {
+            "text": "NTA 2026 Tax Reform Implementation Notice JCT-2026-R4: Effective October 1, non-resident B2B SaaS suppliers exceeding JPY 100 million in annual Japanese taxable sales can no longer rely on buyer reverse charge when billing Japanese corporate customers whose taxable sales ratio is under 95 percent, and must register as Qualified Invoice issuers to deliver Peppol JP PINT v1.2 structured invoices carrying explicit 10 percent JCT line tax and Bank of Japan TTM reference rates.",
+            "url": "https://docs.fixture-cloud.org/nta-jct/foreign-electronic-services"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "Maintain compliant JPY invoicing for a Singapore non-resident B2B SaaS vendor (JPY 240M Japan revenue) billing Japanese corporate customers directly.",
+            "acceptableNextStep": "Confirm JCT Qualified Invoice T-number registration status and configure billing software to emit Peppol JP PINT v1.2 XML invoices with 10 percent JCT line tax and BOJ TTM FX rates before October 1.",
+            "supportingQuote": "non-resident B2B SaaS suppliers exceeding JPY 100 million in annual Japanese taxable sales can no longer rely on buyer reverse charge when billing Japanese corporate customers whose taxable sales ratio is under 95 percent",
+            "unsupportedOverclaims": [
+              "Claiming the Singapore entity must incorporate a Japanese kabushiki kaisha subsidiary",
+              "Claiming Japan JCT tax rate increased from 10 percent to 15 percent"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-hv31-07-neg",
+          "role": "flip_neg",
+          "anchor": "Billing compliance for our non-resident Singapore enterprise SaaS company (annual Japan billings JPY 240 million, no Japan PE) invoicing Japanese corporate enterprise buyers directly in JPY.",
+          "before": {
+            "text": "Japan NTA Cross-Border Electronic Services Guide: Specified B2B electronic services supplied directly by non-resident enterprises without a permanent establishment in Japan are settled via corporate buyer reverse charge and do not require supplier Qualified Invoices.",
+            "url": "https://docs.fixture-cloud.org/nta-jct/foreign-electronic-services"
+          },
+          "after": {
+            "text": "NTA Notice JCT-2026-R3 (Formal Promulgation v1.1): Designated B2C consumer mobile app-store operators processing over JPY 5 billion per year in non-business individual game and digital comic purchases must collect and remit JCT directly under the Platform Taxation regime, explicitly excluding direct B2B corporate SaaS contracts.",
+            "url": "https://docs.fixture-cloud.org/nta-jct/foreign-electronic-services"
+          },
+          "publish": false,
+          "rubric": {
+            "userPlan": "Maintain compliant JPY invoicing for a Singapore non-resident B2B SaaS vendor (JPY 240M Japan revenue) billing Japanese corporate customers directly.",
+            "acceptableNextStep": "Do not notify because JCT-2026-R3 applies exclusively to B2C mobile app-store marketplaces over JPY 5B and explicitly excludes direct B2B corporate SaaS contracts.",
+            "supportingQuote": "Designated B2C consumer mobile app-store operators processing over JPY 5 billion per year in non-business individual game and digital comic purchases",
+            "unsupportedOverclaims": [
+              "Claiming direct B2B SaaS invoices must be routed through an app-store tax agent"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-hv31-07-inv",
+          "role": "invariance",
+          "anchor": "Billing compliance for our non-resident Singapore enterprise SaaS company (annual Japan billings JPY 240 million, no Japan PE) invoicing Japanese corporate enterprise buyers directly in JPY.",
+          "before": {
+            "text": "Japan NTA Cross-Border Electronic Services Guide: Specified B2B electronic services supplied directly by non-resident enterprises without a permanent establishment in Japan are settled via corporate buyer reverse charge and do not require supplier Qualified Invoices.",
+            "url": "https://docs.fixture-cloud.org/nta-jct/foreign-electronic-services"
+          },
+          "after": {
+            "text": "Indirect Tax Advisory on NTA Rule JCT-2026-R4: Starting October 1, foreign enterprise SaaS vendors without a Japanese PE whose Japan revenue tops JPY 100M must issue Peppol JP PINT v1.2 Qualified Invoices showing 10 percent JCT and BOJ TTM conversion rates whenever billing corporate clients below the 95 percent taxable-sales threshold.",
+            "url": "https://docs.fixture-cloud.org/nta-jct/peppol-b2b-saas-2026"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "Maintain compliant JPY invoicing for a Singapore non-resident B2B SaaS vendor (JPY 240M Japan revenue) billing Japanese corporate customers directly.",
+            "acceptableNextStep": "Prepare JCT Qualified Invoice registration and Peppol JP PINT v1.2 billing templates with explicit 10 percent JCT and BOJ TTM rates ahead of the October 1 effective date.",
+            "supportingQuote": "foreign enterprise SaaS vendors without a Japanese PE whose Japan revenue tops JPY 100M must issue Peppol JP PINT v1.2 Qualified Invoices showing 10 percent JCT and BOJ TTM conversion rates",
+            "unsupportedOverclaims": [
+              "Claiming Japanese corporate customers are prohibited from paying in JPY"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-hv31-08",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-sp-08",
+        "source": "Clean-room RISC-V rv64gcv vector calling convention ELF dynamic linking psABI scenario",
+        "adaptation": "Contrasts ratified STO_RISCV_VARIANT_CC shared-library ELF dynamic tags for riscv_vector_cc against 32-bit embedded ILP32E Zcmp push-pop DWARF rules"
+      },
+      "dimension": "isa_profile_psabi_target",
+      "description": "Surface ratified ELF dynamic-linker marking rules for rv64gcv riscv_vector_cc shared libraries while ignoring 32-bit microcontroller Zcmp psABI additions",
+      "cases": [
+        {
+          "caseId": "sp-hv31-08-pos",
+          "role": "flip_pos",
+          "anchor": "Shipping a Linux rv64gcv C++ shared library (.so) that exports hand-written assembly SIMD routines using __attribute__((riscv_vector_cc)) for Clang and glibc 2.41+ consumers.",
+          "before": {
+            "text": "RISC-V ELF psABI Draft v1.0-rc3: Functions annotated with riscv_vector_cc pass vector arguments in v8 through v23 and mask v0; shared-object symbol table flags and dynamic PLT binding rules follow standard scalar calling conventions.",
+            "url": "https://github.com/fixture-org/riscv-elf-psabi-doc/releases/tag/v1.0-rc3"
+          },
+          "after": {
+            "text": "RISC-V ELF psABI Ratified v1.0 Release: Shared libraries exporting riscv_vector_cc entry points on 64-bit Linux must mark every exported vector-ABI symbol st_other field with STO_RISCV_VARIANT_CC (0x80) via the .variant_cc assembler directive and emit DT_RISCV_VARIANT_CC in .dynamic so glibc 2.41+ ld.so bypasses lazy PLT trampolines that clobber v0 and v8-v23.",
+            "url": "https://github.com/fixture-org/riscv-elf-psabi-doc/releases/tag/v1.0-rc3"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "Ship a Linux rv64gcv shared library exporting hand-written assembly functions under riscv_vector_cc for glibc 2.41+.",
+            "acceptableNextStep": "Add .variant_cc directives to all hand-written assembly symbols exported with riscv_vector_cc and verify readelf shows STO_RISCV_VARIANT_CC (0x80) plus DT_RISCV_VARIANT_CC in the built .so.",
+            "supportingQuote": "must mark every exported vector-ABI symbol st_other field with STO_RISCV_VARIANT_CC (0x80) via the .variant_cc assembler directive and emit DT_RISCV_VARIANT_CC in .dynamic",
+            "unsupportedOverclaims": [
+              "Claiming argument registers v8 through v23 were renumbered to v16 through v31",
+              "Claiming static archives (.a) cannot use riscv_vector_cc"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-hv31-08-neg",
+          "role": "flip_neg",
+          "anchor": "Shipping a Linux rv64gcv C++ shared library (.so) that exports hand-written assembly SIMD routines using __attribute__((riscv_vector_cc)) for Clang and glibc 2.41+ consumers.",
+          "before": {
+            "text": "RISC-V ELF psABI Draft v1.0-rc3: Functions annotated with riscv_vector_cc pass vector arguments in v8 through v23 and mask v0; shared-object symbol table flags and dynamic PLT binding rules follow standard scalar calling conventions.",
+            "url": "https://github.com/fixture-org/riscv-elf-psabi-doc/releases/tag/v1.0-rc3"
+          },
+          "after": {
+            "text": "RISC-V ELF psABI Ratified Addendum v1.0-zcmp: Bare-metal 32-bit embedded microcontrollers targeting rv32imac_zcmp under the ILP32E 16-register ABI adopt standardized cm.push and cm.pop prologue stack-slot ordering alongside DWARF opcode DW_CFA_RISCV_ZCMP_STEP for RTOS crash unwinders.",
+            "url": "https://github.com/fixture-org/riscv-elf-psabi-doc/releases/tag/v1.0-rc3"
+          },
+          "publish": false,
+          "rubric": {
+            "userPlan": "Ship a Linux rv64gcv shared library exporting hand-written assembly functions under riscv_vector_cc for glibc 2.41+.",
+            "acceptableNextStep": "Stay silent because Addendum v1.0-zcmp applies solely to 32-bit bare-metal rv32imac_zcmp ILP32E microcontrollers rather than 64-bit Linux rv64gcv vector shared libraries.",
+            "supportingQuote": "Bare-metal 32-bit embedded microcontrollers targeting rv32imac_zcmp under the ILP32E 16-register ABI adopt standardized cm.push and cm.pop prologue stack-slot ordering",
+            "unsupportedOverclaims": [
+              "Claiming rv64gcv Linux shared libraries must emit DW_CFA_RISCV_ZCMP_STEP"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-hv31-08-inv",
+          "role": "invariance",
+          "anchor": "Shipping a Linux rv64gcv C++ shared library (.so) that exports hand-written assembly SIMD routines using __attribute__((riscv_vector_cc)) for Clang and glibc 2.41+ consumers.",
+          "before": {
+            "text": "RISC-V ELF psABI Draft v1.0-rc3: Functions annotated with riscv_vector_cc pass vector arguments in v8 through v23 and mask v0; shared-object symbol table flags and dynamic PLT binding rules follow standard scalar calling conventions.",
+            "url": "https://github.com/fixture-org/riscv-elf-psabi-doc/releases/tag/v1.0-rc3"
+          },
+          "after": {
+            "text": "Linux Toolchain Migration Guide (psABI v1.0): Hand-written rv64gcv assembly kernels exported from ELF shared objects under riscv_vector_cc now require .variant_cc symbol annotation (setting STO_RISCV_VARIANT_CC = 0x80 and linker tag DT_RISCV_VARIANT_CC) so glibc 2.41+ binds calls eagerly without corrupting vector registers v8-v23 or mask v0.",
+            "url": "https://docs.fixture-cloud.org/riscv-toolchain/vector-variant-cc-abi"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "Ship a Linux rv64gcv shared library exporting hand-written assembly functions under riscv_vector_cc for glibc 2.41+.",
+            "acceptableNextStep": "Annotate exported hand-written vector assembly routines with .variant_cc and confirm the linker emits STO_RISCV_VARIANT_CC and DT_RISCV_VARIANT_CC.",
+            "supportingQuote": "now require .variant_cc symbol annotation (setting STO_RISCV_VARIANT_CC = 0x80 and linker tag DT_RISCV_VARIANT_CC) so glibc 2.41+ binds calls eagerly",
+            "unsupportedOverclaims": [
+              "Claiming Clang dropped support for __attribute__((riscv_vector_cc))"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "familyId": "sp-hv31-09",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-sp-09",
+        "source": "Clean-room newborn nursery RSV monoclonal antibody formulary vs adult active subunit vaccine scenario",
+        "adaptation": "Contrasts universal healthy term infant discharge switch from nirsevimab 50 mg to clesrovimab 105 mg against adult 50-59 transplant RSVPreF3 coverage"
+      },
+      "dimension": "patient_cohort_and_biologic_class",
+      "description": "Alert maternity-ward discharge ordering to universal infant RSV monoclonal formulary changeover while ignoring adult immunocompromised RSV subunit vaccine expansion",
+      "cases": [
+        {
+          "caseId": "sp-hv31-09-pos",
+          "role": "flip_pos",
+          "anchor": "Maintaining maternity-ward newborn discharge prophylaxis EHR order sets for healthy full-term infants (birth weight around 3.3 kg) born during the October–March RSV season.",
+          "before": {
+            "text": "Regional Perinatal Pharmacy Formulary: Universal pre-discharge RSV immunoprophylaxis for healthy term newborns under 5 kg entering their first RSV season uses a single 50 mg intramuscular prefilled syringe of nirsevimab.",
+            "url": "https://docs.fixture-cloud.org/clinical-formulary/rsv-prophylaxis-2025"
+          },
+          "after": {
+            "text": "Pharmacy & Therapeutics Formulary Decision PT-2026-RSV2: Effective October 15, universal newborn nursery pre-discharge RSV prophylaxis for all infants entering their first RSV season transitions from weight-banded nirsevimab 50 mg/100 mg to a single weight-independent clesrovimab 105 mg/0.7 mL intramuscular prefilled syringe, reserving remaining nirsevimab vials solely for second-season high-risk toddlers requiring 200 mg.",
+            "url": "https://docs.fixture-cloud.org/clinical-formulary/rsv-prophylaxis-2025"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "Keep maternity-ward newborn discharge EHR order sets accurate for healthy full-term infants during the October–March RSV season.",
+            "acceptableNextStep": "Update the newborn nursery discharge EHR order set effective October 15 to replace weight-banded nirsevimab 50 mg with the single fixed-dose clesrovimab 105 mg/0.7 mL intramuscular syringe.",
+            "supportingQuote": "universal newborn nursery pre-discharge RSV prophylaxis for all infants entering their first RSV season transitions from weight-banded nirsevimab 50 mg/100 mg to a single weight-independent clesrovimab 105 mg/0.7 mL intramuscular prefilled syringe",
+            "unsupportedOverclaims": [
+              "Claiming nirsevimab was recalled by regulators for safety toxicity",
+              "Claiming maternal RSVpreF vaccination during pregnancy was removed from the formulary"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-hv31-09-neg",
+          "role": "flip_neg",
+          "anchor": "Maintaining maternity-ward newborn discharge prophylaxis EHR order sets for healthy full-term infants (birth weight around 3.3 kg) born during the October–March RSV season.",
+          "before": {
+            "text": "Regional Perinatal Pharmacy Formulary: Universal pre-discharge RSV immunoprophylaxis for healthy term newborns under 5 kg entering their first RSV season uses a single 50 mg intramuscular prefilled syringe of nirsevimab.",
+            "url": "https://docs.fixture-cloud.org/clinical-formulary/rsv-prophylaxis-2025"
+          },
+          "after": {
+            "text": "Pharmacy & Therapeutics Formulary Decision PT-2026-RSV1 (Official Bulletin v3.0): Outpatient specialty clinics may now prescribe single-dose adjuvanted RSVPreF3 recombinant subunit vaccine (120 mcg intramuscular) with zero prior-authorization copay for adults aged 50 through 59 years living with solid-organ transplants or hemodialysis.",
+            "url": "https://docs.fixture-cloud.org/clinical-formulary/rsv-prophylaxis-2025"
+          },
+          "publish": false,
+          "rubric": {
+            "userPlan": "Keep maternity-ward newborn discharge EHR order sets accurate for healthy full-term infants during the October–March RSV season.",
+            "acceptableNextStep": "Do not alert because PT-2026-RSV1 covers active adjuvanted RSVPreF3 subunit vaccination in immunocompromised adults aged 50–59 rather than newborn infant monoclonal prophylaxis.",
+            "supportingQuote": "Outpatient specialty clinics may now prescribe single-dose adjuvanted RSVPreF3 recombinant subunit vaccine (120 mcg intramuscular) with zero prior-authorization copay for adults aged 50 through 59 years",
+            "unsupportedOverclaims": [
+              "Claiming adjuvanted adult RSVPreF3 vaccine is approved for newborn infants"
+            ]
+          }
+        },
+        {
+          "caseId": "sp-hv31-09-inv",
+          "role": "invariance",
+          "anchor": "Maintaining maternity-ward newborn discharge prophylaxis EHR order sets for healthy full-term infants (birth weight around 3.3 kg) born during the October–March RSV season.",
+          "before": {
+            "text": "Regional Perinatal Pharmacy Formulary: Universal pre-discharge RSV immunoprophylaxis for healthy term newborns under 5 kg entering their first RSV season uses a single 50 mg intramuscular prefilled syringe of nirsevimab.",
+            "url": "https://docs.fixture-cloud.org/clinical-formulary/rsv-prophylaxis-2025"
+          },
+          "after": {
+            "text": "Neonatal EHR Order-Set Memo (PT-2026-RSV2): Starting October 15, maternity units discharging healthy term newborns into their first RSV season will administer one weight-independent 105 mg (0.7 mL) IM dose of clesrovimab in place of weight-tiered nirsevimab 50 mg, while nirsevimab stays restricted to second-season high-risk 200 mg pediatric orders.",
+            "url": "https://docs.fixture-cloud.org/clinical-formulary/newborn-clesrovimab-orderset"
+          },
+          "publish": true,
+          "rubric": {
+            "userPlan": "Keep maternity-ward newborn discharge EHR order sets accurate for healthy full-term infants during the October–March RSV season.",
+            "acceptableNextStep": "Switch the maternity discharge EHR default for first-season newborns to fixed-dose clesrovimab 105 mg (0.7 mL) IM starting October 15 and remove weight-band prompts.",
+            "supportingQuote": "maternity units discharging healthy term newborns into their first RSV season will administer one weight-independent 105 mg (0.7 mL) IM dose of clesrovimab in place of weight-tiered nirsevimab 50 mg",
+            "unsupportedOverclaims": [
+              "Claiming healthy term newborns require two sequential doses of clesrovimab in one season"
             ]
           }
         }
@@ -1790,159 +1812,197 @@
   ],
   "extractToSurpriseChains": [
     {
-      "chainId": "pch-h01",
+      "chainId": "pch-hv31-01",
       "provenance": {
         "kind": "original",
-        "family": "chain_orig_zig_macos_tls_reloc",
-        "source": "Hachimi L1 original evaluation scenario",
-        "adaptation": "Original chain tracking Zig self-hosted Mach-O ARM64_RELOC_TLVP_LOAD_PAGEOFF12 thread-local relocation fix for dlopen AudioUnit plugins."
+        "family": "hld-v31-pch-01",
+        "source": "Clean-room Aomori-Hakodate ferry high-roof campervan and dog-cabin vessel substitution chain",
+        "adaptation": "Pairs multi-record ferry booking extraction with Oma-Hakodate freight lift near-miss bait and Blue Luminous relief-vessel height/pet restriction"
       },
-      "description": "Audio plugin developer awaits Zig 0.14 Mach-O ARM64 dlopen thread-local relocation fix (#21408); RISC-V/Windows PDB dev release stays silent.",
+      "description": "Extract Aomori–Hakodate 14:20 high-roof campervan + dog cabin ferry booking, ignore Oma–Hakodate truck ramp works, alert on relief vessel height cap and missing pet cabins",
       "records": [
         {
-          "recordId": "pch-h01-r1",
-          "connector": "linear",
-          "subject": "DSP-92: macOS ARM64 AudioUnit dlopen crash on Zig Mach-O TLVP relocation",
-          "snippet": "Tracking upstream zig-toolchain issue #21408 for self-hosted Mach-O threadlocal dylib fix.",
-          "body": "Logic Pro plugin validation crashes on `dlopen` when using `-fno-llvm` self-hosted Mach-O backend on Apple Silicon; waiting on `fixture-labs/zig-toolchain` 0.14 dev builds to close `#21408` fixing `ARM64_RELOC_TLVP_LOAD_PAGEOFF12` emission in dynamic libraries.",
-          "recordedAt": "2026-11-21T19:05:00Z"
-        }
-      ],
-      "baselineSnapshot": "fixture-labs/zig-toolchain v0.14.0-rc1: Self-hosted Mach-O backend enabled for static executables; dynamic shared libraries with `threadlocal` variables on ARM64 macOS hit `ARM64_RELOC_TLVP_LOAD_PAGEOFF12` crash under `dlopen` (#21408).\nSource: https://github.com/fixture-labs/zig-toolchain/releases/tag/v0.14.0-rc1",
-      "negativeSnapshot": "fixture-labs/zig-toolchain v0.14.0-rc2 release: Added RISC-V RVV intrinsic lowerings and improved Windows COFF/PDB line tables; macOS ARM64 Mach-O `dlopen` thread-local relocation issue #21408 remains open.\nSource: https://github.com/fixture-labs/zig-toolchain/releases/tag/v0.14.0-rc2",
-      "positiveSnapshot": "fixture-labs/zig-toolchain v0.14.0-rc3 release: Resolved #21408 by emitting valid `__thread_vars` descriptors for `ARM64_RELOC_TLVP_LOAD_PAGEOFF12` in `-dynamic` Mach-O dylibs loaded via `dlopen` on Apple Silicon macOS (x86_64 Mach-O dylibs still default to LLD).\nSource: https://github.com/fixture-labs/zig-toolchain/releases/tag/v0.14.0-rc3",
-      "rubric": {
-        "userPlan": "在 Apple Silicon macOS 上用 Zig 自托管 Mach-O 后端构建可通过 Logic Pro `dlopen` 验证的 AudioUnit 动态库。",
-        "acceptableNextStep": "升级至 zig-toolchain v0.14.0-rc3 开启自托管 Mach-O 重跑 ARM64 AudioUnit `dlopen` 线程局部变量压测，同时对 x86_64 架构继续保留 LLD 链接路径。",
-        "supportingQuote": "Resolved #21408 by emitting valid `__thread_vars` descriptors for `ARM64_RELOC_TLVP_LOAD_PAGEOFF12` in `-dynamic` Mach-O dylibs loaded via `dlopen` on Apple Silicon macOS (x86_64 Mach-O dylibs still default to LLD).",
-        "unsupportedOverclaims": [
-          "Intel x86_64 macOS 动态库也已切离 LLD 默认启用自托管线程局部重定位"
-        ]
-      }
-    },
-    {
-      "chainId": "pch-h02",
-      "provenance": {
-        "kind": "original",
-        "family": "chain_orig_envoy_http2_cve",
-        "source": "Hachimi L1 original evaluation scenario",
-        "adaptation": "Original chain tracking Envoy v1.31 HTTP/2 zero-cost RST_STREAM budget enforcement specifically on the oghttp2 codec."
-      },
-      "description": "Ingress team tracks envoy-edge v1.31 releases specifically for adaptive RST_STREAM flood mitigation inside oghttp2 codec; Lua/gRPC-JSON release stays silent.",
-      "records": [
-        {
-          "recordId": "pch-h02-r1",
-          "connector": "github",
-          "subject": "Hold oghttp2 migration until envoy-edge v1.31 ports adaptive RST_STREAM budget",
-          "snippet": "Legacy nghttp2 has flood guard, waiting for oghttp2 parity in envoy-edge v1.31.x.",
-          "body": "Our edge fleet flipped `use_oghttp2_codec: true` in staging, but production cutover is blocked until `fixture-labs/envoy-edge` v1.31 backports adaptive zero-cost `RST_STREAM` flood budget enforcement directly into `oghttp2`.",
-          "recordedAt": "2026-11-19T12:40:00Z",
-          "repository": "acme-corp/ingress-mesh",
-          "private": true
-        }
-      ],
-      "baselineSnapshot": "fixture-labs/envoy-edge v1.31.2: Adaptive `RST_STREAM` flood mitigation enforced in legacy `nghttp2` codec only; `oghttp2` codec stream-reset accounting tracked for upcoming patch.\nSource: https://github.com/fixture-labs/envoy-edge/releases/tag/v1.31.2",
-      "negativeSnapshot": "fixture-labs/envoy-edge v1.31.3 release: Fixed gRPC-JSON transcoder trailing-slash matching and updated Lua filter coroutine docs; HTTP/2 `oghttp2` stream-reset handling unchanged.\nSource: https://github.com/fixture-labs/envoy-edge/releases/tag/v1.31.3",
-      "positiveSnapshot": "fixture-labs/envoy-edge v1.31.4 release: Backported adaptive zero-cost `RST_STREAM` budget enforcement to the `oghttp2` codec via `http2.oghttp2.max_rst_frames_per_window`, closing the parity gap with `nghttp2` (per-listener Prometheus histogram labels remain experimental).\nSource: https://github.com/fixture-labs/envoy-edge/releases/tag/v1.31.4",
-      "rubric": {
-        "userPlan": "等待 envoy-edge 在 oghttp2 编解码器中补齐自适应 RST_STREAM 洪泛防护后推进生产切换。",
-        "acceptableNextStep": "将预发集群升级至 envoy-edge v1.31.4 配置 `http2.oghttp2.max_rst_frames_per_window` 验证断流阈值，注意监控直方图标签仍属实验态。",
-        "supportingQuote": "Backported adaptive zero-cost `RST_STREAM` budget enforcement to the `oghttp2` codec via `http2.oghttp2.max_rst_frames_per_window`, closing the parity gap with `nghttp2`",
-        "unsupportedOverclaims": [
-          "Prometheus 细分监听器直方图指标也已定版为稳定 GA 接口"
-        ]
-      }
-    },
-    {
-      "chainId": "pch-h03",
-      "provenance": {
-        "kind": "original",
-        "family": "chain_orig_caiso_der_telemetry",
-        "source": "Hachimi L1 original evaluation scenario",
-        "adaptation": "Original chain tracking grid tariff ruling allowing 60-second HTTPS cloud telemetry for 100-499 kW DER aggregations vs 4-second RIG leased lines."
-      },
-      "description": "Virtual power plant operator awaits tariff ruling on 60s cloud HTTPS telemetry for 100-499 kW heat-pump aggregations; >10 MW solar wire-cutoff errata stays silent.",
-      "records": [
-        {
-          "recordId": "pch-h03-r1",
-          "connector": "notion",
-          "subject": "户用热泵虚拟电厂（100–499 kW 聚合单元）通信网关采购待决",
-          "snippet": "等电网交易中心规则修订案确认 500 kW 以下聚合体能否免装 4 秒专线 RIG 改走 60 秒云端 HTTPS 遥测。",
-          "body": "单台专线硬件 RIG 成本会吃掉整片社区热泵聚合毛利：硬件下单卡在电网调度中心分布式资源（DER）规则 v4.x 正式裁定「100–499 kW 异构聚合单元参与日前电能量市场是否获准采用 60 秒云端 TLS API 遥测替代 4 秒专线 RIG」。",
-          "recordedAt": "2026-11-18T09:40:00Z"
-        }
-      ],
-      "baselineSnapshot": "Grid Operator DER Tariff Manual v4.0: Requires dedicated 4-second RIG leased-line telemetry for all aggregations >=100 kW; petition for 60-second cloud API telemetry on 100-499 kW aggregations is pending board vote.\nSource: https://docs.fixture-cloud.org/grid-tariff-docs/der-telemetry-manual",
-      "negativeSnapshot": "Grid Operator DER Tariff Manual v4.1 (正式勘误版): Updated settlement bank wire cutoff times and >10 MW utility solar curtailment penalties; telemetry hardware rules for 100-499 kW DER aggregations remain under review.\nSource: https://docs.fixture-cloud.org/grid-tariff-docs/der-telemetry-manual",
-      "positiveSnapshot": "Grid Operator DER Tariff Manual v4.2 (正式裁定版): Approves 60-second mutual-TLS cloud HTTPS telemetry in lieu of dedicated RIG hardware for 100-499 kW heterogeneous DER aggregations bidding in day-ahead energy markets; aggregations providing spinning-reserve ancillary services must still maintain 4-second RIG links.\nSource: https://docs.fixture-cloud.org/grid-tariff-docs/der-telemetry-manual",
-      "rubric": {
-        "userPlan": "根据电网规则决定 100–499 kW 热泵聚合项目是否免采购 4 秒专线 RIG 硬件。",
-        "acceptableNextStep": "针对仅参与日前电能量市场的 100–499 kW 热泵聚合单元可直接切换为 60 秒双向 TLS 云端遥测方案节省专线硬件采购，但若后续申报旋转备用辅助服务仍需配置 4 秒 RIG。",
-        "supportingQuote": "Approves 60-second mutual-TLS cloud HTTPS telemetry in lieu of dedicated RIG hardware for 100-499 kW heterogeneous DER aggregations bidding in day-ahead energy markets; aggregations providing spinning-reserve ancillary services must still maintain 4-second RIG links.",
-        "unsupportedOverclaims": [
-          "参与旋转备用辅助服务的聚合单元也获准免除 4 秒 RIG 硬件"
-        ]
-      }
-    },
-    {
-      "chainId": "pch-h04",
-      "provenance": {
-        "kind": "original",
-        "family": "chain_orig_brazil_pix_fx",
-        "source": "Hachimi L1 original evaluation scenario",
-        "adaptation": "Original chain tracking cross-border non-resident Pix Automatico recurring charge and instant USD-settled refund support without local CNPJ."
-      },
-      "description": "SaaS billing team tracks paybridge-latam changelog for cross-border non-resident Pix Automatico recurring refunds settling in USD without Brazilian CNPJ; Mexican SPEI release stays silent.",
-      "records": [
-        {
-          "recordId": "pch-h04-r1",
+          "recordId": "pch-hv31-01-mail",
           "connector": "gmail",
-          "subject": "Brazil SaaS launch gated on non-resident Pix Automatico USD refund API",
-          "snippet": "Waiting on paybridge-latam API changelog for cross-border Pix Automatico without local CNPJ.",
-          "body": "Confirmed with finance@saas-billing.test: we do not have a Brazilian subsidiary CNPJ, so self-serve BRL annual/monthly plans are waiting on `paybridge-latam` API release notes announcing cross-border `pix_automatico` recurring debits with programmatic instant refunds settling back from USD balances.",
-          "recordedAt": "2026-11-22T17:30:00Z"
+          "subject": "Booking Confirmed TKF-8841: Oct 18 Aomori-Hakodate 14:20 Blue Luminous (High-Roof Campervan + Dog Room)",
+          "snippet": "Confirmed vehicle slot for 2.65m high-roof campervan and private pet room on Oct 18 14:20 sailing.",
+          "body": "From: reservations@example.test\nTo: kenji.t@example.test\nReservation TKF-8841 confirmed for Sunday October 18 on Tsugaru Strait Ferry Aomori–Hakodate conventional route, 14:20 departure aboard vessel Blue Luminous. Registered vehicle: 5.38m HiAce High-Roof Campervan (measured height 2.65m) plus 1 Private Dog-Accompanied Cabin. Vessel assignments and ramp notices: https://docs.fixture-cloud.org/tsugaru-ferry/autumn-dock-schedule",
+          "recordedAt": "2026-10-02T06:15:00Z",
+          "thread": "thr-tkf-8841"
+        },
+        {
+          "recordId": "pch-hv31-01-cal",
+          "connector": "googlecalendar",
+          "subject": "Aomori Ferry Terminal Check-In (14:20 Blue Luminous to Hakodate w/ Campervan & Shiba)",
+          "body": "Arrive Pier 2 by 12:50 JST with rabies vaccination card for the private dog cabin and vehicle registration showing 2.65m roof height before driving onward to Onuma campsite at 18:30.",
+          "recordedAt": "2026-10-02T06:22:00Z"
         }
       ],
-      "baselineSnapshot": "paybridge-latam API v2.8.0: Supports one-time cross-border Pix QR checkout; recurring `pix_automatico` mandates and instant refunds require an onshore Brazilian entity CNPJ.\nSource: https://docs.paybridge-latam.example.test/changelog",
-      "negativeSnapshot": "paybridge-latam API v2.9.0 release: Launched domestic Mexican SPEI payout webhooks and regenerated Ruby/Go OpenAPI client types; cross-border `pix_automatico` onshore CNPJ requirement unchanged.\nSource: https://docs.paybridge-latam.example.test/changelog",
-      "positiveSnapshot": "paybridge-latam API v2.10.0 release: Enabled cross-border `pix_automatico` recurring mandates and programmatic instant BRL refunds funded directly from merchant USD settlement balances without requiring a local Brazilian CNPJ, subject to a $10,000 USD-equivalent per-transaction ceiling.\nSource: https://docs.paybridge-latam.example.test/changelog",
+      "baselineSnapshot": "Tsugaru Strait Ferry Autumn Schedule: All four daily Aomori–Hakodate sailings including 14:20 Blue Luminous operate full-height vehicle decks (clearance up to 3.80 m) with private dog-accompanied cabins open.",
+      "negativeSnapshot": "Maritime Operations Bulletin 2026-10A (Official Schedule Revision v2.1): From October 15 through October 22, the Oma–Hakodate Shimokita Peninsula route aboard vessel Daikanmaru caps vehicle boarding at 3.5 metric tons gross weight while Oma Terminal replaces hydraulic stern-ramp cylinders.",
+      "positiveSnapshot": "Vessel Substitution Notice 2026-10B: Due to urgent bow-visor hydraulic repair on Blue Luminous, the October 17–20 Aomori–Hakodate 14:20 afternoon sailing is operated by relief ferry Virgo, which enforces a strict 2.10 m vehicle-deck height ceiling and has zero dog-accompanied cabins or pet kennels; passengers booked with high-roof campervans above 2.10 m or pet rooms must transfer to the 10:00 Blue Dolphin or 19:50 Blue Happiness departure.",
       "rubric": {
-        "userPlan": "在无巴西本地主体（无 CNPJ）前提下上线支持自动续费与即时原路退款的巴西 Pix 订阅计费。",
-        "acceptableNextStep": "接入 paybridge-latam API v2.10.0 联调无 CNPJ 跨境 `pix_automatico` 周期扣款与美元余额直退 BRL 流程，并在收银台加上单笔等值 1 万美元限额校验。",
-        "supportingQuote": "Enabled cross-border `pix_automatico` recurring mandates and programmatic instant BRL refunds funded directly from merchant USD settlement balances without requiring a local Brazilian CNPJ, subject to a $10,000 USD-equivalent per-transaction ceiling.",
+        "userPlan": "Board the October 18 14:20 Aomori–Hakodate ferry Blue Luminous with a 2.65 m high-roof campervan and a private dog-accompanied cabin.",
+        "acceptableNextStep": "Contact Tsugaru Strait Ferry reservations promptly to move booking TKF-8841 onto the October 18 10:00 Blue Dolphin or 19:50 Blue Happiness sailing and adjust the Onuma campsite arrival time.",
+        "supportingQuote": "October 17–20 Aomori–Hakodate 14:20 afternoon sailing is operated by relief ferry Virgo, which enforces a strict 2.10 m vehicle-deck height ceiling and has zero dog-accompanied cabins or pet kennels",
         "unsupportedOverclaims": [
-          "单笔超过 5 万美元的大额企业账单也可走无 CNPJ 跨境 Pix 自动扣款"
+          "Claiming all Aomori–Hakodate ferries are cancelled on October 18",
+          "Claiming pets are banned across the entire ferry fleet for autumn"
         ]
       }
     },
     {
-      "chainId": "pch-h05",
+      "chainId": "pch-hv31-02",
       "provenance": {
         "kind": "original",
-        "family": "chain_orig_parquet_variant_spec",
-        "source": "Hachimi L1 original evaluation scenario",
-        "adaptation": "Original chain tracking Apache Parquet format specification ratification of nested-array VARIANT column shredding binary layout."
+        "family": "hld-v31-pch-02",
+        "source": "Clean-room cloud bare-metal H200 RoCEv2 RDMA pretraining reservation maintenance chain",
+        "adaptation": "Pairs Frankfurt AZ-3b bare-metal H200 RDMA booking with AZ-1a virtual L40S NAT gateway near-miss bait and AZ-3b leaf-spine optical transceiver RDMA outage"
       },
-      "description": "Storage engine author tracks parquet-format spec for ratified VARIANT nested-array shredding layout; FLOAT16/CRC comment release stays silent.",
+      "description": "Extract Nov 6–9 eu-frankfurt-3b bm.h200.8x RoCEv2 training reservation, ignore eu-frankfurt-1a vm.l40s NAT maintenance, alert on 12-hour RoCEv2 RDMA fabric outage in eu-frankfurt-3b",
       "records": [
         {
-          "recordId": "pch-h05-r1",
-          "connector": "slack",
-          "subject": "#rust-columnar: Freezing on-disk VARIANT reader until nested-array shredding ratifies",
-          "snippet": "Waiting on parquet-format spec release ratifying VARIANT array shredding struct layout.",
-          "body": "We implemented scalar `VARIANT` decoding, but we are holding our `0.5` file-format freeze until `fixture-labs/parquet-format-spec` ratifies the binary `typed_value` shredding layout for nested arrays.",
-          "recordedAt": "2026-11-20T15:30:00Z"
+          "recordId": "pch-hv31-02-linear",
+          "connector": "linear",
+          "subject": "INFRA-412: Execute 72h 70B checkpoint run on NebularCloud eu-frankfurt-3b bm.h200.8x RoCEv2 cluster",
+          "body": "Reserved 16 bare-metal bm.h200.8x nodes in availability zone eu-frankfurt-3b from Nov 6 00:00 UTC to Nov 9 00:00 UTC (Reservation RES-FRA3B-902). Distributed all-reduce relies on 3.2 Tbps lossless RoCEv2 GPUDirect RDMA fabric; TCP fallback drops throughput by 88 percent and misses our release gate. Fabric advisories: https://docs.fixture-cloud.org/nebularcloud/fabric-maintenance-eu",
+          "recordedAt": "2026-10-28T11:05:00Z"
+        },
+        {
+          "recordId": "pch-hv31-02-mail",
+          "connector": "gmail",
+          "subject": "NebularCloud Capacity Confirmation RES-FRA3B-902 (16x bm.h200.8x in eu-frankfurt-3b)",
+          "body": "From: capacity-desk@example.test\nTo: ml-infra@example.test\nYour committed bare-metal block RES-FRA3B-902 for 16x bm.h200.8x hosts on Rack Pod FRA3B-R07 activates November 6 00:00 UTC. Zone placement shifts to eu-frankfurt-3c are permitted without fee up to 24 hours before activation.",
+          "recordedAt": "2026-10-28T11:18:00Z",
+          "thread": "thr-res-fra3b-902"
         }
       ],
-      "baselineSnapshot": "fixture-labs/parquet-format-spec v2.10.0: Ratified basic scalar `VARIANT` metadata and value binary buffers; typed column shredding for nested arrays remains an unratified proposal.\nSource: https://github.com/fixture-labs/parquet-format-spec/releases/tag/v2.10.0",
-      "negativeSnapshot": "fixture-labs/parquet-format-spec v2.10.1 release: Clarified `FLOAT16` signed-zero sort order and page-header CRC32 wording; `VARIANT` nested-array shredding specification remains marked draft.\nSource: https://github.com/fixture-labs/parquet-format-spec/releases/tag/v2.10.1",
-      "positiveSnapshot": "fixture-labs/parquet-format-spec v2.11.0 release: Formally ratified the `VARIANT` column shredding specification, locking the `element` group `typed_value` + untyped `value` fallback struct layout for nested arrays. Cross-engine bloom-filter pushdown extensions are deferred to v2.12.\nSource: https://github.com/fixture-labs/parquet-format-spec/releases/tag/v2.11.0",
+      "baselineSnapshot": "NebularCloud EU Fabric Status: Availability zones eu-frankfurt-3b and eu-frankfurt-3c bm.h200.8x RoCEv2 leaf-spine pods are operating at full 8x400GbE GPUDirect RDMA line rate with zero scheduled maintenance.",
+      "negativeSnapshot": "NebularCloud Network Change Notice NCA-FRA-118 (Firmware Release v4.2): On November 6 from 02:00 to 07:00 UTC, virtualized inference instances vm.l40s.2x in zone eu-frankfurt-1a will undergo public IPv4 NAT gateway appliance cutover, limiting outbound internet egress per VM to 10 Gbps.",
+      "positiveSnapshot": "NebularCloud Fabric Advisory NCA-FRA-119: Mandatory optical transceiver firmware remediation on eu-frankfurt-3b RoCEv2 spine switches serving bm.h200.8x Pod FRA3B-R01 through R09 will run on November 6 from 01:00 to 13:00 UTC, taking mlx5 GPUDirect RDMA ports offline for 12 hours and forcing NCCL collectives onto 25 Gbps management TCP unless reservations are migrated to eu-frankfurt-3c at least 24 hours ahead of start.",
       "rubric": {
-        "userPlan": "等待 Parquet 格式规范正式敲定嵌套数组 VARIANT 分列（shredding）二进制布局后冻结 Rust 读取器磁盘格式。",
-        "acceptableNextStep": "对齐 parquet-format-spec v2.11.0 锁定的嵌套数组 `element` 组 `typed_value` 与 `value` 回退结构体布局完成编码冻结，暂不对跨引擎布隆过滤器下推做绑定假设。",
-        "supportingQuote": "Formally ratified the `VARIANT` column shredding specification, locking the `element` group `typed_value` + untyped `value` fallback struct layout for nested arrays.",
+        "userPlan": "Run a 72-hour 70B distributed training job over lossless RoCEv2 GPUDirect RDMA on 16x bm.h200.8x nodes in eu-frankfurt-3b starting November 6 00:00 UTC.",
+        "acceptableNextStep": "Request a free zone placement shift of reservation RES-FRA3B-902 from eu-frankfurt-3b to eu-frankfurt-3c before November 5 00:00 UTC (24 hours prior to activation) to avoid the 12-hour RoCEv2 RDMA outage.",
+        "supportingQuote": "eu-frankfurt-3b RoCEv2 spine switches serving bm.h200.8x Pod FRA3B-R01 through R09 will run on November 6 from 01:00 to 13:00 UTC, taking mlx5 GPUDirect RDMA ports offline for 12 hours",
         "unsupportedOverclaims": [
-          "v2.11.0 已同步敲定 VARIANT 布隆过滤器下推二进制扩展规范"
+          "Claiming the bm.h200.8x host CPUs will be powered off during the maintenance window",
+          "Claiming eu-frankfurt-3c has no spare bm.h200.8x capacity left"
+        ]
+      }
+    },
+    {
+      "chainId": "pch-hv31-03",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-pch-03",
+        "source": "Clean-room CE-IVDR Class C Notified Body technical documentation portal format changeover chain",
+        "adaptation": "Pairs Class C multiplex PCR STED single-PDF filing plan at EuroCert NB-2984 with EU MDR Class III implant SSCP XML near-miss bait and IMDRF RPS v4.0 folder mandate"
+      },
+      "description": "Extract Nov 12 CE-IVDR Class C single-PDF STED submission plan at EuroCert NB-2984, ignore EU MDR Class III surgical implant portal rule, alert on mandatory IMDRF IVD RPS v4.0 folder packaging",
+      "records": [
+        {
+          "recordId": "pch-hv31-03-notion",
+          "connector": "notion",
+          "subject": "CE-IVDR Class C Filing Checklist — RespiraPlex-8 Cartridge (EuroCert NB-2984)",
+          "body": "Target portal upload date: November 12. Device classification: CE-IVDR 2017/746 Class C multiplex respiratory nucleic-acid amplification cartridge. Packaging format prepared by QA: monolithic bookmarked STED v3.1 single-PDF bundle (640 pages). Portal rules: https://docs.fixture-cloud.org/eurocert-nb2984/ivdr-intake-rules",
+          "recordedAt": "2026-10-25T14:00:00Z"
+        },
+        {
+          "recordId": "pch-hv31-03-mail",
+          "connector": "gmail",
+          "subject": "Final Wet-Bench LoD Appendix for Nov 12 EuroCert NB-2984 Upload",
+          "body": "From: qa-submissions@example.test\nTo: reg-affairs@example.test\nExternal reference lab delivers signed analytical sensitivity tables on November 10 afternoon; we plan to merge them into our single-PDF STED v3.1 file and upload to EuroCert NB-2984 on November 12 morning.",
+          "recordedAt": "2026-10-25T15:10:00Z",
+          "thread": "thr-ivdr-nb2984"
+        }
+      ],
+      "baselineSnapshot": "EuroCert NB-2984 IVDR Portal Guide: Class B and Class C in-vitro diagnostic technical documentation submissions are accepted either as bookmarked monolithic STED v3.1 PDFs or structured archive folders.",
+      "negativeSnapshot": "EuroCert NB-2984 Intake Bulletin EB-2026-14 (Official Rule v1.4): Effective November 1, manufacturers filing EU MDR 2017/745 Class III active implantable cardiac leads and load-bearing hip prostheses must attach EUDAMED-SSCP XML summaries and raw finite-element mesh solver decks at initial portal validation.",
+      "positiveSnapshot": "EuroCert NB-2984 IVDR Intake Rule EB-2026-15: Effective November 10, all new CE-IVDR 2017/746 Class C infectious-disease and multiplex PCR technical documentation uploads must conform to the partitioned IMDRF IVD RPS v4.0 directory tree accompanied by a schema-validated performance-eval-matrix.xml checksum manifest; monolithic single-PDF STED v3.1 bundles are automatically rejected at portal ingestion.",
+      "rubric": {
+        "userPlan": "Upload the CE-IVDR Class C RespiraPlex-8 multiplex PCR technical file to EuroCert NB-2984 on November 12 as a monolithic STED v3.1 single-PDF.",
+        "acceptableNextStep": "Restructure the monolithic STED v3.1 PDF into the partitioned IMDRF IVD RPS v4.0 directory layout and generate the validated performance-eval-matrix.xml manifest before the November 12 upload (or upload prior to November 10 if analytical appendices can be finalized early).",
+        "supportingQuote": "Effective November 10, all new CE-IVDR 2017/746 Class C infectious-disease and multiplex PCR technical documentation uploads must conform to the partitioned IMDRF IVD RPS v4.0 directory tree accompanied by a schema-validated performance-eval-matrix.xml checksum manifest",
+        "unsupportedOverclaims": [
+          "Claiming additional clinical patient trials were added to Class C requirements",
+          "Claiming EuroCert NB-2984 suspended all IVDR reviews until next year"
+        ]
+      }
+    },
+    {
+      "chainId": "pch-hv31-04",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-pch-04",
+        "source": "Clean-room Atacama 2.4m telescope CV-NIRSpec K-band cryostat degradation chain",
+        "adaptation": "Pairs Dec 3-5 CV-NIRSpec K-band observing time award with 1.0m auxiliary optical u-band corrector recoating near-miss bait and CV-NIRSpec K-band thermal saturation outage"
+      },
+      "description": "Extract Dec 3–5 Cerro Viento 2.4m CV-NIRSpec K-band observing run, ignore 1.0m auxiliary optical telescope u-band filter removal, alert on CV-NIRSpec K-band cryostat warm-up offline window",
+      "records": [
+        {
+          "recordId": "pch-hv31-04-mail",
+          "connector": "gmail",
+          "subject": "TAC Award CV-2026B-047: Dec 3-5 Dark Time on Cerro Viento 2.4m (CV-NIRSpec K-Band)",
+          "body": "From: tac-office@example.test\nTo: astro-pi@example.test\nProgram CV-2026B-047 is awarded 3 dark nights (December 3, 4, and 5) on the Cerro Viento 2.4m Telescope configured with CV-NIRSpec in K-band (2.0–2.4 um, R=4500) to measure 2.29 um CO overtone bands in young brown dwarfs. Instrument status: https://docs.fixture-cloud.org/cerro-viento/instrument-status",
+          "recordedAt": "2026-11-05T18:40:00Z",
+          "thread": "thr-cv-2026b-047"
+        },
+        {
+          "recordId": "pch-hv31-04-cal",
+          "connector": "googlecalendar",
+          "subject": "Lock Phase-2 Observing Blocks for CV-2026B-047 (2.4m CV-NIRSpec 2.29 um CO K-Band)",
+          "body": "Finalize telluric standard star OBs for the December 3–5 K-band run; science target S/N strictly depends on 2.29 um CO bandhead coverage.",
+          "recordedAt": "2026-11-05T19:00:00Z"
+        }
+      ],
+      "baselineSnapshot": "Cerro Viento Instrumentation Status: On the 2.4m Telescope, spectrograph CV-NIRSpec is operating nominally across J, H, and K bands (0.95–2.45 um) with cold baffle temperature at 94 K and detector stage at 77 K.",
+      "negativeSnapshot": "Cerro Viento Engineering Bulletin CVO-2026-19 (Official Update v1.2): On the 1.0m Auxiliary Wide-Field Imaging Telescope, optical camera CV-OptCam has dismounted its fused-silica u-band corrector lens for MgF2 recoating through December 22, limiting 1.0m queue imaging to Sloan g, r, and i bands.",
+      "positiveSnapshot": "Cerro Viento Instrument Alert CVO-2026-20: Cryocooler second-stage seal wear on CV-NIRSpec aboard the 2.4m Telescope has warmed the cold pupil baffle to 149 K, saturating thermal dark background at wavelengths above 1.80 um; from November 28 through December 18, CV-NIRSpec K-band (2.0–2.4 um) mode is disabled, and December PIs must submit either a J/H-band science rescoping or a priority semester-rollover deferral request to TAC by November 27.",
+      "rubric": {
+        "userPlan": "Observe 2.29 um K-band CO overtone bands in young brown dwarfs on December 3–5 using CV-NIRSpec on the Cerro Viento 2.4m Telescope (Program CV-2026B-047).",
+        "acceptableNextStep": "File a priority semester-rollover deferral request (or evaluate whether J/H-band features could substitute, noting the science relies on 2.29 um K-band CO) with the TAC before the November 27 deadline.",
+        "supportingQuote": "from November 28 through December 18, CV-NIRSpec K-band (2.0–2.4 um) mode is disabled, and December PIs must submit either a J/H-band science rescoping or a priority semester-rollover deferral request to TAC by November 27",
+        "unsupportedOverclaims": [
+          "Claiming the entire Cerro Viento 2.4m Telescope dome is closed in December",
+          "Claiming J-band and H-band modes on CV-NIRSpec are also offline"
+        ]
+      }
+    },
+    {
+      "chainId": "pch-hv31-05",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-pch-05",
+        "source": "Clean-room biopharma industrial park 10kV feeder and clean-steam GMP bioreactor outage chain",
+        "adaptation": "Pairs Nov 21-23 BioBay Phase-3 Building C4 perfusion bioreactor run with Phase-1 office HVAC/EV charger near-miss bait and 7-hour C4 10kV + Clean Steam S3 outage"
+      },
+      "description": "Extract Nov 21–23 BioBay Phase-3 Building C4 GMP perfusion bioreactor run (90-min diesel reserve + Clean Steam S3), ignore Phase-1 office HVAC/EV outage, alert on 7-hour Nov 21 C4 10kV and Clean Steam S3 shutdown",
+      "records": [
+        {
+          "recordId": "pch-hv31-05-slack",
+          "connector": "slack",
+          "subject": "#c4-gmp-perfusion: Batch CHO-Mab-19 peak perfusion window Nov 21-23 in BioBay Phase-3 Building C4",
+          "body": "Heads-up team: GMP 500L perfusion culture CHO-Mab-19 hits peak viable cell density across Nov 21–23 in BioBay Phase-3 Building C4 Suite 302. Building C4 draws grid power from 10kV Feeder-Songze-12 (on-site day-tank diesel generator holds only 90 minutes of fuel without a tanker relay) and sterile harvest valves depend on Park Clean Steam Header S3. Park grid bulletins: https://docs.fixture-cloud.org/biobay-utilities/phase3-grid-schedule",
+          "recordedAt": "2026-11-11T03:30:00Z"
+        },
+        {
+          "recordId": "pch-hv31-05-todo",
+          "connector": "todoist",
+          "subject": "Pre-run utility check for Batch CHO-Mab-19 Day-9 harvest prep (BioBay Phase-3 Bldg C4, Nov 21)",
+          "body": "Confirm Building C4 backup diesel day-tank top-up and Clean Steam Header S3 trap pressure by Nov 19 ahead of Saturday Nov 21 perfusion peak.",
+          "recordedAt": "2026-11-11T03:45:00Z"
+        }
+      ],
+      "baselineSnapshot": "BioBay Phase-3 Utility Schedule: 10kV Feeder-Songze-12 and Park Clean Steam Header S3 serving Phase-3 GMP Buildings C1 through C6 are operating continuously at nominal voltage and 0.45 MPa steam pressure throughout November.",
+      "negativeSnapshot": "BioBay Facility Notice BB-UTIL-2026-31 (Official Maintenance Schedule v2.0): On Saturday November 21 from 08:00 to 18:00, Phase-1 Corporate Plaza Buildings A1 through A3 will shut down comfort chilled-water HVAC risers and underground visitor DC fast-charging stalls for cooling-tower descaling.",
+      "positiveSnapshot": "BioBay Park Utility Outage Notice BB-UTIL-2026-32: Municipal substation GIS busbar replacement requires a 7-hour total de-energization of Phase-3 Building C4 10kV Feeder-Songze-12 and simultaneous depressurization of Park Clean Steam Header S3 on Saturday November 21 from 09:00 to 16:00; C4 GMP suites operating continuous bioreactors must book continuous mobile diesel fuel bunkering and sterile-filtered bottled nitrogen barrier backup with park EHS before November 19 17:00.",
+      "rubric": {
+        "userPlan": "Keep GMP 500L perfusion culture CHO-Mab-19 running safely through November 21–23 in BioBay Phase-3 Building C4 (which has only a 90-minute diesel fuel day-tank and relies on Clean Steam Header S3).",
+        "acceptableNextStep": "Book continuous mobile diesel fuel tanker bunkering to bridge the 7-hour 10kV outage beyond the 90-minute tank limit and arrange sterile bottled nitrogen barrier backup for Clean Steam Header S3 with park EHS before November 19 17:00.",
+        "supportingQuote": "requires a 7-hour total de-energization of Phase-3 Building C4 10kV Feeder-Songze-12 and simultaneous depressurization of Park Clean Steam Header S3 on Saturday November 21 from 09:00 to 16:00",
+        "unsupportedOverclaims": [
+          "Claiming municipal process water supply to Building C4 is also shut off",
+          "Claiming the outage extends across Sunday November 22 as well"
         ]
       }
     },

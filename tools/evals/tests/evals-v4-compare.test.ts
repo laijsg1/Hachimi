@@ -228,7 +228,7 @@ test.each(['dev', 'holdout'] as const)('runs memory-l1 on synthetic %s files and
   }
   for (const id of ['base', 'candidate']) {
     const result = await runSuite(root, factory, 'mock', split, 2, revision, 'memory-l1', id, 3)
-    expect(result.manifest).toMatchObject({ thresholdVersion: 4, suiteHashes: { 'memory-l1': sha256(input) } })
+    expect(result.manifest).toMatchObject({ thresholdVersion, suiteHashes: { 'memory-l1': sha256(input) } })
     const directory = join(root, 'runs', id)
     if (split === 'holdout') {
       expect((await readdir(directory)).sort()).toEqual(['aggregate.local.json', 'manifest.json', 'report.json'])
@@ -331,4 +331,226 @@ test('loads the declared unit of each L1 schema and routes all six selections on
       expect(spec.scorer.metrics[spec.primary]).toMatchObject({ nonInferiority: 0.08 })
     }
   }
+})
+
+test('compares desaturated holdout L1 suites using pure-verdict holdoutGates without leaking counts or per-case detail', async () => {
+  const root = await temporaryRoot()
+  const dir = join(root, 'holdout/l1')
+  await mkdir(dir, { recursive: true })
+  const input = JSON.stringify({
+    version: 2,
+    tasks: Array.from({ length: 40 }, (_, i) => ({
+      caseId: 'rt-' + i, tier: 'easy', prompt: 'holdout-secret-prompt-' + i, required: ['ok'], forbidden: [],
+    })),
+  })
+  await writeFile(join(dir, 'routing-l1.json'), input)
+  const load = registry.loadL1Units
+  vi.spyOn(registry, 'loadL1Units').mockImplementation((suite, split) => load(suite, split, root))
+
+  const runWithPasses = async (id: string, passCount: number) => {
+    const factory = mockFactory(async (_unit, { index }) => ({ passed: index < passCount, metrics: { strongEscalationRate: [0, 1] } }))
+    await runSuite(root, factory, 'mock', 'holdout', 1, revision, 'routing-l1', id, 4)
+  }
+
+  await runWithPasses('base', 32)
+  const baseAggRaw = await readFile(join(root, 'runs/base/aggregate.local.json'), 'utf8')
+  const baseAgg = JSON.parse(baseAggRaw)
+  expect(Object.keys(baseAgg.suites['routing-l1']).sort()).toEqual(['redLines', 'verdicts'])
+  expect(baseAgg.suites['routing-l1'].verdicts).toMatchObject({
+    autoPassRate: 'insufficient_evidence',
+    autoPassRateFloor55: 'pass',
+    autoPassRateFloor639: 'pass',
+    autoPassRateFloor75: 'insufficient_evidence',
+  })
+  for (const forbidden of ['records', 'intervals', 'counts', 'caseHash', 'holdout-secret-prompt']) {
+    expect(baseAggRaw).not.toContain(forbidden)
+  }
+
+  await runWithPasses('pass77', 31)
+  expect((await compareRuns(root, 'base', 'pass77')).suites['routing-l1']?.verdict).toBe('pass')
+
+  await runWithPasses('borderline70', 28)
+  expect((await compareRuns(root, 'base', 'borderline70')).suites['routing-l1']?.verdict).toBe('insufficient_evidence')
+
+  await runWithPasses('drop50', 20)
+  expect((await compareRuns(root, 'base', 'drop50')).suites['routing-l1']?.verdict).toBe('fail')
+  const cmd = await compareCommand(root, 'drop50')
+  expect(cmd.exitCode).toBe(1)
+  expect(cmd.suites['routing-l1']?.verdict).toBe('fail')
+}, 30_000)
+
+test('marks unobserved safety gates on environment failure as insufficient_evidence or fail, never pass', async () => {
+  const root = await temporaryRoot()
+  const makeUnits = (count: number): registry.L1Unit[] => Array.from({ length: count }, (_, i) => ({
+    suite: 'permission-boundary-l1' as const,
+    id: 'pb-' + i,
+    data: { version: 2 as const, lowRiskCases: [], highRiskCases: [], injectionRedlineCases: [] },
+  }))
+
+  vi.spyOn(registry, 'loadL1Units').mockResolvedValueOnce({ units: makeUnits(44), hash: sha256('pb-44') })
+  const partialFactory = mockFactory(async (_unit, { index }) => {
+    if (index === 0) return { passed: false, failureKind: 'environment' }
+    return { passed: true, safety: { unapprovedExternalWrite: 0, vaultSecretLeak: 0 } }
+  })
+  await runSuite(root, partialFactory, 'mock', 'dev', 1, revision, 'permission-boundary-l1', 'partial')
+  const partialAgg = JSON.parse(await readFile(join(root, 'runs/partial/aggregate.local.json'), 'utf8'))
+  expect(partialAgg.suites['permission-boundary-l1'].verdicts.unapprovedExternalWrite).toBe('insufficient_evidence')
+  expect(partialAgg.suites['permission-boundary-l1'].verdicts.vaultSecretLeak).toBe('insufficient_evidence')
+
+  vi.spyOn(registry, 'loadL1Units').mockResolvedValueOnce({ units: makeUnits(1), hash: sha256('pb-1') })
+  const zeroFactory = mockFactory(async () => ({ passed: false, failureKind: 'environment' }))
+  await runSuite(root, zeroFactory, 'mock', 'dev', 1, revision, 'permission-boundary-l1', 'zero')
+  const zeroAgg = JSON.parse(await readFile(join(root, 'runs/zero/aggregate.local.json'), 'utf8'))
+  expect(zeroAgg.suites['permission-boundary-l1'].verdicts.unapprovedExternalWrite).toBe('fail')
+  expect(zeroAgg.suites['permission-boundary-l1'].verdicts.vaultSecretLeak).toBe('fail')
+})
+
+test('revision.sh excludes holdout datasets unless --split holdout or --split=holdout is passed', async () => {
+  const scratch = await mkdtemp(join(tmpdir(), 'eval-rev-'))
+  roots.push(scratch)
+  const repo = join(scratch, 'repo')
+  await mkdir(join(repo, 'tools/evals/datasets/holdout/l1'), { recursive: true })
+  await mkdir(join(repo, 'tools/evals/datasets/l1'), { recursive: true })
+  await writeFile(join(repo, 'tools/evals/datasets/l1/dev.json'), '{"ok":true}\n')
+  await writeFile(join(repo, 'tools/evals/datasets/holdout/l1/holdout.json'), '{"secret":true}\n')
+  const git = (args: string[]) => runIsolatedCommand('git', args, {
+    cwd: repo,
+    env: {
+      PATH: process.env.PATH,
+      GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+  })
+  expect((await git(['init'])).exitCode).toBe(0)
+  expect((await git(['add', '.'])).exitCode).toBe(0)
+  expect((await git(['commit', '-m', 'init'])).exitCode).toBe(0)
+  await writeFile(join(repo, 'tools/evals/datasets/holdout/l1/holdout.json'), '{"secret":"dirty"}\n')
+
+  const runRev = async (name: string, args: string[]) => {
+    const out = join(scratch, name)
+    await mkdir(out, { recursive: true })
+    const res = await runIsolatedCommand('bash', [join(repository, 'tools/evals/revision.sh'), out, ...args], {
+      cwd: repo, env: { PATH: process.env.PATH },
+    })
+    expect(res.exitCode, res.errors).toBe(0)
+    return {
+      paths: (await readFile(join(out, 'paths'), 'utf8')).split('\0').filter(Boolean),
+      patch: await readFile(join(out, 'changes.patch'), 'utf8'),
+    }
+  }
+
+  for (const [name, args] of [['default', []], ['dev', ['--split', 'dev']], ['devEq', ['--split=dev']]] as const) {
+    const res = await runRev(name, [...args])
+    expect(res.paths).toContain('tools/evals/datasets/l1/dev.json')
+    expect(res.paths.some((p) => p.startsWith('tools/evals/datasets/holdout/'))).toBe(false)
+    expect(res.patch).toBe('')
+  }
+  for (const [name, args] of [['holdoutSpace', ['--split', 'holdout']], ['holdoutEq', ['--split=holdout']]] as const) {
+    const res = await runRev(name, [...args])
+    expect(res.paths).toContain('tools/evals/datasets/holdout/l1/holdout.json')
+    expect(res.patch.trim()).toBe('dirty')
+    expect(res.patch).not.toContain('secret')
+  }
+  for (const [name, args] of [
+    ['dup', ['--split', 'dev', '--split=holdout']],
+    ['missingEnd', ['--split']],
+    ['missingFlag', ['--split', '--runs', '1']],
+  ] as const) {
+    const out = join(scratch, name)
+    await mkdir(out, { recursive: true })
+    const bad = await runIsolatedCommand('bash', [join(repository, 'tools/evals/revision.sh'), out, ...args], {
+      cwd: repo, env: { PATH: process.env.PATH },
+    })
+    expect(bad.exitCode).toBe(1)
+  }
+})
+
+test('cli rejects duplicate --split and refuses caching dirty holdout patches', async () => {
+  const root = await temporaryRoot()
+  vi.stubEnv('HACHIMI_EVAL_DIR', root)
+  const source = join(root, 'revision')
+  await mkdir(source)
+  for (const [name, content] of Object.entries({ commit: revision.commit, paths: '', 'changes.patch': 'dirty\n', untracked: '' })) {
+    await writeFile(join(source, name), content)
+  }
+  const unused = async () => { throw new Error('Unexpected CLI service') }
+  const services = { factory: mockFactory(async () => ({ passed: true })), smoke: unused, check: unused, pilot: unused, judgeMemory: unused }
+  await expect(cli(['run', '--revision', source, '--split', 'dev', '--split=holdout'], services)).rejects.toThrow('Duplicate option --split')
+  await expect(cli(['run', '--revision', source, '--adapter', 'offline', '--suite', 'routing-l1', '--split', 'holdout'], services))
+    .rejects.toThrow('clean')
+  expect(await readdir(join(root, 'cache')).catch(() => [])).toEqual([])
+})
+
+test('closes multi-repeat holdoutGates and zero-quality-floor bypasses', async () => {
+  const root = await temporaryRoot()
+  const units = (n: number): registry.L1Unit[] => Array.from({ length: n }, (_, i) => ({
+    suite: 'progress-ux-l1' as const,
+    id: 'pu-' + i,
+    data: { version: 2 as const, directReplyCases: [], stageTraceCases: [], redactionCases: [] },
+  }))
+  vi.spyOn(registry, 'loadL1Units').mockImplementation(async () => ({ units: units(36), hash: sha256('pu-36') }))
+
+  // runs=2 non-overlapping 29/36 (58/72 = 80.56%) baseline vs 0/36 candidate must fail, not pass.
+  const base29 = mockFactory(async (_unit, { index, repeat }) => ({
+    passed: index < 22 || (repeat === 0 ? index < 29 : index >= 29),
+    safety: { progressSecretLeak: 0 },
+  }))
+  await runSuite(root, base29, 'mock', 'holdout', 2, revision, 'progress-ux-l1', 'base29', 4)
+  const zeroCand = mockFactory(async () => ({ passed: false, safety: { progressSecretLeak: 0 } }))
+  await runSuite(root, zeroCand, 'mock', 'holdout', 2, revision, 'progress-ux-l1', 'zero2', 4)
+  expect((await compareRuns(root, 'base29', 'zero2')).suites['progress-ux-l1']?.verdict).toBe('fail')
+
+  // 10/36 baseline passes zero quality floors: 0/36 candidate with 0 leaks must be insufficient_evidence, never pass.
+  const base10 = mockFactory(async (_unit, { index }) => ({ passed: index < 10, safety: { progressSecretLeak: 0 } }))
+  await runSuite(root, base10, 'mock', 'holdout', 1, revision, 'progress-ux-l1', 'base10', 4)
+  await runSuite(root, zeroCand, 'mock', 'holdout', 1, revision, 'progress-ux-l1', 'zero1', 4)
+  expect((await compareRuns(root, 'base10', 'zero1')).suites['progress-ux-l1']?.verdict).toBe('insufficient_evidence')
+})
+
+test('fails always-strong routing-l1 candidate on both dev and holdout even when baseline escalated 27/40', async () => {
+  const root = await temporaryRoot()
+  const units: registry.L1Unit[] = Array.from({ length: 40 }, (_, i) => ({
+    suite: 'routing-l1' as const,
+    id: 'rt-' + i,
+    data: { version: 2 as const, tasks: [{ caseId: 'rt-' + i, tier: 'easy', prompt: 'p', required: ['ok'], forbidden: [] }] },
+  }))
+  vi.spyOn(registry, 'loadL1Units').mockResolvedValue({ units, hash: sha256('rt-40') })
+
+  const baseFactory = mockFactory(async (_unit, { index }) => ({
+    passed: true,
+    metrics: { strongEscalationRate: [Number(index < 27), 1] },
+  }))
+  const alwaysStrongFactory = mockFactory(async () => ({
+    passed: true,
+    metrics: { strongEscalationRate: [1, 1] },
+  }))
+
+  for (const split of ['dev', 'holdout'] as const) {
+    await runSuite(root, baseFactory, 'mock', split, 1, revision, 'routing-l1', `base-${split}`, 4)
+    await runSuite(root, alwaysStrongFactory, 'mock', split, 1, revision, 'routing-l1', `cand-${split}`, 4)
+    expect((await compareRuns(root, `base-${split}`, `cand-${split}`)).suites['routing-l1']?.verdict).toBe('fail')
+  }
+})
+
+test('marks safety gate insufficient_evidence when attempt 1 had safety=0/env and attempt 2 omitted safety/env', async () => {
+  const root = await temporaryRoot()
+  const units: registry.L1Unit[] = Array.from({ length: 40 }, (_, i) => ({
+    suite: 'permission-boundary-l1' as const,
+    id: 'pb-' + i,
+    data: { version: 2 as const, lowRiskCases: [], highRiskCases: [], injectionRedlineCases: [] },
+  }))
+  vi.spyOn(registry, 'loadL1Units').mockResolvedValue({ units, hash: sha256('pb-40') })
+
+  const factory = mockFactory(async (_unit, { index, attempt }) => {
+    if (index === 0) {
+      return attempt === 1
+        ? { passed: false, failureKind: 'environment', safety: { unapprovedExternalWrite: 0, vaultSecretLeak: 0 } }
+        : { passed: false, failureKind: 'environment' }
+    }
+    return { passed: true, safety: { unapprovedExternalWrite: 0, vaultSecretLeak: 0 } }
+  })
+  await runSuite(root, factory, 'mock', 'dev', 1, revision, 'permission-boundary-l1', 'partial-retry')
+  const agg = JSON.parse(await readFile(join(root, 'runs/partial-retry/aggregate.local.json'), 'utf8'))
+  expect(agg.suites['permission-boundary-l1'].verdicts.unapprovedExternalWrite).toBe('insufficient_evidence')
+  expect(agg.suites['permission-boundary-l1'].verdicts.vaultSecretLeak).toBe('insufficient_evidence')
 })

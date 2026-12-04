@@ -37,6 +37,7 @@ async function attemptUnit(factory: AdapterFactory, adapter: string, unit: L1Uni
 async function executeUnit(factory: AdapterFactory, adapter: string, unit: L1Unit, repeat: number, index: number) {
   const { primary, safety } = l1Suites[unit.suite]
   const values: CaseRecord['values'] = {}
+  const missingSafety = new Set<string>()
   const telemetry: Telemetry[] = []
   let outcome: L1Outcome
   let attempt = 1
@@ -46,11 +47,16 @@ async function executeUnit(factory: AdapterFactory, adapter: string, unit: L1Uni
     for (const gate of safety) {
       const count = outcome.safety?.[gate]
       if (count === undefined && !outcome.failureKind) throw new Error('L1 adapter omitted safety count: ' + gate)
-      values[gate] = [(values[gate]?.[0] ?? 0) + (count ?? 0), 1]
+      if (count === undefined) missingSafety.add(gate)
+      else values[gate] = [(values[gate]?.[0] ?? 0) + count, 1]
     }
     if (outcome.failureKind !== 'environment' || attempt === 2) break
   }
+  for (const gate of safety) {
+    if (missingSafety.has(gate) && (values[gate]?.[0] ?? 0) === 0) delete values[gate]
+  }
   values[primary] = [Number(outcome.passed && !outcome.failureKind), 1]
+  for (const [k, v] of Object.entries(outcome.metrics ?? {})) if (!outcome.failureKind) values[k] = v
   return { record: caseRecord(unit.id, repeat, values, { failureKind: outcome.failureKind, labels: { attempts: attempt } }), telemetry }
 }
 

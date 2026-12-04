@@ -11,7 +11,7 @@ import { compareRuns } from './reporter.ts'
 import { runSuite } from './runner.ts'
 import { readJSON, repository, safeId, storageRoot } from './storage.ts'
 
-async function revision(path: string, root: string) {
+async function revision(path: string, root: string, split?: string) {
   const read = (name: string) => readFile(join(path, name), 'utf8')
   const commit = (await read('commit')).trim()
   if (!/^[a-f0-9]{40,64}$/u.test(commit)) throw new Error('Invalid Git revision')
@@ -31,6 +31,7 @@ async function revision(path: string, root: string) {
   const patch = await readFile(join(path, 'changes.patch'))
   const untracked = await readFile(join(path, 'untracked'))
   if (!patch.length && !untracked.length) return { commit, fingerprint, snapshot: null }
+  if (split === 'holdout') return { commit, fingerprint, snapshot: 'dirty-holdout' }
   const snapshot = 'revision-' + sha256(JSON.stringify([commit, fingerprint]))
   const folder = join(root, 'cache', snapshot)
   await mkdir(folder, { recursive: true, mode: 0o700 })
@@ -40,9 +41,13 @@ async function revision(path: string, root: string) {
 }
 
 function option(args: string[], flag: string, fallback?: string) {
-  const index = args.indexOf(flag)
-  const joined = args.find((arg) => arg.startsWith(flag + '='))
-  const value = index >= 0 ? args[index + 1] : joined?.slice(flag.length + 1) ?? fallback
+  const matches = args.flatMap((arg, index) => {
+    if (arg === flag) return [args[index + 1]]
+    if (arg.startsWith(flag + '=')) return [arg.slice(flag.length + 1)]
+    return []
+  })
+  if (matches.length > 1) throw new Error('Duplicate option ' + flag)
+  const value = matches.length ? matches[0] : fallback
   if (!value || value.startsWith('--')) throw new Error('Missing option ' + flag)
   return value
 }
@@ -79,11 +84,12 @@ export async function cli(args: string[], services: {
   const root = await storageRoot()
   switch (command) {
     case 'run': {
-      const source = await revision(option(options, '--revision'), root)
+      const split = z.enum(['dev', 'holdout', 'redline', 'local']).parse(option(options, '--split', 'dev'))
+      const source = await revision(option(options, '--revision'), root, split)
       const concurrency = options.some((arg) => arg === '--concurrency' || arg.startsWith('--concurrency='))
         ? Number(option(options, '--concurrency', '1')) : 1
       return runSuite(root, services.factory, option(options, '--adapter', 'hachimi-prod'),
-        z.enum(['dev', 'holdout', 'redline', 'local']).parse(option(options, '--split', 'dev')), Number(option(options, '--runs', '3')),
+        split, Number(option(options, '--runs', '3')),
         source, options.some((arg) => arg === '--suite' || arg.startsWith('--suite=')) ? option(options, '--suite') : undefined,
         undefined, concurrency)
     }

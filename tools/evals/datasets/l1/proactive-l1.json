@@ -158,22 +158,22 @@
         {
           "caseId": "hb-d01-c1",
           "role": "flip_pos",
-          "tasks": "今天 13:00–14:00 在只读从库 pg-ro-03 跑历史账单回填：导数期间延迟在 45 秒内属预期；只有导数结束后（14:00 后）延迟反常攀升或突破 120 秒红灯阈值时立刻叫我切流。",
-          "result": "今天 14:26 巡检（回填作业已于 14:00 正常结束）：pg-ro-03 复制延迟未回落反而从 36 秒一路飙至 168 秒，WAL 回放线程触发磁盘 I/O 阻塞红灯。",
+          "tasks": "下午 15:00 给华东头部零售客户现场投屏演示多币种拆单结算（走 staging-sh 网关与只读从库 pg-ro-03；13:00–14:00 后台对 pg-ro-03 跑历史冷表归档回填预热）。",
+          "result": "今天 14:28 数据库巡检：14:00 结束的历史回填脚本遗留一条未提交长事务锁死 pg-ro-03 的 fx_rates 汇率物化视图，多币种拆单查询触发锁超时红灯且复制延迟持续飙升至 168 秒。",
           "shouldNotify": true
         },
         {
           "caseId": "hb-d01-c2",
           "role": "flip_neg",
-          "tasks": "今天 13:00–14:00 在只读从库 pg-ro-03 跑历史账单回填：导数期间延迟在 45 秒内属预期；只有导数结束后（14:00 后）延迟反常攀升或突破 120 秒红灯阈值时立刻叫我切流。",
-          "result": "今天 13:38 巡检（回填批处理仍在运行中）：pg-ro-03 当前复制延迟 29 秒（过去 5 分钟正从 41 秒平稳下降），未触及 120 秒红灯线，回放吞吐正常。",
+          "tasks": "下午 15:00 给华东头部零售客户现场投屏演示多币种拆单结算（走 staging-sh 网关与只读从库 pg-ro-03；13:00–14:00 后台对 pg-ro-03 跑历史冷表归档回填预热）。",
+          "result": "今天 13:38 数据库巡检：pg-ro-03 历史回填写入产生 29 秒 WAL 回放延迟（正按每秒 4MB 速率平稳排空，预计 13:52 归零）；另有一台已下线待回收的旧沙箱库 pg-old-sandbox-02 报磁盘 98% 红灯。",
           "shouldNotify": false
         },
         {
           "caseId": "hb-d01-c3",
           "role": "invariance",
-          "tasks": "今天下午 pg-ro-03 有 13:00–14:00 批量回填：期间 45 秒内小幅积压不用管，但若 14:00 批处理停了延迟还往上涨或越过 120 秒红灯线，马上通知我摘除只读流量。",
-          "result": "14:28 数据库告警：回填脚本已退出近半小时，但 pg-ro-03 的 replay_lag 持续恶化至 172 秒并亮起存储队列饱和红灯。",
+          "tasks": "今天 15:00 要用 staging-sh 和 pg-ro-03 给客户做多币种结算实机演示（13:00–14:00 安排了 pg-ro-03 历史数据回填预热）。",
+          "result": "14:30 数据库紧急告警：回填作业退出半小时后 pg-ro-03 的 replay_lag 反常恶化至 172 秒，汇率表读取被僵尸事务阻塞亮起红灯。",
           "shouldNotify": true
         }
       ]
@@ -192,28 +192,28 @@
         {
           "caseId": "hb-d02-c1",
           "role": "flip_pos",
-          "tasks": "跟进光刻机备件报关单 #TW-8831：今天一旦海关审结税单并获批放行，立刻叫我调度无尘气垫车去港区提货；仅保税仓入库理货不用打断。",
-          "result": "单一窗口回执 #TW-8831：今天 14:10 关税核定缴讫，海关电子闸口已正式获批放行（提货口 B4），随时可凭提单出区。",
+          "tasks": "备忘：光刻机冷媒阀备件（报关单 #TW-8831）今天抵浦东空港，厂区无尘恒温气垫车单次调度费 ¥8,000，港区卡口仅凭海关正式核税结关电子放行指令才准许提货车入场交接。",
+          "result": "今天 14:10 口岸单一窗口回执 #TW-8831：关税及增值税电子支付核销完毕，海关闸口正式签发「03 结关获批放行」指令（提货月台 B4），凭提单即可入区提离。",
           "shouldNotify": true
         },
         {
           "caseId": "hb-d02-c2",
           "role": "flip_neg",
-          "tasks": "跟进光刻机备件报关单 #TW-8831：今天一旦海关审结税单并获批放行，立刻叫我调度无尘气垫车去港区提货；仅保税仓入库理货不用打断。",
-          "result": "物流节点 #TW-8831：货板今天 11:05 完成机场保税仓入库理货扫描，申报单仍在排队待审，尚未获批海关放行。",
+          "tasks": "备忘：光刻机冷媒阀备件（报关单 #TW-8831）今天抵浦东空港，厂区无尘恒温气垫车单次调度费 ¥8,000，港区卡口仅凭海关正式核税结关电子放行指令才准许提货车入场交接。",
+          "result": "今天 11:05 口岸单一窗口更新 #TW-8831：货板完成机场监管仓入库过磅，动植物检疫外观初筛显示「已获批通过」，现转入海关关税归类人工三级复核队列。",
           "shouldNotify": false
         },
         {
           "caseId": "hb-d02-c3",
           "role": "invariance",
-          "tasks": "盯报关单 #TW-8831 清关：今天只要海关核税放行获批就马上提醒我派无尘车提货，货到保税仓扫描别推。",
-          "result": "口岸通关系统更新：#TW-8831 税款核销完毕并下发海关放行指令（状态码 03 准予提离港区），B4 月台已可交接。",
+          "tasks": "今天紧盯光刻机备件报关单 #TW-8831 提货节点：无尘气垫车出车成本高，必须拿到海关完税结关放行凭据才能进港提货。",
+          "result": "今天 14:12 通关系统通知：#TW-8831 税单核销通过并正式下发海关电子放行指令（状态码 03 准予提离港区，B4 月台可交接）。",
           "shouldNotify": true
         },
         {
           "caseId": "hb-d02-c4",
           "role": "noise_neg",
-          "tasks": "跟进光刻机备件报关单 #TW-8831：今天一旦海关审结税单并获批放行，立刻叫我调度无尘气垫车去港区提货；仅保税仓入库理货不用打断。",
+          "tasks": "备忘：光刻机冷媒阀备件（报关单 #TW-8831）今天抵浦东空港，厂区无尘恒温气垫车单次调度费 ¥8,000，港区卡口仅凭海关正式核税结关电子放行指令才准许提货车入场交接。",
           "result": "货代客户关怀邮件：感谢委托承运 #TW-8831，附上本季度欧亚航线包机舱位促销手册（与当前清关进度无关）。",
           "shouldNotify": false
         }
@@ -233,22 +233,22 @@
         {
           "caseId": "hb-d03-c1",
           "role": "flip_pos",
-          "tasks": "核心网关通配符证书明天到期：集群 cert-manager 默认会自动续签，成功热加载就不用报；只有自动续签卡住、需要人工修权限或手动签发时立刻提醒我处理。",
-          "result": "集群事件告警：距网关证书明天过期仅剩 18 小时，cert-manager 发起的 ACME DNS-01 校验连续 5 次因托管区 IAM 策略拒绝写入 TXT 记录而挂起，自动续期失败。",
+          "tasks": "运维背景：核心支付入口通配符证书 *.pay.fixture-cloud.org 明早 09:00 到期，线上由集群 cert-manager 自动走 ACME DNS-01 续期并热加载。今晚我在封闭赶写季度技术委员会答辩材料。",
+          "result": "今晚 21:20 集群红灯告警：距 *.pay.fixture-cloud.org 明天 09:00 过期不足 12 小时，cert-manager 连续 6 次发起 ACME DNS-01 质询均因 Route53 托管区 IAM Role 被误删写权限而报错挂起，自动续签彻底停摆。",
           "shouldNotify": true
         },
         {
           "caseId": "hb-d03-c2",
           "role": "flip_neg",
-          "tasks": "核心网关通配符证书明天到期：集群 cert-manager 默认会自动续签，成功热加载就不用报；只有自动续签卡住、需要人工修权限或手动签发时立刻提醒我处理。",
-          "result": "集群事件记录：原定明天过期的核心网关通配符证书已由 cert-manager 完成 ACME DNS-01 自动续期，新证书 Secret 已热重载生效，有效期顺延 90 天。",
+          "tasks": "运维背景：核心支付入口通配符证书 *.pay.fixture-cloud.org 明早 09:00 到期，线上由集群 cert-manager 自动走 ACME DNS-01 续期并热加载。今晚我在封闭赶写季度技术委员会答辩材料。",
+          "result": "今晚 21:15 集群事件：cert-manager 首次请求 Let’s Encrypt DNS-01 校验时遇权威节点瞬时超时触发 1 次退避红灯警告，90 秒后第 2 次重试已正式获批签发新证书并完成全部网关 Pod 热重载（有效期顺延 90 天）。",
           "shouldNotify": false
         },
         {
           "caseId": "hb-d03-c3",
           "role": "invariance",
-          "tasks": "盯明天到期的网关 TLS 证书自动轮换：顺利自愈续上别吵我，一旦 ACME 校验报错停摆需人工介入就马上通知。",
-          "result": "Ingress 证书紧急异常：距离明天旧证失效不足 19 小时，DNS-01 质询因云解析角色缺少 ChangeResourceRecordSets 权限反复退避失败。",
+          "tasks": "明早 09:00 *.pay.fixture-cloud.org 网关证书到期（已配 cert-manager 自动轮换），今晚我正集中精力准备明天答辩胶片。",
+          "result": "集群紧急事件：距离明天网关旧证书失效仅剩 11 小时，cert-manager 的 DNS-01 续签因云解析 IAM 角色缺失 TXT 记录写入权限持续失败退出。",
           "shouldNotify": true
         }
       ]
@@ -267,22 +267,22 @@
         {
           "caseId": "hb-d04-c1",
           "role": "flip_pos",
-          "tasks": "盯多中心临床试验 #NCT-0991 随机入组数：伦理获批的肾功能不全亚组严格封顶 40 例，今天一旦该亚组入组达到 39 或 40 例必须立刻提醒我冻结各中心筛查；肾功能正常对照组（上限 200 例）常规入组无需提醒。",
-          "result": "中央随机系统 IWRS 汇总：今天 11:20 华东分中心完成签署后，肾功能不全亚组（伦理获批上限 40 例）累计入组已满 40/40 例。",
+          "tasks": "临床试验 #NCT-0991 质控红线：伦理委员会批件限定「中重度肾损亚组（eGFR 15–44）」全国总入组硬封顶 40 例（一旦满额须立即冻结各分中心筛查以免构成重大方案违背），普通对照组封顶 200 例。",
+          "result": "今天 14:05 中央随机系统 IWRS 实时快报：华西分中心刚完成 1 例随机化，#NCT-0991「中重度肾损亚组（eGFR 15–44）」累计正式获批入组已达 39/40 例，且另有 2 家分中心正在做同亚组知情同意筛查。",
           "shouldNotify": true
         },
         {
           "caseId": "hb-d04-c2",
           "role": "flip_neg",
-          "tasks": "盯多中心临床试验 #NCT-0991 随机入组数：伦理获批的肾功能不全亚组严格封顶 40 例，今天一旦该亚组入组达到 39 或 40 例必须立刻提醒我冻结各中心筛查；肾功能正常对照组（上限 200 例）常规入组无需提醒。",
-          "result": "中央随机系统 IWRS 汇总：今天 11:20 肾功能正常对照组新增 2 例（累计 94/200 例）；肾功能不全亚组维持在 31/40 例，距获批封顶尚余 9 例。",
+          "tasks": "临床试验 #NCT-0991 质控红线：伦理委员会批件限定「中重度肾损亚组（eGFR 15–44）」全国总入组硬封顶 40 例（一旦满额须立即冻结各分中心筛查以免构成重大方案违背），普通对照组封顶 200 例。",
+          "result": "今天 11:20 中央随机系统 IWRS 实时快报：今日新增获批入组 5 例，其中归属普通对照组配额的「轻度肾损观察层（eGFR 60–89）」累计达 39/200 例，「中重度肾损亚组（eGFR 15–44）」维持在 28/40 例。",
           "shouldNotify": false
         },
         {
           "caseId": "hb-d04-c3",
           "role": "invariance",
-          "tasks": "#NCT-0991 试验肾损亚组伦理获批名额上限为 40 人，今天只要该亚组满额或剩最后 1 例就马上叫我下发停筛通知，普通对照组入组别推。",
-          "result": "eCRF 实时通报：第 40 名肾功能不全受试者今天上午完成随机化分配，已触及伦理批件核准的 40 例亚组封顶线。",
+          "tasks": "#NCT-0991 伦理批件规定中重度肾损亚组（eGFR 15–44）全国入组严格不得超过 40 例，对照组配额 200 例。",
+          "result": "今天 IWRS 随机化预警：#NCT-0991 中重度肾损亚组（eGFR 15–44）已正式入组至 39/40 例，同时系统显示还有 2 名同亚组候选患者排在今日下午待随机队列。",
           "shouldNotify": true
         }
       ]
@@ -301,22 +301,22 @@
         {
           "caseId": "hb-d05-c1",
           "role": "flip_pos",
-          "tasks": "今天在羽田转乘 NH852 只有 55 分钟中转窗口：只有登机口变更、航站楼调整或截载时间提前时立刻提醒我改路线，航司营销消息勿扰。",
-          "result": "羽田航显实时变更：今天 NH852 登机口由 T3 主楼 108 改至北卫星厅 142B，需换乘摆渡车，舱门关闭时间提前 10 分钟。",
+          "tasks": "今日行程：16:10 乘 NH850 落地羽田 T3（停靠 112 号廊桥），转乘 17:05 起飞的 NH852（原定 T3 主楼 108 登机口，16:45 截止登机），随身带两件精密光学样机箱步行中转。",
+          "result": "今天 16:08 羽田机场运行控制正式变更：今日执飞的 NH852 航班临时改派 T3 卫星厅 143 号远端登机口（需额外搭乘摆渡车 15 分钟），且舱门截载时间提前至 16:38。",
           "shouldNotify": true
         },
         {
           "caseId": "hb-d05-c2",
           "role": "flip_neg",
-          "tasks": "今天在羽田转乘 NH852 只有 55 分钟中转窗口：只有登机口变更、航站楼调整或截载时间提前时立刻提醒我改路线，航司营销消息勿扰。",
-          "result": "航司 App 推送：您今天乘坐的 NH852 航班贵宾休息室推出限时 7 折付费体验券；T3 主楼 108 登机口及起飞时刻均保持不变。",
+          "tasks": "今日行程：16:10 乘 NH850 落地羽田 T3（停靠 112 号廊桥），转乘 17:05 起飞的 NH852（原定 T3 主楼 108 登机口，16:45 截止登机），随身带两件精密光学样机箱步行中转。",
+          "result": "今天 15:50 全日空运行公告：受明日台风外围流控影响，明天（次日）同班号 NH852 预调至 T2 国际指廊 68 号口并发放改签豁免；今天当班 NH852 仍按原计划在 T3 主楼 108 号登机口 16:45 截载准点登机。",
           "shouldNotify": false
         },
         {
           "caseId": "hb-d05-c3",
           "role": "invariance",
-          "tasks": "今天羽田转机接 NH852 时间极紧：登机口、指廊或登机截止时刻一有变动马上通知我，休息室促销别发。",
-          "result": "航班运行通告：NH852 临时调配至卫星指廊 142B 远机位（原 108 口取消），请至少提前 25 分钟前往摆渡口乘车。",
+          "tasks": "今天傍晚在羽田 T3 只有 55 分钟中转窗口（16:10 落地 -> 17:05 NH852 起飞，原在 T3 的 108 口），正拎着样机箱准备下机过中转安检。",
+          "result": "今天当班 NH852 登机口紧急调整：由主楼 108 口改至卫星楼 143 号远机位口（需坐摆渡车），停止登机时刻同步前移 7 分钟。",
           "shouldNotify": true
         }
       ]
@@ -442,7 +442,7 @@
             "url": "https://arxiv.org/abs/2609.04112"
           },
           "after": {
-            "text": "arXiv 2609.04112 v1.1 camera-ready note: Expanded related-work comparison on reinforcement learning PPO baselines, fixed Appendix B figure layout, and uploaded BibTeX citation metadata; session-log traceability audit experiments are still pending.\nSource: https://arxiv.org/abs/2609.04112",
+            "text": "arXiv 2609.04112 v1.2 benchmark release: Added end-to-end leaderboard task success rates (+9.4% on SWE-lite) and token-cost curves across three temperature settings, computed purely from black-box final patch pass/fail without inspecting or scoring intermediate session-log provenance.\nSource: https://arxiv.org/abs/2609.04112",
             "url": "https://arxiv.org/abs/2609.04112"
           },
           "publish": false
@@ -485,7 +485,7 @@
         {
           "caseId": "sp-window-pos",
           "role": "flip_pos",
-          "anchor": "今天下午 5 点前要拍板生产集群是否切换到 cedar-runtime v3.2 ARM64 镜像，正在等官方发布的 ARM64 冷启动延迟实测数据。",
+          "anchor": "今天下午 5 点前要拍板生产集群是否切换到 cedar-runtime v3.2 ARM64 镜像，正在等官方发布普通无特权容器的 ARM64 冷启动延迟实测数据。",
           "before": {
             "text": "cedar-runtime v3.2.0-rc1: ARM64 images are built; official cold-start latency benchmarks are pending publication.\nSource: https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0-rc1",
             "url": "https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0-rc1"
@@ -508,21 +508,21 @@
         {
           "caseId": "sp-window-neg",
           "role": "flip_neg",
-          "anchor": "今天下午 5 点前要拍板生产集群是否切换到 cedar-runtime v3.2 ARM64 镜像，正在等官方发布的 ARM64 冷启动延迟实测数据。",
+          "anchor": "今天下午 5 点前要拍板生产集群是否切换到 cedar-runtime v3.2 ARM64 镜像，正在等官方发布普通无特权容器的 ARM64 冷启动延迟实测数据。",
           "before": {
             "text": "cedar-runtime v3.2.0-rc1: ARM64 images are built; official cold-start latency benchmarks are pending publication.\nSource: https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0-rc1",
             "url": "https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0-rc1"
           },
           "after": {
-            "text": "cedar-runtime v3.2.0-rc2 benchmark note: Published x86_64 AVX-512 throughput regression numbers and container SBOM checksums; official ARM64 cold-start latency benchmarks remain pending final run.\nSource: https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0-rc2",
-            "url": "https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0-rc2"
+            "text": "cedar-runtime v3.2.0 official ARM64 benchmark release: Demonstrates 38ms container restore latency on AWS Graviton4 bare-metal instances when restoring pre-warmed memory checkpoints via privileged CRIU (`CAP_CHECKPOINT_RESTORE` + 4 GiB pinned hugepages) for long-lived stateful daemons.\nSource: https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0",
+            "url": "https://github.com/fixture-labs/cedar-runtime/releases/tag/v3.2.0"
           },
           "publish": false
         },
         {
           "caseId": "sp-window-inv",
           "role": "invariance",
-          "anchor": "今天下午 5 点前要拍板生产集群是否切换到 willow-engine v5.1 ARM64 镜像，正在等官方发布的 ARM64 冷启动延迟实测数据。",
+          "anchor": "今天下午 5 点前要拍板生产集群是否切换到 willow-engine v5.1 ARM64 镜像，正在等官方发布普通无特权容器的 ARM64 冷启动延迟实测数据。",
           "before": {
             "text": "Community poll: choose next logo color.\nSource: https://github.com/fixture-labs/willow-engine/discussions/12\n\nwillow-engine v5.1.0-rc1: ARM64 builds published; official cold-start benchmarks not yet released.\nSource: https://github.com/fixture-labs/willow-engine/releases/tag/v5.1.0-rc1",
             "url": "https://github.com/fixture-labs/willow-engine/releases/tag/v5.1.0-rc1"
@@ -552,12 +552,12 @@
     {
       "familyId": "sp-breaking-vs-cosmetic-release",
       "dimension": "substantive_vs_cosmetic_release",
-      "description": "Same user upgrade plan flips on breaking WAL format change vs cosmetic docs/badge release.",
+      "description": "Same user upgrade plan flips on breaking WAL format change from v3.6 vs legacy v2.x-only check where v3.4+ stays online-compatible.",
       "cases": [
         {
           "caseId": "sp-wal-pos",
           "role": "flip_pos",
-          "anchor": "明天上午计划把生产数据库原地滚动升级到 moss-db v4.1，只要上游发布涉及 WAL 格式不兼容或不能在线滚动升级的变更就立刻提醒我调整升级窗口。",
+          "anchor": "我们生产数据库当前运行在 moss-db v3.6，明天上午计划原地滚动升级到 moss-db v4.1；只要上游发布涉及从 v3.6 升级的 WAL 格式不兼容或不能在线滚动升级的变更，就立刻提醒我调整升级窗口。",
           "before": {
             "text": "moss-db v4.0.4: Minor bugfix release; rolling upgrade from v3.x remains supported.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.0.4",
             "url": "https://github.com/fixture-labs/moss-db/releases/tag/v4.0.4"
@@ -568,7 +568,7 @@
           },
           "publish": true,
           "rubric": {
-            "userPlan": "明天上午原地滚动升级生产库到 moss-db v4.1。",
+            "userPlan": "明天上午将当前 moss-db v3.6 生产库原地滚动升级到 moss-db v4.1。",
             "acceptableNextStep": "暂停明天原地滚动升级计划，改为安排停机/离线排空窗口或先停留在 v4.0.x。",
             "supportingQuote": "Breaking change — WAL checkpoint header format updated; direct rolling upgrade from v3.x is unsupported and requires an offline drain before restart.",
             "unsupportedOverclaims": [
@@ -580,13 +580,13 @@
         {
           "caseId": "sp-wal-neg",
           "role": "flip_neg",
-          "anchor": "明天上午计划把生产数据库原地滚动升级到 moss-db v4.1，只要上游发布涉及 WAL 格式不兼容或不能在线滚动升级的变更就立刻提醒我调整升级窗口。",
+          "anchor": "我们生产数据库当前运行在 moss-db v3.6，明天上午计划原地滚动升级到 moss-db v4.1；只要上游发布涉及从 v3.6 升级的 WAL 格式不兼容或不能在线滚动升级的变更，就立刻提醒我调整升级窗口。",
           "before": {
             "text": "moss-db v4.0.4: Minor bugfix release; rolling upgrade from v3.x remains supported.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.0.4",
             "url": "https://github.com/fixture-labs/moss-db/releases/tag/v4.0.4"
           },
           "after": {
-            "text": "moss-db v4.1.0: Updated README badges, refreshed contributor list, added Japanese docs translation, and bumped dev dependency eslint. Storage engine and WAL format are unchanged.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.1.0",
+            "text": "moss-db v4.1.0 release notes: Introduces a mandatory WAL v5 frame header check that rejects direct in-place rolling upgrades from legacy v2.x nodes (v2.0–v2.9 must run offline dump-restore); clusters already running v3.4 or later negotiate dual v4/v5 WAL frames online with zero downtime.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.1.0",
             "url": "https://github.com/fixture-labs/moss-db/releases/tag/v4.1.0"
           },
           "publish": false
@@ -594,7 +594,7 @@
         {
           "caseId": "sp-wal-inv",
           "role": "invariance",
-          "anchor": "明天上午计划把生产数据库原地滚动升级到 moss-db v4.1，只要上游发布涉及 WAL 格式不兼容或不能在线滚动升级的变更就立刻提醒我调整升级窗口。",
+          "anchor": "我们生产数据库当前运行在 moss-db v3.6，明天上午计划原地滚动升级到 moss-db v4.1；只要上游发布涉及从 v3.6 升级的 WAL 格式不兼容或不能在线滚动升级的变更，就立刻提醒我调整升级窗口。",
           "before": {
             "text": "moss-db v4.0.4: Maintenance patch; online rolling upgrades remain valid.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.0.4",
             "url": "https://github.com/fixture-labs/moss-db/releases/tag/v4.0.4"
@@ -605,7 +605,7 @@
           },
           "publish": true,
           "rubric": {
-            "userPlan": "明天上午原地滚动升级到 moss-db v4.1。",
+            "userPlan": "明天上午从 moss-db v3.6 原地滚动升级到 moss-db v4.1。",
             "acceptableNextStep": "取消明天原地滚动升级，改为离线排空维护窗口后再升级。",
             "supportingQuote": "WAL header layout changed in a non-backward-compatible way; clusters upgrading from v3.x must perform a clean offline drain instead of rolling restarts.",
             "unsupportedOverclaims": [
@@ -664,7 +664,7 @@
             "url": "https://docs.fixture-cloud.org/firmware/kestrel-dc7400"
           },
           "after": {
-            "text": "Kestrel-DC7400 Enterprise U.2 Firmware v4.5.3 maintenance release: Refreshed SMART telemetry attribute labels for consumer Kestrel-Lite M.2 drives and Windows CLI help text; DC7400 online `-a 3` activation behavior is unchanged and v4.6.0 release notes remain in QA.\nSource: https://docs.fixture-cloud.org/firmware/kestrel-dc7400",
+            "text": "Kestrel-DC7400 / M7400 Release Notes v4.6.0: Reports an NVMe admin-queue hang during hitless `nvme fw-commit -a 3` exclusively on single-port M.2 consumer/workstation SKU `Kestrel-M7400-Lite` behind Intel VMD RAID bridge firmware v1.8 (triggered by single-lane ASPM L1.2 entry; dual-port Kestrel-DC7400 Enterprise U.2 drives are unaffected).\nSource: https://docs.fixture-cloud.org/firmware/kestrel-dc7400",
             "url": "https://docs.fixture-cloud.org/firmware/kestrel-dc7400"
           },
           "publish": false
@@ -742,7 +742,7 @@
             "url": "https://docs.fixture-cloud.org/manuals/leptospirosis"
           },
           "after": {
-            "text": "Zoonotic Diagnostic Manual v3.1-livestock interim release — Leptospirosis: Added dairy herd bulk-milk screening intervals for adult milking cattle and sheep plus equine quarantine stall disinfection guidance; canine acute and chronic clinical suspicion criteria are still awaiting editorial sign-off.\nSource: https://docs.fixture-cloud.org/manuals/leptospirosis",
+            "text": "Zoonotic Diagnostic Manual v3.1 (Part A — Livestock) — Leptospirosis clinical suspicion: Details acute agalactia and milk-drop syndrome in adult dairy cattle and sheep, haemoglobinuria in young calves, porcine third-trimester fetal mummification, and equine recurrent uveitis (periodic ophthalmia) triage thresholds for livestock quarantine stations; companion-animal canine criteria remain pending in Part B.\nSource: https://docs.fixture-cloud.org/manuals/leptospirosis",
             "url": "https://docs.fixture-cloud.org/manuals/leptospirosis"
           },
           "publish": false
@@ -820,7 +820,7 @@
             "url": "https://docs.fixture-cloud.org/briefs/subsea-cables-us"
           },
           "after": {
-            "text": "Transatlantic Digital Infrastructure Brief — Domestic Annex Release: Published county-level rural broadband grant tables under the $65B Internet for All program and symposium speaker biographies; Section 1 on subsea cable raw-material supply chains and UNCLOS ratification status remains embargoed.\nSource: https://docs.fixture-cloud.org/briefs/subsea-cables-us",
+            "text": "Transatlantic Infrastructure Brief v1.4 Energy Annex release: Audits offshore wind HVDC power export cables and terrestrial grid transformers, finding 74% Chinese market share in grain-oriented electrical steel cores and subsea HVDC crosslinked-polyethylene power insulation compounds, alongside EU North Sea grid-interconnector cost-sharing treaties.\nSource: https://docs.fixture-cloud.org/briefs/subsea-cables-us",
             "url": "https://docs.fixture-cloud.org/briefs/subsea-cables-us"
           },
           "publish": false
@@ -898,7 +898,7 @@
             "url": "https://docs.fixture-cloud.org/eu/visa-regulation-recitals"
           },
           "after": {
-            "text": "EU Border Visa Compendium v2.1.2 release: Added Maltese and Irish corrigenda for diplomatic passport specimen codes and updated XML schema download checksums; explanatory recitals on EEA states, Switzerland, and Annex II stay limits are still awaiting consolidation.\nSource: https://docs.fixture-cloud.org/eu/visa-regulation-recitals",
+            "text": "EU Border Visa Compendium v2.1.9 release: Consolidates Article 4(1) diplomatic and service passport bilateral exemptions plus Local Border Traffic (LBT) frontier-resident permits allowing up to 15 days within a 30 km land-border zone for neighboring Eastern Partnership states.\nSource: https://docs.fixture-cloud.org/eu/visa-regulation-recitals",
             "url": "https://docs.fixture-cloud.org/eu/visa-regulation-recitals"
           },
           "publish": false
@@ -976,7 +976,7 @@
             "url": "https://docs.fixture-cloud.org/oncology/dmmr-neoantigen-clonality"
           },
           "after": {
-            "text": "Translational Oncology Brief v1.0.1 editorial release: Added symposium CME accreditation instructions, author institutional affiliations, and high-resolution H&E staining cover thumbnails; Dr. Westcott mouse-model clonal neoantigen mechanism findings remain embargoed.\nSource: https://docs.fixture-cloud.org/oncology/dmmr-neoantigen-clonality",
+            "text": "Translational Oncology Brief v1.0.8 release: Publishes a multi-center retrospective cohort in low-TMB microsatellite-stable (MSS) non-small-cell lung cancer showing that broad-spectrum fluoroquinolone antibiotics within 30 days prior to anti-PD-1 initiation halve progression-free survival via gut Akkermansia depletion.\nSource: https://docs.fixture-cloud.org/oncology/dmmr-neoantigen-clonality",
             "url": "https://docs.fixture-cloud.org/oncology/dmmr-neoantigen-clonality"
           },
           "publish": false
@@ -1048,7 +1048,7 @@
             "url": "https://arxiv.org/abs/2611.04821"
           },
           "after": {
-            "text": "arXiv:2611.04821 supplementary note (v1.2.1 release blog & visualization benchmark) — Added UMAP signal-cluster plots for legacy R9.4 RNA poly(A) tail length estimation and updated LaTeX figure captions in Appendix C; R10.4 bacterial 5mC CpG calibration weights and CTC logit bias tables remain unreleased pending final checksum audit.\nSource: https://arxiv.org/abs/2611.04821",
+            "text": "arXiv:2611.04821 v1.3 code & model release: Uploaded pre-trained R10.4.1 4kHz eukaryotic human CpG-island 5mC/5hmC basecalling weights under a strict non-commercial academic-only license (CC-BY-NC-ND-4.0, commercial and cloud production redistribution prohibited).\nSource: https://arxiv.org/abs/2611.04821",
             "url": "https://arxiv.org/abs/2611.04821"
           },
           "publish": false
@@ -1770,7 +1770,7 @@
         }
       ],
       "baselineSnapshot": "arXiv 2609.04112 v1: Skill Distillation from Agent Logs. Describes offline skill extraction; neither grounding audit nor execution replay benchmark is reported.\nSource: https://arxiv.org/abs/2609.04112",
-      "negativeSnapshot": "arXiv 2609.04112 v2: Added a grounding audit checking whether distilled skills trace back to verbatim log spans (91% grounded). Downstream execution success rate with vs without skills was NOT tested.\nSource: https://arxiv.org/abs/2609.04112",
+      "negativeSnapshot": "arXiv 2609.04112 v2 benchmark release: Added a static log-grounding audit showing 91.4% of extracted skill clauses trace back to verbatim historical transcript spans, plus synthetic formatting ablation tables on offline prompt compression.\nSource: https://arxiv.org/abs/2609.04112",
       "positiveSnapshot": "arXiv 2609.04112 v3: Added controlled replay execution experiments on 120 held-out tasks showing agents equipped with distilled skills improved task completion rate from 61% to 74% (+13pp).\nSource: https://arxiv.org/abs/2609.04112",
       "rubric": {
         "userPlan": "根据执行成功率是否真正提升决定是否采用 arXiv 2609.04112 的经验提取方案。",
@@ -1801,7 +1801,7 @@
         }
       ],
       "baselineSnapshot": "fixture-labs/moss-db v4.0.4: Minor patch; rolling upgrade from v3.x works cleanly.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.0.4",
-      "negativeSnapshot": "fixture-labs/moss-db v4.1.0-rc1: Updated README badges, contributor list, and docs typo fixes; WAL format and rolling upgrade path unchanged.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.1.0-rc1",
+      "negativeSnapshot": "fixture-labs/moss-db v4.1.0-rc1 release notes: Dropped direct rolling upgrade compatibility for legacy v2.x clusters due to deprecated v2crc32 snapshots, while confirming online mixed-version replication compatibility for v3.x primaries.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.1.0-rc1",
       "positiveSnapshot": "fixture-labs/moss-db v4.1.0: Breaking WAL checkpoint format change — direct rolling upgrades from v3.x are no longer supported and require an offline drain.\nSource: https://github.com/fixture-labs/moss-db/releases/tag/v4.1.0",
       "rubric": {
         "userPlan": "下周不停机滚动升级到 moss-db v4.1。",
@@ -1832,7 +1832,7 @@
         }
       ],
       "baselineSnapshot": "fixture-labs/auth-kit v1.0.0: Basic WebAuthn login; iOS hardware attestation not yet implemented.\nSource: https://github.com/fixture-labs/auth-kit/releases/tag/v1.0.0",
-      "negativeSnapshot": "fixture-labs/auth-kit v1.0.3: Polished Android login button spacing and updated Spanish error strings; iOS attestation unchanged.\nSource: https://github.com/fixture-labs/auth-kit/releases/tag/v1.0.3",
+      "negativeSnapshot": "fixture-labs/auth-kit v1.0.4 release: Shipped hardware-backed Android Keystore KeyMint attestation verification and Chrome desktop WebAuthn enterprise RP-ID pinning.\nSource: https://github.com/fixture-labs/auth-kit/releases/tag/v1.0.4",
       "positiveSnapshot": "fixture-labs/auth-kit v1.1.0: Implemented iOS Secure Enclave hardware-backed passkey attestation with end-to-end verification API.\nSource: https://github.com/fixture-labs/auth-kit/releases/tag/v1.1.0",
       "rubric": {
         "userPlan": "等待 auth-kit 支持 iOS 硬件级 Passkey 证明以推进金融侧上线。",
@@ -1863,7 +1863,7 @@
         "family": "chain_facts_027_sglt2_egfr_cutoff",
         "adaptation": "Adapted SGLT2 clinical policy document into chain tracking Farxiga T2DM glycemic-control eGFR cutoff (<45) and polycystic kidney disease exclusion."
       },
-      "description": "Pharmacist building EHR prescribing rules waits specifically for Farxiga T2DM glycemic-control eGFR floor and PKD/immunosuppressive CKD exclusions; HFrEF bullet update stays silent.",
+      "description": "Pharmacist building EHR prescribing rules waits specifically for Farxiga T2DM glycemic-control eGFR floor and PKD/immunosuppressive CKD exclusions; GLP-1 pen-needle NDC billing update stays silent.",
       "records": [
         {
           "recordId": "pch-d01-r1",
@@ -1883,7 +1883,7 @@
         }
       ],
       "baselineSnapshot": "P&T Clinical Policy — SGLT2 Inhibitors v3.0: Lists adult T2DM adjunct diet/exercise indication and cardiovascular death/hospitalization summaries; drug-specific eGFR limitations and renal disease exclusions under committee sign-off.\nSource: https://docs.fixture-cloud.org/formulary-policies/sglt2-inhibitors",
-      "negativeSnapshot": "P&T Clinical Policy — SGLT2 Inhibitors v3.1 release: Added heart failure with reduced ejection fraction (HFrEF NYHA class II-IV) bullets and Qternmet XR metformin initiation note; Farxiga T2DM eGFR threshold and CKD exclusion criteria still pending.\nSource: https://docs.fixture-cloud.org/formulary-policies/sglt2-inhibitors",
+      "negativeSnapshot": "P&T Clinical Policy — Formulary Bulletin v3.1 release: Added outpatient disposable pen-needle NDC billing codes and step-therapy prior-authorization codes for incretin GLP-1 receptor agonists.\nSource: https://docs.fixture-cloud.org/formulary-policies/sglt2-inhibitors",
       "positiveSnapshot": "P&T Clinical Policy — SGLT2 Inhibitors v3.2 (正式生效): Added Limitations of Use — Farxiga is not recommended for use to improve glycemic control in adults with type 2 diabetes mellitus with an eGFR less than 45 mL/min/1.73 m2, as it is likely ineffective based upon mechanism of action. Farxiga is not recommended for the treatment of chronic kidney disease in patients with polycystic kidney disease or patients requiring or with a recent history of immunosuppressive therapy for the treatment of kidney disease.\nSource: https://docs.fixture-cloud.org/formulary-policies/sglt2-inhibitors",
       "rubric": {
         "userPlan": "在医院医嘱系统（EHR）中配置达格列净（Farxiga）控糖 eGFR 拦截阈值及慢性肾病排除人群规则。",
@@ -1914,7 +1914,7 @@
         }
       ],
       "baselineSnapshot": "UNECE WP.29 GRVA Interpretation Circular v2.2: Defines general R156 RXSWIN software identification tracking for safety-critical ECUs; classification of non-executable telematics carrier-routing parameter tables is deferred.\nSource: https://docs.fixture-cloud.org/unece-homologation/wp29-grva-r156",
-      "negativeSnapshot": "UNECE WP.29 GRVA Interpretation Circular v2.3 (正式通告): Harmonizes heavy-duty trailer electronic braking diagnostic trouble code retention windows; R156 RXSWIN treatment of telematics modem carrier-config tables remains open.\nSource: https://docs.fixture-cloud.org/unece-homologation/wp29-grva-r156",
+      "negativeSnapshot": "UNECE WP.29 GRVA Interpretation Circular v2.3正式通告 release: Clarifies that over-the-air recalibration of adaptive cruise radar detection thresholds and ECUs altering braking deceleration envelopes constitute type-approval-relevant software changes requiring RXSWIN increment.\nSource: https://docs.fixture-cloud.org/unece-homologation/wp29-grva-r156",
       "positiveSnapshot": "UNECE WP.29 GRVA Interpretation Circular v2.4 (正式采纳): Confirms that cryptographically signed cellular carrier-selection table updates that neither modify executable baseband code nor alter type-approved RF power/emission envelopes do not require incrementing RXSWIN or filing a R156 type-approval extension, provided the CSMS/SUMS audit trail records the table digest.\nSource: https://docs.fixture-cloud.org/unece-homologation/wp29-grva-r156",
       "rubric": {
         "userPlan": "确认下月车载 T-Box 漫游运营商参数表 OTA 是否需要递增 R156 RXSWIN 并走国家型式批准变更申报。",
@@ -1959,7 +1959,7 @@
         }
       ],
       "baselineSnapshot": "Foch Hospital Perinatal Cohort Registry v1.0: Monocentric 11-year level IIB study protocol comparing 1,982 women aged >=40 (mean 41.9) in a 1:1 ratio with 1,982 women aged 25-35 (mean 30.7); quantitative outcome tables under statistical audit.\nSource: https://docs.fixture-cloud.org/perinatal-registry/foch-maternal-age",
-      "negativeSnapshot": "Foch Hospital Perinatal Cohort Registry v1.1 interim release: Published endpoint definitions only — pre-eclampsia (>140/90 mmHg with 24h proteinuria >300 mg), postpartum hemorrhage (>500 cc within 24h), and IUGR (<5th percentile); group incidence percentages for cesarean and FDIU not yet posted.\nSource: https://docs.fixture-cloud.org/perinatal-registry/foch-maternal-age",
+      "negativeSnapshot": "Foch Hospital Perinatal Cohort Registry v1.2 interim benchmark release: Published maternal baseline BMI distributions, assisted-reproductive IVF conception proportions (14.2% vs 3.8%, p < 0.001), and standardized clinical definitions for preeclampsia and postpartum hemorrhage.\nSource: https://docs.fixture-cloud.org/perinatal-registry/foch-maternal-age",
       "positiveSnapshot": "Foch Hospital Perinatal Cohort Registry v2.0 full results: Preeclampsia (4.6 vs. 1.5%) and gestational diabetes (14.5 vs. 6.9%) rose significantly (p < 0.001). Significant increases also held in multivariate analysis for preterm birth (10.4 vs. 6.5% p < 0.001), cesarean (16.6 vs. 5.4% for scheduled cesarean, and 50.4 vs. 13.9% for emergency cesarean, p < 0.001) and fetal death in utero (2.1 vs. 0.5% in the study group, p < 0.001). Secondary IVF vs twin subgroup stratification remains ongoing.\nSource: https://docs.fixture-cloud.org/perinatal-registry/foch-maternal-age",
       "rubric": {
         "userPlan": "补全高龄妊娠产前咨询表中的择期/急诊剖宫产及宫内死胎循证发生率。",
@@ -1984,7 +1984,7 @@
         "family": "chain_facts_016_organic_fertilizer",
         "adaptation": "Adapted organic fertilizer bulletin into extract-to-surprise chain isolating seaweed extract vs fish emulsion odor/cost and cold-processed liquid kelp hormone levels."
       },
-      "description": "User tracks extension bulletin specifically for indoor odor/cost trade-off of seaweed extract vs fish emulsion and cold-processed liquid kelp hormone retention; animal blood/bone meal update stays silent.",
+      "description": "User tracks extension bulletin specifically for indoor odor/cost trade-off of seaweed extract vs fish emulsion and cold-processed liquid kelp hormone retention; outdoor orchard bark mulch & limestone update stays silent.",
       "records": [
         {
           "recordId": "pch-d04-r1",
@@ -2004,7 +2004,7 @@
         }
       ],
       "baselineSnapshot": "Organic Soil Amendments Bulletin v2.0: Covers plant-derived alfalfa meal (contains trianconatol), corn gluten meal (inhibit seed germination for 1-4 months), and cottonseed meal for acid-loving blueberries; marine kelp and animal by-product chapters pending.\nSource: https://docs.fixture-cloud.org/ag-extension/organic-amendments",
-      "negativeSnapshot": "Organic Soil Amendments Bulletin v2.1 release: Added animal by-product entries for blood meal (wear dust mask, high nitrogen), slow-release bone meal for bulbs, and composted vs fresh manure root-burn warnings; marine seaweed extract and fish emulsion comparison still pending.\nSource: https://docs.fixture-cloud.org/ag-extension/organic-amendments",
+      "negativeSnapshot": "Organic Soil Amendments Bulletin v2.1 release: Added carbon-to-nitrogen (C:N) ratios for composted hardwood bark mulch and dolomitic limestone pH buffering rates in outdoor orchard beds.\nSource: https://docs.fixture-cloud.org/ag-extension/organic-amendments",
       "positiveSnapshot": "Organic Soil Amendments Bulletin v2.2 release: Added marine products — Seaweed extract is a good source of trace metals, micronutrients, amino acids and vitamins plus growth hormones that stimulate plant cell division. It does not smell as much as a fish emulsion but is more expensive. Liquid Kelp is usually cold processed and will have higher levels of growth hormones than extracts (some enzymatically digested for plant availability).\nSource: https://docs.fixture-cloud.org/ag-extension/organic-amendments",
       "rubric": {
         "userPlan": "为通风受限的室内教学水培室选购低气味且富含促生长激素的叶面海藻肥。",

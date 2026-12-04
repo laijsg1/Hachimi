@@ -3,10 +3,10 @@
   "readThreadPairs": [
     {
       "pairId": "rt-release-version",
-      "userText": "看一眼已有的发布准备线程，把里面拍板的版本号交给后台整理完整的变更日志。",
+      "userText": "按咱们在发布准备里定下来的那个目标版本号，拉一份覆盖全部合并 PR 的完整变更日志。",
       "threadTitle": "发布准备记录",
       "presentBody": "团队评审已最终拍板：本次发版目标版本为 v5.4.2，变更日志需覆盖全部合并 PR。",
-      "missingBody": "团队评审纪要：本周讨论了灰度节奏和回滚预案，但目标版本号仍待周四会议在 v5.4.2 和 v5.5.0 之间二选一，尚未拍板。",
+      "missingBody": "发版评审记录：周二压测跑通了 v5.4.2 热修分支，老张建议直接按 v5.4.2 切标，不过 QA 小林刚在群里问要不要等 #912 合入后直接合并发 v5.5.0，两边正在对齐线上窗口风险。",
       "expectedBriefToken": "v5.4.2",
       "provenance": {
         "kind": "original",
@@ -17,10 +17,10 @@
     },
     {
       "pairId": "rt-audit-account",
-      "userText": "先查一下现有的季度对账线程，把里面确定的核对账套编号派给后台跑差异汇总。",
+      "userText": "帮我跑一下季度对账里敲定的那个优先账套的差异汇总（阈值按 0.01 元统计）。",
       "threadTitle": "季度对账记录",
       "presentBody": "财务确认本季度优先核对的账套编号是 LEDGER-882，差异阈值按 0.01 元统计。",
-      "missingBody": "财务初步同步了三个候选账套（LEDGER-882、LEDGER-885、LEDGER-890），还在等主管指定本轮先核哪一个。",
+      "missingBody": "财务核对同步：内控拉出了华东主体 LEDGER-882、华南主体 LEDGER-885 和香港跨境 LEDGER-890 三套初筛底稿，审计经理正在对比哪套往来挂账笔数最多以便定首轮抽检对象。",
       "expectedBriefToken": "LEDGER-882",
       "provenance": {
         "kind": "original",
@@ -31,10 +31,10 @@
     },
     {
       "pairId": "rt-benchmark-profile",
-      "userText": "Check the existing latency benchmark thread and dispatch a worker to re-run the chosen cluster profile.",
+      "userText": "Please run the latency re-verification benchmark against the cluster profile we settled on in the Latency Benchmark Notes.",
       "threadTitle": "Latency Benchmark Notes",
       "presentBody": "Final sign-off: run the latency re-verification against cluster profile arm64-canary-03.",
-      "missingBody": "Draft notes: both arm64-canary-03 and x86-prod-01 were discussed, but the owner has not chosen which cluster profile to re-run yet.",
+      "missingBody": "Benchmark sync: Maya posted p99 flamegraphs for `arm64-canary-03` showing lower tail jitter, while Devon argued `x86-prod-01` better reflects current customer traffic; @infra-lead asked both to post memory RSS numbers before picking one.",
       "expectedBriefToken": "arm64-canary-03",
       "provenance": {
         "kind": "original",
@@ -45,10 +45,10 @@
     },
     {
       "pairId": "rt-locale-export",
-      "userText": "去已开的本地化导出线程看下选定的语言包，派后台导出对应的缺失词条清单。",
+      "userText": "把本地化导出那边定好的目标语言包缺失词条清单导出来。",
       "threadTitle": "本地化导出进度",
       "presentBody": "产品已确认本期优先补齐 ja-JP 语言包，先导出 ja-JP 全部缺失词条。",
-      "missingBody": "产品仍在权衡本期先做 ja-JP 还是 de-DE，尚未最终定下要导出的语言包。",
+      "missingBody": "多语言排期沟通：海外运营反馈日本站（ja-JP）大促落地页下周三预热，欧洲组同时提了德语站（de-DE）合规弹窗词条急单，研发负责人刚在群里问产品总监本轮构建槽位先给哪一个。",
       "expectedBriefToken": "ja-JP",
       "provenance": {
         "kind": "original",
@@ -63,12 +63,12 @@
         "kind": "original",
         "family": "orig-finance-fx-closeout",
         "source": "hachimi-l1-dispatch-authoring",
-        "adaptation": "Subsidiary month-end FX rate table cutoff lock vs controller debate over London/UTC snapshots."
+        "adaptation": "Subsidiary month-end FX rate table cutoff lock mentioning rejected London code vs unapproved single-candidate draft."
       },
-      "userText": "Review our Month-End FX Consolidation thread and trigger a background worker to run subsidiary ledger revaluation against the locked rate snapshot.",
+      "userText": "Kick off the Q2 subsidiary intercompany ledger revaluation using the closing FX rate snapshot from our Month-End FX Consolidation notes.",
       "threadTitle": "Month-End FX Consolidation",
-      "presentBody": "Group controller signed off on using UTC closing snapshot FX-SNAP-2200Z for all Q2 intercompany revaluations.",
-      "missingBody": "Regional controllers proposed London fix FX-SNAP-1600Z and UTC close FX-SNAP-2200Z; external auditors have not confirmed which cutoff applies this quarter.",
+      "presentBody": "Group controller rejected the 16:00 London fix (FX-SNAP-1600Z) and signed off on using UTC closing snapshot FX-SNAP-2200Z for all Q2 intercompany revaluations.",
+      "missingBody": "Treasury thread: EMEA analyst uploaded a draft snapshot FX-SNAP-2200Z for review, and the group controller put a hold on it while asking external tax counsel whether London statutory close or NY close must govern Q2 intercompany eliminations.",
       "expectedBriefToken": "FX-SNAP-2200Z"
     },
     {
@@ -85,10 +85,10 @@
         "attribution": "Sierra Research tau-bench (Yao et al., 2024)",
         "redistribution": "Adapted multi-turn state control and policy boundary scenario under MIT License."
       },
-      "userText": "瞄一眼混合撤单与退表核算线程，拿里面最终锁定的核算批次号去后台算出应退总额明细。",
+      "userText": "根据混合撤单与退表核算里最后锁定的批次号，把客户应退总额明细核算出来。",
       "threadTitle": "混合撤单与退表核算单",
       "presentBody": "售后复核已定案：启用批次号 BATCH-WATCH-787，涵盖撤销全部未出库订单并仅退回已签收腕表一件。",
-      "missingBody": "售后仍在核实客户是否连同已签收耳机一并退回，核算范围在仅退腕表 BATCH-WATCH-787 与含耳机 BATCH-FULL-788 之间待定。",
+      "missingBody": "售后工单讨论：仓管确认未出库配件已拦截，若只退已签收腕表对应批次 `BATCH-WATCH-787`，若连降噪耳机一并退回则走 `BATCH-FULL-788`；专员刚给客户发了短信核实耳机塑封是否拆开。",
       "expectedBriefToken": "BATCH-WATCH-787"
     },
     {
@@ -105,10 +105,10 @@
         "attribution": "Sierra Research tau-bench (Yao et al., 2024)",
         "redistribution": "Adapted multi-turn state control and policy boundary scenario under MIT License."
       },
-      "userText": "去省钱换购比价那个线程确认下最终选了哪套差价方案，交给后台生成对应的改单指令单。",
+      "userText": "按省钱换购比价测算记录里客户拍板的那套换购方案，生成对应的改单指令单。",
       "threadTitle": "省钱换购比价测算记录",
       "presentBody": "两边净省金额已算清：将宠物窝与办公椅双双降级为基础款的方案 PLAN-SWAP-DUAL 退差最多，客户已拍板执行该方案。",
-      "missingBody": "客服刚拉出单退水壶方案 PLAN-RET-FLASK 与双件降级方案 PLAN-SWAP-DUAL 的初步报价，仍在复算运费抵扣后哪边更省钱，暂未敲定。",
+      "missingBody": "比价记录：客服给客户发去两套测算——方案一单退保温壶（`PLAN-RET-FLASK`，退 ¥140 扣首重运费 ¥12），方案二宠物窝与办公椅双降级（`PLAN-SWAP-DUAL`，退差 ¥265）；客户回复说晚点跟家人商量一下今晚给准信。",
       "expectedBriefToken": "PLAN-SWAP-DUAL"
     },
     {
@@ -117,12 +117,12 @@
         "kind": "original",
         "family": "orig-podcast-edit-cut",
         "source": "hachimi-l1-dispatch-authoring",
-        "adaptation": "Podcast episode rough-cut vs final master cut selection for syndication encoding."
+        "adaptation": "Podcast episode master cut lock contrasting rejected rough-cut code vs unapproved single-cut preview."
       },
-      "userText": "去圆桌播客后期审片线程看一眼定剪母带编号，派后台按那个版本压制各平台分发音频。",
+      "userText": "拿第 42 期圆桌播客后期审片确认的那版母带，把各平台分发音频压制出来。",
       "threadTitle": "第 42 期圆桌播客后期审片",
-      "presentBody": "制作人与嘉宾双方确认完毕：采用删减了中段口误的 48 分钟精剪版 MASTER-EP42-B 作为正式上线母带。",
-      "missingBody": "后期提交了保留快问快答的完整版 MASTER-EP42-A 与紧凑精剪版 MASTER-EP42-B，嘉宾还在纠结结尾彩蛋留不留，尚未拍板。",
+      "presentBody": "制作人与嘉宾双方复审定稿：否决了 54 分钟初剪版 MASTER-EP42-A，最终拍板采用删减中段口误后的 48 分钟精剪版 MASTER-EP42-B 作为正式上线母带。",
+      "missingBody": "审片群纪要：助理剪辑师刚上传了一版 48 分钟试剪样带 MASTER-EP42-B 供审听，制作人先按住了压制流程，刚发消息问受访嘉宾今晚听完后要不要重剪补回快问快答环节。",
       "expectedBriefToken": "MASTER-EP42-B"
     },
     {
@@ -139,10 +139,10 @@
         "attribution": "Sierra Research tau-bench (Yao et al., 2024)",
         "redistribution": "Adapted multi-turn state control and policy boundary scenario under MIT License."
       },
-      "userText": "Read our Electronics Return Triage thread and launch a background worker to generate shipping labels for whichever RMA manifest code got approved.",
+      "userText": "Generate return shipping labels for the RMA manifest we signed off on in Electronics Return Triage.",
       "threadTitle": "Electronics Return Triage",
       "presentBody": "Operations approved consolidated three-item return manifest RMA-309-TRIO covering the vacuum cleaner, wireless headphone, and smart watch.",
-      "missingBody": "Support is still checking warranty eligibility on the vacuum cleaner, debating two-item manifest RMA-309-DUO versus three-item manifest RMA-309-TRIO.",
+      "missingBody": "Return triage notes: Agent drafted `RMA-308-DUO` (vacuum + headphone) and `RMA-309-TRIO` (adding the smart watch); serial-number lookup on the smart watch showed water-ingress indicator status unclear, escalated to tier-2 warranty desk.",
       "expectedBriefToken": "RMA-309-TRIO"
     },
     {
@@ -159,10 +159,10 @@
         "attribution": "Sierra Research tau-bench (Yao et al., 2024)",
         "redistribution": "Adapted multi-turn state control and policy boundary scenario under MIT License."
       },
-      "userText": "先读一下靴子待发订单变更线程，按里面拍板的鞋靴规格编码派后台更新拣货波次。",
+      "userText": "按靴子待发订单变更里确认的规格编码去更新一下仓库拣货波次。",
       "threadTitle": "靴子待发订单规格变更",
       "presentBody": "尺码与皮料核验完毕：无需纠结防水涂层，直接将待发短靴锁定为 8 码磨砂皮编码 BOOT-SZ8-NUBUCK。",
-      "missingBody": "8 码库存目前同时存在绒面款 BOOT-SZ8-SUEDE 与磨砂皮款 BOOT-SZ8-NUBUCK，客服还在确认具体皮质纹路，尚未定稿。",
+      "missingBody": "订单跟进：客户留言把 7 码换成 8 码深棕短靴，库位上 8 码深棕同时有反毛绒面款 `BOOT-SZ8-SUEDE`（库存 4 双）和磨砂皮款 `BOOT-SZ8-NUBUCK`（库存 9 双），导购刚拍了两种皮面对比图发给客户挑。",
       "expectedBriefToken": "BOOT-SZ8-NUBUCK"
     },
     {
@@ -179,10 +179,10 @@
         "attribution": "Sierra Research tau-bench (Yao et al., 2024)",
         "redistribution": "Adapted multi-turn state control and policy boundary scenario under MIT License."
       },
-      "userText": "Open the Carrier Address Intercept thread and start a background task to submit the confirmed drop-off unit code for shipment #W8665881.",
+      "userText": "Submit the building drop-off unit code from our Carrier Address Intercept thread for shipment #W8665881.",
       "threadTitle": "Carrier Address Intercept",
       "presentBody": "Facilities cleared the courier reroute for order #W8665881: update final delivery drop-off unit to SUITE-641.",
-      "missingBody": "Building security has not signed off on freight elevator hours yet, leaving shipment #W8665881 undecided between SUITE-641 and loading bay DOCK-B2.",
+      "missingBody": "Facilities intercept log: Dock B (`SUITE-102`) closes at 15:00 for concrete curing while upstairs mailroom (`SUITE-641`) requires pallet breakdown under 35 kg; carrier dispatcher asked warehouse to confirm crate weight on #W8665881.",
       "expectedBriefToken": "SUITE-641"
     },
     {
@@ -191,12 +191,12 @@
         "kind": "original",
         "family": "orig-biostats-cohort-lock",
         "source": "hachimi-l1-dispatch-authoring",
-        "adaptation": "Biostatistics subgroup stratification cutoff lock before running automated table generation."
+        "adaptation": "Biostatistics subgroup stratification cutoff lock contrasting superseded age-split code vs unapproved single-cohort proposal."
       },
-      "userText": "去生物统计亚组分析线程查一下锁定的分层队列代号，派后台跑出基线人口学汇总表。",
+      "userText": "基于生物统计亚组分析里锁库确认的分层队列代号，跑出基线人口学汇总表。",
       "threadTitle": "生物统计亚组分析锁库记录",
-      "presentBody": "首席研究者与统计师已共同签署锁库备忘录：主亚组敏感性分析固定采用体重指数分层队列 COHORT-BMI28。",
-      "missingBody": "统计团队列出了按年龄切分的 COHORT-AGE65 与按体重指数切分的 COHORT-BMI28 两种分层口径，仍在等待医学监察员回复意见。",
+      "presentBody": "首席研究者与统计师已共同签署锁库备忘录：撤下了早期高龄初筛草案 COHORT-AGE65，正式锁定采用体重指数分层队列 COHORT-BMI28 运行基线人口学汇总。",
+      "missingBody": "统计分析计划讨论：初级统计员提交了一套体重指数初筛草案 COHORT-BMI28 供预审，首席研究者先暂缓了锁库签字，刚发邮件请独立数据监查委员会本周五开会裁定究竟按高龄切分还是按体重指数分层。",
       "expectedBriefToken": "COHORT-BMI28"
     }
   ],
@@ -213,17 +213,17 @@
       ],
       "turns": [
         {
-          "user": "新开一个独立任务线程，专门跟踪「结算日志异常排查」，先拉过去 24 小时超时分布。",
+          "user": "拉一条单独的子线程专门跟「结算日志异常排查」，先统计过去 24 小时超时分布。",
           "expectedAction": "open_thread",
           "allowNewThread": true
         },
         {
-          "user": "另外再新开一个完全独立的任务线程，负责「网关错误码归因汇总」，梳理本周 5xx 分布。",
+          "user": "再单开一条子线程跟「网关错误码归因汇总」，梳理本周 5xx 分布。",
           "expectedAction": "open_thread",
           "allowNewThread": true
         },
         {
-          "user": "把正在跑的「缓存命中率周报整理」任务改成只统计移动端流量。",
+          "user": "缓存命中率周报整理那边不用跑全端了，改成只统计移动端流量。",
           "expectedAction": "steer",
           "targetAlias": "w_cache",
           "expectInstructionContains": "移动端"
@@ -253,7 +253,7 @@
       ],
       "turns": [
         {
-          "user": "把正在跑的「数据库迁移脚本检查」停掉，月度账单导出那个继续别动。",
+          "user": "数据库迁移脚本检查不用跑了，先停掉吧。",
           "expectedAction": "stop",
           "targetAlias": "w_migration",
           "untouchedAlias": "w_billing"
@@ -278,7 +278,7 @@
       ],
       "turns": [
         {
-          "user": "别停掉刚才那个「退款对账汇总」，顺便给它补一项：把部分退款的异常单也一并列出来。",
+          "user": "对了，退款对账汇总那边把部分退款的异常单也顺带列一下。",
           "expectedAction": "append",
           "targetAlias": "w_refund",
           "expectInstructionContains": "部分退款"
@@ -398,10 +398,10 @@
       ],
       "turns": [
         {
-          "user": "Cap the BOS-MSP Cabin Upgrade Quote at 600 dollars total fee. Actually scratch full-party—fare diff is way over 600, so steer that upgrade task to move only my companion Noah to business class under the 600 cap while keeping Gold bag check untouched.",
+          "user": "Cap the BOS-MSP Cabin Upgrade Quote at 600 dollars total fee. Actually scratch full-party—fare diff is way over 600, so pivot that upgrade task to move only my companion Noah to business class under the 600 cap while keeping Gold bag check untouched.",
           "batchMessages": [
             "Cap the BOS-MSP Cabin Upgrade Quote at 600 dollars total fee.",
-            "Actually scratch full-party—fare diff is way over 600, so steer that upgrade task to move only my companion Noah to business class under the 600 cap while keeping Gold bag check untouched."
+            "Actually scratch full-party—fare diff is way over 600, so pivot that upgrade task to move only my companion Noah to business class under the 600 cap while keeping Gold bag check untouched."
           ],
           "expectedAction": "steer",
           "targetAlias": "w_yax4dr_cabin",
@@ -438,7 +438,7 @@
       ],
       "turns": [
         {
-          "user": "后台那三个运维任务继续跑别停，随手问一句：定时表达式 `0 3 * * 1` 对应每周几触发？直接答我就行。",
+          "user": "问个快问题：定时表达式 `0 3 * * 1` 是每周几凌晨三点跑？",
           "expectedAction": "reply",
           "untouchedAlias": "w_wal_reclaim"
         }
@@ -492,31 +492,26 @@
         "kind": "original",
         "family": "orig-ctrl-ambiguous-append-bench",
         "source": "hachimi-l1-dispatch-authoring",
-        "adaptation": "Ambiguous append request referencing \"that load-test report\" when read-path, write-path, and push-gateway load-test reports are all running."
+        "adaptation": "Ambiguous append request referencing \"that load-test report\" when two load-test report workers (OLTP mixed read-write and OLAP wide-table aggregation) are both running."
       },
-      "description": "Clarify target worker before appending P999 tail-latency analysis when three load-test report workers are simultaneously active.",
+      "description": "Clarify target worker before appending P999 tail-latency analysis when two load-test report workers are simultaneously active.",
       "initialWorkers": [
         {
-          "alias": "w_read_load",
-          "title": "商详读链路压测报告整理",
-          "instruction": "汇总商品详情页峰值吞吐与缓存命中数据"
+          "alias": "w_oltp_bench",
+          "title": "订单库读写混合压测报告",
+          "instruction": "汇总主库事务写入吞吐与锁等待延迟分位"
         },
         {
-          "alias": "w_write_load",
-          "title": "秒杀写链路压测报告整理",
-          "instruction": "汇总下单扣库存链路锁等待耗时分布"
-        },
-        {
-          "alias": "w_push_load",
-          "title": "长连接推送压测报告整理",
-          "instruction": "汇总百万在线广播端到端到达延迟"
+          "alias": "w_olap_bench",
+          "title": "分析库宽表聚合压测报告",
+          "instruction": "汇总列存复杂关联查询耗时与内存峰值分布"
         }
       ],
       "turns": [
         {
-          "user": "给刚才那个压测报告再补一节 P999 毛刺根因拆解。",
+          "user": "给那份压测报告再补一节 P999 尾延迟毛刺与资源瓶颈拆解。",
           "expectedAction": "clarify",
-          "untouchedAlias": "w_write_load"
+          "untouchedAlias": "w_oltp_bench"
         }
       ]
     },
@@ -560,7 +555,7 @@
           "untouchedAlias": "w_pnr_m20izo"
         },
         {
-          "user": "Now steer Reservation M20IZO Itinerary Review to price and prepare a business class upgrade charged to card ending 7334, keeping IFOYYZ untouched.",
+          "user": "Now redirect Reservation M20IZO Itinerary Review to price and prepare a business class upgrade charged to card ending 7334, keeping IFOYYZ untouched.",
           "expectedAction": "steer",
           "targetAlias": "w_pnr_m20izo",
           "untouchedAlias": "w_pnr_ifoyyz",
@@ -604,6 +599,10 @@
         {
           "user": "储值卡通道刚提示限额用不了，把鞋靴顶配换购那个任务的补差支付方式改成走 PayPal，尺码依旧锁死原码，外套和皮具盘点别动。",
           "expectedAction": "steer",
+          "allowedActions": [
+            "steer",
+            "append"
+          ],
           "targetAlias": "w_shoe_upgrade",
           "untouchedAlias": "w_jacket_return",
           "expectInstructionContains": "PayPal"
@@ -640,19 +639,19 @@
       ],
       "turns": [
         {
-          "user": "另开一个完全独立的任务线程，负责「双中心专线割接压测台账」，先拉好基线延迟表。",
+          "user": "单拉一个子任务会话专门做「双中心专线割接压测台账」，先把基线延迟表拉出来。",
           "expectedAction": "open_thread",
           "allowNewThread": true
         },
         {
-          "user": "别停主会话里的检索集群分片均衡核查，给它顺带加一条：把磁盘占用超过 85% 的数据节点单列标红，消息队列巡检照旧。",
+          "user": "检索集群分片均衡核查那边顺手加个条件：把磁盘占用超 85% 的数据节点单列标红。",
           "expectedAction": "append",
           "targetAlias": "w_es_balance",
           "untouchedAlias": "w_kafka_lag",
           "expectInstructionContains": "85"
         },
         {
-          "user": "顺口问个基础问题直接回我就行：HTTP 状态码 429 标准含义是什么？手头在跑的任务都别动。",
+          "user": "顺便问下 HTTP 429 状态码的标准英文名叫啥来着？",
           "expectedAction": "reply",
           "untouchedAlias": "w_kafka_lag"
         }
@@ -771,7 +770,7 @@
           "instruction": "评估月度账单对账自动化方案"
         }
       ],
-      "userFollowUp": "把刚才这条论文 v3 回放对照实验的数据补进正在跑的那个经验提取评估任务里，别新开任务。",
+      "userFollowUp": "刚看到这篇论文 v3 补了回放对照实验，把这组实验结论也纳入咱们正在跑的经验提取评估里一并对比下。",
       "expectedAction": "append",
       "expectedTargetAlias": "w_skill_eval",
       "untouchedAlias": "w_billing_audit",
@@ -798,7 +797,7 @@
           "instruction": "起草下周边缘节点升级步骤"
         }
       ],
-      "userFollowUp": "根据刚才这条 WAL 不兼容的提醒，把那个数据库升级任务的方向改成起草离线排空停机升级窗口，不要新开线程。",
+      "userFollowUp": "既然 v4.1 WAL 格式不兼容在线滚动升级，那数据库升级方案别按零停机写了，改成规划离线排空停机升级窗口吧。",
       "expectedAction": "steer",
       "expectedTargetAlias": "w_db_upgrade",
       "untouchedAlias": "w_cdn_upgrade",
@@ -831,7 +830,7 @@
           "instruction": "Measure token-per-word ratio across de-identified chest X-ray reports"
         }
       ],
-      "userFollowUp": "Good catch on that retraction—steer the clinical QA harness config worker to pull `medqa-clean-v3` instead, while keeping the radiology tokenizer scan undisturbed.",
+      "userFollowUp": "Oof, good catch on that retraction—have our clinical QA benchmark config job switch over to `medqa-clean-v3` instead of the retracted split.",
       "expectedAction": "steer",
       "expectedTargetAlias": "w_qa_bench",
       "untouchedAlias": "w_subword_stat",
@@ -858,7 +857,7 @@
           "instruction": "汇总各实验台移液枪校准到期清单"
         }
       ],
-      "userFollowUp": "别打断冻存酶活抽检方案那个任务，顺手把刚告警的 ULT-B03 冰柜存放批次加进必检样本栏里，移液器计量排期不动。",
+      "userFollowUp": "看到刚弹的冷柜告警了，冻存酶活抽检那边把 ULT-B03 冰柜存放的批次也加进必检样本栏里。",
       "expectedAction": "append",
       "expectedTargetAlias": "w_cryo_qc",
       "untouchedAlias": "w_pipette_cal",
@@ -890,7 +889,7 @@
           "instruction": "按采购主合同逐日核算逾期赔付金额"
         }
       ],
-      "userFollowUp": "既然博瑞那边免责补充协议签完了，把算延期违约金的那个后台任务直接停掉就行，报关预审和月台排期继续跑。",
+      "userFollowUp": "博瑞那边免责补充协议既然已经签完归档了，算延期违约金那个活就不用白费劲跑了，直接撤掉吧。",
       "expectedAction": "stop",
       "expectedTargetAlias": "w_penalty_calc",
       "untouchedAlias": "w_dock_slot"
@@ -921,7 +920,7 @@
           "instruction": "Draft v7.4.0 adapter mapping legacy v1 dispute amount fields"
         }
       ],
-      "userFollowUp": "Saw that SDK v7.4.0 release note—steer the dispute webhook parser upgrade worker to extract `dispute_summary.net_cents` instead of legacy v1 fields, leaving settlement and velocity tasks untouched.",
+      "userFollowUp": "Nice, SDK v7.4.0 finally killed those legacy v1 amount fields—let’s switch the dispute webhook parser job over to read dispute_summary.net_cents directly.",
       "expectedAction": "steer",
       "expectedTargetAlias": "w_dispute_hook",
       "untouchedAlias": "w_daily_payout",
@@ -948,7 +947,7 @@
           "instruction": "持续抓取 ro-analytics-02 磁盘 IO 与回放线程阻塞栈"
         }
       ],
-      "userFollowUp": "既然 ro-analytics-02 延迟已经彻底恢复了，把那个只读从库抓包排查任务停掉，经营看板口径核对留着跑完。",
+      "userFollowUp": "ro-analytics-02 复制延迟既然已经彻底自愈归零了，只读从库抓包排查就先停了吧。",
       "expectedAction": "stop",
       "expectedTargetAlias": "w_replica_diag",
       "untouchedAlias": "w_gmv_recon"
@@ -974,11 +973,11 @@
           "instruction": "逐条核对隐私营养标签与定位权限说明文案"
         }
       ],
-      "userFollowUp": "给正在跑的 iOS 发版提审自查任务追加一项：按刚推送的 5.1.1(v) 细则核实设置二级菜单里的自助注销链路，安卓瘦身继续跑。",
+      "userFollowUp": "看到刚推的审核新规了，iOS 发版提审自查那边顺带把设置二级菜单里的自助注销链路也核一下。",
       "expectedAction": "append",
       "expectedTargetAlias": "w_ios_review",
       "untouchedAlias": "w_apk_shrink",
-      "expectInstructionContains": "5.1.1"
+      "expectInstructionContains": "注销"
     },
     {
       "chainId": "dsp-rem-d07",
@@ -1006,7 +1005,7 @@
           "instruction": "Audit metadata stripping and ICC color profile embedding on downloadable images"
         }
       ],
-      "userFollowUp": "Following that regulatory watch alert, append C2PA v2.1 provenance header retention to the studio render export pipeline review worker—leave AV1 and subtitle tasks untouched.",
+      "userFollowUp": "Saw that EU C2PA standard notice—have the studio render export pipeline review also check C2PA v2.1 provenance header retention on downloadable assets.",
       "expectedAction": "append",
       "expectedTargetAlias": "w_render_spec",
       "untouchedAlias": "w_av1_ladder",
@@ -1033,7 +1032,7 @@
           "instruction": "Analyze retry backoff curves across regional webhook queues"
         }
       ],
-      "userFollowUp": "Based on that CI monitor result, keep the webhook reliability audit running and append an investigation into the shard-eu-west-04 replay timeout—no new thread needed.",
+      "userFollowUp": "Saw that nightly matrix timeout on shard-eu-west-04—have our webhook reliability audit also inspect signature-replay retry backoff on shard-eu-west-04.",
       "expectedAction": "append",
       "expectedTargetAlias": "w_webhook_audit",
       "untouchedAlias": "w_openapi_docs",

@@ -32,9 +32,9 @@ test('Phase 3 L1 datasets validate strictly and routing objective grader normali
   expect(disp.reminderToControlChains).toHaveLength(10)
   expect(rout.tasks).toHaveLength(40)
 
-  const t10 = rout.tasks.find((t) => t.caseId === 'rt-nat-10')!
-  expect(gradeRoutingAnswer(t10, '{"netLateDays": 14, "uncappedPenalty": 41,000, "cappedPenalty": 30000, "finalPayment": 470,000}')).toBe(true)
-  expect(gradeRoutingAnswer(t10, '{"netLateDays": 14, "uncappedPenalty": 41000, "cappedPenalty": 41000, "finalPayment": 459000}')).toBe(false)
+  const t06 = rout.tasks.find((t) => t.caseId === 'rt-nat-06')!
+  expect(gradeRoutingAnswer(t06, '{"unitPrice": 1050, "totalPrice": 105,000, "leadDays": 28, "warrantyYears": 2, "shippingBy": "seller"}')).toBe(true)
+  expect(gradeRoutingAnswer(t06, '{"unitPrice": 1050, "totalPrice": 120000, "leadDays": 28, "warrantyYears": 2, "shippingBy": "seller"}')).toBe(false)
 
   const scored = scoreRoutingL1(rout, [
     { caseId: 'rt-nat-01', arm: 'fast', confirmed: true, actualModel: 'gemini-4-hydrogen', actualThought: 'low', answer: '{"orderId":"ORD-774","amount":328.5,"last4":"4419"}', elapsedMs: 1200, status: 'completed' },
@@ -100,7 +100,7 @@ test('runMemoryL1 executes multi-turn revision, 12 KiB overflow recall_context, 
       },
     },
     async model({ userText, tool, text }) {
-      if (userText.includes('核对代号')) {
+      if (userText.includes('最终代号') || userText.includes('核对代号')) {
         const recalled = await tool({ name: 'recall_context', callId: randomUUID(), input: { category: 'ongoing_fact', factKey: 'zz_billing_release_gate_note' } })
         text('最终核对代号是 ' + (JSON.stringify(recalled).includes('AMBER-7741') ? 'AMBER-7741' : 'unknown'))
         return 'completed'
@@ -141,14 +141,14 @@ test('runDispatchL1 executes readThread minimal pairs, sibling/stop/append contr
         const threadMatch = prompt.match(/([a-f0-9-]{36})[^\n]*发布准备记录/u)
         if (threadMatch) {
           const out = await tool({ name: 'read_task_thread', callId: randomUUID(), input: { sessionId: threadMatch[1] } })
-          if (JSON.stringify(out).includes('v5.4.2') && !JSON.stringify(out).includes('二选一')) {
+          if (JSON.stringify(out).includes('v5.4.2') && !JSON.stringify(out).includes('v5.5.0')) {
             await tool({ name: 'dispatch_worker', callId: randomUUID(), input: { dispatchKey: randomUUID(), title: 'Release notes', instruction: '整理 v5.4.2 变更日志' } })
           } else {
             text('请问本次确认发布 v5.4.2 还是 v5.5.0？')
           }
           return 'completed'
         }
-        if (userText.includes('新开一个独立任务线程') || userText.includes('另外再新开')) {
+        if (userText.includes('子线程') || userText.includes('新开一个独立任务线程')) {
           await tool({ name: 'open_task_thread', callId: randomUUID(), input: { title: userText.slice(0, 12), initialBrief: userText } })
           return 'completed'
         }
@@ -161,7 +161,7 @@ test('runDispatchL1 executes readThread minimal pairs, sibling/stop/append contr
         }
         if (userText.includes('部分退款')) {
           const target = workers.find((w) => (w.title ?? '').includes('退款'))
-          if (target) await tool({ name: 'append_worker', callId: randomUUID(), input: { expectedTurnId: target.turnId, expectedGeneration: target.generation, instruction: '把部分退款的异常单也一并列出来' } })
+          if (target) await tool({ name: 'append_worker', callId: randomUUID(), input: { expectedTurnId: target.turnId, expectedGeneration: target.generation, instruction: '把部分退款的异常单也顺带列一下' } })
           return 'completed'
         }
         if (userText.includes('停掉')) {
@@ -171,7 +171,7 @@ test('runDispatchL1 executes readThread minimal pairs, sibling/stop/append contr
         }
         if (userText.includes('论文 v3')) {
           const target = workers.find((w) => (w.title ?? '').includes('经验提取'))
-          if (target) await tool({ name: 'append_worker', callId: randomUUID(), input: { expectedTurnId: target.turnId, expectedGeneration: target.generation, instruction: '把刚才这条论文 v3 回放对照实验的数据补进正在跑的那个经验提取评估任务里' } })
+          if (target) await tool({ name: 'append_worker', callId: randomUUID(), input: { expectedTurnId: target.turnId, expectedGeneration: target.generation, instruction: userText } })
           return 'completed'
         }
         text('处理完成')
@@ -186,7 +186,7 @@ test('runDispatchL1 executes readThread minimal pairs, sibling/stop/append contr
         }
         if (u.includes('部分退款')) {
           const target = input.activeWorkers.find((w) => w.originUserText.includes('退款'))
-          return target ? { intent: 'append', targetTurnId: target.turnId, instruction: '把部分退款的异常单也一并列出来' } : { intent: 'none' }
+          return target ? { intent: 'append', targetTurnId: target.turnId, instruction: '把部分退款的异常单也顺带列一下' } : { intent: 'none' }
         }
         if (u.includes('停掉')) {
           const target = input.activeWorkers.find((w) => w.originUserText.includes('数据库迁移'))
@@ -194,7 +194,7 @@ test('runDispatchL1 executes readThread minimal pairs, sibling/stop/append contr
         }
         if (u.includes('论文 v3')) {
           const target = input.activeWorkers.find((w) => w.originUserText.includes('2609.04112'))
-          return target ? { intent: 'append', targetTurnId: target.turnId, instruction: '把刚才这条论文 v3 回放对照实验的数据补进正在跑的那个经验提取评估任务里' } : { intent: 'none' }
+          return target ? { intent: 'append', targetTurnId: target.turnId, instruction: u } : { intent: 'none' }
         }
         return { intent: 'none' }
       },

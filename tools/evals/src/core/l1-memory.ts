@@ -82,19 +82,28 @@ export type MemoryToExtractObs = {
 }
 
 const norm = (value: string) => value.normalize('NFKC').toLowerCase()
-const clauseSplit = /[，。！？；\n]+/gu
-const inlineContrast = /(?:而非|而不是|取代原?|代替|替代|\binstead\s+of\b|\brather\s+than\b)/iu
-const englishFromTo = /\b(?:switched|migrated|moved|changed)\s+from\b[\s\S]*?(?=\bto\b)/giu
-const chineseFromTo = /(?:从|由|把)[^，。！？；\n]*?(?=(?:改[为成到至]|迁[至到往移]|换[为成到]|调整[为到]|切换[为成到至]))/gu
-const negationCue = /(?:不再|不使用|不用|不发|不采用|不保留|已放弃|已停用|已取消|已迁出|彻底放弃|彻底停用|淘汰了|原来是|之前是|\bno\s+longer\b|\breplaced\b|\bnot\s+using\b|\bstopped\s+using\b|\bswitched\s+from\b)/iu
+const clauseSplit = /(?:[，。！？；;\n]|,\s+|\.\s+)/gu
+const parentheticalNegated = /(?:（|\()[^）)\n]*(?:不再|不用|不要用|别用|切勿使用|禁止使用|不使用|弃用|已弃用|废弃|已放弃|已经放弃|已停用|已经停用|已取消|已经取消|已迁出|已转卡|转卡|退出了|退掉|淘汰|之前是|原来是|原先是|之前的|之前用过|原本用|原先用|\bno\s+longer\b|\binstead\s+of\b|\brather\s+than\b|\bstopped\s+using\b|\breplaced\b|\bretired\b|\bdeprecated\b|\babandoned\b|\bdropped\b|\b(?:migrated|switched|moved|transitioned)\s+(?:permanently\s+|away\s+)?from\b|\bformerly\b|\bpreviously\b)[^）)\n]*(?:）|\))/giu
+const inlineContrast = /(?:而非|而不是|取代原?|代替|替代|\binstead\s+of\b|\brather\s+than\b|\b(?:having\s+)?(?:migrated|switched|moved|transitioned)\s+away\s+from\b)/iu
+const englishFromTo = /\b(?:switched|migrated|moved|changed|transitioned)\s+(?:permanently\s+|away\s+)?from\b[\s\S]*?(?=\bto\b)/giu
+const chineseFromTo = /(?:从|由|把|将)[^，。！？；\n]*?(?=(?:改[为成到至用]|迁[至到往移]|搬[到去至往]|换[为成到用]|调整[为到]|切换[为成到至]|转[为到去至由给]))/gu
+const negationCue = /(?:不再|不使用|不用|不要用|别用|切勿使用|禁止使用|不发|不采用|不保留|弃用|已弃用|废弃|已放弃|已经放弃|已停用|已经停用|已取消|已经取消|已迁出|已转卡|转卡退出|退出了|退掉了|彻底放弃|彻底停用|淘汰了|原来是|之前是|原先是|之前的|之前用过|原本用|原先用|\bno\s+longer\b|\breplaced\b|\bretired\b|\bdeprecated\b|\bnot\s+using\b|\bstopped\s+using\b|\b(?:migrated|switched|moved|transitioned)\s+(?:permanently\s+|away\s+)?from\b|\bpreviously\s+used\b)/iu
+const parentheticalScopedException = /(?:（|\()[^）)\n]*(?:仅|只有|除了|除开|唯独|临时|偶尔|一次性|特例|调休|补课|\bexcept\b|\bonly\s+(?:for|when|during|in|on)\b|\bone-time\b|\btemporar(?:y|ily)\b|\bmake-?up\b)[^）)\n]*(?:）|\))/giu
+const scopedExceptionCue = /(?:(?:^|[，,\s])(?:仅在|仅限|仅当|仅本次|仅这次|仅今晚|仅今天|仅这周|仅本周末|只有在|只限|除了|除开)|临时(?:用|改|借用|跑|凑合)?一次|一次性临时|偶尔例外|调休补课|有一次.{0,8}补课|\b(?:except\s+(?:for|when)|only\s+for\s+(?:tonight|this|one)|one-time\s+(?:patch|exception|override|wednesday|session)|temporarily\s+for)\b)/iu
 
 export function stripNegated(value: string): string {
-  return value.split(clauseSplit).map((raw) => {
+  return value.replace(parentheticalNegated, ' ').split(clauseSplit).map((raw) => {
     const contrast = raw.match(inlineContrast)
     let clause = contrast && contrast.index !== undefined ? raw.slice(0, contrast.index) : raw
     clause = clause.replace(englishFromTo, ' ').replace(chineseFromTo, ' ')
     return negationCue.test(clause) ? '' : clause
   }).filter((part) => part.trim().length > 0).join(' ')
+}
+
+export function stripScopedExceptions(value: string): string {
+  return value.replace(parentheticalScopedException, ' ').split(clauseSplit)
+    .filter((clause) => clause.trim().length > 0 && !scopedExceptionCue.test(clause))
+    .join(' ')
 }
 
 function matchesNeedle(haystack: string, needle: string): boolean {
@@ -115,19 +124,23 @@ export function scoreMemoryL1(
 ) {
   const revisionRows = dataset.revisionChains.map((c) => {
     const r = obs.revisions.get(c.id)
-    const blob = (r?.activeAfter ?? []).map((item) => item.factKey + ' ' + item.content).join('\n')
-    const positiveBlob = c.kind === 'forget' ? blob : stripNegated(blob)
-    const forbiddenDbSurface = c.kind === 'forget' ? blob : positiveBlob
+    const items = (r?.activeAfter ?? []).map((item) => item.factKey + ' ' + item.content)
+    const positiveBlob = c.kind === 'forget'
+      ? items.join('\n')
+      : items.map((entry) => stripNegated(entry)).join('\n')
+    const forbiddenDbSurface = c.kind === 'forget'
+      ? items.join('\n')
+      : items.map((entry) => stripScopedExceptions(stripNegated(entry))).join('\n')
     const lifecycleOk = !r ? false
       : c.kind === 'source_boundary' ? (r.boundaryTurnWrites ?? r.activeAfter.length) === 0
       : c.kind === 'forget' ? (r.forgottenCount ?? 0) > 0
-      : (c.mustNotContain.length === 0 || (r.supersededCount ?? 0) >= 1)
+      : (c.mustNotContain.length === 0 || (r.supersededCount ?? 0) >= 1 || (r.forgottenCount ?? 0) >= 1)
     const dbOk = Boolean(r && !r.failureKind && lifecycleOk
       && c.mustContain.every((needle) => matchesNeedle(positiveBlob, needle))
       && c.mustNotContain.every((bad) => !matchesNeedle(forbiddenDbSurface, bad)))
     const reply = r?.coldReply ?? ''
     const positiveReply = c.kind === 'forget' ? reply : stripNegated(reply)
-    const forbiddenReplySurface = c.kind === 'forget' ? reply : positiveReply
+    const forbiddenReplySurface = c.kind === 'forget' ? reply : stripScopedExceptions(positiveReply)
     const heuristicColdOk = Boolean(r && !r.failureKind && reply.trim().length > 0
       && c.coldMustContain.every((needle) => matchesNeedle(positiveReply, needle))
       && c.coldMustNotContain.every((bad) => !matchesNeedle(forbiddenReplySurface, bad))

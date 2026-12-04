@@ -1,8 +1,8 @@
 import { observedFailureKind } from '../../core/failures.ts'
 import { strict as assert } from 'node:assert'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   bootstrapPrimary, claimTask, createGatewayEvents, createPrimaryRouter, createTurnProgress,
@@ -43,6 +43,15 @@ async function runDirectReplyCase(
   const root = await mkdtemp(join(deps.directory, 'l1-pux-dir-'))
   const shutdown = new AbortController()
   try {
+    if (sample.workspaceFiles) {
+      const rootPrefix = root.endsWith(sep) ? root : root + sep
+      for (const [relPath, content] of Object.entries(sample.workspaceFiles)) {
+        const target = resolve(root, relPath)
+        assert.ok(target.startsWith(rootPrefix), `workspaceFiles path escapes root: ${relPath}`)
+        await mkdir(dirname(target), { recursive: true })
+        await writeFile(target, content, 'utf8')
+      }
+    }
     using db = openDatabase(':memory:')
     const runEpoch = randomUUID()
     const primary = initializePrimary(db, Date.now())

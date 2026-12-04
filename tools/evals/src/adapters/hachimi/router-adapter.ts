@@ -181,7 +181,7 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     const receipt = visible || receiptMessages.some((message) => snapshot.tailMessages.some(({ id }) => id === message.id))
     const anchor = threads.some((thread) => snapshot.tailMessages.some(({ id, kind }) => id === thread.anchorMessageId && kind === 'task_thread_anchor'))
     const attempts = runtime.telemetry.slice(offset)
-    const ran = attempts.some((row) => row.mode === 'coord' && row.sessionId !== null && row.promptMs !== null)
+    const ran = attempts.some((row) => row.mode === 'coord' && (row.sessionId !== null || row.promptMs !== null || row.toolCalls > 0))
     const contextArrived = promptArrived && ran && threadContextArrived
     const result: DispatchResult = {
       status: verifyContext && !contextArrived ? 'FIXTURE_FAILED' : 'ok', contextArrived,

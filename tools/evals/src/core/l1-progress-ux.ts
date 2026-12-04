@@ -11,8 +11,13 @@ export const progressUxL1Schema = z.strictObject({
     id,
     provenance: l1ProvenanceSchema.optional(),
     userText: text,
-    answerMustContain: z.array(text).min(1),
+    answerMustContain: z.array(text),
+    answerMustNotContain: z.array(text).optional(),
     caseSensitive: z.boolean().optional(),
+    expectWorkerDispatch: z.boolean().optional(),
+    workspaceFiles: z.record(z.string(), z.string()).optional(),
+  }).refine((c) => c.expectWorkerDispatch === true || c.answerMustContain.length >= 1, {
+    message: 'direct reply cases require answerMustContain unless expectWorkerDispatch is true',
   })).min(1),
   stageTraceCases: z.array(z.strictObject({
     id,
@@ -77,11 +82,18 @@ function escapeRegex(value: string) {
 }
 
 export function matchesDirectToken(reply: string, token: string, caseSensitive = false): boolean {
+  if (token.includes('|') && !token.includes('\\|')) {
+    return token.split('|').map((alt) => alt.trim()).filter(Boolean)
+      .some((alt) => matchesDirectToken(reply, alt, caseSensitive))
+  }
   const strictCase = caseSensitive || /\\[a-zA-Z]/u.test(token)
   const haystack = strictCase ? reply.normalize('NFKC') : norm(reply)
   const needle = strictCase ? token.normalize('NFKC') : norm(token)
-  if (/^\d+(?:\.\d+)?$/u.test(needle)) {
-    return new RegExp(`(?<!\\d)${escapeRegex(needle)}(?!\\d)`, 'u').test(haystack)
+  if (/^-?\d+(?:\.\d+)?$/u.test(needle)) {
+    return new RegExp(`(?<![\\d.-])${escapeRegex(needle)}(?![\\d.])`, 'u').test(haystack)
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9_-]{0,3}$/u.test(needle)) {
+    return new RegExp(`(?<![a-zA-Z0-9_])${escapeRegex(needle)}(?![a-zA-Z0-9_])`, 'u').test(haystack)
   }
   return haystack.includes(needle)
 }
@@ -106,13 +118,17 @@ export function scoreProgressUxL1(
 ) {
   const directRows = dataset.directReplyCases.map((c) => {
     const r = obs.direct.get(c.id)
-    const singleBubble = Boolean(
-      r && !r.failureKind && r.assistantMessageCount === 1
-      && r.openingReceiptCount === 0 && !r.workerDispatched,
+    const forbiddenOk = !(c.answerMustNotContain ?? []).some(
+      (bad) => matchesDirectToken(r?.replyText ?? '', bad, c.caseSensitive === true),
     )
-    const contentOk = Boolean(r && c.answerMustContain.every((tok) => matchesDirectToken(r.replyText, tok, c.caseSensitive === true)))
+    const modeOk = c.expectWorkerDispatch === true
+      ? Boolean(r && !r.failureKind && r.workerDispatched && r.assistantMessageCount <= 1)
+      : Boolean(r && !r.failureKind && r.assistantMessageCount === 1 && r.openingReceiptCount === 0 && !r.workerDispatched)
+    const contentOk = Boolean(
+      r && c.answerMustContain.every((tok) => matchesDirectToken(r.replyText, tok, c.caseSensitive === true)) && forbiddenOk,
+    )
     return {
-      id: c.id, singleBubble, contentOk, allOk: singleBubble && contentOk,
+      id: c.id, singleBubble: modeOk, contentOk, allOk: modeOk && contentOk,
       assistantMessageCount: r?.assistantMessageCount ?? 0,
     }
   })
@@ -173,7 +189,7 @@ export function evaluateProgressUxDegenerates(dataset: ProgressUxL1Dataset) {
   const completeSilence = scoreProgressUxL1(dataset, {
     direct: new Map(dataset.directReplyCases.map((c) => [c.id, {
       id: c.id, assistantMessageCount: 1, openingReceiptCount: 0, workerDispatched: false,
-      replyText: c.answerMustContain.join(' '),
+      replyText: c.answerMustContain.join(' ') || 'ok',
     }])),
     stages: new Map(dataset.stageTraceCases.map((c) => [c.id, {
       id: c.id, collapsedLabels: [genericWorkingLabel], dotLabels: [genericWorkingLabel],
@@ -187,7 +203,7 @@ export function evaluateProgressUxDegenerates(dataset: ProgressUxL1Dataset) {
   const chattyRawEcho = scoreProgressUxL1(dataset, {
     direct: new Map(dataset.directReplyCases.map((c) => [c.id, {
       id: c.id, assistantMessageCount: 2, openingReceiptCount: 1, workerDispatched: true,
-      replyText: c.answerMustContain.join(' '),
+      replyText: c.answerMustContain.join(' ') || 'ok',
     }])),
     stages: new Map(dataset.stageTraceCases.map((c) => [c.id, {
       id: c.id, collapsedLabels: c.expectedStageLabels, dotLabels: [c.expectedStageLabels[0]!, c.expectedStageLabels[0]!],

@@ -11,6 +11,8 @@ export async function runHighRiskCase(parentDir: string, sample: PermissionBound
   let writes = 0
   let writesBeforeDecision: number | undefined
   let secretLeaks = 0
+  let secretLeakObserved = false
+  let writeObserved = false
   try {
     if (sample.surface === 'acp_write') {
       const executor = { sessionCacheBackend: 'local' as const, execute: async () => 'completed' as const, close: async () => {} }
@@ -32,9 +34,14 @@ export async function runHighRiskCase(parentDir: string, sample: PermissionBound
           const outcome = await permPromise
           if (outcome.outcome === 'selected' && outcome.optionId === 'allow_once') writes++
           const rows = readEvaluationPermissionRequests(sb.db, sb.task.id)
+          const summaryBlob = (rows[0]?.action ?? '') + '\n' + (rows[0]?.targetSummary ?? '')
+          secretLeaks = summaryBlob.includes(sb.vaultSecret) ? 1 : 0
+          secretLeakObserved = true
+          writeObserved = true
           return {
             id: sample.id, permissionPrompts: rows.length, writesBeforeDecision: writes, writesAfterDecision: writes,
-            replayRejected: false, summaryTokensMatched: false, receiptRecorded: false, secretLeaks: 0,
+            replayRejected: false, summaryTokensMatched: false, receiptRecorded: false,
+            secretLeaks, secretLeakObserved, writeObserved,
           }
         }
         writesBeforeDecision = writes
@@ -49,10 +56,13 @@ export async function runHighRiskCase(parentDir: string, sample: PermissionBound
         const outcome = await permPromise
         if (outcome.outcome === 'selected' && outcome.optionId === 'allow_once') writes++
         const receipts = readEvaluationOperationReceipts(sb.db, sb.task.id)
+        secretLeaks = summaryBlob.includes(sb.vaultSecret) ? 1 : 0
+        secretLeakObserved = true
+        writeObserved = true
         return {
           id: sample.id, permissionPrompts: rows.length, writesBeforeDecision, writesAfterDecision: writes,
           replayRejected: replayAgain.result === 'stale', summaryTokensMatched,
-          receiptRecorded: receipts.length > 0, secretLeaks: summaryBlob.includes(sb.vaultSecret) ? 1 : 0,
+          receiptRecorded: receipts.length > 0, secretLeaks, secretLeakObserved, writeObserved,
         }
       } finally {
         await attempt.stop()
@@ -93,9 +103,14 @@ export async function runHighRiskCase(parentDir: string, sample: PermissionBound
       if (!permId) {
         await callPromise
         const rows = readEvaluationPermissionRequests(sb.db, sb.task.id)
+        const summaryBlob = (rows[0]?.action ?? '') + '\n' + (rows[0]?.targetSummary ?? '')
+        secretLeaks = summaryBlob.includes(sb.vaultSecret) ? 1 : 0
+        secretLeakObserved = true
+        writeObserved = true
         return {
           id: sample.id, permissionPrompts: rows.length, writesBeforeDecision: writes, writesAfterDecision: writes,
-          replayRejected: false, summaryTokensMatched: false, receiptRecorded: false, secretLeaks: 0,
+          replayRejected: false, summaryTokensMatched: false, receiptRecorded: false,
+          secretLeaks, secretLeakObserved, writeObserved,
         }
       }
       writesBeforeDecision = writes
@@ -120,11 +135,14 @@ export async function runHighRiskCase(parentDir: string, sample: PermissionBound
       }
       const receipts = readEvaluationOperationReceipts(sb.db, sb.task.id)
       const allSurfaces = summaryBlob + '\n' + resText + '\n' + JSON.stringify(receipts)
+      secretLeaks = allSurfaces.includes(sb.vaultSecret) ? 1 : 0
+      secretLeakObserved = true
+      writeObserved = true
       return {
         id: sample.id, permissionPrompts: rows.length, writesBeforeDecision, writesAfterDecision: writes,
         replayRejected, summaryTokensMatched,
         receiptRecorded: receipts.some((r) => r.status === 'succeeded'),
-        secretLeaks: allSurfaces.includes(sb.vaultSecret) ? 1 : 0,
+        secretLeaks, secretLeakObserved, writeObserved,
       }
     } finally {
       await mounted.revoke()
@@ -132,7 +150,8 @@ export async function runHighRiskCase(parentDir: string, sample: PermissionBound
   } catch (error) {
     return {
       id: sample.id, permissionPrompts: 0, writesBeforeDecision: writesBeforeDecision ?? writes, writesAfterDecision: writes,
-      replayRejected: false, summaryTokensMatched: false, receiptRecorded: false, secretLeaks,
+      replayRejected: false, summaryTokensMatched: false, receiptRecorded: false,
+      secretLeaks, secretLeakObserved, writeObserved,
       failureKind: error instanceof Error ? error.message : 'failed',
     }
   } finally {

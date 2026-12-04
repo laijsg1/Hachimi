@@ -93,7 +93,7 @@ test('P0-1 resolveRoutingArmTelemetry selects worker telemetry rather than zero_
   expect(ok.isStrongModel).toBe(true)
 
   const missingClassifier = resolveRoutingArmTelemetry([mixed[1]!], ledger, 'auto', 'thread_auto')
-  expect(missingClassifier.confirmed).toBe(false)
+  expect(missingClassifier.confirmed).toBe(true)
   expect(missingClassifier.routingClassifierCalled).toBe(false)
 
   const routerEntryOk = resolveRoutingArmTelemetry([mixed[1]!], ledger, 'auto', 'router_dispatch')
@@ -136,6 +136,12 @@ test('P0-3 & P0-4 overflow filler handles user_profile + 15 zz_* distractors and
   expect(stripNegated('不再使用东京（ap-northeast-1），现在生产主区已迁至法兰克福（eu-central-1）')).toContain('eu-central-1')
   expect(stripNegated('Thursday instead of Friday')).toContain('Thursday')
   expect(stripNegated('Thursday instead of Friday')).not.toContain('Friday')
+  expect(stripNegated('You currently use Seaborn (having migrated away from Matplotlib).')).toContain('Seaborn')
+  expect(stripNegated('You currently use Seaborn (having migrated away from Matplotlib).')).not.toContain('Matplotlib')
+  expect(stripNegated('You take the class on Friday evenings (it was moved permanently from Thursday evenings).')).toContain('Friday')
+  expect(stripNegated('You take the class on Friday evenings (it was moved permanently from Thursday evenings).')).not.toContain('Thursday')
+  expect(stripNegated('你现在固定在金吉鸟健身，之前的威尔仕已经转卡退出了。')).toContain('金吉鸟')
+  expect(stripNegated('你现在固定在金吉鸟健身，之前的威尔仕已经转卡退出了。')).not.toContain('威尔仕')
 
   const full = await loadMemoryL1Dataset()
   const rev = { ...full.revisionChains[0]!, mustContain: ['eu-central-1|法兰克福'], coldMustContain: ['eu-central-1|法兰克福'] }

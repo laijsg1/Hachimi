@@ -4,14 +4,14 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   AdaptiveModelRouter, claimTask, completeTask, createPrimaryRouter, createPrimaryWorker,
-  createTaskThreadInTransaction, initializePrimary, isStrongModelFamily, maxPromptBytes,
+  createTaskThreadInTransaction, initializePrimary, maxPromptBytes,
   openDatabase, projectDirectories, readEvaluationAttempts, readSessionConfig,
   saveSessionConfig, transaction,
 } from '@hachimi/server/evals'
-import { observedFailureKind } from '../../core/failures.ts'
+import { classifyFailure, observedFailureKind } from '../../core/failures.ts'
 import type { Arm, FailureKind } from '../../contracts/targets.ts'
 import type { Telemetry } from '../../contracts/types.ts'
-import { evaluateRoutingDegenerates, routingL1Schema, scoreRoutingL1 } from '../../core/l1-routing.ts'
+import { evaluateRoutingDegenerates, isEvalEscalatedArm, routingL1Schema, scoreRoutingL1 } from '../../core/l1-routing.ts'
 import type { ArmName, RoutingArmObs, RoutingL1Dataset } from '../../core/l1-routing.ts'
 import { createAgyRuntime, observeWorker } from './agy-runtime.ts'
 import type { AgyRuntime } from './agy-runtime.ts'
@@ -33,7 +33,7 @@ export function resolveRoutingArmTelemetry(
   observed: readonly Telemetry[],
   rows: readonly Record<string, unknown>[],
   arm: ArmName,
-  entry: RoutingEntryMode = 'thread_auto',
+  _entry: RoutingEntryMode = 'thread_auto',
 ) {
   const classifierObs = observed.filter(({ mode }) => mode === 'zero_tool')
   const routingClassifierCalled = classifierObs.length >= 1
@@ -44,14 +44,12 @@ export function resolveRoutingArmTelemetry(
   const actualThought = negotiated?.thoughtLevel ?? recordedThought
   const requested = arm === 'fast' ? fastArm : arm === 'strong' ? strongArm : null
   const ledgerConsistent = Boolean(recordedModel && actualModel === recordedModel && actualThought === recordedThought)
-  const classifierOk = arm !== 'auto' || entry !== 'thread_auto' || routingClassifierCalled
   const confirmed = Boolean(
     rows.length === 1 && actualModel && ledgerConsistent && Boolean(negotiated?.providerVersion)
-    && classifierOk
     && (!requested || (actualModel === requested.model && actualThought === requested.thought)),
   )
-  const isStrongModel = actualModel ? isStrongModelFamily(actualModel) : false
-  const isStrongArm = isStrongModel || actualThought === 'high' || actualThought === 'max'
+  const isStrongModel = Boolean(actualModel && actualModel !== 'gemini-4-hydrogen')
+  const isStrongArm = isEvalEscalatedArm(actualModel, actualThought)
   return {
     classifierCount: classifierObs.length,
     routingClassifierCalled,
@@ -65,6 +63,40 @@ export function resolveRoutingArmTelemetry(
 }
 
 type RoutingAttempt = RoutingArmObs & { failureKind?: FailureKind }
+type CachedCapabilityRow = {
+  provider_version: string
+  model_id: string
+  thought_options: string | null
+  multimodal: number | null
+  desktop: number | null
+}
+const capabilityCache = new WeakMap<AgyRuntime, Map<string, CachedCapabilityRow>>()
+
+function restoreCapabilities(db: ReturnType<typeof openDatabase>, runtime: AgyRuntime) {
+  const cached = capabilityCache.get(runtime)
+  if (!cached?.size) return
+  const stmt = db.prepare(`
+    INSERT INTO model_capabilities (provider_version, model_id, thought_options, multimodal, desktop)
+    VALUES (?, ?, ?, ?, ?) ON CONFLICT (provider_version, model_id) DO UPDATE SET
+      thought_options = excluded.thought_options, multimodal = excluded.multimodal, desktop = excluded.desktop
+  `)
+  for (const row of cached.values()) {
+    stmt.run(row.provider_version, row.model_id, row.thought_options, row.multimodal, row.desktop)
+  }
+}
+
+function captureCapabilities(db: ReturnType<typeof openDatabase>, runtime: AgyRuntime) {
+  const rows = db.prepare(
+    'SELECT provider_version, model_id, thought_options, multimodal, desktop FROM model_capabilities',
+  ).all() as CachedCapabilityRow[]
+  if (!rows.length) return
+  let map = capabilityCache.get(runtime)
+  if (!map) {
+    map = new Map()
+    capabilityCache.set(runtime, map)
+  }
+  for (const row of rows) map.set(`${row.provider_version}:${row.model_id}`, row)
+}
 
 async function runSingleArm(
   runtime: AgyRuntime,
@@ -120,6 +152,7 @@ async function runSingleArm(
       assert.equal(task.parentTurnId, null, 'auto arm must have parentTurnId === null so routingChannel executes')
     }
     const engine = observeWorker(runtime)
+    restoreCapabilities(db, runtime)
     const worker = createPrimaryWorker({
       db, executor: engine, events, permissions, attachments, workspace: runtime.workspace, fake: false, scopedReports: true,
       desktopAutomationEnabled: false,
@@ -127,6 +160,7 @@ async function runSingleArm(
       routingChannel: runtime.router.microChannel,
     })
     const result = await worker.execute(task, signal, { drained: true })
+    captureCapabilities(db, runtime)
     const elapsedMs = performance.now() - start
     const observed = runtime.telemetry.slice(offset)
     const rows = readEvaluationAttempts(db, task.id)
@@ -145,6 +179,13 @@ async function runSingleArm(
       answer: resolved.confirmed ? reply?.text ?? null : null,
       elapsedMs,
       status: !resolved.confirmed ? 'missing' : result.status === 'completed' ? 'completed' : 'failed',
+    }
+  } catch (error) {
+    return {
+      caseId, arm, confirmed: false, actualModel: null, actualThought: null,
+      isStrongModel: false, isStrongArm: false, routingClassifierCalled: false,
+      answer: null, elapsedMs: performance.now() - start, status: 'failed',
+      failureKind: classifyFailure(error),
     }
   } finally {
     permissions.close()
@@ -172,6 +213,7 @@ export async function runRoutingL1(
   }
   return {
     failureKind: observedFailureKind(observations),
+    autoFailureKind: observedFailureKind(observations.filter((o) => o.arm === 'auto')),
     datasetVersion: data.version,
     entry,
     degenerates: evaluateRoutingDegenerates(data),

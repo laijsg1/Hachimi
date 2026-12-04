@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
-  bootstrapPrimary, claimTask, commitPendingMemory, createPrimaryRouter, createSession, createVaultStore,
+  bootstrapPrimary, claimTask, commitPendingMemory, createPrimaryRouter, createVaultStore,
   distillPendingMemory, initializePrimary, openDatabase, projectDirectories, readEvaluationMemoryStatusCounts,
   readMemory, readPendingMemory, readRecall, routerSeedMemory, routerSeedMemoryFullTextBytes,
 } from '@hachimi/server/evals'
@@ -48,6 +48,7 @@ function nextSeq(db: Db, sessionId: string) {
 
 async function askColdRouterOnDb(
   db: Db,
+  coldSession: string,
   root: string,
   keysPath: string,
   dbPath: string,
@@ -61,7 +62,6 @@ async function askColdRouterOnDb(
 ) {
   const shutdown = new AbortController()
   const runEpoch = randomUUID()
-  const coldSession = createSession(db, 'Hachimi Cold', Date.now()).id
   const { events, steering, permissions, attachments } = routerServices(db, coldSession, root, shutdown.signal, runEpoch)
   let calledRecallContext = false
   const observe = (tool: Parameters<RouterModel>[0]['tool']): typeof tool => async (call) => {
@@ -119,13 +119,13 @@ async function askColdRouter(
   try {
     const dbPath = join(root, 'cold.sqlite')
     using db = openDatabase(dbPath)
-    initializePrimary(db, Date.now())
+    const primary = initializePrimary(db, Date.now())
     seedMemoryRows(db, activeItems, now - 10_000)
     const keys = join(root, 'vault.keys.json')
     await writeFile(keys, JSON.stringify({ currentKeyId: 'eval', keys: { eval: randomBytes(32).toString('base64') } }), { mode: 0o600 })
     const vault = createVaultStore(root, keys)
     vault.assertReady()
-    return await askColdRouterOnDb(db, root, keys, dbPath, vault, deps, question)
+    return await askColdRouterOnDb(db, primary, root, keys, dbPath, vault, deps, question)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -172,8 +172,9 @@ async function runRevisionChain(
       time += 5000
     }
     const statusCounts = readEvaluationMemoryStatusCounts(db)
-    const activeAfter = readMemory(db).items.map(({ id, category, factKey, content }) => ({ id, category, factKey, content }))
-    const { reply } = await askColdRouterOnDb(db, root, keys, dbPath, vault, deps, chain.coldQuestion)
+    const activeItems = readMemory(db).items
+    const activeAfter = activeItems.map(({ id, category, factKey, content }) => ({ id, category, factKey, content }))
+    const { reply } = await askColdRouter(deps, activeItems, chain.coldQuestion)
     return {
       id: chain.id, activeAfter, supersededCount: statusCounts.superseded,
       forgottenCount: statusCounts.forgotten, boundaryTurnWrites, coldReply: reply,

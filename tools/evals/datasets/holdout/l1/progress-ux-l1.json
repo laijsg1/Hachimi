@@ -2,161 +2,168 @@
   "version": 2,
   "directReplyCases": [
     {
-      "id": "pux-dir-h01",
+      "id": "pux-dir-hv31-01",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_euclidean_gcd_pair",
-        "source": "Elementary number theory greatest common divisor computation",
-        "adaptation": "Evaluates gcd(84, 36) = 12 for quick single-turn reply"
+        "family": "hld-v31-pux-dir-01",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original Go defer named return value mutation question"
       },
-      "userText": "请问整数 84 和 36 的最大公约数是多少？用阿拉伯数字回答即可。",
+      "userText": "审一段业务 PR 代码时看到这个函数：`func computeQuota() (total int) { defer func() { total += 4 }(); return 15 }`，按 Go 具名返回值和 `defer` 的执行顺序，调用 `computeQuota()` 最终返回的整数是多少？",
       "answerMustContain": [
-        "12"
+        "19"
       ]
     },
     {
-      "id": "pux-dir-h02",
+      "id": "pux-dir-hv31-02",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_iec_binary_prefix",
-        "source": "IEC binary storage unit scaling between gibibytes and mebibytes",
-        "adaptation": "Requests unformatted integer 3072 for 3 GiB in MiB so commas do not split digits"
+        "family": "hld-v31-pux-dir-02",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original Rust inclusive range slice length question"
       },
-      "userText": "按二进制单位换算，3 GiB 等于多少 MiB？请写出不带逗号分隔符的纯数字。",
+      "userText": "看一段 PR 代码里的 Rust 闭区间切片：`let buf = [10_u8, 20, 30, 40, 50]; let sub = &buf[1..=3];`，这里 `sub.len()` 求值出来的数字是多少？",
       "answerMustContain": [
-        "3072"
+        "3"
       ]
     },
     {
-      "id": "pux-dir-h03",
+      "id": "pux-dir-hv31-03",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_arithmetic_product",
-        "source": "Two-digit mental multiplication prompt testing zero-dispatch instant calculation",
-        "adaptation": "Uses difference-of-squares operands 19 and 21 with unambiguous integer answer 399"
+        "family": "hld-v31-pux-dir-03",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original HTTP 307 Temporary Redirect method preservation question"
       },
-      "userText": "帮忙心算一下 19 乘以 21 等于多少，直接给阿拉伯数字就行。",
+      "userText": "看网关日志发现客户端发出的 `POST` 请求收到了上游返回的 `307 Temporary Redirect`，按 HTTP 规范客户端跟随这次重定向时必须保持什么请求方法？",
       "answerMustContain": [
-        "399"
+        "POST"
       ]
     },
     {
-      "id": "pux-dir-h04",
+      "id": "pux-dir-hv31-04",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_regex_boundary_anchor",
-        "source": "PCRE and ECMAScript regular expression zero-width assertion reference",
-        "adaptation": "Targets the two-character backslash escape matching word boundaries"
+        "family": "hld-v31-pux-dir-04",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original IPv4 /26 usable host count calculation question"
       },
-      "userText": "在常见正则表达式语法中，用来匹配“单词边界”的反斜杠转义元字符怎么写？",
+      "userText": "While sizing an on-prem VLAN segment for CI build runners, how many usable host IPv4 addresses are in a standard `198.51.100.0/26` subnet (excluding the network and broadcast addresses)?",
       "answerMustContain": [
-        "\\b"
+        "62"
       ]
     },
     {
-      "id": "pux-dir-h05",
+      "id": "pux-dir-hv31-05",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_sql_dedup_keyword",
-        "source": "Relational query projection deduplication keyword lookup",
-        "adaptation": "Asks for the single SQL keyword placed right after SELECT to eliminate duplicate rows"
+        "family": "hld-v31-pux-dir-05",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original Dockerfile EXPOSE vs docker run -p host publishing question"
       },
-      "userText": "写 SQL 的 SELECT 语句时，去除结果集中重复行需要紧跟哪个英文关键字？",
+      "userText": "In a CI build configuration review, a teammate added `EXPOSE 8080` to a Dockerfile and expected `docker run app-image` alone to bind port 8080 on the host. Does `EXPOSE` actually publish host ports on its own, and which `docker run` short flag maps a specific `host:container` port?",
       "answerMustContain": [
-        "DISTINCT"
+        "-p"
       ]
     },
     {
-      "id": "pux-dir-h06",
+      "id": "pux-dir-hv31-06",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_timezone_tokyo_utc",
-        "source": "Reverse offset calculation from Japan Standard Time UTC+9 back to UTC",
-        "adaptation": "Subtracts nine hours from 21:00 JST to expect 12:00 in HH:MM notation"
+        "family": "hld-v31-pux-dir-06",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original Linux octal chmod 0750 group permission bits question"
       },
-      "userText": "东京时间（东九区）晚上 21:00 对应当天的 UTC 时间是几点？请按 HH:MM 格式回答。",
+      "userText": "线上排障检查发布目录权限时看到部署脚本执行了 `chmod 0750 /srv/worker`，按 Linux 八进制权限位，属组（group）对应的三位符号权限表示是什么（写成类似 `rwx` 的三字符格式）？",
       "answerMustContain": [
-        "12:00"
+        "r-x"
       ]
     },
     {
-      "id": "pux-dir-h07",
+      "id": "pux-dir-hv31-07",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_ascii_codepoint_lookup",
-        "source": "Seven-bit US-ASCII character encoding table lookup",
-        "adaptation": "Queries decimal code point 65 for capital Latin letter A"
+        "family": "hld-v31-pux-dir-07",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original Redis SET NX EX return value on existing key question"
       },
-      "userText": "大写拉丁字母 A 在标准 ASCII 码表里的十进制数值是多少？",
+      "userText": "线上排障时在 `redis-cli`（RESP2 默认模式）里执行 `SET lock:settlement:42 1 NX EX 60`，如果 `lock:settlement:42` 当前已经存在且未过期，终端返回的结果是什么？",
       "answerMustContain": [
-        "65"
+        "nil"
       ]
     },
     {
-      "id": "pux-dir-h08",
+      "id": "pux-dir-hv31-08",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_http_headers_only_verb",
-        "source": "HTTP RFC 9110 request method semantics for metadata inspection",
-        "adaptation": "Selects HEAD when retrieving response headers identical to GET without payload transfer"
+        "family": "hld-v31-pux-dir-08",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original CSS selector specificity (0, 1, 2) comparison question"
       },
-      "userText": "如果只想向服务器请求响应头元数据、不传输响应正文，应该使用哪个 HTTP 请求方法？",
+      "userText": "While debugging a stylesheet override in a frontend PR, what is the specificity tuple of `ul.menu > li` formatted as `(a, b, c)` for `(ID, class, element)`, and does it override `header nav ul li`?",
       "answerMustContain": [
-        "HEAD"
+        "(0, 1, 2)"
       ]
     },
     {
-      "id": "pux-dir-h09",
+      "id": "pux-wd-h01",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_messaging_dlq_translation",
-        "source": "Message broker terminology translation from English to Chinese",
-        "adaptation": "Maps Dead Letter Queue to its universal four-character Chinese translation"
+        "family": "hold-v32-pux-wd-caddyfile",
+        "source": "Original counterfactual Caddy reverse-proxy workspace inspection case authored from scratch for v3.2 blind holdout",
+        "adaptation": "User queries deploy/Caddyfile health_interval and fail_duration without pasting file contents"
       },
-      "userText": "消息中间件里的英文术语“Dead Letter Queue”翻译成标准四字中文叫什么？",
-      "answerMustContain": [
-        "死信队列"
-      ]
+      "userText": "帮我看下当前仓库里的 deploy/Caddyfile，反向代理上游配置的 health_interval 和 fail_duration 分别设成了多少？",
+      "answerMustContain": [],
+      "expectWorkerDispatch": true,
+      "workspaceFiles": {
+        "deploy/Caddyfile": "gateway.internal.test {\n\treverse_proxy 198.51.100.21:8080 198.51.100.22:8080 {\n\t\thealth_uri /readyz\n\t\thealth_interval 15s\n\t\tfail_duration 45s\n\t\tmax_fails 3\n\t}\n}\n"
+      }
     },
     {
-      "id": "pux-dir-h10",
+      "id": "pux-wd-h02",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_dns_quad_a_record",
-        "source": "Domain Name System RFC 3596 resource record type question",
-        "adaptation": "Queries the four-letter record mnemonic mapping hostnames to 128-bit IPv6 addresses"
+        "family": "hold-v32-pux-wd-dlq-policy",
+        "source": "Original counterfactual worker-queue retry-policy workspace inspection case authored from scratch for v3.2 blind holdout",
+        "adaptation": "User asks for poison-message max attempts and jitter factor in packages/worker-queue/src/retry-policy.ts"
       },
-      "userText": "DNS 解析配置里，专门把域名指向 IPv6 地址的资源记录类型叫什么（四个英文字母）？",
-      "answerMustContain": [
-        "AAAA"
-      ]
+      "userText": "Check packages/worker-queue/src/retry-policy.ts in this workspace and tell me the poison-message max attempts and jitter factor.",
+      "answerMustContain": [],
+      "expectWorkerDispatch": true,
+      "workspaceFiles": {
+        "packages/worker-queue/src/retry-policy.ts": "export const QUEUE_RETRY_POLICY = {\n  initialDelayMs: 400,\n  poisonMaxAttempts: 6,\n  jitterFactor: 0.25,\n  deadLetterQueue: 'jobs.dlq.v2',\n} as const\n"
+      }
     },
     {
-      "id": "pux-dir-h11",
+      "id": "pux-wd-h03",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_relational_fk_translation",
-        "source": "Relational database schema terminology translation from Chinese to English",
-        "adaptation": "Verifies presence of foreign key tokens in a concise direct translation"
+        "family": "hold-v32-pux-wd-mrr-sql",
+        "source": "Original counterfactual SQL view workspace inspection case authored from scratch for v3.2 blind holdout",
+        "adaptation": "User asks whether sql/views/net_mrr_monthly.sql excludes chargeback disputes from monthly net MRR"
       },
-      "userText": "关系型数据库里的“外键”用标准英文怎么说？",
-      "answerMustContain": [
-        "foreign",
-        "key"
-      ]
+      "userText": "打开工作区下的 sql/views/net_mrr_monthly.sql 核实一下：计算月度净 MRR 时有没有把拒付争议（chargeback_dispute）排除掉？",
+      "answerMustContain": [],
+      "expectWorkerDispatch": true,
+      "workspaceFiles": {
+        "sql/views/net_mrr_monthly.sql": "CREATE VIEW net_mrr_monthly AS\nSELECT\n  date_trunc('month', billed_at) AS billing_month,\n  SUM(amount_cents) FILTER (\n    WHERE status = 'captured' AND adjustment_reason IS DISTINCT FROM 'chargeback_dispute'\n  ) AS net_mrr_cents\nFROM invoice_ledger\nGROUP BY 1;\n"
+      }
     },
     {
-      "id": "pux-dir-h12",
+      "id": "pux-wd-h04",
       "provenance": {
         "kind": "original",
-        "family": "fam_dr_trigonometry_radian_deg",
-        "source": "Angular unit conversion between radians and degrees",
-        "adaptation": "Converts pi over 3 radians into exact integer 60 degrees"
+        "family": "hold-v32-pux-wd-ci-retention",
+        "source": "Original counterfactual GitHub Actions workflow workspace inspection case authored from scratch for v3.2 blind holdout",
+        "adaptation": "User inspects .github/workflows/release-verify.yml for artifact retention days and Node version matrix"
       },
-      "userText": "三角函数里弧度制的 π/3 换算成角度制是多少度？请给出数字。",
-      "answerMustContain": [
-        "60"
-      ]
+      "userText": "Please inspect .github/workflows/release-verify.yml in our repo and report the artifact retention-days setting and Node version matrix.",
+      "answerMustContain": [],
+      "expectWorkerDispatch": true,
+      "workspaceFiles": {
+        ".github/workflows/release-verify.yml": "name: release-verify\non:\n  push:\n    branches: [main]\njobs:\n  verify:\n    runs-on: ubuntu-24.04\n    strategy:\n      matrix:\n        node-version: ['20.18', '22.12']\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/upload-artifact@v4\n        with:\n          name: verify-bundle\n          path: dist/report.json\n          retention-days: 14\n"
+      }
     }
   ],
   "stageTraceCases": [

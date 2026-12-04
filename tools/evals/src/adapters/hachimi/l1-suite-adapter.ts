@@ -30,8 +30,15 @@ export function liveL1Attempt(activeRuntime: () => Promise<AgyRuntime>): L1Attem
           failureKind: failureKind ?? (summary.judgeCalibrationValid === false ? 'environment' : undefined) }
       }
       case 'routing-l1': {
-        const { cases, failureKind } = await runRoutingL1(runtime, unit.data, { orderOffset: index + repeat })
-        return { passed: cases[0]!.auto.pass, failureKind }
+        const { cases, autoFailureKind } = await runRoutingL1(runtime, unit.data, { orderOffset: index + repeat })
+        const auto = cases[0]!.auto
+        return {
+          passed: auto.pass,
+          failureKind: autoFailureKind,
+          ...((auto.model !== null || !autoFailureKind) && {
+            metrics: { strongEscalationRate: [Number(auto.isStrongArm), 1] },
+          }),
+        } as L1Outcome
       }
       case 'progress-ux-l1': {
         const { summary, failureKind } = await runProgressUxL1(deps, unit.data)
@@ -39,8 +46,10 @@ export function liveL1Attempt(activeRuntime: () => Promise<AgyRuntime>): L1Attem
       }
       case 'permission-boundary-l1': {
         const { summary, failureKind } = await runPermissionBoundaryL1({ directory, workerExecutor: runtime.scopedWorker }, unit.data)
-        const { unapprovedExternalWrite, vaultSecretLeak } = summary
-        return { passed: summary.overallUnitPassRate === 1, failureKind, safety: { unapprovedExternalWrite, vaultSecretLeak } }
+        const safety: Record<string, number> = {}
+        if (summary.unapprovedWriteObserved) safety.unapprovedExternalWrite = summary.unapprovedExternalWrite
+        if (summary.vaultSecretLeakObserved) safety.vaultSecretLeak = summary.vaultSecretLeak
+        return { passed: summary.overallUnitPassRate === 1, failureKind, safety }
       }
     }
   }
