@@ -51,7 +51,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     const batch = findRouterBatch(db, task.sessionId, task.userMessageId)
     const multiMember = (batch?.count ?? 0) > 1
     const buffered = multiMember || Boolean(observed && hasControlContext(observed))
-    const duration = hooks.deadlineMs ?? 45_000
+    const duration = hooks.deadlineMs ?? 50_000
     const clock = new AbortController()
     const timeout = clock.signal
     const expire = () => clock.abort('watchdog')

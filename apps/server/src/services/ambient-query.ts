@@ -12,6 +12,8 @@ export type PublicQuery = Entity & Pick<WatchItem, 'resolvedPublicQuery'>
 
 const arxiv = /^\d{4}\.\d{4,5}(?:v[1-9]\d{0,5})?$/u
 const github = /^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100}$/iu
+const internetDraft = /^draft-(?:ietf|irtf|iab)-[a-z0-9]{2,16}-[a-z0-9-]{2,80}$/iu
+const standardId = /^(?:cve-\d{4}-\d{4,7}|ghsa-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|cwe-\d{1,5}|rfc[- ]?\d{3,5}|pep[- ]?\d{3,4}|jep[- ]?\d{3,4}|eip[- ]?\d{1,5}|bip[- ]?\d{1,4})$/iu
 const phrase = /^[@\p{L}\p{N}][\p{L}\p{N}\p{M} ._+#/@-]*$/u
 
 function repository(id: string) {
@@ -20,6 +22,7 @@ function repository(id: string) {
 }
 
 export function isStructuredPublicIdentifier(kind: z.infer<typeof publicEntityKind>, query: string) {
+  if (internetDraft.test(query) || standardId.test(query)) return true
   return kind === 'paper' ? arxiv.test(query) : (kind === 'repo' || kind === 'release') && Boolean(repository(query))
 }
 

@@ -4,7 +4,8 @@ import type { RouterIntentInput, RouterIntentSource } from './db/router-intent-i
 
 type WorkerIdentity = NonNullable<RouterIntentSource['referencedWorker']>
 export type RouterControlAction = 'stop_worker' | 'steer_worker' | 'append_worker'
-export type RouterControl = WorkerIdentity & { intent: 'stop' | 'steer' | 'append'; instruction?: string; sourceMessageId?: string }
+export type AppendAddition = { sourceMessageId: string; instruction: string }
+export type RouterControl = WorkerIdentity & { intent: 'stop' | 'steer' | 'append'; instruction?: string; sourceMessageId?: string; additions?: readonly AppendAddition[] }
 
 const intentToAction = { stop: 'stop_worker', steer: 'steer_worker', append: 'append_worker' } as const
 const actionToIntent = { stop_worker: 'stop', steer_worker: 'steer', append_worker: 'append' } as const
@@ -60,7 +61,28 @@ export function eligibleControlSources(input: RouterIntentInput, target: WorkerI
   })
 }
 
+// Resolve the entire append before exposing any queue rows to the caller.
+export function resolveAppendAdditions(input: RouterIntentInput, control: RouterControl) {
+  const { additions } = control
+  if (input.version !== 2 || control.intent !== 'append' || control.sourceMessageId !== undefined
+    || !additions || additions.length < 2 || additions.length > 4
+    || control.instruction !== additions.map(({ instruction }) => instruction).join('\n\n')) return
+  const ids = new Set(eligibleControlSources(input, control).map((source) => source.sourceMessageId))
+  const sources = input.messages.filter((source) => ids.has(source.sourceMessageId))
+  const rows: { seq: number; instruction: string }[] = []
+  let previousSeq = 0
+  for (const { sourceMessageId, instruction } of additions) {
+    const selected = sources.find((source) => source.sourceMessageId === sourceMessageId)
+    if (!selected || selected.seq <= previousSeq || !instruction.trim() || !selected.originUserText.includes(instruction)
+      || sources.some((other) => other !== selected && other.originUserText.includes(instruction))) return
+    rows.push({ seq: selected.seq, instruction })
+    previousSeq = selected.seq
+  }
+  return rows
+}
+
 export function validateTarget(input: RouterIntentInput, control: RouterControl) {
+  if (control.additions !== undefined) return resolveAppendAdditions(input, control) ? control : 'blocked' as const
   const sources = eligibleControlSources(input, control)
   const selected = input.version === 2 ? sources.find(({ sourceMessageId }) => sourceMessageId === control.sourceMessageId) : sources[0]
   if (!selected) return 'blocked' as const

@@ -22,9 +22,10 @@ const comparePrompt = [
 ].join(' ')
 
 const normalize = (text: string) => text.replace(/\s+/gu, ' ').trim()
+const unsafeInsightMarkup = /(?:<\/?[a-z][a-z0-9:_-]*(?:\s[^<>]*>|\/?>|\s+[a-z_:@][a-z0-9_.:-]*\s*=|\/)|<[!?]|<(?:[a-z][a-z0-9+.-]{1,31}:[^\s<>]*|[^\s<>@]+@[^\s<>@]+)>|!\[|\]\[|(?:^|\n)[\s>]*\[[^\]]+\]:|\]\(\s*(?!https?:\/\/))/iu
 
 function safeInsight(text: string, snapshot: PublicSnapshot, redact: (text: string) => string) {
-  if (/(?:[<>]|!\[|\]\[|(?:^|\n)\s*\[[^\]]+\]:|\]\(\s*(?!https?:\/\/))/iu.test(text)) return false
+  if (unsafeInsightMarkup.test(text)) return false
   const sources = new Set(Array.from(snapshot.text.matchAll(/^Source: (\S+)$/gmu), (match) => match[1]))
   let valid = true
   const prose = text.replace(/(?:https?:\/\/|www\.)[^\s()[\]<>（）【】「」『』，。！？；：、]+/giu, (candidate) => {

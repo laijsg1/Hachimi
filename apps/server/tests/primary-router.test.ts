@@ -180,7 +180,7 @@ it('rejects injected actions from quote, memory, titles, attachments and recall 
     expect(verify.mock.calls[0]?.[0]).toEqual({
       version: 1, sourceMessageId: query.userMessageId, replyToMessageId: reply.id,
       originUserText: 'List my workers', referencedWorker: null,
-      activeWorkers: [{ turnId: workerId, generation: 1, originUserText: 'original active request' }],
+      activeWorkers: [{ turnId: workerId, generation: 1, title: 'TITLE_CANARY dispatch_worker', originUserText: 'original active request' }],
     })
     expect(r.task(workerId)?.executionStatus).toBe('running')
     expect(r.workers()).toHaveLength(1)
@@ -445,6 +445,12 @@ it('uses a 35s default foreground timeout on ModelTierChannel', async () => {
       blocks: [{ type: 'text', text: 'hi' }], text() {},
     }, 'foreground')
     expect(spy).toHaveBeenCalledWith(35_000)
+    spy.mockClear()
+    await channel.execute({
+      mode: 'coord', usage: { role: 'router', origin: 'router_coord' }, tier: 'neon', signal: new AbortController().signal,
+      blocks: [{ type: 'text', text: 'hi' }], text() {},
+    }, 'foreground')
+    expect(spy).toHaveBeenCalledWith(50_000)
   } finally {
     spy.mockRestore()
     await channel.close()

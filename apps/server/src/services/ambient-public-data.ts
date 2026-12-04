@@ -49,11 +49,14 @@ export function safeSearchText(text: string) {
 }
 
 const normalized = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+const twoPartCompound = /(?<![\p{L}\p{N}-])([a-z0-9]+)-([a-z0-9]+)(?![\p{L}\p{N}-])/giu
 
-function isLongPrivateClause(phrase: string) {
+function isLongPrivateClause(rawQuery: string, phrase: string) {
   if (phrase.length < 24) return false
+  const raw = rawQuery.normalize('NFKC').toLowerCase()
+  const segmented = normalized(raw.replace(twoPartCompound, '$1$2'))
   let words = 0
-  for (const { isWordLike } of wordSegmenter.segment(phrase)) {
+  for (const { isWordLike } of wordSegmenter.segment(segmented)) {
     if (isWordLike) words++
   }
   return words >= 4
@@ -61,7 +64,7 @@ function isLongPrivateClause(phrase: string) {
 
 export function copiesPrivateText(query: string, sources: readonly string[]) {
   const phrase = normalized(query)
-  if (!isLongPrivateClause(phrase)) return false
+  if (!isLongPrivateClause(query, phrase)) return false
   return sources.some((source) => {
     const excerpts = [
       ...source.split(/[\r\n。！!?]/u),

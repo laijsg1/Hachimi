@@ -6,6 +6,7 @@ import type { PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { maxSettledOrder, settleContextEntry } from '../src/db/context-archive.ts'
 import { recallContext } from '../src/db/context-recall.ts'
+import { createPermissionWithOutbox } from '../src/db/permissions.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readFrozenContext, readTaskContext } from '../src/db/primary-read.ts'
@@ -16,8 +17,8 @@ import { commitRouterMutation, finishRouterDecision, finishRouterFault, readRout
 import { finishRouterVerification } from '../src/db/router-verification-commit.ts'
 import { readRouterIntentInput } from '../src/db/router-intent-input.ts'
 import { saveState } from '../src/db/runtime-state.ts'
-import { createSession } from '../src/db/sessions.ts'
-import { beginCancellation, recoverPrimaryTasks, settleCancellation } from '../src/db/steering.ts'
+import { createSession, insertTimelineMessage } from '../src/db/sessions.ts'
+import { beginCancellation, recordOperation, recoverPrimaryTasks, settleCancellation } from '../src/db/steering.ts'
 import { initializePrimary, readSessionConfig, saveSessionConfig } from '../src/db/workbench-state.ts'
 import { createAttachmentStore, maxPromptBytes } from '../src/services/attachments.ts'
 import { routerPrompt, workerPrompt } from '../src/services/primary-context.ts'
@@ -407,4 +408,121 @@ it('recovers the committed dispatch and pending check before considering resendi
   expect(readRouterCheck(db, checked)).toMatchObject({ state: 'done', verdict: 'failed' })
   expect(readRouterDecision(db, checked.id)?.committed_action).toBe('ask_clarification')
   expect(h.claim(5000, h.session, 'next')).toBeUndefined()
+})
+
+it.each(['queued', 'uncertain operation', 'intervening stop', 'second cancellation fails'] as const)
+('commits a verified additive batch atomically with %s', async (scenario) => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const { worker } = h.target('Prepare the quarterly report')
+  const originalGoal = readTurnInput(db, worker.id).instruction
+  const permissionId = randomUUID()
+  if (scenario === 'uncertain operation') {
+    const running = claimTask(db, h.session, 'worker', 'epoch', t0)!
+    recordOperation(db, running, 'send-report', 'POST /report', 'dispatched_unknown', t0)
+    expect(createPermissionWithOutbox(db, {
+      id: permissionId, turnId: worker.id, sessionId: h.session, runEpoch: 'epoch', toolCallId: 'pending-call',
+      action: 'write', targetSummary: null, options: [], status: 'pending', createdAtMs: t0, expiresAtMs: t0 + 9000,
+    })).toBeDefined()
+  }
+  const first = h.send(0, 'Also include part1').message
+  if (scenario === 'intervening stop') {
+    insertTimelineMessage(db, { id: randomUUID(), sessionId: h.session, turnId: worker.id, localId: null,
+      role: 'assistant', text: 'Progress update', attachments: [], createdAtMs: t0 + 50 })
+    expect(beginCancellation(db, h.session, worker.id, worker.generation, t0 + 100)).toBeDefined()
+  }
+  const second = h.send(500, 'Please add part2').message
+  const { task } = h.claim(1001)!
+  const additions = [{ sourceMessageId: first.id, instruction: 'part1' }, { sourceMessageId: second.id, instruction: 'part2' }]
+  expect(registerRouterProposal(db, task, readRouterIntentInput(db, task), {
+    action: 'append_worker', callId: 'append', turnId: worker.id, generation: 1, instruction: 'part1', digest: 'append',
+  }, t0 + 1002, t0 + 5000, false)).toBe('registered')
+  const job = beginRouterVerification(db, task, t0 + 1003)!
+  const decision = await verifyRouterIntent(job.input!, new AbortController().signal,
+    () => ({ intent: 'append', targetTurnId: worker.id, additions }), usage)
+  expect(decision).toMatchObject({ outcome: 'control', control: { instruction: 'part1\n\npart2', additions } })
+  const complete = () => finishRouterVerification(db, task, t0 + 1004, { decision, lease: job.lease, fallback: false })
+  const rows = () => db.prepare('SELECT kind, status, source_message_seq, instruction FROM steer_queue ORDER BY rowid').all()
+  if (scenario === 'second cancellation fails') {
+    // Force the second cancellation to lose its generation after the first insert.
+    db.exec(`CREATE TEMP TRIGGER advance_worker AFTER INSERT ON steer_queue BEGIN
+      UPDATE turns SET generation = generation + 1 WHERE id = NEW.target_turn_id; END`)
+    expect(complete).toThrow()
+    expect(rows()).toEqual([])
+    expect(readRouterCheck(db, task)?.state).toBe('verifying')
+    expect(findTask(db, worker.id)).toMatchObject({ generation: 1, executionStatus: 'queued' })
+    return
+  }
+  const done = complete()
+  if (scenario === 'intervening stop') {
+    expect(readRouterCheck(db, task)?.verdict).toBe('blocked')
+    expect(done?.cancellation).toBeUndefined()
+    expect(rows()).toEqual([])
+    return
+  }
+  expect(rows()).toEqual(additions.map(({ instruction }, index) => ({
+    kind: 'append', status: 'pending', instruction, source_message_seq: [first.seq, second.seq][index],
+  })))
+  expect(readRouterDecision(db, task.id)?.committed_action).toBe('append_worker')
+  expect(db.prepare("SELECT text FROM messages WHERE turn_id = ? AND role = 'assistant'").all(task.id))
+    .toEqual([{ text: '已提交追加信息请求。' }])
+  expect(done?.cancellation?.queued).toBe(scenario === 'queued')
+  const settled = settleCancellation(db, done!.cancellation!.task, t0 + 1005, 'epoch', true)!
+  if (scenario === 'uncertain operation') {
+    expect(done?.cancellation?.permissions).toMatchObject([{ id: permissionId, status: 'cancelled' }])
+    expect(settled.successor).toBeUndefined()
+    expect(rows().map(({ status }) => status)).toEqual(['needs_review', 'needs_review'])
+  } else {
+    expect(settled.successor?.generation).toBe(worker.generation + 1)
+    expect(readTurnInput(db, settled.successor!.id).instruction).toBe(originalGoal)
+    expect(readTaskContext(db, settled.successor!).append).toBe('part1\n\npart2')
+  }
+})
+
+it.each(['cross-message excerpt', 'foreign source', 'duplicate source', 'out of order', 'ambiguous excerpt', 'nonverbatim excerpt', 'borrowed reference'] as const)
+('blocks additive batches with %s in verification and direct commit', async (scenario) => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const target = h.target('Prepare ledger')
+  if (scenario === 'borrowed reference') h.target('Separate report')
+  const first = h.send(0, 'Include receipts and totals', { replyToMessageId: target.message.id }).message
+  const second = h.send(300, 'Add invoices and totals').message
+  const { task } = h.claim(1001)!
+  const a = { sourceMessageId: first.id, instruction: 'receipts' }
+  const b = { sourceMessageId: second.id, instruction: 'invoices' }
+  if (scenario === 'cross-message excerpt') b.instruction = 'receipts'
+  if (scenario === 'foreign source') b.sourceMessageId = target.message.id
+  if (scenario === 'duplicate source') Object.assign(b, a)
+  if (scenario === 'ambiguous excerpt') b.instruction = 'totals'
+  if (scenario === 'nonverbatim excerpt') b.instruction = '“invoices”'
+  const additions = scenario === 'out of order' ? [b, a] : [a, b]
+  const input = readRouterIntentInput(db, task)!
+  const reply = { intent: 'append', targetTurnId: target.worker.id, additions }
+  expect(await verifyRouterIntent(input, new AbortController().signal, () => reply, usage)).toEqual({ outcome: 'blocked' })
+  expect(commitRouterMutation(db, task, { action: 'append_worker', callId: 'direct', turnId: target.worker.id, generation: 1,
+    instruction: additions.map((entry) => entry.instruction).join('\n\n'), additions }, t0 + 1002)).toBeUndefined()
+  expect(db.prepare('SELECT instruction FROM steer_queue').all()).toEqual([])
+})
+
+it.each(['stop', 'steer'] as const)('binds an explicit later %s override to the later message', async (intent) => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const target = h.target('Audit ledger')
+  h.send(0, 'Add invoices to the ledger audit')
+  const later = h.send(500, intent === 'stop' ? 'Actually, stop the ledger audit' : 'Scratch that, review only ledger totals')
+  const { task } = h.claim(1001)!
+  const input = readRouterIntentInput(db, task)!
+  const instruction = intent === 'steer' ? 'review only ledger totals' : undefined
+  expect(registerRouterProposal(db, task, input, {
+    action: intent === 'stop' ? 'stop_worker' : 'steer_worker', callId: 'override', turnId: target.worker.id,
+    generation: 1, digest: 'override', instruction,
+  }, t0 + 1002, t0 + 5000, false)).toBe('registered')
+  const job = beginRouterVerification(db, task, t0 + 1003)!
+  const decision = await verifyRouterIntent(job.input!, new AbortController().signal,
+    () => ({ intent, targetTurnId: target.worker.id, sourceMessageId: later.message.id, ...(instruction && { instruction }) }), usage)
+  finishRouterVerification(db, task, t0 + 1004, { decision, lease: job.lease, fallback: false })
+  expect(readRouterCheck(db, task)?.verdict).toBe(intent)
+  const queue = db.prepare('SELECT source_message_seq, instruction FROM steer_queue').all()
+  expect(queue).toEqual(instruction ? [{ source_message_seq: later.message.seq, instruction }] : [])
+  expect(JSON.parse(String(readRouterDecision(db, task.id)?.action_result_json))).toMatchObject({ sourceMessageId: later.message.id })
 })

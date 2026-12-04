@@ -31,13 +31,13 @@ async function connectUpstream(authority: string, signal: AbortSignal, localMode
   return connectSequential(resolved.map(({ address }) => address), signal, 5000, (address, attempt) => connectAddress(address, 443, attempt))
 }
 
-export function createRouterHttpsProxy(key: string, localMode = false) {
+export function createRouterHttpsProxy(key: string, localMode = false, maxActiveTunnels = 64) {
   const active = new Set<Duplex>()
   const authorization = Buffer.from('Basic ' + Buffer.from('router:' + key).toString('base64'))
   return {
     connect(request: IncomingMessage, socket: Duplex, head: Buffer) {
       const supplied = Buffer.from(request.headers['proxy-authorization'] ?? '')
-      if (active.size >= 12 || supplied.length !== authorization.length || !timingSafeEqual(supplied, authorization)
+      if (active.size >= maxActiveTunnels || supplied.length !== authorization.length || !timingSafeEqual(supplied, authorization)
         || !request.url || !googleHost.test(request.url) || request.headers.origin || head.length) {
         socket.destroy()
         return

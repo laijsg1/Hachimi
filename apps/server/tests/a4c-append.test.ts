@@ -471,3 +471,14 @@ it('settles an earlier steer verification as blocked after a manual stop', async
   expect(readRouterCheck(db, router)).toMatchObject({ state: 'done', verdict: 'blocked' })
   expect(settleCancellation(db, worker, 403, 'epoch', true)?.successor).toBeUndefined()
 })
+
+it('binds the ordered source and excerpt pairs in the append replay digest', () => {
+  const mutation = { action: 'append_worker', callId: 'append', turnId: randomUUID(), generation: 1, instruction: 'a\n\nb' } as const
+  const a = { sourceMessageId: randomUUID(), instruction: 'a' }
+  const b = { sourceMessageId: randomUUID(), instruction: 'b' }
+  const digest = mutationKey({ ...mutation, additions: [a, b] }).digest
+  for (const additions of [[b, a], [a, { ...b, sourceMessageId: randomUUID() }], [a, { ...b, instruction: 'c' }]]) {
+    expect(mutationKey({ ...mutation, additions }).digest).not.toBe(digest)
+  }
+  expect(mutationKey(mutation).digest).not.toBe(digest)
+})

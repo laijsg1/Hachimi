@@ -9,7 +9,8 @@ import { hasControlContext, readRouterIntentInputInTransaction } from './router-
 import type { RouterIntentInput } from './router-intent-input.ts'
 import { hasActiveRouterCheck, readRouterCheck, registerRouterFallbackInTransaction } from './router-checks.ts'
 import type { RouterProposal } from './router-checks.ts'
-import { intentForAction, validateTarget } from '../router-control.ts'
+import type { AppendAddition } from '../router-control.ts'
+import { intentForAction, resolveAppendAdditions, validateTarget } from '../router-control.ts'
 
 import { readFrozenContext } from './primary-read.ts'
 import { openingText } from './opening-text.ts'
@@ -24,7 +25,8 @@ export { insertRouterDecision, liveRouter, readRouterDecision } from './router-o
 
 type Dispatch = { action: 'dispatch_worker' | 'fallback_dispatch'; callId: string; input: DispatchInput; opening: string }
 type OpenThread = { action: 'open_task_thread'; callId: string; title: string; initialBrief: string; cwd?: string }
-type Mutation = Dispatch | (RouterProposal & { sourceMessageId?: string }) | OpenThread
+type ControlMutation = RouterProposal & { sourceMessageId?: string; additions?: readonly AppendAddition[] }
+type Mutation = Dispatch | ControlMutation | OpenThread
 type ThreadOptions = {
   directory: (cwd: string) => { cwd: string; branchLabel: string | null }
   desktopEnabled: boolean
@@ -88,10 +90,11 @@ export function noteDroppedStopAfterDispatch(db: DatabaseSync, task: TurnV2, now
 export function mutationKey(mutation: Mutation) {
   const { action, callId } = mutation
   const dispatchKey = action === 'open_task_thread' ? action : 'input' in mutation ? mutation.input.dispatchKey : undefined
-  const parameters = mutation.action === 'open_task_thread' ? [mutation.title, mutation.initialBrief, mutation.cwd ?? null] : 'input' in mutation
+  const parameters: unknown[] = mutation.action === 'open_task_thread' ? [mutation.title, mutation.initialBrief, mutation.cwd ?? null] : 'input' in mutation
     ? [mutation.input.title, mutation.input.instruction, mutation.input.attachmentIds ?? null, mutation.input.desktop ?? null,
       mutation.input.chainId ?? null, mutation.input.continueTurnId ?? null]
     : [mutation.turnId, mutation.generation, mutation.instruction ?? null]
+  if ('additions' in mutation && mutation.additions) parameters.push(mutation.additions.map(({ sourceMessageId, instruction }) => [sourceMessageId, instruction]))
   const digest = createHash('sha256').update(JSON.stringify([action, dispatchKey, parameters])).digest('hex')
   return { callId, dispatchKey, digest }
 }
@@ -148,6 +151,27 @@ export function commitRouterMutationInTransaction(db: DatabaseSync, task: TurnV2
   const target = findTask(db, mutation.turnId)
   const allowedStatuses = ['queued', 'running', 'cancelling']
   if (!target || target.runEpoch !== live.runEpoch || !allowedStatuses.includes(target.executionStatus)) return
+  const cancellation = cancelForControl(db, live, mutation, now)
+  if (!cancellation) return
+  const result = { turnId: cancellation.task.id, generation: cancellation.task.generation, status: 'cancelling' as const }
+  recordDecision(db, live, mutation.action, now, cancellation.task, { ...key, result, sourceMessageId: mutation.sourceMessageId })
+  return { result, cancellation }
+}
+
+function cancelForControl(db: DatabaseSync, live: TurnV2, mutation: ControlMutation, now: number) {
+  if (mutation.additions !== undefined) {
+    const input = readRouterIntentInputInTransaction(db, live)
+    const rows = input && resolveAppendAdditions(input, { ...mutation, intent: intentForAction(mutation.action) })
+    if (!rows) return
+    let first: ReturnType<typeof cancelTaskInTransaction>
+    for (const { seq, instruction } of rows) {
+      const cancellation = cancelTaskInTransaction(db, live.sessionId, mutation.turnId, mutation.generation, now,
+        { instruction, kind: 'append', sourceMessageSeq: seq, workerOnly: true })
+      if (!cancellation) throw new Error('未能完整提交批次追加信息')
+      first ??= cancellation
+    }
+    return first
+  }
   let sourceId = live.userMessageId
   if (mutation.sourceMessageId) {
     const input = readRouterIntentInputInTransaction(db, live)
@@ -161,12 +185,8 @@ export function commitRouterMutationInTransaction(db: DatabaseSync, task: TurnV2
   const source = db.prepare("SELECT seq FROM messages WHERE id=? AND session_id=? AND role='user'")
     .get(sourceId, live.sessionId)
   if (!source) return
-  const cancellation = cancelTaskInTransaction(db, live.sessionId, mutation.turnId, mutation.generation, now,
+  return cancelTaskInTransaction(db, live.sessionId, mutation.turnId, mutation.generation, now,
     { sourceMessageSeq: Number(source.seq), instruction: mutation.instruction, kind: mutation.action === 'append_worker' ? 'append' : 'steer', workerOnly: true })
-  if (!cancellation) return
-  const result = { turnId: cancellation.task.id, generation: cancellation.task.generation, status: 'cancelling' as const }
-  recordDecision(db, live, mutation.action, now, cancellation.task, { ...key, result, sourceMessageId: mutation.sourceMessageId })
-  return { result, cancellation }
 }
 
 export function commitRouterMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now: number, options?: DispatchOptions, ownsGrant?: () => boolean) {

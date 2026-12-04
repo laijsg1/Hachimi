@@ -159,7 +159,7 @@ it.each([
   expect(source?.version).toBe(1)
   expect(source?.version === 1 && source.originUserText).toBe(text)
   expect(source?.version === 1 && source.referencedWorker).toEqual(reference ? { turnId: task.id, generation: 1 } : null)
-  expect(source?.activeWorkers[0]).toEqual({ turnId: task.id, generation: 1, originUserText: 'weekly data analysis' })
+  expect(source?.activeWorkers[0]).toEqual({ turnId: task.id, generation: 1, title: task.title, originUserText: 'weekly data analysis' })
   expect(JSON.stringify(source)).not.toContain('Untrusted quoted assistant text')
   const proposed = vi.fn()
   const { tool } = h.tools(router, { onProposal: proposed, threads: {
@@ -227,7 +227,7 @@ it('blocks the pending proposal if another instruction advances the target gener
   expect(lease.input).toEqual({
     version: 1, sourceMessageId: request.message.id, replyToMessageId: message.id,
     originUserText: 'Stop this job', referencedWorker: { turnId: task.id, generation: 1 },
-    activeWorkers: [{ turnId: task.id, generation: 1, originUserText: 'original request' }],
+    activeWorkers: [{ turnId: task.id, generation: 1, title: task.title, originUserText: 'original request' }],
   })
   const cancelled = beginCancellation(db, h.sessionId, task.id, 1, 200, 'different user instruction')!
   const successor = settleCancellation(db, cancelled.task, 200, 'epoch', true)?.successor
@@ -469,4 +469,20 @@ it('commits the verifier verbatim excerpt when Router proposes the same steer ac
   expect(done?.result?.settlement?.message?.text).toBe('已提交改向请求。')
   expect(readRouterDecision(db, router.id)?.committed_action).toBe('steer_worker')
   expect(db.prepare('SELECT instruction FROM steer_queue').get()?.instruction).toBe('改成只统计移动端流量')
+})
+
+it('exposes the UI card title without letting it authorize a target or supply an excerpt', async () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const target = h.liveWorker('audit the ledger')
+  const other = h.liveWorker('prepare a forecast')
+  const title = 'Include cash flow ' + randomUUID()
+  db.prepare('UPDATE turns SET title = ? WHERE id = ?').run(title, target.task.id)
+  h.admit('Add assumptions', { replyToMessageId: other.message.id })
+  const input = readRouterIntentInput(db, h.claim('router'))!
+  expect(input.activeWorkers).toContainEqual({ turnId: target.task.id, generation: 1, title, originUserText: 'audit the ledger' })
+  const verify = (targetTurnId: string, instruction: string) => verifyRouterIntent(input, new AbortController().signal,
+    () => ({ intent: 'append', targetTurnId, instruction }), microUsage)
+  expect(await verify(target.task.id, 'Add assumptions')).toEqual({ outcome: 'blocked' })
+  expect(await verify(other.task.id, other.task.title)).toEqual({ outcome: 'blocked' })
 })

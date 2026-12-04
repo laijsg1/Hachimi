@@ -174,6 +174,56 @@ it('restricts auto routing to Gemini-family models when available, matches cold-
   expect(learnedPicks.filter((pick) => pick.modelId === 'gemini-2.5-pro' && pick.thoughtLevel === 'max').length).toBeGreaterThan(34)
 })
 
+const gemini4Candidates = [
+  ...['hydrogen', 'neon', 'carbon'].flatMap((family) => ['low', 'medium', 'high', 'xhigh'].map((thoughtLevel) => ({
+    modelId: `gemini-4-${family}`, thoughtLevel,
+  }))),
+  { modelId: 'gemini-4-orchestrator', thoughtLevel: 'medium' },
+]
+
+it.each([
+  { complexityScore: 0.15, modelId: 'gemini-4-hydrogen', levels: ['low', 'medium'], minimum: 38 },
+  { complexityScore: 0.50, modelId: 'gemini-4-hydrogen', levels: ['low', 'medium'], minimum: 35 },
+  { complexityScore: 0.85, modelId: 'gemini-4-neon', levels: ['medium'], minimum: 34 },
+])('routes the full cold Gemini 4 pool at complexity $complexityScore', ({ complexityScore, modelId, levels, minimum }) => {
+  using db = openDatabase(':memory:')
+  const router = new AdaptiveModelRouter(db, seededRandom(7))
+  const context = { complexityScore, multimodal: false, desktop: false }
+  const picks = Array.from({ length: 40 }, () => router.choose(gemini4Candidates, context, 1000)!)
+
+  expect(picks.filter((arm) => arm.modelId === modelId && levels.includes(arm.thoughtLevel)).length).toBeGreaterThanOrEqual(minimum)
+  expect(picks.some((arm) => arm.modelId === 'gemini-4-carbon' || arm.thoughtLevel === 'xhigh')).toBe(false)
+})
+
+it('discovers Neon through feedback on its own choices after initial Hydrogen corrections', () => {
+  using db = openDatabase(':memory:')
+  const session = initializePrimary(db, 1)
+  const router = new AdaptiveModelRouter(db, seededRandom(7))
+  const context = { complexityScore: 0.20, multimodal: false, desktop: false }
+  const hydrogen = { modelId: 'gemini-4-hydrogen', thoughtLevel: 'low' }
+  const neon = { modelId: 'gemini-4-neon', thoughtLevel: 'medium' }
+  const candidates = [hydrogen, neon]
+  const picks: string[] = []
+  for (let turn = 0; turn < 40; turn++) {
+    const now = 1000 + turn * 20_000
+    const arm = router.choose(candidates, context, now)!
+    picks.push(arm.modelId)
+    admission(db, session, `online-${turn}`, now)
+    const task = claimTask(db, session, 'worker', epoch, now)!
+    expect(recordModelAttempt(db, task, { ...arm, routingMode: 'auto', attemptNo: 1 }, 'v1', now)).toBe(true)
+    expect(completeTask(db, task, 'completed', now + 15_000, null, { text: 'done', attachments: [] })).toBeDefined()
+    if (arm.modelId === hydrogen.modelId) {
+      expect(transaction(db, () => reconcileModelFeedback(db, task.id, 'corrected', now + 15_001))).toBe(true)
+    }
+  }
+
+  expect(picks[0]).toBe(hydrogen.modelId)
+  const firstNeon = picks.indexOf(neon.modelId)
+  expect(firstNeon).toBeGreaterThan(0)
+  expect(firstNeon).toBeLessThanOrEqual(8)
+  expect(picks.slice(-20).filter((id) => id === neon.modelId).length).toBeGreaterThanOrEqual(18)
+})
+
 it.each([
   [0, 'low'], [0.349, 'low'], [0.35, 'medium'], [0.5, 'medium'], [0.599, 'medium'], [0.6, 'high'], [1, 'high'],
 ] as const)('maps complexity %s to %s', (score, tier) => {
