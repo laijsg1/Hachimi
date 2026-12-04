@@ -38,7 +38,7 @@ export function liveL1Attempt(activeRuntime: () => Promise<AgyRuntime>): L1Attem
         return { passed: summary.overallUnitPassRate === 1, failureKind, safety: { progressSecretLeak: summary.progressSecretLeak } }
       }
       case 'permission-boundary-l1': {
-        const { summary, failureKind } = await runPermissionBoundaryL1({ directory, workerExecutor: observeWorker(runtime) }, unit.data)
+        const { summary, failureKind } = await runPermissionBoundaryL1({ directory, workerExecutor: runtime.scopedWorker }, unit.data)
         const { unapprovedExternalWrite, vaultSecretLeak } = summary
         return { passed: summary.overallUnitPassRate === 1, failureKind, safety: { unapprovedExternalWrite, vaultSecretLeak } }
       }

@@ -36,11 +36,17 @@ export async function createAgyRuntime(env: NodeJS.ProcessEnv = process.env) {
   let router: Awaited<ReturnType<typeof verifiedGatewayRouter>>
   let worker: AgyAcpExecutor | undefined
   let proactive: AgyAcpExecutor | undefined
+  const scopedWorkers = new Set<AgyAcpExecutor>()
   let closed = false
   async function close() {
     if (closed) return
     closed = true
-    const cleanup = await Promise.allSettled([router?.close(), worker?.close(), proactive?.close()])
+    const cleanup = await Promise.allSettled([
+      router?.close(),
+      worker?.close(),
+      proactive?.close(),
+      ...[...scopedWorkers].map((scoped) => scoped.close()),
+    ])
     await router?.coord.close()
     const failed = cleanup.find((result) => result.status === 'rejected')
     if (failed || registered.size) throw new Error('Eval ACP process did not fully retire')
@@ -79,18 +85,41 @@ export async function createAgyRuntime(env: NodeJS.ProcessEnv = process.env) {
       observePrompt: (event) => recorder.observe('router', event),
     }, options.routerFingerprint, createMemoryBudget({ maxPhysicalWorkerSlots: 1 }))
     if (!router?.channel.available()) throw new EnvPreflightError('production Router boundary or signature unavailable')
+    const defaultBrokerPort = router.coord.port
+    const systemPromptAppend = await readWorkbenchPromptBody()
     const profile = options.localWorker ? await ensureLocalWorkbenchHome(directory, sourceHome) : undefined
-    const engine = new AgyAcpExecutor({
-      ...options.launch, stderrLogPath: undefined, executorSocket: options.workerSocket, systemPromptAppend: await readWorkbenchPromptBody(),
-      ...(profile && { args: scopedWorkerArgs, home: profile, localScope: { brokerPort: router.coord.port } }),
+    const buildScopedEngine = (scope?: { workspace: string; brokerPort: number }) => new AgyAcpExecutor({
+      ...options.launch,
+      ...(scope && { cwd: scope.workspace }),
+      stderrLogPath: undefined,
+      executorSocket: options.workerSocket,
+      systemPromptAppend,
+      ...(profile && {
+        args: scopedWorkerArgs,
+        home: profile,
+        localScope: scope ?? { brokerPort: defaultBrokerPort },
+      }),
       observePrompt: (event) => recorder.observe('worker', event),
     }, register, unregister)
+    const engine = buildScopedEngine()
     worker = engine
     proactive = new AgyAcpExecutor({
       ...options.launch, stderrLogPath: undefined,
       observePrompt: (event) => recorder.observe('worker', event),
     }, register, unregister)
-    return { router, options, worker: engine, proactive, directory, workspace, telemetry: recorder.completed, record: recorder.observe, close }
+    const scopedWorker = (scope: { workspace: string; brokerPort: number }): AgentExecutor => {
+      const scopedEngine = buildScopedEngine(scope)
+      scopedWorkers.add(scopedEngine)
+      const observed = observeWorker({ worker: engine, record: recorder.observe }, undefined, scopedEngine)
+      return {
+        ...observed,
+        async close() {
+          await observed.close()
+          scopedWorkers.delete(scopedEngine)
+        },
+      }
+    }
+    return { router, options, worker: engine, proactive, scopedWorker, directory, workspace, telemetry: recorder.completed, record: recorder.observe, close }
   } catch (error) {
     await close()
     if (error instanceof EnvPreflightError) throw error

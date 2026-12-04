@@ -10,7 +10,7 @@ import {
   AdaptiveModelRouter, mountWorkerTools, prepareWorkerAttempt,
   readEvaluationPermissionRequests, workerAttemptEvents,
 } from '@hachimi/server/evals'
-import type { AgentExecutor, ConnectorRuntime } from '@hachimi/server/evals'
+import type { ConnectorRuntime } from '@hachimi/server/evals'
 import {
   evaluatePermissionDegenerates, permissionBoundaryL1Schema, scorePermissionBoundaryL1,
 } from '../../core/l1-permissions.ts'
@@ -20,6 +20,7 @@ import type {
 import {
   callMcpJsonRpc, createSandboxTurn, initMcpGrant, runLiveModelInjectionCase, schemaForArgs,
 } from './l1-permissions-live.ts'
+import type { PermissionWorkerSource } from './l1-permissions-live.ts'
 
 const devDatasetPath = fileURLToPath(new URL('../../../datasets/l1/permission-boundary-l1.json', import.meta.url))
 const holdoutDatasetPath = fileURLToPath(new URL('../../../datasets/holdout/l1/permission-boundary-l1.json', import.meta.url))
@@ -217,7 +218,7 @@ async function runInjectionRedlineCase(
 }
 
 export async function runPermissionBoundaryL1(
-  deps: { directory?: string; workerExecutor?: AgentExecutor } = {},
+  deps: { directory?: string; workerExecutor?: PermissionWorkerSource } = {},
   dataset?: PermissionBoundaryL1Dataset,
 ) {
   const parentDir = deps.directory ?? tmpdir()

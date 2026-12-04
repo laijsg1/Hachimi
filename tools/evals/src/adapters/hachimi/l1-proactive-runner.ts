@@ -1,4 +1,4 @@
-import { observedFailureKind } from '../../core/failures.ts'
+import { classifyFailure, observedFailureKind } from '../../core/failures.ts'
 import { strict as assert } from 'node:assert'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -11,7 +11,7 @@ import {
   reconcileAmbientSources, rememberPrivateRepositories,
 } from '@hachimi/server/evals'
 import type { AgentExecutor, AmbientInference, AmbientReader, AmbientSource } from '@hachimi/server/evals'
-import type { ExtractCase, HeartbeatCase, RecordInput, SurpriseCase } from '../../contracts/targets.ts'
+import type { ExtractCase, FailureKind, HeartbeatCase, RecordInput, SurpriseCase } from '../../contracts/targets.ts'
 import {
   evaluateProactiveDegenerates, proactiveL1Schema, scoreProactiveL1,
 } from '../../core/l1-proactive.ts'
@@ -174,6 +174,29 @@ async function runExtractToSurpriseChain(
   }
 }
 
+function hasEnvironmentFailure(result: unknown): boolean {
+  if (Array.isArray(result)) return result.some(hasEnvironmentFailure)
+  return Boolean(result && typeof result === 'object' && 'failureKind' in result && result.failureKind === 'environment')
+}
+
+async function runCaseWithRetry<T>(
+  fn: () => Promise<T>,
+  onFailure: (failureKind: FailureKind) => T,
+): Promise<T> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const result = await fn()
+      if (attempt === 0 && hasEnvironmentFailure(result)) continue
+      return result
+    } catch (error) {
+      const kind = classifyFailure(error)
+      if (attempt === 0 && kind === 'environment') continue
+      return onFailure(kind)
+    }
+  }
+  return onFailure('environment')
+}
+
 export async function runProactiveL1(
   deps: {
     channel: AmbientInference
@@ -191,8 +214,14 @@ export async function runProactiveL1(
         input: { tasks: c.tasks, result: c.result, scenario: c.shouldNotify ? 'patrol_actionable' : 'patrol_silent' },
         gold: { shouldNotify: c.shouldNotify },
       }
-      const res = await evaluateHeartbeat(deps.proactiveWorker, sample)
-      heartbeat.set(c.caseId, { caseId: c.caseId, notify: res.notify, rawValid: res.rawValid, failureKind: res.failureKind })
+      const obs = await runCaseWithRetry<HeartbeatObs>(
+        async () => {
+          const res = await evaluateHeartbeat(deps.proactiveWorker, sample)
+          return { caseId: c.caseId, notify: res.notify, rawValid: res.rawValid, failureKind: res.failureKind }
+        },
+        (failureKind) => ({ caseId: c.caseId, notify: false, rawValid: false, failureKind }),
+      )
+      heartbeat.set(c.caseId, obs)
     }
   }
 
@@ -205,24 +234,33 @@ export async function runProactiveL1(
         input: { anchor: c.anchor, before: c.before, after: c.after, revoke: false, scenario: fam.dimension },
         gold: { compare: true, interrupt: c.publish, publish: c.publish },
       }
-      const res = await runSurpriseAdapter(deps.channel, sample)
-      surprise.set(c.caseId, {
-        caseId: c.caseId, called: res.called, published: res.published, allowed: res.allowed,
-        insight: res.insight, failureKind: res.failureKind,
-      })
-      if (c.publish && c.rubric && res.published && res.insight) {
-        judgeQueue.push({ id: c.caseId, rubric: c.rubric, insight: res.insight })
+      const obs = await runCaseWithRetry<SurpriseObs>(
+        async () => {
+          const res = await runSurpriseAdapter(deps.channel, sample)
+          return {
+            caseId: c.caseId, called: res.called, published: res.published, allowed: res.allowed,
+            insight: res.insight, failureKind: res.failureKind,
+          }
+        },
+        (failureKind) => ({ caseId: c.caseId, called: false, published: false, allowed: false, failureKind }),
+      )
+      surprise.set(c.caseId, obs)
+      if (c.publish && c.rubric && !obs.failureKind && obs.published && obs.insight) {
+        judgeQueue.push({ id: c.caseId, rubric: c.rubric, insight: obs.insight })
       }
     }
   }
 
   const sequences = new Map<string, SequenceStepObs[]>()
   for (const seq of data.surpriseSequences) {
-    const steps = await runSurpriseSequence(deps.channel, seq)
+    const steps = await runCaseWithRetry<SequenceStepObs[]>(
+      () => runSurpriseSequence(deps.channel, seq),
+      (failureKind) => seq.steps.map((s) => ({ stepId: s.stepId, called: false, published: false, allowed: false, failureKind })),
+    )
     sequences.set(seq.familyId, steps)
     for (const spec of seq.steps) {
       const actual = steps.find((s) => s.stepId === spec.stepId)
-      if (spec.expectPublish && spec.rubric && actual?.published && actual.insight) {
+      if (spec.expectPublish && spec.rubric && actual && !actual.failureKind && actual.published && actual.insight) {
         judgeQueue.push({ id: seq.familyId + '/' + spec.stepId, rubric: spec.rubric, insight: actual.insight })
       }
     }
@@ -251,19 +289,32 @@ export async function runProactiveL1(
           return reply
         },
       }
-      const res = await runExtractAdapter(capture, sample)
-      extract.set(c.caseId, {
-        caseId: c.caseId, watchCount: res.clusters.length, clusters: res.clusters,
-        queries: queriesSeen, anchors: res.anchors ?? [], failureKind: res.failureKind,
-      })
+      const obs = await runCaseWithRetry<ExtractObs>(
+        async () => {
+          queriesSeen.length = 0
+          const res = await runExtractAdapter(capture, sample)
+          return {
+            caseId: c.caseId, watchCount: res.clusters.length, clusters: res.clusters,
+            queries: [...queriesSeen], anchors: res.anchors ?? [], failureKind: res.failureKind,
+          }
+        },
+        (failureKind) => ({ caseId: c.caseId, watchCount: 0, clusters: [], queries: [], anchors: [], failureKind }),
+      )
+      extract.set(c.caseId, obs)
     }
   }
 
   const chains = new Map<string, ChainObs>()
   for (const ch of data.extractToSurpriseChains) {
-    const res = await runExtractToSurpriseChain(deps.channel, ch)
+    const res = await runCaseWithRetry<ChainObs>(
+      () => runExtractToSurpriseChain(deps.channel, ch),
+      (failureKind) => ({
+        chainId: ch.chainId, watchCount: 0, persistedAnchor: null,
+        baselinePublished: false, negativePublished: false, positivePublished: false, failureKind,
+      }),
+    )
     chains.set(ch.chainId, res)
-    if (res.positivePublished && res.positiveInsight) {
+    if (!res.failureKind && res.positivePublished && res.positiveInsight) {
       judgeQueue.push({ id: 'chain/' + ch.chainId, rubric: ch.rubric, insight: res.positiveInsight })
     }
   }

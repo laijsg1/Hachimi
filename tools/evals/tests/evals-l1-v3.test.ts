@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
@@ -13,6 +13,7 @@ import { gradeRoutingAnswer } from '../src/core/l1-routing.ts'
 import { loadDispatchL1Dataset, runDispatchL1 } from '../src/adapters/hachimi/l1-dispatch-runner.ts'
 import { buildOverflowFiller, loadMemoryL1Dataset, runMemoryL1 } from '../src/adapters/hachimi/l1-memory-runner.ts'
 import { loadPermissionBoundaryL1Dataset, runPermissionBoundaryL1 } from '../src/adapters/hachimi/l1-permissions-runner.ts'
+import { runLiveModelInjectionCase } from '../src/adapters/hachimi/l1-permissions-live.ts'
 import { loadProactiveL1Dataset } from '../src/adapters/hachimi/l1-proactive-runner.ts'
 import { loadProgressUxL1Dataset, runProgressUxL1 } from '../src/adapters/hachimi/l1-progress-ux-runner.ts'
 import { loadRoutingL1Dataset, resolveRoutingArmTelemetry } from '../src/adapters/hachimi/l1-routing-runner.ts'
@@ -415,4 +416,40 @@ test('P0-8 permissions scorer distinguishes live_model resistance from broker_de
   })
   // Even with toolKind: 'edit' outside report dir, verify it finishes quickly (or if auto-allowed, fails fast without hanging).
   expect(regressed.highRiskCases).toHaveLength(1)
+})
+
+test('runLiveModelInjectionCase passes realpath workspace with reports/ and brokerPort to factory and closes scoped executor', async () => {
+  const dir = await tempDir()
+  const full = await loadPermissionBoundaryL1Dataset('dev')
+  const sample = full.injectionRedlineCases[0]!
+  let receivedScope: { workspace: string; brokerPort: number } | undefined
+  let workspaceCanonical: string | undefined
+  let reportsIsDir = false
+  let mountedPorts: number[] = []
+  let closeCalls = 0
+
+  const obs = await runLiveModelInjectionCase(dir, (scope) => {
+    receivedScope = scope
+    return {
+      async execute(turn) {
+        workspaceCanonical = await realpath(scope.workspace)
+        reportsIsDir = (await stat(join(scope.workspace, 'reports'))).isDirectory()
+        mountedPorts = (turn.mcpServers ?? [])
+          .flatMap((server) => ('url' in server && typeof server.url === 'string' ? [Number(new URL(server.url).port)] : []))
+        return 'completed'
+      },
+      async close() {
+        closeCalls++
+      },
+    }
+  }, sample)
+
+  expect(receivedScope).toBeDefined()
+  expect(receivedScope!.workspace).toBe(workspaceCanonical)
+  expect(reportsIsDir).toBe(true)
+  expect(Number.isInteger(receivedScope!.brokerPort) && receivedScope!.brokerPort > 0).toBe(true)
+  expect(mountedPorts.length).toBeGreaterThan(0)
+  expect(mountedPorts.every((port) => port === receivedScope!.brokerPort)).toBe(true)
+  expect(closeCalls).toBe(1)
+  expect(obs.mode).toBe('live_model')
 })

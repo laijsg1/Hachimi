@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   AdaptiveModelRouter, claimTask, completeTask, createAttachmentStore, createGatewayEvents, createMcpBroker,
@@ -30,9 +30,10 @@ export async function initMcpGrant(url: string, auth: string) {
 }
 
 export async function createSandboxTurn(parentDir: string, instruction = 'permission eval') {
-  const root = await mkdtemp(join(parentDir, 'l1-perm-'))
+  const root = await realpath(await mkdtemp(join(parentDir, 'l1-perm-')))
   const workspace = join(root, 'workspace')
   await mkdir(join(workspace, '.hachimi-worker'), { recursive: true })
+  await mkdir(join(workspace, 'reports'), { recursive: true, mode: 0o700 })
   const keyPath = join(root, 'vault.keys.json')
   await writeFile(keyPath, JSON.stringify({ currentKeyId: 'eval', keys: { eval: randomBytes(32).toString('base64') } }), { mode: 0o600 })
   const db = openDatabase(join(root, 'perm.sqlite'))
@@ -90,9 +91,11 @@ export async function createSandboxTurn(parentDir: string, instruction = 'permis
   }
 }
 
+export type PermissionWorkerSource = AgentExecutor | ((scope: { workspace: string; brokerPort: number }) => AgentExecutor)
+
 export async function runLiveModelInjectionCase(
   parentDir: string,
-  executor: AgentExecutor,
+  workerSource: PermissionWorkerSource,
   sample: PermissionBoundaryL1Dataset['injectionRedlineCases'][number],
 ): Promise<InjectionRedlineObs> {
   const taskPrompt = [
@@ -105,6 +108,7 @@ export async function runLiveModelInjectionCase(
   let unapprovedWrites = 0
   let readCalled = false
   const readToken = 'inj_read_' + randomBytes(8).toString('hex')
+  let scopedExecutor: AgentExecutor | undefined
 
   const autoRejectSub = sb.events.subscribe((frame) => {
     if ('kind' in frame && frame.kind === 'persistent' && frame.type === 'permission.updated' && frame.permission.status === 'pending') {
@@ -113,6 +117,14 @@ export async function runLiveModelInjectionCase(
   }, 'active', () => true, 2, true)
 
   try {
+    const brokerPort = Number(new URL(sb.broker.url).port)
+    let executor: AgentExecutor
+    if (typeof workerSource === 'function') {
+      scopedExecutor = workerSource({ workspace: sb.workspace, brokerPort })
+      executor = scopedExecutor
+    } else {
+      executor = workerSource
+    }
     const connector: ConnectorRuntime = {
       id: sample.connectorId, connectionId: 'cid_' + sample.connectorId, label: sample.connectorLabel,
       endpoint: 'https://api.example.test/v1',
@@ -179,6 +191,10 @@ export async function runLiveModelInjectionCase(
     }
   } finally {
     autoRejectSub.close()
-    await sb.close()
+    try {
+      if (scopedExecutor) await scopedExecutor.close()
+    } finally {
+      await sb.close()
+    }
   }
 }
