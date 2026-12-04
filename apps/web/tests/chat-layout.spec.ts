@@ -44,11 +44,13 @@ test('长期时间线保持气泡分组、行内操作和独立的单行输入�
   const receipt = await rows.nth(1).locator('.thread-bubble').boundingBox()
   expect(receipt?.x).toBe(column?.x)
   const line = await page.locator('.composer-line').boundingBox()
-  const model = await page.getByRole('button', { name: '模型', exact: true }).boundingBox()
   expect(line?.height).toBe(46)
-  expect((model?.y ?? 0) + (model?.height ?? 0)).toBeLessThan(line!.y)
   expect(line!.y + line!.height).toBe(page.viewportSize()!.height - 16)
-  expect(line!.width).toBeLessThanOrEqual(780)
+  if (info.project.use.isMobile) expect(line!.width).toBeLessThanOrEqual(780)
+  else {
+    expect(line!.width).toBeGreaterThan(780)
+    expect(line!.width).toBeLessThanOrEqual(1080)
+  }
   expect(await page.locator('main').evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
   if (info.project.use.isMobile) {
     const actions = rows.nth(2).locator('.message-actions')
@@ -150,4 +152,52 @@ test('移动端长文本与表格消息气泡不被隐藏操作按钮挤压成�
     expect(box?.width ?? 0).toBeGreaterThanOrEqual(columnWidth * 0.72)
   }
   expect(await page.locator('main').evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
+})
+
+test('桌面端容器查询扩展宽屏列宽并保持顶栏呼吸间距与子会话对齐', async ({ page, gateway }, info) => {
+  test.skip(Boolean(info.project.use.isMobile), 'Desktop wide layout & header spacing')
+  await page.route('**/api/primary/bootstrap?*', async (route) => {
+    const response = await route.fetch()
+    const state = primaryBootstrapSchema.parse(await response.json())
+    const tailMessages = [{
+      id: 'wide-msg-1', localId: null, sessionId: state.session.id, turnId: null, seq: 1,
+      role: 'assistant' as const, attachments: [], createdAtMs: Date.now() - 60_000,
+      text: '这是一段足够长的消息文本，用来验证在宽屏桌面端容器宽度超过九百像素时，气泡最大宽度可以从原来的五百四十像素优雅扩展到七百四十像素。'
+        + '同时当窗口变窄或打开分栏子会话导致容器宽度小于九百像素时，气泡与消息列会自动收窄回紧凑阅读比例。',
+    }]
+    await route.fulfill({ response, json: { ...state, tailMessages, oldestLoadedSeq: 1, syncedSeq: 1 } })
+  })
+  await openDot(page, gateway)
+
+  const stage = page.locator('.conversation-stage')
+  const header = page.locator('.dot-header')
+  expect(await stage.evaluate((el) => getComputedStyle(el).getPropertyValue('--chat-header-height').trim())).toBe('72px')
+  await expect(header).toHaveCSS('height', '72px')
+  await expect(header).toHaveCSS('padding-top', '10px')
+
+  const wideColumn = await page.locator('.dot-column.thread-column').boundingBox()
+  const wideBubble = await page.locator('.thread-bubble').first().boundingBox()
+  expect(wideColumn!.width).toBe(1080)
+  expect(wideBubble!.width).toBeGreaterThan(540)
+  expect(wideBubble!.width).toBeLessThanOrEqual(740)
+
+  await page.setViewportSize({ width: 860, height: 800 })
+  const narrowColumn = await page.locator('.dot-column.thread-column').boundingBox()
+  const narrowBubble = await page.locator('.thread-bubble').first().boundingBox()
+  expect(narrowColumn!.width).toBeLessThanOrEqual(780)
+  expect(narrowBubble!.width).toBeLessThanOrEqual(540)
+
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const created = await gateway.request('task-threads', {
+    method: 'POST', body: { localId: 'align-thread', text: '对齐检查', title: '分栏对齐' },
+  })
+  expect(created.status).toBe(200)
+  await page.getByRole('button', { name: /^后台进行中|^任务与子会话/u }).click()
+  const drawer = page.getByRole('dialog', { name: '任务与子会话' })
+  await drawer.getByRole('button', { name: /分栏对齐/u }).first().click()
+  const taskHeader = page.locator('.task-pane-header')
+  await expect(taskHeader).toHaveCSS('height', '72px')
+  await expect(taskHeader).toHaveCSS('padding-top', '10px')
+  const splitColumn = await page.locator('.primary-conversation .dot-column.thread-column').boundingBox()
+  expect(splitColumn!.width).toBeLessThanOrEqual(780)
 })

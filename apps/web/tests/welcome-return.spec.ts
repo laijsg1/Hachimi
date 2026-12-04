@@ -118,3 +118,33 @@ test('切回前台超过 30 分钟触发软欢迎态，存在未发草稿时不�
   await expect(stage).toBeVisible()
   await expect(stage.getByRole('button', { name: '历史对话' })).toHaveAttribute('data-visible', 'true')
 })
+
+test('启动延迟期间展示猫看落叶开屏，连接后无缝进入且断线不再闪回开屏', async ({ page, gateway }) => {
+  await openDot(page, gateway)
+
+  const gate = Promise.withResolvers<void>()
+  await page.route('**/api/primary/bootstrap?*', async (route) => {
+    await gate.promise
+    await route.continue()
+  }, { times: 1 })
+
+  await page.reload()
+  const splash = page.locator('.boot-splash')
+  await expect(splash).toBeVisible()
+  await expect(splash.locator('.welcome-hero')).toHaveAttribute('src', '/pixels/welcome-hero.webp')
+  await expect(splash.getByRole('status')).toHaveText('加载中…')
+  await expect(page.locator('.dot-header')).toHaveCount(0)
+  await expect(page.getByText('重连中')).toHaveCount(0)
+  await expect(page.getByRole('textbox', { name: '任务' })).toHaveCount(0)
+
+  gate.resolve()
+  await waitForConnected(page)
+  await expect(splash).toHaveCount(0)
+
+  const composer = page.getByRole('textbox', { name: '任务' })
+  await composer.fill('断线保留的草稿')
+  await gateway.restart()
+  await expect(splash).toHaveCount(0)
+  await expect(composer).toHaveValue('断线保留的草稿')
+  await waitForConnected(page)
+})

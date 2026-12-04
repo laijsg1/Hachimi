@@ -64,7 +64,7 @@ export function syncConnectorTools(input: unknown[], prior: StoredTool[], redact
       name, description: description?.trim().slice(0, 4096) || name, inputSchema, inputSchemaHash, definitionHash,
       outputFields: fields, classifiedAccess, version, approvalOverride, annotations,
       access: approvalOverride ?? classifiedAccess,
-      granted: preserve ? old.granted : Boolean(toolkit && !old && classifiedAccess === 'read'),
+      granted: preserve ? old.granted : !old && (toolkit === undefined || classifiedAccess === 'read'),
       schemaChanged: changed || Boolean(old?.schemaChanged),
     })
   }
@@ -79,6 +79,22 @@ export function changeGrants(previous: StoredTool[], changes: AppGrants) {
     byName.set(name, { ...tool, granted, access: access ?? tool.access, approvalOverride: access ?? tool.approvalOverride, schemaChanged: granted ? false : tool.schemaChanged })
   }
   return [...byName.values()]
+}
+
+export function grantApproval(label: string, previous: readonly StoredTool[], next: readonly StoredTool[]) {
+  const prior = new Map(previous.map((tool) => [tool.name, tool]))
+  const changes = next.flatMap(({ name, granted, access, classifiedAccess }) => {
+    const old = prior.get(name)!
+    const enablesWrite = classifiedAccess === 'write' && granted && (!old.granted || old.schemaChanged)
+    const removesApproval = old.access === 'write' && access === 'read'
+    if (!enablesWrite && !removesApproval) return []
+    return [name + (access === 'read' ? '（免逐次确认）' : '（执行前确认）')]
+  })
+  if (!changes.length) return undefined
+  return {
+    action: `修改「${label}」的写入工具权限`,
+    targetSummary: '涉及工具：' + changes.join('、') + '\n这些工具可以修改外部应用的数据。',
+  }
 }
 
 export function toolView({ name, description, inputSchemaHash, access, granted, schemaChanged }: StoredTool): AppTool {

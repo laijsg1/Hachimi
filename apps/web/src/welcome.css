@@ -1,3 +1,33 @@
+.boot-splash {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: var(--background);
+}
+
+.boot-splash-label {
+  color: var(--muted-foreground);
+  font-size: 13.5px;
+  letter-spacing: 0.01em;
+}
+
+.dot-shell:not(.boot-splash) {
+  animation: dot-workbench-enter 200ms ease-out;
+}
+
+@keyframes dot-workbench-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot-shell:not(.boot-splash) {
+    animation-duration: 0s;
+  }
+}
+
 .dot-welcome {
   justify-content: safe center;
 }

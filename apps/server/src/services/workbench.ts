@@ -1,9 +1,9 @@
-import type { PrimaryMessageRequest, SessionConfigPatch } from '@hachimi/protocol'
-import { projectTaskThreadMessage, v2CapabilitiesSchema } from '@hachimi/protocol'
+import type { PrimaryMessageRequest, SessionConfigPatch, TaskThread } from '@hachimi/protocol'
+import { modelCapabilitiesResponseSchema, projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1, v2CapabilitiesSchema } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { readTransaction, transaction } from '../db/database.ts'
 import { recordReportDownload } from '../db/model-arm-stats.ts'
-import { readModelCapability } from '../db/model-capabilities.ts'
+import { listModelCapabilities, readModelCapability } from '../db/model-capabilities.ts'
 import { bootstrapPrimary } from '../db/primary-read.ts'
 import { listTaskPanel, listTasks } from '../db/primary-tasks.ts'
 import { listMessagesV2 } from '../db/sessions.ts'
@@ -43,13 +43,33 @@ export function createWorkbench(ctx: {
         routerModelCoordinationEnabled: primary.routerEnabled, memoryEnabled: true, protocolVersions: [1, 2],
       })
     },
-    bootstrap(limit: number, taskLimit: number, taskThreads = false) {
-      const result = bootstrapPrimary(db, sessionId, ctx.epoch, limit, taskLimit, Date.now(), taskThreads)
-      return taskThreads ? result : { ...result, tailMessages: result.tailMessages.map(projectTaskThreadMessage) }
+    modelCapabilities() {
+      return readTransaction(db, () => {
+        const { providerVersion } = readSessionConfig(db)
+        return modelCapabilitiesResponseSchema.parse({
+          providerVersion,
+          models: listModelCapabilities(db, providerVersion),
+        })
+      })
     },
-    messages(page: MessagePage, taskThreads = false) {
+    bootstrap(limit: number, taskLimit: number, taskThreads: boolean | 0 | 1 | 2 = false) {
+      const mode = taskThreads === true ? 2 : taskThreads === false ? 0 : taskThreads
+      const result = bootstrapPrimary(db, sessionId, ctx.epoch, limit, taskLimit, Date.now(), mode > 0)
+      if (mode === 2) return result
+      if (mode === 1) {
+        return {
+          ...result,
+          tailMessages: result.tailMessages.map(projectTaskThreadMessageV1),
+          ...(result.taskThreads && { taskThreads: result.taskThreads.map(projectTaskThreadV1) as TaskThread[] }),
+        }
+      }
+      return { ...result, tailMessages: result.tailMessages.map(projectTaskThreadMessage) }
+    },
+    messages(page: MessagePage, taskThreads: boolean | 0 | 1 | 2 = false) {
+      const mode = taskThreads === true ? 2 : taskThreads === false ? 0 : taskThreads
       const messages = listMessagesV2(db, sessionId, page)
-      return taskThreads ? messages : messages.map(projectTaskThreadMessage)
+      if (mode === 2) return messages
+      return messages.map(mode === 1 ? projectTaskThreadMessageV1 : projectTaskThreadMessage)
     },
     tasks(limit: number, offset: number, panel = false) {
       return readTransaction(db, () => panel ? listTaskPanel(db, sessionId, limit, offset) : listTasks(db, sessionId, limit, offset, true))

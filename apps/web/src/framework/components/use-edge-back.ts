@@ -29,7 +29,6 @@ export function useEdgeBack<T extends HTMLElement = HTMLElement>(enabled: boolea
       const target = event.target
       if (event.touches.length !== 1 || !touch || !(target instanceof Element)
         || (swipe === 'back' && touch.clientX > 24)
-        || (swipe === 'open-right' && touch.clientX < document.documentElement.clientWidth - 24)
         || target.closest('pre, textarea, input, select, button, a, canvas, [contenteditable], [role="separator"], table')
         || (swipe === 'close-right' ? target.closest('dialog') !== element : document.querySelector('dialog[open]'))
         || document.querySelector('[role="listbox"]:not([hidden]), .task-thread-recents[open]')
@@ -56,7 +55,10 @@ export function useEdgeBack<T extends HTMLElement = HTMLElement>(enabled: boolea
     }
 
     function finish() {
-      const complete = tracking?.moved && tracking.offset >= Math.min(110, (element?.clientWidth ?? 385) * 0.28)
+      const limit = swipe === 'open-right'
+        ? Math.min(90, (element?.clientWidth ?? 385) * 0.22)
+        : Math.min(110, (element?.clientWidth ?? 385) * 0.28)
+      const complete = tracking?.moved && tracking.offset >= limit
       reset()
       if (complete) onBack()
     }

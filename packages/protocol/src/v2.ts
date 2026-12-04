@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { attachmentSchema, idSchema, messageSchema, permissionRequestSchema, sessionSchema, timestampMsSchema, turnSchema } from './entities.ts'
 
-import { projectDirectorySchema, taskThreadAnchorMetaSchema, taskThreadListSchema } from './task-threads.ts'
+import { projectDirectorySchema, routingModeSchema, taskThreadAnchorMetaSchema, taskThreadListSchema } from './task-threads.ts'
 
 export const turnStatusV2Schema = z.enum([
   'queued', 'running', 'cancelling', 'completed', 'cancelled', 'failed', 'interrupted', 'interrupted_unknown',
@@ -95,24 +95,34 @@ export const primaryMessageRequestSchema = z.strictObject({
   localId: idSchema.max(160), text: z.string().max(32768).optional(), attachmentIds: attachmentIdsSchema.optional(), desktop: z.boolean().optional(),
   replyToMessageId: idSchema.optional(),
 }).refine(({ text, attachmentIds }) => Boolean(text?.trim() || attachmentIds?.length))
+export const cancelTurnRequestSchema = z.strictObject({ expectedTurnId: idSchema, expectedGeneration: z.int().positive() })
+export const steerRequestSchema = cancelTurnRequestSchema.extend({ instruction: z.string().trim().min(1).max(32768) })
+export { routingModeSchema }
+export const sessionConfigPatchSchema = z.strictObject({
+  model: idSchema.optional(), thoughtLevel: idSchema.optional(), routingMode: routingModeSchema.optional(),
+})
 export const taskThreadCreateSchema = z.strictObject({
   ...primaryMessageRequestSchema.shape,
   fromMessageId: idSchema.optional(),
   title: taskThreadAnchorMetaSchema.shape.title.optional(),
   cwd: projectDirectorySchema.optional(),
+  config: sessionConfigPatchSchema.optional(),
 }).refine(({ fromMessageId, text, attachmentIds }) => Boolean(fromMessageId || text?.trim() || attachmentIds?.length))
 export type TaskThreadCreate = z.infer<typeof taskThreadCreateSchema>
-
-export const cancelTurnRequestSchema = z.strictObject({ expectedTurnId: idSchema, expectedGeneration: z.int().positive() })
-export const steerRequestSchema = cancelTurnRequestSchema.extend({ instruction: z.string().trim().min(1).max(32768) })
-export const routingModeSchema = z.enum(['auto', 'pinned'])
-export const sessionConfigPatchSchema = z.strictObject({
-  model: idSchema.optional(), thoughtLevel: idSchema.optional(), routingMode: routingModeSchema.optional(),
+export const taskThreadStartRequestSchema = z.strictObject({
+  cwd: projectDirectorySchema.optional(),
+  config: sessionConfigPatchSchema.optional(),
 })
+export type TaskThreadStartRequest = z.infer<typeof taskThreadStartRequestSchema>
 export const configOptionSchema = z.strictObject({
   configId: idSchema, currentValue: idSchema,
   options: z.array(z.strictObject({ value: idSchema, name: idSchema })),
 })
+export const modelCapabilitiesResponseSchema = z.strictObject({
+  providerVersion: idSchema.nullable(),
+  models: z.record(idSchema, z.strictObject({ thoughtOptions: configOptionSchema.nullable() })),
+})
+export type ModelCapabilitiesResponse = z.infer<typeof modelCapabilitiesResponseSchema>
 export const sessionConfigSchema = z.strictObject({
   routingMode: routingModeSchema.default('auto'),
   model: idSchema.nullable(), thoughtLevel: idSchema.nullable(),

@@ -8,6 +8,7 @@ import { isActiveTurn, legacyMemoryStateSchema, memoryStateSchema, messageV2Sche
 import type { MessageV2, TurnV2 } from './v2.ts'
 
 import { taskThreadUpdatedFrameSchema } from './task-threads.ts'
+import type { TaskThread } from './task-threads.ts'
 
 const persistent = { version: z.literal(2), kind: z.literal('persistent') }
 const ephemeral = { version: z.literal(2), kind: z.literal('ephemeral') }
@@ -44,6 +45,22 @@ export const v2WsFrameSchema = wsFrameV2Schema
 
 export type WsFrameV2 = z.infer<typeof wsFrameV2Schema>
 export type WsPersistentFrameV2 = z.infer<typeof wsPersistentFrameV2Schema>
+
+export function projectTaskThreadV1<T extends { status: TaskThread['status']; launchState?: unknown; config?: unknown }>(thread: T): Omit<T, 'launchState' | 'config'> {
+  const { launchState: _launchState, config: _config, ...rest } = thread
+  return {
+    ...rest,
+    status: thread.status === 'pending_start' ? 'idle' : thread.status,
+  }
+}
+
+export function projectTaskThreadMessageV1(message: MessageV2): MessageV2 {
+  if (message.kind !== 'task_thread_anchor' || !message.taskThread) return message
+  return {
+    ...message,
+    taskThread: projectTaskThreadV1(message.taskThread) as MessageV2['taskThread'],
+  }
+}
 
 export function projectTaskThreadMessage(message: MessageV2): MessageV2 {
   if (message.kind !== 'task_thread_anchor') return message

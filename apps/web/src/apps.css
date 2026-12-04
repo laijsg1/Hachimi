@@ -9,7 +9,8 @@
 .apps-card form,
 .apps-card-heading,
 .apps-card > label,
-.apps-tools {
+.apps-tools,
+.mcp-tools-details {
   width: 100%;
   min-width: 0;
 }
@@ -142,4 +143,22 @@
 
 .app-catalog > li {
   min-width: 0;
+}
+
+.mcp-tool-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin-top: 0.5rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.mcp-tool-chip {
+  background: var(--secondary);
+  color: var(--foreground);
+  border-radius: 0.5rem;
+  padding: 0.25rem 0.5rem;
+  font-size: 0.75rem;
+  word-break: break-all;
 }

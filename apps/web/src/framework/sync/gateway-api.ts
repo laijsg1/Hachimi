@@ -1,12 +1,14 @@
 import {
-  desktopFocusResponseSchema, desktopTicketV2ResponseSchema, desktopViewsResponseSchema,
-  cronJobSchema, memoryStateSchema, messageV2Schema, permissionRequestSchema, primaryBootstrapSchema,
-  primaryMessageResponseSchema, taskPanelResponseSchema, sessionConfigSchema, uploadedAttachmentSchema,
-  v2CapabilitiesSchema, wsTicketSchema, taskSourceSchema, taskSourceTitleSchema, taskThreadBootstrapSchema, taskThreadSchema,
+  cronJobSchema, desktopFocusResponseSchema, desktopTicketV2ResponseSchema, desktopViewsResponseSchema,
+  memoryStateSchema, messageV2Schema, modelCapabilitiesResponseSchema, permissionRequestSchema,
+  primaryBootstrapSchema, primaryMessageResponseSchema, taskPanelResponseSchema, sessionConfigSchema,
+  turnV2Schema, uploadedAttachmentSchema, v2CapabilitiesSchema, wsTicketSchema, taskSourceSchema,
+  taskSourceTitleSchema, taskThreadBootstrapSchema, taskThreadSchema,
 } from '@hachimi/protocol'
 import type {
   DesktopFocusRequest, DesktopMode, DesktopTicketRequest, PermissionDecision,
-  PrimaryBootstrap, PrimaryMessageRequest, SessionConfigPatch, TaskThread, TaskThreadCreate,
+  PrimaryBootstrap, PrimaryMessageRequest, SessionConfigPatch,
+  TaskThread, TaskThreadCompactRequest, TaskThreadCreate, TaskThreadStartRequest,
 } from '@hachimi/protocol'
 import { automationApi } from './automation-api.ts'
 import { appsApi } from './apps-api.ts'
@@ -39,6 +41,9 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     vault: vaultApi(request),
     async capabilities() {
       return v2CapabilitiesSchema.parse(await request('v2/capabilities?waitForModels=0', { timeoutMs: 20_000 }))
+    },
+    async modelCapabilities() {
+      return modelCapabilitiesResponseSchema.parse(await request('v2/model-capabilities'))
     },
     async desktopTicket(mode: DesktopMode, deviceId: string) {
       return wsTicketSchema.parse(await request('desktop/ticket', { method: 'POST', body: { mode, deviceId } }))
@@ -92,12 +97,12 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     async bootstrap(sessionId?: string): Promise<PrimaryBootstrap & { taskThread?: TaskThread }> {
       const tail = '/bootstrap?limit=' + historyPageSize + '&taskLimit=' + taskPageSize
       return sessionId
-        ? taskThreadBootstrapSchema.parse(await request(sessionPath(sessionId) + tail))
-        : primaryBootstrapSchema.parse(await request('primary' + tail + '&taskThreads=1'))
+        ? taskThreadBootstrapSchema.parse(await request(sessionPath(sessionId) + tail + '&taskThreadsV2=1'))
+        : primaryBootstrapSchema.parse(await request('primary' + tail + '&taskThreads=1&taskThreadsV2=1'))
     },
     async messages(direction: 'after' | 'before', seq: number, limit: number, sessionId?: string) {
       const query = direction + '_seq=' + seq + '&limit=' + limit
-      const response = await request(sessionPath(sessionId) + '/messages?' + query + (sessionId ? '' : '&taskThreads=1'))
+      const response = await request(sessionPath(sessionId) + '/messages?' + query + (sessionId ? '' : '&taskThreads=1&taskThreadsV2=1'))
       return readList(response, 'messages', messageV2Schema)
     },
     async taskPanel(offset: number, signal?: AbortSignal, sessionId?: string) {
@@ -114,10 +119,39 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
       return taskSourceTitleSchema.parse(await request('task-threads/source/' + encodeURIComponent(id) + '?title=1'))
     },
     async createThread(body: TaskThreadCreate) {
-      const response = await request('task-threads', { method: 'POST', body })
+      const response = await request('task-threads?taskThreadsV2=1', { method: 'POST', body })
+      if (typeof response !== 'object' || response === null || !('taskThread' in response)
+        || !('message' in response) || !('turn' in response)) throw new Error('网关响应无效')
+      const { taskThread, message, turn, ...extra } = response as { taskThread: unknown; message: unknown; turn: unknown }
+      if (Object.keys(extra).length > 0) throw new Error('网关响应无效')
+      return {
+        taskThread: taskThreadSchema.parse(taskThread),
+        message: message === null ? null : messageV2Schema.parse(message),
+        turn: turn === null ? null : turnV2Schema.parse(turn),
+      }
+    },
+    async patchThreadConfig(sessionId: string, body: SessionConfigPatch) {
+      const response = await request(sessionPath(sessionId) + '/config', { method: 'PATCH', body })
       if (typeof response !== 'object' || response === null || !('taskThread' in response)) throw new Error('网关响应无效')
-      const { taskThread, ...admitted } = response
-      return { ...primaryMessageResponseSchema.parse(admitted), taskThread: taskThreadSchema.parse(taskThread) }
+      return taskThreadSchema.parse(response.taskThread)
+    },
+    async startThread(sessionId: string, body: TaskThreadStartRequest = {}) {
+      const response = await request(sessionPath(sessionId) + '/start', { method: 'POST', body })
+      if (typeof response !== 'object' || response === null || !('taskThread' in response)) throw new Error('网关响应无效')
+      const { taskThread, message, turn } = response as { taskThread: unknown; message?: unknown; turn?: unknown }
+      return {
+        taskThread: taskThreadSchema.parse(taskThread),
+        message: message ? messageV2Schema.parse(message) : null,
+        turn: turn ? turnV2Schema.parse(turn) : null,
+      }
+    },
+    async dismissThread(sessionId: string) {
+      const response = await request(sessionPath(sessionId) + '/dismiss', { method: 'POST', body: {} })
+      if (typeof response !== 'object' || response === null || !('taskThread' in response)) throw new Error('网关响应无效')
+      return taskThreadSchema.parse(response.taskThread)
+    },
+    async compactThread(sessionId: string, body: TaskThreadCompactRequest) {
+      return primaryMessageResponseSchema.parse(await request(sessionPath(sessionId) + '/compact', { method: 'POST', body }))
     },
     async taskAction(id: string, expectedGeneration: number, instruction?: string, sessionId?: string) {
       const action = instruction === undefined ? 'cancel' : 'steer'

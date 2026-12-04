@@ -20,7 +20,8 @@ const writeKinds = new Set<ToolKind>(['execute', 'edit', 'delete', 'move', 'othe
 const maxResultBytes = 1024 * 1024
 
 export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: AbortSignal, stream: { published?: string },
-  { cwd, directory, thread, project, syncDirectory, nativeScoped, cleanup }: Exclude<Awaited<ReturnType<typeof prepareWorkerAttempt>>, { error: string }>) {
+  { cwd, directory, thread, project, syncDirectory, nativeScoped, cleanup, input }: Exclude<Awaited<ReturnType<typeof prepareWorkerAttempt>>, { error: string }>) {
+  const compact = input.operationKind === 'compact'
   const { db } = ctx
   const collapser = new EventCollapser()
   const traceWebTool = createWebToolTrace(task, collapser)
@@ -29,7 +30,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   let preview = ''
   const opening = readRootOpening(db, task)
   let previewTimer: ReturnType<typeof setTimeout> | undefined
-  let previewSuppressed = false
+  let previewSuppressed = compact
   let resultBytes = 0
   let lastActivity = 0
   const reportedOperations = new Set<string>()
@@ -102,7 +103,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
           }
         } else {
           progress.observe(event.summary ?? event.label)
-          if (event.summary) {
+          if (!compact && event.summary) {
             if (thread && setTaskThreadStatusLabel(db, task.sessionId, event.summary, now)) {
               ctx.threadHooks?.publish(task.sessionId)
             }
@@ -111,7 +112,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
       },
       onPermission(request, requestSignal) {
         const permissionSignal = AbortSignal.any([signal, requestSignal])
-        if (permissionSignal.aborted || previewSuppressed) return Promise.resolve({ outcome: 'cancelled' })
+        if (permissionSignal.aborted || previewSuppressed || compact) return Promise.resolve({ outcome: 'cancelled' })
         const { toolCallId, name, title } = request.toolCall
         const identity = collapser.toolIdentity(request.sessionId, toolCallId)
         const tool = name ?? identity?.name ?? title ?? identity?.title

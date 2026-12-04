@@ -2,7 +2,10 @@ import { parseModelJson } from '../acp/model-json.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { isActiveTurn, replyPreview } from '@hachimi/protocol'
-import type { MessageV2, PrimaryMessageRequest, TaskSource, TaskThreadCreate, TurnV2 } from '@hachimi/protocol'
+import type {
+  MessageV2, PrimaryMessageRequest, SessionConfigPatch, TaskSource, TaskThreadCompactRequest,
+  TaskThreadCreate, TaskThreadStartRequest, TurnV2,
+} from '@hachimi/protocol'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import { readTransaction, transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
@@ -10,8 +13,14 @@ import { bootstrapPrimary } from '../db/primary-read.ts'
 import { findTask, listTaskPanel, listTasks } from '../db/primary-tasks.ts'
 import { listMessagesV2 } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
-import { admitTaskThreadMessage, createTaskThreadInTransaction, existingTaskThreadCreation, existingTaskThreadFromSource, taskThreadSource } from '../db/task-thread-admission.ts'
-import { findTaskThread, listTaskThreads, pendingTaskThreadTitles, recentTaskDirectories, renameTaskThread } from '../db/task-threads.ts'
+import {
+  admitTaskThreadCompact, admitTaskThreadMessage, createTaskThreadInTransaction,
+  existingTaskThreadCreation, existingTaskThreadFromSource, startTaskThreadInTransaction, taskThreadSource,
+} from '../db/task-thread-admission.ts'
+import {
+  dismissTaskThreadInTransaction, findTaskThread, listTaskThreads, patchTaskThreadConfig,
+  pendingTaskThreadTitles, recentTaskDirectories, renameTaskThread,
+} from '../db/task-threads.ts'
 import { maxPromptBytes } from './attachments.ts'
 import { contextEnvelope } from './context-envelope.ts'
 import type { GatewayEvents } from './gateway-events.ts'
@@ -22,7 +31,7 @@ type ProjectDirectory = { cwd: string; branchLabel: string | null }
 
 export type TaskThreadHooks = {
   publish: (sessionId: string) => void
-  created: (result: Admitted & { anchor: MessageV2 }) => void
+  created: (result: { anchor: MessageV2; turn?: TurnV2 | null; message?: MessageV2 | null }) => void
   directory: (cwd: string) => ProjectDirectory
   desktopEnabled: boolean
   workerEnabled: boolean
@@ -35,6 +44,13 @@ function rejected(result: string): never {
   if (result === 'invalid_reply_target') throw new WorkbenchError(409, 'invalid_reply_target')
   if (result === 'invalid_attachment') throw new WorkbenchError(409, '附件不可用或已经绑定')
   if (result === 'prompt_too_large') throw new WorkbenchError(413, '执行输入过大')
+  if (result === 'invalid_model') throw new WorkbenchError(409, '执行器尚未提供指定模型')
+  if (result === 'invalid_thought') throw new WorkbenchError(409, '执行器尚未提供指定思考档位')
+  if (result === 'invalid_config') throw new WorkbenchError(400, '模型路由配置无效')
+  if (result === 'cancelled') throw new WorkbenchError(409, '子任务卡片已取消')
+  if (result === 'started') throw new WorkbenchError(409, '子任务已启动，无法取消卡片')
+  if (result === 'not_started') throw new WorkbenchError(409, '子任务尚未启动或已取消')
+  if (result === 'busy') throw new WorkbenchError(409, '子任务正在执行中，请等待当前任务结束后再试')
   throw new WorkbenchError(404, '子任务会话不存在')
 }
 
@@ -66,9 +82,10 @@ export function createTaskThreadOrchestrator(ctx: {
     events.persistent({ type: 'task_thread.updated', taskThread: thread })
   }
 
-  function created(result: Admitted & { anchor: MessageV2 }) {
+  function created(result: { anchor: MessageV2; turn?: TurnV2 | null; message?: MessageV2 | null }) {
     ctx.timeline(result.anchor)
-    ctx.admitted(result)
+    if (result.turn && result.message) ctx.admitted({ turn: result.turn, message: result.message })
+    else if (result.anchor.taskThread) publish(result.anchor.taskThread.sessionId)
   }
 
   function directory(cwd: string) {
@@ -188,6 +205,47 @@ export function createTaskThreadOrchestrator(ctx: {
       const result = admitTaskThreadMessage(db, owned(id).sessionId, request, options(request))
       if (result.result !== 'created' && result.result !== 'existing') return rejected(result.result)
       if (result.result === 'created') ctx.admitted(result)
+      return { message: result.message, turn: result.turn }
+    },
+    patchConfig(id: string, patch: SessionConfigPatch) {
+      const target = owned(id)
+      const result = patchTaskThreadConfig(db, target.sessionId, sessionId, patch, Date.now())
+      if (result.result !== 'updated' && result.result !== 'unchanged') return rejected(result.result)
+      if (result.result === 'updated') publish(target.sessionId)
+      return { taskThread: result.taskThread }
+    },
+    start(id: string, request: TaskThreadStartRequest) {
+      shutdown.throwIfAborted()
+      if (!ctx.workerEnabled) throw new WorkbenchError(503, 'Worker 执行器隔离能力尚未启用')
+      const target = owned(id)
+      const result = startTaskThreadInTransaction(db, sessionId, target.sessionId, request, {
+        now: Date.now(), runEpoch: epoch, desktopEnabled: ctx.desktopEnabled, maxPromptBytes, directory,
+      })
+      if (result.result !== 'started' && result.result !== 'existing') return rejected(result.result)
+      if (result.result === 'started') {
+        ctx.admitted({ turn: result.turn, message: result.message })
+        const raw = readTransaction(db, () => db.prepare('SELECT needs_title, initial_brief, source_message_id FROM task_threads WHERE session_id = ?').get(target.sessionId))
+        if (raw?.needs_title === 1) {
+          const inherited = typeof raw.source_message_id === 'string' ? source(target.sessionId, false) : undefined
+          inferTitle(target.sessionId, typeof raw.initial_brief === 'string' ? raw.initial_brief : '', inherited)
+        }
+      }
+      return { taskThread: result.taskThread, message: result.message, turn: result.turn }
+    },
+    dismiss(id: string) {
+      const target = owned(id)
+      const result = dismissTaskThreadInTransaction(db, sessionId, target.sessionId, Date.now())
+      if (result.result !== 'dismissed' && result.result !== 'existing') return rejected(result.result)
+      if (result.result === 'dismissed') publish(target.sessionId)
+      return { taskThread: result.taskThread }
+    },
+    compact(id: string, request: TaskThreadCompactRequest) {
+      shutdown.throwIfAborted()
+      if (!ctx.workerEnabled) throw new WorkbenchError(503, 'Worker 执行器隔离能力尚未启用')
+      const target = owned(id)
+      const result = admitTaskThreadCompact(db, sessionId, target.sessionId, request, { now: Date.now(), runEpoch: epoch })
+      if (result.result !== 'created' && result.result !== 'existing') return rejected(result.result)
+      if (result.result === 'created') ctx.admitted({ turn: result.turn, message: result.message })
       return { message: result.message, turn: result.turn }
     },
     stop(id: string, target: string, generation: number, instruction?: string) {

@@ -2,11 +2,17 @@ import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { transaction } from './database.ts'
 import { limitBytes } from './context-text.ts'
+import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
+import { readModelCapability } from './model-capabilities.ts'
+import { workerMemoryPrivacyRevision } from './memory-items.ts'
+import type { RoutingInput } from './model-routing-input.ts'
+import { readSessionConfig } from './workbench-state.ts'
 import { replyPreview, taskThreadSchema } from '@hachimi/protocol'
+import type { SessionConfigPatch, TaskThreadModelConfig } from '@hachimi/protocol'
 
 const activeWindowMs = 7 * 86_400_000
 type Row = Record<string, SQLOutputValue>
-const fields = `tt.*, CASE
+const legacyFields = `tt.*, CASE
   WHEN EXISTS (
     SELECT 1 FROM permission_requests p JOIN turns t ON t.id = p.turn_id
     WHERE p.session_id = tt.session_id AND p.status = 'pending' AND p.expires_at_ms > ?
@@ -16,6 +22,22 @@ const fields = `tt.*, CASE
   WHEN EXISTS (SELECT 1 FROM turns WHERE session_id = tt.session_id AND execution_status = 'queued') THEN 'queued'
   ELSE coalesce((SELECT execution_status FROM turns WHERE session_id = tt.session_id ORDER BY rowid DESC LIMIT 1), 'idle')
 END AS status`
+const fields = `tt.*, CASE
+  WHEN tt.launch_state = 'pending' THEN 'pending_start'
+  WHEN tt.launch_state = 'cancelled' THEN 'cancelled'
+  WHEN EXISTS (
+    SELECT 1 FROM permission_requests p JOIN turns t ON t.id = p.turn_id
+    WHERE p.session_id = tt.session_id AND p.status = 'pending' AND p.expires_at_ms > ?
+      AND p.run_epoch = t.run_epoch AND t.execution_status = 'running'
+  ) THEN 'awaiting_permission'
+  WHEN EXISTS (SELECT 1 FROM turns WHERE session_id = tt.session_id AND execution_status IN ('running','cancelling')) THEN 'running'
+  WHEN EXISTS (SELECT 1 FROM turns WHERE session_id = tt.session_id AND execution_status = 'queued') THEN 'queued'
+  ELSE coalesce((SELECT execution_status FROM turns WHERE session_id = tt.session_id ORDER BY rowid DESC LIMIT 1), 'idle')
+END AS status`
+
+function threadFields(db: DatabaseSync) {
+  return Number(db.prepare('PRAGMA user_version').get()?.user_version) >= taskThreadsV2Version ? fields : legacyFields
+}
 
 function extractLatestPreview(raw: unknown) {
   if (typeof raw !== 'string' || !raw.trim()) return null
@@ -40,20 +62,26 @@ function taskThread(row: Row) {
   return taskThreadSchema.parse({
     sessionId: row.session_id, anchorMessageId: row.anchor_message_id, title: row.title, cwd: row.cwd,
     branchLabel: row.branch_label, statusLabel: row.status_label, status: row.status === 'interrupted' ? 'interrupted_unknown' : row.status,
+    launchState: typeof row.launch_state === 'string' ? row.launch_state : 'started',
+    config: {
+      routingMode: row.routing_mode === 'pinned' ? 'pinned' : 'auto',
+      model: row.pinned_model ?? null,
+      thoughtLevel: row.pinned_thought_level ?? null,
+    },
     version: row.version, lastActiveAtMs: row.last_active_at_ms, createdAtMs: row.created_at_ms, updatedAtMs: row.updated_at_ms,
     latestPreview: extractLatestPreview(row.latest_preview),
   })
 }
 
 export function findTaskThread(db: DatabaseSync, sessionId: string, primarySessionId?: string, now = Date.now()) {
-  const row = db.prepare('SELECT ' + fields + ' FROM task_threads tt WHERE session_id = ?'
+  const row = db.prepare('SELECT ' + threadFields(db) + ' FROM task_threads tt WHERE session_id = ?'
     + (primarySessionId === undefined ? '' : ' AND primary_session_id = ?'))
     .get(now, sessionId, ...(primarySessionId === undefined ? [] : [primarySessionId]))
   return row && taskThread(row)
 }
 
 export function anchorMetadata(db: DatabaseSync, anchorMessageId: string) {
-  const row = db.prepare('SELECT ' + fields + ' FROM task_threads tt WHERE anchor_message_id = ?').get(Date.now(), anchorMessageId)
+  const row = db.prepare('SELECT ' + threadFields(db) + ' FROM task_threads tt WHERE anchor_message_id = ?').get(Date.now(), anchorMessageId)
   if (!row) return
   const { anchorMessageId: _anchor, createdAtMs: _created, updatedAtMs: _updated, ...metadata } = taskThread(row)
   return metadata
@@ -61,8 +89,8 @@ export function anchorMetadata(db: DatabaseSync, anchorMessageId: string) {
 
 export function listTaskThreads(db: DatabaseSync, primarySessionId: string, now = Date.now()) {
   return db.prepare(`
-    SELECT * FROM (SELECT ${fields} FROM task_threads tt WHERE primary_session_id = ?)
-    WHERE last_active_at_ms > ? OR status IN ('awaiting_permission','running','queued')
+    SELECT * FROM (SELECT ${threadFields(db)} FROM task_threads tt WHERE primary_session_id = ?)
+    WHERE last_active_at_ms > ? OR status IN ('pending_start','awaiting_permission','running','queued')
     ORDER BY CASE status WHEN 'awaiting_permission' THEN 0 WHEN 'running' THEN 1 ELSE 2 END,
       last_active_at_ms DESC, session_id
   `).all(now, primarySessionId, now - activeWindowMs).map(taskThread)
@@ -152,4 +180,156 @@ export function readThreadForRouter(db: DatabaseSync, sessionId: string, limit: 
     messages.unshift(preview)
   }
   return page
+}
+
+export function threadRoutingInput(config: TaskThreadModelConfig): RoutingInput {
+  return {
+    routingMode: config.routingMode,
+    pinnedModel: config.routingMode === 'pinned' ? config.model : null,
+    pinnedThoughtLevel: config.routingMode === 'pinned' ? config.thoughtLevel : null,
+  }
+}
+
+export function resolveThreadModelConfig(
+  db: DatabaseSync,
+  current: TaskThreadModelConfig,
+  patch: SessionConfigPatch,
+): { result: 'ok'; config: TaskThreadModelConfig } | { result: 'invalid_config' | 'invalid_model' | 'invalid_thought' } {
+  const selecting = Boolean(patch.model || patch.thoughtLevel)
+  if (patch.routingMode === 'auto' && selecting) return { result: 'invalid_config' }
+  const globalConfig = readSessionConfig(db)
+  const { modelConfig } = globalConfig
+  const modelKnown = (id: string) => Boolean(
+    modelConfig?.options.some(({ value }) => value === id) || readModelCapability(db, globalConfig.providerVersion, id),
+  )
+  if (patch.model && !modelKnown(patch.model)) return { result: 'invalid_model' }
+  const routingMode = selecting ? 'pinned' : patch.routingMode ?? current.routingMode
+  if (routingMode === 'auto') return { result: 'ok', config: { routingMode: 'auto', model: null, thoughtLevel: null } }
+
+  const defaultModel = modelConfig?.currentValue ?? globalConfig.model ?? null
+  const model = patch.model ?? current.model ?? defaultModel
+  if (!model || (modelConfig && !modelKnown(model))) return { result: 'invalid_model' }
+
+  const capability = readModelCapability(db, globalConfig.providerVersion, model)
+  const fallbackOptions = model === (globalConfig.model ?? defaultModel) ? globalConfig.thoughtLevelConfig : null
+  const thoughtOptions = capability ? capability.thoughtOptions : fallbackOptions
+  if (patch.thoughtLevel !== undefined) {
+    if (!thoughtOptions?.options.some(({ value }) => value === patch.thoughtLevel)) return { result: 'invalid_thought' }
+    return { result: 'ok', config: { routingMode: 'pinned', model, thoughtLevel: patch.thoughtLevel } }
+  }
+  const sameModel = model === current.model
+  const inheritedThought = sameModel && current.routingMode === 'pinned' ? current.thoughtLevel : null
+  const thoughtLevel = inheritedThought && thoughtOptions?.options.some(({ value }) => value === inheritedThought)
+    ? inheritedThought : null
+  return { result: 'ok', config: { routingMode: 'pinned', model, thoughtLevel } }
+}
+
+export function patchTaskThreadConfig(
+  db: DatabaseSync,
+  sessionId: string,
+  primarySessionId: string,
+  patch: SessionConfigPatch,
+  now: number,
+) {
+  return transaction(db, () => {
+    const current = findTaskThread(db, sessionId, primarySessionId, now)
+    if (!current) return { result: 'missing' } as const
+    if (current.launchState === 'cancelled') return { result: 'cancelled' } as const
+    const resolved = resolveThreadModelConfig(db, current.config, patch)
+    if (resolved.result !== 'ok') return resolved
+    const { config } = resolved
+    if (JSON.stringify(current.config) === JSON.stringify(config)) {
+      return { result: 'unchanged', taskThread: current } as const
+    }
+    db.prepare(`
+      UPDATE task_threads
+      SET routing_mode = ?, pinned_model = ?, pinned_thought_level = ?, version = version + 1, updated_at_ms = max(updated_at_ms, ?)
+      WHERE session_id = ? AND primary_session_id = ?
+    `).run(config.routingMode, config.model, config.thoughtLevel, now, sessionId, primarySessionId)
+    const taskThread = findTaskThread(db, sessionId, primarySessionId, now)
+    if (!taskThread) throw new Error('子任务会话配置更新失败')
+    return { result: 'updated', taskThread } as const
+  })
+}
+
+export function dismissTaskThreadInTransaction(db: DatabaseSync, primarySessionId: string, sessionId: string, now: number) {
+  return transaction(db, () => {
+    const raw = db.prepare('SELECT launch_state FROM task_threads WHERE session_id = ? AND primary_session_id = ?')
+      .get(sessionId, primarySessionId)
+    if (!raw) return { result: 'missing' } as const
+    if (raw.launch_state === 'started') return { result: 'started' } as const
+    if (raw.launch_state === 'cancelled') {
+      const taskThread = findTaskThread(db, sessionId, primarySessionId, now)
+      if (!taskThread) throw new Error('子任务会话不存在')
+      return { result: 'existing', taskThread } as const
+    }
+    db.prepare(`
+      UPDATE task_threads SET launch_state = 'cancelled', version = version + 1, updated_at_ms = max(updated_at_ms, ?)
+      WHERE session_id = ? AND primary_session_id = ? AND launch_state = 'pending'
+    `).run(now, sessionId, primarySessionId)
+    const taskThread = findTaskThread(db, sessionId, primarySessionId, now)
+    if (!taskThread) throw new Error('子任务会话取消失败')
+    return { result: 'dismissed', taskThread } as const
+  })
+}
+
+export function readValidTaskThreadCompaction(db: DatabaseSync, sessionId: string, watermarkSeq = Number.MAX_SAFE_INTEGER) {
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) < taskThreadsV2Version) return
+  const row = db.prepare(`
+    SELECT summary, watermark_seq, privacy_revision FROM task_thread_compactions
+    WHERE session_id = ? AND watermark_seq <= ?
+  `).get(sessionId, watermarkSeq)
+  if (!row || typeof row.summary !== 'string') return
+  if (Number(row.privacy_revision) !== workerMemoryPrivacyRevision(db)) return
+  return { summary: row.summary, watermarkSeq: Number(row.watermark_seq), privacyRevision: Number(row.privacy_revision) }
+}
+
+export function saveTaskThreadCompaction(
+  db: DatabaseSync,
+  sessionId: string,
+  summary: string,
+  watermarkSeq: number,
+  expectedPrivacyRevision: number,
+  now: number,
+) {
+  return transaction(db, () => {
+    const privacy = workerMemoryPrivacyRevision(db)
+    if (privacy !== expectedPrivacyRevision) return false
+    db.prepare(`
+      INSERT INTO task_thread_compactions (session_id, summary, watermark_seq, privacy_revision, created_at_ms)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET
+        summary = excluded.summary,
+        watermark_seq = excluded.watermark_seq,
+        privacy_revision = excluded.privacy_revision,
+        created_at_ms = excluded.created_at_ms
+    `).run(sessionId, summary, watermarkSeq, privacy, now)
+    return true
+  })
+}
+
+export function clearTaskThreadCompaction(db: DatabaseSync, sessionId: string) {
+  db.prepare('DELETE FROM task_thread_compactions WHERE session_id = ?').run(sessionId)
+}
+
+export function readThreadCompactHistory(db: DatabaseSync, sessionId: string, watermarkSeq: number) {
+  const prior = readValidTaskThreadCompaction(db, sessionId, watermarkSeq - 1)
+  const afterSeq = prior?.watermarkSeq ?? 0
+  const rows = db.prepare(`
+    SELECT m.seq, m.role, m.text FROM messages m
+    LEFT JOIN turns t ON t.id = m.turn_id
+    LEFT JOIN turn_inputs ti ON ti.turn_id = t.id
+    WHERE m.session_id = ? AND m.seq > ? AND m.seq < ?
+      AND m.role IN ('user', 'assistant')
+      AND (m.kind IS NULL OR m.kind IN ('worker_result', 'scheduled_reminder'))
+      AND (m.turn_id IS NULL OR (t.execution_status = 'completed' AND coalesce(ti.operation_kind, 'message') = 'message'))
+    ORDER BY m.seq
+  `).all(sessionId, afterSeq, watermarkSeq)
+  const messages = rows.map((row) => ({
+    seq: Number(row.seq),
+    role: String(row.role) as 'user' | 'assistant',
+    text: String(row.text),
+  }))
+  const maxSeq = Math.max(afterSeq, messages.at(-1)?.seq ?? 0)
+  return { previousSummary: prior?.summary, previousWatermarkSeq: afterSeq, messages, maxSeq }
 }

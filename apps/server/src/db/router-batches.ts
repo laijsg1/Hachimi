@@ -144,6 +144,10 @@ export function inspectRouterQueue(db: DatabaseSync, sessionId: string, now: num
     for (const attachment of ids) allIds.add(attachment)
   }
   if (!members.length) return { head, members }
+  const activeRouter = Boolean(db.prepare(
+    "SELECT 1 FROM turns WHERE session_id = ? AND source = 'router' AND execution_status IN ('running', 'cancelling') LIMIT 1",
+  ).get(sessionId))
+  if (!activeRouter && members.length === 1) return { head, members }
   const deadline = head.created_at_ms + windowMs + 1
   return { head, members, ...(members.length < memberLimit && now < deadline && { dueAt: deadline }) }
 }

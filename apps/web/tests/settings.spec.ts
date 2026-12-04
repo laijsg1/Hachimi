@@ -62,8 +62,7 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
   const pill = page.getByRole('button', { name: /^Hachimi，设置与管理/ })
   const pillBox = await pill.boundingBox()
   expect(pillBox?.height).toBe(36)
-  if (mobile) expect(pillBox?.x).toBe(10)
-  else expect((pillBox?.x ?? 0) + (pillBox?.width ?? 0) / 2).toBeCloseTo((page.viewportSize()?.width ?? 0) / 2, 0)
+  expect((pillBox?.x ?? 0) + (pillBox?.width ?? 0) / 2).toBeCloseTo((page.viewportSize()?.width ?? 0) / 2, 0)
   await pill.click()
 
   const dialog = page.getByRole('dialog')
@@ -154,12 +153,25 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
   await expect(html).toHaveAttribute('data-theme', 'dark')
 })
 
-test('首条消息前可切换自动与锁定模型，刷新保留配置', async ({ page, gateway }, info) => {
+test('子会话可切换自动与锁定模型，刷新保留配置，主对话不展示模型选择器', async ({ page, gateway }, info) => {
   const capabilities = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/v2/capabilities')
+  const modelCapabilities = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/v2/model-capabilities')
   await openDot(page, gateway)
   expect(new URL((await capabilities).url()).searchParams.get('waitForModels')).toBe('0')
-  const model = page.getByRole('button', { name: '模型', exact: true })
-  const thought = page.getByRole('button', { name: '思考档位', exact: true })
+  expect((await modelCapabilities).method()).toBe('GET')
+  const primary = page.getByRole('main')
+  await expect(primary.getByRole('button', { name: '模型', exact: true })).toHaveCount(0)
+  await expect(primary.getByRole('button', { name: '思考档位', exact: true })).toHaveCount(0)
+
+  const created = await gateway.request('task-threads', {
+    method: 'POST', body: { localId: 'settings-thread-config', text: '配置子会话模型', title: '模型设置测试' },
+  })
+  expect(created.status).toBe(200)
+  const { taskThread } = await created.json() as { taskThread: { sessionId: string; title: string } }
+  await primary.getByRole('button', { name: '打开子会话 ' + taskThread.title }).click()
+  const threadPane = page.getByRole('region', { name: '子会话', exact: true })
+  const model = threadPane.getByRole('button', { name: '模型', exact: true })
+  const thought = threadPane.getByRole('button', { name: '思考档位', exact: true })
   await expect(model).toHaveAccessibleDescription('自动（自适配）')
   await expect(thought).toHaveAccessibleDescription('自动（自适配）', { timeout: 15_000 })
   await expect(thought).toBeEnabled({ timeout: 15_000 })
@@ -169,7 +181,7 @@ test('首条消息前可切换自动与锁定模型，刷新保留配置', async
   await expect(model).toHaveAttribute('aria-expanded', 'false')
   await expect(thought).toHaveAttribute('aria-expanded', 'true')
   const thoughtBox = await thought.boundingBox()
-  const thoughtMenuBox = await page.getByRole('listbox', { name: '思考档位' }).boundingBox()
+  const thoughtMenuBox = await threadPane.getByRole('listbox', { name: '思考档位' }).boundingBox()
   expect(thoughtBox).not.toBeNull()
   expect(thoughtMenuBox).not.toBeNull()
   expect(Math.abs(thoughtMenuBox!.x - thoughtBox!.x)).toBeLessThanOrEqual(2)
@@ -178,15 +190,16 @@ test('首条消息前可切换自动与锁定模型，刷新保留配置', async
   await expect(thought).toHaveAttribute('aria-expanded', 'false')
 
   async function select(button: typeof model, label: string, body: object, mode: string) {
-    const responsePromise = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/primary/config'
+    const responsePromise = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `/api/task-threads/${taskThread.sessionId}/config`
       && response.request().method() === 'PATCH')
     await button.click()
-    if (button === model) await expect(page.getByRole('listbox', { name: '模型' }).getByRole('option').first()).toHaveText('自动（自适配）')
-    await page.getByRole('option', { name: label, exact: true }).click()
+    if (button === model) await expect(threadPane.getByRole('listbox', { name: '模型' }).getByRole('option').first()).toHaveText('自动（自适配）')
+    await threadPane.getByRole('option', { name: label, exact: true }).click()
     const response = await responsePromise
     expect(response.ok()).toBe(true)
     expect(response.request().postDataJSON()).toEqual(body)
-    expect(await response.json()).toMatchObject({ routingMode: mode })
+    expect((await response.json()).taskThread.config).toMatchObject({ routingMode: mode })
     await expect(button).toHaveAccessibleDescription(label)
   }
 
@@ -196,15 +209,17 @@ test('首条消息前可切换自动与锁定模型，刷新保留配置', async
   await select(model, 'gemini-4-neon', { model: 'gemini-4-neon', routingMode: 'pinned' }, 'pinned')
   await page.reload()
   await waitForConnected(page)
+  await primary.getByRole('button', { name: '打开子会话 ' + taskThread.title }).click()
   await expect(model).toHaveAccessibleDescription('gemini-4-neon')
   await page.screenshot({ path: info.outputPath('routing-pinned-reloaded.png') })
   await select(model, '自动（自适配）', { routingMode: 'auto' }, 'auto')
   await expect(thought).toHaveAccessibleDescription('自动（自适配）')
   await page.reload()
   await waitForConnected(page)
+  await primary.getByRole('button', { name: '打开子会话 ' + taskThread.title }).click()
   await expect(model).toHaveAccessibleDescription('自动（自适配）')
-  expect(await (await gateway.request('primary/bootstrap')).json()).toMatchObject({
-    tailMessages: [], activeTasks: [], config: { routingMode: 'auto' },
+  expect(await (await gateway.request(`task-threads/${taskThread.sessionId}/bootstrap?taskThreadsV2=1`)).json()).toMatchObject({
+    taskThread: { config: { routingMode: 'auto' } },
   })
   await page.screenshot({ path: info.outputPath('routing-auto-reloaded.png') })
 })

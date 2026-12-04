@@ -1,4 +1,7 @@
-import type { PermissionDecision, PrimaryMessageRequest, SessionConfigPatch, TaskSource, TaskThreadCreate, TurnV2 } from '@hachimi/protocol'
+import type {
+  PermissionDecision, PrimaryMessageRequest, SessionConfigPatch, TaskSource,
+  TaskThreadCreate, TaskThreadModelConfig, TaskThreadStartRequest, TurnV2,
+} from '@hachimi/protocol'
 import type { PushRoute } from '../native/capacitor-bridge.ts'
 import { GatewayError } from './gateway-api.ts'
 import type { createWorkbenchReplica } from './workbench-replica.ts'
@@ -10,10 +13,11 @@ type QueuedPush = { route: PushRoute; gateway: Runtime; legacy?: 'checking' | 'o
 type Entry = {
   key: string; sessionId?: string; cwd?: string; submitting?: boolean
   fromMessageId?: string; source?: TaskSource; sourceTitle?: string
+  config?: TaskThreadModelConfig
 }
 
 export const emptySession = {
-  status: 'unconfigured', submitting: false, unavailable: false, capabilities: null, session: null,
+  status: 'unconfigured', submitting: false, compacting: false, unavailable: false, capabilities: null, modelCapabilities: null, session: null,
   activeTasks: [], activeTasksTotal: 0, permissions: [], config: null, memory: null, memoryRevision: 0,
   messages: [], oldestLoadedSeq: 0, viewingHistory: false, dots: {}, replyPreviews: {}, receipts: [],
   paging: false, taskRevision: 0, remindersRevision: 0, routinesRevision: 0, heartbeatRevision: 0, appsRevision: 0, ambientRevision: 0,
@@ -76,6 +80,37 @@ export function createThreadNavigation(runtime: () => Runtime | undefined, publi
     const entry = entries.get(key)
     if (!entry || entry.sessionId || entry.submitting) return
     entries.set(key, { ...entry, cwd: cwd || undefined })
+    publish()
+  }
+
+  function setDraftConfig(key: string, patch: SessionConfigPatch) {
+    const entry = entries.get(key)
+    if (!entry || entry.sessionId || entry.submitting) return
+    const current: TaskThreadModelConfig = entry.config ?? { routingMode: 'auto', model: null, thoughtLevel: null }
+    const selecting = Boolean(patch.model || patch.thoughtLevel)
+    const routingMode = selecting ? 'pinned' : patch.routingMode ?? current.routingMode
+    let next: TaskThreadModelConfig
+    if (routingMode === 'auto') {
+      next = { routingMode: 'auto', model: null, thoughtLevel: null }
+    } else {
+      const snapshot = runtime()?.snapshot()
+      const globalConfig = snapshot?.config
+      const defaultModel = globalConfig?.modelConfig?.currentValue ?? globalConfig?.model ?? null
+      const model = patch.model ?? current.model ?? defaultModel
+      if (!model) return
+      const cap = snapshot?.modelCapabilities?.models[model]
+      const fallbackOptions = model === (globalConfig?.model ?? defaultModel) ? globalConfig?.thoughtLevelConfig : null
+      const thoughtOptions = cap ? cap.thoughtOptions : fallbackOptions
+      if (patch.thoughtLevel !== undefined) {
+        next = { routingMode: 'pinned', model, thoughtLevel: patch.thoughtLevel }
+      } else {
+        const inheritedThought = model === current.model && current.routingMode === 'pinned' ? current.thoughtLevel : null
+        const thoughtLevel = inheritedThought && thoughtOptions?.options.some(({ value }) => value === inheritedThought)
+          ? inheritedThought : null
+        next = { routingMode: 'pinned', model, thoughtLevel }
+      }
+    }
+    entries.set(key, { ...entry, config: next })
     publish()
   }
 
@@ -153,8 +188,15 @@ export function createThreadNavigation(runtime: () => Runtime | undefined, publi
       entries.set(key, { ...entry, submitting: true })
       publish()
       try {
+        const config = entry.config?.routingMode === 'pinned' && entry.config.model
+          ? {
+              routingMode: 'pinned' as const,
+              model: entry.config.model,
+              ...(entry.config.thoughtLevel ? { thoughtLevel: entry.config.thoughtLevel } : {}),
+            }
+          : undefined
         const id = await create(gateway, key, { ...input, cwd: entry.cwd?.trim() ? entry.cwd : undefined,
-          fromMessageId: entry.fromMessageId, title: entry.sourceTitle })
+          fromMessageId: entry.fromMessageId, title: entry.sourceTitle, config })
         if (!id) return false
         const duplicate = [...entries.values()].find(({ sessionId }) => sessionId === id)
         if (duplicate && duplicate.key !== key) {
@@ -224,6 +266,7 @@ export function createThreadNavigation(runtime: () => Runtime | undefined, publi
       openThread,
       newThread,
       setDirectory,
+      setDraftConfig,
       fork,
       routePush(route: PushRoute) {
         const gateway = runtime()
@@ -232,6 +275,18 @@ export function createThreadNavigation(runtime: () => Runtime | undefined, publi
         processPush()
       },
       send,
+      patchThreadConfig: (sessionId: string, patch: SessionConfigPatch) => act(async (gateway) => {
+        await gateway.patchThreadConfig(sessionId, patch)
+      }, keyFor(sessionId)),
+      startThread: (sessionId: string, body?: TaskThreadStartRequest) => act(async (gateway) => {
+        await gateway.startThread(sessionId, body)
+        openThread(sessionId)
+      }, keyFor(sessionId)),
+      dismissThread: (sessionId: string) => act(async (gateway) => {
+        await gateway.dismissThread(sessionId)
+      }, keyFor(sessionId)),
+      compactThread: (sessionId: string, instructions?: string) => act((gateway) =>
+        gateway.thread(sessionId)?.compact(instructions), keyFor(sessionId)),
       browse: (latest = false, sessionId?: string) => act((gateway) =>
         (sessionId ? gateway.thread(sessionId) : gateway)?.browse(latest), keyFor(sessionId)),
       stop: (task: TurnV2, instruction?: string) => act((gateway) =>

@@ -7,7 +7,7 @@ import {
   admitPrimaryMessage, anchorMetadata, bootstrapPrimary, claimTask, completeTask, createAttachmentStore, createGatewayEvents,
   createGatewayGates, createPermissionCoordinator, createPrimaryRouter, createSteerCoordinator, createTaskThreadInTransaction,
   createVaultStore, findTask, initializePrimary, listTaskThreads, maxPromptBytes, modelIntentVerifier, openDatabase,
-  projectDirectories, readFrozenContext, readRecall, readRouterDecision, readRouterCheck, routerIntentReplySchema, readTurnInput, transaction, verifyRouterIntent,
+  projectDirectories, readFrozenContext, readRecall, readRouterDecision, readRouterCheck, routerIntentReplySchema, readTurnInput, startTaskThreadInTransaction, transaction, verifyRouterIntent,
   parseExactControl, commitRouterMutation, finishRouterDecision,
 } from '@hachimi/server/evals'
 import type { DispatchCase, DispatchResult, IntentCase, IntentResult, FailureKind, WorkerRef } from '../../contracts/targets.ts'
@@ -153,8 +153,10 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
         publish: noop, desktopEnabled: false, workerEnabled: true, directory: project.directory,
         created(result) {
           assert.ok(anchorMetadata(db, result.anchor.id))
-          assert.ok(findTask(db, result.turn.id))
-          threadWorkers.push(result.turn)
+          if (result.turn) {
+            assert.ok(findTask(db, result.turn.id))
+            threadWorkers.push(result.turn)
+          }
           receiptMessages.push(result.anchor)
         },
       },
@@ -176,6 +178,13 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     const action = persisted?.committed_action
     const path = route === 'direct' ? 'direct' : action === 'dispatch_worker' ? 'router_dispatch' :
       action === 'fallback_dispatch' ? 'fallback_dispatch' : 'no_dispatch'
+    const pendingThread = action === 'open_task_thread' && !threadWorkers.length ? threads.find((thread) => thread.launchState === 'pending') : undefined
+    if (pendingThread) {
+      const started = startTaskThreadInTransaction(db, primary, pendingThread.sessionId, {}, {
+        now: Date.now(), runEpoch, maxPromptBytes, desktopEnabled: false, directory: project.directory,
+      })
+      if ((started.result === 'started' || started.result === 'existing') && started.turn) threadWorkers.push(started.turn)
+    }
     const worker = 'worker' in admitted ? admitted.worker : published[0] ?? threadWorkers[0]
     const input = worker && readTurnInput(db, worker.id)
     const receipt = visible || receiptMessages.some((message) => snapshot.tailMessages.some(({ id }) => id === message.id))

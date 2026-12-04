@@ -1,21 +1,33 @@
 import { desktopFocusRequestSchema, desktopTicketV2ResponseSchema, desktopViewsResponseSchema } from '@hachimi/protocol'
 import { expect } from '@playwright/test'
-import type { Response } from '@playwright/test'
+import type { Page, Response } from '@playwright/test'
 import { openDot, test } from './fixtures/isolated-gateway.ts'
 
 test.use({ desktopEnabled: true })
+
+async function openCloudDesktop(page: Page, mobile: boolean) {
+  if (!mobile) {
+    await page.getByRole('button', { name: '云电脑', exact: true }).click()
+    return
+  }
+  await page.getByRole('button', { name: /^Hachimi，设置与管理/u }).click()
+  const settings = page.getByRole('dialog', { name: '通用', exact: true })
+  await settings.getByRole('button', { name: '打开云电脑', exact: true }).click()
+}
 
 test('云电脑默认折叠和只读，可接管、处理冲突并立即交还', async ({ page, gateway }, info) => {
   const browserErrors: string[] = []
   page.on('console', (message) => { if (message.type() === 'error') browserErrors.push(message.text()) })
   await openDot(page, gateway)
+  const mobile = Boolean(info.project.use.isMobile)
   const toggle = page.getByRole('button', { name: '云电脑', exact: true })
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  if (mobile) await expect(toggle).toHaveCount(0)
+  else await expect(toggle).toHaveAttribute('aria-expanded', 'false')
   const pane = page.getByRole('dialog', { name: '云电脑' })
   await expect(pane).toHaveCount(0)
 
   const viewRequest = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/desktop/ticket')
-  await toggle.click()
+  await openCloudDesktop(page, mobile)
   expect((await viewRequest).request().postDataJSON()).toMatchObject({ mode: 'view' })
   await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
   await expect(pane.locator('canvas')).toBeVisible()
@@ -83,7 +95,7 @@ test('云电脑默认折叠和只读，可接管、处理冲突并立即交还',
   expect((await gateway.request('desktop/ticket', ticket)).ok).toBe(true)
   await pane.getByRole('button', { name: '关闭' }).click()
   await expect(pane).toHaveCount(0)
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  if (!mobile) await expect(toggle).toHaveAttribute('aria-expanded', 'false')
   expect(browserErrors.filter((message) => message.includes('disconnected RFB object'))).toEqual([])
 })
 
@@ -126,8 +138,7 @@ test.describe('Agent 浏览器操作', () => {
         else if (payload.length === 8 && payload[0] === 4) keys.push(payload.readUInt32BE(4))
       })
     })
-    const toggle = page.getByRole('button', { name: '云电脑', exact: true })
-    await toggle.click()
+    await openCloudDesktop(page, Boolean(info.project.use.isMobile))
     const pane = page.getByRole('dialog', { name: '云电脑' })
     const canvas = pane.locator('canvas')
     const pixel = () => canvas.evaluate((element: HTMLCanvasElement) =>

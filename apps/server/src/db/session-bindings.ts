@@ -6,7 +6,9 @@ import { transaction } from './database.ts'
 import { sessionCacheV3Version } from './migration-session-cache-v3.ts'
 import { sessionCacheV4Version } from './migration-session-cache-v4.ts'
 import { sessionCacheV5Version } from './migration-session-cache-v5.ts'
+import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { taskChainId, taskChainSchemaAvailable } from './task-chains.ts'
+import { readValidTaskThreadCompaction } from './task-threads.ts'
 
 function hasPurgedAtMs(db: DatabaseSync) {
   return Number(db.prepare('PRAGMA user_version').get()?.user_version) >= sessionCacheV4Version
@@ -94,6 +96,62 @@ function claimInTransaction(db: DatabaseSync, task: TurnV2, attempt: number, env
   return { lease, previous, invalidated }
 }
 
+export function claimCompactWorkerBinding(
+  db: DatabaseSync,
+  task: TurnV2,
+  attempt: number,
+  buildEnv: (previous: StoredBinding) => BindingEnvironment,
+  accept: (previous: StoredBinding, env: BindingEnvironment) => string | undefined,
+  inputDigest: string,
+) {
+  return transaction(db, () => {
+    const chainId = taskChainId(db, task.id)
+    const actual = db.prepare(`
+      SELECT m.id, m.seq FROM turns t JOIN messages m ON m.id=t.user_message_id AND m.session_id=t.session_id
+      WHERE t.id=? AND t.generation=? AND t.run_epoch=? AND t.execution_status='running' AND t.source='worker'
+    `).get(task.id, task.generation, task.runEpoch)
+    if (!chainId || !actual) return { status: 'none' as const }
+    const row = db.prepare("SELECT * FROM session_bindings WHERE chain_id=? AND status<>'invalid'").get(chainId)
+    const previous = row && storedBinding.parse(row)
+    if (!previous) return { status: 'none' as const }
+    if (previous.status === 'busy' || previous.status === 'draining') return { status: 'busy' as const }
+    const env = buildEnv(previous)
+    const reason = accept(previous, env)
+    if (reason) {
+      db.prepare("UPDATE session_bindings SET status='invalid', invalidation_reason=?, version=version+1 WHERE home_scope=?")
+        .run(reason, previous.home_scope)
+      return { status: 'incompatible' as const, reason, invalidated: previous.home_scope }
+    }
+    const homeScope = previous.home_scope
+    const claimed = db.prepare(`
+      UPDATE session_bindings SET status='busy',version=version+1,report_scope=?,mcp_signature=?,owner_turn_id=?,owner_generation=?,owner_epoch=?,
+        last_process_id=NULL,last_process_generation=NULL
+      WHERE home_scope=? AND status='ready' AND version=? RETURNING version
+    `).get(env.reportScope, env.mcp, task.id, task.generation, task.runEpoch, homeScope, previous.version)
+    if (typeof claimed?.version !== 'number') throw new Error('session_binding_claim_conflict')
+    const fence = claimed.version
+    const deliveryId = randomUUID()
+    const committedRevision = committedWorkerMemoryRevision(db, homeScope)
+    db.prepare(`
+      INSERT INTO session_deliveries(id,home_scope,turn_id,generation,attempt_no,run_epoch,fence,origin_message_id,members_json,target_json,state)
+      VALUES(?,?,?,?,?,?,?,?,?,?,'prepared')
+    `).run(deliveryId, homeScope, task.id, task.generation, attempt, task.runEpoch, fence, String(actual.id),
+      JSON.stringify([{ messageId: String(actual.id), seq: Number(actual.seq) }]),
+      JSON.stringify({ seq: task.inputWatermarkSeq, revision: committedRevision, inputDigest, reportScope: env.reportScope }))
+    const lease: BindingFence = { chainId, homeScope, fence, deliveryId, turn: task }
+    return { status: 'claimed' as const, lease, previous, env }
+  })
+}
+
+export function invalidateChainBindings(db: DatabaseSync, chainId: string, reason: string) {
+  return transaction(db, () => {
+    return db.prepare(`
+      UPDATE session_bindings SET status='invalid', invalidation_reason=COALESCE(invalidation_reason, ?), version=version+1
+      WHERE chain_id=? AND status IN ('new','ready')
+    `).run(reason, chainId).changes
+  })
+}
+
 export function rebindWorkerDelivery(db: DatabaseSync, prior: BindingFence, task: TurnV2, attempt: number,
   env: BindingEnvironment, inputDigest: string) {
   return transaction(db, () => {
@@ -154,7 +212,7 @@ function releaseBinding(db: DatabaseSync, lease: BindingFence, ready: boolean, r
   `).get(ready ? 'ready' : 'invalid', ready ? null : reason, ...owner(lease))
 }
 
-export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: string) {
+export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: string, overrideReason?: string) {
   if (task.source !== 'worker' || !taskChainSchemaAvailable(db)) return
   const row = db.prepare(`
     SELECT b.*,d.id AS delivery_id,d.state AS delivery_state,EXISTS (
@@ -175,13 +233,13 @@ export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: str
     && row.invalidation_reason === null && !operationUnconfirmed && (status === 'completed' || status === 'cancelled')
   const final = !sent ? 'abandoned' : status === 'interrupted_unknown' ? 'unknown' : 'committed'
   db.prepare('UPDATE session_deliveries SET state=? WHERE id=?').run(final, lease.deliveryId)
-  const reason = status === 'completed' && operationUnconfirmed ? 'worker_operation_unconfirmed'
-    : row.status === 'draining' && sent && status === 'cancelled' && !ready ? 'worker_cancel_unsettled' : 'worker_' + status
+  const reason = overrideReason ?? (status === 'completed' && operationUnconfirmed ? 'worker_operation_unconfirmed'
+    : row.status === 'draining' && sent && status === 'cancelled' && !ready ? 'worker_cancel_unsettled' : 'worker_' + status)
   releaseBinding(db, lease, ready, String(row.invalidation_reason ?? reason))
 }
 
-export function abandonFailedWorkerAttempt(db: DatabaseSync, task: TurnV2) {
-  transaction(db, () => settleWorkerDelivery(db, task, 'failed'))
+export function abandonFailedWorkerAttempt(db: DatabaseSync, task: TurnV2, reason?: string) {
+  transaction(db, () => settleWorkerDelivery(db, task, 'failed', reason))
 }
 
 export function drainWorkerBinding(db: DatabaseSync, task: TurnV2) {
@@ -262,19 +320,29 @@ export function finishPurgedBinding(db: DatabaseSync, homeScope: string, now: nu
 }
 
 export function workerCapsule(db: DatabaseSync, chain: string, task: TurnV2, includeHandoff: boolean) {
+  const hasV24 = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= taskThreadsV2Version
+  const compaction = includeHandoff ? readValidTaskThreadCompaction(db, task.sessionId, task.inputWatermarkSeq) : undefined
   const row = db.prepare(`
-    SELECT t.id,t.execution_status,m.text,m.role,h.headline,h.key_facts,h.report_manifest
+    SELECT t.id,t.execution_status,m.seq,m.text,m.role,h.headline,h.key_facts,h.report_manifest
     FROM task_chain_turns c JOIN turns t ON t.id=c.turn_id JOIN messages m ON m.id=t.user_message_id
+    ${hasV24 ? "JOIN turn_inputs ti ON ti.turn_id=t.id" : ''}
     LEFT JOIN worker_handoffs h ON h.worker_turn_id=t.id
     WHERE c.chain_id=? AND t.id<>? AND t.session_id=? AND m.seq<=?
+      ${hasV24 ? "AND coalesce(ti.operation_kind, 'message') = 'message'" : ''}
       AND t.execution_status IN ('completed','cancelled','failed','interrupted_unknown')
       AND coalesce(t.reason, '') <> 'handed_back_to_router'
     ORDER BY t.rowid DESC LIMIT 1
   `).get(chain, task.id, task.sessionId, task.inputWatermarkSeq)
-  if (!row) return
-  return JSON.stringify({ turnId: row.id, status: row.execution_status,
-    originalUserRequest: row.role === 'user' ? String(row.text).slice(0, 4096) : undefined,
-    ...(includeHandoff && { headline: row.headline, facts: row.key_facts, reports: row.report_manifest }),
+  const freshAfterCompaction = row && (!compaction || Number(row.seq) > compaction.watermarkSeq)
+  if (!row && !compaction) return
+  if (compaction && !freshAfterCompaction) {
+    return JSON.stringify({ compactSummary: compaction.summary })
+  }
+  return JSON.stringify({
+    ...(compaction && { compactSummary: compaction.summary }),
+    turnId: row!.id, status: row!.execution_status,
+    originalUserRequest: row!.role === 'user' ? String(row!.text).slice(0, 4096) : undefined,
+    ...(includeHandoff && { headline: row!.headline, facts: row!.key_facts, reports: row!.report_manifest }),
   })
 }
 

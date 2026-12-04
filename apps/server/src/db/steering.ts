@@ -7,8 +7,10 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
 import { cancelTaskInTransaction } from './task-cancellation.ts'
+import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { reconcileModelFeedback } from './model-arm-stats.ts'
 import { freezeModelRouting } from './model-routing-input.ts'
+import type { RoutingInput } from './model-routing-input.ts'
 import { findTask, insertTask, readTurnInput, storeTurnInput, terminalTask } from './primary-tasks.ts'
 import { cancelRouterDecision, finishCommittedRouter, finishInterruptedRouterCheckInTransaction, recoverRouterDecision } from './router-verification-commit.ts'
 import { routerCheckWatchdogGraceMs } from './router-checks.ts'
@@ -70,7 +72,15 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
     source: task.source, title: task.title, inputWatermarkSeq: task.inputWatermarkSeq,
     memoryRevision: task.memoryRevision, runEpoch: epoch, now,
   })
-  storeTurnInput(db, successor, { ...input, routing: freezeModelRouting(db), instruction: nextInstruction })
+  const thread = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= taskThreadsV2Version
+    ? db.prepare('SELECT routing_mode, pinned_model, pinned_thought_level FROM task_threads WHERE session_id = ?').get(task.sessionId)
+    : undefined
+  const routing: RoutingInput = thread ? {
+    routingMode: thread.routing_mode === 'pinned' ? 'pinned' : 'auto',
+    pinnedModel: typeof thread.pinned_model === 'string' ? thread.pinned_model : null,
+    pinnedThoughtLevel: typeof thread.pinned_thought_level === 'string' ? thread.pinned_thought_level : null,
+  } : freezeModelRouting(db)
+  storeTurnInput(db, successor, { ...input, routing, instruction: nextInstruction })
   const consume = db.prepare("UPDATE steer_queue SET status = 'consumed', successor_turn_id = ?, updated_at_ms = ? WHERE id = ?")
   for (const row of rows) consume.run(successor.id, now, row.id ?? null)
   ensureTaskChain(db, successor, task.id)

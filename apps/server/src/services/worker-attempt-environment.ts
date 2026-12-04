@@ -27,12 +27,13 @@ export async function removeWorkerReportDir(workspace: string, reportScope: stri
 export async function prepareWorkerAttempt(ctx: WorkerContext, task: TurnV2, signal: AbortSignal, attemptNo: number, replacement = false) {
   const { db, workspace, desktop } = ctx
   const input = readTurnInput(db, task.id)
+  const compact = input.operationKind === 'compact'
   const reportScope = attemptNo === 1 && !replacement ? task.id : randomUUID()
   const directory = join(workspace, 'reports', reportScope)
-  const desktopBridge = task.source === 'worker' && ctx.desktopAutomationEnabled ? ctx.desktopBridge : undefined
+  const desktopBridge = !compact && task.source === 'worker' && ctx.desktopAutomationEnabled ? ctx.desktopBridge : undefined
   const browser = desktopBridge && desktop && ctx.broker
     ? await desktopManifest(desktopBridge, desktop, signal, input.desktop) : undefined
-  const executor = input.desktop || (browser && !ctx.scopedReports) ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
+  const executor = !compact && (input.desktop || (browser && !ctx.scopedReports)) ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
   const thread = findTaskThread(db, task.sessionId)
   const projectExecution = thread && ctx.projectExecutor && ctx.projectExecution
   if (thread?.cwd && !projectExecution) return { error: 'project_execution_unavailable' } as const

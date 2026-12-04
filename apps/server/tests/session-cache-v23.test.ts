@@ -25,7 +25,7 @@ it('upgrades populated v22 deliveries and preserves the partial unique index and
   const before = db.prepare('SELECT * FROM session_deliveries ORDER BY attempt_no').all()
   const indexes = () => db.prepare("SELECT name FROM sqlite_schema WHERE type='index' ORDER BY name").all()
   const originalIndexes = indexes()
-  transaction(db, () => migrate(db))
+  transaction(db, () => migrate(db, 23))
   expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(23)
   expect(db.prepare('SELECT * FROM session_deliveries ORDER BY attempt_no').all()).toEqual(before)
   expect(indexes()).toEqual(originalIndexes)

@@ -101,12 +101,30 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
     blocks.push(section('以下按序带 messageId 和 seq 的 origin 块是认证用户原文。每条引用和附件仅属于紧邻的原文。', 'origin-instructions'))
     blocks.push(...await batchOriginBlocks(context.batchSources, attachments, envelope))
     if (context.threadBrief) blocks.push(section(envelope(context.threadBrief, 8 * 1024, textWireBytes), 'thread-brief'))
-    blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
+    if (context.hasDirectOrigin) {
+      const mergedAttachmentIds = context.inheritedAttachmentIds.length
+        ? [...new Set([...context.inheritedAttachmentIds, ...input.attachmentIds])]
+        : input.attachmentIds
+      blocks.push(...await attachmentBlocks(attachments, mergedAttachmentIds, replyImages, envelope))
+      blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
+      if (context.originText || input.attachmentIds.length) {
+        const directText = context.originText || emptyWithAttachments
+        const direct = '<authenticated_origin_user_request>\n' + directText
+          .replaceAll('</authenticated_origin_user_request>', '&lt;/authenticated_origin_user_request&gt;')
+          + '\n</authenticated_origin_user_request>'
+        blocks.push(section(direct, 'origin'))
+      }
+    } else {
+      blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
+    }
     if (context.steer) blocks.push(section(context.steer, 'steer'))
     if (context.append) blocks.push(section(context.append, 'append'))
     return checked(blocks)
   }
-  blocks.push(...await attachmentBlocks(attachments, input.attachmentIds, replyImages, envelope))
+  const mergedAttachmentIds = context.inheritedAttachmentIds.length
+    ? [...new Set([...context.inheritedAttachmentIds, ...input.attachmentIds])]
+    : input.attachmentIds
+  blocks.push(...await attachmentBlocks(attachments, mergedAttachmentIds, replyImages, envelope))
   const original = context.originText || (context.threadBrief ? '处理新建子任务，使用上方的派生简报与来源资料。' : task.source === 'worker' ? emptyWithAttachments : input.instruction)
   const authenticated = '<authenticated_origin_user_request>\n' + original
     .replaceAll('</authenticated_origin_user_request>', '&lt;/authenticated_origin_user_request&gt;')

@@ -1,3 +1,7 @@
+.conversation-stage {
+  --chat-header-height: 72px;
+}
+
 .conversation-stage, .session-conversation {
   display: flex;
   position: relative;
@@ -13,6 +17,7 @@
 .header-drag-zone {
   grid-column: 1;
   align-self: stretch;
+  margin-block-start: -14px;
   margin-inline-start: -76px;
 }
 
@@ -75,13 +80,17 @@
 }
 
 .task-pane-header {
-  flex: 0 0 58px;
+  flex: 0 0 var(--chat-header-height);
   display: grid;
   grid-template-columns: minmax(max-content, 1fr) minmax(0, 1.5fr) minmax(max-content, 1fr);
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 0 12px;
+  padding: 10px 12px 0;
+}
+
+.dot-shell[data-desktop] .task-pane-header {
+  padding-block-start: 14px;
 }
 
 .dot-shell[data-desktop] .task-pane-slot:is([data-mode="maximized"], [data-mode="mobile"]) .task-pane-header {
@@ -210,6 +219,10 @@
   background: #44a279;
 }
 
+.task-thread-indicator[data-status="pending_start"] {
+  background: var(--primary);
+}
+
 .task-launcher {
   margin-block-end: 6px;
   background: transparent;
@@ -229,25 +242,58 @@
   padding: 3px;
 }
 
-.thread-anchor-button {
-  display: grid;
+.thread-anchor-card {
   width: min(100%, 420px);
-  gap: 4px;
-  text-align: start;
-  padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 16px;
   background: var(--card);
   box-shadow: var(--shadow-soft);
+  overflow: visible;
+}
+
+.thread-anchor-card[data-status="awaiting_permission"] {
+  border-color: color-mix(in srgb, #e78b26 55%, var(--border));
+  background: color-mix(in srgb, #e78b26 8%, var(--card));
+}
+
+.thread-anchor-card[data-status="pending_start"] {
+  border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+}
+
+.thread-anchor-button {
+  display: grid;
+  width: 100%;
+  gap: 4px;
+  text-align: start;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 15px;
+  background: transparent;
+}
+
+.thread-anchor-card:has(.thread-anchor-footer) .thread-anchor-button {
+  border-radius: 15px 15px 0 0;
 }
 
 .thread-anchor-button:hover {
   background: var(--accent);
 }
 
-.thread-anchor-button[data-status="awaiting_permission"] {
-  border-color: color-mix(in srgb, #e78b26 55%, var(--border));
-  background: color-mix(in srgb, #e78b26 8%, var(--card));
+.thread-anchor-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px 10px;
+  border-top: 1px solid var(--border);
+}
+
+.thread-anchor-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
 }
 
 .thread-anchor-heading {
@@ -413,5 +459,15 @@
   .task-pane-tools .header-desktop {
     width: 36px;
     padding-inline: 0;
+  }
+}
+
+@media (max-width: 600px) {
+  .dot-shell:not([data-desktop]) .conversation-stage {
+    --chat-header-height: 58px;
+  }
+
+  .dot-shell:not([data-desktop]) .task-pane-header {
+    padding-block-start: 0;
   }
 }

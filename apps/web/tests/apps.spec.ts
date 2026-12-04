@@ -130,7 +130,7 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
   await expect(panel.locator('meter')).toHaveCount(0)
   await panel.getByRole('button', { name: '自定义 MCP', exact: true }).click()
   await expect(panel.getByText(/把地址或配置发给 Hachimi/u)).toBeVisible()
-  await expect(panel.getByRole('searchbox', { name: '搜索工具' })).toBeVisible()
+  await expect(panel.getByRole('searchbox', { name: '搜索工具' })).toHaveCount(0)
   await expect(panel.getByRole('region', { name: '自定义 MCP 服务器' })).toBeVisible()
   await expect(panel.locator('meter')).toHaveJSProperty('max', 48000)
   await panel.getByRole('button', { name: '连接应用', exact: true }).click()
@@ -161,9 +161,19 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
   await callbackPage.close()
   expect((await apps.request(path + '/test', 'POST')).ok).toBe(true)
   expect((await apps.request(path, 'PATCH', { enabled: true })).ok).toBe(true)
-  expect((await apps.request(path + '/tools', 'PATCH', {
-    tools: ['read_record', 'write_record'].map((name) => ({ name, granted: true })),
-  })).ok).toBe(true)
+
+  await navigate(page, '应用')
+  await panel.getByRole('button', { name: '自定义 MCP', exact: true }).click()
+  const serverCard = panel.getByRole('region', { name: '自定义 MCP 服务器' }).getByRole('region').first()
+  await expect(serverCard.getByRole('switch')).toHaveCount(1)
+  await expect(serverCard.getByRole('button', { name: /全部启用|全部停用|审批模式/u })).toHaveCount(0)
+  const detailsToggle = serverCard.getByText('查看详情（4）', { exact: true })
+  await expect(detailsToggle).toBeVisible()
+  await detailsToggle.click()
+  const toolList = serverCard.getByRole('list', { name: '工具列表' })
+  await expect(toolList.getByRole('listitem')).toHaveText(['read_record', 'write_record', 'error_record', 'redirect_record'])
+  await expect(toolList.getByRole('switch')).toHaveCount(0)
+  await panel.getByRole('button', { name: '关闭', exact: true }).click()
 
   const approval = page.getByRole('group', { name: '操作确认' })
   const assistant = assistantBubble(page)

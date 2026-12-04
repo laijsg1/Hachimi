@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState } from 'react'
-import type { ReplyToSummary, TurnV2 } from '@hachimi/protocol'
+import { useCallback, useMemo, useRef, useState } from 'react'
+import type { ReplyToSummary, SessionConfigPatch, TaskThreadModelConfig, TurnV2 } from '@hachimi/protocol'
 import type { ThreadScrollPosition } from '../framework/components/use-thread-scroll.ts'
+import { useEdgeBack } from '../framework/components/use-edge-back.ts'
 import { useWelcomeReturn } from '../framework/components/use-welcome-return.ts'
 import { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
@@ -10,16 +11,19 @@ import { useVoice } from '../framework/voice/use-voice.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AmbientInviteCard } from './AmbientInviteCard.tsx'
 import { TaskDrawer, taskTitle } from './ActiveTasks.tsx'
+import type { DrawerDesktopScreen } from './ActiveTasks.tsx'
 import { DotThread, DotWelcome } from './DotThread.tsx'
 import type { WelcomeNoticeProps } from './DotThread.tsx'
 import { PermissionCard } from './PermissionCard.tsx'
-import { WorkbenchComposer } from './WorkbenchComposer.tsx'
+import { resolveThoughtOptions, WorkbenchComposer } from './WorkbenchComposer.tsx'
 import { TaskDirectory, TaskSourceCard } from './TaskThreadSetup.tsx'
 
 type Gateway = ReturnType<typeof useConversation>
 type Entry = Gateway['threadViews'][number]
 
-export function SessionConversation({ gateway, state, visible, entry, notices, taskPage, onCloseTasks }: {
+export function SessionConversation({
+  gateway, state, visible, entry, notices, taskPage, onCloseTasks, onOpenTasks, taskSwipeEnabled, desktopScreen,
+}: {
   gateway: Gateway
   state: Entry['view']
   visible: boolean
@@ -27,12 +31,20 @@ export function SessionConversation({ gateway, state, visible, entry, notices, t
   notices: WelcomeNoticeProps
   taskPage?: ReturnType<typeof useTaskPage>
   onCloseTasks?: () => void
+  onOpenTasks?: () => void
+  taskSwipeEnabled?: boolean
+  desktopScreen?: DrawerDesktopScreen
 }) {
-  const { gatewayVersion, capabilities } = gateway
+  const { gatewayVersion, capabilities, modelCapabilities } = gateway
   const { activeTasks, dots, replyPreviews, permissions, messages, oldestLoadedSeq, viewingHistory, paging } = state
   const primaryRoute = entry ? 0 : gateway.primaryRoute
   const pushTarget = gateway.pushTarget?.key === (entry?.key ?? null) ? gateway.pushTarget : undefined
   const connected = gateway.status === 'connected' && (!entry?.sessionId || state.status === 'connected')
+  const disconnectedNotice = gateway.status === 'unconfigured'
+    || (gateway.status === 'reconnecting' && gateway.reconnectingNotice)
+  const isCancelled = entry?.thread?.launchState === 'cancelled'
+  const [configBusy, setConfigBusy] = useState(false)
+  const composerDisabled = !connected || state.submitting || state.compacting || configBusy || isCancelled
   const attachmentsEnabled = Boolean(capabilities?.attachmentsEnabled)
   const error = entry ? entry.error : gateway.error
   const position = useRef<ThreadScrollPosition>({ atBottom: true })
@@ -62,6 +74,17 @@ export function SessionConversation({ gateway, state, visible, entry, notices, t
     voice.cancel()
     const sentSlots = attachmentsEnabled ? attachments.slots.filter(({ attachment }) => Boolean(attachment)) : []
     const attachmentIds = sentSlots.flatMap(({ attachment }) => attachment ? [attachment.id] : [])
+    const trimmed = text.trim()
+    const compactMatch = entry?.sessionId && !attachmentIds.length && !replyTo
+      ? /^\/compact(?:\s+([\s\S]*))?$/u.exec(trimmed)
+      : null
+    if (compactMatch && entry?.sessionId) {
+      const compacted = await conversationActions.compactThread(entry.sessionId, compactMatch[1]?.trim() || undefined)
+      if (compacted) {
+        setDraft((current) => current.trim() === trimmed ? '' : current)
+      }
+      return
+    }
     const sent = await conversationActions.send({ text: text || undefined, attachmentIds, replyToMessageId: replyTo?.id }, entry?.key)
     if (sent) {
       setReplyDraft((current) => current === replyTo ? undefined : current)
@@ -75,62 +98,92 @@ export function SessionConversation({ gateway, state, visible, entry, notices, t
     return conversationActions.stop(task, instruction)
   }
 
+  const noop = useCallback(() => undefined, [])
+  const contentSwipe = useEdgeBack<HTMLDivElement>(
+    Boolean(!entry && visible && taskSwipeEnabled && onOpenTasks),
+    onOpenTasks ?? noop,
+    'open-right',
+  )
+
   if (!visible) return null
   const showThread = Boolean(messages.length || permissions.length)
   const taskThreads = gateway.taskThreads ?? []
+  const threadModelConfig: TaskThreadModelConfig = entry?.sessionId
+    ? (entry.thread?.config ?? { routingMode: 'auto', model: null, thoughtLevel: null })
+    : (entry?.config ?? { routingMode: 'auto', model: null, thoughtLevel: null })
+  const composerConfig = entry && !isCancelled && gateway.config
+    ? {
+        value: threadModelConfig,
+        modelConfig: gateway.config.modelConfig,
+        thoughtOptions: resolveThoughtOptions(threadModelConfig, gateway.config, modelCapabilities),
+        onChange: entry.sessionId
+          ? async (patch: SessionConfigPatch) => {
+              setConfigBusy(true)
+              try { await conversationActions.patchThreadConfig(entry.sessionId!, patch) }
+              finally { setConfigBusy(false) }
+            }
+          : (patch: SessionConfigPatch) => { conversationActions.setDraftConfig(entry.key, patch) },
+      }
+    : null
   return <div className="session-conversation">
-    {!entry && notices.localError && showThread && (
-      <div role="alert" className="dot-column mt-3 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-destructive/30 bg-card px-3.5 py-2.5 text-sm">
-        <span className="text-destructive">{notices.localError.message}</span>
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" className="rounded-full" onClick={notices.localError.retry}>重试启动</Button>
-          <Button type="button" size="sm" variant="secondary" className="rounded-full" onClick={notices.localError.openSettings}>打开设置</Button>
-        </div>
-      </div>
-    )}
-    {(Boolean(entry) || showThread) && notices.agyLoginNeeded && !welcomeReturn.active && (
-      <div role="status" className="dot-column mt-3 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-card px-3.5 py-2.5 text-sm">
-        <span className="text-muted-foreground">Antigravity 尚未登录，登录后即可发送任务。</span>
-        <Button type="button" size="sm" className="rounded-full" onClick={notices.onLogin}>登录 Antigravity</Button>
-      </div>
-    )}
-    {entry && <TaskSourceCard key={entry.key} sessionId={entry.sessionId} source={entry.source} connection={gateway.connection} />}
     {!entry && taskPage && onCloseTasks && (
       <TaskDrawer page={taskPage} taskThreads={taskThreads} selectedThread={gateway.selectedThread ?? undefined}
-        onClose={onCloseTasks}
+        onClose={onCloseTasks} desktopScreen={desktopScreen}
         interaction={{ connected, dots, onAction: taskAction }} messages={messageIndex} />
     )}
-    {showThread ? (
-      <DotThread sessionId={entry?.sessionId} position={position} pushTarget={pushTarget} onFork={!entry && connected ? conversationActions.fork : undefined} messages={messages} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
-        viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking} onReply={chooseReply}
-        welcomeReturn={welcomeReturn.active} onNearBottomChange={welcomeReturn.setNearBottom} onRevealHistory={welcomeReturn.dismiss}
-        {...notices}>
-        {permissions.length > 0 && (
-          <div className="mt-5 space-y-3">
-            {permissions.map((permission) => (
-              <div key={permission.id} data-permission-id={permission.id} tabIndex={-1}><PermissionCard title={titles.get(permission.turnId) ?? '任务 ' + permission.turnId.slice(0, 8)}
-                permission={permission} connected={connected}
-                onResolve={async (decision) => { await conversationActions.resolve(permission.id, decision, entry?.sessionId) }} /></div>
-            ))}
+    <div ref={contentSwipe} className="session-content flex min-h-0 flex-1 flex-col">
+      {!entry && notices.localError && showThread && (
+        <div role="alert" className="dot-column mt-3 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-destructive/30 bg-card px-3.5 py-2.5 text-sm">
+          <span className="text-destructive">{notices.localError.message}</span>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" className="rounded-full" onClick={notices.localError.retry}>重试启动</Button>
+            <Button type="button" size="sm" variant="secondary" className="rounded-full" onClick={notices.localError.openSettings}>打开设置</Button>
           </div>
-        )}
-      </DotThread>
-    ) : entry ? <div className="task-thread-empty" role="status">
-      {state.unavailable ? '子会话已失效' : entry.sessionId && !state.session ? '正在同步子会话…' : ''}
-    </div> : <DotWelcome {...notices} />}
-    {!entry && <AmbientInviteCard connection={gateway.connection} revision={gateway.ambientRevision}
-      connected={connected} viewingHistory={viewingHistory} />}
+        </div>
+      )}
+      {(Boolean(entry) || showThread) && notices.agyLoginNeeded && !welcomeReturn.active && (
+        <div role="status" className="dot-column mt-3 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-card px-3.5 py-2.5 text-sm">
+          <span className="text-muted-foreground">Antigravity 尚未登录，登录后即可发送任务。</span>
+          <Button type="button" size="sm" className="rounded-full" onClick={notices.onLogin}>登录 Antigravity</Button>
+        </div>
+      )}
+      {entry && <TaskSourceCard key={entry.key} sessionId={entry.sessionId} source={entry.source} connection={gateway.connection} />}
+      {showThread ? (
+        <DotThread sessionId={entry?.sessionId} position={position} pushTarget={pushTarget} onFork={!entry && connected ? conversationActions.fork : undefined} messages={messages} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
+          viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking} onReply={chooseReply}
+          welcomeReturn={welcomeReturn.active} onNearBottomChange={welcomeReturn.setNearBottom} onRevealHistory={welcomeReturn.dismiss}
+          {...notices}>
+          {permissions.length > 0 && (
+            <div className="mt-5 space-y-3">
+              {permissions.map((permission) => (
+                <div key={permission.id} data-permission-id={permission.id} tabIndex={-1}><PermissionCard title={titles.get(permission.turnId) ?? '任务 ' + permission.turnId.slice(0, 8)}
+                  permission={permission} connected={connected}
+                  onResolve={async (decision) => { await conversationActions.resolve(permission.id, decision, entry?.sessionId) }} /></div>
+              ))}
+            </div>
+          )}
+        </DotThread>
+      ) : entry ? <div className="task-thread-empty" role="status">
+        {state.unavailable ? '子会话已失效' : entry.sessionId && !state.session ? '正在同步子会话…' : entry.thread?.launchState === 'pending' ? (entry.thread.latestPreview ?? '待启动 · 可调整模型或补充指令') : ''}
+      </div> : <DotWelcome {...notices} />}
+      {!entry && <AmbientInviteCard connection={gateway.connection} revision={gateway.ambientRevision}
+        connected={connected} viewingHistory={viewingHistory} />}
+    </div>
     <footer className="dot-footer dot-column">
       {entry && !entry.sessionId && <TaskDirectory directories={gateway.recentDirectories} value={entry.cwd ?? ''}
         localMode={gateway.isDesktop && gateway.runtimeMode === 'local'}
         disabled={!connected || state.submitting} onChange={(cwd) => conversationActions.setDirectory(entry.key, cwd)} />}
       {entry?.fromMessageId && !draft.trim() && attachments.slots.length === 0 && <button type="button" className="task-launcher"
         disabled={!connected || state.submitting} onClick={() => void send('')}>基于来源开始</button>}
+      {entry?.sessionId && entry.thread?.launchState === 'pending' && !draft.trim() && attachments.slots.length === 0 && <button type="button" className="task-launcher"
+        disabled={!connected || state.submitting || configBusy}
+        onClick={() => void conversationActions.startThread(entry.sessionId!)}>按当前计划开始</button>}
+      {isCancelled && <p role="status" className="mb-2 px-2 text-xs text-muted-foreground">该待启动子会话已取消</p>}
       {error && !notices.authRevoked && !notices.localError && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
       <WorkbenchComposer focusOnOpen={entry && !entry.sessionId ? gateway.threadRoute : undefined} draft={draft} setDraft={setDraft} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
         replyTo={replyTo} onClearReply={() => setReplyDraft(undefined)}
-        voice={voice} voiceEnabled={Boolean(capabilities?.voiceBrowserHint)} config={gateway.config}
-        disabled={!connected || state.submitting} disconnected={!connected} onSend={(text) => void send(text)} />
+        voice={voice} voiceEnabled={Boolean(capabilities?.voiceBrowserHint)} config={composerConfig}
+        disabled={composerDisabled} disconnected={!connected} disconnectedNotice={disconnectedNotice} locked={isCancelled} onSend={(text) => void send(text)} />
     </footer>
   </div>
 }

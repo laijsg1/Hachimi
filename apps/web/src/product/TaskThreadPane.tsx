@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ReactNode, Ref } from 'react'
-import { ArrowLeft, ChevronDown, Columns2, Maximize2, Square } from 'lucide-react'
+import { ArrowLeft, ChevronDown, Columns2, Maximize2, Minimize2, Square } from 'lucide-react'
 import type { DotState } from '@hachimi/protocol'
 import type { TaskPaneMode } from '../framework/components/use-task-pane.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
@@ -26,11 +26,14 @@ export function TaskThreadPane({ entry, view, desktop, mode, constrained, setMod
 }) {
   const [sheet, setSheet] = useState(false)
   const [stopping, setStopping] = useState(false)
+  const [compacting, setCompacting] = useState(false)
   const { thread } = entry
   const title = thread?.title ?? entry.view.session?.title ?? entry.sourceTitle ?? (entry.sessionId ? '子会话' : entry.fromMessageId ? '继承对话' : '新任务')
   const connected = view.status === 'connected' && (!entry.sessionId || entry.view.status === 'connected')
+  const showReconnecting = view.reconnectingNotice && (view.status === 'reconnecting' || (Boolean(entry.sessionId) && entry.view.status === 'reconnecting'))
   const status = view.authRevoked ? '请重新配对' : view.status === 'unconfigured' ? '待配对'
-    : view.status === 'reconnecting' || (entry.sessionId && entry.view.status === 'reconnecting') ? '重连中…' : connectionLabels[view.status]
+    : showReconnecting ? '重连中…' : connectionLabels[view.status]
+  const showStatusText = view.authRevoked || view.status === 'unconfigured' || showReconnecting
   const cwd = thread?.cwd ?? entry.cwd
   const taskPage = useTaskPage(entry.sessionId, Boolean(entry.sessionId && view.selectedThread === entry.key))
   const activeTask = taskPage.tasks?.[0]
@@ -42,12 +45,19 @@ export function TaskThreadPane({ entry, view, desktop, mode, constrained, setMod
       ? 'awaiting_permission'
       : activeTask.executionStatus === 'queued' ? 'queued' : 'running')
     : undefined)
-  const showToolbar = Boolean(statusKey || activeTask || (desktop && !constrained))
+  const canCompact = Boolean(entry.sessionId && entry.thread?.launchState === 'started')
+  const showToolbar = Boolean(statusKey || activeTask || canCompact || (desktop && !constrained))
 
   async function stopActive() {
     if (!activeTask || !connected || stopping || (activeTask.source !== 'worker' && activeTask.executionStatus === 'cancelling')) return
     setStopping(true)
     try { await conversationActions.stop(activeTask) } finally { setStopping(false) }
+  }
+
+  async function compactActive() {
+    if (!entry.sessionId || !connected || activeTask || compacting || entry.view.compacting) return
+    setCompacting(true)
+    try { await conversationActions.compactThread(entry.sessionId) } finally { setCompacting(false) }
   }
 
   return (
@@ -73,7 +83,7 @@ export function TaskThreadPane({ entry, view, desktop, mode, constrained, setMod
         <div className="task-pane-tools">
           {(!desktop || mode === 'maximized') && <span role="status" aria-label={status} title={status} className="task-pane-connection">
             <span className="dot-connection size-1.5 shrink-0 rounded-full" data-status={view.status} aria-hidden="true" />
-            {status !== '已连接' && <span>{status}</span>}
+            {showStatusText && <span>{status}</span>}
           </span>}
           {tools}
         </div>
@@ -90,6 +100,13 @@ export function TaskThreadPane({ entry, view, desktop, mode, constrained, setMod
             {liveLabel && <span className="min-w-0 truncate text-xs text-muted-foreground" title={liveLabel}>{liveLabel}</span>}
           </div>
           <div className="task-pane-modes">
+            {canCompact && (
+              <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 rounded-full px-2.5 text-xs"
+                disabled={!connected || Boolean(activeTask) || compacting || entry.view.compacting}
+                onClick={() => void compactActive()}>
+                <Minimize2 size={12} aria-hidden="true" /><span>压缩</span>
+              </Button>
+            )}
             {activeTask && (
               <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 rounded-full px-2.5 text-xs"
                 disabled={!connected || stopping || (activeTask.source !== 'worker' && activeTask.executionStatus === 'cancelling')}

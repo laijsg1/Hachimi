@@ -11,10 +11,15 @@ import { recordTaskConfig } from '../db/primary-tasks.ts'
 import { AdaptiveModelRouter, supportsTask } from './adaptive-model-router.ts'
 import type { RoutingContext } from './adaptive-model-router.ts'
 
-export function observeCapability(db: ReturnType<typeof openDatabase>, version: string | null, offer: SessionOffer) {
+export function observeCapability(
+  db: ReturnType<typeof openDatabase>,
+  version: string | null,
+  offer: SessionOffer,
+  onChanged?: () => void,
+) {
   if (!offer.model) return
   const capability = { modelId: offer.model, thoughtOptions: offer.thoughtLevelConfig, multimodal: offer.multimodal, desktop: offer.desktop }
-  saveModelCapability(db, version, capability)
+  if (saveModelCapability(db, version, capability)) onChanged?.()
   return capability
 }
 
@@ -28,7 +33,8 @@ function sameArm(a: ModelArm, b?: ModelArm) {
 }
 
 export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, router: AdaptiveModelRouter, task: TurnV2,
-  routing: RoutingInput, context: RoutingContext, attemptNo: number, previous?: ModelArm) {
+  routing: RoutingInput, context: RoutingContext, attemptNo: number, previous?: ModelArm,
+  options?: { compact?: boolean; onCapabilityChanged?: () => void }) {
   const { routingMode, pinnedModel, pinnedThoughtLevel } = routing
   let execution: ModelExecution | undefined
   let failureReason: string | undefined
@@ -40,18 +46,18 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
   }
 
   const routeModel: SessionRouter = async ({ providerVersion, initial, selectModel, confirmArm }) => {
-    const initialCapability = observeCapability(db, providerVersion, initial)
+    const initialCapability = observeCapability(db, providerVersion, initial, options?.onCapabilityChanged)
     async function observe(modelId: string) {
       const offer = await selectModel(modelId)
       if (offer?.model !== modelId) return
-      return observeCapability(db, providerVersion, offer)
+      return observeCapability(db, providerVersion, offer, options?.onCapabilityChanged)
     }
 
     if (routingMode === 'pinned') {
       failureReason = '锁定模型或思考档位未获执行器确认'
       const model = pinnedModel && (pinnedModel === initial.model ? initial : await selectModel(pinnedModel))
       if (!model || model.model !== pinnedModel || !supportsTask(model, context)) return unavailable('锁定模型不可用于当前任务')
-      observeCapability(db, providerVersion, model)
+      observeCapability(db, providerVersion, model, options?.onCapabilityChanged)
       const thoughtLevel = pinnedThoughtLevel ?? model.thoughtLevel ?? ''
       if (thoughtLevel && !model.thoughtLevelConfig?.options.some(({ value }) => value === thoughtLevel)) {
         return unavailable('锁定思考档位不可用')
@@ -119,8 +125,8 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
     routeModel, canResume, resumeRoute,
     onNegotiated(value: NegotiatedConfig) {
       const { model, thoughtLevel, modelConfig, thoughtLevelConfig, providerVersion } = value
-      observeCapability(db, providerVersion, value)
-      if (!model) return
+      observeCapability(db, providerVersion, value, options?.onCapabilityChanged)
+      if (!model || options?.compact) return
       const actual = { modelId: model, thoughtLevel: thoughtLevel ?? '', routingMode, attemptNo }
       transaction(db, () => {
         if (recordModelAttempt(db, task, actual, providerVersion, Date.now())) {

@@ -2,6 +2,7 @@ import { canReplyToMessage, replyPreview } from '@hachimi/protocol'
 import { ArrowDown, ArrowUp, ChevronUp, Reply } from 'lucide-react'
 import type { MessageV2, ReplyToSummary, TurnV2 } from '@hachimi/protocol'
 import type { ReactNode, RefObject } from 'react'
+import { useDelayedBoolean } from '../framework/components/use-delayed-boolean.ts'
 import { useThreadScroll } from '../framework/components/use-thread-scroll.ts'
 import type { ThreadScrollPosition, ThreadScrollTarget } from '../framework/components/use-thread-scroll.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
@@ -118,6 +119,8 @@ export function DotThread({
     return (origin && (replyPreview(origin.text) || replyPreview(origin.attachments.map(({ name }) => name).join('、'))))
       || activeTasks.find(({ id }) => id === turnId)?.title || title
   }
+  const primaryWaiting = !sessionId && !viewingHistory && connected && waiting.length > 0
+  const showTypingBubble = useDelayedBoolean(primaryWaiting, 300)
   return (
     <div className="dot-thread flex min-h-0 flex-1 flex-col">
       {viewingHistory && (
@@ -175,16 +178,29 @@ export function DotThread({
               </div>
             )
           })}
-          {!viewingHistory && waiting.map((task) => {
-            const quoteLabel = interleavedQuote(task.id, task)
-            return (
-              <p key={task.id} role="status" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
-                {sessionId && <PixelArt name="working" />}
-                {quoteLabel && <span className="min-w-0 truncate text-xs">{quoteLabel}</span>}
-                <span className="shrink-0">已收到，正在处理…</span>
-              </p>
-            )
-          })}
+          {!viewingHistory && (sessionId
+            ? waiting.map((task) => {
+              const quoteLabel = interleavedQuote(task.id, task)
+              return (
+                <p key={task.id} role="status" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+                  <PixelArt name="working" />
+                  {quoteLabel && <span className="min-w-0 truncate text-xs">{quoteLabel}</span>}
+                  <span className="shrink-0">已收到，正在处理…</span>
+                </p>
+              )
+            })
+            : showTypingBubble && waiting.map(({ id, generation }) => (
+              <div key={id + ':' + generation} className="thread-message mt-3">
+                <div role="status" aria-label="Hachimi 正在回复" className="thread-bubble typing-bubble">
+                  <span className="typing-dots" aria-hidden="true">
+                    <span className="typing-dot" />
+                    <span className="typing-dot" />
+                    <span className="typing-dot" />
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
           {children}
         </div>
         {welcomeReturn && (

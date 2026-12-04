@@ -37,8 +37,10 @@ function subscribeMedia(query: string) {
 
 const desktop = '(min-width: 960px)'
 const narrow = '(min-width: 960px) and (max-width: 1200px)'
+const finePointer = '(hover: hover) and (pointer: fine)'
 const subscribeDesktop = subscribeMedia(desktop)
 const subscribeNarrow = subscribeMedia(narrow)
+const subscribeFinePointer = subscribeMedia(finePointer)
 
 export function useAppViewport() {
   const height = useSyncExternalStore(subscribeViewport, viewportHeight)
@@ -46,5 +48,6 @@ export function useAppViewport() {
     height,
     desktop: useSyncExternalStore(subscribeDesktop, () => window.matchMedia(desktop).matches),
     narrowDesktop: useSyncExternalStore(subscribeNarrow, () => window.matchMedia(narrow).matches),
+    finePointer: useSyncExternalStore(subscribeFinePointer, () => window.matchMedia(finePointer).matches),
   }
 }

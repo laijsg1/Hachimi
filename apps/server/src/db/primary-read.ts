@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { PrimaryBootstrap, TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
 import { readTransaction } from './database.ts'
+import { attachmentIdsForMessage } from './attachments.ts'
 import { findRouterBatch, routerBatchSources } from './router-batches.ts'
 import { readFrozenContext } from './frozen-task-context.ts'
 import { listTasks } from './primary-tasks.ts'
@@ -9,6 +10,7 @@ import { operationReceiptFrom } from './rows.ts'
 import { getSession, listMessagesV2, pendingForSession } from './sessions.ts'
 import { memoryAt, memoryRevision } from './memory-items.ts'
 import { listTaskThreads, recentTaskDirectories } from './task-threads.ts'
+import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { readSessionConfig } from './workbench-state.ts'
 
 export { readFrozenContext } from './frozen-task-context.ts'
@@ -47,18 +49,24 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
       SELECT s.instruction, s.kind, s.target_turn_id, s.expected_generation, c.depth FROM chain c JOIN steer_queue s ON s.successor_turn_id = c.id
       WHERE s.status = 'consumed' ORDER BY c.depth DESC, COALESCE(s.source_message_seq, 9223372036854775807) ASC, s.created_at_ms ASC, s.rowid ASC
     `).all(task.id)
+    const hasV24 = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= taskThreadsV2Version
     const thread = db.prepare(`
-      SELECT th.inherited_context, th.primary_session_id, th.source_message_id, t.user_message_id AS initial_origin
-      FROM task_threads th JOIN turns t ON t.id = th.initial_turn_id WHERE th.session_id = ?
+      SELECT th.inherited_context, ${hasV24 ? 'th.initial_brief' : 'NULL AS initial_brief'}, th.primary_session_id, th.source_message_id, t.user_message_id AS initial_origin
+      FROM task_threads th LEFT JOIN turns t ON t.id = th.initial_turn_id WHERE th.session_id = ?
     `).get(task.sessionId)
-    const inherited = origin?.role === 'system' && thread?.initial_origin === task.userMessageId && typeof thread.source_message_id === 'string'
-      && typeof thread.primary_session_id === 'string'
-    const sourceSession = inherited ? String(thread.primary_session_id) : task.sessionId
-    const sourceMessage = inherited ? String(thread.source_message_id) : task.userMessageId
+    const isInitialTurn = Boolean(thread && thread.initial_origin === task.userMessageId)
+    const inherited = Boolean(
+      isInitialTurn && typeof thread?.source_message_id === 'string' && typeof thread?.primary_session_id === 'string'
+      && (origin?.role === 'system' || typeof thread?.initial_brief === 'string' || typeof thread?.inherited_context === 'string'),
+    )
+    const sourceSession = inherited ? String(thread!.primary_session_id) : task.sessionId
+    const sourceMessage = inherited ? String(thread!.source_message_id) : task.userMessageId
     const batch = findRouterBatch(db, sourceSession, sourceMessage)
     const batchSources = batch && batch.count > 1 ? routerBatchSources(db, sourceSession, sourceMessage) : []
-    const originText = batchSources.length ? batchSources.map(({ text }) => text).join('\n\n')
-      : origin?.role === 'user' ? String(origin.text) : ''
+    const inheritedAttachmentIds = inherited && !batchSources.length ? attachmentIdsForMessage(db, sourceMessage) : []
+    const batchOriginText = batchSources.length ? batchSources.map(({ text }) => text).join('\n\n') : ''
+    const originText = batchSources.length && !inherited ? batchOriginText
+      : origin?.role === 'user' ? String(origin.text) : batchOriginText
     const currentRows = steering.filter(({ depth }) => depth === 0)
     const lastSteer = currentRows.filter(({ kind }) => kind !== 'append').at(-1)
     const appendRows = currentRows.filter(({ kind }) => kind === 'append')
@@ -77,10 +85,21 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
       ORDER BY a.rowid
     `).all(JSON.stringify(priorTurnIds), task.sessionId).map(({ name }) => String(name)))] : []
     const previousSteers = steering.filter(({ depth }) => depth !== 0).map(({ instruction }) => String(instruction))
-    return { ...snapshot, batchSources, originText,
+    const hasDirectOrigin = inherited && origin?.role === 'user'
+    const threadBrief = isInitialTurn
+      ? (typeof thread?.initial_brief === 'string' && thread.initial_brief
+        ? thread.initial_brief
+        : origin?.role === 'system' ? String(origin.text) : undefined)
+      : undefined
+    const parentSeeds = hasDirectOrigin && batchOriginText
+      ? [batchOriginText, originText, ...previousSteers]
+      : [originText, ...previousSteers]
+    return { ...snapshot, batchSources, inheritedAttachmentIds, originText,
       ...(batch && !inherited && { maxSettledOrder: batch.maxSettledOrder }),
-      threadBrief: thread && origin?.role === 'system' ? String(origin.text) : undefined,
-      threadInheritance: typeof thread?.inherited_context === 'string' ? thread.inherited_context : undefined, parentInput: [originText, ...previousSteers].filter(Boolean).join('\n\n'),
+      hasDirectOrigin,
+      threadBrief,
+      threadInheritance: typeof thread?.inherited_context === 'string' ? thread.inherited_context : undefined,
+      parentInput: parentSeeds.filter(Boolean).join('\n\n'),
       previousSteers, steer, append, confirmedOperations, partialReports, memory: memoryAt(db, task.memoryRevision) }
   })
 }
