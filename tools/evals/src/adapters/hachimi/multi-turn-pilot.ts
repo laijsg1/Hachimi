@@ -118,7 +118,12 @@ async function runScenario(runtime: PilotRuntime | ResidentPilotRuntime, sample:
       thread ??= additions[0]?.sessionId
       const messages = bootstrapPrimary(db, primary, task.runEpoch, 100, 100, Date.now()).tailMessages
       const reply = messages.filter((m) => m.turnId === task.id && m.role === 'assistant').map((m) => m.text).join('\n')
-      const evidence = (action === 'dispatch' || action === 'open_thread') && target ? readTurnInput(db, target.id).instruction : reply
+      const pendingBrief = action === 'open_thread' && !target && additions[0]
+        ? String(db.prepare('SELECT initial_brief FROM task_threads WHERE session_id = ?').get(additions[0].sessionId)?.initial_brief ?? '')
+        : undefined
+      const evidence = (action === 'dispatch' || action === 'open_thread') && target
+        ? readTurnInput(db, target.id).instruction
+        : pendingBrief ?? reply
       // Snapshot product usage before the observation-only micro judge runs.
       const telemetry = runtime.telemetry.slice(offset)
       let clarificationCheckFailed = false

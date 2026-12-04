@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Monitor } from 'lucide-react'
 import type { RuntimeMode, Theme } from '../framework/storage.ts'
 import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import type { DrawerDesktopScreen } from './ActiveTasks.tsx'
 import { ConnectionStatus } from './ConnectionStatus.tsx'
 import { RemotePairing } from './RemotePairing.tsx'
 import { PairingDevicesSection } from './PairingDevicesSection.tsx'
@@ -60,7 +61,7 @@ export function RuntimeModeSection({ runtimeMode, onSwitch }: {
   )
 }
 
-export function ConnectionSettings() {
+export function ConnectionSettings({ desktopScreen }: { desktopScreen?: DrawerDesktopScreen } = {}) {
   const view = useConversation()
   const { status, preferences, connection, isDesktop, runtimeMode, localGateway, agyInstall } = view
   const localMode = isDesktop && runtimeMode === 'local'
@@ -86,6 +87,22 @@ export function ConnectionSettings() {
       ) : <RemotePairing view={view} />}
       {status === 'connected' &&
         <PairingDevicesSection connection={connection} localGateway={localGateway} localMode={localMode} remoteOwner={view.remoteProfile?.role === 'owner'} />}
+      {desktopScreen && (
+        <section aria-labelledby="settings-desktop">
+          <h3 id="settings-desktop" className="settings-group-label">工作区</h3>
+          <div className="settings-group">
+            <div className="settings-row text-sm">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Monitor size={16} strokeWidth={1.65} aria-hidden="true" className="text-muted-foreground" />
+                <span>云电脑</span>
+              </div>
+              <Button type="button" variant="secondary" size="sm" aria-label="打开云电脑"
+                aria-expanded={desktopScreen.opened} disabled={desktopScreen.busy}
+                onClick={desktopScreen.onOpen}>打开</Button>
+            </div>
+          </div>
+        </section>
+      )}
       <section aria-labelledby="settings-appearance">
         <h3 id="settings-appearance" className="settings-group-label">外观</h3>
         <div className="settings-group">

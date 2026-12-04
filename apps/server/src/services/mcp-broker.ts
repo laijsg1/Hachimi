@@ -147,6 +147,22 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     })
   }
 
+  function resolveConnectorCapabilities(requested: WorkerBrokerAccess) {
+    const accounts = resolveAccounts(requested)
+    const capabilities: McpCapabilitySignature['connectors'] = Object.fromEntries(
+      [...accounts]
+        .sort((a, b) => a.account.id < b.account.id ? -1 : a.account.id > b.account.id ? 1 : 0)
+        .map(({ account, grantedTools }) => [account.id, {
+          connectionId: account.connection_id,
+          credentialVersion: account.credential_version,
+          tools: toolCapabilityMap(grantedTools.map((name) => catalog.get(account.id)!.get(name)!)),
+        }]),
+    )
+    const serverNames = Object.fromEntries(accounts.map(({ account }) => [connectorServerName(account.id), account.id]))
+    if (Object.keys(serverNames).length !== accounts.length) throw new BrokerError(409, 'connector_server_name_conflict')
+    return { accounts, capabilities, serverNames }
+  }
+
   return {
     url: listener.url,
     setWorkbenchTools(tools: WorkbenchTools) { workbenchTools = tools },
@@ -223,9 +239,12 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       message: string, signal: AbortSignal, selectWithModel?: SelectToolsWithModel) {
       return pickBrokerTools(resolveAccounts(requested), extraServers, message, toolBudget, signal, selectWithModel)
     },
+    connectorCapabilities(requested: WorkerBrokerAccess) {
+      return resolveConnectorCapabilities(requested)
+    },
     mount(task: TurnV2, requested: WorkerBrokerAccess, progress: TurnProgress, parent: AbortSignal, extraServers: readonly (readonly McpToolDefinition[])[] = [],
       onExternalCall?: () => void, message = '', preferredTools?: ReadonlySet<string>, reservedServers = 0) {
-      const accounts = resolveAccounts(requested)
+      const { accounts, capabilities, serverNames } = resolveConnectorCapabilities(requested)
       const { selected, extraTools, budget, omittedCount, omittedToolkits } = selectBrokerTools(accounts, extraServers, message, toolBudget,
         (id, name) => recent.get(id)?.get(name) ?? 0, preferredTools, reservedServers)
       const lifetime = new AbortController()
@@ -233,17 +252,6 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       const servers: McpServer[] = []
       const connectorTools: string[][] = []
       const issued: ReturnType<typeof grants.issue>[] = []
-      const capabilities: McpCapabilitySignature['connectors'] = Object.fromEntries(
-        [...accounts]
-          .sort((a, b) => a.account.id < b.account.id ? -1 : a.account.id > b.account.id ? 1 : 0)
-          .map(({ account, grantedTools }) => [account.id, {
-            connectionId: account.connection_id,
-            credentialVersion: account.credential_version,
-            tools: toolCapabilityMap(grantedTools.map((name) => catalog.get(account.id)!.get(name)!)),
-          }]),
-      )
-      const serverNames = Object.fromEntries(accounts.map(({ account }) => [connectorServerName(account.id), account.id]))
-      if (Object.keys(serverNames).length !== accounts.length) throw new BrokerError(409, 'connector_server_name_conflict')
       try {
         for (const { account, grantedTools } of accounts) {
           const names = selected.get(account.id)

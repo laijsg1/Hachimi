@@ -14,7 +14,7 @@ test('刷新后重建 Router 排队提示，最终直答替换流式预览', asy
   await gateway.waitForGate('router-first-held', 10_000)
   await composer.fill('第二条请求')
   await send.click()
-  const waiting = page.getByText('已收到，正在处理…', { exact: true })
+  const waiting = page.getByRole('status', { name: 'Hachimi 正在回复' })
   const taskBar = page.getByRole('button', { name: /^后台进行中/u })
   await expect(waiting).toHaveCount(2)
   await expect(taskBar).toHaveCount(0)
@@ -85,6 +85,9 @@ test('窗口内三次发送，刷新和重连后仍然只有一轮和一条答�
     const peerMessages = peer.getByRole('list', { name: '消息' })
     const composer = page.getByRole('textbox', { name: '任务' })
     const send = page.getByRole('button', { name: '发送', exact: true })
+    await composer.fill('第一条请求')
+    await send.click()
+    await gateway.waitForGate('router-first-held', 10_000)
     const inputs = ['合并本批的第一条', '第二条补充说明', '第三条保留来源']
     const admitted = []
     for (const text of inputs) {
@@ -95,17 +98,18 @@ test('窗口内三次发送，刷新和重连后仍然只有一轮和一条答�
     }
     expect(admitted.map(({ turn }) => turn?.executionStatus)).toEqual(['queued', 'queued', 'queued'])
     expect(Date.now() - admitted[0]!.message.createdAtMs).toBeLessThanOrEqual(1000)
+    await gateway.release('router-first-held')
     await page.reload()
     await waitForConnected(page)
     await gateway.waitForGate('router-batch-held', 10_000)
-    const waiting = page.getByText('已收到，正在处理…', { exact: true })
+    const waiting = page.getByRole('status', { name: 'Hachimi 正在回复' })
     const messages = page.getByRole('list', { name: '消息' })
     const taskBar = page.getByRole('button', { name: /^后台进行中/u })
     await expect(waiting).toHaveCount(1)
     await expect(taskBar).toHaveCount(0)
     for (const text of inputs) await expect(messages.getByText(text, { exact: true })).toHaveCount(1)
     const pending = primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap')).json())
-    const user = pending.tailMessages.filter(({ role }) => role === 'user')
+    const user = pending.tailMessages.filter(({ role, text }) => role === 'user' && inputs.includes(text))
     expect(user.map(({ text }) => text)).toEqual(inputs)
     expect(user[2]!.createdAtMs - user[0]!.createdAtMs).toBeLessThanOrEqual(1000)
     expect(pending.activeTasks).toMatchObject([{ id: user[2]!.turnId, source: 'router', executionStatus: 'running' }])
@@ -117,7 +121,7 @@ test('窗口内三次发送，刷新和重连后仍然只有一轮和一条答�
     await expect(page.locator('[data-pixel="sync"]')).toBeVisible()
     await gateway.release('router-batch-held')
     await expect.poll(async () => primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap')).json())
-      .tailMessages.filter(({ role }) => role === 'assistant').length).toBe(1)
+      .tailMessages.filter(({ role }) => role === 'assistant').length).toBe(2)
     const reply = '这三条合起来只有一条答复。'
     await expect(peerMessages.getByText(reply, { exact: true })).toHaveCount(1)
     for (const text of inputs) await expect(peerMessages.getByText(text, { exact: true })).toHaveCount(1)
@@ -129,7 +133,8 @@ test('窗口内三次发送，刷新和重连后仍然只有一轮和一条答�
     await expect(page.getByRole('status', { name: '助手正在回复' })).toHaveCount(0)
     const done = primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap')).json())
     expect(done.activeTasks).toEqual([])
-    expect(done.tailMessages.filter(({ role }) => role === 'assistant')).toMatchObject([{ turnId: user[2]!.turnId, text: reply }])
+    expect(done.tailMessages.filter(({ role, text }) => role === 'assistant' && text === reply))
+      .toMatchObject([{ turnId: user[2]!.turnId, text: reply }])
     await info.attach('batch-after-reconnect', { body: JSON.stringify(done, null, 2), contentType: 'application/json' })
     await page.screenshot({ path: info.outputPath('batch-reconnected-final.png') })
   } finally {

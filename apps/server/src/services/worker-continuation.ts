@@ -7,7 +7,7 @@ import type { TurnV2 } from '@hachimi/protocol'
 import type { WorkerContinuation } from '../acp/agent-executor.ts'
 import { workerActivationSchema } from '../acp/worker-cache-scope.ts'
 import type { openDatabase } from '../db/database.ts'
-import { claimWorkerBinding, readyWorkerBinding, committedWorkerMemoryRevision, rebindWorkerDelivery, recordWorkerQuiescence, startWorkerDelivery, workerCapsule, workerFenceLive } from '../db/session-bindings.ts'
+import { claimCompactWorkerBinding, claimWorkerBinding, readyWorkerBinding, committedWorkerMemoryRevision, rebindWorkerDelivery, recordWorkerQuiescence, startWorkerDelivery, workerCapsule, workerFenceLive } from '../db/session-bindings.ts'
 import type { BindingFence, BindingEnvironment, StoredBinding } from '../db/session-bindings.ts'
 import { readCustomContext } from '../proactive/context-assembler.ts'
 import type { RoutingContext } from './adaptive-model-router.ts'
@@ -166,4 +166,138 @@ export async function prepareWorkerContinuation(options: {
     },
   }
   return { continuation, signal: executionSignal, unwatch, outcome: () => ({ drained, retrySetup: retrySetup ? lease : undefined }) }
+}
+
+export async function prepareCompactContinuation(options: {
+  db: ReturnType<typeof openDatabase>; cache: GatewaySessionCache; task: TurnV2; attempt: number; environment: Environment
+  routing: ReturnType<typeof createWorkerModelRouting>; compactInstructions: string; signal: AbortSignal; workspace: string
+  mcpSignature?: string; currentMcpSignature?: () => Promise<string | undefined> | string | undefined
+}) {
+  const { db, cache, task, attempt, environment, routing, compactInstructions, signal } = options
+  const { cwd, reportScope, activeExecutor, project, projectExecution, input } = environment
+  const backend = activeExecutor.sessionCacheBackend
+  if (!backend) return { kind: 'cold' as const, reason: 'worker_cache_backend_unavailable' }
+  const chain = taskChainId(db, task.id)
+  if (!chain) return { kind: 'cold' as const, reason: 'worker_task_chain_missing' }
+  const unavailableUploads = chainHasUnavailableUploads(db, chain, task)
+  const identity = await cache.identity(backend)
+  const trusted = await readCustomContext(options.workspace, 'agents')
+  const latestMessageInput = db.prepare(`
+    SELECT i.desktop, i.allow_desktop, i.allow_workbench_tools
+    FROM task_chain_turns c JOIN turns t ON t.id = c.turn_id JOIN turn_inputs i ON i.turn_id = t.id
+    WHERE c.chain_id = ? AND coalesce(i.operation_kind, 'message') = 'message'
+    ORDER BY t.rowid DESC LIMIT 1
+  `).get(chain)
+  const privacy = workerMemoryPrivacyRevision(db)
+  const envDesktop = latestMessageInput ? latestMessageInput.desktop === 1 : input.desktop
+  const envAllowDesktop = latestMessageInput ? latestMessageInput.allow_desktop === 1 : input.allowDesktop
+  const envAllowWorkbench = latestMessageInput ? latestMessageInput.allow_workbench_tools === 1 : input.allowWorkbenchTools
+  const environmentDigest = digest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend, privacy, envDesktop, envAllowDesktop, envAllowWorkbench])
+  const projectIdentity = project && projectExecution ? digest([
+    directoryIdentity(cwd), projectExecution.repository(cwd), projectExecution.roots.map(directoryIdentity),
+  ]) : null
+  const currentMcp = options.mcpSignature ?? formatMcpCapabilitySignature({ v: 2, connectors: {}, serverNames: {} })
+  const inputDigest = digest(['compact', task.userMessageId, originSequence(db, task), compactInstructions])
+  const now = Date.now()
+  const maxAttempt = Number(db.prepare('SELECT coalesce(max(attempt_no), 0) AS n FROM session_deliveries WHERE turn_id = ? AND generation = ?')
+    .get(task.id, task.generation)?.n ?? 0)
+  const deliveryAttempt = Math.max(attempt, maxAttempt + 1)
+  const claim = await cache.withChainDirLock(chain,
+    () => cache.prepareChainDir(chain, task.id, environment.ensureDirectory, () => {
+      signal.throwIfAborted()
+      return claimCompactWorkerBinding(db, task, deliveryAttempt, () => ({
+        ...identity, backend, cwd, reportScope, profile: project ? 'project' : 'scoped',
+        project: projectIdentity, mcp: currentMcp, digest: environmentDigest,
+      }), (binding, env) => {
+        if (!identity.reusable || binding.account_id !== env.account || binding.credential_fingerprint !== env.credential) return 'worker_account_changed'
+        if (binding.storage_backend !== env.backend || binding.tool_profile !== env.profile) return 'worker_profile_changed'
+        if (binding.cwd !== env.cwd || binding.project_identity !== env.project) return 'worker_directory_changed'
+        if (mcpAuthorizationTightened(binding.mcp_signature, env.mcp) || binding.environment_digest !== env.digest) return 'worker_permissions_changed'
+        if (binding.status !== 'ready' || !binding.agy_session_id || !binding.negotiated_model) return 'worker_session_unconfirmed'
+        if (!env.reportScope || binding.report_scope === env.reportScope || binding.report_scope === '') return 'worker_report_scope_invalid'
+        if (binding.last_model_call_ms === null || binding.last_model_call_ms > now || now - binding.last_model_call_ms > cache.limits.idleMs) return 'worker_idle_timeout'
+        if (unavailableUploads) return 'worker_attachment_scope_changed'
+        if (!routing.canResume(binding.negotiated_model, binding.thought_level ?? '')) return 'worker_model_changed'
+        return undefined
+      }, inputDigest)
+    }))
+  if (claim.status === 'incompatible' && backend === 'local') {
+    await cache.local.purge(claim.invalidated)
+  }
+  if (claim.status !== 'claimed') {
+    return { kind: 'cold' as const, reason: claim.status === 'incompatible' ? claim.reason : claim.status }
+  }
+  const { lease, previous, env } = claim
+  const candidate = previous.agy_session_id!
+  const model = previous.negotiated_model!
+  const thought = previous.thought_level ?? ''
+  const activation = workerActivationSchema.parse({
+    format: 1, role: 'worker', mode: env.profile, homeScope: lease.homeScope, chainId: lease.chainId,
+    fence: lease.fence, epoch: task.runEpoch,
+    ...(previous.last_run_epoch && { expectedEpoch: previous.last_run_epoch }),
+    account: env.account, credential: env.credential,
+    sessionId: candidate, cwd, reportScope, mcpServers: [], systemPromptAppend: cache.systemPromptAppend,
+  })
+  const privacySignal = new AbortController()
+  const unwatch = cache.watchResume(lease.homeScope, () => { privacySignal.abort() })
+  const executionSignal = AbortSignal.any([signal, privacySignal.signal])
+  let retrySetup = false
+  let drained = true
+  let cached = false
+  let measuredContextTokens: number | undefined
+  let setupColdReason: string | undefined
+  const continuation: WorkerContinuation = {
+    activation,
+    expected: { model, thought, providerVersion: previous.provider_version, route: routing.resumeRoute(model, thought) },
+    async verifyIdentity() {
+      const current = await cache.identity(backend)
+      return current.account === env.account && current.credential === env.credential
+    },
+    async blocks(kind) {
+      if (kind !== 'delta') throw new Error('worker_compact_requires_resume')
+      const current = await cache.identity(backend)
+      if (current.account !== env.account || current.credential !== env.credential
+        || workerMemoryPrivacyRevision(db) !== privacy) {
+        setupColdReason = 'worker_account_changed'
+        throw new Error('worker_identity_changed')
+      }
+      if (options.currentMcpSignature) {
+        const liveMcp = await options.currentMcpSignature()
+        if (liveMcp && mcpAuthorizationTightened(previous.mcp_signature, liveMcp)) {
+          setupColdReason = 'worker_permissions_changed'
+          throw new Error('worker_permissions_changed')
+        }
+      }
+      return [{ type: 'text', text: '/compact ' + compactInstructions }]
+    },
+    onPrepared() {
+      if (!workerFenceLive(db, lease)) throw new Error('worker_session_fence_lost')
+    },
+    beforePrompt(setup) {
+      executionSignal.throwIfAborted()
+      if (!startWorkerDelivery(db, lease, setup)) throw new Error('worker_delivery_fence_lost')
+      drained = false
+    },
+    onQuiescent(result) {
+      unwatch()
+      drained = result.drained
+      retrySetup = Boolean(!result.sent && result.drained && !signal.aborted)
+      if (!result.cached || !result.drained || !result.setup || !identity.reusable || workerMemoryPrivacyRevision(db) !== privacy) return
+      cached = true
+      const modelCallMs = result.modelCallMs ?? previous.last_model_call_ms ?? Date.now()
+      const physical = result.usage?.calls.filter(({ rowid, inputTotal, output }) => rowid !== null && inputTotal !== null && output !== null).at(-1)
+      const measured = result.contextTokens ?? (physical ? physical.inputTotal! + physical.output! : undefined)
+      measuredContextTokens = measured !== undefined && Number.isSafeInteger(measured) ? measured : undefined
+      const persistedTokens = measuredContextTokens ?? previous.estimated_context_tokens ?? 0
+      recordWorkerQuiescence(db, lease, { ...result.setup, modelCallMs, contextTokens: persistedTokens })
+    },
+  }
+  return {
+    kind: 'hot' as const,
+    continuation,
+    signal: executionSignal,
+    unwatch,
+    previousMcpSignature: previous.mcp_signature,
+    outcome: () => ({ drained, cached, measuredContextTokens, coldReason: setupColdReason, retrySetup: retrySetup ? lease : undefined }),
+  }
 }

@@ -125,6 +125,7 @@ async function runControlChain(
         workerEnabled: true, desktopEnabled: false, directory: projectDirectories([root], []).directory,
         publish: noop,
         created(res) {
+          if (!res.turn) return
           const idx = [...workerByAlias.keys()].filter((k) => k.startsWith('thread_')).length
           workerByAlias.set('thread_' + idx, { turnId: res.turn.id, generation: res.turn.generation, sessionId: res.turn.sessionId })
         },

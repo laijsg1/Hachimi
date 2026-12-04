@@ -3,7 +3,7 @@ import type { TurnV2 } from '@hachimi/protocol'
 import { maxSettledOrder } from './context-archive.ts'
 import { hotExchanges } from './context-checkpoint.ts'
 import { limitBytes } from './context-text.ts'
-import { threadTranscript } from './task-threads.ts'
+import { readValidTaskThreadCompaction, threadTranscript } from './task-threads.ts'
 import { routerBatchSchemaAvailable } from './router-batches.ts'
 import { freezeReplyTarget } from './message-references.ts'
 
@@ -39,8 +39,9 @@ export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?:
     ]
   })
   const thread = db.prepare('SELECT 1 FROM task_threads WHERE session_id = ?').get(sessionId)
+  const compaction = thread ? readValidTaskThreadCompaction(db, sessionId, inputWatermarkSeq - 1) : undefined
   const history = thread ? threadTranscript(db, sessionId, 16, inputWatermarkSeq - 1)
-    .filter(({ role, kind }) => role !== 'system' && kind !== 'receipt')
+    .filter(({ seq, role, kind }) => seq > (compaction?.watermarkSeq ?? 0) && role !== 'system' && kind !== 'receipt')
     .map(({ role, text }) => ({ role, text: limitBytes(text, 1024) })) : archivedHistory
   const active = db.prepare(`
     SELECT id, generation, execution_status AS status, title FROM turns

@@ -2,6 +2,7 @@ import { AlarmClock, Brain, Grid2X2, LockKeyhole, Settings2, UserRound } from 'l
 import { Drawer } from '../framework/components/Drawer.tsx'
 import type { useAgyAuth } from '../framework/sync/use-agy-auth.ts'
 import { useConversation } from '../framework/sync/use-conversation.ts'
+import type { DrawerDesktopScreen } from './ActiveTasks.tsx'
 import { AccountCenter } from './AccountCenter.tsx'
 import { AppsCenter } from './AppsCenter.tsx'
 import { AutomationCenter } from './AutomationCenter.tsx'
@@ -20,9 +21,10 @@ const workbenchSections = [
 
 export type WorkbenchSection = (typeof workbenchSections)[number]['id']
 
-export function WorkbenchSettings({ section, agyAuth, onSelect, onClose }: {
+export function WorkbenchSettings({ section, agyAuth, desktopScreen, onSelect, onClose }: {
   section: WorkbenchSection
   agyAuth: ReturnType<typeof useAgyAuth>
+  desktopScreen?: DrawerDesktopScreen
   onSelect: (section: WorkbenchSection) => void
   onClose: () => void
 }) {
@@ -42,7 +44,7 @@ export function WorkbenchSettings({ section, agyAuth, onSelect, onClose }: {
 
   return (
     <Drawer title={title ?? '通用'} side="center" sidebar={navigation} contentKey={section} onClose={onClose}>
-      {section === 'settings' && <ConnectionSettings />}
+      {section === 'settings' && <ConnectionSettings desktopScreen={desktopScreen} />}
       {section === 'account' && <AccountCenter agyAuth={agyAuth} />}
       {section === 'automation' && <AutomationCenter connection={connection} connected={connected} remindersRevision={remindersRevision}
         routinesRevision={routinesRevision} heartbeatRevision={heartbeatRevision} ambientRevision={ambientRevision} />}

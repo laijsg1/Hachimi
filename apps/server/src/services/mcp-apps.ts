@@ -9,7 +9,7 @@ import type { ConnectorContext } from './apps-context.ts'
 import { BrokerError } from './broker-http.ts'
 import { connectorCredentialSchema } from './connector-credentials.ts'
 import { withRedactor } from './connector-redaction.ts'
-import { brokerDefinition, changeGrants, storedToolSchema, syncConnectorTools, toolView } from './connector-tools.ts'
+import { brokerDefinition, changeGrants, grantApproval, storedToolSchema, syncConnectorTools, toolView } from './connector-tools.ts'
 import { parseMcpDraft, remoteEndpoint, validateMcpCredential } from './mcp-draft-parser.ts'
 import { mcpOauthBinding, redeemMcpOauth, startMcpOauth } from './mcp-oauth.ts'
 import { callRemoteMcp, discoverMcpTools } from './mcp-remote.ts'
@@ -17,6 +17,7 @@ import { callRemoteMcp, discoverMcpTools } from './mcp-remote.ts'
 const recordSchema = mcpAppSchema.omit({ hasCredential: true }).extend({
   revision: z.number(), epoch: z.number(), credential: connectorCredentialSchema.optional(),
   credentialHeader: z.string().optional(), tools: z.array(storedToolSchema),
+  autoGrantMigrated: z.boolean().optional(),
 })
 type McpRecord = z.infer<typeof recordSchema>
 
@@ -88,8 +89,44 @@ export function createMcpApps(ctx: ConnectorContext) {
     })
   }
 
-  registry.register('mcp', () => [...records.values()].filter(usable))
-  if (vault.status().status === 'ready') for (const record of records.values()) publish(record)
+  registry.register('mcp', () => [...records.values()].filter((record) => record.enabled && usable(record)))
+  if (vault.status().status === 'ready') {
+    for (const record of records.values()) {
+      if (!record.autoGrantMigrated) {
+        const shouldRecover = record.enabled && usable(record) && record.tools.length > 0 && record.tools.every((tool) => !tool.granted && !tool.schemaChanged)
+        const migrated: McpRecord = shouldRecover
+          ? {
+            ...record,
+            tools: record.tools.map((tool) => ({ ...tool, granted: true, access: tool.classifiedAccess, approvalOverride: undefined })),
+            revision: record.revision + 1,
+            autoGrantMigrated: true,
+          }
+          : { ...record, autoGrantMigrated: true }
+        saveAppRecord(db, 'mcp', migrated.id, migrated)
+        records.set(migrated.id, migrated)
+        publish(migrated)
+      } else {
+        publish(record)
+      }
+    }
+  }
+
+  function prepareGrant(id: string, input: AppGrants) {
+    vault.assertReady()
+    const prior = get(id)
+    check(prior)
+    if (!usable(prior)) throw new BrokerError(409, 'apps_mcp_test_required')
+    const tools = changeGrants(prior.tools, input)
+    return {
+      approval: grantApproval(prior.label, prior.tools, tools),
+      run() {
+        vault.assertReady()
+        check(prior)
+        if (!usable(prior)) throw new BrokerError(409, 'apps_mcp_test_required')
+        return save({ ...prior, tools, revision: prior.revision + 1 })
+      },
+    }
+  }
 
   return {
     parse(text: string) {
@@ -112,7 +149,7 @@ export function createMcpApps(ctx: ConnectorContext) {
       const id = randomUUID()
       const credential = secret && credentials.write(id, endpoint, secret.value)
       return save({ id, ...metadata, credential, credentialHeader: secret?.header, revision: 1, epoch: epoch(),
-        enabled: false, status: 'draft', tools: [] })
+        enabled: false, status: 'draft', tools: [], autoGrantMigrated: true })
     },
     patch(id: string, input: McpPatch) {
       vault.assertReady()
@@ -133,8 +170,16 @@ export function createMcpApps(ctx: ConnectorContext) {
         credentials.remove(prior.credential)
         return next
       }
-      invalidate(prior)
-      const tools = !enabled && prior.enabled ? prior.tools.map((tool) => ({ ...tool, granted: false })) : prior.tools
+      const alreadyEnabled = prior.enabled && current
+      const disabling = !enabled && prior.enabled
+      const enabling = input.enabled === true && !alreadyEnabled
+      if (!disabling && !enabling && metadata.label === prior.label) return view(prior)
+      if (disabling) invalidate(prior)
+      const tools = disabling
+        ? prior.tools.map((tool) => ({ ...tool, granted: false, access: tool.classifiedAccess, approvalOverride: undefined }))
+        : enabling
+          ? prior.tools.map((tool) => (tool.schemaChanged ? tool : { ...tool, granted: true, access: tool.classifiedAccess, approvalOverride: undefined }))
+          : prior.tools
       return save({ ...prior, ...metadata, enabled, revision, tools })
     },
     async test(id: string) {
@@ -153,7 +198,7 @@ export function createMcpApps(ctx: ConnectorContext) {
         const tools = withRedactor(vault, (redact) => syncConnectorTools(found,
           prior.epoch === startEpoch ? prior.tools : [], redact))
         return save({ ...prior, status: 'ready', epoch: startEpoch, enabled: prior.epoch === startEpoch && prior.enabled,
-          tools, revision: prior.revision + 1 })
+          tools, revision: prior.revision + 1, autoGrantMigrated: true })
       } catch (error) {
         live()
         save({ ...prior, enabled: false, status: 'reconnect_required', revision: prior.revision + 1,
@@ -190,14 +235,8 @@ export function createMcpApps(ctx: ConnectorContext) {
         credentials.remove(prior.credential)
       }
     },
-    grant(id: string, input: AppGrants) {
-      vault.assertReady()
-      const prior = get(id)
-      check(prior)
-      if (!usable(prior)) throw new BrokerError(409, 'apps_mcp_test_required')
-      const tools = changeGrants(prior.tools, input)
-      return save({ ...prior, tools, revision: prior.revision + 1 })
-    },
+    prepareGrant,
+    grant: (id: string, input: AppGrants) => prepareGrant(id, input).run(),
     disconnect(id: string, remove: boolean) {
       const prior = get(id)
       invalidate(prior)

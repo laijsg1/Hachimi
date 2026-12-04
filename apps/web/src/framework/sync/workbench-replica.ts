@@ -1,4 +1,4 @@
-import type { TaskThreadCreate, WsFrameV2 } from '@hachimi/protocol'
+import type { SessionConfigPatch, TaskThreadCreate, TaskThreadStartRequest, WsFrameV2 } from '@hachimi/protocol'
 import { createGatewayApi, messagePageSize } from './gateway-api.ts'
 import { createSessionReplica } from './session-replica.ts'
 import { createTaskThreadDirectory } from './task-thread-directory.ts'
@@ -133,6 +133,28 @@ export function createWorkbenchReplica(
       directory.update(taskThread)
       primary.reconcileAfterBootstrap()
       return taskThread.sessionId
+    },
+    async patchThreadConfig(id: string, patch: SessionConfigPatch) {
+      const taskThread = await api.patchThreadConfig(id, patch)
+      signal.throwIfAborted()
+      directory.update(taskThread)
+      publish()
+      return taskThread
+    },
+    async startThread(id: string, body?: TaskThreadStartRequest) {
+      const { taskThread } = await api.startThread(id, body)
+      signal.throwIfAborted()
+      directory.update(taskThread)
+      threads.get(id)?.reconcileAfterBootstrap()
+      publish()
+      return taskThread
+    },
+    async dismissThread(id: string) {
+      const taskThread = await api.dismissThread(id)
+      signal.throwIfAborted()
+      directory.update(taskThread)
+      publish()
+      return taskThread
     },
   }
 }

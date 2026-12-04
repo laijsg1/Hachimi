@@ -2,6 +2,7 @@ import { canReplyToMessage } from '@hachimi/protocol'
 import { ArrowDown, ArrowUp, ChevronUp } from 'lucide-react'
 import type { MessageV2, ReplyToSummary, TurnV2 } from '@hachimi/protocol'
 import type { ReactNode, RefObject } from 'react'
+import { useDelayedBoolean } from '../framework/components/use-delayed-boolean.ts'
 import { useThreadScroll } from '../framework/components/use-thread-scroll.ts'
 import type { ThreadScrollPosition, ThreadScrollTarget } from '../framework/components/use-thread-scroll.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
@@ -111,6 +112,8 @@ export function DotThread({
   const waiting = activeTasks.filter(({ id, source, executionStatus }) =>
     (source === 'router' || (sessionId && source === 'worker')) && (executionStatus === 'queued' || executionStatus === 'running')
     && !responded.has(id) && !replyPreviews[id]?.text)
+  const primaryWaiting = !sessionId && !viewingHistory && connected && waiting.length > 0
+  const showTypingBubble = useDelayedBoolean(primaryWaiting, 300)
   return (
     <div className="dot-thread flex min-h-0 flex-1 flex-col">
       {viewingHistory && (
@@ -156,11 +159,24 @@ export function DotThread({
               </div>
             </div>
           ))}
-          {!viewingHistory && waiting.map(({ id }) => (
-            <p key={id} role="status" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
-              {sessionId && <PixelArt name="working" />}已收到，正在处理…
-            </p>
-          ))}
+          {!viewingHistory && (sessionId
+            ? waiting.map(({ id }) => (
+              <p key={id} role="status" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+                <PixelArt name="working" />已收到，正在处理…
+              </p>
+            ))
+            : showTypingBubble && waiting.map(({ id, generation }) => (
+              <div key={id + ':' + generation} className="thread-message mt-3">
+                <div role="status" aria-label="Hachimi 正在回复" className="thread-bubble typing-bubble">
+                  <span className="typing-dots" aria-hidden="true">
+                    <span className="typing-dot" />
+                    <span className="typing-dot" />
+                    <span className="typing-dot" />
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
           {children}
         </div>
         {welcomeReturn && (

@@ -2,7 +2,7 @@ import { settleRouterDelivery } from './router-sessions.ts'
 import { replyPreviewLimit } from '@hachimi/protocol'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { TurnV2 } from '@hachimi/protocol'
+import type { MessageV2, TaskThread, TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
 import { failDecision, liveRouter, readRouterDecision, recordDecision } from './router-owner.ts'
 import { hasControlContext, readRouterIntentInputInTransaction } from './router-intent-input.ts'
@@ -32,11 +32,11 @@ type ThreadOptions = {
   allowDispatch?: boolean
 }
 type DispatchOptions = ThreadOptions | { allowDispatch?: boolean }
-type ToolResult = { sessionId: string; anchorMessageId: string } | { workerTurnId: string } | { turnId: string; generation: number; status: 'cancelling' }
+type ToolResult = { sessionId: string; anchorMessageId: string; launchState?: 'pending' | 'started' } | { workerTurnId: string } | { turnId: string; generation: number; status: 'cancelling' }
 type Recorded = { callId: string; dispatchKey?: string; digest: string; result: ToolResult; sourceMessageId?: string }
 type Effects = {
   result: ToolResult
-  thread?: Extract<ReturnType<typeof createTaskThreadInTransaction>, { result: 'created' }>
+  thread?: { result: 'created'; taskThread: TaskThread; anchor: MessageV2; turn: TurnV2 | null; message: MessageV2 | null }
   worker?: TurnV2
   receipt?: NonNullable<ReturnType<typeof appendOpening>>
   cancellation?: NonNullable<ReturnType<typeof cancelTaskInTransaction>>
@@ -122,14 +122,14 @@ export function commitRouterMutationInTransaction(db: DatabaseSync, task: TurnV2
     const project = mutation.cwd && threads.directory(mutation.cwd)
     const entry = createTaskThreadInTransaction(db, live.sessionId, {
       title: mutation.title, localId: live.id, cwd: mutation.cwd, fromMessageId: live.userMessageId,
-    }, { now, runEpoch: live.runEpoch, desktopEnabled: threads.desktopEnabled, maxPromptBytes: threads.maxPromptBytes }, {
+    }, { now, runEpoch: live.runEpoch, desktopEnabled: threads.desktopEnabled, maxPromptBytes: threads.maxPromptBytes, deferStart: true }, {
       key: 'router:' + live.id, brief: mutation.initialBrief, watermark: live.inputWatermarkSeq,
       branchLabel: project ? project.branchLabel : undefined,
     }, project ? project.cwd : undefined)
     if (entry.result !== 'created' && entry.result !== 'existing') return
     const { sessionId, anchorMessageId } = entry.taskThread
-    const result = { sessionId, anchorMessageId }
-    recordDecision(db, live, mutation.action, now, entry.turn, { ...key, result })
+    const result = { sessionId, anchorMessageId, launchState: 'pending' as const }
+    recordDecision(db, live, mutation.action, now, undefined, { ...key, result })
     return { result, ...(entry.result === 'created' && { thread: entry }) }
   }
   if ('input' in mutation) {

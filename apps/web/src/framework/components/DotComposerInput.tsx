@@ -13,6 +13,8 @@ type Props = {
   uploading: boolean
   disabled: boolean
   disconnected?: boolean
+  disconnectedNotice?: boolean
+  locked?: boolean
   focusOnOpen?: number
   previews?: ReactNode
   controls?: ReactNode
@@ -35,7 +37,9 @@ function isCoarsePointer() {
 }
 
 export function DotComposerInput({
-  value, onChange, onSend, onFiles, allowEmpty, uploading, disabled, disconnected = disabled, previews, controls, focusOnOpen,
+  value, onChange, onSend, onFiles, allowEmpty, uploading, disabled,
+  disconnected = disabled, disconnectedNotice = disconnected, locked = false,
+  previews, controls, focusOnOpen,
 }: Props) {
   const composing = useRef(false)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -43,7 +47,8 @@ export function DotComposerInput({
     if (focusOnOpen !== undefined) input.current?.focus({ preventScroll: true })
   }, [focusOnOpen])
   const picker = useRef<HTMLInputElement>(null)
-  const submitting = !disconnected && disabled
+  const textareaDisabled = disconnected || locked
+  const submitting = !textareaDisabled && disabled
   const canSend = !disabled && !uploading && (allowEmpty || Boolean(value.trim()))
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -71,7 +76,7 @@ export function DotComposerInput({
         if (!disabled) onFiles(Array.from(event.dataTransfer.files))
       }}>
       {previews}
-      <div className="composer-line" data-disabled={disconnected || undefined}>
+      <div className="composer-line" data-disabled={disconnectedNotice || locked || undefined}>
         {onFiles && <>
           <input ref={picker} type="file" multiple hidden accept={attachmentAccept}
             aria-label="选择附件" onChange={(event) => {
@@ -86,8 +91,8 @@ export function DotComposerInput({
         <div className="composer-input" data-draft={value}>
           <textarea ref={input}
             aria-label="任务" dir="auto" rows={1} maxLength={32768}
-            placeholder={disconnected ? '连接已断开，重连后可继续发送…' : '给 Hachimi 发消息'}
-            value={value} disabled={disconnected} readOnly={submitting} aria-busy={submitting || undefined}
+            placeholder={disconnectedNotice ? '连接已断开，重连后可继续发送…' : locked ? '该待启动子会话已取消' : '给 Hachimi 发消息'}
+            value={value} disabled={textareaDisabled} readOnly={submitting} aria-busy={submitting || undefined}
             onChange={(event) => { if (!disabled) onChange(event.currentTarget.value) }}
             onCompositionStart={() => { composing.current = true }}
             onCompositionEnd={() => { composing.current = false }}

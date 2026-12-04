@@ -14,10 +14,15 @@ function message(sessionId: string, seq: number): MessageV2 {
     createdAtMs: seq, role: 'user', text: sessionId + ':' + seq, attachments: [] }
 }
 
-function thread(sessionId: string, version = 1): TaskThread {
+function thread(sessionId: string, version = 1, overrides: Partial<TaskThread> = {}): TaskThread {
   const now = Date.now()
-  return { sessionId, anchorMessageId: 'anchor-' + sessionId, title: sessionId, cwd: '/projects/' + sessionId, branchLabel: 'main',
-    status: 'running', statusLabel: null, latestPreview: 'version ' + version, version, lastActiveAtMs: now, updatedAtMs: now, createdAtMs: now }
+  return {
+    sessionId, anchorMessageId: 'anchor-' + sessionId, title: sessionId, cwd: '/projects/' + sessionId, branchLabel: 'main',
+    status: 'running', statusLabel: null, launchState: 'started',
+    config: { routingMode: 'auto', model: null, thoughtLevel: null },
+    latestPreview: 'version ' + version, version, lastActiveAtMs: now, updatedAtMs: now, createdAtMs: now,
+    ...overrides,
+  }
 }
 
 function anchor(thread: TaskThread, seq: number): MessageV2 {
@@ -42,6 +47,10 @@ function setup(fetchData: (url: URL, init?: RequestInit) => unknown) {
       modelConfig: null, thoughtLevelConfig: null, routerModelCoordinationEnabled: false, memoryEnabled: true,
       vaultStatus: 'unconfigured', protocolVersions: [1, 2],
     })
+    if (url.pathname === '/api/v2/model-capabilities') {
+      const override = await fetchData(url, init)
+      return Response.json(override ?? { providerVersion: '1.0.0', models: {} })
+    }
     return Response.json(await fetchData(url, init))
   })
   vi.stubGlobal('fetch', fetch)
@@ -146,4 +155,154 @@ it('stages POST results without advancing the cursor and rejects a late result a
     live.push(message('A', 2))
     expect(live.replica.thread('A')?.snapshot().messages.map(({ seq }) => seq)).toEqual([1, 2])
   } finally { live.replica.close() }
+})
+
+it('caches modelCapabilities, refreshes on config.updated, retains pending_start, and supports config/start/dismiss/compact with idempotent localId', async () => {
+  const oldMs = Date.now() - 14 * 86_400_000
+  const pendingThread = thread('pending-1', 1, {
+    status: 'pending_start',
+    launchState: 'pending',
+    lastActiveAtMs: oldMs,
+    updatedAtMs: oldMs,
+    createdAtMs: oldMs,
+  })
+  let modelCapsCalls = 0
+  let compactAttempts = 0
+  const compactLocalIds: string[] = []
+  const { replica, wire } = setup(async (url, init) => {
+    if (url.pathname === '/api/v2/model-capabilities') {
+      modelCapsCalls++
+      return modelCapsCalls === 1
+        ? { providerVersion: '1.0.0', models: {} }
+        : {
+            providerVersion: '1.0.1',
+            models: {
+              'gemini-4-neon': {
+                thoughtOptions: { configId: 'effort', currentValue: 'high', options: [{ value: 'high', name: 'High' }] },
+              },
+            },
+          }
+    }
+    if (url.pathname === '/api/primary/bootstrap') {
+      return { ...bootstrap('primary'), taskThreads: [pendingThread], recentDirectories: [] }
+    }
+    if (url.pathname === '/api/task-threads/pending-1/config' && init?.method === 'PATCH') {
+      return {
+        taskThread: thread('pending-1', 2, {
+          status: 'pending_start',
+          launchState: 'pending',
+          config: { routingMode: 'pinned', model: 'gemini-4-neon', thoughtLevel: 'high' },
+        }),
+      }
+    }
+    if (url.pathname === '/api/task-threads/pending-1/start' && init?.method === 'POST') {
+      return {
+        taskThread: thread('pending-1', 3, {
+          status: 'queued',
+          launchState: 'started',
+          config: { routingMode: 'pinned', model: 'gemini-4-neon', thoughtLevel: 'high' },
+        }),
+        message: message('pending-1', 1),
+        turn: null,
+      }
+    }
+    if (url.pathname === '/api/task-threads/pending-1/dismiss' && init?.method === 'POST') {
+      return {
+        taskThread: thread('pending-1', 4, { status: 'cancelled', launchState: 'cancelled' }),
+      }
+    }
+    if (url.pathname === '/api/task-threads/pending-1/bootstrap') {
+      return { ...bootstrap('pending-1'), taskThread: thread('pending-1', 3) }
+    }
+    if (url.pathname === '/api/task-threads/pending-1/compact' && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)) as { localId: string; instructions?: string }
+      compactLocalIds.push(body.localId)
+      if (++compactAttempts === 1) throw new Error('network glitch')
+      return {
+        message: { ...message('pending-1', 2), role: 'system', text: '/compact ' + (body.instructions ?? '') },
+        turn: null,
+      }
+    }
+    return { messages: [] }
+  })
+  try {
+    await expect.poll(() => replica.snapshot().status).toBe('connected')
+    await expect.poll(() => replica.snapshot().modelCapabilities).toEqual({ providerVersion: '1.0.0', models: {} })
+    expect(replica.snapshot().taskThreads.map(({ sessionId }) => sessionId)).toEqual(['pending-1'])
+
+    wire.onFrame({
+      version: 2,
+      kind: 'persistent',
+      type: 'config.updated',
+      config: { routingMode: 'auto', model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: '1.0.1' },
+    })
+    await expect.poll(() => replica.snapshot().modelCapabilities?.providerVersion).toBe('1.0.1')
+    expect(replica.snapshot().modelCapabilities?.models['gemini-4-neon']?.thoughtOptions?.currentValue).toBe('high')
+
+    const patched = await replica.patchThreadConfig('pending-1', { model: 'gemini-4-neon', thoughtLevel: 'high', routingMode: 'pinned' })
+    expect(patched.config).toEqual({ routingMode: 'pinned', model: 'gemini-4-neon', thoughtLevel: 'high' })
+    expect(replica.snapshot().taskThreads[0]?.config).toEqual(patched.config)
+
+    const started = await replica.startThread('pending-1')
+    expect(started.launchState).toBe('started')
+    expect(replica.snapshot().taskThreads[0]?.status).toBe('queued')
+
+    replica.openThread('pending-1')
+    await expect.poll(() => replica.thread('pending-1')?.snapshot().status).toBe('connected')
+    await expect(replica.thread('pending-1')!.compact('focus on errors')).rejects.toBeDefined()
+    await expect(replica.thread('pending-1')!.compact('focus on errors')).resolves.toBe(true)
+    expect(compactLocalIds).toHaveLength(2)
+    expect(compactLocalIds[0]).toBe(compactLocalIds[1])
+
+    const dismissed = await replica.dismissThread('pending-1')
+    expect(dismissed.launchState).toBe('cancelled')
+    expect(replica.snapshot().taskThreads[0]?.status).toBe('cancelled')
+  } finally {
+    replica.close()
+  }
+})
+
+it('does not block connected status on slow modelCapabilities and accepts existing pending thread creation with null message/turn', async () => {
+  const pending = thread('pending-fork', 1, { status: 'pending_start', launchState: 'pending' })
+  const slowCaps = Promise.withResolvers<unknown>()
+  let capsCalls = 0
+  const { replica, wire } = setup(async (url, init) => {
+    if (url.pathname === '/api/v2/model-capabilities') {
+      capsCalls++
+      if (capsCalls === 1) return await slowCaps.promise
+      return { providerVersion: '2.0.0', models: {} }
+    }
+    if (url.pathname === '/api/primary/bootstrap') {
+      return {
+        ...bootstrap('primary'),
+        config: { routingMode: 'auto', model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: '1.0.0' },
+        taskThreads: [],
+        recentDirectories: [],
+      }
+    }
+    if (url.pathname === '/api/task-threads' && init?.method === 'POST') {
+      return { taskThread: pending, message: null, turn: null }
+    }
+    return { messages: [] }
+  })
+  try {
+    await expect.poll(() => replica.snapshot().status).toBe('connected')
+    expect(replica.snapshot().modelCapabilities).toBeNull()
+
+    await expect(replica.createThread({ localId: 'fork-1', fromMessageId: 'msg-1' })).resolves.toBe('pending-fork')
+    expect(replica.snapshot().taskThreads.map(({ sessionId }) => sessionId)).toEqual(['pending-fork'])
+
+    wire.onFrame({
+      version: 2,
+      kind: 'persistent',
+      type: 'config.updated',
+      config: { routingMode: 'auto', model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: '2.0.0' },
+    })
+
+    slowCaps.resolve({ providerVersion: '1.0.0', models: {} })
+    await expect.poll(() => replica.snapshot().modelCapabilities?.providerVersion).toBe('2.0.0')
+    expect(capsCalls).toBeGreaterThanOrEqual(2)
+  } finally {
+    replica.close()
+  }
 })

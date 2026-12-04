@@ -1,6 +1,6 @@
 import {
   createReminderSchema, cronJobSchema, dotStateSchema, messageSchema, modelUsageSummarySchema, permissionDecisionSchema, permissionRequestSchema,
-  primaryMessageRequestSchema, replyPreview, sessionSchema, sessionSnapshotSchema, turnSchema, updateReminderSchema, wsFrameSchema, wsTicketSchema,
+  primaryMessageRequestSchema, replyPreview, sessionSchema, sessionSnapshotSchema, taskThreadAnchorMetaSchema, taskThreadSchema, turnSchema, updateReminderSchema, wsFrameSchema, wsTicketSchema,
 } from '../src/index.ts'
 
 const session = { id: 'session-1', title: '调研', createdAtMs: 10, updatedAtMs: 20 }
@@ -147,5 +147,35 @@ describe('modelUsageSummarySchema', () => {
       .toMatchObject({ groups: [{ cacheHitRateLowerBound: null }] })
     expect(modelUsageSummarySchema.safeParse({ scope: baseScope, groups: [{ ...baseGroup, cacheHitRateLowerBound: -0.01 }] }).success).toBe(false)
     expect(modelUsageSummarySchema.safeParse({ scope: baseScope, groups: [{ ...baseGroup, cacheHitRateLowerBound: 1.01 }] }).success).toBe(false)
+  })
+})
+
+describe('taskThread backward-compat defaults', () => {
+  it('defaults launchState and config when omitted by legacy server payloads', () => {
+    const legacyMeta = {
+      sessionId: 'thread-1',
+      title: 'Legacy task',
+      cwd: null,
+      branchLabel: null,
+      status: 'idle' as const,
+      statusLabel: null,
+      lastActiveAtMs: 100,
+      version: 1,
+      latestPreview: null,
+    }
+    expect(taskThreadAnchorMetaSchema.parse(legacyMeta)).toEqual({
+      ...legacyMeta,
+      launchState: 'started',
+      config: { routingMode: 'auto', model: null, thoughtLevel: null },
+    })
+    expect(taskThreadSchema.parse({
+      ...legacyMeta,
+      anchorMessageId: 'anchor-1',
+      createdAtMs: 100,
+      updatedAtMs: 100,
+    })).toMatchObject({
+      launchState: 'started',
+      config: { routingMode: 'auto', model: null, thoughtLevel: null },
+    })
   })
 })

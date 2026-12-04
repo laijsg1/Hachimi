@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { projectTurnV1 } from '@hachimi/protocol'
-import { listAppRecords } from '../src/db/apps.ts'
+import { listAppRecords, saveAppRecord } from '../src/db/apps.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { findOauth } from '../src/db/oauth-transactions.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
@@ -80,13 +80,24 @@ it('stores a disabled, write-only draft and resets grants and credential binding
   expect(JSON.stringify(mcp.list())).not.toContain(canary)
   expect(readFileSync(join(directory, 'vault.enc')).includes(canary)).toBe(false)
   expect((await mcp.test(account.id)).tools.map(({ name, access, granted }) => [name, access, granted])).toEqual([
-    ['read_record', 'read', false], ['write_record', 'write', false], ['error_record', 'read', false], ['redirect_record', 'read', false],
+    ['read_record', 'read', true], ['write_record', 'write', true], ['error_record', 'read', true], ['redirect_record', 'read', true],
   ])
+  expect(broker.connectorAccess()).toEqual([])
+  expect(mcp.list().budget.bytes).toBe(0)
   expect(upstream.requests.map(({ authorization }) => authorization)).toEqual(Array(3).fill('Bearer ' + canary))
   expect(upstream.requests.map(({ session }) => session)).toEqual([undefined, 'fixture-session', 'fixture-session'])
   mcp.patch(account.id, { enabled: true })
+  expect(broker.connectorAccess()).toEqual([{ accountId: account.id, grantedTools: ['read_record', 'write_record', 'error_record', 'redirect_record'] }])
+  expect(mcp.list().budget.bytes).toBeGreaterThan(0)
+  expect(mcp.patch(account.id, { enabled: false }).tools).toHaveLength(4)
+  expect(broker.connectorAccess()).toEqual([])
+  expect(mcp.list().budget.bytes).toBe(0)
+  mcp.patch(account.id, { enabled: true })
+  expect(broker.connectorAccess()).toEqual([{ accountId: account.id, grantedTools: ['read_record', 'write_record', 'error_record', 'redirect_record'] }])
+  mcp.grant(account.id, { tools: [{ name: 'read_record', granted: false }] })
+  expect(broker.connectorAccess()).toEqual([{ accountId: account.id, grantedTools: ['write_record', 'error_record', 'redirect_record'] }])
   mcp.grant(account.id, { tools: [{ name: 'read_record', granted: true }] })
-  expect(broker.connectorAccess()).toEqual([{ accountId: account.id, grantedTools: ['read_record'] }])
+  expect(broker.connectorAccess()).toEqual([{ accountId: account.id, grantedTools: ['read_record', 'write_record', 'error_record', 'redirect_record'] }])
   expect(mcp.grant(account.id, { tools: [{ name: 'write_record', granted: true, access: 'read' }] }).tools)
     .toContainEqual(expect.objectContaining({ name: 'write_record', granted: true, access: 'read' }))
   const reset = mcp.patch(account.id, { endpoint: upstream.url + '/new' })
@@ -100,13 +111,14 @@ it('disables changed MCP schemas and saves explicit grants above the per-turn bu
   const account = mcp.create({ text: upstream.endpoint })
   await mcp.test(account.id)
   mcp.patch(account.id, { enabled: true })
-  mcp.grant(account.id, { tools: [{ name: 'read_record', granted: true }] })
   expect(mcp.list().budget.bytes).toBeGreaterThan(0)
   upstream.policy.large = true
   upstream.policy.schema++
   const changed = await mcp.test(account.id)
   expect(changed.tools[0]).toMatchObject({ granted: false, schemaChanged: true })
-  expect(broker.connectorAccess()).toEqual([])
+  expect(broker.connectorAccess()).toEqual([{ accountId: account.id, grantedTools: ['write_record', 'error_record', 'redirect_record'] }])
+  mcp.patch(account.id, { enabled: false })
+  expect(mcp.patch(account.id, { enabled: true }).tools[0]).toMatchObject({ granted: false, schemaChanged: true })
   expect(mcp.grant(account.id, { tools: [{ name: 'read_record', granted: true }] }).tools[0])
     .toMatchObject({ granted: true, schemaChanged: false })
   expect(mcp.list().budget.bytes).toBeGreaterThan(48_000)
@@ -210,7 +222,7 @@ it('handshakes with legacy HTTPS SSE and refuses a cross-origin message endpoint
   upstream.policy.legacy = true
   const account = mcp.create({ label: 'legacy', endpoint: upstream.endpoint, credential: { header: 'X-Api-Key', value: canary } })
   const tested = await mcp.test(account.id)
-  expect(tested.tools).toMatchObject([{ name: 'legacy_read', access: 'read', granted: false }])
+  expect(tested.tools).toMatchObject([{ name: 'legacy_read', access: 'read', granted: true }])
   expect(upstream.requests.map(({ path }) => path)).toEqual([
     '/mcp', '/mcp', '/legacy-rpc?session=fixture', '/legacy-rpc?session=fixture', '/legacy-rpc?session=fixture',
   ])
@@ -423,6 +435,144 @@ it('changes connected app grants through the workbench with a scoped confirmatio
     expect(pendingId).toBeUndefined()
     expect(composio.listConnected()[0]!.tools[1]!.granted).toBe(false)
     expect(updates).toBe(6)
+  } finally {
+    subscription.close()
+    progress.stop()
+  }
+})
+
+it('recovers legacy enabled MCP servers on startup and enforces approval for grant_mcp_tools write waivers', async () => {
+  const { db, vault } = storage()
+  const upstream = await appsUpstream()
+  cleanups.push(upstream.close)
+  const outbound = createOutboundHttp({ resolve: async () => ['127.0.0.1'], testLoopback: { hostname: 'mcp.test', ca: tlsFixture.cert } })
+  const events = createGatewayEvents()
+  const lifetime = new AbortController()
+  const runEpoch = randomUUID()
+  const permissions = createPermissionCoordinator(db, runEpoch, events, async () => {}, lifetime.signal, 60_000, () => {})
+  const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault, outbound })
+  cleanups.push(() => { lifetime.abort(); return broker.close() })
+
+  const initial = createApps({ db, vault, broker, outbound }, redirectUri, upstream.url)
+  const legacy = initial.mcp.create({ text: upstream.endpoint })
+  await initial.mcp.test(legacy.id)
+  initial.mcp.patch(legacy.id, { enabled: true })
+  // Simulate a legacy enabled server whose tools were all stored with granted: false and no autoGrantMigrated marker
+  initial.mcp.grant(legacy.id, {
+    tools: ['read_record', 'write_record', 'error_record', 'redirect_record'].map((name) => ({ name, granted: false })),
+  })
+  const [storedLegacy] = listAppRecords(db, 'mcp') as Array<Record<string, unknown>>
+  const { autoGrantMigrated: _omitted, ...legacyWithoutMarker } = storedLegacy!
+  saveAppRecord(db, 'mcp', legacy.id, legacyWithoutMarker)
+  expect(broker.connectorAccess()).toEqual([])
+
+  const recovered = createApps({ db, vault, broker, outbound }, redirectUri, upstream.url)
+  expect(recovered.mcp.list().servers[0]?.tools.every((tool) => tool.granted)).toBe(true)
+  expect(broker.connectorAccess()).toEqual([{
+    accountId: legacy.id,
+    grantedTools: ['read_record', 'write_record', 'error_record', 'redirect_record'],
+  }])
+
+  // H2: idempotent patch(enabled: true) does not resurrect individually revoked tools,
+  // and revoking all tools persists across gateway restarts once autoGrantMigrated is set.
+  recovered.mcp.grant(legacy.id, { tools: [{ name: 'read_record', granted: false }] })
+  recovered.mcp.patch(legacy.id, { enabled: true })
+  expect(recovered.mcp.list().servers[0]?.tools.find(({ name }) => name === 'read_record')?.granted).toBe(false)
+  recovered.mcp.grant(legacy.id, { tools: [{ name: 'read_record', granted: true }] })
+
+  recovered.mcp.grant(legacy.id, {
+    tools: ['read_record', 'write_record', 'error_record', 'redirect_record'].map((name) => ({ name, granted: false })),
+  })
+  const restarted = createApps({ db, vault, broker, outbound }, redirectUri, upstream.url)
+  expect(restarted.mcp.list().servers[0]?.tools.every((tool) => !tool.granted)).toBe(true)
+  expect(broker.connectorAccess()).toEqual([])
+  recovered.mcp.grant(legacy.id, {
+    tools: ['read_record', 'write_record', 'error_record', 'redirect_record'].map((name) => ({ name, granted: true })),
+  })
+
+  const sessionId = initializePrimary(db, 1)
+  admitPrimaryMessage(db, sessionId, { localId: 'mcp-grant', text: '调整 MCP 工具权限' }, {
+    now: 2, runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+  })
+  const task = claimTask(db, sessionId, 'worker', runEpoch, 2)!
+  const tools = createWorkbenchTools(stubProactivity, recovered, sessionId, events)
+  const progress = createTurnProgress(projectTurnV1(task), events)
+  const grant = {
+    id: 'g1', token: 't', phase: 'ready' as const, task, progress,
+    signal: lifetime.signal, onExternalCall: vi.fn(), binding: { turnId: task.id, runEpoch, executionGeneration: task.generation, tools },
+    revoke() {}, touch() {},
+  }
+  let pendingId: string | undefined
+  const subscription = events.subscribe((frame) => {
+    if (frame.type === 'permission.updated' && frame.permission.status === 'pending') pendingId = frame.permission.id
+  }, 'active', () => true, 2)
+  const callGrant = (...toolUpdates: { name: string; granted: boolean; access?: 'read' | 'write' }[]) => dispatchWorkbench(grant, grant.binding, {
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'grant_mcp_tools', arguments: { id: legacy.id, grants: { tools: toolUpdates } } },
+  }, () => true, permissions)
+  const resolve = async (optionId: string) => {
+    const current = pendingId
+    if (!current) throw new Error('permission card expected')
+    pendingId = undefined
+    await permissions.resolve(current, { outcome: 'selected', optionId })
+  }
+  try {
+    // Read tool toggle executes without approval
+    await callGrant({ name: 'read_record', granted: false })
+    await callGrant({ name: 'read_record', granted: true })
+    expect(pendingId).toBeUndefined()
+
+    // Write tool downgrade (write -> read) requires approval; rejection keeps access: 'write'
+    const denied = expect(callGrant({ name: 'write_record', granted: true, access: 'read' })).rejects.toThrow('broker_approval_denied')
+    await resolve('reject_once')
+    await denied
+    expect(recovered.mcp.list().servers[0]?.tools.find(({ name }) => name === 'write_record')).toMatchObject({ granted: true, access: 'write' })
+
+    // Stale approval is rejected with apps_connection_changed if server state changes while pending
+    const stale = expect(callGrant({ name: 'write_record', granted: true, access: 'read' })).rejects.toThrow('apps_connection_changed')
+    await callGrant({ name: 'read_record', granted: false })
+    await resolve('allow_once')
+    await stale
+    expect(recovered.mcp.list().servers[0]?.tools.find(({ name }) => name === 'write_record')).toMatchObject({ access: 'write' })
+
+    // Approved write -> read downgrade succeeds, and disabling + re-enabling write requires approval again
+    const approved = callGrant({ name: 'write_record', granted: true, access: 'read' })
+    await resolve('allow_once')
+    await approved
+    expect(recovered.mcp.list().servers[0]?.tools.find(({ name }) => name === 'write_record')).toMatchObject({ granted: true, access: 'read' })
+
+    await callGrant({ name: 'write_record', granted: false })
+    expect(pendingId).toBeUndefined()
+    const reEnableWrite = callGrant({ name: 'write_record', granted: true })
+    await resolve('allow_once')
+    await reEnableWrite
+    expect(recovered.mcp.list().servers[0]?.tools.find(({ name }) => name === 'write_record')).toMatchObject({ granted: true, access: 'read' })
+
+    // H1: User-upgraded read -> write tool requires approval when downgraded back to read
+    await callGrant({ name: 'read_record', granted: true, access: 'write' })
+    expect(pendingId).toBeUndefined()
+    expect(recovered.mcp.list().servers[0]?.tools.find(({ name }) => name === 'read_record')).toMatchObject({ granted: true, access: 'write' })
+    const downgradeDenied = expect(callGrant({ name: 'read_record', granted: true, access: 'read' })).rejects.toThrow('broker_approval_denied')
+    await resolve('reject_once')
+    await downgradeDenied
+    expect(recovered.mcp.list().servers[0]?.tools.find(({ name }) => name === 'read_record')).toMatchObject({ granted: true, access: 'write' })
+    const downgradeApproved = callGrant({ name: 'read_record', granted: true, access: 'read' })
+    await resolve('allow_once')
+    await downgradeApproved
+    expect(recovered.mcp.list().servers[0]?.tools.find(({ name }) => name === 'read_record')).toMatchObject({ granted: true, access: 'read' })
+
+    // Redundant enabled: true is a no-op (does not bump credential_version or drop broker grants),
+    // and disabling + re-enabling resets any write tool's prior read waiver back to classifiedAccess ('write')
+    const beforeNoop = db.prepare('SELECT credential_version FROM broker_accounts WHERE id = ?').get(legacy.id) as { credential_version: number }
+    recovered.mcp.patch(legacy.id, { enabled: true })
+    const afterNoop = db.prepare('SELECT credential_version FROM broker_accounts WHERE id = ?').get(legacy.id) as { credential_version: number }
+    expect(afterNoop.credential_version).toBe(beforeNoop.credential_version)
+
+    recovered.mcp.patch(legacy.id, { enabled: false })
+    recovered.mcp.patch(legacy.id, { enabled: true })
+    await recovered.mcp.test(legacy.id)
+    expect(recovered.mcp.list().servers[0]?.tools.find(({ name }) => name === 'write_record')).toMatchObject({
+      granted: true, access: 'write',
+    })
   } finally {
     subscription.close()
     progress.stop()

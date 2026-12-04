@@ -1,4 +1,5 @@
 import { ensureTaskChain, taskChainSchemaAvailable, unlockedTaskChain } from './task-chains.ts'
+import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { settleWorkerDelivery } from './session-bindings.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
@@ -168,6 +169,7 @@ export function readTurnInput(db: DatabaseSync, turnId: string) {
     routing: modelRoutingInput(row),
     instruction: row.instruction, attachmentIds: attachmentIdsSchema.parse(JSON.parse(row.attachment_ids)),
     desktop: row.desktop === 1, allowDesktop: row.allow_desktop === 1, allowWorkbenchTools: row.allow_workbench_tools === 1,
+    operationKind: row.operation_kind === 'compact' ? 'compact' as const : 'message' as const,
   }
 }
 
@@ -180,6 +182,7 @@ type TurnInput = {
   replyToMessageId?: string
   routing?: RoutingInput
   routerBatch?: RouterBatchAdmission
+  operationKind?: 'message' | 'compact'
 }
 
 export function storeTurnInput(db: DatabaseSync, task: TurnV2, input: TurnInput) {
@@ -187,6 +190,16 @@ export function storeTurnInput(db: DatabaseSync, task: TurnV2, input: TurnInput)
     ? db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(task.parentTurnId)?.context ?? null
     : JSON.stringify({ ...freezeHistory(db, task, input.replyToMessageId), routerBatch: input.routerBatch })
   const routing = input.routing ?? freezeModelRouting(db)
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) >= taskThreadsV2Version) {
+    db.prepare(`
+      INSERT INTO turn_inputs (turn_id, instruction, attachment_ids, desktop, context, allow_workbench_tools, allow_desktop,
+        routing_mode, pinned_model, pinned_thought_level, complexity_score, operation_kind)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(task.id, input.instruction, JSON.stringify(input.attachmentIds), Number(input.desktop ?? false), context,
+      Number(input.allowWorkbenchTools ?? false), Number(input.allowDesktop ?? false), routing.routingMode, routing.pinnedModel,
+      routing.pinnedThoughtLevel, routing.complexityScore ?? null, input.operationKind ?? 'message')
+    return
+  }
   db.prepare(`
     INSERT INTO turn_inputs (turn_id, instruction, attachment_ids, desktop, context, allow_workbench_tools, allow_desktop,
       routing_mode, pinned_model, pinned_thought_level, complexity_score)
@@ -232,7 +245,8 @@ function systemNotice(db: DatabaseSync, task: TurnV2, now: number, reason: strin
 }
 
 export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown',
-  now: number, reason: string | null, reply?: { text: string; attachments: Attachment[]; reportExtract?: string }, deferArchive = false) {
+  now: number, reason: string | null, reply?: { text: string; attachments: Attachment[]; reportExtract?: string }, deferArchive = false,
+  compactNotice?: string) {
   const row = db.prepare(`
     UPDATE turns SET execution_status = ?, reason = ?, ended_at_ms = max(started_at_ms, ?)
     WHERE id = ? AND generation = ? AND run_epoch = ?
@@ -241,6 +255,9 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
     RETURNING *
   `).get(status, reason, now, task.id, task.generation, task.runEpoch, status)
   if (!row) return
+  const isCompact = task.source === 'worker'
+    && Number(db.prepare('PRAGMA user_version').get()?.user_version) >= taskThreadsV2Version
+    && Boolean(db.prepare("SELECT 1 FROM turn_inputs WHERE turn_id = ? AND operation_kind = 'compact'").get(task.id))
   const permissions = cancelPendingForTurn(db, task.id, now)
   const cancelledWorker = !reply && task.source === 'worker' && (status === 'cancelled' || deferArchive)
   const partial = cancelledWorker ? db.prepare(`SELECT * FROM attachments WHERE turn_id=? AND session_id=?
@@ -248,24 +265,29 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
     .map((attachment) => attachmentLink(attachmentFromRow(attachment))) : []
   const redirected = cancelledWorker && db.prepare("SELECT 1 FROM steer_queue WHERE target_turn_id=? AND expected_generation=? AND status='pending'").get(task.id, task.generation)
   const notice = reason ?? (cancelledWorker ? redirected ? '已改向' : '已停止' : undefined)
-  const message = reply ? insertTimelineMessage(db, {
-    id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'assistant',
-    ...(['worker', 'routine'].includes(task.source) && { kind: 'worker_result' }), localId: null, createdAtMs: now, text: reply.text, attachments: reply.attachments,
-  }) : notice && (cancelledWorker || status === 'failed' || status === 'interrupted_unknown') ? systemNotice(db, task, now, notice, partial) : undefined
-  if (message && !(redirected && status === 'cancelled')) recordRouterBatchReply(db, task.sessionId, task.userMessageId, message.id)
+  const message = isCompact
+    ? (status === 'completed' && compactNotice ? systemNotice(db, task, now, compactNotice, [])
+      : notice && (cancelledWorker || status === 'failed' || status === 'interrupted_unknown') ? systemNotice(db, task, now, notice, partial) : undefined)
+    : reply ? insertTimelineMessage(db, {
+      id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'assistant',
+      ...(['worker', 'routine'].includes(task.source) && { kind: 'worker_result' }), localId: null, createdAtMs: now, text: reply.text, attachments: reply.attachments,
+    }) : notice && (cancelledWorker || status === 'failed' || status === 'interrupted_unknown') ? systemNotice(db, task, now, notice, partial) : undefined
+  if (message && !(redirected && status === 'cancelled') && !isCompact) recordRouterBatchReply(db, task.sessionId, task.userMessageId, message.id)
   if (message && partial.length) bindAttachments(db, partial.map(({ id }) => id), task.sessionId, message.id, task.id, now)
-  if (message && reply) {
+  if (message && reply && !isCompact) {
     bindAttachments(db, reply.attachments.map(({ id }) => id), task.sessionId, message.id, task.id, now)
     const dispatched = task.source === 'router' && db.prepare('SELECT 1 FROM worker_dispatches WHERE router_turn_id = ?').get(task.id)
     if (!dispatched) insertOutbox(db, {
       kind: 'done', sessionId: task.sessionId, dedupeKey: task.id, payload: { messageId: message.id }, now,
     })
   }
-  if (status === 'completed') {
-    reconcileModelFeedback(db, task.id, reply?.text.trim() || reply?.attachments.length ? 'completed' : 'failed', now)
-  } else if (status === 'failed') reconcileModelFeedback(db, task.id, 'failed', now)
-  if (task.source === 'worker') recordWorkerHandoff(db, task.id, now, reply?.reportExtract)
-  if (!deferArchive) settleContextEntry(db, task.sessionId, task.userMessageId, now)
+  if (!isCompact) {
+    if (status === 'completed') {
+      reconcileModelFeedback(db, task.id, reply?.text.trim() || reply?.attachments.length ? 'completed' : 'failed', now)
+    } else if (status === 'failed') reconcileModelFeedback(db, task.id, 'failed', now)
+    if (task.source === 'worker') recordWorkerHandoff(db, task.id, now, reply?.reportExtract)
+    if (!deferArchive) settleContextEntry(db, task.sessionId, task.userMessageId, now)
+  }
   settleWorkerDelivery(db, task, status)
   touchSession(db, task.sessionId, now)
   return { task: turnV2From(row), message, permissions }

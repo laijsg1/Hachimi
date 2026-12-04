@@ -53,7 +53,7 @@ async function remote(credential = false) {
   expect(draft.enabled).toBe(false)
   const path = 'apps/mcp/' + draft.id
   const tested = mcpAppSchema.parse(await json(path + '/test', 'POST'))
-  expect(tested.tools.every(({ granted }) => !granted)).toBe(true)
+  expect(tested.tools.every(({ granted }) => granted)).toBe(true)
   await json(path, 'PATCH', { enabled: true })
   return path
 }

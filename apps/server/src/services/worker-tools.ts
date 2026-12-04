@@ -31,6 +31,19 @@ export function mountedWorkerTool(names: ReadonlyMap<string, ReadonlySet<string>
   return matches === 1
 }
 
+export function workerMcpSignature(broker: McpBroker, options: {
+  connectors: WorkerBrokerAccess; desktop?: DesktopMount; workbench: readonly McpToolDefinition[]; recall: boolean; handback: boolean
+}) {
+  const { serverNames, capabilities } = broker.connectorCapabilities(options.connectors)
+  return formatMcpCapabilitySignature({
+    v: 2, serverNames, handback: options.handback,
+    connectors: capabilities,
+    ...(options.desktop?.tools.length ? { desktop: toolCapabilityMap(options.desktop.tools) } : {}),
+    ...(options.workbench.length ? { workbench: toolCapabilityMap(options.workbench) } : {}),
+    ...(options.recall ? { recall: true } : {}),
+  })
+}
+
 export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: TurnProgress, signal: AbortSignal, options: {
   connectors: WorkerBrokerAccess; desktop?: DesktopMount; workbench: readonly McpToolDefinition[]; recall: boolean
   handback?: HandbackContext; onExternalCall: () => void; message: string; preferredTools?: ReadonlySet<string>
@@ -43,12 +56,8 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
   const servers = [...mounted.servers]
   const names = new Map(servers.map((server, index) => [server.name, new Set(mounted.connectorTools[index])]))
   const revokers: (() => void | Promise<void>)[] = [mounted.revoke]
-  const signature = formatMcpCapabilitySignature({
-    v: 2, serverNames: mounted.serverNames, handback: handbackMounted,
-    connectors: mounted.capabilities,
-    ...(desktop?.tools.length ? { desktop: toolCapabilityMap(desktop.tools) } : {}),
-    ...(workbench.length ? { workbench: toolCapabilityMap(workbench) } : {}),
-    ...(recall ? { recall: true } : {}),
+  const signature = workerMcpSignature(broker, {
+    connectors, desktop, workbench, recall, handback: handbackMounted,
   })
   let browserServer: string | undefined
   let handbackMount: ReturnType<McpBroker['mountHandback']>

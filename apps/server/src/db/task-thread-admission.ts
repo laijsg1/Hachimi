@@ -1,20 +1,25 @@
 import { ensureTaskChain } from './task-chains.ts'
+import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { PrimaryMessageRequest, TaskThreadCreate } from '@hachimi/protocol'
+import type { MessageV2, PrimaryMessageRequest, TaskThread, TaskThreadCompactRequest, TaskThreadCreate, TaskThreadModelConfig, TaskThreadStartRequest, TurnV2 } from '@hachimi/protocol'
 import { canReplyToMessage, taskSourceSchema } from '@hachimi/protocol'
 import { bindAttachments } from './attachments.ts'
 import { limitBytes } from './context-text.ts'
 import { transaction } from './database.ts'
 import { prepareMessage } from './message-admission.ts'
 import { enqueueMemoryDistillation, memoryRevision } from './memory-items.ts'
+import type { RoutingInput } from './model-routing-input.ts'
 import { findTask, insertTask, storeTurnInput } from './primary-tasks.ts'
 import { findRouterBatch } from './router-batches.ts'
 import { timelineMessageFrom } from './rows.ts'
 import { createSession, insertMessageV2, insertTimelineMessage } from './sessions.ts'
-import { findTaskThread, threadTranscript } from './task-threads.ts'
+import { findTaskThread, resolveThreadModelConfig, threadRoutingInput, threadTranscript } from './task-threads.ts'
 
-type AdmissionOptions = { now: number; runEpoch: string; desktopEnabled?: boolean; maxPromptBytes: number; desktop?: boolean }
+type AdmissionOptions = {
+  now: number; runEpoch: string; desktopEnabled?: boolean; maxPromptBytes: number; desktop?: boolean
+  routing?: RoutingInput; deferStart?: boolean
+}
 type ThreadOrigin = { key: string; watermark?: number; brief?: string; branchLabel?: string | null }
 
 function digest(value: unknown) {
@@ -45,23 +50,40 @@ function insertThreadMessage(db: DatabaseSync, sessionId: string, title: string,
   }, digest(messagePayload(request)), replyToMessageId)
   if (authentic && text.trim()) enqueueMemoryDistillation(db, messageId)
   bindAttachments(db, attachmentIds, sessionId, messageId, turn.id, now)
-  storeTurnInput(db, turn, { instruction, attachmentIds, desktop: options.desktop ?? desktop, allowDesktop: options.desktopEnabled, replyToMessageId })
+  storeTurnInput(db, turn, {
+    instruction, attachmentIds, desktop: options.desktop ?? desktop, allowDesktop: options.desktopEnabled,
+    replyToMessageId, routing: options.routing,
+  })
   return { message, turn }
 }
 
 export function admitTaskThreadMessage(db: DatabaseSync, sessionId: string, request: PrimaryMessageRequest, options: AdmissionOptions) {
   return transaction(db, () => {
-    const thread = findTaskThread(db, sessionId)
-    if (!thread) return { result: 'missing' } as const
+    const raw = db.prepare('SELECT launch_state, title, routing_mode, pinned_model, pinned_thought_level FROM task_threads WHERE session_id = ?')
+      .get(sessionId)
+    if (!raw) return { result: 'missing' } as const
     const old = db.prepare('SELECT * FROM messages WHERE session_id = ? AND local_id = ?').get(sessionId, request.localId)
     if (old) {
       if (old.payload_hash !== digest(messagePayload(request))) return { result: 'conflict' } as const
       const message = timelineMessageFrom(db, old)
       return { result: 'existing', message, turn: message.turnId ? findTask(db, message.turnId) ?? null : null } as const
     }
+    if (raw.launch_state === 'cancelled') return { result: 'cancelled' } as const
     const prepared = prepareMessage(db, sessionId, request, options.maxPromptBytes)
     if (prepared.result !== 'valid') return prepared
-    const result = insertThreadMessage(db, sessionId, thread.title, request, options, prepared)
+    const routing = threadRoutingInput({
+      routingMode: raw.routing_mode === 'pinned' ? 'pinned' : 'auto',
+      model: typeof raw.pinned_model === 'string' ? raw.pinned_model : null,
+      thoughtLevel: typeof raw.pinned_thought_level === 'string' ? raw.pinned_thought_level : null,
+    })
+    const result = insertThreadMessage(db, sessionId, String(raw.title), request, { ...options, routing }, prepared)
+    if (raw.launch_state === 'pending') {
+      db.prepare(`
+        UPDATE task_threads SET launch_state = 'started', initial_turn_id = ?, version = version + 1,
+          last_active_at_ms = max(last_active_at_ms, ?), updated_at_ms = max(updated_at_ms, ?)
+        WHERE session_id = ? AND launch_state = 'pending'
+      `).run(result.turn.id, options.now, options.now, sessionId)
+    }
     ensureTaskChain(db, result.turn)
     return { result: 'created', ...result } as const
   })
@@ -102,46 +124,81 @@ function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string,
 export function taskThreadSource(db: DatabaseSync, primaryId: string, id: string, byMessage: boolean) {
   const column = byMessage ? 'source_message_id' : 'session_id'
   const existing = db.prepare('SELECT session_id, inherited_context FROM task_threads WHERE primary_session_id = ? AND '
-    + column + ' = ? ORDER BY rowid LIMIT 1').get(primaryId, id)
+    + column + ' = ?' + (byMessage ? " AND launch_state <> 'cancelled'" : '') + ' ORDER BY rowid LIMIT 1').get(primaryId, id)
   const context = existing?.inherited_context ?? (byMessage ? inheritedContext(db, primaryId, id) : null)
   if (!existing && !context) return
   const selected: unknown = typeof context === 'string' ? JSON.parse(context).selected : []
   return taskSourceSchema.parse({ sessionId: existing?.session_id ?? null, selected })
 }
 
-function creationResult(db: DatabaseSync, primaryId: string, sessionId: string, initialTurnId: string, now: number) {
+function creationResult(db: DatabaseSync, primaryId: string, sessionId: string, initialTurnId: string | null, now: number) {
   const thread = findTaskThread(db, sessionId, primaryId, now)
+  if (!thread) throw new Error('子任务会话数据不完整')
+  if (initialTurnId === null) {
+    return { result: 'existing', taskThread: thread, turn: null, message: null } as const
+  }
   const turn = findTask(db, initialTurnId)
   const row = turn && db.prepare('SELECT * FROM messages WHERE id = ?').get(turn.userMessageId)
-  if (!thread || !turn || !row) throw new Error('子任务会话数据不完整')
+  if (!turn || !row) throw new Error('子任务会话数据不完整')
   return { result: 'existing', taskThread: thread, turn, message: timelineMessageFrom(db, row) } as const
 }
 
 export function existingTaskThreadFromSource(db: DatabaseSync, primaryId: string, messageId: string, now: number) {
   const row = db.prepare(`
     SELECT session_id, initial_turn_id FROM task_threads
-    WHERE primary_session_id = ? AND source_message_id = ? ORDER BY rowid LIMIT 1
+    WHERE primary_session_id = ? AND source_message_id = ? AND launch_state <> 'cancelled' ORDER BY rowid LIMIT 1
   `).get(primaryId, messageId)
-  if (row) return creationResult(db, primaryId, String(row.session_id), String(row.initial_turn_id), now)
+  if (row) {
+    return creationResult(db, primaryId, String(row.session_id),
+      typeof row.initial_turn_id === 'string' ? row.initial_turn_id : null, now)
+  }
 }
 
 export function existingTaskThreadCreation(db: DatabaseSync, primaryId: string, request: TaskThreadCreate, origin: ThreadOrigin, now: number) {
   const key = origin.key
-  const fingerprint = digest([...messagePayload(request), request.title ?? null, request.cwd ?? null, request.fromMessageId ?? null, origin.brief ?? null])
+  const base = [...messagePayload(request), request.title ?? null, request.cwd ?? null, request.fromMessageId ?? null, origin.brief ?? null]
+  const fingerprint = digest(request.config === undefined ? base : [...base, {
+    routingMode: request.config.routingMode ?? null,
+    model: request.config.model ?? null,
+    thoughtLevel: request.config.thoughtLevel ?? null,
+  }])
   const old = db.prepare('SELECT * FROM task_threads WHERE primary_session_id = ? AND creation_key = ?').get(primaryId, key)
   if (!old) return { result: 'new', key, fingerprint } as const
   if (old.creation_digest !== fingerprint) return { result: 'conflict' } as const
-  return creationResult(db, primaryId, String(old.session_id), String(old.initial_turn_id), now)
+  return creationResult(db, primaryId, String(old.session_id),
+    typeof old.initial_turn_id === 'string' ? old.initial_turn_id : null, now)
 }
 
+type CreationExisting<Defer extends boolean> = Defer extends true
+  ? { result: 'existing'; taskThread: TaskThread; turn: TurnV2 | null; message: MessageV2 | null }
+  : { result: 'existing'; taskThread: TaskThread; turn: TurnV2; message: MessageV2 }
+type CreationCreated<Defer extends boolean> = Defer extends true
+  ? { result: 'created'; taskThread: TaskThread; anchor: MessageV2; turn: null; message: null }
+  : { result: 'created'; taskThread: TaskThread; anchor: MessageV2; turn: TurnV2; message: MessageV2 }
+type CreationFailure = { result: 'conflict' | 'invalid_reply_target' | 'invalid_attachment' | 'prompt_too_large' | 'invalid_model' | 'invalid_thought' | 'invalid_config' }
+
+export function createTaskThreadInTransaction(
+  db: DatabaseSync, primaryId: string, request: TaskThreadCreate,
+  options: AdmissionOptions & { deferStart: true }, origin: ThreadOrigin, canonicalCwd?: string,
+): CreationCreated<true> | CreationExisting<true> | CreationFailure
+export function createTaskThreadInTransaction(
+  db: DatabaseSync, primaryId: string, request: TaskThreadCreate,
+  options: AdmissionOptions & { deferStart?: false }, origin: ThreadOrigin, canonicalCwd?: string,
+): CreationCreated<false> | CreationExisting<false> | CreationFailure
 export function createTaskThreadInTransaction(db: DatabaseSync, primaryId: string, request: TaskThreadCreate,
-  options: AdmissionOptions, origin: ThreadOrigin, canonicalCwd = request.cwd) {
+  options: AdmissionOptions, origin: ThreadOrigin, canonicalCwd = request.cwd): CreationCreated<boolean> | CreationExisting<boolean> | CreationFailure {
   const { now } = options
   const existing = existingTaskThreadCreation(db, primaryId, request, origin, now)
   if (existing.result !== 'new') return existing
   if (request.replyToMessageId) return { result: 'invalid_reply_target' } as const
   const context = request.fromMessageId && inheritedContext(db, primaryId, request.fromMessageId, origin.watermark)
   if (request.fromMessageId && !context) return { result: 'invalid_reply_target' } as const
+  let config: TaskThreadModelConfig = { routingMode: 'auto', model: null, thoughtLevel: null }
+  if (request.config !== undefined) {
+    const resolved = resolveThreadModelConfig(db, config, request.config)
+    if (resolved.result !== 'ok') return { result: resolved.result } as const
+    config = resolved.config
+  }
   const title = request.title ?? '新任务'
   const prepared = prepareMessage(db, primaryId, request, options.maxPromptBytes)
   if (prepared.result !== 'valid') return prepared
@@ -150,16 +207,142 @@ export function createTaskThreadInTransaction(db: DatabaseSync, primaryId: strin
     id: randomUUID(), sessionId: primaryId, turnId: null, localId: null, text: title, role: 'system',
     kind: 'task_thread_anchor', createdAtMs: now, attachments: [],
   })
-  const result = insertThreadMessage(db, session.id, title, request, options, prepared, origin.brief)
-  db.prepare(`
-    INSERT INTO task_threads (
-      session_id, primary_session_id, anchor_message_id, title, cwd, branch_label, last_active_at_ms, created_at_ms, updated_at_ms,
-      creation_key, creation_digest, source_message_id, inherited_context, initial_turn_id, needs_title
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(session.id, primaryId, anchor.id!, title, canonicalCwd ?? null, origin.branchLabel ?? null, now, now, now,
-    existing.key, existing.fingerprint, request.fromMessageId ?? null, context || null, result.turn.id, Number(!request.title))
+  if (options.deferStart) {
+    db.prepare(`
+      INSERT INTO task_threads (
+        session_id, primary_session_id, anchor_message_id, title, cwd, branch_label, latest_preview,
+        last_active_at_ms, created_at_ms, updated_at_ms, creation_key, creation_digest,
+        source_message_id, inherited_context, initial_turn_id, needs_title,
+        launch_state, initial_brief, routing_mode, pinned_model, pinned_thought_level
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'pending', ?, 'auto', NULL, NULL)
+    `).run(session.id, primaryId, anchor.id!, title, canonicalCwd ?? null, origin.branchLabel ?? null,
+      origin.brief ? origin.brief.slice(0, 1024) : null, now, now, now, existing.key, existing.fingerprint,
+      request.fromMessageId ?? null, context || null, Number(!request.title), origin.brief ?? null)
+    const taskThread = findTaskThread(db, session.id, primaryId, now)
+    if (!taskThread) throw new Error('子任务会话创建失败')
+    return { result: 'created', taskThread, anchor: timelineMessageFrom(db, anchor), turn: null, message: null } as const
+  }
+  const routing = threadRoutingInput(config)
+  const result = insertThreadMessage(db, session.id, title, request, { ...options, routing }, prepared, origin.brief)
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) >= taskThreadsV2Version) {
+    db.prepare(`
+      INSERT INTO task_threads (
+        session_id, primary_session_id, anchor_message_id, title, cwd, branch_label, last_active_at_ms, created_at_ms, updated_at_ms,
+        creation_key, creation_digest, source_message_id, inherited_context, initial_turn_id, needs_title,
+        launch_state, initial_brief, routing_mode, pinned_model, pinned_thought_level
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'started', ?, ?, ?, ?)
+    `).run(session.id, primaryId, anchor.id!, title, canonicalCwd ?? null, origin.branchLabel ?? null, now, now, now,
+      existing.key, existing.fingerprint, request.fromMessageId ?? null, context || null, result.turn.id, Number(!request.title),
+      origin.brief ?? null, config.routingMode, config.model, config.thoughtLevel)
+  } else {
+    db.prepare(`
+      INSERT INTO task_threads (
+        session_id, primary_session_id, anchor_message_id, title, cwd, branch_label, last_active_at_ms, created_at_ms, updated_at_ms,
+        creation_key, creation_digest, source_message_id, inherited_context, initial_turn_id, needs_title
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(session.id, primaryId, anchor.id!, title, canonicalCwd ?? null, origin.branchLabel ?? null, now, now, now,
+      existing.key, existing.fingerprint, request.fromMessageId ?? null, context || null, result.turn.id, Number(!request.title))
+  }
   ensureTaskChain(db, result.turn)
   const taskThread = findTaskThread(db, session.id, primaryId, now)
   if (!taskThread) throw new Error('子任务会话创建失败')
   return { result: 'created', taskThread, anchor: timelineMessageFrom(db, anchor), ...result } as const
+}
+
+export function startTaskThreadInTransaction(
+  db: DatabaseSync,
+  primaryId: string,
+  sessionId: string,
+  request: TaskThreadStartRequest,
+  options: AdmissionOptions & { directory?: (cwd: string) => { cwd: string; branchLabel: string | null } },
+) {
+  return transaction(db, () => {
+    const raw = db.prepare('SELECT * FROM task_threads WHERE session_id = ? AND primary_session_id = ?').get(sessionId, primaryId)
+    if (!raw) return { result: 'missing' } as const
+    if (raw.launch_state === 'cancelled') return { result: 'cancelled' } as const
+    if (raw.launch_state === 'started') {
+      return creationResult(db, primaryId, sessionId, typeof raw.initial_turn_id === 'string' ? raw.initial_turn_id : null, options.now)
+    }
+    const project = request.cwd !== undefined ? options.directory?.(request.cwd) : undefined
+    const nextCwd = project ? project.cwd : typeof raw.cwd === 'string' ? raw.cwd : null
+    const nextBranch = project ? project.branchLabel : typeof raw.branch_label === 'string' ? raw.branch_label : null
+    let nextConfig: TaskThreadModelConfig = {
+      routingMode: raw.routing_mode === 'pinned' ? 'pinned' : 'auto',
+      model: typeof raw.pinned_model === 'string' ? raw.pinned_model : null,
+      thoughtLevel: typeof raw.pinned_thought_level === 'string' ? raw.pinned_thought_level : null,
+    }
+    if (request.config !== undefined && (request.config.model || request.config.thoughtLevel || request.config.routingMode)) {
+      const resolved = resolveThreadModelConfig(db, nextConfig, request.config)
+      if (resolved.result !== 'ok') return { result: resolved.result } as const
+      nextConfig = resolved.config
+    }
+    const startReq: PrimaryMessageRequest = { localId: 'start:' + sessionId, text: '' }
+    const prepared = prepareMessage(db, sessionId, startReq, options.maxPromptBytes)
+    if (prepared.result !== 'valid') return prepared
+    const routing = threadRoutingInput(nextConfig)
+    const brief = typeof raw.initial_brief === 'string' ? raw.initial_brief : undefined
+    const result = insertThreadMessage(db, sessionId, String(raw.title), startReq, { ...options, routing }, prepared, brief)
+    db.prepare(`
+      UPDATE task_threads
+      SET launch_state = 'started', initial_turn_id = ?, cwd = ?, branch_label = ?,
+        routing_mode = ?, pinned_model = ?, pinned_thought_level = ?,
+        version = version + 1, last_active_at_ms = max(last_active_at_ms, ?), updated_at_ms = max(updated_at_ms, ?)
+      WHERE session_id = ? AND launch_state = 'pending'
+    `).run(result.turn.id, nextCwd, nextBranch, nextConfig.routingMode, nextConfig.model, nextConfig.thoughtLevel,
+      options.now, options.now, sessionId)
+    ensureTaskChain(db, result.turn)
+    const taskThread = findTaskThread(db, sessionId, primaryId, options.now)
+    if (!taskThread) throw new Error('子任务会话启动失败')
+    return { result: 'started', taskThread, ...result } as const
+  })
+}
+
+export function admitTaskThreadCompact(
+  db: DatabaseSync,
+  primaryId: string,
+  sessionId: string,
+  request: TaskThreadCompactRequest,
+  options: Pick<AdmissionOptions, 'now' | 'runEpoch'>,
+) {
+  return transaction(db, () => {
+    const raw = db.prepare('SELECT launch_state, title, routing_mode, pinned_model, pinned_thought_level FROM task_threads WHERE session_id = ? AND primary_session_id = ?')
+      .get(sessionId, primaryId)
+    if (!raw) return { result: 'missing' } as const
+    const instructions = request.instructions?.trim() ?? ''
+    const payloadHash = digest(['compact', instructions])
+    const old = db.prepare('SELECT * FROM messages WHERE session_id = ? AND local_id = ?').get(sessionId, request.localId)
+    if (old) {
+      if (old.payload_hash !== payloadHash) return { result: 'conflict' } as const
+      const message = timelineMessageFrom(db, old)
+      return { result: 'existing', message, turn: message.turnId ? findTask(db, message.turnId) ?? null : null } as const
+    }
+    if (raw.launch_state !== 'started') return { result: 'not_started' } as const
+    const activeTurn = db.prepare(`
+      SELECT 1 FROM turns WHERE session_id = ? AND execution_status IN ('queued','running','cancelling') LIMIT 1
+    `).get(sessionId)
+    if (activeTurn) return { result: 'busy' } as const
+    const routing = threadRoutingInput({
+      routingMode: raw.routing_mode === 'pinned' ? 'pinned' : 'auto',
+      model: typeof raw.pinned_model === 'string' ? raw.pinned_model : null,
+      thoughtLevel: typeof raw.pinned_thought_level === 'string' ? raw.pinned_thought_level : null,
+    })
+    const messageId = randomUUID()
+    const watermark = Number(db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?')
+      .get(sessionId)?.seq) + 1
+    const turn = insertTask(db, {
+      sessionId, userMessageId: messageId, source: 'worker', title: String(raw.title),
+      inputWatermarkSeq: watermark, memoryRevision: memoryRevision(db), runEpoch: options.runEpoch, now: options.now,
+    })
+    const text = instructions ? '/compact ' + instructions : '/compact'
+    const message = insertTimelineMessage(db, {
+      id: messageId, turnId: turn.id, sessionId, localId: request.localId, text, role: 'system',
+      createdAtMs: options.now, attachments: [],
+    }, payloadHash)
+    storeTurnInput(db, turn, {
+      instruction: instructions, attachmentIds: [], desktop: false, allowDesktop: false,
+      allowWorkbenchTools: false, routing, operationKind: 'compact',
+    })
+    ensureTaskChain(db, turn)
+    return { result: 'created', message, turn } as const
+  })
 }

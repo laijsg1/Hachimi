@@ -12,9 +12,9 @@ export function threadApi(fixture: Awaited<ReturnType<typeof workbenchFixture>>)
     return value
   }
   return {
-    create: async (payload: unknown) => createResponse.parse(await json('', 'POST', payload)),
-    list: async () => taskThreadListSchema.parse(await json('')),
-    bootstrap: async (id: string) => taskThreadBootstrapSchema.parse(await json('/' + id + '/bootstrap')),
+    create: async (payload: unknown) => createResponse.parse(await json('?taskThreadsV2=1', 'POST', payload)),
+    list: async () => taskThreadListSchema.parse(await json('?taskThreadsV2=1')),
+    bootstrap: async (id: string) => taskThreadBootstrapSchema.parse(await json('/' + id + '/bootstrap?taskThreadsV2=1')),
     messages: async (id: string, query = '') => {
       const { messages } = await json('/' + id + '/messages' + query) as { messages: unknown }
       return taskThreadBootstrapSchema.shape.tailMessages.parse(messages)

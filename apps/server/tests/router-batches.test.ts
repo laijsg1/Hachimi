@@ -10,13 +10,14 @@ import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readFrozenContext, readTaskContext } from '../src/db/primary-read.ts'
 import { claimScheduledTask, claimTask, completeTask, findTask, queuedTaskLane, readTurnInput } from '../src/db/primary-tasks.ts'
-import { findRouterBatch, routerBatchSources, splitUnstartedRouterBatch, startRouterBatchPrompt } from '../src/db/router-batches.ts'
+import { findRouterBatch, inspectRouterQueue, routerBatchSources, splitUnstartedRouterBatch, startRouterBatchPrompt } from '../src/db/router-batches.ts'
 import { beginRouterVerification, readRouterCheck, registerRouterProposal } from '../src/db/router-checks.ts'
 import { commitRouterMutation, finishRouterDecision, finishRouterFault, readRouterDecision } from '../src/db/router-decisions.ts'
 import { finishRouterVerification } from '../src/db/router-verification-commit.ts'
 import { readRouterIntentInput } from '../src/db/router-intent-input.ts'
 import { saveState } from '../src/db/runtime-state.ts'
 import { createSession } from '../src/db/sessions.ts'
+import { startTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { beginCancellation, recoverPrimaryTasks, settleCancellation } from '../src/db/steering.ts'
 import { initializePrimary, readSessionConfig, saveSessionConfig } from '../src/db/workbench-state.ts'
 import { createAttachmentStore, maxPromptBytes } from '../src/services/attachments.ts'
@@ -101,11 +102,50 @@ it('runs exact H at admission, cuts the prefix, isolates sessions and keeps idem
   expect(retry).toMatchObject({ result: 'existing', message: { id: first.message.id }, turn: { id: first.turn.id } })
   expect(stop.cancellation?.task.id).toBe(target.worker.id)
   expect(stop.settlement?.message?.text).toBe('已提交停止请求。')
+  expect(h.claim(200, separate.turn.sessionId)?.task.id).toBe(separate.turn.id)
   expect(h.claim(1001)?.task.id).toBe(first.turn.id)
-  expect(h.claim(1001, separate.turn.sessionId)).toBeUndefined()
-  expect(h.claim(1201, separate.turn.sessionId)?.task.id).toBe(separate.turn.id)
+  expect(h.claim(1700)).toBeUndefined()
   expect(h.claim(1701)?.task.id).toBe(last.turn.id)
   expect(db.prepare('SELECT 1 FROM router_batch_members WHERE turn_id = ?').get(stop.turn.id)).toBeUndefined()
+})
+
+it('claims an idle single Router message at 0ms while keeping batching active during bursts or active Router turns', () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const idle = h.send(0, 'Single idle message')
+  const due = vi.fn()
+  const idleQueue = inspectRouterQueue(db, h.session, t0)
+  expect(idleQueue).toMatchObject({ head: { id: idle.turn.id }, members: [{ id: idle.turn.id }] })
+  expect(idleQueue?.dueAt).toBeUndefined()
+  expect(queuedTaskLane(db, h.session, [], [], t0, due)).toBe('router')
+  expect(due).not.toHaveBeenCalled()
+  const active = h.claim(0)!
+  expect(active.task.id).toBe(idle.turn.id)
+  expect(active.task.startedAtMs).toBe(t0)
+  expect(findRouterBatch(db, h.session, idle.message.id)).toMatchObject({ count: 1, highSeq: idle.message.seq })
+
+  const queuedDuringActive = h.send(100, 'Follow-up while router is running')
+  expect(inspectRouterQueue(db, h.session, t0 + 100)?.dueAt).toBe(t0 + 1101)
+  expect(queuedTaskLane(db, h.session, [], [], t0 + 100, due)).toBeUndefined()
+  expect(due).toHaveBeenCalledExactlyOnceWith(t0 + 1101)
+  const burstFollowUp = h.send(300, 'Second follow-up in window')
+  expect(h.claim(1100)).toBeUndefined()
+  const merged = h.claim(1101)!
+  expect(merged.task.id).toBe(burstFollowUp.turn.id)
+  expect(h.rows(merged.task).map(({ messageId }) => messageId)).toEqual([queuedDuringActive.message.id, burstFollowUp.message.id])
+
+  completeTask(db, active.task, 'completed', t0 + 1102, null, { text: 'Done 1', attachments: [] })
+  completeTask(db, merged.task, 'completed', t0 + 1103, null, { text: 'Done 2', attachments: [] })
+  const activeNext = h.claim(1150)
+  expect(activeNext).toBeUndefined()
+  const runningSolo = h.send(1150, 'Solo active')
+  const solo = h.claim(1150)!
+  expect(solo.task.id).toBe(runningSolo.turn.id)
+  const trailing = h.send(1200, 'Arrives while active')
+  expect(inspectRouterQueue(db, h.session, t0 + 1200)?.dueAt).toBe(t0 + 2201)
+  completeTask(db, solo.task, 'completed', t0 + 1250, null, { text: 'Done solo', attachments: [] })
+  expect(inspectRouterQueue(db, h.session, t0 + 1250)?.dueAt).toBeUndefined()
+  expect(h.claim(1250)?.task.id).toBe(trailing.turn.id)
 })
 
 it('never skips a conflicting reference to combine two compatible messages', () => {
@@ -127,7 +167,8 @@ it('continues another lane without reserving a Router slot and recomputes the ti
   using db = openDatabase(':memory:')
   const h = fixture(db)
   const worker = h.target('Queued background execution').worker
-  const first = h.send(0, 'First waiting')
+  h.send(0, 'First waiting')
+  const second = h.send(0, 'Second waiting')
   const budget = createMemoryBudget({ probe: () => ({ hostMemAvailable: Infinity, cgroupAvailable: Infinity }) })
   const reserve = vi.spyOn(budget, 'reserveRouter')
   const execute = vi.fn(async () => {})
@@ -146,7 +187,7 @@ it('continues another lane without reserving a Router slot and recomputes the ti
     expect(reserve).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     expect(reserve).toHaveBeenCalledTimes(1)
-    expect(execute.mock.calls[1]).toEqual([expect.objectContaining({ id: first.turn.id, runEpoch: 'next' })])
+    expect(execute.mock.calls[1]).toEqual([expect.objectContaining({ id: second.turn.id, runEpoch: 'next' })])
   } finally { await current.close() }
   expect(vi.getTimerCount()).toBe(0)
 })
@@ -352,7 +393,12 @@ it('passes every batch source and its attachments into the initial Worker of an 
       directory: (cwd) => ({ cwd, branchLabel: null }), desktopEnabled: false, maxPromptBytes,
     })?.thread
     expect(created).toBeDefined()
-    const child = created!.turn
+    expect(created!.taskThread.launchState).toBe('pending')
+    const started = startTaskThreadInTransaction(db, h.session, created!.taskThread.sessionId, {}, {
+      now: t0 + 1003, runEpoch: 'epoch', desktopEnabled: false, maxPromptBytes,
+    })
+    if (started.result !== 'started') throw new Error('expected started')
+    const child = started.turn
     const snapshot = readTaskContext(db, child)
     expect(snapshot.parentInput).toBe(first.message.text + '\n\n' + second.message.text)
     const blocks = await workerPrompt(db, dir, store, child, readTurnInput(db, child.id), undefined, false, false, false, undefined, snapshot)

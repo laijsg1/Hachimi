@@ -1,12 +1,11 @@
 import type { ScopedConnection } from '../framework/storage.ts'
 import { useMcpServers } from '../framework/sync/use-mcp-servers.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
-import { AppOAuth, AppStatus, ToolGrants } from './AppConnectorControls.tsx'
+import { AppOAuth, AppStatus } from './AppConnectorControls.tsx'
 
-export function McpServersPanel({ connection, revision, query }: {
+export function McpServersPanel({ connection, revision }: {
   connection: ScopedConnection
   revision: number
-  query: string
 }) {
   const model = useMcpServers(connection, revision)
   const servers = model.data?.servers
@@ -38,8 +37,16 @@ export function McpServersPanel({ connection, revision, query }: {
           onClick={() => void model.remove(id)}>移除</Button>
       </div>
       {status !== 'ready' && <AppOAuth busy={model.busy} start={() => model.startOauth(id)} complete={model.completeOauth} />}
-      {tools.length > 0 && <ToolGrants tools={tools} query={query} disabled={model.busy}
-        onChange={(changes) => void model.grant(id, changes)} />}
+      {tools.length > 0 && (
+        <details className="mcp-tools-details">
+          <summary className="cursor-pointer select-none text-xs text-muted-foreground">查看详情（{tools.length}）</summary>
+          <ul className="mcp-tool-chips" aria-label="工具列表">
+            {tools.map(({ name }) => (
+              <li key={name} className="mcp-tool-chip">{name}</li>
+            ))}
+          </ul>
+        </details>
+      )}
     </section>)}
   </section>
 }

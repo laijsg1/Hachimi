@@ -27,9 +27,41 @@ export function createConversationStore(desktop = desktopRuntime()) {
   let error: string | null = null
   let intent = new AbortController()
   let queue = Promise.resolve()
+  let booting = true
+  let credentialsRestored = false
+  let bootTimer: ReturnType<typeof setTimeout> | undefined
+  let reconnectingNotice = false
+  let reconnectGraceTimer: ReturnType<typeof setTimeout> | undefined
   const listeners = new Set<() => void>()
   const navigation = createThreadNavigation(() => runtime, publish)
 
+  function settleBoot(timedOut = false) {
+    if (!booting) return
+    booting = false
+    clearTimeout(bootTimer)
+    bootTimer = undefined
+    if (timedOut && (runtime?.snapshot().status ?? 'unconfigured') === 'reconnecting') {
+      reconnectingNotice = true
+    }
+  }
+
+  function syncReconnectGrace(status: string) {
+    if (!booting && status === 'reconnecting') {
+      if (!reconnectingNotice && !reconnectGraceTimer) {
+        reconnectGraceTimer = setTimeout(() => {
+          reconnectGraceTimer = undefined
+          if (!booting && (runtime?.snapshot().status ?? 'unconfigured') === 'reconnecting') {
+            reconnectingNotice = true
+            publish()
+          }
+        }, 800)
+      }
+      return
+    }
+    clearTimeout(reconnectGraceTimer)
+    reconnectGraceTimer = undefined
+    reconnectingNotice = false
+  }
 
   function read() {
     const remoteProfile = profile && saved.usePairedRemote
@@ -41,14 +73,27 @@ export function createConversationStore(desktop = desktopRuntime()) {
       tailscale: gateway?.tailscale ?? null, error: localGatewayError,
     }
     const { serverUrl, bearerToken } = connection
+    const replica = runtime?.snapshot() ?? emptyConversation
+    const nav = navigation.snapshot()
+    const effectiveError = authRevoked ? revokedMessage : error ?? (saved.runtimeMode === 'local' ? localGatewayError : null) ?? navigation.error()
+    if (booting && (
+      replica.status === 'connected'
+      || (credentialsRestored && replica.status === 'unconfigured')
+      || authRevoked
+      || localGatewayError !== null
+      || effectiveError !== null
+    )) {
+      settleBoot()
+    }
+    syncReconnectGrace(replica.status)
     return {
       preferences: { serverUrl, bearerToken, theme: saved.theme }, connection,
       manualConnection: { serverUrl: saved.serverUrl, bearerToken: saved.bearerToken },
       isDesktop: desktop.isDesktop, runtimeMode: saved.runtimeMode, remoteProfile, localGateway, agyInstall,
-      authRevoked, connectionGeneration, gatewayVersion,
-      ...(runtime?.snapshot() ?? emptyConversation),
-      ...navigation.snapshot(),
-      error: authRevoked ? revokedMessage : error ?? (saved.runtimeMode === 'local' ? localGatewayError : null) ?? navigation.error(),
+      authRevoked, booting, reconnectingNotice, connectionGeneration, gatewayVersion,
+      ...replica,
+      ...nav,
+      error: effectiveError,
     }
   }
 
@@ -189,21 +234,38 @@ export function createConversationStore(desktop = desktopRuntime()) {
     },
     snapshot: () => view,
     restoreCredentials() {
+      if (booting && !bootTimer) {
+        bootTimer = setTimeout(() => {
+          if (!booting) return
+          settleBoot(true)
+          publish()
+        }, 6000)
+      }
       return serialize(async (signal) => {
-        const [local, legacy, remote] = await Promise.allSettled([
-          desktop.isDesktop ? desktop.getLocalGatewayStatus() : null,
-          credentialStore?.readBearer(),
-          saved.usePairedRemote ? profiles.read() : undefined,
-        ])
-        if (local.status === 'fulfilled') gateway = local.value
-        if (legacy.status === 'fulfilled' && credentialStore) saved = { ...saved, bearerToken: legacy.value ?? '' }
-        if (remote.status === 'fulfilled') profile = remote.value
-        if (signal.aborted) return null
-        if (!desktop.isDesktop && saved.runtimeMode === 'local') saved = { ...saved, runtimeMode: 'remote' }
-        if (local.status === 'rejected' || legacy.status === 'rejected' || remote.status === 'rejected') {
-          error = '无法恢复本机连接，请检查网关设置和系统钥匙串'
+        try {
+          const [local, legacy, remote] = await Promise.allSettled([
+            desktop.isDesktop ? desktop.getLocalGatewayStatus() : null,
+            credentialStore?.readBearer(),
+            saved.usePairedRemote ? profiles.read() : undefined,
+          ])
+          if (local.status === 'fulfilled') gateway = local.value
+          if (legacy.status === 'fulfilled' && credentialStore) saved = { ...saved, bearerToken: legacy.value ?? '' }
+          if (remote.status === 'fulfilled') profile = remote.value
+          if (signal.aborted) return null
+          if (!desktop.isDesktop && saved.runtimeMode === 'local') saved = { ...saved, runtimeMode: 'remote' }
+          if (local.status === 'rejected' || legacy.status === 'rejected' || remote.status === 'rejected') {
+            error = '无法恢复本机连接，请检查网关设置和系统钥匙串'
+          }
+          return await activate(signal)
+        } finally {
+          if (!signal.aborted) {
+            credentialsRestored = true
+            if (booting) {
+              read()
+              if (!booting) publish()
+            }
+          }
         }
-        return activate(signal)
       })
     },
     setTheme(theme: Theme) {

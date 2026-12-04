@@ -1,14 +1,21 @@
 import { useState } from 'react'
-import { ArrowUpRight, ChevronRight, Clock3, CornerDownLeft, Square } from 'lucide-react'
+import { ArrowUpRight, ChevronRight, Clock3, CornerDownLeft, Monitor, Square } from 'lucide-react'
 import type { DotState, MessageV2, TaskThread, TurnV2 } from '@hachimi/protocol'
 import { Drawer } from '../framework/components/Drawer.tsx'
 import { useElapsed } from '../framework/components/use-elapsed.ts'
+import { useAppViewport } from '../framework/components/viewport.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import type { useTaskPage } from '../framework/sync/use-task-page.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { repoName, taskThreadStatus } from './TaskThreadAnchorCard.tsx'
 import { isActiveTaskThread, ThreadGroups } from './TaskThreadNavigation.tsx'
 import { PixelArt } from './pixel-art/PixelArt.tsx'
+
+export type DrawerDesktopScreen = {
+  opened: boolean
+  busy: boolean
+  onOpen: () => void
+}
 
 type Interactions = {
   connected: boolean
@@ -108,28 +115,51 @@ function SubThreadCapsule({ thread, onView }: { thread: TaskThread; onView: () =
   )
 }
 
-export function TaskDrawer({ page, onClose, interaction, messages, taskThreads = [], selectedThread }: {
+export function TaskDrawer({ page, onClose, interaction, messages, taskThreads = [], selectedThread, desktopScreen }: {
   page: ReturnType<typeof useTaskPage>
   onClose: () => void
   interaction: Omit<Interactions, 'titles'>
   messages: ReadonlyMap<string, MessageV2>
   taskThreads?: readonly TaskThread[]
   selectedThread?: string
+  desktopScreen?: DrawerDesktopScreen
 }) {
+  const { desktop } = useAppViewport()
   const now = useElapsed(Boolean(page.tasks?.length))
   const titles = new Map(page.tasks?.map((task) => [task.id, taskTitle(task, messages)]))
   const activeThreads = taskThreads.filter(isActiveTaskThread)
-  const recentThreads = taskThreads.filter((thread) => !isActiveTaskThread(thread))
+  const pendingThreads = taskThreads.filter((thread) => thread.status === 'pending_start')
+  const recentThreads = taskThreads.filter((thread) => !isActiveTaskThread(thread) && thread.status !== 'pending_start')
   const empty = page.tasks !== null && page.total === 0 && taskThreads.length === 0
   return (
     <Drawer title="任务与子会话" side="right" swipeToClose onClose={onClose}>
       <div className="space-y-4 px-4 pb-4">
+        {!desktop && desktopScreen && (
+          <button
+            type="button"
+            className="drawer-desktop-entry"
+            aria-label="云电脑"
+            aria-expanded={desktopScreen.opened}
+            disabled={desktopScreen.busy}
+            onClick={() => {
+              onClose()
+              desktopScreen.onOpen()
+            }}
+          >
+            <span className="drawer-desktop-icon"><Monitor size={18} strokeWidth={1.65} aria-hidden="true" /></span>
+            <span className="min-w-0 flex-1 text-start" aria-hidden="true">
+              <span className="block text-sm font-medium text-foreground">云电脑</span>
+              <span className="block text-xs text-muted-foreground">查看或接管远程桌面</span>
+            </span>
+            <ChevronRight size={16} aria-hidden="true" className="text-muted-foreground" />
+          </button>
+        )}
         {page.error && <p role="alert">无法读取后台任务 <Button variant="outline" onClick={page.retry}>重试</Button></p>}
         {empty && <p className="text-sm text-muted-foreground">当前没有后台任务或子会话</p>}
         {page.tasks === null && !page.error && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><PixelArt name="loading" />正在读取后台任务…</p>}
         {Boolean(page.tasks?.length) && (
           <section aria-label="后台任务" className="space-y-2">
-            {(activeThreads.length > 0 || recentThreads.length > 0) && (
+            {(activeThreads.length > 0 || pendingThreads.length > 0 || recentThreads.length > 0) && (
               <h3 className="text-xs font-semibold text-muted-foreground">后台任务</h3>
             )}
             {page.tasks?.map((task) => (
@@ -154,6 +184,17 @@ export function TaskDrawer({ page, onClose, interaction, messages, taskThreads =
             ))}
           </section>
         )}
+        {pendingThreads.length > 0 && (
+          <section aria-label="待启动子会话" className="space-y-2">
+            <h3 className="text-xs font-semibold text-muted-foreground">待启动子会话</h3>
+            {pendingThreads.map((thread) => (
+              <SubThreadCapsule key={thread.sessionId} thread={thread} onView={() => {
+                onClose()
+                conversationActions.openThread(thread.sessionId)
+              }} />
+            ))}
+          </section>
+        )}
         {recentThreads.length > 0 && (
           <section aria-label="近期子会话" className="space-y-2">
             <h3 className="text-xs font-semibold text-muted-foreground">近期子会话</h3>
@@ -165,11 +206,12 @@ export function TaskDrawer({ page, onClose, interaction, messages, taskThreads =
   )
 }
 
-export function ActiveTasks({ count, running, open, onOpen }: {
+export function ActiveTasks({ count, running, open, onOpen, compact }: {
   count: number
   running: boolean
   open: boolean
   onOpen: () => void
+  compact?: boolean
 }) {
   if (!count) return null
   return (
@@ -177,9 +219,9 @@ export function ActiveTasks({ count, running, open, onOpen }: {
       aria-label={count > 1 ? '后台进行中，' + count + ' 项' : '后台进行中'}
       aria-expanded={open} onClick={onOpen}>
       <PixelArt name={running ? 'working' : 'loading'} />
-      后台进行中
-      {count > 1 && <span className="task-count tabular-nums">{count}</span>}
-      <ChevronRight aria-hidden="true" />
+      {!compact && <span>后台进行中</span>}
+      {(compact || count > 1) && <span className="task-count tabular-nums">{count}</span>}
+      {!compact && <ChevronRight aria-hidden="true" />}
     </Button>
   )
 }

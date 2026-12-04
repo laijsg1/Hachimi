@@ -41,7 +41,9 @@ function appState() {
 function socketUrl(origin: string, ticket: string) {
   const url = new URL('/ws', origin)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-  url.search = new URLSearchParams({ ticket, appState: appState(), protocol: '2', memory: 'items', taskThreads: '1' }).toString()
+  url.search = new URLSearchParams({
+    ticket, appState: appState(), protocol: '2', memory: 'items', taskThreads: '1', taskThreadsV2: '1',
+  }).toString()
   return url
 }
 

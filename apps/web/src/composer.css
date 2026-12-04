@@ -116,6 +116,10 @@
   padding: 0 6px 8px;
 }
 
+.composer-options[data-compact="true"] {
+  padding: 0;
+}
+
 .voice-listening {
   padding: 0 10px 4px;
   color: var(--muted-foreground);

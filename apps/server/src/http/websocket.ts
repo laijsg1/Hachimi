@@ -3,10 +3,11 @@ import { wsEphemeralFrameSchema, wsEphemeralFrameV2Schema } from '@hachimi/proto
 import type { WsFrame, WsFrameV2 } from '@hachimi/protocol'
 import { WebSocket, WebSocketServer } from 'ws'
 import type { RawData } from 'ws'
-import type { AppState } from '../services/gateway-events.ts'
+import type { AppState, TaskThreadsLevel } from '../services/gateway-events.ts'
 import type { Gateway } from '../services/gateway.ts'
 
 import { createVncProxy } from './vnc-proxy.ts'
+import { parseTaskThreadsVersion } from './workbench.ts'
 
 function isAppState(value: string | null): value is AppState {
   return value === 'active' || value === 'inactive' || value === 'background'
@@ -40,7 +41,7 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     }
   }, 25_000).unref()
 
-  function connect(socket: WebSocket, state: AppState, version: 1 | 2, principalId: string, memoryItems: boolean, taskThreads: boolean) {
+  function connect(socket: WebSocket, state: AppState, version: 1 | 2, principalId: string, memoryItems: boolean, taskThreads: TaskThreadsLevel) {
     const untrack = gateway.auth.track(principalId, () => socket.terminate())
     function send(frame: WsFrame | WsFrameV2) {
       if (socket.readyState !== WebSocket.OPEN) return
@@ -92,7 +93,8 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
       return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
     }
     const memoryItems = url.searchParams.get('memory') === 'items'
-    websocket.handleUpgrade(request, socket, head, (connection) => connect(connection, state, protocol === '2' ? 2 : 1, principal.id, memoryItems, url.searchParams.get('taskThreads') === '1'))
+    websocket.handleUpgrade(request, socket, head, (connection) =>
+      connect(connection, state, protocol === '2' ? 2 : 1, principal.id, memoryItems, parseTaskThreadsVersion(url.searchParams)))
   })
 
   return () => {

@@ -1,12 +1,16 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { cancelTurnRequestSchema, primaryMessageRequestSchema, steerRequestSchema, taskThreadCreateSchema } from '@hachimi/protocol'
+import {
+  cancelTurnRequestSchema, primaryMessageRequestSchema, projectTaskThreadV1, sessionConfigPatchSchema, steerRequestSchema,
+  taskThreadCompactRequestSchema, taskThreadCreateSchema, taskThreadStartRequestSchema,
+} from '@hachimi/protocol'
 import type { Gateway } from '../services/gateway.ts'
 import { integer, readJson, RequestError, sendJson } from './json.ts'
-import { page } from './workbench.ts'
+import { page, parseTaskThreadsVersion } from './workbench.ts'
 
 const creationPath = '/api/task-threads'
 const cancelBody = cancelTurnRequestSchema.omit({ expectedTurnId: true })
 const steerBody = steerRequestSchema.omit({ expectedTurnId: true })
+const configBody = sessionConfigPatchSchema.refine((value) => Boolean(value.model || value.thoughtLevel || value.routingMode))
 
 export function isTaskThreadPath(path: string) {
   return path === creationPath || path.startsWith(creationPath + '/')
@@ -15,27 +19,44 @@ export function isTaskThreadPath(path: string) {
 export async function taskThreadRoute(request: IncomingMessage, response: ServerResponse, url: URL, gateway: Gateway) {
   const { pathname, searchParams } = url
   const { taskThreads } = gateway
+  const legacyThreadView = parseTaskThreadsVersion(searchParams) < 2
+  const respond = <T extends object>(status: number, body: T) => {
+    if (!legacyThreadView) return sendJson(response, status, body)
+    if ('taskThread' in body && body.taskThread && typeof body.taskThread === 'object') {
+      return sendJson(response, status, {
+        ...body,
+        taskThread: projectTaskThreadV1(body.taskThread as Parameters<typeof projectTaskThreadV1>[0]),
+      })
+    }
+    if ('taskThreads' in body && Array.isArray(body.taskThreads)) {
+      return sendJson(response, status, {
+        ...body,
+        taskThreads: body.taskThreads.map((thread) => projectTaskThreadV1(thread as Parameters<typeof projectTaskThreadV1>[0])),
+      })
+    }
+    return sendJson(response, status, body)
+  }
   const { method } = request
   const posting = () => {
     if (!gateway.interactiveEnabled) throw new RequestError(503, '交互任务已停用')
   }
   if (pathname === creationPath) {
-    if (method === 'GET') return sendJson(response, 200, taskThreads.list())
+    if (method === 'GET') return respond(200, taskThreads.list())
     if (method === 'POST') {
       posting()
-      return sendJson(response, 200, taskThreads.create(await readJson(request, taskThreadCreateSchema)))
+      return respond(200, taskThreads.create(await readJson(request, taskThreadCreateSchema)))
     }
   }
   const origin = /^\/api\/task-threads\/source\/([a-zA-Z0-9_-]{1,160})$/u.exec(pathname)?.[1]
   if (method === 'GET' && origin) {
     return sendJson(response, 200, searchParams.get('title') === '1' ? await taskThreads.sourceTitle(origin) : taskThreads.source(origin, true))
   }
-  const route = /^\/api\/task-threads\/([a-f0-9-]{36})\/(bootstrap|messages|tasks|source|stop|turns\/([a-f0-9-]{36})\/(cancel|steer))$/u.exec(pathname)
+  const route = /^\/api\/task-threads\/([a-f0-9-]{36})\/(bootstrap|messages|tasks|source|stop|config|start|dismiss|compact|turns\/([a-f0-9-]{36})\/(cancel|steer))$/u.exec(pathname)
   if (!route?.[1]) return sendJson(response, 404, { error: '资源不存在' })
   const [, id, endpoint, turnId, action] = route
   if (method === 'GET' && endpoint === 'source') return sendJson(response, 200, taskThreads.source(id, false))
   if (method === 'GET' && endpoint === 'bootstrap') {
-    return sendJson(response, 200, taskThreads.bootstrap(id, integer(searchParams, 'limit', 1, 100) ?? 50,
+    return respond(200, taskThreads.bootstrap(id, integer(searchParams, 'limit', 1, 100) ?? 50,
       integer(searchParams, 'taskLimit', 1, 100) ?? 20))
   }
   if (method === 'GET' && endpoint === 'tasks') {
@@ -46,6 +67,24 @@ export async function taskThreadRoute(request: IncomingMessage, response: Server
   if (method === 'POST' && endpoint === 'messages') {
     posting()
     return sendJson(response, 200, taskThreads.post(id, await readJson(request, primaryMessageRequestSchema)))
+  }
+  if (method === 'PATCH' && endpoint === 'config') {
+    return sendJson(response, 200, taskThreads.patchConfig(id, await readJson(request, configBody)))
+  }
+  if (method === 'POST' && endpoint === 'start') {
+    posting()
+    const hasContentType = typeof request.headers['content-type'] === 'string' && request.headers['content-type'].trim() !== ''
+    const body = hasContentType || (request.headers['content-length'] && request.headers['content-length'] !== '0')
+      ? await readJson(request, taskThreadStartRequestSchema)
+      : {}
+    return sendJson(response, 200, taskThreads.start(id, body))
+  }
+  if (method === 'POST' && endpoint === 'dismiss') {
+    return sendJson(response, 200, taskThreads.dismiss(id))
+  }
+  if (method === 'POST' && endpoint === 'compact') {
+    posting()
+    return sendJson(response, 200, taskThreads.compact(id, await readJson(request, taskThreadCompactRequestSchema)))
   }
   if (method === 'POST' && endpoint === 'stop') {
     const body = await readJson(request, cancelTurnRequestSchema)

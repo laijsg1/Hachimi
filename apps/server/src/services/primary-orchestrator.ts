@@ -176,11 +176,14 @@ export function createPrimaryOrchestrator(ctx: Context) {
       if (capability?.thoughtOptions) updateConfig({ thoughtLevelConfig: capability.thoughtOptions })
     }
   }
+  function onCapabilityChanged() {
+    events.persistent({ type: 'config.updated', config: config() }, 2, 2)
+  }
   const modelRouter = new AdaptiveModelRouter(db, ctx.deterministicRouting ? seededRandom(42) : Math.random)
-  const worker = createPrimaryWorker({ ...ctx, ambient, modelRouter, seedMenus })
+  const worker = createPrimaryWorker({ ...ctx, ambient, modelRouter, seedMenus, onCapabilityChanged })
 
   function finish(task: TurnV2, status: 'completed' | 'failed' | 'cancelled' | 'interrupted_unknown',
-    drained: boolean, reply?: NonNullable<Parameters<typeof completeTask>[5]>, failureReason?: string) {
+    drained: boolean, reply?: NonNullable<Parameters<typeof completeTask>[5]>, failureReason?: string, compactNotice?: string) {
     if (shutdown.aborted) return
     const current = findTask(db, task.id)
     if (!current) return
@@ -191,7 +194,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     if (hasUnknownOperation(db, task)) status = 'interrupted_unknown'
     const reason = status === 'interrupted_unknown' ? '执行中断，外部结果待核对'
       : status === 'failed' ? failureReason ?? (task.source !== 'router' && !ctx.workerEnabled ? 'Worker 执行器隔离能力尚未启用' : '任务未能完成') : null
-    const result = completeTask(db, task, status, Date.now(), reason, status === 'completed' ? reply : undefined)
+    const result = completeTask(db, task, status, Date.now(), reason, status === 'completed' ? reply : undefined, false, compactNotice)
     if (result) settled({ ...result, successor: undefined })
   }
 
@@ -206,7 +209,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       else if (!ctx.workerEnabled && !(ctx.projectExecutor && findTaskThread(db, task.sessionId)) && !(task.source === 'worker' && ctx.desktopExecutor && ctx.desktopAutomationEnabled
         && readTurnInput(db, task.id).allowDesktop)) finish(task, 'failed', true)
       else {
-        const { status, reply, failureReason, handback } = await worker.execute(task, signal, state)
+        const { status, reply, failureReason, handback, compactNotice } = await worker.execute(task, signal, state)
         if (ctx.sessionCache) await state.quiescence?.catch(() => undefined)
         if (handback && !shutdown.aborted) {
           if (settleWorkerHandback(db, task, handback, epoch, {
@@ -216,7 +219,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
           finish(task, fallbackStatus, state.drained, undefined, fallbackStatus === 'failed' ? '已产生外部交互，无法退回' : undefined)
           return
         }
-        finish(task, status, state.drained, reply, failureReason)
+        finish(task, status, state.drained, reply, failureReason, compactNotice)
       }
     } catch (error) {
       if (task.source === 'router') {

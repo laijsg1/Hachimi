@@ -2,8 +2,13 @@ import type { MessageV2, TaskThread } from '@hachimi/protocol'
 
 type Anchor = NonNullable<MessageV2['taskThread']>
 const keepAliveMs = 7 * 86_400_000
-const liveRank: Partial<Record<TaskThread['status'], number>> = { awaiting_permission: 0, running: 1, queued: 2 }
-const rank = (status: TaskThread['status']) => liveRank[status] ?? 3
+const liveRank: Partial<Record<TaskThread['status'], number>> = {
+  awaiting_permission: 0,
+  running: 1,
+  queued: 2,
+  pending_start: 3,
+}
+const rank = (status: TaskThread['status']) => liveRank[status] ?? 4
 
 export function createTaskThreadDirectory(signal: AbortSignal, publish: () => void) {
   const threads = new Map<string, TaskThread>()
@@ -23,13 +28,13 @@ export function createTaskThreadDirectory(signal: AbortSignal, publish: () => vo
 
   function active() {
     const cutoff = Date.now() - keepAliveMs
-    return [...threads.values()].filter((thread) => activeIds.has(thread.sessionId) && (thread.lastActiveAtMs > cutoff || rank(thread.status) < 3))
+    return [...threads.values()].filter((thread) => activeIds.has(thread.sessionId) && (thread.lastActiveAtMs > cutoff || rank(thread.status) < 4))
       .sort((a, b) => rank(a.status) - rank(b.status) || b.lastActiveAtMs - a.lastActiveAtMs || a.sessionId.localeCompare(b.sessionId))
   }
 
   function schedule() {
     clearTimeout(timer)
-    const next = Math.min(...active().filter(({ status }) => rank(status) === 3).map(({ lastActiveAtMs }) => lastActiveAtMs + keepAliveMs))
+    const next = Math.min(...active().filter(({ status }) => rank(status) === 4).map(({ lastActiveAtMs }) => lastActiveAtMs + keepAliveMs))
     if (Number.isFinite(next)) timer = setTimeout(() => { schedule(); publish() }, Math.max(1, next - Date.now()))
   }
 

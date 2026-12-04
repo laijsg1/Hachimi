@@ -1,13 +1,14 @@
+import { useState } from 'react'
 import { Mic, MicOff, Reply, X } from 'lucide-react'
-import type { ReplyToSummary, SessionConfig, SessionConfigPatch } from '@hachimi/protocol'
+import type {
+  ModelCapabilitiesResponse, ReplyToSummary, SessionConfig, SessionConfigPatch, TaskThreadModelConfig,
+} from '@hachimi/protocol'
 import { PillSelect } from '../framework/components/PillSelect.tsx'
 import { DotComposerInput } from '../framework/components/DotComposerInput.tsx'
 import { useLocalPreview } from '../framework/sync/use-attachments.ts'
 import type { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
-import { conversationActions } from '../framework/sync/use-conversation.ts'
 import type { useVoice } from '../framework/voice/use-voice.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
-import { useState } from 'react'
 
 type Draft = ReturnType<typeof useAttachmentDraft>
 type Voice = ReturnType<typeof useVoice>
@@ -38,41 +39,81 @@ function DraftChip({ slot, remove }: { slot: Draft['slots'][number]; remove: () 
   )
 }
 
-function ConfigPills({ config, disabled }: { config: SessionConfig; disabled: boolean }) {
+export type ConfigPillsProps = {
+  value: Pick<TaskThreadModelConfig, 'routingMode' | 'model' | 'thoughtLevel'>
+  modelConfig: SessionConfig['modelConfig']
+  thoughtOptions: SessionConfig['thoughtLevelConfig']
+  disabled: boolean
+  onChange: (patch: SessionConfigPatch) => Promise<void> | void
+  compact?: boolean
+}
+
+export function toSessionConfigPatch(
+  config: Pick<TaskThreadModelConfig, 'routingMode' | 'model' | 'thoughtLevel'>,
+): SessionConfigPatch {
+  if (config.routingMode === 'auto') return { routingMode: 'auto' }
+  return {
+    routingMode: 'pinned',
+    ...(config.model ? { model: config.model } : {}),
+    ...(config.thoughtLevel ? { thoughtLevel: config.thoughtLevel } : {}),
+  }
+}
+
+export function resolveThoughtOptions(
+  value: Pick<TaskThreadModelConfig, 'routingMode' | 'model'>,
+  gatewayConfig: SessionConfig | null,
+  modelCapabilities: ModelCapabilitiesResponse | null,
+): SessionConfig['thoughtLevelConfig'] {
+  const targetModel = value.routingMode === 'pinned'
+    ? value.model
+    : gatewayConfig?.modelConfig?.currentValue ?? gatewayConfig?.model ?? null
+  const matchedCapabilities = modelCapabilities && gatewayConfig && modelCapabilities.providerVersion === gatewayConfig.providerVersion
+    ? modelCapabilities
+    : null
+  const capability = targetModel && matchedCapabilities && Object.hasOwn(matchedCapabilities.models, targetModel)
+    ? matchedCapabilities.models[targetModel]
+    : undefined
+  if (capability) return capability.thoughtOptions
+  if (value.routingMode === 'auto') return gatewayConfig?.thoughtLevelConfig ?? null
+  const fallbackModel = gatewayConfig?.model ?? gatewayConfig?.modelConfig?.currentValue ?? null
+  return targetModel && targetModel === fallbackModel ? (gatewayConfig?.thoughtLevelConfig ?? null) : null
+}
+
+export function ConfigPills({ value, modelConfig, thoughtOptions, disabled, onChange, compact }: ConfigPillsProps) {
   const [busy, setBusy] = useState(false)
   const [openKey, setOpenKey] = useState<'model' | 'thoughtLevel' | null>(null)
-  const { modelConfig, thoughtLevelConfig } = config
   const modelOptions = modelConfig?.options ?? []
-  const adaptive = config.routingMode === 'auto'
+  const adaptive = value.routingMode === 'auto'
   const adaptiveLabel = '自动（自适配）'
   let automatic = 'auto'
-  while (modelOptions.some(({ value }) => value === automatic)) automatic += '-'
-  async function patch(value: SessionConfigPatch) {
+  while (modelOptions.some(({ value: optionValue }) => optionValue === automatic)) automatic += '-'
+  async function patch(next: SessionConfigPatch) {
     setBusy(true)
-    try { await conversationActions.patchConfig(value) }
+    try { await onChange(next) }
     finally { setBusy(false) }
   }
+  const showThought = adaptive || Boolean(thoughtOptions?.options.length)
 
   return (
-    <>
-      <PillSelect label="模型" displayLabel="网关共享模型" disabled={disabled || busy}
+    <div className="composer-options" data-compact={compact || undefined}>
+      <PillSelect label="模型" displayLabel="模型" disabled={disabled || busy}
         open={openKey === 'model'}
         onOpenChange={(next) => setOpenKey((current) => next ? 'model' : current === 'model' ? null : current)}
-        value={adaptive ? automatic : config.model ?? modelConfig?.currentValue ?? '已锁定'}
+        value={adaptive ? automatic : value.model ?? modelConfig?.currentValue ?? '已锁定'}
         options={[{ value: automatic, name: adaptiveLabel }, ...modelOptions]}
-        onChange={(value) => void patch(value === automatic ? { routingMode: 'auto' } : { model: value, routingMode: 'pinned' })} />
-      {(adaptive || thoughtLevelConfig) && <PillSelect label="思考档位" displayLabel="共享思考档位"
-        disabled={disabled || busy || !thoughtLevelConfig?.options.length}
+        onChange={(selected) => void patch(selected === automatic ? { routingMode: 'auto' } : { model: selected, routingMode: 'pinned' })} />
+      {showThought && <PillSelect label="思考档位" displayLabel="思考档位"
+        disabled={disabled || busy || !thoughtOptions?.options.length}
         open={openKey === 'thoughtLevel'}
         onOpenChange={(next) => setOpenKey((current) => next ? 'thoughtLevel' : current === 'thoughtLevel' ? null : current)}
-        value={adaptive ? adaptiveLabel : config.thoughtLevel ?? thoughtLevelConfig?.currentValue ?? ''} options={thoughtLevelConfig?.options ?? []}
-        onChange={(value) => void patch({ thoughtLevel: value })} />}
-    </>
+        value={adaptive ? adaptiveLabel : value.thoughtLevel ?? thoughtOptions?.currentValue ?? ''} options={thoughtOptions?.options ?? []}
+        onChange={(selected) => void patch({ thoughtLevel: selected })} />}
+    </div>
   )
 }
 
 export function WorkbenchComposer({
-  draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, disconnected, onSend, replyTo, onClearReply, focusOnOpen,
+  draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, disconnected, disconnectedNotice, locked, onSend, replyTo, onClearReply, focusOnOpen,
 }: {
   focusOnOpen?: number
   draft: string
@@ -81,9 +122,11 @@ export function WorkbenchComposer({
   attachmentsEnabled: boolean
   voice: Voice
   voiceEnabled: boolean
-  config: SessionConfig | null
+  config?: Omit<ConfigPillsProps, 'disabled'> | null
   disabled: boolean
   disconnected?: boolean
+  disconnectedNotice?: boolean
+  locked?: boolean
   onSend: (text: string) => void
   replyTo?: ReplyToSummary
   onClearReply: () => void
@@ -96,18 +139,15 @@ export function WorkbenchComposer({
         </p>
       )}
       {voice.listening && <p role="status" className="voice-listening">正在听…</p>}
-      {config && (
-        <div className="composer-options">
-          <ConfigPills config={config} disabled={disabled} />
-        </div>
-      )}
+      {config && <ConfigPills {...config} disabled={disabled} />}
       {replyTo && <div className="composer-quote" aria-label="待发送引用">
         <Reply aria-hidden="true" size={14} strokeWidth={1.75} className="shrink-0 opacity-75" />
         <span className="min-w-0 flex-1 truncate">{replyTo.previewText || '原消息'}</span>
         <Button type="button" variant="ghost" size="icon" className="size-7 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
           aria-label="取消引用" onClick={onClearReply}><X size={14} strokeWidth={1.75} aria-hidden="true" /></Button>
       </div>}
-      <DotComposerInput focusOnOpen={focusOnOpen} value={draft} onChange={setDraft} onSend={onSend} disabled={disabled} disconnected={disconnected}
+      <DotComposerInput focusOnOpen={focusOnOpen} value={draft} onChange={setDraft} onSend={onSend} disabled={disabled}
+        disconnected={disconnected} disconnectedNotice={disconnectedNotice} locked={locked}
         allowEmpty={attachmentsEnabled && attachments.slots.some(({ attachment }) => Boolean(attachment))}
         uploading={attachmentsEnabled && attachments.slots.some(({ attachment, error }) => !attachment && !error)}
         onFiles={attachmentsEnabled ? attachments.add : undefined}

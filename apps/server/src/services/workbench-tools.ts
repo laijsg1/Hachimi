@@ -116,8 +116,12 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
       }),
     tool('set_mcp_enabled', '启用或停用测试通过的自定义 MCP 服务器。', id.extend({ enabled: z.boolean() }),
       ({ id, enabled }) => appChange(() => mcp.patch(id, { enabled }))),
-    tool('grant_mcp_tools', '为指定自定义 MCP 服务器授权或取消授权特定工具。', id.extend({ grants: appGrantsSchema }),
-      ({ id, grants }) => appChange(() => mcp.grant(id, grants))),
+    defineTool('grant_mcp_tools',
+      '为指定自定义 MCP 服务器调整工具权限。granted 控制启停，access 可选（write 表示执行前确认，read 表示免逐次确认）。启用写入工具或改为免逐次确认时，网关会向用户申请授权。',
+      id.extend({ grants: appGrantsSchema }), 'local', ({ id, grants }) => {
+        const { approval, run } = mcp.prepareGrant(id, grants)
+        return { describeApproval: () => approval, run: () => appChange(run) }
+      }),
     tool('start_mcp_oauth', '为指定服务器生成 OAuth 链接，请用户在浏览器授权。', id, ({ id }) => mcp.startOauth(id)),
     tool('test_mcp_server', '授权完成后重新测试指定 MCP 服务器的连接。', id, ({ id }) => appChange(() => mcp.test(id))),
     tool('remove_mcp_server', '断开并删除指定的自定义 MCP 服务器。', id,

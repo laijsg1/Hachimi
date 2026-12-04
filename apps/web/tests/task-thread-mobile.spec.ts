@@ -7,9 +7,11 @@ import { mockThreadNative, tapNotification } from './fixtures/thread-native.ts'
 
 test.use({ scenario: 'browser-timeline', workerSlots: 2 })
 
-function gesture(target: Locator, dx: number, dy = 0, cancel = false) {
-  return target.evaluate((element, { dx, dy, cancel }) => {
-    const top = Math.round(element.getBoundingClientRect().top) + 10
+function gesture(target: Locator, dx: number, dy = 0, cancel = false, startX?: number) {
+  return target.evaluate((element, { dx, dy, cancel, startX }) => {
+    const rect = element.getBoundingClientRect()
+    const x0 = startX ?? 18
+    const top = Math.round(rect.top) + 10
     const dispatch = (type: string, x: number, y: number) => {
       const touch = { identifier: 1, target: element, clientX: x, clientY: y }
       const ending = type === 'touchend' || type === 'touchcancel'
@@ -21,11 +23,11 @@ function gesture(target: Locator, dx: number, dy = 0, cancel = false) {
       element.dispatchEvent(event)
       return event.defaultPrevented
     }
-    dispatch('touchstart', 18, top)
-    const accepted = dispatch('touchmove', 18 + dx, top + dy)
-    dispatch(cancel ? 'touchcancel' : 'touchend', 18 + dx, top + dy)
+    dispatch('touchstart', x0, top)
+    const accepted = dispatch('touchmove', x0 + dx, top + dy)
+    dispatch(cancel ? 'touchcancel' : 'touchend', x0 + dx, top + dy)
     return accepted
-  }, { dx, dy, cancel })
+  }, { dx, dy, cancel, startX })
 }
 
 test('iPhone full screen, edge back and keyboard safe layout, with archived cold and warm notification navigation', async ({ page, gateway }, info) => {
@@ -103,8 +105,8 @@ test('iPhone full screen, edge back and keyboard safe layout, with archived cold
   await page.screenshot({ path: info.outputPath('iphone-thread.png'), animations: 'disabled' })
   expect(await gesture(thread.locator('.dot-scroll'), 165, 2)).toBe(true)
   await expect(composer).toHaveValue('主线草稿')
-  await page.getByRole('button', { name: /^后台进行中/u })
-    .or(page.getByRole('button', { name: /^任务与子会话/u })).first().click()
+  await expect(page.locator('.header-threads')).toHaveCount(0)
+  expect(await gesture(primary.locator('.dot-scroll'), -165, 2, false, 240)).toBe(true)
   const drawer = page.getByRole('dialog', { name: '任务与子会话' })
   await drawer.getByRole('button', { name: '查看 ' + fresh.title, exact: true })
     .or(drawer.getByRole('button', { name: fresh.title, exact: true })).first().click()
@@ -126,26 +128,31 @@ test('iPhone full screen, edge back and keyboard safe layout, with archived cold
   await page.screenshot({ path: info.outputPath('iphone-archived-notification.png') })
 })
 
-test.describe('iPhone 后台任务抽屉与超窄顶栏', () => {
+test.describe('iPhone 后台任务抽屉与居中顶栏', () => {
   test.use({ desktopEnabled: true })
 
-  test('右边缘左滑打开，抽屉内右滑关闭，顶栏入口与云电脑保持分开', async ({ page, gateway }, info) => {
+  test('顶栏居中且隐藏云电脑入口，正文区域左滑打开抽屉，抽屉内可打开云电脑', async ({ page, gateway }, info) => {
     test.skip(!info.project.use.isMobile || info.project.use.browserName === 'webkit', 'Chromium iPhone touch input')
     await page.setViewportSize({ width: 360, height: 800 })
     await openDot(page, gateway)
+    const identity = page.getByRole('button', { name: /^Hachimi，设置与管理/u })
+    await expect(page.locator('.dot-header').getByRole('button', { name: '云电脑' })).toHaveCount(0)
+    await expect(page.locator('.header-threads')).toHaveCount(0)
+    const initialBrand = await identity.boundingBox()
+    expect(Math.abs((initialBrand!.x + initialBrand!.width / 2) - 180)).toBeLessThanOrEqual(2)
+
     const input = page.getByRole('textbox', { name: '任务' })
     await input.fill('流式调研')
     await page.getByRole('button', { name: '发送', exact: true }).click()
     await gateway.waitForGate('stream-first', 12_000)
-    const identity = page.getByRole('button', { name: /^Hachimi，设置与管理/u })
     const taskEntry = page.getByRole('button', { name: '后台进行中', exact: true })
-    const desktop = page.getByRole('button', { name: '云电脑', exact: true })
     await expect(taskEntry).toBeVisible()
-    const [brand, tasks, cloud] = await Promise.all([identity.boundingBox(), taskEntry.boundingBox(), desktop.boundingBox()])
-    expect(brand!.x + brand!.width).toBeLessThan(tasks!.x)
-    expect(tasks!.x + tasks!.width).toBeLessThan(cloud!.x)
-    expect(cloud!.x + cloud!.width).toBeLessThan(360)
-    await expect(desktop.locator('span')).toBeHidden()
+    await expect(taskEntry).toContainText('1')
+    await expect(taskEntry).not.toContainText('后台进行中')
+    const [brand, tasks] = await Promise.all([identity.boundingBox(), taskEntry.boundingBox()])
+    expect(Math.abs((brand!.x + brand!.width / 2) - 180)).toBeLessThanOrEqual(2)
+    expect(brand!.x + brand!.width).toBeLessThanOrEqual(tasks!.x)
+    expect(tasks!.x + tasks!.width).toBeLessThan(360)
     await expect(page.locator('.task-capsule')).toHaveCount(0)
     await page.screenshot({ path: info.outputPath('iphone-compact-task-entry.png') })
 
@@ -159,15 +166,25 @@ test.describe('iPhone 后台任务抽屉与超窄顶栏', () => {
     }
 
     const drawer = page.getByRole('dialog', { name: '任务与子会话' })
-    await swipe(354, 220, -16, 130)
+    // 垂直滚动、顶栏、底栏与打开弹窗时均不触发右抽屉
+    await swipe(200, 320, -16, 130)
+    await expect(drawer).toHaveCount(0)
+    await swipe(200, 20, -140)
+    await expect(drawer).toHaveCount(0)
+    await swipe(200, 760, -140)
     await expect(drawer).toHaveCount(0)
     await identity.click()
-    await swipe(354, 420, -160)
+    const settingsDialog = page.getByRole('dialog', { name: '通用', exact: true })
+    await expect(settingsDialog.getByRole('button', { name: '打开云电脑', exact: true })).toBeVisible()
+    await swipe(220, 420, -160)
     await expect(drawer).toHaveCount(0)
-    await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click()
+    await settingsDialog.getByRole('button', { name: '关闭', exact: true }).click()
 
-    await swipe(354, 220, -160)
+    // 正文区域任意水平位置左滑即可打开右侧抽屉
+    await swipe(200, 320, -140)
     await expect(drawer.getByRole('region', { name: '流式调研', exact: true })).toBeVisible()
+    const drawerDesktop = drawer.getByRole('button', { name: '云电脑', exact: true })
+    await expect(drawerDesktop).toBeVisible()
     await expect(drawer).toHaveCSS('transform', 'none')
     await expect.poll(() => drawer.evaluate((node) => Math.round(node.getBoundingClientRect().right))).toBe(360)
     await page.screenshot({ path: info.outputPath('iphone-drawer-after-swipe.png') })
@@ -176,5 +193,11 @@ test.describe('iPhone 后台任务抽屉与超窄顶栏', () => {
     await expect(drawer).toHaveCount(0)
     await expect(taskEntry).toHaveAttribute('aria-expanded', 'false')
     await page.screenshot({ path: info.outputPath('iphone-drawer-swipe-closed.png') })
+
+    // 从右侧抽屉内打开云电脑并正常释放控制权闭环
+    await swipe(200, 320, -140)
+    await drawerDesktop.click()
+    await expect(drawer).toHaveCount(0)
+    await expect(page.getByRole('dialog', { name: '云电脑', exact: true })).toBeVisible()
   })
 })

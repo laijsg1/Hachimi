@@ -77,11 +77,12 @@ test('生产 Web 深色按钮对比度与 VPS 配对提示换行', async ({ page
     await page.mouse.move(0, 0)
     const header = page.locator('.header-identity')
     const composer = page.locator('.composer-icon[aria-label="添加附件"]')
-    const ghost = page.getByRole('button', { name: '云电脑', exact: true })
+    const mobile = Boolean(info.project.use.isMobile)
+    const ghost = mobile ? null : page.getByRole('button', { name: '云电脑', exact: true })
     const buttons = {
       '.header-identity': await measureButtonContrast(header),
       '.composer-icon': await measureButtonContrast(composer),
-      ghost: await measureButtonContrast(ghost),
+      ...(ghost ? { ghost: await measureButtonContrast(ghost) } : {}),
     }
     await page.screenshot({ path: info.outputPath('dark-workbench.png') })
 
@@ -106,7 +107,7 @@ test('生产 Web 深色按钮对比度与 VPS 配对提示换行', async ({ page
       ...settingsLightButtonText,
       '.header-identity': await measureButtonContrast(header),
       '.composer-icon': await measureButtonContrast(composer),
-      ghost: await measureButtonContrast(ghost),
+      ...(ghost ? { ghost: await measureButtonContrast(ghost) } : {}),
     }
     const contrast = { ...buttons, ...settingsButtons }
     await writeFile(info.outputPath('dark-contrast.json'), JSON.stringify({ pathLines, contrast, lightButtonText }, null, 2))
@@ -197,7 +198,12 @@ test('生产 Web 经同源反代连接、收发消息、传输附件并渲染云
     await page.screenshot({ path: info.outputPath('proxied-conversation.png') })
 
     const vncSocket = page.waitForEvent('websocket', (socket) => new URL(socket.url()).pathname === '/ws/vnc')
-    await page.getByRole('button', { name: '云电脑', exact: true }).click()
+    if (info.project.use.isMobile) {
+      await page.getByRole('button', { name: /^Hachimi，设置与管理/u }).click()
+      await page.getByRole('dialog', { name: '通用', exact: true }).getByRole('button', { name: '打开云电脑', exact: true }).click()
+    } else {
+      await page.getByRole('button', { name: '云电脑', exact: true }).click()
+    }
     expect(new URL((await vncSocket).url()).host).toBe(new URL(proxy.url).host)
     const desktop = page.getByRole('dialog', { name: '云电脑' })
     const canvas = desktop.locator('canvas')

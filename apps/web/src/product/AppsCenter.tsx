@@ -8,7 +8,6 @@ import { ComposioAppsPanel } from './ComposioAppsPanel.tsx'
 export function AppsCenter({ connection, connected, revision }: { connection: ScopedConnection; connected: boolean; revision: number }) {
   const model = useApps(connection, connected, revision)
   const [tab, setTab] = useState<'apps' | 'mcp'>('apps')
-  const [toolQuery, setToolQuery] = useState('')
   const budget = model.data?.budget
 
   return (
@@ -27,11 +26,7 @@ export function AppsCenter({ connection, connected, revision }: { connection: Sc
         model.data && <ComposioAppsPanel model={model} />
       ) : <>
         <p className="settings-group p-4 text-sm">如需接入自定义 MCP 服务器，直接在对话框把地址或配置发给 Hachimi 即可。</p>
-        <label className="grid gap-1 text-sm">搜索工具
-          <input className="dot-field min-w-0" type="search" value={toolQuery}
-            onChange={(event) => setToolQuery(event.currentTarget.value)} />
-        </label>
-        <McpServersPanel connection={connection} revision={revision} query={toolQuery} />
+        <McpServersPanel connection={connection} revision={revision} />
         {budget && <label className="settings-group settings-row grid! gap-1.5 text-xs text-muted-foreground">
           工具定义预算 {budget.bytes.toLocaleString()} / {budget.limit.toLocaleString()} 字节
           <meter className="apps-budget-meter" max={budget.limit} value={budget.bytes} />

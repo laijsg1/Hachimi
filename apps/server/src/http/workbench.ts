@@ -23,7 +23,7 @@ function capabilitiesPath(path: string) {
 }
 
 export function isWorkbenchPath(path: string) {
-  return capabilitiesPath(path) || ['/api/primary/', '/api/memory', '/api/attachments']
+  return capabilitiesPath(path) || path === '/api/v2/model-capabilities' || ['/api/primary/', '/api/memory', '/api/attachments']
     .some((prefix) => path === prefix || path.startsWith(prefix.endsWith('/') ? prefix : prefix + '/'))
 }
 
@@ -79,14 +79,23 @@ async function upload(request: IncomingMessage, response: ServerResponse, gatewa
   }
 }
 
+export function parseTaskThreadsVersion(params: URLSearchParams): 0 | 1 | 2 {
+  if (params.get('taskThreadsV2') === '1') return 2
+  const value = params.get('taskThreads')
+  return value === '2' ? 2 : value === '1' ? 1 : 0
+}
+
 export async function workbenchRoute(request: IncomingMessage, response: ServerResponse, url: URL, gateway: Gateway) {
   const { pathname: path, searchParams } = url
   const { method } = request
   const workbench = gateway.workbench
-  const taskThreads = searchParams.get('taskThreads') === '1'
+  const taskThreads = parseTaskThreadsVersion(searchParams)
   if (method === 'GET') {
     if (capabilitiesPath(path)) {
       return sendJson(response, 200, await gateway.workbenchCapabilities(searchParams.get('waitForModels') !== '0'))
+    }
+    if (path === '/api/v2/model-capabilities') {
+      return sendJson(response, 200, workbench.modelCapabilities())
     }
     if (path === '/api/primary/bootstrap') return sendJson(response, 200, workbench.bootstrap(
       integer(searchParams, 'limit', 1, 100) ?? 50, integer(searchParams, 'taskLimit', 1, 100) ?? 20, taskThreads,

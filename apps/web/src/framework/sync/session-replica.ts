@@ -1,7 +1,7 @@
 import { isActiveTurn } from '@hachimi/protocol'
 import type {
-  DotState, MemoryState, MessageV2, OperationReceipt, PermissionRequest, PrimaryBootstrap, PrimaryMessageRequest,
-  Session, SessionConfig, TurnV2, WsFrameV2,
+  DotState, MemoryState, MessageV2, ModelCapabilitiesResponse, OperationReceipt, PermissionRequest,
+  PrimaryBootstrap, PrimaryMessageRequest, Session, SessionConfig, TurnV2, WsFrameV2,
 } from '@hachimi/protocol'
 import { GatewayError, historyPageSize, messagePageSize, taskPageSize } from './gateway-api.ts'
 import { throwIfAborted } from './gateway-transport.ts'
@@ -26,6 +26,9 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
   let capabilitiesGeneration = -1
   let capabilitiesRevision = 0
   let capabilities: Awaited<ReturnType<typeof api.capabilities>> | null = null
+  let modelCapabilitiesGeneration = -1
+  let modelCapabilitiesRevision = 0
+  let modelCapabilities: ModelCapabilitiesResponse | null = null
   let status: ConnectionStatus = 'reconnecting'
   let wireOpen = false
   let connectionGeneration = 0
@@ -53,8 +56,10 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
   let needsCatchup = false
   let highestSeenSeq = 0
   let submitting = false
+  let compacting = false
   let unavailable = false
   let pendingSend: { payload: string; localId: string } | undefined
+  let pendingCompact: { payload: string; localId: string } | undefined
 
   function updateMemory(next: MemoryState) {
     if (next.revision < memoryRevision) return
@@ -89,6 +94,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
         highestSeenSeq = 0
         receipts = []
         pendingSend = undefined
+        pendingCompact = undefined
         sealedPreviews.clear()
       }
       dots = {}
@@ -129,6 +135,28 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     }
   }, signal, recover)
 
+  const syncModelCapabilities = new InvalidateSync(async () => {
+    if (sessionId || !wireOpen || status !== 'connected') return
+    const generation = connectionGeneration
+    const requestedRevision = modelCapabilitiesRevision
+    const requestedProvider = config?.providerVersion ?? null
+    if (modelCapabilitiesGeneration === generation && modelCapabilities
+      && (requestedProvider === null || modelCapabilities.providerVersion === requestedProvider)) {
+      return
+    }
+    const fetched = await api.modelCapabilities().catch(() => null)
+    if (signal.aborted || !wireOpen || connectionGeneration !== generation) return
+    if (modelCapabilitiesRevision !== requestedRevision || (config?.providerVersion ?? null) !== requestedProvider) {
+      syncModelCapabilities.invalidate()
+      return
+    }
+    if (fetched) {
+      modelCapabilities = fetched
+      modelCapabilitiesGeneration = generation
+      publish()
+    }
+  }, signal, () => {})
+
   const refresh = new InvalidateSync(async () => {
     if (!wireOpen) return
     const generation = connectionGeneration
@@ -138,7 +166,8 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     const requestedConfigRevision = configRevision
     const directoryAtRequest = directoryRevision?.() ?? 0
     const [data, offered] = await Promise.all([
-      api.bootstrap(sessionId), sessionId ? null : capabilitiesGeneration === generation && capabilities ? Promise.resolve(capabilities) : api.capabilities(),
+      api.bootstrap(sessionId),
+      sessionId ? null : capabilitiesGeneration === generation && capabilities ? Promise.resolve(capabilities) : api.capabilities(),
     ])
     if (signal.aborted || !wireOpen || connectionGeneration !== generation) return
     if (sessionId && data.session.id !== sessionId) throw new Error('会话归属不匹配')
@@ -152,6 +181,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     if (highestSeenSeq > cursor.syncedSeq || data.syncedSeq > cursor.syncedSeq) needsCatchup = true
     catchup.invalidate()
     publish()
+    if (!sessionId) syncModelCapabilities.invalidate()
     if (refreshAnchors && needsAnchorRefresh) {
       needsAnchorRefresh = false
       await refreshAnchors(cursor.messages, data.tailMessages)
@@ -233,7 +263,15 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       case 'config.updated':
         metadataRevision++
         configRevision++
+        if (modelCapabilities && frame.config.providerVersion !== modelCapabilities.providerVersion) {
+          modelCapabilities = null
+        }
         config = frame.config
+        if (!sessionId) {
+          modelCapabilitiesRevision++
+          modelCapabilitiesGeneration = -1
+          syncModelCapabilities.invalidate()
+        }
         break
       case 'reminder.updated': remindersRevision++; break
       case 'routine.updated': routinesRevision++; break
@@ -316,7 +354,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       refresh.invalidate()
     },
     snapshot: () => ({
-      status, submitting, unavailable, capabilities, session, activeTasks, activeTasksTotal, permissions, memory, memoryRevision,
+      status, submitting, compacting, unavailable, capabilities, modelCapabilities, session, activeTasks, activeTasksTotal, permissions, memory, memoryRevision,
       config, dots, replyPreviews, receipts, paging, taskRevision, remindersRevision, routinesRevision, heartbeatRevision, appsRevision, ambientRevision, messages: cursor.messages,
       oldestLoadedSeq: cursor.oldestLoadedSeq, viewingHistory: cursor.viewingHistory,
     }),
@@ -325,6 +363,8 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     refreshCapabilities() {
       capabilitiesRevision++
       capabilitiesGeneration = -1
+      modelCapabilitiesRevision++
+      modelCapabilitiesGeneration = -1
       refresh.invalidate()
     },
     async send(input: Omit<PrimaryMessageRequest, 'localId'>) {
@@ -347,6 +387,31 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
         return true
       } finally {
         submitting = false
+        if (!signal.aborted) publish()
+      }
+    },
+    async compact(instructions?: string) {
+      if (!sessionId || compacting || submitting || !session || status !== 'connected') return false
+      compacting = true
+      publish()
+      try {
+        const normalized = instructions?.trim() || undefined
+        const payload = JSON.stringify({ instructions: normalized ?? '' })
+        const localId = pendingCompact?.payload === payload ? pendingCompact.localId : crypto.randomUUID()
+        pendingCompact = { payload, localId }
+        const { message } = await api.compactThread(sessionId, { localId, instructions: normalized })
+        throwIfAborted(signal)
+        if (message.sessionId !== session.id) return false
+        pendingCompact = undefined
+        cursor.receive('post', [message])
+        if (message.seq > cursor.syncedSeq) {
+          needsCatchup = true
+          catchup.invalidate()
+        }
+        refresh.invalidate()
+        return true
+      } finally {
+        compacting = false
         if (!signal.aborted) publish()
       }
     },

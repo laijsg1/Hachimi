@@ -28,14 +28,42 @@ async function send(scope: Page | Locator, text: string) {
   await scope.getByRole('button', { name: '发送', exact: true }).click()
 }
 
+async function openTaskDrawerBySwipe(page: Page) {
+  const accepted = await page.getByRole('main').locator('.session-content').evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    const x0 = Math.round(rect.left + rect.width * 0.65)
+    const y0 = Math.round(rect.top + 40)
+    const dispatch = (type: string, x: number, y: number) => {
+      const touch = { identifier: 1, target: element, clientX: x, clientY: y }
+      const ending = type === 'touchend' || type === 'touchcancel'
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      Object.defineProperties(event, {
+        touches: { value: ending ? [] : [touch] },
+        changedTouches: { value: [touch] },
+      })
+      element.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    dispatch('touchstart', x0, y0)
+    const moved = dispatch('touchmove', x0 - 165, y0 + 2)
+    dispatch('touchend', x0 - 165, y0 + 2)
+    return moved
+  })
+  expect(accepted).toBe(true)
+}
+
 async function switchThread(page: Page, title: string, mobile: boolean) {
   if (mobile && await pane(page).isVisible()) {
     await pane(page).locator('.task-title-capsule').click()
     await page.getByRole('dialog', { name: '切换对话' }).getByRole('button', { name: title, exact: true }).click()
     return
   }
-  await page.getByRole('button', { name: /^后台进行中/u })
-    .or(page.getByRole('button', { name: /^任务与子会话/u })).first().click()
+  const activeTrigger = page.getByRole('button', { name: /^后台进行中/u })
+  if (mobile && await activeTrigger.count() === 0) {
+    await openTaskDrawerBySwipe(page)
+  } else {
+    await activeTrigger.or(page.getByRole('button', { name: /^任务与子会话/u })).first().click()
+  }
   const drawer = page.getByRole('dialog', { name: '任务与子会话' })
   await drawer.getByRole('button', { name: '查看 ' + title, exact: true })
     .or(drawer.getByRole('button', { name: title, exact: true })).first().click()
@@ -85,7 +113,7 @@ test('idle chrome, fork path, unified active strip, and one live anchor per thre
   await active.getByRole('button', { name: '返回主对话', exact: true }).click()
   await expect(draft(primary)).toHaveValue('主会话未发出的草稿')
   await expect(primary.locator('[data-message-id="' + forked.anchorMessageId + '"]')).toHaveCount(1)
-  const state = taskThreadPrimaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap?taskThreads=1')).json())
+  const state = taskThreadPrimaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap?taskThreads=2')).json())
   expect(state.tailMessages.filter(({ taskThread }) => taskThread?.sessionId === forked.sessionId)).toHaveLength(1)
   expect(sockets).toEqual([])
   await page.screenshot({ path: info.outputPath('primary-anchors.png') })
@@ -99,7 +127,7 @@ test('preserves separate drafts and message-relative scrolling through A → B �
   seedThreadHistory(gateway.database, b.sessionId, 'Beta', 75)
   await openDot(page, gateway)
   await draft(page.getByRole('main')).fill('Primary draft')
-  const mobile = Boolean(info.project.use.isMobile)
+  const mobile = info.project.name.includes('iPhone') || Boolean(info.project.use.isMobile)
   await switchThread(page, a.title, mobile)
   const active = pane(page)
   await expect(active.getByText('Alpha 滚动记录 75', { exact: true })).toBeVisible()
@@ -242,9 +270,15 @@ test('groups recent threads by repository inside the unified 任务与子会话 
   await openDot(page, gateway)
   await expect(page.getByRole('navigation', { name: '活跃子会话' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /^后台进行中/u })).toHaveCount(0)
-  const trigger = page.getByRole('button', { name: '任务与子会话 (5)', exact: true })
-  await expect(trigger).toBeVisible()
-  await trigger.click()
+  const mobile = info.project.name.includes('iPhone') || Boolean(info.project.use.isMobile)
+  if (mobile) {
+    await expect(page.getByRole('button', { name: /^任务与子会话/u })).toHaveCount(0)
+    await openTaskDrawerBySwipe(page)
+  } else {
+    const trigger = page.getByRole('button', { name: '任务与子会话 (5)', exact: true })
+    await expect(trigger).toBeVisible()
+    await trigger.click()
+  }
   const drawer = page.getByRole('dialog', { name: '任务与子会话' })
   const recentSection = drawer.getByRole('region', { name: '近期子会话' })
   await expect(recentSection.getByRole('button')).toHaveCount(5)
@@ -272,6 +306,8 @@ test('unifies active sub-threads in ActiveTasks strip and upgrades anchor card c
       branchLabel: 'fix/deploy',
       status: 'awaiting_permission' as const,
       statusLabel: '等待确认写入线上配置',
+      launchState: 'started' as const,
+      config: { routingMode: 'auto' as const, model: null, thoughtLevel: null },
       latestPreview: '第一行摘要：已核对 nginx 配置差异。\n第二行摘要：需要覆盖生产路由参数。\n第三行摘要：点击进入子会话审批。\n第四行将被折叠显示省略号。',
       lastActiveAtMs: now,
       version: 1,
@@ -316,4 +352,212 @@ test('unifies active sub-threads in ActiveTasks strip and upgrades anchor card c
   await expect(anchor).toContainText('等待确认写入线上配置')
   const preview = anchor.locator('.thread-anchor-preview')
   await expect(preview).toHaveCSS('-webkit-line-clamp', '3')
+})
+
+test('hides model pickers in primary chat, supports per-thread model config, /compact, and toolbar compact button', async ({ page, gateway }, info) => {
+  await page.route('**/api/v2/model-capabilities', async (route) => {
+    const upstream = await route.fetch()
+    const real = await upstream.json() as { providerVersion?: string | null }
+    await route.fulfill({
+      response: upstream,
+      json: {
+        providerVersion: real.providerVersion ?? null,
+        models: {
+          'gemini-4-hydrogen': {
+            thoughtOptions: {
+              configId: 'thoughtLevel',
+              currentValue: 'medium',
+              options: [{ value: 'medium', name: 'medium' }, { value: 'high', name: 'high' }],
+            },
+          },
+          'gemini-4-neon': {
+            thoughtOptions: {
+              configId: 'thoughtLevel',
+              currentValue: 'high',
+              options: [{ value: 'high', name: 'high' }],
+            },
+          },
+        },
+      },
+    })
+  })
+  await openDot(page, gateway)
+  const primary = page.getByRole('main')
+  await expect(primary.getByRole('button', { name: '模型' })).toHaveCount(0)
+  await expect(primary.getByRole('button', { name: '思考档位' })).toHaveCount(0)
+  await expect(primary.getByText(/网关共享/)).toHaveCount(0)
+
+  const thread = await create(gateway, '配置与压缩')
+  await expect.poll(async () => {
+    const response = await gateway.request('task-threads/' + thread.sessionId + '/bootstrap')
+    return taskThreadBootstrapSchema.parse(await response.json()).activeTasksTotal
+  }).toBe(0)
+
+  const mobile = info.project.name.includes('iPhone') || Boolean(info.project.use.isMobile)
+  await switchThread(page, thread.title, mobile)
+  const active = pane(page)
+  const modelButton = active.getByRole('button', { name: '模型', exact: true })
+  const thoughtButton = active.getByRole('button', { name: '思考档位', exact: true })
+  await expect(modelButton).toBeVisible()
+  await expect(modelButton).not.toContainText('网关共享')
+  await expect(thoughtButton).toBeVisible()
+
+  const patchPromise = page.waitForResponse((r) =>
+    new URL(r.url()).pathname === `/api/task-threads/${thread.sessionId}/config` && r.request().method() === 'PATCH')
+  await modelButton.click()
+  await page.getByRole('option', { name: 'gemini-4-neon', exact: true }).click()
+  const patchResponse = await patchPromise
+  expect(patchResponse.status()).toBe(200)
+  expect(patchResponse.request().postDataJSON()).toEqual({ model: 'gemini-4-neon', routingMode: 'pinned' })
+
+  await thoughtButton.click()
+  await expect(page.getByRole('listbox', { name: '思考档位' }).getByRole('option')).toHaveText(['high'])
+  await thoughtButton.click()
+
+  const slashCompact = page.waitForResponse((r) =>
+    new URL(r.url()).pathname === `/api/task-threads/${thread.sessionId}/compact` && r.request().method() === 'POST')
+  await send(active, '/compact 保留关键结论')
+  const slashResponse = await slashCompact
+  expect(slashResponse.status()).toBe(200)
+  expect(slashResponse.request().postDataJSON()).toMatchObject({
+    localId: expect.any(String),
+    instructions: '保留关键结论',
+  })
+  await expect(draft(active)).toHaveValue('')
+
+  const toolbarCompact = page.waitForResponse((r) =>
+    new URL(r.url()).pathname === `/api/task-threads/${thread.sessionId}/compact` && r.request().method() === 'POST')
+  const compactButton = active.getByRole('button', { name: '压缩', exact: true })
+  await expect(compactButton).toBeEnabled()
+  await compactButton.click()
+  const buttonResponse = await toolbarCompact
+  expect(buttonResponse.status()).toBe(200)
+})
+
+test('renders pending_start confirmation card with inline model picker, start, and dismiss actions', async ({ page, gateway }) => {
+  const startId = '33333333-3333-4333-8333-333333333333'
+  const dismissId = '44444444-4444-4444-8444-444444444444'
+  const now = Date.now()
+  const makePending = (sessionId: string, anchorMessageId: string, title: string) => ({
+    sessionId,
+    anchorMessageId,
+    title,
+    cwd: gateway.projectDirectory ?? '/repo/demo',
+    branchLabel: 'main',
+    status: 'pending_start' as const,
+    statusLabel: null,
+    launchState: 'pending' as const,
+    config: { routingMode: 'auto' as const, model: null, thoughtLevel: null },
+    latestPreview: title + ' 计划说明',
+    lastActiveAtMs: now,
+    createdAtMs: now - 1000,
+    updatedAtMs: now,
+    version: 1,
+  })
+  const pendingStart = makePending(startId, '55555555-5555-4555-8555-555555555555', '待启动任务 A')
+  const pendingDismiss = makePending(dismissId, '66666666-6666-4666-8666-666666666666', '待取消任务 B')
+  let primarySessionId = ''
+
+  await page.route('**/api/primary/bootstrap?*', async (route) => {
+    const response = await route.fetch()
+    const state = taskThreadPrimaryBootstrapSchema.parse(await response.json())
+    primarySessionId = state.session.id
+    const toAnchor = (thread: typeof pendingStart, seq: number) => {
+      const { anchorMessageId, createdAtMs: _c, updatedAtMs: _u, ...meta } = thread
+      return {
+        id: anchorMessageId, localId: null, sessionId: state.session.id, turnId: null, seq,
+        role: 'system' as const, kind: 'task_thread_anchor' as const, text: '',
+        attachments: [], createdAtMs: now, taskThread: meta,
+      }
+    }
+    await route.fulfill({
+      response,
+      json: {
+        ...state,
+        taskThreads: [pendingStart, pendingDismiss],
+        tailMessages: [toAnchor(pendingStart, 1), toAnchor(pendingDismiss, 2)],
+        oldestLoadedSeq: 1,
+        syncedSeq: 2,
+      },
+    })
+  })
+  await page.route(`**/api/task-threads/${startId}/config`, async (route) => {
+    await route.fulfill({
+      json: {
+        taskThread: {
+          ...pendingStart,
+          version: 2,
+          config: { routingMode: 'pinned', model: 'gemini-4-neon', thoughtLevel: null },
+        },
+      },
+    })
+  })
+  await page.route(`**/api/task-threads/${startId}/start`, async (route) => {
+    await route.fulfill({
+      json: {
+        taskThread: { ...pendingStart, status: 'queued', launchState: 'started', version: 3 },
+        message: {
+          id: '77777777-7777-4777-8777-777777777777', sessionId: startId, seq: 1, turnId: '88888888-8888-4888-8888-888888888888',
+          localId: 'start:' + startId, createdAtMs: now, role: 'system', text: '开始执行任务 A', attachments: [],
+        },
+        turn: null,
+      },
+    })
+  })
+  await page.route(`**/api/task-threads/${startId}/bootstrap?*`, async (route) => {
+    await route.fulfill({
+      json: {
+        session: { id: startId, title: pendingStart.title, createdAtMs: now, updatedAtMs: now },
+        tailMessages: [{
+          id: '77777777-7777-4777-8777-777777777777', sessionId: startId, seq: 1, turnId: null,
+          localId: null, createdAtMs: now, role: 'system', text: '开始执行任务 A', attachments: [],
+        }],
+        syncedSeq: 1, oldestLoadedSeq: 1, activeTasks: [], activeTasksTotal: 0,
+        pendingPermissions: [], pendingReceipts: [], memoryRevision: 1,
+        config: { routingMode: 'auto', model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null },
+        taskThread: { ...pendingStart, status: 'queued', launchState: 'started', version: 3 },
+      },
+    })
+  })
+  await page.route(`**/api/task-threads/${dismissId}/dismiss`, async (route) => {
+    await route.fulfill({
+      json: { taskThread: { ...pendingDismiss, status: 'cancelled', launchState: 'cancelled', version: 2 } },
+    })
+  })
+  await page.route(`**/api/task-threads/${dismissId}/bootstrap?*`, async (route) => {
+    await route.fulfill({
+      json: {
+        session: { id: dismissId, title: pendingDismiss.title, createdAtMs: now, updatedAtMs: now },
+        tailMessages: [], syncedSeq: 0, oldestLoadedSeq: 0, activeTasks: [], activeTasksTotal: 0,
+        pendingPermissions: [], pendingReceipts: [], memoryRevision: 1,
+        config: { routingMode: 'auto', model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null },
+        taskThread: { ...pendingDismiss, status: 'cancelled', launchState: 'cancelled', version: 2 },
+      },
+    })
+  })
+
+  await openDot(page, gateway)
+  expect(primarySessionId).not.toBe('')
+  await expect(page.getByRole('button', { name: /^后台进行中/u })).toHaveCount(0)
+  await expect(page.locator('.dot-header [data-pixel="working"]')).toHaveCount(0)
+
+  const cardA = page.locator('.thread-anchor-card').filter({ hasText: '待启动任务 A' })
+  await expect(cardA).toContainText('待启动')
+  await cardA.getByRole('button', { name: '模型', exact: true }).click()
+  await cardA.getByRole('option', { name: 'gemini-4-neon', exact: true }).click()
+  await expect(cardA.getByRole('button', { name: '模型', exact: true })).toContainText('gemini-4-neon')
+
+  await cardA.getByRole('button', { name: '开始', exact: true }).click()
+  await expect(pane(page)).toBeVisible()
+  await expect(pane(page).getByText('开始执行任务 A')).toBeVisible()
+  await pane(page).getByRole('button', { name: '返回主对话', exact: true }).click()
+
+  const cardB = page.locator('.thread-anchor-card').filter({ hasText: '待取消任务 B' })
+  await cardB.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(cardB).toContainText('已停止')
+  await expect(cardB.getByRole('button', { name: '开始', exact: true })).toHaveCount(0)
+
+  await cardB.getByRole('button', { name: '打开子会话 待取消任务 B' }).click()
+  await expect(pane(page).getByText('该待启动子会话已取消')).toBeVisible()
+  await expect(draft(pane(page))).toBeDisabled()
 })
