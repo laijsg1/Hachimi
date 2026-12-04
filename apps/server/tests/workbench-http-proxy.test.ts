@@ -165,14 +165,10 @@ it('configures TCP noDelay, high-water-mark backpressure, and 25s 2-miss heartbe
   const pingSpy = vi.spyOn(WebSocket.prototype, 'ping')
   const terminateSpy = vi.spyOn(WebSocket.prototype, 'terminate')
 
-  const backendSockets: Socket[] = []
-  const backend = createTcpServer((sock) => backendSockets.push(sock))
+  const backend = createTcpServer()
   backend.listen(0, '127.0.0.1')
   await once(backend, 'listening')
-  cleanups.push(() => new Promise<void>((resolve) => {
-    for (const sock of backendSockets) sock.destroy()
-    backend.close(() => resolve())
-  }))
+  cleanups.push(() => new Promise<void>((resolve) => backend.close(() => resolve())))
   const backendAddr = backend.address()
   if (!backendAddr || typeof backendAddr === 'string') throw new Error('backend port expected')
 
@@ -192,48 +188,70 @@ it('configures TCP noDelay, high-water-mark backpressure, and 25s 2-miss heartbe
   const addr = server.address()
   if (!addr || typeof addr === 'string') throw new Error('server port expected')
 
-  // Intercept WebSocket send on the server-side socket to verify high-water-mark backpressure deterministically.
-  let buffered = 0
-  let pausedDuringHighWater = false
-  let resumedAfterDrain = false
-  const origSend = WebSocket.prototype.send
-  const tcpPauseSpy = vi.spyOn(Socket.prototype, 'pause')
-  const tcpResumeSpy = vi.spyOn(Socket.prototype, 'resume')
-  vi.spyOn(WebSocket.prototype, 'bufferedAmount', 'get').mockImplementation(() => buffered)
-  const sendMock = vi.spyOn(WebSocket.prototype, 'send').mockImplementation(function (this: WebSocket, data: unknown, options: unknown, cb?: (err?: Error) => void) {
-    const callback = typeof options === 'function' ? options : cb
-    if (Buffer.isBuffer(data) && data[0] === 0x41) {
-      buffered = 600 * 1024
-      queueMicrotask(() => {
-        pausedDuringHighWater = tcpPauseSpy.mock.calls.length > 0
-        buffered = 64 * 1024
-        callback?.()
-        resumedAfterDrain = tcpResumeSpy.mock.calls.length > 0
-      })
-      return
-    }
-    return origSend.call(this, data as Buffer, options as { binary?: boolean }, callback as (err?: Error) => void)
-  })
+  const connected = once(backend, 'connection')
+  const client = new WebSocket(`ws://127.0.0.1:${addr.port}/ws/vnc?ticket=${issued.ticket}`, { autoPong: false })
+  cleanups.push(() => { client.terminate() })
+  const [[peer]] = await Promise.all([connected as Promise<[Socket]>, once(client, 'open')])
+  cleanups.push(() => { peer.destroy() })
 
-  const client = await rawWsUpgrade(addr.port, `/ws/vnc?ticket=${issued.ticket}`)
-  await expect.poll(() => backendSockets.length).toBe(1)
-  expect(setNoDelaySpy).toHaveBeenCalledWith(true)
+  async function serverMessage(frame: Buffer) {
+    const received = once(client, 'message')
+    peer.write(frame)
+    const [data, binary] = await received
+    expect(binary).toBe(true)
+    expect(data).toEqual(frame)
+  }
 
-  // Small chunk must NOT pause tcp per-packet.
-  const pauseCountBeforeSmall = tcpPauseSpy.mock.calls.length
-  const smallForwarded = once(client, 'data')
-  backendSockets[0]!.write(Buffer.from('RFB-small-frame'))
-  await smallForwarded
-  expect(tcpPauseSpy.mock.calls.length).toBe(pauseCountBeforeSmall)
+  async function clientMessage(frame: Buffer) {
+    client.send(frame)
+    let data: Buffer | null
+    while ((data = peer.read(frame.length)) === null) await once(peer, 'readable')
+    expect(data).toEqual(frame)
+  }
 
-  // Chunk when ws.bufferedAmount exceeds 512KB triggers tcp.pause() and resumes below 128KB.
-  expect(sendMock).toBeDefined()
-  backendSockets[0]!.write(Buffer.alloc(1024, 0x41))
-  await expect.poll(() => resumedAfterDrain).toBe(true)
-  expect(pausedDuringHighWater).toBe(true)
+  const version = Buffer.from('RFB 003.008\n')
+  await serverMessage(version)
+  await clientMessage(version)
+  await serverMessage(Buffer.from([1, 1]))
+  await clientMessage(Buffer.from([1]))
+  await serverMessage(Buffer.alloc(4))
+  await clientMessage(Buffer.from([1]))
+  // 1×1 framebuffer, little-endian 32 bpp RGB888, empty desktop name.
+  await serverMessage(Buffer.from([
+    0, 1, 0, 1, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0, 0, 0, 0, 0,
+  ]))
 
-  // Verify 25s heartbeat with 2-miss tolerance on VNC WS.
-  vi.advanceTimersByTime(25_000)
+  const tcp = setNoDelaySpy.mock.contexts.find((socket, i): socket is Socket =>
+    socket instanceof Socket && socket.remotePort === backendAddr.port && setNoDelaySpy.mock.calls[i]?.[0] === true,
+  )
+  if (!tcp) throw new Error('expected setNoDelay(true) on the proxy TCP connection')
+  const pause = vi.spyOn(tcp, 'pause')
+  const resume = vi.spyOn(tcp, 'resume')
+
+  function serverCutText(text: Buffer) {
+    const header = Buffer.alloc(8)
+    header[0] = 3
+    header.writeUInt32BE(text.length, 4)
+    return Buffer.concat([header, text])
+  }
+
+  await serverMessage(serverCutText(Buffer.from('small')))
+  expect(pause).not.toHaveBeenCalled()
+  expect(resume).not.toHaveBeenCalled()
+
+  // The proxy samples once after queuing the frame and again in the send callback.
+  vi.spyOn(WebSocket.prototype, 'bufferedAmount', 'get')
+    .mockReturnValueOnce(600 * 1024)
+    .mockReturnValue(64 * 1024)
+  await serverMessage(serverCutText(Buffer.alloc(1024 - 8, 0x41)))
+  expect(pause).toHaveBeenCalledTimes(1)
+  expect(resume).toHaveBeenCalledTimes(1)
+  expect(pause).toHaveBeenCalledBefore(resume)
+  expect(tcp.isPaused()).toBe(false)
+
+  vi.advanceTimersByTime(24_999)
+  expect(pingSpy).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(1)
   expect(pingSpy).toHaveBeenCalledTimes(1)
   expect(terminateSpy).not.toHaveBeenCalled()
   vi.advanceTimersByTime(25_000)

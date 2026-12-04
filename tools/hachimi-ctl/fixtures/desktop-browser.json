@@ -41,6 +41,17 @@
       ]
     },
     {
+      "startsWith": "第二个浏览器窗口",
+      "channel": "worker",
+      "steps": [
+        { "type": "mcp_call", "server": "hachimi_desktop", "name": "browser_navigate", "arguments": { "url": "http://example.test/sibling" }, "expect": "已打开测试网页" },
+        { "type": "gate", "name": "sibling-browser-ready" },
+        { "type": "mcp_call", "server": "hachimi_desktop", "name": "browser_snapshot", "expect": "用户正在手动控制云电脑。请等待用户交还控制后再使用浏览器。" },
+        { "type": "gate", "name": "sibling-fenced" },
+        { "type": "mcp_call", "server": "hachimi_desktop", "name": "browser_snapshot", "arguments": {}, "expect": "button 提交 [ref=e3]" }
+      ]
+    },
+    {
       "startsWith": "/desktop",
       "channel": "worker",
       "steps": [

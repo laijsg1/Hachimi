@@ -5,8 +5,9 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { openDatabase } from '../src/db/database.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
+import { createDesktopControlClient, DesktopControlHttpError } from '../src/services/desktop-control-client.ts'
 import { DesktopMcpRpcError } from '../src/services/desktop-mcp-bridge.ts'
-import { fillVaultBrowser, listVaultLogins } from '../src/services/vault-browser-fill.ts'
+import { fillVaultBrowser, listVaultLogins, scrubDesktopReply } from '../src/services/vault-browser-fill.ts'
 import { fillVaultPage } from '../src/services/vault-browser-page.ts'
 import { vaultEntries } from '../src/services/vault-entries.ts'
 
@@ -307,3 +308,71 @@ it('handles <input name="action"> DOM clobbering, SPA form actions, async submit
     expect(boxes.every((b) => b.events.includes('input') && b.events.includes('change'))).toBe(true)
   }
 })
+
+it('pins daemon fills to the inspected scope and generation and redacts passwords and codes after locking', () =>
+  withLogin(async ({ db, vault, credentialId, lock, password, seed }) => {
+    const scope = { scopeId: 'thread:login', grantGen: 4 }
+    const origin = 'https://login.example:8443'
+    const control = createDesktopControlClient('http://127.0.0.1:9223/mcp')
+    const inspect = vi.spyOn(control, 'vaultInspect').mockResolvedValue({
+      tokenId: 'once', origin, protocol: 'https:', url: origin, targetId: 'page', expiresAtMs: Date.now() + 15000, documentBaseUri: origin,
+    })
+    const fill = vi.spyOn(control, 'vaultFill').mockResolvedValue({ status: 'filled', submitted: false })
+    const mcp = browser(async () => { throw Error('unexpected evaluate') })
+    const binding = { ...scope, control }
+    for (const name of ['browser_fill_vault_login', 'browser_fill_vault_totp'] as const) {
+      const res = await fillVaultBrowser(db, vault, mcp, name, { credentialId }, signal, noOp, binding)
+      expect(res.isError).toBe(false)
+      expect(inspect).toHaveBeenCalledWith(scope, signal)
+      expect(fill.mock.lastCall?.[0]).toMatchObject({ ...scope, tokenId: 'once', expectedOrigin: origin })
+      expect(JSON.stringify(res)).not.toContain(password)
+      expect(JSON.stringify(fill.mock.lastCall)).not.toContain(seed)
+    }
+    expect(fill.mock.calls[0]?.[0].fields).toMatchObject({ password })
+    const fields = fill.mock.calls[1]![0].fields
+    if (!('code' in fields)) throw new Error('expected TOTP')
+    await lock()
+    expect(scrubDesktopReply(vault, [fields.code, password])).toEqual(['[已隐藏]', '[已隐藏]'])
+    expect(mcp.callTool).not.toHaveBeenCalled()
+  }))
+
+it('maps daemon fill outcomes and lost submit responses without replay or secret disclosure', () =>
+  withLogin(async ({ db, vault, credentialId, password }) => {
+    const control = createDesktopControlClient('http://127.0.0.1:9223/mcp')
+    const origin = 'https://login.example:8443'
+    const inspect = vi.spyOn(control, 'vaultInspect').mockResolvedValue({ tokenId: 'inspected', origin, protocol: 'https:',
+      url: origin, documentBaseUri: origin, targetId: 'page', expiresAtMs: Date.now() + 15000 })
+    const fill = vi.spyOn(control, 'vaultFill')
+    const mcp = browser(async () => evaluation('filled'))
+    const run = () => fillVaultBrowser(db, vault, mcp, 'browser_fill_vault_login', { credentialId, submitSelector: '#submit' },
+      signal, noOp, { control, scopeId: 's', grantGen: 2 })
+    for (const [outcome, status, code] of [
+      ['stale_context', 409, 'vault_stale_context'], ['origin_mismatch', 403, 'vault_origin_mismatch'],
+      ['input_missing', 422, 'vault_browser_input_missing'], ['unknown_outcome', 502, 'vault_unknown_outcome_do_not_retry'],
+    ] as const) {
+      fill.mockResolvedValueOnce({ status: outcome, submitted: false, reason: password })
+      await expect(run()).rejects.toMatchObject({ status, message: code })
+    }
+    fill.mockRejectedValueOnce(new Error(password))
+    await expect(run()).rejects.toMatchObject({ status: 502, message: 'vault_unknown_outcome_do_not_retry' })
+    inspect.mockResolvedValueOnce({ tokenId: 'wrong', origin: 'https://different.test', protocol: 'https:',
+      url: '', documentBaseUri: '', targetId: 'page', expiresAtMs: Date.now() + 15000 })
+    await expect(run()).rejects.toMatchObject({ status: 403 })
+    expect(fill).toHaveBeenCalledTimes(5)
+    expect(mcp.callTool).not.toHaveBeenCalled()
+  }))
+
+it('supports an MCP upstream missing the inspect endpoint and never downgrades after a fill attempt', () =>
+  withLogin(async ({ db, vault, credentialId }) => {
+    const origin = 'https://login.example:8443'
+    const control = createDesktopControlClient('http://127.0.0.1:9223/mcp')
+    vi.spyOn(control, 'vaultInspect').mockRejectedValue(new DesktopControlHttpError(404, 'http_404'))
+    const fill = vi.spyOn(control, 'vaultFill')
+    const upstream = browser(async () => evaluation(origin))
+    upstream.callTool.mockResolvedValueOnce(evaluation(origin)).mockResolvedValueOnce(evaluation('filled'))
+    const response = await fillVaultBrowser(db, vault, upstream, 'browser_fill_vault_login', { credentialId }, signal, noOp,
+      { control, scopeId: 'thread:t', grantGen: 1 })
+    expect(response.isError).toBe(false)
+    expect(fill).not.toHaveBeenCalled()
+    expect(upstream.callTool).toHaveBeenCalledTimes(2)
+  }))

@@ -59,6 +59,9 @@ importers:
       cron-parser:
         specifier: 5.4.0
         version: 5.4.0
+      playwright-core:
+        specifier: 1.65.1
+        version: 1.65.1
       sax:
         specifier: 1.6.1
         version: 1.6.1

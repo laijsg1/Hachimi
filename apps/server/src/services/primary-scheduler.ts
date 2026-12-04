@@ -6,7 +6,7 @@ import type { DesktopLease } from './desktop-lease.ts'
 import type { MemoryBudget } from './memory-budget.ts'
 
 export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget, reserveRouter = () => budget.reserveRouter(sessionId),
-  desktop, execute, publishFollower }: {
+  execute, publishFollower }: {
   db: ReturnType<typeof openDatabase>
   sessionId: string
   epoch: string
@@ -74,7 +74,7 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
     if (!release) return
     const { run, settle } = heartbeat
     heartbeat = undefined
-    launch(async () => { await (desktop ? desktop.runAgent(shutdown, run) : run()) }, () => {
+    launch(async () => run(), () => {
       release()
       settle()
     }, 'Heartbeat 巡检处理失败')

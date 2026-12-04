@@ -42,7 +42,7 @@ export function createTurnOrchestrator(ctx: Context) {
     return semaphore.run(signal, async () => {
       const release = await ctx.budget?.acquireWorker(signal)
       try {
-        return await (ctx.desktop ? ctx.desktop.runAgent(signal, run) : run())
+        return await run()
       } finally {
         release?.()
       }

@@ -1,0 +1,437 @@
+import fs from 'node:fs/promises'
+import { EventEmitter, once } from 'node:events'
+import { createServer } from 'node:http'
+import { randomBytes } from 'node:crypto'
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DesktopFileHandoff } from '../src/desktop-daemon/file-handoff.ts'
+import { createDesktopDaemonServer } from '../src/desktop-daemon/http-server.ts'
+import { DesktopVaultTransactionManager } from '../src/desktop-daemon/vault-tx.ts'
+import { DesktopScopeController, type ScopeRecord } from '../src/desktop-daemon/scope-controller.ts'
+import { allowedBrowserToolNames, DesktopToolsAdapter } from '../src/desktop-daemon/tools-adapter.ts'
+import type { X11WindowController } from '../src/desktop-daemon/x11-client.ts'
+
+function createFakeX11(): X11WindowController {
+  return {
+    available: false,
+    async getClientList() { return [] },
+    async getActiveWindow() { return null },
+    async getSupportingWmCheck() { return null },
+    async getWindowTitle() { return '' },
+    async getTransientFor() { return null },
+    close() {},
+  }
+}
+
+describe('desktop-daemon security, file handoff & control invariants', () => {
+  const cleanups: Array<() => Promise<void> | void> = []
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()?.()
+    }
+  })
+
+  it('forbids browser_run_code_unsafe in tool allowlist and rejects unscoped tools/call over HTTP MCP', async () => {
+    expect(allowedBrowserToolNames.has('browser_run_code_unsafe')).toBe(false)
+    expect(allowedBrowserToolNames.has('browser_snapshot')).toBe(true)
+    expect(allowedBrowserToolNames.has('browser_click')).toBe(true)
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hachimi-daemon-test-'))
+    cleanups.push(() => fs.rm(dir, { recursive: true, force: true }))
+    const files = new DesktopFileHandoff({
+      stateDir: path.join(dir, 'state'),
+      humanDownloadsDir: path.join(dir, 'Downloads'),
+    })
+    const controller = new DesktopScopeController({
+      cdpEndpoint: 'http://127.0.0.1:9',
+      x11: createFakeX11(),
+      files,
+    })
+    const daemon = createDesktopDaemonServer({ controller })
+    const { port } = await daemon.listen('127.0.0.1', 0)
+    cleanups.push(async () => {
+      await daemon.close()
+      await controller.close()
+    })
+
+    const baseUrl = `http://127.0.0.1:${port}`
+    // 1. Unscoped initialize + tools/list works for metadata discovery.
+    const initRes = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+    })
+    expect(initRes.status).toBe(200)
+    const sid = initRes.headers.get('mcp-session-id')
+    expect(sid).toBeTruthy()
+
+    const listRes = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'mcp-session-id': sid! },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+    })
+    expect(listRes.status).toBe(200)
+    const listed = (await listRes.json()) as { result: { tools: Array<{ name: string }> } }
+    expect(listed.result.tools.some((t) => t.name === 'browser_snapshot')).toBe(true)
+    expect(listed.result.tools.some((t) => t.name === 'browser_run_code_unsafe')).toBe(false)
+
+    // 2. Unscoped tools/call MUST be rejected with 403!
+    const callRes = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'mcp-session-id': sid! },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'browser_snapshot', arguments: {} },
+      }),
+    })
+    expect(callRes.status).toBe(403)
+  })
+
+  it('enforces controllerEpoch monotonicity on /control/reconcile and isolates scoped uploads & downloads vs main ~/Downloads', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hachimi-handoff-'))
+    cleanups.push(() => fs.rm(dir, { recursive: true, force: true }))
+    const humanDownloads = path.join(dir, 'HumanDownloads')
+    const files = new DesktopFileHandoff({
+      stateDir: path.join(dir, 'state'),
+      humanDownloadsDir: humanDownloads,
+    })
+    await files.init()
+
+    const controller = new DesktopScopeController({
+      cdpEndpoint: 'http://127.0.0.1:9',
+      x11: createFakeX11(),
+      files,
+    })
+    const daemon = createDesktopDaemonServer({ controller })
+    const { port } = await daemon.listen('127.0.0.1', 0)
+    cleanups.push(async () => {
+      await daemon.close()
+      await controller.close()
+    })
+    const baseUrl = `http://127.0.0.1:${port}`
+
+    // Reconcile epoch 2 succeeds; stale epoch 1 rejected with 409!
+    const rec2 = await fetch(`${baseUrl}/control/reconcile`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ controllerEpoch: 2 }),
+    })
+    expect(rec2.status).toBe(200)
+    const rec1 = await fetch(`${baseUrl}/control/reconcile`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ controllerEpoch: 1 }),
+    })
+    expect(rec1.status).toBe(409)
+
+    // Activate two scopes A and B and verify strict cross-scope isolation on staged uploads & downloads.
+    const actA = await fetch(`${baseUrl}/control/scopes/activate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ scopeId: 'scope-A', label: 'Worker A', ownerId: 'owner-A', grantGen: 1 }),
+    })
+    expect(actA.status).toBe(200)
+    const actB = await fetch(`${baseUrl}/control/scopes/activate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ scopeId: 'scope-B', label: 'Worker B', ownerId: 'owner-B', grantGen: 1 }),
+    })
+    expect(actB.status).toBe(200)
+    const headers = { 'content-type': 'application/json', 'x-hachimi-scope-id': 'scope-A', 'x-hachimi-scope-grant-gen': '1' }
+    const init = await fetch(baseUrl + '/mcp', { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', method: 'initialize', id: 1 }) })
+    const session = { 'mcp-session-id': init.headers.get('mcp-session-id')! }
+    for (const invalid of [session, { ...headers, ...session, 'x-hachimi-scope-id': 'scope-B' }]) {
+      expect((await fetch(baseUrl + '/mcp', { method: 'DELETE', headers: invalid })).status).toBe(403)
+    }
+    expect((await fetch(baseUrl + '/mcp', { method: 'POST', headers: { ...headers, ...session },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) })).status).toBe(200)
+    expect((await fetch(baseUrl + '/mcp', { method: 'DELETE', headers: { ...headers, ...session } })).status).toBe(204)
+
+    // Stage upload for scope A; verify file exists with exact bytes and cannot be resolved by scope B!
+    const uploadRes = await fetch(`${baseUrl}/control/files/stage`, {
+      method: 'POST',
+      headers: {
+        'x-hachimi-scope-id': 'scope-A',
+        'x-hachimi-scope-grant-gen': '1',
+        'x-hachimi-filename': encodeURIComponent('report.txt'),
+      },
+      body: Buffer.from('hello-scope-A'),
+    })
+    expect(uploadRes.status).toBe(200)
+    const staged = (await uploadRes.json()) as { id: string; filePath: string }
+    expect(files.resolveStagedUpload(staged.id, 'scope-A', 1)?.filePath).toBe(staged.filePath)
+    expect(files.resolveStagedUpload(staged.id, 'scope-B', 1)).toBeNull()
+    expect(await fs.readFile(staged.filePath, 'utf8')).toBe('hello-scope-A')
+
+    // Simulate Worker A download vs main human download.
+    const workerDl = files.recordDownloadStart({
+      guid: 'guid-worker-1',
+      url: 'https://example.test/a.bin',
+      suggestedFilename: 'a.bin',
+      owner: { scopeId: 'scope-A', grantGen: 1 },
+    })
+    expect(workerDl).not.toBeNull()
+    await fs.writeFile(path.join(files.downloadsStagingDir, 'guid-worker-1'), Buffer.from('worker-bytes'))
+    await files.recordDownloadProgress({ guid: 'guid-worker-1', state: 'completed', receivedBytes: 12, totalBytes: 12 })
+
+    // Scope A can download its completed file; scope B gets 404!
+    const dlA = await fetch(`${baseUrl}/control/files/downloads/${workerDl!.id}`, {
+      headers: { 'x-hachimi-scope-id': 'scope-A', 'x-hachimi-scope-grant-gen': '1' },
+    })
+    expect(dlA.status).toBe(200)
+    expect(await dlA.text()).toBe('worker-bytes')
+
+    const dlB = await fetch(`${baseUrl}/control/files/downloads/${workerDl!.id}`, {
+      headers: { 'x-hachimi-scope-id': 'scope-B', 'x-hachimi-scope-grant-gen': '1' },
+    })
+    expect(dlB.status).toBe(404)
+
+    // Human main download moves atomically into ~/Downloads without exposing to workers.
+    const mainDl = files.recordDownloadStart({
+      guid: 'guid-main-1',
+      url: 'https://example.test/human.pdf',
+      suggestedFilename: 'human.pdf',
+      owner: null,
+    })
+    expect(mainDl).toBeNull()
+    await fs.writeFile(path.join(files.downloadsStagingDir, 'guid-main-1'), Buffer.from('human-pdf-bytes'))
+    await files.recordDownloadProgress({ guid: 'guid-main-1', state: 'completed', receivedBytes: 15, totalBytes: 15 })
+    expect(await fs.readFile(path.join(humanDownloads, 'human.pdf'), 'utf8')).toBe('human-pdf-bytes')
+
+    // Revoking scope A cleans up its staged files and rejects stale grantGen!
+    const revokeA = await fetch(`${baseUrl}/control/scopes/revoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ scopeId: 'scope-A', grantGen: 1 }),
+    })
+    expect(revokeA.status).toBe(200)
+    await expect(fs.stat(staged.filePath)).rejects.toThrow()
+  })
+})
+
+it('serializes physical focus, rejects replay conflicts and resumes a surviving browser only after reconciliation', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hachimi-authority-'))
+  const activeWindow = 0x231
+  let active = activeWindow
+  let transient: number | null = null
+  const x11: X11WindowController = { ...createFakeX11(), available: true,
+    getClientList: async () => [activeWindow, activeWindow + 1], getActiveWindow: async () => active, getTransientFor: async () => transient }
+  const files = new DesktopFileHandoff({ stateDir: dir })
+  const controller = new DesktopScopeController({ files, x11, cdpEndpoint: 'http://127.0.0.1:9', focusVerifyTimeoutMs: 0 })
+  const page = Object.assign(new EventEmitter(), { isClosed: () => false, url: () => 'about:blank' })
+  const bringToFront = vi.fn(async () => {})
+  const cdp = Object.assign(new EventEmitter(), { send: async (method: string) => {
+    if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'start' } }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame', loaderId: 'doc' } } }
+    if (method === 'Browser.getWindowForTarget') return { windowId: 3 }
+    if (method === 'Page.bringToFront') return bringToFront()
+    return {}
+  } })
+  const context = Object.assign(new EventEmitter(), { pages: () => [page], newCDPSession: async () => cdp })
+  const browser = Object.assign(new EventEmitter(), { contexts: () => [context], newBrowserCDPSession: async () => cdp, close: async () => {} })
+  const connect = vi.spyOn(chromium, 'connectOverCDP').mockResolvedValue(browser as unknown as Browser)
+  const version = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/survivor' }))
+  try {
+    await controller.start()
+    await controller.controlReconcile({ controllerEpoch: 3 })
+    const params = { controllerEpoch: 3, controlSeq: 1, browserEpoch: 1, leaseId: 9, targetScopeId: 'main', expectedOwnerId: 'main', expectedIncarnation: 0 }
+    const fence = await controller.controlFence(params)
+    expect(await controller.controlFence(params)).toEqual(fence)
+    expect(bringToFront).toHaveBeenCalledTimes(1)
+    await expect(controller.controlFocus(params)).rejects.toMatchObject({ status: 409 })
+    await expect(controller.controlUnfence(params)).rejects.toMatchObject({ status: 409 })
+    expect((await controller.controlReconcile({ controllerEpoch: 3, allowEqualEpoch: true })).daemonFence).toBe('fenced')
+    active += 7
+    transient = activeWindow + 1
+    expect(await controller.controlFocus({ ...params, controlSeq: 2 })).toMatchObject({ activeXid: active })
+    transient = null
+    await expect(controller.controlFocus({ ...params, controlSeq: 3 })).rejects.toMatchObject({ code: 'x11_focus_verification_failed' })
+    transient = 199
+    await expect(controller.controlFocus({ ...params, controlSeq: 4 })).rejects.toMatchObject({ code: 'x11_focus_verification_failed' })
+    await expect(controller.controlFocus({ ...params, controlSeq: 5, expectedIncarnation: 1 })).rejects.toMatchObject({ status: 409 })
+    await expect(controller.controlFocus({ ...params, controlSeq: 6, expectedOwnerId: 'different' })).rejects.toMatchObject({ status: 409 })
+    active = activeWindow
+    transient = null
+    const dispatched = Promise.withResolvers<void>()
+    const applied = Promise.withResolvers<void>()
+    bringToFront.mockImplementationOnce(async () => { dispatched.resolve(); await applied.promise })
+    const earlier = controller.controlFocus({ ...params, controlSeq: 7 })
+    await dispatched.promise
+    const later = controller.controlFocus({ ...params, controlSeq: 8 })
+    const before = bringToFront.mock.calls.length
+    await Promise.resolve()
+    expect(bringToFront.mock.calls.length).toBe(before)
+    applied.resolve()
+    await Promise.all([earlier, later])
+    await expect(controller.controlFocus({ ...params, controlSeq: 7 })).rejects.toMatchObject({ status: 409 })
+    await expect(controller.controlUnfence({ ...params, controlSeq: 9, browserEpoch: 2 })).rejects.toMatchObject({ status: 409 })
+    const lifted = await controller.controlUnfence({ ...params, controlSeq: 9 })
+    expect(lifted.lifted).toBe(true)
+    expect(await controller.controlUnfence({ ...params, controlSeq: 9 })).toEqual(lifted)
+    await expect(controller.controlUnfence({ ...params, controlSeq: 9, restoreMain: true })).rejects.toMatchObject({ status: 409 })
+    await controller.activateScope({ scopeId: 's', grantGen: 1, ownerId: 's', label: 'scope' })
+    const run = () => controller.runInScope('s', 1, new AbortController().signal, async () => 'admitted')
+    browser.emit('disconnected')
+    await expect(run()).rejects.toMatchObject({ status: 503 })
+    await controller.connectCdp()
+    expect(controller.getStatus()).toMatchObject({ browserEpoch: 1, cdpConnected: true, daemonFence: 'cdp_suspended' })
+    await expect(run()).rejects.toMatchObject({ status: 503 })
+    await expect(controller.controlFocus({ ...params, controlSeq: 10 })).rejects.toMatchObject({ status: 503 })
+    await expect(controller.controlReconcile({ controllerEpoch: 3, expectedTakeoverGen: 0 })).rejects.toMatchObject({ status: 409 })
+    await controller.controlReconcile({ controllerEpoch: 3, expectedTakeoverGen: controller.getTakeoverGen(), retireThroughSeq: 10 })
+    expect(await run()).toBe('admitted')
+    const inFlight = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const prior = controller.runInScope('s', 1, new AbortController().signal, async () => { inFlight.resolve(); await finish.promise })
+    await inFlight.promise
+    const replacement = controller.activateScope({ scopeId: 's', grantGen: 2, ownerId: 's', label: 'follow-up' })
+    expect(controller.getScope('s')?.grantGen).toBe(1)
+    finish.resolve()
+    await prior
+    expect((await replacement).grantGen).toBe(2)
+    expect((await controller.revokeScope({ scopeId: 's', grantGen: 1, closeWindows: true })).ignored).toBe(true)
+    expect(controller.assertScopeGrant('s', 2).label).toBe('follow-up')
+    await expect(run()).rejects.toMatchObject({ status: 403 })
+    await expect(controller.controlFence(params)).rejects.toMatchObject({ status: 409 })
+  } finally {
+    connect.mockRestore()
+    version.mockRestore()
+    await controller.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('denies cross-grant paths, consumes upload bytes once and cleans canceled and abandoned handles', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hachimi-file-consumer-'))
+  const files = new DesktopFileHandoff({ stateDir: dir })
+  try {
+    const bytes = randomBytes(32)
+    const upload = await files.stageUpload({ scopeId: 'files', grantGen: 2, filename: 'dynamic.bin', content: bytes })
+    await expect(files.consumeUpload(upload.filePath, 'files', 1)).rejects.toThrow()
+    await expect(files.consumeUpload(upload.id, 'other', 2)).rejects.toThrow()
+    const payload = await files.consumeUpload(upload.id, 'files', 2)
+    expect(payload.buffer).toEqual(bytes)
+    await expect(fs.stat(upload.filePath)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(files.consumeUpload(upload.id, 'files', 2)).rejects.toThrow()
+    const abandoned = await files.stageUpload({ scopeId: 'files', grantGen: 2, filename: 'unused', content: bytes })
+    const canceled = files.recordDownloadStart({ guid: 'canceled', suggestedFilename: 'cancel', url: '', owner: { scopeId: 'files', grantGen: 2 } })!
+    await fs.writeFile(canceled.filePath, bytes)
+    await files.recordDownloadProgress({ guid: canceled.guid, state: 'canceled', receivedBytes: bytes.length, totalBytes: 0 })
+    await expect(files.readScopedDownload(canceled.id, 'files', 2)).rejects.toThrow('download_not_ready')
+    await files.cleanupScope('files', 2)
+    await expect(fs.stat(abandoned.filePath)).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally {
+    await files.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+}, 30000)
+
+async function withDaemonPage(run: (controller: DesktopScopeController, page: Page, scope: ScopeRecord) => Promise<void>) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hachimi-chrome-cdp-'))
+  const profile = path.join(dir, 'chrome')
+  const args = ['--remote-debugging-port=0']
+  let context: BrowserContext | undefined
+  let controller: DesktopScopeController | undefined
+  try {
+    context = await chromium.launchPersistentContext(profile, { args }).catch(() => chromium.launchPersistentContext(profile, { args, channel: 'chrome' }))
+    const port = (await fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]
+    controller = new DesktopScopeController({ cdpEndpoint: 'http://127.0.0.1:' + port, x11: createFakeX11(),
+      files: new DesktopFileHandoff({ stateDir: dir, humanDownloadsDir: path.join(dir, 'Downloads') }) })
+    await controller.start()
+    const scope = await controller.activateScope({ scopeId: 'vault', ownerId: 'vault', label: 'vault', grantGen: 1 })
+    const { page } = await controller.ensureWorkerWindow(scope)
+    await run(controller, page, scope)
+  } finally {
+    await controller?.close()
+    await context?.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+}
+
+it('pins Vault tokens to the actual document, destination and grant and observes exactly one valid submission', () =>
+  withDaemonPage(async (controller, page, scope) => {
+    const origin = 'https://vault.test'
+    const html = '<form action="/login"><input type="password"><button id="go">Go</button></form>'
+    await page.route(origin + '/**', route => route.fulfill({ contentType: 'text/html', body: html }))
+    await page.goto(origin)
+    const vault = new DesktopVaultTransactionManager(controller)
+    const params = { scopeId: scope.scopeId, grantGen: 1, signal: new AbortController().signal }
+    const submit = (tokenId: string) => vault.fill({ ...params, tokenId, expectedOrigin: origin,
+      fields: { username: 'u', password: randomBytes(18).toString('hex'), submitSelector: '#go' } })
+    const submissions = () => page.evaluate(() => Number(document.documentElement.dataset.submits ?? 0))
+    await page.evaluate(() => document.addEventListener('submit', e => {
+      e.preventDefault()
+      const data = document.documentElement.dataset
+      data.submits = String(Number(data.submits ?? 0) + 1)
+    }))
+    const replaced = await vault.inspect(params)
+    await page.evaluate(() => { document.body.innerHTML = document.body.innerHTML })
+    expect(await submit(replaced.tokenId)).toMatchObject({ status: 'stale_context', submitted: false })
+    for (const mutation of ['action', 'formaction', 'href', 'base'] as const) {
+      await page.evaluate(body => { document.body.innerHTML = body }, mutation === 'href' ? html.replace('<button id="go">Go</button>', '<a id="go" href="/login">Go</a>') : html)
+      const inspected = await vault.inspect(params)
+      await page.evaluate(kind => {
+        document.querySelector('input')!.addEventListener('input', () => {
+          const foreign = 'https://elsewhere.test/'
+          if (kind === 'action') document.forms[0]!.setAttribute('action', foreign)
+          else if (kind === 'base') document.head.appendChild(document.createElement('base')).href = foreign
+          else document.querySelector('#go')!.setAttribute(kind, foreign)
+        })
+      }, mutation)
+      expect((await submit(inspected.tokenId)).submitted).toBe(false)
+      expect((await submit(inspected.tokenId)).status).toBe('stale_context')
+    }
+    expect(await submissions()).toBe(0)
+    await page.evaluate(body => { document.querySelector('base')?.remove(); document.body.innerHTML = body }, html)
+    const valid = await vault.inspect(params)
+    expect(await submit(valid.tokenId)).toMatchObject({ status: 'filled_password', submitted: true })
+    expect((await submit(valid.tokenId)).status).toBe('stale_context')
+    expect(await submissions()).toBe(1)
+    const old = await vault.inspect(params)
+    await controller.activateScope({ scopeId: scope.scopeId, ownerId: scope.ownerId, label: scope.label, grantGen: 2 })
+    expect((await submit(old.tokenId)).status).toBe('stale_context')
+    expect(await submissions()).toBe(1)
+  }), 30000)
+
+it('submits the exact staged bytes after the daemon file chooser returns and unlinks its staging file', () =>
+  withDaemonPage(async (controller, page, scope) => {
+    const received = Promise.withResolvers<Buffer>()
+    const server = createServer((req, res) => {
+      if (req.method === 'POST') {
+        const chunks: Buffer[] = []
+        req.on('data', (chunk: Buffer) => chunks.push(chunk))
+        req.on('end', () => { received.resolve(Buffer.concat(chunks)); res.end('uploaded') })
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end('<form method="post" enctype="multipart/form-data"><input name="file" type="file"><button>Submit</button></form>')
+    })
+    const listening = once(server, 'listening')
+    server.listen(0, '127.0.0.1')
+    await listening
+    try {
+      const addr = server.address()
+      if (!addr || typeof addr === 'string') throw new Error('missing fixture port')
+      await page.goto('http://127.0.0.1:' + addr.port)
+      const bytes = randomBytes(73)
+      const staged = await controller.files.stageUpload({ scopeId: scope.scopeId, grantGen: 1, filename: 'dynamic.bin', content: bytes })
+      const chosen = page.waitForEvent('filechooser')
+      await page.locator('input').click()
+      await chosen
+      await new DesktopToolsAdapter(controller).callTool({ name: 'browser_file_upload', scopeId: scope.scopeId, grantGen: 1,
+        args: { stagedIds: [staged.id] }, signal: new AbortController().signal })
+      await expect(fs.stat(staged.filePath)).rejects.toMatchObject({ code: 'ENOENT' })
+      await page.getByText('Submit').click()
+      const body = await received.promise
+      expect(body.includes(Buffer.from('filename="dynamic.bin"'))).toBe(true)
+      expect(body.includes(bytes)).toBe(true)
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  }), 30000)

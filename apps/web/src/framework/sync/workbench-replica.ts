@@ -35,6 +35,7 @@ export function createWorkbenchReplica(
   const beforePrimary = new Set<string>()
   let primaryId: string | undefined
   let wire: ConnectionStatus = 'reconnecting'
+  let desktopUpdates = 0
   let generation = 0
   const shared = { api, signal, publish, recover: () => socket.reconnect() }
   const primary = createSessionReplica({
@@ -68,6 +69,11 @@ export function createWorkbenchReplica(
   })
 
   function receive(frame: WsFrameV2) {
+    if (frame.type === 'desktop.updated') {
+      desktopUpdates++
+      publish()
+      return
+    }
     if (frame.type === 'task_thread.updated') {
       directory.update(frame.taskThread)
       publish()
@@ -101,6 +107,7 @@ export function createWorkbenchReplica(
       publish()
     },
     onOpen() {
+      desktopUpdates++
       wire = 'connected'
       primary.wireStatus(wire)
       for (const replica of threads.values()) replica.wireStatus(wire)
@@ -114,7 +121,7 @@ export function createWorkbenchReplica(
     close: () => life.abort(),
     snapshot() {
       const data = primary.snapshot()
-      return { ...data, messages: directory.project(data.messages), taskThreads: directory.active(), recentDirectories: directory.directories() }
+      return { ...data, desktopUpdates, messages: directory.project(data.messages), taskThreads: directory.active(), recentDirectories: directory.directories() }
     },
     thread(id: string) { return threads.get(id) },
     metadata: directory.get,

@@ -7,6 +7,7 @@ import type { VaultStore } from '../security/vault-store.ts'
 import { VaultError } from '../security/vault-store.ts'
 import { BrokerError } from './broker-http.ts'
 import { cleanValue, withRedactor } from './connector-redaction.ts'
+import { DesktopControlHttpError, type DesktopControlClient } from './desktop-control-client.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import { fillVaultPage } from './vault-browser-page.ts'
 
@@ -101,12 +102,21 @@ function originMatches(pageOrigin: string, siteOrigin: string) {
 }
 
 export async function fillVaultBrowser(db: Db, vault: VaultStore, session: Session, name: 'browser_fill_vault_login' | 'browser_fill_vault_totp',
-  args: unknown, signal: AbortSignal, fence: () => void) {
+  args: unknown, signal: AbortSignal, fence: () => void,
+  binding?: { scopeId?: string; grantGen?: number; control?: Pick<DesktopControlClient, 'vaultInspect' | 'vaultFill'> }) {
   const { credentialId, ...selectors } = parse(name === 'browser_fill_vault_login' ? loginFillInput : totpFillInput, args)
   vault.assertReady()
   const entry = getVaultEntry(db, credentialId)
   if (entry?.kind !== 'login' || entry.username === undefined) throw new BrokerError(404, 'vault_entry_missing')
-  const origin = await evaluate(session, "() => 'HACHIMI_' + 'VAULT=' + (location.protocol === 'https:' ? location.origin : 'invalid_origin')", signal)
+  const scope = binding?.scopeId && binding.grantGen !== undefined && binding.control
+    ? { scopeId: binding.scopeId, grantGen: binding.grantGen } : undefined
+  const control = binding?.control
+  const inspect = scope && control ? await control.vaultInspect(scope, signal).catch((error: unknown) => {
+    if (error instanceof DesktopControlHttpError && error.status === 404 && ['http_404', 'not_found'].includes(error.code)) return undefined
+    if (error instanceof DesktopControlHttpError && error.status === 409) throw new BrokerError(409, 'vault_stale_context')
+    throw new BrokerError(502, 'vault_browser_inspect_failed')
+  }) : undefined
+  const origin = inspect?.origin ?? await evaluate(session, "() => 'HACHIMI_' + 'VAULT=' + (location.protocol === 'https:' ? location.origin : 'invalid_origin')", signal)
   fence()
   if (!origin.startsWith('https://') || (entry.siteOrigin && !originMatches(origin, entry.siteOrigin))) throw new BrokerError(403, 'vault_origin_mismatch')
   const current = getVaultEntry(db, credentialId)
@@ -129,8 +139,19 @@ export async function fillVaultBrowser(db: Db, vault: VaultStore, session: Sessi
     filledPasswords.set(vault, values)
   }
   const fields = totp ? { ...selectors, code: totp.code } : { ...selectors, username: entry.username, password }
-  const fill = await evaluate(session, '() => (' + fillVaultPage.toString() + ')(' + JSON.stringify(origin) + ',' + JSON.stringify(fields) + ')', signal)
+  const fill = scope && control && inspect
+    ? (await control.vaultFill({ ...scope, tokenId: inspect.tokenId, expectedOrigin: origin, fields }, signal).catch((error: unknown) => {
+      if (error instanceof DesktopControlHttpError) {
+        if (error.status === 409) throw new BrokerError(409, 'vault_stale_context')
+        if (error.status === 403) throw new BrokerError(403, 'vault_origin_mismatch')
+        if (error.status === 422) throw new BrokerError(422, 'vault_browser_input_missing')
+      }
+      throw new BrokerError(502, 'submitSelector' in fields && fields.submitSelector ? 'vault_unknown_outcome_do_not_retry' : 'vault_browser_fill_failed')
+    })).status
+    : await evaluate(session, '() => (' + fillVaultPage.toString() + ')(' + JSON.stringify(origin) + ',' + JSON.stringify(fields) + ')', signal)
   fence()
+  if (fill === 'unknown_outcome') throw new BrokerError(502, 'vault_unknown_outcome_do_not_retry')
+  if (fill === 'stale_context') throw new BrokerError(409, 'vault_stale_context')
   if (fill === 'origin_mismatch') throw new BrokerError(403, 'vault_origin_mismatch')
   if (fill === 'input_missing') throw new BrokerError(422, 'vault_browser_input_missing')
   const step = fill === 'filled' ? 'both' : fill === 'filled_username' ? 'username' : fill === 'filled_password' ? 'password' : undefined

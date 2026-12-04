@@ -1,3 +1,4 @@
+import { desktopFocusRequestSchema, desktopTicketV2ResponseSchema, desktopViewsResponseSchema } from '@hachimi/protocol'
 import { expect } from '@playwright/test'
 import type { Response } from '@playwright/test'
 import { openDot, test } from './fixtures/isolated-gateway.ts'
@@ -89,7 +90,8 @@ test('云电脑默认折叠和只读，可接管、处理冲突并立即交还',
 test.describe('Agent 浏览器操作', () => {
   test.use({ desktopBrowser: true, scenario: 'desktop-browser' })
 
-  test('Agent 自动多步操作网页，实时更新画面并释放接管', async ({ page, gateway }, info) => {
+  test('Agent 多窗口切换复用同一 VNC 连接，交还后继续操作', async ({ page, gateway }, info) => {
+    test.slow()
     await openDot(page, gateway)
     await expect(page.getByRole('button', { name: '使用云电脑' })).toHaveCount(0)
 
@@ -97,7 +99,8 @@ test.describe('Agent 浏览器操作', () => {
     const input = page.getByRole('textbox', { name: '任务' })
     const approval = page.getByRole('group', { name: '操作确认' })
     expect(await (await gateway.request('primary/bootstrap')).json()).toMatchObject({ pendingPermissions: [] })
-    await input.fill('浏览网页并提交表单')
+    const prompt = '浏览网页并提交表单 ' + crypto.randomUUID()
+    await input.fill(prompt)
     const post = (response: Response) => response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/api/primary/messages'
     await page.route('**/api/primary/messages', (route) => route.fulfill({
@@ -105,16 +108,24 @@ test.describe('Agent 浏览器操作', () => {
     }), { times: 1 })
     await send.click()
     await expect(page.getByRole('alert')).toContainText('当前状态已更新，请查看后重试')
-    await expect(input).toHaveValue('浏览网页并提交表单')
+    await expect(input).toHaveValue(prompt)
     const [response] = await Promise.all([page.waitForResponse(post), send.click()])
     expect(response.status()).toBe(200)
-    expect(response.request().postDataJSON()).toMatchObject({ text: '浏览网页并提交表单' })
+    expect(response.request().postDataJSON()).toMatchObject({ text: prompt })
     expect(response.request().postDataJSON()).not.toHaveProperty('desktop')
     await gateway.waitForGate('desktop-browser-before-call')
     expect(gateway.browserMcp.calls()).toEqual([])
-    await gateway.release('desktop-browser-before-call')
-    await gateway.waitForGate('desktop-browser-continue')
-
+    const sockets: { markers: string[]; keys: number[] }[] = []
+    page.on('websocket', socket => {
+      if (new URL(socket.url()).pathname !== '/ws/vnc') return
+      const markers: string[] = []
+      const keys: number[] = []
+      sockets.push({ markers, keys })
+      socket.on('framesent', ({ payload }) => {
+        if (typeof payload === 'string') markers.push(payload)
+        else if (payload.length === 8 && payload[0] === 4) keys.push(payload.readUInt32BE(4))
+      })
+    })
     const toggle = page.getByRole('button', { name: '云电脑', exact: true })
     await toggle.click()
     const pane = page.getByRole('dialog', { name: '云电脑' })
@@ -123,6 +134,17 @@ test.describe('Agent 浏览器操作', () => {
       [...element.getContext('2d')!.getImageData(0, 0, 1, 1).data])
     await expect(pane.getByText('只读查看：可实时观看 Agent 操作网页', { exact: true })).toBeVisible()
     await expect.poll(pixel).toEqual([132, 104, 82, 255])
+    const windows = pane.getByRole('group', { name: '浏览器窗口' })
+    const main = windows.getByRole('button', { name: '主浏览器' })
+    await expect(main).toHaveAttribute('aria-pressed', 'true')
+    await expect(windows.getByRole('button')).toHaveCount(1)
+    await gateway.release('desktop-browser-before-call')
+    await gateway.waitForGate('desktop-browser-continue')
+    // The open pane learns of the new window via daemon SSE → gateway WS → GET views.
+    await expect(windows.getByRole('button')).toHaveCount(2)
+    const views = desktopViewsResponseSchema.parse(await (await gateway.request('desktop/views')).json())
+    const worker = views.views.find(view => view.kind === 'worker')!
+    const pill = windows.getByRole('button', { name: worker.label, exact: false })
     expect(gateway.browserMcp.calls()).toMatchObject([
       { name: 'browser_navigate', arguments: { url: 'http://example.test/form' } },
       { name: 'browser_snapshot' },
@@ -132,8 +154,80 @@ test.describe('Agent 浏览器操作', () => {
     await page.screenshot({ path: info.outputPath('desktop-agent-before-click.png') })
 
     const takeover = pane.getByRole('button', { name: '接管操作' })
-    await takeover.click()
-    await expect(pane.getByRole('alert')).toContainText('云电脑正由其他设备或任务控制')
+    const [ticket] = await Promise.all([
+      page.waitForResponse(res => new URL(res.url()).pathname === '/api/desktop/ticket'), pill.click(),
+    ])
+    expect(ticket.request().postDataJSON()).toMatchObject({ protocol: 2, mode: 'takeover', scopeId: worker.scopeId,
+      expectedOwnerId: worker.ownerId, expectedIncarnation: worker.incarnation })
+    const { leaseId } = desktopTicketV2ResponseSchema.parse(await ticket.json())
+    await expect(takeover).toHaveAttribute('aria-pressed', 'true')
+    await expect(pill).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(pixel).toEqual([72, 113, 161, 255])
+    const control = gateway.screen.connections.at(-1)!
+    const originalCanvas = await canvas.elementHandle()
+    if (!originalCanvas) throw new Error('Expected live canvas')
+    expect(sockets).toHaveLength(2) // one read-only socket and one takeover socket
+    await canvas.press('a')
+    await expect.poll(() => control.inputs).toContainEqual({ type: 'key', down: true, keysym: 97 })
+    if (info.project.use.isMobile) {
+      await pane.getByRole('button', { name: '唤起键盘' }).click()
+      await expect(pane.getByRole('textbox', { name: '云电脑键盘' })).toBeFocused()
+    }
+
+    const pending = Promise.withResolvers<void>()
+    await page.route('**/api/desktop/focus', async route => {
+      await pending.promise
+      await route.continue()
+    }, { times: 1 })
+    const focusResponse = page.waitForResponse(res => new URL(res.url()).pathname === '/api/desktop/focus')
+    await main.click()
+    try {
+      await expect(pane.getByText('正在切换画面…')).toBeVisible()
+      await expect(pill).toBeDisabled()
+      await expect.poll(() => sockets[1]?.markers).toEqual([JSON.stringify({ type: 'hachimi.cutover', cutoverSeq: 1 })])
+      if (info.project.use.isMobile) {
+        await expect(pane.getByRole('button', { name: '唤起键盘' })).toBeDisabled()
+        await expect(pane.getByRole('textbox', { name: '云电脑键盘' })).not.toBeFocused()
+      }
+      await canvas.press('b')
+    } finally { pending.resolve() }
+    const focused = await focusResponse
+    expect(focused.status()).toBe(200)
+    expect(desktopFocusRequestSchema.parse(focused.request().postDataJSON())).toMatchObject({
+      scopeId: 'main', expectedOwnerId: 'main', expectedIncarnation: 0, leaseId, cutoverSeq: 1,
+    })
+    await expect(main).toHaveAttribute('aria-pressed', 'true')
+    await expect(main).toBeEnabled()
+    await expect.poll(pixel).toEqual([132, 104, 82, 255])
+    await canvas.press('c')
+    await expect.poll(() => control.inputs).toContainEqual({ type: 'key', down: true, keysym: 99 })
+    expect(control.inputs).not.toContainEqual({ type: 'key', down: true, keysym: 98 })
+    // Simulate the selected Worker being replaced between the list and focus command.
+    await page.route('**/api/desktop/focus', route => {
+      const body = desktopFocusRequestSchema.parse(route.request().postDataJSON())
+      return route.continue({ postData: JSON.stringify({ ...body, expectedIncarnation: worker.incarnation + 1 }) })
+    }, { times: 1 })
+    await pill.click()
+    await expect(pane.getByRole('alert')).toContainText('输入已暂停')
+    await canvas.press('d')
+    await pill.click()
+    await expect(pill).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(pixel).toEqual([72, 113, 161, 255])
+    await canvas.press('e')
+    await expect.poll(() => control.inputs).toContainEqual({ type: 'key', down: true, keysym: 101 })
+    expect(control.inputs).not.toContainEqual({ type: 'key', down: true, keysym: 100 })
+    expect(sockets[1]?.keys).toEqual(expect.arrayContaining([97, 99, 101]))
+    expect(sockets[1]?.keys).not.toContain(98)
+    expect(sockets[1]?.keys).not.toContain(100)
+    expect(sockets[1]?.markers).toEqual([1, 2, 3].map(cutoverSeq => JSON.stringify({ type: 'hachimi.cutover', cutoverSeq })))
+    await info.attach('vnc-cutover', { body: JSON.stringify({ sockets, inputs: control.inputs }), contentType: 'application/json' })
+    expect(await canvas.evaluate((node, original) => node === original, originalCanvas)).toBe(true)
+    expect(sockets).toHaveLength(2)
+    expect(gateway.screen.connections).toHaveLength(2)
+    const [released] = await Promise.all([page.waitForResponse(res => new URL(res.url()).pathname === '/api/desktop/release'),
+      pane.getByRole('button', { name: '交还控制' }).click()])
+    expect(released.request().postDataJSON()).toMatchObject({ leaseId })
+    await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
     await gateway.release('desktop-browser-continue')
     await expect.poll(pixel).toEqual([26, 174, 117, 255])
     await expect.poll(() => gateway.browserMcp.requests.at(-1)?.method).toBe('DELETE')

@@ -10,12 +10,13 @@ import { primaryMessageResponseSchema, vaultEntryCreateSchema, wsTicketSchema } 
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
 import { generateTotp } from '../../../apps/server/src/security/totp.ts'
 import { createVaultStore } from '../../../apps/server/src/security/vault-store.ts'
+import { createDesktopControlClient } from '../../../apps/server/src/services/desktop-control-client.ts'
 import { createDesktopMcpBridge } from '../../../apps/server/src/services/desktop-mcp-bridge.ts'
 import { fillVaultBrowser, listVaultLogins, scrubDesktopReply } from '../../../apps/server/src/services/vault-browser-fill.ts'
 import { fillVaultPage } from '../../../apps/server/src/services/vault-browser-page.ts'
 import { vaultEntries } from '../../../apps/server/src/services/vault-entries.ts'
 import { startPlaywrightMcpFixture, submittedPixel } from './support/playwright-mcp.ts'
-import { startRealPlaywrightMcp, startVaultLoginTarget } from './support/real-playwright-mcp.ts'
+import { startScopedDesktopDaemon, startVaultLoginTarget } from './support/scoped-desktop.ts'
 import { startRfbScreen } from './support/rfb-screen.ts'
 import { auditVaultBrowser } from './support/vault-browser-scenario.ts'
 import { workbenchFixture } from './support/workbench.ts'
@@ -23,7 +24,7 @@ import { workbenchFixture } from './support/workbench.ts'
 const options = { timeout: 8000 }
 const browserScenario = fileURLToPath(new URL('../fixtures/desktop-browser.json', import.meta.url))
 
-it('enforces the desktop lease while the real broker drives an isolated RFB screen and a sibling runs without using the browser', async () => {
+it('lets two Workers use scoped browsers concurrently, fences both during takeover and resumes them on handback', async () => {
   const fixture = await workbenchFixture()
   const screen = await startRfbScreen()
   const mcp = await startPlaywrightMcpFixture({
@@ -79,14 +80,19 @@ it('enforces the desktop lease while the real broker drives an isolated RFB scre
     expect((await handback()).status).toBe(204)
     await fixture.release('desktop-browser-before-call')
     await expect.poll(() => fixture.reached('desktop-browser-continue'), options).toBe(true)
-    expect((await ticket('takeover')).status).toBe(409)
-    expect((await fixture.bootstrap()).pendingPermissions).toEqual([])
-    const sibling = await fixture.send('sibling', '普通请求')
-    expect((await post({ localId: 'sibling', text: '普通请求', desktop: false })).status).toBe(200)
-    expect((await post({ localId: 'sibling', text: '普通请求', desktop: true })).status).toBe(409)
+    const sibling = await fixture.send('sibling', '第二个浏览器窗口')
+    await expect.poll(() => fixture.reached('sibling-browser-ready'), options).toBe(true)
+    const { views } = await (await fixture.api('desktop/views')).json()
+    expect(views.filter((v: { kind: string }) => v.kind === 'worker')).toHaveLength(2)
+    const callsBeforeTakeover = mcp.calls()
+    expect(callsBeforeTakeover.map(call => call.name)).toEqual(['browser_navigate', 'browser_snapshot', 'browser_type', 'browser_navigate'])
+    expect((await ticket('takeover')).status).toBe(200)
+    await fixture.release('sibling-browser-ready')
+    await expect.poll(() => fixture.reached('sibling-fenced'), options).toBe(true)
+    expect(mcp.calls()).toEqual(callsBeforeTakeover)
+    expect((await handback()).status).toBe(204)
+    await fixture.release('sibling-fenced')
     await expect.poll(async () => (await fixture.workerFor(sibling.turn.id)).executionStatus, options).toBe('completed')
-    expect((await fixture.bootstrap()).tailMessages.map(({ text }) => text).join('')).toContain('普通任务完成')
-    expect(mcp.calls().map(({ name }) => name)).toEqual(['browser_navigate', 'browser_snapshot', 'browser_type'])
 
     ws.send(Buffer.from([3, 1, ...refresh.subarray(2)]))
     await fixture.release('desktop-browser-continue')
@@ -96,9 +102,16 @@ it('enforces the desktop lease while the real broker drives an isolated RFB scre
       { name: 'browser_navigate', arguments: { url: 'http://example.test/form' } },
       { name: 'browser_snapshot', arguments: {} },
       { name: 'browser_type', arguments: { target: 'e2', text: '测试内容' } },
+      { name: 'browser_navigate', arguments: { url: 'http://example.test/sibling' } },
+      { name: 'browser_snapshot', arguments: {} },
       { name: 'browser_click', arguments: { target: 'e3' } },
     ])
-    expect(mcp.requests.filter(({ method }) => method === 'initialize')).toHaveLength(4)
+    const calls = mcp.requests.filter(request => request.method === 'tools/call')
+    expect(calls[0]?.scopeId).toBeTruthy()
+    expect(calls[3]?.scopeId).toBeTruthy()
+    expect(calls[3]?.scopeId).not.toBe(calls[0]?.scopeId)
+    expect(calls[4]?.scopeId).toBe(calls[3]?.scopeId)
+    expect(calls[5]?.scopeId).toBe(calls[0]?.scopeId)
     expect(mcp.requests.at(-1)?.method).toBe('DELETE')
     expect(screen.connections[0]?.inputs).toEqual([])
     expect((await fixture.bootstrap()).pendingPermissions).toEqual([])
@@ -192,12 +205,14 @@ it('fills modern SPA forms with <input name="action">, async redirect submit, an
   }
 }, 20_000)
 
-it('drives real headless @playwright/mcp end-to-end through 2-step login, name="action" clobbering, 302 redirect, and 6-box split OTP', async () => {
+it('drives the scoped production daemon and transactional Vault end-to-end through 2-step login, name="action" clobbering, 302 redirect, and 6-box split OTP', async () => {
   const root = await mkdtemp(join(tmpdir(), 'hachimi-real-mcp-'))
-  const target = await startVaultLoginTarget()
-  const mcp = await startRealPlaywrightMcp()
+  let target: Awaited<ReturnType<typeof startVaultLoginTarget>> | undefined
+  let daemon: Awaited<ReturnType<typeof startScopedDesktopDaemon>> | undefined
   const controller = new AbortController()
   try {
+    const login = target = await startVaultLoginTarget()
+    daemon = await startScopedDesktopDaemon(root)
     using db = openDatabase(join(root, 'vault.sqlite'))
     const keyPath = join(root, 'vault.keys.json')
     await writeFile(keyPath, JSON.stringify({ currentKeyId: 'k1', keys: { k1: randomBytes(32).toString('base64') } }), { mode: 0o600 })
@@ -209,25 +224,29 @@ it('drives real headless @playwright/mcp end-to-end through 2-step login, name="
     const entry = entries.create(vaultEntryCreateSchema.parse({
       kind: 'login',
       label: 'Real MCP Login',
-      siteOrigin: target.origin + '/login',
+      siteOrigin: login.origin + '/login',
       username: 'operator@example.test',
       password,
       totpSeed: seed.match(/.{4}/gu)!.join(' '),
     }))
 
-    const bridge = createDesktopMcpBridge(mcp.url)
-    const session = await bridge.openSession(controller.signal)
+    const control = createDesktopControlClient(daemon.url)
+    const scopeId = crypto.randomUUID()
+    const scope = { scopeId, grantGen: 1 }
+    await control.activateScope({ ...scope, ownerId: scopeId, label: 'login' })
+    const bridge = createDesktopMcpBridge(daemon.url)
+    const session = await bridge.openSession(controller.signal, scope)
     try {
       const listed = listVaultLogins(db, vault, {})
       expect(JSON.stringify(listed)).toContain(entry.id)
       expect(JSON.stringify(listed)).not.toContain(password)
 
-      await session.callTool('browser_navigate', { url: target.origin + '/login' }, controller.signal)
+      await session.callTool('browser_navigate', { url: login.origin + '/login' }, controller.signal)
       const step1 = await fillVaultBrowser(db, vault, session, 'browser_fill_vault_login', {
         credentialId: entry.id, usernameSelector: '#u', submitSelector: '#next',
-      }, controller.signal, () => undefined)
-      expect(JSON.parse(step1.content[0]!.text)).toMatchObject({ filled: true, step: 'username', origin: target.origin })
-      await expect.poll(() => target.state.submittedUsername, { timeout: 5000 }).toBe('operator@example.test')
+      }, controller.signal, () => undefined, { ...scope, control })
+      expect(JSON.parse(step1.content[0]!.text)).toMatchObject({ filled: true, step: 'username', origin: login.origin })
+      await expect.poll(() => login.state.submittedUsername, { timeout: 5000 }).toBe('operator@example.test')
 
       await expect.poll(async () => {
         const res = await session.callTool('browser_evaluate', { function: '() => location.pathname' }, controller.signal)
@@ -236,9 +255,9 @@ it('drives real headless @playwright/mcp end-to-end through 2-step login, name="
 
       const step2 = await fillVaultBrowser(db, vault, session, 'browser_fill_vault_login', {
         credentialId: entry.id, passwordSelector: '#p', submitSelector: '#go',
-      }, controller.signal, () => undefined)
-      expect(JSON.parse(step2.content[0]!.text)).toMatchObject({ filled: true, step: 'password', origin: target.origin })
-      await expect.poll(() => target.state.submittedPassword, { timeout: 5000 }).toBe(password)
+      }, controller.signal, () => undefined, { ...scope, control })
+      expect(JSON.parse(step2.content[0]!.text)).toMatchObject({ filled: true, step: 'password', origin: login.origin })
+      await expect.poll(() => login.state.submittedPassword, { timeout: 5000 }).toBe(password)
 
       await expect.poll(async () => {
         const res = await session.callTool('browser_evaluate', { function: '() => location.pathname' }, controller.signal)
@@ -248,21 +267,23 @@ it('drives real headless @playwright/mcp end-to-end through 2-step login, name="
       const started = Date.now()
       const step3 = await fillVaultBrowser(db, vault, session, 'browser_fill_vault_totp', {
         credentialId: entry.id,
-      }, controller.signal, () => undefined)
+      }, controller.signal, () => undefined, { ...scope, control })
       expect(JSON.parse(step3.content[0]!.text)).toMatchObject({ filled: true })
 
       await session.callTool('browser_evaluate', { function: "() => document.querySelector('#verify').click()" }, controller.signal)
-      await expect.poll(() => target.state.submittedOtp, { timeout: 5000 }).toMatch(/^\d{6}$/u)
-      expect([generateTotp(seed, started).code, generateTotp(seed).code]).toContain(target.state.submittedOtp)
+      await expect.poll(() => login.state.submittedOtp, { timeout: 5000 }).toMatch(/^\d{6}$/u)
+      expect([generateTotp(seed, started).code, generateTotp(seed).code]).toContain(login.state.submittedOtp)
 
-      const scrubbed = scrubDesktopReply(vault, { text: 'leaked ' + password + ' ' + target.state.submittedOtp })
+      const scrubbed = scrubDesktopReply(vault, { text: 'leaked ' + password + ' ' + login.state.submittedOtp })
       expect(JSON.stringify(scrubbed)).not.toContain(password)
-      expect(JSON.stringify(scrubbed)).not.toContain(target.state.submittedOtp)
+      expect(JSON.stringify(scrubbed)).not.toContain(login.state.submittedOtp)
     } finally {
-      await session.close()
+      try { await session.close() }
+      finally { await control.revokeScope({ ...scope, closeWindows: true }) }
     }
   } finally {
     controller.abort()
-    await Promise.all([mcp.close(), target.close(), rm(root, { recursive: true, force: true })])
+    try { await Promise.all([daemon?.close(), target?.close()]) }
+    finally { await rm(root, { recursive: true, force: true }) }
   }
 }, 40_000)

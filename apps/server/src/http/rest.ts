@@ -146,7 +146,11 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (isTaskThreadPath(pathname)) return taskThreadRoute(request, response, url, gateway)
   if (isWorkbenchPath(pathname)) return workbenchRoute(request, response, url, gateway)
   if (method === 'GET' && pathname === '/api/capabilities') return sendJson(response, 200, { desktopEnabled: Boolean(gateway.desktop) })
+  if (principal && gateway.desktop && method === 'GET' && pathname === '/api/desktop/views') {
+    return desktopRoute(request, response, gateway.desktop, 'views', principal, gateway.auth)
+  }
   if (principal && method === 'POST' && gateway.desktop) {
+    if (pathname === '/api/desktop/focus') return desktopRoute(request, response, gateway.desktop, 'focus', principal, gateway.auth)
     if (pathname === '/api/desktop/ticket') return desktopRoute(request, response, gateway.desktop, 'ticket', principal, gateway.auth)
     if (pathname === '/api/desktop/release') return desktopRoute(request, response, gateway.desktop, 'release', principal, gateway.auth)
   }

@@ -19,7 +19,7 @@ export const emptySession = {
   paging: false, taskRevision: 0, remindersRevision: 0, routinesRevision: 0, heartbeatRevision: 0, appsRevision: 0, ambientRevision: 0,
 } satisfies ReturnType<SessionReplica['snapshot']>
 
-export const emptyConversation = { ...emptySession, taskThreads: [], recentDirectories: [] } satisfies ReturnType<Runtime['snapshot']>
+export const emptyConversation = { ...emptySession, desktopUpdates: 0, taskThreads: [], recentDirectories: [] } satisfies ReturnType<Runtime['snapshot']>
 
 function errorMessage(error: unknown) {
   if (error instanceof GatewayError) {

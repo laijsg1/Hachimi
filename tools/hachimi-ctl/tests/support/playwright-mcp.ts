@@ -1,5 +1,6 @@
+import { fixtureDesktopControl } from '../../../../apps/web/tests/fixtures/desktop-control.ts'
 import { once } from 'node:events'
-import { createServer } from 'node:http'
+import { createServer, type Server } from 'node:http'
 import { setImmediate } from 'node:timers/promises'
 
 const tool = (name: string, properties: Record<string, object> = {}) =>
@@ -26,8 +27,9 @@ export const submittedPixel = [26, 174, 117]
 
 type ToolCall = { name: string; arguments?: Record<string, unknown> }
 type Rpc = { id?: number; method: string; params?: unknown }
-type Recorded = Rpc & { session?: string; protocol?: string; authorization?: string; accept?: string }
+type Recorded = Rpc & { scopeId?: string; session?: string; protocol?: string; authorization?: string; accept?: string }
 type Options = {
+  control?: Server
   format?: 'json' | 'sse'
   stateless?: boolean
   expire?: number[]
@@ -36,12 +38,14 @@ type Options = {
 }
 
 export async function startPlaywrightMcpFixture(options: Options = {}) {
+  const control = options.control ?? fixtureDesktopControl(() => {})
   const requests: Recorded[] = []
   const sessions = new Map<string, boolean>()
   const expired = [...options.expire ?? []]
   let next = 0
   const server = createServer(async (request, response) => {
     try {
+      if (request.url?.startsWith('/control/')) return control.emit('request', request, response)
       if (request.url !== '/mcp') return response.writeHead(404).end()
       const session = request.headers['mcp-session-id']?.toString()
       const protocol = request.headers['mcp-protocol-version']?.toString()
@@ -54,7 +58,7 @@ export async function startPlaywrightMcpFixture(options: Options = {}) {
       const chunks = []
       for await (const chunk of request) if (Buffer.isBuffer(chunk)) chunks.push(chunk)
       const rpc: Rpc = JSON.parse(Buffer.concat(chunks).toString())
-      requests.push({ ...rpc, session, protocol, authorization: request.headers.authorization, accept: request.headers.accept })
+      requests.push({ ...rpc, scopeId: request.headers['x-hachimi-scope-id']?.toString(), session, protocol, authorization: request.headers.authorization, accept: request.headers.accept })
       let result: unknown
       if (rpc.method === 'initialize') {
         if (!options.stateless) {

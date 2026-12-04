@@ -5,6 +5,9 @@ import { expect, it } from 'vitest'
 import { createIsolation } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { startPlaywrightMcpFixture } from '../../../tools/hachimi-ctl/tests/support/playwright-mcp.ts'
 import { chunk } from '../../../tools/hachimi-ctl/tests/support/workbench.ts'
+import { createDesktopDaemonServer } from '../src/desktop-daemon/http-server.ts'
+import { DesktopScopeController } from '../src/desktop-daemon/scope-controller.ts'
+import { DesktopFileHandoff } from '../src/desktop-daemon/file-handoff.ts'
 import { seatbeltWorkerArgs } from '../src/acp/scoped-executor.ts'
 import { createExecutorServer } from '../src/acp/executor-server.ts'
 import { desktopTarget } from '../src/services/desktop-lease.ts'
@@ -58,7 +61,10 @@ async function runWorker(gateway: Gateway, localId: string, text: string, deskto
 
 it.each(['direct', 'unix socket'] as const)('runs two %s desktop turns from the workspace with fresh ACP workers and browser grants', async (transport) => {
   const isolation = await createIsolation()
-  const upstream = await startPlaywrightMcpFixture({ format: 'json' })
+  const controller = new DesktopScopeController({ cdpEndpoint: 'http://127.0.0.1:9222',
+    files: new DesktopFileHandoff({ stateDir: join(isolation.root, 'daemon') }) })
+  const daemon = createDesktopDaemonServer({ controller })
+  const upstream = await startPlaywrightMcpFixture({ format: 'json', control: daemon.server })
   const socketPath = transport === 'unix socket' ? join(isolation.root, 'worker.sock') : undefined
   let executorServer: ReturnType<typeof createExecutorServer> | undefined
   let gateway: Gateway | undefined
@@ -129,6 +135,8 @@ it.each(['direct', 'unix socket'] as const)('runs two %s desktop turns from the 
       await closed
     }
     await upstream.close()
+    await daemon.close()
+    await controller.close()
     await isolation.cleanup()
   }
 }, 15000)

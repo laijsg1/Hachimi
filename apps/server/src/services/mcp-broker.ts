@@ -312,7 +312,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       }
     },
     mountDesktop(task: TurnV2, desktop: DesktopMount, progress: TurnProgress, parent: AbortSignal, existingCount: number, onExternalCall?: () => void) {
-      return mountDesktop(grants, listener.url, task, desktop, progress, parent, existingCount, onExternalCall)
+      return mountDesktop(db, grants, listener.url, task, desktop, progress, parent, existingCount, onExternalCall)
     },
     vaultStatus() { return { ...vault.status(), epoch: vaultState(db).epoch } },
     rotateVault() { return vault.rotate() },

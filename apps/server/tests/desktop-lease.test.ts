@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { gatewayOptions } from '../src/services/gateway.ts'
-import { createDesktopLease, desktopTarget } from '../src/services/desktop-lease.ts'
+import { createDesktopControlClient, type DesktopControlEvent, type DesktopControlStatus } from '../src/services/desktop-control-client.ts'
+import { createDesktopLease, desktopTarget, type DesktopInputGate } from '../src/services/desktop-lease.ts'
 
 it('keeps the capability disabled until the environment enables it', () => {
   expect(gatewayOptions({}).desktop).toBeUndefined()
@@ -92,4 +93,161 @@ it('validates the verified desktop bridge independently of view-only desktop acc
   expect(gatewayOptions({ ...verified, HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET: 'desktop.sock' }).desktopWorkerSocket)
     .toBe('desktop.sock')
   expect(() => gatewayOptions({ ...verified, HACHIMI_DESKTOP_MCP_URL: 'http://localhost:9223/mcp' })).toThrow()
+})
+
+const identity = { deviceId: 'device', principalId: 'principal' }
+const address = desktopTarget('127.0.0.1:5901')
+
+async function scopedLease() {
+  const control = createDesktopControlClient('http://127.0.0.1:9223/mcp')
+  const main = { scopeId: 'main', label: 'main', kind: 'main' as const, ownerId: 'main', incarnation: 0,
+    tabCount: 1, activeUrl: '', activeTitle: '', needsAttention: false, windowAlive: true, lastActiveAtMs: 1 }
+  const status: DesktopControlStatus = { controllerEpoch: 9, controlSeq: 0, browserEpoch: 7, cdpConnected: true,
+    cdpState: 'connected', daemonFence: 'open', daemonFenceOwner: 0, takeoverGen: 0, focusedScopeId: 'main',
+    views: [main, { ...main, kind: 'worker', scopeId: 'target', ownerId: 'worker', incarnation: 5 }] }
+  vi.spyOn(control, 'reconcile').mockResolvedValue(status)
+  vi.spyOn(control, 'getStatus').mockResolvedValue(status)
+  vi.spyOn(control, 'getViews').mockResolvedValue(status)
+  const result = (p: Parameters<typeof control.focus>[0]) => ({
+    ok: true as const, browserEpoch: p.browserEpoch, controlSeq: p.controlSeq, focusedScopeId: p.targetScopeId, activeXid: 15,
+  })
+  vi.spyOn(control, 'fence').mockImplementation(async p => ({ ...result(p), takeoverGen: 1 }))
+  const focus = vi.spyOn(control, 'focus').mockImplementation(async p => result(p))
+  const unfence = vi.spyOn(control, 'unfence').mockImplementation(async p => ({ ...p, ok: true, lifted: true }))
+  let emit!: (event: DesktopControlEvent) => void
+  vi.spyOn(control, 'subscribeEvents').mockImplementation((_signal, listener) => { emit = listener; return () => {} })
+  const lease = createDesktopLease(address, { control, controllerEpoch: 9 })
+  await lease.startDaemonSync(new AbortController().signal)
+  async function reserve() {
+    const ticket = await lease.issueV2({ ...identity, mode: 'takeover' })
+    expect(ticket).toBeDefined()
+    const grant = lease.consume(ticket!.ticket)
+    if (grant?.mode !== 'takeover') throw new Error('takeover expected')
+    expect(lease.consume(ticket!.ticket)).toBeUndefined()
+    return grant
+  }
+  return { reserve, lease, focus, unfence, emit, result }
+}
+
+function socketGate() {
+  const opened = Promise.withResolvers<void>()
+  let open = false
+  return { isOpen: () => open, open: vi.fn(() => { open = true; opened.resolve() }), close: vi.fn(() => { open = false }),
+    opened: opened.promise, releaseHeldInputs: vi.fn(), awaitCutoverMarker: vi.fn(async () => true),
+    drainServerFence: vi.fn<DesktopInputGate['drainServerFence']>().mockResolvedValue('ok') }
+}
+
+it('admits concurrent Workers and blocks new admissions throughout human takeover', async () => {
+  const lease = createDesktopLease(address, { multiWorker: true })
+  const workers = [lease.acquireAgent('one'), lease.acquireAgent('two')]
+  expect(workers.map(w => w.status)).toEqual(['acquired', 'acquired'])
+  const ticket = await lease.issueV2({ ...identity, mode: 'takeover' })
+  expect(ticket).toBeDefined()
+  expect(lease.acquireAgent('three').status).toBe('manual')
+  expect(lease.release(identity.deviceId, identity.principalId)).toBe(false)
+  for (const worker of workers) if (worker.status === 'acquired') worker.release()
+  lease.close()
+})
+
+it.each(['ok', 'unsupported', 'failed'] as const)('orders marker, %s Fence, daemon focus and gate opening', async fence => {
+  const f = await scopedLease()
+  const grant = await f.reserve()
+  const gate = socketGate()
+  grant.attach(vi.fn(), { gate })
+  await gate.opened
+  const marker = Promise.withResolvers<boolean>()
+  gate.awaitCutoverMarker.mockReturnValue(marker.promise)
+  gate.drainServerFence.mockResolvedValue(fence)
+  const switchWindow = f.lease.focusV2({ ...identity, leaseId: grant.leaseId, targetScopeId: 'target', cutoverSeq: 4 })
+  expect(gate.isOpen()).toBe(false)
+  expect(gate.drainServerFence).not.toHaveBeenCalled()
+  marker.resolve(true)
+  expect((await switchWindow).ok).toBe(fence !== 'failed')
+  expect(gate.isOpen()).toBe(fence !== 'failed')
+  expect(f.focus).toHaveBeenCalledTimes(fence === 'failed' ? 1 : 2)
+  if (fence !== 'failed') expect(f.focus.mock.lastCall?.[0]).toMatchObject({ expectedOwnerId: 'worker', expectedIncarnation: 5 })
+  expect(f.lease.release(identity.deviceId, identity.principalId, grant.leaseId)).toBe(true)
+  expect(gate.isOpen()).toBe(false)
+  expect(f.unfence).toHaveBeenCalledOnce()
+  f.lease.close()
+})
+
+it('retires an outstanding switch and waits for a newer physical focus before reopening socket 2', async () => {
+  const f = await scopedLease()
+  const first = await f.reserve()
+  const g1 = socketGate()
+  const detach = first.attach(vi.fn(), { gate: g1 })
+  await g1.opened
+  const focusStarted = Promise.withResolvers<void>()
+  const oldFocus = Promise.withResolvers<void>()
+  f.focus.mockImplementationOnce(async p => { focusStarted.resolve(); await oldFocus.promise; return f.result(p) })
+  const switching = f.lease.focusV2({ ...identity, leaseId: first.leaseId, targetScopeId: 'target', cutoverSeq: 1 })
+  await focusStarted.promise
+  detach?.()
+  const second = await f.reserve()
+  const barrier = Promise.withResolvers<void>()
+  f.focus.mockImplementationOnce(async p => { await barrier.promise; return f.result(p) })
+  const g2 = socketGate()
+  second.attach(vi.fn(), { gate: g2 })
+  expect(second.leaseId).toBe(first.leaseId)
+  expect(f.focus.mock.calls.map(([p]) => [p.targetScopeId, p.controlSeq])).toEqual([['main', 2], ['target', 3], ['main', 4]])
+  oldFocus.resolve()
+  expect((await switching).ok).toBe(false)
+  expect(g1.isOpen()).toBe(false)
+  expect(g2.isOpen()).toBe(false)
+  barrier.resolve()
+  await g2.opened
+  expect((await f.lease.getViews()).focusedScopeId).toBe('main')
+  f.lease.close()
+})
+
+it('ignores stale grace timers, socket detach and earlier lease releases', async () => {
+  vi.useFakeTimers()
+  try {
+    const f = await scopedLease()
+    const timers = vi.spyOn(globalThis, 'setTimeout')
+    const g1 = socketGate()
+    const first = await f.reserve()
+    const detach1 = first.attach(vi.fn(), { gate: g1 })
+    await g1.opened
+    detach1?.()
+    const stale = timers.mock.lastCall![0]
+    const second = await f.reserve()
+    const g2 = socketGate()
+    const detach2 = second.attach(vi.fn(), { gate: g2 })
+    await g2.opened
+    vi.setSystemTime(Date.now() + 65_000)
+    stale()
+    detach1?.()
+    expect(g2.isOpen()).toBe(true)
+    detach2?.()
+    vi.setSystemTime(Date.now() + 65_000)
+    stale()
+    expect((await f.lease.getViews()).state).toBe('grace')
+    vi.advanceTimersByTime(60_000)
+    const next = await f.reserve()
+    f.lease.release(identity.deviceId, identity.principalId, first.leaseId)
+    expect((await f.lease.getViews()).leaseId).toBe(next.leaseId)
+    f.lease.close()
+    timers.mockRestore()
+  } finally { vi.useRealTimers() }
+})
+
+it('closes an attachment revoked after ticket burn, and closes live input synchronously on CDP loss', async () => {
+  const f = await scopedLease()
+  const grant = await f.reserve()
+  f.lease.revoke(identity.principalId)
+  const rejected = socketGate()
+  const disconnect = vi.fn()
+  expect(grant.attach(disconnect, { gate: rejected })).toBeUndefined()
+  expect(disconnect).toHaveBeenCalledOnce()
+  expect(rejected.open).not.toHaveBeenCalled()
+  const activeGate = socketGate()
+  const next = await f.reserve()
+  next.attach(vi.fn(), { gate: activeGate })
+  await activeGate.opened
+  f.emit({ type: 'cdp_disconnected', browserEpoch: 7 })
+  expect(activeGate.isOpen()).toBe(false)
+  expect((await f.lease.getViews()).state).toBe('none')
+  f.lease.close()
 })

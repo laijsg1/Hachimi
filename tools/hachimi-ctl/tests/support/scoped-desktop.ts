@@ -1,29 +1,19 @@
 import { once } from 'node:events'
-import { existsSync } from 'node:fs'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { createHash, X509Certificate } from 'node:crypto'
+import { chromium } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
 import { createServer as createHttpsServer } from 'node:https'
-import { createServer as createNetServer } from 'node:net'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { startIsolatedProcess } from '../../src/isolated-process.ts'
+import { DesktopFileHandoff } from '../../../../apps/server/src/desktop-daemon/file-handoff.ts'
+import { createDesktopDaemonServer } from '../../../../apps/server/src/desktop-daemon/http-server.ts'
+import { DesktopScopeController } from '../../../../apps/server/src/desktop-daemon/scope-controller.ts'
+import { DesktopVaultTransactionManager } from '../../../../apps/server/src/desktop-daemon/vault-tx.ts'
+import { createX11Client } from '../../../../apps/server/src/desktop-daemon/x11-client.ts'
 
 const root = fileURLToPath(new URL('../../../..', import.meta.url))
 const certPath = join(root, 'apps/server/tests/fixtures/outbound-tls-cert.pem')
 const keyPath = join(root, 'apps/server/tests/fixtures/outbound-tls-key.pem')
-const mcpBin = join(root, 'node_modules/.bin/playwright-mcp')
-
-async function reservePort() {
-  const server = createNetServer()
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const address = server.address()
-  server.close()
-  await once(server, 'close')
-  if (!address || typeof address === 'string') throw new Error('unable to reserve loopback port')
-  return address.port
-}
-
 export async function startVaultLoginTarget() {
   const [cert, key] = await Promise.all([readFile(certPath), readFile(keyPath)])
   const state = {
@@ -108,78 +98,34 @@ export async function startVaultLoginTarget() {
   }
 }
 
-async function findChromiumExecutable() {
-  const { chromium } = await import('@playwright/test')
-  const direct = chromium.executablePath()
-  if (existsSync(direct)) return direct
-  // Playwright `--only-shell` installs `chromium_headless_shell-*` alongside the `.local-browsers` root.
-  let browsersDir = dirname(direct)
-  while (browsersDir !== dirname(browsersDir) && !browsersDir.endsWith('.local-browsers')) {
-    browsersDir = dirname(browsersDir)
-  }
-  if (existsSync(browsersDir)) {
-    const entries = await readdir(browsersDir)
-    for (const entry of entries) {
-      if (!entry.startsWith('chromium_headless_shell-')) continue
-      const subDir = join(browsersDir, entry)
-      for (const platformDir of await readdir(subDir)) {
-        const candidate = join(subDir, platformDir, 'chrome-headless-shell')
-        if (existsSync(candidate)) return candidate
-      }
-    }
-  }
-  return direct
-}
-
-export async function startRealPlaywrightMcp() {
+export async function startScopedDesktopDaemon(dir: string) {
   process.env.PLAYWRIGHT_BROWSERS_PATH ??= '0'
-  const executablePath = await findChromiumExecutable()
-  const port = await reservePort()
-  const endpoint = 'http://127.0.0.1:' + port + '/mcp'
-  const outputDir = await mkdtemp(join(tmpdir(), 'hachimi-pw-mcp-'))
-  let logs = ''
-  const proc = startIsolatedProcess(mcpBin, [
-    '--headless',
-    '--isolated',
-    '--ignore-https-errors',
-    '--no-sandbox',
-    '--host', '127.0.0.1',
-    '--port', String(port),
-    '--output-dir', outputDir,
-    '--executable-path', executablePath,
-  ], {
-    env: {
-      PATH: process.env.PATH,
-      HOME: process.env.HOME,
-      PLAYWRIGHT_BROWSERS_PATH: '0',
-      LANG: 'C.UTF-8',
-    },
-    onOutput(chunk) {
-      logs += chunk
-    },
-  })
-  const deadline = Date.now() + 15_000
-  while (Date.now() < deadline) {
-    if (proc.child.exitCode !== null) {
-      throw new Error('playwright-mcp exited early (' + proc.child.exitCode + '): ' + logs)
-    }
-    try {
-      const response = await fetch(endpoint, { method: 'GET', signal: AbortSignal.timeout(1000) })
-      await response.body?.cancel().catch(() => undefined)
-      break
-    } catch {
-      await new Promise((resolve) => {
-        /* eslint-disable-next-line hachimi/no-fixed-wait -- poll local MCP HTTP port until listening */
-        setTimeout(resolve, 100)
-      })
+  const cert = new X509Certificate(await readFile(certPath))
+  const pin = createHash('sha256').update(cert.publicKey.export({ type: 'spki', format: 'der' })).digest('base64')
+  const profile = join(dir, 'chrome')
+  const args = ['--remote-debugging-port=0', '--ignore-certificate-errors-spki-list=' + pin]
+  const context = await chromium.launchPersistentContext(profile, { args })
+    .catch(() => chromium.launchPersistentContext(profile, { args, channel: 'chrome' }))
+  let controller: DesktopScopeController | undefined
+  let server: ReturnType<typeof createDesktopDaemonServer> | undefined
+  async function close() {
+    try { await server?.close() }
+    finally {
+      try { await controller?.close() }
+      finally { await context.close() }
     }
   }
-  return {
-    url: endpoint,
-    logs: () => logs,
-    close: async () => {
-      await proc.stop()
-      await rm(outputDir, { recursive: true, force: true })
-    },
+  try {
+    const port = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]
+    controller = new DesktopScopeController({ cdpEndpoint: 'http://127.0.0.1:' + port, x11: createX11Client({ display: '' }),
+      files: new DesktopFileHandoff({ stateDir: join(dir, 'daemon'), humanDownloadsDir: join(dir, 'downloads') }) })
+    await controller.start()
+    const vault = new DesktopVaultTransactionManager(controller)
+    server = createDesktopDaemonServer({ controller, vault })
+    const address = await server.listen('127.0.0.1', 0)
+    return { url: 'http://127.0.0.1:' + address.port + '/mcp', context, vault, close }
+  } catch (error) {
+    await close()
+    throw error
   }
 }

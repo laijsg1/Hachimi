@@ -5,9 +5,11 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'node:net'
 import type { Socket } from 'node:net'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { capabilitiesSchema, sessionSchema, sessionSnapshotSchema, wsTicketSchema } from '@hachimi/protocol'
+import { capabilitiesSchema, desktopViewsResponseSchema, desktopTicketV2ResponseSchema, desktopFocusResponseSchema, sessionSchema, sessionSnapshotSchema, wsTicketSchema } from '@hachimi/protocol'
 import type { DesktopMode } from '@hachimi/protocol'
 import { WebSocket } from 'ws'
+import { createDesktopControlClient } from '../../../apps/server/src/services/desktop-control-client.ts'
+import { startPlaywrightMcpFixture } from './support/playwright-mcp.ts'
 import { createIsolation, startIsolatedServer } from '../src/isolated-process.ts'
 
 const version = Buffer.from('RFB 003.008\n')
@@ -16,6 +18,7 @@ const securityResult = Buffer.alloc(4)
 const serverInit = Buffer.alloc(24)
 let isolation: Awaited<ReturnType<typeof createIsolation>>
 let gateway: Awaited<ReturnType<typeof startIsolatedServer>>
+let daemon: Awaited<ReturnType<typeof startPlaywrightMcpFixture>>
 let listener: ReturnType<typeof createServer>
 const peers = new Set<Socket>()
 const browsers = new Set<WebSocket>()
@@ -40,8 +43,9 @@ beforeEach(async () => {
   await once(listener, 'listening')
   const address = listener.address()
   if (!address || typeof address === 'string') throw new Error('TCP 替身未启动')
+  daemon = await startPlaywrightMcpFixture()
   gateway = await startIsolatedServer(isolation, 'http://127.0.0.1:9000', {
-    vncPort: address.port,
+    vncPort: address.port, desktopMcpUrl: daemon.url,
     onOutput: (entry) => logs.push(entry),
     fakeAgy: {
       scenarioPath: fileURLToPath(new URL('../fixtures/dot-stop.json', import.meta.url)),
@@ -55,6 +59,7 @@ afterEach(async () => {
   for (const socket of peers) socket.destroy()
   listener?.close()
   await gateway?.stop()
+  await daemon?.close()
   await isolation?.cleanup()
 })
 
@@ -96,9 +101,8 @@ function browser(ticket: string) {
 const input = () => Buffer.concat(received)
 const waitInput = (value: Buffer) => expect.poll(input).toEqual(value)
 
-async function viewSession() {
-  const ticket = await issue('view', 'spectator')
-  const { ws, status, messages } = browser(ticket.ticket)
+async function handshakeSession(ticket: string) {
+  const { ws, status, messages } = browser(ticket)
   expect(await status).toBe(101)
   await expect.poll(() => Buffer.concat(messages)).toEqual(version)
   const peer = connections.at(-1)
@@ -124,21 +128,37 @@ async function viewSession() {
 it('authenticates ticket requests, rejects second controllers and replay, and forwards takeover bytes both ways', async () => {
   expect((await request('desktop/ticket', { mode: 'view', deviceId: 'device-a' }, false)).status).toBe(401)
   expect(capabilitiesSchema.parse(await (await request('capabilities')).json())).toEqual({ desktopEnabled: true })
-  const ticket = await issue('takeover', 'device-a')
+  const deviceId = 'device-a'
+  const ticket = desktopTicketV2ResponseSchema.parse(await (await request('desktop/ticket', { mode: 'takeover', deviceId, protocol: 2 })).json())
+  const { leaseId } = ticket
   expect((await request('desktop/ticket', { mode: 'takeover', deviceId: 'device-b' })).status).toBe(409)
-  const { ws, status, messages } = browser(ticket.ticket)
-  expect(await status).toBe(101)
+  const { ws, handshake, peer } = await handshakeSession(ticket.ticket)
   expect(await browser(ticket.ticket).status).toBe(401)
-  await expect.poll(() => Buffer.concat(messages)).toEqual(version)
+  const scopeId = crypto.randomUUID()
+  const scope = await createDesktopControlClient(daemon.url).activateScope({ scopeId, label: 'test window', ownerId: scopeId, grantGen: 1 })
+  const views = desktopViewsResponseSchema.parse(await (await request('desktop/views')).json())
+  expect(views).toMatchObject({ leaseId, state: 'connected', views: [{ scopeId: 'main' }, { scopeId, incarnation: scope.incarnation }] })
   const pointer = Buffer.from([5, 1, 0, 37, 0, 71])
   ws.send(pointer)
-  await waitInput(pointer)
+  await waitInput(Buffer.concat([handshake, pointer]))
+  ws.send(JSON.stringify({ type: 'hachimi.cutover', cutoverSeq: 1 }))
+  const up = Buffer.from([5, 0, 0, 37, 0, 71])
+  await waitInput(Buffer.concat([handshake, pointer, up]))
+  // The update request is forwarded while input is closed. Seeing it on TCP proves
+  // the preceding pointer was parsed before the HTTP focus acknowledgement.
+  const update = Buffer.from([3, 1, 0, 0, 0, 0, 0, 1, 0, 1])
+  ws.send(Buffer.concat([Buffer.from([5, 1, 0, 88, 0, 99]), update]))
+  await waitInput(Buffer.concat([handshake, pointer, up, update]))
+  const focus = await request('desktop/focus', { deviceId, leaseId, scopeId, expectedOwnerId: scopeId, expectedIncarnation: scope.incarnation, cutoverSeq: 1 })
+  expect(focus.status).toBe(200)
+  expect(desktopFocusResponseSchema.parse(await focus.json())).toMatchObject({ scopeId })
+  expect(desktopViewsResponseSchema.parse(await (await request('desktop/views')).json()).focusedScopeId).toBe(scopeId)
+  ws.send(pointer)
+  await waitInput(Buffer.concat([handshake, pointer, up, update, pointer]))
   const closed = once(ws, 'close')
-  const peer = connections[0]
-  if (!peer) throw new Error('TCP 连接缺失')
   const detached = once(peer, 'close')
   expect((await request('desktop/release', { deviceId: 'device-b' })).status).toBe(409)
-  expect((await request('desktop/release', { deviceId: 'device-a' })).status).toBe(204)
+  expect((await request('desktop/release', { deviceId, leaseId })).status).toBe(204)
   await Promise.all([closed, detached])
   await issue('takeover', 'device-b')
   expect(logs.join('')).not.toContain(ticket.ticket)
@@ -150,7 +170,7 @@ it.each([
   ['clipboard', Buffer.from([6, 0, 0, 0, 0, 0, 0, 1, 65])],
   ['desktop resize', Buffer.from([251, 0, 0, 16, 0, 16, 0, 0])],
 ])('allows fragmented read requests and refuses a %s frame coalesced behind one', async (_name, mutation) => {
-  const { ws, handshake, peer } = await viewSession()
+  const { ws, handshake, peer } = await handshakeSession((await issue('view', 'spectator')).ticket)
   const update = Buffer.alloc(10)
   update[0] = 3
   ws.send(update.subarray(0, 4))
@@ -165,7 +185,7 @@ it.each([
 }, 10000)
 
 
-it('holds queued Agent execution while a disconnected controller is protected and then denies takeover during execution', async () => {
+it('protects a disconnected controller while a non-browser turn runs and permits takeover during that turn', async () => {
   const { ticket } = await issue('takeover', 'device-a')
   const { ws, status, messages } = browser(ticket)
   expect(await status).toBe(101)
@@ -177,13 +197,12 @@ it('holds queued Agent execution while a disconnected controller is protected an
   ws.terminate()
   await Promise.all([lost, detached])
   expect((await request('desktop/ticket', { mode: 'takeover', deviceId: 'device-b' })).status).toBe(409)
-  const session = sessionSchema.parse(await (await request('sessions', { title: '云桌面锁' })).json())
+  const session = sessionSchema.parse(await (await request('sessions', { title: '断线保护' })).json())
   const gate = () => access(join(isolation.gateDir, 'dot_hang.reached')).then(() => true, () => false)
-  expect((await request('sessions/' + session.id + '/messages', { localId: 'queued', text: '等到交还再启动' })).status).toBe(200)
-  expect(await gate()).toBe(false)
-  expect((await request('desktop/release', { deviceId: 'device-a' })).status).toBe(204)
+  expect((await request('sessions/' + session.id + '/messages', { localId: 'queued', text: '执行普通任务' })).status).toBe(200)
   await expect.poll(gate, { timeout: 8000 }).toBe(true)
-  expect((await request('desktop/ticket', { mode: 'takeover', deviceId: 'device-b' })).status).toBe(409)
+  expect((await request('desktop/release', { deviceId: 'device-a' })).status).toBe(204)
+  await issue('takeover', 'device-b')
   await issue('view', 'device-b')
   expect((await request('sessions/' + session.id + '/cancel', {})).status).toBe(202)
   await expect.poll(async () => {

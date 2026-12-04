@@ -52,6 +52,7 @@ export function VncKeyboard({ sendKey, disabled, open, onOpenChange, inputRef }:
 
   async function paste() {
     setNotice('')
+    const input = inputRef.current
     const readText = navigator.clipboard?.readText?.bind(navigator.clipboard)
     if (!readText) {
       setNotice('无法读取剪贴板')
@@ -64,7 +65,7 @@ export function VncKeyboard({ sendKey, disabled, open, onOpenChange, inputRef }:
     } catch {
       setNotice('无法读取剪贴板')
     } finally {
-      if (open) focusInput()
+      if (open && input === inputRef.current) focusInput()
     }
   }
 

@@ -1,9 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState } from 'react'
 
+import type { RefObject } from 'react'
 import type RFBType from '@novnc/novnc'
 import { scheduleKeyboardFocusRestore, VncKeyboard } from './VncKeyboard.tsx'
 
-type RfbSession = RFBType & { focusOnClick?: boolean }
+type RfbSession = RFBType & {
+  focusOnClick?: boolean
+  // noVNC 1.7 throttles pointer moves. This resets its button mask and drains the
+  // pending move while viewOnly still suppresses transmission.
+  _handleMouseButton(x: number, y: number, mask: number): void
+}
+export type VncCutoverHandle = { pauseAndSendCutover(cutoverSeq: number): boolean; resumeInput(): void }
 export type VncQualityPreset = 'fluid' | 'sharp'
 
 export function vncQualityLevels(preset: VncQualityPreset, mobile: boolean) {
@@ -12,15 +19,20 @@ export function vncQualityLevels(preset: VncQualityPreset, mobile: boolean) {
 }
 
 export function VncCanvas({
-  url, viewOnly, softKeyboard, qualityLevel = 5, compressionLevel = 5,
+  url, viewOnly, softKeyboard, cutoverRef, qualityLevel = 5, compressionLevel = 5,
 }: {
   url: string
   viewOnly: boolean
   softKeyboard: boolean
+  cutoverRef?: RefObject<VncCutoverHandle | null>
   qualityLevel?: number
   compressionLevel?: number
 }) {
   const rfb = useRef<RfbSession>(null)
+  const channelRef = useRef<WebSocket>(null)
+  const inputGeneration = useRef(0)
+  const inputPaused = useRef(false)
+  const [paused, setPaused] = useState(false)
   const host = useRef<HTMLDivElement>(null)
   const keyboardInput = useRef<HTMLTextAreaElement>(null)
   const keyboardOpenRef = useRef(false)
@@ -29,6 +41,33 @@ export function VncCanvas({
   const [keyboardOpen, setKeyboardOpen] = useState(false)
   const [status, setStatus] = useState('正在连接云电脑…')
 
+  useImperativeHandle(cutoverRef, () => ({
+    pauseAndSendCutover(cutoverSeq) {
+      inputPaused.current = true
+      if (rfb.current) {
+        rfb.current.viewOnly = true
+        rfb.current._handleMouseButton(0, 0, 0)
+      }
+      inputGeneration.current++
+      keyboardOpenRef.current = false
+      keyboardInput.current?.blur()
+      setKeyboardOpen(false)
+      setPaused(true)
+      const channel = channelRef.current
+      if (channel?.readyState !== WebSocket.OPEN) return false
+      channel.send(JSON.stringify({ type: 'hachimi.cutover', cutoverSeq }))
+      return true
+    },
+    resumeInput() {
+      if (!viewOnly && rfb.current) {
+        rfb.current._handleMouseButton(0, 0, 0)
+        rfb.current.viewOnly = false
+      }
+      inputPaused.current = false
+      setPaused(false)
+    },
+  }), [viewOnly])
+
   useEffect(() => {
     if (!rfb.current) return
     rfb.current.qualityLevel = qualityLevel
@@ -36,11 +75,11 @@ export function VncCanvas({
   }, [qualityLevel, compressionLevel])
 
   useEffect(() => {
-    const active = softKeyboard && !viewOnly && !status && keyboardOpen
+    const active = softKeyboard && !paused && !viewOnly && !status && keyboardOpen
     keyboardOpenRef.current = active
     if (rfb.current) rfb.current.focusOnClick = !active
     if (viewOnly || !softKeyboard || status) setKeyboardOpen(false)
-  }, [softKeyboard, viewOnly, status, keyboardOpen])
+  }, [softKeyboard, viewOnly, status, keyboardOpen, paused])
 
   useEffect(() => {
     const target = host.current
@@ -70,12 +109,13 @@ export function VncCanvas({
         channel.close()
         throw error
       }
-      session.viewOnly = viewOnly
+      channelRef.current = channel
+      rfb.current = session
+      session.viewOnly = viewOnly || inputPaused.current
       session.scaleViewport = true
       session.qualityLevel = qualityRef.current.qualityLevel
       session.compressionLevel = qualityRef.current.compressionLevel
       const connected = () => {
-        rfb.current = session
         session.qualityLevel = qualityRef.current.qualityLevel
         session.compressionLevel = qualityRef.current.compressionLevel
         session.focusOnClick = !keyboardOpenRef.current
@@ -84,6 +124,7 @@ export function VncCanvas({
       let disconnected = false
       const closed = () => {
         disconnected = true
+        channelRef.current = null
         rfb.current = null
         setStatus('云电脑已断开，请重新选择模式')
       }
@@ -98,20 +139,25 @@ export function VncCanvas({
 
     return () => {
       disposed = true
+      channelRef.current = null
       rfb.current = null
       disconnect?.()
     }
   }, [url, viewOnly])
 
+  const generation = inputGeneration.current
   return (
     <>
       {softKeyboard && !viewOnly && (
         <VncKeyboard
-          disabled={Boolean(status)}
+          key={generation}
+          disabled={paused || Boolean(status)}
           open={keyboardOpen}
           onOpenChange={setKeyboardOpen}
           inputRef={keyboardInput}
-          sendKey={(key) => rfb.current?.sendKey(key)}
+          sendKey={(key) => {
+            if (generation === inputGeneration.current && !rfb.current?.viewOnly) rfb.current?.sendKey(key)
+          }}
         />
       )}
       {status && <p role="status" className="px-4 py-2 text-sm text-muted-foreground">{status}</p>}

@@ -1,8 +1,8 @@
 import { projectFrameV1, projectTaskThreadMessage } from '@hachimi/protocol'
 import type { DotState, TurnV2, WsFrame, WsFrameV2, WsPersistentFrameV2 } from '@hachimi/protocol'
 
-type PersistentEvent<Frame extends WsPersistentFrameV2 = WsPersistentFrameV2> =
-  Frame extends WsPersistentFrameV2 ? Omit<Frame, 'version' | 'kind'> : never
+type EventPayload<Frame extends WsFrameV2> =
+  Frame extends WsFrameV2 ? Omit<Frame, 'version' | 'kind'> : never
 
 export type AppState = Extract<WsFrame, { type: 'app.state' }>['state']
 
@@ -37,8 +37,11 @@ export function createGatewayEvents() {
     hasActiveApp() {
       return [...subscribers].some(({ state, isOpen }) => state === 'active' && isOpen())
     },
-    persistent(event: PersistentEvent, audience?: 1 | 2) {
+    persistent(event: EventPayload<WsPersistentFrameV2>, audience?: 1 | 2) {
       publish({ version: 2, kind: 'persistent', ...event }, audience)
+    },
+    ephemeral(event: EventPayload<Extract<WsFrameV2, { kind: 'ephemeral' }>>) {
+      publish({ version: 2, kind: 'ephemeral', ...event })
     },
     replyPreview({ id, sessionId, generation }: TurnV2, text: string) {
       publish({ version: 2, kind: 'ephemeral', type: 'reply.preview', sessionId, turnId: id, generation, text }, 2)

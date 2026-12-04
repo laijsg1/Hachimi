@@ -1,0 +1,580 @@
+import { z } from 'zod'
+import { DesktopDaemonError, type DesktopScopeController, type ScopeRecord, type TrackedTarget } from './scope-controller.ts'
+
+export type McpToolDefinition = {
+  name: string
+  description: string
+  inputSchema: Record<string, unknown>
+}
+
+export type McpToolResult = {
+  content: Array<
+    | { type: 'text'; text: string }
+    | { type: 'image'; data: string; mimeType: string }
+  >
+  isError?: boolean
+}
+
+const allowedBrowserTools: readonly McpToolDefinition[] = [
+  {
+    name: 'browser_navigate',
+    description: 'Navigate the current scoped browser window to a URL.',
+    inputSchema: {
+      type: 'object',
+      properties: { url: { type: 'string', description: 'The URL to navigate to' } },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'browser_navigate_back',
+    description: 'Go back to the previous page in the current scoped tab.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'browser_snapshot',
+    description: 'Capture an accessibility snapshot (AI refs) of the current page.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'browser_click',
+    description: 'Click an element identified by ref from the latest browser_snapshot.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ref: { type: 'string', description: 'Element ref from browser_snapshot' },
+        element: { type: 'string', description: 'Human-readable element description' },
+        doubleClick: { type: 'boolean' },
+        button: { type: 'string', enum: ['left', 'right', 'middle'] },
+        modifiers: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['ref'],
+    },
+  },
+  {
+    name: 'browser_type',
+    description: 'Type text into an editable element identified by ref.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ref: { type: 'string' },
+        element: { type: 'string' },
+        text: { type: 'string' },
+        submit: { type: 'boolean' },
+        slowly: { type: 'boolean' },
+      },
+      required: ['ref', 'text'],
+    },
+  },
+  {
+    name: 'browser_fill_form',
+    description: 'Fill multiple form fields identified by ref from the latest browser_snapshot.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        fields: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              type: { type: 'string', enum: ['textbox', 'checkbox', 'radio', 'combobox', 'slider'] },
+              ref: { type: 'string' },
+              value: { type: 'string' },
+            },
+            required: ['ref', 'value'],
+          },
+        },
+      },
+      required: ['fields'],
+    },
+  },
+  {
+    name: 'browser_press_key',
+    description: 'Press a keyboard key on the current page.',
+    inputSchema: {
+      type: 'object',
+      properties: { key: { type: 'string' } },
+      required: ['key'],
+    },
+  },
+  {
+    name: 'browser_select_option',
+    description: 'Select option(s) in a dropdown element identified by ref.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ref: { type: 'string' },
+        element: { type: 'string' },
+        values: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['ref', 'values'],
+    },
+  },
+  {
+    name: 'browser_hover',
+    description: 'Hover over an element identified by ref.',
+    inputSchema: {
+      type: 'object',
+      properties: { ref: { type: 'string' }, element: { type: 'string' } },
+      required: ['ref'],
+    },
+  },
+  {
+    name: 'browser_drag',
+    description: 'Drag from startRef element to endRef element.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        startRef: { type: 'string' },
+        endRef: { type: 'string' },
+        startElement: { type: 'string' },
+        endElement: { type: 'string' },
+      },
+      required: ['startRef', 'endRef'],
+    },
+  },
+  {
+    name: 'browser_wait_for',
+    description: 'Wait for text to appear/disappear or wait for a short duration in seconds.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string' },
+        textGone: { type: 'string' },
+        time: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'browser_take_screenshot',
+    description: 'Take a PNG/JPEG screenshot of the current page or a specific element ref.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        type: { type: 'string', enum: ['png', 'jpeg'] },
+        fullPage: { type: 'boolean' },
+        ref: { type: 'string' },
+        element: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'browser_evaluate',
+    description: 'Evaluate a JavaScript expression or function in the current page context.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        function: { type: 'string' },
+        ref: { type: 'string' },
+        element: { type: 'string' },
+      },
+      required: ['function'],
+    },
+  },
+  {
+    name: 'browser_tabs',
+    description: 'List, create, select, or close windows/tabs strictly within this Worker scope.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'new', 'select', 'close'] },
+        index: { type: 'number' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'browser_close',
+    description: 'Close the currently active page in this Worker scope.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'browser_handle_dialog',
+    description: 'Accept or dismiss a pending JavaScript dialog in this Worker scope.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        accept: { type: 'boolean' },
+        promptText: { type: 'string' },
+      },
+      required: ['accept'],
+    },
+  },
+  {
+    name: 'browser_file_upload',
+    description: 'Upload staged files into a pending file chooser in this Worker scope.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        stagedIds: { type: 'array', items: { type: 'string' } },
+        paths: { type: 'array', items: { type: 'string' } },
+      },
+    },
+  },
+  {
+    name: 'browser_console_messages',
+    description: 'Return recent console messages captured in this Worker scope.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'browser_network_requests',
+    description: 'Return recent network requests captured in this Worker scope.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'browser_resize',
+    description: 'Resize the viewport of the current page.',
+    inputSchema: {
+      type: 'object',
+      properties: { width: { type: 'number' }, height: { type: 'number' } },
+      required: ['width', 'height'],
+    },
+  },
+] as const
+
+export const allowedBrowserToolNames = new Set(allowedBrowserTools.map((tool) => tool.name))
+
+const navigateSchema = z.object({ url: z.string().min(1) })
+const clickSchema = z.object({
+  ref: z.string().min(1),
+  doubleClick: z.boolean().optional(),
+  button: z.enum(['left', 'right', 'middle']).optional(),
+  modifiers: z.array(z.enum(['Alt', 'Control', 'ControlOrMeta', 'Meta', 'Shift'])).optional(),
+})
+const typeSchema = z.object({
+  ref: z.string().min(1),
+  text: z.string(),
+  submit: z.boolean().optional(),
+  slowly: z.boolean().optional(),
+})
+const fillFormSchema = z.object({
+  fields: z.array(z.object({
+    ref: z.string().min(1),
+    value: z.string(),
+    type: z.enum(['textbox', 'checkbox', 'radio', 'combobox', 'slider']).optional(),
+  })),
+})
+const pressKeySchema = z.object({ key: z.string().min(1) })
+const selectOptionSchema = z.object({ ref: z.string().min(1), values: z.array(z.string()) })
+const hoverSchema = z.object({ ref: z.string().min(1) })
+const dragSchema = z.object({ startRef: z.string().min(1), endRef: z.string().min(1) })
+const waitForSchema = z.object({
+  text: z.string().optional(),
+  textGone: z.string().optional(),
+  time: z.number().min(0).max(30).optional(),
+})
+const screenshotSchema = z.object({
+  type: z.enum(['png', 'jpeg']).optional(),
+  fullPage: z.boolean().optional(),
+  ref: z.string().optional(),
+})
+const evaluateSchema = z.object({ function: z.string().min(1), ref: z.string().optional() })
+const tabsSchema = z.object({ action: z.enum(['list', 'new', 'select', 'close']), index: z.number().int().min(0).optional() })
+const dialogSchema = z.object({ accept: z.boolean(), promptText: z.string().optional() })
+const fileUploadSchema = z.object({ stagedIds: z.array(z.string()).optional(), paths: z.array(z.string()).optional() })
+const resizeSchema = z.object({ width: z.number().int().min(200).max(4096), height: z.number().int().min(200).max(4096) })
+
+function textResult(text: string, isError = false): McpToolResult {
+  return { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) }
+}
+
+export class DesktopToolsAdapter {
+  private readonly controller: DesktopScopeController
+
+  constructor(controller: DesktopScopeController) {
+    this.controller = controller
+  }
+
+  listTools(): readonly McpToolDefinition[] {
+    return allowedBrowserTools
+  }
+
+  private locatorFor(scope: ScopeRecord, target: TrackedTarget, ref: string) {
+    const snap = target.lastSnapshot
+    if (!snap) {
+      throw new DesktopDaemonError(
+        'stale_ref',
+        409,
+        'No active browser_snapshot for this page; call browser_snapshot first before using element refs.',
+      )
+    }
+    const nativeRef = snap.refs.get(ref)
+    if (
+      !nativeRef || target.scopeId !== scope.scopeId
+      || snap.targetId !== target.targetId
+      || snap.frameId !== target.mainFrameId
+      || snap.loaderId !== target.loaderId
+      || snap.docContextId !== target.docContextId
+      || snap.docEpoch !== target.docEpoch
+      || snap.takeoverGen !== this.controller.getTakeoverGen()
+    ) {
+      throw new DesktopDaemonError(
+        'stale_ref',
+        409,
+        'Page state, document context, or human takeover changed since last browser_snapshot; call browser_snapshot again.',
+      )
+    }
+    return target.page.getByRef(nativeRef)
+  }
+
+  private async capturePageSummary(target: TrackedTarget): Promise<string> {
+    const title = await target.page.title().catch(() => '')
+    const url = target.page.url()
+    return `Page URL: ${url}\nPage Title: ${title}`
+  }
+
+  private async captureSnapshot(target: TrackedTarget): Promise<string> {
+    const refs = new Map<string, string>()
+    const snapshot = {
+      refs,
+      targetId: target.targetId,
+      frameId: target.mainFrameId,
+      loaderId: target.loaderId,
+      docContextId: target.docContextId,
+      snapshotGen: ++target.snapshotGen,
+      takeoverGen: this.controller.getTakeoverGen(),
+      docEpoch: target.docEpoch,
+    }
+    target.lastSnapshot = snapshot
+    const aria = (await target.page.ariaSnapshot({ mode: 'ai' })).replace(/\[ref=([\w-]+)\]/gu, (_match, native: string) => {
+      const ref = target.targetId + '.' + snapshot.snapshotGen + '.' + native
+      refs.set(ref, native)
+      return '[ref=' + ref + ']'
+    })
+    const header = await this.capturePageSummary(target)
+    return `${header}\nSnapshot:\n\`\`\`yaml\n${aria}\n\`\`\``
+  }
+
+  private orderedScopeTargets(scope: ScopeRecord): TrackedTarget[] {
+    const list: TrackedTarget[] = []
+    for (const id of scope.targetIds) {
+      const target = this.controller.getTarget(id)
+      if (target && !target.page.isClosed()) list.push(target)
+    }
+    list.sort((a, b) => a.createdAtMs - b.createdAtMs)
+    return list
+  }
+
+  async callTool(params: {
+    scopeId: string
+    grantGen: number
+    name: string
+    args: Record<string, unknown> | undefined
+    signal: AbortSignal
+  }): Promise<McpToolResult> {
+    if (!allowedBrowserToolNames.has(params.name)) {
+      throw new DesktopDaemonError('tool_not_allowed', 403, `Tool ${params.name} is not allowed`)
+    }
+
+    return this.controller.runInScope(params.scopeId, params.grantGen, params.signal, async (scope) => {
+      const rawArgs = params.args ?? {}
+
+      if (params.name === 'browser_tabs') {
+        const input = tabsSchema.parse(rawArgs)
+        const list = this.orderedScopeTargets(scope)
+        if (input.action === 'list') {
+          const lines = await Promise.all(list.map(async (t, idx) => {
+            const title = await t.page.title().catch(() => '')
+            const marker = t.targetId === scope.activeTargetId ? ' (current)' : ''
+            return `${idx}: [${title}] (${t.page.url()})${marker}`
+          }))
+          return textResult(lines.length ? lines.join('\n') : 'No open tabs in this scope.')
+        }
+        if (input.action === 'new') {
+          const created = await this.controller.createWorkerWindow(scope)
+          return textResult(`Opened new scoped window.\n${await this.capturePageSummary(created)}`)
+        }
+        if (input.action === 'select') {
+          const chosen = input.index !== undefined ? list[input.index] : undefined
+          if (!chosen) return textResult(`Invalid tab index: ${String(input.index)}`, true)
+          scope.activeTargetId = chosen.targetId
+          scope.laneRevision += 1
+          return textResult(`Selected tab ${input.index}.\n${await this.capturePageSummary(chosen)}`)
+        }
+        // close
+        const victim = input.index !== undefined
+          ? list[input.index]
+          : (scope.activeTargetId ? this.controller.getTarget(scope.activeTargetId) : list[0])
+        if (!victim) return textResult('No tab to close.', true)
+        await this.controller.verifyTargetWindow(scope, victim, params.grantGen)
+        await victim.page.close()
+        return textResult('Closed tab.')
+      }
+
+      if (params.name === 'browser_console_messages') {
+        const lines = scope.consoleMessages.map((m) => `[${m.type}] ${m.text}`)
+        return textResult(lines.length ? lines.join('\n') : 'No console messages.')
+      }
+
+      if (params.name === 'browser_network_requests') {
+        const lines = scope.networkRequests.map((r) => `[${r.status ?? 'pending'}] ${r.method} ${r.url} (${r.resourceType})`)
+        return textResult(lines.length ? lines.join('\n') : 'No network requests.')
+      }
+
+      if (params.name === 'browser_handle_dialog') {
+        const input = dialogSchema.parse(rawArgs)
+        const dialog = scope.pendingDialogs.shift()
+        if (!dialog) return textResult('No pending dialog.', true)
+        if (input.accept) await dialog.accept(input.promptText)
+        else await dialog.dismiss()
+        if (scope.pendingDialogs.length === 0) scope.needsAttention = false
+        return textResult(`Dialog ${input.accept ? 'accepted' : 'dismissed'}.`)
+      }
+
+      if (params.name === 'browser_file_upload') {
+        const input = fileUploadSchema.parse(rawArgs)
+        const chooser = scope.pendingFileChooser
+        if (!chooser) return textResult('No active file chooser. Click the upload trigger first.', true)
+        const handles = input.stagedIds ?? input.paths ?? []
+        const payloads = await Promise.all(handles.map(handle => this.controller.files.consumeUpload(handle, params.scopeId, params.grantGen)))
+        this.controller.assertScopeGrant(params.scopeId, params.grantGen)
+        scope.pendingFileChooser = null
+        await chooser.setFiles(payloads)
+        return textResult(`Attached ${payloads.length} file(s) to file chooser.`)
+      }
+
+      const target = await this.controller.ensureWorkerWindow(scope)
+      await this.controller.verifyTargetWindow(scope, target, params.grantGen)
+
+      if (params.name === 'browser_navigate') {
+        const input = navigateSchema.parse(rawArgs)
+        await target.page.goto(input.url, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+        return textResult(await this.captureSnapshot(target))
+      }
+
+      if (params.name === 'browser_navigate_back') {
+        await target.page.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => null)
+        return textResult(await this.captureSnapshot(target))
+      }
+
+      if (params.name === 'browser_snapshot') {
+        return textResult(await this.captureSnapshot(target))
+      }
+
+      if (params.name === 'browser_click') {
+        const input = clickSchema.parse(rawArgs)
+        const locator = this.locatorFor(scope, target, input.ref)
+        if (input.doubleClick) {
+          await locator.dblclick({ button: input.button, modifiers: input.modifiers, timeout: 15_000 })
+        } else {
+          await locator.click({ button: input.button, modifiers: input.modifiers, timeout: 15_000 })
+        }
+        return textResult(await this.captureSnapshot(target))
+      }
+
+      if (params.name === 'browser_type') {
+        const input = typeSchema.parse(rawArgs)
+        const locator = this.locatorFor(scope, target, input.ref)
+        if (input.slowly) {
+          await locator.pressSequentially(input.text, { timeout: 15_000 })
+        } else {
+          await locator.fill(input.text, { timeout: 15_000 })
+        }
+        if (input.submit) {
+          await locator.press('Enter', { timeout: 10_000 })
+        }
+        return textResult(await this.captureSnapshot(target))
+      }
+
+      if (params.name === 'browser_fill_form') {
+        const input = fillFormSchema.parse(rawArgs)
+        for (const field of input.fields) {
+          const locator = this.locatorFor(scope, target, field.ref)
+          if (field.type === 'checkbox' || field.type === 'radio') {
+            if (field.value === 'true' || field.value === '1') await locator.check({ timeout: 15_000 })
+            else await locator.uncheck({ timeout: 15_000 })
+          } else if (field.type === 'combobox') {
+            await locator.selectOption(field.value, { timeout: 15_000 })
+          } else {
+            await locator.fill(field.value, { timeout: 15_000 })
+          }
+        }
+        return textResult(await this.captureSnapshot(target))
+      }
+
+      if (params.name === 'browser_press_key') {
+        const input = pressKeySchema.parse(rawArgs)
+        await target.page.keyboard.press(input.key)
+        return textResult(await this.captureSnapshot(target))
+      }
+
+      if (params.name === 'browser_select_option') {
+        const input = selectOptionSchema.parse(rawArgs)
+        await this.locatorFor(scope, target, input.ref).selectOption(input.values, { timeout: 15_000 })
+        return textResult(await this.captureSnapshot(target))
+      }
+
+      if (params.name === 'browser_hover') {
+        const input = hoverSchema.parse(rawArgs)
+        await this.locatorFor(scope, target, input.ref).hover({ timeout: 15_000 })
+        return textResult(await this.captureSnapshot(target))
+      }
+
+      if (params.name === 'browser_drag') {
+        const input = dragSchema.parse(rawArgs)
+        await this.locatorFor(scope, target, input.startRef).dragTo(this.locatorFor(scope, target, input.endRef), { timeout: 15_000 })
+        return textResult(await this.captureSnapshot(target))
+      }
+
+      if (params.name === 'browser_wait_for') {
+        const input = waitForSchema.parse(rawArgs)
+        if (input.text) {
+          await target.page.getByText(input.text).first().waitFor({ state: 'visible', timeout: 25_000 })
+        }
+        if (input.textGone) {
+          await target.page.getByText(input.textGone).first().waitFor({ state: 'hidden', timeout: 25_000 })
+        }
+        if (input.time) {
+          await new Promise<void>((resolve) => setTimeout(resolve, Math.round(input.time! * 1000)))
+        }
+        return textResult(await this.captureSnapshot(target))
+      }
+
+      if (params.name === 'browser_take_screenshot') {
+        const input = screenshotSchema.parse(rawArgs)
+        const format = input.type ?? 'png'
+        let buf: Buffer
+        if (input.ref) {
+          buf = await this.locatorFor(scope, target, input.ref).screenshot({ type: format, timeout: 15_000 })
+        } else {
+          buf = await target.page.screenshot({ type: format, fullPage: input.fullPage ?? false, timeout: 15_000 })
+        }
+        return {
+          content: [
+            { type: 'image', data: buf.toString('base64'), mimeType: format === 'jpeg' ? 'image/jpeg' : 'image/png' },
+          ],
+        }
+      }
+
+      if (params.name === 'browser_evaluate') {
+        const input = evaluateSchema.parse(rawArgs)
+        let result: unknown
+        if (input.ref) {
+          result = await this.locatorFor(scope, target, input.ref).evaluate((element, source) => {
+            const fn = (0, eval)(`(${source})`) as (node: Element) => unknown
+            return fn(element)
+          }, input.function)
+        } else {
+          result = await target.page.evaluate((src: string) => {
+            const evaluated = (0, eval)(`(${src})`)
+            return typeof evaluated === 'function' ? evaluated() : evaluated
+          }, input.function)
+        }
+        return textResult(`### Result\n${JSON.stringify(result ?? null)}`)
+      }
+
+      if (params.name === 'browser_close') {
+        await target.page.close()
+        return textResult('Closed current page.')
+      }
+
+      if (params.name === 'browser_resize') {
+        const input = resizeSchema.parse(rawArgs)
+        await target.page.setViewportSize({ width: input.width, height: input.height })
+        return textResult(`Resized viewport to ${input.width}x${input.height}.`)
+      }
+
+      throw new DesktopDaemonError('tool_not_implemented', 400, `Unsupported tool ${params.name}`)
+    })
+  }
+}

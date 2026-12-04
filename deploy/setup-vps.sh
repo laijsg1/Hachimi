@@ -114,6 +114,19 @@ configure_desktop_env() {
     return 1
 }
 
+configure_desktop_service_env() (
+    set -eu
+    local file=$1 chrome=$2 candidate
+    candidate=$(mktemp "$file.XXXXXX")
+    trap 'rm -f -- "$candidate"' EXIT
+    if [[ -f "$file" ]]; then
+        awk '!/^[[:space:]]*HACHIMI_(CHROME|PLAYWRIGHT_MCP|PLAYWRIGHT_MCP_PORT)[[:space:]]*=/' "$file" > "$candidate"
+    fi
+    printf '%s\n' "HACHIMI_CHROME=$chrome" HACHIMI_PLAYWRIGHT_MCP=/opt/hachimi/deploy/hachimi-desktop-daemon.sh \
+        HACHIMI_PLAYWRIGHT_MCP_PORT=9223 >> "$candidate"
+    mv -f -- "$candidate" "$file"
+)
+
 configure_gateway_env() {
     local gateway_env=$1 domain=$2 tailscale_mode=$3 desktop=${4:-}
     if [[ ! -e "$gateway_env" ]]; then
@@ -213,10 +226,6 @@ else
 fi
 if [[ "$desktop" ]]; then
     apt-get install -y tigervnc-standalone-server openbox xauth x11-utils
-    if ! command -v playwright-mcp >/dev/null; then
-        npm install -g @playwright/mcp
-    fi
-    playwright_mcp=$(command -v playwright-mcp)
     if command -v google-chrome-stable >/dev/null; then
         chrome=$(command -v google-chrome-stable)
     elif command -v chromium >/dev/null; then
@@ -310,9 +319,20 @@ for unit in hachimi-gw.service hachimi-broker-firewall.service hachimi-agent.soc
     install -m 0644 "/opt/hachimi/deploy/systemd/$unit" /etc/systemd/system/
 done
 if [[ "$desktop" ]]; then
-    touch /etc/hachimi/desktop.env
-    sed -i -e '/^[[:space:]]*HACHIMI_CHROME[[:space:]]*=/d' -e '/^[[:space:]]*HACHIMI_PLAYWRIGHT_MCP[[:space:]]*=/d' /etc/hachimi/desktop.env
-    printf '\nHACHIMI_CHROME=%s\nHACHIMI_PLAYWRIGHT_MCP=%s\n' "$chrome" "$playwright_mcp" >> /etc/hachimi/desktop.env
+    chown root:root /opt/hachimi/deploy/hachimi-desktop-daemon.sh
+    chmod 0755 /opt/hachimi/deploy/hachimi-desktop-daemon.sh
+    install -d -o hachimi-desk -g hachimi-desk -m 0700 /var/lib/hachimi/desktop/.hachimi-desktop-daemon
+    configure_desktop_service_env /etc/hachimi/desktop.env "$chrome"
+    runuser -u hachimi-desk -- test -x /opt/hachimi/deploy/hachimi-desktop-daemon.sh
+    source /opt/hachimi/deploy/hachimi-desktop-daemon.sh
+    desktop_node=$(resolve_desktop_node)
+    runuser -u hachimi-desk -- "$desktop_node" --input-type=module -e '
+        import { createRequire } from "node:module"
+        import { accessSync, constants } from "node:fs"
+        const cli = "/opt/hachimi/apps/server/src/desktop-daemon/cli.ts"
+        accessSync(cli, constants.R_OK)
+        createRequire(cli)("playwright-core")
+    '
     cat > /etc/hachimi/desktop.nft <<NFT
 add table inet hachimi_desktop
 flush table inet hachimi_desktop

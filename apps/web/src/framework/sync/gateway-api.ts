@@ -1,10 +1,11 @@
 import {
+  desktopFocusResponseSchema, desktopTicketV2ResponseSchema, desktopViewsResponseSchema,
   cronJobSchema, memoryStateSchema, messageV2Schema, permissionRequestSchema, primaryBootstrapSchema,
   primaryMessageResponseSchema, taskPanelResponseSchema, sessionConfigSchema, uploadedAttachmentSchema,
   v2CapabilitiesSchema, wsTicketSchema, taskSourceSchema, taskSourceTitleSchema, taskThreadBootstrapSchema, taskThreadSchema,
 } from '@hachimi/protocol'
 import type {
-  DesktopMode, PermissionDecision,
+  DesktopFocusRequest, DesktopMode, DesktopTicketRequest, PermissionDecision,
   PrimaryBootstrap, PrimaryMessageRequest, SessionConfigPatch, TaskThread, TaskThreadCreate,
 } from '@hachimi/protocol'
 import { automationApi } from './automation-api.ts'
@@ -42,8 +43,17 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     async desktopTicket(mode: DesktopMode, deviceId: string) {
       return wsTicketSchema.parse(await request('desktop/ticket', { method: 'POST', body: { mode, deviceId } }))
     },
-    async releaseDesktop(deviceId: string) {
-      await request('desktop/release', { method: 'POST', body: { deviceId } })
+    async desktopViews() {
+      return desktopViewsResponseSchema.parse(await request('desktop/views'))
+    },
+    async desktopTicketV2(params: Omit<DesktopTicketRequest, 'protocol'>) {
+      return desktopTicketV2ResponseSchema.parse(await request('desktop/ticket', { method: 'POST', body: { ...params, protocol: 2 } }))
+    },
+    async desktopFocus(params: DesktopFocusRequest) {
+      return desktopFocusResponseSchema.parse(await request('desktop/focus', { method: 'POST', body: params }))
+    },
+    async releaseDesktop(deviceId: string, leaseId?: number) {
+      await request('desktop/release', { method: 'POST', body: { deviceId, leaseId } })
     },
     async registerPushToken(token: string) {
       await request('push-tokens', { method: 'POST', body: { token } })
