@@ -3,7 +3,6 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { Page } from '@playwright/test'
 
 export const fixtureOrigin = (nonce: string) => 'https://vault-' + nonce + '.invalid'
-export const fixtureBootstrap = (nonce: string) => 'data:text/html,' + encodeURIComponent('<title>' + nonce + '</title>')
 
 export function submissionDigest(username: string, password: string, otp: string) {
   return createHash('sha256').update(JSON.stringify([username, password, otp])).digest('hex')
@@ -45,10 +44,13 @@ export async function serveVpsVaultFixture(nonce: string) {
   const { chromium } = await import('@playwright/test')
   const browser = await chromium.connectOverCDP('http://127.0.0.1:9222', { noDefaults: true, timeout: 5000 })
   try {
-    const bootstrap = fixtureBootstrap(nonce)
     const deadline = Date.now() + 45_000
     while (Date.now() < deadline) {
-      const page = browser.contexts().flatMap(context => context.pages()).find(candidate => candidate.url() === bootstrap)
+      let page: Page | undefined
+      for (const candidate of browser.contexts().flatMap(context => context.pages())) {
+        const title = await candidate.title().catch(() => '')
+        if (title === nonce) { page = candidate; break }
+      }
       if (!page) { await delay(100); continue }
       await serveVaultForms(page, fixtureOrigin(nonce))
       await page.evaluate(() => { document.title = 'fixture-ready' })

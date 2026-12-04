@@ -16,7 +16,7 @@ import { createDesktopMcpBridge, defaultDesktopMcpUrl } from '../../../apps/serv
 import { fillVaultBrowser, listVaultLogins, scrubDesktopReply } from '../../../apps/server/src/services/vault-browser-fill.ts'
 import { vaultEntries } from '../../../apps/server/src/services/vault-entries.ts'
 import { createDesktopControlClient } from '../../../apps/server/src/services/desktop-control-client.ts'
-import { fixtureBootstrap, fixtureOrigin, serveVpsVaultFixture, submissionDigest } from './smoke-desktop-vault.ts'
+import { fixtureOrigin, serveVpsVaultFixture, submissionDigest } from './smoke-desktop-vault.ts'
 import { createIsolation, startIsolatedServer, runIsolatedCommand } from './isolated-process.ts'
 
 const selfPath = fileURLToPath(import.meta.url)
@@ -209,7 +209,8 @@ async function waitForValue(session: Session, expression: string, expected: stri
 async function verifyVault(nonce: string, session: Session, scope: { scopeId: string; grantGen: number },
   control: ReturnType<typeof createDesktopControlClient>, signal: AbortSignal) {
   const origin = fixtureOrigin(nonce)
-  await session.callTool('browser_navigate', { url: fixtureBootstrap(nonce) }, signal)
+  await session.callTool('browser_navigate', { url: 'about:blank' }, signal)
+  await session.callTool('browser_evaluate', { function: `() => { document.title = ${JSON.stringify(nonce)} }` }, signal)
   await waitForValue(session, '() => document.title', 'fixture-ready', signal)
   const workDir = await mkdtemp(join(tmpdir(), 'hachimi-vault-smoke-'))
   try {
