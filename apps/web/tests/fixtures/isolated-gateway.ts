@@ -12,6 +12,7 @@ import type { IsolatedServerOptions } from '../../../../tools/hachimi-ctl/src/is
 import { createIsolation, runIsolatedCommand, startIsolatedServer } from '../../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { appsGateway } from '../../../../tools/hachimi-ctl/tests/support/apps-gateway.ts'
 import { startPlaywrightMcpFixture, submittedPixel } from '../../../../tools/hachimi-ctl/tests/support/playwright-mcp.ts'
+import { fixtureDesktopControl } from './desktop-control.ts'
 import { startRfbScreen } from '../../../../tools/hachimi-ctl/tests/support/rfb-screen.ts'
 
 type Server = Awaited<ReturnType<typeof startIsolatedServer>>
@@ -123,9 +124,18 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
         apps = await appsGateway(isolation.root, url, callback, ambientClock)
       }
       if (options.desktopEnabled) screen = await startRfbScreen()
-      if (options.desktopBrowser) browserMcp = await startPlaywrightMcpFixture({
-        onCall({ name }) { if (name === 'browser_click') screen?.paint(submittedPixel) },
-      })
+      if (options.desktopBrowser) {
+        let mainPixel = [132, 104, 82]
+        browserMcp = await startPlaywrightMcpFixture({
+          control: fixtureDesktopControl(view => screen?.paint(view.kind === 'main' ? mainPixel : [72, 113, 161])),
+          onCall({ name }) {
+            if (name === 'browser_click') {
+              mainPixel = submittedPixel
+              screen?.paint(mainPixel)
+            }
+          },
+        })
+      }
       if (options.projectFixtures && process.platform === 'darwin') {
         const root = await realpath(isolation.root)
         const roots = join(root, 'projects')

@@ -3,6 +3,28 @@ import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import { loginFillInput, totpFillInput, vaultLoginsInput } from './vault-browser-fill.ts'
 
 export const browserTool = /^browser_[a-z0-9_]+$/u
+export const allowedDesktopBrowserTools = new Set<string>([
+  'browser_navigate',
+  'browser_navigate_back',
+  'browser_snapshot',
+  'browser_click',
+  'browser_type',
+  'browser_fill_form',
+  'browser_press_key',
+  'browser_select_option',
+  'browser_hover',
+  'browser_drag',
+  'browser_wait_for',
+  'browser_take_screenshot',
+  'browser_evaluate',
+  'browser_tabs',
+  'browser_close',
+  'browser_handle_dialog',
+  'browser_file_upload',
+  'browser_console_messages',
+  'browser_network_requests',
+  'browser_resize',
+])
 const definition = z.looseObject({
   name: z.string().min(1).max(128), description: z.string().optional(), inputSchema: z.record(z.string(), z.unknown()),
 })
@@ -24,7 +46,7 @@ export async function discoverDesktopTools(bridge: DesktopMcpBridge, parent: Abo
     do {
       const listed = page.parse(await session.listTools(signal, cursor ? { cursor } : {}))
       for (const tool of listed.tools) {
-        if (!browserTool.test(tool.name) || vaultTools.some(({ name }) => name === tool.name)) continue
+        if (!allowedDesktopBrowserTools.has(tool.name) || vaultTools.some(({ name }) => name === tool.name)) continue
         if (tools.has(tool.name)) throw new Error('desktop_mcp_duplicate_tools')
         tools.set(tool.name, tool)
       }

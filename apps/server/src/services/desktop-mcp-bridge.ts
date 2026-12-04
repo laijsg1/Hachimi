@@ -79,10 +79,15 @@ async function readResult(response: Response, id: number) {
 
 type SessionState = { id?: string; version: string }
 
+export type DesktopMcpScopeHeaders = {
+  scopeId: string
+  grantGen: number
+}
+
 export function createDesktopMcpBridge(endpoint: string) {
   const target = desktopMcpTarget(endpoint)
 
-  async function openSession(parent: AbortSignal) {
+  async function openSession(parent: AbortSignal, scope?: DesktopMcpScopeHeaders) {
     const lifetime = new AbortController()
     const signal = AbortSignal.any([parent, lifetime.signal])
     let nextId = 0
@@ -93,6 +98,10 @@ export function createDesktopMcpBridge(endpoint: string) {
     function headersFor(state: SessionState) {
       const headers = new Headers({ accept, 'mcp-protocol-version': state.version })
       if (state.id) headers.set('mcp-session-id', state.id)
+      if (scope) {
+        headers.set('x-hachimi-scope-id', scope.scopeId)
+        headers.set('x-hachimi-scope-grant-gen', String(scope.grantGen))
+      }
       return headers
     }
 

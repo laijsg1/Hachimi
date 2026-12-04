@@ -1,6 +1,9 @@
 import type { McpServer } from '@agentclientprotocol/sdk'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
+import { taskChainId } from '../db/task-chains.ts'
+import { findTaskThread } from '../db/task-threads.ts'
+import { nextDesktopGrantGen } from '../db/runtime-state.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import { VaultError } from '../security/vault-store.ts'
 import type { BrokerGrant, DesktopBinding, createBrokerGrants } from './broker-grants.ts'
@@ -16,36 +19,59 @@ import { fillVaultBrowser, listVaultLogins, scrubDesktopReply } from './vault-br
 
 export type DesktopMount = { bridge: DesktopMcpBridge; lease: DesktopLease; tools: DesktopToolManifest }
 
-export function mountDesktop(grants: ReturnType<typeof createBrokerGrants>, url: string, task: TurnV2,
+function desktopScope(db: ReturnType<typeof openDatabase>, task: TurnV2) {
+  const thread = findTaskThread(db, task.sessionId)
+  const chain = !thread && taskChainId(db, task.id)
+  const scopeId = thread ? 'thread:' + task.sessionId : chain ? 'chain:' + chain : 'turn:' + task.id
+  const prompt = thread?.title ?? db.prepare('SELECT instruction FROM turn_inputs WHERE turn_id = ?').get(task.id)?.instruction
+  const label = (typeof prompt === 'string' && prompt.trim().split('\n')[0]?.slice(0, 64)) || '任务 ' + task.id.slice(0, 6)
+  return { scopeId, label, ownerId: scopeId, grantGen: nextDesktopGrantGen(db, scopeId) }
+}
+
+export function mountDesktop(db: ReturnType<typeof openDatabase>, grants: ReturnType<typeof createBrokerGrants>, url: string, task: TurnV2,
   { bridge, lease: desktop, tools }: DesktopMount, progress: TurnProgress, parent: AbortSignal, _existingCount: number,
   onExternalCall?: () => void) {
+  const control = desktop.control
+  const scope = control && desktopScope(db, task)
+  let activationAttempted = false
   let session: ReturnType<DesktopMcpBridge['openSession']> | undefined
   let release: (() => void) | undefined
   let closing: Promise<void> | undefined
   function close() {
     closing ??= (session?.then((opened) => opened.close(), () => undefined) ?? Promise.resolve())
-      .finally(() => release?.())
+      .finally(async () => {
+        try {
+          if (activationAttempted && control && scope) await control.revokeScope({ scopeId: scope.scopeId, grantGen: scope.grantGen, closeWindows: false })
+        } finally { release?.() }
+      })
     return closing
   }
   const grant = grants.issue({
     turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation,
-    desktopTools: structuredClone(tools),
+    desktopTools: structuredClone(tools), scopeId: scope?.scopeId, grantGen: scope?.grantGen, control,
     acquire() {
-      if (release) return 'acquired'
+      if (release) return desktop.manualControl() ? 'manual' : 'acquired'
       const lease = desktop.acquireAgent(task.id)
       if (lease.status === 'acquired') release = lease.release
       return lease.status
     },
     session(signal) {
       signal.throwIfAborted()
-      session ??= bridge.openSession(signal).catch((error: unknown) => {
+      session ??= (async () => {
+        if (control && scope) {
+          activationAttempted = true
+          await control.activateScope(scope, signal)
+          signal.throwIfAborted()
+        }
+        return bridge.openSession(signal, scope && { scopeId: scope.scopeId, grantGen: scope.grantGen })
+      })().catch((error: unknown) => {
         session = undefined
         throw error
       })
       return session
     },
   }, task, progress, parent, onExternalCall)
-  grant.signal.addEventListener('abort', () => { void close() }, { once: true })
+  grant.signal.addEventListener('abort', () => { void close().catch(() => process.stderr.write('桌面授权回收失败\n')) }, { once: true })
   const server = {
     type: 'http', name: 'hachimi_desktop', url,
     headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
@@ -86,7 +112,7 @@ export async function dispatchDesktop(grant: BrokerGrant, binding: DesktopBindin
     grant.progress.observe('正在操作云电脑浏览器…')
     grant.onExternalCall()
     if (call.name === 'browser_fill_vault_login' || call.name === 'browser_fill_vault_totp') {
-      return await fillVaultBrowser(db, vault, session, call.name, args, grant.signal, check)
+      return await fillVaultBrowser(db, vault, session, call.name, args, grant.signal, check, binding)
     }
     const result = await session.callTool(call.name, args, grant.signal)
     check()

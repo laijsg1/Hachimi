@@ -52,7 +52,7 @@ function Workbench({ view, drawer, setDrawer }: {
   const agyStatus = agyAuth.status
   const agyLoginNeeded = connected && agyStatus?.state === 'signed_out' && agyStatus.canManage
   const desktopEnabled = Boolean(capabilities?.desktopEnabled)
-  const screen = useDesktopScreen(preferences, desktopEnabled)
+  const screen = useDesktopScreen(preferences, desktopEnabled, view.desktopUpdates)
   const constrained = narrowDesktop && screen.opened
   const mode = constrained ? 'maximized' : layout.mode
   const solo = Boolean(selected && (!desktop || mode === 'maximized'))

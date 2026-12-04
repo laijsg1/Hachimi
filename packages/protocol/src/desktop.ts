@@ -2,7 +2,38 @@ import { z } from 'zod'
 
 export const desktopModeSchema = z.enum(['view', 'takeover'])
 export const desktopDeviceSchema = z.strictObject({ deviceId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/u) })
-export const desktopTicketRequestSchema = desktopDeviceSchema.extend({ mode: desktopModeSchema })
+const scopeId = z.string().min(1).max(128)
+const counter = z.number().int().min(0)
+const targetIdentity = { expectedOwnerId: scopeId.optional(), expectedIncarnation: counter.optional() }
+const leaseId = z.number().int().positive()
+
+export const desktopTicketRequestSchema = desktopDeviceSchema.extend({
+  mode: desktopModeSchema, protocol: z.literal(2).optional(), scopeId: scopeId.optional(), ...targetIdentity,
+})
+export const desktopViewSchema = z.strictObject({
+  scopeId, label: z.string(), kind: z.enum(['main', 'worker']), ownerId: z.string().min(1),
+  incarnation: counter, tabCount: counter, activeUrl: z.string(), activeTitle: z.string(),
+  needsAttention: z.boolean(), windowAlive: z.boolean(), lastActiveAtMs: counter,
+})
+export const desktopViewsResponseSchema = z.strictObject({
+  views: z.array(desktopViewSchema), focusedScopeId: z.string().min(1), leaseId: z.number().int().nullable(),
+  controlledByDeviceId: z.string().nullable(),
+  state: z.enum(['none', 'acquiring', 'ticketed', 'consumed', 'connected', 'switching', 'grace']),
+  cdpConnected: z.boolean(), browserEpoch: counter, revision: counter,
+})
+export const desktopTicketV2ResponseSchema = z.strictObject({
+  ticket: z.string().min(1), expiresAtMs: z.number().int().positive(),
+  leaseId: leaseId.optional(), scopeId: z.string().min(1), revision: counter,
+})
+export const desktopFocusRequestSchema = desktopDeviceSchema.extend({
+  leaseId, scopeId, ...targetIdentity, cutoverSeq: z.number().int().positive().optional(),
+})
+export const desktopFocusResponseSchema = z.strictObject({ ok: z.literal(true), scopeId: z.string().min(1), revision: counter })
+export const desktopReleaseRequestSchema = desktopDeviceSchema.extend({ leaseId: leaseId.optional() })
 export const capabilitiesSchema = z.strictObject({ desktopEnabled: z.boolean() })
 
 export type DesktopMode = z.infer<typeof desktopModeSchema>
+export type DesktopView = z.infer<typeof desktopViewSchema>
+export type DesktopViewsResponse = z.infer<typeof desktopViewsResponseSchema>
+export type DesktopFocusRequest = z.infer<typeof desktopFocusRequestSchema>
+export type DesktopTicketRequest = z.infer<typeof desktopTicketRequestSchema>

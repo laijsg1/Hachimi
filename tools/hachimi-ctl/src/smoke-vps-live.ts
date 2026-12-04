@@ -1,14 +1,13 @@
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { createServer as createHttpsServer } from 'node:https'
-import { createServer as createNetServer } from 'node:net'
+import { createServer, type ServerResponse } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WebSocket } from 'ws'
-import { v2CapabilitiesSchema, vaultEntryCreateSchema, vaultEntrySchema, wsTicketSchema } from '@hachimi/protocol'
+import { v2CapabilitiesSchema, vaultEntryCreateSchema, vaultEntrySchema, desktopViewsResponseSchema, desktopTicketV2ResponseSchema, desktopFocusResponseSchema, type DesktopView } from '@hachimi/protocol'
 import { readRouterFirewallReceipt } from '../../../apps/server/src/acp/router-vps.ts'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
 import { generateTotp } from '../../../apps/server/src/security/totp.ts'
@@ -16,11 +15,10 @@ import { createVaultStore } from '../../../apps/server/src/security/vault-store.
 import { createDesktopMcpBridge, defaultDesktopMcpUrl } from '../../../apps/server/src/services/desktop-mcp-bridge.ts'
 import { fillVaultBrowser, listVaultLogins, scrubDesktopReply } from '../../../apps/server/src/services/vault-browser-fill.ts'
 import { vaultEntries } from '../../../apps/server/src/services/vault-entries.ts'
-import { runIsolatedCommand, startIsolatedProcess } from './isolated-process.ts'
+import { createDesktopControlClient } from '../../../apps/server/src/services/desktop-control-client.ts'
+import { fixtureBootstrap, fixtureOrigin, serveVpsVaultFixture, submissionDigest } from './smoke-desktop-vault.ts'
+import { createIsolation, startIsolatedServer, runIsolatedCommand } from './isolated-process.ts'
 
-const root = fileURLToPath(new URL('../../..', import.meta.url))
-const certPath = join(root, 'apps/server/tests/fixtures/outbound-tls-cert.pem')
-const keyPath = join(root, 'apps/server/tests/fixtures/outbound-tls-key.pem')
 const selfPath = fileURLToPath(import.meta.url)
 
 function assertCondition(condition: unknown, message: string): asserts condition {
@@ -61,17 +59,6 @@ async function checkAppArmor() {
   return { readable: profiles.length > 0, executor, tool }
 }
 
-async function reservePort() {
-  const server = createNetServer()
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const address = server.address()
-  server.close()
-  await once(server, 'close')
-  assertCondition(address && typeof address !== 'string', 'unable_to_reserve_port')
-  return address.port
-}
-
 function rfbPointerEvent(x: number, y: number, mask: number) {
   const buf = Buffer.alloc(6)
   buf[0] = 5
@@ -89,15 +76,18 @@ function rfbKeyEvent(keysym: number, down: boolean) {
   return buf
 }
 
-async function sendVncText(gatewayUrl: string, token: string, text: string) {
+async function sendVncText(gatewayUrl: string, token: string, text: string, first: DesktopView, next: DesktopView, checkFence: () => Promise<void>) {
   const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' }
+  const deviceId = 'smoke-' + text
+  const identity = (view: DesktopView) => ({ scopeId: view.scopeId, expectedOwnerId: view.ownerId, expectedIncarnation: view.incarnation })
   const ticketRes = await fetch(gatewayUrl + '/api/desktop/ticket', {
-    method: 'POST', headers, body: JSON.stringify({ mode: 'takeover', deviceId: 'smoke-vps-live' }),
+    method: 'POST', headers, body: JSON.stringify({ mode: 'takeover', protocol: 2, deviceId, ...identity(first) }),
   })
   assertCondition(ticketRes.ok, 'desktop_ticket_failed_' + ticketRes.status)
-  const { ticket } = wsTicketSchema.parse(await ticketRes.json())
+  const { ticket, leaseId } = desktopTicketV2ResponseSchema.parse(await ticketRes.json())
+  assertCondition(leaseId, 'missing_lease_id')
   const wsUrl = gatewayUrl.replace(/^http/u, 'ws') + '/ws/vnc?' + new URLSearchParams({ ticket })
-  const ws = new WebSocket(wsUrl)
+  const ws = new WebSocket(wsUrl, { handshakeTimeout: 5000 })
   const frames: Buffer[] = []
   ws.on('message', (data) => {
     if (Buffer.isBuffer(data)) frames.push(data)
@@ -120,7 +110,7 @@ async function sendVncText(gatewayUrl: string, token: string, text: string) {
     ws.send(Buffer.from('RFB 003.008\n', 'ascii'))
     const secTypes = await waitBytes(2)
     const count = secTypes[0] ?? 0
-    assertCondition(count > 0 && secTypes.subarray(1, 1 + count).includes(1), 'rfb_security_none_missing')
+    assertCondition(count > 0 && (await waitBytes(1 + count)).subarray(1, 1 + count).includes(1), 'rfb_security_none_missing')
     frames.length = 0
     ws.send(Buffer.from([1]))
     const secResult = await waitBytes(4)
@@ -131,199 +121,219 @@ async function sendVncText(gatewayUrl: string, token: string, text: string) {
     const width = serverInit.readUInt16BE(0)
     const height = serverInit.readUInt16BE(2)
     assertCondition(width >= 640 && height >= 480, 'unexpected_vnc_geometry_' + width + 'x' + height)
-    const cx = Math.floor(width / 2)
-    const cy = Math.floor(height / 2)
-    ws.send(rfbPointerEvent(cx, cy, 0))
-    ws.send(rfbPointerEvent(cx, cy, 1))
-    ws.send(rfbPointerEvent(cx, cy, 0))
-    await new Promise((r) => setTimeout(r, 150))
-    for (const ch of text) {
-      const code = ch.charCodeAt(0)
-      ws.send(rfbKeyEvent(code, true))
-      ws.send(rfbKeyEvent(code, false))
+    await waitBytes(24 + serverInit.readUInt32BE(20))
+    async function sendFenceBarrier() {
+      const payload = randomBytes(8)
+      const fence = Buffer.alloc(9 + payload.length)
+      fence[0] = 248
+      fence.writeUInt32BE(0x80000001, 4)
+      fence[8] = payload.length
+      payload.copy(fence, 9)
+      ws.send(fence)
+      const deadline = Date.now() + 5000
+      while (Date.now() < deadline) {
+        for (const frame of frames.splice(0)) {
+          if (frame[0] !== 248 || frame.length < 9) continue
+          const flags = frame.readUInt32BE(4)
+          if (flags & 0x80000000) {
+            const reply = Buffer.from(frame)
+            reply.writeUInt32BE(flags & 3, 4)
+            ws.send(reply)
+          } else if ((flags & 1) && frame.subarray(9).equals(payload)) return
+        }
+        await delay(25)
+      }
+      throw new Error('vnc_input_fence_timeout')
     }
-    await new Promise((r) => setTimeout(r, 300))
-    return { width, height }
+    frames.length = 0
+    // A client BlockBefore reply proves TigerVNC has consumed the pointer click & keystrokes before
+    // the independent HTTP focus request can close the gateway input gate.
+    async function typeAndDrain(word: string) {
+      const x = Math.floor(width / 2)
+      const y = Math.floor(height / 2)
+      for (const mask of [0, 1, 0]) ws.send(rfbPointerEvent(x, y, mask))
+      await sendFenceBarrier()
+      // Allow Chromium's renderer to process the X11 click & focus the textarea before keystrokes arrive.
+      await delay(150)
+      for (const ch of word) {
+        ws.send(rfbKeyEvent(ch.charCodeAt(0), true))
+        ws.send(rfbKeyEvent(ch.charCodeAt(0), false))
+      }
+      await sendFenceBarrier()
+    }
+    const encodings = Buffer.from([2, 0, 0, 1, 0, 0, 0, 0])
+    encodings.writeInt32BE(-312, 4)
+    ws.send(encodings)
+    await checkFence()
+    await typeAndDrain(text + 'a')
+    ws.send(JSON.stringify({ type: 'hachimi.cutover', cutoverSeq: 1 }))
+    const focus = await fetch(gatewayUrl + '/api/desktop/focus', {
+      method: 'POST', headers, body: JSON.stringify({ deviceId, leaseId, ...identity(next), cutoverSeq: 1 }),
+      signal: AbortSignal.timeout(12_000),
+    })
+    assertCondition(focus.ok && desktopFocusResponseSchema.parse(await focus.json()).scopeId === next.scopeId, 'cutover_failed')
+    await typeAndDrain(text + 'b')
   } finally {
-    ws.close()
-    await fetch(gatewayUrl + '/api/desktop/release', {
-      method: 'POST', headers, body: JSON.stringify({ deviceId: 'smoke-vps-live' }),
-    }).catch(() => undefined)
+    try {
+      const released = await fetch(gatewayUrl + '/api/desktop/release', {
+        method: 'POST', headers, body: JSON.stringify({ deviceId, leaseId }), signal: AbortSignal.timeout(5000),
+      })
+      assertCondition(released.status === 204, 'desktop_release_failed')
+    } finally { ws.terminate() }
   }
 }
 
-async function runDesktopVncProbe(gatewayUrl: string, token: string, probeWord: string) {
+type Session = Awaited<ReturnType<ReturnType<typeof createDesktopMcpBridge>['openSession']>>
+
+async function observed(session: Session, expression: string, signal: AbortSignal) {
+  const result = await session.callTool('browser_evaluate', { function: expression }, signal) as { content?: { text?: string }[] }
+  const text = result.content?.[0]?.text
+  assertCondition(typeof text === 'string' && text.startsWith('### Result\n'), 'unexpected_browser_evaluate_result')
+  return JSON.parse(text.slice('### Result\n'.length)) as unknown
+}
+
+async function waitForValue(session: Session, expression: string, expected: string, signal: AbortSignal) {
+  const deadline = Date.now() + 10_000
+  do {
+    try {
+      if (await observed(session, expression, signal) === expected) return
+    } catch (error) {
+      if (signal.aborted) throw error
+      // Transient navigation (e.g. Execution context was destroyed) can occur right after form submit.
+    }
+    await delay(100, undefined, { signal })
+  } while (Date.now() < deadline)
+  throw new Error('desktop_page_did_not_reach_expected_state')
+}
+
+async function verifyVault(nonce: string, session: Session, scope: { scopeId: string; grantGen: number },
+  control: ReturnType<typeof createDesktopControlClient>, signal: AbortSignal) {
+  const origin = fixtureOrigin(nonce)
+  await session.callTool('browser_navigate', { url: fixtureBootstrap(nonce) }, signal)
+  await waitForValue(session, '() => document.title', 'fixture-ready', signal)
+  const workDir = await mkdtemp(join(tmpdir(), 'hachimi-vault-smoke-'))
+  try {
+    using db = openDatabase(join(workDir, 'vault.sqlite'))
+    const keyPath = join(workDir, 'vault.keys.json')
+    await writeFile(keyPath, JSON.stringify({ currentKeyId: 'k1', keys: { k1: randomBytes(32).toString('base64') } }), { mode: 0o600 })
+    const vault = createVaultStore(workDir, keyPath)
+    const password = randomBytes(24).toString('hex')
+    const seed = Array.from(randomBytes(32), byte => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[byte % 32]).join('')
+    const username = 'smoke@example.test'
+    const entry = vaultEntries(db, vault, () => {}).create(vaultEntryCreateSchema.parse({
+      kind: 'login', label: 'Smoke', siteOrigin: origin, username, password, totpSeed: seed,
+    }))
+    assertCondition(JSON.stringify(listVaultLogins(db, vault, {})).includes(entry.id), 'vault_entry_missing')
+    await session.callTool('browser_navigate', { url: origin + '/login' }, signal)
+    const binding = { ...scope, control: {
+      async vaultInspect(...args: Parameters<typeof control.vaultInspect>) {
+        const inspected = await control.vaultInspect(...args).catch(() => { throw new Error('transactional_inspect_required') })
+        assertCondition(inspected.origin === origin, 'vault_inspect_wrong_origin')
+        return inspected
+      },
+      vaultFill: control.vaultFill,
+    } }
+    const fill = (name: 'browser_fill_vault_login' | 'browser_fill_vault_totp', selectors: object) => fillVaultBrowser(db, vault, session, name,
+      { credentialId: entry.id, ...selectors }, signal, () => signal.throwIfAborted(), binding)
+    await fill('browser_fill_vault_login', { usernameSelector: '#u', submitSelector: '#next' })
+    await waitForValue(session, '() => location.pathname', '/password', signal)
+    await fill('browser_fill_vault_login', { passwordSelector: '#p', submitSelector: '#go' })
+    await waitForValue(session, '() => location.pathname', '/otp', signal)
+    const started = Date.now()
+    await fill('browser_fill_vault_totp', {})
+    await session.callTool('browser_evaluate', { function: '() => { document.querySelector("#verify").click() }' }, signal)
+    await waitForValue(session, '() => location.pathname', '/done', signal)
+    const digest = await observed(session, '() => document.querySelector("output").textContent', signal)
+    const codes = [generateTotp(seed, started).code, generateTotp(seed).code]
+    const usedCode = codes.find(code => submissionDigest(username, password, code) === digest)
+    assertCondition(usedCode, 'vault_submission_mismatch')
+    const scrubbed = JSON.stringify(scrubDesktopReply(vault, { text: password + ' ' + usedCode }))
+    assertCondition(!scrubbed.includes(password) && !scrubbed.includes(usedCode), 'vault_redaction_failed')
+  } finally { await rm(workDir, { recursive: true, force: true }) }
+}
+
+async function navigateConcurrently(sessions: Session[], nonce: string, signal: AbortSignal) {
+  const waiting = new Map<string, ServerResponse>()
+  const labels = ['a', 'b']
+  const server = createServer((req, res) => {
+    const label = labels.find(id => req.url === '/' + nonce + '/' + id)
+    if (!label || waiting.has(label)) return res.writeHead(404).end()
+    waiting.set(label, res)
+    // Neither navigation can return until both scoped tool calls reach the server.
+    if (waiting.size === labels.length) for (const [id, reply] of waiting) {
+      reply.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' })
+      reply.end('<title>' + nonce + id + '</title><textarea autofocus style="position:fixed;inset:0;width:100%;height:100%"></textarea>')
+    }
+  })
+  server.listen(0, '127.0.0.1')
+  try {
+    await once(server, 'listening', { signal })
+    const address = server.address()
+    assertCondition(address && typeof address === 'object', 'concurrency_target_not_listening')
+    await Promise.all(sessions.map((session, i) => session.callTool('browser_navigate',
+      { url: 'http://127.0.0.1:' + address.port + '/' + nonce + '/' + labels[i] }, signal)))
+    assertCondition(waiting.size === 2, 'worker_navigations_did_not_overlap')
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+}
+
+async function runDesktopProbe(gatewayUrl: string, token: string, nonce: string) {
   const endpoint = process.env.HACHIMI_DESKTOP_MCP_URL ?? defaultDesktopMcpUrl
   const bridge = createDesktopMcpBridge(endpoint)
-  const controller = new AbortController()
-  const session = await bridge.openSession(controller.signal)
-  try {
-    const html = '<!doctype html><html><body style="margin:0"><textarea id="vnc-probe" style="position:fixed;inset:0;width:100vw;height:100vh;font-size:24px" autofocus></textarea></body></html>'
-    await session.callTool('browser_navigate', { url: 'data:text/html,' + encodeURIComponent(html) }, controller.signal)
-    await session.callTool('browser_snapshot', {}, controller.signal)
-    await session.callTool('browser_click', { target: 'e1' }, controller.signal)
-    await session.callTool('browser_evaluate', {
-      function: '() => { const el = document.getElementById("vnc-probe"); if (el) { el.value = ""; el.focus(); } return el ? "focused" : "missing"; }',
-    }, controller.signal)
-    const vnc = await sendVncText(gatewayUrl, token, probeWord)
-    const result = await session.callTool('browser_evaluate', {
-      function: '() => document.getElementById("vnc-probe")?.value ?? ""',
-    }, controller.signal)
-    console.log(JSON.stringify({ ok: true, vnc, result }))
-  } finally {
-    await session.close()
-    controller.abort()
+  const control = createDesktopControlClient(endpoint)
+  const stop = new AbortController()
+  const interrupt = () => stop.abort()
+  process.once('SIGTERM', interrupt)
+  process.once('SIGINT', interrupt)
+  const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(100_000)])
+  const scopes = ['a', 'b'].map(label => {
+    const scopeId = 'smoke-' + nonce + '-' + label
+    return { scopeId, label, ownerId: scopeId, grantGen: 1 }
+  })
+  const sessions: Session[] = []
+  async function views(requestSignal = signal) {
+    const response = await fetch(gatewayUrl + '/api/desktop/views', { headers: { authorization: 'Bearer ' + token }, signal: requestSignal })
+    assertCondition(response.ok, 'desktop_views_failed')
+    return desktopViewsResponseSchema.parse(await response.json())
   }
-}
-
-async function invokeDesktopVncProbe(gatewayUrl: string, token: string, probeWord: string) {
-  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0
-  const cmd = isRoot ? 'runuser' : process.execPath
-  const args = isRoot
-    ? ['-u', 'hachimi-gw', '--', process.execPath, selfPath, '--desktop-vnc-probe', gatewayUrl, probeWord]
-    : [selfPath, '--desktop-vnc-probe', gatewayUrl, probeWord]
-  const res = await runIsolatedCommand(cmd, args, {
-    env: {
-      PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-      LANG: 'C.UTF-8',
-      HACHIMI_VPS_TOKEN: token,
-    },
-  })
-  assertCondition(res.exitCode === 0, 'desktop_vnc_probe_failed: ' + (res.errors || res.output))
-  const lastLine = res.output.split(/\r?\n/u).filter(Boolean).at(-1) ?? '{}'
-  return JSON.parse(lastLine) as { ok?: boolean; vnc?: { width: number; height: number }; result?: unknown }
-}
-
-async function verifyVaultLoginHeadlessOnVps() {
-  const mcpBin = [
-    await readEnvValue('/etc/hachimi/desktop.env', 'HACHIMI_PLAYWRIGHT_MCP'),
-    '/usr/local/bin/playwright-mcp',
-    '/usr/bin/playwright-mcp',
-    join(root, 'node_modules/.bin/playwright-mcp'),
-  ].find((candidate) => candidate && existsSync(candidate))
-  const chromeBin = [
-    await readEnvValue('/etc/hachimi/desktop.env', 'HACHIMI_CHROME'),
-    '/usr/bin/google-chrome-stable',
-    '/usr/bin/chromium',
-  ].find((candidate) => candidate && existsSync(candidate))
-  assertCondition(mcpBin && chromeBin, 'missing_vps_playwright_mcp_or_chrome')
-
-  const [cert, key] = await Promise.all([readFile(certPath), readFile(keyPath)])
-  const state = { username: '', password: '', otp: '' }
-  const target = createHttpsServer({ cert, key }, (req, res) => {
-    const url = new URL(req.url ?? '/', 'https://127.0.0.1')
-    const chunks: Buffer[] = []
-    req.on('data', (c: Buffer) => chunks.push(c))
-    req.on('end', () => {
-      const params = new URLSearchParams(Buffer.concat(chunks).toString('utf8'))
-      if (url.pathname === '/login') {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-        res.end('<!doctype html><html><body><form method="post" action="/step2"><input type="hidden" name="action" value="u"><input id="u" name="u" type="email"><button id="next" type="submit">Next</button></form></body></html>')
-      } else if (url.pathname === '/step2') {
-        state.username = params.get('u') ?? ''
-        res.writeHead(302, { location: '/password' })
-        res.end()
-      } else if (url.pathname === '/password') {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-        res.end('<!doctype html><html><body><form method="post" action="/step3"><input type="hidden" name="action" value="p"><input id="p" name="p" type="password"><button id="go" type="submit">Go</button></form></body></html>')
-      } else if (url.pathname === '/step3') {
-        state.password = params.get('p') ?? ''
-        res.writeHead(302, { location: '/otp' })
-        res.end()
-      } else if (url.pathname === '/otp') {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-        res.end('<!doctype html><html><body><form method="post" action="/done"><div class="otp">' + Array.from({ length: 6 }, (_, i) => `<input id="d${i}" name="d${i}" maxlength="1">`).join('') + '</div><button id="verify" type="submit">Verify</button></form></body></html>')
-      } else if (url.pathname === '/done') {
-        state.otp = Array.from({ length: 6 }, (_, i) => params.get('d' + i) ?? '').join('')
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-        res.end('<!doctype html><html><body><h1>OK</h1></body></html>')
-      } else {
-        res.writeHead(404)
-        res.end()
-      }
-    })
-  })
-  target.listen(0, '127.0.0.1')
-  await once(target, 'listening')
-  const address = target.address()
-  assertCondition(address && typeof address !== 'string', 'target_bind_failed')
-  const origin = 'https://127.0.0.1:' + address.port
-  const port = await reservePort()
-  const endpoint = 'http://127.0.0.1:' + port + '/mcp'
-  const workDir = await mkdtemp(join(tmpdir(), 'hachimi-vps-vault-'))
-  let mcpLogs = ''
-  const proc = startIsolatedProcess(mcpBin, [
-    '--headless', '--isolated', '--ignore-https-errors', '--no-sandbox',
-    '--host', '127.0.0.1', '--port', String(port), '--output-dir', join(workDir, 'mcp-out'), '--executable-path', chromeBin,
-  ], { env: { PATH: process.env.PATH, HOME: workDir, LANG: 'C.UTF-8' }, onOutput: (c) => { mcpLogs += c } })
-  const controller = new AbortController()
   try {
-    const deadline = Date.now() + 15_000
-    while (Date.now() < deadline) {
-      assertCondition(proc.child.exitCode === null, 'vps_mcp_exited_early: ' + mcpLogs)
-      try {
-        const probe = await fetch(endpoint, { signal: AbortSignal.timeout(1000) })
-        await probe.body?.cancel().catch(() => undefined)
-        break
-      } catch {
-        await new Promise((r) => setTimeout(r, 100))
-      }
+    for (const scope of scopes) {
+      await control.activateScope(scope, signal)
+      sessions.push(await bridge.openSession(signal, scope))
     }
-    using db = openDatabase(join(workDir, 'vault.sqlite'))
-    const kPath = join(workDir, 'vault.keys.json')
-    await writeFile(kPath, JSON.stringify({ currentKeyId: 'k1', keys: { k1: randomBytes(32).toString('base64') } }), { mode: 0o600 })
-    const vault = createVaultStore(workDir, kPath)
-    const entries = vaultEntries(db, vault, () => undefined)
-    const password = 'vps_pw_' + randomBytes(12).toString('hex')
-    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
-    const seed = Array.from(randomBytes(32), (b) => alphabet[b % alphabet.length]).join('')
-    const entry = entries.create(vaultEntryCreateSchema.parse({
-      kind: 'login', label: 'VPS Live Login', siteOrigin: origin + '/login',
-      username: 'vps-smoke@example.test', password, totpSeed: seed.match(/.{4}/gu)!.join(' '),
-    }))
-    const bridge = createDesktopMcpBridge(endpoint)
-    const session = await bridge.openSession(controller.signal)
-    try {
-      const listed = JSON.stringify(listVaultLogins(db, vault, {}))
-      assertCondition(listed.includes(entry.id) && !listed.includes(password), 'list_vault_logins_invalid')
-      await session.callTool('browser_navigate', { url: origin + '/login' }, controller.signal)
-      const r1 = await fillVaultBrowser(db, vault, session, 'browser_fill_vault_login',
-        { credentialId: entry.id, usernameSelector: '#u', submitSelector: '#next' }, controller.signal, () => undefined)
-      assertCondition(JSON.parse(r1.content[0]!.text).step === 'username', 'step1_failed')
-      const waitPath = async (expected: string) => {
-        const end = Date.now() + 8000
-        while (Date.now() < end) {
-          const cur = JSON.stringify(await session.callTool('browser_evaluate', { function: '() => location.pathname' }, controller.signal))
-          if (cur.includes(expected)) return
-          await new Promise((r) => setTimeout(r, 100))
+    await navigateConcurrently(sessions, nonce, signal)
+    const state = await views()
+    const [a, b] = scopes.map(scope => state.views.find(view => view.scopeId === scope.scopeId && view.windowAlive
+      && view.ownerId === scope.ownerId && view.activeTitle === nonce + scope.label))
+    assertCondition(a && b && a.scopeId !== b.scopeId, 'two_scoped_windows_missing')
+    await sendVncText(gatewayUrl, token, nonce, a, b, async () => {
+      const fenced = await control.getStatus(signal)
+      assertCondition(fenced.daemonFence === 'fenced' && fenced.focusedScopeId === a.scopeId, 'takeover_fence_missing')
+      await Promise.all(sessions.map(async session => {
+        const deadline = AbortSignal.timeout(2000)
+        try {
+          await session.callTool('browser_evaluate', { function: '() => { document.title = "unexpected-worker-effect" }' }, deadline)
+        } catch (error) {
+          if (deadline.aborted && !signal.aborted) return
+          throw error
         }
-        throw new Error('navigation_timeout_' + expected)
-      }
-      await waitPath('/password')
-      const r2 = await fillVaultBrowser(db, vault, session, 'browser_fill_vault_login',
-        { credentialId: entry.id, passwordSelector: '#p', submitSelector: '#go' }, controller.signal, () => undefined)
-      assertCondition(JSON.parse(r2.content[0]!.text).step === 'password', 'step2_failed')
-      await waitPath('/otp')
-      const started = Date.now()
-      await fillVaultBrowser(db, vault, session, 'browser_fill_vault_totp', { credentialId: entry.id }, controller.signal, () => undefined)
-      await session.callTool('browser_evaluate', { function: '() => document.querySelector("#verify").click()' }, controller.signal)
-      await waitPath('/done')
-      assertCondition(state.username === 'vps-smoke@example.test', 'submitted_username_mismatch')
-      assertCondition(state.password === password, 'submitted_password_mismatch')
-      const validCodes = [generateTotp(seed, started).code, generateTotp(seed).code]
-      assertCondition(validCodes.includes(state.otp), 'submitted_otp_mismatch')
-      const scrubbed = JSON.stringify(scrubDesktopReply(vault, { text: password + ' ' + state.otp }))
-      assertCondition(!scrubbed.includes(password) && !scrubbed.includes(state.otp), 'secret_leak_detected')
-      return true
-    } finally {
-      await session.close()
-    }
+        throw new Error('worker_executed_during_human_takeover')
+      }))
+    })
+    await Promise.all(sessions.map((session, i) => waitForValue(session, '() => document.title', nonce + scopes[i]!.label, signal)))
+    await Promise.all(sessions.map((session, i) => waitForValue(session, '() => document.querySelector("textarea").value', nonce + scopes[i]!.label, signal)))
+    await verifyVault(nonce, sessions[0]!, scopes[0]!, control, signal)
   } finally {
-    controller.abort()
-    await proc.stop()
-    target.close()
-    await once(target, 'close')
-    await rm(workDir, { recursive: true, force: true })
+    try { await Promise.all(sessions.map(session => session.close())) }
+    finally {
+      process.off('SIGTERM', interrupt)
+      process.off('SIGINT', interrupt)
+      const revoked = await Promise.allSettled(scopes.map(scope => control.revokeScope({ ...scope, closeWindows: true })))
+      assertCondition(revoked.every(result => result.status === 'fulfilled' && result.value.ok && !result.value.ignored), 'desktop_scope_cleanup_failed')
+      assertCondition(!(await views(AbortSignal.timeout(5000))).views.some(view => scopes.some(scope => scope.scopeId === view.scopeId)), 'desktop_windows_left_open')
+    }
   }
 }
 
@@ -347,19 +357,19 @@ async function verifyGatewayVaultCrud(gatewayUrl: string, token: string) {
     assertCondition(listText.includes(created.id) && !listText.includes(password) && !listText.includes(seed), 'gateway_vault_leak')
     return true
   } finally {
-    await fetch(gatewayUrl + '/api/vault/entries/' + created.id, { method: 'DELETE', headers }).catch(() => undefined)
+    const deleted = await fetch(gatewayUrl + '/api/vault/entries/' + created.id, { method: 'DELETE', headers })
+    assertCondition(deleted.ok, 'isolated_vault_delete_failed')
   }
 }
 
 async function main() {
-  const probeIdx = process.argv.indexOf('--desktop-vnc-probe')
-  if (probeIdx !== -1) {
-    const gatewayUrl = process.argv[probeIdx + 1]
-    const probeWord = process.argv[probeIdx + 2]
+  const [mode, nonce, url] = process.argv.slice(2)
+  if (mode === '--vault-fixture' || mode === '--desktop-probe') {
+    assertCondition(nonce && /^[a-f0-9]{24}$/u.test(nonce), 'invalid_probe_nonce')
+    if (mode === '--vault-fixture') return serveVpsVaultFixture(nonce)
     const token = process.env.HACHIMI_VPS_TOKEN
-    assertCondition(gatewayUrl && probeWord && token, 'invalid_probe_args')
-    await runDesktopVncProbe(gatewayUrl, token, probeWord)
-    return
+    assertCondition(url && token, 'missing_probe_gateway')
+    return runDesktopProbe(url, token, nonce)
   }
 
   if (process.platform !== 'linux' && !process.argv.includes('--allow-non-linux')) {
@@ -372,6 +382,8 @@ async function main() {
   const gatewayUrl = (process.env.HACHIMI_VPS_URL ?? ('http://127.0.0.1:' + (gwPort || '8787'))).replace(/\/+$/u, '')
   const token = process.env.HACHIMI_VPS_TOKEN ?? await readEnvValue('/etc/hachimi/gateway/gateway.env', 'HACHIMI_AUTH_TOKEN')
   assertCondition(token, 'missing_gateway_bearer_token')
+  // Authenticating a paired device updates its last-seen row in the production DB.
+  assertCondition(!/^hch_dev_[\w-]{43}$/u.test(token), 'smoke_requires_gateway_bearer_instead_of_device_token')
 
   const healthDeadline = Date.now() + 15_000
   let healthOk = false
@@ -419,16 +431,30 @@ async function main() {
   const coordPort = Number(await readEnvValue('/etc/hachimi/gateway/gateway.env', 'HACHIMI_ROUTER_COORD_PORT') ?? 18791)
   const routerFirewall = Boolean(readRouterFirewallReceipt(coordPort))
 
-  const vaultCrudVerified = capabilities.vaultStatus === 'ready' ? await verifyGatewayVaultCrud(gatewayUrl, token) : false
+  let vaultCrudVerified = false
+  if (capabilities.vaultStatus === 'ready') {
+    const isolation = await createIsolation()
+    try {
+      const vaultKeysPath = join(isolation.root, 'vault.keys.json')
+      await writeFile(vaultKeysPath, JSON.stringify({ currentKeyId: 'k1', keys: { k1: randomBytes(32).toString('base64') } }), { mode: 0o600 })
+      const isolated = await startIsolatedServer(isolation, 'http://127.0.0.1:9000', { vaultKeysPath, heartbeat: false })
+      try { vaultCrudVerified = await verifyGatewayVaultCrud(isolated.url, isolated.authToken) }
+      finally { await isolated.stop() }
+    } finally { await isolation.cleanup() }
+  }
 
-  let vncKeystrokesVerified = false
-  let vaultMcpVerified = false
-  if (capabilities.desktopEnabled && capabilities.desktopAutomationEnabled) {
-    const probeWord = 'hachimi' + randomBytes(2).toString('hex')
-    const vncProbe = await invokeDesktopVncProbe(gatewayUrl, token, probeWord)
-    assertCondition(JSON.stringify(vncProbe.result).includes(probeWord), 'vnc_keystrokes_not_received_in_chrome: ' + JSON.stringify(vncProbe))
-    vncKeystrokesVerified = true
-    vaultMcpVerified = await verifyVaultLoginHeadlessOnVps()
+  if (capabilities.desktopEnabled) {
+    assertCondition(capabilities.desktopAutomationEnabled, 'desktop_daemon_unavailable')
+    const id = randomBytes(12).toString('hex')
+    const endpoint = await readEnvValue('/etc/hachimi/gateway/gateway.env', 'HACHIMI_DESKTOP_MCP_URL') ?? defaultDesktopMcpUrl
+    const results = await Promise.all([
+      runIsolatedCommand('runuser', ['-u', 'hachimi-desk', '--', process.execPath, selfPath, '--vault-fixture', id]),
+      runIsolatedCommand('runuser', ['-u', 'hachimi-gw', '--', process.execPath, selfPath, '--desktop-probe', id, gatewayUrl], {
+        env: { PATH: process.env.PATH, LANG: 'C.UTF-8', HACHIMI_VPS_TOKEN: token, HACHIMI_DESKTOP_MCP_URL: endpoint },
+      }),
+    ])
+    const failed = results.flatMap((result, i) => result.exitCode === 0 ? [] : [(i ? 'scope probe: ' : 'HTTPS fixture: ') + result.errors])
+    assertCondition(!failed.length, 'desktop_probe_failed: ' + failed.join('\n'))
   }
 
   console.log(JSON.stringify({
@@ -445,8 +471,9 @@ async function main() {
       vaultStatus: capabilities.vaultStatus,
     },
     vaultCrudVerified,
-    vncKeystrokesVerified,
-    vaultMcpVerified,
+    vncKeystrokesVerified: capabilities.desktopEnabled,
+    multiWindowVerified: capabilities.desktopEnabled,
+    vaultMcpVerified: capabilities.desktopEnabled,
   }))
 }
 

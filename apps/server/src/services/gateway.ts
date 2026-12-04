@@ -19,7 +19,7 @@ import { waitForWorkerExit } from '../acp/worker-lifetime.ts'
 import { interruptPendingModelUsage } from '../db/model-usage.ts'
 import { openDatabase } from '../db/database.ts'
 import { deletePushToken, registerPushToken, sweepSendingDeliveries } from '../db/outbox.ts'
-import { claimGateway, getWorkerPaths, unregisterWorker } from '../db/runtime-state.ts'
+import { claimGateway, readDesktopControllerEpoch, getWorkerPaths, unregisterWorker } from '../db/runtime-state.ts'
 import { createSession, getSession, getSnapshot, listMessages, listSessions } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
 import { sweepStaleEpoch } from '../db/turns.ts'
@@ -27,6 +27,7 @@ import { initializePrimary } from '../db/workbench-state.ts'
 import { preserveWorkerCacheOnShutdown, reconcileWorkerSessionsOnStartup } from './worker-restart-recovery.ts'
 import { createOutboxWorker } from '../push/outbox-worker.ts'
 import { readReport } from '../workspace/reports.ts'
+import { createDesktopControlClient } from './desktop-control-client.ts'
 import { createDesktopLease } from './desktop-lease.ts'
 import { createDesktopMcpBridge, defaultDesktopMcpUrl } from './desktop-mcp-bridge.ts'
 import { createAuth } from './auth.ts'
@@ -72,7 +73,6 @@ export async function createGateway(options: GatewayOptions) {
   if (!options.token || /\s/u.test(options.token)) throw new Error('HACHIMI_AUTH_TOKEN 无效')
   const vaultOpsAuth = options.vaultOpsToken ? createAuth(options.vaultOpsToken) : undefined
   if (options.vaultOpsToken === options.token) throw new Error('vault_ops_token_must_be_distinct')
-  const desktop = options.desktop && createDesktopLease(options.desktop)
   const desktopBridge = options.desktop && options.desktopVerified
     ? createDesktopMcpBridge(options.desktopMcpUrl ?? defaultDesktopMcpUrl) : undefined
   const directory = resolve(options.dataDir ?? dirname(options.path))
@@ -85,6 +85,12 @@ export async function createGateway(options: GatewayOptions) {
       db.close()
       throw error
     }
+  })
+  const events = createGatewayEvents()
+  const desktopControl = desktopBridge ? createDesktopControlClient(options.desktopMcpUrl ?? defaultDesktopMcpUrl) : undefined
+  const desktop = options.desktop && createDesktopLease(options.desktop, {
+    control: desktopControl, controllerEpoch: readDesktopControllerEpoch(db),
+    onStateChanged: revision => events.ephemeral({ type: 'desktop.updated', revision }),
   })
   const auth = createAuth(options.token, db)
   const runEpoch = randomUUID()
@@ -124,7 +130,6 @@ export async function createGateway(options: GatewayOptions) {
   }
 
   const shutdown = new AbortController()
-  const events = createGatewayEvents()
   const gate = createGatewayGates(options.gateDir)
   let ambient: ReturnType<typeof gatewayAmbient> | undefined
   const outbox = createOutboxWorker(db, options.apns, events.hasActiveApp, (id) => ambient?.pushLive(id) === true)
@@ -287,6 +292,7 @@ export async function createGateway(options: GatewayOptions) {
     if (!modelConfig) return agyAuth.probeConfig()
   }
   void agyAuth.probeConfig()
+  void desktop?.startDaemonSync(shutdown.signal)
   const pairing = createPairingService(db, options, async (id) => {
     auth.disconnect(id)
     desktop?.revoke(id)
@@ -357,6 +363,7 @@ export async function createGateway(options: GatewayOptions) {
     async close() {
       if (shutdown.signal.aborted) return
       shutdown.abort('shutdown')
+      desktop?.close()
       permissions.close()
       try {
         const results = await Promise.allSettled([agyAuth.close(), proactive.close(), ambient.close(), outbox.close(), executor.close(), scopedExecutor?.close(), desktopExecutor?.close(), projectExecutor?.close(), primary.close(), taskThreads.close(), broker.close(), closeRouter()])

@@ -35,12 +35,23 @@ export function CloudDesktopPane({ desktop, screen }: {
               aria-pressed={quality === 'sharp'} onClick={() => setQuality('sharp')}>清晰</Button>
           </div>
         </div>
+        <div role="group" aria-label="浏览器窗口" className="flex min-w-0 shrink-0 gap-1.5 overflow-x-auto px-3 pb-2">
+          {screen.views.filter(view => view.kind === 'main' || view.windowAlive).map(view =>
+            <Button key={view.scopeId} type="button" size="sm" variant="outline"
+              title={view.label} className="max-w-[min(17rem,80vw)] shrink-0 rounded-full aria-pressed:bg-secondary" disabled={screen.busy || !screen.cdpConnected || !view.windowAlive}
+              aria-pressed={screen.focusedScopeId === view.scopeId} onClick={() => void screen.focusView(view)}>
+              <span className="truncate">{view.kind === 'main' ? '主浏览器' : view.label}</span>
+              {view.needsAttention && <span aria-label="需要关注" role="img" className="size-2 shrink-0 rounded-full bg-amber-500" />}
+            </Button>)}
+        </div>
+        {screen.switchingScopeId && <p role="status" className="px-4 pb-2 text-xs text-muted-foreground">正在切换画面…</p>}
+        {screen.cdpConnected === false && <p role="status" className="px-4 pb-2 text-xs text-muted-foreground">浏览器正在重连…</p>}
         {screen.screen && <p className="px-4 pb-2 text-xs text-muted-foreground" role="status">
           {screen.screen.mode === 'takeover' ? '你正在控制云电脑：完成后点击「交还控制」' : '只读查看：可实时观看 Agent 操作网页'}
         </p>}
         {screen.error && <p role="alert" className="px-4 pb-2 text-sm text-destructive">{screen.error}</p>}
         {screen.screen && <VncCanvas key={screen.screen.url} url={screen.screen.url}
-          viewOnly={screen.screen.mode === 'view'} softKeyboard={mobile}
+          cutoverRef={screen.cutoverRef} viewOnly={screen.screen.mode === 'view'} softKeyboard={mobile}
           qualityLevel={qualityLevel} compressionLevel={compressionLevel} />}
       </div>
     </Drawer>

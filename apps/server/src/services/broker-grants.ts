@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { RecallBoundary } from '../db/context-recall.ts'
+import type { DesktopControlClient } from './desktop-control-client.ts'
 import type { DesktopToolManifest } from './broker-desktop-manifest.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { WorkbenchTools } from './workbench-tools.ts'
@@ -21,6 +22,9 @@ type ConnectorBinding = TurnBinding & Readonly<{
 }>
 
 export type DesktopBinding = TurnBinding & Readonly<{
+  scopeId?: string
+  grantGen?: number
+  control?: DesktopControlClient
   desktopTools: DesktopToolManifest
   acquire: () => 'acquired' | 'manual' | 'busy'
   session: (signal: AbortSignal) => ReturnType<DesktopMcpBridge['openSession']>

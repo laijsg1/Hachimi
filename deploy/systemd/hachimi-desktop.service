@@ -8,6 +8,8 @@ User=hachimi-desk
 Group=hachimi-desk
 WorkingDirectory=/var/lib/hachimi/desktop
 Environment=HOME=/var/lib/hachimi/desktop PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8
+Environment=HACHIMI_PLAYWRIGHT_MCP=/opt/hachimi/deploy/hachimi-desktop-daemon.sh
+Environment=HACHIMI_PLAYWRIGHT_MCP_PORT=9223
 EnvironmentFile=-/etc/hachimi/desktop.env
 ExecStart=/opt/hachimi/deploy/start-desktop.sh
 RuntimeDirectory=hachimi-desktop
@@ -24,6 +26,7 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 CapabilityBoundingSet=
+ReadOnlyPaths=/opt/hachimi
 ReadWritePaths=/var/lib/hachimi/desktop
 
 [Install]

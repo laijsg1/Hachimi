@@ -168,3 +168,15 @@ it.each(['assistant', 'receipt', 'system_notice', 'completed-first'] as const)('
     vi.unstubAllGlobals()
   }
 })
+
+it('invalidates desktop views on the existing workbench socket', () => {
+  const publish = vi.fn()
+  const replica = createWorkbenchReplica('https://gateway.example', 'token', publish)
+  try {
+    const wire = vi.mocked(startWsClient).mock.lastCall![0]
+    const before = replica.snapshot().desktopUpdates
+    wire.onFrame({ type: 'desktop.updated', version: 2, kind: 'ephemeral', revision: 17 })
+    expect(replica.snapshot().desktopUpdates).toBe(before + 1)
+    expect(publish).toHaveBeenCalled()
+  } finally { replica.close() }
+})

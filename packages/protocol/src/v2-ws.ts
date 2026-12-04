@@ -31,6 +31,7 @@ export const wsPersistentFrameV2Schema = z.discriminatedUnion('type', [
   taskThreadUpdatedFrameSchema,
 ])
 export const wsEphemeralFrameV2Schema = z.discriminatedUnion('type', [
+  z.strictObject({ ...ephemeral, type: z.literal('desktop.updated'), revision: z.number().int().min(0) }),
   z.strictObject({ ...ephemeral, type: z.literal('dot.state'), sessionId: idSchema, state: dotStateSchema }),
   z.strictObject({ ...ephemeral, type: z.literal('reply.preview'), sessionId: idSchema, turnId: idSchema,
     generation: z.int().positive(), text: z.string().max(replyPreviewLimit) }),
@@ -90,6 +91,7 @@ export function projectFrameV1(frame: WsFrameV2): WsFrame | undefined {
     case 'apps.updated':
     case 'ambient.updated':
     case 'task_thread.updated':
+    case 'desktop.updated':
     case 'reply.preview':
       return
     default:

@@ -11,6 +11,11 @@ import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
+import { taskChainId } from '../src/db/task-chains.ts'
+import { mountDesktop } from '../src/services/broker-desktop.ts'
+import { createBrokerGrants } from '../src/services/broker-grants.ts'
+import { createDesktopControlClient } from '../src/services/desktop-control-client.ts'
+import { discoverDesktopTools } from '../src/services/broker-desktop-manifest.ts'
 import { createDesktopLease, desktopTarget } from '../src/services/desktop-lease.ts'
 import { createDesktopMcpBridge, desktopMcpTarget } from '../src/services/desktop-mcp-bridge.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
@@ -270,4 +275,87 @@ it('releases the desktop when an in-flight MCP client disconnects', async () => 
   expect(f.mcp.requests.at(-1)?.method).toBe('DELETE')
   expect(f.mcp.calls()).toHaveLength(1)
   expect((await f.send('tools/list')).status).toBe(401)
+})
+
+it('sends the same scope and grant on initialize, renewal, tools/call and both DELETEs', async () => {
+  const requests: Array<{ method: string; session: string | null; scope: string | null; grant: string | null }> = []
+  let initialized = 0
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+    const headers = new Headers(init?.headers)
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) as { method: string; id?: number } : undefined
+    const method = body?.method ?? 'DELETE'
+    const session = headers.get('mcp-session-id')
+    requests.push({ method, session, scope: headers.get('x-hachimi-scope-id'), grant: headers.get('x-hachimi-scope-grant-gen') })
+    if (method === 'initialize') {
+      return Response.json({ jsonrpc: '2.0', id: body?.id, result: { protocolVersion: '2025-03-26' } },
+        { headers: { 'mcp-session-id': String(++initialized) } })
+    }
+    if (method === 'tools/list' && session === '1') return new Response(null, { status: 404 })
+    if (body?.id) return Response.json({ jsonrpc: '2.0', id: body.id, result: { tools: [] } })
+    return new Response(null, { status: 204 })
+  })
+  try {
+    const signal = shutdown.signal
+    const session = await createDesktopMcpBridge(desktopMcpTarget()).openSession(signal, { scopeId: 'chain:alpha', grantGen: 7 })
+    await session.listTools(signal)
+    await session.callTool('browser_snapshot', {}, signal)
+    await session.close()
+    expect(requests.map(r => [r.method, r.session])).toEqual([
+      ['initialize', null], ['notifications/initialized', '1'], ['tools/list', '1'],
+      ['initialize', null], ['notifications/initialized', '2'], ['DELETE', '1'],
+      ['tools/list', '2'], ['tools/call', '2'], ['DELETE', '2'],
+    ])
+    expect(requests.every(r => r.scope === 'chain:alpha' && r.grant === '7')).toBe(true)
+  } finally { fetchMock.mockRestore() }
+})
+
+it('allows metadata discovery without a scope and discards browser_run_code_unsafe', async () => {
+  const tools = ['browser_run_code_unsafe', 'browser_snapshot'].map(name => ({ name, inputSchema: {} }))
+  const openSession = vi.fn(async () => ({ listTools: async () => ({ tools }), close: async () => {}, callTool: vi.fn() }))
+  const manifest = await discoverDesktopTools({ openSession }, shutdown.signal)
+  expect(openSession.mock.calls[0]).toHaveLength(1)
+  expect(manifest.map(t => t.name)).toContain('browser_snapshot')
+  expect(manifest.map(t => t.name)).not.toContain('browser_run_code_unsafe')
+})
+
+it('mounts a database-backed scope without a session cache and revokes only its own generation', async () => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, 1)
+  const runEpoch = 'scope-test'
+  admitPrimaryMessage(db, primary, { localId: 'scope-test', text: 'Browse documentation', desktop: true },
+    { now: 2, runEpoch, deterministic: true, desktop: true, maxPromptBytes: 100_000 })
+  const task = claimTask(db, primary, 'worker', runEpoch, 3)!
+  const progress = createTurnProgress(projectTurnV1(task), createGatewayEvents())
+  const grants = createBrokerGrants(() => true)
+  const control = createDesktopControlClient(desktopMcpTarget())
+  const activate = vi.spyOn(control, 'activateScope').mockImplementation(async p => ({ ...p, incarnation: 1 }))
+  const revoke = vi.spyOn(control, 'revokeScope').mockResolvedValue({ ok: true })
+  const bridge = createDesktopMcpBridge(desktopMcpTarget())
+  const opened = vi.spyOn(bridge, 'openSession').mockImplementation(async () => ({
+    close: async () => {}, callTool: async () => ({}), listTools: async () => ({ tools: [] }),
+  }))
+  const lease = createDesktopLease(desktopTarget('127.0.0.1:5901'), { control })
+  const mount = () => mountDesktop(db, grants, 'http://localhost/mcp', task, { tools: browserTools, lease, bridge }, progress, shutdown.signal, 0)
+  const a = mount()
+  const b = mount()
+  try {
+    for (const mounted of [a, b]) {
+      const grant = grants.authenticate(mounted.server.headers[0]!.value)!
+      if (!('desktopTools' in grant.binding)) throw new Error('expected desktop binding')
+      await grant.binding.session(grant.signal)
+    }
+    const scopeId = 'chain:' + taskChainId(db, task.id)
+    expect(activate.mock.calls.map(([p]) => [p.scopeId, p.grantGen, p.label])).toEqual([
+      [scopeId, 1, 'Browse documentation'], [scopeId, 2, 'Browse documentation'],
+    ])
+    expect(opened.mock.calls.map(([, scope]) => scope)).toEqual([{ scopeId, grantGen: 1 }, { scopeId, grantGen: 2 }])
+    await a.revoke()
+    expect(revoke.mock.calls).toEqual([[{ scopeId, grantGen: 1, closeWindows: false }]])
+    await b.revoke()
+    expect(revoke.mock.lastCall?.[0]).toEqual({ scopeId, grantGen: 2, closeWindows: false })
+  } finally {
+    await Promise.all([a.revoke(), b.revoke()])
+    lease.close()
+    progress.stop()
+  }
 })
