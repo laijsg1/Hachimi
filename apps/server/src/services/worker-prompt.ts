@@ -11,26 +11,49 @@ import { contextEnvelope } from './context-envelope.ts'
 import type { PrimaryAmbient } from './primary-context.ts'
 import { attachmentBlocks, batchOriginBlocks, checked, contextInstructions, emptyWithAttachments, historyBlocks, memoryBlocks, recallInstructions, referenceBlock, section, textWireBytes } from './prompt-blocks.ts'
 
-function workerInstructions(scopedReport: boolean, managementAllowed: boolean, browserEnabled: boolean, recallEnabled: boolean, handbackEnabled = false) {
+const researchDelivery = '研究、查阅、核查和总结默认把完整答复、关键证据及来源链接直接写在对话中。仅在认证用户原文或本轮用户追加指令明确要求文件、附件、下载或保存时，才生成可交付文件；Router 子任务简报和先前回合的文件不代表本轮用户要求。'
+function researchTools(readPublicUrl: boolean, browserEnabled: boolean) {
+  return '普通公网资料优先用原生 search_web 搜索、read_url_content 直接读取已知或搜到的一手来源。对于普通网页查阅，从用户提供的 URL 开始，首次读取调用原生 read_url_content；没有已知 URL 时，先调用原生 search_web，再用 read_url_content 打开一手来源。'
+    + (readPublicUrl ? '如果本轮没有原生 read_url_content，使用工作台 read_public_url 直接读取公开 HTTPS 网页。' : '')
+    + (browserEnabled ? '直接读取取不到足够内容、页面需要视觉或动态交互、或用户明确要求浏览器时，使用云电脑 Chrome 的 browser_* 工具。' : '')
+}
+
+type OmittedTools = { count: number; toolkits: readonly string[]; discovery?: boolean }
+
+function toolBudget(omittedTools?: OmittedTools) {
+  return omittedTools && omittedTools.count > 0 ? [section(
+    `因工具上下文预算限制，已省略 ${omittedTools.count} 个未挂载连接器工具（涉及：${omittedTools.toolkits.join('、') || '已连接应用'}）。`
+      + (omittedTools.discovery ? '如需使用这些工具，按需调用 list_connector_tools 查找，通过 get_connector_tool 获取输入结构，再用 call_connector_tool 调用。' : '若任务确需使用被省略的工具，请告知用户。'),
+    'tool-budget',
+  )] : []
+}
+
+function reportPath(workspace: string, scope: string) {
+  return section('独立报告目录：' + workspace + '/reports/' + scope + '\n报告链接格式：[报告](reports/' + scope + '/文件名.md)', 'report-path')
+}
+
+function workerInstructions(scopedReport: boolean, managementAllowed: boolean, browserEnabled: boolean, recallEnabled: boolean, handbackEnabled = false, readPublicUrl = false) {
   const blocks = [section(contextInstructions
     + '执行深度规范：遇到找源头、调研、访谈/视频/文章/播客总结、核查或复杂分析类请求时，绝不停留在单次搜索片段或二手转述。'
-    + '必须定位并打开/读取原始页面、完整文字稿、官方页面或权威一手来源（必要时调用网页抓取或云电脑浏览器打开验证），交叉核对关键事实与细节后再综合输出，并附上主要来源链接。'
+    + '必须定位并打开/读取原始页面、完整文字稿、官方页面或权威一手来源，交叉核对关键事实与细节后再综合输出，并附上主要来源链接。'
+    + researchTools(readPublicUrl, browserEnabled) + researchDelivery
     + '连接器写入和保险库凭据调用须遵守网关确认流程。' + (scopedReport
-    ? '报告保存到本轮独立报告目录，并按给出的路径引用。'
-    : '报告保存到工作区 reports/ 下，使用 [报告](reports/文件名.md) 引用。') + (recallEnabled ? recallInstructions : ''), 'reports')]
+    ? '如需生成文件，将报告保存到本轮独立报告目录，并按给出的路径引用。'
+    : '如需生成文件，将报告保存到工作区 reports/ 下，使用 [报告](reports/文件名.md) 引用。') + (recallEnabled ? recallInstructions : ''), 'reports')]
   if (handbackEnabled) blocks.push(section(
     '如发现当前请求明显属于其他任务链、上下文不匹配、超出当前工作范围或属于误派的控制指令，且尚未执行任何外部写入操作，可调用 handback_to_router 将请求退回给 Router 重新决策；调用成功后请立即结束本轮，不要向用户输出回复。',
     'handback',
   ))
   if (managementAllowed) blocks.push(section(
-    '用户要求管理提醒、例程、Heartbeat 或自定义 HTTPS MCP 时，使用工作台对应工具。'
+    '用户要求管理提醒、例程、Heartbeat、关注雷达或自定义 HTTPS MCP 时，使用工作台对应工具。'
+    + '使用 list_radar_watches 定位关注主题及有效来源。按用户要求使用 create_radar_watch、update_radar_watch 或 delete_radar_watch 管理指定关注项；已有待批项用 approve_radar_watch。'
     + '安装自定义 HTTPS MCP（含 xpoz 等服务）必须使用 add_mcp_server（支持 HTTPS URL、单服务器 JSON 或 gemini/agy/claude mcp add HTTP 命令），严禁在终端执行 gemini mcp add、agy mcp add 或 claude mcp add。'
     + '先读取现有配置以定位更新目标。提醒、例程、Heartbeat 与 MCP 添加、测试、启停和授权可直接调用，工具成功后再告知用户。'
     + '用 list_connected_apps 查看已连接应用及工具权限。用户可用自然语言启停这些工具或调整审批模式。按用户要求或当前任务需要，调用 grant_connected_app_tools；开启写入工具或改成免逐次确认时，工具会直接在会话中弹出权限申请卡片。只读工具的启停和写入工具的停用可直接执行。'
     + '请勿主动索要或要求用户在聊天中粘贴密钥；仅在用户已主动提供配置或认证头时直接通过 add_mcp_server 加密保存。', 'workbench',
   ))
   if (browserEnabled) blocks.push(section(
-    '用户要求打开网站、登录、点击、填写表单、查看视觉内容或 JavaScript 渲染页面、截图时，主动使用云电脑 Chrome 的 Playwright MCP browser_* 工具。'
+    '原生读取不足、用户要求浏览器或需要登录、点击、填写表单、查看视觉内容、读取动态内容、截图时，主动使用云电脑 Chrome 的 Playwright MCP browser_* 工具。'
     + '优先用 browser_navigate 打开网页，用 browser_snapshot 查看页面结构，再根据工具定义传入快照中的 ref（如 target 参数）来操作元素。'
     + '可用 browser_click、browser_type、browser_fill_form、browser_hover、browser_press_key、'
     + 'browser_drag、browser_handle_dialog、browser_wait_for、browser_take_screenshot 等工具连续完成多个步骤。'
@@ -45,19 +68,16 @@ function workerInstructions(scopedReport: boolean, managementAllowed: boolean, b
 export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspace: string, attachments: AttachmentStore, task: TurnV2,
   input: ReturnType<typeof readTurnInput>, reportScope: string | undefined, managementAllowed = false, browserEnabled = false, recallEnabled = false,
   project?: { workspace: string; roots: readonly string[]; cwd: string }, context = readTaskContext(db, task),
-  omittedTools?: { count: number; toolkits: readonly string[] }, ambient?: PrimaryAmbient, capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>,
-  visibleMemory?: ReturnType<typeof readTaskContext>['memory'], handbackEnabled = false) {
+  omittedTools?: OmittedTools, ambient?: PrimaryAmbient, capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>,
+  visibleMemory?: ReturnType<typeof readTaskContext>['memory'], handbackEnabled = false, readPublicUrl = false) {
   const envelope = contextEnvelope()
   const replyUploads = context.replyTo ? attachmentIdsForMessage(db, context.replyTo.id) : []
   const replyImages = context.replyTo?.imageIds.filter((id) => replyUploads.includes(id)) ?? []
   const agents = trusted ?? await readCustomContext(workspace, 'agents')
   const blocks = [
     ...agents.map(({ name, content }) => section(content, name)),
-    ...workerInstructions(Boolean(reportScope), managementAllowed, browserEnabled, recallEnabled, handbackEnabled),
-    ...(omittedTools && omittedTools.count > 0 ? [section(
-      `因工具上下文预算限制，已省略 ${omittedTools.count} 个未挂载连接器工具（涉及：${omittedTools.toolkits.join('、') || '已连接应用'}）；若任务确需使用被省略的工具，请告知用户。`,
-      'tool-budget',
-    )] : []),
+    ...workerInstructions(Boolean(reportScope), managementAllowed, browserEnabled, recallEnabled, handbackEnabled, readPublicUrl),
+    ...toolBudget(omittedTools),
     ...memoryBlocks(visibleMemory ?? context.memory),
     ...(ambient?.(task.sessionId) ?? []),
     ...historyBlocks(context, envelope),
@@ -66,7 +86,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
   if (context.threadInheritance) blocks.push(section(envelope(context.threadInheritance, 18 * 1024, textWireBytes), 'thread-inheritance'))
   if (context.threadBrief && !context.batchSources.length) blocks.push(section(envelope(context.threadBrief, 8 * 1024, textWireBytes), 'thread-brief'))
   if (project) blocks.push(section('当前工作目录：' + project.cwd + '\n宿主已授权的项目根目录：\n' + project.roots.join('\n'), 'project-roots'))
-  if (reportScope) blocks.push(section('独立报告目录：' + (project?.workspace ?? workspace) + '/reports/' + reportScope + '\n报告链接格式：[报告](reports/' + reportScope + '/文件名.md)', 'report-path'))
+  if (reportScope) blocks.push(reportPath(project?.workspace ?? workspace, reportScope))
   if (context.confirmedOperations.length) blocks.push(section(envelope(
     context.confirmedOperations.map(({ id, target }) => '已确认成功的操作：' + String(target ?? id)).join('\n'), 4096), 'confirmed-operations'))
   if (context.partialReports.length) blocks.push(section(envelope(
@@ -108,10 +128,12 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
 }
 
 export async function workerDelta(db: ReturnType<typeof openDatabase>, attachments: AttachmentStore, task: TurnV2, context: ReturnType<typeof readTaskContext>,
-  input: ReturnType<typeof readTurnInput>, workspace: string, reportScope: string, messageSeq: number) {
+  input: ReturnType<typeof readTurnInput>, workspace: string, reportScope: string, messageSeq: number, omittedTools?: OmittedTools, readPublicUrl = false, browserEnabled = false) {
   const envelope = contextEnvelope()
   const blocks: ContentBlock[] = [
-    section('独立报告目录：' + workspace + '/reports/' + reportScope + '\n报告链接格式：[报告](reports/' + reportScope + '/文件名.md)', 'report-path'),
+    reportPath(workspace, reportScope),
+    section(researchTools(readPublicUrl, browserEnabled) + researchDelivery, 'research-tools'),
+    ...toolBudget(omittedTools),
     section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'),
   ]
   if (context.partialReports.length) blocks.push(section(envelope(

@@ -261,6 +261,7 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
       kind: 'done', sessionId: task.sessionId, dedupeKey: task.id, payload: { messageId: message.id }, now,
     })
   }
+  const completionNotice = status === 'completed' && reason ? systemNotice(db, task, now, reason, []) : undefined
   if (status === 'completed') {
     reconcileModelFeedback(db, task.id, reply?.text.trim() || reply?.attachments.length ? 'completed' : 'failed', now)
   } else if (status === 'failed') reconcileModelFeedback(db, task.id, 'failed', now)
@@ -268,7 +269,7 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
   if (!deferArchive) settleContextEntry(db, task.sessionId, task.userMessageId, now)
   settleWorkerDelivery(db, task, status)
   touchSession(db, task.sessionId, now)
-  return { task: turnV2From(row), message, permissions }
+  return { task: turnV2From(row), message, permissions, completionNotice }
 }
 
 export function completeTask(db: DatabaseSync, ...args: Parameters<typeof terminalTask> extends [DatabaseSync, ...infer Args] ? Args : never) {

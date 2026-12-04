@@ -35,13 +35,9 @@ export function VaultCenter({ connection, connected }: { connection: Connection;
               onClick={() => setTab('api_credential')}>API 凭据与操作模板</Button>
           </div>
           <VaultEntriesPanel key={tab} kind={tab} entries={credentials} model={model} />
-          {tab === 'api_credential' && data?.templates && data.budget && <>
-            <label className="grid gap-1 text-xs text-muted-foreground">
-              工具定义预算 {data.budget.bytes.toLocaleString()} / {data.budget.limit.toLocaleString()} 字节
-              <meter className="apps-budget-meter" max={data.budget.limit} value={data.budget.bytes} />
-            </label>
+          {tab === 'api_credential' && data?.templates && (
             <VaultTemplatesPanel entries={credentials} templates={data.templates} model={model} />
-          </>}
+          )}
         </>}
       </>}
     </div>

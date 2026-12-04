@@ -1,5 +1,5 @@
-import { canReplyToMessage } from '@hachimi/protocol'
-import { ArrowDown, ArrowUp, ChevronUp } from 'lucide-react'
+import { canReplyToMessage, replyPreview } from '@hachimi/protocol'
+import { ArrowDown, ArrowUp, ChevronUp, Reply } from 'lucide-react'
 import type { MessageV2, ReplyToSummary, TurnV2 } from '@hachimi/protocol'
 import type { ReactNode, RefObject } from 'react'
 import { useThreadScroll } from '../framework/components/use-thread-scroll.ts'
@@ -86,7 +86,7 @@ export function DotThread({
   onFork?: (id: string) => void
   messages: readonly MessageV2[]
   activeTasks: readonly TurnV2[]
-  replyPreviews: Readonly<Record<string, { text: string }>>
+  replyPreviews: Readonly<Record<string, { text: string; userMessageId: string; title: string }>>
   version: number
   children: ReactNode
   oldest: number
@@ -111,6 +111,13 @@ export function DotThread({
   const waiting = activeTasks.filter(({ id, source, executionStatus }) =>
     (source === 'router' || (sessionId && source === 'worker')) && (executionStatus === 'queued' || executionStatus === 'running')
     && !responded.has(id) && !replyPreviews[id]?.text)
+  const latestUser = messages.findLast(({ role }) => role === 'user')
+  function interleavedQuote(turnId: string, { userMessageId, title }: Pick<TurnV2, 'userMessageId' | 'title'>) {
+    if (latestUser?.id === userMessageId) return ''
+    const origin = messages.find((message) => message.role === 'user' && message.id === userMessageId)
+    return (origin && (replyPreview(origin.text) || replyPreview(origin.attachments.map(({ name }) => name).join('、'))))
+      || activeTasks.find(({ id }) => id === turnId)?.title || title
+  }
   return (
     <div className="dot-thread flex min-h-0 flex-1 flex-col">
       {viewingHistory && (
@@ -149,18 +156,35 @@ export function DotThread({
               )
             })}
           </ol>
-          {!viewingHistory && Object.entries(replyPreviews).map(([turnId, { text }]) => text && (
-            <div key={turnId} className="thread-message mt-3">
-              <div role="status" aria-label="助手正在回复" className="thread-bubble" dir="auto">
-                <AssistantMarkdown text={text} />
+          {!viewingHistory && Object.entries(replyPreviews).map(([turnId, preview]) => {
+            const { text } = preview
+            if (!text) return null
+            const quoteLabel = interleavedQuote(turnId, preview)
+            const quoteId = quoteLabel ? 'preview-origin-' + turnId : undefined
+            return (
+              <div key={turnId} className="thread-message mt-3">
+                <div className="thread-bubble" dir="auto">
+                  {quoteLabel && <div className="thread-quote" role="note" aria-label="引用的消息">
+                    <Reply aria-hidden="true" size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
+                    <span id={quoteId} className="min-w-0 truncate">{quoteLabel}</span>
+                  </div>}
+                  <div role="status" aria-label="助手正在回复" aria-describedby={quoteId}>
+                    <AssistantMarkdown text={text} />
+                  </div>
+                </div>
               </div>
-            </div>
-          ))}
-          {!viewingHistory && waiting.map(({ id }) => (
-            <p key={id} role="status" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
-              {sessionId && <PixelArt name="working" />}已收到，正在处理…
-            </p>
-          ))}
+            )
+          })}
+          {!viewingHistory && waiting.map((task) => {
+            const quoteLabel = interleavedQuote(task.id, task)
+            return (
+              <p key={task.id} role="status" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+                {sessionId && <PixelArt name="working" />}
+                {quoteLabel && <span className="min-w-0 truncate text-xs">{quoteLabel}</span>}
+                <span className="shrink-0">已收到，正在处理…</span>
+              </p>
+            )
+          })}
           {children}
         </div>
         {welcomeReturn && (

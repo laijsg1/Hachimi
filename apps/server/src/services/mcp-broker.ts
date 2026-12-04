@@ -1,3 +1,5 @@
+import { createConnectorDiscovery, discoveryDefinitions, discoveryServerName } from './broker-discovery.ts'
+import { withRedactor } from './connector-redaction.ts'
 import { brokerConnectorCall } from './broker-connector-call.ts'
 import type { McpServer } from '@agentclientprotocol/sdk'
 import type { McpToolDefinition, TurnV2 } from '@hachimi/protocol'
@@ -47,6 +49,20 @@ const accountInput = z.strictObject({
 })
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26']
 
+type ExtraServers = readonly (readonly McpToolDefinition[])[]
+
+export function selectWithDiscovery(extraServers: ExtraServers, reservedServers: number, select: (extras: ExtraServers) => ReturnType<typeof selectBrokerTools>) {
+  const direct = select(extraServers)
+  if (direct.omittedCount > 0) {
+    const candidate = select([...extraServers, discoveryDefinitions])
+    if (candidate.extraTools.at(-1)?.size === discoveryDefinitions.length
+      && reservedServers + candidate.extraTools.filter((set) => set.size > 0).length <= 32) {
+      return { ...candidate, extraTools: candidate.extraTools.slice(0, -1), discovery: true }
+    }
+  }
+  return { ...direct, discovery: false }
+}
+
 export async function createMcpBroker(ctx: BrokerOptions) {
   const { db, permissions, vault } = ctx
   const outbound = ctx.outbound ?? createOutboundHttp()
@@ -69,6 +85,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     if ('recall' in binding) return recallEnabled(db, task) && binding.sessionId === task.sessionId
       && binding.watermarkSeq === task.inputWatermarkSeq
     if ('handback' in binding) return handbackEnabled(db, task)
+    if ('discovery' in binding) return true
     if ('tools' in binding) return task.source === 'worker'
     if ('acquire' in binding) return task.source === 'worker'
     const account = getBrokerAccount(db, binding.connectedAccountId)
@@ -96,6 +113,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     }
     if (grant.phase === 'ready' && id === undefined && method.startsWith('notifications/')) return
     if (grant.phase !== 'ready' || id === undefined) throw new BrokerError(400, 'broker_session_not_ready')
+    if ('discovery' in grant.binding) return grant.binding.discovery(message)
     if ('recall' in grant.binding) return dispatchRecall(db, vault, grant.binding, message)
     if ('handback' in grant.binding) return dispatchHandback(db, grants, grant, grant.binding, message)
     if ('tools' in grant.binding) return dispatchWorkbench(grant, grant.binding, message, grants.valid, permissions)
@@ -219,15 +237,16 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       connectors.delete(id)
       recent.delete(id)
     },
-    pickTools(requested: WorkerBrokerAccess, extraServers: readonly (readonly McpToolDefinition[])[],
+    pickTools(requested: WorkerBrokerAccess, extraServers: ExtraServers,
       message: string, signal: AbortSignal, selectWithModel?: SelectToolsWithModel) {
       return pickBrokerTools(resolveAccounts(requested), extraServers, message, toolBudget, signal, selectWithModel)
     },
-    mount(task: TurnV2, requested: WorkerBrokerAccess, progress: TurnProgress, parent: AbortSignal, extraServers: readonly (readonly McpToolDefinition[])[] = [],
+    mount(task: TurnV2, requested: WorkerBrokerAccess, progress: TurnProgress, parent: AbortSignal, extraServers: ExtraServers = [],
       onExternalCall?: () => void, message = '', preferredTools?: ReadonlySet<string>, reservedServers = 0) {
       const accounts = resolveAccounts(requested)
-      const { selected, extraTools, budget, omittedCount, omittedToolkits } = selectBrokerTools(accounts, extraServers, message, toolBudget,
+      const select = (extras: ExtraServers) => selectBrokerTools(accounts, extras, message, toolBudget,
         (id, name) => recent.get(id)?.get(name) ?? 0, preferredTools, reservedServers)
+      const { selected, extraTools, budget, omittedCount, omittedToolkits, discovery } = selectWithDiscovery(extraServers, reservedServers, select)
       const lifetime = new AbortController()
       const signal = AbortSignal.any([parent, lifetime.signal])
       const servers: McpServer[] = []
@@ -243,8 +262,29 @@ export async function createMcpBroker(ctx: BrokerOptions) {
           }]),
       )
       const serverNames = Object.fromEntries(accounts.map(({ account }) => [connectorServerName(account.id), account.id]))
-      if (Object.keys(serverNames).length !== accounts.length) throw new BrokerError(409, 'connector_server_name_conflict')
+      if (Object.keys(serverNames).length !== accounts.length || Object.hasOwn(serverNames, discoveryServerName)) throw new BrokerError(409, 'connector_server_name_conflict')
       try {
+        if (discovery) {
+          const entries: Parameters<typeof createConnectorDiscovery>[0] = []
+          const discoveryGrant = grants.issue({
+            runEpoch: task.runEpoch, turnId: task.id, executionGeneration: task.generation,
+            discovery: createConnectorDiscovery(entries, { valid: grants.valid, invoke, requireVault,
+              redact: (use) => withRedactor(vault, use) }),
+          }, task, progress, signal, onExternalCall)
+          issued.push(discoveryGrant)
+          for (const { account, grantedTools } of accounts) {
+            const scoped = grants.issue({
+              runEpoch: task.runEpoch, turnId: task.id, executionGeneration: task.generation, connectionId: account.connection_id,
+              connectedAccountId: account.id, credentialVersion: account.credential_version, grantedTools,
+            }, task, progress, discoveryGrant.signal, onExternalCall, { inheritIdleTimeout: true })
+            for (const name of grantedTools) entries.push({
+              grant: scoped.grant, accountId: account.id, accountLabel: account.label, tool: catalog.get(account.id)!.get(name)!,
+            })
+          }
+          servers.push({ type: 'http', name: discoveryServerName, url: listener.url,
+            headers: [{ name: 'Authorization', value: 'Bearer ' + discoveryGrant.token }] })
+          connectorTools.push(discoveryDefinitions.map(({ name }) => name))
+        }
         for (const { account, grantedTools } of accounts) {
           const names = selected.get(account.id)
           if (!names) continue
@@ -263,7 +303,8 @@ export async function createMcpBroker(ctx: BrokerOptions) {
         throw error
       }
       const signature = formatMcpCapabilitySignature({ v: 2, connectors: capabilities, serverNames })
-      return { servers, connectorTools, extraTools, budget, omittedCount, omittedToolkits, signature, capabilities, serverNames,
+      return { servers, connectorTools, extraTools,
+        budget, omittedCount, omittedToolkits, discovery, signature, capabilities, serverNames,
         async revoke() {
           lifetime.abort()
           await Promise.all(issued.map((grant) => grant.drain()))

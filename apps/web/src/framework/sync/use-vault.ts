@@ -9,8 +9,8 @@ type Data = Awaited<ReturnType<typeof readVault>>
 async function readVault(api: VaultApi) {
   const status = await api.status()
   if (status.status !== 'ready') return { status }
-  const [{ entries }, { templates, budget }] = await Promise.all([api.entries(), api.templates()])
-  return { status, entries, templates, budget }
+  const [{ entries }, { templates }] = await Promise.all([api.entries(), api.templates()])
+  return { status, entries, templates }
 }
 
 const messages: Readonly<Record<string, string>> = {

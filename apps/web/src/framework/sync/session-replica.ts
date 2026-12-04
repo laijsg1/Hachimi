@@ -45,7 +45,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
   let metadataRevision = 0
   let configRevision = 0
   let dots: Record<string, DotState> = {}
-  let replyPreviews: Record<string, { generation: number; text: string }> = {}
+  let replyPreviews: Record<string, { generation: number; text: string; userMessageId: string; title: string }> = {}
   const sealedPreviews = new Set<string>()
   let receipts: OperationReceipt[] = []
   let receiptsRevision = 0
@@ -248,9 +248,9 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
         break
       case 'reply.preview': {
         const { turnId, generation, text } = frame
-        if (frame.sessionId !== session?.id || sealedPreviews.has(turnId) || cursor.messages.some((message) => finalReply(message) === turnId) || !activeTasks.some((task) =>
-          task.id === turnId && task.generation === generation && task.executionStatus === 'running')) return
-        replyPreviews = { ...replyPreviews, [turnId]: { generation, text } }
+        const task = activeTasks.find((active) => active.id === turnId && active.generation === generation && active.executionStatus === 'running')
+        if (!task || frame.sessionId !== session?.id || sealedPreviews.has(turnId) || cursor.messages.some((message) => finalReply(message) === turnId)) return
+        replyPreviews = { ...replyPreviews, [turnId]: { generation, text, userMessageId: task.userMessageId, title: task.title } }
         break
       }
       case 'dot.state': {

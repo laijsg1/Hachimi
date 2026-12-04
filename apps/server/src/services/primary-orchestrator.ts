@@ -11,7 +11,7 @@ import { completeTask, findTask, readTurnInput } from '../db/primary-tasks.ts'
 import { findTaskThread } from '../db/task-threads.ts'
 import { routineIdForTurn } from '../db/routines.ts'
 import { getSession, getSnapshot } from '../db/sessions.ts'
-import { hasUnknownOperation, stalledTasks } from '../db/steering.ts'
+import { countUnknownOperations, hasUnknownOperation, stalledTasks } from '../db/steering.ts'
 import { readModelCapability } from '../db/model-capabilities.ts'
 import { readSessionConfig, saveSessionConfig } from '../db/workbench-state.ts'
 import { AdaptiveModelRouter, seededRandom } from './adaptive-model-router.ts'
@@ -134,9 +134,10 @@ export function createPrimaryOrchestrator(ctx: Context) {
     wake()
   }
 
-  function settled(result: CancellationResult) {
+  function settled(result: CancellationResult & { completionNotice?: MessageV2 }) {
     for (const permission of result.permissions) ctx.permissions.publish(permission)
     if (result.message) timeline(result.message)
+    if (result.completionNotice) timeline(result.completionNotice)
     publish(result.task)
     if ('successor' in result && result.successor) publish(result.successor)
     ctx.wakeOutbox()
@@ -188,8 +189,10 @@ export function createPrimaryOrchestrator(ctx: Context) {
       steering.finish(task, drained && status !== 'interrupted_unknown')
       return
     }
-    if (hasUnknownOperation(db, task)) status = 'interrupted_unknown'
+    const unknownOperations = countUnknownOperations(db, task)
+    if (unknownOperations && (status !== 'completed' || !drained)) status = 'interrupted_unknown'
     const reason = status === 'interrupted_unknown' ? '执行中断，外部结果待核对'
+      : status === 'completed' && unknownOperations ? `有 ${unknownOperations} 项已发起的工具操作结果待核对。请先在操作目标处确认实际结果，再决定是否重做。`
       : status === 'failed' ? failureReason ?? (task.source !== 'router' && !ctx.workerEnabled ? 'Worker 执行器隔离能力尚未启用' : '任务未能完成') : null
     const result = completeTask(db, task, status, Date.now(), reason, status === 'completed' ? reply : undefined)
     if (result) settled({ ...result, successor: undefined })

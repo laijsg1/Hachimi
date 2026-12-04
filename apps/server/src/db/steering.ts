@@ -45,6 +45,12 @@ export function hasUnknownOperation(db: DatabaseSync, task: TurnV2) {
   `).get(task.id, task.generation))
 }
 
+export function countUnknownOperations(db: DatabaseSync, task: TurnV2) {
+  return Number(db.prepare(`
+    SELECT count(*) AS count FROM operation_receipts WHERE turn_id = ? AND generation = ? AND status = 'dispatched_unknown'
+  `).get(task.id, task.generation)?.count)
+}
+
 function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: string) {
   const rows = db.prepare(`
     SELECT rowid, id, instruction, kind FROM steer_queue

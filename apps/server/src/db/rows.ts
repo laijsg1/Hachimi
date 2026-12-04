@@ -2,7 +2,7 @@ import { messageV2Schema, operationReceiptSchema, permissionRequestSchema, proje
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 
 import { anchorMetadata } from './task-threads.ts'
-import { summarizeReplyTarget } from './message-references.ts'
+import { interleavedOrigin, summarizeReplyTarget } from './message-references.ts'
 
 type Row = Record<string, SQLOutputValue>
 
@@ -21,8 +21,8 @@ export function messageFrom(db: DatabaseSync, row: Row) {
 
 export function timelineMessageFrom(db: DatabaseSync, row: Row) {
   const message = messageV2From(db, row)
-  const replyTo = typeof row.reply_to_message_id === 'string'
-    ? summarizeReplyTarget(db, message.sessionId, row.reply_to_message_id) : undefined
+  const target = typeof row.reply_to_message_id === 'string' ? row.reply_to_message_id : interleavedOrigin(db, message)
+  const replyTo = target && summarizeReplyTarget(db, message.sessionId, target)
   return replyTo ? { ...message, replyTo } : message
 }
 

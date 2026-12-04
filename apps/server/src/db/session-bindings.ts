@@ -157,7 +157,9 @@ function releaseBinding(db: DatabaseSync, lease: BindingFence, ready: boolean, r
 export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: string) {
   if (task.source !== 'worker' || !taskChainSchemaAvailable(db)) return
   const row = db.prepare(`
-    SELECT b.*,d.id AS delivery_id,d.state AS delivery_state FROM session_bindings b JOIN session_deliveries d
+    SELECT b.*,d.id AS delivery_id,d.state AS delivery_state,EXISTS (
+      SELECT 1 FROM operation_receipts r WHERE r.turn_id=d.turn_id AND r.generation=d.generation AND r.status='dispatched_unknown'
+    ) AS operation_unconfirmed FROM session_bindings b JOIN session_deliveries d
       ON d.home_scope=b.home_scope AND d.fence=b.version AND d.turn_id=b.owner_turn_id
       AND d.generation=b.owner_generation AND d.run_epoch=b.owner_epoch
     WHERE b.owner_turn_id=? AND b.owner_generation=? AND b.owner_epoch=? AND d.state IN ('prepared','sending')
@@ -168,11 +170,13 @@ export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: str
     deliveryId: String(row.delivery_id), turn: task,
   }
   const sent = row.delivery_state === 'sending'
+  const operationUnconfirmed = Boolean(row.operation_unconfirmed)
   const ready = sent && typeof row.last_process_id === 'string' && typeof row.negotiated_model === 'string'
-    && row.invalidation_reason === null && (status === 'completed' || status === 'cancelled')
+    && row.invalidation_reason === null && !operationUnconfirmed && (status === 'completed' || status === 'cancelled')
   const final = !sent ? 'abandoned' : status === 'interrupted_unknown' ? 'unknown' : 'committed'
   db.prepare('UPDATE session_deliveries SET state=? WHERE id=?').run(final, lease.deliveryId)
-  const reason = row.status === 'draining' && sent && status === 'cancelled' && !ready ? 'worker_cancel_unsettled' : 'worker_' + status
+  const reason = status === 'completed' && operationUnconfirmed ? 'worker_operation_unconfirmed'
+    : row.status === 'draining' && sent && status === 'cancelled' && !ready ? 'worker_cancel_unsettled' : 'worker_' + status
   releaseBinding(db, lease, ready, String(row.invalidation_reason ?? reason))
 }
 

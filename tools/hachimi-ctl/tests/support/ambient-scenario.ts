@@ -98,6 +98,10 @@ export async function auditAmbientScenario() {
       user_context_anchor: JSON.stringify(privateAnchor),
     }])
     const paths = () => provider.publicRequests.map(({ path }) => path)
+    // An upstream request can arrive before the patrol persists its outcome and retry time.
+    const settledPatrol = () => expect.poll(() => db.prepare(
+      'SELECT count(*) AS pending FROM watch_items WHERE claim_token IS NOT NULL OR next_check_at_ms <= ?',
+    ).get(now)?.pending, wait).toBe(0)
     expect(paths().sort()).toEqual([...samples.paths].sort())
     expect(await notices()).toEqual([])
     const [read] = provider.requests.filter(({ path }) => path.endsWith('/GMAIL_FETCH_EMAILS'))
@@ -128,11 +132,13 @@ export async function auditAmbientScenario() {
     await expect.poll(() => JSON.stringify(apns.requests), wait).toContain('关注雷达有新进展')
     for (const privateValue of [answerA, approvedInsight, privateAnchor]) expect(JSON.stringify(apns.requests)).not.toContain(privateValue)
     await expect.poll(() => paths().length, wait).toBe(24)
+    await settledPatrol()
     expect(paths().sort()).toEqual(Array.from({ length: 8 }, () => samples.paths).flat().sort())
 
     provider.ambient.redirect = true
     await advance(checkInterval)
     await expect.poll(() => paths().length, wait).toBe(27)
+    await settledPatrol()
     expect(output).toContain('ambient:public_query_failed')
     provider.ambient.redirect = false
     provider.ambient.beforeSearchResponse = async () => {

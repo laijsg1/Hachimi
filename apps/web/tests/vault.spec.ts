@@ -115,8 +115,7 @@ test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显
   await expect(template.getByText('已授权', { exact: true })).toBeVisible()
   await expect(panel).not.toContainText('#1530')
   expect(await panel.locator('.drawer-content').evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
-  await expect(panel.locator('meter')).toHaveJSProperty('max', 48000)
-  await expect.poll(() => panel.locator('meter').evaluate((meter: HTMLMeterElement) => meter.value)).toBeGreaterThan(0)
+  await expect(panel.locator('meter')).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('vault-granted-operation.png') })
 
   await panel.getByRole('button', { name: '关闭', exact: true }).click()
@@ -141,7 +140,6 @@ test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显
   await panel.getByRole('button', { name: 'API 凭据与操作模板' }).click()
   await template.getByRole('switch', { name: '撤销 Broker 授权' }).click()
   await expect(template.getByText('未授权', { exact: true })).toBeVisible()
-  await expect(panel.locator('meter')).toHaveJSProperty('value', 0)
   await template.getByRole('switch', { name: '授权给 Broker' }).click()
   await expect(template.getByText('已授权', { exact: true })).toBeVisible()
   await template.getByRole('button', { name: '编辑模板' }).click()
