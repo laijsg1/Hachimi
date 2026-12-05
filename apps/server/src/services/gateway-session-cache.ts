@@ -282,16 +282,19 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
     await Promise.all([router.purge(), resetRemoteRouter()])
   }
 
-  async function scopedLaunch(port: number, deniedPorts: readonly number[]) {
+  async function scopedLaunch(port: number, deniedPorts: readonly number[], protectedPaths: readonly string[]) {
     if (process.platform !== 'darwin' || !(fake || options.localWorker) || options.workerSocket) return
+    const localMac = Boolean(options.localMode && !options.isolated && !fake && process.platform === 'darwin')
     const fixture = options.launch.fakeAgy
     const fixtureRoot = fileURLToPath(new URL('../../../../', import.meta.url))
     const prepared = await prepareProjectExecution({
-      base: options.launch, verified: true, ordinary: true, cacheRoot: local.root, credentialHome: sourceHome,
+      base: options.launch, verified: true, ordinary: !localMac,
+      ...(localMac && { localMode: true, roots: options.projectRoots ?? '/', allowedCwdRoot: join(realpathSync(options.launch.cwd), '.hachimi-worker') }),
+      cacheRoot: local.root, credentialHome: sourceHome,
       brokerPort: port, deniedPorts,
       runtime: fixture && [fixtureRoot, dirname(fixture.scenarioPath), dirname(fixture.dumpPath)].map((path) => realpathSync(path)).join(':'),
       writableRuntime: fixture && [fixture.gateDir, dirname(fixture.dumpPath)],
-      protectedPaths: [
+      protectedPaths: localMac ? protectedPaths : [
         options.path, options.path + '-wal', options.path + '-shm', join(directory, 'workbench-home'), router.root, join(sourceHome, '.gemini', 'antigravity-cli'),
         ...(options.vaultKeysPath ? [options.vaultKeysPath] : []),
       ],
@@ -404,6 +407,7 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
       const source = options.launch.executable
       const provider = statSync(source, { throwIfNoEntry: false })
       return [source, provider?.ino, provider?.mtimeMs, provider?.size, options.projectRoots, options.projectRuntime,
+        'worker-real-home-gemini-dir-preferred-mode-v1', sourceHome, options.localMode, options.isolated, options.launch.preferredMode,
         options.launch.args, readFileSync(workerGatePath, 'utf8'), readFileSync(workerProfilePath, 'utf8')]
     },
     supportsRemote(path?: string) { return Boolean(path && remote.has(path)) },

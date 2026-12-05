@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { projectDirectorySchema } from '@hachimi/protocol'
 
 export function expandHomeDirectory(path: string, home = homedir()) {
@@ -14,8 +14,12 @@ export function containsPath(root: string, path: string) {
   return child === '' || (child !== '..' && !child.startsWith('..' + sep) && !isAbsolute(child))
 }
 
-function canonicalIfPresent(path: string) {
-  try { return realpathSync(path) } catch { return resolve(path) }
+function canonicalIfPresent(path: string): string {
+  const absolute = resolve(path)
+  try { return realpathSync(absolute) } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) return absolute
+    return join(canonicalIfPresent(dirname(absolute)), basename(absolute))
+  }
 }
 
 export function projectPathAliases(path: string) {

@@ -1,6 +1,6 @@
-import { realpathSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { projectPathAliases } from './project-directories.ts'
+import { containsPath, projectPathAliases } from './project-directories.ts'
 
 const quote = JSON.stringify
 const literal = (path: string) => '(literal ' + quote(path) + ')'
@@ -15,20 +15,50 @@ export function seatbeltAncestors(paths: readonly string[]) {
 
 const matches = (pattern: string) => '(regex #"' + pattern + '")'
 
+export function nodeRuntimeLibraryPaths(nodePath: string) {
+  const paths = new Set([join(dirname(dirname(nodePath)), 'lib')])
+  const prefixes = new Set<string>()
+  const cellar = nodePath.indexOf('/Cellar/')
+  if (cellar > 0) prefixes.add(nodePath.slice(0, cellar))
+  if (nodePath.startsWith('/opt/homebrew/')) prefixes.add('/opt/homebrew')
+  if (nodePath.startsWith('/usr/local/')) prefixes.add('/usr/local')
+  for (const prefix of prefixes) {
+    for (const dir of ['opt', 'Cellar', 'lib', 'Frameworks', 'etc/ca-certificates']) {
+      const candidate = join(prefix, dir)
+      if (existsSync(candidate)) paths.add(candidate)
+    }
+    const etcDir = join(prefix, 'etc')
+    if (existsSync(etcDir)) {
+      for (const entry of readdirSync(etcDir).sort()) {
+        if (entry === 'openssl' || entry.startsWith('openssl@')) paths.add(join(etcDir, entry))
+      }
+    }
+  }
+  return [...paths]
+}
+
 export function projectSeatbeltProfile(options: {
-  home: string; executable: string; roots: readonly string[]; runtime: readonly string[]
+  home: string; allowedCwd?: string; executable: string; roots: readonly string[]; runtime: readonly string[]; readOnlyRuntime?: readonly string[]
   keychains?: string; readOnlyPaths?: readonly string[]; protectedPaths: readonly string[]; reports: string; report: string; cacheRoot?: string; deniedPorts: readonly number[]
 }) {
-  const { home, executable, roots, runtime, keychains, readOnlyPaths = [], protectedPaths, reports, report, deniedPorts } = options
-  const osPaths = ['/System/Library', '/usr/lib', '/usr/libexec', '/usr/bin', '/bin', '/sbin', '/usr/share', '/Library/Developer/CommandLineTools',
-    '/Library/Keychains', '/Library/Security', '/Library/Preferences', '/private/var/db/mds',
+  const { home, allowedCwd, executable, runtime, readOnlyRuntime = [], keychains, readOnlyPaths = [], protectedPaths, reports, report, deniedPorts } = options
+  const roots = [...options.roots, ...(allowedCwd ? projectPathAliases(allowedCwd) : [])]
+  const osPaths = ['/System/Library', '/usr/lib', '/usr/libexec', '/usr/bin', '/bin', '/sbin', '/usr/share',
+    '/Library/Developer/CommandLineTools', '/Applications/Xcode.app/Contents',
+    '/Library/Keychains', '/Library/Security', '/Library/Preferences', '/private/var/db/mds', '/private/var/db/xcode_select_link', '/var/db/xcode_select_link',
     '/private/etc/ssl', '/private/etc/hosts', '/private/etc/passwd', '/private/etc/group', '/private/etc/localtime',
     '/private/var/db/timezone', '/private/var/select', '/var/select', '/dev/null', '/dev/random', '/dev/urandom', '/dev/zero']
-  const readable = [...new Set([...osPaths, ...roots, ...runtime, home, report])].map(subpath).join(' ')
+  const executableReadable = [...new Set([...osPaths, ...roots, ...runtime, home, report])].map(subpath).join(' ')
+  const readable = [...new Set([...osPaths, ...roots, ...runtime, ...readOnlyRuntime, home, report])].map(subpath).join(' ')
   const writable = [...roots, home, report, '/private/var/db/mds'].map(subpath).join(' ')
   const homeException = '(require-not (require-any ' + projectPathAliases(home).map(subpath).join(' ') + '))'
+  const scopedDirs = [report, ...(allowedCwd ? [allowedCwd] : [])].flatMap(projectPathAliases)
   const protectedFiles = [...protectedPaths, ...options.cacheRoot ? projectPathAliases(options.cacheRoot) : []]
-    .map((path) => '(require-all ' + subpath(path) + ' ' + homeException + ')').join(' ')
+    .map((path) => {
+      const exceptions = scopedDirs.filter((dir) => containsPath(path, dir) && dir !== path)
+      const scopeException = exceptions.length ? ' (require-not (require-any ' + exceptions.map(subpath).join(' ') + '))' : ''
+      return '(require-all ' + subpath(path) + ' ' + homeException + scopeException + ')'
+    }).join(' ')
   const readOnlyAliases = [...new Set([
     ...(keychains ? projectPathAliases(keychains) : []),
     ...readOnlyPaths.flatMap((path) => projectPathAliases(path)),
@@ -49,10 +79,10 @@ export function projectSeatbeltProfile(options: {
     '(version 1)', '(deny default)', '(import "system.sb")', '(allow user-preference-read)', '(allow ipc-posix-shm*)',
     '(allow pseudo-tty)', '(allow file-read* file-write* file-ioctl (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))',
     '(allow signal (target same-sandbox))', '(allow sysctl-read)',
-    '(allow process-fork)', '(allow process-exec ' + readable + ' ' + literal(executable) + ')',
+    '(allow process-fork)', '(allow process-exec ' + executableReadable + ' ' + literal(executable) + ')',
     '(allow file-read* ' + readable + ' ' + literal(executable) + ' (regex #"^/private/var/folders/[^/]+/[^/]+/C(/|$)"))',
     ...(readOnlyAliases ? ['(allow file-read* ' + readOnlyAliases + ')'] : []),
-    '(allow file-read-metadata ' + seatbeltAncestors([...osPaths, ...roots, ...runtime, home, report, executable, '/private/var/folders', ...readOnlyPaths]).map(literal).join(' ')
+    '(allow file-read-metadata ' + seatbeltAncestors([...osPaths, ...roots, ...runtime, ...readOnlyRuntime, home, report, executable, '/private/var/folders', ...readOnlyPaths]).map(literal).join(' ')
       + ' (regex #"^/private/var/folders/[^/]+/[^/]+$"))',
     '(allow file-write* ' + writable + ' ' + literal('/dev/null') + ' (regex #"^/private/var/folders/[^/]+/[^/]+/C/mds(/|$)"))',
     '(deny file-read* file-write* ' + otherReports + ' ' + protectedFiles + ' ' + [hidden[0], hidden[1], ...hidden.slice(3)].join(' ') + ')',

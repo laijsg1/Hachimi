@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { access, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import type { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -20,8 +20,11 @@ const osFiles = [
   '/etc/ssl/certs', '/etc/pki', '/etc/hosts', '/etc/resolv.conf',
   '/etc/nsswitch.conf', '/etc/passwd', '/etc/group', '/etc/localtime', '/etc/os-release',
 ]
+const toolchainDirs = ['/opt', '/usr/local']
 const protectedPaths = ['/etc/hachimi', '/var/lib/hachimi/gateway', '/var/lib/hachimi/agent', '/var/lib/hachimi/workbench-home',
   '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state', '/run/hachimi-acp', '/run/hachimi-router', '/run/hachimi-worker-cache', '/proc', '/sys', '/dev', '/tmp']
+
+const defaultAgentHome = '/var/lib/hachimi/agent'
 
 export function linuxProjectBwrapArgs(options: {
   roots: readonly string[]
@@ -30,26 +33,45 @@ export function linuxProjectBwrapArgs(options: {
   report: string
   home: string
   workerHome: string
-  cwd: string; hidden?: string
+  cwd: string; scoped?: boolean; agentHome?: string
 }) {
-  const { roots, runtime, reports, report, home, workerHome, cwd, hidden } = options
+  const { runtime, reports, report, home, workerHome, cwd } = options
+  const workspace = dirname(reports)
+  const roots = options.scoped ? [workspace] : options.roots
+  const workerRoot = join(workspace, '.hachimi-worker')
+  const agentHome = options.agentHome ?? defaultAgentHome
+  const persistentHome = existsSync(agentHome)
+  const masks = persistentHome ? [
+    ...['.gemini/config', '.gemini/antigravity-cli/conversations'].map((dir) => join(agentHome, dir))
+      .filter(existsSync).flatMap((dir) => ['--tmpfs', dir]),
+    ...[routerTokenName, 'settings.json'].map((file) => join(agyCliDir(agentHome), file))
+      .filter(existsSync).flatMap((file) => ['--ro-bind', '/dev/null', file]),
+  ] : []
   return [
     '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--die-with-parent', '--new-session',
     '--tmpfs', '/', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
-    ...osFiles.flatMap((path) => ['--ro-bind-try', path, path]),
+    ...[...osFiles, ...toolchainDirs].flatMap((path) => ['--ro-bind-try', path, path]),
     ...roots.flatMap((path) => ['--bind', path, path]),
     ...runtime.flatMap((path) => ['--ro-bind', path, path]),
-    ...(hidden ? ['--tmpfs', hidden] : []),
+    ...(persistentHome ? ['--bind', agentHome, agentHome, ...masks] : []),
+    ...(roots.some((root) => containsPath(root, workerRoot)) ? ['--tmpfs', workerRoot] : []),
+    ...(options.scoped ? ['--bind', cwd, cwd] : []),
     '--tmpfs', reports, '--bind', report, report,
     '--bind', home, workerHome,
     '--ro-bind', join(home, '.gemini/config'), join(workerHome, '.gemini/config'),
     '--ro-bind-try', join(agyCliDir(home), routerTokenName), join(agyCliDir(workerHome), routerTokenName),
-    '--setenv', 'HOME', workerHome, '--setenv', 'TMPDIR', '/tmp', '--setenv', 'GIT_CONFIG_NOSYSTEM', '1', '--chdir', cwd, '--',
+    '--setenv', 'HOME', persistentHome ? agentHome : workerHome,
+    ...(persistentHome ? ['--setenv', 'NPM_CONFIG_PREFIX', join(agentHome, '.local')] : []),
+    '--setenv', 'PATH', (persistentHome ? join(agentHome, '.local/bin') + ':' : '') + '/usr/local/bin:/usr/bin:/bin',
+    '--setenv', 'TMPDIR', '/tmp', '--setenv', 'GIT_CONFIG_NOSYSTEM', '1', '--chdir', cwd, '--',
   ]
 }
 
-export function linuxProjectExecutor(base: LaunchOptions, roots?: string, extraRuntime?: string) {
-  const launch = linuxWorkerLauncher(base, roots, extraRuntime)
+export function linuxWorkerSandbox(args: readonly string[], agy: string, workerHome: string) {
+  return { executable: bwrap, args: [...args, agy, ...seatbeltWorkerArgs, '--gemini-dir', join(workerHome, '.gemini')] }
+}
+
+export function linuxProjectExecutor(launch: ReturnType<typeof linuxWorkerLauncher>) {
   return async (socket: Socket) => {
     const scope = await readWorkerScope(socket)
     if ('type' in scope || scope.activation) throw new Error('invalid_project_scope')
@@ -61,8 +83,10 @@ export function linuxWorkerLauncher(base: LaunchOptions, roots?: string, extraRu
   const workspace = realpathSync(base.cwd)
   const reports = join(workspace, 'reports')
   const directories = projectDirectories(projectRoots(workspace, roots), [...protectedPaths, reports, join(workspace, '.hachimi-worker')])
-  if (directories.roots.some((root) => [...protectedPaths, ...osFiles].some((path) =>
-    containsPath(root, path) || containsPath(path, root)))) throw new Error('invalid_project_roots')
+  if (directories.roots.some((root) => toolchainDirs.some((dir) => containsPath(root, dir))
+    || [...protectedPaths, ...osFiles].some((path) => containsPath(root, path) || containsPath(path, root)))) {
+    throw new Error('invalid_project_roots')
+  }
   const agy = realpathSync(base.executable)
   const gate = realpathSync(workerGatePath)
   const node = realpathSync(process.execPath)
@@ -95,13 +119,13 @@ export function linuxWorkerLauncher(base: LaunchOptions, roots?: string, extraRu
     try {
       if (realpathSync(cwd) !== cwd || realpathSync(report) !== report) throw new Error('invalid_project_worker_scope')
       const workerHome = '/tmp/worker-home'
-      await prepareWorkerHome(home, base.home ?? '/var/lib/hachimi/agent')
-      const hidden = !scoped && directories.roots.some((root) => containsPath(root, stableWorkerDirectory)) ? stableWorkerDirectory : undefined
+      const agentHome = base.home ?? defaultAgentHome
+      await prepareWorkerHome(home, existsSync(agentHome) ? agentHome : undefined)
       const args = linuxProjectBwrapArgs({
-        roots: scoped ? [cwd] : directories.roots, runtime, reports, report, home, workerHome, cwd, hidden,
+        roots: directories.roots, runtime, reports, report, home, workerHome, cwd, scoped, agentHome,
       })
       const options = { ...base, cwd: workspace, home, workerActivation: activation,
-        sandboxCommand: { executable: bwrap, args: [...args, agy, ...seatbeltWorkerArgs] } }
+        sandboxCommand: linuxWorkerSandbox(args, agy, workerHome) }
       const probe = launchAcpProcess({ ...options, sandboxCommand: { executable: bwrap, args: [...args, '/usr/bin/true'] } }, true)
       const timer = setTimeout(() => { void probe.stop() }, 3000).unref()
       try {

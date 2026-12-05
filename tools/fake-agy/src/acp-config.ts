@@ -3,7 +3,10 @@ import type { Session } from './session-store.ts'
 import type { Scenario } from './scenario.ts'
 import { send } from './wire.ts'
 
-export const modeIds = ['default', 'accept-edits', 'plan'] as const
+export const modeIds = ['default', 'accept-edits', 'plan', 'auto'] as const
+export function advertisedModes(scenario: Scenario) {
+  return modeIds.filter((mode) => mode !== 'auto' || scenario.advertiseAutoMode || scenario.sessionMode === 'auto')
+}
 const sessionParams = z.object({ sessionId: z.string() })
 export const modeParams = sessionParams.extend({ modeId: z.enum(modeIds) })
 export const modelIds = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'claude-sonnet-4-6', 'gemini-4-neon', 'gemini-4-carbon'] as const
@@ -28,7 +31,7 @@ export function configOptions(session: Session, scenario: Scenario, routerAgent:
         .map((value) => ({ value, name: value })),
     }]),
     ...(scenario.sessionMode === 'unconfirmed' ? [] : [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: session.mode,
-      options: modeIds.map((value) => ({ value, name: value })) }]),
+      options: advertisedModes(scenario).map((value) => ({ value, name: value })) }]),
   ]
 }
 

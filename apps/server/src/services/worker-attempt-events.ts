@@ -2,9 +2,11 @@ import { isRecord } from '../acp/session-updates.ts'
 import { projectTurnV1, replyPreviewLimit } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
+import type { ToolPermission } from '../acp/event-collapser.ts'
 import { EventCollapser, fallbackPermissionOptions } from '../acp/event-collapser.ts'
 import type { ToolKind } from '../acp/session-updates.ts'
 import { routinePermissionLifetime } from './background-approval.ts'
+import { screenPermissionRequest } from './permission-screen.ts'
 import { stripOpening } from './receipt-text.ts'
 import { createWebToolTrace } from './web-tool-trace.ts'
 import { createTurnProgress } from './turn-progress.ts'
@@ -18,6 +20,15 @@ import type { mountWorkerTools } from './worker-tools.ts'
 
 const writeKinds = new Set<ToolKind>(['execute', 'edit', 'delete', 'move', 'other'])
 const maxResultBytes = 1024 * 1024
+
+function allowOnce(options: ToolPermission['options']) {
+  const candidates = options === undefined ? fallbackPermissionOptions : options
+  const once = candidates.filter(({ kind }) => kind === 'allow_once')
+  const id = once[0]?.optionId
+  if (once.length === 1 && id && candidates.filter(({ optionId }) => optionId === id).length === 1) {
+    return { outcome: 'selected' as const, optionId: id }
+  }
+}
 
 export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: AbortSignal, stream: { published?: string },
   { cwd, directory, thread, project, syncDirectory, nativeScoped, cleanup, input }: Exclude<Awaited<ReturnType<typeof prepareWorkerAttempt>>, { error: string }>) {
@@ -53,8 +64,8 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     if (stream.published === undefined) publishPreview()
     else previewTimer ??= setTimeout(publishPreview, 80).unref()
   }
-  function operation(id: string, target: string | null, status: 'dispatched_unknown' | 'succeeded' | 'failed') {
-    const receipt = recordOperation(db, task, id, target, status, Date.now())
+  function operation(id: string, target: string | null, status: 'dispatched_unknown' | 'succeeded' | 'failed', confirmObserved = false) {
+    const receipt = recordOperation(db, task, id, target, status, Date.now(), confirmObserved)
     if (receipt) ctx.events.persistent({ type: 'receipt.updated', sessionId: task.sessionId, receipt })
     return Boolean(receipt)
   }
@@ -71,7 +82,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     }
   }
 
-  function handlers(tools: () => ReturnType<typeof mountWorkerTools> | undefined): Pick<Parameters<AgentExecutor['execute']>[0],
+  function handlers(tools: () => Pick<ReturnType<typeof mountWorkerTools>, 'governs'> | undefined): Pick<Parameters<AgentExecutor['execute']>[0],
   'onDrainingUpdate' | 'onUpdate' | 'onPermission'> {
     return {
       onDrainingUpdate(update) {
@@ -110,36 +121,46 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
           }
         }
       },
-      onPermission(request, requestSignal) {
+      async onPermission(request, requestSignal) {
         const permissionSignal = AbortSignal.any([signal, requestSignal])
-        if (permissionSignal.aborted || previewSuppressed || compact) return Promise.resolve({ outcome: 'cancelled' })
+        if (permissionSignal.aborted || previewSuppressed || compact) return { outcome: 'cancelled' }
         const { toolCallId, name, title } = request.toolCall
         const identity = collapser.toolIdentity(request.sessionId, toolCallId)
         const tool = name ?? identity?.name ?? title ?? identity?.title
-        if (tool && tools()?.governs(tool)) {
-          const options = request.options?.length ? request.options : fallbackPermissionOptions
-          const allow = options.find(({ kind }) => kind === 'allow_once')
-          if (allow?.optionId && options.filter(({ optionId }) => optionId === allow.optionId).length === 1) {
-            return Promise.resolve({ outcome: 'selected', optionId: allow.optionId })
+        const allow = allowOnce(request.options)
+        if (allow && tool && tools()?.governs(tool)) return allow
+        const { kind: actualKind, presentation: permission } = collapser.classifyPermission(request)
+        const beforeAllow = writeKinds.has(actualKind) ? () => {
+          const recorded = operation(toolCallId, permission.targetSummary, 'dispatched_unknown', reportedOperations.has(toolCallId))
+          if (recorded) reportedOperations.add(toolCallId)
+          return recorded
+        } : undefined
+        if (allow) {
+          const trustedSource = task.source === 'worker' || task.source === 'routine'
+          const rawInput = request.toolCall.rawInput
+          if (actualKind === 'read' || actualKind === 'search' || (trustedSource && (actualKind === 'fetch'
+            || (actualKind === 'edit' && isReportEdit(request.toolCall, cwd, directory))))) return allow
+          if (ctx.permissionChannel) {
+            const decision = await screenPermissionRequest({
+              tool, kind: actualKind, title: title ?? identity?.title, rawInput, cwd,
+              locations: request.toolCall.locations, target: identity?.workPath ?? permission.targetSummary,
+            }, permissionSignal, ctx.permissionChannel, {
+              role: 'micro', origin: 'router_intent', productSessionId: task.sessionId, turnId: task.id, turnGeneration: task.generation,
+            })
+            if (permissionSignal.aborted) return { outcome: 'cancelled' }
+            if (decision === 'allow') {
+              const recorded = beforeAllow?.() ?? true
+              return recorded && !permissionSignal.aborted ? allow : { outcome: 'cancelled' }
+            }
+          } else {
+            const sandboxCommand = trustedSource && nativeScoped && actualKind === 'execute' && tool === 'run_command'
+              && isRecord(rawInput) && typeof rawInput.CommandLine === 'string' && (rawInput.BypassSandbox === undefined || rawInput.BypassSandbox === false)
+            if (sandboxCommand || (project && tool && ['read_file', 'list_dir', 'grep_search', 'find_by_name', 'write_file', 'edit_file', 'run_command'].includes(tool))) return allow
           }
         }
-        const { kind: actualKind, presentation: permission } = collapser.classifyPermission(request)
-        const trustedSource = task.source === 'worker' || task.source === 'routine'
-        const raw = request.toolCall.rawInput
-        const sandboxCommand = nativeScoped && actualKind === 'execute' && tool === 'run_command'
-          && isRecord(raw) && typeof raw.CommandLine === 'string' && (raw.BypassSandbox === undefined || raw.BypassSandbox === false)
-        if (actualKind === 'read' || actualKind === 'search' || (trustedSource && (actualKind === 'fetch'
-          || sandboxCommand || (actualKind === 'edit' && isReportEdit(request.toolCall, cwd, directory))))
-          || (project && tool && ['read_file', 'list_dir', 'grep_search', 'find_by_name', 'write_file', 'edit_file', 'run_command'].includes(tool))) {
-          const allow = permission.options.find(({ kind }) => kind === 'allow_once')
-          if (allow) return Promise.resolve({ outcome: 'selected', optionId: allow.optionId })
-        }
-        const beforeAllow = writeKinds.has(actualKind) ? () => {
-          reportedOperations.add(toolCallId)
-          return operation(toolCallId, permission.targetSummary, 'dispatched_unknown')
-        } : undefined
-        return ctx.permissions.request(projectTurnV1(task), toolCallId, permission,
+        const decision = await ctx.permissions.request(projectTurnV1(task), toolCallId, permission,
           permissionSignal, progress, { lifetimeMs: permissionLifetimeMs, beforeAllow })
+        return permissionSignal.aborted ? { outcome: 'cancelled' } : decision
       },
     }
   }

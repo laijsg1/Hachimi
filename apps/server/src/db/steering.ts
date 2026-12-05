@@ -25,12 +25,17 @@ export function beginCancellation(db: DatabaseSync, sessionId: string, id: strin
 }
 
 export function recordOperation(db: DatabaseSync, task: TurnV2, toolCallId: string, target: string | null,
-  status: 'dispatched_unknown' | 'succeeded' | 'failed', now: number) {
+  status: 'dispatched_unknown' | 'succeeded' | 'failed', now: number, confirmObserved = false) {
   const row = status === 'dispatched_unknown' ? db.prepare(`
     INSERT OR IGNORE INTO operation_receipts (id, turn_id, generation, tool_call_id, target_summary, status, created_at_ms, updated_at_ms)
     SELECT ?, id, generation, ?, ?, ?, ?, ? FROM turns WHERE id = ? AND generation = ?
-      AND run_epoch = ? AND execution_status = 'running' RETURNING *
-  `).get(randomUUID(), toolCallId, target, status, now, now, task.id, task.generation, task.runEpoch) : db.prepare(`
+      AND run_epoch = ? AND execution_status = 'running'
+    ON CONFLICT(turn_id, generation, tool_call_id) DO UPDATE SET
+      target_summary = excluded.target_summary, updated_at_ms = excluded.updated_at_ms
+    WHERE ? AND operation_receipts.status = 'dispatched_unknown'
+      AND operation_receipts.target_summary IS NULL AND excluded.target_summary IS NOT NULL
+    RETURNING *
+  `).get(randomUUID(), toolCallId, target, status, now, now, task.id, task.generation, task.runEpoch, Number(confirmObserved)) : db.prepare(`
     UPDATE operation_receipts SET status = ?, updated_at_ms = ? WHERE turn_id = ? AND generation = ?
       AND tool_call_id = ? AND status = 'dispatched_unknown' RETURNING *
   `).get(status, now, task.id, task.generation, toolCallId)

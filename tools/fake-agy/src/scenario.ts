@@ -57,7 +57,8 @@ const execution = z.strictObject({
 export const scenarioSchema = execution.extend({
   variants: z.array(execution.extend({ startsWith: z.string().optional(), activeMemoryKey: z.string().optional(), model: z.string().optional(), ambientContains: z.string().optional(), channel: z.enum([...ambientChannel.options, 'router', 'worker', 'intent', 'memory_triage', 'memory_extract', 'thread_title']).optional() })).default([]),
   modeConfirmation: z.boolean().default(true),
-  sessionMode: z.enum(['default', 'accept-edits', 'plan', 'unconfirmed']).default('default'),
+  advertiseAutoMode: z.boolean().default(false),
+  sessionMode: z.enum(['default', 'accept-edits', 'plan', 'auto', 'unconfirmed']).default('default'),
   configGates: z.array(z.string().regex(/^[a-z0-9_-]+$/iu)).default([]),
   acceptConfigOption: z.boolean().default(true),
   resumeOffersNeon: z.boolean().default(false),

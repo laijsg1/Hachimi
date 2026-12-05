@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
+import { existsSync, realpathSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, readlink, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +10,7 @@ import { expect, it } from 'vitest'
 import { runIsolatedCommand } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { toolHooksConfig } from '../src/acp/tool-hooks.ts'
 import { agyCliDir, routerTokenName } from '../src/acp/router-credentials.ts'
+import { nodeRuntimeLibraryPaths, projectSeatbeltProfile } from '../src/acp/project-seatbelt.ts'
 import { macRouterProfile, routerGatePath } from '../src/acp/router-profile.ts'
 import { connectorServerName } from '../src/services/broker-tools.ts'
 import { launchAcpProcess } from '../src/acp/process-launcher.ts'
@@ -191,5 +193,84 @@ it('fake-agy executes the configured hook before forwarding each MCP tool', asyn
     server.closeAllConnections()
     await closed
     await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('collects node runtime library paths and keeps readOnlyRuntime out of process-exec in projectSeatbeltProfile', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'node-runtime-libs-')))
+  try {
+    const prefix = join(root, 'homebrew')
+    const bin = join(prefix, 'Cellar', 'node', '25.0.0', 'bin')
+    await Promise.all([
+      mkdir(bin, { recursive: true }),
+      mkdir(join(prefix, 'opt'), { recursive: true }),
+      mkdir(join(prefix, 'lib'), { recursive: true }),
+    ])
+    const libs = nodeRuntimeLibraryPaths(join(bin, 'node'))
+    expect(libs).toContain(join(prefix, 'Cellar', 'node', '25.0.0', 'lib'))
+    expect(libs).toContain(join(prefix, 'opt'))
+    expect(libs).toContain(join(prefix, 'Cellar'))
+    expect(libs).toContain(join(prefix, 'lib'))
+    expect(libs).not.toContain(join(prefix, 'Frameworks'))
+    expect(new Set(libs).size).toBe(libs.length)
+
+    const profile = projectSeatbeltProfile({
+      home: join(root, 'home'),
+      executable: '/usr/bin/true',
+      roots: [join(root, 'workspace')],
+      runtime: [join(root, 'bin-runtime')],
+      readOnlyRuntime: [join(prefix, 'opt'), join(prefix, 'Cellar')],
+      protectedPaths: [join(root, 'protected')],
+      reports: join(root, 'reports'),
+      report: join(root, 'reports', 'run-1'),
+      deniedPorts: [],
+    })
+    const execLine = profile.split('\n').find((line) => line.startsWith('(allow process-exec '))!
+    const readLine = profile.split('\n').find((line) => line.startsWith('(allow file-read* (subpath '))!
+    const metaLine = profile.split('\n').find((line) => line.startsWith('(allow file-read-metadata '))!
+    expect(execLine).not.toContain(join(prefix, 'opt'))
+    expect(execLine).not.toContain(join(prefix, 'Cellar'))
+    expect(readLine).toContain('(subpath ' + JSON.stringify(join(prefix, 'opt')) + ')')
+    expect(readLine).toContain('(subpath ' + JSON.stringify(join(prefix, 'Cellar')) + ')')
+    expect(metaLine).toContain('(literal ' + JSON.stringify(prefix) + ')')
+    expect(profile).toContain('(deny file-read* file-write*')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(process.platform !== 'darwin')('runs the Node workbench gate under projectSeatbeltProfile with readOnlyRuntime', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'worker-seatbelt-node-')))
+  try {
+    const home = join(root, 'home')
+    const cwd = join(root, 'workspace')
+    const reports = join(cwd, 'reports')
+    const report = join(reports, 'run-1')
+    const policy = join(root, 'worker.sb')
+    const node = realpathSync(process.execPath)
+    const gate = realpathSync(fileURLToPath(new URL('../../../deploy/hachimi-workbench-gate.mjs', import.meta.url)))
+    await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(report, { recursive: true, mode: 0o750 })])
+    await writeFile(policy, projectSeatbeltProfile({
+      home, executable: '/usr/bin/true', roots: [cwd], runtime: [node, gate],
+      readOnlyRuntime: nodeRuntimeLibraryPaths(node).filter((path) => existsSync(path)),
+      protectedPaths: [], reports, report, deniedPorts: [],
+    }), { mode: 0o400 })
+    const child = launchAcpProcess({ executable: node, args: [gate], cwd, home, seatbeltProfile: policy, projectWorker: true }, true)
+    let stdout = ''
+    let stderr = ''
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk })
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk })
+    child.stdin.end(payload(workerTools[0]!))
+    const timeout = addAbortListener(AbortSignal.timeout(4500), () => { void child.stop() })
+    try {
+      expect(await child.closed).toMatchObject({ code: 0 })
+      expect(stderr).toBe('')
+      expect(stdout).toBe('{"decision":"allow"}\n')
+    } finally {
+      timeout[Symbol.dispose]()
+      await child.stop()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })

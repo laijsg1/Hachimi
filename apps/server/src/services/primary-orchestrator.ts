@@ -58,6 +58,7 @@ type Context = {
   permissionLifetimeMs?: number
   routinePermissionLifetimeMs?: number
   memoryChannel?: ModelTierChannel
+  permissionChannel?: Pick<ModelTierChannel, 'infer'>
   routingChannel?: ModelTierChannel
   memoryCredentials?: readonly string[]
   vault?: VaultStore

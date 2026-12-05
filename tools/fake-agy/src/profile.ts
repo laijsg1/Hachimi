@@ -4,8 +4,13 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { runIsolatedCommand } from '../../hachimi-ctl/src/isolated-process.ts'
 
-async function requireWorkbenchProfile(home: string) {
-  const profile = await readFile(join(home, '.gemini/config/agents/hachimi-workbench.md'), 'utf8')
+let geminiDir = join(homedir(), '.gemini')
+export function setGeminiDir(dir?: string) {
+  geminiDir = dir ?? join(homedir(), '.gemini')
+}
+
+async function requireWorkbenchProfile() {
+  const profile = await readFile(join(geminiDir, 'config/agents/hachimi-workbench.md'), 'utf8')
   const metadata = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(profile)?.[1] ?? ''
   if (!/^name: hachimi-workbench\r?$/mu.test(metadata) || !/^commandExecutionPolicy: "sandbox"\r?$/mu.test(metadata)) {
     throw new Error('Expected the sandboxed hachimi-workbench profile')
@@ -14,13 +19,13 @@ async function requireWorkbenchProfile(home: string) {
   const invalidTool = /\b(list_directory|view_file|write_to_file|replace_file_content)\b/u.exec(tools)?.[0]
   if (invalidTool) throw new Error('Unsupported hachimi-workbench tool: ' + invalidTool)
   const settings = z.object({ toolPermission: z.literal('proceed-in-sandbox') })
-  if (!settings.safeParse(JSON.parse(await readFile(join(home, '.gemini/antigravity-cli/settings.json'), 'utf8'))).success) {
+  if (!settings.safeParse(JSON.parse(await readFile(join(geminiDir, 'antigravity-cli/settings.json'), 'utf8'))).success) {
     throw new Error('Expected proceed-in-sandbox tool permission')
   }
 }
 
-async function checkRouterProfile(home: string, agent: string, required: boolean) {
-  const path = join(home, '.gemini/config/agents', agent + '.md')
+async function checkRouterProfile(agent: string, required: boolean) {
+  const path = join(geminiDir, 'config/agents', agent + '.md')
   const profile = await readFile(path, 'utf8').catch((error: unknown) => {
     if (!required && error instanceof Error && 'code' in error && error.code === 'ENOENT') return
     throw error
@@ -40,12 +45,11 @@ async function checkRouterProfile(home: string, agent: string, required: boolean
 }
 
 export async function requireProfile(router: boolean, scoped: boolean, agent: string | undefined, versioned: boolean) {
-  const home = homedir()
   const required = process.env.FAKE_AGY_REQUIRE_PROFILE === '1'
-  if (router && agent) await checkRouterProfile(home, agent, required || versioned)
+  if (router && agent) await checkRouterProfile(agent, required || versioned)
   if (!required) return
   if (scoped) {
-    const hooks = await readFile(join(home, '.gemini/config/hooks.json'), 'utf8').catch((error) => {
+    const hooks = await readFile(join(geminiDir, 'config/hooks.json'), 'utf8').catch((error) => {
       if (error.code !== 'ENOENT') throw error
       return undefined
     })
@@ -55,12 +59,12 @@ export async function requireProfile(router: boolean, scoped: boolean, agent: st
       ]) }) }).parse(JSON.parse(hooks))
       const gate = router ? /(?:hachimi-router-gate|router\/tool-gate)\.mjs/u : /(?:hachimi-workbench-gate|profiles\/tool-gate)\.mjs/u
       if (!gate.test(config.hooks.PreToolUse[0].hooks[0].command)) throw new Error('Expected the role-specific tool gate')
-      if (router && !agent) await checkRouterProfile(home, 'hachimi-router', false)
+      if (router && !agent) await checkRouterProfile('hachimi-router', false)
       return
     }
   }
-  if (!router) return requireWorkbenchProfile(home)
-  if (!agent) await checkRouterProfile(home, 'hachimi-router', true)
+  if (!router) return requireWorkbenchProfile()
+  if (!agent) await checkRouterProfile('hachimi-router', true)
 }
 
 const hookConfiguration = z.object({
@@ -72,7 +76,7 @@ const hookDecision = z.object({ decision: z.enum(['allow', 'deny', 'ask']).optio
 
 export async function preToolUse(name: string, args: object, sessionId: string, cwd: string, signal: AbortSignal) {
   try {
-    const source = await readFile(join(homedir(), '.gemini/config/hooks.json'), 'utf8')
+    const source = await readFile(join(geminiDir, 'config/hooks.json'), 'utf8')
     const { hooks } = hookConfiguration.parse(JSON.parse(source))
     for (const group of hooks.PreToolUse ?? []) {
       if (group.matcher && group.matcher !== '*' && !new RegExp(group.matcher, 'u').test(name)) continue
@@ -92,7 +96,7 @@ export async function preToolUse(name: string, args: object, sessionId: string, 
   } catch (error) {
     signal.throwIfAborted()
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT'
-      && 'path' in error && error.path === join(homedir(), '.gemini/config/hooks.json')) return true
+      && 'path' in error && error.path === join(geminiDir, 'config/hooks.json')) return true
     return false
   }
 }

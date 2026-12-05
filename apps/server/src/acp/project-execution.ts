@@ -1,12 +1,12 @@
-import { constants, existsSync, realpathSync } from 'node:fs'
+import { constants, existsSync, realpathSync, statSync } from 'node:fs'
 import { waitForExecutor } from './executor-socket.ts'
 import { access, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { launchAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
 import { containsPath, projectDirectories, projectPathAliases, projectRoots } from './project-directories.ts'
-import { canonicalRuntime, projectSeatbeltProfile } from './project-seatbelt.ts'
+import { canonicalRuntime, nodeRuntimeLibraryPaths, projectSeatbeltProfile } from './project-seatbelt.ts'
 import { seatbeltWorkerArgs } from './scoped-executor.ts'
 import { prepareWorkerHome, workerGatePath, workerProfilePath } from './worker-home-profile.ts'
 import type { WorkerActivation } from './worker-cache-scope.ts'
@@ -29,6 +29,7 @@ export async function prepareProjectExecution(options: {
   remoteSocket?: string
   localMode?: boolean
   cacheRoot?: string
+  allowedCwdRoot?: string
   ordinary?: boolean
 }) {
   if (!options.verified || (process.platform !== 'darwin' && !options.remoteSocket)) return
@@ -64,20 +65,31 @@ export async function prepareProjectExecution(options: {
   const hook = realpathSync(workerGatePath)
   const profileFile = realpathSync(workerProfilePath)
   const userHome = realpathSync(homedir())
-  const toolchain = localMac ? projectToolchain(userHome) : undefined
+  const credentialHome = options.credentialHome ? realpathSync(options.credentialHome) : undefined
+  const effectiveHome = credentialHome ?? userHome
+  const toolchain = localMac ? projectToolchain(effectiveHome) : undefined
   const runtime = canonicalRuntime([process.execPath, hook, profileFile, ...(options.runtime?.split(delimiter).filter(Boolean) ?? [])])
+  const readOnlyRuntime = [...new Set(
+    nodeRuntimeLibraryPaths(realpathSync(process.execPath))
+      .filter((path) => existsSync(path))
+      .flatMap((path) => [path, realpathSync(path)]),
+  )]
   const writableRuntime = canonicalRuntime(options.writableRuntime ?? [])
   const overlapsProtected = (path: string) => directories.protectedPaths.some((entry) => containsPath(entry, path) || (!options.ordinary && containsPath(path, entry)))
   if ([...runtime, ...writableRuntime, executable].some(overlapsProtected)) throw new Error('invalid_project_runtime')
-  const credentialHome = options.credentialHome ? realpathSync(options.credentialHome) : undefined
   const readOnlyPaths = [...new Set([
-    ...(!options.ordinary ? [join(userHome, '.ssh')] : []),
+    ...(!options.ordinary ? [join(userHome, '.ssh'), join(effectiveHome, '.ssh')] : []),
     join(userHome, 'Library/Keychains'), join(userHome, 'Library/Preferences'),
     ...(credentialHome ? [join(credentialHome, 'Library/Keychains'), join(credentialHome, 'Library/Preferences')] : []),
   ].filter((path) => existsSync(path)).flatMap((path) => [path, realpathSync(path)]))]
 
   const launch: ProjectLaunch = async ({ cwd, reportScope, runHome, activation }) => {
-    const directory = directories.directory(cwd)
+    const allowedCwd = options.allowedCwdRoot === dirname(cwd) ? cwd : undefined
+    const validate = allowedCwd ? (path: string) => {
+      if (path !== allowedCwd || realpathSync(path) !== path || !statSync(path).isDirectory()) throw new Error('invalid_project_directory')
+      return { cwd: path }
+    } : directories.directory
+    const directory = validate(cwd)
     if (directory.cwd !== cwd || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(reportScope)) {
       throw new Error('invalid_project_worker_scope')
     }
@@ -95,14 +107,18 @@ export async function prepareProjectExecution(options: {
       if (await realpath(report) !== report) throw new Error('invalid_project_report_root')
       const profile = join(scope, 'worker.sb')
       const policy = projectSeatbeltProfile({
-        home, executable, roots: [...options.ordinary ? [cwd] : directories.roots, ...writableRuntime], runtime: [...runtime, ...toolchain?.runtime ?? []],
-        keychains: toolchain?.keychains, readOnlyPaths, protectedPaths: directories.protectedPaths.filter((path) => !projectPathAliases(reports).includes(path)),
+        home, allowedCwd, executable, roots: [...options.ordinary ? [cwd] : directories.roots, ...writableRuntime], runtime: [...runtime, ...toolchain?.runtime ?? []],
+        readOnlyRuntime, keychains: toolchain?.keychains, readOnlyPaths, protectedPaths: directories.protectedPaths.filter((path) => !projectPathAliases(reports).includes(path)),
         reports, report, deniedPorts: options.deniedPorts, cacheRoot: options.cacheRoot,
       })
       await writeFile(profile, policy, { flag: 'wx', mode: 0o400 })
-      const processOptions = { ...options.base, cwd, executable, args: seatbeltWorkerArgs, home, executorSocket: undefined,
-        seatbeltProfile: profile, workerActivation: activation, projectWorker: true, projectEnvironment: toolchain?.environment,
-        localScope: { brokerPort: options.brokerPort, workspace, project: { cwd, reportScope, preparedReport: true, validate: directories.directory } },
+      const processOptions = { ...options.base, cwd, executable, home, executorSocket: undefined,
+        args: localMac ? [...seatbeltWorkerArgs, '--gemini-dir', join(home, '.gemini')] : seatbeltWorkerArgs,
+        ...(localMac && { envHome: effectiveHome }),
+        seatbeltProfile: profile, workerActivation: activation, projectWorker: true, projectEnvironment: toolchain && {
+          ...toolchain.environment, ...(!directories.roots.includes('/') && { TMPDIR: home }),
+        },
+        localScope: { brokerPort: options.brokerPort, workspace, project: { cwd, reportScope, preparedReport: true, validate } },
       }
       const probe = launchAcpProcess({ ...processOptions, executable: '/usr/bin/true', args: [] }, true)
       const timer = setTimeout(() => { void probe.stop() }, 2000).unref()

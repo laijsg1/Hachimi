@@ -32,6 +32,9 @@ it('starts the bundled desktop gateway, provisions local ACP, seals a report and
   const fixture = await workbenchFixture()
   try {
     const { workspace, root: scratch } = fixture.isolation
+    const data = join(scratch, 'data')
+    await mkdir(data)
+    fixture.isolation.database = join(data, 'hachimi.sqlite')
     const home = join(scratch, 'local-agy-home')
     fixture.isolation.executable += '.mjs'
     await fixtureExecutable(fixture.isolation.executable, JSON.parse(await readFile(scenario, 'utf8')))
@@ -45,13 +48,13 @@ it('starts the bundled desktop gateway, provisions local ACP, seals a report and
     expect(health.status).toBe(200)
     expect(await health.json()).toEqual({ status: 'ok' })
     await expect(readFile(join(home, '.gemini/config/agents/hachimi-workbench.md'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(await readFile(join(scratch, 'workbench-home/.gemini/config/agents/hachimi-workbench.md'), 'utf8'))
+    expect(await readFile(join(data, 'workbench-home/.gemini/config/agents/hachimi-workbench.md'), 'utf8'))
       .toBe(await readFile(join(root, 'deploy/hachimi-workbench.md'), 'utf8'))
     const bundledDeploy = new URL('../../../apps/desktop/dist/gateway/deploy/', import.meta.url)
     for (const gate of ['hachimi-router-gate.mjs', 'hachimi-workbench-gate.mjs']) {
       expect(await readFile(new URL(gate, bundledDeploy), 'utf8')).toBe(await readFile(join(root, 'deploy', gate), 'utf8'))
     }
-    expect(await readFile(join(scratch, 'workbench-home/.gemini/config/hooks.json'), 'utf8')).toContain(fileURLToPath(new URL('hachimi-workbench-gate.mjs', bundledDeploy)))
+    expect(await readFile(join(data, 'workbench-home/.gemini/config/hooks.json'), 'utf8')).toContain(fileURLToPath(new URL('hachimi-workbench-gate.mjs', bundledDeploy)))
     expect(JSON.parse(await readFile(join(home, '.gemini/antigravity-cli/settings.json'), 'utf8')))
       .toMatchObject({ toolPermission: 'proceed-in-sandbox' })
     const capabilities = await fixture.api('v2/capabilities')

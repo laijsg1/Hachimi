@@ -184,7 +184,18 @@ export async function createGateway(options: GatewayOptions) {
   })
   const brokerPort = Number(new URL(broker.url).port)
   const deniedProjectPorts = [options.gatewayPort, options.opsPort, routerCoord?.port].filter((port): port is number => Boolean(port))
-  const scopedLaunch = await sessionCache.scopedLaunch(brokerPort, deniedProjectPorts).catch(async (error: unknown) => {
+  const sourceHome = localAgyHome ?? options.launch.home ?? homedir()
+  const protectedPaths = [
+    directory, join(workspace, '.hachimi-worker'), join(sourceHome, '.gemini', 'antigravity-cli', 'conversations'),
+    resolve(options.path), resolve(options.path) + '-wal', resolve(options.path) + '-shm',
+    ...[options.vaultKeysPath, ...executorSockets, options.routerSocket, options.projectSocket].filter((path): path is string => Boolean(path)),
+    '/etc/hachimi', '/var/lib/hachimi/gateway', '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state',
+    '/run/hachimi-acp', '/run/hachimi-router',
+    join(sourceHome, '.gemini', 'config'),
+    join(sourceHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+    join(sourceHome, '.gemini', 'antigravity-cli', 'settings.json'),
+  ]
+  const scopedLaunch = await sessionCache.scopedLaunch(brokerPort, deniedProjectPorts, protectedPaths).catch(async (error: unknown) => {
     shutdown.abort('shutdown')
     await Promise.allSettled([broker.close(), closeRouter(), outbox.close()])
     releaseGateway()
@@ -193,6 +204,7 @@ export async function createGateway(options: GatewayOptions) {
   })
   const scopedExecutor = options.workerSocket || options.localWorker || fake ? createExecutor({
     ...options.launch, executorSocket: options.workerSocket, systemPromptAppend: workbenchPromptBody,
+    preferredMode: isolated ? options.launch.preferredMode : 'auto',
     scopedLaunch, remoteCache: sessionCache.supportsRemote(options.workerSocket), sessionCache: !options.workerSocket && (scopedLaunch || fake) ? sessionCache.local : undefined,
     ...(workbenchHome && {
       args: scopedWorkerArgs, home: workbenchHome, localScope: { brokerPort: Number(new URL(broker.url).port) },
@@ -202,22 +214,14 @@ export async function createGateway(options: GatewayOptions) {
     base: options.launch, roots: options.projectRoots, verified: options.projectVerified, runtime: options.projectRuntime,
     writableRuntime: options.projectRuntimeWrites, remoteSocket: options.projectSocket,
     localMode: options.localMode && !isolated,
-    credentialHome: options.localWorker ? localAgyHome ?? options.launch.home ?? homedir() : undefined,
+    credentialHome: options.localWorker ? sourceHome : undefined,
     brokerPort, cacheRoot: sessionCache.root,
     deniedPorts: deniedProjectPorts,
-    protectedPaths: [
-      directory, join(workspace, '.hachimi-worker'), join(localAgyHome ?? homedir(), '.gemini', 'antigravity-cli', 'conversations'),
-      resolve(options.path), resolve(options.path) + '-wal', resolve(options.path) + '-shm',
-      ...[options.vaultKeysPath, ...executorSockets, options.routerSocket, options.projectSocket].filter((path): path is string => Boolean(path)),
-      '/etc/hachimi', '/var/lib/hachimi/gateway', '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state',
-      '/run/hachimi-acp', '/run/hachimi-router',
-      join(localAgyHome ?? homedir(), '.gemini', 'config'),
-      join(localAgyHome ?? homedir(), '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
-      join(localAgyHome ?? homedir(), '.gemini', 'antigravity-cli', 'settings.json'),
-    ],
+    protectedPaths,
   }).catch(() => { process.stderr.write('项目执行隔离能力尚未启用\n'); return undefined })
   const projectExecutor = projectExecution && createExecutor({
     ...options.launch, systemPromptAppend: workbenchPromptBody ?? await readWorkbenchPromptBody(), projectLaunch: projectExecution.launch,
+    preferredMode: isolated ? options.launch.preferredMode : 'auto',
     sessionCache: options.projectSocket ? undefined : sessionCache.local, remoteCache: sessionCache.supportsRemote(options.projectSocket),
   })
   const workerEnabled = fake || Boolean(scopedExecutor)
@@ -239,6 +243,7 @@ export async function createGateway(options: GatewayOptions) {
     attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled, threadHooks: taskThreads.hooks, projectExecution, projectExecutor,
     budget, fake, sessionCache, deterministicRouting: isolated, scopedReports: Boolean(options.workerSocket || options.localWorker), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs,
+    permissionChannel: !isolated || routerModel ? foreground?.microChannel ?? inference?.microChannel : undefined,
     vault, memoryChannel: inference?.microChannel, routingChannel: foreground?.microChannel, memoryCredentials: [options.token, options.vaultOpsToken ?? ''],
     routerCachePlatform, routerAvailable: foreground ? () => foreground.channel.available() : undefined,
     routerCoord, routerIntentVerifier: options.routerIntentVerifier ?? inference?.verifier, routerDeadlineMs: options.routerDeadlineMs,

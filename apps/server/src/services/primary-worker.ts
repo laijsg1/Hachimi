@@ -65,6 +65,7 @@ export type WorkerContext = {
   projectExecution?: Awaited<ReturnType<typeof prepareProjectExecution>>
   projectExecutor?: AgentExecutor
   memoryChannel?: ModelTierChannel
+  permissionChannel?: Pick<ModelTierChannel, 'infer'>
   routingChannel?: ModelTierChannel
   modelRouter: AdaptiveModelRouter
   seedMenus?: (version: NegotiatedConfig['providerVersion'], initial: SessionOffer) => void

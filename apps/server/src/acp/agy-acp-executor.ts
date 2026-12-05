@@ -103,7 +103,7 @@ export class AgyAcpExecutor implements AgentExecutor {
       if (project && prepare) {
         const prepared = await prepare({ ...project, runHome: cache?.home, activation: scope })
         cleanup = prepared.cleanup
-        launch = prepared.options
+        launch = { ...prepared.options, preferredMode: prepared.options.preferredMode ?? this.options.preferredMode }
       } else if (turn.project) throw new Error('project_execution_unavailable')
       else if (project) {
         if (this.sessionCacheBackend === 'socket') {
@@ -140,7 +140,8 @@ export class AgyAcpExecutor implements AgentExecutor {
       turn.signal.throwIfAborted()
       if (!remoteId) {
         sessionConfig = await setupWorkerSession(worker, turn, {
-          ...this.options, fake: Boolean(this.options.fakeAgy), observer,
+          ...this.options, preferredMode: launch.preferredMode, fake: Boolean(this.options.fakeAgy), observer,
+          onSession(id) { remoteId = id },
         })
         setup = sessionConfig.setup
         if (!continuation) turn.onNegotiated?.(sessionConfig.negotiated, sessionConfig.initial)
@@ -154,6 +155,10 @@ export class AgyAcpExecutor implements AgentExecutor {
       const payload = continuation ? await continuation.blocks(setup?.path === 'resume' ? 'delta' : 'seed')
         : turn.blocks ?? [{ type: 'text' as const, text: turn.text }]
       turn.signal.throwIfAborted()
+      if (worker.sessionModes.get(remoteId)?.invalid) {
+        if (sessions.get(turn.sessionId)?.id === remoteId) sessions.delete(turn.sessionId)
+        return 'interrupted_unknown'
+      }
       if (active.has(remoteId) || worker.retiring.has(remoteId)) return 'failed'
       ownsSession = true
       active.set(remoteId, { turn, filter: antigravityUpdateFilter(), signal, invalidMode })
@@ -231,7 +236,11 @@ export class AgyAcpExecutor implements AgentExecutor {
       return turn.signal.aborted ? 'cancelled' : 'failed'
     } finally {
       worker?.users.delete(turn)
-      if (remoteId && ownsSession) worker?.active.delete(remoteId)
+      if (remoteId && worker) {
+        if (ownsSession) worker.active.delete(remoteId)
+        if (invalidMode.signal.aborted && worker.sessions.get(turn.sessionId)?.id === remoteId) worker.sessions.delete(turn.sessionId)
+        if (worker.sessions.get(turn.sessionId)?.id !== remoteId) worker.sessionModes.delete(remoteId)
+      }
       cancellation?.[Symbol.dispose]()
       clearTimeout(timeout)
       try {

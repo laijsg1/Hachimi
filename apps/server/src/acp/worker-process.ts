@@ -13,6 +13,7 @@ export type Worker = {
   client: ReturnType<typeof connectAcpClient>
   process: Awaited<ReturnType<typeof launchManagedAcpProcess>>
   usage: ReturnType<typeof processPromptUsage>
+  sessionModes: Map<string, { confirmed?: string; invalid: boolean }>
   sessions: Map<string, { id: string; model: string | null }>
   active: Map<string, {
     turn: AgentTurn; filter: ReturnType<typeof antigravityUpdateFilter>; signal: AbortSignal; invalidMode: AbortController; contextTokens?: number
@@ -36,13 +37,20 @@ export async function startWorker(options: LaunchOptions, {
   try {
     const process = await launchManagedAcpProcess(options, register, unregister)
     const active: Worker['active'] = new Map()
+    const sessionModes: Worker['sessionModes'] = new Map()
     const client = connectAcpClient(process, {
       onWireUsage: observer && ((sessionId, wire, decoded) => {
         const state = active.get(sessionId)
         if (state) observePrompt(observer, { kind: 'usage', invocationId: state.turn.invocationId, wire, decoded })
       }),
       onMode(sessionId, mode) {
-        if (mode === 'accept-edits') return
+        const lock = sessionModes.get(sessionId)
+        if (!lock || lock.invalid) return
+        const allowed = lock.confirmed === undefined
+          ? mode === 'accept-edits' || (mode === 'auto' && options.preferredMode === 'auto')
+          : mode === lock.confirmed
+        if (allowed) return
+        lock.invalid = true
         const state = active.get(sessionId)
         void Promise.resolve(state?.turn.onDisconnected?.()).catch(() => undefined)
         state?.invalidMode.abort()
@@ -71,7 +79,7 @@ export async function startWorker(options: LaunchOptions, {
     })
     const generation = nextGeneration()
     const worker: Worker = {
-      client, process, active, sessions: new Map(), exited: false, generation, version: null,
+      client, process, active, sessionModes, sessions: new Map(), exited: false, generation, version: null,
       retiring: new Set(), users: new Set(),
       usage: processPromptUsage(process, generation, usageSink),
     }

@@ -1,12 +1,15 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { linuxProjectBwrapArgs } from '../src/acp/linux-project-executor.ts'
+import { linuxProjectBwrapArgs, linuxWorkerSandbox } from '../src/acp/linux-project-executor.ts'
 import { prepareProjectExecution } from '../src/acp/project-execution.ts'
-import { seatbeltWorkerArgs } from '../src/acp/scoped-executor.ts'
+function before(args: readonly string[], ...operation: string[]) {
+  const index = args.findIndex((_, start) => operation.every((value, offset) => args[start + offset] === value))
+  expect(index, operation.join(' ')).toBeGreaterThanOrEqual(0)
+  return index
+}
 
 describe('linuxProjectExecutor bwrap configuration', () => {
   it('mounts /dev for isolated /dev/pts and /dev/ptmx without nesting --sandbox inside bwrap', async () => {
@@ -22,12 +25,48 @@ describe('linuxProjectExecutor bwrap configuration', () => {
     expect(args.slice(args.indexOf('--dev'), args.indexOf('--dev') + 2)).toEqual(['--dev', '/dev'])
     expect(args).toContain('--unshare-user')
     expect(args).toContain('--unshare-pid')
-    expect(seatbeltWorkerArgs).toEqual(['acp', '--include-default-customizations=false'])
-    expect(seatbeltWorkerArgs).not.toContain('--sandbox')
+    const { args: command } = linuxWorkerSandbox(args, '/usr/local/bin/agy', '/tmp/worker-home')
+    expect(command.slice(command.indexOf('--'))).toEqual(['--', '/usr/local/bin/agy', 'acp', '--include-default-customizations=false',
+      '--gemini-dir', '/tmp/worker-home/.gemini'])
+    for (const dir of ['/opt', '/usr/local']) before(args, '--ro-bind-try', dir, dir)
+  })
 
-    const executorSource = await readFile(fileURLToPath(new URL('../src/acp/linux-project-executor.ts', import.meta.url)), 'utf8')
-    expect(executorSource).toContain('...seatbeltWorkerArgs')
-    expect(executorSource).not.toContain('scopedWorkerArgs')
+  it('masks persistent credentials and reopens only the current chain and report after mounting the workspace', async () => {
+    const agentHome = await mkdtemp(join(tmpdir(), 'hachimi-agent-'))
+    const cli = join(agentHome, '.gemini/antigravity-cli')
+    const config = join(agentHome, '.gemini/config')
+    const workspace = '/var/lib/hachimi/workspace'
+    const reports = join(workspace, 'reports')
+    const report = join(reports, 'turn')
+    const chains = join(workspace, '.hachimi-worker')
+    const cwd = join(chains, 'chain')
+    const paths = { agentHome, reports, report, cwd, roots: [workspace], runtime: [], home: '/run/worker', workerHome: '/tmp/worker-home' }
+    try {
+      await Promise.all([mkdir(config, { recursive: true }), mkdir(join(cli, 'conversations'), { recursive: true })])
+      const token = join(cli, 'antigravity-oauth-token')
+      const settings = join(cli, 'settings.json')
+      const missing = linuxProjectBwrapArgs(paths)
+      expect(missing).not.toContain(token)
+      await expect(access(token)).rejects.toMatchObject({ code: 'ENOENT' })
+      await Promise.all([writeFile(token, 'fixture'), writeFile(settings, '{}')])
+      const args = linuxProjectBwrapArgs({ ...paths, scoped: true })
+      const bound = before(args, '--bind', agentHome, agentHome)
+      for (const dir of [config, join(cli, 'conversations')]) expect(before(args, '--tmpfs', dir)).toBeGreaterThan(bound)
+      for (const file of [token, settings]) expect(before(args, '--ro-bind', '/dev/null', file)).toBeGreaterThan(bound)
+      expect(args).not.toContain(join(agentHome, '.gemini/settings.json'))
+      before(args, '--setenv', 'HOME', agentHome)
+      before(args, '--setenv', 'NPM_CONFIG_PREFIX', join(agentHome, '.local'))
+      before(args, '--setenv', 'PATH', join(agentHome, '.local/bin') + ':/usr/local/bin:/usr/bin:/bin')
+      const mounted = before(args, '--bind', workspace, workspace)
+      expect(before(args, '--tmpfs', chains, '--bind', cwd, cwd)).toBeGreaterThan(mounted)
+      expect(before(args, '--tmpfs', reports, '--bind', report, report)).toBeGreaterThan(mounted)
+      const project = linuxProjectBwrapArgs({ ...paths, cwd: workspace })
+      before(project, '--tmpfs', chains)
+      expect(project).not.toContain(cwd)
+      const restricted = linuxProjectBwrapArgs({ ...paths, roots: ['/srv/project'], cwd: '/srv/project' })
+      before(restricted, '--bind', '/srv/project', '/srv/project')
+      expect(restricted).not.toContain(workspace)
+    } finally { await rm(agentHome, { recursive: true, force: true }) }
   })
 
   it('strips extra fields such as branchLabel from remote projectSocketScope', async () => {

@@ -1,9 +1,14 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
 import { expect, it } from 'vitest'
 import { connectAcpClient } from '../src/acp/acp-client.ts'
+import { AgyAcpExecutor } from '../src/acp/agy-acp-executor.ts'
 
-function acpFixture(meta: unknown) {
+function acpFixture(meta: unknown, offer: object = { modes: { currentModeId: 'default' } }) {
   const stdin = new PassThrough()
   const stdout = new PassThrough()
   const messages: { id: number; method: string; params: unknown }[] = []
@@ -13,7 +18,8 @@ function acpFixture(meta: unknown) {
     messages.push(message)
     const result = message.method === 'initialize'
       ? { protocolVersion: 1, _meta: meta }
-      : { sessionId: 'session-' + message.id, modes: { currentModeId: 'default' } }
+      : message.method === 'session/set_mode' ? { currentModeId: (message.params as { modeId: string }).modeId }
+        : { sessionId: 'session-' + message.id, ...offer }
     stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\n')
   })
   const client = connectAcpClient({ stdin, stdout }, { onUpdate() {}, async onPermission() { return { outcome: 'cancelled' } } })
@@ -92,5 +98,53 @@ it('retains final usage on the stable SDK and drains cumulative notifications pe
     lines.close()
     stdin.destroy()
     stdout.destroy()
+  }
+})
+
+const modeMenu = { currentModeId: 'default', availableModes: [{ id: 'auto', name: 'Auto' }] }
+const modeConfig = { type: 'select', category: 'mode', id: 'mode', name: 'Mode', currentValue: 'default', options: [{ value: 'auto', name: 'Auto' }] }
+
+it.each([
+  { offer: { modes: modeMenu }, requireMode: true, expected: 'auto' },
+  { offer: { configOptions: [modeConfig] }, requireMode: true, expected: 'auto' },
+  { offer: { modes: { ...modeMenu, currentModeId: 'auto' } }, requireMode: true, expected: 'auto' },
+  { offer: { modes: { ...modeMenu, availableModes: [] } }, requireMode: true, expected: 'accept-edits' },
+  { offer: { modes: modeMenu, configOptions: [modeConfig] }, requireMode: false, expected: 'default' },
+])('negotiates $expected from $offer with requireMode=$requireMode', async ({ offer, requireMode, expected }) => {
+  using fixture = acpFixture({}, offer)
+  await fixture.client.initialize()
+  const result = await fixture.client.newSession('/fixture', { preferredMode: 'auto', requireMode })
+  expect(result.modeId).toBe(expected)
+  const requests = fixture.messages.filter(({ method }) => method === 'session/set_mode').map(({ params }) => params)
+  expect(requests).toEqual(requireMode ? [{ sessionId: result.sessionId, modeId: expected }] : [])
+})
+
+it.each([
+  { advertiseAutoMode: true, update: 'auto', expected: 'completed' },
+  { advertiseAutoMode: true, update: 'accept-edits', expected: 'interrupted_unknown' },
+  { advertiseAutoMode: false, update: 'auto', expected: 'interrupted_unknown' },
+])('locks the prepared worker session mode (auto advertised=$advertiseAutoMode, update=$update)', async ({ advertiseAutoMode, update, expected }) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'worker-acp-mode-'))
+  const wireLog = join(cwd, 'wire')
+  const fakeAgy = { scenarioPath: join(cwd, 'scenario.json'), dumpPath: join(cwd, 'dump'), gateDir: cwd, wireLog }
+  const launch = { cwd, home: cwd, executable: process.execPath, fakeAgy,
+    args: [fileURLToPath(new URL('../../../tools/fake-agy/src/main.ts', import.meta.url)), 'acp'] }
+  const worker = new AgyAcpExecutor({ ...launch, preferredMode: 'auto',
+    scopedLaunch: async () => ({ options: launch, cleanup: async () => {} }),
+  }, () => {}, () => {})
+  try {
+    await writeFile(fakeAgy.scenarioPath, JSON.stringify({ advertiseAutoMode, steps: [
+      { type: 'update', update: { sessionUpdate: 'current_mode_update', currentModeId: update } },
+    ] }))
+    const status = await worker.execute({
+      usage: { role: 'worker', origin: 'primary_worker' }, sessionId: 'product', text: 'run', signal: new AbortController().signal,
+      scopedReport: { cwd, reportScope: 'report' }, onUpdate() {}, async onPermission() { return { outcome: 'cancelled' } },
+    })
+    expect(status).toBe(expected)
+    const frames = (await readFile(wireLog, 'utf8')).trim().split('\n').map((line) => JSON.parse(JSON.parse(line).line))
+    expect(frames.find((frame) => frame.method === 'session/set_mode')?.params.modeId).toBe(advertiseAutoMode ? 'auto' : 'accept-edits')
+  } finally {
+    await worker.close()
+    await rm(cwd, { recursive: true, force: true })
   }
 })

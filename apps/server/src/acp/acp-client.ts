@@ -33,7 +33,9 @@ export type SessionPath = 'new' | 'resume' | 'load' | 'hot'
 
 type AcpSessionOptions = {
   mcpServers?: readonly acp.McpServer[]; model?: string; thoughtLevel?: string; requireMode?: boolean; signal?: AbortSignal
+  preferredMode?: 'accept-edits' | 'auto'
   systemPromptAppend?: string; requireSystemPromptAppend?: boolean; allowUnreportedModel?: boolean
+  onModeConfirmed?: (modeId: string) => void
   onSession?: (sessionId: string) => void; routeModel?: SessionRouter; providerVersion?: string | null
 }
 
@@ -104,7 +106,7 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
   let supportsPromptAppend = false
   let supportsLoad = false
   let supportsResume = false
-  let replay: { id: string; sink?: ReplaySink } | undefined
+  let replay: { id: string; sink?: ReplaySink; negotiating?: boolean } | undefined
   let restoreFailed = false
   const isolatedSessions = new Set<string>()
   const firstPrompt = new Map<string, Exclude<SessionPath, 'hot'>>()
@@ -140,9 +142,16 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
         handlers.onMode?.(id, mode)
       },
     }, (params) => {
-      if (!replay) return restoreFailed || isRecord(params) && typeof params.sessionId === 'string' && isolatedSessions.has(params.sessionId)
+      if (!replay) {
+        const isolated = isRecord(params) && typeof params.sessionId === 'string' && isolatedSessions.has(params.sessionId)
+        if (isolated && !restoreFailed && handlers.onMode) observeMode(params, handlers.onMode)
+        return restoreFailed || isolated
+      }
       if (!isRecord(params) || params.sessionId !== replay.id || !isRecord(params.update)) return true
-      observeMode(params, (id, mode) => modeWaiters.get(id)?.(mode))
+      observeMode(params, (id, mode) => {
+        modeWaiters.get(id)?.(mode)
+        if (replay?.negotiating) handlers.onMode?.(id, mode)
+      })
       const { sessionUpdate, content } = params.update
       const sink = replay.sink
       if (sink && (sessionUpdate === 'user_message_chunk' || sessionUpdate === 'agent_message_chunk')
@@ -253,6 +262,7 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
     const returnedId = 'sessionId' in response ? response.sessionId : undefined
     const id = returnedId ?? requestedId
     if (typeof id !== 'string' || !id || (requestedId && id !== requestedId)) throw new Error('ACP session ID mismatch')
+    if (replay) replay.negotiating = true
     onSession?.(id)
     const confirmed = await negotiate(id, response, options, boundary, path !== 'new')
     firstPrompt.set(id, path)
@@ -260,13 +270,16 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
   }
 
   async function negotiate(sessionId: string, response: Pick<acp.NewSessionResponse, 'configOptions' | 'modes'>,
-    { model, thoughtLevel, requireMode, routeModel, allowUnreportedModel, providerVersion = null }: AcpSessionOptions,
+    { model, thoughtLevel, requireMode, preferredMode, onModeConfirmed, routeModel, allowUnreportedModel, providerVersion = null }: AcpSessionOptions,
     boundary: AbortSignal, strict: boolean) {
     const { modes } = response
     let { configOptions } = response
-    let modeId = modes?.currentModeId ?? configOption(configOptions, 'mode')?.currentValue
-    const expectedMode = requireMode === false ? 'default' : 'accept-edits'
-    if ((strict || requireMode !== false) && modeId !== expectedMode && (strict || requireMode || modes || configOption(configOptions, 'mode'))) {
+    const modeOption = configOption(configOptions, 'mode')
+    let modeId = modes?.currentModeId ?? modeOption?.currentValue
+    const useAuto = requireMode !== false && preferredMode === 'auto' && (modes?.availableModes?.some(({ id }) => id === 'auto')
+      || modeOption?.options.some(({ value }) => value === 'auto'))
+    const expectedMode = requireMode === false ? 'default' : useAuto ? 'auto' : 'accept-edits'
+    if (useAuto || ((strict || requireMode !== false) && modeId !== expectedMode && (strict || requireMode || modes || modeOption))) {
       const confirmation = Promise.withResolvers<string>()
       modeWaiters.set(sessionId, confirmation.resolve)
       const deadline = AbortSignal.any([boundary, AbortSignal.timeout(2000)])
@@ -280,6 +293,7 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
       }
       if (modeId !== expectedMode) throw new Error('ACP ' + expectedMode + ' mode was not confirmed')
     }
+    if (modeId !== undefined) onModeConfirmed?.(modeId)
     const initial = sessionOffer(configOptions)
     if (strict && allowUnreportedModel && !initial.model) return { sessionId, modeId, modelId: undefined, ...initial, initial }
     async function setOption(category: string, value: string) {
