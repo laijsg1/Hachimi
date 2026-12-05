@@ -24,13 +24,13 @@ const execution = z.object({ successful: z.literal(true), data: z.unknown() })
 
 function failed() { return new BrokerError(502, 'apps_composio_broker_failed') }
 
-export function createComposioBrokerClient(base: string, outbound?: OutboundHttp) {
+export function createComposioBrokerClient(base: string, outbound?: OutboundHttp, registrationToken?: string) {
   const { issuer, send } = composioBrokerTransport(base, outbound)
 
   async function request(path: string, options: OutboundRequest) {
     try {
       return await send('/v1/' + path, {
-        ...options, headers: { accept: 'application/json', ...(options.body && { 'content-type': 'application/json' }) },
+        ...options, headers: { accept: 'application/json', ...(options.body && { 'content-type': 'application/json' }), ...options.headers },
       })
     } catch {
       throw failed()
@@ -50,7 +50,8 @@ export function createComposioBrokerClient(base: string, outbound?: OutboundHttp
 
   return {
     issuer,
-    register: () => json(installation, 'installations', { method: 'POST' }),
+    register: () => json(installation, 'installations', { method: 'POST',
+      headers: registrationToken ? { 'x-broker-registration-token': registrationToken } : undefined }),
     async catalog(q: string, beforeSend: OutboundRequest['beforeSend']) {
       const { toolkits: items } = await json(toolkits, 'toolkits?' + new URLSearchParams({ q, limit: '100' }), { beforeSend })
       return items
@@ -78,7 +79,14 @@ export function createComposioBrokerClient(base: string, outbound?: OutboundHttp
         method: 'POST', signal, beforeSend: () => beforeSend(true),
         body: JSON.stringify({ connectedAccountId: id, toolSlug: name, version, arguments: args }),
       })
-      if (response.status < 200 || response.status >= 300) return { ok: false, error: formatHttpError(response.status, response.body) }
+      if (response.status < 200 || response.status >= 300) {
+        let errorCode: string | undefined
+        try {
+          const body: unknown = JSON.parse(response.body.toString('utf8'))
+          if (body && typeof body === 'object' && 'error' in body && typeof body.error === 'string') errorCode = body.error
+        } catch { /* Preserve the existing error text for non-JSON responses. */ }
+        return { ok: false, error: formatHttpError(response.status, response.body), errorCode }
+      }
       try {
         const parsed: unknown = JSON.parse(response.body.toString('utf8'))
         const result = execution.safeParse(parsed)

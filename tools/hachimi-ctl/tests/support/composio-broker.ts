@@ -1,10 +1,11 @@
 import { once } from 'node:events'
+import { timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
 import { createComposioClient } from '../../../../apps/composio-broker/src/composio.ts'
 import { createHandler } from '../../../../apps/composio-broker/src/handler.ts'
 import { createBrokerServer } from '../../../../apps/composio-broker/src/main.ts'
-import type { Installation } from '../../../../apps/composio-broker/src/db/store.ts'
+import type { Installation } from '../../../../apps/composio-broker/src/store-types.ts'
 
 const serviceKey = 'ak_synthetic_managed_broker_fixture'
 const authorizeBase = 'https://connect.composio.dev/link/'
@@ -49,7 +50,11 @@ export async function composioBrokerFixture() {
   const executions: object[] = []
   let version = '20251103_00'
   let disconnectStatus = 0
+  let accountsStatus = 0
   let includeAccountId = true
+  const accountGates: { gate: Promise<void>; ready: () => void }[] = []
+  const toolkitGates: { gate: Promise<void>; ready: () => void }[] = []
+  let visibleCatalog = catalog
   const tool = (slug: string) => ({
     slug, toolkit: { slug: 'github' }, version, description: 'Fixture tool ' + slug,
     input_parameters: { repository: { type: 'string', required: true } },
@@ -68,7 +73,7 @@ export async function composioBrokerFixture() {
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined
     if (path === '/toolkits') {
       const search = (url.searchParams.get('search') ?? '').toLowerCase()
-      return reply({ items: catalog.filter(({ name, slug }) => name?.toLowerCase().includes(search) || slug?.includes(search)) })
+      return reply({ items: visibleCatalog.filter(({ name, slug }) => name?.toLowerCase().includes(search) || slug?.includes(search)) })
     }
     if (path === '/tool_router/session') {
       const sessionId = 'trs_fixture_' + (sessions.size + 1)
@@ -109,16 +114,22 @@ export async function composioBrokerFixture() {
   })
   const upstreamUrl = await listen(upstream)
   const handler = createHandler({
+    timingSafeEqual,
     store: {
       insert(entry, digest) { installations.set(digest, entry) },
       authenticate(digest) { return installations.get(digest) },
     },
     composio: createComposioClient(serviceKey, upstreamUrl + '/api/v3'),
   })
-  const broker = createBrokerServer((request) => {
+  const broker = createBrokerServer(async (request) => {
     calls.push({ method: request.method, path: new URL(request.url).pathname,
       authorization: request.headers.get('authorization'), projectKey: request.headers.get('x-api-key') })
-    return handler(request)
+    if (accountsStatus && new URL(request.url).pathname === '/v1/accounts') return Response.json({ error: 'fixture_failure' }, { status: accountsStatus })
+    const path = new URL(request.url).pathname
+    const gate = path === '/v1/accounts' ? accountGates.shift() : path === '/v1/toolkits' ? toolkitGates.shift() : undefined
+    const response = await handler(request)
+    if (gate) { gate.ready(); await gate.gate }
+    return response
   })
   const url = await listen(broker).catch(async (error: unknown) => { await close(upstream); throw error })
   return {
@@ -127,6 +138,18 @@ export async function composioBrokerFixture() {
     omitAccountIds() { includeAccountId = false },
     setVersion(next: string) { version = next },
     setDisconnectStatus(status: number) { disconnectStatus = status },
+    setAccountsStatus(status: number) { accountsStatus = status },
+    hideToolkit(slug: string) { visibleCatalog = visibleCatalog.filter((item) => item.slug !== slug) },
+    delayNextAccounts(gate: Promise<void>) {
+      const ready = Promise.withResolvers<void>()
+      accountGates.push({ gate, ready: ready.resolve })
+      return ready.promise
+    },
+    delayNextToolkits(gate: Promise<void>) {
+      const ready = Promise.withResolvers<void>()
+      toolkitGates.push({ gate, ready: ready.resolve })
+      return ready.promise
+    },
     callback(authorizeUrl: string, activate = true) {
       if (!authorizeUrl.startsWith(authorizeBase)) throw new Error('fixture_broker_authorize_url')
       const id = authorizeUrl.slice(authorizeBase.length)

@@ -10,12 +10,13 @@ import type { GatewayEvents } from './gateway-events.ts'
 import { createMcpApps } from './mcp-apps.ts'
 
 export function createApps(input: Omit<ConnectorContext, 'oauth' | 'credentials' | 'registry'> & { events?: GatewayEvents },
-  redirectUri?: string, composioBase?: string, composioBrokerUrl?: string, localMode = false) {
+  redirectUri?: string, composioBase?: string, composioBrokerUrl?: string, localMode = false, registrationToken?: string, now = Date.now) {
   const { db, broker, vault } = input
   const oauth = createAppsOauth(db, vault, redirectUri, Date.now, localMode)
   const context = { ...input, oauth, credentials: connectorCredentials(vault), registry: connectorRegistry(broker, () => grantedVaultTemplates(db)) }
   const mcp = createMcpApps(context)
-  const composio = createComposioApps(context, composioBase, composioBrokerUrl)
+  const composio = createComposioApps(context, composioBase, composioBrokerUrl, registrationToken,
+    () => input.events?.persistent({ type: 'apps.updated' }), now)
   return {
     mcp, composio, bindLocalPort: oauth.bindLocalPort, registry: context.registry,
     async complete(url: string) {

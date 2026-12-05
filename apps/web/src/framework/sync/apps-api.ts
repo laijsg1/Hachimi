@@ -12,8 +12,9 @@ export function appsApi(request: (path: string, options?: { method?: string; bod
     testServer: async (id: string) => mcpAppSchema.parse(await send(server(id) + '/test', 'POST')),
     startServerOauth: async (id: string) => appOauthStartSchema.parse(await send(server(id) + '/oauth/start', 'POST')),
     removeServer: (id: string) => send(server(id), 'DELETE'),
-    composio: async () => composioAppsSchema.parse(await send('composio')),
-    toolkits: async (q: string) => composioCatalogSchema.parse(await send('composio/toolkits?' + new URLSearchParams({ q }))),
+    composio: async (options?: { refresh?: boolean }) => composioAppsSchema.parse(await send('composio' + (options?.refresh ? '?refresh=1' : ''))),
+    toolkits: async (q: string, options?: { refresh?: boolean }) => composioCatalogSchema.parse(await send('composio/toolkits?'
+      + new URLSearchParams({ q, ...(options?.refresh && { refresh: '1' }) }))),
     setKey: (key: string) => send('composio/key', 'POST', { key }),
     deleteKey: () => send('composio/key', 'DELETE'),
     createAccount: async (body: ComposioAccountCreate) => composioAccountSchema.parse(await send('composio/accounts', 'POST', body)),

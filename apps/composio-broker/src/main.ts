@@ -1,8 +1,10 @@
 import { createServer } from 'node:http'
+import { timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import { createComposioClient } from './composio.ts'
 import { createHandler } from './handler.ts'
 import { openStore } from './db/store.ts'
+import { parseAllowedOrigins } from './origins.ts'
 
 type FetchHandler = (request: Request) => Promise<Response>
 
@@ -70,16 +72,6 @@ export function createBrokerServer(handler: FetchHandler) {
   })
 }
 
-function allowedOrigins(value: string | undefined) {
-  return new Set((value ?? '').split(',').map((entry) => entry.trim()).filter(Boolean).map((entry) => {
-    const url = URL.parse(entry)
-    if (!url || url.origin !== entry || !['https:', 'http:'].includes(url.protocol)) {
-      throw new Error('invalid_cors_origin')
-    }
-    return url.origin
-  }))
-}
-
 function start() {
   process.umask(0o077)
   const host = process.env.BROKER_HOST ?? '127.0.0.1'
@@ -89,10 +81,11 @@ function start() {
       !['open', 'closed'].includes(registration)) {
     throw new Error('invalid_broker_configuration')
   }
-  const origins = allowedOrigins(process.env.BROKER_CORS_ORIGINS)
+  const origins = parseAllowedOrigins(process.env.BROKER_CORS_ORIGINS)
   const composio = createComposioClient(process.env.COMPOSIO_API_KEY?.trim(), process.env.COMPOSIO_API_BASE)
   const store = openStore(process.env.BROKER_DB_PATH ?? 'composio-broker.sqlite')
-  const handler = createHandler({ store, composio, registrationClosed: registration === 'closed', allowedOrigins: origins })
+  const handler = createHandler({ store, composio, timingSafeEqual, registrationClosed: registration === 'closed',
+    registrationToken: process.env.BROKER_REGISTRATION_TOKEN?.trim() || undefined, allowedOrigins: origins })
   const server = createBrokerServer(handler)
   server.once('error', () => {
     store.close()

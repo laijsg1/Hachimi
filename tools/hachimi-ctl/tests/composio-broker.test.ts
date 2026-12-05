@@ -49,6 +49,21 @@ async function configure() {
   return { ...options, composioBrokerUrl: broker.url }
 }
 
+it('serves cached catalogs and requires an explicit refresh to synchronously detect a disabled account', async () => {
+  await gateway.start({ steps: [] }, await configure())
+  await catalog('github')
+  await catalog('github')
+  expect(broker.calls.filter(({ path }) => path === '/v1/toolkits')).toHaveLength(1)
+  await json(endpoint + '/toolkits?q=github&refresh=1')
+  expect(broker.calls.filter(({ path }) => path === '/v1/toolkits')).toHaveLength(2)
+  const account = await startLink()
+  await complete(broker.callback(account.authorizeUrl))
+  await json(endpoint + '?refresh=1')
+  broker.accounts.get('ca_managed_1')!.is_disabled = true
+  expect((await list()).accounts[0]?.status).toBe('ready')
+  expect(composioAppsSchema.parse(await json(endpoint + '?refresh=1')).accounts[0]?.status).toBe('reconnect_required')
+})
+
 it('searches and links without a project key, then uses the same vault installation to execute after restart', async () => {
   const options = await configure()
   const args = { repository: 'fixture' }
@@ -143,7 +158,7 @@ it('rejects inactive callbacks and recovers independently from broker and local 
   await complete(broker.callback(started.authorizeUrl))
   const remote = broker.accounts.get('ca_managed_3')!
   remote.is_disabled = true
-  expect((await list()).accounts[0]).toMatchObject({ status: 'reconnect_required', tools: [] })
+  expect(composioAppsSchema.parse(await json(endpoint + '?refresh=1')).accounts[0]).toMatchObject({ status: 'reconnect_required', tools: [] })
 
   broker.installations.clear()
   expect(await catalog('github')).toMatchObject([{ slug: 'github' }])

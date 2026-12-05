@@ -71,11 +71,11 @@ async function route(request: IncomingMessage, response: ServerResponse, { pathn
       return sendJson(response, 204)
     }
   }
-  if (path === '/api/apps/composio' && method === 'GET') return sendJson(response, 200, await composio.refresh())
+  if (path === '/api/apps/composio' && method === 'GET') return sendJson(response, 200, await composio.refresh(searchParams.get('refresh') === '1'))
   if (path === '/api/apps/composio/toolkits' && method === 'GET') {
     const query = composioToolkitQuerySchema.safeParse(searchParams.get('q') ?? '')
     if (!query.success) return sendJson(response, 400, { error: 'apps_composio_toolkit_query_invalid' })
-    return sendJson(response, 200, await composio.catalog(query.data))
+    return sendJson(response, 200, await composio.catalog(query.data, searchParams.get('refresh') === '1'))
   }
   if (path === '/api/apps/composio/key') {
     if (method === 'POST') {

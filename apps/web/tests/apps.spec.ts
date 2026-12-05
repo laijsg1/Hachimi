@@ -271,6 +271,21 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
 test.describe('Composio 托管模式', () => {
   test.use({ useManagedBroker: true })
 
+  test('缓存校验返回保险库锁定时立即清除应用并禁用写入', async ({ page, apps }) => {
+    await openDot(page, apps)
+    await navigate(page, '应用')
+    const panel = page.getByRole('dialog', { name: '应用' })
+    await expect(panel.getByRole('list', { name: '应用目录' }).getByRole('heading')).toHaveCount(7)
+    await panel.getByRole('button', { name: '关闭', exact: true }).click()
+    await page.route((url) => url.pathname === '/api/apps/composio', async (route) => {
+      await route.fulfill({ status: 423, contentType: 'application/json', body: JSON.stringify({ error: 'vault_locked' }) })
+    })
+    await navigate(page, '应用')
+    await expect(panel.getByText(/vault_locked/u)).toBeVisible()
+    await expect(panel.getByRole('list', { name: '应用目录' })).toHaveCount(0)
+    await expect(panel.getByRole('button', { name: '连接', exact: true })).toHaveCount(0)
+  })
+
   test('打开应用即搜索实时目录，一键 OAuth 后从聊天执行工具', async ({ page, context, apps, managedBroker }, info) => {
     const broker = managedBroker!
     const writes: string[] = []
@@ -291,6 +306,31 @@ test.describe('Composio 托管模式', () => {
     await expect(panel.getByLabel('Composio 项目密钥')).toBeHidden()
     await expect(catalog.getByRole('button', { name: '连接', exact: true })).toHaveCount(7)
     await page.screenshot({ path: info.outputPath('managed-catalog.png') })
+
+    const releaseValidation = Promise.withResolvers<void>()
+    const validationStarted = Promise.withResolvers<void>()
+    const validationUrl = (url: URL) => url.pathname === '/api/apps/composio'
+    await page.route(validationUrl, async (route) => {
+      validationStarted.resolve()
+      await releaseValidation.promise
+      await route.continue()
+    }, { times: 1 })
+    await panel.getByRole('button', { name: '关闭', exact: true }).click()
+    await navigate(page, '应用')
+    await validationStarted.promise
+    try {
+      await expect(catalog.getByRole('heading')).toHaveCount(7)
+      await expect(panel.getByText('正在读取应用…')).toHaveCount(0)
+      await expect(panel.getByText('搜索中…')).toHaveCount(0)
+      await expect(catalog.getByRole('button', { name: '连接', exact: true }).first()).toBeDisabled()
+    } finally { releaseValidation.resolve() }
+    await expect(catalog.getByRole('button', { name: '连接', exact: true }).first()).toBeEnabled()
+    const forced = page.waitForRequest((request) => {
+      const url = new URL(request.url())
+      return url.pathname === '/api/apps/composio' && url.searchParams.get('refresh') === '1'
+    })
+    await panel.getByRole('button', { name: '刷新', exact: true }).click()
+    await forced
 
     const search = panel.getByRole('searchbox', { name: '搜索应用' })
     const releaseSearch = Promise.withResolvers<void>()
