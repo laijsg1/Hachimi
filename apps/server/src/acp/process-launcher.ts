@@ -99,7 +99,11 @@ function stopProcessGroup(pid: number | undefined) {
   try {
     process.kill(-pid, 'SIGKILL')
   } catch (error) {
-    if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH') throw error
+    if (error instanceof Error && 'code' in error && (error.code === 'ESRCH' || (process.platform === 'darwin' && error.code === 'EPERM'))) {
+      try { process.kill(pid, 'SIGKILL') } catch { /* already exited */ }
+      return
+    }
+    throw error
   }
 }
 
