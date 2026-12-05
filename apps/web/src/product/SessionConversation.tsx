@@ -87,6 +87,7 @@ export function SessionConversation({
       }
       return
     }
+    setSendRevision((current) => current + 1)
     const sent = await conversationActions.send({ text: text || undefined, attachmentIds, replyToMessageId: replyTo?.id }, entry?.key)
     if (sent) {
       setSendRevision((current) => current + 1)

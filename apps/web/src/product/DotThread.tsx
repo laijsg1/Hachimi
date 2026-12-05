@@ -106,9 +106,6 @@ export function DotThread({
   covered?: boolean
   sendRevision?: number
 }) {
-  const scroll = useThreadScroll(
-    oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory, welcomeReturn, onNearBottomChange, position, pushTarget, covered, sendRevision,
-  )
   const today = dayFormat.format(Date.now())
   const responded = new Set(messages.filter(({ role, kind }) => role === 'assistant' || kind === 'system_notice').map(({ turnId }) => turnId))
   const waiting = activeTasks.filter(({ id, source, executionStatus }) =>
@@ -123,6 +120,14 @@ export function DotThread({
   }
   const primaryWaiting = !sessionId && !viewingHistory && connected && waiting.length > 0
   const showTypingBubble = useDelayedBoolean(primaryWaiting, 300)
+  const previewSignature = Object.entries(replyPreviews)
+    .filter(([, preview]) => Boolean(preview.text))
+    .map(([turnId, preview]) => turnId + ':' + preview.text.length)
+    .join(',')
+  const tailSignature = (showTypingBubble ? '1' : '0') + '|' + (sessionId ? waiting.length : 0) + '|' + previewSignature
+  const scroll = useThreadScroll(
+    oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory, welcomeReturn, onNearBottomChange, position, pushTarget, covered, sendRevision, tailSignature,
+  )
   return (
     <div className="dot-thread flex min-h-0 flex-1 flex-col">
       {viewingHistory && (

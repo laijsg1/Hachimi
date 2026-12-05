@@ -359,3 +359,68 @@ test('主动上滚查看历史时保持位置且不因可见性切换跳底，�
   await expectAtBottom(scroller, scrollBottomButton)
   await expectLatestBottomVisible(scroller, items.last())
 })
+
+test('iOS 键盘收放与流式回复期触发 WebKit 回退偏移时立即钉回底部，移动端发送后自动收起键盘', async ({ page, gateway }, info) => {
+  const isMobile = Boolean(info.project.use.isMobile)
+  if (isMobile) await mockThreadNative(page)
+  await seedRecentPrimaryHistory(page, gateway, 40, true)
+  await openDot(page, gateway)
+
+  const primary = page.getByRole('main')
+  const scroller = primary.locator('.dot-scroll')
+  const items = primary.getByRole('list', { name: '消息' }).locator(':scope > li')
+  const scrollBottomButton = primary.getByRole('button', { name: '滚动到底部' })
+  await expect(items).toHaveCount(40)
+  await expectAtBottom(scroller, scrollBottomButton)
+
+  const composer = primary.getByRole('textbox', { name: '任务', exact: true })
+  await composer.click()
+  if (isMobile) {
+    // 模拟 iOS 键盘弹出后、ResizeObserver 之前 WebKit 将 scrollTop 倒退 270px 并先触发 scroll 事件的真实时序
+    await page.evaluate(() => {
+      const scrollerEl = document.querySelector<HTMLElement>('.dot-scroll')!
+      window.dispatchEvent(new CustomEvent('test-native-keyboard', { detail: 336 }))
+      // 同步在布局变化完成但 ResizeObserver 尚未回调前模拟 WebKit 倒退 270px
+      const check = () => {
+        if (scrollerEl.clientHeight < 600) {
+          scrollerEl.scrollTop = Math.max(0, scrollerEl.scrollHeight - scrollerEl.clientHeight - 270)
+          scrollerEl.dispatchEvent(new Event('scroll'))
+        } else {
+          queueMicrotask(check)
+        }
+      }
+      queueMicrotask(check)
+    })
+    await expect(page.locator('.dot-shell')).toHaveJSProperty('clientHeight', 844 - 336)
+    await expectAtBottom(scroller, scrollBottomButton)
+  }
+
+  // 多行输入并发送：移动端自动失焦以收起键盘，桌面端保持聚焦；全过程不掉底
+  await composer.fill('请核对这段访谈的原始出处\n补充说明行')
+  await primary.getByRole('button', { name: '发送', exact: true }).click()
+  await expect(items.filter({ hasText: '请核对这段访谈的原始出处' })).toHaveCount(1)
+  if (isMobile) {
+    await expect(composer).not.toBeFocused()
+    // 模拟键盘收起瞬间 WebKit 同步触发 -270px 偏移的 scroll 事件
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent('test-native-keyboard', { detail: 0 }))
+    })
+    await expect(page.locator('.dot-shell')).toHaveJSProperty('clientHeight', 844)
+    await expectAtBottom(scroller, scrollBottomButton)
+  } else {
+    await expect(composer).toBeFocused()
+  }
+
+  // 等待长流式预览送达期间持续保持置底，且不因 Markdown 占位塌陷或 WebKit 回退卡在旧消息
+  await gateway.waitForGate('interview-opening', 12_000)
+  const preview = primary.getByRole('status', { name: '助手正在回复' })
+  await expect(preview).toContainText('David Senra')
+  await expectAtBottom(scroller, scrollBottomButton)
+
+  // 释放流式闸门，等待完整助手消息落库后依然停在最新底部
+  await gateway.release('interview-opening')
+  await expect(preview).toHaveCount(0)
+  await expect(items.filter({ hasText: 'David Senra' })).toHaveCount(1)
+  await expectAtBottom(scroller, scrollBottomButton)
+  await expectLatestBottomVisible(scroller, items.last())
+})

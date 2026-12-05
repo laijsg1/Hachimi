@@ -54,6 +54,7 @@ export function DotComposerInput({
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!canSend || composing.current) return
+    if (isCoarsePointer()) input.current?.blur()
     onSend(value.trim())
   }
 
@@ -116,7 +117,7 @@ export function DotComposerInput({
         {controls}
         <Button type="submit" aria-label="发送" disabled={!canSend} size="icon" className="composer-send"
           onMouseDown={(event) => {
-            if (document.activeElement === input.current) event.preventDefault()
+            if (!isCoarsePointer() && document.activeElement === input.current) event.preventDefault()
           }}>
           <ArrowUp aria-hidden="true" />
         </Button>
