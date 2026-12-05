@@ -27,6 +27,7 @@ export type DesktopControlStatus = {
   daemonFenceOwner: number
   takeoverGen: number
   focusedScopeId: string | null
+  modeSwitchFromEpoch?: number | null
   fencedScopeId?: string | null
   browserWideFence?: boolean
   browserMode?: 'headless' | 'headed' | 'external'
@@ -109,6 +110,7 @@ const statusSchema = z.object({
   daemonFenceOwner: z.number().int(),
   takeoverGen: z.number().int(),
   focusedScopeId: z.string().nullable(),
+  modeSwitchFromEpoch: z.number().int().nullable().optional(),
   fencedScopeId: z.string().nullable().optional(),
   browserWideFence: z.boolean().optional(),
   browserMode: z.enum(['headless', 'headed', 'external']).optional(),

@@ -38,7 +38,9 @@ export class DesktopScopeController extends ScopeWindows {
   private browser: Browser | null = null
   private browserGuid: string | null = null
   private readyInFlight: Promise<void> | null = null
-  private switchingBrowser = false
+  private modeTransition?: ReturnType<typeof Promise.withResolvers<void>>
+  private modeSwitchFromEpoch?: number
+  protected override emulateWorkerFocus() { return this.getBrowserMode() !== 'headed' }
 
   private controllerEpoch = 0
   private controlSeq = 0
@@ -49,6 +51,7 @@ export class DesktopScopeController extends ScopeWindows {
   private daemonFenceEpoch = 0
   private daemonFenceCtrlEp = 0
   private fencedScopeId: string | null = null
+  private pendingFencedScopeId: string | null = null
   private browserWideFence = false
   private takeoverGen = 0
   private browserRestartGen = 0
@@ -138,10 +141,13 @@ export class DesktopScopeController extends ScopeWindows {
       isHeaded: () => this.localBrowser?.getMode() === 'headed',
       lastHumanActivityAtMs: () => this.lastHumanActivityAtMs,
       headedIdleTimeoutMs: this.headedIdleTimeoutMs,
-      hasInFlightOps: () => this.totalInFlightOps > 0,
-      onIdleTimeout: () => {
+      shouldDefer: () => this.totalInFlightOps > 0 || this.daemonFence === 'fenced',
+      targets: this.targets,
+      isCurrent: (timer) => this.headedIdleTimer === timer,
+      serialize: check => this.runSerializedControl(check),
+      onIdleTimeout: async () => {
         this.headedIdleTimer = null
-        void this.switchBrowserMode('headless').catch(() => undefined)
+        await this.applyBrowserMode('headless')
       },
       onReschedule: () => this.scheduleHeadedIdleCheck(),
     })
@@ -168,6 +174,10 @@ export class DesktopScopeController extends ScopeWindows {
       await this.connectCdp()
       return
     }
+    if (this.modeTransition) {
+      await this.modeTransition.promise
+      return this.ensureBrowserReady()
+    }
     if (this.context && this.cdpState === 'connected') return
     if (this.readyInFlight) {
       await this.readyInFlight
@@ -176,7 +186,11 @@ export class DesktopScopeController extends ScopeWindows {
     this.readyInFlight = (async () => {
       if (this.closed) throw new DesktopDaemonError('cdp_disconnected', 503, 'Desktop daemon closing', true)
       const launched = await this.localBrowser!.launch()
-      await this.attachLocalBrowser(launched)
+      if (launched.context === this.localBrowser!.getContext()) {
+        this.browserWideFence = this.localBrowser!.getMode() === 'headed'
+        await this.attachLocalBrowser(launched)
+        if (this.browserWideFence) this.recordHumanActivity()
+      }
     })().finally(() => {
       this.readyInFlight = null
     })
@@ -226,6 +240,13 @@ export class DesktopScopeController extends ScopeWindows {
     const sameBrowser = !forceNewEpoch && this.browserGuid !== null && nextGuid !== null && this.browserGuid === nextGuid
     const isInitial = this.browserEpoch === 0
     if (isInitial || !sameBrowser) {
+      const restoring = this.switchingBrowser && this.context && this.cdpState === 'connected'
+      this.modeSwitchFromEpoch = restoring ? this.modeSwitchFromEpoch ?? this.browserEpoch : undefined
+      if (!restoring && !isInitial) {
+        for (const scope of this.scopes.values()) {
+          if (scope.kind === 'worker') scope.incarnation = ++this.nextScopeIncarnation
+        }
+      }
       this.browserEpoch += 1
       if (!isInitial) this.browserRestartGen += 1
       this.resetBrowserRuntimeState()
@@ -256,6 +277,7 @@ export class DesktopScopeController extends ScopeWindows {
 
     this.cdpState = 'connected'
     this.fencedScopeId = null
+    this.pendingFencedScopeId = null
     if (isInitial) {
       this.emitEvent({ type: 'cdp_reconnected', browserEpoch: this.browserEpoch, sameBrowser: false })
       this.resetFenceState('open')
@@ -276,6 +298,7 @@ export class DesktopScopeController extends ScopeWindows {
     this.daemonFenceEpoch = 0
     this.daemonFenceCtrlEp = 0
     this.fencedScopeId = null
+    this.pendingFencedScopeId = null
   }
 
   private handleCdpDisconnected(autoReconnect: boolean) {
@@ -324,7 +347,7 @@ export class DesktopScopeController extends ScopeWindows {
   }
 
   revokeScope(req: ScopeRevokeRequest): Promise<{ ok: boolean; ignored?: boolean }> {
-    return revokeScopeHelper({
+    const revoke = () => revokeScopeHelper({
       req,
       scopes: this.scopes,
       revokedGrants: this.revokedGrants,
@@ -333,6 +356,7 @@ export class DesktopScopeController extends ScopeWindows {
       closeScopeWindows: (scope) => this.closeScopeWindows(scope),
       emitViewsChanged: () => this.emitViewsChanged(),
     })
+    return req.closeWindows ? this.runSerializedControl(revoke) : revoke()
   }
 
   private closeScopeWindows(scope: ScopeRecord): Promise<void> {
@@ -351,9 +375,8 @@ export class DesktopScopeController extends ScopeWindows {
       scopes: this.scopes,
       maxWorkerScopes: this.maxWorkerScopes,
       scopeIdleTtlMs: this.scopeIdleTtlMs,
-      daemonFence: this.daemonFence,
-      focusedScopeId: this.focusedScopeId,
-      fencedScopeId: this.fencedScopeId,
+      protectedFromEviction: id => this.switchingBrowser || (this.daemonFence === 'fenced' &&
+        (id === this.focusedScopeId || id === this.fencedScopeId || id === this.pendingFencedScopeId)),
       files: this.files,
       closeScopeWindows: (scope) => this.closeScopeWindows(scope),
     })
@@ -418,7 +441,8 @@ export class DesktopScopeController extends ScopeWindows {
 
   private mustWaitForFence(scopeId: string): boolean {
     if (this.focusStrategy === 'cdp-direct') {
-      return this.browserWideFence || (this.daemonFence === 'fenced' && this.fencedScopeId === scopeId)
+      return this.browserWideFence || (this.daemonFence === 'fenced' &&
+        (this.fencedScopeId === scopeId || this.pendingFencedScopeId === scopeId))
     }
     return this.daemonFence !== 'open'
   }
@@ -484,8 +508,7 @@ export class DesktopScopeController extends ScopeWindows {
   isScopeFenced(scopeId: string): boolean {
     if (this.daemonFence === 'cdp_suspended') return true
     if (this.focusStrategy === 'x11') return this.daemonFence !== 'open'
-    if (this.browserWideFence) return true
-    return this.daemonFence === 'fenced' && this.fencedScopeId === scopeId
+    return this.mustWaitForFence(scopeId)
   }
 
   isFenced(): boolean {
@@ -498,7 +521,8 @@ export class DesktopScopeController extends ScopeWindows {
       browserEpoch: this.browserEpoch,
       controllerEpoch: this.controllerEpoch,
       controlSeq: this.controlSeq,
-      cdpConnected: this.cdpState === 'connected',
+      cdpConnected: !this.switchingBrowser && this.cdpState === 'connected',
+      modeSwitchFromEpoch: this.modeSwitchFromEpoch ?? null,
       cdpState: this.cdpState,
       daemonFence: this.daemonFence,
       daemonFenceOwner: this.daemonFenceOwner,
@@ -537,6 +561,7 @@ export class DesktopScopeController extends ScopeWindows {
   }
 
   async controlReconcile(req: ReconcileRequest): Promise<DaemonStatusSnapshot> {
+    if (this.localBrowser) await this.ensureBrowserReady()
     return this.runSerializedControl(async () => {
       if (req.controllerEpoch < this.controllerEpoch) throw new DesktopDaemonError('stale_controller_epoch', 409)
       if (req.controllerEpoch === this.controllerEpoch && this.daemonFence !== 'cdp_suspended') {
@@ -690,25 +715,27 @@ export class DesktopScopeController extends ScopeWindows {
       const targetScope = this.resolveExpectedTarget(req.targetScopeId, req.expectedOwnerId, req.expectedIncarnation)
       const { ownerId: owner, incarnation } = targetScope
 
-      if (this.focusStrategy === 'cdp-direct') {
-        const prevFencedScopeId = this.fencedScopeId
-        if (prevFencedScopeId !== targetScope.scopeId) {
-          this.fencedScopeId = targetScope.scopeId
+      const moving = this.focusStrategy === 'cdp-direct' && this.fencedScopeId !== targetScope.scopeId
+      try {
+        if (moving) {
+          this.pendingFencedScopeId = targetScope.scopeId
           targetScope.takeoverGen += 1
-          this.notifyFenceWaiters()
           const drained = await this.waitForScopeDrain(targetScope, 10_000, true)
           if (this.daemonFenceOwner !== req.leaseId) throw new DesktopDaemonError('fence_owner_mismatch', 409)
-          if (!drained) {
-            this.fencedScopeId = prevFencedScopeId
-            throw new DesktopDaemonError('worker_drain_timeout', 503)
-          }
+          if (!drained) throw new DesktopDaemonError('worker_drain_timeout', 503)
+        }
+        const result = await this.verifyAndCommitTargetControl({
+          targetScope, owner, incarnation, leaseId: req.leaseId, browserEpoch: req.browserEpoch,
+          controlSeq: req.controlSeq, fingerprint: fp, includeTakeoverGen: this.focusStrategy === 'cdp-direct',
+        })
+        if (moving) this.fencedScopeId = targetScope.scopeId
+        return result
+      } finally {
+        if (moving) {
+          this.pendingFencedScopeId = null
+          this.notifyFenceWaiters()
         }
       }
-
-      return this.verifyAndCommitTargetControl({
-        targetScope, owner, incarnation, leaseId: req.leaseId, browserEpoch: req.browserEpoch,
-        controlSeq: req.controlSeq, fingerprint: fp, includeTakeoverGen: this.focusStrategy === 'cdp-direct',
-      })
     })
   }
 
@@ -788,15 +815,21 @@ export class DesktopScopeController extends ScopeWindows {
     })
   }
 
-  async switchBrowserMode(mode: 'headless' | 'headed'): Promise<{ mode: 'headless' | 'headed'; browserEpoch: number }> {
+  switchBrowserMode(mode: 'headless' | 'headed') {
+    return this.runSerializedControl(() => this.applyBrowserMode(mode))
+  }
+
+  private async applyBrowserMode(mode: 'headless' | 'headed'): Promise<{ mode: 'headless' | 'headed'; browserEpoch: number }> {
     const localBrowser = this.localBrowser
     if (!localBrowser) {
       throw new DesktopDaemonError('browser_mode_switch_unsupported', 400, 'External CDP browser does not support mode switching')
     }
-    return this.runSerializedControl(() => switchBrowserModeHelper({
+    return switchBrowserModeHelper({
       mode,
       localBrowser,
       isClosed: () => this.closed,
+      waitForReadyInFlight: () => this.readyInFlight,
+      disconnect: () => this.handleCdpDisconnected(false),
       hasConnectedContext: () => Boolean(this.context && this.cdpState === 'connected'),
       getBrowserEpoch: () => this.browserEpoch,
       getDaemonFence: () => this.daemonFence,
@@ -821,11 +854,16 @@ export class DesktopScopeController extends ScopeWindows {
       scopes: this.scopes,
       targets: this.targets,
       securityPolicy: this.securityPolicy,
-      setSwitching: (value) => { this.switchingBrowser = value },
+      setSwitching: (value) => {
+        this.switchingBrowser = value
+        if (value) this.modeTransition = Promise.withResolvers<void>()
+        else { this.modeTransition?.resolve(); this.modeTransition = undefined }
+      },
+      nextIncarnation: () => ++this.nextScopeIncarnation,
       getContext: () => this.context,
       createWorkerWindow: (scope, url) => this.createWorkerWindow(scope, url),
       emitViewsChanged: () => this.emitViewsChanged(),
-    }))
+    })
   }
 
   async close(): Promise<void> {

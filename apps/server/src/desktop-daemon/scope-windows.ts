@@ -156,6 +156,7 @@ export class ScopeWindows {
   }
 
   protected emitViewsChanged() {
+    if (this.switchingBrowser) return
     this.emitEvent({
       type: 'views_changed',
       browserEpoch: this.browserEpoch,
@@ -167,6 +168,10 @@ export class ScopeWindows {
     for (const timer of this.loadEmitTimers.values()) clearTimeout(timer)
     this.loadEmitTimers.clear()
   }
+
+  protected switchingBrowser = false
+
+  protected emulateWorkerFocus() { return true }
 
   protected resetBrowserRuntimeState() {
     this.clearLoadEmitTimers()
@@ -267,7 +272,7 @@ export class ScopeWindows {
     if (moved || (previous && previous.scopeId !== scopeId)) this.unregisterTarget(targetId)
     const windowOwner = [...this.scopes.values()].find(candidate => candidate.windowIds.has(windowId))
     const scope = windowOwner ?? (moved ? undefined : this.scopes.get(scopeId)) ?? this.ensureMainScope()
-    if (scope.kind === 'worker') {
+    if (scope.kind === 'worker' && this.emulateWorkerFocus()) {
       // Explicitly enable focus emulation ONLY on Worker-owned targets (never main!).
       await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)
     }
@@ -518,7 +523,7 @@ export class ScopeWindows {
     owner.activeTargetId = target.targetId
     this.targets.set(target.targetId, target)
     for (const frame of target.frameIds) this.targetByFrameId.set(frame, target.targetId)
-    await target.cdp.send('Emulation.setFocusEmulationEnabled', { enabled: owner.kind === 'worker' }).catch(() => undefined)
+    await target.cdp.send('Emulation.setFocusEmulationEnabled', { enabled: owner.kind === 'worker' && this.emulateWorkerFocus() }).catch(() => undefined)
     this.emitViewsChanged()
     return windowId
   }
@@ -543,7 +548,7 @@ export class ScopeWindows {
     const scope = this.scopes.get(tracked.scopeId)
     if (scope) {
       scope.targetIds.delete(targetId)
-      if (!scope.targetIds.size && scope.kind === 'worker') scope.incarnation = ++this.nextScopeIncarnation
+      if (!this.switchingBrowser && !scope.targetIds.size && scope.kind === 'worker') scope.incarnation = ++this.nextScopeIncarnation
       scope.laneRevision += 1
       if (scope.activeTargetId === targetId) {
         scope.activeTargetId = [...scope.targetIds][0] ?? null

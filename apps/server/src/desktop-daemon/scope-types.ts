@@ -196,6 +196,7 @@ export type DaemonStatusSnapshot = {
   daemonFenceOwner: number
   takeoverGen: number
   focusedScopeId: string | null
+  modeSwitchFromEpoch?: number | null
   fencedScopeId?: string | null
   browserWideFence?: boolean
   browserMode?: BrowserMode

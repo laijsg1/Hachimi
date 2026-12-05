@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import type { DesktopBrowserMode, DesktopMode, DesktopTransport } from '@hachimi/protocol'
 import {
-  DesktopControlHttpError, type DesktopControlClient, type DesktopControlEvent, type DesktopControlView,
+  DesktopControlHttpError, type DesktopControlClient, type DesktopControlEvent, type DesktopControlStatus, type DesktopControlView,
 } from './desktop-control-client.ts'
 
 export interface DesktopInputGate {
@@ -73,6 +73,7 @@ export type DesktopLeaseOptions = {
   transport?: DesktopTransport
   initialBrowserMode?: DesktopBrowserMode
   onStateChanged?: (revision: number) => void
+  onRebaseWaits?: (params: { now: number; daemonInstanceId: string; previousEpoch: number; browserEpoch: number; views: readonly DesktopControlView[] }) => void
   onExpireWaits?: (params: {
     now: number
     daemonConnected: boolean
@@ -151,7 +152,7 @@ export function createDesktopLease(
         activeTakeoverScopeId: device?.targetScopeId,
       })
     }
-    const connected = cdpConnected && !streamLost
+    const connected = cdpConnected && !streamLost && !switchingBrowserMode
     return opts.onExpireWaits({
       now: nowOverride,
       daemonConnected: connected,
@@ -301,15 +302,21 @@ export function createDesktopLease(
     }
   }
 
+  function observeStatus(status: DesktopControlStatus, previousEpoch = status.modeSwitchFromEpoch) {
+    if (status.cdpConnected && status.daemonInstanceId && previousEpoch != null && previousEpoch !== status.browserEpoch)
+      opts.onRebaseWaits?.({ now: now(), daemonInstanceId: status.daemonInstanceId, views: status.views, previousEpoch, browserEpoch: status.browserEpoch })
+    browserEpoch = status.browserEpoch
+    daemonInstanceId = status.daemonInstanceId ?? daemonInstanceId
+    cachedViews = status.views
+  }
+
   async function reconcileOnce(control: DesktopControlClient, generation: number, signal?: AbortSignal) {
     const observed = await control.getStatus(signal)
     if (closed || generation !== syncGeneration) return
     const status = await control.reconcile({ controllerEpoch, allowEqualEpoch: true,
       expectedTakeoverGen: observed.takeoverGen, retireThroughSeq: controlSeq }, signal)
     if (closed || generation !== syncGeneration) return
-    browserEpoch = status.browserEpoch
-    daemonInstanceId = status.daemonInstanceId ?? daemonInstanceId
-    cachedViews = status.views
+    observeStatus(status)
     syncBrowserModeFromStatus(status.browserMode)
     cdpConnected = status.cdpConnected && status.daemonFence !== 'cdp_suspended'
     controlSeq = Math.max(controlSeq, status.controlSeq)
@@ -357,7 +364,7 @@ export function createDesktopLease(
   async function startDaemonSync(signal: AbortSignal, listener?: () => void) {
     if (listener) onStateChanged = listener
     if (!control) return
-    await reconcile(signal).catch(() => undefined)
+    await runHandoff(() => reconcile(signal)).catch(() => undefined)
     stopSse?.()
     if (!closed && !signal.aborted) stopSse = control.subscribeEvents(signal, handleDaemonEvent)
   }
@@ -519,7 +526,8 @@ export function createDesktopLease(
           expectedOwnerId: acquiring.expectedOwnerId,
           expectedIncarnation: acquiring.expectedIncarnation,
         }, params.signal)
-        if (device !== acquiring || !cdpConnected) return undefined
+        if (device !== acquiring) return undefined
+        if (!cdpConnected || params.signal?.aborted) throw new Error('desktop_unavailable')
         if (fenced.controlSeq !== seq || fenced.browserEpoch !== browserEpoch || fenced.focusedScopeId !== targetScopeId || !isControlTargetConfirmed(fenced)) {
           throw new Error('desktop_fence_unconfirmed')
         }
@@ -810,9 +818,15 @@ export function createDesktopLease(
       return { ok: false, status: 409, error: device ? 'desktop_takeover_active' : 'browser_mode_switch_in_progress' }
     }
     switchingBrowserMode = true
+    const previousEpoch = browserEpoch
     try {
       const result = await control.switchBrowserMode(mode, signal)
       browserMode = result.mode
+      if (opts.onRebaseWaits && previousEpoch !== result.browserEpoch) {
+        const status = await control.getStatus(signal)
+        if (!status.cdpConnected || status.browserEpoch !== result.browserEpoch || !status.daemonInstanceId) throw new Error('desktop_unavailable')
+        observeStatus(status, status.modeSwitchFromEpoch === undefined ? previousEpoch : status.modeSwitchFromEpoch)
+      }
       browserEpoch = result.browserEpoch
       notifyWaiters()
       bumpRevision()
@@ -877,11 +891,12 @@ export function createDesktopLease(
     | { connected: true; daemonInstanceId: string; browserEpoch: number; daemonFence: 'open' | 'fenced' | 'cdp_suspended'; views: DesktopControlView[] }
   > {
     if (!control) return { connected: true, daemonInstanceId: 'local', browserEpoch, daemonFence: 'open', views: cachedViews }
-    if (closed || streamLost) return { connected: false }
+    if (closed || streamLost || switchingBrowserMode) return { connected: false }
     try {
       const status = await control.getStatus(signal)
-      daemonInstanceId = status.daemonInstanceId ?? daemonInstanceId
-      if (!status.cdpConnected || status.daemonFence === 'cdp_suspended' || status.controllerEpoch !== controllerEpoch) return { connected: false }
+      if (status.daemonInstanceId === daemonInstanceId && status.browserEpoch < browserEpoch) return { connected: false }
+      if (switchingBrowserMode || !status.cdpConnected || status.daemonFence === 'cdp_suspended' || status.controllerEpoch !== controllerEpoch) return { connected: false }
+      observeStatus(status)
       return { connected: true, daemonInstanceId: status.daemonInstanceId ?? 'local', browserEpoch: status.browserEpoch, daemonFence: status.daemonFence, views: status.views }
     } catch (error) {
       if (signal?.aborted) throw error

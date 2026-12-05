@@ -363,13 +363,17 @@ it('maps daemon fill outcomes and lost submit responses without replay or secret
       fill.mockResolvedValueOnce({ status: outcome, submitted: false, reason: password })
       await expect(run()).rejects.toMatchObject({ status, message: code })
     }
+    for (const status of [423, 499, 503]) {
+      fill.mockRejectedValueOnce(new DesktopControlHttpError(status, 'pre_submit_failure'))
+      await expect(run()).rejects.toMatchObject({ status, message: 'pre_submit_failure' })
+    }
     fill.mockRejectedValueOnce(new Error(password))
     await expect(run()).rejects.toMatchObject({ status: 502, message: 'vault_unknown_outcome_do_not_retry' })
     inspect.mockResolvedValueOnce({ tokenId: 'wrong', origin: 'https://different.test', protocol: 'https:',
       url: '', documentBaseUri: '', targetId: 'page', expiresAtMs: Date.now() + 15000 })
     await expect(run()).rejects.toMatchObject({ status: 403 })
     expect(onUnknownSubmit.mock.calls).toEqual([[], []])
-    expect(fill).toHaveBeenCalledTimes(5)
+    expect(fill).toHaveBeenCalledTimes(8)
     expect(mcp.callTool).not.toHaveBeenCalled()
   }))
 

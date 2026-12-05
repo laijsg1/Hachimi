@@ -214,6 +214,11 @@ export async function desktopRoute(
       if (!auth.active(principal.id)) return unauthorized()
       if (!takeover) return sendJson(response, 503, { error: 'desktop_takeover_unavailable' })
       const outcome = await desktop.runWithoutTakeover(async () => {
+        if (!desktop.getActiveLease() && desktop.transport === 'screencast' && desktop.getBrowserMode() === 'headed') {
+          const result = await desktop.switchBrowserMode('headless', signal)
+          if (!result.ok) return { status: result.status, body: { error: result.error } }
+          if (!auth.active(principal.id)) return { status: 401, body: { error: 'unauthorized' } }
+        }
         if (desktop.manualControl()) {
           return { status: 409 as const, body: { error: '云电脑正由其他设备或任务控制' } }
         }

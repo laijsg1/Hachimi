@@ -149,6 +149,7 @@ export async function fillVaultBrowser(db: Db, vault: VaultStore, session: Sessi
         if (error.status === 409) throw new BrokerError(409, 'vault_stale_context')
         if (error.status === 403) throw new BrokerError(403, 'vault_origin_mismatch')
         if (error.status === 422) throw new BrokerError(422, 'vault_browser_input_missing')
+        throw new BrokerError(error.status, error.code || 'vault_browser_fill_failed')
       }
       if ('submitSelector' in fields && fields.submitSelector) return { status: 'unknown_outcome' }
       throw new BrokerError(502, 'vault_browser_fill_failed')

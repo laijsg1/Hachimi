@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { LocalBrowserManager, macOsBrowserCandidates } from '../src/desktop-daemon/local-browser.ts'
 import { once } from 'node:events'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { IncomingMessage, ServerResponse } from 'node:http'
 import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { desktopResumeResponseSchema, desktopWaitsResponseSchema, projectTurnV1 } from '@hachimi/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createIsolation } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
@@ -13,7 +15,7 @@ import { chunk } from '../../../tools/hachimi-ctl/tests/support/workbench.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import {
   cancelTakeoverWait, consumeTakeoverWaitAndEnqueue, expireStaleTakeoverWaits,
-  insertTakeoverWaitInTransaction, listActiveTakeoverWaits, readTakeoverResumeContext,
+  rebaseTakeoverWaitsEpoch, insertTakeoverWaitInTransaction, listActiveTakeoverWaits, readTakeoverResumeContext,
 } from '../src/db/desktop-takeover.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readTaskContext } from '../src/db/primary-read.ts'
@@ -235,28 +237,94 @@ describe('desktop takeover wait tracking & auto-resume', () => {
     })).toBe(0)
     expect(listActiveTakeoverWaits(db, 200)).toHaveLength(1)
 
+    const transition = { now: 250, daemonInstanceId: 'daemon-A', previousEpoch: 1, browserEpoch: 3 }
+    const waitEpoch = () => db.prepare("SELECT browser_epoch FROM desktop_takeover_waits WHERE status='waiting'").get()?.browser_epoch
+    rebaseTakeoverWaitsEpoch(db, { ...transition, views: [{ scopeId, incarnation: 3, windowAlive: true }] })
+    expect(waitEpoch()).toBe(1)
+    rebaseTakeoverWaitsEpoch(db, { ...transition, views: [{ scopeId, incarnation: 2, windowAlive: true }] })
+    expect(waitEpoch()).toBe(3)
+    rebaseTakeoverWaitsEpoch(db, { ...transition, browserEpoch: 4, views: [{ scopeId, incarnation: 2, windowAlive: true }] })
+    expect(waitEpoch()).toBe(4)
+
     // Active takeover preserves wait and extends TTL if approaching expiry.
     expect(expireStaleTakeoverWaits(db, {
       now: 100 + 28 * 60_000,
       daemonConnected: true,
       daemonInstanceId: 'daemon-A',
-      browserEpoch: 1,
+      browserEpoch: 4,
       views: [{ scopeId, incarnation: 2, windowAlive: true }],
       activeTakeoverScopeId: scopeId,
     })).toBe(0)
     expect(listActiveTakeoverWaits(db, 100 + 35 * 60_000)).toHaveLength(1)
+
+    rebaseTakeoverWaitsEpoch(db, { ...transition, browserEpoch: 2, views: [{ scopeId, incarnation: 2, windowAlive: true }] })
+    expect(waitEpoch()).toBe(4)
 
     // Reconnect with new daemonInstanceId (daemon restarted) -> expires immediately!
     expect(expireStaleTakeoverWaits(db, {
       now: 100 + 35 * 60_000,
       daemonConnected: true,
       daemonInstanceId: 'daemon-B',
-      browserEpoch: 1,
+      browserEpoch: 4,
       views: [{ scopeId, incarnation: 2, windowAlive: true }],
       activeTakeoverScopeId: scopeId,
     })).toBe(1)
     expect(listActiveTakeoverWaits(db, 100 + 35 * 60_000)).toEqual([])
   })
+
+  it.runIf(process.platform === 'darwin' && macOsBrowserCandidates.some(path => existsSync(path)))(
+    'resumes a retained login window in one click after a real native browser mode switch', async () => {
+      const db = openDatabase(':memory:')
+      cleanups.push(() => db.close())
+      const root = await mkdtemp(join(tmpdir(), 'hachimi-headed-'))
+      cleanups.push(() => rm(root, { recursive: true, force: true }))
+      const manager = new LocalBrowserManager({ profileDir: join(root, 'profile') })
+      const controller = new DesktopScopeController({ localBrowser: manager, lazyStart: true,
+        files: new DesktopFileHandoff({ stateDir: root, humanDownloadsDir: join(root, 'downloads') }) })
+      cleanups.push(() => controller.close())
+      await controller.start()
+      const server = createDesktopDaemonServer({ controller })
+      const socket = join(root, 'desktop.sock')
+      await server.listenUnix(socket)
+      cleanups.push(() => server.close())
+      const control = createDesktopControlClient('unix://' + socket)
+      const lease = createDesktopLease(desktopTarget('127.0.0.1:5901'), {
+        control, transport: 'screencast', onExpireWaits: params => expireStaleTakeoverWaits(db, params),
+        onRebaseWaits: params => rebaseTakeoverWaitsEpoch(db, params),
+      })
+      const lifetime = new AbortController()
+      cleanups.push(() => { lifetime.abort(); lease.close() })
+      await lease.startDaemonSync(lifetime.signal)
+      const { task } = seedThreadWorker(db)
+      const scopeId = 'chain:' + taskChainId(db, task.id)
+      const scope = await controller.activateScope({ scopeId, ownerId: task.id, label: 'Login', grantGen: 1 })
+      await controller.ensureWorkerWindow(scope)
+      await controller.revokeScope({ scopeId, grantGen: 1, closeWindows: false })
+      const incarnation = scope.incarnation
+      const completed = completeTask(db, task, 'completed', Date.now(), null, undefined, false, undefined, {
+        scopeId, reason: 'login_required', summary: null, daemonInstanceId: controller.daemonInstanceId,
+        browserEpoch: controller.getBrowserEpoch(), scopeIncarnation: incarnation,
+      })
+      expect(completed?.takeoverWaitCreated).toBe(true)
+      const [wait] = listActiveTakeoverWaits(db)
+      const handler = createRestHandler({ auth: createAuth('owner'), desktop: lease, desktopTakeover: {
+        resumeWait(params: Omit<Parameters<typeof consumeTakeoverWaitAndEnqueue>[1], 'runEpoch' | 'now'>) {
+          const resumed = consumeTakeoverWaitAndEnqueue(db, { ...params, runEpoch: 'epoch-2', now: Date.now() })
+          return resumed.ok ? { ok: true, turnId: resumed.task.id } : resumed
+        },
+      } } as unknown as Gateway)
+      const headed = await httpRequest(handler, 'POST', 'browser-mode', { mode: 'headed' })
+      expect(headed).toMatchObject({ status: 200, data: { mode: 'headed' } })
+      expect(listActiveTakeoverWaits(db).map(item => item.id)).toEqual([wait!.id])
+      expect(scope.incarnation).toBe(incarnation)
+      const page = controller.getTarget(await controller.verifyHumanTarget(scope))!.page
+      await page.bringToFront()
+      expect(await page.evaluate(() => document.hasFocus())).toBe(true)
+      const resumed = await httpRequest(handler, 'POST', 'resume', { deviceId: 'mac', waitId: wait!.id, scopeId })
+      expect(resumed).toMatchObject({ status: 200 })
+      expect(controller.getBrowserMode()).toBe('headless')
+      expect(listActiveTakeoverWaits(db)).toEqual([])
+    }, 45_000)
 
   it('supports resume for both chain and task_thread, preserving inputs, confirmed operations, and delta/cold prompts', async () => {
     const workspace = await mkdtemp(join(tmpdir(), 'hachimi-takeover-prompt-'))
@@ -683,8 +751,9 @@ describe('desktop takeover wait tracking & auto-resume', () => {
     }
     expect(upstream.calls().map((c) => c.name)).toContain('browser_snapshot')
     const dumps = await readFile(dumpPath + '.prompts', 'utf8')
-    const promptLines = dumps.trim().split('\n').map((line) => JSON.parse(line) as { sessionId: string; textBlocks: number })
-    expect(promptLines.length).toBeGreaterThanOrEqual(2)
+    const promptLines = dumps.trim().split('\n').map((line) => JSON.parse(line) as { sessionId: string; textBlocks: number; cwd: string })
+      .filter(line => basename(line.cwd) !== 'router-empty')
+    expect(promptLines).toHaveLength(2)
     if (mode === 'hot') {
       expect(new Set(promptLines.map((line) => line.sessionId)).size).toBe(1)
       expect(promptLines.at(-1)!.textBlocks).toBeLessThan(promptLines[0]!.textBlocks)

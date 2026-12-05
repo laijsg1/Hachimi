@@ -178,7 +178,10 @@ export function createLocalDesktopDaemon(options: LocalDesktopDaemonOptions) {
 
   const control: DesktopControlClient = {
     origin: rawControl.origin,
-    getStatus: (signal) => rawControl.getStatus(signal),
+    getStatus: async (signal) => {
+      await ensureStarted(signal)
+      return rawControl.getStatus(signal)
+    },
     getViews: (signal) => rawControl.getViews(signal),
     reconcile: async (params, signal) => {
       await ensureStarted(signal)
