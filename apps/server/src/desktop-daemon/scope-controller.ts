@@ -358,6 +358,7 @@ export class DesktopScopeController extends ScopeWindows {
     for (const id of [...scope.targetIds]) {
       const target = this.targets.get(id)
       if (!target || target.scopeId !== scope.scopeId) continue
+      if (await this.syncTargetWindow(target).catch(() => undefined) === undefined || target.scopeId !== scope.scopeId) continue
       this.unregisterTarget(id)
       closing.push(target.page.close())
     }
@@ -394,7 +395,7 @@ export class DesktopScopeController extends ScopeWindows {
   }
 
   async verifyTargetWindow(scope: ScopeRecord, target: TrackedTarget, grantGen: number) {
-    const { windowId } = await target.cdp.send('Browser.getWindowForTarget', { targetId: target.targetId })
+    const windowId = await this.syncTargetWindow(target)
     this.assertScopeGrant(scope.scopeId, grantGen)
     if (this.targets.get(target.targetId) !== target || target.scopeId !== scope.scopeId ||
         target.cdpWindowId !== windowId || !scope.windowIds.has(windowId) ||
