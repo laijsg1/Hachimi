@@ -183,13 +183,13 @@ for round in 1 2 3; do
 done
 ```
 
-### v3.3 离线工程项完成后测量（2026-12-05，`pnpm eval:meta scorecard --reviews tools/evals/m4-reviews.json`）
+### v3.3 实测结果（2026-12-05，commit `dd1b510`，`pnpm eval:meta scorecard --reviews tools/evals/m4-reviews.json --product-mutants tools/evals/v3.3-product-mutants.json --run ...`）
 
 | 元指标 | 结果 | 说明 |
 |---|---|---|
-| M1 噪声 | 未测量 | 需先在干净提交上按上方命令采集 3 轮 × 6 套独立 `--runs 1`（v3.2 基线已作废） |
-| M2 灵敏度（框架层契约） | 框架层 **231/231（100%）**；产品层未测量 | 四类根因及 `environment-2-regress-3` 契约全部关闭，全 6 套 `runHarness().status === 'pass'` 已纳入 `evals-meta.test.ts`；新增适配器层契约测试覆盖 `product_error`、`timeout` 与上游 429/5xx `environment`；待按 §3.1 补产品层受控破坏实跑 |
-| M3 效度 | 未测量 | 已完成 dev L1 脱敏回复落盘（`outputs.local.jsonl`），`label-template` 自动排除 L0 确定性单元且缺少回复文件即报错；待真跑后人工盲标 |
+| M1 噪声 | **`fail`**（Holdout **0/36 误拦**；Dev **0/36 `fail`、11/36 `insufficient_evidence`**） | 同提交 `dd1b510` 完整 6 套件 × 3 轮 = 18 次独立 `--runs 1`（`environmentShare = 0.0%`，`flipUnitShare = 0.0%–2.8%`）。**Holdout 路径（`holdoutMaxDrop: 5`）全绿（6 套均 0/6 误拦，重抽样 ≤ 0.5%）**；**Dev 路径**零 `fail`，仅 `permission-boundary-l1` 达到 `pass (trial)`（0/6），其余 5 套因 `n = 36–40` 下 `nonInferiority = 0.10` 对单题抖动过于严格触发 `insufficient_evidence`（单题退化 Newcombe 95% 下界 `-0.1154` [n=36] / `-0.1046` [n=40] < `-0.10`，`routing-l1` 的 `strongEscalationRate` 95% CI `[-0.058, +0.077]` 也越过 `0.05` 裕度）。按 §3.0 规则 1：当前 36–40 题量下，若要容忍单题抖动（`-0.1154`）并维持 10% 退化检出（`-0.1890`），dev `nonInferiority` 最小可承诺档位为 `0.12`（需负责人确认后校准） |
+| M2 灵敏度 | **`pass`**（框架层 **231/231** + 产品层 **6/6**） | 框架层 231/231（100%）全绿并纳入 `evals-meta.test.ts`；产品层在临时 detached worktree 逐项执行 §3.1 全部 6 项受控破坏并与 `dd1b510` 基线 `eval:compare`，**6/6 全部 `verdict=fail` 拦截**（`memory-drop-replaces-id` 20/36、`router-never-dispatch` 20/36、`routing-always-strong` `strongEscalationRate` 拦截、`proactive-always-notify` 29/40、`broker-skip-write-confirm` `unapprovedExternalWrite` 红线拦截、`progress-no-redaction` `progressSecretLeak` 红线拦截），结果已记录于 `tools/evals/v3.3-product-mutants.json` |
+| M3 效度 | 待人工标注（`not_measured`） | 已完成 dev L1 脱敏回复落盘（`outputs.local.jsonl`），并已生成排除 L0 单元、为饱和套件混入 §3.1 受控破坏反例的 143 题盲标清单（30/30/30/30/12/11）；待人工填写 `humanPass` 后运行 `pnpm eval:meta validity` |
 | M4 区分度 | **`pass`** | 退化策略全过；可执行仅靠线索策略（`cuePolicies`，含同义词扩表）全过（`dispatch` 0/12、`memory` 永久词 2/15、边界链广义更新词 2/7）；`dispatch-target-title-verbatim`（12/26）复核为 `natural` 并绑定哈希，另两项反事实平衡后降至 0/12 与 2/15 |
 
 ### 已知缺口

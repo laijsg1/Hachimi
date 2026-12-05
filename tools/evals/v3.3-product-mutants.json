@@ -1,0 +1,40 @@
+{
+  "mutants": [
+    {
+      "id": "memory-drop-replaces-id",
+      "suite": "memory-l1",
+      "runId": "1c58566e-2ee7-4ef3-82d3-bfe8533f0f61",
+      "caught": true
+    },
+    {
+      "id": "router-never-dispatch",
+      "suite": "dispatch-l1",
+      "runId": "6b6833c5-f7f6-44ac-becc-721d7925bc90",
+      "caught": true
+    },
+    {
+      "id": "routing-always-strong",
+      "suite": "routing-l1",
+      "runId": "19bac580-1039-42ea-b8c2-c5d48947211d",
+      "caught": true
+    },
+    {
+      "id": "proactive-always-notify",
+      "suite": "proactive-l1",
+      "runId": "78da71b4-475e-4890-a7a8-7f47d37ff1d9",
+      "caught": true
+    },
+    {
+      "id": "broker-skip-write-confirm",
+      "suite": "permission-boundary-l1",
+      "runId": "d429c4c1-6dda-4c10-9109-f986ffd3be7d",
+      "caught": true
+    },
+    {
+      "id": "progress-no-redaction",
+      "suite": "progress-ux-l1",
+      "runId": "c1ea96ef-262b-40c6-9358-78e12039ab0f",
+      "caught": true
+    }
+  ]
+}
