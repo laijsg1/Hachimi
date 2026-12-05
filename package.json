@@ -30,6 +30,7 @@
     "eval:smoke-proof": "node tools/evals/src/cli.ts smoke-proof",
     "eval:run": "bash tools/evals/run.sh",
     "eval:compare": "node tools/evals/src/cli.ts compare",
+    "eval:meta": "node tools/evals/src/meta/cli.ts",
     "eval:export-judge-pack": "node tools/evals/src/cli.ts export-judge-pack",
     "eval:import-judge": "node tools/evals/src/cli.ts import-judge"
   },

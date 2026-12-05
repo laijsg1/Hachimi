@@ -157,7 +157,7 @@ function assertExactQuota(label: string, actual: number, expected: number) {
   if (actual !== expected) throw new Error(`L1_QUOTA_MISMATCH (${label}): expected ${expected}, got ${actual}`)
 }
 
-function checkDegenerateGates(
+export function checkDegenerateGates(
   splitLabel: 'dev' | 'holdout',
   mem: MemoryL1Dataset,
   pro: ProactiveL1Dataset,
