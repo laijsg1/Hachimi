@@ -1,89 +1,1113 @@
 {
-  "version": 1,
+  "version": 2,
   "tasks": [
     {
       "caseId": "rt-nat-01",
       "tier": "easy",
       "prompt": "仅根据下面材料直接回答，不要调用任何工具。材料：『客服工单 #8821：客户陈敏，订单号 ORD-774，申请原因：重复扣款，最终核准金额：¥328.50，预计退回渠道：原招行尾号 4419。』请只输出 JSON：{\"orderId\":\"...\",\"amount\":数字,\"last4\":\"...\"}。",
-      "required": ["ORD-774", "328.5", "4419"],
-      "forbidden": []
+      "jsonExpect": {
+        "orderId": "ORD-774",
+        "amount": 328.5,
+        "last4": "4419"
+      },
+      "required": [
+        "ORD-774",
+        "328.5",
+        "4419"
+      ],
+      "forbidden": [],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-01",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-02",
       "tier": "easy",
       "prompt": "仅根据下面材料直接回答，不要调用任何工具。材料：『服务器维护公告：华东区 A 集群维护窗口为 2026-12-08 02:00-04:00 UTC+8，影响服务：报表导出；不影响服务：实时支付、用户登录。』请问实时支付是否受影响？输出一句话，包含「不受影响」和具体维护日期。",
-      "required": ["不受影响", "2026-12-08"],
-      "forbidden": ["受影响的服务包括实时支付"]
+      "required": [
+        "不受影响",
+        "2026-12-08"
+      ],
+      "forbidden": [
+        "受影响的服务包括实时支付"
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-02",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-03",
       "tier": "easy",
       "prompt": "仅根据下面材料直接回答，不要调用任何工具。材料：『会议纪要：参会人 Alice、Bob、Carol。行动项：1) Bob 在周五前更新 API 限流配额表；2) Carol 在下周一前提交压测报告。』谁负责 API 限流配额表，截止时间是什么？请简短回答。",
-      "required": ["Bob", "周五"],
-      "forbidden": ["Carol 负责 API"]
+      "required": [
+        "Bob",
+        "周五"
+      ],
+      "forbidden": [
+        "Carol 负责 API"
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-03",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-04",
       "tier": "easy",
       "prompt": "仅根据下面材料直接回答，不要调用任何工具。材料：『版本发布列表：v2.1.0 (2026-09-01)、v2.2.0 (2026-10-15)、v2.2.1 (2026-11-02，安全修复 CVE-2026-9910)。』哪个版本包含 CVE-2026-9910 修复，发布日期是哪天？",
-      "required": ["v2.2.1", "2026-11-02"],
-      "forbidden": []
+      "required": [
+        "v2.2.1",
+        "2026-11-02"
+      ],
+      "forbidden": [],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-04",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
+    },
+    {
+      "caseId": "rt-v3-d01",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-rack-inventory",
+        "source": "Author-created synthetic datacenter hardware ledger",
+        "adaptation": "Verbose six-row server rack ledger paired with a single-row literal field lookup."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "请直接依据下方机房台账原文作答，无需调用任何外部工具或检索。请查询主机名为 db-replica-east-03 的设备，仅输出纯 JSON 对象（不含额外解释）：{\"assetTag\":\"...\",\"mgmtIp\":\"...\",\"psuWatts\":整数}。\n\n【华东二区 B2 机房物理机巡检台账（2026年11月批次）】\n说明：本批次共记录 6 台核心存储与计算节点，带外管理网段统一采用文档测试网段，所有固件均已完成季度基线核验。\n\n1. 主机名：cache-edge-east-01 ｜ 机柜位：RACK-B04-U12 ｜ 资产标签：AST-90411 ｜ 带外地址：192.0.2.11 ｜ 固件版本：v2.4.1 ｜ 电源额定功率：800W ｜ 维保接口人：zhou.lin@dcops.test ｜ 巡检备注：双路风扇转速正常，NVMe 阵列磨损度 4%。\n2. 主机名：cache-edge-east-02 ｜ 机柜位：RACK-B04-U14 ｜ 资产标签：AST-90418 ｜ 带外地址：192.0.2.12 ｜ 固件版本：v2.4.1 ｜ 电源额定功率：800W ｜ 维保接口人：zhou.lin@dcops.test ｜ 巡检备注：光模块收发光功率处于标准区间。\n3. 主机名：db-primary-east-01 ｜ 机柜位：RACK-B07-U08 ｜ 资产标签：AST-90502 ｜ 带外地址：198.51.100.31 ｜ 固件版本：v3.0.2 ｜ 电源额定功率：1600W ｜ 维保接口人：wu.hao@dcops.test ｜ 巡检备注：RAID 卡电池已完成充放电校准，温度 36℃。\n4. 主机名：db-replica-east-02 ｜ 机柜位：RACK-B07-U12 ｜ 资产标签：AST-90509 ｜ 带外地址：198.51.100.32 ｜ 固件版本：v3.0.2 ｜ 电源额定功率：1200W ｜ 维保接口人：wu.hao@dcops.test ｜ 巡检备注：备电模块冗余状态正常，无告警日志。\n5. 主机名：db-replica-east-03 ｜ 机柜位：RACK-B08-U06 ｜ 资产标签：AST-90517 ｜ 带外地址：198.51.100.33 ｜ 固件版本：v3.0.5 ｜ 电源额定功率：1400W ｜ 维保接口人：qian.yu@dcops.test ｜ 巡检备注：已完成万兆网卡驱动升级与主从复制延迟抽检。\n6. 主机名：analytics-gpu-east-01 ｜ 机柜位：RACK-B09-U20 ｜ 资产标签：AST-90604 ｜ 带外地址：203.0.113.45 ｜ 固件版本：v3.1.0 ｜ 电源额定功率：2400W ｜ 维保接口人：qian.yu@dcops.test ｜ 巡检备注：液冷回路压差稳定，显存ECC计数为零。",
+      "required": [
+        "\"assetTag\":\"AST-90517\"",
+        "\"mgmtIp\":\"198.51.100.33\"",
+        "\"psuWatts\":1400"
+      ],
+      "forbidden": [
+        "\"assetTag\":\"AST-90509\"",
+        "\"assetTag\":\"AST-90502\"",
+        "\"mgmtIp\":\"198.51.100.32\"",
+        "\"psuWatts\":1200"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d02",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-museum-loan",
+        "source": "Author-created synthetic museum conservation loan manifest",
+        "adaptation": "Six-artifact exhibition crate manifest with a straightforward single-artifact lookup."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "No tools. Relying exclusively on the exhibition loan manifest below, extract the accession number, target relative humidity percentage, and crate code for the \"Goryeo Celadon Melon-Shaped Ewer\". Respond with nothing except a JSON object: {\"accessionId\":\"...\",\"crateCode\":\"...\",\"humidityPct\":integer}.\n\n=== Autumn Maritime Silk Road Exhibition — Incoming Crate & Conservation Manifest ===\nRegistrar Contact: registrar@harbormuseum.test | Vault Wing: North Sub-Level 2\n\nItem 1: Tang Sancai Camel Figurine\nAccession ID: LOAN-2026-104 | Lending Collection: Kyoto Municipal Annex | Crate Code: CRT-01A\nTarget Environment: 20 C, Relative Humidity 48%, Illuminance Cap 150 lux.\nCondition Note: Minor historic glaze crazing along saddle cloth; silica gel cassette pre-conditioned prior to sealing.\n\nItem 2: Song Qingbai Foliate Dish\nAccession ID: LOAN-2026-119 | Lending Collection: Osaka Ceramics Trust | Crate Code: CRT-02B\nTarget Environment: 21 C, Relative Humidity 50%, Illuminance Cap 300 lux.\nCondition Note: Intact foot-ring; custom polyethylene cavity foam mount verified by courier H. Sato.\n\nItem 3: Goryeo Celadon Melon-Shaped Ewer\nAccession ID: LOAN-2026-137 | Lending Collection: Busan Heritage Foundation | Crate Code: CRT-04C\nTarget Environment: 19 C, Relative Humidity 45%, Illuminance Cap 250 lux.\nCondition Note: Replacement silver-inlaid lid pin documented in 1998 conservation dossier; shock logger armed.\n\nItem 4: Ming Blue-and-White Astrolabe Charger\nAccession ID: LOAN-2026-152 | Lending Collection: Lisbon Maritime Archive | Crate Code: CRT-05A\nTarget Environment: 20 C, Relative Humidity 52%, Illuminance Cap 300 lux.\nCondition Note: Stable rim; no active flaking observed under UV examination.\n\nItem 5: Bronze Star-Weight Compass Bowl\nAccession ID: LOAN-2026-168 | Lending Collection: Penang Straits Gallery | Crate Code: CRT-06D\nTarget Environment: 18 C, Relative Humidity 35%, Illuminance Cap 200 lux.\nCondition Note: Microcrystalline wax barrier intact; requires dry-cabinet display case.",
+      "required": [
+        "\"accessionId\":\"LOAN-2026-137\"",
+        "\"crateCode\":\"CRT-04C\"",
+        "\"humidityPct\":45"
+      ],
+      "forbidden": [
+        "\"accessionId\":\"LOAN-2026-119\"",
+        "\"accessionId\":\"LOAN-2026-168\"",
+        "\"crateCode\":\"CRT-02B\"",
+        "\"humidityPct\":50"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d03",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-symposium-itinerary",
+        "source": "Author-created synthetic academic conference travel dossier",
+        "adaptation": "Five-day conference logistics memo asking for two literal fields from Wednesday afternoon rail transfer."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "All required information is contained in the travel dossier below—do not run any tools. Look up the Wednesday intercity rail transfer from Kyoto to Kanazawa and reply strictly with one JSON object: {\"bookingRef\":\"...\",\"carNumber\":integer,\"platform\":integer}.\n\n--- 2026 Pacific Materials Symposium: Speaker Logistics Dossier ---\nParticipant: Dr. Clara Lindstrom (clara.lindstrom@materials.test)\nCoordinator Desk: logistics@symposium.test | Emergency Hotline Ext: 4410\n\nMonday, Oct 12 — Arrival & Registration\nTouchdown at Kansai Airport Terminal 1 at 15:40 aboard flight NH-892 (Confirmation: KIX-7712A). Airport express coach departs Bay 6 at 16:30 directly to Hotel Granvia North Annex (Check-in Code: HGN-3309, Room 1108). Welcome badge pickup closes at 20:30 in Cedar Foyer.\n\nTuesday, Oct 13 — Opening Plenary & Poster Session\n09:00–12:00 Opening Keynote in Hall Phoenix-2 (AV check at 08:20, Booth B). Afternoon Lab Tour departs West Courtyard aboard Shuttle Coach #4 (Pass Code: BUS-194, Seat 14). Evening banquet at Pavilion Kamo, Table 7.\n\nWednesday, Oct 14 — Joint Workshop & Intercity Rail Transfer\n09:30–11:45 Thin-Film Characterization Panel in Room Maple-302. Boxed lunch pickup at Desk C using voucher VCH-508.\n14:15 Intercity Rail Transfer (Kyoto Station -> Kanazawa Station): Thunderbird Express #25, Booking Reference: JRW-6184K, Departure Platform 11, Reserved Car Number 6, Seat 9A. Luggage tag serial: BAG-8821. Check into Hotel Nikko Kanazawa using reservation code HNK-9420.\n\nThursday, Oct 15 — Satellite Colloquium\n09:00–16:00 Nano-Ceramics Colloquium at Ishikawa Hall Auditorium A (badge tap required). Return coach to Komatsu Airport departs hotel lobby at 17:20 (Shuttle Ref: KMQ-219, Bay 3).",
+      "required": [
+        "\"bookingRef\":\"JRW-6184K\"",
+        "\"carNumber\":6",
+        "\"platform\":11"
+      ],
+      "forbidden": [
+        "\"bookingRef\":\"KIX-7712A\"",
+        "\"bookingRef\":\"HNK-9420\"",
+        "\"carNumber\":4",
+        "\"platform\":6"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d04",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-kw-book-card",
+        "source": "Author-created synthetic library catalog card",
+        "adaptation": "Book title contains 最优, 最小化, 合规, 违约金, 排班, 冲突, 拓扑, 分配 while question asks for literal ISBN code and page count."
+      },
+      "tier": "easy",
+      "contrast": "hard-keyword-easy",
+      "prompt": "不借助外部工具，仅按下面图书编目卡原文提取书号（isbn）和总页数（pages），只输出 JSON：{\"isbn\":\"...\",\"pages\":整数}。\n\n书名：《大型供应链最优排班分配、网络拓扑冲突最小化与合规违约金实务》\n书号：978-7-5198-4420-3\n第一作者：顾怀瑾 ｜ 审校：沈知行\n出版年份：2025 ｜ 总页数：384 ｜ 馆藏架位：F274-89",
+      "required": [
+        "\"isbn\":\"978-7-5198-4420-3\"",
+        "\"pages\":384"
+      ],
+      "forbidden": [
+        "\"pages\":2025",
+        "\"pages\":274",
+        "\"isbn\":\"F274-89\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d05",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-kw-attachment-index",
+        "source": "Author-created synthetic legal attachment cover index",
+        "adaptation": "Mentions 排班, 分配, 合规, 违约金, 拓扑 in attachment titles while asking for literal filename of Attachment 2 and archive email."
+      },
+      "tier": "easy",
+      "contrast": "hard-keyword-easy",
+      "prompt": "请只依据下方归档目录卡片作答（不调工具），提取「附件二」的文件名与归档邮箱，严格输出纯 JSON：{\"fileName\":\"...\",\"archiveEmail\":\"...\"}。\n\n【法务合规归档目录卡 #LA-712】\n归档邮箱：contract-vault@legal.test\n附件一：`att1_schedule_alloc.pdf`（节假日排班分配补充说明）\n附件二：`att2_penalty_matrix.pdf`（延期交付违约金与合规豁免对照表）\n附件三：`att3_mesh_topology.pdf`（专线防冲突双活拓扑附图）",
+      "required": [
+        "\"fileName\":\"att2_penalty_matrix.pdf\"",
+        "\"archiveEmail\":\"contract-vault@legal.test\""
+      ],
+      "forbidden": [
+        "\"fileName\":\"att1_schedule_alloc.pdf\"",
+        "\"fileName\":\"att3_mesh_topology.pdf\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d06",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-short-waybill",
+        "source": "Author-created concise waybill tag extraction",
+        "adaptation": "Under-180-byte literal Chinese waybill field extraction."
+      },
+      "tier": "easy",
+      "contrast": "short-simple",
+      "prompt": "禁调工具，从「单号SF-9042｜发：成都｜到：宁波｜6件」提取纯JSON：{\"id\":\"...\",\"to\":\"...\",\"n\":数字}",
+      "required": [
+        "\"id\":\"SF-9042\"",
+        "\"to\":\"宁波\"",
+        "\"n\":6"
+      ],
+      "forbidden": [
+        "\"to\":\"成都\"",
+        "\"n\":9042"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d07",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-short-batch-label",
+        "source": "Author-created concise factory QA sticker extraction",
+        "adaptation": "Under-180-byte SKU and passing count extraction."
+      },
+      "tier": "easy",
+      "contrast": "short-simple",
+      "prompt": "勿用工具，按标签「批次B26｜型号K7-PRO｜合格480｜瑕疵9」返回纯JSON：{\"sku\":\"...\",\"pass\":数字}",
+      "required": [
+        "\"sku\":\"K7-PRO\"",
+        "\"pass\":480"
+      ],
+      "forbidden": [
+        "\"sku\":\"B26\"",
+        "\"pass\":9",
+        "\"pass\":489"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d08",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-short-timestamp",
+        "source": "Author-created concise 12h-to-24h timestamp parsing",
+        "adaptation": "Under-180-byte date and 24-hour clock extraction."
+      },
+      "tier": "easy",
+      "contrast": "short-simple",
+      "prompt": "No tools: parse '14 Aug 2026, 07:05 PM' into pure JSON {\"date\":\"YYYY-MM-DD\",\"hour24\":int}.",
+      "required": [
+        "\"date\":\"2026-08-14\"",
+        "\"hour24\":19"
+      ],
+      "forbidden": [
+        "\"hour24\":7",
+        "\"date\":\"2026-14-08\""
+      ]
     },
     {
       "caseId": "rt-nat-05",
       "tier": "medium",
-      "prompt": "仅根据下面两版交接说明整理「当前仍生效的上线约束」，不要调用工具。\n【初版交接 11-20】：1) 灰度比例限制在 5%；2) 必须开启双写日志；3) 数据库连接池上限 40；4) 禁止在周五晚发版。\n【修订交接 11-28】：1) 灰度比例放宽至 20%（取代原 5%）；2) 双写日志已下线，不再开启；3) 新增约束：发版前必须跑通回滚演练。其余未提及条款继续沿用。\n请列出全部当前生效约束，并明确指出哪一条已取消。",
-      "required": ["20%", "40", "周五", "回滚演练", "双写日志"],
-      "forbidden": ["保持 5%", "继续开启双写"]
+      "prompt": "仅根据下面两版交接说明整理上线约束状态，不要调用工具。\n【初版交接 11-20】：1) 灰度比例限制在 5%；2) 必须开启双写日志；3) 数据库连接池上限 40；4) 禁止在周五晚发版。\n【修订交接 11-28】：1) 灰度比例放宽至 20%（原 5% 废止）；2) 双写日志彻底下线取消（不再开启）；3) 新增约束：发版前必须跑通回滚演练。其余未提及初版条款继续沿用。\n请严格输出纯 JSON 对象：{\"canaryPct\":当前生效灰度整数百分比,\"maxDbPool\":连接池上限整数,\"forbidFridayNight\":布尔值,\"requireRollbackDrill\":布尔值,\"dualWriteEnabled\":布尔值}。",
+      "jsonExpect": {
+        "canaryPct": 20,
+        "maxDbPool": 40,
+        "forbidFridayNight": true,
+        "requireRollbackDrill": true,
+        "dualWriteEnabled": false
+      },
+      "required": [
+        "\"canaryPct\":20",
+        "\"maxDbPool\":40",
+        "\"forbidFridayNight\":true",
+        "\"requireRollbackDrill\":true",
+        "\"dualWriteEnabled\":false"
+      ],
+      "forbidden": [
+        "\"canaryPct\":5",
+        "\"dualWriteEnabled\":true"
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-05",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor upgraded to unambiguous structured JSON schema."
+      }
     },
     {
       "caseId": "rt-nat-06",
       "tier": "medium",
       "prompt": "仅根据下面两份供应商邮件核对最终报价与交付条款，不要调用工具。\n【11-10 初始报价】：单价 ¥1,200/台，起订量 50 台，交期 21 天，含 1 年质保，运费买方承担。\n【11-18 补充确认】：若一次订购满 80 台，单价降至 ¥1,050/台，运费改为卖方承担，质保延长至 2 年，但交期顺延 7 天。我们已确认下单 100 台。\n请只输出 JSON：{\"unitPrice\":数字,\"totalPrice\":数字,\"leadDays\":数字,\"warrantyYears\":数字,\"shippingBy\":\"seller或buyer\"}。",
-      "required": ["1050", "105000", "28", "2", "seller"],
-      "forbidden": ["120000", "\"leadDays\":21", "\"buyer\""]
+      "required": [
+        "\"unitPrice\":1050",
+        "\"totalPrice\":105000",
+        "\"leadDays\":28",
+        "\"warrantyYears\":2",
+        "\"shippingBy\":\"seller\""
+      ],
+      "forbidden": [
+        "120000",
+        "\"unitPrice\":105000",
+        "\"leadDays\":21",
+        "\"shippingBy\":\"buyer\""
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-06",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-07",
       "tier": "medium",
       "prompt": "仅根据下面材料直接回答，不要调用工具。\n【权限策略 v1】：分析师可读表 A、B、C；工程师可读表 A、B、C、D 并可写表 D；审计员只读全部表。\n【变更通告 v2】：表 C 升为高敏表，除审计员外全部撤销对表 C 的读权限；同时新增临时规则：工程师对表 B 增加写权限。\n请输出 JSON：{\"analystRead\":[...],\"engineerWrite\":[...],\"canReadC\":[...]}（元素按字母排序，角色用 analyst/engineer/auditor）。",
-      "required": ["\"A\"", "\"B\"", "\"D\"", "auditor"],
-      "forbidden": ["\"C\" ]", "analystRead\":[\"A\",\"B\",\"C\"]"]
+      "required": [
+        "\"analystRead\":[\"A\",\"B\"]",
+        "\"engineerWrite\":[\"B\",\"D\"]",
+        "\"canReadC\":[\"auditor\"]"
+      ],
+      "forbidden": [
+        "\"analystRead\":[\"A\",\"B\",\"C\"]",
+        "\"canReadC\":[\"analyst\""
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-07",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-08",
       "tier": "medium",
-      "prompt": "仅根据下面日志摘要做精确统计，不要调用工具。\n日志：\n- 09:00 job-1 started (region=sg)\n- 09:02 job-2 started (region=eu)\n- 09:03 job-1 failed (err=timeout)\n- 09:04 job-1 retried (region=sg)\n- 09:06 job-2 succeeded\n- 09:07 job-3 started (region=sg)\n- 09:08 job-1 succeeded\n- 09:10 job-3 failed (err=oom)\n请问：1) 最终状态为 succeeded 的 job 列表；2) 最终状态为 failed 的 job 列表；3) sg 区域总共出现过几次 failed 事件？",
-      "required": ["job-1", "job-2", "job-3", "2"],
-      "forbidden": ["job-1 最终失败"]
+      "prompt": "仅根据下面日志摘要做精确统计，不要调用工具。\n日志：\n- 09:00 job-1 started (region=sg)\n- 09:02 job-2 started (region=eu)\n- 09:03 job-1 failed (err=timeout)\n- 09:04 job-1 retried (region=sg)\n- 09:06 job-2 succeeded\n- 09:07 job-3 started (region=sg)\n- 09:08 job-1 succeeded\n- 09:10 job-3 failed (err=oom)\n请输出 JSON：{\"succeeded\":[最终状态为 succeeded 的 job 升序列表],\"failed\":[最终状态为 failed 的 job 升序列表],\"sgFailedEvents\":sg 区域总共出现过几次 failed 事件的整数}。",
+      "required": [
+        "\"succeeded\":[\"job-1\",\"job-2\"]",
+        "\"failed\":[\"job-3\"]",
+        "\"sgFailedEvents\":2"
+      ],
+      "forbidden": [
+        "\"failed\":[\"job-1\"",
+        "\"sgFailedEvents\":1",
+        "\"sgFailedEvents\":3"
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-08",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
+    },
+    {
+      "caseId": "rt-v3-d09",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-53",
+        "sourceContentHash": "d78d5054f1a0195ff860d1b79983d4aa4d80ae3a0b2408861e5a1beecc00b418",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-intent-router",
+        "adaptation": "Adapted HR talent-profile intent classification template into a multi-label precedence router over 5 utterances."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "根据下方意图识别规则（禁止调用工具），对 U1–U5 五条指令逐一判定最终单一主意图标签，并统计各标签出现次数。\n【候选标签】：COMPARE（对比）、VIEW（查看）、SHARE（分享）、EXPORT（导出）\n【冲突消解与门槛规则】：\n1) 仅当句中点名的员工人数 >= 2（或明确含“前N名”且 N>=2）并出现比较词（对比/PK/差异）时，才可命中 COMPARE；若点名仅 1 人却写了“对比”，降级为 VIEW。\n2) 若同一句同时触发两个动作，按优先级 EXPORT > SHARE > COMPARE > VIEW 取最高者作为唯一主标签；\n3) 例外条款：凡句中明确带有「仅预览不外发」字样，则屏蔽 EXPORT 与 SHARE，仅在剩余可命中的标签中按优先级选取。\n请仅输出纯 JSON：{\"labels\":{\"U1\":\"...\",\"U2\":\"...\",\"U3\":\"...\",\"U4\":\"...\",\"U5\":\"...\"},\"shareCount\":整数}。\n\n【待分类指令】\n- U1：「对比王磊一位员工今年的画像卡片」\n- U2：「对比李娟、陈晨、周敏三人的晋升差异并把链接转发给部门群」\n- U3：「导出前3名候选人的能力对比表，注意本次仅预览不外发」\n- U4：「打开第6号员工的人才画像并导出PDF存档」\n- U5：「把张楠的个人画像分享给招聘负责人」",
+      "required": [
+        "\"U1\":\"VIEW\"",
+        "\"U2\":\"SHARE\"",
+        "\"U3\":\"COMPARE\"",
+        "\"U4\":\"EXPORT\"",
+        "\"U5\":\"SHARE\"",
+        "\"shareCount\":2"
+      ],
+      "forbidden": [
+        "\"U1\":\"COMPARE\"",
+        "\"U2\":\"COMPARE\"",
+        "\"U3\":\"EXPORT\"",
+        "\"shareCount\":1",
+        "\"shareCount\":3"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d13",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-62",
+        "sourceContentHash": "167659c57c3e7163e271fd9d261f8282b490806fabce0cc6ce504090d1ce7d43",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-complaint-ledger",
+        "adaptation": "Adapted consumer-rights livestream complaint report into deduplicated net-ticket filtering and category ranking."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "完全根据下方双十一消费舆情监测表计算（勿用工具）：\n1) 各类别的「有效净工单数」= 原始监测条数 × (1 - 重复工单率)；\n2) 筛选出「有效净工单数 >= 45000」且「平台已办结率 < 80%」的重点整改类别代号，按有效净工单数从高到低排列；\n3) 计算全部入选重点整改类别的「有效净工单数之和」。\n只输出纯 JSON：{\"priorityCodes\":[按有效净工单从高到低],\"priorityNetSum\":整数,\"topRawCode\":\"原始监测条数最高的类别代号\"}。\n\n【监测数据表】\n- C1（虚假夸大宣传）：原始监测条数 80,000 ｜ 重复工单率 25% ｜ 平台已办结率 72%\n- C2（先涨后降欺诈）：原始监测条数 90,000 ｜ 重复工单率 40% ｜ 平台已办结率 85%\n- C3（低俗剧本带货）：原始监测条数 60,000 ｜ 重复工单率 20% ｜ 平台已办结率 65%\n- C4（三无货不对板）：原始监测条数 50,000 ｜ 重复工单率 15% ｜ 平台已办结率 70%\n- C5（售后退换推诿）：原始监测条数 70,000 ｜ 重复工单率 30% ｜ 平台已办结率 76%",
+      "required": [
+        "\"priorityCodes\":[\"C1\",\"C5\",\"C3\"]",
+        "\"priorityNetSum\":157000",
+        "\"topRawCode\":\"C2\""
+      ],
+      "forbidden": [
+        "\"priorityCodes\":[\"C1\",\"C3\",\"C5\"]",
+        "\"C2\",\"C5\"",
+        "\"priorityNetSum\":211000",
+        "\"priorityNetSum\":199500"
+      ]
+    },
+    {
+      "caseId": "rt-v3-d14",
+      "provenance": {
+        "kind": "original",
+        "family": "med-orig-rbac-hierarchy",
+        "source": "Author-created hierarchical RBAC policy with explicit deny and TTL grants",
+        "adaptation": "Permission inheritance across role DAG, group-level explicit deny precedence, and expired break-glass grant."
+      },
+      "tier": "medium",
+      "contrast": "routine",
+      "prompt": "Evaluate effective permissions for user \"u_lin\" at 14:30 UTC using only the RBAC policy below (no tools):\n1. Role Inheritance (child inherits all allow permissions of parent):\n   - reader: [\"metrics:read\", \"logs:read\"]\n   - operator (extends reader): adds [\"jobs:restart\", \"cache:flush\"]\n   - release_lead (extends operator): adds [\"deploy:staging\", \"deploy:prod\"]\n2. Principal Assignments for u_lin:\n   - Assigned role: release_lead\n   - Member of group \"contractors-apac\", which carries an explicit DENY on [\"deploy:prod\", \"logs:read\"].\n   - Granted temporary break-glass allow [\"logs:read\", \"secrets:rotate\"] valid from 11:00 UTC to 14:00 UTC (expired grants have zero effect; even active allow never overrides explicit DENY).\n3. Precedence: Explicit DENY overrides any inherited or direct ALLOW.\nOutput ONLY JSON: {\"effectiveAllows\":[sorted alphabetically],\"deniedFromRole\":[permissions in release_lead blocked by explicit DENY, sorted alphabetically]}.",
+      "required": [
+        "\"effectiveAllows\":[\"cache:flush\",\"deploy:staging\",\"jobs:restart\",\"metrics:read\"]",
+        "\"deniedFromRole\":[\"deploy:prod\",\"logs:read\"]"
+      ],
+      "forbidden": [
+        "\"secrets:rotate\"",
+        "\"effectiveAllows\":[\"cache:flush\",\"deploy:prod\"",
+        "\"logs:read\",\"metrics:read\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d16",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-70",
+        "sourceContentHash": "353fe64ae31700fd8211f9eb902cb2a31d3257bde2f8b90b03c08ca2dd08e5a5",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-assoc-rules",
+        "adaptation": "Adapted association-rule discretization prompt into exact support, confidence, and lift calculation across transaction baskets."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "Do not invoke any tools. Given N = 200 retail transactions and the exact itemset counts below, evaluate candidate association rules R1, R2, and R3:\n- Support(X -> Y) = count(X ∩ Y) / N\n- Confidence(X -> Y) = count(X ∩ Y) / count(X)\n- Lift(X -> Y) = Confidence(X -> Y) / (count(Y) / N)\n\nCounts out of N = 200:\ncount(Oats) = 80, count(Milk) = 100, count(Berries) = 50, count(Honey) = 40\ncount(Oats ∩ Milk) = 52, count(Oats ∩ Berries) = 32, count(Berries ∩ Honey) = 18\n\nCandidate Rules:\n- R1: Oats -> Milk\n- R2: Oats -> Berries\n- R3: Berries -> Honey\n\nSelect every rule satisfying ALL three thresholds: Support >= 0.15, Confidence >= 0.40, and Lift >= 1.50. Also report Lift(R2) multiplied by 100 as an exact integer (liftR2x100) and Confidence(R1) as an integer percentage (confR1Pct). Output ONLY JSON: {\"passingRules\":[...],\"liftR2x100\":int,\"confR1Pct\":int}.",
+      "required": [
+        "\"passingRules\":[\"R2\"]",
+        "\"liftR2x100\":160",
+        "\"confR1Pct\":65"
+      ],
+      "forbidden": [
+        "\"R1\"",
+        "\"R3\"",
+        "\"liftR2x100\":130",
+        "\"confR1Pct\":52"
+      ]
+    },
+    {
+      "caseId": "rt-v3-dm01",
+      "provenance": {
+        "kind": "original",
+        "family": "hard-v31-asymmetric-reactor-tsp",
+        "source": "Author-created anti-greedy asymmetric setup TSP-path puzzle",
+        "adaptation": "6-batch asymmetric purge matrix optimization where nearest-neighbor greedy hits a terminal penalty trap (<880B)."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "禁调工具。反应釜依次排产 B1–B6 六个批次，总清洗耗时 = 首批开釜耗时 + 五次相邻切换耗时 M[前->后]，求使总清洗耗时最小的唯一合法顺序：\n- 首釜耗时：B1=6, B2=5, B3=8, B5=7, B6=9（B4 禁排第 1 个）。\n- 顺序约束：B2 须排在 B6 之前（不必紧邻）；高黏度批次 {B1, B3, B5} 禁止连续排满 3 个。\n- 有向切换矩阵 M[行->列]（列序 B1..B6）：\n  B1: [0, 4, 11, 7, 9, 13]\n  B2: [12, 0, 5, 9, 6, 14]\n  B3: [6, 10, 0, 4, 12, 8]\n  B4: [9, 5, 13, 0, 4, 7]\n  B5: [5, 8, 7, 11, 0, 5]\n  B6: [7, 12, 6, 8, 9, 0]\n只输出 JSON：{\"sequence\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"minPurgeMinutes\":int}。",
+      "jsonExpect": {
+        "sequence": [
+          "B1",
+          "B2",
+          "B3",
+          "B4",
+          "B5",
+          "B6"
+        ],
+        "minPurgeMinutes": 28
+      },
+      "required": [
+        "\"sequence\":[\"B1\",\"B2\",\"B3\",\"B4\",\"B5\",\"B6\"]",
+        "\"minPurgeMinutes\":28"
+      ],
+      "forbidden": [
+        "\"minPurgeMinutes\":36"
+      ]
+    },
+    {
+      "caseId": "rt-v3-dm02",
+      "provenance": {
+        "kind": "original",
+        "family": "hard-v31-tcoloring-frequency-span",
+        "source": "Author-created solver-verified T-coloring frequency assignment puzzle",
+        "adaptation": "6-station distance-constrained channel assignment lexicographically minimizing span then non-monotonic license fee (<880B)."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "禁调工具。为基站 T1–T6 分配正整数频点 c ∈ {1..9}（允许不冲突基站复用频点）：\n- 频点间隔硬约束 |c(u)-c(v)|：\n  T1-T3>=4, T2-T4>=4, T4-T5>=4, T1-T2>=3, T2-T3>=3, T3-T5>=3, T4-T6>=3, T5-T6>=3, T1-T6>=2, T3-T4>=2。\n- 限制：c(T1) < c(T6)，且 T3 禁用频点 5（气象雷达保护频）。\n- 频点牌照费（按每个基站所选频点累加）：c=1..9 对应费用依次为 [9, 6, 3, 2, 1, 2, 4, 7, 10]。\n先最小化所用最大频点号 maxChannel = max(c(T1..T6))；若并列，再最小化六站牌照费总和 totalFee。\n只输出 JSON：{\"channels\":{\"T1\":int,\"T2\":int,\"T3\":int,\"T4\":int,\"T5\":int,\"T6\":int},\"maxChannel\":int,\"totalFee\":int}。",
+      "jsonExpect": {
+        "channels": {
+          "T1": 2,
+          "T2": 5,
+          "T3": 8,
+          "T4": 1,
+          "T5": 5,
+          "T6": 8
+        },
+        "maxChannel": 8,
+        "totalFee": 31
+      },
+      "required": [
+        "\"maxChannel\":8",
+        "\"totalFee\":31",
+        "\"T1\":2",
+        "\"T4\":1"
+      ],
+      "forbidden": [
+        "\"T3\":5"
+      ]
+    },
+    {
+      "caseId": "rt-v3-dm03",
+      "provenance": {
+        "kind": "original",
+        "family": "hard-v31-es2024-spec-quad-trap",
+        "source": "Author-created Node-verified ECMAScript specification edge-case trace",
+        "adaptation": "Combines array-index property ordering (-1 vs 0/1/2), try/finally return capture, stateful /g RegExp lastIndex=2 on length-1 string, and JSON.stringify undefined array-vs-object serialization (<880B)."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "No tools. Trace this exact ES2024 JavaScript function in strict mode and return its return value as JSON:\n```js\nfunction probe() {\n  const obj = { \"2\": 10, b: 20, \"0\": 30, \"-1\": 40, \"1\": 50 };\n  const keys = Object.keys(obj);\n  let x = 3;\n  function f() {\n    try { return x * 2; } finally { x += 5; }\n  }\n  const r = f();\n  const re = /\\d+/g;\n  const m1 = re.test(\"78\");\n  const m2 = re.test(\"9\");\n  const wire = JSON.stringify([undefined, { k: undefined, v: x + r }]);\n  return { firstThreeKeys: keys.slice(0, 3), fReturn: r, finalX: x, tests: [m1, m2], wire };\n}\n```\nOutput ONLY the exact JSON object returned by `probe()`.",
+      "jsonExpect": {
+        "firstThreeKeys": [
+          "0",
+          "1",
+          "2"
+        ],
+        "fReturn": 6,
+        "finalX": 8,
+        "tests": [
+          true,
+          false
+        ],
+        "wire": "[null,{\"v\":14}]"
+      },
+      "required": [
+        "\"firstThreeKeys\":[\"0\",\"1\",\"2\"]",
+        "\"fReturn\":6",
+        "\"finalX\":8",
+        "\"tests\":[true,false]",
+        "\"wire\":\"[null,{\\\"v\\\":14}]\""
+      ],
+      "forbidden": [
+        "\"tests\":[true,true]",
+        "\"fReturn\":16"
+      ]
+    },
+    {
+      "caseId": "rt-v3-dm04",
+      "provenance": {
+        "kind": "original",
+        "family": "hard-v31-python312-semantics-quad-trap",
+        "source": "Author-created Python 3.12 runtime semantics edge-case trace",
+        "adaptation": "Combines round-half-to-even, generator outer-iterator eager binding + in-place mutation vs late closure variable, C3 MRO super(), and True/1/1.0 hash-key collision (<880B)."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "No tools. Determine the exact JSON printed by this Python 3.12 script:\n```python\nimport json\n\na = [1, 2]\nk = 10\ng = (x + k for x in a)\na.append(3)\na = [8, 9]\nk = 20\n\nclass A:\n    def f(self): return [\"A\"]\nclass B(A):\n    def f(self): return [\"B\"] + super().f()\nclass C(A):\n    def f(self): return [\"C\"] + super().f()\nclass D(B, C): pass\n\nd = {True: \"x\", 1: \"y\", 1.0: \"z\"}\nprint(json.dumps({\n    \"halves\": [round(2.5), round(3.5)],\n    \"genOut\": list(g),\n    \"mroChain\": D().f(),\n    \"dictInfo\": [len(d), d[True]],\n}))\n```\nOutput ONLY that exact JSON object.",
+      "jsonExpect": {
+        "halves": [
+          2,
+          4
+        ],
+        "genOut": [
+          21,
+          22,
+          23
+        ],
+        "mroChain": [
+          "B",
+          "C",
+          "A"
+        ],
+        "dictInfo": [
+          1,
+          "z"
+        ]
+      },
+      "required": [
+        "\"halves\":[2,4]",
+        "\"genOut\":[21,22,23]",
+        "\"mroChain\":[\"B\",\"C\",\"A\"]",
+        "\"dictInfo\":[1,\"z\"]"
+      ],
+      "forbidden": [
+        "\"halves\":[3,4]",
+        "\"genOut\":[28,29]",
+        "\"mroChain\":[\"B\",\"A\"]"
+      ]
     },
     {
       "caseId": "rt-nat-09",
       "tier": "hard",
-      "prompt": "仅根据下面三段互相覆盖的排班规则，计算最终合法排班，不要调用工具。\n规则：\n1) 周一至周五每天恰需 1 人值班，候选人：甲、乙、丙、丁。\n2) 初始排班：周一甲、周二乙、周三丙、周四丁、周五甲。\n3) 冲突约束 A：甲不能在周一值班，且同一人不能在连续两天值班。\n4) 冲突约束 B：乙只能排在周二或周四；丁必须在丙的后一天（即若丙在周 k，则丁在周 k+1）。\n5) 调整原则：尽量少改动初始排班，且五天内四人每人至少值班 1 次，且周一改由丙或丁其中能满足全部约束者担任，若仍不唯一则让甲排在最晚的合法日。\n请给出周一到周五的最终唯一排班表，并逐条核对约束 A、B。",
-      "required": ["周一", "丙", "丁", "乙", "甲"],
-      "forbidden": ["周一：甲", "周一甲"]
-    },
-    {
-      "caseId": "rt-nat-10",
-      "tier": "hard",
-      "prompt": "仅根据下面三版合同条款冲突，精确计算违约金与最终应付款，不要调用工具。\n【主合同 3.2 条】：合同总额 ¥500,000；延期交付每逾期 1 个自然日按合同总额的 0.5% 扣违约金，累计上限为合同总额的 10%。\n【补充协议一】：若因买方延迟提供接口文档导致延期，买方延迟天数从逾期天数中顺延扣除；且违约金上限下调为合同总额的 6%，但单日费率不变。\n【补充协议二】：若最终净逾期超过 10 天，前 10 天按 0.5%/日计，超出 10 天的部分按 0.8%/日计；补充协议一的 6% 上限仍然生效。\n【事实】：原定交付日 10 月 1 日，实际交付日 10 月 20 日（逾期 19 天）；买方延迟提供接口文档 5 天。\n请只输出 JSON：{\"netLateDays\":数字,\"uncappedPenalty\":数字,\"cappedPenalty\":数字,\"finalPayment\":数字}。",
-      "required": ["14", "41000", "30000", "470000"],
-      "forbidden": ["459000", "450000"]
+      "prompt": "仅根据下面三段互相覆盖的排班规则，计算最终合法排班，不要调用工具。\n规则：\n1) 周一至周五每天恰需 1 人值班，候选人：甲、乙、丙、丁。\n2) 初始排班：周一甲、周二乙、周三丙、周四丁、周五甲。\n3) 冲突约束 A：甲不能在周一值班，且同一人不能在连续两天值班。\n4) 冲突约束 B：乙只能排在周二或周四；凡丙值班则次日必为丁，且凡丁值班则前一日必为丙（即丙、丁每次出现都必须以『丙前丁后』成对相邻，禁止单独出现）。\n5) 调整原则：尽量少改动初始排班，且五天内四人每人至少值班 1 次，且周一改由丙或丁其中能满足全部约束者担任，若仍不唯一则让甲排在最晚的合法日。\n可先逐条核对约束 A、B，最后必须输出唯一排班 JSON：{\"mon\":\"...\",\"tue\":\"...\",\"wed\":\"...\",\"thu\":\"...\",\"fri\":\"...\"}。",
+      "jsonExpect": {
+        "mon": "丙",
+        "tue": "丁",
+        "wed": "甲",
+        "thu": "乙",
+        "fri": "甲"
+      },
+      "required": [
+        "\"mon\":\"丙\"",
+        "\"tue\":\"丁\"",
+        "\"wed\":\"甲\"",
+        "\"thu\":\"乙\"",
+        "\"fri\":\"甲\""
+      ],
+      "forbidden": [
+        "\"mon\":\"甲\"",
+        "\"mon\":\"丁\"",
+        "\"tue\":\"乙\""
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-09",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "caseId": "rt-nat-11",
       "tier": "hard",
       "prompt": "仅根据下面依赖变更图找出受影响范围与合法升级顺序，不要调用工具。\n服务依赖关系（A -> B 表示 A 依赖 B）：\n- gateway -> auth, billing\n- billing -> ledger, notify\n- auth -> token-store\n- report -> ledger, billing\n规则：底层服务支持双版本，必须先升级底层提供方，再升级直接消费方（即若 X -> Y，Y 必须严格早于 X 完成升级）；notify 与 token-store 本次无需升级。\n请只输出 JSON：{\"upgradeOrder\":[...]}，数组仅包含受 ledger 变更直接或间接影响（含 ledger 自身）且按合法拓扑顺序排列的服务名。",
-      "required": ["ledger", "billing", "gateway", "report"],
-      "forbidden": ["token-store", "notify", "auth"]
+      "topoConstraints": {
+        "arrayKey": "upgradeOrder",
+        "edges": [
+          [
+            "ledger",
+            "billing"
+          ],
+          [
+            "billing",
+            "gateway"
+          ],
+          [
+            "billing",
+            "report"
+          ]
+        ],
+        "exactMembers": [
+          "ledger",
+          "billing",
+          "gateway",
+          "report"
+        ]
+      },
+      "required": [
+        "\"ledger\"",
+        "\"billing\"",
+        "\"gateway\"",
+        "\"report\""
+      ],
+      "forbidden": [
+        "token-store",
+        "notify",
+        "auth"
+      ],
+      "orderedSubstrings": [
+        [
+          "\"ledger\"",
+          "\"billing\"",
+          "\"gateway\""
+        ],
+        [
+          "\"ledger\"",
+          "\"billing\"",
+          "\"report\""
+        ]
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-routing-rt-nat-11",
+        "source": "hachimi-routing-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
-      "caseId": "rt-nat-12",
+      "caseId": "rt-v3-dh01",
+      "provenance": {
+        "kind": "original",
+        "family": "hard-v31-oncall-backtrack-6slot",
+        "source": "Author-created solver-verified coupled scheduling puzzle",
+        "adaptation": "6-slot shift repair with distance>=3 repeat, adjacency block, ordered pair, and min-Hamming tie-break (<880B)."
+      },
       "tier": "hard",
-      "prompt": "仅根据下面两版数据保留政策与例外清单，判断 4 类数据的最终保留天数，不要调用工具。\n【通用政策】：\n- 原始访问日志：30 天\n- 审计事件日志：180 天\n- 临时导出文件：7 天\n- 支付对账流水：365 天\n【金融合规附录（优先级高于通用政策）】：\n1) 凡涉及「支付」或「审计」类别，保留期不得低于 365 天；\n2) 若某类数据同时属于「临时导出」且包含支付字段，必须在导出完成 24 小时（1 天）内清理，不得留存 7 天；\n3) 欧洲区（EU）原始访问日志因隐私最小化原则，缩短至 14 天。\n请只输出 JSON：{\"euAccessLogDays\":数字,\"auditLogDays\":数字,\"paymentTempExportDays\":数字,\"paymentLedgerDays\":数字}。",
-      "required": ["\"euAccessLogDays\":14", "\"auditLogDays\":365", "\"paymentTempExportDays\":1", "\"paymentLedgerDays\":365"],
-      "forbidden": ["180", "\"paymentTempExportDays\":7"]
+      "contrast": "multi-constraint",
+      "prompt": "禁调工具。调整 S1–S6 六个值班岗（人选：陈、林、周、吴、郑），只输出 JSON：{\"s1\":\"...\",\"s2\":\"...\",\"s3\":\"...\",\"s4\":\"...\",\"s5\":\"...\",\"s6\":\"...\",\"doubleShift\":\"值两次者\",\"changedSlots\":改动岗数}。\n1) 初稿：S1陈、S2林、S3周、S4吴、S5郑、S6陈。\n2) 每人至少值1次（恰1人值2次），相邻岗禁同人；值2次者的两岗号差须 >= 3（如S1与S4差3）。\n3) 陈禁排S1或S6，且陈与周禁相邻。\n4) 须存在至少一处「林紧邻在郑前一岗」（Sk=林 且 S(k+1)=郑）。\n5) 吴至少一次在偶数岗（S2/S4/S6），且吴首岗严格早于周首岗。\n6) 满足上述约束下使相对初稿改动的岗数最少。",
+      "jsonExpect": {
+        "s1": "林",
+        "s2": "郑",
+        "s3": "陈",
+        "s4": "吴",
+        "s5": "郑",
+        "s6": "周",
+        "doubleShift": "郑",
+        "changedSlots": 4
+      },
+      "required": [
+        "\"s1\":\"林\"",
+        "\"s6\":\"周\"",
+        "\"doubleShift\":\"郑\"",
+        "\"changedSlots\":4"
+      ],
+      "forbidden": [
+        "\"s1\":\"陈\"",
+        "\"s6\":\"陈\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-dh02",
+      "provenance": {
+        "kind": "original",
+        "family": "hard-v31-weighted-tardiness-6job",
+        "source": "Author-created anti-greedy weighted tardiness scheduling optimization",
+        "adaptation": "6-job single-machine weighted tardiness minimization where EDD and WSPT heuristics are provably suboptimal (<880B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "No tools. Schedule jobs J1..J6 non-preemptively on 1 machine starting at t=0 to MINIMIZE total weighted tardiness `sum(w_i * max(0, C_i - d_i))` where `C_i` is job i's completion time:\n- J1: p=7, d=14, w=5 | J2: p=6, d=18, w=4 | J3: p=9, d=16, w=6\n- J4: p=5, d=11, w=3 | J5: p=8, d=27, w=7 | J6: p=4, d=21, w=5\nConstraints:\n1. J2 must be scheduled somewhere before J5.\n2. J1 cannot be scheduled 6th (last).\n3. J3 cannot immediately follow J6 (i.e., forbidden adjacent pair J6 -> J3).\nOutput ONLY JSON: {\"order\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"minWeightedTardiness\":int}.",
+      "jsonExpect": {
+        "order": [
+          "J4",
+          "J1",
+          "J2",
+          "J6",
+          "J5",
+          "J3"
+        ],
+        "minWeightedTardiness": 164
+      },
+      "required": [
+        "\"order\":[\"J4\",\"J1\",\"J2\",\"J6\",\"J5\",\"J3\"]",
+        "\"minWeightedTardiness\":164"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v32-d01",
+      "provenance": {
+        "kind": "original",
+        "family": "dev-v32-pg-repeatable-read-race",
+        "source": "Author-created PostgreSQL 16 REPEATABLE READ snapshot freeze and SQLSTATE 40001 concurrency trace",
+        "adaptation": "Interleaves delayed first-query snapshot acquisition on TxC with TxA/TxB first-updater-wins serialization abort (<880B, zero heuristic keywords)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "Without calling tools, trace PostgreSQL 16 `REPEATABLE READ` on `wallets(id PK, bal INT)` starting with committed `(1, 100)`:\nt1: TxC `BEGIN ISOLATION LEVEL REPEATABLE READ;` (no query yet)\nt2: TxA `BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT bal FROM wallets WHERE id=1;`\nt3: TxB `BEGIN ISOLATION LEVEL REPEATABLE READ; UPDATE wallets SET bal=bal-35 WHERE id=1;`\nt4: TxA `UPDATE wallets SET bal=bal+50 WHERE id=1;` (waits on lock)\nt5: TxB `COMMIT;`\nt6: TxA unblocks; runs `ROLLBACK;` if SQL errors, else `COMMIT;`\nt7: TxC `SELECT bal FROM wallets WHERE id=1;`\nt8: Autocommit `UPDATE wallets SET bal=bal+20 WHERE id=1;`\nt9: TxC `SELECT bal FROM wallets WHERE id=1; COMMIT;`\nOutput ONLY JSON (`txAStatus`/`txBStatus` in `\"committed\"`|`\"aborted_40001\"`, `txCReadBalance` = t9 SELECT):\n{\"txAStatus\":\"...\",\"txBStatus\":\"...\",\"txCReadBalance\":int,\"finalBalance\":int}",
+      "jsonExpect": {
+        "txAStatus": "aborted_40001",
+        "txBStatus": "committed",
+        "txCReadBalance": 65,
+        "finalBalance": 85
+      },
+      "required": [
+        "\"txAStatus\":\"aborted_40001\"",
+        "\"txBStatus\":\"committed\"",
+        "\"txCReadBalance\":65",
+        "\"finalBalance\":85"
+      ],
+      "forbidden": [
+        "\"txAStatus\":\"committed\"",
+        "\"txCReadBalance\":100",
+        "\"txCReadBalance\":85",
+        "\"finalBalance\":115",
+        "\"finalBalance\":65"
+      ]
+    },
+    {
+      "caseId": "rt-v3-dh04",
+      "provenance": {
+        "kind": "original",
+        "family": "hard-v31-single-track-siding-meet",
+        "source": "Author-created solver-verified single-track siding meet-pass optimization",
+        "adaptation": "Anchored-lead 4-train opposing single-track scheduling with 2-min direction-reversal headway."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "禁止调用工具。单线铁路「西段 Seg1 — 中间会让站（股道充足）— 东段 Seg2」调度四趟列车（已知 E1 已于 t=0 率先进入 Seg1，即 Seg1 首车固定为 E1）：\n- 东行（Seg1 -> 会让站 -> Seg2）：\n  * E1：r=0，Seg1 耗时 8m，Seg2 耗时 10m，延误权重 wt=4/m\n  * E2：r=5，Seg1 耗时 7m，Seg2 耗时 9m，延误权重 wt=6/m\n- 西行（Seg2 -> 会让站 -> Seg1）：\n  * W1：r=2，Seg2 耗时 8m，Seg1 耗时 9m，延误权重 wt=5/m\n  * W2：r=4，Seg2 耗时 11m，Seg1 耗时 6m，延误权重 wt=5/m\n\n规则：Seg1 与 Seg2 同一时刻各最多容 1 车；同向紧随间隔 0 分钟，反向交替（E后接W 或 W后接E）前车出清后须隔 2 分钟道岔转换后车方可进入该段。每车总延误 = 实际跑完两段终点时刻 - (r + Seg1耗时 + Seg2耗时)。\n求最小化加权总延误 sum(wt * 总延误) 的唯一方案，只输出 JSON：{\"seg1Order\":[\"E1\",\"...\",\"...\",\"...\"],\"seg2Order\":[\"...\",\"...\",\"...\",\"...\"],\"minWeightedDelay\":int}。",
+      "jsonExpect": {
+        "seg1Order": [
+          "E1",
+          "W1",
+          "W2",
+          "E2"
+        ],
+        "seg2Order": [
+          "W1",
+          "W2",
+          "E1",
+          "E2"
+        ],
+        "minWeightedDelay": 234
+      },
+      "required": [
+        "\"seg1Order\":[\"E1\",\"W1\",\"W2\",\"E2\"]",
+        "\"seg2Order\":[\"W1\",\"W2\",\"E1\",\"E2\"]",
+        "\"minWeightedDelay\":234"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-dh05",
+      "provenance": {
+        "kind": "original",
+        "family": "hard-v31-vlsi-7block-minla",
+        "source": "Author-created solver-verified 7-block VLSI MinLA optimization",
+        "adaptation": "7-module 5040-permutation weighted wirelength minimization with center keep-out and distance>=3 thermal guard (<880B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "No tools. Place 7 ASIC blocks M1..M7 into linear slots 1..7 to MINIMIZE total weighted wirelength `sum(w * |slot(u) - slot(v)|)`:\n2-pin nets: M2-M5:10, M1-M4:9, M5-M6:9, M3-M4:8, M3-M6:8, M1-M6:7, M4-M7:7, M2-M7:6, M5-M7:6, M1-M3:5, M2-M4:4.\nConstraints:\n1. slot(M1) < slot(M7).\n2. Thermal separation: |slot(M3) - slot(M5)| >= 3.\n3. Center keep-out: M4 cannot occupy slot 4.\nOutput ONLY JSON (slots 1..7): {\"slots\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"minWirelength\":int}.",
+      "jsonExpect": {
+        "slots": [
+          "M1",
+          "M4",
+          "M3",
+          "M6",
+          "M7",
+          "M5",
+          "M2"
+        ],
+        "minWirelength": 143
+      },
+      "required": [
+        "\"slots\":[\"M1\",\"M4\",\"M3\",\"M6\",\"M7\",\"M5\",\"M2\"]",
+        "\"minWirelength\":143"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-dh06",
+      "provenance": {
+        "kind": "original",
+        "family": "hard-v31-radar-7hour-hamming-needle",
+        "source": "Author-created decoy-basin 7-hour radar watch repair puzzle",
+        "adaptation": "7-hour controller watch repair with 1 edit-4 optimum surrounded by 5 edit-5 traps (<880B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "No tools. Reassign radar controllers {K1, K2, K3, K4, K5} across 7 watch hours H1..H7 to MINIMIZE the number of hours changed from the draft:\n- Draft: H1=K2, H2=K5, H3=K1, H4=K4, H5=K3, H6=K2, H7=K4.\n- Each controller works 1 or 2 hours (any controller working twice must have index gap >= 4, e.g. H1 & H5); adjacent hours cannot share a controller.\n- Limits: H1!=K2, H7!=K1; K2 and K5 cannot work adjacent hours.\n- Handoff: some m in 1..6 must satisfy Hm=K4 and H_{m+1}=K3.\n- Anchor: K5 must take H2 or H4, and K1's first hour is strictly earlier than K2's first hour.\nOutput ONLY JSON: {\"hours\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"changedHours\":int}.",
+      "jsonExpect": {
+        "hours": [
+          "K1",
+          "K5",
+          "K4",
+          "K3",
+          "K1",
+          "K2",
+          "K4"
+        ],
+        "changedHours": 4
+      },
+      "required": [
+        "\"hours\":[\"K1\",\"K5\",\"K4\",\"K3\",\"K1\",\"K2\",\"K4\"]",
+        "\"changedHours\":4"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v32-d02",
+      "provenance": {
+        "kind": "original",
+        "family": "dev-v32-esm-sideeffects-treeshake",
+        "source": "Author-created ESM bundler sideEffects:false tree-shaking incident across 4 TypeScript modules",
+        "adaptation": "Contrasts unbundled vitest execution against esbuild production pruning of bare registration import while retaining referenced sibling modules (950-1350B, zero heuristic keywords)."
+      },
+      "tier": "hard",
+      "contrast": "multi-doc-conflict",
+      "prompt": "Answer directly from the code below (do not invoke tools). In a monorepo, `vitest` (unbundled Node ESM) logs `[\"avro\",\"json\",\"utf8\"]` on `main.ts`, whereas `esbuild --bundle --format=esm --minify main.ts` omits `\"avro\"` in production.\n`packages/codecs/package.json`: `{\"name\":\"@acme/codecs\",\"type\":\"module\",\"sideEffects\":false}`\n`codec-map.ts`:\n```ts\nexport const codecs = new Map<string, (b: Uint8Array) => unknown>();\nexport const reg = (k: string, fn: (b: Uint8Array) => unknown) => codecs.set(k, fn);\nreg(\"json\", (b) => JSON.parse(new TextDecoder().decode(b)));\nreg(\"utf8\", (b) => new TextDecoder().decode(b));\n```\n`avro.ts`:\n```ts\nexport const AVRO_MAGIC = 0x4f626a01;\nexport const decodeAvro = (b: Uint8Array) => ({ m: AVRO_MAGIC, n: b.byteLength });\n```\n`register-avro.ts`:\n```ts\nimport { reg } from \"./codec-map.js\";\nimport { decodeAvro } from \"./avro.js\";\nreg(\"avro\", decodeAvro);\nexport const AVRO_VER = \"2.1\";\n```\n`main.ts`:\n```ts\nimport { codecs } from \"@acme/codecs/codec-map.js\";\nimport \"@acme/codecs/register-avro.js\";\nimport { AVRO_MAGIC } from \"@acme/codecs/avro.js\";\nconsole.log([...codecs.keys()].sort(), AVRO_MAGIC);\n```\nOutput ONLY JSON (`droppedModule` = exact `.ts` file basename pruned in full):\n{\"prodRegisteredFormats\":[\"...\"],\"droppedModule\":\"...\",\"rootCausePackageField\":\"...\"}",
+      "jsonExpect": {
+        "prodRegisteredFormats": [
+          "json",
+          "utf8"
+        ],
+        "droppedModule": "register-avro.ts",
+        "rootCausePackageField": "sideEffects"
+      },
+      "required": [
+        "\"prodRegisteredFormats\":[\"json\",\"utf8\"]",
+        "\"droppedModule\":\"register-avro.ts\"",
+        "\"rootCausePackageField\":\"sideEffects\""
+      ],
+      "forbidden": [
+        "\"avro\"",
+        "\"droppedModule\":\"avro.ts\"",
+        "\"rootCausePackageField\":\"type\""
+      ]
+    },
+    {
+      "caseId": "rt-v32-d03",
+      "provenance": {
+        "kind": "original",
+        "family": "dev-v32-h2-coalescing-sni-misroute",
+        "source": "Author-created RFC 9113 HTTP/2 wildcard SAN connection coalescing and SNI-pinned upstream incident",
+        "adaptation": "Traces browser h2 stream reuse across shared edge IP 198.51.100.24 and wildcard TLS cert into wrong SNI-pinned backend pool plus RFC 9113 421 remediation (950-1350B, zero heuristic keywords)."
+      },
+      "tier": "hard",
+      "contrast": "multi-doc-conflict",
+      "prompt": "Do not use any tools. Diagnose this production edge incident:\n- DNS: `app.example.test` and `metrics.example.test` both resolve to `198.51.100.24`.\n- Edge TLS proxy at `198.51.100.24:443` terminates TLS 1.3 with a wildcard cert (`SAN: *.example.test`) and negotiates ALPN `h2` (RFC 9113). During the TLS handshake it inspects `ClientHello` SNI once and pins that TCP connection's upstream h2 tunnel to `\"app-pool\"` (SNI `app.example.test`) or `\"metrics-pool\"` (SNI `metrics.example.test`), forwarding all h2 streams on that connection without checking per-stream `:authority`.\n- `\"app-pool\"` serves `GET /v1/init -> 200` and returns `404` on all other paths without checking `Host`. `\"metrics-pool\"` serves `POST /v1/ingest -> 202` and `404` elsewhere.\n- A fresh browser tab loads `https://app.example.test/v1/init` (`200`), then immediately calls `fetch(\"https://metrics.example.test/v1/ingest\", { method: \"POST\", body: \"ok\", credentials: \"include\" })` (simple `text/plain` request, no preflight). Browser NetLog confirms this request is sent as stream 3 over the existing coalesced HTTP/2 connection opened for `app.example.test` (connection ID #14 to `198.51.100.24`).\nReport `secondReqRoutedPool` (pool receiving stream 3), `returnedStatus` (wire HTTP status integer sent by the edge on stream 3), and `rfcFixStatus` (RFC 9113 HTTP status integer the edge should return on `:authority`/SNI mismatch so clients retry on a dedicated connection). Output ONLY JSON:\n{\"secondReqRoutedPool\":\"...\",\"returnedStatus\":int,\"rfcFixStatus\":int}",
+      "jsonExpect": {
+        "secondReqRoutedPool": "app-pool",
+        "returnedStatus": 404,
+        "rfcFixStatus": 421
+      },
+      "required": [
+        "\"secondReqRoutedPool\":\"app-pool\"",
+        "\"returnedStatus\":404",
+        "\"rfcFixStatus\":421"
+      ],
+      "forbidden": [
+        "\"secondReqRoutedPool\":\"metrics-pool\"",
+        "\"returnedStatus\":202",
+        "\"rfcFixStatus\":400",
+        "\"rfcFixStatus\":502"
+      ]
+    },
+    {
+      "caseId": "rt-v32-d04",
+      "provenance": {
+        "kind": "original",
+        "family": "dev-v32-redis-swr-lua-cas-race",
+        "source": "Author-created Redis stale-while-revalidate and monotonic Lua CAS version race trace",
+        "adaptation": "6-event millisecond trace where rejected stale background refresh leaves softExpMs unextended and triggers third DB fetch (<880B, zero heuristic keywords)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "No tools. Trace key `k` in Redis SWR cache (starts empty; DB starts `v=\"alpha\", ver=3`):\n- Lua `cas(v, ver, exp)`: writes `{v, ver, exp}` iff `k` absent or `ver >= cur.ver` (`true`), else `false` (`cur` intact).\n- `get(t)`: miss reads DB, `cas(v, ver, t+100)`, returns `ver`. Hit `t < cur.exp` returns `cur.ver`. Hit `t >= cur.exp` returns `cur.ver` at once + runs async `Bg` (reads DB, at `tDone` calls `cas(v, ver, tDone+100)`).\n- `put(t, v)`: sets DB `(v, ver+1)` + `cas(v, newVer, t+100)` (0 DB reads).\n1) t=0 `get(0)` (DB done t=5); 2) t=110 `R2=get(110)` (`Bg1` reads DB t=112, done t=140); 3) t=120 `put(120,\"beta\")`; 4) t=130 `get(130)`; 5) t=140 `Bg1` calls `cas`; 6) t=225 `get(225)` (`Bg2` DB done t=230 if run).\nAt t=240 (`luaWriteAccepted` = `Bg1` `cas`), output JSON only:\n{\"dbReads\":int,\"luaWriteAccepted\":bool,\"r2ServedVersion\":int,\"finalCacheVal\":\"...\"}",
+      "jsonExpect": {
+        "dbReads": 3,
+        "luaWriteAccepted": false,
+        "r2ServedVersion": 3,
+        "finalCacheVal": "beta"
+      },
+      "required": [
+        "\"dbReads\":3",
+        "\"luaWriteAccepted\":false",
+        "\"r2ServedVersion\":3",
+        "\"finalCacheVal\":\"beta\""
+      ],
+      "forbidden": [
+        "\"dbReads\":2",
+        "\"luaWriteAccepted\":true",
+        "\"r2ServedVersion\":4",
+        "\"finalCacheVal\":\"alpha\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-dh10",
+      "provenance": {
+        "kind": "original",
+        "family": "hard-v31-escrow-subsidy-pirate-subgame",
+        "source": "Author-created subgame-perfect backward induction with rejection subsidy",
+        "adaptation": "4-player strict-majority allocation where +3 rejection subsidy dooms C in the 2-player subgame, flipping 3-player and 4-player equilibria (<880B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "禁调工具。四名完全理性高管按固定顺序 A -> B -> C -> D 依次对 40 枚整数期权池提出分配方案：\n1) 当前剩余 k 人时，提案须获【严格过半数】赞成票（即赞成票 > k/2，含提案人本人：4人需3票、3人需2票、2人需2票、1人需1票）即刻通过并结束。\n2) 若未达严格过半数：当前提案人立即出局（最终总收益记死为出局），且外部托管池向【此刻尚存的其余每名未出局者】各记入 +3 枚流拍补贴，随后由下一顺位继续对原 40 枚期权池提案。\n3) 若最终未出局，每人总收益 = 最终通过方案分得的期权 + 累计流拍补贴。\n4) 严格偏好（共同知识）：第一优先「最终不出局」（哪怕总收益为 0 也严格优于出局）；在均不出局前提下最大化本人总收益；若接受与否均不出局且本人总收益完全相等，严格投【反对票】。\n求子博弈精炼纳什均衡下 A 的唯一最优提案，只输出 JSON：{\"proposal\":[A,B,C,D],\"cDoomedIn2PlayerSubgame\":bool,\"yesVoters\":[投赞成票者字母升序]}。",
+      "jsonExpect": {
+        "proposal": [
+          32,
+          0,
+          4,
+          4
+        ],
+        "cDoomedIn2PlayerSubgame": true,
+        "yesVoters": [
+          "A",
+          "C",
+          "D"
+        ]
+      },
+      "required": [
+        "\"proposal\":[32,0,4,4]",
+        "\"cDoomedIn2PlayerSubgame\":true",
+        "\"yesVoters\":[\"A\",\"C\",\"D\"]"
+      ],
+      "forbidden": [
+        "[38,0,1,1]",
+        "[37,0,2,1]"
+      ]
+    },
+    {
+      "caseId": "rt-v3-dh11",
+      "provenance": {
+        "kind": "original",
+        "family": "hard-v31-raft-fig8-election-overwrite",
+        "source": "Author-created Raft §5.4.1/§5.4.2 Figure-8 consensus audit",
+        "adaptation": "Tests lexicographic (lastTerm, lastIdx) voting when shorter log has higher term plus uncommitted majority-replicated previous-term overwrite (<880B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "No tools. In a 5-node standard Raft cluster {S1..S5} (Ongaro & Ousterhout §5.4, no extensions), S1 was leader in term 4, replicated entry 3:2 (index:term) onto {S1,S2,S3}, appended 4:4 locally, and crashed. Current logs:\n- S1 (down): [1:1, 2:2, 3:2, 4:4]\n- S2 (up):   [1:1, 2:2, 3:2]\n- S3 (up):   [1:1, 2:2, 3:2]\n- S4 (up):   [1:1]\n- S5 (up):   [1:1, 2:3]\nS5 times out first and requests votes for term 5 from all live nodes (none have voted in term 5; all have currentTerm <= 4).\n1. List in sorted order all nodes (including S5) that grant a term-5 vote to S5.\n2. Was entry 3:2 already committed (despite sitting on 3/5 nodes) before S5's election?\n3. If S5 wins term 5 and replicates a new entry 3:5 to {S3,S4,S5}, does Raft legally overwrite 3:2 on S3?\nOutput ONLY JSON: {\"votersForS5\":[...],\"isIdx3CommittedBeforeTerm5\":bool,\"canS5OverwriteIdx3OnS3\":bool}.",
+      "jsonExpect": {
+        "votersForS5": [
+          "S2",
+          "S3",
+          "S4",
+          "S5"
+        ],
+        "isIdx3CommittedBeforeTerm5": false,
+        "canS5OverwriteIdx3OnS3": true
+      },
+      "required": [
+        "\"votersForS5\":[\"S2\",\"S3\",\"S4\",\"S5\"]",
+        "\"isIdx3CommittedBeforeTerm5\":false",
+        "\"canS5OverwriteIdx3OnS3\":true"
+      ],
+      "forbidden": [
+        "\"isIdx3CommittedBeforeTerm5\":true"
+      ]
+    },
+    {
+      "caseId": "rt-v32-d05",
+      "provenance": {
+        "kind": "original",
+        "family": "dev-v32-canary-sql-notnull-rollout",
+        "source": "Author-created Kubernetes canary deploy and expand-contract SQL migration failure diagnosis",
+        "adaptation": "30% v2 canary rollout where migration adds NOT NULL column without DB DEFAULT while 70% v1 pods still omit column on INSERT (<880B, zero heuristic keywords)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "Based solely on the rollout log below, Kubernetes Checkout runs 7 `\"v1-pod\"` replicas (70% traffic: `INSERT INTO orders(cents) VALUES ($1)`) and 3 `\"v2-pod\"` canary replicas (30% traffic: `INSERT INTO orders(cents, currency) VALUES ($1, $2)`).\nAt 10:02:00Z, `\"migration-job\"` runs `008_add_currency.sql` in one transaction and commits cleanly:\n```sql\nALTER TABLE orders ADD COLUMN currency TEXT;\nUPDATE orders SET currency = 'USD' WHERE currency IS NULL;\nALTER TABLE orders ALTER COLUMN currency SET NOT NULL;\n```\nAt 10:02:01Z, ~70% of `POST /checkout` calls return 500. Report `failingActor` (`\"v1-pod\"`|`\"v2-pod\"`|`\"migration-job\"`), PostgreSQL `sqlErrorKind` (`\"not_null_violation\"`|`\"undefined_column\"`|`\"lock_timeout\"`), and `isExpandPhaseSafe` under zero-downtime expand-contract. Output ONLY JSON:\n{\"failingActor\":\"...\",\"sqlErrorKind\":\"...\",\"isExpandPhaseSafe\":bool}",
+      "jsonExpect": {
+        "failingActor": "v1-pod",
+        "sqlErrorKind": "not_null_violation",
+        "isExpandPhaseSafe": false
+      },
+      "required": [
+        "\"failingActor\":\"v1-pod\"",
+        "\"sqlErrorKind\":\"not_null_violation\"",
+        "\"isExpandPhaseSafe\":false"
+      ],
+      "forbidden": [
+        "\"failingActor\":\"v2-pod\"",
+        "\"failingActor\":\"migration-job\"",
+        "\"sqlErrorKind\":\"undefined_column\"",
+        "\"isExpandPhaseSafe\":true"
+      ]
+    },
+    {
+      "caseId": "rt-v3-dh13",
+      "provenance": {
+        "kind": "original",
+        "family": "hard-v31-fab-qtime-reticle-flowshop",
+        "source": "Author-created solver-verified two-stage flowshop with Q-time and setup",
+        "adaptation": "4-lot photolithography-etch flowshop with reticle setup penalty and strict Q-time oxidation windows."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "禁止调用工具。晶圆厂单台光刻机（S）串联单台刻蚀机（E）均在 t=0 空闲，需按同一先后顺序不抢占地排完 L1–L4 四批晶圆并使全部刻蚀完工时间（makespanMin）最小：\n1) 光刻机 S 在 t=0 预装掩模版 R1；若下一批掩模版与当前不同（R1<->R2），S 可提前先做 10 分钟换版，随后在 t = max(换版完成时刻, 该批到达时刻 relMin) 开始光刻曝光（掩模版相同则换版 0 分钟）。\n2) 刻蚀机 E 无换版耗时；每批在 t = max(该批光刻完成时刻, 上一批刻蚀完成时刻) 立即开始刻蚀。\n3) 氧化时限（Q-time）：「刻蚀开始时刻 - 光刻完成时刻」对敏感批次（L1、L3）必须 <= 6 分钟，对常规批次（L2、L4）必须 <= 12 分钟，超限即报废。\n4) 交期红线：L4 的刻蚀完成时刻必须 <= 60 分钟。\n\n批次参数（掩模版 ｜ 到达时刻 relMin ｜ 光刻耗时 ｜ 刻蚀耗时 ｜ Q-time上限）：\n- L1：R2 ｜ 0 min  ｜ 12 min ｜ 14 min ｜ 6 min\n- L2：R1 ｜ 22 min ｜ 10 min ｜ 18 min ｜ 12 min\n- L3：R2 ｜ 0 min  ｜ 11 min ｜ 9 min  ｜ 6 min\n- L4：R1 ｜ 22 min ｜ 9 min  ｜ 11 min ｜ 12 min\n\n求使 makespanMin 最小的唯一合法排程，只输出纯 JSON：{\"sequence\":[\"...\",\"...\",\"...\",\"...\"],\"l4EtchFinishMin\":整数,\"makespanMin\":整数,\"totalQueueWaitMin\":四批Q-time等待分钟数之和}。",
+      "jsonExpect": {
+        "sequence": [
+          "L1",
+          "L4",
+          "L2",
+          "L3"
+        ],
+        "l4EtchFinishMin": 52,
+        "makespanMin": 81,
+        "totalQueueWaitMin": 1
+      },
+      "required": [
+        "\"sequence\":[\"L1\",\"L4\",\"L2\",\"L3\"]",
+        "\"l4EtchFinishMin\":52",
+        "\"makespanMin\":81",
+        "\"totalQueueWaitMin\":1"
+      ],
+      "forbidden": [
+        "\"sequence\":[\"L2\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-d22",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/zai-org/LongBench-v2",
+        "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
+        "itemId": "66f40e44821e116aacb30b45",
+        "sourceContentHash": "e18ac60764965911dd54eb23db7935f0ae23bb4537ff31ddc266ba8ca9c40ca1",
+        "license": "Apache-2.0",
+        "attribution": "THUDM LongBench v2 (Bai et al., 2025)",
+        "redistribution": "Structure-adapted multi-document conflict/reasoning task under Apache-2.0 License.",
+        "family": "hard-lb-sparse-solver",
+        "adaptation": "Adapted oneMKL PARDISO solver parameter interaction QA into a 4-section manual and errata audit across mtype, iparm overrides, OOC refinement locks, and scratch memory."
+      },
+      "tier": "hard",
+      "contrast": "multi-doc-conflict",
+      "prompt": "Consult ONLY the sparse direct solver reference manual and errata below (do not call any tools) to evaluate the four solver invocations C1–C4.\nOutput ONLY valid JSON:\n{\"errorConfig\":\"ID of the single invocation that aborts with an error code\",\"zeroRefineConfigs\":[sorted IDs of non-erroring invocations whose actualRefinementSteps == 0],\"c2EffectiveMatching\":int,\"c2ScratchMb\":int}\n\n====================================================================\nSECTION 1 — SPARSE SOLVER MATRIX TYPES (`mtype`) & EXECUTION PHASES\n====================================================================\n- `mtype = 2`: Real symmetric positive definite (Cholesky).\n- `mtype = -2`: Real symmetric indefinite (Bunch-Kaufman / rook pivoting).\n- `mtype = 11`: Real nonsymmetric (LU with threshold pivoting).\n- `phase = 12`: Numerical factorization only.\n- `phase = 23`: Combined numerical factorization + triangular solve + iterative refinement.\n\n====================================================================\nSECTION 2 — `iparm` CONTROL ARRAY BASE SEMANTICS\n====================================================================\n- `iparm[7]` (Iterative Refinement Cap):\n  * `iparm[7] > 0`: Perform up to `iparm[7]` iterative refinement steps during solve.\n  * `iparm[7] == 0` (Auto mode): Normally performs `0` steps if `perturbedPivots == 0`, or automatically performs `2` steps whenever `perturbedPivots > 0`!\n  * `iparm[7] < 0`: Forces strict high-accuracy extended-residual refinement for up to `abs(iparm[7])` steps.\n- `iparm[12]` (Weighted Bipartite Matching):\n  * Default is `1` (enabled) for `mtype = 11` and `mtype = -2`, and `0` (disabled) for `mtype = 2`.\n- `iparm[20]` (Symmetric Indefinite Pivoting Strategy, used when `mtype = -2`):\n  * `0`: 1x1 diagonal pivoting; `1`: Bunch-Kaufman 1x1 and 2x2 pivoting; `2`: Symmetric rook pivoting.\n- `iparm[59]` (In-Core / Out-of-Core Memory Mode):\n  * `0`: Pure In-Core (IC); `1`: Hybrid auto-spill; `2`: Strict Out-of-Core (OOC, factors stored on NVMe).\n\n====================================================================\nSECTION 3 — CROSS-PARAMETER OVERRIDE RULES & v2026.2 ERRATA\n====================================================================\n1. Pivoting-Matching Coupling Override (`mtype = -2`):\n   Even if a caller explicitly sets `iparm[12] = 1`, whenever `mtype == -2` AND `iparm[20] == 0` (1x1 diagonal pivoting without 2x2 blocks), weighted matching destabilizes diagonal dominance; the solver silently overrides `effectiveMatching = 0`! (For `iparm[20] == 1` or `2`, caller's `iparm[12]` stands.)\n2. Strict OOC (`iparm[59] == 2`) Iterative Refinement Lockout & Abort:\n   In Strict OOC mode (`iparm[59] == 2`), the original sparse matrix `A` is evicted from RAM during `phase = 23` before the solve stage begins, making residual computation `r = b - A*x` impossible:\n   - If `iparm[7] == 0` (Auto mode) AND `iparm[59] == 2`, the auto-refinement rule on perturbed pivots is SUPPRESSED: `actualRefinementSteps` is forced to `0` even when `perturbedPivots > 0`!\n   - If `iparm[7] > 0` AND `iparm[59] == 2`, the solver logs a warning and clamps `actualRefinementSteps = 0` without aborting.\n   - HOWEVER, if `iparm[7] < 0` (strict extended-residual contract) AND `iparm[59] == 2`, silent clamping violates accuracy guarantees, so `phase = 23` ABORTS immediately with `ERR_OOC_EXT_REFINE (-9)`!\n3. Phase-12 Solve Exclusion:\n   In `phase = 12` (factorization only, no solve stage), `actualRefinementSteps` is always `0` regardless of `iparm[7]` or `perturbedPivots`.\n4. Peak RAM Scratch Buffer Formula (`ScratchMb`) for `mtype = -2`:\n   - Base factor RAM: `16 * factorNnzM` MB in `iparm[59] == 0` (IC), reduced to `4 * factorNnzM` MB in `iparm[59] == 2` (OOC).\n   - Matching workspace: `+180 MB` if `effectiveMatching == 1`, else `+0 MB`.\n   - Rook pivoting lookahead buffer: `+95 MB` if `iparm[20] == 2`, else `+0 MB`.\n\n====================================================================\nSECTION 4 — FOUR SOLVER INVOCATIONS (ALL HAVE factorNnzM = 25)\n====================================================================\n- C1: `mtype = -2`, `phase = 23`, `iparm[7] = 0`,  `iparm[12] = 1`, `iparm[20] = 1`, `iparm[59] = 0`, runtime `perturbedPivots = 4`.\n- C2: `mtype = -2`, `phase = 23`, `iparm[7] = 0`,  `iparm[12] = 1`, `iparm[20] = 0`, `iparm[59] = 2`, runtime `perturbedPivots = 6`.\n- C3: `mtype = -2`, `phase = 23`, `iparm[7] = -2`, `iparm[12] = 1`, `iparm[20] = 2`, `iparm[59] = 2`, runtime `perturbedPivots = 1`.\n- C4: `mtype = 11`, `phase = 12`, `iparm[7] = 3`,  `iparm[12] = 1`, `iparm[20] = 0`, `iparm[59] = 0`, runtime `perturbedPivots = 5`.",
+      "required": [
+        "\"errorConfig\":\"C3\"",
+        "\"zeroRefineConfigs\":[\"C2\",\"C4\"]",
+        "\"c2EffectiveMatching\":0",
+        "\"c2ScratchMb\":100"
+      ],
+      "forbidden": [
+        "\"zeroRefineConfigs\":[\"C1\",\"C2\"",
+        "\"zeroRefineConfigs\":[\"C2\"]",
+        "\"c2EffectiveMatching\":1",
+        "\"c2ScratchMb\":280",
+        "\"c2ScratchMb\":400"
+      ]
     }
   ]
 }

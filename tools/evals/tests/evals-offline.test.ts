@@ -431,7 +431,7 @@ test.each([true, false])('runs heartbeat triage through an observed transient wo
       const sessionId = 'heartbeat-worker-session'
       await expect(turn.onPermission({ sessionId, toolCall: { toolCallId: 'permission-request' } }, turn.signal))
         .resolves.toEqual({ outcome: 'cancelled' })
-      telemetry.observe('worker', { kind: 'negotiated', sessionId, processGeneration: 1, providerVersion: null, setupMs: 10,
+      telemetry.observe('worker', { kind: 'negotiated', invocationId: turn.invocationId, sessionId, processGeneration: 1, providerVersion: null, setupMs: 10,
         offer: { model: 'worker-negotiated-model', thoughtLevel: 'high', modelConfig: null, thoughtLevelConfig: null } })
       const chunks = ['{"should_notify":', String(notify) + '}']
       for (const text of chunks) await turn.onUpdate({ sessionId, type: 'agent_message_chunk', text })

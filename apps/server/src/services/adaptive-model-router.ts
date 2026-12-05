@@ -50,39 +50,62 @@ export function isFastModelFamily(modelId: string) {
   return /(?:hydrogen|flash|lite)/u.test(modelId.toLowerCase()) && !isOrchestratorModel(modelId)
 }
 
+function isHeavyweightModel(modelId: string) {
+  return /carbon/iu.test(modelId)
+}
+
+type Tier = ReturnType<typeof complexityTier>
+
+// Each column is an independent adjustment for the same thought level.
+type TierDeltas = Record<Tier, number>
+const geminiThoughtPriors = new Map<string, TierDeltas>([
+  ['minimal', { low: 0.75, medium: 0.60, high: -0.55 }],
+  ['low',     { low: 0.75, medium: 0.60, high: -0.55 }],
+  ['medium',  { low: 0.35, medium: 0.50, high: 0.85 }],
+  ['high',    { low: -0.50, medium: -0.55, high: 0.35 }],
+  ['deep',    { low: 0, medium: 0, high: 0.35 }],
+  ['max',     { low: -0.50, medium: -0.55, high: 0.15 }],
+  ['xhigh',   { low: -0.50, medium: -0.55, high: -0.45 }],
+  ['none',    { low: 0, medium: 0, high: -0.55 }],
+  ['off',     { low: 0, medium: 0, high: -0.55 }],
+])
+
+function geminiFamilyPrior(model: string, tier: Tier, thought: string) {
+  if (isOrchestratorModel(model)) return -0.60
+  if (isHeavyweightModel(model)) return tier === 'high' ? -0.45 : -0.50
+  if (isFastModelFamily(model)) return tier === 'high' ? -0.35 : 0.45
+  if (!isStrongModelFamily(model)) return 0
+  // At high complexity the posterior draw spans up to 2.0 utility points.
+  // Favor the medium pairing while preserving high/max for models without medium.
+  if (tier === 'high') return thought === 'medium' ? 1.05 : 0.50
+  return tier === 'low' ? -0.35 : -0.25
+}
+
+function fallbackThoughtPrior(thought: string, tier: Tier) {
+  if (tier === 'high') {
+    if (thought === 'medium') return 0.36
+    if (thought === 'high' || thought === 'deep') return 0.14
+    if (thought === 'max' || thought === 'xhigh') return 0.06
+    if (['low', 'minimal', 'none', 'off'].includes(thought)) return -0.25
+  } else if (tier === 'low') {
+    if (thought === 'low' || thought === 'minimal') return 0.3
+    if (thought === 'medium') return 0.18
+    if (['high', 'max', 'xhigh'].includes(thought)) return -0.22
+  } else {
+    if (thought === 'medium') return 0.2
+    if (thought === 'low') return 0.05
+    if (thought === 'high') return 0.06
+  }
+  return 0
+}
+
 function coldStartPrior(arm: CandidateArm, complexity: number, sampleCount: number) {
   const weight = 1 / (1 + sampleCount * 0.5)
-  const thought = arm.thoughtLevel.trim().toLowerCase()
-  const model = arm.modelId.toLowerCase()
-  const orchestrator = isOrchestratorModel(model)
-  const strongFamily = isStrongModelFamily(model)
-  const fastFamily = isFastModelFamily(model)
   const tier = complexityTier(complexity)
-  let delta = 0
-  if (tier === 'high') {
-    if (thought === 'medium') delta += 0.36
-    else if (thought === 'high' || thought === 'deep') delta += 0.14
-    else if (thought === 'max' || thought === 'xhigh') delta += 0.06
-    else if (thought === 'low' || thought === 'minimal' || thought === 'none' || thought === 'off') delta -= 0.25
-    if (/gemini/u.test(model)) {
-      if (strongFamily) delta += 0.18
-      else if (orchestrator) delta -= 0.22
-      else if (fastFamily) delta -= 0.12
-    }
-  } else if (tier === 'low') {
-    if (thought === 'low' || thought === 'minimal') delta += 0.3
-    else if (thought === 'medium') delta += 0.18
-    else if (thought === 'high' || thought === 'max' || thought === 'xhigh') delta -= 0.22
-    if (/gemini/u.test(model)) {
-      if (fastFamily) delta += 0.16
-      else if (orchestrator) delta -= 0.15
-    }
-  } else {
-    if (thought === 'medium') delta += 0.2
-    else if (thought === 'low') delta += 0.05
-    else if (thought === 'high') delta += 0.06
-    if (/gemini/u.test(model) && orchestrator) delta -= 0.12
-  }
+  const thought = arm.thoughtLevel.trim().toLowerCase()
+  const delta = /gemini/iu.test(arm.modelId)
+    ? (geminiThoughtPriors.get(thought)?.[tier] ?? 0) + geminiFamilyPrior(arm.modelId, tier, thought)
+    : fallbackThoughtPrior(thought, tier)
   return delta * weight
 }
 

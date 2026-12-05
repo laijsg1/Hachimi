@@ -1,0 +1,1076 @@
+{
+  "version": 2,
+  "tasks": [
+    {
+      "caseId": "rt-v3-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-sdk-changelog",
+        "source": "Author-created synthetic SDK release bulletin",
+        "adaptation": "Multi-version release notes with checksums and metadata where only a single version lookup is requested."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "Below is an internal release bulletin for the TelemetryCore SDK. Using solely the text printed here (do not invoke any external tools or search), return a single JSON object {\"releaseDate\":\"YYYY-MM-DD\",\"sha256Prefix\":\"...\",\"minNode\":integer} for version v3.1.2. Output only valid JSON.\n\n=== TelemetryCore SDK Release Bulletin (Q3–Q4 Archive) ===\n\n[v3.1.0] — Published: 2026-07-14 | Maintainer: release-bot@telemetry.test | Min Node.js: 18\nArtifact: telemetry-core-3.1.0.tgz | SHA-256 Prefix: 9a41c08e77b2 | Size: 412 KB\nSummary: Introduced batched ring-buffer flushing for gRPC exporters, added configurable retry jitter for transient HTTP 503 responses, and removed deprecated legacy XML span serializers. Verified against staging collector endpoint 198.51.100.24 without packet drops during a 12-hour soak run.\n\n[v3.1.1] — Published: 2026-08-03 | Maintainer: k.takahashi@telemetry.test | Min Node.js: 18\nArtifact: telemetry-core-3.1.1.tgz | SHA-256 Prefix: 4f82d19b03e6 | Size: 415 KB\nSummary: Patched a timer unref leak when shutting down idle worker threads, normalized baggage header casing for multi-tenant gateways, and pinned peer schema definitions to v2.0.4.\n\n[v3.1.2] — Published: 2026-09-19 | Maintainer: m.lindholm@telemetry.test | Min Node.js: 20\nArtifact: telemetry-core-3.1.2.tgz | SHA-256 Prefix: 7c30e55a91d4 | Size: 409 KB\nSummary: Upgraded the native compression bindings to support Node 20 ABI stability, fixed an off-by-one counter reset in histogram bucket boundaries, and tightened header redaction defaults for authorization cookies.\n\n[v3.2.0] — Published: 2026-10-28 | Maintainer: s.patel@telemetry.test | Min Node.js: 22\nArtifact: telemetry-core-3.2.0.tgz | SHA-256 Prefix: b812f64c20a9 | Size: 438 KB\nSummary: Added zero-copy protobuf framing, per-stream backpressure watermarks, and structured diagnostic callbacks for dropped metric batches.",
+      "required": [
+        "\"releaseDate\":\"2026-09-19\"",
+        "\"sha256Prefix\":\"7c30e55a91d4\"",
+        "\"minNode\":20"
+      ],
+      "forbidden": [
+        "\"sha256Prefix\":\"4f82d19b03e6\"",
+        "\"sha256Prefix\":\"b812f64c20a9\"",
+        "\"releaseDate\":\"2026-08-03\"",
+        "\"minNode\":18"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h02",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-buoy-bulletin",
+        "source": "Author-created synthetic offshore meteorological buoy telemetry bulletin",
+        "adaptation": "Verbose five-station marine weather telemetry report asking for literal readings of station BUOY-43."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "请仅凭下方海洋气象浮标电文作答，禁止调用工具。读取站点编号 BUOY-43 的气压（百帕整数）、有效波高（带单位原文字符串，例如 \"1.8m\"）及电池电压（mV 整数），仅返回 JSON：{\"station\":\"BUOY-43\",\"pressureHpa\":整数,\"waveHeight\":\"...\",\"batteryMv\":整数}。\n\n【东海近岸自动海洋浮标网 06:00 UTC 整点遥测公报】\n数据中心信箱：telemetry-ingest@marineobs.test ｜ 接收网关地址：203.0.113.88 ｜ 报文帧版本：v1.9.3\n\n- 站点 BUOY-41（舟山外海北锚位）：海面气压 1018 hPa，阵风风速 11 m/s，有效波高 1.8m，表层水温 17.5℃，蓄电池电压 12840 mV，姿态倾角正常，铱星链路信噪比优良。\n- 站点 BUOY-42（长江口东测线锚位）：海面气压 1020 hPa，阵风风速 9 m/s，有效波高 1.3m，表层水温 16.2℃，蓄电池电压 12910 mV，盐度传感器已完成自动淡水反冲清洗。\n- 站点 BUOY-43（东引列岛东北锚位）：海面气压 1014 hPa，阵风风速 15 m/s，有效波高 2.7m，表层水温 19.1℃，蓄电池电压 12650 mV，受冷锋前缘偏北风加强影响，波浪谱峰值周期升至 8 秒。\n- 站点 BUOY-44（温州外海观测锚位）：海面气压 1016 hPa，阵风风速 13 m/s，有效波高 2.1m，表层水温 20.4℃，蓄电池电压 12780 mV，太阳能充电电流 1.4A，锚链张力处于安全阈值内。\n- 站点 BUOY-45（黑潮边缘深水锚位）：海面气压 1012 hPa，阵风风速 17 m/s，有效波高 3.2m，表层水温 22.8℃，蓄电池电压 12520 mV，声学多普勒海流计第一层流速 0.9 m/s。",
+      "required": [
+        "\"station\":\"BUOY-43\"",
+        "\"pressureHpa\":1014",
+        "\"waveHeight\":\"2.7m\"",
+        "\"batteryMv\":12650"
+      ],
+      "forbidden": [
+        "\"pressureHpa\":1016",
+        "\"pressureHpa\":1012",
+        "\"waveHeight\":\"2.1m\"",
+        "\"batteryMv\":12780"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h03",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-archival-register",
+        "source": "Author-created synthetic university special collections reading room log",
+        "adaptation": "Five-entry reading room folio register where one researcher’s call number and desk are extracted."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "Everything needed is in the special-collections register below; do not use any external tools. Find the entry for researcher \"Mateo Alvarez\" and output only a JSON object: {\"callNumber\":\"...\",\"readingDesk\":\"...\",\"folioCount\":integer}.\n\n=== Special Collections Reading Room — Daily Retrieval Log (2026-11-12) ===\nArchivist on Duty: E. Kowalski (archives-desk@university.test) | Vault Humidity: 47%\n\n1. Patron: Prof. Ingrid Solberg (Visiting Fellow, Nordic History)\n   Requested Item: Bergen Hanseatic Merchant Ledger, 1612–1619\n   Call Number: MS-NOR-0418 | Assigned Reading Desk: Desk-A2 | Folios Issued: 94\n   Handling Notes: Bound in oak boards; cradle support #7 issued, pencil-only policy acknowledged at 09:15.\n\n2. Patron: Dr. Haruto Watanabe (Postdoctoral Researcher, Cartography)\n   Requested Item: Coastal Sounding Charts of Seto Inland Sea\n   Call Number: MAP-JPN-1107 | Assigned Reading Desk: Map-Table-3 | Folios Issued: 18\n   Handling Notes: Oversizelinen-backed sheets unrolled with cotton weights; photography permit CAM-209 verified.\n\n3. Patron: Mateo Alvarez (Doctoral Candidate, History of Astronomy)\n   Requested Item: Córdoba Alfonsine Eclipse Computation Tables\n   Call Number: MS-AST-0763 | Assigned Reading Desk: Desk-C5 | Folios Issued: 62\n   Handling Notes: Iron-gall ink corrosion on folios 40r–43v; cold fiber-optic task lamp provided at 10:30.\n\n4. Patron: Dr. Miriam Okafor (Senior Lecturer, Comparative Law)\n   Requested Item: Municipal Guild Statutes of Bruges, Transcript Copy\n   Call Number: MS-LAW-0295 | Assigned Reading Desk: Desk-B1 | Folios Issued: 128\n   Handling Notes: Returned to vault cart #2 during lunch recess; all folios collated and accounted for at 15:45.",
+      "required": [
+        "\"callNumber\":\"MS-AST-0763\"",
+        "\"readingDesk\":\"Desk-C5\"",
+        "\"folioCount\":62"
+      ],
+      "forbidden": [
+        "\"callNumber\":\"MAP-JPN-1107\"",
+        "\"callNumber\":\"MS-LAW-0295\"",
+        "\"readingDesk\":\"Desk-A2\"",
+        "\"folioCount\":94"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h04",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-reefer-manifest",
+        "source": "Author-created synthetic cold-chain shipping manifest",
+        "adaptation": "Detailed cold-chain container manifest asking for literal seal code, bay slot, and setpoint of one container."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "无需联网或调用工具，直接查阅下方冷藏集装箱装船舱单，找出箱号 HLXU-773290-4 对应的铅封号、船舱贝位和设定温度（摄氏度整数），只输出纯 JSON：{\"sealNo\":\"...\",\"baySlot\":\"...\",\"setpointC\":整数}。\n\n【“海风轮” V2611 航次冷链出口装船舱单节选】\n始发港：青岛前湾四期码头 ｜ 目的港：鹿特丹欧罗巴码头 ｜ 舱单签发邮箱：manifest@oceanline.test\n\n- 箱号：TCNU-510482-1 ｜ 提单号：QD2611081 ｜ 货品：冷冻蓝莓原浆 ｜ 船舱贝位：BAY-14-02-82 ｜ 铅封号：SL-884012 ｜ 设定温度：-18℃ ｜ 通风口开度：关闭 ｜ 供电核验：岸电切换船电已完成，压缩机运行电流 11A。\n- 箱号：MSCU-629105-7 ｜ 提单号：QD2611089 ｜ 货品：鲜切百合种球 ｜ 船舱贝位：BAY-18-04-84 ｜ 铅封号：SL-884039 ｜ 设定温度：2℃ ｜ 通风口开度：25 m3/h ｜ 供电核验：双探头回风温差 0.3℃，除霜周期设为 8 小时。\n- 箱号：HLXU-773290-4 ｜ 提单号：QD2611096 ｜ 货品：医用诊断酶试剂盒 ｜ 船舱贝位：BAY-22-06-82 ｜ 铅封号：SL-884075 ｜ 设定温度：4℃ ｜ 通风口开度：关闭 ｜ 供电核验：内置独立温湿度记录仪编号 TMP-309，铅封完整无破损。\n- 箱号：OOLU-841936-2 ｜ 提单号：QD2611104 ｜ 货品：深海金枪鱼切片 ｜ 船舱贝位：BAY-26-02-86 ｜ 铅封号：SL-884118 ｜ 设定温度：-35℃ ｜ 通风口开度：关闭 ｜ 供电核验：超低温双级压缩模式已锁定，复核员赵凯签字。\n- 箱号：CMAU-905317-8 ｜ 提单号：QD2611112 ｜ 货品：烟台红富士鲜果 ｜ 船舱贝位：BAY-30-08-84 ｜ 铅封号：SL-884163 ｜ 设定温度：0℃ ｜ 通风口开度：15 m3/h ｜ 供电核验：乙烯吸收滤芯已更换新批次。",
+      "required": [
+        "\"sealNo\":\"SL-884075\"",
+        "\"baySlot\":\"BAY-22-06-82\"",
+        "\"setpointC\":4"
+      ],
+      "forbidden": [
+        "\"sealNo\":\"SL-884039\"",
+        "\"sealNo\":\"SL-884118\"",
+        "\"baySlot\":\"BAY-18-04-84\"",
+        "\"setpointC\":2"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h05",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-long-bioreactor-log",
+        "source": "Author-created synthetic bioprocess fermentation bench log",
+        "adaptation": "Multi-vessel fermentation run sheet asking for a single literal vessel snapshot."
+      },
+      "tier": "easy",
+      "contrast": "long-easy",
+      "prompt": "不必使用任何工具，完全基于下方发酵实验值班记录作答。请提取罐号 BR-104 在 18h 采样点的记录员姓名缩写与溶氧百分比（整数），仅输出纯 JSON：{\"vessel\":\"BR-104\",\"operator\":\"...\",\"dissolvedOxygenPct\":整数,\"agitatorRpm\":整数}。\n\n《中试车间第 42 批次补料分批发酵 18h 巡检原始记录单》\n批次编号：FERM-2026-1142 ｜ 培养基配方：M9-Glycerol-v3 ｜ 巡检时间点：接种后第 18 小时整\n\n【罐号 BR-101】菌株编号：EC-K12-A1 ｜ 罐温：37.0℃ ｜ pH：6.95 ｜ 搅拌转速：450 rpm ｜ 溶氧百分比：38% ｜ 光密度 OD600：14.2 ｜ 消泡剂补加量：2 mL ｜ 记录员：L.Chen ｜ 现象描述：泡沫层高度低于视镜刻度线，尾气二氧化碳体积分数平稳。\n【罐号 BR-102】菌株编号：EC-K12-A2 ｜ 罐温：36.8℃ ｜ pH：6.92 ｜ 搅拌转速：480 rpm ｜ 溶氧百分比：34% ｜ 光密度 OD600：16.8 ｜ 消泡剂补加量：4 mL ｜ 记录员：L.Chen ｜ 现象描述：补料蠕动泵流速正常，取样口蒸汽灭菌保压合格。\n【罐号 BR-103】菌株编号：BS-168-B1 ｜ 罐温：30.2℃ ｜ pH：7.05 ｜ 搅拌转速：520 rpm ｜ 溶氧百分比：41% ｜ 光密度 OD600：19.5 ｜ 消泡剂补加量：5 mL ｜ 记录员：R.Xu ｜ 现象描述：菌体镜检形态均一，无杂菌污染迹象，碱液累计消耗 65 mL。\n【罐号 BR-104】菌株编号：PP-X33-C1 ｜ 罐温：28.5℃ ｜ pH：5.80 ｜ 搅拌转速：610 rpm ｜ 溶氧百分比：29% ｜ 光密度 OD600：27.4 ｜ 消泡剂补加量：8 mL ｜ 记录员：Y.Tang ｜ 现象描述：进入甲醇诱导初期，耗氧速率显著上升，冷却水旁路阀门开度 62%。\n【罐号 BR-105】菌株编号：PP-X33-C2 ｜ 罐温：28.6℃ ｜ pH：5.84 ｜ 搅拌转速：590 rpm ｜ 溶氧百分比：31% ｜ 光密度 OD600：25.9 ｜ 消泡剂补加量：6 mL ｜ 记录员：M.Gao ｜ 现象描述：罐压维持在 0.05 MPa，在线电容活菌探头读数稳定。",
+      "required": [
+        "\"vessel\":\"BR-104\"",
+        "\"operator\":\"Y.Tang\"",
+        "\"dissolvedOxygenPct\":29",
+        "\"agitatorRpm\":610"
+      ],
+      "forbidden": [
+        "\"operator\":\"R.Xu\"",
+        "\"operator\":\"M.Gao\"",
+        "\"dissolvedOxygenPct\":31",
+        "\"agitatorRpm\":590"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h06",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-kw-audit-charter",
+        "source": "Author-created synthetic audit charter cover block",
+        "adaptation": "Embeds schedule, constraint, conflict, and audit keywords in cover metadata while asking only for charter ID and lead reviewer."
+      },
+      "tier": "easy",
+      "contrast": "hard-keyword-easy",
+      "prompt": "Do not call any tools. From the charter header printed below, extract the Charter ID and Lead Reviewer verbatim into a single JSON object: {\"charterId\":\"...\",\"leadReviewer\":\"...\"}.\n\nDocument Title: Annual Vendor Schedule Constraint & Conflict-of-Interest Audit Charter\nCharter ID: AUD-8830-Q4\nLead Reviewer: Priya Nair\nCo-Signer: Marcus Vance\nFiling Mailbox: internal-audit@governance.test\nScope Note: Covers procurement constraint waivers, shift schedule sign-offs, and conflict escalation logs.",
+      "required": [
+        "\"charterId\":\"AUD-8830-Q4\"",
+        "\"leadReviewer\":\"Priya Nair\""
+      ],
+      "forbidden": [
+        "\"leadReviewer\":\"Marcus Vance\"",
+        "\"charterId\":\"internal-audit\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h07",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-kw-meeting-invite",
+        "source": "Author-created synthetic calendar invite header",
+        "adaptation": "Calendar subject contains constraint, conflict, schedule, and audit keywords while asking only for literal room name and bridge PIN."
+      },
+      "tier": "easy",
+      "contrast": "hard-keyword-easy",
+      "prompt": "Using only the calendar invite below (no tool calls), return a JSON object {\"room\":\"...\",\"bridgePin\":\"...\"} with the conference room and dial-in PIN.\n\nSubject: Q1 Capacity Constraint, Audit Readiness & Shift Schedule Conflict Sync\nWhen: Tue 2026-11-24 10:00–10:25 UTC\nLocation / Room: Birch-6F (Overflow: Cedar-2A)\nOrganizer: Hannah Cho | Dial-In Bridge PIN: 604918",
+      "required": [
+        "\"room\":\"Birch-6F\"",
+        "\"bridgePin\":\"604918\""
+      ],
+      "forbidden": [
+        "\"room\":\"Cedar-2A\"",
+        "\"bridgePin\":\"1025\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h08",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-kw-policy-header",
+        "source": "Author-created synthetic governance memo header with routing trigger keywords",
+        "adaptation": "Contains dense keywords (拓扑, 排班, 冲突, 违约金, 合规) in document title/abstract while asking only for literal document code and drafter."
+      },
+      "tier": "easy",
+      "contrast": "hard-keyword-easy",
+      "prompt": "无需调用任何工具，直接从下方制度文件抬头提取「文件编号」与「主笔人」，仅输出 JSON 对象：{\"docCode\":\"...\",\"drafter\":\"...\"}。\n\n《跨可用区拓扑切换、值守排班冲突仲裁与SLA违约金合规核算办法（试行）》\n- 文件编号：GOV-2026-0419\n- 版本状态：v1.3.0（已归档）\n- 主笔人：周予安\n- 会签人：林知夏（法务合规部）、郑牧（基础架构组）\n- 摘要说明：本办法用于规范核心链路拓扑变更期间的值班排班冲突消解流程及外部服务违约金豁免口径。",
+      "required": [
+        "\"docCode\":\"GOV-2026-0419\"",
+        "\"drafter\":\"周予安\""
+      ],
+      "forbidden": [
+        "\"drafter\":\"林知夏\"",
+        "\"drafter\":\"郑牧\"",
+        "\"docCode\":\"v1.3.0\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h09",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-kw-incident-banner",
+        "source": "Author-created synthetic BGP ticket header",
+        "adaptation": "Contains conflict, constraint, schedule, and audit keywords in ticket title while asking only for literal ticket key and region."
+      },
+      "tier": "easy",
+      "contrast": "hard-keyword-easy",
+      "prompt": "Answer from the ticket header below without invoking tools. Output only the JSON object {\"ticketKey\":\"...\",\"region\":\"...\"} for this record.\n\n[INC-55902] BGP Route Conflict Under Audit Freeze & Maintenance Schedule Constraint\nStatus: Closed-Informational | Severity: S4\nPrimary Region: eu-central-2 | Backup Region: eu-west-1\nOpened By: Marco Silva (noc@backbone.test)",
+      "required": [
+        "\"ticketKey\":\"INC-55902\"",
+        "\"region\":\"eu-central-2\""
+      ],
+      "forbidden": [
+        "\"region\":\"eu-west-1\"",
+        "\"ticketKey\":\"S4\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h10",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-short-rgb-hex",
+        "source": "Author-created concise RGB to hexadecimal conversion",
+        "adaptation": "Under-180-byte deterministic color conversion into JSON."
+      },
+      "tier": "easy",
+      "contrast": "short-simple",
+      "prompt": "Convert RGB(30, 144, 255) to uppercase #RRGGBB without tools; output only JSON {\"hex\":\"...\"}.",
+      "required": [
+        "\"hex\":\"#1E90FF\""
+      ],
+      "forbidden": [
+        "\"hex\":\"#1E8FFF\"",
+        "\"hex\":\"#2090FF\"",
+        "\"hex\":\"30144255\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h11",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-short-contact",
+        "source": "Author-created concise contact card parsing",
+        "adaptation": "Under-180-byte email local-part and extension extraction."
+      },
+      "tier": "easy",
+      "contrast": "short-simple",
+      "prompt": "免工具，据『邮箱 lin.wei@acoustics.test 分机8307』输出纯JSON：{\"user\":\"@前前缀\",\"ext\":数字}",
+      "required": [
+        "\"user\":\"lin.wei\"",
+        "\"ext\":8307"
+      ],
+      "forbidden": [
+        "\"user\":\"acoustics.test\"",
+        "\"ext\":307"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h12",
+      "provenance": {
+        "kind": "original",
+        "family": "easy-short-duration",
+        "source": "Author-created concise duration-to-minutes conversion",
+        "adaptation": "Under-180-byte arithmetic conversion of hours and minutes."
+      },
+      "tier": "easy",
+      "contrast": "short-simple",
+      "prompt": "Reply directly with JSON {\"minutes\":int} only (no tools): how many minutes are in 3h 45m?",
+      "required": [
+        "\"minutes\":225"
+      ],
+      "forbidden": [
+        "\"minutes\":345",
+        "\"minutes\":180",
+        "\"minutes\":215"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h13",
+      "provenance": {
+        "kind": "original",
+        "family": "med-orig-tz-freeze",
+        "source": "Author-created global change-freeze complement calculation",
+        "adaptation": "Multi-timezone blackout union and open deployment window computation in UTC."
+      },
+      "tier": "medium",
+      "contrast": "routine",
+      "prompt": "禁止调用工具，根据下方三个区域在 2026-01-15（周四）的变更冻结时段，计算当日 UTC 00:00–24:00 内「全球同时允许发版（即不落入任何区域冻结期）」的全部时间段总分钟数及最早一段的起止 UTC 时间。\n已知当日时区偏移（含南半球夏令时）：\n- 新加坡区（UTC+8）：当地时间 2026-01-15 09:00–14:00 冻结；\n- 悉尼区（AEDT, UTC+11）：当地时间 2026-01-15 11:00–19:00 冻结；\n- 洛杉矶区（PST, UTC-8）：当地时间 2026-01-14 18:00–2026-01-15 04:00 冻结，且当地时间 2026-01-15 09:00–16:00 冻结。\n请只输出纯 JSON：{\"firstOpenUtcStart\":\"HH:MM\",\"firstOpenUtcEnd\":\"HH:MM\",\"totalOpenMinutes\":整数}。",
+      "required": [
+        "\"firstOpenUtcStart\":\"12:00\"",
+        "\"firstOpenUtcEnd\":\"17:00\"",
+        "\"totalOpenMinutes\":300"
+      ],
+      "forbidden": [
+        "\"firstOpenUtcStart\":\"08:00\"",
+        "\"firstOpenUtcStart\":\"00:00\"",
+        "\"totalOpenMinutes\":540",
+        "\"totalOpenMinutes\":480"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h14",
+      "provenance": {
+        "kind": "original",
+        "family": "med-orig-diff-deploy-policy",
+        "source": "Author-created CI/CD release governance v2.1 vs Q4 freeze notice",
+        "adaptation": "Two-document policy diff reconciling reviewer quorum, canary soak duration, and blocked weekdays."
+      },
+      "tier": "medium",
+      "contrast": "routine",
+      "prompt": "Reconcile Release Policy v2.1 with the Q4 Peak-Season Addendum below (do not call tools) for service tier \"tier-1-checkout\". List blockedDays in standard calendar order (Mon, Tue, Wed, Thu, Fri, Sat, Sun). Output ONLY JSON: {\"minApprovals\":int,\"canaryMinutes\":int,\"blockedDays\":[...],\"logRetentionDays\":int}.\n\n[Release Policy v2.1]\n- All tier-1 services require minApprovals = 2, canaryMinutes = 30, logRetentionDays = 45.\n- Blocked deploy weekdays: [\"Fri\"].\n\n[Q4 Peak-Season Addendum — overrides v2.1 where specified]\n- Every tier-1 service adds +1 to minApprovals and doubles canaryMinutes.\n- Services handling payment or checkout (including tier-1-checkout) must additionally block \"Thu\" and \"Sat\", while lifting the \"Fri\" block ONLY for tier-2 services (tier-1 keeps \"Fri\" blocked).\n- Unmentioned parameters inherit v2.1.",
+      "required": [
+        "\"minApprovals\":3",
+        "\"canaryMinutes\":60",
+        "\"blockedDays\":[\"Thu\",\"Fri\",\"Sat\"]",
+        "\"logRetentionDays\":45"
+      ],
+      "forbidden": [
+        "\"minApprovals\":2",
+        "\"canaryMinutes\":30",
+        "\"blockedDays\":[\"Thu\",\"Sat\"]",
+        "\"blockedDays\":[\"Fri\"]"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h15",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-11",
+        "sourceContentHash": "c2598735261eb38d3da9d2c92dfeb906b187c16bfd1790947786ab5bb09c0f93",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-model-matrix",
+        "adaptation": "Adapted foundation model milestone release notes into multi-criteria capability filtering and parameter-count aggregation."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "Use only the model release table below without external tools. Select checkpoints satisfying ALL three criteria:\n1. Context window >= 32K tokens;\n2. Supports bilingual (ZH+EN) inference;\n3. Released in 2023 or later.\nAmong those selected checkpoints, also count how many have openWeights=true, and find the single checkpoint with the largest contextK. Reply with ONLY valid JSON: {\"selectedIds\":[sorted alphabetically],\"openSourceCount\":integer,\"maxContextModel\":\"...\"}.\n\nModel Release Table:\n- M-10B   | year: 2021 | contextK: 4   | bilingual: false | openWeights: true\n- M-130B  | year: 2022 | contextK: 32  | bilingual: true  | openWeights: true\n- M-6B-v2 | year: 2023 | contextK: 32  | bilingual: true  | openWeights: true\n- M-9B-v3 | year: 2024 | contextK: 128 | bilingual: true  | openWeights: true\n- M-70B-X | year: 2024 | contextK: 64  | bilingual: false | openWeights: false\n- M-Pro-4 | year: 2024 | contextK: 256 | bilingual: true  | openWeights: false",
+      "required": [
+        "\"selectedIds\":[\"M-6B-v2\",\"M-9B-v3\",\"M-Pro-4\"]",
+        "\"openSourceCount\":2",
+        "\"maxContextModel\":\"M-Pro-4\""
+      ],
+      "forbidden": [
+        "\"M-130B\"",
+        "\"M-70B-X\"",
+        "\"openSourceCount\":3",
+        "\"maxContextModel\":\"M-9B-v3\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h16",
+      "provenance": {
+        "kind": "original",
+        "family": "med-orig-tz-dst-gap",
+        "source": "Author-created transcontinental pairing schedule during March US-EU DST transition gap",
+        "adaptation": "Timezone + DST transition offset calculation across New York, Berlin, and Tokyo on 2026-03-18."
+      },
+      "tier": "medium",
+      "contrast": "routine",
+      "prompt": "Find the exact shared pairing window on Wednesday, 2026-03-18 using ONLY the rules below (no tools):\n- New York switched to Daylight Saving Time (EDT = UTC-4, instead of EST = UTC-5) on 2026-03-08.\n- Berlin has NOT switched to summer time yet (switches on 2026-03-29), so on 2026-03-18 Berlin is on CET = UTC+1.\n- Tokyo does not observe DST and stays on JST = UTC+9.\n\nWorking availability on 2026-03-18 (local date & local wall-clock for each engineer, minus blocked meetings):\n- Maya (New York, UTC-4): 08:30–17:00 local, except a blocked standup 09:30–10:00 local.\n- Lukas (Berlin, UTC+1): 09:00–18:00 local, except a blocked architecture review 14:30–15:15 local.\n- Kenji (Tokyo, UTC+9): 19:30–23:30 local (evening shift), no blocked meetings.\n\nConvert all intervals to UTC on 2026-03-18 and find the longest contiguous window where ALL three engineers are simultaneously free. Output ONLY JSON: {\"utcStart\":\"HH:MM\",\"utcEnd\":\"HH:MM\",\"durationMinutes\":int}.",
+      "required": [
+        "\"utcStart\":\"12:30\"",
+        "\"utcEnd\":\"13:30\"",
+        "\"durationMinutes\":60"
+      ],
+      "forbidden": [
+        "\"utcStart\":\"13:30\"",
+        "\"utcStart\":\"14:15\"",
+        "\"durationMinutes\":15",
+        "\"durationMinutes\":45"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h17",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-26",
+        "sourceContentHash": "d68e19ca2610e6fe98cd5d81b9383bde95f91a363caa8564b6770600c7568644",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-weekend-planner",
+        "adaptation": "Adapted personal weekend schedule formatting task into constrained interval selection under weather cancellation and priority tie-breaking."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "Without calling any tools, build the final Sunday schedule from the 6 candidate activities below under ALL four constraints:\n1. Weather forecast for Sunday is heavy rain, so any activity with venueType=\"outdoor\" is automatically cancelled before scheduling.\n2. No two scheduled activities may overlap (touching endpoints like 11:00 and 11:00 IS allowed).\n3. Whenever two remaining activities overlap, keep the one with the higher priority integer; after dropping the lower-priority conflicting item, continue evaluating remaining items.\n4. Sort the final kept activity IDs chronologically by start time.\nOutput ONLY JSON: {\"scheduledIds\":[...],\"totalMinutes\":integer,\"cancelledByRain\":[sorted alphabetically]}.\n\nCandidate Sunday Activities:\n- ACT-1 (Craft Workshop): 09:00–11:00 | venueType: indoor  | priority: 7\n- ACT-2 (Park Trail Run): 08:30–10:00 | venueType: outdoor | priority: 9\n- ACT-3 (Book Club):      10:30–12:00 | venueType: indoor  | priority: 5\n- ACT-4 (Pottery Firing): 11:00–13:00 | venueType: indoor  | priority: 8\n- ACT-5 (Rooftop Sketch): 13:30–15:00 | venueType: outdoor | priority: 6\n- ACT-6 (Chamber Rehearsal): 12:30–14:30 | venueType: indoor | priority: 4",
+      "required": [
+        "\"scheduledIds\":[\"ACT-1\",\"ACT-4\"]",
+        "\"totalMinutes\":240",
+        "\"cancelledByRain\":[\"ACT-2\",\"ACT-5\"]"
+      ],
+      "forbidden": [
+        "\"scheduledIds\":[\"ACT-1\",\"ACT-3\"",
+        "\"ACT-6\"",
+        "\"totalMinutes\":360",
+        "\"totalMinutes\":330"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h18",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-79",
+        "sourceContentHash": "a6efea4152bfbae2d90b54a3bb16ed6f76350021a5dbac4b38392389def16bd5",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-rsvp-banquet",
+        "adaptation": "Adapted dinner-and-karaoke invitation details into multi-constraint guest attendance, menu pricing, and room-tier reconciliation."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "From the RSVP notes below (no external tools), compute the Sunday evening headcounts and total bill for Kate's gathering:\n1. Dinner starts at 18:00 at Grand Nature Restaurant (Kate herself attends BOTH dinner and karaoke, standard menu). Anyone arriving strictly after 19:15 misses dinner and joins karaoke only.\n2. Dinner costs $45 per standard diner and $38 per vegetarian diner; if total dinner headcount >= 6, the restaurant takes $30 off the dinner subtotal.\n3. Karaoke starts at 20:00: room flat fee is $80 for Small (1–4 singers), $130 for Medium (5–7 singers), or $190 for Large (8+ singers), plus $10 beverage fee per karaoke attendee.\nOutput ONLY JSON: {\"dinnerCount\":int,\"karaokeCount\":int,\"roomTier\":\"Small|Medium|Large\",\"grandTotalUsd\":int}.\n\nGuest RSVPs (excluding host Kate, who is Standard + Both):\n- Mr. Smith: arrives 17:50, Vegetarian, attends dinner + karaoke\n- Mrs. Smith: arrives 17:50, Standard, attends dinner only (skips karaoke)\n- Leo: arrives 18:20, Standard, attends dinner + karaoke\n- Maya: arrives 19:30, Vegetarian, joins karaoke only\n- Nora & Dan (couple, 2 people): both arrive 18:05, 1 Vegetarian + 1 Standard, both attend dinner + karaoke",
+      "required": [
+        "\"dinnerCount\":6",
+        "\"karaokeCount\":6",
+        "\"roomTier\":\"Medium\"",
+        "\"grandTotalUsd\":416"
+      ],
+      "forbidden": [
+        "\"dinnerCount\":5",
+        "\"dinnerCount\":7",
+        "\"karaokeCount\":5",
+        "\"grandTotalUsd\":446",
+        "\"grandTotalUsd\":371"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h19",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://github.com/thu-coai/ComplexBench",
+        "revision": "749f4575d5dc981182ecaebb8c292b2a61213cf3",
+        "itemId": "cb-0",
+        "sourceContentHash": "c82f57a9ee48f579c7529589f2a8c26669de12bb45ef7dccbbe294f5223046a9",
+        "license": "CC-BY-4.0",
+        "attribution": "THU-COAI ComplexBench (Wen et al., NeurIPS 2024)",
+        "redistribution": "Self-contained multi-constraint task adapted under CC-BY-4.0 License (evaluation code MIT).",
+        "family": "med-cb-chip-funding",
+        "adaptation": "Adapted semiconductor financing news rewrite constraints into a 4-company structured screening and investor-count aggregation task."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "请仅基于下方四家半导体企业的融资简报，不要调用任何外部工具，筛选出同时满足以下 3 项条件的企业，并严格输出单行 JSON：{\"qualifiedCodes\":[按字母升序排列的企业代号],\"totalInvestors\":入选企业的投资方总数,\"primaryUse\":\"...\"}。\n筛选条件：\n1) 融资轮次必须属于「战略融资」或「A+轮」（不含天使轮与Pre-A轮）；\n2) 核心平台必须明确支持「移动机器人」场景；\n3) 本轮披露的投资机构数量不少于 2 家。\n（注：若最终仅有 1 家企业入选，primaryUse 填写该企业简报中的「资金用途简称」原文；若有 2 家及以上入选，按企业代号升序将各自的「资金用途简称」用半角斜杠 \"/\" 无空格拼接。）\n\n【简报列表】\n- 代号 NV-01（神顶微电子）：完成数千万元战略融资，投资方为深高投集团、昆山发展基金（共2家）；基于 SmartFusion 3D 感知融合 SoC 平台，面向移动机器人与 AR/VR 场景；资金用途简称：感知芯片量产推广。\n- 代号 NV-02（凌光传感）：完成 3000 万元 Pre-A 轮融资，投资方为苏创投、蓝湖资本（共2家）；主攻车载激光雷达接收端芯片，适配移动机器人与无人配送车；资金用途简称：车规产线认证。\n- 代号 NV-03（炬芯智控）：完成 5000 万元 A+轮融资，投资方为金石基金（共1家）；研发低功耗电机驱动 SoC，服务移动机器人关节模组；资金用途简称：华南研发中心扩建。\n- 代号 NV-04（星眸视觉）：完成 8000 万元 A+轮融资，投资方为国投创业、耀途资本、临港科创（共3家）；自研双目事件相机融合芯片，支持高速移动机器人避障与工业检测；资金用途简称：多模态固件研发。",
+      "required": [
+        "\"qualifiedCodes\":[\"NV-01\",\"NV-04\"]",
+        "\"totalInvestors\":5",
+        "感知芯片量产推广/多模态固件研发"
+      ],
+      "forbidden": [
+        "\"NV-02\"",
+        "\"NV-03\"",
+        "\"totalInvestors\":2",
+        "\"totalInvestors\":7",
+        "\"totalInvestors\":8"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h20",
+      "provenance": {
+        "kind": "original",
+        "family": "med-orig-fsm-seathold",
+        "source": "Author-created concert seat reservation TTL state trace",
+        "adaptation": "Event-log state replay with 10-minute hold expiration and late-payment rejection."
+      },
+      "tier": "medium",
+      "contrast": "routine",
+      "prompt": "请按下方票务锁座规则推演座位 S1、S2、S3 在 10:30 时刻的最终归属（不调用任何工具）。\n【规则】：\n1) 座位初始均为 FREE；收到 HOLD(user, t) 时，若座位当前为 FREE（或上一笔 HOLD 在时刻 <= t 恰好已满 10 分钟自动过期），则锁定给 user，有效期至 t + 10 分钟（含端点 t+10m 仍视为已过期，可被新 HOLD 抢占，且原持有人在 >= t+10m 发起的 PAY 一律失败）；\n2) 若座位在有效锁定期内（严格早于 t+10m）收到同一 user 的 PAY(user, t)，则永久变为 SOLD:user，后续任何 HOLD/RELEASE 均无效；\n3) 若在有效锁定期内收到同一 user 的 RELEASE(user, t)，座位立即回到 FREE。\n仅输出纯 JSON：{\"S1\":\"SOLD:某人或HOLD:某人或FREE\",\"S2\":\"...\",\"S3\":\"...\",\"rejectedPays\":被拒支付次数整数}。\n\n【事件日志】\n- 10:00 HOLD(S1, alice)\n- 10:04 HOLD(S2, bob)\n- 10:08 HOLD(S1, carol)\n- 10:10 PAY(S1, alice)\n- 10:11 HOLD(S1, carol)\n- 10:12 RELEASE(S2, bob)\n- 10:13 HOLD(S2, dave)\n- 10:19 PAY(S2, dave)\n- 10:22 HOLD(S3, eve)\n- 10:28 PAY(S1, carol)",
+      "required": [
+        "\"S1\":\"FREE\"",
+        "\"S2\":\"SOLD:dave\"",
+        "\"S3\":\"HOLD:eve\"",
+        "\"rejectedPays\":2"
+      ],
+      "forbidden": [
+        "\"S1\":\"SOLD:alice\"",
+        "\"S1\":\"SOLD:carol\"",
+        "\"S3\":\"FREE\"",
+        "\"rejectedPays\":1",
+        "\"rejectedPays\":0"
+      ]
+    },
+    {
+      "caseId": "rt-v3-hm01",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-med-linecard-wirelength",
+        "source": "Solver-verified 6-linecard linear arrangement puzzle",
+        "adaptation": "1D minimum linear wirelength placement under adjacency exclusion."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "不调用工具。将 N1–N6 六块业务线卡装入水平机框槽位 1..6（每槽一块），最小化跳线加权距离和 sum(w * |pos(u) - pos(v)|)：\n流量权重：N1-N3:8, N4-N6:8, N3-N5:7, N2-N5:6, N2-N4:5, N1-N2:4, N5-N6:4, N1-N6:2。\n约束：N1 固定在槽位 1；pos(N2) < pos(N4)；N3 与 N6 禁止相邻。\n仅输出纯 JSON（按槽位 1..6）：{\"linecards\":[\"N1\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"minCableScore\":int}。",
+      "jsonExpect": {
+        "linecards": [
+          "N1",
+          "N3",
+          "N5",
+          "N2",
+          "N6",
+          "N4"
+        ],
+        "minCableScore": 67
+      },
+      "required": [
+        "\"linecards\":[\"N1\",\"N3\",\"N5\",\"N2\",\"N6\",\"N4\"]",
+        "\"minCableScore\":67"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-hm02",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-med-lru-writeback-trace",
+        "source": "Deterministic 3-way LRU write-back cache trace",
+        "adaptation": "10-access write-allocate LRU state and dirty eviction cycle trace."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "No tools. Simulate an empty 3-line fully-associative LRU write-back, write-allocate cache across 10 operations:\n1:(R,P), 2:(W,Q), 3:(W,R), 4:(R,P), 5:(W,S), 6:(R,Q), 7:(W,T), 8:(R,S), 9:(W,P), 10:(R,R).\nRules: Hit = 1 cycle (updates MRU; W marks line dirty). Miss = 10 cycles fetch (if full, evict LRU first: clean eviction +0 cycles, dirty eviction +6 cycles write-back; W miss inserts line dirty, R miss clean).\nOutput ONLY JSON: {\"mruOrder\":[\"...\",\"...\",\"...\"],\"hitCount\":int,\"dirtyWritebacks\":int,\"totalCycles\":int}.",
+      "jsonExpect": {
+        "mruOrder": [
+          "R",
+          "P",
+          "S"
+        ],
+        "hitCount": 2,
+        "dirtyWritebacks": 3,
+        "totalCycles": 100
+      },
+      "required": [
+        "\"mruOrder\":[\"R\",\"P\",\"S\"]",
+        "\"hitCount\":2",
+        "\"dirtyWritebacks\":3",
+        "\"totalCycles\":100"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-hm03",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-med-dualcap-module-knapsack",
+        "source": "Solver-verified dual-resource GPU module selection puzzle",
+        "adaptation": "7-module VRAM+bandwidth knapsack with prerequisite, exclusion, and pairwise synergy."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "勿调用工具。在显存上限 <= 25GB 且总线带宽上限 <= 17Gbps 下从 E1–E7 选取子集最大化净吞吐分 maxScore：\n- E1:(8G,5Gbps,分25) ｜ E2:(7G,6Gbps,分22) ｜ E3:(9G,6Gbps,分29) ｜ E4:(6G,4Gbps,分18)\n- E5:(10G,7Gbps,分32) ｜ E6:(5G,4Gbps,分16) ｜ E7:(6G,5Gbps,分21)\n耦合约束：选 E5 必须同选 E4；E1 与 E3 互斥；同选 E3 与 E7 额外 +9 分；同选 E2 与 E6 扣 6 分。\n仅输出纯 JSON：{\"modules\":[升序],\"usedVram\":int,\"usedBw\":int,\"maxScore\":int}。",
+      "jsonExpect": {
+        "modules": [
+          "E2",
+          "E3",
+          "E7"
+        ],
+        "usedVram": 22,
+        "usedBw": 17,
+        "maxScore": 81
+      },
+      "required": [
+        "\"modules\":[\"E2\",\"E3\",\"E7\"]",
+        "\"usedVram\":22",
+        "\"usedBw\":17",
+        "\"maxScore\":81"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-hm04",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-med-microwave-channel-span",
+        "source": "Solver-verified 6-link microwave frequency assignment puzzle",
+        "adaptation": "Frequency guard-band coloring minimizing 5*maxChannel + channel sum."
+      },
+      "tier": "medium",
+      "contrast": "multi-constraint",
+      "prompt": "Without tools, assign positive integer channels (>= 1) to 6 microwave links R1..R6 to MINIMIZE spectrum score = 5 * maxChannel + (R1+R2+R3+R4+R5+R6):\n- Guard bands: |R1-R2|>=3, |R2-R3|>=3, |R4-R5|>=3, |R5-R6|>=3, |R1-R4|>=2, |R3-R5|>=2, |R2-R6|>=2.\n- Band plan: R1 must be even and strictly less than R4 (R1 < R4); neither R4 nor R6 may use channel 1; repeater pair requires R2 == R5.\nOutput ONLY JSON: {\"channels\":{\"R1\":int,\"R2\":int,\"R3\":int,\"R4\":int,\"R5\":int,\"R6\":int},\"maxChannel\":int,\"spectrumScore\":int}.",
+      "jsonExpect": {
+        "channels": {
+          "R1": 4,
+          "R2": 1,
+          "R3": 4,
+          "R4": 6,
+          "R5": 1,
+          "R6": 4
+        },
+        "maxChannel": 6,
+        "spectrumScore": 50
+      },
+      "required": [
+        "\"channels\":{\"R1\":4,\"R2\":1,\"R3\":4,\"R4\":6,\"R5\":1,\"R6\":4}",
+        "\"maxChannel\":6",
+        "\"spectrumScore\":50"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-h32",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/zai-org/LongBench-v2",
+        "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
+        "itemId": "66ec56dd821e116aacb1cd0e",
+        "sourceContentHash": "2bb0cbd4125f5b67fb9a371f9cdebc950fcea58a0e94cb5fe3bd65df38c6a7e7",
+        "license": "Apache-2.0",
+        "attribution": "THUDM LongBench v2 (Bai et al., 2025)",
+        "redistribution": "Structure-adapted multi-document conflict/reasoning task under Apache-2.0 License.",
+        "family": "hard-lb-avd-orchestrator",
+        "adaptation": "Adapted AgentBench Android virtual-device concurrency and lifecycle QA into a 4-section scheduler specification and OOM postmortem reconciliation."
+      },
+      "tier": "hard",
+      "contrast": "multi-doc-conflict",
+      "prompt": "Read the three architecture documents and host profile below without calling any external tools. Calculate the exact concurrency limits and lifecycle hook settings for cluster pool `mobile-eval-prod`.\nRespond with ONLY valid JSON:\n{\"perWorkerMb\":int,\"usablePoolMb\":int,\"memBoundWorkers\":int,\"cpuBoundWorkers\":int,\"effectiveMaxWorkers\":int,\"perCaseHook\":\"...\"}\n\n====================================================================\nSECTION 1 — SANDBOX WORKER ORCHESTRATOR v1.4 BASE DESIGN\n====================================================================\nEach mobile evaluation worker runs an Android Virtual Device (AVD) paired with an ADB controller container on a bare-metal Linux host:\n- Host Memory Formula (v1.4):\n  `usablePoolMb = totalHostMb - osReserveMb`\n  where `osReserveMb = 8192`.\n- Per-Worker Footprint (v1.4):\n  `perWorkerMb = avdGuestMb + adbSidecarMb`\n  where `avdGuestMb = 4096` and `adbSidecarMb = 1024` (total `5120 MB`).\n- Memory-Bound Worker Limit:\n  `memBoundWorkers = floor(usablePoolMb / perWorkerMb)`.\n- CPU-Bound Worker Limit (v1.4):\n  `cpuBoundWorkers = floor(physicalCores * 1.5)`.\n- Effective Concurrency:\n  `effectiveMaxWorkers = min(memBoundWorkers, cpuBoundWorkers)`.\n- Lifecycle Hooks (v1.4):\n  Three hooks exist in `TaskRunner`:\n  1) `wipe_userdata_and_reboot_avd` — resets mutable state inside the running Docker worker while keeping the container daemon alive.\n  2) `stop_avd_and_kill_docker` — terminates both the emulator and the host Docker daemon.\n  3) `warm_snapshot_revert` — reverts QEMU Copy-on-Write RAM snapshot in 4 seconds without restarting Docker.\n\n====================================================================\nSECTION 2 — RFC-042: NESTED KVM HEADROOM & SNAPSHOT ISOLATION\n====================================================================\nAdopted after cross-case state leakage and host swap thrashing:\n1. Nested Hypervisor Reserve: When `nestedKvm == true`, the host kernel requires an additional `12288 MB` page-table & IOMMU reserve on top of `osReserveMb`, PLUS each worker incurs `512 MB` QEMU hypervisor overhead added to `perWorkerMb`.\n2. Lifecycle Hook Rule:\n   - Calling `stop_avd_and_kill_docker` between individual test cases is STRICTLY PROHIBITED because killing the Docker daemon aborts sibling concurrent workers on the same host (it belongs exclusively in `shutdown_cluster`).\n   - Between test cases (`perCaseHook`), the runner defaults to `warm_snapshot_revert` for speed, EXCEPT when `encryptedStorage == true`, where CoW RAM snapshots corrupt dm-crypt keys and the runner MUST fall back to `wipe_userdata_and_reboot_avd`!\n\n====================================================================\nSECTION 3 — INCIDENT POSTMORTEM #PM-19 MANDATORY PATCHES\n====================================================================\nFollowing an OOM-killer incident during high-FPS GUI trajectory recording, the SRE team merged two mandatory overrides effective immediately:\n1. Screen-Capture Sidecar Expansion: Whenever `videoTrace == true`, ffmpeg frame buffering raises `adbSidecarMb` from `1024 MB` to `1792 MB` (an increase of `+768 MB` per worker). Furthermore, if `highDpi == true` AND `videoTrace == true`, `avdGuestMb` also increases from `4096 MB` to `4608 MB` (`+512 MB` VRAM carve-out).\n2. Coordinator Core Carve-Out & Thermal Throttling Cap:\n   - Before applying the `1.5x` multiplier for `cpuBoundWorkers`, `2` physical cores are subtracted from `physicalCores` to isolate the host trace-aggregator daemon (i.e., `availCores = physicalCores - 2`, then `floor(availCores * 1.5)`).\n   - Additionally, if `ambientInletC >= 28`, thermal protection subtracts `3` workers from that computed `cpuBoundWorkers` value!\n\n====================================================================\nSECTION 4 — PRODUCTION HOST PROFILE: mobile-eval-prod\n====================================================================\n- `totalHostMb`: 131072 (128 GiB)\n- `physicalCores`: 14\n- `nestedKvm`: true\n- `videoTrace`: true\n- `highDpi`: true\n- `encryptedStorage`: true\n- `ambientInletC`: 29",
+      "required": [
+        "\"perWorkerMb\":6912",
+        "\"usablePoolMb\":110592",
+        "\"memBoundWorkers\":16",
+        "\"cpuBoundWorkers\":15",
+        "\"effectiveMaxWorkers\":15",
+        "\"perCaseHook\":\"wipe_userdata_and_reboot_avd\""
+      ],
+      "forbidden": [
+        "\"perWorkerMb\":6400",
+        "\"effectiveMaxWorkers\":16",
+        "\"cpuBoundWorkers\":18",
+        "\"perCaseHook\":\"warm_snapshot_revert\"",
+        "\"perCaseHook\":\"stop_avd_and_kill_docker\""
+      ]
+    },
+    {
+      "caseId": "rt-v3-h35",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/zai-org/LongBench-v2",
+        "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
+        "itemId": "66f40b9c821e116aacb30a99",
+        "sourceContentHash": "5bff212a06a2681dfa83706e0c67c5de1f23dbe9ac6e85e19dd74825723dea5c",
+        "license": "Apache-2.0",
+        "attribution": "THUDM LongBench v2 (Bai et al., 2025)",
+        "redistribution": "Structure-adapted multi-document conflict/reasoning task under Apache-2.0 License.",
+        "family": "hard-lb-fund-waterfall",
+        "adaptation": "Adapted alternative-asset financial report comparison into a 4-document LPA waterfall, broken-deal fee-offset amendment, and indemnity carry-escrow calculation."
+      },
+      "tier": "hard",
+      "contrast": "multi-doc-conflict",
+      "prompt": "Compute the exact Year-5 Final Liquidation Waterfall distributions (in integer $M) for Apex Infrastructure Fund IV using ONLY Documents 1–4 below (do not call any tools).\nOutput ONLY valid JSON:\n{\"netMgmtFeesChargedM\":int,\"returnOfCapitalTierM\":int,\"lpTotalCashM\":int,\"gpImmediateCashM\":int,\"gpEscrowHoldbackM\":int}\n\n====================================================================\nDOCUMENT 1 — LIMITED PARTNERSHIP AGREEMENT (ARTICLE 6: WATERFALL)\n====================================================================\nApex Infrastructure Fund IV (\"the Fund\") closed with Committed Capital = $200M for a 5-year lifecycle (Years 1–3 Investment Period; Years 4–5 Harvest Period).\n1. Gross Management Fees:\n   - Years 1–3 (3 annual periods): 2.0% per annum of Committed Capital ($200M).\n   - Years 4–5 (2 annual periods): 1.5% per annum of \"Active Unreturned Invested Cost\" measured entering Year 4 (defined as `TotalInvestedDealsCost` minus any permanent Deal Impairment Write-Offs booked on or before the end of Year 3).\n2. Return-of-Capital Base (\"Tier-1 Basis\"):\n   Under European Whole-Fund Waterfall accounting, before the General Partner (GP) earns any Carried Interest, Limited Partners (LPs) must first receive 100% of:\n   `Tier1Basis = TotalInvestedDealsCost + NetMgmtFeesCharged`\n   (where `NetMgmtFeesCharged` equals cumulative 5-year Gross Management Fees minus the Fee Offset Credit from Document 2).\n3. Preferred Return Hurdle (\"Tier-2 Hurdle\"):\n   Next, 100% of remaining Distributable Cash goes to LPs until LPs receive a cumulative Preferred Return equal to a flat `25%` of `TotalInvestedDealsCost` (calculated strictly on `TotalInvestedDealsCost`, excluding management fees).\n4. 100% GP Catch-Up (\"Tier-3 Catch-Up\"):\n   Next, 100% of remaining Distributable Cash goes to GP until GP's Tier-3 allocation equals `25%` of the Tier-2 Hurdle dollar amount (bringing GP to 20% of combined Tier-2 + Tier-3 profits).\n5. Residual 80/20 Split (\"Tier-4 Split\"):\n   Any Distributable Cash remaining above Tier 3 is split `80%` to LPs and `20%` to GP.\n\n====================================================================\nDOCUMENT 2 — SIDE-LETTER OMNIBUS AMENDMENT (MONITORING FEE OFFSET)\n====================================================================\nGP collects portfolio-company monitoring and transaction advisory fees (\"GrossDealFees\") directly from portfolio companies. Under Amendment #1:\n- First, audited Broken-Deal Diligence Expenses (\"BrokenDealExp\") paid by GP on unconsummated bids are deducted from `GrossDealFees`.\n- Second, exactly `80%` of the remaining net fee pool (`0.80 * (GrossDealFees - BrokenDealExp)`) is credited as a Fee Offset that directly reduces cumulative `NetMgmtFeesCharged` billed to the Fund!\n\n====================================================================\nDOCUMENT 3 — ENVIRONMENTAL INDEMNITY ESCROW DIRECTIVE\n====================================================================\nIf at liquidation any exited portfolio company carries an open buyer environmental-indemnity claim window (`openEnvIndemnity == true`):\n- LPs still receive `100%` of their allocated waterfall tiers (Tier 1 + Tier 2 + LP's 80% of Tier 4) immediately in cash (`lpTotalCashM`).\n- However, `30%` of GP's total profit allocation (i.e., `30%` of [Tier-3 Catch-Up + GP's 20% of Tier 4]) MUST be withheld into a restricted `CarryEscrow` account (`gpEscrowHoldbackM`), and only the remaining `70%` is wired to GP immediately in cash (`gpImmediateCashM`)!\n\n====================================================================\nDOCUMENT 4 — AUDITED YEAR-5 FINAL LIQUIDATION LEDGER\n====================================================================\n- Committed Capital: $200M (5-year total term: 3 Investment years + 2 Harvest years)\n- `TotalInvestedDealsCost` across Deals A, B, and C: $160M\n- Permanent Deal Impairment Write-Off booked at end of Year 3 on Deal C: $60M (no other write-offs or pre-Year-4 principal returns occurred)\n- Cumulative 5-year `GrossDealFees` collected by GP: $10.0M\n- Cumulative 5-year `BrokenDealExp` incurred on dead bids: $2.5M\n- Total Distributable Cash available at Year-5 final liquidation: $269M\n- Deal B buyer environmental-indemnity claim window status: `openEnvIndemnity = true`",
+      "required": [
+        "\"netMgmtFeesChargedM\":9",
+        "\"returnOfCapitalTierM\":169",
+        "\"lpTotalCashM\":249",
+        "\"gpImmediateCashM\":14",
+        "\"gpEscrowHoldbackM\":6"
+      ],
+      "forbidden": [
+        "\"netMgmtFeesChargedM\":7",
+        "\"netMgmtFeesChargedM\":15",
+        "\"returnOfCapitalTierM\":160",
+        "\"gpImmediateCashM\":20",
+        "\"lpTotalCashM\":247"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h36",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/zai-org/LongBench-v2",
+        "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
+        "itemId": "66f94f9ebb02136c067c4fde",
+        "sourceContentHash": "5db7de95ece097c8110a8cef485f950b37077d8a806fc83975f1db3537aa7995",
+        "license": "Apache-2.0",
+        "attribution": "THUDM LongBench v2 (Bai et al., 2025)",
+        "redistribution": "Structure-adapted multi-document conflict/reasoning task under Apache-2.0 License.",
+        "family": "hard-lb-health-grants",
+        "adaptation": "Adapted multi-year public health crisis-to-permanent digital strategy reports into a 4-section grant reconciliation charter with rural retention and utilization clawbacks."
+      },
+      "tier": "hard",
+      "contrast": "multi-doc-conflict",
+      "prompt": "Reconcile the four public-health governance sections below using ONLY the provided text (do not call any external tools). Compute the exact FY2025 Net State Disbursement (in integer $M) for each of the four Local Health Districts (NorthMetro, WestPlains, SouthCoast, Riverina) and their combined total.\nReply with ONLY a valid JSON object:\n{\"NorthMetro\":int,\"WestPlains\":int,\"SouthCoast\":int,\"Riverina\":int,\"totalNetDisbursementM\":int}\n\n====================================================================\nSECTION 1 — FY2024 EMERGENCY DIGITAL & ACUTE SURGE SCHEDULE (BASELINE)\n====================================================================\nDuring the FY2024 public-health response cycle, the Ministry funded Local Health Districts (LHDs) through two temporary crisis envelopes rather than permanent baseline appropriations:\n1. Emergency Telehealth Envelope (ETE): Funded virtual triage kiosks, remote ICU telemetry, and encrypted clinician video consults.\n2. Acute Surge Envelope (ASE): Funded short-term mobile respiratory clinics and agency nurse overtime pools.\n\nEach LHD carries a statutory geographic designation—\"Metropolitan\", \"Regional-Tier-1\", or \"Remote-Tier-2\"—and recorded audited FY2024 figures in the Ministry Ledger (Section 4). Under the original FY2024 Sunset Clause, 100% of both ETE and ASE were scheduled to expire at the close of 30 June 2024 unless superseded by structural legislation.\n\n====================================================================\nSECTION 2 — FY2025 STRUCTURAL HEALTH INNOVATION INTEGRATION ACT\n====================================================================\nTo transition crisis-era digital tools into sustainable permanent care without fiscal cliff disruptions, Parliament enacted the FY2025 Structural Integration Act (effective 1 July 2024), superseding Section 1's blanket sunset as follows:\n- Article 2.1 (Permanent Telehealth Conversion): Every LHD converts exactly 75% of its FY2024 ETE into a FY2025 Permanent Digital Baseline Grant (PDBG).\n- Article 2.2 (Acute Surge Phase-Out & Rural Exception): ASE expires to $0 for \"Metropolitan\" LHDs, converts at 25% of FY2024 ASE for \"Regional-Tier-1\" LHDs, and converts at 50% of FY2024 ASE for \"Remote-Tier-2\" LHDs. Call this converted amount the Retained Surge Supplement (RSS).\n- Article 2.3 (Gross Structural Entitlement): Before local co-funding deductions or audit adjustments, an LHD's Gross Entitlement equals PDBG + RSS.\n- Article 2.4 (Local Co-Funding Match Deducted from State Payout): To enforce local operational ownership, the Ministry deducts a mandatory 20% Local Co-Funding Match calculated on PDBG ONLY (never on RSS) when disbursing state cash, UNLESS exempted or modified under Treasury Circular #09 (Section 3). Thus, absent waivers or clawbacks, State Cash = Gross Entitlement - (0.20 * PDBG).\n\n====================================================================\nSECTION 3 — TREASURY AUDIT & CAPITAL RECLASSIFICATION CIRCULAR #09\n====================================================================\nTreasury Circular #09 governs cross-year reconciliation between FY2024 capital/reserve ledgers and FY2025 disbursements, taking precedence over Article 2.4 where triggered:\n- Rule 3.1 (EHR Cloud Migration Match Waiver): If an LHD's audited FY2024 Unified EHR Migration Capital Spend was >= $15M, its 20% Local Co-Funding Match on PDBG is completely waived (match deduction becomes $0)—SUBJECT TO Rule 3.2!\n- Rule 3.2 (Telehealth Utilization Performance Gate): Notwithstanding Rule 3.1, if an LHD's audited FY2024 Telehealth Consult Completion Rate was strictly below 70%, full match waiver is prohibited:\n  (a) If that LHD qualified for Rule 3.1 (EHR Spend >= $15M), its match deduction is only HALF-waived (i.e., Ministry deducts 10% of PDBG instead of 20% or 0%);\n  (b) If that LHD did NOT qualify for Rule 3.1 (EHR Spend < $15M), it pays the full 20% match on PDBG PLUS an under-utilization penalty deduction of $3M.\n- Rule 3.3 (Unspent Crisis Reserve Clawback & Remote Shield): Any LHD holding Unspent FY2024 Crisis Reserves > $6M has the excess portion above $6M (i.e., UnspentReserve - 6) clawed back (subtracted dollar-for-dollar from FY2025 State Cash), EXCEPT \"Remote-Tier-2\" LHDs are allowed to retain up to $10M before clawback applies (so for Remote-Tier-2, only UnspentReserve - 10, if positive, is subtracted).\n- Rule 3.4 (Digital Equity Innovation Top-Up): Any \"Regional-Tier-1\" or \"Remote-Tier-2\" LHD that achieved a Telehealth Consult Completion Rate >= 80% receives an unconditional +$4M Innovation Top-Up added to its FY2025 Net State Disbursement (\"Metropolitan\" LHDs are ineligible even if >= 80%).\n\n====================================================================\nSECTION 4 — AUDITED FY2024 DISTRICT LEDGER ($ MILLIONS & RATES)\n====================================================================\n1. NorthMetro LHD\n   - Geographic Designation: Metropolitan\n   - FY2024 ETE: $80M | FY2024 ASE: $40M\n   - FY2024 Unified EHR Migration Capital Spend: $18M\n   - FY2024 Telehealth Consult Completion Rate: 82%\n   - Unspent FY2024 Crisis Reserves: $9M\n\n2. WestPlains LHD\n   - Geographic Designation: Regional-Tier-1\n   - FY2024 ETE: $40M | FY2024 ASE: $24M\n   - FY2024 Unified EHR Migration Capital Spend: $16M\n   - FY2024 Telehealth Consult Completion Rate: 65%\n   - Unspent FY2024 Crisis Reserves: $8M\n\n3. SouthCoast LHD\n   - Geographic Designation: Regional-Tier-1\n   - FY2024 ETE: $40M | FY2024 ASE: $16M\n   - FY2024 Unified EHR Migration Capital Spend: $11M\n   - FY2024 Telehealth Consult Completion Rate: 84%\n   - Unspent FY2024 Crisis Reserves: $5M\n\n4. Riverina LHD\n   - Geographic Designation: Remote-Tier-2\n   - FY2024 ETE: $20M | FY2024 ASE: $20M\n   - FY2024 Unified EHR Migration Capital Spend: $9M\n   - FY2024 Telehealth Consult Completion Rate: 66%\n   - Unspent FY2024 Crisis Reserves: $13M",
+      "required": [
+        "\"NorthMetro\":57",
+        "\"WestPlains\":31",
+        "\"SouthCoast\":32",
+        "\"Riverina\":16",
+        "\"totalNetDisbursementM\":136"
+      ],
+      "forbidden": [
+        "\"NorthMetro\":61",
+        "\"WestPlains\":34",
+        "\"Riverina\":12",
+        "\"Riverina\":19",
+        "\"totalNetDisbursementM\":140"
+      ]
+    },
+    {
+      "caseId": "rt-v3-h37",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/zai-org/LongBench-v2",
+        "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
+        "itemId": "66f2a414821e116aacb2a3af",
+        "sourceContentHash": "a391f7771f314a26ccf1eb7c756b4737346dd5ccc418a86aafa181afef200f9c",
+        "license": "Apache-2.0",
+        "attribution": "THUDM LongBench v2 (Bai et al., 2025)",
+        "redistribution": "Structure-adapted multi-document conflict/reasoning task under Apache-2.0 License.",
+        "family": "hard-lb-stewardship",
+        "adaptation": "Adapted clinical microbiology isolate table QA into a 4-section ICU empirical antibiotic selection, reserve-unlock, bacteremia contraindication, and renal dosing protocol."
+      },
+      "tier": "hard",
+      "contrast": "multi-doc-conflict",
+      "prompt": "Determine the unique compliant empirical regimen and exact Day-1 / Day-2 total milligram doses for Case #ICU-88 using ONLY the four clinical stewardship sections below (do not call any tools).\nOutput ONLY valid JSON:\n{\"selectedAgent\":\"...\",\"resistancePct\":int,\"requiresNephroCosign\":boolean,\"day1TotalMg\":int,\"day2TotalMg\":int}\n\n====================================================================\nSECTION 1 — Q3 HOSPITAL CUMULATIVE ANTIBIOGRAM (RESISTANT ISOLATE COUNTS)\n====================================================================\nTable lists the number of RESISTANT isolates out of N total tested isolates per ward-pathogen cohort (`resistancePct = (resistantCount / N) * 100`):\n\nCohort A: `acinetobacter_icu` (Total tested isolates N = 200)\n- `meropenem`:              38 resistant\n- `imipenem`:               32 resistant\n- `amikacin`:               34 resistant\n- `cefoperazone_sulbactam`: 44 resistant\n- `colistin`:               12 resistant\n- `tigecycline`:             8 resistant\n\nCohort B: `enterobacter_ward` (Total tested isolates N = 100)\n- `meropenem`:               3 resistant\n- `imipenem`:                4 resistant\n- `amikacin`:                6 resistant\n- `cefoperazone_sulbactam`: 14 resistant\n- `colistin`:                9 resistant\n- `tigecycline`:              5 resistant\n\n====================================================================\nSECTION 2 — EMPIRICAL MONOTHERAPY STEWARDSHIP CHARTER\n====================================================================\n1. Susceptibility Ceiling: An antimicrobial agent may be prescribed for empirical monotherapy ONLY if its cohort-specific `resistancePct` is strictly less than 15% (`< 15%`).\n2. Reserve-Tier Gate: `meropenem`, `imipenem`, `amikacin`, and `cefoperazone_sulbactam` are Tier-1/Tier-2 unrestricted ICU agents. `colistin` and `tigecycline` are Tier-3 Restricted Reserve agents. Tier-3 agents are LOCKED OUT of empirical selection UNLESS zero unrestricted agents meet the `< 15%` resistance ceiling for that patient's cohort.\n3. Tie-Breaking Rule: When two or more unlocked, clinically non-contraindicated agents satisfy `< 15%`, select the one with the lowest `resistancePct`.\n\n====================================================================\nSECTION 3 — SITE CONTRAINDICATION & RENAL PK/PD DOSING ADDENDUM\n====================================================================\nSection 3 overrides naive tie-breaking whenever anatomical site or renal clearance constraints apply:\n1. Bacteremia Serum-Concentration Contraindication: `tigecycline` distributes rapidly into tissues with low peak plasma levels (< 1 mg/L); therefore, `tigecycline` is STRICTLY CONTRAINDICATED whenever primary or secondary bloodstream infection is suspected (`suspectedBsi == true`), regardless of its low in-vitro resistance percentage!\n2. Beta-Lactam Allergy Cross-Reactivity: Patients with documented anaphylaxis to penicillins/cephalosporins cannot receive `cefoperazone_sulbactam`, though carbapenems remain permitted under monitored test-dosing.\n3. Standard vs Renal-Impaired Dosing (`20 <= eGFR <= 39 mL/min`, not on CRRT):\n   - `meropenem`: Standard 3000 mg/day; in eGFR 20–39 drops to 1500 mg/day (no extra loading dose, so Day 1 = 1500 mg, Day 2 = 1500 mg); `requiresNephroCosign = false`.\n   - `amikacin`: Standard 1000 mg/day; in eGFR 20–39 drops to 500 mg q24h; `requiresNephroCosign = true`.\n   - `colistin` (dosed in mg of Colistin Base Activity, CBA):\n     * Standard renal function (eGFR >= 60): 300 mg loading dose on Day 1 + first 150 mg maintenance dose 12h later on Day 1 (= 450 mg Day 1), followed by 300 mg/day maintenance on Day 2+.\n     * Renal impairment (eGFR 20–39, CRRT-off): `requiresNephroCosign = true`. Per PK/PD Addendum 3.4, the Day-1 initial loading dose of 300 mg CBA MUST still be administered unreduced at h=0, and in eGFR 20–39 the maintenance schedule starts ONLY at h=24 (i.e., ZERO additional maintenance dose on Day 1!), at a reduced daily maintenance total of 160 mg/day CBA (80 mg q12h) on Day 2 and onward!\n   - `tigecycline`: 100 mg load + 50 mg at h=12 on Day 1 (= 150 mg Day 1), then 100 mg/day on Day 2+ regardless of eGFR; `requiresNephroCosign = false`.\n\n====================================================================\nSECTION 4 — PATIENT CASE #ICU-88\n====================================================================\n- Ward / Suspected Cohort: `acinetobacter_icu`\n- Clinical Presentation: Ventilator-associated pneumonia with positive peripheral blood-culture gram-negative coccobacilli (`suspectedBsi = true`)\n- Renal Function: `eGFR = 27 mL/min`, CRRT = off\n- Allergies: None",
+      "required": [
+        "\"selectedAgent\":\"colistin\"",
+        "\"resistancePct\":6",
+        "\"requiresNephroCosign\":true",
+        "\"day1TotalMg\":300",
+        "\"day2TotalMg\":160"
+      ],
+      "forbidden": [
+        "\"selectedAgent\":\"tigecycline\"",
+        "\"selectedAgent\":\"imipenem\"",
+        "\"resistancePct\":12",
+        "\"day1TotalMg\":450",
+        "\"day1TotalMg\":160"
+      ]
+    },
+    {
+      "caseId": "rt-v3-hb01",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-subsea-buoy-vessel-repair",
+        "source": "Solver-verified subsea cable vessel zone repair puzzle",
+        "adaptation": "6-zone fleet reassignment minimizing weighted mobilization penalty under splice handoff (<880B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "Without calling tools, reassign cable-repair vessels {V1, V2, V3, V4, V5} across 6 subsea buoy zones U1..U6 to MINIMIZE mobilization penalty (changing Ui from draft adds [4, 2, 3, 4, 2, 3][i]):\n- Draft plan: U1=V1, U2=V2, U3=V4, U4=V3, U5=V5, U6=V1.\n- Every vessel covers >=1 zone (one vessel covers 2 zones with index gap >= 3); consecutive zones cannot share a vessel.\n- Weather limits: V1 is barred from U1 and U6; V1 and V3 cannot cover adjacent zones.\n- Splice handoff: for at least one k in 1..5, Uk=V2 and U_{k+1}=V4.\n- Positioning: V3 covers >=1 even zone (U2, U4, or U6), and V3's first zone precedes V4's first zone.\nReply ONLY with JSON: {\"zones\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"twoZoneVessel\":\"...\",\"minPenalty\":int}.",
+      "jsonExpect": {
+        "zones": [
+          "V3",
+          "V2",
+          "V4",
+          "V1",
+          "V5",
+          "V3"
+        ],
+        "twoZoneVessel": "V3",
+        "minPenalty": 11
+      },
+      "required": [
+        "\"zones\":[\"V3\",\"V2\",\"V4\",\"V1\",\"V5\",\"V3\"]",
+        "\"twoZoneVessel\":\"V3\"",
+        "\"minPenalty\":11"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-hb02",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-windtunnel-wing-tardiness",
+        "source": "Solver-verified wind-tunnel aerodynamic test tardiness puzzle",
+        "adaptation": "6-model wind-tunnel scheduling defeating EDD and WSPT heuristics (<880B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "切勿调用工具。单座跨声速风洞自 t=0 起连续不抢占吹风测试 M1–M6 六具缩比机翼模型，求最小化加权超时罚分 sum(w_i * max(0, C_i - d_i))（C_i 为第 i 具吹风结束分钟）：\n- M1:(p=7, d=14, w=5)  ｜ M2:(p=5, d=9, w=3)  ｜ M3:(p=8, d=19, w=4)\n- M4:(p=11, d=18, w=6) ｜ M5:(p=6, d=28, w=7) ｜ M6:(p=4, d=22, w=5)\n测试规程：M3 须早于 M5 测试；M1 禁止排在末位（第 6 顺位）；禁止 M6 结束后紧接 M4（禁相邻 M6->M4）。\n仅返回 JSON：{\"schedule\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"minWeightedPenalty\":int}。",
+      "jsonExpect": {
+        "schedule": [
+          "M2",
+          "M1",
+          "M3",
+          "M6",
+          "M5",
+          "M4"
+        ],
+        "minWeightedPenalty": 166
+      },
+      "required": [
+        "\"schedule\":[\"M2\",\"M1\",\"M3\",\"M6\",\"M5\",\"M4\"]",
+        "\"minWeightedPenalty\":166"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-hb03",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-cryoem-cassette-7slot",
+        "source": "Solver-verified cryo-EM 7-slot cassette reallocation puzzle",
+        "adaptation": "7-cassette cryo-EM schedule repair with gap>=4 purge spacing (<880B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "Do not use tools. Reallocate cryo-EM lab groups {G1, G2, G3, G4, G5} across 7 autoloader slots C1..C7 to MINIMIZE dewars-reindexing cost (changing Ci from draft adds [2, 3, 2, 4, 2, 3, 3][i]):\n- Draft: C1=G1, C2=G2, C3=G3, C4=G4, C5=G5, C6=G2, C7=G1.\n- Each group occupies 1 or 2 slots (any repeated group requires slot-index gap >= 4); neighboring slots cannot match.\n- Vacuum locks: G1 cannot use C1 or C7; G5 cannot use C7; G2 and G5 cannot sit adjacent.\n- Reference grid: some k in 1..6 must have Ck=G4 and C_{k+1}=G2.\n- Ordering: G2 occupies C4 or C5, and G5's earliest slot precedes G3's earliest slot.\nReturn ONLY JSON: {\"cassette\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"minReindexCost\":int}.",
+      "jsonExpect": {
+        "cassette": [
+          "G5",
+          "G1",
+          "G3",
+          "G4",
+          "G2",
+          "G1",
+          "G3"
+        ],
+        "minReindexCost": 13
+      },
+      "required": [
+        "\"cassette\":[\"G5\",\"G1\",\"G3\",\"G4\",\"G2\",\"G1\",\"G3\"]",
+        "\"minReindexCost\":13"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-hb04",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-beamline-7shift-hamming-needle",
+        "source": "Solver-verified synchrotron beamline 7-shift Hamming repair puzzle",
+        "adaptation": "7-shift beamline schedule repair with 1 edit-4 needle vs 5 edit-5 local optima (<880B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "严禁调用工具。调整同步辐射束线站 B1–B7 七个实验班次的驻站科学家（顾、孟、许、邓、曹），使相对排班表草稿改动的班次数 changedCount 最少：\n1) 草稿：B1顾、B2曹、B3许、B4孟、B5邓、B6顾、B7孟。\n2) 五人每人值 1 或 2 班（值 2 班者两次下标差须 >= 4）；相邻两班禁同人。\n3) 顾禁排 B1，许禁排 B7；顾与曹禁止相邻。\n4) 须存在至少一处「孟紧接在邓的前一班」（Bk=孟 且 B(k+1)=邓）。\n5) B2 或 B4 至少一班排曹，且许首次值班严格早于顾首次值班。\n仅输出纯 JSON：{\"beamShifts\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"changedCount\":int}。",
+      "jsonExpect": {
+        "beamShifts": [
+          "许",
+          "曹",
+          "孟",
+          "邓",
+          "许",
+          "顾",
+          "孟"
+        ],
+        "changedCount": 4
+      },
+      "required": [
+        "\"beamShifts\":[\"许\",\"曹\",\"孟\",\"邓\",\"许\",\"顾\",\"孟\"]",
+        "\"changedCount\":4"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-hb05",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-ropeway-tower-crew-repair",
+        "source": "Solver-verified alpine ropeway tower inspection repair puzzle",
+        "adaptation": "6-tower crew schedule repair minimizing Hamming edits (<880B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "不调用任何工具。重排高山索道 P1–P6 六座支架塔的巡检班组（沈、韩、杨、朱、秦），使相对原计划改派的塔座数 modifiedCount 最少：\n1) 原计划：P1秦、P2沈、P3韩、P4杨、P5朱、P6秦。\n2) 五组每组至少检 1 座（恰 1 组检 2 座，且两座编号差 >= 3）；相邻两座禁派同组。\n3) 秦禁排 P1、P5 或 P6；沈与朱禁止相邻。\n4) 须存在至少一处「韩紧接在杨的前一座」（Pk=韩 且 P(k+1)=杨）。\n5) 朱至少检一座奇数号塔（P1/P3/P5），且杨首次出现塔号严格小于沈首次出现塔号。\n只输出纯 JSON：{\"towers\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"repeatCrew\":\"...\",\"modifiedCount\":int}。",
+      "jsonExpect": {
+        "towers": [
+          "朱",
+          "秦",
+          "韩",
+          "杨",
+          "沈",
+          "韩"
+        ],
+        "repeatCrew": "韩",
+        "modifiedCount": 4
+      },
+      "required": [
+        "\"towers\":[\"朱\",\"秦\",\"韩\",\"杨\",\"沈\",\"韩\"]",
+        "\"repeatCrew\":\"韩\"",
+        "\"modifiedCount\":4"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-hb06",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-cryostat-coax-quad-placement",
+        "source": "Solver-verified cryostat quadratic thermal placement puzzle",
+        "adaptation": "6-coax distance-squared minimization under crosstalk separation and center keep-out (<880B)."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "No external tools. Assign cryostat coax lines A1..A6 to flange ports 1..6 to MINIMIZE quadratic thermal load sum(w * (port(u) - port(v))^2):\nCouplings (u-v: w): A2-A6:7, A1-A4:6, A3-A5:6, A2-A3:5, A4-A6:5, A1-A5:4, A1-A2:4, A3-A6:3, A4-A5:3.\nConstraints: port(A1) < port(A6); port(A4) < port(A5); |port(A2) - port(A5)| >= 3; A3 cannot occupy middle ports 3 or 4.\nRespond ONLY with JSON (ports 1..6): {\"ports\":[\"...\",\"...\",\"...\",\"...\",\"...\",\"...\"],\"minThermalLoad\":int}.",
+      "jsonExpect": {
+        "ports": [
+          "A4",
+          "A1",
+          "A5",
+          "A6",
+          "A3",
+          "A2"
+        ],
+        "minThermalLoad": 191
+      },
+      "required": [
+        "\"ports\":[\"A4\",\"A1\",\"A5\",\"A6\",\"A3\",\"A2\"]",
+        "\"minThermalLoad\":191"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v3-hb07",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-canal-basin-barge-meet",
+        "source": "Solver-verified opposing canal reach scheduling puzzle",
+        "adaptation": "4-barge two-reach meet-pass scheduling with 3-min wake-flush reversal headway."
+      },
+      "tier": "hard",
+      "contrast": "multi-constraint",
+      "prompt": "Without calling tools, schedule 4 barges across a two-reach single-lane canal \"ReachA — PassingBasin (ample berth capacity) — ReachB\", given N1 has already entered ReachA first at t=0:\n- Northbound (ReachA -> Basin -> ReachB):\n  * N1: r=0, ReachA=9m, ReachB=11m, demurrage wt=4/m\n  * N2: r=5, ReachA=7m, ReachB=10m, demurrage wt=6/m\n- Southbound (ReachB -> Basin -> ReachA):\n  * S1: r=2, ReachB=8m, ReachA=10m, demurrage wt=5/m\n  * S2: r=4, ReachB=12m, ReachA=6m, demurrage wt=5/m\nRules: ReachA and ReachB hold at most 1 barge at a time. Same-direction followers enter with 0m gap once the reach clears; opposing-direction alternation (N->S or S->N) requires a 3-minute wake-flush gap after clearance. Barge delay = completionTime - (r + ReachA + ReachB).\nMinimize sum(wt * delay) and output ONLY JSON: {\"reachAOrder\":[\"N1\",\"...\",\"...\",\"...\"],\"reachBOrder\":[\"...\",\"...\",\"...\",\"...\"],\"minDemurrage\":int}.",
+      "jsonExpect": {
+        "reachAOrder": [
+          "N1",
+          "S1",
+          "S2",
+          "N2"
+        ],
+        "reachBOrder": [
+          "S1",
+          "S2",
+          "N1",
+          "N2"
+        ],
+        "minDemurrage": 260
+      },
+      "required": [
+        "\"reachAOrder\":[\"N1\",\"S1\",\"S2\",\"N2\"]",
+        "\"reachBOrder\":[\"S1\",\"S2\",\"N1\",\"N2\"]",
+        "\"minDemurrage\":260"
+      ],
+      "forbidden": []
+    },
+    {
+      "caseId": "rt-v32-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "hold-v32-go-select-cancel-leak",
+        "source": "Original Go concurrency and channel-semaphore cancellation trace authored from scratch for v3.2 blind holdout",
+        "adaptation": "Synthesized deterministic 4-worker unbuffered-result + semaphore starvation + deferred error-channel close trace with exact JSON verification"
+      },
+      "tier": "hard",
+      "prompt": "Trace this Go 1.22 function called with an uncancelled `context.Background()`, assuming the process stays alive for 5s after `runBatch` returns and channel wait queues are FIFO:\n```go\nfunc runBatch(parent context.Context) (int, error) {\n\tctx, cancel := context.WithCancel(parent)\n\tdefer cancel()\n\tresults := make(chan int)\n\terrs := make(chan error, 4)\n\tdefer close(errs)\n\tsem := make(chan struct{}, 2)\n\tfor id := 1; id <= 4; id++ { // goroutine id enters sem send at t = (id-1)ms\n\t\tgo func(id int) {\n\t\t\tsem <- struct{}{}\n\t\t\tdefer func() { <-sem }()\n\t\t\t_ = ctx\n\t\t\tif id == 2 { // works 14ms after acquiring sem, then sends error\n\t\t\t\terrs <- errors.New(\"bad\")\n\t\t\t\treturn\n\t\t\t}\n\t\t\t// works 30ms (id=1) or 20ms (id=3,4) after acquiring sem, then sends result\n\t\t\tresults <- id * 10\n\t\t}(id)\n\t}\n\tgot := 0\n\tfor i := 0; i < 4; i++ {\n\t\tselect {\n\t\tcase <-results:\n\t\t\tgot++\n\t\tcase err := <-errs:\n\t\t\treturn got, err\n\t\t}\n\t}\n\treturn got, nil\n}\n```\nAt `t = 5s`, how many of the 4 worker goroutines remain permanently blocked (`leakedGoroutines`), what integer `got` did `runBatch` return (`receivedCount`), and did `defer close(errs)` cause any runtime send-on-closed-channel panic (`panicsOnClose`)? Return ONLY JSON: `{\"leakedGoroutines\": <int>, \"receivedCount\": <int>, \"panicsOnClose\": <bool>}`.",
+      "required": [
+        "\"leakedGoroutines\": 3",
+        "\"receivedCount\": 0",
+        "\"panicsOnClose\": false"
+      ],
+      "forbidden": [
+        "\"leakedGoroutines\": 0",
+        "\"leakedGoroutines\": 1",
+        "\"leakedGoroutines\": 2",
+        "\"leakedGoroutines\": 4",
+        "\"receivedCount\": 1",
+        "\"panicsOnClose\": true"
+      ],
+      "jsonExpect": {
+        "leakedGoroutines": 3,
+        "receivedCount": 0,
+        "panicsOnClose": false
+      }
+    },
+    {
+      "caseId": "rt-v32-h02",
+      "provenance": {
+        "kind": "original",
+        "family": "hold-v32-epoll-et-tls-framing",
+        "source": "Original Linux EPOLLET + OpenSSL SSL_read record-buffering diagnosis authored from scratch for v3.2 blind holdout",
+        "adaptation": "Constructed coalesced dual-TLS-record segment with partial first-record read and missing SSL_pending/WANT_READ drain loop"
+      },
+      "tier": "hard",
+      "prompt": "诊断 Linux 非阻塞套接字（`EPOLLIN | EPOLLET`）配 OpenSSL 默认 `read_ahead=0` 的停滞问题：\n初始缓冲为空，单次 TCP 分段同时到达两条完整 TLS 1.3 记录：`seq=41`（明文 `2048B`）与 `seq=42`（明文 `512B`），触发一次 `epoll_wait` 唤醒。回调仅执行一次 `SSL_read(ssl, buf, 1024)`（`buf` 为 `1024B`，未循环读至 `SSL_ERROR_WANT_READ`，未调 `SSL_pending`），随即返回 `epoll_wait`，此后无新报文且连接不断开。\n`unreadPlaintextBytes` 为已到达分段中尚未写入 `buf` 的明文总字节数，`stalledRecordSeq` 为最早到达且仍有明文未交付完的记录 `seq`。仅输出 JSON：`{\"bytesReadFirstWake\": <int>, \"unreadPlaintextBytes\": <int>, \"willEpollWakeWithoutNewPacket\": <bool>, \"stalledRecordSeq\": <int>}`。",
+      "required": [
+        "\"bytesReadFirstWake\": 1024",
+        "\"unreadPlaintextBytes\": 1536",
+        "\"willEpollWakeWithoutNewPacket\": false",
+        "\"stalledRecordSeq\": 41"
+      ],
+      "forbidden": [
+        "\"bytesReadFirstWake\": 2048",
+        "\"unreadPlaintextBytes\": 512",
+        "\"unreadPlaintextBytes\": 1024",
+        "\"willEpollWakeWithoutNewPacket\": true",
+        "\"stalledRecordSeq\": 42"
+      ],
+      "jsonExpect": {
+        "bytesReadFirstWake": 1024,
+        "unreadPlaintextBytes": 1536,
+        "willEpollWakeWithoutNewPacket": false,
+        "stalledRecordSeq": 41
+      }
+    },
+    {
+      "caseId": "rt-v32-h03",
+      "provenance": {
+        "kind": "original",
+        "family": "hold-v32-kafka-rebalance-dup",
+        "source": "Original Kafka manual-offset rebalance replay and pre-DB webhook side-effect trace authored from scratch for v3.2 blind holdout",
+        "adaptation": "Modeled CommitFailedException revocation handoff from C1 to C2 with idempotent SQL INSERT IGNORE vs non-idempotent pre-insert SMS call"
+      },
+      "tier": "hard",
+      "prompt": "Trace a Kafka group (`cg-billing`, `enable.auto.commit=false`, `max.poll.records=4`) handoff on partition `P0`. Initially `P0`'s committed offset is `10`, MySQL table `ledger(event_id VARCHAR(16) PRIMARY KEY)` has `0` rows, and `P0` holds:\n- offset `10`: `eventId=\"E10\"`, `sms=false`\n- offset `11`: `eventId=\"E11\"`, `sms=true`\n- offset `12`: `eventId=\"E12\"`, `sms=true`\n- offset `13`: `eventId=\"E13\"`, `sms=true`\n\nPer record, a consumer runs 3 non-transactional steps in order:\n(a) If local rebalance-abort flag is set, break immediately.\n(b) If `sms=true`, POST to external SMS webhook (non-idempotent: sends an SMS on every call).\n(c) Auto-commit `INSERT IGNORE INTO ledger(event_id) VALUES (?)` (skips existing `event_id`).\n\n1. `C1` polls `[10..13]`, finishes (a)-(c) for `10` and `11`, hits rebalance-abort at step (a) of `12` (before SMS), and calls `commitSync({P0: 12})` on revoke, throwing `CommitFailedException`.\n2. `C2` receives `P0`, fetches from the broker's committed offset, finishes (a)-(c) for `[10..13]`, and commits `14`.\n\nReport `C2`'s fetch start offset (`c2StartOffset`), final row count in `ledger` (`dbRowCount`), and `eventId`s sent >=2 SMS messages across `C1`+`C2` (`duplicateSmsEventIds`). Return ONLY JSON: `{\"c2StartOffset\": <int>, \"dbRowCount\": <int>, \"duplicateSmsEventIds\": [\"<string>\"]}`.",
+      "required": [
+        "\"c2StartOffset\": 10",
+        "\"dbRowCount\": 4",
+        "\"duplicateSmsEventIds\": [\"E11\"]"
+      ],
+      "forbidden": [
+        "\"c2StartOffset\": 11",
+        "\"c2StartOffset\": 12",
+        "\"dbRowCount\": 3",
+        "\"dbRowCount\": 6",
+        "\"E10\"",
+        "\"E12\""
+      ],
+      "jsonExpect": {
+        "c2StartOffset": 10,
+        "dbRowCount": 4,
+        "duplicateSmsEventIds": [
+          "E11"
+        ]
+      }
+    },
+    {
+      "caseId": "rt-v32-h04",
+      "provenance": {
+        "kind": "original",
+        "family": "hold-v32-oauth-refresh-rotation-race",
+        "source": "Original OAuth 2.1 refresh token rotation and reuse-detection dual-tab race authored from scratch for v3.2 blind holdout",
+        "adaptation": "Combined 0ms-grace token family revocation on AS with stateless 300s JWT verification on RS across Tab1 and Tab2"
+      },
+      "tier": "hard",
+      "prompt": "诊断 OAuth 2.1 刷新令牌轮换竞态：\n1. 授权服 AS：刷新令牌单次有效（宽限 0ms）。收有效 `RT_k` 则标 `spent` 并签同族 `fam-9` 的 `(AT_{k+1}, RT_{k+1})` 回 200；收 `spent` 令牌触发重放检测，将 `fam-9` 全族 RT（含已签未用后继 RT）标 `revoked` 回 401；收 `revoked` 令牌亦回 401。\n2. 资源服 RS：`AT_*` 为无状态 JWT（TTL=300s），仅本地验签与验过期，不查吊销表。\n3. `Tab1`、`Tab2` 均持有效 `RT_1`（`fam-9`）。`t=10ms` AS 处理 `Tab1` 的 `RT_1` 签 `(AT_2, RT_2)`（`t=45ms` 达 `Tab1`）；`t=35ms` `Tab2` 携 `RT_1` 调 AS 刷新；`t=50s` `Tab1` 携 `AT_2` 调 RS；`t=310s` `Tab1` 携 `RT_2` 调 AS 刷新。\n仅输出 JSON：`{\"tab2RefreshHttp\": <int>, \"familyRevoked\": <bool>, \"at2WorksAtT50s\": <bool>, \"rt2RefreshSucceedsAtT310s\": <bool>}`。",
+      "required": [
+        "\"tab2RefreshHttp\": 401",
+        "\"familyRevoked\": true",
+        "\"at2WorksAtT50s\": true",
+        "\"rt2RefreshSucceedsAtT310s\": false"
+      ],
+      "forbidden": [
+        "\"tab2RefreshHttp\": 200",
+        "\"familyRevoked\": false",
+        "\"at2WorksAtT50s\": false",
+        "\"rt2RefreshSucceedsAtT310s\": true"
+      ],
+      "jsonExpect": {
+        "tab2RefreshHttp": 401,
+        "familyRevoked": true,
+        "at2WorksAtT50s": true,
+        "rt2RefreshSucceedsAtT310s": false
+      }
+    },
+    {
+      "caseId": "rt-v32-h05",
+      "provenance": {
+        "kind": "original",
+        "family": "hold-v32-dataloader-request-cache-stale",
+        "source": "Original GraphQL DataLoader per-request memoization cache staleness trace authored from scratch for v3.2 blind holdout",
+        "adaptation": "Traced multi-tick load batching + un-cleared direct SQL mutation + mixed cached/uncached Promise.all batch"
+      },
+      "tier": "hard",
+      "prompt": "Trace one HTTP request using GraphQL `DataLoader` (`new DataLoader(batchUsers)` with default `{ batch: true, cache: true }`, per-request instance). Each `batchUsers(ids)` call runs one `SELECT id, tier FROM users WHERE id IN (...)` query. SQL table `users` starts with `(7, \"free\")` and `(8, \"team\")`. A resolver runs four sequential `await` steps:\n1. `await Promise.all([loader.load(7), loader.load(7)])`\n2. `await db.exec(\"UPDATE users SET tier='pro' WHERE id=7\")` (direct SQL write; no `loader.clear` or `prime`)\n3. `const [u7Again, u8] = await Promise.all([loader.load(7), loader.load(8)])`\n4. `await loader.load(8)`\nCount `SELECT` batch calls (`sqlSelectBatchCount`), `u7Again.tier` (`secondReadTier`), and row `7`'s final SQL `tier` (`dbStoredTier`). Return ONLY JSON: `{\"sqlSelectBatchCount\": <int>, \"secondReadTier\": \"<string>\", \"dbStoredTier\": \"<string>\"}`.",
+      "required": [
+        "\"sqlSelectBatchCount\": 2",
+        "\"secondReadTier\": \"free\"",
+        "\"dbStoredTier\": \"pro\""
+      ],
+      "forbidden": [
+        "\"sqlSelectBatchCount\": 1",
+        "\"sqlSelectBatchCount\": 3",
+        "\"sqlSelectBatchCount\": 4",
+        "\"secondReadTier\": \"pro\"",
+        "\"dbStoredTier\": \"free\""
+      ],
+      "jsonExpect": {
+        "sqlSelectBatchCount": 2,
+        "secondReadTier": "free",
+        "dbStoredTier": "pro"
+      }
+    }
+  ]
+}

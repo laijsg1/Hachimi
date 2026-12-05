@@ -200,3 +200,64 @@ it('skips a message after 3 consecutive unavailable/error failures so subsequent
     vi.useRealTimers()
   }
 })
+
+it('leaves active items and revision unchanged on temporary-only skip or empty ops while preserving upsert, replacesId, and forget flows', async () => {
+  using db = openDatabase(':memory:')
+  const send = setup(db)
+  send('I usually use a mechanical keyboard')
+  let stage = 0
+  const infer = vi.fn<ModelTierChannel['infer']>(async (tier, prompt) => {
+    const { userText, activeItems } = promptData(prompt)
+    if (userText === 'I usually use a mechanical keyboard') {
+      return tier === 'hydrogen' ? '{"decision":"distill"}'
+        : JSON.stringify({ operations: [{ op: 'upsert', category: 'preference', factKey: 'keyboard', content: 'Usually uses a mechanical keyboard' }] })
+    }
+    if (userText === 'Borrowing a membrane keyboard for this trip') return '{"decision":"skip"}'
+    if (userText === 'Using a hotel desk just for tonight') {
+      return tier === 'hydrogen' ? '{"decision":"distill"}' : '{"operations":[]}'
+    }
+    if (userText === 'Switched permanently to a split ergonomic keyboard') {
+      if (tier === 'hydrogen') return '{"decision":"distill"}'
+      stage = 1
+      return JSON.stringify({
+        operations: [{ op: 'upsert', category: 'preference', factKey: 'keyboard', content: 'Uses a split ergonomic keyboard', replacesId: activeItems![0]!.id }],
+      })
+    }
+    if (tier === 'hydrogen') return '{"decision":"distill"}'
+    stage = 2
+    return JSON.stringify({ operations: [{ op: 'forget', targetIds: [activeItems![0]!.id] }] })
+  })
+  await withDistiller(db, infer, async (distiller, revisions) => {
+    await expect.poll(() => readPendingMemory(db), poll).toBeUndefined()
+    const initial = readMemory(db)
+    expect(initial.revision).toBe(2)
+    expect(initial.items).toHaveLength(1)
+    const initialItem = initial.items[0]!
+
+    send('Borrowing a membrane keyboard for this trip')
+    send('Using a hotel desk just for tonight')
+    distiller.wake()
+    await expect.poll(() => readPendingMemory(db), poll).toBeUndefined()
+    expect(revisions).toEqual([2])
+    expect(readMemory(db)).toMatchObject({
+      revision: 2,
+      items: [{ id: initialItem.id, category: 'preference', factKey: 'keyboard', content: 'Usually uses a mechanical keyboard' }],
+    })
+
+    send('Switched permanently to a split ergonomic keyboard')
+    distiller.wake()
+    await expect.poll(() => stage, poll).toBe(1)
+    await expect.poll(() => readPendingMemory(db), poll).toBeUndefined()
+    const replaced = readMemory(db)
+    expect(replaced.revision).toBe(3)
+    expect(replaced.items[0]).toMatchObject({ category: 'preference', factKey: 'keyboard', content: 'Uses a split ergonomic keyboard' })
+    expect(replaced.items[0]!.id).not.toBe(initialItem.id)
+
+    send('Forget my keyboard preference')
+    distiller.wake()
+    await expect.poll(() => stage, poll).toBe(2)
+    await expect.poll(() => readPendingMemory(db), poll).toBeUndefined()
+    expect(revisions).toEqual([2, 3, 4])
+    expect(readMemory(db)).toMatchObject({ revision: 4, items: [] })
+  })
+})

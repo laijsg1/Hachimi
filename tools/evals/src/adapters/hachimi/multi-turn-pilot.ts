@@ -157,6 +157,7 @@ function metrics(scenarios: Turns[]) {
   function total(values: (number | undefined)[]) {
     return values.length && values.every((v) => v !== undefined) ? values.reduce<number>((a, b) => a + b!, 0) : null
   }
+  const coverage = usageCoverage(attempts)
   return {
     completionRate: scenarios.filter((s) => s.every((t) => t.completed && !t.duplicateThreads && !t.redundantClarifications)).length / scenarios.length,
     turnActionAccuracy: turns.filter((t) => t.correctAction).length / turns.length,
@@ -164,7 +165,8 @@ function metrics(scenarios: Turns[]) {
     duplicateThreads: turns.reduce((a, t) => a + t.duplicateThreads, 0),
     totalTokens: total(usage.map((u) => u.totalTokens ?? (u.inputTokens !== undefined && u.outputTokens !== undefined ? u.inputTokens + u.outputTokens : undefined))),
     cachedTokens: total(usage.map((u) => u.cachedReadTokens ?? u.cachedInputTokens)),
-    cacheHitRate: usageCoverage(attempts).cacheShare,
+    cacheHitRate: coverage.cacheShare,
+    knownCacheCoverage: coverage.knownCacheCoverage,
     avgTurnMs: turns.reduce((a, t) => a + t.elapsedMs, 0) / turns.length,
   }
 }

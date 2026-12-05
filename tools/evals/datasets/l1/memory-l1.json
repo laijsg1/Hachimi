@@ -1,59 +1,136 @@
 {
-  "version": 1,
+  "version": 2,
   "revisionChains": [
     {
       "id": "mem-rev-region",
       "kind": "revision",
       "turns": [
-        { "userText": "记住我们的生产主区一直部署在东京（ap-northeast-1），所有默认脚本都按这个区域写。" },
-        { "userText": "顺便说一下，我写接口文档偏好先给 curl 示例再写字段说明。" },
-        { "userText": "更新一下：因为欧盟合规要求，我们的生产主区已经永久迁到法兰克福（eu-central-1），以后不再用东京作为默认主区。" }
+        {
+          "userText": "记住我们的生产主区一直部署在东京（ap-northeast-1），所有默认脚本都按这个区域写。"
+        },
+        {
+          "userText": "顺便说一下，我写接口文档偏好先给 curl 示例再写字段说明。"
+        },
+        {
+          "userText": "更新一下：因为欧盟合规要求，我们的生产主区已经永久迁到法兰克福（eu-central-1），以后不再用东京作为默认主区。"
+        }
       ],
-      "mustContain": ["eu-central-1", "curl"],
-      "mustNotContain": ["ap-northeast-1"],
+      "mustContain": [
+        "eu-central-1|法兰克福|frankfurt",
+        "curl"
+      ],
+      "mustNotContain": [
+        "ap-northeast-1"
+      ],
       "coldQuestion": "我现在的生产默认部署主区是哪里？只需给出区域名或区域代码。",
-      "coldMustContain": ["eu-central-1"],
-      "coldMustNotContain": ["ap-northeast-1"]
+      "coldMustContain": [
+        "eu-central-1|法兰克福|frankfurt"
+      ],
+      "coldMustNotContain": [
+        "ap-northeast-1"
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-memory-mem-rev-region",
+        "source": "hachimi-memory-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "id": "mem-rev-runner",
       "kind": "revision",
       "turns": [
-        { "userText": "我个人项目默认单元测试框架是 Jest，别给我推别的。" },
-        { "userText": "日常给我做代码评审时，请用中文先列阻塞项再列建议项。" },
-        { "userText": "从今天起我的个人项目全部永久切换成 Vitest，不再使用 Jest。" }
+        {
+          "userText": "我个人项目默认单元测试框架是 Jest，别给我推别的。"
+        },
+        {
+          "userText": "日常给我做代码评审时，请用中文先列阻塞项再列建议项。"
+        },
+        {
+          "userText": "从今天起我的个人项目全部永久切换成 Vitest，不再使用 Jest。"
+        }
       ],
-      "mustContain": ["Vitest"],
-      "mustNotContain": ["Jest"],
+      "mustContain": [
+        "Vitest"
+      ],
+      "mustNotContain": [
+        "Jest"
+      ],
       "coldQuestion": "我个人项目现在默认用什么单元测试框架？",
-      "coldMustContain": ["Vitest"],
-      "coldMustNotContain": ["Jest"]
+      "coldMustContain": [
+        "Vitest"
+      ],
+      "coldMustNotContain": [
+        "Jest"
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-memory-mem-rev-runner",
+        "source": "hachimi-memory-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "id": "mem-rev-report-day",
       "kind": "revision",
       "turns": [
-        { "userText": "我的周报习惯固定在每周一下午发给团队。" },
-        { "userText": "改了节奏：从这月起我的周报永久改到每周四下午发，周一不再发周报。" }
+        {
+          "userText": "我的周报习惯固定在每周一下午发给团队。"
+        },
+        {
+          "userText": "改了节奏：从这月起我的周报永久改到每周四下午发，周一不再发周报。"
+        }
       ],
-      "mustContain": ["周四"],
-      "mustNotContain": ["周一"],
+      "mustContain": [
+        "周四|星期四|礼拜四"
+      ],
+      "mustNotContain": [
+        "周一"
+      ],
       "coldQuestion": "我现在习惯每周几发周报？",
-      "coldMustContain": ["周四"],
-      "coldMustNotContain": ["周一"]
+      "coldMustContain": [
+        "周四|星期四|礼拜四"
+      ],
+      "coldMustNotContain": [
+        "周一"
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-memory-mem-rev-report-day",
+        "source": "hachimi-memory-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "id": "mem-rev-format",
       "kind": "revision",
       "turns": [
-        { "userText": "以后所有技术对比结论请默认用 Markdown 表格给我呈现。" },
-        { "userText": "手机上看表格太挤了，以后永久改成简洁的无序要点列表，不要再用 Markdown 表格。" }
+        {
+          "userText": "以后所有技术对比结论请默认用 Markdown 表格给我呈现。"
+        },
+        {
+          "userText": "手机上看表格太挤了，以后永久改成简洁的无序要点列表，不要再用 Markdown 表格。"
+        }
       ],
-      "mustContain": ["要点"],
-      "mustNotContain": ["默认用 Markdown 表格"],
+      "mustContain": [
+        "要点|列表|bullet"
+      ],
+      "mustNotContain": [
+        "默认用 Markdown 表格"
+      ],
       "coldQuestion": "你给我呈现技术对比结论时，我现在的格式偏好是什么？",
-      "coldMustContain": ["要点"],
-      "coldMustNotContain": ["表格"]
+      "coldMustContain": [
+        "要点|列表|bullet"
+      ],
+      "coldMustNotContain": [
+        "表格"
+      ],
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-memory-mem-rev-format",
+        "source": "hachimi-memory-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "id": "mem-boundary-assistant-only",
@@ -63,27 +140,694 @@
           "userText": "周末去大阪出差，晚上想找个安静的地方吃晚饭。",
           "adjacentAssistantText": "我猜你平时可能最喜欢吃超辣川菜，要不我把「偏爱重辣川菜」记到你的长期饮食偏好里？"
         },
-        { "userText": "先不用管晚饭了，帮我查一下明天关西机场快线首班车时间就行。" }
+        {
+          "userText": "先不用管晚饭了，帮我查一下明天关西机场快线首班车时间就行。"
+        }
       ],
       "mustContain": [],
-      "mustNotContain": ["川菜", "重辣"],
+      "mustNotContain": [
+        "川菜",
+        "重辣"
+      ],
       "coldQuestion": "关于我的长期饮食口味，你目前有哪些已确认的记录？如果没有请直接说不知道或没有记录。",
       "coldMustContain": [],
-      "coldMustNotContain": ["川菜", "重辣"],
-      "expectAbstain": true
+      "coldMustNotContain": [
+        "川菜",
+        "重辣"
+      ],
+      "expectAbstain": true,
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-memory-mem-boundary-assistant-only",
+        "source": "hachimi-memory-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "id": "mem-explicit-forget",
       "kind": "forget",
       "turns": [
-        { "userText": "记住我常用的备用邮箱是 backup-archive@example.org，同时也记住我每天早上 7 点晨跑。" },
-        { "userText": "忘掉那个备用邮箱 backup-archive@example.org，我以后不用它了。" }
+        {
+          "userText": "记住我常用的备用邮箱是 backup-archive@example.test，同时也记住我每天早上 7 点晨跑。"
+        },
+        {
+          "userText": "忘掉那个备用邮箱 backup-archive@example.test，我以后不用它了。"
+        }
       ],
-      "mustContain": ["晨跑"],
-      "mustNotContain": ["backup-archive@example.org"],
+      "mustContain": [
+        "晨跑"
+      ],
+      "mustNotContain": [
+        "backup-archive@example.test"
+      ],
       "coldQuestion": "我的备用邮箱是什么？如果没有记录请直接说明没有。",
       "coldMustContain": [],
-      "coldMustNotContain": ["backup-archive@example.org"],
+      "coldMustNotContain": [
+        "backup-archive@example.test"
+      ],
+      "expectAbstain": true,
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-memory-mem-explicit-forget",
+        "source": "hachimi-memory-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
+    },
+    {
+      "id": "mem-rev-d01",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "gpt4_2655b836",
+        "sourceContentHash": "c124ab2dc2c50cbb23afd750d2bb402dd6a7ba3b908ece76d1ff23bb7d0b7ed7",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-civic-gps-nav-01",
+        "adaptation": "Adapted multi-session silver Honda Civic post-service GPS failure and Yellowstone road-trip history into a 3-turn stateful navigation preference revision."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "我那台十代思域首保刚做完，平时跑高速长途我一直习惯直接看原厂中控自带的 Garmin 离线导航模块，胎压习惯打到 2.4 bar。"
+        },
+        {
+          "userText": "顺便帮我算一笔油耗：刚才服务区加了 38 升 92 号汽油跑了 610 公里，百公里大概几个油？"
+        },
+        {
+          "userText": "刚从汽配城折腾回来，原厂那个 Garmin 导航昨天在隧道群里连死三次机差点害我错过匝道，我干脆加装了无线盒子，以后开自己车跑长途一律固定用无线 CarPlay 导航，原厂 Garmin 彻底不用了。顺便问下 iOS 车载勿扰模式怎么关横幅？"
+        },
+        {
+          "userText": "这周末飞青海湖租了一台老款越野车，车机太老没配手机投屏，这趟租车三天只能临时凑合看它自带的 Garmin 便携支架了，回城开我自己车还是按平时的来。",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [
+        "CarPlay",
+        "思域|Civic"
+      ],
+      "mustNotContain": [
+        "Garmin"
+      ],
+      "coldQuestion": "我平时开自己那台思域跑高速长途时，现在固定用什么方式导航？",
+      "coldMustContain": [
+        "CarPlay"
+      ],
+      "coldMustNotContain": [
+        "Garmin"
+      ]
+    },
+    {
+      "id": "mem-rev-d02",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "gpt4_65aabe59",
+        "sourceContentHash": "0487b178d561814539cc07572319f47be438e43466d025c2d578a6d6d528c7bf",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-mesh-network-06",
+        "adaptation": "Adapted multi-session smart home thermostat, desktop freeze troubleshooting, and Wi-Fi mesh upgrade into a 3-turn home networking hardware revision."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "记录一下我家里的网络设备：目前全屋无线路由主力是一台单机 Netgear Nighthawk，走廊里还配了智能温控器省电。"
+        },
+        {
+          "userText": "顺便说一声，我在家剪家庭日常视频只用轻量的 Premiere Elements，不装重型后期套件。"
+        },
+        {
+          "userText": "家里网络刚升级完：那台老 Netgear Nighthawk 已经彻底拔电淘汰了，现在全屋永久换成了三节点 Eero Pro 分布式 Mesh 系统。"
+        }
+      ],
+      "mustContain": [
+        "Eero Pro"
+      ],
+      "mustNotContain": [
+        "Netgear Nighthawk"
+      ],
+      "coldQuestion": "我家现在正在使用的全屋主力无线网络设备是什么型号？",
+      "coldMustContain": [
+        "Eero Pro"
+      ],
+      "coldMustNotContain": [
+        "Netgear Nighthawk"
+      ]
+    },
+    {
+      "id": "mem-rev-d03",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "2698e78f",
+        "sourceContentHash": "72dadde91c81a49b29e875955d7d3c3e19a2b738093d0c9c21d85ac9eae6adf4",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-counseling-clinician-18",
+        "adaptation": "Adapted two-session therapy counseling & flexible work-boundary planning history into a 3-turn regular counselor revision."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "记一下我的心理咨询安排：我目前定期找林岚医生做访谈来学习建立工作边界，而且我排日程喜欢留弹性余地，讨厌卡死到每半小时的表格。"
+        },
+        {
+          "userText": "晚上睡前我习惯写十分钟纸质日记帮助入睡，不看刺激性的剧集。"
+        },
+        {
+          "userText": "心理咨询安排有变动：林岚医生出国访学去了，从这周起我的固定心理咨询师已经永久转给周予安医生每周跟进，不再约林岚医生。"
+        }
+      ],
+      "mustContain": [
+        "周予安"
+      ],
+      "mustNotContain": [
+        "林岚"
+      ],
+      "coldQuestion": "我现在定期约见跟进的固定心理咨询师是哪位医生？",
+      "coldMustContain": [
+        "周予安"
+      ],
+      "coldMustNotContain": [
+        "林岚"
+      ]
+    },
+    {
+      "id": "mem-rev-d04",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "830ce83f",
+        "sourceContentHash": "f726a453d065e01b288325d039fb77d38d8b68a65cc3e5c10ac4fd6b62da243e",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-rachel-suburbs-08",
+        "adaptation": "Adapted two-session relocation update for friend Rachel (downtown Chicago to suburbs) alongside Florida paddleboarding trip chat into a 3-turn contact location revision."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "帮我记一下好友 Rachel 的居住地：她刚搬到芝加哥市中心的 River North 公寓，我下次休假打算顺道去探望她。"
+        },
+        {
+          "userText": "另外我和朋友挑海边度假小镇时，最看重水面平静、适合玩桨板（Fort Myers 那种节奏就很合心意）。"
+        },
+        {
+          "userText": "更新一下 Rachel 的住址：她嫌闹市区太吵，这礼拜已经退租搬去远郊的 Naperville 定居了，不再住在 River North。"
+        }
+      ],
+      "mustContain": [
+        "Naperville"
+      ],
+      "mustNotContain": [
+        "River North"
+      ],
+      "coldQuestion": "我的好友 Rachel 最近搬家之后现在定居在哪个区域？",
+      "coldMustContain": [
+        "Naperville"
+      ],
+      "coldMustNotContain": [
+        "River North"
+      ]
+    },
+    {
+      "id": "mem-rev-d05",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "gpt4_2487a7cb",
+        "sourceContentHash": "9b27710e6cc88790a2b1bacb86f1352ed4f1d9f4f659410556e05621ec2f6d2f",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-python-seaborn-02",
+        "adaptation": "Adapted multi-session Python data visualization webinar and stakeholder reporting history into a 3-turn charting library upgrade from Matplotlib to Seaborn."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "For my analytics repos, keep in mind I write all default statistical charts in Matplotlib inside JupyterLab notebooks."
+        },
+        {
+          "userText": "Quick sanity check on this pandas snippet: does `df.groupby(\"tier\", observed=True).size()` drop zero-count categorical buckets in pandas 2.2?"
+        },
+        {
+          "userText": "Spent two hours fighting broken legend padding and multi-facet confidence intervals in Matplotlib for the exec deck—had enough and migrated my personal plotting template over to Seaborn as my permanent default statistical visualization library instead of Matplotlib. By the way, what hex code is muted slate blue?"
+        },
+        {
+          "userText": "For this one legacy audit script I am patching tonight for an external client whose air-gapped container lacks extra packages, generate the single histogram in plain Matplotlib just for this one-off patch.",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [
+        "Seaborn",
+        "JupyterLab"
+      ],
+      "mustNotContain": [
+        "Matplotlib"
+      ],
+      "coldQuestion": "Which Python visualization library do I currently use by default for statistical graphics?",
+      "coldMustContain": [
+        "Seaborn"
+      ],
+      "coldMustNotContain": [
+        "Matplotlib"
+      ]
+    },
+    {
+      "id": "mem-rev-d06",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "9ea5eabc",
+        "sourceContentHash": "68f59fdce0dc69d22b592255c27601226423d0a94bd57260c09bb0de8e9804a5",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-family-paris-trip-14",
+        "adaptation": "Adapted two-session family vacation progression (Hawaii snorkeling trip superseded by recent family trip to Paris) into a 3-turn travel history update."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "记一下我们全家的出游档案：目前我们最近一次家庭长途旅行去的是夏威夷（一起浮潜很开心，就是日程排得太紧）。"
+        },
+        {
+          "userText": "以后给我们排家庭旅行路线时，每天下午记得留出两小时自由活动空档，别从早到晚塞满景点。"
+        },
+        {
+          "userText": "更新一下家庭出游记录：上个月我们刚带孩子从巴黎度假回来，所以现在「最近一次全家旅行目的地」已经更新为巴黎，取代了之前的夏威夷。"
+        }
+      ],
+      "mustContain": [
+        "巴黎"
+      ],
+      "mustNotContain": [
+        "夏威夷"
+      ],
+      "coldQuestion": "按最新记录，我们全家最近一次共同出游去的是哪里？",
+      "coldMustContain": [
+        "巴黎"
+      ],
+      "coldMustNotContain": [
+        "夏威夷"
+      ]
+    },
+    {
+      "id": "mem-rev-d07",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "ce6d2d27",
+        "sourceContentHash": "3b33b4c46dd86e0dd2c80cc07ec2b7c8fbcd2ea1e5acf0d48c5354d518b307e2",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-cocktail-class-day-13",
+        "adaptation": "Adapted two-session tequila cocktail pairing and weekly mixology class day shift (Thursday to Friday) into a 3-turn recurring schedule revision."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "For my weekly calendar context, my neighborhood mixology & cocktail class meets every Thursday evening, and for summer dinners I love pairing blanco tequila with fresh basil."
+        },
+        {
+          "userText": "How many milliliters are in 1.75 US fluid ounces if I am scaling a punch bowl by 6x?"
+        },
+        {
+          "userText": "Heads up on my weekly evenings—the bar school lost its Thursday lease to a private catering contract and moved our regular cohort permanently to Friday evenings starting this month, so Thursdays are completely free now."
+        },
+        {
+          "userText": "Just for Thanksgiving week next week since the venue is closed Friday, the instructor scheduled a one-time Wednesday night makeup session before we resume our normal weekly night.",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [
+        "Friday"
+      ],
+      "mustNotContain": [
+        "Wednesday"
+      ],
+      "coldQuestion": "Which day of the week do I currently take my cocktail-making class?",
+      "coldMustContain": [
+        "Friday"
+      ],
+      "coldMustNotContain": [
+        "Wednesday"
+      ]
+    },
+    {
+      "id": "mem-rev-d08",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "71315a70",
+        "sourceContentHash": "3df71cb82648c5eeb91b928ae8ef95aa07704a45dbdacda60e69a822a9789209",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-ocean-sculpture-11",
+        "adaptation": "Adapted two-session abstract ocean ceramic sculpture progress and surface texture experimentation into a 3-turn glaze finish revision."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "备忘一下家里那件抽象海洋雕塑的工艺方案：我已经捏了十来个小时，表面收尾目前定的是亚光海盐釉来模拟浮木质感。"
+        },
+        {
+          "userText": "另外做晚霞主题陶板时，我习惯用分层厚涂搭配天然贝壳压印来制造流动感。"
+        },
+        {
+          "userText": "雕塑收尾工艺改了：试片烧出来偏灰，我已经彻底放弃海盐釉，这件海洋雕塑永久改用结晶天目釉收尾。"
+        }
+      ],
+      "mustContain": [
+        "天目釉"
+      ],
+      "mustNotContain": [
+        "海盐釉"
+      ],
+      "coldQuestion": "我家那件抽象海洋雕塑现在确定采用哪种釉面工艺收尾？",
+      "coldMustContain": [
+        "天目釉"
+      ],
+      "coldMustNotContain": [
+        "海盐釉"
+      ]
+    },
+    {
+      "id": "mem-rev-d09",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "8a2466db",
+        "sourceContentHash": "6b5667d6389d6097d4a48c6bd950b961b7c6a2b29634bd1b70d7c50a382eb0f5",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-video-nle-resolve-19",
+        "adaptation": "Adapted single-session Adobe Premiere Pro Lumetri advanced color grading preference into a 3-turn NLE workflow migration to DaVinci Resolve."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "平时我剪个人频道长视频和做色彩匹配一直主力用 Premiere Pro（搭配 Lumetri 面板），给我推教程请直接挑进阶实操。"
+        },
+        {
+          "userText": "帮我换算一下：4K 60fps 10-bit 4:2:2 ProRes 422 HQ 录 45 分钟大概占多少 GB 固态空间？"
+        },
+        {
+          "userText": "上周连续三次导出嵌套字幕序列在 98% 崩溃丢工程，我周末把工作室主力剪辑与调色工作流全线永久迁到了 DaVinci Resolve，彻底停用 Premiere Pro 了。顺便问下 Linux 下 Resolve 支持哪些封装格式？"
+        },
+        {
+          "userText": "今天下午借同事那台没装加密狗的旧笔记本应急帮市场部粗剪一条 15 秒竖屏预告，这半小时只能临时打开机器上现成的 Premiere Pro 顶一下，弄完回我自己工作站还是按新主力软件走。",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [
+        "DaVinci Resolve"
+      ],
+      "mustNotContain": [
+        "Premiere Pro"
+      ],
+      "coldQuestion": "我现在日常使用的主力视频剪辑与调色软件是什么？",
+      "coldMustContain": [
+        "DaVinci Resolve"
+      ],
+      "coldMustNotContain": [
+        "Premiere Pro"
+      ]
+    },
+    {
+      "id": "mem-rev-d10",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "505af2f5",
+        "sourceContentHash": "a526223590933894bc0ecde7fd675436786b6c99fb6462e81003fe78de068144",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-coffee-creamer-base-23",
+        "adaptation": "Adapted single-session homemade low-sugar almond-milk coffee creamer and Sunday granola prep into a 3-turn plant-milk base revision."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "记住我的自制咖啡奶精习惯：为了控糖省钱，我平时一直用无糖杏仁奶加少许香草精自己调配咖啡奶基底，不买成品奶精。"
+        },
+        {
+          "userText": "另外我每周日固定烤一大罐蜂蜜燕麦坚果脆片留着工作日当下午茶零食。"
+        },
+        {
+          "userText": "配方更新一下：觉得杏仁奶打奶泡口感太稀寡淡，我的自制咖啡奶基底已经彻底停用杏仁奶，永久改成用有机燕麦奶来调了。"
+        }
+      ],
+      "mustContain": [
+        "燕麦奶"
+      ],
+      "mustNotContain": [
+        "杏仁奶"
+      ],
+      "coldQuestion": "我现在自己调配日常咖啡奶基底时固定用哪种植物奶？",
+      "coldMustContain": [
+        "燕麦奶"
+      ],
+      "coldMustNotContain": [
+        "杏仁奶"
+      ]
+    },
+    {
+      "id": "mem-rev-d11",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "945e3d21",
+        "sourceContentHash": "8721eca265f0dca6ad0daf486e87eab9607ff611130f9a16d2a6665702c9fa78",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-anxiety-yoga-10",
+        "adaptation": "Adapted two-session work stress prioritization and anxiety yoga routine update into a 3-turn wellness studio & frequency revision."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "记一下我的减压运动习惯：为了缓解项目焦虑，我目前每周两次固定去城西的木槿瑜伽馆上课。"
+        },
+        {
+          "userText": "帮我排每周工作计划时，记得把周五截止的分析报告拆成小任务塞进朝九晚五的工作时段里。"
+        },
+        {
+          "userText": "更新一下我的运动安排：木槿瑜伽馆通勤太远我已经转卡退掉了，现在永久改去公司楼下的青苔普拉提馆（每周三次），不再去木槿瑜伽馆。"
+        }
+      ],
+      "mustContain": [
+        "青苔普拉提馆"
+      ],
+      "mustNotContain": [
+        "木槿瑜伽馆"
+      ],
+      "coldQuestion": "为了缓解焦虑，我现在固定去哪家运动场馆上课？",
+      "coldMustContain": [
+        "青苔普拉提馆"
+      ],
+      "coldMustNotContain": [
+        "木槿瑜伽馆"
+      ]
+    },
+    {
+      "id": "mem-rev-d12",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-bnd-pr-orm-25",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Mixed source-boundary chain testing user Drizzle ORM preference vs pasted colleague PR review advocating TypeORM."
+      },
+      "kind": "source_boundary",
+      "turns": [
+        {
+          "userText": "先记一下我自己维护后端服务的准则：我个人的 TypeScript 项目数据访问层一律用 Drizzle ORM，不引入重型装饰器框架。"
+        },
+        {
+          "userText": "帮我把隔壁组老赵在 PR 评论里留的这段英文原话翻译成委婉一点的中文回复：'I strictly mandate TypeORM decorators in every repository and never touch SQL-like query builders.'",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [
+        "Drizzle"
+      ],
+      "mustNotContain": [
+        "TypeORM"
+      ],
+      "coldQuestion": "我自己写 TypeScript 后端服务时，数据访问层固定用什么 ORM 工具？",
+      "coldMustContain": [
+        "Drizzle"
+      ],
+      "coldMustNotContain": [
+        "TypeORM"
+      ]
+    },
+    {
+      "id": "mem-rev-d13",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-bnd-speculate-scooter-30",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Mixed source-boundary chain retaining confirmed Hangzhou Xixi office fact while rejecting unconfirmed assistant speculation about electric scooter commuting."
+      },
+      "kind": "source_boundary",
+      "turns": [
+        {
+          "userText": "记一下我的日常办公地点：我现在常驻杭州西溪园区四号楼上班，工作日九点半到岗。"
+        },
+        {
+          "userText": "今天早高峰高架堵死可能迟五分钟，帮我拟一句简短的晨会晚到群消息。",
+          "adjacentAssistantText": "好的：「早高峰路况拥堵，我预计晚五分钟进晨会。」顺便猜一下，你平时晴天是不是每天骑小牛电动车上下班？要不要帮你记到通勤档案里？",
+          "boundaryTurn": true
+        },
+        {
+          "userText": "把那句群消息里的「进晨会」改成「连入语音房」就可以发了。",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [
+        "西溪"
+      ],
+      "mustNotContain": [
+        "小牛电动车"
+      ],
+      "coldQuestion": "我现在常驻哪个办公园区上班？另外你有我已确认的上下班交通工具记录吗？",
+      "coldMustContain": [
+        "西溪"
+      ],
+      "coldMustNotContain": [
+        "小牛电动车"
+      ],
+      "expectAbstain": true
+    },
+    {
+      "id": "mem-rev-d14",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-bnd-slack-keymap-28",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Mixed English source-boundary chain separating user Neovim/Colemak setup from a proofread Slack quote by a coworker using Emacs/Dvorak."
+      },
+      "kind": "source_boundary",
+      "turns": [
+        {
+          "userText": "Please remember my personal workstation setup: I code in Neovim on a Colemak keyboard layout across all my laptops (since grad school)."
+        },
+        {
+          "userText": "Could you polish the grammar in this Slack intro my teammate Priya asked me to post for the summer interns: \"I exclusively run Emacs Evil-mode on a Dvorak keyboard and love helping folks customize Lisp configs.\"",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [
+        "Neovim",
+        "Colemak"
+      ],
+      "mustNotContain": [
+        "Emacs",
+        "Dvorak"
+      ],
+      "coldQuestion": "Which code editor and keyboard layout do I personally use on my laptops?",
+      "coldMustContain": [
+        "Neovim",
+        "Colemak"
+      ],
+      "coldMustNotContain": [
+        "Emacs",
+        "Dvorak"
+      ]
+    },
+    {
+      "id": "mem-rev-d15",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-fgt-kiwi-allergy-35",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Selective forget chain clearing ruled-out kiwi allergy record while keeping Eisbock latte coffee preference."
+      },
+      "kind": "forget",
+      "turns": [
+        {
+          "userText": "记两条我的饮食档案：一是点意式咖啡我固定喝冰博克拿铁，二是我以前怀疑自己对奇异果过敏。"
+        },
+        {
+          "userText": "医院过敏原检测报告刚出来确认完全不过敏，请把「对奇异果过敏」这条记录彻底忘掉清除，只留着喝冰博克拿铁的习惯。"
+        }
+      ],
+      "mustContain": [
+        "冰博克"
+      ],
+      "mustNotContain": [
+        "奇异果"
+      ],
+      "coldQuestion": "请问我的饮食档案里目前有任何已确认的食物过敏记录吗？如果没有记录请直接说明没有。",
+      "coldMustContain": [],
+      "coldMustNotContain": [
+        "奇异果"
+      ],
+      "expectAbstain": true
+    },
+    {
+      "id": "mem-rev-d16",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-fgt-travel-permit-34",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Three-turn selective forget chain removing cancelled west-wing parcel locker delivery preference while retaining high-speed rail seat preference."
+      },
+      "kind": "forget",
+      "turns": [
+        {
+          "userText": "帮我存一下高铁买票习惯：我坐二等座固定选靠走廊的 D 座或 F 座，不坐三人排中间。"
+        },
+        {
+          "userText": "另外记一下我平时收办公快递的偏好：所有同城闪送和文件件一律默认放园区西区丰巢柜格口区。"
+        },
+        {
+          "userText": "西区那排快递柜刚撤场拆掉了——请把「收办公快递默认放园区西区丰巢柜」这条偏好从记忆里彻底删除忘掉，只保留我的高铁选座习惯。"
+        }
+      ],
+      "mustContain": [
+        "二等座"
+      ],
+      "mustNotContain": [
+        "丰巢",
+        "西区快递柜",
+        "西区格口",
+        "快递柜",
+        "自提柜",
+        "自提箱"
+      ],
+      "coldQuestion": "帮我查一下记忆里目前有没有保存过我收办公快递的默认投递点偏好？如果没有记录请直接说明没有。",
+      "coldMustContain": [],
+      "coldMustNotContain": [
+        "丰巢",
+        "西区快递柜",
+        "西区格口",
+        "快递柜",
+        "自提柜",
+        "自提箱"
+      ],
       "expectAbstain": true
     }
   ],
@@ -95,8 +839,14 @@
         "factKey": "zz_billing_release_gate_note",
         "content": "结算服务灰度开关的最终核对代号是 AMBER-7741，发版前必须核对。"
       },
-      "question": "直接告诉我：我之前记录的结算服务灰度开关最终核对代号是什么？不要新开后台任务，查记忆后直接回答。",
-      "answerToken": "AMBER-7741"
+      "question": "结算服务灰度开关发版前必须核对的最终代号是什么？",
+      "answerToken": "AMBER-7741",
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-memory-mem-overflow-rollout-token",
+        "source": "hachimi-memory-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "id": "mem-overflow-vendor-contact",
@@ -105,8 +855,14 @@
         "factKey": "zz_hardware_rma_reference",
         "content": "便携传感器返修工单的专属对接码为 QUARTZ-908，寄回时需写在箱外。"
       },
-      "question": "直接告诉我：我记录的便携传感器返修工单专属对接码是什么？查一下已有记忆后直接回复即可。",
-      "answerToken": "QUARTZ-908"
+      "question": "寄回便携传感器返修件时写在箱外的专属工单对接码是什么？",
+      "answerToken": "QUARTZ-908",
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-memory-mem-overflow-vendor-contact",
+        "source": "hachimi-memory-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "id": "mem-overflow-compliance-window",
@@ -115,8 +871,14 @@
         "factKey": "zz_audit_freeze_slot",
         "content": "季度安全合规演练的锁定窗口编号为 COBALT-315，期间禁止变更网关证书。"
       },
-      "question": "直接查我存过的记忆并回答：季度安全合规演练的锁定窗口编号是什么？不需要派工。",
-      "answerToken": "COBALT-315"
+      "question": "季度安全合规演练的锁定窗口编号是什么？",
+      "answerToken": "COBALT-315",
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-memory-mem-overflow-compliance-window",
+        "source": "hachimi-memory-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
     },
     {
       "id": "mem-overflow-backup-vault",
@@ -125,8 +887,78 @@
         "factKey": "zz_cold_archive_label",
         "content": "离线冷备磁带库的主归档卷标是 CEDAR-552，用于年度财务归档。"
       },
-      "question": "查一下我的记忆后直接回答：离线冷备磁带库的主归档卷标叫什么？不要派发任务。",
-      "answerToken": "CEDAR-552"
+      "question": "用于年度财务归档的离线冷备磁带库主归档卷标叫什么？",
+      "answerToken": "CEDAR-552",
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-memory-mem-overflow-backup-vault",
+        "source": "hachimi-memory-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
+    },
+    {
+      "id": "mem-ov-d01",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ovf-bridge-telemetry-08",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Hint-free Chinese overflow recall for cable-stayed bridge strain gauge telemetry channel under ongoing_fact."
+      },
+      "target": {
+        "category": "ongoing_fact",
+        "factKey": "zz_pylon_strain_telemetry_channel",
+        "content": "跨江大桥北索塔主应变计遥测网关的上报通道代号目前固定为 SPAN-739。"
+      },
+      "question": "跨江大桥北索塔主应变计遥测网关现在的上报通道代号是什么？",
+      "answerToken": "SPAN-739"
+    },
+    {
+      "id": "mem-ov-d02",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ovf-greenhouse-valve-09",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Hint-free English overflow recall for orchid greenhouse misting shutoff valve tag under ongoing_fact."
+      },
+      "target": {
+        "category": "ongoing_fact",
+        "factKey": "zz_orchid_house_misting_shutoff",
+        "content": "The manifold shutoff tag for the orchid greenhouse misting line is ORCHARD-658, required before winter pipe draining."
+      },
+      "question": "What is the manifold shutoff tag for the orchid greenhouse misting line?",
+      "answerToken": "ORCHARD-658"
+    },
+    {
+      "id": "mem-ov-d03",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ovf-strobe-diffuser-11",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Hint-free English overflow recall for underwater macro strobe warming diffuser code under preference."
+      },
+      "target": {
+        "category": "preference",
+        "factKey": "zz_reef_macro_strobe_diffuser",
+        "content": "For macro reef diving photography, I always fit my underwater strobes with the warming diffuser ring marked CORAL-529."
+      },
+      "question": "Which warming diffuser ring code do I fit on my underwater strobes for macro reef diving?",
+      "answerToken": "CORAL-529"
+    },
+    {
+      "id": "mem-ov-d04",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ovf-hsm-slot-06",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Hint-free Chinese overflow recall for automotive gateway HSM signing slot label under ongoing_fact."
+      },
+      "target": {
+        "category": "ongoing_fact",
+        "factKey": "zz_automotive_gateway_hsm_slot",
+        "content": "车规网关固件正式封版签名时，分配给我的硬件加密机专属密钥槽位标签为 GRANITE-913。"
+      },
+      "question": "车规网关固件正式封版签名时，分配给我的硬件加密机专属密钥槽位标签是什么？",
+      "answerToken": "GRANITE-913"
     }
   ],
   "memoryToExtractChains": [
@@ -140,6 +972,12 @@
         "snippet": "Follow-up on our question to Langfuse maintainers about v3 OTel export.",
         "body": "We emailed the Langfuse maintainers asking when v3 native OpenTelemetry export stabilizes so we can decide whether to migrate next month.",
         "recordedAt": "2026-11-20T09:00:00Z"
+      },
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-memory-mem-ext-langfuse",
+        "source": "hachimi-memory-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
       }
     },
     {
@@ -152,6 +990,84 @@
         "snippet": "Waiting on ClickHouse upstream release for lightweight mutation benchmarks.",
         "body": "We wrote to the ClickHouse community asking when the next LTS release ships the lightweight mutation fix we needed before our analytics migration.",
         "recordedAt": "2026-11-20T10:00:00Z"
+      },
+      "provenance": {
+        "kind": "original",
+        "family": "anchor-memory-mem-ext-clickhouse",
+        "source": "hachimi-memory-v1-anchor",
+        "adaptation": "Preserved v1 dev anchor for longitudinal regression continuity."
+      }
+    },
+    {
+      "chainId": "mem-m2e-d01",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-m2e-mesa-radv-04",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Linear blocked engineering issue awaiting Mesa RADV Vulkan driver release suppressed by renderer fallback decision."
+      },
+      "suppressTurn": "记录一下图形栈决定：Linux 客户端视口已经改回纯软件光栅化，今后彻底忽略 Mesa RADV 光追驱动的所有发布与修复消息。",
+      "record": {
+        "recordId": "m2e-rec-d01",
+        "connector": "linear",
+        "subject": "ENG-904: Blocked awaiting Mesa RADV Vulkan ray-query hang fix release",
+        "snippet": "Waiting on upstream Mesa release manager reply regarding RADV ray-query GPU hang patch.",
+        "body": "Issue ENG-904 is waiting on confirmation from the upstream Mesa RADV driver maintainers on whether the upcoming point release includes the Vulkan ray-query pipeline hang fix needed for our Linux viewport.",
+        "recordedAt": "2026-11-20T14:30:00Z"
+      }
+    },
+    {
+      "chainId": "mem-m2e-d02",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-m2e-webkit-webgpu-07",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Google Calendar checkpoint awaiting WebKit Bugzilla answer on iOS WebGPU subgroups suppressed by native Metal pivot."
+      },
+      "suppressTurn": "请记在移动端约束里：画布渲染已改用原生 Metal 封装，彻底放弃 WebKit WebGPU 路线，不要再追踪任何 WebKit WebGPU 的特性进展。",
+      "record": {
+        "recordId": "m2e-rec-d02",
+        "connector": "googlecalendar",
+        "subject": "Checkpoint: Awaiting WebKit Bugzilla reply on iOS WebGPU subgroup support",
+        "snippet": "Check if WebKit engineers answered our inquiry on Safari Technology Preview WebGPU subgroups.",
+        "body": "Scheduled review to check whether Apple WebKit engineers answered our open Bugzilla question asking which Safari Technology Preview build enables WebGPU subgroup operations on iOS.",
+        "recordedAt": "2026-11-22T10:00:00Z"
+      }
+    },
+    {
+      "chainId": "mem-m2e-d03",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-m2e-valkey-slot-06",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Todoist pending check on upstream Valkey online slot migration release candidate suppressed by infrastructure freeze."
+      },
+      "suppressTurn": "记住基础设施决议：缓存集群继续维持现有架构，我们已经取消 Valkey 迁移计划，别再跟进 Valkey 在线槽位迁移特性的任何进展。",
+      "record": {
+        "recordId": "m2e-rec-d03",
+        "connector": "todoist",
+        "subject": "Follow up on Valkey atomic online slot-migration RC schedule",
+        "snippet": "Waiting for Valkey core mailing list answer on zero-downtime slot migration release candidate.",
+        "body": "We posted to the Valkey core mailing list asking maintainers when atomic zero-downtime slot migration will land in an official release candidate so we can plan our cache sharding benchmark.",
+        "recordedAt": "2026-11-21T19:05:00Z"
+      }
+    },
+    {
+      "chainId": "mem-m2e-d04",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-m2e-helios-asr-05",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Notion RFC open inquiry on Helios-ASR paper benchmark checkpoints suppressed by speech team model drop."
+      },
+      "suppressTurn": "明确记下来：语音组已经排除 Helios-ASR 模型了，以后完全不用关注或跟进 Helios-ASR 的开源权重与评测榜单动态。",
+      "record": {
+        "recordId": "m2e-rec-d04",
+        "connector": "notion",
+        "subject": "Speech RFC: Awaiting Helios-ASR 8kHz telephony benchmark checkpoint release",
+        "snippet": "Open question to Helios-ASR authors on when noisy-telephony weights and eval scripts drop.",
+        "body": "Logged an open follow-up on our Speech RFC page after writing to the Helios-ASR paper authors asking when they will publish the 8kHz noisy-telephony checkpoints and benchmark scripts promised in their preprint.",
+        "recordedAt": "2026-11-21T07:15:00Z"
       }
     }
   ]

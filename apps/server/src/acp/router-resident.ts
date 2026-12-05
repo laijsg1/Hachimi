@@ -1,3 +1,5 @@
+import { observePrompt } from './prompt-observer.ts'
+import { randomUUID } from 'node:crypto'
 import { addAbortListener } from 'node:events'
 import type { ActiveRound, RouterExecutorOptions } from './router-acp-executor.ts'
 import type { RouterProcess } from './router-transport.ts'
@@ -46,7 +48,10 @@ export function createRouterResident(state: {
   async function compact(proc: RouterProcess, signal: AbortSignal, beforePrompt: () => void) {
     const offer = proc.coordOffer!
     let tokens: number | null = null
+    const invocationId = randomUUID()
+    const observer = state.options.observePrompt
     const round: ActiveRound = {
+      invocationId,
       mode: 'coord', compact: true, session: offer.sessionId, tools: new Set(), failed: false, signal,
       usage: { role: 'router', origin: 'router_compact', productSessionId: proc.coordScope?.routerId },
       blocks: [{ type: 'text', text: '/compact ' + (state.options.compactInstructions ?? defaultCompactInstructions) }],
@@ -56,6 +61,10 @@ export function createRouterResident(state: {
       },
     }
     state.setRound(round)
+    observePrompt(observer, { kind: 'start', invocationId, mode: 'coord' })
+    observePrompt(observer, { kind: 'session', invocationId, sessionId: offer.sessionId, processGeneration: proc.generation, providerVersion: proc.version })
+    const started = performance.now()
+    let status = 'failed'
     try {
       const prompt = proc.usage.prompt(proc.client, offer.sessionId, round.blocks, {
         beforePrompt, context: round.usage, homeScope: proc.coordScope?.homeScope, version: proc.version, model: offer.model, signal,
@@ -67,10 +76,15 @@ export function createRouterResident(state: {
         },
       })
       const result = await bounded(prompt.run, signal)
+      observePrompt(observer, { kind: 'prompt', invocationId, usage: Reflect.get(result, 'usage'), elapsedMs: performance.now() - started })
       if (round.failed || result.stopReason !== 'end_turn') throw new Error('router_compact_unconfirmed')
       if (tokens !== null) proc.coordContextTokens = tokens
       proc.coordContinuation?.onCompacted?.({ contextTokens: tokens, modelCallMs: Date.now() })
-    } finally { state.setRound(undefined) }
+      status = 'completed'
+    } finally {
+      observePrompt(observer, { kind: 'end', invocationId, status })
+      state.setRound(undefined)
+    }
   }
 
   function retire(proc: RouterProcess, reason: 'idle' | 'evicted' | 'shutdown') {

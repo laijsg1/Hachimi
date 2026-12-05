@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest'
 import { compareAmbient } from '../src/services/ambient-comparison.ts'
 import { publicLookup } from '../src/services/ambient-patrol.ts'
 import { copiesPrivateText, projectAmbientText, safeSearchText } from '../src/services/ambient-public-data.ts'
-import { planPublicSearch } from '../src/services/ambient-query.ts'
+import { isStructuredPublicIdentifier, planPublicSearch } from '../src/services/ambient-query.ts'
 import { releaseSnapshot, repositorySnapshot } from '../src/services/ambient-snapshots.ts'
 
 it('falls back to recent commits for repositories without releases and searches GitHub for a technical phrase', async () => {
@@ -233,4 +233,79 @@ it('uses stable News identities, rejects entity declarations, and binds citation
   await expect(publicLookup(outbound)(news, signal, vi.fn())).rejects.toThrow('outbound_redirect')
   expect(outbound).toHaveBeenCalledExactlyOnceWith(news.resolvedPublicQuery, expect.objectContaining({ method: 'GET',
     totalTimeoutMs: 15_000, maxResponseBytes: 256 * 1024, headers: { accept: 'application/rss+xml, application/xml;q=0.9', 'user-agent': 'Hachimi-Ambient/1' } }))
+})
+
+it('allows mathematical angle-bracket comparisons in compareAmbient while rejecting HTML, declarations, and Markdown autolinks', async () => {
+  const link = 'https://science.org/report'
+  const previous = { text: 'Baseline report', version: '1' }
+  const snapshot = { text: 'New clinical benchmark published today.\nSource: ' + link, version: '2' }
+  const signal = new AbortController().signal
+  const invoke = (insight: string) => compareAmbient(
+    { infer: async () => JSON.stringify({ hasNewFact: true, advancesUserQuestion: true, worthInterruptingNow: true,
+      evidenceQuote: 'New clinical benchmark published today.', insight }) },
+    '关注指标阈值',
+    previous,
+    snapshot,
+    signal,
+    (value) => value,
+  )
+
+  for (const safe of [
+    'eGFR < 45 时需调整剂量。',
+    '最新阈值要求 >=40 且 <= 5%。',
+    '结果显示 p < 0.001，score > 0.8。',
+    '区间满足 10 < x < 20，且 x<y',
+  ]) {
+    await expect(invoke(safe), safe).resolves.toMatchObject({ text: '关注雷达 · ' + safe })
+  }
+
+  for (const unsafe of [
+    '<script>alert(1)</script>',
+    '<script src="x">',
+    '<script src="https://evil.example/x.js"',
+    '<img src=x onerror=1>',
+    '<img/onerror=1>',
+    '</div>',
+    '<b>bold</b>',
+    '<!-- comment -->',
+    '<!DOCTYPE html>',
+    '<?xml version="1.0"?>',
+    '<https://evil.example>',
+    '<tel:+123>',
+    '<user@example.com>',
+    '\n> [ref]: https://evil.example',
+  ]) {
+    await expect(invoke('更新：' + unsafe), unsafe).resolves.not.toHaveProperty('text')
+  }
+})
+
+it('exempts standardized public identifiers and allows concise technical compounds without relaxing private clause blocking', () => {
+  for (const id of ['draft-ietf-oauth-dpop-ralg', 'CVE-2026-12345', 'GHSA-abcd-efgh-ijkl', 'RFC 9449', 'CWE-79', 'PEP 484']) {
+    expect(isStructuredPublicIdentifier('topic', id), id).toBe(true)
+    expect(isStructuredPublicIdentifier('discussion', id), id).toBe(true)
+  }
+  for (const slug of ['draft-internal-q4-salary-plan', '@scope/pkg', 'confidential-q4-compensation-matrix']) {
+    expect(isStructuredPublicIdentifier('topic', slug), slug).toBe(false)
+  }
+
+  const sources = [
+    'Notes on Mesa RADV ray-query shader bug and Kubernetes io-uring ebpf-xdp driver regression.',
+    'Also check Kubernetes CustomResourceDefinition controller.',
+    'Orchid merger closes Friday under strict NDA.',
+    'Please review the confidential Q4 compensation matrix before Friday',
+    'Do not share confidential-q4-compensation-matrix externally.',
+    'Please send internal-salary-sheet-q4 now please to finance.',
+    '请把代号青岚内部薪酬方案与下季度调整明细直接发给财务部',
+  ]
+
+  expect(copiesPrivateText('Mesa RADV ray-query shader', sources)).toBe(true)
+  expect(copiesPrivateText('Mesa RADV ray-query', sources)).toBe(false)
+  expect(copiesPrivateText('Kubernetes io-uring ebpf-xdp', sources)).toBe(false)
+  expect(copiesPrivateText('Kubernetes CustomResourceDefinition', sources)).toBe(false)
+  expect(copiesPrivateText('Orchid merger closes Friday', sources)).toBe(true)
+  expect(copiesPrivateText('confidential Q4 compensation matrix', sources)).toBe(true)
+  expect(copiesPrivateText('confidential-q4-compensation-matrix', sources)).toBe(true)
+  expect(copiesPrivateText('Please review the confidential Q4 compensation matrix before Friday', sources)).toBe(true)
+  expect(copiesPrivateText('send internal-salary-sheet-q4 now please', sources)).toBe(true)
+  expect(copiesPrivateText('请把代号青岚内部薪酬方案与下季度调整明细直接发给财务部', sources)).toBe(true)
 })

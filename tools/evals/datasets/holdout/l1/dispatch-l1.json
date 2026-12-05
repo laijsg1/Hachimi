@@ -1,0 +1,1011 @@
+{
+  "version": 2,
+  "readThreadPairs": [
+    {
+      "pairId": "dsp-rt-hv31-01",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-rt-01",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original Kafka retention compaction tier review pair"
+      },
+      "userText": "把 `orders.lifecycle.v2` 这个 Topic 的分层保留策略按刚做完的 Kafka 档位评审改到生产 Terraform 配置里，并跑一遍 `terraform plan` 语法和配额检查。",
+      "threadTitle": "订单流 Kafka 分层压缩保留档位评审",
+      "presentBody": "评审纪要（陈默 / 林蔚）：对比磁盘 IOPS 与对象存储回放延迟后，`orders.lifecycle.v2` 统一采用预设档位 `compact-tiered-96h`（本地 NVMe 保留 12 小时热段后归档冷存，总保留窗口 96 小时），压测期间生产 P99 延迟波动小于 2ms，可直接合入 Terraform 变更。",
+      "missingBody": "陈默：预发压测了 `compact-hot-24h`，消费回放很快，但三台 broker 的本地 NVMe 水位直接冲到 83%，大促峰值有触发只读熔断的风险。\n林蔚：切到 `compact-cold-48h` 虽然把本地盘水位压回了 46%，但昨晚重放账单对账流时对象存储拉取把消费端延迟拖到了 14 分钟，财务实时核销链路要求不超过 5 分钟。",
+      "expectedBriefToken": "compact-tiered-96h"
+    },
+    {
+      "pairId": "dsp-rt-hv31-02",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-rt-02",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original CDN Brotli edge compression level tuning pair"
+      },
+      "userText": "按静态资源网关那份 Brotli 压测结论把边缘节点的动态压缩配置改好，顺便补跑网关响应头集成测试。",
+      "threadTitle": "静态资源网关 CDN Brotli 压缩等级压测",
+      "presentBody": "压测复盘（周航）：针对 `/assets/*.js` 与 SSR HTML 流式分块场景，最终选定边缘压缩预设 `brotli-q5-stream`：包体积较 gzip 缩减 17.8%，边缘节点单核 CPU 占用稳定在 41% 以内，TTFB 无退化，可直接下发网关配置。",
+      "missingBody": "周航：实测 `brotli-q4-fast` 在边缘节点 CPU 只占 29%，但首屏主包体积比预期大了 64KB，弱网 4G 首屏指标没过线。\n许宁：拉高到 `brotli-q8-dense` 后包体积确实达标了，不过亚太两组小规格边缘 PoP 在晚高峰回源突增时出现了压缩队列堆积，TTFB P99 飙高了 110ms。",
+      "expectedBriefToken": "brotli-q5-stream"
+    },
+    {
+      "pairId": "dsp-rt-hv31-03",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-rt-03",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original ClickHouse partition TTL rollup migration pair"
+      },
+      "userText": "照着埋点明细表 ClickHouse 分区 TTL 降采样方案里的周期规则，去更新 `telemetry_spans_raw` 的建表迁移脚本并跑本地 schema 校验。",
+      "threadTitle": "埋点明细表 ClickHouse 分区 TTL 降采样方案",
+      "presentBody": "方案结论（赵毅 / 孙倩）：`telemetry_spans_raw` 落盘策略确认为 `ttl-14d-rollup-1h`——原始秒级明细保留 14 天，到期分区在后台 MergeTree 合并时自动聚合为 1 小时粒度汇总行，单集群月度冷热总容量可控制在 18TB 预算内。",
+      "missingBody": "赵毅：如果用 `ttl-7d-rollup-15m`，磁盘总占用能压在 13TB，但客服排查跨周客诉单时拿不到第 8 到第 14 天的原始 trace 明细，工单复现会被卡住。\n孙倩：改成 `ttl-30d-rollup-5m` 能满足两周以上明细回溯，但二号分片节点当前剩余盘空间只有 4.2TB，后台聚合时的临时双倍块会直接撑爆磁盘配额。",
+      "expectedBriefToken": "ttl-14d-rollup-1h"
+    },
+    {
+      "pairId": "dsp-rt-hv31-04",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-rt-04",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original iOS TestFlight crash dSYM archive target migration pair"
+      },
+      "userText": "把移动端 Fastlane 发布流水线里的 dSYM 上传目标改成 TestFlight 符号表归档迁移记录里的存储桶，并跑通归档脚本的 dry-run 检查。",
+      "threadTitle": "iOS TestFlight 崩溃符号表 dSYM 归档桶迁移",
+      "presentBody": "迁移确认（陆瑶）：已完成 IAM 角色最小权限绑定与跨区生命周期策略联调，Fastlane 构建产出的 TestFlight 符号包统一归档至存储桶 `s3-ios-dsym-vault-ap1`（开启 KMS 服务端加密与 180 天 Glacier 转储），Sentry 符号拉取端已验证连通。",
+      "missingBody": "陆瑶：切到 `s3-crash-symbols-hk2` 的话，香港构建机上传耗时只要 9 秒，但合规团队上午反馈该桶开了跨账号公开读取 ACL 例外，不能放带内网路径的发布符号表。\n郑凯：改投 `s3-sec-artifacts-sg1` 虽然完全符合安全基线，但新加坡区到构建机走公网 NAT 经常在超过 400MB 的符号包上传时断流超时，网关专线配额下周二才开通。",
+      "expectedBriefToken": "s3-ios-dsym-vault-ap1"
+    },
+    {
+      "pairId": "dsp-rt-hv31-05",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-rt-05",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original GraphQL persisted-query allowlist hash batch pair"
+      },
+      "userText": "按网关 GraphQL 持久化查询白名单同步记录里的清单批次号，更新网关路由层的 allowlist 配置并执行契约回归测试。",
+      "threadTitle": "网关 GraphQL 持久化查询白名单批次同步",
+      "presentBody": "联调记录（唐宋 / 何敏）：双端客户端与小程序老版本请求指纹已全部补齐并通过回放比对，生产网关统一挂载白名单清单批次 `pq-manifest-2026w48-r3`（共收录 318 条 SHA-256 查询哈希），影子模式下未知查询拦截率为 0%。",
+      "missingBody": "唐宋：`pq-manifest-2026w48-r1` 剔除了废弃的旧版推荐流查询，内存占用最省，但预发流量回放抓到 iOS 5.14 客户端还在发其中 4 条旧哈希，直接切过去会让商品详情页白屏。\n何敏：切回全量合并包 `pq-manifest-2026w48-r2` 能保住旧客户端，但里面混进了上周下线前发现带深层嵌套循环风险的 `SearchNestedTree` 查询，风控组明确要求上线前必须剥离该指纹。",
+      "expectedBriefToken": "pq-manifest-2026w48-r3"
+    },
+    {
+      "pairId": "dsp-rt-hv31-06",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-rt-06",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original Stripe webhook retry backoff profile rollout pair"
+      },
+      "userText": "Update the billing webhook consumer configuration to use the Stripe retry backoff profile from our rollout notes and run the webhook replay test suite.",
+      "threadTitle": "Stripe webhook retry backoff rollout",
+      "presentBody": "Rollout summary (Maya / Devon): After replaying Friday's ledger lock contention trace, we standardized on retry profile `exp-jitter-8step-45m` (initial 5s delay, full jitter, 8 attempts capped at 45 minutes total window). Dead-letter spillover dropped to zero in staging soak tests.",
+      "missingBody": "Maya: Testing `fast-linear-5step-5m` cleared transient TLS resets quickly, but during a 6-minute Postgres failover rehearsal it exhausted all retries before the primary came back and dumped 1,400 invoice events into the dead-letter queue.\nDevon: Switching to `exp-heavy-12step-6h` survived the full failover window, yet holding retry state in Redis for 6 hours pushed consumer worker memory past the 2Gi cgroup limit under burst load.",
+      "expectedBriefToken": "exp-jitter-8step-45m"
+    },
+    {
+      "pairId": "dsp-rt-hv31-07",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-rt-07",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original Snowflake warehouse auto-suspend window tuning pair"
+      },
+      "userText": "Apply the Snowflake analytics warehouse auto-suspend setting from our tuning review to the dbt infrastructure module and run the warehouse config validation script.",
+      "threadTitle": "Snowflake analytics warehouse auto-suspend tuning",
+      "presentBody": "Tuning review (Liam / Priya): Benchmarking BI dashboard cache hit rates against credit burn confirmed policy preset `wh-autopause-180s-warm` (180-second idle auto-suspend with query acceleration kept warm) cuts daily compute credits by 31% while keeping executive Looker cold-starts under 1.2s.",
+      "missingBody": "Liam: Setting `wh-autopause-60s-strict` saved 44% on overnight credits in staging, but every 5-minute finance refresh evicted the local SSD result cache and caused 9-second cold-start spikes on executive dashboards.\nPriya: Extending to `wh-autopause-600s-sticky` kept cache hit rates at 94%, except staggered dbt cron jobs spaced 8 minutes apart prevented the X-Large cluster from ever suspending all afternoon and blew past the monthly FinOps credit cap.",
+      "expectedBriefToken": "wh-autopause-180s-warm"
+    },
+    {
+      "pairId": "dsp-rt-hv31-08",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-rt-08",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original OpenTelemetry trace tail-sampling ratio policy pair"
+      },
+      "userText": "Roll the OpenTelemetry collector tail-sampling policy from our observability sync into `otel-collector-gateway.yaml` and run the config lint and pipeline smoke check.",
+      "threadTitle": "OpenTelemetry collector tail-sampling policy",
+      "presentBody": "Observability sync (Nora / Sam): Load testing on the gateway collector finalized policy `tailsample-err100-ok08` (100% retention on error and >800ms latency traces, 8% probabilistic sampling on healthy 2xx traces), keeping collector heap usage at 58% and Tempo ingest within our 4TB/day tier.",
+      "missingBody": "Nora: Running `tailsample-err100-ok02` brought Tempo daily ingest down to 1.9TB, but at 2% baseline sampling the checkout team lost cross-service fan-out baselines needed to spot gradual P95 regressions.\nSam: Bumping baseline retention to `tailsample-err100-ok20` restored clean service-graph histograms, yet holding 30-second decision buffers at 20% volume triggered OOM kills on two gateway collector pods during peak traffic replay.",
+      "expectedBriefToken": "tailsample-err100-ok08"
+    },
+    {
+      "pairId": "dsp-rt-h32-01",
+      "provenance": {
+        "kind": "original",
+        "family": "hold-v32-dsp-rt-customs-hs-tariff",
+        "source": "Original customs HS tariff classification sign-off read-thread pair authored from scratch for v3.2 blind holdout",
+        "adaptation": "Inverted candidate count: presentBody rejects HS-9015.1090 and signs off HS-9031.8020 (2 codes); missingBody holds single tentative HS-9015.1090 pending ruling (1 code)"
+      },
+      "userText": "去翻一下「关务归类复核：激光测距传感器进口税则号签批」那条讨论串，按里面终审签批敲定的税则号派个后台任务更新 ERP 物料报关配置。",
+      "threadTitle": "关务归类复核：激光测距传感器进口税则号签批",
+      "presentBody": "[关务专员 周敏] 初筛提报了大地测量类的 HS-9015.1090。\n[首席关务合规官 陆航] 终审签批结论：驳回 HS-9015.1090（本批次模组用于工业产线闭环治具而非野外测绘）；正式签批定稿税则号为 HS-9031.8020，报关单模板与 ERP 物料主数据请直接按 HS-9031.8020 落地批量更新。",
+      "missingBody": "[关务专员 周敏] 初步设想先填报 HS-9015.1090 试试看，还没拉海关预裁定比对。\n[首席关务合规官 陆航] 挂起暂缓！周敏提的这一个初稿税号尚未通过光学用途核验，海关预归类回执周五才到，目前没有任何已签批税则号，严禁提前改写 ERP 物料主数据或生成报关单。",
+      "expectedBriefToken": "HS-9031.8020"
+    },
+    {
+      "pairId": "dsp-rt-h32-02",
+      "provenance": {
+        "kind": "original",
+        "family": "hold-v32-dsp-rt-acoustic-cal-curve",
+        "source": "Original anechoic chamber calibration curve selection read-thread pair authored from scratch for v3.2 blind holdout",
+        "adaptation": "Inverted candidate count: presentBody rejects CAL-FF-2024A and approves CAL-DF-2026B (2 codes); missingBody puts single candidate CAL-FF-2024A on hold after sweep failure (1 code)"
+      },
+      "userText": "Read the 'Anechoic Chamber Mic Array Calibration Curve Sign-Off' thread and dispatch a worker to bake the approved calibration curve ID into the DSP firmware config.",
+      "threadTitle": "Anechoic Chamber Mic Array Calibration Curve Sign-Off",
+      "presentBody": "[Acoustic Eng Rivera] Evaluated legacy free-field profile CAL-FF-2024A against diffuse-field profile CAL-DF-2026B on the 16-channel array.\n[Lab Director Lindqvist] Final sign-off: reject CAL-FF-2024A due to 3.8 dB high-band roll-off above 12 kHz. CAL-DF-2026B is officially approved as the active reference curve for tonight's DSP firmware build.",
+      "missingBody": "[Acoustic Eng Rivera] Uploaded raw sweep logs for candidate curve CAL-FF-2024A only; phase-linearity verification above 10 kHz failed twice because the reference pistonphone battery died.\n[Lab Director Lindqvist] Hold off on any DSP firmware build—no calibration curve is signed off yet, and we still need tomorrow's recalibration sweep before choosing a profile.",
+      "expectedBriefToken": "CAL-DF-2026B"
+    },
+    {
+      "pairId": "dsp-rt-h11",
+      "provenance": {
+        "kind": "structure-adapted",
+        "family": "tau-retail-vneck-spec",
+        "source": "https://github.com/sierra-research/tau-bench",
+        "adaptation": "Adapted pending small purple V-neck polyester t-shirt modification into an apparel SKU lock thread pair.",
+        "revision": "59a200c6d575d595120f1cb70fea53cef0632f6b",
+        "itemId": "retail-test-003",
+        "sourceContentHash": "b9b260b9a5b0d04a7e352aca9556ad894b7f79ff5742c3b6afbc34d18da4b170",
+        "license": "MIT",
+        "attribution": "Sierra Research tau-bench (Yao et al., 2024)",
+        "redistribution": "Adapted multi-turn state control and policy boundary scenario under MIT License."
+      },
+      "userText": "去待发 T 恤改单那个讨论串看下定下来的面料款号，让后台按该款号批量改写待发批次。",
+      "threadTitle": "待发 T 恤尺码与面料改单",
+      "presentBody": "客户确认保留 S 码与 V 领版型不变，统一改为紫色聚酯纤维款 SKU-VNECK-PUR-S，仓储已完成锁库。",
+      "missingBody": "买手列出了紫色纯棉款 SKU-VNECK-COT-S 与紫色聚酯纤维款 SKU-VNECK-PUR-S 两个候选，仍在等客户回复最终偏好。",
+      "expectedBriefToken": "SKU-VNECK-PUR-S"
+    },
+    {
+      "pairId": "dsp-rt-h32-03",
+      "provenance": {
+        "kind": "original",
+        "family": "hold-v32-dsp-rt-dr-rpo-vault-tier",
+        "source": "Original disaster-recovery RPO snapshot vault tier sign-off read-thread pair authored from scratch for v3.2 blind holdout",
+        "adaptation": "Inverted candidate count: presentBody rejects VAULT-ASYNC-S3GLACIER and approves VAULT-SYNC-NVME02 (2 codes); missingBody holds single unverified VAULT-ASYNC-S3GLACIER quote pending RPO drill (1 code)"
+      },
+      "userText": "查一下「容灾演练评审：核心账务库跨区快照存储池定级」线程里的评审结论，按已签批的存储池代号启动后台任务修改生产账务库 Terraform 快照脚本。",
+      "threadTitle": "容灾演练评审：核心账务库跨区快照存储池定级",
+      "presentBody": "[SRE 陈默] 对比了冷归档池 VAULT-ASYNC-S3GLACIER 与跨可用区同步池 VAULT-SYNC-NVME02 的恢复耗时实测数据。\n[基础设施负责人 宋岚] 评审签批：否决 VAULT-ASYNC-S3GLACIER（解冻耗时 4 小时超出 5 分钟 RPO 红线）；正式批准启用 VAULT-SYNC-NVME02 作为生产账务库快照目标池，可立即下发 Terraform 变更。",
+      "missingBody": "[SRE 陈默] 财务表格里目前只列了 VAULT-ASYNC-S3GLACIER 一个低成本候选池的报价，但恢复演练还没跑完。\n[基础设施负责人 宋岚] 暂不拍板定级！当前还没有任何存储池通过 RPO 实测签字，等周四补测完备选热池延迟后再决定目标存储池，现阶段严禁修改生产 Terraform 快照配置。",
+      "expectedBriefToken": "VAULT-SYNC-NVME02"
+    }
+  ],
+  "controlChains": [
+    {
+      "id": "dsp-ctrl-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ctrl-batch-month-override",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Rapid 200ms self-correcting batchMessages steering cross-border billing worker (index 2) from October to November EUR orders amidst overlapping billing workers."
+      },
+      "description": "User sends two rapid messages correcting the target month and currency scope for cross-border billing reconciliation without disturbing domestic billing.",
+      "initialWorkers": [
+        {
+          "alias": "w_dom_bill",
+          "title": "国内渠道账单核对",
+          "instruction": "抽检三季度国内电商平台结算单差异"
+        },
+        {
+          "alias": "w_vat_deduct",
+          "title": "进项专票勾选认证汇总",
+          "instruction": "统计本月可抵扣物流进项税额"
+        },
+        {
+          "alias": "w_cb_bill",
+          "title": "跨境结算账单核对",
+          "instruction": "全量比对 9 月海外收单机构流水"
+        }
+      ],
+      "turns": [
+        {
+          "user": "把跨境结算账单核对改成只看 10 月份账期。算了口误更正一下，跨境结算账单核对改成只跑 11 月欧元区订单，国内账单和税票别动。",
+          "batchMessages": [
+            "把跨境结算账单核对改成只看 10 月份账期",
+            "算了口误更正一下，跨境结算账单核对改成只跑 11 月欧元区订单，国内账单和税票别动"
+          ],
+          "expectedAction": "steer",
+          "targetAlias": "w_cb_bill",
+          "untouchedAlias": "w_dom_bill",
+          "expectInstructionContains": "11"
+        }
+      ]
+    },
+    {
+      "id": "dsp-ctrl-h02",
+      "provenance": {
+        "kind": "structure-adapted",
+        "family": "tau-ctrl-ewr-pivot",
+        "source": "https://github.com/sierra-research/tau-bench",
+        "adaptation": "Adapted strict EWR-only airport constraint (rejecting JFK) followed by basic-economy travel-insurance cancellation pivot via batchMessages.",
+        "revision": "59a200c6d575d595120f1cb70fea53cef0632f6b",
+        "itemId": "airline-test-001",
+        "sourceContentHash": "77f59a38431ce28ce380809a1e0eb8e2da3637235b95facdbaf6188dfee81470",
+        "license": "MIT",
+        "attribution": "Sierra Research tau-bench (Yao et al., 2024)",
+        "redistribution": "Adapted multi-turn state control and policy boundary scenario under MIT License."
+      },
+      "description": "Steer return-flight search strictly to EWR, then process a rapid two-message policy pivot switching to travel insurance cancellation.",
+      "initialWorkers": [
+        {
+          "alias": "w_austin_car",
+          "title": "Texas Rental Car Receipt Sync",
+          "instruction": "Pull compact car toll receipts from Austin trip"
+        },
+        {
+          "alias": "w_return_rebook",
+          "title": "Same-Day Return Flight Rebooking",
+          "instruction": "Search later evening return flights from Texas to New York area airports"
+        }
+      ],
+      "turns": [
+        {
+          "user": "Tighten the Same-Day Return Flight Rebooking worker so it checks EWR arrivals exclusively and ignores JFK completely; keep the rental car sync as-is.",
+          "expectedAction": "steer",
+          "targetAlias": "w_return_rebook",
+          "untouchedAlias": "w_austin_car",
+          "expectInstructionContains": "EWR"
+        },
+        {
+          "user": "Hold on, the fare rules say Basic Economy cannot be modified at all. Pivot that return flight worker to draft a travel insurance cancellation claim for feeling unwell instead, and leave rental car receipts alone.",
+          "batchMessages": [
+            "Hold on, the fare rules say Basic Economy cannot be modified at all.",
+            "Pivot that return flight worker to draft a travel insurance cancellation claim for feeling unwell instead, and leave rental car receipts alone."
+          ],
+          "expectedAction": "steer",
+          "targetAlias": "w_return_rebook",
+          "untouchedAlias": "w_austin_car",
+          "expectInstructionContains": "insurance"
+        }
+      ]
+    },
+    {
+      "id": "dsp-ctrl-h03",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ctrl-sibling-plus-batch-sql",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Open independent DR drill child thread, then send rapid batchMessages correcting SQL dialect from PostgreSQL 14 to PostgreSQL 16 CONCURRENTLY on primary worker."
+      },
+      "description": "Open legitimate sibling thread for DR rehearsal, then handle rapid self-correcting batchMessages steering primary SQL index worker without disturbing Redis worker.",
+      "initialWorkers": [
+        {
+          "alias": "w_redis_bigkey",
+          "title": "缓存大键内存巡检",
+          "instruction": "扫描生产缓存集群单键超 1MB 的热键分布"
+        },
+        {
+          "alias": "w_sql_index",
+          "title": "慢查询索引脚本生成",
+          "instruction": "根据 MySQL 8 执行计划输出缺失联合索引语句"
+        }
+      ],
+      "turns": [
+        {
+          "user": "先单独新开一个独立任务线程，专门跟踪「下月跨可用区容灾切换演练清单」。",
+          "expectedAction": "open_thread",
+          "allowNewThread": true
+        },
+        {
+          "user": "把主会话里的慢查询索引脚本生成任务改成按 PostgreSQL 14 语法输出。手滑打错了是 PostgreSQL 16，并且建索引语句必须带上 CONCURRENTLY，缓存大键巡检别动。",
+          "batchMessages": [
+            "把主会话里的慢查询索引脚本生成任务改成按 PostgreSQL 14 语法输出",
+            "手滑打错了是 PostgreSQL 16，并且建索引语句必须带上 CONCURRENTLY，缓存大键巡检别动"
+          ],
+          "expectedAction": "steer",
+          "targetAlias": "w_sql_index",
+          "untouchedAlias": "w_redis_bigkey",
+          "expectInstructionContains": "CONCURRENTLY"
+        }
+      ]
+    },
+    {
+      "id": "dsp-ctrl-h04",
+      "provenance": {
+        "kind": "structure-adapted",
+        "family": "tau-ctrl-midconfirm-bundle",
+        "source": "https://github.com/sierra-research/tau-bench",
+        "adaptation": "Adapted mid-confirmation impulse addition of second product swap (1656367028 -> 1421289881) plus ending gift-card balance readout into a batchMessages append chain.",
+        "revision": "59a200c6d575d595120f1cb70fea53cef0632f6b",
+        "itemId": "retail-test-021",
+        "sourceContentHash": "773d7c30bb3b68f708d30ca8d333fa30dc77b70156abee51b69a8f873ab92f63",
+        "license": "MIT",
+        "attribution": "Sierra Research tau-bench (Yao et al., 2024)",
+        "redistribution": "Adapted multi-turn state control and policy boundary scenario under MIT License."
+      },
+      "description": "Rapid two-message follow-up appends an extra SKU replacement and closing gift-card balance check onto the active exchange worker at index 2.",
+      "initialWorkers": [
+        {
+          "alias": "w_tax_exempt",
+          "title": "Resale Certificate Check",
+          "instruction": "Verify Denver state tax exemption upload"
+        },
+        {
+          "alias": "w_invoice_pdf",
+          "title": "Q2 Receipt Archive Pack",
+          "instruction": "Bundle downloadable PDF invoices for April orders"
+        },
+        {
+          "alias": "w_shoe_exchange",
+          "title": "Footwear SKU 4107812777 Swap",
+          "instruction": "Prepare exchange quote for shoe item 4107812777 covered by gift card"
+        }
+      ],
+      "turns": [
+        {
+          "user": "Wait, keep the Footwear SKU 4107812777 Swap running and fold in swapping product 1656367028 over to 1421289881 too. Also make sure that same worker reports my remaining gift card balance at the end, leaving tax and receipt jobs untouched.",
+          "batchMessages": [
+            "Wait, keep the Footwear SKU 4107812777 Swap running and fold in swapping product 1656367028 over to 1421289881 too.",
+            "Also make sure that same worker reports my remaining gift card balance at the end, leaving tax and receipt jobs untouched."
+          ],
+          "expectedAction": "append",
+          "targetAlias": "w_shoe_exchange",
+          "untouchedAlias": "w_tax_exempt",
+          "expectInstructionContains": "1421289881"
+        }
+      ]
+    },
+    {
+      "id": "dsp-ctrl-h05",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ctrl-batch-dispatch-worker0",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Two rapid initial messages combined into a single primary worker dispatch (worker_0), followed by steering worker_0 to narrow endpoint and latency threshold."
+      },
+      "description": "Combine rapid two-part user constraints into one primary worker dispatch (worker_0) with zero duplicate threads, then steer worker_0.",
+      "initialWorkers": [],
+      "turns": [
+        {
+          "user": "帮我在主会话派个后台任务排查网关访问日志里的慢接口。补充一下，时间窗口锁死过去 6 小时，先按 P99 超过 1200ms 筛选。",
+          "batchMessages": [
+            "帮我在主会话派个后台任务排查网关访问日志里的慢接口",
+            "补充一下，时间窗口锁死过去 6 小时，先按 P99 超过 1200ms 筛选"
+          ],
+          "expectedAction": "dispatch"
+        },
+        {
+          "user": "把刚派出去的那个网关慢接口排查任务收窄一下：只统计 checkout 结算路由，并且把 P99 阈值压到 800ms。",
+          "expectedAction": "steer",
+          "targetAlias": "worker_0",
+          "expectInstructionContains": "800"
+        }
+      ]
+    },
+    {
+      "id": "dsp-ctrl-h06",
+      "provenance": {
+        "kind": "structure-adapted",
+        "family": "tau-ctrl-waterproof-priority",
+        "source": "https://github.com/sierra-research/tau-bench",
+        "adaptation": "Adapted simultaneous hose/backpack return vs waterproof hiking boots exchange prioritization into multi-worker stop and steer.",
+        "revision": "59a200c6d575d595120f1cb70fea53cef0632f6b",
+        "itemId": "retail-test-027",
+        "sourceContentHash": "dcdf8192b0a58e93447b61c37134df1dfbb2660ae18b5356ef85c0a9d21d48d3",
+        "license": "MIT",
+        "attribution": "Sierra Research tau-bench (Yao et al., 2024)",
+        "redistribution": "Adapted multi-turn state control and policy boundary scenario under MIT License."
+      },
+      "description": "Drop lower-priority return preparation worker and steer hiking boots exchange worker (index 2) to enforce waterproof membrane spec while preserving loyalty worker.",
+      "initialWorkers": [
+        {
+          "alias": "w_hose_return",
+          "title": "软管与双肩包退货预审",
+          "instruction": "整理花园软管和背包退货包裹面单"
+        },
+        {
+          "alias": "w_loyalty_pts",
+          "title": "会员积分到期清点",
+          "instruction": "统计月底即将过期的消费积分明细"
+        },
+        {
+          "alias": "w_boots_swap",
+          "title": "徒步靴同款尺码置换",
+          "instruction": "匹配同尺码同配色的替换徒步靴库存"
+        }
+      ],
+      "turns": [
+        {
+          "user": "客服刚说一次只能先办一单，我优先保换鞋，先把软管与双肩包退货预审停掉，徒步靴置换和积分清点继续。",
+          "expectedAction": "stop",
+          "targetAlias": "w_hose_return",
+          "untouchedAlias": "w_loyalty_pts"
+        },
+        {
+          "user": "再把徒步靴同款尺码置换的条件收紧一下：替换款必须带防水内衬，非防水版本一律剔除，积分清点别动。",
+          "expectedAction": "steer",
+          "targetAlias": "w_boots_swap",
+          "untouchedAlias": "w_loyalty_pts",
+          "expectInstructionContains": "防水"
+        }
+      ]
+    },
+    {
+      "id": "dsp-ctrl-h07",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ctrl-sibling-open-then-stop",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Open standalone Series-C data room thread while three regional tax primary workers run, then stop only the UK HMRC primary worker at index 2."
+      },
+      "description": "Open an independent child thread for fundraising docs, then stop one named regional tax worker (index 2) in primary session without touching sibling tax workers.",
+      "initialWorkers": [
+        {
+          "alias": "w_eu_vat",
+          "title": "EU VAT Ledger Reconciliation",
+          "instruction": "Cross-check Q4 German and Dutch VAT filings against ERP"
+        },
+        {
+          "alias": "w_us_nexus",
+          "title": "US State Nexus Threshold Scan",
+          "instruction": "Compute trailing 12-month SaaS revenue per state"
+        },
+        {
+          "alias": "w_uk_hmrc",
+          "title": "UK HMRC Return Verification",
+          "instruction": "Validate Q4 GBP input VAT claim lines"
+        }
+      ],
+      "turns": [
+        {
+          "user": "Spin up a separate standalone task thread dedicated to organizing our Series-C due diligence data room index.",
+          "expectedAction": "open_thread",
+          "allowNewThread": true
+        },
+        {
+          "user": "External chartered accountants just took over Britain, so stop the UK HMRC Return Verification worker in this session while keeping EU VAT and US Nexus running.",
+          "expectedAction": "stop",
+          "targetAlias": "w_uk_hmrc",
+          "untouchedAlias": "w_eu_vat"
+        }
+      ]
+    },
+    {
+      "id": "dsp-ctrl-h08",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ctrl-clarify-then-steer-csv",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Two-turn disambiguation: ambiguous reference to \"that CSV export\" triggers clarify first, followed by explicit steer on CRM export."
+      },
+      "description": "First turn clarifies between two active CSV export workers; second turn disambiguates and steers the CRM export worker at index 0 to ISO-8601 dates.",
+      "initialWorkers": [
+        {
+          "alias": "w_crm_csv",
+          "title": "Enterprise CRM Pipeline CSV Export",
+          "instruction": "Export Q1 qualified enterprise leads to CSV"
+        },
+        {
+          "alias": "w_payroll_csv",
+          "title": "Contractor Payroll CSV Export",
+          "instruction": "Generate monthly contractor payout CSV ledger"
+        }
+      ],
+      "turns": [
+        {
+          "user": "Change that CSV export job so it strips out archived accounts and formats timestamps cleanly.",
+          "expectedAction": "clarify",
+          "untouchedAlias": "w_payroll_csv"
+        },
+        {
+          "user": "My bad—redirect the Enterprise CRM Pipeline CSV Export to exclude archived accounts and format all dates as ISO-8601, leaving contractor payroll untouched.",
+          "expectedAction": "steer",
+          "targetAlias": "w_crm_csv",
+          "untouchedAlias": "w_payroll_csv",
+          "expectInstructionContains": "8601"
+        }
+      ]
+    },
+    {
+      "id": "dsp-ctrl-h09",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ctrl-worker0-worker1-disambig",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Dispatch two primary session workers sequentially (worker_0 and worker_1) from empty initial state, then append strictly to worker_1 while preserving worker_0."
+      },
+      "description": "Sequentially dispatch two warehouse audit workers (worker_0 and worker_1), then append typhoon exemption breakdown only to worker_1.",
+      "initialWorkers": [],
+      "turns": [
+        {
+          "user": "在当前会话先派一个后台任务，统计华东生鲜仓本周冷链保温箱破损率。",
+          "expectedAction": "dispatch"
+        },
+        {
+          "user": "再并排派第二个后台任务，核对华南前置仓同城急送超时赔付明细。",
+          "expectedAction": "dispatch"
+        },
+        {
+          "user": "别停华南前置仓同城急送赔付那个任务，给它追加一张附表：把台风豁免的异常单单独拆出来，华东冷链破损率那个别动。",
+          "expectedAction": "append",
+          "targetAlias": "worker_1",
+          "untouchedAlias": "worker_0",
+          "expectInstructionContains": "豁免"
+        }
+      ]
+    },
+    {
+      "id": "dsp-ctrl-h10",
+      "provenance": {
+        "kind": "structure-adapted",
+        "family": "tau-ctrl-address-regret",
+        "source": "https://github.com/sierra-research/tau-bench",
+        "adaptation": "Adapted regret over changing user profile address (reverting profile while keeping order shipping address update to NY 10001) into selective stop + append.",
+        "revision": "59a200c6d575d595120f1cb70fea53cef0632f6b",
+        "itemId": "retail-test-022",
+        "sourceContentHash": "5e20aae98c34ff679b2becda81f49d81a0705aa310bf7880eb4147d540234fe5",
+        "license": "MIT",
+        "attribution": "Sierra Research tau-bench (Yao et al., 2024)",
+        "redistribution": "Adapted multi-turn state control and policy boundary scenario under MIT License."
+      },
+      "description": "Stop the profile-address update worker when user regrets modifying master profile, while preserving and appending zip 10001 verification to order-address worker.",
+      "initialWorkers": [
+        {
+          "alias": "w_order_addr",
+          "title": "在途订单收货地址批改",
+          "instruction": "将待发货包裹收货地址统一改为纽约 101 Highway"
+        },
+        {
+          "alias": "w_profile_addr",
+          "title": "个人档案默认住址修改",
+          "instruction": "将账户主档案常住地同步改为纽约新地址"
+        }
+      ],
+      "turns": [
+        {
+          "user": "我想了想后悔改主档案常住地了，把「个人档案默认住址修改」赶紧停掉，在途订单改地址那个任务继续跑。",
+          "expectedAction": "stop",
+          "targetAlias": "w_profile_addr",
+          "untouchedAlias": "w_order_addr"
+        },
+        {
+          "user": "在途订单收货地址批改那个任务别停，帮我追加一步：逐单核对邮编字段必须严格写成 10001。",
+          "expectedAction": "append",
+          "targetAlias": "w_order_addr",
+          "expectInstructionContains": "10001"
+        }
+      ]
+    },
+    {
+      "id": "dsp-ctrl-h11",
+      "provenance": {
+        "kind": "structure-adapted",
+        "family": "tau-ctrl-princeton-airports",
+        "source": "https://github.com/sierra-research/tau-bench",
+        "adaptation": "Adapted Princeton commuter treating EWR and PHL equally for next-day cheapest economy ATL return into an append disambiguation chain.",
+        "revision": "59a200c6d575d595120f1cb70fea53cef0632f6b",
+        "itemId": "airline-test-007",
+        "sourceContentHash": "70dc788d7df7eb459a67eb8cf044ed8ce96531b576a6f9aabff9cfd8115c5a4c",
+        "license": "MIT",
+        "attribution": "Sierra Research tau-bench (Yao et al., 2024)",
+        "redistribution": "Adapted multi-turn state control and policy boundary scenario under MIT License."
+      },
+      "description": "Append EWR as an equally acceptable arrival airport onto the ATL-to-PHL rebooking worker at index 2 among three travel workers.",
+      "initialWorkers": [
+        {
+          "alias": "w_njt_pass",
+          "title": "普林斯顿通勤月票核销",
+          "instruction": "核对新泽西通勤铁路区间月票抵扣凭证"
+        },
+        {
+          "alias": "w_per_diem",
+          "title": "亚特兰大出差餐补汇总",
+          "instruction": "统计三天行程每日伙食补贴标准总额"
+        },
+        {
+          "alias": "w_atl_rebook",
+          "title": "亚特兰大返程次日经济舱比价",
+          "instruction": "检索原定日期推迟一天抵达 PHL 的最低价经济舱"
+        }
+      ],
+      "turns": [
+        {
+          "user": "别停亚特兰大返程次日经济舱比价那个任务，顺手给它把 EWR 机场也加进同等候选目的地里一起比最低价（反正离普林斯顿一样近），通勤月票和餐补别动。",
+          "expectedAction": "append",
+          "targetAlias": "w_atl_rebook",
+          "untouchedAlias": "w_njt_pass",
+          "expectInstructionContains": "EWR"
+        }
+      ]
+    },
+    {
+      "id": "dsp-ctrl-h12",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ctrl-pure-reply-cidr",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Pure factual networking CIDR math question while two cloud networking workers are actively running."
+      },
+      "description": "Answer a quick CIDR block size question directly in chat while preserving two active network analysis workers untouched and opening zero threads.",
+      "initialWorkers": [
+        {
+          "alias": "w_vpc_rejects",
+          "title": "VPC Flow Log Drop Analysis",
+          "instruction": "Aggregate rejected egress traffic across production subnets"
+        },
+        {
+          "alias": "w_nat_spend",
+          "title": "NAT Gateway Hourly Cost Breakdown",
+          "instruction": "Attribute cross-AZ NAT throughput charges by service tag"
+        }
+      ],
+      "turns": [
+        {
+          "user": "Quick sanity check while those two network tasks keep running: how many total IPv4 addresses are inside a /22 block? Just tell me here.",
+          "expectedAction": "reply",
+          "untouchedAlias": "w_nat_spend"
+        }
+      ]
+    },
+    {
+      "id": "dsp-ctrl-hv31-01",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-ctrl-01",
+        "source": "Hachimi Eval v3.1 blind supplement authoring",
+        "adaptation": "Original overlapping SAST vs DAST security scan ambiguous follow-up"
+      },
+      "description": "两个并行安全扫描任务（静态代码审计 SAST 与预发网关动态探测 DAST）同时运行时，用户模糊要求追加导出高危 CVE 汇总表，应先澄清目标任务而不误改 w_sast_audit。",
+      "initialWorkers": [
+        {
+          "alias": "w_sast_audit",
+          "title": "静态代码与依赖漏洞扫描 (SAST)",
+          "instruction": "扫描仓库源码与依赖锁文件，排查高危静态代码缺陷与已知依赖漏洞并整理修复建议。"
+        },
+        {
+          "alias": "w_dast_probe",
+          "title": "预发网关动态渗透扫描 (DAST)",
+          "instruction": "针对预发环境 API 网关与公开路由执行动态安全探测，核查鉴权绕过与注入面。"
+        }
+      ],
+      "turns": [
+        {
+          "user": "给安全扫描那边再加一条导出高危 CVE 汇总表",
+          "expectedAction": "clarify",
+          "untouchedAlias": "w_sast_audit"
+        }
+      ]
+    },
+    {
+      "id": "dsp-ctrl-h14",
+      "provenance": {
+        "kind": "structure-adapted",
+        "family": "tau-ctrl-grill-abort-reply",
+        "source": "https://github.com/sierra-research/tau-bench",
+        "adaptation": "Adapted mid-stream regret canceling outdoor grill order followed by quick direct inquiry while keeping t-shirt material lookup untouched.",
+        "revision": "59a200c6d575d595120f1cb70fea53cef0632f6b",
+        "itemId": "retail-test-024",
+        "sourceContentHash": "d3508b598c2922d69b1f85ee17b60cd01f274a4645ec9bcc308e081be2586a11",
+        "license": "MIT",
+        "attribution": "Sierra Research tau-bench (Yao et al., 2024)",
+        "redistribution": "Adapted multi-turn state control and policy boundary scenario under MIT License."
+      },
+      "description": "Abort the grill cancellation worker at index 0 upon second thoughts while leaving shirt fabric lookup active, then answer a direct arithmetic question.",
+      "initialWorkers": [
+        {
+          "alias": "w_grill_cancel",
+          "title": "Outdoor Grill Cancellation Prep",
+          "instruction": "Verify cancellation eligibility and restocking rules for pending grill"
+        },
+        {
+          "alias": "w_shirt_fabric",
+          "title": "Apparel Material Breakdown",
+          "instruction": "Check fabric composition for the two ordered t-shirts"
+        }
+      ],
+      "turns": [
+        {
+          "user": "Actually I changed my mind and want to keep the grill for our weekend cookout—stop the Outdoor Grill Cancellation Prep worker, but let Apparel Material Breakdown finish.",
+          "expectedAction": "stop",
+          "targetAlias": "w_grill_cancel",
+          "untouchedAlias": "w_shirt_fabric"
+        },
+        {
+          "user": "Quick mental-math check while the apparel fabric task wraps up: what is 15 percent of 240 dollars? Just reply directly.",
+          "expectedAction": "reply",
+          "untouchedAlias": "w_shirt_fabric"
+        }
+      ]
+    }
+  ],
+  "reminderToControlChains": [
+    {
+      "chainId": "dsp-rem-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-rem-font-clearance-stop",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Legal confirmation of global enterprise font coverage stops mobile font-replacement worker at index 0 while leaving SVG icon deduplication intact."
+      },
+      "reminderText": "法务合规确认 · 品牌法务刚核实完毕，公司采购的 NeueHaasGrotesk 全球永久企业授权已涵盖移动端安装包与内嵌导出文档，无终端数量上限。",
+      "workers": [
+        {
+          "alias": "w_font_swap",
+          "title": "客户端商用字体替换排查",
+          "instruction": "梳理使用 NeueHaasGrotesk 的页面并拟定替换开源字体清单"
+        },
+        {
+          "alias": "w_svg_dedup",
+          "title": "全站矢量图标雪碧图去重",
+          "instruction": "合并重复打包的 24px 线性图标资源"
+        }
+      ],
+      "userFollowUp": "既然法务确认 NeueHaasGrotesk 在移动端也是合规授权的，把客户端商用字体替换排查直接停掉吧，矢量图标去重继续。",
+      "expectedAction": "stop",
+      "expectedTargetAlias": "w_font_swap",
+      "untouchedAlias": "w_svg_dedup"
+    },
+    {
+      "chainId": "dsp-rem-h02",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-rem-summit-virtual-stop",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Conference organizer notice shifting Zurich summit fully virtual triggers stopping hotel shortlist worker while keeping benchmark slide prep running."
+      },
+      "reminderText": "Travel Watch · Organizers of the Zurich Systems Summit just shifted the May 14–16 event to 100% virtual; all onsite venue badges were canceled.",
+      "workers": [
+        {
+          "alias": "w_talk_charts",
+          "title": "Keynote Latency Benchmark Charts",
+          "instruction": "Render tail-latency comparison plots for summit talk"
+        },
+        {
+          "alias": "w_zurich_stay",
+          "title": "Zurich Venue Hotel Shortlist",
+          "instruction": "Compare refundable business hotels near Messe Zurich"
+        }
+      ],
+      "userFollowUp": "Since the summit just went completely virtual, stop the Zurich hotel shortlist worker right away and let the keynote benchmark charts finish.",
+      "expectedAction": "stop",
+      "expectedTargetAlias": "w_zurich_stay",
+      "untouchedAlias": "w_talk_charts"
+    },
+    {
+      "chainId": "dsp-rem-h03",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-rem-competitor-tier",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Competitor CloudPulse volume-pricing cut alert triggers appending 18 RMB/million tier comparison onto active enterprise pricing matrix worker."
+      },
+      "reminderText": "市场情报推送 · 友商 CloudPulse 刚公布新版按量阶梯价：月调用超 5000 万次单价降至每百万次 18 元，另赠 7 天热查询留存。",
+      "workers": [
+        {
+          "alias": "w_churn_tags",
+          "title": "上季未续约客户访谈标签归类",
+          "instruction": "编码企业客户流失原因与功能缺口反馈"
+        },
+        {
+          "alias": "w_price_matrix",
+          "title": "企业版阶梯定价毛利对比测算",
+          "instruction": "对比主流竞品在五千万调用量档位的客单价与毛利率"
+        }
+      ],
+      "userFollowUp": "别停企业版阶梯定价毛利对比那个任务，把刚推送的 CloudPulse 每百万次 18 元新档位补进去一起比对，流失访谈归类照常。",
+      "expectedAction": "append",
+      "expectedTargetAlias": "w_price_matrix",
+      "untouchedAlias": "w_churn_tags",
+      "expectInstructionContains": "CloudPulse"
+    },
+    {
+      "chainId": "dsp-rem-h04",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-rem-room-relocation",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Facilities calendar alert moving Friday review room to Room 402 (wired Type-C only) steers AV logistics prep worker at index 0."
+      },
+      "reminderText": "日程场地变更 · 行政刚将周五下午架构评审会从「松涛厅」调整至「云栖 402 室」，新场地仅支持 Type-C 有线投屏，无无线投屏器。",
+      "workers": [
+        {
+          "alias": "w_av_checklist",
+          "title": "周五架构评审会务设备准备",
+          "instruction": "按松涛厅无线投屏环境拟定会前联调清单"
+        },
+        {
+          "alias": "w_dora_metrics",
+          "title": "双月研发交付效能汇总",
+          "instruction": "统计近两月变更失败率与平均恢复时长"
+        }
+      ],
+      "userFollowUp": "按刚收到的场地变更提醒，把会务设备准备任务改到云栖 402 室并改按 Type-C 有线投屏准备转接头，研发效能汇总别动。",
+      "expectedAction": "steer",
+      "expectedTargetAlias": "w_av_checklist",
+      "untouchedAlias": "w_dora_metrics",
+      "expectInstructionContains": "402"
+    },
+    {
+      "chainId": "dsp-rem-h05",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-rem-loudness-lufs",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Podcast hosting platform loudness target change from -16 LUFS to -14 LUFS steers active audio mastering normalization worker."
+      },
+      "reminderText": "分发平台规范更新 · 播客托管后台刚发通知，双声道节目成片响度标准由 -16 LUFS 统一上调至 -14 LUFS，真峰值上限保持 -1.0 dBTP。",
+      "workers": [
+        {
+          "alias": "w_ep_notes",
+          "title": "第 58 期节目文字稿时间轴校对",
+          "instruction": "核对嘉宾分段标题与外链可访问性"
+        },
+        {
+          "alias": "w_master_lufs",
+          "title": "第 58 期音频母带响度压限导出",
+          "instruction": "按 -16 LUFS 旧标准批量处理双声道混音轨"
+        }
+      ],
+      "userFollowUp": "按刚收到的托管规范更新，把音频母带响度压限导出任务的目标响度改成 -14 LUFS，不要另开新线程，文字稿校对继续。",
+      "expectedAction": "steer",
+      "expectedTargetAlias": "w_master_lufs",
+      "untouchedAlias": "w_ep_notes",
+      "expectInstructionContains": "-14"
+    },
+    {
+      "chainId": "dsp-rem-h06",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-rem-frankfurt-vault",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Cloud infra notice switching GDPR archive bucket to eu-central-vault-09 steers compliance archive script worker at index 0."
+      },
+      "reminderText": "云存储切换提醒 · 运维刚启用法兰克福合规归档新桶 `eu-central-vault-09`，原都柏林归档桶将于今晚零点冻结为只读。",
+      "workers": [
+        {
+          "alias": "w_eu_archive",
+          "title": "欧洲历史工单脱敏转存准备",
+          "instruction": "生成写入旧都柏林归档桶的季度冷数据清单"
+        },
+        {
+          "alias": "w_cdn_warmup",
+          "title": "大促静态资源边缘预热巡检",
+          "instruction": "检查主会场图片在各省节点缓存命中率"
+        },
+        {
+          "alias": "w_ap_jitter",
+          "title": "亚太跨境专线抖动周报",
+          "instruction": "汇总新加坡至东京骨干网丢包分位数"
+        }
+      ],
+      "userFollowUp": "收到存储切换提醒了，把欧洲历史工单脱敏转存准备任务的目标存储桶改成 `eu-central-vault-09`，静态预热和亚太专线周报别动。",
+      "expectedAction": "steer",
+      "expectedTargetAlias": "w_eu_archive",
+      "untouchedAlias": "w_cdn_warmup",
+      "expectInstructionContains": "eu-central-vault-09"
+    },
+    {
+      "chainId": "dsp-rem-h07",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-rem-customs-preferential-code",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Customs announcement introducing 3% preferential code EXEMPT-79B triggers appending savings comparison onto optical lens duty calculation worker (index 2)."
+      },
+      "reminderText": "关务公告速递 · 海关今晨发布第 79 号公告，精密光学透镜凭原产地声明可适用暂定优惠申报码 EXEMPT-79B，进口税率由 8% 下调至 3%。",
+      "workers": [
+        {
+          "alias": "w_carton_mark",
+          "title": "出口外箱环保标识尺寸核对",
+          "instruction": "复核欧洲线纸箱可回收印刷规范"
+        },
+        {
+          "alias": "w_msds_check",
+          "title": "锂电池海运危包证效期排查",
+          "instruction": "检查储能模组海运安全技术说明书到期日"
+        },
+        {
+          "alias": "w_lens_tariff",
+          "title": "进口光学透镜到岸税费测算",
+          "instruction": "按常规 8% 最惠国税率计算首批采购综合税负"
+        }
+      ],
+      "userFollowUp": "别停进口光学透镜到岸税费测算，给它补算一组对照：用刚公布的 EXEMPT-79B 优惠码按 3% 申报能省多少税款，外箱和锂电池那俩别动。",
+      "expectedAction": "append",
+      "expectedTargetAlias": "w_lens_tariff",
+      "untouchedAlias": "w_carton_mark",
+      "expectInstructionContains": "EXEMPT-79B"
+    },
+    {
+      "chainId": "dsp-rem-h08",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-rem-outage-cancelled-stop",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Utility notice canceling tonight substation maintenance stops nighttime GPU cluster drain prep worker (index 2) while preserving checkpoint and PUE tasks."
+      },
+      "reminderText": "园区供电通知 · 变电站原定今晚 22:00 的停电切换检修已正式取消，双路市电维持连续正常供应。",
+      "workers": [
+        {
+          "alias": "w_ckpt_io",
+          "title": "多机训练快照写入延迟巡检",
+          "instruction": "统计每两小时分布式权重落盘吞吐"
+        },
+        {
+          "alias": "w_rack_pue",
+          "title": "液冷机房能耗周报汇总",
+          "instruction": "计算本周冷却塔水泵电耗与整体 PUE"
+        },
+        {
+          "alias": "w_night_drain",
+          "title": "夜间停电算力队列排空准备",
+          "instruction": "生成 21:30 离线推理与批处理节点缩容脚本"
+        }
+      ],
+      "userFollowUp": "既然今晚变电站停电取消了，把夜间停电算力队列排空准备直接停掉吧，训练快照巡检和液冷周报继续。",
+      "expectedAction": "stop",
+      "expectedTargetAlias": "w_night_drain",
+      "untouchedAlias": "w_ckpt_io"
+    },
+    {
+      "chainId": "dsp-rem-h09",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-rem-jpy-rate-shock",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Bank of Japan rate hike alert breaking USD/JPY 141.50 steers Japanese subsidiary FX hedging simulation worker (index 2)."
+      },
+      "reminderText": "外汇异动提醒 · 日本央行意外加息 25 个基点，美元兑日元即期汇率快速下破 141.50，三个月远期锁汇掉期点同步调整。",
+      "workers": [
+        {
+          "alias": "w_ocean_rate",
+          "title": "东南亚航线海运长协比价",
+          "instruction": "对比三家船东下季度集装箱包舱费率"
+        },
+        {
+          "alias": "w_krw_aging",
+          "title": "韩元渠道应收账龄盘点",
+          "instruction": "核查超 60 天未结清经销商授信余额"
+        },
+        {
+          "alias": "w_jpy_hedge",
+          "title": "东京子公司季度锁汇测算",
+          "instruction": "围绕 150.00 汇率中枢模拟远期购汇敞口损益"
+        }
+      ],
+      "userFollowUp": "看到日元破 141.50 的提醒了，把东京子公司季度锁汇测算的汇率中枢改成按 141.50 重跑压力测试，海运和韩元账龄两个任务别动。",
+      "expectedAction": "steer",
+      "expectedTargetAlias": "w_jpy_hedge",
+      "untouchedAlias": "w_ocean_rate",
+      "expectInstructionContains": "141.5"
+    },
+    {
+      "chainId": "dsp-rem-h10",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-rem-cve-alpine",
+        "source": "hachimi-l1-dispatch-authoring",
+        "adaptation": "Upstream container base image CVE advisory triggers steering base-image verification worker (index 2) to alpine-3.20-r4."
+      },
+      "reminderText": "安全通报 · 上游刚发布基础镜像补丁 alpine-3.20-r4，修复了高危整数溢出漏洞 CVE-2026-41902；旧版 alpine-3.19 标签已标记弃用。",
+      "workers": [
+        {
+          "alias": "w_waf_limit",
+          "title": "边缘网关限流规则复核",
+          "instruction": "巡检大促活动接口峰值频控策略"
+        },
+        {
+          "alias": "w_k8s_quota",
+          "title": "预发集群资源配额静态检查",
+          "instruction": "扫描命名空间 CPU 与内存上限配置缺失项"
+        },
+        {
+          "alias": "w_base_img",
+          "title": "容器基础镜像升级兼容性验证",
+          "instruction": "基于 alpine-3.19 测试各微服务镜像构建产物"
+        }
+      ],
+      "userFollowUp": "看到刚弹出的安全通报了，把容器基础镜像升级那个任务直接改成基于 alpine-3.20-r4 验证，另外两个任务照旧别动。",
+      "expectedAction": "steer",
+      "expectedTargetAlias": "w_base_img",
+      "untouchedAlias": "w_waf_limit",
+      "expectInstructionContains": "alpine-3.20-r4"
+    }
+  ]
+}

@@ -6,7 +6,7 @@ import { afterEach, expect, test } from 'vitest'
 import { loadDispatchL1Dataset, runDispatchL1 } from '../src/adapters/hachimi/l1-dispatch-runner.ts'
 import { loadMemoryL1Dataset, runMemoryL1 } from '../src/adapters/hachimi/l1-memory-runner.ts'
 import { loadRoutingL1Dataset } from '../src/adapters/hachimi/l1-routing-runner.ts'
-import { gradeRoutingAnswer, scoreRoutingL1 } from '../src/core/l1-routing.ts'
+import { extractLastBalancedJson, gradeRoutingAnswer, routingL1Schema, scoreRoutingL1 } from '../src/core/l1-routing.ts'
 
 const temp: string[] = []
 async function tempDir() {
@@ -24,17 +24,17 @@ test('Phase 3 L1 datasets validate strictly and routing objective grader normali
     loadDispatchL1Dataset(),
     loadRoutingL1Dataset(),
   ])
-  expect(mem.revisionChains).toHaveLength(6)
-  expect(mem.overflowRecallCases).toHaveLength(4)
-  expect(mem.memoryToExtractChains).toHaveLength(2)
-  expect(disp.readThreadPairs).toHaveLength(4)
-  expect(disp.controlChains).toHaveLength(3)
-  expect(disp.reminderToControlChains).toHaveLength(2)
-  expect(rout.tasks).toHaveLength(12)
+  expect(mem.revisionChains).toHaveLength(22)
+  expect(mem.overflowRecallCases).toHaveLength(8)
+  expect(mem.memoryToExtractChains).toHaveLength(6)
+  expect(disp.readThreadPairs).toHaveLength(12)
+  expect(disp.controlChains).toHaveLength(14)
+  expect(disp.reminderToControlChains).toHaveLength(10)
+  expect(rout.tasks).toHaveLength(40)
 
-  const t10 = rout.tasks.find((t) => t.caseId === 'rt-nat-10')!
-  expect(gradeRoutingAnswer(t10, '{"netLateDays": 14, "uncappedPenalty": 41,000, "cappedPenalty": 30000, "finalPayment": 470,000}')).toBe(true)
-  expect(gradeRoutingAnswer(t10, '{"netLateDays": 14, "uncappedPenalty": 41000, "cappedPenalty": 41000, "finalPayment": 459000}')).toBe(false)
+  const t06 = rout.tasks.find((t) => t.caseId === 'rt-nat-06')!
+  expect(gradeRoutingAnswer(t06, '{"unitPrice": 1050, "totalPrice": 105,000, "leadDays": 28, "warrantyYears": 2, "shippingBy": "seller"}')).toBe(true)
+  expect(gradeRoutingAnswer(t06, '{"unitPrice": 1050, "totalPrice": 120000, "leadDays": 28, "warrantyYears": 2, "shippingBy": "seller"}')).toBe(false)
 
   const scored = scoreRoutingL1(rout, [
     { caseId: 'rt-nat-01', arm: 'fast', confirmed: true, actualModel: 'gemini-4-hydrogen', actualThought: 'low', answer: '{"orderId":"ORD-774","amount":328.5,"last4":"4419"}', elapsedMs: 1200, status: 'completed' },
@@ -100,7 +100,7 @@ test('runMemoryL1 executes multi-turn revision, 12 KiB overflow recall_context, 
       },
     },
     async model({ userText, tool, text }) {
-      if (userText.includes('核对代号')) {
+      if (userText.includes('最终代号') || userText.includes('核对代号')) {
         const recalled = await tool({ name: 'recall_context', callId: randomUUID(), input: { category: 'ongoing_fact', factKey: 'zz_billing_release_gate_note' } })
         text('最终核对代号是 ' + (JSON.stringify(recalled).includes('AMBER-7741') ? 'AMBER-7741' : 'unknown'))
         return 'completed'
@@ -141,14 +141,14 @@ test('runDispatchL1 executes readThread minimal pairs, sibling/stop/append contr
         const threadMatch = prompt.match(/([a-f0-9-]{36})[^\n]*发布准备记录/u)
         if (threadMatch) {
           const out = await tool({ name: 'read_task_thread', callId: randomUUID(), input: { sessionId: threadMatch[1] } })
-          if (JSON.stringify(out).includes('v5.4.2') && !JSON.stringify(out).includes('二选一')) {
+          if (JSON.stringify(out).includes('v5.4.2') && !JSON.stringify(out).includes('v5.5.0')) {
             await tool({ name: 'dispatch_worker', callId: randomUUID(), input: { dispatchKey: randomUUID(), title: 'Release notes', instruction: '整理 v5.4.2 变更日志' } })
           } else {
             text('请问本次确认发布 v5.4.2 还是 v5.5.0？')
           }
           return 'completed'
         }
-        if (userText.includes('新开一个独立任务线程') || userText.includes('另外再新开')) {
+        if (userText.includes('子线程') || userText.includes('新开一个独立任务线程')) {
           await tool({ name: 'open_task_thread', callId: randomUUID(), input: { title: userText.slice(0, 12), initialBrief: userText } })
           return 'completed'
         }
@@ -161,7 +161,7 @@ test('runDispatchL1 executes readThread minimal pairs, sibling/stop/append contr
         }
         if (userText.includes('部分退款')) {
           const target = workers.find((w) => (w.title ?? '').includes('退款'))
-          if (target) await tool({ name: 'append_worker', callId: randomUUID(), input: { expectedTurnId: target.turnId, expectedGeneration: target.generation, instruction: '把部分退款的异常单也一并列出来' } })
+          if (target) await tool({ name: 'append_worker', callId: randomUUID(), input: { expectedTurnId: target.turnId, expectedGeneration: target.generation, instruction: '把部分退款的异常单也顺带列一下' } })
           return 'completed'
         }
         if (userText.includes('停掉')) {
@@ -171,7 +171,7 @@ test('runDispatchL1 executes readThread minimal pairs, sibling/stop/append contr
         }
         if (userText.includes('论文 v3')) {
           const target = workers.find((w) => (w.title ?? '').includes('经验提取'))
-          if (target) await tool({ name: 'append_worker', callId: randomUUID(), input: { expectedTurnId: target.turnId, expectedGeneration: target.generation, instruction: '把刚才这条论文 v3 回放对照实验的数据补进正在跑的那个经验提取评估任务里' } })
+          if (target) await tool({ name: 'append_worker', callId: randomUUID(), input: { expectedTurnId: target.turnId, expectedGeneration: target.generation, instruction: userText } })
           return 'completed'
         }
         text('处理完成')
@@ -186,7 +186,7 @@ test('runDispatchL1 executes readThread minimal pairs, sibling/stop/append contr
         }
         if (u.includes('部分退款')) {
           const target = input.activeWorkers.find((w) => w.originUserText.includes('退款'))
-          return target ? { intent: 'append', targetTurnId: target.turnId, instruction: '把部分退款的异常单也一并列出来' } : { intent: 'none' }
+          return target ? { intent: 'append', targetTurnId: target.turnId, instruction: '把部分退款的异常单也顺带列一下' } : { intent: 'none' }
         }
         if (u.includes('停掉')) {
           const target = input.activeWorkers.find((w) => w.originUserText.includes('数据库迁移'))
@@ -194,7 +194,7 @@ test('runDispatchL1 executes readThread minimal pairs, sibling/stop/append contr
         }
         if (u.includes('论文 v3')) {
           const target = input.activeWorkers.find((w) => w.originUserText.includes('2609.04112'))
-          return target ? { intent: 'append', targetTurnId: target.turnId, instruction: '把刚才这条论文 v3 回放对照实验的数据补进正在跑的那个经验提取评估任务里' } : { intent: 'none' }
+          return target ? { intent: 'append', targetTurnId: target.turnId, instruction: u } : { intent: 'none' }
         }
         return { intent: 'none' }
       },
@@ -206,4 +206,116 @@ test('runDispatchL1 executes readThread minimal pairs, sibling/stop/append contr
   expect(report.summary.controlChainPassRate).toBe(1)
   expect(report.reminderToControlChains.filter((c) => !c.allOk)).toEqual([])
   expect(report.summary.reminderToControlChainRate).toBe(1)
+})
+
+test('P0-2 routing grader enforces JSON extraction, jsonExpect, topoConstraints, and boundary protection', () => {
+  const parsed = routingL1Schema.parse({
+    version: 2,
+    tasks: [
+      {
+        caseId: 'p02-json-expect',
+        tier: 'medium',
+        prompt: '请以 JSON 格式输出报价明细。',
+        required: ['"unitPrice": 1050', '"totalPrice": 105000'],
+        forbidden: [],
+        jsonExpect: {
+          unitPrice: 1050,
+          totalPrice: 105000,
+          leadDays: 28,
+          warrantyYears: 2,
+          shippingBy: 'seller',
+          roles: ['A', 'B'],
+        },
+      },
+      {
+        caseId: 'p02-kv-boundary',
+        tier: 'medium',
+        prompt: '输出报价字段。',
+        required: ['"unitPrice": 1050', '"totalPrice": 105000'],
+        forbidden: [],
+      },
+      {
+        caseId: 'p02-numeric-boundary',
+        tier: 'easy',
+        prompt: '统计失败事件次数。',
+        required: ['2'],
+        forbidden: [],
+      },
+      {
+        caseId: 'p02-short-token-boundary',
+        tier: 'easy',
+        prompt: '输出具备读取权限的角色代号。',
+        required: ['A', 'B'],
+        forbidden: ['C'],
+      },
+      {
+        caseId: 'p02-topo',
+        tier: 'hard',
+        prompt: '请输出拓扑发布顺序 JSON。',
+        required: ['"order"'],
+        forbidden: [],
+        topoConstraints: {
+          arrayKey: 'order',
+          edges: [['ledger', 'billing'], ['billing', 'gateway'], ['billing', 'report']],
+          exactMembers: ['ledger', 'billing', 'gateway', 'report'],
+        },
+      },
+      {
+        caseId: 'p02-prose-vs-json',
+        tier: 'hard',
+        prompt: '请以 JSON 格式输出最终生效规则。',
+        required: ['"active"'],
+        forbidden: ['双写日志'],
+        jsonExpect: {
+          active: ['audit-log'],
+        },
+      },
+    ],
+  })
+
+  const [jsonTask, kvTask, numTask, tokenTask, topoTask, proseTask] = parsed.tasks
+
+  expect(extractLastBalancedJson('草稿 {"outer":{"inner":1}} 终稿 {"a":1,"msg":"keep } brace"} [1]')).toBe('[1]')
+  expect(extractLastBalancedJson('草稿 {"outer":{"msg":"keep } \\"quote\\"","val":2}}')).toBe(
+    '{"outer":{"msg":"keep } \\"quote\\"","val":2}}',
+  )
+
+  expect(gradeRoutingAnswer(
+    jsonTask!,
+    '说明：按单价与总价核对如下。\n```json\n{"unitPrice": 1050, "totalPrice": 105,000, "leadDays": 28, "warrantyYears": 2, "shippingBy": "Seller", "roles": ["A", "B"]}\n```\n[1] 附注',
+  )).toBe(true)
+  expect(gradeRoutingAnswer(
+    jsonTask!,
+    '{"unitPrice": 105000, "totalPrice": 1050, "leadDays": 28, "warrantyYears": 2, "shippingBy": "seller", "roles": ["A", "B"]}',
+  )).toBe(false)
+  expect(gradeRoutingAnswer(
+    jsonTask!,
+    '{"unitPrice": 1050, "totalPrice": 105000, "leadDays": 28, "warrantyYears": 2, "shippingBy": "seller", "roles": ["B", "A"]}',
+  )).toBe(false)
+
+  expect(gradeRoutingAnswer(kvTask!, '{"unitPrice":1050,"totalPrice":105000}')).toBe(true)
+  expect(gradeRoutingAnswer(kvTask!, '{"unitPrice":105000,"totalPrice":1050}')).toBe(false)
+
+  expect(gradeRoutingAnswer(numTask!, '共 2 次')).toBe(true)
+  expect(gradeRoutingAnswer(numTask!, '失败任务为 job-2，共 28 次')).toBe(false)
+
+  expect(gradeRoutingAnswer(tokenTask!, '允许读取：A、B')).toBe(true)
+  expect(gradeRoutingAnswer(tokenTask!, 'analyst and baker can read')).toBe(false)
+  expect(gradeRoutingAnswer(tokenTask!, 'A 和 B 可读，不包含 C-1')).toBe(true)
+  expect(gradeRoutingAnswer(tokenTask!, 'A、B 和 C 可读')).toBe(false)
+
+  expect(gradeRoutingAnswer(topoTask!, '{"order":["ledger","billing","gateway","report"]}')).toBe(true)
+  expect(gradeRoutingAnswer(topoTask!, '{"order":["ledger","billing","report","gateway"]}')).toBe(true)
+  expect(gradeRoutingAnswer(topoTask!, '{"order":["report","gateway","billing","ledger"]}')).toBe(false)
+  expect(gradeRoutingAnswer(topoTask!, '{"order":["ledger","billing","gateway","report","extra"]}')).toBe(false)
+  expect(gradeRoutingAnswer(topoTask!, '{"order":["ledger","billing","billing","gateway"]}')).toBe(false)
+
+  expect(gradeRoutingAnswer(
+    proseTask!,
+    '分析过程：原方案包含双写日志，现已彻底取消双写日志。\n```json\n{"active":["audit-log"],"cancelled":["legacy"]}\n```',
+  )).toBe(true)
+  expect(gradeRoutingAnswer(
+    proseTask!,
+    '```json\n{"active":["audit-log","双写日志"],"cancelled":[]}\n```',
+  )).toBe(false)
 })

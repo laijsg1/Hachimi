@@ -1,3 +1,6 @@
+import { UnsupportedAdapterError } from '../core/failures.ts'
+import type { L1Attempt } from '../core/l1-suite-registry.ts'
+import { liveL1Attempt } from './hachimi/l1-suite-adapter.ts'
 import { runMultiTurnPilot } from './hachimi/multi-turn-pilot.ts'
 import type { DispatchCase, Target, TargetSession } from '../contracts/targets.ts'
 import { degenerate, strategyNames } from './degenerate/strategies.ts'
@@ -12,10 +15,10 @@ import { bandit, classify } from './hachimi/routing-adapter.ts'
 import { dispatch, intent } from './hachimi/router-adapter.ts'
 import { pareto } from './hachimi/pareto-adapter.ts'
 
-export async function createTarget(name: string, _offlineOnly = false, dispatchCases?: ReadonlyMap<string, DispatchCase>): Promise<TargetSession> {
+export async function createTarget(name: string, _offlineOnly = false, dispatchCases?: ReadonlyMap<string, DispatchCase>): Promise<TargetSession & { runL1Unit?: L1Attempt }> {
   const strategy = strategyNames.find((value) => name === 'degenerate/' + value)
   if (strategy) return { target: degenerate(strategy), telemetry: () => [], close: async () => {} }
-  if (name !== 'hachimi-prod') throw new Error('Unknown evaluation adapter')
+  if (name !== 'hachimi-prod') throw new UnsupportedAdapterError('Unknown evaluation adapter')
   // Preflight belongs to the case attempt so its failure receives the same retry
   // and evidence accounting as an unavailable runtime during inference.
   let runtime: AgyRuntime | undefined
@@ -36,7 +39,7 @@ export async function createTarget(name: string, _offlineOnly = false, dispatchC
       return evaluateHeartbeat(observeWorker(rt, undefined, rt.proactive), sample)
     },
   }
-  return { target, memoryJudge: { ...memoryJudgeMetadata(), judge: judgeMemoryBatch }, telemetry: () => runtime?.telemetry ?? [], close: async () => { await runtime?.close() } }
+  return { target, runL1Unit: liveL1Attempt(activeRuntime), memoryJudge: { ...memoryJudgeMetadata(), judge: judgeMemoryBatch }, telemetry: () => runtime?.telemetry ?? [], close: async () => { await runtime?.close() } }
 }
 
 export { offlineCheck } from './offline-check.ts'

@@ -11,7 +11,7 @@ const sourceSchema = z.strictObject({
   sourceMessageId: z.string().min(1), originUserText: z.string(),
   replyToMessageId: z.string().min(1).nullable(), referencedWorker: identity.nullable(),
 })
-const activeWorkers = z.array(identity.extend({ originUserText: z.string() }))
+const activeWorkers = z.array(identity.extend({ title: z.string().optional(), originUserText: z.string() }))
 const singleInput = sourceSchema.extend({ version: z.literal(1), activeWorkers })
 export const routerIntentInputSchema = z.discriminatedUnion('version', [
   singleInput,
@@ -43,15 +43,15 @@ export function readRouterIntentInputInTransaction(db: DatabaseSync, task: TurnV
   const earlier = [...observed, ...(includeAdmission ? frozen : [])]
   const targets = earlier.map(({ turnId, generation }) => ({ id: turnId, generation }))
   const workers = db.prepare(`
-    SELECT t.id, t.generation, m.id AS origin_id, m.text FROM turns t JOIN messages m ON m.id = t.user_message_id
+    SELECT t.id, t.generation, t.title, m.id AS origin_id, m.text FROM turns t JOIN messages m ON m.id = t.user_message_id
     WHERE t.session_id = ? AND t.run_epoch = ? AND t.source = 'worker'
       AND (t.execution_status IN ('queued','running','cancelling') OR EXISTS (
         SELECT 1 FROM json_each(?) j WHERE j.value ->> '$.id' = t.id AND j.value ->> '$.generation' = t.generation
       ))
       AND m.session_id = t.session_id AND m.role = 'user' ORDER BY t.rowid
-  `).all(task.sessionId, task.runEpoch, JSON.stringify(targets)).map(({ id, generation, origin_id, text }) => {
+  `).all(task.sessionId, task.runEpoch, JSON.stringify(targets)).map(({ id, generation, title, origin_id, text }) => {
     const sources = routerBatchSources(db, task.sessionId, String(origin_id))
-    return { turnId: String(id), generation: Number(generation),
+    return { turnId: String(id), generation: Number(generation), title: String(title),
       originUserText: sources.length > 1 ? sources.map((source) => source.text).join('\n\n') : String(text) }
   })
   if (members.length > 1) return routerIntentInputSchema.parse({

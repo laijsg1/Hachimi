@@ -12,7 +12,7 @@ export function routerRoundWire(state: {
   cwd: string; port: number; systemPromptAppend: string; observer?: PromptObserver
   sessions: Set<string>
   activation?: RouterActivation
-  round(): { mode: RouterSessionMode; session?: string; tools: Set<string>; compact?: boolean } | undefined
+  round(): { invocationId?: string; mode: RouterSessionMode; session?: string; tools: Set<string>; compact?: boolean } | undefined
   deny(settled: Promise<void>): void
 }) {
   let denied = false
@@ -67,7 +67,7 @@ export function routerRoundWire(state: {
         throw new Error('router_tool_forbidden')
       }
       round.tools.add(id)
-      if (state.observer) observePrompt(state.observer, { kind: 'tool', id })
+      if (state.observer) observePrompt(state.observer, { kind: 'tool', invocationId: round.invocationId, id })
     }
   })
   const input = scopedRouterInput(state.cwd, state.port, (frame) => {

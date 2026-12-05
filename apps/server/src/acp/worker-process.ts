@@ -38,7 +38,8 @@ export async function startWorker(options: LaunchOptions, {
     const active: Worker['active'] = new Map()
     const client = connectAcpClient(process, {
       onWireUsage: observer && ((sessionId, wire, decoded) => {
-        if (active.has(sessionId)) observePrompt(observer, { kind: 'usage', wire, decoded })
+        const state = active.get(sessionId)
+        if (state) observePrompt(observer, { kind: 'usage', invocationId: state.turn.invocationId, wire, decoded })
       }),
       onMode(sessionId, mode) {
         if (mode === 'accept-edits') return
@@ -53,7 +54,7 @@ export async function startWorker(options: LaunchOptions, {
       onUpdate: (update) => {
         const state = active.get(update.sessionId)
         if (state && observer && 'toolCallId' in update) {
-          observePrompt(observer, { kind: 'tool', id: update.toolCallId })
+          observePrompt(observer, { kind: 'tool', invocationId: state.turn.invocationId, id: update.toolCallId })
         }
         if (state && update.type === 'usage_update') {
           const { used, size } = update.usage

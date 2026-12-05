@@ -1,6 +1,6 @@
 import type { SessionOffer } from './session-config.ts'
 
-export type PromptObservation =
+export type PromptObservation = { invocationId?: string } & (
   | { kind: 'start'; mode: 'zero_tool' | 'coord' | 'worker' }
   | { kind: 'session'; mode?: 'zero_tool' | 'coord' | 'worker'; sessionId: string; processGeneration: number; providerVersion: string | null; path?: 'new' | 'resume' | 'load' | 'hot' }
   | { kind: 'negotiated'; mode?: 'zero_tool' | 'coord' | 'worker'; sessionId: string; processGeneration: number; providerVersion: string | null; offer: SessionOffer; setupMs: number }
@@ -8,6 +8,7 @@ export type PromptObservation =
   | { kind: 'tool'; id: string }
   | { kind: 'prompt'; usage: unknown; elapsedMs: number }
   | { kind: 'end'; status: string }
+)
 
 export type PromptObserver = (event: PromptObservation) => void
 

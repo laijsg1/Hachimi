@@ -5,12 +5,13 @@ import type { AdapterFactory, Check } from './runner.ts'
 import { checkDatasets, sha256 } from './dataset.ts'
 import { exportJudgePack, importJudge } from './judge.ts'
 import { checkGatePower } from './gate-power.ts'
+import { checkL1Datasets } from './l1-check.ts'
 import { attachLabelManifest, parseLabelingMarkdown } from './labeling.ts'
 import { compareRuns } from './reporter.ts'
 import { runSuite } from './runner.ts'
 import { readJSON, repository, safeId, storageRoot } from './storage.ts'
 
-async function revision(path: string, root: string) {
+async function revision(path: string, root: string, split?: string) {
   const read = (name: string) => readFile(join(path, name), 'utf8')
   const commit = (await read('commit')).trim()
   if (!/^[a-f0-9]{40,64}$/u.test(commit)) throw new Error('Invalid Git revision')
@@ -30,6 +31,7 @@ async function revision(path: string, root: string) {
   const patch = await readFile(join(path, 'changes.patch'))
   const untracked = await readFile(join(path, 'untracked'))
   if (!patch.length && !untracked.length) return { commit, fingerprint, snapshot: null }
+  if (split === 'holdout') return { commit, fingerprint, snapshot: 'dirty-holdout' }
   const snapshot = 'revision-' + sha256(JSON.stringify([commit, fingerprint]))
   const folder = join(root, 'cache', snapshot)
   await mkdir(folder, { recursive: true, mode: 0o700 })
@@ -39,11 +41,26 @@ async function revision(path: string, root: string) {
 }
 
 function option(args: string[], flag: string, fallback?: string) {
-  const index = args.indexOf(flag)
-  const joined = args.find((arg) => arg.startsWith(flag + '='))
-  const value = index >= 0 ? args[index + 1] : joined?.slice(flag.length + 1) ?? fallback
+  const matches = args.flatMap((arg, index) => {
+    if (arg === flag) return [args[index + 1]]
+    if (arg.startsWith(flag + '=')) return [arg.slice(flag.length + 1)]
+    return []
+  })
+  if (matches.length > 1) throw new Error('Duplicate option ' + flag)
+  const value = matches.length ? matches[0] : fallback
   if (!value || value.startsWith('--')) throw new Error('Missing option ' + flag)
   return value
+}
+
+function improvementMetrics(args: string[]) {
+  const flag = '--require-improvement'
+  return args.flatMap((arg, index) => {
+    if (arg !== flag && !arg.startsWith(flag + '=')) return []
+    const value = arg === flag ? args[index + 1] : arg.slice(flag.length + 1)
+    const metrics = value?.split(',').map((name) => name.trim())
+    if (!metrics || metrics.some((name) => !name || name.startsWith('--'))) throw new Error('Missing option ' + flag)
+    return metrics
+  })
 }
 
 export async function cli(args: string[], services: {
@@ -52,10 +69,10 @@ export async function cli(args: string[], services: {
 }) {
   const [command, ...options] = args
   if (command === 'check') {
-    const datasets = await checkDatasets()
+    const [datasets, l1] = await Promise.all([checkDatasets(), checkL1Datasets()])
     const { dev, holdout, redline, uniqueScenarios, redlinePools } = datasets
     return { dev: dev.cases.length, holdout: holdout.cases.length, redline: redline.cases.length,
-      uniqueScenarios, redlinePools, gatePower: checkGatePower(datasets), offline: await services.check(datasets) }
+      uniqueScenarios, redlinePools, gatePower: checkGatePower(datasets), l1, offline: await services.check(datasets) }
   }
   if (command === 'parse-labeling') {
     const parsed = parseLabelingMarkdown(await readFile(option(options, '--file'), 'utf8'))
@@ -67,16 +84,18 @@ export async function cli(args: string[], services: {
   const root = await storageRoot()
   switch (command) {
     case 'run': {
-      const source = await revision(option(options, '--revision'), root)
+      const split = z.enum(['dev', 'holdout', 'redline', 'local']).parse(option(options, '--split', 'dev'))
+      const source = await revision(option(options, '--revision'), root, split)
       const concurrency = options.some((arg) => arg === '--concurrency' || arg.startsWith('--concurrency='))
         ? Number(option(options, '--concurrency', '1')) : 1
       return runSuite(root, services.factory, option(options, '--adapter', 'hachimi-prod'),
-        z.enum(['dev', 'holdout', 'redline', 'local']).parse(option(options, '--split', 'dev')), Number(option(options, '--runs', '3')),
+        split, Number(option(options, '--runs', '3')),
         source, options.some((arg) => arg === '--suite' || arg.startsWith('--suite=')) ? option(options, '--suite') : undefined,
         undefined, concurrency)
     }
     case 'judge-memory': return services.judgeMemory(root, safeId(option(options, '--run')))
-    case 'compare': return compareRuns(root, option(options, '--baseline'), option(options, '--candidate'))
+    case 'compare': return compareRuns(root, option(options, '--baseline'), option(options, '--candidate'),
+      { requireImprovement: improvementMetrics(options) })
     case 'export-judge-pack': {
       const runId = safeId(option(options, '--run'))
       return exportJudgePack(root, runId)

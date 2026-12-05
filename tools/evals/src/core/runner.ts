@@ -1,8 +1,8 @@
-import { appendFile, readFile, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type { BanditResult, DispatchCase, EvalInput, EvalOutput, FailureKind, ParetoResult, Target, TargetSession } from '../contracts/targets.ts'
-import type { RunManifest, Score, Split, Telemetry } from '../contracts/types.ts'
+import type { Score, Split } from '../contracts/types.ts'
 import { loadDataset, sha256 } from './dataset.ts'
 import { classifyFailure, ObservedFailure } from './failures.ts'
 import { datasetGatePower } from './gate-power.ts'
@@ -15,17 +15,22 @@ import { memoryRecord } from './scorers/memory.ts'
 import { heartbeatRecord, toolBudgetRecord } from './scorers/proactive.ts'
 import { classifyRecord, dispatchRecord, intentRecord, paretoRecord } from './scorers/routing.ts'
 import { paretoObservations } from './scorers/pareto-observations.ts'
-import { aggregate, caseRecord, suiteRecordsSchema, thresholdVersion } from './records.ts'
+import { aggregate, caseRecord, suiteRecordsSchema } from './records.ts'
 import type { CaseRecord, SuiteRecords } from './records.ts'
 import { suiteScorers } from './scorers/suites.ts'
-import { makeRun, putJSON } from './storage.ts'
+import { putJSON } from './storage.ts'
+
+import { isL1Suite } from './l1-suite-registry.ts'
+import type { L1Attempt } from './l1-suite-registry.ts'
+import { runL1Suite } from './l1-suite-runner.ts'
+import { startRun, telemetrySummary, writeAggregate } from './run-artifacts.ts'
+import type { Revision } from './run-artifacts.ts'
 
 export type AdapterFactory = (
   adapter: string, offlineOnly?: boolean, dispatchCases?: ReadonlyMap<string, DispatchCase>,
-) => Promise<TargetSession>
+) => Promise<TargetSession & { runL1Unit?: L1Attempt }>
 export type Check = () => Promise<unknown>
 type CaseOutcome = { sample: EvalInput; result: EvalOutput; repeat: number }
-type Revision = Pick<RunManifest, 'commit' | 'fingerprint' | 'snapshot'>
 
 async function executeCase(target: Target, sample: EvalInput, repeat: number): Promise<EvalOutput> {
   switch (sample.suite) {
@@ -180,38 +185,16 @@ function judgeCandidates(outcomes: CaseOutcome[], sentinels: string[]): SealedAn
   })
 }
 
-function telemetrySummary(rows: Telemetry[]) {
-  return Object.fromEntries((['coord', 'zero_tool', 'worker'] as const).map((mode) => {
-    const selected = rows.filter((row) => row.mode === mode)
-    return [mode, { attempts: selected.length, negotiated: selected.filter((row) => row.model !== null).length,
-      usageNotifications: selected.filter((row) => row.frames.length > 0).length,
-      promptUsage: selected.filter((row) => row.promptUsage !== null).length }]
-  }))
-}
-
-async function logHoldout(root: string, manifest: Extract<RunManifest, { version: '1.7' }>) {
-  const { runId, datasetHash, commit, startedAt, suiteHashes } = manifest
-  const path = join(root, 'holdout-access.log')
-  const entry = JSON.stringify({ runId, datasetHash, commit, startedAt, suites: Object.keys(suiteHashes) })
-  await appendFile(path, entry + '\n', { mode: 0o600 })
-  // Stop at our append, even if another process has already logged a later run.
-  const counts = new Map(Object.keys(suiteHashes).map((suite) => [suite, 0]))
-  for (const line of (await readFile(path, 'utf8')).trimEnd().split('\n')) {
-    const row = JSON.parse(line)
-    for (const [suite, count] of counts) {
-      if (row.suites.includes(suite)) counts.set(suite, count + 1)
-    }
-    if (row.runId === runId) return Math.max(...counts.values())
-  }
-  throw new Error('Holdout access log is missing the current run')
-}
-
 export async function runSuite(root: string, factory: AdapterFactory, adapter: string, split: Split, runs: number, revision: Revision,
   selection?: string, runId: string = randomUUID(), concurrency = 1) {
   const startedAt = new Date().toISOString()
   if (!Number.isSafeInteger(runs) || runs < 1) throw new Error('runs must be a positive integer')
   if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 8) throw new Error('concurrency must be an integer between 1 and 8')
   if (split === 'holdout' && revision.snapshot !== null) throw new Error('Holdout requires a clean evaluation worktree')
+  if (isL1Suite(selection)) {
+    if (split !== 'dev' && split !== 'holdout') throw new Error('L1 suites require dev or holdout')
+    return runL1Suite(root, factory, adapter, split, runs, revision, selection, runId, concurrency, startedAt)
+  }
   const dataset = await loadDataset(split)
   const samples = dataset.cases.filter((sample) => selection ? sample.suite === selection : sample.suite !== 'routing-pareto')
   if (!samples.length && selection !== 'routing-bandit') throw new Error('No cases selected')
@@ -223,16 +206,8 @@ export async function runSuite(root: string, factory: AdapterFactory, adapter: s
     if (!hash) throw new Error('No dataset hash for ' + name)
     return [name, hash]
   }))
-  const manifest: Extract<RunManifest, { version: '1.7' }> = {
-    version: '1.7', runId, adapter, split, runs, concurrency, selection: selection ?? null, startedAt, datasetHash: dataset.hash, suiteHashes, thresholdVersion,
-    commit: revision.commit, fingerprint: revision.fingerprint, snapshot: revision.snapshot,
-  }
-  const directory = await makeRun(root, runId)
-  if (split === 'holdout') {
-    const reuse = await logHoldout(root, manifest)
-    if (reuse > 1) manifest.holdoutReuse = reuse
-  }
-  await putJSON(join(directory, 'manifest.json'), manifest)
+  const { manifest, directory } = await startRun(root, runId, adapter, split, runs, revision, selection,
+    concurrency, startedAt, dataset.hash, suiteHashes)
   const jobs: { sample: EvalInput; repeat: number; index: number }[] = []
   for (let repeat = 0; repeat < runs; repeat++) {
     for (const sample of samples) jobs.push({ sample, repeat, index: jobs.length })
@@ -322,10 +297,7 @@ export async function runSuite(root: string, factory: AdapterFactory, adapter: s
     if (split !== 'holdout' && safeTelemetry) await putJSON(join(directory, 'telemetry.local.json'), rows)
     assertPrivateSafe(JSON.stringify(summary), sentinels)
     await putJSON(join(directory, 'report.json'), summary)
-    const suites = split === 'holdout' ? Object.fromEntries(Object.entries(scores).map(([name, score]) => [name, {
-      verdicts: score.verdicts, redLines: Object.fromEntries(Object.entries(score.redLines).map(([key, value]) => [key, value.verdict])),
-    }])) : scores
-    await putJSON(join(directory, 'aggregate.local.json'), { manifest, suites })
+    await writeAggregate(directory, manifest, scores)
     if (split === 'dev') await writeFile(join(directory, 'outputs.local.jsonl'), outputLines.join('\n') + '\n', { mode: 0o600, flag: 'wx' })
     if (split === 'dev' || split === 'local') {
       await putJSON(join(root, 'cache', runId + '.answers.json'), judgeCandidates(outcomes, sentinels))

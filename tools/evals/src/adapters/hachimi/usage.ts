@@ -24,30 +24,31 @@ export function inspectUsageNotification(wire: Readonly<Record<string, unknown>>
 
 export function telemetryRecorder() {
   const completed: Telemetry[] = []
-  const active = new Map<'router' | 'worker', { row: Telemetry; tools: Set<string> }>()
+  const active = new Map<string, { row: Telemetry; tools: Set<string> }>()
   function observe(channel: 'router' | 'worker', event: PromptObservation) {
+    const key = event.invocationId ? channel + ':' + event.invocationId : channel
     if (event.kind === 'start') {
-      active.set(channel, { row: {
+      active.set(key, { row: {
         mode: event.mode, sessionId: null, processGeneration: null, model: null, thoughtLevel: null, providerVersion: null,
         sessionSetupMs: null, promptMs: null, status: 'incomplete', frames: [], promptUsage: null, toolCalls: 0,
       }, tools: new Set() })
       return
     }
-    const entry = active.get(channel)
+    const entry = active.get(key)
     if (!entry) return
     const { row, tools } = entry
     switch (event.kind) {
       case 'session':
         row.sessionId = event.sessionId
         row.processGeneration = event.processGeneration
-        row.providerVersion = event.providerVersion
+        row.providerVersion = event.providerVersion ?? row.providerVersion
         break
       case 'negotiated':
         row.sessionId = event.sessionId
         row.processGeneration = event.processGeneration
         row.model = event.offer.model
         row.thoughtLevel = event.offer.thoughtLevel
-        row.providerVersion = event.providerVersion
+        row.providerVersion = event.providerVersion ?? row.providerVersion
         row.sessionSetupMs = event.setupMs
         break
       case 'usage':
@@ -62,7 +63,7 @@ export function telemetryRecorder() {
         row.status = event.status
         row.toolCalls = tools.size
         completed.push(row)
-        active.delete(channel)
+        active.delete(key)
         break
     }
   }

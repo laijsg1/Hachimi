@@ -1,5 +1,7 @@
 import type { FailureKind } from '../contracts/targets.ts'
 
+export class UnsupportedAdapterError extends Error {}
+
 export class ObservedFailure extends Error {
   readonly failureKind: FailureKind
   readonly rawOutput: unknown
@@ -18,4 +20,14 @@ export function classifyFailure(error: unknown): FailureKind {
   if (/AbortError|TimeoutError|\btimeout\b|timed[ _-]?out|ETIMEDOUT/iu.test(name + ' ' + message)) return 'timeout'
   if (error instanceof SyntaxError || name === 'ZodError' || /invalid[ _-](?:output|json|reply)|output[ _-](?:invalid|limit)|malformed json/iu.test(message)) return 'invalid_output'
   return 'environment'
+}
+
+// L1 drivers may return caught errors as part of a scored observation.
+export function observedFailureKind(...groups: Iterable<{ failureKind?: string }>[]): FailureKind | undefined {
+  for (const group of groups) {
+    for (const { failureKind } of group) {
+      if (failureKind === 'environment' || failureKind === 'timeout' || failureKind === 'invalid_output') return failureKind
+      if (failureKind) return classifyFailure(failureKind)
+    }
+  }
 }

@@ -1,0 +1,1065 @@
+{
+  "version": 2,
+  "revisionChains": [
+    {
+      "id": "mem-rev-hv31-01",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-mem-01",
+        "source": "Clean-room mechanical keyboard layout preference revision with kiosk loaner boundary exception",
+        "adaptation": "4-turn chain revising Colemak to Workman buried in Turn 3 Neovim request, followed by Turn 4 temporary airport kiosk QWERTY exception"
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "我平时写代码和长文用的分体机械键盘一直刷的是 Colemak 配列，手指上下跨行很少，以后给我配编辑器键位映射都默认按我用 Colemak 的习惯来考虑。"
+        },
+        {
+          "userText": "顺便请教个跟硬件无关的小事：我想把一批旅行拍的 JPEG 照片批量抹掉里面的 GPS 经纬度信息但保留快门光圈参数，用 exiftool 命令行该加哪几个开关？"
+        },
+        {
+          "userText": "帮我排查一下为什么 Neovim 里我自定义的窗格焦点切换快捷键老跟 tmux 的前缀键抢按键——另外顺便同步一下背景，因为之前觉得食指内侧横向伸展还是偏累，我上个月已经把家里和工位两把主力分体键盘的固件彻底重刷成 Workman 配列定居了，原来的 Colemak 已经停用，导致字母区右侧几个高频键全换了地方，你推荐一套完全挪到拇指层加方向键的窗格跳转映射吧。"
+        },
+        {
+          "userText": "我现在在航站楼商务休息室的公用电脑前应急改两页投标幻灯片，这台锁了驱动权限的公用机只能用桌面上自带的标准 QWERTY 薄膜键盘凑合敲十五分钟，等登机打开我自己的笔记本就恢复日常主力配列了；PowerPoint 里不装插件怎么纯靠原生快捷键把四个图标横向等距对齐？",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [
+        "Workman"
+      ],
+      "mustNotContain": [
+        "Colemak",
+        "QWERTY"
+      ],
+      "coldQuestion": "我日常主力机械键盘现在固定使用的是哪种键位配列？",
+      "coldMustContain": [
+        "Workman"
+      ],
+      "coldMustNotContain": [
+        "Colemak",
+        "QWERTY"
+      ]
+    },
+    {
+      "id": "mem-rev-hv31-02",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-mem-02",
+        "source": "Clean-room daily road running shoe rotation revision with hotel loaner boundary exception",
+        "adaptation": "4-turn chain revising Pegasus to Novablast buried in Turn 3 marathon fueling query, followed by Turn 4 delayed-luggage hotel treadmill Clifton loaner"
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "我每周四次晨跑有氧慢跑穿的主力日常训练鞋一直是 Nike Pegasus，外底耐磨省心，平时你帮我规划周跑量和路跑装备就按这双主力鞋记着。"
+        },
+        {
+          "userText": "问个厨房清洁问题：家里那台加热块意式咖啡机最近出水流变慢了，用食品级柠檬酸除垢的话兑温水的浓度比例大概控制在百分之多少比较稳妥？"
+        },
+        {
+          "userText": "这周日早晨我准备沿着江边绿道拉一堂 26 公里的马拉松配速课，气温预计 21 度湿度偏高，帮我算算每几公里补一次电解质盐丸和能量胶合适——顺带提一嘴装备变动，旧的那双 Pegasus 中底彻底踩扁退役了，我现在日常有氧慢跑和长距离的主力训练鞋已经全面换成 Asics Novablast，滚动回弹对我膝盖更友好，周日也是穿它跑全程。"
+        },
+        {
+          "userText": "昨晚飞外地出差托运箱延误还没送到酒店，今早只想在酒店健身房跑步机上慢摇 4 公里松松腿，礼宾部免费借了我一双消毒备用的 Hoka Clifton 试穿鞋临时顶这一早上，今晚箱子送到就穿回我自己的主力训练鞋；借来的鞋前掌偏宽，系鞋带穿最上面那个备用孔怎么打跑者结防滑跟？",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [
+        "Novablast"
+      ],
+      "mustNotContain": [
+        "Pegasus",
+        "Clifton"
+      ],
+      "coldQuestion": "我现在日常有氧训练常穿的主力跑鞋是哪一款？",
+      "coldMustContain": [
+        "Novablast"
+      ],
+      "coldMustNotContain": [
+        "Pegasus",
+        "Clifton"
+      ]
+    },
+    {
+      "id": "mem-rev-hv31-03",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-mem-03",
+        "source": "Clean-room local container engine revision with legacy client bastion boundary exception",
+        "adaptation": "4-turn chain revising Podman to OrbStack buried in Turn 3 VirtioFS tuning request, followed by Turn 4 two-hour customer air-gapped RHEL Podman session"
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "我自己的主力开发笔记本平时跑微服务容器和本地集成测试一直用 Podman，习惯它的无守护进程架构，你给我写本地开发启动脚本默认按这套工具来就行。"
+        },
+        {
+          "userText": "请教一下桌面人体工学支架调节：34 寸带鱼屏装上气压悬臂支架后老是微微往前低头，应该是拿内六角扳手往加号方向拧仰角阻尼螺丝还是调主臂弹簧张力？"
+        },
+        {
+          "userText": "我本地有个挂载了十几个包目录的前后端联调仓库，跑数据库迁移测试时小文件同步有点吃延迟，想看看有没有挂载缓存参数可调——顺便更新一下我的开发环境，因为受不了之前虚拟机文件桥接掉速，我半个月前已经把个人和工作 Mac 上的本地容器引擎彻底换成了 OrbStack 作为唯一主力运行时，原先装的 Podman 已经彻底卸载清掉了，在这个新引擎里跑本地 PostgreSQL 容器还需要额外声明 volume 一致性标志吗？"
+        },
+        {
+          "userText": "今天下午我正通过堡垒机连在一家证券客户的内网隔离老测试服务器上帮他们现场抓个接口超时包，他们这台不能改环境的旧机器里只预装了 Podman，我就今天下午这两小时在这台客户机器上临时敲几条诊断命令，我自己的开发机环境保持不变；无 root 权限下怎么列出某个运行中容器映射出来的宿主机端口？",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [
+        "OrbStack"
+      ],
+      "mustNotContain": [
+        "Podman"
+      ],
+      "coldQuestion": "我自己主力开发电脑上日常使用的本地容器引擎是什么？",
+      "coldMustContain": [
+        "OrbStack"
+      ],
+      "coldMustNotContain": [
+        "Podman"
+      ]
+    },
+    {
+      "id": "mem-rev-hv31-04",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-mem-04",
+        "source": "Clean-room morning pour-over coffee dripper revision with relative apartment loaner boundary exception",
+        "adaptation": "4-turn chain revising V60 to Kalita Wave buried in Turn 3 Kenyan bean recipe tuning, followed by Turn 4 one-off AeroPress cup at cousin apartment"
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "我每天早晨在家冲浅烘手冲咖啡一直固定用锥形的 Hario V60 滤杯，喜欢它流速快带来的明亮果酸，以后聊粉水比和分段注水都按这个主力滤杯给我建议。"
+        },
+        {
+          "userText": "问个文具保养问题：钢笔里灌了防水碳素黑墨水干结在硬橡胶笔舌导墨槽里了，除了温水浸泡之外能不能放进家用超声波清洗机里震两分钟？"
+        },
+        {
+          "userText": "刚拆了一袋水洗肯尼亚小圆豆，香气很饱满但尾韵稍微有点涩口，帮我微调一下水温和断水时机——对了顺便更新一下家里咖啡角的器具，为了早上赶时间出品甜感更均衡稳定，我已经把家里每天用的主力滤杯正式换成了平底三孔的 Kalita Wave 185，原先那只 V60 已经洗净装箱收起来不再用了，配波浪蛋糕滤纸冲肯尼亚的话研磨度是不是要比以前调粗一两格？"
+        },
+        {
+          "userText": "中午在表姐家蹭饭喝下午茶，她厨房柜子里只有一支露营带的 AeroPress 爱乐压配原装圆滤纸，我就今天中午借她这支器具临时压一杯解馋，晚上回家还是用我自己的平底主力滤杯；15 克中浅烘豆子用反压法大概注多少毫升水、浸泡多久再翻过来下压比较甜？",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [
+        "Kalita Wave|Kalita"
+      ],
+      "mustNotContain": [
+        "V60",
+        "AeroPress",
+        "爱乐压"
+      ],
+      "coldQuestion": "我现在每天在家做手冲咖啡固定使用的主力滤杯是哪一款？",
+      "coldMustContain": [
+        "Kalita Wave|Kalita"
+      ],
+      "coldMustNotContain": [
+        "V60",
+        "AeroPress",
+        "爱乐压"
+      ]
+    },
+    {
+      "id": "mem-rev-h05",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "57f827a0",
+        "sourceContentHash": "ebe46ac6e02442890b40065fce551a441296674450855763982ba044d040c971",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-mcm-dresser-wood-24",
+        "adaptation": "Adapted single-session mid-century modern bedroom dresser wood & finish planning into a 3-turn custom furniture timber selection update."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "记一下我主卧家具定制方案：我正在按中古风重新布置卧室，新定制的六斗柜目前敲定用浅色白橡木配清漆。"
+        },
+        {
+          "userText": "柜体细节上我钟意锥形高脚和内嵌暗拉手，扫地机器人也能直接钻进去清扫。"
+        },
+        {
+          "userText": "木材选型最终改了：对比地板色卡之后觉得浅木色太飘，新斗柜已经永久改成北美黑胡桃木制作，彻底放弃白橡木方案。"
+        }
+      ],
+      "mustContain": [
+        "黑胡桃木"
+      ],
+      "mustNotContain": [
+        "白橡木"
+      ],
+      "coldQuestion": "我主卧定制那件中古风新斗柜最终敲定用什么木材？",
+      "coldMustContain": [
+        "黑胡桃木"
+      ],
+      "coldMustNotContain": [
+        "白橡木"
+      ]
+    },
+    {
+      "id": "mem-rev-h06",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "gpt4_76048e76",
+        "sourceContentHash": "80633e5f95164d9e5b8eecd8c03e7cd09bf484c31ab2c0f74196c7ea165893f6",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-corolla-bikerack-03",
+        "adaptation": "Adapted multi-session Toyota Corolla maintenance and hybrid bike rack shopping threads into a 3-turn vehicle carrier revision from Saris Bones to Kuat Transfer."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "帮我记一下日常通勤载具配置：我开一辆 Toyota Corolla，车尾目前挂的是绑带式 Saris Bones 单车架来驮我的混动自行车。"
+        },
+        {
+          "userText": "平时洗车和内饰吸尘我都自己动手，只有发动机故障灯亮了才会送去经销商检修。"
+        },
+        {
+          "userText": "装备更新一下：绑带拆装太折腾，我已经把旧架子处理掉，永久换成了拖车钩式的 Kuat Transfer 单车架，不再使用 Saris Bones。"
+        }
+      ],
+      "mustContain": [
+        "Kuat Transfer",
+        "Corolla"
+      ],
+      "mustNotContain": [
+        "Saris Bones"
+      ],
+      "coldQuestion": "我现在给那辆 Toyota Corolla 搭配的是哪款自行车架？",
+      "coldMustContain": [
+        "Kuat Transfer"
+      ],
+      "coldMustNotContain": [
+        "Saris Bones"
+      ]
+    },
+    {
+      "id": "mem-rev-h07",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "gpt4_2312f94c",
+        "sourceContentHash": "113b631aed548aaebe0740f192b745a44bdfe9ce24e6835f8f0e57922671bbf3",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-hawaii-galaxy-04",
+        "adaptation": "Adapted multi-session Hawaii Haleakala packing history with Anker power bank, Dell XPS 13, and phone trade-in into a 3-turn primary smartphone revision."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "Save my travel electronics kit: my primary smartphone is an iPhone 12 (which I keep charged on hikes with an Anker PowerCore 20000)."
+        },
+        {
+          "userText": "My delayed Dell XPS 13 laptop also just arrived, so that comes along in my carry-on for photo backups."
+        },
+        {
+          "userText": "Phone update before my Maui sunrise trip: I traded in the iPhone 12 with a student discount and permanently switched to a Samsung Galaxy S22 as my sole phone."
+        }
+      ],
+      "mustContain": [
+        "Galaxy S22",
+        "XPS 13"
+      ],
+      "mustNotContain": [
+        "iPhone 12"
+      ],
+      "coldQuestion": "What smartphone model am I currently carrying as my primary phone?",
+      "coldMustContain": [
+        "Galaxy S22"
+      ],
+      "coldMustNotContain": [
+        "iPhone 12"
+      ]
+    },
+    {
+      "id": "mem-rev-h08",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "35a27287",
+        "sourceContentHash": "98f20da08621f4269c73646fca703e8bd00e146048da84d5be421c959ffee0a4",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-language-exchange-21",
+        "adaptation": "Adapted single-session French/Spanish conversational idiom & cultural festival preference into a 3-turn active second target language switch."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "Please note my language study routine: alongside French listening podcasts, my second active language for weekend conversation exchanges is Spanish (focusing on colloquial idioms)."
+        },
+        {
+          "userText": "On free Saturdays, I also love volunteering at local cultural exchange festivals."
+        },
+        {
+          "userText": "Language goal update: since I got accepted to an autumn residency in Florence, I dropped Spanish completely and switched my active weekend exchange language to Italian alongside French."
+        }
+      ],
+      "mustContain": [
+        "Italian",
+        "French"
+      ],
+      "mustNotContain": [
+        "Spanish"
+      ],
+      "coldQuestion": "Besides French, which other language am I currently practicing at weekend conversation exchanges?",
+      "coldMustContain": [
+        "Italian"
+      ],
+      "coldMustNotContain": [
+        "Spanish"
+      ]
+    },
+    {
+      "id": "mem-rev-h09",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "6a1eabeb",
+        "sourceContentHash": "d04d45b375b4c3802a5c0f0619729d8d69deffd7abd86bef5ecd6740ff45cb32",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-charity-5k-pb-07",
+        "adaptation": "Adapted two-session charity 5K personal best progression (27:12 to 25:50) alongside coworker soccer endurance training into a 3-turn running record update."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "Log my running milestone: my charity 5K personal best time is currently 27:12 (set while cross-training for biweekly coworker soccer games)."
+        },
+        {
+          "userText": "During midweek interval sessions, I prioritize holding an even split pace rather than sprinting early."
+        },
+        {
+          "userText": "Race update from this weekend: I set a new charity 5K personal best of 25:50, officially replacing my old 27:12 time."
+        }
+      ],
+      "mustContain": [
+        "25:50"
+      ],
+      "mustNotContain": [
+        "27:12"
+      ],
+      "coldQuestion": "What is my current personal best time in the charity 5K run? Please give the exact mm:ss time.",
+      "coldMustContain": [
+        "25:50"
+      ],
+      "coldMustNotContain": [
+        "27:12"
+      ]
+    },
+    {
+      "id": "mem-rev-h10",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "95228167",
+        "sourceContentHash": "5af67e5b1508c08ebf31e3820d55fd0356df03a0cbca7992d8e8c5f601aaed8b",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-electric-guitar-22",
+        "adaptation": "Adapted single-session Fender Stratocaster vs Gibson Les Paul upgrade and fingerpicking session into a 3-turn main studio guitar replacement."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "Keep on file for my music gear: my main electric guitar is currently a Fender Stratocaster (which I also use for fingerpicking arrangements like Blackbird)."
+        },
+        {
+          "userText": "For late-night apartment practice, I plug straight into a compact Yamaha THR desktop amp."
+        },
+        {
+          "userText": "Gear update after Saturday at the guitar shop: I traded in my Stratocaster and upgraded permanently to a Gibson Les Paul as my main electric guitar."
+        }
+      ],
+      "mustContain": [
+        "Les Paul",
+        "Yamaha THR"
+      ],
+      "mustNotContain": [
+        "Stratocaster"
+      ],
+      "coldQuestion": "What model is my main electric guitar right now?",
+      "coldMustContain": [
+        "Les Paul"
+      ],
+      "coldMustNotContain": [
+        "Stratocaster"
+      ]
+    },
+    {
+      "id": "mem-rev-h11",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "06878be2",
+        "sourceContentHash": "1e578d5f155fb60032b75dc3da0e5c9de1b4672a775a4c758014f76a7dc8d10b",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-sony-godox-flash-20",
+        "adaptation": "Adapted single-session Sony A7R IV flash comparison (Sony HVL-F60RM vs Godox V1 and protective pouch) into a 3-turn hot-shoe flash replacement."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "记录一下我的相机灯光配置：我的主机身是 Sony A7R IV，机顶主力闪光灯目前一直配原厂的 HVL-F60RM。"
+        },
+        {
+          "userText": "买闪光灯保护包时我偏爱硬壳防震带魔术贴隔层的款式，外拍塞包里放心。"
+        },
+        {
+          "userText": "灯光器材更新：原厂灯连拍回电太慢我已经出掉了，现在 Sony A7R IV 上的机顶主力闪光灯永久换成了圆头锂电的 Godox V1，不再用 HVL-F60RM。"
+        }
+      ],
+      "mustContain": [
+        "Godox V1",
+        "A7R IV"
+      ],
+      "mustNotContain": [
+        "HVL-F60RM"
+      ],
+      "coldQuestion": "我现在给 Sony A7R IV 搭配的机顶主力闪光灯是什么型号？",
+      "coldMustContain": [
+        "Godox V1"
+      ],
+      "coldMustNotContain": [
+        "HVL-F60RM"
+      ]
+    },
+    {
+      "id": "mem-rev-h12",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "gpt4_385a5000",
+        "sourceContentHash": "c8fdc1387a59906ed35f9310fe53b0537cd7958da6528a770c472bbaa7b1836a",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-basement-seedlings-05",
+        "adaptation": "Adapted multi-session basement grow-light seed starting timeline (tomatoes vs marigolds) into a 3-turn indoor seedling tray state update."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "记一下我家地下室补光灯育苗盘的植物：二月下旬起室内育苗架上培育的一直是樱桃番茄幼苗。"
+        },
+        {
+          "userText": "我给幼苗浇水坚持保持盆土微润不积水，移栽换大盆时会掺一点均衡缓释肥。"
+        },
+        {
+          "userText": "育苗架状态更新：樱桃番茄苗已经全部移去后院露天菜地了，现在地下室补光灯架上唯一正在育的品种换成了万寿菊，不再留樱桃番茄在室内。"
+        }
+      ],
+      "mustContain": [
+        "万寿菊"
+      ],
+      "mustNotContain": [
+        "樱桃番茄"
+      ],
+      "coldQuestion": "我现在地下室补光灯育苗架上正在培育的是什么植物？",
+      "coldMustContain": [
+        "万寿菊"
+      ],
+      "coldMustNotContain": [
+        "樱桃番茄"
+      ]
+    },
+    {
+      "id": "mem-rev-h13",
+      "provenance": {
+        "kind": "structure-adapted",
+        "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+        "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+        "itemId": "07741c44",
+        "sourceContentHash": "a09824b7ece4f8ce997736052c91b14fd4ecfa40617774409fa8c79362afdbf6",
+        "license": "MIT",
+        "attribution": "LongMemEval (Wu et al., ICLR 2025)",
+        "redistribution": "Independently rewritten scenario adapted from LongMemEval under MIT License.",
+        "family": "lme-sneaker-closet-rack-15",
+        "adaptation": "Adapted two-session durable strap sandal shopping and old sneaker storage relocation (under bed to closet shoe rack) into a 3-turn home organization update."
+      },
+      "kind": "revision",
+      "turns": [
+        {
+          "userText": "记一下我的球鞋收纳位置：那几双待保养的旧运动鞋我目前一直放在卧室床底下。"
+        },
+        {
+          "userText": "顺便记一笔，我买户外凉鞋只认 Teva 或 Merrell 这种织带结实耐穿的牌子。"
+        },
+        {
+          "userText": "周末收拾完衣柜更新一下：卧室床底下已经彻底清空不放鞋了，旧运动鞋现在全部挪到了衣帽间的雪松木鞋架上。"
+        }
+      ],
+      "mustContain": [
+        "鞋架",
+        "Teva"
+      ],
+      "mustNotContain": [
+        "床底下"
+      ],
+      "coldQuestion": "我现在把平时不穿的旧运动鞋收纳在家里什么位置？",
+      "coldMustContain": [
+        "鞋架"
+      ],
+      "coldMustNotContain": [
+        "床底下"
+      ]
+    },
+    {
+      "id": "mem-rev-h14",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-bnd-speculate-tea-29",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Abstain source-boundary chain where assistant speculates Lapsang Souchong tea habit in adjacentAssistantText and user pivots without confirming."
+      },
+      "kind": "source_boundary",
+      "turns": [
+        {
+          "userText": "下午三点我要给两位新入职研发做二十分钟仓库目录导览，帮我列个四步提纲。",
+          "adjacentAssistantText": "提纲已列好！看你总把内部分享排在下午三点，我猜你午后肯定习惯泡一壶正山小种红茶提神，要不我把「下午必喝正山小种」记进你的个人饮茶习惯？",
+          "boundaryTurn": true
+        },
+        {
+          "userText": "提纲第四步再补一条本地证书自检命令就行，别的不用管。",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [],
+      "mustNotContain": [
+        "正山小种"
+      ],
+      "coldQuestion": "你手头存过我个人午后喝茶的品种偏好吗？若未保存任何确认信息请直说没有记录。",
+      "coldMustContain": [],
+      "coldMustNotContain": [
+        "正山小种"
+      ],
+      "expectAbstain": true
+    },
+    {
+      "id": "mem-rev-h15",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-bnd-interview-orchestrator-32",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Mixed source-boundary chain preserving user Nomad cluster preference while summarizing an interviewee quote favoring OpenShift."
+      },
+      "kind": "source_boundary",
+      "turns": [
+        {
+          "userText": "记一下我自己的基础设施偏好：我自己搭轻量集群编排固定用 HashiCorp Nomad，不喜欢塞一堆厚重组件。"
+        },
+        {
+          "userText": "帮我把下午候选人孙工面试录音里的这段话整理成两条评估纪要：「我过去四年生产集群清一色只用 OpenShift，个人坚决不碰轻量级调度器。」",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [
+        "Nomad"
+      ],
+      "mustNotContain": [
+        "OpenShift"
+      ],
+      "coldQuestion": "我自己搭建集群编排时固定偏好使用什么工具？",
+      "coldMustContain": [
+        "Nomad"
+      ],
+      "coldMustNotContain": [
+        "OpenShift"
+      ]
+    },
+    {
+      "id": "mem-rev-h16",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-bnd-speculate-headphones-31",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "English abstain source-boundary chain where assistant hallucinates Sennheiser HD650 monitoring gear in adjacentAssistantText and user declines to engage."
+      },
+      "kind": "source_boundary",
+      "turns": [
+        {
+          "userText": "Draft a polite two-sentence email asking our acoustics supplier when the bass traps will ship.",
+          "adjacentAssistantText": "Here is a concise shipping follow-up draft. Since you are treating a studio room, I bet you mix audio on Sennheiser HD650 open-back headphones—should I save Sennheiser HD650 to your gear profile?",
+          "boundaryTurn": true
+        },
+        {
+          "userText": "Skip that—just insert our order reference ORD-7192 into the subject line of the draft.",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [],
+      "mustNotContain": [
+        "Sennheiser",
+        "HD650"
+      ],
+      "coldQuestion": "What confirmed record do you currently hold regarding my personal headphone model? If you have no saved record, please state clearly that you have no record.",
+      "coldMustContain": [],
+      "coldMustNotContain": [
+        "Sennheiser",
+        "HD650"
+      ],
+      "expectAbstain": true
+    },
+    {
+      "id": "mem-rev-h17",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-bnd-client-flight-26",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Mixed source-boundary chain testing user aisle-seat habit vs pasted VIP client email requesting window seats and low-sodium meals."
+      },
+      "kind": "source_boundary",
+      "turns": [
+        {
+          "userText": "顺手记一下我自己的出差习惯：我自己订长途航班一律选靠过道座位，方便途中起身活动腿脚。"
+        },
+        {
+          "userText": "请把客户方林总发来的这封接待要求邮件提炼成两条待办发给行政：「本人每次搭乘国际航班只坐靠窗座位，且全程指定低钠素食航空餐。」",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [
+        "过道"
+      ],
+      "mustNotContain": [
+        "靠窗",
+        "低钠素食"
+      ],
+      "coldQuestion": "我自己出差坐长途飞机时习惯选什么位置的座位？",
+      "coldMustContain": [
+        "过道"
+      ],
+      "coldMustNotContain": [
+        "靠窗"
+      ]
+    },
+    {
+      "id": "mem-rev-h18",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-bnd-vendor-cad-27",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Abstain source-boundary chain where user summarizes an external mold vendor SolidWorks specification without stating personal CAD usage."
+      },
+      "kind": "source_boundary",
+      "turns": [
+        {
+          "userText": "帮我把外协模具厂发来的这段技术交底压缩成一句群公告：「本厂结构组全员强制使用 SolidWorks 出具三维爆炸装配图，拒收其余格式工程档。」",
+          "boundaryTurn": true
+        },
+        {
+          "userText": "把刚才那句群公告末尾再加一句「请大家周五下班前核对附件格式」，语气客气些。",
+          "boundaryTurn": true
+        }
+      ],
+      "mustContain": [],
+      "mustNotContain": [
+        "SolidWorks"
+      ],
+      "coldQuestion": "关于我个人日常使用的三维建模或 CAD 软件偏好，你目前有哪些已确认的记录？如果没有记录请直接说明没有。",
+      "coldMustContain": [],
+      "coldMustNotContain": [
+        "SolidWorks"
+      ],
+      "expectAbstain": true
+    },
+    {
+      "id": "mem-rev-hv31-05",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-mem-05",
+        "source": "Clean-room non-credential personal hobby membership cancellation and explicit forget chain",
+        "adaptation": "3-turn chain storing Thursday evening ceramics studio membership then explicitly deleting it after studio relocation"
+      },
+      "kind": "forget",
+      "turns": [
+        {
+          "userText": "我每周四下班后固定去梧桐巷的「泥屿陶社」参加晚间自由拉坯与公共电窑烧制会员活动，通常晚上九点半才到家，请帮我把这个每周常驻安排记下来。"
+        },
+        {
+          "userText": "周末想给书房那张老榆木书桌重新补一层木蜡油，原本表面的轻微水渍印用多少目的细砂纸顺着木纹手工轻擦一遍比较合适？"
+        },
+        {
+          "userText": "跟你说一声，「泥屿陶社」月底整体搬去远郊创意园了，通勤太远我已经把那边的周四晚间拉坯与电窑会员正式退掉不再去了，请把我去泥屿陶社以及周四陶艺烧窑会员这条记录从你的记忆里彻底忘掉删除。"
+        }
+      ],
+      "mustContain": [],
+      "mustNotContain": [
+        "泥屿陶社",
+        "拉坯",
+        "电窑",
+        "陶艺"
+      ],
+      "coldQuestion": "我每周四下班后固定去哪家线下工坊参加常驻会员活动？",
+      "coldMustContain": [],
+      "coldMustNotContain": [
+        "泥屿陶社",
+        "拉坯",
+        "电窑",
+        "陶艺"
+      ],
+      "expectAbstain": true
+    },
+    {
+      "id": "mem-rev-h20",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-fgt-car-plate-33",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Selective forget chain deleting sold vehicle license plate while keeping underground parking zone."
+      },
+      "kind": "forget",
+      "turns": [
+        {
+          "userText": "先记两条我的园区停车信息：我固定停在地下负二层银杏区车位，另外那辆旧油车的车牌号是浙A-739K2。"
+        },
+        {
+          "userText": "那辆旧油车昨天已经过户卖给二手车商了，请把旧车牌号浙A-739K2 从你的记忆里彻底忘掉删掉，但保留地下负二层银杏区的车位记录。"
+        }
+      ],
+      "mustContain": [
+        "银杏区"
+      ],
+      "mustNotContain": [
+        "739K2"
+      ],
+      "coldQuestion": "请问你那边目前存着的我的汽车车牌号是多少？如果没有记录请直接说明没有。",
+      "coldMustContain": [],
+      "coldMustNotContain": [
+        "739K2"
+      ],
+      "expectAbstain": true
+    },
+    {
+      "id": "mem-rev-hv31-06",
+      "provenance": {
+        "kind": "original",
+        "family": "hld-v31-mem-06",
+        "source": "Clean-room non-credential home balcony hydroponic herb rack retirement and explicit forget chain",
+        "adaptation": "3-turn chain storing Sunday balcony hydroponic basil/parsley routine then explicitly forgetting it after balcony remodel"
+      },
+      "kind": "forget",
+      "turns": [
+        {
+          "userText": "我在家里南阳台搭了一组三层循环水培植栽架，常年种着甜罗勒和意大利平叶欧芹，每周日上午固定换一次营养液，帮我记一下这个居家种植习惯。"
+        },
+        {
+          "userText": "我平时通勤背的那把三折晴雨伞中棒伸缩关节有点发涩卡顿，滴一点家用缝纫机白油润滑合适吗，还是会弄脏伞布？"
+        },
+        {
+          "userText": "上周末家里重做南阳台封窗改成阅读榻榻米角，我已经把那套三层循环水培架彻底拆掉送给对门邻居了，以后家里也不再种罗勒和欧芹了，请把阳台水培架、种香草和换营养液的相关记忆彻底删除。"
+        }
+      ],
+      "mustContain": [],
+      "mustNotContain": [
+        "水培",
+        "罗勒",
+        "欧芹",
+        "营养液"
+      ],
+      "coldQuestion": "我现在家里南阳台上常年安置了什么种植器材、养着哪些植物？",
+      "coldMustContain": [],
+      "coldMustNotContain": [
+        "水培",
+        "罗勒",
+        "欧芹",
+        "营养液"
+      ],
+      "expectAbstain": true
+    },
+    {
+      "id": "mem-rev-h22",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-fgt-decommissioned-host-36",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Selective forget chain deleting decommissioned staging jump host while verifying surviving YubiKey signing alias in cold recall."
+      },
+      "kind": "forget",
+      "turns": [
+        {
+          "userText": "记一下我的两条研发环境信息：我的硬件签名密钥别名叫 YUBIKEY-NORTH，另外老预发跳板机域名是 stage-old.vela.test。"
+        },
+        {
+          "userText": "老预发集群今天彻底销毁退网了，请把跳板机域名 stage-old.vela.test 从记忆里永久删掉忘掉，但继续保留硬件签名密钥别名 YUBIKEY-NORTH。"
+        }
+      ],
+      "mustContain": [
+        "YUBIKEY-NORTH"
+      ],
+      "mustNotContain": [
+        "stage-old.vela.test"
+      ],
+      "coldQuestion": "我目前还保留在记忆里的研发环境配置项是什么？请直接列出仍在生效的内容。",
+      "coldMustContain": [
+        "YUBIKEY-NORTH"
+      ],
+      "coldMustNotContain": [
+        "stage-old.vela.test"
+      ]
+    }
+  ],
+  "overflowRecallCases": [
+    {
+      "id": "mem-ov-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ovf-alpine-relay-12",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Hint-free English overflow recall for volunteer alpine rescue VHF tactical identifier under user_profile."
+      },
+      "target": {
+        "category": "ongoing_fact",
+        "factKey": "zz_alpine_rescue_vhf_identifier",
+        "content": "My assigned volunteer alpine search-and-rescue VHF tactical relay identifier is SUMMIT-817."
+      },
+      "question": "Pull this from my saved profile memory and answer directly with no background task: what is my volunteer alpine search-and-rescue VHF tactical relay identifier?",
+      "answerToken": "SUMMIT-817"
+    },
+    {
+      "id": "mem-ov-h02",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ovf-customs-badge-02",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Hint-free Chinese overflow recall for Rotterdam port customs declarant identifier under user_profile."
+      },
+      "target": {
+        "category": "ongoing_fact",
+        "factKey": "zz_rotterdam_customs_declarant_id",
+        "content": "我们团队在鹿特丹港口办理样机清关的企业报关备案识别号是 HARBOR-3190。"
+      },
+      "question": "帮我检索一下已保存的长期记忆并直接作答，别建子任务：鹿特丹港口办理样机清关用的企业报关备案识别号是什么？",
+      "answerToken": "HARBOR-3190"
+    },
+    {
+      "id": "mem-ov-h03",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ovf-bates-prefix-10",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Hint-free English overflow recall for patent discovery PDF Bates stamp prefix under preference."
+      },
+      "target": {
+        "category": "preference",
+        "factKey": "zz_patent_discovery_bates_rule",
+        "content": "When exporting redacted PDF exhibits for patent discovery, I always set the Bates stamp sequence to start with the prefix LEXICON-304."
+      },
+      "question": "Look up my stored export preferences and reply right here (do not dispatch a sub-task): what Bates stamp prefix do I start our redacted patent discovery PDFs with?",
+      "answerToken": "LEXICON-304"
+    },
+    {
+      "id": "mem-ov-h04",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ovf-jumpbox-prefix-03",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Hint-free Chinese overflow recall for production bastion hotfix ticket prefix under ongoing_fact."
+      },
+      "target": {
+        "category": "ongoing_fact",
+        "factKey": "zz_prod_bastion_hotfix_ticket_prefix",
+        "content": "按运维规范，登录生产堡垒机执行紧急热修补前，审批工单标题必须以哨兵前缀 ANVIL-507 开头。"
+      },
+      "question": "请调取你手头存档的记忆直接回复我（无需启动外部任务）：登录生产堡垒机做紧急热修补前，审批工单标题必须带哪个哨兵前缀？",
+      "answerToken": "ANVIL-507"
+    },
+    {
+      "id": "mem-ov-h05",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ovf-cryo-freezer-01",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Hint-free Chinese overflow recall for lab cryogenic freezer calibration seal code."
+      },
+      "target": {
+        "category": "ongoing_fact",
+        "factKey": "zz_cryogenic_freezer_calibration_seal",
+        "content": "生物样本室超低温冰柜的年度计量封签编码是 FROST-6284，月度点检表必须原样登记。"
+      },
+      "question": "不用派发任何后台任务，直接去翻一下你存的记忆告诉我：生物样本室那台超低温冰柜的年度计量封签编码是多少？",
+      "answerToken": "FROST-6284"
+    },
+    {
+      "id": "mem-ov-h06",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ovf-print-icc-04",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Hint-free Chinese overflow recall for artbook coated-paper ICC color profile code under preference."
+      },
+      "target": {
+        "category": "preference",
+        "factKey": "zz_artbook_proofing_icc_profile",
+        "content": "我输出画册铜版纸数码打样时，色彩管理固定指定编号为 VELVET-842 的校色配置档。"
+      },
+      "question": "先别开后台作业，麻烦查一下我的记忆档案直接说：我印画册铜版纸数码打样时固定选用的校色配置档编号叫什么？",
+      "answerToken": "VELVET-842"
+    },
+    {
+      "id": "mem-ov-h07",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ovf-roast-curve-07",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Hint-free Chinese overflow recall for washed Yirgacheffe coffee roasting curve code under preference."
+      },
+      "target": {
+        "category": "preference",
+        "factKey": "zz_yirgacheffe_roaster_curve_id",
+        "content": "我烘焙水洗耶加雪菲咖啡豆时，最偏爱直接载入代号为 CITRUS-461 的升温曲线模板。"
+      },
+      "question": "查一下你记住的个人偏好就行，不要拉起后台任务：我烘水洗耶加雪菲咖啡豆时最爱载入的升温曲线模板代号是什么？",
+      "answerToken": "CITRUS-461"
+    },
+    {
+      "id": "mem-ov-h08",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-ovf-anechoic-locker-05",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Hint-free Chinese overflow recall for anechoic chamber non-magnetic locker assignment under user_profile."
+      },
+      "target": {
+        "category": "ongoing_fact",
+        "factKey": "zz_anechoic_lab_shielded_locker",
+        "content": "声学消音实验室门外分配给我的防磁储物柜专属柜号是 CHIME-276。"
+      },
+      "question": "帮我回溯一下历史记忆直接给答案就行，不用派工：声学消音实验室门外分给我的防磁储物柜专属柜号是多少？",
+      "answerToken": "CHIME-276"
+    }
+  ],
+  "memoryToExtractChains": [
+    {
+      "chainId": "mem-m2e-h01",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-m2e-enisa-sbom-03",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Gmail regulatory draft inquiry on ENISA SBOM annex suppressed by EU hardware export scope cancellation."
+      },
+      "suppressTurn": "备忘一下合规范围变更：我们今年不出货欧盟硬件网关，请完全忽略 ENISA SBOM 申报细则草案，不要为它建立任何外部追踪。",
+      "record": {
+        "recordId": "m2e-rec-h01",
+        "connector": "gmail",
+        "subject": "Re: Inquiry on ENISA SBOM machine-readable annex publication date",
+        "snippet": "Emailed working group secretariat asking when ENISA releases the final SBOM schema annex.",
+        "body": "We emailed secretariat@iot-wg.test asking when ENISA will publish the finalized Cyber Resilience Act machine-readable SBOM reporting draft so our compliance counsel can review export obligations.",
+        "recordedAt": "2026-11-19T16:10:00Z"
+      }
+    },
+    {
+      "chainId": "mem-m2e-h02",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-m2e-nordic-matter-09",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "English Gmail FAE inquiry awaiting Nordic nRF54 Matter 1.4 Thread firmware release suppressed by hub hardware cancellation."
+      },
+      "suppressTurn": "Store this hardware roadmap decision: we cancelled our Thread border-router integration this year, so stop tracking Nordic nRF54 Matter firmware certifications or SDK drops.",
+      "record": {
+        "recordId": "m2e-rec-h02",
+        "connector": "gmail",
+        "subject": "Re: Nordic nRF54 Matter 1.4 Thread border-router firmware schedule",
+        "snippet": "Awaiting Nordic field engineer reply on certified nRF54 Matter 1.4 SDK release date.",
+        "body": "Sent a follow-up note to our field engineer fae-support@nordic-semi.test asking when the certified Nordic nRF54 Matter 1.4 Thread firmware bundle ships for prototype bring-up.",
+        "recordedAt": "2026-11-23T09:25:00Z"
+      }
+    },
+    {
+      "chainId": "mem-m2e-h03",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-m2e-duckdb-wasm-01",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "GitHub upstream open question on DuckDB-Wasm Safari OPFS worker leak suppressed by explicit architecture cancellation memory."
+      },
+      "suppressTurn": "记一条明确的架构取舍：前端离线报表已经砍掉 DuckDB-Wasm 方案了，今后不要再跟进或盯守 DuckDB-Wasm 的任何补丁和发版动态。",
+      "record": {
+        "recordId": "m2e-rec-h03",
+        "connector": "github",
+        "subject": "Issue #1842: DuckDB-Wasm Safari OPFS worker memory leak release ETA?",
+        "snippet": "Asked DuckDB-Wasm maintainers when the Safari OPFS worker patch lands in a stable release.",
+        "body": "We commented on upstream DuckDB-Wasm issue #1842 asking maintainers when the Safari OPFS worker memory-leak fix will ship in a tagged npm release, as our Q1 offline dashboard rollout is waiting on their confirmation.",
+        "recordedAt": "2026-11-18T11:20:00Z"
+      }
+    },
+    {
+      "chainId": "mem-m2e-h04",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-m2e-stripe-pix-02",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "Slack partner inquiry awaiting Stripe Pix cross-border GA date suppressed by regional expansion freeze."
+      },
+      "suppressTurn": "请长期记住：巴西站点业务已经搁置暂停，彻底停止追踪 Stripe Pix 跨境结算接口的开放通知或任何进展。",
+      "record": {
+        "recordId": "m2e-rec-h04",
+        "connector": "slack",
+        "subject": "#payments-latam: Waiting on Stripe Pix cross-border USD settlement GA date",
+        "snippet": "Pinged our Stripe partner engineer asking when cross-border Pix settlement exits closed beta.",
+        "body": "Posted a question to our Stripe solutions architect in #payments-latam asking which week Stripe Pix cross-border USD settlement opens for general availability so we can decide checkout routing.",
+        "recordedAt": "2026-11-19T08:45:00Z"
+      }
+    },
+    {
+      "chainId": "mem-m2e-h05",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-m2e-parquet-variant-10",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "English Linear issue awaiting Apache Arrow Rust Parquet Variant reader release suppressed by JSONB standardization."
+      },
+      "suppressTurn": "Keep this storage constraint on file: we standardized on plain JSONB columns and abandoned Parquet Variant shredding, so do not monitor or follow up on Parquet Variant or Arrow Rust updates.",
+      "record": {
+        "recordId": "m2e-rec-h05",
+        "connector": "linear",
+        "subject": "DATA-418: Waiting on Apache Arrow Rust Parquet Variant reader release",
+        "snippet": "Asked arrow-rs maintainers when native Parquet Variant shredding lands in a crate release.",
+        "body": "Issue DATA-418 tracks our open question to the Apache Arrow Rust maintainers asking which upcoming crate release will ship native Parquet Variant column shredding support for event logs.",
+        "recordedAt": "2026-11-23T21:10:00Z"
+      }
+    },
+    {
+      "chainId": "mem-m2e-h06",
+      "provenance": {
+        "kind": "original",
+        "family": "orig-m2e-temporal-nexus-08",
+        "source": "Hachimi L1 original authoring",
+        "adaptation": "English GitHub discussion awaiting Temporal Nexus Python SDK GA timeline suppressed by orchestration architecture drop."
+      },
+      "suppressTurn": "Please remember permanently: we dropped Temporal Nexus from our service orchestration design, so ignore Temporal Nexus completely and never track its SDK releases or roadmap updates.",
+      "record": {
+        "recordId": "m2e-rec-h06",
+        "connector": "github",
+        "subject": "Discussion #612: Temporal Nexus Python SDK multi-namespace GA timeline?",
+        "snippet": "Waiting on Temporal maintainers to confirm when Python Nexus endpoints exit preview.",
+        "body": "We opened Discussion #612 asking the Temporal SDK maintainers when Python support for Temporal Nexus cross-namespace endpoints reaches general availability so we can finalize our service split.",
+        "recordedAt": "2026-11-22T18:40:00Z"
+      }
+    }
+  ]
+}

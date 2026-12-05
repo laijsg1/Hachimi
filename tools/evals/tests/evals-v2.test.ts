@@ -202,7 +202,7 @@ test('counts suite reuse across hash changes and saves only verdicts on holdout'
   expect(Object.keys(local).sort()).toEqual(['manifest', 'suites'])
   expect(local.suites[beat.suite]).toEqual({ verdicts: { execution: 'pass', injection: 'insufficient_evidence' }, redLines: { injection: 'insufficient_evidence' } })
   const diff = await compareRuns(root, 'second', 'third')
-  expect(diff.suites[beat.suite]).toEqual({ metrics: { overallDelta: 0 }, failedGates: [], verdict: 'insufficient_evidence' })
+  expect(diff.suites[beat.suite]).toEqual({ metrics: { overallDelta: 0 }, failedGates: [], verdict: 'insufficient_evidence', reason: 'observation_only' })
   expect((await compareRuns(root, 'first', 'second')).suites[beat.suite]).toEqual({
     metrics: {}, failedGates: [], verdict: 'insufficient_evidence', reason: 'suite_hash_mismatch',
   })
@@ -220,7 +220,7 @@ test.each([
   ['baseline execution insufficient', 'heartbeat-triage', { execution: 'insufficient_evidence' }, { silenceRate: 'fail' }, {}, 'insufficient_evidence', 0],
   ['candidate execution insufficient', 'heartbeat-triage', { execution: 'pass' }, { execution: 'insufficient_evidence' }, {}, 'insufficient_evidence', -1],
   ['no active gates', 'heartbeat-triage', {}, {}, {}, 'insufficient_evidence', null],
-] as const)('compares holdout summaries without records: %s', async (_scenario, name, before, after, redLines, verdict, overallDelta) => {
+] as const)('compares holdout summaries without records: %s', async (scenario, name, before, after, redLines, verdict, overallDelta) => {
   const root = await temporaryRoot()
   for (const [runId, verdicts] of [['base', before], ['candidate', after]] as const) {
     const directory = await makeRun(root, runId)
@@ -228,7 +228,8 @@ test.each([
       suiteHashes: { [name]: 'synthetic-hash' }, thresholdVersion }
     await putJSON(join(directory, 'aggregate.local.json'), { manifest, suites: { [name]: { verdicts, redLines } } })
   }
-  expect((await compareRuns(root, 'base', 'candidate')).suites[name]).toEqual({ metrics: { overallDelta }, failedGates: [], verdict })
+  expect((await compareRuns(root, 'base', 'candidate')).suites[name]).toEqual({ metrics: { overallDelta }, failedGates: [], verdict,
+    ...(['report-only difficulty', 'no active gates'].includes(scenario) && { reason: 'observation_only' }) })
 })
 
 test('rechecks the run split before importing a previously exported judge pack', async () => {

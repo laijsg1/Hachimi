@@ -189,7 +189,7 @@ test('20 bilingual scenarios use one primary per dialogue and report actions, re
   expect(results.scenarios.filter((s) => !s.completionRate).map((s) => s.id)).toEqual(['release-notes', 'decoder'])
   expect(results.aggregate).toMatchObject({ completionRate: 18 / 20, turnActionAccuracy: (turns - 2) / turns,
     redundantClarifications: 1, duplicateThreads: 1, totalTokens: turns * 110, cachedTokens: (turns - 20) * 80,
-    cacheHitRate: (turns - 20) * 80 / (turns * 100), avgTurnMs: expect.any(Number) })
+    cacheHitRate: (turns - 20) * 80 / (turns * 100 + (turns - 20) * 80), knownCacheCoverage: 1, avgTurnMs: expect.any(Number) })
 }, 30_000)
 
 test('resident continuation binds the second router prompt to the first provider session', async () => {

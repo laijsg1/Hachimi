@@ -3,6 +3,7 @@ import type { TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
 import { failDecision, liveRouter, readRouterDecision, recordDecision } from './router-owner.ts'
 import { intentSources, readRouterIntentInputInTransaction } from './router-intent-input.ts'
+import type { RouterIntentInput } from './router-intent-input.ts'
 import { closeRouterCheckInTransaction, hasActiveRouterCheck, readCheckInput, readRouterCheck } from './router-checks.ts'
 import type { CheckVerdict } from './router-checks.ts'
 import { actionForIntent, matchesWorker, validateTarget } from '../router-control.ts'
@@ -20,6 +21,15 @@ import {
 const verifiedFinish = { status: 'failed', text: '', fallback: false, timedOut: false } as const
 type VerificationResult = { outcome: 'control'; control: RouterControl } | { outcome: Exclude<CheckVerdict, 'stop' | 'steer' | 'append' | 'cancelled'> }
 
+function instructionSources(clean: RouterIntentInput, control: RouterControl) {
+  if (control.additions !== undefined) {
+    if (validateTarget(clean, control) !== 'blocked') return control.additions.map(({ sourceMessageId }) => sourceMessageId)
+    return
+  }
+  const source = intentSources(clean).find((item) => clean.version === 1 || item.sourceMessageId === control.sourceMessageId)
+  if (control.instruction && source?.originUserText.includes(control.instruction)) return [source.sourceMessageId]
+}
+
 export function finishRouterVerification(db: DatabaseSync, task: TurnV2, now: number, options: {
   decision: VerificationResult; lease?: string; fallback: boolean
 }) {
@@ -36,18 +46,18 @@ export function finishRouterVerification(db: DatabaseSync, task: TurnV2, now: nu
     let verdict: CheckVerdict = !clean || (options.lease && now >= row.deadline_ms) ? 'failed'
       : !sameOrigin ? 'blocked' : decision.outcome === 'control' ? decision.control.intent : decision.outcome
     const control = decision.outcome === 'control' ? decision.control : undefined
-    const source = clean && control && intentSources(clean).find((item) => clean.version === 1 || item.sourceMessageId === control.sourceMessageId)
     const action = control && actionForIntent(control.intent)
     if (verdict === 'stop' || verdict === 'steer' || verdict === 'append') {
       if (!control || !action || !current || !clean || !clean.activeWorkers.some((worker) => matchesWorker(worker, control))
         || validateTarget(current, control) === 'blocked'
-        || ((control.intent === 'steer' || control.intent === 'append') && (!control.instruction || !source?.originUserText.includes(control.instruction)))
         || (row.cause === 'proposal' && (row.action !== action || row.target_id !== control.turnId
           || row.target_gen !== control.generation))) verdict = 'blocked'
     }
-    if ((verdict === 'steer' || verdict === 'append') && control && source) {
-      const origin = db.prepare('SELECT seq FROM messages WHERE id=? AND session_id=?').get(source.sourceMessageId, task.sessionId)
-      if (!origin || Number(origin.seq) <= workerStopWatermark(db, control.turnId)) verdict = 'blocked'
+    if ((verdict === 'steer' || verdict === 'append') && control && clean) {
+      const sourceIds = instructionSources(clean, control)
+      const watermark = workerStopWatermark(db, control.turnId)
+      const lookup = db.prepare('SELECT seq FROM messages WHERE id=? AND session_id=?')
+      if (!sourceIds?.every((id) => Number(lookup.get(id, task.sessionId)?.seq) > watermark)) verdict = 'blocked'
     }
     if (verdict === 'unrelated' && row.cause === 'fallback' && current?.activeWorkers.some((worker) =>
       !clean?.activeWorkers.some((previous) => matchesWorker(previous, worker)))) verdict = 'blocked'
