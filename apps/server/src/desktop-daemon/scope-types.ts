@@ -155,6 +155,7 @@ export type ScopeRecord = {
   incarnation: number
   grantGen: number
   grantActive: boolean
+  evicting?: boolean
   windowIds: Set<number>
   targetIds: Set<string>
   xids: Set<number>

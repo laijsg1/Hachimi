@@ -1,10 +1,10 @@
 Config: CdpDirectFence_Naive_ModeSwitchWedge.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 3767c5b0097cd55a70fe1e19a733c51939d02c2eb92d9133385d8aa8a715b054
+Spec SHA256: 9a5b47235a8c5f37a5d2c19bfb417c3c09536f9f8f5bbcce52024d19968298db
 Config SHA256: b8b26f2adf8c32f4b5d30476e44f4f1c5ebcaecfe13e6411d42b76ceff73f116
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config CdpDirectFence_Naive_ModeSwitchWedge.cfg CdpDirectFence.tla
 TLC exit: 12
-Wall time (s): 1.595
+Wall time (s): 0.440
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file CdpDirectFence.tla
@@ -25,10 +25,11 @@ State 1: <Initial predicate>
 /\ fencedScopeId = "none"
 /\ workerPhase = [A |-> "idle", B |-> "idle"]
 /\ browserWideFence = FALSE
+/\ cdpConnected = TRUE
 /\ idleTimerArmed = FALSE
 /\ browserMode = "headless"
 
-State 2: <ModeSwitchFail line 103, col 3 to line 106, col 99 of module CdpDirectFence>
+State 2: <ModeSwitchFail line 115, col 3 to line 119, col 99 of module CdpDirectFence>
 /\ leaseState = "none"
 /\ leaseTarget = "none"
 /\ daemonFence = "cdp_suspended"
@@ -37,6 +38,7 @@ State 2: <ModeSwitchFail line 103, col 3 to line 106, col 99 of module CdpDirect
 /\ fencedScopeId = "none"
 /\ workerPhase = [A |-> "idle", B |-> "idle"]
 /\ browserWideFence = TRUE
+/\ cdpConnected = TRUE
 /\ idleTimerArmed = FALSE
 /\ browserMode = "headless"
 

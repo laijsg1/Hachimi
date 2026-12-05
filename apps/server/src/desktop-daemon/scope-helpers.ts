@@ -170,6 +170,7 @@ export function upsertWorkerScope(params: {
   }
   if (req.grantGen > scope.grantGen) {
     scope.grantActive = true
+    scope.evicting = false
     scope.grantGen = req.grantGen
     scope.laneRevision += 1
   }
@@ -282,8 +283,9 @@ export async function restoreScopeUrlsAfterRestart(params: {
     }
   }
   for (const { scope, incarnation, hadWindow, urls } of saved.workerScopes) {
+    if (scope.evicting) continue
     for (const url of urls) {
-      if (scopes.get(scope.scopeId) !== scope || scope.incarnation !== incarnation) break
+      if (scopes.get(scope.scopeId) !== scope || scope.incarnation !== incarnation || scope.evicting) break
       try {
         assertAllowedWorkerUrl(url, securityPolicy)
         await createWorkerWindow(scope, url).catch(() => undefined)
@@ -345,6 +347,7 @@ export async function evictIdleWorkerScopesHelper(params: {
     if (params.protectedFromEviction(scope.scopeId)) continue
     if (scope.inFlightOps || params.scopes.get(scope.scopeId) !== scope) continue
     scope.grantActive = false
+    scope.evicting = true
     await Promise.all([params.closeScopeWindows(scope), params.files.cleanupScope(scope.scopeId, scope.grantGen)])
   }
 }
@@ -424,7 +427,7 @@ export async function switchBrowserModeHelper(params: {
 }): Promise<{ mode: 'headless' | 'headed'; browserEpoch: number }> {
   if (params.isClosed()) throw new DesktopDaemonError('cdp_disconnected', 503, 'Desktop daemon closing', true)
   const pendingReady = !params.hasConnectedContext() && params.waitForReadyInFlight()
-  if (pendingReady) await pendingReady
+  if (pendingReady) await pendingReady.catch(() => undefined)
   const currentMode = params.localBrowser.getMode()
   const rollback = (error: unknown): never => {
     params.clearHeadedIdleTimer()

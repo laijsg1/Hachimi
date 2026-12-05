@@ -1,23 +1,31 @@
 --------------------------- MODULE CdpDirectFence ---------------------------
+\* Focused model for cdp-direct per-scope fencing, screencast human input,
+\* headed idle timer, and mode-switch failure recovery.
+\* Note: AcquireTakeover is modeled atomically (controlFence's early wake on
+\* timeout resets the fence to "open", whereas controlFocus rollback keeps the
+\* previous scope fenced without re-draining).
+\* Note: WorkerAdmit clears humanInput = "sent" to scope NoHumanInputWorkerOverlap
+\* to the synchronous dispatch check (no in-flight human-input drain grace).
 EXTENDS Naturals
 CONSTANT Fault
 Scopes == {"A", "B"}
 None == "none"
 
 VARIABLES workerPhase, daemonFence, fencedScopeId, pendingFencedScopeId,
-          browserWideFence, browserMode, humanInput, leaseState, leaseTarget,
-          idleTimerArmed
+          browserWideFence, browserMode, cdpConnected, humanInput,
+          leaseState, leaseTarget, idleTimerArmed
 
 fence == <<daemonFence, fencedScopeId, pendingFencedScopeId, browserWideFence>>
 lease == <<leaseState, leaseTarget>>
-browser == <<browserMode, idleTimerArmed>>
+browser == <<browserMode, cdpConnected, idleTimerArmed>>
 vars == <<workerPhase, fence, lease, browser, humanInput>>
 ClearInput == [phase |-> None, scope |-> None]
 
 Init ==
   /\ workerPhase = [s \in Scopes |-> "idle"]
   /\ daemonFence = "open" /\ fencedScopeId = None /\ pendingFencedScopeId = None
-  /\ browserWideFence = FALSE /\ browserMode = "headless" /\ idleTimerArmed = FALSE
+  /\ browserWideFence = FALSE /\ browserMode = "headless" /\ cdpConnected = TRUE
+  /\ idleTimerArmed = FALSE
   /\ leaseState = None /\ leaseTarget = None /\ humanInput = ClearInput
 
 WorkerRequest(s) ==
@@ -26,10 +34,10 @@ WorkerRequest(s) ==
   /\ UNCHANGED <<fence, lease, browser, humanInput>>
 
 WorkerAdmit(s) ==
-  /\ workerPhase[s] = "waiting" /\ daemonFence # "cdp_suspended"
+  /\ workerPhase[s] = "waiting" /\ cdpConnected /\ daemonFence # "cdp_suspended"
   /\ ~browserWideFence /\ s \notin {fencedScopeId, pendingFencedScopeId}
   /\ workerPhase' = [workerPhase EXCEPT ![s] = "admitted"]
-  \* 'sent' records a dispatch, which completed before this admission.
+  \* 'sent' records a synchronous dispatch that completed before this admission.
   /\ humanInput' = IF humanInput.phase = "sent" THEN ClearInput ELSE humanInput
   /\ UNCHANGED <<fence, lease, browser>>
 
@@ -39,7 +47,7 @@ WorkerFinish(s) ==
   /\ UNCHANGED <<fence, lease, browser, humanInput>>
 
 AcquireTakeover(s) ==
-  /\ leaseState = None /\ daemonFence = "open" /\ workerPhase[s] # "admitted"
+  /\ leaseState = None /\ cdpConnected /\ daemonFence = "open" /\ workerPhase[s] # "admitted"
   /\ leaseTarget' = s /\ leaseState' = "connected"
   /\ daemonFence' = "fenced" /\ fencedScopeId' = s
   /\ UNCHANGED <<workerPhase, pendingFencedScopeId, browserWideFence, browser, humanInput>>
@@ -74,10 +82,12 @@ HumanVerify ==
   /\ humanInput' = [phase |-> "verifying", scope |-> leaseTarget]
   /\ UNCHANGED <<workerPhase, lease, fence, browser>>
 
+\* Daemon-side assertHumanFence() check (no gateway leaseState dependency).
 HumanSend ==
   /\ humanInput.phase = "verifying"
-  /\ Fault = "inputOverlap" \/ (daemonFence = "fenced" /\ leaseState = "connected"
-                              /\ humanInput.scope = leaseTarget /\ (browserWideFence \/ fencedScopeId = leaseTarget))
+  /\ Fault = "inputOverlap"
+     \/ (cdpConnected /\ daemonFence = "fenced"
+         /\ (browserWideFence \/ fencedScopeId = humanInput.scope))
   /\ humanInput' = [humanInput EXCEPT !.phase = "sent"]
   /\ UNCHANGED <<workerPhase, lease, fence, browser>>
 
@@ -87,27 +97,32 @@ Unfence ==
   /\ UNCHANGED <<workerPhase, pendingFencedScopeId, browserWideFence, browser, humanInput>>
 
 HeadedSwitch ==
-  /\ leaseState = None /\ daemonFence = "open" /\ browserMode = "headless"
+  /\ leaseState = None /\ cdpConnected /\ daemonFence = "open" /\ browserMode = "headless"
   /\ \A s \in Scopes : workerPhase[s] # "admitted"
   /\ browserMode' = "headed" /\ idleTimerArmed' = TRUE /\ browserWideFence' = TRUE
-  /\ UNCHANGED <<workerPhase, daemonFence, fencedScopeId, pendingFencedScopeId, lease, humanInput>>
+  /\ UNCHANGED <<workerPhase, daemonFence, fencedScopeId, pendingFencedScopeId, lease, cdpConnected, humanInput>>
 
 HeadedIdleFire ==
-  /\ browserMode = "headed" /\ idleTimerArmed /\ daemonFence # "cdp_suspended"
+  /\ browserMode = "headed" /\ idleTimerArmed /\ cdpConnected /\ daemonFence # "cdp_suspended"
   /\ Fault = "idleKill" \/ daemonFence # "fenced"
   /\ browserMode' = "headless" /\ idleTimerArmed' = FALSE /\ browserWideFence' = FALSE
   /\ daemonFence' = "open" /\ fencedScopeId' = None /\ pendingFencedScopeId' = None
-  /\ UNCHANGED <<workerPhase, lease, humanInput>>
+  /\ UNCHANGED <<workerPhase, lease, cdpConnected, humanInput>>
 
+\* Naive modeWedge leaves cdpConnected = TRUE (dead context not cleared) and
+\* browserWideFence = TRUE, causing ensureBrowserReady() to return early forever.
 ModeSwitchFail ==
-  /\ leaseState = None /\ daemonFence = "open"
+  /\ leaseState = None /\ cdpConnected /\ daemonFence = "open"
   /\ daemonFence' = "cdp_suspended" /\ idleTimerArmed' = FALSE
+  /\ cdpConnected' = (Fault = "modeWedge")
   /\ browserWideFence' = (Fault = "modeWedge")
   /\ UNCHANGED <<workerPhase, lease, browserMode, fencedScopeId, pendingFencedScopeId, humanInput>>
 
+\* Models ensureBrowserReady() re-launching when disconnected + reconcile opening fence.
 Recover ==
-  /\ daemonFence = "cdp_suspended" /\ ~browserWideFence
-  /\ daemonFence' = "open" /\ browserWideFence' = (browserMode = "headed")
+  /\ daemonFence = "cdp_suspended" /\ ~cdpConnected /\ ~browserWideFence
+  /\ cdpConnected' = TRUE /\ daemonFence' = "open"
+  /\ browserWideFence' = (browserMode = "headed")
   /\ idleTimerArmed' = (browserMode = "headed")
   /\ UNCHANGED <<workerPhase, lease, browserMode, fencedScopeId, pendingFencedScopeId, humanInput>>
 

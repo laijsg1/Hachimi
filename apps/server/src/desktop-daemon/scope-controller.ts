@@ -561,7 +561,7 @@ export class DesktopScopeController extends ScopeWindows {
   }
 
   async controlReconcile(req: ReconcileRequest): Promise<DaemonStatusSnapshot> {
-    if (this.localBrowser) await this.ensureBrowserReady()
+    if (this.localBrowser) await this.ensureBrowserReady().catch(() => undefined)
     return this.runSerializedControl(async () => {
       if (req.controllerEpoch < this.controllerEpoch) throw new DesktopDaemonError('stale_controller_epoch', 409)
       if (req.controllerEpoch === this.controllerEpoch && this.daemonFence !== 'cdp_suspended') {
