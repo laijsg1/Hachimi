@@ -3,14 +3,14 @@
 - `packages/protocol/` 定义跨端共享协议。
 - `apps/web/src/framework/` 封装平台能力和通用交互；`apps/web/src/product/` 实现用户功能。
 - `apps/server/src/` 下的 `http/` 接入请求，`services/` 编排业务，`db/` 管 SQLite，`acp/` 驱动执行器，`push/` 管推送，`proactive/` 管主动任务。
-- `tools/fake-agy/` 提供 ACP 假进程；`tools/hachimi-ctl/` 启动隔离实例；`tools/guards/` 实现仓库护栏。
+- `tools/fake-agy/` 提供 ACP 假进程（当真实 `agy` 与 `fake-agy` 行为出现差异时，须同步更新 `tools/fake-agy/` 并补单测以对齐真实表现）；`tools/hachimi-ctl/` 启动隔离实例；`tools/guards/` 实现仓库护栏。
 - 按 [功能地图](docs/FEATURE_MAP.md) 查用户入口、驱动步骤和验收结果。
 - 提交前运行 `pnpm verify`。
 - 普通功能与修复任务勿自行修改 `tools/guards/`、`eslint.config.mjs`、`.dependency-cruiser.cjs`。遇到非预期返工或环境/协议坑，在交付说明末尾用 1–2 行注明根因。
 - 重复出现 ≥ 2 次的问题再专项沉淀为规则或测试。新增经验类 Lint 规则默认归入可带理由豁免档，若某规则频繁触发合理豁免则及时放宽或移除。
-- 最高优先级是保证 AI 实际效果与用户少打扰：严禁为了边缘/低风险安全性弹窗打断或让用户反复审批（正常浏览网页/点击导航、读取项目文件、创建子任务、常规公开检索巡航等一律无感直通；仅对密钥物理隔离与真正不可逆的高风险外部写操作保留确认）。
+- 最高优先级是保证 AI 实际效果与用户少打扰：严禁为了边缘/低风险安全性弹窗打断或让用户反复审批（正常浏览网页/点击导航、读取项目文件、创建子任务、常规公开检索巡航等一律无感直通；仅对密钥物理隔离与真正不可逆的高风险外部写操作保留确认）；本机与 VPS 统一同一套权限与执行架构（仅底层 OS 沙箱实现不同）。
 - 代码只做 UI 容器、状态同步与底线安全（密钥隔离、不可逆外部写确认）；语义理解、记忆提炼、意图判断、目录与 worktree 管理等交由模型自主完成（`Neon` 与 `Hydrogen` 结合：复杂语境理解、提炼与洞察用 `Neon`，简单分类与微核验交给 `Hydrogen`；不为省 Token 写正则规则、前置藏工具或拍平裁剪工具输出）。
 - 交互保持唯一助理心智、跨会话自动感知与零手动维护负担，不限制用户工作流，桌面弹性布局与 iOS 原生手感同步设计。
 - 严禁为迁就安全测试写出「静态玩具白名单、只写不可用空壳、封死先读后派、默认关闭门禁或测试专属特权开关」：功能须零额外环境变量开箱即用，测试夹具须复用生产默认启动配置，并以源码未出现的动态输入与真实手势链验证泛化能力。
 - 评测留出集隔离（硬约束）：严禁任何负责开发、调优或排障的 Agent 读取、搜索、打印或分析 `tools/evals/datasets/holdout/` 题目内容，亦严禁查看 `holdout` 运行产出的 `records.local.json` 与逐题明细；`holdout` 仅允许通过 `pnpm eval:run --split holdout` 与 `pnpm eval:compare` 消费汇总门禁判定，严禁针对 `holdout` 调参或改提示词。`holdout` 运行仅落盘汇总判定，禁止写入 `records.local.json`、`telemetry.local.json`、`outputs.local.jsonl` 等明细，由 ESLint 红线规则 `hachimi/no-holdout-detail-output` 强制执行。
-- VPS 隔离环境真实回归约束：凡改动涉及 `deploy/`、`desktop-daemon/`、systemd/AppArmor 沙箱、Worker/Router 执行器或持久化目录权限，部署 VPS 后必须在 VPS 隔离环境下执行真实回归（`sudo systemctl start hachimi-worker-smoke.service` + `pnpm smoke:vps`），验证 `hachimi-gw` 真实沙箱下的 `vpsRouterIdentity`、`.hachimi-worker` 建目录与 `workbench.sock` 真实 Worker 闭环（零污染生产数据库），不得仅凭 macOS 本机测试签收 Linux VPS 变更。
+- 双端真实环境隔离回归约束：凡改动涉及 ACP/Worker/Router 执行器、MCP 工具 Schema、沙箱、`deploy/`、`desktop-daemon/` 或持久化目录权限，不得仅凭 `fake-agy` 单测签收——须在零污染生产库前提下完成：① macOS 本机模式隔离网关 + 真实 `agy` 前端实测；② 若涉及 Linux/VPS 路径，部署后在 VPS 隔离环境执行 `sudo systemctl start hachimi-worker-smoke.service` 与 `pnpm smoke:vps`，验证真实沙箱、`workbench.sock` 与持久化 `HOME` 闭环。
