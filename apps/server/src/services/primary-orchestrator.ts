@@ -170,6 +170,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const router = createPrimaryRouter(db, ctx.routerModel, {
     ambient,
     preparationMs: routerPreparationMs,
+    discardResident: ctx.sessionCache?.invalidateResidents,
     continueSession: ctx.routerCachePlatform && ctx.sessionCache ? createRouterContinuation(db, {
       cache: ctx.sessionCache, platform: ctx.routerCachePlatform, vault: ctx.vault, credentials: ctx.memoryCredentials, attachments: ctx.attachments,
     }) : undefined,

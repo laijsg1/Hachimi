@@ -56,6 +56,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   function publishSidebar() {
     clearTimeout(sidebarTimer)
     sidebarTimer = undefined
+    if (signal.aborted) return
     const text = stripOpening(sidebarPreview, opening)
     if (!text.trim() || text === publishedSidebar || opening?.startsWith(sidebarPreview.trimStart())) return
     publishedSidebar = text
@@ -130,7 +131,8 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
       }
       const label = update.status === 'in_progress' ? toolSummary(kind) : undefined
       if (label && setTaskThreadStatusLabel(db, task.sessionId, label, Date.now())) ctx.threadHooks?.publish(task.sessionId)
-      if (writeKinds.has(kind)) trackWrite(update.toolCallId, update.status === 'completed' || update.status === 'failed')
+      if (update.status === 'completed' || update.status === 'failed') trackWrite(update.toolCallId, true)
+      else if (writeKinds.has(kind)) trackWrite(update.toolCallId, false)
     }
   }
   function handlers(tools: () => Pick<ReturnType<typeof mountWorkerTools>, 'governs'> | undefined): Pick<Parameters<AgentExecutor['execute']>[0],

@@ -236,6 +236,9 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
     '上一轮已写入并封存的本地报告草稿（属于已完成的本地产出，无需从头重写）：\n'
       + context.partialReports.map((name) => '- ' + name).join('\n'), 4096), 'partial-reports'))
   if (context.isThread) blocks.push(section(interactiveConclusion, 'final-reply'))
+  if (context.unsentOrigin && !context.steer && context.previousSteers.length) {
+    blocks.push(section(context.previousSteers.join('\n\n'), 'previous-steer'))
+  }
   const autoReply = isAutoReplyMessage(db, task.userMessageId)
   if (context.steer || (task.parentTurnId && context.append && !context.unsentOrigin)) {
     if (context.confirmedOperations.length) blocks.push(section(envelope(context.confirmedOperations

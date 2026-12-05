@@ -299,7 +299,7 @@ export function retireWorkerBindings(db: DatabaseSync, cutoff: number) {
   const skipPurged = hasPurgedAtMs(db) ? ' AND purged_at_ms IS NULL' : ''
   return db.prepare(`
     SELECT home_scope,storage_backend,report_scope,cwd,chain_id,invalidation_reason FROM session_bindings
-    WHERE chain_id IS NOT NULL AND status='invalid'${skipPurged}
+    WHERE chain_id IS NOT NULL AND status='invalid'${skipPurged}${maintenanceGuard(db)}
   `).all().map(({ home_scope, storage_backend, report_scope, cwd, chain_id, invalidation_reason }) => ({
     homeScope: String(home_scope),
     backend: String(storage_backend),

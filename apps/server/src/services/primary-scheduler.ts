@@ -12,7 +12,7 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
   epoch: string
   shutdown: AbortSignal
   budget: MemoryBudget
-  maintenance?: Pick<ReturnType<typeof import('./thread-auto-compact.ts').createThreadAutoCompact>, 'activeSessionIds' | 'preemptOne'>
+  maintenance?: Pick<ReturnType<typeof import('./thread-auto-compact.ts').createThreadAutoCompact>, 'activeSessionIds' | 'preemptOne' | 'preemptSession'>
   reserveRouter?: () => ReturnType<MemoryBudget['reserveRouter']>
   desktop?: DesktopLease
   execute: (task: TurnV2) => Promise<void>
@@ -41,8 +41,14 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
 
   function drain(waitUntil: (dueAt: number) => void) {
     const blocked: QueueLane[] = []
+    const maintaining = maintenance?.activeSessionIds() ?? []
+    for (const id of maintaining) {
+      if (db.prepare("SELECT 1 FROM turns WHERE session_id = ? AND execution_status = 'queued' LIMIT 1").get(id)) {
+        maintenance?.preemptSession(id)
+      }
+    }
     for (;;) {
-      const busy = [...busyThreads, ...(maintenance?.activeSessionIds() ?? [])]
+      const busy = [...busyThreads, ...maintaining]
       const now = Date.now()
       const lane = queuedTaskLane(db, sessionId, blocked, busy, now, waitUntil)
       if (!lane) return

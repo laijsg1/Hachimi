@@ -28,6 +28,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     settled: (result: CancellationResult) => void
     steering: ReturnType<typeof createSteerCoordinator>
     verifier?: RouterIntentVerifier
+    discardResident?: (homeScope: string) => Promise<void>
     preparationMs?: number
     deadlineMs?: number
     workerEnabled: boolean
@@ -153,7 +154,11 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
         }
       }
       if (signal.aborted) {
+        const completed = status === 'completed' ? readRouterBinding(db, task.sessionId) : undefined
         hooks.steering.finish(task, released || routerDeliveryDrained(db, task), released ? cancelled : undefined)
+        if (completed && readRouterBinding(db, task.sessionId)?.homeScope !== completed.homeScope) {
+          await hooks.discardResident?.(completed.homeScope)
+        }
         return
       }
       const proposal = readRouterCheck(db, task)

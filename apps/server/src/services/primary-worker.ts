@@ -23,7 +23,7 @@ import type { PendingDesktopTakeover } from '../db/desktop-takeover.ts'
 import type { ModelArm } from '../db/model-arm-stats.ts'
 import { readTaskContext } from '../db/primary-read.ts'
 import { findTask } from '../db/primary-tasks.ts'
-import { hasOperation } from '../db/steering.ts'
+import { canCompleteAppendedWorker, hasOperation } from '../db/steering.ts'
 import { AdaptiveModelRouter } from './adaptive-model-router.ts'
 import { hydrogenToolSelector } from './broker-tool-budget.ts'
 import { BrokerError } from './broker-http.ts'
@@ -212,7 +212,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         const outcome = prep.outcome()
         state.drained &&= outcome.drained
         if (!outcome.drained) return { status: 'interrupted_unknown' as const }
-        if (signal.aborted || status === 'cancelled') return { status: 'cancelled' as const }
+        if (signal.aborted || (status === 'cancelled' && !(outcome.retrySetup && outcome.privacyChanged))) return { status: 'cancelled' as const }
         if (status === 'completed' && outcome.cached) {
           clearTaskThreadCompaction(db, task.sessionId)
           if (thread && setTaskThreadStatusLabel(db, task.sessionId, null, Date.now())) ctx.threadHooks?.publish(task.sessionId)
@@ -478,7 +478,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         if (resume) {
           const result = resume.outcome()
           state.drained &&= result.drained
-          if (!externalCall && !pendingHandback && status === 'failed') retrySetup = result.retrySetup
+          if (!externalCall && !pendingHandback && (status === 'failed' || (status === 'cancelled' && result.privacyChanged))) retrySetup = result.retrySetup
         }
         return { status: resume && !state.drained ? 'interrupted_unknown' as const : status, routing }
       } finally {
@@ -515,7 +515,8 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         const cleared = setTaskThreadStatusLabel(db, task.sessionId, null, now)
         const finalSummary = status === 'completed' && reply?.text.trim() ? reply.text
           : status === 'failed' ? (friendlyReason ?? '任务未能完成') : undefined
-        const updatedOutput = finalSummary ? recordTaskThreadOutput(db, task.sessionId, now, finalSummary) : false
+        const updatedOutput = finalSummary && (!signal.aborted || (reply && canCompleteAppendedWorker(db, task, reply)))
+          && recordTaskThreadOutput(db, task.sessionId, now, finalSummary)
         if (cleared || updatedOutput) ctx.threadHooks?.publish(task.sessionId)
       }
       return { status, reply, failureReason: friendlyReason, retryArm, retrySetup, handback, takeoverWait }

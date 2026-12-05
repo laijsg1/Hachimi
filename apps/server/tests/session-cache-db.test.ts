@@ -504,6 +504,10 @@ it('R10: retireWorkerBindings, invalidRouterScopes, and finishPurgedBinding hand
   db.prepare(`INSERT INTO session_deliveries(id,home_scope,turn_id,generation,attempt_no,run_epoch,fence,origin_message_id,members_json,target_json,state)
     VALUES (?,?,?,?,2,?,1,?,'[]','{}','committed')`).run(randomUUID(), routerRef, t1.turn.id, 1, epoch, t1.message.id)
 
+  const maintenanceEpoch = randomUUID()
+  db.prepare('UPDATE session_bindings SET auto_compact_epoch=? WHERE home_scope=?').run(maintenanceEpoch, scopeUnref)
+  expect(retireWorkerBindings(db, now - 1000).map(row => row.homeScope)).not.toContain(scopeUnref)
+  db.prepare('UPDATE session_bindings SET auto_compact_epoch=NULL WHERE auto_compact_epoch=?').run(maintenanceEpoch)
   const retired = retireWorkerBindings(db, now - 1000)
   const chain2 = taskChainId(db, task2.id)!
   expect(retired).toEqual(expect.arrayContaining([

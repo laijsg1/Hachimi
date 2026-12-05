@@ -9,7 +9,7 @@ import type { TurnV2 } from '@hachimi/protocol'
 import type { AgentExecutor } from '../src/acp/agent-executor.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { autoCompactCandidates } from '../src/db/session-bindings.ts'
-import { claimTask, completeTask, findTask } from '../src/db/primary-tasks.ts'
+import { claimTask, completeTask, findTask, readTurnInput } from '../src/db/primary-tasks.ts'
 import { workerMemoryPrivacyRevision } from '../src/db/memory-items.ts'
 import { readThreadCompactHistory, readValidTaskThreadCompaction, saveTaskThreadCompaction } from '../src/db/task-threads.ts'
 import { admitTaskThreadCompact, admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
@@ -22,7 +22,6 @@ import { gatewayOptions } from '../src/services/gateway-options.ts'
 import { gatewaySessionCache } from '../src/services/gateway-session-cache.ts'
 import { createMemoryBudget } from '../src/services/memory-budget.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
-import { createPrimaryWorker } from '../src/services/primary-worker.ts'
 import { createPrimaryScheduler } from '../src/services/primary-scheduler.ts'
 import { createThreadAutoCompact } from '../src/services/thread-auto-compact.ts'
 import { prepareWorkerAttempt } from '../src/services/worker-attempt-environment.ts'
@@ -44,7 +43,7 @@ it.each(['completed', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] a
   const proceed = Promise.withResolvers<void>()
   let scheduler: ReturnType<typeof createPrimaryScheduler> | undefined
   const sameThread = outcome === 'queued' || outcome === 'manual'
-  const success = outcome === 'completed' || sameThread
+  const success = outcome === 'completed'
   let maintenance: ReturnType<typeof createThreadAutoCompact> | undefined
   try {
     const cache = await gatewaySessionCache(db, workspace, {
@@ -67,9 +66,13 @@ it.each(['completed', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] a
       expect(flags).toBe(constants.COPYFILE_FICLONE)
       return originalCopy(source, destination)
     })
+    let maintenanceReport: string | undefined
     const started = Promise.withResolvers<void>(), wake = Promise.withResolvers<void>()
     const executor: AgentExecutor = { sessionCacheBackend: 'local', async close() {}, async execute(turn) {
       const c = turn.continuation!
+      maintenanceReport = join(workspace, 'reports', c.activation.reportScope)
+      await mkdir(maintenanceReport, { recursive: true })
+      await writeFile(join(maintenanceReport, 'partial.txt'), 'partial')
       expect(turn.mcpServers).toEqual([])
       const home = await cache.local.activate(c.activation, true)
       try {
@@ -80,7 +83,7 @@ it.each(['completed', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] a
         await writeFile(join(home.home, file), 'compacted')
         expect(await readFile(join(cache.root, 'store', c.activation.homeScope, providerId + '.json'), 'utf8')).toBe('original')
         started.resolve()
-        if (outcome === 'preempted') {
+        if (sameThread || outcome === 'preempted') {
           await new Promise(resolve => turn.signal.addEventListener('abort', resolve, { once: true }))
           await home.finish()
           return 'cancelled'
@@ -114,6 +117,16 @@ it.each(['completed', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] a
     const lastCall = Date.now() - 31 * 60_000
     continuation.onQuiescent({ setup, sent: true, drained: true, cached: await home.finish(providerId), modelCallMs: lastCall, contextTokens: 65000 })
     completeTask(db, task, 'completed', Date.now(), null, { text: randomUUID(), attachments: [] })
+    if (success) {
+      const request = admitTaskThreadCompact(db, sessionId, task.sessionId, { localId: randomUUID() }, { now: Date.now(), runEpoch: epoch })
+      if (request.result !== 'created') throw Error(request.result)
+      const manual = claimTask(db, sessionId, 'worker', epoch, Date.now())!
+      completeTask(db, manual, 'completed', Date.now(), null, undefined, false, 'compacted')
+      db.prepare('UPDATE turn_inputs SET allow_desktop=1-allow_desktop WHERE turn_id=?').run(manual.id)
+      db.prepare(`INSERT INTO session_deliveries(id, home_scope, turn_id, generation, attempt_no, run_epoch, fence, origin_message_id, members_json, target_json, state)
+        SELECT ?, home_scope, ?, 1, 1, run_epoch, fence+1, ?, members_json, target_json, 'committed' FROM session_deliveries WHERE turn_id=?`)
+        .run(randomUUID(), manual.id, manual.userMessageId, task.id)
+    }
     db.prepare('UPDATE task_threads SET last_active_at_ms=? WHERE session_id=?').run(lastCall, task.sessionId)
     const candidates = (age: number) => autoCompactCandidates(db, lastCall + age, cache.maintenanceLimits)
     expect(candidates(30 * 60_000 - 1)).toEqual([])
@@ -140,17 +153,7 @@ it.each(['completed', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] a
           if (label() !== '正在自动压缩上下文…') return
           expect(sidebar()).toEqual(before)
           expect(maintenance!.activeSessionIds()).toContain(id)
-          if (sameThread) {
-            // The claim publishes synchronously, before the maintenance executor starts.
-            const options = { now: Date.now(), runEpoch: epoch, maxPromptBytes }
-            const result = outcome === 'manual' ? admitTaskThreadCompact(db, sessionId, id, { localId: randomUUID() }, options)
-              : admitTaskThreadMessage(db, id, { localId: randomUUID(), text: randomUUID(), interrupt: true }, options)
-            if (result.result !== 'created') throw Error(result.result)
-            expect(result.turn.executionStatus).toBe('queued')
-            queuedId = result.turn.id
-            admittedSidebar = sidebar()
-            scheduler!.wake()
-          }
+
         } },
     })
     scheduler = createPrimaryScheduler({ db, sessionId, epoch, shutdown: ac.signal, budget, maintenance,
@@ -161,6 +164,16 @@ it.each(['completed', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] a
     expect(label()).toBe('正在自动压缩上下文…')
     expect(copies).toHaveBeenCalledWith(expect.any(String), expect.any(String), constants.COPYFILE_FICLONE)
     expect(launches).toEqual([])
+    if (sameThread) {
+      const options = { now: Date.now(), runEpoch: epoch, maxPromptBytes }
+      const result = outcome === 'manual' ? admitTaskThreadCompact(db, sessionId, task.sessionId, { localId: randomUUID() }, options)
+        : admitTaskThreadMessage(db, task.sessionId, { localId: randomUUID(), text: randomUUID(), interrupt: true }, options)
+      if (result.result !== 'created') throw Error(result.result)
+      expect(result.turn.executionStatus).toBe('queued')
+      queuedId = result.turn.id
+      admittedSidebar = sidebar()
+      scheduler!.wake()
+    }
     if (outcome === 'preempted') {
       const other = transaction(db, () => createTaskThreadInTransaction(db, sessionId, { localId: randomUUID(), text: randomUUID() },
         { now: Date.now(), runEpoch: epoch, maxPromptBytes }, { key: randomUUID() }))
@@ -175,6 +188,8 @@ it.each(['completed', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] a
       expect(performance.now() - releasedAt).toBeLessThan(1000)
     }
     await wake.promise
+    expect(maintenanceReport).toBeDefined()
+    await expect(fs.stat(maintenanceReport!)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(label()).toBeNull()
     expect(sidebar()).toEqual(admittedSidebar)
     expect(outbox()).toEqual(priorOutbox)
@@ -182,7 +197,7 @@ it.each(['completed', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] a
     const row = db.prepare('SELECT * FROM session_bindings WHERE home_scope=?').get(activation.homeScope)!
     expect(row).toMatchObject({ auto_compact_epoch: null, status: 'ready', auto_compact_failures: outcome === 'fence-lost' || outcome === 'failed' ? 1 : 0, last_model_call_ms: lastCall,
       estimated_context_tokens: success ? 1200 : 65000, auto_compacted_at_ms: success ? lastCall : null })
-    expect(db.prepare('SELECT count(*) AS n FROM session_deliveries WHERE home_scope=?').get(activation.homeScope)).toEqual({ n: 1 })
+    expect(db.prepare('SELECT count(*) AS n FROM session_deliveries WHERE home_scope=?').get(activation.homeScope)).toEqual({ n: success ? 2 : 1 })
     const notices = db.prepare("SELECT * FROM messages WHERE session_id=? AND kind='system_notice' AND turn_id IS NULL").all(task.sessionId)
     expect(notices).toHaveLength(success ? 1 : 0)
     if (success) {
@@ -193,9 +208,8 @@ it.each(['completed', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] a
     }
     if (outcome === 'manual') {
       const claimed = findTask(db, queuedId!)!
-      const manual = await createPrimaryWorker(ctx).execute(claimed, ac.signal, { drained: true })
-      expect(manual).toMatchObject({ status: 'completed', compactNotice: '已复用刚完成的自动上下文压缩' })
-      completeTask(db, claimed, 'completed', Date.now(), null, undefined, false, manual.compactNotice)
+      expect(readTurnInput(db, claimed.id).operationKind).toBe('compact')
+      completeTask(db, claimed, 'completed', Date.now(), null, undefined, false, 'manual compact')
     }
     let follow: TurnV2
     if (outcome === 'queued') follow = findTask(db, queuedId!)!

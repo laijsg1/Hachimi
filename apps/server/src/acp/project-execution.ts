@@ -113,7 +113,7 @@ export async function prepareProjectExecution(options: {
       })
       await writeFile(profile, policy, { flag: 'wx', mode: 0o400 })
       const processOptions = { ...options.base, cwd, executable, home, executorSocket: undefined,
-        args: localMac ? [...seatbeltWorkerArgs, '--gemini-dir', join(home, '.gemini')] : seatbeltWorkerArgs,
+        args: localMac || runHome ? [...seatbeltWorkerArgs, '--gemini-dir', join(home, '.gemini')] : seatbeltWorkerArgs,
         ...(localMac && { envHome: effectiveHome }),
         seatbeltProfile: profile, workerActivation: activation, projectWorker: true, projectEnvironment: toolchain && {
           ...toolchain.environment, ...(!directories.roots.includes('/') && { TMPDIR: home }),
