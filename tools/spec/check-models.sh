@@ -68,3 +68,10 @@ finish_model() {
   mkdir -p "$spec/results"
   cp "${outputs[@]}" "$spec/results/"
 }
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  set -euo pipefail
+  for suite in router-resident cloud-desktop cdp-direct worker-session-cache; do
+    bash "$(dirname "$0")/check-$suite.sh"
+  done
+fi

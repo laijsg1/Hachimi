@@ -2,16 +2,20 @@
 EXTENDS Naturals
 
 CONSTANTS LastTurn, Fault
-ASSUME LastTurn = 2 /\ Fault \in {"fixed","watermark","coldCancel","lateReceipt","privacy"}
+ASSUME LastTurn = 2 /\ Fault \in {"fixed","watermark","coldCancel","lateReceipt","privacy","coldSeedPrivacy","autoCompactPrune"}
 
 VARIABLES turn, phase, binding, claimedReady, path, delivery, outcome, watermark, memory, delta,
           epoch, sessionEpoch, admittedEpoch, steer, issued, receipt, faultUsed
+VARIABLES claimEpoch, blockEpoch, autoCompact, compactUsed, pruned
+NoBlocks == 2  \* Privacy epochs in this bounded model are 0 and 1.
+maintenance == <<autoCompact, compactUsed, pruned>>
 vars == <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
-          epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,faultUsed>>
+          epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,faultUsed,claimEpoch,blockEpoch,maintenance>>
 
 \* Revision 0 is already committed. Each new turn has one new fact available.
 \* memory represents the facts the physical ACP session actually retained.
 Init ==
+  /\ claimEpoch = 0 /\ blockEpoch = NoBlocks /\ autoCompact = "none" /\ compactUsed = FALSE /\ pruned = FALSE
   /\ turn = 0 /\ phase = "idle" /\ binding = "ready" /\ claimedReady = FALSE /\ path = "new"
   /\ delivery = "committed" /\ outcome = "completed"
   /\ watermark = 0 /\ memory = {} /\ delta = {}
@@ -19,6 +23,8 @@ Init ==
   /\ steer = [state |-> "none", owner |-> 0] /\ issued = 0 /\ receipt = "none" /\ faultUsed = FALSE
 
 Claim ==
+  /\ autoCompact = "none" /\ claimEpoch' = epoch /\ blockEpoch' = NoBlocks /\ pruned' = FALSE
+  /\ UNCHANGED <<autoCompact,compactUsed>>
   /\ phase = "idle" /\ turn < LastTurn
   /\ turn' = turn + 1 /\ phase' = "prepared" /\ delivery' = "prepared"
   /\ claimedReady' = (binding = "ready")
@@ -26,7 +32,20 @@ Claim ==
   /\ binding' = "busy" /\ outcome' = "pending" /\ receipt' = "none"
   /\ UNCHANGED <<watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,faultUsed>>
 
+BuildBlocks ==
+  /\ phase = "prepared" /\ blockEpoch = NoBlocks /\ blockEpoch' = epoch
+  /\ UNCHANGED <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
+                 epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,faultUsed,claimEpoch,maintenance>>
+
+CanSend ==
+  /\ blockEpoch # NoBlocks
+  /\ (blockEpoch = epoch /\ claimEpoch = epoch)
+     \/ (Fault = "coldSeedPrivacy" /\ path = "new")
+     \/ (Fault = "privacy" /\ path = "resume")
+
 Send ==
+  /\ CanSend
+  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "prepared" /\ binding = "busy"
   /\ phase' = "running" /\ delivery' = "sending"
   /\ delta' = IF path = "new" THEN 1..turn ELSE (watermark+1)..turn
@@ -38,6 +57,8 @@ Send ==
 \* Physical ACP resume can fail and fall back to creating a fresh session ("new")
 \* even when Claim observed binding = "ready"; startWorkerDelivery records setup.path.
 SendFallbackNew ==
+  /\ CanSend
+  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "prepared" /\ binding = "busy" /\ path = "resume"
   /\ phase' = "running" /\ delivery' = "sending" /\ path' = "new"
   /\ delta' = 1..turn /\ memory' = {}
@@ -45,6 +66,7 @@ SendFallbackNew ==
   /\ UNCHANGED <<turn,binding,claimedReady,outcome,watermark,epoch,steer,issued,receipt,faultUsed>>
 
 Complete ==
+  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "running"
   /\ phase' = "idle" /\ delivery' = "committed" /\ outcome = "pending" /\ outcome' = "completed"
   /\ binding' = IF binding = "draining" \/ receipt = "unknown" THEN "invalid" ELSE "ready"
@@ -52,6 +74,7 @@ Complete ==
   /\ UNCHANGED <<turn,claimedReady,path,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,faultUsed>>
 
 Cancel(withSteer) ==
+  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "running" /\ (~withSteer \/ steer.state = "none")
   /\ phase' = "cancelling" /\ steer' = IF withSteer THEN [state |-> "pending", owner |-> turn] ELSE steer
   /\ UNCHANGED <<turn,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,issued,receipt,faultUsed>>
@@ -59,12 +82,14 @@ Cancel(withSteer) ==
 \* The one physical write may first be observed by ACP during cancellation.
 \* issued is the external history. receipt is the durable, turn-scoped observation.
 Observe ==
+  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase \in {"running","cancelling"} /\ issued = 0
   /\ issued' = turn
   /\ receipt' = IF Fault = "lateReceipt" /\ phase = "cancelling" THEN "none" ELSE "unknown"
   /\ UNCHANGED <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,faultUsed>>
 
 Settle ==
+  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "cancelling"
   /\ phase' = "idle"
   /\ outcome' = IF receipt = "unknown" THEN "interrupted_unknown" ELSE "cancelled"
@@ -78,24 +103,50 @@ Settle ==
   /\ UNCHANGED <<turn,claimedReady,path,memory,delta,epoch,sessionEpoch,admittedEpoch,issued,receipt,faultUsed>>
 
 Forget ==
+  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ epoch = 0 /\ epoch' = 1
-  /\ binding' = IF Fault = "privacy" THEN binding ELSE IF phase = "idle" THEN "invalid" ELSE "draining"
+  /\ binding' = IF Fault = "privacy" THEN binding ELSE CASE phase = "idle" -> "invalid"
+                    [] phase = "prepared" -> binding [] OTHER -> "draining"
   /\ UNCHANGED <<turn,phase,claimedReady,path,delivery,outcome,watermark,memory,delta,sessionEpoch,admittedEpoch,steer,issued,receipt,faultUsed>>
 
-Abandon ==
-  /\ phase = "prepared" /\ binding = "draining"
-  /\ phase' = "idle" /\ delivery' = "abandoned" /\ outcome' = "cancelled" /\ binding' = "invalid"
-  /\ UNCHANGED <<turn,claimedReady,path,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,faultUsed>>
+RebindAfterPrivacyAbort ==
+  /\ phase = "prepared" /\ binding = "busy" /\ claimEpoch # epoch
+  \* Abandon the unsent delivery's old HOME and claim a fresh cold HOME.
+  /\ path' = "new" /\ claimedReady' = FALSE /\ blockEpoch' = NoBlocks /\ claimEpoch' = epoch
+  /\ UNCHANGED <<turn,phase,binding,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,
+                 admittedEpoch,steer,issued,receipt,faultUsed,maintenance>>
 
 LoseInventory ==
+  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "idle" /\ binding = "ready" /\ ~faultUsed
   /\ faultUsed' = TRUE /\ binding' = "invalid"
   /\ UNCHANGED <<turn,phase,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,receipt>>
 
+deliveryVars == <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
+                  epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,faultUsed,claimEpoch,blockEpoch>>
+
+StartAutoCompact ==
+  /\ phase = "idle" /\ binding = "ready" /\ ~compactUsed /\ ~pruned
+  /\ autoCompact' = "running" /\ compactUsed' = TRUE /\ UNCHANGED <<deliveryVars,pruned>>
+
+PreemptAutoCompact ==
+  /\ autoCompact = "running" /\ autoCompact' = "stopping"
+  /\ UNCHANGED <<deliveryVars,compactUsed,pruned>>
+
+FinishAutoCompact ==
+  /\ autoCompact # "none" /\ autoCompact' = "none"
+  /\ UNCHANGED <<deliveryVars,compactUsed,pruned>>
+
+PruneWorkdir ==
+  /\ binding = "invalid" /\ ~pruned
+  /\ (autoCompact = "none" \/ Fault = "autoCompactPrune")
+  /\ pruned' = TRUE /\ UNCHANGED <<deliveryVars,compactUsed,autoCompact>>
+
 Quiescent == turn = LastTurn /\ phase = "idle" /\ UNCHANGED vars
-Service == Claim \/ Send \/ SendFallbackNew \/ Complete \/ Settle \/ Abandon
+Service == Claim \/ BuildBlocks \/ Send \/ SendFallbackNew \/ Complete \/ Settle \/ RebindAfterPrivacyAbort
 Next == Service \/ Cancel(TRUE) \/ Cancel(FALSE) \/ Observe \/ Forget \/ LoseInventory \/ Quiescent
-Spec == Init /\ [][Next]_vars /\ WF_vars(Service)
+        \/ StartAutoCompact \/ PreemptAutoCompact \/ FinishAutoCompact \/ PruneWorkdir
+Spec == Init /\ [][Next]_vars /\ WF_vars(Service) /\ WF_vars(FinishAutoCompact)
 
 NoLostMemoryDeltaOnResumeCancel ==
   (phase = "running" /\ path = "resume") => 1..turn \subseteq (memory \cup delta)
@@ -106,6 +157,10 @@ NoSteerReplayAfterUncertainWrite ==
 NoForgottenMemoryInResumedSession ==
   (phase = "running" /\ path = "resume") => sessionEpoch = admittedEpoch
 PrivacyRetiresLiveBindings ==
-  [][(epoch' > epoch) => binding' = IF phase = "idle" THEN "invalid" ELSE "draining"]_vars
+  [][(epoch' > epoch) => binding' = CASE phase = "idle" -> "invalid"
+                                      [] phase = "prepared" -> "busy" [] OTHER -> "draining"]_vars
+NoForgottenMemoryInSeed ==
+  (phase = "running" /\ path = "new") => blockEpoch = admittedEpoch
+NoPruneActiveMaintenance == autoCompact # "none" => ~pruned
 TurnsSettle == <>(turn = LastTurn /\ phase = "idle")
 =============================================================================

@@ -7,6 +7,13 @@ on:
       - 'tools/spec/**'
       - '.github/workflows/router-resident-spec.yml'
       - 'apps/server/src/desktop-daemon/**'
+      - 'apps/server/src/http/browser-stream-proxy.ts'
+      - 'apps/server/src/http/desktop.ts'
+      - 'apps/server/src/db/desktop-takeover.ts'
+      - 'apps/server/src/db/primary-tasks.ts'
+      - 'apps/server/src/db/subsession-supervisor.ts'
+      - 'apps/server/src/services/thread-auto-compact.ts'
+      - 'apps/server/src/services/primary-scheduler.ts'
       - 'apps/server/src/services/desktop-lease.ts'
       - 'apps/server/src/services/desktop-control-client.ts'
       - 'apps/server/src/services/broker-desktop.ts'
@@ -35,6 +42,13 @@ on:
       - 'tools/spec/**'
       - '.github/workflows/router-resident-spec.yml'
       - 'apps/server/src/desktop-daemon/**'
+      - 'apps/server/src/http/browser-stream-proxy.ts'
+      - 'apps/server/src/http/desktop.ts'
+      - 'apps/server/src/db/desktop-takeover.ts'
+      - 'apps/server/src/db/primary-tasks.ts'
+      - 'apps/server/src/db/subsession-supervisor.ts'
+      - 'apps/server/src/services/thread-auto-compact.ts'
+      - 'apps/server/src/services/primary-scheduler.ts'
       - 'apps/server/src/services/desktop-lease.ts'
       - 'apps/server/src/services/desktop-control-client.ts'
       - 'apps/server/src/services/broker-desktop.ts'
@@ -79,4 +93,5 @@ jobs:
           echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $TLA2TOOLS_JAR" | sha256sum --check
       - run: bash tools/spec/check-router-resident.sh
       - run: bash tools/spec/check-cloud-desktop.sh
+      - run: bash tools/spec/check-cdp-direct.sh
       - run: bash tools/spec/check-worker-session-cache.sh

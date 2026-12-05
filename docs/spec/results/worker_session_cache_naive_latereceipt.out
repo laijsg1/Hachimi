@@ -1,12 +1,12 @@
 Config: WorkerSessionCache_Naive_LateReceipt.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: ba088f4b5083f8dca83a315ef9cf469b71700224f59ff06ef0b703b767b1bb6b
+Spec SHA256: ab277748fcb8be9496524857a11f754449054f45806cc72b5a8539c1c57eacd1
 Config SHA256: 1519f68961b475bd4ccfdb2dc537e2682faf5db37cec046b8284b7f0c89c5927
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_LateReceipt.cfg WorkerSessionCache.tla
 TLC exit: 12
-Wall time (s): 0.544
+Wall time (s): 5.892
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 15.7.3 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
 Parsing file Naturals.tla
 Semantic processing of module Naturals
@@ -19,118 +19,172 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 /\ faultUsed = FALSE
 /\ epoch = 0
+/\ pruned = FALSE
 /\ claimedReady = FALSE
 /\ admittedEpoch = 0
 /\ path = "new"
 /\ delivery = "committed"
 /\ outcome = "completed"
 /\ watermark = 0
+/\ autoCompact = "none"
 /\ phase = "idle"
+/\ claimEpoch = 0
 /\ receipt = "none"
 /\ sessionEpoch = 0
 /\ turn = 0
 /\ memory = {}
 /\ steer = [state |-> "none", owner |-> 0]
 /\ binding = "ready"
+/\ compactUsed = FALSE
 /\ issued = 0
+/\ blockEpoch = 2
 /\ delta = {}
 
-State 2: <Claim line 22, col 3 to line 27, col 97 of module WorkerSessionCache>
+State 2: <Claim line 26, col 3 to line 33, col 97 of module WorkerSessionCache>
 /\ faultUsed = FALSE
 /\ epoch = 0
+/\ pruned = FALSE
 /\ claimedReady = TRUE
 /\ admittedEpoch = 0
 /\ path = "resume"
 /\ delivery = "prepared"
 /\ outcome = "pending"
 /\ watermark = 0
+/\ autoCompact = "none"
 /\ phase = "prepared"
+/\ claimEpoch = 0
 /\ receipt = "none"
 /\ sessionEpoch = 0
 /\ turn = 1
 /\ memory = {}
 /\ steer = [state |-> "none", owner |-> 0]
 /\ binding = "busy"
+/\ compactUsed = FALSE
 /\ issued = 0
+/\ blockEpoch = 2
 /\ delta = {}
 
-State 3: <Send line 30, col 3 to line 36, col 104 of module WorkerSessionCache>
+State 3: <BuildBlocks line 36, col 3 to line 38, col 105 of module WorkerSessionCache>
 /\ faultUsed = FALSE
 /\ epoch = 0
+/\ pruned = FALSE
 /\ claimedReady = TRUE
 /\ admittedEpoch = 0
 /\ path = "resume"
-/\ delivery = "sending"
+/\ delivery = "prepared"
 /\ outcome = "pending"
 /\ watermark = 0
-/\ phase = "running"
+/\ autoCompact = "none"
+/\ phase = "prepared"
+/\ claimEpoch = 0
 /\ receipt = "none"
 /\ sessionEpoch = 0
 /\ turn = 1
 /\ memory = {}
 /\ steer = [state |-> "none", owner |-> 0]
 /\ binding = "busy"
+/\ compactUsed = FALSE
 /\ issued = 0
-/\ delta = 1..1
+/\ blockEpoch = 0
+/\ delta = {}
 
-State 4: <Cancel line 55, col 3 to line 57, col 147 of module WorkerSessionCache>
+State 4: <Send line 47, col 3 to line 55, col 104 of module WorkerSessionCache>
 /\ faultUsed = FALSE
 /\ epoch = 0
+/\ pruned = FALSE
 /\ claimedReady = TRUE
 /\ admittedEpoch = 0
 /\ path = "resume"
 /\ delivery = "sending"
 /\ outcome = "pending"
 /\ watermark = 0
-/\ phase = "cancelling"
+/\ autoCompact = "none"
+/\ phase = "running"
+/\ claimEpoch = 0
 /\ receipt = "none"
 /\ sessionEpoch = 0
 /\ turn = 1
 /\ memory = {}
-/\ steer = [state |-> "pending", owner |-> 1]
+/\ steer = [state |-> "none", owner |-> 0]
 /\ binding = "busy"
+/\ compactUsed = FALSE
 /\ issued = 0
+/\ blockEpoch = 0
 /\ delta = 1..1
 
-State 5: <Observe line 62, col 3 to line 65, col 144 of module WorkerSessionCache>
+State 5: <Cancel line 77, col 3 to line 80, col 147 of module WorkerSessionCache>
 /\ faultUsed = FALSE
 /\ epoch = 0
+/\ pruned = FALSE
 /\ claimedReady = TRUE
 /\ admittedEpoch = 0
 /\ path = "resume"
 /\ delivery = "sending"
 /\ outcome = "pending"
 /\ watermark = 0
+/\ autoCompact = "none"
 /\ phase = "cancelling"
+/\ claimEpoch = 0
 /\ receipt = "none"
 /\ sessionEpoch = 0
 /\ turn = 1
 /\ memory = {}
 /\ steer = [state |-> "pending", owner |-> 1]
 /\ binding = "busy"
+/\ compactUsed = FALSE
+/\ issued = 0
+/\ blockEpoch = 0
+/\ delta = 1..1
+
+State 6: <Observe line 85, col 3 to line 89, col 144 of module WorkerSessionCache>
+/\ faultUsed = FALSE
+/\ epoch = 0
+/\ pruned = FALSE
+/\ claimedReady = TRUE
+/\ admittedEpoch = 0
+/\ path = "resume"
+/\ delivery = "sending"
+/\ outcome = "pending"
+/\ watermark = 0
+/\ autoCompact = "none"
+/\ phase = "cancelling"
+/\ claimEpoch = 0
+/\ receipt = "none"
+/\ sessionEpoch = 0
+/\ turn = 1
+/\ memory = {}
+/\ steer = [state |-> "pending", owner |-> 1]
+/\ binding = "busy"
+/\ compactUsed = FALSE
 /\ issued = 1
+/\ blockEpoch = 0
 /\ delta = 1..1
 
-State 6: <Settle line 68, col 3 to line 78, col 112 of module WorkerSessionCache>
+State 7: <Settle line 92, col 3 to line 103, col 112 of module WorkerSessionCache>
 /\ faultUsed = FALSE
 /\ epoch = 0
+/\ pruned = FALSE
 /\ claimedReady = TRUE
 /\ admittedEpoch = 0
 /\ path = "resume"
 /\ delivery = "committed"
 /\ outcome = "cancelled"
 /\ watermark = 0
+/\ autoCompact = "none"
 /\ phase = "idle"
+/\ claimEpoch = 0
 /\ receipt = "none"
 /\ sessionEpoch = 0
 /\ turn = 1
 /\ memory = {}
 /\ steer = [state |-> "replayed", owner |-> 1]
 /\ binding = "ready"
+/\ compactUsed = FALSE
 /\ issued = 1
+/\ blockEpoch = 0
 /\ delta = 1..1
 
-89 states generated, 72 distinct states found, 41 states left on queue.
-The depth of the complete state graph search is 6.
+157 states generated, 116 distinct states found, 55 states left on queue.
+The depth of the complete state graph search is 7.
 The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 5).
-Finished in 00s at (<timestamp>)
+Finished in 03s at (<timestamp>)
