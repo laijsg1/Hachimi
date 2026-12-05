@@ -18,6 +18,8 @@ import { routerDrainMs, untilRouterAbort } from './router-lifetime.ts'
 import { runRouterVerification } from './router-verification.ts'
 import type { createSteerCoordinator, CancellationResult } from './steer-coordinator.ts'
 
+export const defaultPrimaryRouterDeadlineMs = 50_000
+
 export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: Parameters<typeof createRouterChannel>[1],
   hooks: Parameters<typeof createRouterChannel>[2] & {
     events: GatewayEvents
@@ -51,7 +53,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     const batch = findRouterBatch(db, task.sessionId, task.userMessageId)
     const multiMember = (batch?.count ?? 0) > 1
     const buffered = multiMember || Boolean(observed && hasControlContext(observed))
-    const duration = hooks.deadlineMs ?? 50_000
+    const duration = hooks.deadlineMs ?? defaultPrimaryRouterDeadlineMs
     const clock = new AbortController()
     const timeout = clock.signal
     const expire = () => clock.abort('watchdog')

@@ -16,6 +16,8 @@ type Job = {
 }
 
 export type InferResult = { outcome: 'ok'; text: string } | { outcome: 'preempted' } | { outcome: 'failed' }
+export const defaultZeroToolForegroundTimeoutMs = 35_000
+export const defaultCoordForegroundTimeoutMs = 50_000
 
 export class ModelTierChannel {
   private readonly executor: RouterAcpExecutor
@@ -39,7 +41,7 @@ export class ModelTierChannel {
     return !this.closed && !this.retirement && this.executor.available()
   }
 
-  private executeInternal(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? (round.mode === 'coord' ? 50_000 : 35_000) : round.tier === 'neon' ? 60_000 : 35_000): Promise<{ status: Status; preempted: boolean }> {
+  private executeInternal(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? (round.mode === 'coord' ? defaultCoordForegroundTimeoutMs : defaultZeroToolForegroundTimeoutMs) : round.tier === 'neon' ? 60_000 : defaultZeroToolForegroundTimeoutMs): Promise<{ status: Status; preempted: boolean }> {
     if (round.signal.aborted) return Promise.resolve({ status: 'cancelled', preempted: true })
     if (!this.available()) return Promise.resolve({ status: 'failed', preempted: true })
     if (lane === 'background' && round.mode !== 'zero_tool') return Promise.resolve({ status: 'failed', preempted: false })
@@ -71,7 +73,7 @@ export class ModelTierChannel {
     return result.promise.finally(() => { deadline[Symbol.dispose](); abort[Symbol.dispose]() })
   }
 
-  async execute(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? (round.mode === 'coord' ? 50_000 : 35_000) : 30_000): Promise<Status> {
+  async execute(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? (round.mode === 'coord' ? defaultCoordForegroundTimeoutMs : defaultZeroToolForegroundTimeoutMs) : 30_000): Promise<Status> {
     return (await this.executeInternal(round, lane, timeoutMs)).status
   }
 

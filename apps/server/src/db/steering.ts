@@ -191,6 +191,8 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
   })
 }
 
+export const routerWatchdogTimeoutMs = 55_000
+
 export function stalledTasks(db: DatabaseSync, sessionId: string, now: number, cutoff: number, preparationMs = 0) {
   return db.prepare(`
     SELECT t.* FROM turns t WHERE (t.session_id = ? OR EXISTS (
@@ -198,10 +200,10 @@ export function stalledTasks(db: DatabaseSync, sessionId: string, now: number, c
     )) AND t.source IN ('worker','routine','router') AND t.execution_status = 'running'
       AND CASE WHEN t.source = 'router' THEN coalesce((
         SELECT c.deadline_ms + ? FROM router_checks c WHERE c.router_turn_id = t.id AND c.state <> 'done'
-      ), t.started_at_ms + 55_000 + ?) <= ?
+      ), t.started_at_ms + ? + ?) <= ?
       ELSE t.heartbeat_at_ms <= ? OR EXISTS (
         SELECT 1 FROM permission_requests p WHERE p.turn_id = t.id
         AND p.status IN ('pending','expired') AND p.expires_at_ms <= ?
       ) END
-  `).all(sessionId, sessionId, routerCheckWatchdogGraceMs, preparationMs, now, cutoff, now).map(turnV2From)
+  `).all(sessionId, sessionId, routerCheckWatchdogGraceMs, routerWatchdogTimeoutMs, preparationMs, now, cutoff, now).map(turnV2From)
 }

@@ -4,7 +4,11 @@ import { join } from 'node:path'
 import type { WsFrameV2 } from '@hachimi/protocol'
 import { expect, it, vi } from 'vitest'
 import type { AgentExecutor } from '../src/acp/agent-executor.ts'
-import { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
+import {
+  defaultCoordForegroundTimeoutMs,
+  defaultZeroToolForegroundTimeoutMs,
+  ModelTierChannel,
+} from '../src/acp/model-tier-channel.ts'
 import type { RouterAcpExecutor } from '../src/acp/router-acp-executor.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { initializeMemory } from '../src/db/memory-items.ts'
@@ -13,6 +17,7 @@ import { bootstrapPrimary } from '../src/db/primary-read.ts'
 import { claimTask, completeTask, findTask, listTasks, readTurnInput } from '../src/db/primary-tasks.ts'
 import { readRouterCheck } from '../src/db/router-checks.ts'
 import { readRouterDecision } from '../src/db/router-decisions.ts'
+import { routerWatchdogTimeoutMs } from '../src/db/steering.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { createAttachmentStore } from '../src/services/attachments.ts'
@@ -25,9 +30,11 @@ import { createMcpBroker } from '../src/services/mcp-broker.ts'
 import { createMemoryBudget } from '../src/services/memory-budget.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createPrimaryOrchestrator } from '../src/services/primary-orchestrator.ts'
+import { defaultPrimaryRouterDeadlineMs } from '../src/services/primary-router.ts'
 import { modelIntentVerifier } from '../src/services/router-intent-guard.ts'
 import type { RouterIntentVerifier } from '../src/services/router-intent-guard.ts'
 import type { RouterModel } from '../src/services/router-channel.ts'
+import { defaultRouterSocketTimeoutMs } from '../src/services/router-model-socket.ts'
 
 const poll = { timeout: 2000 }
 
@@ -450,11 +457,18 @@ it('uses a 35s default foreground timeout on ModelTierChannel', async () => {
       mode: 'coord', usage: { role: 'router', origin: 'router_coord' }, tier: 'neon', signal: new AbortController().signal,
       blocks: [{ type: 'text', text: 'hi' }], text() {},
     }, 'foreground')
-    expect(spy).toHaveBeenCalledWith(50_000)
+    expect(spy).toHaveBeenCalledWith(defaultCoordForegroundTimeoutMs)
   } finally {
     spy.mockRestore()
     await channel.close()
   }
+})
+
+it('preserves the router timeout hierarchy across channel, socket, router deadline, and watchdog', () => {
+  expect(defaultZeroToolForegroundTimeoutMs).toBeLessThanOrEqual(defaultCoordForegroundTimeoutMs)
+  expect(defaultCoordForegroundTimeoutMs).toBeLessThanOrEqual(defaultPrimaryRouterDeadlineMs)
+  expect(defaultRouterSocketTimeoutMs).toBeLessThanOrEqual(defaultPrimaryRouterDeadlineMs)
+  expect(routerWatchdogTimeoutMs - defaultPrimaryRouterDeadlineMs).toBeGreaterThanOrEqual(5_000)
 })
 
 it.each([
