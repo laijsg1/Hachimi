@@ -629,7 +629,7 @@ AcquireAbort ==
   /\ leaseExpectedInc' = 0
   /\ pendingTarget' = None
   /\ inputGate' = "closed"
-  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, gwControlSeq>>}
+  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>}
   /\ staleRelease' = {<<leaseDevice, leaseId>>}
   /\ UNCHANGED <<
        daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
@@ -718,7 +718,7 @@ ReservationExpire ==
   /\ pendingTarget' = None
   /\ vncConnected' = FALSE
   /\ inputGate' = "closed"
-  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, gwControlSeq>>}
+  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>}
   /\ staleRelease' = {<<leaseDevice, leaseId>>}
   /\ UNCHANGED <<
        daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
@@ -836,7 +836,7 @@ DaemonApplyFocus ==
      >>
 
 SwitchFallback ==
-  /\ AllowAbort
+  /\ (AllowAbort \/ ~TargetAlive(pendingTarget) \/ pendingFocus = {})
   /\ leaseState = "switching"
   /\ leaseState' = "none"
   /\ leaseDevice' = None
@@ -846,7 +846,7 @@ SwitchFallback ==
   /\ pendingTarget' = None
   /\ vncConnected' = FALSE
   /\ inputGate' = "closed"
-  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, gwControlSeq>>}
+  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>}
   /\ staleRelease' = {<<leaseDevice, leaseId>>}
   /\ UNCHANGED <<
        daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
@@ -960,7 +960,7 @@ HumanRelease ==
   /\ pendingTarget' = None
   /\ vncConnected' = FALSE
   /\ inputGate' = "closed"
-  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, gwControlSeq>>}
+  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>}
   /\ staleRelease' = {<<leaseDevice, leaseId>>}
   /\ UNCHANGED <<
        daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
@@ -985,7 +985,7 @@ GraceExpire ==
   /\ pendingTarget' = None
   /\ vncConnected' = FALSE
   /\ inputGate' = "closed"
-  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, gwControlSeq>>}
+  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>}
   /\ staleRelease' = {<<leaseDevice, leaseId>>}
   /\ UNCHANGED <<
        daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
@@ -1016,7 +1016,7 @@ DaemonDeliverUnfence ==
                /\ daemonFenceEpoch' = 0
                /\ daemonFenceCtrlEp' = 0
              ELSE
-               IF daemonFence = "fenced" /\ daemonFenceOwner = lId /\ daemonFenceEpoch = brEp /\ daemonFenceCtrlEp = cEp
+               IF cmd[4] > 2*daemonControlSeq /\ daemonFence = "fenced" /\ daemonFenceOwner = lId /\ daemonFenceEpoch = brEp /\ daemonFenceCtrlEp = cEp
                THEN
                  /\ daemonFence' = "open"
                  /\ daemonFenceOwner' = 0
@@ -1050,7 +1050,7 @@ PrincipalRevoke(d) ==
        /\ leaseTarget' = None
        /\ vncConnected' = FALSE
        /\ inputGate' = "closed"
-       /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, gwControlSeq>>}
+       /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>}
      ELSE
        \* If "consumed", intentionally leaves state="consumed" so SocketAttach MUST recheck principalActive!
        UNCHANGED <<leaseState, leaseDevice, leaseTarget, vncConnected, inputGate, pendingUnfence>>
@@ -1248,7 +1248,7 @@ DaemonReconcile ==
 GatewayReconcileBrowser ==
   /\ (gwBrowserEpoch < daemonEpoch \/ (~cdpConnected /\ TakeoverActive))
   /\ gwBrowserEpoch' = daemonEpoch
-  /\ pendingUnfence' = IF TakeoverActive THEN {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, gwControlSeq>>} ELSE pendingUnfence
+  /\ pendingUnfence' = IF TakeoverActive THEN {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>} ELSE pendingUnfence
   /\ leaseState' = "none"
   /\ leaseDevice' = None
   /\ leaseTarget' = None
@@ -1275,7 +1275,18 @@ GatewayReconcileBrowser ==
 -----------------------------------------------------------------------------
 (* Next & Fairness *)
 
+\* No further takeover can be admitted after its bounded lease/sequence budget
+\* is spent (or the last principal was revoked). Never mask a transition or
+\* leave an outstanding control request, worker effect or vault token.
+Quiescent ==
+  /\ (leaseId = MaxLeaseId \/ gwControlSeq = MaxSeq \/ \A d \in Devices : ~principalActive[d])
+  /\ leaseState \in {"none", "connected"} /\ AllWorkersIdle
+  /\ pendingUnfence = {} /\ pendingFocus = {} /\ pendingReconcile = {} /\ vaultToken = {}
+  /\ (leaseState = "none" => daemonFence # "fenced")
+  /\ UNCHANGED vars
+
 Next ==
+  \/ Quiescent
   \/ \E s \in WorkerScopes, t \in Targets :
        \/ WorkerCreateTarget(s, t)
        \/ WorkerResnapshot(s, t)
@@ -1362,7 +1373,7 @@ TypeOK ==
   /\ \A tok \in vaultToken :
        tok[1] \in WorkerScopes /\ tok[2] \in Targets /\ tok[3] \in 0..MaxTargetInc
        /\ tok[4] \in 1..MaxSeq /\ tok[5] \in 1..MaxEpoch /\ tok[6] \in 0..MaxLeaseId /\ tok[7] \in 1..MaxSeq
-  /\ \A u \in pendingUnfence : u[1] \in 1..MaxEpoch /\ u[2] \in 1..MaxLeaseId /\ u[3] \in 1..MaxEpoch /\ u[4] \in 0..MaxSeq
+  /\ \A u \in pendingUnfence : u[1] \in 1..MaxEpoch /\ u[2] \in 1..MaxLeaseId /\ u[3] \in 1..MaxEpoch /\ u[4] \in 1..(2*MaxSeq+1)
   /\ \A f \in pendingFocus :
        f[1] \in 1..MaxEpoch /\ f[3] \in 1..MaxLeaseId /\ f[4] \in TargetOrMain
        /\ f[5] \in 1..MaxEpoch /\ f[6] \in 0..MaxSeq /\ f[7] \in AllScopes /\ f[8] \in 0..MaxTargetInc

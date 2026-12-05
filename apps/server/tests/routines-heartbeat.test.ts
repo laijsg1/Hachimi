@@ -278,7 +278,10 @@ it.each(['stop', 'conflict', 'late write'])('holds or cancels pending routine st
       expect(recordOperation(db, task, 'active', null, 'dispatched_unknown', at)).toBeUndefined()
       expect(recordOperation(db, task, 'passive', null, 'dispatched_unknown', at, { allowCancelling: true })).toBeDefined()
     }
-    expect(settleCancellation(db, task, at, 'epoch', true)?.successor).toBeUndefined()
+    const result = settleCancellation(db, task, at, 'epoch', true)
+    expect(result?.successor).toBeUndefined()
+    // NoSteerReplayAfterUncertainWrite applies even when ACP first observes the write during cancellation.
+    if (kind === 'late write') expect(result?.task.executionStatus).toBe('interrupted_unknown')
   }
   expect(database.prepare('SELECT status,successor_turn_id FROM steer_queue WHERE target_turn_id=?').get(id))
     .toEqual({ status: kind === 'stop' ? 'cancelled' : 'needs_review', successor_turn_id: null })

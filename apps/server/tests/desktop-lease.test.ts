@@ -164,6 +164,11 @@ it.each(['ok', 'unsupported', 'failed'] as const)('orders marker, %s Fence, daem
   marker.resolve(true)
   expect((await switchWindow).ok).toBe(fence !== 'failed')
   expect(gate.isOpen()).toBe(fence !== 'failed')
+  // InputGateSafety: open input belongs to the connected lease whose physical focus was acknowledged.
+  if (gate.isOpen()) {
+    expect(await f.lease.getViews()).toMatchObject({ state: 'connected', leaseId: grant.leaseId, focusedScopeId: 'target' })
+    expect(f.focus.mock.lastCall?.[0].leaseId).toBe(grant.leaseId)
+  }
   expect(f.focus).toHaveBeenCalledTimes(fence === 'failed' ? 1 : 2)
   if (fence !== 'failed') expect(f.focus.mock.lastCall?.[0]).toMatchObject({ expectedOwnerId: 'worker', expectedIncarnation: 5 })
   expect(f.lease.manualControl()).toBe(fence !== 'failed')
