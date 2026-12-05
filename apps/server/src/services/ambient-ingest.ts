@@ -21,6 +21,7 @@ type ReadPage = {
   privateRepositories?: readonly string[]; publicRepositories?: readonly string[]
   repository?: (row: AmbientRows[number]) => { isPrivate?: boolean; publicRepository?: string } | undefined
   detail?: (row: AmbientRows[number]) => Promise<string | undefined>
+  canPrefetch?: (row: AmbientRows[number]) => boolean
 }
 export type AmbientReader = (grant: AmbientGrant, tool: string, window: ReadWindow, signal: AbortSignal, fence: () => void, reserve?: Reserve) =>
   Promise<ReadPage>
@@ -39,7 +40,25 @@ type IngestOptions = {
 type IngestPage = {
   objects: AmbientObject[]; next?: string; limited?: boolean; truncated?: boolean; observedFrom?: number; observedTo?: number
 }
-type SyncStats = { fetched: number; grouped: number; triaged: number; detailed: number; watches: number; inputTokens?: number; outputTokens?: number }
+type SyncStats = { fetched: number; grouped: number; prefetched: number; triaged: number; detailed: number; watches: number; inputTokens?: number; outputTokens?: number }
+
+export function headPreview(text: string, maxLines = 200, maxBytes = 2048) {
+  if (maxLines <= 0 || maxBytes <= 0 || !text) return ''
+  let lines = 0
+  let lineEnd = text.length
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index)
+    if (code === 13 || code === 10) {
+      lines++
+      if (lines >= maxLines) {
+        lineEnd = index
+        break
+      }
+      if (code === 13 && text.charCodeAt(index + 1) === 10) index++
+    }
+  }
+  return limitBytes(text.slice(0, lineEnd), maxBytes)
+}
 
 const slot = z.int().min(0).max(39)
 const triage = z.strictObject({ keep: z.array(slot).max(8) })
@@ -133,7 +152,7 @@ export class IngestWorker {
 
   async window(grant: AmbientGrant, window: ReadWindow, now: number, signal: AbortSignal, fence: () => void, reserve?: Reserve): Promise<IngestPage> {
     const tool = Object.keys(grant.tools).find(isAmbientListTool)
-    const stats: SyncStats = { fetched: 0, grouped: 0, triaged: 0, detailed: 0, watches: 0 }
+    const stats: SyncStats = { fetched: 0, grouped: 0, prefetched: 0, triaged: 0, detailed: 0, watches: 0 }
     const objects: AmbientObject[] = []
     let observedFrom: number | undefined
     let observedTo: number | undefined
@@ -143,15 +162,24 @@ export class IngestWorker {
       fence()
       this.#options.observeRepositories?.(grant, page.privateRepositories ?? [], page.publicRepositories ?? [])
       const records = collectRecords(page.rows, page.timestamp, window)
-      for (const { updated } of records) {
-        observedFrom = Math.min(observedFrom ?? updated, updated)
-        observedTo = Math.max(observedTo ?? updated, updated)
-      }
       stats.fetched = page.fetched ?? page.rows.length
       stats.grouped = records.length
-      const fresh = records.filter(({ id, version }) => !this.#options.seen?.(grant, id, version))
-      for (let offset = 0; offset < fresh.length; offset += 40) {
-        objects.push(...await this.interpret(fresh.slice(offset, offset + 40), records, page, grant, now, signal, fence, stats, reserve))
+      const entries = records.map((record) => ({
+        record,
+        seen: Boolean(this.#options.seen?.(grant, record.id, record.version)),
+      }))
+      const batchSize = entries.some(({ record, seen }) =>
+        !seen && !record.snippet.trim() && !record.row.bodyText && Boolean(page.canPrefetch?.(record.row))) ? 8 : 40
+      for (let offset = 0, batchIndex = 0; offset < entries.length; offset += batchSize, batchIndex++) {
+        const slice = entries.slice(offset, offset + batchSize)
+        const batchFresh = slice.filter(({ seen }) => !seen).map(({ record }) => record)
+        if (batchFresh.length > 0) {
+          objects.push(...await this.interpret(batchFresh, records, page, grant, now, signal, fence, stats, batchIndex, reserve))
+        }
+        for (const { record: { updated } } of slice) {
+          observedFrom = Math.min(observedFrom ?? updated, updated)
+          observedTo = Math.max(observedTo ?? updated, updated)
+        }
       }
       return { objects, next: page.next, limited: page.limited, observedFrom, observedTo }
     } catch (error) {
@@ -166,15 +194,27 @@ export class IngestWorker {
   }
 
   private async interpret(records: Records, fullPage: Records, page: ReadPage, grant: AmbientGrant, now: number, signal: AbortSignal,
-    fence: () => void, stats: SyncStats, reserve?: Reserve,
+    fence: () => void, stats: SyncStats, batchIndex: number, reserve?: Reserve,
   ) {
     const { channel, memory, scrub } = this.#options
+    const prefetched = new Map<number, string | undefined>()
+    for (const [index, record] of records.entries()) {
+      if (!record.snippet.trim() && !record.row.bodyText && Boolean(page.canPrefetch?.(record.row))) {
+        const detail = await page.detail?.(record.row)
+        prefetched.set(index, detail)
+        if (detail?.trim()) stats.prefetched++
+      }
+    }
     const meta = records.map(({ subject, snippet, updated }, slot) => ({ slot, subject, snippet, recordedAt: recordedAt(updated, now) }))
+    const triageMeta = meta.map((entry, index) => {
+      const preview = prefetched.get(index)
+      return preview?.trim() ? { ...entry, snippet: headPreview(preview) } : entry
+    })
     const onUsage = (usage: Readonly<Record<string, number>>) => {
       if (usage.inputTokens !== undefined) stats.inputTokens = (stats.inputTokens ?? 0) + usage.inputTokens
       if (usage.outputTokens !== undefined) stats.outputTokens = (stats.outputTokens ?? 0) + usage.outputTokens
     }
-    const { keep } = await inferAmbient(channel, 'hydrogen', triagePrompt, { items: meta }, triage, signal, { role: 'micro', origin: 'ambient_triage' },
+    const { keep } = await inferAmbient(channel, 'hydrogen', triagePrompt, { items: triageMeta }, triage, signal, { role: 'micro', origin: 'ambient_triage' },
       { maximum: 512, fence, reserve, usage: { hydrogenBatches: 1 }, onUsage })
     fence()
     const selected = new Set(keep)
@@ -184,8 +224,13 @@ export class IngestWorker {
     const items = []
     for (const index of keep) {
       const { row } = records[index]!
-      const detail = await page.detail?.(row)
-      if (detail) stats.detailed++
+      let detail: string | undefined
+      if (prefetched.has(index)) {
+        detail = prefetched.get(index)
+      } else {
+        detail = await page.detail?.(row)
+        if (detail?.trim()) stats.detailed++
+      }
       items.push({ ...meta[index]!, body: detail ?? row.bodyText, ...page.repository?.(row) })
     }
     const [activeMemory, existingWatches] = scrub((redact) => [
@@ -230,7 +275,8 @@ export class IngestWorker {
       const mergeIntoWatchId = candidate.mergeIntoWatchId ?? (rootSlot !== candidate.slot ? rootCandidate?.mergeIntoWatchId : undefined)
       if (mergeIntoWatchId && !existingWatches.some((watch) => watch.id === mergeIntoWatchId)) return []
       const hasFollowers = ordered.some((other) => other.slot !== candidate.slot && resolveRootSlot(other.slot) === candidate.slot)
-      const batchClusterKey = !mergeIntoWatchId && (rootSlot !== candidate.slot || hasFollowers) ? 'slot:' + rootSlot : undefined
+      const batchClusterKey = !mergeIntoWatchId && (rootSlot !== candidate.slot || hasFollowers)
+        ? 'batch:' + batchIndex + ':slot:' + rootSlot : undefined
       return [{ id, version, evidenceAt, legacyObjectId: row.id === id ? undefined : row.id, summary: limitBytes(title, 512), mergeIntoWatchId, batchClusterKey, question: {
         ...plan, kind: 'unanswered_question', title, userContextAnchor: projectAmbientText(candidate.userContextAnchor, redact), approvalStatus: 'approved',
       } }]

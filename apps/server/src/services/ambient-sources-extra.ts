@@ -17,6 +17,7 @@ const notion: SourceAdapter = {
   displayName: 'Notion', listTools: ['NOTION_SEARCH_NOTION_PAGE'], scope: 'notion_recent_pages_v3',
   hint: 'Notion 工作区搜索可见的近期编辑页面与数据库条目，覆盖范围受搜索索引约束。',
   optionalDetailTools: ['NOTION_FETCH_BLOCK_CONTENTS'],
+  prefetchDetail: true,
   args: ({ token }, _scope, properties) => sourceArgs(properties, [
     [['page_size', 'pageSize'], 25], [['sort'], { direction: 'descending', timestamp: 'last_edited_time' }],
     [['start_cursor', 'startCursor'], token],
@@ -26,8 +27,9 @@ const notion: SourceAdapter = {
     const rows = providerRows(root.results).map(packet)
     const records = rows.flatMap((row): AmbientRecord[] => {
       const id = string(row.id)
-      return id && ['page', 'database', 'data_source'].includes(String(row.object)) && row.archived !== true && row.in_trash !== true
-        ? [{ id, subject: notionTitle(row), recordedAt: dateValue(row.last_edited_time) }] : []
+      const format = string(row.object)
+      return id && format && ['page', 'database', 'data_source'].includes(format) && row.archived !== true && row.in_trash !== true
+        ? [{ id, subject: notionTitle(row), format, recordedAt: dateValue(row.last_edited_time) }] : []
     })
     const last = rows.at(-1)
     const older = last && dateValue(last.last_edited_time) < window.after

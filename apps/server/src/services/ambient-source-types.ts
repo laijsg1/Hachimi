@@ -16,7 +16,7 @@ export type AmbientRecord = {
 export type SourcePage = { records: AmbientRecord[]; next?: string; limited?: boolean }
 export type SourceAdapter = {
   displayName: string; listTools: readonly string[]; moreListTools?: readonly string[]; scope: string; hint: string
-  compatScopes?: Readonly<Record<string, string>>; optionalDetailTools?: readonly string[]
+  compatScopes?: Readonly<Record<string, string>>; optionalDetailTools?: readonly string[]; prefetchDetail?: boolean
   requiredWitness?: string
   args: (window: ReadWindow, scope: string, properties: ToolProperties, tool: string) => object
   parse: (input: unknown, window: ReadWindow, scope: string, tool: string) => SourcePage

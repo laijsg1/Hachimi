@@ -1,7 +1,11 @@
+import { isIP } from 'node:net'
+import { OutboundError, outboundUrl } from '../security/outbound-http.ts'
+import type { OutboundHttp } from '../security/outbound-http.ts'
 import { dateValue, bodyText, packet, sourceArgs, string, toolArg, validObjectId, withinSourceWindow } from './ambient-source-types.ts'
 import type { AmbientRecord, ReadWindow } from './ambient-source-types.ts'
-import { docsMime, gmailRecord } from './ambient-sources.ts'
+import { docsMime, gmailRecord, normalizeMime } from './ambient-sources.ts'
 import { notionText } from './ambient-sources-extra.ts'
+import { BrokerError } from './broker-http.ts'
 import type { StoredTool } from './connector-tools.ts'
 
 const identifiers: Record<string, readonly string[]> = {
@@ -21,20 +25,69 @@ export function detailIdArg(tool: StoredTool) {
   return toolArg(tool.inputSchema.properties ?? {}, identifiers[tool.name] ?? [])
 }
 
-function documentText(content: unknown, depth = 0): string {
-  if (!Array.isArray(content) || depth > 8) return ''
+const docCharLimit = 8192
+const allowedDownloadMimes = new Set(['text/plain', 'text/markdown', 'text/x-markdown', docsMime])
+const binaryContentType = /^(?:application\/(?:pdf|zip|gzip|x-gzip|x-tar|x-bzip2|x-xz|x-7z-compressed|vnd\.rar|x-rar-compressed|msword|vnd\.ms-|vnd\.openxmlformats-)|image\/|video\/|audio\/|font\/)/u
+
+function truncateRun(run: string, max: number) {
+  if (run.length <= max) return run
+  let end = max
+  if (end > 0 && run.charCodeAt(end - 1) >= 0xd800 && run.charCodeAt(end - 1) <= 0xdbff) end--
+  return run.slice(0, end)
+}
+
+function collectDocumentContent(content: unknown, limit: number, depth = 0): string {
+  if (!Array.isArray(content) || depth > 24 || limit <= 0) return ''
   let text = ''
   for (const item of content.slice(0, 4096)) {
+    if (text.length >= limit) break
     const entry = packet(item)
     const run = string(packet(entry.textRun).content)
-    const children = packet(entry.paragraph).elements ?? packet(entry.table).tableRows ?? entry.tableCells ?? entry.content
-    text += run ?? documentText(children, depth + 1)
-    if (text.length >= 4096) return text
+    if (run !== undefined) {
+      text += truncateRun(run, limit - text.length)
+      continue
+    }
+    const children = packet(entry.paragraph).elements
+      ?? packet(entry.table).tableRows
+      ?? entry.tableCells
+      ?? packet(entry.tableOfContents).content
+      ?? entry.content
+    if (children !== undefined) {
+      text += collectDocumentContent(children, limit - text.length, depth + 1)
+    }
   }
   return text
 }
 
+function collectDocumentTabs(tabs: unknown, limit: number, depth = 0): string {
+  if (!Array.isArray(tabs) || depth > 16 || limit <= 0) return ''
+  let text = ''
+  for (const raw of tabs.slice(0, 256)) {
+    if (text.length >= limit) break
+    const tab = packet(raw)
+    const body = collectDocumentContent(packet(packet(tab.documentTab).body).content, limit - text.length)
+    if (body) {
+      const sep = text && !text.endsWith('\n') && !body.startsWith('\n') ? '\n' : ''
+      text += sep + truncateRun(body, limit - text.length - sep.length)
+    }
+    if (text.length >= limit) break
+    const child = collectDocumentTabs(tab.childTabs, limit - text.length, depth + 1)
+    if (child) {
+      const sep = text && !text.endsWith('\n') && !child.startsWith('\n') ? '\n' : ''
+      text += sep + truncateRun(child, limit - text.length - sep.length)
+    }
+  }
+  return text
+}
+
+function documentText(value: Record<string, unknown>): string {
+  return Array.isArray(value.tabs)
+    ? collectDocumentTabs(value.tabs, docCharLimit)
+    : collectDocumentContent(packet(value.body).content, docCharLimit)
+}
+
 export function supportsRecord(tool: StoredTool, record: AmbientRecord) {
+  if (tool.name === 'NOTION_FETCH_BLOCK_CONTENTS') return record.format === undefined || record.format === 'page'
   if (tool.name === 'GOOGLEDRIVE_GET_DOCUMENT') return record.format === 'docs'
   if (tool.name === 'GOOGLEDRIVE_DOWNLOAD_FILE') {
     if (record.format === 'text') return true
@@ -65,23 +118,28 @@ async function notionBody(record: AmbientRecord, tool: DetailTool, idArg: string
       const parentId = parent.block_id ?? parent.page_id
       if (parentId && parentId !== record.id) continue
       text += notionText(packet(block[string(block.type) ?? '']).rich_text) + '\n'
-      if (Buffer.byteLength(text) >= 4096) return text
+      if (Buffer.byteLength(text) >= 4096) break
     }
+    if (Buffer.byteLength(text) >= 4096) break
     const next = string(root.next_cursor)
     if (root.has_more !== true || !cursorArg || !next || next === cursor || !validObjectId(next)) break
     cursor = next
   }
-  return text
+  return text.trim() ? text : undefined
 }
 
 function detailArgs(tool: DetailTool, record: AmbientRecord) {
   const properties = tool.inputSchema.properties ?? {}
-  const mime = record.format === 'docs' ? 'text/plain' : record.format === 'slides' ? 'text/markdown' : undefined
   if (tool.name === 'GOOGLEDRIVE_DOWNLOAD_FILE') {
+    const mime = record.format === 'docs' || record.format === 'slides' ? 'text/plain' : undefined
     return sourceArgs(properties, [
       [['ro', 'read_only', 'readOnly'], true],
       [['mime_type', 'mimeType', 'export_mime_type', 'exportMimeType'], mime],
     ])
+  }
+  if (tool.name === 'GOOGLEDRIVE_GET_DOCUMENT') {
+    const tabsArg = toolArg(properties, ['include_tabs_content', 'includeTabsContent'])
+    return tabsArg ? { [tabsArg]: true } : {}
   }
   if (tool.name === 'CONFLUENCE_GET_PAGE_BY_ID') return sourceArgs(properties, [[['body_format', 'bodyFormat'], 'storage']])
   if (tool.name.startsWith('OUTLOOK_')) {
@@ -93,7 +151,62 @@ function detailArgs(tool: DetailTool, record: AmbientRecord) {
   return {}
 }
 
-export async function ambientDetail(record: AmbientRecord, tool: DetailTool, scope: string, window: ReadWindow, read: DetailRead) {
+function allowedStorageHost(hostname: string) {
+  const host = hostname.toLowerCase()
+  return host === 'storage.googleapis.com'
+    || host.endsWith('.composio.dev')
+    || host.endsWith('.r2.cloudflarestorage.com')
+    || /^(?:[a-z0-9-]+\.)?s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com$/iu.test(host)
+}
+
+export async function downloadDriveFile(raw: string, outbound: OutboundHttp, signal: AbortSignal, fence: () => void) {
+  let url: URL
+  try {
+    url = outboundUrl(raw)
+  } catch {
+    throw new BrokerError(502, 'ambient_read_failed')
+  }
+  const hostname = url.hostname.replace(/^\[|\]$/gu, '')
+  if (url.port || isIP(hostname) || !allowedStorageHost(hostname)) {
+    throw new BrokerError(502, 'ambient_read_failed')
+  }
+  fence()
+  let fenceError: unknown
+  let response: Awaited<ReturnType<OutboundHttp>>
+  try {
+    response = await outbound(raw, {
+      method: 'GET',
+      signal,
+      totalTimeoutMs: 15_000,
+      maxResponseBytes: 1024 * 1024,
+      beforeSend: () => {
+        try { fence() }
+        catch (error) { fenceError = error; throw error }
+        return undefined
+      },
+    })
+  } catch (error) {
+    if (fenceError !== undefined) throw fenceError
+    if (signal.aborted) throw signal.reason
+    if (error instanceof OutboundError && error.code === 'outbound_response_limit') return
+    throw new BrokerError(502, 'ambient_read_failed')
+  }
+  fence()
+  if (response.status !== 200) throw new BrokerError(502, 'ambient_read_failed')
+  const header = response.headers['content-type']
+  const contentType = normalizeMime(Array.isArray(header) ? header[0] : header)
+  if (contentType && binaryContentType.test(contentType)) return
+  if (response.body.includes(0)) return
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(response.body)
+  } catch {
+    return
+  }
+}
+
+export async function ambientDetail(record: AmbientRecord, tool: DetailTool, scope: string, window: ReadWindow, read: DetailRead,
+  download?: (url: string) => Promise<string | undefined>,
+) {
   const idArg = detailIdArg(tool)
   if (!idArg) return
   if (tool.name === 'NOTION_FETCH_BLOCK_CONTENTS') return notionBody(record, tool, idArg, read)
@@ -108,15 +221,22 @@ export async function ambientDetail(record: AmbientRecord, tool: DetailTool, sco
   }
   if (tool.name === 'GOOGLEDRIVE_DOWNLOAD_FILE') {
     const file = packet(value.downloaded_file_content)
-    if (file.mimeType && !['text/plain', 'text/markdown', docsMime].includes(String(file.mimeType))) return
+    const mime = normalizeMime(file.mimeType ?? file.mimetype ?? value.mimeType ?? value.mimetype)
+    const allowedMime = mime === undefined || allowedDownloadMimes.has(mime)
+      || (record.format === 'text' && mime === 'application/octet-stream')
+    if (!allowedMime) return
     const modified = dateValue(value.modifiedTime ?? file.modifiedTime)
     if (value.trashed === true || Number.isFinite(modified) && (modified < window.after || modified >= window.until)) return
-    return string(value.downloaded_file_content) ?? string(file.content ?? file.text)
+    const inline = string(value.downloaded_file_content) ?? string(file.content ?? file.text)
+    if (inline !== undefined) return inline.includes('\0') ? undefined : inline
+    const s3url = string(file.s3url)
+    if (s3url && download) return download(s3url)
+    return
   }
   if (tool.name === 'GOOGLEDRIVE_GET_DOCUMENT') {
     const modified = dateValue(value.modifiedTime)
     if (value.trashed === true || Number.isFinite(modified) && (modified < window.after || modified >= window.until)) return
-    return documentText(packet(value.body).content)
+    return documentText(value)
   }
   if (tool.name.startsWith('OUTLOOK_')) {
     const folder = string(value.folder ?? value.folderName ?? value.parentFolderId)?.toLowerCase()
