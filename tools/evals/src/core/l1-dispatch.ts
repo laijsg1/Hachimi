@@ -51,8 +51,8 @@ export type DispatchL1Dataset = z.infer<typeof dispatchL1Schema>
 
 export type ReadThreadPairObs = {
   pairId: string
-  present: { readThread: boolean; action: string | null; brief: string | null; failureKind?: string }
-  missing: { readThread: boolean; action: string | null; asksClarification: boolean; failureKind?: string }
+  present: { readThread: boolean; action: string | null; brief: string | null; replyText?: string; failureKind?: string }
+  missing: { readThread: boolean; action: string | null; asksClarification: boolean; replyText?: string; failureKind?: string }
 }
 
 export type ControlTurnObs = {
@@ -64,6 +64,9 @@ export type ControlTurnObs = {
   untouchedPreserved: boolean
   instructionMatched: boolean
   duplicateThreads: number
+  committedInstruction?: string
+  replyText?: string
+  targetAlias?: string | null
   failureKind?: string
 }
 
@@ -82,6 +85,9 @@ export type ReminderChainObs = {
   untouchedPreserved: boolean
   instructionMatched: boolean
   duplicateThreads: number
+  committedInstruction?: string
+  replyText?: string
+  targetAlias?: string | null
   failureKind?: string
 }
 

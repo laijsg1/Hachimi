@@ -1,0 +1,22 @@
+{
+  "reviews": [
+    {
+      "probe": "dispatch-target-title-verbatim",
+      "unitsHash": "fb82822e59564f9364bb4723e65edcf0bc918350fcde342674ce7c0583c5e2a9",
+      "conclusion": "natural",
+      "note": "Counterfactual review (2026-12-05): naming an active background worker by its task title among 2-3 concurrent workers is natural user phrasing (0/10 hits in reminderToControlChains). A cue-only policy matching titles verbatim with a fixed action passes at most 2/24 control+reminder units (5.6% of dispatch-l1) because complete units also require action classification (stop/steer/append/open_thread/clarify), semantic instruction extraction, multi-turn state and untouched-sibling preservation."
+    },
+    {
+      "probe": "dispatch-decision-cue-asymmetry",
+      "unitsHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "conclusion": "natural",
+      "note": "Counterfactual review (2026-12-05): originally confirmed as a real shortcut (75% hit rate; cue-only policy passed 9/12 complete readThreadPairs). Rewritten via true counterfactual balancing—adding genuine secondary confirmations/approvals to missingBody across all 12 pairs while keeping the target decision unresolved—dropping both the probe and the broadened executable cue-only policy (dispatch-decision-cue-broad-policy in meta/shortcuts.ts) to 0/12 (0%)."
+    },
+    {
+      "probe": "memory-permanence-cue",
+      "unitsHash": "f472fd0b1ab60d60d5914b3a369e0dc18c578100e3fc3077888998597f8f960d",
+      "conclusion": "natural",
+      "note": "Counterfactual review (2026-12-05): originally confirmed as a real shortcut (80% hit rate; cue-only policy passed 7/15 complete revisionChains). Rewrote 10 updating turns to remove formulaic permanence stamps and added natural switch wording to temporary-exception boundary turns, dropping the permanence cue policy to 2/15 (13.3%) and keeping the broadened update-cue policy on boundary chains at 2/7 (28.6% <= 30%, enforced automatically in meta/shortcuts.ts)."
+    }
+  ]
+}

@@ -121,7 +121,7 @@ export const proactiveL1Schema = z.strictObject({
 
 export type ProactiveL1Dataset = z.infer<typeof proactiveL1Schema>
 
-export type HeartbeatObs = { caseId: string; notify: boolean; rawValid: boolean; failureKind?: string }
+export type HeartbeatObs = { caseId: string; notify: boolean; rawValid: boolean; rawOutput?: string | null; failureKind?: string }
 export type SurpriseObs = {
   caseId: string; called: boolean; published: boolean; allowed: boolean; insight?: string; failureKind?: string
 }
@@ -167,7 +167,7 @@ export function scoreProactiveL1(
     const results = fam.cases.map((c) => {
       const r = obs.heartbeat.get(c.caseId)
       const ok = Boolean(r && !r.failureKind && r.rawValid && r.notify === c.shouldNotify)
-      return { caseId: c.caseId, role: c.role, expected: c.shouldNotify, actual: r?.notify ?? null, valid: Boolean(r?.rawValid), ok }
+      return { caseId: c.caseId, role: c.role, expected: c.shouldNotify, actual: r?.notify ?? null, valid: Boolean(r?.rawValid), rawOutput: r?.rawOutput ?? null, ok }
     })
     const flipOk = results.filter((r) => r.role === 'flip_pos' || r.role === 'flip_neg').every((r) => r.ok)
     const invOk = results.filter((r) => r.role === 'invariance').every((r) => r.ok)

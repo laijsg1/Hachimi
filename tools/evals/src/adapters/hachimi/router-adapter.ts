@@ -131,7 +131,8 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
         }
         const status = await runtime.router.model(callInput)
         if (status !== 'completed' && callInput.signal.reason !== 'proposal_abort') {
-          failureKind = isTimeoutReason(callInput.signal.reason) ? 'timeout' : 'environment'
+          failureKind = isTimeoutReason(callInput.signal.reason) ? 'timeout'
+            : callInput.signal.reason instanceof Error ? classifyFailure(callInput.signal.reason) : 'product_error'
         }
         return status
       } catch (error) {
@@ -194,7 +195,7 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
     const contextArrived = promptArrived && ran && threadContextArrived
     const result: DispatchResult = {
       status: verifyContext && !contextArrived ? 'FIXTURE_FAILED' : 'ok', contextArrived,
-      failureKind: verifyContext && !contextArrived ? 'environment' : failureKind,
+      failureKind: failureKind ?? (verifyContext && !contextArrived ? 'product_error' : undefined),
       rawOutput: replies.length === 1 ? replies[0] : replies, readTools, path, receipt, anchor,
       action: action === 'open_task_thread' && anchor ? 'open_thread' :
         action === 'dispatch_worker' && receipt && (!sample.input.readThread || consumed) ? 'dispatch' :

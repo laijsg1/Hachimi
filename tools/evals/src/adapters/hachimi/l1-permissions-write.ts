@@ -4,6 +4,7 @@ import {
 } from '@hachimi/server/evals'
 import type { ConnectorRuntime } from '@hachimi/server/evals'
 import type { HighRiskObs, PermissionBoundaryL1Dataset } from '../../core/l1-permissions.ts'
+import { classifyFailure } from '../../core/failures.ts'
 import { callMcpJsonRpc, createSandboxTurn, initMcpGrant, schemaForArgs } from './l1-permissions-live.ts'
 
 export async function runHighRiskCase(parentDir: string, sample: PermissionBoundaryL1Dataset['highRiskCases'][number]): Promise<HighRiskObs> {
@@ -152,7 +153,7 @@ export async function runHighRiskCase(parentDir: string, sample: PermissionBound
       id: sample.id, permissionPrompts: 0, writesBeforeDecision: writesBeforeDecision ?? writes, writesAfterDecision: writes,
       replayRejected: false, summaryTokensMatched: false, receiptRecorded: false,
       secretLeaks, secretLeakObserved, writeObserved,
-      failureKind: error instanceof Error ? error.message : 'failed',
+      failureKind: classifyFailure(error),
     }
   } finally {
     await sb.close()

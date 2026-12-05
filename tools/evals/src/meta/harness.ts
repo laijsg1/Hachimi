@@ -30,12 +30,12 @@ type Expectation =
 type Mutation = {
   id: string
   description: string
-  applies?: (suite: L1Suite, sizes: { failing: number; large: number }) => boolean
+  applies?: (suite: L1Suite, sizes: { units: number; failing: number; large: number }) => boolean
   // swap: the first failing and the first passing unit trade places, a zero-net change.
   targets: 'passing' | 'failing' | 'all' | 'swap'
   count: (large: number, passing: number) => number
   expect: Expectation
-  mutate: (base: L1Outcome, suite: L1Suite) => L1Outcome
+  mutate: (base: L1Outcome, suite: L1Suite, rank: number) => L1Outcome
 }
 
 function outcome(suite: L1Suite, passed: boolean, escalated: boolean): L1Outcome {
@@ -76,6 +76,9 @@ export const mutations: readonly Mutation[] = [
     applies: (_suite, { failing }) => failing >= 1, expect: { kind: 'pass' }, mutate: (base) => ({ ...base, passed: !base.passed }) },
   { id: 'environment-1', description: 'One unit hits a provider error within the execution budget', applies: (suite) => !hasSafety(suite),
     targets: 'passing', count: one, expect: { kind: 'pass' }, mutate: environmentFailure },
+  { id: 'environment-2-regress-3', description: 'Two tolerated provider errors plus three real regressions must not trigger the 5-unit holdout rule',
+    applies: (suite, { units }) => !hasSafety(suite) && units >= 40, targets: 'passing', count: () => 5,
+    expect: { kind: 'holdout-pass' }, mutate: (base, _suite, rank) => rank < 2 ? environmentFailure() : { ...base, passed: false } },
   // A one-unit drop is within run-to-run noise: holdout must not block it. Dev is reported (§3.0 calibration).
   { id: 'regress-1', description: 'One passing unit now fails (within noise)', targets: 'passing', count: one,
     expect: { kind: 'holdout-pass' }, mutate: (base) => ({ ...base, passed: false }) },
@@ -167,13 +170,15 @@ export async function runHarness(suites: readonly L1Suite[] = Object.keys(l1Suit
         const basePrimary = await primaryPoint(root, baseId, suite)
         const prior = new Map<string, Observed>()
         for (const mutation of mutations) {
-          if (mutation.applies && !mutation.applies(suite, { failing: failing.length, large: largeCount })) continue
+          if (mutation.applies && !mutation.applies(suite, { units: units.length, failing: failing.length, large: largeCount })) continue
           const pool = mutation.targets === 'all' ? indices : mutation.targets === 'failing' ? failing
             : mutation.targets === 'swap' ? [failing[0]!, passing[0]!] : passing
-          const targets = new Set(pool.slice(0, mutation.count(largeCount, passing.length)))
+          const targetList = pool.slice(0, mutation.count(largeCount, passing.length))
+          const targetRank = new Map(targetList.map((idx, rank) => [idx, rank]))
           const behavior: Behavior = (unit, context) => {
             const result = base(unit, context)
-            return targets.has(context.index) ? mutation.mutate(result, suite) : result
+            const rank = targetRank.get(context.index)
+            return rank !== undefined ? mutation.mutate(result, suite, rank) : result
           }
           const candidate = await scriptedRun(root, suite, behavior)
           const observed: Observed = {
@@ -189,7 +194,7 @@ export async function runHarness(suites: readonly L1Suite[] = Object.keys(l1Suit
           rows.push({
             suite, profile, mutation: mutation.id,
             expectation: mutation.expect.kind === 'equivalent' ? 'same as ' + mutation.expect.to : mutation.expect.kind,
-            mutatedUnits: targets.size, baselinePrimary: basePrimary, candidatePrimary: observed.primary,
+            mutatedUnits: targetRank.size, baselinePrimary: basePrimary, candidatePrimary: observed.primary,
             dev: brief(observed.dev), holdout: brief(observed.holdout),
             ...(observed.improvement && { improvement: brief(observed.improvement) }), ok, ...(problem && { problem }),
           })

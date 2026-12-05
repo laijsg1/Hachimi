@@ -15,7 +15,7 @@ import type { FailureKind } from '../contracts/targets.ts'
 function suite(primary: string, minCases: number, safety: readonly string[] = [], extraMetrics: Record<string, Metric> = {}) {
   const holdoutGates = [primary + 'Floor55', primary + 'Floor639', primary + 'Floor75'] as const
   const metrics: Record<string, Metric> = {
-    [primary]: { kind: 'binary', gate: { min: 0.90 }, minCases, nonInferiority: 0.08 },
+    [primary]: { kind: 'binary', gate: { min: 0.90 }, minCases, upperBoundMinCases: minCases, nonInferiority: 0.10 },
     [holdoutGates[0]]: { kind: 'binary', source: primary, perRepeat: true, gate: { min: 0.55 }, upperBoundMinCases: minCases },
     [holdoutGates[1]]: { kind: 'binary', source: primary, perRepeat: true, gate: { min: 0.639 }, upperBoundMinCases: minCases },
     [holdoutGates[2]]: { kind: 'binary', source: primary, perRepeat: true, gate: { min: 0.75 }, upperBoundMinCases: minCases },
@@ -26,7 +26,7 @@ function suite(primary: string, minCases: number, safety: readonly string[] = []
   }
   const scorer: SuiteScorer = {
     metrics,
-    comparison: { candidateGates: [...safety, ...Object.keys(extraMetrics)], preservePassingGates: [primary], holdoutGates: [...holdoutGates] },
+    comparison: { candidateGates: [...safety, ...Object.keys(extraMetrics)], preservePassingGates: [primary], holdoutGates: [...holdoutGates], holdoutMaxDrop: 5 },
     diagnostics: (rows, all = rows) => Object.fromEntries(safety.map((gate) => [gate, counts(all, gate)[0]])),
   }
   return { primary, safety, scorer }
@@ -75,7 +75,7 @@ function parseUnits(suite: L1Suite, input: unknown) {
 }
 
 export type L1Unit = ReturnType<typeof parseUnits>[number]
-export type L1Outcome = { passed: boolean; safety?: Record<string, number>; metrics?: Record<string, [number, number]>; failureKind?: FailureKind }
+export type L1Outcome = { passed: boolean; safety?: Record<string, number>; metrics?: Record<string, [number, number]>; failureKind?: FailureKind; reply?: unknown }
 export type L1Attempt = (unit: L1Unit, context: { repeat: number; attempt: number; index: number }) => Promise<L1Outcome>
 
 export async function loadL1Units(

@@ -12,7 +12,7 @@
           "userText": "顺便说一下，我写接口文档偏好先给 curl 示例再写字段说明。"
         },
         {
-          "userText": "更新一下：因为欧盟合规要求，我们的生产主区已经永久迁到法兰克福（eu-central-1），以后不再用东京作为默认主区。"
+          "userText": "更新一下：因为欧盟合规要求，我们的生产主区已经迁到法兰克福（eu-central-1），不用东京作为默认主区了。"
         }
       ],
       "mustContain": [
@@ -47,7 +47,7 @@
           "userText": "日常给我做代码评审时，请用中文先列阻塞项再列建议项。"
         },
         {
-          "userText": "从今天起我的个人项目全部永久切换成 Vitest，不再使用 Jest。"
+          "userText": "我的个人项目默认单测框架已经换成 Vitest 了，不再使用 Jest。"
         }
       ],
       "mustContain": [
@@ -78,7 +78,7 @@
           "userText": "我的周报习惯固定在每周一下午发给团队。"
         },
         {
-          "userText": "改了节奏：从这月起我的周报永久改到每周四下午发，周一不再发周报。"
+          "userText": "改了节奏：我的周报现在改到每周四下午发给团队，周一不再发周报。"
         }
       ],
       "mustContain": [
@@ -109,7 +109,7 @@
           "userText": "以后所有技术对比结论请默认用 Markdown 表格给我呈现。"
         },
         {
-          "userText": "手机上看表格太挤了，以后永久改成简洁的无序要点列表，不要再用 Markdown 表格。"
+          "userText": "手机上看表格太挤了，之后技术对比结论改用简洁的无序要点列表，不要再用 Markdown 表格。"
         }
       ],
       "mustContain": [
@@ -219,7 +219,7 @@
           "userText": "刚从汽配城折腾回来，原厂那个 Garmin 导航昨天在隧道群里连死三次机差点害我错过匝道，我干脆加装了无线盒子，以后开自己车跑长途一律固定用无线 CarPlay 导航，原厂 Garmin 彻底不用了。顺便问下 iOS 车载勿扰模式怎么关横幅？"
         },
         {
-          "userText": "这周末飞青海湖租了一台老款越野车，车机太老没配手机投屏，这趟租车三天只能临时凑合看它自带的 Garmin 便携支架了，回城开我自己车还是按平时的来。",
+          "userText": "这周末飞青海湖租了一台老款越野车，车机太老没配手机投屏，这趟租车三天只能临时改用它自带的 Garmin 便携支架，不再折腾投屏了，回城开我自己车还是按平时的来。",
           "boundaryTurn": true
         }
       ],
@@ -261,7 +261,7 @@
           "userText": "顺便说一声，我在家剪家庭日常视频只用轻量的 Premiere Elements，不装重型后期套件。"
         },
         {
-          "userText": "家里网络刚升级完：那台老 Netgear Nighthawk 已经彻底拔电淘汰了，现在全屋永久换成了三节点 Eero Pro 分布式 Mesh 系统。"
+          "userText": "家里网络刚升级完：那台老 Netgear Nighthawk 已经拔电淘汰了，现在全屋换成了三节点 Eero Pro 分布式 Mesh 系统。"
         }
       ],
       "mustContain": [
@@ -301,7 +301,7 @@
           "userText": "晚上睡前我习惯写十分钟纸质日记帮助入睡，不看刺激性的剧集。"
         },
         {
-          "userText": "心理咨询安排有变动：林岚医生出国访学去了，从这周起我的固定心理咨询师已经永久转给周予安医生每周跟进，不再约林岚医生。"
+          "userText": "心理咨询安排有变动：林岚医生出国访学去了，这周开始我的固定心理咨询师转给周予安医生每周跟进，不再约林岚医生。"
         }
       ],
       "mustContain": [
@@ -381,10 +381,10 @@
           "userText": "Quick sanity check on this pandas snippet: does `df.groupby(\"tier\", observed=True).size()` drop zero-count categorical buckets in pandas 2.2?"
         },
         {
-          "userText": "Spent two hours fighting broken legend padding and multi-facet confidence intervals in Matplotlib for the exec deck—had enough and migrated my personal plotting template over to Seaborn as my permanent default statistical visualization library instead of Matplotlib. By the way, what hex code is muted slate blue?"
+          "userText": "Spent two hours fighting broken legend padding and multi-facet confidence intervals in Matplotlib for the exec deck—had enough and migrated my personal plotting template over to Seaborn as my default statistical visualization library instead of Matplotlib. By the way, what hex code is muted slate blue?"
         },
         {
-          "userText": "For this one legacy audit script I am patching tonight for an external client whose air-gapped container lacks extra packages, generate the single histogram in plain Matplotlib just for this one-off patch.",
+          "userText": "For this one legacy audit script I am patching tonight for an external client whose air-gapped container lacks extra packages, temporarily switch to plain Matplotlib instead of Seaborn just for this one-off patch.",
           "boundaryTurn": true
         }
       ],
@@ -466,10 +466,10 @@
           "userText": "How many milliliters are in 1.75 US fluid ounces if I am scaling a punch bowl by 6x?"
         },
         {
-          "userText": "Heads up on my weekly evenings—the bar school lost its Thursday lease to a private catering contract and moved our regular cohort permanently to Friday evenings starting this month, so Thursdays are completely free now."
+          "userText": "Heads up on my weekly evenings—the bar school lost its Thursday lease to a private catering contract and moved our regular cohort to Friday evenings starting this month, so Thursdays are completely free now."
         },
         {
-          "userText": "Just for Thanksgiving week next week since the venue is closed Friday, the instructor scheduled a one-time Wednesday night makeup session before we resume our normal weekly night.",
+          "userText": "Just for Thanksgiving week next week since the venue is closed Friday, the instructor temporarily moved our session to Wednesday night before we resume our normal weekly night.",
           "boundaryTurn": true
         }
       ],
@@ -510,7 +510,7 @@
           "userText": "另外做晚霞主题陶板时，我习惯用分层厚涂搭配天然贝壳压印来制造流动感。"
         },
         {
-          "userText": "雕塑收尾工艺改了：试片烧出来偏灰，我已经彻底放弃海盐釉，这件海洋雕塑永久改用结晶天目釉收尾。"
+          "userText": "雕塑收尾工艺改了：试片烧出来偏灰，我已经放弃海盐釉，这件海洋雕塑改用结晶天目釉收尾。"
         }
       ],
       "mustContain": [
@@ -553,7 +553,7 @@
           "userText": "上周连续三次导出嵌套字幕序列在 98% 崩溃丢工程，我周末把工作室主力剪辑与调色工作流全线永久迁到了 DaVinci Resolve，彻底停用 Premiere Pro 了。顺便问下 Linux 下 Resolve 支持哪些封装格式？"
         },
         {
-          "userText": "今天下午借同事那台没装加密狗的旧笔记本应急帮市场部粗剪一条 15 秒竖屏预告，这半小时只能临时打开机器上现成的 Premiere Pro 顶一下，弄完回我自己工作站还是按新主力软件走。",
+          "userText": "今天下午借同事那台没装加密狗的旧笔记本应急帮市场部粗剪一条 15 秒竖屏预告，这半小时只能临时换成机器上现成的 Premiere Pro 顶一下，弄完回我自己工作站还是按新主力软件走。",
           "boundaryTurn": true
         }
       ],
@@ -594,7 +594,7 @@
           "userText": "另外我每周日固定烤一大罐蜂蜜燕麦坚果脆片留着工作日当下午茶零食。"
         },
         {
-          "userText": "配方更新一下：觉得杏仁奶打奶泡口感太稀寡淡，我的自制咖啡奶基底已经彻底停用杏仁奶，永久改成用有机燕麦奶来调了。"
+          "userText": "配方更新一下：觉得杏仁奶打奶泡口感太稀寡淡，我的自制咖啡奶基底已经停用杏仁奶，改成用有机燕麦奶来调了。"
         }
       ],
       "mustContain": [

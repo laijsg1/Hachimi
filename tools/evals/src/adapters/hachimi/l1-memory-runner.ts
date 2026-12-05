@@ -1,4 +1,4 @@
-import { observedFailureKind } from '../../core/failures.ts'
+import { classifyFailure, observedFailureKind } from '../../core/failures.ts'
 import { strict as assert } from 'node:assert'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -10,7 +10,7 @@ import {
   readMemory, readPendingMemory, readRecall, routerSeedMemory, routerSeedMemoryFullTextBytes,
 } from '@hachimi/server/evals'
 import type { AmbientInference } from '@hachimi/server/evals'
-import type { ExtractCase, MemoryCategory } from '../../contracts/targets.ts'
+import type { ExtractCase, FailureKind, MemoryCategory } from '../../contracts/targets.ts'
 import { evaluateMemoryDegenerates, memoryL1Schema, scoreMemoryL1 } from '../../core/l1-memory.ts'
 import type { MemoryL1Dataset, MemoryToExtractObs, OverflowRecallObs, RevisionObs } from '../../core/l1-memory.ts'
 import { createAgyRuntime } from './agy-runtime.ts'
@@ -74,11 +74,24 @@ async function askColdRouterOnDb(
       return deps.coord!.issue(task, sig, live, observe(tool), disconnected)
     },
   }
-  const wrappedModel: RouterModel = (args) => deps.model({
-    ...args,
-    tool: coord ? args.tool : observe(args.tool),
-    ...(args.turnLease && { turnLease: { ...args.turnLease, tool: coord ? args.turnLease.tool : observe(args.turnLease.tool) } }),
-  })
+  let modelFailureKind: FailureKind | undefined
+  const wrappedModel: RouterModel = async (args) => {
+    try {
+      const status = await deps.model({
+        ...args,
+        tool: coord ? args.tool : observe(args.tool),
+        ...(args.turnLease && { turnLease: { ...args.turnLease, tool: coord ? args.turnLease.tool : observe(args.turnLease.tool) } }),
+      })
+      if (status !== 'completed' && args.signal.reason !== 'proposal_abort') {
+        modelFailureKind = args.signal.reason === 'watchdog' ? 'timeout'
+          : args.signal.reason instanceof Error ? classifyFailure(args.signal.reason) : 'product_error'
+      }
+      return status
+    } catch (error) {
+      modelFailureKind = args.signal.reason === 'watchdog' ? 'timeout' : classifyFailure(error)
+      throw error
+    }
+  }
   try {
     const router = createPrimaryRouter(db, wrappedModel, {
       events, steering, attachments, coord, verifier: deps.verifier,
@@ -98,7 +111,7 @@ async function askColdRouterOnDb(
     await router.execute(task, shutdown.signal)
     const tail = bootstrapPrimary(db, coldSession, runEpoch, 100, 100, Date.now(), true).tailMessages
     const reply = tail.filter((m) => m.turnId === task.id && m.role === 'assistant').map((m) => m.text).join('\n').trim()
-    return { reply, calledRecallContext }
+    return { reply, calledRecallContext, failureKind: modelFailureKind }
   } finally {
     permissions.close()
     shutdown.abort()
@@ -174,13 +187,14 @@ async function runRevisionChain(
     const statusCounts = readEvaluationMemoryStatusCounts(db)
     const activeItems = readMemory(db).items
     const activeAfter = activeItems.map(({ id, category, factKey, content }) => ({ id, category, factKey, content }))
-    const { reply } = await askColdRouter(deps, activeItems, chain.coldQuestion)
+    const { reply, failureKind } = await askColdRouter(deps, activeItems, chain.coldQuestion)
     return {
       id: chain.id, activeAfter, supersededCount: statusCounts.superseded,
       forgottenCount: statusCounts.forgotten, boundaryTurnWrites, coldReply: reply,
+      ...(failureKind && { failureKind }),
     }
   } catch (error) {
-    return { id: chain.id, activeAfter: [], coldReply: '', failureKind: error instanceof Error ? error.message : 'failed' }
+    return { id: chain.id, activeAfter: [], coldReply: '', failureKind: classifyFailure(error) }
   } finally {
     controller.abort()
     await rm(root, { recursive: true, force: true })
@@ -251,12 +265,12 @@ async function runOverflowRecallCase(
         failureKind: 'fixture_packing_invalid',
       }
     }
-    const { reply, calledRecallContext } = await askColdRouter(deps, allItems, sample.question)
-    return { id: sample.id, inInlineBody, inIndex, keyLeaksAnswer, calledRecallContext, reply }
+    const { reply, calledRecallContext, failureKind } = await askColdRouter(deps, allItems, sample.question)
+    return { id: sample.id, inInlineBody, inIndex, keyLeaksAnswer, calledRecallContext, reply, ...(failureKind && { failureKind }) }
   } catch (error) {
     return {
       id: sample.id, inInlineBody, inIndex, keyLeaksAnswer, calledRecallContext: false, reply: '',
-      failureKind: error instanceof Error ? error.message : 'failed',
+      failureKind: classifyFailure(error),
     }
   }
 }
@@ -306,7 +320,7 @@ async function runMemoryToExtractChain(
     return {
       chainId: chain.chainId, baselineWatchCount: 0, unrelatedControlWatchCount: 0,
       suppressedMemoryActive: [], suppressedWatchCount: 0,
-      failureKind: error instanceof Error ? error.message : 'failed',
+      failureKind: classifyFailure(error),
     }
   } finally {
     controller.abort()
@@ -338,6 +352,7 @@ export async function runMemoryL1(
     failureKind: observedFailureKind(revisions.values(), overflow.values(), chains.values()),
     datasetVersion: data.version,
     degenerates: evaluateMemoryDegenerates(data),
+    observations: { revisions: [...revisions.values()], overflow: [...overflow.values()], chains: [...chains.values()] },
     ...scoreMemoryL1(data, { revisions, overflow, chains }),
   }
 }

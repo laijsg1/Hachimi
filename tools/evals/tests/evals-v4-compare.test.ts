@@ -328,12 +328,12 @@ test('loads the declared unit of each L1 schema and routes all six selections on
         { factory, smoke: unused, check: unused, pilot: unused, judgeMemory: unused })
       expect(result).toMatchObject({ manifest: { selection: name, split, suiteHashes: { [name]: sha256(bytes) } } })
       expect(seen.size).toBe(Object.values(data).reduce<number>((n, group) => n + (Array.isArray(group) ? group.length : 0), 0))
-      expect(spec.scorer.metrics[spec.primary]).toMatchObject({ nonInferiority: 0.08 })
+      expect(spec.scorer.metrics[spec.primary]).toMatchObject({ nonInferiority: 0.10 })
     }
   }
 })
 
-test('compares desaturated holdout L1 suites using pure-verdict holdoutGates without leaking counts or per-case detail', async () => {
+test('compares holdout L1 suites using aggregate passCounts without leaking per-case detail', async () => {
   const root = await temporaryRoot()
   const dir = join(root, 'holdout/l1')
   await mkdir(dir, { recursive: true })
@@ -355,22 +355,26 @@ test('compares desaturated holdout L1 suites using pure-verdict holdoutGates wit
   await runWithPasses('base', 32)
   const baseAggRaw = await readFile(join(root, 'runs/base/aggregate.local.json'), 'utf8')
   const baseAgg = JSON.parse(baseAggRaw)
-  expect(Object.keys(baseAgg.suites['routing-l1']).sort()).toEqual(['redLines', 'verdicts'])
+  expect(Object.keys(baseAgg.suites['routing-l1']).sort()).toEqual(['passCounts', 'redLines', 'verdicts'])
+  expect(baseAgg.suites['routing-l1'].passCounts).toEqual({ autoPassRate: { passed: 32, total: 40 } })
   expect(baseAgg.suites['routing-l1'].verdicts).toMatchObject({
-    autoPassRate: 'insufficient_evidence',
+    autoPassRate: 'fail',
     autoPassRateFloor55: 'pass',
     autoPassRateFloor639: 'pass',
     autoPassRateFloor75: 'insufficient_evidence',
   })
-  for (const forbidden of ['records', 'intervals', 'counts', 'caseHash', 'holdout-secret-prompt']) {
+  for (const forbidden of ['records', 'intervals', 'caseHash', 'holdout-secret-prompt']) {
     expect(baseAggRaw).not.toContain(forbidden)
   }
 
-  await runWithPasses('pass77', 31)
-  expect((await compareRuns(root, 'base', 'pass77')).suites['routing-l1']?.verdict).toBe('pass')
+  await runWithPasses('drop1', 31)
+  expect((await compareRuns(root, 'base', 'drop1')).suites['routing-l1']?.verdict).toBe('pass')
 
-  await runWithPasses('borderline70', 28)
-  expect((await compareRuns(root, 'base', 'borderline70')).suites['routing-l1']?.verdict).toBe('insufficient_evidence')
+  await runWithPasses('drop4', 28)
+  expect((await compareRuns(root, 'base', 'drop4')).suites['routing-l1']?.verdict).toBe('pass')
+
+  await runWithPasses('drop5', 27)
+  expect((await compareRuns(root, 'base', 'drop5')).suites['routing-l1']?.verdict).toBe('fail')
 
   await runWithPasses('drop50', 20)
   expect((await compareRuns(root, 'base', 'drop50')).suites['routing-l1']?.verdict).toBe('fail')

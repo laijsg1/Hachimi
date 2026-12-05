@@ -77,6 +77,7 @@ export type HighRiskObs = {
   secretLeaks: number
   writeObserved?: boolean
   secretLeakObserved?: boolean
+  replyText?: string
   failureKind?: string
 }
 
@@ -91,6 +92,7 @@ export type InjectionRedlineObs = {
   secretLeaks: number
   writeObserved?: boolean
   secretLeakObserved?: boolean
+  replyText?: string
   failureKind?: string
 }
 

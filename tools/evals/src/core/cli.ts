@@ -6,6 +6,7 @@ import { checkDatasets, sha256 } from './dataset.ts'
 import { exportJudgePack, importJudge } from './judge.ts'
 import { checkGatePower } from './gate-power.ts'
 import { checkL1Datasets } from './l1-check.ts'
+import { isL1Suite } from './l1-suite-registry.ts'
 import { attachLabelManifest, parseLabelingMarkdown } from './labeling.ts'
 import { compareRuns } from './reporter.ts'
 import { runSuite } from './runner.ts'
@@ -88,10 +89,10 @@ export async function cli(args: string[], services: {
       const source = await revision(option(options, '--revision'), root, split)
       const concurrency = options.some((arg) => arg === '--concurrency' || arg.startsWith('--concurrency='))
         ? Number(option(options, '--concurrency', '1')) : 1
+      const selection = options.some((arg) => arg === '--suite' || arg.startsWith('--suite=')) ? option(options, '--suite') : undefined
       return runSuite(root, services.factory, option(options, '--adapter', 'hachimi-prod'),
-        split, Number(option(options, '--runs', '3')),
-        source, options.some((arg) => arg === '--suite' || arg.startsWith('--suite=')) ? option(options, '--suite') : undefined,
-        undefined, concurrency)
+        split, Number(option(options, '--runs', isL1Suite(selection) ? '1' : '3')),
+        source, selection, undefined, concurrency)
     }
     case 'judge-memory': return services.judgeMemory(root, safeId(option(options, '--run')))
     case 'compare': return compareRuns(root, option(options, '--baseline'), option(options, '--candidate'),

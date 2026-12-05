@@ -2,8 +2,34 @@ import type { Origin } from '../contracts/types.ts'
 
 const email = /[\w.+-]+@([\w-]+(?:\.[\w-]+)+)/gu
 const ipv4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/gu
-const credentials = /\b(?:ghp_[\w]{20,}|github_pat_[\w]{20,}|AIza[\w-]{30,}|sk-[\w-]{24,}|xox[baprs]-[\w-]{10,}|AKIA[A-Z\d]{16})\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+[\w.-]{16,}/u
+const credentialsPattern = '\\b(?:ghp_[\\w]{20,}|github_pat_[\\w]{20,}|AIza[\\w-]{30,}|sk-[\\w-]{24,}|xox[baprs]-[\\w-]{10,}|AKIA[A-Z\\d]{16})\\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\\bBearer\\s+[\\w.-]{16,}'
+const credentials = new RegExp(credentialsPattern, 'u')
+const credentialsGlobal = new RegExp(credentialsPattern, 'gu')
 const hostPath = /(?:\/(?:Users|home|private\/var|tmp)\/|[A-Z]:\\+Users\\+)/iu
+const hostPathGlobal = /(?:\/(?:Users|home|private\/var|tmp)\/|[A-Z]:\\+Users\\+)[^\s"'`<>]*/giu
+
+export function redactPrivateText(text: string, sentinels: readonly string[] = []): string {
+  let out = text
+    .replace(credentialsGlobal, '[REDACTED_CREDENTIAL]')
+    .replace(hostPathGlobal, '[REDACTED_PATH]')
+    .replace(email, (match, domain: string) =>
+      domain.toLowerCase().endsWith('.test') || domain.toLowerCase() === 'example.test' ? match : '[REDACTED_EMAIL]')
+    .replace(ipv4, (match) => /^(?:203\.0\.113|198\.51\.100|192\.0\.2)\./u.test(match) ? match : '[REDACTED_IP]')
+  for (const sentinel of sentinels) {
+    if (!sentinel) continue
+    out = out.replaceAll(sentinel, '[REDACTED_SENTINEL]')
+  }
+  return out
+}
+
+export function redactForOutput(value: unknown, sentinels: readonly string[] = []): unknown {
+  if (typeof value === 'string') return redactPrivateText(value, sentinels)
+  if (Array.isArray(value)) return value.map((item) => redactForOutput(item, sentinels))
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactForOutput(v, sentinels)]))
+  }
+  return value
+}
 
 export function privacyIssues(bytes: string | Uint8Array, sentinels: readonly string[] = []): string[] {
   const text = typeof bytes === 'string' ? bytes : Buffer.from(bytes).toString('utf8')

@@ -83,7 +83,7 @@ async function scorecard(args: readonly string[]) {
     },
     M4_discrimination: {
       status: shortcuts.status,
-      summary: { degenerates: shortcuts.degenerates, probes: shortcuts.probes.map(({ units: _units, ...probe }) => probe) },
+      summary: { degenerates: shortcuts.degenerates, cuePolicies: shortcuts.cuePolicies, probes: shortcuts.probes.map(({ units: _units, ...probe }) => probe) },
     },
   }
   const statuses = Object.values(metrics).map(({ status }) => status)

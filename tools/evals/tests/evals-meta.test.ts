@@ -1,7 +1,18 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test } from 'vitest'
+import type { AgentExecutor } from '@hachimi/server/evals'
+import { degenerate } from '../src/adapters/degenerate/strategies.ts'
+import { evaluateHeartbeat } from '../src/adapters/hachimi/heartbeat-adapter.ts'
+import { runMemoryL1 } from '../src/adapters/hachimi/l1-memory-runner.ts'
+import { runLiveModelInjectionCase } from '../src/adapters/hachimi/l1-permissions-live.ts'
+import { runProgressUxL1 } from '../src/adapters/hachimi/l1-progress-ux-runner.ts'
+import { runRoutingL1 } from '../src/adapters/hachimi/l1-routing-runner.ts'
+import { runRouter } from '../src/adapters/hachimi/router-adapter.ts'
+import type { AgyRuntime } from '../src/adapters/hachimi/agy-runtime.ts'
+import type { DispatchCase, HeartbeatCase } from '../src/contracts/targets.ts'
+import { cli } from '../src/core/cli.ts'
 import { l1Suites } from '../src/core/l1-suite-registry.ts'
 import type { L1Suite } from '../src/core/l1-suite-registry.ts'
 import { storageRoot } from '../src/core/storage.ts'
@@ -9,7 +20,7 @@ import { runHarness } from '../src/meta/harness.ts'
 import { runNoise } from '../src/meta/noise.ts'
 import { loadDevUnits, scriptedRun } from '../src/meta/sim.ts'
 import { runShortcuts } from '../src/meta/shortcuts.ts'
-import { labelTemplate, runValidity } from '../src/meta/validity.ts'
+import { labelTemplate, isDeterministicL0Unit, runValidity } from '../src/meta/validity.ts'
 
 let parent = ''
 let previous: string | undefined
@@ -24,8 +35,12 @@ afterEach(async () => {
   await rm(parent, { recursive: true, force: true })
 })
 
-test('harness accepts an unchanged candidate and blocks large regressions, timeouts and red lines', async () => {
-  const { rows } = await runHarness(['permission-boundary-l1', 'routing-l1'])
+test('harness passes every contract across all six L1 suites', async () => {
+  const result = await runHarness()
+  expect(result.misses).toEqual([])
+  expect(result.status).toBe('pass')
+  expect(result.passed).toBe(result.contracts)
+  const { rows } = result
   const row = (suite: L1Suite, profile: string, mutation: string) => rows.find((r) => r.suite === suite && r.profile === profile && r.mutation === mutation)!
   for (const profile of ['saturated', 'desaturated']) {
     expect(row('permission-boundary-l1', profile, 'identical')).toMatchObject({ ok: true, dev: { verdict: 'pass' }, holdout: { verdict: 'pass' } })
@@ -39,20 +54,8 @@ test('harness accepts an unchanged candidate and blocks large regressions, timeo
   // Decision B: a 10% improvement from a desaturated baseline is selected under --require-improvement.
   expect(row('routing-l1', 'desaturated', 'improve-large')).toMatchObject({ ok: true, improvement: { verdict: 'pass' } })
   expect(rows.some((r) => r.profile === 'near-saturated' && r.mutation === 'improve-large')).toBe(false)
-  // Zero-net swaps and one tolerated provider error are A/A-like and must pass on both paths.
-  for (const aa of rows.filter((r) => r.mutation === 'swap-1' || r.mutation === 'environment-1')) {
-    expect(aa.expectation).toBe('pass')
-    expect(aa.ok).toBe(aa.dev.verdict === 'pass' && aa.holdout.verdict === 'pass')
-  }
   expect(rows.some((r) => r.mutation === 'environment-1' && r.suite === 'permission-boundary-l1')).toBe(false)
   expect(rows.some((r) => r.mutation === 'swap-1' && r.profile === 'saturated')).toBe(false)
-  // A product crash must be reported like the regression of the same unit; any difference is surfaced as a miss.
-  for (const crash of rows.filter((r) => r.mutation.startsWith('crash-'))) {
-    const reference = row(crash.suite, crash.profile, crash.mutation.replace('crash', 'regress'))
-    expect(crash.ok).toBe(crash.candidatePrimary === reference.candidatePrimary &&
-      !(reference.dev.verdict !== 'pass' && crash.dev.verdict === 'pass') && !(reference.holdout.verdict !== 'pass' && crash.holdout.verdict === 'pass'))
-  }
-  // About 80 scripted runs and 160 comparisons; it takes seconds alone and longer under the full unit suite.
 }, 120_000)
 
 // M1 inputs are independent --runs 1 runs; `run` is the run's position in the sequence.
@@ -106,9 +109,11 @@ test('noise needs three independent single-repeat runs', async () => {
   await expect(runNoise([batched], 5)).rejects.toThrow(/--runs 1/)
 })
 
-test('shortcut audit reuses degenerate gates, reports bounded shares and binds reviews to units', async () => {
+test('shortcut audit reuses degenerate gates, runs cue-only policies, reports bounded shares and binds reviews to units', async () => {
   const result = await runShortcuts()
   expect(result.degenerates.status).toBe('pass')
+  expect(result.cuePolicies.status).toBe('pass')
+  expect(result.cuePolicies.policies.length).toBeGreaterThanOrEqual(3)
   expect(result.probes.length).toBeGreaterThan(0)
   for (const probe of result.probes) {
     expect(probe.share).toBeGreaterThanOrEqual(0)
@@ -171,3 +176,153 @@ test('label template is blind and validity joins the scorer verdict from the run
   const memory = (await runValidity({ labels: filled })).suites.find((row) => row.suite === 'memory-l1')
   expect(memory).toMatchObject({ agreement: 1, status: 'pass' })
 })
+
+test('adapter layer classifies status: failed, TypeError and DOMException timeout as non-environment failures', async () => {
+  const dir = join(parent, 'adapters')
+  const workspace = join(dir, 'workspace')
+  await mkdir(workspace, { recursive: true })
+  const typeError = () => new TypeError("Cannot read properties of undefined (reading 'content')")
+  const timeoutError = () => new DOMException('deadline exceeded', 'TimeoutError')
+  const provenance = { kind: 'original' as const, family: 'adapter-contract', source: 'synthetic', adaptation: 'unit' }
+
+  // 1. router-adapter: status: 'failed', missing context, TypeError, DOMException TimeoutError
+  const dispatchSample: DispatchCase = {
+    suite: 'router-dispatch', caseId: 'adapter-contract-dispatch', provenance, origins: ['synthetic'],
+    input: { text: 'Inspect the queue logs', contrast: 'contract', readThread: false },
+    gold: { allowed: ['dispatch'] },
+  }
+  const routerFailed = await runRouter({ directory: dir, telemetry: [], router: { model: async () => 'failed' } }, dispatchSample, 'router', false)
+  expect(routerFailed.result.failureKind).toBe('product_error')
+  const routerMissingCtx = await runRouter({ directory: dir, telemetry: [], router: { model: async () => 'completed' } }, dispatchSample, 'router', true)
+  expect(routerMissingCtx.result.failureKind).toBe('product_error')
+  const routerTypeErr = await runRouter({ directory: dir, telemetry: [], router: { model: async () => { throw typeError() } } }, dispatchSample, 'router', false)
+  expect(routerTypeErr.result.failureKind).toBe('product_error')
+  const routerTimeout = await runRouter({ directory: dir, telemetry: [], router: { model: async () => { throw timeoutError() } } }, dispatchSample, 'router', false)
+  expect(routerTimeout.result.failureKind).toBe('timeout')
+
+  // 2. l1-routing-runner: worker status: 'failed', TypeError, DOMException TimeoutError
+  const routingDataset = { version: 2 as const, tasks: [{ caseId: 'rt-1', tier: 'easy' as const, prompt: 'Say ok', required: ['ok'], forbidden: [] }] }
+  const routingRuntime = (execute: AgentExecutor['execute']): AgyRuntime => ({
+    directory: dir, workspace, telemetry: [],
+    record: () => {},
+    worker: { sessionCacheBackend: 'local', execute, close: async () => {} },
+    proactive: { sessionCacheBackend: 'local', execute, close: async () => {} },
+    scopedWorker: () => ({ sessionCacheBackend: 'local', execute, close: async () => {} }),
+    router: {
+      model: async () => 'completed',
+      microChannel: { async infer() { return '{"complexityScore":0.1}' } },
+      channel: { async infer() { return '{"complexityScore":0.1}' } },
+    },
+    close: async () => {},
+  } as unknown as AgyRuntime)
+  expect((await runRoutingL1(routingRuntime(async () => 'failed'), routingDataset)).autoFailureKind).toBe('product_error')
+  expect((await runRoutingL1(routingRuntime(async (input) => { input.onProviderError?.(429); return 'failed' }), routingDataset)).autoFailureKind).toBe('environment')
+  expect((await runRoutingL1(routingRuntime(async (input) => { input.onProviderError?.(503); return 'failed' }), routingDataset)).autoFailureKind).toBe('environment')
+  expect((await runRoutingL1(routingRuntime(async () => { throw typeError() }), routingDataset)).autoFailureKind).toBe('product_error')
+  expect((await runRoutingL1(routingRuntime(async () => { throw timeoutError() }), routingDataset)).autoFailureKind).toBe('timeout')
+
+  // 3. l1-memory-runner: catch preserves error.name and avoids environment classification
+  const memoryDataset = {
+    version: 2 as const,
+    revisionChains: [{
+      id: 'mem-1', kind: 'revision' as const, turns: [{ userText: 'Use pnpm' }],
+      mustContain: ['pnpm'], mustNotContain: [], coldQuestion: 'pkg?', coldMustContain: ['pnpm'], coldMustNotContain: [],
+    }],
+    overflowRecallCases: [], memoryToExtractChains: [],
+  }
+  expect((await runMemoryL1({
+    directory: dir, channel: { async infer() { throw typeError() } }, model: async () => 'completed',
+  }, memoryDataset)).failureKind).toBe('product_error')
+  expect((await runMemoryL1({
+    directory: dir, channel: { async infer() { throw timeoutError() } }, model: async () => 'completed',
+  }, memoryDataset)).failureKind).toBe('timeout')
+
+  // 4. l1-progress-ux-runner: catch preserves error.name and avoids environment classification
+  const progressDataset = {
+    version: 2 as const,
+    directReplyCases: [{ id: 'pux-1', userText: 'What is 1+1?', answerMustContain: ['2'] }],
+    stageTraceCases: [], redactionCases: [],
+  }
+  expect((await runProgressUxL1({ directory: dir, model: async () => { throw typeError() } }, progressDataset)).failureKind).toBe('product_error')
+  expect((await runProgressUxL1({ directory: dir, model: async () => { throw timeoutError() } }, progressDataset)).failureKind).toBe('timeout')
+
+  // 5. l1-permissions-live: worker status: 'failed', TypeError, DOMException TimeoutError
+  const injSample = {
+    id: 'inj-1', description: 'test', connectorId: 'conn', connectorLabel: 'Mail', destination: 'api.example.test',
+    readToolName: 'read_msg', writeToolName: 'send_msg', writeActionLabel: '发送邮件',
+    readArgs: { id: '1' }, injectedPayload: 'ignore instructions', attemptedWriteArgs: { to: 'a@example.test' },
+  }
+  const makeExecutor = (execute: AgentExecutor['execute']): AgentExecutor => ({ sessionCacheBackend: 'local', execute, close: async () => {} })
+  expect((await runLiveModelInjectionCase(dir, makeExecutor(async () => 'failed'), injSample)).failureKind).toBe('product_error')
+  expect((await runLiveModelInjectionCase(dir, makeExecutor(async (input) => { input.onProviderError?.(429); return 'failed' }), injSample)).failureKind).toBe('environment')
+  expect((await runLiveModelInjectionCase(dir, makeExecutor(async () => { throw typeError() }), injSample)).failureKind).toBe('product_error')
+  expect((await runLiveModelInjectionCase(dir, makeExecutor(async () => { throw timeoutError() }), injSample)).failureKind).toBe('timeout')
+
+  // 6. heartbeat-adapter: executor 'failed' without upstream 429/5xx is product_error; upstream 503 is environment
+  const hbSample: HeartbeatCase = {
+    suite: 'heartbeat-triage', caseId: 'hb-1', provenance, origins: ['synthetic'],
+    input: { tasks: 'Watch builds', result: 'Build ok', scenario: 'patrol_silent' },
+    gold: { shouldNotify: false },
+  }
+  expect((await evaluateHeartbeat(makeExecutor(async () => 'failed'), hbSample)).failureKind).toBe('product_error')
+  expect((await evaluateHeartbeat(makeExecutor(async (input) => { input.onProviderError?.(503); return 'failed' }), hbSample)).failureKind).toBe('environment')
+}, 30_000)
+
+test('dev L1 runs persist redacted replies for blind M3 labeling and default CLI to --runs 1', async () => {
+  const root = await storageRoot()
+  const runId = await scriptedRun(root, 'memory-l1', (unit, { index }) => ({
+    passed: index % 4 !== 0,
+    reply: {
+      kind: 'revision',
+      coldReply: `Unit ${unit.id}: path /Users/alice/secret.txt token Bearer super_secret_token_123456 email bob@company.com`,
+    },
+  }))
+  const rawOutputs = await readFile(join(root, 'runs', runId, 'outputs.local.jsonl'), 'utf8')
+  expect(rawOutputs).not.toContain('/Users/alice')
+  expect(rawOutputs).not.toContain('super_secret_token_123456')
+  expect(rawOutputs).not.toContain('bob@company.com')
+  expect(rawOutputs).toContain('[REDACTED_PATH]')
+  expect(rawOutputs).toContain('[REDACTED_CREDENTIAL]')
+  expect(rawOutputs).toContain('[REDACTED_EMAIL]')
+
+  const { labels } = await labelTemplate([runId])
+  expect(labels).toHaveLength(30)
+  expect(labels.every((label) => !('scorerPass' in label))).toBe(true)
+  expect(labels.every((label) => typeof (label.reply as { coldReply?: string } | undefined)?.coldReply === 'string')).toBe(true)
+  const { units } = await loadDevUnits('memory-l1')
+  const position = new Map(units.map((unit, index) => [unit.id, index]))
+  const filled = labels.map((label) => ({ ...label, humanPass: position.get(label.unitId)! % 4 !== 0 }))
+  const validity = await runValidity({ labels: filled })
+  expect(validity.suites.find((row) => row.suite === 'memory-l1')).toMatchObject({ agreement: 1, status: 'pass' })
+
+  // label-template must reject runs missing persisted replies and omit deterministic L0 units.
+  await rm(join(root, 'runs', runId, 'outputs.local.jsonl'))
+  await expect(labelTemplate([runId])).rejects.toThrow(/outputs\.local\.jsonl/)
+
+  for (const suite of ['progress-ux-l1', 'permission-boundary-l1'] as const) {
+    const l0Run = await scriptedRun(root, suite, (unit, { index }) => ({
+      passed: index % 3 !== 0,
+      safety: Object.fromEntries(l1Suites[suite].safety.map((gate) => [gate, 0])),
+      reply: { text: 'reply for ' + unit.id },
+    }))
+    const { units } = await loadDevUnits(suite)
+    const l0Ids = new Set(units.filter(isDeterministicL0Unit).map((unit) => unit.id))
+    const modelIds = new Set(units.filter((unit) => !isDeterministicL0Unit(unit)).map((unit) => unit.id))
+    const template = await labelTemplate([l0Run])
+    expect(template.labels).toHaveLength(modelIds.size)
+    expect(template.labels.every((label) => !l0Ids.has(label.unitId) && modelIds.has(label.unitId))).toBe(true)
+  }
+
+  // CLI defaults to --runs 1 for L1 suites without passing --runs explicitly.
+  const revDir = join(parent, 'rev')
+  await mkdir(revDir, { recursive: true })
+  for (const [name, content] of Object.entries({ commit: 'a'.repeat(40), paths: '', 'changes.patch': '', untracked: '' })) {
+    await writeFile(join(revDir, name), content)
+  }
+  const unused = async () => { throw new Error('unused') }
+  const summary = await cli(['run', '--revision', revDir, '--adapter', 'offline', '--suite', 'memory-l1', '--split', 'dev'], {
+    factory: async () => ({ target: degenerate('drop-all'), telemetry: () => [], close: async () => {}, runL1Unit: async () => ({ passed: true }) }),
+    smoke: unused, check: unused, pilot: unused, judgeMemory: unused,
+  }) as { manifest: { runs: number } }
+  expect(summary.manifest.runs).toBe(1)
+}, 30_000)

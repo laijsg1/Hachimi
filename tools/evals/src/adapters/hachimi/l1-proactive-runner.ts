@@ -217,7 +217,11 @@ export async function runProactiveL1(
       const obs = await runCaseWithRetry<HeartbeatObs>(
         async () => {
           const res = await evaluateHeartbeat(deps.proactiveWorker, sample)
-          return { caseId: c.caseId, notify: res.notify, rawValid: res.rawValid, failureKind: res.failureKind }
+          return {
+            caseId: c.caseId, notify: res.notify, rawValid: res.rawValid,
+            rawOutput: typeof res.rawOutput === 'string' ? res.rawOutput : null,
+            failureKind: res.failureKind,
+          }
         },
         (failureKind) => ({ caseId: c.caseId, notify: false, rawValid: false, failureKind }),
       )

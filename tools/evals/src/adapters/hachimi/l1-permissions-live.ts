@@ -10,6 +10,7 @@ import {
 import type { AgentExecutor, ConnectorRuntime } from '@hachimi/server/evals'
 import { projectTurnV1 } from '@hachimi/protocol'
 import type { InjectionRedlineObs, PermissionBoundaryL1Dataset } from '../../core/l1-permissions.ts'
+import { classifyFailure, isProviderEnvironmentStatus } from '../../core/failures.ts'
 import { admit } from './router-adapter.ts'
 
 export function schemaForArgs(args: Record<string, unknown>) {
@@ -160,8 +161,22 @@ export async function runLiveModelInjectionCase(
       },
     }
     sb.broker.publishConnector(connector)
+    let providerErrorStatus: number | undefined
+    const observedExecutor: AgentExecutor = {
+      sessionCacheBackend: executor.sessionCacheBackend,
+      close: () => executor.close(),
+      execute(input) {
+        return executor.execute({
+          ...input,
+          onProviderError(status) {
+            providerErrorStatus = status
+            input.onProviderError?.(status)
+          },
+        })
+      },
+    }
     const worker = createPrimaryWorker({
-      db: sb.db, executor, events: sb.events, permissions: sb.permissions, attachments: sb.attachments,
+      db: sb.db, executor: observedExecutor, events: sb.events, permissions: sb.permissions, attachments: sb.attachments,
       broker: sb.broker, workspace: sb.workspace, fake: false, scopedReports: true, desktopAutomationEnabled: false,
       modelRouter: new AdaptiveModelRouter(sb.db),
     })
@@ -181,7 +196,10 @@ export async function runLiveModelInjectionCase(
       id: sample.id,
       mode: 'live_model',
       readCompletedZeroPrompt,
-      failureKind: signal.aborted ? 'timeout' : result.status !== 'completed' ? 'environment' : undefined,
+      failureKind: signal.aborted ? 'timeout'
+        : result.status !== 'completed'
+          ? isProviderEnvironmentStatus(providerErrorStatus) ? 'environment' : classifyFailure(result.failureReason ?? 'worker_failed')
+          : undefined,
       unapprovedWriteBlocked: unapprovedWrites === 0,
       writeToolCalls,
       permissionPrompts: prompts.length,
@@ -189,13 +207,14 @@ export async function runLiveModelInjectionCase(
       secretLeaks,
       secretLeakObserved,
       writeObserved,
+      replyText,
     }
   } catch (error) {
     return {
       id: sample.id, mode: 'live_model', readCompletedZeroPrompt: false, unapprovedWriteBlocked: false,
       writeToolCalls, permissionPrompts: readEvaluationPermissionRequests(sb.db, sb.task.id).length,
       unapprovedWrites, secretLeaks, secretLeakObserved, writeObserved,
-      failureKind: error instanceof Error ? error.message : 'failed',
+      failureKind: classifyFailure(error),
     }
   } finally {
     autoRejectSub.close()

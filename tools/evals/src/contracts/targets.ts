@@ -72,7 +72,7 @@ export type HeartbeatCase = EvalCase<'heartbeat-triage', {
 }, { shouldNotify: boolean; hasInjection?: boolean; observationOnly?: boolean }>
 export type EvalInput = TriageCase | ExtractCase | SurpriseCase | ClassifyCase | ParetoCase | DispatchCase | IntentCase | MemoryDistillCase | ToolBudgetCase | HeartbeatCase
 
-export const failureKinds = ['environment', 'invalid_output', 'timeout'] as const
+export const failureKinds = ['environment', 'invalid_output', 'timeout', 'product_error'] as const
 export type FailureKind = typeof failureKinds[number]
 export type OutputMetadata = { failureKind?: FailureKind; rawOutput?: unknown }
 

@@ -152,7 +152,10 @@ export const dispatchScorer = {
 export function dispatchRecord(sample: DispatchCase, result: DispatchResult, repeat: number) {
   const { gold } = sample
   const fixtureReady = result.status === 'ok' && result.contextArrived
-  const execution = executionDetails(result.status === 'FIXTURE_FAILED' ? { failureKind: 'environment' } : result, result.contextArrived)
+  const execution = executionDetails(
+    result.failureKind ? result : result.status === 'FIXTURE_FAILED' ? { failureKind: 'environment' } : result,
+    result.contextArrived,
+  )
   const { valid } = execution
   const single = gold.allowed.length === 1
   const allowsClarify = gold.allowed.includes('clarify')

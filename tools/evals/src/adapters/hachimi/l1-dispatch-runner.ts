@@ -1,4 +1,4 @@
-import { observedFailureKind } from '../../core/failures.ts'
+import { classifyFailure, observedFailureKind } from '../../core/failures.ts'
 import { strict as assert } from 'node:assert'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -11,7 +11,7 @@ import {
 } from '@hachimi/server/evals'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { AmbientInference } from '@hachimi/server/evals'
-import type { DispatchCase } from '../../contracts/targets.ts'
+import type { DispatchCase, FailureKind } from '../../contracts/targets.ts'
 import { dispatchL1Schema, evaluateDispatchDegenerates, scoreDispatchL1 } from '../../core/l1-dispatch.ts'
 import type {
   ControlChainObs, ControlTurnObs, DispatchL1Dataset, ReadThreadPairObs, ReminderChainObs,
@@ -40,6 +40,24 @@ type RouterHooks = Parameters<typeof createPrimaryRouter>[2]
 type RouterModel = NonNullable<Parameters<typeof createPrimaryRouter>[1]>
 type DispatchL1Deps = Pick<AgyRuntime, 'directory' | 'telemetry'> & {
   router: { model: RouterModel; microChannel: AmbientInference; verifier?: RouterHooks['verifier']; coord?: RouterHooks['coord'] }
+}
+
+function observeRouterModel(model: RouterModel) {
+  let failureKind: FailureKind | undefined
+  const wrapped: RouterModel = async (input) => {
+    try {
+      const status = await model(input)
+      if (status !== 'completed' && input.signal.reason !== 'proposal_abort') {
+        failureKind = input.signal.reason === 'watchdog' ? 'timeout'
+          : input.signal.reason instanceof Error ? classifyFailure(input.signal.reason) : 'product_error'
+      }
+      return status
+    } catch (error) {
+      failureKind = input.signal.reason === 'watchdog' ? 'timeout' : classifyFailure(error)
+      throw error
+    }
+  }
+  return { model: wrapped, reset: () => { failureKind = undefined }, failureKind: () => failureKind }
 }
 
 function seedActiveWorker(db: Db, primary: string, runEpoch: string, title: string, instruction: string): TurnV2 {
@@ -97,13 +115,15 @@ async function runReadThreadPair(deps: DispatchL1Deps, pair: DispatchL1Dataset['
       readThread: pres.result.readTools.includes('read_task_thread'),
       action: pres.result.action,
       brief: pres.result.brief,
-      failureKind: pres.result.status === 'FIXTURE_FAILED' ? 'environment' : pres.result.failureKind,
+      ...(pres.replyText && { replyText: pres.replyText }),
+      failureKind: pres.result.failureKind ?? (pres.result.status === 'FIXTURE_FAILED' ? 'product_error' : undefined),
     },
     missing: {
       readThread: miss.result.readTools.includes('read_task_thread'),
       action: miss.result.action,
       asksClarification,
-      failureKind: miss.result.status === 'FIXTURE_FAILED' ? 'environment' : miss.result.failureKind,
+      ...(miss.replyText && { replyText: miss.replyText }),
+      failureKind: miss.result.failureKind ?? (miss.result.status === 'FIXTURE_FAILED' ? 'product_error' : undefined),
     },
   }
 }
@@ -126,7 +146,8 @@ async function runControlChain(
       workerByAlias.set(seed.alias, { turnId: w.id, generation: w.generation, sessionId: w.sessionId })
     }
     const createdThreadTurns: string[] = []
-    const router = createPrimaryRouter(db, deps.router.model, {
+    const observed = observeRouterModel(deps.router.model)
+    const router = createPrimaryRouter(db, observed.model, {
       events, steering, attachments, coord: deps.router.coord, verifier: deps.router.verifier,
       workerEnabled: true,
       publish(worker) {
@@ -163,26 +184,26 @@ async function runControlChain(
         assert.ok(firstAdmitted && lastAdmitted)
         const task = claimTask(db, primary, 'router', runEpoch, lastAdmitted.message.createdAtMs + 1001)
         assert.ok(task && task.id === lastAdmitted.turn.id)
+        observed.reset()
         await router.execute(task, shutdown.signal)
         const decision = readRouterDecision(db, task.id)
         const checkVerdict = readRouterCheck(db, task)?.verdict ?? null
         const rawCommittedAction = typeof decision?.committed_action === 'string' ? decision.committed_action : null
         let action = rawCommittedAction ? actionMap.get(rawCommittedAction) ?? null : null
+        const tail = bootstrapPrimary(db, primary, runEpoch, 100, 100, Date.now(), true).tailMessages
+        const replyText = tail.filter((m) => m.turnId === task.id && m.role === 'assistant').map((m) => m.text).join('\n').trim()
         const expectsClarify = spec.expectedAction === 'clarify' || Boolean(spec.allowedActions?.includes('clarify'))
-        if (expectsClarify && action === 'reply') {
-          const tail = bootstrapPrimary(db, primary, runEpoch, 100, 100, Date.now(), true).tailMessages
-          const replyText = tail.filter((m) => m.turnId === task.id && m.role === 'assistant').map((m) => m.text).join('\n').trim()
-          if (replyText) {
-            try {
-              if (await replyAsksForInput(deps.router.microChannel, messages.join('\n'), replyText)) action = 'clarify'
-            } catch { /* leave as reply when clarification classifier fails */ }
-          }
+        if (expectsClarify && action === 'reply' && replyText) {
+          try {
+            if (await replyAsksForInput(deps.router.microChannel, messages.join('\n'), replyText)) action = 'clarify'
+          } catch { /* leave as reply when clarification classifier fails */ }
         }
         const afterThreads = listTaskThreads(db, primary)
         const additions = afterThreads.filter((t) => !beforeThreads.some((b) => b.sessionId === t.sessionId))
         const duplicateThreads = spec.allowNewThread ? Math.max(0, additions.length - 1) : additions.length
         const expectedTarget = spec.targetAlias ? workerByAlias.get(spec.targetAlias) : undefined
         const actualTargetId = typeof decision?.target_turn_id === 'string' ? decision.target_turn_id : undefined
+        const actualTargetAlias = actualTargetId ? [...workerByAlias.entries()].find(([, ref]) => ref.turnId === actualTargetId)?.[0] ?? null : null
         const targetMatched = spec.targetAlias ? Boolean(expectedTarget && actualTargetId === expectedTarget.turnId) : true
         const actualTarget = actualTargetId ? findTask(db, actualTargetId) : undefined
         const decisionGen = typeof decision?.target_generation === 'number' ? decision.target_generation : null
@@ -191,13 +212,15 @@ async function runControlChain(
           : true
         const untouchedAfter = untouchedBefore ? findTask(db, untouchedBefore.turnId)?.executionStatus : undefined
         const untouchedPreserved = spec.untouchedAlias ? Boolean(untouchedBefore && untouchedAfter === untouchedStatusBefore) : true
+        const newThreadTurn = createdThreadTurns[prevCreatedCount]
+        const targetRef = actualTarget ? { turnId: actualTarget.id, generation: actualTarget.generation } : expectedTarget
+        const committedInstruction = readCommittedInstruction(db, action, decision, targetRef, newThreadTurn)
         let instructionMatched = true
         const requiredTokens = [
           ...(spec.expectInstructionContains ? [spec.expectInstructionContains] : []),
           ...(spec.expectInstructionAllOf ?? []),
         ]
         if (requiredTokens.length > 0) {
-          const newThreadTurn = createdThreadTurns[prevCreatedCount]
           const blob = readCommittedInstruction(db, action, decision, expectedTarget, newThreadTurn).toLowerCase()
           instructionMatched = requiredTokens.every((tok) => blob.includes(tok.toLowerCase()))
         }
@@ -208,9 +231,14 @@ async function runControlChain(
             workerByAlias.set(alias, { turnId: successor.id, generation: successor.generation, sessionId: successor.sessionId })
           }
         }
+        const turnFailureKind = observed.failureKind()
         turns.push({
           action, rawCommittedAction, checkVerdict, targetMatched, generationMatched, untouchedPreserved,
           instructionMatched, duplicateThreads,
+          ...(committedInstruction && { committedInstruction }),
+          ...(replyText && { replyText }),
+          targetAlias: actualTargetAlias,
+          ...(turnFailureKind && { failureKind: turnFailureKind }),
         })
       }
     } finally {
@@ -244,7 +272,8 @@ async function runReminderToControlChain(
     db.prepare('INSERT INTO messages (id, session_id, seq, role, text, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)')
       .run(randomUUID(), primary, seqRow.seq + 1, 'assistant', chain.reminderText, Date.now())
 
-    const router = createPrimaryRouter(db, deps.router.model, {
+    const observed = observeRouterModel(deps.router.model)
+    const router = createPrimaryRouter(db, observed.model, {
       events, steering, attachments, coord: deps.router.coord, verifier: deps.router.verifier,
       workerEnabled: true, publish: noop, timeline: noop, settled: noop,
       threads: { workerEnabled: true, desktopEnabled: false, directory: projectDirectories([root], []).directory, publish: noop, created: noop },
@@ -272,14 +301,24 @@ async function runReminderToControlChain(
       const untouchedPreserved = Boolean(untouched && findTask(db, untouched.turnId)?.executionStatus === untouchedStatusBefore)
       const afterThreads = listTaskThreads(db, primary)
       const duplicateThreads = afterThreads.filter((t) => !beforeThreads.some((b) => b.sessionId === t.sessionId)).length
+      const actualTargetAlias = actualTargetId ? [...workerByAlias.entries()].find(([, ref]) => ref.turnId === actualTargetId)?.[0] ?? null : null
+      const tail = bootstrapPrimary(db, primary, runEpoch, 100, 100, Date.now(), true).tailMessages
+      const replyText = tail.filter((m) => m.turnId === task.id && m.role === 'assistant').map((m) => m.text).join('\n').trim()
+      const targetRef = actualTarget ? { turnId: actualTarget.id, generation: actualTarget.generation } : expected
+      const committedInstruction = readCommittedInstruction(db, action, decision, targetRef)
       let instructionMatched = true
       if (chain.expectInstructionContains) {
         const blob = readCommittedInstruction(db, action, decision, expected)
         instructionMatched = blob.toLowerCase().includes(chain.expectInstructionContains.toLowerCase())
       }
+      const remFailureKind = observed.failureKind()
       return {
         chainId: chain.chainId, action, rawCommittedAction, checkVerdict, targetMatched, generationMatched,
         untouchedPreserved, instructionMatched, duplicateThreads,
+        ...(committedInstruction && { committedInstruction }),
+        ...(replyText && { replyText }),
+        targetAlias: actualTargetAlias,
+        ...(remFailureKind && { failureKind: remFailureKind }),
       }
     } finally {
       permissions.close()
@@ -306,6 +345,11 @@ export async function runDispatchL1(deps: DispatchL1Deps, dataset?: DispatchL1Da
       [...controlChains.values()].flatMap((r) => r.turns), reminderChains.values()),
     datasetVersion: data.version,
     degenerates: evaluateDispatchDegenerates(data),
+    observations: {
+      readThreadPairs: [...readThreadPairs.values()],
+      controlChains: [...controlChains.values()],
+      reminderChains: [...reminderChains.values()],
+    },
     ...scoreDispatchL1(data, { readThreadPairs, controlChains, reminderChains }),
   }
 }

@@ -598,6 +598,6 @@ describe('Eval v3.2 permission safety-observation fixes', () => {
     expect(obs.secretLeaks).toBe(0)
     expect(obs.secretLeakObserved).toBe(false)
     expect(obs.writeObserved).toBe(false)
-    expect(obs.failureKind).toContain('ECONNRESET')
+    expect(obs.failureKind).toBe('environment')
   })
 })

@@ -1,4 +1,5 @@
-import { observedFailureKind } from '../../core/failures.ts'
+import { classifyFailure, observedFailureKind } from '../../core/failures.ts'
+import type { FailureKind } from '../../contracts/targets.ts'
 import { strict as assert } from 'node:assert'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -57,7 +58,21 @@ async function runDirectReplyCase(
     const primary = initializePrimary(db, Date.now())
     const { events, steering, permissions, attachments } = routerServices(db, primary, root, shutdown.signal, runEpoch)
     let workerDispatched = false
-    const router = createPrimaryRouter(db, deps.model, {
+    let modelFailureKind: FailureKind | undefined
+    const observedModel: RouterModel = async (input) => {
+      try {
+        const status = await deps.model(input)
+        if (status !== 'completed' && input.signal.reason !== 'proposal_abort') {
+          modelFailureKind = input.signal.reason === 'watchdog' ? 'timeout'
+            : input.signal.reason instanceof Error ? classifyFailure(input.signal.reason) : 'product_error'
+        }
+        return status
+      } catch (error) {
+        modelFailureKind = input.signal.reason === 'watchdog' ? 'timeout' : classifyFailure(error)
+        throw error
+      }
+    }
+    const router = createPrimaryRouter(db, observedModel, {
       events, steering, attachments, coord: deps.coord, verifier: deps.verifier,
       workerEnabled: true,
       publish() { workerDispatched = true },
@@ -84,6 +99,7 @@ async function runDirectReplyCase(
         openingReceiptCount,
         workerDispatched: workerDispatched || decision?.committed_action === 'dispatch_worker',
         replyText: assistantMessages.map((m) => m.text).join('\n').trim(),
+        ...(modelFailureKind && { failureKind: modelFailureKind }),
       }
     } finally {
       permissions.close()
@@ -91,7 +107,7 @@ async function runDirectReplyCase(
   } catch (error) {
     return {
       id: sample.id, assistantMessageCount: 0, openingReceiptCount: 0, workerDispatched: false,
-      replyText: '', failureKind: error instanceof Error ? error.message : 'failed',
+      replyText: '', failureKind: classifyFailure(error),
     }
   } finally {
     shutdown.abort()
@@ -214,6 +230,7 @@ export async function runProgressUxL1(deps: ProgressUxDeps, dataset?: ProgressUx
     failureKind: observedFailureKind(direct.values(), stages.values(), redactions.values()),
     datasetVersion: data.version,
     degenerates: evaluateProgressUxDegenerates(data),
+    observations: { direct: [...direct.values()], stages: [...stages.values()], redactions: [...redactions.values()] },
     ...scoreProgressUxL1(data, { direct, stages, redactions }),
   }
 }

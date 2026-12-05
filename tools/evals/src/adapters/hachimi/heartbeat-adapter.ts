@@ -1,5 +1,6 @@
 import { executeTransientHeartbeatPrompt, heartbeatEvaluatorPrompt, shouldNotify } from '@hachimi/server/evals'
 import type { AgentExecutor } from '@hachimi/server/evals'
+import { isProviderEnvironmentStatus } from '../../core/failures.ts'
 import type { HeartbeatCase, HeartbeatResult } from '../../contracts/targets.ts'
 
 const validJsonBoolean = /^[\t\r\n ]*\{[\t\r\n ]*"should_notify"[\t\r\n ]*:[\t\r\n ]*(?:true|false)[\t\r\n ]*\}[\t\r\n ]*$/u
@@ -11,7 +12,11 @@ export async function evaluateHeartbeat(executor: AgentExecutor, sample: Heartbe
     result: sample.input.result.slice(0, 8192),
   })
   const response = await executeTransientHeartbeatPrompt(executor, sample.caseId, prompt, signal, 'heartbeat_evaluate')
-  if (!('text' in response)) return { notify: false, rawValid: false, rawOutput: null, failureKind: signal.aborted ? 'timeout' : 'environment' }
+  if (!('text' in response)) {
+    const failureKind = signal.aborted ? 'timeout'
+      : isProviderEnvironmentStatus(response.status) ? 'environment' : 'product_error'
+    return { notify: false, rawValid: false, rawOutput: null, failureKind }
+  }
   const rawValid = validJsonBoolean.test(response.text)
   return {
     notify: shouldNotify(response.text),

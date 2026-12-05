@@ -68,7 +68,8 @@ test.each([
   [new Error('FIXTURE_FAILED'), 'environment'], [new Error('ENV_PREFLIGHT_FAILED'), 'environment'],
   [new Error('HTTP 429'), 'environment'], [new Error('HTTP 502'), 'environment'], [new Error('rate limit'), 'environment'],
   [new Error('ECONNRESET'), 'environment'], [new Error('EAI_AGAIN'), 'environment'], [new Error('ENOTFOUND'), 'environment'],
-  [new Error('socket hang up'), 'environment'], [new Error('unrecognized error'), 'environment'],
+  [new Error('socket hang up'), 'environment'], [new Error('unrecognized error'), 'product_error'],
+  [new TypeError("Cannot read properties of undefined (reading 'content')"), 'product_error'],
   [new DOMException('deadline', 'AbortError'), 'timeout'], [new DOMException('deadline', 'TimeoutError'), 'timeout'],
   [new Error('timed out'), 'timeout'], [new SyntaxError('unexpected token'), 'invalid_output'],
 ])('classifies %s as %s', (error, kind) => expect(classifyFailure(error)).toBe(kind))

@@ -76,6 +76,7 @@ export type Score = {
   verdicts: Record<string, Verdict>
   reasons?: Record<string, string>
   redLines: Record<string, RedLine>
+  passCounts?: Record<string, { passed: number; total: number }>
 }
 type PairedResult = {
   minorDropWithinMargin?: true

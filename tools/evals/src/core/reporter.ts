@@ -9,10 +9,12 @@ import { bootstrap, pairedBinary, pairedLowerIsBetter } from './stats.ts'
 import { readJSON, safeId } from './storage.ts'
 
 const verdictSchema = z.enum(['pass', 'fail', 'insufficient_evidence'])
+const passCountSchema = z.strictObject({ passed: z.int().nonnegative(), total: z.int().nonnegative() })
 const suiteSummary = z.object({
   verdicts: z.record(z.string(), verdictSchema),
   redLines: z.record(z.string(), z.union([verdictSchema, z.object({ verdict: verdictSchema, failures: z.number().optional(), reason: z.string().optional() })
     .transform((line) => (line.failures ?? 0) > 0 || line.reason === 'execution_invalid' ? 'fail' as const : line.verdict)])).optional(),
+  passCounts: z.record(z.string(), passCountSchema).optional(),
 })
 
 const reportSchema = z.object({
@@ -136,6 +138,31 @@ function compareHoldoutSuite(from: z.infer<typeof suiteSummary>, to: z.infer<typ
   if (redLineFailed || hardFailure || to.verdicts.execution === 'fail') return { ...result, verdict: 'fail' }
   if ([from, to].some((suite) => suite.verdicts.execution === 'insufficient_evidence')) {
     return { ...result, verdict: 'insufficient_evidence' }
+  }
+  if (scorer?.comparison?.holdoutMaxDrop !== undefined) {
+    const candidateVerdicts = scorer.comparison.candidateGates
+      .filter((gate) => gate !== 'execution' && !redLines.has(gate))
+      .map((gate) => to.verdicts[gate])
+    if (candidateVerdicts.includes('fail')) return { ...result, verdict: 'fail' }
+    if (candidateVerdicts.some((v) => v !== 'pass')) return { ...result, verdict: 'insufficient_evidence' }
+    const floorGate = scorer.comparison.holdoutGates?.[0]
+    if (floorGate) {
+      if (from.verdicts[floorGate] !== 'pass') return { ...result, verdict: 'insufficient_evidence' }
+      if (to.verdicts[floorGate] === 'fail') return { ...result, verdict: 'fail' }
+    }
+    const primary = scorer.comparison.preservePassingGates[0]
+    if (!primary) return { ...result, verdict: 'insufficient_evidence', reason: 'observation_only' }
+    const fromCount = from.passCounts?.[primary]
+    const toCount = to.passCounts?.[primary]
+    const minCases = scorer.metrics[primary]?.minCases ?? 0
+    if (!fromCount || !toCount || fromCount.total < minCases || toCount.total < minCases) {
+      return { ...result, verdict: 'insufficient_evidence' }
+    }
+    // Compare failure-count increase rather than raw pass-count drop so excluded environment failures
+    // within the execution budget do not inflate apparent regressions.
+    const failureIncrease = (toCount.total - toCount.passed) - (fromCount.total - fromCount.passed)
+    if (failureIncrease >= scorer.comparison.holdoutMaxDrop) return { ...result, verdict: 'fail' }
+    return { ...result, verdict: 'pass' }
   }
   const qualityDefined = [...(scorer?.comparison?.preservePassingGates ?? []), ...(scorer?.comparison?.holdoutGates ?? [])]
   const activeQuality = qualityDefined.filter((gate) => from.verdicts[gate] === 'pass')

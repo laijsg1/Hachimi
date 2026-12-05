@@ -52,7 +52,7 @@ export function recordRows<S extends { caseId: string }, R>(
 }
 
 export const minimumRatioCases = 30
-export const thresholdVersion = 5
+export const thresholdVersion = 6
 
 type Gate = { min: number } | { max: number }
 export type Metric = {
@@ -74,7 +74,7 @@ export type SuiteScorer = {
   metrics: Record<string, Metric>
   redLines?: readonly RedLineName[]
   diagnostics?: (records: CaseRecord[], allRecords?: CaseRecord[]) => Score['metrics']
-  comparison?: { candidateGates: readonly string[]; preservePassingGates: readonly string[]; holdoutGates?: readonly string[] }
+  comparison?: { candidateGates: readonly string[]; preservePassingGates: readonly string[]; holdoutGates?: readonly string[]; holdoutMaxDrop?: number }
 }
 
 export function executionDetails(result: { failureKind?: FailureKind }, valid = true) {
@@ -173,6 +173,9 @@ export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
       const totalHits = metric.perRepeat ? rawN : hits
       const total = metric.perRepeat ? rawD : byCase.length
       point = ratio(totalHits, total)
+      if (metric.source === undefined && scorer.comparison?.holdoutMaxDrop !== undefined) {
+        (score.passCounts ??= {})[name] = { passed: totalHits, total }
+      }
       score.metrics[name + 'PerRepeat'] = ratio(rawN, rawD)
       enough = byCase.length >= (metric.minCases ?? 0)
       if (metric.upperBoundMinCases !== undefined) {
@@ -225,6 +228,7 @@ export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
     execution: ratio(records.length - score.metrics.executionFailures, records.length),
     environmentFailures, environmentFailureRate, timeoutFailures, timeoutRate: ratio(timeoutFailures, records.length),
     invalidOutputFailures: eligible.filter((row) => row.failureKind === 'invalid_output').length,
+    productErrorFailures: eligible.filter((row) => row.failureKind === 'product_error').length,
   })
   const exceeded = environmentFailureRate !== null && environmentFailureRate > 0.05
   score.gates.execution = !exceeded

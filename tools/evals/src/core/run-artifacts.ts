@@ -50,7 +50,9 @@ export async function startRun(root: string, runId: string, adapter: string, spl
 
 export async function writeAggregate(directory: string, manifest: RunManifest, scores: Record<string, Score>) {
   const suites = manifest.split === 'holdout' ? Object.fromEntries(Object.entries(scores).map(([name, score]) => [name, {
-    verdicts: score.verdicts, redLines: Object.fromEntries(Object.entries(score.redLines).map(([key, value]) => [key, value.verdict])),
+    verdicts: score.verdicts,
+    redLines: Object.fromEntries(Object.entries(score.redLines).map(([key, value]) => [key, value.verdict])),
+    ...(score.passCounts && { passCounts: score.passCounts }),
   }])) : scores
   await putJSON(join(directory, 'aggregate.local.json'), { manifest, suites })
 }

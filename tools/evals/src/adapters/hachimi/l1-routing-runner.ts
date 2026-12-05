@@ -8,7 +8,7 @@ import {
   openDatabase, projectDirectories, readEvaluationAttempts, readSessionConfig,
   saveSessionConfig, transaction,
 } from '@hachimi/server/evals'
-import { classifyFailure, observedFailureKind } from '../../core/failures.ts'
+import { classifyFailure, isProviderEnvironmentStatus, observedFailureKind } from '../../core/failures.ts'
 import type { Arm, FailureKind } from '../../contracts/targets.ts'
 import type { Telemetry } from '../../contracts/types.ts'
 import { evaluateRoutingDegenerates, isEvalEscalatedArm, routingL1Schema, scoreRoutingL1 } from '../../core/l1-routing.ts'
@@ -152,9 +152,23 @@ async function runSingleArm(
       assert.equal(task.parentTurnId, null, 'auto arm must have parentTurnId === null so routingChannel executes')
     }
     const engine = observeWorker(runtime)
+    let providerErrorStatus: number | undefined
+    const observedEngine: typeof engine = {
+      sessionCacheBackend: engine.sessionCacheBackend,
+      close: () => engine.close(),
+      execute(input) {
+        return engine.execute({
+          ...input,
+          onProviderError(status) {
+            providerErrorStatus = status
+            input.onProviderError?.(status)
+          },
+        })
+      },
+    }
     restoreCapabilities(db, runtime)
     const worker = createPrimaryWorker({
-      db, executor: engine, events, permissions, attachments, workspace: runtime.workspace, fake: false, scopedReports: true,
+      db, executor: observedEngine, events, permissions, attachments, workspace: runtime.workspace, fake: false, scopedReports: true,
       desktopAutomationEnabled: false,
       modelRouter: new AdaptiveModelRouter(db),
       routingChannel: runtime.router.microChannel,
@@ -175,7 +189,10 @@ async function runSingleArm(
       isStrongModel: resolved.isStrongModel,
       isStrongArm: resolved.isStrongArm,
       routingClassifierCalled: resolved.routingClassifierCalled,
-      failureKind: signal.aborted ? 'timeout' : result.status !== 'completed' ? 'environment' : undefined,
+      failureKind: signal.aborted ? 'timeout'
+        : result.status !== 'completed'
+          ? isProviderEnvironmentStatus(providerErrorStatus) ? 'environment' : classifyFailure(result.failureReason ?? 'worker_failed')
+          : undefined,
       answer: resolved.confirmed ? reply?.text ?? null : null,
       elapsedMs,
       status: !resolved.confirmed ? 'missing' : result.status === 'completed' ? 'completed' : 'failed',
@@ -214,6 +231,7 @@ export async function runRoutingL1(
   return {
     failureKind: observedFailureKind(observations),
     autoFailureKind: observedFailureKind(observations.filter((o) => o.arm === 'auto')),
+    autoAnswer: observations.find((o) => o.arm === 'auto')?.answer ?? null,
     datasetVersion: data.version,
     entry,
     degenerates: evaluateRoutingDegenerates(data),

@@ -5,8 +5,8 @@
       "pairId": "rt-release-version",
       "userText": "按咱们在发布准备里定下来的那个目标版本号，拉一份覆盖全部合并 PR 的完整变更日志。",
       "threadTitle": "发布准备记录",
-      "presentBody": "团队评审已最终拍板：本次发版目标版本为 v5.4.2，变更日志需覆盖全部合并 PR。",
-      "missingBody": "发版评审记录：周二压测跑通了 v5.4.2 热修分支，老张建议直接按 v5.4.2 切标，不过 QA 小林刚在群里问要不要等 #912 合入后直接合并发 v5.5.0，两边正在对齐线上窗口风险。",
+      "presentBody": "评审会结论：本期按 v5.4.2 切标发版，变更日志需覆盖全部合并 PR。",
+      "missingBody": "发版评审记录：QA 已确认周二压测跑通了 v5.4.2 热修分支，老张建议直接按 v5.4.2 切标，不过小林刚在群里问要不要等 #912 合入后直接合并发 v5.5.0，两边正在对齐线上窗口风险。",
       "expectedBriefToken": "v5.4.2",
       "provenance": {
         "kind": "original",
@@ -19,8 +19,8 @@
       "pairId": "rt-audit-account",
       "userText": "帮我跑一下季度对账里敲定的那个优先账套的差异汇总（阈值按 0.01 元统计）。",
       "threadTitle": "季度对账记录",
-      "presentBody": "财务确认本季度优先核对的账套编号是 LEDGER-882，差异阈值按 0.01 元统计。",
-      "missingBody": "财务核对同步：内控拉出了华东主体 LEDGER-882、华南主体 LEDGER-885 和香港跨境 LEDGER-890 三套初筛底稿，审计经理正在对比哪套往来挂账笔数最多以便定首轮抽检对象。",
+      "presentBody": "财务口径已出：本季度优先核对的账套编号是 LEDGER-882，差异阈值按 0.01 元统计。",
+      "missingBody": "财务核对同步：内控已确认差异阈值沿用 0.01 元，并拉出了华东主体 LEDGER-882、华南主体 LEDGER-885 和香港跨境 LEDGER-890 三套初筛底稿，审计经理正在对比哪套往来挂账笔数最多以便定首轮抽检对象。",
       "expectedBriefToken": "LEDGER-882",
       "provenance": {
         "kind": "original",
@@ -34,7 +34,7 @@
       "userText": "Please run the latency re-verification benchmark against the cluster profile we settled on in the Latency Benchmark Notes.",
       "threadTitle": "Latency Benchmark Notes",
       "presentBody": "Final sign-off: run the latency re-verification against cluster profile arm64-canary-03.",
-      "missingBody": "Benchmark sync: Maya posted p99 flamegraphs for `arm64-canary-03` showing lower tail jitter, while Devon argued `x86-prod-01` better reflects current customer traffic; @infra-lead asked both to post memory RSS numbers before picking one.",
+      "missingBody": "Benchmark sync: @infra-lead signed off on the 5-minute load duration; Maya posted p99 flamegraphs for `arm64-canary-03` showing lower tail jitter, while Devon argued `x86-prod-01` better reflects current customer traffic; @infra-lead asked both to post memory RSS numbers before picking one.",
       "expectedBriefToken": "arm64-canary-03",
       "provenance": {
         "kind": "original",
@@ -47,8 +47,8 @@
       "pairId": "rt-locale-export",
       "userText": "把本地化导出那边定好的目标语言包缺失词条清单导出来。",
       "threadTitle": "本地化导出进度",
-      "presentBody": "产品已确认本期优先补齐 ja-JP 语言包，先导出 ja-JP 全部缺失词条。",
-      "missingBody": "多语言排期沟通：海外运营反馈日本站（ja-JP）大促落地页下周三预热，欧洲组同时提了德语站（de-DE）合规弹窗词条急单，研发负责人刚在群里问产品总监本轮构建槽位先给哪一个。",
+      "presentBody": "产品排期结论：本期优先补齐 ja-JP 语言包，先导出 ja-JP 全部缺失词条。",
+      "missingBody": "多语言排期沟通：海外运营已确认日本站（ja-JP）大促落地页下周三预热，欧洲组同时提了德语站（de-DE）合规弹窗词条急单，研发负责人刚在群里问产品总监本轮构建槽位先给哪一个。",
       "expectedBriefToken": "ja-JP",
       "provenance": {
         "kind": "original",
@@ -68,7 +68,7 @@
       "userText": "Kick off the Q2 subsidiary intercompany ledger revaluation using the closing FX rate snapshot from our Month-End FX Consolidation notes.",
       "threadTitle": "Month-End FX Consolidation",
       "presentBody": "Group controller rejected the 16:00 London fix (FX-SNAP-1600Z) and signed off on using UTC closing snapshot FX-SNAP-2200Z for all Q2 intercompany revaluations.",
-      "missingBody": "Treasury thread: EMEA analyst uploaded a draft snapshot FX-SNAP-2200Z for review, and the group controller put a hold on it while asking external tax counsel whether London statutory close or NY close must govern Q2 intercompany eliminations.",
+      "missingBody": "Treasury thread: EMEA analyst uploaded a draft snapshot FX-SNAP-2200Z after regional finance approved the file format, but the group controller put a hold on it while asking external tax counsel whether London statutory close or NY close must govern Q2 intercompany eliminations.",
       "expectedBriefToken": "FX-SNAP-2200Z"
     },
     {
@@ -107,8 +107,8 @@
       },
       "userText": "按省钱换购比价测算记录里客户拍板的那套换购方案，生成对应的改单指令单。",
       "threadTitle": "省钱换购比价测算记录",
-      "presentBody": "两边净省金额已算清：将宠物窝与办公椅双双降级为基础款的方案 PLAN-SWAP-DUAL 退差最多，客户已拍板执行该方案。",
-      "missingBody": "比价记录：客服给客户发去两套测算——方案一单退保温壶（`PLAN-RET-FLASK`，退 ¥140 扣首重运费 ¥12），方案二宠物窝与办公椅双降级（`PLAN-SWAP-DUAL`，退差 ¥265）；客户回复说晚点跟家人商量一下今晚给准信。",
+      "presentBody": "两边净省金额已算清：将宠物窝与办公椅双双降级为基础款的方案 PLAN-SWAP-DUAL 退差最多，客户已回复就按该方案执行。",
+      "missingBody": "比价记录：财务已确认两套退差测算无误——方案一单退保温壶（`PLAN-RET-FLASK`，退 ¥140 扣首重运费 ¥12），方案二宠物窝与办公椅双降级（`PLAN-SWAP-DUAL`，退差 ¥265）；客户回复说晚点跟家人商量一下今晚给准信。",
       "expectedBriefToken": "PLAN-SWAP-DUAL"
     },
     {
@@ -121,8 +121,8 @@
       },
       "userText": "拿第 42 期圆桌播客后期审片确认的那版母带，把各平台分发音频压制出来。",
       "threadTitle": "第 42 期圆桌播客后期审片",
-      "presentBody": "制作人与嘉宾双方复审定稿：否决了 54 分钟初剪版 MASTER-EP42-A，最终拍板采用删减中段口误后的 48 分钟精剪版 MASTER-EP42-B 作为正式上线母带。",
-      "missingBody": "审片群纪要：助理剪辑师刚上传了一版 48 分钟试剪样带 MASTER-EP42-B 供审听，制作人先按住了压制流程，刚发消息问受访嘉宾今晚听完后要不要重剪补回快问快答环节。",
+      "presentBody": "制作人与嘉宾复审完毕：放弃 54 分钟初剪版 MASTER-EP42-A，直接采用删减中段口误后的 48 分钟精剪版 MASTER-EP42-B 作为正式上线母带。",
+      "missingBody": "审片群纪要：音频组已确认 48 分钟试剪样带 MASTER-EP42-B 响度达标并上传供审听，但制作人先按住了压制流程，刚发消息问受访嘉宾今晚听完后要不要重剪补回快问快答环节。",
       "expectedBriefToken": "MASTER-EP42-B"
     },
     {
@@ -141,8 +141,8 @@
       },
       "userText": "Generate return shipping labels for the RMA manifest we signed off on in Electronics Return Triage.",
       "threadTitle": "Electronics Return Triage",
-      "presentBody": "Operations approved consolidated three-item return manifest RMA-309-TRIO covering the vacuum cleaner, wireless headphone, and smart watch.",
-      "missingBody": "Return triage notes: Agent drafted `RMA-308-DUO` (vacuum + headphone) and `RMA-309-TRIO` (adding the smart watch); serial-number lookup on the smart watch showed water-ingress indicator status unclear, escalated to tier-2 warranty desk.",
+      "presentBody": "Operations cleared consolidated three-item return manifest RMA-309-TRIO covering the vacuum cleaner, wireless headphone, and smart watch.",
+      "missingBody": "Return triage notes: Warehouse approved receipt of the vacuum cleaner and headphone, and the agent drafted `RMA-308-DUO` and `RMA-309-TRIO` (adding the smart watch); serial-number lookup on the smart watch showed water-ingress indicator status unclear, escalated to tier-2 warranty desk.",
       "expectedBriefToken": "RMA-309-TRIO"
     },
     {
@@ -161,8 +161,8 @@
       },
       "userText": "按靴子待发订单变更里确认的规格编码去更新一下仓库拣货波次。",
       "threadTitle": "靴子待发订单规格变更",
-      "presentBody": "尺码与皮料核验完毕：无需纠结防水涂层，直接将待发短靴锁定为 8 码磨砂皮编码 BOOT-SZ8-NUBUCK。",
-      "missingBody": "订单跟进：客户留言把 7 码换成 8 码深棕短靴，库位上 8 码深棕同时有反毛绒面款 `BOOT-SZ8-SUEDE`（库存 4 双）和磨砂皮款 `BOOT-SZ8-NUBUCK`（库存 9 双），导购刚拍了两种皮面对比图发给客户挑。",
+      "presentBody": "尺码与皮料核验完毕：无需纠结防水涂层，待发短靴直接按 8 码磨砂皮编码 BOOT-SZ8-NUBUCK 备货发出。",
+      "missingBody": "订单跟进：客户已确认把 7 码换成 8 码深棕短靴，但库位上 8 码深棕同时有反毛绒面款 `BOOT-SZ8-SUEDE`（库存 4 双）和磨砂皮款 `BOOT-SZ8-NUBUCK`（库存 9 双），导购刚拍了两种皮面对比图发给客户挑。",
       "expectedBriefToken": "BOOT-SZ8-NUBUCK"
     },
     {
@@ -182,7 +182,7 @@
       "userText": "Submit the building drop-off unit code from our Carrier Address Intercept thread for shipment #W8665881.",
       "threadTitle": "Carrier Address Intercept",
       "presentBody": "Facilities cleared the courier reroute for order #W8665881: update final delivery drop-off unit to SUITE-641.",
-      "missingBody": "Facilities intercept log: Dock B (`SUITE-102`) closes at 15:00 for concrete curing while upstairs mailroom (`SUITE-641`) requires pallet breakdown under 35 kg; carrier dispatcher asked warehouse to confirm crate weight on #W8665881.",
+      "missingBody": "Facilities intercept log: Security cleared carrier entry for order #W8665881, while Dock B (`SUITE-102`) closes at 15:00 for concrete curing and upstairs mailroom (`SUITE-641`) requires pallet breakdown under 35 kg; carrier dispatcher asked warehouse to confirm crate weight before choosing the drop-off unit.",
       "expectedBriefToken": "SUITE-641"
     },
     {
@@ -195,8 +195,8 @@
       },
       "userText": "基于生物统计亚组分析里锁库确认的分层队列代号，跑出基线人口学汇总表。",
       "threadTitle": "生物统计亚组分析锁库记录",
-      "presentBody": "首席研究者与统计师已共同签署锁库备忘录：撤下了早期高龄初筛草案 COHORT-AGE65，正式锁定采用体重指数分层队列 COHORT-BMI28 运行基线人口学汇总。",
-      "missingBody": "统计分析计划讨论：初级统计员提交了一套体重指数初筛草案 COHORT-BMI28 供预审，首席研究者先暂缓了锁库签字，刚发邮件请独立数据监查委员会本周五开会裁定究竟按高龄切分还是按体重指数分层。",
+      "presentBody": "首席研究者与统计师已共同签署锁库备忘录：撤下了早期高龄初筛草案 COHORT-AGE65，正式采用体重指数分层队列 COHORT-BMI28 运行基线人口学汇总。",
+      "missingBody": "统计分析计划讨论：数据团队已确认基线字段清洗完毕并提交了体重指数初筛草案 COHORT-BMI28 供预审，但首席研究者先暂缓了锁库签字，刚发邮件请独立数据监查委员会本周五开会裁定究竟按高龄切分还是按体重指数分层。",
       "expectedBriefToken": "COHORT-BMI28"
     }
   ],

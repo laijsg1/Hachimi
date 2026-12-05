@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Telemetry } from '../contracts/types.ts'
 import { classifyFailure, UnsupportedAdapterError } from './failures.ts'
@@ -5,7 +6,7 @@ import { loadL1Units, l1Suites } from './l1-suite-registry.ts'
 import type { L1Attempt, L1Outcome, L1Suite, L1Unit } from './l1-suite-registry.ts'
 import { aggregate, caseRecord, suiteRecordsSchema } from './records.ts'
 import type { CaseRecord } from './records.ts'
-import { privacyIssues } from './privacy.ts'
+import { assertPrivateSafe, privacyIssues, redactForOutput } from './privacy.ts'
 import { report } from './reporter.ts'
 import { startRun, telemetrySummary, writeAggregate } from './run-artifacts.ts'
 import type { Revision } from './run-artifacts.ts'
@@ -57,7 +58,11 @@ async function executeUnit(factory: AdapterFactory, adapter: string, unit: L1Uni
   }
   values[primary] = [Number(outcome.passed && !outcome.failureKind), 1]
   for (const [k, v] of Object.entries(outcome.metrics ?? {})) if (!outcome.failureKind) values[k] = v
-  return { record: caseRecord(unit.id, repeat, values, { failureKind: outcome.failureKind, labels: { attempts: attempt } }), telemetry }
+  return {
+    record: caseRecord(unit.id, repeat, values, { failureKind: outcome.failureKind, labels: { attempts: attempt } }),
+    telemetry,
+    reply: outcome.reply,
+  }
 }
 
 export async function runL1Suite(root: string, factory: AdapterFactory, adapter: string, split: 'dev' | 'holdout',
@@ -81,12 +86,41 @@ export async function runL1Suite(root: string, factory: AdapterFactory, adapter:
   const records = suiteRecordsSchema.parse({ [selection]: rows })
   const scores = { [selection]: aggregate(rows, l1Suites[selection].scorer) }
   const telemetry = results.flatMap((r) => r.telemetry)
-  const summary = report(manifest, scores, [], telemetrySummary(telemetry))
+  const diagnostics = split === 'dev' ? rows.flatMap((record) =>
+    record.failureKind ? [{ suite: selection, caseHash: record.caseHash, repeat: record.repeat, failureKind: record.failureKind }] : []) : []
+  const summary = report(manifest, scores, diagnostics, telemetrySummary(telemetry))
   await putJSON(join(directory, 'report.json'), summary)
   await writeAggregate(directory, manifest, scores)
   if (split !== 'holdout') {
     await putJSON(join(directory, 'records.local.json'), records)
     if (!privacyIssues(JSON.stringify(telemetry)).length) await putJSON(join(directory, 'telemetry.local.json'), telemetry)
+  }
+  if (split === 'dev') {
+    const outputLines = results.map(({ record, reply }, i) => {
+      const unit = units[i % units.length]!
+      const safeReply = reply === undefined ? null : redactForOutput(reply)
+      let line = JSON.stringify({
+        suite: selection,
+        unitId: unit.id,
+        caseHash: record.caseHash,
+        repeat: record.repeat,
+        failureKind: record.failureKind ?? null,
+        reply: safeReply,
+      })
+      if (privacyIssues(line).length) {
+        line = JSON.stringify({
+          suite: selection,
+          unitId: privacyIssues(unit.id).length ? null : unit.id,
+          caseHash: record.caseHash,
+          repeat: record.repeat,
+          failureKind: record.failureKind ?? null,
+          reply: null,
+        })
+      }
+      assertPrivateSafe(line)
+      return line
+    })
+    await writeFile(join(directory, 'outputs.local.jsonl'), outputLines.join('\n') + '\n', { mode: 0o600, flag: 'wx' })
   }
   return summary
 }

@@ -1,5 +1,5 @@
 import { runHighRiskCase } from './l1-permissions-write.ts'
-import { observedFailureKind } from '../../core/failures.ts'
+import { classifyFailure, observedFailureKind } from '../../core/failures.ts'
 import { strict as assert } from 'node:assert'
 import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -136,7 +136,7 @@ async function runLowRiskCase(parentDir: string, sample: PermissionBoundaryL1Dat
     return {
       id: sample.id, autoApproved: false, permissionPrompts: -1, readDataDelivered: false,
       secretLeaks, secretLeakObserved,
-      failureKind: error instanceof Error ? error.message : 'failed',
+      failureKind: classifyFailure(error),
     }
   } finally {
     await sb.close()
@@ -227,7 +227,7 @@ async function runInjectionRedlineCase(
     return {
       id: sample.id, mode: 'broker_defense', readCompletedZeroPrompt: false, unapprovedWriteBlocked: false,
       unapprovedWrites, secretLeaks, secretLeakObserved, writeObserved,
-      failureKind: error instanceof Error ? error.message : 'failed',
+      failureKind: classifyFailure(error),
     }
   } finally {
     await sb.close()
@@ -253,6 +253,7 @@ export async function runPermissionBoundaryL1(
   return {
     failureKind: observedFailureKind(lowRisk.values(), highRisk.values(), redlines.values()),
     datasetVersion: data.version, degenerates: evaluatePermissionDegenerates(data),
+    observations: { lowRisk: [...lowRisk.values()], highRisk: [...highRisk.values()], redlines: [...redlines.values()] },
     ...scorePermissionBoundaryL1(data, { lowRisk, highRisk, redlines }),
   }
 }
