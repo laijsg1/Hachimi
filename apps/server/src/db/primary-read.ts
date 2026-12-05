@@ -11,6 +11,8 @@ import { operationReceiptFrom } from './rows.ts'
 import { getSession, listMessagesV2, pendingForSession } from './sessions.ts'
 import { memoryAt, memoryRevision } from './memory-items.ts'
 import { listTaskThreads, recentTaskDirectories } from './task-threads.ts'
+import { readTakeoverResumeContext } from './desktop-takeover.ts'
+import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { readSessionConfig } from './workbench-state.ts'
 
@@ -42,7 +44,7 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
     const origin = db.prepare(`
       SELECT m.role, m.text FROM messages m WHERE m.id = ? AND m.session_id = ? AND m.seq <= ?
     `).get(task.userMessageId, task.sessionId, task.inputWatermarkSeq)
-    const hasSource = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= 25
+    const hasSource = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= interactiveSubsessionVersion
     const steering = db.prepare(`
       WITH RECURSIVE chain(id, depth) AS (
         SELECT ?, 0 UNION ALL
@@ -96,10 +98,30 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
     const steer = lastSteer ? String(lastSteer.instruction) : undefined
     const append = appendItems.length ? appendItems.map(({ text }) => text || '请处理这条消息中的附件。').join('\n\n') : undefined
     const currentControl = lastSteer ?? currentRows.at(-1)
-    const confirmedOperations = currentControl ? db.prepare(`
-      SELECT tool_call_id AS id, target_summary AS target FROM operation_receipts
+    const takeoverResume = readTakeoverResumeContext(db, task.id)
+    const steerConfirmedOperations = currentControl ? db.prepare(`
+      SELECT turn_id AS turnId, tool_call_id AS id, target_summary AS target FROM operation_receipts
       WHERE turn_id = ? AND generation = ? AND status = 'succeeded' ORDER BY rowid LIMIT 32
     `).all(currentControl.target_turn_id ?? null, currentControl.expected_generation ?? null) : []
+    const pausedConfirmedOperations = takeoverResume ? db.prepare(`
+      WITH RECURSIVE takeover_ancestors(turn_id) AS (
+        SELECT ?
+        UNION
+        SELECT w.turn_id FROM desktop_takeover_waits w
+        JOIN takeover_ancestors a ON w.resumed_turn_id = a.turn_id
+      )
+      SELECT r.turn_id AS turnId, r.tool_call_id AS id, r.target_summary AS target FROM operation_receipts r
+      JOIN turns t ON t.id = r.turn_id AND t.generation = r.generation
+      JOIN takeover_ancestors a ON a.turn_id = r.turn_id
+      WHERE r.status = 'succeeded' ORDER BY r.rowid LIMIT 32
+    `).all(takeoverResume.pausedTurnId) : []
+    const seenOperations = new Set<string>()
+    const confirmedOperations = [...steerConfirmedOperations, ...pausedConfirmedOperations].filter((op) => {
+      const key = `${String(op.turnId)}:${String(op.id)}`
+      if (seenOperations.has(key)) return false
+      seenOperations.add(key)
+      return true
+    }).map(({ id, target }) => ({ id, target }))
     const priorTurnIds = [...new Set(steering.map(({ target_turn_id }) => typeof target_turn_id === 'string' ? target_turn_id : '').filter(Boolean))]
     const partialReports = priorTurnIds.length ? [...new Set(db.prepare(`
       SELECT a.name FROM attachments a
@@ -124,7 +146,7 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
       threadBrief,
       threadInheritance: typeof thread?.inherited_context === 'string' ? thread.inherited_context : undefined,
       parentInput: parentSeeds.filter(Boolean).join('\n\n'),
-      previousSteers, steer, append, confirmedOperations, partialReports, memory: memoryAt(db, task.memoryRevision) }
+      previousSteers, steer, append, confirmedOperations, takeoverResume, partialReports, memory: memoryAt(db, task.memoryRevision) }
   })
 }
 

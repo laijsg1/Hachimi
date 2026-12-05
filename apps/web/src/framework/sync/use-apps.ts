@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Connection } from '../storage.ts'
 import type { AppsApi } from './apps-api.ts'
-import { useComposioCatalog } from './use-composio-catalog.ts'
+import { clearComposioCatalog, useComposioCatalog } from './use-composio-catalog.ts'
 import { createGatewayApi, GatewayError } from './gateway-api.ts'
 
 const messages: Readonly<Record<string, string>> = {
@@ -17,71 +17,95 @@ const messages: Readonly<Record<string, string>> = {
 }
 
 type Data = Awaited<ReturnType<AppsApi['composio']>>
+const accountCache = new Map<string, Data>()
 
 const read = (api: AppsApi) => api.composio()
 
 export function useApps({ serverUrl, bearerToken }: Connection, connected: boolean, revision: number) {
-  const [data, setData] = useState<Data>()
+  const identity = JSON.stringify([serverUrl, bearerToken])
+  const [state, setState] = useState<{ identity: string; data: Data }>()
+  const [validated, setValidated] = useState('')
+  const data = connected ? (state?.identity === identity ? state.data : accountCache.get(identity)) : undefined
+  const setData = useCallback((value: Data | undefined) => {
+    if (value) { accountCache.set(identity, value); setState({ identity, data: value }) }
+    else { accountCache.delete(identity); setState(undefined) }
+  }, [identity])
   const [error, setError] = useState('')
   const [catalogRevision, setCatalogRevision] = useState(0)
   const [locked, setLocked] = useState(false)
   const [busy, setBusy] = useState(false)
   const active = useRef(false)
+  const securityVersion = useRef(0)
   const loadedRevision = useRef(revision)
   const lifetime = useRef<{ controller: AbortController; api: AppsApi }>(null)
 
-  const catalog = useComposioCatalog({ serverUrl, bearerToken }, connected && !locked && data?.managedBroker === true, catalogRevision)
-
   const failure = useCallback((error: unknown) => {
     const code = error instanceof GatewayError ? error.code : undefined
+    if (code === 'vault_locked' || (error instanceof GatewayError && error.status === 401)) {
+      securityVersion.current += 1
+      setData(undefined)
+      clearComposioCatalog(identity)
+    }
     setLocked(code === 'vault_locked')
     setError(code === 'vault_locked' ? '' : code && Object.hasOwn(messages, code) ? messages[code]! : '应用请求失败，请检查输入后重试。')
-  }, [])
+  }, [identity, setData])
+
+  const catalog = useComposioCatalog({ serverUrl, bearerToken }, connected && !locked && data?.managedBroker === true, catalogRevision, failure)
 
   useEffect(() => {
-    if (!connected) return
+    if (!connected) { setData(undefined); clearComposioCatalog(identity); setValidated(''); return }
     const controller = new AbortController()
-    setData(undefined)
     setError('')
     setLocked(false)
+    setValidated('')
     setBusy(true)
     const api = createGatewayApi(serverUrl, bearerToken, controller.signal).apps
+    const version = securityVersion.current
     lifetime.current = { controller, api }
     active.current = true
     void read(api).then((next) => {
-      if (!controller.signal.aborted) setData(next)
+      if (!controller.signal.aborted && securityVersion.current === version) setData(next)
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) failure(error)
+      if (!controller.signal.aborted && securityVersion.current === version) failure(error)
     }).finally(() => {
       if (!controller.signal.aborted) {
         active.current = false
         setBusy(false)
+        setValidated(identity)
       }
     })
     return () => { controller.abort(); lifetime.current = null; active.current = false }
-  }, [serverUrl, bearerToken, connected, failure])
+  }, [serverUrl, bearerToken, connected, failure, identity, setData])
 
   const run = useCallback(async <T,>(action: (api: AppsApi) => Promise<T>, refresh = true): Promise<{ value: T } | undefined> => {
     const current = lifetime.current
     if (active.current || !current) return
     const { api, controller } = current
+    const version = securityVersion.current
     active.current = true
     setBusy(true)
     setError('')
     try {
       const value = await action(api)
       const next = refresh ? await read(api) : undefined
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || securityVersion.current !== version) return
       if (next) setData(next)
       setLocked(false)
       return { value }
     } catch (error) {
-      if (!controller.signal.aborted) {
-        if (refresh) {
-          const next = await read(api).catch(() => undefined)
-          if (!controller.signal.aborted && next) setData(next)
+      if (!controller.signal.aborted && securityVersion.current === version) {
+        let denied = error instanceof GatewayError && (error.code === 'vault_locked' || error.status === 401)
+        if (denied) failure(error)
+        if (refresh && !denied) {
+          const next = await read(api).catch((readError: unknown) => {
+            if (readError instanceof GatewayError && (readError.code === 'vault_locked' || readError.status === 401)) {
+              denied = true
+              if (!controller.signal.aborted) failure(readError)
+            }
+          })
+          if (!controller.signal.aborted && securityVersion.current === version && next) setData(next)
         }
-        if (!controller.signal.aborted) failure(error)
+        if (!denied && !controller.signal.aborted) failure(error)
       }
     } finally {
       if (!controller.signal.aborted) {
@@ -89,25 +113,25 @@ export function useApps({ serverUrl, bearerToken }: Connection, connected: boole
         setBusy(false)
       }
     }
-  }, [failure])
+  }, [failure, setData])
 
   const reload = useCallback(async () => {
-    const result = await run(read, false)
+    const result = await run((api) => api.composio({ refresh: true }), false)
     if (result) setData(result.value)
-  }, [run])
+  }, [run, setData])
 
   useEffect(() => {
     if (!connected || busy || active.current || loadedRevision.current === revision) return
     loadedRevision.current = revision
-    void reload()
-  }, [connected, busy, revision, reload])
+    void run(read, false).then((result) => { if (result) setData(result.value) })
+  }, [connected, busy, revision, run, setData])
 
   function refresh() {
     setCatalogRevision((value) => value + 1)
     return reload()
   }
 
-  return { data, error, busy, locked, run, reload: refresh, catalog }
+  return { data, error, busy: busy || (connected && validated !== identity), locked, run, reload: refresh, catalog }
 }
 
 export type AppsModel = ReturnType<typeof useApps>

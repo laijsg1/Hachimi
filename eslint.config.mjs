@@ -1,6 +1,7 @@
 import eslintComments from '@eslint-community/eslint-plugin-eslint-comments'
 import reactHooks from 'eslint-plugin-react-hooks'
 import tseslint from 'typescript-eslint'
+import { nestedWorktreeGlobs } from './tools/guards/nested-worktrees.mjs'
 import hachimi from './tools/guards/eslint-plugin.mjs'
 import { launcher, rootIgnores, sourceFiles, sqliteDirectories, testLauncher } from './tools/guards/policy.mjs'
 
@@ -27,7 +28,7 @@ const evalBoundaryRules = [
 ]
 
 export default [
-  { ignores: rootIgnores },
+  { ignores: [...rootIgnores, ...await nestedWorktreeGlobs()] },
   {
     files: [sourceFiles],
     linterOptions: { reportUnusedDisableDirectives: 'error', reportUnusedInlineConfigs: 'error' },

@@ -27,7 +27,12 @@ import { contextEnvelope } from './context-envelope.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import { WorkbenchError } from './workbench-error.ts'
 
-type Admitted = { turn: TurnV2; message: MessageV2; cancellation?: NonNullable<ReturnType<typeof import('../db/task-cancellation.ts').cancelTaskInTransaction>> }
+type Admitted = {
+  turn: TurnV2
+  message: MessageV2
+  cancellation?: NonNullable<ReturnType<typeof import('../db/task-cancellation.ts').cancelTaskInTransaction>>
+  waitsSuperseded?: boolean
+}
 type ProjectDirectory = { cwd: string; branchLabel: string | null }
 
 export type TaskThreadHooks = {
@@ -250,7 +255,7 @@ export function createTaskThreadOrchestrator(ctx: {
       const target = owned(id)
       const result = admitTaskThreadCompact(db, sessionId, target.sessionId, request, { now: Date.now(), runEpoch: epoch })
       if (result.result !== 'created' && result.result !== 'existing') return rejected(result.result)
-      if (result.result === 'created') ctx.admitted({ turn: result.turn, message: result.message })
+      if (result.result === 'created') ctx.admitted({ turn: result.turn, message: result.message, waitsSuperseded: result.waitsSuperseded })
       return { message: result.message, turn: result.turn }
     },
     stop(id: string, target: string, generation: number, instruction?: string) {

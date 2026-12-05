@@ -446,15 +446,30 @@
 }
 
 .dot-drawer[data-side="bottom"] {
-  inset: auto 0 0;
+  inset: auto 0 var(--drawer-bottom-inset, 0px);
   width: 100%;
   max-width: none;
   height: auto;
-  max-height: min(75dvh, 640px);
+  max-height: min(75dvh, 640px, calc(var(--drawer-viewport-height, 100dvh) - 24px));
   margin: 0;
   border-radius: 22px 22px 0 0;
   padding-block-end: env(safe-area-inset-bottom);
   animation-name: task-sheet-enter;
+}
+
+.dot-drawer[data-side="bottom"][open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.dot-drawer[data-side="bottom"][data-keyboard-open] {
+  padding-block-end: 0;
+}
+
+.dot-drawer[data-side="bottom"] .drawer-layout {
+  flex: 1;
+  min-height: 0;
+  height: auto;
 }
 
 @media (width < 960px) {

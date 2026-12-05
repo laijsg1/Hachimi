@@ -1,6 +1,13 @@
+import { desktopTakeoverReasonSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import { loginFillInput, totpFillInput, vaultLoginsInput } from './vault-browser-fill.ts'
+
+export const takeoverRequestInput = z.strictObject({
+  reason: desktopTakeoverReasonSchema,
+  summary: z.string().max(200).optional(),
+})
+const { $schema: _, ...takeoverInputSchema } = z.toJSONSchema(takeoverRequestInput, { io: 'input' })
 
 export const browserTool = /^browser_[a-z0-9_]+$/u
 export const allowedDesktopBrowserTools = new Set<string>([
@@ -35,6 +42,13 @@ const vaultTools = [
   { name: 'browser_fill_vault_login', description: '在当前 HTTPS 网页填充指定保险库登录项的账号与密码。可指定 CSS 选择器，也可指定登录按钮。', inputSchema: z.toJSONSchema(loginFillInput) },
   { name: 'browser_fill_vault_totp', description: '在当前 HTTPS 网页填充指定保险库登录项的动态验证码。可指定验证码输入框的 CSS 选择器。', inputSchema: z.toJSONSchema(totpFillInput) },
 ] satisfies DesktopToolManifest
+const takeoverTools = [
+  {
+    name: 'browser_request_human_takeover',
+    description: '当当前网页遇到无法自动处理的登录、人机验证、硬件密钥、短信或邮箱验证码等需要用户在云电脑中亲自操作的步骤时调用，登记等待人工接管。调用后请简短告知用户需要完成的操作并立即结束本轮。',
+    inputSchema: takeoverInputSchema,
+  },
+] satisfies DesktopToolManifest
 
 export async function discoverDesktopTools(bridge: DesktopMcpBridge, parent: AbortSignal): Promise<DesktopToolManifest> {
   const signal = AbortSignal.any([parent, AbortSignal.timeout(15_000)])
@@ -46,7 +60,8 @@ export async function discoverDesktopTools(bridge: DesktopMcpBridge, parent: Abo
     do {
       const listed = page.parse(await session.listTools(signal, cursor ? { cursor } : {}))
       for (const tool of listed.tools) {
-        if (!allowedDesktopBrowserTools.has(tool.name) || vaultTools.some(({ name }) => name === tool.name)) continue
+        if (!allowedDesktopBrowserTools.has(tool.name) || vaultTools.some(({ name }) => name === tool.name)
+          || takeoverTools.some(({ name }) => name === tool.name)) continue
         if (tools.has(tool.name)) throw new Error('desktop_mcp_duplicate_tools')
         tools.set(tool.name, tool)
       }
@@ -57,7 +72,7 @@ export async function discoverDesktopTools(bridge: DesktopMcpBridge, parent: Abo
       }
     } while (cursor)
     if (!tools.size) return []
-    return [...tools.values(), ...(tools.has('browser_evaluate') ? vaultTools : vaultTools.slice(0, 1))]
+    return [...tools.values(), ...(tools.has('browser_evaluate') ? vaultTools : vaultTools.slice(0, 1)), ...takeoverTools]
   } finally {
     await session.close()
   }

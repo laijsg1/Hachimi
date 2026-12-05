@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
 import type { IncomingMessage, Server } from 'node:http'
@@ -11,6 +11,9 @@ import { createComposioClient } from '../src/composio.ts'
 import { createHandler } from '../src/handler.ts'
 import { createBrokerServer } from '../src/main.ts'
 import { openStore } from '../src/db/store.ts'
+import { openD1Store } from '../src/db/d1-store.ts'
+import type { D1DatabaseLike } from '../src/db/d1-store.ts'
+import worker, { clearWorkerCatalogCache } from '../src/worker.ts'
 
 const allowedOrigin = 'https://gateway.example.test'
 const toolkit = {
@@ -116,6 +119,7 @@ async function fixture(t: TestContext, options: {
     await rm(directory, { recursive: true, force: true })
   })
   const base = await listen(createBrokerServer(createHandler({
+    timingSafeEqual,
     store: {
       insert: (...args) => store.insert(...args),
       authenticate: (...args) => store.authenticate(...args),
@@ -159,6 +163,212 @@ async function fixture(t: TestContext, options: {
 function sha256(value: string) {
   return createHash('sha256').update(value).digest('hex')
 }
+
+test('D1 authentication throttles touches atomically and maps failures to 503', async () => {
+  let failed = false
+  let lastSeen = 0
+  let storedHash = ''
+  let touchSql = ''
+  let touchCalls = 0
+  const d1: D1DatabaseLike = { prepare(sql) {
+    return { bind(...values) {
+      return { bind() { throw new Error('unexpected bind') },
+        async first<T>() {
+          if (failed) throw new Error('offline')
+          return (values[0] === storedHash ? { id: 'id', token_hash: storedHash, composioUserId: 'user', lastSeenAtMs: lastSeen } : null) as T | null
+        },
+        async run() {
+          if (failed) throw new Error('offline')
+          if (sql.startsWith('INSERT')) { storedHash = String(values[1]); lastSeen = Number(values[4]) }
+          else {
+            touchCalls += 1
+            touchSql = sql
+            if (lastSeen <= Number(values[2])) lastSeen = Math.max(lastSeen, Number(values[0]))
+          }
+        },
+      }
+    }, async first<T>() { throw new Error('unbound') }, async run() { throw new Error('unbound') } }
+  } }
+  const scheduled: Promise<void>[] = []
+  const store = openD1Store(d1, { timingSafeEqual, schedule: (promise) => scheduled.push(promise) })
+  const hash = sha256('token')
+  await store.insert({ id: 'id', composioUserId: 'user' }, hash, 100)
+  assert.equal(await store.authenticate(sha256('unknown'), 3_600_101), undefined)
+  assert.deepEqual(await store.authenticate(hash, 3_600_101), { id: 'id', composioUserId: 'user' })
+  await Promise.all(scheduled)
+  assert.equal(lastSeen, 3_600_101)
+  assert.equal(touchCalls, 1)
+  assert.match(touchSql, /last_seen_at_ms = max\(last_seen_at_ms, \?\).*last_seen_at_ms <= \?/u)
+  await store.authenticate(hash, 3_600_102)
+  await Promise.all(scheduled)
+  assert.equal(lastSeen, 3_600_101)
+  assert.equal(touchCalls, 1)
+  failed = true
+  const handler = createHandler({ store, timingSafeEqual, composio: createComposioClient(undefined) })
+  const response = await handler(new Request('https://broker.test/v1/me', { headers: { authorization: 'Bearer ' + 'a'.repeat(64) } }))
+  assert.equal(response.status, 503)
+  assert.deepEqual(await response.json(), { error: 'store_unavailable' })
+})
+
+test('registration token is required by Node handler and Worker', async () => {
+  const token = 'registration-secret'
+  const store = { insert() {}, authenticate() { return undefined } }
+  const handler = createHandler({ store, timingSafeEqual, composio: createComposioClient(undefined), registrationToken: token })
+  const request = (value?: string) => new Request('https://broker.test/v1/installations', { method: 'POST',
+    headers: value ? { 'x-broker-registration-token': value } : undefined })
+  assert.equal((await handler(request())).status, 403)
+  assert.equal((await handler(request('wrong'))).status, 403)
+  assert.equal((await handler(request(token))).status, 201)
+  const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: typeof timingSafeEqual }
+  subtle.timingSafeEqual = timingSafeEqual
+  const db: D1DatabaseLike = { prepare() { return { bind() { return this }, async first<T>() { return null as T | null }, async run() {} } } }
+  const env = { DB: db, BROKER_REGISTRATION_TOKEN: token }
+  const ctx = { waitUntil(_promise: Promise<unknown>) {} }
+  try {
+    assert.equal((await worker.fetch(request('wrong'), env, ctx)).status, 403)
+    assert.equal((await worker.fetch(request(token), env, ctx)).status, 201)
+    const emptyStreamRequest = new Request('https://broker.test/v1/installations', {
+      method: 'POST',
+      headers: { 'x-broker-registration-token': token },
+      body: new ReadableStream({ start(controller) { controller.close() } }),
+      duplex: 'half',
+    } as RequestInit)
+    assert.equal((await worker.fetch(emptyStreamRequest, env, ctx)).status, 201)
+    const nonEmptyNoType = new Request('https://broker.test/v1/installations', {
+      method: 'POST',
+      headers: { 'x-broker-registration-token': token },
+      body: new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('{}')); controller.close() } }),
+      duplex: 'half',
+    } as RequestInit)
+    assert.equal((await worker.fetch(nonEmptyNoType, env, ctx)).status, 415)
+  } finally { delete subtle.timingSafeEqual }
+})
+
+test('Worker enforces rate limits, honors disabled_at_ms, and caches public toolkits', async (t) => {
+  clearWorkerCatalogCache()
+  let upstreamToolkits = 0
+  let upstreamAccounts = 0
+  const apiKey = 'ak_worker_rate_limit_test'
+  const upstreamBase = await listen(createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://mock')
+    if (url.pathname === '/api/v3/toolkits') {
+      upstreamToolkits += 1
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ items: [toolkit] }))
+      return
+    }
+    if (url.pathname === '/api/v3/connected_accounts') {
+      upstreamAccounts += 1
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ items: [] }))
+      return
+    }
+    res.writeHead(404).end()
+  }), t)
+
+  const rows = new Map<string, { id: string; token_hash: string; composio_user_id: string; last_seen_at_ms: number; disabled_at_ms: number | null }>()
+  const db: D1DatabaseLike = { prepare(sql) {
+    return { bind(...values) {
+      return {
+        bind() { throw new Error('unexpected') },
+        async first<T>() {
+          return (rows.get(String(values[0])) ?? null) as T | null
+        },
+        async run() {
+          if (sql.startsWith('INSERT')) {
+            rows.set(String(values[1]), {
+              id: String(values[0]),
+              token_hash: String(values[1]),
+              composio_user_id: String(values[2]),
+              last_seen_at_ms: Number(values[4]),
+              disabled_at_ms: null,
+            })
+          }
+        },
+      }
+    }, async first<T>() { throw new Error('unbound') }, async run() { throw new Error('unbound') } }
+  } }
+
+  function counter(max: number) {
+    const counts = new Map<string, number>()
+    return {
+      async limit({ key }: { key: string }) {
+        const next = (counts.get(key) ?? 0) + 1
+        counts.set(key, next)
+        return { success: next <= max }
+      },
+    }
+  }
+
+  const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: typeof timingSafeEqual }
+  subtle.timingSafeEqual = timingSafeEqual
+  const ctx = { waitUntil(_promise: Promise<unknown>) {} }
+  const env = {
+    DB: db,
+    COMPOSIO_API_KEY: apiKey,
+    COMPOSIO_API_BASE: upstreamBase + '/api/v3',
+    REGISTRATION_LIMITER: counter(1),
+    API_LIMITER: counter(4),
+    UPSTREAM_GLOBAL_LIMITER: counter(2),
+  }
+  try {
+    const reg1 = await worker.fetch(new Request('https://broker.test/v1/installations', {
+      method: 'POST', headers: { 'cf-connecting-ip': '203.0.113.1' },
+    }), env, ctx)
+    assert.equal(reg1.status, 201)
+    const { token } = await reg1.json() as { installationId: string; token: string }
+
+    // Second registration from same IP hits REGISTRATION_LIMITER -> 429
+    const reg2 = await worker.fetch(new Request('https://broker.test/v1/installations', {
+      method: 'POST', headers: { 'cf-connecting-ip': '203.0.113.1' },
+    }), env, ctx)
+    assert.equal(reg2.status, 429)
+    assert.equal(reg2.headers.get('retry-after'), '60')
+
+    // First toolkits hits upstream (1/2 global), second hits isolate cache (still 1/2 global)
+    const headers = { authorization: 'Bearer ' + token }
+    assert.equal((await worker.fetch(new Request('https://broker.test/v1/toolkits?limit=10', { headers }), env, ctx)).status, 200)
+    assert.equal((await worker.fetch(new Request('https://broker.test/v1/toolkits?limit=10', { headers }), env, ctx)).status, 200)
+    assert.equal(upstreamToolkits, 1)
+
+    // Accounts consumes 2nd/2 global; next accounts hits UPSTREAM_GLOBAL_LIMITER -> 429
+    assert.equal((await worker.fetch(new Request('https://broker.test/v1/accounts', { headers }), env, ctx)).status, 200)
+    assert.equal(upstreamAccounts, 1)
+    const globalLimited = await worker.fetch(new Request('https://broker.test/v1/accounts', { headers }), env, ctx)
+    assert.equal(globalLimited.status, 429)
+    assert.equal(globalLimited.headers.get('retry-after'), '60')
+
+    // 5th authenticated request hits API_LIMITER -> 429
+    const apiLimited = await worker.fetch(new Request('https://broker.test/v1/me', { headers }), env, ctx)
+    assert.equal(apiLimited.status, 429)
+
+    // Disabled installation is rejected with 401 before API limiter
+    const row = rows.get(sha256(token))!
+    row.disabled_at_ms = Date.now()
+    const disabled = await worker.fetch(new Request('https://broker.test/v1/me', { headers }), env, ctx)
+    assert.equal(disabled.status, 401)
+  } finally {
+    delete subtle.timingSafeEqual
+    clearWorkerCatalogCache()
+  }
+})
+
+test('Worker runtime dependency graph contains no Node imports', async () => {
+  const pending = [new URL('../src/worker.ts', import.meta.url)]
+  const visited = new Set<string>()
+  while (pending.length) {
+    const file = pending.pop()!
+    if (visited.has(file.href)) continue
+    visited.add(file.href)
+    const source = await readFile(file, 'utf8')
+    const runtimeImports = source.matchAll(/^import\s+(?!type\b)[\s\S]*?\sfrom\s+['"]([^'"]+)['"]/gmu)
+    for (const match of runtimeImports) {
+      const specifier = match[1]!
+      assert.equal(specifier.startsWith('node:'), false, file.pathname)
+      assert.equal(specifier.startsWith('.'), true, file.pathname)
+      pending.push(new URL(specifier, file))
+    }
+  }
+  assert.ok(visited.size > 3)
+})
 
 test('registration mints independent tokens, stores only SHA-256, and survives a database reopen', async (t) => {
   const api = await fixture(t)

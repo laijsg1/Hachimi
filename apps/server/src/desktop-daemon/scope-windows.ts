@@ -68,6 +68,7 @@ export class ScopeWindows {
   private readonly cdpWindowToXid = new Map<number, number>()
   protected readonly mainXids = new Set<number>()
   private readonly pendingCreateTargets = new Set<string>()
+  private readonly loadEmitTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
   private windowCreateTail: Promise<void> = Promise.resolve()
   private readonly focusVerifyTimeoutMs: number
@@ -127,7 +128,13 @@ export class ScopeWindows {
     })
   }
 
+  protected clearLoadEmitTimers() {
+    for (const timer of this.loadEmitTimers.values()) clearTimeout(timer)
+    this.loadEmitTimers.clear()
+  }
+
   protected resetBrowserRuntimeState() {
+    this.clearLoadEmitTimers()
     this.targets.clear()
     this.targetByFrameId.clear()
     this.cdpWindowToXid.clear()
@@ -398,6 +405,18 @@ export class ScopeWindows {
       }).catch(() => undefined)
     })
 
+    page.on('load', () => {
+      if (this.targets.get(targetId) !== tracked) return
+      const existing = this.loadEmitTimers.get(targetId)
+      if (existing) clearTimeout(existing)
+      const timer = setTimeout(() => {
+        this.loadEmitTimers.delete(targetId)
+        if (this.targets.get(targetId) === tracked) this.emitViewsChanged()
+      }, 500)
+      timer.unref()
+      this.loadEmitTimers.set(targetId, timer)
+    })
+
     page.on('close', () => {
       if (this.targets.get(targetId) === tracked) this.unregisterTarget(targetId)
     })
@@ -406,6 +425,11 @@ export class ScopeWindows {
   }
 
   protected unregisterTarget(targetId: string) {
+    const loadTimer = this.loadEmitTimers.get(targetId)
+    if (loadTimer) {
+      clearTimeout(loadTimer)
+      this.loadEmitTimers.delete(targetId)
+    }
     const tracked = this.targets.get(targetId)
     if (!tracked) return
     this.targets.delete(targetId)

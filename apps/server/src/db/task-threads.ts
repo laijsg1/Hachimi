@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { transaction } from './database.ts'
 import { limitBytes } from './context-text.ts'
+import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
 import { readModelCapability } from './model-capabilities.ts'
@@ -156,7 +157,7 @@ export function setTaskThreadMaintenanceStatusLabel(db: DatabaseSync, sessionId:
 
 // A thread shares one cache chain across independent requests. Only the consuming turn establishes membership.
 function settledThreadMessage(db: DatabaseSync) {
-  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) < 25) return `(m.turn_id IS NULL OR EXISTS (
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) < interactiveSubsessionVersion) return `(m.turn_id IS NULL OR EXISTS (
     SELECT 1 FROM turns t WHERE t.id=m.turn_id AND t.execution_status='completed'))`
   const userOrAutoReply = supervisorSchemaAvailable(db)
     ? `(m.role='user' OR (m.role='system' AND m.kind IS NULL AND EXISTS (SELECT 1 FROM task_thread_auto_replies ar WHERE ar.message_id=m.id)))`

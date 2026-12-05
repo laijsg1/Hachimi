@@ -1,6 +1,7 @@
 import type { AmbientGrant, AmbientSource } from '../db/ambient.ts'
 import { compatibleAmbientSource } from '../db/ambient.ts'
 import type { AmbientBudget } from '../db/ambient-backfill.ts'
+import type { OutboundHttp } from '../security/outbound-http.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import { createAmbientProjection } from './broker-projection.ts'
 import { BrokerError } from './broker-http.ts'
@@ -8,7 +9,7 @@ import { withRedactor } from './connector-redaction.ts'
 import type { StoredTool } from './connector-tools.ts'
 import type { AmbientReader } from './ambient-ingest.ts'
 import { ambientAdapter, inboxSentScope, starredSentHint, starredSentScope } from './ambient-sources.ts'
-import { ambientDetail, detailIdArg, supportsRecord } from './ambient-source-details.ts'
+import { ambientDetail, detailIdArg, downloadDriveFile, supportsRecord } from './ambient-source-details.ts'
 import { nextToken, packet, toolArg, validObjectId, withinSourceWindow } from './ambient-source-types.ts'
 import type { AmbientRecord, ReadWindow } from './ambient-source-types.ts'
 
@@ -101,7 +102,22 @@ function groupRecords(records: AmbientRecord[]) {
   return [...groups.values()]
 }
 
-export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], denied: () => void, credentials?: readonly string[]) {
+function s3UrlRedactions(raw: string) {
+  try {
+    const url = new URL(raw)
+    return [
+      raw,
+      ...(url.pathname.length > 1 ? [url.origin + url.pathname] : []),
+      ...(url.search.length > 1 ? [url.search.slice(1)] : []),
+    ]
+  } catch {
+    return [raw]
+  }
+}
+
+export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], denied: () => void, credentials?: readonly string[],
+  outbound?: OutboundHttp,
+) {
   const projection = createAmbientProjection()
   function match(grant: AmbientGrant) {
     return list().find(({ source }) => compatibleAmbientSource(grant, source))
@@ -157,19 +173,29 @@ export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], d
         return record && { isPrivate: record.privateRepository ? true : record.publicRepository ? false : undefined,
           publicRepository: publicNames.get(record) }
       },
+      canPrefetch: (row) => {
+        const record = handles.get(row)
+        return Boolean(record && adapter.prefetchDetail === true && details.some((candidate) => supportsRecord(candidate, record)))
+      },
       async detail(row) {
         const record = handles.get(row)
         if (!record) return
         const tool = details.find((candidate) => supportsRecord(candidate, record))
-        const text = tool ? await ambientDetail(record, tool, grant.scope, window, detailRead)
+        let usedS3Url: string | undefined
+        const download = outbound ? (url: string) => {
+          usedS3Url = url
+          return downloadDriveFile(url, outbound, signal, fence)
+        } : undefined
+        const text = tool ? await ambientDetail(record, tool, grant.scope, window, detailRead, download)
           : details.length === 0 ? record.bodyText : undefined
         if (!text) return
         fence()
+        const extraCredentials = usedS3Url ? s3UrlRedactions(usedS3Url) : []
         return withRedactor(vault, (redact) => {
           projection.register(binding, { bodyText: 'bodyText' })
           try { return projection.project(binding, [{ bodyText: text }], redact, true)[0]?.bodyText }
           finally { projection.remove(binding) }
-        }, { credentials })
+        }, { credentials: extraCredentials.length ? [...(credentials ?? []), ...extraCredentials] : credentials })
       },
     }
   }

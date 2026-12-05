@@ -3,12 +3,14 @@ import { memoryRevision } from './memory-items.ts'
 import { settleCancelledRouter } from './router-sessions.ts'
 import type { RouterCancellationProof } from './router-sessions.ts'
 import { ensureTaskChain } from './task-chains.ts'
+import { supersedeTakeoverWaits } from './desktop-takeover.ts'
 import { workerDeliveryUnknown } from './session-bindings.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
 import { cancelTaskInTransaction } from './task-cancellation.ts'
+import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { reconcileModelFeedback } from './model-arm-stats.ts'
 import { freezeModelRouting } from './model-routing-input.ts'
@@ -101,7 +103,7 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
   const consume = db.prepare("UPDATE steer_queue SET status = 'consumed', successor_turn_id = ?, updated_at_ms = ? WHERE id = ?")
   // If the predecessor never sent its delta, the preserved HOME still needs those messages.
   // Transfer their delivery to the new successor so the next hot delta contains each upload once.
-  if (thread && Number(db.prepare('PRAGMA user_version').get()?.user_version) >= 25
+  if (thread && Number(db.prepare('PRAGMA user_version').get()?.user_version) >= interactiveSubsessionVersion
     && db.prepare(`SELECT 1 FROM session_bindings b JOIN task_chain_turns c ON c.chain_id=b.chain_id
       WHERE c.turn_id=? AND b.status='ready'`).get(task.id)
     && !db.prepare(`SELECT 1 FROM session_deliveries
@@ -110,9 +112,10 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
       AND kind='append' AND source_message_id IS NOT NULL AND status='consumed'`).run(successor.id, now, task.id)
   }
   for (const row of rows) consume.run(successor.id, now, row.id ?? null)
-  ensureTaskChain(db, successor, task.id)
+  const chainId = ensureTaskChain(db, successor, task.id)
+  const waitsSuperseded = chainId ? supersedeTakeoverWaits(db, { chainId }, now) > 0 : false
   if (task.source === 'routine') continueRoutineRun(db, task.id, successor.id)
-  return successor
+  return { successor, waitsSuperseded }
 }
 
 type WorkerReply = NonNullable<Parameters<typeof terminalTask>[5]>
@@ -216,9 +219,14 @@ export function settleCancellation(db: DatabaseSync, task: TurnV2, now: number, 
       cancelRouterDecision(db, task, now)
     }
     const heldSteerInstruction = uncertain ? holdPendingSteers(db, task, now, result.message) : undefined
-    const successor = uncertain ? undefined : continueSteer(db, task, now, epoch)
+    const steered = uncertain ? undefined : continueSteer(db, task, now, epoch)
     settleContextEntry(db, task.sessionId, task.userMessageId, now)
-    return { ...result, successor, ...(heldSteerInstruction !== undefined && { heldSteerInstruction }) }
+    return {
+      ...result,
+      successor: steered?.successor,
+      ...(steered?.waitsSuperseded && { waitsSuperseded: true }),
+      ...(heldSteerInstruction !== undefined && { heldSteerInstruction }),
+    }
   })
 }
 

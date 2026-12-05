@@ -78,32 +78,41 @@ const slack: SourceAdapter = {
   },
 }
 
+export function normalizeMime(mime: unknown) {
+  const value = string(mime)?.split(';', 1)[0]?.trim().toLowerCase()
+  return value || undefined
+}
+
+const driveTextMimes = new Set(['text/plain', 'text/markdown', 'text/x-markdown', 'application/octet-stream'])
+const driveQueryMimes = [docsMime, slidesMime, 'application/pdf', 'text/markdown', 'text/x-markdown', 'text/plain', 'application/octet-stream']
+
 function driveFormat(mime: unknown, name: string, scope: string) {
-  if (mime === docsMime) return 'docs'
+  const normalized = normalizeMime(mime)
+  if (normalized === docsMime) return 'docs'
   if (scope === oldDrive) return
-  if (mime === slidesMime) return 'slides'
-  if (mime === 'application/pdf') return 'pdf'
-  if (/\.(md|txt)$/iu.test(name) && ['text/plain', 'text/markdown', 'application/octet-stream'].includes(String(mime))) return 'text'
+  if (normalized === slidesMime) return 'slides'
+  if (normalized === 'application/pdf') return 'pdf'
+  if (/\.(md|txt)$/iu.test(name) && normalized && driveTextMimes.has(normalized)) return 'text'
 }
 
 const drive: SourceAdapter = {
   displayName: 'Google Drive', listTools: ['GOOGLEDRIVE_FIND_FILE'], scope: 'drive_recent_files_v3',
   hint: 'Google Drive 近期更改的文档、演示、Markdown、文本与 PDF，PDF 仅读元数据。',
   compatScopes: { [oldDrive]: 'Google Drive 仅读近期更改的 Google 文档。' },
-  optionalDetailTools: ['GOOGLEDRIVE_DOWNLOAD_FILE', 'GOOGLEDRIVE_GET_DOCUMENT'],
+  optionalDetailTools: ['GOOGLEDRIVE_GET_DOCUMENT', 'GOOGLEDRIVE_DOWNLOAD_FILE'],
+  prefetchDetail: true,
   args: ({ after, until, token }, scope, properties) => {
-    const format = scope === oldDrive ? "mimeType = '" + docsMime + "'" : '(' + [
-      "mimeType = '" + docsMime + "'", "mimeType = '" + slidesMime + "'", "mimeType = 'application/pdf'",
-      "name contains '.md'", "name contains '.txt'", "name contains '.MD'", "name contains '.TXT'",
-    ].join(' or ') + ')'
+    const format = scope === oldDrive
+      ? "mimeType = '" + docsMime + "'"
+      : '(' + driveQueryMimes.map((mime) => "mimeType = '" + mime + "'").join(' or ') + ')'
     return sourceArgs(properties, [
       [['q', 'query'], "trashed = false and " + format + " and modifiedTime >= '" + instant(after) + "' and modifiedTime < '" + instant(until) + "'"],
-      [['page_size', 'pageSize'], 25], [['fields'], 'nextPageToken,files(id,name,description,modifiedTime,mimeType,trashed)'],
+      [['page_size', 'pageSize'], 25], [['fields'], 'nextPageToken,incompleteSearch,files(id,name,description,modifiedTime,mimeType,trashed)'],
       [['page_token', 'pageToken'], token],
     ])
   },
   parse(input, _window, scope) {
-    const { files, nextPageToken } = packet(input)
+    const { files, nextPageToken, incompleteSearch } = packet(input)
     return {
       records: providerRows(files).flatMap((value): AmbientRecord[] => {
         const row = packet(value)
@@ -113,6 +122,7 @@ const drive: SourceAdapter = {
         return id && format && row.trashed !== true ? [{ id, subject, format, recordedAt: dateValue(row.modifiedTime), snippet: string(row.description) }] : []
       }),
       next: nextToken(nextPageToken),
+      limited: incompleteSearch === true,
     }
   },
 }

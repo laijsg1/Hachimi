@@ -17,6 +17,8 @@ export function AppsCenter({ connection, connected, revision }: { connection: Sc
           onClick={() => setTab('apps')}>连接应用</Button>
         <Button type="button" size="sm" variant={tab === 'mcp' ? 'secondary' : 'ghost'} aria-pressed={tab === 'mcp'}
           onClick={() => setTab('mcp')}>自定义 MCP</Button>
+        {connected && tab === 'apps' && <Button type="button" size="sm" variant="ghost" disabled={model.busy}
+          onClick={() => void model.reload()}>刷新</Button>}
       </div>
       {!connected && <p className="text-sm text-muted-foreground">连接网关后可管理应用。</p>}
       {connected && model.locked && <p className="apps-alert" role="alert">保险库已锁定（vault_locked）。恢复网关密钥后刷新页面。</p>}

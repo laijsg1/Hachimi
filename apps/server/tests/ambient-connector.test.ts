@@ -173,7 +173,7 @@ it('downloads selected Drive text, Markdown, Docs and Slides while PDF and forge
   expect(details).toEqual(['source text notes', 'source text plain', 'source text docs', 'source text slides', undefined])
   expect(execute.mock.calls.slice(2).map(([, , args]) => args)).toEqual([
     { file_id: 'notes', ro: true }, { file_id: 'plain', ro: true },
-    { file_id: 'docs', ro: true, mime_type: 'text/plain' }, { file_id: 'slides', ro: true, mime_type: 'text/markdown' },
+    { file_id: 'docs', ro: true, mime_type: 'text/plain' }, { file_id: 'slides', ro: true, mime_type: 'text/plain' },
   ])
 }))
 

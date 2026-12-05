@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { recordManualCronRun, saveCronJob, findCronJob } from '../src/db/cron.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
+import { latestVersion } from '../src/db/migrations.ts'
 import { forgetMemoryItem } from '../src/db/memory-forget.ts'
 import { importLegacyMemory, memoryAt, readMemory } from '../src/db/memory-items.ts'
 import { createTaskThreadInTransaction, existingTaskThreadFromSource, taskThreadSource } from '../src/db/task-thread-admission.ts'
@@ -30,7 +31,7 @@ it('loads inherited source, preserves provenance, and enables title inference fo
     ...preview, sessionId: created.taskThread.sessionId,
   })
   expect(existingTaskThreadFromSource(db, primary.id, answer.id, now)?.taskThread.sessionId).toBe(created.taskThread.sessionId)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 26 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 })
 

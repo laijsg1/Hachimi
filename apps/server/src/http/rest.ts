@@ -146,13 +146,20 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (isTaskThreadPath(pathname)) return taskThreadRoute(request, response, url, gateway)
   if (isWorkbenchPath(pathname)) return workbenchRoute(request, response, url, gateway)
   if (method === 'GET' && pathname === '/api/capabilities') return sendJson(response, 200, { desktopEnabled: Boolean(gateway.desktop) })
-  if (principal && gateway.desktop && method === 'GET' && pathname === '/api/desktop/views') {
-    return desktopRoute(request, response, gateway.desktop, 'views', principal, gateway.auth)
+  if (principal && gateway.desktop && method === 'GET') {
+    if (pathname === '/api/desktop/views') {
+      return desktopRoute(request, response, gateway.desktop, 'views', principal, gateway.auth, gateway.desktopTakeover)
+    }
+    if (pathname === '/api/desktop/waits') {
+      return desktopRoute(request, response, gateway.desktop, 'waits', principal, gateway.auth, gateway.desktopTakeover)
+    }
   }
   if (principal && method === 'POST' && gateway.desktop) {
-    if (pathname === '/api/desktop/focus') return desktopRoute(request, response, gateway.desktop, 'focus', principal, gateway.auth)
-    if (pathname === '/api/desktop/ticket') return desktopRoute(request, response, gateway.desktop, 'ticket', principal, gateway.auth)
-    if (pathname === '/api/desktop/release') return desktopRoute(request, response, gateway.desktop, 'release', principal, gateway.auth)
+    if (pathname === '/api/desktop/focus') return desktopRoute(request, response, gateway.desktop, 'focus', principal, gateway.auth, gateway.desktopTakeover)
+    if (pathname === '/api/desktop/ticket') return desktopRoute(request, response, gateway.desktop, 'ticket', principal, gateway.auth, gateway.desktopTakeover)
+    if (pathname === '/api/desktop/release') return desktopRoute(request, response, gateway.desktop, 'release', principal, gateway.auth, gateway.desktopTakeover)
+    if (pathname === '/api/desktop/resume') return desktopRoute(request, response, gateway.desktop, 'resume', principal, gateway.auth, gateway.desktopTakeover)
+    if (pathname === '/api/desktop/waits/cancel') return desktopRoute(request, response, gateway.desktop, 'cancel_wait', principal, gateway.auth, gateway.desktopTakeover)
   }
   if (principal && method === 'POST' && pathname === '/api/ws-ticket') return sendJson(response, 200, gateway.auth.issueTicket(Date.now(), principal))
   if (isAutomationPath(pathname)) return automationRoute(request, response, pathname, gateway)

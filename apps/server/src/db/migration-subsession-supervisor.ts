@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 
-export const subsessionSupervisorVersion = 26
+export const subsessionSupervisorVersion = 27
 
 export function supervisorSchemaAvailable(db: DatabaseSync) {
   return Number(db.prepare('PRAGMA user_version').get()?.user_version) >= subsessionSupervisorVersion

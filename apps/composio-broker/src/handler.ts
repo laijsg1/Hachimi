@@ -1,7 +1,8 @@
 import { ComposioError } from './composio.ts'
 import type { createComposioClient } from './composio.ts'
 import { BodyLimitError, identifier, object, readJson } from './json.ts'
-import type { InstallationStore } from './db/store.ts'
+import { StoreUnavailableError } from './store-types.ts'
+import type { InstallationStore, RateLimiter, RateLimiters, TimingSafeEqual } from './store-types.ts'
 
 const tokenPattern = /^Bearer ([a-f0-9]{64})$/iu
 const maxBodyBytes = 64 * 1024
@@ -14,13 +15,16 @@ const routeMethods = new Map([
   ['/v1/accounts/connect', 'POST'],
   ['/v1/tools/execute', 'POST'],
 ])
-const allowedRequestHeaders = new Set(['authorization', 'content-type'])
+const allowedRequestHeaders = new Set(['authorization', 'content-type', 'x-broker-registration-token'])
 
 type HandlerOptions = {
   store: InstallationStore
   composio: ReturnType<typeof createComposioClient>
+  timingSafeEqual: TimingSafeEqual
   registrationClosed?: boolean
+  registrationToken?: string
   allowedOrigins?: ReadonlySet<string>
+  rateLimiters?: RateLimiters
 }
 
 class HttpError extends Error {
@@ -36,8 +40,14 @@ function json(data: unknown, status = 200, headers?: Record<string, string>) {
   return Response.json(data, { status, headers })
 }
 
-function error(code: string, status: number) {
-  return json({ error: code }, status)
+function error(code: string, status: number, headers?: Record<string, string>) {
+  return json({ error: code }, status, headers)
+}
+
+async function checkRateLimit(limiter: RateLimiter | undefined, key: string) {
+  if (!limiter) return
+  const result = await limiter.limit({ key })
+  if (!result.success) throw new HttpError(429, 'rate_limited')
 }
 
 function hex(bytes: Uint8Array) {
@@ -50,12 +60,33 @@ async function digest(value: string) {
 
 async function jsonBody(request: Request, optional = false) {
   if (optional && !request.body) return {}
-  const contentType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
+  const length = request.headers.get('content-length')
   const encoding = request.headers.get('content-encoding')
-  if (contentType !== 'application/json' || (encoding && encoding.toLowerCase() !== 'identity')) {
+  if (optional && length === '0' && !request.headers.get('transfer-encoding') && (!encoding || encoding.toLowerCase() === 'identity')) {
+    await request.body?.cancel()
+    return {}
+  }
+  const contentType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
+  if (encoding && encoding.toLowerCase() !== 'identity') {
     throw new HttpError(415, 'unsupported_media_type')
   }
-  const length = request.headers.get('content-length')
+  if (optional && !contentType) {
+    const reader = request.body!.getReader()
+    try {
+      const first = await reader.read()
+      if (first.done || first.value.byteLength === 0) {
+        const next = first.done ? first : await reader.read()
+        if (next.done) return {}
+      }
+    } finally {
+      void reader.cancel().catch(() => undefined)
+      reader.releaseLock()
+    }
+    throw new HttpError(415, 'unsupported_media_type')
+  }
+  if (contentType !== 'application/json') {
+    throw new HttpError(415, 'unsupported_media_type')
+  }
   if (length !== null && (!/^\d+$/u.test(length) || Number(length) > maxBodyBytes)) {
     throw new HttpError(413, 'body_too_large')
   }
@@ -93,7 +124,7 @@ function preflight(request: Request, method: string) {
   }
   return new Response(null, { status: 204, headers: {
     'access-control-allow-methods': method,
-    'access-control-allow-headers': 'authorization, content-type',
+    'access-control-allow-headers': 'authorization, content-type, x-broker-registration-token',
   } })
 }
 
@@ -105,9 +136,17 @@ function withHeaders(response: Response, origin?: string) {
   return response
 }
 
-export function createHandler({ store, composio, registrationClosed = false, allowedOrigins }: HandlerOptions) {
+export function createHandler({ store, composio, timingSafeEqual, registrationClosed = false, registrationToken, allowedOrigins, rateLimiters }: HandlerOptions) {
   async function register(request: Request) {
     if (registrationClosed) return error('registration_closed', 403)
+    const clientIp = request.headers.get('cf-connecting-ip')?.trim() || 'unknown'
+    await checkRateLimit(rateLimiters?.registration, await digest('reg:' + clientIp))
+    if (registrationToken) {
+      const encode = new TextEncoder()
+      const expected = new Uint8Array(await crypto.subtle.digest('SHA-256', encode.encode(registrationToken)))
+      const actual = new Uint8Array(await crypto.subtle.digest('SHA-256', encode.encode(request.headers.get('x-broker-registration-token') ?? '')))
+      if (!timingSafeEqual(expected, actual)) return error('registration_forbidden', 403)
+    }
     await jsonBody(request, true)
     const token = hex(crypto.getRandomValues(new Uint8Array(32)))
     const installation = { id: crypto.randomUUID(), composioUserId: 'hachimi_' + crypto.randomUUID() }
@@ -123,6 +162,7 @@ export function createHandler({ store, composio, registrationClosed = false, all
     const token = tokenPattern.exec(request.headers.get('authorization') ?? '')?.[1]
     const installation = token && await store.authenticate(await digest(token), Date.now())
     if (!installation) return json({ error: 'unauthorized' }, 401, { 'www-authenticate': 'Bearer' })
+    await checkRateLimit(rateLimiters?.api, installation.id)
 
     const userId = installation.composioUserId
     switch (path) {
@@ -173,8 +213,11 @@ export function createHandler({ store, composio, registrationClosed = false, all
       else if (request.method !== method) response = json({ error: 'method_not_allowed' }, 405, { allow: method })
       else response = await route(request, url, accountPath?.[1])
     } catch (cause) {
-      response = cause instanceof HttpError ? error(cause.message, cause.status)
-        : cause instanceof ComposioError ? error(cause.code, cause.status)
+      const rateHeaders = (cause instanceof HttpError || cause instanceof ComposioError) && cause.status === 429
+        ? { 'retry-after': '60' } : undefined
+      response = cause instanceof StoreUnavailableError ? error('store_unavailable', 503)
+        : cause instanceof HttpError ? error(cause.message, cause.status, rateHeaders)
+        : cause instanceof ComposioError ? error(cause.code, cause.status, rateHeaders)
         : error('internal_error', 500)
     }
     return withHeaders(response, origin ?? undefined)

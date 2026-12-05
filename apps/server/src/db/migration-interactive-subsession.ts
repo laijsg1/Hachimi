@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 
-export const interactiveSubsessionVersion = 25
+export const interactiveSubsessionVersion = 26
 
 export function interactiveSubsessionSchema(db: DatabaseSync) {
   db.exec(`

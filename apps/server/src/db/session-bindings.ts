@@ -3,6 +3,7 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
 import { transaction } from './database.ts'
+import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { sessionCacheV3Version } from './migration-session-cache-v3.ts'
 import { sessionCacheV4Version } from './migration-session-cache-v4.ts'
 import { sessionCacheV5Version } from './migration-session-cache-v5.ts'
@@ -11,7 +12,7 @@ import { taskChainId, taskChainSchemaAvailable } from './task-chains.ts'
 import { readValidTaskThreadCompaction } from './task-threads.ts'
 
 function maintenanceGuard(db: DatabaseSync) {
-  return Number(db.prepare('PRAGMA user_version').get()?.user_version) >= 25 ? ' AND auto_compact_epoch IS NULL' : ''
+  return Number(db.prepare('PRAGMA user_version').get()?.user_version) >= interactiveSubsessionVersion ? ' AND auto_compact_epoch IS NULL' : ''
 }
 
 function hasPurgedAtMs(db: DatabaseSync) {

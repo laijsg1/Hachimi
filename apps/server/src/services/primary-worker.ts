@@ -19,6 +19,7 @@ import type { AgentExecutor } from '../acp/agent-executor.ts'
 import type { NegotiatedConfig, SessionOffer } from '../acp/session-config.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { openDatabase } from '../db/database.ts'
+import type { PendingDesktopTakeover } from '../db/desktop-takeover.ts'
 import type { ModelArm } from '../db/model-arm-stats.ts'
 import { readTaskContext } from '../db/primary-read.ts'
 import { findTask } from '../db/primary-tasks.ts'
@@ -101,6 +102,7 @@ type AttemptOutcome = {
   retryArm?: ModelArm
   retrySetup?: BindingFence
   handback?: HandbackPayload
+  takeoverWait?: PendingDesktopTakeover
   compactNotice?: string
 }
 
@@ -391,6 +393,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     let externalCall = false
     let retrySetup: BindingFence | undefined
     let pendingHandback: HandbackPayload | undefined
+    let pendingTakeover: PendingDesktopTakeover | undefined
     let handbackTimer: ReturnType<typeof setTimeout> | undefined
     const handbackAbort = new AbortController()
 
@@ -409,6 +412,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         tools = ctx.broker && mountWorkerTools(ctx.broker, task, progress, signal, {
           connectors: requestedAccess, desktop: browser, workbench, recall: recallEnabled, message: selectionMessage,
           preferredTools, onExternalCall() { externalCall = true },
+          onTakeoverRequested(req) { pendingTakeover = req },
           handback: handbackEnabled ? {
             hasExternalCall: () => externalCall,
             hasAccepted: () => Boolean(pendingHandback),
@@ -490,6 +494,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       const { routing } = outcome
       const status = interactive && endTurn && outcome.status === 'cancelled' && state.drained ? 'completed' : outcome.status
       const handback = !signal.aborted ? pendingHandback : undefined
+      const takeoverWait = status === 'completed' && !signal.aborted && !handback ? pendingTakeover : undefined
       const lastDirectory = project && findTaskThread(db, task.sessionId)?.cwd
       if (lastDirectory) syncDirectory(lastDirectory)
       const reportScanText = chunks.join('')
@@ -513,7 +518,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         const updatedOutput = finalSummary ? recordTaskThreadOutput(db, task.sessionId, now, finalSummary) : false
         if (cleared || updatedOutput) ctx.threadHooks?.publish(task.sessionId)
       }
-      return { status, reply, failureReason: friendlyReason, retryArm, retrySetup, handback }
+      return { status, reply, failureReason: friendlyReason, retryArm, retrySetup, handback, takeoverWait }
     } catch (error) {
       if (error instanceof BrokerError && !signal.aborted) {
         const friendlyReason = friendlyFailureReason(error.code)

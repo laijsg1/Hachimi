@@ -3,6 +3,8 @@ import { defineConfig, devices, webkit } from '@playwright/test'
 
 const port = Number(process.env.PLAYWRIGHT_PORT ?? process.env.HACHIMI_E2E_PORT ?? 4173)
 const url = 'http://127.0.0.1:' + port
+const prebuilt = process.env.HACHIMI_E2E_PREBUILT === '1'
+const webCommand = prebuilt ? 'preview' : process.env.HACHIMI_E2E_DEV === '1' ? 'dev' : 'preview:e2e'
 const workers = process.env.HACHIMI_E2E_WORKERS
 const fullWebkit = process.env.HACHIMI_E2E_WEBKIT === '1'
 const webkitPath = webkit.executablePath()
@@ -37,8 +39,8 @@ export default defineConfig({
     }] : []),
   ],
   webServer: {
-    command: 'pnpm --filter @hachimi/web ' + (process.env.HACHIMI_E2E_DEV === '1' ? 'dev' : 'preview:e2e') + ' --host 127.0.0.1 --port ' + port + ' --strictPort',
+    command: 'pnpm --filter @hachimi/web ' + webCommand + ' --host 127.0.0.1 --port ' + port + ' --strictPort',
     url,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: !prebuilt && !process.env.CI,
   },
 })

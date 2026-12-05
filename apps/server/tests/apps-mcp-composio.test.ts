@@ -9,7 +9,7 @@ import { getAmbientGrant } from '../src/db/ambient.ts'
 import { rememberPrivateRepositories } from '../src/db/ambient-repositories.ts'
 import { readAmbientRadar } from '../src/db/primary-read.ts'
 import { ambientClaimLive, claimAmbientWatch, commitAmbientPage, createAmbientWatch } from '../src/db/ambient-watch.ts'
-import { listAppRecords, saveAppRecord } from '../src/db/apps.ts'
+import { getAppSetting, listAppRecords, saveAppRecord } from '../src/db/apps.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { findOauth } from '../src/db/oauth-transactions.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
@@ -36,6 +36,7 @@ import { createTurnProgress } from '../src/services/turn-progress.ts'
 import { createWorkbenchTools } from '../src/services/workbench-tools.ts'
 import { appsUpstream, canary, redirectUri, sampleKey, trialRead, trialWrite } from '../../../tools/hachimi-ctl/tests/support/apps-upstream.ts'
 import { tlsFixture } from './support/tls.ts'
+import { composioBrokerFixture } from '../../../tools/hachimi-ctl/tests/support/composio-broker.ts'
 
 const stubProactivity = {
   reminders: { list: () => [], create: vi.fn(), update: vi.fn(), delete: vi.fn() },
@@ -71,6 +72,95 @@ async function fixture() {
   cleanups.push(() => { lifetime.abort(); return broker.close() })
   return { ...createApps({ db, vault, broker, outbound }, redirectUri, upstream.url), db, upstream, broker, directory, events, permissions, lifetime, runEpoch, vault, outbound }
 }
+
+it('caches managed accounts and catalogs, revalidates stale data and rejects older reconciliation results', async () => {
+  const local = await fixture()
+  const remote = await composioBrokerFixture()
+  cleanups.push(remote.close)
+  let clock = 1_000_000
+  const events = vi.spyOn(local.events, 'persistent')
+  const apps = createApps({ db: local.db, vault: local.vault, broker: local.broker, outbound: local.outbound, events: local.events },
+    redirectUri, local.upstream.url, remote.url, false, undefined, () => clock)
+  const first = await apps.composio.catalog(' GitHub ')
+  const toolkitCalls = () => remote.calls.filter((call) => call.path === '/v1/toolkits').length
+  expect((await apps.composio.catalog('GitHub')).toolkits).toEqual(first.toolkits)
+  expect(toolkitCalls()).toBe(1)
+  await apps.composio.catalog('GitHub', true)
+  expect(toolkitCalls()).toBe(2)
+  const catalogGate = Promise.withResolvers<void>()
+  const catalogArrived = remote.delayNextToolkits(catalogGate.promise)
+  const oldCatalog = apps.composio.catalog('GitHub', true)
+  await catalogArrived
+  remote.hideToolkit('github')
+  expect((await apps.composio.catalog('GitHub', true)).toolkits).toEqual([])
+  catalogGate.resolve()
+  await oldCatalog
+  expect((await apps.composio.catalog('GitHub')).toolkits).toEqual([])
+  const draft = apps.composio.create({ toolkit: 'github', label: 'GitHub' })
+  const link = await apps.composio.connect(draft.id)
+  await apps.complete(remote.callback(link.authorizeUrl).href)
+  await apps.composio.refresh(true)
+  const accountCalls = () => remote.calls.filter((call) => call.path === '/v1/accounts').length
+  const before = accountCalls()
+  await apps.composio.refresh()
+  expect(accountCalls()).toBe(before)
+  const sessionId = initializePrimary(local.db, 1)
+  admitPrimaryMessage(local.db, sessionId, { localId: 'version-check', text: 'read github' }, {
+    now: 2, runEpoch: local.runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+  })
+  const task = claimTask(local.db, sessionId, 'worker', local.runEpoch, 2)!
+  const progress = createTurnProgress(projectTurnV1(task), local.events)
+  cleanups.push(() => progress.stop())
+  const mounted = local.broker.mount(task, local.broker.connectorAccess(), progress, local.lifetime.signal)
+  cleanups.push(() => mounted.revoke())
+  const server = mounted.servers.find(({ name }) => name === connectorServerName(draft.id))
+  if (!server || !('headers' in server)) throw new Error('missing managed connector')
+  let rpcId = 0
+  const send = (method: string, params: object) => fetch(server.url, { method: 'POST',
+    headers: { authorization: server.headers[0]!.value, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: method.startsWith('notifications/') ? undefined : ++rpcId, method, params }) })
+  await send('initialize', { protocolVersion: '2025-06-18' })
+  await send('notifications/initialized', {})
+  remote.setVersion('20251104_00')
+  const rejected = await send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })
+  expect(JSON.stringify(await rejected.json())).toContain('tool_version_changed')
+  await apps.composio.refresh()
+  expect(accountCalls()).toBe(before)
+  const pending = Promise.withResolvers<void>()
+  remote.accounts.get('ca_managed_1')!.is_disabled = true
+  const arrived = remote.delayNextAccounts(pending.promise)
+  clock += 3_600_001
+  const oldRefresh = apps.composio.refresh(true)
+  await arrived
+  remote.accounts.get('ca_managed_1')!.is_disabled = false
+  await apps.composio.refresh(true)
+  pending.resolve()
+  await oldRefresh
+  expect(apps.composio.list().accounts[0]?.status).toBe('ready')
+  remote.setAccountsStatus(503)
+  await expect(apps.composio.refresh(true)).rejects.toMatchObject({ code: 'apps_composio_broker_failed' })
+  remote.setAccountsStatus(0)
+  remote.accounts.get('ca_managed_1')!.is_disabled = true
+  const eventCount = events.mock.calls.length
+  clock += 3_600_001
+  expect((await apps.composio.refresh()).accounts[0]?.status).toBe('ready')
+  await expect.poll(() => apps.composio.list().accounts[0]?.status).toBe('reconnect_required')
+  expect(events.mock.calls.length).toBeGreaterThan(eventCount)
+})
+
+it('does not alter Composio records when deleting a key or disconnecting with a locked vault', async () => {
+  const apps = await fixture()
+  apps.composio.setKey(sampleKey)
+  const account = apps.composio.create({ toolkit: 'github', label: 'GitHub' })
+  const before = listAppRecords(apps.db, 'composio')
+  const keyBefore = getAppSetting(apps.db, 'composio_key_v1')
+  writeFileSync(join(apps.directory, 'keys.json'), '{"invalid":true}', { mode: 0o600 })
+  expect(apps.vault.status().status).toBe('locked')
+  expect(() => apps.composio.deleteKey()).toThrow(/vault_locked/u)
+  await expect(apps.composio.disconnect(account.id)).rejects.toThrow(/vault_locked/u)
+  expect(listAppRecords(apps.db, 'composio')).toEqual(before)
+  expect(getAppSetting(apps.db, 'composio_key_v1')).toEqual(keyBefore)
+})
 
 it.each([
   '{"mcpServers":{"git":{"command":"npx","args":["mcp"]}}}',

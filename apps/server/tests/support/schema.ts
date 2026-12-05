@@ -1,8 +1,9 @@
 import { expect } from 'vitest'
 import { openDatabase } from '../../src/db/database.ts'
+import { latestVersion } from '../../src/db/migrations.ts'
 
 export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 26 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
   for (const [table, columns] of Object.entries({
     turns: ['steps_json'], messages: ['steps_json'], steer_queue: ['source_message_id'],
     session_bindings: ['auto_compacted_at_ms', 'auto_compact_epoch', 'auto_compact_failures', 'auto_compact_failed_at_ms'],
@@ -46,6 +47,7 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
     DROP TABLE IF EXISTS task_thread_auto_replies;
     DROP TABLE IF EXISTS task_thread_checkins;
     DROP TABLE IF EXISTS task_thread_supervisor_jobs;
+    DROP TABLE IF EXISTS desktop_takeover_waits;
     DROP TABLE IF EXISTS task_thread_compactions;
     DROP TABLE IF EXISTS worker_handbacks;
     DROP TABLE IF EXISTS session_deliveries;

@@ -56,26 +56,26 @@ function fakeChannel(handler: (tier: 'hydrogen' | 'neon', prompt: string, signal
 }
 
 describe('subsession supervisor v26', () => {
-  it('migrates v25 databases cleanly to v26 and preserves existing threads and turns', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'hachimi-v26-migrate-'))
+  it('migrates v26 databases cleanly to v27 and preserves existing threads and turns', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hachimi-v27-migrate-'))
     const dbPath = join(dir, 'hachimi.sqlite')
     try {
       let threadSessionId = ''
       {
-        using db = openDatabase(dbPath, 25)
-        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 25 })
+        using db = openDatabase(dbPath, 26)
+        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 26 })
         const primaryId = initializePrimary(db, baseNow)
         const created = transaction(db, () => createTaskThreadInTransaction(db, primaryId, {
           localId: 'init-1', text: '旧版本任务', title: '旧子会话',
-        }, { now: baseNow, runEpoch: 'ep-25', maxPromptBytes }, { key: 'client:old' }))
+        }, { now: baseNow, runEpoch: 'ep-26', maxPromptBytes }, { key: 'client:old' }))
         if (created.result !== 'created') throw new Error(created.result)
         threadSessionId = created.taskThread.sessionId
-        const turn = claimTask(db, primaryId, 'worker', 'ep-25', baseNow + 1)!
+        const turn = claimTask(db, primaryId, 'worker', 'ep-26', baseNow + 1)!
         completeTask(db, turn, 'completed', baseNow + 2, null, { text: '旧完成结果', attachments: [] })
       }
       {
         using db = openDatabase(dbPath)
-        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 26 })
+        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 27 })
         expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
         const row = db.prepare('SELECT consecutive_auto_replies FROM task_threads WHERE session_id = ?').get(threadSessionId)
         expect(row).toEqual({ consecutive_auto_replies: 0 })

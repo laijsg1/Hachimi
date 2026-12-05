@@ -5,6 +5,7 @@ import { advanceCheckpointByExchange } from './context-checkpoint.ts'
 import { indexRecall } from './context-recall.ts'
 import { limitBytes } from './context-text.ts'
 import { attachmentAnchors } from './message-references.ts'
+import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { readState } from './runtime-state.ts'
 
 const settledOrderKey = 'exchange_settled_order'
@@ -40,7 +41,7 @@ export function archiveEntry(db: DatabaseSync, sessionId: string, rootId: string
         WHERE w.user_message_id = m.id AND s.status IN ('pending','dispatching'))
   `).get(rootId, sessionId)
   if (!root) return
-  const interactiveThread = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= 25
+  const interactiveThread = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= interactiveSubsessionVersion
     && db.prepare('SELECT 1 FROM task_threads WHERE session_id=?').get(sessionId)
   if (interactiveThread && (root.role === 'system' || (root.role === 'user' && !db.prepare(`SELECT 1 FROM turns
     WHERE user_message_id=? AND execution_status='completed' UNION ALL

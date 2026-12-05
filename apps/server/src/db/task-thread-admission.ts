@@ -1,5 +1,6 @@
 import { cancelTaskInTransaction } from './task-cancellation.ts'
 import { ensureTaskChain } from './task-chains.ts'
+import { supersedeTakeoverWaits } from './desktop-takeover.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
@@ -127,9 +128,10 @@ export function admitTaskThreadMessageInTransaction(db: DatabaseSync, sessionId:
       WHERE session_id = ? AND launch_state = 'pending'
     `).run(result.turn.id, options.now, options.now, sessionId)
   }
-  ensureTaskChain(db, result.turn)
+  const chainId = ensureTaskChain(db, result.turn)
+  const waitsSuperseded = supersedeTakeoverWaits(db, { chainId, sessionId }, options.now) > 0
   const resolvedCheckins = onHumanThreadMessageAdmitted(db, sessionId, options.now)
-  return { result: 'created', ...result, resolvedCheckins } as const
+  return { result: 'created', ...result, waitsSuperseded, resolvedCheckins } as const
 }
 
 function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string, upper?: number) {
@@ -385,7 +387,8 @@ export function admitTaskThreadCompact(
       instruction: instructions, attachmentIds: [], desktop: false, allowDesktop: false,
       allowWorkbenchTools: false, routing, operationKind: 'compact',
     })
-    ensureTaskChain(db, turn)
-    return { result: 'created', message, turn } as const
+    const chainId = ensureTaskChain(db, turn)
+    const waitsSuperseded = supersedeTakeoverWaits(db, { chainId, sessionId }, options.now) > 0
+    return { result: 'created', message, turn, waitsSuperseded } as const
   })
 }

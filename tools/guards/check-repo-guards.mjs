@@ -45,6 +45,7 @@ function inspectFile(source, filename) {
 
 async function* sourcePaths(root, directory = root) {
   const entries = await readdir(directory, { withFileTypes: true })
+  if (directory !== root && entries.some((entry) => entry.name === '.git')) return
   for (const entry of entries) {
     const file = join(directory, entry.name)
     const filename = relative(root, file)

@@ -33,6 +33,29 @@ function reportPath(workspace: string, scope: string) {
   return section('独立报告目录：' + workspace + '/reports/' + scope + '\n报告链接格式：[报告](reports/' + scope + '/文件名.md)', 'report-path')
 }
 
+function takeoverResumeSection(
+  takeoverResume: NonNullable<ReturnType<typeof readTaskContext>['takeoverResume']>,
+  envelope: ReturnType<typeof contextEnvelope>,
+) {
+  const reasonLabels: Record<string, string> = {
+    login_required: '需要登录账号',
+    human_verification: '需要完成人机验证',
+    mfa_or_hardware_key: '需要完成多因素或硬件密钥验证',
+    manual_interaction: '需要人工交互操作',
+  }
+  const detail = [
+    `暂停原因：${reasonLabels[takeoverResume.reason] ?? takeoverResume.reason}`,
+    takeoverResume.summary ? `暂停说明（参考数据）：\n${envelope(takeoverResume.summary, 512)}` : '',
+  ].filter(Boolean).join('\n')
+  return section(
+    '<takeover_resume>\n'
+    + '用户已完成云电脑人工操作并请求继续当前任务。请先调用 browser_snapshot 查看当前浏览器页面实际状态，再结合原始任务目标与现有授权继续完成后续步骤。\n'
+    + detail
+    + '\n</takeover_resume>',
+    'takeover-resume',
+  )
+}
+
 function workerInstructions(scopedReport: boolean, managementAllowed: boolean, browserEnabled: boolean, recallEnabled: boolean, handbackEnabled = false, readPublicUrl = false) {
   const blocks = [section(contextInstructions
     + '执行深度规范：遇到找源头、调研、访谈/视频/文章/播客总结、核查或复杂分析类请求时，绝不停留在单次搜索片段或二手转述。'
@@ -60,7 +83,9 @@ function workerInstructions(scopedReport: boolean, managementAllowed: boolean, b
     + 'browser_drag、browser_handle_dialog、browser_wait_for、browser_take_screenshot 等工具连续完成多个步骤。'
     + '当网站要求登录或输入两步验证码（2FA/TOTP）时，先调用 list_vault_logins 检查保险库中是否有匹配凭据；'
     + '若有匹配凭据，自动使用 browser_fill_vault_login（支持单页以及先用户名再密码的两步登录流程）和 browser_fill_vault_totp 完成填写与提交；'
-    + '仅在没有匹配保险库凭据、或遇到 CAPTCHA / 硬件密钥时，才回复「请接管云电脑完成登录或验证，完成后点击交还控制，再告诉我继续。」并结束本轮。',
+    + '仅在没有匹配保险库凭据、或遇到 CAPTCHA / 人机验证 / 硬件密钥 / 短信或邮箱验证码等需要用户在云电脑中亲自操作的情况时，'
+    + '先调用 browser_request_human_takeover 登记等待人工接管（传入 reason 与简短 summary），然后简短告知用户需要完成的操作并结束本轮'
+    + '（可提示用户在云电脑中完成操作后点击「交还并继续」或「继续执行」即可自动恢复任务）。',
     'desktop',
   ))
   return blocks
@@ -151,6 +176,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
     }
     if (context.steer) blocks.push(section(context.steer, 'steer'))
     blocks.push(...await append())
+    if (context.takeoverResume) blocks.push(takeoverResumeSection(context.takeoverResume, envelope))
     return checked(blocks)
   }
   const autoReply = isAutoReplyMessage(db, task.userMessageId)
@@ -166,6 +192,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
     blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
     blocks.push(section(steer ?? autoReplyBlock, context.steer ? 'steer' : 'origin'))
     blocks.push(...await append())
+    if (context.takeoverResume) blocks.push(takeoverResumeSection(context.takeoverResume, envelope))
     return checked(blocks)
   }
   const mergedAttachmentIds = context.inheritedAttachmentIds.length
@@ -192,6 +219,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
   blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
   blocks.push(section(finalText, context.steer ? 'steer' : 'origin'))
   blocks.push(...await append())
+  if (context.takeoverResume) blocks.push(takeoverResumeSection(context.takeoverResume, envelope))
   return checked(blocks)
 }
 
@@ -213,9 +241,15 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
     if (context.confirmedOperations.length) blocks.push(section(envelope(context.confirmedOperations
       .map(({ id, target }) => '已确认成功的操作：' + String(target ?? id)).join('\n'), 4096), 'confirmed-operations'))
     if (context.steer) blocks.push(section(context.steer, 'steer'))
+    if (context.takeoverResume) blocks.push(takeoverResumeSection(context.takeoverResume, envelope))
   } else if (autoReply) {
     blocks.push(section(autoReplyGuidance, 'auto-reply-guidance'))
     blocks.push(section(wrapAutoReply(autoReply), 'origin'))
+    if (context.takeoverResume) blocks.push(takeoverResumeSection(context.takeoverResume, envelope))
+  } else if (context.takeoverResume) {
+    if (context.confirmedOperations.length) blocks.push(section(envelope(context.confirmedOperations
+      .map(({ id, target }) => '已确认成功的操作：' + String(target ?? id)).join('\n'), 4096), 'confirmed-operations'))
+    blocks.push(takeoverResumeSection(context.takeoverResume, envelope))
   } else {
     if (context.originText && input.instruction !== context.originText) {
       blocks.push(section('<router_subtask_brief advisory="true">\n' + envelope(input.instruction, 8 * 1024)
