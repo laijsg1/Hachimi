@@ -18,7 +18,8 @@ function reportPath(href: string) {
   return { path: stripped, explicit: stripped !== path }
 }
 
-export async function sealWorkerReports(workspace: string, store: AttachmentStore, turn: TurnV2, text: string, reportScope = turn.id, scopedOnly = false) {
+export async function sealWorkerReports(workspace: string, store: AttachmentStore, turn: TurnV2, text: string, reportScope = turn.id, scopedOnly = false,
+  options?: { db: ReturnType<typeof openDatabase>; owner: { sessionId: string; turnId: string; reportScope: string }; reportScanText?: string }) {
   const attachments: Attachment[] = []
   const extracts: string[] = []
   let sealedBytes = 0
@@ -28,7 +29,7 @@ export async function sealWorkerReports(workspace: string, store: AttachmentStor
   const byName = new Map<string, Attachment>()
   const checked = new Map<string, Attachment | undefined>()
   const pattern = /(?<!!)\[([^\]\n]+)\]\(([^\s)]+)\)/gu
-  for (const match of text.matchAll(pattern)) {
+  for (const match of (options?.reportScanText ?? text).matchAll(pattern)) {
     const encoded = match[2]
     if (!encoded || checked.has(encoded)) continue
     const candidate = reportPath(encoded)
@@ -47,7 +48,7 @@ export async function sealWorkerReports(workspace: string, store: AttachmentStor
     if (!report) continue
     if (sealedBytes + report.bytes.length > maxReportBytes) { omitted++; continue }
     sealedBytes += report.bytes.length
-    const attachment = attachmentLink(await store.seal(name, report.bytes, report.mediaType))
+    const attachment = attachmentLink(await store.seal(name, report.bytes, report.mediaType, options?.owner))
     attachments.push(attachment)
     byName.set(name, attachment)
     if (owned && remaining > 0 && ['.md', '.txt', '.json'].includes(extname(name).toLowerCase())) {

@@ -5,9 +5,9 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { AgentExecutor } from '../src/acp/agent-executor.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
-import { bootstrapPrimary } from '../src/db/primary-read.ts'
+import { bootstrapPrimary, readTaskContext } from '../src/db/primary-read.ts'
 import { findTask, listTaskPanel } from '../src/db/primary-tasks.ts'
-import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
+import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { ensureTaskChain } from '../src/db/task-chains.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createRoutineScheduler } from '../src/proactive/routines.ts'
@@ -201,4 +201,45 @@ it('runs a queued routine on a single slot when a queued user worker is locked b
   } finally {
     await runtime.close()
   }
+})
+
+it('commits a drained end_turn racing a text interrupt and runs exactly one independent follow-up', async () => {
+  const first = randomUUID(), follow = randomUUID(), answer = randomUUID(), secondAnswer = randomUUID()
+  const ready = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>()
+  const requests: string[] = []
+  const runtime = await setup(async turn => {
+    requests.push(turn.text)
+    if (turn.text === first) {
+      await turn.onUpdate({ type: 'agent_message_chunk', sessionId: turn.sessionId, text: answer })
+      ready.resolve()
+      await finish.promise
+      turn.onEndTurn?.()
+      return 'cancelled'
+    }
+    await turn.onUpdate({ type: 'agent_message_chunk', sessionId: turn.sessionId, text: secondAnswer })
+    return 'completed'
+  }, 1)
+  try {
+    const { db, sessionId, epoch, primary } = runtime
+    const options = { now: Date.now(), runEpoch: epoch, maxPromptBytes: 100_000 }
+    const initial = transaction(db, () => createTaskThreadInTransaction(db, sessionId, { localId: randomUUID(), text: first },
+      options, { key: randomUUID() }))
+    if (initial.result !== 'created') throw Error(initial.result)
+    primary.threadAdmitted(initial)
+    await ready.promise
+    const id = initial.taskThread.sessionId
+    const next = admitTaskThreadMessage(db, id, { localId: randomUUID(), text: follow, interrupt: true }, options)
+    if (next.result !== 'created') throw Error(next.result)
+    expect(next.message.turnId).toBe(initial.turn.id)
+    primary.threadAdmitted(next)
+    expect(findTask(db, initial.turn.id)?.executionStatus).toBe('cancelling')
+    finish.resolve()
+    const results = () => db.prepare("SELECT turn_id,text FROM messages WHERE session_id=? AND kind='worker_result' ORDER BY seq").all(id)
+    await expect.poll(() => results().map(row => row.text), poll).toEqual([answer, secondAnswer])
+    expect(requests).toEqual([first, follow])
+    const successor = findTask(db, String(results()[1]!.turn_id))!
+    expect(successor).toMatchObject({ parentTurnId: null, userMessageId: next.message.id, executionStatus: 'completed' })
+    expect(readTaskContext(db, successor).history.filter(entry => entry.text === answer)).toEqual([{ role: 'assistant', text: answer }])
+    expect(findTask(db, initial.turn.id)?.executionStatus).toBe('completed')
+  } finally { finish.resolve(); await runtime.close() }
 })

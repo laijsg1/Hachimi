@@ -48,6 +48,7 @@ export function useThreadScroll(
   covered = false,
   sendRevision = 0,
   tailSignature = '',
+  anchorSteps = false,
 ) {
   const host = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
@@ -71,6 +72,7 @@ export function useThreadScroll(
   welcomeRef.current = welcome
   const raf = useRef<number | null>(null)
   const [atBottom, setAtBottom] = useState(true)
+  const liveAnchor = useRef<{ turnId: string; requestId?: string; offset: number } | null>(null)
   const anchor = useRef<{ seq: number; offset: number }>(null)
 
   const cancelSettle = useCallback(() => {
@@ -122,9 +124,15 @@ export function useThreadScroll(
         offset: row ? rowOffset(row, element) : undefined, top: element.scrollTop,
       }
     }
+    if (anchorSteps) {
+      const row = !bottom && element.querySelector<HTMLElement>('[data-live-turn]')
+      liveAnchor.current = row && row.dataset.liveTurn ? {
+        turnId: row.dataset.liveTurn, requestId: row.dataset.requestId, offset: rowOffset(row, element),
+      } : null
+    }
     notifyBottom.current?.(bottom)
     setAtBottom(bottom)
-  }, [isUserScrolling, position])
+  }, [isUserScrolling, position, anchorSteps])
 
   const onScroll = useCallback(() => {
     const element = host.current
@@ -177,6 +185,19 @@ export function useThreadScroll(
       anchor.current = null
       allowLayoutPin = false
       settleBottom = !before.last || (before.covered && !covered) || sendRevision !== before.sendRevision
+    }
+    // When the expanded stream becomes a collapsed reply, preserve the row the reader was viewing.
+    const live = liveAnchor.current
+    if (live && !nearBottom.current && !viewingHistory && sendRevision === before.sendRevision) {
+      const finalRow = element.querySelector('[data-sealed-turn="' + CSS.escape(live.turnId) + '"]')
+        ?? (live.requestId && element.querySelector('[data-sealed-turn][data-request-id="' + CSS.escape(live.requestId) + '"]'))
+      if (finalRow) {
+        const saved = position?.current
+        const row = saved?.id && element.querySelector('[data-message-id="' + CSS.escape(saved.id) + '"]')
+        element.scrollTop += row ? rowOffset(row, element) - (saved?.offset ?? 0)
+          : rowOffset(finalRow, element) - Math.max(0, live.offset)
+        allowLayoutPin = false
+      }
     }
     if (target && target.revision !== followedTarget.current && !viewingHistory) {
       const lookup = target.permissionId ? '[data-permission-id="' + CSS.escape(target.permissionId) + '"]'

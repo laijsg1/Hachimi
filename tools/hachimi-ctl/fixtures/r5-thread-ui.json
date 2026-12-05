@@ -12,6 +12,7 @@
       "channel": "worker",
       "startsWith": "follow up",
       "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "先核对资料目录。" } } },
         { "type": "update", "update": { "sessionUpdate": "tool_call", "toolCallId": "read-records", "title": "read_file", "kind": "read", "status": "in_progress" } },
         { "type": "gate", "name": "r5-progress" },
         { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "**流式结论**\n\n- 第一项检查" } } },

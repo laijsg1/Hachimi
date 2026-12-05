@@ -284,6 +284,19 @@ button:not(:disabled) {
   box-shadow: var(--shadow-raised);
 }
 
+.dot-drawer:not([data-inline]) {
+  position: fixed;
+}
+
+.dot-drawer:not([data-inline]):not([data-side="bottom"]):not([data-sidebar]) {
+  inset-block: var(--drawer-viewport-top, 0px) auto;
+  height: var(--drawer-viewport-height, 100%);
+}
+
+.dot-drawer[data-keyboard-open] {
+  padding-bottom: 0;
+}
+
 .dot-drawer:focus {
   outline: none;
 }

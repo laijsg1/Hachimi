@@ -437,6 +437,7 @@ describe('Screencast product UI labels and controls', () => {
       switchBrowserMode: vi.fn(),
       cutoverRef: { current: null },
       views: [],
+      waits: [],
       focusedScopeId: 'main',
       watchedScopeId: 'main',
       switchingScopeId: undefined,
@@ -448,6 +449,9 @@ describe('Screencast product UI labels and controls', () => {
       browserMode: 'headless' as const,
       toggle: vi.fn(),
       release: vi.fn(),
+      releaseAndResume: vi.fn(),
+      resumeWait: vi.fn(),
+      cancelWait: vi.fn(),
       close: vi.fn(),
     }
 

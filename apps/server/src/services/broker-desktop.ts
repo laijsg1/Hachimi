@@ -1,13 +1,14 @@
 import type { McpServer } from '@agentclientprotocol/sdk'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
+import type { PendingDesktopTakeover } from '../db/desktop-takeover.ts'
 import { taskChainId } from '../db/task-chains.ts'
 import { findTaskThread } from '../db/task-threads.ts'
 import { nextDesktopGrantGen } from '../db/runtime-state.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import { VaultError } from '../security/vault-store.ts'
 import type { BrokerGrant, DesktopBinding, createBrokerGrants } from './broker-grants.ts'
-import type { DesktopToolManifest } from './broker-desktop-manifest.ts'
+import { takeoverRequestInput, type DesktopToolManifest } from './broker-desktop-manifest.ts'
 import { BrokerError } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import { freezeCall } from './broker-tools.ts'
@@ -17,22 +18,33 @@ import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { TurnProgress } from './turn-progress.ts'
 import { fillVaultBrowser, listVaultLogins, scrubDesktopReply } from './vault-browser-fill.ts'
 
-export type DesktopMount = { bridge: DesktopMcpBridge; lease: DesktopLease; tools: DesktopToolManifest }
+export type DesktopMount = {
+  bridge: DesktopMcpBridge
+  lease: DesktopLease
+  tools: DesktopToolManifest
+  onTakeoverRequested?: (req: PendingDesktopTakeover) => void
+}
 
-function desktopScope(db: ReturnType<typeof openDatabase>, task: TurnV2) {
+function desktopScopeId(db: ReturnType<typeof openDatabase>, task: TurnV2) {
   const thread = findTaskThread(db, task.sessionId)
   const chain = !thread && taskChainId(db, task.id)
-  const scopeId = thread ? 'thread:' + task.sessionId : chain ? 'chain:' + chain : 'turn:' + task.id
-  const prompt = thread?.title ?? db.prepare('SELECT instruction FROM turn_inputs WHERE turn_id = ?').get(task.id)?.instruction
+  return thread ? 'thread:' + task.sessionId : chain ? 'chain:' + chain : 'turn:' + task.id
+}
+
+function desktopScope(db: ReturnType<typeof openDatabase>, task: TurnV2) {
+  const scopeId = desktopScopeId(db, task)
+  const prompt = findTaskThread(db, task.sessionId)?.title
+    ?? db.prepare('SELECT instruction FROM turn_inputs WHERE turn_id = ?').get(task.id)?.instruction
   const label = (typeof prompt === 'string' && prompt.trim().split('\n')[0]?.slice(0, 64)) || '任务 ' + task.id.slice(0, 6)
   return { scopeId, label, ownerId: scopeId, grantGen: nextDesktopGrantGen(db, scopeId) }
 }
 
 export function mountDesktop(db: ReturnType<typeof openDatabase>, grants: ReturnType<typeof createBrokerGrants>, url: string, task: TurnV2,
-  { bridge, lease: desktop, tools }: DesktopMount, progress: TurnProgress, parent: AbortSignal, _existingCount: number,
+  { bridge, lease: desktop, tools, onTakeoverRequested }: DesktopMount, progress: TurnProgress, parent: AbortSignal, _existingCount: number,
   onExternalCall?: () => void) {
   const control = desktop.control
   const scope = control && desktopScope(db, task)
+  const takeoverScopeId = scope?.scopeId ?? desktopScopeId(db, task)
   let activationAttempted = false
   let session: ReturnType<DesktopMcpBridge['openSession']> | undefined
   let release: (() => void) | undefined
@@ -48,8 +60,9 @@ export function mountDesktop(db: ReturnType<typeof openDatabase>, grants: Return
   }
   const grant = grants.issue({
     turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation,
-    desktopTools: structuredClone(tools), scopeId: scope?.scopeId, grantGen: scope?.grantGen,
+    desktopTools: structuredClone(tools), scopeId: scope?.scopeId, takeoverScopeId, grantGen: scope?.grantGen,
     strictVaultTransaction: desktop.transport === 'screencast', control,
+    onTakeoverRequested,
     acquire() {
       if (release) return desktop.manualControl(scope?.scopeId) ? 'manual' : 'acquired'
       const lease = desktop.acquireAgent(task.id, scope?.scopeId)
@@ -114,6 +127,65 @@ export async function dispatchDesktop(grant: BrokerGrant, binding: DesktopBindin
     grant.onExternalCall()
     if (call.name === 'browser_fill_vault_login' || call.name === 'browser_fill_vault_totp') {
       return await fillVaultBrowser(db, vault, session, call.name, args, grant.signal, check, binding)
+    }
+    if (call.name === 'browser_request_human_takeover') {
+      const parsed = takeoverRequestInput.safeParse(args)
+      if (!parsed.success) throw new BrokerError(400, 'broker_params_invalid')
+      let scopeId: string
+      let daemonInstanceId: string
+      let browserEpoch: number
+      let scopeIncarnation: number
+      if (binding.control) {
+        if (!binding.scopeId) throw new BrokerError(403, 'broker_tool_denied')
+        const status = await binding.control.getStatus(grant.signal)
+        check()
+        const view = status.views.find((candidate) => candidate.scopeId === binding.scopeId)
+        if (!status.cdpConnected || status.daemonFence === 'cdp_suspended' || !view || !view.windowAlive) {
+          return {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                ok: false,
+                error: 'desktop_window_not_alive',
+                message: '当前任务尚无存活的浏览器窗口，请先打开网页后再请求人工接管。',
+              }),
+            }],
+            isError: true,
+          }
+        }
+        scopeId = binding.scopeId
+        daemonInstanceId = status.daemonInstanceId ?? 'local'
+        browserEpoch = status.browserEpoch
+        scopeIncarnation = view.incarnation
+      } else {
+        scopeId = binding.takeoverScopeId ?? ('turn:' + binding.turnId)
+        daemonInstanceId = 'local'
+        browserEpoch = 1
+        scopeIncarnation = 0
+      }
+      const trimmedSummary = parsed.data.summary?.trim() || null
+      const summary = trimmedSummary === null ? null : String(scrubDesktopReply(vault, trimmedSummary)).slice(0, 200)
+      binding.onTakeoverRequested?.({
+        scopeId,
+        reason: parsed.data.reason,
+        summary,
+        daemonInstanceId,
+        browserEpoch,
+        scopeIncarnation,
+      })
+      return {
+        content: [{
+          type: 'text',
+          text: JSON.stringify({
+            ok: true,
+            accepted: true,
+            scopeId,
+            reason: parsed.data.reason,
+            message: 'Human takeover wait registered. Briefly notify the user what action is needed in Cloud Desktop and end your turn cleanly.',
+          }),
+        }],
+        isError: false,
+      }
     }
     const result = await session.callTool(call.name, args, grant.signal)
     check()

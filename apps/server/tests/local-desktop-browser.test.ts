@@ -274,12 +274,12 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
     await proc.stop(2_000)
   })
 
-  it('provides builtinDesktopTools (20 browser_* + 3 vault) without spawning daemon or Chrome until tool execution', async () => {
+  it('provides builtinDesktopTools (20 browser_* + 3 vault + 1 takeover) without spawning daemon or Chrome until tool execution', async () => {
     const tools = builtinDesktopTools()
-    expect(tools).toHaveLength(23)
-    expect(tools.filter((t) => t.name.startsWith('browser_') && !t.name.startsWith('browser_fill_vault_'))).toHaveLength(20)
+    expect(tools).toHaveLength(24)
+    expect(tools.filter((t) => t.name.startsWith('browser_') && !t.name.startsWith('browser_fill_vault_') && t.name !== 'browser_request_human_takeover')).toHaveLength(20)
     expect(tools.map((t) => t.name)).toEqual(expect.arrayContaining([
-      'browser_navigate', 'browser_snapshot', 'list_vault_logins', 'browser_fill_vault_login', 'browser_fill_vault_totp',
+      'browser_navigate', 'browser_snapshot', 'list_vault_logins', 'browser_fill_vault_login', 'browser_fill_vault_totp', 'browser_request_human_takeover',
     ]))
 
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hachimi-lazy-daemon-'))
@@ -294,7 +294,7 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
     cleanups.push(() => localDaemon.close())
 
     const discovered = await discoverDesktopTools(localDaemon.bridge, AbortSignal.timeout(1_000))
-    expect(discovered).toHaveLength(23)
+    expect(discovered).toHaveLength(24)
     expect(localDaemon.isRunning()).toBe(false)
 
     await localDaemon.ensureStarted(AbortSignal.timeout(10_000))

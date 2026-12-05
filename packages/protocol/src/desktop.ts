@@ -29,7 +29,42 @@ export const desktopFocusRequestSchema = desktopDeviceSchema.extend({
   leaseId, scopeId, ...targetIdentity, cutoverSeq: z.number().int().positive().optional(),
 })
 export const desktopFocusResponseSchema = z.strictObject({ ok: z.literal(true), scopeId: z.string().min(1), revision: counter })
-export const desktopReleaseRequestSchema = desktopDeviceSchema.extend({ leaseId: leaseId.optional() })
+export const desktopReleaseRequestSchema = desktopDeviceSchema.extend({
+  leaseId: leaseId.optional(),
+  resumeWaitId: z.uuid().optional(),
+})
+export const desktopTakeoverReasonSchema = z.enum([
+  'login_required',
+  'human_verification',
+  'mfa_or_hardware_key',
+  'manual_interaction',
+])
+export const desktopTakeoverWaitSchema = z.strictObject({
+  id: z.string().min(1),
+  scopeId,
+  sessionId: z.string().min(1),
+  title: z.string(),
+  reason: desktopTakeoverReasonSchema,
+  summary: z.string().nullable(),
+  createdAtMs: counter,
+  expiresAtMs: counter,
+})
+export const desktopWaitsResponseSchema = z.strictObject({
+  waits: z.array(desktopTakeoverWaitSchema),
+  revision: counter,
+})
+export const desktopResumeRequestSchema = desktopDeviceSchema.extend({
+  waitId: z.uuid(),
+  scopeId,
+})
+export const desktopResumeResponseSchema = z.strictObject({
+  ok: z.literal(true),
+  resumed: z.boolean(),
+  turnId: z.string().min(1).optional(),
+})
+export const desktopCancelWaitRequestSchema = z.strictObject({
+  waitId: z.uuid(),
+})
 export const capabilitiesSchema = z.strictObject({ desktopEnabled: z.boolean() })
 
 export const desktopTransportSchema = z.enum(['vnc', 'screencast'])
@@ -142,3 +177,9 @@ export type DesktopBrowserModeRequest = z.infer<typeof desktopBrowserModeRequest
 export type DesktopBrowserModeResponse = z.infer<typeof desktopBrowserModeResponseSchema>
 export type HumanInputAction = z.infer<typeof humanInputActionSchema>
 export type BrowserStreamClientFrame = z.infer<typeof browserStreamClientFrameSchema>
+export type DesktopTakeoverReason = z.infer<typeof desktopTakeoverReasonSchema>
+export type DesktopTakeoverWait = z.infer<typeof desktopTakeoverWaitSchema>
+export type DesktopWaitsResponse = z.infer<typeof desktopWaitsResponseSchema>
+export type DesktopResumeRequest = z.infer<typeof desktopResumeRequestSchema>
+export type DesktopResumeResponse = z.infer<typeof desktopResumeResponseSchema>
+export type DesktopCancelWaitRequest = z.infer<typeof desktopCancelWaitRequestSchema>

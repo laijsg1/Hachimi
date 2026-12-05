@@ -5,6 +5,7 @@ import { advanceCheckpointByExchange } from './context-checkpoint.ts'
 import { indexRecall } from './context-recall.ts'
 import { limitBytes } from './context-text.ts'
 import { attachmentAnchors } from './message-references.ts'
+import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { readState } from './runtime-state.ts'
 
 const settledOrderKey = 'exchange_settled_order'
@@ -40,6 +41,11 @@ export function archiveEntry(db: DatabaseSync, sessionId: string, rootId: string
         WHERE w.user_message_id = m.id AND s.status IN ('pending','dispatching'))
   `).get(rootId, sessionId)
   if (!root) return
+  const interactiveThread = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= interactiveSubsessionVersion
+    && db.prepare('SELECT 1 FROM task_threads WHERE session_id=?').get(sessionId)
+  if (interactiveThread && (root.role === 'system' || (root.role === 'user' && !db.prepare(`SELECT 1 FROM turns
+    WHERE user_message_id=? AND execution_status='completed' UNION ALL
+    SELECT 1 FROM steer_queue WHERE source_message_id=? AND status='consumed' LIMIT 1`).get(rootId, rootId)))) return
   const entryKind = kind ?? (root.source === 'routine' ? 'routine' : root.source === 'heartbeat' ? 'heartbeat'
     : root.source === 'router' || root.source === 'worker' ? 'exchange' : 'legacy')
   const responses = db.prepare(`
@@ -51,10 +57,15 @@ export function archiveEntry(db: DatabaseSync, sessionId: string, rootId: string
     SELECT id FROM turns WHERE user_message_id = ? AND session_id = ? AND source = 'worker'
     ORDER BY generation DESC, rowid DESC LIMIT 1
   `).get(rootId, sessionId)
-  const userText = root.role === 'user' ? String(root.text) : ''
+  const appended = interactiveThread ? db.prepare(`
+    SELECT m.id,m.text,m.attachments FROM steer_queue q JOIN turns t ON t.id=q.successor_turn_id
+    JOIN messages m ON m.id=q.source_message_id WHERE t.user_message_id=? AND m.session_id=? AND m.id<>?
+      AND m.role='user' AND q.status='consumed' ORDER BY m.seq
+  `).all(rootId, sessionId, rootId) : []
+  const userText = [root.role === 'user' ? String(root.text) : '', ...appended.map(row => String(row.text))].filter(Boolean).join('\n')
   const assistant = responses.map(({ text }) => String(text)).join('\n')
     || (root.role === 'assistant' ? String(root.text) : '')
-  const anchors = [root, ...responses].map(({ id, attachments }) => attachmentAnchors(db, String(id), String(attachments)))
+  const anchors = [root, ...appended, ...responses].map(({ id, attachments }) => attachmentAnchors(db, String(id), String(attachments)))
     .filter(Boolean).join(' ')
   const reportNames = responses.flatMap(({ attachments }) => manifest(String(attachments)).map(({ name }) => name))
   const settledSeq = Number(db.prepare(`

@@ -58,7 +58,40 @@ export const taskThreadCompactRequestSchema = z.strictObject({
   instructions: z.string().max(4096).optional(),
 })
 
+export const taskThreadCheckinCategorySchema = z.enum(['question', 'decision', 'blocker', 'milestone'])
+export const taskThreadCheckinResolvedReasonSchema = z.enum(['viewed', 'replied', 'auto_replied', 'superseded', 'cancelled'])
+export const taskThreadCheckinMetaSchema = z.strictObject({
+  threadSessionId: idSchema,
+  threadTitle: z.string().trim().min(1).max(160),
+  category: taskThreadCheckinCategorySchema,
+  summary: z.string().trim().min(1).max(160),
+  repoName: z.string().max(160).nullable(),
+  branchLabel: z.string().max(160).nullable(),
+  resolvedAtMs: timestampMsSchema.nullable(),
+  resolvedReason: taskThreadCheckinResolvedReasonSchema.nullable(),
+})
+
+export const taskThreadAutoReplyMetaSchema = z.strictObject({
+  sourceTurnId: idSchema,
+  reason: z.string().trim().min(1).max(240),
+})
+
+export const taskThreadCheckinResolvedFrameSchema = z.strictObject({
+  version: z.literal(2),
+  kind: z.literal('persistent'),
+  type: z.literal('task_thread.checkin_resolved'),
+  primarySessionId: idSchema,
+  threadSessionId: idSchema,
+  messageIds: z.array(idSchema).min(1),
+  resolvedAtMs: timestampMsSchema,
+  resolvedReason: taskThreadCheckinResolvedReasonSchema,
+})
+
 export type TaskThread = z.infer<typeof taskThreadSchema>
 export type TaskThreadLaunchState = z.infer<typeof taskThreadLaunchStateSchema>
 export type TaskThreadModelConfig = z.infer<typeof taskThreadModelConfigSchema>
 export type TaskThreadCompactRequest = z.infer<typeof taskThreadCompactRequestSchema>
+export type TaskThreadCheckinCategory = z.infer<typeof taskThreadCheckinCategorySchema>
+export type TaskThreadCheckinResolvedReason = z.infer<typeof taskThreadCheckinResolvedReasonSchema>
+export type TaskThreadCheckinMeta = z.infer<typeof taskThreadCheckinMetaSchema>
+export type TaskThreadAutoReplyMeta = z.infer<typeof taskThreadAutoReplyMetaSchema>

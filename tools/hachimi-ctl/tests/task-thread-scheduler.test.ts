@@ -1,7 +1,11 @@
 import { expect, it } from 'vitest'
 import { routineRunSchema, routineSchema } from '@hachimi/protocol'
-import { openDatabase } from '../../../apps/server/src/db/database.ts'
-import { gatewayReserveBytes, routerReserveBytes, workerStartupPeakBytes, workerSteadyBytes } from '../../../apps/server/src/services/memory-budget.ts'
+import { initializePrimary } from '../../../apps/server/src/db/workbench-state.ts'
+import { completeTask } from '../../../apps/server/src/db/primary-tasks.ts'
+import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../../../apps/server/src/db/task-thread-admission.ts'
+import { createPrimaryScheduler } from '../../../apps/server/src/services/primary-scheduler.ts'
+import { openDatabase, transaction } from '../../../apps/server/src/db/database.ts'
+import { createMemoryBudget, gatewayReserveBytes, routerReserveBytes, workerStartupPeakBytes, workerSteadyBytes } from '../../../apps/server/src/services/memory-budget.ts'
 import { chunk, gate, workbenchFixture } from './support/workbench.ts'
 import { threadApi } from './support/task-threads.ts'
 
@@ -156,3 +160,39 @@ it('restarts with an unknown external outcome and fences the old turn and any qu
     await fixture.close()
   }
 }, 16000)
+
+it('leaves default sends in FIFO order when a child worker is already running', async () => {
+  using db = openDatabase(':memory:')
+  const epoch = crypto.randomUUID()
+  const sessionId = initializePrimary(db, Date.now())
+  const controller = new AbortController(), started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  const budget = createMemoryBudget({ maxPhysicalWorkerSlots: 2, probe: () => ({ hostMemAvailable: Infinity, cgroupAvailable: Infinity }) })
+  const options = { now: Date.now(), runEpoch: epoch, maxPromptBytes: 100_000 }
+  const first = transaction(db, () => createTaskThreadInTransaction(db, sessionId, { localId: crypto.randomUUID(), text: crypto.randomUUID() },
+    options, { key: crypto.randomUUID() }))
+  if (first.result !== 'created') throw Error(first.result)
+  const runs: string[] = []
+  const scheduler = createPrimaryScheduler({ db, sessionId, epoch, shutdown: controller.signal, budget,
+    async execute(task) {
+      runs.push(task.id)
+      if (task.id === first.turn.id) { started.resolve(); await release.promise }
+      completeTask(db, task, 'completed', Date.now(), null, { text: crypto.randomUUID(), attachments: [] })
+    } })
+  try {
+    scheduler.wake()
+    await started.promise
+    const queued = Array.from({ length: 2 }, () => {
+      const result = admitTaskThreadMessage(db, first.taskThread.sessionId, { localId: crypto.randomUUID(), text: crypto.randomUUID() }, options)
+      if (result.result !== 'created') throw Error(result.result)
+      expect(result.turn.executionStatus).toBe('queued')
+      expect(result.message.turnId).toBe(result.turn.id)
+      scheduler.wake()
+      return result.turn.id
+    })
+    await Promise.resolve()
+    expect(runs).toEqual([first.turn.id])
+    expect(db.prepare('SELECT id FROM steer_queue').all()).toEqual([])
+    release.resolve()
+    await expect.poll(() => runs).toEqual([first.turn.id, ...queued])
+  } finally { release.resolve(); controller.abort(); await scheduler.close() }
+})

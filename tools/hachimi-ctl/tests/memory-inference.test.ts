@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { memoryStateSchema } from '@hachimi/protocol'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { openDatabase, transaction } from '../../../apps/server/src/db/database.ts'
+import { latestVersion } from '../../../apps/server/src/db/migrations.ts'
 import { memoryAt } from '../../../apps/server/src/db/memory-items.ts'
 import { saveState } from '../../../apps/server/src/db/runtime-state.ts'
 import { createVaultStore } from '../../../apps/server/src/security/vault-store.ts'
@@ -31,7 +32,7 @@ it('skips acknowledgments with Hydrogen, then applies durable facts, contradicti
     ...forget(removal, 'current-tea'),
   ] })
   using db = openDatabase(fixture.isolation.database)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 24 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
 
   async function sendMemoryText(id: string, text: string) {
     const request = await fixture.send(id, text)

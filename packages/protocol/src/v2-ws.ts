@@ -4,10 +4,13 @@ import { idSchema, permissionRequestSchema, sessionSchema, timestampMsSchema, tu
 import type { Message, Turn } from './entities.ts'
 import { dotStateSchema } from './ws.ts'
 import type { WsFrame } from './ws.ts'
-import { isActiveTurn, legacyMemoryStateSchema, memoryStateSchema, messageV2Schema, operationReceiptSchema, sessionConfigSchema, turnV2Schema } from './v2.ts'
+import {
+  isActiveTurn, legacyMemoryStateSchema, memoryStateSchema, messageV2Schema, operationReceiptSchema, sessionConfigSchema,
+  turnStepSchema, turnV2Schema,
+} from './v2.ts'
 import type { MessageV2, TurnV2 } from './v2.ts'
 
-import { taskThreadUpdatedFrameSchema } from './task-threads.ts'
+import { taskThreadCheckinResolvedFrameSchema, taskThreadUpdatedFrameSchema } from './task-threads.ts'
 import type { TaskThread } from './task-threads.ts'
 
 const persistent = { version: z.literal(2), kind: z.literal('persistent') }
@@ -30,17 +33,35 @@ export const wsPersistentFrameV2Schema = z.discriminatedUnion('type', [
   z.strictObject({ ...persistent, type: z.literal('apps.updated') }),
   z.strictObject({ ...persistent, type: z.literal('ambient.updated') }),
   taskThreadUpdatedFrameSchema,
+  taskThreadCheckinResolvedFrameSchema,
 ])
 export const wsEphemeralFrameV2Schema = z.discriminatedUnion('type', [
   z.strictObject({ ...ephemeral, type: z.literal('desktop.updated'), revision: z.number().int().min(0) }),
   z.strictObject({ ...ephemeral, type: z.literal('dot.state'), sessionId: idSchema, state: dotStateSchema }),
   z.strictObject({ ...ephemeral, type: z.literal('reply.preview'), sessionId: idSchema, turnId: idSchema,
     generation: z.int().positive(), text: z.string().max(replyPreviewLimit) }),
+  z.strictObject({
+    ...ephemeral,
+    type: z.literal('turn.step'),
+    sessionId: idSchema,
+    turnId: idSchema,
+    step: turnStepSchema,
+  }),
+  z.strictObject({
+    ...ephemeral,
+    type: z.literal('turn.stream'),
+    sessionId: idSchema,
+    turnId: idSchema,
+    seq: z.int().nonnegative(),
+    offset: z.int().nonnegative(),
+    text: z.string(),
+  }),
   z.strictObject({ ...ephemeral, type: z.literal('ping'), sentAtMs: timestampMsSchema }),
   z.strictObject({ ...ephemeral, type: z.literal('pong'), sentAtMs: timestampMsSchema }),
-  z.strictObject({ ...ephemeral, type: z.literal('app.state'), state: z.enum(['active', 'inactive', 'background']) }),
+  z.strictObject({ ...ephemeral, type: z.literal('app.state'), state: z.enum(['active', 'inactive', 'background']), activeSessionId: idSchema.nullable().optional() }),
 ])
 export const wsFrameV2Schema = z.union([wsPersistentFrameV2Schema, wsEphemeralFrameV2Schema])
+export const wsEventSchema = wsFrameV2Schema
 export const v2WsFrameSchema = wsFrameV2Schema
 
 export type WsFrameV2 = z.infer<typeof wsFrameV2Schema>
@@ -54,24 +75,37 @@ export function projectTaskThreadV1<T extends { status: TaskThread['status']; la
   }
 }
 
+export function projectMessageV2V3(message: MessageV2): MessageV2 {
+  const { threadCheckin: _threadCheckin, autoReply: _autoReply, ...rest } = message
+  return rest
+}
+
+export function projectMessageV2Legacy(message: MessageV2): MessageV2 {
+  const { id, sessionId, turnId, seq, localId, role, text, attachments, createdAtMs, kind, replyTo, taskThread } = message
+  return { id, sessionId, turnId, seq, localId, role, text, attachments, createdAtMs,
+    ...(kind && { kind }), ...(replyTo && { replyTo }), ...(taskThread && { taskThread }) }
+}
+
 export function projectTaskThreadMessageV1(message: MessageV2): MessageV2 {
-  if (message.kind !== 'task_thread_anchor' || !message.taskThread) return message
+  const base = projectMessageV2Legacy(message)
+  if (base.kind !== 'task_thread_anchor' || !base.taskThread) return base
   return {
-    ...message,
-    taskThread: projectTaskThreadV1(message.taskThread) as MessageV2['taskThread'],
+    ...base,
+    taskThread: projectTaskThreadV1(base.taskThread) as MessageV2['taskThread'],
   }
 }
 
 export function projectTaskThreadMessage(message: MessageV2): MessageV2 {
-  if (message.kind !== 'task_thread_anchor') return message
-  const { kind: _kind, taskThread, replyTo: _replyTo, ...base } = message
+  const clean = projectMessageV2Legacy(message)
+  if (clean.kind !== 'task_thread_anchor') return clean
+  const { kind: _kind, taskThread, replyTo: _replyTo, ...base } = clean
   const title = taskThread?.title ?? base.text
   const preview = taskThread?.latestPreview
   return { ...base, role: 'system', text: '子任务：' + title + (preview ? ' · ' + preview : '') }
 }
 
 export function projectMessageV1(input: MessageV2): Message {
-  const { kind, replyTo: _replyTo, taskThread: _taskThread, ...message } = projectTaskThreadMessage(input)
+  const { kind, replyTo: _replyTo, taskThread: _taskThread, steps: _steps, ...message } = projectTaskThreadMessage(input)
   if (message.role === 'assistant') message.text = withoutMarkdownImages(message.text)
   if (kind === 'scheduled_reminder') return { ...message, kind }
   if (kind !== 'worker_result') return message
@@ -108,9 +142,14 @@ export function projectFrameV1(frame: WsFrameV2): WsFrame | undefined {
     case 'apps.updated':
     case 'ambient.updated':
     case 'task_thread.updated':
+    case 'task_thread.checkin_resolved':
     case 'desktop.updated':
     case 'reply.preview':
+    case 'turn.step':
+    case 'turn.stream':
       return
+    case 'app.state':
+      return { version: 1, kind: frame.kind, type: frame.type, state: frame.state }
     default:
       return { ...frame, version: 1 }
   }

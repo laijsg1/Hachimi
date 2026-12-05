@@ -5,7 +5,8 @@ const routerOrigin = z.enum(['router_coord', 'router_compact'])
 const workerOrigin = z.enum(['primary_worker', 'legacy_turn'])
 const microOrigin = z.enum([
   'router_intent', 'routing_classify', 'broker_tool_select', 'memory_triage', 'memory_extract',
-  'thread_title', 'heartbeat_scan', 'heartbeat_evaluate', 'ambient_triage', 'ambient_extract', 'ambient_compare',
+  'thread_title', 'subsession_triage', 'subsession_reply',
+  'heartbeat_scan', 'heartbeat_evaluate', 'ambient_triage', 'ambient_extract', 'ambient_compare',
 ])
 const origin = z.union([routerOrigin, workerOrigin, microOrigin])
 const groupBy = z.enum(['role', 'model', 'role,model'])

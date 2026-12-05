@@ -43,6 +43,8 @@ export type AgentTurn = {
   config?: SessionConfigPatch
   routeModel?: SessionRouter
   onNegotiated?: (config: NegotiatedConfig, initial: SessionOffer) => void
+  onEndTurn?: () => void
+  pendingWrite?: () => Promise<void> | undefined
   onDrainingUpdate?: (update: AcpSessionUpdate) => void
   onIsolated?: (quiescence: Promise<unknown>) => void
   onUpdate: (update: AcpSessionUpdate) => void | Promise<void>

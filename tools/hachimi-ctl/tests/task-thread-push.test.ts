@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
+import { latestVersion } from '../../../apps/server/src/db/migrations.ts'
 import { getDelivery } from '../../../apps/server/src/db/outbox.ts'
 import { answerApns, localApns } from './support/apns.ts'
 import { threadApi } from './support/task-threads.ts'
@@ -49,7 +50,7 @@ it('routes task approval and completion from committed ownership through the APN
     expect(JSON.stringify(apns.requests.map(({ payload }) => payload))).not.toContain('private-thread-')
     expect(getDelivery(db, 'permission', permission!.id)?.payload).toEqual({ permissionId: permission!.id, taskSessionId: sessionId })
     expect(getDelivery(db, 'done', turnId!)?.payload).toMatchObject({ messageId: expect.any(String), taskSessionId: sessionId })
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 24 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
   } finally {
     await fixture.close()
     await apns.close()

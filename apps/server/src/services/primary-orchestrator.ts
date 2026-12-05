@@ -1,9 +1,15 @@
+import { createThreadAutoCompact } from './thread-auto-compact.ts'
+import { finishTurnStream } from './turn-stream.ts'
+import { completeAppendedWorker, canCompleteAppendedWorker } from '../db/steering.ts'
 import { createRouterContinuation } from './router-continuation.ts'
 import type { RouterCachePlatform } from './router-continuation.ts'
 import type { MessageV2, SessionConfig, PermissionRequest, PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
 import type { SessionOffer } from '../acp/session-config.ts'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import type { openDatabase } from '../db/database.ts'
+import { consumeTakeoverWaitAndEnqueue } from '../db/desktop-takeover.ts'
+import { desktopTakeoverSchemaAvailable, expireStaleTakeoverWaits, listActiveTakeoverWaits } from '../db/desktop-takeover.ts'
+import type { PendingDesktopTakeover } from '../db/desktop-takeover.ts'
 import { isRouterControlCommand } from '../router-control.ts'
 import { finishInterruptedRouterCheck } from '../db/router-verification-commit.ts'
 import { admitPrimaryMessage } from '../db/primary-admission.ts'
@@ -40,6 +46,7 @@ import type { VaultStore } from '../security/vault-store.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import { createMemoryDistiller } from './memory-distiller.ts'
+import { createSubsessionSupervisor } from './subsession-supervisor.ts'
 
 type Context = {
   db: ReturnType<typeof openDatabase>
@@ -91,6 +98,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const { budget } = ctx
   let lastLegacyTurn = ''
   let lastSessionUpdate = -1
+  let knownActiveWaits = ctx.desktop && desktopTakeoverSchemaAvailable(db) ? listActiveTakeoverWaits(db).length : 0
 
   function timeline(message: MessageV2) {
     events.persistent({ type: 'message.created', message })
@@ -132,16 +140,28 @@ export function createPrimaryOrchestrator(ctx: Context) {
     }
     if (task.sessionId === sessionId) project()
     else ctx.threadHooks?.publish(task.sessionId)
+    if (ctx.desktop && knownActiveWaits > 0 && task.source === 'worker' && task.executionStatus === 'queued') {
+      const nextCount = listActiveTakeoverWaits(db).length
+      if (nextCount !== knownActiveWaits) {
+        knownActiveWaits = nextCount
+        ctx.desktop.notifyWaitsChanged()
+      }
+    }
     wake()
   }
 
-  function settled(result: CancellationResult & { completionNotice?: MessageV2 }) {
+  function settled(result: CancellationResult & { completionNotice?: MessageV2; waitsSuperseded?: boolean }) {
     for (const permission of result.permissions) ctx.permissions.publish(permission)
     if (result.message) timeline(result.message)
     if (result.completionNotice) timeline(result.completionNotice)
     publish(result.task)
     if ('successor' in result && result.successor) publish(result.successor)
+    if (result.waitsSuperseded) {
+      knownActiveWaits = ctx.desktop ? listActiveTakeoverWaits(db).length : 0
+      ctx.desktop?.notifyWaitsChanged()
+    }
     ctx.wakeOutbox()
+    supervisor.wake()
   }
 
   const steering = createSteerCoordinator({ db, sessionId, epoch, permissions: ctx.permissions, publish, settled })
@@ -185,21 +205,39 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const worker = createPrimaryWorker({ ...ctx, ambient, modelRouter, seedMenus, onCapabilityChanged })
 
   function finish(task: TurnV2, status: 'completed' | 'failed' | 'cancelled' | 'interrupted_unknown',
-    drained: boolean, reply?: NonNullable<Parameters<typeof completeTask>[5]>, failureReason?: string, compactNotice?: string) {
+    drained: boolean, reply?: NonNullable<Parameters<typeof completeTask>[5]>, failureReason?: string, compactNotice?: string,
+    takeoverWait?: PendingDesktopTakeover) {
     if (shutdown.aborted) return
     const current = findTask(db, task.id)
     if (!current) return
+    const unknownOperations = countUnknownOperations(db, task)
+    if (unknownOperations && (status !== 'completed' || !drained)) status = 'interrupted_unknown'
+    const completingAppend = !unknownOperations && current.executionStatus === 'cancelling' && drained && status === 'completed'
+      && reply && canCompleteAppendedWorker(db, task, reply)
+    finishTurnStream(db, task, status === 'completed' && (current.executionStatus !== 'cancelling' || Boolean(completingAppend)))
+    if (completingAppend && reply) {
+      const result = completeAppendedWorker(db, task, Date.now(), reply)
+      if (result) settled(result)
+      return
+    }
     if (current.executionStatus === 'cancelling') {
       steering.finish(task, drained && status !== 'interrupted_unknown')
       return
     }
-    const unknownOperations = countUnknownOperations(db, task)
-    if (unknownOperations && (status !== 'completed' || !drained)) status = 'interrupted_unknown'
     const reason = status === 'interrupted_unknown' ? '执行中断，外部结果待核对'
       : status === 'completed' && unknownOperations ? `有 ${unknownOperations} 项已发起的工具操作结果待核对。请先在操作目标处确认实际结果，再决定是否重做。`
       : status === 'failed' ? failureReason ?? (task.source !== 'router' && !ctx.workerEnabled ? 'Worker 执行器隔离能力尚未启用' : '任务未能完成') : null
-    const result = completeTask(db, task, status, Date.now(), reason, status === 'completed' ? reply : undefined, false, compactNotice)
-    if (result) settled({ ...result, successor: undefined })
+    const eligibleTakeover = status === 'completed' && unknownOperations === 0 && takeoverWait && readTurnInput(db, task.id).allowDesktop
+      ? takeoverWait
+      : undefined
+    const result = completeTask(db, task, status, Date.now(), reason, status === 'completed' ? reply : undefined, false, compactNotice, eligibleTakeover)
+    if (result) {
+      settled({ ...result, successor: undefined })
+      if (result.takeoverWaitCreated) {
+        knownActiveWaits = ctx.desktop ? listActiveTakeoverWaits(db).length : 0
+        ctx.desktop?.notifyWaitsChanged()
+      }
+    }
   }
 
   async function execute(task: TurnV2) {
@@ -213,7 +251,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       else if (!ctx.workerEnabled && !(ctx.projectExecutor && findTaskThread(db, task.sessionId)) && !(task.source === 'worker' && ctx.desktopExecutor && ctx.desktopAutomationEnabled
         && readTurnInput(db, task.id).allowDesktop)) finish(task, 'failed', true)
       else {
-        const { status, reply, failureReason, handback, compactNotice } = await worker.execute(task, signal, state)
+        const { status, reply, failureReason, handback, compactNotice, takeoverWait } = await worker.execute(task, signal, state)
         if (ctx.sessionCache) await state.quiescence?.catch(() => undefined)
         if (handback && !shutdown.aborted) {
           if (settleWorkerHandback(db, task, handback, epoch, {
@@ -223,7 +261,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
           finish(task, fallbackStatus, state.drained, undefined, fallbackStatus === 'failed' ? '已产生外部交互，无法退回' : undefined)
           return
         }
-        finish(task, status, state.drained, reply, failureReason, compactNotice)
+        finish(task, status, state.drained, reply, failureReason, compactNotice, takeoverWait)
       }
     } catch (error) {
       if (task.source === 'router') {
@@ -235,20 +273,47 @@ export function createPrimaryOrchestrator(ctx: Context) {
       const reason = error instanceof BrokerError ? friendlyFailureReason(error.code) : undefined
       finish(task, signal.aborted ? 'cancelled' : 'failed', state.drained, undefined, reason)
     } finally {
+      finishTurnStream(db, task, false)
       steering.release(task)
       await state.quiescence?.catch(() => undefined)
       await ctx.sessionCache?.prune().catch(() => { process.stderr.write('Worker 会话库存清理失败\n') })
     }
   }
 
-  const scheduler = createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget, desktop: ctx.desktop, execute, publishFollower: publish,
+  const maintenance = ctx.sessionCache && createThreadAutoCompact({ ...ctx, modelRouter, cache: ctx.sessionCache,
+    wake: () => scheduler.wake() })
+  ctx.sessionCache?.registerMaintenance(async () => { await maintenance?.preemptAll() })
+  const scheduler = createPrimaryScheduler({ maintenance, db, sessionId, epoch, shutdown, budget, desktop: ctx.desktop, execute, publishFollower: publish,
     reserveRouter: () => budget.reserveRouter(router.enabled ? sessionId : undefined, router.enabled ? 'coord' : 'micro'),
   })
   const { wake } = scheduler
 
+  const supervisor = createSubsessionSupervisor({
+    db,
+    sessionId,
+    events,
+    shutdown,
+    channel: ctx.memoryChannel ?? ctx.routingChannel,
+    vault: ctx.vault,
+    credentials: ctx.memoryCredentials,
+    onAdmittedAutoReply: ({ turn, message }) => {
+      timeline(message)
+      publish(turn)
+    },
+    onPrimaryMessage: timeline,
+    onThreadPublished: (id) => ctx.threadHooks?.publish(id),
+  })
+
   const stopWatchdog = createWatchdog({
     check(now) {
       for (const task of stalledTasks(db, sessionId, now, now - 15 * 60 * 1000, routerPreparationMs)) steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId)
+      if (ctx.desktop) {
+        const expired = ctx.desktop.reconcileWaits(now)
+        if (expired > 0) {
+          knownActiveWaits = listActiveTakeoverWaits(db).length
+          ctx.desktop.notifyWaitsChanged()
+        }
+      }
       wake()
     },
     async sweep(now) {
@@ -257,10 +322,12 @@ export function createPrimaryOrchestrator(ctx: Context) {
     onError: () => process.stderr.write('后台巡检失败\n'),
   })
   wake()
+  supervisor.wake()
 
   return {
     get routerEnabled() { return router.enabled },
     wake,
+    preemptMaintenance: async () => { await maintenance?.preemptAll() },
     workerSlots: budget.maxPhysicalWorkerSlots,
     config,
     seedConfig(probe: SessionConfig) {
@@ -284,10 +351,31 @@ export function createPrimaryOrchestrator(ctx: Context) {
         steering.stop(task.id, task.generation, undefined, '后台审批超时')
       } else publish(task)
     },
-    threadAdmitted({ turn, message }: { turn: TurnV2; message: MessageV2 }) {
+    threadAdmitted({ turn, message, cancellation, waitsSuperseded }: {
+      turn: TurnV2; message: MessageV2; cancellation?: Parameters<typeof steering.apply>[0]; waitsSuperseded?: boolean
+    }) {
       distiller?.wake()
       timeline(message)
-      publish(turn)
+      if (cancellation) steering.apply(cancellation)
+      else publish(turn)
+      if (waitsSuperseded) {
+        knownActiveWaits = ctx.desktop ? listActiveTakeoverWaits(db).length : 0
+        ctx.desktop?.notifyWaitsChanged()
+      }
+    },
+    resumeTakeoverWait(params: Omit<Parameters<typeof consumeTakeoverWaitAndEnqueue>[1], 'runEpoch' | 'now'>) {
+      const result = consumeTakeoverWaitAndEnqueue(db, { ...params, runEpoch: epoch, now: Date.now() })
+      if (!result.ok) {
+        if (result.error === 'takeover_wait_expired' || result.error === 'takeover_window_lost') {
+          knownActiveWaits = ctx.desktop ? listActiveTakeoverWaits(db).length : 0
+          ctx.desktop?.notifyWaitsChanged()
+        }
+        return result
+      }
+      knownActiveWaits = ctx.desktop ? listActiveTakeoverWaits(db).length : 0
+      publish(result.task)
+      ctx.desktop?.notifyWaitsChanged()
+      return { ok: true as const, turnId: result.task.id }
     },
     threadAnchor: timeline,
     publishRoutine({ turn, message }: { turn: TurnV2; message: MessageV2 }) {
@@ -329,7 +417,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
       return task
     },
     async close() {
-      await Promise.all([stopWatchdog(), distiller && distiller.close(), scheduler.close()])
+      await maintenance?.close()
+      await Promise.all([stopWatchdog(), distiller && distiller.close(), supervisor.close(), scheduler.close()])
     },
   }
 }

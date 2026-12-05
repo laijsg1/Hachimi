@@ -258,7 +258,9 @@ test('startup prewarms usage and refreshes every five minutes while idle, then s
     start: vi.fn(), complete: vi.fn(), cancel: vi.fn(),
   })
   const budget = createMemoryBudget({ probe: () => ({ hostMemAvailable: Infinity, cgroupAvailable: Infinity }) })
+  let releaseMaintenance: (() => void) | undefined
   const auth = createAgyAuth({ direct: true }, { executable: 'agy', cwd: '.', args: ['acp'] }, true, {
+    async preemptMaintenance() { await Promise.resolve(); releaseMaintenance?.() },
     active: () => true, budget, wake() {}, onConfig() {}, async reset() {},
   })
   try {
@@ -274,6 +276,9 @@ test('startup prewarms usage and refreshes every five minutes while idle, then s
     await vi.advanceTimersByTimeAsync(5000)
     expect(usage.mock.calls).toEqual([[true], [true]])
 
+    releaseMaintenance = budget.reserveBackgroundWorker(false)
+    expect(releaseMaintenance).toBeTypeOf('function')
+    expect(budget.reserveExclusive()).toBeUndefined()
     await auth.logout({ id: 'fixture-owner', role: 'owner', kind: 'device', name: 'Fixture owner' })
     await vi.advanceTimersByTimeAsync(2 * 5 * 60_000)
     expect(usage).toHaveBeenCalledTimes(2)

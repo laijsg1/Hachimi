@@ -1,5 +1,6 @@
 import { formatMcpCapabilitySignature, toolCapabilityMap } from './broker-tools.ts'
 import type { McpToolDefinition, TurnV2 } from '@hachimi/protocol'
+import type { PendingDesktopTakeover } from '../db/desktop-takeover.ts'
 import type { DesktopMount } from './broker-desktop.ts'
 import { browserTool, discoverDesktopTools } from './broker-desktop-manifest.ts'
 import type { HandbackContext } from './broker-handback.ts'
@@ -46,13 +47,14 @@ export function workerMcpSignature(broker: McpBroker, options: {
 
 export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: TurnProgress, signal: AbortSignal, options: {
   connectors: WorkerBrokerAccess; desktop?: DesktopMount; workbench: readonly McpToolDefinition[]; recall: boolean
-  handback?: HandbackContext; onExternalCall: () => void; message: string; preferredTools?: ReadonlySet<string>
+  handback?: HandbackContext; onExternalCall: () => void; onTakeoverRequested?: (req: PendingDesktopTakeover) => void
+  message: string; preferredTools?: ReadonlySet<string>
 }) {
-  const { connectors, desktop, workbench, recall, handback, onExternalCall, message, preferredTools } = options
+  const { connectors, desktop, workbench, recall, handback, onExternalCall, onTakeoverRequested, message, preferredTools } = options
   const handbackMounted = Boolean(handback && broker.handbackEnabled(task))
-  const extras = [recall ? [broker.recallDefinition] : [], workbench, desktop?.tools ?? []]
-  const mounted = broker.mount(task, connectors, progress, signal, extras, onExternalCall, message, preferredTools, handbackMounted ? 1 : 0)
-  const [recallNames, workbenchNames, desktopNames] = mounted.extraTools
+  const extras = [handbackMounted ? [broker.handbackDefinition] : [], recall ? [broker.recallDefinition] : [], workbench, desktop?.tools ?? []]
+  const mounted = broker.mount(task, connectors, progress, signal, extras, onExternalCall, message, preferredTools, 0)
+  const [, recallNames, workbenchNames, desktopNames] = mounted.extraTools
   const servers = [...mounted.servers]
   const names = new Map(servers.map((server, index) => [server.name, new Set(mounted.connectorTools[index])]))
   const revokers: (() => void | Promise<void>)[] = [mounted.revoke]
@@ -75,7 +77,7 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
   try {
     if (desktop && desktopNames?.size) {
       const tools = desktop.tools.filter(({ name }) => desktopNames.has(name))
-      const mount = broker.mountDesktop(task, { ...desktop, tools }, progress, signal, servers.length, onExternalCall)
+      const mount = broker.mountDesktop(task, { ...desktop, tools, onTakeoverRequested }, progress, signal, servers.length, onExternalCall)
       browserServer = mount.server.name
       add(mount, tools)
     }

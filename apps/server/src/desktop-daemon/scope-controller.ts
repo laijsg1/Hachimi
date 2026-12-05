@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import { chromium, type Browser, type BrowserContext } from 'playwright-core'
 import { DesktopFileHandoff } from './file-handoff.ts'
 import type { LocalBrowserLaunchResult, LocalBrowserManager } from './local-browser.ts'
@@ -27,6 +28,7 @@ type ActiveOperation = ReturnType<typeof Promise.withResolvers<void>> & {
 }
 
 export class DesktopScopeController extends ScopeWindows {
+  readonly daemonInstanceId = crypto.randomUUID()
   readonly cdpEndpoint: string
   readonly localBrowser: LocalBrowserManager | null
   readonly files: DesktopFileHandoff
@@ -489,6 +491,7 @@ export class DesktopScopeController extends ScopeWindows {
 
   getStatus(): DaemonStatusSnapshot {
     return {
+      daemonInstanceId: this.daemonInstanceId,
       browserEpoch: this.browserEpoch,
       controllerEpoch: this.controllerEpoch,
       controlSeq: this.controlSeq,
@@ -824,6 +827,7 @@ export class DesktopScopeController extends ScopeWindows {
 
   async close(): Promise<void> {
     this.closed = true
+    this.clearLoadEmitTimers()
     clearInterval(this.evictionTimer)
     this.clearHeadedIdleTimer()
     if (this.reconnectTimer) {

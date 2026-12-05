@@ -40,9 +40,9 @@ export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?:
   })
   const thread = db.prepare('SELECT 1 FROM task_threads WHERE session_id = ?').get(sessionId)
   const compaction = thread ? readValidTaskThreadCompaction(db, sessionId, inputWatermarkSeq - 1) : undefined
-  const history = thread ? threadTranscript(db, sessionId, 16, inputWatermarkSeq - 1)
-    .filter(({ seq, role, kind }) => seq > (compaction?.watermarkSeq ?? 0) && role !== 'system' && kind !== 'receipt')
-    .map(({ role, text }) => ({ role, text: limitBytes(text, 1024) })) : archivedHistory
+  const history = thread ? threadTranscript(db, sessionId, 16, inputWatermarkSeq - 1, false, true)
+    .filter(({ seq, role, kind, provenance }) => seq > (compaction?.watermarkSeq ?? 0) && (role !== 'system' || provenance === 'auto_reply') && kind !== 'receipt')
+    .map(({ role, text, provenance }) => ({ role: provenance === 'auto_reply' ? 'primary_assistant_reply' : role, text: limitBytes(text, 1024) })) : archivedHistory
   const active = db.prepare(`
     SELECT id, generation, execution_status AS status, title FROM turns
     WHERE session_id = ? AND input_watermark_seq <= ? AND source = 'worker'

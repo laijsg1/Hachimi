@@ -1,35 +1,65 @@
-import { projectFrameV1, projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1 } from '@hachimi/protocol'
-import type { DotState, TurnV2, WsFrame, WsFrameV2, WsPersistentFrameV2 } from '@hachimi/protocol'
+import { projectFrameV1, projectMessageV2Legacy, projectMessageV2V3, projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1 } from '@hachimi/protocol'
+import type { DotState, TurnStep, TurnV2, WsFrame, WsFrameV2, WsPersistentFrameV2 } from '@hachimi/protocol'
 
 type EventPayload<Frame extends WsFrameV2> =
   Frame extends WsFrameV2 ? Omit<Frame, 'version' | 'kind'> : never
 
 export type AppState = Extract<WsFrame, { type: 'app.state' }>['state']
-export type TaskThreadsLevel = 0 | 1 | 2 | boolean
+export type TaskThreadsLevel = 0 | 1 | 2 | 3 | 4 | boolean
 
-function normalizeTaskThreadsLevel(value: TaskThreadsLevel): 0 | 1 | 2 {
-  return value === true || value === 2 ? 2 : value === 1 ? 1 : 0
+function normalizeTaskThreadsLevel(value: TaskThreadsLevel): 0 | 1 | 2 | 3 | 4 {
+  return value === 4 ? 4 : value === 3 ? 3 : value === true || value === 2 ? 2 : value === 1 ? 1 : 0
 }
 
 export function createGatewayEvents() {
-  const subscribers = new Set<{ send: (frame: WsFrame | WsFrameV2) => void; state: AppState; isOpen: () => boolean; version: 1 | 2; taskThreads: 0 | 1 | 2 }>()
-  function publish(frame: WsFrameV2, audience?: 1 | 2, minTaskThreads: 0 | 1 | 2 = 0) {
+  const subscribers = new Set<{
+    send: (frame: WsFrame | WsFrameV2) => void
+    state: AppState
+    activeSessionId: string | null
+    isOpen: () => boolean
+    version: 1 | 2
+    taskThreads: 0 | 1 | 2 | 3 | 4
+  }>()
+  const viewedListeners = new Set<(sessionId: string) => void>()
+
+  function notifyViewed(sessionId: string) {
+    for (const listener of viewedListeners) listener(sessionId)
+  }
+
+  function publish(frame: WsFrameV2, audience?: 1 | 2, minTaskThreads: 0 | 1 | 2 | 3 | 4 = 0, maxTaskThreads?: 0 | 1 | 2 | 3 | 4) {
     const versionOne = projectFrameV1(frame)
     for (const subscriber of subscribers) {
+      if ((frame.type === 'turn.step' || frame.type === 'turn.stream') && subscriber.taskThreads < 3) continue
+      if (frame.type === 'task_thread.checkin_resolved' && subscriber.taskThreads < 4) continue
       if (audience && subscriber.version !== audience) continue
       if (minTaskThreads && subscriber.taskThreads < minTaskThreads) continue
+      if (maxTaskThreads !== undefined && subscriber.taskThreads > maxTaskThreads) continue
       if (subscriber.version === 1) {
         if (versionOne) subscriber.send(versionOne)
         continue
       }
-      if (subscriber.taskThreads === 2) {
+      if (subscriber.taskThreads === 4) {
         subscriber.send(frame)
+        continue
+      }
+      if (subscriber.taskThreads === 3) {
+        const outgoing = (frame.type === 'message.created' || frame.type === 'scheduled_reminder')
+          ? { ...frame, message: projectMessageV2V3(frame.message) }
+          : frame
+        subscriber.send(outgoing)
+        continue
+      }
+      if (subscriber.taskThreads === 2) {
+        const outgoing = (frame.type === 'message.created' || frame.type === 'scheduled_reminder')
+          ? { ...frame, message: projectMessageV2Legacy(frame.message) }
+          : frame
+        subscriber.send(outgoing)
         continue
       }
       if (subscriber.taskThreads === 1) {
         const outgoing = frame.type === 'task_thread.updated'
           ? { ...frame, taskThread: projectTaskThreadV1(frame.taskThread) as typeof frame.taskThread }
-          : frame.type === 'message.created'
+          : (frame.type === 'message.created' || frame.type === 'scheduled_reminder')
             ? { ...frame, message: projectTaskThreadMessageV1(frame.message) }
             : frame
         subscriber.send(outgoing)
@@ -41,17 +71,30 @@ export function createGatewayEvents() {
         continue
       }
       const outgoing = frame.type === 'task_thread.updated' ? undefined
-        : frame.type === 'message.created' ? { ...frame, message: projectTaskThreadMessage(frame.message) } : frame
+        : (frame.type === 'message.created' || frame.type === 'scheduled_reminder') ? { ...frame, message: projectTaskThreadMessage(frame.message) } : frame
       if (outgoing) subscriber.send(outgoing)
     }
   }
   return {
-    subscribe(send: (frame: WsFrame | WsFrameV2) => void, state: AppState, isOpen: () => boolean, version: 1 | 2 = 1, taskThreads: TaskThreadsLevel = 0) {
-      const presence = { send, state, isOpen, version, taskThreads: normalizeTaskThreadsLevel(taskThreads) }
+    subscribe(
+      send: (frame: WsFrame | WsFrameV2) => void,
+      state: AppState,
+      isOpen: () => boolean,
+      version: 1 | 2 = 1,
+      taskThreads: TaskThreadsLevel = 0,
+      activeSessionId: string | null = null,
+    ) {
+      const presence = { send, state, activeSessionId, isOpen, version, taskThreads: normalizeTaskThreadsLevel(taskThreads) }
       subscribers.add(presence)
+      if (state === 'active' && activeSessionId && isOpen()) notifyViewed(activeSessionId)
       return {
-        update(state: AppState) {
-          presence.state = state
+        update(nextState: AppState, nextActiveSessionId?: string | null) {
+          const prevViewing = presence.state === 'active' ? presence.activeSessionId : null
+          presence.state = nextState
+          if (nextActiveSessionId !== undefined) presence.activeSessionId = nextActiveSessionId
+          else if (nextState !== 'active') presence.activeSessionId = null
+          const nextViewing = presence.state === 'active' && presence.isOpen() ? presence.activeSessionId : null
+          if (nextViewing && nextViewing !== prevViewing) notifyViewed(nextViewing)
         },
         close() { subscribers.delete(presence) },
       }
@@ -59,14 +102,28 @@ export function createGatewayEvents() {
     hasActiveApp() {
       return [...subscribers].some(({ state, isOpen }) => state === 'active' && isOpen())
     },
-    persistent(event: EventPayload<WsPersistentFrameV2>, audience?: 1 | 2, minTaskThreads: 0 | 1 | 2 = 0) {
+    isViewingSession(sessionId: string) {
+      return [...subscribers].some(({ state, activeSessionId, isOpen }) =>
+        state === 'active' && activeSessionId === sessionId && isOpen())
+    },
+    onSessionViewed(listener: (sessionId: string) => void) {
+      viewedListeners.add(listener)
+      return () => { viewedListeners.delete(listener) }
+    },
+    persistent(event: EventPayload<WsPersistentFrameV2>, audience?: 1 | 2, minTaskThreads: 0 | 1 | 2 | 3 | 4 = 0) {
       publish({ version: 2, kind: 'persistent', ...event }, audience, minTaskThreads)
     },
     ephemeral(event: EventPayload<Extract<WsFrameV2, { kind: 'ephemeral' }>>) {
       publish({ version: 2, kind: 'ephemeral', ...event })
     },
-    replyPreview({ id, sessionId, generation }: TurnV2, text: string) {
-      publish({ version: 2, kind: 'ephemeral', type: 'reply.preview', sessionId, turnId: id, generation, text }, 2)
+    replyPreview({ id, sessionId, generation }: TurnV2, text: string, maxTaskThreads?: 0 | 1 | 2 | 3 | 4) {
+      publish({ version: 2, kind: 'ephemeral', type: 'reply.preview', sessionId, turnId: id, generation, text }, 2, 0, maxTaskThreads)
+    },
+    turnStep({ id, sessionId }: TurnV2, step: TurnStep) {
+      publish({ version: 2, kind: 'ephemeral', type: 'turn.step', sessionId, turnId: id, step }, 2, 3)
+    },
+    turnStream({ id, sessionId }: TurnV2, payload: { seq: number; offset: number; text: string }) {
+      publish({ version: 2, kind: 'ephemeral', type: 'turn.stream', sessionId, turnId: id, ...payload }, 2, 3)
     },
     dot(sessionId: string, state: DotState, audience?: 1 | 2) {
       publish({ version: 2, kind: 'ephemeral', type: 'dot.state', sessionId, state }, audience)

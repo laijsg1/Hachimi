@@ -1,5 +1,5 @@
 import type {
-  PermissionDecision, PrimaryMessageRequest, SessionConfigPatch, TaskSource,
+  PermissionDecision, PrimaryMessageRequest, SessionConfigPatch,
   TaskThreadCreate, TaskThreadModelConfig, TaskThreadStartRequest, TurnV2,
 } from '@hachimi/protocol'
 import type { PushRoute } from '../native/capacitor-bridge.ts'
@@ -8,16 +8,17 @@ import type { createWorkbenchReplica } from './workbench-replica.ts'
 
 type Runtime = ReturnType<typeof createWorkbenchReplica>
 type SessionReplica = NonNullable<ReturnType<Runtime['thread']>>
-type SendInput = Omit<PrimaryMessageRequest, 'localId'>
+type SendInput = Omit<PrimaryMessageRequest, 'localId' | 'interrupt'>
 type QueuedPush = { route: PushRoute; gateway: Runtime; legacy?: 'checking' | 'owned' }
 type Entry = {
   key: string; sessionId?: string; cwd?: string; submitting?: boolean
-  fromMessageId?: string; source?: TaskSource; sourceTitle?: string
+  fromMessageId?: string; sourceTitle?: string
   config?: TaskThreadModelConfig
 }
 
 export const emptySession = {
   status: 'unconfigured', submitting: false, compacting: false, unavailable: false, capabilities: null, modelCapabilities: null, session: null,
+  taskThreadsLevel: 0, activeTurnStreams: [], activeNonCompactTask: undefined,
   activeTasks: [], activeTasksTotal: 0, permissions: [], config: null, memory: null, memoryRevision: 0,
   messages: [], oldestLoadedSeq: 0, viewingHistory: false, dots: {}, replyPreviews: {}, receipts: [],
   paging: false, taskRevision: 0, remindersRevision: 0, routinesRevision: 0, heartbeatRevision: 0, appsRevision: 0, ambientRevision: 0,
@@ -202,7 +203,7 @@ export function createThreadNavigation(runtime: () => Runtime | undefined, publi
         if (duplicate && duplicate.key !== key) {
           if (selected === key) selected = duplicate.key
           entries.delete(key)
-        } else entries.set(key, { key, sessionId: id, source: entry.source })
+        } else entries.set(key, { key, sessionId: id })
         gateway.openThread(id)
         return true
       } finally {
@@ -224,7 +225,7 @@ export function createThreadNavigation(runtime: () => Runtime | undefined, publi
         const draft = [...entries.values()].find((entry) => entry.fromMessageId === fromMessageId)
         if (draft) { select(draft.key); return }
         const key = crypto.randomUUID()
-        entries.set(key, { key, fromMessageId, source })
+        entries.set(key, { key, fromMessageId })
         select(key)
         void gateway.api.threadSourceTitle(fromMessageId).then(({ title }) => {
           const entry = entries.get(key)

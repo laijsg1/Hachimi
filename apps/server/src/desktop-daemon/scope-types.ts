@@ -186,6 +186,7 @@ export type DesktopViewSnapshot = {
 }
 
 export type DaemonStatusSnapshot = {
+  daemonInstanceId: string
   browserEpoch: number
   controllerEpoch: number
   controlSeq: number

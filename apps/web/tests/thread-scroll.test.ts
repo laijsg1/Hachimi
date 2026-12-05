@@ -64,6 +64,7 @@ type HookProps = {
   welcome?: boolean
   covered?: boolean
   sendRevision?: number
+  anchorSteps?: boolean
   tailSignature?: string
   position?: { current: ThreadScrollPosition }
 }
@@ -178,7 +179,7 @@ async function mountScrollHarness(initial: HookProps) {
     removeEventListener: hostTarget.removeEventListener.bind(hostTarget),
     dispatchEvent: hostTarget.dispatchEvent.bind(hostTarget),
     getBoundingClientRect: () => ({ top: 0, bottom: 700 }),
-    querySelector: () => null,
+    querySelector: (_selector: string): Partial<HTMLElement> | null => null,
     querySelectorAll: () => [],
   }
   const fakeContent = {}
@@ -203,6 +204,7 @@ async function mountScrollHarness(initial: HookProps) {
       props.covered ?? false,
       props.sendRevision ?? 0,
       props.tailSignature ?? '',
+      props.anchorSteps,
     )
     ;(latest.host as { current: unknown }).current = fakeHost
     ;(latest.content as { current: unknown }).current = fakeContent
@@ -376,4 +378,28 @@ describe('useThreadScroll resilience', () => {
     h.host.dispatchEvent(new Event('touchend'))
     h.unmount()
   })
+})
+
+it('anchors the collapsed final row when the reader was inside the live steps', async () => {
+  const props = { first: 1, last: 4, anchorSteps: true, position: { current: { atBottom: true } as ThreadScrollPosition } }
+  const h = await mountScrollHarness(props)
+  vi.stubGlobal('CSS', { escape: (text: string) => text })
+  let live = true
+  const marker = {
+    dataset: { liveTurn: 'work' },
+    getBoundingClientRect: () => ({ top: (live ? 740 : 690) - h.host.scrollTop } as DOMRect),
+  }
+  h.host.querySelector = selector => {
+    if (live && selector === '[data-live-turn]') return marker
+    if (!live && selector === '[data-sealed-turn="work"]') return marker
+    return null
+  }
+  h.host.scrollTop = 850
+  h.current.onScroll()
+  expect(props.position.current.atBottom).toBe(false)
+  live = false
+  h.host.scrollHeight = 1500
+  h.render({ ...props, last: 5 })
+  expect(h.host.scrollTop).toBe(690)
+  h.unmount()
 })

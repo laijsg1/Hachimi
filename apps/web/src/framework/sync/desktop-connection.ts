@@ -1,4 +1,6 @@
-import type { DesktopFocusRequest, DesktopMode, DesktopTicketRequest, DesktopTransport } from '@hachimi/protocol'
+import type {
+  DesktopFocusRequest, DesktopMode, DesktopResumeRequest, DesktopTicketRequest, DesktopTransport,
+} from '@hachimi/protocol'
 import { gatewayOrigin } from '../storage.ts'
 import type { Connection } from '../storage.ts'
 import { createGatewayApi } from './gateway-api.ts'
@@ -60,10 +62,22 @@ export function fetchDesktopViews(connection: Connection, signal?: AbortSignal) 
   return apiFor(connection, signal).desktopViews()
 }
 
+export function fetchDesktopWaits(connection: Connection, signal?: AbortSignal) {
+  return apiFor(connection, signal).desktopWaits(signal)
+}
+
 export function focusDesktopView(connection: Connection, params: Omit<DesktopFocusRequest, 'deviceId'>) {
   return apiFor(connection).desktopFocus({ ...params, deviceId: desktopDevice() })
 }
 
-export function releaseDesktop(connection: Connection, leaseId?: number) {
-  return apiFor(connection).releaseDesktop(desktopDevice(), leaseId)
+export function releaseDesktop(connection: Connection, leaseId?: number, resumeWaitId?: string) {
+  return apiFor(connection).releaseDesktop(desktopDevice(), leaseId, resumeWaitId)
+}
+
+export function resumeDesktop(connection: Connection, params: Omit<DesktopResumeRequest, 'deviceId'>) {
+  return apiFor(connection).resumeDesktop({ ...params, deviceId: desktopDevice() })
+}
+
+export function cancelDesktopWait(connection: Connection, waitId: string) {
+  return apiFor(connection).cancelDesktopWait({ waitId })
 }

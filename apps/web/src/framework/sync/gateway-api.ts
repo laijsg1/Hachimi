@@ -1,13 +1,13 @@
 import {
-  cronJobSchema, desktopBrowserModeResponseSchema, desktopCapabilitiesSchema,
-  desktopFocusResponseSchema, desktopTicketV2ResponseSchema, desktopViewsResponseSchema,
+  cronJobSchema, desktopBrowserModeResponseSchema, desktopCapabilitiesSchema, desktopFocusResponseSchema,
+  desktopResumeResponseSchema, desktopTicketV2ResponseSchema, desktopViewsResponseSchema, desktopWaitsResponseSchema,
   memoryStateSchema, messageV2Schema, modelCapabilitiesResponseSchema, permissionRequestSchema,
   primaryBootstrapSchema, primaryMessageResponseSchema, taskPanelResponseSchema, sessionConfigSchema,
   turnV2Schema, uploadedAttachmentSchema, v2CapabilitiesSchema, wsTicketSchema, taskSourceSchema,
   taskSourceTitleSchema, taskThreadBootstrapSchema, taskThreadSchema,
 } from '@hachimi/protocol'
 import type {
-  DesktopFocusRequest, DesktopMode, DesktopTicketRequest, PermissionDecision,
+  DesktopCancelWaitRequest, DesktopFocusRequest, DesktopMode, DesktopResumeRequest, DesktopTicketRequest, PermissionDecision,
   PrimaryBootstrap, PrimaryMessageRequest, SessionConfigPatch,
   TaskThread, TaskThreadCompactRequest, TaskThreadCreate, TaskThreadStartRequest,
 } from '@hachimi/protocol'
@@ -28,6 +28,9 @@ function readList<T>(response: unknown, key: string, schema: { parse: (input: un
 function sessionPath(sessionId?: string) {
   return sessionId ? 'task-threads/' + encodeURIComponent(sessionId) : 'primary'
 }
+
+export const taskThreadFlags = { taskThreads: '1', taskThreadsV2: '1', taskThreadsV3: '1', taskThreadsV4: '1' }
+const threadQuery = new URLSearchParams(taskThreadFlags).toString()
 
 export const messagePageSize = 100
 export const historyPageSize = 50
@@ -67,14 +70,26 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
         await request('desktop/browser-mode', { method: 'POST', body: { mode }, timeoutMs: 30_000 }),
       )
     },
+    async desktopWaits(signal?: AbortSignal) {
+      return desktopWaitsResponseSchema.parse(await request('desktop/waits', { signal }))
+    },
     async desktopTicketV2(params: Omit<DesktopTicketRequest, 'protocol'>) {
       return desktopTicketV2ResponseSchema.parse(await request('desktop/ticket', { method: 'POST', body: { ...params, protocol: 2 } }))
     },
     async desktopFocus(params: DesktopFocusRequest) {
       return desktopFocusResponseSchema.parse(await request('desktop/focus', { method: 'POST', body: params }))
     },
-    async releaseDesktop(deviceId: string, leaseId?: number) {
-      await request('desktop/release', { method: 'POST', body: { deviceId, leaseId } })
+    async releaseDesktop(deviceId: string, leaseId?: number, resumeWaitId?: string) {
+      const body: { deviceId: string; leaseId?: number; resumeWaitId?: string } = { deviceId, leaseId }
+      if (resumeWaitId !== undefined) body.resumeWaitId = resumeWaitId
+      const response = await request('desktop/release', { method: 'POST', body })
+      if (resumeWaitId !== undefined) return desktopResumeResponseSchema.parse(response)
+    },
+    async resumeDesktop(params: DesktopResumeRequest) {
+      return desktopResumeResponseSchema.parse(await request('desktop/resume', { method: 'POST', body: params }))
+    },
+    async cancelDesktopWait(params: DesktopCancelWaitRequest) {
+      await request('desktop/waits/cancel', { method: 'POST', body: params })
     },
     async registerPushToken(token: string) {
       await request('push-tokens', { method: 'POST', body: { token } })
@@ -112,13 +127,12 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     },
     async bootstrap(sessionId?: string): Promise<PrimaryBootstrap & { taskThread?: TaskThread }> {
       const tail = '/bootstrap?limit=' + historyPageSize + '&taskLimit=' + taskPageSize
-      return sessionId
-        ? taskThreadBootstrapSchema.parse(await request(sessionPath(sessionId) + tail + '&taskThreadsV2=1'))
-        : primaryBootstrapSchema.parse(await request('primary' + tail + '&taskThreads=1&taskThreadsV2=1'))
+      const response = await request(sessionPath(sessionId) + tail + '&' + threadQuery)
+      return sessionId ? taskThreadBootstrapSchema.parse(response) : primaryBootstrapSchema.parse(response)
     },
     async messages(direction: 'after' | 'before', seq: number, limit: number, sessionId?: string) {
       const query = direction + '_seq=' + seq + '&limit=' + limit
-      const response = await request(sessionPath(sessionId) + '/messages?' + query + (sessionId ? '' : '&taskThreads=1&taskThreadsV2=1'))
+      const response = await request(sessionPath(sessionId) + '/messages?' + query + '&' + threadQuery)
       return readList(response, 'messages', messageV2Schema)
     },
     async taskPanel(offset: number, signal?: AbortSignal, sessionId?: string) {
@@ -135,7 +149,7 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
       return taskSourceTitleSchema.parse(await request('task-threads/source/' + encodeURIComponent(id) + '?title=1'))
     },
     async createThread(body: TaskThreadCreate) {
-      const response = await request('task-threads?taskThreadsV2=1', { method: 'POST', body })
+      const response = await request('task-threads?' + threadQuery, { method: 'POST', body })
       if (typeof response !== 'object' || response === null || !('taskThread' in response)
         || !('message' in response) || !('turn' in response)) throw new Error('网关响应无效')
       const { taskThread, message, turn, ...extra } = response as { taskThread: unknown; message: unknown; turn: unknown }

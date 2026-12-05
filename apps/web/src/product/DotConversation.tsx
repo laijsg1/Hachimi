@@ -77,6 +77,9 @@ function Workbench({ view, drawer, setDrawer }: {
     <Button type="button" variant="ghost" className="header-desktop" title={desktopLabel}
       aria-label={desktopLabel} aria-expanded={screen.opened} disabled={screen.busy} onClick={screen.toggle}>
       <Monitor strokeWidth={1.65} aria-hidden="true" /><span>{desktopLabel}</span>
+      {screen.waits.length > 0 && (
+        <span aria-label="等待人工接管" role="img" className="size-2 shrink-0 rounded-full bg-amber-500" />
+      )}
     </Button>
   )
   const close = () => setDrawer(null)
