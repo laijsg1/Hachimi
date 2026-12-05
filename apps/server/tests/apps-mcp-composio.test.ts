@@ -1042,3 +1042,23 @@ it('switches an OAuth MCP server to API key mode via set_mcp_credential and mcp.
   expect(tested).toMatchObject({ id, hasCredential: true, status: 'ready' })
   expect(upstream.requests.at(-1)?.key).toBe(customKey)
 })
+
+it('keeps user test and OAuth flows live across a concurrent background token refresh', async () => {
+  const { mcp, complete, upstream, broker, outbound, db, vault } = await fixture()
+  upstream.policy.issueRefreshToken = true
+  upstream.policy.grantTypesSupported = ['authorization_code', 'refresh_token']
+  const { id } = mcp.create({ label: 'BackgroundRefresh', endpoint: upstream.endpoint })
+  const start = await mcp.startOauth(id)
+  await complete(upstream.mcpCallback(start.authorizeUrl).href)
+  await mcp.test(id)
+  mcp.patch(id, { enabled: true })
+
+  // Trigger a background OAuth refresh right as mcp.test() runs discovery with the rotated token
+  const [stored] = listAppRecords(db, 'mcp') as Array<{ oauth?: Record<string, unknown> }>
+  saveAppRecord(db, 'mcp', id, { ...stored, oauth: { ...stored?.oauth, expiresAtMs: Date.now() + 10_000 } })
+  const reloaded = createApps({ db, vault, broker, outbound }, redirectUri, upstream.url)
+  upstream.policy.expectedAccessToken = upstream.policy.nextAccessToken
+  const refreshedTest = await reloaded.mcp.test(id)
+  expect(refreshedTest.status).toBe('ready')
+  expect(vault.status().records).toHaveLength(2)
+})

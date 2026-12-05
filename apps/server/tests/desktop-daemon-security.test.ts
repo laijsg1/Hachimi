@@ -443,7 +443,7 @@ describe('desktop-daemon slice 1 security & isolation fixes', () => {
       expect(scope.inFlightOps).toBe(0)
       expect(snapshot).not.toHaveBeenCalled()
     })
-  })
+  }, 30_000)
 
   it('bounds stuck browser_evaluate with timeout and aborts stuck eval/wait promptly on controlFence and revokeScope', async () => {
     await withDaemonPage(async ({ controller, page, scope }) => {

@@ -3,7 +3,7 @@ import { addAbortListener } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import type { DesktopMode } from '@hachimi/protocol'
-import type { DesktopControlClient, DesktopControlEvent, DesktopControlView } from './desktop-control-client.ts'
+import { DesktopControlHttpError, type DesktopControlClient, type DesktopControlEvent, type DesktopControlView } from './desktop-control-client.ts'
 
 export interface DesktopInputGate {
   latestCutover(): number
@@ -130,7 +130,15 @@ export function createDesktopLease(
     const client = control
     async function deliver() {
       for (let backoff = 100; controlSeq === payload.controlSeq; backoff = Math.min(backoff * 2, 2000)) {
-        const ack = await client.unfence(payload).catch(() => undefined)
+        let conflict = false
+        const ack = await client.unfence(payload).catch((error: unknown) => {
+          if (error instanceof DesktopControlHttpError && error.status === 409) conflict = true
+          return undefined
+        })
+        if (conflict) {
+          if (!closed && controlSeq === payload.controlSeq) void reconcile().catch(() => undefined)
+          return
+        }
         if ((ack?.browserEpoch === epochAtIssue && ack.controlSeq === payload.controlSeq) || closed || controlSeq !== payload.controlSeq) return
         await delay(backoff, undefined, { ref: false })
       }
@@ -459,6 +467,7 @@ export function createDesktopLease(
     const expectedOwnerId = params.expectedOwnerId ?? target?.ownerId
     const expectedIncarnation = params.expectedIncarnation ?? target?.incarnation
     if (!target?.windowAlive || expectedOwnerId !== target.ownerId || expectedIncarnation !== target.incarnation) {
+      if (gate.latestCutover() < attempt) await gate.awaitCutoverMarker(attempt, 1_000)
       if (device === current && current.socketGen === boundSocketGen && current.pendingSwitch === previous
         && gate.latestCutover() === attempt && !gate.isOpen()) clearDevice()
       return { ok: false, status: 409, error: 'desktop_target_changed' }

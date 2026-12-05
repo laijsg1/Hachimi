@@ -185,7 +185,7 @@ FinishStateless(result) ==
 
 ResumeModelStillUnreported ==
   /\ Fixed /\ t.phase = "claimed" /\ p.state = "none"
-  /\ t.path = "resume" /\ t.retry = 3
+  /\ t.path \in {"new", "resume"} /\ t.retry = 3
   /\ t' = [t EXCEPT !.phase = "none", !.delivery = "abandoned"]
   /\ db' = [db EXCEPT !.owner = 0, !.status = "invalid"]
   /\ msgs' = [msgs EXCEPT ![db.owner] = "failed"] /\ held' = 0

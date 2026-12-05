@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { gatewayOptions } from '../src/services/gateway.ts'
-import { createDesktopControlClient, type DesktopControlEvent, type DesktopControlStatus } from '../src/services/desktop-control-client.ts'
+import { createDesktopControlClient, DesktopControlHttpError, type DesktopControlEvent, type DesktopControlStatus } from '../src/services/desktop-control-client.ts'
 import { createDesktopLease, desktopTarget, type DesktopInputGate } from '../src/services/desktop-lease.ts'
 
 it('keeps the capability disabled until the environment enables it', () => {
@@ -126,14 +126,15 @@ async function scopedLease() {
     expect(lease.consume(ticket!.ticket)).toBeUndefined()
     return grant
   }
-  return { reserve, lease, focus, unfence, emit, result }
+  return { reserve, lease, focus, unfence, reconcile: vi.spyOn(control, 'reconcile'), emit, result }
 }
 
 function socketGate() {
   const opened = Promise.withResolvers<void>()
   let open = false
   return { isOpen: () => open, open: vi.fn(() => { open = true; opened.resolve() }), close: vi.fn(() => { open = false }),
-    opened: opened.promise, releaseHeldInputs: vi.fn(), latestCutover: vi.fn(() => 0), awaitCutoverMarker: vi.fn(async () => true),
+    opened: opened.promise, releaseHeldInputs: vi.fn(), latestCutover: vi.fn(() => 0),
+    awaitCutoverMarker: vi.fn<DesktopInputGate['awaitCutoverMarker']>(async () => true),
     drainServerFence: vi.fn<DesktopInputGate['drainServerFence']>().mockResolvedValue('ok') }
 }
 
@@ -273,5 +274,28 @@ it('closes an attachment revoked after ticket burn, and closes live input synchr
   f.emit({ type: 'cdp_disconnected', browserEpoch: 7 })
   expect(activeGate.isOpen()).toBe(false)
   expect((await f.lease.getViews()).state).toBe('none')
+  f.lease.close()
+})
+
+it('awaits an arriving WS cutover marker on HTTP-first focus to a closed target and stops unfence retry on 409', async () => {
+  const f = await scopedLease()
+  const grant = await f.reserve()
+  const gate = socketGate()
+  grant.attach(vi.fn(), { gate })
+  await gate.opened
+  let cutoverSeq = 0
+  gate.latestCutover.mockImplementation(() => cutoverSeq)
+  gate.awaitCutoverMarker.mockImplementationOnce(async (seq) => {
+    cutoverSeq = seq
+    gate.close()
+    return true
+  })
+  f.reconcile.mockClear()
+  f.unfence.mockRejectedValueOnce(new DesktopControlHttpError(409, 'stale_control_seq'))
+  await expect(f.lease.focusV2({ ...identity, leaseId: grant.leaseId, targetScopeId: 'closed', cutoverSeq: 4 }))
+    .resolves.toMatchObject({ ok: false, error: 'desktop_target_changed' })
+  expect(f.lease.manualControl()).toBe(false)
+  await expect.poll(() => f.reconcile.mock.calls.length).toBe(1)
+  expect(f.unfence).toHaveBeenCalledTimes(1)
   f.lease.close()
 })

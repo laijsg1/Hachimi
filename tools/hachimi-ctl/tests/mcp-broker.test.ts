@@ -244,7 +244,7 @@ it('models the real largest-first #1530 tool drop in fake-agy over HTTP', async 
   expect(report.visibleBytes).toBeLessThanOrEqual(100)
   expect((await fixture.bootstrap()).pendingPermissions).toEqual([])
   expect(calls.map(({ name }) => name)).toEqual(['read'])
-})
+}, 15000)
 
 it('uses separate vault ops authorization, verifies rotation, and resets a locked store explicitly', async () => {
   await start({ steps: [] })

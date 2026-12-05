@@ -13,7 +13,7 @@ check_negative Naive_VaultRace NoVaultRace
 # Each lane checks independent configurations, with one deterministic TLC worker.
 # Large temporal graphs need more heap than RouterResident's compact state space.
 fixed_lane() (
-  model_heap=3g
+  model_heap=1536m
   final_liveness=1
   local lane="$work/$1"
   mkdir "$lane"
@@ -22,12 +22,17 @@ fixed_lane() (
   check_fixed "$@" || exit 1
   mv "${prefix}_"*.out "$work/"
 )
-fixed_lane Fixed_Recovery Fixed_Core Fixed_Progress &
-first_lane=$!
-fixed_lane Fixed_StaleFocus Fixed_Vault Fixed_MultiDevice &
-second_lane=$!
+fixed_lane Fixed_Core &
+lane1=$!
+fixed_lane Fixed_MultiDevice &
+lane2=$!
+fixed_lane Fixed_Vault Fixed_Progress &
+lane3=$!
+fixed_lane Fixed_StaleFocus Fixed_Recovery &
+lane4=$!
 lane_status=0
-wait "$second_lane" || lane_status=$?
-wait "$first_lane" || lane_status=$?
+for pid in "$lane1" "$lane2" "$lane3" "$lane4"; do
+  wait "$pid" || lane_status=$?
+done
 [[ $lane_status == 0 ]] || exit "$lane_status"
 finish_model
