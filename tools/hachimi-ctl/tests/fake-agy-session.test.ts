@@ -2,10 +2,18 @@ import { randomUUID } from 'node:crypto'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { parsePrompt } from '../../fake-agy/src/scenario.ts'
 import { createIsolation, startIsolatedProcess } from '../src/isolated-process.ts'
 import { fixtureTool, serveProbeMcp } from '../src/session-cache-mcp.ts'
 import { connectProbeRpc, messageText } from '../src/session-cache-rpc.ts'
 import { initialize, promptRequest, sessionParams } from '../src/session-cache-runtime.ts'
+
+it('selects all current append instructions in wire order across interleaved attachments', () => {
+  const additions = [randomUUID(), randomUUID()]
+  const tagged = (text: string, context: string) => ({ type: 'text', text, _meta: { 'hachimi/context': context } })
+  const blocks = [tagged(randomUUID(), 'origin'), tagged(additions[0]!, 'append'), tagged(randomUUID(), 'reference'), tagged(additions[1]!, 'append')]
+  expect(parsePrompt(blocks).text).toBe(additions.join('\n\n'))
+})
 
 async function fixture(steps: unknown[], variants: unknown[] = []) {
   const isolation = await createIsolation()

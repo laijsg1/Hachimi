@@ -7,7 +7,7 @@ import type { TurnV2 } from '@hachimi/protocol'
 import type { WorkerContinuation } from '../acp/agent-executor.ts'
 import { workerActivationSchema } from '../acp/worker-cache-scope.ts'
 import type { openDatabase } from '../db/database.ts'
-import { claimCompactWorkerBinding, claimWorkerBinding, readyWorkerBinding, committedWorkerMemoryRevision, rebindWorkerDelivery, recordWorkerQuiescence, startWorkerDelivery, workerCapsule, workerFenceLive } from '../db/session-bindings.ts'
+import { claimCompactWorkerBinding, claimWorkerBinding, readyWorkerBinding, committedWorkerMemoryRevision, rebindWorkerDelivery, recordWorkerQuiescence, restoreUnsentWorkerBinding, startWorkerDelivery, workerCapsule, workerFenceLive } from '../db/session-bindings.ts'
 import type { BindingFence, BindingEnvironment, StoredBinding } from '../db/session-bindings.ts'
 import { readCustomContext } from '../proactive/context-assembler.ts'
 import type { RoutingContext } from './adaptive-model-router.ts'
@@ -17,9 +17,14 @@ import type { prepareWorkerAttempt } from './worker-attempt-environment.ts'
 import type { createWorkerModelRouting } from './worker-model-routing.ts'
 
 type Environment = Exclude<Awaited<ReturnType<typeof prepareWorkerAttempt>>, { error: string }>
-const digest = (value: unknown) => hash(canonicalJson(JSON.parse(JSON.stringify(value))))
+export const workerEnvironmentDigest = (value: unknown) => hash(canonicalJson(JSON.parse(JSON.stringify(value))))
 
-function directoryIdentity(path: string) {
+export function estimateContextBlocksTokens(blocks: readonly ContentBlock[]) {
+  return blocks.reduce((sum, block) => sum + (block.type === 'image' || block.type === 'resource' ? 1500
+    : Buffer.byteLength(block.type === 'text' ? block.text : JSON.stringify(block))), 0)
+}
+
+export function directoryIdentity(path: string) {
   const { dev, ino } = statSync(path, { bigint: true })
   return [path, String(dev), String(ino)]
 }
@@ -60,17 +65,17 @@ export async function prepareWorkerContinuation(options: {
   const { claimed, previous, lease, env, privacy, estimatedDelta } = await cache.withChainDirLock(chain,
     () => cache.prepareChainDir(chain, task.id, environment.ensureDirectory, () => {
       const privacy = workerMemoryPrivacyRevision(db)
-      const environmentDigest = digest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend, privacy, input.desktop, input.allowDesktop, input.allowWorkbenchTools])
+      const environmentDigest = workerEnvironmentDigest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend, privacy, input.desktop, input.allowDesktop, input.allowWorkbenchTools])
       const env: BindingEnvironment = {
         ...identity, backend, cwd, reportScope, profile: project ? 'project' : 'scoped',
-        project: project && projectExecution ? digest([
+        project: project && projectExecution ? workerEnvironmentDigest([
           directoryIdentity(cwd), projectExecution.repository(cwd), projectExecution.roots.map(directoryIdentity),
         ]) : null,
         mcp: options.mcpSignature ?? formatMcpCapabilitySignature({ v: 2, connectors: {}, serverNames: {} }),
         digest: environmentDigest,
       }
-      const inputDigest = digest([task.userMessageId, originSequence(db, task), options.deltaText, input.attachmentIds])
-      const estimatedDelta = Buffer.byteLength(options.deltaText)
+      const inputDigest = workerEnvironmentDigest([task.userMessageId, originSequence(db, task), options.deltaText, input.attachmentIds])
+      const estimatedDelta = estimateContextBlocksTokens([{ type: 'text', text: options.deltaText }])
       const now = Date.now()
       signal.throwIfAborted()
       const maxAttempt = Number(db.prepare('SELECT coalesce(max(attempt_no), 0) AS n FROM session_deliveries WHERE turn_id = ? AND generation = ?')
@@ -84,7 +89,7 @@ export async function prepareWorkerContinuation(options: {
       const candidate = readyWorkerBinding(db, chain)
       if (candidate) incompatible = mismatch(candidate)
       if (candidate && (incompatible === 'worker_account_changed' || incompatible === 'worker_permissions_changed')) {
-        db.prepare("UPDATE session_bindings SET status='invalid',invalidation_reason=?,version=version+1 WHERE home_scope=? AND version=?")
+        db.prepare("UPDATE session_bindings SET status='invalid',invalidation_reason=?,version=version+1 WHERE home_scope=? AND version=? AND auto_compact_epoch IS NULL")
           .run(incompatible, candidate.home_scope, candidate.version)
         return undefined
       }
@@ -107,7 +112,7 @@ export async function prepareWorkerContinuation(options: {
     fence: lease.fence, epoch: task.runEpoch,
     ...(previous?.last_run_epoch && { expectedEpoch: previous.last_run_epoch }),
     account: env.account, credential: env.credential,
-    sessionId: candidate, cwd, reportScope, mcpServers: options.mcpServers, systemPromptAppend: cache.systemPromptAppend,
+    sessionId: candidate, preserveSnapshot: Boolean(candidate), cwd, reportScope, mcpServers: options.mcpServers, systemPromptAppend: cache.systemPromptAppend,
   })
   const privacySignal = new AbortController()
   const unwatch = candidate ? cache.watchResume(lease.homeScope, () => {
@@ -115,6 +120,7 @@ export async function prepareWorkerContinuation(options: {
     privacySignal.abort()
   }) : undefined
   const executionSignal = AbortSignal.any([signal, privacySignal.signal])
+  let deliveredDelta = estimatedDelta
   let retrySetup = false
   let drained = true
   const continuation: WorkerContinuation = {
@@ -133,8 +139,9 @@ export async function prepareWorkerContinuation(options: {
         ? await seed()
         : [...memoryBlocks(workerMemoryAt(db, task.memoryRevision, committedWorkerMemoryRevision(db, lease.homeScope))),
           ...await options.delta()]
+      if (kind === 'delta') deliveredDelta = estimateContextBlocksTokens(blocks)
       if (kind === 'delta' && (previous?.estimated_context_tokens == null
-        || previous.estimated_context_tokens + Buffer.byteLength(JSON.stringify(blocks)) > cache.limits.contextTokens)) {
+        || previous.estimated_context_tokens + deliveredDelta > cache.limits.contextTokens)) {
         throw new Error('worker_delta_context_limit')
       }
       if (kind === 'seed' && workerMemoryPrivacyRevision(db) !== currentPrivacy) blocks = await seed()
@@ -155,12 +162,16 @@ export async function prepareWorkerContinuation(options: {
       unwatch?.()
       drained = result.drained
       retrySetup = Boolean(candidate && !result.sent && result.drained && !signal.aborted)
+      if (previous && !result.sent && result.drained && workerMemoryPrivacyRevision(db) === privacy) {
+        restoreUnsentWorkerBinding(db, lease, previous)
+        return
+      }
       if (!result.cached || !result.drained || !result.setup || !identity.reusable || workerMemoryPrivacyRevision(db) !== privacy) return
       const resumedFallback = Boolean(previous && result.setup.path === 'resume')
       const modelCallMs = result.modelCallMs ?? (resumedFallback ? (previous!.last_model_call_ms ?? Date.now()) : undefined)
       const physical = result.usage?.calls.filter(({ rowid, inputTotal, output }) => rowid !== null && inputTotal !== null && output !== null).at(-1)
       const contextTokens = result.contextTokens ?? (physical ? physical.inputTotal! + physical.output!
-        : (resumedFallback && previous!.estimated_context_tokens !== null ? previous!.estimated_context_tokens + estimatedDelta : undefined))
+        : (resumedFallback && previous!.estimated_context_tokens !== null ? previous!.estimated_context_tokens + deliveredDelta : undefined))
       if (!modelCallMs || contextTokens === undefined || !Number.isSafeInteger(contextTokens)) return
       recordWorkerQuiescence(db, lease, { ...result.setup, modelCallMs, contextTokens })
     },
@@ -192,12 +203,12 @@ export async function prepareCompactContinuation(options: {
   const envDesktop = latestMessageInput ? latestMessageInput.desktop === 1 : input.desktop
   const envAllowDesktop = latestMessageInput ? latestMessageInput.allow_desktop === 1 : input.allowDesktop
   const envAllowWorkbench = latestMessageInput ? latestMessageInput.allow_workbench_tools === 1 : input.allowWorkbenchTools
-  const environmentDigest = digest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend, privacy, envDesktop, envAllowDesktop, envAllowWorkbench])
-  const projectIdentity = project && projectExecution ? digest([
+  const environmentDigest = workerEnvironmentDigest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend, privacy, envDesktop, envAllowDesktop, envAllowWorkbench])
+  const projectIdentity = project && projectExecution ? workerEnvironmentDigest([
     directoryIdentity(cwd), projectExecution.repository(cwd), projectExecution.roots.map(directoryIdentity),
   ]) : null
   const currentMcp = options.mcpSignature ?? formatMcpCapabilitySignature({ v: 2, connectors: {}, serverNames: {} })
-  const inputDigest = digest(['compact', task.userMessageId, originSequence(db, task), compactInstructions])
+  const inputDigest = workerEnvironmentDigest(['compact', task.userMessageId, originSequence(db, task), compactInstructions])
   const now = Date.now()
   const maxAttempt = Number(db.prepare('SELECT coalesce(max(attempt_no), 0) AS n FROM session_deliveries WHERE turn_id = ? AND generation = ?')
     .get(task.id, task.generation)?.n ?? 0)
@@ -236,7 +247,7 @@ export async function prepareCompactContinuation(options: {
     fence: lease.fence, epoch: task.runEpoch,
     ...(previous.last_run_epoch && { expectedEpoch: previous.last_run_epoch }),
     account: env.account, credential: env.credential,
-    sessionId: candidate, cwd, reportScope, mcpServers: [], systemPromptAppend: cache.systemPromptAppend,
+    sessionId: candidate, preserveSnapshot: Boolean(candidate), cwd, reportScope, mcpServers: [], systemPromptAppend: cache.systemPromptAppend,
   })
   const privacySignal = new AbortController()
   const unwatch = cache.watchResume(lease.homeScope, () => { privacySignal.abort() })

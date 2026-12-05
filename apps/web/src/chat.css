@@ -205,6 +205,42 @@
   font-size: 13.5px;
 }
 
+.thread-message[data-variant="auto-reply"] {
+  justify-content: flex-end;
+}
+
+.thread-message[data-variant="auto-reply"] .thread-bubble {
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border));
+  background: color-mix(in srgb, var(--primary) 7%, var(--card));
+}
+
+.thread-auto-reply {
+  display: grid;
+  gap: 4px;
+}
+
+.thread-auto-reply-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.thread-auto-reply-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.thread-auto-reply-reason {
+  color: var(--muted-foreground);
+}
+
 li[data-grouped] .thread-bubble {
   border-top-left-radius: 7px;
 }

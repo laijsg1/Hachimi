@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto'
 import { constants } from 'node:fs'
 import { copyFile, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { z } from 'zod'
 import { agyCliDir, privateToken, routerTokenName } from './router-credentials.ts'
 import type { RouterCacheScope } from './router-cache-scope.ts'
@@ -23,6 +23,27 @@ export function createSessionCache(root: string, flatRuntime?: string) {
     return anchor
   }
 
+  async function snapshotDirectory(saved: string, epoch: string) {
+    if (flatRuntime) return saved
+    const checkpoint = join(root, 'checkpoints', basename(saved), z.uuid().parse(epoch))
+    return await lstat(checkpoint).then(() => true, (error: unknown) => {
+      if (isAbsent(error)) return false
+      throw error
+    }) ? checkpoint : saved
+  }
+
+  // The binding epoch selects the committed HOME if the gateway stopped between disk and SQLite commits.
+  async function reconcileSnapshot(id: string, epoch: string) {
+    if (flatRuntime) return
+    const saved = join(store, id)
+    const selected = await snapshotDirectory(saved, epoch)
+    if (selected !== saved) {
+      await rm(saved, { recursive: true, force: true })
+      await rename(selected, saved)
+    }
+    await rm(join(root, 'checkpoints', id), { recursive: true, force: true })
+  }
+
   async function init() {
     const loaded = await ensureAnchor()
     if (!flatRuntime) await Promise.all([directory(store, true), directory(run, true)])
@@ -32,6 +53,11 @@ export function createSessionCache(root: string, flatRuntime?: string) {
   return {
     root,
     ensureAnchor: init,
+    async reconcileSnapshot(homeScope: string, epoch: string) {
+      const id = z.uuid().parse(homeScope)
+      if (active.has(id)) throw new Error('session_cache_active')
+      await reconcileSnapshot(id, epoch)
+    },
     async temporary() {
       await init()
       return mkdtemp(join(run, 'router-ephemeral-'))
@@ -65,7 +91,8 @@ export function createSessionCache(root: string, flatRuntime?: string) {
       try {
         await init()
         const id = z.uuid().parse(homeScope)
-        await verifyStoredManifest(join(store, id), { ...expected, homeScope: id }, fake)
+        await verifyStoredManifest(await snapshotDirectory(join(store, id), expected.epoch), { ...expected, homeScope: id }, fake)
+        if (!active.has(id)) await reconcileSnapshot(id, expected.epoch)
         return true
       } catch {
         return false
@@ -107,6 +134,7 @@ export function createSessionCache(root: string, flatRuntime?: string) {
         const scope = z.uuid().parse(homeScope)
         if (active.has(scope)) throw new Error('session_cache_active')
         await rm(join(store, scope), { recursive: true, force: true })
+        if (!flatRuntime) await rm(join(root, 'checkpoints', scope), { recursive: true, force: true })
         return
       }
       if (active.size) throw new Error('session_cache_active')
@@ -116,6 +144,7 @@ export function createSessionCache(root: string, flatRuntime?: string) {
         await Promise.all((await readdir(parent)).filter((entry) => entry !== anchorFileName)
           .map((entry) => rm(join(parent, entry), { recursive: true, force: true })))
       }))
+      if (!flatRuntime) await rm(join(root, 'checkpoints'), { recursive: true, force: true })
       const fresh = await rotateCacheAnchor(root)
       anchor = Promise.resolve({ ...fresh, rotated: false })
     },
@@ -128,6 +157,8 @@ export function createSessionCache(root: string, flatRuntime?: string) {
       const home = flatRuntime ? runDirectory : join(runDirectory, 'home')
       const saved = join(store, id)
       const resumedRouter = scope.role === 'router' && Boolean(scope.sessionId)
+      const keepPrevious = resumedRouter || (scope.role === 'worker' && scope.preserveSnapshot === true && Boolean(scope.sessionId))
+      const maintenance = scope.role === 'worker' && scope.maintenance === true
       let activated = false
       try {
         await init()
@@ -136,10 +167,12 @@ export function createSessionCache(root: string, flatRuntime?: string) {
         if (!flatRuntime) await mkdir(home, { mode: 0o700 })
         if (scope.sessionId) {
           const expectedEpoch = scope.role === 'worker' ? (scope.expectedEpoch ?? scope.epoch) : scope.epoch
-          const receipt = await verifyStoredManifest(saved, {
+          const sourceDir = await snapshotDirectory(saved, expectedEpoch)
+          const receipt = await verifyStoredManifest(sourceDir, {
             homeScope: id, chainId: ownerId, sessionId: scope.sessionId, epoch: expectedEpoch,
             account: scope.account, credential: scope.credential, fence: scope.fence,
           }, fake)
+          if (scope.role === 'worker') await reconcileSnapshot(id, expectedEpoch)
           const expected = storagePaths(home, scope.sessionId, fake)
           for (const entry of receipt.files) {
             const source = join(saved, entry.name)
@@ -148,10 +181,10 @@ export function createSessionCache(root: string, flatRuntime?: string) {
             const destination = join(target, entry.name)
             // Keep the verified checkpoint (including its inode identities and prior fence)
             // independent of mutations made by a cold router during negotiation.
-            if (resumedRouter) await copyFile(source, destination, constants.COPYFILE_FICLONE)
+            if (keepPrevious) await copyFile(source, destination, constants.COPYFILE_FICLONE)
             else await rename(source, destination)
           }
-          if (!resumedRouter) await rm(saved, { recursive: true })
+          if (!keepPrevious) await rm(saved, { recursive: true })
         } else if (await lstat(saved).then(() => true, (error: unknown) => {
           if (isAbsent(error)) return false
           throw error
@@ -166,14 +199,17 @@ export function createSessionCache(root: string, flatRuntime?: string) {
       return {
         home,
         async finish(sessionId?: string, preservePrevious = false) {
+          // Keep the prior epoch until SQLite accepts the staged HOME. Either epoch can recover after a crash.
+          const checkpoints = join(root, 'checkpoints', id)
+          const staging = join(runDirectory, 'checkpoint')
           try {
-            if (resumedRouter) {
-              if (!sessionId && preservePrevious) return true
-              await rm(saved, { recursive: true })
+            if (!sessionId) {
+              if (keepPrevious && preservePrevious) return true
+              if (keepPrevious && !maintenance) await rm(saved, { recursive: true, force: true })
+              return false
             }
-            if (!sessionId) return false
             const paths = storagePaths(home, sessionId, fake)
-            await mkdir(saved, { mode: 0o700 })
+            await mkdir(staging, { mode: 0o700 })
             const files: FileIdentity[] = []
             for (const { dir, files: names } of paths) {
               try {
@@ -188,7 +224,7 @@ export function createSessionCache(root: string, flatRuntime?: string) {
                   if (!isAbsent(error)) throw error
                 })
                 if (!entry) continue
-                await rename(path, join(saved, name))
+                await rename(path, join(staging, name))
                 files.push(entry)
               }
             }
@@ -197,10 +233,17 @@ export function createSessionCache(root: string, flatRuntime?: string) {
             }
             const receipt = { format: 1, homeScope: id, chainId: ownerId, sessionId, epoch: scope.epoch,
               account: scope.account, credential: scope.credential, fence: scope.fence, files }
-            await writeFile(join(saved, 'manifest.json'), JSON.stringify(receipt), { mode: 0o600, flag: 'wx' })
+            await writeFile(join(staging, 'manifest.json'), JSON.stringify(receipt), { mode: 0o600, flag: 'wx' })
+            if (keepPrevious && !maintenance) await rm(saved, { recursive: true, force: true })
+            if (maintenance && scope.role === 'worker') {
+              const previousEpoch = z.uuid().parse(scope.expectedEpoch)
+              await mkdir(checkpoints, { recursive: true, mode: 0o700 })
+              await rename(saved, join(checkpoints, previousEpoch))
+            }
+            await rename(staging, saved)
+            if (!maintenance && !flatRuntime) await rm(checkpoints, { recursive: true, force: true })
             return true
           } catch {
-            await rm(saved, { recursive: true, force: true })
             return false
           } finally {
             try { await rm(runDirectory, { recursive: true, force: true }) }

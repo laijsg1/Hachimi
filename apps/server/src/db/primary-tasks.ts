@@ -1,6 +1,8 @@
+import { readTurnSteps } from './turn-steps.ts'
 import { ensureTaskChain, taskChainSchemaAvailable, unlockedTaskChain } from './task-chains.ts'
 import { insertTakeoverWaitInTransaction, supersedeTakeoverWaits } from './desktop-takeover-ops.ts'
 import type { PendingDesktopTakeover } from './desktop-takeover-ops.ts'
+import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { settleWorkerDelivery } from './session-bindings.ts'
 import { randomUUID } from 'node:crypto'
@@ -23,6 +25,7 @@ import { claimRouterQueue, inspectRouterQueue } from './router-batches.ts'
 import type { RouterBatchAdmission } from './router-batches.ts'
 import { timelineMessageFrom, turnV2From } from './rows.ts'
 import { insertTimelineMessage, touchSession } from './sessions.ts'
+import { enqueueSupervisorJobInTransaction } from './subsession-supervisor-meta.ts'
 
 const taskFields = `t.*, EXISTS (
   SELECT 1 FROM permission_requests p WHERE p.turn_id = t.id AND p.status = 'pending'
@@ -251,33 +254,49 @@ function systemNotice(db: DatabaseSync, task: TurnV2, now: number, reason: strin
 }
 
 export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown',
-  now: number, reason: string | null, reply?: { text: string; attachments: Attachment[]; reportExtract?: string }, deferArchive = false,
+  now: number, reason: string | null, reply?: { text: string; attachments: Attachment[]; reportExtract?: string; endTurn?: boolean }, deferArchive = false,
   compactNotice?: string) {
   const row = db.prepare(`
     UPDATE turns SET execution_status = ?, reason = ?, ended_at_ms = max(started_at_ms, ?)
     WHERE id = ? AND generation = ? AND run_epoch = ?
       AND (execution_status = 'running' OR (execution_status = 'cancelling' AND (? <> 'completed' OR
-        (source = 'router' AND EXISTS (SELECT 1 FROM router_decisions d WHERE d.router_turn_id = turns.id AND d.phase = 'committed')))))
+        (source = 'worker' AND ?) OR (source = 'router' AND EXISTS (SELECT 1 FROM router_decisions d WHERE d.router_turn_id = turns.id AND d.phase = 'committed')))))
     RETURNING *
-  `).get(status, reason, now, task.id, task.generation, task.runEpoch, status)
+  `).get(status, reason, now, task.id, task.generation, task.runEpoch, status, Number(Boolean(reply?.endTurn && (reply.text.trim() || reply.attachments.length))))
   if (!row) return
   const isCompact = task.source === 'worker'
     && Number(db.prepare('PRAGMA user_version').get()?.user_version) >= taskThreadsV2Version
     && Boolean(db.prepare("SELECT 1 FROM turn_inputs WHERE turn_id = ? AND operation_kind = 'compact'").get(task.id))
   const permissions = cancelPendingForTurn(db, task.id, now)
   const cancelledWorker = !reply && task.source === 'worker' && (status === 'cancelled' || deferArchive)
-  const partial = cancelledWorker ? db.prepare(`SELECT * FROM attachments WHERE turn_id=? AND session_id=?
-    AND origin='report' AND stored=1 AND message_id IS NULL ORDER BY rowid`).all(task.id, task.sessionId)
-    .map((attachment) => attachmentLink(attachmentFromRow(attachment))) : []
+  const subsession = task.source === 'worker' && Number(db.prepare('PRAGMA user_version').get()?.user_version) >= interactiveSubsessionVersion
+    && db.prepare('SELECT 1 FROM task_threads WHERE session_id=?').get(task.sessionId)
+  const collectReports = cancelledWorker || (task.parentTurnId && subsession) || (subsession && !reply && status !== 'completed')
+  const partial = collectReports ? db.prepare(`WITH RECURSIVE chain(id) AS (
+    SELECT ? UNION ALL SELECT t.parent_turn_id FROM turns t JOIN chain c ON c.id=t.id
+    WHERE t.parent_turn_id IS NOT NULL AND ? AND t.session_id=?
+  ) SELECT * FROM attachments WHERE turn_id IN (SELECT id FROM chain) AND session_id=?
+    AND origin='report' AND stored=1 AND message_id IS NULL ORDER BY rowid`).all(task.id, Number(Boolean(subsession)), task.sessionId, task.sessionId)
+    .map((attachment) => attachmentLink(attachmentFromRow(attachment)))
+    .filter(file => !reply?.attachments.some(item => item.id === file.id)) : []
   const redirected = cancelledWorker && db.prepare("SELECT 1 FROM steer_queue WHERE target_turn_id=? AND expected_generation=? AND status='pending'").get(task.id, task.generation)
+  const appendRedirect = subsession && redirected && status === 'cancelled' && !db.prepare(`SELECT 1 FROM steer_queue
+    WHERE target_turn_id=? AND expected_generation=? AND status='pending' AND kind <> 'append'`).get(task.id, task.generation)
   const notice = reason ?? (cancelledWorker ? redirected ? '已改向' : '已停止' : undefined)
   const message = isCompact
     ? (status === 'completed' && compactNotice ? systemNotice(db, task, now, compactNotice, [])
       : notice && (cancelledWorker || status === 'failed' || status === 'interrupted_unknown') ? systemNotice(db, task, now, notice, partial) : undefined)
     : reply ? insertTimelineMessage(db, {
       id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'assistant',
-      ...(['worker', 'routine'].includes(task.source) && { kind: 'worker_result' }), localId: null, createdAtMs: now, text: reply.text, attachments: reply.attachments,
-    }) : notice && (cancelledWorker || status === 'failed' || status === 'interrupted_unknown') ? systemNotice(db, task, now, notice, partial) : undefined
+      ...(['worker', 'routine'].includes(task.source) && { kind: 'worker_result' }), localId: null, createdAtMs: now, text: reply.text, attachments: [...reply.attachments, ...partial],
+    }) : !appendRedirect && notice && (cancelledWorker || status === 'failed' || status === 'interrupted_unknown') ? systemNotice(db, task, now, notice, partial) : undefined
+  if (message && subsession && !isCompact) {
+    const { steps } = readTurnSteps(db, task.id)
+    if (steps.length) {
+      message.steps = steps
+      db.prepare('UPDATE messages SET steps_json=? WHERE id=?').run(JSON.stringify(steps), message.id)
+    }
+  }
   if (message && !(redirected && status === 'cancelled') && !isCompact) recordRouterBatchReply(db, task.sessionId, task.userMessageId, message.id)
   if (message && partial.length) bindAttachments(db, partial.map(({ id }) => id), task.sessionId, message.id, task.id, now)
   if (message && reply && !isCompact) {
@@ -294,6 +313,18 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
     } else if (status === 'failed') reconcileModelFeedback(db, task.id, 'failed', now)
     if (task.source === 'worker') recordWorkerHandoff(db, task.id, now, reply?.reportExtract)
     if (!deferArchive) settleContextEntry(db, task.sessionId, task.userMessageId, now)
+  }
+  const hasPendingSteer = Boolean(db.prepare("SELECT 1 FROM steer_queue WHERE target_turn_id=? AND expected_generation=? AND status='pending'")
+    .get(task.id, task.generation))
+  if (subsession && !isCompact && !redirected && !hasPendingSteer
+    && (status === 'completed' || status === 'failed' || status === 'interrupted_unknown')) {
+    enqueueSupervisorJobInTransaction(db, {
+      sourceTurnId: task.id,
+      threadSessionId: task.sessionId,
+      sourceStatus: status,
+      sourceReason: typeof row.reason === 'string' ? row.reason : null,
+      now,
+    })
   }
   settleWorkerDelivery(db, task, status)
   touchSession(db, task.sessionId, now)

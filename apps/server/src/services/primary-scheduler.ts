@@ -6,12 +6,13 @@ import type { DesktopLease } from './desktop-lease.ts'
 import type { MemoryBudget } from './memory-budget.ts'
 
 export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget, desktop, reserveRouter = () => budget.reserveRouter(sessionId),
-  execute, publishFollower }: {
+  execute, publishFollower, maintenance }: {
   db: ReturnType<typeof openDatabase>
   sessionId: string
   epoch: string
   shutdown: AbortSignal
   budget: MemoryBudget
+  maintenance?: Pick<ReturnType<typeof import('./thread-auto-compact.ts').createThreadAutoCompact>, 'activeSessionIds' | 'preemptOne'>
   reserveRouter?: () => ReturnType<MemoryBudget['reserveRouter']>
   desktop?: DesktopLease
   execute: (task: TurnV2) => Promise<void>
@@ -41,12 +42,13 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
   function drain(waitUntil: (dueAt: number) => void) {
     const blocked: QueueLane[] = []
     for (;;) {
-      const busy = [...busyThreads]
+      const busy = [...busyThreads, ...(maintenance?.activeSessionIds() ?? [])]
       const now = Date.now()
       const lane = queuedTaskLane(db, sessionId, blocked, busy, now, waitUntil)
       if (!lane) return
       const release = lane === 'router' ? reserveRouter() : lane === 'worker' ? budget.reserveWorker() : reserveBackground(busy)
       if (!release) {
+        if (lane !== 'background') maintenance?.preemptOne()
         blocked.push(lane)
         continue
       }

@@ -31,6 +31,7 @@ function startResponse({ id, mode, phase, expiresAtMs, authorizationUrl }: AgyAu
 }
 
 export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, localMode: boolean, dependencies: {
+  preemptMaintenance?: () => Promise<void>
   revokeRouter?: () => Promise<void>
   budget: MemoryBudget; active: (id: string) => boolean; reset: () => Promise<void>; wake: () => void; onConfig: (config: SessionConfig) => void
 }) {
@@ -208,6 +209,7 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
       requireOwner(principal)
       requireActive(principal.id)
       const transport = backend()
+      await dependencies.preemptMaintenance?.()
       const release = dependencies.budget.reserveExclusive(Boolean(dependencies.revokeRouter))
       if (!release) throw new WorkbenchError(409, 'worker_busy')
       signedInId = undefined

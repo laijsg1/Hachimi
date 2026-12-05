@@ -1,5 +1,5 @@
 import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MessageV2, TurnV2 } from '@hachimi/protocol'
 import { DotThread } from '../src/product/DotThread.tsx'
@@ -54,12 +54,12 @@ function makeMessage(overrides: Partial<MessageV2> = {}): MessageV2 {
   }
 }
 
-function renderThread(
+function threadElement(
   Component: typeof DotThread,
   overrides: Partial<Parameters<typeof DotThread>[0]> = {},
 ) {
   stubDom()
-  return renderToStaticMarkup(createElement(Component, {
+  return createElement(Component, {
     authRevoked: false,
     unpaired: false,
     agyLoginNeeded: false,
@@ -83,7 +83,11 @@ function renderThread(
     onRevealHistory: () => undefined,
     children: null,
     ...overrides,
-  }))
+  })
+}
+
+function renderThread(...args: Parameters<typeof threadElement>) {
+  return renderToStaticMarkup(threadElement(...args))
 }
 
 describe('DotThread typing indicator', () => {
@@ -186,13 +190,41 @@ describe('DotThread typing indicator', () => {
     expect(disconnectedHtml).not.toContain('typing-bubble')
   })
 
-  it('keeps the pixel working indicator in child task threads', () => {
+  it('shows a quiet activity dot in child threads even after an unrelated maintenance notice', () => {
     const html = renderThread(DotThread, {
       sessionId: 'child-thread-1',
+      messages: [makeMessage({ role: 'system', kind: 'system_notice', turnId: null, text: '已自动压缩上下文' })],
       activeTasks: [makeTurn({ sessionId: 'child-thread-1', source: 'worker', executionStatus: 'running' })],
     })
     expect(html).not.toContain('typing-bubble')
-    expect(html).toContain('已收到，正在处理…')
-    expect(html).toContain('data-pixel="working"')
+    expect(html).not.toContain('已收到，正在处理…')
+    expect(html).toContain('class="task-live-dot"')
+    expect(html).toContain('已自动压缩上下文')
   })
+})
+
+it.each(['assistant', 'system'] as const)('collapses persisted steps above the %s body only in a child', async role => {
+  const messages = [makeMessage({ role, kind: role === 'system' ? 'system_notice' : 'worker_result',
+    steps: [{ seq: 0, text: '**步骤记录**' }], text: '回合结束' })]
+  const stream = await renderToReadableStream(threadElement(DotThread, { sessionId: 'child-thread-1', messages }))
+  await stream.allReady
+  const html = await new Response(stream).text()
+  expect(html.replaceAll('<!-- -->', '')).toMatch(/<details[^>]*><summary>已完成 1 个步骤<\/summary>/u)
+  expect(html).toContain('<strong>步骤记录</strong>')
+  expect(html.indexOf('</details>')).toBeLessThan(html.indexOf('回合结束'))
+  expect(renderThread(DotThread, { messages })).not.toContain('步骤记录')
+})
+
+it('renders live steps and the active segment expanded only in the child timeline', async () => {
+  const step = crypto.randomUUID(), text = crypto.randomUUID()
+  const activeTurnStreams = [{ turnId: 'turn-1', userMessageId: 'msg-1', generation: 1, steps: [{ seq: 0, text: step }],
+    activeSeq: 1, activeText: text, truncatedCount: 0 }]
+  const stream = await renderToReadableStream(threadElement(DotThread, { sessionId: 'child', activeTurnStreams }))
+  await stream.allReady
+  const html = await new Response(stream).text()
+  expect(html).toContain('aria-label="执行步骤"')
+  expect(html).toContain(step)
+  expect(html).toContain(text)
+  expect(html).not.toContain('<details')
+  expect(renderThread(DotThread, { activeTurnStreams })).not.toContain(step)
 })

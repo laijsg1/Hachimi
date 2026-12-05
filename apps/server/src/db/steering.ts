@@ -1,3 +1,5 @@
+import { attachmentIdsForMessage } from './attachments.ts'
+import { memoryRevision } from './memory-items.ts'
 import { settleCancelledRouter } from './router-sessions.ts'
 import type { RouterCancellationProof } from './router-sessions.ts'
 import { ensureTaskChain } from './task-chains.ts'
@@ -8,6 +10,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
 import { cancelTaskInTransaction } from './task-cancellation.ts'
+import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { reconcileModelFeedback } from './model-arm-stats.ts'
 import { freezeModelRouting } from './model-routing-input.ts'
@@ -98,11 +101,51 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
     ...(isCompactSource && { operationKind: 'message' as const }),
   })
   const consume = db.prepare("UPDATE steer_queue SET status = 'consumed', successor_turn_id = ?, updated_at_ms = ? WHERE id = ?")
+  // If the predecessor never sent its delta, the preserved HOME still needs those messages.
+  // Transfer their delivery to the new successor so the next hot delta contains each upload once.
+  if (thread && Number(db.prepare('PRAGMA user_version').get()?.user_version) >= interactiveSubsessionVersion
+    && db.prepare(`SELECT 1 FROM session_bindings b JOIN task_chain_turns c ON c.chain_id=b.chain_id
+      WHERE c.turn_id=? AND b.status='ready'`).get(task.id)
+    && !db.prepare(`SELECT 1 FROM session_deliveries
+    WHERE turn_id=? AND state IN ('sending','committed','unknown')`).get(task.id)) {
+    db.prepare(`UPDATE steer_queue SET successor_turn_id=?, updated_at_ms=? WHERE successor_turn_id=?
+      AND kind='append' AND source_message_id IS NOT NULL AND status='consumed'`).run(successor.id, now, task.id)
+  }
   for (const row of rows) consume.run(successor.id, now, row.id ?? null)
   const chainId = ensureTaskChain(db, successor, task.id)
   const waitsSuperseded = chainId ? supersedeTakeoverWaits(db, { chainId }, now) > 0 : false
   if (task.source === 'routine') continueRoutineRun(db, task.id, successor.id)
   return { successor, waitsSuperseded }
+}
+
+type WorkerReply = NonNullable<Parameters<typeof terminalTask>[5]>
+
+export function canCompleteAppendedWorker(db: DatabaseSync, task: TurnV2, reply: WorkerReply) {
+  if (!reply.endTurn || !(reply.text.trim() || reply.attachments.length) || task.source !== 'worker') return false
+  const pending = db.prepare(`SELECT kind, source_message_id FROM steer_queue
+    WHERE target_turn_id=? AND expected_generation=? AND status='pending'`).all(task.id, task.generation)
+  return pending.length > 0 && pending.every(row => row.kind === 'append' && typeof row.source_message_id === 'string')
+}
+
+export function completeAppendedWorker(db: DatabaseSync, task: TurnV2, now: number, reply: WorkerReply) {
+  return transaction(db, () => {
+    if (!canCompleteAppendedWorker(db, task, reply)) return
+    const result = terminalTask(db, task, 'completed', now, null, reply, true)
+    if (!result) return
+    const first = db.prepare(`SELECT m.* FROM steer_queue q JOIN messages m ON m.id=q.source_message_id
+      WHERE q.target_turn_id=? AND q.expected_generation=? AND q.status='pending' ORDER BY m.seq LIMIT 1`).get(task.id, task.generation)!
+    const userMessageId = String(first.id)
+    const successor = insertTask(db, { sessionId: task.sessionId, userMessageId, source: 'worker', title: task.title,
+      inputWatermarkSeq: result.message!.seq + 1, memoryRevision: memoryRevision(db), runEpoch: task.runEpoch, now })
+    const input = readTurnInput(db, task.id)
+    storeTurnInput(db, successor, { ...input, instruction: String(first.text), attachmentIds: attachmentIdsForMessage(db, userMessageId),
+      replyToMessageId: typeof first.reply_to_message_id === 'string' ? first.reply_to_message_id : undefined })
+    db.prepare(`UPDATE steer_queue SET status='consumed', successor_turn_id=?, updated_at_ms=?
+      WHERE target_turn_id=? AND expected_generation=? AND status='pending'`).run(successor.id, now, task.id, task.generation)
+    ensureTaskChain(db, successor)
+    settleContextEntry(db, task.sessionId, task.userMessageId, now)
+    return { ...result, successor }
+  })
 }
 
 const uncertainReason = '执行已隔离，外部结果需要人工核对'

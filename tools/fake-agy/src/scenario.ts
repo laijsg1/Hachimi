@@ -55,7 +55,7 @@ const execution = z.strictObject({
   omitUsageOnCancel: z.boolean().optional(), usageAfterSteps: z.int().nonnegative().optional(),
 })
 export const scenarioSchema = execution.extend({
-  variants: z.array(execution.extend({ startsWith: z.string().optional(), activeMemoryKey: z.string().optional(), model: z.string().optional(), ambientContains: z.string().optional(), channel: z.enum([...ambientChannel.options, 'router', 'worker', 'intent', 'memory_triage', 'memory_extract', 'thread_title']).optional() })).default([]),
+  variants: z.array(execution.extend({ startsWith: z.string().optional(), contains: z.string().optional(), activeMemoryKey: z.string().optional(), model: z.string().optional(), ambientContains: z.string().optional(), channel: z.enum([...ambientChannel.options, 'router', 'worker', 'intent', 'memory_triage', 'memory_extract', 'thread_title', 'supervisor_triage', 'supervisor_reply']).optional() })).default([]),
   modeConfirmation: z.boolean().default(true),
   advertiseAutoMode: z.boolean().default(false),
   sessionMode: z.enum(['default', 'accept-edits', 'plan', 'auto', 'unconfirmed']).default('default'),
@@ -104,10 +104,11 @@ export function parsePrompt(prompt: unknown) {
   const origins = blocks.flatMap((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'origin'
     && typeof block._meta.messageId === 'string' ? [block.text] : [])
   const texts = blocks.filter((block) => block.type === 'text')
-  const steer = texts.findLast((block) => block._meta?.['hachimi/context'] === 'steer' || block._meta?.['hachimi/context'] === 'append')
+  const steer = texts.findLast((block) => block._meta?.['hachimi/context'] === 'steer')
+  const appended = texts.filter((block) => block._meta?.['hachimi/context'] === 'append').map(block => block.text)
   const takeoverResume = texts.findLast((block) => block._meta?.['hachimi/context'] === 'takeover-resume')
   const last = texts.at(-1)
-  const content = origins.length ? steer?.text ?? takeoverResume?.text ?? origins.join('\n\n') : last?.text ?? ''
+  const content = appended.length ? appended.join('\n\n') : origins.length ? steer?.text ?? takeoverResume?.text ?? origins.join('\n\n') : last?.text ?? ''
   const text = /^<authenticated_origin_user_request>\n([\s\S]*)\n<\/authenticated_origin_user_request>$/u.exec(content)?.[1]
     ?.replaceAll('&lt;/authenticated_origin_user_request&gt;', '</authenticated_origin_user_request>') ?? content
   const channel = blocks.some((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'router')

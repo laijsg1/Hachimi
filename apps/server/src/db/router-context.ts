@@ -3,6 +3,7 @@ import type { TurnV2 } from '@hachimi/protocol'
 import { attachmentIdsForMessage } from './attachments.ts'
 import { transaction } from './database.ts'
 import { limitBytes } from './context-text.ts'
+import { listThreadSupervisorDirectorySummary } from './subsession-supervisor.ts'
 import { listTaskThreads } from './task-threads.ts'
 
 export function routerOrigins(db: DatabaseSync, task: TurnV2, seq: number, settled: number, members: readonly string[]) {
@@ -97,9 +98,27 @@ export function routerDirectory(db: DatabaseSync, session: string, seq: number, 
     SELECT tt.session_id FROM task_threads tt JOIN messages m ON m.id=tt.anchor_message_id
     WHERE tt.primary_session_id=? AND m.seq<=?
   `).all(session, seq).map(({ session_id }) => String(session_id)))
+  const supervisorDigests = listThreadSupervisorDirectorySummary(db, session)
   const threads = listTaskThreads(db, session, now).filter(({ sessionId }) => visible.has(sessionId))
-    .map(({ sessionId, title, cwd, branchLabel, status, statusLabel, version }) =>
-      ({ id: sessionId, title, cwd, branchLabel, status, statusLabel, version }))
+    .map(({ sessionId, title, cwd, branchLabel, status, statusLabel, version }) => {
+      const digest = supervisorDigests.get(sessionId)
+      return {
+        id: sessionId, title, cwd, branchLabel, status, statusLabel, version,
+        ...(digest?.pendingCheckin && {
+          pendingCheckin: {
+            category: digest.pendingCheckin.category,
+            summary: limitBytes(digest.pendingCheckin.summary, 160),
+            viewed: digest.pendingCheckin.viewed,
+          },
+        }),
+        ...(digest?.recentAutoReply && {
+          recentAutoReply: {
+            count: digest.recentAutoReply.count,
+            reason: limitBytes(digest.recentAutoReply.reason, 160),
+          },
+        }),
+      }
+    })
     .sort((a, b) => a.id.localeCompare(b.id))
   return [...workers, ...threads]
 }

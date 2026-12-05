@@ -57,6 +57,13 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
   }
   const limits = { idleMs: options.workerSessionCache?.idleMs ?? 60 * 60_000, contextTokens: options.workerSessionCache?.contextTokens ?? 200_000 }
   if (!Object.values(limits).every((value) => Number.isSafeInteger(value) && value > 0)) throw new Error('worker_session_cache_limits_invalid')
+  const autoIdle = options.workerSessionCache?.autoCompactIdleMs ?? 30 * 60_000
+  const maintenanceLimits = { ...limits, autoCompactIdleMs: autoIdle >= limits.idleMs - 5 * 60_000 ? 0 : autoIdle,
+    autoCompactThresholdTokens: options.workerSessionCache?.autoCompactThresholdTokens ?? 60_000,
+    autoCompactTimeoutMs: options.workerSessionCache?.autoCompactTimeoutMs ?? 30_000 }
+  if (!Number.isSafeInteger(autoIdle) || autoIdle < 0 || ![maintenanceLimits.autoCompactTimeoutMs, maintenanceLimits.autoCompactThresholdTokens]
+    .every(value => Number.isSafeInteger(value) && value > 0)) throw new Error('worker_auto_compact_limits_invalid')
+  let stopMaintenance: (() => Promise<void>) | undefined
   let privacy = workerMemoryPrivacyRevision(db)
   let epoch = new AbortController()
   const users = new Set<Promise<void>>()
@@ -218,6 +225,7 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
 
   async function clear(reason: string, retirement?: Promise<unknown>) {
     epoch.abort('policy_invalidation')
+    await stopMaintenance?.()
     invalidateSessionBindings(db, reason)
     markRouterDirty()
     const retired = await Promise.allSettled([retirement, pruning, invalidateResidents(undefined, reason === 'agy_auth_changed' ? 'router_identity_changed' : reason), ...users])
@@ -359,6 +367,7 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
   }
 
   return {
+    maintenanceLimits, registerMaintenance(stop: () => Promise<void>) { stopMaintenance = stop },
     router, routerLimits, withChainDirLock, prepareChainDir,
     routerAvailable() { return !resetting && !epoch.signal.aborted },
     async registerRouterPurge(purge: (scope?: string) => Promise<void>) {
@@ -398,10 +407,11 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
       const current = workerMemoryPrivacyRevision(db)
       if (privacy === current) return
       privacy = current
+      const drained = stopMaintenance?.()
       retireWorkerPrivacyBindings(db)
       checkRouterPrivacy()
       for (const revoke of restores.values()) revoke()
-      void prune().catch(() => { process.stderr.write('Worker 会话库存清理失败\n') })
+      void Promise.resolve(drained).then(prune).catch(() => { process.stderr.write('Worker 会话库存清理失败\n') })
     },
     policyFingerprint() {
       const source = options.launch.executable

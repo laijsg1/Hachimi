@@ -274,7 +274,7 @@ export async function createGateway(options: GatewayOptions) {
   }
 
   const agyAuth = createAgyAuth(options.agyAuth ?? {}, options.launch, options.localMode === true, {
-    budget, wake: primary.wake, active: auth.active,
+    budget, preemptMaintenance: primary.preemptMaintenance, wake: primary.wake, active: auth.active,
     onConfig(config) { primary.seedConfig(config); taskThreads.resumeTitles() },
     revokeRouter: inference && (async () => { await inference.invalidate(undefined, 'router_identity_changed'); await inference.retire() }),
     async reset() {

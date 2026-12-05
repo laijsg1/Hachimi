@@ -1,0 +1,179 @@
+{
+  "steps": [],
+  "variants": [
+    {
+      "channel": "thread_title",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"title\":\"测试标题\",\"statusLabel\":null}" } } }
+      ]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "交付里程碑",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "登录与权限模块已完成全部开发和自测，请验收。" } } }
+      ]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "请问用什么包管理器",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "请确认本仓库包管理器使用 pnpm 还是 npm？" } } }
+      ]
+    },
+    {
+      "channel": "worker",
+      "contains": "请使用 pnpm 执行安装和构建。",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "收到，已按 pnpm 完成依赖检查与构建验证。" } } }
+      ]
+    },
+    {
+      "channel": "supervisor_triage",
+      "contains": "登录与权限模块已完成全部开发和自测",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"route\":\"notify_user\",\"category\":\"milestone\",\"summary\":\"登录与权限模块开发自测完成，待验收\",\"reason\":\"阶段性成果待用户验收\"}" } } }
+      ]
+    },
+    {
+      "channel": "supervisor_triage",
+      "contains": "收到，已按 pnpm 完成依赖检查与构建验证",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"route\":\"silent\",\"category\":\"none\",\"summary\":\"代回续跑已完成\",\"reason\":\"无需打扰\"}" } } }
+      ]
+    },
+    {
+      "channel": "supervisor_triage",
+      "contains": "包管理器使用 pnpm 还是 npm",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"route\":\"auto_reply_candidate\",\"category\":\"question\",\"summary\":\"确认包管理器选型\",\"reason\":\"可核对用户偏好\"}" } } }
+      ]
+    },
+    {
+      "channel": "supervisor_reply",
+      "contains": "包管理器使用 pnpm 还是 npm",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"decision\":\"reply\",\"replyText\":\"请使用 pnpm 执行安装和构建。\",\"reason\":\"依据已记录偏好：项目统一使用 pnpm\"}" } } }
+      ]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "请问架构方案",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "数据库选型用 PostgreSQL 还是 SQLite？" } } }
+      ]
+    },
+    {
+      "channel": "supervisor_triage",
+      "contains": "数据库选型用 PostgreSQL 还是 SQLite",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"route\":\"auto_reply_candidate\",\"category\":\"decision\",\"summary\":\"需要确认数据库选型\",\"reason\":\"先核对既有偏好\"}" } } }
+      ]
+    },
+    {
+      "channel": "supervisor_reply",
+      "contains": "数据库选型用 PostgreSQL 还是 SQLite",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"decision\":\"escalate\",\"cardSummary\":\"数据库选型待你拍板\",\"reason\":\"记忆中未明确指定\"}" } } }
+      ]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "连续三轮确认",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "第一轮：确认 lint 命令？" } } }
+      ]
+    },
+    {
+      "channel": "worker",
+      "contains": "执行 pnpm lint。",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "第二轮：确认单测命令？" } } }
+      ]
+    },
+    {
+      "channel": "worker",
+      "contains": "执行 pnpm test。",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "第三轮：确认发布环境？" } } }
+      ]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "我来拍板：先发 staging",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "收到，已部署至 staging。" } } }
+      ]
+    },
+    {
+      "channel": "supervisor_triage",
+      "contains": "收到，已部署至 staging",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"route\":\"silent\",\"category\":\"none\",\"summary\":\"已完成 staging 部署\",\"reason\":\"无需打扰\"}" } } }
+      ]
+    },
+    {
+      "channel": "supervisor_triage",
+      "contains": "第三轮：确认发布环境",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"route\":\"auto_reply_candidate\",\"category\":\"decision\",\"summary\":\"第三轮需确认发布环境\",\"reason\":\"到达第3轮待确认\"}" } } }
+      ]
+    },
+    {
+      "channel": "supervisor_triage",
+      "contains": "第二轮：确认单测命令",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"route\":\"auto_reply_candidate\",\"category\":\"question\",\"summary\":\"确认单测命令\",\"reason\":\"核对单测命令约定\"}" } } }
+      ]
+    },
+    {
+      "channel": "supervisor_triage",
+      "contains": "第一轮：确认 lint 命令",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"route\":\"auto_reply_candidate\",\"category\":\"question\",\"summary\":\"确认 lint 命令\",\"reason\":\"核对 lint 命令约定\"}" } } }
+      ]
+    },
+    {
+      "channel": "supervisor_reply",
+      "contains": "第二轮：确认单测命令",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"decision\":\"reply\",\"replyText\":\"执行 pnpm test。\",\"reason\":\"依据仓库约定执行 pnpm test\"}" } } }
+      ]
+    },
+    {
+      "channel": "supervisor_reply",
+      "contains": "第一轮：确认 lint 命令",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"decision\":\"reply\",\"replyText\":\"执行 pnpm lint。\",\"reason\":\"依据仓库约定执行 pnpm lint\"}" } } }
+      ]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "在场查看首轮",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "在场子会话已就绪。" } } }
+      ]
+    },
+    {
+      "channel": "supervisor_triage",
+      "contains": "在场子会话已就绪",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"route\":\"silent\",\"category\":\"none\",\"summary\":\"在场初始就绪\",\"reason\":\"无需打扰\"}" } } }
+      ]
+    },
+    {
+      "channel": "worker",
+      "startsWith": "在场追问",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "在场追问完成，请问需要继续吗？" } } }
+      ]
+    },
+    {
+      "channel": "supervisor_triage",
+      "contains": "在场追问完成，请问需要继续吗",
+      "steps": [
+        { "type": "update", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "{\"route\":\"notify_user\",\"category\":\"question\",\"summary\":\"如果未被抑制就会弹卡\",\"reason\":\"需确认是否继续\"}" } } }
+      ]
+    }
+  ]
+}

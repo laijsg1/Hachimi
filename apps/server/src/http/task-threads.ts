@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
-  cancelTurnRequestSchema, primaryMessageRequestSchema, projectTaskThreadV1, sessionConfigPatchSchema, steerRequestSchema,
+  cancelTurnRequestSchema, primaryMessageRequestSchema, projectMessageV2Legacy, projectMessageV2V3,
+  projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1, sessionConfigPatchSchema, steerRequestSchema,
   taskThreadCompactRequestSchema, taskThreadCreateSchema, taskThreadStartRequestSchema,
 } from '@hachimi/protocol'
 import type { Gateway } from '../services/gateway.ts'
@@ -19,7 +20,9 @@ export function isTaskThreadPath(path: string) {
 export async function taskThreadRoute(request: IncomingMessage, response: ServerResponse, url: URL, gateway: Gateway) {
   const { pathname, searchParams } = url
   const { taskThreads } = gateway
-  const legacyThreadView = parseTaskThreadsVersion(searchParams) < 2
+  const level = parseTaskThreadsVersion(searchParams)
+  const legacyThreadView = level < 2
+  const projectMessage = level === 0 ? projectTaskThreadMessage : level === 1 ? projectTaskThreadMessageV1 : level === 2 ? projectMessageV2Legacy : projectMessageV2V3
   const respond = <T extends object>(status: number, body: T) => {
     if (!legacyThreadView) return sendJson(response, status, body)
     if ('taskThread' in body && body.taskThread && typeof body.taskThread === 'object') {
@@ -56,14 +59,23 @@ export async function taskThreadRoute(request: IncomingMessage, response: Server
   const [, id, endpoint, turnId, action] = route
   if (method === 'GET' && endpoint === 'source') return sendJson(response, 200, taskThreads.source(id, false))
   if (method === 'GET' && endpoint === 'bootstrap') {
-    return respond(200, taskThreads.bootstrap(id, integer(searchParams, 'limit', 1, 100) ?? 50,
-      integer(searchParams, 'taskLimit', 1, 100) ?? 20))
+    const snapshot = taskThreads.bootstrap(id, integer(searchParams, 'limit', 1, 100) ?? 50,
+      integer(searchParams, 'taskLimit', 1, 100) ?? 20)
+    return respond(200, level >= 3 ? {
+      ...snapshot,
+      ...(level === 3 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V3) }),
+      taskThreadsLevel: level,
+      activeTurnStreams: taskThreads.activeTurnStreams(id),
+    } : { ...snapshot, tailMessages: snapshot.tailMessages.map(projectMessage) })
   }
   if (method === 'GET' && endpoint === 'tasks') {
     return sendJson(response, 200, taskThreads.tasks(id, integer(searchParams, 'limit', 1, 100) ?? 20,
       integer(searchParams, 'offset', 0, Number.MAX_SAFE_INTEGER) ?? 0, searchParams.get('view') === 'panel'))
   }
-  if (method === 'GET' && endpoint === 'messages') return sendJson(response, 200, { messages: taskThreads.messages(id, page(searchParams)) })
+  if (method === 'GET' && endpoint === 'messages') {
+    const messages = taskThreads.messages(id, page(searchParams))
+    return sendJson(response, 200, { messages: level >= 4 ? messages : messages.map(projectMessage) })
+  }
   if (method === 'POST' && endpoint === 'messages') {
     posting()
     return sendJson(response, 200, taskThreads.post(id, await readJson(request, primaryMessageRequestSchema)))

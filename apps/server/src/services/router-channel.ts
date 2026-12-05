@@ -4,6 +4,7 @@ import type { ReplyToSummary, TurnV2 } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import type { RouterIntentInput } from '../db/router-intent-input.ts'
 import { listTaskThreads } from '../db/task-threads.ts'
+import { listThreadSupervisorDirectorySummary } from '../db/subsession-supervisor.ts'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import { liveRouter } from '../db/router-owner.ts'
 import { startRouterBatchPrompt } from '../db/router-batches.ts'
@@ -109,7 +110,8 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       }
       const blocks = await routerPrompt({ ...snapshot, memory: workerMemoryAt(db, task.memoryRevision) },
         hooks.attachments, input.attachmentIds, userText, Boolean(hooks.recall),
-        source?.activeWorkers, listTaskThreads(db, task.sessionId), hooks.ambient?.(task.sessionId), handback)
+        source?.activeWorkers, listTaskThreads(db, task.sessionId), hooks.ambient?.(task.sessionId), handback,
+        listThreadSupervisorDirectorySummary(db, task.sessionId))
       if (outer.aborted) return 'cancelled' as const
       if (!startRouterBatchPrompt(db, task)) return 'interrupted_unknown' as const
       return run(blocks, outer)

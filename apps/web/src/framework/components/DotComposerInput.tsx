@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
-import { ArrowUp, Plus } from 'lucide-react'
+import { ArrowUp, Plus, Square } from 'lucide-react'
 import { attachmentAccept } from './attachment-files.ts'
 import { Button } from '../vendor/ui/button.tsx'
 
@@ -16,6 +16,10 @@ type Props = {
   disconnectedNotice?: boolean
   locked?: boolean
   focusOnOpen?: number
+  threadCommands?: boolean
+  compactDisabledReason?: string
+  onStop?: () => void
+  stopping?: boolean
   previews?: ReactNode
   controls?: ReactNode
 }
@@ -39,7 +43,7 @@ function isCoarsePointer() {
 export function DotComposerInput({
   value, onChange, onSend, onFiles, allowEmpty, uploading, disabled,
   disconnected = disabled, disconnectedNotice = disconnected, locked = false,
-  previews, controls, focusOnOpen,
+  previews, controls, focusOnOpen, threadCommands, compactDisabledReason, onStop, stopping,
 }: Props) {
   const composing = useRef(false)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -49,18 +53,39 @@ export function DotComposerInput({
   const picker = useRef<HTMLInputElement>(null)
   const textareaDisabled = disconnected || locked
   const submitting = !textareaDisabled && disabled
-  const canSend = !disabled && !uploading && (allowEmpty || Boolean(value.trim()))
+  const [focused, setFocused] = useState(false)
+  const [dismissed, setDismissed] = useState(false)
+  const showCommands = threadCommands && focused && !dismissed && value.startsWith('/') && '/compact'.startsWith(value)
+  const blockedCommand = threadCommands && compactDisabledReason && /^\/compact(?:\s|$)/u.test(value.trim())
+  const showStop = onStop && !value.trim() && !allowEmpty && !uploading
+  const canSend = !blockedCommand && !disabled && !uploading && (allowEmpty || Boolean(value.trim()))
+
+  function completeCommand() {
+    if (disabled || composing.current || compactDisabledReason) return
+    onChange('/compact ')
+    input.current?.focus({ preventScroll: true })
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!canSend || composing.current) return
+    if (!canSend || showStop || composing.current) return
     if (isCoarsePointer()) input.current?.blur()
     onSend(value.trim())
   }
 
   function handleEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
     if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (event.key === 'Escape' && showCommands) {
+      event.preventDefault()
+      setDismissed(true)
+      return
+    }
+    if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
+    if (showCommands) {
+      event.preventDefault()
+      completeCommand()
+      return
+    }
     if (isCoarsePointer()) return
     event.preventDefault()
     event.currentTarget.form?.requestSubmit()
@@ -77,6 +102,18 @@ export function DotComposerInput({
         if (!disabled) onFiles(Array.from(event.dataTransfer.files))
       }}>
       {previews}
+      {showCommands && (
+        <div className="composer-command-menu" role="group" aria-label="子会话命令">
+          <button type="button" disabled={Boolean(compactDisabledReason) || disabled}
+            onPointerDown={(event) => { event.preventDefault() }}
+            onMouseDown={(event) => { event.preventDefault() }}
+            onClick={completeCommand}>
+            <strong>/compact</strong><span>整理并压缩上下文</span>
+            {compactDisabledReason && <small>{compactDisabledReason}</small>}
+          </button>
+        </div>
+      )}
+      {!showCommands && blockedCommand && <p role="status" className="composer-command-hint">{compactDisabledReason}</p>}
       <div className="composer-line" data-disabled={disconnectedNotice || locked || undefined}>
         {onFiles && <>
           <input ref={picker} type="file" multiple hidden accept={attachmentAccept}
@@ -94,7 +131,12 @@ export function DotComposerInput({
             aria-label="任务" dir="auto" rows={1} maxLength={32768}
             placeholder={disconnectedNotice ? '连接已断开，重连后可继续发送…' : locked ? '该待启动子会话已取消' : '给 Hachimi 发消息'}
             value={value} disabled={textareaDisabled} readOnly={submitting} aria-busy={submitting || undefined}
-            onChange={(event) => { if (!disabled) onChange(event.currentTarget.value) }}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            onChange={(event) => {
+              if (!disabled) onChange(event.currentTarget.value)
+              if (dismissed) setDismissed(false)
+            }}
             onCompositionStart={() => { composing.current = true }}
             onCompositionEnd={() => { composing.current = false }}
             onKeyDown={handleEnter}
@@ -115,11 +157,12 @@ export function DotComposerInput({
           />
         </div>
         {controls}
-        <Button type="submit" aria-label="发送" disabled={!canSend} size="icon" className="composer-send"
+        <Button type={showStop ? 'button' : 'submit'} aria-label={showStop ? (stopping ? '停止中' : '停止') : '发送'}
+          onClick={showStop ? onStop : undefined} disabled={showStop ? disabled || stopping : !canSend} size="icon" className="composer-send"
           onMouseDown={(event) => {
             if (!isCoarsePointer() && document.activeElement === input.current) event.preventDefault()
           }}>
-          <ArrowUp aria-hidden="true" />
+          {showStop ? <Square aria-hidden="true" size={14} fill="currentColor" /> : <ArrowUp aria-hidden="true" />}
         </Button>
       </div>
     </form>
