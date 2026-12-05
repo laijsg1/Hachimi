@@ -1,5 +1,5 @@
 import type { PrimaryMessageRequest, SessionConfigPatch, TaskThread } from '@hachimi/protocol'
-import { modelCapabilitiesResponseSchema, projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1, v2CapabilitiesSchema } from '@hachimi/protocol'
+import { modelCapabilitiesResponseSchema, projectMessageV2Legacy, projectMessageV2V3, projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1, v2CapabilitiesSchema } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { readTransaction, transaction } from '../db/database.ts'
 import { recordReportDownload } from '../db/model-arm-stats.ts'
@@ -52,10 +52,12 @@ export function createWorkbench(ctx: {
         })
       })
     },
-    bootstrap(limit: number, taskLimit: number, taskThreads: boolean | 0 | 1 | 2 = false) {
+    bootstrap(limit: number, taskLimit: number, taskThreads: boolean | 0 | 1 | 2 | 3 | 4 = false) {
       const mode = taskThreads === true ? 2 : taskThreads === false ? 0 : taskThreads
       const result = bootstrapPrimary(db, sessionId, ctx.epoch, limit, taskLimit, Date.now(), mode > 0)
-      if (mode === 2) return result
+      if (mode === 4) return { ...result, taskThreadsLevel: 4 }
+      if (mode === 3) return { ...result, tailMessages: result.tailMessages.map(projectMessageV2V3) }
+      if (mode === 2) return { ...result, tailMessages: result.tailMessages.map(projectMessageV2Legacy) }
       if (mode === 1) {
         return {
           ...result,
@@ -65,10 +67,12 @@ export function createWorkbench(ctx: {
       }
       return { ...result, tailMessages: result.tailMessages.map(projectTaskThreadMessage) }
     },
-    messages(page: MessagePage, taskThreads: boolean | 0 | 1 | 2 = false) {
+    messages(page: MessagePage, taskThreads: boolean | 0 | 1 | 2 | 3 | 4 = false) {
       const mode = taskThreads === true ? 2 : taskThreads === false ? 0 : taskThreads
       const messages = listMessagesV2(db, sessionId, page)
-      if (mode === 2) return messages
+      if (mode === 4) return messages
+      if (mode === 3) return messages.map(projectMessageV2V3)
+      if (mode === 2) return messages.map(projectMessageV2Legacy)
       return messages.map(mode === 1 ? projectTaskThreadMessageV1 : projectTaskThreadMessage)
     },
     tasks(limit: number, offset: number, panel = false) {

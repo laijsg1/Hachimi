@@ -1,3 +1,6 @@
+import { createThreadAutoCompact } from './thread-auto-compact.ts'
+import { finishTurnStream } from './turn-stream.ts'
+import { completeAppendedWorker, canCompleteAppendedWorker } from '../db/steering.ts'
 import { createRouterContinuation } from './router-continuation.ts'
 import type { RouterCachePlatform } from './router-continuation.ts'
 import type { MessageV2, SessionConfig, PermissionRequest, PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
@@ -40,6 +43,7 @@ import type { VaultStore } from '../security/vault-store.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import { createMemoryDistiller } from './memory-distiller.ts'
+import { createSubsessionSupervisor } from './subsession-supervisor.ts'
 
 type Context = {
   db: ReturnType<typeof openDatabase>
@@ -142,6 +146,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     publish(result.task)
     if ('successor' in result && result.successor) publish(result.successor)
     ctx.wakeOutbox()
+    supervisor.wake()
   }
 
   const steering = createSteerCoordinator({ db, sessionId, epoch, permissions: ctx.permissions, publish, settled })
@@ -189,12 +194,20 @@ export function createPrimaryOrchestrator(ctx: Context) {
     if (shutdown.aborted) return
     const current = findTask(db, task.id)
     if (!current) return
+    const unknownOperations = countUnknownOperations(db, task)
+    if (unknownOperations && (status !== 'completed' || !drained)) status = 'interrupted_unknown'
+    const completingAppend = !unknownOperations && current.executionStatus === 'cancelling' && drained && status === 'completed'
+      && reply && canCompleteAppendedWorker(db, task, reply)
+    finishTurnStream(db, task, status === 'completed' && (current.executionStatus !== 'cancelling' || Boolean(completingAppend)))
+    if (completingAppend && reply) {
+      const result = completeAppendedWorker(db, task, Date.now(), reply)
+      if (result) settled(result)
+      return
+    }
     if (current.executionStatus === 'cancelling') {
       steering.finish(task, drained && status !== 'interrupted_unknown')
       return
     }
-    const unknownOperations = countUnknownOperations(db, task)
-    if (unknownOperations && (status !== 'completed' || !drained)) status = 'interrupted_unknown'
     const reason = status === 'interrupted_unknown' ? '执行中断，外部结果待核对'
       : status === 'completed' && unknownOperations ? `有 ${unknownOperations} 项已发起的工具操作结果待核对。请先在操作目标处确认实际结果，再决定是否重做。`
       : status === 'failed' ? failureReason ?? (task.source !== 'router' && !ctx.workerEnabled ? 'Worker 执行器隔离能力尚未启用' : '任务未能完成') : null
@@ -235,16 +248,36 @@ export function createPrimaryOrchestrator(ctx: Context) {
       const reason = error instanceof BrokerError ? friendlyFailureReason(error.code) : undefined
       finish(task, signal.aborted ? 'cancelled' : 'failed', state.drained, undefined, reason)
     } finally {
+      finishTurnStream(db, task, false)
       steering.release(task)
       await state.quiescence?.catch(() => undefined)
       await ctx.sessionCache?.prune().catch(() => { process.stderr.write('Worker 会话库存清理失败\n') })
     }
   }
 
-  const scheduler = createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget, desktop: ctx.desktop, execute, publishFollower: publish,
+  const maintenance = ctx.sessionCache && createThreadAutoCompact({ ...ctx, modelRouter, cache: ctx.sessionCache,
+    wake: () => scheduler.wake() })
+  ctx.sessionCache?.registerMaintenance(async () => { await maintenance?.preemptAll() })
+  const scheduler = createPrimaryScheduler({ maintenance, db, sessionId, epoch, shutdown, budget, desktop: ctx.desktop, execute, publishFollower: publish,
     reserveRouter: () => budget.reserveRouter(router.enabled ? sessionId : undefined, router.enabled ? 'coord' : 'micro'),
   })
   const { wake } = scheduler
+
+  const supervisor = createSubsessionSupervisor({
+    db,
+    sessionId,
+    events,
+    shutdown,
+    channel: ctx.memoryChannel ?? ctx.routingChannel,
+    vault: ctx.vault,
+    credentials: ctx.memoryCredentials,
+    onAdmittedAutoReply: ({ turn, message }) => {
+      timeline(message)
+      publish(turn)
+    },
+    onPrimaryMessage: timeline,
+    onThreadPublished: (id) => ctx.threadHooks?.publish(id),
+  })
 
   const stopWatchdog = createWatchdog({
     check(now) {
@@ -257,10 +290,12 @@ export function createPrimaryOrchestrator(ctx: Context) {
     onError: () => process.stderr.write('后台巡检失败\n'),
   })
   wake()
+  supervisor.wake()
 
   return {
     get routerEnabled() { return router.enabled },
     wake,
+    preemptMaintenance: async () => { await maintenance?.preemptAll() },
     workerSlots: budget.maxPhysicalWorkerSlots,
     config,
     seedConfig(probe: SessionConfig) {
@@ -284,10 +319,11 @@ export function createPrimaryOrchestrator(ctx: Context) {
         steering.stop(task.id, task.generation, undefined, '后台审批超时')
       } else publish(task)
     },
-    threadAdmitted({ turn, message }: { turn: TurnV2; message: MessageV2 }) {
+    threadAdmitted({ turn, message, cancellation }: { turn: TurnV2; message: MessageV2; cancellation?: Parameters<typeof steering.apply>[0] }) {
       distiller?.wake()
       timeline(message)
-      publish(turn)
+      if (cancellation) steering.apply(cancellation)
+      else publish(turn)
     },
     threadAnchor: timeline,
     publishRoutine({ turn, message }: { turn: TurnV2; message: MessageV2 }) {
@@ -329,7 +365,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
       return task
     },
     async close() {
-      await Promise.all([stopWatchdog(), distiller && distiller.close(), scheduler.close()])
+      await maintenance?.close()
+      await Promise.all([stopWatchdog(), distiller && distiller.close(), supervisor.close(), scheduler.close()])
     },
   }
 }

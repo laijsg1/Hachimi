@@ -40,6 +40,8 @@ export async function reconcileWorkerSessionsOnStartup(options: {
   resetReason?: 'agy_auth_changed' | 'backup_restore' | 'key_loss'
 }) {
   const { db, sessionCache, workspace, runEpoch, now = Date.now(), fake = false, restoredBackup, resetReason } = options
+  db.exec(`UPDATE session_bindings SET auto_compact_epoch=NULL, version=version+1 WHERE auto_compact_epoch IS NOT NULL;
+    UPDATE task_threads SET status_label=NULL, version=version+1 WHERE status_label='正在自动压缩上下文…';`)
   const anchor = await sessionCache.local.ensureAnchor()
   const fullResetReason = resetReason
     ?? (restoredBackup !== undefined || vaultState(db).backupRestorePending ? 'backup_restore'

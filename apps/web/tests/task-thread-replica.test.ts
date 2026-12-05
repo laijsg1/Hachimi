@@ -306,3 +306,104 @@ it('does not block connected status on slow modelCapabilities and accepts existi
     replica.close()
   }
 })
+
+it('restores and hands off a live request across task and message ordering', async () => {
+  const sessionId = crypto.randomUUID()
+  const task = {
+    id: crypto.randomUUID(), sessionId, userMessageId: sessionId + '-1', source: 'worker', parentTurnId: null,
+    dispatchKey: null, title: '核对', executionStatus: 'running', generation: 1, inputWatermarkSeq: 1,
+    memoryRevision: 1, runEpoch: 'first', hasPendingApproval: false, startedAtMs: 1, endedAtMs: null, reason: null,
+  } as const
+  const origin = { ...message(sessionId, 1), turnId: task.id }
+  const snapshot = { ...bootstrap(sessionId, [origin]), taskThread: thread(sessionId), taskThreadsLevel: 3,
+    activeTasks: [task], activeTasksTotal: 1, activeTurnStreams: [{ turnId: task.id, userMessageId: origin.id,
+      generation: 1, steps: [], activeSeq: 0, activeText: '开始', truncatedCount: 0 }] }
+  const delayed = Promise.withResolvers<typeof snapshot>()
+  const { replica, wire, push } = setup(url => url.pathname.includes('primary') ? bootstrap('primary') : delayed.promise)
+  try {
+    replica.openThread(sessionId)
+    const view = () => replica.thread(sessionId)!.snapshot()
+    const frame = { version: 2, kind: 'ephemeral', sessionId, turnId: task.id } as const
+    wire.onFrame({ ...frame, type: 'turn.stream', seq: 0, offset: 1, text: '始核对' })
+    delayed.resolve(snapshot)
+    await expect.poll(() => view().activeTurnStreams[0]?.activeText).toBe('开始核对')
+    wire.onFrame({ ...frame, type: 'turn.step', step: { seq: 0, text: '开始核对' } })
+    wire.onFrame({ ...frame, type: 'turn.step', step: { seq: 0, text: '开始核对' } })
+    push({ ...message(sessionId, 2), turnId: null, role: 'system', kind: 'system_notice' })
+    push({ ...message(sessionId, 3), turnId: task.id })
+    expect(view().activeTurnStreams[0]?.steps).toEqual([{ seq: 0, text: '开始核对' }])
+    wire.onFrame({ version: 2, kind: 'persistent', type: 'task.updated', task: { ...task, executionStatus: 'cancelled', endedAtMs: 3 } })
+    expect(view().activeTurnStreams[0]?.steps).toHaveLength(1)
+    const next = { ...task, id: crypto.randomUUID(), generation: 2, parentTurnId: task.id }
+    wire.onFrame({ version: 2, kind: 'persistent', type: 'task.updated', task: next })
+    wire.onFrame({ ...frame, turnId: next.id, type: 'turn.stream', seq: 1, offset: 0, text: '🔍' })
+    wire.onFrame({ ...frame, turnId: next.id, type: 'turn.stream', seq: 1, offset: 2, text: '完成' })
+    expect(view().activeTurnStreams).toMatchObject([{ turnId: next.id, activeText: '🔍完成', steps: [{ seq: 0 }] }])
+    push({ ...message(sessionId, 4), turnId: next.id, role: 'assistant', steps: [{ seq: 0, text: '开始核对' }] })
+    wire.onFrame({ ...frame, turnId: next.id, type: 'turn.stream', seq: 1, offset: 2, text: '迟到' })
+    expect(view().activeTurnStreams).toEqual([])
+    expect(replica.snapshot().activeTurnStreams).toEqual([])
+    const queued = { ...task, id: crypto.randomUUID(), userMessageId: sessionId + '-5', executionStatus: 'queued' } as const
+    push({ ...message(sessionId, 5), turnId: queued.id })
+    expect(view().activeTurnStreams).toMatchObject([{ turnId: queued.id, userMessageId: queued.userMessageId, steps: [] }])
+    wire.onFrame({ version: 2, kind: 'persistent', type: 'task.updated', task: queued })
+    expect(view().activeTurnStreams).toHaveLength(1)
+  } finally { replica.close() }
+})
+
+it.each([undefined, 0, 1, 2, 3, 4])('gates every send shape on child bootstrap level %s', async level => {
+  const sessionId = crypto.randomUUID()
+  const bodies: object[] = []
+  const queries: URLSearchParams[] = []
+  const { replica } = setup((url, init) => {
+    if (url.pathname.endsWith('/bootstrap')) {
+      queries.push(url.searchParams)
+      return url.pathname.includes('primary') ? bootstrap('primary')
+        : { ...bootstrap(sessionId), taskThread: thread(sessionId), taskThreadsLevel: level }
+    }
+    if (init?.method === 'POST') {
+      bodies.push(JSON.parse(String(init.body)) as object)
+      return { message: message(sessionId, 1), turn: null }
+    }
+    return { messages: [] }
+  })
+  try {
+    replica.openThread(sessionId)
+    const child = replica.thread(sessionId)!
+    await expect.poll(() => child.snapshot().status).toBe('connected')
+    expect(child.snapshot().capabilities).toBeNull()
+    expect(queries.map(query => Object.fromEntries(query))).toEqual(Array(2).fill(expect.objectContaining({
+      taskThreads: '1', taskThreadsV2: '1', taskThreadsV3: '1', taskThreadsV4: '1',
+    })))
+    for (const input of [{ text: 'hello' }, { attachmentIds: ['photo'] }, { text: 'quote', replyToMessageId: 'source' }, { text: 'check', attachmentIds: ['file'], replyToMessageId: 'quote' }]) {
+      await expect(child.send(input)).resolves.toBe(true)
+      expect(bodies.at(-1)).toEqual({ ...input, localId: expect.any(String), ...((level ?? 0) >= 3 && { interrupt: true }) })
+    }
+  } finally { replica.close() }
+})
+
+it('keeps legacy child previews and excludes manual compaction from stop targets', async () => {
+  const id = crypto.randomUUID()
+  const task = {
+    id: 'working', sessionId: id, userMessageId: id + '-1', source: 'worker', parentTurnId: null,
+    dispatchKey: null, title: '继续', executionStatus: 'running', generation: 1, inputWatermarkSeq: 1,
+    memoryRevision: 1, runEpoch: 'run', hasPendingApproval: false, startedAtMs: 1, endedAtMs: null, reason: null,
+  } as const
+  const { replica, wire, push } = setup(url => url.pathname.endsWith('primary/bootstrap') ? bootstrap('primary')
+    : { ...bootstrap(id, [{ ...message(id, 1), turnId: task.id }]), activeTasks: [task], activeTasksTotal: 1, taskThread: thread(id) })
+  try {
+    replica.openThread(id)
+    const child = replica.thread(id)!
+    await expect.poll(() => child.snapshot().status).toBe('connected')
+    wire.onFrame({ version: 2, kind: 'ephemeral', type: 'reply.preview', sessionId: id, turnId: task.id, generation: 1, text: '旧网关预览' })
+    expect(child.snapshot().replyPreviews[task.id]?.text).toBe('旧网关预览')
+    expect(child.snapshot().activeNonCompactTask?.id).toBe(task.id)
+    await expect(child.compact()).resolves.toBe(false)
+    const compact = { ...task, id: 'compact-turn', userMessageId: id + '-2' }
+    push({ ...message(id, 2), role: 'system', turnId: compact.id, text: '/compact 保留结论' })
+    wire.onFrame({ version: 2, kind: 'persistent', type: 'task.updated', task: { ...task, executionStatus: 'completed', endedAtMs: 2 } })
+    wire.onFrame({ version: 2, kind: 'persistent', type: 'task.updated', task: compact })
+    expect(child.snapshot().activeNonCompactTask).toBeUndefined()
+    await expect(child.compact()).resolves.toBe(false)
+  } finally { replica.close() }
+})

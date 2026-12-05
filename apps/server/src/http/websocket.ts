@@ -1,5 +1,5 @@
 import type { Server } from 'node:http'
-import { wsEphemeralFrameSchema, wsEphemeralFrameV2Schema } from '@hachimi/protocol'
+import { idSchema, wsEphemeralFrameSchema, wsEphemeralFrameV2Schema } from '@hachimi/protocol'
 import type { WsFrame, WsFrameV2 } from '@hachimi/protocol'
 import { WebSocket, WebSocketServer } from 'ws'
 import type { RawData } from 'ws'
@@ -41,7 +41,7 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     }
   }, 25_000).unref()
 
-  function connect(socket: WebSocket, state: AppState, version: 1 | 2, principalId: string, memoryItems: boolean, taskThreads: TaskThreadsLevel) {
+  function connect(socket: WebSocket, state: AppState, version: 1 | 2, principalId: string, memoryItems: boolean, taskThreads: TaskThreadsLevel, activeSessionId: string | null) {
     const untrack = gateway.auth.track(principalId, () => socket.terminate())
     function send(frame: WsFrame | WsFrameV2) {
       if (socket.readyState !== WebSocket.OPEN) return
@@ -52,13 +52,14 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
       } else socket.send(JSON.stringify(frame))
     }
 
-    const presence = gateway.subscribe(send, state, () => socket.readyState === WebSocket.OPEN && (missedPongs.get(socket) ?? 0) < 2, version, taskThreads)
+    const presence = gateway.subscribe(send, state, () => socket.readyState === WebSocket.OPEN && (missedPongs.get(socket) ?? 0) < 2, version, taskThreads, activeSessionId)
     socket.on('pong', () => missedPongs.delete(socket))
     socket.on('message', (bytes, binary) => {
       if (binary) return socket.close(1003)
       const frame = parseFrame(bytes, version)
-      if (frame?.type === 'app.state') presence.update(frame.state)
-      else if (frame?.type === 'ping') {
+      if (frame?.type === 'app.state') {
+        presence.update(frame.state, 'activeSessionId' in frame ? frame.activeSessionId : undefined)
+      } else if (frame?.type === 'ping') {
         missedPongs.delete(socket)
         send({ version, kind: 'ephemeral', type: 'pong', sentAtMs: frame.sentAtMs })
       }
@@ -93,8 +94,11 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
       return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
     }
     const memoryItems = url.searchParams.get('memory') === 'items'
+    const rawActive = url.searchParams.get('activeSessionId')
+    const parsedActive = rawActive ? idSchema.safeParse(rawActive) : undefined
+    const activeSessionId = parsedActive?.success ? parsedActive.data : null
     websocket.handleUpgrade(request, socket, head, (connection) =>
-      connect(connection, state, protocol === '2' ? 2 : 1, principal.id, memoryItems, parseTaskThreadsVersion(url.searchParams)))
+      connect(connection, state, protocol === '2' ? 2 : 1, principal.id, memoryItems, parseTaskThreadsVersion(url.searchParams), activeSessionId))
   })
 
   return () => {

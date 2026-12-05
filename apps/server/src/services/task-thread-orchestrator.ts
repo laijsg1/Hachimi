@@ -1,3 +1,4 @@
+import { activeTurnStreams } from './turn-stream.ts'
 import { parseModelJson } from '../acp/model-json.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
@@ -26,7 +27,7 @@ import { contextEnvelope } from './context-envelope.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import { WorkbenchError } from './workbench-error.ts'
 
-type Admitted = { turn: TurnV2; message: MessageV2 }
+type Admitted = { turn: TurnV2; message: MessageV2; cancellation?: NonNullable<ReturnType<typeof import('../db/task-cancellation.ts').cancelTaskInTransaction>> }
 type ProjectDirectory = { cwd: string; branchLabel: string | null }
 
 export type TaskThreadHooks = {
@@ -191,6 +192,7 @@ export function createTaskThreadOrchestrator(ctx: {
       const { taskThread, message, turn } = result
       return { taskThread, message, turn }
     },
+    activeTurnStreams(id: string) { return activeTurnStreams(db, owned(id).sessionId) },
     bootstrap(id: string, limit: number, taskLimit: number) {
       return { ...bootstrapPrimary(db, owned(id).sessionId, epoch, limit, taskLimit, Date.now()), taskThread: owned(id) }
     },
@@ -204,7 +206,10 @@ export function createTaskThreadOrchestrator(ctx: {
     post(id: string, request: PrimaryMessageRequest) {
       const result = admitTaskThreadMessage(db, owned(id).sessionId, request, options(request))
       if (result.result !== 'created' && result.result !== 'existing') return rejected(result.result)
-      if (result.result === 'created') ctx.admitted(result)
+      if (result.result === 'created') {
+        ctx.admitted(result)
+        if (result.resolvedCheckins) events.persistent({ type: 'task_thread.checkin_resolved', ...result.resolvedCheckins })
+      }
       return { message: result.message, turn: result.turn }
     },
     patchConfig(id: string, patch: SessionConfigPatch) {

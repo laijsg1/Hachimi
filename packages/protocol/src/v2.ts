@@ -1,7 +1,10 @@
 import { z } from 'zod'
 import { attachmentSchema, idSchema, messageSchema, permissionRequestSchema, sessionSchema, timestampMsSchema, turnSchema } from './entities.ts'
 
-import { projectDirectorySchema, routingModeSchema, taskThreadAnchorMetaSchema, taskThreadListSchema } from './task-threads.ts'
+import {
+  projectDirectorySchema, routingModeSchema, taskThreadAnchorMetaSchema,
+  taskThreadAutoReplyMetaSchema, taskThreadCheckinMetaSchema, taskThreadListSchema,
+} from './task-threads.ts'
 
 export const turnStatusV2Schema = z.enum([
   'queued', 'running', 'cancelling', 'completed', 'cancelled', 'failed', 'interrupted', 'interrupted_unknown',
@@ -62,12 +65,35 @@ export function replyPreview(text: string) {
     .replace(/[\uD800-\uDBFF]$/u, '')
 }
 
+export const turnStepMaxBytes = 64 * 1024
+export const turnStepMaxCount = 60
+export const turnStepSchema = z.strictObject({ seq: z.int().nonnegative(), text: z.string() })
+export type TurnStep = z.infer<typeof turnStepSchema>
+
+export const activeTurnStreamSchema = z.strictObject({
+  turnId: idSchema, generation: z.int().positive(), userMessageId: idSchema.optional(),
+  steps: z.array(turnStepSchema).max(turnStepMaxCount), activeSeq: z.int().nonnegative(),
+  activeText: z.string(), truncatedCount: z.int().nonnegative().default(0),
+})
+export type ActiveTurnStream = z.infer<typeof activeTurnStreamSchema>
+
 export const messageV2Schema = messageSchema.extend({
   kind: z.enum(['scheduled_reminder', 'receipt', 'worker_result', 'system_notice', 'task_thread_anchor']).optional(),
   replyTo: replyToSummarySchema.optional(),
   taskThread: taskThreadAnchorMetaSchema.optional(),
-}).refine(({ kind, role, taskThread }) => kind === 'task_thread_anchor'
-  ? role === 'system' && taskThread !== undefined : taskThread === undefined)
+  threadCheckin: taskThreadCheckinMetaSchema.optional(),
+  autoReply: taskThreadAutoReplyMetaSchema.optional(),
+  steps: z.array(turnStepSchema).max(turnStepMaxCount).optional(),
+}).refine(({ kind, role, turnId, taskThread, threadCheckin, autoReply }) => {
+  if (kind === 'task_thread_anchor') {
+    if (role !== 'system' || taskThread === undefined) return false
+  } else if (taskThread !== undefined) {
+    return false
+  }
+  if (threadCheckin !== undefined && (kind !== 'system_notice' || role !== 'system' || turnId !== null)) return false
+  if (autoReply !== undefined && (kind !== undefined || role !== 'system')) return false
+  return !(threadCheckin !== undefined && autoReply !== undefined)
+})
 export const memoryKeySchema = z.enum(['soul', 'user', 'memory'])
 export const memoryDocSchema = z.strictObject({
   key: memoryKeySchema, content: z.string(), revision: z.int().positive(), updatedAtMs: timestampMsSchema,
@@ -91,11 +117,19 @@ export const uploadedAttachmentSchema = attachmentSchema.extend({
 })
 export const attachmentIdsSchema = z.array(idSchema.max(160)).max(3)
   .refine((ids) => new Set(ids).size === ids.length)
-export const primaryMessageRequestSchema = z.strictObject({
-  localId: idSchema.max(160), text: z.string().max(32768).optional(), attachmentIds: attachmentIdsSchema.optional(), desktop: z.boolean().optional(),
-  replyToMessageId: idSchema.optional(),
-}).refine(({ text, attachmentIds }) => Boolean(text?.trim() || attachmentIds?.length))
 export const cancelTurnRequestSchema = z.strictObject({ expectedTurnId: idSchema, expectedGeneration: z.int().positive() })
+const primaryMessageFields = {
+  localId: idSchema.max(160),
+  text: z.string().max(32768).optional(),
+  attachmentIds: attachmentIdsSchema.optional(),
+  desktop: z.boolean().optional(),
+  replyToMessageId: idSchema.optional(),
+  interrupt: z.boolean().optional(),
+}
+export const primaryMessageRequestSchema = z.strictObject(primaryMessageFields)
+  .refine(({ text, attachmentIds }) => Boolean(text?.trim() || attachmentIds?.length))
+export const taskThreadMessageRequestSchema = primaryMessageRequestSchema
+export type TaskThreadMessageRequest = z.infer<typeof taskThreadMessageRequestSchema>
 export const steerRequestSchema = cancelTurnRequestSchema.extend({ instruction: z.string().trim().min(1).max(32768) })
 export { routingModeSchema }
 export const sessionConfigPatchSchema = z.strictObject({
@@ -146,6 +180,8 @@ export const primaryBootstrapSchema = z.strictObject({
   pendingPermissions: z.array(permissionRequestSchema), pendingReceipts: z.array(operationReceiptSchema),
   memoryRevision: z.int().positive(), config: sessionConfigSchema,
   taskThreads: taskThreadListSchema.shape.taskThreads.optional(), recentDirectories: taskThreadListSchema.shape.recentDirectories.optional(),
+  activeTurnStreams: z.array(activeTurnStreamSchema).optional(),
+  taskThreadsLevel: z.int().min(0).max(4).optional(),
 })
 
 export const taskThreadPrimaryBootstrapSchema = primaryBootstrapSchema.extend(taskThreadListSchema.shape)

@@ -1,6 +1,8 @@
 import {
-  createReminderSchema, cronJobSchema, dotStateSchema, messageSchema, modelUsageSummarySchema, permissionDecisionSchema, permissionRequestSchema,
-  primaryMessageRequestSchema, replyPreview, sessionSchema, sessionSnapshotSchema, taskThreadAnchorMetaSchema, taskThreadSchema, turnSchema, updateReminderSchema, wsFrameSchema, wsTicketSchema,
+  activeTurnStreamSchema, primaryBootstrapSchema, createReminderSchema, cronJobSchema, dotStateSchema, messageSchema, messageV2Schema, modelUsageSummarySchema, permissionDecisionSchema, permissionRequestSchema,
+  primaryMessageRequestSchema, projectFrameV1, projectMessageV1, projectMessageV2Legacy, projectMessageV2V3, projectTaskThreadMessage, projectTaskThreadMessageV1,
+  replyPreview, sessionSchema, sessionSnapshotSchema, taskThreadAnchorMetaSchema, taskThreadAutoReplyMetaSchema, taskThreadCheckinMetaSchema, taskThreadMessageRequestSchema, taskThreadSchema,
+  turnSchema, turnStepSchema, updateReminderSchema, wsEventSchema, wsFrameSchema, wsFrameV2Schema, wsTicketSchema,
 } from '../src/index.ts'
 
 const session = { id: 'session-1', title: '调研', createdAtMs: 10, updatedAtMs: 20 }
@@ -177,5 +179,118 @@ describe('taskThread backward-compat defaults', () => {
       launchState: 'started',
       config: { routingMode: 'auto', model: null, thoughtLevel: null },
     })
+  })
+})
+
+describe('subsession interactive protocol', () => {
+  const step = { seq: 0, text: '先查看一下现有实现。' }
+
+  it('validates turnStepSchema, turn.step, incremental turn.stream, and taskThreadMessageRequestSchema', () => {
+    expect(turnStepSchema.parse(step)).toEqual(step)
+    expect(turnStepSchema.safeParse({ ...step, seq: -1 }).success).toBe(false)
+
+    const msg = {
+      id: 'msg-v2', sessionId: 'thread-1', turnId: 'turn-1', seq: 2, localId: null,
+      role: 'assistant' as const, kind: 'worker_result' as const, text: '已完成修改。',
+      attachments: [], createdAtMs: 80, steps: [step],
+    }
+    expect(messageV2Schema.parse(msg)).toEqual(msg)
+
+    const req = { localId: 'local-1', text: '补充一个要求', interrupt: true }
+    expect(taskThreadMessageRequestSchema.parse(req)).toEqual(req)
+    expect(taskThreadMessageRequestSchema.safeParse({ localId: 'local-2' }).success).toBe(false)
+
+    const stepFrame = {
+      version: 2 as const, kind: 'ephemeral' as const, type: 'turn.step' as const,
+      sessionId: 'thread-1', turnId: 'turn-1', step,
+    }
+    expect(wsFrameV2Schema.parse(stepFrame)).toEqual(stepFrame)
+    expect(projectFrameV1(stepFrame)).toBeUndefined()
+
+    const stream = {
+      version: 2 as const, kind: 'ephemeral' as const, type: 'turn.stream' as const,
+      sessionId: 'thread-1', turnId: 'turn-1', seq: 2, offset: 0, text: '正在检查测试…',
+    }
+    expect(wsEventSchema.parse(stream)).toEqual(stream)
+    expect(projectFrameV1(stream)).toBeUndefined()
+    const snapshot = { turnId: turn.id, generation: 2, userMessageId: message.id, steps: [step],
+      activeSeq: 1, activeText: '正在检查', truncatedCount: 0 }
+    expect(activeTurnStreamSchema.parse(snapshot)).toEqual(snapshot)
+    const capability = primaryBootstrapSchema.pick({ activeTurnStreams: true, taskThreadsLevel: true })
+    expect(capability.parse({ activeTurnStreams: [snapshot], taskThreadsLevel: 3 }).activeTurnStreams).toEqual([snapshot])
+    expect(capability.parse({ taskThreadsLevel: 4 }).taskThreadsLevel).toBe(4)
+    expect(capability.safeParse({ taskThreadsLevel: 5 }).success).toBe(false)
+  })
+
+  it('validates v4 supervisor checkin/autoReply projections and app.state activeSessionId', () => {
+    const checkin = {
+      threadSessionId: 'thread-1',
+      threadTitle: '修复构建',
+      category: 'decision' as const,
+      summary: '确认使用 pnpm 还是 npm',
+      repoName: 'demo-repo',
+      branchLabel: 'main',
+      resolvedAtMs: null,
+      resolvedReason: null,
+    }
+    expect(taskThreadCheckinMetaSchema.parse(checkin)).toEqual(checkin)
+    const checkinMsg = {
+      id: 'msg-checkin', sessionId: 'primary-1', turnId: null, seq: 10, localId: null,
+      role: 'system' as const, kind: 'system_notice' as const, text: 'fallback', attachments: [], createdAtMs: 100,
+      threadCheckin: checkin,
+    }
+    expect(messageV2Schema.parse(checkinMsg)).toEqual(checkinMsg)
+    expect('threadCheckin' in projectMessageV2V3(checkinMsg)).toBe(false)
+    expect(messageV2Schema.safeParse(projectMessageV2V3(checkinMsg)).success).toBe(true)
+
+    const autoReply = { sourceTurnId: 'turn-0', reason: '依据用户偏好' }
+    expect(taskThreadAutoReplyMetaSchema.parse(autoReply)).toEqual(autoReply)
+    const autoReplyMsg = {
+      id: 'msg-ar', sessionId: 'thread-1', turnId: 'turn-1', seq: 4, localId: null,
+      role: 'system' as const, text: '使用 pnpm', attachments: [], createdAtMs: 120,
+      autoReply, steps: [step],
+    }
+    expect(messageV2Schema.parse(autoReplyMsg)).toEqual(autoReplyMsg)
+    const v3Projected = projectMessageV2V3(autoReplyMsg)
+    expect(v3Projected.steps).toEqual([step])
+    expect('autoReply' in v3Projected).toBe(false)
+    expect(messageV2Schema.safeParse(v3Projected).success).toBe(true)
+    expect('steps' in projectMessageV2Legacy(autoReplyMsg)).toBe(false)
+    expect('autoReply' in projectMessageV2Legacy(autoReplyMsg)).toBe(false)
+
+    const resolvedFrame = {
+      version: 2 as const,
+      kind: 'persistent' as const,
+      type: 'task_thread.checkin_resolved' as const,
+      primarySessionId: 'primary-1',
+      threadSessionId: 'thread-1',
+      messageIds: ['msg-checkin'],
+      resolvedAtMs: 200,
+      resolvedReason: 'viewed' as const,
+    }
+    expect(wsFrameV2Schema.parse(resolvedFrame)).toEqual(resolvedFrame)
+    expect(projectFrameV1(resolvedFrame)).toBeUndefined()
+
+    const appState = { version: 2 as const, kind: 'ephemeral' as const, type: 'app.state' as const, state: 'active' as const, activeSessionId: 'thread-1' }
+    expect(wsFrameV2Schema.parse(appState)).toEqual(appState)
+    expect(projectFrameV1(appState)).toEqual({ version: 1, kind: 'ephemeral', type: 'app.state', state: 'active' })
+  })
+
+  it('strips steps from v1 and legacy v2 projections', () => {
+    const msg = {
+      id: 'msg-v2', sessionId: 'thread-1', turnId: 'turn-1', seq: 2, localId: null,
+      role: 'assistant' as const, kind: 'worker_result' as const, text: '已完成修改。',
+      attachments: [], createdAtMs: 80, steps: [step],
+    }
+    for (const project of [projectMessageV2Legacy, projectTaskThreadMessageV1, projectTaskThreadMessage, projectMessageV1]) {
+      const future = { ...msg, futureCapability: true }
+      expect(project(future)).not.toHaveProperty('futureCapability')
+      expect(messageV2Schema.safeParse(project(future)).success).toBe(true)
+    }
+    expect('steps' in projectMessageV2Legacy(msg)).toBe(false)
+    expect('steps' in projectTaskThreadMessageV1(msg)).toBe(false)
+    expect('steps' in projectTaskThreadMessage(msg)).toBe(false)
+    expect('steps' in projectMessageV1(msg)).toBe(false)
+    expect(messageSchema.parse(projectMessageV1(msg))).not.toHaveProperty('steps')
   })
 })

@@ -1,7 +1,7 @@
 import { wsFrameV2Schema } from '@hachimi/protocol'
 import type { WsFrameV2 } from '@hachimi/protocol'
 import { nativeAppState, subscribeNativeConnection } from '../native/app-lifecycle.ts'
-import { GatewayError } from './gateway-api.ts'
+import { GatewayError, taskThreadFlags } from './gateway-api.ts'
 import type { GatewayApi } from './gateway-api.ts'
 
 export type ConnectionStatus = 'connected' | 'reconnecting' | 'unconfigured'
@@ -22,7 +22,7 @@ function isProtocolMismatchError(error: unknown) {
 type ClientFrame =
   | Pick<Extract<WsFrameV2, { type: 'ping' }>, 'type' | 'sentAtMs'>
   | Pick<Extract<WsFrameV2, { type: 'pong' }>, 'type' | 'sentAtMs'>
-  | Pick<Extract<WsFrameV2, { type: 'app.state' }>, 'type' | 'state'>
+  | Pick<Extract<WsFrameV2, { type: 'app.state' }>, 'type' | 'state' | 'activeSessionId'>
 
 type Options = {
   origin: string
@@ -32,17 +32,20 @@ type Options = {
   onFrame: (frame: WsFrameV2) => void
   onOpen: () => void
   onProtocolMismatch?: (message: string) => void
+  getActiveSessionId?: () => string | null
+  canSendActiveSession?: () => boolean
 }
 
 function appState() {
   return (nativeAppState() ?? (document.visibilityState === 'visible')) ? 'active' : 'background'
 }
 
-function socketUrl(origin: string, ticket: string) {
+function socketUrl(origin: string, ticket: string, activeSessionId?: string | null) {
   const url = new URL('/ws', origin)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   url.search = new URLSearchParams({
-    ticket, appState: appState(), protocol: '2', memory: 'items', taskThreads: '1', taskThreadsV2: '1',
+    ticket, appState: appState(), protocol: '2', memory: 'items', ...taskThreadFlags,
+    ...(activeSessionId ? { activeSessionId } : {}),
   }).toString()
   return url
 }
@@ -57,7 +60,9 @@ function decodeFrame(data: unknown) {
   }
 }
 
-export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpen, onProtocolMismatch }: Options) {
+export function startWsClient({
+  origin, ticket, signal, onStatus, onFrame, onOpen, onProtocolMismatch, getActiveSessionId, canSendActiveSession,
+}: Options) {
   const handshakeTimeoutMs = 15_000
   const pingIntervalMs = 20_000
   const pongDeadlineMs = 15_000
@@ -123,9 +128,15 @@ export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpe
     send({ type: 'ping', sentAtMs })
   }
 
+  function sendAppState() {
+    const state = appState()
+    const activeSessionId = canSendActiveSession?.() ? (getActiveSessionId?.() ?? null) : undefined
+    send({ type: 'app.state', state, ...(activeSessionId !== undefined && { activeSessionId }) })
+  }
+
   function probeOnWake() {
     if (socket?.readyState === WebSocket.OPEN) {
-      send({ type: 'app.state', state: appState() })
+      sendAppState()
       if (appState() === 'active') {
         // Clear stale pre-sleep pendingPing so a healthy socket gets a fresh 8s probe instead of immediate teardown
         pendingPing = undefined
@@ -152,13 +163,13 @@ export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpe
     try {
       const { ticket: value } = await ticket()
       if (signal.aborted) return
-      const connection = new WebSocket(socketUrl(origin, value))
+      const connection = new WebSocket(socketUrl(origin, value, getActiveSessionId?.()))
       socket = connection
       handshake = setTimeout(retry, handshakeTimeoutMs)
       connection.onopen = () => {
         if (socket !== connection) return
         clearTimeout(handshake)
-        send({ type: 'app.state', state: appState() })
+        sendAppState()
         ping()
         watchdog = setInterval(ping, pingIntervalMs)
         onStatus('connected')
@@ -195,7 +206,7 @@ export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpe
 
   subscribeNativeConnection((reconnectNow) => {
     if (!reconnectNow) {
-      send({ type: 'app.state', state: appState() })
+      sendAppState()
       return
     }
     if (signal.aborted || refused) return
@@ -203,7 +214,7 @@ export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpe
       probeOnWake()
       return
     }
-    send({ type: 'app.state', state: appState() })
+    sendAppState()
     if (connecting) return
     retire()
     clearTimeout(reconnect)
@@ -214,11 +225,12 @@ export function startWsClient({ origin, ticket, signal, onStatus, onFrame, onOpe
 
   document.addEventListener('visibilitychange', probeOnWake, { signal })
   window.addEventListener('online', probeOnWake, { signal })
+  window.addEventListener('focus', probeOnWake, { signal })
   signal.addEventListener('abort', () => {
     clearTimeout(reconnect)
     retire()
   }, { once: true })
   void connect()
 
-  return { reconnect: retry }
+  return { reconnect: retry, syncAppState: sendAppState }
 }

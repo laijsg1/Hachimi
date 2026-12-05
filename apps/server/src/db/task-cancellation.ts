@@ -12,7 +12,7 @@ export function workerStopWatermark(db: DatabaseSync, turnId: string) {
 }
 
 export function cancelTaskInTransaction(db: DatabaseSync, sessionId: string, id: string, generation: number, now: number,
-  options: { instruction?: string; sourceMessageSeq?: number; kind?: 'steer' | 'append'; watchdogReason?: string; workerOnly?: boolean }) {
+  options: { instruction?: string; sourceMessageSeq?: number; sourceMessageId?: string; kind?: 'steer' | 'append'; watchdogReason?: string; workerOnly?: boolean }) {
   const { instruction, kind = 'steer', watchdogReason, workerOnly } = options
   const old = findTask(db, id)
   if (!old || old.sessionId !== sessionId || !isActiveTurn(old.executionStatus)
@@ -22,10 +22,14 @@ export function cancelTaskInTransaction(db: DatabaseSync, sessionId: string, id:
   if (instruction && seq !== null && seq <= workerStopWatermark(db, id)) return
   if (old.executionStatus === 'cancelling' && old.source !== 'worker') return
   if (instruction) {
+    const entryId = randomUUID()
     db.prepare(`
       INSERT INTO steer_queue(id,target_turn_id,expected_generation,instruction,kind,status,created_at_ms,updated_at_ms,source_message_seq)
       VALUES (?,?,?,?,?,'pending',?,?,?)
-    `).run(randomUUID(), id, generation, instruction, kind, now, now, seq)
+    `).run(entryId, id, generation, instruction, kind, now, now, seq)
+    if (options.sourceMessageId) {
+      db.prepare('UPDATE steer_queue SET source_message_id=? WHERE id=?').run(options.sourceMessageId, entryId)
+    }
   } else if (old.source === 'worker' && !watchdogReason) {
     db.prepare(`UPDATE steer_queue SET status='cancelled', updated_at_ms=?
       WHERE target_turn_id=? AND expected_generation=? AND status='pending'`).run(now, id, generation)

@@ -147,6 +147,10 @@ it.each(['assistant', 'receipt', 'system_notice', 'completed-first'] as const)('
     const preview = (text: string) => wire.onFrame({ version: 2, kind: 'ephemeral', type: 'reply.preview',
       sessionId: 'session', turnId: 'router', generation: 1, text })
     preview('partial')
+    const child = { version: 2, kind: 'ephemeral', turnId: task.id, sessionId: crypto.randomUUID() } as const
+    wire.onFrame({ ...child, type: 'turn.step', step: { seq: 0, text: '子会话步骤' } })
+    wire.onFrame({ ...child, type: 'turn.stream', seq: 1, offset: 0, text: '子会话片段' })
+    expect(replica.snapshot().activeTurnStreams).toEqual([])
     expect(replica.snapshot().replyPreviews.router?.text).toBe('partial')
     if (kind === 'completed-first') {
       wire.onFrame({ version: 2, kind: 'persistent', type: 'task.updated',

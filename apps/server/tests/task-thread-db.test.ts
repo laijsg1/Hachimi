@@ -66,7 +66,7 @@ it('starts fresh at v17, filters by ownership, and retains the 20 most recently 
       completeTask(db, task, 'completed', now + i, null, { text: 'done', attachments: [] })
     }
   }
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 24 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 26 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   const recent = recentTaskDirectories(db, primary.id)
   expect(recent).toHaveLength(20)

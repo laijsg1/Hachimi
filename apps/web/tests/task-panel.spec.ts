@@ -137,6 +137,6 @@ test('原始首批全是 Router 时仍能翻两页后台任务，子会话状态
   await expect(page.locator('.task-bar .task-count')).toHaveText('22')
   await childCard.getByRole('button', { name: /^查看/u }).click()
   await expect(childPane.locator('.thread-anchor-status')).toHaveAttribute('data-status', 'running')
-  await expect(childPane.getByRole('button', { name: '停止', exact: true })).toBeEnabled()
+  await expect(childPane.locator('form.dot-composer').getByRole('button', { name: '停止', exact: true })).toBeEnabled()
   await page.screenshot({ path: info.outputPath('scoped-child-task.png') })
 })

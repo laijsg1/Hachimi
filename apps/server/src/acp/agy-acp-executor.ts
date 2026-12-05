@@ -69,8 +69,12 @@ export class AgyAcpExecutor implements AgentExecutor {
   }
 
   private async run(turn: AgentTurn): ReturnType<AgentExecutor['execute']> {
-    if (turn.signal.aborted || this.closing) return 'cancelled'
+    if (turn.signal.aborted || this.closing) {
+      turn.continuation?.onQuiescent({ sent: false, drained: true, cached: false })
+      return 'cancelled'
+    }
     let cancellation: ReturnType<typeof addAbortListener> | undefined
+    let softCancel: ReturnType<typeof setTimeout> | undefined
     let timeout: ReturnType<typeof setTimeout> | undefined
     let worker: Worker | undefined
     let remoteId: string | undefined
@@ -85,6 +89,9 @@ export class AgyAcpExecutor implements AgentExecutor {
     let usage: UsageCapture | undefined
     let contextTokens: number | undefined
     let modelCallMs: number | undefined
+    let retain = false
+    let preserveUnsent = false
+    let endTurn = false
     let promptSettled = false
     let forceStopped = false
     let recording: Promise<unknown> | undefined
@@ -182,7 +189,13 @@ export class AgyAcpExecutor implements AgentExecutor {
         if (!(error instanceof RequestError)) await runningWorker.process.closed
       }).finally(() => recording)
       cancellation = addAbortListener(signal, () => {
-        void client.cancel(id).catch(() => undefined)
+        const cancel = () => { if (!promptSettled) void client.cancel(id).catch(() => undefined) }
+        const pending = signal.reason === 'user_cancel' && turn.pendingWrite?.()
+        if (pending) {
+          const delay = Math.min(5000, Math.floor((this.options.cancelMs ?? 5000) / 2))
+          const window = new Promise<void>(resolve => { softCancel = setTimeout(resolve, delay).unref() })
+          void Promise.race([pending, window]).then(cancel)
+        } else cancel()
         timeout = setTimeout(() => {
           forceStopped = true
           active.delete(id)
@@ -211,6 +224,8 @@ export class AgyAcpExecutor implements AgentExecutor {
       if (typeof response === 'string') return response
       if (forceStopped) return await retired.promise
       promptSettled = response.stopReason === 'end_turn' || response.stopReason === 'cancelled'
+      endTurn = response.stopReason === 'end_turn'
+      if (endTurn) turn.onEndTurn?.()
       modelCallMs = Date.now()
       contextTokens = active.get(id)?.contextTokens
       if (first && !dedicated && !turn.signal.aborted) sessions.set(turn.sessionId, { id, model })
@@ -242,15 +257,19 @@ export class AgyAcpExecutor implements AgentExecutor {
         if (worker.sessions.get(turn.sessionId)?.id !== remoteId) worker.sessionModes.delete(remoteId)
       }
       cancellation?.[Symbol.dispose]()
+      clearTimeout(softCancel)
       clearTimeout(timeout)
       try {
         await turn.onDisconnected?.()
       } finally {
         try {
+          const maintenance = continuation?.activation.maintenance === true
+          preserveUnsent = !prompted && continuation?.activation.preserveSnapshot === true
+          retain = Boolean(promptSettled && (!maintenance || (endTurn && !signal.aborted && await continuation?.verifyIdentity?.().catch(() => false))))
           if (fresh && worker && !worker.exited) {
             if (continuation && promptSettled) await recording
             if (forceStopped && worker.stopping) await worker.stopping.catch(() => undefined)
-            else await (worker.stopping ??= worker.process.stop(promptSettled))
+            else await (worker.stopping ??= worker.process.stop(Boolean(retain || preserveUnsent)))
           }
           else if (worker && !worker.users.size && (worker.detached || worker.retiring.size) && !worker.stopping && !worker.exited) {
             worker.stopping = worker.process.stop()
@@ -261,8 +280,8 @@ export class AgyAcpExecutor implements AgentExecutor {
           const transportDrained = Boolean(worker?.exited && worker.process.drained?.())
           let cached = false
           try {
-            if (cache && (!worker || transportDrained)) cached = await cache.finish(promptSettled ? setup?.sessionId : undefined)
-            else if (continuation && transportDrained && promptSettled) {
+            if (cache && (!worker || transportDrained)) cached = await cache.finish(retain ? setup?.sessionId : undefined, preserveUnsent)
+            else if (continuation && transportDrained && (retain || preserveUnsent)) {
               cached = Boolean(await worker?.process.stored?.())
             }
           } finally {

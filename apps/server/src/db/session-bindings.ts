@@ -10,6 +10,10 @@ import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { taskChainId, taskChainSchemaAvailable } from './task-chains.ts'
 import { readValidTaskThreadCompaction } from './task-threads.ts'
 
+function maintenanceGuard(db: DatabaseSync) {
+  return Number(db.prepare('PRAGMA user_version').get()?.user_version) >= 25 ? ' AND auto_compact_epoch IS NULL' : ''
+}
+
 function hasPurgedAtMs(db: DatabaseSync) {
   return Number(db.prepare('PRAGMA user_version').get()?.user_version) >= sessionCacheV4Version
 }
@@ -60,6 +64,7 @@ function claimInTransaction(db: DatabaseSync, task: TurnV2, attempt: number, env
   `).get(task.id, task.generation, task.runEpoch)
   if (!chainId || !actual) return
   const row = db.prepare("SELECT * FROM session_bindings WHERE chain_id=? AND status<>'invalid'").get(chainId)
+  if (row?.auto_compact_epoch) return
   let previous = row && storedBinding.parse(row)
   if (previous?.status === 'busy' || previous?.status === 'draining') return
   const reason = previous && selection.accept(previous)
@@ -78,7 +83,7 @@ function claimInTransaction(db: DatabaseSync, task: TurnV2, attempt: number, env
   const claimed = db.prepare(`
     UPDATE session_bindings SET status='busy',version=version+1,report_scope=?,mcp_signature=?,owner_turn_id=?,owner_generation=?,owner_epoch=?,
       last_process_id=NULL,last_process_generation=NULL
-    WHERE home_scope=? AND status IN ('new','ready') AND version=? RETURNING version
+    WHERE home_scope=? AND status IN ('new','ready') AND version=? ${maintenanceGuard(db)} RETURNING version
   `).get(env.reportScope, env.mcp, task.id, task.generation, task.runEpoch, homeScope, previous?.version ?? 0)
   if (typeof claimed?.version !== 'number') throw new Error('session_binding_claim_conflict')
   const fence = claimed.version
@@ -112,6 +117,7 @@ export function claimCompactWorkerBinding(
     `).get(task.id, task.generation, task.runEpoch)
     if (!chainId || !actual) return { status: 'none' as const }
     const row = db.prepare("SELECT * FROM session_bindings WHERE chain_id=? AND status<>'invalid'").get(chainId)
+    if (row?.auto_compact_epoch) return { status: 'busy' as const }
     const previous = row && storedBinding.parse(row)
     if (!previous) return { status: 'none' as const }
     if (previous.status === 'busy' || previous.status === 'draining') return { status: 'busy' as const }
@@ -126,7 +132,7 @@ export function claimCompactWorkerBinding(
     const claimed = db.prepare(`
       UPDATE session_bindings SET status='busy',version=version+1,report_scope=?,mcp_signature=?,owner_turn_id=?,owner_generation=?,owner_epoch=?,
         last_process_id=NULL,last_process_generation=NULL
-      WHERE home_scope=? AND status='ready' AND version=? RETURNING version
+      WHERE home_scope=? AND status='ready' AND version=? ${maintenanceGuard(db)} RETURNING version
     `).get(env.reportScope, env.mcp, task.id, task.generation, task.runEpoch, homeScope, previous.version)
     if (typeof claimed?.version !== 'number') throw new Error('session_binding_claim_conflict')
     const fence = claimed.version
@@ -147,7 +153,7 @@ export function invalidateChainBindings(db: DatabaseSync, chainId: string, reaso
   return transaction(db, () => {
     return db.prepare(`
       UPDATE session_bindings SET status='invalid', invalidation_reason=COALESCE(invalidation_reason, ?), version=version+1
-      WHERE chain_id=? AND status IN ('new','ready')
+      WHERE chain_id=? AND status IN ('new','ready') ${maintenanceGuard(db)}
     `).run(reason, chainId).changes
   })
 }
@@ -155,15 +161,32 @@ export function invalidateChainBindings(db: DatabaseSync, chainId: string, reaso
 export function rebindWorkerDelivery(db: DatabaseSync, prior: BindingFence, task: TurnV2, attempt: number,
   env: BindingEnvironment, inputDigest: string) {
   return transaction(db, () => {
-    if (!db.prepare(`
-      SELECT 1 FROM session_bindings WHERE ${matches} AND status='busy' AND ${running}
-        AND EXISTS(SELECT 1 FROM session_deliveries WHERE id=? AND state='prepared')
-    `).get(...owner(prior), prior.deliveryId)) return
-    const updated = releaseBinding(db, prior, false, 'resume_setup_failed')
-    if (!updated) return
+    // A drained negotiation can already have returned the untouched HOME to its prior owner.
+    // Reuse the same delivery row only while that exact restoration still owns the chain.
+    const restored = db.prepare(`UPDATE session_deliveries SET state='prepared'
+      WHERE id=? AND home_scope=? AND fence=? AND state='abandoned' AND EXISTS (
+        SELECT 1 FROM session_bindings WHERE home_scope=? AND status='ready' AND version=? ${maintenanceGuard(db)}
+      ) AND EXISTS (SELECT 1 FROM turns WHERE id=? AND generation=? AND run_epoch=? AND execution_status='running')`)
+      .run(prior.deliveryId, prior.homeScope, prior.fence, prior.homeScope, prior.fence + 1, task.id, task.generation, task.runEpoch)
+    if (!restored.changes) {
+      if (!db.prepare(`SELECT 1 FROM session_bindings WHERE ${matches} AND status='busy' AND ${running}
+        AND EXISTS(SELECT 1 FROM session_deliveries WHERE id=? AND state='prepared')`).get(...owner(prior), prior.deliveryId)) return
+      if (!releaseBinding(db, prior, false, 'resume_setup_failed')) return
+    }
     const next = claimInTransaction(db, task, attempt, env, { inputDigest, accept: () => 'resume_setup_failed' }, prior.deliveryId)
     if (!next) throw new Error('session_delivery_rebind_conflict')
     return next.lease
+  })
+}
+
+export function restoreUnsentWorkerBinding(db: DatabaseSync, lease: BindingFence, previous: StoredBinding) {
+  return transaction(db, () => {
+    const restored = db.prepare(`UPDATE session_bindings SET status='ready', owner_turn_id=NULL, owner_epoch=NULL,
+      owner_generation=NULL, report_scope=?, mcp_signature=?, version=version+1
+      WHERE ${matches} AND invalidation_reason IS NULL AND EXISTS (
+        SELECT 1 FROM session_deliveries WHERE id=? AND fence=? AND state='prepared')`)
+      .run(previous.report_scope, previous.mcp_signature, ...owner(lease), lease.deliveryId, lease.fence)
+    if (restored.changes) db.prepare("UPDATE session_deliveries SET state='abandoned' WHERE id=?").run(lease.deliveryId)
   })
 }
 
@@ -191,6 +214,7 @@ export function recordWorkerQuiescence(db: DatabaseSync, lease: BindingFence, pr
 }) {
   return db.prepare(`
     UPDATE session_bindings SET last_process_id=?, last_process_generation=?, last_model_call_ms=?, estimated_context_tokens=?
+      ${maintenanceGuard(db) ? ', auto_compact_failures=0, auto_compact_failed_at_ms=NULL' : ''}
     WHERE ${matches} AND EXISTS(SELECT 1 FROM session_deliveries WHERE id=? AND fence=? AND state='sending')
   `).run(proof.processId, proof.processGeneration, proof.modelCallMs, proof.contextTokens, ...owner(lease), lease.deliveryId, lease.fence).changes === 1
 }
@@ -269,7 +293,7 @@ export function invalidateSessionBindings(db: DatabaseSync, reason: string) {
 export function retireWorkerBindings(db: DatabaseSync, cutoff: number) {
   db.prepare(`
     UPDATE session_bindings SET status='invalid',invalidation_reason='idle_timeout',version=version+1
-    WHERE chain_id IS NOT NULL AND status='ready' AND last_model_call_ms < ?
+    WHERE chain_id IS NOT NULL AND status='ready' AND last_model_call_ms < ? ${maintenanceGuard(db)}
   `).run(cutoff)
   const skipPurged = hasPurgedAtMs(db) ? ' AND purged_at_ms IS NULL' : ''
   return db.prepare(`
@@ -483,4 +507,66 @@ export function retireWorkerPrivacyBindings(db: DatabaseSync) {
       SELECT 1 FROM session_deliveries d WHERE d.home_scope=session_bindings.home_scope AND d.state IN ('sending','committed')
     )))
   `)
+}
+
+type AutoCompactLimits = { idleMs: number; autoCompactIdleMs: number; autoCompactThresholdTokens: number }
+
+const compactCandidates = `FROM session_bindings b JOIN task_chains c ON c.id=b.chain_id
+  JOIN task_threads th ON th.session_id=c.thread_session_id
+  WHERE th.launch_state='started' AND b.status='ready' AND b.auto_compact_epoch IS NULL
+    AND b.last_model_call_ms <= $idle AND b.last_model_call_ms > $expiry
+    AND b.estimated_context_tokens >= $tokens AND b.auto_compact_failures<2
+    AND (b.auto_compacted_at_ms IS NULL OR b.auto_compacted_at_ms<b.last_model_call_ms)
+    AND (b.auto_compact_failed_at_ms IS NULL OR b.auto_compact_failed_at_ms <= $retry)
+    AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_id=th.session_id
+      AND t.execution_status IN ('queued','running','cancelling'))`
+
+function compactCutoffs(now: number, limits: AutoCompactLimits) {
+  return { idle: now - limits.autoCompactIdleMs, expiry: now - limits.idleMs + 5 * 60_000,
+    tokens: limits.autoCompactThresholdTokens, retry: now - 15 * 60_000 }
+}
+
+export function autoCompactCandidates(db: DatabaseSync, now: number, limits: AutoCompactLimits) {
+  if (!limits.autoCompactIdleMs) return []
+  return db.prepare('SELECT th.session_id ' + compactCandidates + ' ORDER BY b.last_model_call_ms')
+    .all(compactCutoffs(now, limits)).map(row => String(row.session_id))
+}
+
+export function claimAutoCompactBinding(db: DatabaseSync, sessionId: string, now: number, limits: AutoCompactLimits) {
+  if (!limits.autoCompactIdleMs) return
+  return transaction(db, () => {
+    const row = db.prepare('SELECT b.* ' + compactCandidates + ' AND th.session_id=$sessionId')
+      .get({ ...compactCutoffs(now, limits), sessionId })
+    if (!row) return
+    const previous = storedBinding.parse(row)
+    const epoch = randomUUID()
+    const version = previous.version + 1
+    const updated = db.prepare(`UPDATE session_bindings SET auto_compact_epoch=?, version=?
+      WHERE home_scope=? AND version=? AND status='ready' AND auto_compact_epoch IS NULL`)
+      .run(epoch, version, previous.home_scope, previous.version)
+    if (updated.changes) return { previous, version, epoch, sessionId, chainId: String(row.chain_id) }
+  })
+}
+
+export type AutoCompactFence = NonNullable<ReturnType<typeof claimAutoCompactBinding>>
+const maintenanceOwner = "home_scope=? AND auto_compact_epoch=? AND version=? AND status='ready'"
+const maintenanceKey = (lease: AutoCompactFence) => [lease.previous.home_scope, lease.epoch, lease.version] as const
+
+export function verifyAutoCompactFence(db: DatabaseSync, lease: AutoCompactFence) {
+  return Boolean(db.prepare('SELECT 1 FROM session_bindings WHERE ' + maintenanceOwner).get(...maintenanceKey(lease)))
+}
+
+// Called inside the same transaction as the completion notice.
+export function commitAutoCompactBinding(db: DatabaseSync, lease: AutoCompactFence, tokens?: number) {
+  return Boolean(db.prepare(`UPDATE session_bindings SET last_run_epoch=?, estimated_context_tokens=coalesce(?,estimated_context_tokens),
+    auto_compacted_at_ms=last_model_call_ms, auto_compact_failures=0, auto_compact_failed_at_ms=NULL,
+    auto_compact_epoch=NULL, version=version+1 WHERE ${maintenanceOwner}`)
+    .run(lease.epoch, tokens ?? null, ...maintenanceKey(lease)).changes)
+}
+
+export function releaseAutoCompactBinding(db: DatabaseSync, lease: AutoCompactFence, failed: boolean, now: number) {
+  db.prepare(`UPDATE session_bindings SET auto_compact_epoch=NULL, version=version+1,
+    auto_compact_failures=auto_compact_failures+?, auto_compact_failed_at_ms=CASE WHEN ? THEN ? ELSE auto_compact_failed_at_ms END
+    WHERE home_scope=? AND auto_compact_epoch=?`)
+    .run(Number(failed), Number(failed), now, lease.previous.home_scope, lease.epoch)
 }

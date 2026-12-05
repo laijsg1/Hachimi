@@ -1,6 +1,7 @@
 export type MicroOrigin =
   | 'router_intent' | 'routing_classify' | 'broker_tool_select'
   | 'memory_triage' | 'memory_extract' | 'thread_title'
+  | 'subsession_triage' | 'subsession_reply'
   | 'heartbeat_scan' | 'heartbeat_evaluate'
   | 'ambient_triage' | 'ambient_extract' | 'ambient_compare'
 

@@ -241,7 +241,10 @@ it('O e2e: preserves ready Worker binding across clean gateway restart and resum
     const b3 = db.prepare("SELECT agy_session_id FROM session_bindings WHERE chain_id IS NOT NULL AND status = 'ready'").get()!
     expect(b3.agy_session_id).not.toBe(agySession1)
   }
-  const lastPrompt = (await wire(wireLog)).filter((f) => f.direction === 'in' && f.method === 'session/prompt').at(-1)
+  const lastPrompt = (await wire(wireLog)).findLast((f) =>
+    f.direction === 'in' && f.method === 'session/prompt'
+    && !JSON.stringify(f.params?.prompt).includes('SUBSESSION_SUPERVISOR_')
+    && JSON.stringify(f.params?.prompt).includes(followup2))
   expect(JSON.stringify(lastPrompt?.params?.prompt)).toContain('worker-handoff')
 }, 25_000)
 

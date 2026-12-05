@@ -85,7 +85,7 @@ export function TaskThreadAnchorCard({ thread }: { thread: NonNullable<MessageV2
                     await conversationActions.startThread(thread.sessionId)
                   } finally { setBusy(null) }
                 }}>
-                {busy === 'start' ? '启动中…' : '开始'}
+                {busy === 'start' ? '启动中…' : '开始协作'}
               </Button>
             </div>
           </div>

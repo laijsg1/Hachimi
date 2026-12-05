@@ -280,3 +280,34 @@
   color: var(--muted-foreground);
   font-size: 12.5px;
 }
+
+.dot-composer:has(.composer-command-menu) { position: relative; }
+
+.composer-command-menu {
+  position: absolute;
+  inset-inline: 4px;
+  bottom: calc(100% + 4px);
+  z-index: 2;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: var(--shadow-raised);
+}
+
+.composer-command-menu button {
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  border-radius: 10px;
+  padding: 8px 12px;
+  text-align: start;
+}
+
+.composer-command-menu button:enabled:hover { background: var(--secondary); }
+.composer-command-menu button:disabled, .composer-command-hint { color: var(--muted-foreground); }
+.composer-command-menu small { flex-basis: 100%; }
+.composer-command-hint { padding: 4px 10px; font-size: 13px; }

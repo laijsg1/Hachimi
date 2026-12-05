@@ -50,9 +50,9 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
 }) {
   const { connectors, desktop, workbench, recall, handback, onExternalCall, message, preferredTools } = options
   const handbackMounted = Boolean(handback && broker.handbackEnabled(task))
-  const extras = [recall ? [broker.recallDefinition] : [], workbench, desktop?.tools ?? []]
-  const mounted = broker.mount(task, connectors, progress, signal, extras, onExternalCall, message, preferredTools, handbackMounted ? 1 : 0)
-  const [recallNames, workbenchNames, desktopNames] = mounted.extraTools
+  const extras = [handbackMounted ? [broker.handbackDefinition] : [], recall ? [broker.recallDefinition] : [], workbench, desktop?.tools ?? []]
+  const mounted = broker.mount(task, connectors, progress, signal, extras, onExternalCall, message, preferredTools, 0)
+  const [, recallNames, workbenchNames, desktopNames] = mounted.extraTools
   const servers = [...mounted.servers]
   const names = new Map(servers.map((server, index) => [server.name, new Set(mounted.connectorTools[index])]))
   const revokers: (() => void | Promise<void>)[] = [mounted.revoke]
