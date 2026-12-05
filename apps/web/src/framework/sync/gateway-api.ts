@@ -1,5 +1,6 @@
 import {
-  cronJobSchema, desktopFocusResponseSchema, desktopTicketV2ResponseSchema, desktopViewsResponseSchema,
+  cronJobSchema, desktopBrowserModeResponseSchema, desktopCapabilitiesSchema,
+  desktopFocusResponseSchema, desktopTicketV2ResponseSchema, desktopViewsResponseSchema,
   memoryStateSchema, messageV2Schema, modelCapabilitiesResponseSchema, permissionRequestSchema,
   primaryBootstrapSchema, primaryMessageResponseSchema, taskPanelResponseSchema, sessionConfigSchema,
   turnV2Schema, uploadedAttachmentSchema, v2CapabilitiesSchema, wsTicketSchema, taskSourceSchema,
@@ -50,6 +51,21 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     },
     async desktopViews() {
       return desktopViewsResponseSchema.parse(await request('desktop/views'))
+    },
+    async desktopCapabilities(signal?: AbortSignal) {
+      try {
+        return desktopCapabilitiesSchema.parse(await request('desktop/capabilities', { signal }))
+      } catch (error) {
+        if (error instanceof GatewayError && error.status === 404) {
+          return { transport: 'vnc' as const, nativeWindowSupported: false, browserMode: 'external' as const }
+        }
+        throw error
+      }
+    },
+    async switchDesktopBrowserMode(mode: 'headless' | 'headed') {
+      return desktopBrowserModeResponseSchema.parse(
+        await request('desktop/browser-mode', { method: 'POST', body: { mode }, timeoutMs: 30_000 }),
+      )
     },
     async desktopTicketV2(params: Omit<DesktopTicketRequest, 'protocol'>) {
       return desktopTicketV2ResponseSchema.parse(await request('desktop/ticket', { method: 'POST', body: { ...params, protocol: 2 } }))

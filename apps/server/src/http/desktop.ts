@@ -1,8 +1,50 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { desktopFocusRequestSchema, desktopReleaseRequestSchema, desktopTicketRequestSchema } from '@hachimi/protocol'
+import {
+  desktopBrowserModeRequestSchema, desktopBrowserModeResponseSchema, desktopCapabilitiesSchema,
+  desktopFocusRequestSchema, desktopReleaseRequestSchema, desktopTicketRequestSchema,
+} from '@hachimi/protocol'
 import type { AuthPrincipal, GatewayAuth } from '../services/auth.ts'
 import type { DesktopLease } from '../services/desktop-lease.ts'
+import type { Gateway } from '../services/gateway.ts'
 import { readJson, sendJson } from './json.ts'
+
+export function desktopCapabilitiesRoute(response: ServerResponse, gateway: Gateway) {
+  const caps = typeof gateway.desktopCapabilities === 'function'
+    ? gateway.desktopCapabilities()
+    : gateway.desktop
+      ? (gateway.desktop.transport === 'screencast'
+        ? { transport: 'screencast' as const, nativeWindowSupported: true, browserMode: gateway.desktop.getBrowserMode() }
+        : { transport: 'vnc' as const, nativeWindowSupported: false, browserMode: 'external' as const })
+      : undefined
+  if (!caps) return sendJson(response, 404, { error: '资源不存在' })
+  return sendJson(response, 200, desktopCapabilitiesSchema.parse(caps))
+}
+
+export async function desktopBrowserModeRoute(
+  request: IncomingMessage,
+  response: ServerResponse,
+  gateway: Gateway,
+  principal: AuthPrincipal,
+) {
+  if (!gateway.desktop || gateway.desktop.transport !== 'screencast') {
+    return sendJson(response, 404, { error: '资源不存在' })
+  }
+  const lifetime = new AbortController()
+  const close = () => lifetime.abort()
+  response.once('close', close)
+  try {
+    const { mode } = await readJson(request, desktopBrowserModeRequestSchema)
+    if (!gateway.auth.active(principal.id)) return sendJson(response, 401, { error: 'unauthorized' })
+    const result = typeof gateway.switchDesktopBrowserMode === 'function'
+      ? await gateway.switchDesktopBrowserMode(mode, lifetime.signal)
+      : await gateway.desktop.switchBrowserMode(mode, lifetime.signal)
+    if (!result) return sendJson(response, 404, { error: '资源不存在' })
+    if (!result.ok) return sendJson(response, result.status, { error: result.error })
+    return sendJson(response, 200, desktopBrowserModeResponseSchema.parse({ mode: result.mode, browserEpoch: result.browserEpoch }))
+  } finally {
+    response.off('close', close)
+  }
+}
 
 export async function desktopRoute(request: IncomingMessage, response: ServerResponse, desktop: DesktopLease,
   action: 'views' | 'ticket' | 'focus' | 'release', principal: AuthPrincipal, auth: GatewayAuth) {

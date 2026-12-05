@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { allowedBrowserTools } from '../desktop-daemon/tools-adapter.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import { loginFillInput, totpFillInput, vaultLoginsInput } from './vault-browser-fill.ts'
 
@@ -36,7 +37,27 @@ const vaultTools = [
   { name: 'browser_fill_vault_totp', description: '在当前 HTTPS 网页填充指定保险库登录项的动态验证码。可指定验证码输入框的 CSS 选择器。', inputSchema: z.toJSONSchema(totpFillInput) },
 ] satisfies DesktopToolManifest
 
-export async function discoverDesktopTools(bridge: DesktopMcpBridge, parent: AbortSignal): Promise<DesktopToolManifest> {
+/** Returns the full static manifest of 20 built-in browser tools + 3 vault tools for lazy local startup. */
+export function builtinDesktopTools(): DesktopToolManifest {
+  return [
+    ...allowedBrowserTools.map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: structuredClone(tool.inputSchema),
+    })),
+    ...vaultTools.map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: structuredClone(tool.inputSchema),
+    })),
+  ]
+}
+
+export async function discoverDesktopTools(
+  bridge: DesktopMcpBridge & { staticTools?: DesktopToolManifest },
+  parent: AbortSignal,
+): Promise<DesktopToolManifest> {
+  if (bridge.staticTools) return bridge.staticTools
   const signal = AbortSignal.any([parent, AbortSignal.timeout(15_000)])
   const session = await bridge.openSession(signal)
   const tools = new Map<string, z.output<typeof definition>>()

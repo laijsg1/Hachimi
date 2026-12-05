@@ -1,12 +1,21 @@
+import { homedir } from 'node:os'
+import { isAbsolute, join, resolve } from 'node:path'
+import { DesktopFileHandoff } from './file-handoff.ts'
 import { createDesktopDaemonServer } from './http-server.ts'
-import { createX11Client } from './x11-client.ts'
+import { LocalBrowserManager } from './local-browser.ts'
 import { DesktopScopeController } from './scope-controller.ts'
+import { createX11Client } from './x11-client.ts'
 
 function parseArgs(argv: string[]) {
   let host = '127.0.0.1'
   let port = 9223
+  let unixSocket: string | undefined
   let cdpEndpoint = 'http://127.0.0.1:9222'
   let display = process.env.DISPLAY
+  let stateDir: string | undefined
+  let launch = false
+  let lazy = false
+  let executablePath: string | undefined
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
@@ -21,6 +30,26 @@ function parseArgs(argv: string[]) {
       }
       port = parsed
       i += 1
+    } else if (arg === '--listen' && next) {
+      if (!next.startsWith('unix:')) {
+        throw new Error(`Invalid --listen target: ${next}`)
+      }
+      const socketPath = next.slice('unix:'.length)
+      if (!socketPath || !isAbsolute(socketPath) || socketPath.includes('..') || /\s/u.test(socketPath)) {
+        throw new Error(`Invalid unix socket path: ${socketPath}`)
+      }
+      unixSocket = socketPath
+      i += 1
+    } else if (arg === '--state-dir' && next) {
+      stateDir = resolve(next)
+      i += 1
+    } else if (arg === '--launch') {
+      launch = true
+    } else if (arg === '--lazy') {
+      lazy = true
+    } else if (arg === '--executable-path' && next) {
+      executablePath = next
+      i += 1
     } else if (arg === '--cdp-endpoint' && next) {
       cdpEndpoint = next
       i += 1
@@ -29,12 +58,31 @@ function parseArgs(argv: string[]) {
       i += 1
     }
   }
-  return { host, port, cdpEndpoint, display }
+  return { host, port, unixSocket, cdpEndpoint, display, stateDir, launch, lazy, executablePath }
 }
 
 async function main() {
-  const { host, port, cdpEndpoint, display } = parseArgs(process.argv.slice(2))
-  const controller = new DesktopScopeController({ cdpEndpoint, x11: createX11Client({ display }) })
+  const args = parseArgs(process.argv.slice(2))
+  const localMode = args.launch || args.lazy
+  const stateDir = args.stateDir ?? join(homedir(), '.hachimi-desktop-daemon')
+  const files = new DesktopFileHandoff({ stateDir })
+
+  const controller = localMode
+    ? new DesktopScopeController({
+      localBrowser: new LocalBrowserManager({
+        profileDir: join(stateDir, 'browser-profile'),
+        executablePath: args.executablePath,
+      }),
+      lazyStart: args.lazy && !args.launch,
+      x11: createX11Client({ display: undefined }),
+      files,
+    })
+    : new DesktopScopeController({
+      cdpEndpoint: args.cdpEndpoint,
+      x11: createX11Client({ display: args.display }),
+      files,
+    })
+
   const daemon = createDesktopDaemonServer({ controller })
 
   const shutdown = async () => {
@@ -45,9 +93,19 @@ async function main() {
   process.once('SIGTERM', () => void shutdown())
   process.once('SIGINT', () => void shutdown())
 
+  if (args.unixSocket) {
+    await daemon.listenUnix(args.unixSocket)
+  } else {
+    await daemon.listen(args.host, args.port)
+  }
+
+  if (localMode) {
+    await controller.start()
+    return
+  }
+
   // Start HTTP listener first so health checks and gateway reconcile can connect,
   // while connecting to Chrome CDP (retrying cleanly if Chrome is still starting).
-  await daemon.listen(host, port)
   const connectWithRetry = async () => {
     for (let attempt = 0; attempt < 30; attempt += 1) {
       try {
@@ -55,7 +113,7 @@ async function main() {
         return
       } catch (error) {
         if (attempt === 29) throw error
-        await new Promise((resolve) => setTimeout(resolve, 500))
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, 500))
       }
     }
   }

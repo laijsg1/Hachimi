@@ -121,6 +121,7 @@ test.describe('Mac local setup', () => {
     const authUrl = 'https://login.tailscale.com/a/synthetic'
     const httpsOrigin = 'https://mac.example.ts.net'
     await page.addInitScript(({ local, authUrl, httpsOrigin }) => {
+      localStorage.setItem('hachimi.preferences', JSON.stringify({ runtimeMode: 'local' }))
       let status: typeof local = { ...local, agyPath: null }
       const controls = { finishAgy: () => {}, approveTailscale: () => {}, openedUrl: '' }
       controls.approveTailscale = () => {

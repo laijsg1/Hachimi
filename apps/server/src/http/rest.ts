@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { Gateway } from '../services/gateway.ts'
 import { serverHealth } from '../services/health.ts'
 import { appsRoute, oauthCallback, oauthCallbackPath } from './apps.ts'
-import { desktopRoute } from './desktop.ts'
+import { desktopBrowserModeRoute, desktopCapabilitiesRoute, desktopRoute } from './desktop.ts'
 import { WorkbenchError } from '../services/workbench-error.ts'
 import { isTaskThreadPath, taskThreadRoute } from './task-threads.ts'
 import { isWorkbenchPath, workbenchRoute } from './workbench.ts'
@@ -14,6 +14,7 @@ import { automationRoute, isAutomationPath } from './automation.ts'
 import { reminderRoute } from './reminders.ts'
 import { createPairingPath, ownerPairingRoute, redeemPairingRoute, redeemPath } from './pairing.ts'
 import { agyAuthRoute } from './agy-auth.ts'
+import { isAllowedLocalOrigin } from './origin-guard.ts'
 import { vpsProvisionPath, vpsProvisionRoute } from './vps-provision.ts'
 
 const newSession = z.strictObject({ title: z.string().trim().min(1).max(160).default('新会话') })
@@ -104,6 +105,9 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (method === 'GET' && rawPath === oauthCallbackPath && pathname === oauthCallbackPath) {
     return oauthCallback(request, response, gateway.apps)
   }
+  if (gateway.localMode && !isAllowedLocalOrigin(request.headers.origin, request.headers.host)) {
+    return sendJson(response, 403, { error: '跨站请求被拒绝' })
+  }
   const isApi = (path: string | undefined) => path === '/api' || path?.startsWith('/api/')
   if (rawPath === pathname && isApi(pathname) && request.headers.origin) {
     response.setHeader('access-control-allow-origin', '*')
@@ -146,6 +150,12 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (isTaskThreadPath(pathname)) return taskThreadRoute(request, response, url, gateway)
   if (isWorkbenchPath(pathname)) return workbenchRoute(request, response, url, gateway)
   if (method === 'GET' && pathname === '/api/capabilities') return sendJson(response, 200, { desktopEnabled: Boolean(gateway.desktop) })
+  if (principal && method === 'GET' && pathname === '/api/desktop/capabilities') {
+    return desktopCapabilitiesRoute(response, gateway)
+  }
+  if (principal && method === 'POST' && pathname === '/api/desktop/browser-mode') {
+    return desktopBrowserModeRoute(request, response, gateway, principal)
+  }
   if (principal && gateway.desktop && method === 'GET' && pathname === '/api/desktop/views') {
     return desktopRoute(request, response, gateway.desktop, 'views', principal, gateway.auth)
   }

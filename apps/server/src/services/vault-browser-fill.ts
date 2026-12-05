@@ -103,7 +103,7 @@ function originMatches(pageOrigin: string, siteOrigin: string) {
 
 export async function fillVaultBrowser(db: Db, vault: VaultStore, session: Session, name: 'browser_fill_vault_login' | 'browser_fill_vault_totp',
   args: unknown, signal: AbortSignal, fence: () => void,
-  binding?: { scopeId?: string; grantGen?: number; control?: Pick<DesktopControlClient, 'vaultInspect' | 'vaultFill'> }) {
+  binding?: { scopeId?: string; grantGen?: number; strictVaultTransaction?: boolean; control?: Pick<DesktopControlClient, 'vaultInspect' | 'vaultFill'> }) {
   const { credentialId, ...selectors } = parse(name === 'browser_fill_vault_login' ? loginFillInput : totpFillInput, args)
   vault.assertReady()
   const entry = getVaultEntry(db, credentialId)
@@ -111,11 +111,20 @@ export async function fillVaultBrowser(db: Db, vault: VaultStore, session: Sessi
   const scope = binding?.scopeId && binding.grantGen !== undefined && binding.control
     ? { scopeId: binding.scopeId, grantGen: binding.grantGen } : undefined
   const control = binding?.control
+  if (binding?.strictVaultTransaction && (!scope || !control)) {
+    throw new BrokerError(502, 'vault_browser_inspect_failed')
+  }
   const inspect = scope && control ? await control.vaultInspect(scope, signal).catch((error: unknown) => {
-    if (error instanceof DesktopControlHttpError && error.status === 404 && ['http_404', 'not_found'].includes(error.code)) return undefined
+    if (error instanceof DesktopControlHttpError && error.status === 404 && ['http_404', 'not_found'].includes(error.code)) {
+      if (binding?.strictVaultTransaction) throw new BrokerError(502, 'vault_browser_inspect_failed')
+      return undefined
+    }
     if (error instanceof DesktopControlHttpError && error.status === 409) throw new BrokerError(409, 'vault_stale_context')
     throw new BrokerError(502, 'vault_browser_inspect_failed')
   }) : undefined
+  if (binding?.strictVaultTransaction && !inspect) {
+    throw new BrokerError(502, 'vault_browser_inspect_failed')
+  }
   const origin = inspect?.origin ?? await evaluate(session, "() => 'HACHIMI_' + 'VAULT=' + (location.protocol === 'https:' ? location.origin : 'invalid_origin')", signal)
   fence()
   if (!origin.startsWith('https://') || (entry.siteOrigin && !originMatches(origin, entry.siteOrigin))) throw new BrokerError(403, 'vault_origin_mismatch')

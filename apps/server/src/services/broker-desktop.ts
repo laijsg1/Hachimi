@@ -48,10 +48,11 @@ export function mountDesktop(db: ReturnType<typeof openDatabase>, grants: Return
   }
   const grant = grants.issue({
     turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation,
-    desktopTools: structuredClone(tools), scopeId: scope?.scopeId, grantGen: scope?.grantGen, control,
+    desktopTools: structuredClone(tools), scopeId: scope?.scopeId, grantGen: scope?.grantGen,
+    strictVaultTransaction: desktop.transport === 'screencast', control,
     acquire() {
-      if (release) return desktop.manualControl() ? 'manual' : 'acquired'
-      const lease = desktop.acquireAgent(task.id)
+      if (release) return desktop.manualControl(scope?.scopeId) ? 'manual' : 'acquired'
+      const lease = desktop.acquireAgent(task.id, scope?.scopeId)
       if (lease.status === 'acquired') release = lease.release
       return lease.status
     },

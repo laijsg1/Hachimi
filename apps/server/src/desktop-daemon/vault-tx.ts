@@ -18,6 +18,8 @@ export type VaultInspectToken = {
   exactOrigin: string
   documentBaseUri: string
   scopeIncarnation: number
+  scopeTakeoverGen: number
+  browserRestartGen: number
   takeoverGen: number
   laneRevision: number
   expiresAtMs: number
@@ -88,6 +90,7 @@ export class DesktopVaultTransactionManager {
       const info = await context.evaluate(({ url, origin, protocol, baseURI }) => ({ url, origin, protocol, baseURI }))
       const tokenId = crypto.randomUUID()
       const expiresAtMs = Date.now() + tokenTtlMs
+      const takeover = this.controller.getTakeoverState(scope.scopeId)
       const token: VaultInspectToken = {
         context, timer: setTimeout(() => this.dispose(token), tokenTtlMs).unref(),
         tokenId,
@@ -101,7 +104,9 @@ export class DesktopVaultTransactionManager {
         exactOrigin: info.origin,
         documentBaseUri: info.baseURI,
         scopeIncarnation: scope.incarnation,
-        takeoverGen: this.controller.getTakeoverGen(),
+        scopeTakeoverGen: takeover.scopeTakeoverGen,
+        browserRestartGen: takeover.browserRestartGen,
+        takeoverGen: takeover.globalTakeoverGen,
         laneRevision: scope.laneRevision,
         expiresAtMs,
       }
@@ -116,6 +121,13 @@ export class DesktopVaultTransactionManager {
         expiresAtMs,
       }
     })
+  }
+
+  private isTakeoverStale(scopeId: string, token: VaultInspectToken): boolean {
+    const state = this.controller.getTakeoverState(scopeId)
+    return state.scopeTakeoverGen !== token.scopeTakeoverGen
+      || state.browserRestartGen !== token.browserRestartGen
+      || state.globalTakeoverGen !== token.takeoverGen
   }
 
   async fill(params: {
@@ -148,7 +160,7 @@ export class DesktopVaultTransactionManager {
     let dispatchedSubmit = false
     try {
       return await this.controller.runInScope(params.scopeId, params.grantGen, params.signal, async (scope) => {
-        if (this.controller.getTakeoverGen() !== token.takeoverGen) {
+        if (this.isTakeoverStale(scope.scopeId, token)) {
           return { status: 'stale_context', submitted: false, reason: 'takeover_occurred' }
         }
         if (scope.incarnation !== token.scopeIncarnation || scope.laneRevision !== token.laneRevision) {
@@ -169,7 +181,7 @@ export class DesktopVaultTransactionManager {
 
         await this.controller.verifyTargetWindow(scope, target, params.grantGen)
         if (scope.grantGen !== token.grantGen ||
-            scope.activeTargetId !== token.targetId || this.controller.getTakeoverGen() !== token.takeoverGen ||
+            scope.activeTargetId !== token.targetId || this.isTakeoverStale(scope.scopeId, token) ||
             scope.laneRevision !== token.laneRevision || token.expiresAtMs <= Date.now()) {
           return { status: 'stale_context', submitted: false }
         }

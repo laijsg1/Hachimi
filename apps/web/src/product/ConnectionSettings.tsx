@@ -33,7 +33,7 @@ export function RuntimeModeSection({ runtimeMode, onSwitch }: {
     <section aria-labelledby="settings-mode">
       <h3 id="settings-mode" className="settings-group-label">运行模式</h3>
       <div className="settings-mode-switch" role="group" aria-labelledby="settings-mode">
-        {(['local', 'remote'] as const).map((mode) => (
+        {(['remote', 'local'] as const).map((mode) => (
           <button type="button" key={mode} aria-pressed={runtimeMode === mode}
             onClick={() => {
               if (runtimeMode === mode) setPendingMode(null)
@@ -41,6 +41,7 @@ export function RuntimeModeSection({ runtimeMode, onSwitch }: {
             }}>{modes[mode]}</button>
         ))}
       </div>
+      <p className="mt-2 text-xs text-muted-foreground">默认推荐远程 VPS 享完整云电脑与全天候在线；本机模式为轻量本机运行</p>
       {pendingMode && pendingMode !== runtimeMode && (
         <div className="settings-group mt-2">
           <div className="settings-row flex-wrap">
@@ -87,22 +88,25 @@ export function ConnectionSettings({ desktopScreen }: { desktopScreen?: DrawerDe
       ) : <RemotePairing view={view} />}
       {status === 'connected' &&
         <PairingDevicesSection connection={connection} localGateway={localGateway} localMode={localMode} remoteOwner={view.remoteProfile?.role === 'owner'} />}
-      {desktopScreen && (
-        <section aria-labelledby="settings-desktop">
-          <h3 id="settings-desktop" className="settings-group-label">工作区</h3>
-          <div className="settings-group">
-            <div className="settings-row text-sm">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <Monitor size={16} strokeWidth={1.65} aria-hidden="true" className="text-muted-foreground" />
-                <span>云电脑</span>
+      {desktopScreen && (() => {
+        const desktopLabel = desktopScreen.transport === 'screencast' ? '内置浏览器' : '云电脑'
+        return (
+          <section aria-labelledby="settings-desktop">
+            <h3 id="settings-desktop" className="settings-group-label">工作区</h3>
+            <div className="settings-group">
+              <div className="settings-row text-sm">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <Monitor size={16} strokeWidth={1.65} aria-hidden="true" className="text-muted-foreground" />
+                  <span>{desktopLabel}</span>
+                </div>
+                <Button type="button" variant="secondary" size="sm" aria-label={'打开' + desktopLabel}
+                  aria-expanded={desktopScreen.opened} disabled={desktopScreen.busy}
+                  onClick={desktopScreen.onOpen}>打开</Button>
               </div>
-              <Button type="button" variant="secondary" size="sm" aria-label="打开云电脑"
-                aria-expanded={desktopScreen.opened} disabled={desktopScreen.busy}
-                onClick={desktopScreen.onOpen}>打开</Button>
             </div>
-          </div>
-        </section>
-      )}
+          </section>
+        )
+      })()}
       <section aria-labelledby="settings-appearance">
         <h3 id="settings-appearance" className="settings-group-label">外观</h3>
         <div className="settings-group">

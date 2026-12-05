@@ -1,4 +1,4 @@
-import type { DesktopFocusRequest, DesktopMode, DesktopTicketRequest } from '@hachimi/protocol'
+import type { DesktopFocusRequest, DesktopMode, DesktopTicketRequest, DesktopTransport } from '@hachimi/protocol'
 import { gatewayOrigin } from '../storage.ts'
 import type { Connection } from '../storage.ts'
 import { createGatewayApi } from './gateway-api.ts'
@@ -22,8 +22,9 @@ function apiFor(connection: Connection, signal = new AbortController().signal) {
   return createGatewayApi(gatewayOrigin(connection.serverUrl), connection.bearerToken, signal)
 }
 
-function socketUrl(connection: Connection, ticket: string) {
-  const url = new URL('/ws/vnc', gatewayOrigin(connection.serverUrl))
+export function socketUrl(connection: Connection, ticket: string, transport: DesktopTransport = 'vnc') {
+  const path = transport === 'screencast' ? '/ws/browser' : '/ws/vnc'
+  const url = new URL(path, gatewayOrigin(connection.serverUrl))
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   url.searchParams.set('ticket', ticket)
   return url.toString()
@@ -36,10 +37,23 @@ export async function openDesktop(connection: Connection, mode: DesktopMode) {
 
 type DesktopTarget = Pick<DesktopTicketRequest, 'scopeId' | 'expectedOwnerId' | 'expectedIncarnation'>
 
-export async function openDesktopV2(connection: Connection, mode: DesktopMode, target?: DesktopTarget) {
+export async function openDesktopV2(
+  connection: Connection,
+  mode: DesktopMode,
+  target?: DesktopTarget,
+  transport: DesktopTransport = 'vnc',
+) {
   const { ticket, leaseId, scopeId, revision } = await apiFor(connection).desktopTicketV2({ deviceId: desktopDevice(), mode, ...target })
   if (mode === 'takeover' && leaseId === undefined) throw new Error('云电脑接管响应缺少租约')
-  return { url: socketUrl(connection, ticket), mode, leaseId, scopeId, revision }
+  return { url: socketUrl(connection, ticket, transport), mode, leaseId, scopeId, revision, transport }
+}
+
+export function fetchDesktopCapabilities(connection: Connection, signal?: AbortSignal) {
+  return apiFor(connection, signal).desktopCapabilities(signal)
+}
+
+export function switchBrowserMode(connection: Connection, mode: 'headless' | 'headed') {
+  return apiFor(connection).switchDesktopBrowserMode(mode)
 }
 
 export function fetchDesktopViews(connection: Connection, signal?: AbortSignal) {

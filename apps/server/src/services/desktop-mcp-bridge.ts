@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { fetchDesktopTransport, parseDesktopTransportTarget } from './desktop-http-transport.ts'
 
 export const defaultDesktopMcpUrl = 'http://127.0.0.1:9223/mcp'
 const protocolVersion = '2025-03-26'
@@ -12,8 +13,7 @@ const rpcMessage = z.object({
 })
 
 export function desktopMcpTarget(value = defaultDesktopMcpUrl) {
-  const port = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/mcp$/u.exec(value)?.[1]
-  if (!port || Number(port) > 65535) throw new Error('HACHIMI_DESKTOP_MCP_URL 必须为 http://127.0.0.1:<port>/mcp')
+  parseDesktopTransportTarget(value)
   return value
 }
 
@@ -85,7 +85,7 @@ export type DesktopMcpScopeHeaders = {
 }
 
 export function createDesktopMcpBridge(endpoint: string) {
-  const target = desktopMcpTarget(endpoint)
+  const target = parseDesktopTransportTarget(endpoint)
 
   async function openSession(parent: AbortSignal, scope?: DesktopMcpScopeHeaders) {
     const lifetime = new AbortController()
@@ -110,8 +110,8 @@ export function createDesktopMcpBridge(endpoint: string) {
       headers.set('content-type', 'application/json')
       if (method === 'initialize') headers.delete('mcp-protocol-version')
       const id = method === 'notifications/initialized' ? undefined : ++nextId
-      const response = await fetch(target, {
-        method: 'POST', headers, signal: requestSignal, redirect: 'error',
+      const response = await fetchDesktopTransport(target, target.mcpPath, {
+        method: 'POST', headers, signal: requestSignal,
         body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
       })
       if (!response.ok) {
@@ -126,8 +126,8 @@ export function createDesktopMcpBridge(endpoint: string) {
     async function terminate(state: SessionState) {
       if (!state.id) return
       try {
-        const response = await fetch(target, {
-          method: 'DELETE', headers: headersFor(state), redirect: 'error', signal: AbortSignal.timeout(5_000),
+        const response = await fetchDesktopTransport(target, target.mcpPath, {
+          method: 'DELETE', headers: headersFor(state), signal: AbortSignal.timeout(5_000),
         })
         await response.body?.cancel()
       } catch {}

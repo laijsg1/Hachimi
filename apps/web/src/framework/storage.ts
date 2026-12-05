@@ -23,10 +23,10 @@ function defaultConnection(): Connection {
   }
 }
 
-export function loadPreferences(isDesktop = false): StoredPreferences {
+export function loadPreferences(_isDesktop = false): StoredPreferences {
   const connection = defaultConnection()
   const defaults: StoredPreferences = {
-    ...connection, theme: 'system', runtimeMode: isDesktop && !connection.serverUrl && !connection.bearerToken ? 'local' : 'remote',
+    ...connection, theme: 'system', runtimeMode: 'remote',
     allowLan: false, usePairedRemote: true,
   }
   try {

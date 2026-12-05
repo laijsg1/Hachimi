@@ -25,6 +25,7 @@ type ConnectorBinding = TurnBinding & Readonly<{
 export type DesktopBinding = TurnBinding & Readonly<{
   scopeId?: string
   grantGen?: number
+  strictVaultTransaction?: boolean
   control?: DesktopControlClient
   desktopTools: DesktopToolManifest
   acquire: () => 'acquired' | 'manual' | 'busy'

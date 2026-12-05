@@ -143,10 +143,10 @@ export function createConversationStore(desktop = desktopRuntime()) {
   }
 
   function connect(next: Connection, paired?: RemoteProfileSecret) {
-    const origin = gatewayOrigin(next.serverUrl)
     disconnect()
     connection = next
     if (next.bearerToken) {
+      const origin = gatewayOrigin(next.serverUrl)
       const onUnauthorized = paired && (() => {
         if (connection.onUnauthorized !== onUnauthorized) return
         revokedProfile = paired.deviceId

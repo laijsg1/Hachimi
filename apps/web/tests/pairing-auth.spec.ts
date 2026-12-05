@@ -226,13 +226,19 @@ async function connectIPhone(peer: BrowserContext, bundle: string) {
 localTest.describe('本机登录、局域网配对与撤销', () => {
   localTest.use({ localMode: true, allowLan: false, agyAuthState: 'signed_out', agyAuthModes: 'browser,code', reducedMotion: 'reduce' })
 
-  localTest('Mac 自动启动本机模式，为 iPhone 配对，并恢复被撤销的远程授权', async ({ page, browser, gateway, remoteGateway }, info) => {
+  localTest('Mac 默认进入远程 VPS，切换本机模式为 iPhone 配对，并恢复被撤销的远程授权', async ({ page, browser, gateway, remoteGateway }, info) => {
     await attachDesktop(page, gateway)
     const invitation = await remoteGateway.createPairing({ label: '远程 Hachimi' })
     await page.goto('/')
-    await waitForConnected(page)
-    await page.getByRole('button', { name: '登录 Antigravity', exact: true }).click()
+    await page.getByRole('button', { name: '配对连接', exact: true }).click()
     const dialog = settings(page)
+    await expect(dialog.getByRole('button', { name: '远程 VPS' })).toHaveAttribute('aria-pressed', 'true')
+    await dialog.getByRole('button', { name: '本机模式' }).click()
+    await dialog.getByRole('button', { name: '确认切换' }).click()
+    await expect(dialog.getByRole('button', { name: '本机模式' })).toHaveAttribute('aria-pressed', 'true')
+    await waitForConnected(page)
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+    await page.getByRole('button', { name: '登录 Antigravity', exact: true }).click()
     await expect(auth(page).getByRole('button', { name: '改用授权码登录' })).toBeVisible()
     const login = page.waitForRequest((request) => request.url().endsWith('/agy/auth/login/start'))
     await auth(page).getByRole('button', { name: loginButton }).click()

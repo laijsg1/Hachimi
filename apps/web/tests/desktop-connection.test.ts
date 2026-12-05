@@ -19,7 +19,7 @@ it('negotiates tickets, targets the selected identity and releases the captured 
   expect(await fetchDesktopViews(connection)).toEqual(snapshot)
   expect(await openDesktop(connection, 'view')).toBe('wss://gateway.example/ws/vnc?ticket=one-use')
   const opened = await openDesktopV2(connection, 'takeover', worker)
-  expect(opened).toEqual({ url: 'wss://gateway.example/ws/vnc?ticket=one-use', mode: 'takeover', leaseId: 9, scopeId: worker.scopeId, revision: 5 })
+  expect(opened).toEqual({ url: 'wss://gateway.example/ws/vnc?ticket=one-use', mode: 'takeover', leaseId: 9, scopeId: worker.scopeId, revision: 5, transport: 'vnc' })
   const target = { scopeId: 'main', expectedOwnerId: 'main', expectedIncarnation: 0, leaseId: 9, cutoverSeq: 2 }
   expect(await focusDesktopView(connection, target)).toEqual({ ok: true, scopeId: 'main', revision: 6 })
   await releaseDesktop(connection, opened.leaseId)

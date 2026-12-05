@@ -2,6 +2,7 @@ import { localPromptUsage } from './prompt-usage.ts'
 import { execFileSync, spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
+import { existsSync } from 'node:fs'
 import { appendFile, mkdtemp, rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -294,6 +295,98 @@ async function superviseWorker(path: string) {
 
 if (process.send && process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2]) {
   await superviseWorker(process.argv[2])
+}
+
+export type DesktopDaemonLaunchOptions = {
+  socketPath: string
+  stateDir: string
+  lazy?: boolean
+  executablePath?: string
+  isolated?: boolean
+}
+
+const daemonBaseEnvKeys = ['PATH', 'HOME', 'LANG', 'TMPDIR'] as const
+
+/** Builds a strictly minimal environment for the local desktop-daemon child process. */
+export function desktopDaemonEnvironment(
+  options: { isolated?: boolean } = {},
+  source: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const key of daemonBaseEnvKeys) {
+    if (source[key] !== undefined) env[key] = source[key]
+  }
+  env.PATH ??= '/usr/bin:/bin:/usr/sbin:/sbin'
+  env.TMPDIR ??= tmpdir()
+  const isolated = options.isolated || source.HACHIMI_ISOLATED === '1'
+  if (!isolated) {
+    Object.assign(env, proxyEnvironment(source))
+  }
+  delete env.NODE_OPTIONS
+  delete env.HACHIMI_AUTH_TOKEN
+  delete env.HACHIMI_VAULT_OPS_TOKEN
+  delete env.HACHIMI_VAULT_KEYS_PATH
+  return env
+}
+
+export function resolveDesktopDaemonEntry(metaUrl = import.meta.url): string {
+  const candidates = metaUrl.endsWith('.mjs')
+    ? ['../desktop-daemon/cli.mjs', '../desktop-daemon/cli.ts']
+    : ['../desktop-daemon/cli.ts', '../desktop-daemon/cli.mjs']
+  for (const rel of candidates) {
+    const resolved = fileURLToPath(new URL(rel, metaUrl))
+    if (existsSync(resolved)) return resolved
+  }
+  return fileURLToPath(new URL(candidates[0]!, metaUrl))
+}
+
+/** Spawns the local desktop-daemon process over UDS with minimal environment isolation. */
+export function launchDesktopDaemonProcess(options: DesktopDaemonLaunchOptions) {
+  const entry = resolveDesktopDaemonEntry()
+  const args = [
+    entry,
+    '--listen',
+    `unix:${options.socketPath}`,
+    '--state-dir',
+    options.stateDir,
+    options.lazy ? '--lazy' : '--launch',
+    ...(options.executablePath ? ['--executable-path', options.executablePath] : []),
+  ]
+  const child = spawn(process.execPath, args, {
+    env: desktopDaemonEnvironment({ isolated: options.isolated }),
+    shell: false,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  const captured = captureProcess(child, undefined, () => {
+    child.kill('SIGKILL')
+  })
+  captured.stdin.end()
+  return {
+    pid: child.pid,
+    stderr: captured.stderr,
+    closed: captured.closed,
+    terminate() {
+      child.kill('SIGTERM')
+    },
+    async stop(graceTimeoutMs = 3_000) {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGTERM')
+        const timer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            child.kill('SIGKILL')
+          }
+        }, graceTimeoutMs)
+        timer.unref()
+        try {
+          await captured.closed
+        } finally {
+          clearTimeout(timer)
+        }
+        return
+      }
+      await captured.closed
+    },
+  }
 }
 
 export function launchProvisionProcess(program: string, args: readonly string[], signal: AbortSignal) {

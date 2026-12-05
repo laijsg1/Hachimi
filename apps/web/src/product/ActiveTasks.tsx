@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ArrowUpRight, ChevronRight, Clock3, CornerDownLeft, Folder, Monitor, Square } from 'lucide-react'
-import type { DotState, MessageV2, TaskThread, TurnV2 } from '@hachimi/protocol'
+import type { DesktopTransport, DotState, MessageV2, TaskThread, TurnV2 } from '@hachimi/protocol'
 import { Drawer } from '../framework/components/Drawer.tsx'
 import { useElapsed } from '../framework/components/use-elapsed.ts'
 import { useAppViewport } from '../framework/components/viewport.ts'
@@ -14,6 +14,7 @@ import { PixelArt } from './pixel-art/PixelArt.tsx'
 export type DrawerDesktopScreen = {
   opened: boolean
   busy: boolean
+  transport?: DesktopTransport
   onOpen: () => void
 }
 
@@ -146,26 +147,30 @@ export function TaskDrawer({ page, onClose, interaction, messages, taskThreads =
   return (
     <Drawer title="任务与子会话" side="right" swipeToClose onClose={onClose}>
       <div className="drawer-sections space-y-4 px-4 pb-6">
-        {!desktop && desktopScreen && (
-          <button
-            type="button"
-            className="drawer-desktop-entry"
-            aria-label="云电脑"
-            aria-expanded={desktopScreen.opened}
-            disabled={desktopScreen.busy}
-            onClick={() => {
-              onClose()
-              desktopScreen.onOpen()
-            }}
-          >
-            <span className="drawer-desktop-icon"><Monitor size={18} strokeWidth={1.65} aria-hidden="true" /></span>
-            <span className="min-w-0 flex-1 text-start" aria-hidden="true">
-              <span className="block text-sm font-medium text-foreground">云电脑</span>
-              <span className="block text-xs text-muted-foreground">查看或接管远程桌面</span>
-            </span>
-            <ChevronRight size={16} aria-hidden="true" className="text-muted-foreground" />
-          </button>
-        )}
+        {!desktop && desktopScreen && (() => {
+          const desktopLabel = desktopScreen.transport === 'screencast' ? '内置浏览器' : '云电脑'
+          const desktopDesc = desktopScreen.transport === 'screencast' ? '查看或接管内置浏览器' : '查看或接管远程桌面'
+          return (
+            <button
+              type="button"
+              className="drawer-desktop-entry"
+              aria-label={desktopLabel}
+              aria-expanded={desktopScreen.opened}
+              disabled={desktopScreen.busy}
+              onClick={() => {
+                onClose()
+                desktopScreen.onOpen()
+              }}
+            >
+              <span className="drawer-desktop-icon"><Monitor size={18} strokeWidth={1.65} aria-hidden="true" /></span>
+              <span className="min-w-0 flex-1 text-start" aria-hidden="true">
+                <span className="block text-sm font-medium text-foreground">{desktopLabel}</span>
+                <span className="block text-xs text-muted-foreground">{desktopDesc}</span>
+              </span>
+              <ChevronRight size={16} aria-hidden="true" className="text-muted-foreground" />
+            </button>
+          )
+        })()}
         {page.error && <p role="alert">无法读取后台任务 <Button variant="outline" onClick={page.retry}>重试</Button></p>}
         {empty && <p className="text-sm text-muted-foreground">当前没有后台任务或子会话</p>}
         {page.tasks === null && !page.error && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><PixelArt name="loading" />正在读取后台任务…</p>}

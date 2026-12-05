@@ -155,7 +155,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     }) : undefined,
     publish, timeline, settled, steering, events, attachments: ctx.attachments, recall: ctx.broker?.readRecall,
     coord: ctx.routerCoord, available: ctx.routerAvailable, verifier: ctx.routerIntentVerifier, deadlineMs: ctx.routerDeadlineMs, workerEnabled: ctx.workerEnabled,
-    desktopEnabled: Boolean(ctx.desktopExecutor && ctx.desktopAutomationEnabled), threads: ctx.threadHooks,
+    desktopEnabled: Boolean((ctx.desktopExecutor || ctx.workerEnabled) && ctx.desktopAutomationEnabled), threads: ctx.threadHooks,
   })
 
   function config() { return readSessionConfig(db) }

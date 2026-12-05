@@ -6,6 +6,8 @@ import type { RawData } from 'ws'
 import type { AppState, TaskThreadsLevel } from '../services/gateway-events.ts'
 import type { Gateway } from '../services/gateway.ts'
 
+import { createBrowserStreamProxy } from './browser-stream-proxy.ts'
+import { isAllowedLocalOrigin } from './origin-guard.ts'
 import { createVncProxy } from './vnc-proxy.ts'
 import { parseTaskThreadsVersion } from './workbench.ts'
 
@@ -25,6 +27,7 @@ function parseFrame(data: RawData, version: 1 | 2) {
 
 export function attachWebSocket(server: Server, gateway: Gateway) {
   const vnc = createVncProxy(gateway.desktop, gateway.auth)
+  const browserStream = createBrowserStreamProxy(gateway.desktop, gateway.auth)
   const websocket = new WebSocketServer({ noServer: true, maxPayload: 4096 })
   const missedPongs = new Map<WebSocket, number>()
   const heartbeat = setInterval(() => {
@@ -73,8 +76,12 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
 
   server.on('upgrade', (request, socket, head) => {
     socket.on('error', () => socket.destroy())
+    if (gateway.localMode && !isAllowedLocalOrigin(request.headers.origin, request.headers.host)) {
+      return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+    }
     const path = request.url?.split('?', 1)[0]
     if (path === '/ws/vnc') return vnc.upgrade(request, socket, head)
+    if (path === '/ws/browser') return browserStream.upgrade(request, socket, head)
     if (path !== '/ws') {
       return socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
     }
@@ -102,5 +109,6 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     for (const socket of websocket.clients) socket.terminate()
     websocket.close()
     vnc.close()
+    browserStream.close()
   }
 }

@@ -1,7 +1,11 @@
 import crypto from 'node:crypto'
+import { chmod, mkdir, rm } from 'node:fs/promises'
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { dirname } from 'node:path'
 import { z } from 'zod'
+import { humanInputActionSchema } from '@hachimi/protocol'
 import { DesktopDaemonError, type DaemonControlEvent, type DesktopScopeController } from './scope-controller.ts'
+import { DesktopScreencastHub, type ScreencastEvent } from './screencast.ts'
 import { DesktopToolsAdapter } from './tools-adapter.ts'
 import { DesktopVaultTransactionManager } from './vault-tx.ts'
 
@@ -97,6 +101,29 @@ const vaultFillSchema = z.object({
   ]),
 })
 
+const securityPolicySchema = z.object({
+  deniedPorts: z.array(z.number().int().min(1).max(65535)),
+  deniedHosts: z.array(z.string().min(1)).optional(),
+})
+
+const browserModeSchema = z.object({
+  mode: z.enum(['headless', 'headed']),
+})
+
+const humanInputRequestSchema = z.strictObject({
+  leaseId: z.number().int().min(1),
+  scopeId: z.string().min(1).max(128),
+  targetId: z.string().min(1),
+  browserEpoch: z.number().int().min(1),
+  action: humanInputActionSchema,
+})
+
+function parseOptionalIntParam(value: string | null): number | undefined {
+  if (value === null || !value.trim()) return undefined
+  if (!/^\d+$/u.test(value.trim())) throw new DesktopDaemonError('invalid_query_param', 400)
+  return Number.parseInt(value.trim(), 10)
+}
+
 async function readBodyBuffer(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
   const chunks: Buffer[] = []
   let total = 0
@@ -143,12 +170,15 @@ export function createDesktopDaemonServer(options: {
   controller: DesktopScopeController
   tools?: DesktopToolsAdapter
   vault?: DesktopVaultTransactionManager
+  screencast?: DesktopScreencastHub
 }) {
   const controller = options.controller
   const tools = options.tools ?? new DesktopToolsAdapter(controller)
   const vault = options.vault ?? new DesktopVaultTransactionManager(controller)
+  const screencast = options.screencast ?? new DesktopScreencastHub(controller)
   const sessions = new Map<string, McpSessionRecord>()
   const sseClients = new Set<ServerResponse>()
+  let unixSocketPath: string | null = null
 
   const onControlEvent = (event: DaemonControlEvent) => {
     const line = `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
@@ -422,6 +452,77 @@ export function createDesktopDaemonServer(options: {
       return
     }
 
+    if (pathname === '/control/security' && method === 'POST') {
+      const body = securityPolicySchema.parse(await readJson(req))
+      controller.setSecurityPolicy(body)
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    if (pathname === '/control/browser-mode' && method === 'GET') {
+      sendJson(res, 200, { mode: controller.getBrowserMode(), browserEpoch: controller.getBrowserEpoch() })
+      return
+    }
+
+    if (pathname === '/control/browser-mode' && method === 'POST') {
+      const body = browserModeSchema.parse(await readJson(req))
+      const result = await controller.switchBrowserMode(body.mode)
+      sendJson(res, 200, { ok: true, ...result })
+      return
+    }
+
+    if (pathname === '/control/screencast' && method === 'GET') {
+      const scopeId = url.searchParams.get('scopeId')?.trim() || 'main'
+      const maxWidth = parseOptionalIntParam(url.searchParams.get('maxWidth'))
+      const maxHeight = parseOptionalIntParam(url.searchParams.get('maxHeight'))
+      const quality = parseOptionalIntParam(url.searchParams.get('quality'))
+      if (controller.localBrowser) {
+        await controller.ensureBrowserReady()
+      }
+      if (abort.signal.aborted || res.writableEnded) return
+      const pending: ScreencastEvent[] = []
+      let streamStarted = false
+      const writeEvent = (event: ScreencastEvent) => {
+        if (res.writableEnded) return
+        res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+      }
+      const unsubscribe = await screencast.subscribe({ scopeId, maxWidth, maxHeight, quality }, (event) => {
+        if (!streamStarted) {
+          pending.push(event)
+          return
+        }
+        writeEvent(event)
+      })
+      if (abort.signal.aborted || res.writableEnded) {
+        unsubscribe()
+        return
+      }
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      })
+      streamStarted = true
+      for (const event of pending) writeEvent(event)
+      pending.length = 0
+      const heartbeat = setInterval(() => {
+        if (!res.writableEnded) res.write(': ping\n\n')
+      }, 15_000)
+      heartbeat.unref()
+      res.on('close', () => {
+        clearInterval(heartbeat)
+        unsubscribe()
+      })
+      return
+    }
+
+    if (pathname === '/control/input' && method === 'POST') {
+      const body = humanInputRequestSchema.parse(await readJson(req))
+      const data = await screencast.dispatchHumanInput(body)
+      sendJson(res, 200, data === undefined ? { ok: true } : { ok: true, data })
+      return
+    }
+
     // --- Cross-UID File Handoff ---
     if (pathname === '/control/files/stage' && method === 'POST') {
       const { scopeId, grantGen } = parseScopeHeaders(req)
@@ -492,11 +593,33 @@ export function createDesktopDaemonServer(options: {
         })
       })
     },
+    async listenUnix(socketPath: string): Promise<{ socketPath: string }> {
+      const dir = dirname(socketPath)
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      await chmod(dir, 0o700).catch(() => undefined)
+      await rm(socketPath, { force: true })
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(socketPath, () => {
+          server.removeListener('error', reject)
+          resolve()
+        })
+      })
+      await chmod(socketPath, 0o600)
+      unixSocketPath = socketPath
+      return { socketPath }
+    },
     async close(): Promise<void> {
       controller.events.off('event', onControlEvent)
+      screencast.close()
       for (const client of sseClients) client.end()
       sseClients.clear()
       await new Promise<void>((resolve) => server.close(() => resolve()))
+      if (unixSocketPath) {
+        const sock = unixSocketPath
+        unixSocketPath = null
+        await rm(sock, { force: true }).catch(() => undefined)
+      }
     },
   }
 }
