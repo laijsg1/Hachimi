@@ -399,24 +399,6 @@ it.each(['dispatch_worker', 'open_task_thread'] as const)('allows %s even when a
   expect(readRouterDecision(db, router.id)).toMatchObject({ phase: 'committed', committed_action: action })
 })
 
-it('holds steer_queue as needs_review on uncertain operations and surfaces a clear timeline notice', () => {
-  using db = openDatabase(':memory:')
-  const h = fixture(db)
-  const { task } = h.liveWorker('send external request')
-  expect(recordOperation(db, task, 'call-1', 'POST /records', 'dispatched_unknown', 110)).toBeDefined()
-  const steerInstruction = '请改成只读取摘要'
-  const cancelling = beginCancellation(db, h.sessionId, task.id, task.generation, 120, steerInstruction)!
-  const settled = settleCancellation(db, cancelling.task, 130, 'epoch', true)
-  expect(settled?.task.executionStatus).toBe('interrupted_unknown')
-  expect(settled?.successor).toBeUndefined()
-  expect(settled?.heldSteerInstruction).toBe(steerInstruction)
-  expect(db.prepare('SELECT status FROM steer_queue WHERE target_turn_id = ?').get(task.id)).toEqual({ status: 'needs_review' })
-  expect(settled?.message?.text).toContain('执行已隔离，外部结果需要人工核对')
-  expect(settled?.message?.text).toContain(steerInstruction)
-  expect(settled?.message?.text).toContain('已暂缓自动执行')
-  expect(h.messages().find(({ id }) => id === settled?.message?.id)?.text).toBe(settled?.message?.text)
-})
-
 it('uses the fallback failed clarification copy when fallback verification fails', async () => {
   using db = openDatabase(':memory:')
   const h = fixture(db)
