@@ -22,8 +22,9 @@ import { sessionCacheV4Schema, sessionCacheV4Version } from './migration-session
 import { sessionCacheV5Schema, sessionCacheV5Version } from './migration-session-cache-v5.ts'
 import { taskThreadsV2Schema, taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { taskThreadsSchema } from './migration-task-threads.ts'
+import { desktopTakeoverSchema, desktopTakeoverVersion } from './migration-desktop-takeover.ts'
 
-export const latestVersion = taskThreadsV2Version
+export const latestVersion = desktopTakeoverVersion
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -53,6 +54,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version <= 21 && target >= sessionCacheV4Version) sessionCacheV4Schema(db)
   if (version <= 22 && target >= sessionCacheV5Version) sessionCacheV5Schema(db)
   if (version <= 23 && target >= taskThreadsV2Version) taskThreadsV2Schema(db)
+  if (version <= 24 && target >= desktopTakeoverVersion) desktopTakeoverSchema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

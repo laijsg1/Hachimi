@@ -5,7 +5,7 @@ import type { QueueLane } from '../db/primary-tasks.ts'
 import type { DesktopLease } from './desktop-lease.ts'
 import type { MemoryBudget } from './memory-budget.ts'
 
-export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget, reserveRouter = () => budget.reserveRouter(sessionId),
+export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget, desktop, reserveRouter = () => budget.reserveRouter(sessionId),
   execute, publishFollower }: {
   db: ReturnType<typeof openDatabase>
   sessionId: string
@@ -59,6 +59,7 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
       }
       if (!claimed) { release(); blocked.push(lane); continue }
       const { task, followers } = claimed
+      if ('waitsSuperseded' in claimed && claimed.waitsSuperseded) desktop?.notifyWaitsChanged()
       if (publishFollower) followers.forEach(publishFollower)
       if (task.sessionId !== sessionId) busyThreads.add(task.sessionId)
       launch(() => execute(task), () => {

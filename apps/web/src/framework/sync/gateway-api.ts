@@ -1,12 +1,13 @@
 import {
-  cronJobSchema, desktopFocusResponseSchema, desktopTicketV2ResponseSchema, desktopViewsResponseSchema,
+  cronJobSchema, desktopFocusResponseSchema, desktopResumeResponseSchema, desktopTicketV2ResponseSchema,
+  desktopViewsResponseSchema, desktopWaitsResponseSchema,
   memoryStateSchema, messageV2Schema, modelCapabilitiesResponseSchema, permissionRequestSchema,
   primaryBootstrapSchema, primaryMessageResponseSchema, taskPanelResponseSchema, sessionConfigSchema,
   turnV2Schema, uploadedAttachmentSchema, v2CapabilitiesSchema, wsTicketSchema, taskSourceSchema,
   taskSourceTitleSchema, taskThreadBootstrapSchema, taskThreadSchema,
 } from '@hachimi/protocol'
 import type {
-  DesktopFocusRequest, DesktopMode, DesktopTicketRequest, PermissionDecision,
+  DesktopCancelWaitRequest, DesktopFocusRequest, DesktopMode, DesktopResumeRequest, DesktopTicketRequest, PermissionDecision,
   PrimaryBootstrap, PrimaryMessageRequest, SessionConfigPatch,
   TaskThread, TaskThreadCompactRequest, TaskThreadCreate, TaskThreadStartRequest,
 } from '@hachimi/protocol'
@@ -51,14 +52,26 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     async desktopViews() {
       return desktopViewsResponseSchema.parse(await request('desktop/views'))
     },
+    async desktopWaits(signal?: AbortSignal) {
+      return desktopWaitsResponseSchema.parse(await request('desktop/waits', { signal }))
+    },
     async desktopTicketV2(params: Omit<DesktopTicketRequest, 'protocol'>) {
       return desktopTicketV2ResponseSchema.parse(await request('desktop/ticket', { method: 'POST', body: { ...params, protocol: 2 } }))
     },
     async desktopFocus(params: DesktopFocusRequest) {
       return desktopFocusResponseSchema.parse(await request('desktop/focus', { method: 'POST', body: params }))
     },
-    async releaseDesktop(deviceId: string, leaseId?: number) {
-      await request('desktop/release', { method: 'POST', body: { deviceId, leaseId } })
+    async releaseDesktop(deviceId: string, leaseId?: number, resumeWaitId?: string) {
+      const body: { deviceId: string; leaseId?: number; resumeWaitId?: string } = { deviceId, leaseId }
+      if (resumeWaitId !== undefined) body.resumeWaitId = resumeWaitId
+      const response = await request('desktop/release', { method: 'POST', body })
+      if (resumeWaitId !== undefined) return desktopResumeResponseSchema.parse(response)
+    },
+    async resumeDesktop(params: DesktopResumeRequest) {
+      return desktopResumeResponseSchema.parse(await request('desktop/resume', { method: 'POST', body: params }))
+    },
+    async cancelDesktopWait(params: DesktopCancelWaitRequest) {
+      await request('desktop/waits/cancel', { method: 'POST', body: params })
     },
     async registerPushToken(token: string) {
       await request('push-tokens', { method: 'POST', body: { token } })

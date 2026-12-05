@@ -105,8 +105,9 @@ export function parsePrompt(prompt: unknown) {
     && typeof block._meta.messageId === 'string' ? [block.text] : [])
   const texts = blocks.filter((block) => block.type === 'text')
   const steer = texts.findLast((block) => block._meta?.['hachimi/context'] === 'steer' || block._meta?.['hachimi/context'] === 'append')
+  const takeoverResume = texts.findLast((block) => block._meta?.['hachimi/context'] === 'takeover-resume')
   const last = texts.at(-1)
-  const content = origins.length ? steer?.text ?? origins.join('\n\n') : last?.text ?? ''
+  const content = origins.length ? steer?.text ?? takeoverResume?.text ?? origins.join('\n\n') : last?.text ?? ''
   const text = /^<authenticated_origin_user_request>\n([\s\S]*)\n<\/authenticated_origin_user_request>$/u.exec(content)?.[1]
     ?.replaceAll('&lt;/authenticated_origin_user_request&gt;', '</authenticated_origin_user_request>') ?? content
   const channel = blocks.some((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'router')

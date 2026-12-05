@@ -1,4 +1,6 @@
 import { ensureTaskChain, taskChainSchemaAvailable, unlockedTaskChain } from './task-chains.ts'
+import { insertTakeoverWaitInTransaction, supersedeTakeoverWaits } from './desktop-takeover-ops.ts'
+import type { PendingDesktopTakeover } from './desktop-takeover-ops.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { settleWorkerDelivery } from './session-bindings.ts'
 import { randomUUID } from 'node:crypto'
@@ -123,8 +125,12 @@ export function claimScheduledTask(db: DatabaseSync, sessionId: string, lane: Qu
   `).get(epoch, now, now, sessionId, sessionId, JSON.stringify(busyThreads))
     if (!row) return
     const task = turnV2From(row)
-    ensureTaskChain(db, task)
-    return { task, followers: [] }
+    const chainId = ensureTaskChain(db, task)
+    const isThread = Boolean(db.prepare('SELECT 1 FROM task_threads WHERE session_id = ?').get(task.sessionId))
+    const waitsSuperseded = (chainId || isThread)
+      ? supersedeTakeoverWaits(db, { ...(chainId ? { chainId } : {}), ...(isThread ? { sessionId: task.sessionId } : {}) }, now) > 0
+      : false
+    return { task, followers: [], waitsSuperseded }
   })
 }
 
@@ -294,6 +300,23 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
   return { task: turnV2From(row), message, permissions, completionNotice }
 }
 
-export function completeTask(db: DatabaseSync, ...args: Parameters<typeof terminalTask> extends [DatabaseSync, ...infer Args] ? Args : never) {
-  return transaction(db, () => terminalTask(db, ...args))
+export function completeTask(
+  db: DatabaseSync,
+  task: Parameters<typeof terminalTask>[1],
+  status: Parameters<typeof terminalTask>[2],
+  now: Parameters<typeof terminalTask>[3],
+  reason: Parameters<typeof terminalTask>[4],
+  reply?: Parameters<typeof terminalTask>[5],
+  deferArchive?: Parameters<typeof terminalTask>[6],
+  compactNotice?: Parameters<typeof terminalTask>[7],
+  takeoverWait?: PendingDesktopTakeover,
+) {
+  return transaction(db, () => {
+    const result = terminalTask(db, task, status, now, reason, reply, deferArchive, compactNotice)
+    if (!result) return
+    const takeoverWaitCreated = status === 'completed' && takeoverWait
+      ? insertTakeoverWaitInTransaction(db, result.task, takeoverWait, now)
+      : false
+    return { ...result, takeoverWaitCreated }
+  })
 }

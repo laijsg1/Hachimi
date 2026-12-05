@@ -1,8 +1,9 @@
 import { expect } from 'vitest'
 import { openDatabase } from '../../src/db/database.ts'
+import { latestVersion } from '../../src/db/migrations.ts'
 
 export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 24 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
   expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 }
@@ -33,6 +34,7 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
   const dispatchChain = db.prepare("SELECT 1 FROM pragma_table_info('worker_dispatches') WHERE name='target_chain_id'").get()
   if (dispatchChain) db.exec('ALTER TABLE worker_dispatches DROP COLUMN target_chain_id')
   db.exec(`
+    DROP TABLE IF EXISTS desktop_takeover_waits;
     DROP TABLE IF EXISTS task_thread_compactions;
     DROP TABLE IF EXISTS worker_handbacks;
     DROP TABLE IF EXISTS session_deliveries;

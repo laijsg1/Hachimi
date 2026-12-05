@@ -19,6 +19,10 @@ import { waitForWorkerExit } from '../acp/worker-lifetime.ts'
 import { interruptPendingModelUsage } from '../db/model-usage.ts'
 import { openDatabase } from '../db/database.ts'
 import { deletePushToken, registerPushToken, sweepSendingDeliveries } from '../db/outbox.ts'
+import {
+  cancelTakeoverWait, expireStaleTakeoverWaits, findTakeoverWait, listActiveTakeoverWaits,
+} from '../db/desktop-takeover.ts'
+import type { ConsumeTakeoverResult, ExpireStaleTakeoverParams } from '../db/desktop-takeover.ts'
 import { claimGateway, readDesktopControllerEpoch, getWorkerPaths, unregisterWorker } from '../db/runtime-state.ts'
 import { createSession, getSession, getSnapshot, listMessages, listSessions } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
@@ -92,6 +96,7 @@ export async function createGateway(options: GatewayOptions) {
   const desktop = options.desktop && createDesktopLease(options.desktop, {
     control: desktopControl, controllerEpoch: readDesktopControllerEpoch(db),
     onStateChanged: revision => events.ephemeral({ type: 'desktop.updated', revision }),
+    onExpireWaits: params => expireStaleTakeoverWaits(db, params),
   })
   const auth = createAuth(options.token, db)
   const runEpoch = randomUUID()
@@ -300,13 +305,31 @@ export async function createGateway(options: GatewayOptions) {
   }
   void agyAuth.probeConfig()
   void desktop?.startDaemonSync(shutdown.signal)
+  const desktopTakeover = desktop ? {
+    listWaits: (now = Date.now()) => listActiveTakeoverWaits(db, now),
+    findWait: (waitId: string) => findTakeoverWait(db, waitId),
+    reconcileWaits: (params: ExpireStaleTakeoverParams) => expireStaleTakeoverWaits(db, params),
+    cancelWait: (waitId: string, now = Date.now()) => {
+      const cancelled = cancelTakeoverWait(db, waitId, now)
+      if (cancelled) desktop.notifyWaitsChanged()
+      return cancelled
+    },
+    resumeWait: (params: {
+      waitId: string
+      scopeId: string
+      daemonInstanceId: string
+      browserEpoch: number
+      scopeIncarnation: number
+      windowAlive: boolean
+    }): { ok: true; turnId: string } | Extract<ConsumeTakeoverResult, { ok: false }> => primary.resumeTakeoverWait(params),
+  } : undefined
   const pairing = createPairingService(db, options, async (id) => {
     auth.disconnect(id)
     desktop?.revoke(id)
     await agyAuth.revoked(id)
   })
   return {
-    auth, agyAuth, pairing, desktop, workbench, taskThreads, broker, apps, ambient,
+    auth, agyAuth, pairing, desktop, desktopTakeover, workbench, taskThreads, broker, apps, ambient,
     vault: {
       ...vaultOps,
       resetLockedStore() {

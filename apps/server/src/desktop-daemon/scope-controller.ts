@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import { chromium, type Browser } from 'playwright-core'
 import { DesktopFileHandoff } from './file-handoff.ts'
 import type { X11WindowController } from './x11-client.ts'
@@ -23,6 +24,7 @@ function stableFingerprint(value: Record<string, unknown>): string {
 }
 
 export class DesktopScopeController extends ScopeWindows {
+  readonly daemonInstanceId = crypto.randomUUID()
   readonly cdpEndpoint: string
   readonly files: DesktopFileHandoff
 
@@ -486,6 +488,7 @@ export class DesktopScopeController extends ScopeWindows {
 
   getStatus(): DaemonStatusSnapshot {
     return {
+      daemonInstanceId: this.daemonInstanceId,
       browserEpoch: this.browserEpoch,
       controllerEpoch: this.controllerEpoch,
       controlSeq: this.controlSeq,
@@ -768,6 +771,7 @@ export class DesktopScopeController extends ScopeWindows {
 
   async close(): Promise<void> {
     this.closed = true
+    this.clearLoadEmitTimers()
     clearInterval(this.evictionTimer)
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)

@@ -15,6 +15,7 @@ export type DesktopControlView = {
 }
 
 export type DesktopControlStatus = {
+  daemonInstanceId?: string
   browserEpoch: number
   controllerEpoch: number
   controlSeq: number
@@ -61,6 +62,7 @@ const viewSchema = z.object({
 })
 
 const statusSchema = z.object({
+  daemonInstanceId: z.string().min(1).optional(),
   browserEpoch: z.number().int(),
   controllerEpoch: z.number().int(),
   controlSeq: z.number().int(),

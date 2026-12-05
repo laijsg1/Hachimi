@@ -1,6 +1,7 @@
 import { settleCancelledRouter } from './router-sessions.ts'
 import type { RouterCancellationProof } from './router-sessions.ts'
 import { ensureTaskChain } from './task-chains.ts'
+import { supersedeTakeoverWaits } from './desktop-takeover.ts'
 import { workerDeliveryUnknown } from './session-bindings.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
@@ -98,9 +99,10 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
   })
   const consume = db.prepare("UPDATE steer_queue SET status = 'consumed', successor_turn_id = ?, updated_at_ms = ? WHERE id = ?")
   for (const row of rows) consume.run(successor.id, now, row.id ?? null)
-  ensureTaskChain(db, successor, task.id)
+  const chainId = ensureTaskChain(db, successor, task.id)
+  const waitsSuperseded = chainId ? supersedeTakeoverWaits(db, { chainId }, now) > 0 : false
   if (task.source === 'routine') continueRoutineRun(db, task.id, successor.id)
-  return successor
+  return { successor, waitsSuperseded }
 }
 
 const uncertainReason = '执行已隔离，外部结果需要人工核对'
@@ -174,9 +176,14 @@ export function settleCancellation(db: DatabaseSync, task: TurnV2, now: number, 
       cancelRouterDecision(db, task, now)
     }
     const heldSteerInstruction = uncertain ? holdPendingSteers(db, task, now, result.message) : undefined
-    const successor = uncertain ? undefined : continueSteer(db, task, now, epoch)
+    const steered = uncertain ? undefined : continueSteer(db, task, now, epoch)
     settleContextEntry(db, task.sessionId, task.userMessageId, now)
-    return { ...result, successor, ...(heldSteerInstruction !== undefined && { heldSteerInstruction }) }
+    return {
+      ...result,
+      successor: steered?.successor,
+      ...(steered?.waitsSuperseded && { waitsSuperseded: true }),
+      ...(heldSteerInstruction !== undefined && { heldSteerInstruction }),
+    }
   })
 }
 

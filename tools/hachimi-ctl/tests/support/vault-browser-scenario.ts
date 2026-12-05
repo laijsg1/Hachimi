@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { vaultEntrySchema } from '@hachimi/protocol'
 import { expect, vi } from 'vitest'
 import { openDatabase } from '../../../../apps/server/src/db/database.ts'
+import { latestVersion } from '../../../../apps/server/src/db/migrations.ts'
 import { generateTotp } from '../../../../apps/server/src/security/totp.ts'
 import { answerApns, localApns } from './apns.ts'
 import { appsGateway } from './apps-gateway.ts'
@@ -119,7 +120,7 @@ export async function auditVaultBrowser() {
   await expect.poll(() => JSON.stringify(apns.requests), wait).toContain('"kind":"done"')
   using db = openDatabase(database)
   expect(db.prepare('SELECT count(*) AS total FROM permission_requests').get()).toEqual({ total: 0 })
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 24 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
   const wirePath = join(root, 'agy-acp-wire.jsonl')
   const wire = await readFile(wirePath, 'utf8')
   const prompts = wire.trim().split('\n').map((line) => JSON.parse(JSON.parse(line).line))
