@@ -16,7 +16,7 @@ import { dispatchL1Schema, evaluateDispatchDegenerates, scoreDispatchL1 } from '
 import type {
   ControlChainObs, ControlTurnObs, DispatchL1Dataset, ReadThreadPairObs, ReminderChainObs,
 } from '../../core/l1-dispatch.ts'
-import { createAgyRuntime } from './agy-runtime.ts'
+import { createAgyRuntime, lastRouterError } from './agy-runtime.ts'
 import type { AgyRuntime } from './agy-runtime.ts'
 import { replyAsksForInput } from './clarification-check.ts'
 import { admit, routerServices, runRouter } from './router-adapter.ts'
@@ -48,8 +48,10 @@ function observeRouterModel(model: RouterModel) {
     try {
       const status = await model(input)
       if (status !== 'completed' && input.signal.reason !== 'proposal_abort') {
+        const caught = lastRouterError(model)
         failureKind = input.signal.reason === 'watchdog' ? 'timeout'
-          : input.signal.reason instanceof Error ? classifyFailure(input.signal.reason) : 'product_error'
+          : input.signal.reason instanceof Error ? classifyFailure(input.signal.reason)
+          : caught !== undefined ? classifyFailure(caught) : 'product_error'
       }
       return status
     } catch (error) {

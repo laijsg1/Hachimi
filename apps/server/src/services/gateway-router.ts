@@ -39,6 +39,7 @@ export type RouterPlatform = {
   compactInstructions?: string
   observe?: RouterCoordObserver
   observePrompt?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['observePrompt']
+  onError?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['onError']
   usageSink?: ModelUsageSink
   onTiming?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['onTiming']
   onNegotiated?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['onNegotiated']

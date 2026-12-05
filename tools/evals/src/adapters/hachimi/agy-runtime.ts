@@ -10,6 +10,13 @@ import {
 import type { AgentExecutor } from '@hachimi/server/evals'
 import { telemetryRecorder } from './usage.ts'
 
+const routerErrorReaders = new WeakMap<object, () => unknown>()
+
+export function lastRouterError(target: unknown): unknown {
+  if ((typeof target !== 'object' && typeof target !== 'function') || target === null) return undefined
+  return routerErrorReaders.get(target)?.()
+}
+
 export class EnvPreflightError extends Error {
   constructor(reason: string) {
     super('ENV_PREFLIGHT_FAILED: ' + reason)
@@ -75,6 +82,7 @@ export async function createAgyRuntime(env: NodeJS.ProcessEnv = process.env) {
     }
     const register = (path: string) => { registered.add(path) }
     const unregister = (path: string) => { registered.delete(path) }
+    const routerErrors = new Map<'coord' | 'zero_tool', unknown>()
     router = await verifiedGatewayRouter({
       executable, directory, sourceHome,
       workerMode: options.localWorker && options.localMode ? 'local' : options.workerSocket ? 'vps' : undefined,
@@ -82,9 +90,16 @@ export async function createAgyRuntime(env: NodeJS.ProcessEnv = process.env) {
       brokerPort: options.brokerPort, reservedPorts: options.routerReservedPorts,
       model: options.routerModelPreference, thought: options.routerThoughtPreference,
       registerProcess: register, unregisterProcess: unregister,
-      observePrompt: (event) => recorder.observe('router', event),
+      observePrompt: (event) => {
+        if (event.kind === 'start' && (event.mode === 'coord' || event.mode === 'zero_tool')) routerErrors.delete(event.mode)
+        recorder.observe('router', event)
+      },
+      onError: (error, { mode }) => { routerErrors.set(mode, error) },
     }, options.routerFingerprint, createMemoryBudget({ maxPhysicalWorkerSlots: 1 }))
     if (!router?.channel.available()) throw new EnvPreflightError('production Router boundary or signature unavailable')
+    routerErrorReaders.set(router.model, () => routerErrors.get('coord'))
+    routerErrorReaders.set(router.microChannel, () => routerErrors.get('zero_tool'))
+    routerErrorReaders.set(router.channel, () => routerErrors.get('coord'))
     const defaultBrokerPort = router.coord.port
     const systemPromptAppend = await readWorkbenchPromptBody()
     const profile = options.localWorker ? await ensureLocalWorkbenchHome(directory, sourceHome) : undefined

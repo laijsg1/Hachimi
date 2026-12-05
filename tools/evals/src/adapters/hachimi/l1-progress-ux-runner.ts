@@ -16,7 +16,7 @@ import {
 import type {
   DirectReplyObs, ProgressUxL1Dataset, RedactionObs, StageTraceObs,
 } from '../../core/l1-progress-ux.ts'
-import { createAgyRuntime } from './agy-runtime.ts'
+import { createAgyRuntime, lastRouterError } from './agy-runtime.ts'
 import { admit, routerServices } from './router-adapter.ts'
 
 const devDatasetPath = fileURLToPath(new URL('../../../datasets/l1/progress-ux-l1.json', import.meta.url))
@@ -63,8 +63,10 @@ async function runDirectReplyCase(
       try {
         const status = await deps.model(input)
         if (status !== 'completed' && input.signal.reason !== 'proposal_abort') {
+          const caught = lastRouterError(deps.model)
           modelFailureKind = input.signal.reason === 'watchdog' ? 'timeout'
-            : input.signal.reason instanceof Error ? classifyFailure(input.signal.reason) : 'product_error'
+            : input.signal.reason instanceof Error ? classifyFailure(input.signal.reason)
+            : caught !== undefined ? classifyFailure(caught) : 'product_error'
         }
         return status
       } catch (error) {

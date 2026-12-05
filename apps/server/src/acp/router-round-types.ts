@@ -72,6 +72,7 @@ export type RouterExecutorOptions = {
   coord?: Pick<RouterCoordServer, 'openConnection'>
   systemPromptAppend?: string
   observePrompt?: PromptObserver
+  onError?: (error: unknown, info: { invocationId: string; mode: RouterRound['mode'] }) => void
   usageSink?: ModelUsageSink
   onTiming?: (timing: { tier: ModelTier; mode: RouterRound['mode']; sessionSetupMs: number; promptMs: number }) => void
   onNegotiated?: (offer: SessionOffer & { sessionId: string; modeId: 'default'; mode: RouterRound['mode']; tier: ModelTier; fallback: RouterFallback[] }) => void

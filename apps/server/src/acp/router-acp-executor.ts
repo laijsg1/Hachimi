@@ -284,6 +284,7 @@ export class RouterAcpExecutor {
     } catch (error) {
       if (!round.sent && error instanceof Error && error.message === 'router_vps_purging') return 'router_vps_purging' as const
       if (error instanceof RequestError) round.terminal = true
+      try { this.options.onError?.(error, { invocationId: round.invocationId, mode: round.mode }) } catch { /* observer is best-effort */ }
       return round.signal.aborted || round.failed ? 'cancelled' as const : 'failed' as const
     } finally {
       const leaseDrained = turnLease ? await turnLease.drain() : true

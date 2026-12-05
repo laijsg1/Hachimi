@@ -199,7 +199,7 @@ export async function startRouterTransport(state: {
   void transport.closed.then(exited, exited).catch(() => undefined)
   signal.throwIfAborted()
   if (opening.mode === 'coord') opening.continuation?.activated?.(proc.usage.processId, proc.generation)
-  const initialized = await client.initialize(AbortSignal.any([signal, death.signal, AbortSignal.timeout(10_000)]))
+  const initialized = await client.initialize(AbortSignal.any([signal, death.signal, AbortSignal.timeout(25_000)]))
   proc.version = initialized.agentInfo?.version ?? null
   return proc
 }

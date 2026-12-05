@@ -13,6 +13,7 @@ import { runRouter } from '../src/adapters/hachimi/router-adapter.ts'
 import type { AgyRuntime } from '../src/adapters/hachimi/agy-runtime.ts'
 import type { DispatchCase, HeartbeatCase } from '../src/contracts/targets.ts'
 import { cli } from '../src/core/cli.ts'
+import { classifyFailure } from '../src/core/failures.ts'
 import { l1Suites } from '../src/core/l1-suite-registry.ts'
 import type { L1Suite } from '../src/core/l1-suite-registry.ts'
 import { storageRoot } from '../src/core/storage.ts'
@@ -266,6 +267,12 @@ test('adapter layer classifies status: failed, TypeError and DOMException timeou
   }
   expect((await evaluateHeartbeat(makeExecutor(async () => 'failed'), hbSample)).failureKind).toBe('product_error')
   expect((await evaluateHeartbeat(makeExecutor(async (input) => { input.onProviderError?.(503); return 'failed' }), hbSample)).failureKind).toBe('environment')
+
+  // 7. classifyFailure recognizes structured ACP RequestError data.status and DOMException TimeoutError
+  expect(classifyFailure(Object.assign(new Error('Internal error'), { code: -32000, data: { status: 429 } }))).toBe('environment')
+  expect(classifyFailure(Object.assign(new Error('Internal error'), { code: -32000, data: { status: 503 } }))).toBe('environment')
+  expect(classifyFailure(Object.assign(new Error('Internal error'), { code: -32000, data: { status: 400 } }))).toBe('product_error')
+  expect(classifyFailure(timeoutError())).toBe('timeout')
 }, 30_000)
 
 test('dev L1 runs persist redacted replies for blind M3 labeling and default CLI to --runs 1', async () => {

@@ -22,7 +22,15 @@ export async function createTarget(name: string, _offlineOnly = false, dispatchC
   // Preflight belongs to the case attempt so its failure receives the same retry
   // and evidence accounting as an unavailable runtime during inference.
   let runtime: AgyRuntime | undefined
-  async function activeRuntime() { return runtime ??= await createAgyRuntime() }
+  let runtimePending: Promise<AgyRuntime> | undefined
+  async function activeRuntime() {
+    if (runtime) return runtime
+    runtimePending ??= createAgyRuntime().then(
+      (created) => { runtime = created; return created },
+      (error) => { runtimePending = undefined; throw error },
+    )
+    return runtimePending
+  }
   const target: Target = {
     triage: async (sample) => triage((await activeRuntime()).router.channel, sample),
     extract: async (sample) => extract((await activeRuntime()).router.channel, sample),
@@ -39,7 +47,11 @@ export async function createTarget(name: string, _offlineOnly = false, dispatchC
       return evaluateHeartbeat(observeWorker(rt, undefined, rt.proactive), sample)
     },
   }
-  return { target, runL1Unit: liveL1Attempt(activeRuntime), memoryJudge: { ...memoryJudgeMetadata(), judge: judgeMemoryBatch }, telemetry: () => runtime?.telemetry ?? [], close: async () => { await runtime?.close() } }
+  return {
+    target, runL1Unit: liveL1Attempt(activeRuntime), memoryJudge: { ...memoryJudgeMetadata(), judge: judgeMemoryBatch },
+    telemetry: () => runtime?.telemetry ?? [],
+    close: async () => { await (runtime ?? await runtimePending?.catch(() => undefined))?.close() },
+  }
 }
 
 export { offlineCheck } from './offline-check.ts'

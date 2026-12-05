@@ -1,6 +1,7 @@
 import type { AmbientInference } from '@hachimi/server/evals'
 import type { FailureKind, OutputMetadata } from '../../contracts/targets.ts'
 import { classifyFailure, ObservedFailure } from '../../core/failures.ts'
+import { lastRouterError } from './agy-runtime.ts'
 
 // Observe the caller's deadline even when the product races the inference against
 // cancellation or catches a rejected inference and returns a fallback.
@@ -18,7 +19,10 @@ export async function withObservedInference<T>(
       const reply = await channel.infer(...args)
       if (reply !== undefined) replies.push(reply)
       if (signal.aborted) onAbort()
-      else if (reply === undefined) failureKind ??= 'environment'
+      else if (reply === undefined) {
+        const caught = lastRouterError(channel)
+        failureKind ??= caught !== undefined ? classifyFailure(caught) : 'environment'
+      }
       else if (accepts && !accepts(reply)) failureKind ??= 'invalid_output'
       return reply
     } catch (error) {

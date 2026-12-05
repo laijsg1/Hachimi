@@ -22,8 +22,19 @@ export function isProviderEnvironmentStatus(status: number | undefined): boolean
   return status === 429 || (status !== undefined && status >= 500)
 }
 
+function extractErrorStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  if ('status' in error && typeof error.status === 'number') return error.status
+  if ('data' in error && typeof error.data === 'object' && error.data !== null
+    && 'status' in error.data && typeof error.data.status === 'number') {
+    return error.data.status
+  }
+  return undefined
+}
+
 export function classifyFailure(error: unknown): FailureKind {
   if (error instanceof ObservedFailure) return error.failureKind
+  if (isProviderEnvironmentStatus(extractErrorStatus(error))) return 'environment'
   const name = error instanceof Error ? error.name
     : typeof error === 'object' && error !== null && 'name' in error ? String(error.name) : ''
   const message = error instanceof Error ? error.message

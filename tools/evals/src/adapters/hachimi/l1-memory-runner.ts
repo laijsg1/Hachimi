@@ -13,7 +13,7 @@ import type { AmbientInference } from '@hachimi/server/evals'
 import type { ExtractCase, FailureKind, MemoryCategory } from '../../contracts/targets.ts'
 import { evaluateMemoryDegenerates, memoryL1Schema, scoreMemoryL1 } from '../../core/l1-memory.ts'
 import type { MemoryL1Dataset, MemoryToExtractObs, OverflowRecallObs, RevisionObs } from '../../core/l1-memory.ts'
-import { createAgyRuntime } from './agy-runtime.ts'
+import { createAgyRuntime, lastRouterError } from './agy-runtime.ts'
 import { extract as runExtractAdapter } from './ambient-adapter.ts'
 import { admit, routerServices } from './router-adapter.ts'
 
@@ -83,8 +83,10 @@ async function askColdRouterOnDb(
         ...(args.turnLease && { turnLease: { ...args.turnLease, tool: coord ? args.turnLease.tool : observe(args.turnLease.tool) } }),
       })
       if (status !== 'completed' && args.signal.reason !== 'proposal_abort') {
+        const caught = lastRouterError(deps.model)
         modelFailureKind = args.signal.reason === 'watchdog' ? 'timeout'
-          : args.signal.reason instanceof Error ? classifyFailure(args.signal.reason) : 'product_error'
+          : args.signal.reason instanceof Error ? classifyFailure(args.signal.reason)
+          : caught !== undefined ? classifyFailure(caught) : 'product_error'
       }
       return status
     } catch (error) {

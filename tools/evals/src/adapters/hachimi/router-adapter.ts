@@ -12,6 +12,7 @@ import {
 } from '@hachimi/server/evals'
 import type { DispatchCase, DispatchResult, IntentCase, IntentResult, FailureKind, WorkerRef } from '../../contracts/targets.ts'
 import type { AmbientInference } from '@hachimi/server/evals'
+import { lastRouterError } from './agy-runtime.ts'
 import type { AgyRuntime } from './agy-runtime.ts'
 
 import { classifyFailure } from '../../core/failures.ts'
@@ -131,8 +132,10 @@ async function runRouter(runtime: RouterRuntime, sample: DispatchCase, route: 'r
         }
         const status = await runtime.router.model(callInput)
         if (status !== 'completed' && callInput.signal.reason !== 'proposal_abort') {
+          const caught = lastRouterError(runtime.router.model)
           failureKind = isTimeoutReason(callInput.signal.reason) ? 'timeout'
-            : callInput.signal.reason instanceof Error ? classifyFailure(callInput.signal.reason) : 'product_error'
+            : callInput.signal.reason instanceof Error ? classifyFailure(callInput.signal.reason)
+            : caught !== undefined ? classifyFailure(caught) : 'product_error'
         }
         return status
       } catch (error) {
