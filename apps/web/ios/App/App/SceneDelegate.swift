@@ -52,7 +52,7 @@ class HachimiViewController: CAPBridgeViewController {
 class HachimiKeychain: CAPPlugin, CAPBridgedPlugin {
     let identifier = "HachimiKeychain"
     let jsName = "HachimiKeychain"
-    let pluginMethods = [
+    let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "readBearer", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "writeBearer", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readRemoteProfile", returnType: CAPPluginReturnPromise),
@@ -148,14 +148,14 @@ class HachimiKeychain: CAPPlugin, CAPBridgedPlugin {
 class HachimiPairingScanner: CAPPlugin, CAPBridgedPlugin {
     let identifier = "HachimiPairingScanner"
     let jsName = "HachimiPairingScanner"
-    let pluginMethods = [CAPPluginMethod(name: "scanPairingCode", returnType: CAPPluginReturnPromise)]
+    let pluginMethods: [CAPPluginMethod] = [CAPPluginMethod(name: "scanPairingCode", returnType: CAPPluginReturnPromise)]
 
     @objc func scanPairingCode(_ call: CAPPluginCall) {
         AVCaptureDevice.requestAccess(for: .video) { granted in
             DispatchQueue.main.async {
                 guard granted else { return call.reject("无法使用相机") }
                 guard let host = self.bridge?.viewController, host.presentedViewController == nil,
-                      let scanner = HachimiScannerController() else {
+                      let scanner = HachimiScannerController(scanner: ()) else {
                     return call.reject("无法打开扫码相机")
                 }
                 scanner.modalPresentationStyle = .fullScreen
@@ -175,7 +175,7 @@ class HachimiScannerController: UIViewController, AVCaptureMetadataOutputObjects
     private var preview: AVCaptureVideoPreviewLayer?
     var complete: ((String?) -> Void)?
 
-    init?() {
+    init?(scanner _: Void) {
         super.init(nibName: nil, bundle: nil)
         guard let camera = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: camera), capture.canAddInput(input) else { return nil }
@@ -242,7 +242,7 @@ class HachimiScannerController: UIViewController, AVCaptureMetadataOutputObjects
 class HachimiBrowser: CAPPlugin, CAPBridgedPlugin {
     let identifier = "HachimiBrowser"
     let jsName = "HachimiBrowser"
-    let pluginMethods = [CAPPluginMethod(name: "open", returnType: CAPPluginReturnPromise)]
+    let pluginMethods: [CAPPluginMethod] = [CAPPluginMethod(name: "open", returnType: CAPPluginReturnPromise)]
 
     @objc func open(_ call: CAPPluginCall) {
         guard let value = call.getString("url"), let url = URL(string: value),
