@@ -1,3 +1,4 @@
+import { ChevronRight, Folder } from 'lucide-react'
 import type { TaskThread } from '@hachimi/protocol'
 import { Drawer } from '../framework/components/Drawer.tsx'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
@@ -7,35 +8,59 @@ export function isActiveTaskThread(thread: Pick<TaskThread, 'status'>) {
   return thread.status === 'running' || thread.status === 'queued' || thread.status === 'awaiting_permission'
 }
 
-function ThreadButton({ thread, current, onClick }: { thread: TaskThread; current?: string; onClick: () => void }) {
+function ThreadButton({ thread, current, variant, onClick }: {
+  thread: TaskThread
+  current?: string
+  variant: 'sheet' | 'drawer'
+  onClick: () => void
+}) {
   const detail = thread.statusLabel ? `${taskThreadStatus[thread.status]} · ${thread.statusLabel}` : taskThreadStatus[thread.status]
+  const drawer = variant === 'drawer'
   return (
-    <button type="button" className="task-thread-pill" aria-current={thread.sessionId === current || undefined} aria-description={detail} onClick={onClick}
-      title={thread.title + ' · ' + detail}>
+    <button
+      type="button"
+      className={drawer ? 'drawer-thread-row' : 'task-thread-pill'}
+      aria-current={thread.sessionId === current || undefined}
+      aria-description={detail}
+      onClick={onClick}
+      title={thread.title + ' · ' + detail}
+    >
       <span className="task-thread-indicator" data-status={thread.status} aria-hidden="true" />
-      <span className="truncate">{thread.title}</span>
+      <span className={drawer ? 'min-w-0 flex-1 truncate text-start' : 'truncate'}>{thread.title}</span>
+      {drawer && <ChevronRight size={15} strokeWidth={1.75} className="drawer-thread-chevron" aria-hidden="true" />}
     </button>
   )
 }
 
-export function ThreadGroups({ threads, current, onClose }: { threads: readonly TaskThread[]; current?: string; onClose: () => void }) {
+export function ThreadGroups({ threads, current, variant = 'sheet', onClose }: {
+  threads: readonly TaskThread[]
+  current?: string
+  variant?: 'sheet' | 'drawer'
+  onClose: () => void
+}) {
   const groups = new Map<string | null, TaskThread[]>()
   for (const thread of threads) {
     const items = groups.get(thread.cwd)
     if (items) items.push(thread)
     else groups.set(thread.cwd, [thread])
   }
-  return [...groups].map(([cwd, items]) => (
-    <section className="task-thread-group" key={cwd} aria-label={repoName(cwd)}>
-      {(groups.size > 1 || cwd) && <h3 title={cwd ?? undefined}>📁 {repoName(cwd)}</h3>}
-      {items.map((thread) => (
-        <ThreadButton key={thread.sessionId} thread={thread} current={current} onClick={() => {
-          onClose()
-          conversationActions.openThread(thread.sessionId)
-        }} />
-      ))}
-    </section>
-  ))
+  const drawer = variant === 'drawer'
+  return [...groups].map(([cwd, items]) => {
+    const buttons = items.map((thread) => (
+      <ThreadButton key={thread.sessionId} thread={thread} current={current} variant={variant} onClick={() => {
+        onClose()
+        conversationActions.openThread(thread.sessionId)
+      }} />
+    ))
+    return (
+      <section className={drawer ? 'drawer-thread-group' : 'task-thread-group'} key={cwd} aria-label={repoName(cwd)}>
+        {(groups.size > 1 || cwd) && (drawer
+          ? <h4 className="drawer-thread-repo" title={cwd ?? undefined}><Folder size={13} strokeWidth={1.75} aria-hidden="true" /><span className="truncate">{repoName(cwd)}</span></h4>
+          : <h3 title={cwd ?? undefined}>📁 {repoName(cwd)}</h3>)}
+        {drawer ? <div className="drawer-thread-card">{buttons}</div> : buttons}
+      </section>
+    )
+  })
 }
 
 export function TaskThreadSheet({ threads, current, onClose }: { threads: TaskThread[]; current?: string; onClose: () => void }) {

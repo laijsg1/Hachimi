@@ -26,7 +26,9 @@ export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose
     if (inline) element?.show()
     else {
       element?.showModal()
-      element?.querySelector<HTMLElement>('[data-dialog-initial-focus]')?.focus({ preventScroll: true })
+      const initialFocus = element?.querySelector<HTMLElement>('[data-dialog-initial-focus]')
+      if (initialFocus) initialFocus.focus({ preventScroll: true })
+      else element?.focus({ preventScroll: true })
     }
     return () => {
       element?.close()
@@ -38,6 +40,7 @@ export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose
     <dialog
       className="dot-drawer"
       ref={dialog}
+      tabIndex={-1}
       data-side={side}
       data-full={full || undefined}
       data-sidebar={sidebar ? true : undefined}
@@ -51,8 +54,8 @@ export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose
         {sidebar}
         <header className="drawer-header flex items-center justify-between gap-4 px-5 py-3">
           <h2 id={heading} className="text-base font-semibold">{title}</h2>
-          <Button type="button" variant="ghost" size="icon" className="size-11 rounded-full" aria-label="关闭" onClick={onClose}>
-            <X size={16} strokeWidth={1.65} aria-hidden="true" />
+          <Button type="button" variant="ghost" size="icon" className="drawer-close size-11 rounded-full" aria-label="关闭" onClick={onClose}>
+            <X size={16} strokeWidth={1.75} aria-hidden="true" />
           </Button>
         </header>
         <div key={contentKey} className="drawer-content min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</div>

@@ -34,14 +34,14 @@
   letter-spacing: -0.025em;
 }
 
-.drawer-header button {
-  width: 30px;
-  height: 30px;
+.drawer-header button.drawer-close {
+  width: 32px;
+  height: 32px;
   color: var(--muted-foreground);
-  transition: background 120ms ease, color 120ms ease;
+  transition: background 120ms ease, color 120ms ease, transform 120ms ease;
 }
 
-.drawer-header button:hover {
+.drawer-header button.drawer-close:hover {
   color: var(--foreground);
 }
 

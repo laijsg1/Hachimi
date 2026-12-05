@@ -108,6 +108,7 @@ test('iPhone full screen, edge back and keyboard safe layout, with archived cold
   await expect(page.locator('.header-threads')).toHaveCount(0)
   expect(await gesture(primary.locator('.dot-scroll'), -165, 2, false, 240)).toBe(true)
   const drawer = page.getByRole('dialog', { name: '任务与子会话' })
+  await expect(drawer.getByRole('button', { name: '关闭', exact: true })).not.toBeFocused()
   await drawer.getByRole('button', { name: '查看 ' + fresh.title, exact: true })
     .or(drawer.getByRole('button', { name: fresh.title, exact: true })).first().click()
   await expect(input).toHaveValue('子会话草稿')
@@ -183,6 +184,7 @@ test.describe('iPhone 后台任务抽屉与居中顶栏', () => {
     // 正文区域任意水平位置左滑即可打开右侧抽屉
     await swipe(200, 320, -140)
     await expect(drawer.getByRole('region', { name: '流式调研', exact: true })).toBeVisible()
+    await expect(drawer.getByRole('button', { name: '关闭', exact: true })).not.toBeFocused()
     const drawerDesktop = drawer.getByRole('button', { name: '云电脑', exact: true })
     await expect(drawerDesktop).toBeVisible()
     await expect(drawer).toHaveCSS('transform', 'none')

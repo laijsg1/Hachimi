@@ -208,19 +208,47 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--muted-foreground);
+  background: color-mix(in srgb, var(--muted-foreground) 48%, transparent);
+}
+
+.task-thread-indicator[data-status="running"] {
+  background: #22a06b;
+}
+
+.task-thread-indicator:is([data-status="queued"], [data-status="waiting"]) {
+  background: #2b74e8;
 }
 
 .task-thread-indicator[data-status="awaiting_permission"] {
   background: #e78b26;
 }
 
-.task-thread-indicator:is([data-status="running"], [data-status="queued"]) {
-  background: #44a279;
+.task-thread-indicator[data-status="pending_start"] {
+  background: #6c5ce7;
 }
 
-.task-thread-indicator[data-status="pending_start"] {
-  background: var(--primary);
+.task-thread-indicator:is([data-status="cancelling"], [data-status="failed"]) {
+  background: #c93b49;
+}
+
+:root[data-theme="dark"] .task-thread-indicator[data-status="running"] {
+  background: #4ad292;
+}
+
+:root[data-theme="dark"] .task-thread-indicator:is([data-status="queued"], [data-status="waiting"]) {
+  background: #69a8ff;
+}
+
+:root[data-theme="dark"] .task-thread-indicator[data-status="awaiting_permission"] {
+  background: #f5a648;
+}
+
+:root[data-theme="dark"] .task-thread-indicator[data-status="pending_start"] {
+  background: #9b8cff;
+}
+
+:root[data-theme="dark"] .task-thread-indicator:is([data-status="cancelling"], [data-status="failed"]) {
+  background: #ff878f;
 }
 
 .task-launcher {

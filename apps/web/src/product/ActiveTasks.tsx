@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowUpRight, ChevronRight, Clock3, CornerDownLeft, Monitor, Square } from 'lucide-react'
+import { ArrowUpRight, ChevronRight, Clock3, CornerDownLeft, Folder, Monitor, Square } from 'lucide-react'
 import type { DotState, MessageV2, TaskThread, TurnV2 } from '@hachimi/protocol'
 import { Drawer } from '../framework/components/Drawer.tsx'
 import { useElapsed } from '../framework/components/use-elapsed.ts'
@@ -30,11 +30,14 @@ export function taskTitle(task: TurnV2, messages: ReadonlyMap<string, MessageV2>
   return message?.text.trim().split('\n')[0]?.slice(0, 64) || message?.attachments[0]?.name || task.title + ' · ' + task.id.slice(0, 8)
 }
 
-function taskStatus(task: TurnV2, dot?: DotState) {
-  if (task.executionStatus === 'cancelling') return '取消中'
-  if (task.hasPendingApproval || dot?.status === 'awaiting_permission') return '待确认'
-  if (dot?.status === 'working' && dot.label.includes('等待云电脑')) return '等待云电脑'
-  return task.executionStatus === 'queued' ? '排队中' : '执行中'
+type TaskStatusKey = 'running' | 'queued' | 'waiting' | 'awaiting_permission' | 'cancelling'
+
+function taskStatus(task: TurnV2, dot?: DotState): { key: TaskStatusKey; label: string } {
+  if (task.executionStatus === 'cancelling') return { key: 'cancelling', label: '取消中' }
+  if (task.hasPendingApproval || dot?.status === 'awaiting_permission') return { key: 'awaiting_permission', label: '待确认' }
+  if (dot?.status === 'working' && dot.label.includes('等待云电脑')) return { key: 'waiting', label: '等待云电脑' }
+  if (task.executionStatus === 'queued') return { key: 'queued', label: '排队中' }
+  return { key: 'running', label: '执行中' }
 }
 
 function TaskCapsule({ task, connected, dots, titles, onAction, now }: Interactions & { task: TurnV2; now: number }) {
@@ -42,6 +45,7 @@ function TaskCapsule({ task, connected, dots, titles, onAction, now }: Interacti
   const [instruction, setInstruction] = useState('')
   const [busy, setBusy] = useState(false)
   const dot = dots[task.id]
+  const status = taskStatus(task, dot)
   const title = titles.get(task.id) ?? task.title
   const elapsed = Math.max(0, now - task.startedAtMs, dot?.status === 'working' ? dot.elapsedMs : 0)
   const seconds = Math.floor(elapsed / 1000)
@@ -61,10 +65,18 @@ function TaskCapsule({ task, connected, dots, titles, onAction, now }: Interacti
   }
 
   return (
-    <section className="task-capsule" aria-label={title} data-task-id={task.id} data-generation={task.generation}>
-      <div className="task-capsule-summary">
-        <span className="truncate font-medium" title={title}>{title}</span>
-        <span className="task-status">{task.executionStatus === 'queued' && <PixelArt name="loading" />}{taskStatus(task, dot)}</span>
+    <section className="task-capsule" aria-label={title} data-task-id={task.id} data-generation={task.generation} data-status={status.key}>
+      <div className="task-capsule-head">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span className="task-thread-indicator" data-status={status.key} aria-hidden="true" />
+          <span className="truncate text-sm font-medium text-foreground" title={title}>{title}</span>
+        </div>
+        <span className="task-status" data-status={status.key}>{task.executionStatus === 'queued' && <PixelArt name="loading" />}{status.label}</span>
+      </div>
+      {dot?.status === 'working' && (
+        <p className="task-capsule-detail truncate text-xs text-muted-foreground" title={dot.label}>{dot.label}</p>
+      )}
+      <div className="task-capsule-foot">
         <span className="task-elapsed"><Clock3 aria-hidden="true" size={13} />{time}</span>
         <div className="task-actions">
           <Button type="button" variant="ghost" size="sm" disabled={disabled}
@@ -74,11 +86,8 @@ function TaskCapsule({ task, connected, dots, titles, onAction, now }: Interacti
             onClick={() => setSteering(!steering)}><CornerDownLeft aria-hidden="true" />插话</Button>
         </div>
       </div>
-      {dot?.status === 'working' && (
-        <p className="truncate px-1 text-xs text-muted-foreground" title={dot.label}>{dot.label}</p>
-      )}
       {steering && (
-        <form className="flex gap-1" onSubmit={(event) => { event.preventDefault(); void act(instruction.trim()) }}>
+        <form className="mt-2 flex gap-1" onSubmit={(event) => { event.preventDefault(); void act(instruction.trim()) }}>
           <input className="dot-field flex-1" aria-label="插话内容" placeholder="告诉这个任务接下来做什么"
             value={instruction} dir="auto" maxLength={32768} disabled={steerDisabled}
             onChange={(event) => setInstruction(event.currentTarget.value)} />
@@ -94,23 +103,26 @@ function SubThreadCapsule({ thread, onView }: { thread: TaskThread; onView: () =
   const statusLabel = awaiting ? '待确认' : taskThreadStatus[thread.status]
   return (
     <section className="task-capsule" aria-label={thread.title} data-thread-id={thread.sessionId} data-status={thread.status}>
-      <div className="task-capsule-summary">
-        <div className="flex min-w-0 items-center gap-1.5">
+      <div className="task-capsule-head">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <span className="task-thread-indicator" data-status={thread.status} aria-hidden="true" />
-          <span className="truncate font-medium" title={thread.title}>{thread.title}</span>
-          {thread.cwd && <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline" title={thread.cwd}>· {repoName(thread.cwd)}</span>}
+          <span className="truncate text-sm font-medium text-foreground" title={thread.title}>{thread.title}</span>
         </div>
         <span className="task-status" data-status={thread.status}>{statusLabel}</span>
-        <span />
+      </div>
+      {thread.statusLabel && (
+        <p className="task-capsule-detail truncate text-xs text-muted-foreground" title={thread.statusLabel}>{thread.statusLabel}</p>
+      )}
+      <div className="task-capsule-foot">
+        {thread.cwd
+          ? <span className="task-capsule-repo" title={thread.cwd}><Folder size={12} strokeWidth={1.75} aria-hidden="true" /><span className="truncate">{repoName(thread.cwd)}</span></span>
+          : <span />}
         <div className="task-actions">
           <Button type="button" variant="ghost" size="sm" aria-label={'查看 ' + thread.title} onClick={onView}>
             <span>查看</span><ArrowUpRight aria-hidden="true" />
           </Button>
         </div>
       </div>
-      {thread.statusLabel && (
-        <p className="truncate px-1 text-xs text-muted-foreground" title={thread.statusLabel}>{thread.statusLabel}</p>
-      )}
     </section>
   )
 }
@@ -133,7 +145,7 @@ export function TaskDrawer({ page, onClose, interaction, messages, taskThreads =
   const empty = page.tasks !== null && page.total === 0 && taskThreads.length === 0
   return (
     <Drawer title="任务与子会话" side="right" swipeToClose onClose={onClose}>
-      <div className="space-y-4 px-4 pb-4">
+      <div className="drawer-sections space-y-4 px-4 pb-6">
         {!desktop && desktopScreen && (
           <button
             type="button"
@@ -160,7 +172,7 @@ export function TaskDrawer({ page, onClose, interaction, messages, taskThreads =
         {Boolean(page.tasks?.length) && (
           <section aria-label="后台任务" className="space-y-2">
             {(activeThreads.length > 0 || pendingThreads.length > 0 || recentThreads.length > 0) && (
-              <h3 className="text-xs font-semibold text-muted-foreground">后台任务</h3>
+              <h3 className="drawer-section-title">后台任务</h3>
             )}
             {page.tasks?.map((task) => (
               <TaskCapsule key={task.id} task={task} {...interaction} titles={titles} now={now} />
@@ -175,7 +187,7 @@ export function TaskDrawer({ page, onClose, interaction, messages, taskThreads =
         )}
         {activeThreads.length > 0 && (
           <section aria-label="进行中子会话" className="space-y-2">
-            <h3 className="text-xs font-semibold text-muted-foreground">进行中子会话</h3>
+            <h3 className="drawer-section-title">进行中子会话</h3>
             {activeThreads.map((thread) => (
               <SubThreadCapsule key={thread.sessionId} thread={thread} onView={() => {
                 onClose()
@@ -186,7 +198,7 @@ export function TaskDrawer({ page, onClose, interaction, messages, taskThreads =
         )}
         {pendingThreads.length > 0 && (
           <section aria-label="待启动子会话" className="space-y-2">
-            <h3 className="text-xs font-semibold text-muted-foreground">待启动子会话</h3>
+            <h3 className="drawer-section-title">待启动子会话</h3>
             {pendingThreads.map((thread) => (
               <SubThreadCapsule key={thread.sessionId} thread={thread} onView={() => {
                 onClose()
@@ -197,8 +209,8 @@ export function TaskDrawer({ page, onClose, interaction, messages, taskThreads =
         )}
         {recentThreads.length > 0 && (
           <section aria-label="近期子会话" className="space-y-2">
-            <h3 className="text-xs font-semibold text-muted-foreground">近期子会话</h3>
-            <ThreadGroups threads={recentThreads} current={selectedThread} onClose={onClose} />
+            <h3 className="drawer-section-title">近期子会话</h3>
+            <ThreadGroups threads={recentThreads} current={selectedThread} variant="drawer" onClose={onClose} />
           </section>
         )}
       </div>
