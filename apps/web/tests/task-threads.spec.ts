@@ -280,7 +280,13 @@ test('groups recent threads by repository inside the unified 任务与子会话 
     await trigger.click()
   }
   const drawer = page.getByRole('dialog', { name: '任务与子会话' })
+  await expect(drawer.getByRole('button', { name: '关闭', exact: true })).not.toBeFocused()
   const recentSection = drawer.getByRole('region', { name: '近期子会话' })
+  const [headerBox, recentHeadingBox] = await Promise.all([
+    drawer.locator('.drawer-header').boundingBox(),
+    recentSection.getByRole('heading', { name: '近期子会话', exact: true }).boundingBox(),
+  ])
+  expect(recentHeadingBox!.y).toBeGreaterThanOrEqual(headerBox!.y + headerBox!.height)
   await expect(recentSection.getByRole('button')).toHaveCount(5)
   if (repo) {
     await expect(recentSection.getByRole('region', { name: 'demo-repo' })).toContainText(olderA.title)

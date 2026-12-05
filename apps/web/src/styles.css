@@ -43,7 +43,7 @@
   --background: #ffffff;
   --dot-assistant: #f2f2f4;
   --card: #fff;
-  --dot-sidebar: #f9f9fa;
+  --dot-sidebar: #f6f6f8;
   --secondary: #f3f3f5;
   --muted: var(--secondary);
   --accent: #eaeaef;
@@ -66,6 +66,7 @@
   --emblem: #171719;
   --glass: rgba(255, 255, 255, 0.92);
   --overlay: rgba(20, 20, 22, 0.46);
+  --drawer-overlay: rgba(15, 15, 18, 0.22);
   --screen-background: #111113;
   --clear: transparent;
   --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.04), 0 3px 10px rgba(0, 0, 0, 0.04);
@@ -107,6 +108,7 @@
   --switch-track: #444448;
   --glass: rgba(27, 27, 30, 0.86);
   --overlay: rgba(0, 0, 0, 0.6);
+  --drawer-overlay: rgba(0, 0, 0, 0.48);
   --shadow-soft: 0 1px 3px rgba(0, 0, 0, 0.26);
   --shadow-raised: 0 2px 4px rgba(0, 0, 0, 0.22), 0 8px 24px rgba(0, 0, 0, 0.36);
   --shadow-dialog: 0 24px 72px rgba(0, 0, 0, 0.58), 0 0 0 0.5px var(--border);
@@ -264,14 +266,17 @@ button:not(:disabled) {
 }
 
 .dot-drawer {
+  --drawer-surface: var(--background);
   position: absolute;
   inset-block: 0;
   max-width: none;
   max-height: none;
-  width: min(90vw, 23rem);
+  width: min(88vw, 23rem);
   height: 100%;
   margin: 0;
-  background: var(--background);
+  padding: 0;
+  border: 0;
+  background: var(--drawer-surface);
   color: var(--foreground);
   padding-top: env(safe-area-inset-top);
   padding-bottom: env(safe-area-inset-bottom);
@@ -279,10 +284,77 @@ button:not(:disabled) {
   box-shadow: var(--shadow-raised);
 }
 
+.dot-drawer:focus {
+  outline: none;
+}
+
 .dot-drawer[data-side="right"] {
   --drawer-entry: 100%;
+  --drawer-surface: var(--dot-sidebar);
   inset-inline: auto 0;
   padding-right: env(safe-area-inset-right);
+}
+
+.dot-drawer[data-side="right"]:not([data-inline]):not([data-full]) {
+  --drawer-header-height: calc(env(safe-area-inset-top) + 58px);
+  padding-top: 0;
+  border-inline-start: 1px solid var(--border);
+  border-radius: 22px 0 0 22px;
+  overflow: hidden;
+  box-shadow: var(--shadow-dialog);
+}
+
+.dot-drawer[data-side="right"]:not([data-inline]):not([data-full]) .drawer-layout {
+  position: relative;
+}
+
+.dot-drawer[data-side="right"]:not([data-inline]):not([data-full]) .drawer-header {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 2;
+  min-height: var(--drawer-header-height);
+  padding: calc(env(safe-area-inset-top) + 10px) 16px 12px 20px;
+}
+
+.dot-drawer[data-side="right"]:not([data-inline]):not([data-full]) .drawer-header::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -10px;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    var(--drawer-surface) 0%,
+    color-mix(in srgb, var(--drawer-surface) 84%, transparent) 56%,
+    var(--clear) 100%
+  );
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  backdrop-filter: blur(18px) saturate(180%);
+  mask-image: linear-gradient(to bottom, var(--emblem) 46%, var(--clear) 100%);
+}
+
+.dot-drawer[data-side="right"]:not([data-inline]):not([data-full]) .drawer-content {
+  padding-top: calc(var(--drawer-header-height) + 12px);
+  scroll-padding-top: calc(var(--drawer-header-height) + 12px);
+  overscroll-behavior: contain;
+}
+
+.dot-drawer[data-side="right"]:not([data-inline]):not([data-full]) .drawer-close {
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border);
+  background: var(--glass);
+  color: var(--muted-foreground);
+  box-shadow: var(--shadow-soft);
+}
+
+.dot-drawer[data-side="right"]:not([data-inline]):not([data-full]) .drawer-close:hover {
+  background: var(--card);
+  color: var(--foreground);
+}
+
+.dot-drawer[data-side="right"]:not([data-inline]):not([data-full]) .drawer-close:active {
+  transform: scale(0.95);
 }
 
 .dot-drawer[data-swipe-to-close] {
@@ -292,7 +364,19 @@ button:not(:disabled) {
 .dot-drawer::backdrop {
   position: fixed;
   inset: 0;
-  background: var(--overlay);
+  background-color: var(--drawer-overlay);
+  -webkit-backdrop-filter: blur(8px) saturate(140%);
+  backdrop-filter: blur(8px) saturate(140%);
+}
+
+.dot-drawer[data-side="right"]::backdrop {
+  background-image: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--background) 82%, transparent) 0,
+    transparent calc(env(safe-area-inset-top) + 42px)
+  );
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  backdrop-filter: blur(12px) saturate(160%);
 }
 
 @layer components {
