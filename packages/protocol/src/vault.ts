@@ -3,7 +3,7 @@ import { z } from 'zod'
 const identifier = z.string().uuid()
 const label = z.string().trim().min(1).max(160).regex(/^[^\u0000-\u001f\u007f]+$/u)
 const password = z.string().min(1).max(8192)
-const secret = z.string().regex(/^[\x21-\x7e]{1,8192}$/u)
+const secret = z.string().min(1).max(8192).regex(/^[\x21-\x7e]+$/u)
 export const vaultTotpSeedSchema = z.string().max(1024).transform((value) => value.replace(/[\s-]/gu, ''))
   .pipe(z.string().max(256).regex(/^[A-Za-z2-7]+={0,6}$/u)).transform((value) => value.toUpperCase()).refine((value) => {
   const raw = value.replace(/=+$/u, '')

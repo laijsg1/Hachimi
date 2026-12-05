@@ -20,6 +20,7 @@ import { createGatewayEvents } from '../src/services/gateway-events.ts'
 import { createBrokerGrants } from '../src/services/broker-grants.ts'
 import { createConnectorDiscovery, discoveryDefinitions, discoveryServerName } from '../src/services/broker-discovery.ts'
 import { createMcpBroker, selectWithDiscovery } from '../src/services/mcp-broker.ts'
+import { createWorkbenchTools } from '../src/services/workbench-tools.ts'
 import { selectBrokerTools, selectToolsWithHydrogen } from '../src/services/broker-tool-budget.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createTurnProgress } from '../src/services/turn-progress.ts'
@@ -704,4 +705,24 @@ it('governs only one mounted worker tool under its stable or decorated name', ()
   expect(mountedWorkerTool(tools, 'mcp_hachimi_desktop_deadbeef_browser_click')).toBe(false)
   expect(mountedWorkerTool(tools, 'mcp_hachimi_coord_lookup')).toBe(false)
   expect(mountedWorkerTool(tools, 'mcp_' + account + '_recall_context')).toBe(false)
+})
+
+it('emits RE2-safe JSON Schema patterns across all workbench MCP tools', () => {
+  const stub = new Proxy({}, { get: () => () => ({}) }) as never
+  const tools = createWorkbenchTools(stub, stub, randomUUID(), stub, stub, stub)
+  const patterns: Array<{ path: string; pattern: string }> = []
+  function walk(node: unknown, path: string) {
+    if (!node || typeof node !== 'object') return
+    if ('pattern' in node && typeof node.pattern === 'string') patterns.push({ path, pattern: node.pattern })
+    for (const [key, value] of Object.entries(node)) walk(value, path + '/' + key)
+  }
+  for (const [name, entry] of tools) walk(entry.definition.inputSchema, name)
+  expect(patterns.length).toBeGreaterThan(0)
+  for (const { path, pattern } of patterns) {
+    expect(pattern, path).not.toMatch(/\(\?[=!<]/u)
+    for (const match of pattern.matchAll(/\{(\d+)(?:,(\d*))?\}/gu)) {
+      expect(Number(match[1]), path + ' ' + match[0]).toBeLessThanOrEqual(1000)
+      if (match[2]) expect(Number(match[2]), path + ' ' + match[0]).toBeLessThanOrEqual(1000)
+    }
+  }
 })

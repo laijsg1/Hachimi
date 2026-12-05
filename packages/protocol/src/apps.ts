@@ -13,7 +13,7 @@ export const appToolSchema = z.strictObject({
 })
 export const appCredentialSchema = z.strictObject({
   header: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,127}$/u),
-  value: z.string().regex(/^[\x21-\x7e][\x20-\x7e]{0,8191}$/u),
+  value: z.string().min(1).max(8192).regex(/^[\x21-\x7e][\x20-\x7e]*$/u),
 })
 export const mcpDraftInputSchema = z.strictObject({
   label, endpoint: appHttpsUrlSchema, credential: appCredentialSchema.optional(),
