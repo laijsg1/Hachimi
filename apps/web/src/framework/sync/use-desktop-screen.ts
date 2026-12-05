@@ -116,6 +116,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       life.leaseId = next.leaseId
       setScreen(next)
       if (mode === 'takeover') setFocus(next)
+      return true
     } catch (failure) {
       if (life.active) {
         setError(failure instanceof GatewayError && failure.status === 409
@@ -144,13 +145,15 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       if (!life.active || canvas !== cutoverRef.current) return
       setFocus(result)
       canvas.resumeInput()
+      return
     } catch {
-      if (life.active) {
-        setError('切换未完成，输入已暂停。请重新选择窗口或交还控制')
-        viewSync.current?.invalidate()
-      }
+      viewSync.current?.invalidate()
     } finally {
       finish(life)
+    }
+    // The gateway may already have released the lease after the WS marker.
+    if (life.active && life.leaseId === screen.leaseId && await change('view') && life.active) {
+      setError('窗口切换未完成，已返回只读查看。请重新选择窗口')
     }
   }
 

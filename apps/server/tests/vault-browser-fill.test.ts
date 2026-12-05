@@ -364,7 +364,7 @@ it('maps daemon fill outcomes and lost submit responses without replay or secret
     expect(mcp.callTool).not.toHaveBeenCalled()
   }))
 
-it('supports an MCP upstream missing the inspect endpoint and never downgrades after a fill attempt', () =>
+it('requires token inspection when control is configured, including on a missing endpoint', () =>
   withLogin(async ({ db, vault, credentialId }) => {
     const origin = 'https://login.example:8443'
     const control = createDesktopControlClient('http://127.0.0.1:9223/mcp')
@@ -372,9 +372,8 @@ it('supports an MCP upstream missing the inspect endpoint and never downgrades a
     const fill = vi.spyOn(control, 'vaultFill')
     const upstream = browser(async () => evaluation(origin))
     upstream.callTool.mockResolvedValueOnce(evaluation(origin)).mockResolvedValueOnce(evaluation('filled'))
-    const response = await fillVaultBrowser(db, vault, upstream, 'browser_fill_vault_login', { credentialId }, signal, noOp,
-      { control, scopeId: 'thread:t', grantGen: 1 })
-    expect(response.isError).toBe(false)
+    await expect(fillVaultBrowser(db, vault, upstream, 'browser_fill_vault_login', { credentialId }, signal, noOp,
+      { control, scopeId: 'thread:t', grantGen: 1 })).rejects.toThrow('vault_browser_inspect_failed')
     expect(fill).not.toHaveBeenCalled()
-    expect(upstream.callTool).toHaveBeenCalledTimes(2)
+    expect(upstream.callTool).not.toHaveBeenCalled()
   }))

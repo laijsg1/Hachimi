@@ -133,7 +133,7 @@ function socketGate() {
   const opened = Promise.withResolvers<void>()
   let open = false
   return { isOpen: () => open, open: vi.fn(() => { open = true; opened.resolve() }), close: vi.fn(() => { open = false }),
-    opened: opened.promise, releaseHeldInputs: vi.fn(), awaitCutoverMarker: vi.fn(async () => true),
+    opened: opened.promise, releaseHeldInputs: vi.fn(), latestCutover: vi.fn(() => 0), awaitCutoverMarker: vi.fn(async () => true),
     drainServerFence: vi.fn<DesktopInputGate['drainServerFence']>().mockResolvedValue('ok') }
 }
 
@@ -166,9 +166,28 @@ it.each(['ok', 'unsupported', 'failed'] as const)('orders marker, %s Fence, daem
   expect(gate.isOpen()).toBe(fence !== 'failed')
   expect(f.focus).toHaveBeenCalledTimes(fence === 'failed' ? 1 : 2)
   if (fence !== 'failed') expect(f.focus.mock.lastCall?.[0]).toMatchObject({ expectedOwnerId: 'worker', expectedIncarnation: 5 })
+  expect(f.lease.manualControl()).toBe(fence !== 'failed')
   expect(f.lease.release(identity.deviceId, identity.principalId, grant.leaseId)).toBe(true)
   expect(gate.isOpen()).toBe(false)
   expect(f.unfence).toHaveBeenCalledOnce()
+  f.lease.close()
+})
+
+it('releases a WS-first cutover to a closed target and retries the exact unfence command', async () => {
+  const f = await scopedLease()
+  const grant = await f.reserve()
+  const gate = socketGate()
+  grant.attach(vi.fn(), { gate })
+  await gate.opened
+  gate.close()
+  gate.latestCutover.mockReturnValue(4)
+  f.unfence.mockRejectedValueOnce(new Error('lost response'))
+  await expect(f.lease.focusV2({ ...identity, leaseId: grant.leaseId, targetScopeId: 'closed', cutoverSeq: 4 }))
+    .resolves.toMatchObject({ ok: false, error: 'desktop_target_changed' })
+  expect(f.lease.manualControl()).toBe(false)
+  await expect.poll(() => f.unfence.mock.calls.length).toBe(2)
+  expect(f.unfence.mock.calls[1]).toEqual(f.unfence.mock.calls[0])
+  expect(gate.isOpen()).toBe(false)
   f.lease.close()
 })
 

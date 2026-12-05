@@ -1,10 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { addAbortListener } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import type { DesktopMode } from '@hachimi/protocol'
 import type { DesktopControlClient, DesktopControlEvent, DesktopControlView } from './desktop-control-client.ts'
 
 export interface DesktopInputGate {
+  latestCutover(): number
   isOpen(): boolean
   open(cutoverSeq?: number): void
   close(): void
@@ -36,7 +38,7 @@ type DeviceLease = {
   socketGen: number
   disconnect?: () => void
   gate?: DesktopInputGate
-  pendingSwitch?: symbol
+  pendingSwitch?: number
 }
 
 type Ticket = {
@@ -118,16 +120,22 @@ export function createDesktopLease(
     for (const wake of waiters) wake()
   }
 
+  let pendingUnfence: Parameters<DesktopControlClient['unfence']>[0] | undefined
   function enqueueUnfence(leaseId: number, epochAtIssue: number, restoreMain = true) {
     if (!control) return
-    const seq = ++controlSeq
-    void control.unfence({
-      controllerEpoch,
-      controlSeq: seq,
-      browserEpoch: epochAtIssue,
-      leaseId,
-      restoreMain,
-    }).catch(() => undefined)
+    if (pendingUnfence?.leaseId === leaseId && pendingUnfence.browserEpoch === epochAtIssue
+      && pendingUnfence.controlSeq === controlSeq && pendingUnfence.restoreMain === restoreMain) return
+    const payload = { controllerEpoch, controlSeq: ++controlSeq, browserEpoch: epochAtIssue, leaseId, restoreMain }
+    pendingUnfence = payload
+    const client = control
+    async function deliver() {
+      for (let backoff = 100; controlSeq === payload.controlSeq; backoff = Math.min(backoff * 2, 2000)) {
+        const ack = await client.unfence(payload).catch(() => undefined)
+        if ((ack?.browserEpoch === epochAtIssue && ack.controlSeq === payload.controlSeq) || closed || controlSeq !== payload.controlSeq) return
+        await delay(backoff, undefined, { ref: false })
+      }
+    }
+    void deliver().finally(() => { if (pendingUnfence === payload) pendingUnfence = undefined })
   }
 
   function clearDevice(options: { sendUnfence?: boolean; restoreMain?: boolean } = {}) {
@@ -193,6 +201,19 @@ export function createDesktopLease(
   async function reconcile(signal?: AbortSignal) {
     if (!control || closed) return
     const generation = ++syncGeneration
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await reconcileOnce(control, generation, signal)
+        return
+      } catch (error) {
+        if (closed || generation !== syncGeneration || signal?.aborted || attempt >= 3) throw error
+        await delay(100 * 2 ** attempt, undefined, { signal, ref: false })
+        if (closed || generation !== syncGeneration) return
+      }
+    }
+  }
+
+  async function reconcileOnce(control: DesktopControlClient, generation: number, signal?: AbortSignal) {
     const observed = await control.getStatus(signal)
     if (closed || generation !== syncGeneration) return
     const status = await control.reconcile({ controllerEpoch, allowEqualEpoch: true,
@@ -427,27 +448,29 @@ export function createDesktopLease(
     }
 
     const boundSocketGen = current.socketGen
-    const attempt = Symbol()
-    current.pendingSwitch = attempt
-    const isCurrent = () => device === current && current.socketGen === boundSocketGen && current.pendingSwitch === attempt && !!current.disconnect
+    const attempt = params.cutoverSeq
+    const gate = current.gate
+    const previous = current.pendingSwitch
+    if (!gate || attempt === undefined || !Number.isSafeInteger(attempt) || attempt < 1
+      || attempt <= (previous ?? 0) || gate.latestCutover() > attempt) {
+      return { ok: false, status: 409, error: 'desktop_cutover_unconfirmed' }
+    }
     const target = cachedViews.find(view => view.scopeId === params.targetScopeId)
     const expectedOwnerId = params.expectedOwnerId ?? target?.ownerId
     const expectedIncarnation = params.expectedIncarnation ?? target?.incarnation
-    const gate = current.gate
-    // Step 1: Close input gate IMMEDIATELY before waiting on markers or daemon focus!
-    gate?.close()
+    if (!target?.windowAlive || expectedOwnerId !== target.ownerId || expectedIncarnation !== target.incarnation) {
+      if (device === current && current.socketGen === boundSocketGen && current.pendingSwitch === previous
+        && gate.latestCutover() === attempt && !gate.isOpen()) clearDevice()
+      return { ok: false, status: 409, error: 'desktop_target_changed' }
+    }
+    current.pendingSwitch = attempt
+    const isCurrent = () => device === current && current.socketGen === boundSocketGen && current.pendingSwitch === attempt
+      && !!current.disconnect && gate.latestCutover() <= attempt
+    gate.close()
     current.state = 'switching'
     bumpRevision()
-
     try {
-      // Step 2: Confirm client WS FIFO cutover marker if provided.
-      if (!gate || params.cutoverSeq === undefined || !target) {
-        return { ok: false, status: 409, error: 'desktop_cutover_unconfirmed' }
-      }
-      if (!target.windowAlive || expectedOwnerId !== target.ownerId || expectedIncarnation !== target.incarnation) {
-        return { ok: false, status: 409, error: 'desktop_target_changed' }
-      }
-      if (!await gate.awaitCutoverMarker(params.cutoverSeq, 5_000)) {
+      if (!await gate.awaitCutoverMarker(attempt, 5_000)) {
         return { ok: false, status: 409, error: 'desktop_cutover_marker_timeout' }
       }
 
@@ -492,11 +515,9 @@ export function createDesktopLease(
       bumpRevision()
       return { ok: true, scopeId: current.targetScopeId, revision }
     } catch {
-      if (isCurrent()) {
-        // Keep gate closed on failed switch!
-        gate?.close()
-      }
       return { ok: false, status: 503, error: 'desktop_focus_failed' }
+    } finally {
+      if (isCurrent() && current.state === 'switching') clearDevice()
     }
   }
 

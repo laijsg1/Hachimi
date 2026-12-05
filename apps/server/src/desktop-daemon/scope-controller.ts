@@ -423,6 +423,8 @@ export class DesktopScopeController extends ScopeWindows {
       const opSignal = AbortSignal.any([signal, opAbortSignal])
       scope.lastActiveAtMs = Date.now()
       try {
+        // The operation owns its physical action until settlement, even after a fence requests cancellation.
+        opSignal.throwIfAborted()
         return await fn(scope, opSignal)
       } finally {
         scope.inFlightOps -= 1

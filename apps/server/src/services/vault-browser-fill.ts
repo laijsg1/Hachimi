@@ -111,12 +111,13 @@ export async function fillVaultBrowser(db: Db, vault: VaultStore, session: Sessi
   const scope = binding?.scopeId && binding.grantGen !== undefined && binding.control
     ? { scopeId: binding.scopeId, grantGen: binding.grantGen } : undefined
   const control = binding?.control
+  if (control && !scope) throw new BrokerError(409, 'vault_stale_context')
   const inspect = scope && control ? await control.vaultInspect(scope, signal).catch((error: unknown) => {
-    if (error instanceof DesktopControlHttpError && error.status === 404 && ['http_404', 'not_found'].includes(error.code)) return undefined
     if (error instanceof DesktopControlHttpError && error.status === 409) throw new BrokerError(409, 'vault_stale_context')
     throw new BrokerError(502, 'vault_browser_inspect_failed')
   }) : undefined
-  const origin = inspect?.origin ?? await evaluate(session, "() => 'HACHIMI_' + 'VAULT=' + (location.protocol === 'https:' ? location.origin : 'invalid_origin')", signal)
+  if (control && !inspect?.tokenId) throw new BrokerError(502, 'vault_browser_inspect_failed')
+  const origin = inspect ? inspect.origin : await evaluate(session, "() => 'HACHIMI_' + 'VAULT=' + (location.protocol === 'https:' ? location.origin : 'invalid_origin')", signal)
   fence()
   if (!origin.startsWith('https://') || (entry.siteOrigin && !originMatches(origin, entry.siteOrigin))) throw new BrokerError(403, 'vault_origin_mismatch')
   const current = getVaultEntry(db, credentialId)

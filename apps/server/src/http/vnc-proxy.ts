@@ -42,6 +42,7 @@ export function createVncProxy(desktop: DesktopLease | undefined, auth: GatewayA
       gate = createRfbInputGate({
         mode: grant.mode,
         initialOpen: false,
+        onCutoverTimeout: disconnect,
         forwardToServer(bytes) {
           if (tcp.destroyed) return
           tcp.write(bytes)
