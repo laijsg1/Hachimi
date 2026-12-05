@@ -1,8 +1,16 @@
 import { expect } from 'vitest'
 import { openDatabase } from '../../src/db/database.ts'
+import { latestVersion } from '../../src/db/migrations.ts'
 
 export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 24 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
+  for (const [table, columns] of Object.entries({
+    turns: ['steps_json'], messages: ['steps_json'], steer_queue: ['source_message_id'],
+    session_bindings: ['auto_compacted_at_ms', 'auto_compact_epoch', 'auto_compact_failures', 'auto_compact_failed_at_ms'],
+  })) {
+    const names = db.prepare('SELECT name FROM pragma_table_info(?)').all(table).map(row => row.name)
+    expect(names).toEqual(expect.arrayContaining(columns))
+  }
   expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 }
@@ -20,6 +28,9 @@ export function removeRoutineSchema(db: ReturnType<typeof openDatabase>) {
 }
 
 export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
+  if (db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='steps_json'").get()) {
+    db.exec('DROP INDEX IF EXISTS steer_consumed_source; ALTER TABLE messages DROP COLUMN steps_json; ALTER TABLE turns DROP COLUMN steps_json; ALTER TABLE steer_queue DROP COLUMN source_message_id')
+  }
   if (db.prepare("SELECT 1 FROM pragma_table_info('turn_inputs') WHERE name='operation_kind'").get()) {
     db.exec('ALTER TABLE turn_inputs DROP COLUMN operation_kind')
   }
@@ -33,6 +44,10 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
   const dispatchChain = db.prepare("SELECT 1 FROM pragma_table_info('worker_dispatches') WHERE name='target_chain_id'").get()
   if (dispatchChain) db.exec('ALTER TABLE worker_dispatches DROP COLUMN target_chain_id')
   db.exec(`
+    DROP TABLE IF EXISTS task_thread_auto_replies;
+    DROP TABLE IF EXISTS task_thread_checkins;
+    DROP TABLE IF EXISTS task_thread_supervisor_jobs;
+    DROP TABLE IF EXISTS desktop_takeover_waits;
     DROP TABLE IF EXISTS task_thread_compactions;
     DROP TABLE IF EXISTS worker_handbacks;
     DROP TABLE IF EXISTS session_deliveries;

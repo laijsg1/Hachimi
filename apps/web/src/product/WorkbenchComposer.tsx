@@ -114,7 +114,12 @@ export function ConfigPills({ value, modelConfig, thoughtOptions, disabled, onCh
 
 export function WorkbenchComposer({
   draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, disconnected, disconnectedNotice, locked, onSend, replyTo, onClearReply, focusOnOpen,
+  threadCommands, compactDisabledReason, onStop, stopping,
 }: {
+  threadCommands?: boolean
+  compactDisabledReason?: string
+  onStop?: () => void
+  stopping?: boolean
   focusOnOpen?: number
   draft: string
   setDraft: (draft: string) => void
@@ -148,6 +153,8 @@ export function WorkbenchComposer({
       </div>}
       <DotComposerInput focusOnOpen={focusOnOpen} value={draft} onChange={setDraft} onSend={onSend} disabled={disabled}
         disconnected={disconnected} disconnectedNotice={disconnectedNotice} locked={locked}
+        threadCommands={threadCommands && !replyTo && !attachments.slots.length} compactDisabledReason={compactDisabledReason}
+        onStop={!attachments.slots.length && !attachments.error ? onStop : undefined} stopping={stopping}
         allowEmpty={attachmentsEnabled && attachments.slots.some(({ attachment }) => Boolean(attachment))}
         uploading={attachmentsEnabled && attachments.slots.some(({ attachment, error }) => !attachment && !error)}
         onFiles={attachmentsEnabled ? attachments.add : undefined}

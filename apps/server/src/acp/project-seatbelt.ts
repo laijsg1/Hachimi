@@ -37,6 +37,18 @@ export function nodeRuntimeLibraryPaths(nodePath: string) {
   return [...paths]
 }
 
+export function xcodeDeveloperPaths(): string[] {
+  const link = '/private/var/db/xcode_select_link'
+  if (!existsSync(link)) return []
+  try {
+    const realDev = realpathSync(link)
+    const root = realDev.endsWith('.app/Contents/Developer') ? dirname(dirname(realDev)) : realDev
+    return existsSync(root) ? [root] : []
+  } catch {
+    return []
+  }
+}
+
 export function projectSeatbeltProfile(options: {
   home: string; allowedCwd?: string; executable: string; roots: readonly string[]; runtime: readonly string[]; readOnlyRuntime?: readonly string[]
   keychains?: string; readOnlyPaths?: readonly string[]; protectedPaths: readonly string[]; reports: string; report: string; cacheRoot?: string; deniedPorts: readonly number[]
@@ -44,7 +56,7 @@ export function projectSeatbeltProfile(options: {
   const { home, allowedCwd, executable, runtime, readOnlyRuntime = [], keychains, readOnlyPaths = [], protectedPaths, reports, report, deniedPorts } = options
   const roots = [...options.roots, ...(allowedCwd ? projectPathAliases(allowedCwd) : [])]
   const osPaths = ['/System/Library', '/usr/lib', '/usr/libexec', '/usr/bin', '/bin', '/sbin', '/usr/share',
-    '/Library/Developer/CommandLineTools', '/Applications/Xcode.app/Contents',
+    '/Library/Developer/CommandLineTools', '/Applications/Xcode.app/Contents', ...xcodeDeveloperPaths(),
     '/Library/Keychains', '/Library/Security', '/Library/Preferences', '/private/var/db/mds', '/private/var/db/xcode_select_link', '/var/db/xcode_select_link',
     '/private/etc/ssl', '/private/etc/hosts', '/private/etc/passwd', '/private/etc/group', '/private/etc/localtime',
     '/private/var/db/timezone', '/private/var/select', '/var/select', '/dev/null', '/dev/random', '/dev/urandom', '/dev/zero']
@@ -80,10 +92,11 @@ export function projectSeatbeltProfile(options: {
     '(allow pseudo-tty)', '(allow file-read* file-write* file-ioctl (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))',
     '(allow signal (target same-sandbox))', '(allow sysctl-read)',
     '(allow process-fork)', '(allow process-exec ' + executableReadable + ' ' + literal(executable) + ')',
-    '(allow file-read* ' + readable + ' ' + literal(executable) + ' (regex #"^/private/var/folders/[^/]+/[^/]+/C(/|$)"))',
+    '(allow file-read* ' + readable + ' ' + literal(executable)
+      + ' (regex #"^/private/var/folders/[^/]+/[^/]+/C(/|$)") (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db$"))',
     ...(readOnlyAliases ? ['(allow file-read* ' + readOnlyAliases + ')'] : []),
     '(allow file-read-metadata ' + seatbeltAncestors([...osPaths, ...roots, ...runtime, ...readOnlyRuntime, home, report, executable, '/private/var/folders', ...readOnlyPaths]).map(literal).join(' ')
-      + ' (regex #"^/private/var/folders/[^/]+/[^/]+$"))',
+      + ' (regex #"^/private/var/folders/[^/]+/[^/]+(/T)?$"))',
     '(allow file-write* ' + writable + ' ' + literal('/dev/null') + ' (regex #"^/private/var/folders/[^/]+/[^/]+/C/mds(/|$)"))',
     '(deny file-read* file-write* ' + otherReports + ' ' + protectedFiles + ' ' + [hidden[0], hidden[1], ...hidden.slice(3)].join(' ') + ')',
     ...(protectedFiles ? ['(deny process-exec ' + protectedFiles + ')'] : []),

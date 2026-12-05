@@ -73,15 +73,20 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
     const intent = session.zeroTool ? readIntentPrompt(rawText) : undefined
     const memory = session.zeroTool ? readMemoryPrompt(rawText) : undefined
     const ambient = session.zeroTool ? readAmbientPrompt(rawText) : undefined
-    const channel = ambient?.channel ?? memory?.channel ?? (intent ? 'intent' : session.zeroTool && rawText.startsWith('TASK_THREAD_TITLE\n') ? 'thread_title' : role)
+    const channel = ambient?.channel ?? memory?.channel ?? (intent ? 'intent'
+      : session.zeroTool && rawText.startsWith('TASK_THREAD_TITLE\n') ? 'thread_title'
+      : session.zeroTool && rawText.startsWith('SUBSESSION_SUPERVISOR_TRIAGE\n') ? 'supervisor_triage'
+      : session.zeroTool && rawText.startsWith('SUBSESSION_SUPERVISOR_REPLY\n') ? 'supervisor_reply'
+      : role)
     const intentText = intent?.version === 2 ? intent.messages.map(({ originUserText }) => originUserText).join('\n\n') : intent?.originUserText
     const text = memory?.userText ?? intentText ?? rawText
-    const specialized = Boolean(intent || memory || ambient || channel === 'thread_title')
+    const specialized = Boolean(intent || memory || ambient || channel === 'thread_title' || channel === 'supervisor_triage' || channel === 'supervisor_reply')
     const execution = scenario.variants.find((variant) => (variant.channel === channel || (!variant.channel && !specialized))
       && (!variant.ambientContains || ambient?.current.includes(variant.ambientContains))
       && (!variant.activeMemoryKey || (memory?.channel === 'memory_extract'
         && memory.activeItems.some(({ factKey }) => factKey === variant.activeMemoryKey)))
-      && (!variant.model || variant.model === session.model) && (!variant.startsWith || text.startsWith(variant.startsWith))) ?? scenario
+      && (!variant.model || variant.model === session.model) && (!variant.startsWith || text.startsWith(variant.startsWith))
+      && (!variant.contains || text.includes(variant.contains))) ?? scenario
     cancelDelayMs = execution.cancelDelayMs ?? scenario.cancelDelayMs ?? 0
     const omitUsageOnCancel = execution.omitUsageOnCancel ?? scenario.omitUsageOnCancel ?? false
     const usageAfterSteps = execution.usageAfterSteps ?? scenario.usageAfterSteps ?? 0
@@ -110,7 +115,7 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
       tokens = promptTokens(session.used, scenario.cumulativeUsage === true, compact, scenario.usageBasis)
       if (!omitUsageOnCancel && usageAfterSteps === 0) reportUsage()
     }
-    if ((channel === 'thread_title' || ambient) && execution === scenario) {
+    if ((channel === 'thread_title' || channel === 'supervisor_triage' || channel === 'supervisor_reply' || ambient) && execution === scenario) {
       await finish('end_turn')
       return
     }

@@ -34,7 +34,7 @@ const MessageContent = ({
   )
 
   return markdown && typeof children === "string" ? (
-    <Suspense fallback={null}>
+    <Suspense fallback={<div className={cn(classNames, "whitespace-pre-wrap")} id={id}>{children}</div>}>
       <Markdown className={classNames} id={id} components={components}>
         {children}
       </Markdown>

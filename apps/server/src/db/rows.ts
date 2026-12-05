@@ -1,8 +1,11 @@
-import { messageV2Schema, operationReceiptSchema, permissionRequestSchema, projectMessageV1, projectTurnV1, sessionSchema, turnV2Schema } from '@hachimi/protocol'
+import { messageV2Schema, operationReceiptSchema, permissionRequestSchema, projectMessageV1, projectTurnV1, sessionSchema, turnStepSchema, turnV2Schema } from '@hachimi/protocol'
+import type { TurnStep } from '@hachimi/protocol'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { z } from 'zod'
 
 import { anchorMetadata } from './task-threads.ts'
 import { interleavedOrigin, summarizeReplyTarget } from './message-references.ts'
+import { readAutoReplyMetadata, readCheckinMetadata } from './subsession-supervisor-meta.ts'
 
 type Row = Record<string, SQLOutputValue>
 
@@ -26,10 +29,28 @@ export function timelineMessageFrom(db: DatabaseSync, row: Row) {
   return replyTo ? { ...message, replyTo } : message
 }
 
+function parseStepsJson(value: SQLOutputValue | undefined): TurnStep[] | undefined {
+  if (typeof value !== 'string' || !value) return
+  try {
+    const parsed = z.array(turnStepSchema).safeParse(JSON.parse(value))
+    return parsed.success && parsed.data.length > 0 ? parsed.data : undefined
+  } catch { return }
+}
+
 function messageV2From(db: DatabaseSync, row: Row) {
+  const steps = parseStepsJson(row.steps_json)
+  const threadCheckin = row.role === 'system' && row.kind === 'system_notice' && row.turn_id === null
+    ? readCheckinMetadata(db, String(row.id)) : undefined
+  const autoReply = row.role === 'system' && row.kind == null
+    ? readAutoReplyMetadata(db, String(row.id)) : undefined
   return messageV2Schema.parse({
     id: row.id, sessionId: row.session_id, turnId: row.turn_id, seq: row.seq, localId: row.local_id,
-    role: row.role, ...(row.kind === 'task_thread_anchor' && { taskThread: anchorMetadata(db, String(row.id)) }), ...(row.kind != null && { kind: row.kind }), text: row.text, attachments: json(row.attachments), createdAtMs: row.created_at_ms,
+    role: row.role, ...(row.kind === 'task_thread_anchor' && { taskThread: anchorMetadata(db, String(row.id)) }),
+    ...(threadCheckin && { threadCheckin }),
+    ...(autoReply && { autoReply }),
+    ...(row.kind != null && { kind: row.kind }),
+    ...(steps && { steps }),
+    text: row.text, attachments: json(row.attachments), createdAtMs: row.created_at_ms,
   })
 }
 

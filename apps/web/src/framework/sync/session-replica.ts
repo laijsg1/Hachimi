@@ -6,7 +6,8 @@ import type {
 import { GatewayError, historyPageSize, messagePageSize, taskPageSize } from './gateway-api.ts'
 import { throwIfAborted } from './gateway-transport.ts'
 import { InvalidateSync } from './invalidate-sync.ts'
-import { SyncCursor } from './sync-cursor.ts'
+import { TurnStreams, type StreamFrame } from './turn-streams.ts'
+import { residentMessageLimit, SyncCursor } from './sync-cursor.ts'
 import type { GatewayApi } from './gateway-api.ts'
 import type { ConnectionStatus } from './ws-client.ts'
 
@@ -49,6 +50,10 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
   let configRevision = 0
   let dots: Record<string, DotState> = {}
   let replyPreviews: Record<string, { generation: number; text: string; userMessageId: string; title: string }> = {}
+  const streams = new TurnStreams()
+  let taskThreadsLevel = 0
+  let bootstrapFrames: StreamFrame[] | undefined
+  const compactTurns = new Set<string>()
   const sealedPreviews = new Set<string>()
   let receipts: OperationReceipt[] = []
   let receiptsRevision = 0
@@ -76,15 +81,36 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
   }
 
   function finalReply({ turnId, role, kind }: MessageV2) {
-    if (kind === 'receipt' && sessionId) return null
+    if (!turnId || (kind === 'receipt' && sessionId)) return null
     return role === 'assistant' || kind === 'system_notice' ? turnId : null
   }
 
   function sealPreview(message: MessageV2) {
     const turnId = finalReply(message)
     if (!turnId) return false
-    if (!session || activeTasks.some(({ id }) => id === turnId)) sealedPreviews.add(turnId)
-    return clearPreview(turnId)
+    if (sessionId || !session || activeTasks.some(({ id }) => id === turnId)) {
+      sealedPreviews.add(turnId)
+      if (sessionId && sealedPreviews.size > residentMessageLimit) sealedPreviews.delete(sealedPreviews.values().next().value!)
+    }
+    let cleared = streams.seal(turnId)
+    if (!cleared && message.replyTo) {
+      const predecessor = streams.snapshot().find(stream => stream.userMessageId === message.replyTo?.id
+        && !activeTasks.some(task => task.id === stream.turnId))
+      if (predecessor) cleared = streams.seal(predecessor.turnId)
+    }
+    return clearPreview(turnId) || cleared
+  }
+
+  function rememberCompact(message: MessageV2) {
+    if (sessionId && message.turnId && message.role === 'system' && !message.kind && !message.autoReply
+      && message.localId !== 'start:' + sessionId && /^\/compact(?:\s|$)/u.test(message.text)) {
+      compactTurns.add(message.turnId)
+    }
+  }
+
+  function receiveStream(frame: StreamFrame) {
+    if (sealedPreviews.has(frame.turnId) || cursor.messages.some(message => finalReply(message) === frame.turnId)) return
+    if (!streams.receive(frame, activeTasks.find(task => task.id === frame.turnId))) refresh.invalidate()
   }
 
   function applyBootstrap(data: PrimaryBootstrap, requestedConfigRevision: number) {
@@ -102,8 +128,27 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     }
     session = data.session
     activeTasks = data.activeTasks
+    const snapshots = taskThreadsLevel >= 3 ? data.activeTurnStreams ?? [] : []
+    streams.restore(snapshots.map(stream => stream.userMessageId ? stream : {
+      ...stream, userMessageId: activeTasks.find(task => task.id === stream.turnId)?.userMessageId,
+    }), taskThreadsLevel >= 3 && data.syncedSeq > cursor.syncedSeq ? data.syncedSeq : undefined)
+    // A terminal message can arrive on the socket while its older bootstrap response is in flight.
+    for (const stream of streams.snapshot()) {
+      if (sealedPreviews.has(stream.turnId) || cursor.messages.some(message => finalReply(message) === stream.turnId)) streams.seal(stream.turnId)
+    }
+    // The bootstrap stream projection includes every running/cancelling ordinary worker, even
+    // before its first chunk. Its origin may already be outside the message window.
+    if (taskThreadsLevel >= 3 && data.activeTurnStreams) {
+      const streaming = new Set(snapshots.map(stream => stream.turnId))
+      const origins = new Set(data.tailMessages.map(message => message.id))
+      for (const task of activeTasks) {
+        if (task.source === 'worker' && task.executionStatus !== 'queued' && !origins.has(task.userMessageId) && !streaming.has(task.id)) compactTurns.add(task.id)
+      }
+    }
+    for (const message of data.tailMessages) rememberCompact(message)
     for (const message of data.tailMessages) if (message.seq <= cursor.syncedSeq) sealPreview(message)
     const active = new Set(activeTasks.map(({ id }) => id))
+    for (const turnId of compactTurns) if (!active.has(turnId)) compactTurns.delete(turnId)
     for (const turnId of sealedPreviews) if (!active.has(turnId)) sealedPreviews.delete(turnId)
     for (const task of activeTasks) {
       const preview = replyPreviews[task.id]
@@ -127,8 +172,10 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       const page = await api.messages('after', cursor.syncedSeq, messagePageSize, sessionId)
       if (signal.aborted || !wireOpen || connectionGeneration !== generation) return
       if (paging) { needsCatchup = true; return }
+      for (const message of page) rememberCompact(message)
       const result = cursor.receive('delta', page)
       const cleared = page.filter(({ seq }) => seq <= cursor.syncedSeq).map(sealPreview).some(Boolean)
+      streams.caughtUp(cursor.syncedSeq)
       if (result.advanced || cleared) publish()
       if (result.gap) throw new Error('网关补拉消息不连续')
       if (page.length < messagePageSize) return
@@ -165,13 +212,18 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     const offeredRevision = capabilitiesRevision
     const requestedConfigRevision = configRevision
     const directoryAtRequest = directoryRevision?.() ?? 0
+    const buffered: StreamFrame[] = []
+    if (sessionId) bootstrapFrames = buffered
     const [data, offered] = await Promise.all([
       api.bootstrap(sessionId),
       sessionId ? null : capabilitiesGeneration === generation && capabilities ? Promise.resolve(capabilities) : api.capabilities(),
     ])
     if (signal.aborted || !wireOpen || connectionGeneration !== generation) return
     if (sessionId && data.session.id !== sessionId) throw new Error('会话归属不匹配')
+    taskThreadsLevel = sessionId ? data.taskThreadsLevel ?? 0 : 0
     if (metadataRevision === revision || !session) applyBootstrap(data, requestedConfigRevision)
+    bootstrapFrames = undefined
+    if (taskThreadsLevel >= 3) for (const frame of buffered) receiveStream(frame)
     onBootstrap(data, directoryAtRequest)
     if (receiptsRevision === receiptRevision) receipts = data.pendingReceipts
     if (metadataRevision !== revision || receiptsRevision !== receiptRevision) refresh.invalidate()
@@ -187,6 +239,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       await refreshAnchors(cursor.messages, data.tailMessages)
     }
   }, signal, (error) => {
+    bootstrapFrames = undefined
     if (sessionId && error instanceof GatewayError && error.status === 404) {
       unavailable = true
       publish()
@@ -195,6 +248,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
 
   function receiveMessage(message: MessageV2) {
     if (message.sessionId !== (sessionId ?? session?.id)) return
+    rememberCompact(message)
     highestSeenSeq = Math.max(highestSeenSeq, message.seq)
     if (!session || paging) {
       needsCatchup ||= highestSeenSeq > cursor.syncedSeq
@@ -205,7 +259,14 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       needsCatchup = true
       catchup.invalidate()
     }
+    const turnId = message.turnId
+    if (taskThreadsLevel >= 3 && result.advanced && !cursor.viewingHistory && (message.role === 'user' || Boolean(message.autoReply)) && turnId
+      && !activeTasks.some(task => task.id === turnId) && !sealedPreviews.has(turnId)
+      && !cursor.messages.some(item => finalReply(item) === turnId)) {
+      streams.expectTurn(turnId, message.id)
+    }
     const cleared = !result.gap && sealPreview(message)
+    streams.caughtUp(cursor.syncedSeq)
     if (result.advanced || cleared) publish()
   }
 
@@ -215,7 +276,14 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     if (task.generation < (prior?.generation ?? preview?.generation ?? 0)) return
     const active = isActiveTurn(task.executionStatus)
     if ((!prior || !active) && activeTasksTotal > activeTasks.length) refresh.invalidate()
-    if (!active) sealedPreviews.delete(task.id)
+    if (sessionId && taskThreadsLevel >= 3) {
+      streams.handoff(task)
+      if (cursor.messages.some(message => finalReply(message) === task.id) || sealedPreviews.has(task.id)) streams.seal(task.id)
+    }
+    if (!active) {
+      compactTurns.delete(task.id)
+      sealedPreviews.delete(task.id)
+    }
     if (prior) activeTasksTotal -= Number(!active)
     else if (active && activeTasksTotal === activeTasks.length) activeTasksTotal++
     activeTasks = active
@@ -284,11 +352,37 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
         receipts = receipts.filter(({ id }) => id !== frame.receipt.id)
         if (frame.receipt.status === 'dispatched_unknown') receipts = [frame.receipt, ...receipts].slice(0, taskPageSize)
         break
+      case 'turn.step':
+      case 'turn.stream':
+        if (!sessionId || sessionId !== frame.sessionId) return
+        bootstrapFrames?.push(frame)
+        if (taskThreadsLevel < 3) return
+        receiveStream(frame)
+        break
       case 'reply.preview': {
+        if (taskThreadsLevel >= 3) return
         const { turnId, generation, text } = frame
         const task = activeTasks.find((active) => active.id === turnId && active.generation === generation && active.executionStatus === 'running')
         if (!task || frame.sessionId !== session?.id || sealedPreviews.has(turnId) || cursor.messages.some((message) => finalReply(message) === turnId)) return
         replyPreviews = { ...replyPreviews, [turnId]: { generation, text, userMessageId: task.userMessageId, title: task.title } }
+        break
+      }
+      case 'task_thread.checkin_resolved': {
+        if (sessionId || (session && frame.primarySessionId !== session.id)) return
+        const ids = new Set(frame.messageIds)
+        const changed = cursor.mapMessages((message) => (
+          ids.has(message.id) && message.threadCheckin
+            ? {
+                ...message,
+                threadCheckin: {
+                  ...message.threadCheckin,
+                  resolvedAtMs: frame.resolvedAtMs,
+                  resolvedReason: frame.resolvedReason,
+                },
+              }
+            : message
+        ))
+        if (!changed) return
         break
       }
       case 'dot.state': {
@@ -313,6 +407,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       refresh.invalidate()
       return
     }
+    bootstrapFrames = undefined
     connectionGeneration++
     status = next
     dots = {}
@@ -341,6 +436,12 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     }
   }
 
+  function stoppableTask() {
+    if (!sessionId) return undefined
+    const candidates = activeTasks.filter(task => task.source === 'worker' && !compactTurns.has(task.id))
+    return candidates.find(task => task.executionStatus !== 'queued') ?? candidates.at(-1)
+  }
+
   return {
     wireStatus,
     receive,
@@ -355,6 +456,8 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     },
     snapshot: () => ({
       status, submitting, compacting, unavailable, capabilities, modelCapabilities, session, activeTasks, activeTasksTotal, permissions, memory, memoryRevision,
+      taskThreadsLevel, activeTurnStreams: streams.snapshot(),
+      activeNonCompactTask: stoppableTask(),
       config, dots, replyPreviews, receipts, paging, taskRevision, remindersRevision, routinesRevision, heartbeatRevision, appsRevision, ambientRevision, messages: cursor.messages,
       oldestLoadedSeq: cursor.oldestLoadedSeq, viewingHistory: cursor.viewingHistory,
     }),
@@ -367,7 +470,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       modelCapabilitiesGeneration = -1
       refresh.invalidate()
     },
-    async send(input: Omit<PrimaryMessageRequest, 'localId'>) {
+    async send(input: Omit<PrimaryMessageRequest, 'localId' | 'interrupt'>) {
       if (submitting || !session || status !== 'connected') return false
       submitting = true
       publish()
@@ -375,7 +478,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
         const payload = JSON.stringify(input)
         const localId = pendingSend?.payload === payload ? pendingSend.localId : crypto.randomUUID()
         pendingSend = { payload, localId }
-        const { message } = await api.send({ ...input, localId }, sessionId)
+        const { message } = await api.send({ ...input, localId, ...(taskThreadsLevel >= 3 && { interrupt: true }) }, sessionId)
         throwIfAborted(signal)
         if (message.sessionId !== session.id) return false
         pendingSend = undefined
@@ -391,7 +494,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       }
     },
     async compact(instructions?: string) {
-      if (!sessionId || compacting || submitting || !session || status !== 'connected') return false
+      if (!sessionId || activeTasksTotal > 0 || compacting || submitting || !session || status !== 'connected') return false
       compacting = true
       publish()
       try {
@@ -403,6 +506,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
         throwIfAborted(signal)
         if (message.sessionId !== session.id) return false
         pendingCompact = undefined
+        rememberCompact(message)
         cursor.receive('post', [message])
         if (message.seq > cursor.syncedSeq) {
           needsCatchup = true

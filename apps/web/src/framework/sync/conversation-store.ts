@@ -101,6 +101,9 @@ export function createConversationStore(desktop = desktopRuntime()) {
 
   function publish() {
     view = read()
+    const selectedThreadView = view.selectedThread ? view.threadViews.find(({ key }) => key === view.selectedThread) : undefined
+    const activeSessionId = view.selectedThread ? (selectedThreadView?.sessionId ?? null) : (view.session?.id ?? null)
+    runtime?.setActiveSessionId(activeSessionId)
     for (const listener of listeners) listener()
     navigation.processPush()
   }
@@ -143,10 +146,10 @@ export function createConversationStore(desktop = desktopRuntime()) {
   }
 
   function connect(next: Connection, paired?: RemoteProfileSecret) {
-    const origin = gatewayOrigin(next.serverUrl)
     disconnect()
     connection = next
     if (next.bearerToken) {
+      const origin = gatewayOrigin(next.serverUrl)
       const onUnauthorized = paired && (() => {
         if (connection.onUnauthorized !== onUnauthorized) return
         revokedProfile = paired.deviceId

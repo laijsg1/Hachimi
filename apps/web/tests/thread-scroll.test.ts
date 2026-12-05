@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   isLayoutInducedDetachment,
   isNearBottom,
+  maxScrollTop,
   NEAR_BOTTOM_THRESHOLD,
 } from '../src/framework/components/use-thread-scroll.ts'
 import type { ThreadScrollPosition } from '../src/framework/components/use-thread-scroll.ts'
@@ -26,6 +27,16 @@ describe('thread scroll layout-detachment guards', () => {
     const contentGrew = { scrollTop: 1300, scrollHeight: 2240, clientHeight: 700 }
     expect(isNearBottom(contentGrew)).toBe(false)
     expect(isLayoutInducedDetachment(atBottom, contentGrew)).toBe(true)
+
+    // iOS 26 WKWebView layout-coupled scrollTop jumps (-270px from bottom) on keyboard show/hide and streaming growth
+    const iosKbShow = { scrollTop: 27527, scrollHeight: 28419, clientHeight: 622 }
+    expect(isLayoutInducedDetachment({ scrollTop: 27722, scrollHeight: 28419, clientHeight: 697 }, iosKbShow, false)).toBe(true)
+
+    const iosKbHide = { scrollTop: 27601, scrollHeight: 28568, clientHeight: 697 }
+    expect(isLayoutInducedDetachment({ scrollTop: 28222, scrollHeight: 28568, clientHeight: 346 }, iosKbHide, false)).toBe(true)
+
+    const iosStreamGrow = { scrollTop: 27652, scrollHeight: 28619, clientHeight: 697 }
+    expect(isLayoutInducedDetachment({ scrollTop: 27876, scrollHeight: 28573, clientHeight: 697 }, iosStreamGrow, false)).toBe(true)
   })
 
   it('respects genuine user upward scroll even when content grows simultaneously', () => {
@@ -34,11 +45,13 @@ describe('thread scroll layout-detachment guards', () => {
     expect(isLayoutInducedDetachment(atBottom, scrolledUp)).toBe(false)
 
     const scrolledUpWhileGrowing = { scrollTop: 1180, scrollHeight: 2150, clientHeight: 700 }
-    expect(isLayoutInducedDetachment(atBottom, scrolledUpWhileGrowing)).toBe(false)
+    expect(isLayoutInducedDetachment(atBottom, scrolledUpWhileGrowing, true)).toBe(false)
 
     expect(isLayoutInducedDetachment({ scrollTop: 0, scrollHeight: 0, clientHeight: 0 }, scrolledUp)).toBe(false)
     expect(isNearBottom({ scrollTop: 2000 - 700 - (NEAR_BOTTOM_THRESHOLD - 1), scrollHeight: 2000, clientHeight: 700 })).toBe(true)
     expect(isNearBottom({ scrollTop: 2000 - 700 - NEAR_BOTTOM_THRESHOLD, scrollHeight: 2000, clientHeight: 700 })).toBe(false)
+    expect(maxScrollTop({ scrollHeight: 2000, clientHeight: 700 } as HTMLElement)).toBe(1300)
+    expect(maxScrollTop({ scrollHeight: 400, clientHeight: 700 } as HTMLElement)).toBe(0)
   })
 })
 
@@ -51,6 +64,8 @@ type HookProps = {
   welcome?: boolean
   covered?: boolean
   sendRevision?: number
+  anchorSteps?: boolean
+  tailSignature?: string
   position?: { current: ThreadScrollPosition }
 }
 
@@ -148,16 +163,23 @@ async function mountScrollHarness(initial: HookProps) {
   const { setNativeAppState, wakeNativeConnection } = await import('../src/framework/native/app-lifecycle.ts')
 
   let scrollTopValue = 0
+  let lastAssignedScrollTop = 0
+  const hostTarget = new EventTarget()
   const fakeHost = {
     scrollHeight: 2000,
     clientHeight: 700,
     get scrollTop() { return scrollTopValue },
     set scrollTop(value: number) {
+      lastAssignedScrollTop = value
       const max = Math.max(0, this.scrollHeight - this.clientHeight)
       scrollTopValue = Math.max(0, Math.min(value, max))
     },
+    get lastAssignedScrollTop() { return lastAssignedScrollTop },
+    addEventListener: hostTarget.addEventListener.bind(hostTarget),
+    removeEventListener: hostTarget.removeEventListener.bind(hostTarget),
+    dispatchEvent: hostTarget.dispatchEvent.bind(hostTarget),
     getBoundingClientRect: () => ({ top: 0, bottom: 700 }),
-    querySelector: () => null,
+    querySelector: (_selector: string): Partial<HTMLElement> | null => null,
     querySelectorAll: () => [],
   }
   const fakeContent = {}
@@ -181,6 +203,8 @@ async function mountScrollHarness(initial: HookProps) {
       undefined,
       props.covered ?? false,
       props.sendRevision ?? 0,
+      props.tailSignature ?? '',
+      props.anchorSteps,
     )
     ;(latest.host as { current: unknown }).current = fakeHost
     ;(latest.content as { current: unknown }).current = fakeContent
@@ -293,7 +317,89 @@ describe('useThreadScroll resilience', () => {
     h.host.scrollHeight = 2600
     h.render({ first: 1, last: 21, position, sendRevision: 1 })
     expect(h.host.scrollTop).toBe(1900)
+    expect(h.host.lastAssignedScrollTop).toBe(1900)
     expect(position.current.atBottom).toBe(true)
     h.unmount()
   })
+
+  it('recovers from iOS WKWebView -270px layout-coupled jumps on keyboard toggle and streaming, while respecting real touch drags', async () => {
+    const position = { current: { atBottom: true } as ThreadScrollPosition }
+    const h = await mountScrollHarness({ first: 46, last: 95, position })
+    h.host.scrollHeight = 28419
+    h.host.clientHeight = 697
+    h.triggerResize()
+    expect(h.host.scrollTop).toBe(27722)
+    expect(h.host.lastAssignedScrollTop).toBe(27722)
+
+    // 1. Keyboard show: clientHeight shrinks 697 -> 622 and WKWebView drops scrollTop to max - 270 before ResizeObserver
+    h.host.clientHeight = 622
+    h.host.scrollTop = 27527
+    h.current.onScroll()
+    expect(h.host.scrollTop).toBe(27797)
+    expect(position.current.atBottom).toBe(true)
+
+    // 2. Keyboard hide after a plain tap (no vertical drag): clientHeight grows 346 -> 697 and WKWebView drops scrollTop to max - 270
+    h.host.clientHeight = 346
+    h.triggerResize()
+    expect(h.host.scrollTop).toBe(28073)
+    const tapStart = Object.assign(new Event('touchstart'), { touches: [{ clientY: 200 }] })
+    const tapEnd = new Event('touchend')
+    h.host.dispatchEvent(tapStart)
+    h.host.dispatchEvent(tapEnd)
+    h.host.clientHeight = 697
+    h.host.scrollTop = 27452
+    h.current.onScroll()
+    expect(h.host.scrollTop).toBe(27722)
+    expect(position.current.atBottom).toBe(true)
+
+    // 3. Streaming reply grows scrollHeight and WKWebView drops scrollTop to max - 270 before ResizeObserver
+    h.host.scrollHeight = 28619
+    h.host.scrollTop = 27652
+    h.current.onScroll()
+    expect(h.host.scrollTop).toBe(27922)
+    expect(position.current.atBottom).toBe(true)
+
+    // 4. tailSignature updates (typing bubble / streaming preview) pin synchronously in useLayoutEffect
+    h.host.scrollHeight = 28750
+    h.render({ first: 46, last: 95, position, tailSignature: '0|0|turn-1:120' })
+    expect(h.host.scrollTop).toBe(28053)
+    expect(position.current.atBottom).toBe(true)
+
+    // 5. Real user touch drag upward while content is growing -> respected, NOT pulled back to bottom
+    const dragStart = Object.assign(new Event('touchstart'), { touches: [{ clientY: 300 }] })
+    const dragMove = Object.assign(new Event('touchmove'), { touches: [{ clientY: 340 }] })
+    h.host.dispatchEvent(dragStart)
+    h.host.dispatchEvent(dragMove)
+    h.host.scrollHeight = 28820
+    h.host.scrollTop = 27200
+    h.current.onScroll()
+    expect(h.host.scrollTop).toBe(27200)
+    expect(position.current.atBottom).toBe(false)
+    h.host.dispatchEvent(new Event('touchend'))
+    h.unmount()
+  })
+})
+
+it('anchors the collapsed final row when the reader was inside the live steps', async () => {
+  const props = { first: 1, last: 4, anchorSteps: true, position: { current: { atBottom: true } as ThreadScrollPosition } }
+  const h = await mountScrollHarness(props)
+  vi.stubGlobal('CSS', { escape: (text: string) => text })
+  let live = true
+  const marker = {
+    dataset: { liveTurn: 'work' },
+    getBoundingClientRect: () => ({ top: (live ? 740 : 690) - h.host.scrollTop } as DOMRect),
+  }
+  h.host.querySelector = selector => {
+    if (live && selector === '[data-live-turn]') return marker
+    if (!live && selector === '[data-sealed-turn="work"]') return marker
+    return null
+  }
+  h.host.scrollTop = 850
+  h.current.onScroll()
+  expect(props.position.current.atBottom).toBe(false)
+  live = false
+  h.host.scrollHeight = 1500
+  h.render({ ...props, last: 5 })
+  expect(h.host.scrollTop).toBe(690)
+  h.unmount()
 })

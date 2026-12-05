@@ -62,6 +62,7 @@ export type IsolatedServerOptions = {
   fakeToolBudget?: number
   fakeWireLog?: string
   localMode?: boolean
+  localDesktop?: boolean
   vpsPairingFile?: string
   isolated?: boolean
   localAgyHome?: string
@@ -90,7 +91,7 @@ export async function startIsolatedServer(
     HACHIMI_PROJECT_RUNTIME: options.project?.runtime,
     HACHIMI_TEST_PROJECT_IO: options.project?.io,
     HACHIMI_TEST_TASK_THREAD_CLOCK: options.clockFile,
-    HACHIMI_DESKTOP_ENABLED: options.vncPort === undefined ? undefined : 'true',
+    HACHIMI_DESKTOP_ENABLED: options.vncPort !== undefined || options.localDesktop === true ? 'true' : undefined,
     HACHIMI_WORKBENCH_DESKTOP_VERIFIED: options.desktopMcpUrl ? 'true' : undefined,
     HACHIMI_DESKTOP_MCP_URL: options.desktopMcpUrl,
     HACHIMI_VNC_TARGET: options.vncPort === undefined ? undefined : '127.0.0.1:' + options.vncPort,
@@ -99,7 +100,7 @@ export async function startIsolatedServer(
     HACHIMI_DATABASE: isolation.database,
     HACHIMI_AGY: isolation.executable,
     HACHIMI_TEST_VPS_PAIRING_FILE: options.vpsPairingFile,
-    HACHIMI_LOCAL_MODE: options.localMode ? '1' : undefined,
+    HACHIMI_LOCAL_MODE: options.localMode || (options.localDesktop === true && options.vncPort === undefined) ? '1' : undefined,
     HACHIMI_AGY_HOME: options.localAgyHome,
     FAKE_AGY_REQUIRE_PROFILE: options.requireAgyProfile ? '1' : undefined,
     HACHIMI_BIND_HOST: options.localMode && options.allowLan ? '0.0.0.0' : undefined,

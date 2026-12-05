@@ -10,7 +10,16 @@ Run on Node 24.11 or newer in the Node 24 release line. From this directory, run
 | `BROKER_PORT` | `18790` | Listener port. |
 | `BROKER_DB_PATH` | `./composio-broker.sqlite` | SQLite file. The parent directory must exist. |
 | `BROKER_REGISTRATION_MODE` | `open` | Set to `closed` to reject registration and keep existing tokens active. |
+| `BROKER_REGISTRATION_TOKEN` | Unset | Optional shared secret required in `x-broker-registration-token` when registering. |
 | `BROKER_CORS_ORIGINS` | Unset | Comma-separated exact browser origins. Requests without an Origin header are allowed. |
+
+## Cloudflare Workers and D1
+
+Install Wrangler and authenticate it with the Cloudflare account. From `apps/composio-broker`, create a D1 database with `npx wrangler d1 create hachimi-composio-broker`, then put its returned database ID in `wrangler.jsonc`. Apply the schema using `npx wrangler d1 migrations apply hachimi-composio-broker --remote`. Store the Composio key with `npx wrangler secret put COMPOSIO_API_KEY`; optionally store a registration secret with `npx wrangler secret put BROKER_REGISTRATION_TOKEN`. Set any non-secret `BROKER_CORS_ORIGINS` or `BROKER_REGISTRATION_MODE` under `vars` in the configuration. Deploy with `npx wrangler deploy` and check the deployed `/health` endpoint. The Worker uses D1 and does not need Node compatibility mode.
+
+Set `HACHIMI_COMPOSIO_BROKER_URL` to the Worker HTTPS origin and, if configured, `HACHIMI_COMPOSIO_BROKER_REGISTRATION_TOKEN` to the same registration secret in the gateway environment, then restart the gateway. Configure `HACHIMI_OAUTH_REDIRECT_URI` for the gateway as usual. Changing the broker issuer invalidates the old installation: reconnect affected accounts. To roll back, restore the previous broker URL and its registration configuration, or authorize the accounts again if the old installation can no longer be recovered.
+
+To rotate the registration secret, change the Worker secret and update each gateway's registration token. Existing installations remain usable; gateways need the new secret to register or recover an installation. Set `BROKER_REGISTRATION_MODE=closed` and redeploy to revoke new registration entirely, or remove the secret to return to open registration. To revoke a single abusive installation without affecting other devices, set `disabled_at_ms` in D1 (`UPDATE installations SET disabled_at_ms = unixepoch('subsec') * 1000 WHERE id = '<installation-id>';`). The Worker also binds Cloudflare's native rate limiters (`REGISTRATION_LIMITER` 10/60s per IP, `API_LIMITER` 60/60s per installation, `UPSTREAM_GLOBAL_LIMITER` 120/60s globally) and caches public `/v1/toolkits` responses for 30 minutes in the isolate and Cloudflare edge cache. After VPS cutover, run `sudo systemctl start hachimi-worker-smoke.service` and `pnpm smoke:vps` in the isolated VPS acceptance environment.
 
 ## VPS installation
 
@@ -46,6 +55,6 @@ Use `Authorization: Bearer <token>` for all `/v1` routes after registration. Sen
 
 Composio hosts OAuth and expires Connect Links after ten minutes. The callback may use HTTPS or loopback HTTP. [Composio Connect Link lifetime](https://docs.composio.dev/kb/guide/platform-connected-accounts)
 
-Listing tools and execution require an active account. The broker looks up the account's owner on each sensitive request. It verifies the tool's toolkit before executing. If a supplied discovery version differs from the current tool version, it returns 409 and the gateway can resync tools. Its installation store interface supports async methods for a future D1 adapter. The handler and upstream client use Fetch APIs, and the Node entry point supplies environment, HTTP transport and SQLite.
+Listing tools and execution require an active account. The broker looks up the account's owner on each sensitive request. It verifies the tool's toolkit before executing. If a supplied discovery version differs from the current tool version, it returns 409 and the gateway can resync tools. The handler and upstream client use Fetch APIs; the Node entry point supplies HTTP transport and SQLite, while the Worker uses D1.
 
 Run `node --test apps/composio-broker/tests/broker.test.ts` from the repository root.

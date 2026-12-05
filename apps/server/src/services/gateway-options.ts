@@ -45,7 +45,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   workerSocket?: string
   routerSocket?: string
   workerSlots?: number
-  workerSessionCache?: { idleMs?: number; contextTokens?: number }
+  workerSessionCache?: { idleMs?: number; contextTokens?: number; autoCompactIdleMs?: number; autoCompactThresholdTokens?: number; autoCompactTimeoutMs?: number }
   isolated?: boolean
   routerEnabled?: boolean
   routerVerified?: boolean
@@ -135,6 +135,9 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
       compactInstructions: env.HACHIMI_ROUTER_COMPACT_INSTRUCTIONS,
     },
     workerSessionCache: {
+      autoCompactIdleMs: Number(env.HACHIMI_WORKER_AUTO_COMPACT_IDLE_MS ?? 30 * 60_000),
+      autoCompactThresholdTokens: Number(env.HACHIMI_WORKER_AUTO_COMPACT_THRESHOLD_TOKENS ?? 60_000),
+      autoCompactTimeoutMs: Number(env.HACHIMI_WORKER_AUTO_COMPACT_TIMEOUT_MS ?? 30_000),
       idleMs: env.HACHIMI_WORKER_CACHE_IDLE_MS === undefined ? undefined : Number(env.HACHIMI_WORKER_CACHE_IDLE_MS),
       contextTokens: env.HACHIMI_WORKER_CACHE_CONTEXT_TOKENS === undefined ? undefined : Number(env.HACHIMI_WORKER_CACHE_CONTEXT_TOKENS),
     },

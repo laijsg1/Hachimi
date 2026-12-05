@@ -18,8 +18,10 @@ import { startRfbScreen } from '../../../../tools/hachimi-ctl/tests/support/rfb-
 type Server = Awaited<ReturnType<typeof startIsolatedServer>>
 type GatewayOptions = {
   scenario: string
+  scenarioPathOverride?: string
   desktopEnabled: boolean
   desktopBrowser: boolean
+  localDesktop: boolean
   projectFixtures: boolean
   workerSlots: number
   routerEnabled: boolean
@@ -71,9 +73,10 @@ function lanOrigin(port: number) {
 }
 
 function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, options: GatewayOptions, output: string[]) {
-  const scenarioPath = fileURLToPath(new URL(
-    '../../../../tools/hachimi-ctl/fixtures/' + options.scenario + '.json', import.meta.url,
-  ))
+  const localScenarioPath = join(isolation.root, 'scenario.json')
+  const scenarioPath = options.scenarioPathOverride ?? (options.scenario === 'dynamic'
+    ? localScenarioPath
+    : fileURLToPath(new URL('../../../../tools/hachimi-ctl/fixtures/' + options.scenario + '.json', import.meta.url)))
   const dumpPath = () => join(projectIo ?? isolation.root, 'fake-agy.json')
   let server: Server | undefined
   let screen: Awaited<ReturnType<typeof startRfbScreen>> | undefined
@@ -91,10 +94,12 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
   }
 
   function start(port?: number) {
-    const { localMode, workerSlots, routerEnabled, heartbeat, agyAuthState, agyAuthModes, agyAuthDir } = options
+    const { localMode, localDesktop, workerSlots, routerEnabled, heartbeat, agyAuthState, agyAuthModes, agyAuthDir } = options
     return startIsolatedServer(isolation, 'http://127.0.0.1:9000', {
-      port, vncPort: screen?.port, desktopMcpUrl: browserMcp?.url, workerSlots, routerEnabled, heartbeat,
-      fakeAgy: { scenarioPath, dumpPath: dumpPath(), gateDir: projectIo ?? isolation.gateDir }, project, localMode, allowLan, ops,
+      port, vncPort: localDesktop ? undefined : screen?.port, desktopMcpUrl: localDesktop ? undefined : browserMcp?.url,
+      workerSlots, routerEnabled, heartbeat,
+      fakeAgy: { scenarioPath, dumpPath: dumpPath(), gateDir: projectIo ?? isolation.gateDir }, project,
+      localMode: localMode || localDesktop, localDesktop, allowLan, ops,
       auth: agyAuthState || agyAuthModes || agyAuthDir ? {
         directory: agyAuthDir ?? join(isolation.root, 'agy-auth'), state: agyAuthState, modes: agyAuthModes,
         delayMs: 500,
@@ -119,12 +124,15 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
 
   return {
     async launch() {
+      if (options.scenario === 'dynamic' && !options.scenarioPathOverride) {
+        await writeFile(localScenarioPath, JSON.stringify({ steps: [] }))
+      }
       if (options.appsProvider) {
         const { url, callback, ambientClock } = options.appsProvider
         apps = await appsGateway(isolation.root, url, callback, ambientClock)
       }
-      if (options.desktopEnabled) screen = await startRfbScreen()
-      if (options.desktopBrowser) {
+      if (options.desktopEnabled && !options.localDesktop) screen = await startRfbScreen()
+      if (options.desktopBrowser && !options.localDesktop) {
         let mainPixel = [132, 104, 82]
         browserMcp = await startPlaywrightMcpFixture({
           control: fixtureDesktopControl(view => screen?.paint(view.kind === 'main' ? mainPixel : [72, 113, 161])),
@@ -148,7 +156,7 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
         project = { roots, data, io: projectIo, runtime: fileURLToPath(new URL('../../../../', import.meta.url)) }
       }
       let port: number | undefined
-      if (!options.localMode) {
+      if (!options.localMode && !options.localDesktop) {
         port = await freePort()
         ops = await pairingOps(port)
       }
@@ -177,7 +185,7 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
       server = await start(previous.port)
     },
     async startLocalGateway(nextAllowLan: boolean): Promise<LocalGatewayInfo> {
-      if (!options.localMode) throw new Error('测试网关未配置本机模式')
+      if (!options.localMode && !options.localDesktop) throw new Error('测试网关未配置本机模式')
       if (allowLan !== nextAllowLan) await stop()
       allowLan = nextAllowLan
       server ??= await start()
@@ -189,8 +197,24 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
     },
     stopLocalGateway: stop,
     async createPairing(body: PairingInput) {
-      if (!ops) throw new Error('测试网关未配置运维监听器')
-      return issuePairing(ops, body)
+      if (ops) return issuePairing(ops, body)
+      if ((options.localMode || options.localDesktop) && server) {
+        const response = await fetch(server.url + '/api/pairing/create', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + server.authToken, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...body, url: body.url ?? server.url }),
+          signal: AbortSignal.timeout(5000),
+        })
+        expect(response.status).toBe(201)
+        return pairingCreateResponseSchema.parse(await response.json())
+      }
+      throw new Error('测试网关未配置运维监听器')
+    },
+    writeScenario(data: unknown) {
+      if (!options.scenarioPathOverride && options.scenario !== 'dynamic') {
+        throw new Error('仅动态剧本或 scenarioPathOverride 允许写入')
+      }
+      return writeFile(scenarioPath, JSON.stringify(data))
     },
     async waitForGate(name: string, timeout?: number) {
       const path = join(projectIo ?? isolation.gateDir, name + '.reached')
@@ -207,7 +231,7 @@ export type Gateway = Omit<ReturnType<typeof setupGateway>, 'launch' | 'dispose'
 
 export async function withIsolatedGateway(overrides: Partial<GatewayOptions>, use: (gateway: Gateway) => Promise<void>, info: TestInfo) {
   const isolation = await createIsolation()
-  const options = { scenario: 'dot-composer', desktopEnabled: false, desktopBrowser: false, projectFixtures: false, workerSlots: 1, routerEnabled: false, localMode: false, allowLan: false, ...overrides }
+  const options = { scenario: 'dot-composer', desktopEnabled: false, desktopBrowser: false, localDesktop: false, projectFixtures: false, workerSlots: 1, routerEnabled: false, localMode: false, allowLan: false, ...overrides }
   const output: string[] = []
   const gateway = setupGateway(isolation, options, output)
   try {
@@ -217,15 +241,17 @@ export async function withIsolatedGateway(overrides: Partial<GatewayOptions>, us
     try { await gateway.dispose() }
     finally {
       await isolation.cleanup()
-      await info.attach(options.localMode ? 'local-gateway-output' : 'gateway-output', { body: output.join(''), contentType: 'text/plain' })
+      await info.attach(options.localMode || options.localDesktop ? 'local-gateway-output' : 'gateway-output', { body: output.join(''), contentType: 'text/plain' })
     }
   }
 }
 
 export const test = base.extend<GatewayOptions & { gateway: Gateway }>({
   scenario: ['dot-composer', { option: true }],
+  scenarioPathOverride: [undefined, { option: true }],
   desktopEnabled: [false, { option: true }],
   desktopBrowser: [false, { option: true }],
+  localDesktop: [false, { option: true }],
   projectFixtures: [false, { option: true }],
   workerSlots: [1, { option: true }],
   routerEnabled: [false, { option: true }],
@@ -235,8 +261,8 @@ export const test = base.extend<GatewayOptions & { gateway: Gateway }>({
   agyAuthState: [undefined, { option: true }],
   agyAuthModes: [undefined, { option: true }],
   agyAuthDir: [undefined, { option: true }],
-  gateway: async ({ scenario, desktopEnabled, desktopBrowser, projectFixtures, workerSlots, routerEnabled, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info) => {
-    await withIsolatedGateway({ scenario, desktopEnabled, desktopBrowser, projectFixtures, workerSlots, routerEnabled, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info)
+  gateway: async ({ scenario, scenarioPathOverride, desktopEnabled, desktopBrowser, localDesktop, projectFixtures, workerSlots, routerEnabled, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info) => {
+    await withIsolatedGateway({ scenario, scenarioPathOverride, desktopEnabled, desktopBrowser, localDesktop, projectFixtures, workerSlots, routerEnabled, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info)
   },
 })
 

@@ -103,6 +103,7 @@ export function VncKeyboard({ sendKey, disabled, open, onOpenChange, inputRef }:
     {open && <span role="status" className="text-xs text-muted-foreground">键盘已唤起</span>}
     {notice && <span role="alert" className="text-xs text-destructive">{notice}</span>}
     <textarea ref={inputRef} className="pointer-events-none absolute left-3 top-0 size-px resize-none opacity-0" aria-label="云电脑键盘"
+      data-vnc-keyboard-proxy="true"
       tabIndex={-1} disabled={disabled} autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false}
       defaultValue={placeholder} onFocus={(event) => reset(event.currentTarget)}
       onCompositionStart={() => { composing.current = true }}

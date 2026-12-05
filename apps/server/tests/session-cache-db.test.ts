@@ -390,6 +390,7 @@ it('R10: gatewaySessionCache.prune() removes .hachimi-worker dirs and calls fini
       workerSessionCache: { idleMs: 1000, contextTokens: 200_000 },
     }
     const cache1 = await gatewaySessionCache(db, dataDir, opts)
+    expect(cache1.maintenanceLimits).toMatchObject({ idleMs: 1000, autoCompactIdleMs: 0 })
     const id = await cache1.identity('local')
     const { lease } = claimWorkerBinding(db, task, 1, {
       account: id.account, credential: id.credential, backend: 'local', cwd: chainDir, project: null,

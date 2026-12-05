@@ -1,4 +1,7 @@
 import type { CDPSession, Dialog, FileChooser, Page } from 'playwright-core'
+import type { DesktopFileHandoff } from './file-handoff.ts'
+import type { LocalBrowserManager } from './local-browser.ts'
+import type { X11WindowController } from './x11-client.ts'
 
 export class DesktopDaemonError extends Error {
   readonly code: string
@@ -13,8 +16,56 @@ export class DesktopDaemonError extends Error {
   }
 }
 
-/** Returns true only for http:, https:, or exact about:blank URLs. */
-export function isAllowedWorkerUrl(rawUrl: string): boolean {
+export type UrlSecurityPolicy = {
+  deniedPorts: ReadonlySet<number>
+  deniedHosts?: ReadonlySet<string>
+}
+
+export type BrowserMode = 'headless' | 'headed' | 'external'
+
+export type FocusStrategy = 'x11' | 'cdp-direct'
+
+export type TakeoverState = {
+  scopeTakeoverGen: number
+  browserRestartGen: number
+  globalTakeoverGen: number
+}
+
+function normalizePolicyHost(rawHost: string): string {
+  return rawHost.trim().toLowerCase().replace(/^\[|\]$/gu, '').replace(/\.$/u, '')
+}
+
+function isLoopbackHost(rawHost: string): boolean {
+  const host = normalizePolicyHost(rawHost)
+  if (!host) return false
+  if (host === 'localhost' || host.endsWith('.localhost')) return true
+  if (host === '0.0.0.0' || host === '::1' || host === '::') return true
+  if (/^127(?:\.\d{1,3}){3}$/u.test(host)) return true
+  if (/^::ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0)$/u.test(host)) return true
+  return false
+}
+
+function effectiveUrlPort(parsed: URL): number {
+  if (parsed.port) return Number.parseInt(parsed.port, 10)
+  return parsed.protocol === 'https:' ? 443 : 80
+}
+
+function isBlockedLocalPort(parsed: URL, policy?: UrlSecurityPolicy): boolean {
+  if (!policy || policy.deniedPorts.size === 0) return false
+  const port = effectiveUrlPort(parsed)
+  if (!policy.deniedPorts.has(port)) return false
+  const host = normalizePolicyHost(parsed.hostname)
+  if (isLoopbackHost(host)) return true
+  if (!policy.deniedHosts || policy.deniedHosts.size === 0) return false
+  if (policy.deniedHosts.has(host)) return true
+  for (const denied of policy.deniedHosts) {
+    if (normalizePolicyHost(denied) === host) return true
+  }
+  return false
+}
+
+/** Returns true only for http:, https:, or exact about:blank URLs not targeting a denied local port. */
+export function isAllowedWorkerUrl(rawUrl: string, policy?: UrlSecurityPolicy): boolean {
   let parsed: URL
   try {
     parsed = new URL(rawUrl)
@@ -22,20 +73,30 @@ export function isAllowedWorkerUrl(rawUrl: string): boolean {
     return false
   }
   if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-    return true
+    return !isBlockedLocalPort(parsed, policy)
   }
   return parsed.href === 'about:blank'
 }
 
-/** Validates that a Worker target URL uses http:, https:, or exact about:blank. */
-export function assertAllowedWorkerUrl(rawUrl: string): URL {
+/** Validates that a Worker target URL uses http:, https:, or exact about:blank and avoids denied local ports. */
+export function assertAllowedWorkerUrl(rawUrl: string, policy?: UrlSecurityPolicy): URL {
   let parsed: URL
   try {
     parsed = new URL(rawUrl)
   } catch {
     throw new DesktopDaemonError('forbidden_url_scheme', 403, `Invalid URL: ${rawUrl}`)
   }
-  if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.href === 'about:blank') {
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    if (isBlockedLocalPort(parsed, policy)) {
+      throw new DesktopDaemonError(
+        'forbidden_local_port',
+        403,
+        `Port ${effectiveUrlPort(parsed)} on local host is forbidden in worker scope`,
+      )
+    }
+    return parsed
+  }
+  if (parsed.href === 'about:blank') {
     return parsed
   }
   throw new DesktopDaemonError(
@@ -100,6 +161,7 @@ export type ScopeRecord = {
   activeTargetId: string | null
   inFlightOps: number
   laneRevision: number
+  takeoverGen: number
   lastActiveAtMs: number
   needsAttention: boolean
   pendingDialogs: Dialog[]
@@ -124,6 +186,7 @@ export type DesktopViewSnapshot = {
 }
 
 export type DaemonStatusSnapshot = {
+  daemonInstanceId: string
   browserEpoch: number
   controllerEpoch: number
   controlSeq: number
@@ -133,6 +196,9 @@ export type DaemonStatusSnapshot = {
   daemonFenceOwner: number
   takeoverGen: number
   focusedScopeId: string | null
+  fencedScopeId?: string | null
+  browserWideFence?: boolean
+  browserMode?: BrowserMode
   views: DesktopViewSnapshot[]
 }
 
@@ -195,4 +261,19 @@ export type ScopeRevokeRequest = {
   scopeId: string
   grantGen: number
   closeWindows?: boolean
+}
+
+export type DesktopScopeControllerOptions = (
+  | { cdpEndpoint: string; localBrowser?: undefined }
+  | { localBrowser: LocalBrowserManager; cdpEndpoint?: undefined }
+) & {
+  lazyStart?: boolean
+  focusStrategy?: FocusStrategy
+  headedIdleTimeoutMs?: number
+  x11?: X11WindowController
+  files?: DesktopFileHandoff
+  reconnectIntervalMs?: number
+  focusVerifyTimeoutMs?: number
+  maxWorkerScopes?: number
+  scopeIdleTtlMs?: number
 }

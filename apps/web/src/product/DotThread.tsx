@@ -1,6 +1,6 @@
 import { canReplyToMessage, replyPreview } from '@hachimi/protocol'
 import { ArrowDown, ArrowUp, ChevronUp, Reply } from 'lucide-react'
-import type { MessageV2, ReplyToSummary, TurnV2 } from '@hachimi/protocol'
+import type { ActiveTurnStream, MessageV2, ReplyToSummary, TurnV2 } from '@hachimi/protocol'
 import type { ReactNode, RefObject } from 'react'
 import { useDelayedBoolean } from '../framework/components/use-delayed-boolean.ts'
 import { useThreadScroll } from '../framework/components/use-thread-scroll.ts'
@@ -8,7 +8,7 @@ import type { ThreadScrollPosition, ThreadScrollTarget } from '../framework/comp
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AssistantMarkdown } from './AssistantMarkdown.tsx'
-import { PixelArt } from './pixel-art/PixelArt.tsx'
+import { TurnSteps } from './TurnSteps.tsx'
 import { ThreadMessage } from './ThreadMessage.tsx'
 
 export type WelcomeNoticeProps = {
@@ -77,7 +77,7 @@ function messageTime(instant: Date, today: string) {
 }
 
 export function DotThread({
-  messages, activeTasks, replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected,
+  messages, activeTasks, activeTurnStreams = [], replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected,
   speakingId, speak, stopSpeaking, onReply, welcomeReturn, onNearBottomChange, sessionId, position, pushTarget, onFork,
   onRevealHistory, covered = false, sendRevision = 0, ...notices
 }: WelcomeNoticeProps & {
@@ -87,6 +87,7 @@ export function DotThread({
   onFork?: (id: string) => void
   messages: readonly MessageV2[]
   activeTasks: readonly TurnV2[]
+  activeTurnStreams?: readonly ActiveTurnStream[]
   replyPreviews: Readonly<Record<string, { text: string; userMessageId: string; title: string }>>
   version: number
   children: ReactNode
@@ -106,14 +107,14 @@ export function DotThread({
   covered?: boolean
   sendRevision?: number
 }) {
-  const scroll = useThreadScroll(
-    oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory, welcomeReturn, onNearBottomChange, position, pushTarget, covered, sendRevision,
-  )
   const today = dayFormat.format(Date.now())
-  const responded = new Set(messages.filter(({ role, kind }) => role === 'assistant' || kind === 'system_notice').map(({ turnId }) => turnId))
+  const responded = new Set(messages.flatMap(({ turnId, role, kind }) =>
+    turnId && ((role === 'assistant' && !(sessionId && kind === 'receipt')) || kind === 'system_notice') ? [turnId] : []))
+  const streams = sessionId ? activeTurnStreams.filter(stream => !responded.has(stream.turnId)) : []
+  const streaming = new Set(streams.map(stream => stream.turnId))
   const waiting = activeTasks.filter(({ id, source, executionStatus }) =>
     (source === 'router' || (sessionId && source === 'worker')) && (executionStatus === 'queued' || executionStatus === 'running')
-    && !responded.has(id) && !replyPreviews[id]?.text)
+    && !streaming.has(id) && !responded.has(id) && !replyPreviews[id]?.text)
   const latestUser = messages.findLast(({ role }) => role === 'user')
   function interleavedQuote(turnId: string, { userMessageId, title }: Pick<TurnV2, 'userMessageId' | 'title'>) {
     if (latestUser?.id === userMessageId) return ''
@@ -123,6 +124,16 @@ export function DotThread({
   }
   const primaryWaiting = !sessionId && !viewingHistory && connected && waiting.length > 0
   const showTypingBubble = useDelayedBoolean(primaryWaiting, 300)
+  const previewSignature = Object.entries(replyPreviews)
+    .filter(([, preview]) => Boolean(preview.text))
+    .map(([turnId, preview]) => turnId + ':' + preview.text.length)
+    .join(',')
+  const liveSignature = streams.map(({ turnId, steps, activeSeq, activeText }) =>
+    [turnId, steps.length, activeSeq, activeText.length].join(':'))
+  const tailSignature = [Number(showTypingBubble), sessionId ? [waiting.length, ...liveSignature].join(',') : 0, previewSignature].join('|')
+  const scroll = useThreadScroll(
+    oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory, welcomeReturn, onNearBottomChange, position, pushTarget, covered, sendRevision, tailSignature, Boolean(sessionId),
+  )
   return (
     <div className="dot-thread flex min-h-0 flex-1 flex-col">
       {viewingHistory && (
@@ -152,11 +163,13 @@ export function DotThread({
                 && message.kind !== 'receipt'
               return (
                 <li key={message.id} data-message-id={message.id} tabIndex={-1}
+                  data-sealed-turn={sessionId && message.steps?.length ? message.turnId : undefined}
+                  data-request-id={sessionId && message.steps?.length ? message.replyTo?.id : undefined}
                   data-reply-turn={message.role === 'assistant' ? message.turnId ?? undefined : undefined} data-message-seq={message.seq} data-grouped={grouped || undefined}>
                   {divider && <time className="thread-time" dateTime={divider.toISOString()}>
                     {messageTime(divider, today)}
                   </time>}
-                  <ThreadMessage message={message} version={version} speaking={speakingId === message.id} speak={speak} stopSpeaking={stopSpeaking} onReply={onReply} onFork={canReplyToMessage(message) ? onFork : undefined} />
+                  <ThreadMessage showSteps={Boolean(sessionId)} message={message} version={version} speaking={speakingId === message.id} speak={speak} stopSpeaking={stopSpeaking} onReply={onReply} onFork={canReplyToMessage(message) ? onFork : undefined} />
                 </li>
               )
             })}
@@ -180,14 +193,25 @@ export function DotThread({
               </div>
             )
           })}
+          {!viewingHistory && streams.map(stream => {
+            const task = activeTasks.find(task => task.id === stream.turnId)
+            const label = stream.userMessageId && interleavedQuote(stream.turnId, { userMessageId: stream.userMessageId, title: task?.title ?? '' })
+            return <section key={stream.userMessageId ?? stream.turnId} data-live-turn={stream.turnId} data-request-id={stream.userMessageId}
+              className="task-live-stream" role="status" aria-live="off" aria-label="助手正在回复">
+              {label && <div className="thread-quote">{label}</div>}
+              <TurnSteps steps={stream.steps} />
+              {stream.truncatedCount > 0 && <small>部分步骤已截断（{stream.truncatedCount}）</small>}
+              {stream.activeText && <AssistantMarkdown text={stream.activeText} />}
+              <span className="task-live-dot" aria-hidden="true" />
+            </section>
+          })}
           {!viewingHistory && (sessionId
             ? waiting.map((task) => {
               const quoteLabel = interleavedQuote(task.id, task)
               return (
-                <p key={task.id} role="status" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
-                  <PixelArt name="working" />
+                <p key={task.id} role="status" aria-label="助手正在回复" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+                  <span className="task-live-dot" aria-hidden="true" />
                   {quoteLabel && <span className="min-w-0 truncate text-xs">{quoteLabel}</span>}
-                  <span className="shrink-0">已收到，正在处理…</span>
                 </p>
               )
             })

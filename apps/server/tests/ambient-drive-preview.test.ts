@@ -1,0 +1,483 @@
+import { randomBytes } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, vi } from 'vitest'
+import { ambientGrants, changeAmbientGrant, getAmbientGrant, reconcileAmbientSources } from '../src/db/ambient.ts'
+import { AmbientBudgetExceeded } from '../src/db/ambient-lease.ts'
+import { ambientWatches, commitAmbientPage } from '../src/db/ambient-watch.ts'
+import { openDatabase } from '../src/db/database.ts'
+import { createOutboundHttp } from '../src/security/outbound-http.ts'
+import type { OutboundHttp } from '../src/security/outbound-http.ts'
+import { createVaultStore } from '../src/security/vault-store.ts'
+import { ambientConnectorPort, bindAmbientComposio } from '../src/services/ambient-composio.ts'
+import { downloadDriveFile } from '../src/services/ambient-source-details.ts'
+import { ambientAdapter, oldDrive } from '../src/services/ambient-sources.ts'
+import { headPreview, IngestWorker } from '../src/services/ambient-ingest.ts'
+import type { AmbientReader } from '../src/services/ambient-ingest.ts'
+import { syncConnectorTools } from '../src/services/connector-tools.ts'
+import { serveTls, tlsFixture } from './support/tls.ts'
+
+const version = '20261125_00'
+const now = 1_800_000_000_000
+const sampleTime = new Date(now + 1000).toISOString()
+
+function account(toolkit: string, tools: { name: string; properties?: object }[]) {
+  return {
+    id: 'test-account', toolkit, label: 'Connected app', connectedAccountId: 'bound-account',
+    tools: syncConnectorTools(tools.map(({ name, properties }) => ({
+      name, version, annotations: { readOnlyHint: true }, inputSchema: { type: 'object', properties: properties ?? {} },
+    })), [], (value) => value),
+  }
+}
+
+async function withVault(work: (vault: ReturnType<typeof createVaultStore>) => Promise<void>) {
+  const directory = await mkdtemp(join(tmpdir(), 'hachimi-drive-preview-'))
+  const keys = join(directory, 'keys.json')
+  try {
+    await writeFile(keys, JSON.stringify({ currentKeyId: 'fixture', keys: { fixture: randomBytes(32).toString('base64') } }), { mode: 0o600 })
+    await work(createVaultStore(directory, keys))
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+function makeDriveGrant(db: ReturnType<typeof openDatabase>, tools: { name: string; properties?: object }[]) {
+  const execute = vi.fn()
+  const binding = bindAmbientComposio(account('googledrive', tools), execute)!
+  reconcileAmbientSources(db, [binding.source], now)
+  const invite = ambientGrants(db)[0]!
+  changeAmbientGrant(db, invite.id, { action: 'approve', grantGeneration: invite.grantGeneration }, now)
+  return { binding, grant: getAmbientGrant(db, invite.id)!, execute }
+}
+
+it('queries Drive v3 by MIME set, accepts Chinese .md filenames, normalizes MIME params, and sets limited on incompleteSearch', () => withVault(async (vault) => {
+  using db = openDatabase(':memory:')
+  const drive = ambientAdapter('googledrive')!
+  const v3Args = drive.args({ after: now, until: now + 5000 }, drive.scope, { q: {}, fields: {}, page_size: {} }, 'GOOGLEDRIVE_FIND_FILE') as { q: string; fields: string }
+  for (const mime of ['application/vnd.google-apps.document', 'application/vnd.google-apps.presentation', 'application/pdf', 'text/markdown', 'text/x-markdown', 'text/plain', 'application/octet-stream']) {
+    expect(v3Args.q).toContain("mimeType = '" + mime + "'")
+  }
+  expect(v3Args.q).not.toContain('name contains')
+  expect(v3Args.fields).toContain('incompleteSearch')
+  const v2Args = drive.args({ after: now, until: now + 5000 }, oldDrive, { q: {}, fields: {} }, 'GOOGLEDRIVE_FIND_FILE') as { q: string }
+  expect(v2Args.q).toContain("mimeType = 'application/vnd.google-apps.document'")
+  expect(v2Args.q).not.toContain('text/markdown')
+
+  const files = [
+    { id: 'cn-md', name: '会议记录.md', mimeType: 'text/markdown; charset=utf-8', modifiedTime: sampleTime },
+    { id: 'x-md', name: 'design.MD', mimeType: 'text/x-markdown', modifiedTime: sampleTime },
+    { id: 'oct-txt', name: 'notes.txt', mimeType: 'application/octet-stream', modifiedTime: sampleTime },
+    { id: 'skip-bin', name: 'archive.bin', mimeType: 'application/octet-stream', modifiedTime: sampleTime },
+    { id: 'doc-1', name: '架构方案', mimeType: 'application/vnd.google-apps.document', modifiedTime: sampleTime },
+    { id: 'pdf-1', name: 'paper.pdf', mimeType: 'application/pdf', modifiedTime: sampleTime },
+  ]
+  const { binding, grant, execute } = makeDriveGrant(db, [
+    { name: 'GOOGLEDRIVE_FIND_FILE', properties: { q: {}, fields: {}, page_size: {}, page_token: {} } },
+    { name: 'GOOGLEDRIVE_GET_DOCUMENT', properties: { document_id: {}, include_tabs_content: {} } },
+    { name: 'GOOGLEDRIVE_DOWNLOAD_FILE', properties: { file_id: {}, ro: {}, mime_type: {} } },
+  ])
+  execute.mockResolvedValueOnce({ ok: true, data: { files, incompleteSearch: true } })
+  const port = ambientConnectorPort(vault, () => [binding], vi.fn())
+  const page = await port.read(grant, binding.tool.name, { after: now, until: now + 5000 }, new AbortController().signal, vi.fn())
+  expect(page.limited).toBe(true)
+  expect(page.rows.map((row) => row.id)).toEqual(['cn-md', 'x-md', 'oct-txt', 'doc-1', 'pdf-1'])
+  expect(page.rows.map((row) => page.canPrefetch?.(row))).toEqual([true, true, true, true, false])
+}))
+
+it('prefers GOOGLEDRIVE_GET_DOCUMENT for native Docs with include_tabs_content and parses multi-tab nested tables and ToC', () => withVault(async (vault) => {
+  using db = openDatabase(':memory:')
+  const { binding, grant, execute } = makeDriveGrant(db, [
+    { name: 'GOOGLEDRIVE_FIND_FILE', properties: { q: {}, fields: {} } },
+    { name: 'GOOGLEDRIVE_DOWNLOAD_FILE', properties: { file_id: {}, ro: {}, mime_type: {} } },
+    { name: 'GOOGLEDRIVE_GET_DOCUMENT', properties: { document_id: { type: 'string' }, include_tabs_content: { type: 'boolean' } } },
+  ])
+  execute.mockResolvedValueOnce({
+    ok: true,
+    data: {
+      files: [{ id: 'doc-tabs', name: 'Multi-tab Spec', mimeType: 'application/vnd.google-apps.document', modifiedTime: sampleTime }],
+    },
+  })
+  const textParagraph = (content: string) => ({ paragraph: { elements: [{ textRun: { content } }] } })
+  execute.mockResolvedValueOnce({
+    ok: true,
+    data: {
+      documentId: 'doc-tabs',
+      body: { content: [textParagraph('DUPLICATE_BODY_SHOULD_NOT_APPEAR\n')] },
+      tabs: [
+        {
+          documentTab: {
+            body: {
+              content: [
+                { tableOfContents: { content: [textParagraph('TOC Heading\n')] } },
+                { table: { tableRows: [{ tableCells: [{ content: [{ table: { tableRows: [{ tableCells: [{ content: [textParagraph('Nested Cell\n')] }] }] } }] }] }] } },
+              ],
+            },
+          },
+          childTabs: [
+            { documentTab: { body: { content: [textParagraph('Child Tab Content')] } } },
+          ],
+        },
+        {
+          documentTab: { body: { content: [textParagraph('Second Tab ' + 'A'.repeat(9000))] } },
+        },
+      ],
+    },
+  })
+  const port = ambientConnectorPort(vault, () => [binding], vi.fn())
+  const page = await port.read(grant, binding.tool.name, { after: now, until: now + 5000 }, new AbortController().signal, vi.fn())
+  const detail = await page.detail?.(page.rows[0]!)
+  expect(execute).toHaveBeenCalledTimes(2)
+  expect(execute).toHaveBeenNthCalledWith(2, 'GOOGLEDRIVE_GET_DOCUMENT', version, { document_id: 'doc-tabs', include_tabs_content: true }, expect.any(AbortSignal), expect.any(Function))
+  expect(detail).toContain('TOC Heading')
+  expect(detail).toContain('Nested Cell')
+  expect(detail).toContain('Child Tab Content')
+  expect(detail).not.toContain('DUPLICATE_BODY_SHOULD_NOT_APPEAR')
+  expect(Buffer.byteLength(detail!)).toBeLessThanOrEqual(4096)
+}))
+
+it('enforces storage host allowlist, port 443, non-IP, HTTP 200, size downgrade, fence propagation, UTF-8/NUL checks, and s3url redaction', async () => {
+  await withVault(async (vault) => {
+    using db = openDatabase(':memory:')
+    const canary = 'canary_' + randomBytes(8).toString('hex')
+    const s3Base = 'https://bucket.s3.us-east-1.amazonaws.com/dir-' + canary + '/notes.md?X-Amz-Signature=' + canary
+
+    // 1. Host / port / IP validation
+    const mockOutbound = vi.fn<OutboundHttp>(async () => ({ status: 200, headers: { 'content-type': 'text/markdown; charset=utf-8' }, body: Buffer.from('ok') }))
+    const signal = new AbortController().signal
+    for (const bad of [
+      'http://storage.googleapis.com/file.md',
+      'https://evil.execute-api.us-east-1.amazonaws.com/file.md',
+      'https://storage.googleapis.com:8443/file.md',
+      'https://127.0.0.1/file.md',
+      'https://user:pass@storage.googleapis.com/file.md',
+    ]) {
+      await expect(downloadDriveFile(bad, mockOutbound, signal, () => undefined)).rejects.toThrow('ambient_read_failed')
+    }
+    expect(mockOutbound).not.toHaveBeenCalled()
+
+    for (const good of [
+      'https://storage.googleapis.com/bucket/notes.md',
+      'https://files.composio.dev/tmp/notes.md',
+      'https://acc.r2.cloudflarestorage.com/bucket/notes.md',
+      'https://s3-us-west-2.amazonaws.com/bucket/notes.md',
+      'https://my-bucket.s3.us-east-1.amazonaws.com/notes.md',
+    ]) {
+      await expect(downloadDriveFile(good, mockOutbound, signal, () => undefined)).resolves.toBe('ok')
+    }
+
+    // 2. Non-200 status, binary content-type, NUL, invalid UTF-8
+    mockOutbound.mockResolvedValueOnce({ status: 403, headers: {}, body: Buffer.from('forbidden') })
+    await expect(downloadDriveFile(s3Base, mockOutbound, signal, () => undefined)).rejects.toThrow('ambient_read_failed')
+
+    mockOutbound.mockResolvedValueOnce({ status: 200, headers: { 'content-type': 'application/pdf' }, body: Buffer.from('%PDF-1.4') })
+    await expect(downloadDriveFile(s3Base, mockOutbound, signal, () => undefined)).resolves.toBeUndefined()
+
+    mockOutbound.mockResolvedValueOnce({ status: 200, headers: { 'content-type': 'application/octet-stream' }, body: Buffer.from('abc\0def') })
+    await expect(downloadDriveFile(s3Base, mockOutbound, signal, () => undefined)).resolves.toBeUndefined()
+
+    mockOutbound.mockResolvedValueOnce({ status: 200, headers: { 'content-type': 'text/plain' }, body: Buffer.from([0xff, 0xfe, 0x80]) })
+    await expect(downloadDriveFile(s3Base, mockOutbound, signal, () => undefined)).resolves.toBeUndefined()
+
+    // 3. Real createOutboundHttp + TLS server: beforeSend fence propagation, redirect rejection, >1 MiB downgrade, post-response fence
+    let mode: 'ok' | 'redirect' | 'oversize' = 'ok'
+    const server = await serveTls((_req, res) => {
+      if (mode === 'redirect') {
+        res.writeHead(302, { location: 'https://evil.example/steal' })
+        res.end()
+        return
+      }
+      if (mode === 'oversize') {
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        res.end('x'.repeat(1024 * 1024 + 16))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/octet-stream' })
+      res.end('Markdown body with echoed link ' + s3Base + ' and sig X-Amz-Signature=' + canary)
+    })
+    try {
+      const realOutbound = createOutboundHttp({
+        isolated: true,
+        resolve: async () => ['127.0.0.1'],
+        testLoopback: { hostname: 'mcp.test', ca: tlsFixture.cert },
+      })
+      const routedOutbound: OutboundHttp = (input, options) => {
+        const parsed = new URL(input)
+        return realOutbound(`https://mcp.test:${server.port}${parsed.pathname}${parsed.search}`, options)
+      }
+
+      // Redirect fails with ambient_read_failed (not leaked URL)
+      mode = 'redirect'
+      await expect(downloadDriveFile(s3Base, routedOutbound, signal, () => undefined)).rejects.toThrow('ambient_read_failed')
+
+      // >1 MiB downgrades to undefined
+      mode = 'oversize'
+      await expect(downloadDriveFile(s3Base, routedOutbound, signal, () => undefined)).resolves.toBeUndefined()
+
+      // beforeSend fence() exception is rethrown verbatim (not rewritten to outbound_failed)
+      mode = 'ok'
+      let checks = 0
+      await expect(downloadDriveFile(s3Base, routedOutbound, signal, () => {
+        checks++
+        if (checks === 2) throw new Error('ambient_read_denied')
+      })).rejects.toThrow('ambient_read_denied')
+
+      // Post-response fence() exception is also propagated
+      checks = 0
+      await expect(downloadDriveFile(s3Base, routedOutbound, signal, () => {
+        checks++
+        if (checks === 3) throw new Error('ambient_read_denied')
+      })).rejects.toThrow('ambient_read_denied')
+
+      // 4. End-to-end through ambientConnectorPort: inline NUL rejected, s3url fetched once and redacted
+      const { binding, grant, execute } = makeDriveGrant(db, [
+        { name: 'GOOGLEDRIVE_FIND_FILE', properties: { q: {}, fields: {} } },
+        { name: 'GOOGLEDRIVE_DOWNLOAD_FILE', properties: { file_id: {}, ro: {}, mime_type: {} } },
+      ])
+      execute
+        .mockResolvedValueOnce({
+          ok: true,
+          data: {
+            files: [
+              { id: 's3-md', name: 'notes.md', mimeType: 'text/markdown', modifiedTime: sampleTime },
+              { id: 'nul-inline', name: 'nul.txt', mimeType: 'text/plain', modifiedTime: sampleTime },
+              { id: 'inline-md', name: 'inline.md', mimeType: 'text/markdown', modifiedTime: sampleTime },
+            ],
+          },
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          data: {
+            id: 's3-md',
+            downloaded_file_content: { s3url: s3Base, mimetype: 'text/x-markdown; charset=utf-8' },
+          },
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          data: {
+            id: 'nul-inline',
+            downloaded_file_content: 'has\0nul',
+          },
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          data: {
+            id: 'inline-md',
+            downloaded_file_content: { content: 'inline priority', s3url: s3Base, mimetype: 'application/octet-stream' },
+          },
+        })
+
+      const port = ambientConnectorPort(vault, () => [binding], vi.fn(), undefined, routedOutbound)
+      const page = await port.read(grant, binding.tool.name, { after: now, until: now + 5000 }, signal, vi.fn())
+      const [s3Text, nulText, inlineText] = await Promise.all(page.rows.map((row) => page.detail?.(row)))
+      expect(s3Text).toContain('Markdown body with echoed link')
+      expect(s3Text).not.toContain(canary)
+      expect(nulText).toBeUndefined()
+      expect(inlineText).toBe('inline priority')
+    } finally {
+      await server.close()
+    }
+  })
+})
+
+it('only enables Notion prefetch for page objects and returns undefined for empty blocks', () => withVault(async (vault) => {
+  using db = openDatabase(':memory:')
+  const execute = vi.fn(async (name: string, _version: string, args: unknown) => {
+    if (name === 'NOTION_SEARCH_NOTION_PAGE') {
+      return {
+        ok: true,
+        data: {
+          results: [
+            { id: 'page-empty', object: 'page', last_edited_time: sampleTime, properties: { Name: { type: 'title', title: [{ plain_text: 'Empty Page' }] } } },
+            { id: 'db-1', object: 'database', last_edited_time: sampleTime, title: [{ plain_text: 'Database' }] },
+            { id: 'ds-1', object: 'data_source', last_edited_time: sampleTime, title: [{ plain_text: 'Data Source' }] },
+          ],
+        },
+      }
+    }
+    const { block_id } = args as { block_id: string }
+    return {
+      ok: true,
+      data: {
+        block_id,
+        results: [{ id: 'blk-1', type: 'divider', divider: {} }, { id: 'blk-2', type: 'paragraph', paragraph: { rich_text: [] } }],
+        has_more: false,
+      },
+    }
+  })
+  const binding = bindAmbientComposio(account('notion', [
+    { name: 'NOTION_SEARCH_NOTION_PAGE', properties: { page_size: {}, sort: {}, start_cursor: {} } },
+    { name: 'NOTION_FETCH_BLOCK_CONTENTS', properties: { block_id: {}, page_size: {}, start_cursor: {} } },
+  ]), execute)!
+  reconcileAmbientSources(db, [binding.source], now)
+  const invite = ambientGrants(db)[0]!
+  changeAmbientGrant(db, invite.id, { action: 'approve', grantGeneration: invite.grantGeneration }, now)
+  const port = ambientConnectorPort(vault, () => [binding], vi.fn())
+  const page = await port.read(getAmbientGrant(db, invite.id)!, binding.tool.name, { after: now, until: now + 5000 }, new AbortController().signal, vi.fn())
+  expect(page.rows.map((row) => [row.id, page.canPrefetch?.(row)])).toEqual([
+    ['page-empty', true],
+    ['db-1', false],
+    ['ds-1', false],
+  ])
+  expect(await page.detail?.(page.rows[0]!)).toBeUndefined()
+}))
+
+it('bounds headPreview to 200 lines and 2048 UTF-8 bytes without broken surrogate/replacement characters', () => {
+  const manyLines = Array.from({ length: 250 }, (_, index) => `L${index + 1}`).join('\r\n')
+  const lineCapped = headPreview(manyLines)
+  expect(lineCapped.split(/\r?\n/u)).toHaveLength(200)
+  expect(lineCapped.endsWith('L200')).toBe(true)
+
+  const multiByte = '你'.repeat(600) + '🗂'.repeat(200)
+  const byteCapped = headPreview(multiByte)
+  expect(Buffer.byteLength(byteCapped)).toBeLessThanOrEqual(2048)
+  expect(byteCapped).not.toContain('\uFFFD')
+})
+
+it('batches prefetch reads at 8/batch, reuses full detail in Neon, isolates batchClusterKey, and tracks observedFrom/To accurately', () => withVault(async (vault) => {
+  using db = openDatabase(':memory:')
+  const { binding, grant } = makeDriveGrant(db, [{ name: 'GOOGLEDRIVE_FIND_FILE' }, { name: 'GOOGLEDRIVE_GET_DOCUMENT', properties: { document_id: {} } }])
+
+  // Build 10 records: 8 in batch 0 (0..7), 2 in batch 1 (8..9)
+  const tailMarker = 'TAIL_PAST_2048_' + 'Z'.repeat(300)
+  const longBody = 'HEAD_CONTENT '.repeat(180) + '\n' + tailMarker // > 2048 bytes, <= 4096 bytes
+  const detailCalls = new Map<string, number>()
+  const makeRows = () => Array.from({ length: 10 }, (_, index) => ({
+    id: 'doc-' + index,
+    subject: 'Doc ' + index,
+    updatedAt: new Date(now + (index + 1) * 1000).toISOString(),
+  }))
+
+  const reader: AmbientReader = async () => {
+    const rows = makeRows()
+    return {
+      rows,
+      timestamp: Date.parse,
+      next: 'cursor-next',
+      canPrefetch: () => true,
+      detail: async (row) => {
+        detailCalls.set(row.id!, (detailCalls.get(row.id!) ?? 0) + 1)
+        return longBody + ' #' + row.id
+      },
+    }
+  }
+
+  const triagePrompts: string[] = []
+  const extractPrompts: string[] = []
+  const triage = vi.fn(async (prompt: string) => {
+    triagePrompts.push(prompt)
+    if (triagePrompts.length === 1) return '{"keep":[0,1]}'
+    return '{"keep":[0,1]}'
+  })
+  const extract = vi.fn(async (prompt: string) => {
+    extractPrompts.push(prompt)
+    const batch = extractPrompts.length === 1 ? 'one' : 'two'
+    return JSON.stringify({
+      watches: [
+        { slot: 0, entityKind: 'topic', title: `Batch ${extractPrompts.length} Topic`, userContextAnchor: `Anchor ${extractPrompts.length}.0`, publicSearchQuery: `sensor batch ${batch} calibration` },
+        { slot: 1, entityKind: 'topic', title: `Batch ${extractPrompts.length} Follow`, mergeIntoSlot: 0, userContextAnchor: `Anchor ${extractPrompts.length}.1`, publicSearchQuery: `sensor batch ${batch} calibration` },
+      ],
+    })
+  })
+
+  const stderrChunks: string[] = []
+  const spy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+    stderrChunks.push(String(chunk))
+    return true
+  })
+  try {
+    const worker = new IngestWorker(reader, {
+      channel: { infer: (tier, prompt) => tier === 'hydrogen' ? triage(prompt) : extract(prompt) },
+      memory: () => [],
+      scrub: (use) => use((text) => text),
+    })
+    const page = await worker.window(grant, { after: now, until: now + 20_000, historical: true }, now + 20_000, new AbortController().signal, vi.fn())
+    expect(page.objects).toHaveLength(4)
+    expect(page.objects.map((object) => object.batchClusterKey)).toEqual([
+      'batch:0:slot:0', 'batch:0:slot:0', 'batch:1:slot:0', 'batch:1:slot:0',
+    ])
+    // Commit into SQLite and confirm 2 distinct watches + 4 source mappings
+    expect(commitAmbientPage(db, grant, { cursor: '{}', objects: page.objects }, now + 20_000)).toBe(true)
+    expect(ambientWatches(db, now + 20_000)).toHaveLength(2)
+    expect(db.prepare('SELECT count(*) AS n FROM watch_sources').get()?.n).toBe(4)
+
+    // Zero duplicate detail calls (each of 10 records called once during prefetch)
+    expect([...detailCalls.values()]).toEqual(Array(10).fill(1))
+
+    // Hydrogen received <= 2048 byte preview without tailMarker
+    const triageBatch0 = JSON.parse(triagePrompts[0]!.split('\n')[1]!) as { items: { snippet: string }[] }
+    expect(triageBatch0.items).toHaveLength(8)
+    expect(Buffer.byteLength(triageBatch0.items[0]!.snippet)).toBeLessThanOrEqual(2048)
+    expect(triageBatch0.items[0]!.snippet).not.toContain('TAIL_PAST_2048_')
+
+    // Neon received empty original snippet + full body with tailMarker
+    const extractBatch0 = JSON.parse(extractPrompts[0]!.split('\n')[1]!) as { items: { snippet: string; body: string }[] }
+    expect(extractBatch0.items[0]!.snippet).toBe('')
+    expect(extractBatch0.items[0]!.body).toContain('TAIL_PAST_2048_')
+
+    expect(stderrChunks.join('')).toContain('prefetched=10')
+    expect(stderrChunks.join('')).toContain('detailed=0')
+  } finally {
+    spy.mockRestore()
+  }
+
+  // Budget exceeded on 2nd batch with out-of-order seen/fresh records: observedFrom/observedTo covers ONLY completed batch 0
+  const unorderedTimes = [
+    now + 5000, now + 9000, now + 3000, now + 7000, now + 6000, now + 8000, now + 4000, now + 5500, // batch 0
+    now + 1000, now + 15000, // batch 1 (would widen min/max if counted!)
+  ]
+  const mixedReader: AmbientReader = async () => ({
+    rows: unorderedTimes.map((time, index) => ({
+      id: 'mixed-' + index,
+      subject: 'Mixed ' + index,
+      updatedAt: new Date(time).toISOString(),
+    })),
+    timestamp: Date.parse,
+    next: 'mixed-next',
+    canPrefetch: () => true,
+    detail: async (row) => 'Detail for ' + row.id,
+  })
+  let triageCalls = 0
+  const budgetWorker = new IngestWorker(mixedReader, {
+    channel: {
+      infer: async () => {
+        triageCalls++
+        if (triageCalls === 2) throw new AmbientBudgetExceeded()
+        return '{"keep":[]}'
+      },
+    },
+    memory: () => [],
+    scrub: (use) => use((text) => text),
+    seen: (_grant, id) => id === 'mixed-0' || id === 'mixed-2', // seen records inside batch 0 still count when batch 0 completes
+  })
+  const truncated = await budgetWorker.window(grant, { after: now, until: now + 20_000, historical: true }, now + 20_000, new AbortController().signal, vi.fn())
+  expect(truncated).toMatchObject({
+    truncated: true,
+    observedFrom: now + 3000,
+    observedTo: now + 9000,
+  })
+
+  // Second batch 502 must NOT be swallowed and must NOT advance live cursor
+  let failCalls = 0
+  const failReader: AmbientReader = async () => ({
+    rows: unorderedTimes.map((time, index) => ({
+      id: 'fail-' + index,
+      subject: 'Fail ' + index,
+      updatedAt: new Date(time).toISOString(),
+    })),
+    timestamp: Date.parse,
+    next: 'should-not-advance',
+    canPrefetch: () => true,
+    detail: async () => {
+      failCalls++
+      if (failCalls > 8) throw new Error('ambient_read_failed')
+      return 'ok'
+    },
+  })
+  const liveFailWorker = new IngestWorker(failReader, {
+    channel: { infer: async () => '{"keep":[]}' },
+    memory: () => [],
+    scrub: (use) => use((text) => text),
+  })
+  await expect(liveFailWorker.collect(grant, now + 20_000, new AbortController().signal, vi.fn())).rejects.toThrow('ambient_read_failed')
+}))

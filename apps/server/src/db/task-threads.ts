@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { transaction } from './database.ts'
 import { limitBytes } from './context-text.ts'
+import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
+import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
 import { readModelCapability } from './model-capabilities.ts'
 import { workerMemoryPrivacyRevision } from './memory-items.ts'
 import type { RoutingInput } from './model-routing-input.ts'
@@ -148,15 +150,42 @@ export function recordTaskThreadOutput(db: DatabaseSync, sessionId: string, now:
   `).run(text?.slice(0, 1024) ?? null, now, now, sessionId, text ?? null, now).changes)
 }
 
-export function threadTranscript(db: DatabaseSync, sessionId: string, limit: number, watermark?: number, full = false) {
+export function setTaskThreadMaintenanceStatusLabel(db: DatabaseSync, sessionId: string, label: string | null) {
+  return Boolean(db.prepare(`UPDATE task_threads SET status_label=?, version=version+1 WHERE session_id=?
+    AND status_label IS NOT ? AND (? IS NOT NULL OR status_label='正在自动压缩上下文…')`).run(label, sessionId, label, label).changes)
+}
+
+// A thread shares one cache chain across independent requests. Only the consuming turn establishes membership.
+function settledThreadMessage(db: DatabaseSync) {
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) < interactiveSubsessionVersion) return `(m.turn_id IS NULL OR EXISTS (
+    SELECT 1 FROM turns t WHERE t.id=m.turn_id AND t.execution_status='completed'))`
+  const userOrAutoReply = supervisorSchemaAvailable(db)
+    ? `(m.role='user' OR (m.role='system' AND m.kind IS NULL AND EXISTS (SELECT 1 FROM task_thread_auto_replies ar WHERE ar.message_id=m.id)))`
+    : `m.role='user'`
+  return `(m.turn_id IS NULL OR EXISTS (
+    SELECT 1 FROM turns t JOIN turn_inputs i ON i.turn_id=t.id WHERE t.session_id=m.session_id AND t.source='worker'
+      AND t.execution_status='completed' AND coalesce(i.operation_kind,'message')='message'
+      AND ((${userOrAutoReply} AND t.user_message_id=m.id) OR (m.role='assistant' AND t.id=m.turn_id))
+    ) OR (m.role='user' AND EXISTS (SELECT 1 FROM steer_queue q WHERE q.source_message_id=m.id AND q.status='consumed')))`
+}
+
+export function threadTranscript(db: DatabaseSync, sessionId: string, limit: number, watermark?: number, full = false, settledOnly = false) {
   const thread = db.prepare('SELECT creation_key, initial_turn_id, source_message_id FROM task_threads WHERE session_id = ?').get(sessionId)
+  const hasSupervisor = supervisorSchemaAvailable(db)
+  const autoReplyExpr = hasSupervisor
+    ? 'EXISTS (SELECT 1 FROM task_thread_auto_replies ar WHERE ar.message_id = m.id)' : '0'
   return db.prepare(`
-    SELECT id, seq, role, ${full ? 'text' : 'substr(text, 1, 16384)'} AS text, kind, turn_id, reply_to_message_id FROM messages
-    WHERE session_id = ? AND seq <= ? ORDER BY seq DESC LIMIT ?
+    SELECT id, seq, role, ${full ? 'text' : 'substr(text, 1, 16384)'} AS text, kind, turn_id, reply_to_message_id,
+      ${autoReplyExpr} AS is_auto_reply
+    FROM messages m
+    WHERE session_id = ? AND seq <= ?
+      ${settledOnly ? `AND (m.role <> 'system' OR ${autoReplyExpr}) AND m.kind IS NOT 'receipt' AND ` + settledThreadMessage(db) : ''}
+    ORDER BY seq DESC LIMIT ?
   `).all(sessionId, watermark ?? Number.MAX_SAFE_INTEGER, limit).reverse().map((row) => ({
     id: String(row.id), sessionId, seq: Number(row.seq), role: String(row.role), text: String(row.text),
     kind: row.kind, turnId: row.turn_id, replyToMessageId: row.reply_to_message_id,
     provenance: row.role === 'user' ? 'authenticated_user' : row.role === 'assistant' ? 'assistant_output'
+      : row.is_auto_reply === 1 ? 'auto_reply'
       : thread && row.turn_id === thread.initial_turn_id
         ? String(thread.creation_key).startsWith('router:') ? 'router_brief' : 'primary_inheritance'
         : 'system',
@@ -315,19 +344,20 @@ export function clearTaskThreadCompaction(db: DatabaseSync, sessionId: string) {
 export function readThreadCompactHistory(db: DatabaseSync, sessionId: string, watermarkSeq: number) {
   const prior = readValidTaskThreadCompaction(db, sessionId, watermarkSeq - 1)
   const afterSeq = prior?.watermarkSeq ?? 0
+  const autoReplyFilter = supervisorSchemaAvailable(db)
+    ? `OR (m.role = 'system' AND m.kind IS NULL AND EXISTS (SELECT 1 FROM task_thread_auto_replies ar WHERE ar.message_id = m.id))`
+    : ''
   const rows = db.prepare(`
     SELECT m.seq, m.role, m.text FROM messages m
-    LEFT JOIN turns t ON t.id = m.turn_id
-    LEFT JOIN turn_inputs ti ON ti.turn_id = t.id
     WHERE m.session_id = ? AND m.seq > ? AND m.seq < ?
-      AND m.role IN ('user', 'assistant')
+      AND (m.role IN ('user', 'assistant') ${autoReplyFilter})
       AND (m.kind IS NULL OR m.kind IN ('worker_result', 'scheduled_reminder'))
-      AND (m.turn_id IS NULL OR (t.execution_status = 'completed' AND coalesce(ti.operation_kind, 'message') = 'message'))
+      AND ${settledThreadMessage(db)}
     ORDER BY m.seq
   `).all(sessionId, afterSeq, watermarkSeq)
   const messages = rows.map((row) => ({
     seq: Number(row.seq),
-    role: String(row.role) as 'user' | 'assistant',
+    role: row.role === 'system' ? ('primary_assistant_reply' as const) : (String(row.role) as 'user' | 'assistant'),
     text: String(row.text),
   }))
   const maxSeq = Math.max(afterSeq, messages.at(-1)?.seq ?? 0)

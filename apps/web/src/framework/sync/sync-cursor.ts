@@ -60,4 +60,15 @@ export class SyncCursor<T extends { seq: number }> {
     }
     return { advanced: this.cursor > start, gap }
   }
+
+  mapMessages(mapper: (message: T) => T) {
+    let changed = false
+    const next = this.received.map((message) => {
+      const mapped = mapper(message)
+      if (mapped !== message) changed = true
+      return mapped
+    })
+    if (changed) this.received = next
+    return changed
+  }
 }

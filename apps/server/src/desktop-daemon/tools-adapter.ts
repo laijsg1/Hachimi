@@ -1,6 +1,8 @@
 import { z } from 'zod'
-import { DesktopDaemonError, type DesktopScopeController, type ScopeRecord, type TrackedTarget } from './scope-controller.ts'
-import { assertAllowedWorkerUrl, isAllowedWorkerUrl } from './scope-types.ts'
+import type { DesktopScopeController } from './scope-controller.ts'
+import {
+  assertAllowedWorkerUrl, DesktopDaemonError, isAllowedWorkerUrl, type ScopeRecord, type TrackedTarget,
+} from './scope-types.ts'
 
 export type McpToolDefinition = {
   name: string
@@ -16,7 +18,7 @@ export type McpToolResult = {
   isError?: boolean
 }
 
-const allowedBrowserTools: readonly McpToolDefinition[] = [
+export const allowedBrowserTools: readonly McpToolDefinition[] = [
   {
     name: 'browser_navigate',
     description: 'Navigate the current scoped browser window to a URL.',
@@ -313,7 +315,7 @@ export class DesktopToolsAdapter {
       || snap.loaderId !== target.loaderId
       || snap.docContextId !== target.docContextId
       || snap.docEpoch !== target.docEpoch
-      || snap.takeoverGen !== this.controller.getTakeoverGen()
+      || snap.takeoverGen !== this.controller.getEffectiveTakeoverGen(scope.scopeId)
     ) {
       throw new DesktopDaemonError(
         'stale_ref',
@@ -328,7 +330,16 @@ export class DesktopToolsAdapter {
     const scope = this.controller.getScope(target.scopeId)
     if (scope?.kind === 'main') return
     const currentUrl = target.page.url()
-    if (isAllowedWorkerUrl(currentUrl)) return
+    const policy = this.controller.getSecurityPolicy()
+    if (isAllowedWorkerUrl(currentUrl, policy)) return
+    let localPortError: DesktopDaemonError | undefined
+    try {
+      assertAllowedWorkerUrl(currentUrl, policy)
+    } catch (error) {
+      if (error instanceof DesktopDaemonError && error.code === 'forbidden_local_port') {
+        localPortError = error
+      }
+    }
     let scheme = 'unknown'
     try {
       scheme = new URL(currentUrl).protocol
@@ -337,6 +348,7 @@ export class DesktopToolsAdapter {
     }
     target.lastSnapshot = null
     await target.page.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: 5_000 }).catch(() => undefined)
+    if (localPortError) throw localPortError
     throw new DesktopDaemonError(
       'forbidden_url_scheme',
       403,
@@ -495,7 +507,7 @@ export class DesktopToolsAdapter {
       loaderId: target.loaderId,
       docContextId: target.docContextId,
       snapshotGen: ++target.snapshotGen,
-      takeoverGen: this.controller.getTakeoverGen(),
+      takeoverGen: this.controller.getEffectiveTakeoverGen(target.scopeId),
       docEpoch: target.docEpoch,
     }
     target.lastSnapshot = snapshot
@@ -543,7 +555,7 @@ export class DesktopToolsAdapter {
         if (input.action === 'list') {
           const lines = await Promise.all(list.map(async (t, idx) => {
             const marker = t.targetId === scope.activeTargetId ? ' (current)' : ''
-            if (scope.kind === 'worker' && !isAllowedWorkerUrl(t.page.url())) {
+            if (scope.kind === 'worker' && !isAllowedWorkerUrl(t.page.url(), this.controller.getSecurityPolicy())) {
               await t.page.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: 5_000 }).catch(() => undefined)
               return `${idx}: [] (about:blank)${marker}`
             }
@@ -611,7 +623,7 @@ export class DesktopToolsAdapter {
 
       if (params.name === 'browser_navigate') {
         const input = navigateSchema.parse(rawArgs)
-        assertAllowedWorkerUrl(input.url)
+        assertAllowedWorkerUrl(input.url, this.controller.getSecurityPolicy())
         await this.navigate(target, opSignal, () => target.page.goto(input.url, { waitUntil: 'domcontentloaded', timeout: 30_000 }))
         return textResult(await snapshot(target))
       }

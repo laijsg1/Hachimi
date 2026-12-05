@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { PrimaryBootstrap, TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
+import { freezeReplyTarget } from './message-references.ts'
 import { readTransaction } from './database.ts'
 import { attachmentIdsForMessage } from './attachments.ts'
 import { findRouterBatch, routerBatchSources } from './router-batches.ts'
@@ -10,6 +11,8 @@ import { operationReceiptFrom } from './rows.ts'
 import { getSession, listMessagesV2, pendingForSession } from './sessions.ts'
 import { memoryAt, memoryRevision } from './memory-items.ts'
 import { listTaskThreads, recentTaskDirectories } from './task-threads.ts'
+import { readTakeoverResumeContext } from './desktop-takeover.ts'
+import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { readSessionConfig } from './workbench-state.ts'
 
@@ -41,12 +44,13 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
     const origin = db.prepare(`
       SELECT m.role, m.text FROM messages m WHERE m.id = ? AND m.session_id = ? AND m.seq <= ?
     `).get(task.userMessageId, task.sessionId, task.inputWatermarkSeq)
+    const hasSource = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= interactiveSubsessionVersion
     const steering = db.prepare(`
       WITH RECURSIVE chain(id, depth) AS (
         SELECT ?, 0 UNION ALL
-        SELECT t.parent_turn_id, c.depth + 1 FROM turns t JOIN chain c ON c.id = t.id WHERE c.depth < 8
+        SELECT t.parent_turn_id, c.depth + 1 FROM turns t JOIN chain c ON c.id = t.id WHERE c.depth < 32 AND t.parent_turn_id IS NOT NULL
       )
-      SELECT s.instruction, s.kind, s.target_turn_id, s.expected_generation, c.depth FROM chain c JOIN steer_queue s ON s.successor_turn_id = c.id
+      SELECT s.instruction, s.kind, s.target_turn_id, s.expected_generation, ${hasSource ? 's.source_message_id' : 'NULL'} AS source_message_id, c.depth FROM chain c JOIN steer_queue s ON s.successor_turn_id = c.id
       WHERE s.status = 'consumed' ORDER BY c.depth DESC, COALESCE(s.source_message_seq, 9223372036854775807) ASC, s.created_at_ms ASC, s.rowid ASC
     `).all(task.id)
     const hasV24 = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= taskThreadsV2Version
@@ -67,16 +71,57 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
     const batchOriginText = batchSources.length ? batchSources.map(({ text }) => text).join('\n\n') : ''
     const originText = batchSources.length && !inherited ? batchOriginText
       : origin?.role === 'user' ? String(origin.text) : batchOriginText
+    function items(current: boolean) {
+      return steering.filter(row => (row.depth === 0) === current && row.kind === 'append' && row.source_message_id !== task.userMessageId)
+        .map(row => {
+          const id = row.source_message_id
+          const message = typeof id === 'string' && db.prepare('SELECT text, seq, reply_to_message_id FROM messages WHERE id=? AND session_id=?')
+            .get(id, task.sessionId)
+          const replyTo = message && typeof message.reply_to_message_id === 'string'
+            ? freezeReplyTarget(db, task.sessionId, message.reply_to_message_id, Number(message.seq), snapshot.maxSettledOrder) : undefined
+          return { text: message ? String(message.text) : String(row.instruction), seq: message ? Number(message.seq) : null,
+            attachmentIds: typeof id === 'string' ? attachmentIdsForMessage(db, id) : [], replyTo,
+            replyImages: replyTo?.imageIds ?? [] }
+        })
+    }
+    // A quick interrupt can land before an independent request reaches an existing hot HOME.
+    // A committed delivery for another origin proves that this HOME predates the unsent request.
+    const unsentOrigin = Boolean(thread && hasSource && task.parentTurnId && db.prepare(`SELECT 1 FROM session_bindings b
+      JOIN task_chain_turns c ON c.chain_id=b.chain_id WHERE c.turn_id=? AND b.status IN ('ready','busy')
+      AND EXISTS (SELECT 1 FROM session_deliveries d WHERE d.home_scope=b.home_scope AND d.state='committed')
+      AND NOT EXISTS (SELECT 1 FROM session_deliveries d WHERE d.home_scope=b.home_scope AND d.origin_message_id=?
+        AND d.state IN ('sending','committed','unknown'))`).get(task.id, task.userMessageId))
+    const appendItems = items(true)
+    const priorAppendItems = items(false)
     const currentRows = steering.filter(({ depth }) => depth === 0)
     const lastSteer = currentRows.filter(({ kind }) => kind !== 'append').at(-1)
-    const appendRows = currentRows.filter(({ kind }) => kind === 'append')
     const steer = lastSteer ? String(lastSteer.instruction) : undefined
-    const append = appendRows.length ? appendRows.map(({ instruction }) => String(instruction)).join('\n\n') : undefined
+    const append = appendItems.length ? appendItems.map(({ text }) => text || '请处理这条消息中的附件。').join('\n\n') : undefined
     const currentControl = lastSteer ?? currentRows.at(-1)
-    const confirmedOperations = currentControl ? db.prepare(`
-      SELECT tool_call_id AS id, target_summary AS target FROM operation_receipts
+    const takeoverResume = readTakeoverResumeContext(db, task.id)
+    const steerConfirmedOperations = currentControl ? db.prepare(`
+      SELECT turn_id AS turnId, tool_call_id AS id, target_summary AS target FROM operation_receipts
       WHERE turn_id = ? AND generation = ? AND status = 'succeeded' ORDER BY rowid LIMIT 32
     `).all(currentControl.target_turn_id ?? null, currentControl.expected_generation ?? null) : []
+    const pausedConfirmedOperations = takeoverResume ? db.prepare(`
+      WITH RECURSIVE takeover_ancestors(turn_id) AS (
+        SELECT ?
+        UNION
+        SELECT w.turn_id FROM desktop_takeover_waits w
+        JOIN takeover_ancestors a ON w.resumed_turn_id = a.turn_id
+      )
+      SELECT r.turn_id AS turnId, r.tool_call_id AS id, r.target_summary AS target FROM operation_receipts r
+      JOIN turns t ON t.id = r.turn_id AND t.generation = r.generation
+      JOIN takeover_ancestors a ON a.turn_id = r.turn_id
+      WHERE r.status = 'succeeded' ORDER BY r.rowid LIMIT 32
+    `).all(takeoverResume.pausedTurnId) : []
+    const seenOperations = new Set<string>()
+    const confirmedOperations = [...steerConfirmedOperations, ...pausedConfirmedOperations].filter((op) => {
+      const key = `${String(op.turnId)}:${String(op.id)}`
+      if (seenOperations.has(key)) return false
+      seenOperations.add(key)
+      return true
+    }).map(({ id, target }) => ({ id, target }))
     const priorTurnIds = [...new Set(steering.map(({ target_turn_id }) => typeof target_turn_id === 'string' ? target_turn_id : '').filter(Boolean))]
     const partialReports = priorTurnIds.length ? [...new Set(db.prepare(`
       SELECT a.name FROM attachments a
@@ -84,7 +129,8 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
       WHERE a.session_id = ? AND a.origin = 'report' AND a.stored = 1
       ORDER BY a.rowid
     `).all(JSON.stringify(priorTurnIds), task.sessionId).map(({ name }) => String(name)))] : []
-    const previousSteers = steering.filter(({ depth }) => depth !== 0).map(({ instruction }) => String(instruction))
+    const previousInputs = steering.filter(row => row.depth !== 0).map(row => String(row.instruction))
+    const previousSteers = steering.filter(({ depth, kind }) => depth !== 0 && kind !== 'append').map(({ instruction }) => String(instruction))
     const hasDirectOrigin = inherited && origin?.role === 'user'
     const threadBrief = isInitialTurn
       ? (typeof thread?.initial_brief === 'string' && thread.initial_brief
@@ -92,15 +138,15 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
         : origin?.role === 'system' ? String(origin.text) : undefined)
       : undefined
     const parentSeeds = hasDirectOrigin && batchOriginText
-      ? [batchOriginText, originText, ...previousSteers]
-      : [originText, ...previousSteers]
-    return { ...snapshot, batchSources, inheritedAttachmentIds, originText,
+      ? [batchOriginText, originText, ...previousInputs]
+      : [originText, ...previousInputs]
+    return { ...snapshot, unsentOrigin, appendItems, priorAppendItems, isThread: Boolean(thread), batchSources, inheritedAttachmentIds, originText,
       ...(batch && !inherited && { maxSettledOrder: batch.maxSettledOrder }),
       hasDirectOrigin,
       threadBrief,
       threadInheritance: typeof thread?.inherited_context === 'string' ? thread.inherited_context : undefined,
       parentInput: parentSeeds.filter(Boolean).join('\n\n'),
-      previousSteers, steer, append, confirmedOperations, partialReports, memory: memoryAt(db, task.memoryRevision) }
+      previousSteers, steer, append, confirmedOperations, takeoverResume, partialReports, memory: memoryAt(db, task.memoryRevision) }
   })
 }
 

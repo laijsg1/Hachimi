@@ -14,6 +14,8 @@ function frameSession(frame: WsFrameV2) {
     case 'permission.updated': return frame.permission.sessionId
     case 'turn.updated': return frame.turn.sessionId
     case 'receipt.updated':
+    case 'turn.step':
+    case 'turn.stream':
     case 'reply.preview':
     case 'dot.state': return frame.sessionId
     default: return undefined
@@ -34,6 +36,8 @@ export function createWorkbenchReplica(
   const threads = new Map<string, ReturnType<typeof createSessionReplica>>()
   const beforePrimary = new Set<string>()
   let primaryId: string | undefined
+  let activeSessionId: string | null = null
+  let supportsActiveSession = false
   let wire: ConnectionStatus = 'reconnecting'
   let desktopUpdates = 0
   let generation = 0
@@ -46,9 +50,14 @@ export function createWorkbenchReplica(
       if (data.taskThreads && data.recentDirectories) {
         directory.hydrate(data.taskThreads, data.recentDirectories, revision)
       }
+      const nextSupports = (data.taskThreadsLevel ?? 0) >= 4
+      const becameSupported = nextSupports && !supportsActiveSession
+      supportsActiveSession = nextSupports
       if (!primaryId && beforePrimary.has(data.session.id)) primary.reconcileAfterBootstrap()
       primaryId = data.session.id
+      if (!activeSessionId) activeSessionId = data.session.id
       beforePrimary.clear()
+      if (becameSupported) socket.syncAppState()
     },
     async refreshAnchors(messages, tail) {
       const known = new Set(tail.map(({ id }) => id))
@@ -79,6 +88,10 @@ export function createWorkbenchReplica(
       publish()
       return
     }
+    if (frame.type === 'task_thread.checkin_resolved') {
+      if (frame.primarySessionId === primaryId || !primaryId) primary.receive(frame)
+      return
+    }
     const id = frameSession(frame)
     if (id !== undefined) {
       if (id === primaryId) primary.receive(frame)
@@ -98,6 +111,8 @@ export function createWorkbenchReplica(
 
   const socket = startWsClient({
     origin, ticket: api.ticket, signal, onFrame: receive, onProtocolMismatch: onProtocolError,
+    getActiveSessionId: () => activeSessionId ?? primaryId ?? null,
+    canSendActiveSession: () => supportsActiveSession,
     onStatus(next) {
       if (next === 'connected') return
       wire = next
@@ -125,6 +140,11 @@ export function createWorkbenchReplica(
     },
     thread(id: string) { return threads.get(id) },
     metadata: directory.get,
+    setActiveSessionId(next: string | null) {
+      if (next === activeSessionId) return
+      activeSessionId = next
+      if (supportsActiveSession) socket.syncAppState()
+    },
     openThread(id: string) {
       if (threads.has(id)) return
       const replica = createSessionReplica({

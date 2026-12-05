@@ -1,9 +1,10 @@
 import crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { BrowserContext, CDPSession, ConsoleMessage, Dialog, FileChooser, Page, Request } from 'playwright-core'
+import { applyStealthToPage, type BrowserVersionInfo } from './local-browser.ts'
 import {
   assertAllowedWorkerUrl, DesktopDaemonError, isAllowedWorkerUrl, type DaemonControlEvent,
-  type DesktopViewSnapshot, type ScopeRecord, type TrackedTarget,
+  type DesktopViewSnapshot, type ScopeRecord, type TrackedTarget, type UrlSecurityPolicy,
 } from './scope-types.ts'
 import { createX11Client, type X11WindowController } from './x11-client.ts'
 
@@ -24,7 +25,7 @@ function collectFrameIds(node: FrameTreeNode | undefined, into: Set<string>) {
   }
 }
 
-function isAllowedWorkerSubframeUrl(rawUrl: string): boolean {
+function isAllowedWorkerSubframeUrl(rawUrl: string, policy?: UrlSecurityPolicy): boolean {
   let parsed: URL
   try {
     parsed = new URL(rawUrl)
@@ -34,7 +35,10 @@ function isAllowedWorkerSubframeUrl(rawUrl: string): boolean {
   if (parsed.protocol === 'about:') {
     return parsed.href === 'about:blank' || parsed.href === 'about:srcdoc'
   }
-  return ['http:', 'https:', 'data:', 'blob:'].includes(parsed.protocol)
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    return isAllowedWorkerUrl(rawUrl, policy)
+  }
+  return ['data:', 'blob:'].includes(parsed.protocol)
 }
 
 async function waitForCondition(
@@ -68,13 +72,44 @@ export class ScopeWindows {
   private readonly cdpWindowToXid = new Map<number, number>()
   protected readonly mainXids = new Set<number>()
   private readonly pendingCreateTargets = new Set<string>()
+  private readonly loadEmitTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
   private windowCreateTail: Promise<void> = Promise.resolve()
   private readonly focusVerifyTimeoutMs: number
+  protected securityPolicy: UrlSecurityPolicy | undefined
+  protected localManagedMode = false
+  protected stealthBrowserVersion: BrowserVersionInfo | null = null
+  protected downloadStagingReady = true
 
   protected constructor(options: { x11?: X11WindowController; focusVerifyTimeoutMs?: number }) {
     this.x11 = options.x11 ?? createX11Client()
     this.focusVerifyTimeoutMs = options.focusVerifyTimeoutMs ?? 2_500
+  }
+
+  setSecurityPolicy(policy: { deniedPorts: Iterable<number>; deniedHosts?: Iterable<string> }): void {
+    const deniedPorts = new Set<number>()
+    for (const port of policy.deniedPorts) {
+      if (Number.isInteger(port) && port >= 1 && port <= 65535) deniedPorts.add(port)
+    }
+    const deniedHosts = new Set<string>()
+    if (policy.deniedHosts) {
+      for (const host of policy.deniedHosts) {
+        const normalized = host.trim().toLowerCase().replace(/^\[|\]$/gu, '').replace(/\.$/u, '')
+        if (normalized) deniedHosts.add(normalized)
+      }
+    }
+    this.securityPolicy = {
+      deniedPorts,
+      ...(deniedHosts.size > 0 ? { deniedHosts } : {}),
+    }
+  }
+
+  getSecurityPolicy(): UrlSecurityPolicy | undefined {
+    return this.securityPolicy
+  }
+
+  isDownloadStagingReady(): boolean {
+    return this.downloadStagingReady
   }
 
   protected ensureMainScope(): ScopeRecord {
@@ -93,6 +128,7 @@ export class ScopeWindows {
         activeTargetId: null,
         inFlightOps: 0,
         laneRevision: 0,
+        takeoverGen: 0,
         lastActiveAtMs: Date.now(),
         needsAttention: false,
         pendingDialogs: [],
@@ -127,7 +163,13 @@ export class ScopeWindows {
     })
   }
 
+  protected clearLoadEmitTimers() {
+    for (const timer of this.loadEmitTimers.values()) clearTimeout(timer)
+    this.loadEmitTimers.clear()
+  }
+
   protected resetBrowserRuntimeState() {
+    this.clearLoadEmitTimers()
     this.targets.clear()
     this.targetByFrameId.clear()
     this.cdpWindowToXid.clear()
@@ -210,6 +252,9 @@ export class ScopeWindows {
 
     const { windowId } = await browserCdp.send('Browser.getWindowForTarget', { targetId })
     await cdp.send('Page.enable').catch(() => undefined)
+    if (this.stealthBrowserVersion) {
+      await applyStealthToPage(cdp, this.stealthBrowserVersion).catch(() => undefined)
+    }
 
     const frameTree = await cdp.send('Page.getFrameTree').catch(() => null)
     const mainFrameId = frameTree?.frameTree.frame.id ?? targetId
@@ -274,7 +319,7 @@ export class ScopeWindows {
       if (!frameUrl) return
       const ownerScope = this.scopes.get(tracked.scopeId)
       if (ownerScope?.kind !== 'worker') return
-      if (isAllowedWorkerUrl(frameUrl)) return
+      if (isAllowedWorkerUrl(frameUrl, this.securityPolicy)) return
       void bounceWorkerToBlank()
     }
 
@@ -333,8 +378,8 @@ export class ScopeWindows {
           if (this.targets.get(targetId) === tracked && tracked.scopeId === scope.scopeId && req.isNavigationRequest()) {
             const frame = req.frame()
             const allowed = frame.parentFrame() === null
-              ? isAllowedWorkerUrl(req.url())
-              : isAllowedWorkerSubframeUrl(req.url())
+              ? isAllowedWorkerUrl(req.url(), this.securityPolicy)
+              : isAllowedWorkerSubframeUrl(req.url(), this.securityPolicy)
             if (!allowed) {
               await route.abort('blockedbyclient').catch(() => undefined)
               return
@@ -353,7 +398,7 @@ export class ScopeWindows {
 
       if (!options.skipInitialUrlGuard) {
         const currentUrl = frameTree?.frameTree.frame.url || (typeof page.url === 'function' ? page.url() : '')
-        if (currentUrl && !isAllowedWorkerUrl(currentUrl)) {
+        if (currentUrl && !isAllowedWorkerUrl(currentUrl, this.securityPolicy)) {
           await bounceWorkerToBlank()
         }
       }
@@ -403,6 +448,24 @@ export class ScopeWindows {
           ownerScope.networkRequests.splice(0, ownerScope.networkRequests.length - 200)
         }
       }).catch(() => undefined)
+    })
+
+    page.on('download', (download) => {
+      if (!this.downloadStagingReady) {
+        void download.cancel().catch(() => undefined)
+      }
+    })
+
+    page.on('load', () => {
+      if (this.targets.get(targetId) !== tracked) return
+      const existing = this.loadEmitTimers.get(targetId)
+      if (existing) clearTimeout(existing)
+      const timer = setTimeout(() => {
+        this.loadEmitTimers.delete(targetId)
+        if (this.targets.get(targetId) === tracked) this.emitViewsChanged()
+      }, 500)
+      timer.unref()
+      this.loadEmitTimers.set(targetId, timer)
     })
 
     page.on('close', () => {
@@ -461,6 +524,11 @@ export class ScopeWindows {
   }
 
   protected unregisterTarget(targetId: string) {
+    const loadTimer = this.loadEmitTimers.get(targetId)
+    if (loadTimer) {
+      clearTimeout(loadTimer)
+      this.loadEmitTimers.delete(targetId)
+    }
     const tracked = this.targets.get(targetId)
     if (!tracked) return
     this.targets.delete(targetId)
@@ -523,7 +591,7 @@ export class ScopeWindows {
 
   async createWorkerWindow(scope: ScopeRecord, initialUrl?: string): Promise<TrackedTarget> {
     if (initialUrl !== undefined) {
-      assertAllowedWorkerUrl(initialUrl)
+      assertAllowedWorkerUrl(initialUrl, this.securityPolicy)
     }
     return this.runSerializedWindowCreate(async () => {
       const browserCdp = this.browserCdp
@@ -538,7 +606,9 @@ export class ScopeWindows {
 
       const nonce = crypto.randomBytes(6).toString('hex')
       const markerTitle = `HACHIMI_WIN_${nonce}`
-      const bootstrapUrl = `data:text/html,${encodeURIComponent(`<title>${markerTitle}</title>`)}`
+      const bootstrapUrl = this.x11.available
+        ? `data:text/html,${encodeURIComponent(`<title>${markerTitle}</title>`)}`
+        : 'about:blank'
 
       const { targetId } = await browserCdp.send('Target.createTarget', {
         url: bootstrapUrl,
@@ -649,7 +719,7 @@ export class ScopeWindows {
         .filter((t): t is TrackedTarget => Boolean(t && !t.page.isClosed()))
       const active = (scope.activeTargetId ? this.targets.get(scope.activeTargetId) : undefined) ?? liveTargets[0]
       const rawUrl = active ? active.page.url() : ''
-      const activeUrl = scope.kind === 'worker' && rawUrl && !isAllowedWorkerUrl(rawUrl)
+      const activeUrl = scope.kind === 'worker' && rawUrl && !isAllowedWorkerUrl(rawUrl, this.securityPolicy)
         ? 'about:blank'
         : rawUrl
       views.push({
@@ -688,6 +758,29 @@ export class ScopeWindows {
     return views
   }
 
+  /** Verifies target existence and window ownership for human control without requiring grantActive === true. */
+  async verifyHumanTarget(scope: ScopeRecord, expectedTargetId?: string): Promise<string> {
+    const target = expectedTargetId !== undefined ? this.targets.get(expectedTargetId) : this.pickFocusTarget(scope)
+    if (!target || target.page.isClosed()) {
+      throw new DesktopDaemonError(expectedTargetId !== undefined ? 'target_owner_mismatch' : 'target_window_closed', 409)
+    }
+    if (target.scopeId !== scope.scopeId || !scope.targetIds.has(target.targetId)) {
+      throw new DesktopDaemonError('target_owner_mismatch', 409)
+    }
+    const { windowId } = await target.cdp.send('Browser.getWindowForTarget', { targetId: target.targetId })
+    if (
+      this.targets.get(target.targetId) !== target
+      || target.page.isClosed()
+      || target.scopeId !== scope.scopeId
+      || target.cdpWindowId !== windowId
+      || !scope.windowIds.has(windowId)
+      || [...this.scopes.values()].some((other) => other !== scope && other.windowIds.has(windowId))
+    ) {
+      throw new DesktopDaemonError('target_owner_mismatch', 409)
+    }
+    return target.targetId
+  }
+
   protected async focusAndVerifyScope(scope: ScopeRecord): Promise<number | null> {
     const target = this.pickFocusTarget(scope)
     if (!target) {
@@ -698,7 +791,10 @@ export class ScopeWindows {
     if (windowId !== target.cdpWindowId || !scope.windowIds.has(windowId)) throw new DesktopDaemonError('target_owner_mismatch', 409)
     await target.cdp.send('Page.bringToFront')
 
-    if (!this.x11.available) throw new DesktopDaemonError('x11_unavailable', 503)
+    if (!this.x11.available) {
+      if (this.localManagedMode) return null
+      throw new DesktopDaemonError('x11_unavailable', 503)
+    }
 
     const expectedXids = scope.kind === 'worker' ? scope.xids : this.mainXids
     let verifiedXid: number | null = null

@@ -8,7 +8,9 @@ import { useDownload } from '../framework/sync/use-download.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AssistantMarkdown } from './AssistantMarkdown.tsx'
 import { AttachmentLightbox } from './AttachmentLightbox.tsx'
+import { TurnSteps } from './TurnSteps.tsx'
 import { TaskThreadAnchorCard } from './TaskThreadAnchorCard.tsx'
+import { TaskThreadCheckinCard } from './TaskThreadCheckinCard.tsx'
 import { PixelArt } from './pixel-art/PixelArt.tsx'
 
 function AttachmentTile({ attachment, version, onDownload }: {
@@ -39,7 +41,8 @@ function AttachmentTile({ attachment, version, onDownload }: {
   )
 }
 
-export const ThreadMessage = memo(function ThreadMessage({ message, version, speaking, speak, stopSpeaking, onReply, onFork }: {
+export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, version, speaking, speak, stopSpeaking, onReply, onFork }: {
+  showSteps?: boolean
   message: MessageV2
   version: number
   speaking: boolean
@@ -51,14 +54,17 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
   const download = useDownload(version)
   const [copy, setCopy] = useState('')
   const { text, attachments, role, kind } = message
-  const notice = role === 'system' || kind === 'system_notice'
-  const user = !notice && role === 'user'
+  const isAutoReply = role === 'system' && !kind && Boolean(message.autoReply)
+  const notice = !isAutoReply && (role === 'system' || kind === 'system_notice')
+  const user = !notice && !isAutoReply && role === 'user'
   const canReply = canReplyToMessage(message) && (role === 'user' || role === 'assistant')
-  const variant = kind === 'scheduled_reminder' ? 'reminder' : notice ? 'notice' : user ? 'user' : 'assistant'
+  const steps = showSteps && (role === 'assistant' || kind === 'system_notice') ? message.steps : undefined
+  const variant = isAutoReply ? 'auto-reply' : kind === 'scheduled_reminder' ? 'reminder' : notice ? 'notice' : user ? 'user' : 'assistant'
 
   if (kind === 'task_thread_anchor' && message.taskThread) return <TaskThreadAnchorCard thread={message.taskThread} />
+  if (kind === 'system_notice' && message.threadCheckin) return <TaskThreadCheckinCard checkin={message.threadCheckin} />
 
-  return (
+  const bubble = (
     <article className="thread-message" data-variant={variant} data-kind={kind}>
       <div className="thread-bubble" dir="auto" tabIndex={canReply || onFork ? 0 : undefined}
         onMouseDown={(event) => {
@@ -70,7 +76,15 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
           <Reply aria-hidden="true" size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
           <span className="min-w-0 truncate">{message.replyTo.previewText || '原消息'}</span>
         </div>}
-        {kind === 'scheduled_reminder' ? (
+        {isAutoReply && message.autoReply ? (
+          <section className="thread-auto-reply" aria-label="主助理代回">
+            <div className="thread-auto-reply-header">
+              <span className="thread-auto-reply-badge">主助理已代回</span>
+              <span className="thread-auto-reply-reason">{message.autoReply.reason}</span>
+            </div>
+            <p className="whitespace-pre-wrap">{text}</p>
+          </section>
+        ) : kind === 'scheduled_reminder' ? (
           <section aria-label="定时提醒">
             <div className="flex items-center gap-2 text-sm font-medium"><PixelArt name="reminder" />定时提醒</div>
             <p className="mt-1 whitespace-pre-wrap">{text}</p>
@@ -116,4 +130,12 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
       )}
     </article>
   )
+  if (!steps?.length) return bubble
+  return <>
+    <details className="task-step-details">
+      <summary>已完成 {steps.length} 个步骤</summary>
+      <TurnSteps steps={steps} />
+    </details>
+    {bubble}
+  </>
 })

@@ -164,18 +164,18 @@ export function linuxWorkerCache(launch: ReturnType<typeof linuxWorkerLauncher>,
         }
         return {
           ...prepared,
-          store(sessionId?: string) {
+          store(sessionId?: string, preservePrevious = false) {
             return release ??= cache.credential(credentialHome, false)
-              .then((current) => active.finish(current.credential === credential && reusable ? sessionId : undefined),
+              .then((current) => active.finish(current.credential === credential && reusable ? sessionId : undefined, preservePrevious && current.credential === credential && reusable),
                 () => active.finish())
           },
           async cleanup() {
-            await (release ??= active.finish())
+            await (release ??= active.finish(undefined, input.preserveSnapshot))
             await prepared.cleanup()
           },
         }
       } catch (error) {
-        await active.finish()
+        await active.finish(undefined, input.preserveSnapshot)
         throw error
       }
     },

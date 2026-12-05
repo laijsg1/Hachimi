@@ -1,7 +1,8 @@
 .dot-drawer[data-sidebar] {
-  inset: 0;
+  inset: var(--drawer-viewport-top, 0px) 0 var(--drawer-bottom-inset, 0px) 0;
   width: min(92vw, 840px);
   height: min(80dvh, 620px);
+  max-height: min(80dvh, 620px, calc(var(--drawer-viewport-height, 100dvh) - 24px));
   margin: auto;
   padding: 0;
   overflow: hidden;
@@ -34,14 +35,14 @@
   letter-spacing: -0.025em;
 }
 
-.drawer-header button {
-  width: 30px;
-  height: 30px;
+.drawer-header button.drawer-close {
+  width: 32px;
+  height: 32px;
   color: var(--muted-foreground);
-  transition: background 120ms ease, color 120ms ease;
+  transition: background 120ms ease, color 120ms ease, transform 120ms ease;
 }
 
-.drawer-header button:hover {
+.drawer-header button.drawer-close:hover {
   color: var(--foreground);
 }
 
@@ -283,13 +284,19 @@
 
 @media (max-width: 640px) {
   .dot-drawer[data-sidebar] {
+    inset: var(--drawer-viewport-top, 0px) 0 auto 0;
+    margin: 0;
     width: 100%;
     max-width: 100vw;
-    height: 100dvh;
-    max-height: 100dvh;
+    height: var(--drawer-viewport-height, 100dvh);
+    max-height: var(--drawer-viewport-height, 100dvh);
     box-sizing: border-box;
     border-radius: 0;
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+
+  .dot-drawer[data-sidebar][data-keyboard-open] {
+    padding-bottom: 0;
   }
 
   .dot-drawer[data-sidebar] .drawer-layout {
@@ -308,6 +315,7 @@
 
   .dot-drawer[data-sidebar] .drawer-content {
     padding: 8px 16px 24px;
+    scroll-padding-bottom: 20px;
     min-width: 0;
     max-width: 100%;
     overflow-x: hidden;

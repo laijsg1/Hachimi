@@ -46,6 +46,8 @@ describe('repository guard', () => {
       'apps/server/src/output.generated.ts': long + redLine,
       'tools/hachimi-ctl/fixtures/example.ts': long,
       'references/example.js': long + redLine,
+      'nested-checkout/.git': 'gitdir: ../.git/worktrees/nested-checkout',
+      'nested-checkout/apps/server/src/foreign.ts': long + redLine,
       'apps/server/src/oversize.ts': long,
     }, async (root) => {
       const { violations } = await checkRepoGuards(root)

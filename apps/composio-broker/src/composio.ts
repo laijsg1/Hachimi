@@ -125,7 +125,7 @@ export function createComposioClient(apiKey: string | undefined, apiBase = defau
           ...(input && { 'content-type': 'application/json' }),
         },
         body: input && JSON.stringify(input),
-        redirect: 'error',
+        redirect: 'manual',
         signal,
       })
       if (!response.ok || method === 'DELETE') {
@@ -151,7 +151,7 @@ export function createComposioClient(apiKey: string | undefined, apiBase = defau
 
   async function* pages(path: string, query: URLSearchParams) {
     const seen = new Set<string>()
-    for (let index = 0; index < 50; index += 1) {
+    for (let index = 0; index < 40; index += 1) {
       const { items, cursor } = page(await request(path + '?' + query))
       yield items
       if (!cursor) return

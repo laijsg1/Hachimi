@@ -72,19 +72,23 @@ function Workbench({ view, drawer, setDrawer }: {
   const solo = Boolean(selected && (!desktop || mode === 'maximized'))
   const edge = useEdgeBack(Boolean(selected && !desktop && !drawer && !screen.opened), conversationActions.openPrimary)
   const attachPane = (node: HTMLElement | null) => { layout.pane.current = node; edge.current = node }
+  const desktopLabel = screen.transport === 'screencast' ? '内置浏览器' : '云电脑'
   const desktopButton = desktopEnabled && (
-    <Button type="button" variant="ghost" className="header-desktop" title="云电脑"
-      aria-label="云电脑" aria-expanded={screen.opened} disabled={screen.busy} onClick={screen.toggle}>
-      <Monitor strokeWidth={1.65} aria-hidden="true" /><span>云电脑</span>
+    <Button type="button" variant="ghost" className="header-desktop" title={desktopLabel}
+      aria-label={desktopLabel} aria-expanded={screen.opened} disabled={screen.busy} onClick={screen.toggle}>
+      <Monitor strokeWidth={1.65} aria-hidden="true" /><span>{desktopLabel}</span>
+      {screen.waits.length > 0 && (
+        <span aria-label="等待人工接管" role="img" className="size-2 shrink-0 rounded-full bg-amber-500" />
+      )}
     </Button>
   )
   const close = () => setDrawer(null)
   const openSettings = () => setDrawer('settings')
   const desktopScreen = !desktop && desktopEnabled
-    ? { opened: screen.opened, busy: screen.busy, onOpen: () => { void screen.toggle() } }
+    ? { opened: screen.opened, busy: screen.busy, transport: screen.transport, onOpen: () => { void screen.toggle() } }
     : undefined
   const settingsDesktopScreen = !desktop && desktopEnabled
-    ? { opened: screen.opened, busy: screen.busy, onOpen: () => { close(); void screen.toggle() } }
+    ? { opened: screen.opened, busy: screen.busy, transport: screen.transport, onOpen: () => { close(); void screen.toggle() } }
     : undefined
   const showReconnecting = status === 'reconnecting' && view.reconnectingNotice
   const connectionCta = authRevoked ? '重新配对' : !connected && !desktopEnabled

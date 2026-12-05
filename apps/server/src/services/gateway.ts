@@ -5,7 +5,7 @@ import { gatewayExecutor } from './gateway-executor.ts'
 import { dirname, join, resolve } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
-import { homedir } from 'node:os'
+import { homedir, networkInterfaces } from 'node:os'
 import { projectMessageV1 } from '@hachimi/protocol'
 import type { ModelUsageQuery, PermissionDecision } from '@hachimi/protocol'
 import { waitForExecutor } from '../acp/executor-socket.ts'
@@ -19,6 +19,10 @@ import { waitForWorkerExit } from '../acp/worker-lifetime.ts'
 import { interruptPendingModelUsage } from '../db/model-usage.ts'
 import { openDatabase } from '../db/database.ts'
 import { deletePushToken, registerPushToken, sweepSendingDeliveries } from '../db/outbox.ts'
+import {
+  cancelTakeoverWait, expireStaleTakeoverWaits, findTakeoverWait, listActiveTakeoverWaits,
+} from '../db/desktop-takeover.ts'
+import type { ConsumeTakeoverResult, ExpireStaleTakeoverParams } from '../db/desktop-takeover.ts'
 import { claimGateway, readDesktopControllerEpoch, getWorkerPaths, unregisterWorker } from '../db/runtime-state.ts'
 import { createSession, getSession, getSnapshot, listMessages, listSessions } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
@@ -28,8 +32,9 @@ import { preserveWorkerCacheOnShutdown, reconcileWorkerSessionsOnStartup } from 
 import { createOutboxWorker } from '../push/outbox-worker.ts'
 import { readReport } from '../workspace/reports.ts'
 import { createDesktopControlClient } from './desktop-control-client.ts'
-import { createDesktopLease } from './desktop-lease.ts'
+import { createDesktopLease, desktopTarget } from './desktop-lease.ts'
 import { createDesktopMcpBridge, defaultDesktopMcpUrl } from './desktop-mcp-bridge.ts'
+import { createLocalDesktopDaemon } from './local-desktop-daemon.ts'
 import { createAuth } from './auth.ts'
 import type { AuthPrincipal } from './auth.ts'
 import { createPairingService } from './pairing.ts'
@@ -71,13 +76,46 @@ function isProcessRunning(pid: number) {
   }
 }
 
+function collectLocalInterfaceHosts(): string[] {
+  const hosts = new Set<string>()
+  for (const entries of Object.values(networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      const addr = entry.address.split('%', 1)[0]?.toLowerCase()
+      if (addr) hosts.add(addr)
+    }
+  }
+  return [...hosts]
+}
+
 export async function createGateway(options: GatewayOptions) {
   if (!options.token || /\s/u.test(options.token)) throw new Error('HACHIMI_AUTH_TOKEN 无效')
   const vaultOpsAuth = options.vaultOpsToken ? createAuth(options.vaultOpsToken) : undefined
   if (options.vaultOpsToken === options.token) throw new Error('vault_ops_token_must_be_distinct')
-  const desktopBridge = options.desktop && options.desktopVerified
-    ? createDesktopMcpBridge(options.desktopMcpUrl ?? defaultDesktopMcpUrl) : undefined
+  const fake = Boolean(options.launch.fakeAgy)
+  const isolated = Boolean(options.isolated || fake)
+  const localDesktopEnabled = options.localDesktop ?? Boolean(options.localMode && !isolated && !options.desktop)
   const directory = resolve(options.dataDir ?? dirname(options.path))
+  const shutdown = new AbortController()
+  const events = createGatewayEvents()
+  let desktop: ReturnType<typeof createDesktopLease> | undefined
+  const desktopStateDir = localDesktopEnabled ? join(directory, 'desktop-daemon') : undefined
+  const desktopSocketPath = desktopStateDir ? join(desktopStateDir, 'daemon.sock') : undefined
+  const localDaemon = localDesktopEnabled && desktopStateDir && desktopSocketPath
+    ? createLocalDesktopDaemon({
+      socketPath: desktopSocketPath,
+      stateDir: desktopStateDir,
+      executablePath: options.localDesktopExecutable,
+      isolated,
+      lazyBrowser: true,
+      onReady: () => {
+        void desktop?.startDaemonSync(shutdown.signal)
+      },
+    })
+    : undefined
+  const desktopBridge = localDaemon
+    ? localDaemon.bridge
+    : (options.desktop && options.desktopVerified
+      ? createDesktopMcpBridge(options.desktopMcpUrl ?? defaultDesktopMcpUrl) : undefined)
   const { db, releaseGateway, restoredBackup } = vaultStartup(directory, () => {
     const restoredBackup = readCompletedVaultRestore(directory)
     const db = openDatabase(options.path)
@@ -88,11 +126,15 @@ export async function createGateway(options: GatewayOptions) {
       throw error
     }
   })
-  const events = createGatewayEvents()
-  const desktopControl = desktopBridge ? createDesktopControlClient(options.desktopMcpUrl ?? defaultDesktopMcpUrl) : undefined
-  const desktop = options.desktop && createDesktopLease(options.desktop, {
+  const desktopControl = localDaemon
+    ? localDaemon.control
+    : (desktopBridge ? createDesktopControlClient(options.desktopMcpUrl ?? defaultDesktopMcpUrl) : undefined)
+  const effectiveDesktopTarget = options.desktop ?? (localDaemon ? desktopTarget('127.0.0.1:5901') : undefined)
+  desktop = effectiveDesktopTarget && createDesktopLease(effectiveDesktopTarget, {
     control: desktopControl, controllerEpoch: readDesktopControllerEpoch(db),
+    transport: localDaemon ? 'screencast' : 'vnc',
     onStateChanged: revision => events.ephemeral({ type: 'desktop.updated', revision }),
+    onExpireWaits: params => expireStaleTakeoverWaits(db, params),
   })
   const auth = createAuth(options.token, db)
   const runEpoch = randomUUID()
@@ -131,17 +173,14 @@ export async function createGateway(options: GatewayOptions) {
     throw error
   }
 
-  const shutdown = new AbortController()
   const gate = createGatewayGates(options.gateDir)
   let ambient: ReturnType<typeof gatewayAmbient> | undefined
   const outbox = createOutboxWorker(db, options.apns, events.hasActiveApp, (id) => ambient?.pushLive(id) === true)
   const { executor, register, unregister, usageSink, createExecutor, activeWorkerPids } = gatewayExecutor(db, options.launch, workspace)
-  const fake = Boolean(options.launch.fakeAgy)
-  const isolated = options.isolated || fake
   const desktopAutomationEnabled = Boolean(desktop && (fake || desktopBridge))
-  const desktopExecutor = options.desktopWorkerSocket || desktopBridge ? createExecutor(
-    { ...options.launch, ...(options.desktopWorkerSocket && { executorSocket: options.desktopWorkerSocket }) },
-  ) : undefined
+  const desktopExecutor = options.desktopWorkerSocket || (!localDesktopEnabled && !(options.localMode && !isolated) && desktopBridge)
+    ? createExecutor({ ...options.launch, ...(options.desktopWorkerSocket && { executorSocket: options.desktopWorkerSocket }) })
+    : undefined
   const attachments = createAttachmentStore(db, resolve(options.dataDir ?? dirname(options.path)), options.uploadQuota)
   const testMemory: MemorySample = { hostMemAvailable: 16 * 1024 ** 3, cgroupAvailable: Infinity }
   const activeRouterPids = new Set<number>()
@@ -185,9 +224,13 @@ export async function createGateway(options: GatewayOptions) {
   })
   const brokerPort = Number(new URL(broker.url).port)
   const deniedProjectPorts = [options.gatewayPort, options.opsPort, routerCoord?.port].filter((port): port is number => Boolean(port))
+  const localDeniedHosts = localDaemon ? collectLocalInterfaceHosts() : []
+  if (localDaemon) {
+    void localDaemon.updateDeniedPorts([brokerPort, ...deniedProjectPorts], localDeniedHosts)
+  }
   const sourceHome = localAgyHome ?? options.launch.home ?? homedir()
   const protectedPaths = [
-    directory, join(workspace, '.hachimi-worker'), join(sourceHome, '.gemini', 'antigravity-cli', 'conversations'),
+    directory, ...(desktopStateDir ? [desktopStateDir] : []), join(workspace, '.hachimi-worker'), join(sourceHome, '.gemini', 'antigravity-cli', 'conversations'),
     resolve(options.path), resolve(options.path) + '-wal', resolve(options.path) + '-shm',
     ...[options.vaultKeysPath, ...executorSockets, options.routerSocket, options.projectSocket].filter((path): path is string => Boolean(path)),
     '/etc/hachimi', '/var/lib/hachimi/gateway', '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state',
@@ -270,7 +313,7 @@ export async function createGateway(options: GatewayOptions) {
   }
 
   const agyAuth = createAgyAuth(options.agyAuth ?? {}, options.launch, options.localMode === true, {
-    budget, wake: primary.wake, active: auth.active,
+    budget, preemptMaintenance: primary.preemptMaintenance, wake: primary.wake, active: auth.active,
     onConfig(config) { primary.seedConfig(config); taskThreads.resumeTitles() },
     revokeRouter: inference && (async () => { await inference.invalidate(undefined, 'router_identity_changed'); await inference.retire() }),
     async reset() {
@@ -300,14 +343,32 @@ export async function createGateway(options: GatewayOptions) {
     if (!modelConfig) return agyAuth.probeConfig()
   }
   void agyAuth.probeConfig()
-  void desktop?.startDaemonSync(shutdown.signal)
+  if (!localDaemon) void desktop?.startDaemonSync(shutdown.signal)
+  const desktopTakeover = desktop ? {
+    listWaits: (now = Date.now()) => listActiveTakeoverWaits(db, now),
+    findWait: (waitId: string) => findTakeoverWait(db, waitId),
+    reconcileWaits: (params: ExpireStaleTakeoverParams) => expireStaleTakeoverWaits(db, params),
+    cancelWait: (waitId: string, now = Date.now()) => {
+      const cancelled = cancelTakeoverWait(db, waitId, now)
+      if (cancelled) desktop.notifyWaitsChanged()
+      return cancelled
+    },
+    resumeWait: (params: {
+      waitId: string
+      scopeId: string
+      daemonInstanceId: string
+      browserEpoch: number
+      scopeIncarnation: number
+      windowAlive: boolean
+    }): { ok: true; turnId: string } | Extract<ConsumeTakeoverResult, { ok: false }> => primary.resumeTakeoverWait(params),
+  } : undefined
   const pairing = createPairingService(db, options, async (id) => {
     auth.disconnect(id)
     desktop?.revoke(id)
     await agyAuth.revoked(id)
   })
   return {
-    auth, agyAuth, pairing, desktop, workbench, taskThreads, broker, apps, ambient,
+    auth, agyAuth, pairing, desktop, desktopTakeover, workbench, taskThreads, broker, apps, ambient,
     vault: {
       ...vaultOps,
       resetLockedStore() {
@@ -322,10 +383,27 @@ export async function createGateway(options: GatewayOptions) {
       if (waitForModels) await probe
       return workbench.capabilities()
     },
+    desktopCapabilities() {
+      if (!desktop) return undefined
+      return desktop.transport === 'screencast'
+        ? { transport: 'screencast' as const, nativeWindowSupported: true, browserMode: desktop.getBrowserMode() }
+        : { transport: 'vnc' as const, nativeWindowSupported: false, browserMode: 'external' as const }
+    },
+    switchDesktopBrowserMode(mode: 'headless' | 'headed', signal?: AbortSignal) {
+      if (!desktop || desktop.transport !== 'screencast') return undefined
+      return desktop.switchBrowserMode(mode, signal)
+    },
     vpsProvision: options.vpsProvision,
+    localMode: options.localMode === true,
+    localDesktop: localDaemon && desktopStateDir && desktopSocketPath
+      ? { stateDir: desktopStateDir, socketPath: desktopSocketPath, daemon: localDaemon }
+      : undefined,
+    protectedPaths,
+    hasDesktopExecutor: Boolean(desktopExecutor),
     bindPort(port: number) {
       deniedProjectPorts.push(port)
       apps.bindLocalPort(port)
+      void localDaemon?.updateDeniedPorts([brokerPort, ...deniedProjectPorts], localDeniedHosts)
     },
     bindHost: options.bindHost ?? '127.0.0.1', opsPort: options.opsPort,
     authorizeVaultOps: (authorization: string | undefined) => vaultOpsAuth?.isAuthorized(authorization) ?? false,
@@ -374,7 +452,7 @@ export async function createGateway(options: GatewayOptions) {
       desktop?.close()
       permissions.close()
       try {
-        const results = await Promise.allSettled([agyAuth.close(), proactive.close(), ambient.close(), outbox.close(), executor.close(), scopedExecutor?.close(), desktopExecutor?.close(), projectExecutor?.close(), primary.close(), taskThreads.close(), broker.close(), closeRouter()])
+        const results = await Promise.allSettled([agyAuth.close(), proactive.close(), ambient.close(), outbox.close(), executor.close(), scopedExecutor?.close(), desktopExecutor?.close(), projectExecutor?.close(), primary.close(), taskThreads.close(), broker.close(), closeRouter(), localDaemon?.close()])
         const failure = results.find((result) => result.status === 'rejected')
         if (failure) throw failure.reason
       } finally {

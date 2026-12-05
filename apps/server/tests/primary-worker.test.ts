@@ -266,6 +266,11 @@ it('syncs sub-thread statusLabel on progress and clears it with final conclusion
   const { signal } = new AbortController()
   const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 100_000, () => {})
   const published: (string | null)[] = []
+  const v3: string[] = []
+  const legacy: string[] = []
+  events.subscribe(frame => v3.push(JSON.stringify(frame)), 'active', () => true, 2, 3)
+  events.subscribe(frame => legacy.push(frame.type), 'active', () => true, 2, 2)
+  const thought = randomUUID(), step = randomUUID()
   const threadHooks = {
     workerEnabled: true,
     desktopEnabled: false,
@@ -278,6 +283,9 @@ it('syncs sub-thread statusLabel on progress and clears it with final conclusion
     modelRouter: new AdaptiveModelRouter(db), threadHooks,
     executor: {
       async execute(turn) {
+        await turn.onUpdate({ type: 'agent_thought_chunk', sessionId: task.sessionId, summary: thought })
+        await turn.onUpdate({ type: 'agent_message_chunk', sessionId: task.sessionId, text: step })
+        expect(findTaskThread(db, task.sessionId)?.latestPreview).toBe(step)
         await turn.onUpdate({ type: 'tool_call', sessionId: task.sessionId, toolCallId: 't1', kind: 'search', status: 'in_progress' })
         expect(findTaskThread(db, opened.taskThread.sessionId)?.statusLabel).toBe('正在检索网页资料。')
         await turn.onUpdate({ type: 'agent_message_chunk', sessionId: task.sessionId, text: '正在整理...\n最终结论：已核实一手来源。' })
@@ -292,6 +300,12 @@ it('syncs sub-thread statusLabel on progress and clears it with final conclusion
     const thread = findTaskThread(db, opened.taskThread.sessionId)
     expect(thread?.statusLabel).toBeNull()
     expect(thread?.latestPreview).toBe('最终结论：已核实一手来源。')
+    expect(result.reply?.text).not.toContain(step)
+    expect(v3.join('')).not.toContain(thought)
+    expect(v3.join('')).not.toContain('reply.preview')
+    expect(v3.filter(frame => JSON.parse(frame).type === 'turn.step').map(frame => JSON.parse(frame).step)).toEqual([{ seq: 0, text: step }])
+    expect(legacy).toContain('reply.preview')
+    expect(legacy).not.toContain('turn.stream')
     expect(published).toContain('正在检索网页资料。')
     expect(published.at(-1)).toBeNull()
     expect(db.prepare("SELECT text FROM messages WHERE session_id = ? AND kind = 'receipt'").all(task.sessionId)).toEqual([])

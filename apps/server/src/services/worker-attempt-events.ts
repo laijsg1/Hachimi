@@ -1,3 +1,5 @@
+import { startTurnStream } from './turn-stream.ts'
+import { toolSummary } from '../acp/progress-summary.ts'
 import { isRecord } from '../acp/session-updates.ts'
 import { projectTurnV1, replyPreviewLimit } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
@@ -36,9 +38,13 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   const { db } = ctx
   const collapser = new EventCollapser()
   const traceWebTool = createWebToolTrace(task, collapser)
-  const progress = createTurnProgress(projectTurnV1(task), ctx.events, 2)
+  const interactive = thread && !compact ? startTurnStream(db, task, ctx.events) : undefined
+  const progress = createTurnProgress(projectTurnV1(task), ctx.events, 2, Date.now, Boolean(interactive))
   const chunks: string[] = []
   let preview = ''
+  let sidebarPreview = ''
+  let publishedSidebar = ''
+  let sidebarTimer: ReturnType<typeof setTimeout> | undefined
   const opening = readRootOpening(db, task)
   let previewTimer: ReturnType<typeof setTimeout> | undefined
   let previewSuppressed = compact
@@ -47,6 +53,20 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   const reportedOperations = new Set<string>()
   const permissionLifetimeMs = task.source === 'routine'
     ? routinePermissionLifetime(ctx.routinePermissionLifetimeMs) : ctx.permissionLifetimeMs ?? 15 * 60_000
+  function publishSidebar() {
+    clearTimeout(sidebarTimer)
+    sidebarTimer = undefined
+    const text = stripOpening(sidebarPreview, opening)
+    if (!text.trim() || text === publishedSidebar || opening?.startsWith(sidebarPreview.trimStart())) return
+    publishedSidebar = text
+    if (recordTaskThreadOutput(db, task.sessionId, Date.now(), text)) ctx.threadHooks?.publish(task.sessionId)
+  }
+  function recordSidebarChunk(chunk: string) {
+    if (sidebarPreview.length >= 1024) return
+    sidebarPreview = (sidebarPreview + chunk).slice(0, 1024)
+    if (!publishedSidebar) publishSidebar()
+    else sidebarTimer ??= setTimeout(publishSidebar, 80).unref()
+  }
   function publishPreview() {
     previewTimer = undefined
     if (signal.aborted || previewSuppressed) return
@@ -55,8 +75,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     // A fresh attempt can continue an existing prefix. Otherwise keep it visible until the final reply arrives.
     if (!text.trim() || text === stream.published || (stream.published && !text.startsWith(stream.published))) return
     stream.published = text
-    ctx.events.replyPreview(task, text)
-    if (thread && recordTaskThreadOutput(db, task.sessionId, Date.now(), text)) ctx.threadHooks?.publish(task.sessionId)
+    ctx.events.replyPreview(task, text, thread ? 2 : undefined)
   }
   function previewChunk(chunk: string) {
     if (!chunk || preview.length >= replyPreviewLimit || signal.aborted || previewSuppressed) return
@@ -64,8 +83,18 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     if (stream.published === undefined) publishPreview()
     else previewTimer ??= setTimeout(publishPreview, 80).unref()
   }
+  const writes = new Set<string>()
+  let drainedWrite = Promise.withResolvers<void>()
+  function trackWrite(id: string, finished: boolean) {
+    if (!finished) writes.add(id)
+    else if (writes.delete(id) && !writes.size) {
+      drainedWrite.resolve()
+      drainedWrite = Promise.withResolvers<void>()
+    }
+  }
   function operation(id: string, target: string | null, status: 'dispatched_unknown' | 'succeeded' | 'failed', options: { confirmObserved?: boolean; allowCancelling?: boolean } = {}) {
     const receipt = recordOperation(db, task, id, target, status, Date.now(), options)
+    if (receipt && interactive) trackWrite(id, status !== 'dispatched_unknown')
     if (receipt) ctx.events.persistent({ type: 'receipt.updated', sessionId: task.sessionId, receipt })
     return Boolean(receipt)
   }
@@ -84,11 +113,33 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     }
   }
 
+  function interactiveUpdate(update: Parameters<Parameters<AgentExecutor['execute']>[0]['onUpdate']>[0]) {
+    if (!interactive) return
+    if (update.type === 'agent_message_chunk') {
+      recordSidebarChunk(update.text)
+      if (previewSuppressed) return
+      chunks.push(update.text)
+      interactive.append(update.text)
+      previewChunk(update.text)
+    } else if ('toolCallId' in update) {
+      const kind = collapser.toolKind(update.sessionId, update.toolCallId)
+      if (kind !== 'think') {
+        interactive.freeze()
+        publishSidebar()
+        sidebarPreview = ''
+      }
+      const label = update.status === 'in_progress' ? toolSummary(kind) : undefined
+      if (label && setTaskThreadStatusLabel(db, task.sessionId, label, Date.now())) ctx.threadHooks?.publish(task.sessionId)
+      if (writeKinds.has(kind)) trackWrite(update.toolCallId, update.status === 'completed' || update.status === 'failed')
+    }
+  }
   function handlers(tools: () => Pick<ReturnType<typeof mountWorkerTools>, 'governs'> | undefined): Pick<Parameters<AgentExecutor['execute']>[0],
-  'onDrainingUpdate' | 'onUpdate' | 'onPermission'> {
+  'onDrainingUpdate' | 'onUpdate' | 'onPermission' | 'pendingWrite'> {
     return {
+      pendingWrite: () => writes.size ? drainedWrite.promise : undefined,
       onDrainingUpdate(update) {
         collapser.consumeUpdate(update)
+        interactiveUpdate(update)
         traceWebTool(update)
         observeOperation(update, tools())
       },
@@ -107,6 +158,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
         }
         traceWebTool(update)
         observeOperation(update, tools())
+        if (interactive) { interactiveUpdate(update); return }
         if (event.type === 'text') {
           if (resultBytes < maxResultBytes) {
             const chunk = event.text.slice(0, maxResultBytes - resultBytes)
@@ -167,7 +219,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     }
   }
   return {
-    chunks, opening, progress, handlers,
+    chunks, opening, progress, handlers, interactive, publishSidebar,
     suppressPreview() {
       previewSuppressed = true
       clearTimeout(previewTimer)
@@ -175,6 +227,8 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     },
     async stop(quiescence?: Promise<unknown>) {
       clearTimeout(previewTimer)
+      clearTimeout(sidebarTimer)
+      interactive?.flush()
       progress.stop()
       try { await quiescence } finally { await cleanup() }
     },

@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import type { HumanInputAction } from '@hachimi/protocol'
+import { fetchDesktopTransport, parseDesktopTransportTarget } from './desktop-http-transport.ts'
 
 export type DesktopControlView = {
   scopeId: string
@@ -15,6 +17,7 @@ export type DesktopControlView = {
 }
 
 export type DesktopControlStatus = {
+  daemonInstanceId?: string
   browserEpoch: number
   controllerEpoch: number
   controlSeq: number
@@ -24,8 +27,43 @@ export type DesktopControlStatus = {
   daemonFenceOwner: number
   takeoverGen: number
   focusedScopeId: string | null
+  fencedScopeId?: string | null
+  browserWideFence?: boolean
+  browserMode?: 'headless' | 'headed' | 'external'
   views: DesktopControlView[]
 }
+
+export type DesktopScreencastEvent =
+  | {
+    type: 'meta'
+    scopeId: string
+    targetId: string
+    browserEpoch: number
+    url: string
+    title: string
+    canGoBack: boolean
+  }
+  | {
+    type: 'frame'
+    scopeId: string
+    targetId: string
+    browserEpoch: number
+    data: string
+    metadata: {
+      offsetTop: number
+      pageScaleFactor: number
+      deviceWidth: number
+      deviceHeight: number
+      scrollOffsetX: number
+      scrollOffsetY: number
+      timestamp?: number
+    }
+  }
+  | {
+    type: 'error'
+    code: string
+    message: string
+  }
 
 export type DesktopControlEvent =
   | { type: 'stream_lost' }
@@ -61,6 +99,7 @@ const viewSchema = z.object({
 })
 
 const statusSchema = z.object({
+  daemonInstanceId: z.string().min(1).optional(),
   browserEpoch: z.number().int(),
   controllerEpoch: z.number().int(),
   controlSeq: z.number().int(),
@@ -70,6 +109,9 @@ const statusSchema = z.object({
   daemonFenceOwner: z.number().int(),
   takeoverGen: z.number().int(),
   focusedScopeId: z.string().nullable(),
+  fencedScopeId: z.string().nullable().optional(),
+  browserWideFence: z.boolean().optional(),
+  browserMode: z.enum(['headless', 'headed', 'external']).optional(),
   views: z.array(viewSchema),
 })
 
@@ -79,14 +121,17 @@ const fenceResultSchema = z.object({
   takeoverGen: z.number().int(),
   focusedScopeId: z.string(),
   activeXid: z.number().int().nullable(),
+  boundTargetId: z.string().nullable().optional(),
   controlSeq: z.number().int(),
 })
 
 const focusResultSchema = z.object({
   ok: z.literal(true),
   browserEpoch: z.number().int(),
+  takeoverGen: z.number().int().optional(),
   focusedScopeId: z.string(),
   activeXid: z.number().int().nullable(),
+  boundTargetId: z.string().nullable().optional(),
   controlSeq: z.number().int(),
 })
 
@@ -113,13 +158,25 @@ const vaultFillResultSchema = z.object({
   reason: z.string().optional(),
 })
 
-function controlOriginFromMcpUrl(mcpUrl: string): string {
-  const parsed = new URL(mcpUrl)
-  return parsed.origin
-}
+const browserModeStatusSchema = z.object({
+  mode: z.enum(['headless', 'headed', 'external']),
+  browserEpoch: z.number().int(),
+})
+
+const switchBrowserModeSchema = z.object({
+  ok: z.literal(true),
+  mode: z.enum(['headless', 'headed']),
+  browserEpoch: z.number().int(),
+})
+
+const dispatchInputResultSchema = z.object({
+  ok: z.literal(true),
+  data: z.unknown().optional(),
+})
 
 export function createDesktopControlClient(mcpEndpointUrl: string) {
-  const origin = controlOriginFromMcpUrl(mcpEndpointUrl)
+  const target = parseDesktopTransportTarget(mcpEndpointUrl)
+  const origin = target.origin
 
   async function requestJson<T>(
     method: 'GET' | 'POST',
@@ -132,12 +189,11 @@ export function createDesktopControlClient(mcpEndpointUrl: string) {
     const reqSignal = signal
       ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
       : AbortSignal.timeout(timeoutMs)
-    const response = await fetch(`${origin}${pathname}`, {
+    const response = await fetchDesktopTransport(target, pathname, {
       method,
       headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: reqSignal,
-      redirect: 'error',
     })
     const text = await response.text()
     let parsed: unknown
@@ -163,11 +219,10 @@ export function createDesktopControlClient(mcpEndpointUrl: string) {
         const connection = new AbortController()
         const watchdog = setTimeout(() => connection.abort(), 35_000)
         try {
-          const response = await fetch(`${origin}/control/events`, {
+          const response = await fetchDesktopTransport(target, '/control/events', {
             method: 'GET',
             headers: { accept: 'text/event-stream' },
             signal: AbortSignal.any([combined, connection.signal]),
-            redirect: 'error',
           })
           if (!response.ok || !response.body) {
             throw new Error('desktop_event_stream_unavailable')
@@ -220,6 +275,99 @@ export function createDesktopControlClient(mcpEndpointUrl: string) {
     }
 
     void loop()
+    return () => {
+      stopped = true
+      localAbort.abort()
+    }
+  }
+
+  function subscribeScreencast(
+    params: { scopeId: string; maxWidth?: number; maxHeight?: number; quality?: number },
+    signal: AbortSignal,
+    onEvent: (event: DesktopScreencastEvent) => void,
+  ): () => void {
+    const localAbort = new AbortController()
+    const combined = AbortSignal.any([signal, localAbort.signal])
+    let stopped = false
+
+    const query = new URLSearchParams({ scopeId: params.scopeId })
+    if (params.maxWidth !== undefined) query.set('maxWidth', String(params.maxWidth))
+    if (params.maxHeight !== undefined) query.set('maxHeight', String(params.maxHeight))
+    if (params.quality !== undefined) query.set('quality', String(params.quality))
+    const pathname = `/control/screencast?${query.toString()}`
+
+    const run = async () => {
+      const connection = new AbortController()
+      const watchdog = setTimeout(() => connection.abort(), 35_000)
+      try {
+        const response = await fetchDesktopTransport(target, pathname, {
+          method: 'GET',
+          headers: { accept: 'text/event-stream' },
+          signal: AbortSignal.any([combined, connection.signal]),
+        })
+        if (!response.ok || !response.body) {
+          const text = await response.text().catch(() => '')
+          let parsed: { error?: string; message?: string } = {}
+          try {
+            parsed = text ? (JSON.parse(text) as { error?: string; message?: string }) : {}
+          } catch {
+            // ignore non-json error body
+          }
+          if (!stopped && !combined.aborted) {
+            onEvent({
+              type: 'error',
+              code: parsed.error ?? `http_${response.status}`,
+              message: parsed.message ?? `Screencast stream failed (${response.status})`,
+            })
+          }
+          return
+        }
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+        let pending = ''
+        let dataLines: string[] = []
+        try {
+          for (;;) {
+            const { value, done } = await reader.read()
+            if (done || stopped || combined.aborted) break
+            watchdog.refresh()
+            pending += value
+            for (;;) {
+              const match = /\r\n|\n|\r(?!$)/u.exec(pending)
+              if (!match) break
+              const line = pending.slice(0, match.index)
+              pending = pending.slice(match.index + match[0].length)
+              if (line.startsWith('data:')) {
+                dataLines.push(line.slice(5).replace(/^ /u, ''))
+              } else if (line === '' && dataLines.length > 0) {
+                try {
+                  const payload = JSON.parse(dataLines.join('\n')) as DesktopScreencastEvent
+                  if (payload && typeof payload === 'object' && 'type' in payload) {
+                    onEvent(payload)
+                  }
+                } catch {
+                  // ignore malformed SSE line
+                }
+                dataLines = []
+              }
+            }
+          }
+        } finally {
+          await reader.cancel().catch(() => undefined)
+        }
+      } catch (error) {
+        if (!stopped && !combined.aborted) {
+          onEvent({
+            type: 'error',
+            code: 'screencast_stream_error',
+            message: error instanceof Error ? error.message : 'Screencast stream error',
+          })
+        }
+      } finally {
+        clearTimeout(watchdog)
+      }
+    }
+
+    void run()
     return () => {
       stopped = true
       localAbort.abort()
@@ -280,6 +428,21 @@ export function createDesktopControlClient(mcpEndpointUrl: string) {
         | { username: string; password: string; usernameSelector?: string; passwordSelector?: string; submitSelector?: string }
         | { code: string; codeSelector?: string }
     }, signal?: AbortSignal) => requestJson('POST', '/control/vault/fill', vaultFillResultSchema, params, signal, 15_000),
+    setSecurityPolicy: (params: { deniedPorts: number[]; deniedHosts?: string[] }, signal?: AbortSignal) =>
+      requestJson('POST', '/control/security', z.object({ ok: z.literal(true) }), params, signal, 5_000),
+    getBrowserMode: (signal?: AbortSignal) =>
+      requestJson('GET', '/control/browser-mode', browserModeStatusSchema, undefined, signal, 5_000),
+    switchBrowserMode: (mode: 'headless' | 'headed', signal?: AbortSignal) =>
+      requestJson('POST', '/control/browser-mode', switchBrowserModeSchema, { mode }, signal, 30_000),
+    dispatchInput: (params: {
+      leaseId: number
+      scopeId: string
+      targetId: string
+      browserEpoch: number
+      action: HumanInputAction
+    }, signal?: AbortSignal) =>
+      requestJson('POST', '/control/input', dispatchInputResultSchema, params, signal, 10_000),
+    subscribeScreencast,
     subscribeEvents,
   }
 }

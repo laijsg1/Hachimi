@@ -16,7 +16,7 @@ import { DotThread, DotWelcome } from './DotThread.tsx'
 import type { WelcomeNoticeProps } from './DotThread.tsx'
 import { PermissionCard } from './PermissionCard.tsx'
 import { resolveThoughtOptions, WorkbenchComposer } from './WorkbenchComposer.tsx'
-import { TaskDirectory, TaskSourceCard } from './TaskThreadSetup.tsx'
+import { TaskDirectory } from './TaskThreadSetup.tsx'
 
 type Gateway = ReturnType<typeof useConversation>
 type Entry = Gateway['threadViews'][number]
@@ -43,6 +43,10 @@ export function SessionConversation({
   const connected = gateway.status === 'connected' && (!entry?.sessionId || state.status === 'connected')
   const disconnectedNotice = gateway.status === 'unconfigured'
     || (gateway.status === 'reconnecting' && gateway.reconnectingNotice)
+  const { activeNonCompactTask } = state
+  const [stopPending, setStopPending] = useState(false)
+  const compactDisabledReason = state.activeTasksTotal > 0 ? '当前任务执行完成后可用'
+    : entry?.thread?.launchState === 'pending' ? '开始协作后可用' : undefined
   const isCancelled = entry?.thread?.launchState === 'cancelled'
   const [configBusy, setConfigBusy] = useState(false)
   const composerDisabled = !connected || state.submitting || state.compacting || configBusy || isCancelled
@@ -81,12 +85,14 @@ export function SessionConversation({
       ? /^\/compact(?:\s+([\s\S]*))?$/u.exec(trimmed)
       : null
     if (compactMatch && entry?.sessionId) {
+      if (compactDisabledReason) return
       const compacted = await conversationActions.compactThread(entry.sessionId, compactMatch[1]?.trim() || undefined)
       if (compacted) {
         setDraft((current) => current.trim() === trimmed ? '' : current)
       }
       return
     }
+    setSendRevision((current) => current + 1)
     const sent = await conversationActions.send({ text: text || undefined, attachmentIds, replyToMessageId: replyTo?.id }, entry?.key)
     if (sent) {
       setSendRevision((current) => current + 1)
@@ -94,6 +100,12 @@ export function SessionConversation({
       setDraft((current) => current.trim() === text ? '' : current)
       sentSlots.forEach(({ id }) => attachments.remove(id))
     }
+  }
+
+  async function stopActive() {
+    if (!activeNonCompactTask || stopPending || activeNonCompactTask.executionStatus === 'cancelling') return
+    setStopPending(true)
+    try { await taskAction(activeNonCompactTask) } finally { setStopPending(false) }
   }
 
   function taskAction(task: TurnV2, instruction?: string) {
@@ -109,7 +121,7 @@ export function SessionConversation({
   )
 
   if (!visible) return null
-  const showThread = Boolean(messages.length || permissions.length)
+  const showThread = Boolean(messages.length || permissions.length || (entry?.sessionId && state.activeTurnStreams.length))
   const taskThreads = gateway.taskThreads ?? []
   const threadModelConfig: TaskThreadModelConfig = entry?.sessionId
     ? (entry.thread?.config ?? { routingMode: 'auto', model: null, thoughtLevel: null })
@@ -150,9 +162,8 @@ export function SessionConversation({
           <Button type="button" size="sm" className="rounded-full" onClick={notices.onLogin}>登录 Antigravity</Button>
         </div>
       )}
-      {entry && <TaskSourceCard key={entry.key} sessionId={entry.sessionId} source={entry.source} connection={gateway.connection} />}
       {showThread ? (
-        <DotThread sessionId={entry?.sessionId} position={position} pushTarget={pushTarget} onFork={!entry && connected ? conversationActions.fork : undefined} messages={messages} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
+        <DotThread activeTurnStreams={state.activeTurnStreams} sessionId={entry?.sessionId} position={position} pushTarget={pushTarget} onFork={!entry && connected ? conversationActions.fork : undefined} messages={messages} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
           viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking} onReply={chooseReply}
           welcomeReturn={welcomeReturn.active} onNearBottomChange={welcomeReturn.setNearBottom} onRevealHistory={welcomeReturn.dismiss}
           covered={covered} sendRevision={sendRevision}
@@ -168,7 +179,7 @@ export function SessionConversation({
           )}
         </DotThread>
       ) : entry ? <div className="task-thread-empty" role="status">
-        {state.unavailable ? '子会话已失效' : entry.sessionId && !state.session ? '正在同步子会话…' : entry.thread?.launchState === 'pending' ? (entry.thread.latestPreview ?? '待启动 · 可调整模型或补充指令') : ''}
+        {state.unavailable ? '子会话已失效' : entry.sessionId && !state.session ? '正在同步子会话…' : entry.thread?.launchState === 'pending' ? (entry.thread.latestPreview ?? '准备就绪 · 可调整模型，或直接发消息开始') : ''}
       </div> : <DotWelcome {...notices} />}
       {!entry && <AmbientInviteCard connection={gateway.connection} revision={gateway.ambientRevision}
         connected={connected} viewingHistory={viewingHistory} />}
@@ -178,13 +189,15 @@ export function SessionConversation({
         localMode={gateway.isDesktop && gateway.runtimeMode === 'local'}
         disabled={!connected || state.submitting} onChange={(cwd) => conversationActions.setDirectory(entry.key, cwd)} />}
       {entry?.fromMessageId && !draft.trim() && attachments.slots.length === 0 && <button type="button" className="task-launcher"
-        disabled={!connected || state.submitting} onClick={() => void send('')}>基于来源开始</button>}
+        disabled={!connected || state.submitting} onClick={() => void send('')}>直接开始对话</button>}
       {entry?.sessionId && entry.thread?.launchState === 'pending' && !draft.trim() && attachments.slots.length === 0 && <button type="button" className="task-launcher"
         disabled={!connected || state.submitting || configBusy}
-        onClick={() => void conversationActions.startThread(entry.sessionId!)}>按当前计划开始</button>}
+        onClick={() => void conversationActions.startThread(entry.sessionId!)}>开始协作</button>}
       {isCancelled && <p role="status" className="mb-2 px-2 text-xs text-muted-foreground">该待启动子会话已取消</p>}
       {error && !notices.authRevoked && !notices.localError && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
       <WorkbenchComposer focusOnOpen={entry && !entry.sessionId ? gateway.threadRoute : undefined} draft={draft} setDraft={setDraft} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
+        threadCommands={Boolean(entry?.sessionId && !isCancelled)} compactDisabledReason={compactDisabledReason}
+        onStop={activeNonCompactTask ? stopActive : undefined} stopping={stopPending || activeNonCompactTask?.executionStatus === 'cancelling'}
         replyTo={replyTo} onClearReply={() => setReplyDraft(undefined)}
         voice={voice} voiceEnabled={Boolean(capabilities?.voiceBrowserHint)} config={composerConfig}
         disabled={composerDisabled} disconnected={!connected} disconnectedNotice={disconnectedNotice} locked={isCancelled} onSend={(text) => void send(text)} />

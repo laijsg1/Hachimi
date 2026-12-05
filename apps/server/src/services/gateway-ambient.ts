@@ -56,7 +56,7 @@ export function gatewayAmbient(ctx: Context) {
   const audit = (reason: string) => process.stderr.write('ambient:' + reason + '\n')
   const scrub = <T>(use: (redact: (text: string) => string) => T) =>
     withRedactor(vault, use, { allowUnconfigured: true, credentials: ctx.credentials })
-  const connector = ambientConnectorPort(vault, composio.ambientAccounts, () => audit('read_denied'), ctx.credentials)
+  const connector = ambientConnectorPort(vault, composio.ambientAccounts, () => audit('read_denied'), ctx.credentials, outbound)
   const changed = () => {
     ctx.onChanged?.()
     events.persistent({ type: 'ambient.updated' })

@@ -238,6 +238,16 @@ it('serializes physical focus, rejects replay conflicts and resumes a surviving 
   const version = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/survivor' }))
   try {
     await controller.start()
+    expect(controller.daemonInstanceId).toMatch(/^[0-9a-f-]{36}$/iu)
+    expect(controller.getStatus().daemonInstanceId).toBe(controller.daemonInstanceId)
+    const viewsChanged = vi.fn()
+    controller.events.on('event', (event) => {
+      if (event.type === 'views_changed') viewsChanged(event)
+    })
+    page.emit('load')
+    page.emit('load')
+    expect(viewsChanged).not.toHaveBeenCalled()
+    await expect.poll(() => viewsChanged.mock.calls.length, { timeout: 2_000 }).toBe(1)
     await controller.controlReconcile({ controllerEpoch: 3 })
     const params = { controllerEpoch: 3, controlSeq: 1, browserEpoch: 1, leaseId: 9, targetScopeId: 'main', expectedOwnerId: 'main', expectedIncarnation: 0 }
     const fence = await controller.controlFence(params)

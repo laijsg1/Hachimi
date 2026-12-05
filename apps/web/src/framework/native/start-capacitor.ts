@@ -4,7 +4,7 @@ import { Keyboard } from '@capacitor/keyboard'
 import { Network } from '@capacitor/network'
 import { Preferences } from '@capacitor/preferences'
 import { PushNotifications } from '@capacitor/push-notifications'
-import { setNativeKeyboardHeight } from '../components/viewport.ts'
+import { registerNativeAccessoryBarHandler, setNativeKeyboardHeight } from '../components/viewport.ts'
 import { gatewayOrigin } from '../storage.ts'
 import type { ScopedConnection } from '../storage.ts'
 import { createGatewayApi } from '../sync/gateway-api.ts'
@@ -19,6 +19,9 @@ export function connectCapacitor(store: {
   routePush: (route: PushRoute) => void
 }) {
   if (!Capacitor.isNativePlatform()) return
+  registerNativeAccessoryBarHandler((isVisible) => {
+    void Keyboard.setAccessoryBarVisible({ isVisible }).catch(() => undefined)
+  })
   const bridge = startCapacitorBridge({
     isNativePlatform: Capacitor.isNativePlatform,
     async appState(listener) {

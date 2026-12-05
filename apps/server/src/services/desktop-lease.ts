@@ -2,8 +2,10 @@ import { createHash, randomBytes } from 'node:crypto'
 import { addAbortListener } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
-import type { DesktopMode } from '@hachimi/protocol'
-import { DesktopControlHttpError, type DesktopControlClient, type DesktopControlEvent, type DesktopControlView } from './desktop-control-client.ts'
+import type { DesktopBrowserMode, DesktopMode, DesktopTransport } from '@hachimi/protocol'
+import {
+  DesktopControlHttpError, type DesktopControlClient, type DesktopControlEvent, type DesktopControlView,
+} from './desktop-control-client.ts'
 
 export interface DesktopInputGate {
   latestCutover(): number
@@ -30,6 +32,7 @@ type DeviceLease = {
   principalId: string
   state: DesktopLeaseState
   targetScopeId: string
+  boundTargetId?: string | null
   expectedOwnerId?: string
   expectedIncarnation?: number
   legacy: boolean
@@ -44,6 +47,8 @@ type DeviceLease = {
 type Ticket = {
   mode: DesktopMode
   principalId: string
+  scopeId: string
+  browserEpoch: number
   expiresAtMs: number
   lease?: DeviceLease
 }
@@ -65,7 +70,17 @@ export type DesktopLeaseOptions = {
   control?: DesktopControlClient
   controllerEpoch?: number
   multiWorker?: boolean
+  transport?: DesktopTransport
+  initialBrowserMode?: DesktopBrowserMode
   onStateChanged?: (revision: number) => void
+  onExpireWaits?: (params: {
+    now: number
+    daemonConnected: boolean
+    daemonInstanceId?: string
+    browserEpoch?: number
+    views?: readonly DesktopControlView[]
+    activeTakeoverScopeId?: string
+  }) => number
 }
 
 export function createDesktopLease(
@@ -75,20 +90,24 @@ export function createDesktopLease(
   const opts: DesktopLeaseOptions = typeof nowOrOptions === 'function' ? { now: nowOrOptions } : nowOrOptions
   const now = opts.now ?? Date.now
   const control = opts.control
+  const transport: DesktopTransport = opts.transport ?? 'vnc'
   const multiWorker = opts.multiWorker ?? Boolean(control)
   const controllerEpoch = opts.controllerEpoch ?? 1
+  let browserMode: DesktopBrowserMode = opts.initialBrowserMode ?? (transport === 'screencast' ? 'headless' : 'external')
   let onStateChanged = opts.onStateChanged
 
   const tickets = new Map<string, Ticket>()
   const waiters = new Set<() => void>()
-  const activeAgents = new Set<symbol>()
+  const activeAgents = new Map<symbol, string | undefined>()
+  let switchingBrowserMode = false
 
   let device: DeviceLease | undefined
-  let nextLeaseId = 0
+  let nextLeaseId = Math.max(0, controllerEpoch - 1) * 1_000_000
   let nextTimerGen = 0
   let nextSocketGen = 0
   let controlSeq = 0
   let browserEpoch = 1
+  let daemonInstanceId: string | undefined = control ? undefined : 'local'
   let cdpConnected = !control
   let revision = 0
   let cachedViews: DesktopControlView[] = [{
@@ -110,6 +129,36 @@ export function createDesktopLease(
   let syncGeneration = 0
   let closed = false
   let stopSse: (() => void) | undefined
+  let handoffTail: Promise<void> = Promise.resolve()
+
+  function runHandoff<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = handoffTail
+    let releaseTail!: () => void
+    handoffTail = new Promise<void>((resolve) => {
+      releaseTail = resolve
+    })
+    return prev.then(fn, fn).finally(() => releaseTail())
+  }
+
+  function reconcileWaits(nowOverride = now()): number {
+    if (!opts.onExpireWaits) return 0
+    if (!control) {
+      return opts.onExpireWaits({
+        now: nowOverride,
+        daemonConnected: false,
+        daemonInstanceId: 'local',
+        browserEpoch,
+        activeTakeoverScopeId: device?.targetScopeId,
+      })
+    }
+    const connected = cdpConnected && !streamLost
+    return opts.onExpireWaits({
+      now: nowOverride,
+      daemonConnected: connected,
+      ...(connected ? { daemonInstanceId, browserEpoch, views: cachedViews } : {}),
+      activeTakeoverScopeId: device?.targetScopeId,
+    })
+  }
 
   function bumpRevision() {
     revision += 1
@@ -191,12 +240,43 @@ export function createDesktopLease(
     }
   }
 
-  function acquireAgent(turnId: string) {
+  function isGlobalNativeWindow() {
+    return transport === 'screencast' && browserMode === 'headed'
+  }
+
+  function isScopeFenced(scopeId: string) {
+    if (isGlobalNativeWindow()) return true
+    if (!device) return false
+    return transport === 'vnc' || device.targetScopeId === scopeId
+  }
+
+  function isControlTargetConfirmed(res: { activeXid: number | null; boundTargetId?: string | null }) {
+    if (transport === 'screencast') {
+      return typeof res.boundTargetId === 'string' && res.boundTargetId.length > 0
+    }
+    return res.activeXid !== null
+  }
+
+  function syncBrowserModeFromStatus(nextMode: DesktopBrowserMode | undefined) {
+    if (nextMode !== undefined && nextMode !== browserMode) {
+      browserMode = nextMode
+      notifyWaiters()
+      return true
+    }
+    return false
+  }
+
+  function acquireAgent(turnId: string, scopeId?: string) {
     expire()
-    if (device) return { status: 'manual' } as const
+    if (isGlobalNativeWindow()) return { status: 'manual' } as const
+    if (device) {
+      if (transport === 'vnc' || scopeId === undefined || device.targetScopeId === scopeId) {
+        return { status: 'manual' } as const
+      }
+    }
     if (!multiWorker && activeAgents.size > 0) return { status: 'busy' } as const
     const owner = Symbol(turnId)
-    activeAgents.add(owner)
+    activeAgents.set(owner, scopeId)
     return {
       status: 'acquired',
       release() {
@@ -228,10 +308,13 @@ export function createDesktopLease(
       expectedTakeoverGen: observed.takeoverGen, retireThroughSeq: controlSeq }, signal)
     if (closed || generation !== syncGeneration) return
     browserEpoch = status.browserEpoch
+    daemonInstanceId = status.daemonInstanceId ?? daemonInstanceId
     cachedViews = status.views
+    syncBrowserModeFromStatus(status.browserMode)
     cdpConnected = status.cdpConnected && status.daemonFence !== 'cdp_suspended'
     controlSeq = Math.max(controlSeq, status.controlSeq)
     if (!device && status.daemonFence === 'fenced') enqueueUnfence(status.daemonFenceOwner, browserEpoch)
+    if (cdpConnected && !streamLost) reconcileWaits()
     bumpRevision()
   }
 
@@ -239,6 +322,7 @@ export function createDesktopLease(
     if (closed) return
     if (event.type === 'views_changed') {
       if (event.browserEpoch === browserEpoch) cachedViews = event.views
+      if (cdpConnected && !streamLost) reconcileWaits()
       bumpRevision()
       return
     }
@@ -249,10 +333,13 @@ export function createDesktopLease(
       if (status.controllerEpoch === controllerEpoch && status.browserEpoch === browserEpoch &&
           status.cdpConnected && status.daemonFence !== 'cdp_suspended' &&
           (!device || device.state === 'acquiring' || (status.daemonFence === 'fenced' && status.daemonFenceOwner === device.leaseId))) {
-        const changed = !cdpConnected || !isDeepStrictEqual(cachedViews, status.views)
+        const modeChanged = syncBrowserModeFromStatus(status.browserMode)
+        const changed = modeChanged || !cdpConnected || !isDeepStrictEqual(cachedViews, status.views)
+        daemonInstanceId = status.daemonInstanceId ?? daemonInstanceId
         cachedViews = status.views
         cdpConnected = true
-        if (changed) bumpRevision()
+        const expired = reconcileWaits()
+        if (changed || expired > 0) bumpRevision()
         controlSeq = Math.max(controlSeq, status.controlSeq)
         if (!device && status.daemonFence === 'fenced') enqueueUnfence(status.daemonFenceOwner, browserEpoch)
         return
@@ -287,11 +374,13 @@ export function createDesktopLease(
     mode: DesktopMode,
     principalId: string,
     issuedAt: number,
+    scopeId: string,
+    epochAtIssue: number,
     lease?: DeviceLease,
   ) {
     const ticket = randomBytes(32).toString('base64url')
     const expiresAtMs = issuedAt + lifetimeMs
-    tickets.set(digest(ticket), { mode, expiresAtMs, lease, principalId })
+    tickets.set(digest(ticket), { mode, expiresAtMs, scopeId, browserEpoch: epochAtIssue, lease, principalId })
     return { ticket, expiresAtMs }
   }
 
@@ -328,7 +417,7 @@ export function createDesktopLease(
       lease = device
       if (!lease.disconnect) armTimer(lease)
     }
-    return makeTicketPayload(mode, principalId, issuedAt, lease)
+    return makeTicketPayload(mode, principalId, issuedAt, 'main', browserEpoch, lease)
   }
 
   async function issueV2(params: {
@@ -340,18 +429,39 @@ export function createDesktopLease(
     expectedIncarnation?: number
     legacy?: boolean
     signal?: AbortSignal
+    isAuthorized?: () => boolean
+  }) {
+    if (params.mode === 'view') {
+      expire()
+      const issuedAt = now()
+      pruneExpiredTickets(issuedAt)
+      if (closed) return undefined
+      const viewScopeId = params.scopeId ?? device?.targetScopeId ?? 'main'
+      const issued = makeTicketPayload('view', params.principalId, issuedAt, viewScopeId, browserEpoch)
+      return params.legacy
+        ? issued
+        : { ...issued, scopeId: viewScopeId, revision }
+    }
+    return runHandoff(() => issueTakeoverV2(params))
+  }
+
+  async function issueTakeoverV2(params: {
+    deviceId: string
+    principalId: string
+    mode: DesktopMode
+    scopeId?: string
+    expectedOwnerId?: string
+    expectedIncarnation?: number
+    legacy?: boolean
+    signal?: AbortSignal
+    isAuthorized?: () => boolean
   }) {
     expire()
     const issuedAt = now()
     pruneExpiredTickets(issuedAt)
 
-    if (closed || (streamLost && params.mode === 'takeover')) return undefined
-    if (params.mode === 'view') {
-      const issued = makeTicketPayload('view', params.principalId, issuedAt)
-      return params.legacy
-        ? issued
-        : { ...issued, scopeId: params.scopeId ?? device?.targetScopeId ?? 'main', revision }
-    }
+    if (closed || streamLost) return undefined
+    if (params.isAuthorized && !params.isAuthorized()) return undefined
 
     // Takeover mode
     if (!multiWorker && activeAgents.size > 0) return undefined
@@ -362,7 +472,7 @@ export function createDesktopLease(
         || (params.expectedOwnerId !== undefined && params.expectedOwnerId !== device.expectedOwnerId)
         || (params.expectedIncarnation !== undefined && params.expectedIncarnation !== device.expectedIncarnation)) return undefined
       if (!device.disconnect) armTimer(device)
-      const issued = makeTicketPayload('takeover', params.principalId, issuedAt, device)
+      const issued = makeTicketPayload('takeover', params.principalId, issuedAt, device.targetScopeId, browserEpoch, device)
       return params.legacy
         ? issued
         : { ...issued, leaseId: device.leaseId, scopeId: device.targetScopeId, revision }
@@ -410,10 +520,11 @@ export function createDesktopLease(
           expectedIncarnation: acquiring.expectedIncarnation,
         }, params.signal)
         if (device !== acquiring || !cdpConnected) return undefined
-        if (fenced.controlSeq !== seq || fenced.browserEpoch !== browserEpoch || fenced.focusedScopeId !== targetScopeId || fenced.activeXid === null) {
+        if (fenced.controlSeq !== seq || fenced.browserEpoch !== browserEpoch || fenced.focusedScopeId !== targetScopeId || !isControlTargetConfirmed(fenced)) {
           throw new Error('desktop_fence_unconfirmed')
         }
         acquiring.targetScopeId = fenced.focusedScopeId
+        acquiring.boundTargetId = fenced.boundTargetId ?? null
       } catch {
         if (device === acquiring) {
           clearDevice({ sendUnfence: true, restoreMain: false })
@@ -425,7 +536,7 @@ export function createDesktopLease(
     acquiring.state = 'ticketed'
     armTimer(acquiring)
     bumpRevision()
-    const issued = makeTicketPayload('takeover', params.principalId, now(), acquiring)
+    const issued = makeTicketPayload('takeover', params.principalId, now(), acquiring.targetScopeId, browserEpoch, acquiring)
     return params.legacy
       ? issued
       : { ...issued, leaseId: acquiring.leaseId, scopeId: acquiring.targetScopeId, revision }
@@ -456,36 +567,47 @@ export function createDesktopLease(
     }
 
     const boundSocketGen = current.socketGen
-    const attempt = params.cutoverSeq
     const gate = current.gate
     const previous = current.pendingSwitch
-    if (!gate || attempt === undefined || !Number.isSafeInteger(attempt) || attempt < 1
-      || attempt <= (previous ?? 0) || gate.latestCutover() > attempt) {
-      return { ok: false, status: 409, error: 'desktop_cutover_unconfirmed' }
-    }
     const target = cachedViews.find(view => view.scopeId === params.targetScopeId)
     const expectedOwnerId = params.expectedOwnerId ?? target?.ownerId
     const expectedIncarnation = params.expectedIncarnation ?? target?.incarnation
-    if (!target?.windowAlive || expectedOwnerId !== target.ownerId || expectedIncarnation !== target.incarnation) {
-      if (gate.latestCutover() < attempt) await gate.awaitCutoverMarker(attempt, 1_000)
-      if (device === current && current.socketGen === boundSocketGen && current.pendingSwitch === previous
-        && gate.latestCutover() === attempt && !gate.isOpen()) clearDevice()
-      return { ok: false, status: 409, error: 'desktop_target_changed' }
+    let attempt: number
+    if (transport === 'vnc') {
+      if (!gate || params.cutoverSeq === undefined || !Number.isSafeInteger(params.cutoverSeq) || params.cutoverSeq < 1
+        || params.cutoverSeq <= (previous ?? 0) || gate.latestCutover() > params.cutoverSeq) {
+        return { ok: false, status: 409, error: 'desktop_cutover_unconfirmed' }
+      }
+      attempt = params.cutoverSeq
+      if (!target?.windowAlive || expectedOwnerId !== target.ownerId || expectedIncarnation !== target.incarnation) {
+        if (gate.latestCutover() < attempt) await gate.awaitCutoverMarker(attempt, 1_000)
+        if (device === current && current.socketGen === boundSocketGen && current.pendingSwitch === previous
+          && gate.latestCutover() === attempt && !gate.isOpen()) clearDevice()
+        return { ok: false, status: 409, error: 'desktop_target_changed' }
+      }
+    } else {
+      if (!target) return { ok: false, status: 409, error: 'desktop_target_missing' }
+      if (!target.windowAlive || expectedOwnerId !== target.ownerId || expectedIncarnation !== target.incarnation) {
+        return { ok: false, status: 409, error: 'desktop_target_changed' }
+      }
+      attempt = (previous ?? 0) + 1
     }
     current.pendingSwitch = attempt
     const isCurrent = () => device === current && current.socketGen === boundSocketGen && current.pendingSwitch === attempt
-      && !!current.disconnect && gate.latestCutover() <= attempt
-    gate.close()
+      && !!current.disconnect && (transport !== 'vnc' || !gate || gate.latestCutover() <= attempt)
+    gate?.close()
     current.state = 'switching'
     bumpRevision()
     try {
-      if (!await gate.awaitCutoverMarker(attempt, 5_000)) {
-        return { ok: false, status: 409, error: 'desktop_cutover_marker_timeout' }
-      }
+      if (transport === 'vnc' && gate) {
+        if (!await gate.awaitCutoverMarker(attempt, 5_000)) {
+          return { ok: false, status: 409, error: 'desktop_cutover_marker_timeout' }
+        }
 
-      // Step 3: Wait for proxy-owned Xvnc BlockBefore Fence if connected to a Fence-capable server.
-      if (!isCurrent() || await gate.drainServerFence(3_000) === 'failed') {
-        return { ok: false, status: 409, error: 'desktop_fence_unconfirmed' }
+        // Step 3: Wait for proxy-owned Xvnc BlockBefore Fence if connected to a Fence-capable server.
+        if (!isCurrent() || await gate.drainServerFence(3_000) === 'failed') {
+          return { ok: false, status: 409, error: 'desktop_fence_unconfirmed' }
+        }
       }
 
       // Verify lease and socket haven't been replaced during drain.
@@ -508,18 +630,21 @@ export function createDesktopLease(
         if (!isCurrent()) {
           return { ok: false, status: 409, error: 'desktop_lease_superseded' }
         }
-        if (res.browserEpoch !== browserEpoch || res.controlSeq !== seq || res.focusedScopeId !== params.targetScopeId || res.activeXid === null) {
+        if (res.browserEpoch !== browserEpoch || res.controlSeq !== seq || res.focusedScopeId !== params.targetScopeId || !isControlTargetConfirmed(res)) {
           return { ok: false, status: 409, error: 'desktop_focus_unconfirmed' }
         }
         current.targetScopeId = res.focusedScopeId
+        current.boundTargetId = res.boundTargetId ?? null
       } else {
         current.targetScopeId = params.targetScopeId
       }
 
       current.expectedOwnerId = expectedOwnerId
       current.expectedIncarnation = expectedIncarnation
-      gate.open(params.cutoverSeq)
-      if (!gate.isOpen()) return { ok: false, status: 409, error: 'desktop_cutover_superseded' }
+      if (gate) {
+        gate.open(params.cutoverSeq)
+        if (!gate.isOpen()) return { ok: false, status: 409, error: 'desktop_cutover_superseded' }
+      }
       current.state = 'connected'
       bumpRevision()
       return { ok: true, scopeId: current.targetScopeId, revision }
@@ -537,7 +662,12 @@ export function createDesktopLease(
     tickets.delete(key)
     if (!value || value.expiresAtMs <= now()) return
     if (value.mode === 'view') {
-      return { mode: value.mode, principalId: value.principalId } as const
+      return {
+        mode: value.mode,
+        principalId: value.principalId,
+        scopeId: value.scopeId,
+        browserEpoch: value.browserEpoch,
+      } as const
     }
     if (!value.lease || value.lease !== device || value.lease.disconnect) return
     const lease = value.lease
@@ -591,10 +721,11 @@ export function createDesktopLease(
         }).then((ack) => {
           if (device !== lease || lease.socketGen !== socketGen || lease.disconnect !== disconnect) return
           if (!cdpConnected || ack.browserEpoch !== browserEpoch || ack.controlSeq !== seq ||
-              ack.focusedScopeId !== lease.targetScopeId || ack.activeXid === null || (options?.isPrincipalActive && !options.isPrincipalActive())) {
+              ack.focusedScopeId !== lease.targetScopeId || !isControlTargetConfirmed(ack) || (options?.isPrincipalActive && !options.isPrincipalActive())) {
             clearDevice({ sendUnfence: true, restoreMain: true })
             return
           }
+          lease.boundTargetId = ack.boundTargetId ?? lease.boundTargetId ?? null
           lease.state = 'connected'
           lease.gate?.open()
           bumpRevision()
@@ -627,6 +758,9 @@ export function createDesktopLease(
       mode: value.mode,
       principalId: value.principalId,
       leaseId: lease.leaseId,
+      scopeId: lease.targetScopeId,
+      browserEpoch: value.browserEpoch,
+      boundTargetId: lease.boundTargetId ?? null,
       connect: (disconnect: () => void) => attach(disconnect),
       attach,
     } as const
@@ -641,9 +775,12 @@ export function createDesktopLease(
           if (!status.cdpConnected || status.browserEpoch !== browserEpoch || status.controllerEpoch !== controllerEpoch) {
             // A read while already offline must not repeatedly invalidate other readers.
             if (cdpConnected) handleDaemonEvent({ type: 'status', status })
-          } else if (!isDeepStrictEqual(cachedViews, status.views)) {
-            cachedViews = status.views
-            bumpRevision()
+          } else {
+            const modeChanged = syncBrowserModeFromStatus(status.browserMode)
+            if (modeChanged || !isDeepStrictEqual(cachedViews, status.views)) {
+              cachedViews = status.views
+              bumpRevision()
+            }
           }
         }
       } catch {
@@ -662,10 +799,113 @@ export function createDesktopLease(
     }
   }
 
+  async function switchBrowserMode(mode: 'headless' | 'headed', signal?: AbortSignal): Promise<
+    | { ok: true; mode: 'headless' | 'headed'; browserEpoch: number }
+    | { ok: false; status: number; error: string }
+  > {
+    if (transport !== 'screencast' || !control) return { ok: false, status: 404, error: 'browser_mode_switch_unsupported' }
+    if (closed) return { ok: false, status: 503, error: 'desktop_unavailable' }
+    expire()
+    if (switchingBrowserMode || device) {
+      return { ok: false, status: 409, error: device ? 'desktop_takeover_active' : 'browser_mode_switch_in_progress' }
+    }
+    switchingBrowserMode = true
+    try {
+      const result = await control.switchBrowserMode(mode, signal)
+      browserMode = result.mode
+      browserEpoch = result.browserEpoch
+      notifyWaiters()
+      bumpRevision()
+      return { ok: true, mode: result.mode, browserEpoch: result.browserEpoch }
+    } catch (error) {
+      if (error instanceof DesktopControlHttpError) return { ok: false, status: error.status, error: error.code }
+      return { ok: false, status: 503, error: 'browser_mode_switch_failed' }
+    } finally {
+      switchingBrowserMode = false
+    }
+  }
+
+  type ReleaseV2Result =
+    | { ok: true; released: false; unfenced: false }
+    | { ok: true; released: true; unfenced: boolean; scopeId: string }
+    | { ok: false; unfenceFailed?: true; scopeMismatch?: true }
+
+  async function releaseV2Inner(
+    deviceId: string, principalId: string, leaseId?: number,
+    options?: { awaitUnfence?: boolean; expectedScopeId?: string; signal?: AbortSignal },
+  ): Promise<ReleaseV2Result> {
+    expire()
+    const current = device
+    if (!current) return { ok: true, released: false, unfenced: false }
+    if (current.deviceId !== deviceId || current.principalId !== principalId) return { ok: false }
+    if (leaseId === undefined && !current.legacy) return { ok: false }
+    if (leaseId !== undefined && current.leaseId !== leaseId) return { ok: true, released: false, unfenced: false }
+    const scopeId = current.targetScopeId
+    if (options?.expectedScopeId !== undefined && scopeId !== options.expectedScopeId) return { ok: false, scopeMismatch: true }
+    if (!options?.awaitUnfence) {
+      clearDevice({ sendUnfence: true, restoreMain: true })
+      return { ok: true, released: true, unfenced: !control, scopeId }
+    }
+    nextTimerGen += 1
+    clearTimeout(expiry)
+    expiry = undefined
+    current.gate?.close()
+    const disconnect = current.disconnect
+    current.disconnect = undefined
+    current.gate = undefined
+    current.pendingSwitch = undefined
+    for (const [key, ticket] of tickets) if (ticket.lease === current) tickets.delete(key)
+    disconnect?.()
+    if (control) {
+      try {
+        const res = await control.unfence({ controllerEpoch, controlSeq: ++controlSeq, browserEpoch, leaseId: current.leaseId, restoreMain: true }, options.signal)
+        if (!res.lifted && (await control.getStatus(options.signal)).daemonFence !== 'open') {
+          if (device === current) { current.state = 'grace'; armTimer(current); bumpRevision() }
+          return { ok: false, unfenceFailed: true }
+        }
+      } catch {
+        if (device === current) { current.state = 'grace'; armTimer(current); bumpRevision() }
+        return { ok: false, unfenceFailed: true }
+      }
+    }
+    if (device === current) clearDevice({ sendUnfence: false })
+    return { ok: true, released: true, unfenced: true, scopeId }
+  }
+
+  async function getLiveAuthority(signal?: AbortSignal): Promise<
+    | { connected: false }
+    | { connected: true; daemonInstanceId: string; browserEpoch: number; daemonFence: 'open' | 'fenced' | 'cdp_suspended'; views: DesktopControlView[] }
+  > {
+    if (!control) return { connected: true, daemonInstanceId: 'local', browserEpoch, daemonFence: 'open', views: cachedViews }
+    if (closed || streamLost) return { connected: false }
+    try {
+      const status = await control.getStatus(signal)
+      daemonInstanceId = status.daemonInstanceId ?? daemonInstanceId
+      if (!status.cdpConnected || status.daemonFence === 'cdp_suspended' || status.controllerEpoch !== controllerEpoch) return { connected: false }
+      return { connected: true, daemonInstanceId: status.daemonInstanceId ?? 'local', browserEpoch: status.browserEpoch, daemonFence: status.daemonFence, views: status.views }
+    } catch (error) {
+      if (signal?.aborted) throw error
+      return { connected: false }
+    }
+  }
+
   return {
     target,
+    transport,
     control,
     controllerEpoch,
+    getBrowserMode: () => browserMode,
+    isScopeFenced,
+    getActiveLease: () => (device ? {
+      leaseId: device.leaseId,
+      deviceId: device.deviceId,
+      principalId: device.principalId,
+      state: device.state,
+      targetScopeId: device.targetScopeId,
+      boundTargetId: device.boundTargetId ?? null,
+      browserEpoch,
+    } : null),
+    switchBrowserMode,
     startDaemonSync,
     close,
     getViews,
@@ -673,6 +913,29 @@ export function createDesktopLease(
     issueV2,
     focusV2,
     consume,
+    getLiveAuthority,
+    reconcileWaits,
+    notifyWaitsChanged() { bumpRevision() },
+    getRevision: () => revision,
+    getActiveTakeoverScopeId: () => device?.targetScopeId,
+    releaseV2(deviceId: string, principalId: string, leaseId?: number, options?: { awaitUnfence?: boolean; expectedScopeId?: string; signal?: AbortSignal }) {
+      return runHandoff(() => releaseV2Inner(deviceId, principalId, leaseId, options))
+    },
+    releaseAndRun<T>(
+      deviceId: string,
+      principalId: string,
+      leaseId: number | undefined,
+      options: { awaitUnfence?: boolean; expectedScopeId?: string; signal?: AbortSignal },
+      fn: (rel: ReleaseV2Result) => Promise<T>,
+    ) {
+      return runHandoff(async () => {
+        const rel = await releaseV2Inner(deviceId, principalId, leaseId, options)
+        return fn(rel)
+      })
+    },
+    runWithoutTakeover<T>(fn: () => Promise<T>) {
+      return runHandoff(fn)
+    },
     revoke(principalId: string) {
       for (const [key, ticket] of tickets) if (ticket.principalId === principalId) tickets.delete(key)
       if (device?.principalId === principalId) clearDevice({ sendUnfence: true, restoreMain: true })
@@ -689,7 +952,9 @@ export function createDesktopLease(
       clearDevice({ sendUnfence: true, restoreMain: true })
       return true
     },
-    manualControl: () => Boolean(device),
+    manualControl: (scopeId?: string) => (
+      isGlobalNativeWindow() || Boolean(device && (transport === 'vnc' || scopeId === undefined || device.targetScopeId === scopeId))
+    ),
     acquireAgent,
     async runAgent<Result>(signal: AbortSignal, work: () => Promise<Result>) {
       for (;;) {

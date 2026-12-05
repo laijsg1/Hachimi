@@ -1,30 +1,7 @@
 import { useState } from 'react'
-import type { TaskSource } from '@hachimi/protocol'
 import { desktopRuntime } from '../framework/native/desktop-runtime.ts'
-import { useTaskSource } from '../framework/sync/use-task-source.ts'
-import type { useConversation } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
-import { AssistantMarkdown } from './AssistantMarkdown.tsx'
 import { TaskDirectoryPills } from './TaskThreadNavigation.tsx'
-
-type Gateway = ReturnType<typeof useConversation>
-
-export function TaskSourceCard({ sessionId, source, connection }: {
-  sessionId?: string
-  source?: TaskSource
-  connection: Gateway['connection']
-}) {
-  const loaded = useTaskSource(connection, source ? undefined : sessionId)
-  const selected = (source ?? loaded)?.selected
-  if (!selected?.length) return null
-  return <details className="task-source-card" open>
-    <summary>继承的来源对话</summary>
-    {selected.map(({ role, text }) => <blockquote key={role}>
-      <strong>{role === 'user' ? '你' : 'Hachimi'}</strong>
-      {role === 'assistant' ? <AssistantMarkdown text={text} quote /> : <p dir="auto">{text}</p>}
-    </blockquote>)}
-  </details>
-}
 
 export function canPickLocalDirectory(isDesktop: boolean, runtimeMode: 'local' | 'remote', pickDirectory?: () => Promise<string | null>) {
   return isDesktop && runtimeMode === 'local' && Boolean(pickDirectory)

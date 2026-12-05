@@ -2,6 +2,7 @@ import { encodePairingBundle } from '@hachimi/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { desktopRuntime } from '../src/framework/native/desktop-runtime.ts'
 import type { DesktopRuntime, LocalGatewayInfo, RemoteProfileSecret } from '../src/framework/native/desktop-runtime.ts'
+import { loadPreferences } from '../src/framework/storage.ts'
 import { createConversationStore } from '../src/framework/sync/conversation-store.ts'
 import { createPairingCode, fetchDevices, parsePairingInput, redeemPairingCode, revokeDevice } from '../src/framework/sync/pairing-api.ts'
 import { createAgyAuthState } from '../src/framework/sync/use-agy-auth.ts'
@@ -137,15 +138,48 @@ function setupDesktop(initialProfile: RemoteProfileSecret | null = null) {
 }
 
 describe('desktop runtime', () => {
-  it('starts a fresh Mac install in local mode without manual credentials or LAN access', async () => {
-    const { store, events } = setupDesktop()
+  it('starts a fresh Mac install in remote mode without launching the local gateway and supports switching to local and back', async () => {
+    const { desktop, files, events, store } = setupDesktop()
+    expect(loadPreferences(true).runtimeMode).toBe('remote')
     expect(await store.restoreCredentials()).toBeNull()
+    expect(desktop.startLocalGateway).not.toHaveBeenCalled()
     expect(store.snapshot()).toMatchObject({
-      runtimeMode: 'local', localGateway: { running: true, allowLan: false },
+      runtimeMode: 'remote', status: 'unconfigured',
+      localGateway: { running: false, allowLan: false },
       manualConnection: { serverUrl: '', bearerToken: '' },
     })
+    expect(events).toEqual([])
+
+    expect(await store.switchMode('local')).toBeNull()
+    expect(store.snapshot()).toMatchObject({
+      runtimeMode: 'local',
+      localGateway: { running: true, allowLan: false },
+    })
+    expect(JSON.parse(files.get('hachimi.preferences') ?? '{}')).toMatchObject({ runtimeMode: 'local' })
+
+    expect(await store.switchMode('remote')).toBeNull()
+    expect(store.snapshot()).toMatchObject({
+      runtimeMode: 'remote', status: 'unconfigured',
+      localGateway: { running: false, allowLan: false },
+    })
+    expect(events).toEqual(['start:false', 'stop'])
+  })
+
+  it('restores saved local runtimeMode preference on startup for desktop clients', async () => {
+    const { desktop, files, events } = setupDesktop()
+    files.set('hachimi.preferences', JSON.stringify({ runtimeMode: 'local' }))
+    expect(loadPreferences(true).runtimeMode).toBe('local')
+
+    const store = createConversationStore()
+    expect(await store.restoreCredentials()).toBeNull()
+    expect(desktop.startLocalGateway).toHaveBeenCalledOnce()
+    expect(store.snapshot()).toMatchObject({
+      runtimeMode: 'local',
+      localGateway: { running: true, allowLan: false },
+    })
     expect(events).toEqual(['start:false'])
-    await store.switchMode('remote')
+    expect(await store.switchMode('remote')).toBeNull()
+    expect(events).toEqual(['start:false', 'stop'])
   })
 
   it('switches remote to local and back, restarts for LAN and restores the paired origin with its own bearer', async () => {

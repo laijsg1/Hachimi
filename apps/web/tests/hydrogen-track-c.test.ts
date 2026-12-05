@@ -175,11 +175,13 @@ describe('Hydrogen Track C polish', () => {
     expect(welcomeHtml).toContain('打开设置')
 
     const settingsHtml = renderToStaticMarkup(createElement(RuntimeModeSection, {
-      runtimeMode: 'local',
+      runtimeMode: 'remote',
       onSwitch: () => undefined,
     }))
     expect(settingsHtml).not.toContain('确认切换')
     expect(settingsHtml).toContain('远程 VPS')
+    expect(settingsHtml).toContain('默认推荐远程 VPS 享完整云电脑与全天候在线；本机模式为轻量本机运行')
+    expect(settingsHtml.indexOf('远程 VPS')).toBeLessThan(settingsHtml.indexOf('本机模式'))
 
     vi.stubGlobal('window', new EventTarget())
     vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }))
@@ -308,7 +310,7 @@ describe('Hydrogen Track C polish', () => {
 
   it('surfaces local gateway startup failures in conversation store', async () => {
     vi.stubGlobal('localStorage', {
-      getItem: () => null,
+      getItem: (key: string) => key === 'hachimi.preferences' ? JSON.stringify({ runtimeMode: 'local' }) : null,
       setItem: () => undefined,
       removeItem: () => undefined,
     })

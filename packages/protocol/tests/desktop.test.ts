@@ -1,6 +1,8 @@
 import {
-  desktopFocusRequestSchema, desktopFocusResponseSchema, desktopReleaseRequestSchema, desktopTicketRequestSchema,
-  desktopTicketV2ResponseSchema, desktopViewsResponseSchema, projectFrameV1, wsEphemeralFrameV2Schema, wsTicketSchema,
+  browserStreamClientFrameSchema, desktopBrowserModeRequestSchema, desktopBrowserModeResponseSchema,
+  desktopCapabilitiesSchema, desktopFocusRequestSchema, desktopFocusResponseSchema, desktopReleaseRequestSchema,
+  desktopTicketRequestSchema, desktopTicketV2ResponseSchema, desktopViewsResponseSchema, projectFrameV1,
+  v2CapabilitiesSchema, wsEphemeralFrameV2Schema, wsTicketSchema,
 } from '../src/index.ts'
 
 it('negotiates v2 while preserving strict legacy tickets', () => {
@@ -35,4 +37,66 @@ it('validates strict view snapshots and projects desktop notifications only to v
   const frame = wsEphemeralFrameV2Schema.parse({ version: 2, kind: 'ephemeral', type: 'desktop.updated', revision: 7 })
   expect(projectFrameV1(frame)).toBeUndefined()
   expect(wsEphemeralFrameV2Schema.safeParse({ ...frame, revision: -1 }).success).toBe(false)
+})
+
+it('preserves strict v2CapabilitiesSchema and validates desktop capabilities and browser-mode schemas', () => {
+  const validV2Caps = {
+    desktopEnabled: true,
+    desktopAutomationEnabled: true,
+    attachmentsEnabled: true,
+    voiceBrowserHint: false,
+    modelConfig: null,
+    thoughtLevelConfig: null,
+    physicalWorkerSlots: 2,
+    routerModelCoordinationEnabled: true,
+    memoryEnabled: true,
+    vaultStatus: 'ready',
+    protocolVersions: [1, 2],
+  }
+  expect(v2CapabilitiesSchema.parse(validV2Caps)).toEqual(validV2Caps)
+  expect(v2CapabilitiesSchema.safeParse({ ...validV2Caps, transport: 'screencast' }).success).toBe(false)
+
+  expect(desktopCapabilitiesSchema.parse({
+    transport: 'screencast',
+    nativeWindowSupported: true,
+    browserMode: 'headless',
+  })).toEqual({
+    transport: 'screencast',
+    nativeWindowSupported: true,
+    browserMode: 'headless',
+  })
+  expect(desktopCapabilitiesSchema.parse({
+    transport: 'vnc',
+    nativeWindowSupported: false,
+  })).toEqual({
+    transport: 'vnc',
+    nativeWindowSupported: false,
+  })
+  expect(desktopCapabilitiesSchema.safeParse({
+    transport: 'screencast',
+    nativeWindowSupported: true,
+    extra: 1,
+  }).success).toBe(false)
+
+  expect(desktopBrowserModeRequestSchema.parse({ mode: 'headed' })).toEqual({ mode: 'headed' })
+  expect(desktopBrowserModeRequestSchema.safeParse({ mode: 'external' }).success).toBe(false)
+  expect(desktopBrowserModeResponseSchema.parse({ mode: 'headless', browserEpoch: 2 })).toEqual({
+    mode: 'headless',
+    browserEpoch: 2,
+  })
+
+  expect(browserStreamClientFrameSchema.parse({ type: 'subscribe', scopeId: 'main', maxWidth: 1280, quality: 75 })).toMatchObject({
+    type: 'subscribe',
+    scopeId: 'main',
+  })
+  expect(browserStreamClientFrameSchema.parse({
+    type: 'input',
+    seq: 1,
+    action: { kind: 'insert_text', text: '你好' },
+  })).toMatchObject({ type: 'input', seq: 1 })
+  expect(browserStreamClientFrameSchema.safeParse({
+    type: 'input',
+    seq: 2,
+    action: { kind: 'mouse', type: 'mousePressed', x: Number.NaN, y: 10 },
+  }).success).toBe(false)
 })

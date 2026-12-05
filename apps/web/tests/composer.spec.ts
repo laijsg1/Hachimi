@@ -40,7 +40,8 @@ test('输入框保护中文 IME 并支持 Enter 与点击发送', async ({ page,
   }
   await expect(messages.getByText('整理网页资料', { exact: true })).toBeVisible()
   await expect(composer).toHaveValue('')
-  await expect(composer).toBeFocused()
+  if (info.project.use.isMobile) await expect(composer).not.toBeFocused()
+  else await expect(composer).toBeFocused()
   await expect.poll(() => composer.evaluate((element) => element.clientHeight)).toBe(singleLine)
   const user = messages.getByRole('article').filter({ hasText: '整理网页资料' }).first()
   await expect(user.getByRole('button', { name: '复制', exact: true })).toHaveCount(1)
@@ -50,7 +51,8 @@ test('输入框保护中文 IME 并支持 Enter 与点击发送', async ({ page,
   await composer.fill('保存报告')
   await send.click()
   await expect(messages.getByText('保存报告', { exact: true })).toBeVisible()
-  await expect(composer).toBeFocused()
+  if (info.project.use.isMobile) await expect(composer).not.toBeFocused()
+  else await expect(composer).toBeFocused()
 })
 
 test('欢迎页不显示预设建议按钮，可直接输入并发送任务', async ({ page, gateway }, info) => {

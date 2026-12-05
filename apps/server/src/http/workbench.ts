@@ -79,10 +79,12 @@ async function upload(request: IncomingMessage, response: ServerResponse, gatewa
   }
 }
 
-export function parseTaskThreadsVersion(params: URLSearchParams): 0 | 1 | 2 {
-  if (params.get('taskThreadsV2') === '1') return 2
+export function parseTaskThreadsVersion(params: URLSearchParams): 0 | 1 | 2 | 3 | 4 {
   const value = params.get('taskThreads')
-  return value === '2' ? 2 : value === '1' ? 1 : 0
+  if (params.get('taskThreadsV4') === '1' || value === '4') return 4
+  if (params.get('taskThreadsV3') === '1' || value === '3') return 3
+  if (params.get('taskThreadsV2') === '1' || value === '2') return 2
+  return value === '1' ? 1 : 0
 }
 
 export async function workbenchRoute(request: IncomingMessage, response: ServerResponse, url: URL, gateway: Gateway) {

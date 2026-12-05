@@ -2,14 +2,14 @@ import type { Turn } from '@hachimi/protocol'
 import { workingLabel } from '../acp/event-collapser.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 
-export function createTurnProgress(turn: Turn, events: GatewayEvents, audience?: 1 | 2, now: () => number = Date.now) {
+export function createTurnProgress(turn: Turn, events: GatewayEvents, audience?: 1 | 2, now: () => number = Date.now, quietWorking = false) {
   let label = workingLabel
   let lastPublication = 0
   let pending: ReturnType<typeof setTimeout> | undefined
   const waiting = new Set<string>()
   function working(heartbeat = false) {
     const elapsedMs = Math.max(0, now() - turn.startedAtMs)
-    if (waiting.size) return
+    if (waiting.size || quietWorking) return
     events.dot(turn.sessionId, {
       status: 'working', turnId: turn.id, elapsedMs,
       label: heartbeat && label === workingLabel ? '仍在后台处理中 · ' + Math.floor(elapsedMs / 1000) + 's' : label,

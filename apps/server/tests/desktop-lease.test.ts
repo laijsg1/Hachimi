@@ -8,6 +8,11 @@ it('keeps the capability disabled until the environment enables it', () => {
   expect(gatewayOptions({ HACHIMI_DESKTOP_ENABLED: 'false' }).desktop).toBeUndefined()
   expect(gatewayOptions({ HACHIMI_DESKTOP_ENABLED: 'true' }).desktop).toEqual({ host: '127.0.0.1', port: 5901 })
   expect(() => gatewayOptions({ HACHIMI_DESKTOP_ENABLED: 'true', HACHIMI_VNC_TARGET: 'localhost:5901' })).toThrow()
+  expect(gatewayOptions({ HACHIMI_LOCAL_MODE: '1', HACHIMI_DESKTOP_ENABLED: 'false' })).toMatchObject({ desktop: undefined, localDesktop: false })
+  expect(gatewayOptions({ HACHIMI_LOCAL_MODE: '1', HACHIMI_DESKTOP_ENABLED: 'true' })).toMatchObject({ desktop: undefined, localDesktop: true })
+  expect(gatewayOptions({ HACHIMI_LOCAL_MODE: '1', HACHIMI_DESKTOP_ENABLED: 'true', HACHIMI_VNC_TARGET: '127.0.0.1:5901' })).toMatchObject({
+    desktop: { host: '127.0.0.1', port: 5901 },
+  })
 })
 
 it('accepts only numeric IPv4 loopback and a valid port', () => {
