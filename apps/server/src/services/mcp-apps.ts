@@ -11,13 +11,21 @@ import { connectorCredentialSchema } from './connector-credentials.ts'
 import { withRedactor } from './connector-redaction.ts'
 import { brokerDefinition, changeGrants, grantApproval, storedToolSchema, syncConnectorTools, toolView } from './connector-tools.ts'
 import { parseMcpDraft, remoteEndpoint, validateMcpCredential } from './mcp-draft-parser.ts'
-import { mcpOauthBinding, redeemMcpOauth, startMcpOauth } from './mcp-oauth.ts'
+import { mcpOauthBinding, redeemMcpOauth, refreshMcpOauth, startMcpOauth } from './mcp-oauth.ts'
 import { callRemoteMcp, discoverMcpTools } from './mcp-remote.ts'
+
+const oauthSchema = z.object({
+  clientId: z.string(),
+  tokenEndpoint: z.string(),
+  expiresAtMs: z.number().optional(),
+  refreshCredential: connectorCredentialSchema.optional(),
+})
 
 const recordSchema = mcpAppSchema.omit({ hasCredential: true }).extend({
   revision: z.number(), epoch: z.number(), credential: connectorCredentialSchema.optional(),
   credentialHeader: z.string().optional(), tools: z.array(storedToolSchema),
   autoGrantMigrated: z.boolean().optional(),
+  oauth: oauthSchema.optional(),
 })
 type McpRecord = z.infer<typeof recordSchema>
 
@@ -62,13 +70,121 @@ export function createMcpApps(ctx: ConnectorContext) {
     return credentials.use(record.credential, record.id, record.endpoint, (value) => ({ [record.credentialHeader!]: value }))
   }
 
+  const refreshing = new Map<string, Promise<boolean>>()
+
+  function markReconnectRequired(id: string) {
+    const latest = records.get(id)
+    if (!latest || latest.status === 'reconnect_required') return
+    save({
+      ...latest,
+      enabled: false,
+      status: 'reconnect_required',
+      revision: latest.revision + 1,
+      tools: latest.tools.map((tool) => ({ ...tool, granted: false })),
+    })
+  }
+
+  async function refreshOauthToken(id: string): Promise<boolean> {
+    const inflight = refreshing.get(id)
+    if (inflight) return inflight
+    const task = (async () => {
+      const startEpoch = epoch()
+      const prior = records.get(id)
+      const oauthMeta = prior?.oauth
+      const refreshCredential = oauthMeta?.refreshCredential
+      if (!prior || !oauthMeta || !refreshCredential || prior.epoch !== startEpoch) return false
+      const live = () => {
+        if (records.get(id) !== prior || epoch() !== startEpoch) throw new BrokerError(409, 'apps_connection_changed')
+      }
+      try {
+        const refreshToken = credentials.use(refreshCredential, prior.id, oauthMeta.tokenEndpoint, (value) => value)
+        const refreshed = await refreshMcpOauth(
+          outbound,
+          { clientId: oauthMeta.clientId, tokenEndpoint: oauthMeta.tokenEndpoint, resource: prior.endpoint },
+          refreshToken,
+          live,
+        )
+        live()
+        const nextCredential = credentials.write(prior.id, prior.endpoint, refreshed.authorization)
+        const nextRefreshCredential = refreshed.refreshToken
+          ? credentials.write(prior.id, oauthMeta.tokenEndpoint, refreshed.refreshToken)
+          : refreshCredential
+        const expiresAtMs = refreshed.expiresIn !== undefined
+          ? Date.now() + Math.floor(refreshed.expiresIn * 1000)
+          : undefined
+        const updated: McpRecord = {
+          ...prior,
+          credential: nextCredential,
+          credentialHeader: 'authorization',
+          oauth: {
+            clientId: oauthMeta.clientId,
+            tokenEndpoint: oauthMeta.tokenEndpoint,
+            ...(expiresAtMs !== undefined && { expiresAtMs }),
+            refreshCredential: nextRefreshCredential,
+          },
+        }
+        saveAppRecord(db, 'mcp', updated.id, updated)
+        records.set(updated.id, updated)
+        credentials.remove(prior.credential)
+        if (refreshed.refreshToken) credentials.remove(refreshCredential)
+        return true
+      } catch (error) {
+        if (error instanceof BrokerError && error.code === 'apps_mcp_auth_required'
+          && records.get(id) === prior && epoch() === startEpoch) {
+          const updated: McpRecord = {
+            ...prior,
+            oauth: {
+              clientId: oauthMeta.clientId,
+              tokenEndpoint: oauthMeta.tokenEndpoint,
+              ...(oauthMeta.expiresAtMs !== undefined && { expiresAtMs: oauthMeta.expiresAtMs }),
+            },
+          }
+          saveAppRecord(db, 'mcp', updated.id, updated)
+          records.set(updated.id, updated)
+          credentials.remove(refreshCredential)
+        }
+        return false
+      }
+    })()
+    refreshing.set(id, task)
+    try {
+      return await task
+    } finally {
+      if (refreshing.get(id) === task) refreshing.delete(id)
+    }
+  }
+
   function publish(record: McpRecord) {
     if (!record.enabled || !usable(record)) return broker.disconnectAccount(record.id)
     broker.publishConnector({
       id: record.id, connectionId: record.credential?.recordId ?? record.id, label: record.label, endpoint: record.endpoint,
-      credentials: () => headers(record) ?? {},
+      credentials: () => {
+        const current = records.get(record.id)
+        return current ? (headers(current) ?? {}) : {}
+      },
       tools: record.tools.filter(({ granted }) => granted).map((tool) => ({ ...brokerDefinition(tool), outputFields: tool.outputFields })),
-      execute: (name, args, signal, beforeSend) => callRemoteMcp(outbound, record.endpoint, name, args, signal, beforeSend),
+      execute: async (name, args, signal, beforeSend) => {
+        const current = records.get(record.id)
+        if (current?.oauth?.refreshCredential && current.oauth.expiresAtMs !== undefined
+          && Date.now() >= current.oauth.expiresAtMs - 60_000) {
+          await refreshOauthToken(record.id)
+        }
+        const attemptCredentialId = records.get(record.id)?.credential?.recordId
+        try {
+          return await callRemoteMcp(outbound, record.endpoint, name, args, signal, beforeSend)
+        } catch (error) {
+          if (error instanceof BrokerError && error.code === 'apps_mcp_auth_required') {
+            const latest = records.get(record.id)
+            if (latest?.oauth?.refreshCredential
+              && ((latest.credential?.recordId && latest.credential.recordId !== attemptCredentialId)
+                || await refreshOauthToken(record.id))) {
+              return await callRemoteMcp(outbound, record.endpoint, name, args, signal, beforeSend)
+            }
+            markReconnectRequired(record.id)
+          }
+          throw error
+        }
+      },
     })
   }
 
@@ -172,8 +288,9 @@ export function createMcpApps(ctx: ConnectorContext) {
         const credential = secret ? credentials.write(id, endpoint, secret.value) : undefined
         invalidate(prior)
         const next = save({ ...prior, ...metadata, epoch: epoch(), revision, enabled: false, status: 'draft',
-          credential, credentialHeader: secret?.header, tools: [] })
+          credential, credentialHeader: secret?.header, oauth: undefined, tools: [] })
         credentials.remove(prior.credential)
+        credentials.remove(prior.oauth?.refreshCredential)
         return next
       }
       const alreadyEnabled = prior.enabled && current
@@ -190,16 +307,44 @@ export function createMcpApps(ctx: ConnectorContext) {
     },
     async test(id: string) {
       vault.assertReady()
-      const prior = get(id)
+      let prior = get(id)
       const startEpoch = epoch()
-      function live() {
+      const live = () => {
         if (get(id) !== prior || startEpoch !== epoch()) throw new BrokerError(409, 'apps_connection_changed')
       }
+      if (prior.oauth?.refreshCredential && prior.oauth.expiresAtMs !== undefined
+        && Date.now() >= prior.oauth.expiresAtMs - 60_000) {
+        await refreshOauthToken(id)
+        if (epoch() === startEpoch && get(id).revision === prior.revision) {
+          prior = get(id)
+        }
+      }
       try {
-        const found = await discoverMcpTools(outbound, prior.endpoint, () => {
-          live()
-          return headers(prior)
-        })
+        let found: unknown[]
+        try {
+          found = await discoverMcpTools(outbound, prior.endpoint, () => {
+            live()
+            return headers(prior)
+          })
+        } catch (error) {
+          if (error instanceof BrokerError && error.code === 'apps_mcp_auth_required' && prior.oauth?.refreshCredential) {
+            const refreshed = await refreshOauthToken(id)
+            if (epoch() !== startEpoch || get(id).revision !== prior.revision) {
+              throw new BrokerError(409, 'apps_connection_changed')
+            }
+            prior = get(id)
+            if (refreshed) {
+              found = await discoverMcpTools(outbound, prior.endpoint, () => {
+                live()
+                return headers(prior)
+              })
+            } else {
+              throw error
+            }
+          } else {
+            throw error
+          }
+        }
         live()
         const tools = withRedactor(vault, (redact) => syncConnectorTools(found,
           prior.epoch === startEpoch ? prior.tools : [], redact))
@@ -232,13 +377,34 @@ export function createMcpApps(ctx: ConnectorContext) {
         if (get(prior.id) !== prior || startEpoch !== epoch()) throw new BrokerError(409, 'apps_connection_changed')
       }
       return async (verifier: string) => {
-        const value = await redeemMcpOauth(outbound, entry, metadata, verifier, live)
+        const redeemed = await redeemMcpOauth(outbound, entry, metadata, verifier, live)
         live()
-        const credential = credentials.write(prior.id, prior.endpoint, value)
+        const credential = credentials.write(prior.id, prior.endpoint, redeemed.authorization)
+        const refreshCredential = redeemed.refreshToken
+          ? credentials.write(prior.id, metadata.tokenEndpoint, redeemed.refreshToken)
+          : undefined
+        const expiresAtMs = redeemed.expiresIn !== undefined
+          ? Date.now() + Math.floor(redeemed.expiresIn * 1000)
+          : undefined
         broker.disconnectAccount(prior.id)
-        save({ ...prior, revision: prior.revision + 1, enabled: false, status: 'draft', epoch: startEpoch,
-          credential, credentialHeader: 'authorization', tools: [] })
+        save({
+          ...prior,
+          revision: prior.revision + 1,
+          enabled: false,
+          status: 'draft',
+          epoch: startEpoch,
+          credential,
+          credentialHeader: 'authorization',
+          oauth: {
+            clientId: metadata.clientId,
+            tokenEndpoint: metadata.tokenEndpoint,
+            ...(expiresAtMs !== undefined && { expiresAtMs }),
+            ...(refreshCredential && { refreshCredential }),
+          },
+          tools: [],
+        })
         credentials.remove(prior.credential)
+        credentials.remove(prior.oauth?.refreshCredential)
       }
     },
     prepareGrant,
@@ -251,9 +417,12 @@ export function createMcpApps(ctx: ConnectorContext) {
         records.delete(id)
       } else {
         save({ ...prior, revision: prior.revision + 1, enabled: false, credential: undefined, credentialHeader: undefined,
-          status: 'reconnect_required', tools: [] })
+          oauth: undefined, status: 'reconnect_required', tools: [] })
       }
-      if (vault.status().status === 'ready') credentials.remove(prior.credential)
+      if (vault.status().status === 'ready') {
+        credentials.remove(prior.credential)
+        credentials.remove(prior.oauth?.refreshCredential)
+      }
     },
   }
 }

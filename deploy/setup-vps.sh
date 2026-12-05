@@ -97,6 +97,73 @@ backfill_gateway_setting() {
     fi
 }
 
+read_gateway_setting() {
+    local file=$1 key=$2
+    [[ -f "$file" ]] || return 0
+    HACHIMI_READ_KEY="$key" awk '
+        BEGIN { key = ENVIRON["HACHIMI_READ_KEY"]; val = ""; q = sprintf("%c", 39) }
+        /^[[:space:]]*#/ { next }
+        {
+            eq = index($0, "=")
+            if (eq > 0) {
+                k = substr($0, 1, eq - 1)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+                if (k == key) {
+                    v = substr($0, eq + 1)
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+                    if (length(v) >= 2 && ((substr(v, 1, 1) == "\"" && substr(v, length(v), 1) == "\"") ||
+                        (substr(v, 1, 1) == q && substr(v, length(v), 1) == q))) {
+                        v = substr(v, 2, length(v) - 2)
+                    }
+                    val = v
+                }
+            }
+        }
+        END { printf "%s", val }
+    ' "$file"
+}
+
+upsert_gateway_setting() {
+    local file=$1 key=$2 value=$3 candidate
+    candidate=$(
+        umask 077
+        mktemp "$file.XXXXXX"
+    ) || return 1
+    if HACHIMI_UPSERT_KEY="$key" HACHIMI_UPSERT_VAL="$value" awk '
+        BEGIN {
+            key = ENVIRON["HACHIMI_UPSERT_KEY"]
+            val = ENVIRON["HACHIMI_UPSERT_VAL"]
+            updated = 0
+        }
+        {
+            eq = index($0, "=")
+            if (eq > 0) {
+                k = substr($0, 1, eq - 1)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+                if (k == key) {
+                    if (!updated) {
+                        print key "=" val
+                        updated = 1
+                    }
+                    next
+                }
+            }
+            print
+        }
+        END {
+            if (!updated) {
+                print key "=" val
+            }
+        }
+    ' "$file" > "$candidate" \
+        && chmod 0600 "$candidate" \
+        && mv -f -- "$candidate" "$file"; then
+        return
+    fi
+    rm -f -- "$candidate"
+    return 1
+}
+
 configure_desktop_env() {
     local file=$1 desktop=$2 candidate
     if [[ -z "$desktop" ]]; then
@@ -173,11 +240,18 @@ ENV
     backfill_gateway_setting "$gateway_env" HACHIMI_PROJECT_EXECUTOR_SOCKET /run/hachimi-acp/project.sock
     backfill_gateway_setting "$gateway_env" HACHIMI_ROUTER_ACP_SOCKET /run/hachimi-acp/router.sock
     backfill_gateway_setting "$gateway_env" HACHIMI_OPS_PORT 18789
-    if [[ -n "$domain" && -z "$tailscale_mode" ]]; then
-        backfill_gateway_setting "$gateway_env" HACHIMI_OAUTH_REDIRECT_URI "https://$domain/mcp-oauth/callback"
-    fi
+    local previous_domain current_oauth ts_oauth_re='^https://[^/]+\.ts\.net/mcp-oauth/callback$'
     if [[ -n "$domain" ]]; then
-        backfill_gateway_setting "$gateway_env" HACHIMI_DOMAIN "$domain"
+        previous_domain=$(read_gateway_setting "$gateway_env" HACHIMI_DOMAIN)
+        upsert_gateway_setting "$gateway_env" HACHIMI_DOMAIN "$domain"
+        if [[ -z "$tailscale_mode" ]]; then
+            current_oauth=$(read_gateway_setting "$gateway_env" HACHIMI_OAUTH_REDIRECT_URI)
+            if [[ -z "$current_oauth" \
+                || "$current_oauth" =~ $ts_oauth_re \
+                || ( -n "$previous_domain" && "$current_oauth" == "https://$previous_domain/mcp-oauth/callback" ) ]]; then
+                upsert_gateway_setting "$gateway_env" HACHIMI_OAUTH_REDIRECT_URI "https://$domain/mcp-oauth/callback"
+            fi
+        fi
     fi
     configure_desktop_env "$gateway_env" "$desktop"
 }

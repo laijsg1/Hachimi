@@ -39,7 +39,17 @@ export async function appsUpstream(callbackUri = redirectUri) {
   const closed: string[] = []
   const configs = new Map<string, string>()
   let legacyStream: ServerResponse | undefined
-  const policy = { legacy: false, foreignSseEndpoint: false, schema: 1, large: false, issuer: '', endpoint: '', challenge: '', sse: true }
+  const policy = {
+    legacy: false, foreignSseEndpoint: false, schema: 1, large: false, issuer: '', endpoint: '', challenge: '', sse: true,
+    grantTypesSupported: undefined as string[] | undefined,
+    issueRefreshToken: false,
+    expiresIn: undefined as number | undefined,
+    expectedAccessToken: undefined as string | undefined,
+    currentRefreshToken: 'fixture-refresh-1',
+    refreshRevoked: false,
+    nextAccessToken: canary + '-refreshed',
+    nextRefreshToken: 'fixture-refresh-2',
+  }
   const composioTools = new Map<string, Array<{ slug: string; description?: string; annotations?: object; tags?: string[] }>>()
   const service = await serveTls(async (request: IncomingMessage, response: ServerResponse) => {
     const chunks: Buffer[] = []
@@ -98,6 +108,10 @@ export async function appsUpstream(callbackUri = redirectUri) {
         response.writeHead(401, { 'www-authenticate': 'Bearer resource_metadata="' + policy.issuer + '/.well-known/oauth-protected-resource/mcp"' })
         return response.end()
       }
+      if (policy.expectedAccessToken !== undefined && request.headers.authorization !== 'Bearer ' + policy.expectedAccessToken) {
+        response.writeHead(401, { 'www-authenticate': 'Bearer error="invalid_token"' })
+        return response.end()
+      }
       const reply = (result: object) => {
         const envelope = { jsonrpc: '2.0', id: rpc.id, result }
         if (rpc.method === 'tools/list' && policy.sse) {
@@ -149,7 +163,8 @@ export async function appsUpstream(callbackUri = redirectUri) {
     if (url.pathname === '/.well-known/oauth-authorization-server') {
       return json(response, { issuer: policy.issuer, authorization_endpoint: policy.issuer + '/authorize', token_endpoint: policy.issuer + '/token',
         registration_endpoint: policy.issuer + '/register', authorization_response_iss_parameter_supported: true,
-        code_challenge_methods_supported: ['S256'] })
+        code_challenge_methods_supported: ['S256'],
+        ...(policy.grantTypesSupported && { grant_types_supported: policy.grantTypesSupported }) })
     }
     if (url.pathname === '/register') {
       registrations.push(JSON.parse(body))
@@ -158,10 +173,28 @@ export async function appsUpstream(callbackUri = redirectUri) {
     if (url.pathname === '/token') {
       const form = new URLSearchParams(body)
       tokenRequests.push(form)
+      if (form.get('grant_type') === 'refresh_token') {
+        if (policy.refreshRevoked || form.get('client_id') !== 'fixture-client' || form.get('resource') !== policy.endpoint
+          || form.get('refresh_token') !== policy.currentRefreshToken) return json(response, { error: 'invalid_grant' }, 400)
+        policy.expectedAccessToken = policy.nextAccessToken
+        const refreshToken = policy.nextRefreshToken
+        if (refreshToken) policy.currentRefreshToken = refreshToken
+        return json(response, {
+          access_token: policy.nextAccessToken,
+          token_type: 'Bearer',
+          ...(refreshToken && { refresh_token: refreshToken }),
+          ...(policy.expiresIn !== undefined && { expires_in: policy.expiresIn }),
+        })
+      }
       const challenge = createHash('sha256').update(form.get('code_verifier') ?? '').digest('base64url')
       if (form.get('code') !== 'fixture-auth-code' || form.get('redirect_uri') !== callbackUri || form.get('resource') !== policy.endpoint
         || challenge !== policy.challenge) return json(response, { error: canary }, 400)
-      return json(response, { access_token: canary, token_type: 'Bearer' })
+      return json(response, {
+        access_token: policy.expectedAccessToken ?? canary,
+        token_type: 'Bearer',
+        ...(policy.issueRefreshToken && { refresh_token: policy.currentRefreshToken }),
+        ...(policy.expiresIn !== undefined && { expires_in: policy.expiresIn }),
+      })
     }
     if (url.pathname.startsWith('/api/') && request.headers['x-api-key'] !== sampleKey) return json(response, {}, 401)
     if (url.pathname === '/api/v3/auth_configs') {

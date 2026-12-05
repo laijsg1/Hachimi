@@ -60,7 +60,12 @@ export const ThreadMessage = memo(function ThreadMessage({ message, version, spe
 
   return (
     <article className="thread-message" data-variant={variant} data-kind={kind}>
-      <div className="thread-bubble" dir="auto" tabIndex={canReply || onFork ? 0 : undefined}>
+      <div className="thread-bubble" dir="auto" tabIndex={canReply || onFork ? 0 : undefined}
+        onMouseDown={(event) => {
+          if ((canReply || onFork) && !(event.target instanceof Element && event.target.closest('a, button, input, textarea, select, summary'))) {
+            event.currentTarget.focus({ preventScroll: true })
+          }
+        }}>
         {message.replyTo && <div className="thread-quote" aria-label="引用的消息">
           <Reply aria-hidden="true" size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
           <span className="min-w-0 truncate">{message.replyTo.previewText || '原消息'}</span>

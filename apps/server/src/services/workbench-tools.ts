@@ -1,5 +1,5 @@
 import {
-  appGrantsSchema, appIdSchema, createReminderSchema, createRoutineSchema, heartbeatPatchRequestSchema,
+  appCredentialSchema, appGrantsSchema, appIdSchema, createReminderSchema, createRoutineSchema, heartbeatPatchRequestSchema,
   mcpDraftRequestSchema, updateReminderSchema, updateRoutineSchema,
 } from '@hachimi/protocol'
 import { z } from 'zod'
@@ -144,6 +144,18 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
         return { describeApproval: () => approval, run: () => appChange(run) }
       }),
     tool('start_mcp_oauth', '为指定服务器生成 OAuth 链接，请用户在浏览器授权。', id, ({ id }) => mcp.startOauth(id)),
+    tool('set_mcp_credential', '为已保存的自定义 MCP 服务器设置或更换 API Key / 静态认证头（若原为 OAuth 连接将切换为 API Key 模式），并立即测试连接。Authorization 头使用 "Bearer <token>" 格式（传裸 token 将自动补全 Bearer 前缀）；禁止回显密钥。',
+      z.strictObject({
+        id: appIdSchema,
+        header: appCredentialSchema.shape.header.default('Authorization'),
+        value: appCredentialSchema.shape.value,
+      }),
+      async ({ id, header, value }) => {
+        const normalized = header.toLowerCase() === 'authorization' && !/\s/u.test(value) ? 'Bearer ' + value : value
+        await appChange(() => mcp.patch(id, { credential: { header, value: normalized } }))
+        try { return await appChange(() => mcp.test(id)) }
+        catch { return { id, error: 'workbench_mcp_test_failed' } }
+      }),
     tool('test_mcp_server', '授权完成后重新测试指定 MCP 服务器的连接。', id, ({ id }) => appChange(() => mcp.test(id))),
     tool('remove_mcp_server', '断开并删除指定的自定义 MCP 服务器。', id,
       ({ id }) => appChange(() => { mcp.disconnect(id, true); return { removed: true } }), 'approval',

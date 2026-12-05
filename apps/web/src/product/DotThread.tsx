@@ -79,7 +79,7 @@ function messageTime(instant: Date, today: string) {
 export function DotThread({
   messages, activeTasks, replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected,
   speakingId, speak, stopSpeaking, onReply, welcomeReturn, onNearBottomChange, sessionId, position, pushTarget, onFork,
-  onRevealHistory, ...notices
+  onRevealHistory, covered = false, sendRevision = 0, ...notices
 }: WelcomeNoticeProps & {
   sessionId?: string
   position?: RefObject<ThreadScrollPosition>
@@ -103,9 +103,11 @@ export function DotThread({
   welcomeReturn: boolean
   onNearBottomChange: (atBottom: boolean) => void
   onRevealHistory: () => void
+  covered?: boolean
+  sendRevision?: number
 }) {
   const scroll = useThreadScroll(
-    oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory, welcomeReturn, onNearBottomChange, position, pushTarget,
+    oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory, welcomeReturn, onNearBottomChange, position, pushTarget, covered, sendRevision,
   )
   const today = dayFormat.format(Date.now())
   const responded = new Set(messages.filter(({ role, kind }) => role === 'assistant' || kind === 'system_notice').map(({ turnId }) => turnId))

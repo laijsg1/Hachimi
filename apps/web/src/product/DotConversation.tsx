@@ -143,6 +143,7 @@ function Workbench({ view, drawer, setDrawer }: {
             </div>
           </header>
           <SessionConversation key={view.session?.id ?? 'primary'} gateway={view} state={view} visible={!solo || !desktop}
+            covered={Boolean(drawer) || taskDrawerOpen || (!desktop && screen.opened) || solo}
             notices={notices} taskPage={taskDrawerOpen ? taskPage : undefined} onCloseTasks={closeTasks}
             onOpenTasks={openTasks}
             taskSwipeEnabled={!desktop && connected && !drawer && !screen.opened && !selected && !taskDrawerOpen}
@@ -157,7 +158,8 @@ function Workbench({ view, drawer, setDrawer }: {
           <TaskThreadPane entry={selected ?? threadViews[0]!} view={view} desktop={desktop}
             mode={mode} constrained={constrained} setMode={layout.setMode} pane={attachPane} tools={tools}>
             {threadViews.map((entry) => <SessionConversation key={entry.key} gateway={view} state={entry.view}
-              entry={entry} visible={entry.key === selectedThread} notices={notices} />)}
+              entry={entry} visible={entry.key === selectedThread}
+              covered={Boolean(drawer) || (!desktop && screen.opened)} notices={notices} />)}
           </TaskThreadPane>
         </div>}
       </div>

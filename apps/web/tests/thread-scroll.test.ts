@@ -1,0 +1,299 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  isLayoutInducedDetachment,
+  isNearBottom,
+  NEAR_BOTTOM_THRESHOLD,
+} from '../src/framework/components/use-thread-scroll.ts'
+import type { ThreadScrollPosition } from '../src/framework/components/use-thread-scroll.ts'
+
+afterEach(() => {
+  vi.doUnmock('react')
+  vi.resetModules()
+  vi.unstubAllGlobals()
+})
+
+describe('thread scroll layout-detachment guards', () => {
+  it('treats viewport shrink (e.g. iOS keyboard) and content growth without upward scroll as layout-induced', () => {
+    const atBottom = { scrollTop: 1300, scrollHeight: 2000, clientHeight: 700 }
+    expect(isNearBottom(atBottom)).toBe(true)
+
+    // Viewport shrinks (keyboard opens) while scrollTop stays unchanged
+    const keyboardOpen = { scrollTop: 1300, scrollHeight: 2000, clientHeight: 360 }
+    expect(isNearBottom(keyboardOpen)).toBe(false)
+    expect(isLayoutInducedDetachment(atBottom, keyboardOpen)).toBe(true)
+
+    // Content grows (streaming preview / anchor card / typing bubble) before ResizeObserver
+    const contentGrew = { scrollTop: 1300, scrollHeight: 2240, clientHeight: 700 }
+    expect(isNearBottom(contentGrew)).toBe(false)
+    expect(isLayoutInducedDetachment(atBottom, contentGrew)).toBe(true)
+  })
+
+  it('respects genuine user upward scroll even when content grows simultaneously', () => {
+    const atBottom = { scrollTop: 1300, scrollHeight: 2000, clientHeight: 700 }
+    const scrolledUp = { scrollTop: 1100, scrollHeight: 2000, clientHeight: 700 }
+    expect(isLayoutInducedDetachment(atBottom, scrolledUp)).toBe(false)
+
+    const scrolledUpWhileGrowing = { scrollTop: 1180, scrollHeight: 2150, clientHeight: 700 }
+    expect(isLayoutInducedDetachment(atBottom, scrolledUpWhileGrowing)).toBe(false)
+
+    expect(isLayoutInducedDetachment({ scrollTop: 0, scrollHeight: 0, clientHeight: 0 }, scrolledUp)).toBe(false)
+    expect(isNearBottom({ scrollTop: 2000 - 700 - (NEAR_BOTTOM_THRESHOLD - 1), scrollHeight: 2000, clientHeight: 700 })).toBe(true)
+    expect(isNearBottom({ scrollTop: 2000 - 700 - NEAR_BOTTOM_THRESHOLD, scrollHeight: 2000, clientHeight: 700 })).toBe(false)
+  })
+})
+
+type HookProps = {
+  first: number
+  last: number
+  pending?: number
+  route?: number
+  viewingHistory?: boolean
+  welcome?: boolean
+  covered?: boolean
+  sendRevision?: number
+  position?: { current: ThreadScrollPosition }
+}
+
+async function mountScrollHarness(initial: HookProps) {
+  const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState })
+  vi.stubGlobal('document', doc)
+  vi.stubGlobal('window', new EventTarget())
+  const rafQueue: Array<() => void> = []
+  vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
+    rafQueue.push(cb)
+    return rafQueue.length
+  })
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+    rafQueue[id - 1] = () => undefined
+  })
+  const resizeCallbacks: Array<() => void> = []
+  class FakeResizeObserver {
+    private readonly cb: () => void
+    constructor(cb: () => void) {
+      this.cb = cb
+      resizeCallbacks.push(cb)
+    }
+    observe() {}
+    disconnect() {
+      const idx = resizeCallbacks.indexOf(this.cb)
+      if (idx >= 0) resizeCallbacks.splice(idx, 1)
+    }
+  }
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+
+  // Minimal synchronous hook runtime
+  const refs: Array<{ current: unknown }> = []
+  const states: Array<{ value: unknown; set: (next: unknown) => void }> = []
+  const memos: Array<{ value: unknown; deps: unknown[] }> = []
+  const effects: Array<{ deps?: unknown[]; cleanup?: () => void; fn: () => void | (() => void); layout: boolean }> = []
+  let refIdx = 0
+  let stateIdx = 0
+  let memoIdx = 0
+  let effectIdx = 0
+  let pendingEffects: Array<() => void> = []
+
+  vi.doMock('react', () => ({
+    useRef: (init: unknown) => {
+      if (refs.length <= refIdx) refs.push({ current: init })
+      return refs[refIdx++]!
+    },
+    useState: (init: unknown) => {
+      if (states.length <= stateIdx) {
+        const idx = stateIdx
+        const entry = {
+          value: typeof init === 'function' ? (init as () => unknown)() : init,
+          set(next: unknown) {
+            entry.value = typeof next === 'function' ? (next as (prev: unknown) => unknown)(entry.value) : next
+            states[idx] = entry
+          },
+        }
+        states.push(entry)
+      }
+      const current = states[stateIdx++]!
+      return [current.value, current.set]
+    },
+    useCallback: <T extends (...args: never[]) => unknown>(fn: T, deps: unknown[]) => {
+      const idx = memoIdx++
+      const prev = memos[idx]
+      if (!prev || prev.deps.length !== deps.length || deps.some((d, i) => !Object.is(d, prev.deps[i]))) {
+        memos[idx] = { value: fn, deps }
+      }
+      return memos[idx]!.value as T
+    },
+    useLayoutEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+      const idx = effectIdx++
+      const prev = effects[idx]
+      if (!prev || !deps || !prev.deps || deps.some((d, i) => !Object.is(d, prev.deps![i]))) {
+        effects[idx] = { deps, cleanup: prev?.cleanup, fn, layout: true }
+        pendingEffects.push(() => {
+          effects[idx]!.cleanup?.()
+          effects[idx]!.cleanup = effects[idx]!.fn() || undefined
+        })
+      }
+    },
+    useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+      const idx = effectIdx++
+      const prev = effects[idx]
+      if (!prev || !deps || !prev.deps || deps.some((d, i) => !Object.is(d, prev.deps![i]))) {
+        effects[idx] = { deps, cleanup: prev?.cleanup, fn, layout: false }
+        pendingEffects.push(() => {
+          effects[idx]!.cleanup?.()
+          effects[idx]!.cleanup = effects[idx]!.fn() || undefined
+        })
+      }
+    },
+  }))
+
+  const { useThreadScroll } = await import('../src/framework/components/use-thread-scroll.ts')
+  const { setNativeAppState, wakeNativeConnection } = await import('../src/framework/native/app-lifecycle.ts')
+
+  let scrollTopValue = 0
+  const fakeHost = {
+    scrollHeight: 2000,
+    clientHeight: 700,
+    get scrollTop() { return scrollTopValue },
+    set scrollTop(value: number) {
+      const max = Math.max(0, this.scrollHeight - this.clientHeight)
+      scrollTopValue = Math.max(0, Math.min(value, max))
+    },
+    getBoundingClientRect: () => ({ top: 0, bottom: 700 }),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  }
+  const fakeContent = {}
+
+  let latest: ReturnType<typeof useThreadScroll>
+  function render(props: HookProps) {
+    refIdx = 0
+    stateIdx = 0
+    memoIdx = 0
+    effectIdx = 0
+    pendingEffects = []
+    latest = useThreadScroll(
+      props.first,
+      props.last,
+      props.pending ?? 0,
+      props.route ?? 0,
+      props.viewingHistory ?? false,
+      props.welcome ?? false,
+      undefined,
+      props.position,
+      undefined,
+      props.covered ?? false,
+      props.sendRevision ?? 0,
+    )
+    ;(latest.host as { current: unknown }).current = fakeHost
+    ;(latest.content as { current: unknown }).current = fakeContent
+    for (const run of pendingEffects) run()
+    return latest
+  }
+
+  render(initial)
+
+  return {
+    host: fakeHost,
+    doc,
+    render,
+    get current() { return latest },
+    flushRaf() {
+      const items = rafQueue.splice(0)
+      for (const cb of items) cb()
+    },
+    triggerResize() {
+      for (const cb of [...resizeCallbacks]) cb()
+    },
+    setNativeAppState,
+    wakeNativeConnection,
+    unmount() {
+      for (const effect of effects) effect.cleanup?.()
+    },
+  }
+}
+
+describe('useThreadScroll resilience', () => {
+  it('stays pinned to bottom when viewport shrinks or content grows before ResizeObserver', async () => {
+    const position = { current: { atBottom: true } as ThreadScrollPosition }
+    const h = await mountScrollHarness({ first: 1, last: 20, position })
+    expect(h.host.scrollTop).toBe(1300)
+    expect(position.current.atBottom).toBe(true)
+
+    // Keyboard opens: clientHeight shrinks from 700 to 360 and onScroll fires before ResizeObserver
+    h.host.clientHeight = 360
+    h.current.onScroll()
+    expect(h.host.scrollTop).toBe(1640)
+    expect(position.current.atBottom).toBe(true)
+
+    // Content expands (e.g. reply preview / anchor card) and a sibling prop triggers useLayoutEffect before ResizeObserver
+    h.render({ first: 1, last: 20, pending: 1, position })
+    h.host.scrollHeight = 2300
+    h.render({ first: 1, last: 20, pending: 0, position })
+    expect(h.host.scrollTop).toBe(1940)
+    expect(position.current.atBottom).toBe(true)
+
+    // Content expands again and ResizeObserver fires
+    h.host.scrollHeight = 2450
+    h.triggerResize()
+    expect(h.host.scrollTop).toBe(2090)
+    expect(position.current.atBottom).toBe(true)
+
+    // New message arrives — still auto-scrolls to latest
+    h.host.scrollHeight = 2600
+    h.render({ first: 1, last: 21, position })
+    expect(h.host.scrollTop).toBe(2240)
+    h.unmount()
+  })
+
+  it('ignores layout turbulence while covered by another page and re-pins to bottom upon return', async () => {
+    const position = { current: { atBottom: true } as ThreadScrollPosition }
+    const h = await mountScrollHarness({ first: 1, last: 20, position, covered: false })
+    expect(h.host.scrollTop).toBe(1300)
+
+    // Open another page (Settings / Apps / Sub-thread on mobile)
+    h.render({ first: 1, last: 20, position, covered: true })
+    // Keyboard opens inside the other page and a new message arrives in background
+    h.host.clientHeight = 360
+    h.host.scrollTop = 900
+    h.current.onScroll()
+    expect(position.current.atBottom).toBe(true)
+
+    h.host.clientHeight = 700
+    h.host.scrollHeight = 2800
+    h.render({ first: 1, last: 21, position, covered: true })
+
+    // Return to conversation -> lands cleanly on latest messages
+    h.render({ first: 1, last: 21, position, covered: false })
+    expect(h.host.scrollTop).toBe(2100)
+    h.host.scrollHeight = 2900
+    h.flushRaf()
+    expect(h.host.scrollTop).toBe(2200)
+    expect(position.current.atBottom).toBe(true)
+    h.unmount()
+  })
+
+  it('re-pins to bottom when returning from another tab or native app, and scrolls to bottom on send', async () => {
+    const position = { current: { atBottom: true } as ThreadScrollPosition }
+    const h = await mountScrollHarness({ first: 1, last: 20, position })
+    expect(h.host.scrollTop).toBe(1300)
+
+    // Simulate returning from Safari/another app with shifted scrollTop / newly grown height
+    h.host.scrollHeight = 2500
+    h.host.scrollTop = 1000
+    h.doc.visibilityState = 'visible'
+    h.doc.dispatchEvent(new Event('visibilitychange'))
+    expect(h.host.scrollTop).toBe(1800)
+
+    // User genuinely scrolls up to read history -> does NOT get pulled back
+    h.host.scrollTop = 400
+    h.current.onScroll()
+    expect(position.current.atBottom).toBe(false)
+    h.doc.dispatchEvent(new Event('visibilitychange'))
+    expect(h.host.scrollTop).toBe(400)
+
+    // User sends a new message -> always scrolls back to bottom
+    h.host.scrollHeight = 2600
+    h.render({ first: 1, last: 21, position, sendRevision: 1 })
+    expect(h.host.scrollTop).toBe(1900)
+    expect(position.current.atBottom).toBe(true)
+    h.unmount()
+  })
+})

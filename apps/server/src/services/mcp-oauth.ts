@@ -10,21 +10,38 @@ const issuerMetadata = z.object({
   issuer: z.string(), authorization_endpoint: z.string(), token_endpoint: z.string(),
   registration_endpoint: z.string().optional(), authorization_response_iss_parameter_supported: z.boolean().optional(),
   code_challenge_methods_supported: z.array(z.string()),
+  grant_types_supported: z.array(z.string()).optional(),
 })
 const registration = z.object({ client_id: z.string().min(1).max(1024) })
 const oauthMetadata = z.object({
   clientId: z.string(), tokenEndpoint: z.string(), requireIssuer: z.boolean(), revision: z.number().int(),
 })
-const token = z.object({ access_token: z.string().regex(/^[\x21-\x7e]{1,8185}$/u), token_type: z.string().regex(/^bearer$/iu) })
+const token = z.object({
+  access_token: z.string().regex(/^[\x21-\x7e]{1,8185}$/u),
+  token_type: z.string().regex(/^bearer$/iu),
+  refresh_token: z.string().regex(/^[\x21-\x7e]{1,8185}$/u).optional(),
+  expires_in: z.coerce.number().positive().max(365 * 24 * 3600).optional(),
+})
 
 function failed() {
   return new BrokerError(502, 'apps_mcp_oauth_upstream_failed')
 }
 
+function parseToken(raw: unknown) {
+  const parsed = token.safeParse(raw)
+  if (!parsed.success) throw failed()
+  return {
+    authorization: 'Bearer ' + parsed.data.access_token,
+    refreshToken: parsed.data.refresh_token,
+    expiresIn: parsed.data.expires_in,
+  }
+}
+
 async function send(outbound: OutboundHttp, input: string, options?: OutboundRequest) {
   try {
     return await outbound(outboundUrl(input).href, options)
-  } catch {
+  } catch (error) {
+    if (error instanceof BrokerError) throw error
     throw failed()
   }
 }
@@ -81,9 +98,12 @@ export async function startMcpOauth(outbound: OutboundHttp, oauth: AppsOauth, id
   const resource = await discoverResource(outbound, endpoint)
   const issuer = await discoverIssuer(outbound, resource.authorization_servers[0]!)
   const pending = oauth.start({ kind: 'mcp', targetId: id, issuer: issuer.issuer, resource: endpoint })
+  const grantTypes = !issuer.grant_types_supported || issuer.grant_types_supported.includes('refresh_token')
+    ? ['authorization_code', 'refresh_token']
+    : ['authorization_code']
   const client = registration.safeParse(await json(outbound, issuer.registrationEndpoint, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
-      client_name: 'Hachimi', redirect_uris: [pending.redirectUri], grant_types: ['authorization_code'],
+      client_name: 'Hachimi', redirect_uris: [pending.redirectUri], grant_types: grantTypes,
       response_types: ['code'], token_endpoint_auth_method: 'none',
     }),
   }))
@@ -117,7 +137,7 @@ export function mcpOauthBinding(entry: OauthTransaction, callback: URLSearchPara
 
 export async function redeemMcpOauth(outbound: OutboundHttp, entry: OauthTransaction, metadata: ReturnType<typeof mcpOauthBinding>,
   verifier: string, check: () => void) {
-  const parsed = token.safeParse(await json(outbound, metadata.tokenEndpoint, {
+  return parseToken(await json(outbound, metadata.tokenEndpoint, {
     method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       grant_type: 'authorization_code', client_id: metadata.clientId, code: metadata.code, code_verifier: verifier,
@@ -125,6 +145,30 @@ export async function redeemMcpOauth(outbound: OutboundHttp, entry: OauthTransac
     }).toString(),
     beforeSend() { check(); return undefined },
   }))
-  if (!parsed.success) throw failed()
-  return 'Bearer ' + parsed.data.access_token
+}
+
+export async function refreshMcpOauth(
+  outbound: OutboundHttp,
+  input: { clientId: string; tokenEndpoint: string; resource: string },
+  refreshToken: string,
+  check: () => void,
+) {
+  const response = await send(outbound, input.tokenEndpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: input.clientId,
+      refresh_token: refreshToken,
+      resource: input.resource,
+    }).toString(),
+    beforeSend() { check(); return undefined },
+  })
+  if (response.status === 400 || response.status === 401 || response.status === 403) {
+    throw new BrokerError(409, 'apps_mcp_auth_required')
+  }
+  if (response.status < 200 || response.status >= 300) throw failed()
+  let raw: unknown
+  try { raw = JSON.parse(response.body.toString('utf8')) as unknown } catch { throw failed() }
+  return parseToken(raw)
 }

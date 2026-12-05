@@ -90,3 +90,48 @@ it('adds the project socket and migrates the generated Router default while pres
     }
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+it('repairs stale OAuth callback and domain on switch while preserving custom OAuth callbacks and 0600 mode', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hachimi-deploy-domain-drift-'))
+  const config = join(root, 'gateway.env')
+  const configure = async (domain: string, tailscaleMode: string) => runIsolatedCommand('/bin/bash', ['-ec', `
+    source "$1/setup-vps.sh"
+    configure_gateway_env "$2" "$3" "$4"
+  `, 'gateway', deploy, config, domain, tailscaleMode], { env })
+  try {
+    // Switching from --tailscale (*.ts.net) to --public-ip 203.0.113.5
+    await writeFile(config, 'HACHIMI_OAUTH_REDIRECT_URI=https://node-fixture.tailnet-fixture.ts.net/mcp-oauth/callback\n', { mode: 0o600 })
+    const ipResult = await configure('203.0.113.5', '')
+    expect(ipResult.exitCode, ipResult.errors).toBe(0)
+    let updated = await readFile(config, 'utf8')
+    expect(updated).toContain('HACHIMI_DOMAIN=203.0.113.5\n')
+    expect(updated).toContain('HACHIMI_OAUTH_REDIRECT_URI=https://203.0.113.5/mcp-oauth/callback\n')
+    expect(updated).not.toContain('ts.net')
+    expect((await stat(config)).mode & 0o777).toBe(0o600)
+
+    // Switching domainA -> domainB updates both HACHIMI_DOMAIN and HACHIMI_OAUTH_REDIRECT_URI
+    const domainAResult = await configure('domain-a.example.com', '')
+    expect(domainAResult.exitCode, domainAResult.errors).toBe(0)
+    const domainBResult = await configure('domain-b.example.com', '')
+    expect(domainBResult.exitCode, domainBResult.errors).toBe(0)
+    updated = await readFile(config, 'utf8')
+    expect(updated).toContain('HACHIMI_DOMAIN=domain-b.example.com\n')
+    expect(updated).toContain('HACHIMI_OAUTH_REDIRECT_URI=https://domain-b.example.com/mcp-oauth/callback\n')
+    expect(updated).not.toContain('domain-a.example.com')
+    expect(updated).not.toContain('203.0.113.5')
+    expect((await stat(config)).mode & 0o777).toBe(0o600)
+
+    // Explicitly configured custom callback is preserved when domain changes
+    await writeFile(
+      config,
+      'HACHIMI_DOMAIN=domain-b.example.com\nHACHIMI_OAUTH_REDIRECT_URI=https://custom.example/mcp-oauth/callback\n',
+      { mode: 0o600 },
+    )
+    const customResult = await configure('domain-c.example.com', '')
+    expect(customResult.exitCode, customResult.errors).toBe(0)
+    updated = await readFile(config, 'utf8')
+    expect(updated).toContain('HACHIMI_DOMAIN=domain-c.example.com\n')
+    expect(updated).toContain('HACHIMI_OAUTH_REDIRECT_URI=https://custom.example/mcp-oauth/callback\n')
+    expect((await stat(config)).mode & 0o777).toBe(0o600)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})

@@ -159,6 +159,44 @@ check_desktop_defaults() (
     cmp "$sample_env" "$sample_dir/first"
 )
 check_desktop_defaults
+
+check_domain_and_oauth_drift() (
+    sample_dir=$(mktemp -d)
+    trap 'rm -rf -- "$sample_dir"' EXIT
+    sample_env=$sample_dir/gateway.env
+
+    # 1. Switching from --tailscale (*.ts.net OAuth callback) to --public-ip 203.0.113.5
+    configure_gateway_env "$sample_env" '' serve
+    printf '%s\n' 'HACHIMI_OAUTH_REDIRECT_URI=https://node-fixture.tailnet-fixture.ts.net/mcp-oauth/callback' >> "$sample_env"
+    configure_gateway_env "$sample_env" '203.0.113.5' ''
+    grep -Fxq 'HACHIMI_DOMAIN=203.0.113.5' "$sample_env"
+    grep -Fxq 'HACHIMI_OAUTH_REDIRECT_URI=https://203.0.113.5/mcp-oauth/callback' "$sample_env"
+    test "$(grep -c '^HACHIMI_DOMAIN=' "$sample_env")" = 1
+    test "$(grep -c '^HACHIMI_OAUTH_REDIRECT_URI=' "$sample_env")" = 1
+    test "$(find "$sample_env" -perm 0600)" = "$sample_env"
+
+    # 2. Switching domainA -> domainB updates both HACHIMI_DOMAIN and HACHIMI_OAUTH_REDIRECT_URI
+    configure_gateway_env "$sample_env" 'alpha.example.com' ''
+    grep -Fxq 'HACHIMI_DOMAIN=alpha.example.com' "$sample_env"
+    grep -Fxq 'HACHIMI_OAUTH_REDIRECT_URI=https://alpha.example.com/mcp-oauth/callback' "$sample_env"
+    configure_gateway_env "$sample_env" 'beta.example.com' ''
+    grep -Fxq 'HACHIMI_DOMAIN=beta.example.com' "$sample_env"
+    grep -Fxq 'HACHIMI_OAUTH_REDIRECT_URI=https://beta.example.com/mcp-oauth/callback' "$sample_env"
+    test "$(grep -c '^HACHIMI_DOMAIN=' "$sample_env")" = 1
+    test "$(grep -c '^HACHIMI_OAUTH_REDIRECT_URI=' "$sample_env")" = 1
+    cp "$sample_env" "$sample_dir/idempotent"
+    configure_gateway_env "$sample_env" 'beta.example.com' ''
+    cmp "$sample_env" "$sample_dir/idempotent"
+    test "$(find "$sample_env" -perm 0600)" = "$sample_env"
+
+    # 3. Explicitly configured custom OAuth callback is preserved across domain switches
+    upsert_gateway_setting "$sample_env" HACHIMI_OAUTH_REDIRECT_URI 'https://custom.example/mcp-oauth/callback'
+    configure_gateway_env "$sample_env" 'gamma.example.com' ''
+    grep -Fxq 'HACHIMI_DOMAIN=gamma.example.com' "$sample_env"
+    grep -Fxq 'HACHIMI_OAUTH_REDIRECT_URI=https://custom.example/mcp-oauth/callback' "$sample_env"
+    test "$(find "$sample_env" -perm 0600)" = "$sample_env"
+)
+check_domain_and_oauth_drift
 grep -Fq 'oifname "lo" tcp dport { 5901, 9223 } meta skuid != $(id -u hachimi-gw) reject with tcp reset' deploy/setup-vps.sh
 grep -Fq 'oifname "lo" tcp dport 9222 meta skuid != $(id -u hachimi-desk) reject with tcp reset' deploy/setup-vps.sh
 grep -Fq 'http://127.0.0.1:9222/json/version' deploy/start-desktop.sh

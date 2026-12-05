@@ -82,6 +82,7 @@ const friendlyErrors: Readonly<Record<string, string>> = {
   vault_unconfigured: '凭据保险库尚未配置，请先完成设置。',
   broker_grant_invalid: '应用连接授权已失效，请重新发起或重新授权连接。',
   broker_account_unavailable: '应用连接不可用或尚未授权，请检查连接状态。',
+  apps_mcp_auth_required: '外部 MCP 应用授权已过期或失效，请在应用设置中重新授权或改用 API Key 后重试。',
 }
 
 export function friendlyFailureReason(code: string) {

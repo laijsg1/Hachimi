@@ -363,6 +363,53 @@ async function verifyGatewayVaultCrud(gatewayUrl: string, token: string) {
   }
 }
 
+async function verifyOauthRedirectReachability(oauthRedirectUri: string, configuredDomain: string | undefined) {
+  let oauthUrl: URL
+  try {
+    oauthUrl = new URL(oauthRedirectUri)
+  } catch {
+    throw new Error('oauth_redirect_invalid_url:' + oauthRedirectUri)
+  }
+  assertCondition(
+    oauthUrl.protocol === 'https:'
+    && oauthUrl.pathname === '/mcp-oauth/callback'
+    && !oauthUrl.search
+    && !oauthUrl.hash
+    && !oauthUrl.username
+    && !oauthUrl.password,
+    'oauth_redirect_invalid:' + oauthRedirectUri,
+  )
+  if (configuredDomain && oauthUrl.hostname.endsWith('.ts.net') && !configuredDomain.endsWith('.ts.net')) {
+    throw new Error('oauth_redirect_stale_tailscale:' + oauthRedirectUri + '_for_domain_' + configuredDomain)
+  }
+  let healthRes: Response
+  try {
+    healthRes = await fetch(oauthUrl.origin + '/health', { redirect: 'manual', signal: AbortSignal.timeout(8000) })
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new Error('oauth_health_unreachable:' + oauthUrl.origin + ':' + reason)
+  }
+  assertCondition(healthRes.ok, 'oauth_health_status_' + healthRes.status + '_' + oauthUrl.origin)
+  const healthBody = await healthRes.text()
+  let healthStatus: unknown
+  try {
+    healthStatus = (JSON.parse(healthBody) as { status?: unknown }).status
+  } catch {
+    throw new Error('oauth_health_invalid_json_' + oauthUrl.origin)
+  }
+  assertCondition(healthStatus === 'ok', 'oauth_health_unexpected_body_' + oauthUrl.origin)
+
+  let callbackRes: Response
+  try {
+    callbackRes = await fetch(oauthUrl.href, { redirect: 'manual', signal: AbortSignal.timeout(8000) })
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new Error('oauth_callback_unreachable:' + oauthUrl.href + ':' + reason)
+  }
+  assertCondition(callbackRes.status === 400, 'oauth_callback_unexpected_status_' + callbackRes.status + '_' + oauthUrl.href)
+  return true
+}
+
 async function main() {
   const [mode, nonce, url] = process.argv.slice(2)
   if (mode === '--vault-fixture' || mode === '--desktop-probe') {
@@ -432,6 +479,13 @@ async function main() {
   const coordPort = Number(await readEnvValue('/etc/hachimi/gateway/gateway.env', 'HACHIMI_ROUTER_COORD_PORT') ?? 18791)
   const routerFirewall = Boolean(readRouterFirewallReceipt(coordPort))
 
+  const configuredDomain = await readEnvValue('/etc/hachimi/gateway/gateway.env', 'HACHIMI_DOMAIN')
+  const oauthRedirectUri = await readEnvValue('/etc/hachimi/gateway/gateway.env', 'HACHIMI_OAUTH_REDIRECT_URI')
+  let oauthCallbackVerified = false
+  if (oauthRedirectUri && process.env.HACHIMI_SKIP_OAUTH_REACHABILITY !== '1') {
+    oauthCallbackVerified = await verifyOauthRedirectReachability(oauthRedirectUri, configuredDomain)
+  }
+
   let vaultCrudVerified = false
   if (capabilities.vaultStatus === 'ready') {
     const isolation = await createIsolation()
@@ -465,6 +519,7 @@ async function main() {
     sockets,
     apparmor,
     routerFirewall,
+    oauthCallbackVerified,
     capabilities: {
       protocolVersions: capabilities.protocolVersions,
       desktopEnabled: capabilities.desktopEnabled,

@@ -26,9 +26,11 @@ import { createAppsOauth } from '../src/services/apps-oauth.ts'
 import { dispatchWorkbench } from '../src/services/broker-workbench.ts'
 import { gatewayAmbient } from '../src/services/gateway-ambient.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
+import { connectorServerName } from '../src/services/broker-tools.ts'
 import { createMcpBroker } from '../src/services/mcp-broker.ts'
 import { parseMcpDraft } from '../src/services/mcp-draft-parser.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
+import { friendlyFailureReason } from '../src/services/primary-worker.ts'
 import { createPublicPageReader } from '../src/services/public-page-reader.ts'
 import { createTurnProgress } from '../src/services/turn-progress.ts'
 import { createWorkbenchTools } from '../src/services/workbench-tools.ts'
@@ -795,4 +797,220 @@ it('preserves user-hardened read->write MCP overrides across disable/enable, tes
   const [migratedRecord] = listAppRecords(db, 'mcp') as Array<{ tools: Array<{ name: string; approvalOverride?: string }> }>
   expect(migratedRecord?.tools.find(({ name }) => name === 'read_record')?.approvalOverride).toBe('write')
   expect(migratedRecord?.tools.find(({ name }) => name === 'write_record')?.approvalOverride).toBeUndefined()
+})
+
+it('persists OAuth refresh_token only in Vault, silently refreshes on expiry/401, and rotates credentials while keeping grants', async () => {
+  const { mcp, complete, upstream, broker, db, vault, directory, events, permissions, lifetime, runEpoch } = await fixture()
+  upstream.policy.grantTypesSupported = ['authorization_code', 'refresh_token']
+  upstream.policy.issueRefreshToken = true
+  upstream.policy.expiresIn = 3600
+  upstream.policy.expectedAccessToken = canary
+
+  const { id } = mcp.create({ label: 'Xpoz', endpoint: upstream.endpoint })
+  const start = await mcp.startOauth(id)
+  expect(upstream.registrations).toEqual([expect.objectContaining({ grant_types: ['authorization_code', 'refresh_token'] })])
+  await complete(upstream.mcpCallback(start.authorizeUrl).href)
+
+  // refresh_token is stored only in Vault (never plaintext in SQLite, vault.enc, or API output)
+  const storedAfterOauth = listAppRecords(db, 'mcp') as Array<{ oauth?: { refreshCredential?: { recordId: string }; expiresAtMs?: number } }>
+  expect(storedAfterOauth[0]?.oauth?.refreshCredential).toMatchObject({ kind: 'app_credential' })
+  expect(storedAfterOauth[0]?.oauth?.expiresAtMs).toBeGreaterThan(Date.now())
+  expect(JSON.stringify(storedAfterOauth)).not.toContain('fixture-refresh-1')
+  expect(JSON.stringify(storedAfterOauth)).not.toContain(canary)
+  expect(JSON.stringify(mcp.list())).not.toContain('fixture-refresh-1')
+  expect(readFileSync(join(directory, 'vault.enc')).includes('fixture-refresh-1')).toBe(false)
+  expect(vault.status().records).toHaveLength(2)
+
+  await mcp.test(id)
+  mcp.patch(id, { enabled: true })
+
+  const sessionId = initializePrimary(db, 1)
+  admitPrimaryMessage(db, sessionId, { localId: 'oauth-call', text: 'call xpoz' }, {
+    now: 2, runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+  })
+  const task = claimTask(db, sessionId, 'worker', runEpoch, 2)!
+  const progress = createTurnProgress(projectTurnV1(task), events)
+  cleanups.push(() => progress.stop())
+  const mounted = broker.mount(task, broker.connectorAccess(), progress, lifetime.signal)
+  cleanups.push(() => mounted.revoke())
+  const server = mounted.servers.find(({ name }) => name === connectorServerName(id))
+  if (!server || !('headers' in server)) throw new Error('missing HTTP server')
+  const auth = server.headers[0]!.value
+  let rpcId = 0
+  const send = (method: string, params?: unknown) => fetch(server.url, {
+    method: 'POST',
+    headers: { authorization: auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: method.startsWith('notifications/') ? undefined : ++rpcId, method, params }),
+  })
+  expect((await send('initialize', { protocolVersion: '2025-06-18' })).status).toBe(200)
+  expect((await send('notifications/initialized')).status).toBe(202)
+
+  // Expire initial access_token on upstream and make the next refresh return short expires_in=10
+  upstream.policy.expectedAccessToken = upstream.policy.nextAccessToken
+  upstream.policy.expiresIn = 10
+  const callRes = await send('tools/call', { name: 'read_record', arguments: {} })
+  const callJson = await callRes.json() as { result: { isError: boolean; content: Array<{ text: string }> } }
+  expect(callJson.result.isError).toBe(false)
+  expect(JSON.parse(callJson.result.content[0]!.text)).toMatchObject({
+    messages: [{ id: 'message-001', labels: ['primary', 'unread'] }],
+  })
+  expect(upstream.requests.at(-1)?.authorization).toBe('Bearer ' + upstream.policy.nextAccessToken)
+  expect(upstream.tokenRequests).toHaveLength(2)
+  expect(Object.fromEntries(upstream.tokenRequests[1]!)).toMatchObject({
+    grant_type: 'refresh_token',
+    client_id: 'fixture-client',
+    refresh_token: 'fixture-refresh-1',
+    resource: upstream.endpoint,
+  })
+  // Old access & refresh Vault records were superseded and removed (still exactly 2 records in Vault)
+  expect(vault.status().records).toHaveLength(2)
+  expect(mcp.list().servers[0]).toMatchObject({ enabled: true, status: 'ready', hasCredential: true })
+  expect(mcp.list().servers[0]?.tools.every((tool) => tool.granted)).toBe(true)
+
+  // Also verify write tool retry after reactive 401 refresh does not hit broker_approval_conflict
+  upstream.policy.expiresIn = 3600
+  upstream.policy.expectedAccessToken = canary + '-write-refresh'
+  upstream.policy.nextAccessToken = canary + '-write-refresh'
+  upstream.policy.nextRefreshToken = 'fixture-refresh-write'
+  let pendingId: string | undefined
+  const sub = events.subscribe((frame) => {
+    if (frame.type === 'permission.updated' && frame.permission.status === 'pending') pendingId = frame.permission.id
+  }, 'active', () => true, 2)
+  cleanups.push(() => sub.close())
+  const writePromise = send('tools/call', { name: 'write_record', arguments: { name: 'item' } })
+  await expect.poll(() => pendingId).toEqual(expect.any(String))
+  await permissions.resolve(pendingId!, { outcome: 'selected', optionId: 'allow_once' })
+  const writeJson = await (await writePromise).json() as { result: { isError: boolean; content: Array<{ text: string }> } }
+  expect(writeJson.result.isError).toBe(false)
+  expect(JSON.parse(writeJson.result.content[0]!.text)).toEqual({ saved: true })
+  expect(upstream.tokenRequests).toHaveLength(3)
+
+  // Because the write refresh returned expires_in=3600, test proactive near-expiry refresh with expires_in=10:
+  upstream.policy.expiresIn = 10
+  upstream.policy.expectedAccessToken = canary + '-before-proactive'
+  upstream.policy.nextAccessToken = canary + '-before-proactive'
+  upstream.policy.nextRefreshToken = 'fixture-refresh-short'
+  await expect(send('tools/call', { name: 'read_record', arguments: {} }).then((r) => r.json())).resolves.toMatchObject({
+    result: { isError: false },
+  })
+  expect(upstream.tokenRequests).toHaveLength(4)
+
+  // Now expiresAtMs is within 60s proactive window, so the next call refreshes proactively with zero 401s
+  upstream.policy.nextAccessToken = canary + '-proactive'
+  upstream.policy.nextRefreshToken = 'fixture-refresh-proactive'
+  const beforeProactiveMcp = upstream.requests.length
+  const proactiveRes = await send('tools/call', { name: 'read_record', arguments: {} })
+  const proactiveJson = await proactiveRes.json() as { result: { isError: boolean } }
+  expect(proactiveJson.result.isError).toBe(false)
+  expect(upstream.tokenRequests).toHaveLength(5)
+  expect(Object.fromEntries(upstream.tokenRequests[4]!)).toMatchObject({
+    grant_type: 'refresh_token',
+    refresh_token: 'fixture-refresh-short',
+  })
+  const mcpCallsDuringProactive = upstream.requests.slice(beforeProactiveMcp).filter(({ path }) => path === '/mcp')
+  expect(mcpCallsDuringProactive.every(({ authorization }) => authorization === 'Bearer ' + canary + '-proactive')).toBe(true)
+  expect(vault.status().records).toHaveLength(2)
+  expect(friendlyFailureReason('apps_mcp_auth_required')).toContain('重新授权或改用 API Key')
+})
+
+it('surfaces apps_mcp_auth_required and marks reconnect_required when refresh fails or server lacks refresh_token', async () => {
+  const { mcp, complete, upstream, broker, db, events, lifetime, runEpoch } = await fixture()
+  upstream.policy.grantTypesSupported = ['authorization_code', 'refresh_token']
+  upstream.policy.issueRefreshToken = true
+  upstream.policy.expectedAccessToken = canary
+
+  const { id } = mcp.create({ label: 'Xpoz', endpoint: upstream.endpoint })
+  const start = await mcp.startOauth(id)
+  await complete(upstream.mcpCallback(start.authorizeUrl).href)
+  await mcp.test(id)
+  mcp.patch(id, { enabled: true })
+
+  const sessionId = initializePrimary(db, 1)
+  admitPrimaryMessage(db, sessionId, { localId: 'oauth-revoked', text: 'call xpoz' }, {
+    now: 2, runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+  })
+  const task = claimTask(db, sessionId, 'worker', runEpoch, 2)!
+  const progress = createTurnProgress(projectTurnV1(task), events)
+  cleanups.push(() => progress.stop())
+  const mounted = broker.mount(task, broker.connectorAccess(), progress, lifetime.signal)
+  cleanups.push(() => mounted.revoke())
+  const server = mounted.servers.find(({ name }) => name === connectorServerName(id))
+  if (!server || !('headers' in server)) throw new Error('missing HTTP server')
+  const auth = server.headers[0]!.value
+  let rpcId = 0
+  const send = (method: string, params?: unknown) => fetch(server.url, {
+    method: 'POST',
+    headers: { authorization: auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: method.startsWith('notifications/') ? undefined : ++rpcId, method, params }),
+  })
+  expect((await send('initialize', { protocolVersion: '2025-06-18' })).status).toBe(200)
+  expect((await send('notifications/initialized')).status).toBe(202)
+
+  // Both access token expired and refresh token revoked -> returns apps_mcp_auth_required (not broker_upstream_failed)
+  upstream.policy.expectedAccessToken = 'different-token'
+  upstream.policy.refreshRevoked = true
+  const res = await send('tools/call', { name: 'read_record', arguments: {} })
+  const payload = await res.json() as { result: { isError: boolean; content: Array<{ text: string }> } }
+  expect(payload.result).toEqual({
+    isError: true,
+    content: [{ type: 'text', text: 'apps_mcp_auth_required' }],
+  })
+  expect(mcp.list().servers[0]).toMatchObject({ enabled: false, status: 'reconnect_required' })
+  expect(broker.connectorAccess()).toEqual([])
+
+  // Server without refresh_token support omits refresh_token in client registration and fails cleanly with apps_mcp_auth_required
+  upstream.policy.grantTypesSupported = ['authorization_code']
+  upstream.policy.issueRefreshToken = false
+  upstream.policy.expectedAccessToken = canary
+  const second = mcp.create({ label: 'NoRefresh', endpoint: upstream.endpoint })
+  const start2 = await mcp.startOauth(second.id)
+  expect(upstream.registrations.at(-1)).toEqual(expect.objectContaining({ grant_types: ['authorization_code'] }))
+  await complete(upstream.mcpCallback(start2.authorizeUrl).href)
+  await mcp.test(second.id)
+  upstream.policy.expectedAccessToken = 'rotated-elsewhere'
+  await expect(mcp.test(second.id)).rejects.toThrow('apps_mcp_auth_required')
+  expect(mcp.list().servers.find((s) => s.id === second.id)).toMatchObject({ enabled: false, status: 'reconnect_required' })
+})
+
+it('switches an OAuth MCP server to API key mode via set_mcp_credential and mcp.patch without leaking secrets or leaving refresh tokens', async () => {
+  const apps = await fixture()
+  const { mcp, complete, upstream, db, vault, events, outbound } = apps
+  upstream.policy.grantTypesSupported = ['authorization_code', 'refresh_token']
+  upstream.policy.issueRefreshToken = true
+  upstream.policy.expectedAccessToken = canary
+
+  const { id } = mcp.create({ label: 'Xpoz', endpoint: upstream.endpoint })
+  const start = await mcp.startOauth(id)
+  await complete(upstream.mcpCallback(start.authorizeUrl).href)
+  await mcp.test(id)
+  mcp.patch(id, { enabled: true })
+  expect(vault.status().records).toHaveLength(2)
+
+  const sessionId = initializePrimary(db, 1)
+  const tools = createWorkbenchTools(stubProactivity, apps, sessionId, events,
+    ambientOnboarding(db, () => [], () => undefined, Date.now, '全天', () => {}, () => false, () => true), createPublicPageReader(outbound, vault, []))
+
+  const apiKey = 'xpoz_secret_key_123'
+  upstream.policy.expectedAccessToken = apiKey
+  const switched = await tools.get('set_mcp_credential')!.prepare({ id, value: apiKey }).run() as {
+    id: string; hasCredential: boolean; status: string; enabled: boolean; tools: unknown[]
+  }
+  expect(switched).toMatchObject({ id, hasCredential: true, status: 'ready', enabled: false })
+  expect(switched.tools).toHaveLength(4)
+  expect(JSON.stringify(switched)).not.toContain(apiKey)
+  expect(JSON.stringify(mcp.list())).not.toContain(apiKey)
+  expect(vault.status().records).toHaveLength(1)
+  const [storedAfterSwitch] = listAppRecords(db, 'mcp') as Array<{ oauth?: unknown; credentialHeader?: string }>
+  expect(storedAfterSwitch?.oauth).toBeUndefined()
+  expect(storedAfterSwitch?.credentialHeader).toBe('authorization')
+
+  // Rotating via mcp.patch with custom header also replaces cleanly and keeps 1 Vault record
+  const customKey = 'custom_header_secret_456'
+  upstream.policy.expectedAccessToken = undefined
+  const patched = mcp.patch(id, { credential: { header: 'X-Api-Key', value: customKey } })
+  expect(patched).toMatchObject({ id, hasCredential: true, status: 'draft', enabled: false })
+  expect(vault.status().records).toHaveLength(1)
+  const tested = await mcp.test(id)
+  expect(tested).toMatchObject({ id, hasCredential: true, status: 'ready' })
+  expect(upstream.requests.at(-1)?.key).toBe(customKey)
 })

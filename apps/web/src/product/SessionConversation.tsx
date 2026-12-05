@@ -22,11 +22,12 @@ type Gateway = ReturnType<typeof useConversation>
 type Entry = Gateway['threadViews'][number]
 
 export function SessionConversation({
-  gateway, state, visible, entry, notices, taskPage, onCloseTasks, onOpenTasks, taskSwipeEnabled, desktopScreen,
+  gateway, state, visible, covered = false, entry, notices, taskPage, onCloseTasks, onOpenTasks, taskSwipeEnabled, desktopScreen,
 }: {
   gateway: Gateway
   state: Entry['view']
   visible: boolean
+  covered?: boolean
   entry?: Entry
   notices: WelcomeNoticeProps
   taskPage?: ReturnType<typeof useTaskPage>
@@ -48,6 +49,7 @@ export function SessionConversation({
   const attachmentsEnabled = Boolean(capabilities?.attachmentsEnabled)
   const error = entry ? entry.error : gateway.error
   const position = useRef<ThreadScrollPosition>({ atBottom: true })
+  const [sendRevision, setSendRevision] = useState(0)
   const [draft, setDraft] = useState('')
   const [replyTo, setReplyDraft] = useState<ReplyToSummary>()
   const chooseReply = setReplyDraft
@@ -87,6 +89,7 @@ export function SessionConversation({
     }
     const sent = await conversationActions.send({ text: text || undefined, attachmentIds, replyToMessageId: replyTo?.id }, entry?.key)
     if (sent) {
+      setSendRevision((current) => current + 1)
       setReplyDraft((current) => current === replyTo ? undefined : current)
       setDraft((current) => current.trim() === text ? '' : current)
       sentSlots.forEach(({ id }) => attachments.remove(id))
@@ -152,6 +155,7 @@ export function SessionConversation({
         <DotThread sessionId={entry?.sessionId} position={position} pushTarget={pushTarget} onFork={!entry && connected ? conversationActions.fork : undefined} messages={messages} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
           viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking} onReply={chooseReply}
           welcomeReturn={welcomeReturn.active} onNearBottomChange={welcomeReturn.setNearBottom} onRevealHistory={welcomeReturn.dismiss}
+          covered={covered} sendRevision={sendRevision}
           {...notices}>
           {permissions.length > 0 && (
             <div className="mt-5 space-y-3">

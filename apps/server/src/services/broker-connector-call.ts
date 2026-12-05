@@ -120,7 +120,7 @@ catalog: ReadonlyMap<string, ReadonlyMap<string, RegisteredTool>>, noteUse: (id:
           if (!/^[\x21-\x7e]{1,8192}$/u.test(token)) throw new BrokerError(503, 'broker_credential_invalid')
           return { authorization: 'Bearer ' + token }
         })
-        if (write && isToolCall) {
+        if (write && isToolCall && !dispatched) {
           const receipt = consumeBrokerApproval(db, entry, task, toolCallId, target)
           if (!receipt) throw new BrokerError(409, 'broker_approval_conflict')
           dispatched = true
@@ -155,7 +155,14 @@ catalog: ReadonlyMap<string, ReadonlyMap<string, RegisteredTool>>, noteUse: (id:
       const text = JSON.stringify(projected)
       const structuredContent = projected && typeof projected === 'object' && !Array.isArray(projected) ? projected : undefined
       return { content: [{ type: 'text', text }], structuredContent, isError: false }
-    } catch {
+    } catch (error) {
+      if (error instanceof BrokerError && error.code === 'apps_mcp_auth_required') {
+        if (dispatched) {
+          const receipt = recordOperation(db, task, toolCallId, target, 'failed', Date.now())
+          if (receipt) events.persistent({ type: 'receipt.updated', sessionId: task.sessionId, receipt })
+        }
+        return result('apps_mcp_auth_required')
+      }
       if (dispatched) return result('interrupted_unknown')
       if (blocked) throw blocked
       mustBeLive(grant)
