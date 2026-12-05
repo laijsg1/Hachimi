@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { projectPathAliases } from './project-directories.ts'
 
@@ -21,6 +21,7 @@ export function projectSeatbeltProfile(options: {
 }) {
   const { home, executable, roots, runtime, keychains, readOnlyPaths = [], protectedPaths, reports, report, deniedPorts } = options
   const osPaths = ['/System/Library', '/usr/lib', '/usr/libexec', '/usr/bin', '/bin', '/sbin', '/usr/share', '/Library/Developer/CommandLineTools',
+    ...xcodeDeveloperPaths(),
     '/Library/Keychains', '/Library/Security', '/Library/Preferences', '/private/var/db/mds',
     '/private/etc/ssl', '/private/etc/hosts', '/private/etc/passwd', '/private/etc/group', '/private/etc/localtime',
     '/private/var/db/timezone', '/private/var/select', '/var/select', '/dev/null', '/dev/random', '/dev/urandom', '/dev/zero']
@@ -50,10 +51,11 @@ export function projectSeatbeltProfile(options: {
     '(allow pseudo-tty)', '(allow file-read* file-write* file-ioctl (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))',
     '(allow signal (target same-sandbox))', '(allow sysctl-read)',
     '(allow process-fork)', '(allow process-exec ' + readable + ' ' + literal(executable) + ')',
-    '(allow file-read* ' + readable + ' ' + literal(executable) + ' (regex #"^/private/var/folders/[^/]+/[^/]+/C(/|$)"))',
+    '(allow file-read* ' + readable + ' ' + literal(executable)
+      + ' (regex #"^/private/var/folders/[^/]+/[^/]+/C(/|$)") (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db$"))',
     ...(readOnlyAliases ? ['(allow file-read* ' + readOnlyAliases + ')'] : []),
     '(allow file-read-metadata ' + seatbeltAncestors([...osPaths, ...roots, ...runtime, home, report, executable, '/private/var/folders', ...readOnlyPaths]).map(literal).join(' ')
-      + ' (regex #"^/private/var/folders/[^/]+/[^/]+$"))',
+      + ' (regex #"^/private/var/folders/[^/]+/[^/]+(/T)?$"))',
     '(allow file-write* ' + writable + ' ' + literal('/dev/null') + ' (regex #"^/private/var/folders/[^/]+/[^/]+/C/mds(/|$)"))',
     '(deny file-read* file-write* ' + otherReports + ' ' + protectedFiles + ' ' + [hidden[0], hidden[1], ...hidden.slice(3)].join(' ') + ')',
     ...(protectedFiles ? ['(deny process-exec ' + protectedFiles + ')'] : []),
@@ -71,6 +73,44 @@ export function projectSeatbeltProfile(options: {
     ...deniedPorts.map((port) => '(deny network-outbound (remote tcp "localhost:' + port + '"))'),
     '',
   ].join('\n')
+}
+
+export function xcodeDeveloperPaths(): string[] {
+  const link = '/private/var/db/xcode_select_link'
+  if (!existsSync(link)) return []
+  try {
+    const realDev = realpathSync(link)
+    const root = realDev.endsWith('.app/Contents/Developer') ? dirname(dirname(realDev)) : realDev
+    return [...new Set([link, '/var/db/xcode_select_link', ...(existsSync(root) ? [root] : [])])]
+  } catch {
+    return []
+  }
+}
+
+export function nodeSharedLibraryPaths(execPath: string): string[] {
+  const realExec = existsSync(execPath) ? realpathSync(execPath) : execPath
+  if (!existsSync(realExec)) return []
+  const candidates = [join(dirname(dirname(realExec)), 'lib')]
+  const homebrewPrefix = realExec.startsWith('/opt/homebrew/')
+    ? '/opt/homebrew'
+    : (realExec.startsWith('/usr/local/Cellar/') || realExec.startsWith('/usr/local/opt/') ? '/usr/local' : undefined)
+  if (homebrewPrefix) {
+    candidates.push(join(homebrewPrefix, 'Cellar'), join(homebrewPrefix, 'opt'), join(homebrewPrefix, 'lib'))
+    const etcDir = join(homebrewPrefix, 'etc')
+    try {
+      for (const entry of readdirSync(etcDir)) {
+        if (entry.startsWith('openssl')) candidates.push(join(etcDir, entry))
+      }
+    } catch { /* ignore missing or unreadable etc directory */ }
+    candidates.push(join(etcDir, 'ca-certificates'))
+  }
+  if (realExec.startsWith('/opt/local/')) {
+    candidates.push('/opt/local/lib', '/opt/local/etc/openssl')
+  }
+  if (realExec.startsWith('/nix/store/')) {
+    candidates.push('/nix/store')
+  }
+  return [...new Set(candidates)].filter((path) => existsSync(path))
 }
 
 export function canonicalRuntime(paths: readonly string[]) {

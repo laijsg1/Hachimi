@@ -6,7 +6,8 @@ import { delimiter, isAbsolute, join } from 'node:path'
 import { launchAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
 import { containsPath, projectDirectories, projectPathAliases, projectRoots } from './project-directories.ts'
-import { canonicalRuntime, projectSeatbeltProfile } from './project-seatbelt.ts'
+import { canonicalRuntime, nodeSharedLibraryPaths, projectSeatbeltProfile } from './project-seatbelt.ts'
+export { nodeSharedLibraryPaths }
 import { seatbeltWorkerArgs } from './scoped-executor.ts'
 import { prepareWorkerHome, workerGatePath, workerProfilePath } from './worker-home-profile.ts'
 import type { WorkerActivation } from './worker-cache-scope.ts'
@@ -74,6 +75,7 @@ export async function prepareProjectExecution(options: {
     ...(!options.ordinary ? [join(userHome, '.ssh')] : []),
     join(userHome, 'Library/Keychains'), join(userHome, 'Library/Preferences'),
     ...(credentialHome ? [join(credentialHome, 'Library/Keychains'), join(credentialHome, 'Library/Preferences')] : []),
+    ...nodeSharedLibraryPaths(process.execPath).filter((path) => !overlapsProtected(path)),
   ].filter((path) => existsSync(path)).flatMap((path) => [path, realpathSync(path)]))]
 
   const launch: ProjectLaunch = async ({ cwd, reportScope, runHome, activation }) => {

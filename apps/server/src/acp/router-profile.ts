@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { launchAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
@@ -9,7 +9,7 @@ import { agyCliDir, copyRouterToken, ensureMacLibraryLinks, privateToken, router
 import { assertRouterCwd, routerLaunchArgs, zeroToolAgentName } from './scoped-router.ts'
 import type { RouterSessionMode } from './scoped-router.ts'
 
-import { seatbeltAncestors } from './project-seatbelt.ts'
+import { nodeSharedLibraryPaths, seatbeltAncestors } from './project-seatbelt.ts'
 import { toolHooksConfig } from './tool-hooks.ts'
 
 export { toolHooksConfig as routerHooksConfig }
@@ -85,7 +85,7 @@ export function routerSeatbeltProfile(executable: string, cwd: string, home: str
   const osPaths = ['/System/Library', '/usr/lib', '/usr/share/zoneinfo', '/Library/Keychains', '/Library/Security', '/Library/Preferences',
     '/private/var/db/mds', '/private/var/db/timezone', '/private/etc/ssl', '/private/etc/localtime',
     '/dev/null', '/dev/random', '/dev/urandom', '/dev/zero']
-  const readable = [...new Set([...osPaths, ...sourceLibs, join(dirname(dirname(node)), 'lib'), home, cwd])]
+  const readable = [...new Set([...osPaths, ...sourceLibs, ...nodeSharedLibraryPaths(node), home, cwd])]
   const machNames = ['com.apple.system.logger', 'com.apple.system.notification_center', 'com.apple.mDNSResponder',
     'com.apple.SecurityServer', 'com.apple.securityd.xpc', 'com.apple.trustd', 'com.apple.trustd.agent',
     'com.apple.ocspd', 'com.apple.secd', 'com.apple.cfprefsd.agent', 'com.apple.cfprefsd.daemon',
