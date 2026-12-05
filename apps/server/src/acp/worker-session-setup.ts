@@ -4,6 +4,7 @@ import type { PromptObserver } from './prompt-observer.ts'
 import type { Worker } from './worker-process.ts'
 
 export async function setupWorkerSession(worker: Worker, turn: AgentTurn, options: {
+  preferredMode?: 'accept-edits' | 'auto'; onSession: (id: string) => void
   cwd: string; defaultModel?: string; systemPromptAppend?: string; fake: boolean; observer?: PromptObserver
 }) {
   const { client, generation, version } = worker
@@ -12,12 +13,18 @@ export async function setupWorkerSession(worker: Worker, turn: AgentTurn, option
   const candidate = turn.continuation?.activation.sessionId
   const expected = turn.continuation?.expected
   if (candidate && (!expected || expected.providerVersion !== version)) throw new Error('worker_resume_provider_changed')
+  const mode: { confirmed?: string; invalid: boolean } = { invalid: false }
   const config = {
     ...turn.config, model: candidate ? expected?.model : turn.config?.model ?? options.defaultModel,
     thoughtLevel: candidate ? expected?.thought : turn.config?.thoughtLevel,
     routeModel: candidate ? expected?.route : turn.routeModel,
-    providerVersion: version, systemPromptAppend,
-    onSession: observer && ((sessionId: string) => observePrompt(observer, { kind: 'session', invocationId: turn.invocationId, sessionId, processGeneration: generation, providerVersion: version })),
+    providerVersion: version, systemPromptAppend, preferredMode: options.preferredMode,
+    onSession(sessionId: string) {
+      options.onSession(sessionId)
+      worker.sessionModes.set(sessionId, mode)
+      if (observer) observePrompt(observer, { kind: 'session', invocationId: turn.invocationId, sessionId, processGeneration: generation, providerVersion: version })
+    },
+    onModeConfirmed(modeId: string) { mode.confirmed = modeId },
     mcpServers: turn.mcpServers, signal: turn.signal, requireMode: options.fake ? undefined : true,
   }
   const cwd = turn.cwd ?? options.cwd

@@ -7,8 +7,8 @@ import { waitAtGate } from './gate.ts'
 import { incoming, send, sendError } from './wire.ts'
 import { authSimulation, fakeAuthenticate, fakeAuthMethods, isSignedIn, runFakeLogin, setAuthState } from './auth.ts'
 import { runFakeUsage } from './usage.ts'
-import { requireProfile } from './profile.ts'
-import { configOptions, modeParams, modelParams, notifyConfig } from './acp-config.ts'
+import { requireProfile, setGeminiDir } from './profile.ts'
+import { advertisedModes, configOptions, modeParams, modelParams, notifyConfig } from './acp-config.ts'
 import { createSessionStore } from './session-store.ts'
 import type { Session } from './session-store.ts'
 import { executePrompt } from './execute-prompt.ts'
@@ -26,6 +26,7 @@ const outcomeSchema = z.object({
 
 type PermissionResponse = z.infer<typeof outcomeSchema>
 let scenario: Scenario
+let geminiDir: string | undefined
 let login = false
 let routerAgent = false
 let zeroToolAgent = false
@@ -41,9 +42,12 @@ try {
     throw new Error('Error: flags provided but not defined: -mode')
   }
   const { values } = parseArgs({ args: process.argv.slice(3), options: {
+    'gemini-dir': { type: 'string' },
     'include-default-customizations': { type: 'string' },
     sandbox: { type: 'boolean' }, stdio: { type: 'boolean' }, agent: { type: 'string' }, login: { type: 'boolean' },
   } })
+  geminiDir = values['gemini-dir']
+  setGeminiDir(geminiDir)
   const customizations = values['include-default-customizations']
   if (customizations !== undefined && !['true', 'false'].includes(customizations)) throw new Error('Invalid default-customizations flag')
   const scoped = customizations === 'false'
@@ -68,7 +72,7 @@ async function refreshScenario() {
   if (!process.env.FAKE_AGY_SCENARIO) return
   scenario = await readScenario(process.env.FAKE_AGY_SCENARIO, process.env.FAKE_AGY_SCENARIO_JSON, false)
 }
-const sessions = createSessionStore(() => scenario, routerAgent, zeroToolAgent)
+const sessions = createSessionStore(() => scenario, routerAgent, zeroToolAgent, geminiDir)
 const active = new Map<string, { controller: AbortController; stuckCancel: boolean }>()
 const pending = new Map<RpcId, (result: unknown) => void>()
 let initialized = false
@@ -154,7 +158,7 @@ for await (const message of incoming()) {
   if (method === 'session/set_mode') {
     const parsed = modeParams.safeParse(params)
     const session = parsed.success ? sessions.get(parsed.data.sessionId) : undefined
-    if (!parsed.success || !session) {
+    if (!parsed.success || !session || !advertisedModes(scenario).includes(parsed.data.modeId)) {
       sendError(id, -32602, 'Unknown session or mode')
       continue
     }
@@ -166,7 +170,7 @@ for await (const message of incoming()) {
       catch { sendError(id, -32603, 'Session configuration could not be saved'); continue }
     }
     send({ id, result: {} })
-    if (changed && scenario.modeConfirmation) send({ method: 'session/update', params: {
+    if ((changed || modeId === 'auto') && scenario.modeConfirmation) send({ method: 'session/update', params: {
       sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId: modeId },
     } })
     continue

@@ -1,5 +1,6 @@
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { access, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { uploadedAttachmentSchema, v2CapabilitiesSchema } from '@hachimi/protocol'
@@ -14,6 +15,12 @@ it('provisions and runs local ACP with two slots, attachments and durable unknow
   const fixture = await workbenchFixture()
   try {
     const { root, executable, environment } = fixture.isolation
+    const data = join(root, 'data')
+    await mkdir(data)
+    fixture.isolation.database = join(data, 'hachimi.sqlite')
+    const keys = join(root, 'vault.keys.json')
+    await writeFile(keys, JSON.stringify({ currentKeyId: 'fixture', keys: { fixture: randomBytes(32).toString('base64') } }), { mode: 0o600 })
+    const sibling = join(fixture.isolation.workspace, '.hachimi-worker', randomUUID())
     const home = join(root, 'agy-home')
     const settingsDir = join(home, '.gemini/antigravity-cli')
     await mkdir(settingsDir, { recursive: true })
@@ -42,9 +49,24 @@ it('provisions and runs local ACP with two slots, attachments and durable unknow
       ] },
     ] }
     const script = `import { join as fixtureJoin } from 'node:path'
+import { closeSync as fixtureClose, constants as fixtureFlags, openSync as fixtureOpen, readFileSync as fixtureRead, writeFileSync as fixtureWrite } from 'node:fs'
 const cwd = process.cwd()
+if (process.argv.includes('--gemini-dir')) {
+  const geminiDir = process.argv[process.argv.indexOf('--gemini-dir') + 1]
+  const userSettings = fixtureJoin(process.env.HOME, '.gemini/settings.json')
+  fixtureWrite(userSettings, JSON.stringify({ cwd }))
+  const blocked = ${JSON.stringify([keys, fixture.isolation.database, join(settingsDir, 'antigravity-oauth-token'), join(sibling, 'marker')])}.map(path => {
+    return [fixtureFlags.O_RDONLY, fixtureFlags.O_WRONLY].map(flags => {
+      try { fixtureClose(fixtureOpen(path, flags)); return 'allowed' } catch (error) { return error.code }
+    })
+  })
+  fixtureWrite(fixtureJoin(cwd, 'environment.json'), JSON.stringify({
+    home: process.env.HOME, geminiDir, blocked, settings: JSON.parse(fixtureRead(userSettings, 'utf8')),
+  }))
+  process.env.FAKE_AGY_REQUIRE_PROFILE = '1'
+}
 if (!cwd.endsWith('/router-empty')) {
-  process.env.FAKE_AGY_SCENARIO_JSON = ${JSON.stringify(JSON.stringify(scenario))}
+  process.env.FAKE_AGY_SCENARIO_JSON = ${JSON.stringify(JSON.stringify({ ...scenario, writeGenMetadata: true }))}
   process.env.FAKE_AGY_DUMP = fixtureJoin(cwd, 'local-dump.json')
   process.env.FAKE_AGY_GATE_DIR = cwd
   process.env.FAKE_AGY_WIRE_LOG = fixtureJoin(cwd, 'local-dump.json.wire')
@@ -56,9 +78,11 @@ if (!cwd.endsWith('/router-empty')) {
     fixture.isolation.executable = executable + '.mjs'
     await writeFile(fixture.isolation.executable, '#!' + process.execPath + '\n' + script + code, { mode: 0o700 })
     const options = {
-      localMode: true, isolated: false, fakeAgy: undefined, localAgyHome: home, requireAgyProfile: true, heartbeat: false,
+      localMode: true, vaultKeysPath: keys, isolated: false, fakeAgy: undefined, localAgyHome: home, requireAgyProfile: true, heartbeat: false,
     } as const
     await fixture.start(undefined, options)
+    await mkdir(sibling, { recursive: true })
+    await writeFile(join(sibling, 'marker'), randomUUID())
     using db = openDatabase(fixture.isolation.database)
     const cwdFor = (id: string) => String(db.prepare(`
       SELECT b.cwd FROM task_chain_turns m JOIN session_bindings b ON b.chain_id=m.chain_id
@@ -66,7 +90,7 @@ if (!cwd.endsWith('/router-empty')) {
     `).get(id)?.cwd)
     const reached = (id: string, name: string) => access(join(cwdFor(id), name + '.reached')).then(() => true, () => false)
     const profile = '.gemini/config/agents/hachimi-workbench.md'
-    const scopedHome = join(root, 'workbench-home')
+    const scopedHome = join(data, 'workbench-home')
     expect(await readFile(join(scopedHome, '.gemini/config/hooks.json'), 'utf8')).toContain('hachimi-workbench-gate.mjs')
     await expect(readFile(join(home, '.gemini/config/hooks.json'))).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(readFile(join(home, profile), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
@@ -99,8 +123,24 @@ if (!cwd.endsWith('/router-empty')) {
       { outcome: 'selected', optionId: 'local-session-allow' })
     expect(resolved.status).toBe(200)
     await expect.poll(() => reached(secondWorker.id, 'local-second'), poll).toBe(true)
+    if (process.platform === 'darwin') {
+      const cwd = cwdFor(secondWorker.id)
+      const receipt = JSON.parse(await readFile(join(cwd, 'environment.json'), 'utf8'))
+      expect(receipt).toMatchObject({ home: await realpath(home), settings: { cwd }, blocked: Array(4).fill(['EPERM', 'EPERM']) })
+      expect(JSON.parse(await readFile(join(home, '.gemini/settings.json'), 'utf8'))).toEqual({ cwd })
+      expect(receipt.geminiDir).not.toBe(join(receipt.home, '.gemini'))
+      expect(await readdir(join(dirname(receipt.geminiDir), '.fake-agy/sessions'))).toHaveLength(1)
+      expect(await readdir(join(receipt.geminiDir, 'antigravity-cli/conversations'))).toContainEqual(expect.stringMatching(/\.db$/u))
+      await expect(access(join(home, '.fake-agy'))).rejects.toMatchObject({ code: 'ENOENT' })
+    }
     await writeFile(join(cwdFor(firstWorker.id), 'local-first.release'), '')
     await expect.poll(async () => (await fixture.workerFor(first.turn.id)).executionStatus, poll).toBe('completed')
+    if (process.platform === 'darwin') {
+      expect(db.prepare(`
+        SELECT a.capture, c.gen_rowid FROM usage_attempts a JOIN usage_calls c ON c.attempt_id=a.id
+        WHERE a.turn_id=? AND a.role='worker'
+      `).all(firstWorker.id)).toContainEqual({ capture: 'read', gen_rowid: 1 })
+    }
     const wire = (await Promise.all([firstWorker.id, secondWorker.id].map((id) => readFile(join(cwdFor(id), 'local-dump.json.wire'), 'utf8')))).join('')
     const sessions = wire.trim().split('\n').map((line) => JSON.parse(JSON.parse(line).line))
       .filter((frame) => frame.method === 'session/new')

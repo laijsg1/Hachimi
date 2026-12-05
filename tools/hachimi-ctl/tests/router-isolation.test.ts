@@ -8,7 +8,7 @@ import { launchAcpProcess } from '../../../apps/server/src/acp/process-launcher.
 import { RouterAcpExecutor } from '../../../apps/server/src/acp/router-acp-executor.ts'
 import { agyCliDir, routerTokenName } from '../../../apps/server/src/acp/router-credentials.ts'
 import { enforcesRouterSupervisorLabel } from '../../../apps/server/src/acp/router-vps.ts'
-import { macRouterProfile, prepareRouterCwd, readRouterAgentProfile, routerSeatbeltProfile } from '../../../apps/server/src/acp/router-profile.ts'
+import { macRouterProfile, prepareRouterCwd, readRouterAgentProfile, routerGatePath, routerSeatbeltProfile } from '../../../apps/server/src/acp/router-profile.ts'
 import { createRouterCoordServer } from '../../../apps/server/src/services/router-coord-server.ts'
 import { createAgyAuth } from '../../../apps/server/src/services/agy-auth.ts'
 import { createMemoryBudget, gatewayReserveBytes } from '../../../apps/server/src/services/memory-budget.ts'
@@ -110,7 +110,9 @@ it('installs and refreshes firewall rules, rejects overlapping ports and removes
 it('leaves real ACP fail-closed without a matching signature or platform boundary', async () => {
   const f = await createIsolation()
   try {
-    const base = { HACHIMI_AUTH_TOKEN: 'smoke', HACHIMI_DATABASE: f.database, HACHIMI_WORKSPACE: f.workspace,
+    const data = join(f.root, 'data')
+    await mkdir(data)
+    const base = { HACHIMI_DATA_DIR: data, HACHIMI_AUTH_TOKEN: 'smoke', HACHIMI_DATABASE: f.database, HACHIMI_WORKSPACE: f.workspace,
       HACHIMI_AGY: f.executable, HACHIMI_AGY_HOME: f.environment.HOME, HACHIMI_LOCAL_MODE: '1', HACHIMI_ROUTER_MODEL_COORDINATION: 'true' }
     for (const env of [
       base, { ...base, HACHIMI_ROUTER_VERIFIED: 'true' },
@@ -127,7 +129,7 @@ it('leaves real ACP fail-closed without a matching signature or platform boundar
   } finally { await f.cleanup() }
 })
 
-async function sandboxCommand(directory: string, home: string, cwd: string, executable: string, port: number, args: string[], deniedPorts: readonly number[] = []) {
+async function sandboxCommand(directory: string, home: string, cwd: string, executable: string, port: number, args: string[], deniedPorts: readonly number[] = [], stdin?: string) {
   const profile = join(directory, 'probe.sb')
   await writeFile(profile, routerSeatbeltProfile(executable, cwd, home, port, undefined, deniedPorts), { mode: 0o600 })
   const child = launchAcpProcess({ executable, args, cwd, home, seatbeltProfile: profile }, true)
@@ -135,7 +137,7 @@ async function sandboxCommand(directory: string, home: string, cwd: string, exec
   let errors = ''
   child.stdout.on('data', (chunk: Buffer) => { output += chunk.toString() })
   child.stderr.on('data', (chunk: Buffer) => { errors += chunk.toString() })
-  child.stdin.end()
+  child.stdin.end(stdin)
   const timeout = addAbortListener(AbortSignal.timeout(3000), () => { void child.stop() })
   try { return { ...await child.closed, output, errors } }
   finally { timeout[Symbol.dispose](); await child.stop() }
@@ -147,19 +149,21 @@ it.skipIf(!mac)('enables the signed Mac channel and closes it on binary or empty
     const home = await realpath(f.environment.HOME)
     await mkdir(agyCliDir(home), { recursive: true, mode: 0o700 })
     await writeFile(join(agyCliDir(home), routerTokenName), synthetic, { mode: 0o600 })
-    const platform = { directory: f.root, sourceHome: home, workerMode: 'local' as const, executable: f.executable }
+    const data = join(f.root, 'data')
+    await mkdir(data)
+    const platform = { directory: data, sourceHome: home, workerMode: 'local' as const, executable: f.executable }
     await expect(prepareRouterChannel({ ...platform, port: 8787, reservedPorts: [8787] })).rejects
       .toThrow('router_platform_unavailable')
     const probe = await prepareRouterChannel(platform)
     await probe.coord.close()
     const gateway = await createGateway(gatewayOptions({
       HACHIMI_AGY: f.executable, HACHIMI_AGY_HOME: home, HACHIMI_LOCAL_MODE: '1',
-      HACHIMI_AUTH_TOKEN: synthetic, HACHIMI_DATABASE: f.database, HACHIMI_WORKSPACE: f.workspace,
+      HACHIMI_DATA_DIR: data, HACHIMI_AUTH_TOKEN: synthetic, HACHIMI_DATABASE: f.database, HACHIMI_WORKSPACE: f.workspace,
       HACHIMI_ROUTER_VERIFIED: 'true', HACHIMI_ROUTER_VERIFIED_FINGERPRINT: probe.fingerprint,
     }))
     try {
       expect((await gateway.workbenchCapabilities(false)).routerModelCoordinationEnabled).toBe(true)
-      const cwd = join(f.root, 'router-empty')
+      const cwd = join(data, 'router-empty')
       await chmod(cwd, 0o755)
       try { expect((await gateway.workbenchCapabilities(false)).routerModelCoordinationEnabled).toBe(false) }
       finally { await chmod(cwd, 0o555) }
@@ -212,6 +216,31 @@ it.skipIf(!mac)('enforces read and loopback boundaries in a real macOS Seatbelt 
     expect(await readFile(outside, 'utf8')).toBe('external-canary')
   } finally {
     await Promise.all([coord.close(), f.cleanup(), new Promise<void>((resolve) => denied.close(() => resolve()))])
+  }
+})
+
+it.skipIf(!mac)('runs the Node router gate under macOS Seatbelt with dynamic library access', async () => {
+  const f = await createIsolation()
+  const coord = await createRouterCoordServer()
+  try {
+    const root = await realpath(f.root)
+    const cwd = await prepareRouterCwd(root)
+    const home = join(root, 'router-home')
+    await mkdir(home, { mode: 0o700 })
+    const node = await realpath(process.execPath)
+    const gate = routerGatePath()
+    const allow = await sandboxCommand(root, home, cwd, node, coord.port, [gate], [], JSON.stringify({
+      hookEventName: 'PreToolUse', toolCall: { name: 'mcp_hachimi_coord_dispatch_worker', args: {} },
+    }))
+    expect(allow).toMatchObject({ code: 0, errors: '', output: '{"decision":"allow"}\n' })
+    const deny = await sandboxCommand(root, home, cwd, node, coord.port, [gate], [], JSON.stringify({
+      hookEventName: 'PreToolUse', toolCall: { name: 'run_command', args: { command: 'id' } },
+    }))
+    expect(deny.code).toBe(0)
+    expect(deny.errors).toBe('')
+    expect(JSON.parse(deny.output)).toMatchObject({ decision: 'deny', reason: expect.any(String) })
+  } finally {
+    await Promise.all([coord.close(), f.cleanup()])
   }
 })
 

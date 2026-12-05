@@ -22,18 +22,18 @@ const cache = socketCount >= 2 ? createSessionCache(await prepareSessionCacheRoo
 await cache?.purge()
 const workerPrompt = cache && await readWorkbenchPromptBody()
 const credentialHome = '/var/lib/hachimi/agent'
-const cacheBoundary = cache && workerPrompt ? linuxWorkerCache(linuxWorkerLauncher(options), cache, credentialHome, workerPrompt, 'scoped') : undefined
+const workerBase = { ...options, home: credentialHome }
+const cacheBoundary = cache && workerPrompt ? linuxWorkerCache(linuxWorkerLauncher(workerBase), cache, credentialHome, workerPrompt, 'scoped') : undefined
 const scoped = socketCount >= 2 ? createExecutorServer({ ...options, args: scopedWorkerArgs },
   true, port, undefined, cacheBoundary) : undefined
 const auth = socketCount >= 3 ? createAuthSocket(createAuthExecutor(options, {
   syncRouterToken: (signedIn) => syncVpsRouterToken('/var/lib/hachimi/agent', signedIn),
 })) : undefined
 
-const projectRoots = process.env.HACHIMI_PROJECT_ROOTS
-const projectRuntime = process.env.HACHIMI_PROJECT_RUNTIME
-const projects = socketCount === 4 && cache && workerPrompt ? createExecutorServer(options, true, port,
-  linuxProjectExecutor(options, projectRoots, projectRuntime),
-  linuxWorkerCache(linuxWorkerLauncher(options, projectRoots, projectRuntime), cache, credentialHome, workerPrompt, 'project')) : undefined
+const launchProject = socketCount === 4 && linuxWorkerLauncher(workerBase, process.env.HACHIMI_PROJECT_ROOTS, process.env.HACHIMI_PROJECT_RUNTIME)
+const projects = launchProject && cache && workerPrompt ? createExecutorServer(options, true, port,
+  linuxProjectExecutor(launchProject),
+  linuxWorkerCache(launchProject, cache, credentialHome, workerPrompt, 'project')) : undefined
 
 function stop() {
   close()

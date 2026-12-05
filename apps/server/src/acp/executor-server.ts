@@ -74,7 +74,7 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
       const usage = await acceptUsageProtocol(socket)
       const launch = project?.options ?? options
       if (launch.workerActivation && !usage) throw new Error('worker_cache_requires_usage_transport')
-      const storage = usage ? generationStorage(childEnvironment(launch).HOME) : undefined
+      const storage = usage ? generationStorage(launch.home ?? childEnvironment(launch).HOME) : undefined
       const worker = launchAcpProcess(launch, true)
       const { input, output } = scopedWorkerWire(scoped ? options.cwd : undefined, brokerPort, project?.scope, launch.workerActivation)
       if (output) {

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { z } from 'zod'
-import { configOptions, modeIds, modelIds, notifyConfig, thoughtLevels } from './acp-config.ts'
+import { advertisedModes, configOptions, modeIds, modelIds, notifyConfig, thoughtLevels } from './acp-config.ts'
 import { mountMcp } from './mcp.ts'
 import type { Scenario } from './scenario.ts'
 import { createGenerationWriter } from './generation-db.ts'
@@ -33,8 +33,9 @@ export type Session = z.infer<typeof stored> & {
   mcp: Awaited<ReturnType<typeof mountMcp>>
 }
 
-export function createSessionStore(currentScenario: () => Scenario, routerAgent: boolean, zeroToolAgent: boolean) {
-  const directory = Promise.all([realpath(homedir()), realpath(userInfo().homedir)])
+export function createSessionStore(currentScenario: () => Scenario, routerAgent: boolean, zeroToolAgent: boolean, geminiDir?: string) {
+  const storageRoot = geminiDir === undefined ? homedir() : dirname(geminiDir)
+  const directory = geminiDir !== undefined ? join(storageRoot, '.fake-agy', 'sessions') : Promise.all([realpath(storageRoot), realpath(userInfo().homedir)])
     .then(([home, accountHome]) => home === accountHome ? undefined : join(home, '.fake-agy', 'sessions'))
     .catch(() => undefined)
   const live = new Map<string, Session>()
@@ -138,7 +139,7 @@ export function createSessionStore(currentScenario: () => Scenario, routerAgent:
         }
         if (scenario.writeGenMetadata) {
           if (!await directory) throw new Error('Generation metadata requires an isolated HOME')
-          session.writeGeneration = await createGenerationWriter(homedir(), sessionId)
+          session.writeGeneration = await createGenerationWriter(storageRoot, sessionId)
         }
         if (!restoredId) await save(session, [])
       } catch { return sendError(id, -32603, 'Session could not be saved') }
@@ -149,7 +150,7 @@ export function createSessionStore(currentScenario: () => Scenario, routerAgent:
       notifyConfig(sessionId, session, scenario, routerAgent)
       send({ id, result: {
         ...(!restoredId && { sessionId }),
-        ...(scenario.sessionMode !== 'unconfirmed' && { modes: { currentModeId: session.mode, availableModes: modeIds.map((mode) => ({ id: mode, name: mode })) } }),
+        ...(scenario.sessionMode !== 'unconfirmed' && { modes: { currentModeId: session.mode, availableModes: advertisedModes(scenario).map((mode) => ({ id: mode, name: mode })) } }),
         ...((session.model === null || !(routerAgent && scenario.routerHideConfig)) && { configOptions: configOptions(session, scenario, routerAgent) }),
         _meta: { antigravity: { tier: fakeTier }, ...(mcpServers.length && { 'hachimi/mcp': mcp.report }) },
       } })

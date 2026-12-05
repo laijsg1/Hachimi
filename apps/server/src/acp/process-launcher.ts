@@ -32,10 +32,12 @@ export type LaunchOptions = {
   executable: string
   args: readonly string[]
   cwd: string
+  preferredMode?: 'accept-edits' | 'auto'
   defaultModel?: string
-  environment?: Partial<Record<typeof baseEnvKeys[number], string>>
+  environment?: Partial<Record<typeof baseEnvKeys[number] | 'TMPDIR', string>>
   projectEnvironment?: NodeJS.ProcessEnv
   home?: string
+  envHome?: string
   fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir: string; toolBudget?: string; wireLog?: string }
   stderrLogPath?: string
   executorSocket?: string
@@ -51,14 +53,15 @@ export type LaunchOptions = {
 
 export function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
-  const source = options.environment ?? process.env
+  const source: NodeJS.ProcessEnv = options.environment ?? process.env
   for (const key of baseEnvKeys) {
     if (source[key] !== undefined) env[key] = source[key]
   }
-  if (options.home !== undefined) env.HOME = options.home
+  if (options.envHome !== undefined) env.HOME = options.envHome
+  else if (options.home !== undefined) env.HOME = options.home
   if (options.seatbeltProfile || options.routerProxy) {
     env.PATH = options.projectWorker ? env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin' : '/usr/bin:/bin'
-    env.TMPDIR = options.home
+    env.TMPDIR = options.envHome === undefined ? options.home : source.TMPDIR ?? tmpdir()
     if (options.projectWorker && !options.projectEnvironment) env.GIT_CONFIG_NOSYSTEM = '1'
     if (!options.fakeAgy) {
       delete env.FAKE_AGY_AUTH_DIR
@@ -193,7 +196,7 @@ export async function launchManagedAcpProcess(
   const directory = await mkdtemp(join(tmpdir(), 'hachimi-worker-'))
   const path = join(directory, 'worker.sock')
   const environment = childEnvironment(options)
-  const usageSource = localPromptUsage(environment.HOME)
+  const usageSource = localPromptUsage(options.home ?? environment.HOME)
   const supervisor = spawn(process.execPath, [fileURLToPath(import.meta.url), path], {
     cwd: options.cwd,
     env: environment,
