@@ -64,21 +64,23 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     if (stream.published === undefined) publishPreview()
     else previewTimer ??= setTimeout(publishPreview, 80).unref()
   }
-  function operation(id: string, target: string | null, status: 'dispatched_unknown' | 'succeeded' | 'failed', confirmObserved = false) {
-    const receipt = recordOperation(db, task, id, target, status, Date.now(), confirmObserved)
+  function operation(id: string, target: string | null, status: 'dispatched_unknown' | 'succeeded' | 'failed', options: { confirmObserved?: boolean; allowCancelling?: boolean } = {}) {
+    const receipt = recordOperation(db, task, id, target, status, Date.now(), options)
     if (receipt) ctx.events.persistent({ type: 'receipt.updated', sessionId: task.sessionId, receipt })
     return Boolean(receipt)
   }
-  function observeOperation(update: Parameters<Parameters<AgentExecutor['execute']>[0]['onUpdate']>[0]) {
+  function observeOperation(update: Parameters<Parameters<AgentExecutor['execute']>[0]['onUpdate']>[0], tools: Pick<ReturnType<typeof mountWorkerTools>, 'governs'> | undefined) {
     if (!('toolCallId' in update)) return
     const { toolCallId: id, status } = update
+    const name = collapser.toolIdentity(update.sessionId, id)?.name
+    if (name?.startsWith('mcp_') && tools?.governs(name)) return
     if (!reportedOperations.has(id) && !writeKinds.has(collapser.toolKind(update.sessionId, id))) return
     if (status === 'in_progress' || status === 'completed' || status === 'failed') {
       if (!reportedOperations.has(id)) {
         reportedOperations.add(id)
-        operation(id, null, 'dispatched_unknown')
+        operation(id, null, 'dispatched_unknown', { allowCancelling: true })
       }
-      if (status === 'completed' || status === 'failed') operation(id, null, status === 'completed' ? 'succeeded' : status)
+      if (status === 'completed' || status === 'failed') operation(id, null, status === 'completed' ? 'succeeded' : status, { allowCancelling: true })
     }
   }
 
@@ -88,7 +90,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
       onDrainingUpdate(update) {
         collapser.consumeUpdate(update)
         traceWebTool(update)
-        observeOperation(update)
+        observeOperation(update, tools())
       },
       onUpdate(update) {
         const now = Date.now()
@@ -104,7 +106,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
           syncDirectory(directory ?? findTaskThread(db, task.sessionId)?.cwd ?? project.cwd)
         }
         traceWebTool(update)
-        observeOperation(update)
+        observeOperation(update, tools())
         if (event.type === 'text') {
           if (resultBytes < maxResultBytes) {
             const chunk = event.text.slice(0, maxResultBytes - resultBytes)
@@ -131,7 +133,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
         if (allow && tool && tools()?.governs(tool)) return allow
         const { kind: actualKind, presentation: permission } = collapser.classifyPermission(request)
         const beforeAllow = writeKinds.has(actualKind) ? () => {
-          const recorded = operation(toolCallId, permission.targetSummary, 'dispatched_unknown', reportedOperations.has(toolCallId))
+          const recorded = operation(toolCallId, permission.targetSummary, 'dispatched_unknown', { confirmObserved: reportedOperations.has(toolCallId) })
           if (recorded) reportedOperations.add(toolCallId)
           return recorded
         } : undefined

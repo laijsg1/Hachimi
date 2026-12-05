@@ -845,6 +845,7 @@ it('persists OAuth refresh_token only in Vault, silently refreshes on expiry/401
   expect((await send('initialize', { protocolVersion: '2025-06-18' })).status).toBe(200)
   expect((await send('notifications/initialized')).status).toBe(202)
 
+  const pendingGrant = mcp.prepareGrant(id, { tools: [{ name: 'read_record', granted: true }] })
   // Expire initial access_token on upstream and make the next refresh return short expires_in=10
   upstream.policy.expectedAccessToken = upstream.policy.nextAccessToken
   upstream.policy.expiresIn = 10
@@ -911,6 +912,9 @@ it('persists OAuth refresh_token only in Vault, silently refreshes on expiry/401
   expect(mcpCallsDuringProactive.every(({ authorization }) => authorization === 'Bearer ' + canary + '-proactive')).toBe(true)
   expect(vault.status().records).toHaveLength(2)
   expect(friendlyFailureReason('apps_mcp_auth_required')).toContain('重新授权或改用 API Key')
+  const rotated = listAppRecords(db, 'mcp')[0] as { credential: unknown }
+  pendingGrant.run()
+  expect(listAppRecords(db, 'mcp')[0]).toMatchObject({ credential: rotated.credential })
 })
 
 it('surfaces apps_mcp_auth_required and marks reconnect_required when refresh fails or server lacks refresh_token', async () => {
@@ -970,6 +974,30 @@ it('surfaces apps_mcp_auth_required and marks reconnect_required when refresh fa
   upstream.policy.expectedAccessToken = 'rotated-elsewhere'
   await expect(mcp.test(second.id)).rejects.toThrow('apps_mcp_auth_required')
   expect(mcp.list().servers.find((s) => s.id === second.id)).toMatchObject({ enabled: false, status: 'reconnect_required' })
+})
+
+it.each(['grant', 'replace', 'replace during 401'])('merges or discards an in-flight refresh on %s', async (race) => {
+  const { mcp, complete, upstream, db, vault } = await fixture()
+  upstream.policy.issueRefreshToken = true
+  upstream.policy.grantTypesSupported = ['authorization_code', 'refresh_token']
+  const { id } = mcp.create({ label: 'Race', endpoint: upstream.endpoint })
+  const start = await mcp.startOauth(id)
+  await complete(upstream.mcpCallback(start.authorizeUrl).href)
+  await mcp.test(id)
+  upstream.policy.expectedAccessToken = upstream.policy.nextAccessToken
+  upstream.policy.refreshRevoked = race === 'replace during 401'
+  upstream.policy.beforeRefresh = () => {
+    if (race === 'grant') mcp.grant(id, { tools: [{ name: 'write_record', granted: false }] })
+    else mcp.patch(id, { credential: { header: 'X-Api-Key', value: sampleKey } })
+  }
+  await expect(mcp.test(id)).rejects.toThrow('apps_connection_changed')
+  if (race === 'grant') {
+    expect(vault.status().records).toHaveLength(2)
+    expect((await mcp.test(id)).tools.find(t => t.name === 'write_record')?.granted).toBe(false)
+  } else {
+    expect(listAppRecords(db, 'mcp')[0]).toMatchObject({ credentialHeader: 'x-api-key', status: 'draft' })
+    expect(vault.status().records).toHaveLength(1)
+  }
 })
 
 it('switches an OAuth MCP server to API key mode via set_mcp_credential and mcp.patch without leaking secrets or leaving refresh tokens', async () => {

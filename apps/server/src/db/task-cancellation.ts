@@ -20,13 +20,14 @@ export function cancelTaskInTransaction(db: DatabaseSync, sessionId: string, id:
   if ((workerOnly && old.source !== 'worker') || (instruction && old.source === 'router')) return
   const seq = options.sourceMessageSeq ?? null
   if (instruction && seq !== null && seq <= workerStopWatermark(db, id)) return
-  if (old.executionStatus === 'cancelling' && old.source !== 'worker') return
+  const manualRoutineStop = old.source === 'routine' && !instruction && !watchdogReason
+  if (old.executionStatus === 'cancelling' && old.source !== 'worker' && !manualRoutineStop) return
   if (instruction) {
     db.prepare(`
       INSERT INTO steer_queue(id,target_turn_id,expected_generation,instruction,kind,status,created_at_ms,updated_at_ms,source_message_seq)
       VALUES (?,?,?,?,?,'pending',?,?,?)
     `).run(randomUUID(), id, generation, instruction, kind, now, now, seq)
-  } else if (old.source === 'worker' && !watchdogReason) {
+  } else if ((old.source === 'worker' || manualRoutineStop) && !watchdogReason) {
     db.prepare(`UPDATE steer_queue SET status='cancelled', updated_at_ms=?
       WHERE target_turn_id=? AND expected_generation=? AND status='pending'`).run(now, id, generation)
     // Manual stops cover every source already admitted at the time of the click.

@@ -168,15 +168,15 @@ export function rebindWorkerDelivery(db: DatabaseSync, prior: BindingFence, task
 }
 
 export function startWorkerDelivery(db: DatabaseSync, lease: BindingFence, setup: {
-  sessionId: string; providerVersion: string | null; model: string | null; thought: string | null
+  path?: 'new' | 'resume'; sessionId: string; providerVersion: string | null; model: string | null; thought: string | null
 }) {
   return transaction(db, () => {
     if (!db.prepare(`
       UPDATE session_bindings SET agy_session_id=?,provider_version=?,negotiated_model=?,thought_level=?
       WHERE ${matches} AND status='busy' AND ${running} RETURNING home_scope
     `).get(setup.sessionId, setup.providerVersion, setup.model, setup.thought, ...owner(lease))) return false
-    const result = db.prepare("UPDATE session_deliveries SET state='sending' WHERE id=? AND fence=? AND state='prepared'")
-      .run(lease.deliveryId, lease.fence)
+    const result = db.prepare("UPDATE session_deliveries SET state='sending',target_json=json_set(target_json,'$.setupPath',?) WHERE id=? AND fence=? AND state='prepared'")
+      .run(setup.path === 'resume' ? 'resume' : 'new', lease.deliveryId, lease.fence)
     if (result.changes !== 1) throw new Error('session_delivery_start_conflict')
     return true
   })
@@ -215,7 +215,7 @@ function releaseBinding(db: DatabaseSync, lease: BindingFence, ready: boolean, r
 export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: string, overrideReason?: string) {
   if (task.source !== 'worker' || !taskChainSchemaAvailable(db)) return
   const row = db.prepare(`
-    SELECT b.*,d.id AS delivery_id,d.state AS delivery_state,EXISTS (
+    SELECT b.*,d.id AS delivery_id,d.state AS delivery_state,json_extract(d.target_json,'$.setupPath') AS setup_path,EXISTS (
       SELECT 1 FROM operation_receipts r WHERE r.turn_id=d.turn_id AND r.generation=d.generation AND r.status='dispatched_unknown'
     ) AS operation_unconfirmed FROM session_bindings b JOIN session_deliveries d
       ON d.home_scope=b.home_scope AND d.fence=b.version AND d.turn_id=b.owner_turn_id
@@ -230,7 +230,7 @@ export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: str
   const sent = row.delivery_state === 'sending'
   const operationUnconfirmed = Boolean(row.operation_unconfirmed)
   const ready = sent && typeof row.last_process_id === 'string' && typeof row.negotiated_model === 'string'
-    && row.invalidation_reason === null && !operationUnconfirmed && (status === 'completed' || status === 'cancelled')
+    && row.invalidation_reason === null && !operationUnconfirmed && (status === 'completed' || (status === 'cancelled' && row.setup_path === 'resume'))
   const final = !sent ? 'abandoned' : status === 'interrupted_unknown' ? 'unknown' : 'committed'
   db.prepare('UPDATE session_deliveries SET state=? WHERE id=?').run(final, lease.deliveryId)
   const reason = overrideReason ?? (status === 'completed' && operationUnconfirmed ? 'worker_operation_unconfirmed'
@@ -466,8 +466,9 @@ export function workerCapsule(db: DatabaseSync, chain: string, task: TurnV2, inc
 
 export function committedWorkerMemoryRevision(db: DatabaseSync, homeScope: string) {
   return Number(db.prepare(`
-    SELECT json_extract(target_json,'$.revision') AS revision FROM session_deliveries
-    WHERE home_scope=? AND state='committed' ORDER BY rowid DESC LIMIT 1
+    SELECT json_extract(d.target_json,'$.revision') AS revision FROM session_deliveries d
+    JOIN turns t ON t.id=d.turn_id AND t.generation=d.generation
+    WHERE d.home_scope=? AND d.state='committed' AND t.execution_status='completed' ORDER BY d.rowid DESC LIMIT 1
   `).get(homeScope)?.revision ?? 0)
 }
 

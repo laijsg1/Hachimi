@@ -98,7 +98,7 @@ it('A4c: continues a settled main-line Worker chain via session/resume and falls
   expect(JSON.stringify(coldPrompt?.params?.prompt)).toContain('worker-handoff')
 }, 25_000)
 
-it('E: verifies append_worker, cancels gen 1 cleanly, resumes gen 2 on same chain, and invalidates gen 1 bearer (401)', async () => {
+it('E: verifies append_worker, cancels cold gen 1 cleanly, starts gen 2 on same chain, and invalidates gen 1 bearer (401)', async () => {
   const apns = await localApns((_req, res) => answerApns(res, 200))
   const upstream = await serveTls((_req, res) => {
     res.end(JSON.stringify({ result: { content: [{ type: 'text', text: 'upstream-ok' }] } }))
@@ -182,7 +182,9 @@ it('E: verifies append_worker, cancels gen 1 cleanly, resumes gen 2 on same chai
     expect(db.prepare('SELECT generation FROM turns WHERE id = ?').get(grant2.task)).toEqual({ generation: 2 })
     const binding = db.prepare('SELECT agy_session_id FROM session_bindings WHERE chain_id = ? AND status = \'ready\'').get(c1.chain_id) as { agy_session_id: string }
     const frames = (await wire(wireLog)).filter((f) => f.direction === 'in' && f.params?.sessionId === binding.agy_session_id)
-    expect(frames.filter((f) => f.method === 'session/resume')).toHaveLength(1)
+    expect(frames.filter((f) => f.method === 'session/resume')).toHaveLength(0)
+    expect(db.prepare("SELECT json_extract(d.target_json, '$.setupPath') AS path, b.status FROM session_deliveries d JOIN session_bindings b ON b.home_scope=d.home_scope WHERE d.turn_id=?").get(grant2.task))
+      .toEqual({ path: 'new', status: 'ready' })
     const gen2Prompt = frames.filter((f) => f.method === 'session/prompt').at(-1)?.params?.prompt
     expect(gen2Prompt?.some((b) => b._meta?.['hachimi/context'] === 'append' && b.text === appendExcerpt)).toBe(true)
   } finally {

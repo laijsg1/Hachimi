@@ -344,8 +344,9 @@ it('maps daemon fill outcomes and lost submit responses without replay or secret
       url: origin, documentBaseUri: origin, targetId: 'page', expiresAtMs: Date.now() + 15000 })
     const fill = vi.spyOn(control, 'vaultFill')
     const mcp = browser(async () => evaluation('filled'))
+    const onUnknownSubmit = vi.fn()
     const run = () => fillVaultBrowser(db, vault, mcp, 'browser_fill_vault_login', { credentialId, submitSelector: '#submit' },
-      signal, noOp, { control, scopeId: 's', grantGen: 2 })
+      signal, noOp, { control, scopeId: 's', grantGen: 2 }, onUnknownSubmit)
     for (const [outcome, status, code] of [
       ['stale_context', 409, 'vault_stale_context'], ['origin_mismatch', 403, 'vault_origin_mismatch'],
       ['input_missing', 422, 'vault_browser_input_missing'], ['unknown_outcome', 502, 'vault_unknown_outcome_do_not_retry'],
@@ -358,6 +359,7 @@ it('maps daemon fill outcomes and lost submit responses without replay or secret
     inspect.mockResolvedValueOnce({ tokenId: 'wrong', origin: 'https://different.test', protocol: 'https:',
       url: '', documentBaseUri: '', targetId: 'page', expiresAtMs: Date.now() + 15000 })
     await expect(run()).rejects.toMatchObject({ status: 403 })
+    expect(onUnknownSubmit.mock.calls).toEqual([[], []])
     expect(fill).toHaveBeenCalledTimes(5)
     expect(mcp.callTool).not.toHaveBeenCalled()
   }))

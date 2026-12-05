@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto'
+import { recordOperation } from '../db/steering.ts'
+import type { GatewayEvents } from './gateway-events.ts'
 import type { McpServer } from '@agentclientprotocol/sdk'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
@@ -91,7 +94,7 @@ function blockedByLease(lease: 'manual' | 'busy') {
 const active = new WeakSet<BrokerGrant>()
 
 export async function dispatchDesktop(grant: BrokerGrant, binding: DesktopBinding, { method, params }: BrokerRpc,
-  valid: (grant: BrokerGrant) => boolean, db: ReturnType<typeof openDatabase>, vault: VaultStore) {
+  valid: (grant: BrokerGrant) => boolean, db: ReturnType<typeof openDatabase>, vault: VaultStore, events: GatewayEvents) {
   const check = () => {
     if (!valid(grant)) throw new BrokerError(401, 'broker_grant_invalid')
   }
@@ -112,7 +115,10 @@ export async function dispatchDesktop(grant: BrokerGrant, binding: DesktopBindin
     grant.progress.observe('正在操作云电脑浏览器…')
     grant.onExternalCall()
     if (call.name === 'browser_fill_vault_login' || call.name === 'browser_fill_vault_totp') {
-      return await fillVaultBrowser(db, vault, session, call.name, args, grant.signal, check, binding)
+      return await fillVaultBrowser(db, vault, session, call.name, args, grant.signal, check, binding, () => {
+        const receipt = recordOperation(db, grant.task, randomUUID(), '保险库登录提交', 'dispatched_unknown', Date.now(), { allowCancelling: true })
+        if (receipt) events.persistent({ type: 'receipt.updated', sessionId: grant.task.sessionId, receipt })
+      })
     }
     const result = await session.callTool(call.name, args, grant.signal)
     check()

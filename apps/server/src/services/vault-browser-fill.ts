@@ -103,7 +103,7 @@ function originMatches(pageOrigin: string, siteOrigin: string) {
 
 export async function fillVaultBrowser(db: Db, vault: VaultStore, session: Session, name: 'browser_fill_vault_login' | 'browser_fill_vault_totp',
   args: unknown, signal: AbortSignal, fence: () => void,
-  binding?: { scopeId?: string; grantGen?: number; control?: Pick<DesktopControlClient, 'vaultInspect' | 'vaultFill'> }) {
+  binding?: { scopeId?: string; grantGen?: number; control?: Pick<DesktopControlClient, 'vaultInspect' | 'vaultFill'> }, onUnknownSubmit?: () => void) {
   const { credentialId, ...selectors } = parse(name === 'browser_fill_vault_login' ? loginFillInput : totpFillInput, args)
   vault.assertReady()
   const entry = getVaultEntry(db, credentialId)
@@ -146,11 +146,15 @@ export async function fillVaultBrowser(db: Db, vault: VaultStore, session: Sessi
         if (error.status === 403) throw new BrokerError(403, 'vault_origin_mismatch')
         if (error.status === 422) throw new BrokerError(422, 'vault_browser_input_missing')
       }
-      throw new BrokerError(502, 'submitSelector' in fields && fields.submitSelector ? 'vault_unknown_outcome_do_not_retry' : 'vault_browser_fill_failed')
+      if ('submitSelector' in fields && fields.submitSelector) return { status: 'unknown_outcome' }
+      throw new BrokerError(502, 'vault_browser_fill_failed')
     })).status
     : await evaluate(session, '() => (' + fillVaultPage.toString() + ')(' + JSON.stringify(origin) + ',' + JSON.stringify(fields) + ')', signal)
+  if (fill === 'unknown_outcome') {
+    onUnknownSubmit?.()
+    throw new BrokerError(502, 'vault_unknown_outcome_do_not_retry')
+  }
   fence()
-  if (fill === 'unknown_outcome') throw new BrokerError(502, 'vault_unknown_outcome_do_not_retry')
   if (fill === 'stale_context') throw new BrokerError(409, 'vault_stale_context')
   if (fill === 'origin_mismatch') throw new BrokerError(403, 'vault_origin_mismatch')
   if (fill === 'input_missing') throw new BrokerError(422, 'vault_browser_input_missing')

@@ -1,5 +1,4 @@
 import type { WorkerActivation } from './worker-cache-scope.ts'
-import type { SessionPath } from './acp-client.ts'
 import type { UsageCapture, UsageContext } from '../model-usage-types.ts'
 import type { ContentBlock, McpServer } from '@agentclientprotocol/sdk'
 import type { PermissionDecision, SessionConfigPatch } from '@hachimi/protocol'
@@ -9,7 +8,7 @@ import type { AcpSessionUpdate } from './session-updates.ts'
 import type { NegotiatedConfig, SessionOffer, SessionRouter } from './session-config.ts'
 
 export type WorkerSetup = {
-  path: SessionPath; sessionId: string; providerVersion: string | null; model: string | null; thought: string | null
+  path: 'new' | 'resume'; sessionId: string; providerVersion: string | null; model: string | null; thought: string | null
   processId: string; processGeneration: number
 }
 

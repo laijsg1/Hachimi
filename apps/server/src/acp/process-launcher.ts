@@ -118,7 +118,10 @@ export function launchAcpProcess(options: LaunchOptions, processGroup = false) {
     detached: processGroup,
     stdio: ['pipe', 'pipe', 'pipe'],
   })
-  if (processGroup) child.once('exit', () => stopProcessGroup(child.pid))
+  if (processGroup) child.once('exit', () => {
+    // Surface post-exit cleanup failures through closed.error, like spawn failures.
+    try { stopProcessGroup(child.pid) } catch (error) { child.emit('error', error) }
+  })
   const captured = captureProcess(child, options.stderrLogPath, () => {
     if (processGroup) stopProcessGroup(child.pid)
     else child.kill('SIGKILL')
