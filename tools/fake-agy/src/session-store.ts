@@ -128,11 +128,13 @@ export function createSessionStore(currentScenario: () => Scenario, routerAgent:
       if (!mcp) return sendError(id, -32000, 'MCP session setup failed')
       const offered = offeredModels(scenario, routerAgent)
       const defaultModel = offered.includes('gemini-4-hydrogen') ? 'gemini-4-hydrogen' : offered[0] ?? 'gemini-4-hydrogen'
+      const restoredModel = saved?.model && offered.includes(saved.model) ? saved.model : defaultModel
       const session: Session = {
         id: sessionId, cwd, mcp, used: 0, zeroToolAgent, zeroTool: zeroToolAgent || (routerAgent && mcpServers.length === 0),
         mode: scenario.sessionMode === 'unconfirmed' ? 'default' : scenario.sessionMode,
         model: defaultModel, thoughtLevel: routerAgent ? 'low' : 'medium', history: [],
-        ...saved, ...(saved?.model && scenario.resumeOffersNeon && { model: 'gemini-4-neon' as const }), hasConfigGate: !restoredId && !routerAgent && Boolean(scenario.configGates.length),
+        ...saved, ...(saved?.model !== undefined && { model: saved.model === null ? null : restoredModel }),
+        ...(saved?.model && scenario.resumeOffersNeon && { model: 'gemini-4-neon' as const }), hasConfigGate: !restoredId && !routerAgent && Boolean(scenario.configGates.length),
       }
       try {
         if (!restoredId && await hideColdConfig(scenario.hideConfigAttempts)) {

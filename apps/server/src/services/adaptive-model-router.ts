@@ -1,7 +1,7 @@
 import type { openDatabase } from '../db/database.ts'
 import { modelArmStats } from '../db/model-arm-stats.ts'
 import type { ModelArm } from '../db/model-arm-stats.ts'
-import { isGeminiModel, isOrchestratorModel, isThirdPartyModel } from '../model-catalog.ts'
+import { isGeminiModel, isOrchestratorModel, isSyntheticTestModelId } from '../model-catalog.ts'
 
 export { isOrchestratorModel }
 
@@ -122,7 +122,7 @@ export class AdaptiveModelRouter {
       supportsTask(arm, context) && (arm.quotaPressure ?? 0) < 1 && !isOrchestratorModel(arm.modelId),
     )
     const gemini = supported.filter((arm) => isGeminiModel(arm.modelId))
-    const pool = gemini.length ? gemini : supported.filter((arm) => !isThirdPartyModel(arm.modelId))
+    const pool = gemini.length ? gemini : supported.filter((arm) => isSyntheticTestModelId(arm.modelId))
     const ranked = pool.map((arm) => ({ arm, stats: modelArmStats(this.db, arm) }))
     const available = ranked.filter(({ stats }) => stats.cooldown_until_ms <= now)
     if (!available.length) {

@@ -48,7 +48,7 @@ export function saveModelCapability(db: DatabaseSync, version: string | null, mo
 }
 
 export function pruneModelCapabilities(db: DatabaseSync, version: string | null, allowedModelIds: ReadonlySet<string>): boolean {
-  if (!version || !allowedModelIds.size) return false
+  if (!version) return false
   const rows = db.prepare('SELECT model_id FROM model_capabilities WHERE provider_version = ?').all(version)
   let removed = false
   for (const row of rows) {

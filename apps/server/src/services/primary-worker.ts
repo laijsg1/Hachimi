@@ -69,7 +69,7 @@ export type WorkerContext = {
   permissionChannel?: Pick<ModelTierChannel, 'infer'>
   routingChannel?: ModelTierChannel
   modelRouter: AdaptiveModelRouter
-  seedMenus?: (version: NegotiatedConfig['providerVersion'], initial: SessionOffer) => void
+  seedMenus?: (version: NegotiatedConfig['providerVersion'], initial: SessionOffer, observedAtMs?: number) => void
   onCapabilityChanged?: () => void
 }
 
@@ -169,6 +169,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         coldReason = prep.reason
       } else {
         const { handlers, stop } = workerAttemptEvents(ctx, task, signal, {}, environment)
+        let seeded = false
         let status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown' = 'failed'
         try {
           status = await activeExecutor.execute({
@@ -184,12 +185,13 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             cwd,
             project: project || undefined,
             async routeModel(session) {
-              ctx.seedMenus?.(session.providerVersion, session.initial)
+              seeded = true
+              ctx.seedMenus?.(session.providerVersion, session.initial, Date.now())
               return routing.routeModel(session)
             },
             onNegotiated(value, initial) {
               routing.onNegotiated(value)
-              ctx.seedMenus?.(value.providerVersion, initial)
+              if (!seeded) ctx.seedMenus?.(value.providerVersion, initial, Date.now())
             },
             onProviderError: routing.onProviderError,
             onIsolated(quiescence) {
@@ -449,6 +451,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           seed, deltaText: selectionMessage,
         })
         unwatch = resume ? resume.unwatch : undefined
+        let seeded = false
         const status = await activeExecutor.execute({
           usage,
           mcpServers: tools?.servers, onDisconnected() { return tools?.revoke() },
@@ -457,12 +460,13 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           freshProcess: Boolean(browser || requestedAccess.length),
           sessionId: task.sessionId, text: input.instruction, blocks, signal: AbortSignal.any([resume ? resume.signal : signal, handbackAbort.signal]), isolated: true, cwd, project: project || undefined,
           async routeModel(session) {
-            ctx.seedMenus?.(session.providerVersion, session.initial)
+            seeded = true
+            ctx.seedMenus?.(session.providerVersion, session.initial, Date.now())
             return routing.routeModel(session)
           },
           onNegotiated(value, initial) {
             routing.onNegotiated(value)
-            ctx.seedMenus?.(value.providerVersion, initial)
+            if (!seeded) ctx.seedMenus?.(value.providerVersion, initial, Date.now())
           },
           onProviderError: routing.onProviderError,
           onIsolated(quiescence) {

@@ -8,7 +8,7 @@ import { readModelCapability, saveModelCapability } from '../db/model-capabiliti
 import type { ModelCapability } from '../db/model-capabilities.ts'
 import type { RoutingInput } from '../db/model-routing-input.ts'
 import { recordTaskConfig } from '../db/primary-tasks.ts'
-import { activeModelConfig, autoRoutableModelIds, isOrchestratorModel } from '../model-catalog.ts'
+import { activeModelConfig, autoRoutableModelIds, isAutoRoutableGeminiModel, isOrchestratorModel } from '../model-catalog.ts'
 import { AdaptiveModelRouter, supportsTask } from './adaptive-model-router.ts'
 import type { RoutingContext } from './adaptive-model-router.ts'
 
@@ -18,9 +18,7 @@ export function observeCapability(
   offer: SessionOffer,
   onChanged?: () => void,
 ) {
-  if (!offer.model) return
-  const offered = activeModelConfig(offer.modelConfig)
-  if (isOrchestratorModel(offer.model) && offered?.options.some(({ value }) => !isOrchestratorModel(value))) return
+  if (!offer.model || isOrchestratorModel(offer.model)) return
   const capability = { modelId: offer.model, thoughtOptions: offer.thoughtLevelConfig, multimodal: offer.multimodal, desktop: offer.desktop }
   if (saveModelCapability(db, version, capability)) onChanged?.()
   return capability
@@ -75,8 +73,8 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
 
     const offered = activeModelConfig(initial.modelConfig)
     const ids = new Set(offered?.options.map(({ value }) => value))
-    if (initial.model && (!ids.size || !isOrchestratorModel(initial.model))) ids.add(initial.model)
-    if (!ids.size && !previous) return
+    if (initial.model && !isOrchestratorModel(initial.model) && (!initial.modelConfig || ids.has(initial.model))) ids.add(initial.model)
+    if (!ids.size && !previous && !initial.modelConfig) return
     const models = new Map<string, ModelCapability>()
     if (initialCapability && ids.has(initialCapability.modelId)) models.set(initialCapability.modelId, initialCapability)
     for (const id of ids) {
@@ -114,8 +112,10 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
   }
 
   function canResume(modelId: string, thoughtLevel: string) {
-    return Boolean(modelId && !previous && (routingMode !== 'pinned' || (pinnedModel === modelId
-      && (pinnedThoughtLevel === null || pinnedThoughtLevel === thoughtLevel)))
+    return Boolean(modelId && !previous
+      && (routingMode === 'pinned'
+        ? (pinnedModel === modelId && (pinnedThoughtLevel === null || pinnedThoughtLevel === thoughtLevel))
+        : isAutoRoutableGeminiModel(modelId))
       && modelArmStats(db, { modelId, thoughtLevel }).cooldown_until_ms <= Date.now())
   }
 

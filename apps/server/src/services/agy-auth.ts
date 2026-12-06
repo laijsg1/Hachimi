@@ -167,7 +167,7 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
       requireActive(principal.id)
       const transport = backend()
       const result = await handle(() => transport.usage(forceRefresh))
-      if (!closed) {
+      if (forceRefresh && !closed) {
         const status = await transport.status(undefined, false).catch(() => undefined)
         if (status?.config) await observe(status).catch(() => undefined)
       }

@@ -12,7 +12,7 @@ import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { claimTask } from '../src/db/primary-tasks.ts'
 import { resolveThreadModelConfig } from '../src/db/task-threads.ts'
 import { initializePrimary, readSessionConfig, saveSessionConfig } from '../src/db/workbench-state.ts'
-import { activeModelConfig, autoRoutableModelIds, isOrchestratorModel, isThirdPartyModel } from '../src/model-catalog.ts'
+import { activeModelConfig, autoRoutableModelIds, isAutoRoutableGeminiModel, isOrchestratorModel } from '../src/model-catalog.ts'
 import { AdaptiveModelRouter, seededRandom } from '../src/services/adaptive-model-router.ts'
 import { createAgyAuth } from '../src/services/agy-auth.ts'
 import { createAttachmentStore, maxPromptBytes } from '../src/services/attachments.ts'
@@ -58,8 +58,13 @@ it('filters orchestrator models out of activeModelConfig while preserving manual
     'gemini-4-hydrogen',
   ])
   expect(isOrchestratorModel('gemini-pro-orchestrator-argon')).toBe(true)
-  expect(isThirdPartyModel('claude-opus-5-5')).toBe(true)
-  expect(isThirdPartyModel('gemini-4-neon')).toBe(false)
+  expect(isAutoRoutableGeminiModel('claude-opus-5-5')).toBe(false)
+  expect(isAutoRoutableGeminiModel('command-r-plus')).toBe(false)
+  expect(isAutoRoutableGeminiModel('gemini-4-neon')).toBe(true)
+
+  // Orchestrator-only menu yields an authoritative empty options list (never leaves orchestrator selectable).
+  const orchOnly = activeModelConfig(modelMenu(['gemini-pro-orchestrator-argon', 'gemini-pro-orchestrator-neon']))
+  expect(orchOnly?.options).toEqual([])
 })
 
 it('hard-excludes orchestrator and third-party models from AdaptiveModelRouter auto-routing', () => {
@@ -73,6 +78,7 @@ it('hard-excludes orchestrator and third-party models from AdaptiveModelRouter a
     { modelId: 'claude-opus-5-5', thoughtLevel: 'high' },
     { modelId: 'claude-sonnet-5-5', thoughtLevel: 'medium' },
     { modelId: 'gpt-oss-120b-medium', thoughtLevel: '' },
+    { modelId: 'command-r-plus', thoughtLevel: '' },
   ], context)).toBeUndefined()
 
   const mixed = [
@@ -113,6 +119,23 @@ it('skips orchestrator and third-party models during router tier negotiation fal
   })
   expect(selected).toEqual(['gemini-4-carbon'])
   expect(fallbacks).toContain('model_not_offered')
+
+  // Claude-only or orchestrator-only menus fail explicitly instead of falling back to Claude Opus or orchestrator.
+  const noGeminiFallbacks: ('model_unreported' | 'model_not_offered' | 'effort_not_offered')[] = []
+  const noGeminiRoute = negotiateRouterModel(routerTierPreferences('neon'), noGeminiFallbacks)
+  const claudeOnly = {
+    model: 'claude-opus-5-5',
+    thoughtLevel: 'high',
+    modelConfig: modelMenu(['claude-opus-5-5', 'gemini-pro-orchestrator-argon'], 'claude-opus-5-5'),
+    thoughtLevelConfig: thoughtOptions(['low', 'high']),
+  }
+  await expect(noGeminiRoute({
+    providerVersion: '1.5.25',
+    initial: claudeOnly,
+    async selectModel() { throw new Error('must not select non-Gemini') },
+    async confirmArm() { throw new Error('must not confirm non-Gemini') },
+  })).rejects.toThrow('router_config_unconfirmed')
+  expect(noGeminiFallbacks).toContain('model_not_offered')
 })
 
 it('refreshes modelConfig and prunes retired model_capabilities even when providerVersion is unchanged', async () => {
@@ -191,6 +214,43 @@ it('refreshes modelConfig and prunes retired model_capabilities even when provid
     expect(pinnedAfterRetire.model).toBe('gemini-4-hydrogen')
     expect(pinnedAfterRetire.thoughtLevelConfig).toBeNull()
     expect(pinnedAfterRetire.modelConfig?.options.map(({ value }) => value)).toEqual(['gemini-4-neon', 'claude-opus-5-5'])
+
+    // Older catalog observation cannot roll back a newer live refresh or prune newer capabilities.
+    const tNew = Date.now() + 10_000
+    orchestrator.seedConfig({
+      ...nextProbe,
+      modelConfig: modelMenu(['gemini-4-neon', 'gemini-4-carbon'], 'gemini-4-neon'),
+    }, tNew)
+    saveModelCapability(db, '1.5.25', { modelId: 'gemini-4-carbon', thoughtOptions: thoughtOptions(['low', 'high']) })
+    orchestrator.seedConfig({
+      ...nextProbe,
+      modelConfig: modelMenu(['gemini-4-argon', 'gemini-4-neon'], 'gemini-4-neon'),
+    }, tNew - 5000)
+    expect(readSessionConfig(db).modelConfig?.options.map(({ value }) => value)).toEqual(['gemini-4-neon', 'gemini-4-carbon'])
+    expect(Object.keys(listModelCapabilities(db, '1.5.25'))).toContain('gemini-4-carbon')
+
+    // Authoritative orchestrator-only menu prunes all remaining capabilities for that version.
+    orchestrator.seedConfig({
+      ...nextProbe,
+      modelConfig: modelMenu(['gemini-pro-orchestrator-argon'], 'gemini-pro-orchestrator-argon'),
+    }, tNew + 1000)
+    expect(readSessionConfig(db).modelConfig?.options).toEqual([])
+    expect(listModelCapabilities(db, '1.5.25')).toEqual({})
+
+    // Provider upgrade with unreported menu (modelConfig: null) advances providerVersion and invalidates old menu.
+    orchestrator.seedConfig({
+      ...nextProbe,
+      modelConfig: modelMenu(['gemini-4-neon'], 'gemini-4-neon'),
+    }, tNew + 2000)
+    orchestrator.seedConfig({
+      routingMode: 'auto',
+      model: null,
+      thoughtLevel: null,
+      modelConfig: null,
+      thoughtLevelConfig: null,
+      providerVersion: '1.6.0',
+    }, tNew + 3000)
+    expect(readSessionConfig(db)).toMatchObject({ providerVersion: '1.6.0', modelConfig: null, thoughtLevelConfig: null })
   } finally {
     controller.abort()
     await orchestrator.close()
@@ -271,6 +331,16 @@ it('worker routing probes non-orchestrator models, never auto-routes to claude-o
     },
   })
   expect(confirmed).toEqual([{ modelId: 'claude-opus-5-5', thoughtLevel: 'high' }])
+
+  // Switching from pinned Opus back to auto refuses to resume the cached Opus binding.
+  expect(autoRouting.canResume('claude-opus-5-5', 'high')).toBe(false)
+  expect(autoRouting.canResume('gemini-pro-orchestrator-argon', '')).toBe(false)
+  const freshAuto = createWorkerModelRouting(db, router, task, {
+    routingMode: 'auto', pinnedModel: null, pinnedThoughtLevel: null,
+  }, { complexityScore: 0.5, multimodal: false, desktop: false }, 1)
+  expect(freshAuto.canResume('claude-opus-5-5', 'high')).toBe(false)
+  expect(freshAuto.canResume('gemini-4-hydrogen', 'low')).toBe(true)
+  expect(pinnedRouting.canResume('claude-opus-5-5', 'high')).toBe(true)
 })
 
 it('propagates refreshed modelConfig from agy usage refreshes to onConfig without extra probes', async () => {
@@ -309,6 +379,11 @@ it('propagates refreshed modelConfig from agy usage refreshes to onConfig withou
     await vi.advanceTimersByTimeAsync(0)
     expect(configs.at(-1)?.modelConfig?.options.map(({ value }) => value)).toEqual(['gemini-4-neon', 'gemini-4-hydrogen'])
     expect(status).toHaveBeenLastCalledWith(undefined, false)
+
+    // Cached usage(false) read must NOT replay status snapshots into onConfig.
+    const countBefore = configs.length
+    await auth.usage({ id: 'owner-1', role: 'owner', kind: 'device', name: 'Owner' }, false)
+    expect(configs.length).toBe(countBefore)
   } finally {
     await auth.close()
     spy.mockRestore()

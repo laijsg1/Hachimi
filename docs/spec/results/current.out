@@ -5,7 +5,7 @@ Config SHA256: 630ba298477fbef63f1cd3a2dc2448dd79b88b6d33f4b2f02083ffd2ceccafd3
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir current-meta -config RouterResident_Current.cfg RouterResident.tla
 TLC exit: 12
 
-Wall time (s): 0.587
+Wall time (s): 0.793
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file RouterResident.tla

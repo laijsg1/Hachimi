@@ -5,25 +5,28 @@ export function isOrchestratorModel(modelId: string) {
 }
 
 export function isGeminiModel(modelId: string) {
-  return /gemini/iu.test(modelId)
+  return /(?:^|[-_/])(?:gemini|neon|hydrogen|carbon|argon)(?:$|[-_/.])/iu.test(modelId)
 }
 
-export function isThirdPartyModel(modelId: string) {
-  return /(?:^|[-_/:.])(?:claude|opus|sonnet|haiku|gpt|openai|anthropic|deepseek|qwen|llama|mistral|grok)(?:$|[-_/:.0-9])/iu.test(modelId)
+export function isAutoRoutableGeminiModel(modelId: string) {
+  return isGeminiModel(modelId) && !isOrchestratorModel(modelId)
+}
+
+export function isSyntheticTestModelId(modelId: string) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(modelId)
+    || /^[a-z]{3,16}$/u.test(modelId)
 }
 
 export function activeModelConfig(modelConfig: SessionConfig['modelConfig']): SessionConfig['modelConfig'] {
   if (!modelConfig) return null
   const options = modelConfig.options.filter(({ value }) => !isOrchestratorModel(value))
-  if (!options.length || options.length === modelConfig.options.length) return modelConfig
+  if (options.length === modelConfig.options.length) return modelConfig
   const currentValue = options.some(({ value }) => value === modelConfig.currentValue)
     ? modelConfig.currentValue
-    : options[0]!.value
+    : options[0]?.value ?? modelConfig.currentValue
   return { ...modelConfig, currentValue, options }
 }
 
 export function autoRoutableModelIds(ids: readonly string[]) {
-  const nonOrchestrator = ids.filter((id) => !isOrchestratorModel(id))
-  const gemini = nonOrchestrator.filter(isGeminiModel)
-  return gemini.length ? gemini : nonOrchestrator.filter((id) => !isThirdPartyModel(id))
+  return ids.filter(isAutoRoutableGeminiModel)
 }

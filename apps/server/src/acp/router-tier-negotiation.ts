@@ -19,10 +19,10 @@ export function negotiateRouterModel(preferences: ReturnType<typeof routerTierPr
       return
     }
     const rawOffered = [...models.map(({ value }) => value), initial.model].filter((id): id is string => Boolean(id))
-    const filtered = autoRoutableModelIds(rawOffered)
-    const offered = filtered.length ? filtered : rawOffered
+    const offered = autoRoutableModelIds(rawOffered)
     const preferred = offered.find((id) => id === preferences.model)
     if (!preferred) fallback.push('model_not_offered')
+    if (!offered.length) throw new Error('router_config_unconfirmed')
     const family = preferences.tier === 'hydrogen' ? /(?:hydrogen|flash|lite)/iu : /(?:neon|pro|carbon)/iu
     const candidates = new Set([preferred, ...offered.filter((id) => family.test(id)), ...offered])
     for (const modelId of candidates) {

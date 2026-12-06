@@ -550,7 +550,7 @@ it('runs /compact on hot ACP binding path, updates context tokens, and resumes c
               path: path as 'new' | 'resume',
               sessionId: cont.activation.sessionId ?? acpSession,
               providerVersion: '1.0',
-              model: 'model-a',
+              model: 'gemini-4-hydrogen',
               thought: 'low',
               processId: 'proc-1',
               processGeneration: 1,
@@ -559,9 +559,9 @@ it('runs /compact on hot ACP binding path, updates context tokens, and resumes c
             await cont.verifyIdentity?.()
             cont.onPrepared(setup)
             turn.onNegotiated?.({
-              model: 'model-a', thoughtLevel: 'low', modelConfig: null, thoughtLevelConfig: null, providerVersion: '1.0',
+              model: 'gemini-4-hydrogen', thoughtLevel: 'low', modelConfig: null, thoughtLevelConfig: null, providerVersion: '1.0',
             }, {
-              model: 'model-a', thoughtLevel: 'low', modelConfig: null, thoughtLevelConfig: null,
+              model: 'gemini-4-hydrogen', thoughtLevel: 'low', modelConfig: null, thoughtLevelConfig: null,
             })
             if (path === 'new' && ++coldSeedAttempts === 1) {
               // Forget between block construction and the final synchronous ACP send guard.
@@ -836,7 +836,7 @@ it('H5 & M1: hot /compact rejects revoked connectors via real MCP signature and 
             const setup = {
               path: path as 'new' | 'resume',
               sessionId: cont.activation.sessionId ?? acpSession,
-              providerVersion: '1.0', model: 'model-a', thought: 'low', processId: 'proc-1', processGeneration: 1,
+              providerVersion: '1.0', model: 'gemini-4-hydrogen', thought: 'low', processId: 'proc-1', processGeneration: 1,
             }
             const blocks = await cont.blocks(path === 'resume' ? 'delta' : 'seed')
             executorCalls.push(path + ':' + blocks.map((b) => b.type === 'text' ? b.text : '').join('\n'))
@@ -846,9 +846,9 @@ it('H5 & M1: hot /compact rejects revoked connectors via real MCP signature and 
             await cont.verifyIdentity?.()
             cont.onPrepared(setup)
             turn.onNegotiated?.({
-              model: 'model-a', thoughtLevel: 'low', modelConfig: null, thoughtLevelConfig: null, providerVersion: '1.0',
+              model: 'gemini-4-hydrogen', thoughtLevel: 'low', modelConfig: null, thoughtLevelConfig: null, providerVersion: '1.0',
             }, {
-              model: 'model-a', thoughtLevel: 'low', modelConfig: null, thoughtLevelConfig: null,
+              model: 'gemini-4-hydrogen', thoughtLevel: 'low', modelConfig: null, thoughtLevelConfig: null,
             })
             cont.beforePrompt(setup)
             await turn.onUpdate({ type: 'agent_message_chunk', sessionId: turn.sessionId, text: 'Ok' })

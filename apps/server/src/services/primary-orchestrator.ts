@@ -99,6 +99,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const { budget } = ctx
   let lastLegacyTurn = ''
   let lastSessionUpdate = -1
+  let lastCatalogObservedAtMs = 0
   let knownActiveWaits = ctx.desktop && desktopTakeoverSchemaAvailable(db) ? listActiveTakeoverWaits(db).length : 0
 
   function timeline(message: MessageV2) {
@@ -194,11 +195,23 @@ export function createPrimaryOrchestrator(ctx: Context) {
   function syncCatalog(
     providerVersion: string | null,
     offer: Pick<SessionConfig, 'model' | 'thoughtLevel' | 'modelConfig' | 'thoughtLevelConfig'>,
+    observedAtMs = Date.now(),
   ) {
+    if (observedAtMs < lastCatalogObservedAtMs) return
+    lastCatalogObservedAtMs = observedAtMs
     const current = config()
     const nextVersion = providerVersion ?? current.providerVersion
     const modelConfig = activeModelConfig(offer.modelConfig)
     if (!modelConfig) {
+      if (providerVersion && current.providerVersion !== null && providerVersion !== current.providerVersion) {
+        updateConfig({
+          modelConfig: null,
+          thoughtLevelConfig: null,
+          providerVersion,
+          ...(current.routingMode === 'auto' ? { model: null, thoughtLevel: null } : {}),
+        })
+        return
+      }
       if (current.routingMode === 'pinned' && current.model && !current.thoughtLevelConfig && current.providerVersion === providerVersion) {
         const capability = readModelCapability(db, providerVersion, current.model)
         if (capability?.thoughtOptions) updateConfig({ thoughtLevelConfig: capability.thoughtOptions })
@@ -211,22 +224,23 @@ export function createPrimaryOrchestrator(ctx: Context) {
     const menuChanged = JSON.stringify(current.modelConfig) !== JSON.stringify(modelConfig)
     const missingChoices = current.routingMode === 'auto' && !current.modelConfig
     const autoModelDropped = current.routingMode === 'auto' && Boolean(current.model && !allowedIds.has(current.model))
+    const fallbackModel = allowedIds.has(modelConfig.currentValue) ? modelConfig.currentValue : null
     const nextModel = missingChoices
-      ? current.model ?? ctx.defaultModel ?? modelConfig.currentValue
+      ? current.model ?? ctx.defaultModel ?? fallbackModel
       : autoModelDropped
-        ? modelConfig.currentValue
+        ? fallbackModel
         : current.model
     const nextThoughtLevel = missingChoices
-      ? current.thoughtLevel ?? (offer.model === modelConfig.currentValue ? offer.thoughtLevel : null)
+      ? current.thoughtLevel ?? (fallbackModel && offer.model === fallbackModel ? offer.thoughtLevel : null)
       : autoModelDropped
-        ? (offer.model === modelConfig.currentValue ? offer.thoughtLevel : null)
+        ? (fallbackModel && offer.model === fallbackModel ? offer.thoughtLevel : null)
         : current.thoughtLevel
     let nextThoughtConfig = current.thoughtLevelConfig
     if (current.routingMode === 'auto') {
       if (versionChanged || menuChanged || !current.thoughtLevelConfig || autoModelDropped) {
-        nextThoughtConfig = offer.model === modelConfig.currentValue
+        nextThoughtConfig = fallbackModel && offer.model === fallbackModel
           ? offer.thoughtLevelConfig
-          : readModelCapability(db, nextVersion, modelConfig.currentValue)?.thoughtOptions ?? null
+          : fallbackModel ? readModelCapability(db, nextVersion, fallbackModel)?.thoughtOptions ?? null : null
       }
     } else if (current.model && allowedIds.has(current.model)) {
       if (versionChanged || !current.thoughtLevelConfig) {
@@ -247,8 +261,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
     if (pruned && !changed) onCapabilityChanged()
   }
 
-  function seedMenus(providerVersion: string | null, initial: SessionOffer) {
-    syncCatalog(providerVersion, initial)
+  function seedMenus(providerVersion: string | null, initial: SessionOffer, observedAtMs?: number) {
+    syncCatalog(providerVersion, initial, observedAtMs)
   }
   function onCapabilityChanged() {
     events.persistent({ type: 'config.updated', config: config() }, 2, 2)
@@ -382,8 +396,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
     preemptMaintenance: async () => { await maintenance?.preemptAll() },
     workerSlots: budget.maxPhysicalWorkerSlots,
     config,
-    seedConfig(probe: SessionConfig) {
-      syncCatalog(probe.providerVersion, probe)
+    seedConfig(probe: SessionConfig, observedAtMs?: number) {
+      syncCatalog(probe.providerVersion, probe, observedAtMs)
     },
     permissionChanged(permission: PermissionRequest) {
       const task = findTask(db, permission.turnId)
