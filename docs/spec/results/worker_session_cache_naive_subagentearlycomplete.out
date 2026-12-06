@@ -1,10 +1,10 @@
 Config: WorkerSessionCache_Naive_SubagentEarlyComplete.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: c8e0bf5672de6e14e5b66b5a6eb6c82efbff8e0a61efb7f9f53819cd0c251f3d
+Spec SHA256: fb8953f071c9ba54ccfc8960184829d1595160b27231d9d0123ce09c7258a77a
 Config SHA256: ded4850f72943fb1438dfc856c8b8d26375cd1557b1aa3f25193ef673f48dbce
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_SubagentEarlyComplete.cfg WorkerSessionCache.tla
 TLC exit: 12
-Wall time (s): 1.323
+Wall time (s): 1.967
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
@@ -17,206 +17,206 @@ Finished computing initial states: 1 distinct state generated at <timestamp>.
 Error: Invariant NoSteerReplayAfterUncertainWrite is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ faultUsed = FALSE
-/\ epoch = 0
-/\ pruned = FALSE
-/\ claimedReady = FALSE
-/\ admittedEpoch = 0
-/\ path = "new"
-/\ delivery = "committed"
-/\ outcome = "completed"
-/\ watermark = 0
-/\ autoCompact = "none"
 /\ phase = "idle"
+/\ epoch = 0
+/\ watermark = 0
 /\ claimEpoch = 0
-/\ receipt = "none"
-/\ sessionEpoch = 0
-/\ turn = 0
-/\ memory = {}
-/\ steer = [state |-> "none", owner |-> 0]
-/\ binding = "ready"
 /\ compactUsed = FALSE
-/\ issued = 0
-/\ blockEpoch = 2
-/\ delta = {}
+/\ binding = "ready"
 /\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "completed"
+/\ claimedReady = FALSE
+/\ blockEpoch = 2
+/\ pruned = FALSE
+/\ delivery = "committed"
+/\ receipt = "none"
+/\ issued = 0
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "new"
+/\ memory = {}
+/\ delta = {}
+/\ turn = 0
 
 State 2: <Claim line 26, col 3 to line 33, col 97 of module WorkerSessionCache>
-/\ faultUsed = FALSE
-/\ epoch = 0
-/\ pruned = FALSE
-/\ claimedReady = TRUE
-/\ admittedEpoch = 0
-/\ path = "resume"
-/\ delivery = "prepared"
-/\ outcome = "pending"
-/\ watermark = 0
-/\ autoCompact = "none"
 /\ phase = "prepared"
+/\ epoch = 0
+/\ watermark = 0
 /\ claimEpoch = 0
-/\ receipt = "none"
-/\ sessionEpoch = 0
-/\ turn = 1
-/\ memory = {}
-/\ steer = [state |-> "none", owner |-> 0]
-/\ binding = "busy"
 /\ compactUsed = FALSE
-/\ issued = 0
-/\ blockEpoch = 2
-/\ delta = {}
+/\ binding = "busy"
 /\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "pending"
+/\ claimedReady = TRUE
+/\ blockEpoch = 2
+/\ pruned = FALSE
+/\ delivery = "prepared"
+/\ receipt = "none"
+/\ issued = 0
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ memory = {}
+/\ delta = {}
+/\ turn = 1
 
 State 3: <BuildBlocks line 36, col 3 to line 38, col 119 of module WorkerSessionCache>
-/\ faultUsed = FALSE
-/\ epoch = 0
-/\ pruned = FALSE
-/\ claimedReady = TRUE
-/\ admittedEpoch = 0
-/\ path = "resume"
-/\ delivery = "prepared"
-/\ outcome = "pending"
-/\ watermark = 0
-/\ autoCompact = "none"
 /\ phase = "prepared"
+/\ epoch = 0
+/\ watermark = 0
 /\ claimEpoch = 0
-/\ receipt = "none"
-/\ sessionEpoch = 0
-/\ turn = 1
-/\ memory = {}
-/\ steer = [state |-> "none", owner |-> 0]
-/\ binding = "busy"
 /\ compactUsed = FALSE
-/\ issued = 0
-/\ blockEpoch = 0
-/\ delta = {}
+/\ binding = "busy"
 /\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "pending"
+/\ claimedReady = TRUE
+/\ blockEpoch = 0
+/\ pruned = FALSE
+/\ delivery = "prepared"
+/\ receipt = "none"
+/\ issued = 0
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ memory = {}
+/\ delta = {}
+/\ turn = 1
 
 State 4: <Send line 47, col 3 to line 55, col 118 of module WorkerSessionCache>
-/\ faultUsed = FALSE
-/\ epoch = 0
-/\ pruned = FALSE
-/\ claimedReady = TRUE
-/\ admittedEpoch = 0
-/\ path = "resume"
-/\ delivery = "sending"
-/\ outcome = "pending"
-/\ watermark = 0
-/\ autoCompact = "none"
 /\ phase = "running"
+/\ epoch = 0
+/\ watermark = 0
 /\ claimEpoch = 0
-/\ receipt = "none"
-/\ sessionEpoch = 0
-/\ turn = 1
-/\ memory = {}
+/\ compactUsed = FALSE
+/\ binding = "busy"
+/\ subagentAsync = FALSE
 /\ steer = [state |-> "none", owner |-> 0]
-/\ binding = "busy"
-/\ compactUsed = FALSE
-/\ issued = 0
-/\ blockEpoch = 0
-/\ delta = 1..1
-/\ subagentAsync = FALSE
-
-State 5: <Cancel line 79, col 3 to line 82, col 161 of module WorkerSessionCache>
-/\ faultUsed = FALSE
-/\ epoch = 0
-/\ pruned = FALSE
-/\ claimedReady = TRUE
-/\ admittedEpoch = 0
-/\ path = "resume"
-/\ delivery = "sending"
-/\ outcome = "pending"
-/\ watermark = 0
-/\ autoCompact = "none"
-/\ phase = "cancelling"
-/\ claimEpoch = 0
-/\ receipt = "none"
 /\ sessionEpoch = 0
-/\ turn = 1
-/\ memory = {}
-/\ steer = [state |-> "pending", owner |-> 1]
-/\ binding = "busy"
-/\ compactUsed = FALSE
-/\ issued = 0
-/\ blockEpoch = 0
-/\ delta = 1..1
-/\ subagentAsync = FALSE
-
-State 6: <Observe line 88, col 3 to line 93, col 144 of module WorkerSessionCache>
-/\ faultUsed = FALSE
-/\ epoch = 0
-/\ pruned = FALSE
-/\ claimedReady = TRUE
-/\ admittedEpoch = 0
-/\ path = "resume"
-/\ delivery = "sending"
 /\ outcome = "pending"
-/\ watermark = 0
+/\ claimedReady = TRUE
+/\ blockEpoch = 0
+/\ pruned = FALSE
+/\ delivery = "sending"
+/\ receipt = "none"
+/\ issued = 0
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
 /\ autoCompact = "none"
+/\ path = "resume"
+/\ memory = {}
+/\ delta = 1..1
+/\ turn = 1
+
+State 5: <Cancel line 92, col 3 to line 95, col 161 of module WorkerSessionCache>
 /\ phase = "cancelling"
+/\ epoch = 0
+/\ watermark = 0
 /\ claimEpoch = 0
+/\ compactUsed = FALSE
+/\ binding = "busy"
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "pending", owner |-> 1]
+/\ sessionEpoch = 0
+/\ outcome = "pending"
+/\ claimedReady = TRUE
+/\ blockEpoch = 0
+/\ pruned = FALSE
+/\ delivery = "sending"
+/\ receipt = "none"
+/\ issued = 0
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ memory = {}
+/\ delta = 1..1
+/\ turn = 1
+
+State 6: <Observe line 101, col 3 to line 106, col 144 of module WorkerSessionCache>
+/\ phase = "cancelling"
+/\ epoch = 0
+/\ watermark = 0
+/\ claimEpoch = 0
+/\ compactUsed = FALSE
+/\ binding = "busy"
+/\ subagentAsync = TRUE
+/\ steer = [state |-> "pending", owner |-> 1]
+/\ sessionEpoch = 0
+/\ outcome = "pending"
+/\ claimedReady = TRUE
+/\ blockEpoch = 0
+/\ pruned = FALSE
+/\ delivery = "sending"
 /\ receipt = "unknown"
-/\ sessionEpoch = 0
-/\ turn = 1
-/\ memory = {}
-/\ steer = [state |-> "pending", owner |-> 1]
-/\ binding = "busy"
-/\ compactUsed = FALSE
 /\ issued = 1
-/\ blockEpoch = 0
-/\ delta = 1..1
-/\ subagentAsync = TRUE
-
-State 7: <SubagentLaunchAck line 98, col 3 to line 101, col 122 of module WorkerSessionCache>
 /\ faultUsed = FALSE
-/\ epoch = 0
-/\ pruned = FALSE
-/\ claimedReady = TRUE
 /\ admittedEpoch = 0
-/\ path = "resume"
-/\ delivery = "sending"
-/\ outcome = "pending"
-/\ watermark = 0
 /\ autoCompact = "none"
+/\ path = "resume"
+/\ memory = {}
+/\ delta = 1..1
+/\ turn = 1
+
+State 7: <SubagentLaunchAck line 111, col 3 to line 114, col 122 of module WorkerSessionCache>
 /\ phase = "cancelling"
-/\ claimEpoch = 0
-/\ receipt = "none"
-/\ sessionEpoch = 0
-/\ turn = 1
-/\ memory = {}
-/\ steer = [state |-> "pending", owner |-> 1]
-/\ binding = "busy"
-/\ compactUsed = FALSE
-/\ issued = 1
-/\ blockEpoch = 0
-/\ delta = 1..1
-/\ subagentAsync = TRUE
-
-State 8: <Settle line 104, col 3 to line 116, col 112 of module WorkerSessionCache>
-/\ faultUsed = FALSE
 /\ epoch = 0
-/\ pruned = FALSE
-/\ claimedReady = TRUE
-/\ admittedEpoch = 0
-/\ path = "resume"
-/\ delivery = "committed"
-/\ outcome = "cancelled"
 /\ watermark = 0
-/\ autoCompact = "none"
-/\ phase = "idle"
 /\ claimEpoch = 0
-/\ receipt = "none"
-/\ sessionEpoch = 0
-/\ turn = 1
-/\ memory = {}
-/\ steer = [state |-> "replayed", owner |-> 1]
-/\ binding = "ready"
 /\ compactUsed = FALSE
-/\ issued = 1
+/\ binding = "busy"
+/\ subagentAsync = TRUE
+/\ steer = [state |-> "pending", owner |-> 1]
+/\ sessionEpoch = 0
+/\ outcome = "pending"
+/\ claimedReady = TRUE
 /\ blockEpoch = 0
+/\ pruned = FALSE
+/\ delivery = "sending"
+/\ receipt = "none"
+/\ issued = 1
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ memory = {}
 /\ delta = 1..1
-/\ subagentAsync = FALSE
+/\ turn = 1
 
-386 states generated, 250 distinct states found, 121 states left on queue.
+State 8: <Settle line 117, col 3 to line 129, col 112 of module WorkerSessionCache>
+/\ phase = "idle"
+/\ epoch = 0
+/\ watermark = 0
+/\ claimEpoch = 0
+/\ compactUsed = FALSE
+/\ binding = "ready"
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "replayed", owner |-> 1]
+/\ sessionEpoch = 0
+/\ outcome = "cancelled"
+/\ claimedReady = TRUE
+/\ blockEpoch = 0
+/\ pruned = FALSE
+/\ delivery = "committed"
+/\ receipt = "none"
+/\ issued = 1
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ memory = {}
+/\ delta = 1..1
+/\ turn = 1
+
+395 states generated, 256 distinct states found, 126 states left on queue.
 The depth of the complete state graph search is 8.
 The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 6 and the 95th percentile is 5).
 Finished in 00s at (<timestamp>)

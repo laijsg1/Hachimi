@@ -105,9 +105,12 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   function observeOperation(update: Parameters<Parameters<AgentExecutor['execute']>[0]['onUpdate']>[0], tools: Pick<ReturnType<typeof mountWorkerTools>, 'governs'> | undefined) {
     if (!('toolCallId' in update)) return
     const { toolCallId: id, status } = update
-    const name = collapser.toolIdentity(update.sessionId, id)?.name
+    const identity = collapser.toolIdentity(update.sessionId, id)
+    const name = identity?.name
     if (name?.startsWith('mcp_') && tools?.governs(name)) return
-    const isDeferredSubagent = deferredSubagentReceipts.has(id) || Boolean(name && deferredSubagentTools.has(name))
+    const isDeferredSubagent = deferredSubagentReceipts.has(id)
+      || Boolean(name && deferredSubagentTools.has(name))
+      || Boolean(identity?.title && deferredSubagentTools.has(identity.title))
     if (!reportedOperations.has(id) && !isDeferredSubagent && !writeKinds.has(collapser.toolKind(update.sessionId, id))) return
     if (status === 'in_progress' || status === 'completed' || status === 'failed') {
       if (!reportedOperations.has(id)) {
@@ -149,8 +152,8 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
         ? toolSummary(kind, entry?.name, entry?.title, entry?.description)
         : undefined
       if (label && setTaskThreadStatusLabel(db, task.sessionId, label, Date.now())) ctx.threadHooks?.publish(task.sessionId)
-      if (update.status === 'completed' || update.status === 'failed') trackWrite(update.toolCallId, true)
-      else if (writeKinds.has(kind)) trackWrite(update.toolCallId, false)
+      if (update.status === 'failed' || (update.status === 'completed' && !deferredSubagentReceipts.has(update.toolCallId))) trackWrite(update.toolCallId, true)
+      else if (writeKinds.has(kind) || deferredSubagentReceipts.has(update.toolCallId)) trackWrite(update.toolCallId, false)
     }
   }
   function handlers(tools: () => Pick<ReturnType<typeof mountWorkerTools>, 'governs'> | undefined): Pick<Parameters<AgentExecutor['execute']>[0],

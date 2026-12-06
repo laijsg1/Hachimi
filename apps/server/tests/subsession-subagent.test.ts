@@ -594,3 +594,61 @@ it('runs fake-agy subagent_call through hachimi-workbench-gate without leaking c
     await iso.cleanup()
   }
 }, 15_000)
+
+it('defers title-only invoke_subagent receipts and keeps pendingWrite active until end_turn', async () => {
+  using db = openDatabase(':memory:')
+  const now = Date.now()
+  const workspace = await mkdtemp(join(tmpdir(), 'subagent-title-only-'))
+  const events = createGatewayEvents()
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 60_000, () => {})
+  try {
+    const { threadTask } = setupTasks(db)
+    const ctx = {
+      db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false,
+      attachments: createAttachmentStore(db, workspace), modelRouter: new AdaptiveModelRouter(db),
+      executor: { async execute() { return 'completed' as const }, async close() {} },
+    }
+    const environment = await prepareWorkerAttempt(ctx, threadTask, signal, 1)
+    if ('error' in environment) throw new Error(environment.error)
+    const attempt = workerAttemptEvents(ctx, threadTask, signal, {}, environment)
+    try {
+      const { onUpdate, pendingWrite } = attempt.handlers(() => undefined)
+      const callId = 'title-only-subagent-call'
+      onUpdate({
+        type: 'tool_call',
+        sessionId: threadTask.sessionId,
+        toolCallId: callId,
+        kind: 'other',
+        title: 'invoke_subagent',
+        status: 'in_progress',
+      })
+      expect(pendingWrite?.()).toBeDefined()
+      onUpdate({
+        type: 'tool_call_update',
+        sessionId: threadTask.sessionId,
+        toolCallId: callId,
+        kind: 'other',
+        title: 'invoke_subagent',
+        status: 'completed',
+      })
+      // Launch acknowledgement must NOT clear pendingWrite or settle receipt before end_turn.
+      expect(pendingWrite?.()).toBeDefined()
+      expect(db.prepare('SELECT status FROM operation_receipts WHERE turn_id = ? AND tool_call_id = ?').get(threadTask.id, callId))
+        .toEqual({ status: 'dispatched_unknown' })
+
+      // Cancel + steer before end_turn holds steer for review instead of replaying.
+      beginCancellation(db, threadTask.sessionId, threadTask.id, threadTask.generation, now + 3, 'Follow up')
+      const settled = settleCancellation(db, threadTask, now + 4, 'epoch', true)
+      expect(settled?.task.executionStatus).toBe('interrupted_unknown')
+      expect(settled?.successor).toBeUndefined()
+      expect(db.prepare('SELECT status FROM steer_queue WHERE target_turn_id = ?').get(threadTask.id))
+        .toEqual({ status: 'needs_review' })
+    } finally {
+      await attempt.stop()
+    }
+  } finally {
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})

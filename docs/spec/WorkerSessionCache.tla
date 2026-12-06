@@ -75,6 +75,19 @@ Complete ==
   /\ memory' = memory \cup delta /\ watermark' = turn
   /\ UNCHANGED <<turn,claimedReady,path,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,faultUsed>>
 
+\* Interactive thread race: parent receives genuine end_turn (waiting for child subagents to finish)
+\* while a user cancel/steer is in flight; primary-worker promotes the turn to completed instead of
+\* cancelling/replaying over the completed write, and any pending steer becomes a normal next turn.
+CompleteDuringCancel ==
+  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
+  /\ phase = "cancelling" /\ subagentAsync /\ outcome = "pending"
+  /\ phase' = "idle" /\ delivery' = "committed" /\ outcome' = "completed"
+  /\ subagentAsync' = FALSE /\ receipt' = "none"
+  /\ binding' = IF binding = "draining" THEN "invalid" ELSE "ready"
+  /\ memory' = memory \cup delta /\ watermark' = turn
+  /\ steer' = IF steer.state = "pending" THEN [steer EXCEPT !.state = "none"] ELSE steer
+  /\ UNCHANGED <<turn,claimedReady,path,delta,epoch,sessionEpoch,admittedEpoch,issued,faultUsed>>
+
 Cancel(withSteer) ==
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "running" /\ (~withSteer \/ steer.state = "none")
@@ -156,7 +169,7 @@ PruneWorkdir ==
   /\ pruned' = TRUE /\ UNCHANGED <<deliveryVars,compactUsed,autoCompact>>
 
 Quiescent == turn = LastTurn /\ phase = "idle" /\ UNCHANGED vars
-Service == Claim \/ BuildBlocks \/ Send \/ SendFallbackNew \/ Complete \/ Settle \/ RebindAfterPrivacyAbort
+Service == Claim \/ BuildBlocks \/ Send \/ SendFallbackNew \/ Complete \/ CompleteDuringCancel \/ Settle \/ RebindAfterPrivacyAbort
 Next == Service \/ Cancel(TRUE) \/ Cancel(FALSE) \/ Observe(FALSE) \/ Observe(TRUE) \/ SubagentLaunchAck \/ Forget \/ LoseInventory \/ Quiescent
         \/ StartAutoCompact \/ PreemptAutoCompact \/ FinishAutoCompact \/ PruneWorkdir
 Spec == Init /\ [][Next]_vars /\ WF_vars(Service) /\ WF_vars(FinishAutoCompact)
