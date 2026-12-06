@@ -1,8 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
-  desktopBrowserModeRequestSchema, desktopBrowserModeResponseSchema, desktopCancelWaitRequestSchema,
+  desktopCancelWaitRequestSchema,
   desktopCapabilitiesSchema, desktopFocusRequestSchema, desktopReleaseRequestSchema,
-  desktopResumeRequestSchema, desktopTicketRequestSchema,
+  desktopResumeRequestSchema, desktopTicketRequestSchema, desktopViewFocusRequestSchema,
+  desktopViewFocusResponseSchema,
 } from '@hachimi/protocol'
 import type { DesktopTakeoverWait } from '@hachimi/protocol'
 import type { AuthPrincipal, GatewayAuth } from '../services/auth.ts'
@@ -16,37 +17,11 @@ export function desktopCapabilitiesRoute(response: ServerResponse, gateway: Gate
     ? gateway.desktopCapabilities()
     : gateway.desktop
       ? (gateway.desktop.transport === 'screencast'
-        ? { transport: 'screencast' as const, nativeWindowSupported: true, browserMode: gateway.desktop.getBrowserMode() }
+        ? { transport: 'screencast' as const, nativeWindowSupported: false, browserMode: gateway.desktop.getBrowserMode() }
         : { transport: 'vnc' as const, nativeWindowSupported: false, browserMode: 'external' as const })
       : undefined
   if (!caps) return sendLocalizedError(request, response, 404, '资源不存在')
   return sendJson(response, 200, desktopCapabilitiesSchema.parse(caps))
-}
-
-export async function desktopBrowserModeRoute(
-  request: IncomingMessage,
-  response: ServerResponse,
-  gateway: Gateway,
-  principal: AuthPrincipal,
-) {
-  if (!gateway.desktop || gateway.desktop.transport !== 'screencast') {
-    return sendLocalizedError(request, response, 404, '资源不存在')
-  }
-  const lifetime = new AbortController()
-  const close = () => lifetime.abort()
-  response.once('close', close)
-  try {
-    const { mode } = await readJson(request, desktopBrowserModeRequestSchema)
-    if (!gateway.auth.active(principal.id)) return sendJson(response, 401, { error: 'unauthorized' })
-    const result = typeof gateway.switchDesktopBrowserMode === 'function'
-      ? await gateway.switchDesktopBrowserMode(mode, lifetime.signal)
-      : await gateway.desktop.switchBrowserMode(mode, lifetime.signal)
-    if (!result) return sendLocalizedError(request, response, 404, '资源不存在')
-    if (!result.ok) return sendJson(response, result.status, { error: result.error })
-    return sendJson(response, 200, desktopBrowserModeResponseSchema.parse({ mode: result.mode, browserEpoch: result.browserEpoch }))
-  } finally {
-    response.off('close', close)
-  }
 }
 
 export type DesktopTakeoverService = {
@@ -79,7 +54,7 @@ export async function desktopRoute(
   request: IncomingMessage,
   response: ServerResponse,
   desktop: DesktopLease,
-  action: 'views' | 'waits' | 'ticket' | 'focus' | 'release' | 'resume' | 'cancel_wait',
+  action: 'views' | 'waits' | 'ticket' | 'focus' | 'view_focus' | 'release' | 'resume' | 'cancel_wait',
   principal: AuthPrincipal,
   auth: GatewayAuth,
   takeover?: DesktopTakeoverService,
@@ -147,6 +122,14 @@ export async function desktopRoute(
       if (!auth.active(principal.id)) return unauthorized()
       const result = await desktop.focusV2({ deviceId: device(deviceId), principalId: principal.id, targetScopeId: scopeId, ...target, signal })
       return result.ok ? sendJson(response, 200, result) : sendJson(response, result.status, { error: result.error })
+    } else if (action === 'view_focus') {
+      const { scopeId, ...target } = await readJson(request, desktopViewFocusRequestSchema)
+      if (!auth.active(principal.id)) return unauthorized()
+      const result = await desktop.viewFocus({ targetScopeId: scopeId, ...target, signal })
+      if (!auth.active(principal.id)) return unauthorized()
+      return result.ok
+        ? sendJson(response, 200, desktopViewFocusResponseSchema.parse(result))
+        : sendJson(response, result.status, { error: result.error })
     } else if (action === 'release') {
       const { deviceId, leaseId, resumeWaitId } = await readJson(request, desktopReleaseRequestSchema)
       if (!auth.active(principal.id)) return unauthorized()
@@ -215,11 +198,6 @@ export async function desktopRoute(
       if (!auth.active(principal.id)) return unauthorized()
       if (!takeover) return sendJson(response, 503, { error: 'desktop_takeover_unavailable' })
       const outcome = await desktop.runWithoutTakeover(async () => {
-        if (!desktop.getActiveLease() && desktop.transport === 'screencast' && desktop.getBrowserMode() === 'headed') {
-          const result = await desktop.switchBrowserMode('headless', signal)
-          if (!result.ok) return { status: result.status, body: { error: result.error } }
-          if (!auth.active(principal.id)) return { status: 401, body: { error: 'unauthorized' } }
-        }
         if (desktop.manualControl()) {
           return { status: 409 as const, body: { error: localizeHttpError('云电脑正由其他设备或任务控制', request) } }
         }

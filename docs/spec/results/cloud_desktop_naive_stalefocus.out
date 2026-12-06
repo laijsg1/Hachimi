@@ -1,12 +1,12 @@
 Config: CloudDesktopControl_Naive_StaleFocus.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 523de08d4a1ffb21691a6d6bb9ec2e17f1f2fb297d27165fd7884a3c732bff69
-Config SHA256: bcfee3715a7a6a958938d1a1d1da3ffacd1c8c6e28a307020f6ea9bc1bdc5c39
+Spec SHA256: 50123a4f7eb1d0db16d6c1250380caad04fc062839521fdb72237e643bf40d78
+Config SHA256: 785a31e0e6a2da779693c9a5a43e059367068cff6548a55a461c2fad3621054b
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config CloudDesktopControl_Naive_StaleFocus.cfg CloudDesktopControl.tla
 TLC exit: 12
-Wall time (s): 2.079
+Wall time (s): 2.077
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 15.7.3 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file CloudDesktopControl.tla
 Parsing file Naturals.tla
 Parsing file FiniteSets.tla
@@ -76,7 +76,7 @@ State 1: <Initial predicate>
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 2: <WorkerCreateTarget line 212, col 3 to line 233, col 7 of module CloudDesktopControl>
+State 2: <WorkerCreateTarget line 213, col 3 to line 234, col 7 of module CloudDesktopControl>
 /\ leaseState = "none"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "none"
@@ -132,7 +132,7 @@ State 2: <WorkerCreateTarget line 212, col 3 to line 233, col 7 of module CloudD
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 3: <AcquireBegin line 556, col 3 to line 593, col 7 of module CloudDesktopControl>
+State 3: <AcquireBegin line 557, col 3 to line 594, col 7 of module CloudDesktopControl>
 /\ leaseState = "acquiring"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "A"
@@ -188,7 +188,7 @@ State 3: <AcquireBegin line 556, col 3 to line 593, col 7 of module CloudDesktop
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 4: <AcquireIssueTicket line 597, col 3 to line 623, col 7 of module CloudDesktopControl>
+State 4: <AcquireIssueTicket line 598, col 3 to line 624, col 7 of module CloudDesktopControl>
 /\ leaseState = "ticketed"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "A"
@@ -244,7 +244,7 @@ State 4: <AcquireIssueTicket line 597, col 3 to line 623, col 7 of module CloudD
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 5: <TicketConsume line 651, col 3 to line 667, col 7 of module CloudDesktopControl>
+State 5: <TicketConsume line 652, col 3 to line 668, col 7 of module CloudDesktopControl>
 /\ leaseState = "consumed"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "A"
@@ -300,7 +300,7 @@ State 5: <TicketConsume line 651, col 3 to line 667, col 7 of module CloudDeskto
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 6: <SocketAttach line 672, col 3 to line 710, col 7 of module CloudDesktopControl>
+State 6: <SocketAttach line 673, col 3 to line 711, col 7 of module CloudDesktopControl>
 /\ leaseState = "connected"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "A"
@@ -356,7 +356,7 @@ State 6: <SocketAttach line 672, col 3 to line 710, col 7 of module CloudDesktop
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 7: <SwitchBegin line 741, col 3 to line 766, col 7 of module CloudDesktopControl>
+State 7: <SwitchBegin line 742, col 3 to line 767, col 7 of module CloudDesktopControl>
 /\ leaseState = "switching"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "A"
@@ -412,7 +412,7 @@ State 7: <SwitchBegin line 741, col 3 to line 766, col 7 of module CloudDesktopC
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 8: <DisconnectToGrace line 868, col 3 to line 889, col 7 of module CloudDesktopControl>
+State 8: <DisconnectToGrace line 930, col 3 to line 951, col 7 of module CloudDesktopControl>
 /\ leaseState = "grace"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "A"
@@ -468,7 +468,7 @@ State 8: <DisconnectToGrace line 868, col 3 to line 889, col 7 of module CloudDe
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 9: <ReconnectFromGrace line 894, col 3 to line 924, col 7 of module CloudDesktopControl>
+State 9: <ReconnectFromGrace line 956, col 3 to line 986, col 7 of module CloudDesktopControl>
 /\ leaseState = "connected"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "A"
@@ -524,7 +524,7 @@ State 9: <ReconnectFromGrace line 894, col 3 to line 924, col 7 of module CloudD
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 10: <DaemonApplyFocus line 770, col 3 to line 839, col 7 of module CloudDesktopControl>
+State 10: <DaemonApplyFocus line 801, col 3 to line 901, col 7 of module CloudDesktopControl>
 /\ leaseState = "connected"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "A"

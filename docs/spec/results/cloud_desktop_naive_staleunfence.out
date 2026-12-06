@@ -1,12 +1,12 @@
 Config: CloudDesktopControl_Naive_StaleUnfence.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 523de08d4a1ffb21691a6d6bb9ec2e17f1f2fb297d27165fd7884a3c732bff69
-Config SHA256: b2777e7776f07deb86a2777a3f5bf28e76bf5c4dec87cde4615151724cf12f79
+Spec SHA256: 50123a4f7eb1d0db16d6c1250380caad04fc062839521fdb72237e643bf40d78
+Config SHA256: d1871897199421c35b777a81e1be28846e9c3e20a8ae7527446205e4a4b30d1b
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config CloudDesktopControl_Naive_StaleUnfence.cfg CloudDesktopControl.tla
 TLC exit: 12
-Wall time (s): 0.598
+Wall time (s): 0.635
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 15.7.3 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file CloudDesktopControl.tla
 Parsing file Naturals.tla
 Parsing file FiniteSets.tla
@@ -76,7 +76,7 @@ State 1: <Initial predicate>
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 2: <AcquireBegin line 556, col 3 to line 593, col 7 of module CloudDesktopControl>
+State 2: <AcquireBegin line 557, col 3 to line 594, col 7 of module CloudDesktopControl>
 /\ leaseState = "acquiring"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "main"
@@ -132,7 +132,7 @@ State 2: <AcquireBegin line 556, col 3 to line 593, col 7 of module CloudDesktop
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 3: <AcquireAbort line 626, col 3 to line 647, col 7 of module CloudDesktopControl>
+State 3: <AcquireAbort line 627, col 3 to line 648, col 7 of module CloudDesktopControl>
 /\ leaseState = "none"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "none"
@@ -188,7 +188,7 @@ State 3: <AcquireAbort line 626, col 3 to line 647, col 7 of module CloudDesktop
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 4: <AcquireBegin line 556, col 3 to line 593, col 7 of module CloudDesktopControl>
+State 4: <AcquireBegin line 557, col 3 to line 594, col 7 of module CloudDesktopControl>
 /\ leaseState = "acquiring"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "main"
@@ -244,7 +244,7 @@ State 4: <AcquireBegin line 556, col 3 to line 593, col 7 of module CloudDesktop
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 5: <DaemonDeliverUnfence line 1007, col 3 to line 1042, col 7 of module CloudDesktopControl>
+State 5: <DaemonDeliverUnfence line 1069, col 3 to line 1104, col 7 of module CloudDesktopControl>
 /\ leaseState = "acquiring"
 /\ staleUnfenceViolated = TRUE
 /\ leaseExpectedOwner = "main"

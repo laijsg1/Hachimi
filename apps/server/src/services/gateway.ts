@@ -390,12 +390,8 @@ export async function createGateway(options: GatewayOptions) {
     desktopCapabilities() {
       if (!desktop) return undefined
       return desktop.transport === 'screencast'
-        ? { transport: 'screencast' as const, nativeWindowSupported: true, browserMode: desktop.getBrowserMode() }
+        ? { transport: 'screencast' as const, nativeWindowSupported: false, browserMode: desktop.getBrowserMode() }
         : { transport: 'vnc' as const, nativeWindowSupported: false, browserMode: 'external' as const }
-    },
-    switchDesktopBrowserMode(mode: 'headless' | 'headed', signal?: AbortSignal) {
-      if (!desktop || desktop.transport !== 'screencast') return undefined
-      return desktop.switchBrowserMode(mode, signal)
     },
     vpsProvision: options.vpsProvision,
     localMode: options.localMode === true,

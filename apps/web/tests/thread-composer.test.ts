@@ -99,3 +99,48 @@ it('disables busy commands and switches the only primary action for drafts, atta
     }
   } finally { await c.close() }
 })
+
+it('submits bare /compact on Enter even on coarse pointer without inserting newline while keeping Shift+Enter, IME, and arguments intact', async () => {
+  vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
+    matches: query === '(pointer: coarse)',
+    media: query,
+    onchange: null,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    dispatchEvent: () => false,
+  })))
+  const c = await mountComposer()
+  try {
+    // 1. Typing '/' opens menu and Enter completes '/compact '
+    await c.key({})
+    expect(c.input.value).toBe('/compact ')
+    expect(c.send).not.toHaveBeenCalled()
+
+    // 2. Shift+Enter on '/compact ' does not submit
+    const shiftEnter = new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true })
+    await act(() => { c.input.dispatchEvent(shiftEnter) })
+    expect(shiftEnter.defaultPrevented).toBe(false)
+    expect(c.send).not.toHaveBeenCalled()
+
+    // 3. IME keyCode 229 on '/compact ' does not submit
+    const imeEnter = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true })
+    await act(() => { c.input.dispatchEvent(imeEnter) })
+    expect(imeEnter.defaultPrevented).toBe(false)
+    expect(c.send).not.toHaveBeenCalled()
+
+    // 4. Plain Enter on '/compact ' calls preventDefault() and submits even on coarse pointer
+    const plainEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    await act(() => { c.input.dispatchEvent(plainEnter) })
+    expect(plainEnter.defaultPrevented).toBe(true)
+    expect(c.send.mock.calls).toEqual([['/compact']])
+
+    // 5. Coarse pointer does NOT submit '/compact 保留关键结论' on plain Enter (allows multiline drafting)
+    await c.render({ value: '/compact 保留关键结论' })
+    const argsEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    await act(() => { c.input.dispatchEvent(argsEnter) })
+    expect(argsEnter.defaultPrevented).toBe(false)
+    expect(c.send).toHaveBeenCalledTimes(1)
+  } finally { await c.close() }
+})

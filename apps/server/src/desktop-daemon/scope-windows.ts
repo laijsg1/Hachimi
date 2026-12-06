@@ -155,11 +155,69 @@ export class ScopeWindows {
     this.events.emit('event', event)
   }
 
+  protected canSyncOpenFocusFromX11(): boolean {
+    return true
+  }
+
+  protected async resolveX11ActiveWindowOwner(): Promise<{ active: number; owner: number; chain: Set<number> } | null> {
+    if (!this.x11.available) return null
+    try {
+      const active = await this.x11.getActiveWindow()
+      if (active === null) return null
+      const chain = new Set<number>([active])
+      let owner = active
+      for (let depth = 0; depth < 8; depth += 1) {
+        const parent = await this.x11.getTransientFor(owner)
+        if (parent === 0) return null
+        if (parent === null) break
+        if (chain.has(parent)) break
+        chain.add(parent)
+        owner = parent
+      }
+      return { active, owner, chain }
+    } catch {
+      return null
+    }
+  }
+
+  protected async resolveActiveX11ScopeId(): Promise<string | null> {
+    if (!this.x11.available || this.cdpState !== 'connected') return null
+    const resolved = await this.resolveX11ActiveWindowOwner()
+    if (!resolved) return null
+    const matches = [...this.scopes.values()].filter((scope) => {
+      for (const xid of resolved.chain) {
+        if (scope.xids.has(xid)) return true
+      }
+      return false
+    })
+    if (matches.length !== 1) return null
+    const matched = matches[0]!
+    if (matched.kind === 'worker') {
+      const hasLiveTarget = [...matched.targetIds].some((id) => {
+        const target = this.targets.get(id)
+        return Boolean(target && !target.page.isClosed())
+      })
+      if (!hasLiveTarget) return null
+    }
+    return matched.scopeId
+  }
+
+  protected async syncFocusedScopeFromX11(): Promise<boolean> {
+    if (!this.x11.available || this.localManagedMode || this.cdpState !== 'connected' || !this.canSyncOpenFocusFromX11()) {
+      return false
+    }
+    const verified = await this.resolveActiveX11ScopeId()
+    if (verified === null || verified === this.focusedScopeId) return false
+    this.focusedScopeId = verified
+    return true
+  }
+
   protected emitViewsChanged() {
     if (this.switchingBrowser) return
     this.emitEvent({
       type: 'views_changed',
       browserEpoch: this.browserEpoch,
+      focusedScopeId: this.focusedScopeId,
       views: this.listViews(),
     })
   }
@@ -170,8 +228,6 @@ export class ScopeWindows {
   }
 
   protected switchingBrowser = false
-
-  protected emulateWorkerFocus() { return true }
 
   protected resetBrowserRuntimeState() {
     this.clearLoadEmitTimers()
@@ -272,7 +328,7 @@ export class ScopeWindows {
     if (moved || (previous && previous.scopeId !== scopeId)) this.unregisterTarget(targetId)
     const windowOwner = [...this.scopes.values()].find(candidate => candidate.windowIds.has(windowId))
     const scope = windowOwner ?? (moved ? undefined : this.scopes.get(scopeId)) ?? this.ensureMainScope()
-    if (scope.kind === 'worker' && this.emulateWorkerFocus()) {
+    if (scope.kind === 'worker') {
       // Explicitly enable focus emulation ONLY on Worker-owned targets (never main!).
       await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)
     }
@@ -374,6 +430,11 @@ export class ScopeWindows {
       if (ownerScope) ownerScope.laneRevision += 1
       enforceWorkerFrameUrl(event.frame.url)
       this.emitViewsChanged()
+      if (this.x11.available && !this.localManagedMode) {
+        void this.syncFocusedScopeFromX11().then((changed) => {
+          if (changed) this.emitViewsChanged()
+        })
+      }
     })
 
     if (scope.kind === 'worker') {
@@ -467,7 +528,10 @@ export class ScopeWindows {
       if (existing) clearTimeout(existing)
       const timer = setTimeout(() => {
         this.loadEmitTimers.delete(targetId)
-        if (this.targets.get(targetId) === tracked) this.emitViewsChanged()
+        if (this.targets.get(targetId) !== tracked) return
+        void this.syncFocusedScopeFromX11().finally(() => {
+          if (this.targets.get(targetId) === tracked) this.emitViewsChanged()
+        })
       }, 500)
       timer.unref()
       this.loadEmitTimers.set(targetId, timer)
@@ -523,7 +587,7 @@ export class ScopeWindows {
     owner.activeTargetId = target.targetId
     this.targets.set(target.targetId, target)
     for (const frame of target.frameIds) this.targetByFrameId.set(frame, target.targetId)
-    await target.cdp.send('Emulation.setFocusEmulationEnabled', { enabled: owner.kind === 'worker' && this.emulateWorkerFocus() }).catch(() => undefined)
+    await target.cdp.send('Emulation.setFocusEmulationEnabled', { enabled: owner.kind === 'worker' }).catch(() => undefined)
     this.emitViewsChanged()
     return windowId
   }
@@ -565,8 +629,16 @@ export class ScopeWindows {
           scope.xids.delete(xid)
         }
       }
+      if (scope.kind === 'worker' && !scope.targetIds.size && this.focusedScopeId === scope.scopeId) {
+        this.focusedScopeId = 'main'
+      }
     }
     this.emitViewsChanged()
+    if (this.x11.available && !this.localManagedMode) {
+      void this.syncFocusedScopeFromX11().then((changed) => {
+        if (changed) this.emitViewsChanged()
+      })
+    }
   }
 
   getScope(scopeId: string): ScopeRecord | undefined {
@@ -641,6 +713,7 @@ export class ScopeWindows {
         scope.lastActiveAtMs = Date.now()
         const destination = initialUrl && initialUrl !== 'about:blank' ? initialUrl : 'about:blank'
         await page.goto(destination, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+        await this.syncFocusedScopeFromX11()
         this.emitViewsChanged()
         return tracked
       } finally {
@@ -804,11 +877,9 @@ export class ScopeWindows {
     const expectedXids = scope.kind === 'worker' ? scope.xids : this.mainXids
     let verifiedXid: number | null = null
     const ok = await waitForCondition(async () => {
-      const active = await this.x11.getActiveWindow()
-      if (active === null) return false
-      const parent = await this.x11.getTransientFor(active)
-      if (parent === 0) return false
-      const owner = parent ?? active
+      const resolved = await this.resolveX11ActiveWindowOwner()
+      if (!resolved) return false
+      const { active, owner } = resolved
       if (!expectedXids.has(owner) || !(await this.x11.getClientList()).includes(owner)) return false
       for (const other of this.scopes.values()) {
         if (other !== scope && (other.xids.has(owner) || other.xids.has(active))) return false

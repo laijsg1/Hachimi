@@ -19,7 +19,7 @@ type Entry = {
 }
 
 export const emptySession = {
-  status: 'unconfigured', submitting: false, compacting: false, unavailable: false, capabilities: null, modelCapabilities: null, session: null,
+  status: 'unconfigured', submitting: false, compacting: false, compactingTurn: false, unavailable: false, capabilities: null, modelCapabilities: null, session: null,
   taskThreadsLevel: 0, activeTurnStreams: [], activeNonCompactTask: undefined,
   activeTasks: [], activeTasksTotal: 0, permissions: [], config: null, memory: null, memoryRevision: 0,
   messages: [], oldestLoadedSeq: 0, viewingHistory: false, dots: {}, replyPreviews: {}, receipts: [],

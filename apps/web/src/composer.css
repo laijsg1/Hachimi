@@ -281,13 +281,8 @@
   font-size: 12.5px;
 }
 
-.dot-composer:has(.composer-command-menu) { position: relative; }
-
 .composer-command-menu {
-  position: absolute;
-  inset-inline: 4px;
-  bottom: calc(100% + 4px);
-  z-index: 2;
+  margin: 0 4px 8px;
   padding: 4px;
   border: 1px solid var(--border);
   border-radius: 14px;

@@ -211,6 +211,10 @@ export function createLocalDesktopDaemon(options: LocalDesktopDaemonOptions) {
       await ensureStarted(signal)
       return rawControl.focus(params, signal)
     },
+    viewFocus: async (params, signal) => {
+      await ensureStarted(signal)
+      return rawControl.viewFocus(params, signal)
+    },
     unfence: async (params, signal) => {
       await ensureStarted(signal)
       return rawControl.unfence(params, signal)
@@ -231,14 +235,6 @@ export function createLocalDesktopDaemon(options: LocalDesktopDaemonOptions) {
     setSecurityPolicy: async (params, signal) => {
       await ensureStarted(signal)
       return rawControl.setSecurityPolicy(params, signal)
-    },
-    getBrowserMode: async (signal) => {
-      await ensureStarted(signal)
-      return rawControl.getBrowserMode(signal)
-    },
-    switchBrowserMode: async (mode, signal) => {
-      await ensureStarted(signal)
-      return rawControl.switchBrowserMode(mode, signal)
     },
     dispatchInput: async (params, signal) => {
       await ensureStarted(signal)

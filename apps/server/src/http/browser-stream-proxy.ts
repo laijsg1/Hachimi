@@ -3,7 +3,7 @@ import type { Duplex } from 'node:stream'
 import { browserStreamClientFrameSchema } from '@hachimi/protocol'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import type { GatewayAuth } from '../services/auth.ts'
-import type { DesktopScreencastEvent } from '../services/desktop-control-client.ts'
+import { DesktopControlHttpError, sanitizeControlErrorMessage, type DesktopScreencastEvent } from '../services/desktop-control-client.ts'
 import type { DesktopInputGate, DesktopLease } from '../services/desktop-lease.ts'
 
 const highWaterBytes = 512 * 1024
@@ -85,7 +85,22 @@ export function createBrowserStreamProxy(desktop: DesktopLease | undefined, auth
               const { data } = await control.dispatchInput(input)
               sendJsonFrame({ type: 'input_result', seq, ok: true, data })
             } catch (error) {
-              sendJsonFrame({ type: 'input_result', seq, ok: false, error: error instanceof Error ? error.message : 'input_dispatch_failed' })
+              if (error instanceof DesktopControlHttpError) {
+                sendJsonFrame({
+                  type: 'input_result',
+                  seq,
+                  ok: false,
+                  error: sanitizeControlErrorMessage(error.message, error.code),
+                })
+              } else {
+                process.stderr.write(`[browser-stream-proxy] input dispatch error: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`)
+                sendJsonFrame({
+                  type: 'input_result',
+                  seq,
+                  ok: false,
+                  error: sanitizeControlErrorMessage(error, 'input_dispatch_failed'),
+                })
+              }
             }
           }
         } finally {
@@ -131,7 +146,10 @@ export function createBrowserStreamProxy(desktop: DesktopLease | undefined, auth
             } else if (event.type === 'frame') {
               sendJsonFrame(event, true)
             } else {
-              sendJsonFrame(event)
+              sendJsonFrame({
+                ...event,
+                message: sanitizeControlErrorMessage(event.message, event.code || 'Screencast stream error'),
+              })
             }
           },
         )

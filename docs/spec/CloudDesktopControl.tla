@@ -33,9 +33,10 @@ EXTENDS Naturals, FiniteSets
 CONSTANTS
   Fault,            \* "none" | "unfenced_bg" | "stale_unfence" | "stale_focus"
                     \* | "stale_gateway" | "consume_attach_race" | "same_lease_timer"
-                    \* | "vault_race" | "moved_or_stale_ref"
+                    \* | "vault_race" | "moved_or_stale_ref" | "view_focus_race"
   AllowAbort,       \* BOOLEAN: FALSE in Fixed_Progress to prove healthy acquire succeeds
   AllowRestart,     \* BOOLEAN: enables ChromeRestart / CdpDisconnect / GatewaySuccession
+  AllowViewFocus,   \* BOOLEAN: enables read-only ViewFocusBegin in ViewFocus configs
   Devices,          \* {"d1"} or {"d1","d2"}
   WorkerScopes,     \* {"A"} or {"A","B"}
   Targets,          \* {"t1"} or {"t1","t2"}
@@ -765,10 +766,41 @@ SwitchBegin(dst) ==
        attachRaceViolated, sameLeaseTimerViol, vaultViolated, effectViolated
      >>
 
-\* Daemon processes async focus command (tests reversed same-lease switches AND canceled focus after reconnect!).
+\* Read-only viewer requests X11 window focus when no takeover lease or pending unfence exists.
+\* Serialized through gateway handoff and stamped with monotonic gwControlSeq.
+ViewFocusBegin(dst) ==
+  /\ AllowViewFocus
+  /\ leaseState = "none"
+  /\ pendingUnfence = {}
+  /\ pendingFocus = {}
+  /\ gwBrowserEpoch = daemonEpoch
+  /\ gwCtrlEpoch = daemonCtrlEpoch
+  /\ cdpConnected
+  /\ gwControlSeq < MaxSeq
+  /\ dst \in TargetOrMain /\ TargetAlive(dst)
+  /\ dst /= xFocused
+  /\ gwControlSeq' = gwControlSeq + 1
+  /\ pendingFocus' = {<<gwCtrlEpoch, "view", 0, dst, gwBrowserEpoch, gwControlSeq + 1, OwnerOf(dst), IncOf(dst)>>}
+  /\ UNCHANGED <<
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
+       daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
+       workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
+       vaultToken, pendingUnfence, pendingReconcile,
+       gwCtrlEpoch, gwBrowserEpoch, principalActive,
+       leaseState, leaseId, leaseDevice, leaseTarget, leaseExpectedOwner, leaseExpectedInc,
+       pendingTarget, pendingSwitchSeq, vncConnected, activeSocketGen, staleSocketGen,
+       activeTimerGen, staleTimerGen, inputGate, staleRelease,
+       realOverlapViolated, staleUnfenceViolated, staleFocusViolated, staleGwViolated,
+       attachRaceViolated, sameLeaseTimerViol, vaultViolated, effectViolated
+     >>
+
+\* Daemon processes async focus command (tests reversed same-lease switches, canceled focus after reconnect,
+\* and delayed read-only view-focus racing with takeover!).
 DaemonApplyFocus ==
   /\ \E cmd \in pendingFocus :
        LET cEp      == cmd[1]
+           mode     == cmd[2]
            lId      == cmd[3]
            dst      == cmd[4]
            brEp     == cmd[5]
@@ -786,8 +818,38 @@ DaemonApplyFocus ==
              /\ TargetAlive(dst)
              /\ OwnerOf(dst) = expOwner
              /\ IncOf(dst) = expInc
+           viewFresh ==
+             /\ cdpConnected
+             /\ cEp = daemonCtrlEpoch
+             /\ brEp = daemonEpoch
+             /\ seq > daemonControlSeq
+             /\ daemonFence = "open"
+             /\ TargetAlive(dst)
+             /\ OwnerOf(dst) = expOwner
+             /\ IncOf(dst) = expInc
        IN /\ pendingFocus' = pendingFocus \ {cmd}
-          /\ IF Fault = "stale_focus"
+          /\ IF mode = "view"
+             THEN
+               IF Fault = "view_focus_race"
+               THEN
+                 \* Defect: delayed read-only view-focus skips daemonFence = "open" / seq guard!
+                 IF cdpConnected /\ brEp = daemonEpoch /\ TargetAlive(dst)
+                 THEN
+                   /\ xFocused' = dst
+                   /\ daemonControlSeq' = IF seq > daemonControlSeq THEN seq ELSE daemonControlSeq
+                   /\ staleFocusViolated' = (staleFocusViolated \/ (inputGate = "open" /\ dst /= leaseTarget))
+                   /\ UNCHANGED <<leaseTarget, leaseExpectedOwner, leaseExpectedInc, pendingTarget, leaseState, inputGate>>
+                 ELSE
+                   UNCHANGED <<xFocused, daemonControlSeq, staleFocusViolated, leaseTarget, leaseExpectedOwner, leaseExpectedInc, pendingTarget, leaseState, inputGate>>
+               ELSE IF viewFresh
+               THEN
+                 /\ xFocused' = dst
+                 /\ daemonControlSeq' = seq
+                 /\ staleFocusViolated' = (staleFocusViolated \/ (inputGate = "open" /\ dst /= leaseTarget))
+                 /\ UNCHANGED <<leaseTarget, leaseExpectedOwner, leaseExpectedInc, pendingTarget, leaseState, inputGate>>
+               ELSE
+                 UNCHANGED <<xFocused, daemonControlSeq, staleFocusViolated, leaseTarget, leaseExpectedOwner, leaseExpectedInc, pendingTarget, leaseState, inputGate>>
+             ELSE IF Fault = "stale_focus"
              THEN
                \* Defect: ignores seq ordering on same lease -> older switch overwrites newer focus!
                IF cdpConnected /\ brEp = daemonEpoch /\ daemonFenceOwner = lId /\ TargetAlive(dst)
@@ -1316,6 +1378,7 @@ Next ==
   \/ SocketAttach
   \/ ReservationExpire
   \/ \E dst \in TargetOrMain : SwitchBegin(dst)
+  \/ \E dst \in TargetOrMain : ViewFocusBegin(dst)
   \/ DaemonApplyFocus
   \/ SwitchFallback
   \/ DisconnectToGrace
@@ -1383,7 +1446,7 @@ TypeOK ==
        /\ tok[4] \in 1..MaxSeq /\ tok[5] \in 1..MaxEpoch /\ tok[6] \in 0..MaxLeaseId /\ tok[7] \in 1..MaxSeq
   /\ \A u \in pendingUnfence : u[1] \in 1..MaxEpoch /\ u[2] \in 1..MaxLeaseId /\ u[3] \in 1..MaxEpoch /\ u[4] \in 1..(2*MaxSeq+1)
   /\ \A f \in pendingFocus :
-       f[1] \in 1..MaxEpoch /\ f[3] \in 1..MaxLeaseId /\ f[4] \in TargetOrMain
+       f[1] \in 1..MaxEpoch /\ f[2] \in {"takeover", "view"} /\ f[3] \in 0..MaxLeaseId /\ f[4] \in TargetOrMain
        /\ f[5] \in 1..MaxEpoch /\ f[6] \in 0..MaxSeq /\ f[7] \in AllScopes /\ f[8] \in 0..MaxTargetInc
   /\ \A r \in pendingReconcile : r[1] \in 1..MaxEpoch
   /\ gwCtrlEpoch \in 1..MaxEpoch
@@ -1427,6 +1490,7 @@ InputGateSafety ==
     /\ daemonFence = "fenced"
     /\ daemonFenceOwner = leaseId
     /\ daemonFenceEpoch = daemonEpoch
+    /\ (TargetAlive(leaseTarget) => xFocused = leaseTarget)
     /\ AllWorkersIdle
 
 GateClosedUnlessConnected ==

@@ -13,7 +13,7 @@ import { agyCliDir, routerTokenName } from '../src/acp/router-credentials.ts'
 import { nodeRuntimeLibraryPaths, projectSeatbeltProfile } from '../src/acp/project-seatbelt.ts'
 import { macRouterProfile, routerGatePath } from '../src/acp/router-profile.ts'
 import { connectorServerName } from '../src/services/broker-tools.ts'
-import { launchAcpProcess } from '../src/acp/process-launcher.ts'
+import { launchAcpProcess, stopLiveProcessGroup, stopSupervisorGroup } from '../src/acp/process-launcher.ts'
 
 const routerTools = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread']
   .map((name) => 'mcp_hachimi_coord_' + name)
@@ -36,6 +36,54 @@ it('reports a denied process-group cleanup through the exited child', async () =
     await expect(child.closed).resolves.toMatchObject({ code: 0, error: denied })
     expect(kill).toHaveBeenCalledWith(expect.any(Number), 'SIGKILL')
   } finally { kill.mockRestore() }
+})
+
+it('falls back to child.kill on live stop() EPERM and surfaces failure if child stays alive', async () => {
+  const denied = Object.assign(new Error('group kill denied'), { code: 'EPERM' })
+  const kill = vi.spyOn(process, 'kill')
+  const child = launchAcpProcess({ executable: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], cwd: process.cwd() }, true)
+  try {
+    kill.mockImplementation((pid, sig) => {
+      if (typeof pid === 'number' && pid < 0 && sig === 'SIGKILL') throw denied
+      return true
+    })
+    await expect(child.stop()).resolves.toBeUndefined()
+    const closed = await child.closed
+    expect(closed.signal).toBe('SIGKILL')
+  } finally {
+    kill.mockRestore()
+    await child.stop().catch(() => undefined)
+  }
+
+  const killStubborn = vi.spyOn(process, 'kill').mockImplementation((pid, sig) => {
+    if (typeof pid === 'number' && pid < 0 && sig === 'SIGKILL') throw denied
+    return true
+  })
+  try {
+    const stuckLive = { pid: 999999, exitCode: null, signalCode: null, kill: vi.fn(() => false) }
+    expect(() => stopLiveProcessGroup(stuckLive)).toThrow('group kill denied')
+    expect(stuckLive.kill).toHaveBeenCalledWith('SIGKILL')
+
+    const alreadyExited = { pid: 999999, exitCode: 0, signalCode: null, kill: vi.fn(() => true) }
+    expect(() => stopLiveProcessGroup(alreadyExited)).not.toThrow()
+    expect(alreadyExited.kill).not.toHaveBeenCalled()
+  } finally {
+    killStubborn.mockRestore()
+  }
+
+  // Supervisor exit/disconnect best-effort cleanup never throws uncaught errors on EPERM.
+  const killSup = vi.spyOn(process, 'kill').mockImplementation(() => { throw denied })
+  try {
+    const liveSup = { pid: 999999, exitCode: null, signalCode: null, kill: vi.fn(() => { throw denied }) }
+    expect(() => stopSupervisorGroup(liveSup)).not.toThrow()
+    expect(liveSup.kill).toHaveBeenCalledWith('SIGKILL')
+
+    const exitedSup = { pid: 999999, exitCode: 0, signalCode: null, kill: vi.fn(() => true) }
+    expect(() => stopSupervisorGroup(exitedSup)).not.toThrow()
+    expect(exitedSup.kill).not.toHaveBeenCalled()
+  } finally {
+    killSup.mockRestore()
+  }
 })
 
 async function runGate(role: string, input?: string | Buffer) {

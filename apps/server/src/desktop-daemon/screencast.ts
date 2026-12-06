@@ -1,8 +1,8 @@
 import type { HumanInputAction } from '@hachimi/protocol'
 import type { DesktopScopeController } from './scope-controller.ts'
 import {
-  assertAllowedWorkerUrl, DesktopDaemonError, isAllowedWorkerUrl, type DaemonControlEvent, type ScopeRecord,
-  type TrackedTarget,
+  assertAllowedWorkerUrl, DesktopDaemonError, isAllowedWorkerUrl, sanitizeDesktopErrorMessage,
+  type DaemonControlEvent, type ScopeRecord, type TrackedTarget,
 } from './scope-types.ts'
 
 export type ScreencastMetaEvent = {
@@ -103,8 +103,8 @@ export class DesktopScreencastHub {
     }
   }
 
-  private async buildMeta(scope: ScopeRecord, target: TrackedTarget): Promise<ScreencastMetaEvent> {
-    const rawUrl = typeof target.page.url === 'function' ? target.page.url() : ''
+  private async buildMeta(scope: ScopeRecord, target: TrackedTarget, urlOverride?: string): Promise<ScreencastMetaEvent> {
+    const rawUrl = urlOverride || (typeof target.page.url === 'function' ? target.page.url() : '')
     const url = scope.kind === 'worker' && rawUrl && !isAllowedWorkerUrl(rawUrl, this.controller.getSecurityPolicy())
       ? 'about:blank'
       : rawUrl
@@ -154,14 +154,23 @@ export class DesktopScreencastHub {
       }
     }
 
-    const onFrameNavigated = (event: { frame: { parentId?: string } }) => {
-      if (event.frame.parentId) return
-      void this.buildMeta(scope, target).then((meta) => {
+    const emitMeta = (urlOverride?: string) => {
+      void this.buildMeta(scope, target, urlOverride).then((meta) => {
         if (stream.stopped) return
         for (const sub of [...subscribers]) {
           sub.onEvent(meta)
         }
       }).catch(() => undefined)
+    }
+
+    const onFrameNavigated = (event: { frame: { parentId?: string } }) => {
+      if (event.frame.parentId) return
+      emitMeta()
+    }
+
+    const onNavigatedWithinDocument = (event: { frameId?: string; url?: string }) => {
+      if (event.frameId && event.frameId !== target.mainFrameId) return
+      emitMeta(event.url)
     }
 
     const onClose = () => {
@@ -184,12 +193,14 @@ export class DesktopScreencastHub {
       cleanup: () => {
         target.cdp.off('Page.screencastFrame', onScreencastFrame)
         target.cdp.off('Page.frameNavigated', onFrameNavigated)
+        target.cdp.off('Page.navigatedWithinDocument', onNavigatedWithinDocument)
         target.page.off('close', onClose)
       },
     }
 
     target.cdp.on('Page.screencastFrame', onScreencastFrame)
     target.cdp.on('Page.frameNavigated', onFrameNavigated)
+    target.cdp.on('Page.navigatedWithinDocument', onNavigatedWithinDocument)
     target.page.once('close', onClose)
     this.streams.set(target.targetId, stream)
 
@@ -280,7 +291,7 @@ export class DesktopScreencastHub {
       returnByValue: true,
     })
     if (res.exceptionDetails) {
-      throw new DesktopDaemonError('isolated_eval_failed', 500, res.exceptionDetails.text)
+      throw new DesktopDaemonError('isolated_eval_failed', 500, sanitizeDesktopErrorMessage(res.exceptionDetails.text, 'Isolated evaluation failed'))
     }
     return res.result.value as T
   }
@@ -301,7 +312,7 @@ export class DesktopScreencastHub {
         throw new DesktopDaemonError('fence_owner_mismatch', 409)
       }
       if (this.controller.focusStrategy === 'cdp-direct') {
-        if (this.controller.getFencedScopeId() !== params.scopeId && !this.controller.isBrowserWideFence()) {
+        if (this.controller.getFencedScopeId() !== params.scopeId) {
           throw new DesktopDaemonError('scope_not_fenced', 409)
         }
       } else if (status.focusedScopeId !== params.scopeId) {
@@ -323,7 +334,6 @@ export class DesktopScreencastHub {
       throw new DesktopDaemonError('target_window_closed', 409)
     }
 
-    this.controller.recordHumanActivity()
     const { action } = params
     switch (action.kind) {
       case 'mouse':
@@ -386,7 +396,10 @@ export class DesktopScreencastHub {
       case 'navigate': {
         const parsed = assertAllowedWorkerUrl(action.url, this.controller.getSecurityPolicy())
         assertHumanFence()
-        await target.cdp.send('Page.navigate', { url: parsed.toString() })
+        const result = await target.cdp.send('Page.navigate', { url: parsed.toString() }) as { errorText?: string } | undefined
+        if (result?.errorText) {
+          throw new DesktopDaemonError('navigation_failed', 422, sanitizeDesktopErrorMessage(result.errorText, 'Navigation failed'))
+        }
         return undefined
       }
       case 'back': {

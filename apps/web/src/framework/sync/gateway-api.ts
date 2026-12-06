@@ -1,13 +1,13 @@
 import {
-  cronJobSchema, desktopBrowserModeResponseSchema, desktopCapabilitiesSchema, desktopFocusResponseSchema,
-  desktopResumeResponseSchema, desktopTicketV2ResponseSchema, desktopViewsResponseSchema, desktopWaitsResponseSchema,
+  cronJobSchema, desktopCapabilitiesSchema, desktopFocusResponseSchema,
+  desktopResumeResponseSchema, desktopTicketV2ResponseSchema, desktopViewFocusResponseSchema, desktopViewsResponseSchema, desktopWaitsResponseSchema,
   memoryStateSchema, messageV2Schema, modelCapabilitiesResponseSchema, permissionRequestSchema,
   primaryBootstrapSchema, primaryMessageResponseSchema, taskPanelResponseSchema, sessionConfigSchema,
   turnV2Schema, uploadedAttachmentSchema, v2CapabilitiesSchema, wsTicketSchema, taskSourceSchema,
   taskSourceTitleSchema, taskThreadBootstrapSchema, taskThreadSchema,
 } from '@hachimi/protocol'
 import type {
-  DesktopCancelWaitRequest, DesktopFocusRequest, DesktopMode, DesktopResumeRequest, DesktopTicketRequest, PermissionDecision,
+  DesktopCancelWaitRequest, DesktopFocusRequest, DesktopMode, DesktopResumeRequest, DesktopTicketRequest, DesktopViewFocusRequest, PermissionDecision,
   PrimaryBootstrap, PrimaryMessageRequest, SessionConfigPatch,
   TaskThread, TaskThreadCompactRequest, TaskThreadCreate, TaskThreadStartRequest,
 } from '@hachimi/protocol'
@@ -66,11 +66,6 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
         throw error
       }
     },
-    async switchDesktopBrowserMode(mode: 'headless' | 'headed') {
-      return desktopBrowserModeResponseSchema.parse(
-        await request('desktop/browser-mode', { method: 'POST', body: { mode }, timeoutMs: 30_000 }),
-      )
-    },
     async desktopWaits(signal?: AbortSignal) {
       return desktopWaitsResponseSchema.parse(await request('desktop/waits', { signal }))
     },
@@ -79,6 +74,9 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     },
     async desktopFocus(params: DesktopFocusRequest) {
       return desktopFocusResponseSchema.parse(await request('desktop/focus', { method: 'POST', body: params }))
+    },
+    async desktopViewFocus(params: DesktopViewFocusRequest) {
+      return desktopViewFocusResponseSchema.parse(await request('desktop/view-focus', { method: 'POST', body: params }))
     },
     async releaseDesktop(deviceId: string, leaseId?: number, resumeWaitId?: string) {
       const body: { deviceId: string; leaseId?: number; resumeWaitId?: string } = { deviceId, leaseId }

@@ -8,6 +8,7 @@ export const tasks = {
   'tasks.progress.workingInBackground': '正在后台处理中…',
   'tasks.progress.stillWorkingSeconds': '仍在后台处理中 · {{seconds}}s',
   'tasks.progress.operatingBrowser': '正在操作云电脑浏览器…',
+  'tasks.progress.operatingBuiltinBrowser': '正在操作内置浏览器…',
   'tasks.progress.compactingContext': '正在自动压缩上下文…',
   'tasks.progress.waitingDesktop': '等待云电脑…',
   'tasks.progress.browserNavigate': '正在云电脑浏览器打开目标网站。',

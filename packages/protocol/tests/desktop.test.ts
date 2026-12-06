@@ -1,7 +1,8 @@
 import {
-  browserStreamClientFrameSchema, desktopBrowserModeRequestSchema, desktopBrowserModeResponseSchema,
+  browserStreamClientFrameSchema,
   desktopCapabilitiesSchema, desktopFocusRequestSchema, desktopFocusResponseSchema, desktopReleaseRequestSchema,
-  desktopTicketRequestSchema, desktopTicketV2ResponseSchema, desktopViewsResponseSchema, projectFrameV1,
+  desktopTicketRequestSchema, desktopTicketV2ResponseSchema, desktopViewFocusRequestSchema,
+  desktopViewFocusResponseSchema, desktopViewsResponseSchema, projectFrameV1,
   v2CapabilitiesSchema, wsEphemeralFrameV2Schema, wsTicketSchema,
 } from '../src/index.ts'
 
@@ -58,13 +59,18 @@ it('preserves strict v2CapabilitiesSchema and validates desktop capabilities and
 
   expect(desktopCapabilitiesSchema.parse({
     transport: 'screencast',
-    nativeWindowSupported: true,
+    nativeWindowSupported: false,
     browserMode: 'headless',
   })).toEqual({
     transport: 'screencast',
-    nativeWindowSupported: true,
+    nativeWindowSupported: false,
     browserMode: 'headless',
   })
+  expect(desktopCapabilitiesSchema.safeParse({
+    transport: 'screencast',
+    nativeWindowSupported: false,
+    browserMode: 'headed',
+  }).success).toBe(false)
   expect(desktopCapabilitiesSchema.parse({
     transport: 'vnc',
     nativeWindowSupported: false,
@@ -74,15 +80,16 @@ it('preserves strict v2CapabilitiesSchema and validates desktop capabilities and
   })
   expect(desktopCapabilitiesSchema.safeParse({
     transport: 'screencast',
-    nativeWindowSupported: true,
+    nativeWindowSupported: false,
     extra: 1,
   }).success).toBe(false)
 
-  expect(desktopBrowserModeRequestSchema.parse({ mode: 'headed' })).toEqual({ mode: 'headed' })
-  expect(desktopBrowserModeRequestSchema.safeParse({ mode: 'external' }).success).toBe(false)
-  expect(desktopBrowserModeResponseSchema.parse({ mode: 'headless', browserEpoch: 2 })).toEqual({
-    mode: 'headless',
-    browserEpoch: 2,
+  expect(desktopViewFocusRequestSchema.parse({ scopeId: 'chain:abc', expectedOwnerId: 'chain:abc', expectedIncarnation: 1 }))
+    .toEqual({ scopeId: 'chain:abc', expectedOwnerId: 'chain:abc', expectedIncarnation: 1 })
+  expect(desktopViewFocusResponseSchema.parse({ ok: true, scopeId: 'chain:abc', revision: 2 })).toEqual({
+    ok: true,
+    scopeId: 'chain:abc',
+    revision: 2,
   })
 
   expect(browserStreamClientFrameSchema.parse({ type: 'subscribe', scopeId: 'main', maxWidth: 1280, quality: 75 })).toMatchObject({

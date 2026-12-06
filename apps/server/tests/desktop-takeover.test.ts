@@ -273,10 +273,10 @@ describe('desktop takeover wait tracking & auto-resume', () => {
   })
 
   it.runIf(process.platform === 'darwin' && macOsBrowserCandidates.some(path => existsSync(path)))(
-    'resumes a retained login window in one click after a real native browser mode switch', async () => {
+    'resumes a retained login window in one click in headless built-in browser mode and rejects browser-mode endpoint', async () => {
       const db = openDatabase(':memory:')
       cleanups.push(() => db.close())
-      const root = await mkdtemp(join(tmpdir(), 'hachimi-headed-'))
+      const root = await mkdtemp(join(tmpdir(), 'hachimi-headless-resume-'))
       cleanups.push(() => rm(root, { recursive: true, force: true }))
       const manager = new LocalBrowserManager({ profileDir: join(root, 'profile') })
       const controller = new DesktopScopeController({ localBrowser: manager, lazyStart: true,
@@ -313,13 +313,9 @@ describe('desktop takeover wait tracking & auto-resume', () => {
           return resumed.ok ? { ok: true, turnId: resumed.task.id } : resumed
         },
       } } as unknown as Gateway)
-      const headed = await httpRequest(handler, 'POST', 'browser-mode', { mode: 'headed' })
-      expect(headed).toMatchObject({ status: 200, data: { mode: 'headed' } })
+      expect((await httpRequest(handler, 'POST', 'browser-mode', { mode: 'headless' })).status).toBe(404)
       expect(listActiveTakeoverWaits(db).map(item => item.id)).toEqual([wait!.id])
       expect(scope.incarnation).toBe(incarnation)
-      const page = controller.getTarget(await controller.verifyHumanTarget(scope))!.page
-      await page.bringToFront()
-      expect(await page.evaluate(() => document.hasFocus())).toBe(true)
       const resumed = await httpRequest(handler, 'POST', 'resume', { deviceId: 'mac', waitId: wait!.id, scopeId })
       expect(resumed).toMatchObject({ status: 200 })
       expect(controller.getBrowserMode()).toBe('headless')

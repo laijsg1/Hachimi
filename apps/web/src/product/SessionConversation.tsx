@@ -50,6 +50,7 @@ export function SessionConversation({
   const compactDisabledReason = state.activeTasksTotal > 0 ? t('chat.session.compactAfterTask')
     : entry?.thread?.launchState === 'pending' ? t('chat.session.compactAfterStart') : undefined
   const isCancelled = entry?.thread?.launchState === 'cancelled'
+  const isCompacting = Boolean(entry?.sessionId && (state.compacting || state.compactingTurn))
   const [configBusy, setConfigBusy] = useState(false)
   const composerDisabled = !connected || state.submitting || state.compacting || configBusy || isCancelled
   const attachmentsEnabled = Boolean(capabilities?.attachmentsEnabled)
@@ -196,6 +197,7 @@ export function SessionConversation({
         disabled={!connected || state.submitting || configBusy}
         onClick={() => void conversationActions.startThread(entry.sessionId!)}>{t('chat.session.startCollaboration')}</button>}
       {isCancelled && <p role="status" className="mb-2 px-2 text-xs text-muted-foreground">{t('chat.session.cancelled')}</p>}
+      {isCompacting && <p role="status" className="mb-2 px-2 text-xs text-muted-foreground">{t('chat.session.compacting')}</p>}
       {error && !notices.authRevoked && !notices.localError && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
       <WorkbenchComposer focusOnOpen={entry && !entry.sessionId ? gateway.threadRoute : undefined} draft={draft} setDraft={setDraft} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
         threadCommands={Boolean(entry?.sessionId && !isCancelled)} compactDisabledReason={compactDisabledReason}

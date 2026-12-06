@@ -4,8 +4,9 @@ import { lstat, mkdir, readlink, rm } from 'node:fs/promises'
 import os from 'node:os'
 import { basename, join } from 'node:path'
 import { chromium, type BrowserContext, type CDPSession } from 'playwright-core'
+import { DesktopDaemonError } from './scope-types.ts'
 
-export type LocalBrowserMode = 'headless' | 'headed'
+export type LocalBrowserMode = 'headless'
 
 export type BrowserVersionInfo = {
   userAgent: string
@@ -95,33 +96,70 @@ export function detectLocalBrowserExecutable(
   throw new Error('No supported Chromium browser executable found')
 }
 
-/** Removes stale Chrome SingletonLock/Socket/Cookie when the lock PID is dead (ESRCH). */
-export async function cleanupStaleSingletonLock(
+export type SingletonLockState =
+  | { status: 'absent' }
+  | { status: 'stale_cleaned'; pid: number }
+  | { status: 'live_pid'; pid: number }
+  | { status: 'unknown' }
+
+/** Inspects SingletonLock, cleaning up only when its owner PID is confirmed dead (ESRCH). */
+export async function inspectSingletonLock(
   profileDir: string,
   isPidAlive: (pid: number) => boolean = defaultIsPidAlive,
-): Promise<{ cleaned: boolean; pid?: number }> {
+): Promise<SingletonLockState> {
   const lockPath = join(profileDir, 'SingletonLock')
   let stat
   try {
     stat = await lstat(lockPath)
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return { cleaned: false }
+      return { status: 'absent' }
     }
-    throw error
+    return { status: 'unknown' }
   }
 
-  if (!stat.isSymbolicLink()) return { cleaned: false }
+  if (!stat.isSymbolicLink()) return { status: 'unknown' }
   const target = await readlink(lockPath).catch(() => '')
   const pidMatch = /-(\d+)$/u.exec(target)
-  if (!pidMatch?.[1]) return { cleaned: false }
+  if (!pidMatch?.[1]) return { status: 'unknown' }
   const pid = Number.parseInt(pidMatch[1], 10)
-  if (!Number.isSafeInteger(pid) || pid <= 0) return { cleaned: false }
+  if (!Number.isSafeInteger(pid) || pid <= 0) return { status: 'unknown' }
 
-  if (isPidAlive(pid)) return { cleaned: false }
+  if (isPidAlive(pid)) return { status: 'live_pid', pid }
 
   await Promise.all(singletonArtifacts.map((name) => rm(join(profileDir, name), { force: true })))
-  return { cleaned: true, pid }
+  return { status: 'stale_cleaned', pid }
+}
+
+/** Polls until SingletonLock is absent or stale-cleaned, never deleting a live or unknown lock. */
+export async function waitForSingletonLockRelease(
+  profileDir: string,
+  timeoutMs = 2_500,
+  intervalMs = 50,
+  isPidAlive: (pid: number) => boolean = defaultIsPidAlive,
+): Promise<SingletonLockState> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const state = await inspectSingletonLock(profileDir, isPidAlive)
+    if (state.status === 'absent' || state.status === 'stale_cleaned') return state
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return state
+    await new Promise((resolve) => setTimeout(resolve, Math.min(intervalMs, remaining)))
+  }
+}
+
+/** Removes stale Chrome SingletonLock/Socket/Cookie when the lock PID is dead (ESRCH). */
+export async function cleanupStaleSingletonLock(
+  profileDir: string,
+  isPidAlive: (pid: number) => boolean = defaultIsPidAlive,
+): Promise<{ cleaned: boolean; pid?: number }> {
+  const state = await inspectSingletonLock(profileDir, isPidAlive)
+  return state.status === 'stale_cleaned' ? { cleaned: true, pid: state.pid } : { cleaned: false }
+}
+
+function isSingletonLockError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error)
+  return /ProcessSingleton|SingletonLock|profile appears to be in use|Failed to create a ProcessSingleton/iu.test(msg)
 }
 
 function defaultIsPidAlive(pid: number): boolean {
@@ -136,13 +174,9 @@ function defaultIsPidAlive(pid: number): boolean {
   }
 }
 
-/** Builds Chromium launch arguments for headless or headed pipe mode. */
-export function buildLocalBrowserArgs(mode: LocalBrowserMode, isGoogleChrome: boolean): string[] {
-  const args: string[] = []
-  if (mode === 'headless') {
-    args.push(...headlessBrowserArgs)
-  }
-  args.push(...commonBrowserArgs)
+/** Builds Chromium launch arguments for built-in headless pipe mode. */
+export function buildLocalBrowserArgs(isGoogleChrome: boolean): string[] {
+  const args: string[] = [...headlessBrowserArgs, ...commonBrowserArgs]
   if (!isGoogleChrome) {
     args.push('--use-mock-keychain')
   }
@@ -216,7 +250,7 @@ export async function applyStealthToPage(
 export class LocalBrowserManager {
   readonly profileDir: string
   private readonly explicitExecutablePath?: string
-  private mode: LocalBrowserMode
+  private readonly isPidAlive: (pid: number) => boolean
   private context: BrowserContext | null = null
   private instanceId: string | null = null
   private browserVersion: BrowserVersionInfo | null = null
@@ -227,15 +261,15 @@ export class LocalBrowserManager {
   constructor(options: {
     profileDir: string
     executablePath?: string
-    initialMode?: LocalBrowserMode
+    isPidAlive?: (pid: number) => boolean
   }) {
     this.profileDir = options.profileDir
     this.explicitExecutablePath = options.executablePath
-    this.mode = options.initialMode ?? 'headless'
+    this.isPidAlive = options.isPidAlive ?? defaultIsPidAlive
   }
 
   getMode(): LocalBrowserMode {
-    return this.mode
+    return 'headless'
   }
 
   getContext(): BrowserContext | null {
@@ -250,12 +284,9 @@ export class LocalBrowserManager {
     return this.browserVersion
   }
 
-  async launch(mode?: LocalBrowserMode): Promise<LocalBrowserLaunchResult> {
+  async launch(): Promise<LocalBrowserLaunchResult> {
     if (this.closed) {
       throw new Error('local_browser_manager_closed')
-    }
-    if (mode !== undefined && mode !== this.mode) {
-      return this.switchMode(mode)
     }
     if (this.context && this.instanceId) {
       const resolved = detectLocalBrowserExecutable(this.explicitExecutablePath)
@@ -278,12 +309,22 @@ export class LocalBrowserManager {
 
   private async doLaunch(): Promise<LocalBrowserLaunchResult> {
     await mkdir(this.profileDir, { recursive: true, mode: 0o700 })
-    await cleanupStaleSingletonLock(this.profileDir)
+    await inspectSingletonLock(this.profileDir, this.isPidAlive)
 
-    const { executablePath, isGoogleChrome } = detectLocalBrowserExecutable(this.explicitExecutablePath)
-    const args = buildLocalBrowserArgs(this.mode, isGoogleChrome)
+    let executablePath: string
+    let isGoogleChrome: boolean
+    let args: string[]
+    try {
+      const detected = detectLocalBrowserExecutable(this.explicitExecutablePath)
+      executablePath = detected.executablePath
+      isGoogleChrome = detected.isGoogleChrome
+      args = buildLocalBrowserArgs(isGoogleChrome)
+    } catch (error) {
+      process.stderr.write(`[local-browser] executable probe failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`)
+      throw new DesktopDaemonError('browser_launch_failed', 503, '内置浏览器启动失败，请重试', true)
+    }
 
-    const context = await chromium.launchPersistentContext(this.profileDir, {
+    const launchOnce = () => chromium.launchPersistentContext(this.profileDir, {
       executablePath,
       headless: false,
       chromiumSandbox: true,
@@ -291,6 +332,32 @@ export class LocalBrowserManager {
       ignoreDefaultArgs: ['--enable-automation'],
       args,
     })
+
+    let context: BrowserContext
+    try {
+      context = await launchOnce()
+    } catch (error) {
+      if (isSingletonLockError(error)) {
+        const lock = await waitForSingletonLockRelease(this.profileDir, 1_500, 50, this.isPidAlive)
+        if (lock.status === 'absent' || lock.status === 'stale_cleaned') {
+          try {
+            context = await launchOnce()
+          } catch (retryError) {
+            process.stderr.write(`[local-browser] launch retry failed: ${retryError instanceof Error ? retryError.stack ?? retryError.message : String(retryError)}\n`)
+            if (isSingletonLockError(retryError)) {
+              throw new DesktopDaemonError('browser_profile_locked', 503, '浏览器配置目录正被占用，请稍后重试', true)
+            }
+            throw new DesktopDaemonError('browser_launch_failed', 503, '内置浏览器启动失败，请重试', true)
+          }
+        } else {
+          process.stderr.write(`[local-browser] profile locked (${lock.status}): ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`)
+          throw new DesktopDaemonError('browser_profile_locked', 503, '浏览器配置目录正被占用，请稍后重试', true)
+        }
+      } else {
+        process.stderr.write(`[local-browser] launch failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`)
+        throw new DesktopDaemonError('browser_launch_failed', 503, '内置浏览器启动失败，请重试', true)
+      }
+    }
 
     if (this.closed) {
       await context.close().catch(() => undefined)
@@ -337,31 +404,20 @@ export class LocalBrowserManager {
     const current = this.context
     if (!current) return
     this.closingContext = true
-    this.context = null
-    this.instanceId = null
-    this.browserVersion = null
     try {
-      await current.close().catch(() => undefined)
+      try {
+        await current.close()
+      } catch (error) {
+        process.stderr.write(`[local-browser] close error: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`)
+      }
+      if (this.context === current) {
+        this.context = null
+        this.instanceId = null
+        this.browserVersion = null
+      }
+      await waitForSingletonLockRelease(this.profileDir, 2_500, 50, this.isPidAlive)
     } finally {
       this.closingContext = false
-    }
-  }
-
-  async switchMode(mode: LocalBrowserMode): Promise<LocalBrowserLaunchResult> {
-    if (this.closed) {
-      throw new Error('local_browser_manager_closed')
-    }
-    if (this.mode === mode && this.context && this.instanceId) {
-      return this.launch(mode)
-    }
-    await this.closeCurrentContext()
-    const previousMode = this.mode
-    this.mode = mode
-    try {
-      return await this.launch()
-    } catch (error) {
-      this.mode = previousMode
-      throw error
     }
   }
 

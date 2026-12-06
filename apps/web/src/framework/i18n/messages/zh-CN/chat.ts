@@ -85,6 +85,7 @@ export const chat = {
   'chat.session.startDirect': '直接开始对话',
   'chat.session.startCollaboration': '开始协作',
   'chat.session.starting': '启动中…',
+  'chat.session.compacting': '正在压缩上下文…',
   'chat.session.cancelled': '该待启动子会话已取消',
   'chat.session.fallbackTaskTitle': '任务 {{id}}',
 } as const

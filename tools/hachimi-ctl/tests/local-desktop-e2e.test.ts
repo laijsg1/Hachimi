@@ -144,7 +144,7 @@ it('drives fake-agy + real UDS desktop-daemon + real Chrome Pipe through multi-w
               server: 'hachimi_desktop',
               name: 'browser_snapshot',
               arguments: {},
-              expect: '用户正在手动控制云电脑。请等待用户交还控制后再使用浏览器。',
+              expect: '用户正在手动控制内置浏览器。请等待用户交还控制后再使用浏览器。',
             },
             { type: 'gate', name: 'worker-a-after-fenced' },
             {
@@ -220,7 +220,7 @@ it('drives fake-agy + real UDS desktop-daemon + real Chrome Pipe through multi-w
     expect(desktopCapsRes.status).toBe(200)
     expect(desktopCapabilitiesSchema.parse(await desktopCapsRes.json())).toEqual({
       transport: 'screencast',
-      nativeWindowSupported: true,
+      nativeWindowSupported: false,
       browserMode: 'headless',
     })
 

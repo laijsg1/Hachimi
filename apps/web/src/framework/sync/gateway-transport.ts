@@ -69,9 +69,15 @@ export function createGatewayTransport(serverUrl: string, bearerToken: string, s
       throwIfAborted(lifetime)
       if (!response.ok) {
         if (response.status === 401) onUnauthorized?.()
-        const hasErrorBody = /^(?:(?:apps|vault|agy\/auth|pairing)\/|ambient(?:\/|$)|routines(?:\/|$)|heartbeat$)/u.test(path)
+        const hasErrorBody = /^(?:(?:apps|vault|agy\/auth|pairing|desktop)\/|ambient(?:\/|$)|routines(?:\/|$)|heartbeat$)/u.test(path)
         const body: unknown = hasErrorBody ? await response.json().catch(() => undefined) : undefined
-        const code = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string' ? body.error : undefined
+        const code = body && typeof body === 'object'
+          ? ('code' in body && typeof body.code === 'string'
+            ? body.code
+            : 'error' in body && typeof body.error === 'string'
+              ? body.error
+              : undefined)
+          : undefined
         throw new GatewayError(response.status, code)
       }
       return read(response)

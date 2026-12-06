@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { DesktopTakeoverReason } from '@hachimi/protocol'
+import type { DesktopTakeoverReason, DesktopView } from '@hachimi/protocol'
 import { isIos } from '../framework/native/platform.ts'
 import { useI18n } from '../framework/i18n/index.ts'
 import type { MessageKey } from '../framework/i18n/index.ts'
@@ -15,6 +15,26 @@ const takeoverReasonKeys: Record<DesktopTakeoverReason, MessageKey> = {
   human_verification: 'desktop.reason.human_verification',
   mfa_or_hardware_key: 'desktop.reason.mfa_or_hardware_key',
   manual_interaction: 'desktop.reason.manual_interaction',
+}
+
+function workerViewLabel(view: DesktopView): string {
+  const title = view.activeTitle.trim()
+  if (title && title !== 'about:blank') return title
+  try {
+    const parsed = new URL(view.activeUrl)
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+      return parsed.hostname
+    }
+  } catch {
+    // Fall back to view.label when activeUrl is empty or invalid.
+  }
+  return view.label
+}
+
+function viewTooltip(view: DesktopView, fallbackLabel: string): string {
+  const title = view.activeTitle.trim() || fallbackLabel
+  const url = view.activeUrl.trim()
+  return url && url !== 'about:blank' ? `${title} — ${url}` : title
 }
 
 export function CloudDesktopPane({ desktop, screen }: {
@@ -49,14 +69,6 @@ export function CloudDesktopPane({ desktop, screen }: {
             </Button>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            {screen.nativeWindowSupported && (
-              screen.browserMode === 'headed'
-                ? <Button type="button" variant="outline" size="sm" disabled={screen.busy}
-                    onClick={() => void screen.switchBrowserMode('headless')}>{t('desktop.window.switchHeadless')}</Button>
-                : <Button type="button" variant="outline" size="sm" disabled={screen.busy}
-                    title={t('desktop.window.openHeadedTitle')}
-                    onClick={() => void screen.switchBrowserMode('headed')}>{t('desktop.window.openHeaded')}</Button>
-            )}
             <div role="group" aria-label={t('desktop.quality.aria')} className="inline-flex rounded-full border border-border bg-secondary p-0.5 text-xs">
               <Button type="button" variant="ghost" size="sm"
                 className="h-7 rounded-full px-2.5 text-xs aria-pressed:bg-card aria-pressed:shadow-xs"
@@ -102,15 +114,15 @@ export function CloudDesktopPane({ desktop, screen }: {
         <div role="group" aria-label={t('desktop.views.aria')} className="flex min-w-0 shrink-0 gap-1.5 overflow-x-auto px-3 pb-2">
           {screen.views.filter(view => view.kind === 'main' || view.windowAlive).map(view =>
             <Button key={view.scopeId} type="button" size="sm" variant="outline"
-              title={view.label} className="max-w-[min(17rem,80vw)] shrink-0 rounded-full aria-pressed:bg-secondary" disabled={screen.busy || !screen.cdpConnected || !view.windowAlive}
+              title={viewTooltip(view, view.kind === 'main' ? t('desktop.mainBrowser') : view.label)}
+              className="max-w-[min(17rem,80vw)] shrink-0 rounded-full aria-pressed:bg-secondary" disabled={screen.busy || !screen.cdpConnected || !view.windowAlive}
               aria-pressed={activeScopeId === view.scopeId} onClick={() => void screen.selectView(view)}>
-              <span className="truncate">{view.kind === 'main' ? t('desktop.mainBrowser') : view.label}</span>
+              <span className="truncate">{view.kind === 'main' ? t('desktop.mainBrowser') : workerViewLabel(view)}</span>
               {(view.needsAttention || screen.waits.some((wait) => wait.scopeId === view.scopeId)) && (
                 <span aria-label={t('desktop.views.needsAttention')} role="img" className="size-2 shrink-0 rounded-full bg-amber-500" />
               )}
             </Button>)}
         </div>
-        {screen.modeSwitching && <p role="status" className="px-4 pb-2 text-xs text-muted-foreground">{t('desktop.status.switchingMode')}</p>}
         {screen.switchingScopeId && <p role="status" className="px-4 pb-2 text-xs text-muted-foreground">{t('desktop.status.switchingView')}</p>}
         {screen.cdpConnected === false && <p role="status" className="px-4 pb-2 text-xs text-muted-foreground">{t('desktop.status.browserReconnecting')}</p>}
         {screen.screen && <p className="px-4 pb-2 text-xs text-muted-foreground" role="status">
@@ -126,8 +138,7 @@ export function CloudDesktopPane({ desktop, screen }: {
         {screen.screen && (
           isScreencast
             ? <ScreencastCanvas key={screen.screen.url} url={screen.screen.url} scopeId={screen.watchedScopeId}
-                viewOnly={screen.screen.mode === 'view'} softKeyboard={mobile} quality={quality}
-                onRequestTakeover={() => void screen.requestTakeover()} />
+                viewOnly={screen.screen.mode === 'view'} softKeyboard={mobile} quality={quality} />
             : <VncCanvas key={screen.screen.url} url={screen.screen.url}
                 cutoverRef={screen.cutoverRef} viewOnly={screen.screen.mode === 'view'} softKeyboard={mobile}
                 qualityLevel={qualityLevel} compressionLevel={compressionLevel} />

@@ -118,6 +118,10 @@ async function scopedLease(options: Parameters<typeof createDesktopLease>[1] = {
   })
   vi.spyOn(control, 'fence').mockImplementation(async p => ({ ...result(p), takeoverGen: 1 }))
   const focus = vi.spyOn(control, 'focus').mockImplementation(async p => result(p))
+  const viewFocus = vi.spyOn(control, 'viewFocus').mockImplementation(async p => {
+    status.focusedScopeId = p.targetScopeId
+    return { ok: true as const, browserEpoch: p.browserEpoch, controlSeq: p.controlSeq, focusedScopeId: p.targetScopeId, activeXid: 15 }
+  })
   const unfence = vi.spyOn(control, 'unfence').mockImplementation(async p => ({ ...p, ok: true, lifted: true }))
   let emit!: (event: DesktopControlEvent) => void
   vi.spyOn(control, 'subscribeEvents').mockImplementation((_signal, listener) => { emit = listener; return () => {} })
@@ -131,30 +135,8 @@ async function scopedLease(options: Parameters<typeof createDesktopLease>[1] = {
     expect(lease.consume(ticket!.ticket)).toBeUndefined()
     return grant
   }
-  return { reserve, lease, control, status, focus, unfence, reconcile: vi.spyOn(control, 'reconcile'), emit, result }
+  return { reserve, lease, control, status, focus, viewFocus, unfence, reconcile: vi.spyOn(control, 'reconcile'), emit, result }
 }
-
-it('keeps the previous wait epoch until rebasing succeeds after a lost mode-switch status', async () => {
-  const expire = vi.fn(() => 0), rebase = vi.fn()
-  const f = await scopedLease({ transport: 'screencast', onExpireWaits: expire, onRebaseWaits: rebase })
-  try {
-    vi.spyOn(f.control, 'switchBrowserMode').mockResolvedValue({ ok: true, mode: 'headed', browserEpoch: 8 })
-    vi.mocked(f.control.getStatus).mockRejectedValueOnce(new Error('lost response'))
-    expect(await f.lease.switchBrowserMode('headed')).toMatchObject({ ok: false })
-    f.lease.reconcileWaits()
-    expect(expire).toHaveBeenLastCalledWith(expect.objectContaining({ browserEpoch: 7 }))
-    Object.assign(f.status, { browserEpoch: 9, daemonInstanceId: 'same-daemon', modeSwitchFromEpoch: 7 })
-    expect(await f.lease.getLiveAuthority()).toMatchObject({ connected: true, browserEpoch: 9 })
-    expect(rebase).toHaveBeenCalledWith(expect.objectContaining({ previousEpoch: 7, browserEpoch: 9 }))
-    f.lease.reconcileWaits()
-    expect(expire).toHaveBeenLastCalledWith(expect.objectContaining({ browserEpoch: 9 }))
-    rebase.mockClear()
-    Object.assign(f.status, { browserEpoch: 10, modeSwitchFromEpoch: null })
-    vi.mocked(f.control.switchBrowserMode).mockResolvedValueOnce({ ok: true, mode: 'headless', browserEpoch: 10 })
-    expect(await f.lease.switchBrowserMode('headless')).toMatchObject({ ok: true })
-    expect(rebase).not.toHaveBeenCalled()
-  } finally { f.lease.close() }
-})
 
 function socketGate() {
   const opened = Promise.withResolvers<void>()
@@ -342,4 +324,104 @@ it('awaits an arriving WS cutover marker on HTTP-first focus to a closed target 
   await expect.poll(() => f.reconcile.mock.calls.length).toBe(1)
   expect(f.unfence).toHaveBeenCalledTimes(1)
   f.lease.close()
+})
+
+it('preserves window on orderly release/releaseAndRun (restoreMain: false), restores main on disconnect/revocation/grace, and tracks verified focusedScopeId', async () => {
+  const f = await scopedLease()
+  try {
+    // Daemon reports verified focusedScopeId = 'target' when idle -> getViews exposes 'target' instead of hardcoding 'main'.
+    f.status.focusedScopeId = 'target'
+    expect(await f.lease.getViews()).toMatchObject({ focusedScopeId: 'target', leaseId: null, state: 'none' })
+
+    // 1. Orderly releaseV2 -> restoreMain: false
+    const g1 = await f.reserve()
+    const gate1 = socketGate()
+    g1.attach(vi.fn(), { gate: gate1 })
+    await gate1.opened
+    const rel1 = await f.lease.releaseV2(identity.deviceId, identity.principalId, g1.leaseId)
+    expect(rel1).toMatchObject({ ok: true, released: true })
+    expect(f.unfence).toHaveBeenLastCalledWith(expect.objectContaining({ leaseId: g1.leaseId, restoreMain: false }))
+
+    // 2. Orderly releaseAndRun (awaitUnfence: true) -> restoreMain: false
+    const g2 = await f.reserve()
+    const gate2 = socketGate()
+    g2.attach(vi.fn(), { gate: gate2 })
+    await gate2.opened
+    const rel2 = await f.lease.releaseAndRun(identity.deviceId, identity.principalId, g2.leaseId, { awaitUnfence: true }, async r => r)
+    expect(rel2).toMatchObject({ ok: true, released: true, unfenced: true })
+    expect(f.unfence).toHaveBeenLastCalledWith(expect.objectContaining({ leaseId: g2.leaseId, restoreMain: false }), undefined)
+
+    // 3. Auth revocation -> restoreMain: true
+    const g3 = await f.reserve()
+    f.lease.revoke(identity.principalId)
+    expect(f.unfence).toHaveBeenLastCalledWith(expect.objectContaining({ leaseId: g3.leaseId, restoreMain: true }))
+
+    // 4. Stream lost disconnect -> restoreMain: true
+    const g4 = await f.reserve()
+    f.emit({ type: 'stream_lost' })
+    expect(f.unfence).toHaveBeenLastCalledWith(expect.objectContaining({ leaseId: g4.leaseId, restoreMain: true }))
+  } finally {
+    f.lease.close()
+  }
+})
+
+it('serializes read-only viewFocus with takeover & pendingUnfence without creating a takeover lease or advancing controlSeq on conflict', async () => {
+  const f = await scopedLease()
+  try {
+    // 1. Idle viewFocus succeeds, updates focusedScopeId + revision, and does NOT create a takeover lease.
+    const beforeRev = f.lease.getRevision()
+    const viewRes = await f.lease.viewFocus({ targetScopeId: 'target', expectedOwnerId: 'worker', expectedIncarnation: 5 })
+    expect(viewRes).toEqual({ ok: true, scopeId: 'target', revision: beforeRev + 1 })
+    expect(f.lease.getActiveLease()).toBeNull()
+    expect(f.viewFocus).toHaveBeenCalledWith(expect.objectContaining({ targetScopeId: 'target', controlSeq: 1 }), undefined)
+    expect(await f.lease.getViews()).toMatchObject({ focusedScopeId: 'target', leaseId: null, state: 'none' })
+
+    // 2. Concurrent viewFocus vs takeover: takeover runs first in handoff queue -> viewFocus gets 409 without touching controlSeq.
+    const fenceGate = Promise.withResolvers<void>()
+    const fenceStarted = Promise.withResolvers<void>()
+    const origFence = f.control.fence
+    vi.mocked(origFence).mockImplementationOnce(async (p) => {
+      fenceStarted.resolve()
+      await fenceGate.promise
+      return { ok: true as const, browserEpoch: p.browserEpoch, controlSeq: p.controlSeq, focusedScopeId: p.targetScopeId, activeXid: 15, takeoverGen: 1 }
+    })
+    const takeoverPromise = f.lease.issueV2({ ...identity, mode: 'takeover', scopeId: 'main' })
+    await fenceStarted.promise
+    const viewCallsBefore = f.viewFocus.mock.calls.length
+    const concurrentView = f.lease.viewFocus({ targetScopeId: 'target' })
+    fenceGate.resolve()
+    const [ticket, concurrentViewRes] = await Promise.all([takeoverPromise, concurrentView])
+    if (!ticket || !('leaseId' in ticket) || typeof ticket.leaseId !== 'number') throw new Error('expected v2 takeover ticket')
+    expect(concurrentViewRes).toEqual({ ok: false, status: 409, error: 'desktop_takeover_active' })
+    expect(f.viewFocus).toHaveBeenCalledTimes(viewCallsBefore)
+    expect(f.lease.getActiveLease()?.targetScopeId).toBe('main')
+
+    // 3. viewFocus during pendingUnfence returns 409 and preserves pendingUnfence retry controlSeq!
+    const unfenceGate = Promise.withResolvers<void>()
+    f.unfence
+      .mockRejectedValueOnce(new Error('transient'))
+      .mockImplementationOnce(async (p) => {
+        await unfenceGate.promise
+        return { ...p, ok: true, lifted: true }
+      })
+    await f.lease.releaseV2(identity.deviceId, identity.principalId, ticket.leaseId)
+    const firstUnfenceCall = f.unfence.mock.calls.at(-1)![0]
+    const blockedView = await f.lease.viewFocus({ targetScopeId: 'target' })
+    expect(blockedView).toEqual({ ok: false, status: 409, error: 'desktop_takeover_active' })
+    expect(f.viewFocus).toHaveBeenCalledTimes(viewCallsBefore)
+    unfenceGate.resolve()
+    await expect.poll(() => f.unfence.mock.calls.length).toBeGreaterThanOrEqual(2)
+    const retryUnfenceCall = f.unfence.mock.calls.at(-1)![0]
+    expect(retryUnfenceCall.controlSeq).toBe(firstUnfenceCall.controlSeq)
+
+    // 4. Stale expectedIncarnation error from daemon maps to 409.
+    f.viewFocus.mockRejectedValueOnce(new DesktopControlHttpError(409, 'target_incarnation_mismatch'))
+    await expect(f.lease.viewFocus({ targetScopeId: 'target', expectedIncarnation: 4 })).resolves.toEqual({
+      ok: false,
+      status: 409,
+      error: 'target_incarnation_mismatch',
+    })
+  } finally {
+    f.lease.close()
+  }
 })

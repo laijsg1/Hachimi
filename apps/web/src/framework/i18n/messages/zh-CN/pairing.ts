@@ -30,6 +30,7 @@ export const pairing = {
   'pairing.devices.allowLan': '允许同 Wi‑Fi 下的 iPhone 连接',
   'pairing.devices.lanAddress': '局域网地址',
   'pairing.devices.vpsAddress': 'VPS 地址',
+  'pairing.devices.gatewayAddress': '网关地址',
   'pairing.devices.enableHint': '启用同 Wi‑Fi 或 Tailscale 连接后，即可为移动设备配对。',
   'pairing.devices.generateCode': '生成配对码',
   'pairing.devices.qrLabel': '移动设备配对二维码',

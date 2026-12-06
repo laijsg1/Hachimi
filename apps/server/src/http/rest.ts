@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { Gateway } from '../services/gateway.ts'
 import { serverHealth } from '../services/health.ts'
 import { appsRoute, oauthCallback, oauthCallbackPath } from './apps.ts'
-import { desktopBrowserModeRoute, desktopCapabilitiesRoute, desktopRoute } from './desktop.ts'
+import { desktopCapabilitiesRoute, desktopRoute } from './desktop.ts'
 import { localizeHttpError, resolvePushTokenLocale, sendLocalizedError } from './http-i18n.ts'
 import { WorkbenchError } from '../services/workbench-error.ts'
 import { isTaskThreadPath, taskThreadRoute } from './task-threads.ts'
@@ -155,9 +155,6 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (principal && method === 'GET' && pathname === '/api/desktop/capabilities') {
     return desktopCapabilitiesRoute(response, gateway, request)
   }
-  if (principal && method === 'POST' && pathname === '/api/desktop/browser-mode') {
-    return desktopBrowserModeRoute(request, response, gateway, principal)
-  }
   if (principal && gateway.desktop && method === 'GET') {
     if (pathname === '/api/desktop/views') {
       return desktopRoute(request, response, gateway.desktop, 'views', principal, gateway.auth, gateway.desktopTakeover)
@@ -168,6 +165,7 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   }
   if (principal && method === 'POST' && gateway.desktop) {
     if (pathname === '/api/desktop/focus') return desktopRoute(request, response, gateway.desktop, 'focus', principal, gateway.auth, gateway.desktopTakeover)
+    if (pathname === '/api/desktop/view-focus') return desktopRoute(request, response, gateway.desktop, 'view_focus', principal, gateway.auth, gateway.desktopTakeover)
     if (pathname === '/api/desktop/ticket') return desktopRoute(request, response, gateway.desktop, 'ticket', principal, gateway.auth, gateway.desktopTakeover)
     if (pathname === '/api/desktop/release') return desktopRoute(request, response, gateway.desktop, 'release', principal, gateway.auth, gateway.desktopTakeover)
     if (pathname === '/api/desktop/resume') return desktopRoute(request, response, gateway.desktop, 'resume', principal, gateway.auth, gateway.desktopTakeover)

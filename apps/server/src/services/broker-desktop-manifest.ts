@@ -46,7 +46,7 @@ const vaultTools = [
 const takeoverTools = [
   {
     name: 'browser_request_human_takeover',
-    description: '当当前网页遇到无法自动处理的登录、人机验证、硬件密钥、短信或邮箱验证码等需要用户在云电脑中亲自操作的步骤时调用，登记等待人工接管。调用后请简短告知用户需要完成的操作并立即结束本轮。',
+    description: '当当前网页遇到无法自动处理的登录、人机验证、硬件密钥、短信或邮箱验证码等需要用户在浏览器中亲自操作的步骤时调用，登记等待人工接管。调用后请简短告知用户需要完成的操作并立即结束本轮。',
     inputSchema: takeoverInputSchema,
   },
 ] satisfies DesktopToolManifest

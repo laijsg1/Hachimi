@@ -10,6 +10,7 @@ export const tasks = {
   'tasks.progress.workingInBackground': 'Working in background…',
   'tasks.progress.stillWorkingSeconds': 'Still working in background · {{seconds}}s',
   'tasks.progress.operatingBrowser': 'Operating cloud desktop browser…',
+  'tasks.progress.operatingBuiltinBrowser': 'Using Built-in Browser…',
   'tasks.progress.compactingContext': 'Compacting context automatically…',
   'tasks.progress.waitingDesktop': 'Waiting for cloud desktop…',
   'tasks.progress.browserNavigate': 'Opening target site in cloud browser.',

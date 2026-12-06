@@ -1,12 +1,12 @@
 Config: CloudDesktopControl_Fixed_Recovery.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 523de08d4a1ffb21691a6d6bb9ec2e17f1f2fb297d27165fd7884a3c732bff69
-Config SHA256: 6c2213ddfa8227445ecf98f167570494e9734298e33d78cfa2c188fa78ea2446
+Spec SHA256: 50123a4f7eb1d0db16d6c1250380caad04fc062839521fdb72237e643bf40d78
+Config SHA256: 65d31108bd0e5c861df81ad01e3170ceade15543960ad1405f7dcdf7bb858f72
 Command: java -Xmx1536m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -lncheck final -metadir states -config CloudDesktopControl_Fixed_Recovery.cfg CloudDesktopControl.tla
 TLC exit: 0
-Wall time (s): 1572.347
+Wall time (s): 1670.978
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 1365MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 15.7.3 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 1365MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file CloudDesktopControl.tla
 Parsing file Naturals.tla
 Parsing file FiniteSets.tla
@@ -19,33 +19,36 @@ Starting... (<timestamp>)
 Implied-temporal checking--satisfiability problem has 3 branches.
 Computing initial states...
 Finished computing initial states: 1 distinct state generated at <timestamp>.
-Progress(7) at <timestamp>: 12,669 states generated (12,669 s/min), 4,528 distinct states found (4,528 ds/min), 2,918 states left on queue.
-Progress(11) at <timestamp>: 357,035 states generated (344,366 s/min), 88,278 distinct states found (83,750 ds/min), 39,860 states left on queue.
-Progress(12) at <timestamp>: 586,734 states generated (229,699 s/min), 139,121 distinct states found (50,843 ds/min), 58,506 states left on queue.
-Progress(13) at <timestamp>: 1,074,185 states generated (487,451 s/min), 245,974 distinct states found (106,853 ds/min), 97,233 states left on queue.
-Progress(14) at <timestamp>: 1,657,084 states generated (582,899 s/min), 368,261 distinct states found (122,287 ds/min), 137,315 states left on queue.
-Progress(15) at <timestamp>: 2,269,664 states generated (612,580 s/min), 495,666 distinct states found (127,405 ds/min), 177,031 states left on queue.
-Progress(15) at <timestamp>: 2,918,269 states generated (648,605 s/min), 618,955 distinct states found (123,289 ds/min), 211,682 states left on queue.
-Progress(16) at <timestamp>: 3,522,403 states generated (604,134 s/min), 741,473 distinct states found (122,518 ds/min), 246,146 states left on queue.
-Progress(16) at <timestamp>: 4,044,099 states generated (521,696 s/min), 826,547 distinct states found (85,074 ds/min), 258,866 states left on queue.
-Progress(16) at <timestamp>: 4,538,930 states generated (494,831 s/min), 920,804 distinct states found (94,257 ds/min), 280,209 states left on queue.
-Progress(17) at <timestamp>: 5,297,498 states generated (758,568 s/min), 1,060,781 distinct states found (139,977 ds/min), 311,880 states left on queue.
-Progress(17) at <timestamp>: 6,044,803 states generated (747,305 s/min), 1,164,680 distinct states found (103,899 ds/min), 307,917 states left on queue.
-Progress(17) at <timestamp>: 6,576,547 states generated (531,744 s/min), 1,266,044 distinct states found (101,364 ds/min), 329,889 states left on queue.
-Progress(18) at <timestamp>: 7,345,778 states generated (769,231 s/min), 1,397,771 distinct states found (131,727 ds/min), 347,257 states left on queue.
-Progress(18) at <timestamp>: 8,110,451 states generated (764,673 s/min), 1,488,963 distinct states found (91,192 ds/min), 323,381 states left on queue.
-Progress(18) at <timestamp>: 8,814,325 states generated (703,874 s/min), 1,604,342 distinct states found (115,379 ds/min), 329,776 states left on queue.
-Progress(19) at <timestamp>: 9,563,289 states generated (748,964 s/min), 1,723,596 distinct states found (119,254 ds/min), 333,681 states left on queue.
-Progress(19) at <timestamp>: 10,226,437 states generated (663,148 s/min), 1,791,396 distinct states found (67,800 ds/min), 296,081 states left on queue.
-Progress(19) at <timestamp>: 10,843,323 states generated (616,886 s/min), 1,881,365 distinct states found (89,969 ds/min), 284,930 states left on queue.
-Progress(19) at <timestamp>: 11,422,494 states generated (579,171 s/min), 1,962,492 distinct states found (81,127 ds/min), 270,975 states left on queue.
-Progress(20) at <timestamp>: 11,936,817 states generated (514,323 s/min), 2,014,672 distinct states found (52,180 ds/min), 238,581 states left on queue.
-Progress(20) at <timestamp>: 12,635,953 states generated (699,136 s/min), 2,095,022 distinct states found (80,350 ds/min), 197,409 states left on queue.
-Progress(21) at <timestamp>: 13,356,547 states generated (720,594 s/min), 2,169,494 distinct states found (74,472 ds/min), 146,355 states left on queue.
-Progress(21) at <timestamp>: 14,029,097 states generated (672,550 s/min), 2,233,950 distinct states found (64,456 ds/min), 85,887 states left on queue.
+Progress(7) at <timestamp>: 14,218 states generated (14,218 s/min), 5,043 distinct states found (5,043 ds/min), 3,199 states left on queue.
+Progress(11) at <timestamp>: 435,420 states generated (421,202 s/min), 106,431 distinct states found (101,388 ds/min), 46,662 states left on queue.
+Progress(13) at <timestamp>: 877,008 states generated (441,588 s/min), 202,013 distinct states found (95,582 ds/min), 80,077 states left on queue.
+Progress(13) at <timestamp>: 1,351,288 states generated (474,280 s/min), 305,278 distinct states found (103,265 ds/min), 115,586 states left on queue.
+Progress(14) at <timestamp>: 1,971,249 states generated (619,961 s/min), 437,686 distinct states found (132,408 ds/min), 162,172 states left on queue.
+Progress(15) at <timestamp>: 2,648,400 states generated (677,151 s/min), 566,345 distinct states found (128,659 ds/min), 196,247 states left on queue.
+Progress(15) at <timestamp>: 3,400,168 states generated (751,768 s/min), 720,895 distinct states found (154,550 ds/min), 242,093 states left on queue.
+Progress(16) at <timestamp>: 4,202,938 states generated (802,770 s/min), 852,692 distinct states found (131,797 ds/min), 262,661 states left on queue.
+Progress(16) at <timestamp>: 4,926,663 states generated (723,725 s/min), 995,434 distinct states found (142,742 ds/min), 299,101 states left on queue.
+Progress(17) at <timestamp>: 5,617,434 states generated (690,771 s/min), 1,103,350 distinct states found (107,916 ds/min), 310,150 states left on queue.
+Progress(17) at <timestamp>: 6,268,083 states generated (650,649 s/min), 1,201,004 distinct states found (97,654 ds/min), 311,760 states left on queue.
+Progress(17) at <timestamp>: 6,914,654 states generated (646,571 s/min), 1,325,963 distinct states found (124,959 ds/min), 337,774 states left on queue.
+Progress(18) at <timestamp>: 7,501,619 states generated (586,965 s/min), 1,416,259 distinct states found (90,296 ds/min), 343,136 states left on queue.
+Progress(18) at <timestamp>: 8,038,916 states generated (537,297 s/min), 1,481,351 distinct states found (65,092 ds/min), 326,437 states left on queue.
+Progress(18) at <timestamp>: 8,665,286 states generated (626,370 s/min), 1,583,626 distinct states found (102,275 ds/min), 330,637 states left on queue.
+Progress(18) at <timestamp>: 9,066,605 states generated (401,319 s/min), 1,647,133 distinct states found (63,507 ds/min), 331,094 states left on queue.
+Progress(18) at <timestamp>: 9,477,829 states generated (411,224 s/min), 1,714,313 distinct states found (67,180 ds/min), 337,103 states left on queue.
+Progress(19) at <timestamp>: 10,112,175 states generated (634,346 s/min), 1,780,669 distinct states found (66,356 ds/min), 303,170 states left on queue.
+Progress(19) at <timestamp>: 10,668,009 states generated (555,834 s/min), 1,857,426 distinct states found (76,757 ds/min), 287,327 states left on queue.
+Progress(19) at <timestamp>: 10,997,680 states generated (329,671 s/min), 1,901,038 distinct states found (43,612 ds/min), 278,233 states left on queue.
+Progress(19) at <timestamp>: 11,148,633 states generated (150,953 s/min), 1,925,026 distinct states found (23,988 ds/min), 276,579 states left on queue.
+Progress(20) at <timestamp>: 11,743,735 states generated (595,102 s/min), 1,998,294 distinct states found (73,268 ds/min), 255,528 states left on queue.
+Progress(20) at <timestamp>: 12,012,091 states generated (268,356 s/min), 2,020,821 distinct states found (22,527 ds/min), 232,117 states left on queue.
+Progress(20) at <timestamp>: 12,601,145 states generated (589,054 s/min), 2,090,133 distinct states found (69,312 ds/min), 199,133 states left on queue.
+Progress(20) at <timestamp>: 13,107,623 states generated (506,478 s/min), 2,150,883 distinct states found (60,750 ds/min), 172,557 states left on queue.
+Progress(21) at <timestamp>: 13,666,379 states generated (558,756 s/min), 2,200,327 distinct states found (49,444 ds/min), 119,818 states left on queue.
+Progress(22) at <timestamp>: 14,290,321 states generated (623,942 s/min), 2,253,392 distinct states found (53,065 ds/min), 54,393 states left on queue.
 Progress(25) at <timestamp>: 14,658,068 states generated, 2,276,062 distinct states found, 0 states left on queue.
 Checking 3 branches of temporal properties for the complete state space with 6828186 total distinct states at (<timestamp>)
-Finished checking temporal properties in 02min 08s at <timestamp>
+Finished checking temporal properties in 01min 11s at <timestamp>
 Model checking completed. No error has been found.
   Estimates of the probability that TLC did not check all reachable states
   because two distinct states had the same fingerprint:
@@ -54,4 +57,4 @@ Model checking completed. No error has been found.
 14658068 states generated, 2276062 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 25.
 The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 13 and the 95th percentile is 3).
-Finished in 26min 11s at (<timestamp>)
+Finished in 27min 49s at (<timestamp>)

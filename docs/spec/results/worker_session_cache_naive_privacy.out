@@ -4,7 +4,7 @@ Spec SHA256: ab277748fcb8be9496524857a11f754449054f45806cc72b5a8539c1c57eacd1
 Config SHA256: f7133f9c2e5028016f7ccbf226ff88dda199e760eb63e7430f097fdaf8819b1f
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_Privacy.cfg WorkerSessionCache.tla
 TLC exit: 12
-Wall time (s): 7.579
+Wall time (s): 0.491
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
@@ -139,4 +139,4 @@ State 5: <Send line 47, col 3 to line 55, col 104 of module WorkerSessionCache>
 56 states generated, 42 distinct states found, 23 states left on queue.
 The depth of the complete state graph search is 5.
 The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 5).
-Finished in 02s at (<timestamp>)
+Finished in 00s at (<timestamp>)

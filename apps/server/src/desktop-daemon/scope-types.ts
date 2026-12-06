@@ -16,12 +16,30 @@ export class DesktopDaemonError extends Error {
   }
 }
 
+const rawPlaywrightNoise = /BrowserType\.launchPersistentContext|Call log:|Browser logs:|--disable-features=|[╔╚║═]/iu
+
+/** Sanitizes daemon/Playwright errors into a short single-line message (<= 160 chars). */
+export function sanitizeDesktopErrorMessage(error: unknown, fallback: string, maxLength = 160): string {
+  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  if (!raw.trim()) return fallback
+  if (rawPlaywrightNoise.test(raw) || raw.includes('\n')) {
+    const firstLine = raw.split(/\r?\n/u).map((line) => line.trim()).find(Boolean) ?? ''
+    if (!firstLine || rawPlaywrightNoise.test(firstLine) || /\s--[a-z0-9-]+/u.test(firstLine)) {
+      return fallback
+    }
+    return firstLine.length > maxLength ? `${firstLine.slice(0, maxLength - 1)}…` : firstLine
+  }
+  const normalized = raw.replace(/\s+/gu, ' ').trim()
+  if (!normalized || /\s--[a-z0-9-]+/u.test(normalized)) return fallback
+  return normalized.length > maxLength ? `${normalized.slice(0, maxLength - 1)}…` : normalized
+}
+
 export type UrlSecurityPolicy = {
   deniedPorts: ReadonlySet<number>
   deniedHosts?: ReadonlySet<string>
 }
 
-export type BrowserMode = 'headless' | 'headed' | 'external'
+export type BrowserMode = 'headless' | 'external'
 
 export type FocusStrategy = 'x11' | 'cdp-direct'
 
@@ -197,15 +215,13 @@ export type DaemonStatusSnapshot = {
   daemonFenceOwner: number
   takeoverGen: number
   focusedScopeId: string | null
-  modeSwitchFromEpoch?: number | null
   fencedScopeId?: string | null
-  browserWideFence?: boolean
   browserMode?: BrowserMode
   views: DesktopViewSnapshot[]
 }
 
 export type DaemonControlEvent =
-  | { type: 'views_changed'; browserEpoch: number; views: DesktopViewSnapshot[] }
+  | { type: 'views_changed'; browserEpoch: number; views: DesktopViewSnapshot[]; focusedScopeId?: string | null }
   | { type: 'cdp_disconnected'; browserEpoch: number }
   | { type: 'cdp_reconnected'; browserEpoch: number; sameBrowser: boolean }
   | { type: 'browser_restarted'; browserEpoch: number }
@@ -232,6 +248,15 @@ export type FocusRequest = {
   controlSeq: number
   browserEpoch: number
   leaseId: number
+  targetScopeId: string
+  expectedOwnerId?: string
+  expectedIncarnation?: number
+}
+
+export type ViewFocusRequest = {
+  controllerEpoch: number
+  controlSeq: number
+  browserEpoch: number
   targetScopeId: string
   expectedOwnerId?: string
   expectedIncarnation?: number
@@ -271,7 +296,6 @@ export type DesktopScopeControllerOptions = (
 ) & {
   lazyStart?: boolean
   focusStrategy?: FocusStrategy
-  headedIdleTimeoutMs?: number
   x11?: X11WindowController
   files?: DesktopFileHandoff
   reconnectIntervalMs?: number

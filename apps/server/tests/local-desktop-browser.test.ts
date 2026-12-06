@@ -8,9 +8,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { desktopDaemonEnvironment, launchDesktopDaemonProcess } from '../src/acp/process-launcher.ts'
 import { DesktopFileHandoff } from '../src/desktop-daemon/file-handoff.ts'
 import { createDesktopDaemonServer } from '../src/desktop-daemon/http-server.ts'
+import { chromium } from 'playwright-core'
 import {
   applyStealthToPage, buildLocalBrowserArgs, cleanupStaleSingletonLock, detectLocalBrowserExecutable,
-  LocalBrowserManager, macOsBrowserCandidates,
+  inspectSingletonLock, LocalBrowserManager, macOsBrowserCandidates,
 } from '../src/desktop-daemon/local-browser.ts'
 import {
   assertAllowedWorkerUrl, DesktopDaemonError, DesktopScopeController, isAllowedWorkerUrl,
@@ -78,7 +79,7 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
     const bridge = createDesktopMcpBridge(endpoint)
     const status = await control.getStatus()
     expect(status.browserEpoch).toBe(0)
-    expect(await control.getBrowserMode()).toEqual({ mode: 'external', browserEpoch: 0 })
+    expect(status.browserMode).toBe('external')
 
     // Verify dynamic security policy push over UDS.
     await expect(control.setSecurityPolicy({ deniedPorts: [8787, 18788], deniedHosts: ['192.168.1.50'] })).resolves.toEqual({ ok: true })
@@ -181,14 +182,14 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
     expect(pwPick).toEqual({ executablePath: '/tmp/pw-chromium', isGoogleChrome: false })
 
     // Args check.
-    const chromeHeadless = buildLocalBrowserArgs('headless', true)
+    const chromeHeadless = buildLocalBrowserArgs(true)
     expect(chromeHeadless).toContain('--headless=new')
     expect(chromeHeadless).toContain('--mute-audio')
     expect(chromeHeadless).not.toContain('--use-mock-keychain')
 
-    const edgeHeaded = buildLocalBrowserArgs('headed', false)
-    expect(edgeHeaded).not.toContain('--headless=new')
-    expect(edgeHeaded).toContain('--use-mock-keychain')
+    const edgeHeadless = buildLocalBrowserArgs(false)
+    expect(edgeHeadless).toContain('--headless=new')
+    expect(edgeHeadless).toContain('--use-mock-keychain')
 
     // Dead SingletonLock cleanup (ESRCH) removes Lock/Socket/Cookie; live PID preserves them.
     const profileDir = path.join(dir, 'profile')
@@ -273,7 +274,7 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
         return null
       }
     }, { timeout: 10_000 }).toBe('connecting')
-    expect(await control.getBrowserMode()).toEqual({ mode: 'headless', browserEpoch: 0 })
+    expect(await control.getStatus()).toMatchObject({ browserMode: 'headless', browserEpoch: 0 })
     await proc.stop(2_000)
   })
 
@@ -468,7 +469,7 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
     expect(statusLine).toContain('403 Forbidden')
   })
 
-  it('supports switchBrowserMode (draining, incrementing browserEpoch, restoring URLs), marks downloadStagingReady=false on failure, and supports requestDesktopHttp over TCP & UDS', async () => {
+  it('marks downloadStagingReady=false on failure, always uses headless mode, and supports requestDesktopHttp over TCP & UDS', async () => {
     // 1. Verify requestDesktopHttp over TCP directly.
     const tcpServer = createServer((req, res) => {
       if (req.url === '/sse') {
@@ -495,13 +496,11 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
     expect(sseRes.status).toBe(200)
     expect(await sseRes.text()).toContain('data: {"ok":true}')
 
-    // 2. Verify switchBrowserMode + downloadStagingReady=false when Browser.setDownloadBehavior rejects.
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hachimi-switch-mode-'))
+    // 2. Verify headless-only LocalBrowserManager + downloadStagingReady=false when Browser.setDownloadBehavior rejects.
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hachimi-headless-only-'))
     cleanups.push(() => fs.rm(dir, { recursive: true, force: true }))
 
-    let currentMode: 'headless' | 'headed' = 'headless'
     let launchCounter = 0
-    const createdUrls: string[] = []
     const cancelDownloadCalls: string[] = []
 
     const makeFakeContext = () => {
@@ -516,11 +515,8 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
       })
       const page = Object.assign(new EventEmitter(), {
         isClosed: () => false,
-        url: () => (createdUrls[0] ?? 'about:blank'),
-        goto: vi.fn(async (url: string) => {
-          createdUrls.push(url)
-          return null
-        }),
+        url: () => 'about:blank',
+        goto: vi.fn(async () => null),
         title: vi.fn(async () => 'Mock Page'),
         close: vi.fn(async () => undefined),
         route: vi.fn(async () => undefined),
@@ -549,10 +545,10 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
       return { context, browserCdp, instanceId: `inst-${launchCounter}` }
     }
 
-    let currentSession = makeFakeContext()
+    const currentSession = makeFakeContext()
     const fakeManager = {
       profileDir: path.join(dir, 'profile'),
-      getMode: () => currentMode,
+      getMode: () => 'headless' as const,
       getContext: () => currentSession.context,
       launch: vi.fn(async () => ({
         context: currentSession.context as never,
@@ -561,17 +557,6 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
         executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
         isGoogleChrome: true,
       })),
-      switchMode: vi.fn(async (nextMode: 'headless' | 'headed') => {
-        currentMode = nextMode
-        currentSession = makeFakeContext()
-        return {
-          context: currentSession.context as never,
-          instanceId: currentSession.instanceId,
-          browserVersion: { userAgent: 'Mozilla/5.0 Chrome/135.0.0.0', product: 'Chrome/135.0.0.0' },
-          executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-          isGoogleChrome: true,
-        }
-      }),
       close: vi.fn(async () => undefined),
     } as unknown as LocalBrowserManager
 
@@ -600,22 +585,102 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
       suggestedFilename: 'file.bin',
     })
     expect(cancelDownloadCalls).toEqual(['dl-uncontrolled'])
+    expect(controller.getStatus()).toMatchObject({ cdpState: 'connected', browserMode: 'headless' })
+  })
 
-    createdUrls.push('https://example.com/active')
-    const switched = await controller.switchBrowserMode('headed')
-    expect(switched).toEqual({ mode: 'headed', browserEpoch: 2 })
-    expect(controller.getBrowserMode()).toBe('headed')
-    expect(createdUrls).toContain('https://example.com/active')
-    const scope = await controller.activateScope({ scopeId: 'lost', ownerId: 'worker', label: 'Lost window', grantGen: 1 })
-    const incarnation = scope.incarnation
-    vi.mocked(fakeManager.switchMode).mockRejectedValueOnce(new Error('launch failed'))
-    await expect(controller.switchBrowserMode('headless')).rejects.toThrow('launch failed')
-    expect(controller.getStatus()).toMatchObject({ cdpState: 'reconnecting', browserWideFence: false })
-    const changes = vi.fn()
-    controller.events.on('event', changes)
-    await controller.switchBrowserMode('headless')
-    expect(controller.getStatus()).toMatchObject({ cdpState: 'connected', browserMode: 'headless', modeSwitchFromEpoch: null })
-    expect(scope.incarnation).toBeGreaterThan(incarnation)
-    expect(changes).toHaveBeenCalledWith(expect.objectContaining({ type: 'views_changed', browserEpoch: controller.getBrowserEpoch() }))
+  it('distinguishes absent/live/stale/unknown SingletonLock states, retries once on stale lock, preserves live locks, and sanitizes launch errors', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hachimi-lock-race-'))
+    cleanups.push(() => fs.rm(dir, { recursive: true, force: true }))
+
+    const profileAbsent = path.join(dir, 'absent')
+    await fs.mkdir(profileAbsent, { recursive: true })
+    await expect(inspectSingletonLock(profileAbsent)).resolves.toEqual({ status: 'absent' })
+
+    // Non-symlink SingletonLock is classified as unknown and never forcefully deleted.
+    const profileUnknown = path.join(dir, 'unknown')
+    await fs.mkdir(profileUnknown, { recursive: true })
+    await fs.writeFile(path.join(profileUnknown, 'SingletonLock'), 'regular-file')
+    await expect(inspectSingletonLock(profileUnknown)).resolves.toEqual({ status: 'unknown' })
+    expect(await fs.lstat(path.join(profileUnknown, 'SingletonLock'))).toBeDefined()
+
+    // Live PID lock is preserved and throws browser_profile_locked without raw Playwright stack.
+    const profileLive = path.join(dir, 'live')
+    await fs.mkdir(profileLive, { recursive: true })
+    await fs.symlink('macbook.local-424242', path.join(profileLive, 'SingletonLock'))
+    await expect(inspectSingletonLock(profileLive, () => true)).resolves.toEqual({ status: 'live_pid', pid: 424242 })
+
+    const fakeExec = path.join(dir, 'fake-chrome')
+    await fs.writeFile(fakeExec, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+
+    const rawPlaywrightLockError = new Error(
+      'browserType.launchPersistentContext: Target page, context or browser has been closed\n'
+      + 'Browser logs:\n<launching> /Applications/Google Chrome.app --disable-features=Translate,AcceptCHFrame\n'
+      + 'ERROR:process_singleton_posix.cc(353)] Failed to create SingletonLock: File exists',
+    )
+    const launchSpy = vi.spyOn(chromium, 'launchPersistentContext')
+    cleanups.push(() => launchSpy.mockRestore())
+
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    cleanups.push(() => stderrSpy.mockRestore())
+
+    launchSpy.mockRejectedValueOnce(rawPlaywrightLockError)
+    const liveManager = new LocalBrowserManager({ profileDir: profileLive, executablePath: fakeExec, isPidAlive: () => true })
+    cleanups.push(() => liveManager.close())
+    await expect(liveManager.launch()).rejects.toMatchObject({
+      code: 'browser_profile_locked',
+      status: 503,
+      message: expect.not.stringContaining('--disable-features'),
+    })
+    expect(launchSpy).toHaveBeenCalledTimes(1)
+    expect(await fs.lstat(path.join(profileLive, 'SingletonLock'))).toBeDefined()
+
+    // Stale lock clearing after initial ProcessSingleton error triggers a single successful retry.
+    const profileStale = path.join(dir, 'stale')
+    await fs.mkdir(profileStale, { recursive: true })
+    await fs.symlink('macbook.local-515151', path.join(profileStale, 'SingletonLock'))
+    let pidChecks = 0
+
+    const mockContext = Object.assign(new EventEmitter(), {
+      browser: () => null,
+      pages: () => [],
+      close: vi.fn(async () => {
+        await fs.rm(path.join(profileStale, 'SingletonLock'), { force: true })
+      }),
+    })
+    launchSpy.mockReset()
+    launchSpy
+      .mockRejectedValueOnce(rawPlaywrightLockError)
+      .mockResolvedValueOnce(mockContext as never)
+
+    const retryManager = new LocalBrowserManager({
+      profileDir: profileStale,
+      executablePath: fakeExec,
+      isPidAlive: () => {
+        pidChecks += 1
+        return pidChecks <= 1
+      },
+    })
+    cleanups.push(() => retryManager.close())
+    const launched = await retryManager.launch()
+    expect(launched.context).toBe(mockContext)
+    expect(launchSpy).toHaveBeenCalledTimes(2)
+
+    // Close waits for lock release, and generic launch failures sanitize raw Playwright stacks.
+    await retryManager.close()
+    expect(mockContext.close).toHaveBeenCalledTimes(1)
+
+    const profileFail = path.join(dir, 'fail')
+    await fs.mkdir(profileFail, { recursive: true })
+    const failManager = new LocalBrowserManager({ profileDir: profileFail, executablePath: fakeExec })
+    cleanups.push(() => failManager.close())
+    launchSpy.mockReset()
+    launchSpy.mockRejectedValueOnce(new Error(
+      'browserType.launchPersistentContext: Executable crashed\n<launching> /Applications/Chrome --disable-features=FooBar\nCall log:\n  - launched',
+    ))
+    await expect(failManager.launch()).rejects.toMatchObject({
+      code: 'browser_launch_failed',
+      status: 503,
+      message: '内置浏览器启动失败，请重试',
+    })
   })
 })

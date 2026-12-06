@@ -165,8 +165,20 @@ test.describe('Agent 浏览器操作', () => {
     await page.screenshot({ path: info.outputPath('desktop-agent-before-click.png') })
 
     const takeover = pane.getByRole('button', { name: '接管操作' })
+    const [viewFocused] = await Promise.all([
+      page.waitForResponse(res => new URL(res.url()).pathname === '/api/desktop/view-focus'), pill.click(),
+    ])
+    expect(viewFocused.status()).toBe(200)
+    expect(viewFocused.request().postDataJSON()).toMatchObject({
+      scopeId: worker.scopeId, expectedOwnerId: worker.ownerId, expectedIncarnation: worker.incarnation,
+    })
+    await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(takeover).toHaveAttribute('aria-pressed', 'false')
+    await expect(pill).toHaveAttribute('aria-pressed', 'true')
+    expect(sockets).toHaveLength(1)
+
     const [ticket] = await Promise.all([
-      page.waitForResponse(res => new URL(res.url()).pathname === '/api/desktop/ticket'), pill.click(),
+      page.waitForResponse(res => new URL(res.url()).pathname === '/api/desktop/ticket'), takeover.click(),
     ])
     expect(ticket.request().postDataJSON()).toMatchObject({ protocol: 2, mode: 'takeover', scopeId: worker.scopeId,
       expectedOwnerId: worker.ownerId, expectedIncarnation: worker.incarnation })
@@ -225,8 +237,13 @@ test.describe('Agent 浏览器操作', () => {
     await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
     await expect.poll(pixel).toEqual([132, 104, 82, 255])
     await canvas.press('d')
+    const [reViewFocused] = await Promise.all([
+      page.waitForResponse(res => new URL(res.url()).pathname === '/api/desktop/view-focus'), pill.click(),
+    ])
+    expect(reViewFocused.status()).toBe(200)
+    await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
     const [nextTicket] = await Promise.all([
-      page.waitForResponse(res => new URL(res.url()).pathname === '/api/desktop/ticket'), pill.click(),
+      page.waitForResponse(res => new URL(res.url()).pathname === '/api/desktop/ticket'), takeover.click(),
     ])
     const replacement = desktopTicketV2ResponseSchema.parse(await nextTicket.json())
     expect(replacement.leaseId).toBeGreaterThan(leaseId!)
@@ -261,7 +278,8 @@ test.describe('Agent 浏览器操作', () => {
     await page.screenshot({ path: info.outputPath('desktop-human-takeover.png') })
     await pane.getByRole('button', { name: '交还控制' }).click()
     await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
-    await expect.poll(pixel).toEqual([26, 174, 117, 255])
+    await expect(pill).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(pixel).toEqual([72, 113, 161, 255])
     await pane.getByRole('button', { name: '关闭' }).click()
     await expect(page.getByText('网页操作完成', { exact: false })).toBeVisible()
     await info.attach('browser-mcp-calls', { body: JSON.stringify(gateway.browserMcp.calls()), contentType: 'application/json' })

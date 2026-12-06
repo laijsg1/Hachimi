@@ -1,12 +1,12 @@
 Config: CloudDesktopControl_Naive_MovedOrStaleRef.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 523de08d4a1ffb21691a6d6bb9ec2e17f1f2fb297d27165fd7884a3c732bff69
-Config SHA256: ab8e4a30a972e2b201ece2e2c2d46b15786d3628d035adee63467f9c2bc5fefd
+Spec SHA256: 50123a4f7eb1d0db16d6c1250380caad04fc062839521fdb72237e643bf40d78
+Config SHA256: 34225966ef711b73f30bbb7ae7a8b011ae886862361f2285a503377fd66a1e92
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config CloudDesktopControl_Naive_MovedOrStaleRef.cfg CloudDesktopControl.tla
 TLC exit: 12
-Wall time (s): 0.647
+Wall time (s): 0.603
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 15.7.3 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file CloudDesktopControl.tla
 Parsing file Naturals.tla
 Parsing file FiniteSets.tla
@@ -76,7 +76,7 @@ State 1: <Initial predicate>
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 2: <WorkerCreateTarget line 212, col 3 to line 233, col 7 of module CloudDesktopControl>
+State 2: <WorkerCreateTarget line 213, col 3 to line 234, col 7 of module CloudDesktopControl>
 /\ leaseState = "none"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "none"
@@ -132,7 +132,7 @@ State 2: <WorkerCreateTarget line 212, col 3 to line 233, col 7 of module CloudD
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 3: <WorkerDispatch line 260, col 3 to line 282, col 7 of module CloudDesktopControl>
+State 3: <WorkerDispatch line 261, col 3 to line 283, col 7 of module CloudDesktopControl>
 /\ leaseState = "none"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "none"
@@ -188,7 +188,7 @@ State 3: <WorkerDispatch line 260, col 3 to line 282, col 7 of module CloudDeskt
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 4: <ScopeGrantRotate line 473, col 3 to line 488, col 7 of module CloudDesktopControl>
+State 4: <ScopeGrantRotate line 474, col 3 to line 489, col 7 of module CloudDesktopControl>
 /\ leaseState = "none"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "none"
@@ -244,7 +244,7 @@ State 4: <ScopeGrantRotate line 473, col 3 to line 488, col 7 of module CloudDes
 /\ vaultViolated = FALSE
 /\ gwBrowserEpoch = 1
 
-State 5: <WorkerApplyEffect line 288, col 3 to line 331, col 7 of module CloudDesktopControl>
+State 5: <WorkerApplyEffect line 289, col 3 to line 332, col 7 of module CloudDesktopControl>
 /\ leaseState = "none"
 /\ staleUnfenceViolated = FALSE
 /\ leaseExpectedOwner = "none"
