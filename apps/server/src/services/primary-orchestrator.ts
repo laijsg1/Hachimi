@@ -203,7 +203,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     const nextVersion = providerVersion ?? current.providerVersion
     const modelConfig = activeModelConfig(offer.modelConfig)
     if (!modelConfig) {
-      if (providerVersion && current.providerVersion !== null && providerVersion !== current.providerVersion) {
+      if (providerVersion && providerVersion !== current.providerVersion) {
         updateConfig({
           modelConfig: null,
           thoughtLevelConfig: null,
@@ -238,9 +238,10 @@ export function createPrimaryOrchestrator(ctx: Context) {
     let nextThoughtConfig = current.thoughtLevelConfig
     if (current.routingMode === 'auto') {
       if (versionChanged || menuChanged || !current.thoughtLevelConfig || autoModelDropped) {
-        nextThoughtConfig = fallbackModel && offer.model === fallbackModel
+        const targetModel = nextModel ?? fallbackModel
+        nextThoughtConfig = targetModel && offer.model === targetModel
           ? offer.thoughtLevelConfig
-          : fallbackModel ? readModelCapability(db, nextVersion, fallbackModel)?.thoughtOptions ?? null : null
+          : targetModel ? readModelCapability(db, nextVersion, targetModel)?.thoughtOptions ?? null : null
       }
     } else if (current.model && allowedIds.has(current.model)) {
       if (versionChanged || !current.thoughtLevelConfig) {

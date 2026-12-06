@@ -452,6 +452,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         })
         unwatch = resume ? resume.unwatch : undefined
         let seeded = false
+        const attemptStartedAtMs = Date.now()
         const status = await activeExecutor.execute({
           usage,
           mcpServers: tools?.servers, onDisconnected() { return tools?.revoke() },
@@ -461,12 +462,12 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           sessionId: task.sessionId, text: input.instruction, blocks, signal: AbortSignal.any([resume ? resume.signal : signal, handbackAbort.signal]), isolated: true, cwd, project: project || undefined,
           async routeModel(session) {
             seeded = true
-            ctx.seedMenus?.(session.providerVersion, session.initial, Date.now())
+            ctx.seedMenus?.(session.providerVersion, session.initial, attemptStartedAtMs)
             return routing.routeModel(session)
           },
           onNegotiated(value, initial) {
             routing.onNegotiated(value)
-            if (!seeded) ctx.seedMenus?.(value.providerVersion, initial, Date.now())
+            if (!seeded) ctx.seedMenus?.(value.providerVersion, initial, attemptStartedAtMs)
           },
           onProviderError: routing.onProviderError,
           onIsolated(quiescence) {

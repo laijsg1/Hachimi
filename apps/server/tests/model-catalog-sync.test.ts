@@ -229,7 +229,7 @@ it('refreshes modelConfig and prunes retired model_capabilities even when provid
     expect(readSessionConfig(db).modelConfig?.options.map(({ value }) => value)).toEqual(['gemini-4-neon', 'gemini-4-carbon'])
     expect(Object.keys(listModelCapabilities(db, '1.5.25'))).toContain('gemini-4-carbon')
 
-    // Authoritative orchestrator-only menu prunes all remaining capabilities for that version.
+    // Authoritative orchestrator-only menu prunes all remaining capabilities for that version and clears currentValue.
     orchestrator.seedConfig({
       ...nextProbe,
       modelConfig: modelMenu(['gemini-pro-orchestrator-argon'], 'gemini-pro-orchestrator-argon'),
@@ -251,6 +251,43 @@ it('refreshes modelConfig and prunes retired model_capabilities even when provid
       providerVersion: '1.6.0',
     }, tNew + 3000)
     expect(readSessionConfig(db)).toMatchObject({ providerVersion: '1.6.0', modelConfig: null, thoughtLevelConfig: null })
+
+    // Unknown (null) -> known version with null modelConfig also advances providerVersion and clears stale menu.
+    saveSessionConfig(db, {
+      ...readSessionConfig(db),
+      providerVersion: null,
+      modelConfig: modelMenu(['gemini-4-neon'], 'gemini-4-neon'),
+    })
+    orchestrator.seedConfig({
+      routingMode: 'auto',
+      model: null,
+      thoughtLevel: null,
+      modelConfig: null,
+      thoughtLevelConfig: null,
+      providerVersion: '1.7.0',
+    }, tNew + 4000)
+    expect(readSessionConfig(db)).toMatchObject({ providerVersion: '1.7.0', modelConfig: null, thoughtLevelConfig: null })
+
+    // Switching provider default from Neon to Hydrogen preserves Neon's thoughtLevelConfig instead of copying Hydrogen's.
+    saveSessionConfig(db, {
+      routingMode: 'auto',
+      model: 'gemini-4-neon',
+      thoughtLevel: 'low',
+      modelConfig: modelMenu(['gemini-4-neon', 'gemini-4-hydrogen'], 'gemini-4-neon'),
+      thoughtLevelConfig: thoughtOptions(['low', 'medium']),
+      providerVersion: '1.7.0',
+    })
+    saveModelCapability(db, '1.7.0', { modelId: 'gemini-4-neon', thoughtOptions: thoughtOptions(['low', 'medium']) })
+    orchestrator.seedConfig({
+      routingMode: 'auto',
+      model: 'gemini-4-hydrogen',
+      thoughtLevel: 'xhigh',
+      modelConfig: modelMenu(['gemini-4-neon', 'gemini-4-hydrogen'], 'gemini-4-hydrogen'),
+      thoughtLevelConfig: thoughtOptions(['xhigh']),
+      providerVersion: '1.7.0',
+    }, tNew + 6000)
+    expect(readSessionConfig(db).model).toBe('gemini-4-neon')
+    expect(readSessionConfig(db).thoughtLevelConfig?.options.map(({ value }) => value)).toEqual(['low', 'medium'])
   } finally {
     controller.abort()
     await orchestrator.close()

@@ -33,7 +33,7 @@ function startResponse({ id, mode, phase, expiresAtMs, authorizationUrl }: AgyAu
 export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, localMode: boolean, dependencies: {
   preemptMaintenance?: () => Promise<void>
   revokeRouter?: () => Promise<void>
-  budget: MemoryBudget; active: (id: string) => boolean; reset: () => Promise<void>; wake: () => void; onConfig: (config: SessionConfig) => void
+  budget: MemoryBudget; active: (id: string) => boolean; reset: () => Promise<void>; wake: () => void; onConfig: (config: SessionConfig, observedAtMs?: number) => void
 }) {
   const executor = options.socket ? connectAuthSocket(options.socket) : options.direct ? createAuthExecutor(launch) : undefined
   const modes: AgyAuthMode[] = executor ? options.modes ?? (localMode || !options.socket ? ['browser', 'code'] : ['code']) : []
@@ -83,8 +83,9 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
         next = usageIntervalMs
         try {
           await executor.usage(true)
+          const observedAtMs = Date.now()
           const status = await executor.status(undefined, false).catch(() => undefined)
-          if (status?.config) await observe(status)
+          if (status?.config) await observe(status, observedAtMs)
         }
         catch (error) {
           if (error instanceof AuthExecutorError && error.message === 'agy_signed_out') next = 0
@@ -98,7 +99,7 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
     usageTimer = scheduled
   }
 
-  async function observe(status: AuthExecutorStatus) {
+  async function observe(status: AuthExecutorStatus, observedAtMs = Date.now()) {
     if (closed) return
     if (status.busy || status.state !== 'signed_in' || (status.revision && status.revision !== revision)) {
       signedInId = undefined
@@ -114,14 +115,15 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
     await refresh
     if (!closed && status.state === 'signed_in' && !status.busy) {
       signedInId ??= randomUUID()
-      if (status.config) dependencies.onConfig(status.config)
+      if (status.config) dependencies.onConfig(status.config, observedAtMs)
       scheduleUsageRefresh(0)
     }
   }
 
   function probeConfig() {
     if (!executor || closed) return Promise.resolve()
-    configProbe ??= executor.status().then(observe).catch(() => undefined).finally(() => { configProbe = undefined })
+    const observedAtMs = Date.now()
+    configProbe ??= executor.status().then((status) => observe(status, observedAtMs)).catch(() => undefined).finally(() => { configProbe = undefined })
     return configProbe
   }
 
@@ -155,8 +157,9 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
     signedInGeneration: () => closed ? undefined : signedInId,
     ambientUsage: () => executor && !closed ? executor.usage(false) : Promise.resolve(undefined),
     async status(principal: AuthPrincipal) {
+      const observedAtMs = Date.now()
       const current = executor ? await executor.status(principal.id).catch(() => unavailable) : unavailable
-      await observe(current)
+      await observe(current, observedAtMs)
       requireActive(principal.id)
       const { state, canLogout, version, busy, attempt } = current
       const canManage = principal.role === 'owner' && state !== 'unavailable'
@@ -168,8 +171,9 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
       const transport = backend()
       const result = await handle(() => transport.usage(forceRefresh))
       if (forceRefresh && !closed) {
+        const observedAtMs = Date.now()
         const status = await transport.status(undefined, false).catch(() => undefined)
-        if (status?.config) await observe(status).catch(() => undefined)
+        if (status?.config) await observe(status, observedAtMs).catch(() => undefined)
       }
       requireActive(principal.id)
       return result

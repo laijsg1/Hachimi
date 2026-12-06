@@ -13,6 +13,7 @@ export function isAutoRoutableGeminiModel(modelId: string) {
 }
 
 export function isSyntheticTestModelId(modelId: string) {
+  if (/^(?:claude|openai|gpt|deepseek|qwen|llama|mistral|grok|cohere|command)/iu.test(modelId)) return false
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(modelId)
     || /^[a-z]{3,16}$/u.test(modelId)
 }

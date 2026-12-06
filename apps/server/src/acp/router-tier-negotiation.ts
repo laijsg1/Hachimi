@@ -18,7 +18,9 @@ export function negotiateRouterModel(preferences: ReturnType<typeof routerTierPr
       fallback.push('model_unreported')
       return
     }
-    const rawOffered = [...models.map(({ value }) => value), initial.model].filter((id): id is string => Boolean(id))
+    const rawOffered = initial.modelConfig
+      ? models.map(({ value }) => value)
+      : [initial.model].filter((id): id is string => Boolean(id))
     const offered = autoRoutableModelIds(rawOffered)
     const preferred = offered.find((id) => id === preferences.model)
     if (!preferred) fallback.push('model_not_offered')
