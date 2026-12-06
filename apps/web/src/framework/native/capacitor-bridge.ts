@@ -14,7 +14,7 @@ type NativeBindings = {
   keyboard: (listener: (height: number) => void) => Promise<unknown>
   notification: (listener: (action: NotificationAction) => void) => Promise<unknown>
   token: (listener: (value: string) => void) => Promise<unknown>
-  register: () => Promise<void>
+  register: (shouldContinue?: () => boolean) => Promise<void>
   loadToken: (origin: string) => Promise<string | null>
   saveToken: (origin: string, value: string) => Promise<void>
 }
@@ -61,6 +61,8 @@ function routeData(value: unknown): PushRoute | undefined {
 
 export function startCapacitorBridge(native: NativeBindings, actions: BridgeActions) {
   if (!native.isNativePlatform()) return
+  let active = true
+  let generation = 0
   let gateway: PushGateway | undefined
   let lastToken: string | undefined
   let pendingRoute: PushRoute | undefined
@@ -71,9 +73,9 @@ export function startCapacitorBridge(native: NativeBindings, actions: BridgeActi
   function rotate() {
     const target = gateway
     const token = lastToken
-    if (!target || !token) return rotation
+    if (!active || !target || !token) return rotation
     rotation = rotation.then(async () => {
-      if (target !== gateway) return
+      if (!active || target !== gateway) return
       const previous = await native.loadToken(target.origin)
       await target.registerPushToken(token)
       const old = stale.get(target.origin) ?? new Set<string>()
@@ -120,27 +122,38 @@ export function startCapacitorBridge(native: NativeBindings, actions: BridgeActi
     native.token((value) => {
       if (!value.trim()) return
       lastToken = value
-      void rotate()
+      if (active) void rotate()
     }),
   ])
   function refreshPush() {
+    if (!active) return rotation
     if (gateway && !lastToken && !registration) {
-      registration = pushReady.then(() => native.register()).catch(() => undefined).finally(() => { registration = undefined })
+      const gen = generation
+      const currentRegistration = pushReady
+        .then(() => {
+          if (!active || generation !== gen || !gateway) return
+          return native.register(() => active && generation === gen && Boolean(gateway))
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (registration === currentRegistration) registration = undefined
+        })
+      registration = currentRegistration
     }
     return rotate()
   }
 
   const ready = Promise.all([
     pushReady,
-    native.appState((active) => {
-      actions.appState(active)
-      if (active) {
+    native.appState((isActive) => {
+      actions.appState(isActive)
+      if (isActive && active) {
         actions.wake()
         void refreshPush()
       }
     }),
     native.network((connected) => {
-      if (connected) {
+      if (connected && active) {
         actions.wake()
         void refreshPush()
       }
@@ -152,13 +165,39 @@ export function startCapacitorBridge(native: NativeBindings, actions: BridgeActi
   return {
     ready,
     setGateway(next: PushGateway | undefined) {
+      if (!active && next !== undefined) return rotation
       if (gateway === next) return rotation
       gateway = next
-      route()
+      if (next) route()
       return refreshPush()
     },
     refreshLocale() {
       return rotate()
+    },
+    suspend() {
+      active = false
+      generation++
+      registration = undefined
+      const target = gateway
+      const token = lastToken
+      gateway = undefined
+      pendingRoute = undefined
+      if (target && token) {
+        rotation = rotation.then(async () => {
+          try {
+            await Promise.race([
+              target.deletePushToken(token),
+              new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+            ])
+          } catch {
+            // Best-effort unregister; never block withdrawal on network failure.
+          }
+        })
+      }
+      return rotation
+    },
+    resume() {
+      active = true
     },
     settled: () => rotation,
   }

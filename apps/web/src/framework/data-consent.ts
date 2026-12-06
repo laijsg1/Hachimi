@@ -5,7 +5,10 @@ export const DATA_CONSENT_STORAGE_KEY = 'hachimi.data-consent.v1'
 export const DATA_CONSENT_ACCEPTED_VALUE = 'accepted'
 
 export type DataConsentStatus = 'loading' | 'required' | 'accepted'
-export type DataConsentSnapshot = { status: DataConsentStatus }
+export type DataConsentSnapshot = {
+  status: DataConsentStatus
+  withdrawalPersistFailed: boolean
+}
 
 export type NativeConsentStorage = {
   get: (key: string) => Promise<string | null>
@@ -13,13 +16,13 @@ export type NativeConsentStorage = {
   remove: (key: string) => Promise<void>
 }
 
-function readWebConsent(): DataConsentStatus {
+function readWebConsent(): DataConsentStatus | undefined {
   try {
     return globalThis.localStorage?.getItem(DATA_CONSENT_STORAGE_KEY) === DATA_CONSENT_ACCEPTED_VALUE
       ? 'accepted'
       : 'required'
   } catch {
-    return 'required'
+    return undefined
   }
 }
 
@@ -44,17 +47,18 @@ export function createDataConsentStore(options: {
 } = {}) {
   const isNative = options.isNative ?? inCapacitor
   const native = isNative()
-  let status: DataConsentStatus = native ? 'loading' : readWebConsent()
-  let snapshot: DataConsentSnapshot = { status }
+  let snapshot: DataConsentSnapshot = {
+    status: native ? 'loading' : (readWebConsent() ?? 'required'),
+    withdrawalPersistFailed: false,
+  }
   let generation = 0
   let initialized = false
   let listenerAttached = false
   const listeners = new Set<() => void>()
 
-  function setStatus(next: DataConsentStatus) {
-    if (status === next) return
-    status = next
-    snapshot = { status }
+  function updateSnapshot(status: DataConsentStatus, withdrawalPersistFailed = snapshot.withdrawalPersistFailed) {
+    if (snapshot.status === status && snapshot.withdrawalPersistFailed === withdrawalPersistFailed) return
+    snapshot = { status, withdrawalPersistFailed }
     for (const listener of listeners) listener()
   }
 
@@ -64,13 +68,10 @@ export function createDataConsentStore(options: {
 
   function handleStorage(event: StorageEvent) {
     if (event.key !== null && event.key !== DATA_CONSENT_STORAGE_KEY) return
-    if (event.key === DATA_CONSENT_STORAGE_KEY) {
-      generation++
-      setStatus(event.newValue === DATA_CONSENT_ACCEPTED_VALUE ? 'accepted' : 'required')
-      return
-    }
     generation++
-    setStatus(readWebConsent())
+    const current = readWebConsent()
+    if (!current) return
+    updateSnapshot(current, current === 'accepted' ? false : snapshot.withdrawalPersistFailed)
   }
 
   return {
@@ -88,7 +89,7 @@ export function createDataConsentStore(options: {
         const current = readWebConsent()
         if (!initialized) {
           initialized = true
-          setStatus(current)
+          if (current) updateSnapshot(current, current === 'accepted' ? false : snapshot.withdrawalPersistFailed)
         }
         return snapshot
       }
@@ -99,10 +100,10 @@ export function createDataConsentStore(options: {
         const store = await resolveNativeStorage()
         const value = await store.get(DATA_CONSENT_STORAGE_KEY)
         if (generation !== expectedGen) return snapshot
-        setStatus(value === DATA_CONSENT_ACCEPTED_VALUE ? 'accepted' : 'required')
+        updateSnapshot(value === DATA_CONSENT_ACCEPTED_VALUE ? 'accepted' : 'required', false)
       } catch {
         if (generation !== expectedGen) return snapshot
-        setStatus('required')
+        updateSnapshot('required', false)
       }
       return snapshot
     },
@@ -122,25 +123,26 @@ export function createDataConsentStore(options: {
           // Fall back to in-memory acceptance for the current session when storage is unavailable.
         }
       }
-      setStatus('accepted')
+      updateSnapshot('accepted', false)
     },
     async withdraw() {
       generation++
+      let persistFailed = false
       if (native) {
         try {
           const store = await resolveNativeStorage()
           await store.remove(DATA_CONSENT_STORAGE_KEY)
         } catch {
-          // Fall back to in-memory withdrawal for the current session.
+          persistFailed = true
         }
       } else {
         try {
           globalThis.localStorage?.removeItem(DATA_CONSENT_STORAGE_KEY)
         } catch {
-          // Fall back to in-memory withdrawal for the current session.
+          persistFailed = true
         }
       }
-      setStatus('required')
+      updateSnapshot('required', persistFailed)
     },
     dispose() {
       if (listenerAttached && typeof globalThis.window?.removeEventListener === 'function') {

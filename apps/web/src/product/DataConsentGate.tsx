@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { LanguagePreference } from '@hachimi/protocol'
 import { ChevronDown, ShieldCheck } from 'lucide-react'
 import { useAppViewport } from '../framework/components/viewport.ts'
-import { acceptDataConsent } from '../framework/data-consent.ts'
+import { acceptDataConsent, useDataConsent, withdrawDataConsent } from '../framework/data-consent.ts'
 import { LOCALE_REGISTRY, getLocaleMeta, useI18n } from '../framework/i18n/index.ts'
 import type { MessageKey } from '../framework/i18n/index.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
@@ -20,7 +20,9 @@ export const dataSharingItems: ReadonlyArray<{ titleKey: MessageKey; bodyKey: Me
 export function DataConsentGate({ isDesktop }: { isDesktop: boolean }) {
   const { height } = useAppViewport()
   const { preference, t, setLanguage } = useI18n()
+  const { withdrawalPersistFailed } = useDataConsent()
   const [accepting, setAccepting] = useState(false)
+  const [retryingWithdraw, setRetryingWithdraw] = useState(false)
   const languageLabel = preference === 'system' ? t('settings.language.system') : getLocaleMeta(preference).nativeLabel
 
   async function handleAccept() {
@@ -30,6 +32,16 @@ export function DataConsentGate({ isDesktop }: { isDesktop: boolean }) {
       await acceptDataConsent()
     } finally {
       setAccepting(false)
+    }
+  }
+
+  async function handleRetryWithdraw() {
+    if (retryingWithdraw) return
+    setRetryingWithdraw(true)
+    try {
+      await withdrawDataConsent()
+    } finally {
+      setRetryingWithdraw(false)
     }
   }
 
@@ -75,6 +87,18 @@ export function DataConsentGate({ isDesktop }: { isDesktop: boolean }) {
               </li>
             ))}
           </ul>
+
+          {withdrawalPersistFailed && (
+            <div role="alert" className="settings-group">
+              <div className="settings-row flex-wrap">
+                <p className="min-w-0 flex-1 basis-52 text-xs text-destructive">{t('consent.withdrawPersistError')}</p>
+                <Button type="button" variant="outline" size="sm" className="rounded-full" disabled={retryingWithdraw}
+                  onClick={() => void handleRetryWithdraw()}>
+                  {t('common.retry')}
+                </Button>
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
             <Button type="button" variant="outline" className="rounded-full"

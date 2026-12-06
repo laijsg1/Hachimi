@@ -14,7 +14,7 @@ test('普通设备一次配对，重启后仍连接，可查看套餐用量并�
   const accountTab = page.getByRole('navigation').getByRole('button', { name: '账号', exact: true })
   const card = page.getByRole('dialog', { name: '账号', exact: true }).getByRole('region', { name: '套餐用量' })
   await expect(settings.getByRole('region', { name: '套餐用量' })).toHaveCount(0)
-  await expect(settings.getByText('一次配对，长期使用。配对码仅可兑换一次，用于绑定此设备。')).toBeVisible()
+  await expect(settings.getByText('一次配对，长期使用。配对码默认仅可兑换一次，用于绑定此设备。')).toBeVisible()
   const initialRequest = Promise.withResolvers<void>()
   const backgroundRequest = Promise.withResolvers<void>()
   const reopenedRequest = Promise.withResolvers<void>()

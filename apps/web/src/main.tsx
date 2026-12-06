@@ -7,25 +7,34 @@ import { conversationActions } from './framework/sync/use-conversation.ts'
 import { DotConversation } from './product/DotConversation.tsx'
 import './styles.css'
 
+type CapacitorBridge = ReturnType<typeof import('./framework/native/start-capacitor.ts')['connectCapacitor']>
+
 let runtimeStarted = false
 let capacitorStarted = false
+let capacitorBridge: CapacitorBridge | undefined
+let lifecycleQueue = Promise.resolve()
 
-async function syncRuntimeWithConsent() {
-  const { status } = dataConsentStore.snapshot()
-  if (status === 'accepted') {
-    if (runtimeStarted) return
-    runtimeStarted = true
-    await conversationActions.restoreCredentials()
-    if (dataConsentStore.snapshot().status !== 'accepted') return
-    if (inCapacitor() && !capacitorStarted) {
-      capacitorStarted = true
-      const { connectCapacitor } = await import('./framework/native/start-capacitor.ts')
-      connectCapacitor(conversationActions)
+function syncRuntimeWithConsent() {
+  lifecycleQueue = lifecycleQueue.then(async () => {
+    const { status } = dataConsentStore.snapshot()
+    if (status === 'accepted') {
+      if (runtimeStarted) return
+      runtimeStarted = true
+      capacitorBridge?.resume()
+      await conversationActions.restoreCredentials()
+      if (dataConsentStore.snapshot().status !== 'accepted') return
+      if (inCapacitor() && !capacitorStarted) {
+        capacitorStarted = true
+        const { connectCapacitor } = await import('./framework/native/start-capacitor.ts')
+        capacitorBridge = connectCapacitor(conversationActions)
+      }
+    } else if (status === 'required' && runtimeStarted) {
+      runtimeStarted = false
+      await capacitorBridge?.suspend()
+      await conversationActions.suspendForConsent()
     }
-  } else if (status === 'required' && runtimeStarted) {
-    runtimeStarted = false
-    await conversationActions.suspendForConsent()
-  }
+  })
+  return lifecycleQueue
 }
 
 async function start() {

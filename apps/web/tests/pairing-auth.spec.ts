@@ -16,7 +16,7 @@ async function pair(page: Page, bundle: string, expectedName: string, label?: st
   await expectPairingOnly(dialog)
   const fallback = dialog.getByRole('button', { name: '使用配对码' })
   if (await fallback.isVisible()) await fallback.click()
-  await expect(dialog.getByText('一次配对，长期使用。配对码仅可兑换一次，用于绑定此设备。')).toBeVisible()
+  await expect(dialog.getByText('一次配对，长期使用。配对码默认仅可兑换一次，用于绑定此设备。')).toBeVisible()
   const deviceName = dialog.getByRole('textbox', { name: '设备名称' })
   await expect(deviceName).toHaveValue(expectedName)
   if (label) await deviceName.fill(label)

@@ -28,6 +28,7 @@ pair_usage() {
 parse_decimal_range() {
     local value=$1 min=$2 max=$3
     [[ "$value" =~ ^[1-9][0-9]*$ ]] || return 1
+    (( ${#value} <= 4 )) || return 1
     (( 10#$value >= min && 10#$value <= max )) || return 1
 }
 

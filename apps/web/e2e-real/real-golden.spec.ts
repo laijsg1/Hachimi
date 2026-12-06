@@ -175,7 +175,9 @@ test('真实双模黄金路径 E2E（配对、流式回复与记忆遗忘、真�
     // 1. E1: Real one-time pairing & top bar connected state
     await page.goto(activeTarget.appUrl, { waitUntil: 'domcontentloaded' })
     const consentButton = page.getByRole('button', { name: /^(?:同意并继续|Agree and Continue)$/u })
-    if (await consentButton.isVisible({ timeout: 2000 }).catch(() => false)) {
+    const workbenchReady = page.getByRole('button', { name: /Hachimi，设置与管理|立即配对|配对连接/u }).first()
+    await consentButton.or(workbenchReady).waitFor({ state: 'visible', timeout: 15_000 })
+    if (await consentButton.isVisible()) {
       await consentButton.click()
     }
     const settings = await openSettingsTab(page, '通用')

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ExternalLink } from 'lucide-react'
+import { useDataConsent } from '../framework/data-consent.ts'
 import { useI18n } from '../framework/i18n/index.ts'
 import type { MessageKey } from '../framework/i18n/index.ts'
 import { useAppVersion } from '../framework/native/app-version.ts'
@@ -26,6 +27,7 @@ const licenseNotices: ReadonlyArray<MessageKey> = [
 
 export function AboutCenter({ onWithdrawConsent }: { onWithdrawConsent: () => Promise<void> | void }) {
   const { t } = useI18n()
+  const { withdrawalPersistFailed } = useDataConsent()
   const version = useAppVersion()
   const [withdrawing, setWithdrawing] = useState(false)
 
@@ -86,9 +88,12 @@ export function AboutCenter({ onWithdrawConsent }: { onWithdrawConsent: () => Pr
             <p className="min-w-0 flex-1 basis-52 text-xs text-muted-foreground">{t('settings.about.privacyRecap')}</p>
             <Button type="button" variant="outline" size="sm" disabled={withdrawing}
               onClick={() => void handleWithdraw()}>
-              {t('settings.about.withdrawConsent')}
+              {withdrawalPersistFailed ? t('common.retry') : t('settings.about.withdrawConsent')}
             </Button>
           </div>
+          {withdrawalPersistFailed && (
+            <p role="alert" className="settings-row text-xs text-destructive">{t('consent.withdrawPersistError')}</p>
+          )}
         </div>
       </section>
 

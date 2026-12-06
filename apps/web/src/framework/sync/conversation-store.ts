@@ -1,3 +1,4 @@
+import { dataConsentStore } from '../data-consent.ts'
 import { subscribeI18n, t } from '../i18n/index.ts'
 import type { MessageKey } from '../i18n/index.ts'
 import { openExternalUrl } from '../native/external-url.ts'
@@ -19,7 +20,7 @@ function resolveMessage(message: StoreMessage | null): string | null {
 
 const noConnection: ScopedConnection = { serverUrl: '', bearerToken: '' }
 
-export function createConversationStore(desktop = desktopRuntime()) {
+export function createConversationStore(desktop = desktopRuntime(), consentAccepted: () => boolean = () => true) {
   const profiles = remoteProfileStorage(desktop)
   let saved = loadPreferences(desktop.isDesktop)
   let profile: RemoteProfileSecret | null | undefined
@@ -37,6 +38,8 @@ export function createConversationStore(desktop = desktopRuntime()) {
   let queue = Promise.resolve()
   let booting = true
   let credentialsRestored = false
+  let suspended = false
+  let consentGeneration = 0
   let bootTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectingNotice = false
   let reconnectGraceTimer: ReturnType<typeof setTimeout> | undefined
@@ -201,6 +204,10 @@ export function createConversationStore(desktop = desktopRuntime()) {
     return pending
   }
 
+  function isConsentActive(expectedGen = consentGeneration) {
+    return !suspended && consentAccepted() && consentGeneration === expectedGen
+  }
+
   async function stopLocal() {
     if (!gateway) return
     await desktop.stopLocalGateway()
@@ -208,31 +215,34 @@ export function createConversationStore(desktop = desktopRuntime()) {
     localGatewayError = null
   }
 
-  async function activateRemote(signal: AbortSignal) {
+  async function activateRemote(signal: AbortSignal, expectedGen = consentGeneration) {
     await stopLocal()
     if (saved.usePairedRemote && profile === undefined) profile = await profiles.read()
-    if (signal.aborted) return
+    if (signal.aborted || !isConsentActive(expectedGen)) return
     if (saved.usePairedRemote && profile) {
       connect({ serverUrl: profile.origin, bearerToken: profile.deviceId === revokedProfile ? '' : profile.bearer }, profile)
     } else connect({ serverUrl: saved.serverUrl, bearerToken: saved.bearerToken })
   }
 
-  async function activateLocal(signal: AbortSignal) {
+  async function activateLocal(signal: AbortSignal, expectedGen = consentGeneration) {
     if (gateway && gateway.allowLan !== saved.allowLan) await stopLocal()
-    if (signal.aborted) return
-    gateway = await desktop.startLocalGateway(saved.allowLan)
+    if (signal.aborted || !isConsentActive(expectedGen)) return
+    const started = await desktop.startLocalGateway(saved.allowLan)
+    if (!isConsentActive(expectedGen)) return
+    gateway = started
     if (signal.aborted) return
     localGatewayError = null
     connect({ serverUrl: gateway.origin, bearerToken: gateway.bearerToken })
   }
 
-  async function activate(signal: AbortSignal) {
+  async function activate(signal: AbortSignal, expectedGen = consentGeneration) {
     try {
-      if (saved.runtimeMode === 'local') await activateLocal(signal)
-      else await activateRemote(signal)
+      if (!isConsentActive(expectedGen)) return null
+      if (saved.runtimeMode === 'local') await activateLocal(signal, expectedGen)
+      else await activateRemote(signal, expectedGen)
       return null
     } catch (failure) {
-      if (signal.aborted) return null
+      if (signal.aborted || !isConsentActive(expectedGen)) return null
       if (saved.runtimeMode === 'local' || gateway) {
         const nextError: StoreMessage = failure instanceof Error && failure.message
           ? { raw: failure.message }
@@ -261,6 +271,9 @@ export function createConversationStore(desktop = desktopRuntime()) {
     },
     snapshot: () => view,
     restoreCredentials() {
+      if (!consentAccepted()) return Promise.resolve(null)
+      suspended = false
+      const expectedGen = consentGeneration
       if (booting && !bootTimer) {
         bootTimer = setTimeout(() => {
           if (!booting) return
@@ -270,22 +283,23 @@ export function createConversationStore(desktop = desktopRuntime()) {
       }
       return serialize(async (signal) => {
         try {
+          if (signal.aborted || !isConsentActive(expectedGen)) return null
           const [local, legacy, remote] = await Promise.allSettled([
             desktop.isDesktop ? desktop.getLocalGatewayStatus() : null,
             credentialStore?.readBearer(),
             saved.usePairedRemote ? profiles.read() : undefined,
           ])
+          if (signal.aborted || !isConsentActive(expectedGen)) return null
           if (local.status === 'fulfilled') gateway = local.value
           if (legacy.status === 'fulfilled' && credentialStore) saved = { ...saved, bearerToken: legacy.value ?? '' }
           if (remote.status === 'fulfilled') profile = remote.value
-          if (signal.aborted) return null
           if (!desktop.isDesktop && saved.runtimeMode === 'local') saved = { ...saved, runtimeMode: 'remote' }
           if (local.status === 'rejected' || legacy.status === 'rejected' || remote.status === 'rejected') {
             error = { key: 'errors.restoreLocalConnectionFailed' }
           }
-          return await activate(signal)
+          return await activate(signal, expectedGen)
         } finally {
-          if (!signal.aborted) {
+          if (!signal.aborted && isConsentActive(expectedGen)) {
             credentialsRestored = true
             if (booting) {
               read()
@@ -295,7 +309,9 @@ export function createConversationStore(desktop = desktopRuntime()) {
         }
       })
     },
-    async suspendForConsent() {
+    suspendForConsent() {
+      suspended = true
+      consentGeneration++
       intent.abort()
       intent = new AbortController()
       clearTimeout(bootTimer)
@@ -304,16 +320,13 @@ export function createConversationStore(desktop = desktopRuntime()) {
       reconnectGraceTimer = undefined
       reconnectingNotice = false
       disconnect()
-      try {
-        await stopLocal()
-      } catch {
-        gateway = null
-      }
+      gateway = null
       booting = true
       credentialsRestored = false
       error = null
       localGatewayError = null
       publish()
+      return Promise.resolve()
     },
     setTheme(theme: Theme) {
       saved = { ...saved, theme }
@@ -321,29 +334,34 @@ export function createConversationStore(desktop = desktopRuntime()) {
       publish()
     },
     async configure(input: Connection) {
+      if (!isConsentActive()) return null
       const serverUrl = input.serverUrl.trim()
       const bearerToken = input.bearerToken.trim()
       try { gatewayOrigin(serverUrl) }
       catch { return t('errors.invalidGatewayUrl') }
+      const expectedGen = consentGeneration
       return serialize(async (signal) => {
+        if (signal.aborted || !isConsentActive(expectedGen)) return null
         try {
           if (bearerToken) new Headers({ Authorization: 'Bearer ' + bearerToken })
           await credentialStore?.writeBearer(bearerToken)
         } catch {
           return t('errors.saveBearerFailed')
         }
-        saved = { ...saved, serverUrl, bearerToken, usePairedRemote: false, runtimeMode: signal.aborted ? saved.runtimeMode : 'remote' }
+        if (signal.aborted || !isConsentActive(expectedGen)) return null
+        saved = { ...saved, serverUrl, bearerToken, usePairedRemote: false, runtimeMode: 'remote' }
         error = null
         persist()
-        if (signal.aborted) return null
         disconnect()
         publish()
-        return activate(signal)
+        return activate(signal, expectedGen)
       })
     },
     async switchMode(mode: RuntimeMode) {
+      if (!isConsentActive()) return null
       if (mode === 'local' && !desktop.isDesktop) return t('errors.localModeRequiresMac')
-      const pending = serialize(activate, true)
+      const expectedGen = consentGeneration
+      const pending = serialize((signal) => activate(signal, expectedGen), true)
       saved = { ...saved, runtimeMode: mode }
       localGatewayError = null
       error = null
@@ -353,6 +371,7 @@ export function createConversationStore(desktop = desktopRuntime()) {
       return pending
     },
     setLocalAllowLan(allowLan: boolean) {
+      if (!isConsentActive()) return Promise.resolve(null)
       if (saved.allowLan === allowLan) return Promise.resolve(null)
       saved = { ...saved, allowLan }
       persist()
@@ -360,39 +379,46 @@ export function createConversationStore(desktop = desktopRuntime()) {
         publish()
         return Promise.resolve(null)
       }
-      const pending = serialize(activate, true)
+      const expectedGen = consentGeneration
+      const pending = serialize((signal) => activate(signal, expectedGen), true)
       disconnect()
       publish()
       return pending
     },
     installAgy() {
-      if (agyInstall.pending) return
+      if (!isConsentActive() || agyInstall.pending) return
+      const expectedGen = consentGeneration
       agyInstall = { pending: true, progress: { key: 'errors.preparingAgyInstall' }, error: null }
       publish()
       return serialize(async (signal) => {
+        if (signal.aborted || !isConsentActive(expectedGen)) return null
         if (!desktop.installAgy || saved.runtimeMode !== 'local') return t('errors.startLocalGatewayFirst')
         try {
           const info = await desktop.installAgy((progress) => {
-            if (signal.aborted) return
+            if (signal.aborted || !isConsentActive(expectedGen)) return
             agyInstall = { ...agyInstall, progress: { raw: progress } }
             publish()
           })
-          if (signal.aborted) return null
+          if (signal.aborted || !isConsentActive(expectedGen)) return null
           gateway = info
           localGatewayError = null
           connect({ serverUrl: info.origin, bearerToken: info.bearerToken })
           return null
         } catch (failure) {
-          if (!signal.aborted && gateway) {
+          if (!signal.aborted && isConsentActive(expectedGen) && gateway) {
             const current = await desktop.getLocalGatewayStatus().catch(() => gateway)
-            if (!signal.aborted && !current) {
+            if (!signal.aborted && isConsentActive(expectedGen) && !current) {
               disconnect()
               gateway = null
               localGatewayError = { key: 'errors.localGatewayManageFailed' }
               publish()
             }
           }
-          return signal.aborted ? null : typeof failure === 'string' ? failure : t('errors.installAgyFailed')
+          return signal.aborted || !isConsentActive(expectedGen)
+            ? null
+            : typeof failure === 'string'
+              ? failure
+              : t('errors.installAgyFailed')
         }
       }).then((installError) => {
         agyInstall = { ...agyInstall, pending: false, error: installError ? { raw: installError } : null }
@@ -411,28 +437,37 @@ export function createConversationStore(desktop = desktopRuntime()) {
       if (result.tailscale?.authUrl) await openExternalUrl(result.tailscale.authUrl, desktop)
     },
     async pairRemote(rawBundle: string, deviceName: string) {
+      if (!isConsentActive()) return null
       let bundle: ReturnType<typeof parsePairingInput>
       try { bundle = parsePairingInput(rawBundle) }
       catch (failure) { return failure instanceof Error ? failure.message : t('pairing.error.invalidBundle') }
+      const expectedGen = consentGeneration
       return serialize(async (signal) => {
+        if (signal.aborted || !isConsentActive(expectedGen)) return null
         let redeemed: Awaited<ReturnType<typeof redeemPairingCode>>
         try { redeemed = await redeemPairingCode(bundle.url, bundle.code, deviceName, signal) }
-        catch (failure) { return signal.aborted ? null : failure instanceof Error ? failure.message : t('pairing.error.pairFailed') }
-        if (signal.aborted) return null
+        catch (failure) {
+          return signal.aborted || !isConsentActive(expectedGen)
+            ? null
+            : failure instanceof Error
+              ? failure.message
+              : t('pairing.error.pairFailed')
+        }
+        if (signal.aborted || !isConsentActive(expectedGen)) return null
         const next = {
           origin: bundle.url, label: bundle.label, deviceId: redeemed.deviceId, role: redeemed.role, bearer: redeemed.bearerToken,
         }
         try { await profiles.write(next) }
         catch { return t('errors.savePairingCredentialsFailed') }
+        if (signal.aborted || !isConsentActive(expectedGen)) return null
         profile = next
         revokedProfile = undefined
-        saved = { ...saved, usePairedRemote: true, runtimeMode: signal.aborted ? saved.runtimeMode : 'remote' }
+        saved = { ...saved, usePairedRemote: true, runtimeMode: 'remote' }
         error = null
         persist()
-        if (signal.aborted) return null
         disconnect()
         publish()
-        return activate(signal)
+        return activate(signal, expectedGen)
       })
     },
     unpairRemote() {
@@ -471,4 +506,4 @@ export function createConversationStore(desktop = desktopRuntime()) {
   }
 }
 
-export const conversationStore = createConversationStore()
+export const conversationStore = createConversationStore(desktopRuntime(), () => dataConsentStore.snapshot().status === 'accepted')

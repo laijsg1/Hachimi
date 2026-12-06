@@ -104,6 +104,7 @@ export const settings = {
   'consent.item3.body': '当你连接 Gmail、Slack 或 Google Calendar 等应用时，OAuth 授权握手、工具调用参数与返回的应用数据会经由托管连接器网关（composio.hachimi-agent.com）与 Composio 中继处理。',
   'consent.privacyPolicy': '隐私政策',
   'consent.agreeAndContinue': '同意并继续',
+  'consent.withdrawPersistError': '已断开当前网关连接，但未能清除本地已保存的同意记录。请重试以确保下次启动不会自动恢复连接。',
   'settings.about.title': '关于',
   'settings.about.tagline': '面向自托管网关与 Antigravity 的私人助手客户端',
   'settings.about.version': '版本 v{{version}}',

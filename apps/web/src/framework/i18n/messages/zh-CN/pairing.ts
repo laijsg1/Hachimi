@@ -5,7 +5,7 @@ export const pairing = {
   'pairing.scanQr': '扫描 Mac 二维码',
   'pairing.scanFailed': '无法扫描 Hachimi 二维码，可以输入配对码',
   'pairing.enterCode': '输入配对码',
-  'pairing.description': '一次配对，长期使用。配对码仅可兑换一次，用于绑定此设备。',
+  'pairing.description': '一次配对，长期使用。配对码默认仅可兑换一次，用于绑定此设备。',
   'pairing.codeLabel': '配对码',
   'pairing.codePlaceholder': '粘贴 hachimi-pair-v1:... 配对码',
   'pairing.targetHost': '目标主机：{{host}}',

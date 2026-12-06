@@ -106,6 +106,7 @@ export const settings = {
   'consent.item3.body': 'When you connect apps (such as Gmail, Slack, or Google Calendar), OAuth handshakes, tool call arguments, and returned app data are relayed through the hosted connector broker (composio.hachimi-agent.com) and Composio.',
   'consent.privacyPolicy': 'Privacy Policy',
   'consent.agreeAndContinue': 'Agree and Continue',
+  'consent.withdrawPersistError': 'Disconnected from the gateway, but failed to clear the saved consent record from device storage. Retry to ensure it does not persist across restarts.',
   'settings.about.title': 'About',
   'settings.about.tagline': 'Personal assistant client for self-hosted gateways and Antigravity',
   'settings.about.version': 'Version v{{version}}',
