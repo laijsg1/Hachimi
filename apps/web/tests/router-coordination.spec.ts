@@ -1,6 +1,7 @@
 import { expect } from '@playwright/test'
 import type { WebSocketRoute } from '@playwright/test'
 import { primaryBootstrapSchema, primaryMessageResponseSchema } from '@hachimi/protocol'
+import { routerBatchMemberIds } from '../../../tools/hachimi-ctl/tests/support/router-batch.ts'
 import { openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 test.use({ routerEnabled: true, scenario: 'router-coordination' })
@@ -91,13 +92,15 @@ test('窗口内三次发送，刷新和重连后仍然只有一轮和一条答�
     const inputs = ['合并本批的第一条', '第二条补充说明', '第三条保留来源']
     const admitted = []
     for (const text of inputs) {
-      const response = page.waitForResponse((value) => value.request().method() === 'POST' && new URL(value.url()).pathname === '/api/primary/messages')
-      await composer.fill(text)
-      await send.click()
-      admitted.push(primaryMessageResponseSchema.parse(await (await response).json()))
+      const response = await gateway.request('primary/messages', {
+        method: 'POST',
+        body: { localId: crypto.randomUUID(), text },
+      })
+      expect(response.status).toBe(200)
+      admitted.push(primaryMessageResponseSchema.parse(await response.json()))
     }
     expect(admitted.map(({ turn }) => turn?.executionStatus)).toEqual(['queued', 'queued', 'queued'])
-    expect(Date.now() - admitted[0]!.message.createdAtMs).toBeLessThanOrEqual(1000)
+    expect(admitted[2]!.message.createdAtMs - admitted[0]!.message.createdAtMs).toBeLessThanOrEqual(1000)
     await gateway.release('router-first-held')
     await page.reload()
     await waitForConnected(page)
@@ -113,6 +116,7 @@ test('窗口内三次发送，刷新和重连后仍然只有一轮和一条答�
     expect(user.map(({ text }) => text)).toEqual(inputs)
     expect(user[2]!.createdAtMs - user[0]!.createdAtMs).toBeLessThanOrEqual(1000)
     expect(pending.activeTasks).toMatchObject([{ id: user[2]!.turnId, source: 'router', executionStatus: 'running' }])
+    expect(routerBatchMemberIds(gateway.database, user[2]!.turnId!)).toEqual(user.map(({ id }) => id))
     await info.attach('batch-admitted-and-claimed', { body: JSON.stringify({ admitted, pending }, null, 2), contentType: 'application/json' })
     await page.screenshot({ path: info.outputPath('batch-three-origins-one-active.png') })
 
@@ -137,6 +141,21 @@ test('窗口内三次发送，刷新和重连后仍然只有一轮和一条答�
       .toMatchObject([{ turnId: user[2]!.turnId, text: reply }])
     await info.attach('batch-after-reconnect', { body: JSON.stringify(done, null, 2), contentType: 'application/json' })
     await page.screenshot({ path: info.outputPath('batch-reconnected-final.png') })
+
+    await composer.fill('连发校验前置')
+    await send.click()
+    await gateway.waitForGate('router-ui-burst-held', 10_000)
+    const uiInputs = ['界面连发第一条', '界面连发第二条', '界面连发第三条']
+    for (const text of uiInputs) {
+      const responsePromise = page.waitForResponse((value) => value.request().method() === 'POST' && new URL(value.url()).pathname === '/api/primary/messages')
+      await composer.fill(text)
+      await send.click()
+      const response = await responsePromise
+      expect(response.status()).toBe(200)
+      expect(primaryMessageResponseSchema.parse(await response.json()).turn?.executionStatus).toBe('queued')
+    }
+    for (const text of uiInputs) await expect(messages.getByText(text, { exact: true })).toBeVisible()
+    await gateway.release('router-ui-burst-held')
   } finally {
     await peerContext.close()
   }

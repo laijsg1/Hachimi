@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import fc from 'fast-check'
 import { expect, it } from 'vitest'
-import { openDatabase, transaction } from '../src/db/database.ts'
+import { cloneDatabase, createTemplateDatabase, transaction } from '../src/db/database.ts'
 import { modelArmCostPressure, modelArmStats, preferredSessionArm, rateLimitModel, reconcileModelFeedback, recordModelAttempt } from '../src/db/model-arm-stats.ts'
 import { readModelCapability, saveModelCapability } from '../src/db/model-capabilities.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
@@ -13,23 +13,42 @@ import { modelRoutingContext, resolveModelRoutingContext } from '../src/services
 
 const classifyUsage = { role: 'micro', origin: 'routing_classify' } as const
 
+const templateDb = createTemplateDatabase()
+
 const epoch = 'test-epoch'
-function admission(db: ReturnType<typeof openDatabase>, sessionId: string, localId: string, now: number, text = 'lookup') {
+function admission(db: ReturnType<typeof cloneDatabase>, sessionId: string, localId: string, now: number, text = 'lookup') {
   return admitPrimaryMessage(db, sessionId, { localId, text }, {
     now, runEpoch: epoch, desktop: false, deterministic: true, maxPromptBytes: 100_000,
   })
 }
 
 it('learns from real ledger inputs over arbitrary renamed arms and higher rework, and immediately excludes a cooled arm', () => {
-  fc.assert(fc.property(fc.uniqueArray(fc.uuid(), { minLength: 2, maxLength: 2 }), fc.integer(), (names, seed) => {
-    const [one, two] = names
-    if (!one || !two) throw new Error('models required')
-    using db = openDatabase(':memory:')
+  type StatsSnapshot = ReturnType<typeof modelArmStats>
+  const simple = { complexityScore: 0.05, multimodal: false, desktop: false }
+  const complex = { ...simple, complexityScore: 0.95 }
+  const countSelections = (
+    route: AdaptiveModelRouter,
+    candidates: { modelId: string; thoughtLevel: string }[],
+    context: typeof simple | typeof complex,
+    desired: { modelId: string; thoughtLevel: string },
+    atMs: number,
+  ) => Array.from({ length: 60 }, () => route.choose(candidates, context, atMs)?.modelId === desired.modelId).filter(Boolean).length
+
+  let trainedAt: number
+  let trainedFast: StatsSnapshot
+  let trainedStrong: StatsSnapshot
+  let cooledFast: StatsSnapshot
+  let cooledFastAt: number
+  let cooledStrong: StatsSnapshot
+  let cooledStrongAt: number
+
+  {
+    using db = cloneDatabase(templateDb)
     const session = initializePrimary(db, 1)
-    const fast = { modelId: one, thoughtLevel: '' }
-    const strong = { modelId: two, thoughtLevel: 'careful' }
+    const fast = { modelId: randomUUID(), thoughtLevel: '' }
+    const strong = { modelId: randomUUID(), thoughtLevel: 'careful' }
     const candidates = [fast, strong]
-    const route = new AdaptiveModelRouter(db, seededRandom(seed))
+    const route = new AdaptiveModelRouter(db, seededRandom(1))
     let now = 1000
     function learn(arm: typeof fast, instruction: string, kind: 'completed' | 'corrected' | 'rate_limited', latency: number) {
       now += latency + 1
@@ -66,23 +85,58 @@ it('learns from real ledger inputs over arbitrary renamed arms and higher rework
     expect(modelArmStats(db, fast).sample_count).toBe(60)
     expect(modelArmStats(db, strong).sample_count).toBe(40)
     expect(db.prepare('SELECT count(*) AS count FROM model_arm_stats').get()).toEqual({ count: 2 })
-    const simple = { complexityScore: 0.05, multimodal: false, desktop: false }
-    const complex = { ...simple, complexityScore: 0.95 }
-    const selections = (context: typeof simple | typeof complex, desired: typeof fast) => Array.from({ length: 60 }, () =>
-      route.choose(candidates, context, now)?.modelId === desired.modelId).filter(Boolean).length
-    expect(selections(simple, fast)).toBeGreaterThan(54)
-    expect(selections(complex, strong)).toBeGreaterThan(54)
+    expect(countSelections(route, candidates, simple, fast, now)).toBeGreaterThan(54)
+    expect(countSelections(route, candidates, complex, strong, now)).toBeGreaterThan(54)
+    trainedAt = now
+    trainedFast = modelArmStats(db, fast)
+    trainedStrong = modelArmStats(db, strong)
+
     learn(fast, 'What is the capital of Finland?', 'rate_limited', 5)
-    expect(selections(simple, strong)).toBe(60)
+    cooledFast = modelArmStats(db, fast)
+    cooledFastAt = now
+    expect(countSelections(route, candidates, simple, strong, cooledFastAt)).toBe(60)
     const firstCooldown = now + 15_000
     learn(strong, 'What is the capital of Finland?', 'rate_limited', 5)
-    expect(route.choose(candidates, simple, now)).toMatchObject(fast)
+    cooledStrong = modelArmStats(db, strong)
+    cooledStrongAt = now
+    expect(route.choose(candidates, simple, cooledStrongAt)).toMatchObject(fast)
     expect(route.choose(candidates, simple, firstCooldown)).toMatchObject(fast)
+  }
+
+  fc.assert(fc.property(fc.uniqueArray(fc.uuid(), { minLength: 2, maxLength: 2 }), fc.integer(), (names, seed) => {
+    const [one, two] = names
+    if (!one || !two) throw new Error('models required')
+    using db = cloneDatabase(templateDb)
+    const fast = { modelId: one, thoughtLevel: '' }
+    const strong = { modelId: two, thoughtLevel: 'careful' }
+    const candidates = [fast, strong]
+    const route = new AdaptiveModelRouter(db, seededRandom(seed))
+    const seedArmStats = (arm: typeof fast, stats: StatsSnapshot, updatedAtMs: number) => {
+      db.prepare(`
+        INSERT INTO model_arm_stats (model_id, thought_level, alpha, beta, latency_ema_ms, sample_count, cooldown_until_ms, consecutive_429, updated_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (model_id, thought_level) DO UPDATE SET
+          alpha = excluded.alpha, beta = excluded.beta, latency_ema_ms = excluded.latency_ema_ms,
+          sample_count = excluded.sample_count, cooldown_until_ms = excluded.cooldown_until_ms,
+          consecutive_429 = excluded.consecutive_429, updated_at_ms = excluded.updated_at_ms
+      `).run(arm.modelId, arm.thoughtLevel, stats.alpha, stats.beta, stats.latency_ema_ms, stats.sample_count, stats.cooldown_until_ms, stats.consecutive_429, updatedAtMs)
+    }
+    seedArmStats(fast, trainedFast, trainedAt)
+    seedArmStats(strong, trainedStrong, trainedAt)
+    expect(countSelections(route, candidates, simple, fast, trainedAt)).toBeGreaterThan(54)
+    expect(countSelections(route, candidates, complex, strong, trainedAt)).toBeGreaterThan(54)
+
+    seedArmStats(fast, cooledFast, cooledFastAt)
+    expect(countSelections(route, candidates, simple, strong, cooledFastAt)).toBe(60)
+
+    seedArmStats(strong, cooledStrong, cooledStrongAt)
+    expect(route.choose(candidates, simple, cooledStrongAt)).toMatchObject(fast)
+    expect(route.choose(candidates, simple, cooledFast.cooldown_until_ms)).toMatchObject(fast)
   }), { numRuns: 12, seed: 929 })
 }, 15_000)
 
 it('filters verified unsupported capabilities, treats unknown as neutral, and partitions discovery by provider version', () => {
-  using db = openDatabase(':memory:')
+  using db = cloneDatabase(templateDb)
   const context = { complexityScore: 0.8, multimodal: true, desktop: true }
   const router = new AdaptiveModelRouter(db, seededRandom(3))
   const neutral = { modelId: 'unknown', thoughtLevel: '' }
@@ -101,7 +155,7 @@ it('filters verified unsupported capabilities, treats unknown as neutral, and pa
 })
 
 it('records failed, empty and watchdog outcomes once and observes exponential 429 cooldown', () => {
-  using db = openDatabase(':memory:')
+  using db = cloneDatabase(templateDb)
   const session = initializePrimary(db, 1)
   const arm = { modelId: 'arbitrary', thoughtLevel: '' }
   const execution = { ...arm, routingMode: 'auto' as const, attemptNo: 1 }
@@ -124,7 +178,7 @@ it('records failed, empty and watchdog outcomes once and observes exponential 42
 })
 
 it('restricts auto routing to Gemini-family models when available, matches cold-start thought levels, and yields to real feedback', () => {
-  using db = openDatabase(':memory:')
+  using db = cloneDatabase(templateDb)
   const session = initializePrimary(db, 1)
   const router = new AdaptiveModelRouter(db, seededRandom(7))
   const candidates = [
@@ -186,7 +240,7 @@ it.each([
   { complexityScore: 0.50, modelId: 'gemini-4-hydrogen', levels: ['low', 'medium'], minimum: 35 },
   { complexityScore: 0.85, modelId: 'gemini-4-neon', levels: ['medium'], minimum: 34 },
 ])('routes the full cold Gemini 4 pool at complexity $complexityScore', ({ complexityScore, modelId, levels, minimum }) => {
-  using db = openDatabase(':memory:')
+  using db = cloneDatabase(templateDb)
   const router = new AdaptiveModelRouter(db, seededRandom(7))
   const context = { complexityScore, multimodal: false, desktop: false }
   const picks = Array.from({ length: 40 }, () => router.choose(gemini4Candidates, context, 1000)!)
@@ -196,7 +250,7 @@ it.each([
 })
 
 it('discovers Neon through feedback on its own choices after initial Hydrogen corrections', () => {
-  using db = openDatabase(':memory:')
+  using db = cloneDatabase(templateDb)
   const session = initializePrimary(db, 1)
   const router = new AdaptiveModelRouter(db, seededRandom(7))
   const context = { complexityScore: 0.20, multimodal: false, desktop: false }
@@ -276,7 +330,7 @@ it('uses 0.5 when Hydrogen is unavailable, times out, or returns an invalid scor
 })
 
 it('tracks session stickiness and effective token cost pressure from completed turns', () => {
-  using db = openDatabase(':memory:')
+  using db = cloneDatabase(templateDb)
   const session = initializePrimary(db, 1)
   const arm = { modelId: 'gemini-4-neon', thoughtLevel: 'medium' }
   expect(preferredSessionArm(db, session)).toBeUndefined()

@@ -8,9 +8,11 @@ import { createServer } from 'vite'
 import { createIsolation, startIsolatedServer } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { pairInSettings, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
-test('local web provisions a VPS with its SSH fields and redeems the resulting owner invitation', async ({ page, gateway }, info) => {
-  test.skip(Boolean(info.project.use.isMobile), '桌面浏览器的 VPS 配置')
-  const isolation = await createIsolation()
+test.describe('Mac desktop pairing & VPS provisioning', () => {
+  test.skip(({ isMobile }) => isMobile, '桌面浏览器的 VPS 配置')
+
+  test('local web provisions a VPS with its SSH fields and redeems the resulting owner invitation', async ({ page, gateway }, info) => {
+    const isolation = await createIsolation()
   const fixture = join(isolation.root, 'owner-invitation')
   const invitation = await gateway.createPairing({ label: '自动配置 VPS', role: 'owner' })
   await writeFile(fixture, 'SSH test output\n' + invitation.pairing + '\n')
@@ -52,9 +54,8 @@ test('local web provisions a VPS with its SSH fields and redeems the resulting o
   }
 })
 
-test('a Mac owner on VPS creates a QR and a phone automatically redeems the scanned bundle', async ({ page, browser, gateway }, info) => {
-  test.skip(Boolean(info.project.use.isMobile), '此用例启动独立 iPhone 上下文')
-  const invitation = await gateway.createPairing({ label: 'VPS', role: 'owner' })
+  test('a Mac owner on VPS creates a QR and a phone automatically redeems the scanned bundle', async ({ page, browser, gateway }, info) => {
+    const invitation = await gateway.createPairing({ label: 'VPS', role: 'owner' })
   await page.addInitScript(() => {
     let profile: unknown = null
     Object.assign(globalThis, {
@@ -95,28 +96,32 @@ test('a Mac owner on VPS creates a QR and a phone automatically redeems the scan
     await waitForConnected(phone)
     await expect(phone.getByText('普通设备', { exact: false })).toBeVisible()
     await phone.screenshot({ path: info.outputPath('iphone-connected-after-scan.png') })
-  } finally {
-    await peer.close()
-  }
+    } finally {
+      await peer.close()
+    }
+  })
 })
 
-test('mobile offers QR scanning and paste when the browser camera is unavailable', async ({ page }, info) => {
-  test.skip(!info.project.use.isMobile, 'iPhone 视口')
-  await page.addInitScript(() => { Object.defineProperty(globalThis, 'BarcodeDetector', { value: undefined }) })
-  await page.goto('/')
-  await page.getByRole('button', { name: '配对连接', exact: true }).click()
-  await expect(page.getByRole('heading', { name: '输入配对码' })).toBeVisible()
-  await page.getByRole('button', { name: '扫描 Mac 二维码' }).click()
-  await expect(page.getByText('当前浏览器无法扫码，可以输入配对码')).toBeVisible()
-  await expect(page.getByRole('textbox', { name: '配对码', exact: true })).toBeVisible()
-  await page.screenshot({ path: info.outputPath('iphone-scan-and-paste.png') })
+test.describe('iPhone pairing fallback', () => {
+  test.skip(({ isMobile }) => !isMobile, 'iPhone 视口')
+
+  test('mobile offers QR scanning and paste when the browser camera is unavailable', async ({ page }, info) => {
+    await page.addInitScript(() => { Object.defineProperty(globalThis, 'BarcodeDetector', { value: undefined }) })
+    await page.goto('/')
+    await page.getByRole('button', { name: '配对连接', exact: true }).click()
+    await expect(page.getByRole('heading', { name: '输入配对码' })).toBeVisible()
+    await page.getByRole('button', { name: '扫描 Mac 二维码' }).click()
+    await expect(page.getByText('当前浏览器无法扫码，可以输入配对码')).toBeVisible()
+    await expect(page.getByRole('textbox', { name: '配对码', exact: true })).toBeVisible()
+    await page.screenshot({ path: info.outputPath('iphone-scan-and-paste.png') })
+  })
 })
 
 test.describe('Mac local setup', () => {
+  test.skip(({ isMobile }) => isMobile, '桌面运行时设置')
   test.use({ localMode: true })
 
   test('offers agy installation and updates the gateway after Tailscale approval', async ({ page, gateway }, info) => {
-    test.skip(Boolean(info.project.use.isMobile), '桌面运行时设置')
     const local = await gateway.startLocalGateway(false)
     const authUrl = 'https://login.tailscale.com/a/synthetic'
     const httpsOrigin = 'https://mac.example.ts.net'
@@ -176,9 +181,11 @@ test.describe('Mac local setup', () => {
   })
 })
 
-test('Mac uses the native file picker and provisions through the desktop runtime', async ({ page, gateway }, info) => {
-  test.skip(Boolean(info.project.use.isMobile), '桌面运行时配置')
-  const invitation = await gateway.createPairing({ label: 'Mac 配置的 VPS', role: 'owner' })
+test.describe('Mac native key picker & VPS provisioning', () => {
+  test.skip(({ isMobile }) => isMobile, '桌面运行时配置')
+
+  test('Mac uses the native file picker and provisions through the desktop runtime', async ({ page, gateway }) => {
+    const invitation = await gateway.createPairing({ label: 'Mac 配置的 VPS', role: 'owner' })
   await page.addInitScript((pairing) => {
     let profile: RemoteProfileSecret | null = null
     window.__HACHIMI_DESKTOP_RUNTIME__ = {
@@ -211,5 +218,6 @@ test('Mac uses the native file picker and provisions through the desktop runtime
   expect(await page.evaluate('globalThis.nativeProvisionRequest')).toEqual({
     host: 'vps.example', user: 'ubuntu', port: 22, keyPath: '/Users/fixture/Keys/My VPS.pem',
   })
-  await expect(settings.getByText('Mac 配置的 VPS', { exact: true })).toBeVisible()
+    await expect(settings.getByText('Mac 配置的 VPS', { exact: true })).toBeVisible()
+  })
 })

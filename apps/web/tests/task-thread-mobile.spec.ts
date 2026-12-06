@@ -6,6 +6,7 @@ import { openDot, test } from './fixtures/isolated-gateway.ts'
 import { mockThreadNative, tapNotification } from './fixtures/thread-native.ts'
 
 test.use({ scenario: 'browser-timeline', workerSlots: 2 })
+test.skip(({ isMobile }) => !isMobile, 'iPhone layout')
 
 function gesture(target: Locator, dx: number, dy = 0, cancel = false, startX?: number) {
   return target.evaluate((element, { dx, dy, cancel, startX }) => {
@@ -31,7 +32,6 @@ function gesture(target: Locator, dx: number, dy = 0, cancel = false, startX?: n
 }
 
 test('iPhone full screen, edge back and keyboard safe layout, with archived cold and warm notification navigation', async ({ page, gateway }, info) => {
-  test.skip(!info.project.use.isMobile, 'iPhone layout')
   const created = await gateway.request('task-threads', {
     method: 'POST', body: { localId: 'old', text: '拒绝确认测试', title: '旧任务' },
   })
@@ -130,10 +130,10 @@ test('iPhone full screen, edge back and keyboard safe layout, with archived cold
 })
 
 test.describe('iPhone 后台任务抽屉与居中顶栏', () => {
+  test.skip(({ browserName }) => browserName === 'webkit', 'Chromium iPhone touch input')
   test.use({ desktopEnabled: true })
 
   test('顶栏居中且隐藏云电脑入口，正文区域左滑打开抽屉，抽屉内可打开云电脑', async ({ page, gateway }, info) => {
-    test.skip(!info.project.use.isMobile || info.project.use.browserName === 'webkit', 'Chromium iPhone touch input')
     await page.setViewportSize({ width: 360, height: 800 })
     await openDot(page, gateway)
     const identity = page.getByRole('button', { name: /^Hachimi，设置与管理/u })

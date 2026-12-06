@@ -121,10 +121,21 @@ it('returns purging after the admission deadline while the background purge cont
   const slots = createRouterSlots(1, () => gate.promise)
   const clearing = slots.purge()
   const signal = new AbortController().signal
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    expect(ms).toBe(12_000)
+    const controller = new AbortController()
+    queueMicrotask(() => controller.abort(new DOMException('Timeout', 'TimeoutError')))
+    return controller.signal
+  })
   try {
     expect(await slots.acquire({ retire() {} }, signal, 'coord')).toBe('purging')
+    expect(timeout).toHaveBeenCalledWith(12_000)
     expect([...slots.slots()]).toEqual([])
-  } finally { gate.resolve(); await clearing }
+  } finally {
+    timeout.mockRestore()
+    gate.resolve()
+    await clearing
+  }
   expect(await slots.acquire({ retire() {} }, signal, 'coord')).toBeTypeOf('function')
 }, 17_000)
 

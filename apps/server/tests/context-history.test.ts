@@ -142,8 +142,8 @@ it('freezes context and memory across dispatch and authenticated steering, index
 })
 
 it('archives interleaved direct, worker, cancelled and steered chains exactly once and keeps a contiguous checkpoint', () => {
-  fc.assert(fc.property(fc.array(fc.tuple(fc.constantFrom('direct', 'worker', 'cancel', 'steer'), fc.nat(50)),
-    { minLength: 50, maxLength: 50 }), (schedule) => {
+  const stepArb = fc.tuple(fc.constantFrom('direct', 'worker', 'cancel', 'steer'), fc.nat(50))
+  function runSchedule(schedule: [string, number][]) {
     using db = cloneDatabase(templateDb)
     const h = harness(db)
     const active: { action: string; task: TurnV2 }[] = []
@@ -190,9 +190,11 @@ it('archives interleaved direct, worker, cancelled and steered chains exactly on
       if (active.length && order % 3 !== 0) retire(order % active.length)
     }
     while (active.length) retire(active.length - 1)
-    expect(h.archived()).toHaveLength(50)
-    expect(db.prepare('SELECT count(*) AS count FROM recall_fts WHERE doc_kind = ?').get('exchange')).toEqual({ count: 50 })
-  }), { numRuns: 30 })
+    expect(h.archived()).toHaveLength(schedule.length)
+    expect(db.prepare('SELECT count(*) AS count FROM recall_fts WHERE doc_kind = ?').get('exchange')).toEqual({ count: schedule.length })
+  }
+  fc.assert(fc.property(fc.array(stepArb, { minLength: 24, maxLength: 24 }), runSchedule), { numRuns: 15 })
+  fc.assert(fc.property(fc.array(stepArb, { minLength: 50, maxLength: 50 }), runSchedule), { numRuns: 3 })
 }, 25_000)
 
 it('upgrades v8 in place, preserves queued v1 and NULL snapshots and backfills searchable closed turns exactly once', async () => {

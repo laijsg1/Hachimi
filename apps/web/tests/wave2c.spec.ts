@@ -191,9 +191,11 @@ test.describe('R5 message gestures', () => {
 test.describe('R5 Cloud Desktop', () => {
   test.use({ desktopEnabled: true })
 
-  test('keeps Cloud Desktop and the task thread within a narrow Mac window', async ({ page, gateway }, info) => {
-    test.skip(Boolean(info.project.use.isMobile), 'Mac 紧凑布局')
-    const created = await gateway.request('task-threads', {
+  test.describe('Mac 紧凑布局', () => {
+    test.skip(({ isMobile }) => isMobile, 'Mac 紧凑布局')
+
+    test('keeps Cloud Desktop and the task thread within a narrow Mac window', async ({ page, gateway }, info) => {
+      const created = await gateway.request('task-threads', {
       method: 'POST', body: { localId: 'compact-cloud', text: '窄窗测试', title: '窄窗子会话' },
     })
     expect(created.status).toBe(200)
@@ -207,12 +209,15 @@ test.describe('R5 Cloud Desktop', () => {
     await expect(pane.getByRole('status', { name: '已连接' })).toBeVisible()
     expect((await cloud.boundingBox())!.width + (await pane.boundingBox())!.width).toBeCloseTo(1024, 0)
     expect(await page.locator('html').evaluate((element) => element.scrollWidth)).toBe(1024)
-    await page.screenshot({ path: info.outputPath('r5-cloud-compact.png') })
+      await page.screenshot({ path: info.outputPath('r5-cloud-compact.png') })
+    })
   })
 
-  test('forwards soft keyboard characters and control keys to the RFB server', async ({ page, gateway }, info) => {
-    test.skip(!info.project.use.isMobile, 'iPhone 触屏接管')
-    await openDot(page, gateway)
+  test.describe('iPhone 触屏接管', () => {
+    test.skip(({ isMobile }) => !isMobile, 'iPhone 触屏接管')
+
+    test('forwards soft keyboard characters and control keys to the RFB server', async ({ page, gateway }, info) => {
+      await openDot(page, gateway)
     await expect(page.locator('.dot-header').getByRole('button', { name: '云电脑' })).toHaveCount(0)
     await page.getByRole('button', { name: /^Hachimi，设置与管理/u }).click()
     await page.getByRole('dialog', { name: '通用', exact: true }).getByRole('button', { name: '打开云电脑', exact: true }).click()
@@ -233,13 +238,16 @@ test.describe('R5 Cloud Desktop', () => {
     await expect(cloud).toBeVisible()
     await expect(page.getByRole('region', { name: '子会话', exact: true })).toHaveCount(0)
     await page.screenshot({ path: info.outputPath('r5-cloud-keyboard.png') })
-    await info.attach('rfb-keys', { body: JSON.stringify(gateway.screen.connections.at(-1)?.inputs), contentType: 'application/json' })
+      await info.attach('rfb-keys', { body: JSON.stringify(gateway.screen.connections.at(-1)?.inputs), contentType: 'application/json' })
+    })
   })
 })
 
-test('VPS provisioning and redemption survive Settings dismissal', async ({ page, gateway }, info) => {
-  test.skip(Boolean(info.project.use.isMobile), 'Mac VPS 配置')
-  const { pairing } = await gateway.createPairing({ label: 'R5 background VPS', role: 'owner' })
+test.describe('Mac VPS 配置', () => {
+  test.skip(({ isMobile }) => isMobile, 'Mac VPS 配置')
+
+  test('VPS provisioning and redemption survive Settings dismissal', async ({ page, gateway }, info) => {
+    const { pairing } = await gateway.createPairing({ label: 'R5 background VPS', role: 'owner' })
   await page.addInitScript((bundle) => {
     let profile: RemoteProfileSecret | null = null
     localStorage.setItem('hachimi.preferences', JSON.stringify({ runtimeMode: 'remote' }))
@@ -276,7 +284,8 @@ test('VPS provisioning and redemption survive Settings dismissal', async ({ page
   await page.evaluate(() => (Reflect.get(window, 'finishProvision') as () => void)())
   await waitForConnected(page)
   await navigate(page, '通用')
-  await expect(settings.getByText('R5 background VPS', { exact: true })).toBeVisible()
+    await expect(settings.getByText('R5 background VPS', { exact: true })).toBeVisible()
+  })
 })
 
 test('pauses, resumes, trial-runs and deletes reminders and routines', async ({ page, gateway }) => {

@@ -221,9 +221,11 @@ async function connectIPhone(peer: BrowserContext, bundle: string) {
   await expect(auth(phone).getByText('当前为普通配对设备，由主设备管理 Antigravity 登录。')).toBeVisible()
   await expect(auth(phone).getByRole('button', { name: '退出登录' })).toHaveCount(0)
   await expect(account(phone).getByRole('region', { name: '套餐用量' }).getByText('Google AI Pro')).toBeVisible()
+  return phone
 }
 
 localTest.describe('本机登录、局域网配对与撤销', () => {
+  localTest.skip(({ isMobile }) => isMobile, '桌面运行时发起本机配对，用例内已创建独立 iPhone 390×844 上下文')
   localTest.use({ localMode: true, allowLan: false, agyAuthState: 'signed_out', agyAuthModes: 'browser,code', reducedMotion: 'reduce' })
 
   localTest('Mac 默认进入远程 VPS，切换本机模式为 iPhone 配对，并恢复被撤销的远程授权', async ({ page, browser, gateway, remoteGateway }, info) => {
@@ -266,16 +268,21 @@ localTest.describe('本机登录、局域网配对与撤销', () => {
       baseURL: info.project.use.baseURL, viewport: { width: 390, height: 844 },
       isMobile: true, hasTouch: true, userAgent: devices['iPhone 13'].userAgent,
     })
-    try { await connectIPhone(peer, bundle) }
-    finally { await peer.close() }
-    await dialog.getByRole('button', { name: '关闭配对码' }).click()
-    await expect(code).toHaveCount(0)
-    const localDevice = dialog.getByRole('region', { name: '已配对设备' }).getByRole('listitem')
-    await expect(localDevice).toContainText('iPhone')
-    await expect(localDevice).toContainText('普通设备')
-    await localDevice.getByRole('button', { name: '撤销 iPhone' }).click()
-    await localDevice.getByRole('button', { name: '确认撤销' }).click()
-    await expect(localDevice).toHaveCount(0)
+    try {
+      const phone = await connectIPhone(peer, bundle)
+      await account(phone).getByRole('button', { name: '通用', exact: true }).click()
+      await expect(settings(phone)).toBeVisible()
+      await dialog.getByRole('button', { name: '关闭配对码' }).click()
+      await expect(code).toHaveCount(0)
+      const localDevice = dialog.getByRole('region', { name: '已配对设备' }).getByRole('listitem')
+      await expect(localDevice).toContainText('iPhone')
+      await expect(localDevice).toContainText('普通设备')
+      await localDevice.getByRole('button', { name: '撤销 iPhone' }).click()
+      await localDevice.getByRole('button', { name: '确认撤销' }).click()
+      await expect(localDevice).toHaveCount(0)
+      await expect(settings(phone).getByRole('alert')).toHaveText(revokedNotice)
+      await checkSettingsAppearance(settings(phone), info, 'iphone-revoked-pairing')
+    } finally { await peer.close() }
     await dialog.getByRole('button', { name: '远程 VPS' }).click()
     await dialog.getByRole('button', { name: '确认切换' }).click()
     await expect(dialog.getByRole('button', { name: '远程 VPS' })).toHaveAttribute('aria-pressed', 'true')

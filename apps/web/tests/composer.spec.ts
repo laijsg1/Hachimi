@@ -53,6 +53,16 @@ test('输入框保护中文 IME 并支持 Enter 与点击发送', async ({ page,
   await expect(messages.getByText('保存报告', { exact: true })).toBeVisible()
   if (info.project.use.isMobile) await expect(composer).not.toBeFocused()
   else await expect(composer).toBeFocused()
+
+  await composer.fill('确认最终清单')
+  await send.click()
+  await expect(messages.getByText('确认最终清单', { exact: true })).toBeVisible()
+  await expect(composer).toHaveValue('')
+  for (const text of ['整理网页资料', '保存报告', '确认最终清单']) {
+    await expect(messages.getByText(text, { exact: true })).toBeVisible()
+  }
+  if (info.project.use.isMobile) await expect(composer).not.toBeFocused()
+  else await expect(composer).toBeFocused()
 })
 
 test('欢迎页不显示预设建议按钮，可直接输入并发送任务', async ({ page, gateway }, info) => {

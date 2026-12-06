@@ -224,9 +224,11 @@ test('子会话可切换自动与锁定模型，刷新保留配置，主对话�
   await page.screenshot({ path: info.outputPath('routing-auto-reloaded.png') })
 })
 
-test('Mac 应用的设置遮罩覆盖顶边，标题栏留出交通灯和拖动空间', async ({ page, browserName }, info) => {
-  test.skip(info.project.name.startsWith('iPhone') || browserName !== 'chromium', 'Mac 客户端布局')
-  await page.addInitScript(() => {
+test.describe('Mac 客户端窗口与设置遮罩布局', () => {
+  test.skip(({ isMobile, browserName }) => isMobile || browserName !== 'chromium', 'Mac 客户端布局')
+
+  test('Mac 应用的设置遮罩覆盖顶边，标题栏留出交通灯和拖动空间', async ({ page }, info) => {
+    await page.addInitScript(() => {
     localStorage.setItem('hachimi.preferences', JSON.stringify({ runtimeMode: 'remote' }))
     window.__HACHIMI_DESKTOP_RUNTIME__ = {
       isDesktop: true,
@@ -258,6 +260,7 @@ test('Mac 应用的设置遮罩覆盖顶边，标题栏留出交通灯和拖动�
     expect(backdrop.color).not.toBe('rgba(0, 0, 0, 0)')
     if (width === 420) await expect(dialog.locator('.drawer-header')).toHaveCSS('padding-inline-start', '76px')
     await page.screenshot({ path: info.outputPath('mac-settings-overlay-' + width + '.png'), animations: 'disabled' })
-    await dialog.getByRole('button', { name: '关闭', exact: true }).click()
-  }
+      await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+    }
+  })
 })

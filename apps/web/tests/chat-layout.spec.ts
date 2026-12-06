@@ -123,9 +123,11 @@ test('助手提示卡片按 GitHub Alert 渲染，引用预览自动剥离 Markd
   await expect(page.getByLabel('待发送引用')).not.toContainText('[!TIP]')
 })
 
-test('移动端长文本与表格消息气泡不被隐藏操作按钮挤压成半屏', async ({ page, gateway }, info) => {
-  test.skip(!info.project.use.isMobile, 'Mobile 390×844 layout')
-  await page.route('**/api/primary/bootstrap?*', async (route) => {
+test.describe('移动端长文本气泡宽度', () => {
+  test.skip(({ isMobile }) => !isMobile, 'Mobile 390×844 layout')
+
+  test('移动端长文本与表格消息气泡不被隐藏操作按钮挤压成半屏', async ({ page, gateway }) => {
+    await page.route('**/api/primary/bootstrap?*', async (route) => {
     const response = await route.fetch()
     const state = primaryBootstrapSchema.parse(await response.json())
     const now = Date.now() - 60_000
@@ -151,12 +153,15 @@ test('移动端长文本与表格消息气泡不被隐藏操作按钮挤压成�
     const box = await bubbles.nth(index).boundingBox()
     expect(box?.width ?? 0).toBeGreaterThanOrEqual(columnWidth * 0.72)
   }
-  expect(await page.locator('main').evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
+    expect(await page.locator('main').evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
+  })
 })
 
-test('桌面端容器查询扩展宽屏列宽并保持顶栏呼吸间距与子会话对齐', async ({ page, gateway }, info) => {
-  test.skip(Boolean(info.project.use.isMobile), 'Desktop wide layout & header spacing')
-  await page.route('**/api/primary/bootstrap?*', async (route) => {
+test.describe('桌面端宽屏容器查询布局', () => {
+  test.skip(({ isMobile }) => isMobile, 'Desktop wide layout & header spacing')
+
+  test('桌面端容器查询扩展宽屏列宽并保持顶栏呼吸间距与子会话对齐', async ({ page, gateway }) => {
+    await page.route('**/api/primary/bootstrap?*', async (route) => {
     const response = await route.fetch()
     const state = primaryBootstrapSchema.parse(await response.json())
     const tailMessages = [{
@@ -198,6 +203,7 @@ test('桌面端容器查询扩展宽屏列宽并保持顶栏呼吸间距与子�
   const taskHeader = page.locator('.task-pane-header')
   await expect(taskHeader).toHaveCSS('height', '72px')
   await expect(taskHeader).toHaveCSS('padding-top', '10px')
-  const splitColumn = await page.locator('.primary-conversation .dot-column.thread-column').boundingBox()
-  expect(splitColumn!.width).toBeLessThanOrEqual(780)
+    const splitColumn = await page.locator('.primary-conversation .dot-column.thread-column').boundingBox()
+    expect(splitColumn!.width).toBeLessThanOrEqual(780)
+  })
 })

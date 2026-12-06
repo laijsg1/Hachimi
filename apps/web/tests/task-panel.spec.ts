@@ -1,6 +1,7 @@
 import { expect } from '@playwright/test'
 import type { Locator, Page, WebSocketRoute } from '@playwright/test'
 import { primaryMessageResponseSchema, routineSchema, taskPanelResponseSchema, taskThreadSchema } from '@hachimi/protocol'
+import { seedTaskPanelOverflow } from '../../../tools/hachimi-ctl/tests/support/seed-task-panel.ts'
 import { openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 import type { Gateway } from './fixtures/isolated-gateway.ts'
 
@@ -100,16 +101,23 @@ test('原始首批全是 Router 时仍能翻两页后台任务，子会话状态
   await expect(childPane.locator('.thread-anchor-status')).toHaveAttribute('data-status', 'queued')
   await childPane.getByRole('button', { name: '返回主对话' }).click()
 
-  for (let i = 1; i <= 20; i++) await queueRoutine(gateway, '面板例程 ' + String(i).padStart(2, '0'))
-  await Promise.all(Array.from({ length: 20 }, (_, i) => gateway.request('primary/messages', { method: 'POST', body: {
-    localId: crypto.randomUUID(), text: '新增 Router 回合 ' + i,
-  } }).then((response) => expect(response.status).toBe(200))))
+  seedTaskPanelOverflow(gateway.database, { routines: 19, routerMessages: 0 })
+  await page.reload()
+  await waitForConnected(page)
+  await expect(bar(page)).toHaveAccessibleName('后台进行中，22 项')
+
+  await queueRoutine(gateway, '面板例程 20')
+  await expect(bar(page)).toHaveAccessibleName('后台进行中，23 项')
+
+  seedTaskPanelOverflow(gateway.database, { routines: 0, routerMessages: 20 })
+  await page.reload()
+  await waitForConnected(page)
+  await expect(bar(page)).toHaveAccessibleName('后台进行中，23 项')
   const raw = await (await gateway.request('primary/tasks')).json()
   expect(raw.tasks).toHaveLength(20)
   expect(raw.tasks.map(({ source }: { source: string }) => source)).toEqual(Array(20).fill('router'))
   expect(await panel(gateway, 'task-threads/' + child.sessionId)).toMatchObject({ total: 1, running: false, tasks: [{ id: turn.id }] })
 
-  await expect(bar(page)).toHaveAccessibleName('后台进行中，23 项')
   await expect(bar(page).locator('[data-pixel="working"]')).toBeVisible()
   await bar(page).click()
   const next = drawer(page).getByRole('button', { name: '下一页' })

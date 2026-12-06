@@ -175,9 +175,11 @@ test('preserves separate drafts and message-relative scrolling through A → B �
   await page.screenshot({ path: info.outputPath('preserved-primary-draft.png') })
 })
 
-test('desktop widths, keyboard and pointer resize, Settings and Cloud Desktop lease coexist', async ({ page, gateway }, info) => {
-  test.skip(Boolean(info.project.use.isMobile), 'Desktop layout')
-  const thread = await create(gateway, '桌面布局')
+test.describe('桌面端分栏布局与云电脑协同', () => {
+  test.skip(({ isMobile }) => isMobile, 'Desktop layout')
+
+  test('desktop widths, keyboard and pointer resize, Settings and Cloud Desktop lease coexist', async ({ page, gateway }, info) => {
+    const thread = await create(gateway, '桌面布局')
   await openDot(page, gateway)
   await switchThread(page, thread.title, false)
   const active = pane(page)
@@ -238,9 +240,8 @@ test('desktop widths, keyboard and pointer resize, Settings and Cloud Desktop le
   await expect(takeover).toHaveAttribute('aria-pressed', 'true')
 })
 
-test('959 uses a full view and 960 restores the split', async ({ page, gateway }, info) => {
-  test.skip(Boolean(info.project.use.isMobile), 'Viewport boundary')
-  const thread = await create(gateway, '断点任务')
+  test('959 uses a full view and 960 restores the split', async ({ page, gateway }) => {
+    const thread = await create(gateway, '断点任务')
   await openDot(page, gateway)
   await switchThread(page, thread.title, false)
   await page.setViewportSize({ width: 959, height: 800 })
@@ -248,7 +249,8 @@ test('959 uses a full view and 960 restores the split', async ({ page, gateway }
   await expect(pane(page)).toHaveJSProperty('clientWidth', 959)
   await page.setViewportSize({ width: 960, height: 800 })
   await expect(page.getByRole('main')).toBeVisible()
-  await expect(pane(page)).toHaveJSProperty('clientWidth', 479)
+    await expect(pane(page)).toHaveJSProperty('clientWidth', 479)
+  })
 })
 
 test('groups recent threads by repository inside the unified 任务与子会话 drawer without cluttering header', async ({ page, gateway }, info) => {
