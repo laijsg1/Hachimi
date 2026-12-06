@@ -43,7 +43,6 @@ test('AI 流式语音识别：CAS 锚定、手改重锚定、停止/取消与生
       const input = page.getByRole('textbox', { name: '任务' })
       const start = page.getByRole('button', { name: '语音输入', exact: true })
       const stop = page.getByRole('button', { name: '停止语音输入', exact: true })
-      const cancel = page.getByRole('button', { name: '取消语音输入', exact: true })
 
       await expect(start).toBeVisible()
       await input.fill('先写草稿')
@@ -55,7 +54,7 @@ test('AI 流式语音识别：CAS 锚定、手改重锚定、停止/取消与生
 
       await expect(page.getByRole('status')).toContainText('正在实时识别（托管服务）')
       await expect(stop).toBeVisible()
-      await expect(cancel).toBeVisible()
+      await expect(page.getByRole('button', { name: '取消语音输入', exact: true })).toHaveCount(0)
       await expect.poll(() => session1.audioBytes).toBeGreaterThan(0)
 
       session1.sendInterim('seg-1', '流式')
@@ -111,16 +110,20 @@ test('AI 流式语音识别：CAS 锚定、手改重锚定、停止/取消与生
       session3.sendFinal('seg-late', '后台迟到')
       await expect(input).toHaveValue('先写草稿 第一段（手改） 第二段 收尾')
 
-      // Session 4: explicit cancel freezes already-emitted text
+      // Session 4: stopping preserves already-emitted text and waits for final overwrite + done
       const waitSession4 = broker.nextSession()
       await start.click()
       const session4 = await waitSession4
-      await expect(cancel).toBeVisible()
+      await expect(stop).toBeVisible()
       session4.sendInterim('seg-4', '临时')
       await expect(input).toHaveValue('先写草稿 第一段（手改） 第二段 收尾 临时')
-      await cancel.click()
+      await stop.click()
+      await expect(stop).toBeDisabled()
+      await expect.poll(() => session4.clientFrames).toContainEqual({ type: 'stop' })
+      session4.sendFinal('seg-4', '临时定稿')
+      session4.sendDone()
       await expect(start).toBeVisible()
-      await expect(input).toHaveValue('先写草稿 第一段（手改） 第二段 收尾 临时')
+      await expect(input).toHaveValue('先写草稿 第一段（手改） 第二段 收尾 临时定稿')
 
       // Session 5: Send cancels voice, sends current draft, and drops late frames
       const waitSession5 = broker.nextSession()
@@ -130,7 +133,7 @@ test('AI 流式语音识别：CAS 锚定、手改重锚定、停止/取消与生
       await page.getByRole('button', { name: '发送' }).click()
       await expect(start).toBeVisible()
       const messages = page.getByRole('list', { name: '消息' })
-      await expect(messages.getByText('先写草稿 第一段（手改） 第二段 收尾 临时', { exact: true })).toBeVisible()
+      await expect(messages.getByText('先写草稿 第一段（手改） 第二段 收尾 临时定稿', { exact: true })).toBeVisible()
       session5.sendFinal('seg-5', '发送后迟到')
       await expect(input).toHaveValue('')
 

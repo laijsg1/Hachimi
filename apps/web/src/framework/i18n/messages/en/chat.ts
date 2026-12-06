@@ -61,7 +61,6 @@ export const chat = {
   'chat.composer.voiceListeningGemini': 'Transcribing (Custom Gemini)…',
   'chat.composer.voiceStart': 'Voice input',
   'chat.composer.voiceStop': 'Stop voice input',
-  'chat.composer.voiceCancel': 'Cancel voice input',
   'chat.voice.permission': 'Microphone permission denied. Enable microphone access in System Settings.',
   'chat.voice.noSpeech': 'No speech detected. Please try again.',
   'chat.voice.aborted': 'Voice input interrupted.',

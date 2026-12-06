@@ -59,7 +59,6 @@ export const chat = {
   'chat.composer.voiceListeningGemini': '正在实时识别（自定义 Gemini）…',
   'chat.composer.voiceStart': '语音输入',
   'chat.composer.voiceStop': '停止语音输入',
-  'chat.composer.voiceCancel': '取消语音输入',
   'chat.voice.permission': '未获得麦克风权限，请前往系统设置开启麦克风权限。',
   'chat.voice.noSpeech': '没有听到语音，可以再试一次。',
   'chat.voice.aborted': '语音输入已中断。',

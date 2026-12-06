@@ -186,19 +186,14 @@ export function WorkbenchComposer({
           </ul>
         )}
         controls={voiceEnabled && voice.supported && (
-          voice.listening ? <>
+          voice.listening ? (
             <Button type="button" variant="secondary" size="icon" className="composer-icon"
               disabled={disabled || voice.phase === 'finalizing'}
               aria-label={t('chat.composer.voiceStop')} aria-pressed={true}
               onClick={voice.stop}>
               <Square aria-hidden="true" size={14} fill="currentColor" />
             </Button>
-            <Button type="button" variant="ghost" size="icon" className="composer-icon"
-              disabled={disabled} aria-label={t('chat.composer.voiceCancel')}
-              onClick={voice.cancel}>
-              <X aria-hidden="true" />
-            </Button>
-          </> : (
+          ) : (
             <Button type="button" variant="secondary" size="icon" className="composer-icon" disabled={disabled}
               aria-label={t('chat.composer.voiceStart')} aria-pressed={false}
               onClick={voice.start}>
