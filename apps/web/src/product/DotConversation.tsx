@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react'
 import { History, Monitor, Settings } from 'lucide-react'
 import { useTheme } from '../framework/components/use-theme.ts'
 import { useAppViewport } from '../framework/components/viewport.ts'
+import { useDataConsent } from '../framework/data-consent.ts'
 import { useI18n, useLocale } from '../framework/i18n/index.ts'
 import { useAgyAuth } from '../framework/sync/use-agy-auth.ts'
 import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
@@ -12,6 +13,7 @@ import { Button } from '../framework/vendor/ui/button.tsx'
 import { ActiveTasks } from './ActiveTasks.tsx'
 import { CloudDesktopPane } from './CloudDesktopPane.tsx'
 import { connectionLabelKeys } from './ConnectionStatus.tsx'
+import { DataConsentGate } from './DataConsentGate.tsx'
 import { HachimiMark } from './HachimiMark.tsx'
 import { WorkbenchSettings, type WorkbenchSection } from './WorkbenchSettings.tsx'
 import { useEdgeBack } from '../framework/components/use-edge-back.ts'
@@ -37,11 +39,14 @@ function BootSplash({ isDesktop }: { isDesktop: boolean }) {
 
 export function DotConversation() {
   useLocale()
+  const consent = useDataConsent()
   const view = useConversation()
   useTheme(view.preferences.theme)
   const [overlay, setOverlay] = useState<{ drawer: WorkbenchSection | null; route: number; gateway: number }>()
   const drawer = overlay?.route === view.threadRoute && (overlay.drawer === 'settings' || overlay.gateway === view.gatewayVersion)
     ? overlay.drawer : null
+  if (consent.status === 'loading') return <BootSplash isDesktop={view.isDesktop} />
+  if (consent.status === 'required') return <DataConsentGate isDesktop={view.isDesktop} />
   if (view.booting) return <BootSplash isDesktop={view.isDesktop} />
   return <Workbench key={view.gatewayVersion} view={view} drawer={drawer}
     setDrawer={(drawer) => setOverlay({ drawer, route: view.threadRoute, gateway: view.gatewayVersion })} />

@@ -53,10 +53,20 @@ export async function redeemPairingRoute(request: IncomingMessage, response: Ser
   return device ? sendJson(response, 201, device) : sendJson(response, 400, { error: 'invalid_pairing' })
 }
 
-async function createPairing(request: IncomingMessage, response: ServerResponse, gateway: Gateway, principal?: AuthPrincipal) {
+async function createPairing(
+  request: IncomingMessage,
+  response: ServerResponse,
+  gateway: Gateway,
+  source: 'owner-device' | 'ops',
+  principal?: AuthPrincipal,
+) {
   const input = await boundedPairingBody(request, response, () => readJson(request, pairingCreateRequestSchema, 2048))
   if (principal && !gateway.auth.active(principal.id)) return sendJson(response, 401, { error: 'unauthorized' })
-  return sendJson(response, 201, gateway.pairing.create(input, principal ? requestOrigin(request) : undefined, principal !== undefined))
+  return sendJson(
+    response,
+    201,
+    gateway.pairing.create(input, { requestOrigin: principal ? requestOrigin(request) : undefined, source }),
+  )
 }
 
 export function ownerPairingRoute(request: IncomingMessage, response: ServerResponse, gateway: Gateway) {
@@ -76,7 +86,7 @@ export function ownerPairingRoute(request: IncomingMessage, response: ServerResp
     response.setHeader('access-control-allow-headers', 'authorization, content-type, accept-language')
     return sendJson(response, 204)
   }
-  return createPairing(request, response, gateway, principal ?? undefined)
+  return createPairing(request, response, gateway, 'owner-device', principal ?? undefined)
 }
 
 export function opsPairingHandler(gateway: Gateway, port: number) {
@@ -88,7 +98,7 @@ export function opsPairingHandler(gateway: Gateway, port: number) {
       return sendJson(response, 403, { error: 'forbidden' })
     }
     if (!gateway.authorizeVaultOps(authorization?.length === 1 ? authorization[0] : undefined)) return sendJson(response, 401, { error: 'unauthorized' })
-    void createPairing(request, response, gateway).catch((error: unknown) => {
+    void createPairing(request, response, gateway, 'ops').catch((error: unknown) => {
       request.resume()
       if (response.destroyed) return
       if (error instanceof RequestError || error instanceof WorkbenchError) {

@@ -7,7 +7,7 @@ export const pairing = {
   'pairing.scanQr': 'Scan Mac QR Code',
   'pairing.scanFailed': 'Unable to scan Hachimi QR code. Enter the pairing code instead.',
   'pairing.enterCode': 'Enter Pairing Code',
-  'pairing.description': 'Pair once for persistent access. Each pairing code can only be redeemed once.',
+  'pairing.description': 'Pair once for persistent access. Pairing codes are single-use by default.',
   'pairing.codeLabel': 'Pairing code',
   'pairing.codePlaceholder': 'Paste hachimi-pair-v1:... pairing code',
   'pairing.targetHost': 'Target host: {{host}}',

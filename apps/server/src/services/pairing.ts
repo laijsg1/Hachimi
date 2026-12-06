@@ -42,13 +42,20 @@ export function createPairingService(
       if (earliest) return Math.ceil((earliest.time + minuteMs - time) / 1000)
       attempts.push({ ip, time })
     },
-    create(request: z.infer<typeof pairingCreateRequestSchema>, requestOrigin?: string, ownerDevice = false) {
-      const url = pairingOriginSchema.safeParse(request.url ?? origins.find((origin) => pairingOriginSchema.safeParse(origin).success) ?? requestOrigin)
+    create(request: z.infer<typeof pairingCreateRequestSchema>, createOptions: { requestOrigin?: string; source: 'owner-device' | 'ops' }) {
+      const ownerDevice = createOptions.source === 'owner-device'
+      if (ownerDevice && (request.ttlSeconds !== undefined || request.maxUses !== undefined)) {
+        throw new WorkbenchError(400, 'pairing_options_forbidden')
+      }
+      const role = ownerDevice && !options.localMode ? 'device' : request.role ?? 'device'
+      if (!ownerDevice && (request.ttlSeconds !== undefined || (request.maxUses !== undefined && request.maxUses > 1)) && role !== 'device') {
+        throw new WorkbenchError(400, 'extended_pairing_owner_forbidden')
+      }
+      const url = pairingOriginSchema.safeParse(request.url ?? origins.find((origin) => pairingOriginSchema.safeParse(origin).success) ?? createOptions.requestOrigin)
       if (!url.success || (ownerDevice && !options.localMode && (
-        !origins.includes(url.data) && !(url.data === requestOrigin && url.data.startsWith('https://'))
+        !origins.includes(url.data) && !(url.data === createOptions.requestOrigin && url.data.startsWith('https://'))
       ))) throw new WorkbenchError(400, 'invalid_pairing_origin')
       const label = request.label ?? 'Hachimi'
-      const role = ownerDevice && !options.localMode ? 'device' : request.role ?? 'device'
       const code = randomBytes(32).toString('base64url')
       let pairing: string
       try {
@@ -57,9 +64,11 @@ export function createPairingService(
         throw new WorkbenchError(400, 'invalid_pairing_bundle')
       }
       const createdAt = now()
-      const expiresAtMs = createdAt + codeLifetimeMs
+      const ttlMs = !ownerDevice && request.ttlSeconds !== undefined ? request.ttlSeconds * 1000 : codeLifetimeMs
+      const maxUses = !ownerDevice && request.maxUses !== undefined ? request.maxUses : 1
+      const expiresAtMs = createdAt + ttlMs
       purgeExpiredPairingCodes(db, createdAt)
-      insertPairingCode(db, credentialDigest(code), label, role, createdAt, expiresAtMs)
+      insertPairingCode(db, credentialDigest(code), label, role, createdAt, expiresAtMs, maxUses)
       return { pairing, code, url: url.data, label, role, expiresAtMs }
     },
     redeem(request: z.infer<typeof pairingRedeemRequestSchema>) {

@@ -150,7 +150,8 @@
   font-size: 12px;
 }
 
-.theme-picker {
+.theme-picker,
+.settings-select {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -162,17 +163,20 @@
   transition: background 140ms ease, border-color 140ms ease;
 }
 
-.theme-picker:hover {
+.theme-picker:hover,
+.settings-select:hover {
   background: var(--accent);
   border-color: color-mix(in srgb, var(--foreground) 14%, transparent);
 }
 
-.theme-picker:has(select:focus-visible) {
+.theme-picker:has(select:focus-visible),
+.settings-select:has(select:focus-visible) {
   outline: 2px solid var(--dot-glow);
   outline-offset: 2px;
 }
 
-.theme-picker-value {
+.theme-picker-value,
+.settings-select-value {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -183,12 +187,14 @@
   pointer-events: none;
 }
 
-.theme-picker-value svg {
+.theme-picker-value svg,
+.settings-select-value svg {
   flex: none;
   color: var(--muted-foreground);
 }
 
-.theme-picker select {
+.theme-picker select,
+.settings-select select {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -200,7 +206,8 @@
   appearance: none;
 }
 
-.theme-picker select option {
+.theme-picker select option,
+.settings-select select option {
   background-color: var(--card);
   color: var(--foreground);
 }

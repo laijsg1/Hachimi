@@ -1,5 +1,5 @@
 import {
-  activeTurnStreamSchema, primaryBootstrapSchema, createReminderSchema, cronJobSchema, dotStateSchema, messageSchema, messageV2Schema, modelUsageSummarySchema, permissionDecisionSchema, permissionRequestSchema,
+  activeTurnStreamSchema, pairingCreateRequestSchema, pairingCreateResponseSchema, primaryBootstrapSchema, createReminderSchema, cronJobSchema, dotStateSchema, messageSchema, messageV2Schema, modelUsageSummarySchema, permissionDecisionSchema, permissionRequestSchema,
   primaryMessageRequestSchema, projectFrameV1, projectMessageV1, projectMessageV2Legacy, projectMessageV2V3, projectTaskThreadMessage, projectTaskThreadMessageV1,
   replyPreview, sessionSchema, sessionSnapshotSchema, taskThreadAnchorMetaSchema, taskThreadAutoReplyMetaSchema, taskThreadCheckinMetaSchema, taskThreadMessageRequestSchema, taskThreadSchema,
   turnSchema, turnStepSchema, updateReminderSchema, wsEventSchema, wsFrameSchema, wsFrameV2Schema, wsTicketSchema,
@@ -292,5 +292,49 @@ describe('subsession interactive protocol', () => {
     expect('steps' in projectTaskThreadMessage(msg)).toBe(false)
     expect('steps' in projectMessageV1(msg)).toBe(false)
     expect(messageSchema.parse(projectMessageV1(msg))).not.toHaveProperty('steps')
+  })
+
+  it('validates extended pairing create request bounds while preserving strict response shape', () => {
+    expect(pairingCreateRequestSchema.parse({})).toEqual({})
+    expect(pairingCreateRequestSchema.parse({
+      label: 'Reviewer',
+      role: 'device',
+      url: 'https://pair.example.com',
+      ttlSeconds: 60,
+      maxUses: 1,
+    })).toEqual({
+      label: 'Reviewer',
+      role: 'device',
+      url: 'https://pair.example.com',
+      ttlSeconds: 60,
+      maxUses: 1,
+    })
+    expect(pairingCreateRequestSchema.parse({ ttlSeconds: 30 * 24 * 3600, maxUses: 20 })).toEqual({
+      ttlSeconds: 2_592_000,
+      maxUses: 20,
+    })
+    for (const invalid of [
+      { ttlSeconds: 59 },
+      { ttlSeconds: 30 * 24 * 3600 + 1 },
+      { ttlSeconds: 60.5 },
+      { maxUses: 0 },
+      { maxUses: 21 },
+      { maxUses: 2.5 },
+      { extra: true },
+    ]) {
+      expect(pairingCreateRequestSchema.safeParse(invalid).success).toBe(false)
+    }
+
+    const baseResponse = {
+      pairing: 'hachimi-pair-v1:ZmFrZQ',
+      code: 'secret',
+      url: 'https://pair.example.com',
+      label: 'Reviewer',
+      role: 'device' as const,
+      expiresAtMs: 1_900_000_000_000,
+    }
+    expect(pairingCreateResponseSchema.parse(baseResponse)).toEqual(baseResponse)
+    expect(pairingCreateResponseSchema.safeParse({ ...baseResponse, maxUses: 5 }).success).toBe(false)
+    expect(pairingCreateResponseSchema.safeParse({ ...baseResponse, remainingUses: 5 }).success).toBe(false)
   })
 })

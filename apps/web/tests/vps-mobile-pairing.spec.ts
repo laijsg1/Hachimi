@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { createIsolation, startIsolatedServer } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
-import { pairInSettings, test, waitForConnected } from './fixtures/isolated-gateway.ts'
+import { acceptConsent, pairInSettings, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 test.describe('Mac desktop pairing & VPS provisioning', () => {
   test.skip(({ isMobile }) => isMobile, '桌面浏览器的 VPS 配置')
@@ -28,6 +28,7 @@ test.describe('Mac desktop pairing & VPS provisioning', () => {
     const address = web.httpServer?.address()
     if (!address || typeof address === 'string') throw new Error('测试网页端口不可用')
     await page.goto('http://127.0.0.1:' + address.port)
+    await acceptConsent(page)
     await page.getByRole('button', { name: '配对连接', exact: true }).click()
     const settings = page.getByRole('dialog', { name: '通用' })
     const automatic = settings.getByRole('button', { name: '一键配置 VPS' })
@@ -67,6 +68,7 @@ test.describe('Mac desktop pairing & VPS provisioning', () => {
     localStorage.setItem('hachimi.preferences', JSON.stringify({ runtimeMode: 'remote' }))
   })
   await page.goto('/')
+  await acceptConsent(page)
   await page.getByRole('button', { name: '配对连接', exact: true }).click()
   await pairInSettings(page, invitation.pairing)
   const card = page.getByRole('region', { name: '配对 iPhone / 移动设备' })
@@ -91,6 +93,7 @@ test.describe('Mac desktop pairing & VPS provisioning', () => {
       } })
     }, bundle)
     await phone.goto('/')
+    await acceptConsent(phone)
     await phone.getByRole('button', { name: '配对连接', exact: true }).click()
     await phone.getByRole('button', { name: '扫描 Mac 二维码' }).click()
     await waitForConnected(phone)
@@ -108,6 +111,7 @@ test.describe('iPhone pairing fallback', () => {
   test('mobile offers QR scanning and paste when the browser camera is unavailable', async ({ page }, info) => {
     await page.addInitScript(() => { Object.defineProperty(globalThis, 'BarcodeDetector', { value: undefined }) })
     await page.goto('/')
+    await acceptConsent(page)
     await page.getByRole('button', { name: '配对连接', exact: true }).click()
     await expect(page.getByRole('heading', { name: '输入配对码' })).toBeVisible()
     await page.getByRole('button', { name: '扫描 Mac 二维码' }).click()
@@ -155,6 +159,7 @@ test.describe('Mac local setup', () => {
       }
     }, { local, authUrl, httpsOrigin })
     await page.goto('/')
+    await acceptConsent(page)
     await waitForConnected(page)
     const menu = page.getByRole('button', { name: 'Hachimi，设置与管理，已连接' })
     await page.getByRole('button', { name: '自动安装 agy' }).click()
@@ -207,6 +212,7 @@ test.describe('Mac native key picker & VPS provisioning', () => {
     localStorage.setItem('hachimi.preferences', JSON.stringify({ runtimeMode: 'remote' }))
   }, invitation.pairing)
   await page.goto('/')
+  await acceptConsent(page)
   await page.getByRole('button', { name: '配对连接', exact: true }).click()
   const settings = page.getByRole('dialog', { name: '通用' })
   await expect(settings.getByRole('button', { name: '一键配置 VPS' })).toHaveAttribute('aria-pressed', 'true')

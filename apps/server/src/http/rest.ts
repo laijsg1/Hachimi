@@ -15,6 +15,7 @@ import { automationRoute, isAutomationPath } from './automation.ts'
 import { reminderRoute } from './reminders.ts'
 import { createPairingPath, ownerPairingRoute, redeemPairingRoute, redeemPath } from './pairing.ts'
 import { agyAuthRoute } from './agy-auth.ts'
+import { voiceRoute } from './voice.ts'
 import { isAllowedLocalOrigin } from './origin-guard.ts'
 import { vpsProvisionPath, vpsProvisionRoute } from './vps-provision.ts'
 
@@ -148,6 +149,7 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (request.headers.expect === '100-continue' && !deferredBody) response.writeContinue()
 
   if (pathname.startsWith('/api/apps/')) return appsRoute(request, response, url, gateway.apps)
+  if (principal && pathname.startsWith('/api/voice/')) return voiceRoute(request, response, url, gateway.voice, principal)
   if (pathname.startsWith('/api/vault/')) return vaultRoute(request, response, gateway, pathname)
   if (isTaskThreadPath(pathname)) return taskThreadRoute(request, response, url, gateway)
   if (isWorkbenchPath(pathname)) return workbenchRoute(request, response, url, gateway)

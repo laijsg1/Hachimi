@@ -64,7 +64,7 @@ class HachimiKeychain: CAPPlugin, CAPBridgedPlugin {
     private func item(_ account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Bundle.main.bundleIdentifier ?? "local.hachimi",
+            kSecAttrService as String: Bundle.main.bundleIdentifier ?? "com.hachimiagent.app",
             kSecAttrAccount as String: account
         ]
     }
@@ -175,7 +175,7 @@ class HachimiPairingScanner: CAPPlugin, CAPBridgedPlugin {
 
 class HachimiScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     private let capture = AVCaptureSession()
-    private let queue = DispatchQueue(label: "local.hachimi.scanner")
+    private let queue = DispatchQueue(label: "com.hachimiagent.app.scanner")
     private let cancelTitle: String
     private var preview: AVCaptureVideoPreviewLayer?
     var complete: ((String?) -> Void)?

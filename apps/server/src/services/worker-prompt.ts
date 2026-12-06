@@ -56,7 +56,7 @@ function takeoverResumeSection(
   )
 }
 
-function workerInstructions(scopedReport: boolean, managementAllowed: boolean, browserEnabled: boolean, recallEnabled: boolean, handbackEnabled = false, readPublicUrl = false) {
+function workerInstructions(scopedReport: boolean, managementAllowed: boolean, browserEnabled: boolean, recallEnabled: boolean, handbackEnabled = false, readPublicUrl = false, vpsUpdaterEnabled = false) {
   const blocks = [section(contextInstructions
     + '执行深度规范：遇到找源头、调研、访谈/视频/文章/播客总结、核查或复杂分析类请求时，绝不停留在单次搜索片段或二手转述。'
     + '必须定位并打开/读取原始页面、完整文字稿、官方页面或权威一手来源，交叉核对关键事实与细节后再综合输出，并附上主要来源链接。'
@@ -74,7 +74,10 @@ function workerInstructions(scopedReport: boolean, managementAllowed: boolean, b
     + '安装自定义 HTTPS MCP（含 xpoz 等服务）必须使用 add_mcp_server（支持 HTTPS URL、单服务器 JSON 或 gemini/agy/claude mcp add HTTP 命令），严禁在终端执行 gemini mcp add、agy mcp add 或 claude mcp add。'
     + '先读取现有配置以定位更新目标。提醒、例程、Heartbeat 与 MCP 添加、测试、启停和授权可直接调用，工具成功后再告知用户。'
     + '用 list_connected_apps 查看已连接应用及工具权限。用户可用自然语言启停这些工具或调整审批模式。按用户要求或当前任务需要，调用 grant_connected_app_tools；开启写入工具或改成免逐次确认时，工具会直接在会话中弹出权限申请卡片。只读工具的启停和写入工具的停用可直接执行。'
-    + '请勿主动索要或要求用户在聊天中粘贴密钥；仅在用户已主动提供配置或认证头时直接通过 add_mcp_server 加密保存。', 'workbench',
+    + '请勿主动索要或要求用户在聊天中粘贴密钥；仅在用户已主动提供配置或认证头时直接通过 add_mcp_server 加密保存。'
+    + (vpsUpdaterEnabled
+      ? '如需将独立 git worktree 中的代码改动在线部署到当前 VPS，先确保工作区内本地类型检查和测试通过，再用 get_vps_update_status 检查状态并调用 request_vps_update（传入 sourceDir 与简短 summary）发起单次审批；拿到 accepted: true 后简短告知用户等待预构建与平滑重启完成即可结束本轮。若需回滚上次在线更新，调用 rollback_vps_update。'
+      : ''), 'workbench',
   ))
   if (browserEnabled) blocks.push(section(
     '原生读取不足、用户要求浏览器或需要登录、点击、填写表单、查看视觉内容、读取动态内容、截图时，主动使用云电脑 Chrome 的 Playwright MCP browser_* 工具。'
@@ -122,14 +125,14 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
   input: ReturnType<typeof readTurnInput>, reportScope: string | undefined, managementAllowed = false, browserEnabled = false, recallEnabled = false,
   project?: { workspace: string; roots: readonly string[]; cwd: string }, context = readTaskContext(db, task),
   omittedTools?: OmittedTools, ambient?: PrimaryAmbient, capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>,
-  visibleMemory?: ReturnType<typeof readTaskContext>['memory'], handbackEnabled = false, readPublicUrl = false) {
+  visibleMemory?: ReturnType<typeof readTaskContext>['memory'], handbackEnabled = false, readPublicUrl = false, vpsUpdaterEnabled = false) {
   const envelope = contextEnvelope()
   const replyUploads = context.replyTo ? attachmentIdsForMessage(db, context.replyTo.id) : []
   const replyImages = context.replyTo?.imageIds.filter((id) => replyUploads.includes(id)) ?? []
   const agents = trusted ?? await readCustomContext(workspace, 'agents')
   const blocks = [
     ...agents.map(({ name, content }) => section(content, name)),
-    ...workerInstructions(Boolean(reportScope), managementAllowed, browserEnabled, recallEnabled, handbackEnabled, readPublicUrl),
+    ...workerInstructions(Boolean(reportScope), managementAllowed, browserEnabled, recallEnabled, handbackEnabled, readPublicUrl, vpsUpdaterEnabled),
     ...toolBudget(omittedTools),
     ...memoryBlocks(visibleMemory ?? context.memory),
     ...(ambient?.(task.sessionId) ?? []),

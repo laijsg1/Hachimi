@@ -10,6 +10,7 @@ import type { DrawerDesktopScreen } from './ActiveTasks.tsx'
 import { ConnectionStatus } from './ConnectionStatus.tsx'
 import { RemotePairing } from './RemotePairing.tsx'
 import { PairingDevicesSection } from './PairingDevicesSection.tsx'
+import { VoiceSettingsSection } from './VoiceSettingsSection.tsx'
 import { PixelArt } from './pixel-art/PixelArt.tsx'
 
 function AgySetup() {
@@ -102,6 +103,7 @@ export function ConnectionSettings({ desktopScreen }: { desktopScreen?: DrawerDe
       ) : <RemotePairing view={view} />}
       {status === 'connected' &&
         <PairingDevicesSection connection={connection} localGateway={localGateway} localMode={localMode} remoteOwner={view.remoteProfile?.role === 'owner'} />}
+      <VoiceSettingsSection connection={connection} connected={status === 'connected'} />
       {desktopScreen && (() => {
         const desktopLabel = desktopScreen.transport === 'screencast' ? t('desktop.builtinBrowser') : t('desktop.cloudDesktop')
         return (

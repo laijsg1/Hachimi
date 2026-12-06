@@ -90,7 +90,8 @@ async function resolveExecutable() {
   if (executable.includes('/')) return realpath(executable).catch(() => executable)
   const paths = (process.env.PATH ?? '').split(delimiter).map((directory) => resolve(directory, executable))
   if (executable === 'agy' && process.platform === 'darwin') {
-    paths.push(join(homedir(), 'Library/Application Support/local.hachimi/bin/agy'), join(homedir(), '.local/bin/agy'),
+    paths.push(join(homedir(), 'Library/Application Support/com.hachimiagent.app/bin/agy'),
+      join(homedir(), 'Library/Application Support/local.hachimi/bin/agy'), join(homedir(), '.local/bin/agy'),
       join(homedir(), '.gemini/antigravity-cli/bin/agy'), '/opt/homebrew/bin/agy', '/usr/local/bin/agy',
       '/Applications/Antigravity.app/Contents/Resources/app/bin/agy')
   }

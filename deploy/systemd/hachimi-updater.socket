@@ -1,0 +1,13 @@
+[Unit]
+Description=Hachimi Online Updater Socket
+
+[Socket]
+ListenStream=/run/hachimi-updater/updater.sock
+SocketUser=hachimi-gw
+SocketGroup=hachimi-gw
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

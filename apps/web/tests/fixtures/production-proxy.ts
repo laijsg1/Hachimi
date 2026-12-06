@@ -7,7 +7,7 @@ import type { Duplex } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 
 const dist = fileURLToPath(new URL('../../dist', import.meta.url))
-const websocketPaths = new Set(['/ws', '/ws/vnc'])
+const websocketPaths = new Set(['/ws', '/ws/vnc', '/api/voice/stream'])
 const gatewayPaths = new Set(['/health', '/api', '/mcp-oauth/callback', ...websocketPaths])
 const contentTypes = new Map([
   ['.html', 'text/html; charset=utf-8'],

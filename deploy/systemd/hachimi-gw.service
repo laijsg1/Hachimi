@@ -11,7 +11,8 @@ Group=hachimi-gw
 SupplementaryGroups=hachimi-workspace
 WorkingDirectory=/var/lib/hachimi/gateway
 Environment=PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/lib/hachimi/gateway LANG=C.UTF-8
-Environment=HACHIMI_DEFAULT_COMPOSIO_BROKER_URL=https://hachimi-composio-broker.hachimi-agent.workers.dev
+Environment=HACHIMI_DEFAULT_COMPOSIO_BROKER_URL=https://composio.hachimi-agent.com
+Environment=HACHIMI_DEFAULT_STT_BROKER_URL=https://stt.hachimi-agent.com
 EnvironmentFile=/etc/hachimi/gateway/gateway.env
 EnvironmentFile=/etc/hachimi/broker.env
 Environment=HACHIMI_BROKER_FIREWALL_STATE=/run/hachimi-broker-port

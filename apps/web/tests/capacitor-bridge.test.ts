@@ -173,3 +173,69 @@ it('treats refreshLocale() before gateway or token readiness as a safe no-op and
   await bridge?.settled()
   expect(writes).toEqual(['post:ready-token', 'save:ready-token', 'delete:original'])
 })
+
+it('aborts in-flight push registration and best-effort unregisters token on suspend without blocking on errors', async () => {
+  const pushListenerReady = Promise.withResolvers<void>()
+  const listeners = {
+    token: (_token: string) => {},
+    notification: (_action: Tap) => {},
+    appState: (_active: boolean) => {},
+    network: (_connected: boolean) => {},
+    keyboard: (_height: number) => {},
+  }
+  const register = vi.fn(async () => undefined)
+  const deletePushToken = vi.fn(async () => { throw new Error('offline') })
+  const plugin = {
+    isNativePlatform: () => true,
+    token: vi.fn(async (listener: typeof listeners.token) => { listeners.token = listener }),
+    notification: vi.fn(async (listener: typeof listeners.notification) => {
+      listeners.notification = listener
+      await pushListenerReady.promise
+    }),
+    appState: vi.fn(async (listener: typeof listeners.appState) => { listeners.appState = listener }),
+    network: vi.fn(async (listener: typeof listeners.network) => { listeners.network = listener }),
+    keyboard: vi.fn(async (listener: typeof listeners.keyboard) => { listeners.keyboard = listener }),
+    register,
+    loadToken: async () => null,
+    saveToken: vi.fn(async () => undefined),
+  }
+  const actions = { appState: vi.fn(), wake: vi.fn(), keyboard: vi.fn(), route: vi.fn() }
+  const gateway = {
+    origin: 'https://dot.example.com',
+    registerPushToken: vi.fn(async () => undefined),
+    deletePushToken,
+  }
+
+  const bridge = startCapacitorBridge(plugin, actions)!
+  // Start setGateway while pushReady is still pending, then suspend before pushReady resolves
+  const pendingSet = bridge.setGateway(gateway)
+  await bridge.suspend()
+  pushListenerReady.resolve()
+  await pendingSet
+  await bridge.ready
+  expect(register).not.toHaveBeenCalled()
+
+  // Also abort between permission check and PushNotifications.register()
+  bridge.resume()
+  const permissionWait = Promise.withResolvers<void>()
+  let continuedPastPermissionCheck = false
+  register.mockImplementationOnce(async (shouldContinue?: () => boolean) => {
+    await permissionWait.promise
+    if (shouldContinue && !shouldContinue()) return
+    continuedPastPermissionCheck = true
+  })
+  const inFlight = bridge.setGateway(gateway)
+  await vi.waitFor(() => expect(register).toHaveBeenCalledTimes(1))
+  await bridge.suspend()
+  permissionWait.resolve()
+  await inFlight
+  expect(continuedPastPermissionCheck).toBe(false)
+
+  // When a token is active and suspend() runs, best-effort deletePushToken is called and errors do not reject suspend()
+  bridge.resume()
+  await bridge.setGateway(gateway)
+  listeners.token('active-apns-token')
+  await bridge.settled()
+  await expect(bridge.suspend()).resolves.toBeUndefined()
+  expect(deletePushToken).toHaveBeenCalledWith('active-apns-token')
+})

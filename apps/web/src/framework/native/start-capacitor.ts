@@ -54,10 +54,13 @@ export function connectCapacitor(store: {
       warm.splice(0).forEach(listener)
     },
     token: (listener) => PushNotifications.addListener('registration', ({ value }) => listener(value)),
-    async register() {
+    async register(shouldContinue = () => true) {
       const { receive } = await PushNotifications.checkPermissions()
+      if (!shouldContinue()) return
       if (receive === 'prompt' || receive === 'prompt-with-rationale') {
-        if ((await PushNotifications.requestPermissions()).receive === 'granted') await PushNotifications.register()
+        const permission = await PushNotifications.requestPermissions()
+        if (!shouldContinue() || permission.receive !== 'granted') return
+        await PushNotifications.register()
       } else if (receive === 'granted') {
         await PushNotifications.register()
       }
@@ -98,4 +101,5 @@ export function connectCapacitor(store: {
   })
   store.subscribe(update)
   update()
+  return bridge
 }

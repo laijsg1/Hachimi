@@ -1,0 +1,19 @@
+[Unit]
+Description=Hachimi Online Updater Boot Recovery
+Before=hachimi-gw.service hachimi-agent.service
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LANG=C.UTF-8
+ExecStart=/usr/bin/env node /opt/hachimi/deploy/hachimi-updater.mjs recover --boot
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/opt/hachimi /var/lib/hachimi/updater /var/lib/hachimi/gateway
+ProtectHome=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressAllow=localhost
+IPAddressDeny=any
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,41 @@
+# Third-Party Notices & Attributions
+
+Hachimi is licensed under the MIT License (see [LICENSE](./LICENSE)).
+This project incorporates code, templates, or design ideas adapted from the
+following open-source projects, each under its respective license:
+
+## Adapted & Vendored Components
+
+### Happy Coder
+- **License**: MIT License
+- **Copyright**: Copyright (c) 2026 Happy Coder Contributors
+- **Usage**: Push notification dispatch patterns and client synchronization primitives.
+- **License copies**: `apps/server/src/push/LICENSE.happy`, `apps/web/src/framework/sync/LICENSE.happy`
+
+### nanobot (`HKUDS/nanobot`)
+- **License**: MIT License
+- **Copyright**: Copyright (c) 2025-present Xubin Ren and the nanobot contributors
+- **Usage**: Proactive scheduling, heartbeat pre-checks, and assistant workspace templates.
+- **License copy**: `apps/server/src/proactive/templates/LICENSE.nanobot`
+
+### prompt-kit
+- **License**: MIT License
+- **Copyright**: Copyright (c) 2025 Julien Thibeaut
+- **Usage**: Chat presentation primitives under `apps/web/src/framework/vendor/prompt-kit/`.
+- **License copy**: `apps/web/src/framework/vendor/prompt-kit/LICENCE.md`
+
+## Key Open-Source Foundations
+
+Hachimi also relies on open-source packages declared in `package.json`,
+`pnpm-lock.yaml`, and `apps/desktop/src-tauri/Cargo.toml`, including:
+
+- **Tauri** (Apache-2.0 / MIT) — macOS desktop shell
+- **Capacitor** (MIT) — iOS native shell
+- **Agent Client Protocol SDK** (`@agentclientprotocol/sdk`, Apache-2.0) — ACP transport
+- **React**, **Vite**, **Tailwind CSS**, **Radix UI**, **noVNC**, **Playwright**, **Zod**
+
+## Trademark Notice
+
+The MIT License grants rights to the source code only. It does not grant rights
+to use the "Hachimi" name, pixel-art mascot, icons, or other branding assets to
+represent a derived product as an official Hachimi release.

@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { expect } from '@playwright/test'
 import type { Locator } from '@playwright/test'
 import { wsFrameV2Schema } from '@hachimi/protocol'
-import { expectPairingOnly, navigate, pairInSettings, test } from './fixtures/isolated-gateway.ts'
+import { acceptConsent, expectPairingOnly, navigate, pairInSettings, test } from './fixtures/isolated-gateway.ts'
 import { startProductionProxy } from './fixtures/production-proxy.ts'
 
 test.use({ desktopEnabled: true, scenario: 'browser-timeline' })
@@ -47,6 +47,7 @@ test('生产 Web 深色按钮对比度与 VPS 配对提示换行', async ({ page
   try {
     await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
     await page.goto(proxy.url)
+    await acceptConsent(page)
     await navigate(page, '通用')
     const settings = page.getByRole('dialog', { name: '通用', exact: true })
     await settings.getByRole('combobox', { name: '主题' }).selectOption('dark')
@@ -159,6 +160,7 @@ test('生产 Web 经同源反代连接、收发消息、传输附件并渲染云
     }
 
     await page.goto(proxy.url + '/')
+    await acceptConsent(page)
     expect([...assets]).toContainEqual([expect.stringMatching(/^\/assets\/index-[\w-]+\.js$/u), 200])
     await page.getByRole('button', { name: 'Hachimi，设置与管理，未配置' }).click()
     const settings = page.getByRole('dialog', { name: '通用', exact: true })

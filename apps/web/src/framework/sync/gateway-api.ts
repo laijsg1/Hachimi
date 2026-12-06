@@ -15,6 +15,7 @@ import { t } from '../i18n/index.ts'
 import { automationApi } from './automation-api.ts'
 import { appsApi } from './apps-api.ts'
 import { vaultApi } from './vault-api.ts'
+import { voiceApi } from './voice-api.ts'
 import { createGatewayTransport, GatewayError } from './gateway-transport.ts'
 
 export { GatewayError } from './gateway-transport.ts'
@@ -44,6 +45,7 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     apps: appsApi(request),
     automation: automationApi(request),
     vault: vaultApi(request),
+    voice: voiceApi(request),
     async capabilities() {
       return v2CapabilitiesSchema.parse(await request('v2/capabilities?waitForModels=0', { timeoutMs: 20_000 }))
     },

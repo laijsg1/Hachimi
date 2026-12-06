@@ -1,7 +1,7 @@
 {
   "productName": "Hachimi",
   "version": "0.1.0",
-  "identifier": "local.hachimi",
+  "identifier": "com.hachimiagent.app",
   "build": {
     "beforeDevCommand": "pnpm --filter @hachimi/desktop bundle:gateway && pnpm --filter @hachimi/web dev --host 127.0.0.1 --port 4173 --strictPort",
     "devUrl": "http://127.0.0.1:4173",

@@ -7,7 +7,7 @@ import {
   primaryMessageResponseSchema, primaryTasksResponseSchema,
 } from '@hachimi/protocol'
 import { assistantBubble, sendChat } from './fixtures/broker-chat.ts'
-import { navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
+import { acceptConsent, navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 import type { Gateway } from './fixtures/isolated-gateway.ts'
 
 test.use({ scenario: 'edge-cases', workerSlots: 2, reducedMotion: 'reduce' })
@@ -185,6 +185,7 @@ function orderedTimeline(page: Page) {
 
 test('03 / 08：离线幂等补拉，普通设备在线撤销与重新配对', async ({ page, context, browser, gateway }, info) => {
   await page.goto('/')
+  await acceptConsent(page)
   const freshPair = (tab: Page) => tab.getByRole('button', { name: '配对连接', exact: true })
   const ownerCode = await gateway.createPairing({ label: '联调网关', role: 'owner' })
   await pair(page, freshPair(page), ownerCode.pairing, '主设备 A')
@@ -264,6 +265,7 @@ test('03 / 08：离线幂等补拉，普通设备在线撤销与重新配对', a
     try {
       const peer = await device.newPage()
       await peer.goto('/')
+      await acceptConsent(peer)
       const code = await gateway.createPairing({ label: '联调网关', role: 'device' })
       const socket = peer.waitForEvent('websocket', socketPath)
       await pair(peer, freshPair(peer), code.pairing, '普通设备 B')

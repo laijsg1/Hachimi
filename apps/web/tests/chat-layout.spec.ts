@@ -72,7 +72,7 @@ test('长期时间线保持气泡分组、行内操作和独立的单行输入�
   await navigate(page, '通用')
   const dialog = page.getByRole('dialog', { name: '通用' })
   await expectPairingOnly(dialog)
-  await expect(dialog.getByRole('navigation').getByRole('button')).toHaveText(['通用', '账号', '自动化', '应用', '保险库', '记忆'])
+  await expect(dialog.getByRole('navigation').getByRole('button')).toHaveText(['通用', '账号', '自动化', '应用', '保险库', '记忆', '关于'])
   await expect(dialog.getByRole('button', { name: '取消配对' })).toBeVisible()
   await page.screenshot({ path: info.outputPath('management-light.png'), animations: 'disabled' })
   await dialog.getByRole('combobox', { name: '主题' }).selectOption('dark')

@@ -52,10 +52,13 @@ import { gatewayRouterRuntime } from './gateway-router-runtime.ts'
 import { readCompletedVaultRestore, vaultStartup } from '../security/vault-maintenance.ts'
 import { createVaultStore } from '../security/vault-store.ts'
 import { createOutboundHttp } from '../security/outbound-http.ts'
+import { createOutboundWs } from '../security/outbound-ws.ts'
+import { createVoiceService } from './voice-session.ts'
 import { gatewayAmbient } from './gateway-ambient.ts'
 import { gatewayApps } from './gateway-apps.ts'
 import { createPublicPageReader } from './public-page-reader.ts'
 import { createWorkbenchTools } from './workbench-tools.ts'
+import { createVpsUpdater } from './vps-updater.ts'
 import { createMcpBroker } from './mcp-broker.ts'
 import type { PermissionRequest } from '@hachimi/protocol'
 import { createMemoryBudget, defaultRouterReserveMiB, sampleProcessRssBytes } from './memory-budget.ts'
@@ -197,6 +200,16 @@ export async function createGateway(options: GatewayOptions) {
     options.permissionLifetimeMs ?? 3_600_000, outbox.wake, (permission) => permissionChanged?.(permission))
   const vault = createVaultStore(directory, options.vaultKeysPath)
   const outbound = options.outbound ?? createOutboundHttp({ isolated, localMode: options.localMode })
+  const outboundWs = options.outboundWs ?? createOutboundWs({ isolated, localMode: options.localMode })
+  const voice = createVoiceService({
+    db,
+    vault,
+    outbound,
+    outboundWs,
+    sttBrokerUrl: options.sttBrokerUrl,
+    sttBrokerRegistrationToken: options.sttBrokerRegistrationToken,
+    testOrigins: options.voiceTestOrigins,
+  })
   const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault, port: options.brokerPort, toolBudget: options.brokerToolBudget,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, outbound, restoredBackup,
   }).catch((error: unknown) => {
@@ -236,9 +249,9 @@ export async function createGateway(options: GatewayOptions) {
     ...(desktopSocketDir && desktopSocketDir !== desktopStateDir ? [desktopSocketDir] : []),
     join(workspace, '.hachimi-worker'), join(sourceHome, '.gemini', 'antigravity-cli', 'conversations'),
     resolve(options.path), resolve(options.path) + '-wal', resolve(options.path) + '-shm',
-    ...[options.vaultKeysPath, ...executorSockets, options.routerSocket, options.projectSocket].filter((path): path is string => Boolean(path)),
-    '/etc/hachimi', '/var/lib/hachimi/gateway', '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state',
-    '/run/hachimi-acp', '/run/hachimi-router',
+    ...[options.vaultKeysPath, ...executorSockets, options.routerSocket, options.projectSocket, options.updaterSocket].filter((path): path is string => Boolean(path)),
+    '/etc/hachimi', '/var/lib/hachimi/gateway', '/var/lib/hachimi/updater', '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state',
+    '/run/hachimi-acp', '/run/hachimi-router', '/run/hachimi-updater',
     join(sourceHome, '.gemini', 'config'),
     join(sourceHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
     join(sourceHome, '.gemini', 'antigravity-cli', 'settings.json'),
@@ -326,6 +339,23 @@ export async function createGateway(options: GatewayOptions) {
     },
   })
   sessionCache.setAuthGeneration(agyAuth.signedInGeneration)
+  const vpsUpdater = options.updaterSocket ? createVpsUpdater({
+    socketPath: options.updaterSocket,
+    db,
+    runEpoch,
+    primarySessionId,
+    shutdown: shutdown.signal,
+    onTimelineMessage(message) {
+      events.persistent({ type: 'message.created', message })
+      if (message.sessionId !== primarySessionId) {
+        taskThreads.hooks.publish(message.sessionId)
+      } else {
+        const session = getSession(db, primarySessionId)
+        if (session) events.persistent({ type: 'session.updated', session })
+      }
+      outbox.wake()
+    },
+  }) : undefined
   try {
     ambient = gatewayAmbient({ db, events, vault, outbound, sessionId: primarySessionId, composio: apps.composio,
       signal: shutdown.signal, wake: outbox.wake, quota: agyAuth.ambientUsage, channel: inference?.microChannel,
@@ -333,8 +363,9 @@ export async function createGateway(options: GatewayOptions) {
       onChanged: sessionCache.ambientChanged, options: { ...options.ambient, activeHours: options.ambient?.activeHours ?? options.heartbeat?.activeHours },
     })
     broker.setWorkbenchTools(createWorkbenchTools(proactive, apps, primarySessionId, events, ambient,
-      createPublicPageReader(outbound, vault, [options.token, options.vaultOpsToken ?? ''])))
+      createPublicPageReader(outbound, vault, [options.token, options.vaultOpsToken ?? '']), vpsUpdater))
     outbox.wake()
+    vpsUpdater?.reconcileOnStartup()
   } catch (error) {
     shutdown.abort('shutdown')
     await Promise.allSettled([agyAuth.close(), proactive.close(), outbox.close(), primary.close(), broker.close(), closeRouter(), projectExecution?.close()])
@@ -372,7 +403,7 @@ export async function createGateway(options: GatewayOptions) {
     await agyAuth.revoked(id)
   })
   return {
-    auth, agyAuth, pairing, desktop, desktopTakeover, workbench, taskThreads, broker, apps, ambient,
+    auth, agyAuth, pairing, desktop, desktopTakeover, workbench, taskThreads, broker, apps, ambient, voice,
     vault: {
       ...vaultOps,
       resetLockedStore() {
@@ -394,6 +425,7 @@ export async function createGateway(options: GatewayOptions) {
         : { transport: 'vnc' as const, nativeWindowSupported: false, browserMode: 'external' as const }
     },
     vpsProvision: options.vpsProvision,
+    vpsUpdater,
     localMode: options.localMode === true,
     localDesktop: localDaemon && desktopStateDir && desktopSocketPath
       ? { stateDir: desktopStateDir, socketPath: desktopSocketPath, daemon: localDaemon }
@@ -449,6 +481,8 @@ export async function createGateway(options: GatewayOptions) {
     async close() {
       if (shutdown.signal.aborted) return
       shutdown.abort('shutdown')
+      voice.close()
+      vpsUpdater?.close()
       desktop?.close()
       permissions.close()
       try {

@@ -548,7 +548,7 @@ describe('Phase 3: scope-level takeover, screencast fanout, /ws/browser & capabi
     })
 
     // 2. Pair a real device for takeover + concurrent view, and test concurrent Worker on other scope!
-    const createdCode = pairing.create({ label: 'iPhone', role: 'device', url: 'https://hachimi.test' })
+    const createdCode = pairing.create({ label: 'iPhone', role: 'device', url: 'https://hachimi.test' }, { source: 'ops' })
     const redeemed = pairing.redeem({ code: createdCode.code, deviceName: 'iPhone' })
     if (!redeemed) throw new Error('Expected pairing redeem to succeed')
 

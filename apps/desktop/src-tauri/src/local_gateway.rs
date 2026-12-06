@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 const SIGTERM: i32 = 15;
-const DEFAULT_COMPOSIO_BROKER_URL: &str = "https://hachimi-composio-broker.hachimi-agent.workers.dev";
+const DEFAULT_COMPOSIO_BROKER_URL: &str = "https://composio.hachimi-agent.com";
+const DEFAULT_STT_BROKER_URL: &str = "https://stt.hachimi-agent.com";
 
 fn resolve_default_composio_broker_url(
     explicit: Option<String>,
@@ -30,6 +31,17 @@ fn resolve_default_composio_broker_url(
         return None;
     }
     Some(compiled.filter(|value| !value.trim().is_empty()).unwrap_or(DEFAULT_COMPOSIO_BROKER_URL))
+}
+
+fn resolve_default_stt_broker_url(
+    explicit: Option<String>,
+    isolated: Option<String>,
+    compiled: Option<&'static str>,
+) -> Option<&'static str> {
+    if explicit.is_some() || isolated.as_deref() == Some("1") {
+        return None;
+    }
+    Some(compiled.filter(|value| !value.trim().is_empty()).unwrap_or(DEFAULT_STT_BROKER_URL))
 }
 const SIGKILL: i32 = 9;
 const EPERM: i32 = 1;
@@ -302,7 +314,8 @@ fn launch(app: &AppHandle, allow_lan: bool, locale: Locale) -> Result<ManagedGat
     let host_settings = ["HACHIMI_PROJECT_EXECUTION_VERIFIED", "HACHIMI_PROJECT_ROOTS", "HACHIMI_PROJECT_RUNTIME",
         "HACHIMI_ROUTER_VERIFIED", "HACHIMI_ROUTER_VERIFIED_FINGERPRINT",
         "HACHIMI_ROUTER_MODEL_COORDINATION", "HACHIMI_ROUTER_MODEL", "HACHIMI_ROUTER_THOUGHT_LEVEL",
-        "HACHIMI_ROUTER_COORD_PORT", "HACHIMI_ISOLATED", "HACHIMI_COMPOSIO_BROKER_URL", "HACHIMI_COMPOSIO_BROKER_REGISTRATION_TOKEN", "HACHIMI_OAUTH_REDIRECT_URI",
+        "HACHIMI_ROUTER_COORD_PORT", "HACHIMI_ISOLATED", "HACHIMI_COMPOSIO_BROKER_URL", "HACHIMI_COMPOSIO_BROKER_REGISTRATION_TOKEN",
+        "HACHIMI_STT_BROKER_URL", "HACHIMI_STT_BROKER_REGISTRATION_TOKEN", "HACHIMI_OAUTH_REDIRECT_URI",
         "HACHIMI_DESKTOP_ENABLED", "HACHIMI_DESKTOP_MCP_URL", "HACHIMI_WORKBENCH_DESKTOP_VERIFIED",
         "HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET", "HACHIMI_HEARTBEAT_ENABLED", "HACHIMI_HEARTBEAT_TIME_ZONE"];
     for (key, _) in env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("HACHIMI_")) {
@@ -323,6 +336,13 @@ fn launch(app: &AppHandle, allow_lan: bool, locale: Locale) -> Result<ManagedGat
         option_env!("HACHIMI_DEFAULT_COMPOSIO_BROKER_URL"),
     ) {
         command.env("HACHIMI_DEFAULT_COMPOSIO_BROKER_URL", default_broker);
+    }
+    if let Some(default_stt_broker) = resolve_default_stt_broker_url(
+        env::var("HACHIMI_STT_BROKER_URL").ok(),
+        env::var("HACHIMI_ISOLATED").ok(),
+        option_env!("HACHIMI_DEFAULT_STT_BROKER_URL"),
+    ) {
+        command.env("HACHIMI_DEFAULT_STT_BROKER_URL", default_stt_broker);
     }
     apply_explicit_proxy_env(&mut command);
     command.arg(entry).current_dir(&workspace).env_remove("NODE_OPTIONS")
@@ -472,7 +492,8 @@ pub async fn get_local_gateway_status(
 mod tests {
     use super::{
         explicit_proxy_environment, extract_iana_from_zoneinfo_path, read_ready_line, ready_port,
-        resolve_default_composio_broker_url, resolve_heartbeat_time_zone, DEFAULT_COMPOSIO_BROKER_URL,
+        resolve_default_composio_broker_url, resolve_default_stt_broker_url, resolve_heartbeat_time_zone,
+        DEFAULT_COMPOSIO_BROKER_URL, DEFAULT_STT_BROKER_URL,
     };
     use crate::command_output::{format_startup_error, push_stderr_line};
     use crate::i18n::Locale;
@@ -496,6 +517,34 @@ mod tests {
         );
         assert_eq!(
             resolve_default_composio_broker_url(None, Some("1".into()), None),
+            None
+        );
+    }
+
+    #[test]
+    fn resolves_default_stt_broker_url_unless_explicit_or_isolated() {
+        assert_eq!(
+            resolve_default_stt_broker_url(None, None, None),
+            Some(DEFAULT_STT_BROKER_URL)
+        );
+        assert_eq!(
+            resolve_default_stt_broker_url(None, None, Some("   ")),
+            Some(DEFAULT_STT_BROKER_URL)
+        );
+        assert_eq!(
+            resolve_default_stt_broker_url(None, None, Some("https://stt.example")),
+            Some("https://stt.example")
+        );
+        assert_eq!(
+            resolve_default_stt_broker_url(
+                Some("https://explicit-stt.example".into()),
+                None,
+                Some("https://stt.example")
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_default_stt_broker_url(None, Some("1".into()), Some("https://stt.example")),
             None
         );
     }
