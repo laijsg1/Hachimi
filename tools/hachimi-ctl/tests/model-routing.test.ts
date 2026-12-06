@@ -227,3 +227,46 @@ it('freezes the root policy before Router dispatch and validates a model that ca
   expect(attempts(db, denied.id)).toEqual([])
   expect((await fixture.workerFor(desktop.turn.id)).reason).toBe('锁定模型不可用于当前任务')
 }, 20_000)
+
+it('syncs retired models under the same providerVersion, hides orchestrators, restricts auto to Gemini, and allows manual Opus pin', async () => {
+  await fixture.start({
+    version: '1.5.25',
+    modelMenu: ['gemini-4-argon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-pro-orchestrator-argon', 'claude-opus-5-5'],
+    steps: [chunk('ok')],
+  }, { workerSlots: 1 })
+  await fixture.api('workbench/capabilities')
+  expect((await config()).modelConfig?.options.map(({ value }) => value)).toEqual([
+    'gemini-4-argon', 'gemini-4-neon', 'gemini-4-hydrogen', 'claude-opus-5-5',
+  ])
+  expect((await fixture.api('primary/config', 'PATCH', { model: 'gemini-pro-orchestrator-argon' })).status).toBe(409)
+
+  // First auto turn caches capabilities and selects a Gemini model.
+  const first = await fixture.send('sync-1', 'first')
+  const firstWorker = await fixture.workerFor(first.turn.id)
+  await waitFor(firstWorker.id, 'completed')
+  using db = openDatabase(fixture.isolation.database)
+  expect(attempts(db, firstWorker.id)[0]?.model_id).toMatch(/^gemini-4-(?:argon|neon|hydrogen)$/u)
+
+  // Backend retires gemini-4-argon while providerVersion stays 1.5.25; next turn refreshes menu & prunes model_capabilities.
+  await fixture.stop()
+  await fixture.start({
+    version: '1.5.25',
+    modelMenu: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-pro-orchestrator-argon', 'claude-opus-5-5'],
+    steps: [chunk('ok')],
+  }, { workerSlots: 1 })
+  await expect.poll(async () => (await config()).modelConfig?.options.map(({ value }) => value), poll).toEqual([
+    'gemini-4-neon', 'gemini-4-hydrogen', 'claude-opus-5-5',
+  ])
+  expect((await fixture.api('primary/config', 'PATCH', { model: 'gemini-4-argon' })).status).toBe(409)
+  expect(db.prepare('SELECT model_id FROM model_capabilities WHERE provider_version = ? ORDER BY model_id').all('1.5.25')
+    .map(({ model_id }) => model_id)).not.toContain('gemini-4-argon')
+
+  // User can still manually pin claude-opus-5-5 and run a turn on it.
+  await patch({ model: 'claude-opus-5-5', thoughtLevel: 'high' })
+  const manual = await fixture.send('sync-2', 'manual opus')
+  const manualWorker = await fixture.workerFor(manual.turn.id)
+  await waitFor(manualWorker.id, 'completed')
+  expect(attempts(db, manualWorker.id)).toMatchObject([{
+    model_id: 'claude-opus-5-5', thought_level: 'high', routing_mode: 'pinned',
+  }])
+}, 25_000)

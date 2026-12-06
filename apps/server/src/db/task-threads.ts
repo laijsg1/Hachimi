@@ -228,9 +228,9 @@ export function resolveThreadModelConfig(
   if (patch.routingMode === 'auto' && selecting) return { result: 'invalid_config' }
   const globalConfig = readSessionConfig(db)
   const { modelConfig } = globalConfig
-  const modelKnown = (id: string) => Boolean(
-    modelConfig?.options.some(({ value }) => value === id) || readModelCapability(db, globalConfig.providerVersion, id),
-  )
+  const modelKnown = (id: string) => modelConfig
+    ? modelConfig.options.some(({ value }) => value === id)
+    : Boolean(readModelCapability(db, globalConfig.providerVersion, id))
   if (patch.model && !modelKnown(patch.model)) return { result: 'invalid_model' }
   const routingMode = selecting ? 'pinned' : patch.routingMode ?? current.routingMode
   if (routingMode === 'auto') return { result: 'ok', config: { routingMode: 'auto', model: null, thoughtLevel: null } }

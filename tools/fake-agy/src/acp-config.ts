@@ -12,19 +12,26 @@ export const modeParams = sessionParams.extend({ modeId: z.enum(modeIds) })
 export const modelIds = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'claude-sonnet-4-6', 'gemini-4-neon', 'gemini-4-carbon'] as const
 export const thoughtLevels = ['low', 'medium', 'high'] as const
 export const modelParams = z.discriminatedUnion('configId', [
-  sessionParams.extend({ configId: z.literal('model'), value: z.enum(modelIds) }),
+  sessionParams.extend({ configId: z.literal('model'), value: z.string().min(1) }),
   sessionParams.extend({ configId: z.enum(['thinking-mode', 'effort']), value: z.enum(thoughtLevels) }),
 ])
 
+export function offeredModels(scenario: Scenario, routerAgent: boolean): readonly string[] {
+  if (routerAgent && scenario.routerModelMenu) return scenario.routerModelMenu
+  if (scenario.modelMenu) return scenario.modelMenu
+  return modelIds
+}
 
 export function configOptions(session: Session, scenario: Scenario, routerAgent: boolean) {
   if (session.model === null) return []
+  const offered = offeredModels(scenario, routerAgent)
+  const hideThought = session.model === 'claude-sonnet-4-6' || /orchestrator/iu.test(session.model)
   return [
     { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: session.model,
-      options: modelIds.filter((id) => !routerAgent || !scenario.routerModelMenu || scenario.routerModelMenu.includes(id)).map((value) => ({ value, name: value,
+      options: offered.map((value) => ({ value, name: value,
         ...(value === 'gemini-4-carbon' && { _meta: { 'hachimi/model-capabilities': { multimodal: false, desktop: false } } }),
       })) },
-    ...(session.model === 'claude-sonnet-4-6' ? [] : [{
+    ...(hideThought ? [] : [{
       id: routerAgent && session.model === 'gemini-4-neon' ? 'effort' : 'thinking-mode', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: session.thoughtLevel,
       options: thoughtLevels.filter((value) => session.model === 'gemini-4-neon' ? value !== 'high' && (!routerAgent || scenario.routerNeonMedium || value !== 'medium')
         : !routerAgent || session.model !== 'gemini-4-hydrogen' || value !== 'medium')

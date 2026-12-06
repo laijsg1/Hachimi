@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promis
 import { homedir, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { z } from 'zod'
-import { advertisedModes, configOptions, modeIds, modelIds, notifyConfig, thoughtLevels } from './acp-config.ts'
+import { advertisedModes, configOptions, modeIds, notifyConfig, offeredModels, thoughtLevels } from './acp-config.ts'
 import { mountMcp } from './mcp.ts'
 import type { Scenario } from './scenario.ts'
 import { createGenerationWriter } from './generation-db.ts'
@@ -18,7 +18,7 @@ const chunk = z.object({
   content: z.object({ type: z.literal('text'), text: z.string() }),
 })
 const stored = z.strictObject({
-  cwd: z.string(), mode: z.enum(modeIds), model: z.enum(modelIds).nullable(), thoughtLevel: z.enum(thoughtLevels).nullable(),
+  cwd: z.string(), mode: z.enum(modeIds), model: z.string().min(1).nullable(), thoughtLevel: z.enum(thoughtLevels).nullable(),
   used: z.int().nonnegative().default(0),
   history: z.array(chunk),
 })
@@ -126,10 +126,12 @@ export function createSessionStore(currentScenario: () => Scenario, routerAgent:
       const sessionId = restoredId ?? randomUUID()
       const mcp = await mountMcp(zeroToolAgent ? [] : mcpServers, sessionId, cwd, scenario).catch(() => undefined)
       if (!mcp) return sendError(id, -32000, 'MCP session setup failed')
+      const offered = offeredModels(scenario, routerAgent)
+      const defaultModel = offered.includes('gemini-4-hydrogen') ? 'gemini-4-hydrogen' : offered[0] ?? 'gemini-4-hydrogen'
       const session: Session = {
         id: sessionId, cwd, mcp, used: 0, zeroToolAgent, zeroTool: zeroToolAgent || (routerAgent && mcpServers.length === 0),
         mode: scenario.sessionMode === 'unconfirmed' ? 'default' : scenario.sessionMode,
-        model: 'gemini-4-hydrogen', thoughtLevel: routerAgent ? 'low' : 'medium', history: [],
+        model: defaultModel, thoughtLevel: routerAgent ? 'low' : 'medium', history: [],
         ...saved, ...(saved?.model && scenario.resumeOffersNeon && { model: 'gemini-4-neon' as const }), hasConfigGate: !restoredId && !routerAgent && Boolean(scenario.configGates.length),
       }
       try {

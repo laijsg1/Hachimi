@@ -46,3 +46,17 @@ export function saveModelCapability(db: DatabaseSync, version: string | null, mo
     model.multimodal === undefined ? null : Number(model.multimodal), model.desktop === undefined ? null : Number(model.desktop))
   return result.changes > 0
 }
+
+export function pruneModelCapabilities(db: DatabaseSync, version: string | null, allowedModelIds: ReadonlySet<string>): boolean {
+  if (!version || !allowedModelIds.size) return false
+  const rows = db.prepare('SELECT model_id FROM model_capabilities WHERE provider_version = ?').all(version)
+  let removed = false
+  for (const row of rows) {
+    const modelId = String(row.model_id)
+    if (!allowedModelIds.has(modelId)
+      && db.prepare('DELETE FROM model_capabilities WHERE provider_version = ? AND model_id = ?').run(version, modelId).changes > 0) {
+      removed = true
+    }
+  }
+  return removed
+}

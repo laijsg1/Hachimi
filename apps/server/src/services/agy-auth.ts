@@ -81,7 +81,11 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
       let next = idleRetryMs
       if (dependencies.budget.isIdle() && !starts.size) {
         next = usageIntervalMs
-        try { await executor.usage(true) }
+        try {
+          await executor.usage(true)
+          const status = await executor.status(undefined, false).catch(() => undefined)
+          if (status?.config) await observe(status)
+        }
         catch (error) {
           if (error instanceof AuthExecutorError && error.message === 'agy_signed_out') next = 0
           else if (error instanceof AuthExecutorError && error.message === 'auth_busy') next = idleRetryMs
@@ -163,6 +167,10 @@ export function createAgyAuth(options: AgyAuthOptions, launch: LaunchOptions, lo
       requireActive(principal.id)
       const transport = backend()
       const result = await handle(() => transport.usage(forceRefresh))
+      if (!closed) {
+        const status = await transport.status(undefined, false).catch(() => undefined)
+        if (status?.config) await observe(status).catch(() => undefined)
+      }
       requireActive(principal.id)
       return result
     },

@@ -1,4 +1,5 @@
 import type { SessionRouter } from './session-config.ts'
+import { autoRoutableModelIds } from '../model-catalog.ts'
 
 export type ModelTier = 'neon' | 'hydrogen'
 export type RouterFallback = 'model_unreported' | 'model_not_offered' | 'effort_not_offered'
@@ -17,11 +18,13 @@ export function negotiateRouterModel(preferences: ReturnType<typeof routerTierPr
       fallback.push('model_unreported')
       return
     }
-    const offered = [...models.map(({ value }) => value), initial.model]
+    const rawOffered = [...models.map(({ value }) => value), initial.model].filter((id): id is string => Boolean(id))
+    const filtered = autoRoutableModelIds(rawOffered)
+    const offered = filtered.length ? filtered : rawOffered
     const preferred = offered.find((id) => id === preferences.model)
     if (!preferred) fallback.push('model_not_offered')
     const family = preferences.tier === 'hydrogen' ? /(?:hydrogen|flash|lite)/iu : /(?:neon|pro|carbon)/iu
-    const candidates = new Set([preferred, ...offered.filter((id) => id && family.test(id)), initial.model, ...offered])
+    const candidates = new Set([preferred, ...offered.filter((id) => family.test(id)), ...offered])
     for (const modelId of candidates) {
       if (!modelId) continue
       const offer = await selectModel(modelId)

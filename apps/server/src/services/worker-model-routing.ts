@@ -8,6 +8,7 @@ import { readModelCapability, saveModelCapability } from '../db/model-capabiliti
 import type { ModelCapability } from '../db/model-capabilities.ts'
 import type { RoutingInput } from '../db/model-routing-input.ts'
 import { recordTaskConfig } from '../db/primary-tasks.ts'
+import { activeModelConfig, autoRoutableModelIds, isOrchestratorModel } from '../model-catalog.ts'
 import { AdaptiveModelRouter, supportsTask } from './adaptive-model-router.ts'
 import type { RoutingContext } from './adaptive-model-router.ts'
 
@@ -18,6 +19,8 @@ export function observeCapability(
   onChanged?: () => void,
 ) {
   if (!offer.model) return
+  const offered = activeModelConfig(offer.modelConfig)
+  if (isOrchestratorModel(offer.model) && offered?.options.some(({ value }) => !isOrchestratorModel(value))) return
   const capability = { modelId: offer.model, thoughtOptions: offer.thoughtLevelConfig, multimodal: offer.multimodal, desktop: offer.desktop }
   if (saveModelCapability(db, version, capability)) onChanged?.()
   return capability
@@ -70,15 +73,20 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
       return
     }
 
-    const ids = new Set(initial.modelConfig?.options.map(({ value }) => value))
-    if (initial.model) ids.add(initial.model)
+    const offered = activeModelConfig(initial.modelConfig)
+    const ids = new Set(offered?.options.map(({ value }) => value))
+    if (initial.model && (!ids.size || !isOrchestratorModel(initial.model))) ids.add(initial.model)
     if (!ids.size && !previous) return
     const models = new Map<string, ModelCapability>()
-    if (initialCapability) models.set(initialCapability.modelId, initialCapability)
+    if (initialCapability && ids.has(initialCapability.modelId)) models.set(initialCapability.modelId, initialCapability)
     for (const id of ids) {
       if (models.has(id)) continue
       const model = readModelCapability(db, providerVersion, id) ?? await observe(id)
       if (model) models.set(id, model)
+    }
+    const routableIds = new Set(autoRoutableModelIds([...models.keys()]))
+    for (const id of [...models.keys()]) {
+      if (!routableIds.has(id)) models.delete(id)
     }
     const refreshed = new Set<string>()
     const rejected = previous ? [previous] : []
