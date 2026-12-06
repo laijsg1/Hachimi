@@ -1,8 +1,24 @@
+import { createHash } from 'node:crypto'
 import { mkdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { launchDesktopDaemonProcess } from '../acp/process-launcher.ts'
 import { builtinDesktopTools, type DesktopToolManifest } from './broker-desktop-manifest.ts'
 import { createDesktopControlClient, type DesktopControlClient } from './desktop-control-client.ts'
 import { createDesktopMcpBridge, type DesktopMcpBridge, type DesktopMcpScopeHeaders } from './desktop-mcp-bridge.ts'
+
+const maxUnixSocketPathBytes = 96
+
+/** Resolves the UDS path for local desktop-daemon, falling back to a short tmpdir path if sun_path would exceed macOS limits. */
+export function resolveLocalDesktopSocketPath(stateDir: string, runtimeTmpDir = tmpdir()): string {
+  const preferred = join(stateDir, 'daemon.sock')
+  if (Buffer.byteLength(preferred, 'utf8') <= maxUnixSocketPathBytes) return preferred
+  const hash = createHash('sha256').update(stateDir).digest('hex').slice(0, 12)
+  const inTmpDir = join(runtimeTmpDir, `hd-${hash}`, 'd.sock')
+  return Buffer.byteLength(inTmpDir, 'utf8') <= maxUnixSocketPathBytes
+    ? inTmpDir
+    : join('/tmp', `hd-${hash}`, 'd.sock')
+}
 
 export type LocalDesktopDaemonOptions = {
   socketPath: string

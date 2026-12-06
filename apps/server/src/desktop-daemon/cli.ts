@@ -35,7 +35,14 @@ function parseArgs(argv: string[]) {
         throw new Error(`Invalid --listen target: ${next}`)
       }
       const socketPath = next.slice('unix:'.length)
-      if (!socketPath || !isAbsolute(socketPath) || socketPath.includes('..') || /\s/u.test(socketPath)) {
+      if (
+        !socketPath
+        || socketPath.length <= 1
+        || !isAbsolute(socketPath)
+        || socketPath.endsWith('/')
+        || /[\0\r\n]/u.test(socketPath)
+        || socketPath.split('/').includes('..')
+      ) {
         throw new Error(`Invalid unix socket path: ${socketPath}`)
       }
       unixSocket = socketPath

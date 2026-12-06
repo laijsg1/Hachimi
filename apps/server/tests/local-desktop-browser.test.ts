@@ -25,7 +25,7 @@ import { createDesktopControlClient, type DesktopControlEvent } from '../src/ser
 import { parseDesktopTransportTarget, requestDesktopHttp } from '../src/services/desktop-http-transport.ts'
 import { createDesktopMcpBridge } from '../src/services/desktop-mcp-bridge.ts'
 import { createGateway, type Gateway } from '../src/services/gateway.ts'
-import { createLocalDesktopDaemon } from '../src/services/local-desktop-daemon.ts'
+import { createLocalDesktopDaemon, resolveLocalDesktopSocketPath } from '../src/services/local-desktop-daemon.ts'
 import { createIsolation } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
 
 describe('Phase 2: builtin local browser security, UDS transport, Pipe browser & gateway wiring', () => {
@@ -45,11 +45,14 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
     const endpoint = `unix://${socketPath}`
 
     expect(parseDesktopTransportTarget(endpoint)).toMatchObject({ kind: 'unix', socketPath })
+    expect(parseDesktopTransportTarget('unix:///Users/example/Library/Application Support/Hachimi/data/desktop-daemon/daemon.sock'))
+      .toMatchObject({ kind: 'unix', socketPath: '/Users/example/Library/Application Support/Hachimi/data/desktop-daemon/daemon.sock' })
     for (const bad of [
       'unix://relative/daemon.sock',
       'unix:///tmp/../evil.sock',
-      'unix:///tmp/with space.sock',
-      'unix:///tmp/query.sock?a=1',
+      'unix:///tmp/bad\n.sock',
+      'unix:///tmp/bad\0.sock',
+      'unix:///tmp/dir/',
       'unix:///',
     ]) {
       expect(() => parseDesktopTransportTarget(bad)).toThrow()
@@ -328,6 +331,57 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
     expect(gateway.localDesktop).toBeDefined()
     expect(gateway.localDesktop?.daemon.isRunning()).toBe(false)
     expect(gateway.protectedPaths).toContain(gateway.localDesktop?.stateDir)
+  })
+
+  it('supports macOS Application Support paths with spaces and falls back cleanly when socket path exceeds sun_path limit', async () => {
+    const baseDir = await fs.mkdtemp(path.join('/tmp', 'hachimi-as-'))
+    cleanups.push(() => fs.rm(baseDir, { recursive: true, force: true }))
+    const spacedStateDir = path.join(baseDir, 'Application Support', 'Hachimi', 'desktop-daemon')
+    const spacedSocketPath = resolveLocalDesktopSocketPath(spacedStateDir)
+    expect(spacedSocketPath).toBe(path.join(spacedStateDir, 'daemon.sock'))
+    expect(spacedSocketPath).toContain(' ')
+
+    const localDaemon = createLocalDesktopDaemon({
+      socketPath: spacedSocketPath,
+      stateDir: spacedStateDir,
+      isolated: true,
+    })
+    cleanups.push(() => localDaemon.close())
+
+    await localDaemon.ensureStarted(AbortSignal.timeout(10_000))
+    expect(localDaemon.isRunning()).toBe(true)
+    const status = await localDaemon.control.getStatus(AbortSignal.timeout(5_000))
+    expect(status.cdpState).toBe('connecting')
+    await localDaemon.close()
+
+    const longStateDir = path.join(baseDir, 'Application Support', 'very-long-username-directory-segment'.repeat(3), 'desktop-daemon')
+    const fallbackSocket = resolveLocalDesktopSocketPath(longStateDir, '/tmp')
+    expect(Buffer.byteLength(fallbackSocket, 'utf8')).toBeLessThanOrEqual(96)
+    expect(fallbackSocket).not.toBe(path.join(longStateDir, 'daemon.sock'))
+
+    const isolation = await createIsolation()
+    cleanups.push(() => isolation.cleanup())
+    const longDataDir = path.join(isolation.root, 'Application Support', 'long-dir-segment'.repeat(5))
+    await fs.mkdir(longDataDir, { recursive: true })
+    const gateway = await createGateway({
+      path: path.join(longDataDir, 'hachimi.sqlite'),
+      dataDir: longDataDir,
+      token: 'test-token-long',
+      launch: { executable: isolation.executable, args: ['acp'], cwd: isolation.workspace, fakeAgy: {
+        scenarioPath: path.join(isolation.root, 's2.json'),
+        dumpPath: path.join(isolation.root, 'd2.json'),
+        gateDir: isolation.gateDir,
+      } },
+      localMode: true,
+      localDesktop: true,
+      isolated: true,
+      agyAuth: { direct: true },
+    })
+    cleanups.push(() => gateway.close())
+    expect(gateway.localDesktop).toBeDefined()
+    expect(Buffer.byteLength(gateway.localDesktop!.socketPath, 'utf8')).toBeLessThanOrEqual(96)
+    expect(gateway.protectedPaths).toContain(gateway.localDesktop!.stateDir)
+    expect(gateway.protectedPaths).toContain(path.dirname(gateway.localDesktop!.socketPath))
     expect(gateway.desktop).toBeDefined()
 
     gateway.bindPort(43210)
