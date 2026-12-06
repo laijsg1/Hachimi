@@ -179,12 +179,14 @@ export function startCapacitorBridge(native: NativeBindings, actions: BridgeActi
       generation++
       registration = undefined
       const target = gateway
-      const token = lastToken
+      const knownToken = lastToken
       gateway = undefined
       pendingRoute = undefined
-      if (target && token) {
+      if (target) {
         rotation = rotation.then(async () => {
           try {
+            const token = knownToken ?? await native.loadToken(target.origin)
+            if (!token) return
             await Promise.race([
               target.deletePushToken(token),
               new Promise<void>((resolve) => setTimeout(resolve, 1500)),

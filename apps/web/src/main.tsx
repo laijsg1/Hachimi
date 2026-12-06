@@ -15,6 +15,11 @@ let capacitorBridge: CapacitorBridge | undefined
 let lifecycleQueue = Promise.resolve()
 
 function syncRuntimeWithConsent() {
+  if (dataConsentStore.snapshot().status === 'required' && runtimeStarted) {
+    runtimeStarted = false
+    void capacitorBridge?.suspend()
+    void conversationActions.suspendForConsent()
+  }
   lifecycleQueue = lifecycleQueue.then(async () => {
     const { status } = dataConsentStore.snapshot()
     if (status === 'accepted') {
@@ -22,7 +27,12 @@ function syncRuntimeWithConsent() {
       runtimeStarted = true
       capacitorBridge?.resume()
       await conversationActions.restoreCredentials()
-      if (dataConsentStore.snapshot().status !== 'accepted') return
+      if (dataConsentStore.snapshot().status !== 'accepted') {
+        runtimeStarted = false
+        void capacitorBridge?.suspend()
+        await conversationActions.suspendForConsent()
+        return
+      }
       if (inCapacitor() && !capacitorStarted) {
         capacitorStarted = true
         const { connectCapacitor } = await import('./framework/native/start-capacitor.ts')
@@ -30,7 +40,7 @@ function syncRuntimeWithConsent() {
       }
     } else if (status === 'required' && runtimeStarted) {
       runtimeStarted = false
-      await capacitorBridge?.suspend()
+      void capacitorBridge?.suspend()
       await conversationActions.suspendForConsent()
     }
   })

@@ -68,9 +68,13 @@ export function createDataConsentStore(options: {
 
   function handleStorage(event: StorageEvent) {
     if (event.key !== null && event.key !== DATA_CONSENT_STORAGE_KEY) return
+    if (snapshot.withdrawalPersistFailed) return
     generation++
     const current = readWebConsent()
-    if (!current) return
+    if (!current) {
+      updateSnapshot('required', snapshot.withdrawalPersistFailed)
+      return
+    }
     updateSnapshot(current, current === 'accepted' ? false : snapshot.withdrawalPersistFailed)
   }
 
@@ -126,7 +130,8 @@ export function createDataConsentStore(options: {
       updateSnapshot('accepted', false)
     },
     async withdraw() {
-      generation++
+      const expectedGen = ++generation
+      updateSnapshot('required', false)
       let persistFailed = false
       if (native) {
         try {
@@ -142,7 +147,8 @@ export function createDataConsentStore(options: {
           persistFailed = true
         }
       }
-      updateSnapshot('required', persistFailed)
+      if (generation !== expectedGen) return
+      if (persistFailed) updateSnapshot('required', true)
     },
     dispose() {
       if (listenerAttached && typeof globalThis.window?.removeEventListener === 'function') {
