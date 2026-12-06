@@ -8,7 +8,7 @@ import {
 
 export type SavedRestartScopes = {
   mainUrls: string[]
-  workerScopes: Array<{ scope: ScopeRecord; urls: string[] }>
+  workerScopes: Array<{ scope: ScopeRecord; incarnation: number; hadWindow: boolean; urls: string[] }>
 }
 
 export function stableFingerprint(value: Record<string, unknown>): string {
@@ -170,6 +170,7 @@ export function upsertWorkerScope(params: {
   }
   if (req.grantGen > scope.grantGen) {
     scope.grantActive = true
+    scope.evicting = false
     scope.grantGen = req.grantGen
     scope.laneRevision += 1
   }
@@ -242,7 +243,7 @@ export function snapshotScopeUrlsForRestart(params: {
   securityPolicy?: UrlSecurityPolicy
 }): SavedRestartScopes {
   const mainUrls: string[] = []
-  const workerScopes: Array<{ scope: ScopeRecord; urls: string[] }> = []
+  const workerScopes: Array<{ scope: ScopeRecord; incarnation: number; hadWindow: boolean; urls: string[] }> = []
   for (const scope of params.scopes.values()) {
     const urls = [...scope.targetIds]
       .map((id) => params.targets.get(id))
@@ -252,7 +253,7 @@ export function snapshotScopeUrlsForRestart(params: {
       mainUrls.push(...urls)
     } else {
       const safeUrls = urls.filter((url) => isAllowedWorkerUrl(url, params.securityPolicy))
-      workerScopes.push({ scope, urls: safeUrls })
+      workerScopes.push({ scope, incarnation: scope.incarnation, hadWindow: urls.length > 0, urls: safeUrls })
     }
   }
   return { mainUrls, workerScopes }
@@ -263,6 +264,7 @@ export async function restoreScopeUrlsAfterRestart(params: {
   scopes: ReadonlyMap<string, ScopeRecord>
   securityPolicy?: UrlSecurityPolicy
   saved: SavedRestartScopes
+  nextIncarnation: () => number
   createWorkerWindow: (scope: ScopeRecord, url: string) => Promise<TrackedTarget>
 }): Promise<void> {
   const { context, scopes, securityPolicy, saved, createWorkerWindow } = params
@@ -280,15 +282,19 @@ export async function restoreScopeUrlsAfterRestart(params: {
       }
     }
   }
-  for (const { scope, urls } of saved.workerScopes) {
-    if (scopes.get(scope.scopeId) !== scope || !scope.grantActive) continue
+  for (const { scope, incarnation, hadWindow, urls } of saved.workerScopes) {
+    if (scope.evicting) continue
     for (const url of urls) {
+      if (scopes.get(scope.scopeId) !== scope || scope.incarnation !== incarnation || scope.evicting) break
       try {
         assertAllowedWorkerUrl(url, securityPolicy)
         await createWorkerWindow(scope, url).catch(() => undefined)
       } catch {
         // Skip URLs blocked under the active security policy.
       }
+    }
+    if (hadWindow && scopes.get(scope.scopeId) === scope && scope.incarnation === incarnation && !scope.targetIds.size) {
+      scope.incarnation = params.nextIncarnation()
     }
   }
 }
@@ -298,19 +304,26 @@ export async function closeScopeWindowsHelper(params: {
   scopes: Map<string, ScopeRecord>
   targets: ReadonlyMap<string, TrackedTarget>
   revokedGrants: Map<string, number>
+  syncTargetWindow?: (target: TrackedTarget) => Promise<number | undefined>
   unregisterTarget: (id: string) => void
 }): Promise<void> {
-  const { scope, scopes, targets, revokedGrants, unregisterTarget } = params
-  if (scopes.get(scope.scopeId) !== scope) return
+  const { scope, scopes, targets, revokedGrants, syncTargetWindow, unregisterTarget } = params
+  const grant = scope.grantGen
+  const stillOwned = () => scopes.get(scope.scopeId) === scope && scope.grantGen === grant
+  if (!stillOwned()) return
   const closing = []
   for (const id of [...scope.targetIds]) {
     const target = targets.get(id)
     if (!target || target.scopeId !== scope.scopeId) continue
+    if (syncTargetWindow && (await syncTargetWindow(target).catch(() => undefined) === undefined || target.scopeId !== scope.scopeId)) continue
+    if (!stillOwned()) break
     unregisterTarget(id)
     closing.push(target.page.close())
   }
-  scopes.delete(scope.scopeId)
-  revokedGrants.set(scope.scopeId, Math.max(revokedGrants.get(scope.scopeId) ?? 0, scope.grantGen))
+  if (stillOwned()) {
+    scopes.delete(scope.scopeId)
+    revokedGrants.set(scope.scopeId, Math.max(revokedGrants.get(scope.scopeId) ?? 0, grant))
+  }
   await Promise.allSettled(closing)
 }
 
@@ -318,9 +331,7 @@ export async function evictIdleWorkerScopesHelper(params: {
   scopes: ReadonlyMap<string, ScopeRecord>
   maxWorkerScopes: number
   scopeIdleTtlMs: number
-  daemonFence: 'open' | 'fenced' | 'cdp_suspended'
-  focusedScopeId: string | null
-  fencedScopeId: string | null
+  protectedFromEviction: (scopeId: string) => boolean
   files: DesktopFileHandoff
   closeScopeWindows: (scope: ScopeRecord) => Promise<void>
 }): Promise<void> {
@@ -333,10 +344,10 @@ export async function evictIdleWorkerScopesHelper(params: {
     const overCap = params.scopes.size - 1 > params.maxWorkerScopes
     const expired = now - scope.lastActiveAtMs > params.scopeIdleTtlMs
     if (!expired && !overCap) continue
-    if (params.daemonFence === 'fenced' && (params.focusedScopeId === scope.scopeId || params.fencedScopeId === scope.scopeId)) {
-      continue
-    }
+    if (params.protectedFromEviction(scope.scopeId)) continue
     if (scope.inFlightOps || params.scopes.get(scope.scopeId) !== scope) continue
+    scope.grantActive = false
+    scope.evicting = true
     await Promise.all([params.closeScopeWindows(scope), params.files.cleanupScope(scope.scopeId, scope.grantGen)])
   }
 }
@@ -350,6 +361,7 @@ export async function restartLocalBrowserWithMode(params: {
   setSwitching: (value: boolean) => void
   attachLocalBrowser: (launched: LocalBrowserLaunchResult, forceNewEpoch: boolean) => Promise<void>
   getContext: () => BrowserContext | null
+  nextIncarnation: () => number
   createWorkerWindow: (scope: ScopeRecord, url: string) => Promise<TrackedTarget>
 }): Promise<void> {
   const savedScopes = snapshotScopeUrlsForRestart({
@@ -361,16 +373,17 @@ export async function restartLocalBrowserWithMode(params: {
   try {
     const launched = await params.localBrowser.switchMode(params.mode)
     await params.attachLocalBrowser(launched, true)
+    await restoreScopeUrlsAfterRestart({
+      context: params.getContext(),
+      scopes: params.scopes,
+      securityPolicy: params.securityPolicy,
+      saved: savedScopes,
+      nextIncarnation: params.nextIncarnation,
+      createWorkerWindow: params.createWorkerWindow,
+    })
   } finally {
     params.setSwitching(false)
   }
-  await restoreScopeUrlsAfterRestart({
-    context: params.getContext(),
-    scopes: params.scopes,
-    securityPolicy: params.securityPolicy,
-    saved: savedScopes,
-    createWorkerWindow: params.createWorkerWindow,
-  })
 }
 
 export function makeFenceAbortError(): DesktopDaemonError {
@@ -386,6 +399,8 @@ export async function switchBrowserModeHelper(params: {
   mode: 'headless' | 'headed'
   localBrowser: LocalBrowserManager
   isClosed: () => boolean
+  waitForReadyInFlight: () => Promise<void> | null
+  disconnect: () => void
   hasConnectedContext: () => boolean
   getBrowserEpoch: () => number
   getDaemonFence: () => 'open' | 'fenced' | 'cdp_suspended'
@@ -406,17 +421,35 @@ export async function switchBrowserModeHelper(params: {
   securityPolicy?: UrlSecurityPolicy
   setSwitching: (value: boolean) => void
   getContext: () => BrowserContext | null
+  nextIncarnation: () => number
   createWorkerWindow: (scope: ScopeRecord, url: string) => Promise<TrackedTarget>
   emitViewsChanged: () => void
 }): Promise<{ mode: 'headless' | 'headed'; browserEpoch: number }> {
   if (params.isClosed()) throw new DesktopDaemonError('cdp_disconnected', 503, 'Desktop daemon closing', true)
+  const pendingReady = !params.hasConnectedContext() && params.waitForReadyInFlight()
+  if (pendingReady) await pendingReady.catch(() => undefined)
   const currentMode = params.localBrowser.getMode()
+  const rollback = (error: unknown): never => {
+    params.clearHeadedIdleTimer()
+    params.setBrowserWideFence(false)
+    params.disconnect()
+    if (params.hasConnectedContext() && params.localBrowser.getMode() === 'headed') params.scheduleHeadedIdleCheck()
+    throw error
+  }
   if (!params.hasConnectedContext()) {
     params.setBrowserWideFence(params.mode === 'headed')
     if (params.mode === 'headed') params.recordHumanActivity()
     else params.clearHeadedIdleTimer()
-    const launched = await params.localBrowser.switchMode(params.mode)
-    await params.attachLocalBrowser(launched, params.getBrowserEpoch() > 0)
+    params.setSwitching(true)
+    try {
+      const launched = await params.localBrowser.switchMode(params.mode)
+      await params.attachLocalBrowser(launched, params.getBrowserEpoch() > 0)
+    } catch (error) {
+      rollback(error)
+    } finally {
+      params.setSwitching(false)
+      params.emitViewsChanged()
+    }
     if (params.mode === 'headed') params.scheduleHeadedIdleCheck()
     return { mode: params.localBrowser.getMode(), browserEpoch: params.getBrowserEpoch() }
   }
@@ -451,10 +484,11 @@ export async function switchBrowserModeHelper(params: {
     targets: params.targets,
     securityPolicy: params.securityPolicy,
     setSwitching: params.setSwitching,
+    nextIncarnation: params.nextIncarnation,
     attachLocalBrowser: params.attachLocalBrowser,
     getContext: params.getContext,
     createWorkerWindow: params.createWorkerWindow,
-  })
+  }).catch(rollback)
   params.setBrowserWideFence(params.mode === 'headed')
   params.resetFenceOpen()
   if (params.mode === 'headed') {
@@ -578,29 +612,49 @@ export function awaitFenceWake(signal: AbortSignal, fenceWaiters: Set<() => void
   })
 }
 
+async function hasFocusedPage(targets: ReadonlyMap<string, TrackedTarget>): Promise<boolean> {
+  const deadline = Promise.withResolvers<boolean>()
+  const probes = [...targets.values()].filter(target => !target.page.isClosed()).map(async target => {
+    const response = await target.cdp.send('Runtime.evaluate', {
+      expression: 'document.hasFocus()', returnByValue: true, timeout: 250,
+    }).catch(() => undefined)
+    if (response?.result?.value === true) deadline.resolve(true)
+  })
+  const timer = setTimeout(() => deadline.resolve(false), 350)
+  try {
+    return await Promise.race([Promise.all(probes).then(() => false), deadline.promise])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export function armHeadedIdleTimer(params: {
   existing: ReturnType<typeof setTimeout> | null
   isClosed: () => boolean
   isHeaded: () => boolean
   lastHumanActivityAtMs: () => number
   headedIdleTimeoutMs: number
-  hasInFlightOps: () => boolean
-  onIdleTimeout: () => void
+  shouldDefer: () => boolean
+  targets: ReadonlyMap<string, TrackedTarget>
+  isCurrent: (timer: ReturnType<typeof setTimeout>) => boolean
+  serialize: (check: () => Promise<void>) => Promise<void>
+  onIdleTimeout: () => Promise<void>
   onReschedule: () => void
 }): ReturnType<typeof setTimeout> | null {
   if (params.existing) clearTimeout(params.existing)
   if (params.isClosed() || !params.isHeaded()) return null
   const elapsed = Math.max(0, Date.now() - params.lastHumanActivityAtMs())
-  const delayMs = Math.max(1, params.headedIdleTimeoutMs - elapsed)
-  const timer = setTimeout(() => {
-    if (params.isClosed() || !params.isHeaded()) return
-    const idleElapsed = Date.now() - params.lastHumanActivityAtMs()
-    if (params.hasInFlightOps() || idleElapsed < params.headedIdleTimeoutMs) {
+  const delayMs = elapsed >= params.headedIdleTimeoutMs ? params.headedIdleTimeoutMs : params.headedIdleTimeoutMs - elapsed
+  const timer = setTimeout(() => void params.serialize(async () => {
+    if (!params.isCurrent(timer) || params.isClosed() || !params.isHeaded()) return
+    const focused = !params.shouldDefer() && await hasFocusedPage(params.targets)
+    if (!params.isCurrent(timer) || params.isClosed() || !params.isHeaded()) return
+    if (focused || params.shouldDefer() || Date.now() - params.lastHumanActivityAtMs() < params.headedIdleTimeoutMs) {
       params.onReschedule()
       return
     }
-    params.onIdleTimeout()
-  }, delayMs)
+    await params.onIdleTimeout()
+  }).catch(() => undefined), delayMs)
   timer.unref()
   return timer
 }

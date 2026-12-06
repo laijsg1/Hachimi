@@ -155,14 +155,15 @@ export async function prepareWorkerContinuation(options: {
     },
     beforePrompt(setup) {
       executionSignal.throwIfAborted()
+      if (workerMemoryPrivacyRevision(db) !== privacy) throw new Error('worker_privacy_changed')
       if (!startWorkerDelivery(db, lease, setup)) throw new Error('worker_delivery_fence_lost')
       drained = false
     },
     onQuiescent(result) {
       unwatch?.()
       drained = result.drained
-      retrySetup = Boolean(candidate && !result.sent && result.drained && !signal.aborted)
-      if (previous && !result.sent && result.drained && workerMemoryPrivacyRevision(db) === privacy) {
+      retrySetup = Boolean((candidate || workerMemoryPrivacyRevision(db) !== privacy) && !result.sent && result.drained && !signal.aborted)
+      if (previous && !result.sent && result.drained && result.cached !== false && workerMemoryPrivacyRevision(db) === privacy) {
         restoreUnsentWorkerBinding(db, lease, previous)
         return
       }
@@ -176,7 +177,7 @@ export async function prepareWorkerContinuation(options: {
       recordWorkerQuiescence(db, lease, { ...result.setup, modelCallMs, contextTokens })
     },
   }
-  return { continuation, signal: executionSignal, unwatch, outcome: () => ({ drained, retrySetup: retrySetup ? lease : undefined }) }
+  return { continuation, signal: executionSignal, unwatch, outcome: () => ({ drained, privacyChanged: workerMemoryPrivacyRevision(db) !== privacy, retrySetup: retrySetup ? lease : undefined }) }
 }
 
 export async function prepareCompactContinuation(options: {
@@ -286,6 +287,7 @@ export async function prepareCompactContinuation(options: {
     },
     beforePrompt(setup) {
       executionSignal.throwIfAborted()
+      if (workerMemoryPrivacyRevision(db) !== privacy) throw new Error('worker_privacy_changed')
       if (!startWorkerDelivery(db, lease, setup)) throw new Error('worker_delivery_fence_lost')
       drained = false
     },
@@ -293,6 +295,10 @@ export async function prepareCompactContinuation(options: {
       unwatch()
       drained = result.drained
       retrySetup = Boolean(!result.sent && result.drained && !signal.aborted)
+      if (!result.sent && result.drained && result.cached !== false && workerMemoryPrivacyRevision(db) === privacy) {
+        restoreUnsentWorkerBinding(db, lease, previous)
+        return
+      }
       if (!result.cached || !result.drained || !result.setup || !identity.reusable || workerMemoryPrivacyRevision(db) !== privacy) return
       cached = true
       const modelCallMs = result.modelCallMs ?? previous.last_model_call_ms ?? Date.now()
@@ -309,6 +315,6 @@ export async function prepareCompactContinuation(options: {
     signal: executionSignal,
     unwatch,
     previousMcpSignature: previous.mcp_signature,
-    outcome: () => ({ drained, cached, measuredContextTokens, coldReason: setupColdReason, retrySetup: retrySetup ? lease : undefined }),
+    outcome: () => ({ drained, cached, measuredContextTokens, coldReason: setupColdReason, privacyChanged: workerMemoryPrivacyRevision(db) !== privacy, retrySetup: retrySetup ? lease : undefined }),
   }
 }

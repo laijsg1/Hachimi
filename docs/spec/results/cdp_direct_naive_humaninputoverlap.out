@@ -1,0 +1,113 @@
+Config: CdpDirectFence_Naive_HumanInputOverlap.cfg
+JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+Spec SHA256: 9a5b47235a8c5f37a5d2c19bfb417c3c09536f9f8f5bbcce52024d19968298db
+Config SHA256: 916befac1a20067fc4b23e54f812477508058938fefb0002c6612e64ee562185
+Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config CdpDirectFence_Naive_HumanInputOverlap.cfg CdpDirectFence.tla
+TLC exit: 12
+Wall time (s): 0.465
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file CdpDirectFence.tla
+Parsing file Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module CdpDirectFence
+Starting... (<timestamp>)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <timestamp>.
+Error: Invariant NoHumanInputWorkerOverlap is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ leaseState = "none"
+/\ leaseTarget = "none"
+/\ daemonFence = "open"
+/\ humanInput = [phase |-> "none", scope |-> "none"]
+/\ pendingFencedScopeId = "none"
+/\ fencedScopeId = "none"
+/\ workerPhase = [A |-> "idle", B |-> "idle"]
+/\ browserWideFence = FALSE
+/\ cdpConnected = TRUE
+/\ idleTimerArmed = FALSE
+/\ browserMode = "headless"
+
+State 2: <WorkerRequest line 32, col 3 to line 34, col 52 of module CdpDirectFence>
+/\ leaseState = "none"
+/\ leaseTarget = "none"
+/\ daemonFence = "open"
+/\ humanInput = [phase |-> "none", scope |-> "none"]
+/\ pendingFencedScopeId = "none"
+/\ fencedScopeId = "none"
+/\ workerPhase = [A |-> "waiting", B |-> "idle"]
+/\ browserWideFence = FALSE
+/\ cdpConnected = TRUE
+/\ idleTimerArmed = FALSE
+/\ browserMode = "headless"
+
+State 3: <AcquireTakeover line 50, col 3 to line 53, col 91 of module CdpDirectFence>
+/\ leaseState = "connected"
+/\ leaseTarget = "A"
+/\ daemonFence = "fenced"
+/\ humanInput = [phase |-> "none", scope |-> "none"]
+/\ pendingFencedScopeId = "none"
+/\ fencedScopeId = "A"
+/\ workerPhase = [A |-> "waiting", B |-> "idle"]
+/\ browserWideFence = FALSE
+/\ cdpConnected = TRUE
+/\ idleTimerArmed = FALSE
+/\ browserMode = "headless"
+
+State 4: <HumanVerify line 81, col 3 to line 83, col 53 of module CdpDirectFence>
+/\ leaseState = "connected"
+/\ leaseTarget = "A"
+/\ daemonFence = "fenced"
+/\ humanInput = [phase |-> "verifying", scope |-> "A"]
+/\ pendingFencedScopeId = "none"
+/\ fencedScopeId = "A"
+/\ workerPhase = [A |-> "waiting", B |-> "idle"]
+/\ browserWideFence = FALSE
+/\ cdpConnected = TRUE
+/\ idleTimerArmed = FALSE
+/\ browserMode = "headless"
+
+State 5: <Unfence line 95, col 3 to line 97, col 91 of module CdpDirectFence>
+/\ leaseState = "none"
+/\ leaseTarget = "none"
+/\ daemonFence = "open"
+/\ humanInput = [phase |-> "verifying", scope |-> "A"]
+/\ pendingFencedScopeId = "none"
+/\ fencedScopeId = "none"
+/\ workerPhase = [A |-> "waiting", B |-> "idle"]
+/\ browserWideFence = FALSE
+/\ cdpConnected = TRUE
+/\ idleTimerArmed = FALSE
+/\ browserMode = "headless"
+
+State 6: <WorkerAdmit line 37, col 3 to line 42, col 40 of module CdpDirectFence>
+/\ leaseState = "none"
+/\ leaseTarget = "none"
+/\ daemonFence = "open"
+/\ humanInput = [phase |-> "verifying", scope |-> "A"]
+/\ pendingFencedScopeId = "none"
+/\ fencedScopeId = "none"
+/\ workerPhase = [A |-> "admitted", B |-> "idle"]
+/\ browserWideFence = FALSE
+/\ cdpConnected = TRUE
+/\ idleTimerArmed = FALSE
+/\ browserMode = "headless"
+
+State 7: <HumanSend line 87, col 3 to line 92, col 53 of module CdpDirectFence>
+/\ leaseState = "none"
+/\ leaseTarget = "none"
+/\ daemonFence = "open"
+/\ humanInput = [phase |-> "sent", scope |-> "A"]
+/\ pendingFencedScopeId = "none"
+/\ fencedScopeId = "none"
+/\ workerPhase = [A |-> "admitted", B |-> "idle"]
+/\ browserWideFence = FALSE
+/\ cdpConnected = TRUE
+/\ idleTimerArmed = FALSE
+/\ browserMode = "headless"
+
+720 states generated, 246 distinct states found, 90 states left on queue.
+The depth of the complete state graph search is 7.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 6 and the 95th percentile is 4).
+Finished in 00s at (<timestamp>)

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { addAbortListener, once } from 'node:events'
 import { fileURLToPath } from 'node:url'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { runIsolatedCommand } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { toolHooksConfig } from '../src/acp/tool-hooks.ts'
 import { agyCliDir, routerTokenName } from '../src/acp/router-credentials.ts'
@@ -26,6 +26,16 @@ const denied = ['list_resources', 'read_resource', 'list_directory', 'view_file'
   'invoke_subagent', 'manage_subagents', 'send_message', 'run_workflow', 'schedule', 'ask_question']
 const payload = (name: string, hookEventName = 'PreToolUse') => JSON.stringify({
   hookEventName, toolCall: { name, args: { path: 'fixture-private-path' } }, lastUserInput: 'fixture-private-input',
+})
+
+it('reports a denied process-group cleanup through the exited child', async () => {
+  const denied = Object.assign(new Error('group cleanup denied'), { code: 'EPERM' })
+  const kill = vi.spyOn(process, 'kill').mockImplementationOnce(() => { throw denied })
+  try {
+    const child = launchAcpProcess({ executable: process.execPath, args: ['-e', ''], cwd: process.cwd() }, true)
+    await expect(child.closed).resolves.toMatchObject({ code: 0, error: denied })
+    expect(kill).toHaveBeenCalledWith(expect.any(Number), 'SIGKILL')
+  } finally { kill.mockRestore() }
 })
 
 async function runGate(role: string, input?: string | Buffer) {

@@ -533,6 +533,7 @@ it('runs /compact on hot ACP binding path, updates context tokens, and resumes c
       const threadId = created.taskThread.sessionId
       const t1 = claimTask(db, primary, 'worker', epoch, now + 1)!
 
+      let coldSeedAttempts = 0
       const executed: Array<{ path: string; text: string; mcpCount: number }> = []
       const acpSession = randomUUID()
       const identity = await cache.identity('local')
@@ -562,6 +563,14 @@ it('runs /compact on hot ACP binding path, updates context tokens, and resumes c
             }, {
               model: 'model-a', thoughtLevel: 'low', modelConfig: null, thoughtLevelConfig: null,
             })
+            if (path === 'new' && ++coldSeedAttempts === 1) {
+              // Forget between block construction and the final synchronous ACP send guard.
+              db.prepare(`INSERT INTO memory_items(id, category, fact_key, content, status, created_revision, retired_revision, created_at_ms, updated_at_ms)
+                VALUES (?, 'preference', ?, 'forgotten fact', 'forgotten', 1, 2, 1, 2)`).run(randomUUID(), randomUUID())
+              expect(() => cont.beforePrompt(setup)).toThrow('worker_privacy_changed')
+              cont.onQuiescent({ setup, sent: false, drained: true, cached: await handle.finish(undefined, false) })
+              return 'failed'
+            }
             cont.beforePrompt(setup)
             executed.push({
               path,
@@ -586,8 +595,10 @@ it('runs /compact on hot ACP binding path, updates context tokens, and resumes c
       // Seed turn establishes ready binding with 80k tokens
       const r1 = await worker.execute(t1, new AbortController().signal, { drained: true })
       expect(r1.status).toBe('completed')
+      expect(coldSeedAttempts).toBe(2)
       completeTask(db, t1, 'completed', now + 2, null, r1.reply)
-      const binding1 = db.prepare('SELECT status, estimated_context_tokens, agy_session_id FROM session_bindings').get()
+      const binding1 = db.prepare("SELECT status, estimated_context_tokens, agy_session_id FROM session_bindings WHERE status='ready'").get()
+      expect(db.prepare("SELECT agy_session_id FROM session_bindings WHERE status='invalid'").all()).toEqual([{ agy_session_id: null }])
       expect(binding1).toEqual({ status: 'ready', estimated_context_tokens: 80_000, agy_session_id: acpSession })
 
       // Hot /compact resumes the existing ACP session and reduces tokens to 12k
@@ -601,7 +612,7 @@ it('runs /compact on hot ACP binding path, updates context tokens, and resumes c
       expect(rCompact.compactNotice).toBe('已完成上下文压缩（当前约 12k tokens）')
       completeTask(db, tCompact, 'completed', now + 5, null, undefined, false, rCompact.compactNotice)
       expect(executed[1]).toEqual({ path: 'resume', text: '/compact Keep API surface', mcpCount: 0 })
-      const binding2 = db.prepare('SELECT status, estimated_context_tokens, agy_session_id FROM session_bindings').get()
+      const binding2 = db.prepare("SELECT status, estimated_context_tokens, agy_session_id FROM session_bindings WHERE status='ready'").get()
       expect(binding2).toEqual({ status: 'ready', estimated_context_tokens: 12_000, agy_session_id: acpSession })
       expect(identity.account).toBeTruthy()
 

@@ -20,7 +20,7 @@ import { interruptPendingModelUsage } from '../db/model-usage.ts'
 import { openDatabase } from '../db/database.ts'
 import { deletePushToken, registerPushToken, sweepSendingDeliveries } from '../db/outbox.ts'
 import {
-  cancelTakeoverWait, expireStaleTakeoverWaits, findTakeoverWait, listActiveTakeoverWaits,
+  rebaseTakeoverWaitsEpoch, cancelTakeoverWait, expireStaleTakeoverWaits, findTakeoverWait, listActiveTakeoverWaits,
 } from '../db/desktop-takeover.ts'
 import type { ConsumeTakeoverResult, ExpireStaleTakeoverParams } from '../db/desktop-takeover.ts'
 import { claimGateway, readDesktopControllerEpoch, getWorkerPaths, unregisterWorker } from '../db/runtime-state.ts'
@@ -71,6 +71,7 @@ function isProcessRunning(pid: number) {
     return true
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ESRCH') return false
+    if (error instanceof Error && 'code' in error && error.code === 'EPERM') return true
     throw error
   }
 }
@@ -134,6 +135,7 @@ export async function createGateway(options: GatewayOptions) {
     control: desktopControl, controllerEpoch: readDesktopControllerEpoch(db),
     transport: localDaemon ? 'screencast' : 'vnc',
     onStateChanged: revision => events.ephemeral({ type: 'desktop.updated', revision }),
+    onRebaseWaits: params => rebaseTakeoverWaitsEpoch(db, params),
     onExpireWaits: params => expireStaleTakeoverWaits(db, params),
   })
   const auth = createAuth(options.token, db)

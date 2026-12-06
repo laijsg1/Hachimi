@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { gatewayOptions } from '../src/services/gateway.ts'
-import { createDesktopControlClient, type DesktopControlEvent, type DesktopControlStatus } from '../src/services/desktop-control-client.ts'
+import { createDesktopControlClient, DesktopControlHttpError, type DesktopControlEvent, type DesktopControlStatus } from '../src/services/desktop-control-client.ts'
 import { createDesktopLease, desktopTarget, type DesktopInputGate } from '../src/services/desktop-lease.ts'
 
 it('keeps the capability disabled until the environment enables it', () => {
@@ -103,7 +103,7 @@ it('validates the verified desktop bridge independently of view-only desktop acc
 const identity = { deviceId: 'device', principalId: 'principal' }
 const address = desktopTarget('127.0.0.1:5901')
 
-async function scopedLease() {
+async function scopedLease(options: Parameters<typeof createDesktopLease>[1] = {}) {
   const control = createDesktopControlClient('http://127.0.0.1:9223/mcp')
   const main = { scopeId: 'main', label: 'main', kind: 'main' as const, ownerId: 'main', incarnation: 0,
     tabCount: 1, activeUrl: '', activeTitle: '', needsAttention: false, windowAlive: true, lastActiveAtMs: 1 }
@@ -121,7 +121,7 @@ async function scopedLease() {
   const unfence = vi.spyOn(control, 'unfence').mockImplementation(async p => ({ ...p, ok: true, lifted: true }))
   let emit!: (event: DesktopControlEvent) => void
   vi.spyOn(control, 'subscribeEvents').mockImplementation((_signal, listener) => { emit = listener; return () => {} })
-  const lease = createDesktopLease(address, { control, controllerEpoch: 9 })
+  const lease = createDesktopLease(address, { control, controllerEpoch: 9, ...options })
   await lease.startDaemonSync(new AbortController().signal)
   async function reserve() {
     const ticket = await lease.issueV2({ ...identity, mode: 'takeover' })
@@ -131,16 +131,56 @@ async function scopedLease() {
     expect(lease.consume(ticket!.ticket)).toBeUndefined()
     return grant
   }
-  return { reserve, lease, focus, unfence, emit, result }
+  return { reserve, lease, control, status, focus, unfence, reconcile: vi.spyOn(control, 'reconcile'), emit, result }
 }
+
+it('keeps the previous wait epoch until rebasing succeeds after a lost mode-switch status', async () => {
+  const expire = vi.fn(() => 0), rebase = vi.fn()
+  const f = await scopedLease({ transport: 'screencast', onExpireWaits: expire, onRebaseWaits: rebase })
+  try {
+    vi.spyOn(f.control, 'switchBrowserMode').mockResolvedValue({ ok: true, mode: 'headed', browserEpoch: 8 })
+    vi.mocked(f.control.getStatus).mockRejectedValueOnce(new Error('lost response'))
+    expect(await f.lease.switchBrowserMode('headed')).toMatchObject({ ok: false })
+    f.lease.reconcileWaits()
+    expect(expire).toHaveBeenLastCalledWith(expect.objectContaining({ browserEpoch: 7 }))
+    Object.assign(f.status, { browserEpoch: 9, daemonInstanceId: 'same-daemon', modeSwitchFromEpoch: 7 })
+    expect(await f.lease.getLiveAuthority()).toMatchObject({ connected: true, browserEpoch: 9 })
+    expect(rebase).toHaveBeenCalledWith(expect.objectContaining({ previousEpoch: 7, browserEpoch: 9 }))
+    f.lease.reconcileWaits()
+    expect(expire).toHaveBeenLastCalledWith(expect.objectContaining({ browserEpoch: 9 }))
+    rebase.mockClear()
+    Object.assign(f.status, { browserEpoch: 10, modeSwitchFromEpoch: null })
+    vi.mocked(f.control.switchBrowserMode).mockResolvedValueOnce({ ok: true, mode: 'headless', browserEpoch: 10 })
+    expect(await f.lease.switchBrowserMode('headless')).toMatchObject({ ok: true })
+    expect(rebase).not.toHaveBeenCalled()
+  } finally { f.lease.close() }
+})
 
 function socketGate() {
   const opened = Promise.withResolvers<void>()
   let open = false
   return { isOpen: () => open, open: vi.fn(() => { open = true; opened.resolve() }), close: vi.fn(() => { open = false }),
-    opened: opened.promise, releaseHeldInputs: vi.fn(), awaitCutoverMarker: vi.fn(async () => true),
+    opened: opened.promise, releaseHeldInputs: vi.fn(), latestCutover: vi.fn(() => 0),
+    awaitCutoverMarker: vi.fn<DesktopInputGate['awaitCutoverMarker']>(async () => true),
     drainServerFence: vi.fn<DesktopInputGate['drainServerFence']>().mockResolvedValue('ok') }
 }
+
+it('immediately releases a takeover aborted while its fence response was in flight', async () => {
+  const { lease, control, unfence } = await scopedLease()
+  const abort = new AbortController()
+  const fence = vi.mocked(control.fence)
+  const original = fence.getMockImplementation()!
+  fence.mockImplementationOnce(async (...args) => {
+    const reply = await original(...args)
+    abort.abort()
+    return reply
+  })
+  try {
+    expect(await lease.issueV2({ ...identity, mode: 'takeover', signal: abort.signal })).toBeUndefined()
+    expect(lease.getActiveLease()).toBeNull()
+    expect(unfence).toHaveBeenCalled()
+  } finally { lease.close() }
+})
 
 it('admits concurrent Workers and blocks new admissions throughout human takeover', async () => {
   const lease = createDesktopLease(address, { multiWorker: true })
@@ -169,11 +209,35 @@ it.each(['ok', 'unsupported', 'failed'] as const)('orders marker, %s Fence, daem
   marker.resolve(true)
   expect((await switchWindow).ok).toBe(fence !== 'failed')
   expect(gate.isOpen()).toBe(fence !== 'failed')
+  // InputGateSafety: open input belongs to the connected lease whose physical focus was acknowledged.
+  if (gate.isOpen()) {
+    expect(await f.lease.getViews()).toMatchObject({ state: 'connected', leaseId: grant.leaseId, focusedScopeId: 'target' })
+    expect(f.focus.mock.lastCall?.[0].leaseId).toBe(grant.leaseId)
+  }
   expect(f.focus).toHaveBeenCalledTimes(fence === 'failed' ? 1 : 2)
   if (fence !== 'failed') expect(f.focus.mock.lastCall?.[0]).toMatchObject({ expectedOwnerId: 'worker', expectedIncarnation: 5 })
+  expect(f.lease.manualControl()).toBe(fence !== 'failed')
   expect(f.lease.release(identity.deviceId, identity.principalId, grant.leaseId)).toBe(true)
   expect(gate.isOpen()).toBe(false)
   expect(f.unfence).toHaveBeenCalledOnce()
+  f.lease.close()
+})
+
+it('releases a WS-first cutover to a closed target and retries the exact unfence command', async () => {
+  const f = await scopedLease()
+  const grant = await f.reserve()
+  const gate = socketGate()
+  grant.attach(vi.fn(), { gate })
+  await gate.opened
+  gate.close()
+  gate.latestCutover.mockReturnValue(4)
+  f.unfence.mockRejectedValueOnce(new Error('lost response'))
+  await expect(f.lease.focusV2({ ...identity, leaseId: grant.leaseId, targetScopeId: 'closed', cutoverSeq: 4 }))
+    .resolves.toMatchObject({ ok: false, error: 'desktop_target_changed' })
+  expect(f.lease.manualControl()).toBe(false)
+  await expect.poll(() => f.unfence.mock.calls.length).toBe(2)
+  expect(f.unfence.mock.calls[1]).toEqual(f.unfence.mock.calls[0])
+  expect(gate.isOpen()).toBe(false)
   f.lease.close()
 })
 
@@ -254,5 +318,28 @@ it('closes an attachment revoked after ticket burn, and closes live input synchr
   f.emit({ type: 'cdp_disconnected', browserEpoch: 7 })
   expect(activeGate.isOpen()).toBe(false)
   expect((await f.lease.getViews()).state).toBe('none')
+  f.lease.close()
+})
+
+it('awaits an arriving WS cutover marker on HTTP-first focus to a closed target and stops unfence retry on 409', async () => {
+  const f = await scopedLease()
+  const grant = await f.reserve()
+  const gate = socketGate()
+  grant.attach(vi.fn(), { gate })
+  await gate.opened
+  let cutoverSeq = 0
+  gate.latestCutover.mockImplementation(() => cutoverSeq)
+  gate.awaitCutoverMarker.mockImplementationOnce(async (seq) => {
+    cutoverSeq = seq
+    gate.close()
+    return true
+  })
+  f.reconcile.mockClear()
+  f.unfence.mockRejectedValueOnce(new DesktopControlHttpError(409, 'stale_control_seq'))
+  await expect(f.lease.focusV2({ ...identity, leaseId: grant.leaseId, targetScopeId: 'closed', cutoverSeq: 4 }))
+    .resolves.toMatchObject({ ok: false, error: 'desktop_target_changed' })
+  expect(f.lease.manualControl()).toBe(false)
+  await expect.poll(() => f.reconcile.mock.calls.length).toBe(1)
+  expect(f.unfence).toHaveBeenCalledTimes(1)
   f.lease.close()
 })

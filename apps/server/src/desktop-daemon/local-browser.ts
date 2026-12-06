@@ -355,8 +355,14 @@ export class LocalBrowserManager {
       return this.launch(mode)
     }
     await this.closeCurrentContext()
+    const previousMode = this.mode
     this.mode = mode
-    return this.launch()
+    try {
+      return await this.launch()
+    } catch (error) {
+      this.mode = previousMode
+      throw error
+    }
   }
 
   async close(): Promise<void> {

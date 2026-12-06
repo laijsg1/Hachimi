@@ -401,9 +401,10 @@ export class DesktopVaultTransactionManager {
       if (dispatchedSubmit) {
         return { status: 'unknown_outcome', submitted: false, reason: 'submit_response_lost' }
       }
-      if (error instanceof DesktopDaemonError && ['scope_grant_revoked', 'scope_grant_mismatch', 'unknown_scope', 'target_owner_mismatch'].includes(error.code)) {
+      if (error instanceof DesktopDaemonError && ['scope_grant_revoked', 'scope_grant_mismatch', 'unknown_scope', 'target_owner_mismatch', 'target_window_closed', 'stale_ref'].includes(error.code)) {
         return { status: 'stale_context', submitted: false }
       }
+      if (error instanceof DesktopDaemonError) throw error
       throw new DesktopDaemonError('vault_fill_failed', 502)
     } finally {
       this.dispose(token)

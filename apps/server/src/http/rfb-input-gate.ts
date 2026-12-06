@@ -119,6 +119,7 @@ export interface RfbGateController {
   open(cutoverSeq?: number): void
   close(): void
   releaseHeldInputs(): void
+  latestCutover(): number
   observeCutoverMarker(cutoverSeq: number): void
   awaitCutoverMarker(cutoverSeq: number, timeoutMs?: number): Promise<boolean>
   drainServerFence(timeoutMs?: number): Promise<'ok' | 'unsupported' | 'failed'>
@@ -127,6 +128,7 @@ export interface RfbGateController {
 export function createRfbInputGate(options: {
   mode: DesktopMode
   initialOpen?: boolean
+  onCutoverTimeout?: () => void
   forwardToServer: (chunk: Buffer) => void
   forwardToClient: (chunk: Buffer) => void
 }) {
@@ -159,6 +161,7 @@ export function createRfbInputGate(options: {
   let destroyed = false
   let discardPartial = false
   let lastRequestedMarker = 0
+  let cutoverTimer: ReturnType<typeof setTimeout> | undefined
   let highestCutoverSeq = 0
   const cutoverWaiters = new Map<number, Set<() => void>>()
 
@@ -194,7 +197,8 @@ export function createRfbInputGate(options: {
   }
 
   function open(cutoverSeq?: number) {
-    if (cutoverSeq !== undefined && cutoverSeq !== highestCutoverSeq) return
+    if ((cutoverSeq ?? 0) !== highestCutoverSeq) return
+    clearTimeout(cutoverTimer)
     if (mode !== 'takeover' || destroyed || serverFramingLost) return
     if (clientBuf.length) discardPartial = true
     gateOpen = true
@@ -211,6 +215,8 @@ export function createRfbInputGate(options: {
     if (cutoverSeq <= highestCutoverSeq || destroyed) return
     close()
     highestCutoverSeq = cutoverSeq
+    clearTimeout(cutoverTimer)
+    if (options.onCutoverTimeout) cutoverTimer = setTimeout(options.onCutoverTimeout, 25_000).unref()
     for (const [targetSeq, waiters] of cutoverWaiters.entries()) {
       if (highestCutoverSeq >= targetSeq) {
         cutoverWaiters.delete(targetSeq)
@@ -645,6 +651,7 @@ export function createRfbInputGate(options: {
   }
 
   function destroy() {
+    clearTimeout(cutoverTimer)
     destroyed = true
     close()
     if (activeFence) {
@@ -667,6 +674,7 @@ export function createRfbInputGate(options: {
       open,
       close,
       releaseHeldInputs,
+      latestCutover: () => highestCutoverSeq,
       observeCutoverMarker,
       awaitCutoverMarker,
       drainServerFence,

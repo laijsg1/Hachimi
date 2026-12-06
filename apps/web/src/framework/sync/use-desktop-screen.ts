@@ -211,6 +211,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       setScreen(next)
       setWatchedScopeId(next.scopeId)
       if (mode === 'takeover') setFocus(next)
+      return true
     } catch (failure) {
       if (life.active) {
         const transport = capabilitiesRef.current.transport
@@ -240,13 +241,15 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       if (!life.active || canvas !== cutoverRef.current) return
       setFocus(result)
       canvas.resumeInput()
+      return
     } catch {
-      if (life.active) {
-        setError({ key: 'desktop.error.switchPaused' })
-        viewSync.current?.invalidate()
-      }
+      viewSync.current?.invalidate()
     } finally {
       finish(life)
+    }
+    // The gateway may already have released the lease after the WS marker.
+    if (life.active && life.leaseId === screen.leaseId && await change('view') && life.active) {
+      setError({ key: 'desktop.error.switchPaused' })
     }
   }
 

@@ -155,6 +155,7 @@ export type ScopeRecord = {
   incarnation: number
   grantGen: number
   grantActive: boolean
+  evicting?: boolean
   windowIds: Set<number>
   targetIds: Set<string>
   xids: Set<number>
@@ -196,6 +197,7 @@ export type DaemonStatusSnapshot = {
   daemonFenceOwner: number
   takeoverGen: number
   focusedScopeId: string | null
+  modeSwitchFromEpoch?: number | null
   fencedScopeId?: string | null
   browserWideFence?: boolean
   browserMode?: BrowserMode

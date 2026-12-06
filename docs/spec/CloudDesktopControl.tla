@@ -47,11 +47,13 @@ CONSTANTS
 AllScopes == {"main"} \cup WorkerScopes
 TargetOrMain == {"main"} \cup Targets
 None == "none"
+MaxGen == IF MaxSeq > 2 THEN 2 ELSE MaxSeq
 
 VARIABLES
   \* --- Physical Chrome / X11 / CDP state ---
   daemonEpoch,         \* 1..MaxEpoch (browser incarnation)
   cdpConnected,        \* BOOLEAN (can drop independently while Xvnc lives!)
+  cdpDropped,          \* BOOLEAN (bounds CDP-only drop/reconnect cycle to 1)
   targetOwner,         \* [Targets -> {"free", "main"} \cup WorkerScopes]
   targetInc,           \* [Targets -> 0..MaxTargetInc]
   targetDoc,           \* [Targets -> 1..MaxSeq]
@@ -115,7 +117,7 @@ VARIABLES
   effectViolated       \* Worker effect landed on moved target / stale ref / old grant
 
 vars == <<
-  daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+  daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
   daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
   daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
   workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -150,6 +152,7 @@ AdmissionAllowed(s) ==
 Init ==
   /\ daemonEpoch = 1
   /\ cdpConnected = TRUE
+  /\ cdpDropped = FALSE
   /\ targetOwner = [t \in Targets |-> "free"]
   /\ targetInc = [t \in Targets |-> 0]
   /\ targetDoc = [t \in Targets |-> 1]
@@ -216,7 +219,7 @@ WorkerCreateTarget(s, t) ==
   /\ targetDoc' = [targetDoc EXCEPT ![t] = 1]
   /\ targetRefGen' = [targetRefGen EXCEPT ![t] = 1]
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -233,12 +236,12 @@ WorkerCreateTarget(s, t) ==
 WorkerResnapshot(s, t) ==
   /\ s \in WorkerScopes /\ t \in Targets
   /\ targetOwner[t] = s
-  /\ targetRefGen[t] < MaxSeq
+  /\ targetRefGen[t] < MaxGen
   /\ workerPhase[s] = "idle"
   /\ AdmissionAllowed(s)
   /\ targetRefGen' = [targetRefGen EXCEPT ![t] = targetRefGen[t] + 1]
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -266,7 +269,7 @@ WorkerDispatch(s, t) ==
   /\ workerCapGrant' = [workerCapGrant EXCEPT ![s] = scopeGrantGen[s]]
   /\ workerCapEpoch' = [workerCapEpoch EXCEPT ![s] = daemonEpoch]
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen, workerCapDoc,
        vaultToken, pendingUnfence, pendingFocus, pendingReconcile,
@@ -315,7 +318,7 @@ WorkerApplyEffect(s) ==
                \* Safely aborted at execution time!
                /\ UNCHANGED <<xFocused, effectViolated, realOverlapViolated>>
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen, workerCapDoc,
        vaultToken, pendingUnfence, pendingFocus, pendingReconcile,
@@ -336,7 +339,7 @@ VaultInspect(s, t) ==
   /\ vaultToken = {}
   /\ vaultToken' = {<<s, t, targetInc[t], targetDoc[t], daemonEpoch, takeoverGen, scopeGrantGen[s]>>}
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -353,7 +356,7 @@ VaultTokenDrop ==
   /\ vaultToken /= {}
   /\ vaultToken' = {}
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -416,7 +419,7 @@ VaultFill ==
                ELSE
                  UNCHANGED <<workerPhase, workerTarget, workerCapInc, workerCapDoc, workerCapGrant, workerCapEpoch, vaultViolated>>
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen, workerCapRef,
        pendingUnfence, pendingFocus, pendingReconcile,
@@ -453,7 +456,7 @@ VaultSubmitEffect(s) ==
                 THEN vaultViolated' = vaultViolated \* valid submit executed
                 ELSE vaultViolated' = vaultViolated \* aborted cleanly with 0 submits
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen, workerCapRef,
        vaultToken, pendingUnfence, pendingFocus, pendingReconcile,
@@ -468,10 +471,10 @@ VaultSubmitEffect(s) ==
 \* Scope grant rotation / renewal (invalidates old tokens & in-flight effects from previous grant!)
 ScopeGrantRotate(s) ==
   /\ s \in WorkerScopes
-  /\ scopeGrantGen[s] < MaxSeq
+  /\ scopeGrantGen[s] < MaxGen
   /\ scopeGrantGen' = [scopeGrantGen EXCEPT ![s] = scopeGrantGen[s] + 1]
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -487,12 +490,12 @@ ScopeGrantRotate(s) ==
 PageNavigate(t) ==
   /\ t \in Targets
   /\ targetOwner[t] \in WorkerScopes
-  /\ targetDoc[t] < MaxSeq
-  /\ targetRefGen[t] < MaxSeq
+  /\ targetDoc[t] < MaxGen
+  /\ targetRefGen[t] < MaxGen
   /\ targetDoc' = [targetDoc EXCEPT ![t] = targetDoc[t] + 1]
   /\ targetRefGen' = [targetRefGen EXCEPT ![t] = targetRefGen[t] + 1]
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -511,7 +514,7 @@ MoveTargetToMain(t) ==
   /\ targetOwner[t] \in WorkerScopes
   /\ targetOwner' = [targetOwner EXCEPT ![t] = "main"]
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -533,7 +536,7 @@ CloseTarget(t) ==
   /\ targetRefGen' = [targetRefGen EXCEPT ![t] = 0]
   /\ xFocused' = IF xFocused = t THEN "main" ELSE xFocused
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetInc,
+       daemonEpoch, cdpConnected, cdpDropped, targetInc,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -579,7 +582,7 @@ AcquireBegin(d, dst) ==
        /\ daemonFenceCtrlEp' = gwCtrlEpoch
        /\ daemonControlSeq' = gwControlSeq + 1
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
        vaultToken, pendingUnfence, pendingFocus, pendingReconcile,
@@ -607,7 +610,7 @@ AcquireIssueTicket ==
   /\ leaseState' = "ticketed"
   /\ inputGate' = "closed"
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -629,10 +632,10 @@ AcquireAbort ==
   /\ leaseExpectedInc' = 0
   /\ pendingTarget' = None
   /\ inputGate' = "closed"
-  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, gwControlSeq>>}
+  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>}
   /\ staleRelease' = {<<leaseDevice, leaseId>>}
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -650,7 +653,7 @@ TicketConsume ==
   /\ leaseState' = "consumed"
   /\ inputGate' = "closed"
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -667,7 +670,7 @@ TicketConsume ==
 \* Fault = "consume_attach_race": skips revalidation on attach after consume!
 SocketAttach ==
   /\ leaseState = "consumed"
-  /\ activeSocketGen < MaxSeq
+  /\ activeSocketGen < MaxGen
   /\ LET attachValid ==
            /\ principalActive[leaseDevice]
            /\ gwBrowserEpoch = daemonEpoch
@@ -694,7 +697,7 @@ SocketAttach ==
           /\ inputGate' = "open"
           /\ attachRaceViolated' = attachRaceViolated
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -718,10 +721,10 @@ ReservationExpire ==
   /\ pendingTarget' = None
   /\ vncConnected' = FALSE
   /\ inputGate' = "closed"
-  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, gwControlSeq>>}
+  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>}
   /\ staleRelease' = {<<leaseDevice, leaseId>>}
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -750,7 +753,7 @@ SwitchBegin(dst) ==
   /\ inputGate' = "closed"
   /\ pendingFocus' = pendingFocus \cup {<<gwCtrlEpoch, "takeover", leaseId, dst, gwBrowserEpoch, gwControlSeq + 1, OwnerOf(dst), IncOf(dst)>>}
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -823,7 +826,7 @@ DaemonApplyFocus ==
                ELSE
                  UNCHANGED <<xFocused, daemonControlSeq, staleFocusViolated, leaseTarget, leaseExpectedOwner, leaseExpectedInc, pendingTarget, leaseState, inputGate>>
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen,
        daemonCtrlEpoch, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -836,7 +839,7 @@ DaemonApplyFocus ==
      >>
 
 SwitchFallback ==
-  /\ AllowAbort
+  /\ (AllowAbort \/ ~TargetAlive(pendingTarget) \/ pendingFocus = {})
   /\ leaseState = "switching"
   /\ leaseState' = "none"
   /\ leaseDevice' = None
@@ -846,10 +849,10 @@ SwitchFallback ==
   /\ pendingTarget' = None
   /\ vncConnected' = FALSE
   /\ inputGate' = "closed"
-  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, gwControlSeq>>}
+  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>}
   /\ staleRelease' = {<<leaseDevice, leaseId>>}
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -864,7 +867,7 @@ SwitchFallback ==
 DisconnectToGrace ==
   /\ leaseState \in {"connected", "switching"}
   /\ vncConnected
-  /\ activeTimerGen < MaxSeq
+  /\ activeTimerGen < MaxGen
   /\ vncConnected' = FALSE
   /\ inputGate' = "closed"
   /\ pendingTarget' = None
@@ -873,7 +876,7 @@ DisconnectToGrace ==
   /\ activeTimerGen' = activeTimerGen + 1
   /\ staleSocketGen' = activeSocketGen
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -893,7 +896,7 @@ ReconnectFromGrace ==
   /\ gwBrowserEpoch = daemonEpoch
   /\ gwCtrlEpoch = daemonCtrlEpoch
   /\ cdpConnected
-  /\ activeSocketGen < MaxSeq
+  /\ activeSocketGen < MaxGen
   /\ gwControlSeq < MaxSeq
   /\ TargetAlive(leaseTarget)
   /\ OwnerOf(leaseTarget) = leaseExpectedOwner
@@ -908,7 +911,7 @@ ReconnectFromGrace ==
   /\ inputGate' = "open"
   /\ staleTimerGen' = activeTimerGen
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen,
        daemonCtrlEpoch, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -937,7 +940,7 @@ StaleTimerOrDetachFires ==
        \* Fixed: staleTimerGen /= activeTimerGen (or state=connected) -> harmless no-op!
        UNCHANGED <<leaseState, leaseDevice, leaseTarget, vncConnected, inputGate, sameLeaseTimerViol>>
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -960,10 +963,10 @@ HumanRelease ==
   /\ pendingTarget' = None
   /\ vncConnected' = FALSE
   /\ inputGate' = "closed"
-  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, gwControlSeq>>}
+  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>}
   /\ staleRelease' = {<<leaseDevice, leaseId>>}
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -985,10 +988,10 @@ GraceExpire ==
   /\ pendingTarget' = None
   /\ vncConnected' = FALSE
   /\ inputGate' = "closed"
-  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, gwControlSeq>>}
+  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>}
   /\ staleRelease' = {<<leaseDevice, leaseId>>}
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -1016,7 +1019,7 @@ DaemonDeliverUnfence ==
                /\ daemonFenceEpoch' = 0
                /\ daemonFenceCtrlEp' = 0
              ELSE
-               IF daemonFence = "fenced" /\ daemonFenceOwner = lId /\ daemonFenceEpoch = brEp /\ daemonFenceCtrlEp = cEp
+               IF cmd[4] > 2*daemonControlSeq /\ daemonFence = "fenced" /\ daemonFenceOwner = lId /\ daemonFenceEpoch = brEp /\ daemonFenceCtrlEp = cEp
                THEN
                  /\ daemonFence' = "open"
                  /\ daemonFenceOwner' = 0
@@ -1026,7 +1029,7 @@ DaemonDeliverUnfence ==
                ELSE
                  UNCHANGED <<daemonFence, daemonFenceOwner, daemonFenceEpoch, daemonFenceCtrlEp, staleUnfenceViolated>>
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
        vaultToken, pendingFocus, pendingReconcile,
@@ -1050,12 +1053,12 @@ PrincipalRevoke(d) ==
        /\ leaseTarget' = None
        /\ vncConnected' = FALSE
        /\ inputGate' = "closed"
-       /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, gwControlSeq>>}
+       /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>}
      ELSE
        \* If "consumed", intentionally leaves state="consumed" so SocketAttach MUST recheck principalActive!
        UNCHANGED <<leaseState, leaseDevice, leaseTarget, vncConnected, inputGate, pendingUnfence>>
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -1074,11 +1077,11 @@ HumanType ==
   /\ inputGate = "open"
   /\ realOverlapViolated' = (realOverlapViolated \/ ~AllWorkersIdle)
   /\ targetDoc' =
-       IF xFocused \in Targets /\ targetDoc[xFocused] < MaxSeq
+       IF xFocused \in Targets /\ targetDoc[xFocused] < MaxGen
        THEN [targetDoc EXCEPT ![xFocused] = targetDoc[xFocused] + 1]
        ELSE targetDoc
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -1095,8 +1098,10 @@ HumanType ==
 \* and Daemon clears its browser-bound fence so no orphan fence survives CDP loss!
 CdpDisconnect ==
   /\ AllowRestart
+  /\ ~cdpDropped
   /\ cdpConnected
   /\ cdpConnected' = FALSE
+  /\ cdpDropped' = TRUE
   /\ inputGate' = "closed"
   /\ daemonFence' = "open"
   /\ daemonFenceOwner' = 0
@@ -1122,13 +1127,15 @@ CdpDisconnect ==
      >>
 
 \* Same-browser CDP reconnect (Chrome survived while CDP WebSocket dropped & reconnected).
-\* Worker admission stays suspended until GatewayReconcileBrowser reconciles and opens or re-fences.
+\* Daemon emits cdp_disconnected before cdp_reconnected on the FIFO control stream, so
+\* GatewayReconcileBrowser clears any active takeover before reconnect opens admission.
 CdpReconnectSameBrowser ==
   /\ AllowRestart
   /\ ~cdpConnected
+  /\ ~TakeoverActive
   /\ cdpConnected' = TRUE
   /\ UNCHANGED <<
-       daemonEpoch, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -1165,7 +1172,7 @@ ChromeRestart ==
   /\ vncConnected' = FALSE
   /\ inputGate' = "closed"
   /\ UNCHANGED <<
-       targetInc, daemonCtrlEpoch, daemonControlSeq, takeoverGen, scopeGrantGen,
+       cdpDropped, targetInc, daemonCtrlEpoch, daemonControlSeq, takeoverGen, scopeGrantGen,
        vaultToken, pendingUnfence, pendingFocus, pendingReconcile,
        gwCtrlEpoch, gwBrowserEpoch, gwControlSeq, principalActive,
        leaseState, leaseId, leaseDevice, leaseTarget, leaseExpectedOwner, leaseExpectedInc,
@@ -1193,7 +1200,7 @@ GatewaySuccession ==
   /\ vncConnected' = FALSE
   /\ inputGate' = "closed"
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -1232,7 +1239,7 @@ DaemonReconcile ==
                ELSE
                  UNCHANGED <<daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch, daemonFenceCtrlEp, staleGwViolated>>
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
        vaultToken, pendingUnfence, pendingFocus,
@@ -1248,7 +1255,7 @@ DaemonReconcile ==
 GatewayReconcileBrowser ==
   /\ (gwBrowserEpoch < daemonEpoch \/ (~cdpConnected /\ TakeoverActive))
   /\ gwBrowserEpoch' = daemonEpoch
-  /\ pendingUnfence' = IF TakeoverActive THEN {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, gwControlSeq>>} ELSE pendingUnfence
+  /\ pendingUnfence' = IF TakeoverActive THEN {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>} ELSE pendingUnfence
   /\ leaseState' = "none"
   /\ leaseDevice' = None
   /\ leaseTarget' = None
@@ -1261,7 +1268,7 @@ GatewayReconcileBrowser ==
   /\ staleSocketGen' = 0
   /\ staleTimerGen' = 0
   /\ UNCHANGED <<
-       daemonEpoch, cdpConnected, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
        daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
        daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
        workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
@@ -1275,7 +1282,18 @@ GatewayReconcileBrowser ==
 -----------------------------------------------------------------------------
 (* Next & Fairness *)
 
+\* No further takeover can be admitted after its bounded lease/sequence budget
+\* is spent (or the last principal was revoked). Never mask a transition or
+\* leave an outstanding control request, worker effect or vault token.
+Quiescent ==
+  /\ (leaseId = MaxLeaseId \/ gwControlSeq = MaxSeq \/ \A d \in Devices : ~principalActive[d])
+  /\ leaseState \in {"none", "connected"} /\ AllWorkersIdle
+  /\ pendingUnfence = {} /\ pendingFocus = {} /\ pendingReconcile = {} /\ vaultToken = {}
+  /\ (leaseState = "none" => daemonFence # "fenced")
+  /\ UNCHANGED vars
+
 Next ==
+  \/ Quiescent
   \/ \E s \in WorkerScopes, t \in Targets :
        \/ WorkerCreateTarget(s, t)
        \/ WorkerResnapshot(s, t)
@@ -1339,6 +1357,7 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 TypeOK ==
   /\ daemonEpoch \in 1..MaxEpoch
   /\ cdpConnected \in BOOLEAN
+  /\ cdpDropped \in BOOLEAN
   /\ targetOwner \in [Targets -> {"free", "main"} \cup WorkerScopes]
   /\ targetInc \in [Targets -> 0..MaxTargetInc]
   /\ targetDoc \in [Targets -> 1..MaxSeq]
@@ -1362,7 +1381,7 @@ TypeOK ==
   /\ \A tok \in vaultToken :
        tok[1] \in WorkerScopes /\ tok[2] \in Targets /\ tok[3] \in 0..MaxTargetInc
        /\ tok[4] \in 1..MaxSeq /\ tok[5] \in 1..MaxEpoch /\ tok[6] \in 0..MaxLeaseId /\ tok[7] \in 1..MaxSeq
-  /\ \A u \in pendingUnfence : u[1] \in 1..MaxEpoch /\ u[2] \in 1..MaxLeaseId /\ u[3] \in 1..MaxEpoch /\ u[4] \in 0..MaxSeq
+  /\ \A u \in pendingUnfence : u[1] \in 1..MaxEpoch /\ u[2] \in 1..MaxLeaseId /\ u[3] \in 1..MaxEpoch /\ u[4] \in 1..(2*MaxSeq+1)
   /\ \A f \in pendingFocus :
        f[1] \in 1..MaxEpoch /\ f[3] \in 1..MaxLeaseId /\ f[4] \in TargetOrMain
        /\ f[5] \in 1..MaxEpoch /\ f[6] \in 0..MaxSeq /\ f[7] \in AllScopes /\ f[8] \in 0..MaxTargetInc

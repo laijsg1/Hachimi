@@ -300,7 +300,7 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
     expect(discovered).toHaveLength(24)
     expect(localDaemon.isRunning()).toBe(false)
 
-    await localDaemon.ensureStarted(AbortSignal.timeout(10_000))
+    await localDaemon.control.getStatus(AbortSignal.timeout(10_000))
     expect(localDaemon.isRunning()).toBe(true)
     await localDaemon.updateDeniedPorts([8787, 9999], ['192.168.1.99'])
     expect(localDaemon.getDeniedPorts().has(9999)).toBe(true)
@@ -553,6 +553,7 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
     const fakeManager = {
       profileDir: path.join(dir, 'profile'),
       getMode: () => currentMode,
+      getContext: () => currentSession.context,
       launch: vi.fn(async () => ({
         context: currentSession.context as never,
         instanceId: currentSession.instanceId,
@@ -576,12 +577,17 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
 
     const controller = new DesktopScopeController({
       localBrowser: fakeManager,
-      lazyStart: false,
+      lazyStart: true,
       files: new DesktopFileHandoff({ stateDir: dir, humanDownloadsDir: path.join(dir, 'Downloads') }),
     })
     cleanups.push(() => controller.close())
     await controller.start()
 
+    expect(controller.getStatus().browserEpoch).toBe(0)
+    const reconcile = controller.controlReconcile({ controllerEpoch: 1 })
+    const concurrent = controller.ensureBrowserReady()
+    await Promise.all([reconcile, concurrent])
+    expect(fakeManager.launch).toHaveBeenCalledTimes(1)
     expect(controller.getBrowserMode()).toBe('headless')
     expect(controller.getStatus().browserEpoch).toBe(1)
     expect(controller.isDownloadStagingReady()).toBe(false)
@@ -600,5 +606,16 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
     expect(switched).toEqual({ mode: 'headed', browserEpoch: 2 })
     expect(controller.getBrowserMode()).toBe('headed')
     expect(createdUrls).toContain('https://example.com/active')
+    const scope = await controller.activateScope({ scopeId: 'lost', ownerId: 'worker', label: 'Lost window', grantGen: 1 })
+    const incarnation = scope.incarnation
+    vi.mocked(fakeManager.switchMode).mockRejectedValueOnce(new Error('launch failed'))
+    await expect(controller.switchBrowserMode('headless')).rejects.toThrow('launch failed')
+    expect(controller.getStatus()).toMatchObject({ cdpState: 'reconnecting', browserWideFence: false })
+    const changes = vi.fn()
+    controller.events.on('event', changes)
+    await controller.switchBrowserMode('headless')
+    expect(controller.getStatus()).toMatchObject({ cdpState: 'connected', browserMode: 'headless', modeSwitchFromEpoch: null })
+    expect(scope.incarnation).toBeGreaterThan(incarnation)
+    expect(changes).toHaveBeenCalledWith(expect.objectContaining({ type: 'views_changed', browserEpoch: controller.getBrowserEpoch() }))
   })
 })

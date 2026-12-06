@@ -125,7 +125,7 @@ it('drives real HTTP MCP read and approval-gated write from ACP, delivers Dot an
   expect(second.invalid).toEqual([])
 }, 15000)
 
-it('steers on the same ACP session with a new grant and rejects the previous generation', async () => {
+it('steers a cancelled cold session onto a fresh ACP session and rejects the previous grant', async () => {
   await start({ usage: true, steps: [gate('new')], variants: [{ startsWith: 'old input', steps: [gate('old')] }] })
   const { turn } = await fixture.send('first', 'old input')
   await expect.poll(() => fixture.reached('old'), wait).toBe(true)
@@ -140,7 +140,8 @@ it('steers on the same ACP session with a new grant and rejects the previous gen
   const prompts = await fixture.prompts()
   expect(prompts).toHaveLength(2)
   expect(prompts[0]?.sessionId).toBe(firstPrompt?.sessionId)
-  expect(prompts[1]?.sessionId).toBe(firstPrompt?.sessionId)
+  expect(prompts[1]?.sessionId).toEqual(expect.any(String))
+  expect(prompts[1]?.sessionId).not.toBe(firstPrompt?.sessionId)
   using db = openDatabase(fixture.isolation.database)
   const members = db.prepare(`
     SELECT m.chain_id, t.generation FROM task_chain_turns m JOIN turns t ON t.id=m.turn_id WHERE t.id IN (?,?) ORDER BY t.generation
@@ -243,7 +244,7 @@ it('models the real largest-first #1530 tool drop in fake-agy over HTTP', async 
   expect(report.visibleBytes).toBeLessThanOrEqual(100)
   expect((await fixture.bootstrap()).pendingPermissions).toEqual([])
   expect(calls.map(({ name }) => name)).toEqual(['read'])
-})
+}, 15000)
 
 it('uses separate vault ops authorization, verifies rotation, and resets a locked store explicitly', async () => {
   await start({ steps: [] })

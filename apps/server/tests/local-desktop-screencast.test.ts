@@ -11,6 +11,8 @@ import { openDatabase } from '../src/db/database.ts'
 import { DesktopFileHandoff } from '../src/desktop-daemon/file-handoff.ts'
 import { createDesktopDaemonServer } from '../src/desktop-daemon/http-server.ts'
 import type { LocalBrowserManager } from '../src/desktop-daemon/local-browser.ts'
+import { evictIdleWorkerScopesHelper } from '../src/desktop-daemon/scope-helpers.ts'
+import { DesktopDaemonError } from '../src/desktop-daemon/scope-types.ts'
 import { DesktopScopeController } from '../src/desktop-daemon/scope-controller.ts'
 import { DesktopScreencastHub } from '../src/desktop-daemon/screencast.ts'
 import { DesktopVaultTransactionManager } from '../src/desktop-daemon/vault-tx.ts'
@@ -33,7 +35,7 @@ function createMockLocalBrowserEnv() {
   const pagesByTargetId = new Map<string, {
     targetId: string
     windowId: number
-    cdp: EventEmitter & { send: ReturnType<typeof vi.fn>; detach: ReturnType<typeof vi.fn> }
+    cdp: EventEmitter & { send: ReturnType<typeof vi.fn<(method: string, params?: Record<string, unknown>) => Promise<unknown>>>; detach: ReturnType<typeof vi.fn> }
     page: EventEmitter & {
       isClosed: () => boolean
       url: () => string
@@ -266,6 +268,16 @@ describe('Phase 3: scope-level takeover, screencast fanout, /ws/browser & capabi
     await targetB.page.goto('https://example.com/b')
 
     const vaultTx = new DesktopVaultTransactionManager(controller)
+    for (const [code, status] of [['desktop_fenced_for_human_takeover', 423], ['request_aborted', 499], ['cdp_disconnected', 503], ['target_owner_mismatch', 409]] as const) {
+      const params = { scopeId: 'scope-b', grantGen: 1, signal: new AbortController().signal }
+      const token = await vaultTx.inspect(params)
+      const admission = vi.spyOn(controller, 'runInScope').mockRejectedValueOnce(new DesktopDaemonError(code, status))
+      const filled = vaultTx.fill({ ...params, tokenId: token.tokenId, expectedOrigin: 'https://example.com',
+        fields: { username: 'u', password: 'p', submitSelector: 'button' } })
+      if (code === 'target_owner_mismatch') await expect(filled).resolves.toMatchObject({ status: 'stale_context' })
+      else await expect(filled).rejects.toMatchObject({ code, status })
+      admission.mockRestore()
+    }
     const tokenB = await vaultTx.inspect({ scopeId: 'scope-b', grantGen: 1, signal: new AbortController().signal })
     const tokenA = await vaultTx.inspect({ scopeId: 'scope-a', grantGen: 1, signal: new AbortController().signal })
 
@@ -307,11 +319,34 @@ describe('Phase 3: scope-level takeover, screencast fanout, /ws/browser & capabi
     })
     expect(fillB.status).toBe('filled')
 
+    vi.useFakeTimers()
+    const busy = Promise.withResolvers<void>()
+    const entered = Promise.withResolvers<void>()
+    const runningB = controller.runInScope('scope-b', 1, abortA.signal, async () => {
+      entered.resolve()
+      await busy.promise
+    })
+    await entered.promise
+    const switching = controller.controlFocus({
+      controllerEpoch: 0, controlSeq: 2, browserEpoch: 1, leaseId: 10, targetScopeId: 'scope-b',
+    })
+    const timeout = expect(switching).rejects.toMatchObject({ code: 'worker_drain_timeout' })
+    await vi.advanceTimersByTimeAsync(10_000)
+    await timeout
+    busy.resolve()
+    await runningB
+    await controller.controlFocus({
+      controllerEpoch: 0, controlSeq: 3, browserEpoch: 1, leaseId: 10, targetScopeId: 'scope-a',
+    })
+    expect(scopeARan).toBe(false)
+    expect(controller.isScopeFenced('scope-b')).toBe(false)
+    vi.useRealTimers()
+
     // Switching focus to Scope B wakes Scope A waiters and fences Scope B;
     // Scope A's Vault token was invalidated by Scope A takeover.
     await controller.controlFocus({
       controllerEpoch: 0,
-      controlSeq: 2,
+      controlSeq: 4,
       browserEpoch: 1,
       leaseId: 10,
       targetScopeId: 'scope-b',
@@ -332,8 +367,20 @@ describe('Phase 3: scope-level takeover, screencast fanout, /ws/browser & capabi
     })
     expect(fillA).toMatchObject({ status: 'stale_context', reason: 'takeover_occurred' })
 
-    await controller.controlUnfence({ controllerEpoch: 0, controlSeq: 3, browserEpoch: 1, leaseId: 10 })
+    await controller.controlUnfence({ controllerEpoch: 0, controlSeq: 5, browserEpoch: 1, leaseId: 10 })
     expect(controller.isScopeFenced('scope-b')).toBe(false)
+
+    const closing = Promise.withResolvers<void>()
+    scopeB.lastActiveAtMs = 0
+    const eviction = evictIdleWorkerScopesHelper({
+      scopes: new Map([[scopeB.scopeId, scopeB]]), scopeIdleTtlMs: 60_000, maxWorkerScopes: 16,
+      protectedFromEviction: () => false, closeScopeWindows: () => closing.promise,
+      files: new DesktopFileHandoff({ stateDir: dir, humanDownloadsDir: path.join(dir, 'Downloads') }),
+    })
+    await expect(controller.runInScope(scopeB.scopeId, 1, abortA.signal, async () => 'ran'))
+      .rejects.toMatchObject({ code: 'scope_grant_mismatch' })
+    closing.resolve()
+    await eviction
   })
 
   it('auto-reverts headed mode to headless after idle timeout and releases browserWideFence', async () => {
@@ -364,12 +411,48 @@ describe('Phase 3: scope-level takeover, screencast fanout, /ws/browser & capabi
     await Promise.resolve()
     expect(resumed).toBe(false)
 
-    // Advance 10 minutes to trigger automatic switch back to headless.
+    const main = controller.getTarget(await controller.verifyHumanTarget(controller.getScope('main')!))!
+    const send = vi.mocked(main.cdp.send)
+    send.mockResolvedValueOnce({ result: { type: 'boolean', value: true } })
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(controller.getBrowserMode()).toBe('headed')
+    expect(send).toHaveBeenCalledWith('Runtime.evaluate', expect.objectContaining({ expression: 'document.hasFocus()' }))
+    await controller.controlFence({ controllerEpoch: 0, browserEpoch: headed.browserEpoch, controlSeq: 1, leaseId: 7, targetScopeId: 'main' })
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(controller.getBrowserMode()).toBe('headed')
+    await controller.controlUnfence({ controllerEpoch: 0, browserEpoch: headed.browserEpoch, controlSeq: 2, leaseId: 7 })
+    // Both the lease and native page focus are now gone.
     await vi.advanceTimersByTimeAsync(10 * 60_000)
     expect(await waitingOp).toBe('done')
     expect(controller.getBrowserMode()).toBe('headless')
     expect(controller.isBrowserWideFence()).toBe(false)
     expect(controller.isScopeFenced('scope-w')).toBe(false)
+  })
+
+  it.each([
+    ['back', 'Page.getNavigationHistory', 'Page.navigateToHistoryEntry'],
+    ['copy', 'Page.createIsolatedWorld', 'Runtime.evaluate'],
+    ['reload', 'Browser.getWindowForTarget', 'Page.reload'],
+  ] as const)('rechecks human control before the last %s command', async (kind, during, mutation) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hachimi-input-cutover-'))
+    cleanups.push(() => fs.rm(dir, { recursive: true, force: true }))
+    const { manager, pagesByTargetId } = createMockLocalBrowserEnv()
+    const controller = new DesktopScopeController({ localBrowser: manager, files: new DesktopFileHandoff({ stateDir: dir }) })
+    cleanups.push(() => controller.close())
+    const hub = new DesktopScreencastHub(controller)
+    cleanups.push(() => hub.close())
+    await controller.start()
+    const control = { leaseId: 1, controllerEpoch: 0, browserEpoch: 1 }
+    const fenced = await controller.controlFence({ ...control, targetScopeId: 'main', controlSeq: 1 })
+    const send = pagesByTargetId.get(fenced.boundTargetId!)!.cdp.send
+    const original = send.getMockImplementation()!
+    send.mockClear().mockImplementation(async (method, params) => {
+      if (method === during) await controller.controlUnfence({ ...control, controlSeq: 2 })
+      return original(method, params)
+    })
+    await expect(hub.dispatchHumanInput({ ...control, scopeId: 'main', targetId: fenced.boundTargetId!, action: { kind } }))
+      .rejects.toMatchObject({ code: 'fence_owner_mismatch' })
+    expect(send.mock.calls.map(call => call[0])).not.toContain(mutation)
   })
 
   it('forbids 404 fallback to browser_evaluate when strictVaultTransaction is true', async () => {
@@ -422,6 +505,7 @@ describe('Phase 3: scope-level takeover, screencast fanout, /ws/browser & capabi
     await controller.activateScope({ scopeId: 'worker-retained', ownerId: 'w-ret', label: 'Retained', grantGen: 1 })
     const retainedScope = controller.getScope('worker-retained')!
     const retainedTarget = await controller.ensureWorkerWindow(retainedScope)
+    const retainedIncarnation = retainedScope.incarnation
     await controller.revokeScope({ scopeId: 'worker-retained', grantGen: 1, closeWindows: false })
     expect(retainedScope.grantActive).toBe(false)
 
@@ -445,6 +529,20 @@ describe('Phase 3: scope-level takeover, screencast fanout, /ws/browser & capabi
     expect(mainTargetRecord.cdp.send.mock.calls.filter((call) => call[0] === 'Page.stopScreencast')).toHaveLength(0)
     unsub2()
     expect(mainTargetRecord.cdp.send.mock.calls.filter((call) => call[0] === 'Page.stopScreencast')).toHaveLength(1)
+
+    const start = Promise.withResolvers<void>()
+    const starting = Promise.withResolvers<void>()
+    const send = mainTargetRecord.cdp.send.getMockImplementation()!
+    mainTargetRecord.cdp.send.mockImplementation(async (...args) => {
+      if (args[0] === 'Page.startScreencast') { starting.resolve(); await start.promise }
+      return send(...args)
+    })
+    const failedSubscribers = [1, 2].map(() => screencastHub.subscribe({ scopeId: 'main' }, vi.fn()))
+    const failures = Promise.all(failedSubscribers.map(wait => expect(wait).rejects.toThrow('start failed')))
+    await starting.promise
+    start.reject(new Error('start failed'))
+    await failures
+    mainTargetRecord.cdp.send.mockImplementation(send)
 
     // Wire gateway lease + HTTP/WS server with /ws/browser and /api/desktop/capabilities.
     const db = openDatabase(':memory:')
@@ -552,6 +650,34 @@ describe('Phase 3: scope-level takeover, screencast fanout, /ws/browser & capabi
       check()
     })
 
+    const blocked = Promise.withResolvers<never>()
+    const dispatch = vi.spyOn(control, 'dispatchInput').mockImplementationOnce(() => blocked.promise)
+    const moves = [1, 2, 3].map(x => ({ kind: 'mouse', type: 'mouseMoved', x, y: 0 }))
+    const acks = [80, 81, 82, 83].map(seq => waitForWsMessage(takeoverWs, m => m.type === 'input_result' && m.seq === seq))
+    for (const [index, action] of [{ kind: 'insert_text', text: 'first' }, ...moves].entries()) {
+      takeoverWs.send(JSON.stringify({ type: 'input', seq: 80 + index, action }))
+    }
+    await Promise.all(acks.slice(1, 3))
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    blocked.reject(new Error('one input failed'))
+    expect(await acks[0]).toMatchObject({ ok: false })
+    expect(await acks[3]).toMatchObject({ ok: true })
+    expect(dispatch.mock.calls[1]?.[0].action).toEqual(moves.at(-1))
+    const delayed = Promise.withResolvers<Awaited<ReturnType<typeof control.dispatchInput>>>()
+    dispatch.mockImplementationOnce(() => delayed.promise)
+    const queued = waitForWsMessage(takeoverWs, m => m.type === 'input_result' && m.seq === 85)
+    const received = waitForWsMessage(takeoverWs, m => m.type === 'error' && m.code === 'invalid_json')
+    for (const seq of [84, 85]) takeoverWs.send(JSON.stringify({ type: 'input', seq, action: { kind: 'reload' } }))
+    takeoverWs.send('{')
+    await received
+    const priorCalls = dispatch.mock.calls.length
+    const expiredLease = vi.spyOn(lease, 'getActiveLease').mockReturnValue(null)
+    delayed.resolve({ ok: true })
+    expect(await queued).toMatchObject({ ok: false, error: 'desktop_lease_not_ready' })
+    expect(dispatch.mock.calls).toHaveLength(priorCalls)
+    expiredLease.mockRestore()
+    dispatch.mockRestore()
+
     takeoverWs.send(JSON.stringify({ type: 'input', seq: 10, action: { kind: 'insert_text', text: '中文输入' } }))
     expect(await waitForWsMessage(takeoverWs, (m) => m.type === 'input_result' && m.seq === 10)).toEqual({
       type: 'input_result', seq: 10, ok: true,
@@ -619,6 +745,8 @@ describe('Phase 3: scope-level takeover, screencast fanout, /ws/browser & capabi
       headers: { authorization: 'Bearer owner-secret', 'content-type': 'application/json' },
       body: JSON.stringify({ mode: 'headed' }),
     })
+    expect(controller.getScope(retainedScope.scopeId)?.incarnation).toBe(retainedIncarnation)
+    expect(controller.listViews().find(view => view.scopeId === retainedScope.scopeId)?.windowAlive).toBe(true)
     expect(modeRes.status).toBe(200)
     expect(desktopBrowserModeResponseSchema.parse(await modeRes.json())).toEqual({ mode: 'headed', browserEpoch: 2 })
   })

@@ -117,7 +117,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     if ('recall' in grant.binding) return dispatchRecall(db, vault, grant.binding, message)
     if ('handback' in grant.binding) return dispatchHandback(db, grants, grant, grant.binding, message)
     if ('tools' in grant.binding) return dispatchWorkbench(grant, grant.binding, message, grants.valid, permissions)
-    if ('acquire' in grant.binding) return dispatchDesktop(grant, grant.binding, message, grants.valid, db, vault)
+    if ('acquire' in grant.binding) return dispatchDesktop(grant, grant.binding, message, grants.valid, db, vault, ctx.events)
     if (method === 'tools/list') {
       const tools = catalog.get(grant.binding.connectedAccountId)
       return { tools: grant.binding.grantedTools.map((name) => toolDefinition(tools!.get(name)!)) }

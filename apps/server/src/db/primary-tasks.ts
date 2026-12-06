@@ -1,3 +1,4 @@
+import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
 import { readTurnSteps } from './turn-steps.ts'
 import { ensureTaskChain, taskChainSchemaAvailable, unlockedTaskChain } from './task-chains.ts'
 import { insertTakeoverWaitInTransaction, supersedeTakeoverWaits } from './desktop-takeover-ops.ts'
@@ -348,6 +349,9 @@ export function completeTask(
     const takeoverWaitCreated = status === 'completed' && takeoverWait
       ? insertTakeoverWaitInTransaction(db, result.task, takeoverWait, now)
       : false
+    if (takeoverWaitCreated && supervisorSchemaAvailable(db)) {
+      db.prepare("DELETE FROM task_thread_supervisor_jobs WHERE source_turn_id = ? AND status = 'pending'").run(task.id)
+    }
     return { ...result, takeoverWaitCreated }
   })
 }

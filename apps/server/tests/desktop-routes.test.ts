@@ -49,7 +49,7 @@ it('routes legacy and scoped requests and publishes lease changes only to v2 sub
     const grant = desktop.consume(ticket.ticket)
     if (grant?.mode !== 'takeover') throw new Error('Expected takeover ticket')
     const gate = { isOpen: () => true, open: vi.fn(), close: vi.fn(), releaseHeldInputs: vi.fn(),
-      awaitCutoverMarker: vi.fn(async () => true), drainServerFence: async () => 'ok' as const }
+      latestCutover: vi.fn(() => 0), awaitCutoverMarker: vi.fn(async () => true), drainServerFence: async () => 'ok' as const }
     grant.attach(vi.fn(), { gate })
     const focus = { ...device, scopeId: 'main', leaseId: grant.leaseId, expectedOwnerId: 'main', expectedIncarnation: 0, cutoverSeq: 1 }
     expect((await request('focus', { ...focus, deviceId: 'other' })).status).toBe(409)
