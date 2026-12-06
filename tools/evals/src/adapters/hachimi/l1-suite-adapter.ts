@@ -102,6 +102,8 @@ export function liveL1Attempt(activeRuntime: () => Promise<AgyRuntime>): L1Attem
                     kind: 'extract_to_surprise',
                     watchCount: result.extractToSurpriseChains[0].watchCount,
                     persistedAnchor: result.extractToSurpriseChains[0].persistedAnchor,
+                    baselinePublished: result.extractToSurpriseChains[0].baselinePublished,
+                    negativePublished: result.extractToSurpriseChains[0].negativePublished,
                     positiveInsight: result.extractToSurpriseChains[0].positiveInsight,
                   }
                   : null

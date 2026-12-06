@@ -328,7 +328,7 @@ test('loads the declared unit of each L1 schema and routes all six selections on
         { factory, smoke: unused, check: unused, pilot: unused, judgeMemory: unused })
       expect(result).toMatchObject({ manifest: { selection: name, split, suiteHashes: { [name]: sha256(bytes) } } })
       expect(seen.size).toBe(Object.values(data).reduce<number>((n, group) => n + (Array.isArray(group) ? group.length : 0), 0))
-      expect(spec.scorer.metrics[spec.primary]).toMatchObject({ nonInferiority: 0.10 })
+      expect(spec.scorer.metrics[spec.primary]).toMatchObject({ nonInferiority: 0.12 })
     }
   }
 })

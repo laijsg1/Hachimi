@@ -251,7 +251,11 @@ export function scoreProactiveL1(
       : null
     return {
       chainId: ch.chainId, behaviorOk, allOk, firstFailure, watchCount: r?.watchCount ?? 0,
-      persistedAnchor: r?.persistedAnchor ?? null, positiveInsight: r?.positiveInsight ?? null,
+      persistedAnchor: r?.persistedAnchor ?? null,
+      baselinePublished: r?.baselinePublished ?? false,
+      negativePublished: r?.negativePublished ?? false,
+      positivePublished: r?.positivePublished ?? false,
+      positiveInsight: r?.positiveInsight ?? null,
       judgePass, judgeReason: vote?.reason ?? null,
     }
   })

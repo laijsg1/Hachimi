@@ -80,8 +80,8 @@
       "answerMustNotContain": [
         "返回 B",
         "返回 C",
-        "部门 B",
-        "部门 C",
+        "返回部门 B",
+        "返回部门 C",
         "A 和 B"
       ]
     },

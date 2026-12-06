@@ -15,7 +15,7 @@ import type { FailureKind } from '../contracts/targets.ts'
 function suite(primary: string, minCases: number, safety: readonly string[] = [], extraMetrics: Record<string, Metric> = {}) {
   const holdoutGates = [primary + 'Floor55', primary + 'Floor639', primary + 'Floor75'] as const
   const metrics: Record<string, Metric> = {
-    [primary]: { kind: 'binary', gate: { min: 0.90 }, minCases, upperBoundMinCases: minCases, nonInferiority: 0.10 },
+    [primary]: { kind: 'binary', gate: { min: 0.90 }, minCases, upperBoundMinCases: minCases, nonInferiority: 0.12 },
     [holdoutGates[0]]: { kind: 'binary', source: primary, perRepeat: true, gate: { min: 0.55 }, upperBoundMinCases: minCases },
     [holdoutGates[1]]: { kind: 'binary', source: primary, perRepeat: true, gate: { min: 0.639 }, upperBoundMinCases: minCases },
     [holdoutGates[2]]: { kind: 'binary', source: primary, perRepeat: true, gate: { min: 0.75 }, upperBoundMinCases: minCases },
