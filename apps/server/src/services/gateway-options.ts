@@ -84,6 +84,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   bindHost?: string
   opsPort?: number
   vpsProvision?: VpsProvisionRunner
+  updaterSocket?: string
   agyAuth?: AgyAuthOptions
 }
 
@@ -143,6 +144,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     },
     localMode, bindHost, opsPort, gatewayPort: Number(env.HACHIMI_PORT ?? 8787), agyAuth: agyAuthOptions(env),
     vpsProvision: vpsProvisionEnabled ? vpsProvisionRunner(env, isolated) : undefined,
+    updaterSocket: env.HACHIMI_UPDATER_SOCKET?.trim() || undefined,
     localWorker, localAgyHome: env.HACHIMI_AGY_HOME,
     publicOrigin: env.HACHIMI_PUBLIC_ORIGIN,
     projectRoots: env.HACHIMI_PROJECT_ROOTS ?? (!isolated && localMode && process.platform === 'darwin' ? '/' : undefined),

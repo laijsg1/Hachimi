@@ -1,0 +1,18 @@
+[Unit]
+Description=Hachimi Online Updater Service
+Requires=hachimi-updater.socket
+After=hachimi-updater.socket
+
+[Service]
+Type=simple
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LANG=C.UTF-8
+ExecStart=/usr/bin/env node /opt/hachimi/deploy/hachimi-updater.mjs
+TimeoutStopSec=30s
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/opt/hachimi /var/lib/hachimi/updater /var/lib/hachimi/gateway
+ProtectHome=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressAllow=localhost
+IPAddressDeny=any
