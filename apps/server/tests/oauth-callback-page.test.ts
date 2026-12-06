@@ -37,7 +37,9 @@ describe('oauthCallback page', () => {
     })
     closers.push(server.close)
 
-    const response = await fetch(server.url + '?state=test_state_value&code=abc')
+    const response = await fetch(server.url + '?state=test_state_value&code=abc', {
+      headers: { 'accept-language': 'zh-CN,zh;q=0.9' },
+    })
     const html = await response.text()
     const style = extractStyle(html)
 
@@ -73,7 +75,9 @@ describe('oauthCallback page', () => {
     closers.push(server.close)
 
     const payload = '<script>alert(1)</script>'
-    const response = await fetch(server.url + '?state=' + encodeURIComponent(payload) + '&error=access_denied')
+    const response = await fetch(server.url + '?state=' + encodeURIComponent(payload) + '&error=access_denied', {
+      headers: { 'accept-language': 'zh-CN' },
+    })
     const html = await response.text()
     const style = extractStyle(html)
 
@@ -98,5 +102,20 @@ describe('oauthCallback page', () => {
     expect(html).not.toContain('access_denied')
     expect(html).not.toContain('apps_oauth_callback_invalid')
     expect(html).not.toMatch(/<script|https?:\/\/|data:|\sstyle=/iu)
+  })
+
+  test('renders localized English pixel-cat callback page for English Accept-Language', async () => {
+    const server = await startCallbackServer(async () => {})
+    closers.push(server.close)
+
+    const response = await fetch(server.url + '?state=en_test&code=ok', {
+      headers: { 'accept-language': 'en-US,en;q=0.9' },
+    })
+    const html = await response.text()
+    expect(response.status).toBe(200)
+    expect(html).toContain('<html lang="en">')
+    expect(html).toContain('<title>App Authorization Complete</title>')
+    expect(html).toContain('You can close this page and return to Hachimi.')
+    expect(html).toContain('class="mascot mascot-success"')
   })
 })
