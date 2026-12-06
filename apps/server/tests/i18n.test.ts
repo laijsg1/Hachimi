@@ -5,7 +5,7 @@ import { createServer as createTcpServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { answerApns, localApns } from '../../../tools/hachimi-ctl/tests/support/apns.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { latestVersion } from '../src/db/migrations.ts'
@@ -13,7 +13,6 @@ import { claimDelivery, insertOutbox, listPushTokens, registerPushToken } from '
 import { createSession } from '../src/db/sessions.ts'
 import { oauthCallback, oauthCallbackPath } from '../src/http/apps.ts'
 import { createRestHandler } from '../src/http/rest.ts'
-import { vpsProvisionPath, vpsProvisionRoute } from '../src/http/vps-provision.ts'
 import { createApnsClient } from '../src/push/apns.ts'
 import { dispatchPush } from '../src/push/dispatch.ts'
 import { createGateway } from '../src/services/gateway.ts'
@@ -329,47 +328,6 @@ describe('server i18n (Slice 3)', () => {
       expect(createOptions.headers.get('access-control-allow-headers')).toBe('authorization, content-type, accept-language')
     } finally {
       await f.close()
-    }
-
-    const vpsRunner = vi.fn(async () => 'unused')
-    const vpsServer = createHttpServer((req, res) => {
-      void vpsProvisionRoute(req, res, vpsRunner)
-    })
-    vpsServer.listen(0, '127.0.0.1')
-    await once(vpsServer, 'listening')
-    const addr = vpsServer.address()
-    if (!addr || typeof addr === 'string') throw new Error('Missing VPS listener')
-    const vpsUrl = `http://127.0.0.1:${addr.port}`
-
-    try {
-      const foreignOrigin = await fetch(vpsUrl + vpsProvisionPath, {
-        method: 'POST',
-        headers: {
-          origin: 'https://evil.example',
-          'content-type': 'application/json',
-          'x-hachimi-local': 'provision-vps',
-          'accept-language': 'en-US',
-        },
-        body: JSON.stringify({ host: '203.0.113.7', user: 'ubuntu', port: 22, keyPath: '~/.ssh/id_ed25519' }),
-      })
-      expect(foreignOrigin.status).toBe(404)
-      expect(foreignOrigin.headers.get('access-control-allow-origin')).toBeNull()
-      expect(await foreignOrigin.json()).toEqual({ error: 'Resource not found' })
-
-      const missingHeader = await fetch(vpsUrl + vpsProvisionPath, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'accept-language': 'en-US',
-        },
-        body: JSON.stringify({}),
-      })
-      expect(missingHeader.status).toBe(403)
-      expect(await missingHeader.json()).toEqual({ error: 'Invalid request origin' })
-      expect(vpsRunner).not.toHaveBeenCalled()
-    } finally {
-      vpsServer.closeAllConnections()
-      await new Promise<void>((resolve) => vpsServer.close(() => resolve()))
     }
   })
 

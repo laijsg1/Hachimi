@@ -426,7 +426,6 @@ export async function createGateway(options: GatewayOptions) {
       if (!desktop || desktop.transport !== 'screencast') return undefined
       return desktop.switchBrowserMode(mode, signal)
     },
-    vpsProvision: options.vpsProvision,
     vpsUpdater,
     localMode: options.localMode === true,
     localDesktop: localDaemon && desktopStateDir && desktopSocketPath

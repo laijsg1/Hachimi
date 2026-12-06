@@ -1,0 +1,68 @@
+name: macOS & iOS Build Check
+
+on:
+  workflow_dispatch:
+  # Uncomment once repository visibility is switched to Public:
+  # pull_request:
+  #   branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  macos-desktop:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @hachimi/desktop bundle:node -- --arch arm64
+      - run: pnpm --filter @hachimi/desktop exec tauri build --config src-tauri/tauri.release.conf.json --bundles app
+      - name: Verify bundled Node 24 and clean gateway resources
+        run: |
+          set -euo pipefail
+          APP="apps/desktop/src-tauri/target/release/bundle/macos/Hachimi.app"
+          test -d "$APP"
+          test -x "$APP/Contents/Helpers/node"
+          NODE_VER="$("$APP/Contents/Helpers/node" -v)"
+          echo "Bundled node version: $NODE_VER"
+          test "$NODE_VER" = "v24.11.1"
+          test -z "$(find "$APP/Contents/Resources/gateway" -name '.local-browsers')"
+          test ! -e "$APP/Contents/Resources/gateway/deploy/vps-source.tar.gz"
+
+  ios-build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Select latest Xcode
+        run: |
+          set -euo pipefail
+          LATEST_XCODE="$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)"
+          echo "Selecting Xcode: $LATEST_XCODE"
+          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          xcodebuild -version
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @hachimi/web ios:sync
+      - name: Build unsigned iOS Release app
+        run: |
+          xcodebuild \
+            -project apps/web/ios/App/App.xcodeproj \
+            -target App \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_IDENTITY="" \
+            build

@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "tauri dev",
-    "bundle:gateway": "node bundle-gateway.mjs && cd ../.. && bash deploy/package-vps-source.sh apps/desktop/dist/gateway/deploy/vps-source.tar.gz",
+    "bundle:gateway": "node bundle-gateway.mjs",
+    "bundle:node": "node bundle-node.mjs",
     "build": "tauri build"
   },
   "devDependencies": {

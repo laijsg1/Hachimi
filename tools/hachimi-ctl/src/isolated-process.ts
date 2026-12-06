@@ -65,7 +65,6 @@ export type IsolatedServerOptions = {
   fakeWireLog?: string
   localMode?: boolean
   localDesktop?: boolean
-  vpsPairingFile?: string
   isolated?: boolean
   localAgyHome?: string
   requireAgyProfile?: boolean
@@ -101,7 +100,6 @@ export async function startIsolatedServer(
     HACHIMI_BROKER_PORT: options.brokerPort?.toString(),
     HACHIMI_DATABASE: isolation.database,
     HACHIMI_AGY: isolation.executable,
-    HACHIMI_TEST_VPS_PAIRING_FILE: options.vpsPairingFile,
     HACHIMI_LOCAL_MODE: options.localMode || (options.localDesktop === true && options.vncPort === undefined) ? '1' : undefined,
     HACHIMI_AGY_HOME: options.localAgyHome,
     FAKE_AGY_REQUIRE_PROFILE: options.requireAgyProfile ? '1' : undefined,

@@ -1,15 +1,19 @@
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { useI18n } from '../framework/i18n/index.ts'
-import { pairingDeviceName } from '../framework/native/platform.ts'
+import { inCapacitor, isMobilePairing, pairingDeviceName } from '../framework/native/platform.ts'
 import { hasNativePairingScanner, scanNativePairingCode } from '../framework/native/pairing-scanner.ts'
 import { parsePairingInput } from '../framework/sync/pairing-api.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import type { useConversation } from '../framework/sync/use-conversation.ts'
-import { usePairingOptions } from '../framework/sync/use-vps-provision.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { ConnectionStatus } from './ConnectionStatus.tsx'
 import { PairingScanner } from '../framework/components/PairingScanner.tsx'
-import { VpsProvisionForm } from './VpsProvisionForm.tsx'
+
+function subscribeViewport(update: () => void) {
+  const viewport = globalThis.matchMedia?.('(max-width: 600px)')
+  viewport?.addEventListener('change', update)
+  return () => viewport?.removeEventListener('change', update)
+}
 
 type View = ReturnType<typeof useConversation>
 
@@ -125,12 +129,11 @@ export function PairedRemoteCard({ label, serverUrl, status, pending, onUnpair }
 export function RemotePairing({ view }: { view: View }) {
   const { t } = useI18n()
   const { authRevoked, remoteProfile, status, isDesktop } = view
-  const { mobile, provisionAvailable } = usePairingOptions(isDesktop, !remoteProfile || authRevoked)
-  const [tab, setTab] = useState<'provision' | 'code' | null>(null)
+  const mobileViewport = useSyncExternalStore(subscribeViewport, isMobilePairing, () => false)
+  const mobile = !isDesktop && (inCapacitor() || mobileViewport)
   const [deviceName, setDeviceName] = useState(() => pairingDeviceName(isDesktop))
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const mode = provisionAvailable && !mobile ? tab ?? 'provision' : 'code'
 
   async function changePairing(operation: () => Promise<string | null>) {
     if (pending) return null
@@ -158,15 +161,8 @@ export function RemotePairing({ view }: { view: View }) {
       ) : (
         <>
           {authRevoked && <p role="alert" className="settings-row text-destructive">{t('errors.authRevoked')}</p>}
-          {provisionAvailable && !mobile && (
-            <div className="settings-mode-switch mb-2" role="group" aria-label={t('pairing.methodAria')}>
-              <button type="button" aria-pressed={mode === 'provision'} onClick={() => { setTab('provision'); setError(null) }}>{t('pairing.tab.provision')}</button>
-              <button type="button" aria-pressed={mode === 'code'} onClick={() => { setTab('code'); setError(null) }}>{t('pairing.tab.code')}</button>
-            </div>
-          )}
-          {mode === 'provision' ? <VpsProvisionForm deviceName={deviceName} setDeviceName={setDeviceName} pair={pair} />
-            : <PairingCodeForm mobile={mobile} deviceName={deviceName} setDeviceName={setDeviceName}
-              pending={pending} pair={(bundle) => changePairing(() => pair(bundle))} />}
+          <PairingCodeForm mobile={mobile} deviceName={deviceName} setDeviceName={setDeviceName}
+            pending={pending} pair={(bundle) => changePairing(() => pair(bundle))} />
         </>
       )}
       {error && <p role="alert" className="mt-2 px-3 text-sm text-destructive">{error}</p>}

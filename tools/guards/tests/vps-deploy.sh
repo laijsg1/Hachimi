@@ -7,9 +7,6 @@ for script in deploy/pair-vps.sh deploy/setup-vps.sh deploy/start-desktop.sh dep
     test -x "$script"
 done
 bash -n deploy/setup-agy-sandbox.sh
-bash -n deploy/provision-vps-remote.sh
-bash -n deploy/package-vps-source.sh
-grep -Fq -- '--no-same-permissions' deploy/provision-vps-remote.sh
 grep -Fq -- '--chmod=go-w' deploy/setup-vps.sh
 grep -Fq 'chmod -R go-w /opt/hachimi/deploy' deploy/setup-vps.sh
 grep -Fq '/var/lib/hachimi/workspace/.hachimi-worker' deploy/systemd/hachimi-gw.service

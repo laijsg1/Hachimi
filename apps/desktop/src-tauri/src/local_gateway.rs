@@ -2,10 +2,11 @@ use crate::agy_install::find_agy;
 use crate::command_output::{capture_stderr, format_startup_error};
 use crate::i18n::{Locale, LocaleState};
 use crate::keychain::{ensure_vault_keys, gateway_token};
-use crate::network::{detect_lan_ipv4, find_tool, nvm_nodes};
+use crate::network::{detect_lan_ipv4, executable, find_tool, nvm_nodes};
 use crate::tailscale::{TailscaleState, TailscaleStatus};
 use serde::{Deserialize, Serialize};
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder};
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -282,6 +283,42 @@ fn update_endpoints(info: &mut LocalGatewayInfo) {
     info.lan_origin = info.allow_lan.then(detect_lan_ipv4).flatten().map(|ip| format!("http://{ip}:{port}"));
 }
 
+fn bundled_node_candidate(exe: &Path) -> Option<PathBuf> {
+    Some(exe.parent()?.parent()?.join("Helpers/node"))
+}
+
+fn executable_candidate(path: PathBuf) -> Option<PathBuf> {
+    path.canonicalize().ok().filter(|resolved| executable(resolved))
+}
+
+fn resolve_node_binary(
+    explicit_node: Option<PathBuf>,
+    current_exe: Option<PathBuf>,
+    fallback: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    explicit_node
+        .and_then(executable_candidate)
+        .or_else(|| {
+            current_exe
+                .as_deref()
+                .and_then(bundled_node_candidate)
+                .and_then(executable_candidate)
+        })
+        .or_else(fallback)
+}
+
+fn build_gateway_path(node: &Path, inherited_path: &OsStr, home: &Path) -> OsString {
+    env::join_paths(
+        node.parent()
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain(env::split_paths(inherited_path))
+            .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
+            .chain([".cargo/bin", ".local/bin", "Library/pnpm"].map(|dir| home.join(dir))),
+    )
+    .unwrap_or_else(|_| inherited_path.to_os_string())
+}
+
 fn launch(app: &AppHandle, allow_lan: bool, locale: Locale) -> Result<ManagedGateway, String> {
     let home = app.path().home_dir().map_err(|_| locale.pick("无法定位用户目录", "Unable to locate home directory"))?;
     let root = home.join("Library/Application Support/Hachimi");
@@ -298,18 +335,18 @@ fn launch(app: &AppHandle, allow_lan: bool, locale: Locale) -> Result<ManagedGat
     while ops_token == bearer_token {
         ops_token = token()?;
     }
-    let node = find_tool("HACHIMI_NODE", "node", nvm_nodes(&home))
-        .ok_or(locale.pick("找不到 Node.js", "Node.js not found"))?;
+    let node = resolve_node_binary(
+        env::var_os("HACHIMI_NODE").map(PathBuf::from),
+        env::current_exe().ok(),
+        || find_tool("HACHIMI_NODE", "node", nvm_nodes(&home)),
+    )
+    .ok_or(locale.pick("找不到 Node.js", "Node.js not found"))?;
     let agy = find_agy(&home);
     let entry = gateway_entry(app)
         .ok_or(locale.pick("找不到本地网关入口", "Local gateway entry point not found"))?;
     let host = if allow_lan { "0.0.0.0" } else { "127.0.0.1" };
     let inherited_path = env::var_os("PATH").unwrap_or_default();
-    let path = env::join_paths(env::split_paths(&inherited_path)
-        .chain(node.parent().map(Path::to_path_buf))
-        .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
-        .chain([".cargo/bin", ".local/bin", "Library/pnpm"].map(|dir| home.join(dir))))
-        .unwrap_or(inherited_path);
+    let path = build_gateway_path(&node, &inherited_path, &home);
     let mut command = Command::new(node);
     let host_settings = ["HACHIMI_PROJECT_EXECUTION_VERIFIED", "HACHIMI_PROJECT_ROOTS", "HACHIMI_PROJECT_RUNTIME",
         "HACHIMI_ROUTER_VERIFIED", "HACHIMI_ROUTER_VERIFIED_FINGERPRINT",
@@ -491,15 +528,21 @@ pub async fn get_local_gateway_status(
 #[cfg(test)]
 mod tests {
     use super::{
-        explicit_proxy_environment, extract_iana_from_zoneinfo_path, read_ready_line, ready_port,
-        resolve_default_composio_broker_url, resolve_default_stt_broker_url, resolve_heartbeat_time_zone,
-        DEFAULT_COMPOSIO_BROKER_URL, DEFAULT_STT_BROKER_URL,
+        build_gateway_path, explicit_proxy_environment, extract_iana_from_zoneinfo_path, read_ready_line,
+        ready_port, resolve_default_composio_broker_url, resolve_default_stt_broker_url,
+        resolve_heartbeat_time_zone, resolve_node_binary, DEFAULT_COMPOSIO_BROKER_URL,
+        DEFAULT_STT_BROKER_URL,
     };
     use crate::command_output::{format_startup_error, push_stderr_line};
     use crate::i18n::Locale;
     use std::collections::{HashMap, VecDeque};
-    use std::path::Path;
+    use std::env;
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn resolves_default_composio_broker_url_unless_explicit_or_isolated() {
@@ -681,5 +724,62 @@ mod tests {
         assert!(!formatted.contains("line 5\n"));
         assert!(formatted.contains("line 6\n"));
         assert!(formatted.ends_with("line 25"));
+    }
+
+    #[test]
+    fn node_discovery_prefers_explicit_env_then_bundled_helper_then_fallback() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = env::temp_dir().join(format!("hachimi-node-discovery-{}-{stamp}", std::process::id()));
+        let explicit = root.join("override/node");
+        let exe = root.join("Hachimi.app/Contents/MacOS/Hachimi");
+        let bundled = root.join("Hachimi.app/Contents/Helpers/node");
+        let fallback = root.join("fallback/node");
+        for path in [&explicit, &exe, &bundled, &fallback] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"#!/bin/sh\n").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let explicit_canon = explicit.canonicalize().unwrap();
+        let bundled_canon = bundled.canonicalize().unwrap();
+        let fallback_canon = fallback.canonicalize().unwrap();
+
+        assert_eq!(
+            resolve_node_binary(Some(explicit.clone()), Some(exe.clone()), || Some(fallback_canon.clone())),
+            Some(explicit_canon)
+        );
+        assert_eq!(
+            resolve_node_binary(None, Some(exe.clone()), || Some(fallback_canon.clone())),
+            Some(bundled_canon)
+        );
+
+        fs::set_permissions(&bundled, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            resolve_node_binary(None, Some(exe.clone()), || Some(fallback_canon.clone())),
+            Some(fallback_canon.clone())
+        );
+
+        fs::remove_file(&bundled).unwrap();
+        assert_eq!(
+            resolve_node_binary(None, Some(exe), || Some(fallback_canon.clone())),
+            Some(fallback_canon)
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gateway_path_prepends_node_parent_before_inherited_path() {
+        let node = PathBuf::from("/Applications/Hachimi.app/Contents/Helpers/node");
+        let inherited = OsStr::new("/usr/bin:/bin");
+        let home = PathBuf::from("/Users/example");
+        let built = build_gateway_path(&node, inherited, &home);
+        let entries: Vec<PathBuf> = env::split_paths(&built).collect();
+        assert_eq!(entries.first().map(PathBuf::as_path), Some(Path::new("/Applications/Hachimi.app/Contents/Helpers")));
+        assert!(entries.iter().position(|p| p == Path::new("/Applications/Hachimi.app/Contents/Helpers"))
+            < entries.iter().position(|p| p == Path::new("/usr/bin")));
     }
 }

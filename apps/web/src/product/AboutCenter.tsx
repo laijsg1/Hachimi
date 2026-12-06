@@ -4,6 +4,7 @@ import { useDataConsent } from '../framework/data-consent.ts'
 import { useI18n } from '../framework/i18n/index.ts'
 import type { MessageKey } from '../framework/i18n/index.ts'
 import { useAppVersion } from '../framework/native/app-version.ts'
+import { desktopRuntime } from '../framework/native/desktop-runtime.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { PRIVACY_POLICY_URL, dataSharingItems } from './DataConsentGate.tsx'
@@ -25,11 +26,61 @@ const licenseNotices: ReadonlyArray<MessageKey> = [
   'settings.about.notice.shells',
 ]
 
+type UpdateStatus =
+  | { kind: 'upToDate' }
+  | { kind: 'available'; version: string; notes: string | null }
+  | { kind: 'unconfigured' }
+  | { kind: 'error'; message: string }
+
 export function AboutCenter({ onWithdrawConsent }: { onWithdrawConsent: () => Promise<void> | void }) {
   const { t } = useI18n()
   const { withdrawalPersistFailed } = useDataConsent()
   const version = useAppVersion()
+  const desktop = desktopRuntime()
   const [withdrawing, setWithdrawing] = useState(false)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [installingUpdate, setInstallingUpdate] = useState(false)
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null)
+
+  async function handleCheckUpdate() {
+    if (checkingUpdate || installingUpdate) return
+    if (!desktop.checkAppUpdate) {
+      setUpdateStatus({ kind: 'unconfigured' })
+      return
+    }
+    setCheckingUpdate(true)
+    setUpdateStatus(null)
+    try {
+      const result = await desktop.checkAppUpdate()
+      if (!result.configured) {
+        setUpdateStatus({ kind: 'unconfigured' })
+      } else if (result.available && result.version) {
+        setUpdateStatus({ kind: 'available', version: result.version, notes: result.notes })
+      } else {
+        setUpdateStatus({ kind: 'upToDate' })
+      }
+    } catch (error) {
+      setUpdateStatus({ kind: 'error', message: error instanceof Error ? error.message : '' })
+    } finally {
+      setCheckingUpdate(false)
+    }
+  }
+
+  async function handleInstallUpdate() {
+    if (installingUpdate || checkingUpdate) return
+    if (!desktop.installAppUpdate) {
+      setUpdateStatus({ kind: 'unconfigured' })
+      return
+    }
+    setInstallingUpdate(true)
+    try {
+      await desktop.installAppUpdate()
+    } catch (error) {
+      setUpdateStatus({ kind: 'error', message: error instanceof Error ? error.message : '' })
+    } finally {
+      setInstallingUpdate(false)
+    }
+  }
 
   async function handleWithdraw() {
     if (withdrawing) return
@@ -56,6 +107,31 @@ export function AboutCenter({ onWithdrawConsent }: { onWithdrawConsent: () => Pr
             </div>
           </div>
         </div>
+        {desktop.isDesktop && (
+          <div className="settings-row flex-wrap">
+            <div className="grid min-w-0 flex-1 basis-52 gap-0.5">
+              <span className="text-sm">{t('settings.about.update.label')}</span>
+              {updateStatus && (
+                <p role={updateStatus.kind === 'error' ? 'alert' : 'status'}
+                  className={`text-xs ${updateStatus.kind === 'error' ? 'text-destructive' : 'text-muted-foreground'}`}>
+                  {updateStatus.kind === 'upToDate' && t('settings.about.update.upToDate')}
+                  {updateStatus.kind === 'available' && t('settings.about.update.available', { version: updateStatus.version })}
+                  {updateStatus.kind === 'unconfigured' && t('settings.about.update.unconfigured')}
+                  {updateStatus.kind === 'error' && (updateStatus.message || t('settings.about.update.error'))}
+                </p>
+              )}
+            </div>
+            {updateStatus?.kind === 'available' ? (
+              <Button type="button" size="sm" disabled={installingUpdate} onClick={() => void handleInstallUpdate()}>
+                {installingUpdate ? t('settings.about.update.installing') : t('settings.about.update.install')}
+              </Button>
+            ) : (
+              <Button type="button" variant="secondary" size="sm" disabled={checkingUpdate} onClick={() => void handleCheckUpdate()}>
+                {checkingUpdate ? t('settings.about.update.checking') : t('settings.about.update.check')}
+              </Button>
+            )}
+          </div>
+        )}
       </section>
 
       <section aria-labelledby="about-links">

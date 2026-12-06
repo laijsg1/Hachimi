@@ -243,52 +243,6 @@ test.describe('R5 Cloud Desktop', () => {
   })
 })
 
-test.describe('Mac VPS 配置', () => {
-  test.skip(({ isMobile }) => isMobile, 'Mac VPS 配置')
-
-  test('VPS provisioning and redemption survive Settings dismissal', async ({ page, gateway }, info) => {
-    const { pairing } = await gateway.createPairing({ label: 'R5 background VPS', role: 'owner' })
-  await page.addInitScript((bundle) => {
-    let profile: RemoteProfileSecret | null = null
-    localStorage.setItem('hachimi.preferences', JSON.stringify({ runtimeMode: 'remote' }))
-    window.__HACHIMI_DESKTOP_RUNTIME__ = {
-      isDesktop: true,
-      async startLocalGateway() { throw new Error('未在本机模式') },
-      async stopLocalGateway() {},
-      async getLocalGatewayStatus() { return null },
-      async readRemoteProfile() { return profile },
-      async writeRemoteProfile(next) { profile = next },
-      async deleteRemoteProfile() { profile = null },
-      async openExternalUrl() {},
-      async provisionVps(_input, progress) {
-        progress('installing')
-        await new Promise<void>((resolve) => { Reflect.set(window, 'finishProvision', resolve) })
-        return bundle
-      },
-    }
-  }, pairing)
-  await page.goto('/')
-  await acceptConsent(page)
-  await page.getByRole('button', { name: '立即配对' }).click()
-  const settings = page.getByRole('dialog', { name: '通用' })
-  const close = settings.getByRole('button', { name: '关闭', exact: true })
-  await settings.getByLabel('VPS IP / 主机').fill('vps.example')
-  await settings.getByLabel('SSH 密钥路径').fill('/tmp/fixture.pem')
-  await settings.getByRole('button', { name: '自动配置并连接' }).click()
-  await expect(settings.getByRole('status', { name: '' }).getByText('正在部署 Hachimi')).toBeVisible()
-  await close.click()
-  await expect(settings).toHaveCount(0)
-  await navigate(page, '通用')
-  await expect(settings.getByText('正在部署 Hachimi')).toBeVisible()
-  await page.screenshot({ path: info.outputPath('r5-provision-reopened.png') })
-  await close.click()
-  await page.evaluate(() => (Reflect.get(window, 'finishProvision') as () => void)())
-  await waitForConnected(page)
-  await navigate(page, '通用')
-    await expect(settings.getByText('R5 background VPS', { exact: true })).toBeVisible()
-  })
-})
-
 test('pauses, resumes, trial-runs and deletes reminders and routines', async ({ page, gateway }) => {
   await openDot(page, gateway)
   const { session } = primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap')).json())

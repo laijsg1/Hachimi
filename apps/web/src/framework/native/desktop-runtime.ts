@@ -1,6 +1,13 @@
-import type { SupportedLocale, VpsProvisionRequest, VpsProvisionStage } from '@hachimi/protocol'
+import type { SupportedLocale } from '@hachimi/protocol'
 import { t } from '../i18n/index.ts'
 import { inTauri } from './platform.ts'
+
+export type AppUpdateInfo = {
+  configured: boolean
+  available: boolean
+  version: string | null
+  notes: string | null
+}
 
 export type RemoteProfileSecret = {
   origin: string
@@ -34,9 +41,9 @@ export interface DesktopRuntime {
   startLocalGateway(allowLan: boolean): Promise<LocalGatewayInfo>
   installAgy?(onProgress: (message: string) => void): Promise<LocalGatewayInfo>
   setupTailscale?(): Promise<LocalGatewayInfo>
-  provisionVps?(request: VpsProvisionRequest, onProgress: (stage: VpsProvisionStage) => void): Promise<string>
+  checkAppUpdate?(): Promise<AppUpdateInfo>
+  installAppUpdate?(): Promise<void>
   pickDirectory?(): Promise<string | null>
-  pickSshKey?(): Promise<string | null>
   saveDownloadFile?(fileName: string, bytesBase64: string): Promise<string | null>
   stopLocalGateway(): Promise<void>
   getLocalGatewayStatus(): Promise<LocalGatewayInfo | null>
@@ -71,9 +78,9 @@ export function desktopRuntime(): DesktopRuntime {
     startLocalGateway: (allowLan) => invoke('start_local_gateway', { allowLan }),
     installAgy: (onProgress) => invokeWithProgress('install_agy', onProgress),
     setupTailscale: () => invoke('setup_tailscale'),
-    provisionVps: (request, onProgress) => invokeWithProgress('provision_vps', onProgress, { request }),
+    checkAppUpdate: () => invoke<AppUpdateInfo>('check_app_update'),
+    installAppUpdate: () => invoke<void>('install_app_update'),
     pickDirectory: () => invoke('pick_directory'),
-    pickSshKey: () => invoke('pick_ssh_key'),
     saveDownloadFile: (fileName, bytesBase64) => inTauri() ? invoke<string>('save_download_file', { fileName, bytesBase64 }) : Promise.resolve(null),
     stopLocalGateway: () => invoke('stop_local_gateway'),
     getLocalGatewayStatus: () => invoke('get_local_gateway_status'),

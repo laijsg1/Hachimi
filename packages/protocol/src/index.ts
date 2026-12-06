@@ -12,9 +12,6 @@ export * from './routines.ts'
 export * from './pairing.ts'
 export * from './agy-auth.ts'
 export * from './agy-usage.ts'
-
-export * from './vps-provision.ts'
-
 export * from './ambient.ts'
 export * from './task-threads.ts'
 export * from './task-panel.ts'

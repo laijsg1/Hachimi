@@ -24,8 +24,6 @@ import type { TurnV2 } from '@hachimi/protocol'
 import { createOutboundHttp } from '../security/outbound-http.ts'
 import { defaultRouterReserveMiB } from './memory-budget.ts'
 import type { MemorySample } from './memory-budget.ts'
-import { vpsProvisionRunner } from './vps-provision.ts'
-import type { VpsProvisionRunner } from './vps-provision.ts'
 import type { RouterPlatform } from './gateway-router.ts'
 
 export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
@@ -88,7 +86,6 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   publicOrigin?: string
   bindHost?: string
   opsPort?: number
-  vpsProvision?: VpsProvisionRunner
   updaterSocket?: string
   agyAuth?: AgyAuthOptions
 }
@@ -100,8 +97,6 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   const isolated = env.HACHIMI_ISOLATED === '1' || fakeAgy !== undefined
   const workspace = env.HACHIMI_WORKSPACE ?? process.cwd()
   const localMode = env.HACHIMI_LOCAL_MODE === '1'
-  const vpsProvisionEnabled = (localMode || env.HACHIMI_VPS_PROVISION_ENABLED === '1')
-    && (!isolated || Boolean(env.HACHIMI_TEST_VPS_PAIRING_FILE))
   const localWorker = localMode && Boolean(env.HACHIMI_AGY) && !env.HACHIMI_EXECUTOR_SOCKET && !env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET
   const bindHost = env.HACHIMI_BIND_HOST ?? '127.0.0.1'
   if (bindHost !== '127.0.0.1' && !(bindHost === '0.0.0.0' && localMode && env.HACHIMI_ALLOW_LAN === '1')) {
@@ -148,7 +143,6 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
       contextTokens: env.HACHIMI_WORKER_CACHE_CONTEXT_TOKENS === undefined ? undefined : Number(env.HACHIMI_WORKER_CACHE_CONTEXT_TOKENS),
     },
     localMode, bindHost, opsPort, gatewayPort: Number(env.HACHIMI_PORT ?? 8787), agyAuth: agyAuthOptions(env),
-    vpsProvision: vpsProvisionEnabled ? vpsProvisionRunner(env, isolated) : undefined,
     updaterSocket: env.HACHIMI_UPDATER_SOCKET?.trim() || undefined,
     localWorker, localAgyHome: env.HACHIMI_AGY_HOME,
     publicOrigin: env.HACHIMI_PUBLIC_ORIGIN,

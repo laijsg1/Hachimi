@@ -1,0 +1,273 @@
+name: Release macOS
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      unsigned_rehearsal:
+        description: 'Build unsigned .app and .dmg rehearsal artifacts (no signing or release)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    permissions:
+      contents: read
+    outputs:
+      rehearsal: ${{ steps.mode.outputs.rehearsal }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Validate release mode, tag version, and required signing secrets
+        id: mode
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_PRIVATE_KEY: ${{ secrets.APPLE_API_KEY_PRIVATE_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            REHEARSAL=false
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            CONF_VERSION="$(node -p "JSON.parse(require('node:fs').readFileSync('apps/desktop/src-tauri/tauri.conf.json','utf8')).version")"
+            if [ "$TAG_VERSION" != "$CONF_VERSION" ]; then
+              echo "Error: tag version '$TAG_VERSION' does not match tauri.conf.json version '$CONF_VERSION'." >&2
+              exit 1
+            fi
+            echo "version=$CONF_VERSION" >> "$GITHUB_OUTPUT"
+          elif [ "${{ inputs.unsigned_rehearsal }}" = "true" ]; then
+            REHEARSAL=true
+            CONF_VERSION="$(node -p "JSON.parse(require('node:fs').readFileSync('apps/desktop/src-tauri/tauri.conf.json','utf8')).version")"
+            echo "version=$CONF_VERSION" >> "$GITHUB_OUTPUT"
+          else
+            REHEARSAL=false
+            CONF_VERSION="$(node -p "JSON.parse(require('node:fs').readFileSync('apps/desktop/src-tauri/tauri.conf.json','utf8')).version")"
+            echo "version=$CONF_VERSION" >> "$GITHUB_OUTPUT"
+          fi
+          echo "rehearsal=$REHEARSAL" >> "$GITHUB_OUTPUT"
+
+          if [ "$REHEARSAL" = "false" ]; then
+            missing=()
+            for key in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_KEY APPLE_API_KEY_PRIVATE_KEY APPLE_API_ISSUER TAURI_SIGNING_PRIVATE_KEY TAURI_UPDATER_PUBKEY; do
+              if [ -z "${!key:-}" ]; then
+                missing+=("$key")
+              fi
+            done
+            if [ "${#missing[@]}" -gt 0 ]; then
+              echo "Error: signed release requires all signing/notarization/updater secrets. Missing: ${missing[*]}" >&2
+              exit 1
+            fi
+          fi
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @hachimi/desktop bundle:node -- --arch arm64
+
+      - name: Build unsigned rehearsal .app and .dmg
+        if: steps.mode.outputs.rehearsal == 'true'
+        run: |
+          set -euo pipefail
+          pnpm --filter @hachimi/desktop exec tauri build --config src-tauri/tauri.release.conf.json --bundles app,dmg
+          APP="apps/desktop/src-tauri/target/release/bundle/macos/Hachimi.app"
+          test -x "$APP/Contents/Helpers/node"
+          test "$("$APP/Contents/Helpers/node" -v)" = "v24.11.1"
+          test -z "$(find "$APP/Contents/Resources/gateway" -name '.local-browsers')"
+          test ! -e "$APP/Contents/Resources/gateway/deploy/vps-source.tar.gz"
+          ls -lh apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
+
+      - name: Upload unsigned rehearsal artifacts
+        if: steps.mode.outputs.rehearsal == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-unsigned-rehearsal
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
+
+      - name: Build, sign, and notarize macOS release (.app, updater tarball, .dmg)
+        if: steps.mode.outputs.rehearsal == 'false'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_PRIVATE_KEY: ${{ secrets.APPLE_API_KEY_PRIVATE_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+          VERSION: ${{ steps.mode.outputs.version }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/hachimi-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          CERT_P12="$RUNNER_TEMP/hachimi-cert.p12"
+          API_P8="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_P12"
+          security import "$CERT_P12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+          codesign --force --options runtime --timestamp \
+            --entitlements apps/desktop/src-tauri/NodeEntitlements.plist \
+            --sign "$APPLE_SIGNING_IDENTITY" \
+            apps/desktop/dist/node-runtime/node
+
+          printf '%s\n' "$APPLE_API_KEY_PRIVATE_KEY" > "$API_P8"
+          chmod 600 "$API_P8"
+          export APPLE_API_KEY_PATH="$API_P8"
+
+          UPDATER_OVERLAY="$(node -e 'process.stdout.write(JSON.stringify({
+            bundle: { createUpdaterArtifacts: true },
+            plugins: {
+              updater: {
+                pubkey: process.env.TAURI_UPDATER_PUBKEY,
+                endpoints: [`https://github.com/${process.env.GITHUB_REPOSITORY}/releases/latest/download/latest.json`],
+              },
+            },
+          }))')"
+
+          pnpm --filter @hachimi/desktop exec tauri build \
+            --config src-tauri/tauri.release.conf.json \
+            --config "$UPDATER_OVERLAY" \
+            --bundles app,dmg
+
+          APP="apps/desktop/src-tauri/target/release/bundle/macos/Hachimi.app"
+          test -x "$APP/Contents/Helpers/node"
+          test "$("$APP/Contents/Helpers/node" -v)" = "v24.11.1"
+          test -z "$(find "$APP/Contents/Resources/gateway" -name '.local-browsers')"
+          test ! -e "$APP/Contents/Resources/gateway/deploy/vps-source.tar.gz"
+
+          codesign -d --entitlements :- "$APP"
+          codesign -d --entitlements :- "$APP/Contents/Helpers/node"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          xcrun stapler validate "$APP"
+          spctl --assess -vvv --type exec "$APP"
+
+          DMG_SRC="$(ls -1 apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg | head -n 1)"
+          test -f "$DMG_SRC"
+          xcrun notarytool submit "$DMG_SRC" \
+            --key "$APPLE_API_KEY_PATH" \
+            --key-id "$APPLE_API_KEY" \
+            --issuer "$APPLE_API_ISSUER" \
+            --wait \
+            --output-format json > "$RUNNER_TEMP/notary.json"
+          node -e '
+            const res = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            if (res.status !== "Accepted") {
+              console.error("Notarization failed:", JSON.stringify(res));
+              process.exit(1);
+            }
+          ' "$RUNNER_TEMP/notary.json"
+          xcrun stapler staple "$DMG_SRC"
+          xcrun stapler validate "$DMG_SRC"
+
+          mkdir -p release-assets
+          DMG_ASSET="Hachimi_${VERSION}_aarch64.dmg"
+          TAR_SRC="$(ls -1 apps/desktop/src-tauri/target/release/bundle/macos/*.app.tar.gz | head -n 1)"
+          SIG_SRC="${TAR_SRC}.sig"
+          test -f "$TAR_SRC"
+          test -f "$SIG_SRC"
+          TAR_ASSET="Hachimi_${VERSION}_aarch64.app.tar.gz"
+          SIG_ASSET="${TAR_ASSET}.sig"
+
+          cp "$DMG_SRC" "release-assets/$DMG_ASSET"
+          cp "$TAR_SRC" "release-assets/$TAR_ASSET"
+          cp "$SIG_SRC" "release-assets/$SIG_ASSET"
+
+          TAG_NAME="${GITHUB_REF_NAME:-v${VERSION}}"
+          node -e '
+            const fs = require("node:fs");
+            const sig = fs.readFileSync(process.argv[1], "utf8").trim();
+            if (!sig) throw new Error("Empty updater signature");
+            const manifest = {
+              version: process.env.VERSION,
+              notes: `Hachimi ${process.env.TAG_NAME}`,
+              pub_date: new Date().toISOString(),
+              platforms: {
+                "darwin-aarch64": {
+                  signature: sig,
+                  url: `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${process.env.TAG_NAME}/${process.env.TAR_ASSET}`,
+                },
+              },
+            };
+            fs.writeFileSync("release-assets/latest.json", JSON.stringify(manifest, null, 2) + "\n");
+          ' "release-assets/$SIG_ASSET"
+
+          ls -lh release-assets/
+
+      - name: Clean up temporary signing credentials
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/hachimi-cert.p12" "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP/notary.json"
+          if [ -f "$RUNNER_TEMP/hachimi-signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/hachimi-signing.keychain-db" || true
+          fi
+
+      - name: Upload signed release assets
+        if: steps.mode.outputs.rehearsal == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release-assets
+          path: release-assets/*
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.build.outputs.rehearsal == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-release-assets
+          path: release-assets
+
+      - name: Verify release manifest and assets
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const manifest = JSON.parse(fs.readFileSync("release-assets/latest.json", "utf8"));
+            const entry = manifest?.platforms?.["darwin-aarch64"];
+            if (!entry?.url || !entry?.signature) throw new Error("Invalid latest.json darwin-aarch64 entry");
+            const assetName = path.basename(new URL(entry.url).pathname);
+            if (!fs.existsSync(path.join("release-assets", assetName))) {
+              throw new Error(`Missing updater tarball referenced by latest.json: ${assetName}`);
+            }
+            if (!fs.existsSync(path.join("release-assets", `${assetName}.sig`))) {
+              throw new Error(`Missing updater signature file: ${assetName}.sig`);
+            }
+            const dmgs = fs.readdirSync("release-assets").filter((f) => f.endsWith(".dmg"));
+            if (dmgs.length === 0) throw new Error("Missing .dmg release asset");
+          '
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release-assets/* \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag

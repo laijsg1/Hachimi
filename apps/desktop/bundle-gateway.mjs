@@ -31,9 +31,8 @@ await mkdir(new URL('./dist/gateway/deploy/', import.meta.url), { recursive: tru
 for (const profile of ['hachimi-workbench.md', 'hachimi-router.md', 'hachimi-workbench-gate.mjs', 'hachimi-router-gate.mjs']) {
   await cp(new URL('../../deploy/' + profile, import.meta.url), new URL('./dist/gateway/deploy/' + profile, import.meta.url))
 }
-
-for (const name of ['package-vps-source.sh', 'provision-vps-remote.sh']) {
-  await cp(new URL('../../deploy/' + name, import.meta.url), new URL('./dist/gateway/deploy/' + name, import.meta.url))
-}
 const playwrightCoreDir = await realpath(new URL('../server/node_modules/playwright-core', import.meta.url))
-await cp(playwrightCoreDir, new URL('./dist/gateway/node_modules/playwright-core', import.meta.url), { recursive: true })
+await cp(playwrightCoreDir, new URL('./dist/gateway/node_modules/playwright-core', import.meta.url), {
+  recursive: true,
+  filter: (source) => !(/(?:^|[\\/])\.local-browsers(?:[\\/]|$)/u.test(source)),
+})

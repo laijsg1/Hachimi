@@ -10,14 +10,15 @@ mod system_proxy;
 mod tailscale;
 mod tailscale_install;
 mod tailscale_status;
-mod vps_setup;
+mod updater;
 
 use local_gateway::LocalGatewayState;
 use tailscale::TailscaleState;
 use tauri::{Manager, RunEvent};
 
-pub fn builder() -> tauri::Builder<tauri::Wry> {
-    tauri::Builder::default()
+pub fn builder_for(config: &tauri::Config) -> tauri::Builder<tauri::Wry> {
+    let mut app_builder = tauri::Builder::default()
+        .plugin(tauri_plugin_process::init())
         .manage(i18n::LocaleState::default())
         .manage(LocalGatewayState::default())
         .manage(TailscaleState::default())
@@ -36,9 +37,17 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
             downloads::save_download_file,
             agy_install::install_agy,
             tailscale::setup_tailscale,
-            vps_setup::provision_vps,
-            vps_setup::pick_ssh_key,
-        ])
+            updater::check_app_update,
+            updater::install_app_update,
+        ]);
+    if updater::is_configured(config) {
+        app_builder = app_builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    app_builder
+}
+
+pub fn builder() -> tauri::Builder<tauri::Wry> {
+    builder_for(context().config())
 }
 
 pub fn context() -> tauri::Context<tauri::Wry> {
@@ -51,8 +60,9 @@ pub fn shutdown_states(app: &tauri::AppHandle) {
 }
 
 pub fn run() {
-    builder()
-        .build(context())
+    let app_context = context();
+    builder_for(app_context.config())
+        .build(app_context)
         .expect("Hachimi failed to start")
         .run(|app, event| {
             if matches!(event, RunEvent::Exit) {

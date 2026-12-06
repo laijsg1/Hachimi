@@ -356,13 +356,6 @@ describe('Slice 2 locale integrations (Accept-Language, scanner, voice, reactive
     await redeemPairingCode('https://gw.example.test', 'CODE123', 'My iPhone').catch(() => undefined)
     const pairingHeaders = (fetchMock.mock.calls[2] as unknown as [URL, RequestInit])[1].headers as Record<string, string>
     expect(pairingHeaders['Accept-Language']).toBe('zh-CN')
-
-    setLanguagePreference('en')
-    vi.stubGlobal('location', { hostname: '127.0.0.1' })
-    const { localVpsProvisionAvailable } = await import('../src/framework/sync/vps-provision-api.ts')
-    await localVpsProvisionAvailable(new AbortController().signal)
-    const vpsHeaders = (fetchMock.mock.calls[3] as unknown as [URL, RequestInit])[1].headers as Record<string, string>
-    expect(vpsHeaders['Accept-Language']).toBe('en')
   })
 
   it('passes localized cancelLabel when invoking native pairing scanner', async () => {

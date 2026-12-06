@@ -16,5 +16,14 @@
       "csp": "default-src 'self'; connect-src 'self' https: wss: http: ws: ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:"
     }
   },
-  "bundle": { "active": true, "targets": ["app"], "resources": { "../dist/gateway/": "gateway/" }, "icon": ["icons/icon.png", "icons/icon.icns"] }
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "createUpdaterArtifacts": false,
+    "macOS": {
+      "minimumSystemVersion": "13.5"
+    },
+    "resources": { "../dist/gateway/": "gateway/" },
+    "icon": ["icons/icon.png", "icons/icon.icns"]
+  }
 }

@@ -77,3 +77,40 @@ test('首次打开展示数据共享同意门禁，未同意前零网关请求�
   await agreeButton.click()
   await waitForConnected(page)
 })
+
+test('Mac 关于页支持检查软件更新：未签名构建优雅提示，发现新版本展示下载并重启', async ({ page }) => {
+  test.skip(Boolean(page.viewportSize()?.width && page.viewportSize()!.width <= 600), '桌面客户端更新入口')
+  await page.addInitScript(() => {
+    let checkCount = 0
+    window.__HACHIMI_DESKTOP_RUNTIME__ = {
+      isDesktop: true,
+      async startLocalGateway() { throw new Error('unused') },
+      async stopLocalGateway() {},
+      async getLocalGatewayStatus() { return null },
+      async readRemoteProfile() { return null },
+      async writeRemoteProfile() {},
+      async deleteRemoteProfile() {},
+      async openExternalUrl() {},
+      async checkAppUpdate() {
+        checkCount += 1
+        if (checkCount === 1) {
+          return { configured: false, available: false, version: null, notes: null }
+        }
+        return { configured: true, available: true, version: '0.2.0', notes: 'Bug fixes' }
+      },
+      async installAppUpdate() {},
+    }
+  })
+
+  await page.goto('/')
+  await acceptConsent(page)
+  await navigate(page, '关于')
+  const about = page.getByRole('dialog', { name: '关于', exact: true })
+  await expect(about.getByText('软件更新', { exact: true })).toBeVisible()
+  const checkBtn = about.getByRole('button', { name: '检查更新', exact: true })
+  await checkBtn.click()
+  await expect(about.getByText('自动更新仅在正式签名发布版中可用。', { exact: true })).toBeVisible()
+  await checkBtn.click()
+  await expect(about.getByText('发现新版本 v0.2.0。', { exact: true })).toBeVisible()
+  await expect(about.getByRole('button', { name: '下载并重启', exact: true })).toBeVisible()
+})

@@ -17,7 +17,6 @@ import { createPairingPath, ownerPairingRoute, redeemPairingRoute, redeemPath } 
 import { agyAuthRoute } from './agy-auth.ts'
 import { voiceRoute } from './voice.ts'
 import { isAllowedLocalOrigin } from './origin-guard.ts'
-import { vpsProvisionPath, vpsProvisionRoute } from './vps-provision.ts'
 
 const newSession = z.strictObject({ title: z.string().trim().min(1).max(160).default('新会话') })
 const newMessage = z.strictObject({ localId: z.string().min(1).max(160), text: z.string().min(1).max(32768) })
@@ -96,10 +95,6 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (pathname === redeemPath || rawPath === redeemPath) {
     if (pathname !== rawPath) return missing(request, response)
     return redeemPairingRoute(request, response, gateway)
-  }
-  if (pathname === vpsProvisionPath || rawPath === vpsProvisionPath) {
-    if (pathname !== rawPath) return missing(request, response)
-    return vpsProvisionRoute(request, response, gateway.vpsProvision)
   }
   if (pathname === createPairingPath || rawPath === createPairingPath) {
     if (pathname !== rawPath) return missing(request, response)

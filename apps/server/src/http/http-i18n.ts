@@ -25,7 +25,6 @@ const httpErrorEnMap = new Map<string, string>([
   ['查询参数无效', 'Invalid query parameter'],
   ['请求超时', 'Request timed out'],
   ['请求来源无效', 'Invalid request origin'],
-  ['VPS 配置失败', 'VPS provisioning failed'],
   ['提醒调度已停用', 'Reminder scheduling is disabled'],
   ['提醒不存在', 'Reminder not found'],
   ['Cron 表达式或 IANA 时区无效', 'Invalid cron expression or IANA timezone'],
