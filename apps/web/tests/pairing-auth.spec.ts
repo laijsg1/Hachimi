@@ -2,7 +2,7 @@ import { devices, expect } from '@playwright/test'
 import type { BrowserContext, Locator, Page, TestInfo } from '@playwright/test'
 import { decodePairingBundle, deviceListResponseSchema, encodePairingBundle } from '@hachimi/protocol'
 import type { LocalGatewayInfo, RemoteProfileSecret } from '../src/framework/native/desktop-runtime.ts'
-import { expectPairingOnly, navigate, test, waitForConnected, withIsolatedGateway } from './fixtures/isolated-gateway.ts'
+import { acceptConsent, expectPairingOnly, navigate, test, waitForConnected, withIsolatedGateway } from './fixtures/isolated-gateway.ts'
 import type { Gateway } from './fixtures/isolated-gateway.ts'
 
 const settings = (page: Page) => page.getByRole('dialog', { name: '通用', exact: true })
@@ -101,6 +101,7 @@ test.describe('远程配对与授权码登录', () => {
     const name = info.project.use.isMobile ? 'iPhone' : '当前设备'
     await context.route('https://accounts.google.com/**', (route) => route.fulfill({ body: '测试 Google 授权页' }))
     await page.goto('/')
+    await acceptConsent(page)
     await page.getByRole('button', { name: '配对连接', exact: true }).click()
     await checkSettingsAppearance(settings(page), info, 'remote-pairing')
     const bundle = decodePairingBundle(invitation.pairing)
@@ -215,6 +216,7 @@ async function attachDesktop(page: Page, gateway: Gateway) {
 async function connectIPhone(peer: BrowserContext, bundle: string) {
   const phone = await peer.newPage()
   await phone.goto('/')
+  await acceptConsent(phone)
   await phone.getByRole('button', { name: '配对连接', exact: true }).click()
   await pair(phone, bundle, 'iPhone')
   await settings(phone).getByRole('button', { name: '账号', exact: true }).click()
@@ -232,6 +234,7 @@ localTest.describe('本机登录、局域网配对与撤销', () => {
     await attachDesktop(page, gateway)
     const invitation = await remoteGateway.createPairing({ label: '远程 Hachimi' })
     await page.goto('/')
+    await acceptConsent(page)
     await page.getByRole('button', { name: '配对连接', exact: true }).click()
     const dialog = settings(page)
     await expect(dialog.getByRole('button', { name: '远程 VPS' })).toHaveAttribute('aria-pressed', 'true')

@@ -5,6 +5,8 @@ export const chat = {
   'chat.welcome.retryStart': '重试启动',
   'chat.welcome.openSettings': '打开设置',
   'chat.welcome.pairNow': '立即配对',
+  'chat.welcome.unpairedDescription': 'Hachimi 连接到你自己的 Linux VPS 或 Mac 本机网关，并通过你登录的 Google Antigravity 账号执行任务。',
+  'chat.welcome.setupGuide': '查看部署指南',
   'chat.welcome.agyNeeded': '登录 Antigravity 后即可运行对话任务。',
   'chat.welcome.agyUnavailable': '当前设备未检测到 agy CLI，请在设置中查看状态。',
   'chat.header.settingsTitle': '设置与管理 · {{status}}',

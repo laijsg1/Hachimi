@@ -39,7 +39,7 @@ type GatewayOptions = {
 }
 
 type Ops = NonNullable<IsolatedServerOptions['ops']>
-type PairingInput = { label: string; role?: 'owner' | 'device'; url?: string }
+type PairingInput = { label: string; role?: 'owner' | 'device'; url?: string; ttlSeconds?: number; maxUses?: number }
 
 export async function freePort() {
   const listener = createServer().listen(0, '127.0.0.1')
@@ -304,9 +304,16 @@ export async function pairInSettings(page: Page, pairing: string) {
   return credentials
 }
 
+export async function acceptConsent(page: Page) {
+  const consentButton = page.getByRole('button', { name: /^(?:同意并继续|Agree and Continue)$/u })
+  await expect(consentButton).toBeVisible()
+  await consentButton.click()
+}
+
 export async function openDot(page: Page, gateway: Pick<Gateway, 'createPairing'>) {
   const { pairing } = await gateway.createPairing({ label: 'Hachimi', role: 'owner' })
   await page.goto('/')
+  await acceptConsent(page)
   await page.getByRole('button', { name: '配对连接', exact: true }).click()
   await pairInSettings(page, pairing)
   await page.getByRole('dialog', { name: '通用', exact: true }).getByRole('button', { name: '关闭', exact: true }).click()

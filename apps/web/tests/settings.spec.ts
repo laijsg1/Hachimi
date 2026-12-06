@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises'
 import { expect } from '@playwright/test'
 import { sendChat } from './fixtures/broker-chat.ts'
-import { expectPairingOnly, navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
+import { acceptConsent, expectPairingOnly, navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 
 test('记忆面板分类和内容随对话实时更新', async ({ page, context, gateway }, info) => {
@@ -242,6 +242,7 @@ test.describe('Mac 客户端窗口与设置遮罩布局', () => {
     }
   })
   await page.goto('/')
+  await acceptConsent(page)
   const header = page.locator('.dot-header')
   await expect(header.locator('.header-drag-zone')).toHaveAttribute('data-tauri-drag-region', 'true')
   await expect(header.locator('[data-tauri-drag-region] button, button[data-tauri-drag-region]')).toHaveCount(0)

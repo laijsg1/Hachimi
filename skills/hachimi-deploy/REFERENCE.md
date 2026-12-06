@@ -15,8 +15,10 @@ To upgrade:
 
 - First (owner) device: `sudo /opt/hachimi/deploy/pair-vps.sh --owner`
 - Additional phones/browsers: `sudo /opt/hachimi/deploy/pair-vps.sh`
+- Extended multi-use reviewer/ops device codes (optional, `device` role only):
+  `sudo /opt/hachimi/deploy/pair-vps.sh --ttl-days <1..30> --max-uses <1..20>` (or `--ttl-hours <1..720>`)
 
-Pairing codes are single-use and expire after 5 minutes. If `qrencode` is installed, `pair-vps.sh` prints an ASCII QR code directly in the terminal.
+By default, pairing codes are single-use and expire after 5 minutes. Extended `--ttl-days`, `--ttl-hours`, and `--max-uses > 1` options are restricted to `pair-vps.sh` (ops listener) with `device` role and cannot be combined with `--owner`. If `qrencode` is installed, `pair-vps.sh` prints an ASCII QR code directly in the terminal.
 
 ## Common failures & fixes
 

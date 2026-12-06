@@ -11,7 +11,7 @@
     "lint": "node tools/guards/check-repo-guards.mjs && eslint . --max-warnings 0",
     "arch:check": "pnpm arch:deps && node tools/guards/check-repo-guards.mjs",
     "arch:deps": "depcruise apps packages tools eslint.config.mjs .dependency-cruiser.cjs playwright.config.ts --config .dependency-cruiser.cjs --output-type err-long",
-    "test:unit": "bash tools/guards/tests/vps-deploy.sh && bash deploy/tests/desktop-launcher.sh && bash deploy/tests/updater.sh && node --test apps/composio-broker/tests/broker.test.ts apps/stt-broker/tests/broker.test.ts && vitest run --globals packages/protocol/tests tools/guards apps/server/tests apps/web/tests/*.test.ts tools/evals/tests",
+    "test:unit": "bash tools/guards/tests/vps-deploy.sh && bash deploy/tests/desktop-launcher.sh && bash deploy/tests/pair-vps.sh && bash deploy/tests/updater.sh && node --test apps/composio-broker/tests/broker.test.ts apps/stt-broker/tests/broker.test.ts && vitest run --globals packages/protocol/tests tools/guards apps/server/tests apps/web/tests/*.test.ts tools/evals/tests",
     "test:scenarios": "vitest run --maxWorkers=4 --testTimeout=15000 tools/hachimi-ctl/tests",
     "test:e2e": "env -u NO_COLOR PLAYWRIGHT_BROWSERS_PATH=0 playwright test",
     "test:e2e:webkit": "HACHIMI_E2E_WEBKIT=1 env -u NO_COLOR PLAYWRIGHT_BROWSERS_PATH=0 playwright test --project=\"iPhone WebKit 390×844\"",

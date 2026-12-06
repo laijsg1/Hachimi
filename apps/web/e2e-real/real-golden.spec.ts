@@ -174,6 +174,10 @@ test('真实双模黄金路径 E2E（配对、流式回复与记忆遗忘、真�
   try {
     // 1. E1: Real one-time pairing & top bar connected state
     await page.goto(activeTarget.appUrl, { waitUntil: 'domcontentloaded' })
+    const consentButton = page.getByRole('button', { name: /^(?:同意并继续|Agree and Continue)$/u })
+    if (await consentButton.isVisible({ timeout: 2000 }).catch(() => false)) {
+      await consentButton.click()
+    }
     const settings = await openSettingsTab(page, '通用')
     const pairingFallback = settings.getByRole('button', { name: '使用配对码' })
     if (await pairingFallback.isVisible()) await pairingFallback.click()

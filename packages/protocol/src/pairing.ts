@@ -48,7 +48,11 @@ export function decodePairingBundle(encoded: string): PairingBundle {
 }
 
 export const pairingCreateRequestSchema = z.strictObject({
-  label: label.optional(), role: role.optional(), url: pairingOriginSchema.optional(),
+  label: label.optional(),
+  role: role.optional(),
+  url: pairingOriginSchema.optional(),
+  ttlSeconds: z.int().min(60).max(30 * 24 * 3600).optional(),
+  maxUses: z.int().min(1).max(20).optional(),
 })
 export const pairingCreateResponseSchema = z.strictObject({
   pairing: z.string().max(bundleLimit), code, url: pairingOriginSchema, label, role, expiresAtMs: z.int(),

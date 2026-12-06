@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { expect } from '@playwright/test'
 import { primaryBootstrapSchema, taskThreadSchema, taskThreadListSchema, uploadedAttachmentSchema } from '@hachimi/protocol'
 import type { RemoteProfileSecret } from '../src/framework/native/desktop-runtime.ts'
-import { navigate, openDot, pairInSettings, test, waitForConnected } from './fixtures/isolated-gateway.ts'
+import { acceptConsent, navigate, openDot, pairInSettings, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 test.describe('R5 message gestures', () => {
   test.use({ scenario: 'r5-thread-ui' })
@@ -268,6 +268,7 @@ test.describe('Mac VPS 配置', () => {
     }
   }, pairing)
   await page.goto('/')
+  await acceptConsent(page)
   await page.getByRole('button', { name: '立即配对' }).click()
   const settings = page.getByRole('dialog', { name: '通用' })
   const close = settings.getByRole('button', { name: '关闭', exact: true })
@@ -346,6 +347,7 @@ test('forgets a memory card over HTTP and WS and confirms paired-device revocati
   try {
     const guest = await isolated.newPage()
     await guest.goto('/')
+    await acceptConsent(guest)
     await guest.getByRole('button', { name: '立即配对' }).click()
     const manual = guest.getByRole('button', { name: '使用配对码' })
     if (await manual.isVisible()) await manual.click()

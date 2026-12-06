@@ -46,8 +46,16 @@ function WelcomeAuthCard({ authRevoked, unpaired, localError, agyLoginNeeded, ag
           <Button type="button" className="rounded-full" onClick={localError.retry}>{t('chat.welcome.retryStart')}</Button>
           <Button type="button" variant="secondary" className="rounded-full" onClick={localError.openSettings}>{t('chat.welcome.openSettings')}</Button>
         </div>
-      </> : unpaired ? <Button type="button" className="rounded-full" onClick={onPair}>{t('chat.welcome.pairNow')}</Button>
-        : install ? <>
+      </> : unpaired ? <>
+        <p className="max-w-md text-muted-foreground">{t('chat.welcome.unpairedDescription')}</p>
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button type="button" className="rounded-full" onClick={onPair}>{t('chat.welcome.pairNow')}</Button>
+          <Button type="button" variant="secondary" className="rounded-full"
+            onClick={() => void conversationActions.openExternalUrl('https://hachimi-agent.com')}>
+            {t('chat.welcome.setupGuide')}
+          </Button>
+        </div>
+      </> : install ? <>
           <Button type="button" className="rounded-full" disabled={install.pending} onClick={install.start}>{t('settings.localGateway.autoInstallAgy')}</Button>
           {install.pending && <p role="status" className="text-muted-foreground">{install.progress}</p>}
           {install.error && <p role="alert" className="text-destructive">{install.error}</p>}

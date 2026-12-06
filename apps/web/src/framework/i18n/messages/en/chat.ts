@@ -7,6 +7,8 @@ export const chat = {
   'chat.welcome.retryStart': 'Retry Launch',
   'chat.welcome.openSettings': 'Open Settings',
   'chat.welcome.pairNow': 'Pair Now',
+  'chat.welcome.unpairedDescription': 'Hachimi connects to your own Linux VPS or Mac local gateway signed in to a Google Antigravity account.',
+  'chat.welcome.setupGuide': 'Setup Guide',
   'chat.welcome.agyNeeded': 'Sign in to Antigravity to run conversation tasks.',
   'chat.welcome.agyUnavailable': 'agy CLI not detected on this device. Check status in Settings.',
   'chat.header.settingsTitle': 'Settings & Management · {{status}}',

@@ -148,12 +148,12 @@ describe('server i18n (Slice 3)', () => {
   })
 
   it('migrates fresh and v27 databases to v28 idempotently and preserves existing push tokens with default zh-CN locale', async () => {
-    expect(latestVersion).toBe(28)
+    expect(latestVersion).toBe(29)
 
     {
       using mem = openDatabase(':memory:')
       expectLatestSchema(mem)
-      expect(mem.prepare('PRAGMA user_version').get()).toEqual({ user_version: 28 })
+      expect(mem.prepare('PRAGMA user_version').get()).toEqual({ user_version: 29 })
       const cols = mem.prepare("SELECT name, dflt_value FROM pragma_table_info('push_tokens')").all()
       expect(cols).toContainEqual({ name: 'locale', dflt_value: "'zh-CN'" })
     }
@@ -177,7 +177,7 @@ describe('server i18n (Slice 3)', () => {
       {
         using upgraded = openDatabase(dbPath)
         expectLatestSchema(upgraded)
-        expect(upgraded.prepare('PRAGMA user_version').get()).toEqual({ user_version: 28 })
+        expect(upgraded.prepare('PRAGMA user_version').get()).toEqual({ user_version: 29 })
         expect(listPushTokens(upgraded)).toEqual([
           { token: 'legacy-v27-token', updated_at_ms: 100, locale: 'zh-CN' },
         ])
@@ -462,7 +462,7 @@ describe('server i18n (Slice 3)', () => {
       expect(invalidToolkitQuery.status).toBe(400)
       expect(await invalidToolkitQuery.json()).toEqual({ error: 'apps_composio_toolkit_query_invalid' })
 
-      const lockedDevice = f.gateway.pairing.redeem({ code: f.gateway.pairing.create({ role: 'device' }).code, deviceName: 'Device' })!
+      const lockedDevice = f.gateway.pairing.redeem({ code: f.gateway.pairing.create({ role: 'device' }, { source: 'ops' }).code, deviceName: 'Device' })!
       const forbiddenMachine = await f.request('/api/agy/auth/logout', 'POST', {}, lockedDevice.bearerToken, {
         'accept-language': 'en-US',
       })

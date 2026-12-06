@@ -11,11 +11,14 @@ import { expect, test } from 'vitest'
 import { openDatabase } from '../src/db/database.ts'
 import { invalidateBrokerState, vaultState } from '../src/db/broker.ts'
 import { listPushTokens, registerPushToken } from '../src/db/outbox.ts'
+import { insertPairingCode, redeemPairingCode } from '../src/db/pairing.ts'
+import { opsPairingHandler } from '../src/http/pairing.ts'
 import { createRestHandler } from '../src/http/rest.ts'
 import { attachWebSocket } from '../src/http/websocket.ts'
-import { createAuth } from '../src/services/auth.ts'
+import { createAuth, credentialDigest } from '../src/services/auth.ts'
 import { createGateway, gatewayOptions } from '../src/services/gateway.ts'
 import { createPairingService } from '../src/services/pairing.ts'
+import { WorkbenchError } from '../src/services/workbench-error.ts'
 
 const origin = 'https://pair.example.com'
 const createPath = '/api/pairing/create'
@@ -62,13 +65,13 @@ test('v7 migration preserves existing push registrations and restore invalidates
     let time = 1000
     const auth = createAuth('legacy-token', db)
     const pairing = createPairingService(db, { publicOrigin: origin }, () => undefined, () => time)
-    const expired = pairing.create({ label: 'Expires' })
+    const expired = pairing.create({ label: 'Expires' }, { source: 'ops' })
     time = expired.expiresAtMs
     expect(pairing.redeem({ code: expired.code, deviceName: 'Test' })).toBeUndefined()
-    const invitation = pairing.create({ role: 'owner' })
+    const invitation = pairing.create({ role: 'owner' }, { source: 'ops' })
     expect(db.prepare('SELECT count(*) AS count FROM pairing_codes').get()?.count).toBe(1)
     const device = pairing.redeem({ code: invitation.code, deviceName: 'Mac' })!
-    const pending = pairing.create({})
+    const pending = pairing.create({}, { source: 'ops' })
     expect(db.prepare('SELECT typeof(token_hash) AS storage, length(token_hash) AS size FROM device_tokens').get()).toMatchObject({ storage: 'blob', size: 32 })
     expect(auth.authenticate('Bearer ' + device.bearerToken)).toMatchObject({ id: device.deviceId, role: 'owner' })
     registerPushToken(db, 'device-push', time, device.deviceId)
@@ -101,7 +104,7 @@ test('the per-IP and global limits slide across the same 60-second window', () =
   expect(pairing.limit('10.0.0.13')).toBeUndefined()
 })
 
-async function fixture(localMode = true) {
+async function fixture(localMode = true, ops?: { port: number; token: string }) {
   const base = await mkdtemp(join(tmpdir(), 'hch-pair-http-'))
   const tcp = createTcpServer((socket) => socket.on('error', () => socket.destroy()))
   tcp.listen(0, '127.0.0.1')
@@ -111,6 +114,7 @@ async function fixture(localMode = true) {
   const dbPath = join(base, 'gateway.sqlite')
   const gateway = await createGateway({
     path: dbPath, token: 'legacy-token', localMode, publicOrigin: origin,
+    ...(ops ? { opsPort: ops.port, vaultOpsToken: ops.token } : {}),
     launch: { executable: 'unused', args: [], cwd: base }, desktop: { host: '127.0.0.1', port: target.port },
   })
   const rest = createRestHandler(gateway)
@@ -119,6 +123,11 @@ async function fixture(localMode = true) {
   const closeWs = attachWebSocket(server, gateway)
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
+  const opsServer = ops ? createHttpServer(opsPairingHandler(gateway, ops.port)) : undefined
+  if (opsServer && ops) {
+    opsServer.listen(ops.port, '127.0.0.1')
+    await once(opsServer, 'listening')
+  }
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('Missing test HTTP listener')
   const url = 'http://127.0.0.1:' + address.port
@@ -129,8 +138,13 @@ async function fixture(localMode = true) {
   async function close() {
     closeWs()
     server.closeAllConnections()
-    await Promise.all([new Promise<void>((resolve) => server.close(() => resolve())),
-      new Promise<void>((resolve) => tcp.close(() => resolve())), gateway.close()])
+    opsServer?.closeAllConnections()
+    await Promise.all([
+      new Promise<void>((resolve) => server.close(() => resolve())),
+      ...(opsServer ? [new Promise<void>((resolve) => opsServer.close(() => resolve()))] : []),
+      new Promise<void>((resolve) => tcp.close(() => resolve())),
+      gateway.close(),
+    ])
     await rm(base, { recursive: true, force: true })
   }
   return { url, request, close, dbPath, pairing: gateway.pairing, auth: 'legacy-token' }
@@ -277,7 +291,7 @@ test('LAN binding requires explicit opt in and local mode', () => {
 test('a paired VPS owner can issue a phone invitation for its gateway only', async () => {
   const f = await fixture(false)
   try {
-    const onboarding = f.pairing.create({ role: 'owner' })
+    const onboarding = f.pairing.create({ role: 'owner' }, { source: 'ops' })
     const owner = f.pairing.redeem({ code: onboarding.code, deviceName: 'Mac' })!
     const options = await f.request(createPath, 'OPTIONS', undefined, undefined, { origin: 'tauri://localhost' })
     expect(options.status).toBe(204)
@@ -301,5 +315,120 @@ test('a paired VPS owner can issue a phone invitation for its gateway only', asy
     expect((await f.request(createPath, 'POST', {}, owner.bearerToken)).status).toBe(404)
   } finally {
     await f.close()
+  }
+})
+
+test('ops pairing supports extended TTL and multi-use for device role, enforces boundaries, and handles concurrent races', async () => {
+  const probe = createTcpServer()
+  probe.listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const opsPort = (probe.address() as { port: number }).port
+  await new Promise<void>((resolve) => probe.close(() => resolve()))
+
+  const opsToken = 'synthetic-ops-secret'
+  const f = await fixture(false, { port: opsPort, token: opsToken })
+  const opsFetch = (body: unknown) => fetch(`http://127.0.0.1:${opsPort}${createPath}`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + opsToken, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+
+  try {
+    // 1. Ops rejects owner + extended TTL or maxUses > 1
+    for (const forbidden of [
+      { role: 'owner', ttlSeconds: 3600 },
+      { role: 'owner', maxUses: 2 },
+      { role: 'owner', ttlSeconds: 86400, maxUses: 5 },
+    ]) {
+      const rejected = await opsFetch(forbidden)
+      expect(rejected.status).toBe(400)
+      expect(await rejected.json()).toEqual({ error: 'extended_pairing_owner_forbidden' })
+    }
+
+    // 2. Owner-device route rejects ttlSeconds or maxUses even in local or remote mode
+    const ownerInvite = f.pairing.create({ role: 'owner' }, { source: 'ops' })
+    const ownerDevice = f.pairing.redeem({ code: ownerInvite.code, deviceName: 'Owner Mac' })!
+    for (const forbidden of [{ ttlSeconds: 3600 }, { maxUses: 1 }, { maxUses: 3 }]) {
+      const rejected = await f.request(createPath, 'POST', forbidden, ownerDevice.bearerToken)
+      expect(rejected.status).toBe(400)
+      expect(await rejected.json()).toEqual({ error: 'pairing_options_forbidden' })
+    }
+    expect(() => f.pairing.create({ ttlSeconds: 600 }, { source: 'owner-device', requestOrigin: origin }))
+      .toThrow(WorkbenchError)
+
+    // 3. Ops issues long-lived multi-use code (device role) without leaking extra response fields
+    const before = Date.now()
+    const createdRes = await opsFetch({ label: 'App Review', ttlSeconds: 14 * 86400, maxUses: 2 })
+    expect(createdRes.status).toBe(201)
+    const created = pairingCreateResponseSchema.parse(await createdRes.json())
+    expect(created.role).toBe('device')
+    expect(created.expiresAtMs).toBeGreaterThanOrEqual(before + 14 * 86400 * 1000 - 1000)
+
+    // 4. Concurrent HTTP race of 3 redemptions against maxUses = 2 yields exactly 2 successes and 1 failure
+    const replies = await Promise.all([1, 2, 3].map((i) =>
+      f.request(redeemPath, 'POST', { code: created.code, deviceName: 'Reviewer ' + i }),
+    ))
+    expect(replies.map((reply) => reply.status).sort()).toEqual([201, 201, 400])
+    const redeemedIds = new Set<string>()
+    for (const reply of replies) {
+      if (reply.status === 201) {
+        const parsed = pairingRedeemResponseSchema.parse(await reply.json())
+        expect(parsed.role).toBe('device')
+        redeemedIds.add(parsed.deviceId)
+      } else {
+        expect(await reply.json()).toEqual({ error: 'invalid_pairing' })
+      }
+    }
+    expect(redeemedIds.size).toBe(2)
+
+    using db = openDatabase(f.dbPath)
+    expect(db.prepare('SELECT count(*) AS count FROM pairing_codes').get()).toEqual({ count: 0 })
+  } finally {
+    await f.close()
+  }
+})
+
+test('failed device insert rolls back remaining_uses and v28 -> v29 migration preserves outstanding codes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'hch-v29-migrate-'))
+  const dbPath = join(dir, 'gateway.sqlite')
+  try {
+    // Rollback check on failed device_tokens insert
+    {
+      using mem = openDatabase(':memory:')
+      const codeHash = credentialDigest('multi-use-code')
+      const tokHash = credentialDigest('dup-token')
+      insertPairingCode(mem, codeHash, 'Review', 'device', 100, 10_000, 2)
+      expect(redeemPairingCode(mem, codeHash, { id: 'dev-1', hash: tokHash, name: 'First' }, 200)).toBe('device')
+      // Trigger UNIQUE constraint failure on device_tokens.id
+      expect(() => redeemPairingCode(mem, codeHash, { id: 'dev-1', hash: credentialDigest('other-tok'), name: 'Dup' }, 300)).toThrow()
+      expect(mem.prepare('SELECT remaining_uses FROM pairing_codes WHERE code_hash = ?').get(codeHash)).toEqual({ remaining_uses: 1 })
+      // Code is still redeemable once for a valid device
+      expect(redeemPairingCode(mem, codeHash, { id: 'dev-2', hash: credentialDigest('valid-tok'), name: 'Second' }, 400)).toBe('device')
+      expect(mem.prepare('SELECT remaining_uses FROM pairing_codes WHERE code_hash = ?').get(codeHash)).toBeUndefined()
+    }
+
+    // Genuine v28 -> v29 migration preserving outstanding v28 pairing code
+    const legacyCodeHash = credentialDigest('legacy-v28-code')
+    {
+      using v28 = openDatabase(dbPath, 28)
+      expect(v28.prepare('PRAGMA user_version').get()).toEqual({ user_version: 28 })
+      expect(v28.prepare("SELECT name FROM pragma_table_info('pairing_codes')").all().map((row) => row.name)).not.toContain('remaining_uses')
+      v28.prepare('INSERT INTO pairing_codes (code_hash, label, role, expires_at_ms, created_at_ms) VALUES (?, ?, ?, ?, ?)').run(
+        legacyCodeHash, 'Legacy', 'device', 9_999_999_999_999, 100,
+      )
+    }
+    {
+      using upgraded = openDatabase(dbPath)
+      expectLatestSchema(upgraded)
+      expect(upgraded.prepare('SELECT remaining_uses FROM pairing_codes WHERE code_hash = ?').get(legacyCodeHash)).toEqual({ remaining_uses: 1 })
+    }
+    {
+      using reopened = openDatabase(dbPath)
+      expectLatestSchema(reopened)
+      expect(redeemPairingCode(reopened, legacyCodeHash, { id: 'dev-legacy', hash: credentialDigest('tok-legacy'), name: 'Legacy Phone' }, 500)).toBe('device')
+      expect(redeemPairingCode(reopened, legacyCodeHash, { id: 'dev-replay', hash: credentialDigest('tok-replay'), name: 'Replay Phone' }, 600)).toBeUndefined()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
   }
 })

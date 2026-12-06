@@ -21,16 +21,68 @@ https_origin() {
     ' "$2"
 }
 
+pair_usage() {
+    printf '%s\n' '用法：sudo deploy/pair-vps.sh [--owner] [--ttl-hours <1..720> | --ttl-days <1..30>] [--max-uses <1..20>] [HTTPS_ORIGIN]' >&2
+}
+
+parse_decimal_range() {
+    local value=$1 min=$2 max=$3
+    [[ "$value" =~ ^[1-9][0-9]*$ ]] || return 1
+    (( 10#$value >= min && 10#$value <= max )) || return 1
+}
+
 pair_vps() {
     local env_file=$1
     shift
     local url= role=device token redirect dns domain body result bundle
-    if [[ ${1:-} == --owner ]]; then
-        role=owner
-        shift
-    fi
+    local ttl_seconds= ttl_unit= max_uses=
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --owner)
+                role=owner
+                shift
+                ;;
+            --ttl-hours)
+                if [[ $# -lt 2 || -n "$ttl_unit" ]] || ! parse_decimal_range "$2" 1 720; then
+                    pair_usage
+                    return 2
+                fi
+                ttl_unit=hours
+                ttl_seconds=$(( 10#$2 * 3600 ))
+                shift 2
+                ;;
+            --ttl-days)
+                if [[ $# -lt 2 || -n "$ttl_unit" ]] || ! parse_decimal_range "$2" 1 30; then
+                    pair_usage
+                    return 2
+                fi
+                ttl_unit=days
+                ttl_seconds=$(( 10#$2 * 86400 ))
+                shift 2
+                ;;
+            --max-uses)
+                if [[ $# -lt 2 || -n "$max_uses" ]] || ! parse_decimal_range "$2" 1 20; then
+                    pair_usage
+                    return 2
+                fi
+                max_uses=$(( 10#$2 ))
+                shift 2
+                ;;
+            -*)
+                pair_usage
+                return 2
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
     if [[ $# -gt 1 || ${1:-} == -* ]]; then
-        printf '%s\n' '用法：sudo deploy/pair-vps.sh [--owner] [HTTPS_ORIGIN]' >&2
+        pair_usage
+        return 2
+    fi
+    if [[ "$role" == "owner" && ( -n "$ttl_seconds" || ( -n "$max_uses" && "$max_uses" -gt 1 ) ) ]]; then
+        printf '%s\n' '--owner 不能与 --ttl-hours、--ttl-days 或 --max-uses > 1 同时使用。' >&2
         return 2
     fi
     if [[ $# == 1 ]]; then
@@ -62,7 +114,12 @@ pair_vps() {
         printf '%s\n' '运维 Bearer Token 缺失或格式无效。' >&2
         return 1
     fi
-    body=$(node -pe 'JSON.stringify({ url: process.argv[1], role: process.argv[2] })' "$url" "$role")
+    body=$(node -pe '
+      const payload = { url: process.argv[1], role: process.argv[2] }
+      if (process.argv[3]) payload.ttlSeconds = Number(process.argv[3])
+      if (process.argv[4]) payload.maxUses = Number(process.argv[4])
+      JSON.stringify(payload)
+    ' "$url" "$role" "${ttl_seconds:-}" "${max_uses:-}")
     result=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
         curl -q -K - --noproxy '*' --max-redirs 0 --fail --silent --show-error --max-time 10 \
             --header 'Content-Type: application/json' --data-binary "$body" http://127.0.0.1:18789/api/pairing/create) || return 1
@@ -77,6 +134,9 @@ pair_vps() {
       const value = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
       "Expires (UTC): " + new Date(value.expiresAtMs).toISOString()
     ' <<< "$result"
+    if [[ -n "$max_uses" && "$max_uses" -gt 1 ]]; then
+        printf 'Max uses: %s\n' "$max_uses"
+    fi
     if command -v qrencode >/dev/null; then
         printf '%s' "$bundle" | qrencode -t ASCII
     fi

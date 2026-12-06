@@ -6,8 +6,10 @@ const deviceRecord = deviceInfoSchema.omit({ current: true })
 const deviceIdentity = deviceRecord.pick({ id: true, name: true, role: true })
 type Role = 'owner' | 'device'
 
-export function insertPairingCode(db: DatabaseSync, hash: Buffer, label: string, role: Role, now: number, expiresAt: number) {
-  db.prepare('INSERT INTO pairing_codes VALUES (?, ?, ?, ?, ?)').run(hash, label, role, expiresAt, now)
+export function insertPairingCode(db: DatabaseSync, hash: Buffer, label: string, role: Role, now: number, expiresAt: number, maxUses = 1) {
+  db.prepare(
+    'INSERT INTO pairing_codes (code_hash, label, role, expires_at_ms, created_at_ms, remaining_uses) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run(hash, label, role, expiresAt, now, maxUses)
 }
 
 export function purgeExpiredPairingCodes(db: DatabaseSync, now: number) {
@@ -16,9 +18,16 @@ export function purgeExpiredPairingCodes(db: DatabaseSync, now: number) {
 
 export function redeemPairingCode(db: DatabaseSync, hash: Buffer, device: { id: string; hash: Buffer; name: string }, now: number) {
   return transaction(db, () => {
-    const code = db.prepare('DELETE FROM pairing_codes WHERE code_hash = ? AND expires_at_ms > ? RETURNING role').get(hash, now)
-    if (!code) return
+    const code = db.prepare('SELECT role, remaining_uses FROM pairing_codes WHERE code_hash = ? AND expires_at_ms > ?').get(hash, now) as
+      | { role: unknown; remaining_uses: unknown }
+      | undefined
+    if (!code || typeof code.remaining_uses !== 'number' || code.remaining_uses <= 0) return
     const role = deviceIdentity.shape.role.parse(code.role)
+    if (code.remaining_uses > 1) {
+      db.prepare('UPDATE pairing_codes SET remaining_uses = remaining_uses - 1 WHERE code_hash = ?').run(hash)
+    } else {
+      db.prepare('DELETE FROM pairing_codes WHERE code_hash = ?').run(hash)
+    }
     db.prepare(`
       INSERT INTO device_tokens (id, token_hash, name, role, created_at_ms, last_seen_at_ms)
       VALUES (?, ?, ?, ?, ?, ?)

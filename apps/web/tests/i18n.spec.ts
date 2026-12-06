@@ -10,7 +10,8 @@ const uiCopy = {
   'zh-CN': {
     general: '通用',
     navLabel: '管理分类',
-    sections: ['通用', '账号', '自动化', '应用', '保险库', '记忆'],
+    sections: ['通用', '账号', '自动化', '应用', '保险库', '记忆', '关于'],
+    acceptConsent: '同意并继续',
     appearance: '外观',
     languageLabel: '语言',
     languageSystem: '跟随系统',
@@ -29,7 +30,8 @@ const uiCopy = {
   en: {
     general: 'General',
     navLabel: 'Settings categories',
-    sections: ['General', 'Account', 'Automation', 'Apps', 'Vault', 'Memory'],
+    sections: ['General', 'Account', 'Automation', 'Apps', 'Vault', 'Memory', 'About'],
+    acceptConsent: 'Agree and Continue',
     appearance: 'Appearance',
     languageLabel: 'Language',
     languageSystem: 'System',
@@ -66,6 +68,7 @@ async function openDotInLocale(page: Page, gateway: Pick<Gateway, 'createPairing
   const copy = uiCopy[locale]
   const { pairing } = await gateway.createPairing({ label: 'Hachimi', role: 'owner' })
   await page.goto('/')
+  await page.getByRole('button', { name: copy.acceptConsent, exact: true }).click()
   await page.getByRole('button', { name: copy.pairAction, exact: true }).click()
   const settings = page.getByRole('dialog', { name: copy.general, exact: true })
   const fallback = settings.getByRole('button', { name: copy.usePairingCode, exact: true })
@@ -100,6 +103,7 @@ test.describe('系统语言自动解析与兜底', () => {
     test('首次打开以英文渲染欢迎页、头部状态与通用设置语言项', async ({ page }) => {
       await page.goto('/')
       await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+      await page.getByRole('button', { name: uiCopy.en.acceptConsent, exact: true }).click()
       await expect(page.getByRole('heading', { name: uiCopy.en.welcomePrompt })).toBeVisible()
       await expect(page.getByRole('button', { name: uiCopy.en.pillUnconfigured, exact: true })).toBeVisible()
 
@@ -114,6 +118,7 @@ test.describe('系统语言自动解析与兜底', () => {
     test('繁体中文自动解析为简体中文渲染', async ({ page }) => {
       await page.goto('/')
       await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
+      await page.getByRole('button', { name: uiCopy['zh-CN'].acceptConsent, exact: true }).click()
       await expect(page.getByRole('heading', { name: uiCopy['zh-CN'].welcomePrompt })).toBeVisible()
       await expect(page.getByRole('button', { name: uiCopy['zh-CN'].pillUnconfigured, exact: true })).toBeVisible()
 
@@ -128,6 +133,7 @@ test.describe('系统语言自动解析与兜底', () => {
     test('未支持语言自动回退到英文渲染', async ({ page }) => {
       await page.goto('/')
       await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+      await page.getByRole('button', { name: uiCopy.en.acceptConsent, exact: true }).click()
       await expect(page.getByRole('heading', { name: uiCopy.en.welcomePrompt })).toBeVisible()
       await expect(page.getByRole('button', { name: uiCopy.en.pillUnconfigured, exact: true })).toBeVisible()
 

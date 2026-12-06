@@ -295,6 +295,26 @@ export function createConversationStore(desktop = desktopRuntime()) {
         }
       })
     },
+    async suspendForConsent() {
+      intent.abort()
+      intent = new AbortController()
+      clearTimeout(bootTimer)
+      bootTimer = undefined
+      clearTimeout(reconnectGraceTimer)
+      reconnectGraceTimer = undefined
+      reconnectingNotice = false
+      disconnect()
+      try {
+        await stopLocal()
+      } catch {
+        gateway = null
+      }
+      booting = true
+      credentialsRestored = false
+      error = null
+      localGatewayError = null
+      publish()
+    },
     setTheme(theme: Theme) {
       saved = { ...saved, theme }
       persist()

@@ -623,7 +623,7 @@ describe('Gateway & Workbench MCP integration for VPS Online Updater', () => {
 
     const auth = createAuth('owner-secret', db)
     const pairing = createPairingService(db, { publicOrigin: 'https://dot.example.test' }, () => undefined)
-    const invited = pairing.create({ label: 'iPhone', role: 'device' })
+    const invited = pairing.create({ label: 'iPhone', role: 'device' }, { source: 'ops' })
     const pairedDevice = pairing.redeem({ code: invited.code, deviceName: 'iPhone' })!
 
     const createdMessages: string[] = []

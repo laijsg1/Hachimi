@@ -289,7 +289,7 @@ describe('voice config, vault encryption, RBAC, and degradation', () => {
     expect(initial.broker).toEqual({ configured: false, issuer: null })
     expect(initial.canManage).toBe(true)
 
-    const invitation = fixture.gateway.pairing.create({ role: 'device', label: 'Phone' })
+    const invitation = fixture.gateway.pairing.create({ role: 'device', label: 'Phone' }, { source: 'ops' })
     const device = fixture.gateway.pairing.redeem({ code: invitation.code, deviceName: 'iPhone' })!
     const deviceGet = await fixture.api('/api/voice/config', undefined, device.bearerToken)
     expect(deviceGet.status).toBe(200)
@@ -672,7 +672,7 @@ describe('voice-proxy auth, revocation, preemption, and loopback broker', () => 
     expect(await c2.nextFrame()).toEqual({ type: 'error', code: 'unavailable' })
     await c2.closedPromise
 
-    const invite = fixture.gateway.pairing.create({ role: 'device', label: 'Tablet' })
+    const invite = fixture.gateway.pairing.create({ role: 'device', label: 'Tablet' }, { source: 'ops' })
     const device = fixture.gateway.pairing.redeem({ code: invite.code, deviceName: 'iPad' })!
     const deviceClient = await fixture.connectVoiceWs(await fixture.issueTicket(device.bearerToken))
     deviceClient.ws.send(JSON.stringify({ type: 'start' }))

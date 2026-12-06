@@ -1,0 +1,108 @@
+import { useState } from 'react'
+import { ExternalLink } from 'lucide-react'
+import { useI18n } from '../framework/i18n/index.ts'
+import type { MessageKey } from '../framework/i18n/index.ts'
+import { useAppVersion } from '../framework/native/app-version.ts'
+import { conversationActions } from '../framework/sync/use-conversation.ts'
+import { Button } from '../framework/vendor/ui/button.tsx'
+import { PRIVACY_POLICY_URL, dataSharingItems } from './DataConsentGate.tsx'
+import { HachimiMark } from './HachimiMark.tsx'
+
+const SUPPORT_URL = 'https://hachimi-agent.com/support'
+const WEBSITE_URL = 'https://hachimi-agent.com'
+
+const externalLinks: ReadonlyArray<{ labelKey: MessageKey; url: string }> = [
+  { labelKey: 'settings.about.privacyPolicy', url: PRIVACY_POLICY_URL },
+  { labelKey: 'settings.about.support', url: SUPPORT_URL },
+  { labelKey: 'settings.about.website', url: WEBSITE_URL },
+]
+
+const licenseNotices: ReadonlyArray<MessageKey> = [
+  'settings.about.notice.happy',
+  'settings.about.notice.nanobot',
+  'settings.about.notice.promptKit',
+  'settings.about.notice.shells',
+]
+
+export function AboutCenter({ onWithdrawConsent }: { onWithdrawConsent: () => Promise<void> | void }) {
+  const { t } = useI18n()
+  const version = useAppVersion()
+  const [withdrawing, setWithdrawing] = useState(false)
+
+  async function handleWithdraw() {
+    if (withdrawing) return
+    setWithdrawing(true)
+    try {
+      await onWithdrawConsent()
+    } finally {
+      setWithdrawing(false)
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <section className="settings-group" aria-label={t('settings.about.title')}>
+        <div className="settings-row">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="gateway-icon"><HachimiMark /></span>
+            <div className="grid min-w-0 gap-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">Hachimi</span>
+                <span className="settings-badge tabular-nums">{t('settings.about.version', { version })}</span>
+              </div>
+              <p className="text-xs text-muted-foreground">{t('settings.about.tagline')}</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section aria-labelledby="about-links">
+        <h3 id="about-links" className="settings-group-label">{t('settings.about.linksTitle')}</h3>
+        <div className="settings-group">
+          {externalLinks.map(({ labelKey, url }) => (
+            <div key={labelKey} className="settings-row text-sm">
+              <span>{t(labelKey)}</span>
+              <Button type="button" variant="secondary" size="sm"
+                aria-label={`${t(labelKey)} (${t('settings.about.openLink')})`}
+                onClick={() => void conversationActions.openExternalUrl(url)}>
+                <ExternalLink size={14} aria-hidden="true" />
+                {t('settings.about.openLink')}
+              </Button>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section aria-labelledby="about-privacy">
+        <h3 id="about-privacy" className="settings-group-label">{t('settings.about.privacyTitle')}</h3>
+        <div className="settings-group">
+          {dataSharingItems.map(({ titleKey, bodyKey }) => (
+            <div key={titleKey} className="settings-row flex-col items-start! gap-1 py-3">
+              <span className="text-sm font-medium">{t(titleKey)}</span>
+              <p className="text-xs leading-relaxed text-muted-foreground">{t(bodyKey)}</p>
+            </div>
+          ))}
+          <div className="settings-row flex-wrap">
+            <p className="min-w-0 flex-1 basis-52 text-xs text-muted-foreground">{t('settings.about.privacyRecap')}</p>
+            <Button type="button" variant="outline" size="sm" disabled={withdrawing}
+              onClick={() => void handleWithdraw()}>
+              {t('settings.about.withdrawConsent')}
+            </Button>
+          </div>
+        </div>
+      </section>
+
+      <section aria-labelledby="about-licenses">
+        <h3 id="about-licenses" className="settings-group-label">{t('settings.about.licensesTitle')}</h3>
+        <div className="settings-group">
+          <div className="settings-row flex-col items-start! gap-2 py-3 text-xs text-muted-foreground">
+            <p className="text-foreground">{t('settings.about.mitLicense')}</p>
+            <ul className="grid gap-1.5">
+              {licenseNotices.map((key) => <li key={key}>{t(key)}</li>)}
+            </ul>
+          </div>
+        </div>
+      </section>
+    </div>
+  )
+}
