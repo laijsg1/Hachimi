@@ -7,6 +7,7 @@ import { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import type { useConversation } from '../framework/sync/use-conversation.ts'
 import type { useTaskPage } from '../framework/sync/use-task-page.ts'
+import { useVoiceConfig } from '../framework/sync/use-voice-config.ts'
 import { useVoice } from '../framework/voice/use-voice.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AmbientInviteCard } from './AmbientInviteCard.tsx'
@@ -58,8 +59,15 @@ export function SessionConversation({
   const [replyTo, setReplyDraft] = useState<ReplyToSummary>()
   const chooseReply = setReplyDraft
   const attachments = useAttachmentDraft(gatewayVersion)
-  const voice = useVoice(gateway.threadRoute, (text) => setDraft((current) =>
-    (current + (current && !/\s$/u.test(current) ? ' ' : '') + text).slice(0, 32768)))
+  const voiceConfig = useVoiceConfig(gateway.connection, connected)
+  const voiceEnabled = Boolean(connected && voiceConfig.config?.effective.mode === 'ai_stream')
+  const voice = useVoice({
+    route: gateway.threadRoute,
+    connection: gateway.connection,
+    enabled: voiceEnabled,
+    draft,
+    setDraft,
+  })
   const messageIndex = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages])
   const titles = new Map(activeTasks.map((task) => [
     task.id, task.title === '新任务' && entry?.thread?.title !== '新任务' && entry?.thread?.title
@@ -199,7 +207,7 @@ export function SessionConversation({
         threadCommands={Boolean(entry?.sessionId && !isCancelled)} compactDisabledReason={compactDisabledReason}
         onStop={activeNonCompactTask ? stopActive : undefined} stopping={stopPending || activeNonCompactTask?.executionStatus === 'cancelling'}
         replyTo={replyTo} onClearReply={() => setReplyDraft(undefined)}
-        voice={voice} voiceEnabled={Boolean(capabilities?.voiceBrowserHint)} config={composerConfig}
+        voice={voice} voiceEnabled={voiceEnabled} config={composerConfig}
         disabled={composerDisabled} disconnected={!connected} disconnectedNotice={disconnectedNotice} locked={isCancelled} onSend={(text) => void send(text)} />
     </footer>
   </div>

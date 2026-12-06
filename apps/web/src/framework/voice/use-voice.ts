@@ -1,75 +1,58 @@
 import { useEffect, useRef, useState } from 'react'
+import type { Dispatch, SetStateAction } from 'react'
 import { nativeAppState, subscribeNativeConnection } from '../native/app-lifecycle.ts'
-import { createVoiceController } from './voice-controller.ts'
-import type { VoiceBackend, VoiceState } from './voice-controller.ts'
+import type { ScopedConnection } from '../storage.ts'
+import { createAiVoiceBackend } from './ai-voice-backend.ts'
+import { createVoiceController, idleVoiceState } from './voice-controller.ts'
+import type { VoiceState } from './voice-controller.ts'
+import { applyVoiceDraftFrame, createVoiceDraft } from './voice-draft.ts'
+import type { VoiceDraftFrame, VoiceDraftState } from './voice-draft.ts'
 
-type RecognitionResult = { isFinal: boolean; 0: { transcript: string } }
-type Recognition = {
-  lang: string
-  continuous: boolean
-  interimResults: boolean
-  start: () => void
-  abort: () => void
-  onerror: ((event: { error: string }) => void) | null
-  onend: (() => void) | null
-  onresult: ((event: { resultIndex: number; results: ArrayLike<RecognitionResult> }) => void) | null
-}
+export function useVoice({
+  route,
+  connection,
+  enabled,
+  draft,
+  setDraft,
+}: {
+  route: number
+  connection: ScopedConnection
+  enabled: boolean
+  draft: string
+  setDraft: Dispatch<SetStateAction<string>>
+}) {
+  const latestDraftRef = useRef(draft)
+  latestDraftRef.current = draft
+  const setDraftRef = useRef(setDraft)
+  setDraftRef.current = setDraft
+  const connectionRef = useRef(connection)
+  connectionRef.current = connection
 
-function browserVoice(onSpeechEnd: () => void): VoiceBackend {
-  const host = window as Window & {
-    SpeechRecognition?: new () => Recognition
-    webkitSpeechRecognition?: new () => Recognition
-  }
-  const Recognition = host.SpeechRecognition ?? host.webkitSpeechRecognition
-  const synthesis = host.speechSynthesis
-  let utterance: SpeechSynthesisUtterance | undefined
-  return {
-    capture: Recognition && ((callbacks) => {
-      const recognition = new Recognition()
-      recognition.lang = navigator.language || 'zh-CN'
-      recognition.continuous = false
-      recognition.interimResults = false
-      recognition.onerror = ({ error }) => callbacks.error(error)
-      recognition.onend = callbacks.end
-      recognition.onresult = ({ results, resultIndex }) => {
-        const text = Array.from(results).slice(resultIndex).filter(({ isFinal }) => isFinal)
-          .map((result) => result[0].transcript).join(' ')
-        callbacks.result(text)
-      }
-      return {
-        start: () => recognition.start(),
-        abort: () => {
-          recognition.onerror = recognition.onend = recognition.onresult = null
-          try { recognition.abort() } catch { return }
-        },
-      }
-    }),
-    speak: synthesis && typeof SpeechSynthesisUtterance === 'function'
-      ? (text) => {
-        const current = new SpeechSynthesisUtterance(text)
-        utterance = current
-        current.onend = current.onerror = () => {
-          if (utterance === current) {
-            utterance = undefined
-            onSpeechEnd()
-          }
-        }
-        synthesis.speak(current)
-      } : undefined,
-    stopSpeaking: synthesis ? () => {
-      utterance = undefined
-      synthesis.cancel()
-      onSpeechEnd()
-    } : undefined,
-  }
-}
+  const draftStateRef = useRef<VoiceDraftState>(createVoiceDraft(''))
+  const appliedFrameRef = useRef<{ token: object; draft: string } | null>(null)
 
-export function useVoice(route: number, onTranscript: (text: string) => void) {
-  const transcript = useRef(onTranscript)
-  transcript.current = onTranscript
-  const [state, setState] = useState<VoiceState>({ listening: false, error: null })
+  const [state, setState] = useState<VoiceState>(idleVoiceState)
   const [speakingId, setSpeakingId] = useState<string | null>(null)
-  const [controller] = useState(() => createVoiceController(browserVoice(() => setSpeakingId(null)), setState, (text) => transcript.current(text)))
+
+  const [controller] = useState(() => createVoiceController(
+    createAiVoiceBackend({
+      getConnection: () => connectionRef.current,
+      onSpeechEnd: () => setSpeakingId(null),
+    }),
+    setState,
+    (frame: VoiceDraftFrame) => {
+      const token = {}
+      setDraftRef.current((current) => {
+        if (appliedFrameRef.current?.token === token) {
+          return appliedFrameRef.current.draft
+        }
+        const next = applyVoiceDraftFrame(draftStateRef.current, current, frame)
+        draftStateRef.current = next.state
+        appliedFrameRef.current = { token, draft: next.draft }
+        return next.draft
+      })
+    },
+  ))
 
   useEffect(() => {
     const life = new AbortController()
@@ -88,7 +71,18 @@ export function useVoice(route: number, onTranscript: (text: string) => void) {
     }
   }, [controller])
 
-  useEffect(() => () => controller.cancel(), [controller, route])
+  useEffect(() => () => controller.cancel(), [controller, route, connection.serverUrl, connection.bearerToken])
+
+  useEffect(() => {
+    if (!enabled) controller.cancel()
+  }, [controller, enabled])
+
+  function start() {
+    if (!enabled) return
+    draftStateRef.current = createVoiceDraft(latestDraftRef.current)
+    appliedFrameRef.current = null
+    controller.start()
+  }
 
   function speak(id: string, text: string) {
     controller.speak?.(text)
@@ -96,9 +90,12 @@ export function useVoice(route: number, onTranscript: (text: string) => void) {
   }
 
   return {
-    supported: controller.supported,
-    get captureGeneration() { return controller.captureGeneration },
-    start: controller.start,
+    supported: enabled && controller.supported,
+    get captureGeneration() {
+      return controller.captureGeneration
+    },
+    start,
+    stop: controller.stop,
     cancel: controller.cancel,
     stopSpeaking: controller.stopSpeaking,
     ...state,

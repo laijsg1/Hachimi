@@ -52,6 +52,8 @@ import { gatewayRouterRuntime } from './gateway-router-runtime.ts'
 import { readCompletedVaultRestore, vaultStartup } from '../security/vault-maintenance.ts'
 import { createVaultStore } from '../security/vault-store.ts'
 import { createOutboundHttp } from '../security/outbound-http.ts'
+import { createOutboundWs } from '../security/outbound-ws.ts'
+import { createVoiceService } from './voice-session.ts'
 import { gatewayAmbient } from './gateway-ambient.ts'
 import { gatewayApps } from './gateway-apps.ts'
 import { createPublicPageReader } from './public-page-reader.ts'
@@ -194,6 +196,16 @@ export async function createGateway(options: GatewayOptions) {
     options.permissionLifetimeMs ?? 3_600_000, outbox.wake, (permission) => permissionChanged?.(permission))
   const vault = createVaultStore(directory, options.vaultKeysPath)
   const outbound = options.outbound ?? createOutboundHttp({ isolated, localMode: options.localMode })
+  const outboundWs = options.outboundWs ?? createOutboundWs({ isolated, localMode: options.localMode })
+  const voice = createVoiceService({
+    db,
+    vault,
+    outbound,
+    outboundWs,
+    sttBrokerUrl: options.sttBrokerUrl,
+    sttBrokerRegistrationToken: options.sttBrokerRegistrationToken,
+    testOrigins: options.voiceTestOrigins,
+  })
   const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault, port: options.brokerPort, toolBudget: options.brokerToolBudget,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, outbound, restoredBackup,
   }).catch((error: unknown) => {
@@ -367,7 +379,7 @@ export async function createGateway(options: GatewayOptions) {
     await agyAuth.revoked(id)
   })
   return {
-    auth, agyAuth, pairing, desktop, desktopTakeover, workbench, taskThreads, broker, apps, ambient,
+    auth, agyAuth, pairing, desktop, desktopTakeover, workbench, taskThreads, broker, apps, ambient, voice,
     vault: {
       ...vaultOps,
       resetLockedStore() {
@@ -448,6 +460,7 @@ export async function createGateway(options: GatewayOptions) {
     async close() {
       if (shutdown.signal.aborted) return
       shutdown.abort('shutdown')
+      voice.close()
       desktop?.close()
       permissions.close()
       try {

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Mic, MicOff, Reply, X } from 'lucide-react'
+import { Mic, Reply, Square, X } from 'lucide-react'
 import type {
   ModelCapabilitiesResponse, ReplyToSummary, SessionConfig, SessionConfigPatch, TaskThreadModelConfig,
 } from '@hachimi/protocol'
@@ -8,17 +8,34 @@ import { DotComposerInput } from '../framework/components/DotComposerInput.tsx'
 import { useLocalPreview } from '../framework/sync/use-attachments.ts'
 import type { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
 import type { useVoice } from '../framework/voice/use-voice.ts'
+import type { VoiceError } from '../framework/voice/voice-controller.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 
 type Draft = ReturnType<typeof useAttachmentDraft>
 type Voice = ReturnType<typeof useVoice>
 
-const voiceMessages = {
-  permission: '未获得语音权限，请检查麦克风设置。',
+const voiceMessages: Record<VoiceError, string> = {
+  permission: '未获得麦克风权限，请前往系统设置开启麦克风权限。',
   'no-speech': '没有听到语音，可以再试一次。',
   aborted: '语音输入已中断。',
   network: '语音识别网络不可用，请稍后重试。',
-  unavailable: '当前无法启动语音识别。',
+  'rate-limited': '语音识别请求过于频繁，请稍后再试。',
+  'quota-exceeded': '语音识别额度已用尽，请检查账户余额或切换识别服务。',
+  'auth-failed': '语音识别密钥验证失败，请在「通用 → 语音识别」检查配置。',
+  unavailable: '当前无法启动语音识别，请检查网络或服务配置。',
+}
+
+function voiceStatusText(voice: Voice): string {
+  if (voice.phase === 'finalizing') return '正在完成转写…'
+  if (voice.phase === 'connecting') return '正在连接语音识别…'
+  if (voice.activeSource?.source === 'broker') return '正在实时识别（托管服务）…'
+  if (voice.activeSource?.source === 'custom' && voice.activeSource.provider === 'openai') {
+    return '正在实时识别（自定义 OpenAI）…'
+  }
+  if (voice.activeSource?.source === 'custom' && voice.activeSource.provider === 'gemini') {
+    return '正在实时识别（自定义 Gemini）…'
+  }
+  return '正在实时识别…'
 }
 
 function DraftChip({ slot, remove }: { slot: Draft['slots'][number]; remove: () => void }) {
@@ -143,7 +160,7 @@ export function WorkbenchComposer({
           {attachments.error || (voice.error && voiceMessages[voice.error])}
         </p>
       )}
-      {voice.listening && <p role="status" className="voice-listening">正在听…</p>}
+      {voice.listening && <p role="status" className="voice-listening">{voiceStatusText(voice)}</p>}
       {config && <ConfigPills {...config} disabled={disabled} />}
       {replyTo && <div className="composer-quote" aria-label="待发送引用">
         <Reply aria-hidden="true" size={14} strokeWidth={1.75} className="shrink-0 opacity-75" />
@@ -164,11 +181,25 @@ export function WorkbenchComposer({
           </ul>
         )}
         controls={voiceEnabled && voice.supported && (
-          <Button type="button" variant="secondary" size="icon" className="composer-icon" disabled={disabled}
-            aria-label={voice.listening ? '取消语音输入' : '语音输入'} aria-pressed={voice.listening}
-            onClick={voice.listening ? voice.cancel : voice.start}>
-            {voice.listening ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
-          </Button>
+          voice.listening ? <>
+            <Button type="button" variant="secondary" size="icon" className="composer-icon"
+              disabled={disabled || voice.phase === 'finalizing'}
+              aria-label="停止语音输入" aria-pressed={true}
+              onClick={voice.stop}>
+              <Square aria-hidden="true" size={14} fill="currentColor" />
+            </Button>
+            <Button type="button" variant="ghost" size="icon" className="composer-icon"
+              disabled={disabled} aria-label="取消语音输入"
+              onClick={voice.cancel}>
+              <X aria-hidden="true" />
+            </Button>
+          </> : (
+            <Button type="button" variant="secondary" size="icon" className="composer-icon" disabled={disabled}
+              aria-label="语音输入" aria-pressed={false}
+              onClick={voice.start}>
+              <Mic aria-hidden="true" />
+            </Button>
+          )
         )}
       />
     </>

@@ -16,6 +16,7 @@ import type { RouterIntentVerifier } from './router-intent-guard.ts'
 import type { RouterModel } from './router-channel.ts'
 import type { RouterCoordServer } from './router-coord-server.ts'
 import type { OutboundHttp } from '../security/outbound-http.ts'
+import type { OutboundWs } from '../security/outbound-ws.ts'
 import { gatewayAppsOptions } from './gateway-apps.ts'
 import type { GatewayAppsOptions } from './gateway-apps.ts'
 import type { WorkerBrokerAccess } from './mcp-broker.ts'
@@ -70,6 +71,10 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   brokerPort?: number
   brokerToolBudget?: number
   outbound?: OutboundHttp
+  outboundWs?: OutboundWs
+  sttBrokerUrl?: string
+  sttBrokerRegistrationToken?: string
+  voiceTestOrigins?: { openaiWsOrigin?: string; geminiWsOrigin?: string }
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
   projectRoots?: string
   projectVerified?: boolean
@@ -151,6 +156,8 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     projectRuntimeWrites: isolated && env.HACHIMI_TEST_PROJECT_IO ? env.HACHIMI_TEST_PROJECT_IO.split(':') : undefined,
     projectSocket: env.HACHIMI_PROJECT_EXECUTOR_SOCKET,
     ...gatewayAppsOptions(env),
+    sttBrokerUrl: (env.HACHIMI_STT_BROKER_URL ?? env.HACHIMI_DEFAULT_STT_BROKER_URL)?.trim() || undefined,
+    sttBrokerRegistrationToken: env.HACHIMI_STT_BROKER_REGISTRATION_TOKEN?.trim() || undefined,
     outbound, apns: apnsFromEnvironment(env, isolated, outbound),
     heartbeat: heartbeatFromEnvironment(env, workspace, isolated),
     ambient: { activeHours: ambientHoursFromEnvironment(env) },

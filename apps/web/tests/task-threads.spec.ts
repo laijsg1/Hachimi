@@ -6,10 +6,9 @@ import { primaryMessageResponseSchema, taskThreadBootstrapSchema, taskThreadPrim
 import { seedThreadHistory } from '../../../tools/hachimi-ctl/tests/support/seed-thread-history.ts'
 import { openDot, test } from './fixtures/isolated-gateway.ts'
 import type { Gateway } from './fixtures/isolated-gateway.ts'
-import { installVoiceStub } from './fixtures/voice.ts'
-import type { VoiceStub } from './fixtures/voice.ts'
+import { installFakeAudioCapture } from './fixtures/voice.ts'
 
-test.use({ projectFixtures: true, desktopEnabled: true, workerSlots: 2 })
+test.use({ projectFixtures: true, desktopEnabled: true, workerSlots: 2, vaultEnabled: true })
 
 async function create(gateway: Gateway, title: string, cwd?: string) {
   const response = await gateway.request('task-threads', {
@@ -120,7 +119,23 @@ test('idle chrome, fork path, unified active strip, and one live anchor per thre
 })
 
 test('preserves separate drafts and message-relative scrolling through A → B → A', async ({ page, gateway }, info) => {
-  await installVoiceStub(page)
+  await installFakeAudioCapture(page)
+  const patchVoice = await gateway.request('voice/config', {
+    method: 'PATCH',
+    body: { provider: 'openai', openaiApiKey: 'test-openai-key-1234' },
+  })
+  expect(patchVoice.status).toBe(200)
+  let sendLateVoiceFrame: (() => void) | undefined
+  await page.routeWebSocket(/\/api\/voice\/stream/, (ws) => {
+    ws.onMessage((raw) => {
+      if (typeof raw !== 'string') return
+      const msg = JSON.parse(raw) as { type: string }
+      if (msg.type === 'start') {
+        ws.send(JSON.stringify({ type: 'ready', sessionId: 'thread-voice-1', provider: 'openai', source: 'custom', sampleRate: 24000 }))
+        sendLateVoiceFrame = () => ws.send(JSON.stringify({ type: 'final', segmentId: 'late-1', text: '迟到的口述' }))
+      }
+    })
+  })
   const a = await create(gateway, 'Alpha 会话')
   const b = await create(gateway, 'Beta 会话')
   seedThreadHistory(gateway.database, a.sessionId, 'Alpha', 75)
@@ -161,7 +176,7 @@ test('preserves separate drafts and message-relative scrolling through A → B �
   await draft(active).fill('Beta draft')
   await expect(active.getByLabel('待发送引用')).toHaveCount(0)
   await expect(chip).toHaveCount(0)
-  await page.evaluate(() => (Reflect.get(window, 'voiceStub') as VoiceStub).result('迟到的口述'))
+  sendLateVoiceFrame?.()
   await expect(draft(active)).toHaveValue('Beta draft')
   await switchThread(page, a.title, mobile)
   await expect(draft(active)).toHaveValue('Alpha draft')

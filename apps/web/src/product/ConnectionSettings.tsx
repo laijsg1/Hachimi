@@ -7,6 +7,7 @@ import type { DrawerDesktopScreen } from './ActiveTasks.tsx'
 import { ConnectionStatus } from './ConnectionStatus.tsx'
 import { RemotePairing } from './RemotePairing.tsx'
 import { PairingDevicesSection } from './PairingDevicesSection.tsx'
+import { VoiceSettingsSection } from './VoiceSettingsSection.tsx'
 import { PixelArt } from './pixel-art/PixelArt.tsx'
 
 const themes = { light: '浅色', dark: '深色', system: '跟随系统' } satisfies Record<Theme, string>
@@ -88,6 +89,7 @@ export function ConnectionSettings({ desktopScreen }: { desktopScreen?: DrawerDe
       ) : <RemotePairing view={view} />}
       {status === 'connected' &&
         <PairingDevicesSection connection={connection} localGateway={localGateway} localMode={localMode} remoteOwner={view.remoteProfile?.role === 'owner'} />}
+      <VoiceSettingsSection connection={connection} connected={status === 'connected'} />
       {desktopScreen && (() => {
         const desktopLabel = desktopScreen.transport === 'screencast' ? '内置浏览器' : '云电脑'
         return (
